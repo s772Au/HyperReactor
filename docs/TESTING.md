@@ -43,3 +43,36 @@ git diff -- docs/CONTRACT.md
 ## Interpret timing failures
 
 Write down the first failure before retrying. Record host start, Trigger registration, due time, capture start and completion, observation age, request dispatch, action receipt and stream completion. Distinguish a startup offset from a slow capture and from stale policy. The local fixture grants extra lead time to a static page. Re-evaluate that tradeoff for moving targets. Report P50/P95/P99, sample count and throughput per class for performance comparisons.
+
+## Offline HTTP image delivery
+
+To check what reaches the HTTP backend, run the real host and serializer with
+a recording backend. No browser, provider key or network is needed.
+
+```sh
+cargo run --release --locked --manifest-path kernel/Cargo.toml --example bench_image_delivery -- 4 --verify --paired --router
+cargo run --release --locked --manifest-path kernel/Cargo.toml --example bench_image_delivery -- 100 --paired --eight > samples.csv
+```
+
+The first run checks the order and exact URLs of 0, 1 and 8 prepared JPEGs
+through the router. Drop `--router` to use HTTP directly. Run verification
+separately because parsing the body adds work. The second run records only
+the eight-image case. Each iteration settles before the next one starts.
+
+All times are microseconds from the first Trigger delivery. `deliver_us`
+ends when the host returns to its caller. `open_us` ends when the complete
+serialized body is available to the backend, possibly before the caller
+returns. `body_bytes` is the length of that body. With `--paired`, each
+image request is followed immediately after delivery returns by a separate
+text Trigger. `light_us` includes that initial wait and ends at the text
+request's backend entry. It is zero when no neighbor is requested.
+`settle_us` covers all rounds in the iteration, including local completion
+and history work. The backend supplies a scripted completion without an
+action. These clocks exclude live capture, network and provider inference.
+
+Compare the same fixture and flags in alternating checkout order. Keep
+failed runs, including the iteration and Trigger state on a refused
+delivery. Report cold samples, tails and neighbor latency separately.
+Also run `bench_host` M3 to check custom transports that require owned
+requests. Its clock ends at the scripted transport entry, before HTTP
+serialization. Neither measurement establishes real time to first action.
