@@ -1,6 +1,30 @@
-# Documentation · 文档索引
+# Where to start · 从哪里读起
 
-Start with the [five-branch example](../README.md#run-your-first-trigger) or [中文快速开始](../README.zh-CN.md)。Most detailed implementation notes below are in Chinese. Historical design IDs are retained where the registry tracks field origins. The public repository includes neither original conversations nor internal audit logs.
+**[从一段视频到一个能改写自身工作方式的 Agent](DESIGN-COMPASS.md)** · **[What should an agent do while it waits for itself?](PHILOSOPHY.md)**
+
+先看同一个方块的三种画面，再想想一个每秒观察十次、每次要等 300 毫秒才有答案的智能体应该怎么办。读完可以沿下面四个实验进入源码。它们分别验证设计中的一个条件，使用本地合成输入或脚本化模型。
+
+Start with the moving square. Then try the four experiments below from the repository root. They use synthetic inputs or a scripted model. No provider key is needed. Most module references are in Chinese.
+
+## Four experiments · 四个实验
+
+```sh
+cargo test --locked --manifest-path kernel/Cargo.toml --test active_vision a_flow_view_with_a_preroll_window
+cargo test --locked --manifest-path kernel/Cargo.toml --test freshness ten_hz_with_three_hundred_ms_latency
+cargo test --locked --manifest-path kernel/Cargo.toml --test w3_stream w35_independent_resources
+cargo test --locked --manifest-path kernel/Cargo.toml --test trigger_wiring rewind_after_returns
+```
+
+| Question · 问题 | What to look for · 读断言时看什么 |
+| --- | --- |
+| [Can a model choose how it sees the next turn?](../kernel/tests/active_vision.rs) | Four timed samples become one image. 看下一次请求实际携带的光流图和四个采样时刻。 |
+| [Can an older turn still act?](../kernel/tests/freshness.rs) | Seven first-action samples over ten simulated ticks. 十次触发，前三个周期用于等待首批判断。 |
+| [Can the agent speak while it clicks?](../kernel/tests/w3_stream.rs) | Speech completes while the click receipt is pending. 再看 `w35_explicit_after`，只改依赖为何会改变执行顺序？ |
+| [What does a worker remember after a rewind?](../kernel/tests/trigger_wiring.rs) | Request lengths follow `1, 2, 1, 2, 1`. 观察五次请求的条目数，区别于供应商报告的缓存用量。 |
+
+Each command should select one test. For the full first run, see the [five-branch example](../README.md#run-your-first-trigger) or [中文快速开始](../README.zh-CN.md#运行第一个-trigger). For a real click during an open stream, see the [browser check](../README.md#see-a-click-before-the-stream-ends).
+
+## Module reference · 模块索引
 
 | Question | Read | Inspect |
 | --- | --- | --- |
