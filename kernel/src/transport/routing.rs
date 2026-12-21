@@ -166,6 +166,11 @@ impl ModelRouter {
 
 impl ModelTransport for ModelRouter {
     fn stream_into(&self, req: ModelRequest, cancel: CancelToken, sink: EventSink) {
+        self.stream_dispatch(req.into(), cancel, sink);
+    }
+
+    fn stream_dispatch(&self, dispatch: super::DispatchRequest, cancel: CancelToken, sink: EventSink) {
+        let req = &dispatch.request;
         let Some(route) = self.route(&req.provider, &req.model) else {
             let _ = sink.send(TransportEvent::Failed {
                 error: format!(
@@ -176,14 +181,14 @@ impl ModelTransport for ModelRouter {
             cancel.acknowledge();
             return;
         };
-        if let Err(error) = dispatch_body(&route.provider, &req) {
+        if let Err(error) = dispatch_body(&route.provider, req) {
             let _ = sink.send(TransportEvent::Failed {
                 error: error.to_string(),
             });
             cancel.acknowledge();
             return;
         }
-        route.transport.stream_into(req, cancel, sink);
+        route.transport.stream_dispatch(dispatch, cancel, sink);
     }
 
     fn route_ok(&self, provider: &str, model: &str) -> Result<(), String> {
@@ -197,6 +202,25 @@ impl ModelTransport for ModelRouter {
     }
 
     fn check_request(&self, req: &ModelRequest) -> Result<(), String> {
+        self.checked_route(req)?.transport.check_request(req)
+    }
+
+    fn supports_shared_dispatch(&self, provider: &str, model: &str) -> bool {
+        self.route(provider, model)
+            .is_some_and(|route| route.transport.supports_shared_dispatch(provider, model))
+    }
+
+    fn check_dispatch(&self, req: &mut super::DispatchRequest) -> Result<(), String> {
+        self.checked_route(&req.request)?.transport.check_dispatch(req)
+    }
+
+    fn capabilities(&self, provider: &str, model: &str) -> Option<ModelCapabilities> {
+        self.route(provider, model).map(|route| route.capabilities)
+    }
+}
+
+impl ModelRouter {
+    fn checked_route(&self, req: &ModelRequest) -> Result<&ModelRoute, String> {
         let route = self
             .route(&req.provider, &req.model)
             .ok_or_else(|| {
@@ -206,10 +230,6 @@ impl ModelTransport for ModelRouter {
                 )
             })?;
         dispatch_body(&route.provider, req).map_err(|error| error.to_string())?;
-        route.transport.check_request(req)
-    }
-
-    fn capabilities(&self, provider: &str, model: &str) -> Option<ModelCapabilities> {
-        self.route(provider, model).map(|route| route.capabilities)
+        Ok(route)
     }
 }

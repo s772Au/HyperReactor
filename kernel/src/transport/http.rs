@@ -19,7 +19,7 @@
 //! cancellation logic can be exercised with an in-memory backend.
 
 use super::{
-    CancelToken, EventSink, ModelRequest, ModelTransport, ProviderConfig, PumpOptions, Secret,
+    CancelToken, DispatchRequest, EventSink, ModelRequest, ModelTransport, ProviderConfig, PumpOptions, Secret,
     StreamEnd, TransportError, TransportEvent, pump,
     request::{Body, dispatch_body},
     sanitize,
@@ -61,7 +61,7 @@ impl HttpRequest {
             accept: provider
                 .accept_event_stream
                 .then(|| "text/event-stream".to_owned()),
-            body: serde_json::to_string(&body)
+            body: super::dispatch::encode(&body)
                 .map_err(|_| HttpFailure::other("cannot encode request"))?,
         })
     }
@@ -556,6 +556,20 @@ impl ModelTransport for HttpTransport {
     }
 
     fn stream_into(&self, req: ModelRequest, cancel: CancelToken, sink: EventSink) {
+        self.stream_dispatch(req.into(), cancel, sink);
+    }
+
+    fn supports_shared_dispatch(&self, _provider: &str, _model: &str) -> bool {
+        // Built-in HTTP serializes shared URL slots directly into its body.
+        true
+    }
+
+    fn check_dispatch(&self, req: &mut DispatchRequest) -> Result<(), String> {
+        // dispatch_body checks route, effort, tools and output cap, not input.
+        self.check_request(&req.request)
+    }
+
+    fn stream_dispatch(&self, req: DispatchRequest, cancel: CancelToken, sink: EventSink) {
         let worker = Worker {
             provider: self.provider.clone(),
             authorization: self.authorization.clone(),
@@ -589,7 +603,7 @@ struct Worker {
 }
 
 impl Worker {
-    fn run(self, request: ModelRequest, cancel: CancelToken, sink: EventSink) {
+    fn run(self, request: DispatchRequest, cancel: CancelToken, sink: EventSink) {
         let counters = &self.lanes.counters;
         Counters::bump(&counters.requests);
         if cancel.is_cancelled() {
@@ -598,7 +612,7 @@ impl Worker {
             cancel.acknowledge();
             return;
         }
-        let body = match dispatch_body(&self.provider, &request) {
+        let mut body = match dispatch_body(&self.provider, &request.request) {
             Ok(body) => body,
             Err(e) => {
                 let error = self.authorization.scrub_error(e).to_string();
@@ -627,6 +641,7 @@ impl Worker {
         // Serialize only after admission, then release the original request
         // before waiting for the server. Cancellation during encoding must
         // still prevent the backend from opening.
+        body.input.images = Some(&request.images);
         let post = HttpRequest::encode(&self.provider, &self.authorization, body);
         drop(request);
         let hook = self.arm(&lease, &cancel);

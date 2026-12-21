@@ -29,7 +29,7 @@ use crate::{
     inference::Protocol,
     prompt::{self, Block, CachePoint, Feed, Kind, Recipe, Sample},
     timing::{ImageLoad, Timing},
-    transport::{InputModality, ModelCapabilities, ModelRequest},
+    transport::{DispatchRequest, ImageSlots, InputModality, ModelCapabilities, ModelRequest},
 };
 use crate::media::frame::Annotation;
 use serde_json::{Value, json};
@@ -343,8 +343,8 @@ pub enum AssemblyError {
 
 /// What one round sends.
 #[derive(Debug)]
-pub struct Assembled {
-    pub request: ModelRequest,
+pub struct Assembled<R = ModelRequest> {
+    pub request: R,
     /// Number of content blocks in the trailing user message the request
     /// carries. Only this count is needed by round.assembled; keeping a second
     /// owned copy of a multi-megabyte image suffix here forced a deep clone of
@@ -870,6 +870,20 @@ pub(crate) fn host_model_defaults(config: &super::config::HostConfig) -> (Option
 /// Build the request of one model round. The turn is still owned by the round
 /// table; the caller opens the kernel stream right after.
 pub fn assemble(host: &Host, round: &RoundState, now: u64) -> Result<Assembled, AssemblyError> {
+    assemble_with(host, round, now, false, DispatchRequest::into_owned)
+}
+
+/// The public assembly API still returns complete, independently owned JSON.
+/// The host can instead hand immutable image slots to an HTTP worker.
+pub(super) fn assemble_dispatch(
+    host: &Host, round: &RoundState, now: u64,
+) -> Result<Assembled<DispatchRequest>, AssemblyError> {
+    assemble_with(host, round, now, true, std::convert::identity)
+}
+
+fn assemble_with<R>(
+    host: &Host, round: &RoundState, now: u64, allow_shared: bool, finish: impl FnOnce(DispatchRequest) -> R,
+) -> Result<Assembled<R>, AssemblyError> {
     let turn = round.turn.as_ref().ok_or(AssemblyError::NoRecipe)?;
     let transport = host.model.as_ref().ok_or(AssemblyError::NoModel)?;
     let recipe = turn.recipe.as_ref().ok_or(AssemblyError::NoRecipe)?;
@@ -891,6 +905,11 @@ pub fn assemble(host: &Host, round: &RoundState, now: u64) -> Result<Assembled, 
         .or(host_max_output);
     let effort = turn.profile().effort;
     let protocol = turn.profile().protocol;
+    // Decide before touching image inputs. Only built-in HTTP (or a router
+    // whose selected route opted in) receives placeholder slots; custom/other
+    // transports assemble complete owned URLs directly, as they did before
+    // shared HTTP serialization existed. No slots are built then restored.
+    let shared_images = allow_shared && transport.supports_shared_dispatch(&provider, &model);
     let route = format!("{provider}/{model}");
     // Resolve the route before any input is prepared or any stream is opened.
     // A mismatch is refused here and never silently falls back to a default
@@ -928,11 +947,11 @@ pub fn assemble(host: &Host, round: &RoundState, now: u64) -> Result<Assembled, 
         host.staged_for_round(source, round.version.get()),
         host.scene().generation,
     );
-    let view_urls: std::collections::HashSet<String> = if view_active {
+    let view_urls: std::collections::HashSet<&str> = if view_active {
         prepared
             .get(view_feed_id)
             .and_then(|block| match &block.sample {
-                PreparedSample::Images(images) => Some(images.iter().map(|image| image.url.clone()).collect()),
+                PreparedSample::Images(images) => Some(images.iter().map(|image| image.url.as_str()).collect()),
                 _ => None,
             })
             .unwrap_or_default()
@@ -1019,7 +1038,7 @@ pub fn assemble(host: &Host, round: &RoundState, now: u64) -> Result<Assembled, 
     // images. The latency recorder at commit uses the same final image load.
     let mut load = expected_image_load(recipe, &prepared, &unsupported_notes);
     let mut attempts = 0u8;
-    let (body, input, tools, suffix_blocks, commit_suffix, image_load, report, degradations) = loop {
+    let (body, input, tools, suffix_blocks, commit_suffix, image_load, report, degradations, slots) = loop {
         attempts += 1;
         let key = host
             .latency
@@ -1058,8 +1077,7 @@ pub fn assemble(host: &Host, round: &RoundState, now: u64) -> Result<Assembled, 
                     Kind::Frames => {
                         let is_view_feed = feed.id == view_feed_id;
                         let shared_block = prepared.get_shared(feed.id);
-                        let block = prepared.get(feed.id);
-                        match block.map(|block| &block.sample) {
+                        match shared_block.as_ref().map(|block| &block.sample) {
                             Some(PreparedSample::Images(images)) if !images.is_empty() => {
                                 let block_max_age_us = config_ref
                                     .and_then(|config| config.input.blocks.get(feed.id as usize))
@@ -1107,15 +1125,29 @@ pub fn assemble(host: &Host, round: &RoundState, now: u64) -> Result<Assembled, 
                                 } else {
                                 observation = true;
                                 let urls =
-                                    images.iter().enumerate().map(|(index, image)| {
-                                        let url = image.url.clone();
-                                        // Remember the exact moved allocation: suffix_parts
-                                        // recovers this prepared origin O(1) without comparing
-                                        // multi-hundred-KB data URLs byte-for-byte.
-                                        if !url.is_empty() && let Some(source) = &shared_block {
-                                            resolved_origins.insert(url.as_ptr() as usize, ImageOrigin { source: Arc::clone(source), image_index: index });
+                                    (0..images.len()).map(|index| {
+                                        let source = shared_block.as_ref().expect("matched image block");
+                                        if shared_images {
+                                            // The prompt builder moves each String unchanged.
+                                            // Reserve a distinct live allocation, without copying
+                                            // any image bytes. Never match a placeholder by value.
+                                            let token = String::with_capacity(1);
+                                            resolved_origins.insert(token.as_ptr() as usize, ImageOrigin {
+                                                source: Arc::clone(source), image_index: index,
+                                            });
+                                            token
+                                        } else {
+                                            // Compatibility path: own the URL now, exactly like
+                                            // the pre-slots assembly. Prompt moves it back to
+                                            // suffix_parts; no later restoration is needed.
+                                            let url = images[index].url.clone();
+                                            if !url.is_empty() {
+                                                resolved_origins.insert(url.as_ptr() as usize, ImageOrigin {
+                                                    source: Arc::clone(source), image_index: index,
+                                                });
+                                            }
+                                            url
                                         }
-                                        url
                                     }).collect::<Vec<_>>();
                                 let video = feed.id & crate::prompt::CAPTURE_FEED_ID_OFFSET == 0
                                     && config_ref.is_some_and(|config| {
@@ -1248,10 +1280,14 @@ pub fn assemble(host: &Host, round: &RoundState, now: u64) -> Result<Assembled, 
         let mut parts = suffix_index
             .map(|index| suffix_parts(&mut input[index], &prepared, &mut resolved_origins))
             .unwrap_or_default();
+        // Fail closed if a future prompt builder drops or clones a token.
+        if !resolved_origins.is_empty() {
+            return Err(AssemblyError::WrongKind);
+        }
         if view_active {
             for part in parts.iter_mut() {
-                if let SuffixPart::Image { url, ephemeral, .. } = part {
-                    *ephemeral = view_urls.contains(url);
+                if let SuffixPart::Image { url, origin, ephemeral, .. } = part {
+                    *ephemeral = view_urls.contains(origin.as_ref().map_or(url.as_str(), AsRef::as_ref));
                 }
             }
         }
@@ -1374,12 +1410,6 @@ pub fn assemble(host: &Host, round: &RoundState, now: u64) -> Result<Assembled, 
             .key(&model, &provider, effort, protocol, image_load);
         if final_key.image_tier == key.image_tier || attempts >= 8 {
             // A retry rebuilds this suffix. Materialize only the final one.
-            // Build the outgoing trailing user message once. The request gets
-            // that owned value by move; only the commit history needs a second
-            // owner, so one clone replaces the former two deep copies (the
-            // previous code also kept a third, unused `suffix` copy in
-            // Assembled). Ephemeral views build their shorter commit suffix
-            // separately and move the outgoing message directly into input.
             // Lazy history snapshot: capture only small text/metadata and cheap
             // Arc prepared-block origins. Materialization at commit clones own
             // strings into a fresh Value; no multi-megabyte deep copy sits here.
@@ -1393,10 +1423,9 @@ pub fn assemble(host: &Host, round: &RoundState, now: u64) -> Result<Assembled, 
             } else {
                 CommitSuffix::from_parts(parts.iter(), None)
             };
-            // Outgoing message owns moved URLs from the parts; history obtains
-            // fresh independent strings from the immutable prepared snapshot
-            // only when the round commits.
-            let suffix_value = suffix_item(parts);
+            // Record final positions after trimming and annotation insertion.
+            let mut slots = ImageSlots::new(suffix_index.unwrap_or_default());
+            let suffix_value = suffix_item(parts, &mut slots, shared_images);
             let suffix_blocks = suffix_value
                 .as_ref()
                 .and_then(|item| item["content"].as_array())
@@ -1412,7 +1441,7 @@ pub fn assemble(host: &Host, round: &RoundState, now: u64) -> Result<Assembled, 
                     }
                 }
             }
-            break (body, input, tools, suffix_blocks, commit_suffix, image_load, report, degradations);
+            break (body, input, tools, suffix_blocks, commit_suffix, image_load, report, degradations, slots);
         }
         load = image_load;
     };
@@ -1430,11 +1459,12 @@ pub fn assemble(host: &Host, round: &RoundState, now: u64) -> Result<Assembled, 
     };
     // Provider rules (model/effort whitelists and the output cap) are checked
     // before the stream opens; nothing is sent to a mismatched endpoint.
-    if let Err(reason) = transport.check_request(&request) {
+    let mut request = DispatchRequest::new(request, slots);
+    if let Err(reason) = transport.check_dispatch(&mut request) {
         return Err(AssemblyError::RouteRejected(reason));
     }
     Ok(Assembled {
-        request,
+        request: finish(request),
         suffix_blocks,
         commit_suffix,
         image_load,
@@ -1562,6 +1592,15 @@ struct ImageOrigin {
     image_index: usize,
 }
 
+impl AsRef<str> for ImageOrigin {
+    fn as_ref(&self) -> &str {
+        let PreparedSample::Images(images) = &self.source.sample else {
+            unreachable!("image origins are created only for prepared images")
+        };
+        &images[self.image_index].url
+    }
+}
+
 impl SuffixPart {
     fn budget(&self) -> Part {
         match self {
@@ -1635,10 +1674,8 @@ fn suffix_parts(item: &mut Value, prepared: &RoundInputs<'_>, resolved_origins: 
             }),
             "input_image" => {
                 let url = take_string(&mut part, "image_url")?;
-                // Primary path: pointer of the exact String buffer cloned into
-                // the prompt and moved back here. This is identity of our own
-                // allocation, not a content heuristic. Fallback keeps the old
-                // nth-occurrence URL rule for any image not injected by resolve.
+                // Recover the exact moved token. Literal images still follow
+                // the old nth-occurrence matching rule.
                 let ptr_origin = resolved_origins.remove(&(url.as_ptr() as usize)).and_then(|origin| {
                     let PreparedSample::Images(images) = &origin.source.sample else { return None; };
                     let image = images.get(origin.image_index)?;
@@ -1667,7 +1704,7 @@ fn suffix_parts(item: &mut Value, prepared: &RoundInputs<'_>, resolved_origins: 
         })
         .collect()
 }
-fn suffix_item(parts: Vec<SuffixPart>) -> Option<Value> {
+fn suffix_item(parts: Vec<SuffixPart>, slots: &mut ImageSlots, shared_images: bool) -> Option<Value> {
     if parts.is_empty() {
         return None;
     }
@@ -1676,7 +1713,10 @@ fn suffix_item(parts: Vec<SuffixPart>) -> Option<Value> {
         match part {
             SuffixPart::Text { text, .. } | SuffixPart::Notice { text } => content.push(json!({"type":"input_text","text":text})),
             SuffixPart::Audio { url } => content.push(prompt::audio_part(url)),
-            SuffixPart::Image { url, annotations, .. } => {
+            SuffixPart::Image { url, annotations, origin, .. } => {
+                if shared_images && url.is_empty() && let Some(origin) = origin {
+                    slots.push(content.len(), origin.as_ref().len(), origin);
+                }
                 content.push(prompt::image_part(url));
                 if let Some(text) = annotation_text(&annotations) {
                     content.push(json!({"type":"input_text","text":text}));
@@ -1832,7 +1872,7 @@ fn apply_image_budget(
         SuffixPart::Text { .. } | SuffixPart::Notice { .. } | SuffixPart::Audio { .. } => 0,
     };
     let image_bytes = |part: &SuffixPart| match part {
-        SuffixPart::Image { url, .. } => url.len() as u64,
+        SuffixPart::Image { url, origin, .. } => origin.as_ref().map_or(url.as_str(), AsRef::as_ref).len() as u64,
         SuffixPart::Text { .. } | SuffixPart::Notice { .. } | SuffixPart::Audio { .. } => 0,
     };
     let count = |parts: &[SuffixPart]| parts.iter().filter(|p| p.is_image()).count() as u64;
@@ -2036,7 +2076,7 @@ mod tests {
         ]);
         let mut body = Profile::default().request(Value::Array(vec![message]), vec![]);
         let parts = suffix_parts(&mut body["input"][0], &view, &mut HashMap::new());
-        let content = &suffix_item(parts).unwrap()["content"];
+        let content = &suffix_item(parts, &mut ImageSlots::default(), false).unwrap()["content"];
         assert_eq!(content[0]["image_url"].as_str().unwrap().as_ptr(), allocation);
         for (i, label) in [(1, "frame-2"), (3, "frame-1"), (6, "frame-3")] {
             assert!(content[i]["text"].as_str().unwrap().contains(label));

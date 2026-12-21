@@ -17,6 +17,10 @@
 //! * `ureq_backend` — the ureq implementation of the backend (feature `ureq`).
 //! * [`testing`] — scripted transport for end-to-end tests.
 
+mod dispatch;
+#[doc(hidden)]
+pub use dispatch::DispatchRequest;
+pub(crate) use dispatch::ImageSlots;
 mod events;
 mod http;
 mod pump;
@@ -168,6 +172,28 @@ impl TransportEvent {
 /// forget, so no event can reach the host without being counted and announced.
 pub trait ModelTransport {
     fn stream_into(&self, req: ModelRequest, cancel: CancelToken, sink: EventSink);
+
+    /// Whether this route can consume shared prepared-image slots during
+    /// preflight and serialization. Only routes that explicitly opt in receive
+    /// them; everything else is assembled with complete owned strings from the
+    /// start, avoiding placeholder creation followed by materialization.
+    #[doc(hidden)]
+    fn supports_shared_dispatch(&self, _provider: &str, _model: &str) -> bool {
+        false
+    }
+
+    /// Host-only preflight. A custom transport must see all bytes even when
+    /// it inspects the input during validation, before durable dispatch.
+    #[doc(hidden)]
+    fn check_dispatch(&self, req: &mut DispatchRequest) -> Result<(), String> {
+        self.check_request(req.materialize())
+    }
+
+    /// Backwards-compatible dispatch for transports expecting owned JSON.
+    #[doc(hidden)]
+    fn stream_dispatch(&self, req: DispatchRequest, cancel: CancelToken, sink: EventSink) {
+        self.stream_into(req.into_owned(), cancel, sink);
+    }
 
     /// The same stream for a caller that only collects events: nothing is
     /// counted, nothing is announced, and closing is not reported. The host
