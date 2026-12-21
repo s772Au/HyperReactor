@@ -2,7 +2,7 @@
 
 [English](README.md) · [设计缘起与取舍](docs/DESIGN-COMPASS.md) · [文档](docs/README.md) · [路线图](ROADMAP.md) · [参与开发](CONTRIBUTING.md)
 
-**一个用 Rust 实现的常驻 Agent Harness。** 它让程序和模型在同一套规则下并发观察、推理和行动。可以独立运行，也可以接入外部智能体。早期 Alpha，优先验证 Windows，Apache-2.0。
+**一个用 Rust 实现的常驻 Agent Harness。** 它让程序和模型在同一套规则下并发观察、推理和行动。当前版本可独立运行。与外部智能体的协作仍在研究中，尚未集成。早期 Alpha，优先验证 Windows，Apache-2.0。
 
 ## 上一轮还没结束，下一轮能不能已经开始？
 
