@@ -2,7 +2,7 @@
 
 [简体中文](README.zh-CN.md) · [Why this design](docs/PHILOSOPHY.md) · [Documentation](docs/README.md) · [Roadmap](ROADMAP.md) · [Contribute](CONTRIBUTING.md)
 
-**A Rust runtime for agents that keep observing and acting while a model is still thinking.** HyperReactor runs as a standalone agent harness or alongside another agent. Early alpha · Windows-first · Apache-2.0
+**A Rust runtime for agents that keep observing and acting while a model is still thinking.** HyperReactor runs as a standalone agent harness. Coordination with external agents is a research direction, not yet integrated. Early alpha · Windows-first · Apache-2.0
 
 ## What starts the next turn?
 
