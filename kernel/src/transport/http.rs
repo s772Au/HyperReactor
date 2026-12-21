@@ -559,6 +559,11 @@ impl ModelTransport for HttpTransport {
         self.stream_dispatch(req.into(), cancel, sink);
     }
 
+    fn supports_shared_dispatch(&self, _provider: &str, _model: &str) -> bool {
+        // Built-in HTTP serializes shared URL slots directly into its body.
+        true
+    }
+
     fn check_dispatch(&self, req: &mut DispatchRequest) -> Result<(), String> {
         // dispatch_body checks route, effort, tools and output cap, not input.
         self.check_request(&req.request)

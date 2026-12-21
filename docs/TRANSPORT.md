@@ -73,7 +73,8 @@ HTTP 和路由发送前还会检查工具策略。若 `send_tools=false`，请�
 
 - 对内置 HTTP 传输和指向它的 `ModelRouter`，宿主只移交当前请求所需的快照引用。HTTP 工作线程取得 lane 后直接读取对应的 URL，生成完整且独立的请求体。取消在开始编码前或编码期间发生，仍由原有取消检查阻止打开后端。没有跨轮可修改缓冲池，保留一个图像引用可能使整个原始块存活到编码或提交完成。
 - 仅共享 URL 使用私有的 `ImageFormatter`。先检查每个字节，无控制字符、引号、反斜杠的 ASCII 可直接写出。其他输入走 serde_json 的字符串转义。预分配上限 16 MiB 仅控制初始容量，超出仍按需增长。无共享图像继续使用普通编码。
-- 公开的 `assemble` 和 `build_body` 仍可取得完整独立的值。已有自定义 `ModelTransport` 默认在 `check_request` 前取得拥有全部字符串的请求，随后照常调用 `stream_into`。包裹 HTTP 的透传层若只实现旧方法，会走兼容路径。只有预检和派发都正确转交内部请求时才能保留共享，检查内容的自定义策略应继续使用拥有完整数据的默认路径。
+- 公开的 `assemble` 和 `build_body` 仍可取得完整独立的值。是否使用共享槽由路由能力在组装前决定：`ModelTransport::supports_shared_dispatch(provider, model)` 默认 `false`；内置 `HttpTransport` 返回 `true`，`ModelRouter` 仅在其选中的路由返回 `true` 时透传该能力。默认/自定义传输（包括拥有完整请求的 `stream_into` 实现）因此从一开始就组装完整 owned URL 字符串，不创建占位槽，也不在 `check_request`/`stream_into` 前还原。
+- 兼容路径仍保留在 `DispatchRequest` 的默认 `check_dispatch`/`stream_dispatch` 中：若调用方显式构造带槽的内部 dispatch 并交给未声明能力的传输，默认实现会先 materialize 再调用原有 `check_request`/`stream_into`，不会丢失内容。但宿主不会为这类传输创建槽。自定义透传层若要保留 HTTP 共享优化，必须显式覆写 `supports_shared_dispatch` 返回真，并同时正确转交 `check_dispatch`/`stream_dispatch`；未覆写的透传层只走完整 owned 兼容路径（正确但无共享收益）。检查内容/自定义策略应保持默认 `false`。
 - 历史提交仍从本轮快照独立生成，临时视图的省略规则不变。历史前缀、图像采集、JPEG 编码、网络和供应商推理未因此免除开销。原 `bench_host` 的 M3 终点在自定义传输入口，不能用于推断 HTTP 序列化成本。
 
 回归见 `transport::dispatch::tests` 与 `tests/http_image_delivery.rs`。后者在 HTTP 编码前替换现场图像，验证字节预算、同 URL 不同标注、下一轮历史和替换后的新图。

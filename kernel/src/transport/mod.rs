@@ -173,6 +173,15 @@ impl TransportEvent {
 pub trait ModelTransport {
     fn stream_into(&self, req: ModelRequest, cancel: CancelToken, sink: EventSink);
 
+    /// Whether this route can consume shared prepared-image slots during
+    /// preflight and serialization. Only routes that explicitly opt in receive
+    /// them; everything else is assembled with complete owned strings from the
+    /// start, avoiding placeholder creation followed by materialization.
+    #[doc(hidden)]
+    fn supports_shared_dispatch(&self, _provider: &str, _model: &str) -> bool {
+        false
+    }
+
     /// Host-only preflight. A custom transport must see all bytes even when
     /// it inspects the input during validation, before durable dispatch.
     #[doc(hidden)]
