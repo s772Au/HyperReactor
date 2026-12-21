@@ -55,9 +55,9 @@ pub struct ObsEvent {
 | `round.assembled` | `blocks` 等（仅记录） | 组装完成时刻 |
 | `round.first_token` | — | 首 token 时刻与时延样本 |
 | `round.first_action` | — | 首动作时刻与时延样本 |
-| `round.committed` | `branch` | 提交时刻与分支标识 |
+| `round.committed` | `branch`、`effects`、`effect_ledger{queued,dispatched,applied,rejected,uncertain}` | 提交时刻与分支标识；`effects` 保持既有语义=本轮 `dispatched` 数，`effect_ledger` 为本轮自身实际计数快照（additive，见下） |
 | `round.finished` | `outcome`、归属字段同上 | 结束时刻与结果；移出在途；**轮次结束**（不等同于提交或设备回执） |
-| `round.aborted` | `reason`、归属字段同上 | 中止时刻与取消原因；移出在途；记入取消列表 |
+| `round.aborted` | `reason`、归属字段同上；宿主模型轮失败/无 turn 中止路径带 `effect_ledger{queued,dispatched,applied,rejected,uncertain}` | 中止时刻与取消原因；移出在途；记入取消列表；`effect_ledger` 是轮移除前已结算的实际计数快照（additive，见下） |
 | `effect.queued` | `effect_id`、`op`；宏步骤另带归属字段 | 建立效果记录；直属轮效果数 +1，派生效果只计入直接父轮的 `derived_effects` |
 | `effect.dispatched` | `effect_id`、`op`、`ticket`（派发后）；宏步骤另带归属字段 | 派发时刻与设备票据 |
 | `effect.applied` | `effect_id`、`op`、`ticket`；宏步骤另带归属字段 | 设备确认时刻；设备提交时延样本；点击与填入成功数 +1；**设备结束** |
@@ -77,6 +77,8 @@ pub struct ObsEvent {
 | `estop` | `reason`、`source` | 紧急停止计数与最近一次 |
 
 未知 `kind` 只计入 `counts.events`，不做任何解释。
+
+**轮次效果账本快照（additive）：** `round.committed` 与模型轮的 `round.aborted`（经 `fail_round` / `abort_round_without_turn` 结束的路径）附带 `effect_ledger` 对象，五个计数均为**该轮自身**的 `EffectLedger` 快照：`queued`（本轮曾排队的直属效果总数）、`dispatched`（实际交给设备桥/宿主输出的效果数）、`applied`（设备/宿主报告 applied）、`rejected`、`uncertain`。快照在轮账本完成本次派发/终态更新之后、轮从表移除之前取得，所以迟到 `round.aborted` 可携带 `applied>0`：**aborted 不等于没有副作用，也不代表 applied 已撤销**。既有 `effects` 键语义保持不变：`round.committed.effects` 仍只等于本轮 `dispatched`（不是本轮 applied，也不是同期其它轮的效果总数），`round.aborted` 的 `effects` 键未新增；审计者应将各轮 `effect_ledger.applied/rejected/uncertain` 按轮相加来核对实际设备效果，而不能只合计 `round.committed.effects`。账本只计直属轮效果，不含宏派生效果；它不是设备收据，不做 receipt linking/跨崩溃持久化，`effect_id` 是轮内局部编号，归属需按事件 `round` + 设备 `ticket`/日志联合核对（同一 `effect_id` 可在多个轮出现）。程序轮 / `round.finished` 当前不承诺带该字段，以实际事件数据为准。
 
 **直属效果与派生效果分账。** 一轮 Model/Program 自己排队的效果事件带 `round`，键是 `(round, effect_id)`，面板按 `round` 显示所属分支。宏步骤提交的效果跑在宏自己的本地内核 stream 上，没有自己的宿主轮次：`round` 保持 `null`，绝不能伪造成父轮，否则轮次的首动作/提交/结束会被污染。它们改用归属字段 `origin:"macro_step"`、`root_round`（根轮）、`parent_round`（直接父轮）、`invocation`、`step`、`effect_id`（调用内从 1 起单调递增的局部序号：同一次调用内每个新接受的效果都取下一个整数，前一效果终结后绝不复用、不回退；只有不同调用/重试/并发宏之间才可重复从 1 起，并由 `invocation`/`stream` 隔离）、`step_ticket`（宏运行器步骤票据）、`stream:[kernel,sequence]`（唯一内核流）与设备 `ticket`（dispatch/applied/rejected/uncertain 时）。同一调用内的同一效果在队列/派发/终态之间按 `(invocation, effect_id, step)` 合并，键字符串为 `macro:<invocation>:<effect_id>:<step>`；并发宏的相同局部 `effect_id` 因 `invocation` 与 `stream` 不同绝不合并。
 只有**既没有 `round`、也没有 `invocation` 归属**的效果事件才是未归属事件：不与任何条目合并，各自成为一条 `anon:N` 并计入 `counts.effects_without_round`。带宏归属的 `round=null` 事件不计入这个异常计数。`summary.effects`/`Projection` 中每个宏效果一条记录，`origin`、`derived`、`root_round`、`parent_round`、`invocation`、`step`、`step_ticket`、`stream`、`ticket` 与状态一起输出；`RoundView.effects` 是该轮直属与派生之和，另用 `direct_effects` 与 `derived_effects` 分开计数，派生效果只加在其直接父轮上，任何聚合只数一次。`counts.effects_*` 与 `counts.actions` 仍按事件各计一次，不因同时归属父轮而重复。
