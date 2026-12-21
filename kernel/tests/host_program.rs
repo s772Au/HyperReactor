@@ -33,6 +33,26 @@ use std::time::{Duration, Instant};
 
 const NOW: u64 = 1_000_000;
 const MS: u64 = 1_000;
+/// Real-time ceiling for a test waiting on a worker, pump, or device thread.
+/// Simulated time is separate: a loaded machine may delay a thread far past
+/// a few hundred host steps, so completion conditions are bounded by wall
+/// time with an explicit failure instead of a fixed iteration count.
+const WAIT_LIMIT: Duration = Duration::from_secs(20);
+
+fn wait_condition(what: &str, mut ready: impl FnMut() -> bool) {
+    let deadline = Instant::now() + WAIT_LIMIT;
+    loop {
+        if ready() {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "{what} did not become true within the {}s bounded real wait",
+            WAIT_LIMIT.as_secs()
+        );
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
 
 #[derive(Debug, Clone, PartialEq)]
 struct Entry {
@@ -186,11 +206,15 @@ impl World {
         let clock = Arc::new(ManualClock::new(NOW));
         deps.clock = clock.clone();
         let mut host = Host::new(config, deps);
-        // The device pump delivers the first scene reading.
-        for _ in 0..500 {
-            if host.scene().observed {
-                break;
-            }
+        // The device pump delivers the first scene reading. Wait for the
+        // observed condition on real time rather than a short fixed step count.
+        let scene_deadline = Instant::now() + WAIT_LIMIT;
+        while !host.scene().observed {
+            assert!(
+                Instant::now() < scene_deadline,
+                "the host did not observe the scene within the {}s bounded real wait",
+                WAIT_LIMIT.as_secs()
+            );
             host.step(NOW);
             std::thread::sleep(Duration::from_millis(1));
         }
@@ -238,36 +262,37 @@ impl World {
     }
 
     /// Step until `expected` program entries were logged. Program bodies run
-    /// on their own threads, so the count is reached asynchronously. `max` is
-    /// a step count, and every step waits a millisecond, so it is also a wall
-    /// clock bound. Exhausting it is a failure, never a silent return.
-    fn pump_until_entries(&mut self, expected: usize, max: usize) {
-        for _ in 0..max {
-            if self.entries().len() >= expected {
-                return;
-            }
+    /// on their own threads, so the count is reached asynchronously; bound
+    /// the wait by real time and fail explicitly instead of by a step count.
+    fn pump_until_entries(&mut self, expected: usize) {
+        let deadline = Instant::now() + WAIT_LIMIT;
+        while self.entries().len() < expected {
+            assert!(
+                Instant::now() < deadline,
+                "waited {}s bounded real time for {expected} program entries, saw {}",
+                WAIT_LIMIT.as_secs(),
+                self.entries().len()
+            );
             let now = self.clock.advance(100);
             self.host.step(now);
             std::thread::sleep(Duration::from_millis(1));
         }
-        panic!(
-            "waited {max} steps for {expected} program entries, saw {}",
-            self.entries().len()
-        );
     }
 
-    /// Step until an event of `kind` was emitted. The same bound and the same
-    /// failure as [`World::pump_until_entries`].
-    fn pump_until_event(&mut self, kind: EventKind, max: usize) {
-        for _ in 0..max {
-            if !self.events(kind.clone()).is_empty() {
-                return;
-            }
+    /// Step until an event of `kind` was emitted; same bounded real-time
+    /// contract and explicit failure as [`World::pump_until_entries`].
+    fn pump_until_event(&mut self, kind: EventKind) {
+        let deadline = Instant::now() + WAIT_LIMIT;
+        while self.events(kind.clone()).is_empty() {
+            assert!(
+                Instant::now() < deadline,
+                "waited {}s bounded real time for a {kind:?} event",
+                WAIT_LIMIT.as_secs()
+            );
             let now = self.clock.advance(100);
             self.host.step(now);
             std::thread::sleep(Duration::from_millis(1));
         }
-        panic!("waited {max} steps for a {kind:?} event");
     }
 
     fn entries(&self) -> Vec<Entry> {
@@ -372,7 +397,7 @@ fn latest_keeps_only_the_newest_event_and_ordered_keeps_the_order() {
     }
     // The first event has to be running before the later ones land: wait for
     // the condition, not for a number of steps.
-    world.pump_until_entries(1, 5_000);
+    world.pump_until_entries(1);
     // Two ordered events on the other lane.
     world.host.deliver(
         Event::Signal {
@@ -386,7 +411,7 @@ fn latest_keeps_only_the_newest_event_and_ordered_keeps_the_order() {
         },
         NOW + 5,
     );
-    world.pump_until_entries(2, 5_000);
+    world.pump_until_entries(2);
 
     let started = world.entries();
     assert_eq!(started.len(), 2, "one Latest event and one Ordered event run");
@@ -395,7 +420,7 @@ fn latest_keeps_only_the_newest_event_and_ordered_keeps_the_order() {
 
     // Open the gate: the queued events follow in order.
     world.gate.store(true, Ordering::SeqCst);
-    world.pump_until_entries(4, 5_000);
+    world.pump_until_entries(4);
     world.pump(20);
     let entries = world.entries();
     let latest_events: Vec<u64> = entries
@@ -441,7 +466,7 @@ fn a_periodic_latest_lane_keeps_only_the_newest_slot() {
     world.pump_until(NOW);
     // The first round has to be running before the later fires land: wait for
     // the condition, not for a number of steps.
-    world.pump_until_entries(1, 2_000);
+    world.pump_until_entries(1);
     world.pump_until(NOW + 100 * MS);
     world.pump_until(NOW + 200 * MS);
     world.pump(4);
@@ -454,7 +479,7 @@ fn a_periodic_latest_lane_keeps_only_the_newest_slot() {
         world.entries()
     );
     world.gate.store(true, Ordering::SeqCst);
-    world.pump_until_entries(2, 2_000);
+    world.pump_until_entries(2);
     // Let everything that can still start, start: the trigger is exhausted
     // after three fires, so the count is final.
     world.pump(60);
@@ -487,11 +512,11 @@ fn predict_runs_two_at_a_time_and_never_more() {
             NOW,
         );
     }
-    world.pump_until_entries(2, 5_000);
+    world.pump_until_entries(2);
     assert_eq!(world.entries().len(), 2, "the entry allows two at a time");
     assert_eq!(world.peak.load(Ordering::SeqCst), 2);
     world.gate.store(true, Ordering::SeqCst);
-    world.pump_until_entries(4, 5_000);
+    world.pump_until_entries(4);
     assert_eq!(world.entries().len(), 4, "the queued two follow");
     assert_eq!(world.peak.load(Ordering::SeqCst), 2, "never more than two");
 }
@@ -530,7 +555,7 @@ fn reset_is_refused_without_authorization_and_exclusive_with_it() {
             NOW,
         );
     }
-    world.pump_until_entries(2, 5_000);
+    world.pump_until_entries(2);
     assert_eq!(world.entries().len(), 2);
     world.host.deliver(
         Event::Signal {
@@ -547,7 +572,7 @@ fn reset_is_refused_without_authorization_and_exclusive_with_it() {
     world.pump(4);
     assert_eq!(world.entries().len(), 2, "reset waits for the in-flight calls");
     world.gate.store(true, Ordering::SeqCst);
-    world.pump_until_entries(4, 5_000);
+    world.pump_until_entries(4);
     let entries = world.entries();
     let order: Vec<&str> = entries.iter().map(|entry| entry.function).collect();
     assert_eq!(
@@ -569,7 +594,7 @@ fn a_once_trigger_keeps_a_long_program_running_and_producing_effects() {
     config.lifecycle.renew_mode = RenewMode::Auto;
     let handle = world.register(0, config).unwrap();
     world.pump_until(NOW + 1_000 * MS);
-    world.pump_until_entries(2, 2_000);
+    world.pump_until_entries(2);
     assert!(
         world.entries().iter().any(|entry| entry.program == "p18"),
         "the long program started"
@@ -591,16 +616,23 @@ fn a_once_trigger_keeps_a_long_program_running_and_producing_effects() {
         .host
         .kernel_mut()
         .revoke(None, handle, Rights::RUN, |_, _, _| true));
-    for _ in 0..400 {
-        let done = world
-            .events(EventKind::ProgramFinished)
-            .into_iter()
-            .any(|event| event.data["status"] == json!("cancelled"));
-        if done {
-            break;
-        }
-        let now = world.clock.advance(100);
-        world.host.step(now);
+    // Wait on real time at one simulated instant: a loaded worker must not
+    // be detached merely because host steps ran faster than it was scheduled.
+    let cancel_now = world.clock.now();
+    let finish_deadline = Instant::now() + WAIT_LIMIT;
+    while !world
+        .events(EventKind::ProgramFinished)
+        .iter()
+        .any(|event| event.data["status"] == json!("cancelled"))
+    {
+        assert!(
+            Instant::now() < finish_deadline,
+            "the revoked long program did not report a cancelled finish within the {}s bounded real wait; busy={} events={:?}",
+            WAIT_LIMIT.as_secs(),
+            world.host.programs_busy(),
+            world.host.bus().snapshot(0).iter().map(|event| (event.kind.clone(), event.data.clone())).collect::<Vec<_>>()
+        );
+        world.host.step(cancel_now);
         std::thread::sleep(Duration::from_millis(1));
     }
     let finished: Vec<_> = world
@@ -636,7 +668,7 @@ fn revoking_one_caller_does_not_stop_the_other() {
         },
         NOW,
     );
-    world.pump_until_entries(2, 5_000);
+    world.pump_until_entries(2);
     assert_eq!(world.entries().len(), 2);
 
     assert!(world
@@ -816,17 +848,28 @@ fn a_kernel_program_round_runs_through_the_lane_and_reaches_the_device() {
     });
     capture.lifecycle.renew_mode = RenewMode::Auto;
     capture.limits.budget.rpm_class = hyperreactor_kernel::contract::config::RpmClass::Shared;
-    world.register(0, capture).unwrap();
+    let capture_handle = world.register(0, capture).unwrap();
     world.host.deliver(
         Event::Signal {
             name: "cap".to_owned(),
         },
         NOW + 1,
     );
-    for _ in 0..200 {
-        if world.host.rounds().is_empty() {
+    let capture_deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let finished = world
+            .events(EventKind::RoundFinished)
+            .into_iter()
+            .any(|event| event.trigger == Some(capture_handle));
+        if finished && world.host.rounds().is_empty() {
             break;
         }
+        assert!(
+            Instant::now() < capture_deadline,
+            "the builtin capture round did not complete within the 20s bounded real wait; busy={} events={:?}",
+            world.host.programs_busy(),
+            world.host.bus().snapshot(0).iter().map(|event| (event.kind.clone(), event.data.clone())).collect::<Vec<_>>()
+        );
         let now = world.clock.advance(100);
         world.host.step(now);
         std::thread::sleep(Duration::from_millis(1));
@@ -895,10 +938,14 @@ fn a_kernel_program_round_runs_through_the_lane_and_reaches_the_device() {
             .call(&turn, target, CallArgs::from(args), now, |_, _| true, || model)
             .expect("the call reaches the builtin");
         world.host.dispatch(child, world.clock.now());
-        for _ in 0..200 {
-            if world.host.rounds().is_empty() {
-                break;
-            }
+        let settle_deadline = Instant::now() + Duration::from_secs(20);
+        while !world.host.rounds().is_empty() {
+            assert!(
+                Instant::now() < settle_deadline,
+                "the kernel builtin call did not settle within the 20s bounded real wait; busy={} events={:?}",
+                world.host.programs_busy(),
+                world.host.bus().snapshot(0).iter().map(|event| (event.kind.clone(), event.data.clone())).collect::<Vec<_>>()
+            );
             let now = world.clock.advance(100);
             world.host.step(now);
             std::thread::sleep(Duration::from_millis(1));
@@ -964,12 +1011,15 @@ fn a_program_signal_never_starts_a_model_round_without_a_model() {
         },
         NOW + 1,
     );
-    for _ in 0..200 {
-        let now = clock.advance(100);
+    let now = clock.advance(100);
+    let emitted_deadline = Instant::now() + WAIT_LIMIT;
+    while !*seen.lock().unwrap() {
+        assert!(
+            Instant::now() < emitted_deadline,
+            "the program did not emit its signal within the {}s bounded real wait",
+            WAIT_LIMIT.as_secs()
+        );
         host.step(now);
-        if *seen.lock().unwrap() {
-            break;
-        }
         std::thread::sleep(Duration::from_millis(1));
     }
     assert!(*seen.lock().unwrap(), "the program emitted its signal");
@@ -1050,7 +1100,7 @@ fn an_exclusive_instance_is_confirmed_to_end_after_revocation() {
         .revoke(None, handle, Rights::RUN, |_, _, _| true));
     // The invocation ends on its own thread; the host confirms it with an
     // event. Wait for that event.
-    world.pump_until_event(EventKind::ProgramFinished, 5_000);
+    world.pump_until_event(EventKind::ProgramFinished);
     let confirmed = world
         .events(EventKind::ProgramFinished)
         .into_iter()
@@ -1067,17 +1117,22 @@ fn an_exclusive_instance_is_confirmed_to_end_after_revocation() {
 /// The body of a thread program.
 type ProgramBody = Arc<dyn Fn(&mut ProgramCtx) -> Result<(), String> + Send + Sync>;
 
-/// Step until no program round is in flight, or fail after `max` steps.
-fn pump_until_idle(world: &mut World, max: usize) {
-    for _ in 0..max {
-        if world.host.rounds().is_empty() && !world.host.programs_busy() {
-            return;
-        }
+/// Step until no program round is in flight; bounded by real time, not a
+/// fixed step count.
+fn pump_until_idle(world: &mut World) {
+    let deadline = Instant::now() + WAIT_LIMIT;
+    while !world.host.rounds().is_empty() || world.host.programs_busy() {
+        assert!(
+            Instant::now() < deadline,
+            "the host did not become idle within the {}s bounded real wait; rounds={} busy={}",
+            WAIT_LIMIT.as_secs(),
+            world.host.rounds().len(),
+            world.host.programs_busy()
+        );
         let now = world.clock.advance(100);
         world.host.step(now);
         std::thread::sleep(Duration::from_millis(1));
     }
-    panic!("the host is still busy after {max} steps");
 }
 
 #[test]
@@ -1094,8 +1149,8 @@ fn a_warm_pool_creates_no_thread_for_a_new_invocation() {
             },
             NOW + round,
         );
-        world.pump_until_entries(round as usize + 1, 2_000);
-        pump_until_idle(&mut world, 2_000);
+        world.pump_until_entries(round as usize + 1);
+        pump_until_idle(&mut world);
     }
     let after = world.host.program_pool_metrics().expect("the runner has a pool");
     assert_eq!(after.submitted, 20, "twenty invocations went through the pool");
@@ -1131,8 +1186,8 @@ fn a_panicking_program_fails_its_round_once_and_leaves_nothing_running() {
         },
         NOW,
     );
-    world.pump_until_event(EventKind::ProgramFinished, 5_000);
-    pump_until_idle(&mut world, 2_000);
+    world.pump_until_event(EventKind::ProgramFinished);
+    pump_until_idle(&mut world);
     let finished = world.events(EventKind::ProgramFinished);
     assert_eq!(finished.len(), 1, "one terminal state, handed out once");
     assert_eq!(finished[0].data["status"], json!("failed"));
@@ -1161,8 +1216,8 @@ fn a_panicking_program_fails_its_round_once_and_leaves_nothing_running() {
         },
         NOW + 1,
     );
-    world.pump_until_entries(1, 2_000);
-    pump_until_idle(&mut world, 2_000);
+    world.pump_until_entries(1);
+    pump_until_idle(&mut world);
     let metrics = world.host.program_pool_metrics().expect("a pool");
     assert_eq!(metrics.panicked, 1, "the pool counted the panic once");
     assert_eq!(metrics.finished, 2, "both tasks left their bodies");
@@ -1181,15 +1236,15 @@ fn a_cancelled_program_ends_once_and_leaves_nothing_running() {
         },
         NOW,
     );
-    world.pump_until_entries(1, 2_000);
+    world.pump_until_entries(1);
     assert!(world.host.programs_busy(), "the invocation is running");
     // The round is cancelled while its body runs: the pool token follows.
     assert!(world
         .host
         .kernel_mut()
         .revoke(None, handle, Rights::RUN, |_, _, _| true));
-    world.pump_until_event(EventKind::ProgramFinished, 5_000);
-    pump_until_idle(&mut world, 2_000);
+    world.pump_until_event(EventKind::ProgramFinished);
+    pump_until_idle(&mut world);
     let finished = world.events(EventKind::ProgramFinished);
     assert_eq!(finished.len(), 1, "one terminal state");
     assert_eq!(finished[0].data["status"], json!("cancelled"));
@@ -1252,13 +1307,10 @@ fn a_timed_out_in_process_program_cannot_submit_a_new_effect() {
         },
         NOW,
     );
-    world.pump_until_event(EventKind::ProgramStarted, 2_000);
-    for _ in 0..1_000 {
-        if entered.load(Ordering::SeqCst) {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(1));
-    }
+    world.pump_until_event(EventKind::ProgramStarted);
+    wait_condition("the timed-out program body entered", || {
+        entered.load(Ordering::SeqCst)
+    });
     assert!(entered.load(Ordering::SeqCst), "the program body started");
 
     // Advance past the simulated call deadline while the body is still
@@ -1277,12 +1329,9 @@ fn a_timed_out_in_process_program_cannot_submit_a_new_effect() {
     // cancelled and the host also refuses late requests: no act is queued,
     // dispatched or applied.
     allow_submit.store(true, Ordering::SeqCst);
-    for _ in 0..1_000 {
-        if submit_done.load(Ordering::SeqCst) {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(1));
-    }
+    wait_condition("ctx.submit returned to the timed-out body", || {
+        submit_done.load(Ordering::SeqCst)
+    });
     assert!(submit_done.load(Ordering::SeqCst), "ctx.submit returned");
     assert_eq!(
         submit_result.lock().unwrap().clone().as_deref(),
@@ -1346,7 +1395,7 @@ fn an_exclusive_lane_holds_the_program_against_other_triggers() {
     let b = world.register(1, b).unwrap();
     // A first exclusive call is running and held at the gate.
     world.host.deliver(Event::ExternalChannel { channel: "a".to_owned() }, NOW);
-    world.pump_until_entries(1, 2_000);
+    world.pump_until_entries(1);
     assert_eq!(world.entries()[0].source, a);
     // A second call of the exclusive lane and a parallel call of another
     // Trigger both queue behind it. Neither may enter while it runs.
@@ -1355,7 +1404,7 @@ fn an_exclusive_lane_holds_the_program_against_other_triggers() {
     world.pump(60);
     assert_eq!(world.entries().len(), 1, "an exclusive lane holds the whole program");
     world.gate.store(true, Ordering::SeqCst);
-    world.pump_until_entries(3, 5_000);
+    world.pump_until_entries(3);
     let entries = world.entries();
     assert_eq!(entries.len(), 3, "all three calls eventually ran: {entries:?}");
     assert_eq!(entries[0].source, a);
@@ -1455,12 +1504,16 @@ fn delivered_frame_and_effect_survive_revocation_but_unexecuted_calls_do_not() {
     // ordered lane and never executes.
     assert_eq!(world.host.deliver(Event::ExternalChannel { channel: "probe".to_owned() }, NOW), 1);
     assert_eq!(world.host.deliver(Event::ExternalChannel { channel: "probe".to_owned() }, NOW), 1);
-    for _ in 0..5_000 {
-        if entered.load(Ordering::SeqCst) {
-            break;
-        }
-        let now = world.clock.advance(100);
-        world.host.step(now);
+    let entered_now = world.clock.advance(100);
+    let entered_deadline = Instant::now() + WAIT_LIMIT;
+    while !entered.load(Ordering::SeqCst) {
+        assert!(
+            Instant::now() < entered_deadline,
+            "the observer did not reach its settled effect within the {}s bounded real wait; started={}",
+            WAIT_LIMIT.as_secs(),
+            started.load(Ordering::SeqCst)
+        );
+        world.host.step(entered_now);
         std::thread::sleep(Duration::from_millis(1));
     }
     assert!(entered.load(Ordering::SeqCst), "the first invocation reached its settled effect");
@@ -1472,17 +1525,27 @@ fn delivered_frame_and_effect_survive_revocation_but_unexecuted_calls_do_not() {
     // Revoke the observer's RUN while it waits and while the second invocation
     // is still queued.
     assert!(world.host.kernel_mut().revoke(None, observer, Rights::RUN, |_, _, _| true));
-    for _ in 0..5_000 {
-        let now = world.clock.advance(100);
-        world.host.step(now);
+    let cancel_now = world.clock.now();
+    let settled_deadline = Instant::now() + WAIT_LIMIT;
+    loop {
+        world.host.step(cancel_now);
         let finished = world
             .events(EventKind::ProgramFinished)
             .into_iter()
-            .filter(|event| event.trigger == Some(observer))
-            .collect::<Vec<_>>();
-        if done.load(Ordering::SeqCst) && !finished.is_empty() && world.host.rounds().is_empty() {
+            .any(|event| event.trigger == Some(observer));
+        if done.load(Ordering::SeqCst) && finished && world.host.rounds().is_empty() {
             break;
         }
+        assert!(
+            Instant::now() < settled_deadline,
+            "the revoked observer did not settle within the {}s bounded real wait; done={} finished={} rounds={} busy={} events={:?}",
+            WAIT_LIMIT.as_secs(),
+            done.load(Ordering::SeqCst),
+            finished,
+            world.host.rounds().len(),
+            world.host.programs_busy(),
+            world.host.bus().snapshot(0).iter().map(|event| (event.kind.clone(), event.trigger, event.data.clone())).collect::<Vec<_>>()
+        );
         std::thread::sleep(Duration::from_millis(1));
     }
     assert!(done.load(Ordering::SeqCst), "the cooperative body observed the cancellation and returned");
@@ -1579,14 +1642,14 @@ fn one_program_serves_latest_and_ordered_lanes_and_an_exclusive_entry() {
         },
         NOW + 6,
     );
-    world.pump_until_entries(2, 5_000);
+    world.pump_until_entries(2);
     let running = world.entries();
     assert_eq!(running.len(), 2, "two predict calls run at once, reset waits");
     assert!(running.iter().all(|entry| entry.function == "predict"));
     assert_eq!(world.peak.load(Ordering::SeqCst), 2, "never above the entry limit");
 
     world.gate.store(true, Ordering::SeqCst);
-    world.pump_until_entries(5, 5_000);
+    world.pump_until_entries(5);
     world.pump(20);
     let entries = world.entries();
     let predict: Vec<_> = entries.iter().filter(|e| e.function == "predict").collect();
@@ -1635,17 +1698,14 @@ fn a_hung_in_process_program_reports_its_non_preemptible_limit_once() {
         },
         NOW,
     );
-    world.pump_until_event(EventKind::ProgramStarted, 2_000);
+    world.pump_until_event(EventKind::ProgramStarted);
     // ProgramStarted means the host scheduled the invocation; the worker may
     // still be queued. Wait until the body really entered: a task cancelled
     // before it starts is confirmed cancelled immediately (no thread to
     // detach), which is a different, correct terminal state.
-    for _ in 0..2_000 {
-        if entered.load(Ordering::SeqCst) {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(1));
-    }
+    wait_condition("the hung body entered its function", || {
+        entered.load(Ordering::SeqCst)
+    });
     assert!(
         entered.load(Ordering::SeqCst),
         "the hung body has entered its function before revocation"
@@ -1713,9 +1773,18 @@ fn a_waiting_program_call_ends_once_on_the_host_deadline_or_revocation() {
                 .lock()
                 .unwrap()
                 .expect("the target is bound before the round starts");
-            caller_waiting.store(true, Ordering::SeqCst);
-            let error = match ctx.call_and_wait(target, json!({"ask": 1})) {
-                Ok(value) => format!("returned {value}"),
+            let error = match ctx.call(target, json!({"ask": 1})) {
+                Ok(ticket) => {
+                    // The host has already accepted the call and delivered
+                    // CallStarted. Only now is the caller really about to
+                    // block in wait_call; publishing the flag before call()
+                    // would let the test cancel during the call handshake.
+                    caller_waiting.store(true, Ordering::SeqCst);
+                    match ctx.wait_call(ticket) {
+                        Ok(value) => format!("returned {value}"),
+                        Err(error) => format!("{error:?}"),
+                    }
+                }
                 Err(error) => format!("{error:?}"),
             };
             *caller_seen.lock().unwrap() = Some(error);
@@ -1782,9 +1851,15 @@ fn a_waiting_program_call_ends_once_on_the_host_deadline_or_revocation() {
             NOW + 1,
         );
         // Wait for both the caller body and the callee round to start, so the
-        // caller has really entered call_and_wait before we cancel it.
-        for _ in 0..500 {
-            let now = clock.advance(100);
+        // caller has consumed CallStarted and is about to wait on the call
+        // before we cancel it.
+        // Hold the simulated clock fixed while waiting for the OS threads: a
+        // loaded scheduler must not make the call deadline expire while it is
+        // merely slow to start the worker. This is a bounded real-time wait
+        // with an explicit failure, not a fixed number of fast host steps.
+        let ready_deadline = Instant::now() + Duration::from_secs(20);
+        let now = clock.advance(100);
+        loop {
             host.step(now);
             let bus = host.bus().snapshot(0);
             let caller_up = bus
@@ -1800,6 +1875,13 @@ fn a_waiting_program_call_ends_once_on_the_host_deadline_or_revocation() {
             {
                 break;
             }
+            assert!(
+                Instant::now() < ready_deadline,
+                "caller and callee threads did not become ready within the 20s bounded wait: caller_up={caller_up} callee_up={callee_up} caller_in_wait={} callee_entered={} events={:?}",
+                caller_in_wait.load(Ordering::SeqCst),
+                callee_entered.load(Ordering::SeqCst),
+                bus.iter().map(|e| (e.kind.clone(), e.data.clone())).collect::<Vec<_>>()
+            );
             std::thread::sleep(Duration::from_millis(1));
         }
         assert!(
@@ -1811,13 +1893,41 @@ fn a_waiting_program_call_ends_once_on_the_host_deadline_or_revocation() {
                 .kernel_mut()
                 .revoke(None, caller_handle, Rights::RUN, |_, _, _| true));
         }
-        // Advance the simulated clock past the deadline without real waiting.
+        // Advance simulated time only until the host has actually issued the
+        // cancellation (revoke is immediate; deadline needs simulated time to
+        // pass). Stop at that step so the in-process cancel grace does not
+        // expire merely because this test can run host steps faster than the
+        // worker thread is scheduled.
+        let mut cancel_now = clock.now();
+        let mut host_cancelled = false;
         for _ in 0..400 {
-            let now = clock.advance(5_000);
-            host.step(now);
-            if seen.lock().unwrap().is_some() {
+            cancel_now = clock.advance(5_000);
+            host.step(cancel_now);
+            if host.bus().snapshot(0).iter().any(|event| {
+                event.kind == EventKind::ProgramCancelled && event.trigger == Some(caller_handle)
+            }) {
+                host_cancelled = true;
                 break;
             }
+        }
+        assert!(host_cancelled, "the host issued the deadline/revoke cancellation");
+        // The cancellation response is already queued. Wait on real time (and
+        // keep servicing the host at the same simulated instant) until the
+        // worker has observed it and the caller has settled once. The host
+        // must not mark the thread detached just because its worker was slow
+        // to get CPU; that would turn a confirmed cancellation into a false
+        // non-preemptible limitation.
+        let worker_deadline = Instant::now() + Duration::from_secs(20);
+        while seen.lock().unwrap().is_none() {
+            assert!(
+                Instant::now() < worker_deadline,
+                "the waiting worker did not observe cancellation within the 20s bounded wait; programs_busy={} events={:?}",
+                host.programs_busy(),
+                host.bus().snapshot(0).iter().map(|e| (e.kind.clone(), e.data.clone())).collect::<Vec<_>>()
+            );
+            host.step(cancel_now);
+            if seen.lock().unwrap().is_some() { break; }
+            std::thread::sleep(Duration::from_millis(1));
         }
         let outcome = seen.lock().unwrap().clone();
         let expected = if revoke {
@@ -1835,12 +1945,31 @@ fn a_waiting_program_call_ends_once_on_the_host_deadline_or_revocation() {
                 .map(|e| (e.kind.clone(), e.data.clone()))
                 .collect::<Vec<_>>()
         );
-        for _ in 0..400 {
+        let caller_finished_deadline = Instant::now() + Duration::from_secs(20);
+        while !host.bus().snapshot(0).iter().any(|event| {
+            event.kind == EventKind::ProgramFinished && event.trigger == Some(caller_handle)
+        }) {
+            assert!(
+                Instant::now() < caller_finished_deadline,
+                "the caller did not settle after its worker observed cancellation within the 20s bounded wait; programs_busy={} rounds={} events={:?}",
+                host.programs_busy(),
+                host.rounds().len(),
+                host.bus().snapshot(0).iter().map(|e| (e.kind.clone(), e.data.clone())).collect::<Vec<_>>()
+            );
+            host.step(cancel_now);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let cleanup_deadline = Instant::now() + Duration::from_secs(20);
+        while host.programs_busy() || !host.rounds().is_empty() {
+            assert!(
+                Instant::now() < cleanup_deadline,
+                "the cancelled call did not clean up within the 20s bounded wait; programs_busy={} rounds={} events={:?}",
+                host.programs_busy(),
+                host.rounds().len(),
+                host.bus().snapshot(0).iter().map(|e| (e.kind.clone(), e.data.clone())).collect::<Vec<_>>()
+            );
             let now = clock.advance(5_000);
             host.step(now);
-            if !host.programs_busy() && host.rounds().is_empty() {
-                break;
-            }
             std::thread::sleep(Duration::from_millis(1));
         }
         let finished: Vec<_> = host
@@ -1933,10 +2062,10 @@ fn an_emergency_stop_cancels_every_running_invocation() {
             NOW + at,
         );
     }
-    world.pump_until_entries(2, 2_000);
+    world.pump_until_entries(2);
     assert!(world.host.programs_busy(), "two invocations are running");
     world.host.estop("the test stops the host");
-    pump_until_idle(&mut world, 5_000);
+    pump_until_idle(&mut world);
     let cancelled: Vec<_> = world
         .events(EventKind::ProgramFinished)
         .into_iter()
@@ -1994,14 +2123,22 @@ fn a_timed_out_program_withdraws_an_accepted_but_unstarted_effect_without_replay
         },
         NOW,
     );
-    world.pump_until_event(EventKind::ProgramStarted, 2_000);
+    world.pump_until_event(EventKind::ProgramStarted);
     // Let the accepted Move reach the device, where it is held unstarted.
-    for _ in 0..1_000 {
-        let now = world.clock.advance(100);
-        world.host.step(now);
-        if accepted.load(Ordering::SeqCst) && !world.device.acts().is_empty() {
-            break;
-        }
+    // Hold simulated time fixed while waiting for the program/device threads:
+    // advancing it in a fast loop would fire the 50ms timeout before the
+    // worker was scheduled and would test a different failure.
+    let accepted_now = world.clock.now();
+    let accepted_deadline = Instant::now() + WAIT_LIMIT;
+    while !(accepted.load(Ordering::SeqCst) && !world.device.acts().is_empty()) {
+        assert!(
+            Instant::now() < accepted_deadline,
+            "the accepted Move did not reach the device within the {}s bounded real wait; accepted={} acts={}",
+            WAIT_LIMIT.as_secs(),
+            accepted.load(Ordering::SeqCst),
+            world.device.acts().len()
+        );
+        world.host.step(accepted_now);
         std::thread::sleep(std::time::Duration::from_millis(1));
     }
     assert_eq!(
@@ -2017,12 +2154,19 @@ fn a_timed_out_program_withdraws_an_accepted_but_unstarted_effect_without_replay
     world.host.step(timed_out);
     assert_eq!(world.events(EventKind::ProgramCancelled).len(), 1);
     assert_eq!(world.events(EventKind::ProgramCancelled)[0].data["reason"], json!("timeout"));
-    for _ in 0..20 {
-        let now = world.clock.advance(1_000);
-        world.host.step(now);
-        if !world.events(EventKind::EffectRejected).is_empty() {
-            break;
-        }
+    // The held act's cancel/rejection receipt arrives through the device
+    // pump. Wait on real time (fixed simulated instant) instead of a 20-step
+    // budget that a CPU-starved worker/pump can miss; one rejection only.
+    let rejected_deadline = Instant::now() + WAIT_LIMIT;
+    while world.events(EventKind::EffectRejected).is_empty() {
+        assert!(
+            Instant::now() < rejected_deadline,
+            "the withdrawn unstarted act did not report rejection within the {}s bounded real wait; cancels={} events={:?}",
+            WAIT_LIMIT.as_secs(),
+            world.device.cancels().len(),
+            world.host.bus().snapshot(0).iter().map(|event| (event.kind.clone(), event.data.clone())).collect::<Vec<_>>()
+        );
+        world.host.step(timed_out);
         std::thread::sleep(std::time::Duration::from_millis(1));
     }
     assert!(

@@ -28,6 +28,10 @@ use std::time::{Duration, Instant};
 
 const NOW: u64 = 5_000_000;
 const MS: u64 = 1_000;
+/// Real-time ceiling for completion conditions that depend on worker, pump,
+/// or device threads. A loaded machine can delay a thread beyond a fixed
+/// step count, so tests wait on the condition with an explicit timeout.
+const WAIT_LIMIT: Duration = Duration::from_secs(20);
 
 struct World {
     host: Host,
@@ -203,10 +207,14 @@ fn an_adapter_estop_stops_the_host_and_cancels_in_flight_rounds() {
         reason: "the page crashed".to_owned(),
     });
     // The device pump delivers the message and wakes the host.
-    for _ in 0..200 {
-        if world.host.is_estopped() {
-            break;
-        }
+    let stop_deadline = Instant::now() + WAIT_LIMIT;
+    while !world.host.is_estopped() {
+        assert!(
+            Instant::now() < stop_deadline,
+            "the host did not observe the adapter estop within the {}s bounded real wait; events={:?}",
+            WAIT_LIMIT.as_secs(),
+            world.host.bus().snapshot(0).iter().map(|event| (event.kind.clone(), event.data.clone())).collect::<Vec<_>>()
+        );
         world.step();
         std::thread::sleep(Duration::from_millis(1));
     }
@@ -237,10 +245,15 @@ fn an_adapter_estop_stops_the_host_and_cancels_in_flight_rounds() {
     );
     // The in-flight round is aborted and nothing is replayed.
     world.gate.store(true, Ordering::SeqCst);
-    for _ in 0..200 {
-        if world.host.rounds().is_empty() {
-            break;
-        }
+    let abort_deadline = Instant::now() + WAIT_LIMIT;
+    while !world.host.rounds().is_empty() {
+        assert!(
+            Instant::now() < abort_deadline,
+            "the aborted round did not end within the {}s bounded real wait; busy={} events={:?}",
+            WAIT_LIMIT.as_secs(),
+            world.host.programs_busy(),
+            world.host.bus().snapshot(0).iter().map(|event| (event.kind.clone(), event.data.clone())).collect::<Vec<_>>()
+        );
         world.step();
         std::thread::sleep(Duration::from_millis(1));
     }
@@ -284,10 +297,14 @@ fn event_sequence_numbers_increase_and_cover_the_lifecycle() {
         world.step();
     }
     world.gate.store(true, Ordering::SeqCst);
-    for _ in 0..200 {
-        if !world.events(EventKind::ProgramFinished).is_empty() {
-            break;
-        }
+    let finish_deadline = Instant::now() + WAIT_LIMIT;
+    while world.events(EventKind::ProgramFinished).is_empty() {
+        assert!(
+            Instant::now() < finish_deadline,
+            "the program did not report ProgramFinished within the {}s bounded real wait; events={:?}",
+            WAIT_LIMIT.as_secs(),
+            world.host.bus().snapshot(0).iter().map(|event| (event.kind.clone(), event.data.clone())).collect::<Vec<_>>()
+        );
         world.step();
         std::thread::sleep(Duration::from_millis(1));
     }
@@ -468,7 +485,15 @@ fn an_idle_host_stays_idle() {
 fn the_pump_does_not_poll_while_nothing_is_in_flight() {
     let mut world = World::new();
     // Let the host settle and answer the first scene reading.
-    for _ in 0..50 {
+    let settle_deadline = Instant::now() + WAIT_LIMIT;
+    let settle_started = Instant::now();
+    while !world.host.scene().observed || settle_started.elapsed() < Duration::from_millis(50) {
+        assert!(
+            Instant::now() < settle_deadline,
+            "the idle pump host did not settle within the {}s bounded real wait; scene_observed={}",
+            WAIT_LIMIT.as_secs(),
+            world.host.scene().observed
+        );
         world.step();
         std::thread::sleep(Duration::from_millis(1));
     }
@@ -546,10 +571,15 @@ fn an_estop_settles_what_the_kernel_still_holds() {
     }
     world.host.estop("panel");
     world.gate.store(true, Ordering::SeqCst);
-    for _ in 0..300 {
-        if world.host.rounds().is_empty() {
-            break;
-        }
+    let settle_deadline = Instant::now() + WAIT_LIMIT;
+    while !world.host.rounds().is_empty() {
+        assert!(
+            Instant::now() < settle_deadline,
+            "the estopped host did not settle its rounds within the {}s bounded real wait; busy={} events={:?}",
+            WAIT_LIMIT.as_secs(),
+            world.host.programs_busy(),
+            world.host.bus().snapshot(0).iter().map(|event| (event.kind.clone(), event.data.clone())).collect::<Vec<_>>()
+        );
         world.step();
         std::thread::sleep(Duration::from_millis(1));
     }
@@ -830,10 +860,13 @@ fn count(events: &[ObsEvent], kind: EventKind) -> usize {
 /// The host's first scene reading arrives through the pump. Wait for it, so
 /// that no effect is refused for want of an observation.
 fn settle_scene(host: &mut Host) {
-    for _ in 0..2_000 {
-        if host.scene().observed {
-            return;
-        }
+    let deadline = Instant::now() + WAIT_LIMIT;
+    while !host.scene().observed {
+        assert!(
+            Instant::now() < deadline,
+            "the host did not observe the scene within the {}s bounded real wait",
+            WAIT_LIMIT.as_secs()
+        );
         host.step(NOW);
         std::thread::sleep(Duration::from_millis(1));
     }
@@ -964,15 +997,21 @@ fn a_silent_instance_leaves_no_startable_grace_round_behind_a_step() {
     )
     .unwrap();
 
+    let finished_deadline = Instant::now() + WAIT_LIMIT;
     let mut finished = false;
-    for _ in 0..500 {
+    while !finished {
         let now = clock.advance(1_000);
         host.step(now);
-        if count(&host.bus().snapshot(0), EventKind::RoundFinished) >= 1 {
-            finished = true;
-            break;
+        finished = count(&host.bus().snapshot(0), EventKind::RoundFinished) >= 1;
+        if !finished {
+            assert!(
+                Instant::now() < finished_deadline,
+                "the first round did not end within the {}s bounded real wait; events={:?}",
+                WAIT_LIMIT.as_secs(),
+                host.bus().snapshot(0).iter().map(|event| (event.kind.clone(), event.data.clone())).collect::<Vec<_>>()
+            );
+            std::thread::sleep(Duration::from_millis(1));
         }
-        std::thread::sleep(Duration::from_millis(1));
     }
     assert!(finished, "the first round ended");
     let started = count(&host.bus().snapshot(0), EventKind::RoundStarted);
@@ -1542,11 +1581,18 @@ fn no_blocked_state_offers_a_deadline_that_has_passed() {
         .unwrap();
     deliver_frames(&mut state.host);
     // The program thread submits the act; the host dispatches it on a step.
-    for _ in 0..500 {
-        if state.device.held() == 1 {
-            break;
-        }
-        state.host.step(state.clock.now());
+    let act_deadline = Instant::now() + WAIT_LIMIT;
+    let act_now = state.clock.now();
+    while state.device.held() != 1 {
+        assert!(
+            Instant::now() < act_deadline,
+            "the program's act did not reach the held device within the {}s bounded real wait; held={} busy={} events={:?}",
+            WAIT_LIMIT.as_secs(),
+            state.device.held(),
+            state.host.programs_busy(),
+            state.host.bus().snapshot(0).iter().map(|event| (event.kind.clone(), event.data.clone())).collect::<Vec<_>>()
+        );
+        state.host.step(act_now);
         std::thread::sleep(Duration::from_millis(1));
     }
     assert_eq!(state.device.held(), 1, "the act is in flight at the device");
