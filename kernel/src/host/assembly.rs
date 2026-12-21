@@ -870,7 +870,7 @@ pub(crate) fn host_model_defaults(config: &super::config::HostConfig) -> (Option
 /// Build the request of one model round. The turn is still owned by the round
 /// table; the caller opens the kernel stream right after.
 pub fn assemble(host: &Host, round: &RoundState, now: u64) -> Result<Assembled, AssemblyError> {
-    assemble_with(host, round, now, DispatchRequest::into_owned)
+    assemble_with(host, round, now, false, DispatchRequest::into_owned)
 }
 
 /// The public assembly API still returns complete, independently owned JSON.
@@ -878,11 +878,11 @@ pub fn assemble(host: &Host, round: &RoundState, now: u64) -> Result<Assembled, 
 pub(super) fn assemble_dispatch(
     host: &Host, round: &RoundState, now: u64,
 ) -> Result<Assembled<DispatchRequest>, AssemblyError> {
-    assemble_with(host, round, now, std::convert::identity)
+    assemble_with(host, round, now, true, std::convert::identity)
 }
 
 fn assemble_with<R>(
-    host: &Host, round: &RoundState, now: u64, finish: impl FnOnce(DispatchRequest) -> R,
+    host: &Host, round: &RoundState, now: u64, allow_shared: bool, finish: impl FnOnce(DispatchRequest) -> R,
 ) -> Result<Assembled<R>, AssemblyError> {
     let turn = round.turn.as_ref().ok_or(AssemblyError::NoRecipe)?;
     let transport = host.model.as_ref().ok_or(AssemblyError::NoModel)?;
@@ -905,6 +905,11 @@ fn assemble_with<R>(
         .or(host_max_output);
     let effort = turn.profile().effort;
     let protocol = turn.profile().protocol;
+    // Decide before touching image inputs. Only built-in HTTP (or a router
+    // whose selected route opted in) receives placeholder slots; custom/other
+    // transports assemble complete owned URLs directly, as they did before
+    // shared HTTP serialization existed. No slots are built then restored.
+    let shared_images = allow_shared && transport.supports_shared_dispatch(&provider, &model);
     let route = format!("{provider}/{model}");
     // Resolve the route before any input is prepared or any stream is opened.
     // A mismatch is refused here and never silently falls back to a default
@@ -1121,15 +1126,28 @@ fn assemble_with<R>(
                                 observation = true;
                                 let urls =
                                     (0..images.len()).map(|index| {
-                                        // The prompt builder moves each String unchanged.
-                                        // Reserve a distinct live allocation, without copying
-                                        // any image bytes. Never match a placeholder by value.
-                                        let token = String::with_capacity(1);
                                         let source = shared_block.as_ref().expect("matched image block");
-                                        resolved_origins.insert(token.as_ptr() as usize, ImageOrigin {
-                                            source: Arc::clone(source), image_index: index,
-                                        });
-                                        token
+                                        if shared_images {
+                                            // The prompt builder moves each String unchanged.
+                                            // Reserve a distinct live allocation, without copying
+                                            // any image bytes. Never match a placeholder by value.
+                                            let token = String::with_capacity(1);
+                                            resolved_origins.insert(token.as_ptr() as usize, ImageOrigin {
+                                                source: Arc::clone(source), image_index: index,
+                                            });
+                                            token
+                                        } else {
+                                            // Compatibility path: own the URL now, exactly like
+                                            // the pre-slots assembly. Prompt moves it back to
+                                            // suffix_parts; no later restoration is needed.
+                                            let url = images[index].url.clone();
+                                            if !url.is_empty() {
+                                                resolved_origins.insert(url.as_ptr() as usize, ImageOrigin {
+                                                    source: Arc::clone(source), image_index: index,
+                                                });
+                                            }
+                                            url
+                                        }
                                     }).collect::<Vec<_>>();
                                 let video = feed.id & crate::prompt::CAPTURE_FEED_ID_OFFSET == 0
                                     && config_ref.is_some_and(|config| {
@@ -1407,7 +1425,7 @@ fn assemble_with<R>(
             };
             // Record final positions after trimming and annotation insertion.
             let mut slots = ImageSlots::new(suffix_index.unwrap_or_default());
-            let suffix_value = suffix_item(parts, &mut slots);
+            let suffix_value = suffix_item(parts, &mut slots, shared_images);
             let suffix_blocks = suffix_value
                 .as_ref()
                 .and_then(|item| item["content"].as_array())
@@ -1686,7 +1704,7 @@ fn suffix_parts(item: &mut Value, prepared: &RoundInputs<'_>, resolved_origins: 
         })
         .collect()
 }
-fn suffix_item(parts: Vec<SuffixPart>, slots: &mut ImageSlots) -> Option<Value> {
+fn suffix_item(parts: Vec<SuffixPart>, slots: &mut ImageSlots, shared_images: bool) -> Option<Value> {
     if parts.is_empty() {
         return None;
     }
@@ -1696,7 +1714,7 @@ fn suffix_item(parts: Vec<SuffixPart>, slots: &mut ImageSlots) -> Option<Value> 
             SuffixPart::Text { text, .. } | SuffixPart::Notice { text } => content.push(json!({"type":"input_text","text":text})),
             SuffixPart::Audio { url } => content.push(prompt::audio_part(url)),
             SuffixPart::Image { url, annotations, origin, .. } => {
-                if url.is_empty() && let Some(origin) = origin {
+                if shared_images && url.is_empty() && let Some(origin) = origin {
                     slots.push(content.len(), origin.as_ref().len(), origin);
                 }
                 content.push(prompt::image_part(url));
@@ -2058,7 +2076,7 @@ mod tests {
         ]);
         let mut body = Profile::default().request(Value::Array(vec![message]), vec![]);
         let parts = suffix_parts(&mut body["input"][0], &view, &mut HashMap::new());
-        let content = &suffix_item(parts, &mut ImageSlots::default()).unwrap()["content"];
+        let content = &suffix_item(parts, &mut ImageSlots::default(), false).unwrap()["content"];
         assert_eq!(content[0]["image_url"].as_str().unwrap().as_ptr(), allocation);
         for (i, label) in [(1, "frame-2"), (3, "frame-1"), (6, "frame-3")] {
             assert!(content[i]["text"].as_str().unwrap().contains(label));

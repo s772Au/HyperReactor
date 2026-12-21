@@ -75,4 +75,7 @@ failed runs, including the iteration and Trigger state on a refused
 delivery. Report cold samples, tails and neighbor latency separately.
 Also run `bench_host` M3 to check custom transports that require owned
 requests. Its clock ends at the scripted transport entry, before HTTP
-serialization. Neither measurement establishes real time to first action.
+serialization. With the shared-dispatch capability check, custom transports
+assemble owned URLs directly (no slot construction or deferred restore), while
+built-in HTTP/router routes keep shared snapshots. Report both separately and
+keep failed runs; neither measurement establishes real time to first action.

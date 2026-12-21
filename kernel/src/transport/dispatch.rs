@@ -6,7 +6,10 @@ use serde::ser::{Serialize, SerializeMap, SerializeSeq, Serializer};
 use serde_json::Value;
 
 /// Owned by one dispatch, with no public access to its incomplete JSON.
-/// Ordinary transports materialize before their first check_request call.
+/// The host only builds shared slots when the selected transport explicitly
+/// opts in via `supports_shared_dispatch`; other transports receive owned URLs
+/// from assembly. If an explicit slotted dispatch reaches a non-opted-in
+/// transport, its default preflight/dispatch materializes a full owned request.
 /// HTTP keeps the immutable snapshots through admission and serialization.
 #[doc(hidden)]
 pub struct DispatchRequest {
@@ -320,6 +323,29 @@ mod tests {
         let ordinary = build_body(&provider(), &expected).unwrap();
         assert_eq!(got, serde_json::to_string(&ordinary).unwrap());
         assert!(token.wait_acknowledged(WAIT));
+    }
+
+    #[test]
+    fn shared_capability_is_explicit_opt_in_and_router_delegates_it() {
+        struct Custom;
+        impl ModelTransport for Custom {
+            fn stream_into(&self, _: ModelRequest, cancel: CancelToken, _: EventSink) {
+                cancel.acknowledge();
+            }
+        }
+        let (http, _posts) = make_http();
+        assert!(http.supports_shared_dispatch("record", "bench-model"));
+        assert!(!Custom.supports_shared_dispatch("record", "bench-model"));
+        let routes = vec![ModelRoute::new(provider(), ModelCapabilities::all(), Arc::new(http))];
+        let router = ModelRouter::new(routes);
+        assert!(router.supports_shared_dispatch("record", "bench-model"));
+        assert!(!router.supports_shared_dispatch("other", "bench-model"));
+        let custom = ModelRouter::new(vec![ModelRoute::new(
+            provider(),
+            ModelCapabilities::all(),
+            Arc::new(Custom),
+        )]);
+        assert!(!custom.supports_shared_dispatch("record", "bench-model"));
     }
 
     #[test]

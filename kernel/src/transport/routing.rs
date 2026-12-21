@@ -205,6 +205,11 @@ impl ModelTransport for ModelRouter {
         self.checked_route(req)?.transport.check_request(req)
     }
 
+    fn supports_shared_dispatch(&self, provider: &str, model: &str) -> bool {
+        self.route(provider, model)
+            .is_some_and(|route| route.transport.supports_shared_dispatch(provider, model))
+    }
+
     fn check_dispatch(&self, req: &mut super::DispatchRequest) -> Result<(), String> {
         self.checked_route(&req.request)?.transport.check_dispatch(req)
     }
