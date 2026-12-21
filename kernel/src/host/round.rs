@@ -98,6 +98,24 @@ pub struct EffectLedger {
 }
 
 impl EffectLedger {
+    /// Audit snapshot carried by `round.committed` / `round.aborted`.
+    /// These are this round's own counters, taken after dispatch/settlement
+    /// updates; they do not include sibling rounds' effects.
+    pub fn to_json(&self) -> serde_json::Value {
+        serde_json::json!({
+            "queued": self.queued,
+            "dispatched": self.dispatched,
+            "applied": self.applied,
+            "rejected": self.rejected,
+            "uncertain": self.uncertain,
+        })
+    }
+
+    /// Add the additive `effect_ledger` object to an event payload.
+    pub fn attach_to(&self, data: &mut serde_json::Value) {
+        let Some(target) = data.as_object_mut() else { return; };
+        target.insert("effect_ledger".to_owned(), self.to_json());
+    }
 
     /// Effects that reached a terminal state.
     pub fn settled(&self) -> u64 {
@@ -252,6 +270,17 @@ impl RoundState {
     /// Record the stable queued effect id for one kernel call on one stream.
     pub fn bind_effect_id(&mut self, stream: Stream, call: u32, effect_id: u64) {
         self.effect_ids.push((stream, call, effect_id));
+    }
+
+    /// Audit snapshot for round commit/abort events. The existing recovery
+    /// ledger only increments `queued` for program rounds; model effects are
+    /// recorded in `effect_ids` when the kernel accepts them. Fill the
+    /// snapshot from that set without changing the internal ledger used by
+    /// recovery checks.
+    pub fn audit_effect_ledger(&self) -> EffectLedger {
+        let mut ledger = self.ledger;
+        ledger.queued = ledger.queued.max(self.effect_ids.len() as u64);
+        ledger
     }
 
     /// The stable queued effect id of a kernel call, if this round queued it.

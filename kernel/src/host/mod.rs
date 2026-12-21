@@ -3106,15 +3106,19 @@ impl Host {
     /// an emergency stop. The turn is returned as failed, which the kernel
     /// never counts as silence.
     pub fn fail_round(&mut self, id: RoundId, reason: &str, now: u64) {
-        let Some(mut round) = self.rounds.remove(id) else {
+        // Snapshot the settled ledger while the round still exists; the
+        // abort event is emitted after its turn/device cleanup.
+        let Some(existing) = self.rounds.get(id) else {
             return;
         };
+        let mut data = json!({"reason": reason});
+        existing.audit_effect_ledger().attach_to(&mut data);
+        existing.attach_attribution(&mut data);
+        let Some(mut round) = self.rounds.remove(id) else { return; };
         self.checkpoint_clear_dispatches_round(id, None);
         if let Some(turn) = round.turn.take() {
             self.harness.kernel_mut().fail(turn);
         }
-        let mut data = json!({"reason": reason});
-        round.attach_attribution(&mut data);
         // A failed round also releases any inputs it still owns.
         let _ = self.bridge.release_for(Some(id), now);
         self.bus.emit(
@@ -5939,12 +5943,14 @@ impl Host {
     /// End a round whose turn the host no longer owns: the kernel already
     /// failed it (a dropped lane entry) or a runner holds it.
     pub fn abort_round_without_turn(&mut self, id: RoundId, reason: &str, now: u64) {
-        let Some(round) = self.rounds.remove(id) else {
+        let Some(existing) = self.rounds.get(id) else {
             return;
         };
-        self.checkpoint_clear_dispatches_round(id, None);
         let mut data = json!({"reason": reason});
-        round.attach_attribution(&mut data);
+        existing.audit_effect_ledger().attach_to(&mut data);
+        existing.attach_attribution(&mut data);
+        let Some(round) = self.rounds.remove(id) else { return; };
+        self.checkpoint_clear_dispatches_round(id, None);
         self.bus.emit(
             now,
             EventKind::RoundAborted,

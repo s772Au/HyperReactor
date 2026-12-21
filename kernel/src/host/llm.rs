@@ -24,7 +24,7 @@ use super::{
     notices,
     intents::{self, Queued},
     parser::{Event as ParseEvent, ParseError, Parser},
-    round::{Phase, RoundId},
+    round::{EffectLedger, Phase, RoundId},
 };
 use crate::{
     Decision, Handle, Turn,
@@ -1542,23 +1542,29 @@ fn commit(host: &mut Host, round: &mut ModelRound, now: u64) {
     let cached_tokens = cache_hit_tokens(round.usage.as_ref());
     // The commit reports effects that actually reached the bridge (or host
     // output), never calls that were queued but skipped before dispatch.
-    let submitted_effects = host
-        .round(round.id)
-        .map_or(u64::from(round.actions), |state| state.ledger.dispatched);
+    let (submitted_effects, effect_ledger) = host.round(round.id).map_or_else(
+        || (
+            u64::from(round.actions),
+            EffectLedger { queued: u64::from(round.actions), dispatched: u64::from(round.actions), ..Default::default() },
+        ),
+        |state| (state.ledger.dispatched, state.audit_effect_ledger()),
+    );
+    let mut committed_data = json!({
+        "branch": branch.is_some(),
+        "effects": submitted_effects,
+        "renew": round.renew || turn.renew_requested,
+        "input_tokens": round.usage.as_ref().and_then(|u| u["input_tokens"].as_u64()),
+        "output_tokens": round.usage.as_ref().and_then(|u| u["output_tokens"].as_u64()),
+        "cache_hit_tokens": cached_tokens,
+        "cache_receipt": cached_tokens.is_some(),
+    });
+    effect_ledger.attach_to(&mut committed_data);
     host.bus.emit(
         now,
         EventKind::RoundCommitted,
         Some(round.source),
         Some(round.id.get()),
-        json!({
-            "branch": branch.is_some(),
-            "effects": submitted_effects,
-            "renew": round.renew || turn.renew_requested,
-            "input_tokens": round.usage.as_ref().and_then(|u| u["input_tokens"].as_u64()),
-            "output_tokens": round.usage.as_ref().and_then(|u| u["output_tokens"].as_u64()),
-            "cache_hit_tokens": cached_tokens,
-            "cache_receipt": cached_tokens.is_some(),
-        }),
+        committed_data,
     );
     let decision = if round.renew || turn.renew_requested {
         Decision::Renew
