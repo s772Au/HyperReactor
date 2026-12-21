@@ -129,6 +129,12 @@ pub struct ModelRound {
     /// If it changes before commit (own/concurrent edit or another commit),
     /// the commit base must be the current head or an ancestor of it.
     pub archive_head_version: u64,
+    /// Archive edit-barrier epoch captured when this model round started.
+    /// Ordinary round commits bump only `head_version`; model/host archive
+    /// edits and other explicit head mutations bump this epoch. When it moved,
+    /// commit requires exact equality with the selected head, refusing a plain
+    /// in-flight round stale after an Edit/set_head/recovery selection.
+    pub archive_edit_epoch: u64,
     /// Monotonic transport sequence handed to the parser.
     pub seq: u64,
     /// Sequence the kernel's symbol decoder expects.
@@ -789,6 +795,16 @@ fn start_at(host: &mut Host, id: RoundId, now: u64, compaction_depth: u8) {
                 0
             }
         },
+        archive_edit_epoch: {
+            #[cfg(feature = "sqlite")]
+            {
+                host.archive().edit_epoch(Some(source))
+            }
+            #[cfg(not(feature = "sqlite"))]
+            {
+                0
+            }
+        },
         seq: 0,
         kernel_seq: 0,
         queue,
@@ -1361,30 +1377,96 @@ fn commit(host: &mut Host, round: &mut ModelRound, now: u64) {
     // archive head or an ancestor of it is stale. Check before the kernel
     // branch exists and while the collected turn is still in `round.turn`,
     // so aborting leaves no unpublished commit and no lost stream.
+    let follow = round
+        .config
+        .as_ref()
+        .is_none_or(|config| config.context.follow);
+    // The prefix this round was assembled from: `context.rewind_after` counts
+    // commits from here and returns the following branch to it. The base is
+    // never re-parented onto a head the round did not actually request.
+    let base_point = round
+        .turn
+        .as_ref()
+        .and_then(|turn| turn.recipe.as_ref())
+        .map(|recipe| recipe.point.clone());
     #[cfg(feature = "sqlite")]
-    if host.archive().is_wired()
-        && host.archive().head_version(Some(round.source)) != round.archive_head_version
-    {
-        let conflict = round
-            .turn
-            .as_ref()
-            .and_then(|turn| turn.recipe.as_ref())
-            .and_then(|recipe| {
-                host.archive()
-                    .commit_conflict(Some(round.source), &recipe.point)
-            });
-        if let Some(reason) = conflict {
-            abort(host, round, &format!("archive commit conflict: {reason}"), now);
-            return;
+    if host.archive().is_wired() {
+        let head_changed =
+            host.archive().head_version(Some(round.source)) != round.archive_head_version;
+        let edit_changed =
+            host.archive().edit_epoch(Some(round.source)) != round.archive_edit_epoch;
+        if head_changed || edit_changed {
+            let conflict = round
+                .turn
+                .as_ref()
+                .and_then(|turn| turn.recipe.as_ref())
+                .and_then(|recipe| {
+                    host.archive()
+                        .commit_conflict(Some(round.source), &recipe.point)
+                });
+            if let Some(reason) = conflict {
+                abort(host, round, &format!("archive commit conflict: {reason}"), now);
+                return;
+            }
+            // An edit-barrier change (model Edit, host context.edit, save,
+            // explicit set_head, recovery restore) requires EXACT equality
+            // with the selected current head. Ancestry alone is insufficient:
+            // set_head(Some(trigger), descendant) must not let a pre-barrier
+            // ordinary round branch from the descendant's ancestor and
+            // overwrite the selected head. An editing round itself passes
+            // because archive_edit/rebase_turn made its recipe point equal to
+            // the mapped Head::Node.
+            if edit_changed {
+                let exact = round
+                    .turn
+                    .as_ref()
+                    .and_then(|turn| turn.recipe.as_ref())
+                    .is_some_and(|recipe| {
+                        host.archive()
+                            .head_matches_exact(Some(round.source), &recipe.point)
+                    });
+                if !exact {
+                    abort(
+                        host,
+                        round,
+                        "archive commit conflict: stale archive commit: base point is not the exact current edited head",
+                        now,
+                    );
+                    return;
+                }
+            }
+            // Ordinary follow=true conversation rounds must also commit only
+            // from the EXACT current mapped head once any commit moved it while
+            // this round was in flight. Ancestry alone would let a late round
+            // whose old base is an ancestor of the winner create a sibling
+            // branch and replace the winner's mapped head. No delta is rebased
+            // or fused: this round's actual request base is stale, so it fails
+            // closed before turn.take()/commit_branch/retarget/effects.
+            if follow && !edit_changed {
+                let exact = round
+                    .turn
+                    .as_ref()
+                    .and_then(|turn| turn.recipe.as_ref())
+                    .is_some_and(|recipe| {
+                        host.archive()
+                            .head_matches_exact(Some(round.source), &recipe.point)
+                    });
+                if !exact {
+                    abort(
+                        host,
+                        round,
+                        "archive commit conflict: stale archive commit: follow=true base point is not the exact current archive head",
+                        now,
+                    );
+                    return;
+                }
+            }
         }
     }
     let Some(mut turn) = round.turn.take() else {
         round.state = ModelState::Done;
         return;
     };
-    // The prefix this round was assembled from: `context.rewind_after` counts
-    // commits from here and returns the following branch to it.
-    let base_point = turn.recipe.as_ref().map(|recipe| recipe.point.clone());
     let mut delta = Vec::new();
     if let Some(suffix) = round.suffix.take() {
         // History gets its own freshly materialized owned message here, long
@@ -1395,10 +1477,6 @@ fn commit(host: &mut Host, round: &mut ModelRound, now: u64) {
         }
     }
     delta.extend(std::mem::take(&mut round.output));
-    let follow = round
-        .config
-        .as_ref()
-        .is_none_or(|config| config.context.follow);
     #[cfg(feature = "sqlite")]
     if host.archive().is_wired()
         && let Err(error) = host.archive().commit_ready()

@@ -204,6 +204,14 @@ pub fn turn_prefix(turn: &Turn) -> Option<Arc<CachePoint>>
 - **期限边界**：辅助线程 `Writer::wait_visible()` 返回后，主调用线程调用 `SqlSource::barrier(writer)` 记账；`barrier` 会等待它调用时**所有**已入队的点。若另一个线程恰在此窗口调用 `commit` 入队了更慢的点，`barrier` 也会等它，本次 `await_writes` 可能超过 `deadline`。宿主正常用法是在同一个等待/驱动线程上顺序执行 `commit` 与 `await_writes`（或保证 `await_writes` 期间没有并发 `commit`），此时待写集合不会增长，期限严格成立；`SqlSource` 没有公开“只覆盖某目标版本”的入口，无法在 `archive_host` 内消除这个窗口。不要在调度线程上调用 `await_writes`。
 - `close` 会等写入线程与仍在等 `wait_visible()` 的辅助线程松手（有界 5 秒）后 `finish`。
 
+### 严格真实前缀、编辑屏障与并发提交
+
+- **commit parent 等于该轮实际请求的前缀。** `llm::commit` 的 `commit_branch` 以本轮 `recipe.point`（实际请求/装配使用的不可变前缀）为父；宿主不会在提交时把已固定的 suffix/output 重挂到另一个更新的 head 上。没有 completion-order 融合/乐观序列化，未来轮不会把未实际见过的并发输出当作自己的历史。供应商缓存命中仍只来自真实回执。
+- **默认 `schedule.max_inflight` 是并发上限，不是自动排队/合并/序列化承诺。** 周期模型 Trigger 省略该字段时默认 4；同一 Trigger 可有最多 4 个在途模型轮。它们都按各自开始时的实际前缀发请求；先完成并成功提交的轮按正常规则推进 head；其他从同一旧 base 开始、在 head 已被别的提交推进后才完成的 `context.follow=true` 普通轮，在 commit 检查时 **base 不再精确等于当前 mapped head**，必须 fail-closed stale abort（原因含 `archive commit conflict: stale archive commit: follow=true base point is not the exact current archive head`），不创建 kernel branch、不覆盖 winner、不与 winner 融合、不重放该轮效果或将迟到输出写入 head。已经在此之前实际派发/应用的设备效果按既有 HOST-LLM 语义保留、永不重放；提交失败只拒绝归档输出/推进，不会撤回已应用动作。需要“上一个轮确实先提交、下一轮实际请求必须包含其输出”的依赖顺序时，应显式设置 `schedule.max_inflight: 1`。
+- **何时要求精确相等。** 普通 follow=true 轮只有在它开始后 mapped head 被其他提交/编辑推进（`head_version`/`edit_epoch` 改变）时才进入该检查；正常情况下串行 follow 轮（base 已是当前 head）、`rewind_after` 后无并发推进的下一轮、archive reload/retry 不受影响。检查发生在原地 `turn.take()` 之前，stale 轮不会被部分提交。若 base 仍在当前 head 的祖先链上但并非当前 head 本身，也不再把它当作可提交的 follow=true sibling。
+- **编辑/恢复屏障。** `save`、模型/宿主 `edit`、`set_head`（含恢复/context.edit）都会 bump `edit_epoch` 与 `head_version`。`edit_epoch` 改变后，任何 follow 值的普通旧轮都必须与本轮 `recipe.point` **精确等于**当前 mapped head（编辑轮已由 `rebase_turn` 指向 outcome node，故通过）；祖先 base 老轮被 stale abort（`base point is not the exact current edited head`），不会覆盖显式选择的 descendant/编辑节点。
+- **`context.follow=false` 的显式分叉边界。** 这类轮不调 `retarget_prompt`：每轮从固定的锚点前缀发出，提交节点以该锚点为父，**彼此是有意保留的 sibling branches**；mapped `head` 指向最近提交的那个 sibling（不是一条沿输出推进的线性转录），旧 sibling 仍作为不可变分支留在 archive，不进当前 head 链。它们不受 follow=true 的“必须精确当前 head”检查，因此同锚点的并发/顺序 follow=false 轮可各自提交 sibling 并移动 mapped head 指针，这不是独立并发提交/自动合并已经受全面支持的声明；如果锚点已不是当前 head 的祖先（例如显式编辑/其他分支/恢复改变了 head），仍会按原 `commit_conflict`/`edit` barrier stale abort。需要确定性的多轮独立结果时不要依赖 mapped head 汇总 follow=false 输出。
+
 ## 8. 模型 `Sql` 与 `Edit` 的语义对照（回执）
 
 | 模型意图 | 宿主调用 | 成功回执建议 |
