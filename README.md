@@ -1,16 +1,26 @@
 # HyperReactor
 
-**A runtime for agents that need to act now and improve how they act over time.**
+[简体中文](README.zh-CN.md) · [Why this design](docs/PHILOSOPHY.md) · [Documentation](docs/README.md) · [Roadmap](ROADMAP.md) · [Contribute](CONTRIBUTING.md)
 
-[简体中文](README.zh-CN.md) · [Design philosophy](docs/PHILOSOPHY.md) · [Architecture](docs/ARCHITECTURE.md) · [Roadmap](ROADMAP.md) · [Contribute](CONTRIBUTING.md)
+**A Rust runtime for agents that keep observing and acting while a model is still thinking.** HyperReactor runs as a standalone agent harness or alongside another agent. Early alpha · Windows-first · Apache-2.0
 
-**Early alpha** · Rust · Windows-first · Apache-2.0
+## What starts the next turn?
 
-A button changes color while a model response is still streaming. Should an agent wait for the last token? Who decides what a click is allowed to do? Can a slower planner revise the next response without interrupting the current one?
+You're talking to an agent that operates your screen. You ask why it missed a moving target. Halfway through the explanation, the target comes back.
 
-HyperReactor gives these decisions a common unit, the **Trigger**. A Trigger specifies when to run, what to observe, which program or model to call, what authority it has, and when to stop. A program can handle a routine event locally. A model can choose a pre-authorized action or organize more work.
+The agent needs to keep watching. It might have time to click while it speaks. If you say “stop”, that instruction matters even while the click is waiting for the pointer.
 
-Our long-term goal is **recursive self-improvement at the agent harness layer**. A slower planner should be able to observe failures, refine a procedure, and delegate a better version to future runs. The runtime already supports scheduling, controlled edits, versioned macros and branchable context. Measuring sustained self-improvement and scaling long-running teams are open research problems.
+A sequential agent loop gives the explanation, the click and the interruption a single clock. They each have a different deadline. **Finishing a turn is only one reason to start another.**
+
+In HyperReactor, a **Trigger** can start work on a timer, a scene change or a signal from a program. It specifies which slice of time to observe, which history to start from, which function or model to run, what it's allowed to do and when it should stop.
+
+Sample the screen every 100 ms. The model takes 300 ms to propose an action. Cancel every old decision when a new sample arrives and the agent will never click. Execute every late answer and an old decision can undo the work of a newer one. [Run four small experiments](docs/README.md) or [see how the runtime decides which actions still matter](docs/PHILOSOPHY.md).
+
+## Who improves the next reaction?
+
+After the first miss, a model might ask for the frames just before the target appeared. For the next attempt, a local function could track motion and ask for help only when it loses the target. Another agent could spend minutes comparing both approaches and change how future turns are triggered.
+
+Our aim is to let an agent **change how it works while the task is still running**, from a single function call to a long collaboration. That's why we see this runtime as infrastructure for recursive self-improvement at the harness layer. You can experiment with concurrent turns, active vision, streaming actions, permissions and branching context today. Sustained improvement over repeated use is an [open research question](ROADMAP.md).
 
 ## Run your first Trigger
 
