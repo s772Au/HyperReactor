@@ -80,6 +80,8 @@ pub fn estop(&mut self, reason: &str)       // 紧急停止
 
 **被准入拒绝的到期项保持到期。** 内核只在轮次被准入之后才推进 Periodic 的 `runtime.base` / `tick` / `owed`（D-2 之前先推进再问准入，被拒的周期轮因此被跳过）：被拒的轮次不 `fires += 1`、不扣 RPM、不消耗 `max_fires`，重试成功时只扣一次。`missed=skip` 仍然只丢弃“过期未发的时隙”，不丢弃被准入拒绝的那一个；达到在途上限（`effective_max_inflight`）的实例照旧消耗掉该时刻，什么也不排队。**External 被拒不延后重试**：`fire` 仍然返回 0，事件不补发，只在总线上留下 `admission.denied`（见第 10 节）。重试只属于到期的 Periodic / Once / Grace 项。
 
+**模型并发的严格真实前缀。** 周期模型 Trigger 的 `schedule.max_inflight` 缺省为 4，它只限制在途轮数上限，不提供排序、自动合并或 completion-order 串行化。每个轮次以它实际装配/发出的不可变前缀为 commit parent；没有把迟到轮输出重挂到较新 head 的融合路径。当 mapped archive head 在该普通 `context.follow=true` 轮在途期间被其他提交推进，该轮完成时即使旧 base 仍是新 head 的祖先也不再允许建 sibling 覆盖：commit 在 `turn.take()` 前 fail-closed stale abort（`archive commit conflict: stale archive commit: follow=true base point is not the exact current archive head`），先提交的 winner 保持 mapped head/chain，迟到轮的归档输出不写入且效果不重放。模型/host `edit`、`set_head`、恢复 `save` 的 barrier 还要求 exact head（见 `ARCHIVE-HOST.md §7`）。要确保“下一周期轮实际请求包含上一轮已提交输出”，请在依赖顺序的 Trigger 上显式写 `schedule.max_inflight: 1`（周期 4/其他默认 1 的字段定义见 `CONTRACT.md`）。`context.follow=false` 保持固定锚点的显式 sibling 分支语义：其提交不推进下一轮前缀，mapped head 只是最近 sibling，不是线性历史；同锚点并发 follow=false 或与 follow=true/编辑交错时仍受 ancestry/edit barrier 约束，不能当作自动合并的独立并发提交。详见 `ARCHIVE-HOST.md §7`。
+
 **在途工作本身不产生期限。** 只有设备回执、程序消息、传输事件或面板请求才能推进的轮次没有期限：`next_wake_us` 返回 `None`，宿主睡到被唤醒。每个这样的生产者都必须唤醒：`DevicePump`、每个 `ProgramCtx`、T05 的传输转发与面板回调（`Host::wake()`）。`clock.idle_wake_us` 非零时按它兜底。
 
 `Harness::deadline` 不再被使用：它对每个 `PendingGrace` 实例都返回当前时钟，包括调度器会拒绝启动的那些，会把睡眠变成自旋。

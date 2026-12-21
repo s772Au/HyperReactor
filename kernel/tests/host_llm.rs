@@ -4371,17 +4371,24 @@ fn max_inflight_caps_emission_without_becoming_global_admission() {
     }
     for _ in 0..200 {
         fixture.host.step(done_at);
-        if fixture.events(&EventKind::RoundFinished).len() >= 2 {
+        if fixture.events(&EventKind::RoundFinished).len() + fixture.events(&EventKind::RoundAborted).len() >= 2 {
             break;
         }
         std::thread::sleep(Duration::from_micros(200));
     }
+    // Both capped rounds ended at +350 ms. The first completion commits and
+    // finishes; the second same-base follow=true overlap must stale-abort at
+    // commit instead of replacing/fusing the first winner.
     assert_eq!(
         fixture.events(&EventKind::RoundFinished).len(),
-        2,
-        "both capped rounds ended at +350 ms"
+        1,
+        "the first completing capped round finishes committed"
     );
-    assert!(fixture.host.llm_rounds().is_empty());
+    let stale = fixture.events(&EventKind::RoundAborted);
+    assert_eq!(stale.len(), 1, "the other overlapping round fails closed stale: {stale:?}");
+    let stale_reason = stale[0].data["reason"].as_str().unwrap_or_default();
+    assert!(stale_reason.contains("follow=true base point is not the exact current archive head"), "stale reason: {stale_reason}");
+    assert!(fixture.host.llm_rounds().is_empty(), "both capped rounds ended and left no in-flight round");
     assert_eq!(
         fixture.events(&EventKind::RoundStarted).len(),
         2,
@@ -5129,13 +5136,24 @@ fn w76_ten_hz_newer_success_skips_only_conflicting_old_actions() {
         assert!(older.send(event), "the older stream is still open");
     }
     fixture.host.step(old);
-    for _ in 0..3 {
+    // The older round is now stale at commit (its base is not the exact head
+    // advanced by the newer round), so it drains/aborts rather than committing.
+    // Give its fail-closed abort settlement its own pass to reach terminal state.
+    for _ in 0..16 {
         fixture.host.step(old);
+        if fixture.host.llm_rounds().is_empty() && fixture.host.rounds().is_empty() {
+            break;
+        }
     }
     assert!(
         fixture.host.llm_rounds().is_empty() && fixture.host.rounds().is_empty(),
         "both rounds ended"
     );
+    let stale: Vec<_> = fixture.events(&EventKind::RoundAborted);
+    assert_eq!(stale.len(), 1, "the older follow=true overlap must fail closed stale: {stale:?}");
+    assert_eq!(stale[0].round, Some(1));
+    let stale_reason = stale[0].data["reason"].as_str().unwrap_or_default();
+    assert!(stale_reason.contains("follow=true base point is not the exact current archive head"), "stale reason: {stale_reason}");
 
     // Per-round evidence: the 10 Hz trigger fired at t0 and t0+10 ms; the
     // newer speak was queued at its fire instant, the older click only at

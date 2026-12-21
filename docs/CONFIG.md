@@ -231,6 +231,8 @@ hr-host --config <path> [--headless|--headed] [--panel-port N] [--self-test]
 
 **引用完整性。** 校验会检查：`target.program.id` 是不是本宿主安装的程序（Kernel Program、已启用的工具程序、托管提交）；`target.program.function` 是否是该程序导出的入口（Kernel Program 的内置入口名、工具程序的 `click`）；`input.blocks[].source` 里 `program:<id>.<name>` 引用的程序与函数是否存在；`sql:<name>` 是否在 `sql_programs.programs` 中定义且 Program 合法（名字为 ASCII 标识符、查询 1–8192 字节、绑定至多 64 个、节点范围 1–4096 个）；模型目标的 `inference.model` / `inference.provider` 是否就是所配模型，思考强度是否在供应端允许的列表里；锚点是否指向本配置登记的 Trigger。
 
+**并发与依赖轮（`schedule.max_inflight` / `context.follow`）。** `schedule.max_inflight` 是同一 Trigger 在途轮数上限；省略时周期模型 Trigger 默认 4，其余默认 1。4 是并发上限，不是自动排队/合并/保证顺序：多个重叠轮都从各自实际装配的旧前缀发请求，先完成提交者成为 archive head，较晚完成且旧 base 已不等于当前 head 的 follow=true 普通轮会 fail-closed stale abort（不覆盖、不融合、不把迟到输出当历史）。依赖上一轮输出的周期/连续上下文请显式配置 `"schedule": {"max_inflight": 1}`，这样上一轮结束后下一轮才启动并从已提交前缀装配实际请求。`context.follow`（默认 true）为 true 时下一轮跟随提交点；为 false 时保持固定锚点的显式分叉，其 sibling 提交不进入下一轮前缀、mapped head 只是最新 sibling，不保证并发提交自动合并（边界见 `docs/ARCHIVE-HOST.md` §7）。
+
 **直接宏目标。** `target.kind="macro"` 与 `target.macro:{"id":<正整数>,"version":<null|正整数>}` 是正式可用的宿主配置，不要求同时配置 `model`（`model:null` 时直接宏仍运行；宏内 model 步骤仍需要模型传输）。宏注册表是动态宿主状态：配置登记时只校验目标形状、权限和生命周期，不要求 id 已发布；未发布、错版本、退役、无 live `use` grant、批准撤销、缺必填参数都在调度启动时明确拒绝并产生 `macro.refused`/`round.aborted`，不会静默降级或换版本。`id` 按规范十进制字符串映射到 `MacroDef.id`（例如 `7` → `"7"`；legacy 自动 id 如 `T2.A` 不能直接目标寻址）；`version:null` 取启动时最新未退役版本，显式版本固定，最新版撤权/撤销批准时不回退到旧版。显式 `rights` 必须包含 `run`；缺省非 LLM 权限自动加 `run`。宏步骤还按既有权限交集检查调用者的当前内核位（click 需 `hid`，model 需 `inference`，program 需 `run`+`signal`，signal 需 `signal` 及对目标的路由授权等）和版本钉死的 `use` grant（通常由 Ring 1 的 `define.grant` 授予，例如 `["T2"]`）；直接目标没有参数载体，调用时传空对象，必填参数会被拒绝、可选项用默认值。详细设计、事件、lifecycle 与 Grace 行为见 `docs/MACROS.md` 第 12 节。
 
 ## 4. 密钥约定

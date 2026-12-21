@@ -442,6 +442,12 @@ pub struct ArchiveHost {
     /// unchanged version permits externally retargeted (e.g. shared cache)
     /// prefixes that are not archive nodes at all.
     head_versions: Mutex<HashMap<Option<Handle>, u64>>,
+    /// Monotonic epoch per mapped Trigger, bumped only by head mutations that
+    /// are NOT ordinary round commits: save, model-authored Edit, host
+    /// context.edit, explicit set_head and checkpoint restore. After this epoch
+    /// moves, a pre-barrier plain round must have exact current-head equality
+    /// to commit, never merely an ancestor base.
+    edit_epochs: Mutex<HashMap<Option<Handle>, u64>>,
     events: Mutex<EventLog>,
     key: Option<[u8; 16]>,
     /// Disk path or host-private temporary file this host opened, so another
@@ -744,6 +750,7 @@ impl ArchiveHost {
             identities,
             heads: Mutex::new(HashMap::new()),
             head_versions: Mutex::new(HashMap::new()),
+            edit_epochs: Mutex::new(HashMap::new()),
             events: Mutex::new(EventLog::default()),
             key: None,
             location: None,
@@ -788,6 +795,7 @@ impl ArchiveHost {
             identities,
             heads: Mutex::new(HashMap::new()),
             head_versions: Mutex::new(HashMap::new()),
+            edit_epochs: Mutex::new(HashMap::new()),
             events: Mutex::new(EventLog::default()),
             key: Some(key),
             location,
@@ -1050,6 +1058,13 @@ impl ArchiveHost {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .insert(trigger, Head::Node(node));
+        // Host-selected heads (context.edit, recovery/restore, explicit
+        // set_head) are edit barriers even when the selected node is a
+        // descendant of a pre-existing ordinary round's base. Bump the version
+        // too so every in-flight round sees the barrier, and commit requires
+        // exact head equality whenever the edit epoch moved.
+        self.bump_head_version(trigger);
+        self.bump_edit_epoch(trigger);
         Ok(())
     }
 
@@ -1223,6 +1238,7 @@ impl ArchiveHost {
             .unwrap_or_else(PoisonError::into_inner)
             .insert(trigger, Head::Node(id));
         self.bump_head_version(trigger);
+        self.bump_edit_epoch(trigger);
         Ok(id)
     }
 
@@ -1276,6 +1292,50 @@ impl ArchiveHost {
             .get(&trigger)
             .copied()
             .unwrap_or(0)
+    }
+
+    fn bump_edit_epoch(&self, trigger: Option<Handle>) {
+        let mut epochs = self
+            .edit_epochs
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let epoch = epochs.entry(trigger).or_insert(0);
+        *epoch = epoch.wrapping_add(1);
+    }
+
+    /// Epoch of non-commit head edits (save/model Edit/host context.edit/
+    /// set_head/recovery). Ordinary round commits do not bump it.
+    pub fn edit_epoch(&self, trigger: Option<Handle>) -> u64 {
+        self.edit_epochs
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&trigger)
+            .copied()
+            .unwrap_or(0)
+    }
+
+    /// Whether a round's base point is exactly the currently mapped head
+    /// (same pending Arc or same stamped node id), not merely an ancestor.
+    /// Used by the edit barrier and by follow=true ordinary commits: a late
+    /// old-base round must never create a sibling that replaces the head.
+    pub fn head_matches_exact(&self, trigger: Option<Handle>, base: &CachePoint) -> bool {
+        let head = self
+            .heads
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&trigger)
+            .cloned();
+        match head {
+            Some(Head::Node(id)) => self.stored_id(base) == Some(id),
+            Some(Head::Pending(point)) => {
+                std::ptr::eq(point.as_ref(), base)
+                    || self
+                        .stored_id(&point)
+                        .zip(self.stored_id(base))
+                        .is_some_and(|(head, base)| head == base)
+            }
+            None => false,
+        }
     }
 
     /// Whether every point handed to the writer through this host has been
@@ -2125,6 +2185,7 @@ impl ArchiveHost {
             .unwrap_or_else(PoisonError::into_inner)
             .insert(round.trigger, Head::Node(node));
         self.bump_head_version(round.trigger);
+        self.bump_edit_epoch(round.trigger);
         self.events
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
