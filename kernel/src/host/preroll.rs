@@ -4070,21 +4070,17 @@ mod review_r2_tiny_classification_tests {
 mod review_r5_encoder_thread_accounting_tests {
     use super::*;
     #[test]
-    fn started_delta_equals_joined_delta_and_actual_worker_total_including_tiny_lane() {
-        for (general, expected_total) in [(1usize, 2usize), (2, 3)] {
-            let started0 = encode_threads_started();
-            let joined0 = encode_threads_joined();
-            {
-                let pool = EncodePool::new(general);
-                assert_eq!(pool.threads.len(), general, "configured general pool threads reported separately");
-                assert!(pool.tiny_thread.is_some(), "dedicated tiny lane is present");
-                drop(pool);
-            }
-            let started = encode_threads_started() - started0;
-            let joined = encode_threads_joined() - joined0;
-            assert_eq!(started, expected_total, "general workers + tiny lane all counted as started");
-            assert_eq!(joined, expected_total, "all of them, including tiny lane, counted as joined");
-            assert_eq!(started, joined, "no started/joined drift per pool");
+    fn each_pool_has_general_workers_and_a_separate_tiny_lane() {
+        // Global spawn/join deltas require an isolated test process. See
+        // tests/encoder_thread_counts.rs. Inspect this pool's own handles here.
+        for general in [1usize, 2] {
+            let joined = Arc::new(AtomicUsize::new(0));
+            let pool = EncodePool::with_counter(general, Arc::clone(&joined), None);
+            assert_eq!(pool.threads.len(), general, "configured general pool threads reported separately");
+            assert!(pool.tiny_thread.is_some(), "dedicated tiny lane is present");
+            assert_eq!(joined.load(Ordering::Relaxed), 0);
+            drop(pool);
+            assert_eq!(joined.load(Ordering::Relaxed), general);
         }
     }
 }
