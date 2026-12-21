@@ -1,7 +1,7 @@
 //! Request body construction and the per-provider differences that decide
 //! which fields are sent and which requests are refused.
 
-use super::{ModelRequest, TransportError};
+use super::{ModelRequest, TransportError, dispatch::Input};
 use serde::Serialize;
 use serde_json::Value;
 use std::time::Duration;
@@ -113,7 +113,7 @@ pub fn build_body(
 // order so that even the bytes on the wire (including the prefix) agree.
 #[derive(Serialize)]
 pub(super) struct Body<'a> {
-    input: &'a [Value],
+    pub(super) input: Input<'a>,
     #[serde(skip_serializing_if = "Option::is_none")]
     instructions: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -194,7 +194,7 @@ pub(super) fn checked_body<'a>(
         return Err(TransportError::OutputLimit { requested, limit });
     }
     Ok(Body {
-        input: &request.input,
+        input: Input { items: &request.input, images: None },
         instructions: request.instructions.as_deref(),
         max_output_tokens: request.max_output,
         model: &request.model,

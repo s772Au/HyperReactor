@@ -567,7 +567,7 @@ fn start_at(host: &mut Host, id: RoundId, now: u64, compaction_depth: u8) {
     }
     let source = state.source;
     let round_version = state.version.get();
-    let assembled = match assembly::assemble(host, state, now) {
+    let assembled = match assembly::assemble_dispatch(host, state, now) {
         Ok(assembled) => assembled,
         // The budget-triggered compaction plan fits the history window. Report
         // it; when the trusted host authorized this Trigger (and the archive
@@ -602,7 +602,7 @@ fn start_at(host: &mut Host, id: RoundId, now: u64, compaction_depth: u8) {
         }
     };
     let Assembled {
-        mut request,
+        request: mut dispatch,
         suffix_blocks,
         commit_suffix,
         image_load,
@@ -618,7 +618,7 @@ fn start_at(host: &mut Host, id: RoundId, now: u64, compaction_depth: u8) {
     // the payload as the signal observation, so NoObservation cannot reject a
     // pure voice round before this point.
     if let Some(text) = host.round(id).and_then(|state| state.voice_payload.as_ref()).map(|voice| voice.input_text()) {
-        request.input.push(json!({
+        dispatch.request.input.push(json!({
             "role": "user",
             "content": [{"type": "input_text", "text": text}]
         }));
@@ -634,7 +634,7 @@ fn start_at(host: &mut Host, id: RoundId, now: u64, compaction_depth: u8) {
         return;
     };
     if let Some(text) = notice {
-        notices::append_to_request(&mut request, &text);
+        notices::append_to_request(&mut dispatch.request, &text);
     }
     let protocol = turn.profile().protocol;
     let recipe = turn.recipe.clone();
@@ -700,7 +700,7 @@ fn start_at(host: &mut Host, id: RoundId, now: u64, compaction_depth: u8) {
         host.fail_round(id, "the durable pending descriptor for the model request could not be written", now);
         return;
     }
-    transport.stream_into(request, cancel.clone(), sink);
+    transport.stream_dispatch(dispatch, cancel.clone(), sink);
     // The drain wakes the host's own loop when it first sees the source
     // closed, and reads the host's clock for its time bound: under `run()` that
     // is the real clock, under an injected clock it is frozen and the event
