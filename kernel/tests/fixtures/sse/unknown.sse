@@ -1,0 +1,26 @@
+event: response.created
+data: {"type":"response.created","response":{"id":"resp_unknown","status":"in_progress"}}
+
+event: response.in_progress
+data: {"type":"response.in_progress","response":{"id":"resp_unknown","status":"in_progress"}}
+
+event: response.refusal.delta
+data: {"type":"response.refusal.delta","item_id":"msg_7","delta":"no"}
+
+event: tool_search_call.created
+data: {"type":"tool_search_call.created","call_id":"ts_1"}
+
+event: ping
+data: {"type":"ping","note":"gateway heartbeat"}
+
+event: custom
+data: not json at all
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","item_id":"msg_7","output_index":0,"content_index":0,"delta":"still streaming"}
+
+event: response.completed
+data: {"type":"response.completed","response":{"status":"completed","usage":{"input_tokens":5,"output_tokens":2}}}
+
+data: [DONE]
+

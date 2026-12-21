@@ -1,0 +1,25 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>wave2-estop-released</title>
+<style>html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#204080;font-family:sans-serif}
+#state{position:absolute;left:40px;top:40px;color:#fff;font-size:24px}</style></head>
+<body><div id="state">released</div>
+<script>
+let held = false; let downs = 0; let ups = 0;
+window.__wave2 = { held: false, downs: 0, ups: 0 };
+function render() { document.getElementById('state').textContent = held ? 'HELD a' : 'released a'; }
+window.addEventListener('keydown', (event) => {
+  if (String(event.key).toLowerCase() !== 'a') return;
+  downs += 1; held = true; window.__wave2.held = true; window.__wave2.downs = downs;
+  document.body.style.background = '#b02020';
+  document.title = 'wave2-estop-held-a-downs=' + downs;
+  render(); console.log('wave2-key keydown a held=true downs=' + downs);
+});
+window.addEventListener('keyup', (event) => {
+  if (String(event.key).toLowerCase() !== 'a') return;
+  ups += 1; held = false; window.__wave2.held = false; window.__wave2.ups = ups;
+  document.body.style.background = '#208040';
+  document.title = 'wave2-estop-released-a-ups=' + ups;
+  render(); console.log('wave2-key keyup a held=false ups=' + ups);
+});
+console.log('wave2-estop loaded released');
+</script></body></html>

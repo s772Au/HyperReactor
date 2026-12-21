@@ -1,0 +1,611 @@
+//! P03/G-08: trusted local voice indications and their bounded control-plane state.
+//!
+//! This module is pure: no clock, no I/O and no host. A trusted local gate or
+//! embedder constructs a VoiceIndication through VoiceGate. The fields of
+//! VoiceIndication are private and it is not deserializable, so a model reply,
+//! a page script or a signal payload cannot turn into VoiceKind::Stop by
+//! supplying JSON. Only compiled-in trusted local code can call VoiceGate.
+//!
+//! Query transcripts are opaque, size-bounded data. They never carry a right,
+//! never become an instruction to the host and are not stored in events or on
+//! disk.
+
+use serde::{Deserialize, Serialize};
+use std::collections::{HashSet, VecDeque};
+
+pub const VOICE_STOP_REASON: &str = "voice_stop";
+pub const DEFAULT_CHANNEL: &str = "voice";
+pub const DEFAULT_MAX_PENDING: usize = 8;
+pub const DEFAULT_MAX_UTTERANCE_BYTES: usize = 8192;
+/// Largest transcript the local gate accepts at all. The host config limit is
+/// usually much smaller and truncates deterministically.
+pub const MAX_UTTERANCE_BYTES_HARD: usize = 1_048_576;
+pub const MAX_PENDING_HARD: usize = 1024;
+pub const MAX_SUPERSEDES: usize = 64;
+pub const MAX_STOP_REASON_BYTES: usize = 256;
+pub const MAX_VOICE_CHANNEL_BYTES: usize = 128;
+
+/// Host configuration for the local voice control plane. Disabled by default:
+/// disabled voice never emits voice events, never starts a model round and a
+/// Stop indication does not estopped the host.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct VoiceConfig {
+    pub enabled: bool,
+    pub channel: String,
+    pub max_pending: usize,
+    pub max_utterance_bytes: usize,
+}
+
+impl Default for VoiceConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            channel: DEFAULT_CHANNEL.to_owned(),
+            max_pending: DEFAULT_MAX_PENDING,
+            max_utterance_bytes: DEFAULT_MAX_UTTERANCE_BYTES,
+        }
+    }
+}
+
+/// Checked construction and ordering by the trusted local voice front end.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VoiceError {
+    InvalidSequence,
+    SequenceReplay,
+    InvalidUtterance,
+    MissingText,
+    EmptyTranscript,
+    EmptyAfterLimit,
+    TranscriptTooLarge,
+    InvalidConfidence,
+    EmptySupersedes,
+    TooManySupersedes,
+    StopReasonTooLong,
+    QueueFull,
+}
+
+impl VoiceError {
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::InvalidSequence => "invalid_sequence",
+            Self::SequenceReplay => "sequence_replay",
+            Self::InvalidUtterance => "invalid_utterance",
+            Self::MissingText => "missing_transcript",
+            Self::EmptyTranscript => "empty_transcript",
+            Self::EmptyAfterLimit => "empty_after_limit",
+            Self::TranscriptTooLarge => "transcript_too_large",
+            Self::InvalidConfidence => "invalid_confidence",
+            Self::EmptySupersedes => "empty_supersedes",
+            Self::TooManySupersedes => "too_many_supersedes",
+            Self::StopReasonTooLong => "stop_reason_too_long",
+            Self::QueueFull => "queue_full",
+        }
+    }
+}
+
+impl std::fmt::Display for VoiceError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.code())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum VoiceKind {
+    Query,
+    Redirect { supersedes: Vec<u64> },
+    Stop { reason: Option<String> },
+}
+
+/// One trusted local indication. Fields are private: only VoiceGate methods
+/// can build a value; there is no Deserialize or From<Value> implementation.
+#[derive(Debug, Clone, PartialEq)]
+pub struct VoiceIndication {
+    seq: u64,
+    utterance_id: u64,
+    kind: VoiceKind,
+    text: Option<String>,
+    confidence: Option<f64>,
+    at_us: u64,
+}
+
+impl VoiceIndication {
+    pub fn seq(&self) -> u64 { self.seq }
+    pub fn utterance_id(&self) -> u64 { self.utterance_id }
+    pub fn kind(&self) -> &VoiceKind { &self.kind }
+    pub fn text(&self) -> Option<&str> { self.text.as_deref() }
+    pub fn confidence(&self) -> Option<f64> { self.confidence }
+    pub fn at_us(&self) -> u64 { self.at_us }
+}
+
+/// Capability object for the trusted local gate/embedder. There is no wire
+/// parser here. Construct it only in the trusted local speech front end; no
+/// model message, page event or signal calls this API.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct VoiceGate {
+    _private: (),
+}
+
+impl VoiceGate {
+    pub fn local() -> Self { Self { _private: () } }
+    pub fn new() -> Self { Self::local() }
+
+    fn base(seq: u64, utterance_id: u64) -> Result<(), VoiceError> {
+        if seq == 0 { return Err(VoiceError::InvalidSequence); }
+        if utterance_id == 0 { return Err(VoiceError::InvalidUtterance); }
+        Ok(())
+    }
+
+    pub fn query(
+        &self,
+        seq: u64,
+        utterance_id: u64,
+        text: impl Into<String>,
+        confidence: Option<f64>,
+        at_us: u64,
+    ) -> Result<VoiceIndication, VoiceError> {
+        Self::base(seq, utterance_id)?;
+        let text = text.into();
+        validate_text(&text)?;
+        validate_confidence(confidence)?;
+        Ok(VoiceIndication {
+            seq,
+            utterance_id,
+            kind: VoiceKind::Query,
+            text: Some(text),
+            confidence,
+            at_us,
+        })
+    }
+
+    pub fn redirect(
+        &self,
+        seq: u64,
+        utterance_id: u64,
+        supersedes: &[u64],
+        at_us: u64,
+    ) -> Result<VoiceIndication, VoiceError> {
+        Self::base(seq, utterance_id)?;
+        if supersedes.is_empty() { return Err(VoiceError::EmptySupersedes); }
+        if supersedes.len() > MAX_SUPERSEDES { return Err(VoiceError::TooManySupersedes); }
+        Ok(VoiceIndication {
+            seq,
+            utterance_id,
+            kind: VoiceKind::Redirect { supersedes: supersedes.to_vec() },
+            text: None,
+            confidence: None,
+            at_us,
+        })
+    }
+
+    pub fn stop(
+        &self,
+        seq: u64,
+        utterance_id: u64,
+        reason: Option<&str>,
+        at_us: u64,
+    ) -> Result<VoiceIndication, VoiceError> {
+        Self::base(seq, utterance_id)?;
+        let reason = match reason {
+            Some(r) => {
+                if r.len() > MAX_STOP_REASON_BYTES { return Err(VoiceError::StopReasonTooLong); }
+                if r.is_empty() { None } else { Some(r.to_owned()) }
+            }
+            None => None,
+        };
+        Ok(VoiceIndication {
+            seq,
+            utterance_id,
+            kind: VoiceKind::Stop { reason },
+            text: None,
+            confidence: None,
+            at_us,
+        })
+    }
+}
+
+fn validate_text(text: &str) -> Result<(), VoiceError> {
+    if text.trim().is_empty() { return Err(VoiceError::EmptyTranscript); }
+    if text.len() > MAX_UTTERANCE_BYTES_HARD { return Err(VoiceError::TranscriptTooLarge); }
+    Ok(())
+}
+
+fn validate_confidence(confidence: Option<f64>) -> Result<(), VoiceError> {
+    if let Some(value) = confidence
+        && (!value.is_finite() || !(0.0..=1.0).contains(&value))
+    {
+        return Err(VoiceError::InvalidConfidence);
+    }
+    Ok(())
+}
+
+/// Truncate to at most limit bytes without splitting a UTF-8 character. The
+/// returned flag says whether bytes were dropped; original_bytes is the raw
+/// transcript length before truncation.
+pub fn truncate_utterance(text: &str, limit_bytes: usize) -> (String, usize, bool) {
+    let original = text.len();
+    if original <= limit_bytes {
+        return (text.to_owned(), original, false);
+    }
+    let mut end = limit_bytes.min(original);
+    while end > 0 && !text.is_char_boundary(end) { end -= 1; }
+    (text[..end].to_owned(), original, true)
+}
+
+/// A bounded transcript payload ready for the model request. It is data only:
+/// it carries no permission and is never interpreted as an action by the host.
+#[derive(Debug, Clone, PartialEq)]
+pub struct VoicePayload {
+    pub seq: u64,
+    pub utterance_id: u64,
+    pub text: String,
+    pub confidence: Option<f64>,
+    pub at_us: u64,
+    pub original_bytes: usize,
+    pub truncated: bool,
+}
+
+impl VoicePayload {
+    /// Compact JSON handed to the model as an input_text block. Transcript
+    /// characters are JSON-escaped, so the payload remains one data value.
+    pub fn to_json(&self) -> serde_json::Value {
+        let mut payload = serde_json::json!({
+            "voice_query": {
+                "utterance_id": self.utterance_id,
+                "seq": self.seq,
+                "text": self.text,
+                "at_us": self.at_us,
+                "truncated": self.truncated,
+                "original_bytes": self.original_bytes,
+            }
+        });
+        if let Some(confidence) = self.confidence {
+            payload["voice_query"]["confidence"] = serde_json::json!(confidence);
+        }
+        payload
+    }
+
+    pub fn input_text(&self) -> String { self.to_json().to_string() }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct PendingVoice {
+    pub seq: u64,
+    pub utterance_id: u64,
+    pub text: String,
+    pub confidence: Option<f64>,
+    pub at_us: u64,
+    pub original_bytes: usize,
+    pub truncated: bool,
+}
+
+impl PendingVoice {
+    pub fn payload(&self) -> VoicePayload {
+        VoicePayload {
+            seq: self.seq,
+            utterance_id: self.utterance_id,
+            text: self.text.clone(),
+            confidence: self.confidence,
+            at_us: self.at_us,
+            original_bytes: self.original_bytes,
+            truncated: self.truncated,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum QueryAcceptance {
+    New { utterance_id: u64 },
+    Updated { utterance_id: u64 },
+    Duplicate { utterance_id: u64 },
+}
+
+/// Pure bounded utterance queue, partial merge and idempotence state. The host
+/// owns one instance; it is never persisted or restored on restart.
+#[derive(Debug, Clone)]
+pub struct VoiceState {
+    max_pending: usize,
+    max_utterance_bytes: usize,
+    last_seq: Option<u64>,
+    pending: VecDeque<PendingVoice>,
+    known: HashSet<u64>,
+    known_order: VecDeque<u64>,
+    known_limit: usize,
+}
+
+impl VoiceState {
+    pub fn new(max_pending: usize, max_utterance_bytes: usize) -> Self {
+        let max_pending = max_pending.clamp(1, MAX_PENDING_HARD);
+        let known_limit = max_pending.saturating_mul(8).clamp(32, 4096);
+        Self {
+            max_pending,
+            max_utterance_bytes: max_utterance_bytes.clamp(1, MAX_UTTERANCE_BYTES_HARD),
+            last_seq: None,
+            pending: VecDeque::new(),
+            known: HashSet::new(),
+            known_order: VecDeque::new(),
+            known_limit,
+        }
+    }
+
+    pub fn max_pending(&self) -> usize { self.max_pending }
+    pub fn max_utterance_bytes(&self) -> usize { self.max_utterance_bytes }
+    pub fn last_seq(&self) -> Option<u64> { self.last_seq }
+    pub fn pending_len(&self) -> usize { self.pending.len() }
+    pub fn pending(&self) -> impl Iterator<Item = &PendingVoice> { self.pending.iter() }
+    pub fn front_pending(&self) -> Option<&PendingVoice> { self.pending.front() }
+    pub fn pending_of(&self, utterance_id: u64) -> Option<&PendingVoice> {
+        self.pending.iter().find(|p| p.utterance_id == utterance_id)
+    }
+    pub fn is_known(&self, utterance_id: u64) -> bool { self.known.contains(&utterance_id) }
+    pub fn is_pending(&self, utterance_id: u64) -> bool {
+        self.pending.iter().any(|p| p.utterance_id == utterance_id)
+    }
+
+    /// Every indication consumes a strictly increasing positive sequence
+    /// number, including a Stop. A replay or reordering is rejected without
+    /// touching pending work or the host state.
+    pub fn check_sequence(&mut self, seq: u64) -> Result<(), VoiceError> {
+        if seq == 0 { return Err(VoiceError::InvalidSequence); }
+        if let Some(last) = self.last_seq
+            && seq <= last
+        {
+            return Err(VoiceError::SequenceReplay);
+        }
+        self.last_seq = Some(seq);
+        Ok(())
+    }
+
+    fn remember(&mut self, utterance_id: u64) {
+        if self.known.insert(utterance_id) {
+            self.known_order.push_back(utterance_id);
+        }
+        while self.known.len() > self.known_limit {
+            let Some(old) = self.known_order.pop_front() else { break; };
+            if self.pending.iter().any(|p| p.utterance_id == old) {
+                self.known_order.push_back(old);
+                // Find an older non-pending entry to evict; bounded pending
+                // guarantees one exists once known exceeds its limit.
+                let mut evicted = false;
+                for _ in 0..self.known_order.len() {
+                    if let Some(candidate) = self.known_order.pop_front() {
+                        if self.pending.iter().any(|p| p.utterance_id == candidate) {
+                            self.known_order.push_back(candidate);
+                        } else {
+                            self.known.remove(&candidate);
+                            evicted = true;
+                            break;
+                        }
+                    }
+                }
+                if !evicted { break; }
+            } else {
+                self.known.remove(&old);
+            }
+        }
+    }
+
+    /// Submit a Query/partial revision. Sequence must already be consumed via
+    /// check_sequence. Revisions of a still-pending utterance replace the text
+    /// and are reported as Updated (no second trigger); revisions arriving
+    /// after dispatch or supersession are Duplicate and have no effect.
+    pub fn submit_query(
+        &mut self,
+        seq: u64,
+        utterance_id: u64,
+        text: Option<&str>,
+        confidence: Option<f64>,
+        at_us: u64,
+    ) -> Result<QueryAcceptance, VoiceError> {
+        if utterance_id == 0 { return Err(VoiceError::InvalidUtterance); }
+        if let Some(index) = self.pending.iter().position(|p| p.utterance_id == utterance_id) {
+            if let Some(text) = text {
+                validate_text(text)?;
+                let (bounded, original_bytes, truncated) = truncate_utterance(text, self.max_utterance_bytes);
+                if bounded.is_empty() { return Err(VoiceError::EmptyAfterLimit); }
+                validate_confidence(confidence)?;
+                let pending = &mut self.pending[index];
+                pending.text = bounded;
+                pending.original_bytes = original_bytes;
+                pending.truncated = truncated;
+                pending.at_us = at_us;
+                pending.seq = seq;
+                if confidence.is_some() { pending.confidence = confidence; }
+            } else if let Some(value) = confidence {
+                validate_confidence(Some(value))?;
+                self.pending[index].confidence = Some(value);
+                self.pending[index].at_us = at_us;
+                self.pending[index].seq = seq;
+            } else {
+                self.pending[index].at_us = at_us;
+                self.pending[index].seq = seq;
+            }
+            return Ok(QueryAcceptance::Updated { utterance_id });
+        }
+        if self.known.contains(&utterance_id) {
+            return Ok(QueryAcceptance::Duplicate { utterance_id });
+        }
+        let Some(text) = text else { return Err(VoiceError::MissingText); };
+        validate_text(text)?;
+        validate_confidence(confidence)?;
+        if self.pending.len() >= self.max_pending { return Err(VoiceError::QueueFull); }
+        let (bounded, original_bytes, truncated) = truncate_utterance(text, self.max_utterance_bytes);
+        if bounded.is_empty() { return Err(VoiceError::EmptyAfterLimit); }
+        let id = utterance_id;
+        self.pending.push_back(PendingVoice {
+            seq,
+            utterance_id,
+            text: bounded,
+            confidence,
+            at_us,
+            original_bytes,
+            truncated,
+        });
+        self.remember(id);
+        Ok(QueryAcceptance::New { utterance_id })
+    }
+
+    pub fn take_pending(&mut self, utterance_id: u64) -> Option<PendingVoice> {
+        let index = self.pending.iter().position(|p| p.utterance_id == utterance_id)?;
+        self.pending.remove(index)
+    }
+
+    /// Withdraw pending (not yet admitted) utterances. Returns removed ids in
+    /// input order; duplicate ids are removed once. Known ids stay known so a
+    /// late partial cannot start them again.
+    pub fn supersede_pending(&mut self, ids: &[u64]) -> Vec<u64> {
+        let mut seen = HashSet::new();
+        let mut removed = Vec::new();
+        for id in ids {
+            if !seen.insert(*id) { continue; }
+            if let Some(index) = self.pending.iter().position(|p| p.utterance_id == *id) {
+                self.pending.remove(index);
+                removed.push(*id);
+            }
+        }
+        removed
+    }
+
+    pub fn clear_pending(&mut self) -> Vec<u64> {
+        let ids = self.pending.drain(..).map(|p| p.utterance_id).collect();
+        ids
+    }
+}
+
+/// Result of Host::voice_indication and its acknowledgements.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VoiceAckKind {
+    Accepted,
+    Queued,
+    Updated,
+    Duplicate,
+    Redirected,
+    Stopped,
+    AlreadyStopped,
+    Rejected,
+}
+
+/// Per-call acknowledgement. It never contains the transcript.
+#[derive(Debug, Clone, PartialEq)]
+pub struct VoiceAck {
+    pub seq: u64,
+    pub utterance_id: u64,
+    pub kind: VoiceAckKind,
+    pub reason: Option<String>,
+    pub round: Option<u64>,
+    pub queue_len: usize,
+    pub text_bytes: Option<usize>,
+    pub original_bytes: Option<usize>,
+    pub truncated: bool,
+    pub superseded: Vec<u64>,
+    pub ignored: Vec<u64>,
+}
+
+impl VoiceAck {
+    pub fn new(seq: u64, utterance_id: u64, kind: VoiceAckKind) -> Self {
+        Self {
+            seq,
+            utterance_id,
+            kind,
+            reason: None,
+            round: None,
+            queue_len: 0,
+            text_bytes: None,
+            original_bytes: None,
+            truncated: false,
+            superseded: Vec::new(),
+            ignored: Vec::new(),
+        }
+    }
+    pub fn accepted(&self) -> bool {
+        !matches!(self.kind, VoiceAckKind::Rejected)
+    }
+    pub fn rejected(reason: impl Into<String>) -> Self {
+        // Used by Host with the indication fields filled by the caller.
+        let mut ack = Self::new(0, 0, VoiceAckKind::Rejected);
+        ack.reason = Some(reason.into());
+        ack
+    }
+    pub fn rejected_for(mut self, reason: impl Into<String>) -> Self {
+        self.kind = VoiceAckKind::Rejected;
+        self.reason = Some(reason.into());
+        self
+    }
+    pub fn with_reason(mut self, reason: impl Into<String>) -> Self {
+        self.reason = Some(reason.into());
+        self
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gate_only_builds_bounded_checked_indications() {
+        let gate = VoiceGate::local();
+        assert_eq!(gate.query(0, 1, "hi", None, 10).unwrap_err(), VoiceError::InvalidSequence);
+        assert_eq!(gate.query(1, 0, "hi", None, 10).unwrap_err(), VoiceError::InvalidUtterance);
+        assert_eq!(gate.query(1, 1, "  ", None, 10).unwrap_err(), VoiceError::EmptyTranscript);
+        assert_eq!(gate.query(1, 1, "hi", Some(f64::NAN), 10).unwrap_err(), VoiceError::InvalidConfidence);
+        assert_eq!(gate.query(1, 1, "hi", Some(1.1), 10).unwrap_err(), VoiceError::InvalidConfidence);
+        assert_eq!(gate.redirect(1, 1, &[], 10).unwrap_err(), VoiceError::EmptySupersedes);
+        assert_eq!(gate.stop(1, 1, Some(&"x".repeat(MAX_STOP_REASON_BYTES + 1)), 10).unwrap_err(), VoiceError::StopReasonTooLong);
+        let q = gate.query(1, 7, "hello", Some(0.75), 10).unwrap();
+        assert_eq!(q.kind(), &VoiceKind::Query);
+        assert_eq!(q.text(), Some("hello"));
+        let s = gate.stop(2, 8, Some("safety"), 20).unwrap();
+        assert_eq!(s.kind(), &VoiceKind::Stop { reason: Some("safety".to_owned()) });
+    }
+
+    #[test]
+    fn truncation_is_utf8_safe_and_explained() {
+        let (text, orig, trunc) = truncate_utterance("你好世界", 4);
+        assert_eq!(text, "你");
+        assert_eq!(orig, 12);
+        assert!(trunc);
+        let (text, orig, trunc) = truncate_utterance("abc", 3);
+        assert_eq!((text.as_str(), orig, trunc), ("abc", 3, false));
+    }
+
+    #[test]
+    fn state_merges_partials_dedupes_and_bounds_queue() {
+        let mut state = VoiceState::new(2, 4);
+        state.check_sequence(1).unwrap();
+        assert_eq!(state.submit_query(1, 10, Some("abcdef"), None, 100).unwrap(), QueryAcceptance::New { utterance_id: 10 });
+        assert_eq!(state.pending_len(), 1);
+        assert_eq!(state.pending_of(10).unwrap().text, "abcd");
+        assert!(state.pending_of(10).unwrap().truncated);
+        state.check_sequence(2).unwrap();
+        assert_eq!(state.submit_query(2, 10, Some("final"), Some(0.9), 110).unwrap(), QueryAcceptance::Updated { utterance_id: 10 });
+        assert_eq!(state.pending_len(), 1, "partial update does not enqueue twice");
+        assert_eq!(state.pending_of(10).unwrap().text, "fina");
+        state.check_sequence(3).unwrap();
+        assert_eq!(state.submit_query(3, 11, Some("second"), None, 120).unwrap(), QueryAcceptance::New { utterance_id: 11 });
+        state.check_sequence(4).unwrap();
+        assert_eq!(state.submit_query(4, 12, Some("overflow"), None, 130).unwrap_err(), VoiceError::QueueFull);
+        assert_eq!(state.pending_len(), 2);
+        assert_eq!(state.take_pending(10).unwrap().text, "fina");
+        state.check_sequence(5).unwrap();
+        assert_eq!(state.submit_query(5, 10, Some("late partial"), None, 140).unwrap(), QueryAcceptance::Duplicate { utterance_id: 10 });
+        assert_eq!(state.pending_len(), 1);
+        assert_eq!(state.supersede_pending(&[11, 11, 999]), vec![11]);
+        assert_eq!(state.pending_len(), 0);
+        state.check_sequence(6).unwrap();
+        assert_eq!(state.submit_query(6, 11, Some("again"), None, 150).unwrap(), QueryAcceptance::Duplicate { utterance_id: 11 });
+        assert_eq!(state.check_sequence(6).unwrap_err(), VoiceError::SequenceReplay);
+        assert_eq!(state.check_sequence(0).unwrap_err(), VoiceError::InvalidSequence);
+    }
+
+    #[test]
+    fn clear_pending_removes_queue_and_known_ids_stay_idempotent() {
+        let mut state = VoiceState::new(2, 64);
+        state.check_sequence(1).unwrap();
+        state.submit_query(1, 5, Some("one"), None, 0).unwrap();
+        state.check_sequence(2).unwrap();
+        state.submit_query(2, 6, Some("two"), None, 0).unwrap();
+        assert_eq!(state.clear_pending(), vec![5, 6]);
+        assert_eq!(state.pending_len(), 0);
+        assert_eq!(state.submit_query(3, 5, Some("again"), None, 0).unwrap(), QueryAcceptance::Duplicate { utterance_id: 5 });
+    }
+}

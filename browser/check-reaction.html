@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>HyperReactor | 本地响应测试</title>
+<style>
+  :root { color-scheme: dark; font: 18px system-ui; background: #101d29; color: #e5edf5 }
+  body { margin: 0; padding: 32px 32px 32px 200px; max-width: 760px }
+  button { position: absolute; left: 32px; top: 32px; width: 128px; height: 96px;
+           border: 0; border-radius: 12px; background: #1b53d7 }
+  small { color: #93bacd; letter-spacing: .12em }
+  h1 { font-size: 32px; margin: 12px 0 40px }
+  p { line-height: 1.65; color: #c3d8e3; border-top: 1px solid #365162; padding-top: 18px }
+</style>
+<button aria-label="确认" type="button"></button>
+<small>HYPERREACTOR　/　浏览器响应测试</small>
+<h1 aria-live="polite">等待点击</h1>
+<p>蓝色表示未触发，绿色表示页面收到一次点击。重复点击将显示红色。</p>
+<script>
+  let count = 0;
+  document.querySelector("button").addEventListener("click", (event) => {
+    if (!event.isTrusted) return;
+    event.currentTarget.style.background = ++count === 1 ? "#14ce64" : "#d93434";
+    document.querySelector("h1").textContent = "已收到 " + count + " 次点击";
+  });
+</script>
+</html>

@@ -1,0 +1,1636 @@
+//! Observability: schema round-trip, bus bounds and ordering, JSONL sink,
+//! panel server endpoints and the hand-computed projection fixture.
+//!
+//! See `docs/OBSERVABILITY.md` for the definitions asserted here.
+
+use hyperreactor_kernel::obs::*;
+use hyperreactor_kernel::{Kernel, Rights};
+use serde_json::{Value, json};
+use std::io::{Read, Write};
+use std::net::{Ipv4Addr, SocketAddr, TcpStream};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+/// Every kind named by `docs/ARCHITECTURE.md` section 9, in document order.
+const SECTION_NINE: [&str; 30] = [
+    "trigger.created",
+    "trigger.config_changed",
+    "trigger.state_changed",
+    "trigger.fired",
+    "trigger.pre_roll",
+    "trigger.finished",
+    "round.started",
+    "round.assembled",
+    "round.first_token",
+    "round.first_action",
+    "round.committed",
+    "round.finished",
+    "round.aborted",
+    "effect.queued",
+    "effect.dispatched",
+    "effect.applied",
+    "effect.rejected",
+    "effect.uncertain",
+    "grant.changed",
+    "admission.wait",
+    "admission.denied",
+    "frame.captured",
+    "frame.dropped",
+    "frame.selected",
+    "frame.missing",
+    "program.enqueued",
+    "program.started",
+    "program.finished",
+    "program.cancelled",
+    "estop",
+];
+
+fn handles() -> (hyperreactor_kernel::Handle, hyperreactor_kernel::Handle) {
+    let mut kernel = Kernel::new(4);
+    let first = kernel.register(0, Rights::FIRE).expect("slot 0");
+    let second = kernel.register(1, Rights::FIRE).expect("slot 1");
+    (first, second)
+}
+
+fn temp_dir(name: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("hr-obs-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create temp dir");
+    dir
+}
+
+/// The fixture documented in `docs/OBSERVABILITY.md`; the same numbers are
+/// asserted by `browser/panel.test.mjs`.
+fn fixture() -> Vec<ObsEvent> {
+    let (t1, t2) = handles();
+    let mut events: Vec<ObsEvent> = Vec::new();
+    let mut push = |at_us: u64, kind: EventKind, trigger: Option<hyperreactor_kernel::Handle>, round: Option<u64>, data: Value| {
+        events.push(ObsEvent {
+            seq: 0,
+            at_us,
+            kind,
+            trigger,
+            round,
+            data,
+        });
+    };
+
+    push(1_000_000, EventKind::TriggerCreated, Some(t1), None, json!({"config_version": 1, "source": "host"}));
+    push(1_000_000, EventKind::TriggerCreated, Some(t2), None, json!({"config_version": 1, "source": "model"}));
+    push(
+        1_000_100,
+        EventKind::TriggerConfigChanged,
+        Some(t1),
+        None,
+        json!({"version": 2, "actor": "model", "changes": [{"path": "source.period_ms", "before": 1000, "after": 500}]}),
+    );
+    push(
+        1_000_200,
+        EventKind::TriggerStateChanged,
+        Some(t1),
+        None,
+        json!({"from": "running", "to": "running", "next_due_us": 1_500_000}),
+    );
+    push(
+        1_000_300,
+        EventKind::GrantChanged,
+        Some(t1),
+        None,
+        json!({"holder": "T2", "verb": "fire", "level": "use", "action": "grant", "source": "host"}),
+    );
+
+    push(1_100_000, EventKind::FrameCaptured, None, None, json!({"feed": "screen"}));
+    push(1_150_000, EventKind::FrameCaptured, None, None, json!({"feed": "cursor"}));
+    push(1_200_000, EventKind::FrameCaptured, None, None, json!({"feed": "screen"}));
+    push(1_200_000, EventKind::FrameDropped, None, None, json!({"feed": "screen", "count": 1, "reason": "budget"}));
+    push(1_300_000, EventKind::FrameCaptured, None, None, json!({"feed": "screen"}));
+    push(1_300_000, EventKind::FrameSelected, None, None, json!({"feed": "screen", "count": 2}));
+    push(1_350_000, EventKind::FrameCaptured, None, None, json!({"feed": "cursor"}));
+    push(1_400_000, EventKind::FrameCaptured, None, None, json!({"feed": "screen"}));
+    push(1_500_000, EventKind::FrameCaptured, None, None, json!({"feed": "screen"}));
+    push(1_500_000, EventKind::FrameMissing, None, None, json!({"feed": "screen", "count": 2}));
+
+    push(1_500_000, EventKind::AdmissionWait, Some(t1), Some(1), json!({"reason": "rpm", "waited_us": 40_000}));
+    push(1_500_000, EventKind::TriggerPreRoll, Some(t1), None, json!({"lead_ms": 200}));
+    push(1_500_000, EventKind::TriggerFired, Some(t1), Some(1), json!({"next_due_us": 2_000_000}));
+    push(1_500_000, EventKind::RoundStarted, Some(t1), Some(1), json!({"target": "llm"}));
+    push(1_510_000, EventKind::RoundAssembled, Some(t1), Some(1), json!({"blocks": 3}));
+    push(1_550_000, EventKind::FrameCaptured, None, None, json!({"feed": "cursor"}));
+    push(1_600_000, EventKind::RoundFirstToken, Some(t1), Some(1), json!({}));
+    push(1_650_000, EventKind::RoundFirstAction, Some(t1), Some(1), json!({}));
+    push(1_650_000, EventKind::EffectQueued, Some(t1), Some(1), json!({"effect_id": 1, "op": "click"}));
+    push(1_655_000, EventKind::EffectDispatched, Some(t1), Some(1), json!({"effect_id": 1, "op": "click"}));
+    push(1_660_000, EventKind::EffectApplied, Some(t1), Some(1), json!({"effect_id": 1, "op": "click"}));
+    push(1_670_000, EventKind::EffectQueued, Some(t1), Some(1), json!({"effect_id": 2, "op": "fill"}));
+    push(1_675_000, EventKind::EffectDispatched, Some(t1), Some(1), json!({"effect_id": 2, "op": "fill"}));
+    push(1_690_000, EventKind::EffectApplied, Some(t1), Some(1), json!({"effect_id": 2, "op": "fill"}));
+    push(1_700_000, EventKind::EffectQueued, Some(t1), Some(1), json!({"effect_id": 3, "op": "press"}));
+    push(1_705_000, EventKind::EffectDispatched, Some(t1), Some(1), json!({"effect_id": 3, "op": "press"}));
+    push(
+        1_710_000,
+        EventKind::EffectRejected,
+        Some(t1),
+        Some(1),
+        json!({"effect_id": 3, "op": "press", "reason": "stale"}),
+    );
+    push(1_720_000, EventKind::RoundCommitted, Some(t1), Some(1), json!({"branch": "B7"}));
+    push(1_730_000, EventKind::RoundFinished, Some(t1), Some(1), json!({"outcome": "continued"}));
+
+    push(
+        1_800_000,
+        EventKind::ProgramEnqueued,
+        Some(t2),
+        Some(2),
+        json!({"program": "P17", "function": "predict", "instance": "a"}),
+    );
+    push(
+        1_800_000,
+        EventKind::ProgramEnqueued,
+        Some(t2),
+        Some(2),
+        json!({"program": "P17", "function": "predict", "instance": "b"}),
+    );
+    push(
+        1_810_000,
+        EventKind::ProgramStarted,
+        Some(t2),
+        Some(2),
+        json!({"program": "P17", "function": "predict", "instance": "a"}),
+    );
+    push(
+        1_850_000,
+        EventKind::ProgramCancelled,
+        Some(t2),
+        Some(2),
+        json!({"program": "P17", "function": "predict", "instance": "b", "reason": "revoked"}),
+    );
+    push(1_900_000, EventKind::RoundStarted, Some(t2), Some(2), json!({"target": "program"}));
+    push(
+        1_900_000,
+        EventKind::TriggerStateChanged,
+        Some(t2),
+        None,
+        json!({"from": "running", "to": "running", "next_due_us": 2_500_000}),
+    );
+
+    push(2_000_000, EventKind::TriggerFired, Some(t1), Some(3), json!({"next_due_us": 2_500_000}));
+    push(2_000_000, EventKind::RoundStarted, Some(t1), Some(3), json!({"target": "llm"}));
+    push(2_150_000, EventKind::RoundFirstToken, Some(t1), Some(3), json!({}));
+    push(2_200_000, EventKind::RoundFirstAction, Some(t1), Some(3), json!({}));
+    push(2_210_000, EventKind::EffectQueued, Some(t1), Some(3), json!({"effect_id": 1, "op": "click"}));
+    push(2_215_000, EventKind::EffectDispatched, Some(t1), Some(3), json!({"effect_id": 1, "op": "click"}));
+    push(2_225_000, EventKind::EffectApplied, Some(t1), Some(3), json!({"effect_id": 1, "op": "click"}));
+    push(2_230_000, EventKind::EffectQueued, Some(t1), Some(3), json!({"effect_id": 2, "op": "dblclick"}));
+    push(2_235_000, EventKind::EffectDispatched, Some(t1), Some(3), json!({"effect_id": 2, "op": "dblclick"}));
+    push(
+        2_240_000,
+        EventKind::EffectUncertain,
+        Some(t1),
+        Some(3),
+        json!({"effect_id": 2, "op": "dblclick", "reason": "timeout"}),
+    );
+    push(2_250_000, EventKind::RoundAborted, Some(t1), Some(3), json!({"reason": "cancelled"}));
+    push(2_400_000, EventKind::AdmissionDenied, Some(t1), Some(3), json!({"reason": "budget"}));
+
+    push(2_500_000, EventKind::TriggerFired, Some(t1), Some(4), json!({"next_due_us": 3_000_000}));
+    push(2_500_000, EventKind::RoundStarted, Some(t1), Some(4), json!({"target": "llm"}));
+    push(2_900_000, EventKind::RoundFirstToken, Some(t1), Some(4), json!({}));
+    push(2_950_000, EventKind::RoundFirstAction, Some(t1), Some(4), json!({}));
+    push(3_000_000, EventKind::RoundFinished, Some(t1), Some(4), json!({"outcome": "continued"}));
+    push(
+        3_000_000,
+        EventKind::TriggerFinished,
+        Some(t1),
+        None,
+        json!({"status": "exhausted", "reason": "max_fires"}),
+    );
+    push(3_000_000, EventKind::Estop, None, None, json!({"reason": "panel", "source": "panel"}));
+
+    events
+}
+
+fn fixture_on_bus() -> (EventBus, Vec<ObsEvent>) {
+    let bus = EventBus::new(1024);
+    let events = fixture();
+    for event in &events {
+        bus.emit_event(event.clone());
+    }
+    (bus.clone(), bus.snapshot(0))
+}
+
+fn projection_of_fixture() -> Summary {
+    let (_, events) = fixture_on_bus();
+    let mut projection = Projection::new();
+    projection.apply_all(events.iter());
+    projection.summary()
+}
+
+#[test]
+fn event_kinds_cover_section_nine() {
+    let names: Vec<&str> = EventKind::ALL.iter().map(EventKind::as_str).collect();
+    assert_eq!(names, SECTION_NINE);
+    assert_eq!(EventKind::ALL.len(), SECTION_NINE.len());
+    for (kind, name) in EventKind::ALL.iter().zip(SECTION_NINE) {
+        assert_eq!(EventKind::from_name(name), *kind);
+        assert!(kind.is_known());
+        let encoded = serde_json::to_string(kind).expect("encode kind");
+        assert_eq!(encoded, format!("\"{name}\""));
+    }
+}
+
+#[test]
+fn unknown_kind_round_trips_through_other() {
+    let event = ObsEvent::new(42, EventKind::Other("vendor.sparkle".to_string()))
+        .with_round(7)
+        .with_data(json!({"note": "from a newer producer"}));
+    let encoded = serde_json::to_string(&event).expect("encode event");
+    assert!(encoded.contains("\"kind\":\"vendor.sparkle\""));
+    let decoded: ObsEvent = serde_json::from_str(&encoded).expect("decode event");
+    assert_eq!(decoded, event);
+    assert!(!decoded.kind.is_known());
+
+    let from_wire: ObsEvent =
+        serde_json::from_str(r#"{"seq":9,"at_us":5,"kind":"future.kind","data":{"x":1}}"#)
+            .expect("decode unknown kind");
+    assert_eq!(from_wire.kind, EventKind::Other("future.kind".to_string()));
+    assert_eq!(from_wire.seq, 9);
+    assert_eq!(from_wire.trigger, None);
+    assert_eq!(from_wire.round, None);
+}
+
+#[test]
+fn event_round_trip_keeps_every_field() {
+    let (t1, _) = handles();
+    let event = ObsEvent::new(1_234, EventKind::EffectApplied)
+        .with_trigger(t1)
+        .with_round(11)
+        .with_data(json!({"effect_id": 3, "op": "click", "detail": "ok"}));
+    let encoded = serde_json::to_string(&event).expect("encode");
+    let value: Value = serde_json::from_str(&encoded).expect("decode as value");
+    assert_eq!(value["seq"], json!(0));
+    assert_eq!(value["at_us"], json!(1_234));
+    assert_eq!(value["kind"], json!("effect.applied"));
+    assert_eq!(value["round"], json!(11));
+    assert_eq!(value["trigger"]["slot"], json!(0));
+    assert_eq!(value["trigger"]["generation"], json!(1));
+    let decoded: ObsEvent = serde_json::from_str(&encoded).expect("decode");
+    assert_eq!(decoded, event);
+    assert_eq!(decoded.trigger, Some(t1));
+    assert_eq!(decoded.trigger_ref().map(|r| r.label()), Some("T1".to_string()));
+}
+
+#[test]
+fn bus_drops_oldest_and_counts_dropped() {
+    let bus = EventBus::new(3);
+    for at_us in 1..=5 {
+        bus.emit(at_us, EventKind::TriggerFired, None, Some(at_us), Value::Null);
+    }
+    let stats = bus.stats();
+    assert_eq!(stats.latest_seq, 5);
+    assert_eq!(stats.emitted, 5);
+    assert_eq!(stats.dropped, 2);
+    assert_eq!(stats.retained, 3);
+    assert_eq!(stats.capacity, 3);
+    let seqs: Vec<u64> = bus.snapshot(0).iter().map(|event| event.seq).collect();
+    assert_eq!(seqs, vec![3, 4, 5]);
+    assert_eq!(bus.dropped(), 2);
+}
+
+#[test]
+fn subscribers_receive_events_in_seq_order() {
+    let bus = EventBus::new(64);
+    let mut first = bus.subscribe();
+    let mut second = bus.subscribe_since(0);
+    for at_us in 1..=4 {
+        bus.emit(at_us, EventKind::RoundStarted, None, Some(at_us), json!({"target": "llm"}));
+    }
+    let a: Vec<u64> = first.poll().iter().map(|event| event.seq).collect();
+    let b: Vec<u64> = second.poll().iter().map(|event| event.seq).collect();
+    assert_eq!(a, vec![1, 2, 3, 4]);
+    assert_eq!(b, vec![1, 2, 3, 4]);
+    assert_eq!(first.cursor(), 4);
+    assert_eq!(first.lagged(), 0);
+    assert!(first.poll().is_empty());
+
+    bus.emit(5, EventKind::RoundFinished, None, Some(1), Value::Null);
+    assert_eq!(first.next().map(|event| event.seq), Some(5));
+    assert_eq!(second.next_timeout(Duration::from_millis(200)).map(|event| event.seq), Some(5));
+    assert!(first.next_timeout(Duration::from_millis(20)).is_none());
+}
+
+#[test]
+fn snapshot_returns_only_greater_seq() {
+    let bus = EventBus::new(16);
+    for at_us in 1..=6 {
+        bus.emit(at_us, EventKind::FrameCaptured, None, None, json!({"feed": "screen"}));
+    }
+    assert_eq!(bus.snapshot(0).len(), 6);
+    assert_eq!(
+        bus.snapshot(2).iter().map(|event| event.seq).collect::<Vec<_>>(),
+        vec![3, 4, 5, 6]
+    );
+    assert!(bus.snapshot(6).is_empty());
+    assert!(bus.snapshot(99).is_empty());
+    assert!(bus.snapshot(0).iter().all(|event| event.seq > 0));
+}
+
+#[test]
+fn subscription_reports_events_the_ring_evicted() {
+    let bus = EventBus::new(2);
+    for at_us in 1..=5 {
+        bus.emit(at_us, EventKind::FrameCaptured, None, None, Value::Null);
+    }
+    let mut subscription = bus.subscribe();
+    let batch = subscription.poll();
+    assert_eq!(batch.iter().map(|event| event.seq).collect::<Vec<_>>(), vec![4, 5]);
+    assert_eq!(subscription.lagged(), 3);
+    assert_eq!(subscription.cursor(), 5);
+}
+
+#[test]
+fn jsonl_lines_are_objects_with_seq_at_us_and_kind() {
+    let dir = temp_dir("lines");
+    let path = dir.join("events.jsonl");
+    let sink = JsonlSink::open(&path, JsonlSinkConfig::default()).expect("open sink");
+    let (_, events) = fixture_on_bus();
+    for event in &events {
+        assert!(sink.write(event));
+    }
+    sink.close();
+
+    let raw = std::fs::read_to_string(&path).expect("read jsonl");
+    let lines: Vec<&str> = raw.lines().collect();
+    assert_eq!(lines.len(), events.len());
+    for (line, event) in lines.iter().zip(&events) {
+        let value: Value = serde_json::from_str(line).expect("line is json");
+        assert!(value.is_object());
+        assert_eq!(value["seq"], json!(event.seq));
+        assert_eq!(value["at_us"], json!(event.at_us));
+        assert_eq!(value["kind"], json!(event.kind.as_str()));
+    }
+    let stats = sink.stats();
+    assert_eq!(stats.written, events.len() as u64);
+    assert_eq!(stats.dropped, 0);
+    assert_eq!(stats.errors, 0);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn jsonl_rotates_when_the_file_exceeds_the_configured_size() {
+    let dir = temp_dir("rotate");
+    let path = dir.join("events.jsonl");
+    let sink = JsonlSink::open(
+        &path,
+        JsonlSinkConfig {
+            max_file_bytes: 512,
+            max_backups: 3,
+            queue_capacity: 64,
+            flush_every: 4,
+        },
+    )
+    .expect("open sink");
+    let (_, events) = fixture_on_bus();
+    for event in &events {
+        sink.write(event);
+    }
+    sink.close();
+
+    let stats = sink.stats();
+    assert!(stats.rotations >= 4, "expected several rotations, got {}", stats.rotations);
+    let mut seen: Vec<u64> = Vec::new();
+    let mut files = vec![path.clone()];
+    for index in 1..=3 {
+        let backup = dir.join(format!("events.jsonl.{index}"));
+        if backup.exists() {
+            files.push(backup);
+        }
+    }
+    assert_eq!(files.len(), 4, "current file plus the configured backups");
+    assert!(!dir.join("events.jsonl.4").exists(), "backups beyond the limit must be dropped");
+    for file in files.iter().rev() {
+        let raw = std::fs::read_to_string(file).expect("read rotated file");
+        for line in raw.lines() {
+            let value: Value = serde_json::from_str(line).expect("rotated line is json");
+            assert!(value.is_object());
+            seen.push(value["seq"].as_u64().expect("seq"));
+        }
+    }
+    // Oldest backup first, current file last: contiguous and ascending.
+    assert!(seen.windows(2).all(|pair| pair[1] == pair[0] + 1));
+    assert_eq!(seen.last(), Some(&(events.len() as u64)));
+    assert!(seen[0] > 1, "older rotations must have been discarded, kept {}", seen[0]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn sink_pump_copies_bus_events() {
+    let dir = temp_dir("pump");
+    let path = dir.join("events.jsonl");
+    let bus = EventBus::new(256);
+    let sink = Arc::new(JsonlSink::open(&path, JsonlSinkConfig::default()).expect("open sink"));
+    let mut pump = SinkPump::start(&bus, sink.clone());
+    for at_us in 1..=10 {
+        bus.emit(at_us * 1000, EventKind::RoundStarted, None, Some(at_us), Value::Null);
+    }
+    pump.stop();
+    sink.close();
+    let raw = std::fs::read_to_string(&path).expect("read jsonl");
+    let seqs: Vec<u64> = raw
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).expect("json line")["seq"].as_u64().expect("seq"))
+        .collect();
+    assert_eq!(seqs, (1..=10).collect::<Vec<u64>>());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+struct Response {
+    status: u16,
+    headers: Vec<(String, String)>,
+    body: String,
+}
+
+impl Response {
+    fn header(&self, name: &str) -> Option<&str> {
+        self.headers
+            .iter()
+            .find(|(key, _)| key == name)
+            .map(|(_, value)| value.as_str())
+    }
+
+    fn json(&self) -> Value {
+        serde_json::from_str(&self.body).expect("response body is json")
+    }
+}
+
+fn request(
+    addr: SocketAddr,
+    method: &str,
+    target: &str,
+    headers: &[(&str, &str)],
+    body: Option<&str>,
+) -> std::io::Result<Response> {
+    let mut stream = TcpStream::connect(addr)?;
+    stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+    stream.set_write_timeout(Some(Duration::from_secs(5)))?;
+    let mut head = format!("{method} {target} HTTP/1.1\r\n");
+    if !headers.iter().any(|(name, _)| name.eq_ignore_ascii_case("host")) {
+        head.push_str(&format!("Host: 127.0.0.1:{}\r\n", addr.port()));
+    }
+    for (name, value) in headers {
+        head.push_str(&format!("{name}: {value}\r\n"));
+    }
+    if let Some(body) = body {
+        head.push_str(&format!("Content-Length: {}\r\n", body.len()));
+    }
+    head.push_str("Connection: close\r\n\r\n");
+    stream.write_all(head.as_bytes())?;
+    if let Some(body) = body {
+        stream.write_all(body.as_bytes())?;
+    }
+    stream.flush()?;
+    let mut raw = String::new();
+    stream.read_to_string(&mut raw)?;
+    let (head, body) = raw.split_once("\r\n\r\n").unwrap_or((raw.as_str(), ""));
+    let mut lines = head.split("\r\n");
+    let status_line = lines.next().unwrap_or_default();
+    let status = status_line
+        .split(' ')
+        .nth(1)
+        .and_then(|code| code.parse::<u16>().ok())
+        .unwrap_or(0);
+    let headers = lines
+        .filter_map(|line| {
+            line.split_once(':')
+                .map(|(name, value)| (name.trim().to_ascii_lowercase(), value.trim().to_string()))
+        })
+        .collect();
+    Ok(Response {
+        status,
+        headers,
+        body: body.to_string(),
+    })
+}
+
+fn panel() -> (PanelServer, EventBus, Arc<Mutex<Vec<EstopRequest>>>) {
+    let bus = EventBus::new(512);
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let sink = calls.clone();
+    let estop: EstopHandler = Arc::new(move |request| {
+        sink.lock().expect("estop log").push(request);
+    });
+    let server = PanelServer::bind(bus.clone(), 0, estop).expect("bind panel");
+    (server, bus, calls)
+}
+
+#[test]
+fn panel_binds_loopback_only() {
+    let (server, _, _) = panel();
+    let addr = server.local_addr();
+    assert_eq!(addr.ip(), std::net::IpAddr::V4(Ipv4Addr::LOCALHOST));
+    assert!(addr.ip().is_loopback());
+    assert_eq!(server.url(), format!("http://127.0.0.1:{}/", addr.port()));
+
+    let bus = EventBus::new(8);
+    let estop: EstopHandler = Arc::new(|_| {});
+    let refused = PanelServer::bind_addr(bus, SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0)), estop.clone());
+    assert!(refused.is_err());
+    assert_eq!(
+        refused.err().map(|error| error.kind()),
+        Some(std::io::ErrorKind::InvalidInput)
+    );
+    let refused_v6 = PanelServer::bind_addr(
+        EventBus::new(8),
+        SocketAddr::from((std::net::Ipv6Addr::UNSPECIFIED, 0)),
+        estop,
+    );
+    assert!(refused_v6.is_err());
+}
+
+#[test]
+fn panel_serves_page_summary_and_incremental_events() {
+    let (server, bus, _) = panel();
+    let addr = server.local_addr();
+    let page = request(addr, "GET", "/", &[], None).expect("get page");
+    assert_eq!(page.status, 200);
+    assert_eq!(page.header("content-type"), Some("text/html; charset=utf-8"));
+    assert!(page.body.contains("<html"), "panel page must be html");
+    assert!(page.body.contains("HRt"));
+    assert_eq!(page.header("connection"), Some("close"));
+
+    for event in fixture() {
+        bus.emit_event(event);
+    }
+    let summary = request(addr, "GET", "/summary", &[], None).expect("get summary");
+    assert_eq!(summary.status, 200);
+    assert_eq!(summary.header("content-type"), Some("application/json; charset=utf-8"));
+    let value = summary.json();
+    assert_eq!(value["seq"], json!(59));
+    assert_eq!(value["wall_us"], json!(2_000_000));
+    assert_eq!(value["counts"]["rounds"], json!(4));
+    assert_eq!(value["metrics"]["action_rate_per_s"], json!(1.5));
+    assert_eq!(value["frames"]["actual_fps"], json!(15.0));
+    assert_eq!(value["triggers"].as_array().map(Vec::len), Some(2));
+
+    let all = request(addr, "GET", "/events", &[], None).expect("get events");
+    assert_eq!(all.status, 200);
+    assert_eq!(all.json()["events"].as_array().map(Vec::len), Some(59));
+    assert_eq!(all.json()["latest"], json!(59));
+    assert_eq!(all.json()["dropped"], json!(0));
+
+    let tail = request(addr, "GET", "/events?since=57", &[], None).expect("get tail");
+    let seqs: Vec<u64> = tail.json()["events"]
+        .as_array()
+        .expect("events array")
+        .iter()
+        .map(|event| event["seq"].as_u64().expect("seq"))
+        .collect();
+    assert_eq!(seqs, vec![58, 59]);
+    assert_eq!(tail.json()["since"], json!(57));
+
+    let bad = request(addr, "GET", "/events?since=abc", &[], None).expect("bad since");
+    assert_eq!(bad.status, 400);
+}
+
+#[test]
+fn panel_estop_fires_the_callback_exactly_once_per_request() {
+    let (server, _, calls) = panel();
+    let addr = server.local_addr();
+
+    let accepted = request(
+        addr,
+        "POST",
+        "/estop",
+        &[("X-HRt-Estop", "1"), ("Content-Type", "application/json")],
+        Some(r#"{"reason":"operator"}"#),
+    )
+    .expect("post estop");
+    assert_eq!(accepted.status, 200);
+    assert_eq!(accepted.json()["ok"], json!(true));
+    {
+        let log = calls.lock().expect("estop log");
+        assert_eq!(log.len(), 1);
+        assert_eq!(log[0].reason, "operator");
+        assert_eq!(log[0].source, "panel");
+        assert!(log[0].remote.ip().is_loopback());
+    }
+
+    // A second accepted request fires once more, never twice.
+    let again = request(addr, "POST", "/estop", &[("X-HRt-Estop", "1")], Some("")).expect("post estop again");
+    assert_eq!(again.status, 200);
+    {
+        let log = calls.lock().expect("estop log");
+        assert_eq!(log.len(), 2);
+        assert_eq!(log[1].reason, "panel");
+    }
+
+    // Rejected requests never reach the host.
+    let no_header = request(addr, "POST", "/estop", &[], Some("{}")).expect("post estop without header");
+    assert_eq!(no_header.status, 403);
+    let wrong_method = request(addr, "GET", "/estop", &[], None).expect("get estop");
+    assert_eq!(wrong_method.status, 405);
+    assert_eq!(wrong_method.header("allow"), Some("POST"));
+    assert_eq!(calls.lock().expect("estop log").len(), 2);
+}
+
+#[test]
+fn panel_rejects_unknown_paths_and_methods() {
+    let (server, _, calls) = panel();
+    let addr = server.local_addr();
+    assert_eq!(request(addr, "POST", "/", &[], Some("")).expect("post page").status, 405);
+    assert_eq!(request(addr, "PUT", "/summary", &[], Some("")).expect("put summary").status, 405);
+    assert_eq!(request(addr, "DELETE", "/events", &[], None).expect("delete events").status, 405);
+    assert_eq!(request(addr, "GET", "/nope", &[], None).expect("unknown path").status, 404);
+    assert_eq!(request(addr, "POST", "/nope", &[], Some("")).expect("unknown path post").status, 404);
+    assert_eq!(request(addr, "GET", "/summary/extra", &[], None).expect("nested path").status, 404);
+    let method = request(addr, "PUT", "/summary", &[], Some("")).expect("put summary");
+    assert_eq!(method.header("allow"), Some("GET"));
+    assert_eq!(calls.lock().expect("estop log").len(), 0);
+}
+
+#[test]
+fn panel_rejects_directory_traversal() {
+    let (server, _, _) = panel();
+    let addr = server.local_addr();
+    for target in [
+        "/../Cargo.toml",
+        "/..%2fCargo.toml",
+        "/%2e%2e/Cargo.toml",
+        "/kernel/../../Cargo.toml",
+        "/..\\Cargo.toml",
+        "/%2e%2e%2f%2e%2e%2fCargo.toml",
+    ] {
+        let response = request(addr, "GET", target, &[], None).expect("traversal request");
+        assert_eq!(response.status, 404, "target {target} must be rejected");
+        assert!(!response.body.contains("[package]"), "target {target} leaked a file");
+        assert!(!response.body.contains("hyperreactor-kernel"), "target {target} leaked a file");
+    }
+}
+
+#[test]
+fn panel_requires_a_loopback_host_header() {
+    let (server, _, _) = panel();
+    let addr = server.local_addr();
+    let foreign = request(addr, "GET", "/summary", &[("Host", "evil.example")], None).expect("foreign host");
+    assert_eq!(foreign.status, 403);
+
+    let mut stream = TcpStream::connect(addr).expect("connect");
+    stream
+        .write_all(b"GET /summary HTTP/1.1\r\nConnection: close\r\n\r\n")
+        .expect("write");
+    let mut raw = String::new();
+    stream.read_to_string(&mut raw).expect("read");
+    assert!(raw.starts_with("HTTP/1.1 400"), "missing host must be rejected: {raw}");
+}
+
+#[test]
+fn panel_shutdown_releases_the_port() {
+    let (mut server, _, _) = panel();
+    let addr = server.local_addr();
+    assert_eq!(request(addr, "GET", "/summary", &[], None).expect("before shutdown").status, 200);
+    server.shutdown();
+    assert!(TcpStream::connect_timeout(&addr, Duration::from_millis(500)).is_err());
+    server.shutdown();
+}
+
+#[test]
+fn projection_matches_the_hand_computed_fixture() {
+    let summary = projection_of_fixture();
+
+    assert_eq!(summary.seq, 59);
+    assert_eq!(summary.at_us, 3_000_000);
+    assert_eq!(summary.first_at_us, Some(1_000_000));
+    assert_eq!(summary.last_at_us, 3_000_000);
+    assert_eq!(summary.wall_us, 2_000_000);
+    assert_eq!(summary.dropped, 0);
+    assert_eq!(summary.gaps, 0);
+
+    let counts = summary.counts;
+    assert_eq!(counts.events, 59);
+    assert_eq!(counts.triggers, 2);
+    assert_eq!(counts.rounds, 4);
+    assert_eq!(counts.effects_queued, 5);
+    assert_eq!(counts.effects_dispatched, 5);
+    assert_eq!(counts.effects_applied, 3);
+    assert_eq!(counts.effects_rejected, 1);
+    assert_eq!(counts.effects_uncertain, 1);
+    assert_eq!(counts.effects_without_round, 0);
+    assert_eq!(counts.actions, 3);
+    assert_eq!(counts.config_changes, 1);
+    assert_eq!(counts.grants, 1);
+    assert_eq!(counts.admission_waits, 1);
+    assert_eq!(counts.admission_denied, 1);
+    assert_eq!(counts.cancellations, 2);
+    assert_eq!(counts.programs_enqueued, 2);
+    assert_eq!(counts.programs_started, 1);
+    assert_eq!(counts.programs_finished, 0);
+    assert_eq!(counts.programs_cancelled, 1);
+    assert_eq!(counts.estops, 1);
+
+    let triggers = &summary.triggers;
+    assert_eq!(triggers.len(), 2);
+    let t1 = &triggers[0];
+    assert_eq!(t1.label, "T1");
+    assert_eq!(t1.status.as_deref(), Some("exhausted"));
+    assert_eq!(t1.config_version, Some(2));
+    assert_eq!(t1.source.as_deref(), Some("host"));
+    assert_eq!(t1.fires, 3);
+    assert_eq!(t1.pre_rolls, 1);
+    assert_eq!(t1.rounds, 3);
+    assert_eq!(t1.inflight, 0);
+    assert_eq!(t1.next_due_us, None);
+    assert_eq!(t1.finish_reason.as_deref(), Some("max_fires"));
+    assert_eq!(t1.created_at_us, 1_000_000);
+    assert_eq!(t1.updated_at_us, 3_000_000);
+    let t2 = &triggers[1];
+    assert_eq!(t2.label, "T2");
+    assert_eq!(t2.status.as_deref(), Some("running"));
+    assert_eq!(t2.config_version, Some(1));
+    assert_eq!(t2.source.as_deref(), Some("model"));
+    assert_eq!(t2.fires, 0);
+    assert_eq!(t2.rounds, 1);
+    assert_eq!(t2.inflight, 1);
+    assert_eq!(t2.next_due_us, Some(2_500_000));
+
+    let rounds = &summary.rounds;
+    assert_eq!(rounds.len(), 4);
+    assert_eq!(rounds[0].round, 1);
+    assert_eq!(rounds[0].trigger.as_deref(), Some("T1"));
+    assert_eq!(rounds[0].target.as_deref(), Some("llm"));
+    assert_eq!(rounds[0].started_us, Some(1_500_000));
+    assert_eq!(rounds[0].assembled_us, Some(1_510_000));
+    assert_eq!(rounds[0].first_token_us, Some(1_600_000));
+    assert_eq!(rounds[0].first_action_us, Some(1_650_000));
+    assert_eq!(rounds[0].committed_us, Some(1_720_000));
+    assert_eq!(rounds[0].finished_us, Some(1_730_000));
+    assert_eq!(rounds[0].outcome.as_deref(), Some("continued"));
+    assert_eq!(rounds[0].branch.as_deref(), Some("B7"));
+    assert_eq!(rounds[0].effects, 3);
+    assert_eq!(rounds[1].round, 2);
+    assert_eq!(rounds[1].trigger.as_deref(), Some("T2"));
+    assert_eq!(rounds[1].target.as_deref(), Some("program"));
+    assert_eq!(rounds[1].started_us, Some(1_900_000));
+    assert_eq!(rounds[1].first_token_us, None);
+    assert_eq!(rounds[1].finished_us, None);
+    assert_eq!(rounds[2].round, 3);
+    assert_eq!(rounds[2].first_token_us, Some(2_150_000));
+    assert_eq!(rounds[2].first_action_us, Some(2_200_000));
+    assert_eq!(rounds[2].aborted_us, Some(2_250_000));
+    assert_eq!(rounds[2].abort_reason.as_deref(), Some("cancelled"));
+    assert_eq!(rounds[2].finished_us, None);
+    assert_eq!(rounds[2].effects, 2);
+    assert_eq!(rounds[3].round, 4);
+    assert_eq!(rounds[3].started_us, Some(2_500_000));
+    assert_eq!(rounds[3].first_token_us, Some(2_900_000));
+    assert_eq!(rounds[3].first_action_us, Some(2_950_000));
+    assert_eq!(rounds[3].finished_us, Some(3_000_000));
+    assert_eq!(rounds[3].effects, 0);
+
+    let effects = &summary.effects;
+    assert_eq!(effects.len(), 5);
+    assert_eq!(effects[0].key, "1:1");
+    assert_eq!(effects[0].op.as_deref(), Some("click"));
+    assert_eq!(effects[0].status, "applied");
+    assert_eq!(effects[0].queued_us, Some(1_650_000));
+    assert_eq!(effects[0].dispatched_us, Some(1_655_000));
+    assert_eq!(effects[0].settled_us, Some(1_660_000));
+    assert_eq!(effects[0].trigger.as_deref(), Some("T1"));
+    assert_eq!(effects[2].key, "1:3");
+    assert_eq!(effects[2].op.as_deref(), Some("press"));
+    assert_eq!(effects[2].status, "rejected");
+    assert_eq!(effects[2].reason.as_deref(), Some("stale"));
+    assert_eq!(effects[4].key, "3:2");
+    assert_eq!(effects[4].op.as_deref(), Some("dblclick"));
+    assert_eq!(effects[4].status, "uncertain");
+    assert_eq!(effects[4].reason.as_deref(), Some("timeout"));
+
+    assert_eq!(summary.grants.len(), 1);
+    let grant = &summary.grants[0];
+    assert_eq!(grant.at_us, 1_000_300);
+    assert_eq!(grant.trigger.as_deref(), Some("T1"));
+    assert_eq!(grant.holder.as_deref(), Some("T2"));
+    assert_eq!(grant.verb.as_deref(), Some("fire"));
+    assert_eq!(grant.level.as_deref(), Some("use"));
+    assert_eq!(grant.action.as_deref(), Some("grant"));
+    assert_eq!(grant.source.as_deref(), Some("host"));
+    assert!(!grant.cascaded);
+
+    assert_eq!(summary.config_changes.len(), 1);
+    let change = &summary.config_changes[0];
+    assert_eq!(change.at_us, 1_000_100);
+    assert_eq!(change.trigger.as_deref(), Some("T1"));
+    assert_eq!(change.version, Some(2));
+    assert_eq!(change.actor.as_deref(), Some("model"));
+    assert_eq!(change.changes.len(), 1);
+    assert_eq!(change.changes[0].path, "source.period_ms");
+    assert_eq!(change.changes[0].before, json!(1000));
+    assert_eq!(change.changes[0].after, json!(500));
+
+    let admission = &summary.admission;
+    assert_eq!(admission.waits, 1);
+    assert_eq!(admission.denied, 1);
+    assert_eq!(admission.total_wait_us, 40_000);
+    assert_eq!(admission.max_wait_us, 40_000);
+    assert_eq!(admission.last_reason.as_deref(), Some("budget"));
+    assert_eq!(admission.recent.len(), 2);
+    assert_eq!(admission.recent[0].kind, "wait");
+    assert_eq!(admission.recent[0].reason.as_deref(), Some("rpm"));
+    assert_eq!(admission.recent[0].waited_us, Some(40_000));
+    assert_eq!(admission.recent[1].kind, "denied");
+    assert_eq!(admission.recent[1].reason.as_deref(), Some("budget"));
+
+    let frames = &summary.frames;
+    assert_eq!(frames.captured, 8);
+    assert_eq!(frames.dropped, 1);
+    assert_eq!(frames.selected, 2);
+    assert_eq!(frames.missing, 2);
+    assert_eq!(frames.actual_fps, 15.0);
+    assert_eq!(frames.last_drop_reason.as_deref(), Some("budget"));
+    assert_eq!(frames.feeds.len(), 2);
+    assert_eq!(frames.feeds[0].feed, "cursor");
+    assert_eq!(frames.feeds[0].captured, 3);
+    assert_eq!(frames.feeds[0].first_us, Some(1_150_000));
+    assert_eq!(frames.feeds[0].last_us, Some(1_550_000));
+    assert_eq!(frames.feeds[0].actual_fps, 5.0);
+    assert_eq!(frames.feeds[0].drop_reason, None);
+    assert_eq!(frames.feeds[1].feed, "screen");
+    assert_eq!(frames.feeds[1].captured, 5);
+    assert_eq!(frames.feeds[1].dropped, 1);
+    assert_eq!(frames.feeds[1].selected, 2);
+    assert_eq!(frames.feeds[1].missing, 2);
+    assert_eq!(frames.feeds[1].actual_fps, 10.0);
+    assert_eq!(frames.feeds[1].drop_reason.as_deref(), Some("budget"));
+
+    let programs = &summary.programs;
+    assert_eq!(programs.queue_depth, 0);
+    assert_eq!(programs.running, 1);
+    assert_eq!(programs.active.len(), 1);
+    assert_eq!(programs.active[0].key, "P17::predict#a");
+    assert_eq!(programs.active[0].state, "running");
+    assert_eq!(programs.active[0].enqueued_us, Some(1_800_000));
+    assert_eq!(programs.active[0].started_us, Some(1_810_000));
+    assert_eq!(programs.recent.len(), 1);
+    assert_eq!(programs.recent[0].key, "P17::predict#b");
+    assert_eq!(programs.recent[0].state, "cancelled");
+    assert_eq!(programs.recent[0].reason.as_deref(), Some("revoked"));
+
+    assert_eq!(summary.cancellations.len(), 2);
+    assert_eq!(summary.cancellations[0].scope, "program");
+    assert_eq!(summary.cancellations[0].id, "P17::predict#b");
+    assert_eq!(summary.cancellations[0].reason.as_deref(), Some("revoked"));
+    assert_eq!(summary.cancellations[1].scope, "round");
+    assert_eq!(summary.cancellations[1].id, "3");
+    assert_eq!(summary.cancellations[1].reason.as_deref(), Some("cancelled"));
+
+    assert_eq!(summary.estop.count, 1);
+    assert_eq!(summary.estop.last_at_us, Some(3_000_000));
+    assert_eq!(summary.estop.last_reason.as_deref(), Some("panel"));
+    assert_eq!(summary.estop.last_source.as_deref(), Some("panel"));
+}
+
+#[test]
+fn metrics_match_the_hand_computed_fixture() {
+    let summary = projection_of_fixture();
+    let metrics = &summary.metrics;
+
+    assert_eq!(metrics.actions, 3);
+    assert_eq!(metrics.rounds, 4);
+    assert_eq!(metrics.wall_us, 2_000_000);
+    assert_eq!(metrics.action_rate_per_s, 1.5);
+    assert_eq!(metrics.decision_rate_per_s, 2.0);
+
+    let first_token = &metrics.latency_us.first_token;
+    assert_eq!(first_token.count, 3);
+    assert_eq!(first_token.min, Some(100_000));
+    assert_eq!(first_token.p50, Some(150_000));
+    assert_eq!(first_token.p90, Some(400_000));
+    assert_eq!(first_token.p99, Some(400_000));
+    assert_eq!(first_token.max, Some(400_000));
+
+    let first_action = &metrics.latency_us.first_action;
+    assert_eq!(first_action.count, 3);
+    assert_eq!(first_action.min, Some(150_000));
+    assert_eq!(first_action.p50, Some(200_000));
+    assert_eq!(first_action.p90, Some(450_000));
+    assert_eq!(first_action.p99, Some(450_000));
+    assert_eq!(first_action.max, Some(450_000));
+
+    let device_commit = &metrics.latency_us.device_commit;
+    assert_eq!(device_commit.count, 3);
+    assert_eq!(device_commit.min, Some(5_000));
+    assert_eq!(device_commit.p50, Some(10_000));
+    assert_eq!(device_commit.p90, Some(15_000));
+    assert_eq!(device_commit.p99, Some(15_000));
+    assert_eq!(device_commit.max, Some(15_000));
+
+    // An empty projection has no samples and no rates.
+    let empty = Projection::new().summary();
+    assert_eq!(empty.metrics.wall_us, 0);
+    assert_eq!(empty.metrics.action_rate_per_s, 0.0);
+    assert_eq!(empty.metrics.decision_rate_per_s, 0.0);
+    assert_eq!(empty.metrics.latency_us.first_token.count, 0);
+    assert_eq!(empty.metrics.latency_us.first_token.p50, None);
+}
+
+#[test]
+fn projection_records_gaps_and_keeps_counters() {
+    let bus = EventBus::new(4);
+    for event in fixture() {
+        bus.emit_event(event);
+    }
+    // The ring kept only the last four events; the projection sees a gap.
+    let mut projection = Projection::new();
+    let mut subscription = bus.subscribe();
+    let batch = subscription.poll();
+    assert_eq!(batch.len(), 4);
+    projection.apply_all(batch.iter());
+    projection.note_gap(subscription.lagged());
+    let summary = projection.summary();
+    assert_eq!(summary.seq, 59);
+    assert_eq!(summary.gaps, 55);
+    assert_eq!(summary.counts.events, 4);
+    assert_eq!(summary.counts.estops, 1);
+    assert_eq!(summary.metrics.rounds, 0);
+}
+
+#[test]
+fn unknown_kinds_do_not_break_the_projection() {
+    let mut projection = Projection::new();
+    let bus = EventBus::new(8);
+    bus.emit(1, EventKind::Other("vendor.sparkle".to_string()), None, None, json!({"a": 1}));
+    bus.emit(2, EventKind::Estop, None, None, json!({"reason": "adapter", "source": "adapter"}));
+    projection.apply_all(bus.snapshot(0).iter());
+    let summary = projection.summary();
+    assert_eq!(summary.counts.events, 2);
+    assert_eq!(summary.estop.count, 1);
+    assert_eq!(summary.estop.last_source.as_deref(), Some("adapter"));
+    assert!(summary.triggers.is_empty());
+}
+
+#[test]
+fn projection_bounds_keep_the_newest_entries() {
+    let bus = EventBus::new(512);
+    for round in 1..=10u64 {
+        bus.emit(round * 1000, EventKind::RoundStarted, None, Some(round), json!({"target": "llm"}));
+        bus.emit(round * 1000 + 1, EventKind::RoundFinished, None, Some(round), json!({"outcome": "continued"}));
+    }
+    let mut projection = Projection::with_config(ProjectionConfig {
+        max_rounds: 3,
+        ..ProjectionConfig::default()
+    });
+    projection.apply_all(bus.snapshot(0).iter());
+    let summary = projection.summary();
+    assert_eq!(summary.rounds.len(), 3);
+    assert_eq!(summary.rounds.iter().map(|r| r.round).collect::<Vec<_>>(), vec![8, 9, 10]);
+    assert_eq!(summary.counts.rounds, 10);
+    assert_eq!(summary.metrics.rounds, 10);
+}
+
+#[test]
+fn jsonl_never_truncates_when_a_rotation_cannot_rename() {
+    let dir = temp_dir("rename-blocked");
+    let path = dir.join("events.jsonl");
+    let blocked = dir.join("events.jsonl.1");
+    let sink = JsonlSink::open(
+        &path,
+        JsonlSinkConfig {
+            max_file_bytes: 400,
+            max_backups: 64,
+            queue_capacity: 64,
+            flush_every: 2,
+        },
+    )
+    .expect("open sink");
+    // A directory where the first backup belongs cannot be replaced by a
+    // rename, exactly like a backup file another process holds open.
+    std::fs::create_dir(&blocked).expect("block the backup slot");
+    let (_, events) = fixture_on_bus();
+    let (first, rest) = events.split_at(30);
+    for event in first {
+        sink.write(event);
+    }
+    sink.flush();
+    let during = std::fs::read_to_string(&path).expect("read during block");
+    let seqs: Vec<u64> = during
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).expect("json")["seq"].as_u64().expect("seq"))
+        .collect();
+    assert_eq!(seqs, (1..=30).collect::<Vec<u64>>(), "no line may be lost");
+    let blocked_stats = sink.stats();
+    assert_eq!(blocked_stats.rotations, 0);
+    assert!(blocked_stats.rotation_failures >= 1);
+    assert!(blocked_stats.errors >= 1);
+    assert!(blocked.is_dir(), "the blocked slot is untouched");
+
+    // Clearing the obstacle lets the next event retry and rotate.
+    std::fs::remove_dir(&blocked).expect("clear the backup slot");
+    for event in rest {
+        sink.write(event);
+    }
+    sink.close();
+
+    let stats = sink.stats();
+    assert!(stats.rotations >= 1, "retry after the obstacle is gone");
+    assert_eq!(stats.written, events.len() as u64);
+    // Every backup is kept in this test, so the whole history is still there.
+    let mut files: Vec<std::path::PathBuf> = (1..=64)
+        .map(|index| dir.join(format!("events.jsonl.{index}")))
+        .filter(|file| file.exists())
+        .collect();
+    files.reverse();
+    files.push(path.clone());
+    let mut seen: Vec<u64> = Vec::new();
+    for file in files {
+        let raw = std::fs::read_to_string(&file).expect("read rotated file");
+        for line in raw.lines() {
+            seen.push(serde_json::from_str::<Value>(line).expect("json")["seq"].as_u64().expect("seq"));
+        }
+    }
+    assert_eq!(seen, (1..=events.len() as u64).collect::<Vec<u64>>());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(windows)]
+#[test]
+fn jsonl_keeps_every_line_when_a_backup_file_is_locked() {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    let dir = temp_dir("rename-locked");
+    let path = dir.join("events.jsonl");
+    let locked = dir.join("events.jsonl.1");
+    std::fs::write(&locked, b"previous run\n").expect("seed the backup");
+    let hold = std::fs::OpenOptions::new()
+        .write(true)
+        .share_mode(0)
+        .open(&locked)
+        .expect("lock the backup");
+    let sink = JsonlSink::open(
+        &path,
+        JsonlSinkConfig {
+            max_file_bytes: 400,
+            max_backups: 1,
+            queue_capacity: 64,
+            flush_every: 2,
+        },
+    )
+    .expect("open sink");
+    let (_, events) = fixture_on_bus();
+    for event in &events {
+        sink.write(event);
+    }
+    sink.close();
+    drop(hold);
+
+    let stats = sink.stats();
+    assert_eq!(stats.rotations, 0);
+    assert!(stats.rotation_failures >= 1);
+    let raw = std::fs::read_to_string(&path).expect("read current file");
+    let seqs: Vec<u64> = raw
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).expect("json")["seq"].as_u64().expect("seq"))
+        .collect();
+    assert_eq!(seqs, (1..=events.len() as u64).collect::<Vec<u64>>());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn sink_pump_writes_everything_emitted_before_stop() {
+    let dir = temp_dir("pump-stop");
+    let path = dir.join("events.jsonl");
+    let bus = EventBus::new(512);
+    let sink = Arc::new(JsonlSink::open(&path, JsonlSinkConfig::default()).expect("open sink"));
+    let mut pump = SinkPump::start(&bus, sink.clone());
+    for at_us in 1..=200 {
+        bus.emit(at_us, EventKind::RoundStarted, None, Some(at_us), Value::Null);
+    }
+    pump.stop();
+    sink.close();
+    let raw = std::fs::read_to_string(&path).expect("read jsonl");
+    let seqs: Vec<u64> = raw
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).expect("json")["seq"].as_u64().expect("seq"))
+        .collect();
+    assert_eq!(seqs, (1..=200).collect::<Vec<u64>>());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn sink_pump_writes_every_event_across_idle_periods() {
+    let dir = temp_dir("pump-idle");
+    let path = dir.join("events.jsonl");
+    let bus = EventBus::new(512);
+    let sink = Arc::new(JsonlSink::open(&path, JsonlSinkConfig::default()).expect("open sink"));
+    let mut pump = SinkPump::start(&bus, sink.clone());
+    // Each burst is followed by an idle period longer than the pump's poll
+    // interval, so the pump wakes on `next_timeout` and must still write what
+    // it just consumed.
+    let total = 14u64;
+    for round in 0..total {
+        bus.emit(
+            round + 1,
+            EventKind::RoundStarted,
+            None,
+            Some(round + 1),
+            json!({"target": "llm"}),
+        );
+        std::thread::sleep(Duration::from_millis(120));
+    }
+    pump.stop();
+    sink.close();
+    let raw = std::fs::read_to_string(&path).expect("read jsonl");
+    let seqs: Vec<u64> = raw
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).expect("json")["seq"].as_u64().expect("seq"))
+        .collect();
+    assert_eq!(seqs, (1..=total).collect::<Vec<u64>>(), "every event must land");
+    assert!(seqs.windows(2).all(|pair| pair[1] == pair[0] + 1));
+    let stats = sink.stats();
+    assert_eq!(stats.written, total);
+    assert_eq!(stats.dropped, 0);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn sink_pump_writes_a_burst_that_arrives_while_it_waits() {
+    let dir = temp_dir("pump-wait");
+    let path = dir.join("events.jsonl");
+    let bus = EventBus::new(512);
+    let sink = Arc::new(JsonlSink::open(&path, JsonlSinkConfig::default()).expect("open sink"));
+    let mut pump = SinkPump::start(&bus, sink.clone());
+    // The pump is already parked in `next_timeout` when the first event
+    // arrives; the earlier code dropped exactly that event.
+    std::thread::sleep(Duration::from_millis(200));
+    for at_us in 1..=5 {
+        bus.emit(at_us, EventKind::FrameCaptured, None, None, json!({"feed": "screen"}));
+    }
+    std::thread::sleep(Duration::from_millis(300));
+    pump.stop();
+    sink.close();
+    let raw = std::fs::read_to_string(&path).expect("read jsonl");
+    let seqs: Vec<u64> = raw
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).expect("json")["seq"].as_u64().expect("seq"))
+        .collect();
+    assert_eq!(seqs, vec![1, 2, 3, 4, 5]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn concurrent_program_entries_of_one_function_stay_separate() {
+    let (t1, _) = handles();
+    let bus = EventBus::new(64);
+    let enqueue = |at_us: u64| {
+        bus.emit(
+            at_us,
+            EventKind::ProgramEnqueued,
+            Some(t1),
+            Some(7),
+            json!({"program": "P17", "function": "predict"}),
+        )
+    };
+    enqueue(10);
+    enqueue(11);
+    bus.emit(
+        12,
+        EventKind::ProgramStarted,
+        Some(t1),
+        Some(7),
+        json!({"program": "P17", "function": "predict"}),
+    );
+    let mut projection = Projection::new();
+    projection.apply_all(bus.snapshot(0).iter());
+    let summary = projection.summary();
+    let programs = &summary.programs;
+    assert_eq!(programs.active.len(), 2, "two queue items, not one");
+    assert_eq!(programs.queue_depth, 1);
+    assert_eq!(programs.running, 1);
+    assert!(programs.active.iter().all(|view| view.key == "P17::predict@7"));
+    let running = programs
+        .active
+        .iter()
+        .find(|view| view.state == "running")
+        .expect("one running entry");
+    assert_eq!(running.enqueued_us, Some(10));
+    assert_eq!(running.started_us, Some(12));
+    let waiting = programs
+        .active
+        .iter()
+        .find(|view| view.state == "enqueued")
+        .expect("one waiting entry");
+    assert_eq!(waiting.enqueued_us, Some(11));
+
+    bus.emit(
+        13,
+        EventKind::ProgramFinished,
+        Some(t1),
+        Some(7),
+        json!({"program": "P17", "function": "predict", "status": "ok"}),
+    );
+    projection.apply_all(bus.snapshot(3).iter());
+    let after = projection.summary();
+    assert_eq!(after.programs.active.len(), 1);
+    assert_eq!(after.programs.active[0].state, "enqueued");
+    assert_eq!(after.programs.recent.len(), 1);
+    assert_eq!(after.programs.recent[0].status.as_deref(), Some("ok"));
+    assert_eq!(after.programs.recent[0].started_us, Some(12));
+}
+
+#[test]
+fn effects_without_a_round_are_counted_and_never_merged() {
+    let (t1, _) = handles();
+    let bus = EventBus::new(16);
+    for at_us in 1..=2 {
+        bus.emit(
+            at_us,
+            EventKind::EffectQueued,
+            Some(t1),
+            None,
+            json!({"effect_id": 1, "op": "click"}),
+        );
+    }
+    let mut projection = Projection::new();
+    projection.apply_all(bus.snapshot(0).iter());
+    let summary = projection.summary();
+    assert_eq!(summary.counts.effects_without_round, 2);
+    assert_eq!(summary.effects.len(), 2);
+    assert_eq!(summary.effects[0].key, "anon:1");
+    assert_eq!(summary.effects[1].key, "anon:2");
+    assert_eq!(summary.effects[0].round, None);
+}
+
+#[test]
+fn panel_rejects_an_oversized_request_line() {
+    let (server, _, _) = panel();
+    let addr = server.local_addr();
+    let mut stream = TcpStream::connect(addr).expect("connect");
+    stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .expect("timeout");
+    let target = "/".to_string() + &"a".repeat(9 * 1024);
+    let _ = stream.write_all(format!("GET {target} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\n\r\n", addr.port()).as_bytes());
+    let mut raw = String::new();
+    let _ = stream.read_to_string(&mut raw);
+    assert!(raw.starts_with("HTTP/1.1 414"), "expected 414, got {raw}");
+}
+
+#[test]
+fn panel_answers_early_rejections_instead_of_resetting() {
+    let (server, _, calls) = panel();
+    let addr = server.local_addr();
+    // A body over the limit is refused; the client must still read the
+    // response instead of seeing a reset.
+    let big = "x".repeat(70 * 1024);
+    let refused = request(
+        addr,
+        "POST",
+        "/estop",
+        &[("X-HRt-Estop", "1")],
+        Some(&big),
+    )
+    .expect("oversized body still answers");
+    assert_eq!(refused.status, 413);
+    assert_eq!(calls.lock().expect("estop log").len(), 0);
+
+    let long = "/".to_string() + &"b".repeat(9 * 1024);
+    let too_long = request(addr, "GET", &long, &[], None).expect("long target still answers");
+    assert_eq!(too_long.status, 414);
+
+    let foreign = request(addr, "GET", "/summary", &[("Host", "evil.example")], None)
+        .expect("foreign host still answers");
+    assert_eq!(foreign.status, 403);
+}
+
+#[test]
+fn panel_keeps_emergency_stop_slots_separate_and_bounds_a_connection() {
+    let bus = EventBus::new(64);
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let sink = calls.clone();
+    let estop: EstopHandler = Arc::new(move |request| {
+        sink.lock().expect("estop log").push(request);
+    });
+    let server = PanelServer::bind_with(
+        bus,
+        PanelServerConfig {
+            addr: SocketAddr::from((Ipv4Addr::LOCALHOST, 0)),
+            max_connections: 1,
+            max_control_connections: 1,
+            connection_deadline: Duration::from_millis(1500),
+            ..PanelServerConfig::default()
+        },
+        estop,
+    )
+    .expect("bind panel");
+    let addr = server.local_addr();
+
+    // One ordinary request is complete except for its body and never sends
+    // it, so it keeps the only ordinary slot busy.
+    let mut idle = TcpStream::connect(addr).expect("open idle connection");
+    idle.write_all(
+        format!(
+            "GET /summary HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nContent-Length: 100\r\n\r\n",
+            addr.port()
+        )
+        .as_bytes(),
+    )
+    .expect("partial request");
+    std::thread::sleep(Duration::from_millis(50));
+    let ordinary = request(addr, "GET", "/summary", &[], None).expect("ordinary answer");
+    assert_eq!(ordinary.status, 503, "the ordinary slot is taken");
+
+    // The emergency stop has its own slot and still goes through.
+    let stop = request(addr, "POST", "/estop", &[("X-HRt-Estop", "1")], Some("{}"))
+        .expect("estop still answered");
+    assert_eq!(stop.status, 200);
+    assert_eq!(calls.lock().expect("estop log").len(), 1);
+
+    // The idle connection is cut off by the connection deadline.
+    let mut raw = String::new();
+    let _ = idle.read_to_string(&mut raw);
+    assert!(
+        raw.starts_with("HTTP/1.1 408") || raw.is_empty(),
+        "expected a timeout or a close, got {raw}"
+    );
+}
+
+#[test]
+fn panel_events_hide_raw_payloads_unless_asked() {
+    let (server, bus, _) = panel();
+    let addr = server.local_addr();
+    let (t1, _) = handles();
+    bus.emit(
+        10,
+        EventKind::EffectQueued,
+        Some(t1),
+        Some(1),
+        json!({"effect_id": 1, "op": "click", "text": "private page text"}),
+    );
+    bus.emit(
+        11,
+        EventKind::TriggerConfigChanged,
+        Some(t1),
+        None,
+        json!({
+            "version": 2,
+            "actor": "model",
+            "from": "host",
+            "changes": [{"path": "input.blocks[0].text", "before": "secret before", "after": "secret after"}],
+        }),
+    );
+
+    let plain = request(addr, "GET", "/events", &[], None).expect("events");
+    assert_eq!(plain.status, 200);
+    assert!(!plain.body.contains("private page text"), "raw text must not be sent");
+    assert!(!plain.body.contains("secret before"), "raw diff must not be sent");
+    assert_eq!(plain.json()["raw"], json!(false));
+    assert_eq!(plain.json()["events"][0]["data"]["op"], json!("click"));
+    assert_eq!(plain.json()["events"][1]["data"]["changes"][0]["path"], json!("input.blocks[0].text"));
+    assert_eq!(
+        plain.json()["events"][1]["data"]["from"],
+        json!("host"),
+        "the operator stays visible in the default view"
+    );
+
+    let raw = request(addr, "GET", "/events?raw=1", &[], None).expect("raw events");
+    assert_eq!(raw.json()["raw"], json!(true));
+    assert!(raw.body.contains("private page text"));
+    assert!(raw.body.contains("secret before"));
+
+    let summary = request(addr, "GET", "/summary", &[], None).expect("summary");
+    assert!(!summary.body.contains("secret before"));
+    assert!(!summary.body.contains("secret after"));
+    let raw_summary = request(addr, "GET", "/summary?raw=1", &[], None).expect("raw summary");
+    assert!(raw_summary.body.contains("secret before"));
+    assert!(raw_summary.body.contains("secret after"));
+}
+
+#[test]
+fn panel_treats_an_empty_since_as_zero() {
+    let (server, bus, _) = panel();
+    let addr = server.local_addr();
+    for event in fixture() {
+        bus.emit_event(event);
+    }
+    let empty = request(addr, "GET", "/events?since=", &[], None).expect("empty since");
+    assert_eq!(empty.status, 200);
+    assert_eq!(empty.json()["since"], json!(0));
+    assert_eq!(empty.json()["events"].as_array().map(Vec::len), Some(59));
+    for bad in ["since=1.5", "since=-1", "since=99999999999999999999999"] {
+        let response = request(addr, "GET", &format!("/events?{bad}"), &[], None).expect("bad since");
+        assert_eq!(response.status, 400, "{bad} must be refused");
+    }
+}
+
+#[test]
+fn emergency_stop_is_never_blocked_by_ordinary_connections() {
+    let bus = EventBus::new(64);
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let sink = calls.clone();
+    let estop: EstopHandler = Arc::new(move |request| {
+        sink.lock().expect("estop log").push(request);
+    });
+    let server = PanelServer::bind_with(
+        bus,
+        PanelServerConfig {
+            addr: SocketAddr::from((Ipv4Addr::LOCALHOST, 0)),
+            max_connections: 4,
+            max_control_connections: 1,
+            connection_deadline: Duration::from_secs(5),
+            ..PanelServerConfig::default()
+        },
+        estop,
+    )
+    .expect("bind panel");
+    let addr = server.local_addr();
+
+    // Fill the ordinary pool with connections that send nothing at all, which
+    // is what used to make the stop fail with 503.
+    let mut idle = Vec::new();
+    for _ in 0..4 {
+        idle.push(TcpStream::connect(addr).expect("open idle connection"));
+    }
+    std::thread::sleep(Duration::from_millis(50));
+
+    // One more ordinary connection is refused, the stop still goes through.
+    let ordinary = request(addr, "GET", "/summary", &[], None).expect("ordinary answer");
+    assert_eq!(ordinary.status, 503, "the ordinary pool is full");
+    let stop = request(addr, "POST", "/estop", &[("X-HRt-Estop", "1")], Some("{}"))
+        .expect("estop still answered");
+    assert_eq!(stop.status, 200, "the control pool is separate");
+    assert_eq!(calls.lock().expect("estop log").len(), 1);
+
+    // A second stop in flight is refused by its own pool, not by the ordinary one.
+    let mut held = TcpStream::connect(addr).expect("open control connection");
+    held.write_all(
+        format!(
+            "POST /estop HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nX-HRt-Estop: 1\r\nContent-Length: 2\r\n\r\n",
+            addr.port()
+        )
+        .as_bytes(),
+    )
+    .expect("hold the control slot");
+    std::thread::sleep(Duration::from_millis(50));
+    let second = request(addr, "POST", "/estop", &[("X-HRt-Estop", "1")], Some("{}"))
+        .expect("second stop answered");
+    assert_eq!(second.status, 503, "the control pool has one slot");
+    assert_eq!(calls.lock().expect("estop log").len(), 1);
+    drop(idle);
+    drop(held);
+}
+
+#[test]
+fn config_change_operator_is_read_from_actor_or_from() {
+    let (t1, _) = handles();
+    let bus = EventBus::new(16);
+    bus.emit(
+        10,
+        EventKind::TriggerConfigChanged,
+        Some(t1),
+        None,
+        json!({"version": 2, "actor": "model", "changes": [{"path": "source.period_ms", "before": 1000, "after": 500}]}),
+    );
+    bus.emit(
+        11,
+        EventKind::TriggerConfigChanged,
+        Some(t1),
+        None,
+        json!({"version": 3, "from": "host", "changes": [{"path": "source.period_ms", "before": 500, "after": 250}]}),
+    );
+    let mut projection = Projection::new();
+    projection.apply_all(bus.snapshot(0).iter());
+    let summary = projection.summary();
+    assert_eq!(summary.config_changes.len(), 2);
+    assert_eq!(summary.config_changes[0].actor.as_deref(), Some("model"));
+    assert_eq!(summary.config_changes[1].actor.as_deref(), Some("host"));
+}
+
+#[test]
+fn jsonl_sink_reports_dropped_events_when_the_queue_is_full() {
+    let dir = temp_dir("full");
+    let path = dir.join("events.jsonl");
+    let sink = JsonlSink::open(
+        &path,
+        JsonlSinkConfig {
+            queue_capacity: 1,
+            flush_every: 1,
+            ..JsonlSinkConfig::default()
+        },
+    )
+    .expect("open sink");
+    let bus = EventBus::new(64);
+    for at_us in 1..=64 {
+        bus.emit(at_us, EventKind::FrameCaptured, None, None, json!({"feed": "screen"}));
+    }
+    let events = bus.snapshot(0);
+    let mut accepted = 0;
+    for event in &events {
+        if sink.write(event) {
+            accepted += 1;
+        }
+    }
+    sink.close();
+    let stats = sink.stats();
+    assert_eq!(stats.written + stats.dropped, events.len() as u64);
+    assert_eq!(stats.written, accepted as u64);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn panel_estop_counter_survives_concurrent_requests() {
+    let (server, _, calls) = panel();
+    let addr = server.local_addr();
+    let counter = Arc::new(AtomicUsize::new(0));
+    let mut threads = Vec::new();
+    for _ in 0..4 {
+        let counter = counter.clone();
+        threads.push(std::thread::spawn(move || {
+            for _ in 0..5 {
+                let response = request(addr, "POST", "/estop", &[("X-HRt-Estop", "1")], Some("{}"))
+                    .expect("post estop");
+                assert_eq!(response.status, 200);
+                counter.fetch_add(1, Ordering::SeqCst);
+            }
+        }));
+    }
+    for thread in threads {
+        thread.join().expect("join client");
+    }
+    assert_eq!(counter.load(Ordering::SeqCst), 20);
+    assert_eq!(calls.lock().expect("estop log").len(), 20);
+}
+
+#[test]
+fn panel_frees_the_estop_slot_before_the_trailing_drain() {
+    let bus = EventBus::new(64);
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let sink = calls.clone();
+    let estop: EstopHandler = Arc::new(move |request| {
+        sink.lock().expect("estop log").push(request);
+    });
+    let server = PanelServer::bind_with(
+        bus,
+        PanelServerConfig {
+            addr: SocketAddr::from((Ipv4Addr::LOCALHOST, 0)),
+            max_connections: 1,
+            max_control_connections: 1,
+            connection_deadline: Duration::from_secs(5),
+            // A long drain makes the regression visible: a slot held during
+            // the drain would outlast the control wait and refuse the stop.
+            drain_timeout: Duration::from_secs(2),
+            ..PanelServerConfig::default()
+        },
+        estop,
+    )
+    .expect("bind panel");
+    let addr = server.local_addr();
+
+    // The first stop is answered, but its client keeps the socket open, so the
+    // server stays in the trailing drain. The slot must already be free by then.
+    let mut first = TcpStream::connect(addr).expect("connect first");
+    first
+        .write_all(
+            format!(
+                "POST /estop HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nX-HRt-Estop: 1\r\nContent-Length: 2\r\n\r\n{{}}",
+                addr.port()
+            )
+            .as_bytes(),
+        )
+        .expect("write first");
+    let mut raw = String::new();
+    first.read_to_string(&mut raw).expect("read first");
+    assert!(raw.starts_with("HTTP/1.1 200"), "first stop answered: {raw}");
+
+    let second = request(addr, "POST", "/estop", &[("X-HRt-Estop", "1")], Some("{}"))
+        .expect("second stop answered");
+    assert_eq!(
+        second.status, 200,
+        "the slot is released once the response is sent"
+    );
+    assert_eq!(calls.lock().expect("estop log").len(), 2);
+    drop(first);
+}
+
+#[test]
+fn panel_estop_concurrency_survives_repetition() {
+    // The flaky scenario, repeated in one process: four sequential clients, one
+    // control slot each at most, so a lingering connection must never make a
+    // later stop fail.
+    for round in 0..200u32 {
+        let (server, _, calls) = panel();
+        let addr = server.local_addr();
+        let mut threads = Vec::new();
+        for _ in 0..4 {
+            threads.push(std::thread::spawn(move || {
+                for _ in 0..5 {
+                    let response =
+                        request(addr, "POST", "/estop", &[("X-HRt-Estop", "1")], Some("{}"))
+                            .expect("post estop");
+                    assert_eq!(response.status, 200, "round {round}");
+                }
+            }));
+        }
+        for thread in threads {
+            thread.join().expect("join client");
+        }
+        assert_eq!(calls.lock().expect("estop log").len(), 20, "round {round}");
+    }
+}

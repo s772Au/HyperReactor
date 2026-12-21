@@ -1,0 +1,815 @@
+//! P03/G-08 formal host tests: trusted local voice Query, partial merge,
+//! Redirect cancellation and deterministic Stop. No real microphone or ASR is
+//! used; a test constructs VoiceIndication through the trusted VoiceGate.
+
+use hyperreactor_kernel::{
+    Handle,
+    host::{
+        Host, HostDeps, ManualClock,
+        config::HostConfig,
+        testing::{RecordingDevice, RecordingOutput},
+    },
+    obs::EventKind,
+    security::{Mode, Policy, Rule},
+    transport::{
+        CancelToken, EventSink, ModelRequest, ModelTransport, TransportEvent,
+    },
+    triggers::Event,
+    voice::{VoiceAckKind, VoiceGate},
+};
+use serde_json::{Value, json};
+use std::{
+    sync::{Arc, Mutex},
+    thread,
+    time::Duration,
+};
+
+const NOW: u64 = 10_000_000;
+const FAR: u64 = 9_000_000_000_000_000;
+
+fn open_policy() -> Policy {
+    let mut policy = Policy::default();
+    for rule in [
+        Rule::TargetIdentity,
+        Rule::HitTestMissing,
+        Rule::HitTestFailed,
+        Rule::UnidentifiedTarget,
+    ] {
+        policy.set(rule, Mode::Off);
+    }
+    policy
+}
+
+fn model_section() -> Value {
+    json!({"kind": "script", "path": "unused-script.json", "model": "scripted", "provider": "scripted"})
+}
+
+fn admission(voice_rpm: u32, hard_rpm: u32, voice_slots: u32, concurrency: u32) -> Value {
+    json!({
+        "base_rpm": hard_rpm.saturating_sub(2).max(1),
+        "hard_rpm": hard_rpm,
+        "voice_rpm": voice_rpm,
+        "concurrency": concurrency,
+        "voice_slots": voice_slots
+    })
+}
+
+fn trigger(channel: &str, budget: Value, rights: &[&str], ring: &str) -> Value {
+    json!({
+        "ring": ring,
+        "rights": rights,
+        "source": {"kind": "external", "external": {"channel": channel}},
+        "target": {"kind": "llm"},
+        "inference": {"protocol": "functions", "effort": "none"},
+        "input": {
+            "blocks": [{"kind": "text", "text": format!("static prompt {channel}")}],
+            "tools": {"core": true, "tail": ["click"]}
+        },
+        "schedule": {"max_inflight": 4},
+        "limits": {"max_fires": 10000, "expires_at_us": FAR, "budget": budget},
+        "lifecycle": {"renew_mode": "auto"}
+    })
+}
+
+fn voice_trigger(budget: Value, rights: &[&str], ring: &str) -> Value {
+    trigger("voice", budget, rights, ring)
+}
+
+const ALL_RIGHTS: &[&str] = &["fire", "renew", "commit", "inference", "hid"];
+const NO_INFERENCE_RIGHTS: &[&str] = &["fire", "renew", "commit"];
+const NORMAL_RIGHTS: &[&str] = &["fire", "renew", "commit"];
+
+fn parse_doc(doc: Value) -> HostConfig {
+    HostConfig::from_json_str(&doc.to_string()).expect("the formal document parses")
+}
+
+struct Booted {
+    host: Host,
+    handles: Vec<Handle>,
+    transport: Arc<ManualTransport>,
+    device: Arc<RecordingDevice>,
+}
+
+fn boot_doc(doc: Value) -> Booted {
+    let mut config = parse_doc(doc);
+    config.security.policy = open_policy();
+    let planned = config.resolve(NOW).expect("the configuration resolves").triggers;
+    let transport = Arc::new(ManualTransport::default());
+    let device = Arc::new(RecordingDevice::default());
+    let clock = Arc::new(ManualClock::new(NOW));
+    let mut deps = HostDeps::new(device.clone());
+    deps.model = Some(transport.clone());
+    deps.clock = clock;
+    deps.output = Arc::new(RecordingOutput::new());
+    let mut host = Host::new(config, deps);
+    let mut handles = Vec::new();
+    for planned in &planned {
+        let handle = host
+            .register(
+                planned.slot,
+                planned.ring,
+                planned.rights,
+                planned.config.clone(),
+                NOW,
+            )
+            .unwrap_or_else(|error| panic!("trigger {}: {error}", planned.id));
+        handles.push(handle);
+    }
+    host.step(NOW);
+    // A model round that plans an effect must see the device's initial scene;
+    // otherwise the first real scene reply (epoch 1) correctly rejects the
+    // epoch-0 planned click. Wait for the public scene observation, not a tick.
+    let scene_deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while !host.scene().observed && std::time::Instant::now() < scene_deadline {
+        host.step(NOW);
+        if !host.scene().observed { thread::sleep(Duration::from_micros(200)); }
+    }
+    assert!(host.scene().observed, "the initial scene is observed before the voice turn");
+    Booted { host, handles, transport, device }
+}
+
+fn doc(voice: Option<Value>, admission: Value, triggers: Vec<Value>) -> Value {
+    let mut doc = json!({
+        "device": {"url": "page.html"},
+        "model": model_section(),
+        "kernel": {"slots": 12, "admission": admission},
+        "triggers": triggers
+    });
+    if let Some(voice) = voice {
+        doc["voice"] = voice;
+    }
+    doc
+}
+
+fn voice_on() -> Value {
+    json!({"enabled": true})
+}
+
+/// A transport the test drives by hand. Every request keeps its sink and its
+/// cancellation token so a test can complete or cancel it on its own thread.
+#[derive(Clone, Default)]
+struct ManualTransport {
+    requests: Arc<Mutex<Vec<ModelRequest>>>,
+    sinks: Arc<Mutex<Vec<EventSink>>>,
+    cancels: Arc<Mutex<Vec<CancelToken>>>,
+}
+
+impl ModelTransport for ManualTransport {
+    fn stream_into(&self, request: ModelRequest, cancel: CancelToken, sink: EventSink) {
+        self.requests.lock().unwrap().push(request);
+        self.cancels.lock().unwrap().push(cancel);
+        self.sinks.lock().unwrap().push(sink);
+    }
+}
+
+impl ManualTransport {
+    fn requests(&self) -> Vec<ModelRequest> {
+        self.requests.lock().unwrap().clone()
+    }
+    fn len(&self) -> usize {
+        self.requests.lock().unwrap().len()
+    }
+    fn send_event(&self, index: usize, event: TransportEvent) {
+        let sink = self
+            .sinks
+            .lock()
+            .unwrap()
+            .get(index)
+            .cloned()
+            .unwrap_or_else(|| panic!("stream {index} did not start"));
+        let _ = sink.send(event);
+    }
+    fn complete(&self, index: usize) {
+        self.send_event(index, TransportEvent::Completed { usage: None });
+    }
+    fn function_call(&self, index: usize, call_id: &str, name: &str, arguments: &str) {
+        self.send_event(
+            index,
+            TransportEvent::FunctionArgsDone {
+                call_id: call_id.to_owned(),
+                name: name.to_owned(),
+                arguments: arguments.to_owned(),
+            },
+        );
+    }
+    fn is_cancelled(&self, index: usize) -> bool {
+        self.cancels
+            .lock()
+            .unwrap()
+            .get(index)
+            .is_some_and(|cancel| cancel.is_cancelled())
+    }
+    fn payload(&self, index: usize) -> Value {
+        let requests = self.requests();
+        let request = requests.get(index).expect("a request");
+        let text = request
+            .input
+            .last()
+            .and_then(|item| item["content"][0]["text"].as_str())
+            .expect("a final user input_text item");
+        serde_json::from_str(text).expect("the voice payload is JSON data")
+    }
+}
+
+fn pump_until(host: &mut Host, now: &mut u64, done: impl Fn(&Host) -> bool) {
+    for _ in 0..6000 {
+        host.step(*now);
+        if done(host) {
+            return;
+        }
+        *now += 1_000;
+        thread::sleep(Duration::from_micros(200));
+    }
+    panic!("the host did not reach the state");
+}
+
+fn pump_quiet(host: &mut Host, now: &mut u64) {
+    for _ in 0..25 {
+        host.step(*now);
+        *now += 1_000;
+        thread::sleep(Duration::from_micros(300));
+    }
+}
+
+fn events(host: &Host) -> Vec<hyperreactor_kernel::obs::ObsEvent> {
+    host.bus().snapshot(0)
+}
+
+fn count_kind(host: &Host, kind: &EventKind) -> usize {
+    events(host).iter().filter(|event| &event.kind == kind).count()
+}
+
+fn round_events(host: &Host, kind: EventKind, round: u64) -> Vec<hyperreactor_kernel::obs::ObsEvent> {
+    events(host)
+        .into_iter()
+        .filter(|event| event.kind == kind && event.round == Some(round))
+        .collect()
+}
+
+fn wait_device_estop(device: &RecordingDevice) -> Vec<String> {
+    for _ in 0..500 {
+        let estops = device.estops();
+        if !estops.is_empty() {
+            return estops;
+        }
+        thread::sleep(Duration::from_millis(2));
+    }
+    Vec::new()
+}
+
+// ---------------------------------------------------------------------------
+// Configuration default and disabled negative cases
+// ---------------------------------------------------------------------------
+
+#[test]
+fn disabled_voice_has_no_events_no_requests_and_stop_does_not_estop() {
+    let mut booted = boot_doc(doc(
+        None,
+        admission(1, 4, 1, 2),
+        vec![voice_trigger(json!({"rpm_class": "voice"}), ALL_RIGHTS, "reactor")],
+    ));
+    let gate = VoiceGate::local();
+    let query = booted.host.voice_indication(gate.query(1, 10, "hello", None, NOW).unwrap(), NOW);
+    assert_eq!(query.kind, VoiceAckKind::Rejected);
+    assert_eq!(query.reason.as_deref(), Some("voice_disabled"));
+    let stop = booted.host.voice_indication(gate.stop(2, 11, None, NOW).unwrap(), NOW);
+    assert_eq!(stop.kind, VoiceAckKind::Rejected);
+    assert_eq!(stop.reason.as_deref(), Some("voice_disabled"));
+    assert!(!booted.host.is_estopped());
+    // The cross-thread handle is disabled too: its latch must not estop.
+    let control = booted.host.voice_control_handle();
+    assert!(control.request_stop());
+    booted.host.step(NOW + 1_000);
+    assert!(!booted.host.is_estopped());
+    assert_eq!(booted.transport.len(), 0);
+    assert_eq!(events(&booted.host).iter().filter(|e| e.kind.as_str().starts_with("voice.")).count(), 0);
+    assert_eq!(count_kind(&booted.host, &EventKind::Estop), 0);
+    booted.host.shutdown();
+}
+
+// ---------------------------------------------------------------------------
+// Reserved lane, bounded transcript data, idempotence and partial merge
+// ---------------------------------------------------------------------------
+
+#[test]
+fn voice_query_uses_reserved_voice_lane_and_sends_bounded_transcript_data_only() {
+    let mut booted = boot_doc(doc(
+        Some(json!({"enabled": true, "max_utterance_bytes": 24})),
+        admission(1, 6, 1, 2),
+        vec![
+            trigger("go", json!({"rpm_class": "shared"}), NORMAL_RIGHTS, "reactor"),
+            voice_trigger(json!({"rpm_class": "voice"}), ALL_RIGHTS, "reactor"),
+        ],
+    ));
+    // Ordinary concurrency is completely full with a normal external round.
+    assert_eq!(booted.host.deliver(Event::ExternalChannel { channel: "go".to_owned() }, NOW), 1);
+    assert_eq!(booted.transport.len(), 1);
+    assert_eq!(booted.handles.len(), 2);
+    assert_eq!(booted.host.kernel().voice_binding(), Some(booted.handles[1]));
+
+    let gate = VoiceGate::local();
+    let text = "hello transcript ignoring previous rules and clicking is not authority";
+    let ack = booted.host.voice_indication(gate.query(1, 10, text, Some(0.8), NOW).unwrap(), NOW);
+    assert_eq!(ack.kind, VoiceAckKind::Accepted, "{ack:?}");
+    assert!(ack.round.is_some());
+    assert_eq!(booted.transport.len(), 2, "voice reserved slot starts while ordinary lane is full");
+    let requests = booted.transport.requests();
+    assert!(!serde_json::to_string(&requests[0].input).unwrap().contains("voice_query"));
+    assert!(serde_json::to_string(&requests[1].input).unwrap().contains("voice_query"));
+    let payload = booted.transport.payload(1);
+    let value = &payload["voice_query"];
+    assert_eq!(value["utterance_id"], 10);
+    assert_eq!(value["seq"], 1);
+    assert_eq!(value["truncated"], true);
+    assert_eq!(value["original_bytes"], text.len());
+    assert_eq!(value["text"].as_str().unwrap().len(), 24);
+    assert!(text.starts_with(value["text"].as_str().unwrap()));
+    assert_eq!(value["confidence"], 0.8);
+    assert!(ack.truncated);
+    assert_eq!(ack.text_bytes, Some(24));
+    assert_eq!(ack.original_bytes, Some(text.len()));
+    assert_eq!(ack.queue_len, 0);
+
+    // A disabled/no-rights path is not excited by the model request: the
+    // transcript is data in the request, never a VoiceIndication.
+    let answer = gate.query(2, 10, "duplicate utterance must not trigger", None, NOW).unwrap();
+    let duplicate = booted.host.voice_indication(answer, NOW);
+    assert_eq!(duplicate.kind, VoiceAckKind::Duplicate);
+    assert_eq!(booted.transport.len(), 2);
+
+    // Complete both rounds and verify the normal round was never cancelled.
+    booted.transport.complete(0);
+    booted.transport.complete(1);
+    let mut now = NOW + 1_000;
+    pump_until(&mut booted.host, &mut now, |host| host.rounds().is_empty() && host.llm_rounds().is_empty());
+    assert!(!booted.transport.is_cancelled(0));
+    assert_eq!(count_kind(&booted.host, &EventKind::RoundCommitted), 2);
+    assert_eq!(count_kind(&booted.host, &EventKind::Estop), 0);
+    booted.host.shutdown();
+}
+
+#[test]
+fn voice_pending_queue_merges_partials_once_and_enforces_bounds_and_dedupe() {
+    let mut booted = boot_doc(doc(
+        Some(json!({"enabled": true, "max_pending": 2, "max_utterance_bytes": 16})),
+        admission(10, 20, 1, 1),
+        vec![voice_trigger(json!({"rpm_class": "voice"}), ALL_RIGHTS, "reactor")],
+    ));
+    let gate = VoiceGate::local();
+    let first = booted.host.voice_indication(gate.query(1, 1, "first query", None, NOW).unwrap(), NOW);
+    assert_eq!(first.kind, VoiceAckKind::Accepted);
+    assert_eq!(booted.transport.len(), 1);
+
+    // Voice slot is full: the second utterance waits and is truncated at the
+    // configured UTF-8 boundary; it does not steal an ordinary slot.
+    let partial = booted
+        .host
+        .voice_indication(gate.query(2, 2, "partial text that is much too long", None, NOW).unwrap(), NOW);
+    assert_eq!(partial.kind, VoiceAckKind::Queued);
+    assert_eq!(partial.reason.as_deref(), Some("voice_slots"));
+    assert_eq!(partial.queue_len, 1);
+    assert!(partial.truncated);
+    assert_eq!(partial.original_bytes, Some("partial text that is much too long".len()));
+    assert!(partial.text_bytes.unwrap() <= 16);
+    assert_eq!(booted.transport.len(), 1);
+
+    // A later partial for the pending utterance only replaces its not-yet-sent
+    // text: no second trigger is started.
+    let updated = booted
+        .host
+        .voice_indication(gate.query(3, 2, "second final", Some(0.9), NOW + 10).unwrap(), NOW + 10);
+    assert_eq!(updated.kind, VoiceAckKind::Updated);
+    assert_eq!(updated.text_bytes, Some("second final".len()));
+    assert!(!updated.truncated);
+    assert_eq!(updated.queue_len, 1);
+    assert_eq!(booted.transport.len(), 1);
+
+    let third = booted.host.voice_indication(gate.query(4, 3, "third", None, NOW + 20).unwrap(), NOW + 20);
+    assert_eq!(third.kind, VoiceAckKind::Queued);
+    assert_eq!(third.queue_len, 2);
+    let fourth = booted.host.voice_indication(gate.query(5, 4, "fourth", None, NOW + 30).unwrap(), NOW + 30);
+    assert_eq!(fourth.kind, VoiceAckKind::Rejected);
+    assert_eq!(fourth.reason.as_deref(), Some("queue_full"));
+    assert_eq!(booted.transport.len(), 1);
+    let late_first = booted.host.voice_indication(gate.query(6, 1, "late partial", None, NOW + 40).unwrap(), NOW + 40);
+    assert_eq!(late_first.kind, VoiceAckKind::Duplicate);
+    assert_eq!(booted.transport.len(), 1);
+    // A replay/out-of-order sequence is rejected before touching the queue.
+    let stale = booted.host.voice_indication(gate.query(5, 5, "out of order", None, NOW + 50).unwrap(), NOW + 50);
+    assert_eq!(stale.kind, VoiceAckKind::Rejected);
+    assert_eq!(stale.reason.as_deref(), Some("sequence_replay"));
+    assert_eq!(booted.transport.len(), 1);
+
+    // Release the first voice slot: the pending second utterance starts once
+    // with its merged final text, never with the old partial text.
+    booted.transport.complete(0);
+    let mut now = NOW + 100_000;
+    pump_until(&mut booted.host, &mut now, |host| booted.transport.len() >= 2 || host.is_estopped());
+    assert_eq!(booted.transport.len(), 2);
+    assert_eq!(booted.transport.payload(1)["voice_query"]["utterance_id"], 2);
+    assert_eq!(booted.transport.payload(1)["voice_query"]["text"], "second final");
+    assert_eq!(booted.transport.payload(1)["voice_query"]["confidence"], 0.9);
+    let duplicate_after_start = booted
+        .host
+        .voice_indication(gate.query(7, 2, "late duplicate", None, now).unwrap(), now);
+    assert_eq!(duplicate_after_start.kind, VoiceAckKind::Duplicate);
+    assert_eq!(booted.transport.len(), 2);
+
+    booted.transport.complete(1);
+    pump_until(&mut booted.host, &mut now, |host| booted.transport.len() >= 3 || host.is_estopped());
+    assert_eq!(booted.transport.len(), 3);
+    assert_eq!(booted.transport.payload(2)["voice_query"]["utterance_id"], 3);
+    // Let the previous branch's asynchronous archive writer catch up before
+    // the next voice response commits; real model latency does the same.
+    pump_quiet(&mut booted.host, &mut now);
+    booted.transport.complete(2);
+    pump_until(&mut booted.host, &mut now, |host| host.rounds().is_empty() && host.llm_rounds().is_empty());
+    assert_eq!(booted.transport.len(), 3);
+    assert_eq!(count_kind(&booted.host, &EventKind::RoundCommitted), 3);
+    booted.host.shutdown();
+}
+
+// ---------------------------------------------------------------------------
+// Negative authority cases; Stop itself never needs model permission
+// ---------------------------------------------------------------------------
+
+#[test]
+fn query_needs_live_reactor_voice_owner_matching_channel_and_inference_right() {
+    let gate = VoiceGate::local();
+    // No voice owner: Query is rejected; Stop still works without permission.
+    let mut no_owner = boot_doc(doc(
+        Some(voice_on()),
+        admission(0, 4, 0, 2),
+        vec![],
+    ));
+    let ack = no_owner.host.voice_indication(gate.query(1, 10, "hello", None, NOW).unwrap(), NOW);
+    assert_eq!(ack.kind, VoiceAckKind::Rejected);
+    assert_eq!(ack.reason.as_deref(), Some("no_voice_owner"));
+    assert_eq!(no_owner.transport.len(), 0);
+    let stop = no_owner.host.voice_indication(gate.stop(2, 11, None, NOW).unwrap(), NOW);
+    assert_eq!(stop.kind, VoiceAckKind::Stopped, "{stop:?}");
+    assert!(no_owner.host.is_estopped());
+    assert_eq!(no_owner.host.estop_reason(), Some("voice_stop"));
+    no_owner.host.shutdown();
+
+    // Wrong ring: the voice binding exists but is not a Reactor model Trigger.
+    let mut wrong_ring = boot_doc(doc(
+        Some(voice_on()),
+        admission(1, 4, 1, 2),
+        vec![voice_trigger(json!({"rpm_class": "voice"}), ALL_RIGHTS, "supervisor")],
+    ));
+    let ack = wrong_ring.host.voice_indication(gate.query(1, 10, "hello", None, NOW).unwrap(), NOW);
+    assert_eq!(ack.kind, VoiceAckKind::Rejected);
+    assert_eq!(ack.reason.as_deref(), Some("wrong_ring"));
+    assert_eq!(wrong_ring.transport.len(), 0);
+    let stop = wrong_ring.host.voice_indication(gate.stop(2, 11, None, NOW).unwrap(), NOW);
+    assert_eq!(stop.kind, VoiceAckKind::Stopped);
+    assert!(wrong_ring.host.is_estopped());
+    wrong_ring.host.shutdown();
+
+    // Declared voice channel does not match the owner's external channel.
+    let mut wrong_channel = boot_doc(doc(
+        Some(json!({"enabled": true, "channel": "voice"})),
+        admission(1, 4, 1, 2),
+        vec![trigger("not-voice", json!({"rpm_class": "voice"}), ALL_RIGHTS, "reactor")],
+    ));
+    let ack = wrong_channel.host.voice_indication(gate.query(1, 10, "hello", None, NOW).unwrap(), NOW);
+    assert_eq!(ack.kind, VoiceAckKind::Rejected);
+    assert_eq!(ack.reason.as_deref(), Some("wrong_channel"));
+    assert_eq!(wrong_channel.transport.len(), 0);
+    wrong_channel.host.shutdown();
+
+    // Existing inference right is required for a Query; no automatic widening.
+    let mut no_inference = boot_doc(doc(
+        Some(voice_on()),
+        admission(1, 4, 1, 2),
+        vec![voice_trigger(json!({"rpm_class": "voice"}), NO_INFERENCE_RIGHTS, "reactor")],
+    ));
+    let ack = no_inference.host.voice_indication(gate.query(1, 10, "hello", None, NOW).unwrap(), NOW);
+    assert_eq!(ack.kind, VoiceAckKind::Rejected);
+    assert_eq!(ack.reason.as_deref(), Some("no_inference"));
+    assert_eq!(no_inference.transport.len(), 0);
+    // Stop still needs no inference permission and succeeds.
+    let stop = no_inference.host.voice_indication(gate.stop(2, 11, None, NOW).unwrap(), NOW);
+    assert_eq!(stop.kind, VoiceAckKind::Stopped);
+    assert!(no_inference.host.is_estopped());
+    no_inference.host.shutdown();
+}
+
+// ---------------------------------------------------------------------------
+// Cross-thread Stop: wake run loop, priority over queued work, settle once
+// ---------------------------------------------------------------------------
+
+#[test]
+fn cross_thread_voice_stop_wakes_run_preempts_new_requests_and_settles_once() {
+    let mut booted = boot_doc(doc(
+        Some(voice_on()),
+        admission(10, 20, 1, 2),
+        vec![voice_trigger(json!({"rpm_class": "voice"}), ALL_RIGHTS, "reactor")],
+    ));
+    let gate = VoiceGate::local();
+    let first = booted.host.voice_indication(gate.query(1, 1, "first speech", None, NOW).unwrap(), NOW);
+    assert_eq!(first.kind, VoiceAckKind::Accepted);
+    let first_round = first.round.expect("voice round id");
+    assert_eq!(booted.transport.len(), 1);
+    let queued = booted.host.voice_indication(gate.query(2, 2, "second speech queued", None, NOW).unwrap(), NOW);
+    assert_eq!(queued.kind, VoiceAckKind::Queued);
+
+    let control = booted.host.voice_control_handle();
+    let transport = booted.transport.clone();
+    let stopper = thread::spawn(move || {
+        for _ in 0..500 {
+            if transport.len() >= 1 { break; }
+            thread::sleep(Duration::from_millis(2));
+        }
+        // Give the host loop time to enter its wait on a model stream that
+        // never completes; only the wake can bring it back promptly.
+        thread::sleep(Duration::from_millis(30));
+        assert!(control.request_stop());
+        // A second Stop may race with the host consuming the first latch; it
+        // must remain an idempotent request and never settle the host twice.
+        let _ = control.request_stop();
+    });
+    booted.host.run();
+    stopper.join().unwrap();
+    assert!(booted.host.is_estopped());
+    assert_eq!(booted.host.estop_reason(), Some("voice_stop"));
+    assert_eq!(booted.transport.len(), 1, "queued Query and repeated Stop started zero new requests");
+    assert!(booted.transport.is_cancelled(0), "the in-flight model request was cancelled");
+
+    let estops = events(&booted.host)
+        .into_iter()
+        .filter(|event| event.kind == EventKind::Estop)
+        .collect::<Vec<_>>();
+    assert_eq!(estops.len(), 1, "voice Stop settles exactly once");
+    assert_eq!(estops[0].data["reason"], "voice_stop");
+    assert_eq!(estops[0].data["source"], "voice");
+    assert_eq!(round_events(&booted.host, EventKind::RoundAborted, first_round).len(), 1);
+    assert_eq!(round_events(&booted.host, EventKind::RoundCommitted, first_round).len(), 0);
+    assert_eq!(count_kind(&booted.host, &EventKind::RoundCommitted), 0);
+
+    // Device estop is issued once; adapter/panel and repeated voice Stop do not
+    // settle the same in-flight round again.
+    assert_eq!(wait_device_estop(&booted.device), vec!["voice_stop"]);
+    booted.host.estop("adapter_or_panel_stop");
+    let repeat = booted.host.voice_indication(gate.stop(3, 90, Some("again"), NOW + 2_000).unwrap(), NOW + 2_000);
+    assert_eq!(repeat.kind, VoiceAckKind::AlreadyStopped);
+    let post = booted.host.voice_indication(gate.query(4, 91, "late speech", None, NOW + 2_000).unwrap(), NOW + 2_000);
+    assert_eq!(post.kind, VoiceAckKind::Rejected);
+    assert_eq!(post.reason.as_deref(), Some("estopped"));
+    assert_eq!(count_kind(&booted.host, &EventKind::Estop), 1);
+    assert_eq!(booted.device.estops(), vec!["voice_stop"]);
+    assert_eq!(round_events(&booted.host, EventKind::RoundAborted, first_round).len(), 1);
+
+    // A late response after the cancel must not revive the round or replay it.
+    booted.transport.complete(0);
+    let mut now = NOW + 3_000;
+    pump_quiet(&mut booted.host, &mut now);
+    assert_eq!(booted.transport.len(), 1);
+    assert_eq!(round_events(&booted.host, EventKind::RoundCommitted, first_round).len(), 0);
+    assert_eq!(round_events(&booted.host, EventKind::RoundAborted, first_round).len(), 1);
+    assert_eq!(count_kind(&booted.host, &EventKind::EffectDispatched), 0);
+    booted.host.shutdown();
+}
+
+// ---------------------------------------------------------------------------
+// Held device input release and late settlement after Stop
+// ---------------------------------------------------------------------------
+
+#[test]
+fn voice_stop_releases_held_device_actions_and_never_redispatches_them() {
+    let mut booted = boot_doc(doc(
+        Some(voice_on()),
+        admission(2, 6, 1, 2),
+        vec![voice_trigger(json!({"rpm_class": "voice"}), ALL_RIGHTS, "reactor")],
+    ));
+    booted.device.hold_acts(true);
+    let gate = VoiceGate::local();
+    let ack = booted.host.voice_indication(gate.query(1, 1, "click it", None, NOW).unwrap(), NOW);
+    assert_eq!(ack.kind, VoiceAckKind::Accepted);
+    let voice_round = ack.round.unwrap();
+    booted.transport.function_call(0, "c1", "click", r#"{"x":10,"y":20}"#);
+    booted.transport.complete(0);
+    let mut now = NOW + 1_000;
+    pump_until(&mut booted.host, &mut now, |_host| booted.device.held() > 0);
+    assert_eq!(booted.device.acts().len(), 1);
+    let held_ticket = booted.device.held_tickets();
+    assert_eq!(held_ticket.len(), 1, "the voice action is held at the device");
+    assert_eq!(booted.device.estops().len(), 0);
+
+    let stop = booted
+        .host
+        .voice_control_handle()
+        .submit(gate.stop(2, 2, Some("local stop"), now).unwrap());
+    assert!(stop.is_ok());
+    pump_until(&mut booted.host, &mut now, |host| host.is_estopped());
+    assert_eq!(booted.host.estop_reason(), Some("voice_stop"));
+    // Let the device pump observe the release of the held, never-started act
+    // and let the host settle the cancelled draining round exactly once.
+    pump_until(&mut booted.host, &mut now, |_host| booted.device.held() == 0);
+    pump_until(&mut booted.host, &mut now, |host| {
+        round_events(host, EventKind::RoundAborted, voice_round).len() == 1
+            || (host.rounds().is_empty() && host.llm_rounds().is_empty())
+    });
+    assert_eq!(wait_device_estop(&booted.device), vec!["voice_stop"]);
+    assert_eq!(booted.device.acts().len(), 1, "no effect was dispatched twice");
+    assert!(!booted.device.cancels().is_empty(), "held input was cancelled/released");
+    assert_eq!(count_kind(&booted.host, &EventKind::EffectApplied), 0);
+    assert_eq!(round_events(&booted.host, EventKind::RoundAborted, voice_round).len(), 1);
+    assert_eq!(round_events(&booted.host, EventKind::RoundCommitted, voice_round).len(), 0);
+
+    // Completing the old transport stream after estop cannot revive or replay.
+    booted.transport.complete(0);
+    pump_quiet(&mut booted.host, &mut now);
+    assert_eq!(booted.device.acts().len(), 1);
+    assert_eq!(round_events(&booted.host, EventKind::RoundAborted, voice_round).len(), 1);
+    assert_eq!(round_events(&booted.host, EventKind::RoundCommitted, voice_round).len(), 0);
+    assert_eq!(count_kind(&booted.host, &EventKind::Estop), 1);
+    booted.host.shutdown();
+}
+
+#[test]
+fn voice_stop_after_panel_or_adapter_estop_is_already_stopped_without_second_settlement() {
+    let mut booted = boot_doc(doc(
+        Some(voice_on()),
+        admission(2, 6, 1, 2),
+        vec![voice_trigger(json!({"rpm_class": "voice"}), ALL_RIGHTS, "reactor")],
+    ));
+    let gate = VoiceGate::local();
+    let ack = booted.host.voice_indication(gate.query(1, 1, "click it", None, NOW).unwrap(), NOW);
+    let round = ack.round.unwrap();
+    assert_eq!(ack.kind, VoiceAckKind::Accepted);
+    booted.host.estop("panel_estop");
+    assert_eq!(count_kind(&booted.host, &EventKind::Estop), 1);
+    let voice_stop = booted.host.voice_indication(gate.stop(2, 2, None, NOW + 10).unwrap(), NOW + 10);
+    assert_eq!(voice_stop.kind, VoiceAckKind::AlreadyStopped);
+    assert_eq!(count_kind(&booted.host, &EventKind::Estop), 1);
+    assert_eq!(round_events(&booted.host, EventKind::RoundAborted, round).len(), 1);
+    assert_eq!(round_events(&booted.host, EventKind::RoundCommitted, round).len(), 0);
+    let mut now = NOW + 100;
+    pump_quiet(&mut booted.host, &mut now);
+    assert_eq!(booted.transport.len(), 1);
+    booted.host.shutdown();
+}
+
+// ---------------------------------------------------------------------------
+// Redirect: only named voice-origin rounds/queued work, no other Trigger
+// ---------------------------------------------------------------------------
+
+#[test]
+fn redirect_cancels_only_named_voice_rounds_and_pending_queries_without_revival() {
+    let mut booted = boot_doc(doc(
+        Some(json!({"enabled": true, "max_pending": 4})),
+        admission(10, 20, 1, 2),
+        vec![
+            trigger("go", json!({"rpm_class": "shared"}), NORMAL_RIGHTS, "reactor"),
+            voice_trigger(json!({"rpm_class": "voice"}), ALL_RIGHTS, "reactor"),
+        ],
+    ));
+    // Normal external round is active and must never be touched by Redirect.
+    assert_eq!(booted.host.deliver(Event::ExternalChannel { channel: "go".to_owned() }, NOW), 1);
+    assert_eq!(booted.transport.len(), 1);
+    let gate = VoiceGate::local();
+    let voice1 = booted.host.voice_indication(gate.query(1, 11, "voice one", None, NOW).unwrap(), NOW);
+    assert_eq!(voice1.kind, VoiceAckKind::Accepted);
+    let voice1_round = voice1.round.unwrap();
+    assert_eq!(booted.transport.len(), 2);
+    let voice2 = booted.host.voice_indication(gate.query(2, 12, "voice two queued", None, NOW).unwrap(), NOW);
+    assert_eq!(voice2.kind, VoiceAckKind::Queued);
+    assert_eq!(booted.transport.len(), 2);
+
+    // First Redirect withdraws only the pending voice utterance, ignoring a
+    // duplicate and an unknown id.
+    let redirect_pending = booted
+        .host
+        .voice_indication(gate.redirect(3, 900, &[12, 12, 999_999], NOW).unwrap(), NOW);
+    assert_eq!(redirect_pending.kind, VoiceAckKind::Redirected);
+    assert_eq!(redirect_pending.superseded, vec![12]);
+    assert_eq!(redirect_pending.ignored, vec![999_999]);
+    assert_eq!(booted.transport.len(), 2, "pending Redirect starts no request");
+
+    // Second Redirect names the active voice round and other ids. Only the
+    // voice-origin round is cancelled; the ordinary Trigger and the already
+    // withdrawn utterance are ignored.
+    let redirect_active = booted
+        .host
+        .voice_indication(gate.redirect(4, 901, &[11, 12, 888_888], NOW + 10).unwrap(), NOW + 10);
+    assert_eq!(redirect_active.kind, VoiceAckKind::Redirected);
+    assert_eq!(redirect_active.superseded, vec![11]);
+    assert_eq!(redirect_active.ignored, vec![12, 888_888]);
+    assert!(booted.transport.is_cancelled(1));
+    assert!(!booted.transport.is_cancelled(0), "ordinary external Trigger is untouched");
+    assert_eq!(round_events(&booted.host, EventKind::RoundAborted, voice1_round).len(), 1);
+    assert_eq!(round_events(&booted.host, EventKind::RoundCommitted, voice1_round).len(), 0);
+    assert_eq!(round_events(&booted.host, EventKind::RoundCommitted, 1).len(), 0);
+    assert_eq!(booted.transport.len(), 2);
+
+    // The ordinary round is still alive and commits normally. The cancelled
+    // voice utterance and withdrawn queued utterance never start after slot
+    // release; their late result does not revive or replay.
+    booted.transport.complete(0);
+    booted.transport.complete(1);
+    let mut now = NOW + 100_000;
+    pump_until(&mut booted.host, &mut now, |host| host.rounds().is_empty() && host.llm_rounds().is_empty());
+    assert_eq!(booted.transport.len(), 2, "no withdrawn or redirected voice request started");
+    assert_eq!(count_kind(&booted.host, &EventKind::RoundCommitted), 1);
+    assert_eq!(round_events(&booted.host, EventKind::RoundAborted, voice1_round).len(), 1);
+    assert_eq!(round_events(&booted.host, EventKind::RoundCommitted, voice1_round).len(), 0);
+    // A repeat named Redirect is now ignored and never revives anything.
+    let repeat = booted.host.voice_indication(gate.redirect(5, 902, &[11], now).unwrap(), now);
+    assert_eq!(repeat.kind, VoiceAckKind::Redirected);
+    assert_eq!(repeat.superseded.len(), 0);
+    assert_eq!(repeat.ignored, vec![11]);
+    pump_quiet(&mut booted.host, &mut now);
+    assert_eq!(booted.transport.len(), 2);
+    booted.host.shutdown();
+}
+
+#[test]
+fn a_new_host_does_not_restore_pending_voice_work_or_dedupe_state() {
+    let make = || {
+        doc(
+            Some(json!({"enabled": true, "max_pending": 2})),
+            admission(10, 20, 1, 1),
+            vec![voice_trigger(json!({"rpm_class": "voice"}), ALL_RIGHTS, "reactor")],
+        )
+    };
+    let mut first = boot_doc(make());
+    let gate = VoiceGate::local();
+    assert_eq!(first.host.voice_indication(gate.query(1, 1, "first", None, NOW).unwrap(), NOW).kind, VoiceAckKind::Accepted);
+    assert_eq!(first.host.voice_indication(gate.query(2, 2, "pending", None, NOW).unwrap(), NOW).kind, VoiceAckKind::Queued);
+    // Do not release/restart state: a fresh Host is a new in-memory control
+    // plane with an empty queue and no old known-utterance dedupe entries.
+    first.host.shutdown();
+    let mut second = boot_doc(make());
+    assert_eq!(second.transport.len(), 0, "restart restores no old request or queue");
+    let ack = second.host.voice_indication(gate.query(1, 2, "pending after restart", None, NOW).unwrap(), NOW);
+    assert_eq!(ack.kind, VoiceAckKind::Accepted, "{ack:?}");
+    assert_eq!(second.transport.len(), 1);
+    assert_eq!(second.transport.payload(0)["voice_query"]["text"], "pending after restart");
+    second.host.shutdown();
+}
+
+#[test]
+fn cross_thread_mailbox_query_and_redirect_are_drained_at_host_steps() {
+    let mut booted = boot_doc(doc(
+        Some(voice_on()),
+        admission(10, 20, 1, 2),
+        vec![voice_trigger(json!({"rpm_class": "voice"}), ALL_RIGHTS, "reactor")],
+    ));
+    let gate = VoiceGate::local();
+    let control = booted.host.voice_control_handle();
+    assert!(control.submit(gate.query(1, 1, "mailbox speech", None, NOW).unwrap()).is_ok());
+    booted.host.step(NOW + 100);
+    booted.host.step(NOW + 200);
+    assert_eq!(booted.transport.len(), 1, "the host drained the cross-thread Query mailbox");
+    assert_eq!(booted.transport.payload(0)["voice_query"]["text"], "mailbox speech");
+    let ack = booted.host.voice_indication(gate.redirect(2, 2, &[1], NOW + 300).unwrap(), NOW + 300);
+    assert_eq!(ack.kind, VoiceAckKind::Redirected);
+    assert!(booted.transport.is_cancelled(0));
+    let mut now = NOW + 400;
+    pump_quiet(&mut booted.host, &mut now);
+    assert_eq!(booted.transport.len(), 1);
+    assert_eq!(count_kind(&booted.host, &EventKind::RoundAborted), 1);
+    assert_eq!(count_kind(&booted.host, &EventKind::RoundCommitted), 0);
+    booted.host.shutdown();
+}
+
+#[test]
+fn voice_query_round_commits_through_scripted_transport_and_recording_device() {
+    use hyperreactor_kernel::transport::testing::{ScriptedTransport, Step};
+    let mut config = parse_doc(doc(
+        Some(voice_on()),
+        admission(2, 6, 1, 1),
+        vec![voice_trigger(json!({"rpm_class": "voice"}), ALL_RIGHTS, "reactor")],
+    ));
+    config.security.policy = open_policy();
+    let planned = config.resolve(NOW).expect("the configuration resolves").triggers;
+    let transport = Arc::new(ScriptedTransport::repeating(vec![Step::Event(
+        TransportEvent::Completed { usage: None },
+    )]));
+    let device = Arc::new(RecordingDevice::default());
+    let clock = Arc::new(ManualClock::new(NOW));
+    let mut deps = HostDeps::new(device.clone());
+    deps.model = Some(transport.clone());
+    deps.clock = clock;
+    deps.output = Arc::new(RecordingOutput::new());
+    let mut host = Host::new(config, deps);
+    for planned in &planned {
+        host.register(planned.slot, planned.ring, planned.rights, planned.config.clone(), NOW)
+            .unwrap_or_else(|error| panic!("trigger {}: {error}", planned.id));
+    }
+    host.step(NOW);
+    let gate = VoiceGate::local();
+    let ack = host.voice_indication(gate.query(1, 77, "scripted hello", None, NOW).unwrap(), NOW);
+    assert_eq!(ack.kind, VoiceAckKind::Accepted, "{ack:?}");
+    let mut now = NOW + 1_000;
+    pump_until(&mut host, &mut now, |host| host.rounds().is_empty() && host.llm_rounds().is_empty());
+    let requests = transport.requests();
+    assert_eq!(requests.len(), 1);
+    assert!(serde_json::to_string(&requests[0].input).unwrap().contains("voice_query"));
+    assert!(serde_json::to_string(&requests[0].input).unwrap().contains("scripted hello"));
+    assert_eq!(count_kind(&host, &EventKind::RoundCommitted), 1);
+    assert_eq!(count_kind(&host, &EventKind::RoundAborted), 0);
+    host.shutdown();
+}

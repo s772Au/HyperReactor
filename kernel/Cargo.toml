@@ -1,0 +1,54 @@
+[package]
+name = "hyperreactor-kernel"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+description = "Trigger-based runtime for real-time and long-running agent tasks"
+
+[dependencies]
+base64 = { version = "0.22.1", optional = true }
+jpeg-encoder = { version = "0.7", optional = true }
+rusqlite = { version = "0.44", features = ["bundled", "hooks", "limits"], optional = true }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+ureq = { version = "3.6.0", default-features = false, features = ["native-tls-no-default"], optional = true }
+zune-jpeg = { version = "0.5", default-features = false, features = ["std"], optional = true }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = {version="0.61.2", features=["Win32_Foundation","Win32_System_Threading","Win32_Security","Win32_Security_Isolation","Win32_Security_Authorization","Win32_System_JobObjects","Win32_System_Pipes","Win32_System_Memory"]}
+
+[features]
+# The host needs the SQLite archive, and the CLI uses the full adapter stack.
+default = ["browser-host", "ureq"]
+ureq = ["dep:ureq"]
+sqlite = ["dep:rusqlite"]
+browser-host = ["sqlite","dep:zune-jpeg","dep:base64","dep:jpeg-encoder"]
+
+[[bin]]
+name = "hr-host"
+path = "src/bin/hr-host.rs"
+
+[[example]]
+name = "history_probe"
+required-features = ["sqlite"]
+
+[[example]]
+name = "resident"
+required-features = ["ureq"]
+
+[[example]]
+name = "live_probe"
+required-features = ["sqlite"]
+
+[[example]]
+name = "browser"
+required-features = ["browser-host"]
+
+# Keep worktree build directories small: dependencies carry no debug info and
+# the kernel keeps line tables only, which is enough for backtraces.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false

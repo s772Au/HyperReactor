@@ -1,0 +1,1986 @@
+//! End-to-end tests of the `hr-host` process.
+//!
+//! Every test starts the real binary. The device tests drive the Playwright
+//! adapter headless against the local fixture page; no test opens a network
+//! connection to anything but the host's own loopback panel, and no test
+//! calls a model: the model section is either absent, a scripted model, or
+//! an HTTP provider whose Triggers never fire.
+//!
+//! What each test covers:
+//!
+//! * `a_pure_program_configuration_runs_and_stops_gracefully` — `model: null`,
+//!   zero model rounds by the kernel's own admission counters, a Kernel
+//!   Program round that reaches the device, a flushed JSONL file, exit code 0.
+//! * `the_panel_serves_the_default_view_and_stops_the_host` — panel reachable,
+//!   no raw data by default, `POST /estop` without the header refused, with
+//!   the header an emergency stop and exit code 3.
+//! * `a_model_key_never_leaves_the_process` — the key from the environment and
+//!   from a key file is in no output and in no process's command line.
+//! * `a_model_key_is_not_in_the_adapter_environment` — the adapter child does
+//!   not inherit the variable that holds the key.
+//! * `assembly_failures_leave_nothing_behind` — a refused root grant, an
+//!   unusable managed root and a Trigger the kernel refuses at registration:
+//!   each exits 2 with no node / chrome process left and the panel port free.
+//! * `configuration_errors_are_listed_one_by_one`,
+//!   `a_missing_key_source_is_a_configuration_error`,
+//!   `the_start_offset_is_part_of_the_validation_clock`.
+//! * `the_documented_examples_are_valid`, `the_documented_example_runs`,
+//!   `the_field_table_matches_the_document`.
+//! * `an_untrusted_managed_program_is_refused`,
+//!   `a_managed_source_that_declares_a_dependency_is_refused`,
+//!   `a_managed_program_that_does_not_build_stops_the_host`.
+//! * `a_real_ctrl_break_is_an_emergency_stop` — a real console event.
+//! * Four `#[ignore]` tests compile a managed worker with `rustc`
+//!   (`--ignored`): a round that ends, a round in flight at a graceful stop,
+//!   a call past its deadline, and a round that never answers.
+//!
+//! A test that fails kills the host and everything it started, so a failure
+//! leaves no process behind. The waits are long because the machine may be
+//! running other builds.
+use hyperreactor_kernel::host::config::{FIELDS, HostConfig};
+use serde_json::{Value, json};
+use std::collections::BTreeSet;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+const EXIT_OK: i32 = 0;
+const EXIT_RUNTIME: i32 = 1;
+const EXIT_CONFIG: i32 = 2;
+const EXIT_ESTOP: i32 = 3;
+/// Longest a host process may take before a test kills it.
+const PATIENCE: Duration = Duration::from_secs(180);
+/// Kernel program id (`u64::MAX`) and the revision a managed program gets.
+const KERNEL_PROGRAM: u64 = u64::MAX;
+const MANAGED_PROGRAM: u64 = 1 << 32;
+
+fn repo() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .expect("the kernel lives inside the repository")
+        .to_path_buf()
+}
+
+fn host_bin() -> PathBuf {
+    PathBuf::from(env!("CARGO_BIN_EXE_hr-host"))
+}
+
+/// A directory of one test, removed when the test ends.
+struct TempDir {
+    path: PathBuf,
+}
+
+impl TempDir {
+    fn new(tag: &str) -> Self {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("the system clock is after the epoch")
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!("hr-host-{tag}-{}-{nanos}", std::process::id()));
+        std::fs::create_dir_all(&path).expect("create the temporary directory");
+        Self { path }
+    }
+
+    fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// A string unique to this directory, for process lookups.
+    fn marker(&self) -> String {
+        self.path
+            .file_name()
+            .expect("the directory has a name")
+            .to_string_lossy()
+            .into_owned()
+    }
+
+    fn write(&self, name: &str, text: &str) -> PathBuf {
+        let path = self.path.join(name);
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir).expect("create the parent directory");
+        }
+        std::fs::write(&path, text).expect("write the file");
+        path
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        // A browser profile stays locked for a moment after its process left.
+        for _ in 0..20 {
+            if std::fs::remove_dir_all(&self.path).is_ok() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+}
+
+fn text(path: &Path) -> String {
+    path.to_string_lossy().into_owned()
+}
+
+/// A periodic Trigger whose rounds run the Kernel Program's `capture` entry
+/// and whose pre-roll asks the device for frames.
+fn capture_trigger() -> Value {
+    json!({
+        "source": {"kind": "periodic", "first_ms": 1500, "period_ms": 2000},
+        "limits": {"max_fires": 3},
+        "target": {"kind": "program", "program": {"id": KERNEL_PROGRAM, "function": "capture"}},
+        "rights": ["fire", "renew", "commit", "run", "view"],
+        "capture": {"feeds": [{"id": 1, "formats": ["raw"], "window": {"preroll_ms": 300, "fps": 5}}]}
+    })
+}
+
+/// A configuration that starts the headless adapter on the local fixture.
+fn base_config(dir: &TempDir) -> Value {
+    json!({
+        "device": {
+            "url": text(&repo().join("browser/adapter-fixture.html")),
+            "adapter": text(&repo().join("browser/adapter.mjs")),
+            "user_data_dir": text(&dir.path().join("profile")),
+        },
+        "obs": {"dir": text(&dir.path().join("obs"))},
+        "panel": {"port": 0},
+        "security": {"policy": {"rules": {"url_scheme": "off", "scene_not_foreground": "off"}}},
+        "triggers": [capture_trigger()]
+    })
+}
+
+fn config_path(dir: &TempDir, config: &Value) -> PathBuf {
+    dir.write("config.json", &serde_json::to_string_pretty(config).expect("the configuration is JSON"))
+}
+
+fn jsonl(path: &Path) -> Vec<Value> {
+    std::fs::read_to_string(path)
+        .unwrap_or_else(|error| panic!("cannot read {}: {error}", path.display()))
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .map(|line| serde_json::from_str(line).unwrap_or_else(|error| panic!("invalid JSONL line: {error}: {line}")))
+        .collect()
+}
+
+fn kinds(events: &[Value]) -> BTreeSet<String> {
+    events
+        .iter()
+        .filter_map(|event| event.get("kind").and_then(Value::as_str).map(str::to_owned))
+        .collect()
+}
+
+/// What a finished host process left behind.
+struct Finished {
+    code: i32,
+    stdout: String,
+    stderr: String,
+}
+
+impl Finished {
+    /// The summary object the host prints as its last stdout line.
+    fn summary(&self) -> Value {
+        let line = self
+            .stdout
+            .lines()
+            .rfind(|line| line.starts_with('{'))
+            .unwrap_or_else(|| {
+                panic!(
+                    "no summary on stdout (exit {}): stdout {:?}, stderr {:?}",
+                    self.code, self.stdout, self.stderr
+                )
+            });
+        serde_json::from_str(line).unwrap_or_else(|error| panic!("invalid summary: {error}: {line}"))
+    }
+}
+
+/// A host process with its output collected on two threads.
+struct Running {
+    child: Arc<Mutex<Child>>,
+    stdout: Receiver<String>,
+    stdout_thread: Mutex<Option<std::thread::JoinHandle<()>>>,
+    stderr: Arc<Mutex<String>>,
+    stderr_thread: Mutex<Option<std::thread::JoinHandle<()>>>,
+}
+
+/// Wait for a reader thread to reach the end of its pipe, at most `limit`.
+fn join_bounded(handle: std::thread::JoinHandle<()>, limit: Duration) {
+    let deadline = Instant::now() + limit;
+    while !handle.is_finished() {
+        if Instant::now() >= deadline {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let _ = handle.join();
+}
+
+impl Running {
+    fn start(config: &Path, extra: &[&str], env: &[(&str, &str)]) -> Self {
+        Self::spawn(config, extra, env, None)
+    }
+
+    #[cfg(windows)]
+    fn start_in_its_own_process_group(config: &Path, extra: &[&str]) -> Self {
+        Self::spawn(config, extra, &[], Some(0x0000_0200))
+    }
+
+    fn spawn(config: &Path, extra: &[&str], env: &[(&str, &str)], creation_flags: Option<u32>) -> Self {
+        let mut command = Command::new(host_bin());
+        command
+            .arg("--config")
+            .arg(config)
+            .args(extra)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        for (name, value) in env {
+            command.env(name, value);
+        }
+        #[cfg(windows)]
+        if let Some(flags) = creation_flags {
+            use std::os::windows::process::CommandExt;
+            command.creation_flags(flags);
+        }
+        #[cfg(not(windows))]
+        let _ = creation_flags;
+        let mut child = command.spawn().expect("the host process starts");
+        let (tx, stdout) = channel();
+        let out = child.stdout.take().expect("stdout is piped");
+        let stdout_thread = std::thread::spawn(move || {
+            for line in BufReader::new(out).lines().map_while(Result::ok) {
+                let _ = tx.send(line);
+            }
+        });
+        let stderr = Arc::new(Mutex::new(String::new()));
+        let err = child.stderr.take().expect("stderr is piped");
+        let collected = stderr.clone();
+        let stderr_thread = std::thread::spawn(move || {
+            // Kept line by line, so a caller that gives up waiting for the
+            // thread still sees what the process wrote.
+            for line in BufReader::new(err).lines().map_while(Result::ok) {
+                let mut text = collected.lock().unwrap_or_else(PoisonError::into_inner);
+                text.push_str(&line);
+                text.push('\n');
+            }
+        });
+        Self {
+            child: Arc::new(Mutex::new(child)),
+            stdout,
+            stdout_thread: Mutex::new(Some(stdout_thread)),
+            stderr,
+            stderr_thread: Mutex::new(Some(stderr_thread)),
+        }
+    }
+
+    fn stderr(&self) -> String {
+        self.stderr.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
+    /// The panel URL, from the line the host prints once it listens.
+    fn panel_url(&self) -> String {
+        let deadline = Instant::now() + PATIENCE;
+        while Instant::now() < deadline {
+            match self.stdout.recv_timeout(Duration::from_millis(500)) {
+                Ok(line) => {
+                    if let Some(url) = line.strip_prefix("hr-host: panel ") {
+                        return url.trim().to_owned();
+                    }
+                }
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => {
+                    panic!("the host exited before it announced a panel; stderr: {}", self.stderr())
+                }
+            }
+        }
+        panic!("the host did not announce a panel in time; stderr: {}", self.stderr());
+    }
+
+    fn wait(&self) -> Finished {
+        let deadline = Instant::now() + PATIENCE;
+        loop {
+            let status = self
+                .child
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .try_wait()
+                .expect("the host process can be waited for");
+            if let Some(status) = status {
+                // The pipes end with the process: collect what they held.
+                let take = |slot: &Mutex<Option<std::thread::JoinHandle<()>>>| {
+                    slot.lock().unwrap_or_else(PoisonError::into_inner).take()
+                };
+                if let Some(thread) = take(&self.stdout_thread) {
+                    join_bounded(thread, Duration::from_secs(60));
+                }
+                if let Some(thread) = take(&self.stderr_thread) {
+                    join_bounded(thread, Duration::from_secs(60));
+                }
+                return Finished {
+                    code: status.code().unwrap_or(-1),
+                    stdout: self.stdout.try_iter().collect::<Vec<_>>().join("\n"),
+                    stderr: self.stderr(),
+                };
+            }
+            if Instant::now() >= deadline {
+                self.kill_tree();
+                panic!("the host process did not finish in time; stderr: {}", self.stderr());
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    fn is_running(&self) -> bool {
+        self.child
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .try_wait()
+            .expect("the host process can be waited for")
+            .is_none()
+    }
+
+    /// Kill the host and everything it started: the adapter, the browser it
+    /// opened, a managed worker and a compiler. A test that fails must not
+    /// leave a process behind.
+    fn kill_tree(&self) {
+        let mut child = self.child.lock().unwrap_or_else(PoisonError::into_inner);
+        if child.try_wait().ok().flatten().is_some() {
+            return;
+        }
+        #[cfg(windows)]
+        {
+            let _ = Command::new("taskkill")
+                .args(["/PID", &child.id().to_string(), "/T", "/F"])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        self.kill_tree();
+    }
+}
+
+/// One HTTP/1.1 request to the loopback panel. Returns the status and body.
+fn http(url: &str, request: &str) -> (u16, String) {
+    let rest = url.strip_prefix("http://").expect("a loopback URL");
+    let (authority, _) = rest.split_once('/').unwrap_or((rest, ""));
+    let mut stream = TcpStream::connect(authority).unwrap_or_else(|error| panic!("connect to {authority}: {error}"));
+    stream.set_read_timeout(Some(Duration::from_secs(10))).expect("set the read timeout");
+    stream.write_all(request.as_bytes()).expect("send the request");
+    let mut response = String::new();
+    stream.read_to_string(&mut response).expect("read the response");
+    let (head, body) = response.split_once("\r\n\r\n").unwrap_or((&response, ""));
+    let status = head
+        .lines()
+        .next()
+        .and_then(|line| line.split(' ').nth(1))
+        .and_then(|code| code.parse().ok())
+        .unwrap_or_else(|| panic!("no status line in {head:?}"));
+    (status, body.to_owned())
+}
+
+fn get(url: &str, path: &str) -> (u16, String) {
+    let authority = url.trim_start_matches("http://").trim_end_matches('/');
+    http(
+        url,
+        &format!("GET {path} HTTP/1.1\r\nHost: {authority}\r\nConnection: close\r\n\r\n"),
+    )
+}
+
+fn post_estop(url: &str, header: Option<&str>) -> (u16, String) {
+    let authority = url.trim_start_matches("http://").trim_end_matches('/');
+    let body = r#"{"reason":"test"}"#;
+    let extra = header.map_or(String::new(), |header| format!("{header}\r\n"));
+    http(
+        url,
+        &format!(
+            "POST /estop HTTP/1.1\r\nHost: {authority}\r\nConnection: close\r\nContent-Type: application/json\r\n{extra}Content-Length: {}\r\n\r\n{body}",
+            body.len()
+        ),
+    )
+}
+
+/// `pid`, `name` and command line of the processes of the given names whose
+/// command line names this test's directory.
+fn processes(marker: &str, names: &[&str]) -> Vec<(u32, String, String)> {
+    #[cfg(not(windows))]
+    {
+        let _ = (marker, names);
+        return Vec::new();
+    }
+    #[cfg(windows)]
+    {
+        let filter = names
+            .iter()
+            .map(|name| format!("Name='{name}'"))
+            .collect::<Vec<_>>()
+            .join(" OR ");
+        let script = format!(
+            "Get-CimInstance Win32_Process -Filter \"{filter}\" | Where-Object {{ $_.CommandLine -like '*{marker}*' }} | ForEach-Object {{ \"$($_.ProcessId)`t$($_.Name)`t$($_.CommandLine)\" }}"
+        );
+        let output = Command::new("powershell")
+            .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+            .output()
+            .expect("the process lookup runs");
+        assert!(
+            output.status.success(),
+            "the process lookup failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .filter_map(|line| {
+                let mut parts = line.splitn(3, '\t');
+                Some((
+                    parts.next()?.trim().parse().ok()?,
+                    parts.next()?.to_owned(),
+                    parts.next().unwrap_or_default().to_owned(),
+                ))
+            })
+            .collect()
+    }
+}
+
+/// Node and Chrome processes of this test. The lookup is retried until it is
+/// empty: a browser takes a moment to die.
+fn leftover_processes(marker: &str) -> Vec<String> {
+    // A browser takes a moment to die, and a loaded machine takes longer: wait
+    // for the condition, with a bound wide enough not to report a leftover
+    // that was only slow to exit.
+    let deadline = Instant::now() + Duration::from_secs(180);
+    loop {
+        let found: Vec<String> = processes(marker, &["node.exe", "chrome.exe"])
+            .into_iter()
+            .map(|(pid, name, _)| format!("{pid} {name}"))
+            .collect();
+        if found.is_empty() || Instant::now() >= deadline {
+            return found;
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+}
+
+fn assert_no_leftovers(dir: &TempDir) {
+    let found = leftover_processes(&dir.marker());
+    assert!(found.is_empty(), "processes left behind: {found:?}");
+}
+
+/// The port of a panel URL is free again.
+fn assert_port_free(url: &str) {
+    let authority = url.trim_start_matches("http://").trim_end_matches('/');
+    let listener = TcpListener::bind(authority)
+        .unwrap_or_else(|error| panic!("the panel port {authority} is still taken: {error}"));
+    drop(listener);
+}
+
+/// The JSON blocks of `docs/CONFIG.md` that follow an `<!-- example -->`
+/// marker: complete example files.
+fn documented_examples() -> Vec<Value> {
+    let doc = std::fs::read_to_string(repo().join("docs/CONFIG.md")).expect("docs/CONFIG.md exists");
+    let mut examples = Vec::new();
+    let mut marked = false;
+    let mut lines = doc.lines();
+    while let Some(line) = lines.next() {
+        match line.trim() {
+            "<!-- example -->" => marked = true,
+            "```json" if marked => {
+                let block: String = lines.by_ref().take_while(|line| line.trim() != "```").collect::<Vec<_>>().join("\n");
+                examples.push(serde_json::from_str(&block).expect("a marked example is JSON"));
+                marked = false;
+            }
+            _ => {}
+        }
+    }
+    examples
+}
+
+/// The first JSON block of `docs/CONFIG.md` that is a model script.
+fn documented_script() -> Value {
+    let doc = std::fs::read_to_string(repo().join("docs/CONFIG.md")).expect("docs/CONFIG.md exists");
+    let mut lines = doc.lines();
+    while let Some(line) = lines.next() {
+        if line.trim() != "```json" {
+            continue;
+        }
+        let block: String = lines.by_ref().take_while(|line| line.trim() != "```").collect::<Vec<_>>().join("\n");
+        if let Ok(value) = serde_json::from_str::<Value>(&block)
+            && value.get("scripts").is_some()
+        {
+            return value;
+        }
+    }
+    panic!("docs/CONFIG.md shows a model script");
+}
+
+/// A probe adapter: it records its own environment next to itself, answers
+/// `hello` and fails every other request.
+const PROBE_ADAPTER: &str = r#"import { writeFileSync } from "node:fs";
+const write = (object) => process.stdout.write(JSON.stringify(object) + "\n");
+writeFileSync(new URL("./probe-env.json", import.meta.url), JSON.stringify(process.env));
+let buffer = "";
+process.stdin.on("data", (chunk) => {
+  buffer += chunk;
+  let index;
+  while ((index = buffer.indexOf("\n")) >= 0) {
+    const line = buffer.slice(0, index);
+    buffer = buffer.slice(index + 1);
+    let msg;
+    try { msg = JSON.parse(line); } catch { continue; }
+    if (msg.type === "hello") {
+      write({ id: msg.id, type: "hello", caps: { device: "probe", version: "1", ops: [], formats: [], scales: [], events: [] }, clock_ns: Number(process.hrtime.bigint()) });
+    } else if (msg.type === "bye") {
+      write({ id: msg.id, type: "bye" });
+      process.exit(0);
+    } else if (Number.isInteger(msg.id)) {
+      write({ id: msg.id, type: msg.type, error: { code: "unsupported", message: "probe" } });
+    }
+  }
+});
+"#;
+
+/// A managed worker that answers every call at once.
+const WORKER_FAST: &str = r#"use std::io::{self,BufRead,Write};
+fn main(){
+    let mut out=io::stdout().lock();
+    writeln!(out,"ready").unwrap();
+    out.flush().unwrap();
+    for line in io::stdin().lock().lines().map_while(Result::ok){
+        let Ok(_n)=line.parse::<u32>() else {break;};
+        writeln!(out,"idle").unwrap();
+        out.flush().unwrap();
+    }
+}
+"#;
+
+/// A managed worker that answers each call after 1.5 seconds.
+const WORKER_SLOW: &str = r#"use std::io::{self,BufRead,Write};
+use std::thread;
+use std::time::Duration;
+fn main(){
+    let mut out=io::stdout().lock();
+    writeln!(out,"ready").unwrap();
+    out.flush().unwrap();
+    for line in io::stdin().lock().lines().map_while(Result::ok){
+        let Ok(_n)=line.parse::<u32>() else {break;};
+        thread::sleep(Duration::from_millis(1500));
+        writeln!(out,"idle").unwrap();
+        out.flush().unwrap();
+    }
+}
+"#;
+
+/// A managed worker that never answers a call.
+const WORKER_SILENT: &str = r#"use std::io::{self,BufRead,Write};
+use std::thread;
+use std::time::Duration;
+fn main(){
+    let mut out=io::stdout().lock();
+    writeln!(out,"ready").unwrap();
+    out.flush().unwrap();
+    for line in io::stdin().lock().lines().map_while(Result::ok){
+        let Ok(_n)=line.parse::<u32>() else {break;};
+        loop { thread::sleep(Duration::from_secs(3600)); }
+    }
+}
+"#;
+
+fn managed_config(dir: &TempDir, source: &Path) -> Value {
+    json!({
+        "managed": {
+            "root": text(&dir.path().join("managed")),
+            "id_base": MANAGED_PROGRAM,
+            "runtime": "trusted_low_integrity",
+            "submissions": [{"source": text(source), "language": "rust", "trust": "trusted"}]
+        }
+    })
+}
+
+fn managed_trigger(periodic: bool) -> Value {
+    let source = if periodic {
+        json!({"kind": "periodic", "period_ms": 1000})
+    } else {
+        json!({"kind": "once", "at_ms": 0})
+    };
+    json!({
+        "source": source,
+        "limits": {"max_fires": if periodic { 100 } else { 1 }},
+        "target": {"kind": "program", "program": {"id": MANAGED_PROGRAM, "function": "run"}},
+        "rights": ["fire", "renew", "commit", "run"]
+    })
+}
+
+#[test]
+fn a_pure_program_configuration_runs_and_stops_gracefully() {
+    let dir = TempDir::new("pure");
+    let mut config = base_config(&dir);
+    // Admission is configured and the model is absent: zero model rounds.
+    config["kernel"] = json!({"slots": 8, "admission": {"base_rpm": 60, "hard_rpm": 90, "concurrency": 4}});
+    let path = config_path(&dir, &config);
+
+    let host = Running::start(&path, &["--self-test"], &[]);
+    let finished = host.wait();
+    assert_eq!(finished.code, EXIT_OK, "stderr: {}", finished.stderr);
+
+    let summary = finished.summary();
+    assert_eq!(summary["outcome"], "stopped");
+    assert_eq!(summary["drained"], true);
+    assert_eq!(summary["triggers"], 1);
+    assert_eq!(summary["model_rounds"], 0);
+    assert_eq!(summary["model_requests"], 0);
+    // The kernel's own admission counters are the measurement.
+    assert_eq!(summary["model"]["admission_charges"], 0);
+    assert_eq!(summary["model"]["admission_inflight"], 0);
+    assert_eq!(summary["panel"], Value::Null, "port 0 in the file disables the panel");
+    assert!(summary["effects"]["applied"].as_u64().unwrap() >= 1, "a capture reached the device");
+
+    let events = jsonl(&dir.path().join("obs/events.jsonl"));
+    let kinds = kinds(&events);
+    for expected in [
+        "host.started",
+        "trigger.created",
+        "trigger.fired",
+        "round.started",
+        "program.started",
+        "effect.dispatched",
+        "effect.applied",
+        "round.finished",
+        "frame.captured",
+        "host.stopped",
+    ] {
+        assert!(kinds.contains(expected), "{expected} is missing from {kinds:?}");
+    }
+    assert!(!kinds.contains("round.aborted"), "no round was aborted: {kinds:?}");
+    // A round ends as soon as its effect is settled, not at the next timer.
+    for finished in events.iter().filter(|event| event["kind"] == "round.finished") {
+        let round = finished["round"].as_u64();
+        let settled = events
+            .iter()
+            .filter(|event| {
+                matches!(event["kind"].as_str(), Some("effect.applied" | "effect.rejected" | "effect.uncertain"))
+                    && event["round"].as_u64() == round
+            })
+            .filter_map(|event| event["at_us"].as_u64())
+            .max()
+            .expect("a settled effect");
+        let ended = finished["at_us"].as_u64().expect("a timestamp");
+        assert!(
+            ended - settled < 1_500_000,
+            "round {round:?} ended {} us after its effect",
+            ended - settled
+        );
+    }
+    // The file holds every event the bus emitted, in order, without a gap.
+    let seqs: Vec<u64> = events.iter().filter_map(|event| event["seq"].as_u64()).collect();
+    assert_eq!(seqs, (1..=summary["events"]["emitted"].as_u64().unwrap()).collect::<Vec<_>>());
+    assert_eq!(summary["events"]["written"].as_u64(), Some(seqs.len() as u64));
+    assert_eq!(events.last().unwrap()["kind"], "host.stopped");
+    assert_eq!(events.last().unwrap()["data"]["outcome"], "stopped");
+    // Every Trigger the host took out of service at the stop is reported.
+    let revoked = events
+        .iter()
+        .filter(|event| event["kind"] == "trigger.finished" && event["data"]["status"] == "revoked")
+        .count();
+    assert!(revoked >= 1, "the graceful stop revokes FIRE from the live Triggers");
+
+    assert_no_leftovers(&dir);
+}
+
+#[test]
+fn the_panel_serves_the_default_view_and_stops_the_host() {
+    let dir = TempDir::new("panel");
+    let path = config_path(&dir, &base_config(&dir));
+    let host = Running::start(&path, &["--self-test", "--panel-port", "0"], &[]);
+    let url = host.panel_url();
+
+    let (status, body) = get(&url, "/");
+    assert_eq!(status, 200);
+    assert!(body.contains("<html"), "the panel page is served");
+
+    // The host announces the panel before it starts the device; wait until
+    // the first host event is on the bus.
+    let deadline = Instant::now() + Duration::from_secs(90);
+    let events = loop {
+        let (status, body) = get(&url, "/events");
+        assert_eq!(status, 200);
+        let events: Value = serde_json::from_str(&body).expect("the event list is JSON");
+        let events = events["events"].as_array().expect("an event array").clone();
+        if events.iter().any(|event| event["kind"] == "host.started") || Instant::now() >= deadline {
+            break events;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    assert!(events.iter().any(|event| event["kind"] == "host.started"));
+
+    let (status, body) = get(&url, "/summary");
+    assert_eq!(status, 200);
+    let summary: Value = serde_json::from_str(&body).expect("the summary is JSON");
+    assert!(summary.get("triggers").is_some());
+
+    // The default view carries no raw data: `host.started` names the config
+    // file in `data.file`, a field the projection does not read, and only
+    // `raw=1` sends it.
+    assert!(
+        events.iter().all(|event| event["data"].get("file").is_none()),
+        "the default event view carries raw data"
+    );
+    let (status, raw) = get(&url, "/events?raw=1");
+    assert_eq!(status, 200);
+    let raw: Value = serde_json::from_str(&raw).expect("the event list is JSON");
+    let started = raw["events"]
+        .as_array()
+        .and_then(|events| events.iter().find(|event| event["kind"] == "host.started"))
+        .expect("the raw view has the host.started event");
+    assert_eq!(started["data"]["file"], text(&path));
+
+    // Without the header the request is refused and nothing stops.
+    let (status, _) = post_estop(&url, None);
+    assert_eq!(status, 403);
+    assert!(host.is_running());
+
+    let (status, body) = post_estop(&url, Some("X-HRt-Estop: 1"));
+    assert_eq!(status, 200, "{body}");
+    let finished = host.wait();
+    assert_eq!(finished.code, EXIT_ESTOP, "stderr: {}", finished.stderr);
+    assert_eq!(finished.summary()["outcome"], "estop");
+
+    let events = jsonl(&dir.path().join("obs/events.jsonl"));
+    let estop = events
+        .iter()
+        .find(|event| event["kind"] == "estop")
+        .unwrap_or_else(|| panic!("no estop event in {events:#?}"));
+    assert_eq!(estop["data"]["reason"], "panel: test");
+    assert_eq!(events.last().unwrap()["data"]["outcome"], "estop");
+
+    assert_no_leftovers(&dir);
+    assert_port_free(&url);
+}
+
+#[test]
+fn a_model_key_never_leaves_the_process() {
+    let secret = "hr-test-secret-9f3a7c1e-do-not-print";
+    for from_file in [false, true] {
+        let dir = TempDir::new(if from_file { "keyfile" } else { "keyenv" });
+        let mut config = base_config(&dir);
+        let mut model = json!({"kind": "http", "provider": "deepseek-official", "model": "deepseek-chat"});
+        let env = if from_file {
+            let key = dir.write("model.key", &format!("{secret}\n"));
+            model["key_file"] = json!(text(&key));
+            Vec::new()
+        } else {
+            model["key_env"] = json!("HRT_HOST_TEST_KEY");
+            vec![("HRT_HOST_TEST_KEY", secret)]
+        };
+        config["model"] = model;
+        let path = config_path(&dir, &config);
+        let host = Running::start(&path, &["--self-test", "--panel-port", "0"], &env);
+        let url = host.panel_url();
+        let (_, raw_events) = get(&url, "/events?raw=1");
+        let (_, raw_summary) = get(&url, "/summary?raw=1");
+        let (_, plain_events) = get(&url, "/events");
+        let (_, plain_summary) = get(&url, "/summary");
+        // What the operating system says the processes were started with.
+        let deadline = Instant::now() + Duration::from_secs(90);
+        let command_lines = loop {
+            let found = processes(&dir.marker(), &["hr-host.exe", "node.exe", "chrome.exe"]);
+            if found.iter().any(|(_, name, _)| name == "node.exe") || Instant::now() >= deadline {
+                break found;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        };
+        let (status, _) = post_estop(&url, Some("X-HRt-Estop: 1"));
+        assert_eq!(status, 200);
+        let finished = host.wait();
+
+        let file = std::fs::read_to_string(dir.path().join("obs/events.jsonl")).expect("the JSONL file exists");
+        for (where_, text) in [
+            ("stdout", finished.stdout.as_str()),
+            ("stderr", finished.stderr.as_str()),
+            ("JSONL", file.as_str()),
+            ("panel events", plain_events.as_str()),
+            ("panel summary", plain_summary.as_str()),
+            ("panel raw events", raw_events.as_str()),
+            ("panel raw summary", raw_summary.as_str()),
+        ] {
+            assert!(!text.contains(secret), "the key is in the {where_}");
+        }
+        assert!(
+            command_lines.iter().any(|(_, name, _)| name == "hr-host.exe"),
+            "the host process was not found: {command_lines:?}"
+        );
+        for (pid, name, line) in &command_lines {
+            assert!(!line.contains(secret), "the key is in the command line of {pid} {name}");
+        }
+        assert_no_leftovers(&dir);
+    }
+}
+
+#[test]
+fn a_model_key_is_not_in_the_adapter_environment() {
+    let secret = "hr-test-secret-2c8d4b60-do-not-print";
+    let dir = TempDir::new("probe");
+    let probe = dir.write("probe.mjs", PROBE_ADAPTER);
+    let mut config = base_config(&dir);
+    config["device"]["adapter"] = json!(text(&probe));
+    config["model"] = json!({"kind": "http", "provider": "deepseek-official", "model": "deepseek-chat", "key_env": "HRT_HOST_TEST_KEY"});
+    let path = config_path(&dir, &config);
+    let host = Running::start(&path, &["--self-test", "--panel-port", "0"], &[("HRT_HOST_TEST_KEY", secret)]);
+    let url = host.panel_url();
+
+    // The probe writes its environment before it answers `hello`.
+    let dump = dir.path().join("probe-env.json");
+    let deadline = Instant::now() + Duration::from_secs(90);
+    while !dump.is_file() {
+        assert!(Instant::now() < deadline, "the adapter did not start; stderr: {}", host.stderr());
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let (status, _) = post_estop(&url, Some("X-HRt-Estop: 1"));
+    assert_eq!(status, 200);
+    let finished = host.wait();
+    assert_eq!(finished.code, EXIT_ESTOP, "stderr: {}", finished.stderr);
+
+    let text = std::fs::read_to_string(&dump).expect("the adapter recorded its environment");
+    let env: Value = serde_json::from_str(&text).expect("the environment is JSON");
+    let env = env.as_object().expect("the environment is an object");
+    assert!(env.keys().any(|name| name.eq_ignore_ascii_case("PATH")), "the adapter still inherits the ordinary environment");
+    assert!(!env.contains_key("HRT_HOST_TEST_KEY"), "the adapter inherited the key variable");
+    assert!(!text.contains(secret), "the key value is in the adapter environment");
+    assert_no_leftovers(&dir);
+}
+
+#[test]
+fn assembly_failures_leave_nothing_behind() {
+    // 1. A root grant against the Ring direction: refused by the
+    //    configuration, before anything starts.
+    let dir = TempDir::new("ring");
+    let mut config = base_config(&dir);
+    config["triggers"] = json!([
+        {"slot": 0, "ring": "supervisor", "source": {"kind": "once", "at_ms": 0}, "limits": {"max_fires": 1},
+         "target": {"kind": "program", "program": {"id": KERNEL_PROGRAM, "function": "capture"}},
+         "rights": ["fire", "renew", "commit", "run", "view"]},
+        {"slot": 1, "ring": "reactor", "source": {"kind": "once", "at_ms": 0}, "limits": {"max_fires": 1},
+         "target": {"kind": "program", "program": {"id": KERNEL_PROGRAM, "function": "capture"}},
+         "rights": ["fire", "renew", "commit", "run", "view"],
+         "root_grants": [{"holder": "self", "target": "T1", "right": "read"}]}
+    ]);
+    let path = config_path(&dir, &config);
+    let finished = Running::start(&path, &["--self-test", "--panel-port", "0"], &[]).wait();
+    assert_eq!(finished.code, EXIT_CONFIG, "stderr: {}", finished.stderr);
+    assert!(
+        finished.stderr.contains("Ring reactor may not manage Ring supervisor"),
+        "{}",
+        finished.stderr
+    );
+    assert!(!finished.stdout.contains("hr-host: panel"), "nothing was started: {}", finished.stdout);
+    assert_no_leftovers(&dir);
+
+    // 2. A managed deployment root that is a file: the device is already
+    //    running when the deployer refuses.
+    let dir = TempDir::new("root");
+    let mut config = base_config(&dir);
+    let blocker = dir.write("not-a-directory", "x");
+    config["programs"] = json!({
+        "managed": {
+            "root": text(&blocker),
+            "id_base": MANAGED_PROGRAM,
+            "runtime": "trusted_low_integrity",
+            "submissions": [{
+                "source": text(&repo().join("kernel/examples/workers/threshold.rs")),
+                "language": "rust",
+                "trust": "trusted"
+            }]
+        }
+    });
+    let path = config_path(&dir, &config);
+    let host = Running::start(&path, &["--self-test", "--panel-port", "0"], &[]);
+    let url = host.panel_url();
+    let finished = host.wait();
+    assert_eq!(finished.code, EXIT_CONFIG, "stderr: {}", finished.stderr);
+    assert!(finished.stderr.contains("programs.managed.root"), "{}", finished.stderr);
+    assert_no_leftovers(&dir);
+    assert_port_free(&url);
+
+    // 3. A Trigger the kernel refuses at registration: the model quota does
+    //    not admit a 10 Hz model Trigger.
+    let dir = TempDir::new("quota");
+    let mut config = base_config(&dir);
+    config["kernel"] = json!({"admission": {"base_rpm": 60, "hard_rpm": 90, "concurrency": 4}});
+    config["model"] = json!({"kind": "script", "path": text(&dir.write("model.json", r#"{"scripts":[[{"type":"completed"}]]}"#))});
+    config["triggers"] = json!([{
+        "source": {"kind": "periodic", "period_ms": 100},
+        "limits": {"max_fires": 10000, "budget": {"rpm_class": "reserved"}},
+        "target": {"kind": "llm"}
+    }]);
+    let path = config_path(&dir, &config);
+    let host = Running::start(&path, &["--self-test", "--panel-port", "0"], &[]);
+    let url = host.panel_url();
+    let finished = host.wait();
+    assert_eq!(finished.code, EXIT_CONFIG, "stderr: {}", finished.stderr);
+    assert!(finished.stderr.contains("triggers[0]"), "{}", finished.stderr);
+    assert_no_leftovers(&dir);
+    assert_port_free(&url);
+}
+
+#[cfg(windows)]
+#[test]
+fn the_device_tree_dies_with_the_host() {
+    let dir = TempDir::new("tree");
+    // The capture Trigger of the base configuration exhausts itself in about
+    // six seconds, and a host whose Triggers are done ends its self-test. This
+    // case kills the adapter while the host runs, so the Trigger must keep
+    // firing for the whole window.
+    let mut config = base_config(&dir);
+    config["triggers"][0]["limits"]["max_fires"] = json!(10_000);
+    let path = config_path(&dir, &config);
+    // A long self-test window: the case kills the adapter itself, and the
+    // host must still be up when it does.
+    let host = Running::start(&path, &["--self-test"], &[("HRT_SELF_TEST_SECONDS", "90")]);
+    // Wait until the host is in its own loop. The adapter answers `hello`
+    // only after its browser is up and its page is loaded; a kill that lands
+    // before that kills a starting adapter and says nothing about the device
+    // tree. `host.started` is written once the loop runs.
+    let started = dir.path().join("obs").join("events.jsonl");
+    let deadline = Instant::now() + Duration::from_secs(240);
+    loop {
+        if std::fs::read_to_string(&started)
+            .unwrap_or_default()
+            .contains("host.started")
+        {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the host did not reach its loop; stderr: {}",
+            host.stderr()
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    // The adapter and its browser are up now.
+    let adapter = loop {
+        let found = processes(&dir.marker(), &["node.exe", "chrome.exe"]);
+        if found.iter().any(|(_, name, _)| name == "node.exe")
+            && found.iter().any(|(_, name, _)| name == "chrome.exe")
+        {
+            break found
+                .into_iter()
+                .find(|(_, name, _)| name == "node.exe")
+                .expect("the adapter");
+        }
+        assert!(Instant::now() < deadline, "the device did not start; stderr: {}", host.stderr());
+        // A host that ended before its adapter was found says so at once,
+        // instead of waiting for the deadline.
+        assert!(
+            host.is_running(),
+            "the host ended before its adapter was found; stderr: {}",
+            host.stderr()
+        );
+        std::thread::sleep(Duration::from_millis(200));
+    };
+    // Kill the adapter outright: it cannot close its browser, and the host
+    // cannot ask it to.
+    let killed = Command::new("taskkill")
+        .args(["/PID", &adapter.0.to_string(), "/F"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .expect("taskkill runs");
+    assert!(killed.success(), "the adapter was not killed");
+    let finished = host.wait();
+    // A host that never reached its loop, or that died for any other reason,
+    // is a failure: no environment skip hides a device that cannot start.
+    assert_eq!(finished.code, EXIT_RUNTIME, "stderr: {}", finished.stderr);
+    assert_eq!(finished.summary()["outcome"], "device_lost");
+    // The browser the adapter left behind went with the host.
+    //
+    // What this case proves: the host ends when its adapter dies, and no node
+    // or chrome process of this test is left. It does not prove the job-object
+    // fallback: a browser whose adapter was killed also exits on its own, so a
+    // host that never adopted the device tree into its job object still passes
+    // here. The job object is the backstop for an adapter that leaves a
+    // browser behind, not for this path.
+    assert_no_leftovers(&dir);
+}
+
+#[test]
+fn the_start_offset_is_part_of_the_validation_clock() {
+    let dir = TempDir::new("offset");
+    let mut config = base_config(&dir);
+    // The host clock starts at 10 s; an instance that expires at 5 s is
+    // already expired when the configuration is validated.
+    config["clock"] = json!({"start_us": 10_000_000});
+    config["triggers"] = json!([{
+        "source": {"kind": "once", "at_ms": 0},
+        "limits": {"expires_at_us": 5_000_000},
+        "target": {"kind": "program", "program": {"id": KERNEL_PROGRAM, "function": "capture"}},
+        "rights": ["fire", "renew", "commit", "run", "view"]
+    }]);
+    let path = config_path(&dir, &config);
+    let finished = Running::start(&path, &["--self-test", "--panel-port", "0"], &[]).wait();
+    assert_eq!(finished.code, EXIT_CONFIG, "stderr: {}", finished.stderr);
+    assert!(
+        finished.stderr.contains("triggers[0].limits.expires_at_us"),
+        "{}",
+        finished.stderr
+    );
+    assert!(!finished.stdout.contains("hr-host: panel"), "nothing was started: {}", finished.stdout);
+    assert_no_leftovers(&dir);
+}
+
+#[test]
+fn a_missing_key_source_is_a_configuration_error() {
+    let dir = TempDir::new("nokey");
+    let mut config = base_config(&dir);
+    config["model"] = json!({"kind": "http", "provider": "deepseek-official", "model": "deepseek-chat"});
+    let path = config_path(&dir, &config);
+    let finished = Running::start(&path, &["--self-test"], &[]).wait();
+    assert_eq!(finished.code, EXIT_CONFIG);
+    assert!(finished.stderr.contains("model.key_env: no key source"), "{}", finished.stderr);
+
+    // The variable is named but not set: the error names the variable only.
+    config["model"]["key_env"] = json!("HRT_HOST_TEST_ABSENT");
+    let path = config_path(&dir, &config);
+    let finished = Running::start(&path, &["--self-test"], &[]).wait();
+    assert_eq!(finished.code, EXIT_CONFIG);
+    assert!(
+        finished.stderr.contains("model.key_env: environment variable `HRT_HOST_TEST_ABSENT` is not set"),
+        "{}",
+        finished.stderr
+    );
+    // The key file is named but absent.
+    config["model"] = json!({
+        "kind": "http", "provider": "deepseek-official", "model": "deepseek-chat",
+        "key_file": text(&dir.path().join("absent.key"))
+    });
+    let path = config_path(&dir, &config);
+    let finished = Running::start(&path, &["--self-test"], &[]).wait();
+    assert_eq!(finished.code, EXIT_CONFIG);
+    assert!(finished.stderr.contains("model.key_file: cannot read"), "{}", finished.stderr);
+}
+
+#[test]
+fn configuration_errors_are_listed_one_by_one() {
+    let dir = TempDir::new("errors");
+    let mut config = base_config(&dir);
+    config["kernal"] = json!({"slots": 4});
+    config["device"]["urll"] = json!("x");
+    config["model"] = json!({"kind": "http", "provider": "opendesign-amr", "model": "minimax-m4"});
+    config["triggers"] = json!([
+        {"source": {"kind": "periodic", "period_ms": 0}, "limits": {"max_fires": 2},
+         "target": {"kind": "program", "program": {"id": 7, "function": "click"}},
+         "anchor": "T9", "rights": ["fire", "run", "nope"],
+         "input": {"blocks": [{"kind": "audio", "source": "program:999.foo"}, {"kind": "sql", "source": "sql:daily"}]},
+         "root_grants": [{"holder": "T4", "target": "self", "right": "read"}]},
+        {"source": {"kind": "once", "at_ms": 0}, "limits": {"max_fires": 1}, "target": {"kind": "llm"}}
+    ]);
+    let path = config_path(&dir, &config);
+    let finished = Running::start(&path, &["--self-test"], &[]).wait();
+    assert_eq!(finished.code, EXIT_CONFIG);
+    let lines: Vec<&str> = finished
+        .stderr
+        .lines()
+        .filter(|line| line.starts_with("hr-host: config error: "))
+        .collect();
+    for expected in [
+        "kernal: unknown field",
+        "device.urll: unknown field",
+        "model.key_env: no key source",
+        "triggers[0].source.period_ms",
+        "triggers[0].target.program.id: program 7 is not installed",
+        "triggers[0].anchor: anchor `T9` names no Trigger",
+        "triggers[0].rights[2]: unknown right `nope`",
+        "triggers[0].input.blocks[0].source: program 999 is not installed",
+        "triggers[0].input.blocks[1].source: sql program `daily` is not defined under sql_programs",
+        "triggers[0].root_grants[0].holder: `T4` names no Trigger",
+        "triggers[1].target.kind: the target is the model but `model` is null",
+    ] {
+        assert!(
+            lines.iter().any(|line| line.contains(expected)),
+            "`{expected}` is missing from {lines:#?}"
+        );
+    }
+    assert!(finished.stdout.is_empty(), "a refused configuration starts nothing");
+
+    // A valid configuration passes the same gate.
+    let path = config_path(&dir, &base_config(&dir));
+    let finished = Running::start(&path, &["--self-test"], &[]).wait();
+    assert_eq!(finished.code, EXIT_OK, "stderr: {}", finished.stderr);
+    assert_no_leftovers(&dir);
+}
+
+#[test]
+fn the_command_line_is_checked() {
+    // Neither invocation names a configuration, so neither starts a device.
+    let finished = Command::new(host_bin()).arg("--bogus").output().expect("the host runs");
+    assert_eq!(finished.status.code(), Some(EXIT_CONFIG));
+    let finished = Command::new(host_bin()).output().expect("the host runs");
+    assert_eq!(finished.status.code(), Some(EXIT_CONFIG));
+    let finished = Command::new(host_bin()).arg("--help").output().expect("the host runs");
+    assert_eq!(finished.status.code(), Some(EXIT_OK));
+    let finished = Command::new(host_bin())
+        .args(["--config", "no-such-file.json"])
+        .output()
+        .expect("the host runs");
+    assert_eq!(finished.status.code(), Some(EXIT_CONFIG));
+    assert!(String::from_utf8_lossy(&finished.stderr).contains("cannot read the configuration"));
+}
+
+#[test]
+fn the_documented_examples_are_valid() {
+    let examples = documented_examples();
+    assert!(examples.len() >= 2, "docs/CONFIG.md carries two complete examples");
+    for (index, example) in examples.iter().enumerate() {
+        let text = serde_json::to_string(example).expect("the example is JSON");
+        let config = HostConfig::from_json_str(&text)
+            .unwrap_or_else(|errors| panic!("example {index} does not parse: {errors:?}"));
+        let resolved = config
+            .resolve(0)
+            .unwrap_or_else(|errors| panic!("example {index} does not validate: {errors:?}"));
+        assert!(!resolved.triggers.is_empty(), "example {index} registers a Trigger");
+    }
+    // One example runs a scripted model, one an HTTP provider.
+    assert!(examples.iter().any(|example| example["model"]["kind"] == "script"));
+    assert!(examples.iter().any(|example| example["model"]["kind"] == "http"));
+}
+
+#[test]
+fn the_documented_example_runs() {
+    // The scripted-model example of docs/CONFIG.md, as written, in a
+    // directory that holds what the document says the operator provides: the
+    // model script of section 5 and the browser directory.
+    let example = documented_examples()
+        .into_iter()
+        .find(|example| example["model"]["kind"] == "script")
+        .expect("the scripted-model example");
+    let dir = TempDir::new("example");
+    dir.write(
+        "scripts/model-script.json",
+        &serde_json::to_string(&documented_script()).expect("the script is JSON"),
+    );
+    // The example names `browser/adapter.mjs`; this directory holds a
+    // one-line module that runs the repository's adapter, and the fixture
+    // page it opens.
+    let adapter = repo().join("browser/adapter.mjs").to_string_lossy().replace('\\', "/");
+    dir.write("browser/adapter.mjs", &format!("import \"file:///{adapter}\";\n"));
+    std::fs::copy(
+        repo().join("browser/adapter-fixture.html"),
+        dir.path().join("browser/adapter-fixture.html"),
+    )
+    .expect("copy the fixture page");
+    let path = config_path(&dir, &example);
+    let finished = Running::start(&path, &["--self-test", "--panel-port", "0"], &[]).wait();
+    assert_eq!(finished.code, EXIT_OK, "stderr: {}", finished.stderr);
+    let summary = finished.summary();
+    assert_eq!(summary["outcome"], "stopped");
+    assert!(summary["model"]["rounds"].as_u64().unwrap() >= 1, "the model Trigger fired");
+    // Admission is configured in the example and charged for those rounds.
+    assert!(summary["model"]["admission_charges"].as_u64().unwrap() >= 1);
+    // The example declares the tools it offers, so the scripted click really
+    // reaches the device: an example that runs but never acts is not a
+    // working example.
+    assert!(
+        summary["effects"]["applied"].as_u64().unwrap() >= 1,
+        "the documented example applied an effect: {}",
+        finished.stdout
+    );
+    assert_no_leftovers(&dir);
+}
+
+#[test]
+fn the_field_table_matches_the_document() {
+    let doc = std::fs::read_to_string(repo().join("docs/CONFIG.md")).expect("docs/CONFIG.md exists");
+    let table = doc
+        .split_once("<!-- fields:begin -->")
+        .and_then(|(_, rest)| rest.split_once("<!-- fields:end -->"))
+        .map(|(table, _)| table)
+        .expect("the field table is delimited");
+    let documented: BTreeSet<String> = table
+        .lines()
+        .filter_map(|line| line.strip_prefix("| `"))
+        .filter_map(|line| line.split('`').next())
+        .map(str::to_owned)
+        .collect();
+    let known: BTreeSet<String> = FIELDS.iter().map(|field| field.path.to_owned()).collect();
+    let missing: Vec<&String> = known.difference(&documented).collect();
+    let extra: Vec<&String> = documented.difference(&known).collect();
+    assert!(missing.is_empty(), "fields missing from docs/CONFIG.md: {missing:?}");
+    assert!(extra.is_empty(), "fields documented but not implemented: {extra:?}");
+}
+
+#[test]
+fn an_untrusted_managed_program_is_refused() {
+    let dir = TempDir::new("untrusted");
+    let mut config = base_config(&dir);
+    let source = dir.write("worker.rs", "fn main() {}\n");
+    config["programs"] = json!({
+        "managed": {
+            "root": text(&dir.path().join("managed")),
+            "id_base": MANAGED_PROGRAM,
+            "runtime": "trusted_low_integrity",
+            "submissions": [{"source": text(&source), "language": "rust", "trust": "untrusted"}]
+        }
+    });
+    let path = config_path(&dir, &config);
+    let finished = Running::start(&path, &["--self-test"], &[]).wait();
+    assert_eq!(finished.code, EXIT_CONFIG);
+    assert!(
+        finished
+            .stderr
+            .contains("programs.managed.submissions[0].trust: untrusted sources are never deployed"),
+        "{}",
+        finished.stderr
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn a_managed_source_that_declares_a_dependency_is_refused() {
+    let dir = TempDir::new("managed-dep");
+    let mut config = base_config(&dir);
+    let source = dir.write("worker.rs", "extern crate serde;\nfn main() {}\n");
+    config["programs"] = managed_config(&dir, &source);
+    let path = config_path(&dir, &config);
+    let finished = Running::start(&path, &["--self-test"], &[]).wait();
+    // Refused when it is submitted: nothing is written and nothing compiles.
+    assert_eq!(finished.code, EXIT_CONFIG, "stderr: {}", finished.stderr);
+    assert!(
+        finished.stderr.contains("programs.managed.submissions[0]"),
+        "{}",
+        finished.stderr
+    );
+    // The deployer creates its root before it validates; nothing else is
+    // written and nothing compiles.
+    let deployed = std::fs::read_dir(dir.path().join("managed"))
+        .map(|entries| entries.count())
+        .unwrap_or(0);
+    assert_eq!(deployed, 0, "a version was deployed");
+    assert_no_leftovers(&dir);
+}
+
+#[cfg(windows)]
+#[test]
+fn a_managed_program_that_does_not_build_stops_the_host() {
+    let dir = TempDir::new("managed");
+    let mut config = base_config(&dir);
+    let source = dir.write("worker.rs", "fn main() { this is not rust }\n");
+    config["programs"] = managed_config(&dir, &source);
+    let path = config_path(&dir, &config);
+    let finished = Running::start(&path, &["--self-test"], &[]).wait();
+    assert_eq!(finished.code, EXIT_RUNTIME, "stderr: {}", finished.stderr);
+    assert!(
+        finished.stderr.contains("managed program 4294967296 did not deploy"),
+        "{}",
+        finished.stderr
+    );
+    assert_eq!(finished.summary()["outcome"], "failed");
+    assert_no_leftovers(&dir);
+}
+
+#[cfg(windows)]
+#[test]
+#[ignore = "compiles and launches a managed worker with rustc; run with --ignored"]
+fn a_managed_round_ends() {
+    let dir = TempDir::new("managed-ok");
+    let mut config = base_config(&dir);
+    let source = dir.write("worker.rs", WORKER_FAST);
+    config["programs"] = managed_config(&dir, &source);
+    config["triggers"] = json!([managed_trigger(false)]);
+    let path = config_path(&dir, &config);
+    // The host runs until this test stops it, so the deployment has all the
+    // time it needs.
+    let host = Running::start(&path, &["--panel-port", "0"], &[]);
+    let url = host.panel_url();
+    let deadline = Instant::now() + Duration::from_secs(150);
+    loop {
+        let (_, body) = get(&url, "/events");
+        let events: Value = serde_json::from_str(&body).expect("the event list is JSON");
+        let kinds = kinds(events["events"].as_array().expect("an event array"));
+        if kinds.contains("round.finished") {
+            break;
+        }
+        assert!(Instant::now() < deadline, "no managed round ended; stderr: {}", host.stderr());
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    let (status, _) = post_estop(&url, Some("X-HRt-Estop: 1"));
+    assert_eq!(status, 200);
+    let finished = host.wait();
+    assert_eq!(finished.code, EXIT_ESTOP, "stderr: {}", finished.stderr);
+    let events = jsonl(&dir.path().join("obs/events.jsonl"));
+    let kinds = kinds(&events);
+    for expected in ["trigger.fired", "round.started", "program.started", "program.finished", "round.finished"] {
+        assert!(kinds.contains(expected), "{expected} is missing from {kinds:?}");
+    }
+    assert!(!kinds.contains("round.aborted"), "no round was aborted: {kinds:?}");
+    assert_no_leftovers(&dir);
+}
+
+#[cfg(windows)]
+#[test]
+#[ignore = "compiles and launches a managed worker with rustc; run with --ignored"]
+fn a_managed_round_in_flight_is_finished_at_a_graceful_stop() {
+    let dir = TempDir::new("managed-slow");
+    let mut config = base_config(&dir);
+    let source = dir.write("worker.rs", WORKER_SLOW);
+    config["programs"] = managed_config(&dir, &source);
+    config["triggers"] = json!([managed_trigger(true)]);
+    let path = config_path(&dir, &config);
+    let started = Instant::now();
+    let finished = Running::start(&path, &["--self-test"], &[("HRT_SELF_TEST_SECONDS", "20")]).wait();
+    assert_eq!(finished.code, EXIT_OK, "stderr: {}", finished.stderr);
+    // The worker answers in 1.5 s: the call in flight at the deadline ends
+    // inside the drain budget, and the host does not wait longer than that.
+    assert_eq!(finished.summary()["drained"], true, "stderr: {}", finished.stderr);
+    assert!(started.elapsed() < Duration::from_secs(150), "the host took {:?}", started.elapsed());
+    let events = jsonl(&dir.path().join("obs/events.jsonl"));
+    let kinds = kinds(&events);
+    assert!(kinds.contains("round.finished"), "{kinds:?}");
+    assert_no_leftovers(&dir);
+}
+
+#[cfg(windows)]
+#[test]
+#[ignore = "compiles and launches a managed worker with rustc; run with --ignored"]
+fn a_managed_call_past_its_deadline_is_cancelled() {
+    let dir = TempDir::new("managed-deadline");
+    let mut config = base_config(&dir);
+    let source = dir.write("worker.rs", WORKER_SLOW);
+    config["programs"] = managed_config(&dir, &source);
+    // The worker needs 1.5 s per call; a call may take 0.5 s.
+    config["programs"]["call_timeout_ms"] = json!(500);
+    config["triggers"] = json!([managed_trigger(true)]);
+    let path = config_path(&dir, &config);
+    let started = Instant::now();
+    let finished = Running::start(&path, &["--self-test"], &[("HRT_SELF_TEST_SECONDS", "20")]).wait();
+    assert_eq!(finished.code, EXIT_OK, "stderr: {}", finished.stderr);
+    // Every call was cancelled in the deployer, so nothing was still running
+    // when the host reported the stop as drained.
+    assert_eq!(finished.summary()["drained"], true, "stderr: {}", finished.stderr);
+    assert!(started.elapsed() < Duration::from_secs(150), "the host took {:?}", started.elapsed());
+    let events = jsonl(&dir.path().join("obs/events.jsonl"));
+    let deadlines = events
+        .iter()
+        .filter(|event| event["kind"] == "round.aborted" && event["data"]["reason"] == "deadline")
+        .count();
+    let isolated = events
+        .iter()
+        .filter(|event| {
+            event["kind"] == "program.cancelled"
+                && event["data"]["report"].as_str().is_some_and(|report| report.starts_with("CallIsolated"))
+        })
+        .count();
+    assert!(deadlines >= 1, "no call outlived its deadline: {events:#?}");
+    assert!(isolated >= deadlines, "{isolated} calls were isolated for {deadlines} deadlines");
+    assert_no_leftovers(&dir);
+}
+
+#[cfg(windows)]
+#[test]
+#[ignore = "compiles and launches a managed worker with rustc; run with --ignored"]
+fn a_managed_round_that_never_answers_is_isolated() {
+    let dir = TempDir::new("managed-silent");
+    let mut config = base_config(&dir);
+    let source = dir.write("worker.rs", WORKER_SILENT);
+    config["programs"] = managed_config(&dir, &source);
+    config["triggers"] = json!([managed_trigger(true)]);
+    let path = config_path(&dir, &config);
+    let started = Instant::now();
+    let finished = Running::start(&path, &["--self-test"], &[("HRT_SELF_TEST_SECONDS", "20")]).wait();
+    // The deployer's watchdog isolates a call that gets no reply; the round
+    // ends as aborted and the host leaves on time.
+    assert_eq!(finished.code, EXIT_OK, "stderr: {}", finished.stderr);
+    assert!(started.elapsed() < Duration::from_secs(150), "the host took {:?}", started.elapsed());
+    let events = jsonl(&dir.path().join("obs/events.jsonl"));
+    let kinds = kinds(&events);
+    assert!(kinds.contains("round.aborted"), "{kinds:?}");
+    assert!(kinds.contains("host.stopped"), "{kinds:?}");
+    assert_no_leftovers(&dir);
+}
+
+/// A managed worker that answers every call after 500 ms. Slow enough that a
+/// second invocation of an ordered Trigger waits while another Trigger's
+/// parallel invocation may be released first.
+const WORKER_PACED: &str = r#"use std::io::{self,BufRead,Write};
+use std::thread;
+use std::time::Duration;
+fn main(){
+    let mut out=io::stdout().lock();
+    writeln!(out,"ready").unwrap();
+    out.flush().unwrap();
+    for line in io::stdin().lock().lines().map_while(Result::ok){
+        let Ok(_n)=line.parse::<u32>() else {break;};
+        thread::sleep(Duration::from_millis(500));
+        writeln!(out,"done").unwrap();
+        out.flush().unwrap();
+    }
+}
+"#;
+
+/// Formal process path: several Triggers share one managed program. The lane
+/// releases an invocation of the parallel Trigger while an ordered Trigger
+/// still has an older invocation pending; every round must end on its own
+/// call and exactly once.
+#[cfg(windows)]
+#[test]
+#[ignore = "compiles and launches a managed worker with rustc; run with --ignored"]
+fn triggers_with_different_lanes_share_one_managed_program_and_each_round_ends_on_its_own_call() {
+    let dir = TempDir::new("managed-shared");
+    let mut config = base_config(&dir);
+    let source = dir.write("worker.rs", WORKER_PACED);
+    config["programs"] = managed_config(&dir, &source);
+    config["programs"]["call_timeout_ms"] = json!(15000);
+
+    let mut first = managed_trigger(true);
+    first["source"] = json!({"kind": "periodic", "first_ms": 100, "period_ms": 200});
+    first["limits"] = json!({"max_fires": 2});
+    first["schedule"] = json!({"max_inflight": 2});
+    first["target"]["policy"] = json!("ordered");
+    first["target"]["program"]["function"] = json!("slow_entry");
+
+    let mut second = managed_trigger(true);
+    second["source"] = json!({"kind": "periodic", "first_ms": 150, "period_ms": 250});
+    second["limits"] = json!({"max_fires": 2});
+    second["schedule"] = json!({"max_inflight": 2});
+    second["target"]["policy"] = json!("parallel");
+    second["target"]["program"]["function"] = json!("fast_entry");
+    config["triggers"] = json!([first, second]);
+    let path = config_path(&dir, &config);
+
+    let host = Running::start(&path, &["--panel-port", "0"], &[]);
+    let url = host.panel_url();
+    let deadline = Instant::now() + Duration::from_secs(150);
+    let (started, finished) = loop {
+        let (status, body) = get(&url, "/events");
+        assert_eq!(status, 200);
+        let events: Value = serde_json::from_str(&body).expect("the event list is JSON");
+        let list = events["events"].as_array().expect("an event array");
+        let started = list.iter().filter(|event| event["kind"] == "program.started").count();
+        let finished = list.iter().filter(|event| event["kind"] == "round.finished").count();
+        if started == 4 && finished == 4 {
+            break (started, finished);
+        }
+        assert!(
+            Instant::now() < deadline,
+            "four managed rounds did not pass through two lanes: started={started} finished={finished}; stderr: {}",
+            host.stderr()
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    assert_eq!((started, finished), (4, 4));
+    // Nothing is left to wait for; stop the host through the documented path.
+    let (status, _) = post_estop(&url, Some("X-HRt-Estop: 1"));
+    assert_eq!(status, 200);
+    let finished = host.wait();
+    assert_eq!(finished.code, EXIT_ESTOP, "stderr: {}", finished.stderr);
+
+    let events = jsonl(&dir.path().join("obs/events.jsonl"));
+    let started_rounds: BTreeSet<u64> = events
+        .iter()
+        .filter(|event| event["kind"] == "round.started")
+        .filter_map(|event| event["round"].as_u64())
+        .collect();
+    let mut ended: std::collections::BTreeMap<u64, Vec<&str>> = std::collections::BTreeMap::new();
+    for event in &events {
+        let kind = event["kind"].as_str().unwrap_or("");
+        if kind == "round.finished" || kind == "round.aborted" {
+            if let Some(round) = event["round"].as_u64() {
+                ended.entry(round).or_default().push(kind);
+            }
+        }
+    }
+    assert_eq!(started_rounds.len(), 4, "two Triggers fired two bounded rounds: {started_rounds:?}");
+    assert_eq!(ended.len(), 4, "every started round has a terminal event: {ended:?}");
+    for round in &started_rounds {
+        assert_eq!(
+            ended.get(round).map(Vec::len),
+            Some(1),
+            "round {round} ended exactly once: {ended:?}"
+        );
+        assert_eq!(ended[round][0], "round.finished", "round {round} was not aborted");
+    }
+    // Each released worker call was attributed to a different round, and the
+    // event names both Triggers' functions.
+    let started_calls: BTreeSet<u64> = events
+        .iter()
+        .filter(|event| event["kind"] == "program.started")
+        .filter_map(|event| event["round"].as_u64())
+        .collect();
+    assert_eq!(started_calls.len(), 4, "each program.started names its own round: {events:#?}");
+    assert_no_leftovers(&dir);
+}
+
+/// A managed worker that reports ready and parks without ever answering its
+/// first call. Only terminating its private job ends it.
+const WORKER_PARKED: &str = r#"use std::io::{self, Write};
+fn main(){
+    println!("ready");
+    io::stdout().flush().unwrap();
+    let mut line=String::new();
+    io::stdin().read_line(&mut line).unwrap();
+    loop { std::thread::park(); }
+}
+"#;
+
+/// A managed worker that answers its first two calls at once and parks on the
+/// third. With a periodic exclusive Trigger the first two rounds complete and
+/// leave a third call in flight for the revocation.
+const WORKER_TWO_THEN_PARK: &str = r#"use std::io::{self,BufRead,Write};
+fn main(){
+    let mut out=io::stdout().lock();
+    writeln!(out,"ready").unwrap();
+    out.flush().unwrap();
+    let mut answered=0u32;
+    for line in io::stdin().lock().lines().map_while(Result::ok){
+        let Ok(_n)=line.parse::<u32>() else {break;};
+        answered+=1;
+        if answered<=2 {
+            writeln!(out,"idle").unwrap();
+            out.flush().unwrap();
+        } else {
+            loop { std::thread::park(); }
+        }
+    }
+}
+"#;
+
+/// Formal process path for the OS exit boundary: a Trigger that asked for an
+/// exclusive instance owns the managed worker. A Ring 1 model command revokes
+/// its RUN; the worker is killed by its job and the OS exit is reported before
+/// the host stops.
+#[cfg(windows)]
+#[test]
+#[ignore = "compiles and launches a managed worker with rustc; run with --ignored"]
+fn a_revoked_exclusive_managed_instance_is_terminated_by_the_os_and_the_exit_is_reported() {
+    let dir = TempDir::new("managed-exclusive");
+    let mut config = base_config(&dir);
+    let source = dir.write("worker.rs", WORKER_PARKED);
+    config["programs"] = managed_config(&dir, &source);
+    config["programs"]["call_timeout_ms"] = json!(30000);
+    let mut exclusive = managed_trigger(false);
+    exclusive["target"]["exclusive_instance"] = json!(true);
+    exclusive["target"]["policy"] = json!("exclusive");
+    exclusive["target"]["program"]["function"] = json!("run");
+
+    // A model Trigger that asks the Ring 1 management tool to stop T1 all.
+    // The scripted model never contacts a network or a real provider.
+    let script = dir.write(
+        "model.json",
+        r#"{"scripts":[[{"type":"function_args_done","call_id":"stop-1","name":"tg","arguments":"{\"cmd\":\"stop T1 all\"}"},{"type":"completed"}]]}"#,
+    );
+    config["model"] = json!({"kind": "script", "path": text(&script)});
+    let manager = json!({
+        "ring": "supervisor",
+        "owner": "host",
+        "anchor": "self",
+        "rights": ["fire", "hid", "tts", "hud", "virtual", "commit", "revoke", "renew",
+                   "condition", "message", "frequency", "capture", "view", "inference",
+                   "signal", "run", "delegate_frame"],
+        "root_grants": [{"holder": "self", "target": "T1", "right": "stop"}],
+        "source": {"kind": "once", "at_ms": 12000},
+        "limits": {"max_fires": 1},
+        "target": {"kind": "llm"},
+        "inference": {"protocol": "functions"},
+        "input": {"blocks": [{"kind": "text", "text": "Stop the exclusive program when it is running."}]}
+    });
+    config["triggers"] = json!([exclusive, manager]);
+    let path = config_path(&dir, &config);
+
+    let host = Running::start(&path, &["--panel-port", "0"], &[]);
+    let url = host.panel_url();
+    let deadline = Instant::now() + Duration::from_secs(150);
+    let saw_stop = loop {
+        // The default panel view hides raw event data; the report text is read
+        // through the explicit raw view.
+        let (status, body) = get(&url, "/events?raw=1");
+        assert_eq!(status, 200);
+        let events: Value = serde_json::from_str(&body).expect("the event list is JSON");
+        let list = events["events"].as_array().expect("an event array");
+        if list.iter().any(|event| {
+            event["kind"] == "program.finished"
+                && event["data"]["report"]
+                    .as_str()
+                    .is_some_and(|report| report.starts_with("Terminated"))
+        }) {
+            break true;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the exclusive worker was not terminated with a report; stderr: {}",
+            host.stderr()
+        );
+        std::thread::sleep(Duration::from_millis(200));
+    };
+    assert!(saw_stop);
+    let (status, _) = post_estop(&url, Some("X-HRt-Estop: 1"));
+    assert_eq!(status, 200);
+    let finished = host.wait();
+    assert_eq!(finished.code, EXIT_ESTOP, "stderr: {}", finished.stderr);
+
+    let events = jsonl(&dir.path().join("obs/events.jsonl"));
+    let terminated = events
+        .iter()
+        .find(|event| {
+            event["kind"] == "program.finished"
+                && event["data"]["report"]
+                    .as_str()
+                    .is_some_and(|report| report.starts_with("Terminated"))
+        })
+        .unwrap_or_else(|| panic!("no Terminated report: {events:#?}"));
+    let report = terminated["data"]["report"].as_str().unwrap();
+    assert!(report.contains("exit_code: Some("), "the OS exit code is part of the report: {report}");
+    assert!(!report.contains("exit_code: None"), "the OS exit code was observed: {report}");
+    assert!(
+        events.iter().any(|event| {
+            event["kind"] == "program.cancelled"
+                && event["data"]["report"]
+                    .as_str()
+                    .is_some_and(|report| report.contains("CallIsolated") && report.contains("Revoked"))
+        }),
+        "the revoked call was isolated before termination: {events:#?}"
+    );
+    assert!(
+        events.iter().any(|event| {
+            event["kind"] == "round.aborted"
+                && event["data"]["reason"]
+                    .as_str()
+                    .is_some_and(|reason| reason.contains("Revoked"))
+        }),
+        "the revoked exclusive round ended as aborted: {events:#?}"
+    );
+    assert!(
+        !events.iter().any(|event| event["kind"] == "round.finished"
+            && event["data"]["outcome"] == "Continued"
+            && terminated["round"] == event["round"]),
+        "the terminated round was not also reported as continued"
+    );
+    assert_no_leftovers(&dir);
+}
+
+/// Formal process regression for the repeated-binding path: a periodic
+/// exclusive Trigger must complete several rounds on its one dedicated worker
+/// and still be terminated by the OS when its RUN is revoked. The existing
+/// one-shot test above remains the single-call control; the shared-worker test
+/// below remains the negative control that revocation must not kill them.
+#[cfg(windows)]
+#[test]
+#[ignore = "compiles and launches a managed worker with rustc; run with --ignored"]
+fn a_periodic_exclusive_managed_instance_completes_repeated_rounds_and_revocation_still_terminates_its_os_job() {
+    let dir = TempDir::new("managed-exclusive-multiround");
+    let mut config = base_config(&dir);
+    let source = dir.write("worker.rs", WORKER_TWO_THEN_PARK);
+    config["programs"] = managed_config(&dir, &source);
+    config["programs"]["call_timeout_ms"] = json!(30000);
+    let mut exclusive = managed_trigger(true);
+    exclusive["source"] = json!({"kind": "periodic", "first_ms": 100, "period_ms": 300});
+    exclusive["limits"] = json!({"max_fires": 100});
+    exclusive["schedule"] = json!({"max_inflight": 1});
+    exclusive["target"]["exclusive_instance"] = json!(true);
+    exclusive["target"]["policy"] = json!("exclusive");
+    exclusive["target"]["program"]["function"] = json!("run");
+
+    // The scripted model is a Ring 1 management command: stop T1 (the exclusive
+    // Trigger) all rights, which revokes its RUN. It waits long enough for the
+    // worker to compile, answer its first two calls and park on the third.
+    let script = dir.write(
+        "model.json",
+        r#"{"scripts":[[{"type":"function_args_done","call_id":"stop-1","name":"tg","arguments":"{\"cmd\":\"stop T1 all\"}"},{"type":"completed"}]]}"#,
+    );
+    config["model"] = json!({"kind": "script", "path": text(&script)});
+    let manager = json!({
+        "ring": "supervisor",
+        "owner": "host",
+        "anchor": "self",
+        "rights": ["fire", "hid", "tts", "hud", "virtual", "commit", "revoke", "renew",
+                   "condition", "message", "frequency", "capture", "view", "inference",
+                   "signal", "run", "delegate_frame"],
+        "root_grants": [{"holder": "self", "target": "T1", "right": "stop"}],
+        "source": {"kind": "once", "at_ms": 15000},
+        "limits": {"max_fires": 1},
+        "target": {"kind": "llm"},
+        "inference": {"protocol": "functions"},
+        "input": {"blocks": [{"kind": "text", "text": "Stop the multi-round exclusive program."}]}
+    });
+    config["triggers"] = json!([exclusive, manager]);
+    let path = config_path(&dir, &config);
+
+    let host = Running::start(&path, &["--panel-port", "0"], &[]);
+    let url = host.panel_url();
+    let deadline = Instant::now() + Duration::from_secs(150);
+    let saw_stop = loop {
+        // The default panel view hides raw event data; the report text is read
+        // through the explicit raw view.
+        let (status, body) = get(&url, "/events?raw=1");
+        assert_eq!(status, 200);
+        let events: Value = serde_json::from_str(&body).expect("the event list is JSON");
+        let list = events["events"].as_array().expect("an event array");
+        if list.iter().any(|event| {
+            event["kind"] == "program.finished"
+                && event["data"]["report"]
+                    .as_str()
+                    .is_some_and(|report| report.starts_with("Terminated"))
+        }) {
+            break true;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the repeated exclusive worker was never terminated with a report; stderr: {}",
+            host.stderr()
+        );
+        std::thread::sleep(Duration::from_millis(200));
+    };
+    assert!(saw_stop);
+    let (status, _) = post_estop(&url, Some("X-HRt-Estop: 1"));
+    assert_eq!(status, 200);
+    let finished = host.wait();
+    assert_eq!(finished.code, EXIT_ESTOP, "stderr: {}", finished.stderr);
+
+    let events = jsonl(&dir.path().join("obs/events.jsonl"));
+    let terminated_index = events
+        .iter()
+        .position(|event| {
+            event["kind"] == "program.finished"
+                && event["data"]["report"]
+                    .as_str()
+                    .is_some_and(|report| report.starts_with("Terminated"))
+        })
+        .unwrap_or_else(|| panic!("no Terminated report after repeated rounds: {events:#?}"));
+    let report = events[terminated_index]["data"]["report"].as_str().unwrap();
+    assert!(report.contains("exit_code: Some("), "the OS exit code is part of the report: {report}");
+    assert!(!report.contains("exit_code: None"), "the OS exit code was observed: {report}");
+
+    // The worker answers exactly two calls. Both must complete through the same
+    // dedicated binding before the revocation terminates it.
+    let completed: Vec<usize> = events
+        .iter()
+        .enumerate()
+        .filter(|(_, event)| {
+            event["kind"] == "program.finished"
+                && event["data"]["report"]
+                    .as_str()
+                    .is_some_and(|report| report.starts_with("Completed"))
+        })
+        .map(|(index, _)| index)
+        .collect();
+    assert_eq!(completed.len(), 2, "two exclusive rounds completed before revocation: {events:#?}");
+    assert!(completed.iter().all(|&index| index < terminated_index), "both completions precede termination");
+    let finished_rounds = events
+        .iter()
+        .filter(|event| event["kind"] == "round.finished" && event["trigger"]["slot"] == 0)
+        .count();
+    assert_eq!(finished_rounds, 2, "the periodic exclusive Trigger finished two rounds on its dedicated worker");
+
+    // The repeated calls must not have been cancelled as an exclusive-binding
+    // failure; the previous defect ended round two with PermissionDenied.
+    assert!(
+        !events.iter().any(|event| {
+            event["data"]["reason"]
+                .as_str()
+                .is_some_and(|reason| reason.contains("exclusive instance unavailable"))
+                || event["data"]["report"]
+                    .as_str()
+                    .is_some_and(|report| report.contains("exclusive instance unavailable"))
+        }),
+        "a repeated binding of the same dedicated owner is not an error: {events:#?}"
+    );
+    assert!(
+        events.iter().any(|event| {
+            event["kind"] == "program.cancelled"
+                && event["data"]["report"]
+                    .as_str()
+                    .is_some_and(|report| report.contains("CallIsolated") && report.contains("Revoked"))
+        }),
+        "the revoked in-flight third call was isolated before termination: {events:#?}"
+    );
+    assert!(
+        events.iter().any(|event| {
+            event["kind"] == "round.aborted"
+                && event["data"]["reason"]
+                    .as_str()
+                    .is_some_and(|reason| reason.contains("Revoked"))
+        }),
+        "the revoked exclusive round ended as aborted: {events:#?}"
+    );
+    assert_no_leftovers(&dir);
+}
+
+/// Formal process path for a shared managed worker: revoking one Trigger's
+/// RUN isolates only its calls. The other Trigger keeps its rounds and the
+/// shared worker is not terminated.
+#[cfg(windows)]
+#[test]
+#[ignore = "compiles and launches a managed worker with rustc; run with --ignored"]
+fn revoking_one_trigger_of_a_shared_managed_worker_does_not_kill_the_other_triggers_work() {
+    let dir = TempDir::new("managed-shared-revoke");
+    let mut config = base_config(&dir);
+    let source = dir.write("worker.rs", WORKER_PACED);
+    config["programs"] = managed_config(&dir, &source);
+    config["programs"]["call_timeout_ms"] = json!(15000);
+
+    let mut victim = managed_trigger(true);
+    victim["source"] = json!({"kind": "periodic", "first_ms": 100, "period_ms": 200});
+    victim["limits"] = json!({"max_fires": 1000});
+    victim["schedule"] = json!({"max_inflight": 2});
+    victim["target"]["policy"] = json!("ordered");
+    victim["target"]["program"]["function"] = json!("victim");
+
+    let mut survivor = managed_trigger(true);
+    survivor["source"] = json!({"kind": "periodic", "first_ms": 150, "period_ms": 250});
+    survivor["limits"] = json!({"max_fires": 1000});
+    survivor["schedule"] = json!({"max_inflight": 2});
+    survivor["target"]["policy"] = json!("parallel");
+    survivor["target"]["program"]["function"] = json!("survivor");
+
+    let script = dir.write(
+        "model.json",
+        r#"{"scripts":[[{"type":"function_args_done","call_id":"stop-1","name":"tg","arguments":"{\"cmd\":\"stop T1 all\"}"},{"type":"completed"}]]}"#,
+    );
+    config["model"] = json!({"kind": "script", "path": text(&script)});
+    let manager = json!({
+        "ring": "supervisor",
+        "owner": "host",
+        "anchor": "self",
+        "rights": ["fire", "hid", "tts", "hud", "virtual", "commit", "revoke", "renew",
+                   "condition", "message", "frequency", "capture", "view", "inference",
+                   "signal", "run", "delegate_frame"],
+        "root_grants": [{"holder": "self", "target": "T1", "right": "stop"}],
+        "source": {"kind": "once", "at_ms": 12000},
+        "limits": {"max_fires": 1},
+        "target": {"kind": "llm"},
+        "inference": {"protocol": "functions"},
+        "input": {"blocks": [{"kind": "text", "text": "Stop only T1."}]}
+    });
+    config["triggers"] = json!([victim, survivor, manager]);
+    let path = config_path(&dir, &config);
+
+    let host = Running::start(&path, &["--panel-port", "0"], &[]);
+    let url = host.panel_url();
+    let deadline = Instant::now() + Duration::from_secs(150);
+    let (stopped_at, stop_seen) = loop {
+        let (status, body) = get(&url, "/events?raw=1");
+        assert_eq!(status, 200);
+        let events: Value = serde_json::from_str(&body).expect("the event list is JSON");
+        let list = events["events"].as_array().expect("an event array");
+        if let Some(stop) = list.iter().find(|event| {
+            event["kind"] == "trigger.finished"
+                && event["data"]["status"] == "stopped"
+                && event["trigger"]["slot"] == 0
+        }) {
+            break (stop["at_us"].as_u64().expect("a timestamp"), true);
+        }
+        assert!(
+            Instant::now() < deadline,
+            "T1 was not stopped through the management tool; stderr: {}",
+            host.stderr()
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    assert!(stop_seen);
+    // The other Trigger must still finish work after T1 was stopped.
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        let (status, body) = get(&url, "/events?raw=1");
+        assert_eq!(status, 200);
+        let events: Value = serde_json::from_str(&body).expect("the event list is JSON");
+        let list = events["events"].as_array().expect("an event array");
+        if list.iter().any(|event| {
+            event["kind"] == "round.finished"
+                && event["trigger"]["slot"] == 1
+                && event["at_us"].as_u64().is_some_and(|at| at > stopped_at)
+        }) {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the other Trigger did not finish a round after T1 was revoked; stderr: {}",
+            host.stderr()
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let (status, _) = post_estop(&url, Some("X-HRt-Estop: 1"));
+    assert_eq!(status, 200);
+    let finished = host.wait();
+    assert_eq!(finished.code, EXIT_ESTOP, "stderr: {}", finished.stderr);
+
+    let events = jsonl(&dir.path().join("obs/events.jsonl"));
+    assert!(
+        events.iter().any(|event| {
+            event["kind"] == "program.cancelled"
+                && event["data"]["report"]
+                    .as_str()
+                    .is_some_and(|report| report.contains("CallIsolated") && report.contains("Revoked"))
+        }),
+        "the revoked caller was isolated: {events:#?}"
+    );
+    assert!(
+        !events.iter().any(|event| {
+            event["kind"] == "program.finished"
+                && event["data"]["report"]
+                    .as_str()
+                    .is_some_and(|report| report.starts_with("Terminated"))
+        }),
+        "a shared worker is not terminated for one caller's revocation: {events:#?}"
+    );
+    assert!(
+        events.iter().any(|event| {
+            event["kind"] == "round.finished"
+                && event["trigger"]["slot"] == 1
+                && event["at_us"].as_u64().is_some_and(|at| at > stopped_at)
+        }),
+        "the other Trigger's round finished after T1 stopped"
+    );
+    assert!(
+        events
+            .iter()
+            .any(|event| event["kind"] == "trigger.finished"
+                && event["trigger"]["slot"] == 0
+                && event["data"]["status"] == "stopped"),
+        "T1 ended as stopped"
+    );
+    assert_no_leftovers(&dir);
+}
+
+#[cfg(windows)]
+#[test]
+fn a_real_ctrl_break_is_an_emergency_stop() {
+    unsafe extern "system" {
+        fn GenerateConsoleCtrlEvent(dwCtrlEvent: u32, dwProcessGroupId: u32) -> i32;
+    }
+    const CTRL_BREAK_EVENT: u32 = 1;
+    let dir = TempDir::new("break");
+    let path = config_path(&dir, &base_config(&dir));
+    let host = Running::start_in_its_own_process_group(&path, &["--self-test", "--panel-port", "0"]);
+    let url = host.panel_url();
+    // The console handler is installed once the host exists. Wait until the
+    // loop has started a round, so the event reaches the handler.
+    let deadline = Instant::now() + Duration::from_secs(90);
+    loop {
+        let (_, body) = get(&url, "/events");
+        let events: Value = serde_json::from_str(&body).expect("the event list is JSON");
+        let started = events["events"]
+            .as_array()
+            .is_some_and(|events| events.iter().any(|event| event["kind"] == "round.started"));
+        if started || Instant::now() >= deadline {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let pid = host.child.lock().unwrap_or_else(PoisonError::into_inner).id();
+    // SAFETY: a plain call into the console API with the child's own group.
+    let sent = unsafe { GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT, pid) };
+    if sent == 0 {
+        // No console is attached to this test run: nothing was delivered.
+        eprintln!("skipped: this test run has no console to send Ctrl-Break from");
+        return;
+    }
+    let finished = host.wait();
+    assert_eq!(finished.code, EXIT_ESTOP, "stderr: {}", finished.stderr);
+    assert_eq!(finished.summary()["outcome"], "estop");
+    let events = jsonl(&dir.path().join("obs/events.jsonl"));
+    assert!(events.iter().any(|event| event["kind"] == "estop"));
+    assert_no_leftovers(&dir);
+}

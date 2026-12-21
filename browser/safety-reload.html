@@ -1,0 +1,30 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>HyperReactor same-URL reload safety</title>
+<style>
+  :root { color-scheme: light; font: 18px system-ui; }
+  body { margin: 0; padding: 150px 32px 32px 32px; background: #1b53d7; color: #fff; }
+  button { position: absolute; left: 32px; top: 32px; width: 128px; height: 96px;
+           border: 0; border-radius: 12px; background: #1e64f0; }
+</style></head>
+<body>
+<button id="go" aria-label="Go" type="button"></button>
+<div id="status" hidden>initial</div>
+<h1>Reload safety: a trusted click reloads the same URL; a later fresh round turns green</h1>
+<script>
+  // The reloaded document has the same URL, title, viewport and DOM, but new
+  // script state: window.name survives a reload in the same tab. In the first
+  // document the trusted click reloads; only the second document turns green.
+  const boot = window.name === "hr_r2_armed";
+  document.getElementById("go").addEventListener("click", (event) => {
+    if (!event.isTrusted) return;
+    if (!boot) {
+      window.name = "hr_r2_armed";
+      location.reload();
+      return;
+    }
+    document.body.style.background = "#14ce64";
+    document.getElementById("go").style.background = "#14ce64";
+    document.getElementById("status").textContent = "fresh-clicked";
+  });
+</script>
+</body></html>

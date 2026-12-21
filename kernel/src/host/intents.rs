@@ -1,0 +1,1400 @@
+//! Model intents to kernel effects, management commands, signals and replies.
+//!
+//! Effects are enqueued the moment they are sealed, through the kernel entry
+//! the round's protocol offers. Everything that needs the turn itself — the
+//! management language, a reply, a signal, a call, a program and the two
+//! selector effects — runs on the stream as well: the host takes the turn out
+//! of the open stream (`Kernel::take_stream_turn`), runs the intent on it and
+//! gives it back (`Kernel::restore_stream_turn`), so a revocation, a stop or a
+//! grant takes effect at once and the effects sealed after it are checked
+//! under the new permissions. A new instance of the round's own Trigger is the
+//! one command that still waits for the committing phase: it is created from
+//! the branch this round commits.
+//!
+//! The configuration snapshot is a hard boundary: an action, a macro, a
+//! lifecycle verb or an action count outside `output.*` is refused with a short
+//! receipt and nothing is executed.
+//!
+//! Owned by task T05. See `docs/ARCHITECTURE.md` section 6 and `docs/HOST-LLM.md`.
+use super::{
+    Host,
+    intent::{Effect, Intent, IntentKind, Op, Target as IntentTarget, TrackMethod},
+    llm::{self, Barrier, CallRecord, ModelRound, PendingCall, Sealed},
+};
+use crate::{
+    Turn,
+    input::Button,
+    obs::EventKind,
+    tools::Action,
+};
+use serde_json::{Value, json};
+
+/// One sealed intent with the provider call it came from.
+#[derive(Debug, Clone)]
+pub struct Queued {
+    pub intent: Intent,
+    pub call_id: Option<String>,
+}
+
+/// Handle one intent while the kernel stream is open.
+pub fn apply_stream(host: &mut Host, round: &mut ModelRound, queued: Queued, now: u64) {
+    if round.barrier.is_some() {
+        round.held.push(queued);
+        return;
+    }
+    dispatch(host, round, queued, now);
+}
+
+/// Handle one intent once the turn is back in the host's hands.
+pub fn apply_turn(
+    host: &mut Host,
+    round: &mut ModelRound,
+    turn: &mut Turn,
+    queued: &Queued,
+    now: u64,
+) {
+    let kind = queued.intent.kind.clone();
+    match kind {
+        IntentKind::Manage { tg } => manage(host, round, turn, queued, &tg, now),
+        IntentKind::Reply { value } => {
+            if host.kernel_mut().reply(turn, value) {
+                round.tool_result(queued, json!({"replied": true}));
+            } else {
+                round.refuse(queued, "this round was not invoked by a call");
+            }
+        }
+        IntentKind::Signal { to, payload } => {
+            signal(host, round, turn, queued, &to, payload, now)
+        }
+        IntentKind::Call { to, args } => call(host, round, turn, queued, &to, args, now),
+        IntentKind::Edit(ops) => archive_edit(host, round, turn, queued, &ops),
+        IntentKind::Sql { query, args } => archive_sql(host, round, turn, queued, &query, &args),
+        IntentKind::Trace(raw) => host.trace_intent(round, queued, &raw),
+        IntentKind::Program {
+            program,
+            function,
+            args,
+        } => run_program(host, round, turn, queued, (program, function, args), now),
+        IntentKind::Macro { .. } | IntentKind::Define { .. } | IntentKind::Publish { .. } => {
+            macro_intent(host, round, queued, now)
+        }
+        IntentKind::Effect(effect) if matches!(effect.op, Op::Any | Op::Track) => {
+            tool_effect(host, round, turn, queued, &effect, now)
+        }
+        _ => {}
+    }
+}
+
+/// `edit` tool: apply Keep/Delete/Edit to the checkpoint this round actually
+/// runs from and rebase the in-flight turn so its commit hangs under the new
+/// edit node.
+#[cfg(feature = "sqlite")]
+fn archive_edit(
+    host: &mut Host,
+    round: &mut ModelRound,
+    turn: &mut Turn,
+    queued: &Queued,
+    ops: &[super::intent::EditOp],
+) {
+    use crate::archive_host::{ArchiveHost, EditOp as ArchiveEditOp, RoundRef};
+    let node = turn
+        .recipe
+        .as_ref()
+        .and_then(|recipe| host.archive().node_of(&recipe.point));
+    let round_ref = match node {
+        Some(node) => RoundRef::trigger(round.source, turn.ring(), node),
+        None => RoundRef::mapped(round.source, turn.ring()),
+    };
+    let ops: Vec<ArchiveEditOp> = ops.iter().map(ArchiveEditOp::from).collect();
+    match host.archive_mut().edit(&round_ref, &ops) {
+        Ok(outcome) => {
+            if let Err(error) = ArchiveHost::rebase_turn(turn, &outcome) {
+                round.refuse(queued, &error.to_string());
+                return;
+            }
+            let moved = host.kernel_mut().retarget_prompt_from(
+                round.source,
+                outcome.prefix.clone(),
+                Some(outcome.node),
+            );
+            // An accepted branch edit is a real control action.
+            round.pure_view = false;
+            round.tool_result(
+                queued,
+                json!({
+                    "node": outcome.node,
+                    "branch": outcome.branch,
+                    "prefix_items": outcome.prefix_items,
+                    "rebranched": outcome.rebranched(),
+                    "moved": moved,
+                }),
+            );
+        }
+        Err(error) => {
+            let message = error.to_string();
+            if message.starts_with("rejected: stale edit:") {
+                round.archive_conflict = Some(message.clone());
+            }
+            round.refuse(queued, &message);
+        }
+    }
+}
+
+#[cfg(not(feature = "sqlite"))]
+fn archive_edit(
+    _host: &mut Host,
+    round: &mut ModelRound,
+    _turn: &mut Turn,
+    queued: &Queued,
+    _ops: &[super::intent::EditOp],
+) {
+    round.refuse(queued, "no context archive is wired into this host");
+}
+
+/// `sql` tool: run one read-only query as the round's principal over the
+/// shared archive. Rows/Empty are a tool result; refusals and failures are
+/// reported with their distinct reasons and never leak unauthorized rows.
+#[cfg(feature = "sqlite")]
+fn archive_sql(
+    host: &mut Host,
+    round: &mut ModelRound,
+    turn: &Turn,
+    queued: &Queued,
+    query: &str,
+    args: &[Value],
+) {
+    use crate::archive_host::RoundRef;
+    if host.archive().is_wired() && !host.archive().writes_ready() {
+        // A pending commit must not be answered from the previous SQL view.
+        round.tool_result(
+            queued,
+            json!({"state": "NotYetVisible", "text": "[sql] failed: not yet visible"}),
+        );
+        return;
+    }
+    let round_ref = RoundRef::trigger(round.source, turn.ring(), 0);
+    match host.archive().sql_query(&round_ref, query, args) {
+        Ok(text) => round.tool_result(
+            queued,
+            json!({"state": format!("{:?}", text.state()), "text": text.text()}),
+        ),
+        Err(error) => {
+            let (state, text) = match &error {
+                crate::archive_host::Error::NotAuthorized => (
+                    "NotAuthorized",
+                    "[sql] failed: not authorized".to_owned(),
+                ),
+                crate::archive_host::Error::NotWired(reason) => (
+                    "NotWired",
+                    format!("[sql] not-wired: {reason}"),
+                ),
+                crate::archive_host::Error::NoArchive => (
+                    "NotWired",
+                    "[sql] not-wired: this host has no context archive".to_owned(),
+                ),
+                crate::archive_host::Error::QueryFailed(_) => (
+                    "Failed",
+                    format!("[sql] failed: {error}"),
+                ),
+                _ => ("Rejected", format!("[sql] failed: {error}")),
+            };
+            round.tool_result(queued, json!({"state": state, "text": text}));
+        }
+    }
+}
+
+#[cfg(not(feature = "sqlite"))]
+fn archive_sql(
+    _host: &mut Host,
+    round: &mut ModelRound,
+    _turn: &Turn,
+    queued: &Queued,
+    _query: &str,
+    _args: &[Value],
+) {
+    round.refuse(queued, "no context archive is wired into this host");
+}
+
+fn dispatch(host: &mut Host, round: &mut ModelRound, queued: Queued, now: u64) {
+    let kind = queued.intent.kind.clone();
+    match kind {
+        IntentKind::View(raw) => {
+            round.sealed.insert(queued.intent.seq, Sealed::Other);
+            host.view_intent(round, &queued, &raw, now);
+        }
+        IntentKind::Trace(_) => {
+            round.sealed.insert(queued.intent.seq, Sealed::Turn);
+            with_turn(host, round, &queued, now);
+        }
+        IntentKind::Effect(effect) => {
+            round.sealed.insert(queued.intent.seq, Sealed::Effect);
+            effect_intent(host, round, &queued, &effect, now)
+        }
+        IntentKind::Text(text) => {
+            round.sealed.insert(queued.intent.seq, Sealed::Other);
+            if round.config.as_ref().is_none_or(|c| c.output.free_text) {
+                round.text.push(text.clone());
+                round.push_text(&text);
+            } else {
+                round.refuse(&queued, "free text is not allowed in this round");
+            }
+        }
+        IntentKind::Wait => {
+            round.sealed.insert(queued.intent.seq, Sealed::Other);
+            round.barrier = Some(Barrier {
+                before: round.calls.len(),
+            });
+        }
+        IntentKind::End => {
+            round.sealed.insert(queued.intent.seq, Sealed::Other);
+            round.ended = true;
+        }
+        IntentKind::Renew => {
+            round.sealed.insert(queued.intent.seq, Sealed::Other);
+            if lifecycle_allows(round, "renew") {
+                round.renew = true;
+            } else {
+                round.refuse(&queued, "renew is not allowed in this round");
+            }
+        }
+        IntentKind::Macro { .. } | IntentKind::Define { .. } | IntentKind::Publish { .. } => {
+            round.sealed.insert(queued.intent.seq, Sealed::Other);
+            macro_intent(host, round, &queued, now)
+        }
+        // A new instance of this round's own Trigger is created from the
+        // branch the round commits: it waits for the committing phase.
+        IntentKind::Manage { tg } if creates_self(&tg, round) => {
+            round.sealed.insert(queued.intent.seq, Sealed::Deferred);
+            round.deferred.push(queued);
+        }
+        // An edit needs the committing phase: a pending previous commit may
+        // not be stamped yet, and the CAS head check must happen after the
+        // stream's effects settled.
+        IntentKind::Edit(_) => {
+            round.sealed.insert(queued.intent.seq, Sealed::Deferred);
+            round.deferred.push(queued);
+        }
+        // Everything else that needs the turn runs on the stream: the host
+        // takes the turn out of the open stream and gives it back.
+        _ => {
+            round.sealed.insert(queued.intent.seq, Sealed::Turn);
+            with_turn(host, round, &queued, now);
+        }
+    }
+}
+
+/// Run one intent on the round's turn while the stream is open: take the turn
+/// out of the kernel, run the intent, give it back. The kernel refuses new
+/// submissions and every closing step while the turn is out, and nothing else
+/// runs in between: the host is the single writer.
+fn with_turn(host: &mut Host, round: &mut ModelRound, queued: &Queued, now: u64) {
+    let mut turn = match host.kernel_mut().take_stream_turn(round.stream) {
+        Ok(turn) => turn,
+        Err(error) => {
+            round.refuse(
+                queued,
+                &format!(
+                    "the round's turn is not available: {}",
+                    llm::tools_error(&error)
+                ),
+            );
+            return;
+        }
+    };
+    apply_turn(host, round, &mut turn, queued, now);
+    give_back(host, round, turn, now);
+}
+
+/// Give the turn of an open stream back to the kernel. The kernel answers
+/// `Mismatch` when the turn is not the one that was taken and hands it back
+/// unchanged: the round can then no longer close through its stream, so it
+/// ends here, with the reason. The stream is closed out explicitly
+/// (`Kernel::abandon_stream`), so the instance releases the permit and the
+/// admission slot of a round that will never finish; the turn the host still
+/// holds goes back through the round table. Nothing is dropped silently and no
+/// Trigger is pinned by a failed hand-back.
+pub(super) fn give_back(host: &mut Host, round: &mut ModelRound, turn: Turn, now: u64) {
+    if let Err((turn, error)) = host.kernel_mut().restore_stream_turn(round.stream, turn) {
+        let reason = format!(
+            "the kernel refused this round's turn: {}",
+            llm::tools_error(&error)
+        );
+        round.aborted = Some(reason.clone());
+        round.cancel.cancel();
+        // The stream stays taken in the kernel and no later call can close
+        // it: end it here, so the instance does not keep what the round held.
+        let abandoned = host.kernel_mut().abandon_stream(round.stream);
+        host.bridge_mut().cancel_pending_for(round.stream);
+        host.bridge_mut().release_for(Some(round.id), now);
+        host.bus.emit(
+            now,
+            EventKind::Other("round.cancelling".to_owned()),
+            Some(round.source),
+            Some(round.id.get()),
+            json!({"reason": reason, "stream_abandoned": abandoned}),
+        );
+        for item in std::mem::take(&mut round.deferred) {
+            round.refuse(&item, &reason);
+        }
+        for item in std::mem::take(&mut round.after_deferred) {
+            round.refuse(&item, &reason);
+        }
+        for item in std::mem::take(&mut round.held) {
+            round.refuse(&item, &reason);
+        }
+        llm::emit_refusals(host, round, now);
+        if let Some(state) = host.round_mut(round.id) {
+            state.turn = Some(turn);
+        }
+        round.state = llm::ModelState::Done;
+        host.fail_round(round.id, &reason, now);
+    }
+}
+
+/// Whether a management line creates a new instance of the round's own
+/// Trigger: `new self`, or the id of the Trigger this round belongs to.
+fn creates_self(line: &str, round: &ModelRound) -> bool {
+    let mut words = line.split_whitespace();
+    if words.next() != Some("new") {
+        return false;
+    }
+    match words.next() {
+        Some("self") => true,
+        Some(name) => name == format!("T{}", round.source.slot() + 1),
+        None => false,
+    }
+}
+
+
+/// One device effect: boundary checks, translation, kernel enqueue.
+fn effect_intent(
+    host: &mut Host,
+    round: &mut ModelRound,
+    queued: &Queued,
+    effect: &Effect,
+    now: u64,
+) {
+    let config = round.config.clone();
+    if let Some(config) = config.as_deref() {
+        if !allowed_action(&config.output.actions, effect.op) {
+            round.refuse(queued, "the action is not allowed in this round");
+            return;
+        }
+        if round.actions >= config.output.max_actions {
+            round.refuse(queued, "the round reached its action limit");
+            return;
+        }
+    }
+    if let Some(missing) = effect.after.iter().find(|seq| round.refused.contains(seq)) {
+        round.refuse(queued, &format!("dependency {missing} was refused"));
+        return;
+    }
+    // A symbol the recipe offers but the host cannot express is refused here,
+    // with a receipt; it never aborts the round.
+    if round.protocol == crate::inference::Protocol::Symbols
+        && let Ok(code) = symbol_code(round, effect)
+        && round.unmappable.contains(&code)
+    {
+        round.refuse(
+            queued,
+            &format!("the symbol {code} is bound to an action this host cannot express"),
+        );
+        return;
+    }
+    // A dependency on an intent that has not finished waits for it: a new
+    // instance of this Trigger is created at the committing phase, and a call
+    // waits for its reply.
+    if !round.reopened
+        && effect
+        .after
+        .iter()
+        .any(|seq| {
+            round.sealed.get(seq) == Some(&Sealed::Deferred)
+                || round.pending_calls.iter().any(|call| call.seq == *seq)
+        })
+    {
+        round.after_deferred.push(queued.clone());
+        return;
+    }
+    // A dependency on an intent that has not been sealed is a broken
+    // reference, not a silently dropped one.
+    if let Some(missing) = effect.after.iter().find(|seq| !round.sealed.contains_key(seq)) {
+        round.refuse(queued, &format!("dependency {missing} is not a sealed intent"));
+        return;
+    }
+    // A dependency on an intent that needed the turn and failed skips this
+    // effect.
+    if let Some(failed) = effect
+        .after
+        .iter()
+        .find(|seq| round.outcomes.get(seq) == Some(&false))
+    {
+        round.refuse(queued, &format!("dependency {failed} did not succeed"));
+        return;
+    }
+    // The two selector effects need a program turn: they are delivered to the
+    // tool Trigger at once, through the round's own turn.
+    if matches!(effect.op, Op::Any | Op::Track) {
+        round.sealed.insert(queued.intent.seq, Sealed::Turn);
+        with_turn(host, round, queued, now);
+        return;
+    }
+    let wire = match action_wire(effect) {
+        Ok(wire) => wire,
+        Err(reason) => {
+            round.refuse(queued, &reason);
+            return;
+        }
+    };
+    let after: Vec<u32> = effect
+        .after
+        .iter()
+        .filter_map(|seq| {
+            round
+                .calls
+                .iter()
+                .find(|call| call.seq == *seq)
+                .map(|call| call.id)
+        })
+        .collect();
+    // Stable round-wide effect id: the same id names this effect in
+    // effect.queued, in the bridge's dispatched/terminal events and in the
+    // kernel check that may deny it before dispatch. It survives a reopened
+    // stream; the kernel call id is the explicit Functions id or the next
+    // per-stream call number for the compact and symbol protocols.
+    let effect_id = round.next_effect_id + 1;
+    let call_id = match round.protocol {
+        crate::inference::Protocol::Functions => effect_id as u32,
+        crate::inference::Protocol::Compact | crate::inference::Protocol::Symbols => {
+            round.calls.len() as u32 + 1
+        }
+    };
+    let outcome = match round.protocol {
+        crate::inference::Protocol::Functions => {
+            let command = json!({"after": after, "action": wire});
+            host.kernel_mut().tool_chunk(
+                round.stream,
+                call_id,
+                command.to_string().as_bytes(),
+                true,
+                now,
+            )
+            .map(|()| 1usize)
+        }
+        crate::inference::Protocol::Compact => match compact_text(effect) {
+            Ok(text) => host
+                .kernel_mut()
+                .compact_delta(round.stream, &text, now, |_| None),
+            Err(reason) => {
+                round.refuse(queued, &reason);
+                return;
+            }
+        },
+        crate::inference::Protocol::Symbols => match symbol_code(round, effect) {
+            Ok(code) => {
+                round.kernel_seq += 1;
+                let seq = round.kernel_seq;
+                host.kernel_mut().symbol_delta(
+                    round.stream,
+                    seq,
+                    &code.to_string(),
+                    now,
+                )
+            }
+            Err(reason) => {
+                round.refuse(queued, &reason);
+                return;
+            }
+        },
+    };
+    match outcome {
+        Ok(added) if added > 0 => {
+            round.next_effect_id = effect_id;
+            round.calls.push(CallRecord {
+                id: call_id,
+                effect_id,
+                seq: queued.intent.seq,
+                op: effect.op.name(),
+            });
+            if let Some(state) = host.round_mut(round.id) {
+                state.bind_effect_id(round.stream, call_id, effect_id);
+            }
+            round.actions += 1;
+            // An effect accepted by the kernel is a real action; a refused
+            // action or an invalid/rejected call never reaches this point.
+            round.pure_view = false;
+            // The model call that sealed this effect, when there was one, is
+            // the join from a transport `call_id` to the round-local effect id.
+            let mut data = json!({
+                "effect_id": effect_id,
+                "op": effect.op.name(),
+                "seq": queued.intent.seq,
+                "resources": effect.resources.iter().map(|r| r.name()).collect::<Vec<_>>(),
+            });
+            if let Some(call_id) = &queued.call_id {
+                data["call_id"] = json!(call_id);
+            }
+            host.bus.emit(
+                now,
+                EventKind::EffectQueued,
+                Some(round.source),
+                Some(round.id.get()),
+                data,
+            );
+        }
+        Ok(_) => round.refuse(queued, "the kernel queued nothing for this effect"),
+        Err(error) => {
+            let reason = llm::tools_error(&error);
+            round.refuse(queued, &reason);
+        }
+    }
+}
+
+/// `Any` and `Track`: the model round hands the selector to the tool Trigger
+/// the host bound. The kernel binds both entry points to program turns, so the
+/// effect runs in a program round and answers this call.
+fn tool_effect(
+    host: &mut Host,
+    round: &mut ModelRound,
+    turn: &mut Turn,
+    queued: &Queued,
+    effect: &Effect,
+    now: u64,
+) {
+    let name = match effect.op {
+        Op::Any => "any",
+        Op::Track => "track",
+        _ => return,
+    };
+    let Some(handle) = host.tool_handle(name) else {
+        round.refuse(
+            queued,
+            &format!("no {name} tool Trigger is bound to this host"),
+        );
+        return;
+    };
+    let payload = match effect.op {
+        Op::Any => json!({
+            "task": task_key(round),
+            "count": effect.count.unwrap_or(1),
+            "selector": selector_of(effect),
+        }),
+        _ => {
+            let mut payload = json!({"track": track_reference(effect)});
+            match &effect.target {
+                IntentTarget::Track { method, .. } => {
+                    // Legacy closed numeric method form: always pin the
+                    // builtin version 1. Publishing a trusted_rust algorithm
+                    // with the same name at a higher version must never make
+                    // old {id, method} model text silently change behaviour.
+                    payload["algorithm"] = json!(method.name());
+                    payload["version"] = json!(1);
+                }
+                IntentTarget::TrackAlgorithm { algorithm, .. }
+                | IntentTarget::TrackNameAlgorithm { algorithm, .. } => {
+                    payload["algorithm"] = json!(algorithm.name);
+                    if let Some(version) = algorithm.version {
+                        payload["version"] = json!(version);
+                    }
+                }
+                _ => {}
+            }
+            payload
+        }
+    };
+    // The host bound this Trigger as a tool: the binding is the authorization.
+    start_call(
+        host,
+        round,
+        turn,
+        CallRequest {
+            queued,
+            handle,
+            args: payload,
+            tool_binding: true,
+        },
+        now,
+    );
+}
+
+/// The host-issued identity for an any-click that did not explicitly join a
+/// shared task. It includes the kernel, the caller handle generation and the
+/// round, not just a reusable slot number and a round ordinal. It is namespaced
+/// under `llm-auto:` so it can never collide with an explicit task string a
+/// host caller supplies through the tool entry.
+fn task_key(round: &ModelRound) -> String {
+    format!("llm-auto:{:?}:{}", round.source, round.id.get())
+}
+
+fn selector_of(effect: &Effect) -> Value {
+    match &effect.target {
+        IntentTarget::Set { ids } => json!({"ids": ids}),
+        IntentTarget::Object { id } => json!({"ids": [id]}),
+        other => json!({"target": other}),
+    }
+}
+
+fn track_reference(effect: &Effect) -> String {
+    let method = match effect.target {
+        IntentTarget::Track { method, .. } => method,
+        _ => TrackMethod::LastPosition,
+    };
+    match &effect.target {
+        IntentTarget::Track { id, .. } | IntentTarget::Object { id } => {
+            format!("object:{id}:{}", method.name())
+        }
+        // A configured host-bound name is passed through verbatim: it is the
+        // exact key `tools.vision.tracks[].name` / `bind_track` uses.
+        IntentTarget::TrackName { name } | IntentTarget::TrackNameAlgorithm { name, .. } => name.clone(),
+        // A numeric reference selects the binding configured under
+        // object:<id>:<algorithm-name>; the selected (name,version) travels
+        // separately in the tool payload.
+        IntentTarget::TrackAlgorithm { id, algorithm } => format!("object:{id}:{}", algorithm.name),
+        other => format!("{other:?}"),
+    }
+}
+
+/// One management command. The receipt is the tool result of the call.
+fn manage(
+    host: &mut Host,
+    round: &mut ModelRound,
+    turn: &mut Turn,
+    queued: &Queued,
+    line: &str,
+    now: u64,
+) {
+    // A `tg` definition that only survives in history does not make the tool
+    // current: the round's own configuration has to offer it.
+    if !turn.recipe.as_ref().is_some_and(|r| r.offers_tg()) {
+        round.refuse(queued, "the tg tool is not offered in this round");
+        return;
+    }
+    if !lifecycle_allows_line(round, line) {
+        round.refuse(queued, "this management command is not allowed in this round");
+        return;
+    }
+    match host.harness_mut().tg(turn, line, now) {
+        Ok(value) => {
+            // A successful management command is a real control action, except
+            // renewal-only (`+`, `Tn+`, `renew`) and read-only queries
+            // (`list`, `get`, `perms`): those must not reset the pure-view fuse.
+            let first = line.trim().split_whitespace().next().unwrap_or("");
+            let renewal_or_query = line.trim().ends_with('+')
+                || matches!(first, "renew" | "list" | "get" | "perms");
+            if !renewal_or_query {
+                round.pure_view = false;
+            }
+            round.tool_result(queued, value);
+        }
+        Err(error) => round.refuse(
+            queued,
+            &format!("the management command was refused: {error:?}"),
+        ),
+    }
+}
+
+/// One signal: a route the recipe binds, a live Trigger id, or a signal name.
+fn signal(
+    host: &mut Host,
+    round: &mut ModelRound,
+    turn: &mut Turn,
+    queued: &Queued,
+    to: &str,
+    payload: Value,
+    now: u64,
+) {
+    let model = host.model.is_some();
+    let source = turn.source();
+    let handle = route_of(turn, to).or_else(|| host.harness().resolve(to).ok());
+    if let Some(handle) = handle {
+        let allowed = host.harness().has(source, handle, "signal");
+        // The payload travels with the signal: the round it starts reads it
+        // with `Turn::signal_payload`, and a `Signal` input block puts it into
+        // the prompt. Dropping it here would make the host bypass the kernel.
+        match host
+            .kernel_mut()
+            .signal_with(turn, handle, payload, now, |_, _| allowed, || model)
+        {
+            Ok(Some(child)) => {
+                host.adopt_turn(child, now);
+                round.pure_view = false;
+                round.tool_result(queued, json!({"signalled": to}));
+            }
+            Ok(None) => round.refuse(
+                queued,
+                "the signal was not authorized or the target cannot receive it",
+            ),
+            Err(error) => round.refuse(
+                queued,
+                &format!(
+                    "the signal was refused: {}",
+                    llm::tools_error(&error)
+                ),
+            ),
+        }
+        return;
+    }
+    // A named signal reaches every instance subscribed to it; the kernel's
+    // SIGNAL right is the gate, the host does not narrow it further.
+    let children = match host
+        .kernel_mut()
+        .signal_named_with(turn, to, payload, now, |_, _| true, || model)
+    {
+        Ok(children) => children,
+        Err(error) => {
+            round.refuse(
+                queued,
+                &format!(
+                    "the signal was refused: {}",
+                    llm::tools_error(&error)
+                ),
+            );
+            return;
+        }
+    };
+    if children.is_empty() {
+        round.refuse(queued, "no instance subscribes to this signal");
+        return;
+    }
+    for child in children {
+        host.adopt_turn(child, now);
+    }
+    round.pure_view = false;
+    round.tool_result(queued, json!({"signalled": to, "delivered": true}));
+}
+
+/// One call: the child round runs and its reply is this call's tool result.
+fn call(
+    host: &mut Host,
+    round: &mut ModelRound,
+    turn: &mut Turn,
+    queued: &Queued,
+    to: &str,
+    args: Value,
+    now: u64,
+) {
+    let Some(handle) = route_of(turn, to).or_else(|| host.harness().resolve(to).ok()) else {
+        round.refuse(queued, &format!("no route or Trigger is named {to}"));
+        return;
+    };
+    start_call(
+        host,
+        round,
+        turn,
+        CallRequest {
+            queued,
+            handle,
+            args,
+            tool_binding: false,
+        },
+        now,
+    );
+}
+
+/// One call the round issues to another Trigger.
+struct CallRequest<'a> {
+    queued: &'a Queued,
+    handle: crate::Handle,
+    args: Value,
+    /// The host bound this Trigger as a tool: the binding is the authorization.
+    tool_binding: bool,
+}
+
+fn start_call(
+    host: &mut Host,
+    round: &mut ModelRound,
+    turn: &mut Turn,
+    request: CallRequest<'_>,
+    now: u64,
+) {
+    let CallRequest {
+        queued,
+        handle,
+        args,
+        tool_binding,
+    } = request;
+    let model = host.model.is_some();
+    let source = turn.source();
+    // A tool the host bound is authorized by the binding, but the caller still
+    // has to hold the kernel's `signal` right: a revocation takes it away, and
+    // nothing below may hand it back. A call to any other Trigger needs the
+    // host's own permission as well.
+    let allowed = host.kernel().permits(source, crate::Rights::SIGNAL)
+        && (tool_binding || host.harness().has(source, handle, "signal"));
+    if !allowed {
+        round.refuse(queued, "the call was not authorized for this Trigger");
+        return;
+    }
+    // The host authorizes the round's source to call the entry the Trigger
+    // exposes. This runs only after the authorization above: a caller whose
+    // right was taken away never gets its grant back here.
+    if let Some(target) = host.kernel().target(handle)
+        && target.named()
+    {
+        let _ = host.kernel_mut().set_call_grant(source, target, true);
+    }
+    let outcome = host
+        .kernel_mut()
+        .call(turn, handle, args, now, |_, _| allowed, || model);
+    match outcome {
+        Some((child, reply)) => {
+            host.adopt_turn(child, now);
+            // A call / selector / program invocation that the kernel accepted
+            // is a real control action. A refused call stays pure.
+            round.pure_view = false;
+            round.pending_calls.push(PendingCall {
+                seq: queued.intent.seq,
+                queued: queued.clone(),
+                reply,
+                deadline: None,
+            });
+        }
+        None => round.refuse(queued, "the call was not authorized or could not be delivered"),
+    }
+}
+
+/// One program request: the instance bound to that revision receives it.
+fn run_program(
+    host: &mut Host,
+    round: &mut ModelRound,
+    turn: &mut Turn,
+    queued: &Queued,
+    request: (String, Option<String>, Vec<Value>),
+    now: u64,
+) {
+    let (name, function, args) = request;
+    let id = match name.parse::<u64>() {
+        Ok(id) if host.programs.contains(id) => Some(id),
+        _ => host
+            .programs
+            .ids()
+            .iter()
+            .copied()
+            .find(|id| id.to_string() == name),
+    };
+    let Some(id) = id else {
+        round.refuse(queued, &format!("no program named {name} is installed"));
+        return;
+    };
+    let Some(handle) = instance_bound_to(host, id) else {
+        round.refuse(
+            queued,
+            &format!("no Trigger is bound to program {name}"),
+        );
+        return;
+    };
+    let payload = json!({"program": id, "function": function, "args": args});
+    start_call(
+        host,
+        round,
+        turn,
+        CallRequest {
+            queued,
+            handle,
+            args: payload,
+            tool_binding: false,
+        },
+        now,
+    );
+}
+
+/// A live instance whose target is this program revision.
+fn instance_bound_to(host: &Host, id: u64) -> Option<crate::Handle> {
+    let kernel = host.kernel();
+    let kernel_id = kernel.id;
+    kernel
+        .slots
+        .iter()
+        .enumerate()
+        .find(|(_, slot)| slot.bound_to(id))
+        .map(|(index, slot)| crate::Handle {
+            kernel: kernel_id,
+            slot: index,
+            generation: slot.generation,
+        })
+}
+
+/// The route a recipe binds under this name.
+fn route_of(turn: &Turn, name: &str) -> Option<crate::Handle> {
+    turn.recipe
+        .as_ref()?
+        .routes
+        .iter()
+        .find(|(route, _)| route == name)
+        .map(|(_, handle)| *handle)
+}
+
+/// The single place a macro intent meets the macro host.
+fn macro_intent(host: &mut Host, round: &mut ModelRound, queued: &Queued, now: u64) {
+    super::macro_host::handle_intent(host, round, queued, now);
+}
+
+/// The lifecycle verb a management line carries.
+fn lifecycle_verb(line: &str) -> Option<&'static str> {
+    let line = line.trim();
+    if line == "+" || line.ends_with('+') {
+        return Some("renew");
+    }
+    Some(match line.split_whitespace().next()? {
+        "renew" => "renew",
+        "pause" => "pause",
+        "resume" => "resume",
+        "stop" => "stop",
+        "delete" => "delete",
+        "copy" => "copy",
+        "new" => "new",
+        "fire" => "fire",
+        _ => return None,
+    })
+}
+
+fn lifecycle_allows(round: &ModelRound, verb: &str) -> bool {
+    round.config.as_ref().is_none_or(|config| {
+        config.output.lifecycle.is_empty()
+            || config.output.lifecycle.iter().any(|allowed| allowed == verb)
+    })
+}
+
+fn lifecycle_allows_line(round: &ModelRound, line: &str) -> bool {
+    let Some(config) = round.config.as_deref() else {
+        return true;
+    };
+    if config.output.lifecycle.is_empty() {
+        return true;
+    }
+    // `sleep` is a new-self child plus stop fire, so a declared lifecycle
+    // allowlist must permit both constituent actions (or the explicit sleep
+    // verb if a future config accepts it). It may never bypass NEW/COMMIT/
+    // STOP grants; this is only the output allowlist.
+    if line.trim().split_whitespace().next() == Some("sleep") {
+        let has = |verb: &str| config.output.lifecycle.iter().any(|a| a == verb);
+        return has("sleep") || (has("new") && has("stop"));
+    }
+    lifecycle_verb(line).is_some_and(|verb| config.output.lifecycle.iter().any(|a| a == verb))
+}
+
+/// Whether the round may output this action.
+fn allowed_action(list: &[String], op: Op) -> bool {
+    list.is_empty() || list.iter().any(|name| action_names(op).contains(&name.as_str()))
+}
+
+/// The names one operation answers to: the adapter name and the kernel entry.
+fn action_names(op: Op) -> [&'static str; 2] {
+    match op {
+        Op::DblClick => ["dblclick", "dbl_click"],
+        Op::Fill => ["fill", "type"],
+        other => [other.name(), other.name()],
+    }
+}
+
+/// The kernel command of one effect. `Action` only deserializes, so this is
+/// the wire form the kernel itself parses.
+fn action_wire(effect: &Effect) -> Result<Value, String> {
+    let text = || {
+        effect
+            .text
+            .clone()
+            .ok_or_else(|| format!("{} needs text", effect.op.name()))
+    };
+    let point = |x: i32, y: i32| json!({"x": x, "y": y});
+    Ok(match (effect.op, &effect.target) {
+        (Op::Click, IntentTarget::Point { x, y }) => json!({"click": point(*x, *y)}),
+        (Op::Click, IntentTarget::Object { id }) => json!({"click_object": {"object": id}}),
+        (Op::DblClick, IntentTarget::Point { x, y }) => json!({"dbl_click": point(*x, *y)}),
+        (Op::DblClick, IntentTarget::Object { id }) => {
+            json!({"dbl_click_object": {"object": id}})
+        }
+        (Op::Fill, IntentTarget::None) => json!({"type": {"text": text()?}}),
+        (Op::Fill, IntentTarget::Point { x, y }) => {
+            json!({"fill_at": {"x": x, "y": y, "text": text()?}})
+        }
+        (Op::Fill, IntentTarget::Object { id }) => {
+            json!({"fill_object": {"object": id, "text": text()?}})
+        }
+        (Op::Press, _) => json!({"press": {"code": key_code(&text()?)?}}),
+        (Op::KeyDown | Op::HoldKey, _) => json!({"hold_key": {"code": key_code(&text()?)?}}),
+        (Op::KeyUp, _) => json!({"key_up": {"code": key_code(&text()?)?}}),
+        (Op::HoldButton, _) => json!({"hold_button": {"button": text()?}}),
+        (Op::Move, IntentTarget::Point { x, y }) => {
+            json!({"move": {"x": x, "y": y, "restore": effect.restore}})
+        }
+        (Op::Scroll, IntentTarget::Object { id }) => {
+            let (dx, dy) = scroll_of(&text()?)?;
+            json!({"scroll_object": {"object": id, "dx": dx, "dy": dy}})
+        }
+        (Op::Scroll, IntentTarget::Point { x, y }) => {
+            let (dx, dy) = scroll_of(&text()?)?;
+            json!({"scroll_at": {"x": x, "y": y, "dx": dx, "dy": dy}})
+        }
+        (Op::Scroll, _) => {
+            let (dx, dy) = scroll_of(&text()?)?;
+            json!({"scroll": {"dx": dx, "dy": dy}})
+        }
+        (Op::Hover, IntentTarget::Point { x, y }) => json!({"hover": point(*x, *y)}),
+        (Op::Hover, IntentTarget::Object { id }) => json!({"hover_object": {"object": id}}),
+        (Op::Focus, _) => json!({
+            "focus": {"window": effect.window.unwrap_or_default(), "restore": effect.restore}
+        }),
+        (Op::VirtualClick, IntentTarget::Point { x, y }) => json!({
+            "virtual_click": {"window": effect.window.unwrap_or_default(), "x": x, "y": y}
+        }),
+        (Op::Speak, _) => json!({"speak": {"text": text()?}}),
+        (Op::Display, _) => json!({"display": {"text": text()?}}),
+        (Op::Announce, _) => json!({"announce": {"text": text()?}}),
+        (Op::Capture, _) => json!("capture"),
+        // The unified mode carries one endpoint; the kernel's drag needs a
+        // source and a destination.
+        (Op::Drag, _) => {
+            return Err("drag needs a source and a destination; this command carries one".to_owned());
+        }
+        (Op::Any | Op::Track, _) => {
+            return Err("this selector effect is delivered to the tool Trigger".to_owned());
+        }
+        (op, target) => {
+            return Err(format!(
+                "{} cannot act on {target:?}",
+                op.name()
+            ));
+        }
+    })
+}
+
+/// The Compact syntax of a sealed effect.
+fn compact_text(effect: &Effect) -> Result<String, String> {
+    match (effect.op, &effect.target) {
+        (Op::Click, IntentTarget::Point { x, y }) => Ok(format!("C {x} {y};")),
+        (Op::Speak, _) => effect
+            .text
+            .clone()
+            .map(|text| format!("S {text};"))
+            .ok_or_else(|| "speak needs text".to_owned()),
+        (op, _) => Err(format!(
+            "the compact protocol carries click, speak and listed macros, not {}",
+            op.name()
+        )),
+    }
+}
+
+/// The symbol bound to a sealed effect.
+fn symbol_code(round: &ModelRound, effect: &Effect) -> Result<char, String> {
+    let wanted = IntentKind::Effect(effect.clone());
+    round
+        .symbols
+        .iter()
+        .find(|(_, kind)| *kind == wanted)
+        .map(|(code, _)| *code)
+        .ok_or_else(|| "no symbol is bound to this effect".to_owned())
+}
+
+fn scroll_of(text: &str) -> Result<(i32, i32), String> {
+    let (dx, dy) = text
+        .split_once(',')
+        .ok_or_else(|| "scroll text is \"dx,dy\"".to_owned())?;
+    let parse = |part: &str| {
+        part.trim()
+            .parse::<i32>()
+            .map_err(|_| "scroll text is \"dx,dy\"".to_owned())
+    };
+    Ok((parse(dx)?, parse(dy)?))
+}
+
+/// The kernel key code of a key name, through the table the bridge uses.
+fn key_code(name: &str) -> Result<u8, String> {
+    let wanted = name.trim();
+    (0u8..=255)
+        .find(|code| {
+            let known = super::device_bridge::key_name(*code);
+            !known.starts_with("code:") && known.eq_ignore_ascii_case(wanted)
+        })
+        .ok_or_else(|| format!("unknown key name {wanted}"))
+}
+
+fn button_name(button: Button) -> &'static str {
+    match button {
+        Button::Left => "left",
+        Button::Right => "right",
+        Button::Middle => "middle",
+        Button::X1 => "x1",
+        Button::X2 => "x2",
+    }
+}
+
+/// The effect a bound symbol stands for, as the parser needs it.
+pub fn effect_of_action(action: &Action) -> Option<Effect> {
+    let effect = |op, target, text| Some(Effect::new(op, target, text, None));
+    match action {
+        Action::Click { x, y } => effect(Op::Click, IntentTarget::Point { x: *x, y: *y }, None),
+        Action::ClickObject { object } => {
+            effect(Op::Click, IntentTarget::Object { id: *object }, None)
+        }
+        Action::DblClick { x, y } => {
+            effect(Op::DblClick, IntentTarget::Point { x: *x, y: *y }, None)
+        }
+        Action::DblClickObject { object } => {
+            effect(Op::DblClick, IntentTarget::Object { id: *object }, None)
+        }
+        Action::Type { text } => effect(Op::Fill, IntentTarget::None, Some(text.clone())),
+        Action::FillAt { x, y, text } => effect(
+            Op::Fill,
+            IntentTarget::Point { x: *x, y: *y },
+            Some(text.clone()),
+        ),
+        Action::FillObject { object, text } => effect(
+            Op::Fill,
+            IntentTarget::Object { id: *object },
+            Some(text.clone()),
+        ),
+        Action::Press { code } => effect(
+            Op::Press,
+            IntentTarget::None,
+            Some(super::device_bridge::key_name(*code)),
+        ),
+        Action::KeyUp { code } => effect(
+            Op::KeyUp,
+            IntentTarget::None,
+            Some(super::device_bridge::key_name(*code)),
+        ),
+        Action::HoldKey { code } => effect(
+            Op::HoldKey,
+            IntentTarget::None,
+            Some(super::device_bridge::key_name(*code)),
+        ),
+        Action::HoldButton { button } => effect(
+            Op::HoldButton,
+            IntentTarget::None,
+            Some(button_name(*button).to_owned()),
+        ),
+        Action::Move { x, y, restore } => {
+            let mut effect = Effect::new(
+                Op::Move,
+                IntentTarget::Point { x: *x, y: *y },
+                None,
+                None,
+            );
+            effect.restore = *restore;
+            Some(effect)
+        }
+        Action::Scroll { dx, dy } => effect(
+            Op::Scroll,
+            IntentTarget::None,
+            Some(format!("{dx},{dy}")),
+        ),
+        Action::ScrollObject { object, dx, dy } => effect(
+            Op::Scroll,
+            IntentTarget::Object { id: *object },
+            Some(format!("{dx},{dy}")),
+        ),
+        Action::ScrollAt { x, y, dx, dy } => effect(
+            Op::Scroll,
+            IntentTarget::Point { x: *x, y: *y },
+            Some(format!("{dx},{dy}")),
+        ),
+        Action::Hover { x, y } => effect(Op::Hover, IntentTarget::Point { x: *x, y: *y }, None),
+        Action::HoverObject { object } => {
+            effect(Op::Hover, IntentTarget::Object { id: *object }, None)
+        }
+        Action::Focus { window, restore } => {
+            let mut effect = Effect::new(Op::Focus, IntentTarget::None, None, None);
+            effect.window = Some(*window);
+            effect.restore = *restore;
+            Some(effect)
+        }
+        Action::VirtualClick { window, x, y } => {
+            let mut effect = Effect::new(
+                Op::VirtualClick,
+                IntentTarget::Point { x: *x, y: *y },
+                None,
+                None,
+            );
+            effect.window = Some(*window);
+            Some(effect)
+        }
+        Action::Speak { text } => effect(Op::Speak, IntentTarget::None, Some(text.clone())),
+        Action::Display { text } => effect(Op::Display, IntentTarget::None, Some(text.clone())),
+        Action::Announce { text } => effect(Op::Announce, IntentTarget::None, Some(text.clone())),
+        Action::Capture => effect(Op::Capture, IntentTarget::None, None),
+        // No intent operation carries these.
+        Action::ButtonUp { .. } | Action::Drag { .. } | Action::DragObject { .. } => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        Rights, Ring,
+        contract::{
+            TriggerConfig,
+            config::{BlockKind, BlockSpec, ExternalSpec, SourceKind, TargetKind},
+        },
+        host::{HostDeps, ManualClock, testing::RecordingDevice},
+        obs::EventBus,
+        transport::testing::{ScriptedTransport, Step},
+        triggers::Event,
+    };
+    use std::sync::Arc;
+
+    const NOW: u64 = 1_000_000;
+
+    fn model(channel: &str) -> TriggerConfig {
+        let mut config = TriggerConfig::default();
+        config.source.kind = SourceKind::External;
+        config.source.external = Some(ExternalSpec {
+            channel: channel.to_owned(),
+        });
+        config.target.kind = TargetKind::Llm;
+        config.input.blocks = vec![BlockSpec {
+            kind: BlockKind::Text,
+            text: "look at the screen".to_owned(),
+            ..Default::default()
+        }];
+        config.limits.max_fires = Some(10);
+        config.limits.expires_at_us = Some(1_000_000_000);
+        config
+    }
+
+    /// A host whose model round is open on a stream that never ends.
+    fn host() -> Host {
+        host_with(vec![vec![Step::Block]])
+    }
+
+    /// The same host with a script for its one model round.
+    fn host_with(scripts: Vec<Vec<Step>>) -> Host {
+        let device = Arc::new(RecordingDevice::default());
+        let transport = ScriptedTransport::new(scripts);
+        let mut host = Host::new(
+            crate::host::config::HostConfig::default(),
+            HostDeps {
+                device: device.clone(),
+                output: Arc::new(crate::host::device_bridge::NullOutput),
+                model: Some(Arc::new(transport)),
+                bus: EventBus::default(),
+                programs: Default::default(),
+                runners: Vec::new(),
+                clock: Arc::new(ManualClock::new(NOW)),
+            },
+        );
+        host.register(0, Ring::Reactor, Rights::ALL, Arc::new(model("*")), NOW)
+            .expect("the model instance is registered");
+        host.register(1, Ring::Reactor, Rights::ALL, Arc::new(model("other")), NOW)
+            .expect("the second instance is registered");
+        host.deliver(Event::External, NOW);
+        host
+    }
+
+    #[test]
+    fn a_turn_the_kernel_refuses_ends_the_round_with_the_reason() {
+        let mut host = host();
+        assert_eq!(host.llm_rounds.len(), 1, "one model round is in flight");
+        let mut round = host.llm_rounds.swap_remove(0);
+        let id = round.id;
+        let taken = host
+            .kernel_mut()
+            .take_stream_turn(round.stream)
+            .expect("the turn of the open stream is taken");
+        // The turn of another instance is not the one that was taken: the
+        // kernel answers `Mismatch` and hands it back unchanged.
+        let second = crate::Handle {
+            kernel: host.kernel().id,
+            slot: 1,
+            generation: 1,
+        };
+        let other = host
+            .kernel_mut()
+            .trigger(
+                second,
+                Event::ExternalChannel {
+                    channel: "other".to_owned(),
+                },
+                NOW,
+                || true,
+            )
+            .expect("a turn of the second instance");
+        assert_ne!(other.sequence, taken.sequence);
+        give_back(&mut host, &mut round, other, NOW);
+        // The round cannot close through its stream any more: it ended with
+        // the reason, and the refused turn went back through the round table.
+        assert_eq!(round.state, llm::ModelState::Done);
+        let reason = round.aborted.clone().expect("the round says why it ended");
+        assert!(
+            reason.contains("not the one that was taken"),
+            "{reason}"
+        );
+        assert!(host.round(id).is_none(), "the round is over");
+        let events = host.bus().snapshot(0);
+        assert!(
+            events
+                .iter()
+                .any(|event| event.kind == crate::obs::EventKind::RoundAborted),
+            "the round reported its end"
+        );
+        // The failed hand-back pinned nothing: the Trigger starts its next
+        // round as usual.
+        let model = host.harness().resolve("T1").expect("the model instance");
+        assert!(
+            host.kernel_mut()
+                .trigger(model, Event::External, NOW + 1, || true)
+                .is_some(),
+            "the Trigger starts a next round after a Mismatch"
+        );
+    }
+
+    #[test]
+    fn the_turn_the_host_took_comes_back() {
+        let mut host = host();
+        let mut round = host.llm_rounds.swap_remove(0);
+        let taken = host
+            .kernel_mut()
+            .take_stream_turn(round.stream)
+            .expect("the turn of the open stream is taken");
+        give_back(&mut host, &mut round, taken, NOW);
+        // Nothing was refused: the round goes on and its stream answers again.
+        assert!(round.aborted.is_none());
+        assert!(host.round(round.id).is_some());
+        assert!(
+            host.kernel_mut().take_stream_turn(round.stream).is_ok(),
+            "the turn is back in the kernel"
+        );
+    }
+
+    /// The host's own authorization check in `start_call`, before it sets the
+    /// call grant. The kernel refuses such a call as well, so the end-to-end
+    /// case would pass without this line; the receipt says which of the two
+    /// refused it.
+    #[test]
+    fn a_caller_without_the_signal_right_is_refused_by_the_host_itself() {
+        let mut host = host_with(vec![vec![
+            Step::Event(crate::transport::TransportEvent::FunctionArgsDone {
+                call_id: "c1".to_owned(),
+                name: "call".to_owned(),
+                arguments: r#"{"to":"T2","args":{}}"#.to_owned(),
+            }),
+            Step::Event(crate::transport::TransportEvent::Completed { usage: None }),
+        ]]);
+        let model = host.harness().resolve("T1").expect("the model instance");
+        // The caller's own right goes away before the round issues the call.
+        assert!(host.kernel_mut().revoke(None, model, Rights::SIGNAL, |_, _, _| true));
+        // The round is already in flight; drive it until it ends.
+        for _ in 0..2_000 {
+            if host.llm_rounds.is_empty() {
+                break;
+            }
+            host.step(NOW);
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        let refused: Vec<_> = host
+            .bus()
+            .snapshot(0)
+            .into_iter()
+            .filter(|event| {
+                event.kind == crate::obs::EventKind::Other("intent.refused".to_owned())
+            })
+            .collect();
+        assert!(
+            refused.iter().any(|event| event.data["reason"]
+                .as_str()
+                .is_some_and(|reason| reason.contains("not authorized for this Trigger"))),
+            "the host refused the call itself: {refused:?}"
+        );
+    }
+}

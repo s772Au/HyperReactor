@@ -1,0 +1,37 @@
+{
+  "kernel": {"slots": 8, "admission": {"base_rpm": 60, "hard_rpm": 90, "concurrency": 1}},
+  "device": {
+    "kind": "browser", "node": "node", "adapter": "adapter.mjs",
+    "url": "check-reaction.html", "headless": false
+  },
+  "model": {
+    "kind": "http", "provider": "opendesign-amr", "model": "minimax-m4",
+    "key_env": "HRT_REACTION_KEY", "effort": "low", "max_output": 512, "send_tools": false
+  },
+  "programs": {"trusted": ["kernel"]},
+  "preroll": {"lead_us": 200000},
+  "tools": {"enabled": false},
+  "obs": {"dir": "../kernel/target/reaction-obs"},
+  "panel": {"port": 0},
+  "security": {"policy": {"rules": {"url_scheme": "off", "unidentified_target": "off"}}},
+  "symbols": [
+    {"name": "confirm", "code": "X", "label": "confirm blue button", "action": {"click": {"x":96,"y":80}}}
+  ],
+  "triggers": [{
+    "slot": 0, "ring": "reactor", "owner": "host", "anchor": "base",
+    "rights": ["fire","commit","inference","view","hid"],
+    "source": {"kind": "periodic", "period_ms": 3000},
+    "schedule": {"priority": 1, "missed": "skip"},
+    "limits": {"max_fires": 1, "budget": {"rpm_class": "reserved"}},
+    "target": {"kind": "llm"},
+    "inference": {"effort": "low", "protocol": "symbols"},
+    "input": {
+      "blocks": [{"kind": "text", "text": "Confirm the button once if it is blue. Emit only its single action symbol. No explanations."}],
+      "tools": {"core": false, "tail": ["confirm"]}
+    },
+    "capture": {"feeds": [{"id":1, "roi":{"x":32,"y":32,"w":128,"h":96},
+      "formats":["raw"], "window":{"preroll_ms":1000,"fps":1}}]},
+    "output": {"actions":["click"], "free_text":false},
+    "lifecycle": {"renew_mode":"auto","grace":false,"enabled":true}
+  }]
+}

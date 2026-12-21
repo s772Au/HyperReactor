@@ -1,0 +1,322 @@
+# 托管程序的受控部署生命周期（T-MP1）
+
+本文说明 `kernel/src/managed.rs` 的 `Deployer`：受控提交、编译资源约束、产物哈希、异步部署与切换与回滚、版本回收、崩溃恢复、看门狗、单次调用撤权隔离、运行配额和临时目录清理。
+
+不可信源码一律拒绝。本任务不实现不可信代码的隔离方案，只把接口和拒绝路径做清楚。
+
+原有的 `prepare_trusted` / `Submission` / `Prepared` 接口和 `Kernel::bind_exclusive` 行为不变，旧测试和旧示例不需要改动。
+
+## 1. 入口
+
+```rust
+let mut d = Deployer::new(root, ceiling, Runtime::TrustedLowIntegrity, id_base)?
+    .with_policy(policy);
+let id = d.submit(source, "rust", limits, TrustLevel::Trusted)?;
+```
+
+- `root`：宿主选定的部署根目录。
+- `ceiling`：宿主给出的 `Limits` 上限，提交请求不得超出。
+- `runtime`：`TrustedLowIntegrity` 或 `AppContainer`。AppContainer 创建进程失败即失败，不降级。
+- `id_base`：本部署第一个内核程序版本号。宿主选一个不与自己的程序号冲突的区间。
+- 每个版本对应一个内核程序号（`SubmissionId`），号不复用。
+
+目录布局：
+
+```
+<root>/tmp-<id>/          临时编译目录：源码、编译器临时文件、编译产物
+<root>/v<id>/worker.exe   版本产物
+```
+
+## 2. 提交接口
+
+```rust
+fn submit(&mut self, source: &str, language: &str, limits: Limits, trust: TrustLevel)
+    -> Result<SubmissionId, Reject>
+```
+
+校验按下面的顺序进行，任何一步失败都不会写盘、不会启动线程：
+
+| 顺序 | 检查 | 拒绝 |
+|---|---|---|
+| 1 | 信任级别 | `Reject::UntrustedSource` |
+| 2 | 语言白名单：`rust`、`cpp`，精确匹配 | `Reject::UnsupportedLanguage(name)` |
+| 3 | 源码非空 | `Reject::EmptySource` |
+| 4 | 源码字节数不超过 `policy.max_source_bytes`（默认 256 KiB） | `Reject::SourceTooLarge { bytes, max }` |
+| 5 | 单文件、无依赖声明 | `Reject::NotSingleFile { line, declaration }`、`Reject::DependencyDeclaration { line, declaration }` |
+| 6 | 请求的 `Limits` 不超过 `ceiling` | `Reject::LimitsAboveCeiling` |
+| 7 | 在途部署数小于 `policy.max_deployments`（默认 2） | `Reject::TooManyDeployments { limit }` |
+| 8 | 版本号空间未耗尽 | `Reject::RevisionSpaceExhausted` |
+
+`Reject` 实现了 `Display`，错误信息写明原因。
+
+### 声明检查
+
+`validate_source(language, source)` 是词法级检查，不是解析器，也不是安全边界。它对已经决定信任的源码陈述“单文件、无外部依赖”这条规则。
+
+| 语言 | 判为 `NotSingleFile` | 判为 `DependencyDeclaration` |
+|---|---|---|
+| Rust | `mod x;`、`#[path]`、`include!`、`include_str!`、`include_bytes!` | `extern crate`、`extern "ABI" {` 块、`#![feature]`、`#[link]`、`use` 的首段不是 `std` / `core` / `alloc` / `crate` / `self` / `super` |
+| C++ | `#include "..."`、`#embed` | `#include <x>` 不在标准头白名单、`#import` / `import`、`#pragma comment(lib)` |
+
+`//` 行注释、`/* */` 块注释和双引号字符串里的内容不算声明。
+
+## 3. 信任级别
+
+| 级别 | 含义 | 结果 |
+|---|---|---|
+| `TrustLevel::Trusted` | 宿主操作者审查过的源码 | 进入部署流程 |
+| `TrustLevel::Untrusted` | 模型产物或任何未经审查的来源 | 无条件拒绝，`Reject::UntrustedSource` |
+
+拒绝原因：不可信代码的隔离编译环境和运行隔离在本机都没有验证，编译器以宿主权限运行。没有任何开关可以绕过这条拒绝。开放不可信程序自动部署之前，隔离编译和运行环境的验证是必要条件，由另外的任务完成。
+
+运行期权限位只约束通过内核发出的请求。受信工作进程仍可直接调用系统接口，`TrustedLowIntegrity` 只用于已审查源码。
+
+## 4. 编译约束与产物哈希
+
+### 编译约束
+
+`native::compile_constrained` 在后台线程里编译。编译器进程以 `CREATE_SUSPENDED` 创建，放入 Job 对象之后才恢复运行，所以编译器本身和它派生的子进程都受这些约束：
+
+| 约束 | 默认值 | 执行方式 |
+|---|---|---|
+| `CompileLimits::timeout` | 120 s | 每 10 ms 检查，超时 `TerminateJobObject` |
+| `CompileLimits::cpu_time` | 120 s | 每 100 ms 读 Job 累计用户态加内核态时间，超限终止 |
+| `CompileLimits::memory_bytes` | 2 GiB | Job 对象 `JOB_OBJECT_LIMIT_JOB_MEMORY` 硬性上限 |
+| `CompileLimits::output_bytes` | 256 MiB | 每 100 ms 统计暂存目录总大小，超限终止 |
+
+Job 对象带 `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`：超时、取消、宿主崩溃时编译器及其子进程都会被终止。返回前等待 Job 内进程清空（最多 2 s），仍有残留时终止，再清理目录。编译器的 stderr 保留前 64 KiB，写入失败原因。
+
+每轮先看进程是否已经退出，再检查超时：已经退出的编译器不会被判成超时。
+
+编译器是 `PATH` 里的 `rustc` 或 `clang++`，参数与 `compile_async` 相同；`TEMP` / `TMP` / `TMPDIR` 指向暂存目录。
+
+### 临时目录清理
+
+`tmp-<id>` 在四条路径上都删除：
+
+| 路径 | 行为 |
+|---|---|
+| 成功 | 产物改名到 `v<id>/worker.exe` 后删除 `tmp-<id>` |
+| 失败 | 删除 `tmp-<id>` 和 `v<id>` |
+| 超时 | 终止编译器 Job 后删除 `tmp-<id>` 和 `v<id>` |
+| 取消 | 终止编译器 Job 后删除 `tmp-<id>` 和 `v<id>` |
+
+删除带重试（40 次，每次 50 ms）。删不掉的目录以 `Report::CleanupFailed { id, path }` 报告。守卫对象在构建线程 panic 时也会删除目录。
+
+### 产物哈希
+
+`native::sha256` 是自实现的 SHA-256（FIPS 180-4），没有新增依赖。
+
+1. 编译完成后计算一次，记入版本记录（`Status::sha256`，小写十六进制）。
+2. 工作进程启动并握手成功后，对运行中的产物再计算一次。Windows 锁定运行中的映像，两次一致说明启动的文件就是登记哈希的文件。两次不一致时终止进程，版本进入 `Failed`。
+3. 重启和回滚需要重新启动进程时，启动前再复核一次。不一致时版本进入 `Failed`，原因写明 `artifact hash mismatch before relaunch`。
+
+版本只有通过第 2 步才进入 `Ready`，才允许激活。
+
+## 5. 部署状态机
+
+| 阶段 | 含义 |
+|---|---|
+| `Compiling` | 已受理，构建线程正在写源码并编译 |
+| `Starting` | 已编译并登记哈希，工作进程正在启动并等待握手 |
+| `Ready` | 握手通过、进程存活，没有绑定任何 Trigger |
+| `Active` | 已绑定 Trigger，新调用路由到这里 |
+| `Draining` | 已被新版本替换，仍在完成在途和已排队的调用 |
+| `Stopping` | 已请求终止，尚未确认退出 |
+| `Unhealthy` | 进程已退出；产物仍可复核时可以重新启动 |
+| `Failed` | 构建、启动或产物复核失败 |
+| `Cancelled` | 构建或重新启动被取消 |
+| `Retired` | 产物和目录已被回收 |
+
+迁移：
+
+- `Compiling → Starting → Ready`：构建、哈希、握手都成功。
+- `Compiling | Starting → Failed | Cancelled`：构建、启动或复核失败，或宿主取消。
+- `Ready → Active`：`switch`。原来的 `Active → Draining`，队列和调用都清空后回到 `Ready`。
+- `Active | Draining | Ready → Unhealthy`：进程退出。
+- `Unhealthy → Starting → Active`：回滚或崩溃策略要求重新启动。
+- `Active | Draining | Ready → Stopping → Unhealthy`：主动停止、看门狗重启或配额处置。
+- `Ready | Unhealthy | Failed | Cancelled → Retired`：回收。
+
+### 异步部署
+
+`submit` 校验通过后立即返回，构建、哈希、启动和握手都在后台线程 `managed-build` 里进行。事件经通道回传，`pump` 或 `wait` 把事件应用到版本记录。新版本就绪之前，旧版本照常处理调用。
+
+### 切换
+
+```rust
+fn switch(&mut self, k: &mut Kernel, id: SubmissionId) -> Result<(), SwitchError>
+```
+
+- 目标必须是 `Ready`，或者是进程仍存活的 `Draining` 版本。
+- 切换由 `Kernel::retarget_program(from, to)` 完成：内核是单写者，一趟调用把绑定在旧版本上的所有整程序 Trigger 改到新版本，没有轮次能看到半切换状态。
+- 已经发射的轮次保留旧目标，继续在旧工作进程上完成；已排队的调用由旧版本排空。新调用落到新版本。
+- 首次切换时在内核安装该版本（`install_program`），`active_revision()` 给出宿主绑定新 Trigger 应使用的版本号。
+- 切换前用 `Kernel::retarget_allowed(from, to, &limits)` 逐个复核绑定在旧版本上的 Trigger：只移动整程序目标，Trigger 的权限位必须在新版本的 `limits.rights` 之内，目标版本不能是独占或已声明具名入口，准入仍须满足。不满足时拒绝（`SwitchError::TriggerRejected` / `RollbackError::TriggerRejected`）。
+- 复核在安装和改写之前进行，被拒绝的切换不改路由，也不留下内核程序记录。
+- 当前没有活跃版本、但仍有 Trigger 绑定在被放弃的版本上时（例如回滚目标复核失败），`switch` 先把这些 Trigger 改到新版本。
+
+### 停止后的排队调用
+
+版本不再派发之后（崩溃回滚、硬停、放弃、回收、重新启动失败），它在内核队列里的排队调用由 `Kernel::drain_program` 逐个失败，并报告 `Report::QueueDropped { id, calls }`。调用方收到取消，Trigger 的在途计数归零。
+
+`pump` 对处于 `Stopping` / `Unhealthy` / `Failed` / `Cancelled` / `Retired` 的版本每次都排空，所以版本停止之后才入队的调用也不会挂住。`Draining` 和正在重新启动的版本不排空：前者的队列由旧进程继续处理，后者的队列等新进程就绪。
+
+### 回滚
+
+```rust
+fn rollback(&mut self, k: &mut Kernel) -> Result<SubmissionId, RollbackError>
+```
+
+沿激活历史栈向前找第一个可恢复的版本，优先进程存活的。找到后立即切换路由：
+
+- 进程还在：直接切回，调用落到旧版本。
+- 进程不在：先复核产物哈希，再异步重新启动。重新启动就绪之前，新调用留在内核队列里。
+- 找不到：`RollbackError::NoHealthyVersion`。
+
+### 健康判定
+
+| 判定 | 方式 |
+|---|---|
+| 握手 | `handshake_timeout`（默认 20 s）内读到 `ready` 行 |
+| 启动后存活 | `switch` 时检查进程未退出 |
+| 崩溃 | `pump` 发现进程已退出，或读线程读到管道 EOF |
+
+### 崩溃恢复
+
+工作进程意外退出时，`pump` 失败该版本的在途调用，把版本标记为 `Unhealthy`，并按策略处理：
+
+| `CrashPolicy` | 行为 |
+|---|---|
+| `Restart` | 重新启动同一版本 |
+| `Rollback`（默认） | 回到上一个健康版本；没有可回滚的版本时改为重启 |
+
+自动重启次数受 `policy.max_restarts`（默认 3）限制，用尽后放弃并报告 `CrashAction::Abandoned`。每次都报告 `Report::Crashed { id, exit_code, action }`。
+
+下面三种退出不会自动拉起，只报告 `Report::Terminated`：
+
+- 绑定为独占实例的版本（`bind_exclusive`），包括撤 RUN 之后的退出。
+- 宿主主动停止的版本（`hard_stop`）。
+- 退出时没有任何 Trigger 绑定的版本。
+
+### 看门狗
+
+`Watchdog { call_timeout, hang_grace, on_timeout }`，默认 5 s / 5 s / `IsolateCall`。
+
+| 情况 | 处置 |
+|---|---|
+| 调用在 `call_timeout` 内没有回复，`on_timeout = IsolateCall` | 只失败这一个调用；进程和其他调用不受影响；迟到的回复按顺序丢弃（`Report::LateReply`） |
+| 调用在 `call_timeout` 内没有回复，`on_timeout = RestartWorker` | 失败该进程的全部在途调用并重启 |
+| 被隔离的调用（超时、取消、撤权）在 `hang_grace` 内仍无回复 | 判定进程挂死（`Report::Hung`），重启 |
+| 内核取消了轮次（例如撤 RUN） | 只隔离该调用（`CallIsolated { reason: Revoked }`），共享进程不动 |
+
+`hang_grace = None` 时用 `call_timeout` 作为宽限。挂死检测不能关闭：协议没有请求号，不回复被隔离调用的进程无法保证流仍然对得上。超时是墙钟时间，由宿主调用 `pump` 的频率决定检测粒度。
+
+### 单次调用撤权隔离
+
+| 操作 | 进程 | 其他调用 |
+|---|---|---|
+| `cancel(k, call)`：取消一个运行中的调用 | 不终止 | 不受影响 |
+| 撤单项权限（如 HID） | 不终止 | 不受影响 |
+| 共享版本上撤 RUN | 不终止 | 只隔离被撤 Trigger 的调用 |
+| `bind_exclusive(k, call)` 后撤 RUN | 内核按私有 Job 句柄终止 | 无（独占） |
+| `hard_stop(k, id)` | 终止，退出由后续 `pump` 确认 | 该版本在途调用失败 |
+
+`Kernel::bind_exclusive(turn, worker)` 的首次绑定要求“这个工作进程只属于这一个 Trigger”：该修订只能被 `turn.source()` 这一个 slot 绑定、Turn 仍可执行、Trigger 仍持有 RUN 且尚未绑定；来源种类不限于 `Once`，只有单个 Trigger 绑定的 periodic/signal/external 实例同样可以由 OS Job 强停，因为撤 RUN 取消的在途调用全都属于它。**绑定之后**，同一独占修订、同一仍存活的 Trigger 槽位（仍持有 RUN 且 stop handle 仍在）的每次后续调用都识别为既有所有者，返回良性的 `AlreadyExists`：不再走 `stop.is_none()` 的首次绑定判定，也不再取消该轮；因此 periodic/exclusive_instance 可以连续多轮运行，首次绑定安装的私有 Job stop handle 仍是撤 RUN 时的终止开关。不同 Trigger/槽位、另一槽位共享修订、旧代际句柄或已撤 RUN 仍返回 `PermissionDenied`，不会为一个调用者杀共享进程。正式 `ManagedHost` 与库级 `ManagedRunner::poll` 都把 `AlreadyExists` 视为已绑定；`ManagedRunner` 遇到其他绑定错误会 `cancel` 该调用并发 `ProgramCancelled{reason:"exclusive instance unavailable: …"}`，不静默放行。`Kernel::bind_exclusive`、`Deployer::bind_exclusive` 与 `report` 的 `Report::Terminated { exit_code }` 是三个不同的层：前者绑定意图，中者记账，后者由 `pump` 在 `exited` 后确认。
+
+`Deployer::next` / `next_with` 每次出队后 `last_event()` 给出该调用的宿主事件引用（未出队则为 `None`）。宿主据此把调用对应到自己的轮次，而不能假设出队顺序等于轮次创建顺序。
+
+## 6. 回滚与回收
+
+| 接口 | 作用 |
+|---|---|
+| `policy.keep_recent`（默认 1） | 除活跃版本外保留最近提交的多少个空闲版本 |
+| `pin(id, true / false)` | 手工固定；固定版本不会被 `gc` 回收 |
+| `gc(k) -> Vec<SubmissionId>` | 按保留策略回收，返回被回收的版本号 |
+| `retire(k, id) -> bool` | 立即回收一个空闲版本，不受保留策略和固定影响 |
+
+回收会失败该版本在内核队列里的排队调用、终止工作进程、删除 `v<id>` 和残留的 `tmp-<id>`。以下版本不会被 `gc` 回收：活跃版本、仍有在途调用的版本、仍在构建或重新启动的版本、已经不持有产物的版本。
+
+被隔离的调用不持有内核轮次，只等一条迟到的回复，不阻塞排空和回收。
+
+`Draining` 版本要等宿主继续调用 `next()`、观察到它的内核队列已空且没有在途调用之后才回到 `Ready`，才可能被回收。
+
+## 7. 配额
+
+运行配额针对每个工作进程：
+
+| 配额 | 默认值 | 执行方式 |
+|---|---|---|
+| `Quota::cpu_time` | 600 s | `pump` 每 50 ms 读 Job 累计 CPU 时间 |
+| `Quota::memory_bytes` | 1 GiB | Job 对象硬性上限；`pump` 每 50 ms 读峰值 |
+| `Quota::output_bytes_per_call` | 1 MiB | 读线程读到超长行时立即判定 |
+| `Quota::output_bytes_total` | 1 GiB | 读线程累计 |
+| `Quota::on_exceed` | `Restart` | `Restart`：终止并重新启动同一版本；`Terminate`：终止并标记不健康 |
+
+超限报告 `Report::QuotaExceeded { id, kind, action }`。输出超限后读线程停止读取，进程由处置动作终止。
+
+## 8. 线程与调用位置
+
+| 线程 | 职责 |
+|---|---|
+| `managed-build` | 写源码、编译、哈希、启动、握手；每个在途部署一个 |
+| `managed-relaunch` | 复核哈希后重新启动已有产物 |
+| `managed-read` | 阻塞读工作进程 stdout，按行回传，统计输出字节 |
+| `managed-write` | 阻塞写工作进程 stdin |
+
+读线程和写线程各自持有管道句柄的副本，部署器本身不读写管道。
+
+- 内核线程上调用：`submit`、`switch`、`rollback`、`next`、`next_with`、`cancel`、`bind_exclusive`、`hard_stop`、`pump`、`gc`、`retire`、`pin`、`shutdown`。这些方法不做阻塞 I/O。
+- 宿主工作线程上调用：`wait`（阻塞到版本离开 `Compiling` / `Starting`）。
+- `Drop` 只释放进程和线程，不归还内核轮次。丢弃部署器前先在内核线程调用 `shutdown(k)`。
+
+`pump` 返回自上次以来的全部 `Report`。`next` 的默认请求行是调用的 JSON 参数，普通轮次则是十进制事件号；`next_with` 允许宿主自定义请求行。
+
+## 9. 测试
+
+```powershell
+cargo test --offline --all-features --test managed_lifecycle
+cargo test --offline --all-features --test managed_lifecycle -- --include-ignored
+```
+
+端到端用例要编译并启动工作进程，标了 `#[ignore]`，用第二条命令运行。
+
+| 用例 | 覆盖 |
+|---|---|
+| `submission_is_validated_before_anything_is_written` | 提交校验拒绝；不可信拒绝及原因；拒绝时不写盘 |
+| `sha256_matches_known_vectors` | SHA-256 标准向量、分块流式、文件哈希 |
+| `compile_timeout_cleans_the_temporary_directory` | 编译超时；超时路径清理 |
+| `compile_failure_cleans_the_temporary_directory` | 编译失败；失败路径清理 |
+| `compile_resource_limits_terminate_the_compiler` | 输出目录配额、编译 CPU 上限 |
+| `cancelled_build_cleans_the_temporary_directory` | 取消路径清理；在途部署数上限 |
+| `async_deploy_keeps_old_version_serving_and_rolls_back` | 产物哈希一致；成功路径清理；新版本就绪前旧版本可用；切换；回滚 |
+| `retention_reclaims_unused_versions_unless_pinned` | 版本回收、手工固定、回滚跳过已回收版本 |
+| `crash_rolls_back_to_the_previous_healthy_version` | 崩溃恢复：回滚 |
+| `crash_restarts_the_version_and_tampered_artifacts_are_refused` | 崩溃恢复：重启；重新启动前复核哈希 |
+| `watchdog_isolates_only_the_timed_out_call` | 看门狗超时只隔离该调用 |
+| `watchdog_restarts_a_hung_worker` | 挂死检测与重启 |
+| `cancelling_one_call_keeps_the_shared_service` | 单次调用取消不影响其他调用 |
+| `revoking_run_terminates_an_exclusive_worker` | 撤 RUN 终止独占进程并确认退出 |
+| `output_quota_terminates_or_restarts_the_worker` | 输出配额与两种处置 |
+| `cpu_quota_restarts_the_worker` | CPU 配额 |
+| `memory_quota_denies_an_oversized_allocation` | 内存配额由 Job 对象执行 |
+| `queued_calls_fail_when_a_crash_rolls_back` | 崩溃回滚后排队调用被失败、slot 可退役、丢弃计数 |
+| `queued_calls_fail_on_hard_stop_and_reclaim` | 硬停和回收时排队调用被失败 |
+| `isolated_call_without_reply_does_not_block_reclaim` | 永不回复的隔离调用不阻塞回收 |
+| `hang_detection_falls_back_to_the_call_timeout` | `hang_grace = None` 时的挂死兜底 |
+| `switch_rejects_a_trigger_above_the_target_limits` | 切换按新版本权限复核 Trigger |
+
+夹具来自 `kernel/examples/workers/`（`threshold.rs`、`threshold.cpp`、`noncooperative.rs`）。样例没有覆盖的行为（版本标记、崩溃、慢回复、超长回复、空转、申请大块内存、编译失败）使用测试文件内联的受信源码。
+
+## 10. 已知限制
+
+- 不可信源码的隔离编译和运行隔离没有实现，`Untrusted` 一律拒绝。
+- 工作进程协议是严格的文本协议：一行请求对应一行回复，按顺序到达。没有请求号。
+- 被取消或被隔离的调用，工作进程仍须回复一行，部署器才能把后续回复对上号。不回复的进程由挂死检测重启。
+- 声明检查是词法级的，复杂写法可能漏判。
+- 切换只移动整程序目标。Trigger 绑定到具名入口时切换被拒绝，需要宿主先改绑。
+- 权限复核只覆盖 Trigger 自身的权限位和准入；版本之间 `concurrency`、`pending_per_trigger` 的差异由各版本自己的 `Limits` 表达。
+- 编译器取自 `PATH`，没有固定路径，也没有校验编译器本身的哈希。
+- 回收后内核里该版本的程序记录仍然存在，只是不再使用。
+- 配额采样和看门狗都依赖宿主按时调用 `pump`。
+- 没有接入浏览器宿主里的 worker。

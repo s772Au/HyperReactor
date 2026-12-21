@@ -1,0 +1,446 @@
+//! JSONL sink: one JSON object per line, written by a background thread.
+//!
+//! Producers hand events to a bounded queue and never touch the file. The
+//! worker thread batches bursts through a `BufWriter`, flushes when the queue
+//! drains, and flushes again on close. Files rotate by size.
+
+use super::bus::{EventBus, Subscription};
+use super::event::ObsEvent;
+use std::fs::{File, OpenOptions};
+use std::io::{BufWriter, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::thread::JoinHandle;
+use std::time::Duration;
+
+/// Sizing of a JSONL sink.
+#[derive(Clone, Debug)]
+pub struct JsonlSinkConfig {
+    /// Rotate the current file before a line would push it past this size.
+    pub max_file_bytes: u64,
+    /// Rotated files kept beside the current one (`<path>.1` .. `<path>.N`).
+    pub max_backups: usize,
+    /// Events buffered between producers and the writer thread.
+    pub queue_capacity: usize,
+    /// Upper bound on events written between two flushes.
+    pub flush_every: usize,
+}
+
+impl Default for JsonlSinkConfig {
+    fn default() -> Self {
+        Self {
+            max_file_bytes: 8 * 1024 * 1024,
+            max_backups: 4,
+            queue_capacity: 8192,
+            flush_every: 128,
+        }
+    }
+}
+
+/// Counters of a sink, sampled without locking the writer.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SinkStats {
+    /// Lines written to disk.
+    pub written: u64,
+    /// Events dropped: queue full, sink closed or no writable file.
+    pub dropped: u64,
+    /// Size rotations performed.
+    pub rotations: u64,
+    /// Rotations refused or aborted; no line was lost, the current file
+    /// kept growing and the next event retries.
+    pub rotation_failures: u64,
+    /// Bytes written to the current file.
+    pub bytes: u64,
+    /// I/O or encoding errors observed by the writer thread.
+    pub errors: u64,
+}
+
+#[derive(Debug, Default)]
+struct Counters {
+    written: AtomicU64,
+    dropped: AtomicU64,
+    rotations: AtomicU64,
+    rotation_failures: AtomicU64,
+    bytes: AtomicU64,
+    errors: AtomicU64,
+}
+
+impl Counters {
+    fn snapshot(&self) -> SinkStats {
+        SinkStats {
+            written: self.written.load(Ordering::Relaxed),
+            dropped: self.dropped.load(Ordering::Relaxed),
+            rotations: self.rotations.load(Ordering::Relaxed),
+            rotation_failures: self.rotation_failures.load(Ordering::Relaxed),
+            bytes: self.bytes.load(Ordering::Relaxed),
+            errors: self.errors.load(Ordering::Relaxed),
+        }
+    }
+}
+
+enum Msg {
+    Event(ObsEvent),
+    Flush(SyncSender<()>),
+    Close,
+}
+
+struct Writer {
+    path: PathBuf,
+    config: JsonlSinkConfig,
+    out: Option<BufWriter<File>>,
+    size: u64,
+    pending: usize,
+    counters: Arc<Counters>,
+}
+
+impl Writer {
+    fn open(path: PathBuf, config: JsonlSinkConfig, counters: Arc<Counters>) -> Self {
+        let mut writer = Self {
+            path,
+            config,
+            out: None,
+            size: 0,
+            pending: 0,
+            counters,
+        };
+        match OpenOptions::new().create(true).append(true).open(&writer.path) {
+            Ok(file) => {
+                writer.size = file.metadata().map(|meta| meta.len()).unwrap_or(0);
+                writer.out = Some(BufWriter::new(file));
+            }
+            Err(_) => {
+                writer.counters.errors.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+        writer
+    }
+
+    /// Handle one queued message; `false` asks the worker to stop.
+    fn handle(&mut self, msg: Msg) -> bool {
+        match msg {
+            Msg::Event(event) => self.event(&event),
+            Msg::Flush(reply) => {
+                self.flush();
+                let _ = reply.send(());
+            }
+            Msg::Close => return false,
+        }
+        true
+    }
+
+    fn event(&mut self, event: &ObsEvent) {
+        let Ok(line) = serde_json::to_string(event) else {
+            self.counters.errors.fetch_add(1, Ordering::Relaxed);
+            return;
+        };
+        let len = line.len() as u64 + 1;
+        if self.out.is_none() {
+            self.counters.dropped.fetch_add(1, Ordering::Relaxed);
+            return;
+        }
+        if self.size > 0 && self.size + len > self.config.max_file_bytes {
+            self.rotate();
+        }
+        let Some(out) = self.out.as_mut() else {
+            self.counters.dropped.fetch_add(1, Ordering::Relaxed);
+            return;
+        };
+        match out
+            .write_all(line.as_bytes())
+            .and_then(|()| out.write_all(b"\n"))
+        {
+            Ok(()) => {
+                self.size += len;
+                self.pending += 1;
+                self.counters.written.fetch_add(1, Ordering::Relaxed);
+                self.counters.bytes.store(self.size, Ordering::Relaxed);
+            }
+            Err(_) => {
+                self.counters.errors.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+    }
+
+    fn flush(&mut self) {
+        if let Some(out) = self.out.as_mut()
+            && out.flush().is_err()
+        {
+            self.counters.errors.fetch_add(1, Ordering::Relaxed);
+        }
+        self.pending = 0;
+    }
+
+    fn rotate(&mut self) {
+        // Refuse before touching anything when a backup slot cannot take a
+        // file; the current file then keeps growing and no line is lost.
+        if !self.rotation_target_free() {
+            self.note_rotation_failure();
+            return;
+        }
+        self.flush();
+        // Windows refuses to rename a file that is still open.
+        self.out = None;
+        let backups = self.config.max_backups;
+        let moved = if backups == 0 {
+            std::fs::remove_file(&self.path).is_ok()
+        } else {
+            let oldest = backup_path(&self.path, backups);
+            let removed = !oldest.is_file() || std::fs::remove_file(&oldest).is_ok();
+            let mut shifted = removed;
+            if shifted {
+                for index in (1..backups).rev() {
+                    let from = backup_path(&self.path, index);
+                    if from.is_file()
+                        && std::fs::rename(&from, backup_path(&self.path, index + 1)).is_err()
+                    {
+                        shifted = false;
+                        break;
+                    }
+                }
+            }
+            shifted && std::fs::rename(&self.path, backup_path(&self.path, 1)).is_ok()
+        };
+        if !moved {
+            // Never truncate after a failed rename: reopen the same file and
+            // keep appending. The next event retries the rotation.
+            self.note_rotation_failure();
+            self.reopen_current();
+            return;
+        }
+        self.counters.rotations.fetch_add(1, Ordering::Relaxed);
+        self.size = 0;
+        self.counters.bytes.store(0, Ordering::Relaxed);
+        self.out = OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(true)
+            .open(&self.path)
+            .map(BufWriter::new)
+            .map_err(|_| {
+                self.counters.errors.fetch_add(1, Ordering::Relaxed);
+            })
+            .ok();
+    }
+
+    /// Every backup slot is either free or a regular file that a rename can
+    /// replace. A directory in the chain makes the rotation impossible.
+    fn rotation_target_free(&self) -> bool {
+        let backups = self.config.max_backups;
+        if backups == 0 {
+            return true;
+        }
+        (1..=backups).all(|index| {
+            let target = backup_path(&self.path, index);
+            !target.exists() || target.is_file()
+        })
+    }
+
+    fn note_rotation_failure(&mut self) {
+        self.counters
+            .rotation_failures
+            .fetch_add(1, Ordering::Relaxed);
+        self.counters.errors.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Reopen the current file for appending after a failed rotation.
+    fn reopen_current(&mut self) {
+        match OpenOptions::new().create(true).append(true).open(&self.path) {
+            Ok(file) => {
+                self.size = file.metadata().map(|meta| meta.len()).unwrap_or(self.size);
+                self.counters.bytes.store(self.size, Ordering::Relaxed);
+                self.out = Some(BufWriter::new(file));
+            }
+            Err(_) => {
+                self.counters.errors.fetch_add(1, Ordering::Relaxed);
+                self.out = None;
+            }
+        }
+    }
+}
+
+fn backup_path(path: &Path, index: usize) -> PathBuf {
+    let mut name = path.as_os_str().to_os_string();
+    name.push(format!(".{index}"));
+    PathBuf::from(name)
+}
+
+fn worker(path: PathBuf, config: JsonlSinkConfig, rx: Receiver<Msg>, counters: Arc<Counters>) {
+    let mut writer = Writer::open(path, config, counters);
+    while let Ok(msg) = rx.recv() {
+        if !writer.handle(msg) {
+            break;
+        }
+        // Drain the burst without blocking, then flush once for the batch.
+        while let Ok(msg) = rx.try_recv() {
+            if !writer.handle(msg) {
+                writer.flush();
+                return;
+            }
+        }
+        if writer.pending >= writer.config.flush_every {
+            writer.flush();
+        }
+    }
+    writer.flush();
+    if let Some(out) = writer.out.take() {
+        let _ = out.into_inner().map(|file| file.sync_all());
+    }
+}
+
+/// Append-only JSONL writer with a background thread.
+pub struct JsonlSink {
+    path: PathBuf,
+    tx: SyncSender<Msg>,
+    worker: Mutex<Option<JoinHandle<()>>>,
+    counters: Arc<Counters>,
+}
+
+impl JsonlSink {
+    /// Open (or create) `path` and start the writer thread.
+    pub fn open(path: impl AsRef<Path>, config: JsonlSinkConfig) -> std::io::Result<Self> {
+        let path = path.as_ref().to_path_buf();
+        // Fail fast when the file cannot be created; the thread only reports.
+        OpenOptions::new().create(true).append(true).open(&path)?;
+        let (tx, rx) = mpsc::sync_channel::<Msg>(config.queue_capacity.max(1));
+        let counters = Arc::new(Counters::default());
+        let worker_counters = counters.clone();
+        let worker_path = path.clone();
+        let worker = std::thread::Builder::new()
+            .name("obs-jsonl".to_string())
+            .spawn(move || worker(worker_path, config, rx, worker_counters))?;
+        Ok(Self {
+            path,
+            tx,
+            worker: Mutex::new(Some(worker)),
+            counters,
+        })
+    }
+
+    /// Queue one event. Returns `false` when the event was dropped (queue
+    /// full or sink closed); never blocks the caller.
+    pub fn write(&self, event: &ObsEvent) -> bool {
+        match self.tx.try_send(Msg::Event(event.clone())) {
+            Ok(()) => true,
+            Err(TrySendError::Full(_)) | Err(TrySendError::Disconnected(_)) => {
+                self.counters.dropped.fetch_add(1, Ordering::Relaxed);
+                false
+            }
+        }
+    }
+
+    /// Block until everything queued so far has been flushed to disk.
+    pub fn flush(&self) {
+        let (reply, wait) = mpsc::sync_channel(1);
+        if self.tx.send(Msg::Flush(reply)).is_ok() {
+            let _ = wait.recv();
+        }
+    }
+
+    /// Flush, stop the writer thread and wait for it.
+    pub fn close(&self) {
+        let _ = self.tx.send(Msg::Close);
+        let handle = self
+            .worker
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        if let Some(handle) = handle {
+            let _ = handle.join();
+        }
+    }
+
+    pub fn stats(&self) -> SinkStats {
+        self.counters.snapshot()
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for JsonlSink {
+    fn drop(&mut self) {
+        self.close();
+    }
+}
+
+impl std::fmt::Debug for JsonlSink {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("JsonlSink")
+            .field("path", &self.path)
+            .field("stats", &self.stats())
+            .finish()
+    }
+}
+
+/// Thread that copies a bus into a sink until stopped.
+pub struct SinkPump {
+    stop: Arc<AtomicBool>,
+    subscription: Arc<Mutex<Subscription>>,
+    sink: Arc<JsonlSink>,
+    worker: Option<JoinHandle<()>>,
+}
+
+impl SinkPump {
+    /// Start pumping every event retained by `bus` (from the oldest one).
+    pub fn start(bus: &EventBus, sink: Arc<JsonlSink>) -> Self {
+        let stop = Arc::new(AtomicBool::new(false));
+        let flag = stop.clone();
+        let subscription = Arc::new(Mutex::new(bus.subscribe()));
+        let cursor = subscription.clone();
+        let writer = sink.clone();
+        let worker = std::thread::Builder::new()
+            .name("obs-jsonl-pump".to_string())
+            .spawn(move || {
+                let mut subscription = cursor.lock().unwrap_or_else(PoisonError::into_inner);
+                while !flag.load(Ordering::Relaxed) {
+                    let batch = subscription.poll();
+                    if batch.is_empty() {
+                        // `next_timeout` advances the cursor, so the event it
+                        // returns must be written, never dropped.
+                        if let Some(event) = subscription.next_timeout(Duration::from_millis(50)) {
+                            writer.write(&event);
+                        }
+                        continue;
+                    }
+                    for event in &batch {
+                        writer.write(event);
+                    }
+                }
+            })
+            .expect("spawn observability pump");
+        Self {
+            stop,
+            subscription,
+            sink,
+            worker: Some(worker),
+        }
+    }
+
+    /// Stop pumping and wait for the thread.
+    ///
+    /// The caller drains once more after the thread is gone, so every event
+    /// emitted before this call is written, as long as the bus ring still
+    /// retains it. The sink's own `close` flushes what was queued.
+    pub fn stop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
+        let mut subscription = self
+            .subscription
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        for event in subscription.poll() {
+            self.sink.write(&event);
+        }
+    }
+}
+
+impl Drop for SinkPump {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}

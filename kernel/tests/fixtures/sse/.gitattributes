@@ -1,0 +1,2 @@
+# SSE records require an empty line as the event delimiter.
+*.sse text eol=lf whitespace=-blank-at-eof

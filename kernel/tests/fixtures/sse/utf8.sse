@@ -1,0 +1,14 @@
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","item_id":"msg_8","output_index":0,"content_index":0,"delta":"点击"}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","item_id":"msg_8","output_index":0,"content_index":0,"delta":"🙂好"}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","item_id":"msg_8","output_index":0,"content_index":0,"delta":"é"}
+
+event: response.completed
+data: {"type":"response.completed","response":{"status":"completed","usage":{"input_tokens":12,"output_tokens":6}}}
+
+data: [DONE]
+

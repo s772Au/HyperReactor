@@ -1,0 +1,157 @@
+# 语音控制面（P03 / G-08）
+
+本地可信语音前端把识别结果交给宿主时，有三种语义：一次 **Query**（把 bounded transcript 作为数据发给声明的 voice 外部通道的实际模型轮次）、一次 **Redirect**（只取消指定的、尚未提交的 voice 来源请求）和本地确定性的 **Stop**（不依赖模型、不等模型、不让新动作越过停止点）。真实麦克风/ASR 和任何 HTTP/回环端点都不在本任务的实现范围内；这里交付的是 Rust API、宿主状态机和测试。详见本文末尾的“范围与未验证项”。
+
+## 1. 信任边界与构造
+
+```rust
+use hyperreactor_kernel::voice::{VoiceGate, VoiceKind};
+
+let gate = VoiceGate::local(); // 可信本地 gate/embedder 进程内构造
+let q = gate.query(/*seq*/ 1, /*utterance_id*/ 100, "打开设置", Some(0.92), now_us)?;
+let r = gate.redirect(2, 101, &[100], now_us)?;
+let s = gate.stop(3, 102, Some("local safety"), now_us)?;
+match q.kind() { VoiceKind::Query => {}, _ => unreachable!() }
+# Ok::<(), hyperreactor_kernel::voice::VoiceError>(())
+```
+
+- `VoiceIndication` 的字段是私有的，只能经 `VoiceGate` 的 `query / redirect / stop` 构造；没有 `Deserialize`、`From<Value>` 或 JSON 解析入口。模型回复、页面事件、设备回执、SQL 行、signal payload 都只是文本/JSON 数据，不能构造出 `VoiceKind::Stop`，也不能调用宿主或句柄的 Rust API。
+- `VoiceGate` 是给可信本地语音前端/嵌入者的 capability 对象，不是网络协议类型。只有把语音前端本身放在可信边界内，这个保证才成立；不要把页面或模型提供的字符串直接交给 Rust 调用方。
+- 每个指示带严格递增的正 `seq`（由本地 gate 赋号）。宿主对同一 Host 实例要求 `seq > last_seq`；重放、乱序、0 都返回 `Rejected{reason:"sequence_replay"|"invalid_sequence"}`，不触碰队列/轮次。被 payload 校验拒绝的 seq 也已消耗；`voice.enabled=false` 时完全不进入状态机。
+- `utterance_id` 为正整数，是语音请求的稳定身份；`Redirect.supersedes` 引用这些 `utterance_id`。
+- `confidence` 可选，给出时必须是有限 `0.0..=1.0`；只随 payload 作为数据，不授予任何权限。
+- `at_us` 是本地语音事件的时间戳，仅作为数据随 payload 下发，不改变宿主 `now`/调度时钟。
+
+## 2. 宿主配置 `voice`
+
+`HostConfig.voice` 是宿主策略，不是 Trigger 的可编辑字段；模型或 trigger 配置的 self-edit 不能修改它。默认关闭，不改变既有 `kernel.admission.voice_rpm / voice_slots / voice_*` 预留语义。
+
+| 字段 | 缺省 | 约束 | 含义 |
+|---|---|---|---|
+| `voice.enabled` | `false` | bool | 关闭时 Query/Redirect/Stop 全部被拒绝，**无事件、无请求、不 estop**（包括跨线程句柄的 Stop 闩锁也会被忽略并清除） |
+| `voice.channel` | `"voice"` | 非空白、≤128 字节 | 保留给语音 Query 的外部通道名；必须与唯一 `rpm_class=voice` 模型 Trigger 的 `source.external.channel` 一致，或后者为 `*` / 空通配订阅 |
+| `voice.max_pending` | `8` | 1..=1024 | 尚未准入的 Query utterance 有界等待队列长度；新 utterance 满时明确拒绝 `queue_full`，不挤占普通槽 |
+| `voice.max_utterance_bytes` | `8192` | 1..=1048576 | 送进模型请求的 transcript 原始字节上限；超长按 UTF-8 字符边界截断并保留可解释信息 |
+
+配置解析仍是 `HostConfig::from_json_str / resolve / check`；非法字段路径为 `voice.enabled`、`voice.channel`、`voice.max_pending`、`voice.max_utterance_bytes`。字段表在 `docs/CONFIG.md`。
+
+## 3. 发言准入（Query）
+
+`Host::voice_indication(&mut self, indication, now) -> VoiceAck` 是正式宿主 API。
+
+**前置条件（任一不满足都不发模型请求，也不改变其他 Trigger 的额度）：**
+
+1. `HostConfig.voice.enabled` 为 true；否则 `Rejected("voice_disabled")`，无事件。
+2. `indication.kind()==Query` 时宿主未 estop；否则 `Rejected("estopped")`。
+3. 内核存在唯一、活的 voice binding：`Kernel::voice_binding()` 指向的 Trigger 必须仍有配置，且
+   - 管理 Ring 为 `reactor`（`wrong_ring` 拒绝；supervisor/system 上的 voice class 不被此入口使用）；
+   - `target.kind=llm`（`not_a_model_trigger` / `wrong_source`）；
+   - `source.kind=external`，且 `source.external.channel` 与 `voice.channel` 一致，或其为 `*`/空通配订阅；其他值 `wrong_channel`；
+   - 当前权限同时含 `fire`、`inference`、`commit`（分别 `no_fire` / `no_inference` / `no_commit`）；不因语音自动扩权。缺省 `triggers[].rights` 只有 fire/renew/commit，因此 voice Trigger 必须显式授予 `inference`。
+4. 准入仍走既有 kernel voice lane（`rpm_class=voice` 及 `admission.voice_rpm / voice_slots`）。普通并发槽全满时 voice 预留槽仍能启动；语音槽或语音 RPM 满时 Query 进入本队列等待，不占普通流量额度，也不会偷普通槽。
+
+**结果与队列：**
+
+- `Accepted`：轮次已由 `Kernel::deliver_external_to` 针对唯一 voice owner 生成并通过 `dispatch_turn` 启动；`ack.round` 给出 RoundId。voice 预留槽满/RPM 满时返回 `Queued{reason:"voice_slots"|"voice_rpm"|..., queue_len}`。
+- 若上一 voice 轮次已离开流式阶段但仍在 `Draining`/`Committing`（例如等待设备回执或异步归档提交），下一个 pending Query 会等到该轮提交/结束后的下一步再启动（此时 ack 可为 `Queued{reason:"voice_commit_pending"}`），避免用陈旧分支基点启动后继轮次；这只是等待，不占新额度。
+- `max_pending` 只计算尚未被准入的 utterance。队列满后的新 utterance 返回 `Rejected("queue_full")`；重复 `utterance_id` 或 partial 修订不占新槽。
+- 等待按 FIFO；释放 voice 槽（`admission_release_epoch` 前进）或真实退款时刻到达后，宿主在下一步/下一次 drive 的服务点重试。等待中的 Query 不是普通调度事件，不消耗普通配额；同一 pending utterance 不会因重复轮询而变成多个轮次。
+- **partial / 合并**：同一 `utterance_id` 的后续 Query 在它仍 pending（voice 槽/RPM 满而尚未准入）时只替换待发文本（用新 `seq`、可选更新 confidence），返回 `Updated`，**不再触发**第二个轮次；等到真正准入时使用最后一次文本。首个 Query 若立即获准，则它已成为真实轮次，之后的同 id 修订返回 `Duplicate`，不进入/修改已发出的请求，也不会重触发。第一版没有“显式 final”字段或中途流式改写；ASR 应在本地把 partial 合并到同一 id，并接受“开始即已固定”的边界。
+- 同 `utterance_id` 已经派发、已 supersede 或在有界去重历史内的重复 Query 返回 `Duplicate`，无新请求。去重历史有界（约 `max(32, 8*max_pending)`，最多 4096 个 id）；极久远的 id 不保证永久幂等，生产应使用单调/不复用的 utterance_id。
+- 空/仅空白 transcript 由 gate 拒绝；首条 Query 缺文本为 `missing_transcript`。长度按原始 UTF-8 字节计算；超限截断到 `max_utterance_bytes` 字符边界，ack/事件给 `text_bytes`、`original_bytes`、`truncated`。若配置上限小到截断后为空（如上限 1 字节而首字符是 3 字节汉字），返回 `Rejected("empty_after_limit")`，不派发空请求。gate 另设 1 MiB 的硬性构造上限 `transcript_too_large`。
+- 关闭/无 owner/错 ring/错通道/无 inference 等负例都保证 `transport.requests()==0`（测试覆盖）。
+
+**transcript 如何进入真实轮次：**
+
+- 承载通道仍是该 voice owner 的 External 模型轮次：`deliver_external_to` 只对 owner 投递这一个 channel event，订阅同 channel 的其他 Trigger 不被启动，也不会被记一次准入拒绝。
+- 请求仍按既定 Trigger/assembly 规则生成；此外宿主在该轮次的出站模型请求 `input` 末尾追加一个普通 user `input_text` item，其内容是一个紧凑 JSON 数据值：
+
+```json
+{"voice_query":{"utterance_id":100,"seq":1,"text":"打开设置","at_us":10000000,"truncated":false,"original_bytes":12,"confidence":0.92}}
+```
+
+- `text` 已被 JSON 转义，始终是数据；宿主从不把 transcript 当 intent、tool call、权限、trigger 配置或 Stop 解析。它不携带任何 rights，不能改变权限/准入/触发；模型即便被文本提示诱导，也仍要经既有内核动作权限和策略检查，不能伪造 `VoiceIndication`。
+- 该 payload 只进入这一个出站请求，不写入 commit suffix、归档/history、事件总线、日志持久化或磁盘；其中事件只含 id/字节数/是否截断。重启新 Host 不会恢复旧请求或旧 transcript。
+- 轮次完成按既有模型轮次/提交/取消/设备回执路径；语音不改变它们的语义。
+
+## 4. Redirect：只取消点名的 voice 来源未提交轮次
+
+`gate.redirect(seq, utterance_id, &[target_utterance_ids], at_us)`；`supersedes` 是此前 Query 的 `utterance_id` 列表，非空且 ≤64 项（gate 校验）。`Host::voice_indication(Redirect)`：
+
+- 输入 ids 去重并保持顺序。
+- 若 id 在未准入 pending 队列：从队列移除，计入 ack `superseded`；若它是当前队首等待，清掉等待记账。已知 id 保持去重状态，之后同 id 的 Query 是 `Duplicate`，不能再次触发。
+- 若 id 是仍活着的 voice-origin 模型轮次且尚未结束：只对该轮调用既有 `llm::cancel_round(..., "voice_redirect", now)`；若轮次处在尚未进入 llm_rounds 的准备阶段（例如归档写等待），则对该 id 走 `fail_round("voice_redirect")`。轮次通过既有取消路径结束：已派发效果按既有规则至多一次（开始过的为 unknown，不再重放），未开始的排队动作被撤回；产生既有 `round.aborted{reason:"voice_redirect"}`，绝不产生该轮的 `round.committed`。迟到的模型回复不会复活/重放。
+- 已被取消、已完成/已提交、未知、重复出现的 id，以及别的 Trigger 的 RoundId/非 voice 轮次、其他来源动作：全部无效果，只列入 ack `ignored`。宿主只在自己的 `voice_rounds` 映射和带 voice payload 标记的轮次上取消，绝不按调用者给的裸 RoundId 取消普通轮次；没有“越权取消其他 Trigger”的路径。
+- 一个 Redirect 混合有效和无效 id 时，逐个处理有效项，无效项仅忽略；不产生新的模型请求。`voice.redirected` 事件记录 `superseded / ignored / cancelled_rounds`，不含 transcript。
+- **自动定向后续发言未实现**：`Redirect` 类型只有 `supersedes`，没有新文本或自动生成 Query 的字段；第一版语义纯粹是取消/失效指定 voice 请求，由可信前端之后自行提交一个新的 Query（新 `utterance_id`）。不要把它当作“改指令后自动重跑”。
+
+## 5. Stop：本地确定性紧停
+
+`VoiceGate::stop(seq, utterance_id, reason: Option<&str>, at_us)`。`reason` 只是本地备注（≤256 字节），不改变 estop 原因码。
+
+- **不需要模型权限**：一旦 `voice.enabled=true`，Stop 分支在 sequence 校验后立即处理，不检查 voice owner 是否存在、Ring、channel、inference/fire/commit，不排队 admission，不等 LLM/程序/设备回执，不发送任何模型请求。仍要求单调序号，防止旧 Stop 重放。
+- 直接 `Host::voice_indication(Stop, now)` 同步调用既有 estop 路径（原因码固定 `"voice_stop"`）。跨线程句柄的 Stop 先置原子闩锁；宿主在 `step`/`deliver`/`drive` 一开始先消费，模型中（llm start 的 refesh/assembly 前后）、预卷 plan/poll、runner、最终 `dispatch_effects` 前再检查同一原子标志；一旦置位立即 `estop_with_source("voice_stop", "voice")` 并跳过后续新工作/动作派发。结果：已在途的模型请求被取消；未派发动作在到达设备前被撤回；已经到达设备的动作仍遵循原有“至多一次/开始后 unknown”语义，不重放。
+- Stop 共用既有 `Host::estop`：清视图/候选/预卷/排队程序与待准入；`llm::cancel_all` / `macro_host::cancel_all` / `bridge.estop`；取消 runner、释放/撤回 held inputs、发设备 estop；每轮既有终态只结算一次。之后 Host 为持续 estopped，只结算余下回执；队列、映射和 pending voice payload 全部清除。
+- 事件：既有 `EventKind::Estop`，`data.reason="voice_stop"`、`data.source="voice"`（由 voice 发起的第一次停止）；仅 voice 发出时额外发 `voice.stopped` 观测事件。`Host::estop(reason)` 的其他调用方（panel/adapter/公开 API）仍生成 `source:"host"`，原 semantics 不变。
+- **幂等、多来源只结算一次**：同一轮在 voice Stop 后再次 Stop，或 adapter/panel 先 `estop`，Host 的 `estopped` 早退保护保证只有一个 Estop 事件、一次设备 estop、每轮一个 `round.aborted`、零 `round.committed`。voice ack 区分 `Stopped`（本次由 voice 触发第一次）和 `AlreadyStopped`（宿主已停止）；多个并发 Stop 句柄请求在第一次之后无额外结算。停止后新的 Query/Redirect 被 `Rejected("estopped")`，不再发请求/事件动作。
+- 跨线程 `VoiceControlHandle` 的 Stop 闩锁是 `AtomicBool`，不占非 Stop 邮箱容量；设置时也调用既有 `StopHandle::wake()` 唤醒 `Host::run` 的等待（设备泵/transport/面板共用同一 wake）。若进程长期不调用 `step/drive/deliver/run`，闩锁保留到下一次服务点，不会在别的线程触碰 `&mut Host`。
+
+## 6. 跨线程 `VoiceControlHandle`
+
+```rust
+let control = host.voice_control_handle(); // Clone + Send; 不借用 Host
+let gate = VoiceGate::local();
+std::thread::spawn(move || {
+    let ind = gate.stop(1, 1, Some("local safety"), now).unwrap();
+    let _ = control.submit(ind);        // Stop → 原子闩锁 + wake
+    // control.request_stop();          // 或直接请求
+    // control.send(gate.query(...).unwrap()) // Query/Redirect → 有界邮箱
+});
+host.run(); // 被 wake，下一次 step 一开始消费 Stop 并 estop
+```
+
+- `VoiceControlHandle::submit / send` 接受 gate 构造的 `VoiceIndication`。`Stop` 永远只置原子闩锁并 wake（即使非 Stop 邮箱满也接受）；`Query / Redirect` 进一个容量 64 的 `Mutex<VecDeque>` 邮箱，满时返回 `VoiceSendError::MailboxFull`（调用线程可自行丢弃/重试），入队后 wake。只有持有 `&mut Host` 的拥有者线程才能消费邮箱、改变轮次。
+- `request_stop()/stop()`：设置闩锁并 wake，返回是否从 false 变为 true（幂等提示，不是“estop 已结算”确认）；`wake()` 仅唤醒宿主等待。
+- 句柄是给可信本地 sidecar/embedder 的进程内 Rust API。页面的 JS、模型输出、signal 数据没有指向该句柄的调用路径；宿主也没有新增未经认证的 HTTP/回环语音端点。**`hr-host` 二进制没有接入真实麦克风/ASR/sidecar**，没有真实后端向它投递数据；本任务不验证真实 ASR 识别质量、音频生命周期、噪声/置信度校准、网络回环认证或跨进程时延。
+- 重启语义：voice 队列、去重表、known ids、闩锁/邮箱均在 Host 内存中，不写归档/配置/磁盘，也不由 HostConfig 恢复；新 Host 从空队列/空已知 id 开始。旧的宿主停止不会阻止新 Host 按配置启动。
+
+## 7. 事件与 ack 摘要（均不含 transcript 原文）
+
+| 事件 | 何时 | data 关键字段 |
+|---|---|---|
+| `voice.query` | Query 获准并启动真实轮次 | status=started, seq, utterance_id, round, channel, bytes, original_bytes, truncated |
+| `voice.queued` | Query 因 voice 槽/RPM 等准入原因等待 | seq, utterance_id, reason, queue_len, channel 等 |
+| `voice.query.updated` | pending partial 只替换文本 | seq, utterance_id, bytes, original_bytes, truncated, queue_len |
+| `voice.query.duplicate` | 重复/迟到 partial 被忽略 | seq, utterance_id, queue_len |
+| `voice.rejected` | 启用状态下 malformed/负权限/队列满/estopped 等 | seq(若有), utterance_id(若有), reason |
+| `voice.redirected` | 有效 Redirect 被处理（即使全 ignored） | seq, utterance_id, superseded, ignored, cancelled_rounds, reason=voice_redirect |
+| `voice.stopped` | voice 发起的第一次 Stop 已生效 | reason=voice_stop, detail(本地备注或 null) |
+| `EventKind::Estop` | 同上（既有事件） | reason=voice_stop, source=voice, media_inflight |
+
+`VoiceAck` 字段：`seq, utterance_id, kind, reason, round, queue_len, text_bytes, original_bytes, truncated, superseded, ignored`；`kind` 为 `Accepted / Queued / Updated / Duplicate / Redirected / Stopped / AlreadyStopped / Rejected`，`accepted()` 对非 Rejected 为 true（Duplicate/AlreadyStopped 表示幂等 no-op，阅读 ack.kind 判断实际效果）。Ack 不携带 transcript。`voice.enabled=false` 时直接返回 `Rejected("voice_disabled")`，不发任何事件、不写队列/状态。
+
+## 8. 边界/已知限制
+
+- **真实 ASR/麦克风、音频权限、回环/跨进程 sidecar 端点未实现、未验证**；当前是纯 Rust 本地 API 与宿主状态机测试。
+- **Redirect 不自动生成后续发言**；只取消指定 pending/活跃未提交 voice 请求。
+- Partial 只有在 utterance 尚未准入时合并；已启动轮次的迟到修订是 Duplicate，不会修改已发请求；没有 final 标志，也没有“听到一半才停止”的模型层自动打断（本地 Stop 是整机紧停）。
+- transcript 仅作为模型输入数据；不负责检测模型层面的 prompt injection，也不会为语音内容扩权。
+- 去重历史有界；极久远且已淘汰的 utterance_id 不保证永久幂等。
+- `max_utterance_bytes` 只界定 transcript 文本本体；JSON 封装/转义和其余模型上下文的 token 预算仍按既有模型预算/assembler 规则。只有 `max_pending` 内的 voice Query 会占用队列；事件里不会出现 transcript 原文。
+- `Host::voice_indication(Query)` 立即尝试启动一个真实 voice 轮次（与 `Host::deliver` 的 external event 一样）；它不自己调用完整 `drive` 来泵后续设备/程序，拥有者仍需按通常方式调用 `step/run`。
+- Stop 的原子闩锁是进程内协作式紧停：它不阻止可信本地代码直接调用与 voice 无关的模型 API；所有正式 `Host` 入口的长步骤检查点都由宿主状态机执行。
+
+## 9. 测试与验收映射
+
+`kernel/src/voice.rs` 的纯单测覆盖：gate 私有/受检构造、空文本/非法置信度/序号、UTF-8 截断、有界队列、partial 单触发合并、去重/重放、清除后不复活。`kernel/tests/voice_control.rs` 用正式 `HostConfig` JSON + `resolve/register` + 手工 model transport + `RecordingDevice` 覆盖：
+
+- 默认关闭/disabled：无事件、无请求、Stop 不 estop（含跨线程句柄）；
+- 普通并发槽全占时 voice 预留槽仍起真实轮次，transcript 有界数据只在该 voice 轮次请求里，普通 Trigger 不受影响；
+- pending 队列有界、partial 更新只发一次、截断与 ack/事件解释、重复/过时序号、重启不恢复；
+- 无 owner/错 ring/错 channel/无 inference 的负例均零请求，Stop 无模型权限仍成功；
+- 跨线程 Stop 在模型等待期间唤醒 `Host::run`，清空待准入队列，零新请求/新动作，transport 被取消，唯一 `Estop{reason:voice_stop,source:voice}`，每轮一个 aborted、零 committed；重复 Stop/之后 panel/adaptor estop 只结算一次；迟到回复不复活；
+- held device act 被释放/取消而不重放，设备只收到一次 voice estop；
+- Redirect 只取消点名活跃 voice 轮/待准入 utterance，其他 Trigger 正常提交，未知/重复/越界 id 仅 ignored，Cancelled 后代 late result 不复活；
+- 新 Host 不恢复 pending/known 状态。
+
+这里只覆盖控制面，未验证实际麦克风和语音识别。

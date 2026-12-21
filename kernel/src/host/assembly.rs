@@ -1,0 +1,2099 @@
+//! Input assembly of a model round.
+//!
+//! A round sends the immutable checkpoint prefix the kernel already holds plus
+//! an ordered suffix built from the configuration snapshot: text blocks, the
+//! capture blocks the host prepared, timing, tool menus, action receipts, SQL
+//! results and program output. The tool catalog and the model parameters come
+//! from the same snapshot. Nothing here captures, encodes or waits: a block
+//! that is not ready is reported, never invented.
+//!
+//! Budget rules (`docs/BUDGET.md`): the request is estimated before it is
+//! sent. A request over its window is never trimmed silently. Compaction that
+//! would edit the committed history needs an authorization this round does not
+//! hold, so it is planned and reported, never executed; what the host may do
+//! is degrade its own suffix — drop the oldest unpinned images, then cut the
+//! oldest blocks by cumulative cost — and say so. A request that still does
+//! not fit is refused with the reason.
+//!
+//! Owned by task T05. See `docs/ARCHITECTURE.md` section 6 and `docs/HOST-LLM.md`.
+use super::{Host, round::RoundState};
+use crate::{
+    budget::{
+        self, BudgetReport, CompactionPolicy, Detail, HistoryShape, ImageShape, Item, ModelLimits,
+        Part, RequestShape, Role, Segment, ToolShape,
+    },
+    contract::{
+        TriggerConfig,
+        config::{BlockKind, TargetKind},
+    },
+    inference::Protocol,
+    prompt::{self, Block, CachePoint, Feed, Kind, Recipe, Sample},
+    timing::{ImageLoad, Timing},
+    transport::{InputModality, ModelCapabilities, ModelRequest},
+};
+use crate::media::frame::Annotation;
+use serde_json::{Value, json};
+use std::collections::{BTreeSet, HashMap};
+use std::sync::Arc;
+
+/// One image a feed prepared for a round.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PreparedImage {
+    /// Data URL or provider URL the request carries.
+    pub url: String,
+    pub width: u32,
+    pub height: u32,
+    /// A pinned image is never dropped by the budget.
+    pub pinned: bool,
+    /// Host monotonic microseconds the frame was captured at.
+    pub captured_us: u64,
+    /// What the image shows: the base region and every overlay, as generated
+    /// with the image. They travel with the image only while it is present.
+    pub annotations: Vec<Annotation>,
+}
+
+/// What one feed contributes to the suffix of a round.
+#[derive(Debug, Clone, PartialEq)]
+pub enum PreparedSample {
+    Images(Vec<PreparedImage>),
+    Text(String),
+    /// Audio clips (URLs or data URLs) prepared for an `audio` block.
+    Audio(Vec<String>),
+}
+
+/// One prepared block, keyed by the feed id the recipe binds.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PreparedBlock {
+    pub feed: u32,
+    pub sample: PreparedSample,
+    /// Host monotonic microseconds the block became ready.
+    pub prepared_us: u64,
+    /// Scene generation the block was prepared under.
+    pub generation: u64,
+}
+
+/// The blocks the host has ready for upcoming rounds. Pre-roll (T04) and the
+/// video wiring (T06) fill it; a model round only reads it.
+#[derive(Debug, Default)]
+pub struct PreparedInputs {
+    // Shared immutable snapshots: a round may capture one cheaply so its
+    // committed suffix can be materialized later without deep-cloning image
+    // URLs on the assembly/request hot path.
+    blocks: Vec<Arc<PreparedBlock>>,
+}
+
+impl PreparedInputs {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Replace the block of one feed.
+    pub fn install(&mut self, block: PreparedBlock) {
+        self.blocks.retain(|b| b.feed != block.feed);
+        self.blocks.push(Arc::new(block));
+    }
+
+    pub fn get(&self, feed: u32) -> Option<&PreparedBlock> {
+        self.blocks.iter().find(|b| b.feed == feed).map(|b| b.as_ref())
+    }
+
+    /// Every block of this store, in insertion order.
+    pub fn blocks(&self) -> impl ExactSizeIterator<Item = &PreparedBlock> {
+        self.blocks.iter().map(|b| b.as_ref())
+    }
+
+    pub fn clear(&mut self) {
+        self.blocks.clear();
+    }
+
+    pub fn len(&self) -> usize {
+        self.blocks.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.blocks.is_empty()
+    }
+
+    /// Drop every block prepared under an older scene generation.
+    pub fn drop_before(&mut self, generation: u64) -> usize {
+        let before = self.blocks.len();
+        self.blocks.retain(|b| b.generation >= generation);
+        before - self.blocks.len()
+    }
+}
+
+/// The blocks one round may read: what pre-roll delivered to this round
+/// first, then what a caller staged on the host (`Host::prepared_mut`).
+/// A block of another Trigger, another configuration version or another
+/// deadline never reaches this view.
+pub struct RoundInputs<'a> {
+    delivered: &'a PreparedInputs,
+    staged: &'a PreparedInputs,
+    /// Scene generation of this round: trusted staged blocks prepared for
+    /// another scene are not part of this view.
+    scene_generation: u64,
+}
+
+impl<'a> RoundInputs<'a> {
+    pub fn new(delivered: &'a PreparedInputs, staged: &'a PreparedInputs, scene_generation: u64) -> Self {
+        Self { delivered, staged, scene_generation }
+    }
+
+    /// The block of one recipe feed.
+    pub fn get(&self, feed: u32) -> Option<&'a PreparedBlock> {
+        self.delivered
+            .get(feed)
+            .or_else(|| self.staged.get(feed).filter(|block| block.generation == self.scene_generation))
+    }
+
+    /// Cheap Arc snapshot of one feed's block under the usual precedence/freshness rules.
+    fn get_shared(&self, feed: u32) -> Option<Arc<PreparedBlock>> {
+        self.delivered
+            .blocks
+            .iter()
+            .find(|b| b.feed == feed)
+            .or_else(|| self.staged.blocks.iter().find(|b| b.feed == feed && b.generation == self.scene_generation))
+            .cloned()
+    }
+
+    /// Every block this round may read.
+    pub fn blocks(&self) -> impl Iterator<Item = &'a PreparedBlock> {
+        let generation = self.scene_generation;
+        self.delivered
+            .blocks()
+            .chain(self.staged.blocks().filter(move |block| block.generation == generation))
+    }
+
+    /// Cheap immutable snapshots of the blocks this round may read.
+    fn shared_blocks(&self) -> impl Iterator<Item = &'a Arc<PreparedBlock>> + 'a {
+        let generation = self.scene_generation;
+        self.delivered.blocks.iter().chain(
+            self.staged.blocks.iter().filter(move |block| block.generation == generation),
+        )
+    }
+
+    /// Whether this recipe feed resolves to a trusted staged block (no
+    /// delivered block of this round), under the current scene generation.
+    pub fn staged_only(&self, feed: u32) -> bool {
+        self.delivered.get(feed).is_none()
+            && self
+                .staged
+                .get(feed)
+                .is_some_and(|block| block.generation == self.scene_generation)
+    }
+}
+
+
+/// Whether a trusted staged capture block fits the feed policy this host can
+/// verify without the capture pipeline: default geometry and raw encoding,
+/// scene DPR 1.0, and fresh `latest` timestamps. Frame budgets stay with the
+/// capture-budget/compaction path and are not bounded here.
+pub(crate) fn staged_capture_valid(
+    feed: &crate::contract::config::FeedSpec,
+    images: &[PreparedImage],
+    now: u64,
+    scene_dpr: f64,
+) -> bool {
+    let default_scale = crate::contract::config::Scale::default();
+    let default_detail = crate::contract::config::Detail::default();
+    let Some(latest) = feed.window.latest.as_ref() else {
+        return false;
+    };
+    let max_age_us = latest.max_age_ms.saturating_mul(1000);
+    feed.roi.is_none()
+        && feed.scale == default_scale
+        && feed.formats.len() == 1
+        && feed.formats[0] == "raw"
+        && feed.quality == 90
+        && feed.detail == default_detail
+        && scene_dpr == 1.0
+        && !images.is_empty()
+        && images.iter().all(|image| {
+            image.captured_us <= now
+                && now.saturating_sub(image.captured_us) <= max_age_us
+        })
+}
+
+/// The configuration id of a recipe feed. The kernel numbers a capture feed
+/// with `prompt::CAPTURE_FEED_ID_OFFSET` so that it cannot collide with the
+/// position of an input block; the operator knows the id the configuration
+/// carries, so reports and notes name that one.
+pub fn config_feed_id(recipe_id: u32) -> u32 {
+    if recipe_id & crate::prompt::CAPTURE_FEED_ID_OFFSET != 0 {
+        recipe_id & !crate::prompt::CAPTURE_FEED_ID_OFFSET
+    } else {
+        recipe_id
+    }
+}
+
+/// The recipe id of a capture feed of a configuration.
+pub fn capture_feed_key(config_id: u32) -> u32 {
+    config_id | crate::prompt::CAPTURE_FEED_ID_OFFSET
+}
+
+/// The recipe id of an input block feed of a configuration: the position of
+/// the block, with the signal offset when the block reads a signal.
+pub fn block_feed_key(position: usize, spec: &crate::contract::config::BlockSpec) -> u32 {
+    use crate::contract::config::BlockKind;
+    let id = position as u32;
+    match spec.kind {
+        BlockKind::Program | BlockKind::Receipts | BlockKind::Sql
+            if spec.source.as_deref() == Some("signal") =>
+        {
+            id | crate::prompt::SIGNAL_FEED_ID_OFFSET
+        }
+        _ => id,
+    }
+}
+
+/// Whether a recipe feed reads the payload of the signal that woke the round.
+pub fn is_signal_feed(recipe_id: u32) -> bool {
+    recipe_id & crate::prompt::SIGNAL_FEED_ID_OFFSET != 0
+        && recipe_id & crate::prompt::CAPTURE_FEED_ID_OFFSET == 0
+}
+
+/// One observable degradation of the suffix.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Degradation {
+    /// The capture budget dropped images of one feed.
+    ImageBudget {
+        feed: u32,
+        dropped: usize,
+        reason: String,
+    },
+    /// History edits that would fit the window need an authorization; they were
+    /// planned and not executed.
+    CompactionDeferred { steps: usize, reason: String },
+    /// The suffix was cut by cumulative cost.
+    SuffixTruncated {
+        dropped_parts: usize,
+        tokens: u64,
+        reason: String,
+    },
+    /// A block's modality is not supported by the selected route; the block
+    /// was omitted and explained in the suffix.
+    UnsupportedModality {
+        block: u32,
+        modality: &'static str,
+        reason: String,
+    },
+}
+
+impl Degradation {
+    pub fn reason(&self) -> &str {
+        match self {
+            Self::ImageBudget { reason, .. }
+            | Self::CompactionDeferred { reason, .. }
+            | Self::SuffixTruncated { reason, .. }
+            | Self::UnsupportedModality { reason, .. } => reason,
+        }
+    }
+}
+
+/// Why a round could not be assembled. Every variant is a reason a round is
+/// failed with; none of them sends a request.
+#[derive(Debug, Clone, PartialEq)]
+pub enum AssemblyError {
+    /// The kernel refused to build the request for this turn.
+    Denied,
+    /// The turn carries no recipe: no prefix is bound to the instance.
+    NoRecipe,
+    /// A feed has no prepared block.
+    MissingInput { feed: Option<u32> },
+    /// The round's only observation source has no frame at all.
+    NoObservation { feed: Option<u32> },
+    /// An audio block; no encoder is wired.
+    UnsupportedAudio,
+    /// A feed resolved to the wrong kind of sample.
+    WrongKind,
+    /// Even after the allowed degradation the request does not fit.
+    OverBudget {
+        over_by: u64,
+        fixed_tokens: u64,
+        blockers: Vec<String>,
+    },
+    /// The request does not fit, but a compaction plan over committed history
+    /// would bring it inside the window. Executing the plan needs the
+    /// history-edit authorization of the Trigger: the host records the plan
+    /// and, only when `Host::authorize_compaction` was called for it, applies
+    /// the steps as new immutable archive nodes and assembles the same round
+    /// again. No over-budget request is sent and no extra model call is made.
+    CompactionRequired {
+        plan: crate::budget::CompactionPlan,
+    },
+    /// No model transport is configured.
+    NoModel,
+    /// The route cannot accept a block's modality, or its configuration chose
+    /// to reject unsupported content. Nothing was sent.
+    UnsupportedModality {
+        block: u32,
+        modality: &'static str,
+        route: String,
+        reason: String,
+    },
+    /// The transport or its provider rules refused the resolved provider,
+    /// model, effort or output cap before a stream was opened. Nothing was
+    /// sent and no other route was tried.
+    RouteRejected(String),
+    /// An accepted ephemeral view could not be delivered exactly as requested
+    /// (missing frames, a short window, or a budget that would alter it). The
+    /// round fails without a request and never falls back to the old recipe.
+    ViewUnavailable { reason: String },
+}
+
+/// What one round sends.
+#[derive(Debug)]
+pub struct Assembled {
+    pub request: ModelRequest,
+    /// Number of content blocks in the trailing user message the request
+    /// carries. Only this count is needed by round.assembled; keeping a second
+    /// owned copy of a multi-megabyte image suffix here forced a deep clone of
+    /// every image URL on each round.
+    pub suffix_blocks: usize,
+    /// What the branch commits: the trailing user message for an ordinary
+    /// round; for a round that carried an ephemeral view, the same suffix
+    /// without the view images (and their notes) plus a short omission note.
+    pub commit_suffix: Option<CommitSuffix>,
+    /// Raw image load of the suffix, for the latency bucket.
+    pub image_load: ImageLoad,
+    pub report: BudgetReport,
+    pub degradations: Vec<Degradation>,
+    /// Feeds that had no frame; the request says so in a text block.
+    pub missing: Vec<u32>,
+    pub model: String,
+    pub provider: String,
+}
+
+/// What a completed round commits as its trailing user message. Built from
+/// the final suffix parts, but image data URLs are not deep-cloned during
+/// assembly: each entry keeps a cheap Arc snapshot of the immutable prepared
+/// block it came from and materializes an independent owned `Value` only at
+/// history commit time. Ephemeral view images are never in the plan, matching
+/// the previous shorter-commit behavior. Materialization always clones URL
+/// strings into fresh Values, so outgoing requests, history/CachePoints and
+/// prepared stores never alias mutable data.
+#[derive(Debug, Clone)]
+pub struct CommitSuffix {
+    entries: Vec<CommitEntry>,
+}
+
+#[derive(Debug, Clone)]
+enum CommitEntry {
+    Text { text: String },
+    Audio { url: String },
+    PreparedImage { source: Arc<PreparedBlock>, image_index: usize, note: Option<String> },
+    LiteralImage { url: String, note: Option<String> },
+}
+
+impl CommitSuffix {
+    fn from_parts<'a>(parts: impl IntoIterator<Item = &'a SuffixPart>, omission_note: Option<&str>) -> Option<Self> {
+        let mut entries = Vec::new();
+        for part in parts {
+            match part {
+                SuffixPart::Text { text, .. } => entries.push(CommitEntry::Text { text: text.clone() }),
+                SuffixPart::Notice { .. } => {}
+                SuffixPart::Audio { url } => entries.push(CommitEntry::Audio { url: url.clone() }),
+                SuffixPart::Image { url, annotations, origin, .. } => {
+                    let note = annotation_text(annotations);
+                    match origin {
+                        Some(origin) => entries.push(CommitEntry::PreparedImage {
+                            source: Arc::clone(&origin.source), image_index: origin.image_index, note,
+                        }),
+                        None => entries.push(CommitEntry::LiteralImage { url: url.clone(), note }),
+                    }
+                }
+            }
+        }
+        if let Some(note) = omission_note {
+            entries.push(CommitEntry::Text { text: note.to_owned() });
+        }
+        if entries.is_empty() { None } else { Some(Self { entries }) }
+    }
+
+    /// Produce the independent owned history message at commit time.
+    pub fn materialize(&self) -> Option<Value> {
+        let mut content = Vec::with_capacity(self.entries.len());
+        for entry in &self.entries {
+            match entry {
+                CommitEntry::Text { text } => content.push(json!({"type":"input_text","text":text})),
+                CommitEntry::Audio { url } => content.push(prompt::audio_part(url.clone())),
+                CommitEntry::PreparedImage { source, image_index, note } => {
+                    let PreparedSample::Images(images) = &source.sample else {
+                        return None;
+                    };
+                    let image = images.get(*image_index)?;
+                    content.push(prompt::image_part(image.url.clone()));
+                    if let Some(text) = note {
+                        content.push(json!({"type":"input_text","text":text}));
+                    }
+                }
+                CommitEntry::LiteralImage { url, note } => {
+                    content.push(prompt::image_part(url.clone()));
+                    if let Some(text) = note {
+                        content.push(json!({"type":"input_text","text":text}));
+                    }
+                }
+            }
+        }
+        Some(prompt::user_message(content))
+    }
+}
+
+/// Smallest legacy `define` call (one low-risk click step). Kept next to the
+/// tool schema so the model can form a valid call from the request alone.
+pub const DEFINE_LEGACY_EXAMPLE: &str =
+    r#"{"target":"T2","code":"A","steps":[{"click":{"x":10,"y":20}}]}"#;
+/// Smallest rich `define` call: a valid MacroDef, a character binding for T2
+/// and the grant that follows it. The schema description carries this compact
+/// sample; tests deserialize it into `MacroDef` to keep it valid.
+pub const DEFINE_RICH_EXAMPLE: &str = r#"{"macro":{"id":"click_t2","version":1,"name":"click T2","description":"one click","owner":"T1","ring":"supervisor","params":[],"returns":"bool","steps":[{"id":"c","after":[],"rights":["hid"],"body":{"kind":"effect","op":"click","args":{"x":10,"y":20},"resources":["hid"],"high_risk":false}},{"id":"done","after":["c"],"rights":[],"body":{"kind":"return","value":true}}],"effects":{"actions":["click"],"resources":["hid"],"max_effects":1,"allow_high_risk":false},"data_scope":{"services":[],"origins":["https://example.com"],"denied_origins":[],"read_only":false},"budget":{"max_model_rounds":0,"max_program_calls":0,"max_effects":1,"max_wall_ms":2000,"max_steps":8},"lifetime":{"ttl_ms":600000,"max_invocations":100},"required_rights":["hid"]},"bind":{"target":"T2","code":"A"},"grant":["T2"]}"#;
+
+/// The core tool catalog of a Functions prefix: the management language and
+/// the unified command mode of `docs/PROTOCOLS.md` section 3.1.
+pub fn core_tools() -> Vec<Value> {
+    let object = |properties: Value, required: &[&str]| {
+        json!({
+            "type": "object",
+            "properties": properties,
+            "required": required,
+            "additionalProperties": false,
+        })
+    };
+    let point_or_id = json!({
+        "x": {"type": "integer"},
+        "y": {"type": "integer"},
+        "id": {"type": "integer", "minimum": 1},
+    });
+    let text_only = object(json!({"text": {"type": "string"}}), &["text"]);
+    let define_description = format!(
+        "Publish a macro for a Trigger. Legacy shape: {} (steps is a list of single-operation objects such as {{\"click\":{{\"x\":10,\"y\":20}}}} or {{\"signal\":{{\"to\":\"T3\",\"payload\":{{}}}}}}; omit steps to withdraw the character). A legacy step may add \"after\":[0,...] listing zero-based indexes (or ids like \"s0\") of steps that must succeed first; without `after` steps are independent and may run in parallel, and a dependent step is skipped if its prerequisite fails or is uncertain. A signal step succeeding only means the signal was delivered, not that its receiver finished; use a program step when you need its reply. Rich shape: {{\"macro\":<MacroDef>,\"bind\":{{\"target\":\"T2\",\"code\":\"A\"}},\"grant\":[\"T2\"]}}. Use the rich shape for ids, outputs, branches, parameters or any other field the legacy shape cannot express. Only the publisher\'s Ring decides whether this tool is offered; a publish still needs the publisher to hold every right the steps require.",
+        DEFINE_LEGACY_EXAMPLE
+    );
+    let rich_macro_description = format!(
+        "Rich MacroDef object. Minimal valid example: {}",
+        DEFINE_RICH_EXAMPLE
+    );
+    let mut tools = vec![
+        crate::harness::schema(),
+        tool("click", "Click a point or a numbered object.", object(point_or_id.clone(), &[])),
+        tool("dblclick", "Double-click a point or a numbered object.", object(point_or_id.clone(), &[])),
+        tool("move", "Move the pointer.", object(json!({
+            "x": {"type": "integer"}, "y": {"type": "integer"},
+            "id": {"type": "integer", "minimum": 1},
+            "restore": {"type": "boolean"},
+        }), &[])),
+        tool("drag", "Drag from a numbered object to a point.", object(point_or_id.clone(), &[])),
+        tool("scroll", "Scroll by \"dx,dy\" at a point or a numbered object.", object(json!({
+            "x": {"type": "integer"}, "y": {"type": "integer"},
+            "id": {"type": "integer", "minimum": 1},
+            "text": {"type": "string"},
+        }), &[])),
+        tool("hover", "Hover a point or a numbered object.", object(point_or_id.clone(), &[])),
+        tool("fill", "Fill the focused element, or a numbered object.", object(json!({
+            "id": {"type": "integer", "minimum": 1},
+            "text": {"type": "string"},
+        }), &["text"])),
+        tool("press", "Press and release a key by name.", text_only.clone()),
+        tool("key_down", "Hold a key down by name.", text_only.clone()),
+        tool("key_up", "Release a key by name.", text_only.clone()),
+        tool("hold_key", "Hold a key by name.", text_only.clone()),
+        tool("hold_button", "Hold a mouse button: left, right, middle, x1, x2.", text_only.clone()),
+        tool("focus", "Focus a window.", object(json!({
+            "window": {"type": "integer"},
+            "restore": {"type": "boolean"},
+        }), &["window"])),
+        tool("virtual_click", "Click inside a virtual window.", object(json!({
+            "window": {"type": "integer"},
+            "x": {"type": "integer"},
+            "y": {"type": "integer"},
+        }), &["window", "x", "y"])),
+        tool("speak", "Speak text.", text_only.clone()),
+        tool("display", "Show text on the HUD.", text_only.clone()),
+        tool("announce", "Speak and show text.", text_only.clone()),
+        tool("capture", "Capture the current view.", object(json!({}), &[])),
+        tool("view", "Choose the observation for this Trigger's NEXT model round(s). Presets fix the encoding: wide=raw full view; roi=raw physical-pixel crop (roi required); flow=flow; burst_rgb=rgb time-multiplex; burst_grid=2x2 trail grid. flow/burst_rgb/burst_grid need a sampled window (kind=range or preroll with fps) yielding at least 2/3/4 frames. window: {kind:'latest',count,max_age_ms} | {kind:'at',at_ms<=0} | {kind:'range',range_ms:[a,b<=0],fps} | {kind:'preroll',preroll_ms,fps}. Optional ttl_ms (default view.max_ttl_ms) and ttl_turns (default 1). Only this Trigger is affected; observations are ephemeral, never enter committed history, and fall back to the configured recipe after TTL/turns. Requires view.enabled and the view right; invalid or unavailable requests are refused, never replaced by old images.", object(json!({
+            "mode": {"type": "string", "enum": ["wide", "roi", "flow", "burst_rgb", "burst_grid"]},
+            "roi": {
+                "type": "object",
+                "description": "Physical-pixel rectangle; required for mode=roi, forbidden otherwise.",
+                "properties": {
+                    "x": {"type": "integer", "minimum": 0},
+                    "y": {"type": "integer", "minimum": 0},
+                    "w": {"type": "integer", "minimum": 1},
+                    "h": {"type": "integer", "minimum": 1},
+                },
+                "required": ["x", "y", "w", "h"],
+                "additionalProperties": false,
+            },
+            "window": {
+                "type": "object",
+                "properties": {
+                    "kind": {"type": "string", "enum": ["latest", "at", "range", "preroll"]},
+                    "count": {"type": "integer", "minimum": 1, "maximum": 8},
+                    "max_age_ms": {"type": "integer", "minimum": 1},
+                    "at_ms": {"type": "integer"},
+                    "range_ms": {"type": "array", "items": {"type": "integer"}, "minItems": 2, "maxItems": 2},
+                    "preroll_ms": {"type": "integer", "minimum": 1},
+                    "fps": {"type": "number"},
+                },
+                "required": ["kind"],
+                "additionalProperties": false,
+            },
+            "ttl_ms": {"type": "integer", "minimum": 1, "description": "Lifetime of the reservation; defaults to view.max_ttl_ms."},
+            "ttl_turns": {"type": "integer", "minimum": 1, "description": "How many actual next rounds may consume it; default 1."},
+        }), &["mode", "window"])),
+        tool("any", "Click exactly one visible candidate from the given object ids. `count` must be 1; multi-select is not supported.", object(json!({
+            "ids": {
+                "type": "array",
+                "items": {"type": "integer", "minimum": 1},
+                "minItems": 1,
+                "maxItems": 128,
+                "uniqueItems": true,
+                "description": "Object ids offered in this round (at most 128, matching the parser); only currently visible candidates in this list are eligible.",
+            },
+            "count": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 1,
+                "description": "Always 1: one call clicks one member. Multi-select is not supported.",
+            },
+        }), &["ids", "count"])),
+        tool("track", "Click a tracked object: either a numbered object id with an optional legacy method, or the name of a host-bound track (the configured tools.vision.tracks[].name, e.g. \"go\"). Provide exactly one of id or name. Optionally choose a host-published tracking algorithm with algorithm (name from the dynamic enum; current enabled version unless version pins it) or the legacy method last_position/constant_velocity with id. Explicit algorithm selects the tracker for a new binding only; existing references keep their chosen algorithm.", json!({
+            "type": "object",
+            "properties": {
+                "id": {"type": "integer", "minimum": 1},
+                "method": {"type": "string", "enum": ["last_position", "constant_velocity"], "description": "Legacy closed method values for numeric id references. Kept for compatibility."},
+                "name": {"type": "string", "minLength": 1, "maxLength": 8192, "pattern": "\\S", "description": "Configured track binding name from tools.vision.tracks[].name: non-blank, no control characters, at most 8192 bytes."},
+                "algorithm": {"type": "string", "enum": ["last_position", "constant_velocity"], "description": "Host-published tracking/prediction algorithm name. The enum is refreshed per round to currently enabled algorithms visible to this caller (builtin or trusted_rust)."},
+                "version": {"type": "integer", "minimum": 1, "description": "Optional exact algorithm version pin. Omit to use the current enabled version. Forged/disabled versions are refused before any candidate query or device effect."},
+            },
+            "required": [],
+            "additionalProperties": false,
+            "anyOf": [{"required": ["id"]}, {"required": ["name"]}],
+        })),
+        tool("macro", "Run a published macro by id (only while this Trigger holds a live use grant). Args are passed to the macro parameters in order.", object(json!({
+            "id": {"type": "string", "description": "Macro id, e.g. click_t2; optional @version suffix."},
+            "args": {"type": "array", "description": "Macro argument values in parameter order."},
+        }), &["id"])),
+        tool("define", &define_description, object(json!({
+            "target": {"type": "string", "description": "Target Trigger name to grant, e.g. T2 (legacy shape)."},
+            "code": {"type": "string", "pattern": "^[A-Z]$", "description": "Single character the target may emit for this macro, e.g. A."},
+            "steps": {
+                "type": "array",
+                "description": "Legacy shape steps: one command object each, e.g. {\"click\":{\"x\":10,\"y\":20}}, {\"speak\":{\"text\":\"hi\"}}, {\"signal\":{\"to\":\"T3\",\"payload\":{}}}. Empty steps withdraw the character.",
+                "items": {"type": "object"},
+                "examples": [[{"click": {"x": 10, "y": 20}}]],
+            },
+            "macro": {"type": "object", "description": rich_macro_description},
+            "bind": {"type": "object", "description": "Rich shape binding for a Symbols Trigger: {\"target\":\"T2\",\"code\":\"A\"}."},
+            "grant": {"type": "array", "items": {"type": "string"}, "description": "Trigger names granted use of the published version, e.g. [\"T2\"]."},
+            "label": {"type": "string", "description": "Optional menu label."},
+        }), &[])),
+        tool("signal", "Emit a signal to a named target.", object(json!({
+            "to": {"type": "string"},
+            "payload": {},
+        }), &["to"])),
+        tool("call", "Call a named entry and wait for one reply.", object(json!({
+            "to": {"type": "string"},
+            "args": {},
+        }), &["to"])),
+        tool("reply", "Answer the call this round was invoked by.", json!({
+            "type": "object",
+            "description": "Any JSON value.",
+        })),
+        tool("edit", "Edit the context branch: Keep, Delete, Edit.", json!({
+            "type": "array",
+            "items": {"type": "object"},
+        })),
+        tool("sql", "Run a read-only query over the archive.", object(json!({
+            "query": {"type": "string"},
+            "args": {"type": "array"},
+        }), &["query"])),
+        tool("trace", "Read redacted provenance metadata. Bounded read-only ops: node/edits/who_can (archive ACL; metadata only, replacement text omitted); round/failures/config_changes (redacted audit index). Missing and unreadable archive nodes both return NotAuthorized. who_can defaults to your own grants; scope=all needs explicit manage-read. No raw prompt/page/tool/SQL values.", object(json!({
+            "op": {"type": "string", "enum": ["node", "edits", "who_can", "round", "failures", "config_changes"]},
+            "node": {"type": "integer", "minimum": 1},
+            "round": {"type": "integer", "minimum": 1},
+            "verb": {"type": "string", "enum": ["read", "edit", "write"]},
+            "scope": {"type": "string", "enum": ["self", "all"]},
+            "trigger": {"type": "string", "minLength": 1, "maxLength": 64},
+            "since": {"type": "integer", "minimum": 0},
+            "limit": {"type": "integer", "minimum": 1, "maximum": 50},
+        }), &["op"])),
+        tool("program", "Run a host-registered program.", object(json!({
+            "program": {"type": "string"},
+            "function": {"type": "string"},
+            "args": {"type": "array"},
+        }), &["program"])),
+        tool("text", "Visible text that is never executed.", text_only),
+        tool("wait", "Barrier: wait for every earlier effect to settle.", object(json!({
+            "ms": {"type": "integer", "minimum": 1, "maximum": 3000},
+        }), &["ms"])),
+        tool("end", "End this round.", object(json!({}), &[])),
+        tool("renew", "Renew the source Trigger.", object(json!({}), &[])),
+    ];
+    tools.dedup_by(|a, b| a["name"] == b["name"]);
+    tools
+}
+
+/// Core tools every host has a handler for without wiring an optional
+/// subsystem: the management language, the device actions with working
+/// command shapes, and the kernel intents. Optional capabilities (`macro`,
+/// `define`, `edit`, `sql`, `trace`) and dynamic ones (`any`, `track`,
+/// `program`, and `drag` until its command shape is executable) are added only
+/// when their handler is registered. `trace` is installed only on explicit
+/// audit.query_enabled opt-in.
+pub const BASE_CORE_TOOLS: &[&str] = &[
+    "tg",
+    "click",
+    "dblclick",
+    "move",
+    "scroll",
+    "hover",
+    "fill",
+    "press",
+    "key_down",
+    "key_up",
+    "hold_key",
+    "hold_button",
+    "focus",
+    "virtual_click",
+    "speak",
+    "display",
+    "announce",
+    "capture",
+    "view",
+    "signal",
+    "call",
+    "reply",
+    "text",
+    "wait",
+    "end",
+    "renew",
+];
+
+/// The core tool catalog one Trigger may see in its own protocol.
+///
+/// Installed handlers are the starting point. Only the Functions protocol
+/// carries function tools: Compact and Symbols are text protocols and the
+/// request layer would send their catalog with `tool_choice: "none"` (pure
+/// description overhead), so those Triggers get no core function catalog.
+/// `define` is a publisher tool: Ring 0 and Ring 1 Triggers can publish a
+/// macro, Ring 2 cannot. The publish-time check still refuses a Ring 1
+/// publisher that lacks a right the proposed steps need; the menu cannot know
+/// the proposal yet and Ring 1 must be able to reach that refusal.
+/// (`macro` starts excluded until `allowed_core_names` sees a live grant.)
+pub fn core_tool_names_for(
+    host: &Host,
+    ring: crate::Ring,
+    protocol: Protocol,
+) -> BTreeSet<String> {
+    let mut names = core_tool_names(host);
+    if protocol != Protocol::Functions {
+        names.clear();
+        return names;
+    }
+    if ring == crate::Ring::Reactor {
+        names.remove("define");
+        // Provenance is never offered to Ring 2, even when the host opted in.
+        names.remove("trace");
+    }
+    names
+}
+
+/// The core tools this Trigger may be offered now: the protocol/Ring filter
+/// plus `macro` only while a live `use` grant exists on a still-published,
+/// non-revoked macro accepted by the Trigger's own allowlist.
+pub fn allowed_core_names(
+    host: &Host,
+    handle: crate::Handle,
+    ring: crate::Ring,
+    protocol: Protocol,
+) -> BTreeSet<String> {
+    let mut names = core_tool_names_for(host, ring, protocol);
+    if names.contains("macro") && !trigger_has_usable_macro(host, handle) {
+        names.remove("macro");
+    }
+    if names.contains("view") {
+        let enabled = host.kernel().permits(handle, crate::Rights::VIEW)
+            && host.kernel().config(handle).is_some_and(|config| config.view.enabled);
+        if !enabled {
+            names.remove("view");
+        }
+    }
+    names
+}
+
+fn trigger_has_usable_macro(host: &Host, handle: crate::Handle) -> bool {
+    let holder = crate::macros::Principal::Trigger(handle);
+    let allowlist = host.kernel().config(handle).map(|config| config.output.macros.clone());
+    host.macro_runner()
+        .grants()
+        .list_all(holder)
+        .into_iter()
+        .filter(|grant| grant.level == crate::contract::perm::Level::Use)
+        .any(|grant| {
+            let allowed = allowlist.as_ref().is_some_and(|list| {
+                list.is_empty() || list.iter().any(|name| name == &grant.macro_id)
+            });
+            allowed
+                && host
+                    .macro_runner()
+                    .get(&grant.macro_id, grant.version)
+                    .is_some_and(|entry| !entry.is_retired() && !entry.is_approval_revoked())
+        })
+}
+
+/// The core tools whose handler this host actually has right now.
+pub fn core_tool_names(host: &Host) -> BTreeSet<String> {
+    let mut names: BTreeSet<String> = BASE_CORE_TOOLS.iter().map(|n| (*n).to_owned()).collect();
+    names.extend(host.enabled_core_tools().iter().cloned());
+    if host.tool_handle("any").is_some() {
+        names.insert("any".to_owned());
+    }
+    if host.tool_handle("track").is_some() {
+        names.insert("track".to_owned());
+    }
+    if !host.programs().ids().is_empty() {
+        names.insert("program".to_owned());
+    }
+    names
+}
+
+/// The core tool schemas of the names a host has handlers for.
+pub fn core_tools_for_names(names: &BTreeSet<String>) -> Vec<Value> {
+    core_tools()
+        .into_iter()
+        .filter(|tool| {
+            tool["name"]
+                .as_str()
+                .is_some_and(|name| names.contains(name))
+        })
+        .collect()
+}
+
+/// The core tools whose handler this host actually has right now. The track
+/// schema's algorithm enum is replaced with this host's enabled algorithms
+/// (metadata view; the per-round request refreshes it for the caller's rights).
+pub fn core_tools_for(host: &Host) -> Vec<Value> {
+    let names = host.tracking_algorithm_names();
+    core_tools_for_names(&core_tool_names(host))
+        .into_iter()
+        .map(|tool| with_track_algorithms(tool, &names))
+        .collect()
+}
+
+/// Replace the track tool's algorithm enum with the names currently visible
+/// to a caller. Only the schema is changed; the parser/still validates shape
+/// and Host::track_body resolves the live registry before any binding lookup.
+pub fn with_track_algorithms(mut tool: Value, names: &[String]) -> Value {
+    if tool["name"] == "track" && tool["type"] == "function" {
+        if let Some(properties) = tool.get_mut("parameters").and_then(|p| p.get_mut("properties")).and_then(Value::as_object_mut) {
+            properties.insert("algorithm".to_owned(), json!({
+                "type": "string",
+                "enum": names,
+                "description": "Host-published tracking/prediction algorithm name; current enabled algorithms visible to this caller only."
+            }));
+        }
+    }
+    tool
+}
+
+fn tool(name: &str, description: &str, parameters: Value) -> Value {
+    json!({
+        "type": "function",
+        "name": name,
+        "description": description,
+        "parameters": parameters,
+    })
+}
+
+/// Install the host's built-in action catalog: one entry per kernel action,
+/// named by its entry. A Trigger offers the entries it allows through
+/// `input.tools.tail`; the kernel accepts no action the recipe does not offer.
+pub fn install_action_tools(kernel: &mut crate::Kernel) {
+    for builtin in crate::entries::Builtin::ALL {
+    kernel.define_tool(builtin.name(), crate::prompt::Offer::Direct(*builtin));
+    }
+}
+
+/// The kernel protocol of a configuration.
+pub fn protocol_of(config: &TriggerConfig) -> Protocol {
+    match config.inference.protocol {
+        crate::contract::config::Protocol::Functions => Protocol::Functions,
+        crate::contract::config::Protocol::Compact => Protocol::Compact,
+        crate::contract::config::Protocol::Symbols => Protocol::Symbols,
+    }
+}
+
+/// The immutable prefix of a model instance that has no history yet.
+pub fn prefix(config: &TriggerConfig) -> Option<Arc<CachePoint>> {
+    CachePoint::committed(Vec::new(), core_tools(), protocol_of(config))
+}
+
+/// The immutable prefix of a model instance under the core tools this host
+/// currently has handlers for.
+pub fn prefix_for_host(config: &TriggerConfig, host: &Host) -> Option<Arc<CachePoint>> {
+    CachePoint::committed(Vec::new(), core_tools_for(host), protocol_of(config))
+}
+
+/// A fresh model prefix carrying only the core tools the host can execute.
+pub fn prefix_for_names(config: &TriggerConfig, names: &BTreeSet<String>) -> Option<Arc<CachePoint>> {
+    CachePoint::committed(Vec::new(), core_tools_for_names(names), protocol_of(config))
+}
+
+/// Token and image limits of the model a round sends to.
+pub fn model_limits(model: &str) -> ModelLimits {
+    ModelLimits::preset(model).unwrap_or_default()
+}
+
+/// The host-level model name, provider and output cap of the configured
+/// transport. The section is an enum since T07: an HTTP model names its
+/// provider and its model and may cap the output; a scripted model names both
+/// and caps nothing. A host without a model section has no defaults.
+pub(crate) fn host_model_defaults(config: &super::config::HostConfig) -> (Option<String>, Option<String>, Option<u32>) {
+    use super::config::ModelConfig;
+    match config.model.as_ref() {
+        Some(ModelConfig::Http(http)) => (
+            Some(http.model.clone()),
+            Some(http.provider.clone()),
+            http.max_output,
+        ),
+        Some(ModelConfig::Script(script)) => (
+            Some(script.model.clone()),
+            Some(script.provider.clone()),
+            None,
+        ),
+        None => (None, None, None),
+    }
+}
+
+/// Build the request of one model round. The turn is still owned by the round
+/// table; the caller opens the kernel stream right after.
+pub fn assemble(host: &Host, round: &RoundState, now: u64) -> Result<Assembled, AssemblyError> {
+    let turn = round.turn.as_ref().ok_or(AssemblyError::NoRecipe)?;
+    let transport = host.model.as_ref().ok_or(AssemblyError::NoModel)?;
+    let recipe = turn.recipe.as_ref().ok_or(AssemblyError::NoRecipe)?;
+    let config = turn.config().cloned();
+    let (host_model, host_provider, host_max_output) = host_model_defaults(&host.config);
+    let model = config
+        .as_ref()
+        .and_then(|c| c.inference.model.clone())
+        .or(host_model)
+        .unwrap_or_else(|| "deepseek-flash".to_owned());
+    let provider = config
+        .as_ref()
+        .and_then(|c| c.inference.provider.clone())
+        .or(host_provider)
+        .unwrap_or_default();
+    let max_output = config
+        .as_ref()
+        .and_then(|c| c.inference.max_output)
+        .or(host_max_output);
+    let effort = turn.profile().effort;
+    let protocol = turn.profile().protocol;
+    let route = format!("{provider}/{model}");
+    // Resolve the route before any input is prepared or any stream is opened.
+    // A mismatch is refused here and never silently falls back to a default
+    // provider or another endpoint.
+    if let Err(reason) = transport.route_ok(&provider, &model) {
+        return Err(AssemblyError::RouteRejected(reason));
+    }
+    let capabilities = transport
+        .capabilities(&provider, &model)
+        .unwrap_or_else(ModelCapabilities::legacy);
+    if !capabilities.text {
+        return Err(AssemblyError::UnsupportedModality {
+            block: 0,
+            modality: "text",
+            route,
+            reason: "the route declares no text input".to_owned(),
+        });
+    }
+
+    let source = turn.source();
+    let view_feed_id = crate::prompt::VIEW_FEED_ID | crate::prompt::CAPTURE_FEED_ID_OFFSET;
+    let view_active = round.view.is_some();
+    let view_omission_note = round.view.as_ref().map(|view| {
+        format!(
+            "[host] ephemeral view observation omitted from committed history: mode={}; format={}; window={}; source={}; round={}",
+            view.spec.mode.name(),
+            view.spec.format(),
+            view.spec.window_label(),
+            host.trigger_label(source),
+            round.id.get(),
+        )
+    });
+    let prepared = RoundInputs::new(
+        &round.prepared,
+        host.staged_for_round(source, round.version.get()),
+        host.scene().generation,
+    );
+    let view_urls: std::collections::HashSet<String> = if view_active {
+        prepared
+            .get(view_feed_id)
+            .and_then(|block| match &block.sample {
+                PreparedSample::Images(images) => Some(images.iter().map(|image| image.url.clone()).collect()),
+                _ => None,
+            })
+            .unwrap_or_default()
+    } else {
+        std::collections::HashSet::new()
+    };
+    let expected_view_images = view_urls.len();
+
+    // Capability negotiation for every media feed of the recipe. Unsupported
+    // blocks are either omitted with a note and a degradation report, or
+    // refused when the block's configuration asks for rejection.
+    let mut unsupported_notes: HashMap<u32, String> = HashMap::new();
+    let mut unsupported_blocks: Vec<(u32, InputModality, String)> = Vec::new();
+    let mut degradations: Vec<Degradation> = Vec::new();
+    for block in &recipe.blocks {
+        let Block::Feed(feed) = block else {
+            continue;
+        };
+        if is_signal_feed(feed.id) {
+            continue;
+        }
+        let (modality, block_id, reject) = feed_modality(config.as_deref(), *feed);
+        if capabilities.supports(modality) {
+            continue;
+        }
+        let reason = format!(
+            "block {block_id}: {} is not supported by route {route}",
+            modality.as_str()
+        );
+        if reject {
+            return Err(AssemblyError::UnsupportedModality {
+                block: block_id,
+                modality: modality.as_str(),
+                route,
+                reason,
+            });
+        }
+        let note = format!(
+            "[host] block {block_id}: {} is not supported by route {route}; omitted",
+            modality.as_str()
+        );
+        unsupported_notes.insert(feed.id, note);
+        unsupported_blocks.push((block_id, modality, reason.clone()));
+        degradations.push(Degradation::UnsupportedModality {
+            block: block_id,
+            modality: modality.as_str(),
+            reason,
+        });
+    }
+
+    let mut missing: Vec<u32> = Vec::new();
+    let mut static_observation = false;
+    for block in &recipe.blocks {
+        if let Block::Text(text) = block
+            && !text.is_empty()
+        {
+            static_observation = true;
+        }
+    }
+    if let Some(payload) = turn.signal_payload() {
+        let text = match payload {
+            Value::String(text) => text.clone(),
+            other => serde_json::to_string(other).unwrap_or_default(),
+        };
+        if !text.is_empty() {
+            static_observation = true;
+        }
+    }
+    let base_degradations = degradations.clone();
+    // `budget.model` overrides the preset of the model the round sends to.
+    let limits = host
+        .config
+        .budget
+        .model
+        .clone()
+        .unwrap_or_else(|| model_limits(&model));
+    let path = history_shape(recipe);
+
+    // Timing statistics come from the bucket of the route and the image load
+    // the emitted request actually carries after the capture budget and suffix
+    // trimming. Start from the prepared image load; if the budgets move the
+    // final load to another tier, rebuild the Timing block from that tier's
+    // bucket (and re-estimate the suffix) until the scope matches the emitted
+    // images. The latency recorder at commit uses the same final image load.
+    let mut load = expected_image_load(recipe, &prepared, &unsupported_notes);
+    let mut attempts = 0u8;
+    let (body, input, tools, suffix_blocks, commit_suffix, image_load, report, degradations) = loop {
+        attempts += 1;
+        let key = host
+            .latency
+            .key(&model, &provider, effort, protocol, load);
+        let tier = key.image_tier.index();
+        let scope = format!(
+            "{provider}/{model}/effort={}/{}/image_tier={tier}",
+            effort_name(effort),
+            protocol_name(protocol)
+        );
+        let stage = host.latency.snapshot(&key);
+        let timing = Timing {
+            ttft: stage.ttft,
+            ttfa: stage.ttfa,
+            response: stage.response,
+        };
+        missing.clear();
+        let mut observation = static_observation;
+        let mut view_missing: Option<String> = None;
+
+        // Every feed is resolved through one shared builder in the kernel. A
+        // missing frame or an unsupported block yields a note at its position;
+        // all other blocks (Timing, tools, signal payload, receipts, SQL,
+        // program output) go through exactly the same path as a complete
+        // request.
+        let mut resolved_origins: HashMap<usize, ImageOrigin> = HashMap::new();
+        let built = {
+            let kernel = host.kernel();
+            let config_ref = config.as_deref();
+            let scene_dpr = host.scene().dpr();
+            let mut resolve = |feed: Feed| -> Option<Sample> {
+                if let Some(note) = unsupported_notes.get(&feed.id) {
+                    return Some(Sample::Missing(note.clone()));
+                }
+                match feed.kind {
+                    Kind::Frames => {
+                        let is_view_feed = feed.id == view_feed_id;
+                        let shared_block = prepared.get_shared(feed.id);
+                        let block = prepared.get(feed.id);
+                        match block.map(|block| &block.sample) {
+                            Some(PreparedSample::Images(images)) if !images.is_empty() => {
+                                let block_max_age_us = config_ref
+                                    .and_then(|config| config.input.blocks.get(feed.id as usize))
+                                    .and_then(|spec| spec.max_age_ms)
+                                    .map(|ms| ms.saturating_mul(1000));
+                                // Staged capture blocks can bypass the capture
+                                // pipeline, so accept them only for the policy this
+                                // host can verify: a fresh latest frame with default
+                                // geometry/encoding and scene DPR 1.0. at_ms,
+                                // range_ms, preroll_ms/FPS, ROI crops, scaled or
+                                // non-raw encodings, DPR != 1.0 and extra frames fail
+                                // closed instead of being sent unverified.
+                                let capture_staged_valid =
+                                    if feed.id & crate::prompt::CAPTURE_FEED_ID_OFFSET != 0 {
+                                        config_ref
+                                            .and_then(|config| {
+                                                config.capture.feeds.iter().find(|spec| {
+                                                    spec.id == config_feed_id(feed.id)
+                                                })
+                                            })
+                                            .is_some_and(|spec| {
+                                                staged_capture_valid(spec, images, now, scene_dpr)
+                                            })
+                                    } else {
+                                        true
+                                    };
+                                let too_old = |max_age_us: u64| {
+                                    images.iter().any(|image| {
+                                        image.captured_us > now
+                                            || now.saturating_sub(image.captured_us) > max_age_us
+                                    })
+                                };
+                                let stale_staged = prepared.staged_only(feed.id)
+                                    && (block_max_age_us.is_some_and(too_old)
+                                        || !capture_staged_valid);
+                                if stale_staged {
+                                    if is_view_feed {
+                                        view_missing = Some("the accepted view has no freshly prepared block".to_owned());
+                                    }
+                                    missing.push(config_feed_id(feed.id));
+                                    Some(Sample::Missing(format!(
+                                        "[host] feed {}: no frame in the requested window",
+                                        config_feed_id(feed.id)
+                                    )))
+                                } else {
+                                observation = true;
+                                let urls =
+                                    images.iter().enumerate().map(|(index, image)| {
+                                        let url = image.url.clone();
+                                        // Remember the exact moved allocation: suffix_parts
+                                        // recovers this prepared origin O(1) without comparing
+                                        // multi-hundred-KB data URLs byte-for-byte.
+                                        if !url.is_empty() && let Some(source) = &shared_block {
+                                            resolved_origins.insert(url.as_ptr() as usize, ImageOrigin { source: Arc::clone(source), image_index: index });
+                                        }
+                                        url
+                                    }).collect::<Vec<_>>();
+                                let video = feed.id & crate::prompt::CAPTURE_FEED_ID_OFFSET == 0
+                                    && config_ref.is_some_and(|config| {
+                                        config
+                                            .input
+                                            .blocks
+                                            .get(feed.id as usize)
+                                            .is_some_and(|spec| spec.kind == BlockKind::Video)
+                                    });
+                                Some(if video {
+                                    Sample::Video(urls)
+                                } else {
+                                    Sample::Images(urls)
+                                })
+                                }
+                            }
+                            _ => {
+                                if is_view_feed {
+                                    view_missing = Some(format!(
+                                        "no prepared block (feed {}) for the accepted view; the round is not sent with a substitute image",
+                                        crate::prompt::VIEW_FEED_ID
+                                    ));
+                                }
+                                missing.push(config_feed_id(feed.id));
+                                Some(Sample::Missing(format!(
+                                    "[host] feed {}: no frame in the requested window",
+                                    config_feed_id(feed.id)
+                                )))
+                            }
+                        }
+                    }
+                    Kind::Audio => {
+                        let clips = prepared.get(feed.id).and_then(|block| match &block.sample {
+                            PreparedSample::Audio(clips) if !clips.is_empty() => Some(clips.clone()),
+                            _ => None,
+                        });
+                        match clips {
+                            Some(clips) => {
+                                observation = true;
+                                Some(Sample::Audio(clips))
+                            }
+                            None => {
+                                missing.push(config_feed_id(feed.id));
+                                Some(Sample::Missing(format!(
+                                    "[host] feed {}: no audio in the requested window",
+                                    config_feed_id(feed.id)
+                                )))
+                            }
+                        }
+                    }
+                    Kind::Text => {
+                        let sample = text_block(host, config_ref, source, turn, feed, now);
+                        if !sample.is_empty() {
+                            observation = true;
+                        }
+                        Some(Sample::Text(sample))
+                    }
+                }
+            };
+            kernel.responses_request_with(
+                turn,
+                now,
+                timing,
+                &scope,
+                // Audio capability was negotiated above: a supported clip
+                // resolves to `Sample::Audio`; an unsupported or missing one
+                // resolves to `Sample::Missing(note)` and is rendered as a note.
+                true,
+                &mut resolve,
+            )
+        };
+        if let Some(reason) = view_missing.take() {
+            return Err(AssemblyError::ViewUnavailable { reason });
+        }
+        let mut body = match built {
+            Ok(body) => body,
+            Err(crate::prompt::BuildError::MissingInput) => {
+                if !observation {
+                    if let Some((block, modality, reason)) = unsupported_blocks.first() {
+                        return Err(AssemblyError::UnsupportedModality {
+                            block: *block,
+                            modality: modality.as_str(),
+                            route,
+                            reason: reason.clone(),
+                        });
+                    }
+                    return Err(AssemblyError::NoObservation {
+                        feed: missing.first().copied(),
+                    });
+                }
+                return Err(AssemblyError::MissingInput {
+                    feed: missing.first().copied(),
+                });
+            }
+            Err(crate::prompt::BuildError::Denied) => return Err(AssemblyError::Denied),
+            Err(crate::prompt::BuildError::WrongKind) => return Err(AssemblyError::WrongKind),
+            Err(crate::prompt::BuildError::UnsupportedAudio) => {
+                return Err(AssemblyError::UnsupportedAudio);
+            }
+        };
+        if !observation {
+            if let Some((block, modality, reason)) = unsupported_blocks.first() {
+                return Err(AssemblyError::UnsupportedModality {
+                    block: *block,
+                    modality: modality.as_str(),
+                    route,
+                    reason: reason.clone(),
+                });
+            }
+            return Err(AssemblyError::NoObservation {
+                feed: missing.first().copied(),
+            });
+        }
+        // Move the two arrays out of the kernel's body instead of cloning them
+        // back into a throw-away `Value`: a round can carry megabytes of prepared
+        // image URLs, and every extra deep clone of `input` or the tool catalog
+        // sits on the hot path. The values themselves are unchanged.
+        let tools = match body["tools"].take() {
+            Value::Array(items) => Some(items),
+            _ => None,
+        };
+        let mut input = match body["input"].take() {
+            Value::Array(items) => items,
+            _ => Vec::new(),
+        };
+        let tool_defs: &[Value] = tools.as_deref().unwrap_or(&[]);
+        let suffix_index = input
+            .iter()
+            .rposition(|item| item["role"] == "user" && item["content"].is_array());
+        let mut parts = suffix_index
+            .map(|index| suffix_parts(&mut input[index], &prepared, &mut resolved_origins))
+            .unwrap_or_default();
+        if view_active {
+            for part in parts.iter_mut() {
+                if let SuffixPart::Image { url, ephemeral, .. } = part {
+                    *ephemeral = view_urls.contains(url);
+                }
+            }
+        }
+        let mut degradations = base_degradations.clone();
+
+        // Capture budget: the host's own knobs and the Trigger's, over the
+        // images this round injects. The oldest unpinned image goes first.
+        if let Some(config) = config.as_deref() {
+            let budget_before = degradations.len();
+            apply_image_budget(
+                &mut parts,
+                config,
+                &host.config.budget,
+                &limits,
+                &mut degradations,
+            );
+            if view_active && degradations.len() > budget_before {
+                let reasons = degradations[budget_before..]
+                    .iter()
+                    .map(|degradation| degradation.reason())
+                    .collect::<Vec<_>>()
+                    .join("; ");
+                return Err(AssemblyError::ViewUnavailable {
+                    reason: format!("the capture budget would alter the accepted view: {reasons}"),
+                });
+            }
+        }
+
+        // Context window. Compaction that edits committed history needs an
+        // authorization this round does not hold: it is planned and reported.
+        // Reserve the Host-generated volatile tail's tokens for this round's
+        // estimate; `host/llm.rs` appends the same text to the final request
+        // after assembly, and the placeholder never enters committed history.
+        parts.push(SuffixPart::Notice { text: super::notices::round_notice(host, round, now) });
+        let mut report = estimate(&path, &parts, tool_defs, max_output, &limits);
+        if !report.fits {
+            let plan = budget::plan_compaction(&report, &path, &CompactionPolicy::default());
+            let deferred = plan
+                .steps
+                .iter()
+                .filter(|step| step.authorization.required || step.authorization.host_only)
+                .count();
+            if deferred > 0 {
+                degradations.push(Degradation::CompactionDeferred {
+                    steps: deferred,
+                    reason: format!(
+                        "history compaction needs an authorization this round does not hold; {deferred} step(s) planned, none executed"
+                    ),
+                });
+            }
+            let dropped =
+                degrade_suffix(&mut parts, &path, tool_defs, max_output, &limits, &mut report);
+            if view_active && dropped > 0 {
+                return Err(AssemblyError::ViewUnavailable {
+                    reason: format!(
+                        "the context window would truncate the accepted view (it lost {dropped} block(s)); the round is not sent"
+                    ),
+                });
+            }
+            if dropped > 0 {
+                degradations.push(Degradation::SuffixTruncated {
+                    dropped_parts: dropped,
+                    tokens: report.total_tokens,
+                    reason: format!(
+                        "the suffix lost {dropped} oldest block(s) to fit the context window"
+                    ),
+                });
+            }
+        }
+        if !report.fits {
+            let plan = budget::plan_compaction(&report, &path, &CompactionPolicy::default());
+            // A plan that fits is handed to the host: the round needs the
+            // history-edit authorization to execute its steps against the
+            // archive. The host reports the plan when unauthorized and, once
+            // authorized, applies it and assembles this same round again.
+            if plan.fits() && !plan.steps.is_empty() {
+                return Err(AssemblyError::CompactionRequired { plan });
+            }
+            return Err(AssemblyError::OverBudget {
+                over_by: report.over_tokens,
+                fixed_tokens: report.fixed_tokens(),
+                blockers: plan
+                    .failure()
+                    .map(|failure| format!("{failure:?}"))
+                    .into_iter()
+                    .collect(),
+            });
+        }
+        if view_active {
+            let present = parts
+                .iter()
+                .filter(|part| matches!(part, SuffixPart::Image { ephemeral: true, .. }))
+                .count();
+            if present != expected_view_images || expected_view_images == 0 {
+                return Err(AssemblyError::ViewUnavailable {
+                    reason: format!(
+                        "the accepted view expected {expected_view_images} image(s) but the suffix would carry {present}; the round is not sent"
+                    ),
+                });
+            }
+        }
+
+        // The volatile tail was only a token reservation; it must not reach
+        // `Assembled.suffix`/`commit_suffix` (CachePoint/history) at all.
+        parts.retain(|part| !matches!(part, SuffixPart::Notice { .. }));
+
+        let image_load = ImageLoad::from_sizes(
+            parts
+                .iter()
+                .filter_map(|part| match part {
+                    SuffixPart::Image { width, height, .. } => {
+                        Some((u64::from(*width), u64::from(*height)))
+                    }
+                    SuffixPart::Text { .. } | SuffixPart::Notice { .. } | SuffixPart::Audio { .. } => None,
+                })
+                .collect::<Vec<_>>(),
+        );
+        let final_key = host
+            .latency
+            .key(&model, &provider, effort, protocol, image_load);
+        if final_key.image_tier == key.image_tier || attempts >= 8 {
+            // A retry rebuilds this suffix. Materialize only the final one.
+            // Build the outgoing trailing user message once. The request gets
+            // that owned value by move; only the commit history needs a second
+            // owner, so one clone replaces the former two deep copies (the
+            // previous code also kept a third, unused `suffix` copy in
+            // Assembled). Ephemeral views build their shorter commit suffix
+            // separately and move the outgoing message directly into input.
+            // Lazy history snapshot: capture only small text/metadata and cheap
+            // Arc prepared-block origins. Materialization at commit clones own
+            // strings into a fresh Value; no multi-megabyte deep copy sits here.
+            let commit_suffix = if view_active {
+                // G-20: the view images and their notes stay ephemeral; the
+                // branch commits the rest of the suffix plus one omission note.
+                CommitSuffix::from_parts(
+                    parts.iter().filter(|part| !part.ephemeral()),
+                    view_omission_note.as_deref(),
+                )
+            } else {
+                CommitSuffix::from_parts(parts.iter(), None)
+            };
+            // Outgoing message owns moved URLs from the parts; history obtains
+            // fresh independent strings from the immutable prepared snapshot
+            // only when the round commits.
+            let suffix_value = suffix_item(parts);
+            let suffix_blocks = suffix_value
+                .as_ref()
+                .and_then(|item| item["content"].as_array())
+                .map_or(0, Vec::len);
+            // Request/history independence: a CachePoint/history commit must
+            // never alias or be mutated through the outgoing request value.
+            let mut outgoing = suffix_value;
+            if let Some(index) = suffix_index {
+                match outgoing.take() {
+                    Some(item) => input[index] = item, // independent history copy
+                    None => {
+                        input.remove(index);
+                    }
+                }
+            }
+            break (body, input, tools, suffix_blocks, commit_suffix, image_load, report, degradations);
+        }
+        load = image_load;
+    };
+
+    let request = ModelRequest {
+        model: model.clone(),
+        provider: provider.clone(),
+        input,
+        tools,
+        tool_choice: body["tool_choice"].as_str().map(str::to_owned),
+        instructions: body["instructions"].as_str().map(str::to_owned),
+        effort: body["reasoning"]["effort"].as_str().map(str::to_owned),
+        max_output,
+        stream: true,
+    };
+    // Provider rules (model/effort whitelists and the output cap) are checked
+    // before the stream opens; nothing is sent to a mismatched endpoint.
+    if let Err(reason) = transport.check_request(&request) {
+        return Err(AssemblyError::RouteRejected(reason));
+    }
+    Ok(Assembled {
+        request,
+        suffix_blocks,
+        commit_suffix,
+        image_load,
+        report,
+        degradations,
+        missing,
+        model,
+        provider,
+    })
+}
+
+fn effort_name(effort: crate::inference::Effort) -> &'static str {
+    match effort {
+        crate::inference::Effort::None => "none",
+        crate::inference::Effort::Low => "low",
+        crate::inference::Effort::Medium => "medium",
+        crate::inference::Effort::High => "high",
+        crate::inference::Effort::Xhigh => "xhigh",
+        crate::inference::Effort::Max => "max",
+    }
+}
+
+fn protocol_name(protocol: Protocol) -> &'static str {
+    match protocol {
+        Protocol::Functions => "functions",
+        Protocol::Compact => "compact",
+        Protocol::Symbols => "symbols",
+    }
+}
+
+/// The modality, reportable block id and reject policy of a feed.
+fn feed_modality(config: Option<&TriggerConfig>, feed: Feed) -> (InputModality, u32, bool) {
+    let reject = |spec: Option<&crate::contract::config::BlockSpec>| {
+        spec.and_then(|spec| spec.params.get("on_unsupported"))
+            .and_then(Value::as_str)
+            == Some("reject")
+    };
+    if feed.id == crate::prompt::VIEW_FEED_ID | crate::prompt::CAPTURE_FEED_ID_OFFSET {
+        // An accepted view is never omitted with a note: an unsupported route
+        // must fail the round explicitly rather than send less than asked.
+        return (InputModality::Image, crate::prompt::VIEW_FEED_ID, true);
+    }
+    if feed.kind == Kind::Audio {
+        let block_id = config_feed_id(feed.id);
+        let spec = config.and_then(|c| c.input.blocks.get(block_id as usize));
+        return (InputModality::Audio, block_id, reject(spec));
+    }
+    // Text-shaped feeds (receipts, SQL, program output, filtered text) carry
+    // text, not images. The route's text capability was checked once at the
+    // top of `assemble`; media gaps and `on_unsupported` never apply to them.
+    if feed.kind == Kind::Text {
+        return (InputModality::Text, config_feed_id(feed.id), false);
+    }
+    if feed.id & crate::prompt::CAPTURE_FEED_ID_OFFSET != 0 {
+        return (InputModality::Image, config_feed_id(feed.id), false);
+    }
+    let spec = config.and_then(|c| c.input.blocks.get(feed.id as usize));
+    let modality = match spec.map(|s| s.kind) {
+        Some(BlockKind::Video) => InputModality::Video,
+        _ => InputModality::Image,
+    };
+    (modality, config_feed_id(feed.id), reject(spec))
+}
+
+/// Pixel load of the frames this round is expected to send, for the Timing
+/// bucket lookup. Unsupported feeds and missing frames are not counted.
+fn expected_image_load(
+    recipe: &Recipe,
+    prepared: &RoundInputs<'_>,
+    unsupported: &HashMap<u32, String>,
+) -> ImageLoad {
+    let mut sizes = Vec::new();
+    for block in &recipe.blocks {
+        let Block::Feed(feed) = block else {
+            continue;
+        };
+        if feed.kind != Kind::Frames || unsupported.contains_key(&feed.id) {
+            continue;
+        }
+        if let Some(block) = prepared.get(feed.id)
+            && let PreparedSample::Images(images) = &block.sample
+        {
+            for image in images {
+                sizes.push((u64::from(image.width), u64::from(image.height)));
+            }
+        }
+    }
+    ImageLoad::from_sizes(sizes)
+}
+
+/// One block of the suffix as the budget and the request both need it.
+#[derive(Debug, Clone, PartialEq)]
+enum SuffixPart {
+    Text {
+        text: String,
+        pinned: bool,
+    },
+    /// Budget reservation for the Host-generated volatile tail (clock, Grace
+    /// or aging notice). It is never serialized here: `host/llm.rs` appends
+    /// the same text to the final request after assembly; this placeholder is
+    /// removed before the committed suffix is materialized.
+    Notice {
+        text: String,
+    },
+    Image {
+        url: String,
+        /// Immutable prepared snapshot this URL came from (for lazy commit).
+        origin: Option<ImageOrigin>,
+        width: u32,
+        height: u32,
+        pinned: bool,
+        captured_us: u64,
+        annotations: Vec<Annotation>,
+        /// A view observation image: never committed to persistent history.
+        ephemeral: bool,
+    },
+    Audio {
+        url: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct ImageOrigin {
+    source: Arc<PreparedBlock>,
+    image_index: usize,
+}
+
+impl SuffixPart {
+    fn budget(&self) -> Part {
+        match self {
+            Self::Text { text, .. } | Self::Notice { text } => Part::Text(text.clone()),
+            Self::Image { width, height, .. } => Part::Image(ImageShape::new(*width, *height, Detail::High)),
+            Self::Audio { url } => Part::Text(url.clone()),
+        }
+    }
+
+    /// The budget parts of this suffix part: an annotated image counts as the
+    /// image plus a normal text part, exactly as it is serialized.
+    fn budget_parts(&self) -> Vec<Part> {
+        let mut out = vec![self.budget()];
+        if let Self::Image { annotations, .. } = self
+            && let Some(text) = annotation_text(annotations)
+        {
+            out.push(Part::Text(text));
+        }
+        out
+    }
+
+    fn pinned(&self) -> bool {
+        match self {
+            Self::Text { pinned, .. } | Self::Image { pinned, .. } => *pinned,
+            Self::Notice { .. } => true,
+            Self::Audio { .. } => false,
+        }
+    }
+
+    fn is_image(&self) -> bool {
+        matches!(self, Self::Image { .. })
+    }
+
+    fn ephemeral(&self) -> bool {
+        matches!(self, Self::Image { ephemeral: true, .. })
+    }
+}
+
+/// Take the trailing message's content for budgeting. Only the local request
+/// is modified, never the committed prefix or the prepared frame store.
+fn suffix_parts(item: &mut Value, prepared: &RoundInputs<'_>, resolved_origins: &mut HashMap<usize, ImageOrigin>) -> Vec<SuffixPart> {
+    // Each known image also carries a cheap Arc snapshot of its immutable
+    // prepared block. Matching is by URL/nth occurrence exactly as before.
+    let mut known: Vec<(&PreparedImage, Arc<PreparedBlock>, usize)> = Vec::new();
+    for block in prepared.shared_blocks() {
+        if let PreparedSample::Images(images) = &block.sample {
+            for (index, image) in images.iter().enumerate() {
+                known.push((image, Arc::clone(block), index));
+            }
+        }
+    }
+    known.reverse();
+    let Value::Array(content) = item["content"].take() else {
+        return Vec::new();
+    };
+    fn take_string(part: &mut Value, field: &str) -> Option<String> {
+        match part.get_mut(field)?.take() {
+            Value::String(value) => Some(value),
+            _ => None,
+        }
+    }
+    content
+        .into_iter()
+        .filter_map(|mut part| match part["type"].as_str()? {
+            "input_text" | "text" => Some(SuffixPart::Text {
+                text: take_string(&mut part, "text")?,
+                pinned: false,
+            }),
+            "input_audio" => Some(SuffixPart::Audio {
+                url: take_string(&mut part, "audio_url")?,
+            }),
+            "input_image" => {
+                let url = take_string(&mut part, "image_url")?;
+                // Primary path: pointer of the exact String buffer cloned into
+                // the prompt and moved back here. This is identity of our own
+                // allocation, not a content heuristic. Fallback keeps the old
+                // nth-occurrence URL rule for any image not injected by resolve.
+                let ptr_origin = resolved_origins.remove(&(url.as_ptr() as usize)).and_then(|origin| {
+                    let PreparedSample::Images(images) = &origin.source.sample else { return None; };
+                    let image = images.get(origin.image_index)?;
+                    Some((image.width, image.height, image.pinned, image.captured_us, image.annotations.clone(), origin))
+                });
+                let found = if let Some(values) = ptr_origin {
+                    Some(values)
+                } else {
+                    let index = if known.last().is_some_and(|(image, _, _)| image.url == url) {
+                        Some(known.len() - 1)
+                    } else {
+                        known.iter().rposition(|(image, _, _)| image.url == url)
+                    };
+                    index.map(|i| { let (image, source, image_index) = known.remove(i); (image.width, image.height, image.pinned, image.captured_us, image.annotations.clone(), ImageOrigin { source, image_index }) })
+                };
+                let (width, height, pinned, captured_us, annotations, origin) = match found {
+                    Some((w, h, p, c, a, o)) => (w, h, p, c, a, Some(o)),
+                    None => (u32::MAX, u32::MAX, false, 0, Vec::new(), None),
+                };
+                Some(SuffixPart::Image {
+                    origin, width, height, pinned, captured_us, annotations,
+                    ephemeral: false, url,
+                })
+            }
+            _ => None,
+        })
+        .collect()
+}
+fn suffix_item(parts: Vec<SuffixPart>) -> Option<Value> {
+    if parts.is_empty() {
+        return None;
+    }
+    let mut content = Vec::with_capacity(parts.len());
+    for part in parts {
+        match part {
+            SuffixPart::Text { text, .. } | SuffixPart::Notice { text } => content.push(json!({"type":"input_text","text":text})),
+            SuffixPart::Audio { url } => content.push(prompt::audio_part(url)),
+            SuffixPart::Image { url, annotations, .. } => {
+                content.push(prompt::image_part(url));
+                if let Some(text) = annotation_text(&annotations) {
+                    content.push(json!({"type":"input_text","text":text}));
+                }
+            }
+        }
+    }
+    Some(prompt::user_message(content))
+}
+
+/// The text that accompanies one image: every annotation with its kind, click
+/// state and label, and an explicit statement that overlays are not real
+/// interactive regions or interface text. `None` when the image has no
+/// annotations: no empty note is invented.
+fn annotation_text(annotations: &[Annotation]) -> Option<String> {
+    if annotations.is_empty() {
+        return None;
+    }
+    let mut text = String::from(
+        "Image annotations for the preceding image (metadata, not interface text; annotations with clickable=false are overlays, not interactive regions; only clickable=true regions are real regions of the image):",
+    );
+    for (index, note) in annotations.iter().enumerate() {
+        let bbox = match note.bbox {
+            Some(roi) => {
+                let (x, y) = roi.desktop(0, 0).unwrap_or((0, 0));
+                let (w, h) = roi.dimensions();
+                format!("x={x} y={y} w={w} h={h}")
+            }
+            None => "none".to_owned(),
+        };
+        text.push_str(&format!(
+            "\n  {}. kind={} clickable={} bbox={} label={}",
+            index + 1,
+            note.kind,
+            note.clickable,
+            bbox,
+            note.label
+        ));
+    }
+    Some(text)
+}
+
+/// The expanded checkpoint path as the estimator and the planner see it.
+fn history_shape(recipe: &Recipe) -> HistoryShape {
+    let mut chain: Vec<&CachePoint> = Vec::new();
+    let mut current = Some(&*recipe.point);
+    while let Some(point) = current {
+        chain.push(point);
+        current = point.parent().map(|parent| &**parent);
+    }
+    chain.reverse();
+    let segments = chain
+        .iter()
+        .enumerate()
+        .map(|(index, point)| Segment::new(index as u64, point.delta.iter().map(item_of).collect()))
+        .collect();
+    HistoryShape { segments }
+}
+
+/// One Responses item of the path, with the roles the planner needs.
+fn item_of(value: &Value) -> Item {
+    let kind = value["type"].as_str().unwrap_or("message");
+    let role = match kind {
+        "function_call" | "custom_tool_call" | "tool_search_call" => Role::ToolCall,
+        "function_call_output" | "custom_tool_call_output" | "tool_search_output" => Role::ToolResult,
+        _ => match value["role"].as_str() {
+            Some("system") => Role::System,
+            Some("developer") => Role::Developer,
+            Some("assistant") => Role::Assistant,
+            Some("user") => Role::User,
+            _ => Role::Other,
+        },
+    };
+    let mut parts: Vec<Part> = Vec::new();
+    if let Some(content) = value["content"].as_array() {
+        for part in content {
+            match part["type"].as_str() {
+                Some("input_image") => parts.push(Part::Image(ImageShape::new(
+                    u32::MAX,
+                    u32::MAX,
+                    Detail::High,
+                ))),
+                _ => {
+                    if let Some(text) = part["text"].as_str() {
+                        parts.push(Part::Text(text.to_owned()));
+                    }
+                }
+            }
+        }
+    } else if let Some(text) = value["content"].as_str() {
+        // Whole-item `history::edit_as` replacements are plain user strings;
+        // they must count toward the history budget like array content.
+        parts.push(Part::Text(text.to_owned()));
+    }
+    if let Some(arguments) = value["arguments"].as_str() {
+        parts.push(Part::Text(arguments.to_owned()));
+    }
+    if let Some(output) = value["output"].as_str() {
+        parts.push(Part::Text(output.to_owned()));
+    }
+    let mut item = Item::new(role, parts);
+    if let Some(call_id) = value["call_id"].as_str() {
+        item = item.call(call_id);
+    }
+    item
+}
+
+fn estimate(
+    path: &HistoryShape,
+    parts: &[SuffixPart],
+    tools: &[Value],
+    max_output: Option<u32>,
+    limits: &ModelLimits,
+) -> BudgetReport {
+    let shape = RequestShape {
+        path: path.segments.clone(),
+        anchor: path.segments.len().checked_sub(1),
+        suffix: parts.iter().flat_map(SuffixPart::budget_parts).collect(),
+        tools: tools.iter().map(|tool| ToolShape::raw(tool.clone())).collect(),
+        max_output: max_output.map(u64::from),
+    };
+    budget::estimate(&shape, limits)
+}
+
+/// Drop the oldest unpinned images until the capture budget holds.
+fn apply_image_budget(
+    parts: &mut Vec<SuffixPart>,
+    config: &TriggerConfig,
+    host_budget: &super::config::BudgetConfig,
+    limits: &ModelLimits,
+    degradations: &mut Vec<Degradation>,
+) {
+    let max_images = [config.capture.budget.max_images, host_budget.max_images]
+        .into_iter()
+        .flatten()
+        .min()
+        .map(u64::from);
+    let max_bytes = [config.capture.budget.max_bytes, host_budget.max_bytes]
+        .into_iter()
+        .flatten()
+        .min();
+    let max_tokens = [config.capture.budget.max_tokens, host_budget.max_tokens]
+        .into_iter()
+        .flatten()
+        .min()
+        .map(u64::from);
+    let image_tokens = |part: &SuffixPart| match part {
+        SuffixPart::Image { width, height, .. } => limits.image_tokens(&ImageShape::new(
+            *width,
+            *height,
+            Detail::High,
+        )),
+        SuffixPart::Text { .. } | SuffixPart::Notice { .. } | SuffixPart::Audio { .. } => 0,
+    };
+    let image_bytes = |part: &SuffixPart| match part {
+        SuffixPart::Image { url, .. } => url.len() as u64,
+        SuffixPart::Text { .. } | SuffixPart::Notice { .. } | SuffixPart::Audio { .. } => 0,
+    };
+    let count = |parts: &[SuffixPart]| parts.iter().filter(|p| p.is_image()).count() as u64;
+    let total_tokens = |parts: &[SuffixPart]| parts.iter().map(image_tokens).sum::<u64>();
+    let total_bytes = |parts: &[SuffixPart]| parts.iter().map(image_bytes).sum::<u64>();
+    let before = parts.len();
+    let mut unmet = |label: &str, limit: u64| {
+        degradations.push(Degradation::ImageBudget {
+            feed: 0,
+            dropped: 0,
+            reason: format!(
+                "the capture budget of {limit} {label} cannot be met: every remaining image is pinned"
+            ),
+        });
+    };
+    if let Some(limit) = max_images
+        && !trim_images(parts, limit, count)
+    {
+        unmet("images", limit);
+    }
+    if let Some(limit) = max_bytes
+        && !trim_images(parts, limit, total_bytes)
+    {
+        unmet("bytes", limit);
+    }
+    if let Some(limit) = max_tokens
+        && !trim_images(parts, limit, total_tokens)
+    {
+        unmet("visual tokens", limit);
+    }
+    let dropped = before - parts.len();
+    if dropped > 0 {
+        degradations.push(Degradation::ImageBudget {
+            feed: 0,
+            dropped,
+            reason: format!("the capture budget dropped {dropped} oldest unpinned image(s)"),
+        });
+    }
+}
+
+/// Drop the oldest unpinned images until `measure` is within `limit`. Returns
+/// whether the budget holds afterwards.
+fn trim_images(
+    parts: &mut Vec<SuffixPart>,
+    limit: u64,
+    measure: impl Fn(&[SuffixPart]) -> u64,
+) -> bool {
+    let mut guard = 0;
+    while measure(parts) > limit && guard < 4096 {
+        guard += 1;
+        let Some(index) = parts
+            .iter()
+            .position(|part| part.is_image() && !part.pinned())
+        else {
+            break;
+        };
+        parts.remove(index);
+    }
+    measure(parts) <= limit
+}
+
+/// Cut the suffix until the request fits: images first, then the oldest
+/// blocks by cumulative cost. Returns how many blocks were dropped.
+fn degrade_suffix(
+    parts: &mut Vec<SuffixPart>,
+    path: &HistoryShape,
+    tools: &[Value],
+    max_output: Option<u32>,
+    limits: &ModelLimits,
+    report: &mut BudgetReport,
+) -> usize {
+    let before = parts.len();
+    // The last real block is never dropped: a request with no suffix and no
+    // prefix carries no input at all. The volatile Notice placeholder is not
+    // a real suffix block and can never make that last block droppable.
+    while !report.fits
+        && parts
+            .iter()
+            .filter(|part| !matches!(part, SuffixPart::Notice { .. }))
+            .count()
+            > 1
+    {
+        let index = parts
+            .iter()
+            .position(|part| !matches!(part, SuffixPart::Notice { .. }) && part.is_image() && !part.pinned())
+            .or_else(|| {
+                parts.iter().position(|part| {
+                    !matches!(part, SuffixPart::Notice { .. }) && !part.pinned()
+                })
+            })
+            .unwrap_or(0);
+        parts.remove(index);
+        *report = estimate(path, parts, tools, max_output, limits);
+    }
+    before - parts.len()
+}
+
+/// The text a non-frame feed contributes: action receipts, SQL rows or
+/// program output. A source the host has not wired contributes nothing; it is
+/// never invented.
+fn text_block(
+    host: &Host,
+    config: Option<&TriggerConfig>,
+    source: crate::Handle,
+    turn: &crate::Turn,
+    feed: Feed,
+    now: u64,
+) -> String {
+    let Some(config) = config else {
+        return String::new();
+    };
+    let Some(spec) = config
+        .input
+        .blocks
+        .iter()
+        .enumerate()
+        .find(|(position, _)| *position as u32 == feed.id)
+        .map(|(_, spec)| spec)
+    else {
+        return String::new();
+    };
+    match spec.kind {
+        BlockKind::Receipts => {
+            let mut lines = Vec::new();
+            for receipt in host.kernel().receipts(source, 0, now) {
+                lines.push(format!(
+                    "{} {} {:?} reported={}",
+                    receipt.at_us,
+                    receipt.method.name(),
+                    receipt.status,
+                    receipt.reported_success
+                ));
+            }
+            lines.join("\n")
+        }
+        BlockKind::Sql => {
+            #[cfg(feature = "sqlite")]
+            {
+                if host.archive().is_wired() {
+                    host.archive().query(turn, crate::sql_source::SqlBlock::of(feed), std::time::Duration::ZERO).text()
+                } else {
+                    "[sql] not-wired: this host has no context archive".to_owned()
+                }
+            }
+            #[cfg(not(feature = "sqlite"))]
+            {
+                let _ = turn;
+                "[sql] not-wired: this build has no SQL archive support".to_owned()
+            }
+        }
+        BlockKind::Program => match spec.source.as_deref() {
+            Some(program_source) => host.program_block_text(source, program_source),
+            None => "[program] not-wired: the block names no program source".to_owned(),
+        },
+        _ => String::new(),
+    }
+}
+
+/// Whether a configuration asks for a model round.
+pub fn is_model(config: &TriggerConfig) -> bool {
+    config.target.kind == TargetKind::Llm
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::inference::Profile;
+
+    #[test]
+    fn suffix_moves_media_and_consumes_equal_urls_in_prepared_order() {
+        let image = |url: &str, width| PreparedImage {
+            url: url.into(),
+            width,
+            height: 1,
+            captured_us: u64::from(width),
+            pinned: false,
+            annotations: vec![Annotation {
+                kind: "overlay".into(),
+                label: format!("frame-{width}"),
+                bbox: None,
+                clickable: false,
+            }],
+        };
+        let mut ready = PreparedInputs::new();
+        ready.install(PreparedBlock {
+            feed: 1,
+            sample: PreparedSample::Images(vec![image("a", 1), image("b", 2), image("a", 3)]),
+            prepared_us: 5,
+            generation: 1,
+        });
+        let empty = PreparedInputs::new();
+        let view = RoundInputs::new(&ready, &empty, 1);
+        let first = String::from("b");
+        let allocation = first.as_ptr();
+        let message = prompt::user_message(vec![
+            prompt::image_part(first),
+            prompt::image_part("a".into()),
+            prompt::audio_part("sound".into()),
+            prompt::image_part("a".into()),
+            prompt::image_part("a".into()),
+        ]);
+        let mut body = Profile::default().request(Value::Array(vec![message]), vec![]);
+        let parts = suffix_parts(&mut body["input"][0], &view, &mut HashMap::new());
+        let content = &suffix_item(parts).unwrap()["content"];
+        assert_eq!(content[0]["image_url"].as_str().unwrap().as_ptr(), allocation);
+        for (i, label) in [(1, "frame-2"), (3, "frame-1"), (6, "frame-3")] {
+            assert!(content[i]["text"].as_str().unwrap().contains(label));
+        }
+        assert_eq!(content[4], json!({"type":"input_audio","audio_url":"sound"}));
+        assert_eq!(content[7], json!({"type":"input_image","image_url":"a"}));
+        assert_eq!(content.as_array().unwrap().len(), 8);
+    }
+
+    #[test]
+    fn staged_capture_valid_accepts_only_default_geometry_fresh_latest() {
+        use crate::contract::config::{Detail, FeedSpec, FeedWindow, LatestWindow, Roi, Scale};
+        let now = 10_000_000u64;
+        let image = |captured_us| PreparedImage {
+            url: "data:image/jpeg;base64,AA==".to_owned(),
+            width: 8,
+            height: 8,
+            pinned: false,
+            captured_us,
+            annotations: Vec::new(),
+        };
+        let spec = FeedSpec {
+            id: 1,
+            window: FeedWindow {
+                latest: Some(LatestWindow { count: 1, max_age_ms: 1_000 }),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let fresh = [image(now)];
+        assert!(staged_capture_valid(&spec, &fresh, now, 1.0));
+        assert!(!staged_capture_valid(&spec, &fresh, now, 1.5), "DPR other than 1.0");
+        let mut roi = spec.clone();
+        roi.roi = Some(Roi { x: 0, y: 0, w: 4, h: 4 });
+        assert!(!staged_capture_valid(&roi, &fresh, now, 1.0), "ROI crop");
+        let mut scale = spec.clone();
+        scale.scale = if scale.scale == Scale::Css { Scale::Device } else { Scale::Css };
+        assert!(!staged_capture_valid(&scale, &fresh, now, 1.0), "non-default scale");
+        let mut formats = spec.clone();
+        formats.formats = vec!["flow".to_owned()];
+        assert!(!staged_capture_valid(&formats, &fresh, now, 1.0), "non-raw format");
+        let mut quality = spec.clone();
+        quality.quality = 80;
+        assert!(!staged_capture_valid(&quality, &fresh, now, 1.0), "non-default quality");
+        let mut detail = spec.clone();
+        detail.detail = if detail.detail == Detail::High { Detail::Low } else { Detail::High };
+        assert!(!staged_capture_valid(&detail, &fresh, now, 1.0), "non-default detail");
+        let mut at = spec.clone();
+        at.window = FeedWindow { at_ms: Some(-100), ..Default::default() };
+        assert!(!staged_capture_valid(&at, &fresh, now, 1.0), "non-latest window");
+        let stale = [image(now - 1_000_001)];
+        assert!(!staged_capture_valid(&spec, &stale, now, 1.0), "stale latest frame");
+        let future = [image(now + 1)];
+        assert!(!staged_capture_valid(&spec, &future, now, 1.0), "future frame");
+        let boundary = [image(now - 1_000_000)];
+        assert!(staged_capture_valid(&spec, &boundary, now, 1.0), "age boundary is inclusive");
+        assert!(!staged_capture_valid(&spec, &[], now, 1.0), "empty images");
+    }
+
+}

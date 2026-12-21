@@ -1,0 +1,43 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>wave2-pixel-only-blue</title>
+<style>html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#20283c;font-family:sans-serif}
+#target{position:absolute;left:0;top:0;width:320px;height:180px;display:block}</style></head>
+<body><canvas id="target" width="320" height="180"></canvas>
+<script>
+(() => {
+  const canvas = document.getElementById('target');
+  const ctx = canvas.getContext('2d', { alpha: false });
+  const state = { phase: 'static-blue', clicks: 0, paintOps: 0, domMutations: 0, titleAtStart: document.title };
+  window.__wave2PixelOnly = state;
+  function paint(fill, phase) {
+    ctx.fillStyle = fill;
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    state.paintOps += 1;
+    if (phase) state.phase = phase;
+  }
+  // Every visible state is painted into the existing canvas backing store.
+  // No element is added/removed, no attribute/text/title/URL is edited.
+  paint('#2040a0', 'static-blue');
+  // Arm after document load so the baseline includes only post-load activity,
+  // before the delayed paint or any click. No DOM is written to arm it.
+  window.addEventListener('load', () => {
+    new MutationObserver((records) => { state.domMutations += records.length; })
+      .observe(document, { subtree: true, childList: true, attributes: true, characterData: true });
+    console.log('wave2-pixel-only observer armed dom-mutations ' + state.domMutations);
+  });
+  console.log('wave2-pixel-only loaded static-blue');
+  canvas.addEventListener('click', (event) => {
+    if (!event.isTrusted) { console.log('wave2-pixel-only ignored synthetic click'); return; }
+    state.clicks += 1;
+    paint('#20a848', 'clicked-green');
+    console.log('wave2-pixel-only trusted-click ' + state.clicks + ' dom-mutations ' + state.domMutations);
+  });
+  // Pure pixel change: canvas paint only, after the baseline and static check.
+  setTimeout(() => {
+    if (state.clicks === 0) {
+      paint('#d03038', 'auto-red');
+      console.log('wave2-pixel-only auto-red dom-mutations ' + state.domMutations);
+    }
+  }, 6000);
+})();
+</script></body></html>

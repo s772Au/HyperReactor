@@ -1,0 +1,8 @@
+event: response.output_item.added
+data: {"type":"response.output_item.added","output_index":0,"item":{"id":"fc_2","type":"function_call","call_id":"call_2","name":"tg","arguments":""}}
+
+event: response.failed
+data: {"type":"response.failed","response":{"id":"resp_failed","status":"failed","error":{"code":"server_error","message":"upstream model crashed"}}}
+
+data: [DONE]
+

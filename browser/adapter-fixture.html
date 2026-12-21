@@ -1,0 +1,312 @@
+<!doctype html>
+<title>HyperReactor adapter fixture</title>
+<meta charset="utf-8" />
+<style>
+  body {
+    margin: 0;
+    padding: 16px;
+    font: 16px system-ui;
+    background: #f6f5ef;
+    color: #153e3a;
+  }
+  h1 {
+    font-size: 22px;
+    margin: 0 0 12px;
+  }
+  main {
+    display: grid;
+    grid-template-columns: repeat(3, 230px);
+    gap: 12px;
+  }
+  button,
+  input {
+    font: inherit;
+    padding: 10px 14px;
+    border: 1px solid #879d98;
+    border-radius: 8px;
+    background: #def3ec;
+    color: inherit;
+  }
+  button {
+    cursor: pointer;
+  }
+  .area {
+    height: 90px;
+    padding: 8px;
+    border: 1px dashed #879d98;
+    border-radius: 8px;
+    background: white;
+    overflow: auto;
+  }
+  .tall {
+    height: 400px;
+  }
+  output {
+    display: block;
+    margin-top: 4px;
+    font: 12px ui-monospace, monospace;
+    word-break: break-all;
+  }
+  /* Two controls at fixed viewport coordinates, for the coordinate tests. */
+  .geo {
+    position: absolute;
+    box-sizing: border-box;
+    width: 80px;
+    height: 40px;
+    padding: 0;
+  }
+  #geo-a {
+    left: 800px;
+    top: 120px;
+  }
+  #geo-b {
+    left: 900px;
+    top: 400px;
+  }
+  .geo-out {
+    position: absolute;
+    margin: 0;
+  }
+  #geo-a-out {
+    left: 800px;
+    top: 164px;
+  }
+  #geo-b-out {
+    left: 900px;
+    top: 444px;
+  }
+  /* Fixed places for the drag tests, clear of the grid on the right. */
+  .spot {
+    position: absolute;
+    box-sizing: border-box;
+    width: 120px;
+    height: 60px;
+    margin: 0;
+    padding: 8px;
+    border: 1px dashed #879d98;
+    border-radius: 8px;
+    background: white;
+    user-select: none;
+  }
+  #draggable {
+    left: 1040px;
+    top: 160px;
+    cursor: pointer;
+  }
+  #drop-zone {
+    left: 1040px;
+    top: 280px;
+  }
+  #drag-trap {
+    left: 1040px;
+    top: 400px;
+    cursor: pointer;
+  }
+  #far {
+    left: 1100px;
+    top: 520px;
+  }
+  #shift-far {
+    left: 960px;
+    top: 520px;
+  }
+  #drag-out {
+    left: 760px;
+    top: 600px;
+    width: 500px;
+  }
+  /* A drag that starts here presses the element and never selects its
+     text, so the pointer events are the same for every drag. */
+  #drag-source {
+    user-select: none;
+  }
+</style>
+<h1>Adapter fixture</h1>
+<main>
+  <div><button id="click">Click</button><output id="click-out">0</output></div>
+  <div><button id="dblclick">Double</button><output id="dblclick-out">0</output></div>
+  <div>
+    <input id="field" type="text" placeholder="Type here" />
+    <output id="field-out"></output>
+  </div>
+  <div><button id="keys">Keys</button><output id="keys-out">[]</output></div>
+  <div><button id="virtual">Virtual</button><output id="virtual-out">{"count":0}</output></div>
+  <div>
+    <button id="toggle" aria-pressed="false">Toggle</button>
+    <output id="toggle-out">off</output>
+  </div>
+  <div><button id="title">Title</button><output id="title-out">0</output></div>
+  <div><button id="dialog">Dialog</button></div>
+  <div><button id="console">Console</button></div>
+  <div><button id="navigate">Navigate</button></div>
+  <div><button id="hover">Hover</button><output id="hover-out">0</output></div>
+  <div><button id="trap">Trap</button><output id="trap-out">0</output></div>
+  <div><button id="timer">Timer</button><output id="timer-out">0</output></div>
+  <div id="move-area" class="area">Move area</div>
+  <div id="scroll-area" class="area">
+    <div class="tall">Scroll area</div>
+  </div>
+  <div id="drag-source" class="area" style="cursor: pointer">Drag source</div>
+  <div id="drop-target" class="area">Drop target</div>
+  <div><output id="pointer-out">{"x":null,"y":null,"moves":0,"buttons":[]}</output></div>
+  <div><output id="scroll-out">{"deltaX":0,"deltaY":0,"scrollTop":0}</output></div>
+</main>
+<button id="geo-a" class="geo" type="button">Geo A</button>
+<output id="geo-a-out" class="geo-out">0</output>
+<button id="geo-b" class="geo" type="button">Geo B</button>
+<output id="geo-b-out" class="geo-out">0</output>
+<div id="draggable" class="spot" draggable="true">Draggable</div>
+<div id="drop-zone" class="spot">Drop zone</div>
+<div id="drag-trap" class="spot">Drag trap</div>
+<button id="far" class="geo" type="button">Far</button>
+<button id="shift-far" class="geo" type="button">Shift</button>
+<output id="drag-out" class="geo-out">{"events":[],"over":0}</output>
+<script>
+  // Every observable lives in the DOM, so tests read it back with `eval`.
+  const $ = (id) => document.getElementById(id);
+  const show = (id, value) => {
+    $(id).textContent = typeof value === "string" ? value : JSON.stringify(value);
+  };
+  const counters = { click: 0, dblclick: 0, virtual: 0, hover: 0, title: 0, step: 0, trap: 0, timer: 0, geoA: 0, geoB: 0 };
+  const keys = [];
+  const buttons = [];
+  const pointer = { x: null, y: null, moves: 0, buttons };
+
+  $("click").addEventListener("click", () => show("click-out", ++counters.click));
+  $("geo-a").addEventListener("click", () => show("geo-a-out", ++counters.geoA));
+  $("geo-b").addEventListener("click", () => show("geo-b-out", ++counters.geoB));
+  $("dblclick").addEventListener("click", (event) => {
+    if (event.detail === 2) show("dblclick-out", ++counters.dblclick);
+  });
+  $("field").addEventListener("input", (event) => show("field-out", event.target.value));
+  $("virtual").addEventListener("click", (event) => {
+    show("virtual-out", { count: ++counters.virtual, trusted: event.isTrusted });
+  });
+  $("toggle").addEventListener("click", () => {
+    const pressed = $("toggle").getAttribute("aria-pressed") !== "true";
+    $("toggle").setAttribute("aria-pressed", String(pressed));
+    show("toggle-out", pressed ? "on" : "off");
+  });
+  $("title").addEventListener("click", () => {
+    document.title = "Adapter fixture " + ++counters.title;
+    show("title-out", counters.title);
+  });
+  $("dialog").addEventListener("click", () => alert("fixture dialog"));
+  $("console").addEventListener("click", () => console.warn("fixture console"));
+  $("navigate").addEventListener("click", () => {
+    location.hash = "step" + ++counters.step;
+  });
+  $("hover").addEventListener("mouseenter", () => show("hover-out", ++counters.hover));
+  // Once armed, measuring the trap changes the title: a scene change in the
+  // middle of resolving a target. It fires once.
+  const trap = $("trap");
+  const trapRect = trap.getBoundingClientRect.bind(trap);
+  let trapArmed = false;
+  trap.getBoundingClientRect = () => {
+    if (trapArmed) {
+      trapArmed = false;
+      document.title = "Adapter fixture trapped";
+    }
+    return trapRect();
+  };
+  trap.addEventListener("click", () => {
+    trapArmed = true;
+    show("trap-out", ++counters.trap);
+  });
+  // A scene change some time after the click.
+  $("timer").addEventListener("click", () => {
+    show("timer-out", ++counters.timer);
+    setTimeout(() => {
+      document.title = "Adapter fixture timer";
+    }, 600);
+  });
+
+  window.addEventListener(
+    "keydown",
+    (event) => {
+      keys.push(["keydown", event.key, Math.round(performance.now()), event.shiftKey]);
+      show("keys-out", keys);
+    },
+    true,
+  );
+  window.addEventListener(
+    "keyup",
+    (event) => {
+      keys.push(["keyup", event.key, Math.round(performance.now()), event.shiftKey]);
+      show("keys-out", keys);
+      // Lets an adapter test observe that a held key really came up during
+      // graceful shutdown, before the page is closed.
+      console.log(`fixture-keyup:${event.key}`);
+    },
+    true,
+  );
+  document.addEventListener(
+    "mousemove",
+    (event) => {
+      pointer.x = event.clientX;
+      pointer.y = event.clientY;
+      pointer.moves += 1;
+      show("pointer-out", pointer);
+    },
+    true,
+  );
+  for (const type of ["pointerdown", "pointerup"]) {
+    document.addEventListener(
+      type,
+      (event) => {
+        const target = event.target.closest("[id]");
+        // The last entry is the number of pointer moves so far.
+        buttons.push([type, target ? target.id : "", event.clientX, event.clientY, pointer.moves]);
+        show("pointer-out", pointer);
+      },
+      true,
+    );
+  }
+  // Native drag and drop, so that a drag can be verified by what the page
+  // did with it and not only by the pointer events.
+  const dragLog = { events: [], over: 0 };
+  const recordDrag = (type) => (event) => {
+    dragLog.events.push([type, event.target.id]);
+    if (dragLog.events.length > 48) dragLog.events.shift();
+    show("drag-out", dragLog);
+  };
+  $("draggable").addEventListener("dragstart", recordDrag("dragstart"));
+  $("draggable").addEventListener("dragend", recordDrag("dragend"));
+  $("drop-zone").addEventListener("dragover", (event) => {
+    event.preventDefault();
+    dragLog.over += 1;
+  });
+  $("drop-zone").addEventListener("drop", (event) => {
+    event.preventDefault();
+    recordDrag("drop")(event);
+  });
+  // A scene change in the middle of a drag: once the trap was pressed, the
+  // next pointer move with the left button down changes the title. It fires
+  // once per press.
+  let dragTrapArmed = false;
+  $("drag-trap").addEventListener("pointerdown", () => {
+    dragTrapArmed = true;
+  });
+  document.addEventListener(
+    "mousemove",
+    (event) => {
+      if (!dragTrapArmed || !(event.buttons & 1)) return;
+      dragTrapArmed = false;
+      document.title = "Adapter fixture drag trap";
+    },
+    true,
+  );
+  // `Shift` moves `Far` until its centre is outside the viewport; the next
+  // click puts it back.
+  $("shift-far").addEventListener("click", () => {
+    const far = $("far");
+    far.style.left = far.style.left === "1300px" ? "1100px" : "1300px";
+  });
+  $("scroll-area").addEventListener("wheel", (event) => {
+    show("scroll-out", {
+      deltaX: event.deltaX,
+      deltaY: event.deltaY,
+      scrollTop: $("scroll-area").scrollTop,
+    });
+  });
+</script>

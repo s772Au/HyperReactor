@@ -1,0 +1,122 @@
+use super::*;
+
+fn make(extra: Vec<Value>) -> Runtime {
+    let mut routes = vec![json!({"kind":"event","ring":1,"follow":true})];
+    routes.extend(extra);
+    let routes = routes
+        .into_iter()
+        .map(|mut v| {
+            v["frames"] = json!(2);
+            v["pre_ms"] = json!(800);
+            v["ttl_ms"] = json!(30000);
+            v["effort"] = json!("low");
+            if v["follow"].is_null() {
+                v["follow"] = json!(false)
+            }
+            serde_json::from_value(v).unwrap()
+        })
+        .collect();
+    Runtime::new(
+        6,
+        24,
+        routes,
+        vec![
+            json!({"role":"system","content":"core"}),
+            json!({"role":"user","content":"task"}),
+        ],
+        (None, None, None),
+    )
+    .unwrap()
+}
+fn start(r: &mut Runtime, id: u64, lane: usize, time: u64) -> Value {
+    r.begin(
+        id,
+        lane,
+        false,
+        "{}".into(),
+        vec![format!("frame:{id}")],
+        time,
+    )
+    .unwrap()
+}
+fn finish(r: &mut Runtime, id: u64, time: u64) -> Value {
+    r.end(id, format!("reply-{id}"), true, (Some(3), None, 7), time)
+        .unwrap()
+}
+
+#[test]
+fn staged_child_snapshot_policy_and_retired_generation() {
+    let mut r = make(vec![]);
+    start(&mut r, 1, 0, 1);
+    assert_eq!(
+        r.manage(
+            1,
+            r#"new self {"text":"child","ms":10,"frames":3,"pre_ms":600}"#,
+            2
+        ),
+        Some(json!("T2"))
+    );
+    assert_eq!(r.routes(3)[1]["enabled"], false);
+    assert!(r.manage(1, "+", 4).is_some());
+    finish(&mut r, 1, 5);
+    let rows = r.routes(6);
+    assert_eq!(rows[1]["enabled"], true);
+    assert_eq!(rows[1]["frames"], 3);
+    let req = start(&mut r, 2, 1, 10003);
+    assert_eq!(req["input"][3]["content"], "reply-1");
+    assert!(r.manage(2, "list", 10004).is_none());
+    start(&mut r, 3, 0, 10005);
+    assert!(r.manage(3, "delete T2", 10006).is_some());
+    assert_eq!(finish(&mut r, 2, 10007)["outcome"], "Failed");
+    let replacement = r.manage(3, r#"new base {"ms":20}"#, 10008).unwrap();
+    assert_ne!(replacement, "T2");
+    assert!(r.manage(3, "pause T2", 10009).is_none());
+    assert_eq!(r.routes(10010)[1]["enabled"], false);
+}
+#[test]
+fn grants_macro_revoke_and_signal() {
+    let mut r = make(vec![
+        json!({"kind":"event","ring":1}),
+        json!({"kind":"signal","ring":2,"source":0}),
+    ]);
+    start(&mut r, 1, 0, 1);
+    start(&mut r, 2, 1, 2);
+    assert!(
+        r.define(2, "T3", "A".into(), vec![json!({"look":true})])
+            .is_none()
+    );
+    r.manage(1, "grant T2 T3 macro", 3).unwrap();
+    r.define(2, "T3", "A".into(), vec![json!({"look":true})])
+        .unwrap();
+    assert_eq!(r.emit(1, "T3", "only here".into(), 4), Some(json!(2)));
+    let req = start(&mut r, 3, 2, 5);
+    assert!(req.to_string().contains("only here"));
+    assert!(r.expand(3, "A".into()).is_some());
+    r.manage(1, "revoke T2 T3 macro", 6).unwrap();
+    assert!(r.expand(3, "A".into()).is_none());
+}
+#[test]
+fn sql_visibility_and_non_destructive_edit() {
+    let mut r = make(vec![
+        json!({"kind":"query","ring":2,"source":0,"query":"SELECT count(*) FROM items"}),
+    ]);
+    start(&mut r, 1, 0, 1);
+    r.manage(1, "+", 2).unwrap();
+    assert_eq!(finish(&mut r, 1, 3)["changed"], json!([1]));
+    assert_eq!(r.routes(4)[1]["changed"], true);
+    let q = start(&mut r, 2, 1, 5);
+    assert!(q.to_string().contains("[[2]]"));
+    assert!(r.query(2, "SELECT * FROM items").is_none());
+    assert_eq!(r.routes(6)[1]["changed"], false);
+    start(&mut r, 3, 0, 7);
+    assert!(r.query(3, "DELETE FROM items").is_none());
+    assert_eq!(r.query(3, "SELECT count(*) FROM items"), Some(json!([[4]])));
+    assert!(r.edit(3, &[Op::Delete(2)]).is_none());
+    r.edit(3, &[Op::Keep(2), Op::Edit(2, "summary".into())])
+        .unwrap();
+    r.manage(3, "+", 8).unwrap();
+    finish(&mut r, 3, 9);
+    let req = start(&mut r, 4, 0, 10);
+    assert_eq!(req["input"][2]["content"], "summary");
+    assert!(!req.to_string().contains("reply-1"));
+}

@@ -1,0 +1,24 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>wave2-change-blue-static</title>
+<style>html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#20283c;font-family:sans-serif}
+#target{position:absolute;left:80px;top:60px;width:160px;height:64px;border:0;background:#2858d0;color:#fff;font-size:20px}
+#status{position:absolute;left:80px;top:140px;color:#fff;font-size:18px}</style></head>
+<body><button id="target">Target</button><div id="status">static blue</div>
+<script>
+const target = document.getElementById('target');
+const status = document.getElementById('status');
+let clicks = 0;
+window.__wave2 = { phase: 'static', clicks: 0 };
+console.log('wave2-change loaded static');
+target.addEventListener('click', () => {
+  clicks += 1; window.__wave2.phase = 'clicked'; window.__wave2.clicks = clicks;
+  target.style.background = '#20a848'; status.textContent = 'clicked ' + clicks;
+  document.title = 'wave2-change-green-clicked-' + clicks;
+  console.log('wave2-change trusted-click ' + clicks);
+});
+setTimeout(() => {
+  target.style.background = '#d03038'; status.textContent = 'auto red';
+  if (clicks === 0) { window.__wave2.phase = 'red'; document.title = 'wave2-change-red-auto'; }
+  console.log('wave2-change auto-red');
+}, 4500);
+</script></body></html>

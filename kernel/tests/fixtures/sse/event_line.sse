@@ -1,0 +1,10 @@
+event: response.output_text.delta
+data: {"item_id":"msg_10","output_index":0,"delta":"named by the event line"}
+
+event: gateway.note
+data: {"type":"response.output_text.delta","delta":"named by the payload"}
+
+data: {"type":"response.completed","response":{"status":"completed","usage":{"input_tokens":3,"output_tokens":1}}}
+
+data: [DONE]
+

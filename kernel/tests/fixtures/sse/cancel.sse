@@ -1,0 +1,197 @@
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","item_id":"msg_11","output_index":0,"content_index":0,"sequence_number":0,"delta":"tick 0 "}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","item_id":"msg_11","output_index":0,"content_index":0,"sequence_number":1,"delta":"tick 1 "}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","item_id":"msg_11","output_index":0,"content_index":0,"sequence_number":2,"delta":"tick 2 "}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","item_id":"msg_11","output_index":0,"content_index":0,"sequence_number":3,"delta":"tick 3 "}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","item_id":"msg_11","output_index":0,"content_index":0,"sequence_number":4,"delta":"tick 4 "}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","item_id":"msg_11","output_index":0,"content_index":0,"sequence_number":5,"delta":"tick 5 "}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","item_id":"msg_11","output_index":0,"content_index":0,"sequence_number":6,"delta":"tick 6 "}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","item_id":"msg_11","output_index":0,"content_index":0,"sequence_number":7,"delta":"tick 7 "}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","item_id":"msg_11","output_index":0,"content_index":0,"sequence_number":8,"delta":"tick 8 "}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","item_id":"msg_11","output_index":0,"content_index":0,"sequence_number":9,"delta":"tick 9 "}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","item_id":"msg_11","output_index":0,"content_index":0,"sequence_number":10,"delta":"tick 10 "}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","item_id":"msg_11","output_index":0,"content_index":0,"sequence_number":11,"delta":"tick 11 "}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","item_id":"msg_11","output_index":0,"content_index":0,"sequence_number":12,"delta":"tick 12 "}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","item_id":"msg_11","output_index":0,"content_index":0,"sequence_number":13,"delta":"tick 13 "}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","item_id":"msg_11","output_index":0,"content_index":0,"sequence_number":14,"delta":"tick 14 "}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","item_id":"msg_11","output_index":0,"content_index":0,"sequence_number":15,"delta":"tick 15 "}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","item_id":"msg_11","output_index":0,"content_index":0,"sequence_number":16,"delta":"tick 16 "}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","item_id":"msg_11","output_index":0,"content_index":0,"sequence_number":17,"delta":"tick 17 "}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","item_id":"msg_11","output_index":0,"content_index":0,"sequence_number":18,"delta":"tick 18 "}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","item_id":"msg_11","output_index":0,"content_index":0,"sequence_number":19,"delta":"tick 19 "}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","item_id":"msg_11","output_index":0,"content_index":0,"sequence_number":20,"delta":"tick 20 "}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","item_id":"msg_11","output_index":0,"content_index":0,"sequence_number":21,"delta":"tick 21 "}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","item_id":"msg_11","output_index":0,"content_index":0,"sequence_number":22,"delta":"tick 22 "}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","item_id":"msg_11","output_index":0,"content_index":0,"sequence_number":23,"delta":"tick 23 "}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","item_id":"msg_11","output_index":0,"content_index":0,"sequence_number":24,"delta":"tick 24 "}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","item_id":"msg_11","output_index":0,"content_index":0,"sequence_number":25,"delta":"tick 25 "}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","item_id":"msg_11","output_index":0,"content_index":0,"sequence_number":26,"delta":"tick 26 "}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","item_id":"msg_11","output_index":0,"content_index":0,"sequence_number":27,"delta":"tick 27 "}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","item_id":"msg_11","output_index":0,"content_index":0,"sequence_number":28,"delta":"tick 28 "}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","item_id":"msg_11","output_index":0,"content_index":0,"sequence_number":29,"delta":"tick 29 "}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","item_id":"msg_11","output_index":0,"content_index":0,"sequence_number":30,"delta":"tick 30 "}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","item_id":"msg_11","output_index":0,"content_index":0,"sequence_number":31,"delta":"tick 31 "}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","item_id":"msg_11","output_index":0,"content_index":0,"sequence_number":32,"delta":"tick 32 "}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","item_id":"msg_11","output_index":0,"content_index":0,"sequence_number":33,"delta":"tick 33 "}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","item_id":"msg_11","output_index":0,"content_index":0,"sequence_number":34,"delta":"tick 34 "}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","item_id":"msg_11","output_index":0,"content_index":0,"sequence_number":35,"delta":"tick 35 "}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","item_id":"msg_11","output_index":0,"content_index":0,"sequence_number":36,"delta":"tick 36 "}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","item_id":"msg_11","output_index":0,"content_index":0,"sequence_number":37,"delta":"tick 37 "}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","item_id":"msg_11","output_index":0,"content_index":0,"sequence_number":38,"delta":"tick 38 "}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","item_id":"msg_11","output_index":0,"content_index":0,"sequence_number":39,"delta":"tick 39 "}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","item_id":"msg_11","output_index":0,"content_index":0,"sequence_number":40,"delta":"tick 40 "}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","item_id":"msg_11","output_index":0,"content_index":0,"sequence_number":41,"delta":"tick 41 "}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","item_id":"msg_11","output_index":0,"content_index":0,"sequence_number":42,"delta":"tick 42 "}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","item_id":"msg_11","output_index":0,"content_index":0,"sequence_number":43,"delta":"tick 43 "}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","item_id":"msg_11","output_index":0,"content_index":0,"sequence_number":44,"delta":"tick 44 "}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","item_id":"msg_11","output_index":0,"content_index":0,"sequence_number":45,"delta":"tick 45 "}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","item_id":"msg_11","output_index":0,"content_index":0,"sequence_number":46,"delta":"tick 46 "}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","item_id":"msg_11","output_index":0,"content_index":0,"sequence_number":47,"delta":"tick 47 "}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","item_id":"msg_11","output_index":0,"content_index":0,"sequence_number":48,"delta":"tick 48 "}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","item_id":"msg_11","output_index":0,"content_index":0,"sequence_number":49,"delta":"tick 49 "}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","item_id":"msg_11","output_index":0,"content_index":0,"sequence_number":50,"delta":"tick 50 "}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","item_id":"msg_11","output_index":0,"content_index":0,"sequence_number":51,"delta":"tick 51 "}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","item_id":"msg_11","output_index":0,"content_index":0,"sequence_number":52,"delta":"tick 52 "}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","item_id":"msg_11","output_index":0,"content_index":0,"sequence_number":53,"delta":"tick 53 "}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","item_id":"msg_11","output_index":0,"content_index":0,"sequence_number":54,"delta":"tick 54 "}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","item_id":"msg_11","output_index":0,"content_index":0,"sequence_number":55,"delta":"tick 55 "}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","item_id":"msg_11","output_index":0,"content_index":0,"sequence_number":56,"delta":"tick 56 "}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","item_id":"msg_11","output_index":0,"content_index":0,"sequence_number":57,"delta":"tick 57 "}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","item_id":"msg_11","output_index":0,"content_index":0,"sequence_number":58,"delta":"tick 58 "}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","item_id":"msg_11","output_index":0,"content_index":0,"sequence_number":59,"delta":"tick 59 "}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","item_id":"msg_11","output_index":0,"content_index":0,"sequence_number":60,"delta":"tick 60 "}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","item_id":"msg_11","output_index":0,"content_index":0,"sequence_number":61,"delta":"tick 61 "}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","item_id":"msg_11","output_index":0,"content_index":0,"sequence_number":62,"delta":"tick 62 "}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","item_id":"msg_11","output_index":0,"content_index":0,"sequence_number":63,"delta":"tick 63 "}
+
+event: response.completed
+data: {"type":"response.completed","response":{"status":"completed","usage":{"input_tokens":200,"output_tokens":256}}}
+
+data: [DONE]
+

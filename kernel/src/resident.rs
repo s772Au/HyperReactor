@@ -1,0 +1,668 @@
+//! Single-writer tg runner. Blocking HTTP runs on persistent I/O workers.
+use crate::{
+    Handle, Turn,
+    harness::Harness,
+    prompt::CachePoint,
+    timing::Window,
+    triggers::{Event, Target},
+};
+use serde_json::{Value, json};
+use std::{
+    collections::HashMap,
+    io::{BufRead, BufReader, Read},
+    sync::{
+        Arc, Mutex,
+        mpsc::{self, RecvTimeoutError, SyncSender},
+    },
+    time::{Duration, Instant},
+};
+
+enum Message {
+    Wake(Handle),
+    Stop,
+    First(u64),
+    Call(u64, Value),
+    End(u64, Result<Vec<Value>, String>),
+}
+#[derive(Clone)]
+pub struct Control(SyncSender<Message>, Arc<std::sync::atomic::AtomicBool>);
+impl Control {
+    pub fn trigger(&self, h: Handle) -> bool {
+        self.0.try_send(Message::Wake(h)).is_ok()
+    }
+    pub fn stop(&self) -> bool {
+        self.1.store(true, std::sync::atomic::Ordering::Release);
+        !matches!(
+            self.0.try_send(Message::Stop),
+            Err(mpsc::TrySendError::Disconnected(_))
+        )
+    }
+}
+type Tx = SyncSender<Message>;
+/// Bounded reads, one JSON payload per Responses SSE event.
+fn stream(reader: impl Read, n: u64, tx: &Tx) -> Result<Vec<Value>, String> {
+    let mut first = false;
+    let mut output = None;
+    let mut input = BufReader::new(reader.take(4_194_305));
+    let mut line = String::new();
+    let mut bytes = 0;
+    loop {
+        line.clear();
+        let size = input.read_line(&mut line).map_err(|_| "read failed")?;
+        bytes += size;
+        if bytes > 4_194_304 {
+            return Err("response too large".into());
+        }
+        if size == 0 {
+            break;
+        }
+        let Some(data) = line.strip_prefix("data:") else {
+            continue;
+        };
+        let data = data.trim();
+        if data == "[DONE]" {
+            break;
+        }
+        let mut ev: Value = serde_json::from_str(data).map_err(|_| "invalid event")?;
+        let tag = ev["type"].as_str().ok_or("missing event type")?;
+        if !first
+            && (tag.ends_with(".delta")
+                || tag == "response.output_item.added" && ev["item"]["name"].is_string()
+                || tag == "response.output_item.done")
+        {
+            first = true;
+            tx.send(Message::First(n)).map_err(|_| "shutdown")?;
+        }
+        match tag {
+            "response.output_item.done" if ev["item"]["type"] == "function_call" => {
+                tx.send(Message::Call(n, ev["item"].take()))
+                    .map_err(|_| "shutdown")?;
+            }
+            "response.completed" => {
+                if output.is_some() {
+                    return Err("duplicate completion".into());
+                }
+                let Value::Array(items) = ev["response"]["output"].take() else {
+                    return Err("missing output".into());
+                };
+                output = Some(items);
+            }
+            "response.incomplete" | "response.failed" | "error" => {
+                return Err("provider failure".into());
+            }
+            _ => {}
+        }
+    }
+    output.ok_or_else(|| "incomplete stream".into())
+}
+
+pub struct DeepSeek {
+    agent: ureq::Agent,
+    token: String,
+}
+impl DeepSeek {
+    pub fn new(key: &str) -> Self {
+        use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
+        let agent = ureq::config::Config::builder()
+            .max_redirects(0)
+            .timeout_global(Some(Duration::from_secs(30)))
+            .tls_config(
+                TlsConfig::builder()
+                    .provider(TlsProvider::NativeTls)
+                    .root_certs(RootCerts::PlatformVerifier)
+                    .build(),
+            )
+            .build()
+            .new_agent();
+        Self {
+            agent,
+            token: format!("Bearer {}", key.trim()),
+        }
+    }
+    fn send(&self, body: Value, n: u64, tx: &Tx) -> Result<Vec<Value>, String> {
+        let mut resp = self
+            .agent
+            .post("https://api.deepseek.com/responses")
+            .header("Authorization", &self.token)
+            .header("Content-Type", "application/json")
+            .header("Accept", "text/event-stream")
+            .send(body.to_string())
+            .map_err(|e| match e {
+                ureq::Error::StatusCode(code) => format!("HTTP {code}"),
+                _ => "transport failure".into(),
+            })?;
+        if resp.status() != 200 {
+            return Err("unexpected status".into());
+        }
+        stream(resp.body_mut().as_reader(), n, tx)
+    }
+}
+struct Flight {
+    t: Turn,
+    suffix: Vec<Value>,
+    sent: u64,
+    first: Option<u64>,
+    action: Option<u64>,
+    calls: HashMap<String, (String, Value)>,
+    invalid: bool,
+}
+impl Flight {
+    fn call(&mut self, r: &mut Harness, item: &Value, now: u64) -> Result<(), String> {
+        if item["name"] != "tg" {
+            return Err("unsupported tool".into());
+        }
+        let id = item["call_id"]
+            .as_str()
+            .filter(|v| !v.is_empty())
+            .ok_or("missing id")?;
+        let args = item["arguments"].as_str().ok_or("missing args")?;
+        if let Some((seen, _)) = self.calls.get(id) {
+            if seen != args {
+                return Err("conflicting replay".into());
+            }
+            return Ok(());
+        }
+        if self.calls.len() >= 64 {
+            return Err("call limit".into());
+        }
+        let result = match r.tg_call(&mut self.t, args, now) {
+            Ok(v) => {
+                self.action.get_or_insert(now);
+                v
+            }
+            Err(e) => json!({"error":format!("{e:?}")}),
+        };
+        self.calls.insert(id.into(), (args.into(), result));
+        Ok(())
+    }
+    fn commit(
+        &mut self,
+        r: &mut Harness,
+        items: Vec<Value>,
+        now: u64,
+    ) -> Result<Arc<CachePoint>, String> {
+        if self.invalid {
+            return Err("invalid tool event".into());
+        }
+        let mut results = Vec::new();
+        for item in items.iter().filter(|v| v["type"] == "function_call") {
+            self.call(r, item, now)?;
+            let id = item["call_id"].as_str().unwrap();
+            if results.iter().any(|v: &Value| v["call_id"] == id) {
+                return Err("duplicate output".into());
+            }
+            results.push(json!({"type":"function_call_output","call_id":id,"output":self.calls[id].1.to_string()}))
+        }
+        if results.len() != self.calls.len() {
+            return Err("missing final call".into());
+        }
+        self.suffix.extend(items);
+        self.suffix.extend(results);
+        self.t.collected = true;
+        r.kernel_mut()
+            .commit_branch(&mut self.t, std::mem::take(&mut self.suffix))
+            .ok_or_else(|| "commit rejected".into())
+    }
+}
+pub struct Report {
+    pub source: Handle,
+    pub first_us: Option<u64>,
+    pub tg_us: Option<u64>,
+    pub elapsed_us: u64,
+    pub result: Result<Arc<CachePoint>, String>,
+}
+pub struct Resident {
+    #[cfg(feature = "sqlite")]
+    feeds: Vec<(crate::history::SqlProgram, Option<Turn>)>,
+    stopping: Arc<std::sync::atomic::AtomicBool>,
+    harness: Harness,
+    inbox: mpsc::Receiver<Message>,
+    work: SyncSender<(u64, Value)>,
+    capacity: usize,
+}
+impl Resident {
+    /// Trusted host approves a source, a reader and optionally one
+    /// long-lived program turn allowed to signal that exact reader.
+    #[cfg(feature = "sqlite")]
+    pub fn bind_sql(&mut self, program: crate::history::SqlProgram, sender: Option<Turn>) -> bool {
+        let k = self.harness.kernel();
+        let target = program.reader();
+        let valid = k.target(program.source()) == Some(Target::Llm)
+            && k.target(target) == Some(Target::Llm)
+            && k.feeds(target).is_some_and(|mut feeds| {
+                feeds.any(|f| f.id == program.feed_id() && f.kind == crate::prompt::Kind::Text)
+            })
+            && !self
+                .feeds
+                .iter()
+                .any(|(p, _)| p.reader() == target && p.feed_id() == program.feed_id())
+            && sender.as_ref().is_none_or(|s| {
+                matches!(s.target(), Target::Program(_) | Target::Function(_))
+                    && k.can_execute(s)
+                    && k.permits(s.source(), crate::Rights::RUN | crate::Rights::SIGNAL)
+                    && k.lookup(target)
+                        .and_then(|s| s.schedule)
+                        .is_some_and(|p| p.config.source == crate::triggers::Source::Signal)
+            });
+        if !valid {
+            if let Some(t) = sender {
+                self.harness.kernel_mut().fail(t)
+            }
+            return false;
+        }
+        self.feeds.push((program, sender));
+        true
+    }
+    pub fn new(harness: Harness, provider: DeepSeek, workers: usize) -> (Self, Control) {
+        Self::start(harness, workers, move |body, n, tx| {
+            provider.send(body, n, tx)
+        })
+    }
+    fn start(
+        harness: Harness,
+        workers: usize,
+        send: impl Fn(Value, u64, &Tx) -> Result<Vec<Value>, String> + Sync + Send + 'static,
+    ) -> (Self, Control) {
+        assert!(workers > 0);
+        let (tx, inbox) = mpsc::sync_channel(256);
+        let (work, rx) = mpsc::sync_channel(workers);
+        let rx = Arc::new(Mutex::new(rx));
+        let send = Arc::new(send);
+        for _ in 0..workers {
+            let (rx, send, tx) = (rx.clone(), send.clone(), tx.clone());
+            std::thread::spawn(move || {
+                loop {
+                    let request = rx.lock().unwrap().recv();
+                    let Ok((n, body)) = request else { break };
+                    let result = send(body, n, &tx);
+                    if tx.send(Message::End(n, result)).is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+        let stopping = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let control = Control(tx, stopping.clone());
+        (
+            Self {
+                #[cfg(feature = "sqlite")]
+                feeds: vec![],
+                stopping,
+                harness,
+                inbox,
+                work,
+                capacity: workers,
+            },
+            control,
+        )
+    }
+
+    /// Clock origin is entry into run. Handler must not block the kernel.
+    pub fn run(mut self, mut report: impl FnMut(Report)) {
+        let start = Instant::now();
+        let clock = || start.elapsed().as_micros() as u64;
+        let mut stats = Window::new(64);
+        let mut pending = HashMap::<u64, Flight>::new();
+        let mut wake = None;
+        let r = &mut self.harness;
+        loop {
+            if self.stopping.load(std::sync::atomic::Ordering::Acquire) {
+                for (_, f) in pending {
+                    r.kernel_mut().fail(f.t)
+                }
+                break;
+            }
+            let now = clock();
+            let mut free = self.capacity - pending.len();
+            let mut admit = |_: Handle| {
+                if free > 0 {
+                    free -= 1;
+                    true
+                } else {
+                    false
+                }
+            };
+            let mut turns = vec![];
+            if let Some(h) = wake.take() {
+                if let Some(t) = r.kernel_mut().trigger(h, Event::External, now, || admit(h)) {
+                    turns.push(t)
+                } else {
+                    report(Report {
+                        source: h,
+                        first_us: None,
+                        tg_us: None,
+                        elapsed_us: 0,
+                        result: Err("event not admitted".into()),
+                    })
+                }
+            }
+            turns.extend(r.ready(now, admit).expect("monotonic clock"));
+            #[cfg(feature = "sqlite")]
+            for (p, sender) in &mut self.feeds {
+                if pending.len() + turns.len() >= self.capacity {
+                    break;
+                }
+                if let Some(s) = sender
+                    && let Some(t) = p.signal(r.kernel_mut(), s, now, |_, _| true, || true)
+                {
+                    turns.push(t);
+                }
+            }
+            for t in turns {
+                let source = t.source();
+                let req = r
+                    .kernel()
+                    .responses_request(&t, now, stats.snapshot(), |_f| {
+                        #[cfg(feature = "sqlite")]
+                        {
+                            self.feeds
+                                .iter()
+                                .find_map(|(p, _)| p.sample(source, _f, p.revision()))
+                        }
+                        #[cfg(not(feature = "sqlite"))]
+                        {
+                            None
+                        }
+                    });
+                let Ok(mut body) = req else {
+                    r.kernel_mut().fail(t);
+                    report(Report {
+                        source,
+                        first_us: None,
+                        tg_us: None,
+                        elapsed_us: 0,
+                        result: Err("cannot assemble tg request".into()),
+                    });
+                    continue;
+                };
+                if t.target() != Target::Llm || t.recipe.as_ref().is_none_or(|p| !p.offers_tg()) {
+                    r.kernel_mut().fail(t);
+                    report(Report {
+                        source,
+                        first_us: None,
+                        tg_us: None,
+                        elapsed_us: 0,
+                        result: Err("requires Functions tg".into()),
+                    });
+                    continue;
+                }
+                let prefix = t.recipe.as_ref().unwrap().point.items().count();
+                let mut suffix = body["input"].as_array().unwrap()[prefix..].to_vec();
+                if t.is_grace() {
+                    let phase = json!({"role":"user","content":"Grace: inspect only. Do not repeat prior actions."});
+                    body["input"].as_array_mut().unwrap().push(phase.clone());
+                    suffix.push(phase);
+                }
+                let n = t.sequence;
+                let sent = clock();
+                pending.insert(
+                    n,
+                    Flight {
+                        t,
+                        suffix,
+                        sent,
+                        first: None,
+                        action: None,
+                        calls: HashMap::new(),
+                        invalid: false,
+                    },
+                );
+                self.work.send((n, body)).expect("workers alive");
+            }
+            // A due but denied Once/Grace waits for a worker event, RPM
+            // refund, or the next future timer. It must not mask other timers.
+            let mut deadline = r.deadline();
+            if deadline.is_some_and(|d| d <= now) {
+                let k = r.kernel();
+                deadline = k
+                    .slots
+                    .iter()
+                    .filter(|s| {
+                        matches!(
+                            s.state,
+                            crate::State::Running
+                                | crate::State::InGrace
+                                | crate::State::PendingGrace
+                        )
+                    })
+                    .filter_map(|s| {
+                        let p = s.schedule?;
+                        let timer = matches!(
+                            p.config.source,
+                            crate::triggers::Source::Once { .. }
+                                | crate::triggers::Source::Periodic { .. }
+                        );
+                        Some(
+                            if timer
+                                && !s.paused
+                                && s.awaiting.is_none()
+                                && p.due > now
+                                && p.remaining > 0
+                            {
+                                p.due.min(p.config.expires_us)
+                            } else {
+                                p.config.expires_us
+                            },
+                        )
+                    })
+                    .chain(k.admission.as_ref().and_then(|a| a.next_refund()))
+                    .min();
+            }
+            #[cfg(feature = "sqlite")]
+            if self.feeds.iter().any(|(p, s)| s.is_some() && p.changed())
+                && let Some(refund) = r.kernel().admission.as_ref().and_then(|a| a.next_refund())
+            {
+                deadline = Some(deadline.map_or(refund, |d| d.min(refund)));
+            }
+            let msg = match deadline {
+                None => self.inbox.recv().ok(),
+                Some(d) => {
+                    let wait = Duration::from_micros(d.saturating_sub(clock()));
+                    match self.inbox.recv_timeout(wait) {
+                        Ok(m) => Some(m),
+                        Err(RecvTimeoutError::Timeout) => continue,
+                        Err(_) => None,
+                    }
+                }
+            };
+            let at = clock();
+            match msg {
+                Some(Message::Wake(h)) => wake = Some(h),
+                Some(Message::First(n)) => pending.get_mut(&n).unwrap().first = Some(at),
+                Some(Message::Call(n, item)) => {
+                    let f = pending.get_mut(&n).unwrap();
+                    if !f.invalid && f.call(r, &item, at).is_err() {
+                        f.invalid = true
+                    }
+                }
+                Some(Message::End(n, result)) => {
+                    r.kernel_mut().expire(at);
+                    let mut f = pending.remove(&n).unwrap();
+                    let result = result.and_then(|items| f.commit(r, items, at));
+                    let source = f.t.source();
+                    #[cfg(feature = "sqlite")]
+                    if let Ok(cp) = &result {
+                        for (p, _) in &mut self.feeds {
+                            if p.source() == source && p.publish(cp).is_err() {
+                                eprintln!("SQL feed {} invalidated", p.feed_id());
+                            }
+                        }
+                    }
+                    if result.is_ok() {
+                        stats.record_action(f.sent, f.first, f.action, at);
+                        r.finish(f.t);
+                    } else {
+                        r.kernel_mut().fail(f.t)
+                    }
+                    report(Report {
+                        source,
+                        first_us: f.first.map(|v| v - f.sent),
+                        tg_us: f.action.map(|v| v - f.sent),
+                        elapsed_us: at - f.sent,
+                        result,
+                    });
+                }
+                _ => {
+                    for (_, f) in pending {
+                        r.kernel_mut().fail(f.t)
+                    }
+                    break;
+                }
+            }
+        }
+        #[cfg(feature = "sqlite")]
+        for (_, s) in self.feeds {
+            if let Some(t) = s {
+                r.kernel_mut().fail(t)
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        Kernel, Rights, Ring,
+        harness::schema,
+        inference::Protocol,
+        prompt::Block,
+        triggers::{Source, Trigger},
+    };
+    fn fixture() -> (Harness, Handle) {
+        let mut k = Kernel::new(4);
+        let h = k
+            .register_in_ring(
+                Ring::System,
+                0,
+                Rights::ALL,
+                Trigger {
+                    target: Target::Llm,
+                    source: Source::External,
+                    policy: None,
+                    max_fires: 3.try_into().unwrap(),
+                    expires_us: 30_000_000,
+                },
+            )
+            .unwrap();
+        let root = CachePoint::committed(vec![], vec![schema()], Protocol::Functions).unwrap();
+        assert!(k.bind_prompt(h, root, vec![Block::Text("ask".into())]));
+        let mut r = Harness::new(k);
+        r.allow(h, h, "new").unwrap();
+        (r, h)
+    }
+    fn event(cmd: &str) -> Value {
+        json!({"type":"function_call","call_id":"one","name":"tg","arguments":json!({"cmd":cmd}).to_string()})
+    }
+    #[cfg(feature = "sqlite")]
+    #[test]
+    fn sql_change_drives_second_request_without_disk() {
+        use crate::{
+            history::SqlProgram,
+            prompt::{Feed, Kind},
+        };
+        let (mut r, h) = fixture();
+        let k = r.kernel_mut();
+        let config = |source, target| Trigger {
+            source,
+            target,
+            policy: None,
+            max_fires: 2.try_into().unwrap(),
+            expires_us: 10_000_000,
+        };
+        let reader = k
+            .register_trigger(1, Rights::ALL, config(Source::Signal, Target::Llm))
+            .unwrap();
+        let sender = k
+            .register_trigger(
+                2,
+                Rights::RUN | Rights::SIGNAL | Rights::FIRE,
+                config(Source::External, Target::Program(72)),
+            )
+            .unwrap();
+        let owner = k.trigger(sender, Event::External, 0, || panic!()).unwrap();
+        let point = CachePoint::committed(vec![], vec![schema()], Protocol::Functions).unwrap();
+        assert!(k.bind_prompt(
+            reader,
+            point,
+            vec![Block::Feed(Feed {
+                id: 9,
+                kind: Kind::Text,
+                pre_roll_us: 0
+            })]
+        ));
+        let sql=SqlProgram::new(h,reader,9,1,"SELECT json_extract(body,'$.output') FROM items WHERE json_extract(body,'$.type')='function_call_output'",vec![]).unwrap();
+        let (tx, rx) = mpsc::channel();
+        let (mut runner, c) = Resident::start(r, 1, move |body, _, _| {
+            tx.send(body["input"][0]["content"][0]["text"].clone())
+                .unwrap();
+            Ok(vec![event("+")])
+        });
+        assert!(runner.bind_sql(sql, Some(owner)));
+        assert!(c.trigger(h));
+        let stop = c.clone();
+        let worker = std::thread::spawn(move || {
+            runner.run(|e| {
+                assert!(e.result.is_ok());
+                if e.source == reader {
+                    stop.stop();
+                }
+            })
+        });
+        let first = rx.recv_timeout(Duration::from_secs(2));
+        let second = rx.recv_timeout(Duration::from_secs(2));
+        c.stop();
+        worker.join().unwrap();
+        assert_eq!(first.unwrap(), "ask");
+        assert_eq!(second.unwrap(), r#"[["true"]]"#);
+    }
+    #[test]
+    fn wake_replay_and_commit() {
+        let (r, h) = fixture();
+        let (runner, c) = Resident::start(r, 2, |body, n, tx| {
+            assert_eq!(body["input"][0]["content"][0]["text"], "ask");
+            let call = event(r#"new self {"ms":1000,"text":"next"}"#);
+            let done = json!({"type":"response.output_item.done","item":call});
+            let end = json!({"type":"response.completed","response":{"output":[call]}});
+            let wire = format!("data: {done}\n\ndata: {done}\n\ndata: {end}\n\ndata: [DONE]\n\n");
+            stream(wire.as_bytes(), n, tx)
+        });
+        assert!(c.trigger(h));
+        let mut reports = 0;
+        runner.run(|e| {
+            reports += 1;
+            let p = e.result.unwrap();
+            assert_eq!(p.items().count(), 3);
+            assert_eq!(p.items().last().unwrap()["output"], "\"T2\"");
+            assert!(e.tg_us.is_some());
+            c.stop();
+        });
+        assert_eq!(reports, 1);
+    }
+    #[test]
+    fn failed_stream_aborts_staged_child() {
+        let (mut r, h) = fixture();
+        let t = r
+            .kernel_mut()
+            .trigger(h, Event::External, 0, || true)
+            .unwrap();
+        let mut f = Flight {
+            t,
+            sent: 0,
+            first: None,
+            action: None,
+            calls: HashMap::new(),
+            suffix: vec![],
+            invalid: false,
+        };
+        let call = event(r#"new self {"ms":1}"#);
+        f.call(&mut r, &call, 0).unwrap();
+        assert!(r.ready(1000, |_| true).unwrap().is_empty());
+        assert!(f.call(&mut r, &event("+"), 1000).is_err());
+        r.kernel_mut().fail(f.t);
+        assert_eq!(r.deadline(), Some(30_000_000));
+        assert!(r.ready(2000, |_| true).unwrap().is_empty());
+        let (tx, _rx) = mpsc::sync_channel(2);
+        assert!(stream(b"data: [DONE]\n".as_slice(), 1, &tx).is_err());
+    }
+}

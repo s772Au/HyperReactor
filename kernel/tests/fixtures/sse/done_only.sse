@@ -1,0 +1,5 @@
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","item_id":"msg_9","output_index":0,"content_index":0,"delta":"text without completion"}
+
+data: [DONE]
+

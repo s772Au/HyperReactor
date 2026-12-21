@@ -1,0 +1,1227 @@
+//! Three-Ring autonomy through the formal host configuration path.
+//!
+//! Ring 1: the complete management grammar is reached only when the host
+//! configuration explicitly opens it for a Ring 1 model Trigger; every
+//! command still needs its real contract grant.
+//! Ring 2: direct Symbols/Compact outputs and Ring 1-published macro
+//! characters execute in the same model round, without a tool-selection
+//! round or a function tool catalog in the request.
+//! Pure-macro trial: a Symbols Trigger with a declared output.macros
+//! allowlist and no static action symbol starts empty and can only run the
+//! characters Ring 1 binds afterwards.
+use hyperreactor_kernel::{
+    Handle, Ring,
+    adapter::ActOp,
+    contract::{Status, config::Ring as ContractRing, perm::Level, tg::Exposure},
+    host::{
+        Host, HostDeps, ManualClock,
+        config::HostConfig,
+        testing::{RecordingDevice, RecordingOutput},
+    },
+    macros::Principal,
+    obs::{EventBus, EventKind, ObsEvent},
+    security::{Mode, Policy, Rule},
+    transport::{ModelRequest, TransportEvent, testing::{ScriptedTransport, Step}},
+    triggers::Event,
+};
+use serde_json::{Value, json};
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::time::Duration;
+
+const NOW: u64 = 1_000_000;
+const LATE: u64 = 60_000_000_000;
+
+fn open_policy() -> Policy {
+    let mut policy = Policy::default();
+    for rule in [
+        Rule::TargetIdentity,
+        Rule::HitTestMissing,
+        Rule::HitTestFailed,
+        Rule::UnidentifiedTarget,
+    ] {
+        policy.set(rule, Mode::Off);
+    }
+    policy
+}
+
+fn answer(call_id: &str, name: &str, arguments: &str) -> Step {
+    Step::Event(TransportEvent::FunctionArgsDone {
+        call_id: call_id.to_owned(),
+        name: name.to_owned(),
+        arguments: arguments.to_owned(),
+    })
+}
+
+fn done() -> Step {
+    Step::Event(TransportEvent::Completed { usage: None })
+}
+
+fn delta(text: &str) -> Step {
+    Step::Event(TransportEvent::TextDelta(text.to_owned()))
+}
+
+fn tg_scripts(lines: &[&str]) -> Vec<Vec<Step>> {
+    lines
+        .iter()
+        .enumerate()
+        .map(|(index, line)| {
+            vec![
+                answer(&format!("c{index}"), "tg", &json!({"cmd": line}).to_string()),
+                done(),
+            ]
+        })
+        .collect()
+}
+
+fn ring1_case(management: Option<bool>, grants: Value) -> String {
+    let mut ring1 = json!({
+        "slot": 0,
+        "ring": "supervisor",
+        "owner": "host",
+        "rights": ["fire", "renew", "commit", "inference", "hid", "tts", "view", "signal"],
+        "root_grants": grants,
+        "source": {"kind": "external", "external": {"channel": "r1"}},
+        "limits": {"max_fires": 200, "expires_at_us": LATE},
+        "target": {"kind": "llm"},
+        "inference": {"protocol": "functions"},
+        "input": {"blocks": [{"kind": "text", "text": "Coordinate the Rings."}], "tools": {"core": true, "tail": ["click"]}},
+        "lifecycle": {"renew_mode": "auto"}
+    });
+    if let Some(on) = management {
+        ring1["management"] = json!(on);
+    }
+    let target = |slot: u8, channel: &str, prompt: &str| {
+        json!({
+            "slot": slot,
+            "ring": "reactor",
+            "rights": ["fire", "renew", "commit", "inference", "hid", "tts", "view"],
+            "source": {"kind": "external", "external": {"channel": channel}},
+            "limits": {"max_fires": 50, "expires_at_us": LATE},
+            "target": {"kind": "llm"},
+            "inference": {"protocol": "functions"},
+            "input": {"blocks": [{"kind": "text", "text": prompt}]},
+            "lifecycle": {"renew_mode": "auto"},
+        })
+    };
+    json!({
+        "device": {"url": "page.html"},
+        "kernel": {"slots": 16},
+        "tools": {"enabled": false},
+        "panel": {"port": 0},
+        "model": {"kind": "script", "path": "unused.json"},
+        "triggers": [
+            ring1,
+            target(1, "t2idle", "target two"),
+            target(2, "t3idle", "target three"),
+            target(3, "t4idle", "target four"),
+            target(4, "t5idle", "target five"),
+        ],
+    })
+    .to_string()
+}
+
+fn full_grants() -> Value {
+    json!([
+        {"holder": "self", "target": "self", "right": "read"},
+        {"holder": "self", "target": "self", "right": "renew"},
+        {"holder": "self", "target": "self", "right": "new"},
+        {"holder": "self", "target": "self", "right": "commit"},
+        {"holder": "self", "target": "T2", "right": "read"},
+        {"holder": "self", "target": "T2", "right": "read", "level": "manage"},
+        {"holder": "self", "target": "T2", "right": "write"},
+        {"holder": "self", "target": "T2", "right": "new"},
+        {"holder": "self", "target": "T2", "right": "copy"},
+        {"holder": "self", "target": "T2", "right": "pause"},
+        {"holder": "self", "target": "T2", "right": "resume"},
+        {"holder": "self", "target": "T3", "right": "stop"},
+        {"holder": "self", "target": "T4", "right": "delete"},
+    ])
+}
+
+struct Rig {
+    host: Host,
+    device: Arc<RecordingDevice>,
+    transport: ScriptedTransport,
+    handles: HashMap<String, Handle>,
+    now: u64,
+}
+
+impl Rig {
+    fn start(config_text: &str, scripts: Vec<Vec<Step>>) -> Self {
+        let (mut config, resolved) = HostConfig::check(config_text, NOW)
+            .unwrap_or_else(|errors| panic!("configuration refused: {errors:#?}"));
+        config.security.policy = open_policy();
+        let device = Arc::new(RecordingDevice::default());
+        let output = Arc::new(RecordingOutput::new());
+        let transport = ScriptedTransport::new(scripts);
+        let host = Host::new(
+            config,
+            HostDeps {
+                device: device.clone(),
+                output,
+                model: Some(Arc::new(transport.clone())),
+                bus: EventBus::default(),
+                programs: Default::default(),
+                runners: Vec::new(),
+                clock: Arc::new(ManualClock::new(NOW)),
+            },
+        );
+        let mut rig = Self {
+            host,
+            device,
+            transport,
+            handles: HashMap::new(),
+            now: NOW,
+        };
+        rig.observe();
+        for trigger in &resolved.triggers {
+            let handle = rig
+                .host
+                .register_planned(trigger, rig.now)
+                .unwrap_or_else(|error| panic!("register {}: {error:?}", trigger.id));
+            rig.handles.insert(trigger.id.clone(), handle);
+        }
+        for trigger in &resolved.triggers {
+            for grant in &trigger.grants {
+                let holder = *rig
+                    .handles
+                    .get(&grant.holder)
+                    .unwrap_or_else(|| panic!("unknown grant holder {}", grant.holder));
+                let target = *rig
+                    .handles
+                    .get(&grant.target)
+                    .unwrap_or_else(|| panic!("unknown grant target {}", grant.target));
+                rig.host
+                    .allow_root(holder, target, &grant.op)
+                    .unwrap_or_else(|error| panic!("grant {} `{}`: {error}", trigger.id, grant.op));
+            }
+        }
+        rig
+    }
+
+    fn handle(&self, label: &str) -> Handle {
+        *self
+            .handles
+            .get(label)
+            .unwrap_or_else(|| panic!("unknown Trigger {label}"))
+    }
+
+    fn step(&mut self) {
+        self.host.step(self.now);
+        self.now += 1_000;
+    }
+
+    fn until(&mut self, done: impl Fn(&Self) -> bool) -> bool {
+        for _ in 0..4_000 {
+            self.step();
+            if done(self) {
+                return true;
+            }
+            std::thread::sleep(Duration::from_micros(200));
+        }
+        false
+    }
+
+    fn observe(&mut self) {
+        assert!(self.until(|rig| rig.host.scene().observed), "the host observed the scene");
+    }
+
+    fn settle(&mut self) {
+        assert!(
+            self.until(|rig| rig.host.rounds().is_empty() && rig.host.llm_rounds().is_empty()),
+            "the round did not end"
+        );
+    }
+
+    fn deliver(&mut self, channel: &str) {
+        let started = self.host.deliver(
+            Event::ExternalChannel {
+                channel: channel.to_owned(),
+            },
+            self.now,
+        );
+        assert_eq!(started, 1, "delivery on `{channel}` started {started} rounds");
+        self.now += 1_000;
+        self.settle();
+    }
+
+    fn command(&mut self, index: usize, line: &str) {
+        let before = self.refused().len();
+        let requests_before = self.transport.requests().len();
+        self.deliver("r1");
+        assert_eq!(
+            self.transport.requests().len(),
+            requests_before + 1,
+            "one model request for `{line}`"
+        );
+        let refused = self.refused();
+        assert_eq!(
+            refused.len(),
+            before,
+            "`{line}` was refused: {:?}",
+            refused
+                .iter()
+                .skip(before)
+                .map(|event| event.data.clone())
+                .collect::<Vec<_>>()
+        );
+        let _ = index;
+    }
+
+    fn refused(&self) -> Vec<ObsEvent> {
+        self.host
+            .bus()
+            .snapshot(0)
+            .into_iter()
+            .filter(|event| event.kind == EventKind::Other("intent.refused".to_owned()))
+            .collect()
+    }
+
+    fn events(&self, kind: &str) -> Vec<ObsEvent> {
+        self.host
+            .bus()
+            .snapshot(0)
+            .into_iter()
+            .filter(|event| event.kind.as_str() == kind)
+            .collect()
+    }
+
+    fn acts(&self) -> Vec<hyperreactor_kernel::adapter::ActRequest> {
+        self.device.acts()
+    }
+}
+
+fn tg_tool(request: &ModelRequest) -> Value {
+    request
+        .tools
+        .as_ref()
+        .expect("a tool catalog")
+        .iter()
+        .find(|tool| tool["name"] == "tg")
+        .cloned()
+        .expect("a tg tool")
+}
+
+fn tool_names(request: &ModelRequest) -> Vec<String> {
+    request
+        .tools
+        .as_ref()
+        .map(|tools| {
+            tools
+                .iter()
+                .filter_map(|tool| tool["name"].as_str().map(str::to_owned))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// The suffix text blocks of a model request, joined for menu assertions.
+fn suffix_text(request: &ModelRequest) -> String {
+    let last = request.input.last().expect("a round suffix");
+    last["content"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|part| part["text"].as_str())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+#[test]
+fn ring1_opt_in_exposes_and_executes_every_authorised_management_command() {
+    let lines = [
+        "+",
+        "list",
+        "get T2",
+        r#"set T2 {"limits":{"max_fires":7}}"#,
+        "pause T2",
+        "resume T2",
+        r#"extend T2 {"limits":{"max_fires":9}}"#,
+        r#"copy T2 {"input":{"blocks":[{"text":"copied by T1"}]}}"#,
+        r#"new self {"source":{"kind":"external","external":{"channel":"newby"}},"limits":{"max_fires":1,"expires_at_us":60000000000},"input":{"blocks":[{"kind":"text","text":"new child"}]}}"#,
+        "grant T5 T2 read",
+        "revoke T5 T2 read",
+        "perms",
+        "stop T3 fire",
+        "delete T4",
+    ];
+    let scripts = tg_scripts(&lines);
+    let mut rig = Rig::start(&ring1_case(Some(true), full_grants()), scripts);
+    let t2 = rig.handle("T2");
+    let t3 = rig.handle("T3");
+    let t5 = rig.handle("T5");
+    assert_eq!(rig.host.kernel().config(t2).unwrap().limits.max_fires, Some(50));
+    assert!(!rig.host.harness().has(t5, t2, "read"));
+
+    rig.command(0, "+");
+    rig.command(1, "list");
+    rig.command(2, "get T2");
+    let full = Exposure::complete(ContractRing::Supervisor).grammar();
+    let request = rig.transport.requests().remove(0);
+    let tg = tg_tool(&request);
+    let description = tg["description"].as_str().unwrap();
+    assert!(description.contains(full), "the opt-in advertises the complete grammar: {description}");
+    assert!(description.contains("grant <who>"), "{description}");
+    assert!(
+        tg["parameters"]["properties"]["cmd"].get("enum").is_none(),
+        "the complete grammar is not reduced to the renewal enum: {tg}"
+    );
+
+    rig.command(3, r#"set T2 {"limits":{"max_fires":7}}"#);
+    assert_eq!(rig.host.kernel().config(t2).unwrap().limits.max_fires, Some(7));
+    rig.command(4, "pause T2");
+    assert_eq!(rig.host.kernel().state(t2).unwrap().status(), Status::Paused);
+    rig.command(5, "resume T2");
+    assert_eq!(rig.host.kernel().state(t2).unwrap().status(), Status::Running);
+    rig.command(6, r#"extend T2 {"limits":{"max_fires":9}}"#);
+    assert_eq!(rig.host.kernel().config(t2).unwrap().limits.max_fires, Some(9));
+
+    rig.command(7, r#"copy T2 {"input":{"blocks":[{"text":"copied by T1"}]}}"#);
+    let copied = rig.host.harness().resolve("T6").expect("copy creates the next free slot");
+    assert_eq!(rig.host.kernel().ring(copied), Some(Ring::Reactor));
+    assert_eq!(
+        rig.host.kernel().config(copied).unwrap().input.blocks[0].text,
+        "copied by T1"
+    );
+    rig.command(8, lines[8]);
+    let child = rig.host.harness().resolve("T7").expect("new self creates a child at commit");
+    assert_eq!(rig.host.kernel().ring(child), Some(Ring::Reactor));
+    assert_eq!(
+        rig.host.kernel().config(child).unwrap().input.blocks[0].text,
+        "new child"
+    );
+
+    rig.command(9, "grant T5 T2 read");
+    assert!(rig.host.harness().has(t5, t2, "read"), "grant reaches the permission store");
+    rig.command(10, "revoke T5 T2 read");
+    assert!(!rig.host.harness().has(t5, t2, "read"), "revoke removes the issued grant");
+    rig.command(11, "perms");
+    rig.command(12, "stop T3 fire");
+    assert_eq!(rig.host.kernel().state(t3).unwrap().status(), Status::Revoked);
+    rig.command(13, "delete T4");
+    assert!(rig.host.harness().resolve("T4").is_err(), "delete retires the instance");
+    assert_eq!(rig.transport.requests().len(), 14, "one request per command, no extra selection round");
+    assert!(rig.refused().is_empty(), "no command was refused: {:?}", rig.refused());
+}
+
+#[test]
+fn ring1_without_the_opt_in_keeps_the_default_grammar_even_with_full_grants() {
+    let lines = ["grant T5 T2 read", "copy T2 {}", "perms"];
+    let scripts = tg_scripts(&lines);
+    let mut rig = Rig::start(&ring1_case(None, full_grants()), scripts);
+    for (index, line) in lines.iter().enumerate() {
+        let before = rig.refused().len();
+        rig.deliver("r1");
+        let refused = rig.refused();
+        assert_eq!(refused.len(), before + 1, "`{line}` must be refused before execution");
+        let reason = refused[before].data["reason"].as_str().unwrap_or_default();
+        assert!(reason.contains("management command was refused"), "`{line}`: {reason}");
+        let _ = index;
+    }
+    let requests = rig.transport.requests();
+    assert_eq!(requests.len(), 3);
+    let tg = tg_tool(&requests[0]);
+    let description = tg["description"].as_str().unwrap();
+    let default = Exposure::for_ring(ContractRing::Supervisor).grammar();
+    assert!(description.contains(default), "the default grammar is advertised: {description}");
+    for absent in ["grant <who>", "copy Tn", "perms [Tn]"] {
+        assert!(!description.contains(absent), "without opt-in the schema must not offer {absent}: {description}");
+    }
+    assert!(tg["parameters"]["properties"]["cmd"].get("enum").is_none());
+    let t2 = rig.handle("T2");
+    let t5 = rig.handle("T5");
+    assert!(!rig.host.harness().has(t5, t2, "read"));
+    assert!(rig.host.harness().resolve("T6").is_err(), "copy left no child");
+    assert_eq!(rig.acts().len(), 0);
+}
+
+#[test]
+fn ring1_opt_in_is_only_exposure_and_cannot_bypass_permissions() {
+    // Deliberately only a read grant: the full grammar is visible, yet every
+    // command without its own grant is refused and changes nothing.
+    let grants = json!([{"holder": "self", "target": "T2", "right": "read"}]);
+    let lines = [
+        r#"set T2 {"limits":{"max_fires":7}}"#,
+        "grant T5 T2 read",
+        "stop T3 fire",
+    ];
+    let scripts = tg_scripts(&lines);
+    let mut rig = Rig::start(&ring1_case(Some(true), grants), scripts);
+    let t2 = rig.handle("T2");
+    let t3 = rig.handle("T3");
+    let t5 = rig.handle("T5");
+    for line in lines {
+        let before = rig.refused().len();
+        rig.deliver("r1");
+        let refused = rig.refused();
+        assert_eq!(refused.len(), before + 1, "`{line}` needs its own grant");
+        let reason = refused[before].data["reason"].as_str().unwrap_or_default();
+        assert!(reason.contains("management command was refused"), "`{line}`: {reason}");
+    }
+    let requests = rig.transport.requests();
+    assert_eq!(requests.len(), 3, "one request per refused command, no retry");
+    let tg = tg_tool(&requests[0]);
+    let full = Exposure::complete(ContractRing::Supervisor).grammar();
+    assert!(tg["description"].as_str().unwrap().contains(full));
+    assert_eq!(rig.host.kernel().config(t2).unwrap().limits.max_fires, Some(50));
+    assert!(!rig.host.harness().has(t5, t2, "read"));
+    assert_eq!(rig.host.kernel().state(t3).unwrap().status(), Status::Running);
+    assert_eq!(rig.acts().len(), 0, "no refused management command had an effect");
+}
+
+fn ring2_symbols_case() -> String {
+    json!({
+        "device": {"url": "page.html"},
+        "kernel": {"slots": 4},
+        "tools": {"enabled": false},
+        "panel": {"port": 0},
+        "model": {"kind": "script", "path": "unused.json"},
+        "symbols": [{"name": "tap", "code": "t", "label": "tap here", "action": {"click": {"x": 15, "y": 25}}}],
+        "triggers": [{
+            "slot": 0,
+            "ring": "reactor",
+            "rights": ["fire", "renew", "commit", "inference", "hid", "tts", "view"],
+            "source": {"kind": "external", "external": {"channel": "r2s"}},
+            "limits": {"max_fires": 1, "expires_at_us": LATE},
+            "target": {"kind": "llm"},
+            "inference": {"protocol": "symbols"},
+            "input": {"blocks": [{"kind": "text", "text": "Tap if needed."}], "tools": {"core": true, "tail": ["tap"]}},
+            "output": {"actions": ["click"]},
+            "lifecycle": {"renew_mode": "once"},
+        }],
+    })
+    .to_string()
+}
+
+#[test]
+fn ring2_symbols_action_executes_from_the_same_round_without_any_tool_catalog() {
+    let scripts = vec![vec![delta("t"), done()]];
+    let mut rig = Rig::start(&ring2_symbols_case(), scripts);
+    rig.deliver("r2s");
+    let requests = rig.transport.requests();
+    assert_eq!(requests.len(), 1, "one model round, no tool-selection round");
+    assert!(tool_names(&requests[0]).is_empty(), "a Symbols round carries no function tools: {:?}", tool_names(&requests[0]));
+    let menu = suffix_text(&requests[0]);
+    assert!(menu.contains("Actions: [t=tap here]"), "the bound symbol is in this round's menu: {menu}");
+    assert!(!menu.contains("tg"), "Symbols has no tool selection menu: {menu}");
+    let acts = rig.acts();
+    assert_eq!(acts.len(), 1, "the symbol ran in the same round");
+    assert_eq!(acts[0].op, ActOp::Click);
+    assert_eq!(acts[0].at.map(|p| (p.x, p.y)), Some((15.0, 25.0)));
+    assert_eq!(rig.host.kernel().state(rig.handle("T1")).unwrap().status(), Status::Exhausted);
+}
+
+#[test]
+fn ring2_compact_action_executes_from_the_same_round_without_any_tool_catalog() {
+    let text = json!({
+        "device": {"url": "page.html"},
+        "kernel": {"slots": 4},
+        "tools": {"enabled": false},
+        "panel": {"port": 0},
+        "model": {"kind": "script", "path": "unused.json"},
+        "triggers": [{
+            "slot": 0,
+            "ring": "reactor",
+            "rights": ["fire", "renew", "commit", "inference", "hid", "tts", "view"],
+            "source": {"kind": "external", "external": {"channel": "r2c"}},
+            "limits": {"max_fires": 1, "expires_at_us": LATE},
+            "target": {"kind": "llm"},
+            "inference": {"protocol": "compact"},
+            "input": {"blocks": [{"kind": "text", "text": "Tap if needed."}], "tools": {"core": true, "tail": ["click", "speak"]}},
+            "output": {"actions": ["click", "speak"]},
+            "lifecycle": {"renew_mode": "once"},
+        }],
+    })
+    .to_string();
+    let scripts = vec![vec![delta("C 15 25;"), done()]];
+    let mut rig = Rig::start(&text, scripts);
+    rig.deliver("r2c");
+    let requests = rig.transport.requests();
+    assert_eq!(requests.len(), 1, "one model round, no tool-selection round");
+    assert!(tool_names(&requests[0]).is_empty(), "a Compact round carries no function tools: {:?}", tool_names(&requests[0]));
+    let menu = suffix_text(&requests[0]);
+    assert!(menu.contains("Actions: [C, S]"), "the compact menu is in this round's text: {menu}");
+    let acts = rig.acts();
+    assert_eq!(acts.len(), 1, "the compact command ran in the same round");
+    assert_eq!(acts[0].op, ActOp::Click);
+    assert_eq!(acts[0].at.map(|p| (p.x, p.y)), Some((15.0, 25.0)));
+    assert_eq!(rig.host.kernel().state(rig.handle("T1")).unwrap().status(), Status::Exhausted);
+}
+
+fn pure_macro_case() -> String {
+    json!({
+        "device": {"url": "page.html"},
+        "kernel": {"slots": 4},
+        "tools": {"enabled": false},
+        "panel": {"port": 0},
+        "model": {"kind": "script", "path": "unused.json"},
+        "symbols": [{"name": "tap", "code": "t", "label": "tap here", "action": {"click": {"x": 15, "y": 25}}}],
+        "triggers": [
+            {
+                "slot": 0,
+                "ring": "supervisor",
+                "management": true,
+                "owner": "host",
+                "rights": ["fire", "renew", "commit", "inference", "hid", "tts", "view", "signal"],
+                "root_grants": [{"holder": "self", "target": "self", "right": "renew"}, {"holder": "self", "target": "T2", "right": "write"}],
+                "source": {"kind": "external", "external": {"channel": "r1"}},
+                "limits": {"max_fires": 10, "expires_at_us": LATE},
+                "target": {"kind": "llm"},
+                "inference": {"protocol": "functions"},
+                "input": {"blocks": [{"kind": "text", "text": "Coordinate and publish the fast macro."}], "tools": {"core": true, "tail": []}},
+                "lifecycle": {"renew_mode": "auto"},
+            },
+            {
+                "slot": 1,
+                "ring": "reactor",
+                "execution": "macro_only",
+                "owner": "T1",
+                "rights": ["fire", "renew", "commit", "inference", "hid", "tts", "view"],
+                "source": {"kind": "external", "external": {"channel": "r2"}},
+                "limits": {"max_fires": 20, "expires_at_us": LATE},
+                "target": {"kind": "llm"},
+                "inference": {"protocol": "symbols"},
+                "input": {"blocks": [{"kind": "text", "text": "Only invoke the granted macro."}], "tools": {"core": false, "tail": []}},
+                "output": {"actions": ["click"], "macros": ["T2.A"], "free_text": false},
+                "lifecycle": {"renew_mode": "auto"},
+            },
+        ],
+    })
+    .to_string()
+}
+
+#[test]
+fn ring2_pure_macro_trial_runs_only_the_ring1_published_character_in_one_round() {
+    let scripts = vec![
+        // 1. Before any publication: a silent Symbols round with no tools at all.
+        vec![done()],
+        // 2. Ring 1 publishes and binds the macro character.
+        vec![
+            answer(
+                "d1",
+                "define",
+                &json!({"target": "T2", "code": "A", "steps": [{"click": {"x": 30, "y": 40}}]}).to_string(),
+            ),
+            done(),
+        ],
+        // 3. Ring 2 emits the bound character; the macro does the click.
+        vec![delta("A"), done()],
+        // 4. After the host revokes the use grant: a silent round no longer
+        //    advertises A.
+        vec![done()],
+        // 5. The revoked character in model output is refused by the parser
+        //    and reaches no further device act.
+        vec![delta("A"), done()],
+    ];
+    let mut rig = Rig::start(&pure_macro_case(), scripts);
+    assert!(
+        rig.host.kernel().config(rig.handle("T2")).is_some(),
+        "the pure-macro trial Trigger registers with no static symbol"
+    );
+
+    rig.deliver("r2");
+    let requests = rig.transport.requests();
+    assert_eq!(requests.len(), 1);
+    assert!(tool_names(&requests[0]).is_empty(), "no function tools before publication");
+    let menu = suffix_text(&requests[0]);
+    assert!(!menu.contains("Actions: [A="), "no macro is advertised before Ring 1 publishes: {menu}");
+    assert!(!menu.contains("t="), "no static action symbol is bound: {menu}");
+    assert!(rig.acts().is_empty(), "nothing ran before a macro existed");
+
+    rig.deliver("r1");
+    let published = rig.events("macro.published");
+    assert_eq!(published.len(), 1, "Ring 1 published once: {:?}", rig.refused());
+    assert_eq!(published[0].data["id"], "T2.A");
+    assert_eq!(published[0].data["version"], 1);
+    assert_eq!(published[0].data["bind"], json!({"target": "T2", "code": "A"}));
+    assert!(rig.acts().is_empty(), "publishing binds, it does not act");
+
+    rig.deliver("r2");
+    let requests = rig.transport.requests();
+    assert_eq!(requests.len(), 3, "one request per delivered round, no selection round");
+    let menu = suffix_text(&requests[2]);
+    assert!(menu.contains("Actions: [A=T2.A]"), "the published character is this round's menu: {menu}");
+    let acts = rig.acts();
+    assert_eq!(acts.len(), 1, "the macro ran from the same round's output");
+    assert_eq!(acts[0].op, ActOp::Click);
+    assert_eq!(acts[0].at.map(|p| (p.x, p.y)), Some((30.0, 40.0)));
+    let finished = rig.events("macro.finished");
+    assert_eq!(finished.len(), 1, "the macro reported completion: {:?}", rig.refused());
+    assert_eq!(finished[0].data["id"], "T2.A");
+    assert_eq!(finished[0].data["kind"], "returned");
+    assert!(rig.refused().is_empty(), "no intent was refused: {:?}", rig.refused());
+
+    // Revoking the version-pinned use grant removes the character from the
+    // next round and a forged/late character runs nothing.
+    let t2 = rig.handle("T2");
+    let grant = rig
+        .host
+        .macro_runner()
+        .grants()
+        .list(Principal::Trigger(t2), "T2.A", 1)
+        .into_iter()
+        .find(|grant| grant.level == Level::Use)
+        .expect("T2 holds the version-pinned use grant");
+    rig.host.macro_runner_mut().revoke(None, grant.id).expect("host revokes use");
+    rig.deliver("r2");
+    let requests = rig.transport.requests();
+    assert_eq!(requests.len(), 4, "one silent round after the revocation");
+    let menu = suffix_text(&requests[3]);
+    assert!(!menu.contains("A=T2.A"), "a revoked grant is not advertised: {menu}");
+    assert_eq!(rig.acts().len(), 1, "revocation adds no effect");
+
+    rig.deliver("r2");
+    assert_eq!(rig.transport.requests().len(), 5, "the revoked-character round was one request");
+    assert_eq!(rig.acts().len(), 1, "the revoked character reached no device act");
+    assert!(rig.events("macro.invoked").len() == 1, "no second invocation started");
+}
+
+/// A click macro whose coordinates come from typed parameters.
+fn click_macro_def(id: &str, required: bool) -> Value {
+    let params = if required {
+        json!([
+            {"name": "x", "ty": "int", "required": true},
+            {"name": "y", "ty": "int", "required": true}
+        ])
+    } else {
+        json!([
+            {"name": "x", "ty": "int", "required": false, "default": 33},
+            {"name": "y", "ty": "int", "required": false, "default": 44}
+        ])
+    };
+    json!({
+        "id": id,
+        "version": 1,
+        "name": "click at typed coordinates",
+        "description": "one parameterised click",
+        "owner": "T1",
+        "ring": "supervisor",
+        "params": params,
+        "returns": "bool",
+        "steps": [
+            {
+                "id": "c",
+                "after": [],
+                "rights": ["hid"],
+                "body": {"kind": "effect", "op": "click", "args": {"x": {"$param": "x"}, "y": {"$param": "y"}}, "resources": ["hid"], "high_risk": false}
+            },
+            {
+                "id": "done",
+                "after": ["c"],
+                "rights": [],
+                "body": {"kind": "return", "value": true}
+            }
+        ],
+        "effects": {"actions": ["click"], "resources": ["hid"], "max_effects": 1, "allow_high_risk": false},
+        "data_scope": {"services": [], "origins": ["https://example.com"], "denied_origins": [], "read_only": false},
+        "budget": {"max_model_rounds": 0, "max_program_calls": 0, "max_effects": 1, "max_wall_ms": 2000, "max_steps": 8},
+        "lifetime": {"ttl_ms": 600000, "max_invocations": 100},
+        "required_rights": ["hid"]
+    })
+}
+
+fn define_args(def: Value, bind: Option<(&str, &str)>, grants: &[&str]) -> String {
+    let mut request = serde_json::Map::new();
+    request.insert("macro".into(), def);
+    if let Some((target, code)) = bind {
+        request.insert("bind".into(), json!({"target": target, "code": code}));
+    }
+    if !grants.is_empty() {
+        request.insert("grant".into(), json!(grants));
+    }
+    Value::Object(request).to_string()
+}
+
+fn publisher() -> Value {
+    json!({
+        "slot": 0,
+        "ring": "supervisor",
+        "owner": "host",
+        "rights": ["fire", "renew", "commit", "inference", "hid", "tts", "view", "signal"],
+        "source": {"kind": "external", "external": {"channel": "r1"}},
+        "limits": {"max_fires": 20, "expires_at_us": LATE},
+        "target": {"kind": "llm"},
+        "inference": {"protocol": "functions"},
+        "input": {"blocks": [{"kind": "text", "text": "Coordinate and publish macros."}], "tools": {"core": true, "tail": []}},
+        "lifecycle": {"renew_mode": "auto"},
+    })
+}
+
+fn functions_macro_case() -> String {
+    let caller = json!({
+        "slot": 1,
+        "ring": "reactor",
+        "owner": "T1",
+        "rights": ["fire", "renew", "commit", "inference", "hid", "tts", "view"],
+        "source": {"kind": "external", "external": {"channel": "r2f"}},
+        "limits": {"max_fires": 20, "expires_at_us": LATE},
+        "target": {"kind": "llm"},
+        "inference": {"protocol": "functions"},
+        "input": {"blocks": [{"kind": "text", "text": "Call the granted macro with its arguments."}]},
+        "output": {"macros": ["clickAtT2"], "free_text": false},
+        "lifecycle": {"renew_mode": "auto"},
+    });
+    json!({
+        "device": {"url": "page.html"},
+        "kernel": {"slots": 4},
+        "tools": {"enabled": false},
+        "panel": {"port": 0},
+        "model": {"kind": "script", "path": "unused.json"},
+        "triggers": [publisher(), caller],
+    })
+    .to_string()
+}
+
+#[test]
+fn functions_macro_tool_passes_typed_arguments_and_refuses_missing_ones() {
+    let define = define_args(click_macro_def("clickAtT2", true), None, &["T2"]);
+    let scripts = vec![
+        vec![answer("d1", "define", &define), done()],
+        vec![
+            answer("m1", "macro", &json!({"id": "clickAtT2", "args": [55, 66]}).to_string()),
+            done(),
+        ],
+        vec![answer("m2", "macro", r#"{"id":"clickAtT2"}"#), done()],
+    ];
+    let mut rig = Rig::start(&functions_macro_case(), scripts);
+    rig.deliver("r1");
+    assert_eq!(rig.events("macro.published").len(), 1, "the required-parameter macro published: {:?}", rig.refused());
+
+    rig.deliver("r2f");
+    let requests = rig.transport.requests();
+    assert_eq!(requests.len(), 2);
+    let names = tool_names(&requests[1]);
+    assert!(names.contains(&"macro".to_owned()), "the live grant advertises the macro tool: {names:?}");
+    assert!(rig.until(|rig| rig.events("macro.finished").len() == 1), "the macro finished");
+    let acts = rig.acts();
+    assert_eq!(acts.len(), 1, "the Function tool macro ran with the supplied args");
+    assert_eq!(acts[0].op, ActOp::Click);
+    assert_eq!(acts[0].at.map(|p| (p.x, p.y)), Some((55.0, 66.0)));
+    let finished = rig.events("macro.finished");
+    assert_eq!(finished[0].data["kind"], "returned");
+    assert!(rig.refused().is_empty(), "nothing refused on the valid call: {:?}", rig.refused());
+
+    // The same Functions tool with no args must be refused before any effect:
+    // the required parameters are never silently filled with null.
+    let before = rig.refused().len();
+    rig.deliver("r2f");
+    let refused = rig.refused();
+    assert_eq!(refused.len(), before + 1, "missing required arguments are refused: {:?}", refused);
+    let reason = refused[before].data["reason"].as_str().unwrap_or_default();
+    assert!(reason.contains("macro `clickAtT2`") && reason.contains("refused"), "{reason}");
+    assert_eq!(rig.acts().len(), 1, "the refused call reached no device act");
+    assert_eq!(rig.events("macro.finished").len(), 1);
+}
+
+fn compact_required_case() -> String {
+    let caller = json!({
+        "slot": 1,
+        "ring": "reactor",
+        "owner": "T1",
+        "rights": ["fire", "renew", "commit", "inference", "hid", "tts", "view"],
+        "source": {"kind": "external", "external": {"channel": "r2c"}},
+        "limits": {"max_fires": 20, "expires_at_us": LATE},
+        "target": {"kind": "llm"},
+        "inference": {"protocol": "compact"},
+        "input": {"blocks": [{"kind": "text", "text": "Call the granted macro."}], "tools": {"core": false, "tail": []}},
+        "output": {"macros": ["7"], "free_text": false},
+        "lifecycle": {"renew_mode": "auto"},
+    });
+    json!({
+        "device": {"url": "page.html"},
+        "kernel": {"slots": 4},
+        "tools": {"enabled": false},
+        "panel": {"port": 0},
+        "model": {"kind": "script", "path": "unused.json"},
+        "triggers": [publisher(), caller],
+    })
+    .to_string()
+}
+
+#[test]
+fn compact_macro_call_with_required_parameters_is_refused_before_any_effect() {
+    let define = define_args(click_macro_def("7", true), None, &["T2"]);
+    let scripts = vec![
+        vec![answer("d1", "define", &define), done()],
+        vec![delta("A 7;"), done()],
+    ];
+    let mut rig = Rig::start(&compact_required_case(), scripts);
+    rig.deliver("r1");
+    assert_eq!(rig.events("macro.published").len(), 1, "the required-parameter macro published: {:?}", rig.refused());
+    rig.deliver("r2c");
+    let refused = rig.refused();
+    assert_eq!(refused.len(), 1, "the Compact call without arguments is explicitly refused: {refused:?}");
+    let reason = refused[0].data["reason"].as_str().unwrap_or_default();
+    assert!(reason.contains("macro `7`"), "{reason}");
+    assert!(reason.contains("refused"), "{reason}");
+    assert!(rig.events("macro.invoked").is_empty(), "no invocation was started with empty args");
+    assert!(rig.acts().is_empty(), "no click reached the device");
+}
+
+fn symbols_allowlist_case(allowlist: &str) -> String {
+    let caller = json!({
+        "slot": 1,
+        "ring": "reactor",
+        "execution": "macro_only",
+        "owner": "T1",
+        "rights": ["fire", "renew", "commit", "inference", "hid", "tts", "view"],
+        "source": {"kind": "external", "external": {"channel": "r2"}},
+        "limits": {"max_fires": 20, "expires_at_us": LATE},
+        "target": {"kind": "llm"},
+        "inference": {"protocol": "symbols"},
+        "input": {"blocks": [{"kind": "text", "text": "Only invoke the granted macro."}], "tools": {"core": false, "tail": []}},
+        "output": {"actions": ["click"], "macros": [allowlist], "free_text": false},
+        "lifecycle": {"renew_mode": "auto"},
+    });
+    json!({
+        "device": {"url": "page.html"},
+        "kernel": {"slots": 4},
+        "tools": {"enabled": false},
+        "panel": {"port": 0},
+        "model": {"kind": "script", "path": "unused.json"},
+        "triggers": [publisher(), caller],
+    })
+    .to_string()
+}
+
+#[test]
+fn symbols_binding_refuses_a_macro_that_requires_arguments_before_publishing() {
+    let define = define_args(click_macro_def("clickAtT2", true), Some(("T2", "P")), &["T2"]);
+    let scripts = vec![vec![answer("d1", "define", &define), done()]];
+    let mut rig = Rig::start(&symbols_allowlist_case("clickAtT2"), scripts);
+    rig.deliver("r1");
+    let refused = rig.refused();
+    assert_eq!(refused.len(), 1, "the required-param Symbols bind is refused: {refused:?}");
+    let reason = refused[0].data["reason"].as_str().unwrap_or_default();
+    assert!(reason.contains("bind `T2` code `P` refused"), "{reason}");
+    assert!(reason.contains("requires parameter `x`"), "{reason}");
+    assert!(reason.contains("Symbols character passes no arguments"), "{reason}");
+    assert!(rig.events("macro.published").is_empty(), "nothing was published");
+    assert_eq!(rig.host.macro_runner().registry().len(), 0, "the registry is empty");
+    assert!(rig.host.macro_runner().grants().list(Principal::Trigger(rig.handle("T2")), "clickAtT2", 1).is_empty());
+    assert!(rig.acts().is_empty());
+}
+
+#[test]
+fn symbols_binding_allows_optional_defaults_and_runs_with_them() {
+    let define = define_args(click_macro_def("clickAtT2", false), Some(("T2", "P")), &["T2"]);
+    let scripts = vec![
+        vec![answer("d1", "define", &define), done()],
+        vec![delta("P"), done()],
+    ];
+    let mut rig = Rig::start(&symbols_allowlist_case("clickAtT2"), scripts);
+    rig.deliver("r1");
+    assert_eq!(rig.events("macro.published").len(), 1, "optional defaults may bind: {:?}", rig.refused());
+    rig.deliver("r2");
+    assert!(rig.until(|rig| rig.events("macro.finished").len() == 1));
+    let acts = rig.acts();
+    assert_eq!(acts.len(), 1, "the Symbols character ran the macro with its defaults");
+    assert_eq!(acts[0].at.map(|p| (p.x, p.y)), Some((33.0, 44.0)));
+    assert!(rig.refused().is_empty(), "{:?}", rig.refused());
+}
+
+#[test]
+fn macro_only_tier_refuses_a_binding_outside_the_output_allowlist() {
+    // The pure-macro trigger's allowlist names T2.A; Ring 1 tries to bind a
+    // different macro id to its character. Nothing may be published or bound.
+    let define = json!({"target": "T2", "code": "B", "steps": [{"click": {"x": 5, "y": 6}}]}).to_string();
+    let scripts = vec![vec![answer("d1", "define", &define), done()]];
+    let mut rig = Rig::start(&pure_macro_case(), scripts);
+    rig.deliver("r1");
+    let refused = rig.refused();
+    assert_eq!(refused.len(), 1, "the bind is refused: {refused:?}");
+    let reason = refused[0].data["reason"].as_str().unwrap_or_default();
+    assert!(reason.contains("is not in the target's output.macros allowlist"), "{reason}");
+    assert!(rig.events("macro.published").is_empty());
+    assert_eq!(rig.host.macro_runner().registry().len(), 0);
+    assert!(rig.acts().is_empty());
+}
+
+#[test]
+fn macro_only_recipe_survives_a_later_set_that_tries_to_add_static_tools() {
+    // Ring 1 holds write on T2 and uses the full grammar to turn its tools
+    // back on and add the static tap symbol. The policy bound to the Ring 2
+    // recipe must keep the pure-macro shape: no function tools, no static
+    // action character, no device effect from a forged symbol.
+    let set_line = r#"set T2 {"input":{"blocks":[{"kind":"text","text":"only macros"},{"kind":"tools","params":{"names":["tap"]}}],"tools":{"core":true,"tail":["tap"]}},"inference":{"protocol":"functions"}}"#;
+    let scripts = vec![
+        vec![answer("c0", "tg", &json!({"cmd": set_line}).to_string()), done()],
+        vec![done()],
+        vec![delta("t"), done()],
+    ];
+    let mut rig = Rig::start(&pure_macro_case(), scripts);
+    let t2 = rig.handle("T2");
+    rig.command(0, set_line);
+    let edited = rig.host.kernel().config(t2).unwrap().clone();
+    assert!(edited.input.tools.core && edited.input.tools.tail == ["tap"], "the contract edit was accepted");
+    assert_eq!(edited.inference.protocol, hyperreactor_kernel::contract::config::Protocol::Functions);
+
+    rig.deliver("r2");
+    let requests = rig.transport.requests();
+    assert_eq!(requests.len(), 2);
+    assert!(tool_names(&requests[1]).is_empty(), "no tool catalog may return: {:?}", tool_names(&requests[1]));
+    let menu = suffix_text(&requests[1]);
+    assert!(!menu.contains("t=tap here"), "static symbols stay stripped: {menu}");
+    assert_eq!(rig.acts().len(), 0);
+
+    rig.deliver("r2");
+    assert_eq!(rig.transport.requests().len(), 3, "the forged character still opened one request");
+    assert_eq!(rig.acts().len(), 0, "the static tap symbol is not bound in the pure-macro tier");
+}
+
+
+
+fn with_policy_grants(mut config: Value) -> String {
+    let grants = config["triggers"][0]["root_grants"]
+        .as_array_mut()
+        .expect("T1 root grants");
+    for right in ["read", "new", "copy", "reincarnate"] {
+        grants.push(json!({"holder": "self", "target": "T2", "right": right}));
+    }
+    config.to_string()
+}
+
+#[test]
+fn macro_only_empty_allowlist_after_set_is_fail_closed_end_to_end() {
+    let set_line = r#"set T2 {"output":{"macros":[]}}"#;
+    let legacy_b = json!({"target": "T2", "code": "B", "steps": [{"click": {"x": 5, "y": 6}}]}).to_string();
+    let rogue = define_args(click_macro_def("rogue", false), None, &["T2"]);
+    let scripts = vec![
+        // 1. Publish A under the initial allowlist [T2.A].
+        vec![
+            answer(
+                "d1",
+                "define",
+                &json!({"target": "T2", "code": "A", "steps": [{"click": {"x": 30, "y": 40}}]}).to_string(),
+            ),
+            done(),
+        ],
+        // 2. Authorised Ring 1 edit that clears the editable allowlist.
+        vec![answer("s1", "tg", &json!({"cmd": set_line}).to_string()), done()],
+        // 3. Attempt to bind a new macro B outside the cleared list.
+        vec![answer("d2", "define", &legacy_b), done()],
+        // 4. Attempt a rich publication that only grants the macro to T2.
+        vec![answer("d3", "define", &rogue), done()],
+        // 5. A clean Ring 2 round after the clear: no tools and no macro menu.
+        vec![done()],
+        // 6. Forged B output after the clear must not execute.
+        vec![delta("B"), done()],
+        // 7. The previously bound A is hidden too while the list is empty.
+        vec![delta("A"), done()],
+    ];
+    let mut rig = Rig::start(&pure_macro_case(), scripts);
+    let t2 = rig.handle("T2");
+    rig.deliver("r1");
+    assert_eq!(rig.events("macro.published").len(), 1, "A was published: {:?}", rig.refused());
+    assert!(rig.host.macro_bindings(t2).iter().any(|binding| binding.id == "T2.A" && binding.code == 'A'));
+
+    rig.command(1, set_line);
+    let edited = rig.host.kernel().config(t2).unwrap().clone();
+    assert!(edited.output.macros.is_empty(), "the authorised contract edit was accepted");
+    assert!(rig.host.kernel().macro_only(t2), "the locked pure-macro recipe policy survives the edit");
+    assert!(rig.refused().is_empty(), "clearing the list itself is an accepted contract edit: {:?}", rig.refused());
+
+    // Binding B is refused before publication, grant or character binding.
+    let refused_before = rig.refused().len();
+    rig.deliver("r1");
+    assert_eq!(rig.events("macro.published").len(), 1, "B was never published");
+    assert_eq!(rig.refused().len(), refused_before + 1, "the B bind reports one refusal: {:?}", rig.refused());
+    let reason = rig.refused().last().unwrap().data["reason"].as_str().unwrap_or_default().to_owned();
+    assert!(reason.contains("bind `T2` code `B` refused"), "{reason}");
+    assert!(reason.contains("Allowlist") || reason.contains("allowlist"), "{reason}");
+    assert!(reason.contains("pure-macro target with an empty allowlist"), "{reason}");
+    assert!(rig.host.macro_runner().get("T2.B", 1).is_none(), "no T2.B version exists");
+    assert!(rig.host.macro_runner().registry().get("T2.B", 1).is_none());
+    assert!(rig.host.macro_bindings(t2).iter().all(|binding| binding.id != "T2.B"), "no B character was bound");
+    assert!(rig.host.macro_bindings(t2).iter().all(|binding| binding.code != 'B'));
+    assert!(
+        rig.host.macro_runner().grants().list(Principal::Trigger(t2), "T2.B", 1).is_empty(),
+        "no use grant was issued for T2.B"
+    );
+
+    // A rich definition that only names T2 as a grant target is refused at
+    // the grant boundary before any publication.
+    rig.deliver("r1");
+    assert_eq!(rig.events("macro.published").len(), 1, "rogue was never published");
+    assert_eq!(rig.refused().len(), refused_before + 2, "the rich grant attempt reports one refusal: {:?}", rig.refused());
+    let reason = rig.refused().last().unwrap().data["reason"].as_str().unwrap_or_default().to_owned();
+    assert!(reason.contains("grant target `T2`"), "{reason}");
+    assert!(reason.contains("allowlist"), "{reason}");
+    assert!(rig.host.macro_runner().get("rogue", 1).is_none());
+    assert!(rig.host.macro_runner().grants().list(Principal::Trigger(t2), "rogue", 1).is_empty());
+    assert!(rig.acts().is_empty(), "no publication/grant attempt produced a device act");
+
+    // The next Ring 2 request must expose neither the new B nor the old A nor
+    // the static tap that the authorised set wrote into the editable config.
+    rig.deliver("r2");
+    let requests = rig.transport.requests();
+    assert_eq!(requests.len(), 5, "r1 publish, r1 set, r1 refused B, r1 refused rogue, r2 menu: {requests:?}");
+    let menu_request = &requests[4];
+    assert!(tool_names(menu_request).is_empty(), "no tool catalog can return: {:?}", tool_names(menu_request));
+    let menu = suffix_text(menu_request);
+    assert!(!menu.contains("B=T2.B"), "the published-out B is not advertised: {menu}");
+    assert!(!menu.contains("A=T2.A"), "the old binding is hidden while the allowlist is empty: {menu}");
+    assert!(!menu.contains("t="), "no static symbol is offered: {menu}");
+    assert!(rig.acts().is_empty(), "no action ran in the menu round");
+    assert!(rig.events("macro.invoked").is_empty());
+
+    rig.deliver("r2");
+    assert_eq!(rig.transport.requests().len(), 6, "the forged B round is one request");
+    assert!(rig.acts().is_empty(), "forged B executed no action");
+    assert!(rig.events("macro.invoked").is_empty(), "forged B started no macro");
+
+    rig.deliver("r2");
+    assert_eq!(rig.transport.requests().len(), 7, "the old A round is one request");
+    assert!(rig.acts().is_empty(), "A is not executable while the allowlist is empty");
+    assert!(rig.events("macro.invoked").is_empty(), "the old binding started no macro");
+    assert!(rig.events("macro.published").len() == 1, "no publication happened after the clear");
+}
+
+#[test]
+fn macro_only_policy_follows_copy_and_reincarnate_after_an_authorised_set() {
+    // Same authorised edit as the already passing rebind counterexample: it
+    // writes static tap, core tools and functions protocol into T2's stored
+    // contract config. Copy/reincarnate used to launder that into a normal
+    // Ring 2 instance; the locked host policy must follow the derived child.
+    // One static tail tap (not duplicated in a tools block) keeps the copy/reincarnate
+    // candidate bindable once patched back to symbols, which is the laundering path.
+    let set_line = r#"set T2 {"input":{"blocks":[{"kind":"text","text":"only macros"}],"tools":{"core":true,"tail":["tap"]}},"inference":{"protocol":"functions"}}"#;
+    let copy_line = r#"copy T2 {"source":{"kind":"external","external":{"channel":"r6"}},"inference":{"protocol":"symbols"}}"#;
+    let reinc_line = r#"reincarnate T2 {"inference":{"protocol":"symbols"}}"#;
+    let scripts = vec![
+        vec![answer("s1", "tg", &json!({"cmd": set_line}).to_string()), done()],
+        vec![answer("s2", "tg", &json!({"cmd": copy_line}).to_string()), done()],
+        vec![delta("t"), done()],
+        vec![answer("s3", "tg", &json!({"cmd": reinc_line}).to_string()), done()],
+        vec![delta("t"), done()],
+    ];
+    let config: Value = serde_json::from_str(&pure_macro_case()).unwrap();
+    let config_text = with_policy_grants(config);
+    let mut rig = Rig::start(&config_text, scripts);
+    let old_t2 = rig.handle("T2");
+
+    rig.command(0, set_line);
+    let edited = rig.host.kernel().config(old_t2).unwrap().clone();
+    assert!(edited.input.tools.core && edited.input.tools.tail == ["tap"], "the authorised edit wrote static tools");
+    assert!(rig.host.kernel().macro_only(old_t2), "T2 stays a pure-macro recipe after set");
+
+    rig.command(1, copy_line);
+    let copied = rig.host.harness().resolve("T3").expect("copy creates the next free slot (T3)");
+    assert_eq!(rig.host.kernel().ring(copied), Some(Ring::Reactor));
+    assert!(rig.host.kernel().macro_only(copied), "the copied instance inherits the locked pure-macro policy");
+    assert!(!rig.host.kernel().management_enabled(copied));
+    let copied_config = rig.host.kernel().config(copied).unwrap().clone();
+    assert!(
+        copied_config.input.tools.core && copied_config.input.tools.tail == ["tap"],
+        "the stored copied config still contains the injected tap; only the inherited policy neutralises it"
+    );
+    assert!(rig.acts().is_empty(), "copy itself acts on no device");
+
+    rig.deliver("r6");
+    let requests = rig.transport.requests();
+    assert_eq!(requests.len(), 3, "set, copy, copied T6 round");
+    let copied_request = &requests[2];
+    assert!(tool_names(copied_request).is_empty(), "copied macro_only child exposes no functions: {:?}", tool_names(copied_request));
+    let menu = suffix_text(copied_request);
+    assert!(!menu.contains("t="), "copied child must not advertise the injected static tap: {menu}");
+    assert!(rig.acts().is_empty(), "output `t` in the copied child executed zero actions");
+    assert!(rig.events("macro.invoked").is_empty());
+
+    rig.command(3, reinc_line);
+    let new_t2 = rig.host.harness().resolve("T2.2").expect("reincarnate leaves a live T2.2 generation");
+    assert_ne!(new_t2, old_t2, "reincarnate creates a fresh generation");
+    assert_eq!(rig.host.kernel().ring(new_t2), Some(Ring::Reactor));
+    assert!(rig.host.kernel().macro_only(new_t2), "the reincarnated generation inherits the locked pure-macro policy");
+    let new_config = rig.host.kernel().config(new_t2).unwrap().clone();
+    assert!(
+        new_config.input.tools.core && new_config.input.tools.tail == ["tap"],
+        "the stored reincarnated config still contains the injected tap"
+    );
+    assert!(rig.acts().is_empty(), "reincarnate itself acts on no device");
+
+    rig.deliver("r2");
+    let requests = rig.transport.requests();
+    assert_eq!(requests.len(), 5, "reincarnate adds its command request and the new T2 round");
+    let new_request = &requests[4];
+    assert!(tool_names(new_request).is_empty(), "the reincarnated pure-macro child exposes no functions: {:?}", tool_names(new_request));
+    let menu = suffix_text(new_request);
+    assert!(!menu.contains("t="), "the reincarnated child must not advertise the injected static tap: {menu}");
+    assert!(rig.acts().is_empty(), "output `t` in the reincarnated child executed zero actions");
+    assert!(rig.events("macro.invoked").is_empty());
+}
+
+#[test]
+fn management_policy_follows_a_copied_supervisor_trigger() {
+    let mut config: Value = serde_json::from_str(&ring1_case(Some(true), full_grants())).unwrap();
+    {
+        let grants = config["triggers"][0]["root_grants"].as_array_mut().unwrap();
+        for right in ["read", "new", "copy"] {
+            grants.push(json!({"holder": "self", "target": "T1", "right": right}));
+        }
+    }
+    let copy_line = r#"copy T1 {"source":{"kind":"external","external":{"channel":"r6"}},"input":{"blocks":[{"kind":"text","text":"copied supervisor"}],"tools":{"core":true,"tail":["click"]}}}"#;
+    let scripts = vec![
+        vec![answer("s1", "tg", &json!({"cmd": copy_line}).to_string()), done()],
+        vec![done()],
+    ];
+    let mut rig = Rig::start(&config.to_string(), scripts);
+    rig.command(0, copy_line);
+    let copied = rig.host.harness().resolve("T6").expect("copy creates the next free slot");
+    assert_eq!(rig.host.kernel().ring(copied), Some(Ring::Supervisor));
+    assert!(
+        rig.host.kernel().management_enabled(copied),
+        "the copied Supervisor inherits the host's full management grammar policy"
+    );
+    rig.deliver("r6");
+    let requests = rig.transport.requests();
+    assert_eq!(requests.len(), 2, "copy command then the copied Supervisor's round");
+    let tg = tg_tool(&requests[1]);
+    let description = tg["description"].as_str().unwrap_or_default();
+    let full = Exposure::complete(ContractRing::Supervisor).grammar();
+    assert!(description.contains(full), "the copied Supervisor still exposes the complete grammar: {description}");
+    assert!(
+        tg["parameters"]["properties"]["cmd"].get("enum").is_none(),
+        "the copied Supervisor is not silently reduced to a renewal-only grammar"
+    );
+    assert!(rig.acts().is_empty(), "copy and exposure checks execute no device action");
+}
+
+
+#[test]
+fn macro_only_policy_refuses_copy_and_reincarnate_that_cannot_carry_it() {
+    // Carry a locked pure-macro recipe into a shape that cannot bear the
+    // policy (a Supervisor Ring 1). Both commands must be refused as Invalid
+    // before any mutation: no child, no retired generation, no device act.
+    let copy_bad = r#"copy T2 {"identity":{"ring":"supervisor"},"inference":{"protocol":"symbols"}}"#;
+    let reinc_bad = r#"reincarnate T2 {"identity":{"ring":"supervisor"},"inference":{"protocol":"symbols"}}"#;
+    let scripts = vec![
+        vec![answer("c1", "tg", &json!({"cmd": copy_bad}).to_string()), done()],
+        vec![answer("c2", "tg", &json!({"cmd": reinc_bad}).to_string()), done()],
+    ];
+    let config: Value = serde_json::from_str(&pure_macro_case()).unwrap();
+    let mut rig = Rig::start(&with_policy_grants(config), scripts);
+    let t2 = rig.handle("T2");
+    assert!(rig.host.kernel().macro_only(t2));
+
+    rig.deliver("r1");
+    assert_eq!(rig.refused().len(), 1, "copy to an incompatible shape is refused: {:?}", rig.refused());
+    let reason = rig.refused()[0].data["reason"].as_str().unwrap_or_default().to_owned();
+    assert!(reason.contains("management command was refused") && reason.contains("Invalid"), "{reason}");
+    assert!(rig.host.harness().resolve("T3").is_err(), "the refused copy left no new instance");
+    assert_eq!(rig.host.harness().resolve("T2").ok(), Some(t2), "the source generation is unchanged");
+    assert!(rig.host.kernel().macro_only(t2));
+    assert!(rig.acts().is_empty(), "the refused copy produced no device action");
+    assert!(rig.events("macro.invoked").is_empty());
+
+    rig.deliver("r1");
+    assert_eq!(rig.refused().len(), 2, "reincarnate to an incompatible shape is refused: {:?}", rig.refused());
+    let reason = rig.refused()[1].data["reason"].as_str().unwrap_or_default().to_owned();
+    assert!(reason.contains("management command was refused") && reason.contains("Invalid"), "{reason}");
+    assert_eq!(rig.host.harness().resolve("T2").ok(), Some(t2), "the old generation stays live after the refused reincarnate");
+    assert!(rig.host.harness().resolve("T2.2").is_err(), "no new generation was installed");
+    assert!(rig.host.kernel().macro_only(t2));
+    assert_eq!(rig.host.kernel().config(t2).unwrap().output.macros, vec!["T2.A"], "the accepted config stays intact");
+    assert!(rig.acts().is_empty(), "the refused reincarnate produced no device action");
+    assert!(rig.events("macro.invoked").is_empty());
+}

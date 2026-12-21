@@ -1,0 +1,2064 @@
+//! `hr-host`: the HyperReactor host process.
+//!
+//! Reads one configuration file, assembles the kernel, the device adapter,
+//! the model transport, the programs, the panel and the JSONL sink, registers
+//! the configured Triggers and runs the host loop until it is stopped.
+//!
+//! ```text
+//! hr-host --config <path> [--headless|--headed] [--panel-port N] [--self-test]
+//! ```
+//!
+//! Exit codes: `0` normal stop, `1` runtime failure, `2` configuration error,
+//! `3` emergency stop.
+//!
+//! Ctrl-C stops gracefully: the host stops firing, drains the rounds in
+//! flight, releases every held key and button, flushes the event sink and
+//! closes the panel. Ctrl-Break and the panel's `POST /estop` are emergency
+//! stops. A model key is read from the environment variable or the key file
+//! the configuration names; it never reaches a log line, the event stream, the
+//! panel, the command line, a child process or an error message.
+//!
+//! Every component the process starts is torn down in reverse order when the
+//! process leaves, including the paths where assembly fails after the device
+//! is already running.
+
+use hyperreactor_kernel::{
+    Handle, Rights,
+    adapter::{DeviceRequest, ReleaseRequest, StdioAdapter, StdioOptions},
+    host::{
+        Clock, Host, HostDeps, StopHandle,
+        config::{ConfigError, HostConfig, KeySource, PlannedTrigger, Resolved, ResolvedModel},
+        device_bridge::{BridgeEvent, NullOutput},
+        program::{ProgramRegistry, ProgramRunner},
+    },
+    obs::{
+        EstopHandler, EstopRequest, EventBus, EventKind, JsonlSink, JsonlSinkConfig, PanelServer,
+        PanelServerConfig, Projection, ProjectionConfig, RunManifest, SinkPump, manifest_path, new_run_id,
+        valid_run_id, write_manifest,
+    },
+    transport::{
+        ModelTransport, TransportEvent,
+        testing::{ScriptedTransport, Step},
+    },
+    tools::Status as StreamStatus,
+};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+use std::io::Write;
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+use std::sync::{Arc, Mutex, OnceLock, PoisonError, atomic::Ordering};
+use std::time::{Duration, Instant};
+
+/// Normal stop.
+const EXIT_OK: i32 = 0;
+/// The process could not start or lost what it needs while running.
+const EXIT_RUNTIME: i32 = 1;
+/// The configuration or the command line is wrong.
+const EXIT_CONFIG: i32 = 2;
+/// Emergency stop.
+const EXIT_ESTOP: i32 = 3;
+
+/// How long `--self-test` runs before it stops gracefully.
+const SELF_TEST_SECONDS: u64 = 8;
+/// Longest a graceful stop waits for the rounds in flight.
+const DRAIN_TIMEOUT: Duration = Duration::from_secs(5);
+/// Longest a graceful stop waits for the release receipt.
+const RELEASE_TIMEOUT: Duration = Duration::from_secs(1);
+/// Longest an emergency stop waits for the device to answer.
+const ESTOP_SETTLE: Duration = Duration::from_secs(2);
+/// Largest key file the process reads.
+const MAX_KEY_BYTES: u64 = 64 * 1024;
+/// How often the loop polls a deployer while it deploys or has calls in
+/// flight. The deployer's own threads do the work; this is the loop's
+/// deadline, not a spin.
+const MANAGED_POLL_US: u64 = 50_000;
+/// Longest a managed round stays open on the host side when the configuration
+/// sets no program call timeout.
+const MANAGED_ROUND_TIMEOUT: Duration = Duration::from_secs(30);
+/// Longest the loop sleeps when nothing is due: a wake that raced with the
+/// wait costs at most this much.
+const IDLE_RECHECK: Duration = Duration::from_secs(1);
+/// Longest a self-test waits for a managed program to deploy before it gives
+/// up. The self-test's own window starts once every Trigger is registered.
+const READY_TIMEOUT: Duration = Duration::from_secs(120);
+/// Consecutive steps taken without waiting because a Kernel Program stream
+/// was terminal. A host that cannot settle it falls back to waiting.
+const MAX_IMMEDIATE_STEPS: u32 = 3;
+/// How long the adapter may take to answer `hello`. The first exchange is
+/// dominated by the adapter starting a browser. An adapter that dies is
+/// reported at once through its closed pipe, so this bound only decides how
+/// long a slow but alive adapter may take; a device that never answers still
+/// fails, with `HelloTimeout` and the limit in the message.
+const DEVICE_HELLO_SECONDS: u64 = 60;
+/// How long the adapter may take to leave after `bye`. The adapter closes
+/// its browser and kills what is left of it before it exits, and gives itself
+/// 30 seconds for that; killing it earlier would leave the browser behind.
+const DEVICE_SHUTDOWN_SECONDS: u64 = 45;
+
+const USAGE: &str = "usage: hr-host --config <path> [--headless|--headed] [--panel-port N] [--run-id ID] [--self-test]";
+
+/// The command line.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Args {
+    config: Option<PathBuf>,
+    headless: Option<bool>,
+    panel_port: Option<u16>,
+    /// Reproduce a recorded run: kept in the manifest and both host events.
+    run_id: Option<String>,
+    self_test: bool,
+    /// One-shot recovery probe: use a deterministic in-process recording device,
+    /// print the restored report/status JSON and exit instead of running the loop.
+    recovery_check: bool,
+    /// With `--recovery-check`, explicitly resume every paused restored Trigger
+    /// before printing the post-resume status (same API an embedding host uses).
+    recovery_resume: bool,
+}
+
+/// `Ok(None)` means `--help` was asked for.
+fn parse_args(argv: impl Iterator<Item = String>) -> Result<Option<Args>, String> {
+    let mut args = Args::default();
+    let mut argv = argv;
+    while let Some(arg) = argv.next() {
+        match arg.as_str() {
+            "--help" | "-h" => return Ok(None),
+            "--config" => {
+                args.config = Some(PathBuf::from(argv.next().ok_or("--config needs a path")?));
+            }
+            "--headless" => args.headless = Some(true),
+            "--headed" => args.headless = Some(false),
+            "--panel-port" => {
+                let value = argv.next().ok_or("--panel-port needs a port")?;
+                args.panel_port = Some(value.parse().map_err(|_| format!("`{value}` is not a port"))?);
+            }
+            "--run-id" => {
+                let id = argv.next().ok_or("--run-id needs an id")?;
+                if !valid_run_id(&id) {
+                    return Err(format!("`{id}` is not a run id (use 1-128 letters, digits, `-`, `_`, `.` or `:`)"));
+                }
+                args.run_id = Some(id);
+            }
+            "--self-test" => args.self_test = true,
+            "--recovery-check" => args.recovery_check = true,
+            "--recovery-resume" => args.recovery_resume = true,
+            other => return Err(format!("unknown argument `{other}`")),
+        }
+    }
+    Ok(Some(args))
+}
+
+/// Why the host loop ended.
+enum Outcome {
+    /// Ctrl-C or the self-test deadline.
+    Stopped,
+    /// Ctrl-Break, the panel, or the device itself.
+    Estop(String),
+    /// The device process is gone.
+    DeviceLost,
+    /// Something the host was driving failed.
+    Failed(String),
+}
+
+/// How a graceful stop ended.
+enum Drain {
+    /// Nothing was in flight, or everything finished.
+    Drained,
+    /// The drain budget ran out; what was left is cancelled by the shutdown.
+    TimedOut,
+    /// An emergency stop arrived while draining.
+    Estopped(String),
+    /// The device went away while draining.
+    DeviceLost,
+}
+
+/// The clock of the host process: monotonic microseconds since the process
+/// started, offset by `clock.start_us`.
+struct ProcessClock {
+    origin: Instant,
+    start_us: u64,
+}
+
+impl ProcessClock {
+    fn new(start_us: u64) -> Arc<Self> {
+        Arc::new(Self {
+            origin: Instant::now(),
+            start_us,
+        })
+    }
+}
+
+impl Clock for ProcessClock {
+    fn now_us(&self) -> u64 {
+        self.start_us
+            .saturating_add(u64::try_from(self.origin.elapsed().as_micros()).unwrap_or(u64::MAX))
+    }
+}
+
+#[derive(Default)]
+struct SignalState {
+    graceful: bool,
+    estop: Option<String>,
+}
+
+/// Stop requests from outside the host loop: the console and the panel.
+///
+/// A request sets a flag and wakes the host's stop handle. The loop reads the
+/// flags and steps the host under the same lock a request takes, so a step
+/// never runs after a request was made. An emergency stop asks the handle for
+/// a stop, which the loop cannot miss; a graceful stop only wakes it, so the
+/// loop bounds its sleep and notices a wake that raced with the wait.
+struct Signals {
+    state: Mutex<SignalState>,
+    stop: OnceLock<StopHandle>,
+}
+
+impl Signals {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            state: Mutex::new(SignalState::default()),
+            stop: OnceLock::new(),
+        })
+    }
+
+    /// The handle a request wakes, once the host exists.
+    fn attach(&self, stop: StopHandle) {
+        let _ = self.stop.set(stop);
+    }
+
+    fn graceful(&self) {
+        let mut state = self.lock();
+        state.graceful = true;
+        if let Some(stop) = self.stop.get() {
+            stop.wake();
+        }
+    }
+
+    fn estop(&self, reason: impl Into<String>) {
+        let mut state = self.lock();
+        if state.estop.is_none() {
+            state.estop = Some(reason.into());
+        }
+        if let Some(stop) = self.stop.get() {
+            stop.stop();
+        }
+    }
+
+    /// One host step, unless a request is pending. Returns the request and
+    /// clears it.
+    fn step(&self, host: &mut Host, now: u64) -> Option<SignalState> {
+        let mut state = self.lock();
+        if state.graceful || state.estop.is_some() {
+            return Some(std::mem::take(&mut *state));
+        }
+        host.step(now);
+        None
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, SignalState> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// Console control events. Windows only; no dependency carries them.
+#[cfg(windows)]
+mod console {
+    use super::Signals;
+    use std::sync::{Arc, OnceLock};
+
+    const CTRL_C_EVENT: u32 = 0;
+    const CTRL_BREAK_EVENT: u32 = 1;
+    const CTRL_CLOSE_EVENT: u32 = 2;
+    const CTRL_LOGOFF_EVENT: u32 = 5;
+    const CTRL_SHUTDOWN_EVENT: u32 = 6;
+
+    static SIGNALS: OnceLock<Arc<Signals>> = OnceLock::new();
+
+    unsafe extern "system" {
+        fn SetConsoleCtrlHandler(handler: Option<unsafe extern "system" fn(u32) -> i32>, add: i32) -> i32;
+    }
+
+    /// Runs on a thread the system injects: it only sets a flag and wakes the
+    /// host loop.
+    unsafe extern "system" fn on_control(event: u32) -> i32 {
+        let Some(signals) = SIGNALS.get() else {
+            return 0;
+        };
+        match event {
+            CTRL_C_EVENT => signals.graceful(),
+            CTRL_BREAK_EVENT | CTRL_CLOSE_EVENT | CTRL_LOGOFF_EVENT | CTRL_SHUTDOWN_EVENT => {
+                signals.estop("console control")
+            }
+            _ => return 0,
+        }
+        1
+    }
+
+    pub fn install(signals: Arc<Signals>) -> bool {
+        let _ = SIGNALS.set(signals);
+        // SAFETY: the handler is a plain `extern "system"` function and stays
+        // installed for the life of the process.
+        unsafe { SetConsoleCtrlHandler(Some(on_control), 1) != 0 }
+    }
+}
+
+/// A model key. Never formatted, logged or copied into an error.
+struct SecretKey(#[cfg_attr(not(feature = "ureq"), allow(dead_code))] String);
+
+impl fmt::Debug for SecretKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("SecretKey([redacted])")
+    }
+}
+
+/// One step of a scripted model.
+#[derive(Debug, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+enum ScriptStep {
+    Text { text: String },
+    Reasoning { text: String },
+    ItemAdded { item: Value },
+    ItemDone { item: Value },
+    FunctionArgsDelta { call_id: String, delta: String },
+    FunctionArgsDone { call_id: String, name: String, arguments: String },
+    Completed {
+        #[serde(default)]
+        usage: Option<Value>,
+    },
+    Failed { error: String },
+    Other { event: String, data: Value },
+    Wait { ms: u64 },
+    Block,
+}
+
+impl ScriptStep {
+    fn is_terminal(&self) -> bool {
+        matches!(self, Self::Completed { .. } | Self::Failed { .. })
+    }
+}
+
+impl From<ScriptStep> for Step {
+    fn from(step: ScriptStep) -> Self {
+        let event = match step {
+            ScriptStep::Text { text } => TransportEvent::TextDelta(text),
+            ScriptStep::Reasoning { text } => TransportEvent::ReasoningDelta(text),
+            ScriptStep::ItemAdded { item } => TransportEvent::ItemAdded(item),
+            ScriptStep::ItemDone { item } => TransportEvent::ItemDone(item),
+            ScriptStep::FunctionArgsDelta { call_id, delta } => TransportEvent::FunctionArgsDelta { call_id, delta },
+            ScriptStep::FunctionArgsDone { call_id, name, arguments } => {
+                TransportEvent::FunctionArgsDone { call_id, name, arguments }
+            }
+            ScriptStep::Completed { usage } => TransportEvent::Completed { usage },
+            ScriptStep::Failed { error } => TransportEvent::Failed { error },
+            ScriptStep::Other { event, data } => TransportEvent::Other { event, data },
+            ScriptStep::Wait { ms } => return Step::Wait(Duration::from_millis(ms)),
+            ScriptStep::Block => return Step::Block,
+        };
+        Step::Event(event)
+    }
+}
+
+/// The script file of a scripted model.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ScriptFile {
+    #[serde(default)]
+    repeat: bool,
+    scripts: Vec<Vec<ScriptStep>>,
+}
+
+impl ScriptFile {
+    fn transport(self) -> Result<ScriptedTransport, String> {
+        if self.scripts.is_empty() {
+            return Err("the script file has no script".to_owned());
+        }
+        for (index, script) in self.scripts.iter().enumerate() {
+            match script.last() {
+                Some(last) if last.is_terminal() => {}
+                _ => return Err(format!("script {index} does not end with `completed` or `failed`")),
+            }
+        }
+        let scripts: Vec<Vec<Step>> = self
+            .scripts
+            .into_iter()
+            .map(|script| script.into_iter().map(Step::from).collect())
+            .collect();
+        if self.repeat {
+            let mut scripts = scripts;
+            if scripts.len() != 1 {
+                return Err("a repeating script file holds exactly one script".to_owned());
+            }
+            return Ok(ScriptedTransport::repeating(scripts.remove(0)));
+        }
+        Ok(ScriptedTransport::new(scripts))
+    }
+}
+
+/// Everything the process must read or resolve before it starts anything.
+struct Prepared {
+    node: String,
+    adapter_args: Vec<String>,
+    model: Option<Arc<dyn ModelTransport + Send + Sync>>,
+    jsonl: Option<PathBuf>,
+    managed: Vec<(String, String)>,
+}
+
+fn resolve(base: &Path, path: &str) -> PathBuf {
+    let path = Path::new(path);
+    if path.is_absolute() { path.to_path_buf() } else { base.join(path) }
+}
+
+/// A path without the `\\?\` prefix `canonicalize` adds on Windows. Child
+/// programs such as Node.js do not accept that prefix on their command line.
+fn plain_path(path: &Path) -> PathBuf {
+    let text = path.to_string_lossy();
+    match text.strip_prefix(r"\\?\") {
+        Some(rest) if rest.starts_with("UNC\\") => PathBuf::from(format!(r"\\{}", &rest[4..])),
+        Some(rest) => PathBuf::from(rest),
+        None => path.to_path_buf(),
+    }
+}
+
+/// A path as an operator sees it: without the `\\?\` prefix.
+fn display_path(path: &Path) -> String {
+    plain_path(path).to_string_lossy().into_owned()
+}
+
+/// The page the adapter opens. A value without a scheme is a local file.
+fn page_url(base: &Path, url: &str) -> Result<String, String> {
+    let url = url.trim();
+    if url.contains("://") || url.starts_with("file:") || url.starts_with("about:") || url.starts_with("data:") {
+        return Ok(url.to_owned());
+    }
+    let path = resolve(base, url);
+    if !path.is_file() {
+        return Err(format!("`{}` is not a file", path.display()));
+    }
+    let text = path.to_string_lossy().replace('\\', "/");
+    let text = text.strip_prefix("//?/").unwrap_or(&text);
+    let mut out = String::from("file:///");
+    for byte in text.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' | b'/' | b':' => out.push(byte as char),
+            other => out.push_str(&format!("%{other:02X}")),
+        }
+    }
+    Ok(out)
+}
+
+/// Read the key from the source the configuration names. The value never
+/// appears in the error.
+///
+/// A key that comes from the environment is removed from the environment of
+/// the process before anything else starts: no child (adapter, browser,
+/// managed worker, compiler) inherits it.
+fn read_key(source: &KeySource, base: &Path) -> Result<SecretKey, ConfigError> {
+    match source {
+        KeySource::Env(name) => {
+            let value = std::env::var(name);
+            // SAFETY: the process is still single-threaded here; no other
+            // thread can read the environment while it is changed.
+            unsafe { std::env::remove_var(name) };
+            match value {
+                Ok(value) if !value.trim().is_empty() => Ok(SecretKey(value.trim().to_owned())),
+                Ok(_) => Err(ConfigError::new("model.key_env", format!("environment variable `{name}` is empty"))),
+                Err(_) => Err(ConfigError::new(
+                    "model.key_env",
+                    format!("environment variable `{name}` is not set"),
+                )),
+            }
+        }
+        KeySource::File(path) => {
+            let path = resolve(base, path);
+            let read = || -> std::io::Result<String> {
+                let meta = std::fs::metadata(&path)?;
+                if !meta.is_file() {
+                    return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "not a regular file"));
+                }
+                if meta.len() > MAX_KEY_BYTES {
+                    return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "the file is too large"));
+                }
+                std::fs::read_to_string(&path)
+            };
+            match read() {
+                Ok(value) if !value.trim().is_empty() => Ok(SecretKey(value.trim().to_owned())),
+                Ok(_) => Err(ConfigError::new("model.key_file", format!("`{}` is empty", path.display()))),
+                Err(error) => Err(ConfigError::new(
+                    "model.key_file",
+                    format!("cannot read `{}`: {error}", path.display()),
+                )),
+            }
+        }
+    }
+}
+
+#[cfg(feature = "ureq")]
+fn http_transport(
+    provider: hyperreactor_kernel::transport::ProviderConfig,
+    key: &SecretKey,
+) -> Result<Arc<dyn ModelTransport + Send + Sync>, ConfigError> {
+    let transport = hyperreactor_kernel::transport::HttpTransport::ureq(provider, &key.0);
+    Ok(Arc::new(transport))
+}
+
+#[cfg(not(feature = "ureq"))]
+fn http_transport(
+    _provider: hyperreactor_kernel::transport::ProviderConfig,
+    _key: &SecretKey,
+) -> Result<Arc<dyn ModelTransport + Send + Sync>, ConfigError> {
+    Err(ConfigError::new(
+        "model.kind",
+        "this build has no HTTP transport; rebuild with the `ureq` feature or use a scripted model",
+    ))
+}
+
+fn prepare(config: &HostConfig, resolved: &Resolved, base: &Path) -> Result<Prepared, Vec<ConfigError>> {
+    let mut errors = Vec::new();
+
+    let adapter = resolve(base, &config.device.adapter);
+    if !adapter.is_file() {
+        errors.push(ConfigError::new(
+            "device.adapter",
+            format!("`{}` is not a file", adapter.display()),
+        ));
+    }
+    let url = match page_url(base, &config.device.url) {
+        Ok(url) => Some(url),
+        Err(why) => {
+            errors.push(ConfigError::new("device.url", why));
+            None
+        }
+    };
+    let mut adapter_args = vec![adapter.to_string_lossy().into_owned()];
+    if let Some(url) = url {
+        adapter_args.push("--url".to_owned());
+        adapter_args.push(url);
+    }
+    if config.device.headless {
+        adapter_args.push("--headless".to_owned());
+    }
+    if let Some(dir) = &config.device.user_data_dir {
+        adapter_args.push("--user-data-dir".to_owned());
+        adapter_args.push(resolve(base, dir).to_string_lossy().into_owned());
+    }
+    if let Some(channel) = &config.device.channel {
+        adapter_args.push("--channel".to_owned());
+        adapter_args.push(channel.clone());
+    }
+
+    let mut model = None;
+    match &resolved.model {
+        None => {}
+        Some(ResolvedModel::Http { provider, key, .. }) => match read_key(key, base) {
+            Ok(key) => match http_transport(provider.clone(), &key) {
+                Ok(transport) => model = Some(transport),
+                Err(error) => errors.push(error),
+            },
+            Err(error) => errors.push(error),
+        },
+        Some(ResolvedModel::Script { path, .. }) => {
+            let file = resolve(base, path);
+            match std::fs::read_to_string(&file)
+                .map_err(|error| format!("cannot read `{}`: {error}", file.display()))
+                .and_then(|text| serde_json::from_str::<ScriptFile>(&text).map_err(|error| format!("invalid script: {error}")))
+                .and_then(ScriptFile::transport)
+            {
+                Ok(transport) => model = Some(Arc::new(transport) as Arc<dyn ModelTransport + Send + Sync>),
+                Err(why) => errors.push(ConfigError::new("model.path", why)),
+            }
+        }
+    }
+
+    let jsonl = match (&config.observability.jsonl, &config.observability.dir) {
+        (Some(path), None) => Some(resolve(base, path)),
+        (None, Some(dir)) => Some(resolve(base, dir).join(&config.observability.file)),
+        _ => None,
+    };
+
+    let mut managed = Vec::new();
+    if let Some(managed_config) = &config.programs.managed {
+        for (index, submission) in managed_config.submissions.iter().enumerate() {
+            let file = resolve(base, &submission.source);
+            match std::fs::read_to_string(&file) {
+                Ok(source) => managed.push((source, submission.language.clone())),
+                Err(error) => errors.push(ConfigError::new(
+                    format!("programs.managed.submissions[{index}].source"),
+                    format!("cannot read `{}`: {error}", file.display()),
+                )),
+            }
+        }
+    }
+
+    if errors.is_empty() {
+        Ok(Prepared {
+            node: config.device.node.clone(),
+            adapter_args,
+            model,
+            jsonl,
+            managed,
+        })
+    } else {
+        errors.sort_by(|a, b| a.path.cmp(&b.path));
+        Err(errors)
+    }
+}
+
+/// Registers Triggers and issues their host root grants. The host loop and the
+/// managed runner share one registrar.
+struct Registrar {
+    plan: Vec<PlannedTrigger>,
+    handles: BTreeMap<String, Handle>,
+    granted: BTreeSet<(usize, usize)>,
+}
+
+/// Shared by the host loop and the managed runner.
+type SharedRegistrar = Arc<Mutex<Registrar>>;
+
+fn registrar(shared: &SharedRegistrar) -> std::sync::MutexGuard<'_, Registrar> {
+    shared.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+impl Registrar {
+    fn new(plan: Vec<PlannedTrigger>) -> SharedRegistrar {
+        Arc::new(Mutex::new(Self {
+            plan,
+            handles: BTreeMap::new(),
+            granted: BTreeSet::new(),
+        }))
+    }
+
+    /// Register one Trigger. Its grants wait until every Trigger they name
+    /// exists.
+    fn register(&mut self, host: &mut Host, trigger: &PlannedTrigger, now: u64, errors: &mut Vec<ConfigError>) {
+        match host.register_planned(trigger, now) {
+            Ok(handle) => {
+                self.handles.insert(trigger.id.clone(), handle);
+            }
+            Err(error) => errors.push(ConfigError::new(format!("triggers[{}]", trigger.index), error.to_string())),
+        }
+    }
+
+    /// Issue every grant whose holder and target are registered.
+    fn grants(&mut self, host: &mut Host, now: u64, errors: &mut Vec<ConfigError>) {
+        for trigger in &self.plan {
+            for (position, grant) in trigger.grants.iter().enumerate() {
+                if self.granted.contains(&(trigger.index, position)) {
+                    continue;
+                }
+                let (Some(holder), Some(target)) = (self.handles.get(&grant.holder), self.handles.get(&grant.target)) else {
+                    continue;
+                };
+                let path = format!("triggers[{}].root_grants[{position}]", trigger.index);
+                match host.allow_root(*holder, *target, &grant.op) {
+                    Ok(()) => {
+                        self.granted.insert((trigger.index, position));
+                        for right in &grant.rights {
+                            host.bus().emit(
+                                now,
+                                EventKind::GrantChanged,
+                                Some(*target),
+                                None,
+                                json!({
+                                    "holder": grant.holder,
+                                    "target": grant.target,
+                                    "verb": right.verb.as_str(),
+                                    "path": right.path.as_ref().map(ToString::to_string),
+                                    "level": grant.level.as_str(),
+                                    "action": "granted",
+                                    "source": "host",
+                                    "cascaded": false,
+                                }),
+                            );
+                        }
+                    }
+                    Err(error) => errors.push(ConfigError::new(
+                        path,
+                        format!(
+                            "the host cannot grant `{}` on `{}` to `{}`: {error}",
+                            grant.op, grant.target, grant.holder
+                        ),
+                    )),
+                }
+            }
+        }
+    }
+}
+
+/// What the host loop needs to know about a managed deployment.
+#[derive(Default)]
+struct ManagedState {
+    /// The deployment has not reached a verdict yet.
+    deploying: std::sync::atomic::AtomicBool,
+    /// Triggers that still wait for their program.
+    waiting: std::sync::atomic::AtomicUsize,
+    /// Managed rounds the host side still has open.
+    open: std::sync::atomic::AtomicUsize,
+    /// The first failure, once one happened.
+    failure: Mutex<Option<String>>,
+}
+
+impl ManagedState {
+    fn fail(&self, message: String) {
+        self.deploying.store(false, Ordering::SeqCst);
+        let mut failure = self.failure.lock().unwrap_or_else(PoisonError::into_inner);
+        if failure.is_none() {
+            *failure = Some(message);
+        }
+    }
+
+    fn failure(&self) -> Option<String> {
+        self.failure.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
+    fn waiting(&self) -> usize {
+        self.waiting.load(Ordering::SeqCst)
+    }
+
+    fn open(&self) -> usize {
+        self.open.load(Ordering::SeqCst)
+    }
+
+    /// Every configured Trigger is registered and nothing is still deploying.
+    fn ready(&self) -> bool {
+        !self.deploying.load(Ordering::SeqCst) && self.waiting() == 0
+    }
+}
+
+/// Managed programs: what the host process does with a deployment.
+///
+/// T04's `ManagedRunner` owns the deployer and dequeues through it, but it
+/// never ends the host-side round: a managed round would stay in the round
+/// table for ever. This runner closes that gap. It
+///
+/// * activates a version the moment it is ready, declares the functions its
+///   Triggers name and registers the Triggers that were waiting for it;
+/// * adopts every managed round from the host's round table — the deployer
+///   owns the turn from the moment the lane releases it — and keeps it open
+///   here;
+/// * dequeues and pumps the deployer itself, once per step, so that every
+///   report reaches it, and ends an open round when its call finished, was
+///   isolated, dropped or lost, or when it outlived its deadline;
+/// * gives the loop a poll deadline while it deploys or has calls in flight.
+#[cfg(windows)]
+mod managed_host {
+    use super::{ConfigError, ManagedState, Prepared, SharedRegistrar, registrar};
+    use hyperreactor_kernel::{
+        Handle, Rights,
+        contract::Status as TriggerStatus,
+        entries::{Access, Entry},
+        host::{
+            Host,
+            config::{HostConfig, PlannedTrigger},
+            program::{ManagedRunner, ProgramRunner},
+            round::RoundId,
+        },
+        managed::{CallId, DeployPolicy, Deployer, Phase, Report, Runtime, SubmissionId, TrustLevel},
+        obs::EventKind,
+        programs::{Limits, Policy},
+    };
+    use serde_json::json;
+    use std::collections::{BTreeMap, BTreeSet, VecDeque};
+    use std::num::NonZeroUsize;
+    use std::path::Path;
+    use std::sync::{Arc, atomic::Ordering};
+    use std::time::Duration;
+
+    /// A managed round whose turn the deployer owns.
+    struct OpenRound {
+        id: RoundId,
+        source: Handle,
+        since: u64,
+        /// The Trigger asked for an exclusive instance.
+        exclusive: bool,
+        /// The call the lane released this round as.
+        call: Option<CallId>,
+        /// Host-owned event reference of the queued invocation. The lane may
+        /// release invocations in an order different from the round order
+        /// (an ordered source is skipped while it runs, for example), so the
+        /// released call is matched to its round by this reference.
+        event: u64,
+        /// The deadline already asked the deployer to cancel the call.
+        cancelling: bool,
+    }
+
+    pub struct ManagedHost {
+        runner: ManagedRunner,
+        registrar: SharedRegistrar,
+        /// Triggers by the program they wait for.
+        pending: BTreeMap<u64, Vec<PlannedTrigger>>,
+        activated: BTreeSet<u64>,
+        /// The one managed revision this host deploys.
+        program: u64,
+        /// Rounds the host no longer tracks, oldest first.
+        open: VecDeque<OpenRound>,
+        /// Longest a round stays open, in microseconds.
+        deadline_us: u64,
+        now: u64,
+        state: Arc<ManagedState>,
+    }
+
+    fn limits() -> Limits {
+        Limits {
+            concurrency: NonZeroUsize::new(4).expect("4 is not zero"),
+            pending_per_trigger: NonZeroUsize::new(128).expect("128 is not zero"),
+            default: Policy::Ordered,
+            rights: Rights::ALL,
+        }
+    }
+
+    /// Build the deployer, submit the source and collect the Triggers that
+    /// wait for it. Submission is non-blocking; compiling happens on the
+    /// deployer's own threads.
+    pub fn build(
+        config: &HostConfig,
+        prepared: &Prepared,
+        base: &Path,
+        shared: SharedRegistrar,
+    ) -> Result<(ManagedHost, Arc<ManagedState>), ConfigError> {
+        let Some(managed) = &config.programs.managed else {
+            return Err(ConfigError::new("programs.managed", "no managed programs are configured"));
+        };
+        let runtime = match managed.runtime.as_str() {
+            "app_container" => Runtime::AppContainer,
+            _ => Runtime::TrustedLowIntegrity,
+        };
+        let root = super::resolve(base, &managed.root);
+        // A second deployment into the same root fails inside the deployer:
+        // it creates the artifact directory of the version it builds, and the
+        // directory an earlier run left behind is still there. Its failure
+        // path then deletes that directory, so the earlier artifact is lost
+        // as well. Say so before anything is submitted.
+        let artifact = root.join(format!("v{}", managed.id_base));
+        if artifact.exists() {
+            return Err(ConfigError::new(
+                "programs.managed.root",
+                format!(
+                    "{} already holds version {}: a deployment root is used once; point programs.managed.root at a fresh directory or change programs.managed.id_base",
+                    root.display(),
+                    managed.id_base
+                ),
+            ));
+        }
+        // The configured call budget is enforced by the host's round deadline
+        // first. The deployer's watchdog is the fallback: with its fixed 5 s
+        // default, any longer `programs.call_timeout_ms` was silently cut
+        // short (a call was isolated as TimedOut at five seconds while the
+        // Trigger still held its round). Give the watchdog one second past the
+        // configured deadline so the host's own cancellation (reason
+        // "deadline") wins and the watchdog still covers a stalled host.
+        // Zero keeps the documented five-second default, and the hang grace
+        // keeps its default too.
+        let mut policy = DeployPolicy::default();
+        if config.programs.call_timeout_ms > 0 {
+            policy.watchdog.call_timeout =
+                Duration::from_millis(config.programs.call_timeout_ms).saturating_add(Duration::from_secs(1));
+        }
+        let mut deployer = Deployer::new(root, limits(), runtime, managed.id_base)
+            .map_err(|error| {
+                ConfigError::new(
+                    "programs.managed.root",
+                    format!("cannot prepare the deployment root: {error}"),
+                )
+            })?
+            .with_policy(policy);
+        for (index, (source, language)) in prepared.managed.iter().enumerate() {
+            deployer
+                .submit(source, language, limits(), TrustLevel::Trusted)
+                .map_err(|reject| ConfigError::new(format!("programs.managed.submissions[{index}]"), reject.to_string()))?;
+        }
+        let mut pending: BTreeMap<u64, Vec<PlannedTrigger>> = BTreeMap::new();
+        {
+            let plan = registrar(&shared);
+            for trigger in plan.plan.iter().filter(|trigger| trigger.managed) {
+                let program = trigger
+                    .config
+                    .target
+                    .program
+                    .as_ref()
+                    .map(|program| program.id)
+                    .unwrap_or_default();
+                pending.entry(program).or_default().push(trigger.clone());
+            }
+        }
+        let state = Arc::new(ManagedState::default());
+        state.deploying.store(true, Ordering::SeqCst);
+        state.waiting.store(pending.values().map(Vec::len).sum(), Ordering::SeqCst);
+        let deadline_us = match config.programs.call_timeout_ms {
+            0 => super::MANAGED_ROUND_TIMEOUT.as_micros() as u64,
+            ms => ms.saturating_mul(1_000),
+        };
+        Ok((
+            ManagedHost {
+                runner: ManagedRunner::new(deployer),
+                registrar: shared,
+                pending,
+                activated: BTreeSet::new(),
+                program: managed.id_base,
+                open: VecDeque::new(),
+                deadline_us,
+                now: 0,
+                state: state.clone(),
+            },
+            state,
+        ))
+    }
+
+    impl ManagedHost {
+        fn activate(&mut self, host: &mut Host, id: SubmissionId, now: u64) {
+            if let Err(error) = self.runner.deployer_mut().switch(host.kernel_mut(), id) {
+                self.state
+                    .fail(format!("managed program {} cannot be activated: {error:?}", id.0));
+                return;
+            }
+            self.activated.insert(id.0);
+            self.state.deploying.store(false, Ordering::SeqCst);
+            let triggers = self.pending.remove(&id.0).unwrap_or_default();
+            // A managed worker exports no named entries of its own, so the
+            // host declares the functions its Triggers name: the target of the
+            // Triggers bound to it and every input block of any Trigger that
+            // reads from it.
+            let functions: BTreeSet<String> = {
+                let plan = registrar(&self.registrar);
+                let targets = triggers
+                    .iter()
+                    .filter_map(|trigger| trigger.config.target.program.as_ref().map(|program| program.function.clone()));
+                let blocks = plan.plan.iter().flat_map(|trigger| {
+                    trigger.config.input.blocks.iter().filter_map(|block| {
+                        let source = block.source.as_deref()?;
+                        let (program, function) = source.strip_prefix("program:")?.split_once('.')?;
+                        (program.parse::<u64>().ok()? == id.0).then(|| function.to_owned())
+                    })
+                });
+                targets.chain(blocks).collect()
+            };
+            for function in functions {
+                let entry = Entry {
+                    access: Access::Concurrent(NonZeroUsize::new(4).expect("4 is not zero")),
+                    default: Policy::Ordered,
+                    rights: Rights::ALL,
+                };
+                if host.kernel_mut().export(id.0, &function, entry).is_none() {
+                    self.state
+                        .fail(format!("managed program {} cannot export `{function}`", id.0));
+                    return;
+                }
+            }
+            let mut errors = Vec::new();
+            {
+                let mut registrar = registrar(&self.registrar);
+                for trigger in triggers {
+                    registrar.register(host, &trigger, now, &mut errors);
+                    self.state.waiting.fetch_sub(1, Ordering::SeqCst);
+                }
+                registrar.grants(host, now, &mut errors);
+            }
+            for error in errors {
+                self.state.fail(error.to_string());
+            }
+        }
+
+        /// Take every managed round out of the host's round table. From here
+        /// on the deployer owns the turn and this runner ends the round.
+        fn adopt(&mut self, host: &mut Host, now: u64) {
+            let ids: Vec<RoundId> = host
+                .rounds()
+                .iter()
+                .filter(|round| round.target.program_id() == Some(self.program))
+                .map(|round| round.id)
+                .collect();
+            for id in ids {
+                if let Some(round) = host.forget_round(id) {
+                    let Some(event) = host.queued_event(id) else {
+                        host.bus().emit(
+                            now,
+                            EventKind::RoundAborted,
+                            Some(round.source),
+                            Some(id.get()),
+                            json!({"reason": "managed round was not queued"}),
+                        );
+                        continue;
+                    };
+                    // The host no longer queues this round: it would otherwise
+                    // announce a cancellation for every managed round that
+                    // ever ran, at every emergency stop.
+                    host.forget_queued_round(id);
+                    host.forget_exclusive_pending(id);
+                    self.open.push_back(OpenRound {
+                        id,
+                        source: round.source,
+                        since: now,
+                        exclusive: round.exclusive,
+                        call: None,
+                        event,
+                        cancelling: false,
+                    });
+                    self.state.open.fetch_add(1, Ordering::SeqCst);
+                }
+            }
+        }
+
+        fn end(&mut self, host: &mut Host, now: u64, round: OpenRound, finished: bool, reason: &str) {
+            self.state.open.fetch_sub(1, Ordering::SeqCst);
+            let (kind, data) = if finished {
+                let outcome = match host.kernel().state(round.source).map(|state| state.status()) {
+                    Some(TriggerStatus::Running | TriggerStatus::Paused) | None => "Continued",
+                    Some(TriggerStatus::PendingGrace | TriggerStatus::InGrace) => "ScheduleGrace",
+                    Some(_) => "Stopped",
+                };
+                (EventKind::RoundFinished, json!({"outcome": outcome}))
+            } else {
+                (EventKind::RoundAborted, json!({"reason": reason}))
+            };
+            host.bus().emit(now, kind, Some(round.source), Some(round.id.get()), data);
+        }
+
+        /// End the round a report names: the deployer's reports carry the
+        /// call, so the round is found by it and not by position.
+        fn end_call(&mut self, host: &mut Host, now: u64, call: CallId, finished: bool, reason: &str) {
+            let Some(index) = self.open.iter().position(|round| round.call == Some(call)) else {
+                return;
+            };
+            if let Some(round) = self.open.remove(index) {
+                // A call the deadline cancelled ends as a deadline.
+                let reason = if round.cancelling { "deadline" } else { reason };
+                self.end(host, now, round, finished, reason);
+            }
+        }
+
+        /// End the oldest `count` rounds the lane never released.
+        fn end_pending_front(&mut self, host: &mut Host, now: u64, count: usize, reason: &str) {
+            let mut left = count;
+            let mut kept = VecDeque::with_capacity(self.open.len());
+            for round in std::mem::take(&mut self.open) {
+                if left > 0 && round.call.is_none() {
+                    left -= 1;
+                    self.end(host, now, round, false, reason);
+                } else {
+                    kept.push_back(round);
+                }
+            }
+            self.open = kept;
+        }
+
+        /// End the round whose queued invocation reference the lane dropped.
+        fn end_event(&mut self, host: &mut Host, now: u64, event: u64, reason: &str) {
+            let Some(index) = self
+                .open
+                .iter()
+                .position(|round| round.event == event && round.call.is_none())
+            else {
+                return;
+            };
+            if let Some(round) = self.open.remove(index) {
+                self.end(host, now, round, false, reason);
+            }
+        }
+
+        fn end_all(&mut self, host: &mut Host, now: u64, reason: &str) {
+            while let Some(round) = self.open.pop_front() {
+                self.end(host, now, round, false, reason);
+            }
+        }
+
+        /// Apply what the deployer reported since the last pump.
+        fn settle(&mut self, host: &mut Host, now: u64) {
+            let reports = self.runner.deployer_mut().pump(host.kernel_mut());
+            for report in reports {
+                // The program events T04's managed runner emits per report.
+                let kind = match &report {
+                    Report::Completed { .. } => EventKind::ProgramFinished,
+                    Report::CallIsolated { .. } | Report::QueueDropped { .. } => EventKind::ProgramCancelled,
+                    _ => EventKind::ProgramFinished,
+                };
+                host.bus()
+                    .emit(now, kind, None, None, json!({"report": format!("{report:?}")}));
+                match &report {
+                    Report::Completed { call, .. } => self.end_call(host, now, *call, true, ""),
+                    Report::CallIsolated { call, reason, .. } => {
+                        self.end_call(host, now, *call, false, &format!("{reason:?}"))
+                    }
+                    Report::QueueDropped { calls, .. } => {
+                        self.end_pending_front(host, now, *calls, "dropped from the lane");
+                    }
+                    Report::Crashed { .. }
+                    | Report::Terminated { .. }
+                    | Report::Hung { .. }
+                    | Report::Fault { .. }
+                    | Report::DeployFailed { .. }
+                    | Report::DeployCancelled { .. } => self.end_all(host, now, &format!("{report:?}")),
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    impl ProgramRunner for ManagedHost {
+        fn programs(&self) -> Vec<u64> {
+            self.runner.programs()
+        }
+
+        fn poll(&mut self, host: &mut Host, now: u64) {
+            self.now = now;
+            let versions = self.runner.deployer_mut().versions();
+            for status in versions {
+                match status.phase {
+                    Phase::Ready if !self.activated.contains(&status.id.0) => self.activate(host, status.id, now),
+                    Phase::Failed | Phase::Cancelled => self.state.fail(format!(
+                        "managed program {} did not deploy: {}",
+                        status.id.0, status.detail
+                    )),
+                    _ => {}
+                }
+            }
+            self.adopt(host, now);
+            // Dequeue one invocation and pump the deployer exactly once.
+            // T04's `ManagedRunner::poll` pumps a second time and takes the
+            // reports with it, so a call that finishes inside this step would
+            // never reach `settle`; this runner pumps instead of delegating.
+            let mut dropped: Vec<u64> = Vec::new();
+            let call = self
+                .runner
+                .deployer_mut()
+                .next(host.kernel_mut(), now, |event| dropped.push(event));
+            let dropped_count = dropped.len();
+            // A stale invocation the lane skipped is named by its event
+            // reference, not by its position: end exactly that round.
+            for event in dropped {
+                self.end_event(host, now, event, "dropped from the lane");
+            }
+            if let Some(call) = call {
+                let mut dispatched = None;
+                let mut exclusive = false;
+                let event = self.runner.deployer().last_event();
+                if let Some(round) = self.open.iter_mut().find(|round| {
+                    round.call.is_none() && event.is_some_and(|event| round.event == event)
+                }) {
+                    round.call = Some(call);
+                    dispatched = Some(round.id.get());
+                    exclusive = round.exclusive;
+                }
+                if dispatched.is_none() {
+                    // The lane released an invocation whose round is not here.
+                    // Fail closed: isolate the call and say why instead of
+                    // attaching it to another Trigger's round.
+                    let _ = self.runner.deployer_mut().cancel(host.kernel_mut(), call);
+                    host.bus().emit(
+                        now,
+                        EventKind::ProgramCancelled,
+                        None,
+                        None,
+                        json!({
+                            "program": self.program,
+                            "call": call.0,
+                            "reason": "the released invocation matched no open managed round",
+                        }),
+                    );
+                } else if exclusive {
+                    // A Trigger that asked for an exclusive instance gets
+                    // one: revoking RUN terminates the process. A repeated
+                    // binding of the same dedicated version is already done.
+                    if let Err(error) = self.runner.deployer_mut().bind_exclusive(host.kernel_mut(), call)
+                        && error.kind() != std::io::ErrorKind::AlreadyExists
+                    {
+                        let _ = self.runner.deployer_mut().cancel(host.kernel_mut(), call);
+                        host.bus().emit(
+                            now,
+                            EventKind::ProgramCancelled,
+                            None,
+                            dispatched,
+                            json!({
+                                "program": self.program,
+                                "call": call.0,
+                                "reason": format!("exclusive instance unavailable: {error}"),
+                            }),
+                        );
+                    }
+                }
+                host.bus().emit(
+                    now,
+                    EventKind::ProgramStarted,
+                    None,
+                    dispatched,
+                    json!({"program": self.program, "call": call.0}),
+                );
+            }
+            self.settle(host, now);
+            // Nothing was released, nothing was dropped and nothing is in
+            // flight: the lane holds no invocation, so every round still open
+            // here lost its turn (drained as unrouted, for instance). A call
+            // this step cancels still holds its turn at this point, so it is
+            // judged before the deadlines run.
+            let inflight = self
+                .runner
+                .deployer()
+                .status(SubmissionId(self.program))
+                .map_or(0, |status| status.inflight);
+            if call.is_none() && dropped_count == 0 && inflight == 0 && !self.open.is_empty() {
+                self.end_all(host, now, "dropped from the lane");
+            }
+            // A call that outlives the round's deadline is cancelled in the
+            // deployer; its `CallIsolated` report ends the round.
+            let deadline = self.deadline_us;
+            for round in self.open.iter_mut() {
+                if let Some(call) = round.call
+                    && !round.cancelling
+                    && now.saturating_sub(round.since) >= deadline
+                {
+                    round.cancelling = true;
+                    self.runner.deployer_mut().cancel(host.kernel_mut(), call);
+                }
+            }
+        }
+
+        fn cancel_all(&mut self, host: &mut Host, reason: &str) {
+            let now = host.now();
+            self.end_all(host, now, reason);
+            self.runner.cancel_all(host, reason);
+        }
+
+        fn busy(&self) -> bool {
+            self.runner.busy()
+        }
+
+        fn next_deadline_us(&self) -> Option<u64> {
+            // Keep polling while the deployer still has work that only this
+            // thread can observe: a call in flight, a version building or
+            // starting, or a worker that is stopping or draining. In
+            // particular an exclusive worker terminated after its revoked
+            // round already ended must still be pumped until the OS exit is
+            // reported; otherwise the exit confirmation would never be read.
+            let settling = self.runner.deployer().versions().iter().any(|status| {
+                status.inflight > 0
+                    || matches!(
+                        status.phase,
+                        Phase::Compiling | Phase::Starting | Phase::Stopping | Phase::Draining
+                    )
+            });
+            (self.state.waiting() > 0 || !self.open.is_empty() || settling)
+                .then(|| self.now.saturating_add(super::MANAGED_POLL_US))
+        }
+
+        fn shutdown(&mut self, host: &mut Host) {
+            let now = host.now();
+            self.end_all(host, now, "shutdown");
+            self.runner.shutdown(host);
+        }
+    }
+}
+
+/// The device process tree in a job object that is killed when the host
+/// closes it.
+///
+/// The adapter closes its browser itself. A loaded machine can keep it from
+/// doing so in time, and a killed host cannot do it at all; the job makes
+/// "nothing the device started outlives the host" true in both cases.
+#[cfg(windows)]
+mod device_job {
+    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows_sys::Win32::System::JobObjects::{
+        AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, SetInformationJobObject,
+    };
+    use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_SET_QUOTA, PROCESS_TERMINATE};
+
+    const TH32CS_SNAPPROCESS: u32 = 2;
+
+    /// `PROCESSENTRY32W` of the Tool Help API.
+    #[repr(C)]
+    struct ProcessEntry32W {
+        dw_size: u32,
+        cnt_usage: u32,
+        th32_process_id: u32,
+        th32_default_heap_id: usize,
+        th32_module_id: u32,
+        cnt_threads: u32,
+        th32_parent_process_id: u32,
+        pc_pri_class_base: i32,
+        dw_flags: u32,
+        sz_exe_file: [u16; 260],
+    }
+
+    unsafe extern "system" {
+        fn CreateToolhelp32Snapshot(dw_flags: u32, th32_process_id: u32) -> HANDLE;
+        fn Process32FirstW(h_snapshot: HANDLE, entry: *mut ProcessEntry32W) -> i32;
+        fn Process32NextW(h_snapshot: HANDLE, entry: *mut ProcessEntry32W) -> i32;
+        fn GetCurrentProcessId() -> u32;
+    }
+
+    /// Put the host's child processes whose executable is `name` into one
+    /// job that dies with its handle. Everything they start afterwards
+    /// inherits it. Returns the handle, or `None` when the system refused.
+    pub fn adopt(name: &str) -> Option<isize> {
+        let wanted = name.to_ascii_lowercase();
+        let wanted_exe = format!("{wanted}.exe");
+        // SAFETY: plain calls into kernel32. Every handle is checked, and
+        // each one this function opens is closed before it returns.
+        unsafe {
+            let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+            if job.is_null() {
+                return None;
+            }
+            let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+            limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            let configured = SetInformationJobObject(
+                job,
+                JobObjectExtendedLimitInformation,
+                (&raw const limits).cast(),
+                std::mem::size_of_val(&limits) as u32,
+            );
+            let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+            if configured == 0 || snapshot.is_null() || snapshot as isize == -1 {
+                if snapshot as isize != -1 && !snapshot.is_null() {
+                    CloseHandle(snapshot);
+                }
+                CloseHandle(job);
+                return None;
+            }
+            let me = GetCurrentProcessId();
+            let mut entry: ProcessEntry32W = std::mem::zeroed();
+            entry.dw_size = std::mem::size_of::<ProcessEntry32W>() as u32;
+            let mut more = Process32FirstW(snapshot, &mut entry);
+            while more != 0 {
+                if entry.th32_parent_process_id == me {
+                    let file = String::from_utf16_lossy(&entry.sz_exe_file);
+                    let file = file.trim_end_matches('\0').to_ascii_lowercase();
+                    if file == wanted || file == wanted_exe {
+                        let process = OpenProcess(PROCESS_SET_QUOTA | PROCESS_TERMINATE, 0, entry.th32_process_id);
+                        if !process.is_null() {
+                            AssignProcessToJobObject(job, process);
+                            CloseHandle(process);
+                        }
+                    }
+                }
+                more = Process32NextW(snapshot, &mut entry);
+            }
+            CloseHandle(snapshot);
+            Some(job as isize)
+        }
+    }
+
+    /// Kill whatever is still in the job and close it.
+    pub fn close(job: isize) {
+        // SAFETY: the handle came from `adopt` and is closed exactly once.
+        unsafe {
+            CloseHandle(job as HANDLE);
+        }
+    }
+}
+
+/// What the process started, torn down in reverse order of creation: the
+/// device first, then the panel, then the event pump and its sink. Dropping
+/// the guard tears everything down as well, so an early return cannot leave a
+/// child process, a listening port or a thread behind.
+#[derive(Default)]
+struct Started {
+    device: Option<Arc<StdioAdapter>>,
+    panel: Option<PanelServer>,
+    pump: Option<SinkPump>,
+    sink: Option<Arc<JsonlSink>>,
+    /// Job object holding the device process tree, if the system gave one.
+    device_job: Option<isize>,
+}
+
+impl Started {
+    fn close(&mut self) {
+        if let Some(device) = self.device.take() {
+            device.shutdown();
+        }
+        #[cfg(windows)]
+        if let Some(job) = self.device_job.take() {
+            // Whatever the adapter did not manage to close goes with it.
+            device_job::close(job);
+        }
+        if let Some(mut panel) = self.panel.take() {
+            panel.shutdown();
+        }
+        if let Some(mut pump) = self.pump.take() {
+            pump.stop();
+        }
+        if let Some(sink) = self.sink.take() {
+            sink.flush();
+            sink.close();
+        }
+    }
+}
+
+impl Drop for Started {
+    fn drop(&mut self) {
+        self.close();
+    }
+}
+
+/// Stop firing and let what is in flight finish, then release every held
+/// key and button.
+fn drain_and_release(
+    host: &mut Host,
+    clock: &ProcessClock,
+    signals: &Signals,
+    managed: Option<&ManagedState>,
+) -> Drain {
+    // The host takes FIRE from every live Trigger. A round in flight keeps
+    // its turn and finishes; nothing new starts.
+    for handle in host.live_handles() {
+        host.kernel_mut().revoke(None, handle, Rights::FIRE, |_, _, _| true);
+    }
+    let deadline = Instant::now() + DRAIN_TIMEOUT;
+    let drained = loop {
+        if let Some(request) = signals.step(host, clock.now_us()) {
+            if let Some(reason) = request.estop {
+                host.estop(&reason);
+                return Drain::Estopped(reason);
+            }
+            // A second request for a graceful stop: stop waiting. What is
+            // still in flight is cancelled by the shutdown.
+            break false;
+        }
+        if host.is_estopped() {
+            return Drain::Estopped(host.estop_reason().unwrap_or("estop").to_owned());
+        }
+        if host.bridge().is_closed() {
+            return Drain::DeviceLost;
+        }
+        let managed_open = managed.is_some_and(|state| state.open() > 0);
+        if host.rounds().is_empty() && host.bridge().pending() == 0 && !managed_open {
+            break true;
+        }
+        if Instant::now() >= deadline {
+            break false;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    };
+    let ticket = host
+        .bridge()
+        .device()
+        .send(DeviceRequest::Release(ReleaseRequest::all()), clock.now_us());
+    let deadline = Instant::now() + RELEASE_TIMEOUT;
+    loop {
+        let events = host.poll_device(clock.now_us());
+        if events
+            .iter()
+            .any(|event| matches!(event, BridgeEvent::Unmatched { ticket: seen } if *seen == ticket))
+        {
+            break;
+        }
+        if Instant::now() >= deadline {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    if drained { Drain::Drained } else { Drain::TimedOut }
+}
+
+/// Let the device answer an emergency stop before the adapter is closed,
+/// and drive the host while it waits.
+///
+/// A receipt alone is not enough: `llm::cancel_all` leaves a round in
+/// `Draining` until its in-flight effects settle, and only a step calls
+/// `end_aborted` to emit the round's terminal `round.aborted`. If the device
+/// never answers, the pending effects are settled as `uncertain` when the
+/// wait expires and a bounded number of further steps lets their rounds end.
+fn settle_estop(host: &mut Host, clock: &ProcessClock) {
+    let deadline = Instant::now() + ESTOP_SETTLE;
+    loop {
+        host.step(clock.now_us());
+        if host.rounds().is_empty() && host.llm_rounds().is_empty() && host.bridge().pending() == 0 {
+            break;
+        }
+        if Instant::now() >= deadline {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    if host.bridge().pending() > 0 {
+        host.abandon_pending_effects(clock.now_us(), "no receipt before the emergency-stop deadline");
+    }
+    // The rounds waiting for the abandoned effects still need to take the
+    // step that ends them. This is bounded: a runner that never returns must
+    // not hold the process past the stop.
+    let deadline = Instant::now() + Duration::from_secs(1);
+    loop {
+        host.step(clock.now_us());
+        if host.rounds().is_empty() && host.llm_rounds().is_empty() {
+            break;
+        }
+        if Instant::now() >= deadline {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+fn run_loop(
+    host: &mut Host,
+    clock: &ProcessClock,
+    signals: &Signals,
+    self_test: Option<Duration>,
+    managed: Option<&ManagedState>,
+) -> Outcome {
+    let stop = host.stop_handle();
+    let ready_by = Instant::now() + READY_TIMEOUT;
+    let mut deadline: Option<Instant> = None;
+    let mut immediate = 0;
+    loop {
+        // A producer that wakes the loop while it steps must not find it
+        // asleep afterwards: the count is read before the step.
+        let seen = stop.generation();
+        let now = clock.now_us();
+        if let Some(request) = signals.step(host, now) {
+            if let Some(reason) = request.estop {
+                host.estop(&reason);
+                return Outcome::Estop(reason);
+            }
+            return Outcome::Stopped;
+        }
+        if host.is_estopped() {
+            return Outcome::Estop(host.estop_reason().unwrap_or("estop").to_owned());
+        }
+        if host.bridge().is_closed() {
+            return Outcome::DeviceLost;
+        }
+        if let Some(failure) = managed.and_then(ManagedState::failure) {
+            return Outcome::Failed(failure);
+        }
+        // A Kernel Program round is settled by the next step once its stream
+        // is terminal, and nothing wakes the loop for that.
+        let unsettled = host.rounds().iter().any(|round| {
+            round.stream.is_some_and(|stream| {
+                host.kernel()
+                    .status(stream, 1)
+                    .is_some_and(|status| !matches!(status, StreamStatus::Waiting | StreamStatus::Running))
+            })
+        });
+        if unsettled && immediate < MAX_IMMEDIATE_STEPS {
+            immediate += 1;
+            continue;
+        }
+        immediate = 0;
+        // `None` sleeps until a producer wakes the loop: a device receipt, a
+        // program message, a stop request. The bound turns a graceful request
+        // that raced with this wait into a short delay instead of a lost one.
+        let mut timeout = host
+            .next_wake_us()
+            .map(|at| Duration::from_micros(at.saturating_sub(now)))
+            .or(Some(IDLE_RECHECK));
+        if let Some(seconds) = self_test {
+            // The window starts once every configured Trigger is registered,
+            // so a managed program has the time it needs to deploy.
+            if deadline.is_none() && managed.is_none_or(ManagedState::ready) {
+                deadline = Some(Instant::now() + seconds);
+            }
+            match deadline {
+                Some(at) => {
+                    let left = at.saturating_duration_since(Instant::now());
+                    if left.is_zero() {
+                        return Outcome::Stopped;
+                    }
+                    timeout = Some(timeout.map_or(left, |timeout| timeout.min(left)));
+                }
+                None if Instant::now() >= ready_by => {
+                    return Outcome::Failed("a managed program is still deploying".to_owned());
+                }
+                None => {}
+            }
+        }
+        if stop.generation() != seen {
+            continue;
+        }
+        stop.wait(timeout, seen);
+    }
+}
+
+fn config_failure(errors: &[ConfigError]) -> i32 {
+    for error in errors {
+        eprintln!("hr-host: config error: {error}");
+    }
+    EXIT_CONFIG
+}
+
+fn runtime_failure(message: &str) -> i32 {
+    eprintln!("hr-host: {message}");
+    EXIT_RUNTIME
+}
+
+fn run(args: Args) -> i32 {
+    let Some(config_path) = args.config else {
+        eprintln!("hr-host: --config is required\n{USAGE}");
+        return EXIT_CONFIG;
+    };
+    // One id per started host. A recorded id may be supplied to reproduce it.
+    // It is announced on stdout only after validation and registration succeed
+    // (see the host.started point below): a refused configuration prints nothing.
+    let run_id = args.run_id.clone().unwrap_or_else(new_run_id);
+    // Absolute, but not canonicalized: a `\\?\` prefix would reach the child
+    // programs through every relative path of the configuration.
+    let config_path = match std::path::absolute(&config_path) {
+        Ok(path) => plain_path(&path),
+        Err(error) => {
+            eprintln!("hr-host: config error: <file>: cannot open the configuration: {error}");
+            return EXIT_CONFIG;
+        }
+    };
+    // The clock starts before the configuration is read: its first reading is
+    // what `clock.start_us` and `validate_at` see.
+    let boot = ProcessClock::new(0);
+    let text = match std::fs::read_to_string(&config_path) {
+        Ok(text) => text,
+        Err(error) => {
+            eprintln!("hr-host: config error: <file>: cannot read the configuration: {error}");
+            return EXIT_CONFIG;
+        }
+    };
+    // Validation runs on the host clock, offset included: an instance that is
+    // already expired at `clock.start_us` is refused before anything starts.
+    let start_us = serde_json::from_str::<Value>(&text)
+        .ok()
+        .and_then(|value| value.get("clock")?.get("start_us")?.as_u64())
+        .unwrap_or(0);
+    let (mut config, resolved) = match HostConfig::check(&text, start_us.saturating_add(boot.now_us())) {
+        Ok(checked) => checked,
+        Err(errors) => return config_failure(&errors),
+    };
+    if let Some(headless) = args.headless {
+        config.device.headless = headless;
+    }
+    if let Some(port) = args.panel_port {
+        config.panel.port = port;
+    }
+    let base = config_path.parent().map(Path::to_path_buf).unwrap_or_default();
+    // Still single-threaded: this is where a key leaves the environment.
+    let prepared = match prepare(&config, &resolved, &base) {
+        Ok(prepared) => prepared,
+        Err(errors) => return config_failure(&errors),
+    };
+    let clock = ProcessClock::new(config.clock.start_us);
+
+    // Observers: one bus, a JSONL sink and the panel read the same events.
+    let mut started = Started::default();
+    let bus = EventBus::new(config.observability.bus_capacity);
+    if let Some(path) = &prepared.jsonl {
+        if let Some(dir) = path.parent()
+            && let Err(error) = std::fs::create_dir_all(dir)
+        {
+            return runtime_failure(&format!("cannot create `{}`: {error}", dir.display()));
+        }
+        let settings = JsonlSinkConfig {
+            max_file_bytes: config.observability.rotate_bytes,
+            max_backups: config.observability.max_backups,
+            ..JsonlSinkConfig::default()
+        };
+        let sink = match JsonlSink::open(path, settings) {
+            Ok(sink) => Arc::new(sink),
+            Err(error) => return runtime_failure(&format!("cannot open `{}`: {error}", path.display())),
+        };
+        started.pump = Some(SinkPump::start(&bus, sink.clone()));
+        started.sink = Some(sink);
+    }
+
+    let signals = Signals::new();
+    // In the file, port 0 disables the panel. On the command line, `--panel-port 0`
+    // asks the system for a free port, which is what a test wants.
+    let panel_port = match args.panel_port {
+        Some(port) => Some(port),
+        None => (config.panel.port != 0).then_some(config.panel.port),
+    };
+    if let Some(port) = panel_port {
+        let addr = SocketAddr::new(
+            config.panel.addr.parse().expect("the panel address was validated"),
+            port,
+        );
+        let handler: EstopHandler = {
+            let signals = signals.clone();
+            Arc::new(move |request: EstopRequest| signals.estop(format!("panel: {}", request.reason)))
+        };
+        // The panel keeps the latency samples the configuration asks for.
+        let projection = Arc::new(Mutex::new(Projection::with_config(ProjectionConfig {
+            max_samples: config.observability.latency_samples.max(1),
+            ..ProjectionConfig::default()
+        })));
+        match PanelServer::bind_with(
+            bus.clone(),
+            PanelServerConfig {
+                addr,
+                projection: Some(projection),
+                ..PanelServerConfig::default()
+            },
+            handler,
+        ) {
+            Ok(server) => {
+                println!("hr-host: panel {}", server.url());
+                started.panel = Some(server);
+            }
+            Err(error) => return runtime_failure(&format!("cannot bind the panel on {addr}: {error}")),
+        }
+    }
+
+    // The manifest sits beside the event log and is written before the device
+    // starts: a run that fails during assembly still leaves its provenance.
+    let manifest_file = prepared.jsonl.as_ref().map(|path| manifest_path(path));
+    if let (Some(path), Some(target)) = (&prepared.jsonl, &manifest_file) {
+        let mut manifest = RunManifest::new(
+            run_id.clone(),
+            config.clock.start_us,
+            &config_path,
+            &text,
+            std::env::args().collect(),
+        );
+        manifest.jsonl = Some(display_path(path));
+        manifest.panel = started.panel.as_ref().map(|panel| panel.url());
+        if let Err(error) = write_manifest(target, &manifest) {
+            return runtime_failure(&format!("cannot write `{}`: {error}", target.display()));
+        }
+    }
+
+    let device: Arc<dyn hyperreactor_kernel::adapter::Device> = if args.recovery_check {
+        // Diagnostic/recovery probe: deterministic in-process recording device;
+        // no browser/adapter process is started. The real Host, config, static
+        // adoption, recovery restore and checkpoint machinery are all used.
+        Arc::new(hyperreactor_kernel::host::testing::RecordingDevice::new(hyperreactor_kernel::host::testing::scene("https://example.com/recovery-check", 1, 1)))
+    } else { match StdioAdapter::spawn_with(
+        &prepared.node,
+        &prepared.adapter_args,
+        StdioOptions {
+            max_pending: config.device.max_pending.max(1),
+            // A browser needs a few seconds to start; a loaded machine needs
+            // more. The host waits for the device and for its exit.
+            hello_timeout: Duration::from_secs(DEVICE_HELLO_SECONDS),
+            shutdown_timeout: Duration::from_secs(DEVICE_SHUTDOWN_SECONDS),
+            ..StdioOptions::default()
+        },
+        clock.now_us(),
+    ) {
+        Ok(device) => {
+            let device = Arc::new(device);
+            started.device = Some(device.clone());
+            #[cfg(windows)]
+            if let Some(name) = Path::new(&prepared.node).file_name().and_then(|name| name.to_str()) {
+                started.device_job = device_job::adopt(name);
+            }
+            device
+        }
+        Err(error) => {
+            // A device that was killed from outside exits without writing
+            // anything: say so, so an operator does not go looking for a crash
+            // that never happened. A device that wrote to stderr keeps its
+            // own words.
+            let text = error.to_string();
+            let killed = !text.contains("stderr:")
+                && (text.contains("exited with code") || text.contains("closed its output"));
+            return runtime_failure(&if killed {
+                format!(
+                    "the device adapter was terminated while it was starting (it wrote no error output): {error}"
+                )
+            } else {
+                format!("the device adapter did not start: {error}")
+            });
+        }
+    } };
+
+    // From here on every early return drops `started`, which closes the
+    // device, the panel and the sink.
+    let shared = Registrar::new(resolved.triggers);
+    let mut managed_state: Option<Arc<ManagedState>> = None;
+    let mut runners: Vec<Box<dyn ProgramRunner>> = Vec::new();
+    if config.programs.managed.is_some() {
+        #[cfg(windows)]
+        {
+            let (runner, state) = match managed_host::build(&config, &prepared, &base, shared.clone()) {
+                Ok(built) => built,
+                Err(error) => return config_failure(&[error]),
+            };
+            managed_state = Some(state);
+            runners.push(Box::new(runner));
+        }
+        #[cfg(not(windows))]
+        {
+            eprintln!("hr-host: config error: programs.managed: managed programs need Windows");
+            return EXIT_CONFIG;
+        }
+    }
+
+    let deps = HostDeps {
+        device: device.clone(),
+        output: Arc::new(NullOutput),
+        model: prepared.model.clone(),
+        bus: bus.clone(),
+        programs: ProgramRegistry::new(),
+        runners,
+        clock: clock.clone(),
+    };
+    let mut host = match Host::try_new(config, deps) {
+        Ok(host) => host,
+        Err(error) => {
+            eprintln!("hr-host: host startup failed: {error}");
+            return EXIT_CONFIG;
+        }
+    };
+    signals.attach(host.stop_handle());
+    #[cfg(windows)]
+    if !console::install(signals.clone()) {
+        eprintln!("hr-host: console control events are not available; use the panel to stop");
+    }
+
+    let mut errors = Vec::new();
+    let now = clock.now_us();
+    let recovered = host.recovery_report().is_some();
+    {
+        let mut registrar = registrar(&shared);
+        if recovered {
+            // Host::try_new restored every contract slot from the checkpoint,
+            // including the static Triggers registered by this binary on the
+            // previous run. Adopt those exact handles by plan slot (verifying
+            // the definition, Ring and Rights still match the current static
+            // configuration) and do not re-register them. Root grants come from
+            // the checkpoint permission graph: calling grants() here would
+            // re-authorize a root that was explicitly revoked before shutdown.
+            for trigger in registrar.plan.clone() {
+                if trigger.managed { continue; }
+                let Some((handle, config, ring, rights)) = host.contract_trigger_at(trigger.slot) else {
+                    errors.push(ConfigError::new(format!("triggers[{}]", trigger.index), "the recovered checkpoint has no contract Trigger in this configured static slot; refusing to register a duplicate generation"));
+                    continue;
+                };
+                // Identity labels/owner are normalized by the kernel from the slot
+                // generation; compare the complete remaining contract definition.
+                let mut recovered_value = config.to_value();
+                let mut planned_value = trigger.config.to_value();
+                recovered_value.as_object_mut().map(|m| m.remove("identity"));
+                planned_value.as_object_mut().map(|m| m.remove("identity"));
+                if recovered_value != planned_value || ring != trigger.ring || rights != trigger.rights {
+                    errors.push(ConfigError::new(format!("triggers[{}]", trigger.index), "the configured static Trigger differs from the recovered definition/Ring/Rights; refusing to silently replace recovered state"));
+                    continue;
+                }
+                // P05 host-only credentials never live in TriggerConfig. Apply the
+                // safe recovered-snapshot/current-plan intersection to Harness and
+                // ArchiveHost and verify both sides, instead of leaving restored
+                // identities at the derived default (old bug: reaches false).
+                if let Err(detail) = host.apply_recovered_static_policy(handle, trigger.ring, trigger.clearance, trigger.content_classes) {
+                    errors.push(ConfigError::new(format!("triggers[{}]", trigger.index), detail));
+                    continue;
+                }
+                registrar.handles.insert(trigger.id.clone(), handle);
+                for position in 0..trigger.grants.len() { registrar.granted.insert((trigger.index, position)); }
+            }
+        } else {
+            for trigger in registrar.plan.clone() {
+                if !trigger.managed {
+                    registrar.register(&mut host, &trigger, now, &mut errors);
+                }
+            }
+            registrar.grants(&mut host, now, &mut errors);
+        }
+    }
+    if !errors.is_empty() {
+        host.shutdown();
+        return config_failure(&errors);
+    }
+    if args.recovery_check {
+        let mut now = clock.now_us();
+        for _ in 0..400 {
+            host.step(now); now = now.saturating_add(1_000);
+            if host.scene().observed { break; }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        let before = host.recovery_status_snapshot();
+        let report = host.recovery_report().cloned();
+        let resumed = if args.recovery_resume { host.resume_all_recovered() } else { 0 };
+        let after = host.recovery_status_snapshot();
+        let mut permission_checks = Vec::new();
+        let mut p05_checks = Vec::new();
+        let harness_credentials = host.harness().checkpoint_export().ok();
+        for (label, handle) in &registrar(&shared).handles {
+            permission_checks.push(json!({"label": label, "self_renew": host.harness().has(*handle, *handle, "renew"), "self_read": host.harness().has(*handle, *handle, "read")}));
+        }
+        for handle in host.live_handles() {
+            let label = host.trigger_label(handle);
+            if let Some(ring) = host.harness().kernel().ring(handle) {
+                if let Some(principal) = host.archive().principal_for(handle, ring) {
+                    let harness_clearance = harness_credentials.as_ref().and_then(|cp| cp.clearance.get(&label).copied()).unwrap_or(0);
+                    let harness_classes = harness_credentials.as_ref().and_then(|cp| cp.classes.as_ref().and_then(|map| map.get(&label)).copied()).unwrap_or_default();
+                    p05_checks.push(json!({"label": label, "clearance": principal.clearance(), "classes": principal.allowed_classes().bits(), "harness_clearance": harness_clearance, "harness_classes": harness_classes.bits()}));
+                }
+            }
+        }
+        println!("hr-host: recovery {}", json!({"report": report, "before": before, "resumed": resumed, "after": after, "permission_checks": permission_checks, "p05_checks": p05_checks}));
+        host.shutdown();
+        return EXIT_OK;
+    }
+    // The host is accepted and every Trigger is registered: now, and only
+    // now, announce the run. Configuration and registration failures leave
+    // stdout empty, as the existing process contract requires.
+    println!("hr-host: run {run_id}");
+    let planned = registrar(&shared).plan.len();
+    let written_before = started.sink.as_ref().map(|sink| sink.stats().written);
+    host.bus().emit(
+        now,
+        EventKind::Other("host.started".to_owned()),
+        None,
+        None,
+        json!({
+            "run_id": run_id,
+            "file": display_path(&config_path),
+            "triggers": planned,
+            "panel": started.panel.as_ref().map(|panel| panel.url()),
+            "recovered": host.recovery_report().map(|report| json!({"revision": report.revision, "saved_at_us": report.saved_at_us, "restored_triggers": report.restored_triggers.len(), "paused_triggers": report.paused_triggers.len(), "interrupted": report.interrupted.len(), "abandoned": report.abandoned.len(), "uncertain": report.uncertain.len()})),
+        }),
+    );
+    // The pump hands events to the sink on its own thread, and the sink
+    // batches a burst. The event that says the loop is running has to reach
+    // the disk now: whoever tails the file (an operator, a test) must not have
+    // to wait for a later event or for the host to end.
+    if let (Some(sink), Some(before)) = (started.sink.as_ref(), written_before) {
+        for _ in 0..40 {
+            sink.flush();
+            if sink.stats().written > before {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+    }
+
+    // Fixed by default; a test that waits for a deployment to finish
+    // lengthens it through the environment.
+    let seconds = std::env::var("HRT_SELF_TEST_SECONDS")
+        .ok()
+        .and_then(|value| value.parse::<u64>().ok())
+        .filter(|seconds| *seconds > 0)
+        .unwrap_or(SELF_TEST_SECONDS);
+    // Establish the first real device scene before entering the scheduler. An
+    // effect planned while the scene is still unobserved (epoch 0) would be
+    // correctly rejected by S11 when the initial scene reply (epoch 1) arrives,
+    // making startup timing decide whether the first model action is useful.
+    // Poll only device messages/scene observations here; no scheduler pass or
+    // effect is started. Bounded so a dead adapter still reaches the normal
+    // device_lost path.
+    let startup_scene_deadline = Instant::now() + Duration::from_secs(15);
+    let startup_now = clock.now_us();
+    while !host.scene().observed
+        && !host.bridge().is_closed()
+        && !host.is_estopped()
+        && Instant::now() < startup_scene_deadline
+    {
+        host.poll_device(startup_now);
+        if host.scene().observed { break; }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+
+    let self_test = args.self_test.then(|| Duration::from_secs(seconds));
+    let outcome = run_loop(&mut host, &clock, &signals, self_test, managed_state.as_deref());
+
+    let (code, label, drained) = match outcome {
+        Outcome::Stopped => match drain_and_release(&mut host, &clock, &signals, managed_state.as_deref()) {
+            Drain::Drained => (EXIT_OK, "stopped", true),
+            Drain::TimedOut => (EXIT_OK, "stopped", false),
+            Drain::Estopped(reason) => {
+                settle_estop(&mut host, &clock);
+                eprintln!("hr-host: emergency stop: {reason}");
+                (EXIT_ESTOP, "estop", false)
+            }
+            Drain::DeviceLost => {
+                eprintln!("hr-host: the device process is gone");
+                (EXIT_RUNTIME, "device_lost", false)
+            }
+        },
+        Outcome::Estop(reason) => {
+            settle_estop(&mut host, &clock);
+            eprintln!("hr-host: emergency stop: {reason}");
+            (EXIT_ESTOP, "estop", false)
+        }
+        Outcome::DeviceLost => {
+            let drained = matches!(
+                drain_and_release(&mut host, &clock, &signals, managed_state.as_deref()),
+                Drain::Drained
+            );
+            eprintln!("hr-host: the device process is gone");
+            (EXIT_RUNTIME, "device_lost", drained)
+        }
+        Outcome::Failed(message) => {
+            let drained = matches!(
+                drain_and_release(&mut host, &clock, &signals, managed_state.as_deref()),
+                Drain::Drained
+            );
+            eprintln!("hr-host: {message}");
+            (EXIT_RUNTIME, "failed", drained)
+        }
+    };
+    host.shutdown();
+    if let Some(device) = &started.device { device.shutdown(); }
+    started.device = None;
+
+    let now = clock.now_us();
+    host.bus().emit(
+        now,
+        EventKind::Other("host.stopped".to_owned()),
+        None,
+        None,
+        json!({"run_id": run_id, "outcome": label, "exit_code": code, "drained": drained}),
+    );
+    let retained = host.bus().snapshot(0);
+    let rounds = retained
+        .iter()
+        .filter(|event| event.kind == EventKind::RoundStarted)
+        .count();
+    let (model_rounds, model_requests) = host.model_counters();
+    // The kernel's own admission counters are the measurement: a host that
+    // never started a model round reports no charge.
+    let (charges, inflight) = host.kernel().admission_charges();
+    let bridge = host.bridge().stats();
+    let bus_stats = bus.stats();
+    let panel_url = started.panel.as_ref().map(|panel| panel.url());
+    let sink = started.sink.clone();
+    // Every event emitted before this point is on disk before the process
+    // leaves: the pump drains the ring once more, then the sink flushes.
+    started.close();
+    let summary = json!({
+        "run_id": run_id,
+        "manifest": manifest_file.as_ref().map(|path| display_path(path)),
+        "outcome": label,
+        "exit_code": code,
+        "drained": drained,
+        "triggers": planned,
+        "rounds": rounds,
+        "model_rounds": model_rounds,
+        "model_requests": model_requests,
+        "model": {
+            "rounds": model_rounds,
+            "requests": model_requests,
+            "admission_charges": charges,
+            "admission_inflight": inflight,
+        },
+        "effects": {
+            "dispatched": bridge.dispatched,
+            "applied": bridge.applied,
+            "rejected": bridge.rejected,
+            "uncertain": bridge.uncertain,
+            "denied": bridge.denied,
+        },
+        "events": {
+            "emitted": bus_stats.emitted,
+            "dropped": bus_stats.dropped,
+            "written": sink.as_ref().map(|sink| sink.stats().written),
+        },
+        "jsonl": prepared.jsonl.as_ref().map(|path| display_path(path)),
+        "panel": panel_url,
+    });
+    let mut out = std::io::stdout().lock();
+    let _ = writeln!(out, "{summary}");
+    let _ = out.flush();
+    code
+}
+
+fn main() -> ExitCode {
+    let args = match parse_args(std::env::args().skip(1)) {
+        Ok(Some(args)) => args,
+        Ok(None) => {
+            println!("{USAGE}");
+            return ExitCode::SUCCESS;
+        }
+        Err(why) => {
+            eprintln!("hr-host: {why}\n{USAGE}");
+            return ExitCode::from(EXIT_CONFIG as u8);
+        }
+    };
+    ExitCode::from(run(args) as u8)
+}

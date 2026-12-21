@@ -1,0 +1,75 @@
+<!doctype html>
+<title>HyperReactor interaction test</title>
+<meta charset="utf-8" />
+<style>
+  body {
+    background: #f6f5ef;
+    color: #153e3a;
+    font: 20px system-ui;
+    margin: 0 auto;
+    width: 570px;
+    padding-top: 110px;
+  }
+  h1 {
+    font-size: 26px;
+  }
+  main {
+    background: white;
+    border: 1px solid #aacbc6;
+    padding: 26px;
+    border-radius: 15px;
+  }
+  button,
+  input {
+    background: #def3ec;
+    border: 1px solid #879d98;
+    padding: 16px 25px;
+    border-radius: 9px;
+    font: inherit;
+    color: inherit;
+    margin: 5px;
+  }
+  button {
+    cursor: pointer;
+  }
+  button:disabled {
+    background: #173f33;
+    color: white;
+  }
+  input {
+    background: white;
+    width: 180px;
+  }
+</style>
+<h1>Step 1</h1>
+<main>
+  Choose two different even numbers.
+  <p></p>
+</main>
+<script>
+  const h = document.querySelector("h1"),
+    m = document.querySelector("main");
+  const numbers = [11, 18, 7, 34, 26, 13].sort(() => Math.random() - 0.5);
+  let count = 0;
+  for (const n of numbers) {
+    const b = document.createElement("button");
+    b.innerText = n;
+    b.onclick = () => {
+      if (n % 2) return;
+      b.disabled = true;
+      if (++count !== 2) return;
+      h.innerText = "Step 2";
+      const a = 10 + Math.floor(Math.random() * 20);
+      m.innerHTML =
+        "<p>What is " +
+        a +
+        ' plus 4?</p><input type="text"><button>Finish</button>';
+      m.querySelector("button").onclick = () => {
+        if (Number(m.querySelector("input").value) !== a + 4) return;
+        h.innerText = "Complete";
+        m.innerText = "All tasks finished.";
+      };
+    };
+    m.append(b);
+  }
+</script>

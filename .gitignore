@@ -1,0 +1,45 @@
+# Local tools, caches and build outputs
+/node_modules/
+target/
+__pycache__/
+*.py[cod]
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# Machine-specific configuration and private credentials
+.env
+.env.*
+!.env.example
+*.local.json
+*.pem
+*.key
+*.p12
+*.pfx
+key.txt
+credentials.json
+secrets.json
+.npmrc
+
+# Host traces, panels, screenshots and databases may contain private data
+/.orchestrator/
+/artifacts/
+/evidence/
+/obs/
+/logs/
+/runs/
+/checkpoints/
+*.log
+*.jsonl
+!/kernel/benchmarks/deepseek-symbols.jsonl
+!/kernel/benchmarks/deepseek-symbols-pilot.jsonl
+*.db
+*.db-*
+*.sqlite
+*.sqlite-*
+*.sqlite3
+*.sqlite3-*
+/browser/profile*/
+playwright-report/
+test-results/

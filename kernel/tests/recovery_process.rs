@@ -1,0 +1,343 @@
+//! P08 real-subprocess durability test. A child Host writes a durable checkpoint
+//! and is TerminateProcess-killed; the parent reclaims the stale lock and opens
+//! the paused recovered Host from the same files.
+use hyperreactor_kernel::{
+    security::{Mode, Policy as SecurityPolicy, Rule}, tools::Action, transport::{CancelToken, EventSink, ModelRequest, ModelTransport, TransportEvent, testing::{ScriptedTransport, Step}},
+    contract::perm::Level, macros::{MacroDef, Principal},
+    Rights, Ring,
+    contract::{TriggerConfig, config::{ExternalSpec, ProgramRef, RenewMode, SourceKind, TargetKind, Protocol, BlockKind, BlockSpec}},
+    entries::Access,
+    host::{Host, HostDeps, ManualClock, config::{HostConfig, ArchiveMode, CheckpointMode}, program::{Body, EntrySpec, ProgramCtx, ProgramRegistry, ProgramSpec}, testing::{RecordingDevice, RecordingOutput, scene}},
+    programs::{Limits, Policy},
+    triggers::Event,
+};
+use serde_json::json;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+const NOW: u64 = 7_000_000;
+fn config(dir: &Path) -> HostConfig {
+    let mut c = HostConfig::default(); c.tools.enabled = false; c.concurrency.slots = 8;
+    c.security.policy = open_policy();
+    c.archive.path = Some(dir.join("archive.sqlite").to_string_lossy().into_owned()); c.archive.mode = Some(ArchiveMode::Durable);
+    c.checkpoint.mode = CheckpointMode::Durable; c.checkpoint.path = Some(dir.join("state.json").to_string_lossy().into_owned());
+    c
+}
+fn registry() -> ProgramRegistry {
+    let body = Arc::new(|ctx: &mut ProgramCtx| { ctx.reply(json!({"ok": true})); Ok(()) });
+    let limits = Limits { concurrency: 2.try_into().unwrap(), pending_per_trigger: 4.try_into().unwrap(), default: Policy::Ordered, rights: Rights::ALL };
+    let mut r = ProgramRegistry::new();
+    r.install(ProgramSpec::new(88, limits).entry(EntrySpec { name: "run".into(), access: Access::Concurrent(1.try_into().unwrap()), default: Policy::Ordered, rights: Rights::ALL, body: Body::Thread(body) }));
+    r
+}
+fn trigger() -> TriggerConfig {
+    let mut c = TriggerConfig::default(); c.source.kind = SourceKind::External;
+    c.source.external = Some(ExternalSpec { channel: "go".into() });
+    c.target.kind = TargetKind::Program; c.target.program = Some(ProgramRef { id: 88, version: None, function: "run".into() });
+    c.limits.max_fires = Some(4); c.limits.expires_at_us = Some(NOW + 500_000_000); c.lifecycle.renew_mode = RenewMode::Auto; c
+}
+fn open(dir: &Path) -> Host {
+    let device = Arc::new(RecordingDevice::new(scene("https://example.com/process", 1, 1)));
+    let mut deps = HostDeps::new(device); deps.output = Arc::new(RecordingOutput::new()); deps.programs = registry(); deps.clock = Arc::new(ManualClock::new(NOW));
+    Host::try_new(config(dir), deps).expect("open durable Host")
+}
+
+#[test]
+fn recovery_worker() {
+    let Ok(dir) = std::env::var("HR_RECOVERY_CHILD_DIR") else { return; };
+    let dir = PathBuf::from(dir);
+    let mut host = open(&dir);
+    let _h = host.register(0, Ring::Reactor, Rights::ALL, Arc::new(trigger()), NOW).unwrap();
+    host.checkpoint_now().expect("child checkpoint_now");
+    std::fs::write(dir.join("ready"), "ready").unwrap();
+    // Stay alive (holding the lock) until the parent hard-kills this process.
+    loop { std::thread::sleep(Duration::from_millis(50)); }
+}
+
+#[test]
+fn real_child_kill_reclaims_stale_lock_and_restarts_paused_from_last_complete_revision() {
+    let dir = std::env::temp_dir().join(format!("hr-recovery-process-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir); std::fs::create_dir_all(&dir).unwrap();
+    let exe = std::env::current_exe().unwrap();
+    let mut child = std::process::Command::new(exe)
+        .arg("--exact").arg("recovery_worker").arg("--nocapture")
+        .env("HR_RECOVERY_CHILD_DIR", &dir)
+        .stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null())
+        .spawn().expect("spawn recovery child");
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while !dir.join("ready").exists() {
+        if Instant::now() > deadline { let _ = child.kill(); panic!("child did not write its durable checkpoint"); }
+        if let Ok(Some(status)) = child.try_wait() { panic!("child exited before ready: {status}"); }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    // Hard kill: no Drop, no lock cleanup, no final flush.
+    child.kill().expect("terminate child"); let _ = child.wait();
+    let lock = dir.join("state.json.lock");
+    assert!(lock.exists(), "a hard-killed process leaves its owner marker behind");
+    let host = open(&dir);
+    let report = host.recovery_report().expect("parent recovered child checkpoint");
+    assert!(report.recovered && report.revision >= 1);
+    assert_eq!(report.paused_triggers.len(), 1);
+    let t1 = host.harness().resolve("T1").expect("stable recovered label");
+    let mut host = host;
+    assert_eq!(host.kernel().state(t1).unwrap().status(), hyperreactor_kernel::contract::Status::Paused);
+    host.resume_recovered(t1).expect("explicit resume after hard kill");
+    assert_eq!(host.kernel().state(t1).unwrap().status(), hyperreactor_kernel::contract::Status::Running);
+    host.deliver(Event::ExternalChannel { channel: "go".into() }, NOW + 100);
+    host.step(NOW + 110);
+    drop(host);
+    assert!(!lock.exists(), "clean owner removes its lock; stale lock was reclaimed");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn open_policy() -> SecurityPolicy { let mut p=SecurityPolicy::default(); for r in [Rule::TargetIdentity,Rule::HitTestMissing,Rule::HitTestFailed,Rule::UnidentifiedTarget] { p.set(r,Mode::Off); } p }
+fn effect_trigger() -> TriggerConfig {
+    let mut c=TriggerConfig::default(); c.source.kind=SourceKind::External; c.source.external=Some(ExternalSpec{channel:"effect".into()});
+    c.target.kind=TargetKind::Program; c.target.program=Some(ProgramRef{id:89,version:None,function:"run".into()});
+    c.limits.max_fires=Some(4); c.limits.expires_at_us=Some(NOW+500_000_000); c.lifecycle.renew_mode=RenewMode::Auto; c
+}
+fn effect_registry(ready_marker: PathBuf) -> ProgramRegistry {
+    let body=Arc::new(move |ctx: &mut ProgramCtx| { let _=std::fs::write(&ready_marker,"sent"); let _=ctx.act(Action::Display { text: "in-flight effect".into() }); std::thread::sleep(Duration::from_secs(30)); Ok(()) });
+    let limits=Limits{concurrency:2.try_into().unwrap(),pending_per_trigger:4.try_into().unwrap(),default:Policy::Ordered,rights:Rights::ALL};
+    let mut r=ProgramRegistry::new(); r.install(ProgramSpec::new(89,limits).entry(EntrySpec{name:"run".into(),access:Access::Concurrent(1.try_into().unwrap()),default:Policy::Ordered,rights:Rights::ALL,body:Body::Thread(body)})); r
+}
+
+/// A transport that proves it was reached during `Host::step` and then hard-
+/// aborts the child process from inside the external dispatch call. No final step
+/// checkpoint is ever written; only the granular write-ahead descriptor survives.
+struct AbortInStream { marker: PathBuf }
+impl ModelTransport for AbortInStream {
+    fn stream_into(&self, _req: ModelRequest, _cancel: CancelToken, _sink: EventSink) {
+        let _ = std::fs::write(&self.marker, "inside_stream");
+        std::process::abort();
+    }
+}
+
+fn macro_model_def() -> serde_json::Value {
+    json!({ "id": "waitmac", "version": 1, "name": "waiting model macro", "description": "blocks in an unfinished macro model stream",
+        "owner": "T1", "ring": "supervisor", "params": [], "returns": "text",
+        "steps": [
+            {"id": "ask", "rights": ["inference"], "output": {"name": "answer", "ty": "text"}, "body": {"kind": "model", "prompt": "wait for model", "effort": "low", "tools": [], "inputs": []}},
+            {"id": "return", "after": ["ask"], "rights": [], "body": {"kind": "return", "value": {"$step": "ask"}}}
+        ],
+        "effects": {"actions": [], "resources": [], "max_effects": 0, "allow_high_risk": false},
+        "data_scope": {"services": [], "origins": ["https://example.com"], "denied_origins": [], "read_only": false},
+        "budget": {"max_model_rounds": 1, "max_program_calls": 0, "max_effects": 0, "max_wall_ms": 600000, "max_steps": 4},
+        "lifetime": {"ttl_ms": 600000, "max_invocations": 100},
+        "required_rights": ["inference"]
+    })
+}
+
+fn llm_flow_trigger(tools_tail: &[&str], text: &str) -> TriggerConfig {
+    let mut c=TriggerConfig::default(); c.source.kind=SourceKind::External; c.source.external=Some(ExternalSpec{channel:"flow".into()}); c.target.kind=TargetKind::Llm; c.inference.protocol=Protocol::Functions; c.input.blocks=vec![BlockSpec{kind:BlockKind::Text,text:text.into(),..Default::default()}]; c.input.tools.tail=tools_tail.iter().map(|s| s.to_string()).collect(); c.limits.max_fires=Some(8); c.limits.expires_at_us=Some(NOW+500_000_000); c.lifecycle.renew_mode=RenewMode::Auto; c
+}
+fn open_point(dir: &Path, point: &str, programs: ProgramRegistry, model: Option<Arc<dyn ModelTransport + Send + Sync>>, device: Arc<dyn hyperreactor_kernel::adapter::Device>) -> Host {
+    let mut deps=HostDeps::new(device); deps.output=Arc::new(RecordingOutput::new()); deps.programs=programs; deps.clock=Arc::new(ManualClock::new(NOW)); deps.model=model; Host::try_new(config(dir),deps).expect("open point Host")
+}
+
+#[test]
+fn recovery_point_worker() {
+    let Ok(dir)=std::env::var("HR_RECOVERY_POINT_DIR") else { return; };
+    let Ok(point)=std::env::var("HR_RECOVERY_POINT_KIND") else { return; };
+    let dir=PathBuf::from(dir);
+    match point.as_str() {
+        "model" => {
+            let transport=ScriptedTransport::repeating(vec![Step::Block]);
+            let mut host=open_point(&dir,"model",registry(),Some(Arc::new(transport)),Arc::new(RecordingDevice::new(scene("https://example.com/point",1,1))));
+            let mut c=TriggerConfig::default(); c.source.kind=SourceKind::External; c.source.external=Some(ExternalSpec{channel:"flow".into()}); c.target.kind=TargetKind::Llm; c.inference.protocol=Protocol::Functions; c.input.blocks=vec![BlockSpec{kind:BlockKind::Text,text:"wait for model stream".into(),..Default::default()}]; c.limits.max_fires=Some(5); c.limits.expires_at_us=Some(NOW+500_000_000); c.lifecycle.renew_mode=RenewMode::Explicit;
+            host.register(0,Ring::Reactor,Rights::ALL,Arc::new(c),NOW).unwrap();
+            for i in 0..500 { host.step(NOW+1+i*10); if host.scene().observed { break; } std::thread::sleep(Duration::from_millis(1)); }
+            assert!(host.scene().observed,"model worker observed scene");
+            let started=host.deliver(Event::ExternalChannel{channel:"flow".into()},NOW+50_000); assert_eq!(started,1,"model worker delivered flow");
+            for i in 0..500 { host.step(NOW+10+i*1000); if host.bus().snapshot(0).iter().any(|e| e.kind == hyperreactor_kernel::obs::EventKind::RoundAssembled) { break; } std::thread::sleep(Duration::from_millis(1)); }
+            assert!(host.bus().snapshot(0).iter().any(|e| e.kind == hyperreactor_kernel::obs::EventKind::RoundAssembled),"model stream waiting");
+            std::fs::write(dir.join("settled"),"settled").unwrap();
+            loop { std::thread::sleep(Duration::from_millis(50)); }
+        }
+        "program" => {
+            let marker=dir.join("worker_entered");
+            let reg=effect_registry(marker.clone());
+            let mut host=open_point(&dir,"program",reg,None,Arc::new(RecordingDevice::default()));
+            host.register(0,Ring::Reactor,Rights::ALL,Arc::new(effect_trigger()),NOW).unwrap();
+            host.deliver(Event::ExternalChannel{channel:"effect".into()},NOW+1);
+            for i in 0..800 { host.step(NOW+10+i*1000); if marker.exists() && !host.rounds().is_empty() { break; } std::thread::sleep(Duration::from_millis(1)); }
+            assert!(marker.exists(),"program worker entered body");
+            assert!(!host.rounds().is_empty(),"program round still in flight");
+            std::fs::write(dir.join("settled"),"settled").unwrap();
+            loop { std::thread::sleep(Duration::from_millis(50)); }
+        }
+        "device" => {
+            let device=Arc::new(RecordingDevice::new(scene("https://example.com/point",1,1))); device.hold_acts(true);
+            let transport=ScriptedTransport::new(vec![vec![Step::Event(TransportEvent::FunctionArgsDone{call_id:"c1".into(),name:"click".into(),arguments:"{\"x\":1,\"y\":2}".into()}),Step::Event(TransportEvent::Completed{usage:None})]]);
+            let mut c=TriggerConfig::default(); c.source.kind=SourceKind::External; c.source.external=Some(ExternalSpec{channel:"flow".into()}); c.target.kind=TargetKind::Llm; c.inference.protocol=Protocol::Functions; c.input.blocks=vec![BlockSpec{kind:BlockKind::Text,text:"dispatch device effect".into(),..Default::default()}]; c.input.tools.tail=vec!["click".into()]; c.limits.max_fires=Some(5); c.limits.expires_at_us=Some(NOW+500_000_000); c.lifecycle.renew_mode=RenewMode::Explicit;
+            let mut host=open_point(&dir,"device",registry(),Some(Arc::new(transport)),device);
+            let h=host.register(0,Ring::Reactor,Rights::ALL,Arc::new(c),NOW).unwrap();
+            for i in 0..500 { host.step(NOW+1+i*10); if host.scene().observed { break; } std::thread::sleep(Duration::from_millis(1)); } assert!(host.scene().observed);
+            host.deliver(Event::ExternalChannel{channel:"flow".into()},NOW+50_000);
+            for i in 0..300 { host.step(NOW+60_000+i*1000); if host.pending_device_effects()>0 { break; } std::thread::sleep(Duration::from_millis(1)); }
+            let dbg=format!("pending={} rounds={} llm={} events={:?} status={:?}",host.pending_device_effects(),host.rounds().len(),host.llm_rounds().len(),host.bus().snapshot(0).iter().map(|e|e.kind.to_string()).collect::<Vec<_>>(),host.kernel().state(h).map(|s|s.status()));
+            std::fs::write(dir.join("debug.txt"),&dbg).unwrap();
+            assert!(host.pending_device_effects()>0,"device request sent without receipt, {dbg}");
+            std::fs::write(dir.join("settled"),"settled").unwrap();
+            loop { std::thread::sleep(Duration::from_millis(50)); }
+        }
+        "macro_model" => {
+            let transport=ScriptedTransport::new(vec![
+                vec![Step::Event(TransportEvent::FunctionArgsDone{call_id:"macro-call".into(),name:"macro".into(),arguments:r#"{"id":"waitmac","args":[]}"#.into()}),Step::Event(TransportEvent::Completed{usage:None})],
+                vec![Step::Block],
+            ]);
+            let mut cfg=config(&dir); cfg.tools.enabled=true;
+            let device=Arc::new(RecordingDevice::new(scene("https://example.com/point",1,1)));
+            let mut deps=HostDeps::new(device); deps.output=Arc::new(RecordingOutput::new()); deps.programs=registry(); deps.clock=Arc::new(ManualClock::new(NOW)); deps.model=Some(Arc::new(transport));
+            let mut host=Host::try_new(cfg,deps).expect("open macro pending Host");
+            let t1=host.register(0,Ring::Reactor,Rights::ALL,Arc::new(llm_flow_trigger(&["macro"],"invoke a model macro")),NOW).unwrap();
+            let def:MacroDef=serde_json::from_value(macro_model_def()).expect("valid model macro definition");
+            host.macro_runner_mut().publish_approved(def,NOW).expect("host trusts and publishes macro");
+            host.macro_runner_mut().grant(None,Principal::Trigger(t1),"waitmac",1,Level::Use,NOW).expect("grant use to T1");
+            for i in 0..500 { host.step(NOW+1+i*10); if host.scene().observed { break; } std::thread::sleep(Duration::from_millis(1)); }
+            assert!(host.scene().observed,"macro worker observed scene");
+            let started=host.deliver(Event::ExternalChannel{channel:"flow".into()},NOW+50_000); assert_eq!(started,1,"macro caller delivered");
+            for i in 0..300 { host.step(NOW+60_000+i*1000); if host.bus().snapshot(0).iter().any(|e| e.kind==hyperreactor_kernel::obs::EventKind::Other("macro.model.request".into())) { break; } std::thread::sleep(Duration::from_millis(1)); }
+            let snapshot=host.bus().snapshot(0);
+            let ev=snapshot.iter().map(|e| (e.kind.to_string(),e.data.to_string())).collect::<Vec<_>>();
+            std::fs::write(dir.join("debug.txt"),format!("{:?}",ev)).unwrap();
+            assert!(host.bus().snapshot(0).iter().any(|e| e.kind==hyperreactor_kernel::obs::EventKind::Other("macro.model.request".into())),"macro ModelStep request is waiting on unfinished transport");
+            std::fs::write(dir.join("settled"),"settled").unwrap();
+            loop { std::thread::sleep(Duration::from_millis(50)); }
+        }
+        "midstep_model" => {
+            let marker=dir.join("inside_stream");
+            let transport=Arc::new(AbortInStream{marker});
+            let mut host=open_point(&dir,"midstep_model",registry(),Some(transport),Arc::new(RecordingDevice::new(scene("https://example.com/point",1,1))));
+            host.register(0,Ring::Reactor,Rights::ALL,Arc::new(llm_flow_trigger(&[],"abort mid-step after dispatch")),NOW).unwrap();
+            for i in 0..500 { host.step(NOW+1+i*10); if host.scene().observed { break; } std::thread::sleep(Duration::from_millis(1)); }
+            assert!(host.scene().observed,"midstep worker observed scene");
+            let started=host.deliver(Event::ExternalChannel{channel:"flow".into()},NOW+50_000); assert_eq!(started,1,"midstep caller delivered");
+            host.step(NOW+60_000);
+            panic!("AbortInStream was not reached inside Host::step");
+        }
+        other => panic!("unknown recovery point {other}"),
+    }
+}
+
+#[test]
+fn real_child_kill_at_inflight_model_program_and_device_reports_without_replay() {
+    let exe=std::env::current_exe().unwrap();
+    for (point, expect_reason) in [("model","interrupted"),("program","abandoned"),("device","uncertain")] {
+        let dir=std::env::temp_dir().join(format!("hr-recovery-point-{}-{point}",std::process::id())); let _=std::fs::remove_dir_all(&dir); std::fs::create_dir_all(&dir).unwrap();
+        let mut child=std::process::Command::new(&exe).arg("--exact").arg("recovery_point_worker").arg("--nocapture").env("HR_RECOVERY_POINT_DIR",&dir).env("HR_RECOVERY_POINT_KIND",point).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::piped()).spawn().expect("spawn inflight child");
+        let deadline=Instant::now()+Duration::from_secs(15);
+        while !dir.join("settled").exists() {
+            if Instant::now()>deadline { let _=child.kill(); let out=child.wait_with_output().unwrap(); panic!("child {point} not settled: {}",String::from_utf8_lossy(&out.stderr)); }
+            if let Ok(Some(status))=child.try_wait() { let out=child.wait_with_output().unwrap(); panic!("child {point} exited early {status}: {}",String::from_utf8_lossy(&out.stderr)); }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        child.kill().expect("hard kill in-flight child"); let _=child.wait();
+        // Fresh Host: no old transport worker threads survive the OS process.
+        let transport=ScriptedTransport::repeating(vec![Step::Block]);
+        let mut host=open_point(&dir,point,registry(),Some(Arc::new(transport)),Arc::new(RecordingDevice::new(scene("https://example.com/point",1,1))));
+        let report=host.recovery_report().expect("inflight recovery report").clone();
+        let count=match expect_reason { "interrupted"=>report.interrupted.len(),"abandoned"=>report.abandoned.len(),"uncertain"=>report.uncertain.len(),_=>0 };
+        assert!(count>=1,"{point}: report {expect_reason} must list inflight item once, got {report:?}");
+        let listed=match expect_reason { "interrupted"=>&report.interrupted,"abandoned"=>&report.abandoned,_=>&report.uncertain };
+        assert_eq!(listed.iter().filter(|i| i.id==listed[0].id).count(),1,"{point}: item listed exactly once");
+        assert!(host.rounds().is_empty(),"{point}: no old round restored");
+        assert_eq!(host.pending_device_effects(),0,"{point}: no old device effect restored");
+        let h=host.harness().resolve("T1").unwrap(); assert_eq!(host.kernel().state(h).unwrap().status(),hyperreactor_kernel::contract::Status::Paused);
+        let before=host.kernel().state(h).unwrap().fires(); host.step(NOW+50_000_000); assert_eq!(host.kernel().state(h).unwrap().fires(),before,"{point}: paused recovery does not reissue old work");
+        host.resume_recovered(h).unwrap(); std::fs::write(dir.join("confirmed"),"confirmed").unwrap();
+        drop(host); let _=std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[test]
+fn real_child_kill_while_macro_model_step_waits_reports_once_and_new_round_works() {
+    let exe=std::env::current_exe().unwrap();
+    let dir=std::env::temp_dir().join(format!("hr-recovery-point-macro-model-{}",std::process::id()));
+    let _=std::fs::remove_dir_all(&dir); std::fs::create_dir_all(&dir).unwrap();
+    let mut child=std::process::Command::new(&exe).arg("--exact").arg("recovery_point_worker").arg("--nocapture")
+        .env("HR_RECOVERY_POINT_DIR",&dir).env("HR_RECOVERY_POINT_KIND","macro_model")
+        .stdout(std::process::Stdio::null()).stderr(std::process::Stdio::piped()).spawn().expect("spawn macro pending child");
+    let deadline=Instant::now()+Duration::from_secs(20);
+    while !dir.join("settled").exists() {
+        if Instant::now()>deadline { let _=child.kill(); let out=child.wait_with_output().unwrap(); panic!("macro child did not settle: {}",String::from_utf8_lossy(&out.stderr)); }
+        if let Ok(Some(status))=child.try_wait() { let out=child.wait_with_output().unwrap(); panic!("macro child exited early {status}: {}",String::from_utf8_lossy(&out.stderr)); }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    child.kill().expect("hard kill while macro model step pending"); let _=child.wait();
+    let transport=ScriptedTransport::new(vec![vec![Step::Event(TransportEvent::TextDelta("fresh after macro recovery".into())),Step::Event(TransportEvent::Completed{usage:None})]]);
+    let mut host=open_point(&dir,"macro_model",registry(),Some(Arc::new(transport.clone())),Arc::new(RecordingDevice::new(scene("https://example.com/point",1,1))));
+    let report=host.recovery_report().expect("macro pending recovery report").clone();
+    let desc:Vec<_>=report.interrupted.iter().filter(|i| i.kind=="macro_model_step").collect();
+    assert_eq!(desc.len(),1,"exactly one macro pending-model descriptor, got {report:?}");
+    assert_eq!(desc[0].macro_id.as_deref(),Some("waitmac"));
+    assert_eq!(desc[0].macro_version,Some(1));
+    assert!(desc[0].round.is_some() && desc[0].round_root.is_some() && desc[0].trigger.is_some(),"macro descriptor carries round/root/trigger: {:?}",desc[0]);
+    // The inner macro step is always the granular pending dispatch. Whether the
+    // outer caller model_request is still in flight at the instant of the kill
+    // depends on a real scheduling race: its Completed may already have cleared
+    // that descriptor. Accept zero or one outer request, never a duplicate or a
+    // coarse model_round/macro_invocation phantom.
+    let outer:Vec<_>=report.interrupted.iter().filter(|i| i.kind=="model_request").collect();
+    assert!(outer.len()<=1,"outer caller model dispatch appears at most once: {report:?}");
+    if let Some(item)=outer.first(){ assert!(item.round.is_some() && item.round_root.is_some() && item.trigger.is_some() && item.epoch.is_some(),"outer descriptor metadata: {item:?}"); }
+    assert_eq!(report.interrupted.len(), desc.len()+outer.len(),"only granular model dispatches, no coarse duplicates: {report:?}");
+    assert!(report.interrupted.iter().all(|i| i.kind=="model_request" || i.kind=="macro_model_step"),"no other kind in interrupted: {report:?}");
+    let ids:std::collections::BTreeSet<_>=report.interrupted.iter().map(|i| i.id.as_str()).collect(); assert_eq!(ids.len(),report.interrupted.len(),"every pending descriptor unique");
+    assert!(report.abandoned.is_empty() && report.uncertain.is_empty(),"no phantom coarse abandoned/uncertain items: {report:?}");
+    assert!(host.rounds().is_empty() && host.llm_rounds().is_empty(),"no old rounds/ghost restored");
+    assert_eq!(host.pending_device_effects(),0,"no old device effects");
+    assert_eq!(transport.requests().len(),0,"no old macro model request reissued on recovery");
+    let t1=host.harness().resolve("T1").unwrap(); assert_eq!(host.kernel().state(t1).unwrap().status(),hyperreactor_kernel::contract::Status::Paused);
+    let before_deliver=host.deliver(Event::ExternalChannel{channel:"flow".into()},NOW+70_000);
+    host.step(NOW+71_000); assert_eq!(before_deliver,0,"paused recovery does not start old work"); assert_eq!(transport.requests().len(),0,"paused deliver issues no model request");
+    host.resume_recovered(t1).unwrap();
+    let started=host.deliver(Event::ExternalChannel{channel:"flow".into()},NOW+72_000); assert_eq!(started,1,"resumed T1 accepts a new round");
+    let mut settled=false; for i in 0..4000 { host.step(NOW+73_000+i*1000); if transport.requests().len()>=1 && host.rounds().is_empty() && host.llm_rounds().is_empty() { settled=true; break; } std::thread::sleep(Duration::from_millis(1)); }
+    assert!(settled,"new model round settles after recovery");
+    assert_eq!(transport.requests().len(),1,"only the new caller request; no replay of the unfinished macro model request");
+    assert!(host.bus().snapshot(0).iter().all(|e| e.kind!=hyperreactor_kernel::obs::EventKind::Other("macro.invoked".into()) && e.kind!=hyperreactor_kernel::obs::EventKind::Other("macro.model.request".into())),"old macro was not replayed");
+    assert!(host.bus().snapshot(0).iter().any(|e| e.kind==hyperreactor_kernel::obs::EventKind::RoundCommitted && e.data["branch"]==json!(true)),"new round commits branch on the restored prefix; no old pending macro node was committed");
+    drop(host); let _=std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn real_child_mid_step_model_dispatch_crash_is_detected_from_write_ahead_and_not_replayed() {
+    let exe=std::env::current_exe().unwrap();
+    let dir=std::env::temp_dir().join(format!("hr-recovery-midstep-model-{}",std::process::id()));
+    let _=std::fs::remove_dir_all(&dir); std::fs::create_dir_all(&dir).unwrap();
+    let mut child=std::process::Command::new(&exe).arg("--exact").arg("recovery_point_worker").arg("--nocapture")
+        .env("HR_RECOVERY_POINT_DIR",&dir).env("HR_RECOVERY_POINT_KIND","midstep_model")
+        .stdout(std::process::Stdio::null()).stderr(std::process::Stdio::piped()).spawn().expect("spawn mid-step crash child");
+    let marker=dir.join("inside_stream"); let deadline=Instant::now()+Duration::from_secs(15);
+    while !marker.exists() {
+        if Instant::now()>deadline { let _=child.kill(); let out=child.wait_with_output().unwrap(); panic!("mid-step child never reached stream_into: {}",String::from_utf8_lossy(&out.stderr)); }
+        if let Ok(Some(status))=child.try_wait() { let out=child.wait_with_output().unwrap(); panic!("mid-step child exited before dispatch marker {status}: {}",String::from_utf8_lossy(&out.stderr)); }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let status=child.wait().expect("wait for aborted mid-step child"); assert!(!status.success(),"child must die inside Host::step, not return normally: {status}");
+    // The on-disk state was written by the granular dispatch write-ahead, not
+    // by checkpoint_after_step (the process aborted inside transport.stream_into).
+    let raw:serde_json::Value=serde_json::from_str(&std::fs::read_to_string(dir.join("state.json")).expect("read durable state")).unwrap();
+    let ds=raw["payload"]["pending"]["dispatches"].as_array().expect("granular dispatches persisted");
+    assert_eq!(ds.len(),1,"one model_request descriptor persisted: {ds:?}");
+    assert_eq!(ds[0]["kind"],"model_request");
+    assert!(ds[0]["round"].is_u64() && ds[0]["round_root"].is_u64() && ds[0]["trigger"].is_object() && ds[0]["epoch"].is_u64(),"model descriptor has round/root/trigger/epoch: {ds:?}");
+    assert!(raw["payload"]["pending"]["step_write_ahead"].is_null(),"granular descriptor replaced the coarse step barrier");
+    assert!(raw["payload"]["pending"]["model_rounds"].as_array().unwrap().is_empty(),"coarse model_round suppressed to avoid a duplicate report");
+    let transport=ScriptedTransport::new(vec![vec![Step::Event(TransportEvent::TextDelta("fresh after midstep crash".into())),Step::Event(TransportEvent::Completed{usage:None})]]);
+    let mut host=open_point(&dir,"midstep_model",registry(),Some(Arc::new(transport.clone())),Arc::new(RecordingDevice::new(scene("https://example.com/point",1,1))));
+    let report=host.recovery_report().expect("mid-step recovery report").clone();
+    assert_eq!(report.interrupted.len(),1,"exactly one interrupted granular descriptor: {report:?}");
+    let d=&report.interrupted[0];
+    assert_eq!(d.kind,"model_request"); assert_eq!(d.id,ds[0]["id"].as_str().unwrap()); assert!(d.round_root.is_some() && d.trigger.is_some() && d.epoch.is_some());
+    assert!(report.abandoned.is_empty() && report.uncertain.is_empty(),"no extra generic report items: {report:?}");
+    assert!(host.rounds().is_empty() && host.llm_rounds().is_empty(),"no old mid-step round restored"); assert_eq!(transport.requests().len(),0,"old request not replayed");
+    let t1=host.harness().resolve("T1").unwrap(); assert_eq!(host.kernel().state(t1).unwrap().status(),hyperreactor_kernel::contract::Status::Paused);
+    assert_eq!(host.deliver(Event::ExternalChannel{channel:"flow".into()},NOW+70_000),0,"paused recovery ignores delivery"); host.step(NOW+71_000); assert_eq!(transport.requests().len(),0);
+    host.resume_recovered(t1).unwrap(); assert_eq!(host.deliver(Event::ExternalChannel{channel:"flow".into()},NOW+72_000),1,"resumed new round accepted");
+    let mut settled=false; for i in 0..4000 { host.step(NOW+73_000+i*1000); if transport.requests().len()>=1 && host.rounds().is_empty() && host.llm_rounds().is_empty() { settled=true; break; } std::thread::sleep(Duration::from_millis(1)); }
+    assert!(settled,"new round settles after mid-step crash"); assert_eq!(transport.requests().len(),1,"only new request after resume");
+    drop(host); let _=std::fs::remove_dir_all(&dir);
+}

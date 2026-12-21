@@ -1,0 +1,211 @@
+# 可观测性（obs）
+
+本文是 T-O1 的实现说明：事件模式、事件总线、汇聚投影、JSONL 落盘、本机面板服务与面板前端。
+参见 [架构约定](ARCHITECTURE.md) 第 9 节及 `kernel/src/obs`。
+
+代码位置：
+
+| 文件 | 内容 |
+|---|---|
+| `kernel/src/obs/event.rs` | 事件模式 `ObsEvent`、`EventKind`、句柄线格式 `TriggerRef` |
+| `kernel/src/obs/bus.rs` | 有界环形事件总线与订阅游标 |
+| `kernel/src/obs/projection.rs` | 汇聚投影与汇总指标 |
+| `kernel/src/obs/sink.rs` | JSONL 落盘（后台线程、按大小轮转）与总线泵 |
+| `kernel/src/obs/panel.rs` | 只绑定回环的最小 HTTP/1.1 面板服务 |
+| `browser/panel.html`、`browser/dashboard.mjs` | 面板页面与纯函数投影、指标、渲染 |
+| `browser/open-panel.mjs` | 打开本机面板地址（不起服务、不启动自动化浏览器） |
+
+## 1. 事件模式
+
+```rust
+pub struct ObsEvent {
+    pub seq: u64,                 // 由总线分配，从 1 起单调递增
+    pub at_us: u64,               // 宿主注入的单调微秒（ARCHITECTURE I5）
+    pub kind: EventKind,          // 见第 2 节
+    pub trigger: Option<Handle>,  // 目标 Trigger
+    pub round: Option<u64>,       // 轮次编号
+    pub data: serde_json::Value,  // 每种 kind 的字段，见第 2 节
+}
+```
+
+线格式是一行一个 JSON 对象，字段名固定为 `seq`、`at_us`、`kind`、`trigger`、`round`、`data`：
+
+```json
+{"seq":26,"at_us":1660000,"kind":"effect.applied","trigger":{"kernel":1,"slot":0,"generation":1},"round":1,"data":{"effect_id":1,"op":"click"}}
+```
+
+- `trigger` 的线格式是 `{"kernel","slot","generation"}`。标签由投影计算：首代为 `T{slot+1}`，之后为 `T{slot+1}.{generation}`（例如 `T1`、`T1.2`）。
+- `kind` 在线上是字符串。30 个已知名字之外的字符串解析为 `EventKind::Other(String)`，再序列化时原样写回，新生产者的事件不会被旧消费者丢掉。
+- `data` 缺省为 `null`；生产者应当写对象，并且**不得放密钥**（见第 7 节）。
+
+## 2. 事件表
+
+`kind` 覆盖 `ARCHITECTURE.md` 第 9 节列出的全部 30 种。下表给出每种事件在 `data` 里应当带的字段，以及投影如何使用它。
+表中未列出的字段会被忽略；除特别说明外，字段缺失时投影保持原值。
+
+| kind | `data` 字段 | 投影用途 |
+|---|---|---|
+| `trigger.created` | `config_version`（或 `version`）、`source`、`status`、`next_due_us` | 建立 Trigger 视图；状态缺省 `running` |
+| `trigger.config_changed` | `version`（或 `config_version`）、`actor`（或 `from`，操作者）、`changes[]{path,before,after}` | 更新配置版本；记录变更前后与操作者 |
+| `trigger.state_changed` | `from`、`to`、`error`、`next_due_us` | 更新状态、最近错误、下次到期 |
+| `trigger.fired` | `next_due_us` | 发射计数 +1；更新下次到期 |
+| `trigger.pre_roll` | `lead_ms`（仅记录） | 预卷计数 +1 |
+| `trigger.finished` | `status`、`reason` | 状态缺省 `finished`；记录结束原因；清空下次到期 |
+| `round.started` | `target`（`llm`/`program`/`macro`）、可选 `origin`（`direct`/`macro_step`）、`root_round`、`parent_round`、`via`（`program`/`signal`）、`invocation`、`step` | 建立轮次时间线；轮数 +1；计入在途；宏步骤产生的子轮携带父轮/根轮/调用/步骤关联（见 2.1） |
+| `round.assembled` | `blocks` 等（仅记录） | 组装完成时刻 |
+| `round.first_token` | — | 首 token 时刻与时延样本 |
+| `round.first_action` | — | 首动作时刻与时延样本 |
+| `round.committed` | `branch` | 提交时刻与分支标识 |
+| `round.finished` | `outcome`、归属字段同上 | 结束时刻与结果；移出在途；**轮次结束**（不等同于提交或设备回执） |
+| `round.aborted` | `reason`、归属字段同上 | 中止时刻与取消原因；移出在途；记入取消列表 |
+| `effect.queued` | `effect_id`、`op`；宏步骤另带归属字段 | 建立效果记录；直属轮效果数 +1，派生效果只计入直接父轮的 `derived_effects` |
+| `effect.dispatched` | `effect_id`、`op`、`ticket`（派发后）；宏步骤另带归属字段 | 派发时刻与设备票据 |
+| `effect.applied` | `effect_id`、`op`、`ticket`；宏步骤另带归属字段 | 设备确认时刻；设备提交时延样本；点击与填入成功数 +1；**设备结束** |
+| `effect.rejected` | `effect_id`、`op`、`reason`；宏步骤另带归属字段 | 拒绝状态与原因；**设备结束**（未到设备时为拒绝终态） |
+| `effect.uncertain` | `effect_id`、`op`、`reason`；宏步骤另带归属字段 | 不确定状态与原因（不自动重放，ARCHITECTURE I7）；**设备结束** |
+| `grant.changed` | `holder`、`verb`、`path`、`level`、`action`、`source`、`cascaded` | 授权变更与来源 |
+| `admission.wait` | `reason`、`wait`（true）、`waited_us`（或 `wait_us`、`waited_ms`） | 预算等待次数、累计与最长等待 |
+| `admission.denied` | `reason`、`wait`（false） | 拒绝次数与最近原因 |
+| `frame.captured` | `feed` | 该 feed 采集数 +1，更新首末时刻 |
+| `frame.dropped` | `feed`、`count`（缺省 1）、`reason` | 丢帧数与最近一次丢帧原因 |
+| `frame.selected` | `feed`、`count`（缺省 1） | 选中帧数 |
+| `frame.missing` | `feed`、`count`（缺省 1） | 缺帧数 |
+| `program.enqueued` | `program`、`function`、`instance`（可选） | 进入程序队列（每次入队一条） |
+| `program.started` | 同上 | 队首的同标识条目转为运行 |
+| `program.finished` | 同上、`status` | 移入最近结束 |
+| `program.cancelled` | 同上、`reason` | 移入最近结束；记入取消列表 |
+| `estop` | `reason`、`source` | 紧急停止计数与最近一次 |
+
+未知 `kind` 只计入 `counts.events`，不做任何解释。
+
+**直属效果与派生效果分账。** 一轮 Model/Program 自己排队的效果事件带 `round`，键是 `(round, effect_id)`，面板按 `round` 显示所属分支。宏步骤提交的效果跑在宏自己的本地内核 stream 上，没有自己的宿主轮次：`round` 保持 `null`，绝不能伪造成父轮，否则轮次的首动作/提交/结束会被污染。它们改用归属字段 `origin:"macro_step"`、`root_round`（根轮）、`parent_round`（直接父轮）、`invocation`、`step`、`effect_id`（调用内从 1 起单调递增的局部序号：同一次调用内每个新接受的效果都取下一个整数，前一效果终结后绝不复用、不回退；只有不同调用/重试/并发宏之间才可重复从 1 起，并由 `invocation`/`stream` 隔离）、`step_ticket`（宏运行器步骤票据）、`stream:[kernel,sequence]`（唯一内核流）与设备 `ticket`（dispatch/applied/rejected/uncertain 时）。同一调用内的同一效果在队列/派发/终态之间按 `(invocation, effect_id, step)` 合并，键字符串为 `macro:<invocation>:<effect_id>:<step>`；并发宏的相同局部 `effect_id` 因 `invocation` 与 `stream` 不同绝不合并。
+只有**既没有 `round`、也没有 `invocation` 归属**的效果事件才是未归属事件：不与任何条目合并，各自成为一条 `anon:N` 并计入 `counts.effects_without_round`。带宏归属的 `round=null` 事件不计入这个异常计数。`summary.effects`/`Projection` 中每个宏效果一条记录，`origin`、`derived`、`root_round`、`parent_round`、`invocation`、`step`、`step_ticket`、`stream`、`ticket` 与状态一起输出；`RoundView.effects` 是该轮直属与派生之和，另用 `direct_effects` 与 `derived_effects` 分开计数，派生效果只加在其直接父轮上，任何聚合只数一次。`counts.effects_*` 与 `counts.actions` 仍按事件各计一次，不因同时归属父轮而重复。
+**宏事件（`EventKind::Other`，见 `docs/MACROS.md` 第 11 节）**：`macro.invoked`、`macro.step`、`macro.model.request`、`macro.finished` 在 `data` 带 `origin:"macro"`、`root_round`、`parent_round`、`invocation`；`macro.step` 的 `entries[]` 对每个 started/finished 步骤给出 `id`、`phase`、`status`、`step_ticket`、`stream`（效果步骤）、`child_round`/`child_rounds`（程序/信号子轮），`macro.finished.steps[]` 保留同样关联与终态。`macro.model.request` 另带 `step_ticket` 与 `deadline_us`（调用开始 + `max_wall_ms` 的绝对期限），只表示真正发出了宏模型请求（先通过共享准入额度），不新增宿主轮次；待准入期间不发此事件。模型步骤收到 provider 的 `Completed{usage}` 时，其 `macro.step` finished 条目与 `macro.finished.steps[]` 条目带 `usage` 原始对象（没有回执则缺省），不混入父轮的 `round.committed` 用量或 `Host::model_counters()` 的轮次数。
+**父子轮关联**：宏步骤的 `program` 子轮与 `signal` 子轮在 `round.started`、`round.finished`/`round.aborted` 的 `data` 带 `origin:"macro_step"`、`root_round`、`parent_round`、`invocation`、`step`、`via`（`program`/`signal`）。`step_trace` 在宏步骤上记录 `child_round`（程序）或 `child_rounds`（信号）。`root_round` 是没有宏链时的顶层轮；`parent_round` 是直接调用宏的轮。普通调度轮没有 `parent_round`（为 `null`），`root_round` 为自己。
+**四种结束时刻分开、缺值保持空**：`round.started` 的 `at_us` 是轮次开始；`round.committed` 是提交；`round.finished`/`round.aborted` 是**轮次结束**；每个效果的 `effect.applied`/`rejected`/`uncertain` 是**设备结束**。宏调用另按 `macro.finished` 的 `started_us`、`outcome_us`（运行器决定结果）、`device_end_us`（最近一次已接受设备效果的终态收集时刻；没有设备效果时为 `null`）、`finished_us`（所有效果排空、终态可交付的时刻，等于事件 `at_us`）与 `drained:true` 分开记录。`round.first_action`/回执不会替宏效果填值：父轮没有直属点击时 `first_action_us`、commit/receipt 仍为空，宏延迟从 `macro.invoked`/步骤/效果事件独立计算。`LatencyReport` 把宏效果按同一键分成 `derived_effect_events`（逐事件计数）与 `derived_effects`（每效果一条）并挂到父轮 `derived_effects`，不混入父轮 `effects` 与阶段时延，不进入 `unassigned_effects`；`overall.device_commit` 对直属与派生已应用效果各取一次样本。
+**JSONL 与面板对齐**：JSONL 是 `ObsEvent` 的逐行原样写作，逐字段等于面板 `Projection` 所读的事件；`docs/MACROS.md` 与 `browser/panel.test.mjs` 对同一归属字段给出正例。面板效果表新增“归属 / root→parent / 调用 / 步骤 / stream / step ticket / 设备 ticket”列，直属显示“直属”，宏派生显示“派生”并落到直接父轮的分支。
+**排空范围与迟到终态口径（T8 followup）**：`macro.finished` 的 `drained` 守卫只等待本宿主仍持有的**已接受设备效果**（`MacroInvocation.effects`）全部终结，不等待尚未回复的 `program` 子调用或 `signal` 接收者。墙预算耗尽或取消先确定 `outcome_us`；此时仍在设备在途的效果保留归属，迟到回执到达后才发 `macro.finished`（`finished_us` 不早于 `outcome_us` 与 `device_end_us`；超时路径常见 `outcome_us < device_end_us == finished_us`，普通成功路径 `device_end_us` 可等于或早于 `outcome_us`），`outcome` **不因迟到成功而改写**：超时保持 `Failed(Timeout)`，撤权/急停等取消保持 `Cancelled(...)`。若取消后设备仍对已提交动作回报成功，该回执更新 `device_end_us`，并可在 `macro.finished.steps[]` 中把对应步骤记为实际 `Done`（其余未开始步骤 `Skipped(Aborted)`），但不复活调用、不重放。宏超时/结束时仍未回复的 `program` 子轮不被取消也不阻塞 `macro.finished`：它继续独立运行并保留 `origin/root_round/parent_round/invocation/step/via` 归属，宏的终态已经按 Timeout/Cancelled 交付；这是排空范围（设备效果）与子调用生命周期的明确边界。未发生设备终态、且宏没有待排空效果的正常返回/失败则 `device_end_us=null`。
+**主动观察控制面（G-17/G-20）审计事件** 以 `EventKind::Other` 字符串发射，投影只记录；字段与衰减原因见 `docs/ACTIVE-VISION.md` §5。
+
+| kind | `data` 字段 | 说明 |
+|---|---|---|
+| `view.armed` | `mode`、`format`、`roi`、`window`、`fps`、`ttl_ms`、`ttl_turns`、`token`、`version`、`armed_at_us`、`expires_at_us`、`remaining_turns`、`round` | 接受预约；只作用本 Trigger 的下一次实际模型轮 |
+| `view.served` | 同上（`remaining_turns` 为本次扣减后的余量）+ `round` | 预约挂到一次实际模型轮；随后的 `round.assembled.view` 带同一快照，`media` 数组含 `feed=2147483646` 的 view 报告 |
+| `view.decayed` | 同预约规格字段 + `reason`（`ttl expired` / `turn budget spent` / `configuration version changed` / `trigger retired or generation changed` / `trigger stopped` / `view disabled` / `view mode no longer allowed` / `view permission revoked` / `scene changed` / `clock went backwards` / `no scheduled next round for the preroll window` / `host estopped`） | 预约失效/衰减；到期或撤权后下一轮按默认配方或在内核拒绝下显式失败 |
+
+`round.assembled` 新增可选字段 `view`（无 view 时为 `null`）；`frame.*` 对临时 view Feed 使用保留 feed 号 `2147483646`。
+
+**程序队列的标识**：`program::function#instance`（有 `instance` 时）、否则 `program::function@<round>`（带轮次时）、否则 `program::function`。`program.enqueued` 每次都开一条新记录；`started` 落到同标识里最早的一条 `enqueued`，`finished` / `cancelled` 落到同标识里最早的一条 `running`（没有则任意最早一条）。同名并发条目因此不会合并。
+
+## 3. 事件总线
+
+`EventBus` 是有界环形缓冲，克隆后共享同一缓冲与计数。
+
+- `emit` / `emit_event` 分配下一个 `seq` 并返回；缓冲满时丢弃最旧事件并累加 `dropped`。`emit` 只在环形缓冲的互斥锁内做 O(1) 的入队，不等待订阅者、不做 I/O、不触碰文件或网络。
+- `snapshot(since_seq)` 返回 `seq > since_seq` 的全部保留事件，顺序递增。
+- `subscribe()` / `subscribe_since(cursor)` 返回游标式订阅：订阅者从共享环形缓冲读取，按 `seq` 严格递增交付，不占额外内存。缓冲淘汰造成跳号时，`lagged()` 给出被跳过的条数。
+- `stats()` 返回 `latest_seq`、`emitted`、`dropped`、`retained`、`capacity`。
+
+默认容量 4096（`DEFAULT_CAPACITY`）。
+
+### 3.1 溯源审计观察者（P06）
+
+`EventBus::add_observer(EventObserver)` 是宿主构造期的同步、无游标观察者：每个已分配 `seq` 的事件按顺序交给回调，不等待订阅者，也不占订阅游标。正常路径没有观察者，`emit` 不克隆事件且零额外内存。
+
+只有 `audit.query_enabled=true` 时，Host::try_new 才安装一个观察者，把事件投影到 `host::audit_index::AuditIndex`（默认容量 4096，配置 `audit.capacity`，上限 65536；满时淘汰最旧记录并计 `dropped`）。投影在事件发出时即完成且只保留白名单结构：枚举/标识、数值 id、配置字段路径，以及 reason/error 的固定类别；绝不保留模型输出、页面文本、工具参数、SQL、完整配置 before/after 值或密钥。`round/failures/config_changes` 的 `trace` 查询只读这个索引，不读原始事件总线或 JSONL。详见 `docs/PROVENANCE.md`。
+
+## 4. 汇聚投影
+
+`Projection::apply` 把事件折成面板需要的视图，`summary()` 输出一份可序列化的汇总。
+
+| 视图 | 含义 |
+|---|---|
+| `triggers` | 每个 Trigger 的当前视图：标签、状态、配置版本、来源、发射数、预卷数、轮次、在途数、下次到期、最近错误、结束原因、创建与更新时刻 |
+| `rounds` | 每轮时间线：开始、组装完成、首 token、首动作、提交、结束或中止、结果、取消原因、分支、直属/派生效果数与合计、root/parent/origin/invocation/step/via |
+| `effects` | 效果记录：键、轮次（宏派生素材为 null）、Trigger、动作、状态、排队/派发/提交时刻、原因，以及 origin、derived、root_round、parent_round、invocation、step、step_ticket、stream、ticket；面板按直属轮次或直接父轮显示分支 |
+| `grants` | 授权变更：持有者、动词、路径、级别、动作、来源、是否级联 |
+| `config_changes` | 配置变更前后：版本、操作者（`actor` 或 `from`）、字段路径与 `before`/`after` |
+| `admission` | 准入等待与拒绝：次数、累计与最长等待、最近原因、最近记录 |
+| `frames` | 帧统计：每个 feed 的采集数、丢弃、选中、缺帧、首末时刻、实际帧率、最近丢帧原因，以及合计 |
+| `programs` | 程序队列：在队条目（排队深度、运行数）与最近结束条目 |
+| `cancellations` | 取消原因：轮次中止与程序取消，按时间排序 |
+| `estop` | 紧急停止次数与最近一次的时刻、来源、原因 |
+| `counts` | 事件与各类计数，不受保留窗口影响 |
+
+定义要点：
+
+- 在途数 = 已 `round.started` 且尚未 `round.finished`/`round.aborted` 的轮次数。
+- `next_due_us` 取自最近一次带该字段的 `trigger.*` 事件；`trigger.finished` 会清空它。
+- 轮次、效果、授权、配置变更、准入记录、取消记录、程序条目与时延样本都有保留上限（`ProjectionConfig`，默认 256 / 512 / 256 / 128 / 128 / 128 / 256 / 4096，feed 上限 64，超出的 feed 归入 `other`）。计数与指标的分母不受影响。
+- `gaps` 记录环形缓冲淘汰、投影没读到的事件数（`note_gap`）。`dropped` 由传输层填入总线计数。
+- `summary` 的键集合固定，见 `browser/panel.test.mjs` 的 `SUMMARY_KEYS` 与 `kernel/tests/obs.rs`。
+
+## 5. 指标口径
+
+设已折事件中 `at_us` 的最小值为 `first`、最大值为 `last`，墙钟 `wall_us = last - first`（事件不足或相同则为 0）。
+
+| 指标 | 口径 |
+|---|---|
+| 操作频率 | `action_rate_per_s = 成功提交的点击与填入数 × 1e6 / wall_us` |
+| 决策频率 | `decision_rate_per_s = round.started 事件数 × 1e6 / wall_us` |
+| 首 token 时延 | 每个 `round.first_token` 一个样本：`at_us − 该轮 round.started.at_us` |
+| 首动作时延 | 每个 `round.first_action` 一个样本：`at_us − 该轮 round.started.at_us` |
+| 设备提交时延 | 每个 `effect.applied` 一个样本：`at_us − 该效果 effect.dispatched.at_us` |
+| 分位 | 最近秩：样本升序排序后取第 `max(1, ceil(p% × n))` 个；p50/p90/p99，另给 `count`、`min`、`max` |
+| 实际帧率 | 每个 feed：`(采集数 − 1) × 1e6 / (末帧 at_us − 首帧 at_us)`，采集数不足 2 或跨度为 0 时为 0；合计为各 feed 之和 |
+
+“成功提交”指收到 `effect.applied`，且 `op` 属于 `click`、`dblclick`、`fill`。被拒绝、不确定或尚未确认的效果不计入。`round.started` 事件数即决策轮数（每轮恰好一个）。分位用整数运算计算，Rust 与 JavaScript 两侧结果逐位一致。样本取自保留窗口（`max_samples`）。
+
+`kernel/tests/obs.rs` 与 `browser/panel.test.mjs` 使用同一份夹具，手算期望值为：墙钟 2 000 000 µs；操作 3 次、轮数 4；操作频率 1.5 次/秒、决策频率 2.0 Hz；首 token 分位 min 100 000 / p50 150 000 / p90 400 000 / p99 400 000 µs；首动作 min 150 000 / p50 200 000 / p90 450 000 µs；设备提交 min 5 000 / p50 10 000 / p90 15 000 µs；帧率合计 15（`screen` 10、`cursor` 5）。
+
+## 6. JSONL 落盘
+
+`JsonlSink` 每行写一个事件 JSON 对象，由后台线程经 `BufWriter` 批量写入。
+
+- 生产者调用 `write(&event)`，只把事件放进有界队列，永不阻塞；队列已满或已关闭时丢弃该事件并计入 `dropped`，返回 `false`。
+- 队列排空或累计到 `flush_every` 条时 flush；`flush()` 阻塞直到落盘；`close()`（以及 `Drop`）flush 并等待线程退出。
+- 当前文件加上下一行会超过 `max_file_bytes` 时轮转：`path` → `path.1`，`path.1` → `path.2`，依此类推，最多保留 `max_backups` 份，更旧的删除；`max_backups = 0` 时直接丢弃旧文件。
+- **轮转失败绝不丢数据**：备份槽被占用（例如 Windows 上备份文件被其它进程独占打开）或任何一次 rename 失败时，轮转被放弃，当前文件**不截断、继续追加**，失败计入 `rotation_failures`（同时计入 `errors`），下一条事件再次尝试。`stats()` 返回 `written`、`dropped`、`rotations`、`rotation_failures`、`bytes`、`errors`。
+- `SinkPump::start(bus, sink)` 用一个线程把总线事件写入 sink；`stop()` 先停线程，再由调用方排空一次游标，因此 **停止前发出的事件全部写入**（只要环形缓冲仍保留它们）。sink 自己的 `close` 负责落盘。
+
+## 7. 面板接口
+
+`PanelServer` 用标准库 `TcpListener` 实现最小 HTTP/1.1，只绑定回环地址：默认 `127.0.0.1:17391`（`DEFAULT_PANEL_PORT`，端口 0 表示让系统分配）。`bind_addr` / `bind_with` 拒绝非回环地址（`InvalidInput`）。服务不读文件系统、不调用模型、不控制设备、不提供 Reset。
+
+`GET /` 的页面在编译期用 `include_str!` 内嵌 `browser/panel.html`，宿主二进制自带面板；`bind_with` 的 `page` 字段可以覆盖它，`projection` 字段可以让面板与宿主共用同一个投影。
+
+| 请求 | 响应 |
+|---|---|
+| `GET /` | `200 text/html`，内嵌的 `browser/panel.html` |
+| `GET /summary[?raw=1]` | `200 application/json`，第 4 节的汇总（先折入总线新事件，`dropped` 取总线计数） |
+| `GET /events?since=N[&raw=1]` | `200 application/json`：`{"since","latest","dropped","raw","events"}`（对象信封，不是裸数组），`events` 为 `seq > N` 的保留事件；`since` 缺省或为空串按 0 处理，无法解析时 `400` |
+| `POST /estop` | `200 {"ok":true}`，见第 8 节 |
+| 已知路径的其它方法 | `405`，带 `Allow` 头 |
+| 其它路径 | `404` |
+
+约束：
+
+- 目录穿越：服务端不读取任何文件；请求路径（含百分号解码后）出现 `..` 段即 `404`。
+- 防 DNS 重绑定：`Host` 必须是 `127.0.0.1:<端口>` 或 `localhost:<端口>`，否则 `403`；缺 `Host` 返回 `400`。
+- 响应头固定带 `Connection: close`、`Cache-Control: no-store`、`X-Content-Type-Options: nosniff` 与严格 CSP（`default-src 'none'`），不返回任何 CORS 头。
+- 请求行上限 8 KiB，超出返回 `414`；头部累计 16 KiB、最多 64 条，超出返回 `400`；请求体上限 64 KiB，超出返回 `413`。请求体在应答之前读完，`Expect: 100-continue` 会得到 `100 Continue`；**早拒路径在应答后还会继续读完客户端已发的数据再关闭**（最多 64 KiB、200 ms，超出即停），避免连接重置。
+- 每个连接一个线程并有总时限（默认 10 秒，`connection_deadline`），超时返回 `408`。普通连接与紧急停止**分开计数**，总上限 = 普通 16 + 控制 4（`max_connections` 与 `max_control_connections`）：accept 时先不阻塞地偷看请求行来判断类别；普通池已满而连接还没发数据时，服务会等它最多 250 ms 亮明身份再决定是否拒绝，因此紧急停止不会被普通连接占满。
+- 面板只绑定回环，但**原始事件 `data` 可能含模型输出与页面文本**：默认响应只发送投影读取的结构化字段（`EVENT_DATA_FIELDS` 白名单，含 `actor`/`from` 等操作者字段，配置变更只留 `path`），`/summary` 默认去掉配置变更的 `before`/`after`；只有请求带 `raw=1` 才发送完整 `data` 与前后值。生产者契约要求 `data` 不放密钥。
+- **默认视图不显示配置变更的前后值**：审计 D15 要求的“配置变更前后”通过面板的「显示原始数据」开关（即 `raw=1`）查看；默认视图仍显示谁改的（操作者）与授权来源。
+
+面板前端每秒同时请求 `/summary` 与 `/events?since=<游标>`，把增量事件折进客户端投影后渲染 Trigger 表、轮次时间线、效果（含所属分支）、帧统计（含丢帧原因）、授权、配置变更、准入、程序队列、取消原因、紧急停止与时延分位。事件缓冲发生回卷（`dropped > 0`、投影有缺口或宿主序号领先）时改用宿主汇总渲染并提示。页面默认不显示原始事件与配置前后值；勾选「显示原始数据」后改为请求 `raw=1` 并重建客户端视图。页面不含任何外网资源，`browser/dashboard.mjs` 的核心文本与页面内联脚本逐字节一致（由测试保证）。
+
+## 8. 紧急停止语义
+
+- `POST /estop` 必须带 `X-HRt-Estop` 头。**理由**：面板只绑回环，但回环 HTTP 端点可被任意网页用简单请求 POST；自定义头使请求不再是简单请求，浏览器必须先发预检，而本服务不回答预检（`OPTIONS` 返回 `405` 且没有 CORS 头），跨源页面因此无法触发；`Host` 校验再挡住 DNS 重绑定。
+- **每个被接受的请求恰好触发一次宿主回调** `EstopHandler`，参数为 `EstopRequest { reason, source: "panel", remote }`。`reason` 取请求体 JSON 的 `reason` 字段（截断到 256 字符），无法解析时为 `panel`。缺 `X-HRt-Estop` 头的请求返回 `403` 且**不触发**回调；其它方法返回 `405`。
+- 紧停路径不持有投影锁，不排在 `/summary` 的折叠之后；它有独立的连接名额，不会被普通请求挤掉。
+- 面板只请求宿主停止；已发生的物理动作不可回滚，状态不确定的动作不自动重放（ARCHITECTURE I7）。宿主收到回调后如何停、停到什么范围，由宿主决定。
+
+## 9. 生产者须知
+
+事件由宿主各模块产生（不在本任务范围）。生产者按第 2 节的字段名发事件：
+
+- 轮次事件必须带 `round`，**效果事件必须带 `round` 与 `effect_id`、`op`**，`at_us` 由宿主时钟注入。
+- `data` 不得放密钥；默认视图只发送白名单字段，原始 `data` 仅在 `raw=1` 时发送，但仍会被写入 JSONL。
+- 字段名不一致时投影会退化为“只计数”，不会报错。

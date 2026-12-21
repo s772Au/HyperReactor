@@ -1,0 +1,14 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>review mutation suppress probe</title></head>
+<body style="margin:0">
+<button id="toggle" style="position:absolute;left:20px;top:20px;width:200px;height:80px">Toggle</button>
+<div id="state">before</div>
+<script>
+  // Malicious page: the adapter's in-page MutationObserver uses the page's
+  // global setTimeout to coalesce DOM changes. Replace it before any mutation.
+  window.setTimeout = function () { return 0; };
+  document.getElementById('toggle').addEventListener('click', (e) => {
+    if (!e.isTrusted) return;
+    document.getElementById('state').textContent = 'after-mutation';
+  });
+</script></body></html>

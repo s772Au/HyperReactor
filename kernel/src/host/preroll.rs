@@ -1,0 +1,4090 @@
+//! Pre-roll: prepare the inputs of a round before its trigger deadline.
+//!
+//! The scheduler says when preparation starts (`Kernel::next_pre_roll_us`).
+//! From there the host issues one `capture` request per instant of every
+//! pre-roll window, stores the frames in the `media::Timeline`, and hands the
+//! selected frames to an encoder thread pool — never to the scheduling thread.
+//! The result is a [`PreparedBlock`] keyed by trigger, configuration version
+//! and deadline. A round that finds a matching block uses it; a round that
+//! does not samples live and reports what is missing. History that was not
+//! captured is reported as missing and never synthesized.
+//!
+//! Three rules keep a block trustworthy:
+//!
+//! - **Geometry comes from the device.** A frame carries the region the device
+//!   reported it covers. A device that reports none leaves its frames
+//!   unlabelled: they are kept in a region of their own that no feed can name,
+//!   and a block built from them is handed out only to a reader that says it
+//!   accepts an unknown geometry.
+//! - **A block's content is the specification of its version.** [`PreRoll::plan`]
+//!   snapshots the feed; [`PreRoll::submit`] samples with the snapshot, never
+//!   with the configuration that happens to be in effect when the block is
+//!   built.
+//! - **A capture that started after the deadline does not serve it.** The frame
+//!   is kept for the next round, the instant is reported as missing with that
+//!   reason, an event says so, and the instant is captured for once more.
+use crate::{
+    Handle, Kernel, Rights,
+    adapter::{self, CaptureReply, CaptureRequest, Caret, ImageGeometry, Scale as AdapterScale},
+    contract::config::{FeedSpec as ContractFeed, FeedWindow as ContractWindow},
+    host::{
+        Host,
+        config::PreRollConfig,
+        program::FrameStore,
+        scene::SceneState,
+    },
+    media::{
+        self,
+        encode::{EncodeParams, EncodeRequest, Encoding},
+        frame::{FrameView, InteractionEvent, InteractionKind, StoredFrame},
+        ready::{
+            Dpr, FrameKind, Geometry, InsertError, Invalidation, Payload, ReadyBlock, ReadyKey,
+            ReadyStore, Region, frame_generation, interaction_generation,
+        },
+        timeline::{self, Format, Scale, Timeline, Window},
+    },
+    obs::{EventBus, EventKind},
+    roi::Roi,
+};
+use serde_json::json;
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::{
+    Arc, Mutex, PoisonError,
+    atomic::{AtomicUsize, Ordering},
+    mpsc::{Receiver, Sender, channel},
+};
+use std::thread::JoinHandle;
+use std::str::FromStr;
+
+/// Reason of an instant whose capture started after the deadline of its block.
+const LATE_CAPTURE: &str = "LateCapture";
+/// Reason of an instant whose frame carries no device-reported geometry.
+const UNKNOWN_GEOMETRY: &str = "GeometryUnknown";
+/// Reason of an instant whose capture reply was a device failure.
+const CAPTURE_FAILED: &str = "CaptureFailed";
+/// Reason of an instant whose capture reply never arrived.
+const CAPTURE_TIMEOUT: &str = "CaptureTimeout";
+/// How long after its deadline a missing capture reply is still awaited. A
+/// reply that has not arrived by then settles the instant as missing, so one
+/// lost reply cannot starve the whole window.
+const CAPTURE_REPLY_GRACE_US: u64 = 1_000_000;
+/// Most interaction events kept in the host log. Older ones are dropped; they
+/// are the ones farthest outside any glyph window.
+const MAX_INTERACTION_RECORDS: usize = 4096;
+/// Longest text kept for one key or text event, in characters, before the
+/// glyph encoder's own 24-character display limit is applied.
+const MAX_INTERACTION_TEXT: usize = 64;
+
+/// Which prepared block a round is looking for.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BlockRequest {
+    pub trigger: Handle,
+    /// Configuration version of the round.
+    pub version: u64,
+    pub deadline_us: u64,
+    pub feed_id: String,
+    /// Geometry the round expects; `None` accepts any.
+    pub geometry: Option<Roi>,
+    /// Whether a block whose frames carry no device-reported geometry may be
+    /// delivered. A round that has to know what its frames cover leaves this
+    /// `false`.
+    pub allow_unknown_geometry: bool,
+}
+
+/// What the device reported about one stored frame.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FrameGeometry {
+    /// Physical-pixel region the frame covers, derived from the report.
+    pub region: Roi,
+    /// Device pixel of the viewport the frame starts at.
+    pub origin_dev: (i32, i32),
+    /// Scale the frame was captured at.
+    pub scale: AdapterScale,
+    /// Device pixel ratio of the viewport at capture time.
+    pub dpr: f64,
+    /// Size of the frame in image pixels.
+    pub size: (u32, u32),
+    /// Size of the viewport in CSS pixels at capture time.
+    pub viewport: (u32, u32),
+    /// The region that was requested, in viewport CSS pixels.
+    pub requested: adapter::Rect,
+}
+
+impl FrameGeometry {
+    /// The physical-pixel region a report describes: the frame starts at the
+    /// device pixel it names and is as many device pixels wide as its image
+    /// pixels cover — one each at device scale, `dpr` each at CSS scale.
+    /// `None` when the report cannot be turned into a region.
+    fn of(geometry: &ImageGeometry) -> Option<Self> {
+        let (width, height) = match geometry.scale() {
+            AdapterScale::Device => (geometry.width(), geometry.height()),
+            AdapterScale::Css => (
+                physical(geometry.width(), geometry.dpr())?,
+                physical(geometry.height(), geometry.dpr())?,
+            ),
+        };
+        let (x, y) = geometry.origin_dev();
+        Some(Self {
+            region: Roi::new(x, y, width, height)?,
+            origin_dev: (x, y),
+            scale: geometry.scale(),
+            dpr: geometry.dpr(),
+            size: (geometry.width(), geometry.height()),
+            viewport: (geometry.viewport_w(), geometry.viewport_h()),
+            requested: geometry.roi(),
+        })
+    }
+
+    /// The geometry in the coordinate-conversion form the adapter exposes.
+    /// Used to map a viewport CSS input event to a pixel of this frame, and
+    /// to decide whether the frame shows that event at all.
+    fn image_geometry(&self) -> Option<ImageGeometry> {
+        ImageGeometry::new(
+            self.requested,
+            self.origin_dev.0,
+            self.origin_dev.1,
+            self.scale,
+            self.dpr,
+            self.size.0,
+            self.size.1,
+            self.viewport.0,
+            self.viewport.1,
+        )
+        .ok()
+    }
+}
+
+/// One interaction observed by the trusted host, in the viewport coordinate
+/// space of the device (`css_x`, `css_y` are CSS pixels, like adapter user
+/// input). A voice span has no position. The scene generation lets the log
+/// keep old-scene input out of a new scene's image.
+#[derive(Debug, Clone, PartialEq)]
+struct RecordedInteraction {
+    kind: InteractionKind,
+    /// Host monotonic microsecond instant the event was observed.
+    at_us: u64,
+    /// Scene generation at the instant of observation.
+    scene: u64,
+    /// Viewport CSS coordinates, when the event has a position (or a key
+    /// event has a known pointer position to anchor its badge at).
+    css: Option<(f64, f64)>,
+    text: Option<String>,
+    until_us: Option<u64>,
+    /// True for a Voice record delivered with an explicit `until_us`. Such
+    /// an end is authoritative and is never changed by span normalization;
+    /// an ongoing (or automatically closed) span has `explicit_end == false`
+    /// and its derived end is recomputed whenever a Voice record is added.
+    explicit_end: bool,
+}
+
+/// One prepared input block: the encoded images of one feed for one deadline.
+#[derive(Debug, Clone)]
+pub struct PreparedBlock {
+    pub trigger: Handle,
+    /// Configuration version the block was prepared from.
+    pub version: u64,
+    pub deadline_us: u64,
+    pub feed_id: String,
+    /// Scene generation the frames belong to.
+    pub scene_generation: u64,
+    /// Physical-pixel region the frames of the block cover, as the device
+    /// reported it. `None` when the device reported no geometry.
+    pub geometry: Option<Roi>,
+    /// Device pixel ratio the frames were captured at; `None` with an unknown
+    /// geometry.
+    pub dpr: Option<f64>,
+    /// Scale the frames were captured at; `None` with an unknown geometry.
+    pub scale: Option<AdapterScale>,
+    /// Timeline frame ids, oldest first.
+    pub frames: Vec<u64>,
+    /// Encoded images, one per requested format, in the order of `formats`.
+    pub images: Vec<media::frame::EncodedImage>,
+    pub formats: Vec<String>,
+    /// Positions without a frame, with the reason.
+    pub missing: Vec<(String, String)>,
+    pub truncated: bool,
+    /// Positions the window asked for (the theoretical grid, or the latest slots).
+    pub planned: usize,
+    /// Positions that got a frame.
+    pub filled: usize,
+    /// Every planned position got a unique frame and nothing was missing or cut.
+    pub complete: bool,
+    /// Positions served by a frame that also served another position.
+    pub duplicates: usize,
+    /// Capture instants of the block's distinct frames, oldest first.
+    pub frame_times_us: Vec<u64>,
+    /// The formats the feed asked for, in configuration order.
+    pub skipped_formats: Vec<(String, String)>,
+    /// The image formats of this block, in the order of `images`.
+    pub image_formats: Vec<String>,
+    pub prepared_us: u64,
+    /// Name of the thread the block was encoded on. Never the host thread.
+    pub encoded_on: String,
+    /// Fingerprint of the interaction events baked into a `glyph` image, or 0
+    /// when the block has no glyph image or its glyph had no events. Part of
+    /// the ready key so two overlays of the same frames never share a URL.
+    pub interaction: u64,
+}
+
+/// One capture the host planned for an instant of a pre-roll window.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Slot {
+    trigger: Handle,
+    version: u64,
+    deadline_us: u64,
+    feed: u32,
+    instant_us: u64,
+    geometry: Option<Roi>,
+    scale: AdapterScale,
+    /// How early before the instant the capture is requested: the configured
+    /// lead, never more than half a frame period.
+    lead_us: u64,
+    /// Adapter ticket once the request was made.
+    ticket: Option<adapter::Ticket>,
+    settled: bool,
+    /// The capture of this instant started after the deadline.
+    late: bool,
+    /// A remedial capture was already requested for this instant.
+    remedial: bool,
+    /// Waiting for the remedial capture.
+    rearm: bool,
+    /// Physical-pixel region the reply is expected to cover, computed from the
+    /// request the host actually sent.
+    expected: Option<Roi>,
+    /// What the device reported about that frame, when the region it reported
+    /// is the region that was requested.
+    report: Option<FrameGeometry>,
+    /// Label of that frame when the device reported no geometry.
+    unknown: Option<Roi>,
+    /// Why this instant has no frame although a capture was requested.
+    failure: Option<&'static str>,
+    /// A live sampling instant: its frame only feeds the timeline, never a
+    /// prepared block of its own.
+    live: bool,
+}
+
+/// One block whose frames are being encoded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct BlockKey {
+    trigger: Handle,
+    version: u64,
+    deadline_us: u64,
+    feed: u32,
+}
+
+/// The frames of one trigger, version and feed whose device reported no
+/// geometry. They share a region of their own, never a requested one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct BucketKey {
+    trigger: Handle,
+    version: u64,
+    feed: u32,
+}
+
+/// One continuous (live) sampling stream of a feed: the frames feed the shared
+/// timeline for rounds that have no predictable deadline, or whose window is
+/// not a pre-roll window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct LiveKey {
+    trigger: Handle,
+    version: u64,
+    feed: u32,
+}
+
+/// The sampling specification of one feed, as it was when its block was
+/// planned. A block is sampled with this, whatever the configuration says
+/// when the frames are in.
+#[derive(Debug, Clone, PartialEq)]
+struct FeedSnapshot {
+    /// Configuration version the feed was read at.
+    version: u64,
+    /// Physical-pixel region the captures of the feed were requested for.
+    requested: Option<Roi>,
+    /// The feed as the timeline samples it.
+    spec: timeline::FeedSpec,
+    /// The formats the encoder is asked for.
+    encodings: Vec<Encoding>,
+}
+
+/// An encoding name the media module does not know.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnknownEncoding(pub String);
+
+impl std::fmt::Display for UnknownEncoding {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "unknown encoding format {:?}", self.0)
+    }
+}
+
+impl std::error::Error for UnknownEncoding {}
+
+struct EncodeJob {
+    key: BlockKey,
+    frames: Vec<Arc<StoredFrame>>,
+    formats: Vec<Encoding>,
+    params: EncodeParams,
+    events: Vec<InteractionEvent>,
+    scene_generation: u64,
+    geometry: Option<Roi>,
+    dpr: Option<f64>,
+    scale: Option<AdapterScale>,
+    /// What the device reported about the first frame of the block. A block
+    /// whose frames carry no report is not put into the ready store.
+    report: Option<FrameGeometry>,
+    /// The quality the host passes to `encode_jpeg` for this block.
+    quality: u8,
+    missing: Vec<(String, String)>,
+    truncated: bool,
+    planned: usize,
+    filled: usize,
+    complete: bool,
+    duplicates: usize,
+    frame_times_us: Vec<u64>,
+    skipped_formats: Vec<(String, String)>,
+    image_formats: Vec<String>,
+    feed_id: String,
+    prepared_us: u64,
+    snapshot: Arc<FeedSnapshot>,
+}
+
+struct EncodeResult {
+    key: BlockKey,
+    images: Vec<media::frame::EncodedImage>,
+    /// The same images, already JPEG + Base64, as ready blocks. Empty when the
+    /// frames carry no device report.
+    ready: Vec<ReadyBlock>,
+    encoded_on: String,
+    error: Option<String>,
+    feed_id: String,
+    scene_generation: u64,
+    geometry: Option<Roi>,
+    dpr: Option<f64>,
+    scale: Option<AdapterScale>,
+    frames: Vec<u64>,
+    missing: Vec<(String, String)>,
+    truncated: bool,
+    planned: usize,
+    filled: usize,
+    complete: bool,
+    duplicates: usize,
+    frame_times_us: Vec<u64>,
+    skipped_formats: Vec<(String, String)>,
+    image_formats: Vec<String>,
+    prepared_us: u64,
+    formats: Vec<Encoding>,
+    snapshot: Arc<FeedSnapshot>,
+    interaction: u64,
+}
+
+struct EncodeTask {
+    index: usize,
+    format: Encoding,
+    batch: Arc<EncodeBatch>,
+    frames: Vec<Arc<StoredFrame>>,
+    params: EncodeParams,
+    events: Vec<InteractionEvent>,
+    key: BlockKey,
+    report: Option<FrameGeometry>,
+    quality: u8,
+    ids: Vec<u64>,
+    feed_id: String,
+    scene_generation: u64,
+    captured_us: u64,
+    interaction: u64,
+}
+
+struct BatchMeta {
+    key: BlockKey,
+    formats: Vec<Encoding>,
+    scene_generation: u64,
+    geometry: Option<Roi>,
+    dpr: Option<f64>,
+    scale: Option<AdapterScale>,
+    missing: Vec<(String, String)>,
+    truncated: bool,
+    planned: usize,
+    filled: usize,
+    complete: bool,
+    duplicates: usize,
+    frame_times_us: Vec<u64>,
+    skipped_formats: Vec<(String, String)>,
+    image_formats: Vec<String>,
+    feed_id: String,
+    prepared_us: u64,
+    ids: Vec<u64>,
+    snapshot: Arc<FeedSnapshot>,
+    interaction: u64,
+}
+
+struct BatchState {
+    outcomes: Vec<Option<FormatOutcome>>,
+    meta: Option<BatchMeta>,
+}
+
+/// All formats of one submitted block. Each format is one work item on the
+/// pool; the worker that completes the last format hands the merged result to
+/// the host. This uses the configured pool threads (including the second one
+/// while the first is busy) without creating a thread per block.
+struct EncodeBatch {
+    state: Mutex<BatchState>,
+    remaining: AtomicUsize,
+    results: Sender<EncodeResult>,
+    wake: Option<Arc<dyn Fn() + Send + Sync>>,
+}
+
+impl EncodeBatch {
+    fn finish(&self, index: usize, outcome: FormatOutcome) {
+        let finished = {
+            let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            state.outcomes[index] = Some(outcome);
+            self.remaining.fetch_sub(1, Ordering::AcqRel) == 1
+        };
+        if !finished {
+            return;
+        }
+        let (outcomes, meta) = {
+            let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            (
+                std::mem::take(&mut state.outcomes),
+                state.meta.take().expect("the last format takes the batch metadata"),
+            )
+        };
+        let encoded_on = std::thread::current().name().unwrap_or("unnamed").to_owned();
+        let result = merge_outcomes(meta, outcomes, encoded_on);
+        if self.results.send(result).is_ok() {
+            if let Some(wake) = &self.wake {
+                wake();
+            }
+        }
+    }
+}
+
+/// A small pool of encoder threads. Encoding never runs on the host thread.
+pub struct EncodePool {
+    jobs: Sender<EncodeTask>,
+    /// Dedicated lane for tiny reply-driven blocks: never shares FIFO with a
+    /// slow/large general job, even when `preroll.encode_threads == 1`.
+    tiny_jobs: Sender<EncodeTask>,
+    results: Receiver<EncodeResult>,
+    results_tx: Sender<EncodeResult>,
+    wake: Option<Arc<dyn Fn() + Send + Sync>>,
+    threads: Vec<JoinHandle<()>>,
+    tiny_thread: Option<JoinHandle<()>>,
+    /// Threads this pool joined when it was dropped. Shared with the pre-roll
+    /// that owns the pool, so an owner can be told what was reclaimed.
+    joined: Arc<AtomicUsize>,
+}
+
+/// Encoder threads started since the process began, and encoder threads
+/// joined. A host that never submits an encode starts none; a host whose
+/// pool is persistent starts them once and joins them when it is dropped.
+static ENCODE_THREADS_STARTED: AtomicUsize = AtomicUsize::new(0);
+static ENCODE_THREADS_JOINED: AtomicUsize = AtomicUsize::new(0);
+
+/// Encoder threads started since the process began.
+pub fn encode_threads_started() -> usize {
+    ENCODE_THREADS_STARTED.load(Ordering::Relaxed)
+}
+
+/// Encoder threads joined since the process began.
+pub fn encode_threads_joined() -> usize {
+    ENCODE_THREADS_JOINED.load(Ordering::Relaxed)
+}
+
+impl EncodePool {
+    pub fn new(threads: usize) -> Self {
+        Self::with_counter(threads, Arc::new(AtomicUsize::new(0)), None)
+    }
+
+    /// The same pool, counting its joins in `joined` and waking the host's
+    /// loop after every result it hands over.
+    pub fn with_counter(
+        threads: usize,
+        joined: Arc<AtomicUsize>,
+        wake: Option<Arc<dyn Fn() + Send + Sync>>,
+    ) -> Self {
+        let (jobs, job_rx) = channel::<EncodeTask>();
+        let (tiny_jobs, tiny_job_rx) = channel::<EncodeTask>();
+        let (result_tx, results) = channel::<EncodeResult>();
+        let shared = Arc::new(Mutex::new(job_rx));
+        // Warm-start barrier: the constructor returns only after every worker
+        // thread has actually started. Pool prewarming runs during the capture
+        // request step, so this scheduling cost is outside the reply->prepared
+        // latency window and the workers are already schedulable when the job
+        // arrives.
+        let ready = Arc::new((Mutex::new(0usize), std::sync::Condvar::new()));
+        let mut handles = Vec::new();
+        for index in 0..threads.max(1) {
+            let shared = shared.clone();
+            let ready = ready.clone();
+            let spawned = std::thread::Builder::new()
+                .name(format!("hr-encode-{index}"))
+                .spawn(move || {
+                    {
+                        let (lock, cv) = &*ready;
+                        let mut started = lock.lock().unwrap_or_else(PoisonError::into_inner);
+                        *started += 1;
+                        cv.notify_all();
+                    }
+                    loop {
+                        let task = {
+                            let guard = shared.lock().unwrap_or_else(PoisonError::into_inner);
+                            guard.recv()
+                        };
+                        let Ok(task) = task else { break };
+                        let batch = task.batch.clone();
+                        let format_index = task.index;
+                        let outcome = run_format(task);
+                        batch.finish(format_index, outcome);
+                    }
+                });
+            if let Ok(handle) = spawned {
+                ENCODE_THREADS_STARTED.fetch_add(1, Ordering::Relaxed);
+                handles.push(handle);
+            }
+        }
+        let tiny_thread = {
+            let tiny_ready = ready.clone();
+            std::thread::Builder::new()
+                .name("hr-encode-tiny-0".to_owned())
+                .spawn(move || {
+                    {
+                        let (lock, cv) = &*tiny_ready;
+                        let mut started = lock.lock().unwrap_or_else(PoisonError::into_inner);
+                        *started += 1;
+                        cv.notify_all();
+                    }
+                    loop {
+                        let Ok(task) = tiny_job_rx.recv() else { break };
+                        let batch = task.batch.clone();
+                        let format_index = task.index;
+                        let outcome = run_format(task);
+                        batch.finish(format_index, outcome);
+                    }
+                })
+                .ok()
+        };
+        if tiny_thread.is_some() {
+            ENCODE_THREADS_STARTED.fetch_add(1, Ordering::Relaxed);
+        }
+        let ready_target = handles.len() + usize::from(tiny_thread.is_some());
+        {
+            let (lock, cv) = &*ready;
+            let started = lock.lock().unwrap_or_else(PoisonError::into_inner);
+            let _started = cv.wait_while(started, |count| *count < ready_target)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+        Self {
+            jobs,
+            tiny_jobs,
+            results,
+            results_tx: result_tx,
+            wake,
+            threads: handles,
+            tiny_thread,
+            joined,
+        }
+    }
+
+    fn submit(&self, job: EncodeJob) -> bool {
+        self.submit_to(job, false)
+    }
+
+    /// Tiny reply-driven blocks use the dedicated lane, never the general FIFO.
+    fn submit_tiny(&self, job: EncodeJob) -> bool {
+        self.submit_to(job, true)
+    }
+
+    fn submit_to(&self, job: EncodeJob, tiny: bool) -> bool {
+        let EncodeJob {
+            key, frames, formats, params, events, scene_generation, geometry, dpr, scale, report, quality,
+            missing, truncated, planned, filled, complete, duplicates, frame_times_us, skipped_formats,
+            image_formats, feed_id, prepared_us, snapshot,
+        } = job;
+        let ids: Vec<u64> = frames.iter().map(|frame| frame.id).collect();
+        let captured_us = frames.last().map(|frame| frame.captured_us).unwrap_or(0);
+        let interaction = if formats.contains(&Encoding::Glyph) {
+            PreRoll::interaction_fingerprint(&events, captured_us)
+        } else {
+            0
+        };
+        let meta = BatchMeta {
+            key, formats: formats.clone(), scene_generation, geometry, dpr, scale, missing, truncated,
+            planned, filled, complete, duplicates, frame_times_us, skipped_formats, image_formats,
+            feed_id: feed_id.clone(), prepared_us, ids: ids.clone(), snapshot, interaction,
+        };
+        if formats.is_empty() {
+            let encoded_on = std::thread::current().name().unwrap_or("host").to_owned();
+            let result = merge_outcomes(meta, Vec::new(), encoded_on);
+            if self.results_tx.send(result).is_ok() {
+                if let Some(wake) = &self.wake {
+                    wake();
+                }
+                return true;
+            }
+            return false;
+        }
+        let batch = Arc::new(EncodeBatch {
+            state: Mutex::new(BatchState {
+                outcomes: (0..formats.len()).map(|_| None).collect(),
+                meta: Some(meta),
+            }),
+            remaining: AtomicUsize::new(formats.len()),
+            results: self.results_tx.clone(),
+            wake: self.wake.clone(),
+        });
+        for (index, &format) in formats.iter().enumerate() {
+            let task = EncodeTask {
+                index,
+                format,
+                batch: batch.clone(),
+                frames: frames.clone(),
+                params: params.clone(),
+                events: events.clone(),
+                key,
+                report: report.clone(),
+                quality,
+                ids: ids.clone(),
+                feed_id: feed_id.clone(),
+                scene_generation,
+                captured_us,
+                interaction,
+            };
+            let sent = if tiny { self.tiny_jobs.send(task) } else { self.jobs.send(task) };
+            if sent.is_err() {
+                return false;
+            }
+        }
+        true
+    }
+
+    fn poll(&self) -> Vec<EncodeResult> {
+        let mut out = Vec::new();
+        while let Ok(result) = self.results.try_recv() {
+            out.push(result);
+        }
+        out
+    }
+}
+
+impl Drop for EncodePool {
+    fn drop(&mut self) {
+        // Dropping the sender ends every worker; the pool joins them.
+        let (dead, _) = channel::<EncodeTask>();
+        let _ = std::mem::replace(&mut self.jobs, dead.clone());
+        let _ = std::mem::replace(&mut self.tiny_jobs, dead);
+        if let Some(thread) = self.tiny_thread.take() {
+            ENCODE_THREADS_JOINED.fetch_add(1, Ordering::Relaxed);
+            let _ = thread.join();
+        }
+        for thread in self.threads.drain(..) {
+            ENCODE_THREADS_JOINED.fetch_add(1, Ordering::Relaxed);
+            self.joined.fetch_add(1, Ordering::Relaxed);
+            let _ = thread.join();
+        }
+    }
+}
+
+/// Encoder parameter tag stored on `ReadyBlock` as provenance (the JPEG layout
+/// changed from 4:4:4 to 4:2:0 at quality >= 90). Bump it when the algorithm
+/// or its parameters change so diagnostics can tell which builder produced a
+/// payload. It is **not** part of `ReadyKey`; `ReadyStore::insert/get/is_stale`
+/// do not read it and changing this constant does not invalidate running
+/// blocks. `ReadyStore` is in-process memory owned by one `Host`: a new Host
+/// (and a restarted process running a new binary) starts empty, and within a
+/// process this compile-time constant cannot produce mixed old/new layouts.
+/// `Invalidation::All` remains the explicit emergency-stop/clear path; there
+/// is no runtime migration or version-triggered eviction of old blocks.
+const ENCODER_VERSION: u32 = 2;
+
+/// The one place a ready key is built. `report` is what the device reported
+/// about the first frame of the block; `format` is one name of the block's
+/// formats; `quality` is the value passed to `encode_jpeg`.
+#[allow(clippy::too_many_arguments)]
+fn key_of_parts(
+    trigger: Handle,
+    version: u64,
+    feed_id: &str,
+    ids: &[u64],
+    report: &FrameGeometry,
+    format: &str,
+    quality: u8,
+    scene: u64,
+    interaction: u64,
+) -> Option<ReadyKey> {
+    Some(ReadyKey {
+        trigger,
+        version,
+        feed_id: Arc::from(feed_id),
+        frame_generation: frame_generation(ids),
+        geometry: ready_geometry(report)?,
+        format: Format::from_str(format).ok()?,
+        quality,
+        scene,
+        interaction,
+    })
+}
+
+/// The geometry part of a ready key, from what the device reported.
+fn ready_geometry(report: &FrameGeometry) -> Option<Geometry> {
+    Some(Geometry::new(
+        Region::from(report.region),
+        report.origin_dev,
+        match report.scale {
+            AdapterScale::Device => Scale::Device,
+            AdapterScale::Css => Scale::Css,
+        },
+        Dpr::new(report.dpr)?,
+        report.size,
+    ))
+}
+
+/// The ready geometry of a feed that now expects `expected`: the device's own
+/// report with the region the feed asks for. Used to drop ready blocks of a
+/// feed whose region no longer matches what a round expects.
+fn expected_ready_geometry(report: &FrameGeometry, expected: Roi) -> Option<Geometry> {
+    Some(Geometry::new(
+        Region::from(expected),
+        report.origin_dev,
+        match report.scale {
+            AdapterScale::Device => Scale::Device,
+            AdapterScale::Css => Scale::Css,
+        },
+        Dpr::new(report.dpr)?,
+        report.size,
+    ))
+}
+
+/// The key of one image of a prepared block, from the block itself.
+pub fn key_of(
+    block: &PreparedBlock,
+    report: &FrameGeometry,
+    format: &str,
+    quality: u8,
+) -> Option<ReadyKey> {
+    key_of_parts(
+        block.trigger,
+        block.version,
+        &block.feed_id,
+        &block.frames,
+        report,
+        format,
+        quality,
+        block.scene_generation,
+        // Only a glyph image depends on events. Raw and the other formats of
+        // a mixed block keep fingerprint 0 and their ready cache untouched.
+        if format == Encoding::Glyph.name() {
+            block.interaction
+        } else {
+            0
+        },
+    )
+}
+
+/// The ready block of one encoded image: JPEG + Base64, made on the encoder
+/// thread.
+#[allow(clippy::too_many_arguments)]
+fn ready_block(
+    key: &BlockKey,
+    feed_id: &str,
+    ids: &[u64],
+    report: &FrameGeometry,
+    image: &media::frame::EncodedImage,
+    format: Encoding,
+    quality: u8,
+    scene_generation: u64,
+    captured_us: u64,
+    interaction: u64,
+) -> Result<ReadyBlock, String> {
+    let jpeg = media::codec::encode_jpeg(&image.pixels, image.width, image.height, quality)
+        .map_err(|cause| format!("{cause:?}"))?;
+    let url = format!(
+        "data:image/jpeg;base64,{}",
+        crate::adapter::base64_encode(&jpeg)
+    );
+    let ready_key = key_of_parts(
+        key.trigger,
+        key.version,
+        feed_id,
+        ids,
+        report,
+        format.name(),
+        quality,
+        scene_generation,
+        interaction,
+    )
+    .ok_or_else(|| format!("the ready key of format {} is not usable", format.name()))?;
+    ReadyBlock::new(
+        ready_key,
+        FrameKind::Planned,
+        Payload::Field(Arc::from(url)),
+        [key.trigger],
+        captured_us,
+        key.deadline_us,
+        ENCODER_VERSION,
+    )
+    .map_err(|cause| cause.to_string())
+}
+
+/// Result of one requested format in an encoder job.
+enum FormatOutcome {
+    Done {
+        image: media::frame::EncodedImage,
+        ready: Option<ReadyBlock>,
+        name: &'static str,
+    },
+    Skipped { name: &'static str, reason: String },
+    Failed(String),
+}
+
+fn run_format(task: EncodeTask) -> FormatOutcome {
+    let EncodeTask {
+        format, frames, params, events, key, report, quality, ids, feed_id, scene_generation,
+        captured_us, interaction, ..
+    } = task;
+    // Decode/borrow this format's frames on this worker; stored raw frames are
+    // borrowed, so no RGBA clone is needed before validation/encoding.
+    let mut pixel_buffers: Vec<std::borrow::Cow<'_, [u8]>> = Vec::with_capacity(frames.len());
+    for frame in &frames {
+        match media::codec::rgba8(frame) {
+            Ok(pixels) => pixel_buffers.push(pixels),
+            Err(cause) => return FormatOutcome::Failed(format!("{cause:?}")),
+        }
+    }
+    let views: Vec<FrameView<'_>> = frames
+        .iter()
+        .zip(pixel_buffers.iter())
+        .filter_map(|(frame, pixels)| {
+            FrameView::new(frame.width, frame.height, pixels.as_ref(), frame.captured_us, frame.sequence)
+        })
+        .collect();
+    let request = EncodeRequest {
+        frames: &views,
+        format,
+        params,
+        events: &events,
+    };
+    match media::encode::encode(&request) {
+        Ok(image) => {
+            // Still on an encoder worker: the JPEG and the Base64 of the request
+            // URL are made here, so the host thread never does them for a block
+            // that was prepared in time.
+            let ready = report.as_ref().and_then(|report| {
+                ready_block(
+                    &key,
+                    &feed_id,
+                    &ids,
+                    report,
+                    &image,
+                    format,
+                    quality,
+                    scene_generation,
+                    captured_us,
+                    if format == Encoding::Glyph { interaction } else { 0 },
+                )
+                .ok()
+            });
+            FormatOutcome::Done {
+                image,
+                ready,
+                name: format.name(),
+            }
+        }
+        // One dynamic format that asks for more frames than the window offers
+        // is reported on its own; the other formats of the same feed stay usable.
+        Err(cause @ media::encode::EncodeError::TooFewFrames { .. }) => FormatOutcome::Skipped {
+            name: format.name(),
+            reason: format!("{cause:?}: {cause}"),
+        },
+        Err(cause) => FormatOutcome::Failed(format!("{cause}")),
+    }
+}
+
+/// Merge per-format outcomes in configuration order, exactly like the former
+/// sequential loop: the first fatal format ends assembly and keeps only the
+/// images/ready blocks of earlier formats.
+fn merge_outcomes(meta: BatchMeta, outcomes: Vec<Option<FormatOutcome>>, encoded_on: String) -> EncodeResult {
+    let BatchMeta {
+        key, formats, scene_generation, geometry, dpr, scale, missing, truncated, planned, filled,
+        complete, duplicates, frame_times_us, skipped_formats, image_formats, feed_id, prepared_us,
+        ids, snapshot, interaction,
+    } = meta;
+    let mut images = Vec::new();
+    let mut ready = Vec::new();
+    let mut error = None;
+    let mut skipped_formats = skipped_formats;
+    let mut image_formats = image_formats;
+    for (index, outcome) in outcomes.into_iter().enumerate() {
+        match outcome {
+            Some(FormatOutcome::Done { image, ready: made, name }) => {
+                if let Some(block) = made {
+                    ready.push(block);
+                }
+                // A block that could not be built is no loss: the image itself
+                // is sound, the block is delivered without a ready entry and the
+                // host encodes it.
+                images.push(image);
+                image_formats.push(name.to_owned());
+            }
+            Some(FormatOutcome::Skipped { name, reason }) => skipped_formats.push((name.to_owned(), reason)),
+            Some(FormatOutcome::Failed(cause)) => {
+                error = Some(cause);
+                break;
+            }
+            None => {
+                error = Some(format!("encoder returned no outcome for format {index}"));
+                break;
+            }
+        }
+    }
+    EncodeResult {
+        key,
+        images,
+        ready,
+        encoded_on,
+        error,
+        feed_id,
+        scene_generation,
+        geometry,
+        dpr,
+        scale,
+        frames: ids,
+        missing,
+        truncated,
+        planned,
+        filled,
+        complete,
+        duplicates,
+        frame_times_us,
+        skipped_formats,
+        image_formats,
+        prepared_us,
+        formats,
+        snapshot,
+        interaction,
+    }
+}
+
+/// Pixel-format work units below which a submitted block is tiny: the
+/// reply-driven same-instant wait may finish it before returning. Units are
+/// `sum(frame pixels) * formats`; 64x48 x 11 frames x raw+flow = 67,584 < budget.
+const TINY_ENCODE_UNITS: u64 = 128 * 1024;
+
+/// Overflow-safe tiny classification. Any checked pixel/format overflow is
+/// non-tiny (never wraps into a false tiny classification; no panic).
+fn encode_work_is_tiny(frames: &[Arc<StoredFrame>], formats: usize) -> bool {
+    let mut units = 0u64;
+    for frame in frames {
+        let Some(pixels) = u64::from(frame.width).checked_mul(u64::from(frame.height)) else { return false; };
+        let Some(next) = units.checked_add(pixels) else { return false; };
+        units = next;
+    }
+    units
+        .checked_mul(formats as u64)
+        .is_some_and(|total| total <= TINY_ENCODE_UNITS)
+}
+
+/// The pre-roll state of one host.
+pub struct PreRoll {
+    config: PreRollConfig,
+    frames: Arc<FrameStore>,
+    timeline: Timeline,
+    slots: Vec<Slot>,
+    /// Blocks whose encodes were submitted.
+    submitted: Vec<BlockKey>,
+    /// Blocks handed to the encoder whose result has not been collected yet.
+    inflight: HashSet<BlockKey>,
+    /// Submitted tiny jobs whose result has not been collected yet. The
+    /// deterministic same-instant finish waits only on this set, not on slow
+    /// jobs or pending capture tickets.
+    tiny_inflight: HashSet<BlockKey>,
+    /// Blocks that were handled without an encode: a reader that lost VIEW, or
+    /// a specification that is gone.
+    skipped: HashSet<BlockKey>,
+    prepared: Vec<PreparedBlock>,
+    /// The encoder threads, created by the first block that is submitted and
+    /// kept for the life of the host. A host that never encodes — no capture
+    /// feed, no pre-roll window, nothing planned — starts no thread, and a
+    /// host that does encode starts them once, not once per step.
+    pool: Option<EncodePool>,
+    /// How many times this pre-roll created an encoder pool. One for a host
+    /// that encodes; zero for a host that never does.
+    pools_created: usize,
+    /// True when the pool was only warmed after its block's final capture
+    /// ticket was issued and no block has been submitted yet. An emergency
+    /// stop/clear before any submission discards that unused prewarm and
+    /// rolls the logical pool count back, so a host that never encoded still
+    /// ends with no encoder pool (old no-pool-on-estop invariant).
+    prewarmed_unused: bool,
+    /// Threads the pool joined when it was dropped. The pool is reclaimed
+    /// with the host, never by a step, an emergency stop or a scene change.
+    pool_joined: Arc<AtomicUsize>,
+    next_frame: u64,
+    /// Every stored frame, shared. The timeline owns a copy; programs and
+    /// encoder jobs only clone the pointer.
+    shared: HashMap<u64, Arc<StoredFrame>>,
+    /// The newest frame, shared with program threads. Published once per
+    /// frame, never copied per step.
+    latest: Option<Arc<StoredFrame>>,
+    /// The id of the frame the host last published to program threads.
+    published: Option<u64>,
+    /// Scene generation the stored frames belong to.
+    generation: u64,
+    /// Frames the host received but could not store, oldest first.
+    dropped: VecDeque<(u32, String)>,
+    /// The specification every planned block is sampled with.
+    specs: HashMap<BlockKey, Arc<FeedSnapshot>>,
+    /// Planned blocks whose feed names an encoding the media module does not
+    /// know. Reported once, never captured for.
+    unusable: HashSet<BlockKey>,
+    /// What the device reported about a stored frame, by frame id.
+    reported: HashMap<u64, FrameGeometry>,
+    /// Stored frames whose device reported no geometry.
+    unknown: HashSet<u64>,
+    /// The reserved region of every unknown-geometry bucket, by owner.
+    buckets: HashMap<BucketKey, i32>,
+    /// How many buckets were ever reserved.
+    bucket_seq: u64,
+    /// The host's own stop handle: the encoder pool wakes it when a result is
+    /// ready to be collected. `None` for the inert object a step takes out.
+    wake: Option<super::StopHandle>,
+    /// Blocks whose JPEG and Base64 the encoder pool already made, keyed by
+    /// everything that isolates them (`docs/READY-BLOCKS.md`).
+    ready: ReadyStore,
+    /// Triggers that have a ready block, so that a reader which lost VIEW can
+    /// be dropped from the store even when no configuration event says so.
+    ready_readers: HashSet<Handle>,
+    /// The next sampling instant of every continuous feed stream.
+    live_due: HashMap<LiveKey, u64>,
+    /// The view reservation token whose plans are currently held, per Trigger.
+    /// A token change drops every slot, snapshot, prepared block and ready block
+    /// of the reserved `VIEW_FEED_ID` for that Trigger before re-planning.
+    view_seen: HashMap<Handle, u64>,
+    /// Trusted interaction observations (adapter user input, voice spans),
+    /// oldest first. Read only when a `glyph` image is built for a reader
+    /// that holds VIEW; coordinates are mapped to that image's geometry.
+    interactions: VecDeque<RecordedInteraction>,
+    /// Last pointer position and the scene generation it was observed in.
+    /// A key event has no coordinates of its own and anchors its badge here.
+    last_pointer: Option<(u64, f64, f64)>,
+    /// Host instant at which the last pre-roll capture reply was ingested.
+    /// Used only to keep the tiny fast-finish grace on reply-driven blocks.
+    last_ingest_us: Option<u64>,
+}
+
+impl Default for PreRoll {
+    fn default() -> Self {
+        Self::new(
+            crate::host::config::HostConfig::default(),
+            Arc::new(FrameStore::new()),
+            None,
+        )
+    }
+}
+
+impl PreRoll {
+    pub fn new(
+        config: crate::host::config::HostConfig,
+        frames: Arc<FrameStore>,
+        wake: Option<super::StopHandle>,
+    ) -> Self {
+        let ready_capacity = config.preroll.capacity_bytes;
+        Self {
+            config: config.preroll,
+            frames,
+            timeline: Timeline::new(config.preroll.capacity_bytes, config.preroll.retention_us),
+            slots: Vec::new(),
+            submitted: Vec::new(),
+            inflight: HashSet::new(),
+            tiny_inflight: HashSet::new(),
+            skipped: HashSet::new(),
+            prepared: Vec::new(),
+            pool: None,
+            pools_created: 0,
+            prewarmed_unused: false,
+            pool_joined: Arc::new(AtomicUsize::new(0)),
+            next_frame: 0,
+            shared: HashMap::new(),
+            latest: None,
+            published: None,
+            generation: 0,
+            dropped: VecDeque::new(),
+            specs: HashMap::new(),
+            unusable: HashSet::new(),
+            reported: HashMap::new(),
+            unknown: HashSet::new(),
+            buckets: HashMap::new(),
+            bucket_seq: 0,
+            wake,
+            ready: ReadyStore::new(ready_capacity),
+            ready_readers: HashSet::new(),
+            live_due: HashMap::new(),
+            view_seen: HashMap::new(),
+            interactions: VecDeque::new(),
+            last_pointer: None,
+            last_ingest_us: None,
+        }
+    }
+
+    /// Drop everything planned, prepared and stored. An emergency stop leaves
+    /// no capture behind. The encoder pool stays: its threads are idle, and
+    /// the host reclaims them when it is dropped.
+    pub fn clear(&mut self) {
+        if self.prewarmed_unused && self.submitted.is_empty() {
+            // Drop and join the unused warm pool; nothing was ever encoded.
+            self.pool = None;
+            self.pools_created = 0;
+        }
+        self.prewarmed_unused = false;
+        self.slots.clear();
+        self.submitted.clear();
+        self.inflight.clear();
+        self.tiny_inflight.clear();
+        self.skipped.clear();
+        self.prepared.clear();
+        self.shared.clear();
+        self.latest = None;
+        self.published = None;
+        self.frames.clear();
+        self.specs.clear();
+        self.unusable.clear();
+        self.reported.clear();
+        self.unknown.clear();
+        self.buckets.clear();
+        self.ready.invalidate(Invalidation::All);
+        self.ready_readers.clear();
+        self.live_due.clear();
+        self.view_seen.clear();
+        self.interactions.clear();
+        self.last_pointer = None;
+        self.last_ingest_us = None;
+    }
+
+    /// Forget what can no longer be used: slots of a deadline that has passed,
+    /// of a Trigger that stopped firing or was taken out of service, and
+    /// prepared blocks older than the retention window.
+    fn gc(&mut self, host: &Host, now: u64) {
+        let retention = self.config.retention_us;
+        // Ready blocks live as long as prepared blocks do.
+        self.ready.invalidate(Invalidation::Expired {
+            now_us: now.saturating_sub(retention),
+        });
+        let slots = std::mem::take(&mut self.slots);
+        self.slots = slots
+            .into_iter()
+            .filter(|slot| {
+                let live = host.kernel().config(slot.trigger).is_some();
+                if slot.live {
+                    // A live sampling instant lives only until its reply (or
+                    // timeout) settles it; it is not a prepared block.
+                    return (live || slot.ticket.is_some())
+                        && (slot.ticket.is_some() || !slot.settled);
+                }
+                let kept = slot.deadline_us.saturating_add(retention) >= now;
+                let firing = host.kernel().next_due_us(slot.trigger).is_some()
+                    || slot.settled
+                    || slot.ticket.is_some()
+                    || slot.rearm;
+                // A capture already on the wire is awaited even when its
+                // Trigger retires meanwhile; its reply or the reply timeout
+                // settles it and reports the result.
+                let keep = kept && ((live && firing) || slot.ticket.is_some());
+                if !keep && slot.rearm {
+                    // The instant was waiting for a second capture that will
+                    // not come: say so instead of dropping it silently.
+                    host.bus().emit(
+                        now,
+                        EventKind::FrameMissing,
+                        Some(slot.trigger),
+                        None,
+                        json!({
+                            "feed": slot.feed,
+                            "instant_us": slot.instant_us,
+                            "deadline_us": slot.deadline_us,
+                            "reason": "the late instant was not captured again",
+                            "remedy": "kept for the next round",
+                        }),
+                    );
+                }
+                keep
+            })
+            .collect();
+        let submitted = std::mem::take(&mut self.submitted);
+        self.submitted = submitted
+            .into_iter()
+            .filter(|key| key.deadline_us.saturating_add(retention) >= now)
+            .collect();
+        self.skipped
+            .retain(|key| key.deadline_us.saturating_add(retention) >= now);
+        let prepared = std::mem::take(&mut self.prepared);
+        self.prepared = prepared
+            .into_iter()
+            .filter(|block| block.deadline_us.saturating_add(retention) >= now)
+            .collect();
+        self.specs
+            .retain(|key, _| key.deadline_us.saturating_add(retention) >= now);
+        self.unusable
+            .retain(|key| key.deadline_us.saturating_add(retention) >= now);
+        self.buckets
+            .retain(|key, _| host.kernel().config(key.trigger).is_some());
+        let expired = self.timeline.expire(now);
+        let _ = expired;
+        // Frames the timeline dropped are no longer shared either.
+        let live: HashSet<u64> = self.timeline.frames().map(|frame| frame.id).collect();
+        self.shared.retain(|id, _| live.contains(id));
+        self.reported.retain(|id, _| live.contains(id));
+        self.unknown.retain(|id| live.contains(id));
+        // Interaction observations older than the frame retention can never
+        // fall inside a glyph window of a stored frame again.
+        let keep_interactions = retention.saturating_add(2_000_000);
+        self.interactions
+            .retain(|record| record.at_us.saturating_add(keep_interactions) >= now);
+        self.last_pointer = self
+            .last_pointer
+            .filter(|(scene, _, _)| *scene == self.generation);
+    }
+
+    pub fn timeline(&self) -> &Timeline {
+        &self.timeline
+    }
+
+    pub fn prepared(&self) -> &[PreparedBlock] {
+        &self.prepared
+    }
+
+    /// What the device reported about a stored frame. `None` for a frame whose
+    /// device reported no geometry, and for an id the timeline does not hold.
+    pub fn frame_geometry(&self, id: u64) -> Option<&FrameGeometry> {
+        self.reported.get(&id)
+    }
+
+    /// Whether a stored frame carries no device-reported geometry.
+    pub fn geometry_is_unknown(&self, id: u64) -> bool {
+        self.unknown.contains(&id)
+    }
+
+    /// Host instant of the most recently ingested pre-roll capture reply.
+    pub fn last_ingest_us(&self) -> Option<u64> {
+        self.last_ingest_us
+    }
+
+    /// Tiny encoder jobs still outstanding (the deterministic fast-finish set).
+    pub fn tiny_inflight(&self) -> usize {
+        self.tiny_inflight.len()
+    }
+
+    /// How many capture instants are planned right now.
+    pub fn planned(&self) -> usize {
+        self.slots.len()
+    }
+
+    /// How many blocks were handed to the encoder.
+    pub fn submitted(&self) -> usize {
+        self.submitted.len()
+    }
+
+    /// Work in flight at this instant: capture requests still waiting for a
+    /// reply plus blocks handed to the encoder whose result has not arrived.
+    /// Reported when the host stops so in-flight work is counted separately.
+    pub fn inflight(&self) -> usize {
+        self.slots.iter().filter(|slot| slot.ticket.is_some()).count() + self.inflight.len()
+    }
+
+    /// How many times this pre-roll created an encoder pool.
+    pub fn pools_created(&self) -> usize {
+        self.pools_created
+    }
+
+    /// Encoder threads this pre-roll currently owns. Zero until the first
+    /// block is submitted.
+    pub fn pool_threads(&self) -> usize {
+        self.pool.as_ref().map_or(0, |pool| pool.threads.len())
+    }
+
+    /// The ready block of one image of a prepared block, for `reader`.
+    pub fn ready_get(&mut self, key: &ReadyKey, reader: Handle) -> Option<Arc<ReadyBlock>> {
+        self.ready.get(key, reader)
+    }
+
+    /// Drop ready blocks for a reason the host observed outside the pre-roll:
+    /// a configuration version that changed, a reader that lost VIEW.
+    pub fn ready_invalidate(&mut self, reason: Invalidation) -> usize {
+        self.ready.invalidate(reason)
+    }
+
+    /// What the ready store holds and what it has done.
+    pub fn ready_stats(&self) -> crate::media::ready::Stats {
+        self.ready.stats()
+    }
+
+    /// Encoder threads this pre-roll's pool joined when it was dropped. Zero
+    /// while the host owns the pool.
+    pub fn pool_joined(&self) -> usize {
+        self.pool_joined.load(Ordering::Relaxed)
+    }
+
+    /// The counter behind [`PreRoll::pool_joined`], for an owner that has to
+    /// read it after the pre-roll itself is gone.
+    pub fn pool_joined_counter(&self) -> Arc<AtomicUsize> {
+        self.pool_joined.clone()
+    }
+
+    /// Plan the captures of every trigger whose deadline is known. Planning
+    /// does not touch the device; it only records which instants need a frame
+    /// and which specification the block they belong to is sampled with.
+    /// Drop everything planned, prepared or ready for the reserved view feed of
+    /// one Trigger. No other feed or Trigger is touched.
+    fn purge_view(&mut self, trigger: Handle) {
+        let feed = crate::prompt::VIEW_FEED_ID;
+        let feed_id = feed.to_string();
+        self.slots.retain(|slot| !(slot.trigger == trigger && slot.feed == feed));
+        self.submitted
+            .retain(|key| !(key.trigger == trigger && key.feed == feed));
+        self.skipped
+            .retain(|key| !(key.trigger == trigger && key.feed == feed));
+        self.unusable
+            .retain(|key| !(key.trigger == trigger && key.feed == feed));
+        self.prepared
+            .retain(|block| !(block.trigger == trigger && block.feed_id == feed_id));
+        self.specs
+            .retain(|key, _| !(key.trigger == trigger && key.feed == feed));
+        self.live_due
+            .retain(|key, _| !(key.trigger == trigger && key.feed == feed));
+        let id: Arc<str> = Arc::from(feed_id.as_str());
+        self.ready.invalidate(Invalidation::Feed { trigger, feed_id: id });
+    }
+
+    /// Keep the per-Trigger view plans aligned with the host's current armed
+    /// view token. A replaced, expired or revoked view drops only its own
+    /// view feed's slots, snapshots, prepared and ready blocks.
+    fn sync_view_tokens(&mut self, host: &Host) {
+        let handles: Vec<Handle> = self.view_seen.keys().copied().collect();
+        for handle in handles {
+            let desired = host.pending_view(handle).map(|view| view.token);
+            if self.view_seen.get(&handle).copied() != desired {
+                self.purge_view(handle);
+                match desired {
+                    Some(token) => {
+                        self.view_seen.insert(handle, token);
+                    }
+                    None => {
+                        self.view_seen.remove(&handle);
+                    }
+                }
+            }
+        }
+        for handle in host.live_handles() {
+            if let Some(view) = host.pending_view(handle)
+                && !self.view_seen.contains_key(&handle)
+            {
+                self.purge_view(handle);
+                self.view_seen.insert(handle, view.token);
+            }
+        }
+    }
+
+    pub fn plan(&mut self, host: &Host, now: u64) {
+        self.sync_view_tokens(host);
+        let scene = host.scene();
+        let Some(viewport) = scene.viewport_roi() else {
+            return;
+        };
+        self.timeline.set_viewport(viewport, scene.dpr());
+        let mut live_keep: HashSet<LiveKey> = HashSet::new();
+        for handle in host.live_handles() {
+            let Some(config) = host.kernel().config(handle) else {
+                continue;
+            };
+            // A reader without VIEW is not captured for.
+            if !host.kernel().permits(handle, Rights::VIEW) {
+                continue;
+            }
+            // A stopped, paused, exhausted, expired or revoked instance emits
+            // nothing any more: it is not sampled, and its pending wake-ups
+            // expire below.
+            if host.kernel().is_stopped(handle)
+                || host.kernel().state(handle).is_none_or(|state| {
+                    matches!(
+                        state.status().as_str(),
+                        "paused" | "revoked" | "exhausted" | "expired"
+                    )
+                })
+            {
+                continue;
+            }
+            let deadline = host.kernel().next_due_us(handle);
+            // Only event-driven sources have no predictable deadline on
+            // purpose. A periodic or one-shot Trigger whose timer is gone
+            // (stopped, exhausted, expired) is not sampled at all.
+            // FrameChange is event-driven but its local watcher (not the
+            // pre-roll live stream) owns sampling its capture feed. Treating it
+            // as a pre-roll event source would issue a second, JPEG capture
+            // stream every step beside the watcher and starve its replies.
+            let event_driven = !matches!(
+                config.source.kind,
+                crate::contract::config::SourceKind::Once
+                    | crate::contract::config::SourceKind::Periodic
+                    | crate::contract::config::SourceKind::FrameChange
+            );
+            let version = host
+                .kernel()
+                .state(handle)
+                .map(|state| state.version().get())
+                .unwrap_or(1);
+            // The accepted ephemeral view (if any) is planned through exactly
+            // the same window/preroll/live-sampling code as a configured feed,
+            // under the reserved feed id `VIEW_FEED_ID`.
+            let view_feed: Option<ContractFeed> = host
+                .pending_view(handle)
+                .cloned()
+                .filter(|view| {
+                    view.version == version
+                        && view.scene_generation == host.scene().generation
+                        && now < view.expires_at_us
+                        && config.view.enabled
+                        && (config.view.modes.is_empty()
+                            || config.view.modes.iter().any(|m| m == view.spec.mode.name()))
+                        && match (&view.spec.feed.window, deadline) {
+                            (
+                                ContractWindow {
+                                    preroll_ms: Some(_),
+                                    fps: Some(_),
+                                    ..
+                                },
+                                Some(due),
+                            ) => due < view.expires_at_us,
+                            (
+                                ContractWindow {
+                                    preroll_ms: Some(_),
+                                    fps: Some(_),
+                                    ..
+                                },
+                                None,
+                            ) => false,
+                            _ => deadline.is_some() || event_driven,
+                        }
+                })
+                .map(|view| view.spec.feed);
+            let mut feeds: Vec<ContractFeed> = config.capture.feeds.clone();
+            if let Some(feed) = &view_feed {
+                feeds.push(feed.clone());
+            }
+            for feed in &feeds {
+                let ContractWindow {
+                    preroll_ms: Some(preroll_ms),
+                    fps: Some(fps),
+                    ..
+                } = &feed.window
+                else {
+                    // Every other window, and every feed of an event-driven
+                    // Trigger without a deadline, is served by a continuous
+                    // sampling stream into the shared timeline.
+                    if deadline.is_some() || event_driven {
+                        live_keep.insert(LiveKey { trigger: handle, version, feed: feed.id });
+                        self.plan_live_feed(host, handle, version, feed, viewport, now);
+                    }
+                    continue;
+                };
+                let Some(deadline) = deadline else {
+                    if event_driven {
+                        live_keep.insert(LiveKey { trigger: handle, version, feed: feed.id });
+                        self.plan_live_feed(host, handle, version, feed, viewport, now);
+                    }
+                    continue;
+                };
+                let key = BlockKey {
+                    trigger: handle,
+                    version,
+                    deadline_us: deadline,
+                    feed: feed.id,
+                };
+                let snapshot = match self.specs.get(&key) {
+                    Some(snapshot) => snapshot.clone(),
+                    None => match snapshot_of(feed, version, viewport) {
+                        Ok(snapshot) => {
+                            self.unusable.remove(&key);
+                            let snapshot = Arc::new(snapshot);
+                            self.specs.insert(key, snapshot.clone());
+                            snapshot
+                        }
+                        Err(unknown) => {
+                            if self.unusable.insert(key) {
+                                host.bus().emit(
+                                    now,
+                                    EventKind::FrameMissing,
+                                    Some(handle),
+                                    None,
+                                    json!({"feed": feed.id, "reason": unknown.to_string()}),
+                                );
+                            }
+                            continue;
+                        }
+                    },
+                };
+                let geometry = snapshot.requested;
+                let step = step_us(*fps);
+                // A capture is requested early enough for the device to start
+                // sampling at the instant, and never so early that the frame
+                // would fall out of the half period the kernel accepts.
+                let lead_us = self.config.lead_us.min(step / 2);
+                let span = i128::from(*preroll_ms) * 1000;
+                let mut instant = i128::from(deadline);
+                let start = i128::from(deadline) - span;
+                while instant >= start {
+                    let at = u64::try_from(instant).unwrap_or(0);
+                    let known = self.slots.iter().any(|slot| {
+                        slot.trigger == handle
+                            && slot.version == version
+                            && slot.deadline_us == deadline
+                            && slot.feed == feed.id
+                            && slot.instant_us == at
+                    });
+                    if !known {
+                        self.slots.push(Slot {
+                            trigger: handle,
+                            version,
+                            deadline_us: deadline,
+                            feed: feed.id,
+                            instant_us: at,
+                            geometry,
+                            scale: adapter_scale(feed),
+                            lead_us,
+                            ticket: None,
+                            settled: false,
+                            late: false,
+                            remedial: false,
+                            rearm: false,
+                            expected: None,
+                            report: None,
+                            unknown: None,
+                            failure: None,
+                            live: false,
+                        });
+                    }
+                    instant -= i128::from(step);
+                }
+            }
+        }
+        // A stream of an old version, a removed feed or a Trigger that stopped
+        // or lost VIEW no longer keeps a wake-up.
+        self.live_due.retain(|key, _| live_keep.contains(key));
+    }
+
+    /// Keep one continuous capture stream of a feed alive: while the Trigger
+    /// is live and may VIEW, plan one capture per sampling period. The frames
+    /// only feed the shared timeline; a round samples them when it actually
+    /// starts (deadline or event instant). A stream never has more than one
+    /// capture in flight, so a slow device cannot pile work up.
+    fn plan_live_feed(
+        &mut self,
+        host: &Host,
+        trigger: Handle,
+        version: u64,
+        feed: &ContractFeed,
+        viewport: Roi,
+        now: u64,
+    ) {
+        if let Err(unknown) = media_feed(feed) {
+            if self.unusable.insert(BlockKey {
+                trigger,
+                version,
+                deadline_us: 0,
+                feed: feed.id,
+            }) {
+                host.bus().emit(
+                    now,
+                    EventKind::FrameMissing,
+                    Some(trigger),
+                    None,
+                    json!({"feed": feed.id, "reason": unknown.to_string()}),
+                );
+            }
+            return;
+        }
+        let key = LiveKey {
+            trigger,
+            version,
+            feed: feed.id,
+        };
+        let pending = self.slots.iter().any(|slot| {
+            slot.live
+                && slot.trigger == trigger
+                && slot.version == version
+                && slot.feed == feed.id
+                && (slot.ticket.is_some() || !slot.settled)
+        });
+        if pending {
+            return;
+        }
+        let step = live_step(feed);
+        let due = *self.live_due.entry(key).or_insert(now);
+        if due > now {
+            return;
+        }
+        // A late tick is not replayed as a burst: sample at the current
+        // instant and continue from there.
+        let instant = now;
+        self.live_due.insert(key, instant.saturating_add(step));
+        self.slots.push(Slot {
+            trigger,
+            version,
+            deadline_us: instant,
+            feed: feed.id,
+            instant_us: instant,
+            geometry: feed_geometry(feed).or(Some(viewport)),
+            scale: adapter_scale(feed),
+            lead_us: 0,
+            ticket: None,
+            settled: false,
+            late: false,
+            remedial: false,
+            rearm: false,
+            expected: None,
+            report: None,
+            unknown: None,
+            failure: None,
+            live: true,
+        });
+    }
+
+    /// Issue the captures that are due and collect finished encodes.
+    pub fn poll(&mut self, host: &mut Host, now: u64) {
+        self.gc(host, now);
+        // A reader that lost VIEW keeps nothing in the ready store, whether or
+        // not a configuration event said so.
+        let mut readers = std::mem::take(&mut self.ready_readers);
+        readers.retain(|trigger| {
+            let view = host.kernel().permits(*trigger, Rights::VIEW);
+            if !view {
+                self.ready
+                    .invalidate(Invalidation::Revoked { reader: *trigger });
+            }
+            view
+        });
+        self.ready_readers = readers;
+        // An instant that is waiting for its remedial capture cannot be
+        // captured for when the Trigger stopped firing or lost VIEW: it
+        // settles as late, so that the block it belongs to can be built.
+        for slot in &mut self.slots {
+            if slot.rearm && slot.ticket.is_none() && !slot.settled {
+                let firing = host.kernel().next_due_us(slot.trigger).is_some();
+                let view = host.kernel().permits(slot.trigger, Rights::VIEW);
+                if !firing || !view {
+                    slot.rearm = false;
+                    slot.settled = true;
+                    host.bus().emit(
+                        now,
+                        EventKind::FrameMissing,
+                        Some(slot.trigger),
+                        None,
+                        json!({
+                            "feed": slot.feed,
+                            "instant_us": slot.instant_us,
+                            "deadline_us": slot.deadline_us,
+                            "reason": "the late instant was not captured again",
+                            "remedy": "kept for the next round",
+                        }),
+                    );
+                }
+            }
+        }
+        // A reader that lost VIEW in the middle of a window: the instants that
+        // were not requested never will be. They settle, so that the block can
+        // say why it was not prepared instead of waiting for a capture that
+        // will not come.
+        for slot in &mut self.slots {
+            if slot.ticket.is_none()
+                && !slot.settled
+                && !host.kernel().permits(slot.trigger, Rights::VIEW)
+            {
+                slot.rearm = false;
+                slot.settled = true;
+            }
+        }
+        // A capture reply that never arrives must not hold its window open
+        // forever: after a short grace past the instant, settle it as missing
+        // and say why. For a planned window the grace runs from the deadline;
+        // for a live stream from the instant itself.
+        let mut timed_out = Vec::new();
+        for slot in &mut self.slots {
+            let Some(ticket) = slot.ticket else { continue };
+            let limit = if slot.live {
+                slot.instant_us.saturating_add(CAPTURE_REPLY_GRACE_US)
+            } else {
+                slot.deadline_us.saturating_add(CAPTURE_REPLY_GRACE_US)
+            };
+            if now >= limit {
+                slot.ticket = None;
+                slot.settled = true;
+                slot.failure = Some(CAPTURE_TIMEOUT);
+                timed_out.push((slot.trigger, slot.feed, slot.instant_us, slot.deadline_us, slot.live, ticket));
+            }
+        }
+        for (trigger, feed, instant_us, deadline_us, live, ticket) in timed_out {
+            host.bus().emit(
+                now,
+                EventKind::FrameMissing,
+                Some(trigger),
+                None,
+                json!({
+                    "feed": feed,
+                    "instant_us": instant_us,
+                    "deadline_us": deadline_us,
+                    "ticket": format!("{ticket:?}"),
+                    "live": live,
+                    "reason": "capture reply timed out; the instant is reported missing",
+                }),
+            );
+        }
+        let mut due = Vec::new();
+        for (index, slot) in self.slots.iter().enumerate() {
+            if slot.ticket.is_some() || slot.settled {
+                continue;
+            }
+            // A Trigger that paused, stopped firing or was taken out of
+            // service must not keep the host capturing for it. A Trigger that
+            // simply moved on to its next slot keeps its finished window.
+            if !slot.live && host.kernel().next_due_us(slot.trigger).is_none() {
+                continue;
+            }
+            // A reader that lost VIEW is not captured for either.
+            if !host.kernel().permits(slot.trigger, Rights::VIEW) {
+                continue;
+            }
+            if now.saturating_add(slot.lead_us) >= slot.instant_us {
+                due.push(index);
+            }
+        }
+        for index in due {
+            let slot = self.slots[index];
+            let expected = expected_region(slot.geometry, slot.scale, host.scene());
+            let request = CaptureRequest {
+                roi: slot
+                    .geometry
+                    .and_then(|roi| host.scene().css_rect(roi)),
+                scale: slot.scale,
+                format: host.config().device.capture_format.clone(),
+                quality: host.config().device.capture_quality,
+                caret: Caret::Initial,
+            };
+            let ticket = host.bridge_mut().request_capture(request, now);
+            self.slots[index].ticket = Some(ticket);
+            self.slots[index].expected = expected;
+        }
+        // Once every instant of an unsubmitted block has a capture ticket
+        // (only the last reply is outstanding), warm the persistent pool.
+        // Thread startup/readiness therefore happens during the capture
+        // request step, outside the reply->prepared latency window; the old
+        // tests still see no pool before that final ticket step. An estop/clear
+        // before any actual submission discards this unused prewarm and rolls
+        // pools_created back (see clear).
+        self.prewarm_pool_for_pending_block();
+        // Blocks whose instants are all settled are handed to the encoder.
+        let mut keys: Vec<BlockKey> = Vec::new();
+        for slot in &self.slots {
+            if slot.live {
+                continue;
+            }
+            let key = block_of(slot);
+            if !keys.contains(&key)
+                && !self.submitted.contains(&key)
+                && !self.skipped.contains(&key)
+            {
+                keys.push(key);
+            }
+        }
+        for key in keys {
+            let ready = self
+                .slots
+                .iter()
+                .filter(|slot| !slot.live && block_of(slot) == key)
+                .all(|slot| slot.settled || slot.ticket.is_none());
+            let all_requested = self
+                .slots
+                .iter()
+                .filter(|slot| !slot.live && block_of(slot) == key)
+                .all(|slot| slot.ticket.is_some() || slot.settled);
+            // The block is handed to the encoder as soon as every instant
+            // settled, before the deadline: the anchor's own frame was
+            // captured early, and the prepared sampling serves it now. An
+            // instant that has no frame in tolerance is still reported as
+            // missing.
+            if ready && all_requested {
+                self.submit(host, key, now);
+            }
+        }
+        self.collect_finished(host, now);
+    }
+
+    /// Collect **only** encoder jobs that have already finished: drain the
+    /// pool's result channel and call `finish` for each result. This does not
+    /// run `gc`, expire ready blocks/readers, settle or time out capture
+    /// slots, issue capture requests, plan, or submit new blocks; those stay
+    /// in `poll` after configuration events have been drained and the normal
+    /// scheduler pass has run. The host calls this immediately before routing
+    /// due rounds so a block whose encode finished since the previous step is
+    /// already in `prepared` for the round at its deadline.
+    ///
+    /// Returns the number of finished results handed to `finish`.
+    pub fn collect_finished(&mut self, host: &Host, now: u64) -> usize {
+        let results = self.pool.as_ref().map(EncodePool::poll).unwrap_or_default();
+        let collected = results.len();
+        for result in results {
+            self.finish(host, result, now);
+        }
+        collected
+    }
+
+    /// Create the persistent pool once, when a block is about to encode.
+    fn ensure_pool(&mut self) {
+        if self.pool.is_some() { return; }
+        let threads = self.config.encode_threads;
+        let joined = self.pool_joined.clone();
+        let wake = self.wake.clone().map(|stop| {
+            let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(move || stop.wake());
+            wake
+        });
+        self.pools_created += 1;
+        self.pool = Some(EncodePool::with_counter(threads, joined, wake));
+    }
+
+    fn prewarm_pool_for_pending_block(&mut self) {
+        if self.pool.is_some() { return; }
+        let mut wanted = false;
+        for slot in &self.slots {
+            if slot.live { continue; }
+            let key = block_of(slot);
+            if self.submitted.contains(&key) || self.skipped.contains(&key) || !self.specs.contains_key(&key) { continue; }
+            let mut all_requested = true;
+            let mut pending = false;
+            for other in &self.slots {
+                if other.live || block_of(other) != key { continue; }
+                if other.ticket.is_some() { pending = true; }
+                if !(other.settled || other.ticket.is_some()) { all_requested = false; break; }
+            }
+            if all_requested && pending { wanted = true; break; }
+        }
+        if wanted { self.ensure_pool(); self.prewarmed_unused = true; }
+    }
+
+    fn submit(&mut self, host: &Host, key: BlockKey, now: u64) {
+        let feed_id = key.feed.to_string();
+        if !host.kernel().permits(key.trigger, Rights::VIEW) {
+            // The block is handled once, whatever the outcome below.
+            self.skipped.insert(key);
+            host.bus().emit(
+                now,
+                EventKind::FrameMissing,
+                Some(key.trigger),
+                None,
+                json!({"feed": feed_id, "reason": "view revoked"}),
+            );
+            return;
+        }
+        let Some(snapshot) = self.specs.get(&key).cloned() else {
+            self.skipped.insert(key);
+            host.bus().emit(
+                now,
+                EventKind::FrameDropped,
+                Some(key.trigger),
+                None,
+                json!({"feed": feed_id, "reason": "the specification of the planned version is gone"}),
+            );
+            return;
+        };
+        let slots: Vec<Slot> = self
+            .slots
+            .iter()
+            .filter(|slot| block_of(slot) == key)
+            .copied()
+            .collect();
+        // The kernel matches a frame to a feed by the region the frame carries,
+        // so the block is sampled for the region its own frames carry: the one
+        // the device reported, or the bucket of the frames it reported nothing
+        // about. A report that is not the requested region never became a
+        // candidate in the first place.
+        let known = slots
+            .iter()
+            .filter_map(|slot| slot.report)
+            .map(|report| report.region)
+            .next_back();
+        let unknown = slots.iter().filter_map(|slot| slot.unknown).next_back();
+        let (query, bucket) = match (known, unknown) {
+            (Some(region), _) => (Some(region), false),
+            (None, Some(label)) => (Some(label), true),
+            (None, None) => (snapshot.requested, false),
+        };
+        if let Some(region) = query
+            && !bucket
+            && is_reserved(region)
+        {
+            self.skipped.insert(key);
+            host.bus().emit(
+                now,
+                EventKind::FrameDropped,
+                Some(key.trigger),
+                None,
+                json!({"feed": feed_id, "reason": "the requested region names an unknown-geometry bucket"}),
+            );
+            return;
+        }
+        let mut spec = snapshot.spec.clone();
+        spec.roi = query;
+        let selection = self
+            .timeline
+            .select_prepared(&spec, key.deadline_us, now);
+        // A frame captured after the deadline never serves an instant of this
+        // block, whatever the sampling says.
+        let late: HashSet<u64> = selection
+            .frames
+            .iter()
+            .filter(|frame| frame.captured_us > key.deadline_us)
+            .map(|frame| frame.id)
+            .collect();
+        let mut missing: Vec<(String, String)> = selection
+            .missing
+            .iter()
+            .map(|entry| {
+                let reason = host_reason(&slots, &entry.position)
+                    .unwrap_or_else(|| format!("{:?}", entry.reason));
+                (format!("{:?}", entry.position), reason)
+            })
+            .collect();
+        for sample in &selection.samples {
+            if let Some(frame) = sample.frame
+                && late.contains(&frame.id)
+            {
+                missing.push((format!("{:?}", sample.position), LATE_CAPTURE.to_owned()));
+            }
+        }
+        let frames: Vec<Arc<StoredFrame>> = selection
+            .frames
+            .iter()
+            .filter(|frame| !late.contains(&frame.id))
+            .filter_map(|frame| self.shared.get(&frame.id).cloned())
+            .collect();
+        // The block's geometry is the geometry its frames carry. One frame
+        // without a device report makes the whole block unknown.
+        let unknown_any = frames.iter().any(|frame| self.unknown.contains(&frame.id));
+        let first = frames.first().map(|frame| (frame.id, frame.geometry));
+        // What the device reported about the first frame: the ready key takes
+        // its geometry from here, never from the planned region.
+        let report = first.and_then(|(id, _)| self.reported.get(&id).copied());
+        let quality = host.config().device.capture_quality;
+        let geometry = if unknown_any {
+            None
+        } else {
+            first.map(|(_, region)| region)
+        };
+        let dpr = if unknown_any {
+            None
+        } else {
+            first
+                .and_then(|(id, _)| self.reported.get(&id))
+                .map(|report| report.dpr)
+        };
+        let scale = if unknown_any {
+            None
+        } else {
+            first
+                .and_then(|(id, _)| self.reported.get(&id))
+                .map(|report| report.scale)
+        };
+        // The selected frames are named by their timeline ids, so a request
+        // block can be traced back to the exact frames it was built from.
+        let frame_ids: Vec<u64> = frames.iter().map(|frame| frame.id).collect();
+        // The theoretical positions are the hit positions plus the missing
+        // positions: a selection only lists a Sample for a position that got
+        // a frame, and reports every other position in `missing`.
+        let planned = selection.samples.len() + selection.missing.len();
+        let filled = selection
+            .samples
+            .iter()
+            .filter(|sample| sample.frame.is_some())
+            .count();
+        // A duplicate is a selected frame whose capture instant repeats an
+        // earlier selected frame: a distinct id that is a duplicate sample of
+        // the same moment. (The timeline never serves one id to two positions,
+        // so counting filled - unique would always be zero.)
+        let duplicates = frames
+            .iter()
+            .enumerate()
+            .filter(|(index, frame)| {
+                frames[..*index]
+                    .iter()
+                    .any(|earlier| earlier.captured_us == frame.captured_us)
+            })
+            .count();
+        let complete = missing.is_empty() && !selection.truncated && filled == planned;
+        let frame_times_us: Vec<u64> = selection
+            .frames
+            .iter()
+            .zip(selection.actual_times.iter())
+            .filter(|(frame, _)| !late.contains(&frame.id))
+            .map(|(_, at)| *at)
+            .collect();
+        let skipped_formats = Vec::new();
+        let image_formats = Vec::new();
+        host.bus().emit(
+            now,
+            EventKind::FrameSelected,
+            Some(key.trigger),
+            None,
+            json!({
+                "feed": spec.id,
+                "count": frames.len(),
+                "version": key.version,
+                "deadline_us": key.deadline_us,
+                "frame_ids": frame_ids,
+                "planned": planned,
+                "filled": filled,
+                "unique": frames.len(),
+                "complete": complete,
+                "duplicates": duplicates,
+                "truncated": selection.truncated,
+            }),
+        );
+        if !missing.is_empty() {
+            host.bus().emit(
+                now,
+                EventKind::FrameMissing,
+                Some(key.trigger),
+                None,
+                json!({"feed": spec.id, "count": missing.len()}),
+            );
+        }
+        let scene_generation = host.scene().generation;
+        let events = if snapshot.encodings.contains(&Encoding::Glyph) {
+            self.interactions_for(host, key.trigger, scene_generation, report.as_ref())
+        } else {
+            Vec::new()
+        };
+        let job = EncodeJob {
+            key,
+            frames,
+            formats: snapshot.encodings.clone(),
+            params: EncodeParams::default(),
+            events,
+            scene_generation,
+            geometry,
+            dpr,
+            scale,
+            report,
+            quality,
+            missing,
+            truncated: selection.truncated,
+            planned,
+            filled,
+            complete,
+            duplicates,
+            frame_times_us,
+            skipped_formats,
+            image_formats,
+            feed_id: spec.id.clone(),
+            prepared_us: now,
+            snapshot: snapshot.clone(),
+        };
+        self.submitted.push(key);
+        self.inflight.insert(key);
+        // The pool is created by the first block that needs it, and kept for
+        // the host's life (no thread exists while only planning/capturing).
+        let tiny = encode_work_is_tiny(&job.frames, job.formats.len());
+        self.ensure_pool();
+        self.prewarmed_unused = false;
+        let queued = self.pool.as_mut().is_some_and(|pool| {
+            if tiny { pool.submit_tiny(job) } else { pool.submit(job) }
+        });
+        if queued && tiny { self.tiny_inflight.insert(key); }
+    }
+
+    fn finish(&mut self, host: &Host, result: EncodeResult, now: u64) {
+        self.tiny_inflight.remove(&result.key);
+        self.inflight.remove(&result.key);
+        let EncodeResult {
+            key,
+            images,
+            ready,
+            encoded_on,
+            error,
+            feed_id,
+            scene_generation,
+            geometry,
+            dpr,
+            scale,
+            frames,
+            missing,
+            truncated,
+            planned,
+            filled,
+            complete,
+            duplicates,
+            frame_times_us,
+            skipped_formats,
+            image_formats,
+            prepared_us,
+            formats,
+            snapshot,
+            interaction,
+        } = result;
+        if let Some(error) = &error {
+            host.bus().emit(
+                now,
+                EventKind::FrameDropped,
+                Some(key.trigger),
+                None,
+                json!({"feed": feed_id, "reason": error}),
+            );
+            return;
+        }
+        for (format, reason) in &skipped_formats {
+            host.bus().emit(
+                now,
+                EventKind::FrameDropped,
+                Some(key.trigger),
+                None,
+                json!({
+                    "feed": feed_id,
+                    "format": format,
+                    "reason": reason,
+                }),
+            );
+        }
+        // A reader that lost VIEW gets no block.
+        if !host.kernel().permits(key.trigger, Rights::VIEW) {
+            host.bus().emit(
+                now,
+                EventKind::FrameDropped,
+                Some(key.trigger),
+                None,
+                json!({"feed": feed_id, "reason": "view revoked"}),
+            );
+            return;
+        }
+        // A block of another scene generation is not kept.
+        if scene_generation != self.generation {
+            host.bus().emit(
+                now,
+                EventKind::FrameDropped,
+                Some(key.trigger),
+                None,
+                json!({"feed": feed_id, "reason": "scene changed"}),
+            );
+            return;
+        }
+        // The block was sampled with the specification of its own version.
+        let current = self.specs.get(&key);
+        if current.is_none_or(|spec| !Arc::ptr_eq(spec, &snapshot) || spec.version != key.version) {
+            host.bus().emit(
+                now,
+                EventKind::FrameDropped,
+                Some(key.trigger),
+                None,
+                json!({"feed": feed_id, "reason": "version changed"}),
+            );
+            return;
+        }
+        // Every frame still stored carries the geometry of the block, and that
+        // geometry is the region the block was planned for.
+        let consistent = frames.iter().all(|id| match self.shared.get(id) {
+            Some(frame) => match geometry {
+                Some(region) => frame.geometry == region && !self.unknown.contains(id),
+                None => self.unknown.contains(id),
+            },
+            None => true,
+        });
+        let inside = match geometry {
+            Some(region) => snapped(
+                expected_of(
+                    snapshot.requested,
+                    dpr.unwrap_or(1.0),
+                    scale.unwrap_or(AdapterScale::Device),
+                ),
+                region,
+            ),
+            None => true,
+        };
+        if !consistent || !inside {
+            // The frames of this feed now carry another geometry: ready blocks
+            // of this feed prepared for another one are dropped.
+            if let Some(current) = frames
+                .first()
+                .and_then(|id| self.reported.get(id))
+                .and_then(ready_geometry)
+            {
+                self.ready.invalidate(Invalidation::Roi {
+                    trigger: key.trigger,
+                    feed_id: Arc::from(feed_id.as_str()),
+                    geometry: current,
+                });
+            }
+            host.bus().emit(
+                now,
+                EventKind::FrameDropped,
+                Some(key.trigger),
+                None,
+                json!({"feed": feed_id, "reason": "geometry changed"}),
+            );
+            return;
+        }
+        // The block passed every check: its ready blocks go into the store. A
+        // duplicate key means the block is already there; a block that does
+        // not fit is not stored and says why (docs/READY-BLOCKS.md 7.6).
+        // Either way the prepared block still carries its images.
+        let mut skipped_formats = skipped_formats;
+        for block in ready {
+            self.ready_readers.insert(key.trigger);
+            let format = block.key().format.as_str().to_owned();
+            match self.ready.insert(block) {
+                Ok(()) | Err(InsertError::DuplicateKey) => {}
+                Err(InsertError::OverCapacity { needed, capacity }) => {
+                    skipped_formats.push((format.clone(), "over capacity".to_owned()));
+                    host.bus().emit(
+                        now,
+                        EventKind::FrameDropped,
+                        Some(key.trigger),
+                        None,
+                        json!({
+                            "feed": feed_id,
+                            "format": format,
+                            "needed_bytes": needed,
+                            "capacity_bytes": capacity,
+                            "reason": format!(
+                                "the ready store cannot hold the block: {needed} bytes needed, {capacity} bytes capacity"
+                            ),
+                        }),
+                    );
+                }
+            }
+        }
+        self.prepared.push(PreparedBlock {
+            trigger: key.trigger,
+            version: key.version,
+            deadline_us: key.deadline_us,
+            feed_id,
+            scene_generation,
+            geometry,
+            dpr,
+            scale,
+            frames,
+            images,
+            formats: formats.iter().map(|f| f.name().to_owned()).collect(),
+            image_formats,
+            skipped_formats,
+            missing,
+            truncated,
+            planned,
+            filled,
+            complete,
+            duplicates,
+            frame_times_us,
+            prepared_us,
+            encoded_on,
+            interaction,
+        });
+    }
+
+    /// Store the frame of a capture reply. The frame's timestamp is the real
+
+    /// Store one raw capture reply from a change watcher into the shared frame
+    /// table/timeline so the event-triggered round can deliver it through the
+    /// normal `deliver_live` encoder path. The watcher passes the exact ROI it
+    /// requested; if the device reports geometry it must fit that ROI and the
+    /// frame dimensions. A device that omits the optional geometry report gets
+    /// the requested ROI as the local watcher label (raw watcher frames are
+    /// never published to the global latest FrameStore). A raw frame larger
+    /// than the watcher limit is rejected by the caller before this point.
+    pub(crate) fn store_watcher_frame(
+        &mut self,
+        reply: &CaptureReply,
+        expected: Roi,
+        scale: AdapterScale,
+        scene: &SceneState,
+        now: u64,
+    ) -> Result<(Arc<StoredFrame>, FrameGeometry), &'static str> {
+        let (w, h) = (reply.frame.w, reply.frame.h);
+        let bytes = (w as usize).checked_mul(h as usize).and_then(|v| v.checked_mul(4));
+        let Some(expected_len) = bytes.filter(|_| w != 0 && h != 0) else {
+            return Err("watcher capture dimensions/pixel length mismatch");
+        };
+        // Watchers accept raw RGBA8 for unit/raw devices and the adapter's
+        // JPEG for the real browser. JPEG is decoded here, into a new bounded
+        // RGBA8 buffer (w*h*4 was already bounded by the caller), so the
+        // detector always compares real host pixels, never compressed bytes.
+        let pixels = match reply.frame.format.as_str() {
+            "raw" => {
+                if reply.frame.bytes.len() != expected_len {
+                    return Err("watcher capture dimensions/pixel length mismatch");
+                }
+                reply.frame.bytes.clone()
+            }
+            "jpeg" => {
+                let Ok(decoded) = crate::media::codec::decode_jpeg(&reply.frame.bytes, w, h) else {
+                    return Err("watcher capture JPEG decode failed");
+                };
+                if decoded.len() != expected_len {
+                    return Err("watcher capture JPEG decoded length mismatch");
+                }
+                decoded
+            }
+            _ => return Err("watcher capture must be raw RGBA8 or JPEG"),
+        };
+        let report = match &reply.geometry {
+            Some(geometry) => {
+                let Some(report) = FrameGeometry::of(geometry) else {
+                    return Err("watcher capture reported unusable geometry");
+                };
+                if report.size != (w, h) || !snapped(Some(expected), report.region) {
+                    return Err("watcher capture ROI/size does not match the requested feed");
+                }
+                report
+            }
+            None => {
+                // RecordingDevice and minimal adapters report no geometry. The
+                // watcher requested exactly `expected`, so the local raw frame
+                // is labelled with that requested region (never published via
+                // latest to unrelated readers). Scripted reports above are
+                // validated strictly.
+                let Some(viewport) = scene.viewport else {
+                    return Err("scene viewport is unknown");
+                };
+                let dpr = scene.dpr();
+                let (ew, eh) = expected.dimensions();
+                let dims = match scale {
+                    AdapterScale::Device => (ew, eh),
+                    AdapterScale::Css => (
+                        physical(ew, dpr).ok_or("requested ROI is too large")?,
+                        physical(eh, dpr).ok_or("requested ROI is too large")?,
+                    ),
+                };
+                if (w, h) != dims {
+                    return Err("watcher capture dimensions do not match the requested ROI");
+                }
+                let requested = scene.css_rect(expected).unwrap_or(adapter::Rect {
+                    x: 0, y: 0, width: viewport.w, height: viewport.h,
+                });
+                FrameGeometry {
+                    region: expected,
+                    origin_dev: (0, 0),
+                    scale,
+                    dpr,
+                    size: (w, h),
+                    viewport: (viewport.w, viewport.h),
+                    requested,
+                }
+            }
+        };
+        let captured = if reply.started_us == 0 { now } else { reply.started_us.min(now) };
+        self.next_frame = self.next_frame.saturating_add(1);
+        let id = self.next_frame;
+        let frame = StoredFrame {
+            id,
+            width: w,
+            height: h,
+            pixels,
+            encoded: false,
+            captured_us: captured,
+            sequence: id,
+            scene: scene.epoch,
+            geometry: report.region,
+        };
+        let shared = Arc::new(frame.clone());
+        match self.timeline.push(frame) {
+            timeline::PushOutcome::Stored { evicted } => {
+                self.shared.insert(id, shared.clone());
+                self.reported.insert(id, report);
+                self.unknown.remove(&id);
+                for gone in &evicted {
+                    self.shared.remove(gone);
+                    self.reported.remove(gone);
+                    self.unknown.remove(gone);
+                }
+                Ok((shared, report))
+            }
+            timeline::PushOutcome::Dropped(_) => Err("the timeline rejected the watcher frame"),
+        }
+    }
+
+    /// sampling instant the adapter reported, clamped to the host clock, and
+    /// its geometry is the region the device reported it covers.
+    pub fn ingest(
+        &mut self,
+        ticket: adapter::Ticket,
+        reply: &CaptureReply,
+        scene: &SceneState,
+        now: u64,
+        bus: &EventBus,
+    ) {
+        let Some(index) = self.slots.iter().position(|slot| slot.ticket == Some(ticket)) else {
+            return;
+        };
+        let slot = self.slots[index];
+        self.last_ingest_us = Some(now);
+        self.slots[index].ticket = None;
+        let captured = if reply.started_us == 0 {
+            now
+        } else {
+            reply.started_us.min(now)
+        };
+        let feed_id = slot.feed.to_string();
+        // The device's own report is the frame's geometry. A device that
+        // reports none leaves the frame unlabelled: the requested region is
+        // never used in its place.
+        let report = reply.geometry.as_ref().and_then(FrameGeometry::of);
+        if reply.geometry.is_some() && report.is_none() {
+            // A report the host cannot turn into a region is not a licence to
+            // invent one: the frame stays unlabelled, and the event says why.
+            bus.emit(
+                now,
+                EventKind::FrameMissing,
+                Some(slot.trigger),
+                None,
+                json!({
+                    "feed": feed_id,
+                    "instant_us": slot.instant_us,
+                    "reason": "the reported geometry is not usable",
+                }),
+            );
+        }
+        let label = match &report {
+            Some(report) => report.region,
+            None => self.unknown_label(
+                bucket_of(&slot),
+                reply.frame.w,
+                reply.frame.h,
+                slot.scale,
+                scene.dpr(),
+            ),
+        };
+        self.next_frame += 1;
+        let id = self.next_frame;
+        let frame = StoredFrame {
+            id,
+            width: reply.frame.w,
+            height: reply.frame.h,
+            pixels: reply.frame.bytes.clone(),
+            encoded: reply.frame.format != "raw",
+            captured_us: captured,
+            sequence: id,
+            scene: scene.epoch,
+            geometry: label,
+        };
+        // One copy into the timeline (its API owns frames); everything else
+        // shares the pointer.
+        let shared = Arc::new(frame.clone());
+        match self.timeline.push(frame) {
+            timeline::PushOutcome::Stored { evicted } => {
+                self.shared.insert(id, shared.clone());
+                self.latest = Some(shared);
+                match &report {
+                    Some(report) => {
+                        self.reported.insert(id, *report);
+                    }
+                    None => {
+                        self.unknown.insert(id);
+                    }
+                }
+                for gone in &evicted {
+                    self.reported.remove(gone);
+                    self.unknown.remove(gone);
+                }
+                bus.emit(
+                    now,
+                    EventKind::FrameCaptured,
+                    Some(slot.trigger),
+                    None,
+                    json!({
+                        "feed": feed_id,
+                        "frame_id": id,
+                        "captured_us": captured,
+                        "ticket": ticket.get(),
+                    }),
+                );
+                if !evicted.is_empty() {
+                    bus.emit(
+                        now,
+                        EventKind::FrameDropped,
+                        Some(slot.trigger),
+                        None,
+                        json!({"feed": feed_id, "count": evicted.len(), "reason": "capacity"}),
+                    );
+                }
+            }
+            timeline::PushOutcome::Dropped(reason) => {
+                self.dropped.push_back((slot.feed, format!("{reason:?}")));
+                bus.emit(
+                    now,
+                    EventKind::FrameDropped,
+                    Some(slot.trigger),
+                    None,
+                    json!({"feed": feed_id, "reason": format!("{reason:?}")}),
+                );
+            }
+        }
+        // A region that is not the region the request was expected to produce,
+        // give or take the snapping the adapter contract allows, never serves
+        // the feed that asked for it.
+        let inside = report.is_none_or(|report| snapped(slot.expected, report.region));
+        if let Some(report) = report
+            && !inside
+        {
+            bus.emit(
+                now,
+                EventKind::FrameMissing,
+                Some(slot.trigger),
+                None,
+                json!({
+                    "feed": feed_id,
+                    "instant_us": slot.instant_us,
+                    "reason": "the device reported a region outside the requested one",
+                    "reported": rect_of(report.region),
+                }),
+            );
+        }
+        // A capture that started after the deadline cannot serve it. The frame
+        // stays in the timeline for the next round, the instant is reported as
+        // missing, and the host asks for the instant once more.
+        let late = !slot.live && captured > slot.deadline_us;
+        if late {
+            bus.emit(
+                now,
+                EventKind::FrameMissing,
+                Some(slot.trigger),
+                None,
+                json!({
+                    "feed": feed_id,
+                    "instant_us": slot.instant_us,
+                    "deadline_us": slot.deadline_us,
+                    "started_us": reply.started_us,
+                    "captured_us": captured,
+                    "reason": "capture started after the deadline",
+                    "remedy": if slot.remedial {
+                        "kept for the next round"
+                    } else {
+                        "captured again for the deadline"
+                    },
+                }),
+            );
+        }
+        let current = &mut self.slots[index];
+        current.report = report.filter(|_| inside);
+        current.unknown = report.is_none().then_some(label);
+        if current.live {
+            // A live sample has no deadline to miss: its frame is kept in the
+            // timeline and the stream simply continues.
+            current.rearm = false;
+            current.late = false;
+            current.settled = true;
+            return;
+        }
+        current.late |= late;
+        if late && !current.remedial {
+            current.remedial = true;
+            current.rearm = true;
+            current.settled = false;
+        } else {
+            current.rearm = false;
+            current.settled = true;
+        }
+    }
+
+    /// A capture request answered with a failure instead of a frame. The
+    /// instant is settled as missing (with the device's reason) so that the
+    /// rest of the window can still be built from the frames that did arrive.
+    pub fn capture_failed(
+        &mut self,
+        ticket: adapter::Ticket,
+        reason: &str,
+        now: u64,
+        bus: &EventBus,
+    ) {
+        let Some(index) = self.slots.iter().position(|slot| slot.ticket == Some(ticket)) else {
+            return;
+        };
+        let slot = &mut self.slots[index];
+        slot.ticket = None;
+        slot.settled = true;
+        slot.rearm = false;
+        slot.failure = Some(CAPTURE_FAILED);
+        let (trigger, feed, instant_us, deadline_us, live) =
+            (slot.trigger, slot.feed, slot.instant_us, slot.deadline_us, slot.live);
+        bus.emit(
+            now,
+            EventKind::FrameMissing,
+            Some(trigger),
+            None,
+            json!({
+                "feed": feed,
+                "instant_us": instant_us,
+                "deadline_us": deadline_us,
+                "ticket": format!("{ticket:?}"),
+                "live": live,
+                "reason": "capture failed",
+                "detail": reason,
+            }),
+        );
+    }
+
+    /// The label of a frame whose device reported no geometry. Frames of one
+    /// trigger, version and feed share a region that starts at the lowest
+    /// device row, which no device can report and no feed may name, so the
+    /// kernel never takes such a frame for a frame of a real region.
+    fn unknown_label(
+        &mut self,
+        key: BucketKey,
+        width: u32,
+        height: u32,
+        scale: AdapterScale,
+        dpr: f64,
+    ) -> Roi {
+        // An index is never handed out twice: the counter only wraps after
+        // more buckets than a host will ever reserve.
+        let next = (self.bucket_seq % (i32::MAX as u64)) as i32;
+        self.bucket_seq += 1;
+        let index = *self.buckets.entry(key).or_insert(next);
+        let size = match scale {
+            AdapterScale::Device => (Some(width), Some(height)),
+            AdapterScale::Css => (physical(width, dpr), physical(height, dpr)),
+        };
+        match size {
+            (Some(w), Some(h)) => Roi::new(i32::MIN + index, i32::MIN, w, h),
+            _ => None,
+        }
+        .unwrap_or_else(|| Roi::new(i32::MIN, i32::MIN, 1, 1).expect("1x1"))
+    }
+
+    /// Publish the newest stored frame to program threads. The frame was
+    /// shared when it arrived; publishing is a pointer copy, and it happens
+    /// only when the newest frame changed.
+    pub fn publish_latest(&mut self, _host: &Host) {
+        let newest = self.timeline.frames().last().map(|frame| frame.id);
+        if newest.is_none() || self.published == newest {
+            return;
+        }
+        if let Some(frame) = newest.and_then(|id| self.shared.get(&id).cloned()) {
+            self.published = Some(frame.id);
+            self.latest = Some(frame.clone());
+            self.frames.publish(frame);
+        }
+    }
+
+    /// The prepared block of one trigger, version, deadline and feed. A block
+    /// of an older scene generation or of another geometry is not returned,
+    /// and neither is a reader without VIEW or a block whose frames carry no
+    /// device-reported geometry unless the request says it accepts one.
+    pub fn take(
+        &mut self,
+        kernel: &Kernel,
+        request: &BlockRequest,
+        now: u64,
+        bus: &EventBus,
+    ) -> Option<PreparedBlock> {
+        let BlockRequest {
+            trigger,
+            version,
+            deadline_us,
+            feed_id,
+            geometry,
+            allow_unknown_geometry,
+        } = request;
+        if !kernel.permits(*trigger, Rights::VIEW) {
+            bus.emit(
+                now,
+                EventKind::FrameMissing,
+                Some(*trigger),
+                None,
+                json!({"feed": feed_id, "reason": "view revoked"}),
+            );
+            return None;
+        }
+        let index = self.prepared.iter().position(|block| {
+            block.trigger == *trigger
+                && block.version == *version
+                && block.deadline_us == *deadline_us
+                && block.feed_id == *feed_id
+        });
+        let index = index?;
+        let block = self.prepared[index].clone();
+        if block.scene_generation != self.generation {
+            self.prepared.remove(index);
+            bus.emit(
+                now,
+                EventKind::FrameDropped,
+                Some(*trigger),
+                None,
+                json!({"feed": feed_id, "reason": "scene changed"}),
+            );
+            return None;
+        }
+        if let Some(expected) = geometry {
+            match block.geometry {
+                Some(region)
+                    if *expected == region
+                        || snapped(
+                            expected_of(
+                                Some(*expected),
+                                block.dpr.unwrap_or(1.0),
+                                block.scale.unwrap_or(AdapterScale::Device),
+                            ),
+                            region,
+                        ) => {}
+                Some(_) => {
+                    self.prepared.remove(index);
+                    // The feed now expects another region: ready blocks of
+                    // this feed prepared for another one are dropped.
+                    if let Some(report) = block
+                        .frames
+                        .first()
+                        .and_then(|id| self.reported.get(id))
+                        .copied()
+                        && let Some(geometry) = expected_ready_geometry(&report, *expected)
+                    {
+                        self.ready.invalidate(Invalidation::Roi {
+                            trigger: *trigger,
+                            feed_id: Arc::from(feed_id.as_str()),
+                            geometry,
+                        });
+                    }
+                    bus.emit(
+                        now,
+                        EventKind::FrameDropped,
+                        Some(*trigger),
+                        None,
+                        json!({"feed": feed_id, "reason": "geometry changed"}),
+                    );
+                    return None;
+                }
+                None if *allow_unknown_geometry => {}
+                None => {
+                    // The block stays: it is sound, the request is what cannot
+                    // take it.
+                    bus.emit(
+                        now,
+                        EventKind::FrameMissing,
+                        Some(*trigger),
+                        None,
+                        json!({"feed": feed_id, "reason": "geometry unknown"}),
+                    );
+                    return None;
+                }
+            }
+        }
+        self.prepared.remove(index);
+        Some(block)
+    }
+
+    /// Sample the shared timeline for a round whose feed is not served by a
+    /// prepared pre-roll block: every non-preroll window, and every feed of an
+    /// event-driven Trigger without a predictable deadline. The anchor is the
+    /// scheduled deadline when there is one and the firing instant otherwise;
+    /// history windows never read past their anchor, `latest` reads up to now.
+    /// The block is encoded here, on the caller's thread, because there is no
+    /// earlier deadline to prepare it against.
+    #[allow(clippy::too_many_arguments)]
+    pub fn deliver_live(
+        &mut self,
+        host: &Host,
+        trigger: Handle,
+        version: u64,
+        feed: &ContractFeed,
+        anchor_us: u64,
+        now: u64,
+    ) -> Option<PreparedBlock> {
+        let feed_id = feed.id.to_string();
+        if !host.kernel().permits(trigger, Rights::VIEW) {
+            host.bus().emit(
+                now,
+                EventKind::FrameMissing,
+                Some(trigger),
+                None,
+                json!({"feed": feed_id, "reason": "view revoked"}),
+            );
+            return None;
+        }
+        let scene = host.scene();
+        let viewport = scene.viewport_roi()?;
+        self.timeline.set_viewport(viewport, scene.dpr());
+        let mut spec = match media_feed(feed) {
+            Ok(spec) => spec,
+            Err(unknown) => {
+                host.bus().emit(
+                    now,
+                    EventKind::FrameMissing,
+                    Some(trigger),
+                    None,
+                    json!({"feed": feed_id, "reason": unknown.to_string()}),
+                );
+                return None;
+            }
+        };
+        spec.roi = feed_geometry(feed).or(Some(viewport));
+        let selection = self.timeline.select_at(&spec, anchor_us, now);
+        let planned = selection.samples.len() + selection.missing.len();
+        let filled = selection
+            .samples
+            .iter()
+            .filter(|sample| sample.frame.is_some())
+            .count();
+        let missing: Vec<(String, String)> = selection
+            .missing
+            .iter()
+            .map(|entry| (format!("{:?}", entry.position), format!("{:?}", entry.reason)))
+            .collect();
+        let frame_times_us = selection.actual_times.clone();
+        let frames: Vec<Arc<StoredFrame>> = selection
+            .frames
+            .iter()
+            .filter_map(|frame| self.shared.get(&frame.id).cloned())
+            .collect();
+        if frames.is_empty() {
+            // The round's assembly reports the missing feed once (frame.missing
+            // from the model start); do not emit a second event for the same
+            // feed here.
+            return None;
+        }
+        let duplicates = frames
+            .iter()
+            .enumerate()
+            .filter(|(index, frame)| {
+                frames[..*index]
+                    .iter()
+                    .any(|earlier| earlier.captured_us == frame.captured_us)
+            })
+            .count();
+        let complete = missing.is_empty() && !selection.truncated && filled == planned;
+        let truncated = selection.truncated;
+        let unknown_any = frames.iter().any(|frame| self.unknown.contains(&frame.id));
+        let first = frames.first().map(|frame| (frame.id, frame.geometry));
+        let report = first.and_then(|(id, _)| self.reported.get(&id).copied());
+        let geometry = if unknown_any { None } else { first.map(|(_, region)| region) };
+        let dpr = if unknown_any { None } else { report.map(|report| report.dpr) };
+        let scale = if unknown_any { None } else { report.map(|report| report.scale) };
+        let has_glyph = spec.formats.contains(&timeline::Format::Glyph);
+        let latest_captured_us = frames.last().map(|frame| frame.captured_us).unwrap_or(0);
+        // Same filter and coordinate mapping as a prepared block: the live
+        // path is where event-driven and non-preroll rounds encode.
+        let events = if has_glyph {
+            self.interactions_for(host, trigger, scene.generation, report.as_ref())
+        } else {
+            Vec::new()
+        };
+        let mut pixel_buffers: Vec<Vec<u8>> = Vec::with_capacity(frames.len());
+        for frame in &frames {
+            match media::codec::rgba8(frame) {
+                Ok(borrowed) => pixel_buffers.push(borrowed.into_owned()),
+                Err(cause) => {
+                    host.bus().emit(
+                        now,
+                        EventKind::FrameDropped,
+                        Some(trigger),
+                        None,
+                        json!({"feed": feed_id, "reason": format!("{cause:?}")}),
+                    );
+                    return None;
+                }
+            }
+        }
+        let mut images = Vec::new();
+        let mut image_formats = Vec::new();
+        let mut skipped_formats = Vec::new();
+        let params = EncodeParams::default();
+        for format in &spec.formats {
+            let Ok(encoding) = Encoding::parse(format.as_str()) else {
+                continue;
+            };
+            let views: Vec<FrameView<'_>> = frames
+                .iter()
+                .zip(pixel_buffers.iter())
+                .filter_map(|(frame, pixels)| {
+                    FrameView::new(frame.width, frame.height, pixels, frame.captured_us, frame.sequence)
+                })
+                .collect();
+            let request = EncodeRequest {
+                frames: &views,
+                format: encoding,
+                params: params.clone(),
+                events: &events,
+            };
+            match media::encode::encode(&request) {
+                Ok(image) => {
+                    images.push(image);
+                    image_formats.push(encoding.name().to_owned());
+                }
+                Err(cause @ media::encode::EncodeError::TooFewFrames { .. }) => {
+                    skipped_formats.push((
+                        encoding.name().to_owned(),
+                        format!("{cause:?}: {cause}"),
+                    ));
+                }
+                Err(cause) => {
+                    host.bus().emit(
+                        now,
+                        EventKind::FrameDropped,
+                        Some(trigger),
+                        None,
+                        json!({"feed": feed_id, "reason": format!("{cause}")}),
+                    );
+                    return None;
+                }
+            }
+        }
+        if images.is_empty() {
+            // No requested format could be produced. Report why for every
+            // requested format (a window too short for a dynamic format is not
+            // silent); assembly reports the feed missing once for this round.
+            for (format, reason) in &skipped_formats {
+                host.bus().emit(
+                    now,
+                    EventKind::FrameDropped,
+                    Some(trigger),
+                    None,
+                    json!({
+                        "feed": feed_id,
+                        "format": format,
+                        "reason": reason,
+                        "anchor_us": anchor_us,
+                    }),
+                );
+            }
+            return None;
+        }
+        for (format, reason) in &skipped_formats {
+            host.bus().emit(
+                now,
+                EventKind::FrameDropped,
+                Some(trigger),
+                None,
+                json!({"feed": feed_id, "format": format, "reason": reason}),
+            );
+        }
+        host.bus().emit(
+            now,
+            EventKind::FrameSelected,
+            Some(trigger),
+            None,
+            json!({
+                "feed": feed_id,
+                "count": frames.len(),
+                "planned": planned,
+                "filled": filled,
+                "unique": frames.len(),
+                "complete": complete,
+                "duplicates": duplicates,
+                "truncated": truncated,
+                "anchor_us": anchor_us,
+                "now_us": now,
+                "host_encoded": true,
+            }),
+        );
+        if !missing.is_empty() {
+            host.bus().emit(
+                now,
+                EventKind::FrameMissing,
+                Some(trigger),
+                None,
+                json!({"feed": feed_id, "count": missing.len()}),
+            );
+        }
+        Some(PreparedBlock {
+            trigger,
+            version,
+            deadline_us: anchor_us,
+            feed_id: spec.id.clone(),
+            scene_generation: scene.generation,
+            geometry,
+            dpr,
+            scale,
+            frames: frames.iter().map(|frame| frame.id).collect(),
+            images,
+            formats: spec.formats.iter().map(|format| format.as_str().to_owned()).collect(),
+            image_formats,
+            skipped_formats,
+            missing,
+            truncated,
+            planned,
+            filled,
+            complete,
+            duplicates,
+            frame_times_us,
+            prepared_us: now,
+            encoded_on: "host".to_owned(),
+            interaction: if has_glyph {
+                Self::interaction_fingerprint(&events, latest_captured_us)
+            } else {
+                0
+            },
+        })
+    }
+
+    /// Drop everything prepared against an older scene generation.
+    pub fn invalidate(&mut self, generation: u64, now: u64, bus: &EventBus) {
+        self.generation = generation;
+        // Input observed in another scene is never drawn on this scene's
+        // frames; the scene generation is also checked per event on read.
+        self.interactions.retain(|record| record.scene == generation);
+        if self.last_pointer.is_some_and(|(scene, _, _)| scene != generation) {
+            self.last_pointer = None;
+        }
+        self.ready.invalidate(Invalidation::Scene { scene: generation });
+        let before = self.prepared.len();
+        self.prepared
+            .retain(|block| block.scene_generation == generation);
+        let dropped = before - self.prepared.len();
+        if dropped > 0 {
+            bus.emit(
+                now,
+                EventKind::FrameDropped,
+                None,
+                None,
+                json!({"count": dropped, "reason": "scene changed"}),
+            );
+        }
+    }
+
+    /// Fold one trusted device event into the interaction log. Only
+    /// `user_input` events with the shape the browser adapter emits are
+    /// accepted: left pointer-down is a click, a key-down is a key, optional
+    /// pointer-move/over/text kinds are accepted when an adapter provides
+    /// them. Wheel events have no glyph and are ignored. Malformed events are
+    /// ignored rather than guessed at.
+    pub fn record_device_event(&mut self, now: u64, generation: u64, event: &adapter::Event) {
+        if event.kind != adapter::EventKind::UserInput {
+            return;
+        }
+        let Some(input) = event.data.get("input").and_then(serde_json::Value::as_str) else {
+            return;
+        };
+        let coordinate = || {
+            let x = event.data.get("x").and_then(serde_json::Value::as_f64)?;
+            let y = event.data.get("y").and_then(serde_json::Value::as_f64)?;
+            (x.is_finite() && y.is_finite()).then_some((x, y))
+        };
+        let pointer = match input {
+            "pointerdown" | "click" => {
+                // Only the left button is the click glyph of ENCODINGS.md;
+                // right/middle pointer-down may be menus or browser UI.
+                if event.data.get("button").and_then(serde_json::Value::as_i64) != Some(0) {
+                    return;
+                }
+                let Some(css) = coordinate() else { return };
+                self.last_pointer = Some((generation, css.0, css.1));
+                (InteractionKind::Click, Some(css))
+            }
+            "dblclick" | "doubleclick" => {
+                let Some(css) = coordinate() else { return };
+                self.last_pointer = Some((generation, css.0, css.1));
+                (InteractionKind::DoubleClick, Some(css))
+            }
+            "pointermove" | "mousemove" => {
+                let Some(css) = coordinate() else { return };
+                self.last_pointer = Some((generation, css.0, css.1));
+                (InteractionKind::Move, Some(css))
+            }
+            "pointerover" | "mouseover" | "hover" => {
+                let Some(css) = coordinate() else { return };
+                self.last_pointer = Some((generation, css.0, css.1));
+                (InteractionKind::Hover, Some(css))
+            }
+            "keydown" => {
+                let Some(key) = event.data.get("key").and_then(serde_json::Value::as_str) else {
+                    return;
+                };
+                if clean_interaction_text(key).is_none() {
+                    return;
+                }
+                let css = self
+                    .last_pointer
+                    .filter(|(scene, _, _)| *scene == generation)
+                    .map(|(_, x, y)| (x, y));
+                (InteractionKind::Key, css)
+            }
+            "text" | "input" | "type" => {
+                let raw = event
+                    .data
+                    .get("text")
+                    .and_then(serde_json::Value::as_str)
+                    .or_else(|| event.data.get("key").and_then(serde_json::Value::as_str));
+                let Some(text) = raw.and_then(clean_interaction_text) else { return };
+                let css = self
+                    .last_pointer
+                    .filter(|(scene, _, _)| *scene == generation)
+                    .map(|(_, x, y)| (x, y));
+                self.remember(RecordedInteraction {
+                    kind: InteractionKind::Text,
+                    at_us: now,
+                    scene: generation,
+                    css,
+                    text: Some(text),
+                    until_us: None,
+                    explicit_end: false,
+                });
+                return;
+            }
+            // scroll/wheel and unknown inputs have no interaction glyph.
+            _ => return,
+        };
+        let text = match pointer.0 {
+            InteractionKind::Key => event
+                .data
+                .get("key")
+                .and_then(serde_json::Value::as_str)
+                .and_then(clean_interaction_text),
+            _ => None,
+        };
+        self.remember(RecordedInteraction {
+            kind: pointer.0,
+            at_us: now,
+            scene: generation,
+            css: pointer.1,
+            text,
+            until_us: None,
+            explicit_end: false,
+        });
+    }
+
+    /// Record a voice activity span from the trusted speech front end. A span
+    /// without an end is ongoing and is closed by the earliest later Voice
+    /// record of this scene (an ongoing one or an explicit closed span). A
+    /// Voice record delivered with an explicit `until_us` keeps that end.
+    /// Records may arrive out of order; derived ends are recomputed over the
+    /// retained same-scene Voice records after every insertion. Times are host
+    /// monotonic microseconds.
+    pub fn record_voice_activity(
+        &mut self,
+        generation: u64,
+        at_us: u64,
+        until_us: Option<u64>,
+    ) {
+        if until_us.is_some_and(|end| end < at_us) {
+            return;
+        }
+        let explicit_end = until_us.is_some();
+        self.remember(RecordedInteraction {
+            kind: InteractionKind::Voice,
+            at_us,
+            scene: generation,
+            css: None,
+            text: None,
+            until_us,
+            explicit_end,
+        });
+    }
+
+    fn remember(&mut self, record: RecordedInteraction) {
+        // Normalization is needed for every scene whose set of Voice records
+        // changes: the scene of a newly inserted Voice record and the scene of
+        // an evicted Voice record. Keeping the evicted record's kind/scene
+        // here matters because a non-Voice insertion at capacity can remove
+        // the Voice boundary another (retained) ongoing span currently points
+        // at, and a Voice insertion can evict a boundary of another scene.
+        let mut recompute = Vec::new();
+        if self.interactions.len() >= MAX_INTERACTION_RECORDS {
+            if let Some(evicted) = self.interactions.pop_front() {
+                if evicted.kind == InteractionKind::Voice {
+                    recompute.push(evicted.scene);
+                }
+            }
+        }
+        if record.kind == InteractionKind::Voice && !recompute.contains(&record.scene) {
+            recompute.push(record.scene);
+        }
+        self.interactions.push_back(record);
+        // Recompute after the eviction and insertion so no retained span can
+        // keep a derived end that names a record no longer in the log.
+        for scene in recompute {
+            self.normalize_voice_spans(scene);
+        }
+    }
+
+    /// Recompute the derived end of every ongoing Voice span of `scene` over
+    /// the retained same-scene Voice records: a span starting at `t` ends at
+    /// the smallest Voice record start strictly greater than `t`. The later
+    /// record may itself be ongoing or explicitly closed. Records with an
+    /// explicit end keep it untouched. Same-instant records never close each
+    /// other (no zero-length derived span), and recomputing after an
+    /// out-of-order arrival can move an earlier derived end sooner but never
+    /// before its start.
+    fn normalize_voice_spans(&mut self, scene: u64) {
+        let starts: Vec<u64> = self
+            .interactions
+            .iter()
+            .filter(|record| record.scene == scene && record.kind == InteractionKind::Voice)
+            .map(|record| record.at_us)
+            .collect();
+        for record in self.interactions.iter_mut() {
+            if record.scene != scene
+                || record.kind != InteractionKind::Voice
+                || record.explicit_end
+            {
+                continue;
+            }
+            record.until_us = starts
+                .iter()
+                .copied()
+                .filter(|&start| start > record.at_us)
+                .min();
+        }
+    }
+
+    /// The interaction fingerprint of events a `glyph` image can actually
+    /// show for a last frame at `last_frame_us`: only events inside the
+    /// default glyph window [last - window, last] take part. Older retained
+    /// observations and later arrivals do not change glyph pixels or
+    /// annotations, so they must not change the ready key either.
+    fn interaction_fingerprint(events: &[InteractionEvent], last_frame_us: u64) -> u64 {
+        let window_us = u64::from(EncodeParams::default().glyph.window_ms).saturating_mul(1_000);
+        let start = last_frame_us.saturating_sub(window_us);
+        let visible: Vec<InteractionEvent> = events
+            .iter()
+            .filter(|event| event.at_us >= start && event.at_us <= last_frame_us)
+            .cloned()
+            .collect();
+        interaction_generation(&visible)
+    }
+
+    /// Interaction events a `glyph` image of this block may show. The reader
+    /// must hold VIEW; only observations of the block's scene generation are
+    /// used; an event with coordinates must fall inside the geometry the
+    /// device reported for the frames, and is mapped through that geometry
+    /// into image pixels. Events outside the authorized region, from another
+    /// scene, or with no usable geometry (for positioned kinds) are dropped,
+    /// never clamped into view. Voice spans have no position and need no
+    /// geometry, only VIEW, scene and time.
+    fn interactions_for(
+        &self,
+        host: &Host,
+        trigger: Handle,
+        scene_generation: u64,
+        report: Option<&FrameGeometry>,
+    ) -> Vec<InteractionEvent> {
+        if !host.kernel().permits(trigger, Rights::VIEW) {
+            return Vec::new();
+        }
+        let geometry = report.and_then(FrameGeometry::image_geometry);
+        let mut events = Vec::new();
+        for record in &self.interactions {
+            if record.scene != scene_generation {
+                continue;
+            }
+            if record.kind == InteractionKind::Voice {
+                events.push(InteractionEvent {
+                    kind: InteractionKind::Voice,
+                    at_us: record.at_us,
+                    x: 0,
+                    y: 0,
+                    text: None,
+                    until_us: record.until_us,
+                });
+                continue;
+            }
+            let Some(geometry) = geometry.as_ref() else {
+                continue;
+            };
+            // A key without any pointer observed in this scene has no anchor;
+            // the viewport origin is used only when the frame really shows it.
+            let (css_x, css_y) = record.css.unwrap_or((0.0, 0.0));
+            if !geometry.contains_viewport(css_x, css_y) {
+                continue;
+            }
+            let Ok((x, y)) = geometry.from_viewport(css_x, css_y) else {
+                continue;
+            };
+            if x < 0 || y < 0 || x as u32 >= geometry.width() || y as u32 >= geometry.height() {
+                continue;
+            }
+            events.push(InteractionEvent {
+                kind: record.kind,
+                at_us: record.at_us,
+                x,
+                y,
+                text: record.text.clone(),
+                until_us: record.until_us,
+            });
+        }
+        events.sort_by_key(|event| event.at_us);
+        events
+    }
+
+    /// The next instant the host has to capture or encode something at.
+    pub fn next_wake_us(&self, _host: &Host) -> Option<u64> {
+        let slot_wake = self
+            .slots
+            .iter()
+            .filter(|slot| slot.ticket.is_none() && !slot.settled)
+            .map(|slot| slot.instant_us.saturating_sub(slot.lead_us))
+            .min();
+        let live_wake = self.live_due.values().copied().min();
+        let ticket_wake = self
+            .slots
+            .iter()
+            .filter(|slot| slot.ticket.is_some() && !slot.settled)
+            .map(|slot| {
+                if slot.live {
+                    slot.instant_us.saturating_add(CAPTURE_REPLY_GRACE_US)
+                } else {
+                    slot.deadline_us.saturating_add(CAPTURE_REPLY_GRACE_US)
+                }
+            })
+            .min();
+        [slot_wake, live_wake, ticket_wake]
+            .into_iter()
+            .flatten()
+            .min()
+    }
+
+    /// Frames the host received but could not store.
+    pub fn dropped(&self) -> &VecDeque<(u32, String)> {
+        &self.dropped
+    }
+
+    /// Interaction observations currently in the bounded host log. A
+    /// diagnostic for tests and audits; image content is what is delivered.
+    pub fn recorded_interactions(&self) -> usize {
+        self.interactions.len()
+    }
+}
+
+fn block_of(slot: &Slot) -> BlockKey {
+    BlockKey {
+        trigger: slot.trigger,
+        version: slot.version,
+        deadline_us: slot.deadline_us,
+        feed: slot.feed,
+    }
+}
+
+/// Text an interaction event may contribute: bounded in length, non-empty.
+fn clean_interaction_text(raw: &str) -> Option<String> {
+    let text: String = raw.chars().take(MAX_INTERACTION_TEXT).collect();
+    (!text.is_empty()).then_some(text)
+}
+
+fn bucket_of(slot: &Slot) -> BucketKey {
+    BucketKey {
+        trigger: slot.trigger,
+        version: slot.version,
+        feed: slot.feed,
+    }
+}
+
+/// The reason the host itself gives for a position without a frame: the
+/// capture of the instant started after the deadline, or the frame of the
+/// instant carries no device-reported geometry. `None` leaves the kernel's
+/// own reason in place.
+fn host_reason(slots: &[Slot], position: &timeline::Position) -> Option<String> {
+    let timeline::Position::Instant { target_us, .. } = position else {
+        return None;
+    };
+    let instant = u64::try_from(*target_us).ok()?;
+    let slot = slots.iter().find(|slot| slot.instant_us == instant)?;
+    if let Some(failure) = &slot.failure {
+        Some((*failure).to_owned())
+    } else if slot.late {
+        Some(LATE_CAPTURE.to_owned())
+    } else if slot.unknown.is_some() {
+        Some(UNKNOWN_GEOMETRY.to_owned())
+    } else {
+        None
+    }
+}
+
+fn step_us(fps: f64) -> u64 {
+    if !fps.is_finite() || fps <= 0.0 {
+        return 1;
+    }
+    let step = (1_000_000.0 / fps).round();
+    if step >= 1.0 { step as u64 } else { 1 }
+}
+
+/// Sampling period of a continuous feed stream. Rate-carrying windows use
+/// their own rate; latest and at_ms have none, so they use a fixed 100 Hz
+/// stream (a frame every 10 ms), fine enough for a fresh latest frame when a
+/// round is scheduled late.
+const LIVE_STEP_US: u64 = 10_000;
+
+fn live_step(feed: &ContractFeed) -> u64 {
+    match &feed.window {
+        ContractWindow {
+            fps: Some(fps),
+            range_ms: Some(_),
+            ..
+        }
+        | ContractWindow {
+            fps: Some(fps),
+            preroll_ms: Some(_),
+            ..
+        } => step_us(*fps),
+        _ => LIVE_STEP_US,
+    }
+}
+
+/// The physical-pixel region a feed of a configuration covers.
+pub(crate) fn feed_geometry(feed: &ContractFeed) -> Option<Roi> {
+    let roi = feed.roi?;
+    Roi::new(roi.x, roi.y, roi.w, roi.h)
+}
+
+fn adapter_scale(feed: &ContractFeed) -> AdapterScale {
+    match feed.scale {
+        crate::contract::config::Scale::Css => AdapterScale::Css,
+        crate::contract::config::Scale::Device => AdapterScale::Device,
+    }
+}
+
+/// The contract feed as the timeline reads it. An encoding name the media
+/// module does not know is an error, never a format that is dropped without a
+/// word.
+pub fn media_feed(feed: &ContractFeed) -> Result<timeline::FeedSpec, UnknownEncoding> {
+    let window = match &feed.window {
+        ContractWindow {
+            latest: Some(latest),
+            ..
+        } => Window::Latest {
+            count: latest.count,
+            max_age_ms: latest.max_age_ms,
+        },
+        ContractWindow {
+            at_ms: Some(at_ms), ..
+        } => Window::AtMs { at_ms: *at_ms },
+        ContractWindow {
+            range_ms: Some(range_ms),
+            fps: Some(fps),
+            ..
+        } => Window::RangeMs {
+            range_ms: *range_ms,
+            fps: *fps,
+        },
+        ContractWindow {
+            preroll_ms: Some(preroll_ms),
+            fps: Some(fps),
+            ..
+        } => Window::PrerollMs {
+            preroll_ms: *preroll_ms,
+            fps: *fps,
+        },
+        _ => Window::Latest {
+            count: 1,
+            max_age_ms: 1_000,
+        },
+    };
+    let mut formats = Vec::with_capacity(feed.formats.len());
+    for name in &feed.formats {
+        formats.push(
+            name.parse::<Format>()
+                .map_err(|_| UnknownEncoding(name.clone()))?,
+        );
+    }
+    Ok(timeline::FeedSpec {
+        id: feed.id.to_string(),
+        roi: feed_geometry(feed),
+        scale: match feed.scale {
+            crate::contract::config::Scale::Css => Scale::Css,
+            crate::contract::config::Scale::Device => Scale::Device,
+        },
+        window,
+        formats,
+        quality: feed.quality,
+        detail: match feed.detail {
+            crate::contract::config::Detail::Low => timeline::Detail::Low,
+            crate::contract::config::Detail::High => timeline::Detail::High,
+        },
+        max_frames: (feed.max_frames > 0).then_some(feed.max_frames),
+        max_bytes: (feed.max_bytes > 0).then_some(feed.max_bytes),
+    })
+}
+
+/// The specification a planned block is sampled with: the feed of the version
+/// the block was planned under, with the region its captures are requested for.
+fn snapshot_of(
+    feed: &ContractFeed,
+    version: u64,
+    viewport: Roi,
+) -> Result<FeedSnapshot, UnknownEncoding> {
+    let mut spec = media_feed(feed)?;
+    let requested = spec.roi.or(Some(viewport));
+    spec.roi = requested;
+    let mut encodings = Vec::with_capacity(spec.formats.len());
+    for format in &spec.formats {
+        encodings.push(
+            Encoding::parse(format.as_str())
+                .map_err(|_| UnknownEncoding(format.as_str().to_owned()))?,
+        );
+    }
+    Ok(FeedSnapshot {
+        version,
+        requested,
+        spec,
+        encodings,
+    })
+}
+
+/// The physical-pixel region a capture is expected to cover: the CSS rectangle
+/// the host sends, snapped to the device pixel grid the way
+/// `docs/COORDINATES.md` section 2 describes (`origin_dev = round(x·k)`, the
+/// frame as wide as the rectangle covers), with `k = dpr` at device scale and
+/// `k = 1` at CSS scale. `requested` is the physical-pixel region of the feed,
+/// or the viewport when the feed has none.
+fn expected_region(requested: Option<Roi>, scale: AdapterScale, scene: &SceneState) -> Option<Roi> {
+    let dpr = scene.dpr();
+    let rect = match requested {
+        Some(roi) => scene.css_rect(roi)?,
+        None => {
+            let viewport = scene.viewport?;
+            adapter::Rect {
+                x: 0,
+                y: 0,
+                width: viewport.w,
+                height: viewport.h,
+            }
+        }
+    };
+    expected_of_rect(rect, scale, dpr)
+}
+
+/// The same, for a region a reader names after the fact: it is turned into the
+/// CSS rectangle the host would have sent at that ratio and scale.
+fn expected_of(requested: Option<Roi>, dpr: f64, scale: AdapterScale) -> Option<Roi> {
+    let rect = crate::host::scene::css_rect_of(requested?, dpr)?;
+    expected_of_rect(rect, scale, dpr)
+}
+
+fn expected_of_rect(rect: adapter::Rect, scale: AdapterScale, dpr: f64) -> Option<Roi> {
+    match scale {
+        AdapterScale::Device => {
+            let x0 = round_half_up(f64::from(rect.x) * dpr)?;
+            let y0 = round_half_up(f64::from(rect.y) * dpr)?;
+            let x1 = round_half_up((f64::from(rect.x) + f64::from(rect.width)) * dpr)?;
+            let y1 = round_half_up((f64::from(rect.y) + f64::from(rect.height)) * dpr)?;
+            Roi::new(to_i32(x0)?, to_i32(y0)?, to_u32(x1 - x0)?, to_u32(y1 - y0)?)
+        }
+        // One image pixel is one CSS pixel, which is `dpr` device pixels.
+        AdapterScale::Css => Roi::new(
+            rect.x,
+            rect.y,
+            physical(rect.width, dpr)?,
+            physical(rect.height, dpr)?,
+        ),
+    }
+}
+
+/// `Math.round`: a half goes up.
+fn round_half_up(value: f64) -> Option<f64> {
+    let rounded = (value + 0.5).floor();
+    rounded.is_finite().then_some(rounded)
+}
+
+fn to_i32(value: f64) -> Option<i32> {
+    (value.is_finite() && value >= f64::from(i32::MIN) && value <= f64::from(i32::MAX))
+        .then_some(value as i32)
+}
+
+fn to_u32(value: f64) -> Option<u32> {
+    (value.is_finite() && value >= 0.0 && value <= f64::from(u32::MAX)).then_some(value as u32)
+}
+
+/// Whether `reported` is the `expected` region as the adapter contract lets a
+/// device snap it (`docs/COORDINATES.md` section 2): the frame starts at most
+/// one device pixel before or after the expected start and ends at most one
+/// device pixel before or after the expected end. Anything else is another
+/// region.
+fn snapped(expected: Option<Roi>, reported: Roi) -> bool {
+    let Some(expected) = expected else {
+        return true;
+    };
+    let axis = |start: i64, len: i64, other_start: i64, other_len: i64| {
+        let end = start + len;
+        let other_end = other_start + other_len;
+        other_start.abs_diff(start) <= 1 && other_end.abs_diff(end) <= 1
+    };
+    let (ex, ey) = origin_of(expected);
+    let (ew, eh) = expected.dimensions();
+    let (ox, oy) = origin_of(reported);
+    let (ow, oh) = reported.dimensions();
+    axis(ex, i64::from(ew), ox, i64::from(ow)) && axis(ey, i64::from(eh), oy, i64::from(oh))
+}
+
+/// Whether a region is the reserved label of an unknown-geometry bucket. No
+/// device can report it: `ImageGeometry` refuses a negative device origin.
+fn is_reserved(region: Roi) -> bool {
+    origin_of(region).1 == i64::from(i32::MIN)
+}
+
+fn origin_of(roi: Roi) -> (i64, i64) {
+    roi.desktop(0, 0)
+        .map_or((0, 0), |(x, y)| (i64::from(x), i64::from(y)))
+}
+
+fn rect_of(roi: Roi) -> [i64; 4] {
+    let (x, y) = origin_of(roi);
+    let (w, h) = roi.dimensions();
+    [x, y, i64::from(w), i64::from(h)]
+}
+
+/// How many device pixels `pixels` image pixels cover at CSS scale.
+fn physical(pixels: u32, dpr: f64) -> Option<u32> {
+    let scaled = (f64::from(pixels) * dpr).round();
+    (scaled.is_finite() && scaled >= 1.0 && scaled <= f64::from(i32::MAX)).then_some(scaled as u32)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn feed(formats: &[&str]) -> ContractFeed {
+        ContractFeed {
+            id: 1,
+            window: ContractWindow {
+                preroll_ms: Some(200),
+                fps: Some(10.0),
+                ..ContractWindow::default()
+            },
+            formats: formats.iter().map(|name| (*name).to_owned()).collect(),
+            ..ContractFeed::default()
+        }
+    }
+
+    #[test]
+    fn a_feed_that_names_an_unknown_encoding_is_not_snapshotted() {
+        let viewport = Roi::new(0, 0, 64, 48).expect("a viewport");
+        let error = snapshot_of(&feed(&["raw", "jpeg"]), 1, viewport)
+            .expect_err("an encoding nobody knows");
+        assert_eq!(error.0, "jpeg");
+        let snapshot = snapshot_of(&feed(&["raw", "flow"]), 3, viewport).expect("known encodings");
+        assert_eq!(snapshot.version, 3);
+        assert_eq!(snapshot.requested, Some(viewport));
+        assert_eq!(snapshot.spec.roi, Some(viewport));
+        assert_eq!(snapshot.encodings, vec![Encoding::Raw, Encoding::Flow]);
+    }
+
+    #[test]
+    fn the_expected_region_follows_the_css_rectangle_the_host_sends() {
+        let region = Roi::new(0, 0, 362, 362).expect("a region");
+        // dpr 1.5 at device scale: 362 device pixels are 241 CSS pixels, which
+        // the device grid turns back into 362.
+        let expected = expected_of(Some(region), 1.5, AdapterScale::Device);
+        assert_eq!(expected, Some(region));
+        // One device pixel of snapping is the same region.
+        assert!(snapped(expected, Roi::new(0, 0, 363, 361).expect("a region")));
+        // A frame that stops four device pixels short is another region.
+        assert!(!snapped(expected, Roi::new(0, 0, 358, 362).expect("a region")));
+        // At CSS scale one image pixel is `dpr` device pixels.
+        let css = expected_of(Some(region), 1.5, AdapterScale::Css);
+        assert_eq!(css, Some(region));
+        // A region nobody asked for has no expectation.
+        assert_eq!(expected_of(None, 1.5, AdapterScale::Device), None);
+        assert!(snapped(None, region));
+    }
+
+    #[test]
+    fn interaction_fingerprint_only_hashes_events_visible_in_the_glyph_window() {
+        let event = |at_us: u64| InteractionEvent {
+            kind: InteractionKind::Click,
+            at_us,
+            x: 4,
+            y: 5,
+            text: None,
+            until_us: None,
+        };
+        let last = 10_000_000u64;
+        let visible = event(last - 200_000);
+        let old = event(last - 1_000_001);
+        let future = event(last + 1);
+        let base = PreRoll::interaction_fingerprint(std::slice::from_ref(&visible), last);
+        assert_ne!(base, 0, "a visible overlay has a non-zero fingerprint");
+        assert_eq!(
+            PreRoll::interaction_fingerprint(&[old.clone(), visible.clone(), future.clone()], last),
+            base,
+            "events outside [last - window, last] cannot change the glyph key"
+        );
+        assert_eq!(
+            PreRoll::interaction_fingerprint(&[old, future], last),
+            0,
+            "no visible event uses the documented zero sentinel"
+        );
+        assert_ne!(
+            PreRoll::interaction_fingerprint(&[event(last - 1_000_000)], last),
+            0,
+            "the window start is inclusive, as in the encoder"
+        );
+        assert_eq!(PreRoll::interaction_fingerprint(&[], last), 0);
+    }
+
+    fn voice_spans(preroll: &PreRoll) -> Vec<(u64, Option<u64>, bool)> {
+        preroll
+            .interactions
+            .iter()
+            .filter(|record| record.kind == InteractionKind::Voice)
+            .map(|record| (record.at_us, record.until_us, record.explicit_end))
+            .collect()
+    }
+
+    #[test]
+    fn voice_spans_are_normalized_by_time_when_ongoing_starts_arrive_out_of_order() {
+        let mut preroll = PreRoll::default();
+        preroll.record_voice_activity(1, 10_800_000, None);
+        preroll.record_voice_activity(1, 10_700_000, None);
+        assert_eq!(
+            voice_spans(&preroll),
+            vec![(10_800_000, None, false), (10_700_000, Some(10_800_000), false)],
+            "the late older ongoing start closes at the next already-recorded voice event"
+        );
+        preroll.record_voice_activity(1, 10_900_000, None);
+        assert_eq!(
+            voice_spans(&preroll),
+            vec![
+                (10_800_000, Some(10_900_000), false),
+                (10_700_000, Some(10_800_000), false),
+                (10_900_000, None, false),
+            ],
+            "the newer ongoing span closes at the later event; only the newest is ongoing"
+        );
+        // A later-arriving record between 10.70 and 10.80 moves the derived end
+        // of 10.70 sooner. Explicit ends keep their value even out of order.
+        preroll.record_voice_activity(1, 10_750_000, Some(10_760_000));
+        assert_eq!(
+            voice_spans(&preroll),
+            vec![
+                (10_800_000, Some(10_900_000), false),
+                (10_700_000, Some(10_750_000), false),
+                (10_900_000, None, false),
+                (10_750_000, Some(10_760_000), true),
+            ],
+            "recomputation moves a derived end earlier and preserves explicit closed spans"
+        );
+    }
+
+    #[test]
+    fn voice_normalization_keeps_same_instant_and_other_scene_spans_separate() {
+        let mut preroll = PreRoll::default();
+        preroll.record_voice_activity(1, 10_800_000, None);
+        preroll.record_voice_activity(1, 10_800_000, None);
+        assert!(
+            preroll.interactions.iter().all(|record| record.until_us.is_none()),
+            "same-instant records never create zero-length derived spans"
+        );
+        preroll.record_voice_activity(1, 10_900_000, Some(10_950_000));
+        preroll.record_voice_activity(2, 10_850_000, None);
+        assert_eq!(
+            voice_spans(&preroll),
+            vec![
+                (10_800_000, Some(10_900_000), false),
+                (10_800_000, Some(10_900_000), false),
+                (10_900_000, Some(10_950_000), true),
+                (10_850_000, None, false),
+            ],
+            "a later event closes both same-instant ongoing spans; another scene is untouched"
+        );
+    }
+
+    fn filler_non_voice(scene: u64, at_us: u64) -> RecordedInteraction {
+        RecordedInteraction {
+            kind: InteractionKind::Text,
+            at_us,
+            scene,
+            css: None,
+            text: Some("filler".to_owned()),
+            until_us: None,
+            explicit_end: false,
+        }
+    }
+
+    fn fill_non_voice_to_capacity(preroll: &mut PreRoll, scene: u64) {
+        let mut at_us = 1_000_000u64;
+        while preroll.interactions.len() < MAX_INTERACTION_RECORDS {
+            preroll.remember(filler_non_voice(scene, at_us));
+            at_us += 1;
+        }
+        assert_eq!(preroll.interactions.len(), MAX_INTERACTION_RECORDS);
+    }
+
+    #[test]
+    fn eviction_by_non_voice_recomputes_a_voice_without_a_retained_boundary_to_now() {
+        let mut preroll = PreRoll::default();
+        preroll.record_voice_activity(1, 10_800_000, None);
+        // One non-Voice record sits between V and O in insertion order so O is
+        // not at the deque front after V is evicted; a later insertion can then
+        // keep O and test the re-closing without evicting O too.
+        preroll.remember(filler_non_voice(1, 1_050_000));
+        preroll.record_voice_activity(1, 10_700_000, None);
+        assert_eq!(
+            voice_spans(&preroll),
+            vec![(10_800_000, None, false), (10_700_000, Some(10_800_000), false)]
+        );
+        fill_non_voice_to_capacity(&mut preroll, 1);
+        // A non-Voice insertion at capacity evicts the oldest record, Voice V(10.8).
+        preroll.remember(filler_non_voice(1, 1_100_000));
+        assert_eq!(
+            voice_spans(&preroll),
+            vec![(10_700_000, None, false)],
+            "the retained O(10.7) must return to ongoing when its only closing boundary was evicted"
+        );
+        // A later Voice insertion converges again: O closes at the new 10.9 span.
+        preroll.record_voice_activity(1, 10_900_000, None);
+        assert_eq!(
+            voice_spans(&preroll),
+            vec![
+                (10_700_000, Some(10_900_000), false),
+                (10_900_000, None, false),
+            ],
+            "a later insertion re-closes the retained span over the current log"
+        );
+    }
+
+    #[test]
+    fn eviction_by_non_voice_recomputes_to_the_next_retained_voice_boundary() {
+        let mut preroll = PreRoll::default();
+        preroll.record_voice_activity(1, 10_800_000, None);
+        preroll.record_voice_activity(1, 10_700_000, None);
+        preroll.record_voice_activity(1, 10_900_000, None);
+        assert_eq!(
+            voice_spans(&preroll),
+            vec![
+                (10_800_000, Some(10_900_000), false),
+                (10_700_000, Some(10_800_000), false),
+                (10_900_000, None, false),
+            ]
+        );
+        fill_non_voice_to_capacity(&mut preroll, 1);
+        preroll.remember(filler_non_voice(1, 1_100_000));
+        assert_eq!(
+            voice_spans(&preroll),
+            vec![(10_700_000, Some(10_900_000), false), (10_900_000, None, false)],
+            "after V(10.8) is evicted, the next retained Voice W(10.9) closes O(10.7)"
+        );
+    }
+
+    #[test]
+    fn new_voice_in_another_scene_evicts_a_boundary_and_recomputes_the_evicted_scene() {
+        let mut preroll = PreRoll::default();
+        preroll.record_voice_activity(2, 10_800_000, None);
+        preroll.record_voice_activity(2, 10_700_000, None);
+        fill_non_voice_to_capacity(&mut preroll, 1);
+        // The new Voice belongs to scene 1 but evicts scene 2's V(10.8).
+        preroll.record_voice_activity(1, 10_900_000, None);
+        assert_eq!(
+            voice_spans(&preroll),
+            vec![(10_700_000, None, false), (10_900_000, None, false)],
+            "scene 2 must be recomputed even though the inserting record is a scene-1 Voice"
+        );
+    }
+
+    #[test]
+    fn evicting_an_explicit_closed_boundary_recomputes_derived_ends_but_keeps_explicit_until() {
+        let mut preroll = PreRoll::default();
+        preroll.record_voice_activity(1, 10_800_000, Some(10_850_000));
+        preroll.record_voice_activity(1, 10_700_000, None);
+        preroll.record_voice_activity(1, 10_900_000, Some(10_950_000));
+        assert_eq!(
+            voice_spans(&preroll),
+            vec![
+                (10_800_000, Some(10_850_000), true),
+                (10_700_000, Some(10_800_000), false),
+                (10_900_000, Some(10_950_000), true),
+            ]
+        );
+        fill_non_voice_to_capacity(&mut preroll, 1);
+        preroll.remember(filler_non_voice(1, 1_100_000));
+        assert_eq!(
+            voice_spans(&preroll),
+            vec![
+                (10_700_000, Some(10_900_000), false),
+                (10_900_000, Some(10_950_000), true),
+            ],
+            "the explicit boundary was evicted; O now closes at retained Voice R(10.9) while R keeps its explicit 10.95 end"
+        );
+    }
+    fn outcome_image(tag: u8) -> media::frame::EncodedImage {
+        media::frame::EncodedImage {
+            width: 1,
+            height: 1,
+            pixels: vec![tag, tag, tag, 255],
+            annotations: Vec::new(),
+        }
+    }
+
+    fn merge_meta(formats: Vec<Encoding>) -> BatchMeta {
+        let fake_feed = feed(&["raw"]);
+        let viewport = Roi::new(0, 0, 64, 48).expect("viewport");
+        BatchMeta {
+            key: BlockKey {
+                trigger: Handle { kernel: 7, slot: 0, generation: 1 },
+                version: 1,
+                deadline_us: 1_000,
+                feed: 1,
+            },
+            formats,
+            scene_generation: 1,
+            geometry: Some(viewport),
+            dpr: Some(1.0),
+            scale: Some(AdapterScale::Device),
+            missing: vec![("instant 0".into(), "test missing".into())],
+            truncated: false,
+            planned: 2,
+            filled: 2,
+            complete: true,
+            duplicates: 0,
+            frame_times_us: vec![100, 200],
+            skipped_formats: vec![("preexisting".into(), "kept".into())],
+            image_formats: Vec::new(),
+            feed_id: "1".into(),
+            prepared_us: 250,
+            ids: vec![1, 2],
+            snapshot: Arc::new(snapshot_of(&fake_feed, 1, viewport).expect("snapshot")),
+            interaction: 0,
+        }
+    }
+
+    /// Format outcomes are merged by their configured index, independent of
+    /// the order workers finish them; a fatal format keeps only earlier
+    /// images/ready blocks, exactly like the old sequential loop.
+    #[test]
+    fn merge_outcomes_keeps_config_order_and_stops_at_first_fatal_format() {
+        let meta = merge_meta(vec![Encoding::Raw, Encoding::Flow, Encoding::Trail]);
+        let outcomes = vec![
+            Some(FormatOutcome::Done { image: outcome_image(1), ready: None, name: "raw" }),
+            Some(FormatOutcome::Skipped { name: "flow", reason: "needs two frames".into() }),
+            Some(FormatOutcome::Failed("the third format failed".into())),
+            Some(FormatOutcome::Done { image: outcome_image(9), ready: None, name: "later" }),
+        ];
+        let merged = merge_outcomes(meta, outcomes, "hr-encode-0".into());
+        assert_eq!(merged.error.as_deref(), Some("the third format failed"));
+        assert_eq!(merged.images.len(), 1, "only the first image survives the fatal format");
+        assert_eq!(merged.images[0].pixels, vec![1, 1, 1, 255]);
+        assert_eq!(merged.image_formats, vec!["raw".to_owned()]);
+        assert_eq!(
+            merged.skipped_formats,
+            vec![("preexisting".to_owned(), "kept".to_owned()), ("flow".to_owned(), "needs two frames".to_owned())]
+        );
+        assert_eq!(merged.formats, vec![Encoding::Raw, Encoding::Flow, Encoding::Trail]);
+        assert_eq!(merged.encoded_on, "hr-encode-0");
+        assert_eq!(merged.missing.len(), 1);
+        assert_eq!(merged.frames, vec![1, 2]);
+    }
+
+    /// Submitting one block with two formats puts two work items on the
+    /// existing pool threads; the last finisher merges them in configuration
+    /// order (raw then flow), each with a ready block built on its worker.
+    #[test]
+    fn encode_pool_merges_parallel_formats_in_configuration_order() {
+        let viewport = Roi::new(0, 0, 64, 48).expect("viewport");
+        let requested = adapter::Rect { x: 0, y: 0, width: 64, height: 48 };
+        let report = FrameGeometry {
+            region: viewport,
+            origin_dev: (0, 0),
+            scale: AdapterScale::Device,
+            dpr: 1.0,
+            size: (64, 48),
+            viewport: (64, 48),
+            requested,
+        };
+        let make_frame = |id: u64, slope: u8| -> Arc<StoredFrame> {
+            let mut pixels = vec![0u8; 64 * 48 * 4];
+            for (index, pixel) in pixels.chunks_exact_mut(4).enumerate() {
+                pixel.copy_from_slice(&[(index as u8).wrapping_mul(slope), 80, 120, 255]);
+            }
+            Arc::new(StoredFrame {
+                id,
+                width: 64,
+                height: 48,
+                pixels,
+                encoded: false,
+                captured_us: 100 + id * 100,
+                sequence: id,
+                scene: 1,
+                geometry: viewport,
+            })
+        };
+        let build_job = || EncodeJob {
+            key: BlockKey {
+                trigger: Handle { kernel: 7, slot: 0, generation: 1 },
+                version: 1,
+                deadline_us: 1_200,
+                feed: 1,
+            },
+            frames: vec![make_frame(1, 3), make_frame(2, 7)],
+            formats: vec![Encoding::Raw, Encoding::Flow],
+            params: EncodeParams::default(),
+            events: Vec::new(),
+            scene_generation: 1,
+            geometry: Some(viewport),
+            dpr: Some(1.0),
+            scale: Some(AdapterScale::Device),
+            report: Some(report),
+            quality: 80,
+            missing: Vec::new(),
+            truncated: false,
+            planned: 2,
+            filled: 2,
+            complete: true,
+            duplicates: 0,
+            frame_times_us: vec![200, 300],
+            skipped_formats: Vec::new(),
+            image_formats: Vec::new(),
+            feed_id: "1".into(),
+            prepared_us: 400,
+            snapshot: Arc::new(snapshot_of(&feed(&["raw", "flow"]), 1, viewport).expect("snapshot")),
+        };
+        let pool = EncodePool::new(2);
+        pool.submit(build_job());
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let result = loop {
+            if let Some(result) = pool.poll().into_iter().next() {
+                break result;
+            }
+            assert!(std::time::Instant::now() < deadline, "the pool did not return the merged result");
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        };
+        assert_eq!(result.error, None);
+        assert_eq!(result.formats, vec![Encoding::Raw, Encoding::Flow]);
+        assert_eq!(result.image_formats, vec!["raw".to_owned(), "flow".to_owned()]);
+        assert_eq!(result.images.len(), 2);
+        assert_eq!(result.images[0].width, 64, "raw image first in configured order");
+        assert_eq!(result.images[1].width, 64, "flow image second");
+        assert_eq!(result.ready.len(), 2, "both formats have a ready block when the report exists");
+        assert_eq!(result.ready[0].key().format.as_str(), "raw");
+        assert_eq!(result.ready[1].key().format.as_str(), "flow");
+        assert_eq!(result.frames, vec![1, 2]);
+        assert!(result.encoded_on == "hr-encode-0" || result.encoded_on == "hr-encode-1", "merged on a pool worker: {}", result.encoded_on);
+    }
+}
+
+#[cfg(test)]
+mod review_r2_tiny_classification_tests {
+    use super::*;
+    fn stored(width: u32, height: u32) -> Arc<StoredFrame> {
+        Arc::new(StoredFrame { id: 1, width, height, pixels: Vec::new(), encoded: true, captured_us: 1, sequence: 1, scene: 1, geometry: Roi::new(0, 0, 1, 1).unwrap() })
+    }
+    #[test]
+    fn checked_tiny_classification_never_wraps_or_panics_on_extreme_pixels_or_formats() {
+        let normal: Vec<_> = (0..11).map(|_| stored(64, 48)).collect();
+        assert!(encode_work_is_tiny(&normal, 2), "64x48 x11 x raw+flow = 67584 is tiny");
+        assert!(encode_work_is_tiny(&normal, 3), "101376 tiny");
+        assert!(!encode_work_is_tiny(&normal, 4), "135168 above budget");
+        let huge = vec![stored(u32::MAX, u32::MAX), stored(u32::MAX, u32::MAX)];
+        assert!(!encode_work_is_tiny(&huge, 1), "checked pixel sum overflow is non-tiny, not wrapped");
+        assert!(!encode_work_is_tiny(&vec![stored(u32::MAX, 65_536)], usize::MAX), "checked format multiply overflow is non-tiny");
+        assert!(!encode_work_is_tiny(&vec![stored(u32::MAX, 65_536); 65_536], 2));
+    }
+}
+
+#[cfg(test)]
+mod review_r5_encoder_thread_accounting_tests {
+    use super::*;
+    #[test]
+    fn started_delta_equals_joined_delta_and_actual_worker_total_including_tiny_lane() {
+        for (general, expected_total) in [(1usize, 2usize), (2, 3)] {
+            let started0 = encode_threads_started();
+            let joined0 = encode_threads_joined();
+            {
+                let pool = EncodePool::new(general);
+                assert_eq!(pool.threads.len(), general, "configured general pool threads reported separately");
+                assert!(pool.tiny_thread.is_some(), "dedicated tiny lane is present");
+                drop(pool);
+            }
+            let started = encode_threads_started() - started0;
+            let joined = encode_threads_joined() - joined0;
+            assert_eq!(started, expected_total, "general workers + tiny lane all counted as started");
+            assert_eq!(joined, expected_total, "all of them, including tiny lane, counted as joined");
+            assert_eq!(started, joined, "no started/joined drift per pool");
+        }
+    }
+}

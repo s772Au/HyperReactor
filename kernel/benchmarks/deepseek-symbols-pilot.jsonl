@@ -1,0 +1,17 @@
+{"jobs_us": [], "valid": false, "kind": "lines", "same_socket": true, "deltas": [], "done_us": 746525, "input_tokens": 343, "output_tokens": 36}
+{"jobs_us": [], "valid": false, "kind": "macro", "same_socket": true, "deltas": [], "done_us": 911901, "input_tokens": 357, "output_tokens": 36}
+{"jobs_us": [], "valid": false, "kind": "symbols", "same_socket": true, "deltas": [[635505, "["], [671964, "1"], [687843, ","], [687911, " "], [687947, "2"], [687977, "]"]], "done_us": 688252, "input_tokens": 347, "output_tokens": 6}
+{"jobs_us": [], "valid": false, "kind": "lines", "same_socket": true, "deltas": [], "done_us": 421435, "input_tokens": 343, "output_tokens": 36}
+{"jobs_us": [344301], "valid": false, "kind": "symbols", "same_socket": true, "deltas": [[344218, "1"], [411242, " "], [424141, "2"]], "done_us": 424982, "input_tokens": 347, "output_tokens": 3}
+{"jobs_us": [], "valid": false, "kind": "macro", "same_socket": true, "deltas": [], "done_us": 467510, "input_tokens": 357, "output_tokens": 36}
+{"jobs_us": [], "valid": false, "kind": "macro", "same_socket": true, "deltas": [], "done_us": 615708, "input_tokens": 357, "output_tokens": 36}
+{"jobs_us": [], "valid": false, "kind": "lines", "same_socket": true, "deltas": [], "done_us": 791726, "input_tokens": 343, "output_tokens": 36}
+{"jobs_us": [1048457], "valid": false, "kind": "symbols", "same_socket": true, "deltas": [[1048381, "1"], [1151338, " "], [1151431, "2"]], "done_us": 1151614, "input_tokens": 347, "output_tokens": 3}
+{"jobs_us": [], "valid": false, "kind": "macro", "same_socket": true, "deltas": [], "done_us": 894000, "input_tokens": 357, "output_tokens": 36}
+{"jobs_us": [], "valid": false, "kind": "symbols", "same_socket": true, "deltas": [], "done_us": 779268, "input_tokens": 347, "output_tokens": 36}
+{"jobs_us": [], "valid": false, "kind": "lines", "same_socket": true, "deltas": [], "done_us": 449483, "input_tokens": 343, "output_tokens": 36}
+{"jobs_us": [322001], "valid": false, "kind": "symbols", "same_socket": true, "deltas": [[321898, "1"], [347564, "\n"], [347710, "2"]], "done_us": 348176, "input_tokens": 347, "output_tokens": 3}
+{"jobs_us": [], "valid": false, "kind": "lines", "same_socket": true, "deltas": [], "done_us": 1551237, "input_tokens": 343, "output_tokens": 36}
+{"jobs_us": [], "valid": false, "kind": "macro", "same_socket": true, "deltas": [], "done_us": 559291, "input_tokens": 357, "output_tokens": 36}
+{"jobs_us": [], "valid": false, "kind": "symbols", "same_socket": true, "deltas": [], "done_us": 485960, "input_tokens": 347, "output_tokens": 36}
+{"jobs_us": [], "valid": false, "kind": "macro", "same_socket": true, "deltas": [], "done_us": 897146, "input_tokens": 357, "output_tokens": 36}

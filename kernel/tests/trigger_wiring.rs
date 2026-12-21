@@ -1,0 +1,1518 @@
+//! T-Trigger-Wiring: behaviour of Trigger fields that used to be parsed only.
+//!
+//! Every case goes through the formal configuration entry (`HostConfig` JSON ->
+//! `resolve` -> `Host::register`, or the kernel's own `register_config` /
+//! `replace_config` for the layers below it). No field is set by test-only
+//! setters; the only test seam is the scripted model transport and the
+//! synthetic recording device.
+use hyperreactor_kernel::{
+    Handle, Kernel, Rights, Ring,
+    contract::{
+        ConfigVersion, TriggerConfig,
+        config::{
+            BlockKind, BlockSpec, ExternalSpec, ProgramRef, Protocol, RenewMode, RpmClass,
+            SourceKind, TargetKind, ToolSearch,
+        },
+        state::Status,
+    },
+    entries::{Access, Builtin, Entry},
+    host::{
+        Host, HostDeps, ManualClock,
+        config::HostConfig,
+        testing::{RecordingDevice, RecordingOutput},
+    },
+    obs::EventKind,
+    programs::{Limits as ProgramLimits, Policy as ProgramPolicy},
+    prompt::CachePoint,
+    security::{Mode, Policy, Rule},
+    transport::{
+        CancelToken, EventSink, ModelRequest, ModelTransport, TransportEvent,
+        testing::{ScriptedTransport, Step},
+    },
+    triggers::Event,
+};
+use serde_json::{Value, json};
+use std::{
+    num::NonZeroUsize,
+    sync::{Arc, Mutex},
+    thread,
+    time::Duration,
+};
+
+const NOW: u64 = 10_000_000;
+const FAR: u64 = 9_000_000_000_000_000;
+
+fn open_policy() -> Policy {
+    let mut policy = Policy::default();
+    for rule in [
+        Rule::TargetIdentity,
+        Rule::HitTestMissing,
+        Rule::HitTestFailed,
+        Rule::UnidentifiedTarget,
+    ] {
+        policy.set(rule, Mode::Off);
+    }
+    policy
+}
+
+/// Give every test document a device page, as the host requires, then parse it.
+fn parse_doc(mut doc: Value) -> HostConfig {
+    if doc.get("device").is_none() {
+        doc["device"] = json!({"url": "page.html"});
+    }
+    HostConfig::from_json_str(&doc.to_string()).expect("the document parses")
+}
+
+/// The formal JSON document entry: parse, resolve, construct and register
+/// every planned Trigger.
+fn boot(doc: Value, transport: Arc<dyn ModelTransport + Send + Sync>) -> (Host, Vec<Handle>) {
+    let mut config = parse_doc(doc);
+    config.security.policy = open_policy();
+    let planned = config
+        .resolve(NOW)
+        .expect("the configuration resolves")
+        .triggers;
+    let device = Arc::new(RecordingDevice::default());
+    let clock = Arc::new(ManualClock::new(NOW));
+    let mut deps = HostDeps::new(device);
+    deps.model = Some(transport);
+    deps.clock = clock;
+    deps.output = Arc::new(RecordingOutput::new());
+    let mut host = Host::new(config, deps);
+    let mut handles = Vec::new();
+    for trigger in &planned {
+        let handle = host
+            .register(
+                trigger.slot,
+                trigger.ring,
+                trigger.rights,
+                trigger.config.clone(),
+                NOW,
+            )
+            .unwrap_or_else(|error| panic!("trigger {}: {error}", trigger.id));
+        handles.push(handle);
+    }
+    host.step(NOW);
+    (host, handles)
+}
+
+fn model_section() -> Value {
+    json!({"kind": "script", "path": "unused-script.json", "model": "scripted", "provider": "scripted"})
+}
+
+/// One external, model-target, shared-class Trigger with the given channel.
+fn external_trigger(channel: &str, budget: Value) -> Value {
+    let mut budget = budget;
+    if budget.is_null() {
+        budget = json!({"rpm_class": "shared"});
+    }
+    json!({
+        "source": {"kind": "external", "external": {"channel": channel}},
+        "target": {"kind": "llm"},
+        "inference": {"protocol": "functions", "effort": "none"},
+        "input": {
+            "blocks": [{"kind": "text", "text": format!("look at the screen {channel}")}],
+            "tools": {"core": true, "tail": []}
+        },
+        "schedule": {"max_inflight": 4},
+        "limits": {"max_fires": 10000, "expires_at_us": FAR, "budget": budget},
+        "lifecycle": {"renew_mode": "auto"}
+    })
+}
+
+fn channel_event(channel: &str) -> Event {
+    Event::ExternalChannel {
+        channel: channel.to_owned(),
+    }
+}
+
+/// One model round of a scripted host: deliver the event and let it commit.
+fn run_round(host: &mut Host, channel: &str, now: &mut u64) {
+    let started = host.deliver(channel_event(channel), *now);
+    assert_eq!(started, 1, "the event round started on {channel}");
+    for _ in 0..4000 {
+        host.step(*now);
+        if host.rounds().is_empty() && host.llm_rounds().is_empty() {
+            return;
+        }
+        *now += 1_000;
+        thread::sleep(Duration::from_micros(200));
+    }
+    panic!("the round did not settle");
+}
+
+/// A transport whose streams stay open until the test completes them.
+#[derive(Clone, Default)]
+struct ManualTransport {
+    sinks: Arc<Mutex<Vec<EventSink>>>,
+    requests: Arc<Mutex<Vec<ModelRequest>>>,
+}
+
+impl ModelTransport for ManualTransport {
+    fn stream_into(&self, request: ModelRequest, _cancel: CancelToken, sink: EventSink) {
+        self.requests.lock().unwrap().push(request);
+        self.sinks.lock().unwrap().push(sink);
+    }
+}
+
+impl ManualTransport {
+    fn streams(&self) -> usize {
+        self.sinks.lock().unwrap().len()
+    }
+    fn requests(&self) -> Vec<ModelRequest> {
+        self.requests.lock().unwrap().clone()
+    }
+    fn complete(&self, index: usize) {
+        let sink = self
+            .sinks
+            .lock()
+            .unwrap()
+            .get(index)
+            .cloned()
+            .expect("a started stream");
+        let _ = sink.send(TransportEvent::Completed { usage: None });
+    }
+}
+
+fn pump(host: &mut Host, now: &mut u64, done: impl Fn(&Host) -> bool) {
+    for _ in 0..4000 {
+        host.step(*now);
+        if done(host) {
+            return;
+        }
+        *now += 1_000;
+        thread::sleep(Duration::from_micros(200));
+    }
+    panic!("the host did not reach the state");
+}
+
+// ---------------------------------------------------------------------------
+// 6. limits.budget: voice reserved lane and temporary raise from config
+// ---------------------------------------------------------------------------
+
+#[test]
+fn budget_fields_without_the_admission_they_need_are_refused_by_the_config() {
+    let base = json!({
+        "model": model_section(),
+        "triggers": [external_trigger("go", json!({"rpm_class": "voice"}))]
+    });
+    let config = parse_doc(base.clone());
+    let errors = config
+        .resolve(NOW)
+        .expect_err("voice without admission is refused");
+    assert!(
+        errors
+            .iter()
+            .any(|error| error.path == "triggers[0].limits.budget"
+                && error.message.contains("kernel.admission")),
+        "{errors:?}"
+    );
+
+    // Admission exists but reserves no voice lane: still an explicit refusal.
+    let mut doc = base.clone();
+    doc["kernel"] = json!({"admission": {"base_rpm": 3, "hard_rpm": 5, "concurrency": 2}});
+    let config = parse_doc(doc.clone());
+    let errors = config
+        .resolve(NOW)
+        .expect_err("voice without voice slots is refused");
+    assert!(
+        errors
+            .iter()
+            .any(|error| error.path == "triggers[0].limits.budget.rpm_class"
+                && error.message.contains("voice_slots")),
+        "{errors:?}"
+    );
+
+    // A raise above hard - base cannot ever apply.
+    let mut doc = json!({
+        "model": model_section(),
+        "kernel": {"admission": {"base_rpm": 2, "hard_rpm": 4, "concurrency": 2}},
+        "triggers": [external_trigger("go", json!({"rpm_class": "shared", "burst": 5, "burst_ttl_ms": 1000}))]
+    });
+    let config = parse_doc(doc.clone());
+    let errors = config
+        .resolve(NOW)
+        .expect_err("an over-ceiling burst is refused");
+    assert!(
+        errors
+            .iter()
+            .any(|error| error.path == "triggers[0].limits.budget.burst"),
+        "{errors:?}"
+    );
+    // The same document with a raise inside the ceiling resolves and registers.
+    doc["triggers"][0]["limits"]["budget"]["burst"] = json!(2);
+    let transport = Arc::new(ManualTransport::default());
+    let (host, handles) = boot(doc, transport);
+    assert_eq!(handles.len(), 1);
+    assert_eq!(
+        host.kernel()
+            .active_burst()
+            .map(|(owner, extra, _)| (owner, extra)),
+        Some((handles[0], 2)),
+        "the formal configuration bound its temporary raise"
+    );
+}
+
+#[test]
+fn a_voice_trigger_from_config_uses_the_reserved_lane_when_normal_concurrency_is_full() {
+    let transport = Arc::new(ManualTransport::default());
+    let doc = json!({
+        "model": model_section(),
+        "kernel": {"slots": 8, "admission": {"base_rpm": 6, "hard_rpm": 7, "voice_rpm": 1, "concurrency": 2, "voice_slots": 1}},
+        "triggers": [
+            external_trigger("go", json!({"rpm_class": "shared"})),
+            external_trigger("voice", json!({"rpm_class": "voice"}))
+        ]
+    });
+    let (mut host, handles) = boot(doc, transport.clone());
+    let normal = handles[0];
+    let voice = handles[1];
+    let mut now = NOW;
+    assert_eq!(
+        host.kernel().voice_binding(),
+        Some(voice),
+        "voice class is bound as the reserved lane owner"
+    );
+    // Fill the one normal slot (concurrency 2 minus the reserved voice slot).
+    assert_eq!(host.deliver(channel_event("go"), now), 1);
+    pump(&mut host, &mut now, |_host| transport.streams() == 1);
+    // The second normal event is refused for concurrency, visibly.
+    let refused = host.deliver(channel_event("go"), now);
+    let waits: Vec<_> = host
+        .bus()
+        .snapshot(0)
+        .into_iter()
+        .filter(|event| {
+            event.kind == EventKind::AdmissionWait || event.kind == EventKind::AdmissionDenied
+        })
+        .collect();
+    assert!(
+        waits.iter().any(|event| event.trigger == Some(normal)
+            && event.data["reason"] == json!("concurrency limit reached")),
+        "the normal Trigger is waited for concurrency: {waits:?}"
+    );
+    if refused == 0 {
+        // A refused event is retried by the scheduler; make sure no retry sneaks
+        // through while the slot is held.
+        host.step(now);
+    }
+    assert_eq!(
+        transport.streams(),
+        1,
+        "only the normal round holds the ordinary slot"
+    );
+    // The voice Trigger is admitted through the reserved lane right away.
+    assert_eq!(
+        host.deliver(channel_event("voice"), now),
+        1,
+        "voice enters its reserved slot while normal concurrency is full"
+    );
+    pump(&mut host, &mut now, |_host| transport.streams() == 2);
+    let requests = transport.requests();
+    assert_eq!(requests.len(), 2);
+    assert!(
+        serde_json::to_string(&requests[1].input)
+            .unwrap()
+            .contains("look at the screen voice")
+    );
+    // Finish both rounds; nothing lingers.
+    transport.complete(0);
+    transport.complete(1);
+    pump(&mut host, &mut now, |host| {
+        host.rounds().is_empty() && host.llm_rounds().is_empty()
+    });
+    host.shutdown();
+}
+
+#[test]
+fn a_config_refresh_moves_the_voice_binding_and_removes_a_temporary_raise() {
+    let transport = Arc::new(ManualTransport::default());
+    let doc = json!({
+        "model": model_section(),
+        "kernel": {"slots": 8, "admission": {"base_rpm": 3, "hard_rpm": 5, "voice_rpm": 1, "concurrency": 3, "voice_slots": 1}},
+        "triggers": [external_trigger("voice", json!({"rpm_class": "voice"}))]
+    });
+    let (mut host, handles) = boot(doc, transport.clone());
+    let voice = handles[0];
+    let now = NOW;
+    assert_eq!(host.kernel().voice_binding(), Some(voice));
+    // A replacement that leaves the voice class keeps the binding.
+    let mut edited: TriggerConfig = host.kernel().config(voice).unwrap().as_ref().clone();
+    edited.limits.max_fires = Some(99);
+    host.kernel_mut()
+        .replace_config(
+            voice,
+            Arc::new(edited.clone()),
+            ConfigVersion::new(2).unwrap(),
+            now,
+        )
+        .expect("a hot edit replaces the configuration");
+    host.step(now);
+    assert_eq!(
+        host.kernel().voice_binding(),
+        Some(voice),
+        "an unrelated edit keeps the lane"
+    );
+    // Turning the voice class off drops the binding on the event the kernel
+    // emits when the replacement is effective.
+    edited.inference.effort = hyperreactor_kernel::contract::config::Effort::Low;
+    edited.limits.budget.rpm_class = RpmClass::Shared;
+    edited.limits.budget.burst = Some(2);
+    edited.limits.budget.burst_ttl_ms = Some(60_000);
+    host.kernel_mut()
+        .replace_config(
+            voice,
+            Arc::new(edited.clone()),
+            ConfigVersion::new(3).unwrap(),
+            now,
+        )
+        .expect("shared + burst replaces the voice class");
+    host.step(now);
+    assert_eq!(
+        host.kernel().voice_binding(),
+        None,
+        "the voice binding was dropped with the class"
+    );
+    assert!(
+        host.kernel()
+            .active_burst()
+            .is_some_and(|(owner, extra, until)| owner == voice
+                && extra == 2
+                && until == now + 60_000_000),
+        "the replacement bound its raise with the configured lifetime"
+    );
+    // Removing the raise withdraws exactly this owner's grant.
+    let mut removed = edited.clone();
+    removed.limits.budget.burst = None;
+    removed.limits.budget.burst_ttl_ms = None;
+    host.kernel_mut()
+        .replace_config(
+            voice,
+            Arc::new(removed),
+            ConfigVersion::new(4).unwrap(),
+            now,
+        )
+        .expect("a hot edit without burst");
+    host.step(now);
+    assert_eq!(
+        host.kernel().active_burst(),
+        None,
+        "the removed raise is withdrawn"
+    );
+    // A voice-class value that the admission cannot honour is refused before
+    // it is committed: editing `voice_slots` away is not possible, so ask for
+    // voice on a Trigger the admission cannot serve: burst on a voice-bound
+    // handle is rejected by the kernel's replacement check.
+    let mut bad = edited.clone();
+    bad.limits.budget.rpm_class = RpmClass::Shared;
+    bad.limits.budget.burst = Some(9);
+    let refused =
+        host.kernel_mut()
+            .replace_config(voice, Arc::new(bad), ConfigVersion::new(5).unwrap(), now);
+    assert!(
+        refused
+            .as_ref()
+            .is_err_and(|error| error.to_string().contains("hard_rpm")),
+        "an over-ceiling burst replacement is refused: {refused:?}"
+    );
+    host.shutdown();
+    let _ = now;
+}
+
+// ---------------------------------------------------------------------------
+// 6b. one live voice / burst owner: duplicate formal declarations are refused;
+// releases (revoke, expiry, TTL) allow a new owner to bind.
+// ---------------------------------------------------------------------------
+#[test]
+fn two_voice_or_burst_owners_are_refused_by_config_while_normal_plus_voice_resolves() {
+    let two_voice = json!({
+        "model": model_section(),
+        "kernel": {"slots": 8, "admission": {"base_rpm": 6, "hard_rpm": 8, "voice_rpm": 1, "concurrency": 3, "voice_slots": 1}},
+        "triggers": [
+            external_trigger("go", json!({"rpm_class": "shared"})),
+            external_trigger("voiceA", json!({"rpm_class": "voice"})),
+            external_trigger("voiceB", json!({"rpm_class": "voice"}))
+        ]
+    });
+    let errors = parse_doc(two_voice)
+        .resolve(NOW)
+        .expect_err("two triggers cannot both own the reserved voice lane");
+    assert!(
+        errors.iter().any(|error| {
+            error.path == "triggers[2].limits.budget.rpm_class"
+                && error.message.contains("reserved voice lane")
+                && error.message.contains("triggers[1]")
+        }),
+        "the second voice declaration is named against the first: {errors:?}"
+    );
+    let normal_voice = json!({
+        "model": model_section(),
+        "kernel": {"slots": 8, "admission": {"base_rpm": 6, "hard_rpm": 8, "voice_rpm": 1, "concurrency": 3, "voice_slots": 1}},
+        "triggers": [
+            external_trigger("go", json!({"rpm_class": "shared"})),
+            external_trigger("voiceA", json!({"rpm_class": "voice"}))
+        ]
+    });
+    assert_eq!(
+        parse_doc(normal_voice).resolve(NOW).expect("normal + voice is allowed").triggers.len(),
+        2
+    );
+    let two_burst = json!({
+        "model": model_section(),
+        "kernel": {"slots": 8, "admission": {"base_rpm": 2, "hard_rpm": 4, "concurrency": 2}},
+        "triggers": [
+            external_trigger("a", json!({"rpm_class": "shared", "burst": 1, "burst_ttl_ms": 60000})),
+            external_trigger("b", json!({"rpm_class": "shared", "burst": 1, "burst_ttl_ms": 60000}))
+        ]
+    });
+    let errors = parse_doc(two_burst)
+        .resolve(NOW)
+        .expect_err("two triggers cannot both hold the single temporary raise");
+    assert!(
+        errors.iter().any(|error| {
+            error.path == "triggers[1].limits.budget.burst"
+                && error.message.contains("temporary raise")
+                && error.message.contains("triggers[0]")
+        }),
+        "the second burst declaration is named against the first: {errors:?}"
+    );
+    let one_burst = json!({
+        "model": model_section(),
+        "kernel": {"slots": 8, "admission": {"base_rpm": 2, "hard_rpm": 4, "concurrency": 2}},
+        "triggers": [
+            external_trigger("a", json!({"rpm_class": "shared", "burst": 2, "burst_ttl_ms": 1000})),
+            external_trigger("b", json!({"rpm_class": "shared"}))
+        ]
+    });
+    assert_eq!(parse_doc(one_burst).resolve(NOW).expect("one burst is allowed").triggers.len(), 2);
+}
+
+#[test]
+fn runtime_register_and_replace_refuse_a_second_owner_and_revocation_allows_rebinding() {
+    // Voice: normal + voice boots; a second voice register or an edit of the
+    // normal trigger to voice is refused; revoking the owner releases it.
+    let transport = Arc::new(ManualTransport::default());
+    let doc = json!({
+        "model": model_section(),
+        "kernel": {"slots": 8, "admission": {"base_rpm": 6, "hard_rpm": 8, "voice_rpm": 1, "concurrency": 3, "voice_slots": 1}},
+        "triggers": [
+            external_trigger("go", json!({"rpm_class": "shared"})),
+            external_trigger("voice", json!({"rpm_class": "voice"}))
+        ]
+    });
+    let (mut host, handles) = boot(doc, transport);
+    let (normal, voice) = (handles[0], handles[1]);
+    let mut second_voice: TriggerConfig = host.kernel().config(voice).unwrap().as_ref().clone();
+    second_voice.source.external = Some(ExternalSpec { channel: "voice2".to_owned() });
+    let refused = host
+        .register(1, Ring::Reactor, Rights::ALL, Arc::new(second_voice.clone()), NOW)
+        .expect_err("a second voice owner cannot register while the first is live");
+    assert!(refused.to_string().contains("reserved voice lane"), "{refused}");
+    assert_eq!(host.kernel().voice_binding(), Some(voice), "the first owner keeps its lane");
+    let mut edit: TriggerConfig = host.kernel().config(normal).unwrap().as_ref().clone();
+    edit.limits.budget.rpm_class = RpmClass::Voice;
+    let refused = host
+        .kernel_mut()
+        .replace_config(normal, Arc::new(edit), ConfigVersion::new(2).unwrap(), NOW + 1_000)
+        .expect_err("editing another trigger to voice cannot steal the lane");
+    assert!(refused.to_string().contains("reserved voice lane"), "{refused}");
+    assert_eq!(host.kernel().voice_binding(), Some(voice));
+    assert!(host.kernel_mut().revoke(None, voice, Rights::FIRE, |_, _, _| true));
+    host.step(NOW + 2_000);
+    assert_eq!(host.kernel().voice_binding(), None, "revoking FIRE releases the voice lane");
+    let rebound = host
+        .register(1, Ring::Reactor, Rights::ALL, Arc::new(second_voice), NOW + 2_000)
+        .expect("a new voice trigger binds after the old owner was released");
+    assert_eq!(host.kernel().voice_binding(), Some(rebound));
+    host.shutdown();
+
+    // Burst: the second register is refused while the first raise is live;
+    // after its TTL the expired raise is no longer reported and a new one binds.
+    let transport = Arc::new(ManualTransport::default());
+    let doc = json!({
+        "model": model_section(),
+        "kernel": {"slots": 8, "admission": {"base_rpm": 2, "hard_rpm": 3, "concurrency": 2}},
+        "triggers": [external_trigger("go", json!({"rpm_class": "shared", "burst": 1, "burst_ttl_ms": 1000}))]
+    });
+    let (mut host, handles) = boot(doc, transport);
+    let owner = handles[0];
+    let until = NOW + 1_000_000;
+    assert!(host.kernel().active_burst().is_some_and(|(h, extra, at)| h == owner && extra == 1 && at == until));
+    let mut second_burst: TriggerConfig = host.kernel().config(owner).unwrap().as_ref().clone();
+    second_burst.source.external = Some(ExternalSpec { channel: "go2".to_owned() });
+    let refused = host
+        .register(1, Ring::Reactor, Rights::ALL, Arc::new(second_burst.clone()), NOW + 1_000)
+        .expect_err("a second burst cannot bind while the first raise is live");
+    assert!(refused.to_string().contains("temporary raise"), "{refused}");
+    assert!(host.kernel().active_burst().is_some_and(|(h, _, _)| h == owner));
+    host.step(until + 1);
+    assert_eq!(
+        host.kernel().active_burst(),
+        None,
+        "an expired raise is withdrawn, not reported as an active owner",
+    );
+    let rebound = host
+        .register(1, Ring::Reactor, Rights::ALL, Arc::new(second_burst), until + 2_000)
+        .expect("a new burst binds after the first raise expired");
+    assert!(
+        host.kernel().active_burst().is_some_and(|(h, extra, at)| {
+            h == rebound && extra == 1 && at == until + 2_000 + 1_000_000
+        }),
+        "the new owner holds its own raise: {:?}",
+        host.kernel().active_burst()
+    );
+    host.shutdown();
+}
+
+#[test]
+fn voice_expiry_releases_the_lane_for_a_new_voice_owner() {
+    let transport = Arc::new(ManualTransport::default());
+    let mut trigger = external_trigger("voice", json!({"rpm_class": "voice"}));
+    trigger["limits"]["expires_at_us"] = json!(NOW + 5_000_000);
+    let doc = json!({
+        "model": model_section(),
+        "kernel": {"slots": 8, "admission": {"base_rpm": 6, "hard_rpm": 8, "voice_rpm": 1, "concurrency": 3, "voice_slots": 1}},
+        "triggers": [trigger]
+    });
+    let (mut host, handles) = boot(doc, transport);
+    let voice = handles[0];
+    assert_eq!(host.kernel().voice_binding(), Some(voice));
+    let mut next: TriggerConfig = host.kernel().config(voice).unwrap().as_ref().clone();
+    host.step(NOW + 5_000_001);
+    assert_eq!(host.kernel().voice_binding(), None, "expiry releases the voice lane");
+    next.source.external = Some(ExternalSpec { channel: "voice2".to_owned() });
+    next.limits.expires_at_us = Some(FAR);
+    let rebound = host
+        .register(1, Ring::Reactor, Rights::ALL, Arc::new(next), NOW + 5_000_002)
+        .expect("a new voice trigger binds after the old one expired");
+    assert_eq!(host.kernel().voice_binding(), Some(rebound));
+    host.shutdown();
+}
+
+// ---------------------------------------------------------------------------
+// 2. context.rewind_after
+// ---------------------------------------------------------------------------
+
+fn scripted() -> ScriptedTransport {
+    ScriptedTransport::repeating(vec![Step::Event(TransportEvent::Completed { usage: None })])
+}
+
+fn history_prefix(request: &ModelRequest) -> Vec<Value> {
+    // The assembled request ends with the round's own user suffix.
+    request.input.clone()
+}
+
+#[test]
+fn rewind_after_returns_the_following_branch_to_its_anchor_after_n_commits() {
+    let transport = scripted();
+    let mut trigger = external_trigger("go", json!({"rpm_class": "shared"}));
+    trigger["context"] = json!({"follow": true, "rewind_after": 2});
+    let doc = json!({"model": model_section(), "triggers": [trigger]});
+    let (mut host, _handles) = boot(doc, Arc::new(transport.clone()));
+    let mut now = NOW;
+    for _ in 0..5 {
+        run_round(&mut host, "go", &mut now);
+        now += 10_000;
+    }
+    let requests = transport.requests();
+    assert_eq!(requests.len(), 5, "five rounds committed");
+    let lengths: Vec<usize> = requests
+        .iter()
+        .map(|request| history_prefix(request).len())
+        .collect();
+    // Round 1 runs from the anchor (empty). After commit 1 the branch follows.
+    // Commit 2 reaches the count and the following branch returns to the anchor:
+    // round 3 runs from the empty prefix again. Round 4 follows round 3.
+    assert_eq!(
+        lengths,
+        vec![1, 2, 1, 2, 1],
+        "rewind every two commits: {lengths:?}"
+    );
+    // The rewind is a control run: without the field the prefix only grows.
+    let control_transport = scripted();
+    let doc = json!({"model": model_section(), "triggers": [external_trigger("go", json!({"rpm_class": "shared"}))]});
+    let (mut control, _) = boot(doc, Arc::new(control_transport.clone()));
+    let mut now = NOW;
+    for _ in 0..3 {
+        run_round(&mut control, "go", &mut now);
+        now += 10_000;
+    }
+    let growth: Vec<usize> = control_transport
+        .requests()
+        .iter()
+        .map(|request| history_prefix(request).len())
+        .collect();
+    assert_eq!(
+        growth,
+        vec![1, 2, 3],
+        "without rewind_after the branch grows by one commit each round: {growth:?}"
+    );
+    host.shutdown();
+    control.shutdown();
+}
+
+// ---------------------------------------------------------------------------
+// 3. context.edit
+// ---------------------------------------------------------------------------
+
+#[test]
+fn context_edit_applies_to_the_next_request_and_leaves_the_committed_branch_unchanged() {
+    // With Edit(1, text) every committed prefix's first item becomes one user
+    // message; without it the same prefix keeps the original first item.
+    let transport = scripted();
+    let mut trigger = external_trigger("go", json!({"rpm_class": "shared"}));
+    trigger["context"] = json!({"follow": true, "edit": [{"Edit": [1, "summarised context"]}]});
+    let doc = json!({"model": model_section(), "triggers": [trigger]});
+    let (mut host, handles) = boot(doc, Arc::new(transport.clone()));
+    let mut now = NOW;
+    run_round(&mut host, "go", &mut now);
+    now += 10_000;
+    run_round(&mut host, "go", &mut now);
+    now += 10_000;
+    run_round(&mut host, "go", &mut now);
+    let requests = transport.requests();
+    assert_eq!(requests.len(), 3);
+    assert_eq!(
+        history_prefix(&requests[0]).len(),
+        1,
+        "round 1 runs from the empty anchor"
+    );
+    let second = history_prefix(&requests[1]);
+    assert_eq!(
+        second.len(),
+        2,
+        "round 2 carries the edited prefix and its suffix: {second:?}"
+    );
+    assert_eq!(
+        second[0],
+        json!({"role": "user", "content": "summarised context"}),
+        "the edit replaced the first unit with its message"
+    );
+    let third = history_prefix(&requests[2]);
+    assert_eq!(
+        third.len(),
+        3,
+        "round 3 follows the prefix derived from round 2"
+    );
+    // The committed branch of round 1 was NOT rewritten: the edit lived in a
+    // new node. Without the field the very same round carries the original
+    // first unit.
+    let control_transport = scripted();
+    let mut control_trigger = external_trigger("go", json!({"shared": true}));
+    control_trigger["limits"]["budget"] = json!({"rpm_class": "shared"});
+    let doc = json!({"model": model_section(), "triggers": [control_trigger]});
+    let (mut control, _) = boot(doc, Arc::new(control_transport.clone()));
+    let mut now2 = NOW;
+    run_round(&mut control, "go", &mut now2);
+    now2 += 10_000;
+    run_round(&mut control, "go", &mut now2);
+    assert!(
+        !serde_json::to_string(&control_transport.requests()[1].input)
+            .unwrap()
+            .contains("summarised context"),
+        "without context.edit the original committed unit stays in the prefix"
+    );
+    // Explicit archive edit node: the archive recorded a new immutable node.
+    #[cfg(feature = "sqlite")]
+    {
+        let head = host.archive().head(Some(handles[0]));
+        assert!(head.is_some(), "the edited prefix is filed in the archive");
+    }
+    host.shutdown();
+    control.shutdown();
+}
+
+#[test]
+fn a_context_edit_that_runs_past_the_prefix_is_reported_and_does_not_change_it() {
+    let transport = scripted();
+    let mut trigger = external_trigger("go", json!({"rpm_class": "shared"}));
+    trigger["context"] = json!({"follow": true, "edit": [{"Delete": 9}]});
+    let doc = json!({"model": model_section(), "triggers": [trigger]});
+    let (mut host, _) = boot(doc, Arc::new(transport.clone()));
+    let mut now = NOW;
+    run_round(&mut host, "go", &mut now);
+    now += 10_000;
+    run_round(&mut host, "go", &mut now);
+    let refused: Vec<_> = host
+        .bus()
+        .snapshot(0)
+        .into_iter()
+        .filter(|event| event.kind == EventKind::Other("context.edit.refused".to_owned()))
+        .collect();
+    assert!(
+        !refused.is_empty(),
+        "an edit that does not fit is reported, not silent"
+    );
+    assert_eq!(
+        history_prefix(&transport.requests()[1]).len(),
+        2,
+        "the unedited committed prefix is kept when the edit cannot apply"
+    );
+    host.shutdown();
+}
+
+// ---------------------------------------------------------------------------
+// 1. target.program.version
+// ---------------------------------------------------------------------------
+
+fn program_limits() -> ProgramLimits {
+    ProgramLimits {
+        concurrency: NonZeroUsize::new(4).unwrap(),
+        pending_per_trigger: NonZeroUsize::new(8).unwrap(),
+        default: ProgramPolicy::Ordered,
+        rights: Rights::ALL,
+    }
+}
+
+fn program_config(id: u64, version: Option<u64>, function: &str, channel: &str) -> TriggerConfig {
+    let mut config = TriggerConfig::default();
+    config.source.kind = SourceKind::External;
+    config.source.external = Some(ExternalSpec {
+        channel: channel.to_owned(),
+    });
+    config.target.kind = TargetKind::Program;
+    config.target.program = Some(ProgramRef {
+        id,
+        version,
+        function: function.to_owned(),
+    });
+    config.limits.max_fires = Some(1000);
+    config.limits.expires_at_us = Some(FAR);
+    config.lifecycle.renew_mode = RenewMode::Auto;
+    config
+}
+
+fn entry(_program: u64, _name: &str) -> Entry {
+    Entry {
+        access: Access::Concurrent(NonZeroUsize::new(4).unwrap()),
+        default: ProgramPolicy::Ordered,
+        rights: Rights::ALL,
+    }
+}
+
+fn kernel_with_two_versions() -> (Kernel, u64, u64) {
+    let mut k = Kernel::new(8);
+    assert!(k.install_program_versioned(17, 1, program_limits()));
+    assert!(k.export(17, "go", entry(17, "go")).is_some());
+    assert!(k.install_program_versioned(18, 2, program_limits()));
+    assert!(k.export(18, "go", entry(18, "go")).is_some());
+    (k, 17, 18)
+}
+
+#[test]
+fn a_pinned_program_version_must_match_before_registration_and_before_every_round() {
+    let (mut k, _, _) = kernel_with_two_versions();
+    let now = 100;
+    // Wrong version: refused at registration with the concrete versions.
+    let wrong = program_config(17, Some(2), "go", "go");
+    let error = k
+        .register_config(0, Ring::Reactor, Rights::ALL, Arc::new(wrong), now)
+        .expect_err("a wrong version does not register");
+    assert!(
+        error
+            .to_string()
+            .contains("program 17 is version 1, the trigger pins version 2"),
+        "{error}"
+    );
+    // Matching pin: registers and runs.
+    let pinned = program_config(17, Some(1), "go", "go");
+    let h = k
+        .register_config(0, Ring::Reactor, Rights::ALL, Arc::new(pinned.clone()), now)
+        .expect("the matching pin registers");
+    let t = k
+        .trigger(
+            h,
+            Event::ExternalChannel {
+                channel: "go".into(),
+            },
+            1,
+            || true,
+        )
+        .expect("fires on the pinned version");
+    assert_eq!(
+        t.target().program_id(),
+        Some(17),
+        "the round runs on the pinned program revision"
+    );
+    k.fail(t);
+    // The host bumps the revision in place: the pinned Trigger is refused
+    // before its next round starts and the reason is recorded.
+    assert!(k.set_program_version(17, 2));
+    assert!(
+        k.trigger(
+            h,
+            Event::ExternalChannel {
+                channel: "go".into()
+            },
+            2,
+            || true
+        )
+        .is_none(),
+        "a stale pin does not start a round"
+    );
+    let state = k.state(h).expect("the instance is still observable");
+    assert!(
+        state.last_error().is_some_and(|reason| reason.contains("version 2") && reason.contains("pins version 1")),
+        "{:?}",
+        state.last_error()
+    );
+    // The same edit that moves the pin to the new version is accepted at
+    // replacement time only when the installed revision matches it.
+    let mut moved = pinned.clone();
+    moved.target.program.as_mut().unwrap().version = Some(3);
+    assert!(
+        k.replace_config(h, Arc::new(moved), ConfigVersion::new(2).unwrap(), 3)
+            .is_err(),
+        "an unknown version cannot be installed by replacement"
+    );
+    let mut fixed = pinned;
+    fixed.target.program.as_mut().unwrap().version = Some(2);
+    k.replace_config(h, Arc::new(fixed), ConfigVersion::new(2).unwrap(), 3)
+        .expect("the matching version replaces");
+    let t = k
+        .trigger(
+            h,
+            Event::ExternalChannel {
+                channel: "go".into(),
+            },
+            4,
+            || true,
+        )
+        .expect("the new pin fires");
+    assert_eq!(k.program_version(17), Some(2));
+    k.fail(t);
+}
+
+#[test]
+fn a_program_version_switch_keeps_in_flight_rounds_on_the_old_revision_and_refuses_pinned_triggers()
+{
+    let (mut k, from, to) = kernel_with_two_versions();
+    let now = 100;
+    let h = k
+        .register_config(
+            0,
+            Ring::Reactor,
+            Rights::ALL,
+            Arc::new(program_config(from, None, "go", "go")),
+            now,
+        )
+        .expect("an unpinned trigger follows the host's current revision");
+    let old = k.resolve(from, "go").unwrap();
+    let in_flight = k
+        .trigger(
+            h,
+            Event::ExternalChannel {
+                channel: "go".into(),
+            },
+            1,
+            || true,
+        )
+        .expect("the first round fires");
+    assert_eq!(
+        in_flight.target(),
+        old,
+        "the in-flight round holds the old target"
+    );
+    assert_eq!(
+        k.retarget_program(from, to),
+        Some(1),
+        "the host switches the program revision"
+    );
+    // The switch is parked behind the in-flight round: the slot still reports
+    // the old target, the in-flight turn keeps it.
+    assert_eq!(k.target(h), Some(old));
+    assert_eq!(in_flight.target(), old);
+    k.fail(in_flight);
+    let new = k.resolve(to, "go").unwrap();
+    assert_eq!(
+        k.target(h),
+        Some(new),
+        "after the old round drained the new revision is the target"
+    );
+    let next = k
+        .trigger(
+            h,
+            Event::ExternalChannel {
+                channel: "go".into(),
+            },
+            3,
+            || true,
+        )
+        .expect("the new round fires");
+    assert_eq!(next.target(), new, "new rounds go to the new revision");
+    k.fail(next);
+    // A pinned trigger is not moved by a host switch: the switch is refused
+    // as a whole rather than silently moving a fixed version to another one.
+    let pinned = k
+        .register_config(
+            1,
+            Ring::Reactor,
+            Rights::ALL,
+            Arc::new(program_config(from, Some(1), "go", "go2")),
+            now,
+        )
+        .expect("a trigger pinned to the old revision registers");
+    assert_eq!(
+        k.retarget_program(from, to),
+        None,
+        "a pinned trigger blocks the switch"
+    );
+    assert_eq!(
+        k.target(pinned),
+        Some(k.resolve(from, "go").unwrap()),
+        "the pinned trigger stays on its fixed version"
+    );
+    // Repoint the pinned Trigger explicitly through a configuration edit with
+    // the matching version: the drain waits for its in-flight round.
+    let mut moved: TriggerConfig = k.config(pinned).unwrap().as_ref().clone();
+    moved.target.program.as_mut().unwrap().id = to;
+    moved.target.program.as_mut().unwrap().version = Some(2);
+    let active = k
+        .trigger(
+            pinned,
+            Event::ExternalChannel {
+                channel: "go2".into(),
+            },
+            4,
+            || true,
+        )
+        .expect("the pinned round fires");
+    k.replace_config(pinned, Arc::new(moved), ConfigVersion::new(2).unwrap(), 5)
+        .expect("the matching repoint is accepted");
+    assert_eq!(
+        k.target(pinned),
+        Some(k.resolve(from, "go").unwrap()),
+        "the repoint waits for the old round"
+    );
+    k.fail(active);
+    assert_eq!(
+        k.target(pinned),
+        Some(new),
+        "then it runs on the new revision"
+    );
+}
+
+#[test]
+fn the_formal_config_pins_the_kernel_program_version_and_refuses_an_unknown_one() {
+    let good = json!({
+        "model": model_section(),
+        "programs": {"trusted": ["kernel"]},
+        "triggers": [{
+            "source": {"kind": "external", "external": {"channel": "go"}},
+            "target": {"kind": "program", "program": {"id": 18446744073709551615u64, "version": 1, "function": "display"}},
+            "rights": ["fire", "renew", "commit", "run", "tts", "hud", "view", "inference", "signal", "message", "condition", "frequency", "capture"],
+            "limits": {"max_fires": 10, "expires_at_us": FAR, "budget": {"rpm_class": "shared"}},
+            "lifecycle": {"renew_mode": "auto"}
+        }]
+    });
+    let transport = Arc::new(ManualTransport::default());
+    let (mut host, handles) = boot(good.clone(), transport);
+    assert_eq!(
+        host.kernel().program_version(18446744073709551615u64),
+        Some(1)
+    );
+    assert_eq!(handles.len(), 1);
+    host.shutdown();
+    let mut bad = good.clone();
+    bad["triggers"][0]["target"]["program"]["version"] = json!(7);
+    let config = parse_doc(bad.clone());
+    let planned = config
+        .resolve(NOW)
+        .expect("the plan resolves; the refusal is at binding")
+        .triggers;
+    let device = Arc::new(RecordingDevice::default());
+    let mut host = Host::new(config, HostDeps::new(device));
+    let error = host
+        .register(
+            planned[0].slot,
+            planned[0].ring,
+            planned[0].rights,
+            planned[0].config.clone(),
+            NOW,
+        )
+        .expect_err("an unknown pinned version is refused before any round");
+    let text = error.to_string();
+    assert!(
+        text.contains("program") && text.contains("version 7"),
+        "{text}"
+    );
+    host.shutdown();
+}
+
+// ---------------------------------------------------------------------------
+// 5. inference.tool_search
+// ---------------------------------------------------------------------------
+
+#[test]
+fn tool_search_on_is_refused_by_the_formal_config_while_off_is_the_working_default() {
+    let mut on = external_trigger("go", json!({"rpm_class": "shared"}));
+    on["inference"]["tool_search"] = json!("on");
+    let doc = json!({"model": model_section(), "triggers": [on]});
+    let config = HostConfig::from_json_str(&doc.to_string()).expect("the shape parses");
+    let errors = config
+        .resolve(NOW)
+        .expect_err("tool_search=on is refused by the formal host");
+    assert!(
+        errors
+            .iter()
+            .any(|error| error.path == "triggers[0].inference.tool_search"
+                && error.message.contains("tool_search=on is not wired")),
+        "{errors:?}"
+    );
+    // off is the accepted default and sends no tool_search declaration.
+    let transport = scripted();
+    let doc = json!({"model": model_section(), "triggers": [external_trigger("go", json!({"rpm_class": "shared"}))]});
+    let (mut host, _) = boot(doc, Arc::new(transport.clone()));
+    let mut now = NOW;
+    run_round(&mut host, "go", &mut now);
+    let tools = transport.requests()[0].tools.clone().unwrap_or_default();
+    assert!(
+        tools
+            .iter()
+            .all(|tool| tool["type"] != "tool_search" && tool["name"] != "tool_search")
+    );
+    host.shutdown();
+}
+
+#[test]
+fn tool_search_toggle_refreshes_an_existing_recipe_both_ways() {
+    // Below the formal host (which refuses `on` until the client round trip is
+    // wired), the kernel recipe must follow a hot edit of the field: the
+    // initial binding is honoured and both directions of the switch refresh
+    // the existing recipe.
+    let mut config = TriggerConfig::default();
+    config.source.kind = SourceKind::External;
+    config.source.external = Some(ExternalSpec {
+        channel: "go".to_owned(),
+    });
+    config.target.kind = TargetKind::Llm;
+    config.inference.protocol = Protocol::Functions;
+    config.inference.tool_search = ToolSearch::On;
+    config.input.blocks = vec![BlockSpec {
+        kind: BlockKind::Text,
+        text: "go".into(),
+        ..Default::default()
+    }];
+    config.limits.max_fires = Some(10);
+    config.limits.expires_at_us = Some(FAR);
+    config.lifecycle.renew_mode = RenewMode::Auto;
+    let now = NOW;
+    let mut k = Kernel::new(4);
+    let h = k
+        .register_config(0, Ring::Reactor, Rights::ALL, Arc::new(config.clone()), now)
+        .expect("the model trigger registers");
+    let prefix = CachePoint::committed(
+        vec![],
+        vec![],
+        hyperreactor_kernel::inference::Protocol::Functions,
+    )
+    .unwrap();
+    assert!(k.bind_config_prompt(h, prefix));
+    let turn = k
+        .trigger(
+            h,
+            Event::ExternalChannel {
+                channel: "go".into(),
+            },
+            1,
+            || true,
+        )
+        .unwrap();
+    assert!(
+        k.can_search_tools(&turn),
+        "the initial binding enabled tool search"
+    );
+    k.fail(turn);
+    let off = {
+        let mut next: TriggerConfig = k.config(h).unwrap().as_ref().clone();
+        next.inference.tool_search = ToolSearch::Off;
+        next
+    };
+    k.replace_config(h, Arc::new(off.clone()), ConfigVersion::new(2).unwrap(), 2)
+        .expect("hot edit off");
+    let turn = k
+        .trigger(
+            h,
+            Event::ExternalChannel {
+                channel: "go".into(),
+            },
+            3,
+            || true,
+        )
+        .unwrap();
+    assert!(
+        !k.can_search_tools(&turn),
+        "the existing recipe follows the edit to off"
+    );
+    k.fail(turn);
+    let on = {
+        let mut next = off;
+        next.inference.tool_search = ToolSearch::On;
+        next
+    };
+    k.replace_config(h, Arc::new(on), ConfigVersion::new(3).unwrap(), 4)
+        .expect("hot edit on");
+    let turn = k
+        .trigger(
+            h,
+            Event::ExternalChannel {
+                channel: "go".into(),
+            },
+            5,
+            || true,
+        )
+        .unwrap();
+    assert!(
+        k.can_search_tools(&turn),
+        "the existing recipe follows the edit back to on"
+    );
+    k.fail(turn);
+}
+
+// ---------------------------------------------------------------------------
+// 4. input.blocks[*].sample_at: configuration-time refusals
+// ---------------------------------------------------------------------------
+
+fn sampled_trigger(sample_at: &str, window: Value) -> Value {
+    json!({
+        "source": {"kind": "external", "external": {"channel": "go"}},
+        "target": {"kind": "llm"},
+        "inference": {"protocol": "functions", "effort": "none"},
+        "input": {
+            "blocks": [
+                {"kind": "text", "text": "look"},
+                {"kind": "image", "source": "feed:1", "sample_at": sample_at}
+            ],
+            "tools": {"core": true, "tail": []}
+        },
+        "capture": {"feeds": [{"id": 1, "window": window}]},
+        "limits": {"max_fires": 10000, "expires_at_us": FAR, "budget": {"rpm_class": "shared"}},
+        "lifecycle": {"renew_mode": "auto"}
+    })
+}
+
+#[test]
+fn sample_at_history_needs_a_historical_feed_window_and_conflicts_are_refused() {
+    let latest = json!({"latest": {"count": 1, "max_age_ms": 1000}});
+    let range = json!({"range_ms": [-500, 0], "fps": 10.0});
+    // history on a latest window has no range to sample: refused explicitly.
+    let doc =
+        json!({"model": model_section(), "triggers": [sampled_trigger("history", latest.clone())]});
+    let config = parse_doc(doc.clone());
+    let errors = config
+        .resolve(NOW)
+        .expect_err("history over a latest window is refused");
+    assert!(
+        errors.iter().any(
+            |error| error.path == "triggers[0].input.blocks[1].sample_at"
+                && error.message.contains("history_window")
+        ),
+        "{errors:?}"
+    );
+    // history over a range window resolves.
+    let good =
+        json!({"model": model_section(), "triggers": [sampled_trigger("history", range.clone())]});
+    let config = parse_doc(good.clone());
+    assert!(
+        config.resolve(NOW).is_ok(),
+        "history over a historical window resolves"
+    );
+    // Two enabled image blocks on the same feed with different sample_at:
+    // refused at configuration time instead of silently ignoring the second.
+    let mut conflict = sampled_trigger("event", range.clone());
+    conflict["input"]["blocks"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"kind": "image", "source": "feed:1", "sample_at": "history"}));
+    let doc = json!({"model": model_section(), "triggers": [conflict]});
+    let config = parse_doc(doc.clone());
+    let errors = config
+        .resolve(NOW)
+        .expect_err("conflicting sample_at on one feed is refused");
+    assert!(
+        errors.iter().any(
+            |error| error.path == "triggers[0].input.blocks[1].sample_at"
+                && error.message.contains("different sample_at")
+        ),
+        "{errors:?}"
+    );
+    assert!(
+        errors.iter().any(
+            |error| error.path == "triggers[0].input.blocks[2].sample_at"
+                && error.message.contains("different sample_at")
+        ),
+        "both conflicting blocks are named: {errors:?}"
+    );
+    // A sourced block whose payload is produced at request time keeps the
+    // contract's acceptance of sample_at (an existing regression asserts it);
+    // the host honours event/history/reference for image/video feed blocks
+    // only. That remaining gap is recorded in the delivery note.
+}
+
+#[test]
+fn sample_at_conflict_is_numeric_for_equivalent_feed_spellings() {
+    let range = json!({"range_ms": [-500, 0], "fps": 10.0});
+    // `feed:01` and `feed:1` name the same numeric feed: different modes on
+    // them are one ambiguous feed and both blocks are refused.
+    let mut conflict = sampled_trigger("history", range.clone());
+    conflict["input"]["blocks"][1]["source"] = json!("feed:01");
+    conflict["input"]["blocks"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"kind": "video", "source": "feed:1", "sample_at": "event"}));
+    let errors = parse_doc(json!({"model": model_section(), "triggers": [conflict]}))
+        .resolve(NOW)
+        .expect_err("equivalent feed spellings with different modes conflict");
+    assert!(
+        errors.iter().any(|error| error.path == "triggers[0].input.blocks[1].sample_at"
+            && error.message.contains("different sample_at")),
+        "{errors:?}"
+    );
+    assert!(
+        errors.iter().any(|error| error.path == "triggers[0].input.blocks[2].sample_at"
+            && error.message.contains("different sample_at")),
+        "{errors:?}"
+    );
+    // The same numeric spelling with the same mode resolves.
+    let mut agreeing = sampled_trigger("event", range);
+    agreeing["input"]["blocks"][1]["source"] = json!("feed:001");
+    agreeing["input"]["blocks"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"kind": "video", "source": "feed:1", "sample_at": "event"}));
+    parse_doc(json!({"model": model_section(), "triggers": [agreeing]}))
+        .resolve(NOW)
+        .expect("equivalent numeric feed spellings agreeing on sample_at resolve");
+}
+
+// ---------------------------------------------------------------------------
+// 6c. tg reincarnate of the unique voice / burst owner: the new generation
+// takes over the binding; tg new/copy and fresh registers still refuse a
+// second live owner.
+// ---------------------------------------------------------------------------
+const MANAGEMENT_VERBS: &[&str] = &["read", "write", "new", "copy", "reincarnate", "pause", "resume", "stop", "delete"];
+
+fn grant_all_management(host: &mut Host, who: Handle, target: Handle) {
+    for verb in MANAGEMENT_VERBS {
+        host.harness_mut()
+            .allow(who, target, verb)
+            .unwrap_or_else(|error| panic!("allow {verb}: {error:?}"));
+        host.harness_mut()
+            .allow(who, target, &format!("@@{verb}"))
+            .unwrap_or_else(|error| panic!("allow @@{verb}: {error:?}"));
+    }
+}
+
+fn run_tg_probe(host: &mut Host, actor: Handle, channel: &str, line: &str, now: u64) -> Result<Value, String> {
+    let mut turn = host
+        .harness_mut()
+        .kernel_mut()
+        .trigger(actor, Event::ExternalChannel { channel: channel.to_owned() }, now, || true)
+        .ok_or_else(|| "kernel trigger refused the probe actor round".to_owned())?;
+    let out = host.harness_mut().tg(&mut turn, line, now).map_err(|error| format!("{error:?}"));
+    let kernel = host.harness_mut().kernel_mut();
+    if let Ok(stream) = kernel.open_stream(turn, now) {
+        let _ = kernel.close_stream(stream, now);
+        if let Ok(Some(mut collected)) = kernel.collect_stream(stream, &mut hyperreactor_kernel::timing::Window::new(1)) {
+            kernel.commit_branch(&mut collected, vec![json!({"role": "assistant", "content": "done"})]);
+            kernel.fail(collected);
+        }
+    }
+    out
+}
+
+fn system_manager(mut admin: Value) -> Value {
+    admin["ring"] = json!("system");
+    admin["identity"] = json!({"scope": "shared"});
+    admin
+}
+
+fn voice_owner_trigger(expires_at_us: u64) -> Value {
+    let mut trigger = external_trigger("voice", json!({"rpm_class": "voice"}));
+    trigger["limits"]["expires_at_us"] = json!(expires_at_us);
+    trigger["identity"] = json!({"scope": "shared"});
+    trigger
+}
+
+#[test]
+fn tg_reincarnate_self_moves_the_voice_lane_to_the_new_generation() {
+    let admin = system_manager(external_trigger("admin", json!({"rpm_class": "shared"})));
+    let doc = json!({
+        "model": model_section(),
+        "kernel": {"slots": 8, "admission": {"base_rpm": 6, "hard_rpm": 8, "voice_rpm": 1, "concurrency": 4, "voice_slots": 1}},
+        "triggers": [voice_owner_trigger(FAR), admin]
+    });
+    let (mut host, handles) = boot(doc, Arc::new(ManualTransport::default()));
+    let (voice, manager) = (handles[0], handles[1]);
+    let label = host.trigger_label(voice);
+    assert_eq!(host.kernel().ring(manager), Some(Ring::System));
+    assert_eq!(host.kernel().voice_binding(), Some(voice));
+    grant_all_management(&mut host, manager, manager);
+    grant_all_management(&mut host, manager, voice);
+    if let Some(archive) = host.harness_mut().archive_mut() {
+        archive.grant(
+            &hyperreactor_kernel::history::Principal::host(),
+            "T2",
+            hyperreactor_kernel::history::Verb::Read,
+            hyperreactor_kernel::history::Scope::Branch,
+            1,
+            None,
+        ).expect("grant node:1 read");
+    }
+    // tg new / tg copy declaring another voice owner are still refused while
+    // the current generation owns the reserved lane.
+    let new_patch = json!({"source":{"kind":"external","external":{"channel":"voice-new"}},"input":{"blocks":[{"kind":"text","text":"new voice"}],"tools":{"core":true,"tail":[]}},"limits":{"budget":{"rpm_class":"voice"}}});
+    let new_out = run_tg_probe(&mut host, manager, "admin", &format!("new base {new_patch}"), NOW + 10);
+    host.step(NOW + 10);
+    assert!(new_out.is_err(), "tg new another voice generation must be refused: {new_out:?}");
+    assert_eq!(host.kernel().voice_binding(), Some(voice));
+    let copy_line = format!(r#"copy {label} {{"limits":{{"max_fires":5}}}}"#);
+    host.harness_mut().drain_anchor_events();
+    let copy_out = run_tg_probe(&mut host, manager, "admin", &copy_line, NOW + 20);
+    let _ = host.harness_mut().drain_anchor_events();
+    host.step(NOW + 20);
+    assert!(copy_out.is_err(), "tg copy of the voice owner must refuse a second voice owner: {copy_out:?}");
+    assert_eq!(host.kernel().voice_binding(), Some(voice));
+    // Reincarnating the owner itself succeeds and moves the binding to the
+    // new generation in the same slot; the old Handle holds nothing.
+    let line = format!(r#"reincarnate {label} {{"limits":{{"max_fires":5}}}}"#);
+    let out = run_tg_probe(&mut host, manager, "admin", &line, NOW + 30);
+    let _ = host.harness_mut().drain_anchor_events();
+    host.step(NOW + 30);
+    assert!(out.is_ok(), "same-owner reincarnate of the voice owner succeeds: {out:?}");
+    let next_label = out.as_ref().expect("receipt label").as_str().expect("T1.2 label");
+    let next = host
+        .live_handles()
+        .into_iter()
+        .find(|handle| host.trigger_label(*handle) == next_label)
+        .expect("the reincarnated generation is a live handle");
+    assert_eq!(next_label, format!("{label}.2"));
+    assert!(host.kernel().state(voice).is_none(), "old handle is no longer a live instance");
+    assert!(host.kernel().config(voice).is_none(), "old handle holds no config");
+    assert_eq!(host.kernel().voice_binding(), Some(next), "new generation owns the reserved voice lane");
+    assert_ne!(host.kernel().voice_binding(), Some(voice), "old handle no longer owns the lane");
+    assert_eq!(host.kernel().config(next).and_then(|config| config.limits.max_fires), Some(5), "reincarnated max_fires is effective");
+    // A fresh voice owner still cannot take the lane from the new generation.
+    let mut rival: TriggerConfig = host.kernel().config(next).unwrap().as_ref().clone();
+    rival.source.external = Some(ExternalSpec { channel: "voice-rival".to_owned() });
+    let refused = host
+        .register(2, Ring::Reactor, Rights::ALL, Arc::new(rival), NOW + 40)
+        .expect_err("a fresh voice owner is refused while the reincarnated generation owns the lane");
+    assert!(refused.to_string().contains("reserved voice lane"), "{refused}");
+    assert_eq!(host.kernel().voice_binding(), Some(next), "the new generation keeps the lane");
+    host.shutdown();
+}
+
+#[test]
+fn tg_reincarnate_self_moves_the_temporary_raise_to_the_new_generation() {
+    let admin = system_manager(external_trigger("admin", json!({"rpm_class": "shared"})));
+    let burst = external_trigger("burst", json!({"rpm_class": "shared", "burst": 1, "burst_ttl_ms": 60_000}));
+    let doc = json!({
+        "model": model_section(),
+        "kernel": {"slots": 8, "admission": {"base_rpm": 2, "hard_rpm": 4, "concurrency": 4}},
+        "triggers": [burst, admin]
+    });
+    let (mut host, handles) = boot(doc, Arc::new(ManualTransport::default()));
+    let (owner, manager) = (handles[0], handles[1]);
+    let label = host.trigger_label(owner);
+    assert_eq!(host.kernel().active_burst().map(|(h, e, _)| (h, e)), Some((owner, 1)));
+    grant_all_management(&mut host, manager, manager);
+    grant_all_management(&mut host, manager, owner);
+    if let Some(archive) = host.harness_mut().archive_mut() {
+        for node in 1..=6 {
+            let _ = archive.grant(
+                &hyperreactor_kernel::history::Principal::host(),
+                "T2",
+                hyperreactor_kernel::history::Verb::Read,
+                hyperreactor_kernel::history::Scope::Branch,
+                node,
+                None,
+            );
+        }
+    }
+    let line = format!(r#"reincarnate {label} {{"limits":{{"max_fires":5}}}}"#);
+    let out = run_tg_probe(&mut host, manager, "admin", &line, NOW + 10);
+    let _ = host.harness_mut().drain_anchor_events();
+    host.step(NOW + 10);
+    assert!(out.is_ok(), "same-owner reincarnate of the burst owner succeeds: {out:?}");
+    let next_label = out.as_ref().expect("receipt label").as_str().expect("T1.2 label");
+    let next = host
+        .live_handles()
+        .into_iter()
+        .find(|handle| host.trigger_label(*handle) == next_label)
+        .expect("the reincarnated generation is a live handle");
+    assert_eq!(next_label, format!("{label}.2"));
+    assert!(host.kernel().state(owner).is_none(), "old handle is no longer a live instance");
+    assert!(host.kernel().config(owner).is_none(), "old handle holds no config");
+    let (active_owner, extra, until) = host.kernel().active_burst().expect("new generation owns the raise");
+    assert_eq!(active_owner, next, "binding moved to the new generation Handle");
+    assert_ne!(active_owner, owner, "old handle no longer owns the raise");
+    assert_eq!(extra, 1);
+    assert_eq!(until, NOW + 10 + 60_000_000, "the raise TTL is measured from the reincarnating event");
+    assert_eq!(host.kernel().config(next).and_then(|config| config.limits.max_fires), Some(5), "reincarnated max_fires is effective");
+    // A fresh burst owner is still refused while the new generation holds it.
+    let mut rival: TriggerConfig = host.kernel().config(next).unwrap().as_ref().clone();
+    rival.source.external = Some(ExternalSpec { channel: "burst-rival".to_owned() });
+    let refused = host
+        .register(2, Ring::Reactor, Rights::ALL, Arc::new(rival), NOW + 20)
+        .expect_err("a fresh burst owner is refused while the reincarnated generation holds the raise");
+    assert!(refused.to_string().contains("temporary raise"), "{refused}");
+    assert!(host.kernel().active_burst().is_some_and(|(h, _, _)| h == next));
+    // tg new declaring a burst is refused while the raise has an owner.
+    let new_patch = json!({"source":{"kind":"external","external":{"channel":"burst-new"}},"input":{"blocks":[{"kind":"text","text":"new burst"}],"tools":{"core":true,"tail":[]}},"limits":{"max_fires":10,"expires_at_us":FAR,"budget":{"rpm_class":"shared","burst":1,"burst_ttl_ms":60000}}});
+    let new_out = run_tg_probe(&mut host, manager, "admin", &format!("new base {new_patch}"), NOW + 30);
+    host.step(NOW + 30);
+    assert!(new_out.is_err(), "tg new another burst owner must be refused: {new_out:?}");
+    assert!(host.kernel().active_burst().is_some_and(|(h, _, _)| h == next));
+    host.shutdown();
+}
+
+// Keep the kernel-level program trigger status helper in use when these tests
+// are compiled with the plain feature set.
+#[test]
+fn program_trigger_status_reports_running_and_fires_the_kernel_entry() {
+    let mut config = TriggerConfig::default();
+    config.source.kind = SourceKind::External;
+    config.source.external = Some(ExternalSpec {
+        channel: "go".to_owned(),
+    });
+    config.target.kind = TargetKind::Program;
+    config.target.program = Some(ProgramRef {
+        id: 17,
+        version: None,
+        function: "go".to_owned(),
+    });
+    config.limits.max_fires = Some(10);
+    config.limits.expires_at_us = Some(FAR);
+    config.lifecycle.renew_mode = RenewMode::Auto;
+    let mut k = Kernel::new(4);
+    assert!(k.install_program(17, program_limits()));
+    assert!(k.export(17, "go", entry(17, "go")).is_some());
+    let h = k
+        .register_config(0, Ring::Reactor, Rights::ALL, Arc::new(config), 1)
+        .unwrap();
+    assert_eq!(
+        k.state(h).map(|state| state.status()),
+        Some(Status::Running)
+    );
+    let turn = k
+        .trigger(
+            h,
+            Event::ExternalChannel {
+                channel: "go".into(),
+            },
+            2,
+            || true,
+        )
+        .unwrap();
+    assert_eq!(turn.target().program_id(), Some(17));
+    k.fail(turn);
+    let _ = Builtin::Click;
+    let _ = (
+        BlockKind::Text,
+        BlockSpec::default(),
+        SourceKind::Once,
+        TargetKind::Llm,
+        RpmClass::Shared,
+    );
+}

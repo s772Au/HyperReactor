@@ -1,0 +1,204 @@
+# 宿主：模型轮（T05）
+
+本文说明 `kernel/src/host/` 里模型轮的实现：输入组装、传输流、三种协议的处理、意图到内核的映射、提交与结束、失败与取消、预算降级、时延与事件。契约来源是 `docs/ARCHITECTURE.md` 第 6、8、9 节，`docs/HOST.md`（T04 的宿主骨架）、`docs/PROTOCOLS.md`（解析器）、`docs/TRANSPORT.md`（传输）、`docs/BUDGET.md`（预算）与 `docs/LATENCY.md`（时延）。
+
+代码位置：
+
+| 文件 | 内容 |
+|---|---|
+| `host/assembly.rs` | 输入组装：后缀块、工具目录、模型参数、路由与能力协商、预算估算与降级 |
+| `host/llm.rs` | 轮次执行器：轮次状态、传输泵、解析、收集、提交、失败与取消、时延与事件 |
+| `host/intents.rs` | 意图到内核的映射：效果、屏障、tg、信号、调用、回复、宏、程序 |
+| `kernel/tests/host_llm.rs` | 端到端测试（脚本化传输 + 记录型设备） |
+
+## 1. 轮次阶段
+
+```
+Preparing（组装）→ Executing（传输流）→ Draining（效果排空）→ Committing（提交）→ 结束
+```
+
+- **Preparing**：`assembly::assemble` 用配置快照与已准备好的采集块生成 `transport::ModelRequest`。组装失败（缺帧、越预算、无配方）时本轮以原因失败，不发请求。
+- **Executing**：`Kernel::open_stream` 打开内核流，传输层在独立线程上产出事件，并通过宿主交给它的 `EventSink` 直接送达（见下）；宿主每步对每轮做一次有界排空（`StreamDrain`），解析出的意图立即处理，随后 `dispatch_effects` 把就绪作业交给设备桥。
+- **Draining**：传输已终止（或模型发出 `end`）。屏障放行、剩余意图重放，直到内核里本轮全部调用终结。
+- **Committing**：`close_stream` → `collect_stream` 拿回 `Turn`，执行仍在排队的意图（只有 `new self`），等调用回复，然后 `commit_branch` → `finish(turn, decision)`。
+
+**需要 Turn 的意图在流中执行。** `Kernel::open_stream` 消耗 `Turn`，但 T03c 的 `Kernel::take_stream_turn` / `restore_stream_turn` 让宿主把 Turn 临时取出来：每条封口的意图（管理语言、回复、信号、调用、程序、Any/Track）取回 Turn、执行、再归还。取走期间内核拒绝新的提交与一切收尾步骤，宿主是唯一写入者，中间不插入别的动作。撤权、停发射、授权类命令因此立即生效，其后的效果按新权限校验；`new self` 是唯一仍等提交阶段的命令——它从本轮提交的分支创建实例。效果不受影响：它们在封口时立刻进内核。
+
+**归还失败。** 内核拒绝归还（`Mismatch`，或流已不在）时宿主不静默：取消传输、撤回本轮未开始的 act、释放按住的输入、把轮次以原因结束，并把被拒的 Turn 交回轮次表。
+
+**断流时剩下的意图仍然执行。** 中止时，只要内核流里没有未下发的票据，宿主就 `close_stream` + `collect_stream` 把 Turn 取回来，按封口顺序执行还在排队的意图，再以失败收尾；只有内核流必须 `abort_stream`（有未下发票据）时，这些意图才无法执行，此时每一条都发 `intent.refused` 事件说明原因，绝不静默丢弃。
+
+**常驻循环不会睡在自己的工作上。** 一个能自己推进的轮次（可以收流的排空、可以提交的提交）在 `Host::next_wake_us` 里给出下一个瞬间；程序回复一次调用时唤醒循环；传输事件由发送端唤醒。
+
+**通知直达（`EventSink`）。** 传输层没有转发线程。`ModelTransport::stream_into(req, cancel, sink)` 拿到宿主建的 `EventSink`：发送前把积压计数加一，发送后唤醒宿主；最后一份 sink 被销毁时通道关闭、置 `closed`、再唤醒一次（按引用计数判断最后一份，所以 `stream()` 返回时不会误报关闭）。`ModelRound` 的队列就是传输层自己的通道，`backlog` / `closed` 的语义与有转发线程时相同。`ModelTransport::stream(req, cancel)` 仍给只收集事件的调用方用（不计数的默认实现）。`EventSink` 取代了裸 `Sender`：传输实现里不再有裸发送点，漏掉一处就编译不过。
+
+**有界排空（`StreamDrain`）。** 一轮流的队列由 `ModelRound::queue`（`ChannelSource`，包住传输层的通道与积压计数）和 `ModelRound::drain`（`StreamDrain`）持有，契约见 `docs/STREAM-DRAIN.md`。一次调用按到达顺序把事件交给解析器，序号由 drain 给出，直到以下之一成立：解析器封口了一条指令（立即返回，这一步里 `dispatch_effects` 就把它交给设备）；传输终止、失败或取消；达到上限（256 个事件、1 MiB、2 ms）且队列里还有事件；队列空；源关闭。有事件时至少取一个，所以一路流不会停摆；未封口的参数片段留在解析器里，下一次接着喂。上限只决定“何时停”，不丢事件。
+
+- **时间上限从调用时刻起算**（`round.drain.now_us()`），不传步骤开头的 `now`（指南 5.2 的陷阱）。drain 的时钟是宿主自己的 `Clock` 对象，时间上限量的是**这个时钟两次读数之差**，不是系统时间：`run()` 配 `MonotonicClock` 时它就是真实单调时间，上限照常生效；注入时钟冻结时（测试里的 `ManualClock` 不推进）读数之差恒为 0，上限永远不触发，真实时间过去多久都无关，由事件数与字节数负责有界；注入时钟若按真实时间推进，上限照常生效。`step(now)` 传入的 `now` 不参与时间上限。
+- **公平**：每轮每步只排空一次，各轮之间轮转；`dispatch_effects` 留在 `pump_round` 里，轮次 B 封口的动作在它封口的那一步就交给设备。
+- **关闭**：发送端在最后一份 sink 销毁时置 `closed` 并唤醒；drain 第一次观察到关闭时再唤醒一次（重复唤醒无害）。`batch.closed` 且仍在 `Streaming` 时按原原因 `abort`。
+- **字段名**：接入指南把队列字段叫 `source`；`ModelRound` 已用 `source` 表示 Trigger，所以这里叫 `queue`。
+
+**没接的标志与后果。** `pump_round` 只读 `DrainBatch` 的 `closed`；`truncated_by`、`overflowed`、`sealed` 与 `backlog` 都丢弃。
+
+- `truncated_by`：被上限截断的一批只是提前返回，剩下的事件留在队列里，`can_advance` 仍为真、`next_wake_us` 给出 `now + 1`，下一步接着取——不丢事件，代价是宿主不记录是哪个上限截断的（没有事件、没有计数）。调参时要看，只能临时加日志。
+- `overflowed`：传输层的通道是**无界**的 `mpsc::channel()`，不会因为满而丢事件，所以溢出标志恒为假、没有接。代价是队列没有内存上界：一个产出速度长期快于宿主排空速度的传输会让队列一直增长（排空上限只限制每步取多少，不限制队列长度）。若将来换成有界队列并开始丢事件，宿主今天看不到：解析器会少一段片段，轮次要么一直等不到封口，要么在流关闭时按“the transport closed without a terminal event”结束。届时必须把标志接到事件上。
+- `sealed`：drain 记下的封口标识（事件序号、意图序号、条数、调用号）。宿主在 sink 里自己判断封口并返回 `Signal::Sealed`，批里的这个标识没有再读；`EventOutcome` 记的是这一批封口的意图、失败原因与终止标志，不含它。
+
+## 2. 输入组装
+
+后缀按配方（`prompt::Recipe::blocks`）的顺序拼装，配方由内核按配置快照生成（`Kernel::bind_config_prompt`）：
+
+| 块 | 来源 | 缺失时 |
+|---|---|---|
+| `Text` | 配置文本 | — |
+| `Feed(Frames)`（图像 / 视频块与 `capture.feeds`） | 宿主已准备的块（`Host::prepared_mut()`） | 在块位置写一条 `[host] feed N: no frame in the requested window` 文本，其余块照常保留；无任何观察时才以 `NoObservation` 失败 |
+| `Feed(Text)`（动作回执 / SQL / 程序输出） | 回执块读内核回执缓冲；SQL 与程序输出在本基线没有接线，贡献空串 | 贡献空串，不编造。**文本形状 Feed 一律按文本处理**：不参与 image/video/audio 能力判定，不因 `image=false` 被记 unsupported/omitted，也不受 `params.on_unsupported=reject` 影响；非空回执是合法观察 |
+| `Feed(Audio)` | 宿主准备的 `PreparedSample::Audio` 片段；路由声明 `audio` 能力时发送 | 不支持或未准备时写说明（不支持由能力协商决定，未准备写 no audio）；唯一观察缺失时失败。**生产端缺口**：本基线只有测试/宿主直接准备的样本，没有音频预卷或采集生产者 |
+| `Timing` | 内核按当前 Trigger 配置快照的调度状态与本轮路由桶的统计生成（见下） | — |
+| `Tools` | 内核按 `input.tools.tail` 与 `tools` 块从宿主工具目录取 | 目录里没有的名字不产生要约 |
+
+- **工具**：核心目录是 `harness::schema()`（tg）加上统一命令模式的全部操作（`assembly::core_tools()`），按 `input.tools.core` 携带；尾部工具由宿主目录提供。`assembly::install_action_tools` 把内核的每个动作入口注册成目录项，Trigger 用 `input.tools.tail` 声明本轮允许的动作——**内核只接受配方要约过的动作**。
+- **模型参数**：`inference.model` / `provider` / `max_output` 来自配置快照，缺省回落到 `HostConfig.model`；`effort`、协议与 `instructions` 来自内核的推理档位（`ModelRequest.instructions` 承载 Compact / Symbols 的协议指令，`transport::request::build_body` 写入请求体）。`tool_choice` 同样传给选定传输。
+- **前缀**：`assembly::prefix` 为新实例绑定一个空的不可变前缀（核心工具 + 协议）。`context.follow` 为真时，提交后的检查点成为后续轮次的前缀。
+
+### 缺帧降级
+
+`assemble` 把配方里的每个块都交给同一个 `Kernel::responses_request_with`（`prompt.rs`）构造；正常与缺帧没有两条不同的后缀代码。宿主为每个 Feed 返回 `Sample` 或 `Sample::Missing(说明)`：
+
+- 缺帧 Feed 在它原来的位置得到 `[host] feed N: no frame in the requested window`，**仅替换该图像块**；同轮其余块（文本、Timing、图像、信号负载、回执、工具菜单、SQL/程序输出）保持相同语义、来源、权限与次序。宿主随后把缺失 feed 的配置 id 记入 `Assembled.missing`，由 `llm::start` 发射 `frame.missing`。
+- 只有当本轮没有任何其它观察（没有已准备的帧/音频、没有非空文本或信号负载）时，才以 `NoObservation` 失败，不发送请求，不编造内容。
+- 输入块顺序完全按当前配置快照 `input.blocks` 排列，采集 Feed 与工具尾随其后；修改配置重排块后，下一轮按新顺序发送。降级路径不再单独排版，也不再丢弃 Timing。
+
+### 时延块与预测口径
+
+Timing 块只读本轮的配置快照与内核调度状态：周期源取 `runtime.base`（含抖动）的下一到期、周期、`limits.expires_at_us` 与 `limits.max_fires - fires`；一次性源已消费则为 0；条件、信号、外部源没有确定时钟。旧的非契约槽仍读 `slot.schedule`，行为不变。
+
+统计只取 `Host::latency`（`TimelineStore`）中与供应商、模型、思考档位、协议及**本轮最终实际图片负载**（采集预算与后缀裁剪之后真正发出的图像）完全相同的桶；`host.window` 不再参与组装。组装从已准备图像得到初值；若预算裁剪把最终负载跨到另一个图片档位，则用最终档位的桶重建 Timing 块并重新估算，直到桶与发出图像一致（提交记录时 `llm::start` 用同一最终 `image_load` 建桶）。输出格式：
+
+```
+p50/p95 TTFT=a/bms TTFA=c/dms RTT=e/fms scope=[provider/model/effort=…/functions/image_tier=N]
+```
+
+- 周期/一次性源在每个分位后追加 `~计划数/计划数 slots`（`Schedule::forecast` 按剩余次数与到期截断）；条件/信号/外部源写 `no fixed schedule`，不编造未来轮次。
+- 桶不存在或样本不足 `min_samples` 时写 `p50/p95 no samples …`；同一供应商/模型/档位但协议不同也是冷桶；scope 末尾的 `image_tier` 是最终图片档位，跨档裁剪后显示裁剪后的档位。
+- 某指标没有观测（例如从未发生动作）就不输出该字段，尤其不会把 TTFA 报成 0。
+
+### 多供应商路由与能力协商
+
+- `transport::ModelRouter` 按 `(provider, model)` 选择端点：每条 `ModelRoute` 带该端点的 `ProviderConfig`（端点、模型/effort 白名单、输出上限、工具策略）、声明的 `ModelCapabilities { text, image, video, audio }` 与对应 `ModelTransport`。`HostDeps.model` 可直接传入路由器；两个端点各收各的模型、effort、`max_output`、工具菜单与协议指令。
+- 组装开始先调用传输的 `route_ok(provider, model)`；构造完 `ModelRequest` 再调用 `check_request(&request)`（`ModelRouter` 与 `HttpTransport` 复用 `build_body` 做 provider 一致性、模型/effort 白名单与输出上限校验）。任何一项不通过都以 `AssemblyError::RouteRejected` 在开流前失败：不发请求、不改走宿主默认账户或另一端点。
+- `ModelTransport::capabilities` 未声明时沿用旧能力（文本/图像/视频帧支持，音频拒绝）；`HttpTransport` 与脚本化测试替身没有配置式能力声明。路由声明的能力**只约束媒体块**（图像/视频/音频）；文本形状 Feed（回执/SQL/程序输出/过滤文本）跳过该扫描并由顶部的文本能力统一检查，绝不会被改写成 omitted 或触发 reject。
+  - 支持：帧与视频编码帧作为 `input_image` 发送，视频块前加一条 `[host] video block N: k pre-rolled frame(s)` 说明；音频片段作为 `{"type":"input_audio","audio_url":…}` 发送。
+  - 不支持：默认在该块位置写 `[host] block N: <modality> is not supported by route provider/model; omitted` 并记入 `round.assembled.degraded`（`Degradation::UnsupportedModality`）。块配置 `params.on_unsupported = "reject"` 时直接以 `AssemblyError::UnsupportedModality` 在发请求前拒绝。若整轮没有任何可用观察（仅剩不支持的内容），同样以 `UnsupportedModality` 失败，绝不把缺失内容当成功。
+
+### 预算
+
+发送前用 `budget::estimate` 估算（展开的检查点路径 + 本轮后缀 + 工具 + 输出预留）：
+
+1. **采集预算**（`capture.budget.*` 与 `HostConfig.budget`）：图像张数、字节、视觉 token 超限时丢弃最旧且未固定的图像，原因写进 `round.assembled` 的 `degraded`。
+2. **上下文窗口**：超限时调用 `budget::plan_compaction`。规划出的历史编辑需要授权（`Authorization::required` / `host_only`），**本轮不执行**——只把“需要授权的 N 步未执行”记进降级原因；宿主只降级自己的后缀：先丢最旧且未固定的图像，再按累积量丢最旧的块。仍然超出时以 `OverBudget` 失败并给出超出量与阻塞原因，绝不静默截断。
+
+## 3. 三种协议
+
+| 协议 | 解析器 | 进内核的入口 |
+|---|---|---|
+| Functions | `FunctionsParser` | `tool_chunk(stream, id, {"after":[...],"action":{...}}, end=true)` |
+| Compact | `CompactParser` | `compact_delta(stream, "C x y;" / "S text;", now, resolve)` |
+| Symbols | `SymbolsParser`（绑定来自配方的 `Offer::Symbol`） | `symbol_delta(stream, seq, "<code>", now)` |
+
+- **Compact 与 Symbols 的写法回写。** 内核只在这两个协议上接受 `compact_delta` / `symbol_delta`。宿主解析器是意图的唯一来源（编号、`after`、资源、错误），封口后的意图按协议语法写回，由内核在自己的解码器里按配方的要约再授权一次。
+- **推理增量永不进入解析器**：`ReasoningDelta` 与 `Other` 事件既不喂解析器也不算首 token。
+- **首 token**：第一个携带模型输出的事件（文本增量、条目、工具参数）记 `Kernel::first_token` 与 `round.first_token`。
+- **每条完整意图立即处理**：封口即处理，随后 `dispatch_effects`，不等流结束。
+- **解析错误**：任何解析错误中止本轮（`abort_stream` + 失败收尾），已发生的动作不重放。
+- **Compact 的 `A id` 与 Functions 的 `macro` / Ring 2 的 `run(op)`** 都落到宏路径，见第 4 节。
+
+## 4. 意图到内核的映射
+
+| 意图 | 处理 |
+|---|---|
+| `Effect`（click / dblclick / fill / press / key_down / key_up / hold_key / hold_button / move / scroll / hover / focus / virtual_click / speak / display / announce / capture） | 翻译成内核动作线格式并 `tool_chunk`；`after` 映射到本轮已入队的调用编号，引用非效果意图的 `after` 视为已满足；被拒绝的前置意图使后继拒绝 |
+| `Effect(any / track)` | **模型轮不能直接用 `program_any_click_dynamic` / `program_track_click`**（内核要求程序轮 Turn）。改为投给宿主绑定的工具 Trigger：`Host::bind_tool_handle("any" / "track", handle)`；句柄存在时用 `kernel.call` 投递负载（`any`：`{"task","count","selector"}`；`track`：`{"track"}`），程序轮执行后回复作为该调用的工具结果；句柄不存在时返回明确错误回执、不执行任何效果。工具 Trigger 只能被**调用**到达（带回复通道），信号不行 |
+| `Manage` | `harness.tg(&mut turn, line, now)`（流中即时执行），回执作为该调用的工具结果；Ring 2 由 tg 暴露策略只接受 `+`；`new self` 仍等提交阶段 |
+| `Signal` | 配方路由名 → `kernel.signal_with`（带 `harness.has(…, "signal")` 授权）；`Tn` 编号 → 同上；否则按信号名 `kernel.signal_named_with`；负载与认证发送者随信号进入轮次，`Signal` 输入块由内核放进提示；超限负载由内核拒绝并变成明确回执；子轮次由宿主接管 |
+| `Call` | `kernel.call`，子轮次由宿主接管，`Reply::poll` 的返回值作为工具结果（流上轮询）；超时或取消变成错误回执 |
+| `Reply` | `kernel.reply(&mut turn, value)`（流中即时执行） |
+| `Edit` / `Sql` | 本基线没有接上下文归档，返回明确错误回执 |
+| `Program` | 按名字或编号在 `ProgramRegistry` 里找修订，再找绑定该修订的实例并投递；找不到时错误回执 |
+| `Macro` / `Define` / `Publish` | `intents::macro_intent` 转交 `host/macro_host.rs`：`define` 发布旧形状或完整 `MacroDef` 版本（Ring 1 可发布，Ring 2 被注册表拒绝），按宿主风险策略复核 `high_risk`，由发布者向目标 Trigger 授予版本钉死的 `use` 权限并给 Symbols 下环绑定字符；`macro` 调用宏注册表并在步骤完成/取消后把回执写回调用轮次。详见 `docs/MACROS.md` 第 11 节 |
+| `Text` | 仅在 `output.free_text` 为真时进入本轮输出与分支 |
+| `Wait` | 屏障：记录此刻已入队的调用数，其后的意图全部暂存；前置调用全部终结后按原顺序重放 |
+| `End` | 本轮结束：不再接受新命令（解析器关闭），进入排空 |
+| `Renew` | 续订来源 Trigger |
+| `View` | 仅 Functions 的 `view` 核心工具：原始参数交给 `host::view::Host::view_intent`，按当前配置快照、`VIEW` 权限、路由图像能力、参数边界与纯观察上限校验。接受后为本 Trigger 的下一次实际模型轮预约临时观察；下一轮 recipe 用保留的 view feed 替换配置 capture feeds，缺帧/预算/能力不支持时显式失败，不静默回退；提交时剥离临时图与注解并保留短省略说明。详见 `docs/ACTIVE-VISION.md` |
+
+**边界（硬）**：`output.actions`（动作白名单，接受适配器名与内核入口名）、`output.macros`、`output.lifecycle`（tg 行映射到 `fire/renew/pause/resume/stop/delete/copy/new`，非生命周期动词在白名单非空时被拒）、`output.max_actions`。越界意图不执行，返回简短错误回执，并发射 `intent.refused` 事件。
+
+**依赖。** `after` 引用的序号分三类：
+
+- 指向已入队的效果 → 映射成内核调用编号，由内核按位图排序；前置失败使后继 `Skipped`。
+- 指向需要 Turn 的意图（tg、回复、信号、调用、程序、Any/Track）→ 该意图在流上即时执行，所以依赖它的效果要么立刻满足（tg、回复、信号），要么等被依赖的调用回复后入内核（调用、程序、Any/Track）；仍等提交阶段的 `new self` 排在提交阶段重放。被依赖的意图被拒或失败时，依赖它的效果跳过并发 `intent.refused`（`dependency N did not succeed`）。
+- 指向文本、屏障、结束或续订 → 已满足。
+
+引用未封口的序号（解析器不会产生）与被丢弃的依赖都有事件。
+
+**无法表达的符号。** 配方要约里绑定了宿主无法映射的动作（`Drag`、`ButtonUp` 等）的符号仍会绑定到占位意图：模型发出该符号时只拒绝这一条意图并返回错误回执，不中止整轮。
+
+**`wait` 的毫秒数。** 解析器校验 `1..3000` 毫秒后丢弃，意图不带时长；屏障按“前置效果全部终结”放行，不按时钟等待。工具 schema 仍要求 `ms`（解析器要求），语义以本节为准。
+
+**内核不接受的形状**：`drag` 的统一模式只带一个端点，内核动作需要源与终点 → 明确回执。命令显式声明的 `resources` 内核命令结构没有字段可带，只记录在 `effect.queued` 事件里。
+
+## 5. 提交与结束
+
+- 流结束且全部效果终结后：`close_stream` → `collect_stream`（写入时延窗口）→ 拿回 `Turn` → 执行排队的意图 → 等调用回复 → `commit_branch(&mut turn, [后缀, 输出项, 配对的工具结果])`。
+- `context.follow` 为真时 `retarget_prompt` 到新检查点。
+- 决策：`Renew`（本轮续订意图或 tg 的 `+`）或 `Silent`；`finish(turn, decision)` 由 `Host::finish_round` 交回内核，发射 `round.finished`。
+- **供应商缓存命中只来自真实回执。** `ModelRound.usage` 只保存 `TransportEvent::Completed { usage }` 带来的供应端 `usage` 对象；`round.committed` 事件的 `cache_hit_tokens` / `cache_receipt` 仅从其中的 `input_tokens_details.cached_tokens`（或 `prompt_tokens_details.cached_tokens`、`prompt_cache_hit_tokens`、`cached_tokens`）取值。没有该字段就是 `null`，不因本地前缀相同而声称命中。稳定前缀本身是不可变 `CachePoint` 链：新后缀经 `commit_branch` 成为父节点的新增量，旧节点与共享前缀不被改写。
+- 生命周期（续订、静默后恰好一轮 Grace、Grace 再静默即结束、次数耗尽、到期、撤 FIRE）由内核决定，宿主只负责把决策交对。
+
+## 6. 失败与取消
+
+| 情况 | 处理 |
+|---|---|
+| 传输 `Failed` / 解析错误 / 流中断 | 取消传输令牌；**只撤回本轮**未开始的 act（`DeviceBridge::cancel_pending_for`）并释放本轮按住的键与按钮（`release_for`）；已应用的动作保留回执且**永不重放**；效果排空后：没有未下发票据时 `close_stream` + `collect_stream` 取回 Turn、执行已封口的管理类意图、再以失败收尾；有未下发票据时 `abort_stream` 使其失效，被丢弃的意图逐条发事件。发射 `round.aborted` |
+| 传输 `Cancelled` / `llm::cancel_round` | 同上 |
+| 宿主紧停 | `llm::cancel_all` 之外，设备桥走 `estop`：撤回**全部**未开始的 act、发 `estop`、全量释放 |
+| 提交阶段失败 | Turn 以 `fail_round` 归还 |
+
+另一轮的效果与按住的输入不受本轮中止影响（10 Hz 并发场景下，任一轮失败都不会作废其它轮尚未开始的效果）。
+
+## 7. 时延与事件
+
+`timing::RoundTimeline` 的阶段由本执行器填：`input_ready_us`、`sent_us`、`first_byte_us`、`first_token_us`、`first_intent_us`、`first_action_us`（首个 `effect.dispatched` / `effect.applied`）、`commit_start_us`（首个设备提交）、`commit_end_us` 与 `receipt_us`（首个回执）、`round_end_us`；`capture_start_us` / `capture_end_us` 取本轮所用采集块的就绪窗口。`connected_us`（传输层不报告新连接）与 `observed_us`（宿主不观测效果）保持未知。成功轮次写入 `TimelineStore`（按模型 / 供应端 / 思考档位 / 协议 / 图片负载分桶），中止轮次不写。
+
+事件（`docs/OBSERVABILITY.md` 第 2 节的字段名）：`round.assembled`（含降级原因）、`round.first_token`、`round.first_action`、`effect.queued`（含 `seq` 与 `resources`）、`round.committed`、`round.finished` / `round.aborted`、`frame.missing`、`intent.refused`、`round.cancelling`、`round.timeline`。
+
+## 8. 已知限制
+
+- 归还失败时内核那一侧的流记账不会立刻恢复（见第 1 节“归还失败”）；宿主已经明确结束轮次并报告原因。
+- 缺帧时降级发送并说明（见第 2 节）；只有本轮没有任何可用观察时才失败。
+- `Any` / `Track` 依赖宿主绑定工具 Trigger（`bind_tool_handle`）；T04 阶段 2 注册内置程序 `any_click`、`track_click` 并绑定信号型工具 Trigger。
+- 宏路径已由 `host/macro_host.rs` 接入（W3）：显式模型子步骤不再在 `Host::step` / `macro_host::pump` 中同步等待；请求挂在 `MacroInvocation.pending_models`，每拍用 `Receiver::try_recv` 有界排空（每个待决模型流每拍最多 256 个事件；单宏单拍上界=该宏待决模型流数×256，多宏相加；仍按事件数有限且不等待）后 `runner.settle`。`max_wall_ms` 从调用开始时刻一次算出绝对 `deadline_us`，不因文本/空/推理增量重置；超时、传输失败/断开、取消、撤权、紧停、批准撤销都取消 transport 令牌、释放共享准入并忽略迟到事件。准入/RPM/usage 口径见 `docs/MACROS.md` 第 11 节（RPM 与 `charged` 共用账本；并发按模型轮计数、宏子请求不另占槽；准入重试不写 `admission.*` 事件）。`target.kind=macro` 的 Trigger 已支持直接调度同一个 `MacroRunner`（task-19；正式配置入口、版本/授权/批准/参数拒绝、事件与 lifecycle 见 `docs/MACROS.md` 第 12 节），不创建自己的模型轮次；程序步骤的数据范围由宿主在步骤前按有效范围核验，`Kernel::call` 本身不携带数据范围。
+- **工具菜单（R1-a）**：正式 Host 启动启用已安装宏处理器的 `define`/`macro` 核心工具。按 Trigger 的 Ring、协议与当前授权过滤：Functions 的 Ring 0/1 可看到 `define`（其 description 内嵌最小合法 legacy / rich `macro`+`bind`+`grant` 示例）；Ring 2 不显示 `define`；`macro` 仅在持有可用 live `use` grant 时显示；Compact/Symbols 不发函数工具目录，也不带 `tool_choice: "none"` 的无用工具。详见 `docs/MACROS.md` 第 11 节与 `host/assembly.rs::core_tool_names_for`。
+- 上下文编辑与 SQL 需要宿主接上 `history::Archive`（归档接线在宿主进程任务）。
+- **多端点配置文件未展开**：`ModelRouter` / `ModelCapabilities` 已可用于宿主 `HostDeps.model` 与库测试；`HostConfig.model` 仍是单模型配置节，尚未提供声明多个端点的 JSON 配置入口。单端点传输会在组装前按 provider 规则拒绝错配。
+- **`hr-host` 单传输入口未接 `ModelRouter`**：宿主进程配置解析只构建一个端点/传输；多端点是库与 `HostDeps.model` 注入层能力，W5.3 只按部分交付。
+- **音频请求形状是宿主对声明支持音频的模拟后端的最小约定**（`input_audio` + `audio_url`）；真实供应商的原生音频格式未验证，不在本轮声称支持。**音频生产缺口**：当前分支没有预卷/媒体/设备生产者产出 `PreparedSample::Audio`，只有宿主测试通过 `prepared_mut()` 注入；能力声明也只存在于 `ModelRoute`，没有配置文件字段。
+- **视频块按预卷帧作为图像发送**并附块说明；供应商原生视频输入格式未验证。
+- **元素绑定的指针效果**：适配器协议没有命中测试消息，默认策略（最小授权）下 `click {"id":n}` 这类元素绑定效果会被安全引擎拒绝（S20–S23）。宿主进程必须二选一：(a) 在构造设备桥时装配 `HitTestHook`（由设备或宿主实测目标元素仍在预期位置）——钩子接线属于 T07；(b) 在 `HostConfig.security.policy` 里显式关闭 `Rule::TargetIdentity`、`Rule::HitTestMissing`、`Rule::HitTestFailed`、`Rule::UnidentifiedTarget` 并承担后果——纯坐标场景（画布游戏）按后者配置，测试用的 `open_policy()` 也是后者。
+- `drag` 的统一模式只带一个端点，内核动作需要源与终点 → 明确错误回执（T-DRAG / T03c 合入后按目标映射）。
+- 排空的时间上限要读宿主时钟（每个取到的事件一次，见第 1 节）；注入时钟冻结时它不起作用。
+- 排空丢弃 `truncated_by` 与 `overflowed`（见第 1 节“没接的标志与后果”）；转发通道无界，队列因此没有内存上界。
+- `host/mod.rs` 的改动（逐处）：`Host` 增加私有字段 `llm_rounds`、`latency`、`window`、`prepared`、`due`；新增 `prepared_mut`、`latency`、`llm_rounds`；`register` 在模型实例上绑定前缀；`dispatch_turn` 的 `Target::Llm` 分支改为 `llm::start`，并带上该轮的期限；新增私有 `adopt_turn`（转调 `dispatch_turn`）与 `deliver_prepared`；`drive` 在运行器与设备桥之前调用 `llm::pump`；`next_wake_us` 为能自己推进的模型轮给出下一个瞬间；`estop` 调用 `llm::cancel_all`。
+- `host/device_bridge.rs` 的改动（Lead 授权，为修复“中止撤回其它轮次”）：`DeviceBridge` 增加 `held`（按轮次记录按住的键与按钮）；新增 `cancel_pending_for(stream)` 与 `release_for(round, now)`；`submit` 记录 `HoldKey` / `HoldButton` 并在 `KeyUp` / `ButtonUp` 时销账；`estop` 清空账本。`cancel_pending()` 与全量 `Release` 仍只由紧停使用。
+- 统一宿主与三个分支的差异、冲突逐块记录与能力对照表见 `docs/INTEGRATION.md`。
+- **主动观察控制面（G-17/G-20）**：`view` 仅作为 Functions 核心工具提供，`view.enabled=false` 或无 `VIEW` 权限时菜单不展示且处理层拒绝；Compact/Symbols 不发函数工具目录，所以本基线不能直接调用 `view`（Ring 2 可用 Functions 专用入口；未增加宏步骤动词）。它接受后只写本 Trigger 的宿主内存预约并服务既有调度器产生的下一次实际模型轮，不新建调度器、不修改来源配置；`range`/`latest` 走共享时间轴持续采样，`preroll` 走原预卷计划且要求当前有 `next_due_us`。G-20 默认一次即弃、有界 TTL/轮数、连续纯观察熔断与临时尾缀剥离见 `docs/ACTIVE-VISION.md`。
+
+## 9. 模型可见时钟与 Grace/临期提示（P01/P02）
+
+正式模型轮在 `assembly::assemble` 之后、`transport.stream_into` 之前由 `host::notices` 计算单行易失尾缀，并只追加到 `ModelRequest.input` 的最后一条用户消息内容（若末条不是用户消息则新加一条 user 消息）；不修改已生成的 `round.suffix`/`commit_suffix`，不触碰 CachePoint/history。每个实际发出的请求都带 `[HR_CLOCK] now_ms=floor(now_us/1000)`；真实 Grace 轮（`Turn::is_grace()`）另带唯一 `[SYS_GRACE]` 防误停文案；非 Grace 周期轮按来源有效配置/内核状态附 `[TG_AGING]`。装配阶段的 token 预算用同文本的临时 `SuffixPart::Notice` 占位并在物化提交后缀前移除，degrade_suffix 不会把它当真实 suffix block 而丢掉最后真实块。请求在 `start_at` 只构建/注入一次，所以重装配/Compaction 重试不会叠加重复提示。详见 `docs/HOST.md` §14。
+
+### M3 提交后缀延迟物化（task-151）
+
+`Assembled.commit_suffix`/`ModelRound.suffix` 自 perf-media-9d 起为 `Option<assembly::CommitSuffix>`：assembly 只捕获文本/注解与不可变 prepared block 的 `Arc` 快照，不在请求热路径深拷多 MB data URL。`llm::commit` 处 `round.suffix.take()` 后调用 `materialize()`，从仍存活的不可变快照 `clone` 出新 owned `Value` 放入 history delta（独立于 outgoing request/CachePoint/prepared store）。ephemeral view 图片永不进入 plan，短 omission note 位于非 ephemeral parts 之后，行为与旧 commit_suffix 相同；易失通知仍只在 outgoing request 尾部追加。若准备 store 在 round 开始后被替换，捕获的 Arc 保留该轮原图 URL/注解快照，不会串到新一轮；该快照在 commit/round drop 后释放。

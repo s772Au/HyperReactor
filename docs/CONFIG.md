@@ -1,0 +1,472 @@
+# 宿主配置（hr-host）
+
+本文是 `hr-host` 配置文件格式的说明。宿主进程读一个 JSON 文档，装配内核、设备适配器、模型传输、程序、面板与事件落盘，登记配置里的 Trigger，然后运行宿主循环。宿主循环本身见 `docs/HOST.md`；Trigger 契约字段见 `docs/CONTRACT.md`；安全策略见 `docs/SECURITY.md`。
+
+`capture.change.*` 只配置 frame_change 本地 watcher 的采样资源上限，不是模型请求频率字段；算法/权限/锚点语义见 [CHANGE.md](CHANGE.md)。实现位置：`kernel/src/host/config.rs`（类型、字段表、校验）与 `kernel/src/bin/hr-host.rs`（进程）。本文的字段表与实现里的 `FIELDS` 表由测试 `kernel/tests/host_process.rs::the_field_table_matches_the_document` 逐行核对，本文两个完整示例由 `the_documented_examples_are_valid` 解析并校验。
+
+## 1. 约定
+
+- **每一节都可省略。** 省略即取默认值，不是“关闭”。唯一的“关闭”写法是显式的：`"model": null`、`"panel": {"port": 0}`。
+- **未知字段一律拒绝。** 配置文件里没有的字段名不会被悄悄忽略。
+- **相对路径以配置文件所在目录为基准**，不是以当前工作目录为基准。适用于 `device.adapter`、`device.url`（不带协议时）、`device.user_data_dir`、`model.path`、`model.key_file`、`obs.dir`、`obs.jsonl`、`programs.managed.root` 与托管源码。
+- **Trigger 的宿主字段由宿主给出。** Ring、权限位、owner、锚点写在 Trigger 条目上；契约树里的 `identity.ring`、`identity.owner`、`context.anchor` 也可以给出，两处同时给出且不一致时报错。
+- **校验不只报第一条。** 未知字段、类型错误、契约违规、引用不存在的程序或锚点、缺少密钥来源会一起列出，每条一行：`hr-host: config error: <路径>: <说明>`，按路径排序。
+- **`kernel` 与 `obs` 是段名。** T04 阶段的旧名 `concurrency`、`observability` 仍然接受；两个名字同时出现时报错。
+
+命令行：
+
+```
+hr-host --config <path> [--headless|--headed] [--panel-port N] [--self-test]
+```
+
+| 参数 | 作用 |
+|---|---|
+| `--config <path>` | 配置文件，必填 |
+| `--headless` / `--headed` | 覆盖 `device.headless` |
+| `--panel-port N` | 覆盖 `panel.port`；`0` 表示由系统分配空闲端口（配置文件里的 `0` 表示禁用面板） |
+| `--self-test` | 所有配置的 Trigger 登记完成后运行固定 8 秒，然后按优雅停止路径退出并打印摘要；托管程序 120 秒内没有就绪按运行期失败退出。环境变量 `HRT_SELF_TEST_SECONDS` 只供测试调整这段时间 |
+
+退出码：
+
+| 退出码 | 含义 |
+|---|---|
+| 0 | 正常停止（Ctrl-C、`--self-test` 到时） |
+| 1 | 运行期失败（设备适配器起不来、面板端口被占用、设备进程消失、托管程序部署失败） |
+| 2 | 配置错误（命令行、文件、校验、密钥来源读不到） |
+| 3 | 紧急停止（Ctrl-Break、面板 `POST /estop`、设备自己紧停） |
+
+宿主退出前在标准输出的最后一行打印一个 JSON 摘要：`outcome`、`exit_code`、`drained`（优雅停止时在途轮次是否全部结束）、`triggers`、`rounds`、`effects`、`events`，以及 `model`。`model.admission_charges` 与 `model.admission_inflight` 是内核准入自己的计数：没有模型轮次时两者都是 0，这是不发起模型请求的证据；`model.rounds` 与 `model.requests` 是宿主自己的计数。
+
+装配失败不留残留：配置校验、设备启动、托管部署或 Trigger 登记任一步失败，宿主按创建的逆序关掉设备适配器、面板与事件落盘后退出。设备进程树（适配器及其浏览器）放在一个随宿主关闭而终止的作业对象里：适配器来不及关掉的进程，在宿主退出或被杀时一并结束。
+
+## 2. 字段表
+
+“缺省”列是字段不写时的取值。类型列与实现里的 `Kind` 一一对应。
+
+<!-- fields:begin -->
+| 字段 | 类型 | 缺省 | 含义 |
+|---|---|---|---|
+| `clock.start_us` | uint | `0` | 宿主单调时钟的起始微秒 |
+| `clock.idle_wake_us` | uint | `0` | 空闲且无在途工作时最长睡眠的微秒数；0 表示睡到外部事件唤醒 |
+| `kernel.slots` | uint | `16` | 内核 Trigger 槽位数（1–1024） |
+| `kernel.receipt_limit` | uint | `1024` | 内核回执缓冲容量；0 表示不记录 |
+| `kernel.admission` | object|null | `null` | 模型准入限额；缺省不设准入，纯程序配置下模型请求恒为 0 |
+| `kernel.admission.base_rpm` | uint | `60` | 每分钟基础模型请求数（含语音） |
+| `kernel.admission.hard_rpm` | uint | `90` | 每分钟硬上限（含语音与临时提额） |
+| `kernel.admission.voice_rpm` | uint | `0` | 语音预留 RPM |
+| `kernel.admission.concurrency` | uint | `4` | 同时在途的模型轮次上限 |
+| `kernel.admission.voice_slots` | uint | `0` | 语音预留并发槽 |
+| `device.kind` | string | `"browser"` | 设备适配器类型，目前只有 `browser` |
+| `device.node` | string | `"node"` | 运行适配器脚本的 Node.js 可执行文件 |
+| `device.adapter` | string | `"browser/adapter.mjs"` | 适配器脚本路径；相对路径以配置文件所在目录为基准 |
+| `device.url` | string | `""` | 适配器打开的页面；不带协议时视为本地文件（以配置文件所在目录为基准） |
+| `device.headless` | bool | `true` | 无窗口运行浏览器 |
+| `device.user_data_dir` | string|null | `null` | 持久化浏览器配置目录 |
+| `device.channel` | string|null | `null` | 适配器启动的浏览器通道（`chrome`、`msedge` 等） |
+| `device.capture_format` | string | `"jpeg"` | `capture` 请求的图像格式 |
+| `device.capture_quality` | uint | `90` | `capture` 请求的 JPEG 质量 |
+| `device.scene_max_age_us` | uint | `0` | 场景观测可用于规划效果的最长微秒数；0 表示总是用最近一次观测 |
+| `device.act_ttl_ms` | uint|null | `null` | `act` 请求在适配器里最多等待的毫秒数；缺省由设备决定 |
+| `device.max_pending` | uint | `256` | 宿主对设备保持的在途请求上限；超过上限的作业在到达设备前被拒 |
+| `device.wake_poll_us` | uint | `500` | 设备泵线程轮询适配器并唤醒宿主的间隔微秒数；泵 active 且宿主在同一时刻重复 step（预卷等待循环）时，宿主也会非阻塞直接 drain 设备并与泵线程串行化，以少等一个间隔（见 `docs/HOST.md` 高帧率收口 r3） |
+| `device.idle_poll_us` | uint | `5000` | 没有在途请求时设备泵阻塞等待的微秒数上限；适配器没有到达通知，这个值界定一条主动消息（事件、紧停）最久等多久 |
+| `model` | null \| {kind: http\|script, …} | `null` | 模型传输：`null`（纯程序）、`{"kind":"http", …}` 或 `{"kind":"script", …}` |
+| `model.kind` | string | `—` | 模型类型：`http` 或 `script` |
+| `model.provider` | string | `—` | 供应端名：`deepseek-official`、`opendesign-amr`，或带 `base_url` 的自定义名 |
+| `model.base_url` | string|null | `null` | Responses 端点；覆盖预置供应端的端点。必须是 https，回环地址可用 http |
+| `model.send_tools` | bool|null | `null` | 是否发送工具定义与选择策略，未指定时沿用供应端预设 |
+| `model.model` | string | `—` | 请求里的模型名 |
+| `model.key_env` | string|null | `null` | 保存密钥的环境变量名（只写名字）；与 `key_file` 二选一 |
+| `model.key_file` | string|null | `null` | 保存密钥的文件路径；与 `key_env` 二选一 |
+| `model.effort` | string|null | `null` | 未设置 `inference.effort` 的 Trigger 使用的思考强度 |
+| `model.max_output` | uint|null | `null` | 未设置 `inference.max_output` 的 Trigger 使用的输出上限 |
+| `model.target_ttfa_ms` | uint|null | `null` | 目标首动作时延（毫秒） |
+| `model.path` | string | `—` | 脚本化模型的脚本文件路径（`kind: script`） |
+| `archive.path` | string|null | `null` | 上下文归档的 SQLite 文件路径；`null` 表示宿主私有**临时磁盘文件**（`%TEMP%/hyperreact-archive-host-<pid>-<n>-<nonce>.sqlite`，真实 WAL、`synchronous=OFF`，正常退出删除），不是纯内存。显式路径为持久文件，不删除 |
+| `archive.mode` | string|null | `null` | 显式归档模式：`ephemeral`（缺省且无 path 时：私有临时文件写盘）、`durable`（需要 `archive.path`，持久文件）。`memory`（纯内存）被常驻宿主**明确拒绝**（配置错误 `archive.mode: memory is not available ...`）：异步 writer 用第二条连接、共享缓存内存无 WAL。`ephemeral`+path、`durable`无 path 也被拒。详见 `docs/ARCHIVE-HOST.md` §13 |
+| `programs.call_timeout_ms` | uint | `0` | 程序等待回复的最长毫秒数；0 表示 5 秒 |
+| `programs.retry_us` | uint | `0` | 程序队列满时重试入队的间隔微秒数 |
+| `programs.trusted` | string[] | `[]` | 进程内可信程序清单：`kernel`、`any_click`、`track_click`；后两个需要 `tools.enabled` |
+| `programs.pool_long_workers` | uint | `64` | 进程内程序运行池的常驻线程上限；超过时调用以明确原因失败，0 表示关闭 |
+| `programs.managed` | object|null | `null` | 托管（进程外）程序部署 |
+| `programs.managed.root` | string | `"target/managed"` | 部署根目录，存放暂存与产物目录 |
+| `programs.managed.id_base` | uint | `4294967296` | 托管程序的内核版本号，Trigger 的 `target.program.id` 写它 |
+| `programs.managed.runtime` | string | `"trusted_low_integrity"` | 运行隔离：`app_container` 或 `trusted_low_integrity` |
+| `programs.managed.submissions` | array | `[]` | 本宿主部署的托管程序源码；一次部署一个版本，所以恰好一项 |
+| `programs.managed.submissions[].source` | string | `—` | 单文件源码路径；相对路径以配置文件所在目录为基准 |
+| `programs.managed.submissions[].language` | string | `—` | 源码语言：`rust` 或 `cpp` |
+| `programs.managed.submissions[].trust` | string | `—` | 信任级别：只有 `trusted` 可部署，`untrusted` 一律拒绝 |
+| `sql_programs` | any | `{"programs":{}}` | 命名只读 SQL Program：`programs.<name>.{query,bindings,nodes}`，供 `sql:<name>` 输入块读取 |
+| `preroll.capacity_bytes` | uint | `67108864` | 帧时间轴容量（字节） |
+| `preroll.retention_us` | uint | `10000000` | 帧保持可取样的微秒数 |
+| `preroll.encode_threads` | uint | `2` | 编码线程数；编码不在宿主线程上运行 |
+| `preroll.lead_us` | uint | `50000` | 采集请求比理论时刻提前的微秒数；实际提前量不超过半个帧周期 |
+| `capture.change.enabled` | bool | `true` | 启用有效 frame_change Trigger 的本地变化 watcher；关闭时不采样、不派发 |
+| `capture.change.sample_ms` | uint | `50` | watcher 本地采样间隔毫秒（1–10000）；是本地资源预算，不是模型请求频率 |
+| `capture.change.timeout_ms` | uint | `500` | watcher 单次在途采集最长等待毫秒（1–60000），超时放弃并记 Stale/Timeout |
+| `capture.change.max_watchers` | uint | `16` | 同时活跃的去重 watcher 上限（1–256） |
+| `capture.change.max_frame_bytes` | uint | `8388608` | watcher 单帧预算：解码后原始 RGBA 字节 w*h*4 与压缩 wire 字节（adapter JPEG）都必须 <= 此值才解码/缓冲；超限拒绝并发 change.frame_rejected(frame_too_large)，不分配解码输出 |
+| `tools.enabled` | bool | `true` | 安装 `any_click` / `track_click` 并绑定它们的信号 Trigger |
+| `tools.any_slot` | uint|null | `null` | `any` 工具 Trigger 的槽位；缺省用倒数第二个 |
+| `tools.track_slot` | uint|null | `null` | `track` 工具 Trigger 的槽位；缺省用最后一个 |
+| `tools.candidates.enabled` | bool | `false` | 生产候选来源：宿主向设备适配器发 `candidates` 请求，校验后原子发布到 `ToolState`；需 `tools.enabled` |
+| `tools.candidates.refresh_ms` | uint | `250` | 两次候选刷新请求的最小间隔 |
+| `tools.candidates.max_age_ms` | uint | `2000` | 候选快照在预约时的最大年龄；超龄拒绝，不盲点 |
+| `tools.candidates.timeout_ms` | uint | `1000` | 单个 `candidates` 请求的有界等待；超时后另发新请求，旧回包视为迟到 |
+| `tools.candidates.roi` | object|null | `null` | 候选列出的 CSS ROI `{x,y,width,height}`；null 为整视口 |
+| `tools.vision.enabled` | bool | `false` | 适配器视图生产者：周期 capture→解码→`publish_view`→按候选身份 `bind_track`；需 `tools.enabled` |
+| `tools.vision.refresh_ms` | uint | `100` | 视图采集周期 |
+| `tools.vision.timeout_ms` | uint | `1000` | 单个视图采集的有界等待 |
+| `tools.vision.max_age_ms` | uint | `800` | 视图帧在 track 校验时的最大年龄 |
+| `tools.vision.roi` | object|null | `null` | 视图采集 CSS ROI `{x,y,width,height}`；null 为整视口 |
+| `tools.vision.tracks` | array | `[]` | 命名追踪绑定：`{name,label,icon_px=21,speed_px_s=1200,max_gap_us=1000000,max_error_px=48}`；`name` 唯一、去空白非空、无控制字符、≤8192 字节，按原样匹配模型 `track` 的 name |
+| `tracking.algorithms` | any | 两内置算法 | 宿主发布的可选追踪/预测算法声明列表：`{name,version,kind,enabled}`；默认仅 `last_position@1` 与 `constant_velocity@1` 两内置（builtin） |
+| `tracking.algorithms[].name` | string | — | 算法安全标识（ASCII 字母/数字/_/-，首字符字母或 _，≤64）；大小写敏感 |
+| `tracking.algorithms[].version` | uint | `1` | 算法版本，正整数；与 name 组合唯一 |
+| `tracking.algorithms[].kind` | string | `"builtin"` | 算法来源：`builtin`（仅 last_position/constant_velocity@1，保留内置 id 不可声明为 trusted_rust）或 `trusted_rust`（工厂只能由宿主 Rust `Host::register_tracking_algorithm` 注册，JSON 不含代码/源码） |
+| `tracking.algorithms[].enabled` | bool | `true` | 该算法版本是否启用；禁用/删除后新调用拒绝，旧绑定在提交前复核失败零动作 |
+| `tracking.default.name` | string | `"last_position"` | 未指定算法时新建绑定使用默认算法名；必须指向已声明且 enabled 的算法 |
+| `tracking.default.version` | uint | `1` | 默认算法的版本；必须与默认 name 一起精确指向已声明且 enabled 的条目 |
+| `symbols` | array | `[]` | 静态符号目录；每项安装为一个 Symbols 协议可用符号，由 Trigger 的 input.tools.tail 选择 |
+| `symbols[].name` | string | `—` | 符号在工具目录里的名字 |
+| `symbols[].code` | string | `—` | 单个 ASCII 字母或数字，供 Symbols 输出绑定 |
+| `symbols[].label` | string | `""` | 菜单里显示的动作说明 |
+| `symbols[].action` | any | `—` | 内核动作对象，例如 `{"click":{"x":1,"y":2}}`；必须可由宿主符号执行路径表达（`drag`/`button_up` 等无宿主效果映射的动作在语义校验与注册时拒绝） |
+| `triggers` | array | `[]` | 初始 Trigger 列表；每一项是契约 `TriggerConfig` 加上宿主字段 |
+| `triggers[].slot` | uint|null | `null` | 内核槽位；缺省取最小的空闲槽位 |
+| `triggers[].ring` | string|null | `null` | 管理上限 Ring：`system`、`supervisor`、`reactor`；缺省取 `identity.ring` |
+| `triggers[].rights` | string[] | `null` | 内核权限位名列表；缺省为 `fire`、`renew`、`commit`，程序目标再加 `run` |
+| `triggers[].owner` | string|null | `null` | 创建者；缺省取 `identity.owner` |
+| `triggers[].anchor` | string|null | `null` | 上下文锚点：`base`、`self` 或本配置登记的 `T<n>`；缺省取 `context.anchor` |
+| `triggers[].management` | bool | `false` | 显式为 Ring 1 模型 Trigger 打开完整 `tg` 管理语法；仅 `ring=supervisor`、`target.kind=llm`、`inference.protocol=functions` 且 `input.tools.core=true` 时有效；不授予任何权限 |
+| `triggers[].execution` | string | `"normal"` | 执行档：`normal` 为普通按授权执行；`macro_only` 为可选纯宏档，仅 Ring 2 Symbols Trigger 可用，要求 `output.macros` 非空、`output.free_text=false`、`input.tools.core=false`、无 tail/工具块，只暴露 Ring 1 绑定且版本钉死的获授权宏 |
+| `triggers[].clearance` | uint | `0` | 宿主专用上下文归档清除级别 0–255；与 content_classes 为 AND：节点 clearance 不得高于调用者，且类别位必须全部在调用者允许集合内。模型 tg get 不可见，不可编辑 |
+| `triggers[].content_classes` | string[] | `[]` | 宿主专用内容类别凭证：`security`、`privacy`、`health` 的任意子集；缺省 []（无类别凭证，任何带标签节点均不可读）。与 clearance 同时满足才可读；只影响后续读取/锚点/SQL/编辑，模型 tg get 不可见且不可修改 |
+| `triggers[].root_grants` | array | `[]` | 宿主根授权：Trigger 登记后由宿主发出 |
+| `triggers[].root_grants[].holder` | string | `—` | 持有者：`self` 或本配置登记的 `T<n>` |
+| `triggers[].root_grants[].target` | string | `—` | 目标：`self` 或本配置登记的 `T<n>` |
+| `triggers[].root_grants[].right` | string | `—` | 契约权限名，如 `read`、`write:source.period_ms`、`text`、`fire`、`get`、`pause` |
+| `triggers[].root_grants[].level` | string | `"use"` | 级别：`use`、`manage`、`manage_manage` |
+| `obs.bus_capacity` | uint | `4096` | 事件总线环形缓冲容量 |
+| `obs.dir` | string|null | `null` | JSONL 落盘目录；缺省只在内存里保留事件 |
+| `obs.file` | string | `"events.jsonl"` | `obs.dir` 里的文件名 |
+| `obs.jsonl` | string|null | `null` | JSONL 落盘文件的完整路径；与 `obs.dir` 二选一 |
+| `obs.rotate_bytes` | uint | `8388608` | 单个 JSONL 文件的大小上限，超过即轮转 |
+| `obs.max_backups` | uint | `4` | 轮转后保留的备份文件数 |
+| `obs.latency_samples` | uint | `64` | 每个时延分桶保留的样本数 |
+| `audit.query_enabled` | bool | `false` | 显式启用只读溯源工具 `trace` 和有界内存审计索引；默认关闭且不保留审计记录 |
+| `audit.capacity` | uint | `4096` | `trace` 审计索引保留的事件数上限（1–65536）；满时淘汰最旧记录并计入 `audit.dropped` |
+| `checkpoint.mode` | string | `"off"` | 动态状态持久 checkpoint：`off`（默认，零 I/O）或 `durable`（原子临时文件+fsync+rename）；仅宿主配置，模型不可编辑 |
+| `checkpoint.path` | string|null | `null` | `durable` 时必填；checkpoint JSON 路径，必须不同于 `archive.path`，且需要 durable archive（同一持久运行上下文） |
+| `checkpoint.fsync` | string | `"FULL"` | 首版仅接受 `FULL`：临时文件 `sync_all` 后原子替换；失败保留上一好版本并 fail-stop |
+| `recovery.on_restart` | string | `"pause"` | 重启策略；首版仅实现 `pause`：恢复后动态 Trigger 默认暂停，等待 `Host::resume_recovered`。`resume_rebased` 未实现且被配置校验拒绝 |
+| `panel.port` | uint | `17391` | 面板的回环端口；0 表示禁用面板 |
+| `panel.addr` | string | `"127.0.0.1"` | 面板绑定的回环地址 |
+| `security.policy` | any | `最小授权` | 安全引擎策略 `security::Policy`，见 `docs/SECURITY.md` |
+| `budget.model` | any | `null` | 模型上限 `budget::ModelLimits`；缺省取所配模型的预置值 |
+| `budget.max_images` | uint|null | `null` | 一轮最多发送的图像张数（跨 Feed）；缺省不设上限 |
+| `budget.max_bytes` | uint|null | `null` | 一轮最多发送的图像字节数（跨 Feed）；缺省不设上限 |
+| `budget.max_tokens` | uint|null | `null` | 一轮最多消耗的视觉 token（跨 Feed）；缺省不设上限 |
+| `notices` | any | 默认阈值 | 宿主策略：模型可见易失提示的临期阈值（非 Trigger 配置，模型不可编辑，也不授予额外轮数/寿命） |
+| `notices.aging_fire_remaining` | uint | 3 | 周期 Trigger 剩余轮数不超过此值时附带 [TG_AGING] 提示 |
+| `notices.aging_fire_used_pct` | uint | 75 | 周期 Trigger 已用比例达到此百分比时附带 [TG_AGING] 提示 |
+| `notices.aging_ttl_ms` | uint | 3000 | 周期 Trigger 剩余有效寿命不超过此毫秒值时附带 [TG_AGING] 提示 |
+| `voice` | any | 默认关闭 | 宿主本地可信语音控制面配置（非 Trigger 配置，模型不可编辑）；不改变 admission.voice_* 预留语义 |
+| `voice.enabled` | bool | `false` | 是否启用可信本地 voice 控制面；关闭时 Query/Redirect/Stop 均被拒绝且无效果、无事件 |
+| `voice.channel` | string | `"voice"` | 保留给语音 Query transcript 的外部通道名；必须与唯一 rpm_class=voice 模型 Trigger 的 source.external.channel 一致（或后者为 */空通配） |
+| `voice.max_pending` | uint | `8` | 尚未准入的 Query/partial utterance 有界等待队列长度（1..=1024）；满了明确拒绝新 utterance |
+| `voice.max_utterance_bytes` | uint | `8192` | 送入模型请求的 transcript 原始字节上限（1..=1048576）；超长按 UTF-8 字符边界确定性截断并说明 original_bytes/truncated |
+<!-- fields:end -->
+
+`security.policy` 与 `budget.model` 的内部字段由各自模块定义（`security::Policy`、`budget::ModelLimits`），未知字段同样被拒绝。
+
+`voice` 是默认关闭的可信本地语音控制面宿主策略（非 Trigger 字段、模型不可编辑），只使用独立预留的 voice lane，不改变 `kernel.admission.voice_*` 的含义。API、Stop/Redirect 语义、信任边界与未接入真实 ASR 的范围说明见 [VOICE.md](VOICE.md)。
+
+### 2.1 追踪算法 `tracking`
+
+`tracking` 是 P04 新增的宿主发布算法注册表配置（已有配置缺省即两内置算法，见字段表）。JSON 只声明 metadata：`kind=builtin` 仅允许 `last_position@1`/`constant_velocity@1`，其他名字（以及同名更高版本，如 `last_position@2`）必须 `kind=trusted_rust` 且由宿主 Rust 调 `Host::register_tracking_algorithm(name,version,factory)` 附上可信 `Predictor` 工厂；声明本身不代表可用（未注册时 `available=false`，动态 schema 不列、调用 `algorithm_unavailable`）。配置形状检查 `deny_unknown_fields`：`source`/`code`/`factory` 等注入字段被拒绝。`(name,version)` 必须唯一、`version>0`、`name` 安全标识；`default.name/version` 必须指向已声明且 enabled 的条目。运行时 `set_tracking_algorithm_enabled`/`remove_tracking_algorithm` 会撤销旧绑定的 live token（新调用拒绝，旧引用提交前复核失败零动作）；重新启用 mint 新 token，不会复活旧引用。模型 `track` 的 `algorithm` enum 每轮按当前 enabled/已注册/调用者 `VIEW|HID|RUN` 动态刷新。保留内置 id `last_position@1`/`constant_velocity@1` 的 `trusted_rust` 声明被配置校验拒绝，`register_tracking_algorithm` 对内置 id 返回 `BuiltinConflict`；同名更高版本可作为 trusted_rust 声明/注册，但旧数字 `{"id":n,"method":m}` 由 intents 固定 pin 内置 `m@1`。`track.algorithm.selected` 仅在 `program_track_click` 成功启动流后发出，失败仅 rejected。完整模型契约、版本 pin、模板惰性绑定和限制见 `docs/TRACKING.md`。
+
+### 2.2 托管程序
+
+`programs.managed` 部署一个进程外程序（`docs/MANAGED.md`）：
+
+- `root`、`submissions[].source` 的相对路径以配置文件所在目录为基准。
+- `submissions` 恰好一项。`trust` 只能是 `trusted`；`untrusted` 一律拒绝，因为编译器没有沙箱。`language` 是 `rust` 或 `cpp`，源码必须是单文件、无依赖声明。
+- 提交后编译、哈希、启动与握手在部署器自己的线程上进行，宿主循环照常运行。版本就绪后宿主把它切入内核，按等待中的 Trigger 所写的 `target.program.function`（以及它们的 `input.blocks[].source` 里引用的 `program:<id>.<name>`）声明具名入口，再登记这些 Trigger。
+- 多个 Trigger 可以共享同一个托管程序：每个 Trigger 按自己的 `target.policy`（`ordered`、`parallel` 或 `exclusive`）在内核队列里排队，由宿主用每次调用自己的事件引用精确对应回它的轮次；`latest` 仍被拒绝（被替换的调用没有可结算的轮次）。`target.exclusive_instance` 需要一个独占的操作系统 Job，因此声明它的托管 Trigger 必须独占该程序：同一托管程序绑定多个 Trigger 时配置在部署前拒绝这个组合。
+- 托管调用的宿主侧轮次期限取 `programs.call_timeout_ms`（0 时保留缺省的 30 秒）；部署器看门狗在配置了正数时取其加 1 秒，作为宿主未按期限取消时的兜底，0 时保留部署器默认的 5 秒。超期的调用由宿主取消（`round.aborted{reason:"deadline"}`，报告 `CallIsolated{reason:Cancelled}`）；隔离后仍不回复的挂死宽限保持默认 5 秒。独占实例被撤 RUN 后宿主持续泵部署器直到操作系统退出确认（`program.finished` 报告 `Terminated { exit_code: Some(..) }`），不会因轮次已经结束而停止观察。
+- 指向托管程序的 Trigger 在版本就绪之前不登记；就绪之前宿主就退出（例如 `--self-test` 到时）按运行期失败处理，退出码 1。部署失败（编译、启动、产物复核）同样处理。
+- 托管轮次的 `Turn` 从出队起归部署器所有。宿主每步只泵一次部署器，在部署器报告该调用完成、被隔离、被丢弃或丢失时结束对应的轮次（`round.finished` / `round.aborted`）。超过 `programs.call_timeout_ms`（缺省 30 秒）的调用由宿主取消（`round.aborted{reason:"deadline"}`）。优雅停止先等在途轮次在排空预算内全部终结（完成或被取消），超时才算未排空。
+
+## 3. Trigger 条目
+
+`triggers[]` 的每一项是一棵契约 `TriggerConfig`（`identity`、`source`、`schedule`、`limits`、`target`、`inference`、`context`、`input`、`capture`、`view`、`output`、`validity`、`lifecycle`）加上宿主字段。契约字段的规则由 `contract::validate_at` 校验，全部违规逐条列出。
+
+**热编辑与到期。** `limits` 的 hot 编辑只改寿命/轮数边界，不决定定时槽位。通过 `tg set` 把 `limits.expires_at_us` 单独缩短到仍晚于当前 `now`、但早于已排定的下一次 `due` 是合法的 hot 编辑：版本递增后立即生效，实例在到期时刻转为 `expired`，该 `due` 不发射；无需也不重排定时相位。若同一增量改动 `source` / `schedule` 使新的或已排定的定时槽位落在新的到期时刻或之后，仍拒绝 `NeverFires`；到期时刻不晚于 `now` 仍由 `validate_at` 拒绝。`limits.max_fires` 等其它 `limits` 叶子的 hot 编辑也不重排定时；`re_admit` 字段仍按字段表重新准入。写入仍需要对应 `write` 权限，预算影响与重新准入规则、版本并发条件均照旧执行。详见 `docs/CONTRACT.md` 第 4 节。
+
+`view` 节默认 `enabled:false`；只有显式写 `"view": {"enabled": true, ...}` 且该 Trigger 的 `rights` 含 `view`、`input.tools.core` 为 true、协议为 `functions` 时，模型才在核心工具菜单看到 `view`。完整字段、预设、校验边界与 G-20 安全阀见 `docs/ACTIVE-VISION.md`；字段表由 `docs/CONTRACT.md` 的 7 个 `view.*` 叶子给出。例如：
+
+```json
+"view": {"enabled": true, "modes": ["wide", "roi", "flow", "burst_grid"], "max_fps": 15, "max_window_ms": 1000, "max_ttl_ms": 3000, "max_ttl_turns": 2, "max_pure_rounds": 2}
+```
+
+| 宿主字段 | 作用 |
+|---|---|
+| `slot` | 内核槽位（从 0 起）。缺省取最小的空闲槽位。工具 Trigger 占用最后两个槽位（`tools.any_slot` / `tools.track_slot`）。 |
+| `ring` | 管理上限：`system`、`supervisor`、`reactor`。缺省取 `identity.ring`（`reactor`）。 |
+| `rights` | 内核权限位名列表：`fire`、`hid`、`tts`、`hud`、`virtual`、`commit`、`revoke`、`renew`、`condition`、`message`、`frequency`、`capture`、`view`、`inference`、`signal`、`run`、`delegate_frame`。缺省为 `fire`、`renew`、`commit`，程序或宏目标再加 `run`。必须含 `fire`；程序目标必须含 `run`；Kernel Program 的入口还要求它自己需要的位（例如 `capture` 需要 `view`）。 |
+| `owner` | 创建者。缺省取 `identity.owner`（空串表示宿主）。 |
+| `anchor` | 上下文锚点：`base`、`self`，或本配置登记的 `T<n>`。缺省取 `context.anchor`。`C<id>` 与 `node:<id>` 在本宿主里无法解析，报错。 |
+| `root_grants` | 宿主根授权，Trigger 全部登记后由宿主发出。 |
+
+**编号。** 槽位 `s` 上的 Trigger 得到编号 `T<s+1>`（首代）。`root_grants[].holder` / `target` 写 `self` 或本配置登记的 `T<n>`；指向别的编号会在校验时报错。
+
+**Ring 1 完整管理语法。** `triggers[].management: true` 是宿主策略开关，不是权限。缺省 `false`：Ring 1 只暴露默认子集 `+ Tn+ list get set pause resume renew stop`。显式打开后，同一 Trigger 的后续轮次才拿到完整 `tg` 语法（`new`、`copy`、`grant`、`revoke`、`extend`、`reincarnate`、`delete`、`perms` 等）；每条命令仍逐项检查 `root_grants` / 契约授权、Ring 方向与目标状态，缺少授权时只得到拒绝。Ring 0 无需也不能用此开关（本来就完整），Ring 2 永远只接受 `+` / `Tn+`。对非 `supervisor` Ring、非 LLM 目标、非 `functions` 协议或关闭 `input.tools.core` 的条目写 `true` 是配置错误，不会被静默忽略。该开关锁定在宿主配方中；`tg copy`、`tg reincarnate` 与锚定 `tg new` 从来源配方继承 `management` 并在新实例安装后重放（来源为 Supervisor 且新实例仍为 Supervisor 模型时继续完整语法），不再静默退回默认子集。
+
+**Ring 2 普通档与可选纯宏档。** 默认 `execution=normal` 保留按 Ring/协议/实际授权的普通执行：Ring 2 可在 `symbols`/`compact` 中以当轮字符或短命令直接执行被授权的动作与宏，不需要工具选择轮；在 `functions` 下按 Ring 2 的菜单只续订 `tg`、不出现 `define`。可选 `execution=macro_only` 是严格纯宏档，目前仅支持 `ring=reactor`、`target.kind=llm`、`inference.protocol=symbols`，并要求 `input.tools.core=false`、`input.tools.tail=[]`、没有启用的 `tools` 类型输入块、`output.free_text=false`、`output.macros` 为非空允许清单。该档的请求不带任何函数工具目录或 `tg`，配方只保留 Ring 1 通过 `define` 绑定到该 Trigger 的宏字符；字符指向的宏版本、授权和允许清单在发布、授权、绑定与调用前检查，每轮组装前按当前绑定与存活授权刷新，缺失或撤销后不再出现；锁定 `macro_only` 配方上的空 `output.macros=[]` 表示无任何宏可执行（fail-closed），不会退回普通档的「空清单不限制」。`tg copy`/`tg reincarnate` 派生出的新实例继承该锁定策略，并立即剥除任何被授权 `set` 注入的静态工具面/协议改写；无法承载策略的派生形状在修改前拒绝。模型若输出普通动作字符或自由文本，Symbols 解析器没有绑定就会拒绝，不会产生设备动作；宏步骤仍按调用者实际内核位与宏声明权限的交集执行，因此配置仍须显式给 Ring 2 所需的 `hid`/`tts` 等位用于宏步骤，但该档不把这些位暴露成通用工具、符号或直接动作。需要严格纯宏保证时应显式声明 `execution: "macro_only"`。
+
+**带参数宏在低延迟协议上的规则。** `functions` 的 `macro` 工具按 `args` 顺序绑定到宏声明的参数，缺少必需参数、参数类型不符或多余参数会在执行前被拒绝。`symbols` 单字符与 `compact` 的 `A <id>` 调用不携带参数：绑定带必需参数的宏到 Symbols 字符会在发布/授权前被明确拒绝；调用带必需参数的宏会因缺参被明确拒绝且不启动调用。带默认值的可选参数按默认值执行是合法空参调用；需要传参的宏应走 `functions` 的 `macro` 工具。
+
+**根授权。** 每条是 `{holder, target, right, level}`。`right` 是契约权限名：动词（`read`、`write`、`fire`、`renew`、`pause`、`resume`、`stop`、`delete`、`copy`、`new`、`reincarnate`、`hid`、`tts`、`hud`、`virtual`、`commit`、`revoke`、`signal`、`run`、`view`、`delegate_frame`）、带字段前缀的 `read` / `write`（`write:source.period_ms`）、八个简写（`text`、`ms`、`effort`、`capture`、`tools`、`tg`、`ctx`、`fresh`），以及 `get`（读整个目标）与 `pause`（暂停与恢复）。`level` 是 `use`（缺省）、`manage`、`manage_manage`。持有者的 Ring 必须能管理目标的 Ring（Ring 0 管全部，Ring 1 管 Ring 1 与 Ring 2，Ring 2 只管 Ring 2）；校验时检查，不满足就是配置错误。
+
+**引用完整性。** 校验会检查：`target.program.id` 是不是本宿主安装的程序（Kernel Program、已启用的工具程序、托管提交）；`target.program.function` 是否是该程序导出的入口（Kernel Program 的内置入口名、工具程序的 `click`）；`input.blocks[].source` 里 `program:<id>.<name>` 引用的程序与函数是否存在；`sql:<name>` 是否在 `sql_programs.programs` 中定义且 Program 合法（名字为 ASCII 标识符、查询 1–8192 字节、绑定至多 64 个、节点范围 1–4096 个）；模型目标的 `inference.model` / `inference.provider` 是否就是所配模型，思考强度是否在供应端允许的列表里；锚点是否指向本配置登记的 Trigger。
+
+**直接宏目标。** `target.kind="macro"` 与 `target.macro:{"id":<正整数>,"version":<null|正整数>}` 是正式可用的宿主配置，不要求同时配置 `model`（`model:null` 时直接宏仍运行；宏内 model 步骤仍需要模型传输）。宏注册表是动态宿主状态：配置登记时只校验目标形状、权限和生命周期，不要求 id 已发布；未发布、错版本、退役、无 live `use` grant、批准撤销、缺必填参数都在调度启动时明确拒绝并产生 `macro.refused`/`round.aborted`，不会静默降级或换版本。`id` 按规范十进制字符串映射到 `MacroDef.id`（例如 `7` → `"7"`；legacy 自动 id 如 `T2.A` 不能直接目标寻址）；`version:null` 取启动时最新未退役版本，显式版本固定，最新版撤权/撤销批准时不回退到旧版。显式 `rights` 必须包含 `run`；缺省非 LLM 权限自动加 `run`。宏步骤还按既有权限交集检查调用者的当前内核位（click 需 `hid`，model 需 `inference`，program 需 `run`+`signal`，signal 需 `signal` 及对目标的路由授权等）和版本钉死的 `use` grant（通常由 Ring 1 的 `define.grant` 授予，例如 `["T2"]`）；直接目标没有参数载体，调用时传空对象，必填参数会被拒绝、可选项用默认值。详细设计、事件、lifecycle 与 Grace 行为见 `docs/MACROS.md` 第 12 节。
+
+## 4. 密钥约定
+
+- 配置只写**密钥来源**：`model.key_env`（环境变量名）或 `model.key_file`（密钥文件路径），二选一，都不写或都写都是配置错误。`key_env` 不能是 `PATH`、`SystemRoot`、`TEMP`、`NODE_OPTIONS` 等系统变量（大小写不敏感）：宿主会删除它点名的变量，系统变量被删会让子进程起不来。
+- 密钥值只在进程启动时读一次：环境变量取其值，密钥文件读全文后去掉首尾空白。读不到（变量未设置、文件不存在、文件为空）按配置错误退出，错误信息只出现变量名或文件路径。
+- 密钥来自环境变量时，宿主在创建任何线程和子进程之前把这个变量从自己的环境里删除，所以设备适配器、浏览器、托管工作进程和编译器都拿不到它。
+- 密钥值不写进日志、JSONL、面板响应、命令行，也不写进任何错误信息；传输层的错误文本会把它替换成 `[redacted]`。
+- 不要把密钥写进配置文件本身。配置文件会被面板的原始视图（`raw=1`）与 JSONL 原样记录路径，但不含密钥。
+
+## 5. 脚本化模型
+
+`"model": {"kind": "script", "path": "..."}` 指向一个 JSON 文件，不打开任何网络连接，供离线演示与自测使用：
+
+```json
+{
+  "repeat": false,
+  "scripts": [
+    [
+      {"type": "text", "text": "I will click the button."},
+      {"type": "function_args_done", "call_id": "call-1", "name": "click", "arguments": "{\"x\":120,\"y\":80}"},
+      {"type": "completed"}
+    ]
+  ]
+}
+```
+
+每个脚本对应一次请求，按顺序播放；`repeat: true` 时唯一的脚本用于每次请求。每个脚本必须以终止事件结束。步骤类型：
+
+| `type` | 字段 | 含义 |
+|---|---|---|
+| `text` | `text` | 文本增量 |
+| `reasoning` | `text` | 思考增量 |
+| `item_added` / `item_done` | `item` | 原始 Responses 项 |
+| `function_args_delta` | `call_id`、`delta` | 工具参数增量 |
+| `function_args_done` | `call_id`、`name`、`arguments` | 工具调用完成（`arguments` 是 JSON 字符串） |
+| `completed` | `usage`（可选） | 正常结束 |
+| `failed` | `error` | 失败结束 |
+| `other` | `event`、`data` | 未知事件 |
+| `wait` | `ms` | 等待 |
+| `block` | — | 阻塞到请求被取消 |
+
+## 6. 完整示例
+
+### 6.1 本地合成页 + 脚本化模型
+
+<!-- example -->
+```json
+{
+  "kernel": {
+    "slots": 16,
+    "admission": {"base_rpm": 60, "hard_rpm": 90, "concurrency": 4}
+  },
+  "device": {
+    "kind": "browser",
+    "node": "node",
+    "adapter": "browser/adapter.mjs",
+    "url": "browser/adapter-fixture.html",
+    "headless": true
+  },
+  "model": {"kind": "script", "path": "scripts/model-script.json"},
+  "programs": {"trusted": ["kernel", "any_click", "track_click"]},
+  "tools": {"enabled": true},
+  "triggers": [
+    {
+      "ring": "reactor",
+      "owner": "host",
+      "anchor": "self",
+      "rights": ["fire", "renew", "commit", "inference", "hid", "view"],
+      "root_grants": [
+        {"holder": "self", "target": "self", "right": "read"},
+        {"holder": "self", "target": "self", "right": "renew"}
+      ],
+      "source": {"kind": "periodic", "period_ms": 1000},
+      "schedule": {"priority": 1, "missed": "skip"},
+      "limits": {"max_fires": 600, "budget": {"rpm_class": "reserved"}},
+      "target": {"kind": "llm"},
+      "inference": {"effort": "high", "protocol": "functions"},
+      "input": {
+        "blocks": [{"kind": "text", "text": "Look at the page and act on what you see."}],
+        "tools": {"tail": ["click", "fill"]}
+      },
+      "capture": {"feeds": [{"id": 1, "formats": ["raw"], "window": {"latest": {"count": 1, "max_age_ms": 500}}}]},
+      "output": {"actions": ["click", "fill"]},
+      "lifecycle": {"renew_mode": "auto"}
+    }
+  ],
+  "panel": {"port": 17391},
+  "obs": {"dir": "obs", "rotate_bytes": 8388608},
+  "security": {
+    "policy": {
+      "rules": {
+        "url_scheme": "off",
+        "scene_not_foreground": "off",
+        "target_identity": "off",
+        "hit_test_missing": "off",
+        "unidentified_target": "off"
+      }
+    }
+  }
+}
+```
+
+说明：本例把 `security.policy.rules` 里的 S01、S09、S20、S22、S23 关掉，是为了让无头浏览器里的本地 `file:` 页面上的坐标点击能通过提交点评估；这组开关只适合本地合成页。`budget` 省略，脚本化模型不需要模型上限。仓库不附带 `scripts/model-script.json`：把第 5 节的脚本存成这个文件（相对配置文件所在目录），示例即可原样运行；`kernel/tests/host_process.rs::the_documented_example_runs` 就是这样跑它的。
+
+### 6.2 游戏页 + HTTP 模型
+
+`functions` 是默认协议。启用 Core 或声明 Tail 时，如果 HTTP 端点配置不转发工具，配置校验会在启动设备和扣除轮次额度前拒绝。运行中的编辑仍按最终请求进行检查。
+
+此例假设端点已经验证支持 Responses 函数调用，显式打开 `model.send_tools`。这个字段只控制发送，不授予工具权限，也不证明任何在线端点的能力。AMR 预设仍默认关闭。若端点只支持文本动作，保留关闭并为对应 Trigger 选择 `compact` 或有绑定的 `symbols`，不要给它分配需要发布宏的 Functions 任务。启用前先在可信端点验证工具定义、参数流与回执。
+
+<!-- example -->
+```json
+{
+  "kernel": {
+    "slots": 32,
+    "admission": {"base_rpm": 600, "hard_rpm": 720, "concurrency": 6}
+  },
+  "device": {
+    "kind": "browser",
+    "node": "node",
+    "adapter": "browser/adapter.mjs",
+    "url": "https://game.example/play",
+    "headless": false,
+    "user_data_dir": "profiles/game",
+    "channel": "chrome"
+  },
+  "model": {
+    "kind": "http",
+    "provider": "opendesign-amr",
+    "send_tools": true,
+    "model": "minimax-m4",
+    "key_env": "HRT_MODEL_KEY",
+    "effort": "high",
+    "max_output": 4096,
+    "target_ttfa_ms": 800
+  },
+  "programs": {"trusted": ["kernel", "any_click", "track_click"]},
+  "tools": {"enabled": true},
+  "triggers": [
+    {
+      "slot": 0,
+      "ring": "supervisor",
+      "management": true,
+      "owner": "host",
+      "anchor": "base",
+      "rights": ["fire", "renew", "commit", "inference", "hid", "view", "signal"],
+      "root_grants": [
+        {"holder": "self", "target": "self", "right": "read"},
+        {"holder": "self", "target": "self", "right": "new", "level": "manage_manage"},
+        {"holder": "self", "target": "T2", "right": "write:source.period_ms", "level": "manage_manage"}
+      ],
+      "source": {"kind": "periodic", "period_ms": 1000},
+      "schedule": {"priority": 2, "missed": "skip"},
+      "limits": {"max_fires": 3600, "budget": {"rpm_class": "reserved"}},
+      "target": {"kind": "llm"},
+      "inference": {"effort": "high", "protocol": "functions"},
+      "input": {
+        "blocks": [{"kind": "text", "text": "Coordinate the round. Write macros for the fast loop."}],
+        "tools": {"tail": ["click"]}
+      },
+      "capture": {"feeds": [{"id": 1, "formats": ["raw", "grid"], "window": {"latest": {"count": 2, "max_age_ms": 800}}}]},
+      "output": {"actions": ["click"], "lifecycle": ["renew", "stop"]},
+      "lifecycle": {"renew_mode": "auto"}
+    },
+    {
+      "slot": 1,
+      "ring": "reactor",
+      "owner": "T1",
+      "anchor": "T1",
+      "rights": ["fire", "renew", "commit", "inference", "hid", "view"],
+      "root_grants": [
+        {"holder": "self", "target": "self", "right": "read"},
+        {"holder": "self", "target": "self", "right": "renew"}
+      ],
+      "source": {"kind": "periodic", "period_ms": 250},
+      "schedule": {"priority": 1, "missed": "skip"},
+      "limits": {"max_fires": 14400, "budget": {"rpm_class": "reserved"}},
+      "target": {"kind": "llm"},
+      "inference": {"effort": "low", "protocol": "functions"},
+      "input": {
+        "blocks": [{"kind": "text", "text": "React to what changed in the last quarter second."}],
+        "tools": {"tail": ["click", "press"]}
+      },
+      "capture": {"feeds": [{"id": 1, "formats": ["flow"], "window": {"latest": {"count": 2, "max_age_ms": 300}}}]},
+      "output": {"actions": ["click", "press"]},
+      "lifecycle": {"renew_mode": "auto"}
+    }
+  ],
+  "panel": {"port": 17391, "addr": "127.0.0.1"},
+  "obs": {"dir": "obs", "file": "events.jsonl", "rotate_bytes": 16777216, "max_backups": 8},
+  "security": {
+    "policy": {
+      "allowed_hosts": ["game.example"],
+      "title_pattern": "Game*"
+    }
+  },
+  "budget": {
+    "model": {"name": "minimax-m4", "context": 1000000, "max_output": 256000, "default_output": 2048}
+  }
+}
+```
+
+说明：`T1`（Ring 1）每 1 秒一轮，`T2`（Ring 2）每 250 ms 一轮，合计 300 RPM，在 `base_rpm` 600 以内。`https://game.example/play` 是占位地址，换成真实站点时把 `security.policy.allowed_hosts` 与 `title_pattern` 一起改。密钥从环境变量 `HRT_MODEL_KEY` 读取，配置文件里没有密钥。
+
+## 7. 常见错误
+
+| 错误输出 | 原因 | 改法 |
+|---|---|---|
+| `kernal: unknown field` | 段名或字段名拼错 | 按字段表改名 |
+| `kernel.slots: expected uint, got a string` | 类型不对 | 按字段表的类型写 |
+| `triggers[0].limits: at least one of max_fires and expires_at_us must bound the instance (limits.unbounded)` | Trigger 没有寿命上限 | 写 `limits.max_fires` 或 `limits.expires_at_us` |
+| `triggers[0].limits.budget.rpm_class: this source and target need rpm_class=reserved (limits.budget.rpm_class.mismatch)` | 周期模型 Trigger 的配额类别不对 | 周期 + 模型写 `reserved` |
+| `triggers[0].target.program.id: program 7 is not installed by this host (installed: 18446744073709551615)` | 引用了宿主没有的程序 | 用 Kernel Program 的 id `18446744073709551615`、工具程序或托管版本号 |
+| `triggers[0].target.program.function: the Kernel Program exports no entry 'fly'` | 内置入口名不存在 | 用 `click`、`dbl_click`、`type`、`press`、`key_up`、`hold_key`、`hold_button`、`move`、`drag`、`scroll`、`hover`、`focus`、`virtual_click`、`speak`、`display`、`announce`、`capture` |
+| `triggers[0].anchor: anchor 'T9' names no Trigger this configuration registers` | 锚点指向不存在的 Trigger | 改成 `base`、`self` 或本配置登记的 `T<n>` |
+| `triggers[0].target.kind: the target is the model but 'model' is null` | 模型目标但没有配模型 | 配 `model`，或把目标改成程序 |
+| `triggers[0].inference.effort: effort 'none' is not allowed for model 'minimax-m4' (allowed: low, medium, high, xhigh, max)` | 思考强度不在供应端白名单里 | 写 `inference.effort` 或 `model.effort` |
+| `model.key_env: no key source: set 'key_env' (an environment variable name) or 'key_file' (a path)` | 没有密钥来源 | 二选一 |
+| `model.key_env: environment variable 'HRT_MODEL_KEY' is not set` | 变量没设 | 在启动宿主的环境里设置 |
+| `model.base_url: plain http is only allowed for loopback addresses` | 端点不是 https | 用 https；本机回环地址可用 http |
+| `kernel.admission.voice_slots: the voice reservation needs both voice_rpm and voice_slots, or neither` | 语音预留只写了一半 | 两个都写或都不写 |
+| `triggers[1].limits.budget.rpm_class: only one Trigger may own the reserved voice lane; \`triggers[0]\` already declares rpm_class=voice` | 多个 Trigger 同时声明 `rpm_class=voice`（内核只有一个语音预留 owner） | 只留一个 voice Trigger；旧 owner 停止/删除/撤权/到期释放后，新的 voice Trigger 才可绑定 |
+| `triggers[1].limits.budget.burst: only one Trigger may hold the temporary raise; \`triggers[0]\` already declares limits.budget.burst` | 多个 Trigger 同时声明 `burst`（内核只有一个临时提额 owner） | 只留一个 burst Trigger；TTL 到期或旧 owner 修改/撤权释放后，新 owner 才可绑定 |
+| `device.url: '…' is not a file` | 本地页面路径不存在 | 路径相对配置文件所在目录 |
+| `panel.addr: the panel binds loopback addresses only` | 面板地址不是回环 | 用 `127.0.0.1` 或 `::1` |
+| `programs.managed.submissions[0].trust: untrusted sources are never deployed` | 提交了不可信源码 | 只提交宿主操作者审查过的源码 |
+| `triggers[1].root_grants[0].holder: Ring reactor may not manage Ring supervisor` | 根授权逆着 Ring 方向 | 让持有者的 Ring 不低于目标的 Ring |
+| `triggers[0].input.blocks[0].source: program 999 is not installed by this host` | 输入块引用了宿主没有的程序 | 写已安装程序的 `program:<id>.<name>` |
+| `triggers[0].input.blocks[1].source: sql program \`daily\` is not defined under sql_programs` | 输入块引用了未定义的 SQL 程序 | 在 `sql_programs.programs` 里定义它或改名 |
+| `triggers[0].input.blocks[1].source: sql program \`daily\` is invalid: ...` | SQL 程序定义非法 | 按 `sql_source::Program` 限额修正 `query` / `bindings` / `nodes` |
+| `triggers[0].target.exclusive_instance: an exclusive instance needs the managed program to itself: only one Trigger may bind it` | 多个 Trigger 共享托管程序，其中一个要求独占 OS 实例 | 只留一个 Trigger，或去掉 `exclusive_instance` |
+| `triggers[0].target.policy: a managed target cannot use the 'latest' queue policy` | 托管目标用了 `latest` | 改成 `ordered`、`parallel` 或 `exclusive` |
+| `triggers[0]: admission` | 登记时内核准入拒绝（周期模型 Trigger 的频率超过 `base_rpm`） | 降低频率或提高 `kernel.admission` |
+
+
+### 2.2 Durable checkpoint / recovery（P08）
+
+`checkpoint.mode=durable` 需要显式 `checkpoint.path` 与 durable `archive.path`；配置解析（`HostConfig::checkpoint_startup_path`）拒绝缺路径、与 archive 同文件、非 `FULL` fsync 以及未实现的 `recovery.on_restart=resume_rebased`。缺省 `off` 不创建路径、不写文件；`Host::checkpoint_now()` 在 off 模式返回错误且无 I/O。`Host::try_new` 在打开其他持久资源前获取同 path 独占 owner；损坏/截断/checksum 错/未知 schema/archive 证据不匹配直接拒绝启动，不静默清空。详见 `docs/RECOVERY.md`。

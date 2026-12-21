@@ -1,0 +1,525 @@
+//! Single producer, immutable BGRA snapshots. Only the host owns the pool.
+use crate::{Kernel, Rights, Turn, roi::Roi};
+mod reserve;
+pub use reserve::RoiReserve;
+use std::{
+    io,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+};
+
+/// Byte quota of one frame's ROI cache. The entry count stays capped separately.
+const ROI_CACHE_BYTES: usize = 64 * 1024 * 1024;
+
+struct Slot {
+    pixels: Pixels,
+    retired: AtomicBool,
+    // Only reusable capture slots have a cache. Detached views are never recycled.
+    crops: Option<Mutex<Crops>>,
+}
+#[derive(Default)]
+struct Crops {
+    sequence: u64,
+    bytes: usize,
+    entries: Vec<(Roi, Arc<Mutex<Option<Frame>>>)>,
+}
+impl Slot {
+    fn new(len: usize) -> io::Result<Arc<Self>> {
+        Ok(Arc::new(Self {
+            pixels: Pixels::new(len)?,
+            retired: AtomicBool::new(false),
+            crops: Some(Mutex::default()),
+        }))
+    }
+}
+#[derive(Clone)]
+pub struct Frame {
+    pub(crate) pool_id: u64,
+    slot: Arc<Slot>,
+    reserve: Option<Arc<RoiReserve>>,
+    bounds: Roi,
+    sequence: u64,
+    captured_us: u64,
+}
+impl std::fmt::Debug for Frame {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Frame")
+            .field("sequence", &self.sequence)
+            .field("bounds", &self.bounds)
+            .finish_non_exhaustive()
+    }
+}
+impl Frame {
+    /// Host-side preparation. Cache one immutable mapping per frame and exact ROI.
+    /// Slow allocation and copy happen outside the index lock and capture path.
+    pub fn isolated_roi(&self, region: Roi) -> io::Result<Self> {
+        let rows = self.rows(region).ok_or(io::ErrorKind::InvalidInput)?;
+        let Some(index) = &self.slot.crops else {
+            if self.bounds == region {
+                return Ok(self.clone());
+            }
+            // A reader that already resolved a wider ROI can pass an
+            // attenuated sub-ROI on (W7.5). Only shrinking is possible: rows
+            // checks the new rectangle against this frame's bounds.
+            let rows = self.rows(region).ok_or(io::ErrorKind::InvalidInput)?;
+            let (w, h) = region.dimensions();
+            let stride = w as usize * 4;
+            let len = stride * h as usize;
+            let mut pixels = Pixels::new(len)?;
+            for (dst, src) in pixels.write().chunks_exact_mut(stride).zip(rows) {
+                dst.copy_from_slice(src);
+            }
+            return Ok(Self {
+                reserve: None,
+                slot: Arc::new(Slot {
+                    pixels,
+                    retired: AtomicBool::new(false),
+                    crops: None,
+                }),
+                bounds: region,
+                ..self.clone()
+            });
+        };
+        let (w, h) = region.dimensions();
+        // rows already checked that the rectangle fits this addressable frame.
+        let stride = w as usize * 4;
+        let len = stride * h as usize;
+        let entry = {
+            let mut cache = index
+                .lock()
+                .map_err(|_| io::Error::other("ROI index poisoned"))?;
+            if cache.sequence != self.sequence {
+                // Arc::get_mut prevents reusing the source while a reader is copying.
+                if let Some(pool) = &self.reserve {
+                    pool.retire(std::mem::take(&mut *cache));
+                } else {
+                    cache.entries.clear();
+                }
+                cache.sequence = self.sequence;
+                cache.bytes = 0;
+            }
+            if let Some((_, hit)) = cache.entries.iter().find(|(key, _)| *key == region) {
+                hit.clone()
+            } else {
+                if cache.entries.len() >= 16
+                    || cache
+                        .bytes
+                        .checked_add(len)
+                        .is_none_or(|total| total > ROI_CACHE_BYTES)
+                {
+                    return Err(io::ErrorKind::QuotaExceeded.into());
+                }
+                let cell = Arc::new(Mutex::new(None));
+                cache.entries.push((region, cell.clone()));
+                cache.bytes += len;
+                cell
+            }
+        };
+        let mut cached = entry
+            .lock()
+            .map_err(|_| io::Error::other("ROI copy poisoned"))?;
+        if let Some(hit) = cached.as_ref() {
+            return Ok(hit.clone());
+        }
+        let mut pixels = match self.reserve.as_ref().and_then(|pool| pool.take(len)) {
+            Some(pixels) => pixels,
+            None => Pixels::new(len)?,
+        };
+        for (dst, src) in pixels.write().chunks_exact_mut(stride).zip(rows) {
+            dst.copy_from_slice(src);
+        }
+        let result = Self {
+            pool_id: self.pool_id,
+            reserve: None,
+            slot: Arc::new(Slot {
+                pixels,
+                retired: AtomicBool::new(false),
+                crops: None,
+            }),
+            bounds: region,
+            sequence: self.sequence,
+            captured_us: self.captured_us,
+        };
+        *cached = Some(result.clone());
+        Ok(result)
+    }
+    pub fn sequence(&self) -> u64 {
+        self.sequence
+    }
+    pub fn captured_us(&self) -> u64 {
+        self.captured_us
+    }
+    pub fn bounds(&self) -> Roi {
+        self.bounds
+    }
+    pub fn bytes(&self) -> &[u8] {
+        self.slot.pixels.read()
+    }
+    pub fn rows(&self, region: Roi) -> Option<impl Iterator<Item = &[u8]>> {
+        region.rows(
+            self.bounds,
+            self.bytes(),
+            self.bounds.dimensions().0 as usize * 4,
+        )
+    }
+}
+pub struct FramePool {
+    id: u64,
+    slots: Vec<Arc<Slot>>,
+    reserve: Option<Arc<RoiReserve>>,
+    bounds: Roi,
+    len: usize,
+    current: Option<usize>,
+    sequence: u64,
+    captured_us: u64,
+    dropped: u64,
+}
+impl FramePool {
+    /// Applies to subsequent snapshots. A missing or empty reserve falls back
+    /// to creating a fresh isolated mapping, never the parent frame.
+    pub fn set_reserve(&mut self, reserve: Option<Arc<RoiReserve>>) {
+        self.reserve = reserve;
+    }
+    pub fn new(bounds: Roi, count: usize) -> io::Result<Self> {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let (w, h) = bounds.dimensions();
+        let len = (w as usize)
+            .checked_mul(h as usize)
+            .and_then(|n| n.checked_mul(4))
+            .filter(|&n| n <= isize::MAX as usize && count >= 2)
+            .ok_or(io::ErrorKind::InvalidInput)?;
+        let mut slots = Vec::new();
+        slots
+            .try_reserve_exact(count)
+            .map_err(|_| io::ErrorKind::OutOfMemory)?;
+        for _ in 0..count {
+            slots.push(Slot::new(len)?);
+        }
+        Ok(Self {
+            id: NEXT
+                .try_update(Ordering::Relaxed, Ordering::Relaxed, |v| v.checked_add(1))
+                .map_err(|_| io::Error::other("frame pool id overflow"))?,
+            slots,
+            reserve: None,
+            bounds,
+            len,
+            current: None,
+            sequence: 0,
+            captured_us: 0,
+            dropped: 0,
+        })
+    }
+    pub fn dropped(&self) -> u64 {
+        self.dropped
+    }
+    /// Fill every byte before returning Ok. A failed fill never changes latest.
+    /// None means no spare slot. No callbacks, waits or allocations on saturation.
+    /// An abandoned mapping is replaced with a fresh one, never recycled.
+    pub fn try_publish(
+        &mut self,
+        captured_us: u64,
+        fill: impl FnOnce(&mut [u8]) -> io::Result<()>,
+    ) -> io::Result<Option<u64>> {
+        let count = self.slots.len();
+        let first = self.current.map_or(0, |i| i + 1);
+        for offset in 0..count - usize::from(self.current.is_some()) {
+            let i = (first + offset) % count;
+            if Arc::get_mut(&mut self.slots[i]).is_some_and(|s| *s.retired.get_mut()) {
+                // A lost acknowledgement abandoned this mapping. Maintenance keeps the
+                // capacity: only the idle slot is replaced, latest is untouched.
+                match Slot::new(self.len) {
+                    Ok(fresh) => self.slots[i] = fresh,
+                    Err(_) => continue,
+                }
+            }
+            let Some(slot) = Arc::get_mut(&mut self.slots[i]) else {
+                continue;
+            };
+            let next = self
+                .sequence
+                .checked_add(1)
+                .ok_or(io::ErrorKind::InvalidData)?;
+            fill(slot.pixels.write())?;
+            self.current = Some(i);
+            self.sequence = next;
+            self.captured_us = captured_us;
+            return Ok(Some(next));
+        }
+        self.dropped = self.dropped.saturating_add(1);
+        Ok(None)
+    }
+    pub fn latest(&self) -> Option<Frame> {
+        Some(Frame {
+            pool_id: self.id,
+            slot: self.slots[self.current?].clone(),
+            reserve: self.reserve.clone(),
+            bounds: self.bounds,
+            sequence: self.sequence,
+            captured_us: self.captured_us,
+        })
+    }
+    /// Maintenance only. Never recycle an abandoned mapping. Preserve latest.
+    pub fn replace_retired(&mut self) -> io::Result<usize> {
+        let mut replaced = 0;
+        for (i, s) in self.slots.iter_mut().enumerate() {
+            if Some(i) != self.current && s.retired.load(Ordering::Acquire) {
+                *s = Slot::new(self.len)?;
+                replaced += 1;
+            }
+        }
+        Ok(replaced)
+    }
+}
+impl Kernel {
+    pub fn view_latest(&self, t: &Turn, pool: &FramePool) -> Option<Frame> {
+        if self.can_execute(t) && self.permits(t.source(), Rights::VIEW) {
+            pool.latest()
+        } else {
+            None
+        }
+    }
+}
+
+#[cfg(not(windows))]
+struct Pixels(Box<[u8]>);
+#[cfg(not(windows))]
+impl Pixels {
+    fn new(len: usize) -> io::Result<Self> {
+        let mut v = Vec::new();
+        v.try_reserve_exact(len)
+            .map_err(|_| io::ErrorKind::OutOfMemory)?;
+        v.resize(len, 0);
+        Ok(Self(v.into_boxed_slice()))
+    }
+    fn read(&self) -> &[u8] {
+        &self.0
+    }
+    fn write(&mut self) -> &mut [u8] {
+        &mut self.0
+    }
+}
+
+#[cfg(windows)]
+use win::Pixels;
+#[cfg(windows)]
+pub use win::RemoteFrame;
+#[cfg(windows)]
+mod win {
+    use super::*;
+    use crate::isolation::IsolatedWorker;
+    use std::{
+        os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
+        ptr::{NonNull, null, null_mut},
+        sync::atomic::AtomicU64,
+    };
+    use windows_sys::Win32::{
+        Foundation::*,
+        System::{Memory::*, Threading::GetCurrentProcess},
+    };
+    pub(super) struct Pixels {
+        handle: OwnedHandle,
+        ptr: NonNull<u8>,
+        len: usize,
+    }
+    // Stable, owned view. Host writes require exclusive slot ownership.
+    // Remote handles only grant read access and cannot mutate the backing store.
+    unsafe impl Send for Pixels {}
+    unsafe impl Sync for Pixels {}
+    impl Pixels {
+        pub(super) fn new(len: usize) -> io::Result<Self> {
+            // Anonymous pagefile mapping, initially zeroed, positive checked length.
+            unsafe {
+                let raw = CreateFileMappingW(
+                    INVALID_HANDLE_VALUE,
+                    null(),
+                    PAGE_READWRITE,
+                    ((len as u64) >> 32) as u32,
+                    len as u32,
+                    null(),
+                );
+                if raw.is_null() {
+                    return Err(io::Error::last_os_error());
+                }
+                let handle = OwnedHandle::from_raw_handle(raw);
+                let view = MapViewOfFile(raw, FILE_MAP_WRITE | FILE_MAP_READ, 0, 0, len);
+                let ptr = NonNull::new(view.Value.cast()).ok_or_else(io::Error::last_os_error)?;
+                Ok(Self { handle, ptr, len })
+            }
+        }
+        pub(super) fn read(&self) -> &[u8] {
+            // The view stays mapped for the borrow, no mutable alias while pinned.
+            unsafe { std::slice::from_raw_parts(self.ptr.as_ptr(), self.len) }
+        }
+        pub(super) fn write(&mut self) -> &mut [u8] {
+            // Only accessible through Arc::get_mut on an idle, non-retired slot.
+            unsafe { std::slice::from_raw_parts_mut(self.ptr.as_ptr(), self.len) }
+        }
+    }
+    impl Drop for Pixels {
+        fn drop(&mut self) {
+            unsafe {
+                UnmapViewOfFile(MEMORY_MAPPED_VIEW_ADDRESS {
+                    Value: self.ptr.as_ptr().cast(),
+                });
+            }
+        }
+    }
+    /// Trusted protocol. Worker must unmap and close before acknowledging.
+    #[must_use]
+    pub struct RemoteFrame {
+        frame: Frame,
+        ticket: u64,
+        remote: usize,
+        binding: (u64, u64),
+        released: bool,
+    }
+    impl RemoteFrame {
+        pub fn ticket(&self) -> u64 {
+            self.ticket
+        }
+        /// Valid only in the target process.
+        pub fn remote_handle(&self) -> usize {
+            self.remote
+        }
+        pub fn frame(&self) -> &Frame {
+            &self.frame
+        }
+        pub fn acknowledge(mut self, worker: &IsolatedWorker, ticket: u64) -> bool {
+            self.released = self.ticket == ticket && worker.matches(self.binding.0, self.binding.1);
+            self.released
+        }
+    }
+    impl Drop for RemoteFrame {
+        fn drop(&mut self) {
+            if !self.released {
+                self.frame.slot.retired.store(true, Ordering::Release);
+            }
+        }
+    }
+    impl Kernel {
+        /// Only transfer the tightly packed, single-use mapping to the recipient.
+        pub fn grant_received_tile(
+            &self,
+            t: &Turn,
+            worker: &IsolatedWorker,
+            index: usize,
+        ) -> io::Result<RemoteFrame> {
+            let id = t
+                .target()
+                .program_id()
+                .ok_or(io::ErrorKind::PermissionDenied)?;
+            if !worker.matches(self.id, id) {
+                return Err(io::ErrorKind::PermissionDenied.into());
+            }
+            let tile = self
+                .authorized_tile(t, index)
+                .ok_or(io::ErrorKind::PermissionDenied)?;
+            self.duplicate_frame(worker, id, tile)
+        }
+        pub fn grant_received_roi(
+            &self,
+            t: &mut Turn,
+            worker: &IsolatedWorker,
+        ) -> io::Result<RemoteFrame> {
+            let id = t
+                .target()
+                .program_id()
+                .ok_or(io::ErrorKind::PermissionDenied)?;
+            if !worker.matches(self.id, id) {
+                return Err(io::ErrorKind::PermissionDenied.into());
+            }
+            let isolated = self.received_roi(t)?;
+            self.duplicate_frame(worker, id, &isolated)
+        }
+        pub fn grant_frame(
+            &self,
+            t: &Turn,
+            worker: &IsolatedWorker,
+            frame: &Frame,
+        ) -> io::Result<RemoteFrame> {
+            let id = t
+                .target()
+                .program_id()
+                .ok_or(io::ErrorKind::PermissionDenied)?;
+            if !worker.matches(self.id, id)
+                || !self.can_execute(t)
+                || !(self.permits(t.source(), Rights::VIEW)
+                    || self
+                        .received_frame(t)
+                        .is_some_and(|f| Arc::ptr_eq(&f.slot, &frame.slot)))
+            {
+                return Err(io::ErrorKind::PermissionDenied.into());
+            }
+            if worker.is_container() && frame.slot.crops.is_some() {
+                return self.duplicate_frame(worker, id, &frame.isolated_roi(frame.bounds)?);
+            }
+            self.duplicate_frame(worker, id, frame)
+        }
+        fn duplicate_frame(
+            &self,
+            worker: &IsolatedWorker,
+            id: u64,
+            frame: &Frame,
+        ) -> io::Result<RemoteFrame> {
+            static NEXT: AtomicU64 = AtomicU64::new(1);
+            let ticket = NEXT
+                .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
+                .map_err(|_| io::ErrorKind::InvalidData)?;
+            let mut out = null_mut();
+            // Both local handles remain owned for this call. The child owns out.
+            if unsafe {
+                DuplicateHandle(
+                    GetCurrentProcess(),
+                    frame.slot.pixels.handle.as_raw_handle(),
+                    worker.process.as_raw_handle(),
+                    &mut out,
+                    FILE_MAP_READ,
+                    0,
+                    0,
+                )
+            } == 0
+            {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(RemoteFrame {
+                frame: frame.clone(),
+                ticket,
+                remote: out as usize,
+                binding: (self.id, id),
+                released: false,
+            })
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An unacknowledged grant retires its slot. The next capture must reclaim the
+    /// capacity with a fresh mapping instead of shrinking the pool for good.
+    #[test]
+    fn lost_acknowledgement_slot_is_replaced_by_the_next_capture() {
+        fn publish(pool: &mut FramePool, n: u8) -> io::Result<Option<u64>> {
+            pool.try_publish(n as u64, |b| {
+                b.fill(n);
+                Ok(())
+            })
+        }
+        let mut pool = FramePool::new(Roi::new(0, 0, 2, 2).unwrap(), 2).unwrap();
+        assert_eq!(publish(&mut pool, 1).unwrap(), Some(1));
+        assert_eq!(publish(&mut pool, 2).unwrap(), Some(2));
+        // RemoteFrame::drop marks the slot of a frame that was never acknowledged.
+        pool.slots[0].retired.store(true, Ordering::Release);
+        assert_eq!(publish(&mut pool, 3).unwrap(), Some(3));
+        assert_eq!(pool.dropped(), 0);
+        assert_eq!(pool.latest().unwrap().bytes(), &[3; 16]);
+        // Losing the other slot as well must not empty the pool.
+        pool.slots[1].retired.store(true, Ordering::Release);
+        assert_eq!(publish(&mut pool, 4).unwrap(), Some(4));
+        assert_eq!(pool.dropped(), 0);
+        assert_eq!(pool.latest().unwrap().bytes(), &[4; 16]);
+    }
+}

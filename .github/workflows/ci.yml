@@ -1,0 +1,40 @@
+name: Core checks
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: check-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  core:
+    runs-on: windows-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Install locked JavaScript dependencies
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Report Rust toolchain
+        run: rustc -vV
+      - name: Run the five-branch example
+        run: cargo run --locked --manifest-path kernel/Cargo.toml --example tg_demo
+      - name: Compile all targets
+        run: cargo check --locked --all-features --all-targets --manifest-path kernel/Cargo.toml
+      - name: Check generated documentation and ring boundaries
+        run: cargo test --locked --manifest-path kernel/Cargo.toml --test contract_doc --test contract_tg --test ring_autonomy --test regress_emission_time
+      - name: Run the core test suites
+        run: npm test
+      - name: Check tracked files for unexpected edits
+        run: git diff --exit-code

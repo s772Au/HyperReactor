@@ -1,0 +1,15 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>wave2-vision-A</title>
+<style>html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#20283c;font-family:sans-serif}
+#roi{position:absolute;left:40px;top:30px;width:80px;height:48px;background:#d02030}
+#next{position:absolute;left:80px;top:120px;width:180px;height:56px;border:0;background:#2858d0;color:#fff;font-size:18px}
+#label{position:absolute;left:40px;top:200px;color:#fff;font-size:16px}</style></head>
+<body><div id="roi"></div><button id="next">Next page</button><div id="label">Page A red ROI</div>
+<script>
+window.__wave2 = { page: 'A', navigated: false };
+console.log('wave2-vision-a loaded');
+document.getElementById('next').addEventListener('click', () => {
+  window.__wave2.navigated = true; console.log('wave2-vision-a next-clicked');
+  location.href = 'wave2-vision-b.html';
+});
+</script></body></html>

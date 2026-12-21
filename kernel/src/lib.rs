@@ -1,0 +1,810 @@
+//! Single writer. The host owns time, admission, policy and effect execution.
+pub mod admission;
+pub mod adapter;
+pub mod budget;
+pub mod change;
+pub mod checkpoint;
+#[cfg(feature = "browser-host")]
+pub mod browser;
+pub mod contract;
+pub mod entries;
+pub mod executor;
+pub mod frames;
+pub mod harness;
+#[cfg(feature = "sqlite")]
+pub mod history;
+pub mod host;
+pub mod inference;
+pub mod input;
+pub mod macros;
+pub mod media;
+pub mod native;
+pub mod obs;
+pub mod pool;
+pub mod programs;
+pub mod prompt;
+pub mod request_cache;
+pub mod roi;
+pub mod security;
+pub mod signals;
+#[cfg(feature = "sqlite")]
+pub mod sql_source;
+pub mod stream_drain;
+pub mod testing;
+pub mod timing;
+pub mod transport;
+pub mod tools;
+pub mod triggers;
+pub mod voice;
+pub mod wait;
+pub mod archive_host;
+use std::sync::atomic::{AtomicU64, Ordering};
+use contract::{Actor, ConfigEvent, ConfigVersion, Status, TriggerConfig};
+use std::collections::{BTreeSet, VecDeque};
+use std::sync::Arc;
+use triggers::{ConfigRuntime, ScheduleState, Target};
+
+/// Management ceiling, independent of model effort, latency and routing.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Ring {
+    System,
+    Supervisor,
+    #[default]
+    Reactor,
+}
+impl Ring {
+    fn may_manage(self, target: Self) -> bool {
+        match self {
+            Self::System => true,
+            Self::Supervisor => target != Self::System,
+            Self::Reactor => target == Self::Reactor,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Handle {
+    kernel: u64,
+    slot: usize,
+    generation: u64,
+}
+impl Handle {
+    /// Zero-based slot index of this generation.
+    pub fn slot(&self) -> usize {
+        self.slot
+    }
+}
+
+#[derive(Debug)]
+#[must_use = "return each issued turn to finish or fail"]
+pub struct Turn {
+    fired_us: u64,
+    recipe: Option<std::sync::Arc<prompt::Recipe>>,
+    renew_requested: bool,
+    collected: bool,
+    staged: bool,
+    macro_sent: bool,
+    source: Handle,
+    ring: Ring,
+    sequence: u64,
+    grace: bool,
+    target: Target,
+    depth: u8,
+    grant: Option<programs::Cancellation>,
+    signal: Option<Box<signals::Message>>,
+    cancellation: Option<programs::Cancellation>,
+    /// What the round carries from the instance that emitted it.
+    carried: Arc<Carried>,
+}
+
+/// The inference profile and, for a contract-configured instance, the
+/// configuration snapshot a round was emitted with, plus the caller the kernel
+/// recorded when a round was woken by `call` or `signal`. An in-flight round
+/// only ever reads its own snapshot. They share one pointer so that `Turn`
+/// stays below the size at which every `Result<Stream, Turn>` signature is
+/// flagged.
+#[derive(Debug)]
+pub(crate) struct Carried {
+    pub(crate) inference: inference::Profile,
+    pub(crate) config: Option<Arc<TriggerConfig>>,
+    /// The source of the round that woke this one, as the kernel recorded it.
+    pub(crate) caller: Option<Handle>,
+}
+impl Carried {
+    /// Whether this still describes the slot it was built from.
+    fn current(&self, inference: inference::Profile, config: Option<&Arc<TriggerConfig>>) -> bool {
+        self.inference == inference
+            && match (&self.config, config) {
+                (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+                (None, None) => true,
+                _ => false,
+            }
+    }
+}
+impl Turn {
+    /// Monotonic emission time of this turn.
+    pub fn fired_us(&self) -> u64 {
+        self.fired_us
+    }
+    pub fn is_grace(&self) -> bool {
+        self.grace
+    }
+    pub fn ring(&self) -> Ring {
+        self.ring
+    }
+    pub fn target(&self) -> Target {
+        self.target
+    }
+    pub fn profile(&self) -> inference::Profile {
+        self.carried.inference
+    }
+    pub fn source(&self) -> Handle {
+        self.source
+    }
+    /// The configuration this round was emitted with. `None` for legacy slots.
+    pub fn config(&self) -> Option<&Arc<TriggerConfig>> {
+        self.carried.config.as_ref()
+    }
+    /// The round that woke this one with `call` or `signal`, as the kernel
+    /// recorded it when it delivered. `None` for a round started by a timer,
+    /// a condition or an external channel. The identity never comes from the
+    /// payload, and the caller holds no right on this instance because of it.
+    pub fn caller(&self) -> Option<Handle> {
+        self.carried.caller
+    }
+    /// A second handle to the same round: same sequence, source, Ring, target,
+    /// depth, tokens and snapshot, with the flags as they are right now. It
+    /// carries no signal payload, so it is not the turn of a `call`.
+    ///
+    /// The kernel keeps one in a stream whose turn was taken, so that the
+    /// round goes on reading its own state. A host that may lose the turn it
+    /// took can keep a twin and give that back instead.
+    pub fn twin(&self) -> Turn {
+        Turn {
+            fired_us: self.fired_us,
+            recipe: self.recipe.clone(),
+            renew_requested: self.renew_requested,
+            collected: self.collected,
+            staged: self.staged,
+            macro_sent: self.macro_sent,
+            source: self.source,
+            ring: self.ring,
+            sequence: self.sequence,
+            grace: self.grace,
+            target: self.target,
+            depth: self.depth,
+            grant: self.grant.clone(),
+            signal: None,
+            cancellation: self.cancellation.clone(),
+            carried: self.carried.clone(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub struct Rights(u32);
+impl Rights {
+    pub const FIRE: Self = Self(1);
+    pub const HID: Self = Self(1 << 1);
+    pub const TTS: Self = Self(1 << 2);
+    pub const HUD: Self = Self(1 << 3);
+    pub const VIRTUAL: Self = Self(1 << 4);
+    pub const COMMIT: Self = Self(1 << 5);
+    pub const REVOKE: Self = Self(1 << 6);
+    pub const RENEW: Self = Self(1 << 7);
+    pub const CONDITION: Self = Self(1 << 8);
+    pub const MESSAGE: Self = Self(1 << 9);
+    pub const FREQUENCY: Self = Self(1 << 10);
+    pub const CAPTURE: Self = Self(1 << 11);
+    pub const VIEW: Self = Self(1 << 12);
+    pub const INFERENCE: Self = Self(1 << 13);
+    pub const SIGNAL: Self = Self(1 << 14);
+    pub const RUN: Self = Self(1 << 15);
+    pub const DELEGATE_FRAME: Self = Self(1 << 16);
+    pub const ALL: Self = Self(u32::MAX);
+    pub fn contains(self, bits: Self) -> bool {
+        self.0 & bits.0 == bits.0
+    }
+
+    /// Raw bits for a checkpoint record; restore only through `from_bits`.
+    pub fn bits(self) -> u32 { self.0 }
+    pub fn from_bits(bits: u32) -> Self { Self(bits) }
+}
+impl std::ops::BitOr for Rights {
+    type Output = Self;
+    fn bitor(self, rhs: Self) -> Self {
+        Self(self.0 | rhs.0)
+    }
+}
+
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+enum State {
+    #[default]
+    Vacant,
+    Running,
+    PendingGrace,
+    InGrace,
+    Draining,
+}
+
+#[derive(Default, Clone)]
+struct Slot {
+    awaiting: Option<(Handle, u64)>,
+    /// The staged child of a `sleep`: source FIRE was withdrawn by the sleep's
+    /// own `stop fire`, so COMMIT is enough to activate the child. Cleared
+    /// with `awaiting`; never set for an ordinary `new self` child.
+    awaiting_commit_only: bool,
+    paused: bool,
+    /// The host stopped the emission of this generation without retiring it:
+    /// no new round and no Grace round, the rounds in flight finish, the slot
+    /// stays taken until `delete`, expiry or a full stop.
+    stopped: bool,
+    freshness: tools::Freshness,
+    guards: tools::Guards,
+    completed: tools::Completed,
+    recipe: Option<std::sync::Arc<prompt::Recipe>>,
+    generation: u64,
+    ring: Ring,
+    grants: Vec<(Target, programs::Cancellation)>,
+    frame_authority: Option<programs::Cancellation>,
+    blocked: u32,
+    latest_decision: u64,
+    state: State,
+    rights: Rights,
+    active: usize,
+    cancellation: Option<programs::Cancellation>,
+    #[cfg(windows)]
+    stop: Option<std::sync::Arc<isolation::Stop>>,
+    schedule: Option<ScheduleState>,
+    inference: inference::Profile,
+    /// Effective configuration of a contract-configured instance. Legacy slots
+    /// keep `schedule` instead and never carry a configuration.
+    config: Option<Arc<TriggerConfig>>,
+    /// Replacement waiting for the in-flight rounds of this slot to drain.
+    pending: Option<(Arc<TriggerConfig>, ConfigVersion)>,
+    /// RUN was revoked in this generation, even while a model target did not
+    /// hold it. A parked or later switch to a program target must not hand the
+    /// executable right back: revocation is monotonic within a generation.
+    run_revoked: bool,
+    /// Version of the effective configuration.
+    version: ConfigVersion,
+    /// Rounds started so far; Grace rounds do not count.
+    fires: u64,
+    last_fire_us: Option<u64>,
+    created_at_us: u64,
+    updated_at_us: u64,
+    last_error: Option<String>,
+    /// Scheduler-private state of a contract-configured instance.
+    runtime: ConfigRuntime,
+    /// Final checks the configuration binds to each action entry.
+    guard_specs: Vec<(entries::Builtin, contract::config::GuardSpec)>,
+    /// Carried state of the last round started from this slot, reused while the
+    /// profile and the configuration stay the same.
+    carried: Option<Arc<Carried>>,
+    /// Why a contract-configured instance was taken out of service.
+    terminal: Option<Status>,
+    /// When the instance was taken out of service, `0` when the retiring call
+    /// did not carry a timestamp.
+    terminal_at: u64,
+    /// Who took the instance out of service.
+    terminal_by: Option<Actor>,
+    terminal_reported: bool,
+}
+impl Slot {
+    /// Whether this live slot runs the given program revision.
+    pub(crate) fn bound_to(&self, id: u64) -> bool {
+        self.state != State::Vacant
+            && match (&self.config, &self.schedule) {
+                (Some(c), _) => c.target.program.as_ref().is_some_and(|p| p.id == id),
+                (None, Some(p)) => p.config.target.program_id() == Some(id),
+                (None, None) => false,
+            }
+    }
+    fn revoke_frames(&mut self) {
+        if let Some(token) = self.frame_authority.take() {
+            token.cancel();
+        }
+    }
+    /// Invalidate every named-call grant this slot issued. Delivered child turns
+    /// hold clones of these tokens, so cancelling fences queued and in-flight calls.
+    fn revoke_calls(&mut self) {
+        for (_, grant) in self.grants.drain(..) {
+            grant.cancel();
+        }
+    }
+    fn cancel(&mut self) {
+        self.revoke_frames();
+        self.rights = Rights::default();
+        self.revoke_calls();
+        if let Some(flag) = &self.cancellation {
+            flag.cancel();
+        }
+        self.retire();
+        #[cfg(windows)]
+        if let Some(stop) = &self.stop {
+            stop.request();
+        }
+    }
+    /// Record why a contract-configured instance stops. The first reason wins.
+    pub(crate) fn mark(&mut self, status: Status) {
+        if self.config.is_some() && self.terminal.is_none() {
+            self.terminal = Some(status);
+        }
+    }
+    /// Losing FIRE stops scheduling. The retired generation must not keep answering
+    /// through the calls it already issued.
+    fn retire(&mut self) {
+        self.mark(Status::Revoked);
+        self.stop();
+    }
+    /// Stop scheduling without recording a terminal status: the natural end of
+    /// a lifecycle leaves no status behind.
+    pub(crate) fn stop(&mut self) {
+        self.awaiting = None;
+        self.awaiting_commit_only = false;
+        self.rights.0 &= !Rights::FIRE.0;
+        self.revoke_calls();
+        self.pending = None;
+        self.state = if self.active == 0 {
+            self.revoke_frames();
+            State::Vacant
+        } else {
+            State::Draining
+        };
+    }
+    /// Take a generation out of service at once, with rounds still in flight:
+    /// they end as stale when they return, because their generation is gone.
+    pub(crate) fn retire_now(&mut self) {
+        self.retire();
+        if self.state == State::Draining {
+            self.active = 0;
+            self.state = State::Vacant;
+            self.revoke_frames();
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Decision {
+    Silent,
+    Renew,
+}
+#[derive(Debug, PartialEq, Eq)]
+pub enum Outcome {
+    Continued,
+    Stopped,
+    ScheduleGrace,
+    Stale,
+}
+
+pub struct Kernel {
+    admission: Option<admission::Admission>,
+    id: u64,
+    slots: Vec<Slot>,
+    tools: tools::Tools,
+    programs: std::collections::HashMap<u64, programs::Program>,
+    sequence: u64,
+    /// Latest monotonic timestamp the host injected. Stamps turns that carry no
+    /// trigger of their own.
+    clock: u64,
+    /// Configuration and lifecycle events of contract-configured instances.
+    events: VecDeque<ConfigEvent>,
+    /// Tools the host offers to configurations, by name.
+    catalog: Vec<(String, prompt::Offer)>,
+    /// Host-declared core tools for contract model recipes. `None` leaves the
+    /// kernel's own callers unfiltered; a host sets the names whose handlers
+    /// it actually wires, so a model-created child or a retargeted old prefix
+    /// never advertises a tool the host cannot execute.
+    core_filter: Option<Arc<BTreeSet<String>>>,
+    /// The rounds that were started and not completed yet, by source and
+    /// sequence. A round is completed once, whatever handles to it exist.
+    inflight: std::collections::HashSet<(Handle, u64)>,
+}
+
+impl Kernel {
+    pub fn new(capacity: usize) -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        let id = NEXT
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |v| v.checked_add(1))
+            .expect("kernel id overflow");
+        let mut kernel = Self {
+            admission: None,
+            id,
+            tools: tools::Tools::default(),
+            programs: Default::default(),
+            slots: vec![Slot::default(); capacity],
+            sequence: 0,
+            clock: 0,
+            events: VecDeque::new(),
+            catalog: Vec::new(),
+            core_filter: None,
+            inflight: Default::default(),
+        };
+        kernel.install_program(
+            entries::KERNEL_ID,
+            programs::Limits {
+                concurrency: std::num::NonZeroUsize::MAX,
+                pending_per_trigger: std::num::NonZeroUsize::new(128).unwrap(),
+                default: programs::Policy::Parallel,
+                rights: Rights::ALL,
+            },
+        );
+        kernel
+    }
+
+    pub fn register(&mut self, index: usize, rights: Rights) -> Option<Handle> {
+        let s = self.slots.get_mut(index)?;
+        if s.state != State::Vacant || !rights.contains(Rights::FIRE) {
+            return None;
+        }
+        self.settle();
+        let s = &mut self.slots[index];
+        s.generation = s.generation.checked_add(1)?;
+        s.paused = false;
+        s.stopped = false;
+        s.awaiting = None;
+        s.awaiting_commit_only = false;
+        s.ring = Ring::Reactor;
+        s.freshness = Default::default();
+        s.guards = Default::default();
+        s.completed.clear();
+        s.state = State::Running;
+        s.rights = rights;
+        s.inference = Default::default();
+        s.recipe = None;
+        s.schedule = None;
+        s.config = None;
+        s.pending = None;
+        s.run_revoked = false;
+        s.version = ConfigVersion::FIRST;
+        s.fires = 0;
+        s.last_fire_us = None;
+        s.created_at_us = 0;
+        s.updated_at_us = 0;
+        s.last_error = None;
+        s.runtime = ConfigRuntime::default();
+        s.guard_specs = Vec::new();
+        s.carried = None;
+        s.terminal = None;
+        s.terminal_at = 0;
+        s.terminal_by = None;
+        s.terminal_reported = false;
+        s.revoke_calls();
+        s.frame_authority = None;
+        s.blocked = 0;
+        s.cancellation = None;
+        #[cfg(windows)]
+        {
+            s.stop = None;
+        }
+        Some(Handle {
+            kernel: self.id,
+            slot: index,
+            generation: s.generation,
+        })
+    }
+
+    fn lookup(&self, h: Handle) -> Option<&Slot> {
+        self.slots.get(h.slot).filter(|s| {
+            h.kernel == self.id && s.generation == h.generation && s.state != State::Vacant
+        })
+    }
+
+    /// Trusted host only. Name a tool a configuration may inject through
+    /// `input.tools.tail` or a `tools` block.
+    pub fn define_tool(&mut self, name: impl Into<String>, offer: prompt::Offer) {
+        let name = name.into();
+        self.catalog.retain(|(n, _)| *n != name);
+        self.catalog.push((name, offer));
+    }
+
+    /// Trusted host only. Restrict contract model recipes to these core tool
+    /// names. `None` clears the restriction (plain kernel callers).
+    pub fn set_core_filter(&mut self, names: Option<Arc<BTreeSet<String>>>) {
+        self.core_filter = names;
+    }
+
+    /// Check immediately before each effect, including queued or local program actions.
+    pub fn permits(&self, h: Handle, bits: Rights) -> bool {
+        self.lookup(h).is_some_and(|s| s.rights.contains(bits))
+    }
+    /// Trusted host: the rights currently held by a live instance generation.
+    pub fn rights(&self, h: Handle) -> Option<Rights> {
+        self.lookup(h).map(|s| s.rights)
+    }
+    /// Trusted host: the effective configuration version of a live instance.
+    pub fn config_version(&self, h: Handle) -> Option<u64> {
+        self.lookup(h).map(|s| s.version.get())
+    }
+
+    pub fn ring(&self, h: Handle) -> Option<Ring> {
+        self.lookup(h).map(|s| s.ring)
+    }
+    fn may_manage(&self, caller: &Turn, target: Handle) -> bool {
+        self.can_execute(caller)
+            && self
+                .ring(target)
+                .is_some_and(|ring| caller.ring.may_manage(ring))
+    }
+
+    /// Stamps the turn with the latest time the host injected, so its freshness
+    /// deadline is not already in the past.
+    pub fn dispatch(&mut self, h: Handle) -> Option<Turn> {
+        let s = self.lookup(h)?;
+        if self.admission.is_some() || s.schedule.is_some() || s.config.is_some() {
+            return None;
+        }
+        self.start(h, false, self.clock)
+    }
+    pub fn dispatch_grace(&mut self, h: Handle) -> Option<Turn> {
+        let s = self.lookup(h)?;
+        if self.admission.is_some() || s.schedule.is_some() || s.config.is_some() {
+            return None;
+        }
+        self.start(h, true, self.clock)
+    }
+
+    fn start(&mut self, h: Handle, grace: bool, now: u64) -> Option<Turn> {
+        let expected = if grace {
+            State::PendingGrace
+        } else {
+            State::Running
+        };
+        let s = &self.slots[h.slot];
+        // A confirmation instance starts its Grace round from Running.
+        let confirmation = grace
+            && s.state == State::Running
+            && s.config.as_ref().is_some_and(|c| c.lifecycle.grace);
+        if (self.lookup(h)?.state != expected && !confirmation) || s.paused || s.awaiting.is_some() {
+            return None;
+        }
+        let sequence = self.sequence.checked_add(1)?;
+        self.clock = self.clock.max(now);
+        let target = match self.slots[h.slot].config.as_ref() {
+            Some(config) => self.target_of(config)?,
+            None => self.slots[h.slot].schedule.map_or(Target::Llm, |p| p.config.target),
+        };
+        let s = &mut self.slots[h.slot];
+        let carried = match &s.carried {
+            Some(c) if c.current(s.inference, s.config.as_ref()) => c.clone(),
+            _ => {
+                let c = Arc::new(Carried {
+                    inference: s.inference,
+                    config: s.config.clone(),
+                    caller: None,
+                });
+                s.carried = Some(c.clone());
+                c
+            }
+        };
+        s.active += 1;
+        if grace {
+            s.state = State::InGrace;
+        }
+        self.sequence = sequence;
+        self.inflight.insert((h, sequence));
+        Some(Turn {
+            fired_us: now,
+            recipe: s.recipe.clone(),
+            renew_requested: false,
+            collected: false,
+            staged: false,
+            macro_sent: false,
+            source: h,
+            ring: s.ring,
+            sequence,
+            grace,
+            target,
+            depth: 0,
+            grant: None,
+            signal: None,
+            cancellation: s.cancellation.clone(),
+            carried,
+        })
+    }
+
+    /// None denotes the trusted host. Never deserialize caller identity from model input.
+    /// Policy must authorize the entire mask. Changes are monotonic for this generation.
+    pub fn revoke(
+        &mut self,
+        caller: Option<&Turn>,
+        target: Handle,
+        bits: Rights,
+        allowed: impl FnOnce(Option<Handle>, Handle, Rights) -> bool,
+    ) -> bool {
+        if !self.can_revoke(caller, target, bits, allowed) {
+            return false;
+        }
+        let s = &mut self.slots[target.slot];
+        if bits.contains(Rights::RUN) {
+            s.run_revoked = true;
+        }
+        if s.config.is_some() && s.terminal.is_none() {
+            s.updated_at_us = self.clock;
+            // Only a revocation that takes the instance out of service is the
+            // actor of its end; the first end is never re-timed or re-attributed.
+            if bits.contains(Rights::FIRE) || (bits.contains(Rights::RUN) && s.cancellation.is_some()) {
+                s.terminal_at = self.clock;
+                s.terminal_by = Some(match caller {
+                    Some(t) => Actor::Trigger(crate::harness::id(t.source)),
+                    None => Actor::Host,
+                });
+            }
+        }
+        if bits.contains(Rights::RUN) && s.cancellation.is_some() {
+            s.cancel();
+            return true;
+        }
+        s.rights.0 &= !bits.0;
+        if bits.0 & (Rights::VIEW | Rights::DELEGATE_FRAME | Rights::SIGNAL | Rights::RUN).0 != 0 {
+            s.revoke_frames();
+        }
+        s.grants.retain(|(t, g)| {
+            let keep = s.rights.contains(Rights::SIGNAL)
+                && !matches!(t, Target::Kernel(b) if !s.rights.contains(b.rights()));
+            if !keep {
+                g.cancel();
+            }
+            keep
+        });
+        if bits.contains(Rights::FIRE) {
+            s.retire();
+        }
+        true
+    }
+
+    /// The gates of `revoke`, without the change: whether it would take these
+    /// bits away from this instance right now.
+    pub(crate) fn can_revoke(
+        &self,
+        caller: Option<&Turn>,
+        target: Handle,
+        bits: Rights,
+        allowed: impl FnOnce(Option<Handle>, Handle, Rights) -> bool,
+    ) -> bool {
+        if bits.0 == 0 || self.lookup(target).is_none() {
+            return false;
+        }
+        let source = caller.map(Turn::source);
+        !(caller.is_some_and(|t| !self.may_manage(t, target))
+            || source.is_some_and(|h| !self.permits(h, Rights::REVOKE))
+            || !allowed(source, target, bits))
+    }
+    /// Whether taking the RUN bit away ends this instance: the kernel cancels
+    /// an instance that is not a model target. This is the slot's own state,
+    /// which a parked replacement does not change yet.
+    pub(crate) fn ends_on_run_revocation(&self, h: Handle) -> bool {
+        self.lookup(h).is_some_and(|s| s.cancellation.is_some())
+    }
+
+    /// A transport failure does not count as silence.
+    pub fn fail(&mut self, turn: Turn) {
+        let _ = self.try_fail(turn);
+    }
+    pub fn finish(&mut self, turn: Turn, decision: Decision) -> Outcome {
+        self.try_finish(turn, decision).unwrap_or(Outcome::Stale)
+    }
+    /// `fail` for a host that wants the turn back when the kernel refuses it.
+    /// A turn the host took out of its stream is refused and returned
+    /// unchanged: it belongs to that round until `restore_stream_turn`.
+    pub fn try_fail(&mut self, turn: Turn) -> Result<(), Turn> {
+        if self.tools.holds_taken(turn.sequence, turn.source) {
+            return Err(turn);
+        }
+        self.complete(turn, None);
+        Ok(())
+    }
+    /// `finish` for a host that wants the turn back when the kernel refuses it.
+    pub fn try_finish(&mut self, turn: Turn, decision: Decision) -> Result<Outcome, Turn> {
+        if self.tools.holds_taken(turn.sequence, turn.source) {
+            return Err(turn);
+        }
+        Ok(self.complete(turn, Some(decision)))
+    }
+
+    fn release_active(&mut self, source: Handle) -> bool {
+        let s = &mut self.slots[source.slot];
+        let Some(active) = s.active.checked_sub(1) else {
+            return false;
+        };
+        s.active = active;
+        if s.active == 0 {
+            s.completed.clear();
+        }
+        if s.state == State::Draining {
+            s.retire();
+            return true;
+        }
+        if s.active == 0 && s.pending.is_some() {
+            self.activate_pending(source.slot);
+        }
+        false
+    }
+    fn complete(&mut self, turn: Turn, decision: Option<Decision>) -> Outcome {
+        if self.tools.holds_taken(turn.sequence, turn.source) {
+            // The host holds this turn in a taken stream: nothing is released
+            // and nothing is decided until it comes back.
+            return Outcome::Stale;
+        }
+        if !self.inflight.remove(&(turn.source, turn.sequence)) {
+            // This round was completed already, through another handle to it:
+            // completing it twice releases nothing a second time.
+            return Outcome::Stale;
+        }
+        if turn.staged {
+            self.resolve_children(&turn, None);
+        }
+        if self.lookup(turn.source).is_none() {
+            // A round whose generation is gone gives back what it held.
+            self.return_permit(&turn);
+            if let Some(a) = &mut self.admission {
+                a.release(&turn);
+            }
+            return Outcome::Stale;
+        }
+        let automatic = turn.executor_only();
+        let decision = if turn.cancelled() {
+            None
+        } else if automatic {
+            decision.map(|_| Decision::Renew)
+        } else {
+            decision
+        };
+        self.return_permit(&turn);
+        if let Some(a) = &mut self.admission {
+            a.release(&turn);
+        }
+        if self.release_active(turn.source) {
+            return Outcome::Stopped;
+        }
+        if self.slots[turn.source.slot].config.is_some() {
+            return self.complete_config(turn, decision);
+        }
+        let s = &mut self.slots[turn.source.slot];
+        if s.latest_decision >= turn.sequence
+            || (turn.grace && s.state != State::InGrace)
+            || (!turn.grace && s.state != State::Running)
+        {
+            if s.active == 0
+                && s.state == State::Running
+                && s.schedule.is_some_and(|p| p.remaining == 0)
+            {
+                s.retire();
+            }
+            return Outcome::Stale;
+        }
+        let exhausted = s.schedule.is_some_and(|p| p.remaining == 0);
+        if exhausted && decision != Some(Decision::Silent) && (s.active == 0 || turn.grace) {
+            s.retire();
+            return Outcome::Stopped;
+        }
+        if decision.is_none() && !turn.grace {
+            return Outcome::Continued;
+        }
+        s.latest_decision = turn.sequence;
+        match decision {
+            Some(Decision::Renew) if automatic || s.rights.contains(Rights::RENEW) => {
+                s.state = State::Running;
+                Outcome::Continued
+            }
+            Some(Decision::Silent) if !turn.grace => {
+                s.state = State::PendingGrace;
+                Outcome::ScheduleGrace
+            }
+            _ => {
+                s.retire();
+                Outcome::Stopped
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+pub mod isolation;
+#[cfg(windows)]
+pub mod managed;
+#[cfg(feature = "ureq")]
+pub mod resident;
+pub mod targets;
+pub mod tracking;
+pub mod vision;

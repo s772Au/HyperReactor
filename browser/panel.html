@@ -1,0 +1,1858 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>HRt · 运行观察</title>
+    <style>
+      * {
+        box-sizing: border-box;
+      }
+      :root {
+        --ink: #132b3d;
+        --sub: #586f80;
+        --blue: #3f63d7;
+        --mint: #109681;
+        --paper: #f3f6f8;
+        --border: #dde5ea;
+        --amber: #e4a958;
+        --red: #c0392b;
+      }
+      body {
+        background: var(--paper);
+        color: var(--ink);
+        font:
+          14px/1.5 "Segoe UI",
+          "Microsoft YaHei",
+          sans-serif;
+        margin: 0;
+        font-variant-numeric: tabular-nums;
+      }
+      header {
+        background: #102939;
+        color: white;
+        padding: 15px max(4vw, 20px);
+        display: flex;
+        gap: 16px;
+        align-items: center;
+      }
+      header strong {
+        font: 700 23px/1 monospace;
+        letter-spacing: -1px;
+      }
+      header small {
+        color: #b9ced9;
+      }
+      #state {
+        margin-left: auto;
+        color: #bfeadf;
+        font-size: 13px;
+      }
+      #state:before {
+        content: "";
+        display: inline-block;
+        background: #6ed7ba;
+        width: 7px;
+        height: 7px;
+        border-radius: 50%;
+        margin-right: 8px;
+      }
+      #state[data-kind="warn"]:before {
+        background: var(--amber);
+      }
+      #state[data-kind="bad"]:before {
+        background: #e8746a;
+      }
+      main {
+        max-width: 1380px;
+        padding: 24px 4vw 18px;
+        margin: auto;
+      }
+      .flex {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        gap: 12px;
+        flex-wrap: wrap;
+      }
+      h1,
+      h2,
+      p {
+        margin: 0;
+      }
+      h1 {
+        font-size: 23px;
+        letter-spacing: 0.4px;
+      }
+      h2 {
+        font-size: 16px;
+        margin-bottom: 10px;
+      }
+      p,
+      small,
+      .muted {
+        color: var(--sub);
+        font-size: 12px;
+      }
+      button {
+        border: 1px solid #cfdbe3;
+        border-radius: 7px;
+        padding: 9px 12px;
+        background: white;
+        color: var(--ink);
+        font: inherit;
+        cursor: pointer;
+      }
+      button:hover {
+        border-color: var(--blue);
+      }
+      button:disabled {
+        opacity: 0.6;
+        cursor: progress;
+      }
+      button.danger {
+        border-color: var(--red);
+        color: var(--red);
+        font-weight: 600;
+      }
+      button.danger:hover {
+        background: #fdecea;
+      }
+      .toggle {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        color: var(--sub);
+        font-size: 12px;
+        cursor: pointer;
+      }
+      .box {
+        background: white;
+        border: 1px solid var(--border);
+        border-radius: 12px;
+        padding: 18px 21px;
+      }
+      .metrics {
+        display: grid;
+        grid-template-columns: repeat(3, 1fr);
+        gap: 12px;
+        margin: 19px 0 14px;
+      }
+      .metrics .box {
+        padding: 14px 18px;
+      }
+      .num {
+        font:
+          600 clamp(22px, 2.4vw, 32px)/1.47 "Segoe UI",
+          sans-serif;
+        letter-spacing: -1px;
+      }
+      .unit {
+        font-size: 14px;
+        color: var(--sub);
+        margin-left: 6px;
+        letter-spacing: 0;
+      }
+      .split {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+        gap: 14px;
+        margin-bottom: 14px;
+      }
+      .scroll {
+        overflow-x: auto;
+      }
+      table {
+        border-collapse: collapse;
+        width: 100%;
+        font-size: 12px;
+      }
+      th,
+      td {
+        text-align: left;
+        padding: 5px 8px;
+        border-bottom: 1px solid #eff3f6;
+        white-space: nowrap;
+      }
+      th {
+        color: var(--sub);
+        font-weight: 500;
+      }
+      tbody tr:hover {
+        background: #f4f8ff;
+      }
+      td:last-child {
+        max-width: 420px;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      footer {
+        padding: 14px 0 0;
+        color: var(--sub);
+        font-size: 12px;
+      }
+      @media (max-width: 900px) {
+        .metrics {
+          grid-template-columns: 1fr 1fr;
+        }
+        .split {
+          grid-template-columns: 1fr;
+        }
+        header small {
+          display: none;
+        }
+      }
+      @media (max-width: 520px) {
+        .box {
+          padding: 13px;
+        }
+        .metrics {
+          grid-template-columns: 1fr;
+        }
+        main {
+          padding: 16px 12px;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <header>
+      <strong>HRt</strong>运行观察 <small>HyperReactor / 本机</small>
+      <div id="state">连接中</div>
+    </header>
+    <main>
+      <div class="flex">
+        <div>
+          <h1>观测面板</h1>
+          <p id="sub">等待宿主事件流</p>
+        </div>
+        <div class="flex">
+          <label class="toggle"
+            ><input type="checkbox" id="raw" /> 显示原始数据</label
+          >
+          <button id="estop" class="danger">紧急停止</button>
+          <button id="pause">暂停刷新</button>
+          <button id="refresh">立即刷新</button>
+        </div>
+      </div>
+      <div id="metrics" class="metrics"></div>
+      <section class="split">
+        <div class="box">
+          <h2>Trigger</h2>
+          <div id="triggers" class="scroll"></div>
+        </div>
+        <div class="box">
+          <h2>轮次时间线</h2>
+          <div id="rounds" class="scroll"></div>
+        </div>
+      </section>
+      <section class="split">
+        <div class="box">
+          <h2>效果</h2>
+          <div id="effects" class="scroll"></div>
+        </div>
+        <div class="box">
+          <h2>帧统计</h2>
+          <div id="frames" class="scroll"></div>
+        </div>
+      </section>
+      <section class="split">
+        <div class="box">
+          <h2>时延分位</h2>
+          <div id="latency" class="scroll"></div>
+        </div>
+        <div class="box">
+          <h2>授权变更与来源</h2>
+          <div id="grants" class="scroll"></div>
+        </div>
+      </section>
+      <section class="split">
+        <div class="box">
+          <h2>配置变更前后</h2>
+          <div id="changes" class="scroll"></div>
+        </div>
+        <div class="box">
+          <h2>准入等待与拒绝</h2>
+          <div id="admission" class="scroll"></div>
+        </div>
+      </section>
+      <section class="split">
+        <div class="box">
+          <h2>程序队列</h2>
+          <div id="programs" class="scroll"></div>
+        </div>
+        <div class="box">
+          <h2>取消原因</h2>
+          <div id="cancellations" class="scroll"></div>
+        </div>
+      </section>
+      <section class="split">
+        <div class="box">
+          <h2>紧急停止</h2>
+          <div id="estop-state"></div>
+        </div>
+        <div class="box">
+          <h2>事件流</h2>
+          <div id="events" class="scroll"></div>
+        </div>
+      </section>
+      <footer id="foot"></footer>
+    </main>
+    <script id="hrt-core">
+// Pure projection, metric and rendering functions for the HRt observation
+// panel. No imports, no DOM access outside `boot()`, so the same text runs in
+// the page (classic inline script) and under `node --test` (ES module tail
+// below the marker). Definitions mirror `kernel/src/obs/projection.rs`; see
+// `docs/OBSERVABILITY.md`.
+
+const KINDS = [
+  "trigger.created",
+  "trigger.config_changed",
+  "trigger.state_changed",
+  "trigger.fired",
+  "trigger.pre_roll",
+  "trigger.finished",
+  "round.started",
+  "round.assembled",
+  "round.first_token",
+  "round.first_action",
+  "round.committed",
+  "round.finished",
+  "round.aborted",
+  "effect.queued",
+  "effect.dispatched",
+  "effect.applied",
+  "effect.rejected",
+  "effect.uncertain",
+  "grant.changed",
+  "admission.wait",
+  "admission.denied",
+  "frame.captured",
+  "frame.dropped",
+  "frame.selected",
+  "frame.missing",
+  "program.enqueued",
+  "program.started",
+  "program.finished",
+  "program.cancelled",
+  "estop",
+];
+
+const ACTION_OPS = ["click", "dblclick", "fill"];
+
+const DEFAULT_LIMITS = {
+  maxRounds: 256,
+  maxEffects: 512,
+  maxGrants: 256,
+  maxConfigChanges: 128,
+  maxAdmission: 128,
+  maxCancellations: 128,
+  maxPrograms: 256,
+  maxSamples: 4096,
+  maxFeeds: 64,
+};
+
+function emptyCounts() {
+  return {
+    events: 0,
+    triggers: 0,
+    rounds: 0,
+    effects_queued: 0,
+    effects_dispatched: 0,
+    effects_applied: 0,
+    effects_rejected: 0,
+    effects_uncertain: 0,
+    effects_without_round: 0,
+    actions: 0,
+    config_changes: 0,
+    grants: 0,
+    admission_waits: 0,
+    admission_denied: 0,
+    cancellations: 0,
+    programs_enqueued: 0,
+    programs_started: 0,
+    programs_finished: 0,
+    programs_cancelled: 0,
+    estops: 0,
+  };
+}
+
+function createProjection(config) {
+  const limits = Object.assign({}, DEFAULT_LIMITS, config || {});
+  for (const key of Object.keys(DEFAULT_LIMITS)) {
+    limits[key] = Math.max(1, Math.floor(Number(limits[key]) || 1));
+  }
+  return {
+    config: limits,
+    seq: 0,
+    firstAtUs: null,
+    lastAtUs: 0,
+    gaps: 0,
+    counts: emptyCounts(),
+    triggers: new Map(),
+    rounds: new Map(),
+    roundOrder: [],
+    openRounds: new Map(),
+    openOrder: [],
+    effects: new Map(),
+    effectOrder: [],
+    anonEffects: 0,
+    grants: [],
+    configChanges: [],
+    admission: {
+      waits: 0,
+      denied: 0,
+      totalWaitUs: 0,
+      maxWaitUs: 0,
+      lastReason: null,
+    },
+    admissionRecent: [],
+    feeds: new Map(),
+    programs: new Map(),
+    programOrder: [],
+    programRecent: [],
+    programSeq: 0,
+    cancellations: [],
+    estop: { count: 0, last_at_us: null, last_reason: null, last_source: null },
+    frameDropReason: null,
+    samples: { firstToken: [], firstAction: [], deviceCommit: [] },
+  };
+}
+
+function text(data, key) {
+  const value = data ? data[key] : undefined;
+  return typeof value === "string" ? value : null;
+}
+
+function number(data, key) {
+  const value = data ? data[key] : undefined;
+  if (typeof value !== "number" || !Number.isFinite(value) || value < 0) {
+    return null;
+  }
+  return Math.floor(value);
+}
+
+function firstNumber(data, keys) {
+  for (const key of keys) {
+    const value = number(data, key);
+    if (value !== null) return value;
+  }
+  return null;
+}
+
+function flag(data, key) {
+  return Boolean(data && data[key] === true);
+}
+
+function triggerKey(ref) {
+  return `${ref.kernel}:${ref.slot}:${ref.generation}`;
+}
+
+function triggerLabel(ref) {
+  return ref.generation <= 1
+    ? `T${ref.slot + 1}`
+    : `T${ref.slot + 1}.${ref.generation}`;
+}
+
+function pushBounded(list, item, max) {
+  while (list.length >= Math.max(1, max)) list.shift();
+  list.push(item);
+}
+
+function pushSample(list, value, max) {
+  pushBounded(list, value, max);
+}
+
+function triggerView(state, ref, atUs) {
+  const key = triggerKey(ref);
+  let view = state.triggers.get(key);
+  if (!view) {
+    view = {
+      id: key,
+      label: triggerLabel(ref),
+      kernel: ref.kernel,
+      slot: ref.slot,
+      generation: ref.generation,
+      status: null,
+      config_version: null,
+      source: null,
+      fires: 0,
+      pre_rolls: 0,
+      rounds: 0,
+      inflight: 0,
+      next_due_us: null,
+      last_error: null,
+      finish_reason: null,
+      created_at_us: atUs,
+      updated_at_us: atUs,
+    };
+    state.triggers.set(key, view);
+  }
+  view.updated_at_us = atUs;
+  return view;
+}
+
+function ensureRound(state, id) {
+  if (state.rounds.has(id)) return;
+  while (state.rounds.size >= state.config.maxRounds) {
+    const old = state.roundOrder.shift();
+    if (old === undefined) break;
+    state.rounds.delete(old);
+  }
+  state.roundOrder.push(id);
+  state.rounds.set(id, {
+    round: id,
+    trigger: null,
+    target: null,
+    started_us: null,
+    assembled_us: null,
+    first_token_us: null,
+    first_action_us: null,
+    committed_us: null,
+    finished_us: null,
+    aborted_us: null,
+    outcome: null,
+    abort_reason: null,
+    branch: null,
+    effects: 0,
+    direct_effects: 0,
+    derived_effects: 0,
+    root_round: null,
+    parent_round: null,
+    origin: null,
+    invocation: null,
+    step: null,
+    via: null,
+  });
+}
+
+function roundEvent(state, round) {
+  if (round === null) return null;
+  ensureRound(state, round);
+  return state.rounds.get(round);
+}
+
+function closeRound(state, id) {
+  if (state.openRounds.delete(id)) {
+    const position = state.openOrder.indexOf(id);
+    if (position >= 0) state.openOrder.splice(position, 1);
+  }
+}
+
+function effectEvent(state, data, ref, round) {
+  const id = number(data, "effect_id");
+  const invocation = round === null ? number(data, "invocation") : null;
+  const step = text(data, "step");
+  if (round === null && invocation === null) {
+    // No round and no macro attribution: the event cannot be merged with
+    // anything, so it gets its own entry and counts as unattributed.
+    state.counts.effects_without_round += 1;
+  }
+  let key;
+  if (id !== null && round !== null) {
+    key = `${round}:${id}`;
+  } else if (invocation !== null) {
+    // Macro-step effects have no round of their own. The attribution tuple
+    // keeps equal local effect ids of concurrent macros apart.
+    key = `macro:${invocation}:${id === null ? "-" : id}:${step === null ? "-" : step}`;
+  } else {
+    state.anonEffects += 1;
+    key = `anon:${state.anonEffects}`;
+  }
+  let view = state.effects.get(key);
+  if (!view) {
+    while (state.effects.size >= state.config.maxEffects) {
+      const old = state.effectOrder.shift();
+      if (old === undefined) break;
+      state.effects.delete(old);
+    }
+    state.effectOrder.push(key);
+    view = {
+      key,
+      effect_id: null,
+      round: null,
+      trigger: null,
+      op: null,
+      status: "",
+      reason: null,
+      queued_us: null,
+      dispatched_us: null,
+      settled_us: null,
+      origin: null,
+      derived: false,
+      root_round: null,
+      parent_round: null,
+      invocation: null,
+      step: null,
+      step_ticket: null,
+      stream: null,
+      ticket: null,
+    };
+    state.effects.set(key, view);
+  }
+  view.effect_id = id;
+  view.round = round;
+  const eventOrigin = text(data, "origin");
+  const defaultOrigin =
+    invocation !== null ? "macro_step" : round !== null ? "direct" : "unattributed";
+  view.origin = eventOrigin ?? view.origin ?? defaultOrigin;
+  view.derived = invocation !== null || view.origin === "macro_step";
+  if (view.root_round === null) {
+    const root = number(data, "root_round");
+    view.root_round = root !== null ? root : round;
+  }
+  if (view.parent_round === null) {
+    const parent = number(data, "parent_round");
+    view.parent_round = parent !== null ? parent : round;
+  }
+  if (invocation !== null) view.invocation = invocation;
+  if (step !== null) view.step = step;
+  const stepTicket = number(data, "step_ticket");
+  if (stepTicket !== null) view.step_ticket = stepTicket;
+  const stream = data ? data.stream : undefined;
+  if (
+    Array.isArray(stream) &&
+    stream.length === 2 &&
+    stream.every((part) => Number.isInteger(part) && part >= 0)
+  ) {
+    view.stream = [stream[0], stream[1]];
+  }
+  const ticket = number(data, "ticket");
+  if (ticket !== null) view.ticket = ticket;
+  if (ref) view.trigger = triggerLabel(ref);
+  const op = text(data, "op");
+  if (op !== null) view.op = op;
+  return view;
+}
+
+function feedOf(state, data) {
+  let name = text(data, "feed");
+  if (name === null) name = "default";
+  if (!state.feeds.has(name) && state.feeds.size >= state.config.maxFeeds) {
+    name = "other";
+  }
+  let feed = state.feeds.get(name);
+  if (!feed) {
+    feed = {
+      feed: name,
+      captured: 0,
+      dropped: 0,
+      selected: 0,
+      missing: 0,
+      first_us: null,
+      last_us: null,
+      drop_reason: null,
+    };
+    state.feeds.set(name, feed);
+  }
+  return feed;
+}
+
+// Resolve or open the queue entry an event belongs to. `program.enqueued`
+// always opens a new entry; the other kinds resolve to the oldest entry of
+// the same identity that is still in the state they move out of, so
+// concurrent entries of one function never merge.
+function programEntry(state, data, ref, round, from) {
+  const program = text(data, "program");
+  const fn = text(data, "function");
+  const instanceText = text(data, "instance");
+  const instanceNumber = number(data, "instance");
+  const instance =
+    instanceText !== null
+      ? instanceText
+      : instanceNumber !== null
+        ? String(instanceNumber)
+        : null;
+  const name = program === null ? "?" : program;
+  const functionName = fn === null ? "?" : fn;
+  const base = `${name}::${functionName}`;
+  const identity =
+    instance !== null
+      ? `${base}#${instance}`
+      : round !== null
+        ? `${base}@${round}`
+        : base;
+  let key = null;
+  if (from !== null) {
+    const find = (wanted) => {
+      for (const candidate of state.programOrder) {
+        const view = state.programs.get(candidate);
+        if (!view || view.key !== identity) continue;
+        if (wanted === null || view.state === wanted) return candidate;
+      }
+      return null;
+    };
+    key = find(from);
+    if (key === null) key = find(null);
+  }
+  if (key === null) {
+    state.programSeq += 1;
+    key = `${identity}#${state.programSeq}`;
+  }
+  let view = state.programs.get(key);
+  if (!view) {
+    while (state.programs.size >= state.config.maxPrograms) {
+      const old = state.programOrder.shift();
+      if (old === undefined) break;
+      state.programs.delete(old);
+    }
+    state.programOrder.push(key);
+    view = {
+      key: identity,
+      program: name,
+      function: functionName,
+      instance: null,
+      state: "",
+      status: null,
+      reason: null,
+      round: null,
+      trigger: null,
+      enqueued_us: null,
+      started_us: null,
+      finished_us: null,
+    };
+    state.programs.set(key, view);
+  }
+  if (instance !== null) view.instance = instance;
+  if (round !== null) view.round = round;
+  if (ref) view.trigger = triggerLabel(ref);
+  return { key, view };
+}
+
+function retireProgram(state, key) {
+  const view = state.programs.get(key);
+  if (!view) return;
+  state.programs.delete(key);
+  const position = state.programOrder.indexOf(key);
+  if (position >= 0) state.programOrder.splice(position, 1);
+  pushBounded(state.programRecent, view, state.config.maxPrograms);
+}
+
+function applyEvent(state, event) {
+  const data =
+    event && event.data && typeof event.data === "object" ? event.data : {};
+  const at = typeof event.at_us === "number" ? event.at_us : 0;
+  const ref =
+    event && event.trigger && typeof event.trigger === "object"
+      ? event.trigger
+      : null;
+  const round = typeof event.round === "number" ? event.round : null;
+
+  state.counts.events += 1;
+  if (typeof event.seq === "number" && event.seq > state.seq) {
+    state.seq = event.seq;
+  }
+  state.firstAtUs =
+    state.firstAtUs === null ? at : Math.min(state.firstAtUs, at);
+  if (at > state.lastAtUs) state.lastAtUs = at;
+
+  switch (event.kind) {
+    case "trigger.created": {
+      if (!ref) break;
+      const view = triggerView(state, ref, at);
+      view.status = text(data, "status") ?? "running";
+      const version = firstNumber(data, ["config_version", "version"]);
+      if (version !== null) view.config_version = version;
+      const source = text(data, "source");
+      if (source !== null) view.source = source;
+      const due = number(data, "next_due_us");
+      if (due !== null) view.next_due_us = due;
+      break;
+    }
+    case "trigger.config_changed": {
+      state.counts.config_changes += 1;
+      const version = firstNumber(data, ["version", "config_version"]);
+      if (ref) {
+        const view = triggerView(state, ref, at);
+        if (version !== null) view.config_version = version;
+      }
+      const changes = [];
+      const items = Array.isArray(data.changes) ? data.changes : [];
+      for (const item of items) {
+        if (!item || typeof item !== "object") continue;
+        const path = typeof item.path === "string" ? item.path : null;
+        if (path === null) continue;
+        changes.push({
+          path,
+          before: item.before === undefined ? null : item.before,
+          after: item.after === undefined ? null : item.after,
+        });
+      }
+      pushBounded(
+        state.configChanges,
+        {
+          at_us: at,
+          trigger: ref ? triggerLabel(ref) : null,
+          version,
+          // `actor` is the documented name; `from` is accepted as the same
+          // "who changed it" field so the default view always shows the operator.
+          actor: text(data, "actor") ?? text(data, "from"),
+          changes,
+        },
+        state.config.maxConfigChanges,
+      );
+      break;
+    }
+    case "trigger.state_changed": {
+      if (!ref) break;
+      const view = triggerView(state, ref, at);
+      const status = text(data, "to");
+      if (status !== null) view.status = status;
+      const error = text(data, "error");
+      if (error !== null) view.last_error = error;
+      const due = number(data, "next_due_us");
+      if (due !== null) view.next_due_us = due;
+      break;
+    }
+    case "trigger.fired": {
+      if (!ref) break;
+      const view = triggerView(state, ref, at);
+      view.fires += 1;
+      const due = number(data, "next_due_us");
+      if (due !== null) view.next_due_us = due;
+      break;
+    }
+    case "trigger.pre_roll": {
+      if (!ref) break;
+      triggerView(state, ref, at).pre_rolls += 1;
+      break;
+    }
+    case "trigger.finished": {
+      if (!ref) break;
+      const view = triggerView(state, ref, at);
+      view.status = text(data, "status") ?? "finished";
+      view.finish_reason = text(data, "reason");
+      view.next_due_us = null;
+      break;
+    }
+    case "round.started": {
+      const view = roundEvent(state, round);
+      if (view === null) break;
+      state.counts.rounds += 1;
+      if (!state.openRounds.has(round)) {
+        while (state.openRounds.size >= state.config.maxRounds) {
+          const old = state.openOrder.shift();
+          if (old === undefined) break;
+          state.openRounds.delete(old);
+        }
+        state.openOrder.push(round);
+        state.openRounds.set(round, ref);
+      }
+      if (ref) triggerView(state, ref, at).rounds += 1;
+      view.started_us = at;
+      view.trigger = ref ? triggerLabel(ref) : null;
+      view.target = text(data, "target");
+      const root = number(data, "root_round");
+      view.root_round = root !== null ? root : round;
+      view.parent_round = number(data, "parent_round");
+      view.origin = text(data, "origin");
+      view.invocation = number(data, "invocation");
+      view.step = text(data, "step");
+      view.via = text(data, "via");
+      break;
+    }
+    case "round.assembled": {
+      const view = roundEvent(state, round);
+      if (view !== null) view.assembled_us = at;
+      break;
+    }
+    case "round.first_token": {
+      const view = roundEvent(state, round);
+      if (view === null) break;
+      const started = view.started_us;
+      view.first_token_us = at;
+      if (started !== null) {
+        pushSample(
+          state.samples.firstToken,
+          Math.max(0, at - started),
+          state.config.maxSamples,
+        );
+      }
+      break;
+    }
+    case "round.first_action": {
+      const view = roundEvent(state, round);
+      if (view === null) break;
+      const started = view.started_us;
+      view.first_action_us = at;
+      if (started !== null) {
+        pushSample(
+          state.samples.firstAction,
+          Math.max(0, at - started),
+          state.config.maxSamples,
+        );
+      }
+      break;
+    }
+    case "round.committed": {
+      const view = roundEvent(state, round);
+      if (view === null) break;
+      view.committed_us = at;
+      const branch = text(data, "branch");
+      if (branch !== null) view.branch = branch;
+      break;
+    }
+    case "round.finished": {
+      const view = roundEvent(state, round);
+      if (view === null) break;
+      closeRound(state, round);
+      view.finished_us = at;
+      view.outcome = text(data, "outcome");
+      break;
+    }
+    case "round.aborted": {
+      const view = roundEvent(state, round);
+      if (view === null) break;
+      closeRound(state, round);
+      const reason = text(data, "reason");
+      view.aborted_us = at;
+      view.abort_reason = reason;
+      state.counts.cancellations += 1;
+      pushBounded(
+        state.cancellations,
+        {
+          at_us: at,
+          scope: "round",
+          id: String(round),
+          reason,
+          trigger: ref ? triggerLabel(ref) : null,
+        },
+        state.config.maxCancellations,
+      );
+      break;
+    }
+    case "effect.queued": {
+      const view = effectEvent(state, data, ref, round);
+      state.counts.effects_queued += 1;
+      if (round !== null) {
+        const roundView = state.rounds.get(round);
+        if (roundView) {
+          roundView.direct_effects += 1;
+          roundView.effects += 1;
+        }
+      } else if (number(data, "invocation") !== null) {
+        // Derived effects are aggregated once, on their direct parent round.
+        const parent = number(data, "parent_round");
+        const roundView = parent !== null ? state.rounds.get(parent) : null;
+        if (roundView) {
+          roundView.derived_effects += 1;
+          roundView.effects += 1;
+        }
+      }
+      view.status = "queued";
+      view.queued_us = at;
+      break;
+    }
+    case "effect.dispatched": {
+      const view = effectEvent(state, data, ref, round);
+      state.counts.effects_dispatched += 1;
+      view.status = "dispatched";
+      view.dispatched_us = at;
+      break;
+    }
+    case "effect.applied": {
+      const view = effectEvent(state, data, ref, round);
+      state.counts.effects_applied += 1;
+      const dispatched = view.dispatched_us;
+      view.status = "applied";
+      view.settled_us = at;
+      if (dispatched !== null) {
+        pushSample(
+          state.samples.deviceCommit,
+          Math.max(0, at - dispatched),
+          state.config.maxSamples,
+        );
+      }
+      if (view.op !== null && ACTION_OPS.includes(view.op)) {
+        state.counts.actions += 1;
+      }
+      break;
+    }
+    case "effect.rejected": {
+      const view = effectEvent(state, data, ref, round);
+      state.counts.effects_rejected += 1;
+      view.status = "rejected";
+      view.reason = text(data, "reason");
+      view.settled_us = at;
+      break;
+    }
+    case "effect.uncertain": {
+      const view = effectEvent(state, data, ref, round);
+      state.counts.effects_uncertain += 1;
+      view.status = "uncertain";
+      view.reason = text(data, "reason");
+      view.settled_us = at;
+      break;
+    }
+    case "grant.changed": {
+      state.counts.grants += 1;
+      pushBounded(
+        state.grants,
+        {
+          at_us: at,
+          trigger: ref ? triggerLabel(ref) : null,
+          holder: text(data, "holder"),
+          verb: text(data, "verb"),
+          path: text(data, "path"),
+          level: text(data, "level"),
+          action: text(data, "action"),
+          source: text(data, "source"),
+          cascaded: flag(data, "cascaded"),
+        },
+        state.config.maxGrants,
+      );
+      break;
+    }
+    case "admission.wait": {
+      state.counts.admission_waits += 1;
+      state.admission.waits += 1;
+      let waited = firstNumber(data, ["waited_us", "wait_us"]);
+      if (waited === null) {
+        const ms = number(data, "waited_ms");
+        waited = ms === null ? null : ms * 1000;
+      }
+      if (waited !== null) {
+        state.admission.totalWaitUs += waited;
+        state.admission.maxWaitUs = Math.max(state.admission.maxWaitUs, waited);
+      }
+      const reason = text(data, "reason");
+      if (reason !== null) state.admission.lastReason = reason;
+      pushBounded(
+        state.admissionRecent,
+        {
+          at_us: at,
+          kind: "wait",
+          reason,
+          waited_us: waited,
+          round,
+          trigger: ref ? triggerLabel(ref) : null,
+        },
+        state.config.maxAdmission,
+      );
+      break;
+    }
+    case "admission.denied": {
+      state.counts.admission_denied += 1;
+      state.admission.denied += 1;
+      const reason = text(data, "reason");
+      if (reason !== null) state.admission.lastReason = reason;
+      pushBounded(
+        state.admissionRecent,
+        {
+          at_us: at,
+          kind: "denied",
+          reason,
+          waited_us: null,
+          round,
+          trigger: ref ? triggerLabel(ref) : null,
+        },
+        state.config.maxAdmission,
+      );
+      break;
+    }
+    case "frame.captured": {
+      const feed = feedOf(state, data);
+      feed.captured += 1;
+      feed.first_us =
+        feed.first_us === null ? at : Math.min(feed.first_us, at);
+      feed.last_us = feed.last_us === null ? at : Math.max(feed.last_us, at);
+      break;
+    }
+    case "frame.dropped":
+    case "frame.selected":
+    case "frame.missing": {
+      const feed = feedOf(state, data);
+      const count = number(data, "count") ?? 1;
+      const reason = text(data, "reason");
+      if (event.kind === "frame.dropped") {
+        feed.dropped += count;
+        if (reason !== null) {
+          feed.drop_reason = reason;
+          state.frameDropReason = reason;
+        }
+      } else if (event.kind === "frame.selected") feed.selected += count;
+      else feed.missing += count;
+      break;
+    }
+    case "program.enqueued": {
+      const { view } = programEntry(state, data, ref, round, null);
+      state.counts.programs_enqueued += 1;
+      view.state = "enqueued";
+      view.enqueued_us = at;
+      view.started_us = null;
+      view.finished_us = null;
+      view.status = null;
+      view.reason = null;
+      break;
+    }
+    case "program.started": {
+      const { view } = programEntry(state, data, ref, round, "enqueued");
+      state.counts.programs_started += 1;
+      view.state = "running";
+      view.started_us = at;
+      break;
+    }
+    case "program.finished": {
+      const { key, view } = programEntry(state, data, ref, round, "running");
+      state.counts.programs_finished += 1;
+      view.state = "finished";
+      view.status = text(data, "status");
+      view.finished_us = at;
+      retireProgram(state, key);
+      break;
+    }
+    case "program.cancelled": {
+      const { key, view } = programEntry(state, data, ref, round, "running");
+      state.counts.programs_cancelled += 1;
+      const reason = text(data, "reason");
+      view.state = "cancelled";
+      view.reason = reason;
+      view.finished_us = at;
+      state.counts.cancellations += 1;
+      pushBounded(
+        state.cancellations,
+        {
+          at_us: at,
+          scope: "program",
+          id: view.key,
+          reason,
+          trigger: ref ? triggerLabel(ref) : null,
+        },
+        state.config.maxCancellations,
+      );
+      retireProgram(state, key);
+      break;
+    }
+    case "estop": {
+      state.counts.estops += 1;
+      state.estop.count += 1;
+      state.estop.last_at_us = at;
+      state.estop.last_reason = text(data, "reason");
+      state.estop.last_source = text(data, "source");
+      break;
+    }
+    default:
+      // Unknown kinds are counted, never interpreted.
+      break;
+  }
+  return state;
+}
+
+function project(events, config) {
+  const state = createProjection(config);
+  for (const event of events || []) applyEvent(state, event);
+  return state;
+}
+
+function percentile(sorted, percent) {
+  if (!sorted.length) return null;
+  const rank = Math.max(1, Math.floor((percent * sorted.length + 99) / 100));
+  return sorted[Math.min(rank, sorted.length) - 1];
+}
+
+function latencyStats(samples) {
+  const sorted = [...samples].sort((a, b) => a - b);
+  return {
+    count: sorted.length,
+    min: sorted.length ? sorted[0] : null,
+    p50: percentile(sorted, 50),
+    p90: percentile(sorted, 90),
+    p99: percentile(sorted, 99),
+    max: sorted.length ? sorted[sorted.length - 1] : null,
+  };
+}
+
+function actualFps(captured, firstUs, lastUs) {
+  if (captured < 2 || firstUs === null || lastUs === null || lastUs <= firstUs) {
+    return 0;
+  }
+  return ((captured - 1) * 1e6) / (lastUs - firstUs);
+}
+
+function wallUs(state) {
+  return state.firstAtUs === null
+    ? 0
+    : Math.max(0, state.lastAtUs - state.firstAtUs);
+}
+
+function metrics(state) {
+  const wall = wallUs(state);
+  const actions = state.counts.actions;
+  const rounds = state.counts.rounds;
+  const rate = (value) => (wall > 0 ? (value * 1e6) / wall : 0);
+  return {
+    actions,
+    rounds,
+    wall_us: wall,
+    action_rate_per_s: rate(actions),
+    decision_rate_per_s: rate(rounds),
+    latency_us: {
+      first_token: latencyStats(state.samples.firstToken),
+      first_action: latencyStats(state.samples.firstAction),
+      device_commit: latencyStats(state.samples.deviceCommit),
+    },
+  };
+}
+
+function summary(state, dropped) {
+  const inflight = new Map();
+  for (const ref of state.openRounds.values()) {
+    if (!ref) continue;
+    const key = triggerKey(ref);
+    inflight.set(key, (inflight.get(key) || 0) + 1);
+  }
+  const triggers = [...state.triggers.values()]
+    .map((view) => {
+      const copy = Object.assign({}, view, {
+        inflight: inflight.get(view.id) || 0,
+      });
+      delete copy.id;
+      return copy;
+    })
+    .sort(
+      (a, b) =>
+        a.slot - b.slot || a.generation - b.generation || a.kernel - b.kernel,
+    );
+  const feeds = [...state.feeds.values()].sort((a, b) =>
+    a.feed < b.feed ? -1 : a.feed > b.feed ? 1 : 0,
+  );
+  const frames = {
+    captured: 0,
+    dropped: 0,
+    selected: 0,
+    missing: 0,
+    actual_fps: 0,
+    last_drop_reason: state.frameDropReason,
+    feeds: [],
+  };
+  for (const feed of feeds) {
+    const fps = actualFps(feed.captured, feed.first_us, feed.last_us);
+    frames.captured += feed.captured;
+    frames.dropped += feed.dropped;
+    frames.selected += feed.selected;
+    frames.missing += feed.missing;
+    frames.actual_fps += fps;
+    frames.feeds.push({
+      feed: feed.feed,
+      captured: feed.captured,
+      dropped: feed.dropped,
+      selected: feed.selected,
+      missing: feed.missing,
+      first_us: feed.first_us,
+      last_us: feed.last_us,
+      actual_fps: fps,
+      drop_reason: feed.drop_reason,
+    });
+  }
+  // Insertion order first, then a stable sort by identity, so entries that
+  // share an identity keep their queue order.
+  const active = state.programOrder
+    .map((key) => state.programs.get(key))
+    .filter(Boolean)
+    .sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+  return {
+    seq: state.seq,
+    at_us: state.lastAtUs,
+    first_at_us: state.firstAtUs,
+    last_at_us: state.lastAtUs,
+    wall_us: wallUs(state),
+    dropped: dropped || 0,
+    gaps: state.gaps,
+    counts: Object.assign({}, state.counts, {
+      triggers: state.triggers.size,
+    }),
+    triggers,
+    rounds: state.roundOrder
+      .map((id) => state.rounds.get(id))
+      .filter(Boolean),
+    effects: state.effectOrder
+      .map((key) => state.effects.get(key))
+      .filter(Boolean),
+    grants: [...state.grants],
+    config_changes: [...state.configChanges],
+    admission: {
+      waits: state.admission.waits,
+      denied: state.admission.denied,
+      total_wait_us: state.admission.totalWaitUs,
+      max_wait_us: state.admission.maxWaitUs,
+      last_reason: state.admission.lastReason,
+      recent: [...state.admissionRecent],
+    },
+    frames,
+    programs: {
+      queue_depth: active.filter((view) => view.state === "enqueued").length,
+      running: active.filter((view) => view.state === "running").length,
+      active,
+      recent: [...state.programRecent],
+    },
+    cancellations: [...state.cancellations],
+    estop: Object.assign({}, state.estop),
+    metrics: metrics(state),
+  };
+}
+
+function escapeHtml(value) {
+  return String(value === null || value === undefined ? "" : value)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+function cell(value) {
+  if (value === null || value === undefined || value === "") return "—";
+  return escapeHtml(value);
+}
+
+function fmtUs(us) {
+  if (us === null || us === undefined || !Number.isFinite(us)) return "—";
+  if (us < 1000) return `${us} µs`;
+  if (us < 1e6) return `${(us / 1000).toFixed(1)} ms`;
+  return `${(us / 1e6).toFixed(2)} s`;
+}
+
+function fmtDelta(from, to) {
+  if (from === null || to === null || from === undefined || to === undefined) {
+    return "—";
+  }
+  return fmtUs(Math.max(0, to - from));
+}
+
+function fmtRate(value) {
+  return typeof value === "number" && Number.isFinite(value)
+    ? value.toFixed(2)
+    : "—";
+}
+
+function table(head, rows) {
+  const headHtml = head.map((title) => `<th>${escapeHtml(title)}</th>`).join("");
+  const bodyHtml = rows.length
+    ? rows
+        .map((row) => `<tr>${row.map((value) => `<td>${value}</td>`).join("")}</tr>`)
+        .join("")
+    : `<tr><td colspan="${head.length}" class="muted">暂无记录</td></tr>`;
+  return `<table><thead><tr>${headHtml}</tr></thead><tbody>${bodyHtml}</tbody></table>`;
+}
+
+function renderMetrics(sum) {
+  const m = sum.metrics;
+  const inflight = sum.triggers.reduce((total, trigger) => total + trigger.inflight, 0);
+  const cards = [
+    [
+      "操作频率",
+      fmtRate(m.action_rate_per_s),
+      "次/秒",
+      `${m.actions} 次成功提交的点击与填入`,
+    ],
+    [
+      "决策频率",
+      fmtRate(m.decision_rate_per_s),
+      "Hz",
+      `${m.rounds} 轮 · 墙钟 ${fmtUs(m.wall_us)}`,
+    ],
+    [
+      "首 token P50",
+      fmtUs(m.latency_us.first_token.p50),
+      "",
+      `${m.latency_us.first_token.count} 个样本`,
+    ],
+    [
+      "首动作 P50",
+      fmtUs(m.latency_us.first_action.p50),
+      "",
+      `${m.latency_us.first_action.count} 个样本`,
+    ],
+    [
+      "设备提交 P50",
+      fmtUs(m.latency_us.device_commit.p50),
+      "",
+      `${m.latency_us.device_commit.count} 个样本`,
+    ],
+    [
+      "在途 / 事件",
+      `${inflight} / ${sum.counts.events}`,
+      "",
+      `序号 ${sum.seq} · 丢弃 ${sum.dropped} · 缺口 ${sum.gaps}`,
+    ],
+  ];
+  return cards
+    .map(
+      ([title, value, unit, hint]) =>
+        `<div class="box"><div>${escapeHtml(title)}</div><div class="num">${escapeHtml(value)}<span class="unit">${escapeHtml(unit)}</span></div><p>${escapeHtml(hint)}</p></div>`,
+    )
+    .join("");
+}
+
+function renderLatency(sum) {
+  const series = [
+    ["首 token", sum.metrics.latency_us.first_token],
+    ["首动作", sum.metrics.latency_us.first_action],
+    ["设备提交", sum.metrics.latency_us.device_commit],
+  ];
+  return table(
+    ["分段", "样本", "最小", "P50", "P90", "P99", "最大"],
+    series.map(([name, stats]) => [
+      escapeHtml(name),
+      String(stats.count),
+      fmtUs(stats.min),
+      fmtUs(stats.p50),
+      fmtUs(stats.p90),
+      fmtUs(stats.p99),
+      fmtUs(stats.max),
+    ]),
+  );
+}
+
+function renderTriggers(sum) {
+  return table(
+    [
+      "Trigger",
+      "状态",
+      "配置版本",
+      "下次到期 µs",
+      "在途",
+      "发射",
+      "预卷",
+      "轮次",
+      "来源",
+      "结束原因",
+      "更新 µs",
+    ],
+    sum.triggers.map((trigger) => [
+      escapeHtml(trigger.label),
+      cell(trigger.status),
+      cell(trigger.config_version),
+      cell(trigger.next_due_us),
+      String(trigger.inflight),
+      String(trigger.fires),
+      String(trigger.pre_rolls),
+      String(trigger.rounds),
+      cell(trigger.source),
+      cell(trigger.finish_reason ?? trigger.last_error),
+      String(trigger.updated_at_us),
+    ]),
+  );
+}
+
+function renderRounds(sum) {
+  return table(
+    [
+      "轮",
+      "Trigger",
+      "目标",
+      "开始 µs",
+      "组装",
+      "首 token",
+      "首动作",
+      "提交",
+      "结束",
+      "分支",
+      "效果",
+      "结果",
+    ],
+    sum.rounds.map((round) => [
+      String(round.round),
+      cell(round.trigger),
+      cell(round.target),
+      cell(round.started_us),
+      fmtDelta(round.started_us, round.assembled_us),
+      fmtDelta(round.started_us, round.first_token_us),
+      fmtDelta(round.started_us, round.first_action_us),
+      fmtDelta(round.started_us, round.committed_us),
+      fmtDelta(round.started_us, round.finished_us ?? round.aborted_us),
+      cell(round.branch),
+      String(round.effects),
+      round.abort_reason
+        ? `中止：${escapeHtml(round.abort_reason)}`
+        : cell(round.outcome),
+    ]),
+  );
+}
+
+function renderEffects(sum) {
+  const branches = new Map();
+  for (const round of sum.rounds || []) branches.set(round.round, round.branch);
+  const stream = (value) =>
+    Array.isArray(value) && value.length === 2 ? `${value[0]}:${value[1]}` : null;
+  return table(
+    [
+      "效果",
+      "轮",
+      "Trigger",
+      "分支",
+      "归属",
+      "root→parent",
+      "调用",
+      "步骤",
+      "stream",
+      "step ticket",
+      "设备 ticket",
+      "动作",
+      "状态",
+      "排队",
+      "派发",
+      "提交",
+      "原因",
+    ],
+    sum.effects.map((effect) => {
+      const ownerRound = effect.round ?? effect.parent_round;
+      const ownership =
+        effect.derived === true
+          ? "派生"
+          : effect.origin === "unattributed" || effect.origin === null
+            ? "未归属"
+            : "直属";
+      return [
+        escapeHtml(effect.key),
+        cell(effect.round),
+        cell(effect.trigger),
+        ownerRound === null || ownerRound === undefined ? "—" : cell(branches.get(ownerRound)),
+        ownership,
+        effect.root_round === null || effect.root_round === undefined
+          ? "—"
+          : `${effect.root_round}→${effect.parent_round === null || effect.parent_round === undefined ? "—" : effect.parent_round}`,
+        cell(effect.invocation),
+        cell(effect.step),
+        cell(stream(effect.stream)),
+        cell(effect.step_ticket),
+        cell(effect.ticket),
+        cell(effect.op),
+        cell(effect.status),
+        cell(effect.queued_us),
+        fmtDelta(effect.queued_us, effect.dispatched_us),
+        fmtDelta(effect.dispatched_us, effect.settled_us),
+        cell(effect.reason),
+      ];
+    }),
+  );
+}
+
+function renderFrames(sum) {
+  const frames = sum.frames;
+  const rows = frames.feeds.map((feed) => [
+    escapeHtml(feed.feed),
+    String(feed.captured),
+    String(feed.dropped),
+    String(feed.selected),
+    String(feed.missing),
+    fmtRate(feed.actual_fps),
+    cell(feed.drop_reason),
+  ]);
+  rows.push([
+    "<b>合计</b>",
+    `<b>${frames.captured}</b>`,
+    `<b>${frames.dropped}</b>`,
+    `<b>${frames.selected}</b>`,
+    `<b>${frames.missing}</b>`,
+    `<b>${fmtRate(frames.actual_fps)}</b>`,
+    `<b>${cell(frames.last_drop_reason)}</b>`,
+  ]);
+  return table(
+    ["Feed", "采集", "丢弃", "选中", "缺帧", "实际帧率", "丢帧原因"],
+    rows,
+  );
+}
+
+function renderGrants(sum) {
+  return table(
+    ["时刻 µs", "Trigger", "持有者", "动词", "路径", "级别", "动作", "来源", "级联"],
+    sum.grants.map((grant) => [
+      String(grant.at_us),
+      cell(grant.trigger),
+      cell(grant.holder),
+      cell(grant.verb),
+      cell(grant.path),
+      cell(grant.level),
+      cell(grant.action),
+      cell(grant.source),
+      grant.cascaded ? "是" : "否",
+    ]),
+  );
+}
+
+function renderConfigChanges(sum, options) {
+  const raw = Boolean(options && options.raw);
+  return table(
+    ["时刻 µs", "Trigger", "版本", "操作者", "字段", "变更前", "变更后"],
+    sum.config_changes.flatMap((change) =>
+      (change.changes.length ? change.changes : [null]).map((field) => [
+        String(change.at_us),
+        cell(change.trigger),
+        cell(change.version),
+        cell(change.actor),
+        field ? escapeHtml(field.path) : "—",
+        !field ? "—" : raw ? escapeHtml(JSON.stringify(field.before ?? null)) : "已隐藏",
+        !field ? "—" : raw ? escapeHtml(JSON.stringify(field.after ?? null)) : "已隐藏",
+      ]),
+    ),
+  );
+}
+
+function renderAdmission(sum) {
+  const admission = sum.admission;
+  const head =
+    `<p>等待 ${admission.waits} 次 · 拒绝 ${admission.denied} 次 · 累计 ${fmtUs(admission.total_wait_us)} · 最长 ${fmtUs(admission.max_wait_us)} · 最近原因 ${cell(admission.last_reason)}</p>`;
+  return (
+    head +
+    table(
+      ["时刻 µs", "类型", "原因", "等待", "轮", "Trigger"],
+      admission.recent.map((record) => [
+        String(record.at_us),
+        cell(record.kind),
+        cell(record.reason),
+        fmtUs(record.waited_us),
+        cell(record.round),
+        cell(record.trigger),
+      ]),
+    )
+  );
+}
+
+function renderPrograms(sum) {
+  const programs = sum.programs;
+  const head = `<p>排队 ${programs.queue_depth} · 运行 ${programs.running} · 最近结束 ${programs.recent.length}</p>`;
+  const rows = [
+    ...programs.active.map((view) => ({ view, active: true })),
+    ...programs.recent.map((view) => ({ view, active: false })),
+  ].map(({ view, active }) => [
+    escapeHtml(view.key),
+    cell(view.state),
+    cell(view.round),
+    cell(view.trigger),
+    cell(view.enqueued_us),
+    fmtDelta(view.enqueued_us, view.started_us),
+    fmtDelta(view.started_us, view.finished_us),
+    cell(view.reason ?? view.status),
+    active ? "在队" : "已结束",
+  ]);
+  return (
+    head +
+    table(
+      ["程序::函数", "状态", "轮", "Trigger", "入队 µs", "等待", "运行", "结果", "队列"],
+      rows,
+    )
+  );
+}
+
+function renderCancellations(sum) {
+  return table(
+    ["时刻 µs", "范围", "标识", "原因", "Trigger"],
+    sum.cancellations.map((item) => [
+      String(item.at_us),
+      cell(item.scope),
+      cell(item.id),
+      cell(item.reason),
+      cell(item.trigger),
+    ]),
+  );
+}
+
+function renderEstop(sum) {
+  const estop = sum.estop;
+  if (!estop.count) return "<p>本轮没有紧急停止记录。</p>";
+  return (
+    `<p>共 ${estop.count} 次 · 最近 ${cell(estop.last_at_us)} µs</p>` +
+    `<p>来源 ${cell(estop.last_source)} · 原因 ${cell(estop.last_reason)}</p>`
+  );
+}
+
+function renderEvents(events, limit, options) {
+  const raw = Boolean(options && options.raw);
+  const rows = (events || []).slice(-(limit || 200)).map((event) => {
+    const ref = event.trigger;
+    const data = event.data && typeof event.data === "object" ? event.data : {};
+    const compact = JSON.stringify(data);
+    const row = [
+      String(event.seq),
+      String(event.at_us),
+      escapeHtml(event.kind),
+      ref ? escapeHtml(triggerLabel(ref)) : "—",
+      event.round === null || event.round === undefined ? "—" : String(event.round),
+    ];
+    if (raw) {
+      row.push(escapeHtml(compact.length > 160 ? `${compact.slice(0, 160)}…` : compact));
+    }
+    return row;
+  });
+  const head = ["序号", "时刻 µs", "kind", "Trigger", "轮"];
+  if (raw) head.push("data");
+  return table(head, rows);
+}
+
+function renderPanel(sum, events, options) {
+  return [
+    renderMetrics(sum),
+    renderTriggers(sum),
+    renderRounds(sum),
+    renderEffects(sum),
+    renderFrames(sum),
+    renderLatency(sum),
+    renderGrants(sum),
+    renderConfigChanges(sum, options),
+    renderAdmission(sum),
+    renderPrograms(sum),
+    renderCancellations(sum),
+    renderEstop(sum),
+    renderEvents(events || [], 200, options),
+  ].join("\n");
+}
+
+function boot() {
+  if (typeof document === "undefined") return;
+  const anchor = document.getElementById("metrics");
+  if (!anchor) return;
+  let state = createProjection();
+  let recent = [];
+  let cursor = 0;
+  let dropped = 0;
+  let paused = false;
+  let raw = false;
+  const el = (id) => document.getElementById(id);
+  const setState = (message, kind) => {
+    const node = el("state");
+    node.textContent = message;
+    node.dataset.kind = kind || "ok";
+  };
+  const options = () => ({ raw });
+
+  function render(host) {
+    const local = summary(state, dropped);
+    const useHost = Boolean(host) && (dropped > 0 || local.gaps > 0 || host.seq > local.seq);
+    const view = useHost ? host : local;
+    el("metrics").innerHTML = renderMetrics(view);
+    el("triggers").innerHTML = renderTriggers(view);
+    el("rounds").innerHTML = renderRounds(view);
+    el("effects").innerHTML = renderEffects(view);
+    el("frames").innerHTML = renderFrames(view);
+    el("latency").innerHTML = renderLatency(view);
+    el("grants").innerHTML = renderGrants(view);
+    el("changes").innerHTML = renderConfigChanges(view, options());
+    el("admission").innerHTML = renderAdmission(view);
+    el("programs").innerHTML = renderPrograms(view);
+    el("cancellations").innerHTML = renderCancellations(view);
+    el("estop-state").innerHTML = renderEstop(view);
+    el("events").innerHTML = renderEvents(recent, 200, options());
+    el("sub").textContent =
+      `序号 ${view.seq} · 墙钟 ${fmtUs(view.wall_us)} · ${view.counts.events} 个事件` +
+      (useHost ? " · 使用宿主汇总（事件缓冲已回卷）" : "") +
+      (raw ? " · 显示原始数据" : "");
+    el("foot").textContent =
+      "每 1 秒轮询 /summary 与 /events · 仅本机回环 · 面板不调用模型、不控制设备、不提供 Reset";
+  }
+
+  async function poll() {
+    if (paused) return;
+    const summaryQuery = raw ? "?raw=1" : "";
+    const eventsQuery = raw ? "&raw=1" : "";
+    try {
+      const [summaryRes, eventsRes] = await Promise.all([
+        fetch(`/summary${summaryQuery}`, { cache: "no-store" }),
+        fetch(`/events?since=${cursor}${eventsQuery}`, { cache: "no-store" }),
+      ]);
+      if (!summaryRes.ok || !eventsRes.ok) {
+        throw new Error("panel request failed");
+      }
+      const host = await summaryRes.json();
+      const batch = await eventsRes.json();
+      const events = Array.isArray(batch.events) ? batch.events : [];
+      if (events.length && events[0].seq > cursor + 1) {
+        state.gaps += events[0].seq - cursor - 1;
+      }
+      for (const event of events) {
+        applyEvent(state, event);
+        recent.push(event);
+      }
+      while (recent.length > 200) recent.shift();
+      if (typeof batch.latest === "number") {
+        cursor = Math.max(cursor, batch.latest);
+      }
+      if (typeof batch.dropped === "number") dropped = batch.dropped;
+      render(host);
+      setState("已连接", "ok");
+    } catch (error) {
+      setState("连接中断，正在重试", "bad");
+    }
+  }
+
+  async function estop() {
+    const button = el("estop");
+    button.disabled = true;
+    try {
+      const res = await fetch("/estop", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-HRt-Estop": "1" },
+        body: JSON.stringify({ reason: "panel" }),
+      });
+      setState(
+        res.ok ? "已请求紧急停止" : "紧急停止被拒绝",
+        res.ok ? "warn" : "bad",
+      );
+    } catch (error) {
+      setState("紧急停止请求失败", "bad");
+    } finally {
+      button.disabled = false;
+      poll();
+    }
+  }
+
+  el("estop").onclick = estop;
+  el("pause").onclick = () => {
+    paused = !paused;
+    el("pause").textContent = paused ? "继续刷新" : "暂停刷新";
+    if (paused) setState("已暂停", "warn");
+    else poll();
+  };
+  el("refresh").onclick = poll;
+  el("raw").onchange = (event) => {
+    // Raw payloads may carry model output and page text, so they are fetched
+    // only while the toggle is on; the client view restarts from scratch.
+    raw = Boolean(event && event.target && event.target.checked);
+    state = createProjection();
+    recent = [];
+    cursor = 0;
+    dropped = 0;
+    poll();
+  };
+  poll();
+  setInterval(poll, 1000);
+}
+
+const api = {
+  KINDS,
+  ACTION_OPS,
+  DEFAULT_LIMITS,
+  createProjection,
+  applyEvent,
+  project,
+  summary,
+  metrics,
+  percentile,
+  actualFps,
+  wallUs,
+  triggerKey,
+  triggerLabel,
+  escapeHtml,
+  fmtUs,
+  fmtDelta,
+  renderMetrics,
+  renderLatency,
+  renderTriggers,
+  renderRounds,
+  renderEffects,
+  renderFrames,
+  renderGrants,
+  renderConfigChanges,
+  renderAdmission,
+  renderPrograms,
+  renderCancellations,
+  renderEstop,
+  renderEvents,
+  renderPanel,
+  boot,
+};
+
+if (typeof document !== "undefined") boot();
+</script>
+  </body>
+</html>
