@@ -1135,12 +1135,10 @@ fn direct_macro_uncertain_marker_is_per_invocation_for_concurrent_same_trigger()
     rig.device.script([ActScript::uncertain("first invocation lost its receipt")]);
     assert_eq!(rig.start_delivery("r2"), 1);
     assert_eq!(rig.start_delivery("r2"), 1, "two invocations are live under max_inflight=4");
-    for _ in 0..100 {
-        rig.step();
-        if rig.events("macro.invoked").len() >= 2 && rig.device.held() >= 1 {
-            break;
-        }
-    }
+    // HID receipts arrive on another thread. Do not advance the virtual clock
+    // in a tight loop while that worker is still waiting for a timeslice.
+    assert!(rig.until(|rig| rig.events("macro.invoked").len() >= 2 && rig.device.held() >= 1),
+        "both invocations started and A is waiting on the device");
     let invoked = rig.events("macro.invoked");
     assert_eq!(invoked.len(), 2, "both invocations started: {:?}", rig.host.bus().snapshot(0).into_iter().map(|e| (e.kind.as_str().to_owned(), e.data)).collect::<Vec<_>>());
     assert!(invoked.iter().all(|e| e.data["direct"] == true));
@@ -1150,22 +1148,13 @@ fn direct_macro_uncertain_marker_is_per_invocation_for_concurrent_same_trigger()
     assert_eq!(rig.events("macro.finished").len(), 0);
     // Release A's uncertain receipt; the hid lane serializes B's act next.
     rig.device.start_acts();
-    for _ in 0..100 {
-        rig.step();
-        if rig.acts().len() >= 2 {
-            break;
-        }
-    }
+    assert!(rig.until(|rig| rig.acts().len() >= 2 && rig.device.held() >= 1),
+        "B must reach the device and hold its own receipt after A releases");
     assert_eq!(rig.acts().len(), 2, "each invocation reached the device once");
     assert_eq!(rig.device.held(), 1, "B waits for its own applied receipt");
     rig.device.hold_acts(false);
     rig.device.start_acts();
-    for _ in 0..200 {
-        rig.step();
-        if rig.events("macro.finished").len() >= 2 {
-            break;
-        }
-    }
+    rig.wait_for_macro_finished(2);
     let finished = rig.events("macro.finished");
     assert_eq!(finished.len(), 2, "both invocations finished: {:?}", rig.host.bus().snapshot(0).into_iter().map(|e| (e.kind.as_str().to_owned(), e.data)).collect::<Vec<_>>());
     let a = finished.iter().find(|e| e.data["kind"] == "failed").expect("A failed on a truly uncertain receipt");
