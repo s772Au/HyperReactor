@@ -2308,3 +2308,181 @@ pub fn intent_name(intent: &Intent) -> &'static str {
         IntentKind::Renew => "renew",
     }
 }
+
+#[cfg(test)]
+mod errb_handoff_fault_tests {
+    use super::*;
+    use crate::contract::{TriggerConfig, config::{BlockKind, BlockSpec, ExternalSpec, Protocol, RenewMode, SourceKind, TargetKind}};
+    use crate::host::{Host, HostDeps, ManualClock, config::HostConfig, testing::{RecordingDevice, RecordingOutput}};
+    use crate::obs::{EventKind, ObsEvent};
+    use crate::security::{Mode, Policy, Rule};
+    use crate::transport::{TransportEvent, testing::{ScriptedTransport, Step}};
+    use crate::triggers::Event;
+    use crate::{Handle, Rights, Ring, State};
+    use std::{sync::Arc, thread, time::Duration};
+
+    const NOW: u64 = 1_000_000;
+    const NEW_SELF: &str = r#"new self {"source":{"kind":"periodic","period_ms":1000,"first_ms":null,"at_ms":null,"condition":null,"signal":null,"external":null},"limits":{"budget":{"rpm_class":"reserved"}},"input":{"blocks":[{"kind":"text","text":"new child"}]}}"#;
+
+    fn open_policy() -> Policy {
+        let mut policy = Policy::default();
+        for rule in [Rule::TargetIdentity, Rule::HitTestMissing, Rule::HitTestFailed, Rule::UnidentifiedTarget] {
+            policy.set(rule, Mode::Off);
+        }
+        policy
+    }
+
+    fn model() -> TriggerConfig {
+        let mut config = TriggerConfig::default();
+        config.source.kind = SourceKind::External;
+        config.source.external = Some(ExternalSpec { channel: "errb".to_owned() });
+        config.target.kind = TargetKind::Llm;
+        config.inference.protocol = Protocol::Functions;
+        config.input.blocks = vec![BlockSpec { kind: BlockKind::Text, text: "stage children".to_owned(), ..Default::default() }];
+        config.input.tools.core = true;
+        config.limits.max_fires = Some(100);
+        config.limits.expires_at_us = Some(9_000_000_000_000_000);
+        config.lifecycle.renew_mode = RenewMode::Explicit;
+        config
+    }
+
+    fn completed() -> Step { Step::Event(TransportEvent::Completed { usage: None }) }
+    fn text(delta: &str) -> Step { Step::Event(TransportEvent::TextDelta(delta.to_owned())) }
+    fn tg_sleep(call_id: &str, delay: u64) -> Step {
+        Step::Event(TransportEvent::FunctionArgsDone { call_id: call_id.to_owned(), name: "tg".to_owned(), arguments: json!({"cmd": format!("sleep {delay}")}).to_string() })
+    }
+    fn tg_line(call_id: &str, cmd: &str) -> Step {
+        Step::Event(TransportEvent::FunctionArgsDone { call_id: call_id.to_owned(), name: "tg".to_owned(), arguments: json!({"cmd": cmd}).to_string() })
+    }
+
+    struct Rig { host: Host, transport: ScriptedTransport, now: u64 }
+    impl Rig {
+        fn new(scripts: Vec<Vec<Step>>) -> Self {
+            let mut config = HostConfig::default();
+            config.security.policy = open_policy();
+            let transport = ScriptedTransport::new(scripts);
+            let mut deps = HostDeps::new(Arc::new(RecordingDevice::default()));
+            deps.model = Some(Arc::new(transport.clone()));
+            deps.output = Arc::new(RecordingOutput::new());
+            deps.clock = Arc::new(ManualClock::new(NOW));
+            Self { host: Host::new(config, deps), transport, now: NOW }
+        }
+        fn parent(&mut self) -> Handle {
+            self.host.register(0, Ring::System, Rights::ALL, Arc::new(model()), self.now).unwrap()
+        }
+        fn settle(&mut self, now: u64) {
+            for _ in 0..4000 {
+                self.host.step(now);
+                if self.host.rounds().is_empty() && self.host.llm_rounds().is_empty() { return; }
+                thread::sleep(Duration::from_micros(200));
+            }
+            panic!("host did not become idle at {now}");
+        }
+        fn events(&self, kind: &EventKind) -> Vec<ObsEvent> {
+            self.host.bus().snapshot(0).into_iter().filter(|event| &event.kind == kind).collect()
+        }
+        fn deliver(&mut self) -> usize {
+            self.host.deliver(Event::ExternalChannel { channel: "errb".to_owned() }, self.now)
+        }
+    }
+
+    fn checkpoint_count(host: &Host) -> i64 {
+        let location = host.archive().location().expect("wired archive");
+        rusqlite::Connection::open(location).unwrap().query_row("SELECT count(*) FROM checkpoints", [], |row| row.get(0)).unwrap()
+    }
+
+    #[test]
+    fn handoff_err_after_preflight_retires_new_and_sleep_children_without_touching_archive() {
+        let mut rig = Rig::new(vec![vec![
+            tg_line("c1", NEW_SELF),
+            tg_sleep("c2", 800),
+            text("FAILED_PARENT_OUTPUT"),
+            completed(),
+        ]]);
+        let parent = rig.parent();
+        let old_point = rig.host.kernel().slots[parent.slot].recipe.as_ref().expect("parent recipe").point.clone();
+        let head_before = rig.host.archive().head(Some(parent));
+        let pending_before = rig.host.archive().pending_points();
+        let checkpoints_before = checkpoint_count(&rig.host);
+        assert!(rig.host.archive().commit_ready().is_ok(), "the real preflight accepts before injection");
+        crate::archive_host::fail_next_archive_handoff_once();
+        assert_eq!(rig.deliver(), 1, "parent starts and enters its model round");
+        rig.settle(NOW);
+        assert_eq!(rig.transport.requests().len(), 1, "the round reached completion and handoff");
+        let committed = rig.events(&EventKind::RoundCommitted);
+        let aborted = rig.events(&EventKind::RoundAborted);
+        assert_eq!(committed.len(), 0, "the handoff-refused round is never RoundCommitted: {committed:?}");
+        assert_eq!(aborted.len(), 1, "the handoff refusal aborts the round explicitly: {aborted:?}");
+        let reason = aborted[0].data["reason"].as_str().unwrap_or_default();
+        assert!(reason.contains("archive commit failed") && reason.contains("injected archive handoff failure"), "refusal is the injected post-preflight handoff error: {reason}");
+        assert_eq!(rig.host.archive().head(Some(parent)), head_before, "failed handoff changes no mapped head");
+        assert_eq!(rig.host.archive().pending_points(), pending_before, "failed handoff enqueues no pending recovery point");
+        assert_eq!(checkpoint_count(&rig.host), checkpoints_before, "failed handoff writes no checkpoint row");
+        assert_eq!(rig.host.kernel().slots[parent.slot].active, 0, "the failed round releases its parent in-flight slot");
+        let kernel = rig.host.kernel();
+        let mut staged_children = 0usize;
+        for (slot, child) in kernel.slots.iter().enumerate() {
+            if slot == parent.slot || child.recipe.is_none() { continue; }
+            staged_children += 1;
+            assert!(child.generation > 0, "child slot {slot} was really installed as deferred new/sleep (generation={})", child.generation);
+            assert!(child.state == State::Vacant, "child slot {slot} is retired after Err-B");
+            assert!(child.awaiting.is_none(), "child slot {slot} no longer awaits the failed turn");
+            assert!(!child.awaiting_commit_only, "sleep waiting flag cleared too");
+            assert!(!child.rights.contains(Rights::FIRE), "retired child cannot fire");
+            let point = &child.recipe.as_ref().unwrap().point;
+            assert!(Arc::ptr_eq(point, &old_point), "child slot {slot} keeps its old seed prefix, not the unarchived branch point");
+            assert!(point.parent().is_none(), "unarchived point would carry the old point as parent; retired child does not");
+        }
+        assert_eq!(staged_children, 2, "both deferred commands installed retired child slots");
+        assert_eq!(rig.transport.requests().len(), 1, "retired staged children start no model round");
+    }
+
+    #[test]
+    fn handoff_err_releases_new_parent_slot_and_a_later_delivery_commits() {
+        let mut rig = Rig::new(vec![
+            vec![tg_line("c1", NEW_SELF), text("FAILED_PARENT_OUTPUT"), completed()],
+            vec![text("SECOND_DELIVERY_OUTPUT"), completed()],
+        ]);
+        let parent = rig.parent();
+        let old_point = rig.host.kernel().slots[parent.slot].recipe.as_ref().expect("parent recipe").point.clone();
+        let head_before = rig.host.archive().head(Some(parent));
+        let pending_before = rig.host.archive().pending_points();
+        let checkpoints_before = checkpoint_count(&rig.host);
+        assert!(rig.host.archive().commit_ready().is_ok(), "the real preflight accepts before injection");
+        crate::archive_host::fail_next_archive_handoff_once();
+        assert_eq!(rig.deliver(), 1, "first delivery starts the round");
+        rig.settle(NOW);
+        assert_eq!(rig.transport.requests().len(), 1);
+        assert_eq!(rig.events(&EventKind::RoundCommitted).len(), 0, "failed handoff never commits");
+        assert_eq!(rig.events(&EventKind::RoundAborted).len(), 1);
+        let reason = rig.events(&EventKind::RoundAborted)[0].data["reason"].as_str().unwrap_or_default().to_owned();
+        assert!(reason.contains("injected archive handoff failure"), "{reason}");
+        assert_eq!(rig.host.archive().head(Some(parent)), head_before);
+        assert_eq!(rig.host.archive().pending_points(), pending_before);
+        assert_eq!(checkpoint_count(&rig.host), checkpoints_before);
+        assert_eq!(rig.host.kernel().slots[parent.slot].active, 0, "first parent slot released");
+        let child = rig.host.kernel().slots.iter().enumerate().find(|(slot, child)| *slot != parent.slot && child.recipe.is_some()).expect("the new child was installed deferred").1;
+        assert!(child.generation > 0, "the new child was installed deferred");
+        assert!(child.state == State::Vacant && child.awaiting.is_none() && !child.rights.contains(Rights::FIRE), "deferred new child retired on Err-B");
+        assert!(Arc::ptr_eq(&child.recipe.as_ref().unwrap().point, &old_point), "child never points to the unarchived branch");
+        // The one-shot failure was consumed by the first handoff. The same parent
+        // must be able to start a new round; only this delivery may commit.
+        assert_eq!(rig.deliver(), 1, "the Err-B round released its in-flight slot for a later delivery");
+        rig.settle(NOW);
+        assert!(rig.transport.requests().len() >= 2, "the later delivery reaches the transport (started={})", rig.transport.requests().len());
+        assert_eq!(rig.events(&EventKind::RoundCommitted).len(), 1, "the retry commit is observed even if a later maintenance/grace round starts");
+        let all_aborts = rig.events(&EventKind::RoundAborted);
+        assert_eq!(all_aborts.iter().filter(|event| event.data["reason"].as_str().unwrap_or_default().contains("injected archive handoff failure")).count(), 1, "the injected refusal aborts exactly one round");
+        assert_eq!(rig.events(&EventKind::RoundCommitted).len(), 1, "only the accepted later delivery emits RoundCommitted");
+        let mut head_after = None;
+        for _ in 0..400 {
+            rig.host.step(NOW);
+            if let Some(head) = rig.host.archive().head(Some(parent)) { head_after = Some(head); break; }
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert!(head_after.is_some(), "the successful later delivery publishes an archived head");
+        assert_ne!(head_after, head_before, "only the accepted later point advances the head");
+        assert!(checkpoint_count(&rig.host) > checkpoints_before, "only the accepted later delivery adds a checkpoint");
+        assert!(rig.transport.requests().len() >= 2, "the successful retry happened with no child-owned round required");
+    }
+}
