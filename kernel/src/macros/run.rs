@@ -1420,6 +1420,26 @@ impl MacroRunner {
         )
     }
 
+    /// The host may sleep on external events only if they cover all
+    /// running steps and there is no local successor to start.
+    pub(crate) fn waiting_for_steps(&self, id: InvocationId, count: usize) -> bool {
+        let Some(inv) = self.invocations.get(&id) else {
+            return false;
+        };
+        if inv.outcome.is_some() || inv.cancel_reason().is_some() {
+            return false;
+        }
+        let mut running = 0;
+        for (index, status) in inv.statuses.iter().enumerate() {
+            if matches!(status, StepStatus::Running) {
+                running += 1;
+            } else if inv.is_ready(index) {
+                return false;
+            }
+        }
+        running == count
+    }
+
     /// Every invocation, in creation order.
     pub fn invocations(&self) -> Vec<InvocationId> {
         let mut ids: Vec<InvocationId> = self.invocations.keys().copied().collect();

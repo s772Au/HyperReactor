@@ -32,7 +32,7 @@ use std::{
     collections::{HashSet, VecDeque},
     sync::{
         Arc,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
         mpsc::{Receiver, TryRecvError},
     },
 };
@@ -109,8 +109,54 @@ struct ModelLaunch {
 /// The receiving side of one in-flight macro model stream.
 struct PendingModelStream {
     receiver: Receiver<TransportEvent>,
+    backlog: Arc<AtomicUsize>,
     cancel: CancelToken,
     closed: Arc<AtomicBool>,
+}
+
+fn approval_revoked(runner: &crate::macros::MacroRunner, inv: &MacroInvocation) -> bool {
+    runner
+        .get(&inv.id, inv.version)
+        .is_some_and(|entry| entry.is_approval_revoked())
+}
+
+/// Wait only when every invocation is blocked on model events or
+/// a known pool refund. Other work retains its existing drive.
+pub(super) fn next_wake_us(host: &Host, now: u64) -> Option<u64> {
+    let soon = now.saturating_add(1);
+    let mut wake = None;
+    for inv in &host.macro_invocations {
+        if inv.pending_models.is_empty()
+            || !inv.effects.is_empty()
+            || !inv.calls.is_empty()
+            || approval_revoked(&host.macro_runner, inv)
+            || !host.macro_runner.waiting_for_steps(inv.invocation, inv.pending_models.len())
+        {
+            return Some(soon);
+        }
+        for model in &inv.pending_models {
+            if model.deadline_us <= now
+                || model.cancel.cancelled()
+                || !host.kernel().permits(inv.caller_source, model.rights | Rights::INFERENCE)
+            {
+                return Some(soon);
+            }
+            let mut due = model.deadline_us;
+            if let Some(stream) = &model.stream {
+                if stream.backlog.load(Ordering::SeqCst) != 0 || stream.closed.load(Ordering::SeqCst) {
+                    return Some(soon);
+                }
+            } else if let Some(refund) = host.kernel().admission.as_ref()
+                .and_then(|a| a.model_pool_refund(inv.caller_source, now))
+            {
+                due = due.min(refund);
+            } else {
+                return Some(soon);
+            }
+            wake = Some(wake.map_or(due, |at: u64| at.min(due)));
+        }
+    }
+    wake
 }
 
 /// The join keys a macro step acquired while it ran. Emitted on progress and
@@ -1689,7 +1735,7 @@ fn admit_pending_model(
     // last sender closes; the host only ever polls the receiver with
     // `try_recv`.
     let stop = host.stop_handle();
-    let (sink, receiver, _backlog, closed) = EventSink::new(move || stop.wake());
+    let (sink, receiver, backlog, closed) = EventSink::new(move || stop.wake());
     transport.stream_into(launch.http, cancel.clone(), sink);
     host.macro_model_requests = host.macro_model_requests.saturating_add(1);
     host.bus.emit(
@@ -1701,6 +1747,7 @@ fn admit_pending_model(
     );
     model.stream = Some(PendingModelStream {
         receiver,
+        backlog,
         cancel,
         closed,
     });
@@ -1801,7 +1848,11 @@ fn poll_pending_models(
             // bound is pending stream count * MODEL_EVENTS_PER_PASS.
             let mut drained = 0usize;
             while drained < MODEL_EVENTS_PER_PASS {
-                match stream.receiver.try_recv() {
+                let event = stream.receiver.try_recv();
+                if event.is_ok() {
+                    stream.backlog.fetch_sub(1, Ordering::SeqCst);
+                }
+                match event {
                     Ok(TransportEvent::TextDelta(delta)) => {
                         model.text.push_str(&delta);
                         drained += 1;
@@ -1829,15 +1880,10 @@ fn poll_pending_models(
                     Ok(_) => {
                         drained += 1;
                     }
-                    Err(TryRecvError::Empty) => {
-                        if stream.closed.load(Ordering::SeqCst) {
-                            result = Some(Err(StepError::Failed {
-                                detail: "the model step stream closed without a terminal event"
-                                    .to_owned(),
-                            }));
-                        }
-                        break;
-                    }
+                    // The sender could enqueue its terminal event and close
+                    // just after Empty. Only Disconnected proves the queue
+                    // is empty and no more events can arrive.
+                    Err(TryRecvError::Empty) => break,
                     Err(TryRecvError::Disconnected) => {
                         result = Some(Err(StepError::Failed {
                             detail: "the model step stream closed without a terminal event".to_owned(),
@@ -1926,10 +1972,7 @@ pub fn pump(host: &mut Host, now: u64) {
         .macro_invocations
         .iter()
         .filter(|inv| {
-            runner
-                .get(&inv.id, inv.version)
-                .is_some_and(|entry| entry.is_approval_revoked())
-                && runner.outcome(inv.invocation).is_none()
+            approval_revoked(&runner, inv) && runner.outcome(inv.invocation).is_none()
         })
         .map(|inv| inv.invocation)
         .collect();

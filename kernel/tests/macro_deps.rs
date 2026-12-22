@@ -1694,6 +1694,38 @@ fn timed_out_macro_keeps_pending_effect_attribution_until_the_late_receipt_drain
 // opposite (one Host::step blocked past the whole 500 ms budget); it is now a
 // normal test with the non-blocking assertions.
 #[test]
+fn idle_macro_stream_waits_for_events_or_its_deadline() {
+    let (mut rig, _t2) = standard_rig(registry(Arc::new(Mutex::new(Vec::new())), None));
+    define_model_macro(&mut rig, "think", "A", 500);
+    let _caller = invoke_symbol(&mut rig, "A");
+    assert!(rig.until(|rig| rig.requests().len() == 3));
+    let deadline = rig.events("macro.model.request")[0].data["deadline_us"].as_u64().unwrap();
+    let sink = rig.transport.sink(2);
+    rig.step();
+    assert_eq!(rig.host.next_wake_us(), Some(deadline), "quiet stream should sleep");
+    assert!(sink.send(TransportEvent::ReasoningDelta("r".to_owned())));
+    assert_eq!(rig.host.next_wake_us(), Some(rig.now + 1));
+    rig.step();
+    assert_eq!(rig.host.next_wake_us(), Some(deadline), "queue drained");
+
+    // More than one Host pass can drain. No later sender wake is
+    // needed to resume the remaining events.
+    for _ in 0..4096 {
+        assert!(sink.send(TransportEvent::ReasoningDelta(String::new())));
+    }
+    let backlog = sink.backlog();
+    rig.step();
+    assert!(backlog.load(std::sync::atomic::Ordering::SeqCst) > 0);
+    assert_eq!(rig.host.next_wake_us(), Some(rig.now + 1));
+    assert!(rig.until(|_| backlog.load(std::sync::atomic::Ordering::SeqCst) == 0));
+    assert_eq!(rig.host.next_wake_us(), Some(deadline));
+    assert!(sink.send(done()));
+    assert_eq!(rig.host.next_wake_us(), Some(rig.now + 1));
+    assert!(rig.until(|rig| !rig.events("macro.finished").is_empty()));
+    assert!(rig.now < deadline);
+}
+
+#[test]
 fn macro_model_step_is_nonblocking_and_times_out_at_its_absolute_deadline() {
     let (mut rig, _t2) = standard_rig(registry(Arc::new(Mutex::new(Vec::new())), None));
     define_model_macro(&mut rig, "think", "A", 500);
@@ -1825,6 +1857,9 @@ fn macro_model_slow_stream_keeps_periodic_trigger_and_host_steps_moving() {
         rig.until(|rig| rig.events("macro.model.request").len() == 1 && rig.requests().len() == 3),
         "macro model request started"
     );
+    rig.step();
+    let wake = rig.host.next_wake_us().expect("periodic timer remains armed");
+    assert!(wake > rig.now && wake <= rig.now + 50 * MS, "timer wake {wake}");
     let started = rig.events("macro.invoked")[0].data["started_us"]
         .as_u64()
         .expect("started_us");
@@ -2137,6 +2172,7 @@ fn revoking_a_macro_grant_cancels_its_pending_model_stream_and_late_events_are_i
         .id;
     rig.host.macro_runner_mut().revoke(None, grant).expect("host revokes the use grant");
     assert!(!token.is_cancelled(), "the runner decides on the next host pass");
+    assert_eq!(rig.host.next_wake_us(), Some(rig.now + 1), "revocation needs a pass");
     rig.step();
     assert!(token.is_cancelled(), "grant revocation cancels the pending model transport");
     let finished = rig.events("macro.finished");
@@ -2165,6 +2201,7 @@ fn revoking_the_callers_inference_right_stops_a_pending_macro_model_stream() {
     let sink = rig.transport.sink(2);
     let token = rig.transport.cancel(2);
     assert!(rig.host.kernel_mut().revoke(None, t2, Rights::INFERENCE, |_, _, _| true));
+    assert_eq!(rig.host.next_wake_us(), Some(rig.now + 1), "withdrawal needs a pass");
     rig.step();
     assert!(token.is_cancelled(), "losing inference cancels the pending model transport");
     let finished = rig.events("macro.finished");
@@ -2232,6 +2269,7 @@ fn withdrawing_high_risk_approval_stops_a_pending_macro_model_stream() {
     );
     let token = rig.transport.cancel(2);
     assert!(rig.host.macro_runner_mut().set_approver(Principal::Trigger(t0), false));
+    assert_eq!(rig.host.next_wake_us(), Some(rig.now + 1), "withdrawal needs a pass");
     rig.step();
     assert!(token.is_cancelled(), "approval withdrawal cancels the pending transport");
     let finished = rig.events("macro.finished");
@@ -2283,7 +2321,10 @@ fn macro_model_stream_failure_and_disconnect_settle_failed_macros_once() {
     );
     let second_sink_index = rig.requests().len() - 1;
     let _ = rig.transport.sink(second_sink_index).send(TransportEvent::TextDelta("half".to_owned()));
+    rig.step();
+    assert!(rig.host.next_wake_us().is_some_and(|at| at > rig.now + 1));
     rig.transport.drop_sink(second_sink_index);
+    assert_eq!(rig.host.next_wake_us(), Some(rig.now + 1), "closed with no queued events");
     rig.step();
     assert!(
         rig.until(|rig| rig.events("macro.finished").len() == 2),
@@ -2400,12 +2441,21 @@ fn macro_model_step_uses_the_shared_admission_ledger_without_a_second_round_lane
 
 #[test]
 fn macro_model_request_waits_for_shared_rpm_without_blocking_or_failing_early() {
+    check_shared_rpm(2);
+}
+
+#[test]
+fn pending_macro_model_rechecks_a_new_burst_without_charging_for_wake_queries() {
+    check_shared_rpm(3);
+}
+
+fn check_shared_rpm(hard_rpm: usize) {
     let log = Arc::new(Mutex::new(Vec::new()));
     let symbols = symbols_config(vec![(STATIC_CLICK, "x", "static click", json!({"click": {"x": 1, "y": 1}}))]);
     let mut rig = Rig::with_config(symbols, registry(log, None), |config| {
         config.concurrency.admission = Some(AdmissionConfig {
             base_rpm: 2,
-            hard_rpm: 2,
+            hard_rpm,
             voice_rpm: 0,
             concurrency: 2,
             voice_slots: 0,
@@ -2416,7 +2466,7 @@ fn macro_model_request_waits_for_shared_rpm_without_blocking_or_failing_early() 
     rig.register(0, Ring::Supervisor, ring1);
     let mut ring2 = model_trigger("r2", Protocol::Symbols, vec![STATIC_CLICK]);
     ring2.limits.max_fires = Some(1);
-    rig.register(1, Ring::Reactor, ring2);
+    let owner = rig.register(1, Ring::Reactor, ring2);
     // Both per-minute starts fit: one publishing round and one caller round.
     define_model_macro(&mut rig, "think", "A", 120_000);
     let caller = invoke_symbol(&mut rig, "A");
@@ -2438,9 +2488,18 @@ fn macro_model_request_waits_for_shared_rpm_without_blocking_or_failing_early() 
     assert!(rig.events("macro.finished").is_empty(), "the macro waits in its pending state instead of failing");
     assert_eq!(rig.host.kernel().admission_charges(), (2, 0), "a refused macro lane is not charged and not a Trigger admission denial");
     assert!(rig.transport.cancels.lock().unwrap().len() == 2, "no transport stream opened while quota is spent");
+    let refund = rig.host.next_wake_us().expect("the pool has a refund");
+    assert!(refund >= NOW + 60_000_000 && refund <= rig.now + 60_000_000, "refund {refund}");
+    if hard_rpm > 2 {
+        rig.host.kernel_mut().grant_burst(owner, 1, refund).unwrap();
+        assert_eq!(rig.host.next_wake_us(), Some(rig.now + 1), "new burst unblocks the lease");
+        assert!(rig.host.kernel_mut().withdraw_burst(owner));
+        assert_eq!(rig.host.next_wake_us(), Some(refund));
+    }
+    assert_eq!(rig.host.kernel().admission_charges(), (2, 0), "scheduling is read-only");
     // The first pool's minute refunds; the next pump admits the pending
     // request on the same ledger without any new trigger event or retry.
-    rig.now += 60_000_001;
+    rig.now = refund - MS;
     rig.step();
     assert!(
         rig.until(|rig| rig.events("macro.model.request").len() == 1 && rig.requests().len() == 3),

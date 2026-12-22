@@ -4782,8 +4782,8 @@ impl Host {
         {
             offer(now.saturating_add(1));
         }
-        if !self.macro_invocations.is_empty() {
-            offer(now.saturating_add(1));
+        if let Some(at) = macro_host::next_wake_us(self, now) {
+            offer(at);
         }
         // Production feeds are host-owned timers. The next refresh and the
         // bounded wait of an in-flight request are wake deadlines exactly like
