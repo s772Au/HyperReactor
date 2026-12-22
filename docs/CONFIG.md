@@ -35,7 +35,7 @@ hr-host --config <path> [--headless|--headed] [--panel-port N] [--self-test]
 | 2 | 配置错误（命令行、文件、校验、密钥来源读不到） |
 | 3 | 紧急停止（Ctrl-Break、面板 `POST /estop`、设备自己紧停） |
 
-宿主退出前在标准输出的最后一行打印一个 JSON 摘要：`outcome`、`exit_code`、`drained`（优雅停止时在途轮次是否全部结束）、`triggers`、`rounds`、`effects`、`events`，以及 `model`。`model.admission_charges` 与 `model.admission_inflight` 是内核准入自己的计数：没有模型轮次时两者都是 0，这是不发起模型请求的证据；`model.rounds` 与 `model.requests` 是宿主自己的计数。
+宿主退出前在标准输出的最后一行打印一个 JSON 摘要：`outcome`、`exit_code`、`drained`（优雅停止时在途轮次是否全部结束）、`triggers`、`rounds`、`rounds_committed`、`rounds_aborted`、`effects`、`events`，以及 `model`。`rounds`、`rounds_committed`、`rounds_aborted` 是**同一份 retained 总线快照**的观测：分别计数仍被有界环形缓冲保留的 `round.started`、`round.committed`、`round.aborted` 事件数（`0` 是合法观测；新增两个字段是 additive，不改变既有键、日志、阈值或退出码）。它们**不是 durable 总数或面板投影计数**：`events.dropped` 统计因环满被淘汰的旧事件；若 `events.dropped > 0`，这些保留计数可能低估实际轮次（尤其是早期已终结的轮），应结合按 `host.started.run_id` 分组的 JSONL 或保留能力核对；只有未被淘汰的事件才被计数。`model.admission_charges` 与 `model.admission_inflight` 是内核准入自己的计数：没有模型轮次时两者都是 0，这是不发起模型请求的证据；`model.rounds` 与 `model.requests` 是宿主自己的计数。
 
 装配失败不留残留：配置校验、设备启动、托管部署或 Trigger 登记任一步失败，宿主按创建的逆序关掉设备适配器、面板与事件落盘后退出。设备进程树（适配器及其浏览器）放在一个随宿主关闭而终止的作业对象里：适配器来不及关掉的进程，在宿主退出或被杀时一并结束。
 
@@ -380,7 +380,7 @@ cargo run --locked --manifest-path kernel/Cargo.toml --bin hr-host -- --config l
 }
 ```
 
-说明：本例把 `security.policy.rules` 里的 S01、S09、S20、S22、S23 关掉，是为了让无头浏览器里的本地 `file:` 页面上的坐标点击能通过提交点评估；这组开关只适合本地合成页。`budget` 省略，脚本化模型不需要模型上限。**预期结果（实测示例，不是固定轮数保证）：** `--self-test` 固定运行 8 秒，周期 Trigger 每 1000 ms 发射一次；在轻量本机、非 durable 的本节配置上，一次本地复跑与文档示例复跑均实际观察到 **8 个模型轮、8 次请求、`effects.applied:8`、`effects.dispatched:8`、`outcome:"stopped"`、退出码 0**，且无 `scripted transport has no script left`。但 8 不是契约：轮数取决于启动/首场景/首轮延迟、模型与适配器耗时以及停止时刻，可能只完成 7 轮或更少；**实际以摘要中的 `model.rounds`/`effects.applied` 与 JSONL 中按 `run_id` 分组的 `round.committed`、`round.finished` 为准，并检查 `round.aborted`（摘要不显示）**。如果误用 `repeat:false` 的单脚本，脚本用尽后每个后续请求都会以 `scripted transport has no script left` 中止（实跑可表现为首轮点击成功后其余轮全部中止），而宿主仍以退出码 0 结束；**退出码 0 只表示正常停止，不代表每轮都成功，也不代表 applied 的工作都已提交**。`repeat:true` 保证每个实际发出的请求都有脚本可用，不保证固定完成多少轮。仓库不附带 `scripts/model-script.json`，上面的脚本块是需由操作者保存的完整内容；`kernel/tests/host_process.rs::the_documented_example_runs` 会自动从本文抽取脚本并运行该示例。
+说明：本例把 `security.policy.rules` 里的 S01、S09、S20、S22、S23 关掉，是为了让无头浏览器里的本地 `file:` 页面上的坐标点击能通过提交点评估；这组开关只适合本地合成页。`budget` 省略，脚本化模型不需要模型上限。**预期结果（实测示例，不是固定轮数保证）：** `--self-test` 固定运行 8 秒，周期 Trigger 每 1000 ms 发射一次；在轻量本机、非 durable 的本节配置上，一次本地复跑与文档示例复跑均实际观察到 **8 个模型轮、8 次请求、`effects.applied:8`、`effects.dispatched:8`、`outcome:"stopped"`、退出码 0**，且无 `scripted transport has no script left`。但 8 不是契约：轮数取决于启动/首场景/首轮延迟、模型与适配器耗时以及停止时刻，可能只完成 7 轮或更少；**实际以摘要中的 `model.rounds`/`effects.applied` 与 JSONL 中按 `run_id` 分组的 `round.committed`、`round.finished` 为准，检查 `round.aborted`**；摘要新增的 `rounds_committed`/`rounds_aborted` 在同一 retained 快照上给出轮次终态计数，但 `events.dropped > 0` 时可能低估，见 §1 摘要语义。如果误用 `repeat:false` 的单脚本，脚本用尽后每个后续请求都会以 `scripted transport has no script left` 中止（实跑可表现为首轮点击成功后其余轮全部中止），而宿主仍以退出码 0 结束；**退出码 0 只表示正常停止，不代表每轮都成功，也不代表 applied 的工作都已提交**。`repeat:true` 保证每个实际发出的请求都有脚本可用，不保证固定完成多少轮。仓库不附带 `scripts/model-script.json`，上面的脚本块是需由操作者保存的完整内容；`kernel/tests/host_process.rs::the_documented_example_runs` 会自动从本文抽取脚本并运行该示例。
 
 ### 6.2 游戏页 + HTTP 模型
 

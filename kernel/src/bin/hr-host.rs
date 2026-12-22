@@ -2057,6 +2057,17 @@ fn run(args: Args) -> i32 {
         .iter()
         .filter(|event| event.kind == EventKind::RoundStarted)
         .count();
+    // Keep the additive terminal counts on the same retained snapshot as
+    // `rounds`: they are observations of what the bounded bus still holds, not
+    // durable totals. `events.dropped > 0` reports evicted ring entries.
+    let rounds_committed = retained
+        .iter()
+        .filter(|event| event.kind == EventKind::RoundCommitted)
+        .count();
+    let rounds_aborted = retained
+        .iter()
+        .filter(|event| event.kind == EventKind::RoundAborted)
+        .count();
     let (model_rounds, model_requests) = host.model_counters();
     // The kernel's own admission counters are the measurement: a host that
     // never started a model round reports no charge.
@@ -2076,6 +2087,8 @@ fn run(args: Args) -> i32 {
         "drained": drained,
         "triggers": planned,
         "rounds": rounds,
+        "rounds_committed": rounds_committed,
+        "rounds_aborted": rounds_aborted,
         "model_rounds": model_rounds,
         "model_requests": model_requests,
         "model": {
