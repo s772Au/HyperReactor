@@ -82,6 +82,8 @@ p50/p95 TTFT=a/bms TTFA=c/dms RTT=e/fms scope=[provider/model/effort=…/functio
 
 - 周期/一次性源在每个分位后追加 `~计划数/计划数 slots`（`Schedule::forecast` 按剩余次数与到期截断）；条件/信号/外部源写 `no fixed schedule`，不编造未来轮次。
 - 桶不存在或样本不足 `min_samples` 时写 `p50/p95 no samples …`；同一供应商/模型/档位但协议不同也是冷桶；scope 末尾的 `image_tier` 是最终图片档位，跨档裁剪后显示裁剪后的档位。
+- 配置了 `inference.target_ttfa_ms` 时，Timing 末尾追加本轮快照的 `target_ttfa=125ms`。同桶有足够的 TTFA 样本时才追加 `p95_overrun=175ms`，表示历史 P95 超出本轮目标的时长，向上取整到毫秒，达标为零。不配置 Timing 就不注入。目标仅供参考，不改变思考档位、排队和动作权限。
+- 已提交轮次的 `round.timeline` 事件在配置目标时包含 `target_ttfa_ms`。仅当本轮存在有效的发送到首次动作时间差时，才有 `ttfa_overrun_us`，这是本轮实际超出目标的微秒数。没有动作不计作达标。
 - 某指标没有观测（例如从未发生动作）就不输出该字段，尤其不会把 TTFA 报成 0。
 
 ### 多供应商路由与能力协商

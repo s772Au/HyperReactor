@@ -1538,7 +1538,7 @@ impl Kernel {
                     } else {
                         format!(" scope=[{scope}]")
                     };
-                    let line = if fields.is_empty() {
+                    let mut line = if fields.is_empty() {
                         format!("p50/p95 no samples{schedule_note}{scope_note}")
                     } else {
                         format!(
@@ -1546,6 +1546,15 @@ impl Kernel {
                             fields.join(" ")
                         )
                     };
+                    // The target belongs to this turn, not to the route's
+                    // shared statistics or a subsequent hot edit.
+                    let profile = t.profile();
+                    if let Some(target) = profile.target_ms {
+                        line.push_str(&format!(" target_ttfa={target}ms"));
+                        if let Some(overrun) = profile.p95_overrun_us(timing) {
+                            line.push_str(&format!(" p95_overrun={}ms", overrun.div_ceil(1000)));
+                        }
+                    }
                     content.push(text(&line));
                 }
                 Block::Tools(offers) => {
