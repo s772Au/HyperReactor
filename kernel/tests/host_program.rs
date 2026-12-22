@@ -952,6 +952,17 @@ fn a_kernel_program_round_runs_through_the_lane_and_reaches_the_device() {
         }
         world.host.kernel_mut().fail(turn);
     }
+    let finished = world.events(EventKind::RoundFinished);
+    assert_eq!(finished.len(), 4);
+    for event in finished {
+        assert_eq!(event.data["effect_ledger"], json!({
+            "queued": 1, "dispatched": 1, "applied": 1, "rejected": 0, "uncertain": 0
+        }), "each capture, move, speak and display owns one application: {event:?}");
+        let queued = world.events(EventKind::EffectQueued);
+        let own: Vec<_> = queued.iter().filter(|e| e.round == event.round).collect();
+        assert_eq!(own.len(), 1);
+        assert_eq!(own[0].data["effect_id"], 1);
+    }
     assert_eq!(world.device.acts().len(), 1, "the move reached the device");
     assert_eq!(world.output.spoken(), vec!["hello".to_owned()]);
     assert_eq!(world.output.displayed(), vec!["on screen".to_owned()]);
@@ -2193,4 +2204,122 @@ fn a_timed_out_program_withdraws_an_accepted_but_unstarted_effect_without_replay
     assert_eq!(world.device.acts().len(), 1);
     release.store(true, Ordering::SeqCst);
     std::thread::sleep(std::time::Duration::from_millis(20));
+}
+
+#[test]
+fn builtin_terminal_ledgers_distinguish_refusal_from_unknown_and_success() {
+    use hyperreactor_kernel::contract::config::KERNEL_PROGRAM_ID;
+    use hyperreactor_kernel::entries::Builtin;
+    use hyperreactor_kernel::host::testing::ActScript;
+    use hyperreactor_kernel::signals::CallArgs;
+    use hyperreactor_kernel::triggers::Target;
+
+    let mut world = World::build(Vec::new(), |c| c.device.scene_max_age_us = 1_000_000);
+    let mut caller = external("caller");
+    caller.target.kind = TargetKind::Llm;
+    let caller = world.register(1, caller).unwrap();
+    let mut config = callable_signal();
+    config.target.kind = TargetKind::Program;
+    config.target.program = Some(ProgramRef {
+        id: KERNEL_PROGRAM_ID,
+        version: None,
+        function: "move".to_owned(),
+    });
+    config.lifecycle.renew_mode = RenewMode::Auto;
+    let target = world.register(2, config).unwrap();
+    assert!(
+        world
+            .host
+            .kernel_mut()
+            .set_call_grant(caller, Target::Kernel(Builtin::Move), true)
+    );
+    for (script, applied, rejected, uncertain, advance, dispatched) in [
+        (ActScript::rejected("fixture"), 0, 1, 0, 100, 1),
+        (ActScript::uncertain("fixture"), 0, 0, 1, 100, 1),
+        (ActScript::applied(), 1, 0, 0, 100, 1),
+        // A stale observation reaches the bridge but must never reach
+        // the device. This rejection has no device receipt to count.
+        (ActScript::applied(), 0, 1, 0, 2_000_000, 1),
+        // A guard veto before bridge submission has no dispatched event.
+        (ActScript::applied(), 0, 1, 0, 100, 0),
+    ] {
+        if dispatched == 0 {
+            assert!(
+                world
+                    .host
+                    .kernel_mut()
+                    .set_guard(target, Builtin::Move, |_, _| {})
+            );
+        }
+        world.device.script([script]);
+        let now = world.clock.advance(advance);
+        let turn = world
+            .host
+            .kernel_mut()
+            .trigger(
+                caller,
+                Event::ExternalChannel {
+                    channel: "caller".into(),
+                },
+                now,
+                || true,
+            )
+            .unwrap();
+        let (child, _reply) = world
+            .host
+            .kernel_mut()
+            .call(
+                &turn,
+                target,
+                CallArgs::from(json!({"x": 10, "y": 20, "restore": false})),
+                now,
+                |_, _| true,
+                || false,
+            )
+            .unwrap();
+        let id = world.host.dispatch(child, now);
+        let deadline = Instant::now() + WAIT_LIMIT;
+        while world.host.round(id).is_some() {
+            assert!(Instant::now() < deadline, "builtin did not settle");
+            world.host.step(world.clock.advance(100));
+            std::thread::yield_now();
+        }
+        let events = world.host.bus().snapshot(0);
+        let own: Vec<_> = events
+            .iter()
+            .filter(|e| e.round == Some(id.get()))
+            .collect();
+        let terminal: Vec<_> = own
+            .iter()
+            .filter(|e| matches!(e.kind, EventKind::RoundAborted | EventKind::RoundFinished))
+            .collect();
+        assert_eq!(terminal.len(), 1, "{own:?}");
+        assert_eq!(
+            terminal[0].data["effect_ledger"],
+            json!({
+                "queued": 1, "dispatched": dispatched, "applied": applied,
+                "rejected": rejected, "uncertain": uncertain
+            }),
+            "{own:?}"
+        );
+        assert_eq!(
+            own.iter()
+                .filter(|e| e.kind == EventKind::EffectQueued)
+                .count(),
+            1
+        );
+        assert_eq!(
+            own.iter()
+                .filter(|e| matches!(
+                    e.kind,
+                    EventKind::EffectApplied
+                        | EventKind::EffectRejected
+                        | EventKind::EffectUncertain
+                ))
+                .count(),
+            1
+        );
+        world.host.kernel_mut().fail(turn);
+    }
+    assert_eq!(world.device.acts().len(), 3);
 }

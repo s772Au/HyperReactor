@@ -59,18 +59,12 @@ pub fn pending_descriptors(host: &Host) -> PendingCheckpoint {
 /// granular work does at normal step boundaries.
 fn pending_descriptors_forced(host: &Host, forced: Option<&PendingItem>) -> PendingCheckpoint {
     let mut pending = PendingCheckpoint::default();
-    let bridge_rounds = host.bridge.pending_round_ids();
-    let bridge_attributed_rounds = host.bridge.pending_attributed_round_ids();
     let macro_live_ids = host.checkpoint_macro_active_journal_ids();
     let mut active: Vec<PendingItem> = Vec::new();
     for item in &host.checkpoint_dispatches {
         let live = match item.kind.as_str() {
             "model_request" => item.round.is_some_and(|id| host.llm_rounds.iter().any(|r| r.id.get() == id)),
             "program_request" => item.round.is_some_and(|id| host.rounds.iter().any(|r| r.id.get() == id && !r.ended())),
-            "device_request" => item.round.is_some_and(|id| {
-                bridge_rounds.iter().any(|r| *r == Some(id))
-                    || host.rounds.iter().any(|r| r.id.get() == id && !r.ended() && r.ledger.queued > r.ledger.dispatched)
-            }),
             "macro_model_step" | "macro_invocation" => macro_live_ids.contains(&item.id),
             _ => true,
         };
@@ -84,7 +78,6 @@ fn pending_descriptors_forced(host: &Host, forced: Option<&PendingItem>) -> Pend
     let covered_models: Vec<u64> = active.iter().filter(|i| i.kind == "model_request" || i.kind == "macro_model_step").filter_map(|i| i.round).collect();
     let covered_programs: Vec<u64> = active.iter().filter(|i| i.kind == "program_request").filter_map(|i| i.round).collect();
     let covered_macro_epochs: Vec<u64> = active.iter().filter(|i| i.kind == "macro_model_step" || i.kind == "macro_invocation").filter_map(|i| i.epoch).collect();
-    let covered_device_rounds: Vec<u64> = active.iter().filter(|i| i.kind == "device_request").filter_map(|i| i.round).collect();
     for round in host.rounds.iter() {
         let id = round.id.get();
         if round.kind == RoundKind::Model && covered_models.contains(&id) { continue; }
@@ -113,23 +106,26 @@ fn pending_descriptors_forced(host: &Host, forced: Option<&PendingItem>) -> Pend
         if item.epoch.is_some_and(|epoch| covered_macro_epochs.contains(&epoch)) { continue; }
         pending.macro_invocations.push(item);
     }
-    for (index, owner) in bridge_rounds.iter().enumerate() {
-        // Owner round remains the device policy/coverage key. Only when the owner
-        // is None (Program local stream) use its bound Program round for audit
-        // attribution, and only while that round is still live in the table.
-        let program = owner.is_none().then(|| bridge_attributed_rounds.get(index).copied().flatten()).flatten().and_then(|id| {
-            host.rounds.iter().find(|r| r.id.get() == id && r.kind == RoundKind::Program)
-        });
-        let attributed = owner.or_else(|| program.map(|r| r.id.get()));
-        // Coverage suppression remains owner-only, exactly as before: a
-        // fallback attribution must not hide a descriptor from the snapshot.
-        if owner.is_some_and(|id| covered_device_rounds.contains(&id)) { continue; }
-        let (trigger, round_root, epoch) = match program {
-            Some(r) => (Some(hc(r.source)), Some(r.root_round.get()), Some(r.id.get())),
-            None => (None, None, None),
+    for (index, (owner, local, parent)) in host.bridge.pending_rounds().enumerate() {
+        // Prefer the device owner. Only enrich ownerless local effects from
+        // their live Program binding or the macro's recorded caller.
+        let live = match owner {
+            Some(id) => host.rounds.get(id),
+            None => local.and_then(|id| host.rounds.get(id))
+                .filter(|r| r.kind == RoundKind::Program)
+                .or_else(|| parent.and_then(|id| host.rounds.iter().find(|r| r.id.get() == id))),
         };
-        pending.device_effects.push(PendingItem { kind: "device_effect".to_owned(), id: format!("pending:{index}"), round: attributed, trigger, round_root, macro_id: None, macro_version: None, epoch });
+        pending.device_effects.push(PendingItem {
+            kind: "device_effect".to_owned(),
+            id: format!("pending:{index}"),
+            round: owner.map(RoundId::get).or_else(|| live.map(|r| r.id.get())),
+            trigger: live.map(|r| hc(r.source)),
+            round_root: live.map(|r| r.root_round.get()),
+            epoch: live.map(|r| r.id.get()),
+            ..Default::default()
+        });
     }
+    pending.device_records = host.bridge.records().collect();
     pending.dispatches = active;
     pending
 }
@@ -524,12 +520,19 @@ pub fn restore_on_start(host: &mut Host, envelope: crate::checkpoint::Checkpoint
         }
     }
     if let Some(item) = cp.pending.step_write_ahead { report.uncertain.push(item); }
+    host.bridge.recover_receipts(cp.pending.device_records)?;
     host.recovery = Some(report.clone());
     host.checkpoint_last_state = Some(restored_signature);
     Ok(report)
 }
 
 impl Host {
+    /// Audit-only recent device results followed by currently outstanding tickets.
+    /// Disabled without durable checkpoints. No returned ID can operate a device.
+    pub fn device_receipts(&self) -> impl Iterator<Item = crate::checkpoint::DeviceRecord> + '_ {
+        self.bridge.records()
+    }
+
     /// Last RecoveryReport produced by this Host's startup (None for a fresh host).
     pub fn recovery_report(&self) -> Option<&RecoveryReport> { self.recovery.as_ref() }
     /// Whether the durable checkpoint mode is enabled for this Host.
@@ -599,17 +602,28 @@ impl Host {
         if let Err(error) = result { self.fail_checkpoint(now, &error); false } else { true }
     }
 
-    /// Persist conservative round-level device descriptors before the bridge
-    /// may hand any ready kernel job to the adapter. Liveness filtering keeps
-    /// only rounds with an actual pending receipt (or undelivered queued work);
-    /// after settlement the next checkpoint drops the descriptor.
+    /// Write ahead for this dispatch pass only. A round can queue another
+    /// action after its previous receipt and checkpoint. Remembering just
+    /// that the round was journaled once would miss that second send.
     pub(crate) fn checkpoint_device_preflight(&mut self, now: u64) -> bool {
         if self.checkpoint.is_none() { return true; }
         if self.checkpoint_failed { return false; }
-        let mut changed = false;
-        for round in self.rounds.iter() {
-            if round.ended() || round.ledger.queued <= round.ledger.dispatched { continue; }
-            let item = PendingItem {
+        // Use the bridge's own attribution mapping, including local Program
+        // streams and Kernel builtins. Historical ledger counts cannot tell
+        // whether a particular stream is still waiting for dispatch.
+        let mut requests: Vec<PendingItem> = Vec::new();
+        let mut possible = Vec::new();
+        for ticket in self.kernel().waiting_tickets() {
+            let stream = ticket.stream();
+            let round = self.rounds.effect_round(stream).and_then(|id| self.rounds.get(id))
+                .or_else(|| {
+                    let parent = self.bridge.macro_effect_parent(stream)?;
+                    self.rounds.iter().find(|r| r.id.get() == parent)
+                });
+            let Some(round) = round else { continue; };
+            possible.push(self.bridge.possible_record(ticket, round, now));
+            if requests.iter().any(|item| item.round == Some(round.id.get())) { continue; }
+            requests.push(PendingItem {
                 kind: "device_request".to_owned(),
                 id: format!("device:round:{}", round.id.get()),
                 round: Some(round.id.get()),
@@ -618,18 +632,22 @@ impl Host {
                 macro_id: None,
                 macro_version: None,
                 epoch: Some(round.id.get()),
-            };
-            if !self.checkpoint_dispatches.iter().any(|old| old.id == item.id && old.kind == item.kind) {
-                self.checkpoint_dispatches.push(item);
-                changed = true;
-            }
+            });
         }
-        if !changed { return true; }
+        if requests.is_empty() { return true; }
         let Some(store) = self.checkpoint.as_ref() else { return true; };
         let revision = store.revision().saturating_add(1);
         let result = (|| -> Result<(), String> {
-            let payload = build_payload(self, now, revision)?;
+            let mut payload = build_payload(self, now, revision)?;
+            // Do not cache these in checkpoint_dispatches. After send, the
+            // bridge owns pending tickets. Preserve any earlier tickets still
+            // awaiting receipts even if this round has more work to send.
+            payload.pending.dispatches.extend(requests);
+            payload.pending.device_records.extend(possible);
             let signature = state_signature(&payload)?;
+            if self.checkpoint_last_state.as_deref() == Some(signature.as_str()) {
+                return Ok(());
+            }
             let store = self.checkpoint.as_mut().expect("checkpoint checked");
             store.save(payload).map_err(|e| e.to_string())?;
             self.checkpoint_last_state = Some(signature);

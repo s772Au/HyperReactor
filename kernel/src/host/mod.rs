@@ -1252,6 +1252,10 @@ impl Host {
         }
         let names = Arc::new(assembly::core_tool_names(&host));
         host.harness.kernel_mut().set_core_filter(Some(names));
+        if let Some(store) = host.checkpoint.as_ref() {
+            host.bridge.begin_receipts(store.revision().checked_add(1)
+                .ok_or("checkpoint revision exhausted")?);
+        }
         if let Some(envelope) = loaded_checkpoint {
             recovery::restore_on_start(&mut host, envelope)?;
         }

@@ -149,10 +149,35 @@ enum PendingKind {
     Release,
 }
 
+use crate::checkpoint::{DeviceActionId, DeviceOutcome, DeviceRecord};
+
+const RECEIPT_LIMIT: usize = 256;
+
+fn action_id(session: u64, ticket: tools::Ticket) -> DeviceActionId {
+    DeviceActionId { session, stream: ticket.stream().parts(), call: ticket.id() }
+}
+
+impl Pending {
+    fn record(&self, session: u64, outcome: DeviceOutcome, at_us: u64) -> DeviceRecord {
+        DeviceRecord {
+            id: action_id(session, self.kernel),
+            trigger: super::recovery::hc(self.source),
+            round: self.attributed_round.or(self.round).map(RoundId::get)
+                .or_else(|| self.macro_origin.as_ref().map(|m| m.parent_round)),
+            effect_id: self.effect_id,
+            invocation: self.macro_origin.as_ref().map(|m| m.invocation),
+            ticket: Some(self.device.get()),
+            outcome,
+            at_us,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 struct Pending {
     device: adapter::Ticket,
     kernel: tools::Ticket,
+    sent_at: u64,
     source: Handle,
     round: Option<RoundId>,
     /// Event/audit attribution only; device ownership/policy keeps `round`.
@@ -251,6 +276,8 @@ pub struct DeviceBridge {
     hit_test: Option<Arc<dyn HitTestHook>>,
     output: Arc<dyn OutputSink>,
     pending: Vec<Pending>,
+    session: Option<u64>,
+    receipts: VecDeque<DeviceRecord>,
     /// Streams of local program effects the bridge collects once they settle.
     local: Vec<Stream>,
     /// Settled local effects a caller has not taken yet.
@@ -354,6 +381,8 @@ impl DeviceBridge {
             hit_test: None,
             output,
             pending: Vec::new(),
+            session: None,
+            receipts: VecDeque::new(),
             local: Vec::new(),
             settled: Vec::new(),
             unknown_local: Vec::new(),
@@ -394,23 +423,82 @@ impl DeviceBridge {
         self.stats
     }
 
+    pub(super) fn begin_receipts(&mut self, session: u64) {
+        self.session = Some(session);
+    }
+
+    fn remember(&mut self, record: DeviceRecord) {
+        if self.receipts.len() == RECEIPT_LIMIT {
+            self.receipts.pop_front();
+        }
+        self.receipts.push_back(record);
+    }
+
+    pub(super) fn recover_receipts(&mut self, records: Vec<DeviceRecord>) -> Result<(), String> {
+        let mut ids = std::collections::HashSet::new();
+        for mut record in records {
+            if record.id.session == 0 || self.session.is_none_or(|next| record.id.session >= next)
+                || !ids.insert(record.id)
+                || (record.ticket.is_none() != (record.outcome == DeviceOutcome::Possible))
+            {
+                return Err("invalid or duplicate device receipt identity".into());
+            }
+            if record.outcome == DeviceOutcome::Pending {
+                record.outcome = DeviceOutcome::Uncertain;
+            }
+            self.remember(record);
+        }
+        Ok(())
+    }
+
+    pub(super) fn records(&self) -> impl Iterator<Item = DeviceRecord> + '_ {
+        self.receipts.iter().cloned().chain(self.pending.iter().filter_map(|p| {
+            Some(p.record(self.session?, DeviceOutcome::Pending, p.sent_at))
+        }))
+    }
+
+    pub(super) fn possible_record(
+        &self, ticket: tools::Ticket, round: &super::round::RoundState, at_us: u64,
+    ) -> DeviceRecord {
+        let stream = ticket.stream();
+        let origin = self.macro_effects.iter().find(|entry| entry.origin.stream == stream)
+            .map(|entry| &entry.origin);
+        DeviceRecord {
+            id: action_id(self.session.expect("durable host"), ticket),
+            trigger: super::recovery::hc(round.source),
+            round: Some(round.id.get()),
+            effect_id: origin.map(|m| m.effect_id)
+                .or_else(|| round.effect_id_for(stream, ticket.id()))
+                .or_else(|| round.local_effect_id(stream))
+                .unwrap_or(u64::from(ticket.id())),
+            invocation: origin.map(|m| m.invocation),
+            ticket: None,
+            outcome: DeviceOutcome::Possible,
+            at_us,
+        }
+    }
+
     /// Requests the bridge is waiting for.
     pub fn pending(&self) -> usize {
         self.pending.len()
     }
-    /// Round id of each pending device effect, in pending-vector order (None
-    /// for a host-issued effect that has no live round). Used by recovery
-    /// snapshots to keep/drop granular device dispatch descriptors.
-    pub(crate) fn pending_round_ids(&self) -> Vec<Option<u64>> {
-        self.pending.iter().map(|p| p.round.map(RoundId::get)).collect()
+    /// Macro streams do not own the caller's kernel stream. Resolve the
+    /// caller for checkpoint attribution only, never for device policy.
+    pub(super) fn macro_effect_parent(&self, stream: Stream) -> Option<u64> {
+        self.macro_effects.iter()
+            .find(|entry| entry.origin.stream == stream)
+            .map(|entry| entry.origin.parent_round)
     }
 
-    /// Audit attribution of each pending device effect, separate from the
-    /// owner `round` used by device policy/held/release and coverage. Program
-    /// local streams keep owner `None` but may carry the Program round used
-    /// only for event/ledger/recovery reporting.
-    pub(crate) fn pending_attributed_round_ids(&self) -> Vec<Option<u64>> {
-        self.pending.iter().map(|p| p.attributed_round.map(RoundId::get)).collect()
+    /// One ordered view of each pending ticket. Owner and attribution are
+    /// intentionally separate. Neither local Program nor macro attribution
+    /// can change device authorization, cancellation or release ownership.
+    pub(super) fn pending_rounds(&self) -> impl Iterator<Item = (Option<RoundId>, Option<RoundId>, Option<u64>)> + '_ {
+        self.pending.iter().map(|p| (
+            p.round,
+            p.attributed_round,
+            p.macro_origin.as_ref().map(|origin| origin.parent_round),
+        ))
     }
 
     /// Everything the bridge is waiting for, including the scene request and
@@ -664,6 +752,7 @@ impl DeviceBridge {
                 hit_test,
                 output,
                 pending,
+                session,
                 stats,
                 closed,
                 estopped,
@@ -684,6 +773,7 @@ impl DeviceBridge {
                 hit_test: hit_test.as_ref(),
                 output,
                 pending,
+                session: *session,
                 stats,
                 sent: &mut sent,
                 closed: closed.is_some(),
@@ -1195,6 +1285,16 @@ impl DeviceBridge {
             "op": pending.op,
             "ticket": pending.device.get(),
         });
+        if let Some(session) = self.session {
+            let outcome = match event {
+                EventKind::EffectApplied => DeviceOutcome::Applied,
+                EventKind::EffectRejected => DeviceOutcome::Rejected,
+                _ => DeviceOutcome::Uncertain,
+            };
+            let record = pending.record(session, outcome, now);
+            data["action_id"] = json!(record.id);
+            self.remember(record);
+        }
         if let Some(origin) = &pending.macro_origin {
             add_macro_fields(&mut data, origin, origin.stream);
         }
@@ -1270,6 +1370,7 @@ struct SubmitState<'a> {
     hit_test: Option<&'a Arc<dyn HitTestHook>>,
     output: &'a Arc<dyn OutputSink>,
     pending: &'a mut Vec<Pending>,
+    session: Option<u64>,
     stats: &'a mut BridgeStats,
     /// Jobs this pass sent to a device or an output sink.
     sent: &'a mut usize,
@@ -1576,6 +1677,7 @@ fn submit(k: &Kernel, job: &Job, at: u64, mut state: SubmitState<'_>) -> Submiss
             state.pending.push(Pending {
                 device: ticket,
                 kernel: job.ticket,
+                sent_at: at,
                 source: job.source,
                 round,
                 attributed_round: ledger_round,
@@ -1595,6 +1697,9 @@ fn submit(k: &Kernel, job: &Job, at: u64, mut state: SubmitState<'_>) -> Submiss
             state.stats.dispatched += 1;
             *state.sent += 1;
             let mut data = json!({"effect_id": effect_id, "op": translated.op, "ticket": ticket.get()});
+            if let Some(session) = state.session {
+                data["action_id"] = json!(action_id(session, job.ticket));
+            }
             if let Some(origin) = &macro_origin {
                 add_macro_fields(&mut data, origin, stream);
             }
@@ -1624,7 +1729,9 @@ fn refuse(state: &mut SubmitState<'_>, refusal: Refusal) -> Submission {
         macro_origin,
     } = refusal;
     if let Some(r) = round.and_then(|id| state.rounds.get_mut(id)) {
-        if !matches!(r.kind, RoundKind::Program | RoundKind::Kernel) {
+        // Program local streams are accounted by settle_local. A
+        // Kernel builtin instead owns its stream and has no second pass.
+        if r.kind != RoundKind::Program {
             r.ledger.rejected += 1;
         }
     }

@@ -1336,6 +1336,13 @@ impl Kernel {
         Ok(())
     }
 
+    /// Conservative candidates before dependencies, guards and resource arbitration.
+    pub(crate) fn waiting_tickets(&self) -> impl Iterator<Item = Ticket> + '_ {
+        self.tools.rounds.iter().flat_map(|r| r.calls.iter()
+            .filter(|call| call.state == Status::Waiting)
+            .map(|call| Ticket(r.stream, call.id)))
+    }
+
     pub fn status(&self, s: Stream, id: u32) -> Option<Status> {
         self.tools
             .rounds

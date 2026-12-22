@@ -341,3 +341,6 @@ fn real_child_mid_step_model_dispatch_crash_is_detected_from_write_ahead_and_not
     assert!(settled,"new round settles after mid-step crash"); assert_eq!(transport.requests().len(),1,"only new request after resume");
     drop(host); let _=std::fs::remove_dir_all(&dir);
 }
+
+#[path = "recovery_process/device_dispatch.rs"]
+mod device_dispatch;
