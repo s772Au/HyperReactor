@@ -271,8 +271,8 @@
 | `new <anchor> {json}` | anchor 为 base、self、Tn 或 C<id>；可指定 target |
 | `copy Tn [{json}]` | 复制配置并附增量；不复制授权、在途状态、已消耗次数 |
 | `set Tn {json}` | 只输出增量；可带 "v": N 作乐观并发条件；任一字段失败整条拒绝 |
-| `pause Tn` | 阻止新的发射，保留相位与额度 |
-| `resume Tn` | 恢复新的发射 |
+| `pause Tn` | 阻止新的发射，保留相位与额度；Tn 可替换为 group:名称，逐个检查可见成员权限 |
+| `resume Tn` | 恢复新的发射，亦支持 group:名称 |
 | `delete Tn` | 撤销该代实例的全部运行权限并终止 |
 | `stop Tn [fire\|all]` | fire（默认）只撤发射权；all 彻底销毁 |
 | `sleep <delay_ms> [json]` | 仅 R0 与开启 management 的 R1：在本轮提交时于 now_ms+delay 创建以 self 为锚的一次性模型子代，并停止当前发射；delay 为 1..=3600000 的十进制毫秒 |

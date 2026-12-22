@@ -2763,3 +2763,44 @@ fn identity_fields_only_change_on_a_successful_generation_switch() {
     assert_eq!(w.h.kernel().ring(new), Some(Ring::Supervisor));
     assert!(w.h.kernel().state(root).is_none());
 }
+
+#[test]
+fn group_pause_and_resume_use_visible_members_and_require_individual_grants() {
+    let mut w = World::new();
+    let (root, sup, peer, leaf) = (w.root, w.sup, w.peer, w.leaf);
+    for (target, name) in [(sup, "T2"), (leaf, "T3"), (peer, "T4")] {
+        for right in ["write:identity.group", "write:identity.labels"] {
+            w.h.allow(root, target, right).unwrap();
+        }
+        assert_eq!(w.tg(root, &format!("set {name} {}", json!({
+            "identity":{"group":"watch","labels":["vision"]}
+        }))), Ok(json!(true)));
+    }
+    for target in [sup, leaf] {
+        w.h.allow(root, target, "read:identity.group").unwrap();
+    }
+    w.h.allow(root, sup, "read:identity.labels").unwrap();
+    w.h.allow(root, sup, "pause").unwrap();
+    let list = w.tg(root, "list").unwrap();
+    let row = |id: &str| list.as_array().unwrap().iter().find(|r| r["id"] == id).unwrap();
+    assert_eq!(row("T2")["group"], "watch");
+    assert_eq!(row("T2")["labels"], json!(["vision"]));
+    assert!(row("T3").get("labels").is_none());
+    assert!(row("T4").get("group").is_none());
+    let enabled = |w: &World, target| w.h.kernel().config(target).unwrap().lifecycle.enabled;
+    // Seeing an unauthorized second member prevents a partial change.
+    assert_eq!(w.tg(root, "pause group:watch"), Err(Error::Denied));
+    assert!(enabled(&w, sup) && enabled(&w, leaf));
+    w.h.allow(root, leaf, "pause").unwrap();
+    assert!(w.tg(root, "pause group:watch").is_ok());
+    assert!(!enabled(&w, sup) && !enabled(&w, leaf) && enabled(&w, peer));
+    assert!(w.tg(root, "pause group:watch").is_ok());
+    assert!(w.tg(root, r#"set T3 {"identity":{"group":"moved"}}"#).is_ok());
+    assert!(w.tg(root, "resume group:watch").is_ok());
+    assert!(enabled(&w, sup) && !enabled(&w, leaf));
+    assert!(w.tg(root, "resume group:moved").is_ok());
+    assert!(enabled(&w, leaf));
+    assert!(w.tg(root, "pause group:").is_err());
+    assert_eq!(w.tg(root, "pause group:invisible"), Err(Error::Denied));
+    assert!(w.tg(root, "delete group:watch").is_err());
+}

@@ -72,6 +72,8 @@ lifecycle   enabled renew_mode(explicit|auto|once) grace
 
 变更类别的补充约定：
 
+- `pause group:watch` 和 `resume group:watch` 使用命令执行时的分组快照。只选择有 `read:identity.group` 权限、组名完全匹配且尚未终止的成员，独立检查每个成员的管理范围和暂停或恢复权限。集合为空或有任何可见成员未通过检查，整条命令拒绝。回执报告匹配数和实际变更数，重复执行不增加版本。更新组名不影响已经处理的命令。分组不支持批量删除、停止或授权。
+- `list` 根据字段读权限分别显示组名与标签。面板默认只按编号筛选，开启原始数据后可用组名和标签筛选。它们是自由文本，可能进入原始事件与日志，请勿写入敏感信息。
 - `identity.scope=private` 的管理操作要求调用者是创建者的原始代际或 Ring 0，并通过既有授权、方向和额度检查。限制涵盖修改、扩额、暂停、恢复、停止、删除、换代、授权和撤权。宿主仍可紧停，实例仍能按原权限续订或停止自己。查询与复制分别检查原有权限，私有管理不等于内容保密。共享档沿用显式授权，组名不赋权。
 - `identity.ring`、`identity.owner`、`identity.scope` 属于 `new_generation`：只能在创建、复制或受权的 `reincarnate` 时给出，`set` 不接受。`reincarnate Tn {json}` 由持有 `reincarnate` 权的调用者发起，产生新代际（新编号），旧代际退役；任何调用者都不能升高自己的 Ring。
 - `source.kind`、`target.kind`、`inference.protocol` 属于 `drain`：在途轮次保留配置快照，排空后生效。

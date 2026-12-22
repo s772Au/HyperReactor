@@ -1872,9 +1872,9 @@ impl Harness {
         // An instance that is ending takes no further management.
         if let Some(target) = match &command {
             TgCommand::Set { target, .. }
-            | TgCommand::Extend { target, .. }
-            | TgCommand::Pause { target }
-            | TgCommand::Resume { target } => Some(target.as_str()),
+            | TgCommand::Extend { target, .. } => Some(target.as_str()),
+            TgCommand::Pause { target } | TgCommand::Resume { target }
+                if !target.starts_with("group:") => Some(target.as_str()),
             _ => None,
         } && self.handle(target).is_none()
         {
@@ -2835,6 +2835,8 @@ impl Harness {
             // Sleep returns the whole receipt: the model needs to see the
             // pending child id, `deferred:true` and the scheduled `at_ms`, not
             // just the id an ordinary new/copy/reincarnate prints.
+            TgCommand::Pause { target } | TgCommand::Resume { target }
+                if target.starts_with("group:") => outcome.receipt.json.clone(),
             TgCommand::Sleep { .. } => outcome.receipt.json.clone(),
             TgCommand::New { .. } | TgCommand::Copy { .. } | TgCommand::Reincarnate { .. } => {
                 outcome.receipt.json["id"].clone()

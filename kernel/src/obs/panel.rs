@@ -1053,6 +1053,12 @@ fn sanitize_changes(value: &Value) -> Value {
 fn summary_json(summary: &Summary, raw: bool) -> Value {
     let mut value = serde_json::to_value(summary).unwrap_or(Value::Null);
     if raw {
+        if let Some(rows) = value.get_mut("triggers").and_then(Value::as_array_mut) {
+            for (row, trigger) in rows.iter_mut().zip(&summary.triggers) {
+                row["group"] = json!(trigger.group);
+                row["labels"] = json!(trigger.labels);
+            }
+        }
         return value;
     }
     let Some(changes) = value

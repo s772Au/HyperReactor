@@ -1812,3 +1812,26 @@ fn panel_estop_concurrency_survives_repetition() {
         assert_eq!(calls.lock().expect("estop log").len(), 20, "round {round}");
     }
 }
+
+#[test]
+fn trigger_groups_and_labels_follow_edits_only_on_raw_panel_routes() {
+    let (server, bus, _) = panel();
+    let addr = server.local_addr();
+    let (trigger, _) = handles();
+    bus.emit(10, EventKind::TriggerCreated, Some(trigger), None,
+        json!({"group":"private-group","labels":["private-tag"]}));
+    let initial = request(addr, "GET", "/summary?raw=1", &[], None).unwrap().json();
+    assert_eq!(initial["triggers"][0]["group"], "private-group");
+    assert_eq!(initial["triggers"][0]["labels"], json!(["private-tag"]));
+    bus.emit(11, EventKind::TriggerConfigChanged, Some(trigger), None,
+        json!({"changes":[
+            {"path":"identity.group","after":null},
+            {"path":"identity.labels","after":["private-new"]}
+        ]}));
+    for route in ["/summary", "/events"] {
+        assert!(!request(addr, "GET", route, &[], None).unwrap().body.contains("private-"));
+    }
+    let edited = request(addr, "GET", "/summary?raw=1", &[], None).unwrap().json();
+    assert_eq!(edited["triggers"][0]["group"], Value::Null);
+    assert_eq!(edited["triggers"][0]["labels"], json!(["private-new"]));
+}

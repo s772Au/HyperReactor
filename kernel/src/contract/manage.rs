@@ -387,6 +387,8 @@ fn list(world: &World<'_>, operator: &str) -> Result<Outcome, TgError> {
             targets.push(target);
         }
     }
+    let group = Right::read(FieldPath::parse("identity.group").expect("group field"));
+    let tags = Right::read(FieldPath::parse("identity.labels").expect("labels field"));
     let mut rows = Vec::new();
     let mut short = Vec::new();
     for id in targets.iter().take(MAX_LIST_ROWS) {
@@ -409,6 +411,17 @@ fn list(world: &World<'_>, operator: &str) -> Result<Outcome, TgError> {
             .get(id)
             .map_or("unknown", |state| state.status.as_str());
         let mut row = json!({"id": id, "ring": ring, "status": status, "rights": rights});
+        if let Some(store) = world.configs.get(id) {
+            let identity = &store.config().identity;
+            if let Some(name) = &identity.group
+                && world.perms.check(&me, id, &group).is_some()
+            {
+                row["group"] = json!(name);
+            }
+            if !identity.labels.is_empty() && world.perms.check(&me, id, &tags).is_some() {
+                row["labels"] = json!(identity.labels);
+            }
+        }
         let hidden = views.len().saturating_sub(MAX_RIGHTS_PER_ROW);
         if hidden > 0 {
             row["more"] = json!(hidden);
@@ -813,6 +826,54 @@ fn edit(
     Ok(outcome)
 }
 
+/// Snapshot only members whose group the caller can read. Stage all
+/// updates before publishing any versions, even for direct reducer users.
+fn set_group_enabled(
+    world: &mut World<'_>, operator: &str, name: &str, enabled: bool,
+) -> Result<Outcome, TgError> {
+    let holder = Principal::trigger(operator);
+    let read = Right::read(FieldPath::parse("identity.group").expect("group field"));
+    let ring = world.host.ring(operator).ok_or_else(|| permission("management denied"))?;
+    let mut configs = BTreeMap::new();
+    let mut states = BTreeMap::new();
+    for (id, store) in world.configs.iter() {
+        if store.config().identity.group.as_deref() != Some(name)
+            || world.perms.check(&holder, id, &read).is_none()
+        {
+            continue;
+        }
+        let state = world.states.get(id);
+        if state.is_some_and(|s| matches!(s.status, Status::Expired | Status::Exhausted | Status::Revoked)) {
+            continue;
+        }
+        if !scope_allows(store.config(), operator, ring) {
+            return Err(permission("management denied"));
+        }
+        configs.insert(id.clone(), store.clone());
+        if let Some(state) = state {
+            states.insert(id.clone(), state.clone());
+        }
+    }
+    if configs.is_empty() {
+        return Err(permission("management denied"));
+    }
+    let members: Vec<_> = configs.keys().cloned().collect();
+    let mut staged = World {
+        configs: &mut configs, states: &mut states, perms: world.perms,
+        host: world.host, now_us: world.now_us,
+    };
+    let mut result = Outcome::receipt(json!({"ok":true,"members":members.len()}), "ok");
+    for id in &members {
+        let update = set_enabled(&mut staged, operator, id, enabled)?;
+        result.events.extend(update.events);
+        result.effects.extend(update.effects);
+    }
+    result.receipt.json["changed"] = json!(result.events.len());
+    world.configs.extend(configs);
+    world.states.extend(states);
+    Ok(result)
+}
+
 /// `pause Tn` and `resume Tn`: one verb per direction.
 fn set_enabled(
     world: &mut World<'_>,
@@ -820,6 +881,9 @@ fn set_enabled(
     target: &str,
     enabled: bool,
 ) -> Result<Outcome, TgError> {
+    if let Some(name) = target.strip_prefix("group:") {
+        return set_group_enabled(world, operator, name, enabled);
+    }
     let verb = if enabled { Verb::Resume } else { Verb::Pause };
     need(world, operator, target, &Right::whole(verb))?;
     exists(world, target)?;
