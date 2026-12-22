@@ -686,6 +686,13 @@ fn a_pure_program_configuration_runs_and_stops_gracefully() {
     assert!(summary["effects"]["applied"].as_u64().unwrap() >= 1, "a capture reached the device");
 
     let events = jsonl(&dir.path().join("obs/events.jsonl"));
+    assert_eq!(summary["events"]["dropped"], 0, "small retained run did not evict events: {summary}");
+    assert_eq!(summary["rounds_committed"], json!(events.iter().filter(|event| event["kind"] == "round.committed").count()), "summary committed count is the literal retained RoundCommitted event count: {summary}");
+    // This capture Program finishes its rounds without emitting RoundCommitted;
+    // the additive field counts the event, it does not infer commits from finishes.
+    assert_eq!(summary["rounds_committed"], json!(0), "no round.committed event was emitted by this Program-only configuration: {summary}");
+    assert_eq!(summary["rounds_aborted"], json!(events.iter().filter(|event| event["kind"] == "round.aborted").count()), "summary aborted count matches retained RoundAborted events: {summary}");
+    assert_eq!(summary["rounds_aborted"], json!(0), "no Program round aborted: {summary}");
     let kinds = kinds(&events);
     for expected in [
         "host.started",
@@ -734,6 +741,41 @@ fn a_pure_program_configuration_runs_and_stops_gracefully() {
         .count();
     assert!(revoked >= 1, "the graceful stop revokes FIRE from the live Triggers");
 
+    assert_no_leftovers(&dir);
+}
+
+#[test]
+fn summary_reports_retained_aborted_rounds_and_keeps_exit_zero() {
+    let dir = TempDir::new("summary-aborted");
+    let mut config = base_config(&dir);
+    // A direct macro target with no published macro id is refused at start,
+    // deterministically producing one aborted round without any device click.
+    config["triggers"] = json!([{
+        "source": {"kind": "once", "at_ms": 0},
+        "limits": {"max_fires": 1},
+        "target": {"kind": "macro", "macro": {"id": 9, "version": null}},
+        "rights": ["fire", "renew", "commit", "run"],
+        "lifecycle": {"renew_mode": "once"}
+    }]);
+    let path = config_path(&dir, &config);
+    let finished = Running::start(&path, &["--self-test"], &[("HRT_SELF_TEST_SECONDS", "2")]).wait();
+    assert_eq!(finished.code, EXIT_OK, "a refused direct macro round is a normal round outcome, not a host failure: {}", finished.stderr);
+    let summary = finished.summary();
+    assert_eq!(summary["outcome"], "stopped");
+    assert_eq!(summary["exit_code"], 0);
+    assert_eq!(summary["effects"]["applied"], 0, "the refused macro never reached the device: {summary}");
+    assert_eq!(summary["effects"]["dispatched"], 0, "the refused macro never dispatched an effect: {summary}");
+    assert_eq!(summary["events"]["dropped"], 0, "the whole small run stayed in the retained ring: {summary}");
+    let events = jsonl(&dir.path().join("obs/events.jsonl"));
+    let started = events.iter().filter(|event| event["kind"] == "round.started").count();
+    let committed = events.iter().filter(|event| event["kind"] == "round.committed").count();
+    let aborted = events.iter().filter(|event| event["kind"] == "round.aborted").count();
+    assert_eq!((started, committed, aborted), (1, 0, 1), "one refused direct macro round: {:?}", kinds(&events));
+    assert_eq!(summary["rounds"], json!(started), "rounds is the retained RoundStarted count: {summary}");
+    assert_eq!(summary["rounds_committed"], json!(committed), "the summary exposes zero committed: {summary}");
+    assert_eq!(summary["rounds_aborted"], json!(aborted), "the summary exposes the aborted round while exit code stays 0: {summary}");
+    assert!(events.iter().any(|event| event["kind"] == "macro.refused"), "refusal is visible in the event stream");
+    assert!(!events.iter().any(|event| event["kind"] == "macro.invoked"), "no macro was invoked");
     assert_no_leftovers(&dir);
 }
 
@@ -1245,6 +1287,13 @@ fn the_documented_example_runs() {
         "the documented example applied an effect: {}",
         finished.stdout
     );
+    let events = jsonl(&dir.path().join("obs/events.jsonl"));
+    let committed = events.iter().filter(|event| event["kind"] == "round.committed").count();
+    let aborted = events.iter().filter(|event| event["kind"] == "round.aborted").count();
+    assert!(committed >= 1, "the documented model example emitted committed rounds: {summary}");
+    assert_eq!(summary["rounds_committed"], json!(committed), "summary counts the retained RoundCommitted events: {summary}");
+    assert_eq!(summary["rounds_aborted"], json!(aborted), "summary counts the retained RoundAborted events: {summary}");
+    assert_eq!(summary["events"]["dropped"], json!(0), "the small run did not evict retained events: {summary}");
     assert_no_leftovers(&dir);
 }
 
