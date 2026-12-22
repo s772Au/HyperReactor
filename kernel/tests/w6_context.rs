@@ -6312,3 +6312,85 @@ fn public_archivehost_revoke_helpers_use_durable_intent() {
     let _ = std::fs::remove_file(&journal);
     cleanup(&db);
 }
+
+#[test]
+fn model_round_bus_cursor_starts_at_round_begin_not_before_retained_history() {
+    // Delayed response lets the test inspect the fresh model round before its stream event arrives.
+    let transport = DelayedTransport::new(vec![(150, vec![TransportEvent::TextDelta("fresh-after-history".to_owned()), completed()])]);
+    let mut config = HostConfig::default();
+    config.security.policy = open_policy();
+    let trigger = text_trigger("history");
+    let model_transport: Arc<dyn ModelTransport + Send + Sync> = Arc::new(transport.clone());
+    let mut host = Host::new(
+        config,
+        HostDeps {
+            device: Arc::new(RecordingDevice::default()),
+            output: Arc::new(hyperreactor_kernel::host::testing::RecordingOutput::new()),
+            model: Some(model_transport),
+            bus: Default::default(),
+            programs: ProgramRegistry::new(),
+            runners: Vec::new(),
+            clock: Arc::new(ManualClock::new(NOW)),
+        },
+    );
+    let handle = host.register(0, Ring::Reactor, Rights::ALL, Arc::new(trigger), NOW).unwrap();
+    // Old retained history from another round, including effect events that must not leak.
+    const OLD_ROUND: u64 = 9_000_001;
+    for index in 0..6000u64 {
+        host.bus().emit(NOW, EventKind::Other("old.history".to_owned()), None, Some(OLD_ROUND), json!({"index": index, "pad": "history"}));
+    }
+    host.bus().emit(NOW, EventKind::EffectDispatched, Some(handle), Some(OLD_ROUND), json!({"effect_id": 77}));
+    host.bus().emit(NOW, EventKind::EffectApplied, Some(handle), Some(OLD_ROUND), json!({"effect_id": 77}));
+    let history_seq = host.bus().latest_seq();
+    assert!(history_seq >= 6002, "a large old history really exists");
+    host.deliver(Event::ExternalChannel { channel: "history".to_owned() }, NOW);
+    let mut now = NOW;
+    for _ in 0..100 {
+        now += 1_000;
+        host.step(now);
+        if !host.llm_rounds().is_empty() { break; }
+        std::thread::sleep(Duration::from_micros(100));
+    }
+    let (round_id, cursor, start_seq) = {
+        let round = host.llm_rounds().iter().next().expect("the model round was created");
+        let round_id = round.id;
+        let cursor = round.bus_cursor;
+        let state = host.round(round_id).expect("host round state");
+        (round_id, cursor, state.bus_start_seq)
+    };
+    assert!(start_seq >= history_seq, "cursor start was captured after the old history existed");
+    let after_cursor = host.bus().snapshot(start_seq);
+    assert!(after_cursor.iter().all(|event| event.round != Some(OLD_ROUND)), "snapshot after start does not include old-round events");
+    let started = after_cursor.iter().find(|event| event.round == Some(round_id.get()) && event.kind == EventKind::RoundStarted).expect("RoundStarted is after the starting cursor");
+    let assembled = after_cursor.iter().find(|event| event.round == Some(round_id.get()) && event.kind == EventKind::RoundAssembled).expect("RoundAssembled is after the starting cursor");
+    assert!(start_seq < started.seq && started.seq < assembled.seq, "cursor begins before RoundStarted and RoundAssembled");
+    assert!(cursor >= assembled.seq, "first pump has consumed this round's own events");
+    let timeline_before = host.round(round_id).unwrap().timeline.clone();
+    assert!(timeline_before.first_action_us.is_none() && timeline_before.receipt_us.is_none(), "old-round fake dispatch/apply were not applied to this round");
+    // Events emitted for this round after the first pump are still observed.
+    let dispatched_seq = host.bus().emit(now, EventKind::EffectDispatched, Some(handle), Some(round_id.get()), json!({"effect_id": 9101, "op": "click"}));
+    let applied_seq = host.bus().emit(now + 1, EventKind::EffectApplied, Some(handle), Some(round_id.get()), json!({"effect_id": 9101, "op": "click"}));
+    now += 1_000;
+    host.step(now);
+    let after_late = host.llm_rounds().iter().find(|round| round.id == round_id).expect("round is still live before the delayed response");
+    assert!(after_late.bus_cursor >= applied_seq, "a later pump observes events emitted after the first pump");
+    assert!(after_late.dispatched_effects.contains(&9101), "late post-creation dispatch enters the model round tracker");
+    assert!(after_late.settled_effects.contains(&9101), "late post-creation receipt enters the model round tracker");
+    assert_eq!(after_late.timeline.first_action_us, Some(now - 1_000), "post-creation dispatch reaches the model timeline");
+    assert_eq!(after_late.timeline.receipt_us, Some(now - 999), "post-creation receipt reaches the model timeline");
+    assert!(dispatched_seq > start_seq && applied_seq > dispatched_seq);
+    for _ in 0..20_000 {
+        now += 1_000;
+        host.step(now);
+        if transport.requests().len() >= 1 && host.rounds().is_empty() && host.llm_rounds().is_empty() { break; }
+        std::thread::sleep(Duration::from_micros(100));
+    }
+    assert_eq!(transport.requests().len(), 1, "the round ran after the delayed response");
+    let own: Vec<_> = host.bus().snapshot(history_seq).into_iter().filter(|event| event.round == Some(round_id.get())).collect();
+    assert!(own.iter().any(|event| event.kind == EventKind::RoundStarted));
+    assert!(own.iter().any(|event| event.kind == EventKind::RoundAssembled));
+    assert!(own.iter().any(|event| event.kind == EventKind::EffectDispatched), "post-creation dispatch is observed");
+    assert!(own.iter().any(|event| event.kind == EventKind::EffectApplied), "post-creation receipt is observed");
+    assert!(own.iter().any(|event| event.kind == EventKind::RoundCommitted), "the round commits normally");
+    assert!(!host.bus().snapshot(history_seq).iter().any(|event| event.round == Some(round_id.get()) && event.kind == EventKind::Other("old.history".to_owned())), "old history never enters the round's events");
+}

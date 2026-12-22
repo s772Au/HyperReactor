@@ -201,6 +201,12 @@ pub struct RoundState {
     /// Bounded transcript payload of a trusted local voice Query that started
     /// this round. Data only; cleared with the round and never persisted.
     pub voice_payload: Option<crate::voice::VoicePayload>,
+    /// EventBus sequence observed in `Host::begin_round` before this round's
+    /// first event (`RoundStarted`) is emitted. A model round starts its event
+    /// cursor here: earlier history belongs to other rounds and can never match
+    /// this round id, while every event emitted from `RoundStarted` onward is
+    /// retained for `sync_timeline`.
+    pub bus_start_seq: u64,
 }
 
 /// What one capture feed contributed to a round, in enough detail to tell an
@@ -432,6 +438,7 @@ impl RoundTable {
             parent_round: None,
             macro_origin: None,
             voice_payload: None,
+            bus_start_seq: 0,
         };
         self.rounds.push(state);
         id
