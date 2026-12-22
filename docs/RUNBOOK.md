@@ -1,0 +1,92 @@
+# 首次运行 Program 与 Macro（可复制 Runbook）
+
+本文只给出可从公开仓库复制的入口、真实命令和应观察的结果；完整字段和语义仍以 [CONFIG.md](CONFIG.md)、[HOST.md](HOST.md)、[MACROS.md](MACROS.md) 为准。不要使用真实模型密钥；以下为本地脚本/内置程序路线。
+
+## 1. 首次运行 Program（无模型、无密钥，真实宿主 + 无头 Chrome）
+
+内置 Kernel Program 的 `capture` 不需要模型。先准备浏览器依赖（仓库已有锁定依赖）：
+
+```powershell
+npm ci
+```
+
+在仓库根保存 `program-demo.json`：
+
+```json
+{
+  "device": {
+    "url": "browser/adapter-fixture.html",
+    "adapter": "browser/adapter.mjs",
+    "user_data_dir": "profile-program-demo"
+  },
+  "obs": {"dir": "obs-program-demo"},
+  "panel": {"port": 0},
+  "security": {"policy": {"rules": {"url_scheme": "off", "scene_not_foreground": "off"}}},
+  "triggers": [{
+    "source": {"kind": "periodic", "first_ms": 1500, "period_ms": 2000},
+    "limits": {"max_fires": 3},
+    "target": {"kind": "program", "program": {"id": 18446744073709551615, "function": "capture"}},
+    "rights": ["fire", "renew", "commit", "run", "view"],
+    "capture": {"feeds": [{"id": 1, "formats": ["raw"], "window": {"preroll_ms": 300, "fps": 5}}]}
+  }]
+}
+```
+
+```powershell
+cargo run --locked --manifest-path kernel/Cargo.toml --bin hr-host -- --config program-demo.json --self-test
+```
+
+**预期：** 退出码 0；最后一行 JSON 摘要 `outcome:"stopped"`、`drained:true`、`triggers:1`、模型轮数为 0。`obs-program-demo/events.jsonl` 含 `host.started`、`round.started`（`target:"program"`）、采集帧与 `round.finished`（或按限额结束的终态）。这是 Kernel Program 自己跑完一轮；`18446744073709551615` 是内置 Kernel Program 的 id（`u64::MAX`），不是用户可安装版本号。对应公开进程测试：`kernel/tests/host_process.rs::a_pure_program_configuration_runs_and_stops_gracefully`（`cargo test --locked --manifest-path kernel/Cargo.toml --all-features --test host_process a_pure_program_configuration_runs_and_stops_gracefully -- --test-threads=1`）。
+
+**托管 Program（可选）：** 自己写 Rust/C++ 单文件 worker 需显式 `programs.managed.root` / `id_base` / `submissions`（`language:"rust"`、`trust:"trusted"`、`source` 指向审查过的源码），由宿主编译、握手并激活；目标 id 写 `id_base`（默认 `4294967296`）。`trust:"untrusted"` 永远拒绝，源码必须单文件且不可声明外部依赖。接口/拒绝见 [MANAGED.md](MANAGED.md)，可运行示例见 `kernel/tests/host_process.rs` 的 `a_managed_round_ends`、`a_pure_program_configuration_runs_and_stops_gracefully` 及 `kernel/examples/workers/threshold.rs`。
+
+**Program 边界：** Program 的本地效果事件用 `round` 与稳定 call id 的 `effect_id` 归因；`round.finished`/`round.aborted` 的 `effect_ledger` 对 Program 只统计本轮直属本地效果，由实际终态事件分类 applied/rejected/uncertain。**Kernel Program 轮的 `effect_ledger` 暂不暴露**（其 ledger 尚只含 queued），不要把缺失当零副作用。宏派生效果不会计入调用者轮 ledger。设备效果仍需真实回执；receipt 不跨崩溃持久化，未知不自动重放。详见 [OBSERVABILITY.md](OBSERVABILITY.md)。
+
+## 2. 首次运行 Macro（需要发布 + live use grant）
+
+**能力边界先说清：** 宏注册表/授权是动态宿主状态；静态 `hr-host` JSON 不能声明或批准宏定义。发布必须由 Ring 0 批准者/Ring 1 模型 `define` 或嵌入宿主的公开 API 完成，并且调用者 Trigger 必须持有该版本 live `use` grant。只写一个 `target.kind:"macro"` 的配置而不发布、不授权，调度时会被明确拒绝（`macro.refused`，无 `macro.invoked`）。公开仓库没有“只靠 `hr-host` 配置文件发布宏”的入口；可用入口是模型 `define` 或 Rust 宿主 API。不要把 `target.macro.id` 当成已发布宏的证明。
+
+可直接运行的公开参考实现是 `kernel/tests/direct_macro.rs`，它用正式 `HostConfig` 文本配置跑通 `target.kind="macro"`：
+
+```powershell
+cargo test --locked --manifest-path kernel/Cargo.toml --all-features --test direct_macro -- --test-threads=1
+```
+
+嵌入宿主时的最小步骤（与测试中的 `publish`/`direct_trigger` 一致；`def` 是 `MacroDef` 或合法 legacy/rich `define` 形状）：
+
+1. **创建宿主**：`Host::new(...)` 或 `Host::try_new(config, deps)`；令 `now` 为宿主时钟微秒。宏 id 用规范十进制字符串，例如 `"7"`；legacy `define` 生成的 `"T2.A"` 不能被数字直接目标寻址。
+2. **发布并授权**：通过宿主宏运行器发布已批准定义（公开 API `host.macro_runner_mut().publish_approved(def, now)`；模型路径为 Ring 1 的 `define` 工具）。目标 Trigger 需要 live use grant。公开类型是 `hyperreactor_kernel::macros::Principal`（枚举变体 `Host`、`Trigger(Handle)`；`kernel/tests/direct_macro.rs` 用 `Principal::Trigger`），不要另造主体包装类型：
+
+   ```rust
+   use hyperreactor_kernel::{contract::perm::Level, macros::Principal};
+   let principal = Principal::Trigger(target_handle);
+   host.macro_runner_mut()
+       .grant(None, principal, "7", 1, Level::Use, now)
+       .expect("live use grant for direct macro target");
+   ```
+
+   也可由 `define` 的 `grant` 列表授予目标。高风险动作还需活的批准者批准（`Principal::Trigger(handle)` 为被批准者）；发布者当前权限必须覆盖定义声明的 `required_rights`。
+3. **登记直接目标**：配置里的 Trigger 示例形状（字段名和权限要求见 [CONTRACT.md](CONTRACT.md) 与 [MACROS.md](MACROS.md) 第 12 节）：
+   ```json
+   {"slot": 2, "ring": "reactor", "owner": "T1", "rights": ["fire", "renew", "commit", "run"],
+    "source": {"kind": "external", "external": {"channel": "go-macro"}},
+    "limits": {"max_fires": 1},
+    "target": {"kind": "macro", "macro": {"id": 7, "version": 1}},
+    "lifecycle": {"renew_mode": "once"}}
+   ```
+   `target.macro.version:null` 选最高未退役版本；`1` 钉死版本；未发布/错版本/已退役/无 live grant 都拒绝。显式 `rights` 必须含 `run`；宏步骤实际权限（click 需 `hid`，program 需 `run+signal`，model 需 `inference` 等）还由调用者当前内核权限覆盖。
+4. **调度并观测**：调用 `host.deliver(Event::ExternalChannel{channel:"go-macro".into()}, now+1)` 并用 `host.step(...)` 推进。成功事件链：`trigger.fired` → `round.started{target:"macro"}` → `macro.invoked{direct:true,...}` → 各 `macro.step`（及效果/子轮事件）→ `macro.finished{direct:true,kind:"returned",...}` → `round.finished`。启动前拒绝只有 `macro.refused` + `round.aborted`。也可在模型轮中发 `define`（旧式 `{"target":"T2","code":"A","steps":[{"click":{"x":10,"y":20}}]}` 或富式 `macro`/`bind`/`grant`）后用字符或 `macro` 工具调用；测试 `direct_macro.rs` 覆盖了发布、授权撤销、钉版本/退役、生命周期、设备失败/unknown 和并发竞态。
+
+**Macro 边界：** 宏不能调用宏；直接目标不创建模型轮，也不自授权；参数固定为空对象（必填无默认参数会拒绝）。设备效果只一次终态，拒绝/不确定不会变成成功或重放；取消/超时后的迟到回执只更新 `device_end_us`/步骤实际 Done，不改写 outcome。宏的派生效果归因在 `round:null` + `invocation`/`step`/`stream`，不计入调用者直属 `effect_ledger`；`macro.finished` 的 `drained` 只等已接受设备效果，不等待未回复的 program/signal 子轮。`last_macro_result` 在并发下只对应最后完成/被拒绝的一次，不是合并视图。详见 [MACROS.md](MACROS.md) 第 12 节与 [OBSERVABILITY.md](OBSERVABILITY.md)。
+
+## 3. 常见拒绝与定位
+
+| 现象 | 原因/修正 |
+|---|---|
+| `macro.refused` + `round.aborted` | 宏未发布、版本错/已退役、无 live `use` grant、批准撤销、缺必填参数或目标 id 非规范十进制；先检查发布/授权（§2 步骤2）与 `macro.refused.reason`。 |
+| Program 目标配置报 `not installed by this host` / `no entry` | 目标 id 必须为 `18446744073709551615`（Kernel）、已启用工具程序 id，或 `programs.managed.id_base`；函数名必须是该程序入口。 |
+| Program 部署拒绝 `untrusted sources are never deployed` / 依赖/语言错误 | 仅部署审查过的可信单文件 Rust/C++；检查 `programs.managed.submissions[0]`。 |
+| `round.aborted reason:"deadline"` 或 in-flight 被隔离 | 托管程序超过 `programs.call_timeout_ms`（缺省 30 秒，配置正数时加 1 秒看门狗）；检查 worker 回复与阻塞。 |
+| Kernel Program 的 `round.finished` 没有 `effect_ledger` | 预期边界，Kernel 轮未接入 ledger 暴露；不要判成失败；看实际效果事件与设备回执。 |
+
+真实浏览器 P03 Estop 物理释放语义见 [OBSERVABILITY.md](OBSERVABILITY.md) 第 8 节；多轮 JSONL 与 manifest 见该文第 6 节。
