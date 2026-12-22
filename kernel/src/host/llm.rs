@@ -1566,6 +1566,7 @@ fn commit(host: &mut Host, round: &mut ModelRound, now: u64) {
         // full bounded queue ends this round explicitly instead of pretending
         // the branch was archived.
         let reason = format!("archive commit failed: {error}");
+        round.turn = Some(turn);
         abort(host, round, &reason, now);
         return;
     }
@@ -1579,6 +1580,7 @@ fn commit(host: &mut Host, round: &mut ModelRound, now: u64) {
             // check and the handoff): do not emit RoundCommitted or retarget the
             // prefix. The round ends as an explicit archive failure.
             let reason = format!("archive commit failed: {error}");
+            round.turn = Some(turn);
             abort(host, round, &reason, now);
             return;
         }

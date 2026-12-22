@@ -4730,9 +4730,25 @@ fn the_formal_host_refuses_a_commit_explicitly_when_the_archive_queue_is_full_th
     assert!(ready, "the released writer drained all accepted commits");
     assert_eq!(world.host.archive().pending_points(), 0, "caught-up recovery list is empty");
     assert!(!world.host.archive().writer_failed());
+
+    // Regression (P09 M3 long-run): the preflight-refused round took its turn
+    // out of `round.turn` to attempt the archive commit. The failed turn must
+    // be put back so abort/fail releases its kernel in-flight slot; otherwise
+    // the live Trigger stays capped at max_inflight and silently refuses every
+    // later delivery. A subsequent delivery must start and commit normally.
+    let started = world.host.deliver(
+        Event::ExternalChannel { channel: "m".to_owned() },
+        world.now,
+    );
+    assert_eq!(started, 1, "the refused round released its in-flight slot");
+    world.settle();
+    assert_eq!(world.transport.requests().len(), 2, "the next delivery reaches the model after recovery");
+    assert_eq!(world.events(EventKind::RoundCommitted).len(), 1, "only the recovered delivery commits");
+    assert_eq!(world.events(EventKind::RoundAborted).len(), 1, "the original refusal stays the only abort");
+
     let raw = rusqlite::Connection::open(&location).unwrap();
     let count: i64 = raw.query_row("SELECT count(*) FROM checkpoints", [], |row| row.get(0)).unwrap();
-    assert_eq!(count, 1 + accepted as i64, "the initial prefix plus exactly the accepted commits were archived");
+    assert_eq!(count, 2 + accepted as i64, "the initial prefix, accepted commits, and the recovered delivery were archived");
     for index in [0usize, accepted / 2, accepted - 1] {
         let found: i64 = raw
             .query_row("SELECT count(*) FROM items WHERE body LIKE ?1", [format!("%\"filler-{index}\"%")], |row| row.get(0))
