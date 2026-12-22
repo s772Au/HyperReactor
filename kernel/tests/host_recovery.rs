@@ -332,6 +332,48 @@ fn macro_expiry_and_approval_revocation_survive_restart() {
 }
 
 #[test]
+fn idle_steps_replace_their_barrier_and_keep_real_envelope_fields() {
+    use hyperreactor_kernel::{checkpoint::decode_envelope, host::recovery::state_signature};
+    let dir = temp_dir("idle-barrier");
+    let mut host = reopen(&dir);
+    let mut revision = host.checkpoint_now().unwrap();
+    let read = |file: &str| {
+        decode_envelope(&std::fs::read(dir.join(file)).unwrap()).unwrap().payload
+    };
+
+    for now in [NOW + 10, NOW + 20, NOW + 20] {
+        host.step(now);
+        assert!(!host.checkpoint_failed());
+        let barrier = read("state.checkpoint.prev");
+        let mut final_state = read("state.json");
+        assert_eq!(barrier.revision, revision + 1);
+        assert_eq!(barrier.saved_at_us, now);
+        assert!(barrier.pending.step_write_ahead.is_some());
+        assert_eq!(final_state.revision, revision + 2);
+        assert_eq!(final_state.saved_at_us, now);
+        assert!(final_state.pending.step_write_ahead.is_none());
+        revision = final_state.revision;
+        assert_eq!(host.checkpoint_revision(), revision);
+
+        let digest = state_signature(&final_state).unwrap();
+        final_state.revision = 0;
+        final_state.saved_at_us = 0;
+        assert_eq!(digest, hyperreactor_kernel::checkpoint::payload_checksum(&final_state).unwrap());
+        assert_ne!(digest, state_signature(&barrier).unwrap());
+    }
+
+    // Explicit saves still advance identical snapshots.
+    assert_eq!(host.checkpoint_now().unwrap(), revision + 1);
+    drop(host);
+    let restored = reopen(&dir);
+    let report = restored.recovery_report().unwrap();
+    assert_eq!(report.revision, revision + 1);
+    assert!(report.uncertain.is_empty());
+    drop(restored);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn step_write_ahead_marker_is_reported_once_as_uncertain_and_never_replayed() {
     let dir = temp_dir("write-ahead");
     let mut host = reopen(&dir);

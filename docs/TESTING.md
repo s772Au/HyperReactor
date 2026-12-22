@@ -79,3 +79,17 @@ serialization. With the shared-dispatch capability check, custom transports
 assemble owned URLs directly (no slot construction or deferred restore), while
 built-in HTTP/router routes keep shared snapshots. Report both separately and
 keep failed runs; neither measurement establishes real time to first action.
+
+## Measure durable Host steps
+
+Run `cargo run --release --locked --manifest-path kernel/Cargo.toml --example durable_step -- 32 256`.
+The arguments select the number of idle external Triggers (1–32) and synthetic
+historical device records (0–256). The fixture uses a temporary archive and
+checkpoint, skips five warmup steps and prints 50 CSV rows with Trigger count,
+history length, step index, elapsed microseconds and revision delta. It verifies
+both the write-ahead and final save advance the revision on every idle step.
+
+Compare 1 and 32 Triggers with empty and full history on the same local volume.
+Alternate build order across repetitions, keeping storage outliers. Report
+medians and tails separately. This measures synchronous checkpoint overhead.
+Model latency, action dispatch and real power loss require separate tests.
