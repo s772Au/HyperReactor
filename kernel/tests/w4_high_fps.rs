@@ -15,7 +15,7 @@ use hyperreactor_kernel::{
     contract::{
         TriggerConfig,
         config::{
-            BlockKind, BlockSpec, FeedSpec as ContractFeed,
+            BlockKind, BlockSpec, Detail, FeedSpec as ContractFeed,
             FeedWindow, Protocol, RenewMode,
             Roi as ConfigRoi, RpmClass, SourceKind, TargetKind,
         },
@@ -894,6 +894,10 @@ fn w4_high_fps_10_rounds_per_tier_with_latency_and_completeness() {
                 });
                 let feed = feed_cfg(1, preroll_window(200, fps), formats);
                 let mut config = model_trigger_cfg(W45_FIRST_MS, Some(W45_PERIOD_MS), vec![feed]);
+                let low = fps == 10.0;
+                if low {
+                    config.capture.feeds[0].detail = Detail::Low;
+                }
                 config.limits.max_fires = None;
                 config.lifecycle.renew_mode = RenewMode::Auto;
                 let _handle = fx.register(0, config);
@@ -977,6 +981,11 @@ fn w4_high_fps_10_rounds_per_tier_with_latency_and_completeness() {
                     let host_encodes = m["post_trigger_encodes"].as_u64().unwrap();
                     let age = m["newest_age_us"].as_u64();
                     let images = content_images(&requests[index]).len();
+                    for part in last_user_content(&requests[index]) {
+                        if part["type"] == "input_image" {
+                            assert_eq!(part["detail"], if low { "low" } else { "high" });
+                        }
+                    }
                     image_counts.push(images);
                     if complete { complete_rounds += 1; }
                     sum_planned += planned as usize;

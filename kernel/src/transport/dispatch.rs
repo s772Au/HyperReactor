@@ -262,10 +262,10 @@ mod tests {
                 json!({"role":"user","content":[{"type":"input_image","image_url":"old"}]}),
                 json!({"role":"user","content":[
                     {"type":"input_text","text":"image_url"},
-                    {"type":"input_image","image_url":""},
+                    {"type":"input_image","image_url":"","detail":"low"},
                     {"type":"input_text","text":"annotation"},
                     {"type":"input_image","image_url":"literal"},
-                    {"type":"input_image","image_url":""},
+                    {"type":"input_image","image_url":"","detail":"high"},
                     {"type":"input_text","text":"notice"}
                 ]}),
                 json!({"role":"user","content":[{"type":"input_text","text":"voice"}]}),
