@@ -226,6 +226,53 @@ fn periodic_at(first_ms: u64, period_ms: u64, max_fires: u32, expiry: Option<u64
 }
 
 #[test]
+fn timing_observes_the_request_target_without_inventing_a_cold_overrun() {
+    let mut rig = Rig::new();
+    let mut config = route_config(Protocol::Functions);
+    config.inference.target_ttfa_ms = Some(125);
+    let h = rig.host.register(0, Ring::Reactor, Rights::ALL, Arc::new(config), rig.now).unwrap();
+    warm_bucket(&mut rig, h, 21, true);
+    let requests = rig.transport.requests();
+    let timing = |index: usize| {
+        texts(&requests[index].input).into_iter()
+            .find(|line| line.contains("p50/p95")).expect("Timing in transport input")
+    };
+    let cold = timing(0);
+    assert!(cold.contains("target_ttfa=125ms"), "{cold}");
+    assert!(!cold.contains("overrun"), "{cold}");
+    let warm = timing(20);
+    assert!(warm.contains("target_ttfa=125ms"), "{warm}");
+    assert!(warm.contains("p95_overrun=175ms"), "{warm}");
+    let events = rig.host.bus().snapshot(0);
+    let observed = events.iter().rev()
+        .find(|e| e.kind == EventKind::Other("round.timeline".to_owned())).unwrap();
+    assert_eq!(observed.data["target_ttfa_ms"], 125);
+    assert_eq!(observed.data["ttfa_overrun_us"], 175_000);
+}
+
+#[test]
+fn target_without_timing_stays_local_and_missing_action_has_no_overrun() {
+    for with_action in [false, true] {
+        let mut rig = Rig::new();
+        let mut config = route_config(Protocol::Functions);
+        config.input.blocks.retain(|b| b.kind != BlockKind::Timing);
+        config.inference.target_ttfa_ms = Some(500);
+        let h = rig.host.register(0, Ring::Reactor, Rights::ALL, Arc::new(config), rig.now).unwrap();
+        warm_bucket(&mut rig, h, 1, with_action);
+        assert!(!texts(&rig.transport.requests()[0].input).join(" ").contains("target_ttfa"));
+        let events = rig.host.bus().snapshot(0);
+        let observed = events.iter()
+            .find(|e| e.kind == EventKind::Other("round.timeline".to_owned())).unwrap();
+        assert_eq!(observed.data["target_ttfa_ms"], 500);
+        if with_action {
+            assert_eq!(observed.data["ttfa_overrun_us"], 0);
+        } else {
+            assert!(observed.data.get("ttfa_overrun_us").is_none());
+        }
+    }
+}
+
+#[test]
 fn w5_2_periodic_forecast_uses_the_contract_schedule_and_bucket() {
     let mut rig = Rig::new();
     let warm = rig

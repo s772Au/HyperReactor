@@ -1604,7 +1604,7 @@ fn commit(host: &mut Host, round: &mut ModelRound, now: u64) {
         EventKind::Other("round.timeline".to_owned()),
         Some(round.source),
         Some(round.id.get()),
-        timeline_json(&round.timeline),
+        timeline_json(&round.timeline, turn.profile()),
     );
     if let Some(state) = host.round_mut(round.id) {
         state.turn = Some(turn);
@@ -1733,8 +1733,8 @@ fn cache_hit_tokens(usage: Option<&Value>) -> Option<u64> {
 }
 
 /// The stages this executor observed, for the panel and for tests.
-fn timeline_json(timeline: &crate::timing::RoundTimeline) -> Value {
-    json!({
+fn timeline_json(timeline: &crate::timing::RoundTimeline, profile: crate::inference::Profile) -> Value {
+    let mut event = json!({
         "capture_start_us": timeline.capture_start_us,
         "capture_end_us": timeline.capture_end_us,
         "input_ready_us": timeline.input_ready_us,
@@ -1747,7 +1747,17 @@ fn timeline_json(timeline: &crate::timing::RoundTimeline) -> Value {
         "commit_end_us": timeline.commit_end_us,
         "receipt_us": timeline.receipt_us,
         "round_end_us": timeline.round_end_us,
-    })
+    });
+    if let Some(target) = profile.target_ms {
+        let target_us = u64::from(target.get()) * 1_000;
+        event["target_ttfa_ms"] = json!(target);
+        if let Some(elapsed) = timeline.sent_us.zip(timeline.first_action_us)
+            .and_then(|(sent, action)| action.checked_sub(sent))
+        {
+            event["ttfa_overrun_us"] = json!(elapsed.saturating_sub(target_us));
+        }
+    }
+    event
 }
 
 /// Stop the round: cancel the transport and withdraw **this round's** device
