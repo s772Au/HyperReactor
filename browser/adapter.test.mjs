@@ -1705,6 +1705,48 @@ test("explicit release and estop share one physical keyup in both arrival orders
   }
 });
 
+test("mixed held inputs split cleanup ownership without duplicate releases", async () => {
+  for (const [part, keys, buttons, explicit, emergency] of [
+    ["keys", ["Shift"], [], ["key:Shift"], "button:left"],
+    ["buttons", [], ["left"], ["button:left"], "key:Shift"],
+    ["estop first", ["Shift"], ["left"], [], "key:Shift, button:left"],
+  ]) {
+    const device = await Adapter.start();
+    try {
+      const item = await device.object("Click");
+      applied(await device.actAt({ op: "move", object_id: item.object_id }));
+      applied(await device.actAt({ op: "hold_key", text: "Shift" }));
+      applied(await device.actAt({ op: "hold_button", text: "left" }));
+
+      // Deliver both lines together. A partial release must leave the other
+      // input for estop, even if the first physical up is still in flight.
+      const slot = device.reserve();
+      const release = JSON.stringify({ id: slot.id, type: "release", keys, buttons });
+      const reason = `mixed ${part}`;
+      const stop = JSON.stringify({ type: "estop", reason });
+      device.write((part === "estop first" ? [stop, release] : [release, stop]).join("\n"));
+      const [reply, log] = await Promise.all([
+        slot.reply,
+        device.waitFor(
+          (msg) => msg.type === "log" && msg.msg.startsWith(`estop (${reason}):`),
+          reason,
+        ),
+      ]);
+      assert.equal(reply.error, undefined);
+      assert.deepEqual(reply.released, explicit, part);
+      assert.equal(log.msg, `estop (${reason}): released ${emergency}`);
+      const retry = await device.request("release", { keys: ["Shift"], buttons: ["left"] });
+      assert.deepEqual(retry.released, [], "no second owner after both releases");
+      const shifts = (await device.json("#keys-out")).filter(([, key]) => key === "Shift");
+      assert.deepEqual(shifts.map(([type]) => type), ["keydown", "keyup"], part);
+      const pointer = await device.json("#pointer-out");
+      assert.deepEqual(pointer.buttons.map(([type]) => type), ["pointerdown", "pointerup"], part);
+    } finally {
+      await device.stop();
+    }
+  }
+});
+
 // A graceful exit lifts held keys before closing the page.
 test("shutdown releases a held key before the browser is closed", async () => {
   const device = await Adapter.start();
