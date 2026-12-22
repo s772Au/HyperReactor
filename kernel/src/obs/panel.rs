@@ -29,7 +29,12 @@ const MAX_CONTROL_CONNECTIONS: usize = 4;
 const MAX_REQUEST_LINE: usize = 8 * 1024;
 const MAX_HEADER_BYTES: usize = 16 * 1024;
 const MAX_BODY_BYTES: usize = 64 * 1024;
-const MAX_DRAIN_BYTES: usize = 64 * 1024;
+/// Bounded post-response discard budget. It must comfortably cover a body just
+/// over `MAX_BODY_BYTES` (the early 413 path has not consumed the body yet), or
+/// closing with unread input resets the loopback connection on Windows and
+/// can discard the already-written response. The loop is still bounded per
+/// connection and stops once the client closes.
+const MAX_DRAIN_BYTES: usize = 256 * 1024;
 const MAX_HEADERS: usize = 64;
 const READ_TIMEOUT: Duration = Duration::from_secs(5);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
@@ -37,7 +42,12 @@ const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 const CONNECTION_DEADLINE: Duration = Duration::from_secs(10);
 /// How long the server keeps reading after answering, so the client sees the
 /// response instead of a connection reset.
-const DRAIN_TIMEOUT: Duration = Duration::from_millis(200);
+const DRAIN_TIMEOUT: Duration = Duration::from_secs(1);
+/// Pool refusals are answered on the accept loop (no worker yet); keep their
+/// drain short so a client that will not close cannot delay accepting a later
+/// emergency-stop request. Worker-served early rejections use the full
+/// `drain_timeout` instead.
+const REFUSAL_DRAIN_TIMEOUT: Duration = Duration::from_millis(200);
 /// How long a connection that sent nothing yet may take to show whether it is
 /// an emergency stop, before the ordinary pool is asked to refuse it.
 const CLASSIFY_TIMEOUT: Duration = Duration::from_millis(250);
@@ -401,8 +411,14 @@ fn refuse(stream: &mut TcpStream, drain_timeout: Duration) {
         b"panel busy",
         &[],
     );
-    let _ = stream.set_read_timeout(Some(drain_timeout));
-    let _ = drain(stream);
+    // A refused connection is handled synchronously on the accept loop. Use
+    // one absolute wall-clock deadline, not a resettable per-read timeout: a
+    // client trickling one small chunk per interval must not hold the accept
+    // loop (and a following emergency stop) hostage.
+    let deadline = Instant::now()
+        .checked_add(drain_timeout.min(REFUSAL_DRAIN_TIMEOUT))
+        .unwrap_or_else(Instant::now);
+    let _ = drain(stream, deadline);
 }
 
 fn accept_loop(listener: TcpListener, context: Arc<Context>) {
@@ -479,9 +495,23 @@ fn handle(
     // starve the next request or an emergency stop.
     charged.fetch_sub(1, Ordering::Relaxed);
     // Read what the client is still sending before closing, so an early
-    // rejection is delivered instead of a connection reset.
-    let _ = stream.set_read_timeout(Some(context.drain_timeout));
-    let _ = drain(&mut reader);
+    // rejection is delivered instead of a connection reset. Keep the drain
+    // within both the configured bounded budget and the connection's own
+    // wall-clock deadline; never wait for a client that will not close beyond
+    // these bounds. The slot is already released above, so a slow draining
+    // client cannot occupy a request or emergency-stop slot.
+    // Use one absolute wall-clock deadline for the whole drain. A per-read
+    // timeout is resettable by every trickled chunk and therefore is not a
+    // total bound. The slot is already released above, so a slow draining
+    // client cannot occupy a request or emergency-stop slot, and a broken
+    // client cannot hold the worker beyond the configured budget or the
+    // connection's original deadline.
+    let now = Instant::now();
+    let drain_deadline = deadline.min(
+        now.checked_add(context.drain_timeout)
+            .unwrap_or(deadline),
+    );
+    let _ = drain(reader.get_mut(), drain_deadline);
     outcome
 }
 
@@ -866,14 +896,35 @@ fn read_line_bounded(
 }
 
 /// Discard what the client is still sending, within a bounded budget.
-fn drain<R: Read>(reader: &mut R) -> std::io::Result<()> {
+/// Discard bounded input after a response until the client closes or the one
+/// absolute wall-clock `deadline` is reached. The read timeout is only ever
+/// the remaining slice of that same deadline, checked again before every read
+/// and after every successful one: a trickle of small chunks cannot extend the
+/// total drain by resetting a per-read timeout. No duration floor is added; a
+/// sub-millisecond remainder stops before reading rather than exceeding the
+/// deadline.
+fn drain(stream: &mut TcpStream, deadline: Instant) -> std::io::Result<()> {
     let mut scratch = [0u8; 4096];
     let mut total = 0;
     while total < MAX_DRAIN_BYTES {
-        match reader.read(&mut scratch) {
+        let now = Instant::now();
+        if now >= deadline {
+            break;
+        }
+        let remaining = deadline.saturating_duration_since(now);
+        if remaining < Duration::from_millis(1) {
+            break;
+        }
+        if stream.set_read_timeout(Some(remaining)).is_err() {
+            break;
+        }
+        match stream.read(&mut scratch) {
             Ok(0) => break,
             Ok(read) => total += read,
             Err(_) => break,
+        }
+        if Instant::now() >= deadline {
+            break;
         }
     }
     Ok(())

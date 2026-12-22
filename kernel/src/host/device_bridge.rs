@@ -155,6 +155,8 @@ struct Pending {
     kernel: tools::Ticket,
     source: Handle,
     round: Option<RoundId>,
+    /// Event/audit attribution only; device ownership/policy keeps `round`.
+    attributed_round: Option<RoundId>,
     effect_id: u64,
     op: &'static str,
     kind: PendingKind,
@@ -230,6 +232,7 @@ struct Settlement {
 /// Why an effect was not submitted.
 struct Refusal {
     source: Handle,
+    stream: Stream,
     round: Option<RoundId>,
     effect_id: u64,
     op: &'static str,
@@ -259,6 +262,9 @@ pub struct DeviceBridge {
     /// Local effect streams a macro step is watching for an uncertain receipt;
     /// only these (and bridge-collected local effects) need an unknown marker.
     watched_local: Vec<Stream>,
+    /// Actual terminal event for each local program effect stream, recorded
+    /// before kernel.collect_local reports a generic success/failure status.
+    local_events: Vec<(Stream, EventKind)>,
     stats: BridgeStats,
     closed: Option<String>,
     estopped: bool,
@@ -352,6 +358,7 @@ impl DeviceBridge {
             settled: Vec::new(),
             unknown_local: Vec::new(),
             watched_local: Vec::new(),
+            local_events: Vec::new(),
             stats: BridgeStats::default(),
             closed: None,
             estopped: false,
@@ -655,6 +662,8 @@ impl DeviceBridge {
                 candidates,
                 held,
                 macro_effects,
+                local,
+                local_events,
                 scene_history,
                 stream_plan,
                 ..
@@ -679,6 +688,8 @@ impl DeviceBridge {
                 rounds: &mut *ctx.rounds,
                 bus: ctx.bus,
                 macro_effects: &mut *macro_effects,
+                local,
+                local_events,
             };
             let outcome = kernel.dispatch_next(
                 || now,
@@ -1123,6 +1134,12 @@ impl DeviceBridge {
                 self.held.retain(|(owner, held)| !(*owner == pending.round && held == input));
             }
         }
+        let local_stream = pending.kernel.stream();
+        if self.local.contains(&local_stream)
+            && matches!(event, EventKind::EffectApplied | EventKind::EffectRejected | EventKind::EffectUncertain)
+        {
+            self.local_events.push((local_stream, event.clone()));
+        }
         if kernel.job_done(pending.kernel, success, now).is_err() {
             self.stats.unsettled += 1;
         }
@@ -1182,7 +1199,7 @@ impl DeviceBridge {
             now,
             event,
             Some(pending.source),
-            pending.round.map(RoundId::get),
+            pending.attributed_round.or(pending.round).map(RoundId::get),
             data,
         );
     }
@@ -1207,14 +1224,20 @@ impl DeviceBridge {
             self.watched_local.retain(|known| known != stream);
         }
         for (stream, status) in &settled {
-            if let Some(state) = ctx.rounds.by_stream(*stream).and_then(|id| ctx.rounds.get_mut(id))
+            let terminal = self.local_events.iter().position(|(known, _)| known == stream).map(|index| self.local_events.remove(index).1);
+            if let Some(state) = ctx.rounds.effect_round(*stream).and_then(|id| ctx.rounds.get_mut(id))
             {
-                match status {
-                    Status::Success => state.ledger.applied += 1,
-                    Status::Cancelled | Status::Denied | Status::Stale => {
-                        state.ledger.rejected += 1
-                    }
-                    _ => state.ledger.uncertain += 1,
+                match terminal {
+                    Some(EventKind::EffectApplied) => state.ledger.applied += 1,
+                    Some(EventKind::EffectRejected) => state.ledger.rejected += 1,
+                    Some(EventKind::EffectUncertain) => state.ledger.uncertain += 1,
+                    Some(_) | None => match status {
+                        Status::Success => state.ledger.applied += 1,
+                        Status::Cancelled | Status::Denied | Status::Stale => {
+                            state.ledger.rejected += 1
+                        }
+                        _ => state.ledger.uncertain += 1,
+                    },
                 }
             }
         }
@@ -1252,12 +1275,15 @@ struct SubmitState<'a> {
     rounds: &'a mut RoundTable,
     bus: &'a EventBus,
     macro_effects: &'a mut Vec<MacroEffectState>,
+    local: &'a Vec<Stream>,
+    local_events: &'a mut Vec<(Stream, EventKind)>,
 }
 
 /// The commit point of one job: translate, evaluate, send.
 fn submit(k: &Kernel, job: &Job, at: u64, mut state: SubmitState<'_>) -> Submission {
     let stream = job.ticket.stream();
     let round = state.rounds.by_stream(stream);
+    let ledger_round = round.or_else(|| state.rounds.effect_round(stream));
     let macro_origin = state
         .macro_effects
         .iter()
@@ -1271,12 +1297,12 @@ fn submit(k: &Kernel, job: &Job, at: u64, mut state: SubmitState<'_>) -> Submiss
     // step, stream) is what makes it unique across concurrent macros.
     let effect_id = match &macro_origin {
         Some(origin) => origin.effect_id,
-        None => round
+        None => ledger_round
             .and_then(|id| state.rounds.get(id))
-            .and_then(|r| r.effect_id_for(stream, job.ticket.id()))
+            .and_then(|r| r.effect_id_for(stream, job.ticket.id()).or_else(|| r.local_effect_id(stream)))
             .unwrap_or(u64::from(job.ticket.id())),
     };
-    if let Some(r) = round.and_then(|id| state.rounds.get_mut(id)) {
+    if let Some(r) = ledger_round.and_then(|id| state.rounds.get_mut(id)) {
         r.ledger.dispatched += 1;
     }
     let ttl_ms = ttl_of(round.and_then(|id| state.rounds.get(id)), at, state.config);
@@ -1368,7 +1394,8 @@ fn submit(k: &Kernel, job: &Job, at: u64, mut state: SubmitState<'_>) -> Submiss
             &mut state,
             Refusal {
                 source: job.source,
-                round,
+                stream,
+                round: ledger_round,
                 effect_id,
                 op: translated.op,
                 reason: reason.to_owned(),
@@ -1385,7 +1412,8 @@ fn submit(k: &Kernel, job: &Job, at: u64, mut state: SubmitState<'_>) -> Submiss
             &mut state,
             Refusal {
                 source: job.source,
-                round,
+                stream,
+                round: ledger_round,
                 effect_id,
                 op: translated.op,
                 reason,
@@ -1404,7 +1432,8 @@ fn submit(k: &Kernel, job: &Job, at: u64, mut state: SubmitState<'_>) -> Submiss
             &mut state,
             Refusal {
                 source: job.source,
-                round,
+                stream,
+                round: ledger_round,
                 effect_id,
                 op: translated.op,
                 reason: "the scene observation is too old".to_owned(),
@@ -1421,7 +1450,8 @@ fn submit(k: &Kernel, job: &Job, at: u64, mut state: SubmitState<'_>) -> Submiss
             &mut state,
             Refusal {
                 source: job.source,
-                round,
+                stream,
+                round: ledger_round,
                 effect_id,
                 op: translated.op,
                 reason: "the device bridge is saturated".to_owned(),
@@ -1467,7 +1497,8 @@ fn submit(k: &Kernel, job: &Job, at: u64, mut state: SubmitState<'_>) -> Submiss
             &mut state,
             Refusal {
                 source: job.source,
-                round,
+                stream,
+                round: ledger_round,
                 effect_id,
                 op: translated.op,
                 reason,
@@ -1495,6 +1526,9 @@ fn submit(k: &Kernel, job: &Job, at: u64, mut state: SubmitState<'_>) -> Submiss
             if let Some(r) = round.and_then(|id| state.rounds.get_mut(id)) {
                 r.ledger.applied += 1;
             }
+            if state.local.contains(&stream) {
+                state.local_events.push((stream, EventKind::EffectApplied));
+            }
             let mut data = json!({"effect_id": effect_id, "op": translated.op});
             if let Some(origin) = &macro_origin {
                 add_macro_fields(&mut data, origin, stream);
@@ -1504,7 +1538,7 @@ fn submit(k: &Kernel, job: &Job, at: u64, mut state: SubmitState<'_>) -> Submiss
                 at,
                 EventKind::EffectApplied,
                 Some(job.source),
-                round.map(RoundId::get),
+                ledger_round.map(RoundId::get),
                 data,
             );
             Submission::Complete
@@ -1536,6 +1570,7 @@ fn submit(k: &Kernel, job: &Job, at: u64, mut state: SubmitState<'_>) -> Submiss
                 kernel: job.ticket,
                 source: job.source,
                 round,
+                attributed_round: ledger_round,
                 effect_id,
                 op: translated.op,
                 kind,
@@ -1559,7 +1594,7 @@ fn submit(k: &Kernel, job: &Job, at: u64, mut state: SubmitState<'_>) -> Submiss
                 at,
                 EventKind::EffectDispatched,
                 Some(job.source),
-                round.map(RoundId::get),
+                ledger_round.map(RoundId::get),
                 data,
             );
             Submission::InFlight
@@ -1571,6 +1606,7 @@ fn submit(k: &Kernel, job: &Job, at: u64, mut state: SubmitState<'_>) -> Submiss
 fn refuse(state: &mut SubmitState<'_>, refusal: Refusal) -> Submission {
     let Refusal {
         source,
+        stream,
         round,
         effect_id,
         op,
@@ -1580,7 +1616,12 @@ fn refuse(state: &mut SubmitState<'_>, refusal: Refusal) -> Submission {
         macro_origin,
     } = refusal;
     if let Some(r) = round.and_then(|id| state.rounds.get_mut(id)) {
-        r.ledger.rejected += 1;
+        if !matches!(r.kind, RoundKind::Program | RoundKind::Kernel) {
+            r.ledger.rejected += 1;
+        }
+    }
+    if state.local.contains(&stream) {
+        state.local_events.push((stream, EventKind::EffectRejected));
     }
     let mut data = json!({"effect_id": effect_id, "op": op, "reason": reason});
     if let Some(rule) = rule {

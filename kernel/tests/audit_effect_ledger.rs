@@ -1,6 +1,6 @@
 //! Audit observability: committed/aborted model rounds carry their own effect ledger.
 #![cfg(feature = "sqlite")]
-use hyperreactor_kernel::{Rights, Ring, contract::{TriggerConfig, config::{BlockKind, BlockSpec, ExternalSpec, ProgramRef, Protocol, RenewMode, RpmClass, SourceKind, TargetKind}}, entries::Access, host::{Host, HostDeps, ManualClock, program::{Body, EntrySpec, ProgramCtx, ProgramRegistry, ProgramSpec}, testing::{RecordingDevice, RecordingOutput}}, obs::{EventBus, EventKind}, programs::{Limits, Policy as QueuePolicy}, security::{Mode, Policy, Rule}, tools::Action, transport::{CancelToken, EventSink, ModelRequest, ModelTransport, TransportEvent}, triggers::Event};
+use hyperreactor_kernel::{Rights, Ring, contract::{TriggerConfig, config::{BlockKind, BlockSpec, ExternalSpec, ProgramRef, Protocol, RenewMode, RpmClass, SourceKind, TargetKind}}, entries::Access, host::{Host, HostDeps, ManualClock, program::{Body, EntrySpec, ProgramCtx, ProgramRegistry, ProgramSpec}, testing::{RecordingDevice, RecordingOutput}}, obs::{EventBus, EventKind, Projection}, programs::{Limits, Policy as QueuePolicy}, security::{Mode, Policy, Rule}, tools::Action, transport::{CancelToken, EventSink, ModelRequest, ModelTransport, TransportEvent}, triggers::Event};
 use serde_json::json;
 use std::{sync::{Arc, Mutex}, time::{Duration, Instant}};
 const NOW: u64 = 1_000_000;
@@ -79,17 +79,23 @@ fn ledger(queued: u64, dispatched: u64, applied: u64) -> serde_json::Value { jso
 fn program_registry() -> ProgramRegistry {
     let limits = || Limits { concurrency: 4.try_into().unwrap(), pending_per_trigger: 8.try_into().unwrap(), default: QueuePolicy::Ordered, rights: Rights::ALL };
     let run = Arc::new(|ctx: &mut ProgramCtx| -> Result<(), String> {
-        ctx.act(Action::Display { text: "ledger-program-run".to_owned() }).map_err(|e| format!("{e:?}"))?;
+        ctx.act(Action::Display { text: "ledger-program-run-1".to_owned() }).map_err(|e| format!("{e:?}"))?;
+        ctx.act(Action::Display { text: "ledger-program-run-2".to_owned() }).map_err(|e| format!("{e:?}"))?;
         Ok(())
     });
     let abort = Arc::new(|ctx: &mut ProgramCtx| -> Result<(), String> {
         ctx.act(Action::Display { text: "ledger-program-abort".to_owned() }).map_err(|e| format!("{e:?}"))?;
         Err("ledger-program-abort".to_owned())
     });
+    let reject = Arc::new(|ctx: &mut ProgramCtx| -> Result<(), String> {
+        ctx.act(Action::Click { x: 31, y: 42 }).map_err(|e| format!("{e:?}"))?;
+        Ok(())
+    });
     let mut registry = ProgramRegistry::new();
     registry.install(ProgramSpec::new(70, limits())
         .entry(EntrySpec { name: "run".to_owned(), access: Access::Concurrent(1.try_into().unwrap()), default: QueuePolicy::Ordered, rights: Rights::ALL, body: Body::Thread(run) })
-        .entry(EntrySpec { name: "abort".to_owned(), access: Access::Concurrent(1.try_into().unwrap()), default: QueuePolicy::Ordered, rights: Rights::ALL, body: Body::Thread(abort) }));
+        .entry(EntrySpec { name: "abort".to_owned(), access: Access::Concurrent(1.try_into().unwrap()), default: QueuePolicy::Ordered, rights: Rights::ALL, body: Body::Thread(abort) })
+        .entry(EntrySpec { name: "reject".to_owned(), access: Access::Concurrent(1.try_into().unwrap()), default: QueuePolicy::Ordered, rights: Rights::ALL, body: Body::Thread(reject) }));
     registry
 }
 fn program_cfg(function: &str) -> TriggerConfig {
@@ -98,29 +104,61 @@ fn program_cfg(function: &str) -> TriggerConfig {
     c.target.kind = TargetKind::Program; c.target.program = Some(ProgramRef { id: 70, version: None, function: function.to_owned() });
     c.limits.max_fires = Some(10); c.limits.expires_at_us = Some(1_000_000_000); c.lifecycle.renew_mode = RenewMode::Auto; c
 }
-fn program_host(function: &str) -> (Host, EventBus, u64) {
+fn program_host(function: &str, hold_acts: bool) -> (Host, Arc<RecordingDevice>, EventBus, u64) {
     let mut hc = hyperreactor_kernel::host::config::HostConfig::default(); hc.security.policy = open_policy(); hc.concurrency.slots = 8; hc.tools.enabled = false;
     let bus = EventBus::new(1 << 16);
-    let mut h = Host::new(hc, HostDeps { device: Arc::new(RecordingDevice::default()), output: Arc::new(RecordingOutput::new()), model: None, bus: bus.clone(), programs: program_registry(), runners: Vec::new(), clock: Arc::new(ManualClock::new(NOW)) });
+    let device = Arc::new(RecordingDevice::default());
+    if hold_acts { device.hold_acts(true); }
+    let mut h = Host::new(hc, HostDeps { device: device.clone(), output: Arc::new(RecordingOutput::new()), model: None, bus: bus.clone(), programs: program_registry(), runners: Vec::new(), clock: Arc::new(ManualClock::new(NOW)) });
     let t = T::default(); let mut now = NOW;
     pump(&mut h, &t, &bus, &mut now, |h, _, _| h.scene().observed, "program scene observed");
     h.register(0, Ring::Reactor, Rights::ALL, Arc::new(program_cfg(function)), now).unwrap();
     h.deliver(Event::ExternalChannel { channel: "p".to_owned() }, now + 1);
-    (h, bus, now)
+    (h, device, bus, now)
 }
-#[test] fn program_round_finish_omits_incomplete_ledger() {
-    let (mut h, bus, mut now) = program_host("run"); let t = T::default();
+#[test] fn program_round_finish_reports_multiple_local_effect_ledger() {
+    let (mut h, _device, bus, mut now) = program_host("run", false); let t = T::default();
     pump(&mut h, &t, &bus, &mut now, |_, _, b| count(b, EventKind::RoundFinished) >= 1, "program RoundFinished");
     let ev = bus.snapshot(0); let finished = ev.iter().find(|e| e.kind == EventKind::RoundFinished).expect("program finish event");
-    assert!(finished.data.get("effect_ledger").is_none(), "program direct terminal ledger is incomplete (only queued is tracked), so do not expose a misleading snapshot: {}", finished.data);
-    assert!(finished.data.get("effects").is_none());
+    assert_eq!(finished.data["effect_ledger"], ledger(2, 2, 2), "program two sequential local Display effects report queued/dispatched/applied accurately: {}", finished.data);
+    assert!(finished.data.get("effects").is_none(), "program RoundFinished gains additive effect_ledger only");
+    let applied: Vec<_> = ev.iter().filter(|e| e.kind == EventKind::EffectApplied).collect();
+    assert_eq!(applied.len(), 2, "two real program effects applied");
+    assert!(applied.iter().all(|e| e.round == Some(1)), "program effect events attributed to their round: {:?}", applied.iter().map(|e|(e.round,e.data.clone())).collect::<Vec<_>>());
+    let mut projection = Projection::new(); projection.apply_all(ev.iter()); let summary = projection.summary();
+    assert_eq!(summary.counts.effects_queued, 2); assert_eq!(summary.counts.effects_dispatched, 0, "host-output Display emits no device EffectDispatched"); assert_eq!(summary.counts.effects_applied, 2);
+    assert_eq!(summary.counts.effects_rejected, 0); assert_eq!(summary.counts.effects_uncertain, 0); assert_eq!(summary.counts.effects_without_round, 0);
+    assert_eq!(summary.effects.len(), 2, "no phantom/misaligned effect views: {:?}", summary.effects);
+    let mut ids: Vec<_> = summary.effects.iter().map(|e|(e.key.clone(),e.round,e.effect_id,e.status.clone())).collect(); ids.sort();
+    assert_eq!(ids, vec![("1:1".to_owned(),Some(1),Some(1),"applied".to_owned()),("1:2".to_owned(),Some(1),Some(2),"applied".to_owned())], "queued/dispatched/applied join on the same per-stream program effect_id");
+    let rounds = summary.rounds.iter().filter(|r| r.round == 1).collect::<Vec<_>>(); assert_eq!(rounds.len(),1); assert_eq!(rounds[0].direct_effects,2); assert_eq!(rounds[0].effects,2);
     assert_eq!(count(&bus, EventKind::RoundAborted), 0);
 }
-#[test] fn program_round_abort_omits_incomplete_ledger() {
-    let (mut h, bus, mut now) = program_host("abort"); let t = T::default();
+#[test] fn program_round_abort_reports_applied_local_effect_ledger() {
+    let (mut h, _device, bus, mut now) = program_host("abort", false); let t = T::default();
     pump(&mut h, &t, &bus, &mut now, |_, _, b| count(b, EventKind::RoundAborted) >= 1, "program RoundAborted");
     let ev = bus.snapshot(0); let aborted = ev.iter().find(|e| e.kind == EventKind::RoundAborted).expect("program abort event");
-    assert!(aborted.data.get("effect_ledger").is_none(), "program runner direct abort must not pretend applied=0 is complete: {}", aborted.data);
-    assert!(aborted.data.get("effects").is_none());
+    assert_eq!(aborted.data["effect_ledger"], ledger(1, 1, 1), "program abort after one applied Display reports applied=1, not zero: {}", aborted.data);
+    assert!(aborted.data.get("effects").is_none(), "program RoundAborted gains additive effect_ledger only");
     assert!(aborted.data["reason"].as_str().unwrap_or_default().contains("ledger-program-abort"), "reason: {}", aborted.data);
+    let applied: Vec<_> = ev.iter().filter(|e| e.kind == EventKind::EffectApplied).collect();
+    assert_eq!(applied.len(), 1); assert_eq!(applied[0].round, Some(1));
+}
+
+#[test] fn program_device_click_rejected_counts_rejected_not_uncertain() {
+    let (mut h, device, bus, mut now) = program_host("reject", true); let t = T::default();
+    pump(&mut h, &t, &bus, &mut now, |_, _, _| device.held_tickets().len() == 1, "program held click reaches device");
+    let held = device.held_tickets()[0];
+    assert!(device.answer_held(held, hyperreactor_kernel::host::testing::ActScript::rejected("program probe device rejection")));
+    pump(&mut h, &t, &bus, &mut now, |_, _, b| count(b, EventKind::RoundFinished) >= 1, "rejected program click round finishes");
+    let ev = bus.snapshot(0);
+    let rejected: Vec<_> = ev.iter().filter(|e| e.kind == EventKind::EffectRejected).collect();
+    assert_eq!(rejected.len(), 1, "one real device-backed EffectRejected: {:?}", ev.iter().filter(|e| matches!(e.kind, EventKind::EffectRejected | EventKind::EffectUncertain | EventKind::EffectApplied)).map(|e|(e.kind.clone(),e.round,e.data.clone())).collect::<Vec<_>>());
+    assert_eq!(rejected[0].round, Some(1), "program rejected effect attributed to its round");
+    assert_eq!(ev.iter().filter(|e| matches!(e.kind, EventKind::EffectUncertain | EventKind::EffectApplied)).count(), 0);
+    let finished = ev.iter().find(|e| e.kind == EventKind::RoundFinished).expect("program finished after rejected click");
+    assert_eq!(finished.data["effect_ledger"], json!({"queued":1,"dispatched":1,"applied":0,"rejected":1,"uncertain":0}), "device-backed rejection must count rejected=1, uncertain=0: {}", finished.data);
+    let mut projection = Projection::new(); projection.apply_all(ev.iter()); let summary = projection.summary();
+    assert_eq!(summary.counts.effects_queued, 1); assert_eq!(summary.counts.effects_dispatched, 1); assert_eq!(summary.counts.effects_applied, 0); assert_eq!(summary.counts.effects_rejected, 1); assert_eq!(summary.counts.effects_uncertain, 0);
+    assert_eq!(summary.effects.len(), 1); assert_eq!(summary.effects[0].key, "1:1"); assert_eq!(summary.effects[0].status, "rejected");
 }
