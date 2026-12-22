@@ -1270,6 +1270,42 @@ fn event_queue_reports_every_lifecycle_step_once() {
 }
 
 #[test]
+fn checkpoint_preserves_unstarted_grace_and_never_replays_a_started_confirmation() {
+    use hyperreactor_kernel::checkpoint::{export_kernel, restore_kernel, resume_restored_trigger};
+    let mut k = Kernel::new(2);
+    let h = reg(&mut k, 0, periodic(0, 100));
+    let turn = k.trigger(h, Event::Timer, 0, model).unwrap();
+    assert_eq!(k.finish(turn, Decision::Silent), Outcome::ScheduleGrace);
+    let restore = |k: &Kernel| {
+        let bytes = serde_json::to_vec(&export_kernel(k).unwrap()).unwrap();
+        let mut fresh = Kernel::new(2);
+        restore_kernel(&mut fresh, &serde_json::from_slice(&bytes).unwrap()).unwrap();
+        fresh
+    };
+    let mut paused = restore(&k);
+    assert_eq!(paused.state(h).unwrap().status(), Status::Paused);
+    assert!(paused.ready(1, |_| true).is_empty());
+    let mut resumed = restore(&paused);
+    assert!(resume_restored_trigger(&mut resumed, h));
+    assert_eq!(resumed.state(h).unwrap().status(), Status::PendingGrace);
+    assert!(resumed.trigger(h, Event::Timer, 100 * MS, model).is_none());
+    let mut batch = resumed.ready(100 * MS, |_| true);
+    assert_eq!(batch.len(), 1);
+    let grace = batch.pop().unwrap();
+    assert!(grace.is_grace());
+    assert_eq!(resumed.state(h).unwrap().fires(), 1);
+
+    let mut interrupted = restore(&resumed);
+    assert!(!resume_restored_trigger(&mut interrupted, h));
+    assert!(interrupted.ready(200 * MS, |_| true).is_empty());
+    assert!(interrupted.trigger(h, Event::Grace, 200 * MS, model).is_none());
+    assert_eq!(resumed.finish(grace, Decision::Silent), Outcome::Stopped);
+    let mut finished = restore(&resumed);
+    assert!(!resume_restored_trigger(&mut finished, h));
+    assert!(finished.ready(300 * MS, |_| true).is_empty());
+}
+
+#[test]
 fn auto_renew_keeps_running_and_explicit_renew_schedules_grace() {
     let mut k = Kernel::new(2);
     let mut auto = periodic(0, 100);

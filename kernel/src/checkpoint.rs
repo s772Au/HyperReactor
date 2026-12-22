@@ -84,6 +84,9 @@ pub struct SlotCheckpoint {
     pub created_at_us: u64,
     pub updated_at_us: u64,
     pub paused: bool,
+    /// An unstarted confirmation is still due after an explicit resume.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pending_grace: bool,
     pub stopped: bool,
     pub run_revoked: bool,
     pub terminal: Option<String>,
@@ -629,7 +632,13 @@ pub fn export_kernel(kernel: &crate::Kernel) -> Result<KernelCheckpoint, Checkpo
             slot: index, generation: slot.generation, ring: ring_checkpoint(slot.ring), rights: slot.rights.bits(),
             config: config.to_value(), version: slot.version.get(), fires: slot.fires, last_fire_us: slot.last_fire_us,
             created_at_us: slot.created_at_us, updated_at_us: slot.updated_at_us,
-            paused: slot.paused, stopped: slot.stopped, run_revoked: slot.run_revoked,
+            paused: slot.paused,
+            pending_grace: slot.state == crate::State::PendingGrace,
+            // Already started confirmations are interrupted, never replayed.
+            // A silent confirmation can also leave a non-terminal vacant slot.
+            stopped: slot.stopped || matches!(slot.state, crate::State::InGrace | crate::State::Draining)
+                || (slot.state == crate::State::Vacant && slot.terminal.is_none()),
+            run_revoked: slot.run_revoked,
             terminal: slot.terminal.as_ref().map(|t| serde_json::to_value(t).ok().and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_else(|| "running".to_owned())),
             terminal_at: slot.terminal_at,
             runtime: RuntimeCheckpoint { base: runtime.base, tick: runtime.tick, matched: runtime.matched, cooldown_until: runtime.cooldown_until, last: runtime.last, owed: runtime.owed, spent: runtime.spent },
@@ -664,7 +673,16 @@ pub fn restore_kernel(kernel: &mut crate::Kernel, cp: &KernelCheckpoint) -> Resu
         slot.stopped = sc.stopped;
         slot.paused = terminal.is_none(); // recovery.on_restart=pause: every live restored instance waits for explicit resume
         slot.terminal = terminal; slot.terminal_at = sc.terminal_at;
-        slot.state = if terminal.is_some() { crate::State::Vacant } else { crate::State::Running };
+        slot.state = if sc.pending_grace {
+            if sc.stopped || terminal.is_some() {
+                return Err(CheckpointError::Corrupt("a stopped trigger cannot owe Grace".to_owned()));
+            }
+            crate::State::PendingGrace
+        } else if terminal.is_some() {
+            crate::State::Vacant
+        } else {
+            crate::State::Running
+        };
         slot.cancellation = (config.target.kind != crate::contract::config::TargetKind::Llm).then(Default::default);
         slot.runtime = crate::triggers::ConfigRuntime { base: sc.runtime.base, tick: sc.runtime.tick, matched: sc.runtime.matched, cooldown_until: sc.runtime.cooldown_until, last: sc.runtime.last, owed: sc.runtime.owed, spent: sc.runtime.spent };
         slot.last_error = None; // free-form model/provider errors never enter a checkpoint
@@ -689,7 +707,7 @@ pub fn restore_kernel(kernel: &mut crate::Kernel, cp: &KernelCheckpoint) -> Resu
 pub fn resume_restored_trigger(kernel: &mut crate::Kernel, h: crate::Handle) -> bool {
     if h.kernel != kernel.id { return false; }
     let Some(slot) = kernel.slots.get_mut(h.slot).filter(|s| s.generation == h.generation) else { return false; };
-    if slot.config.is_none() || slot.state != crate::State::Running || slot.stopped || slot.terminal.is_some() || slot.pending.is_some() { return false; }
+    if slot.config.is_none() || !matches!(slot.state, crate::State::Running | crate::State::PendingGrace) || slot.stopped || slot.terminal.is_some() || slot.pending.is_some() { return false; }
     slot.paused = false;
     let Some(config) = slot.config.clone() else { return false; };
     if !config.lifecycle.enabled {

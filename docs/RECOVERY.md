@@ -2,6 +2,10 @@
 
 本文是运行恢复的公开操作指南，字段定义见 [CONFIG.md](CONFIG.md)（`archive.*`、`checkpoint.*`、`recovery.on_restart`），实现与严格边界见 [ARCHIVE-HOST.md](ARCHIVE-HOST.md)。恢复不是自动重放：重启后的 Trigger 默认暂停，不确定的设备效果只报告一次，不重新派发。
 
+显式续订的 Trigger 在静默结束后可能还欠一轮 Grace。新检查点用可选字段 `pending_grace` 保存尚未启动的确认轮。重启后依旧先暂停，明确恢复时只允许这一次确认，普通事件不能抢在它前面。已启动但尚未结束的确认轮按中断处理，恢复时停止该来源，避免再次派发。已停止的实例也不会因重启重新获得发射资格。
+
+旧检查点没有该字段，无法从旧数据推断当时是否欠一轮确认。旧版读取器会拒绝含新字段的检查点，回退前请保留与目标版本兼容的备份。
+
 ## 1. 配置：最小 durable 组合
 
 `checkpoint.mode=durable` 需要显式 `checkpoint.path`、`checkpoint.fsync="FULL"` 与 durable `archive.path`（`archive.mode="durable"`），两者不能是同一文件。`recovery.on_restart` 只实现 `"pause"`；`"resume_rebased"` 会被配置校验拒绝。缺省 `checkpoint.mode="off"` 时不创建路径、不写文件，`Host::checkpoint_now()` 返回错误且没有 I/O。
