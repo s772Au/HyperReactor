@@ -46,6 +46,24 @@ use std::{
     time::{Duration, Instant},
 };
 
+// Test-only, one-shot handoff fault. Compiled only into the library's own
+// `#[cfg(test)]` target; normal/release builds contain no injection path and
+// no environment variable or public API is added. Tests can make the real
+// ArchiveHost::commit handoff refuse once while commit_ready preflight stays
+// untouched, exercising the host's post-preflight atomicity path.
+#[cfg(test)]
+thread_local! {
+    static FAIL_NEXT_ARCHIVE_HANDOFF: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+#[cfg(test)]
+pub(crate) fn fail_next_archive_handoff_once() {
+    FAIL_NEXT_ARCHIVE_HANDOFF.with(|flag| flag.set(true));
+}
+#[cfg(test)]
+fn take_archive_handoff_failure() -> bool {
+    FAIL_NEXT_ARCHIVE_HANDOFF.with(|flag| flag.replace(false))
+}
+
 /// Capacity of the asynchronous writer queue owned by one host.
 pub const WRITE_QUEUE: usize = 256;
 /// Most times a host restarts a failed writer for its uncommitted points.
@@ -1270,6 +1288,10 @@ impl ArchiveHost {
     /// becomes visible after [`ArchiveHost::await_writes`]. The queue is
     /// bounded by [`WRITE_QUEUE`]; a full queue refuses the point.
     pub fn commit(&self, trigger: Option<Handle>, point: Arc<CachePoint>) -> Result<(), Error> {
+        #[cfg(test)]
+        if take_archive_handoff_failure() {
+            return Err(Error::Rejected("injected archive handoff failure".into()));
+        }
         let writer = self.writer.as_ref().ok_or(Error::NoArchive)?;
         self.sql.enqueue(writer, point.clone()).map_err(|error| match error {
             TrySendError::Full(_) => Error::Rejected("archive writer queue is full".into()),
