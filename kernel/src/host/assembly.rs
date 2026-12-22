@@ -859,8 +859,8 @@ pub(crate) fn host_model_defaults(config: &super::config::HostConfig) -> (Option
             http.max_output,
         ),
         Some(ModelConfig::Script(script)) => (
-            Some(script.model.clone()),
-            Some(script.provider.clone()),
+            Some(script.model_name().to_owned()),
+            Some(script.provider_name().to_owned()),
             None,
         ),
         None => (None, None, None),
@@ -899,6 +899,12 @@ fn assemble_with<R>(
         .and_then(|c| c.inference.provider.clone())
         .or(host_provider)
         .unwrap_or_default();
+    let host_max_output = host.config.model_routes.iter()
+        .find_map(|entry| match &entry.model {
+            super::config::ModelConfig::Http(http) if http.provider == provider && http.model == model => Some(http.max_output),
+            super::config::ModelConfig::Script(script) if script.provider_name() == provider && script.model_name() == model => Some(None),
+            _ => None,
+        }).unwrap_or(host_max_output);
     let max_output = config
         .as_ref()
         .and_then(|c| c.inference.max_output)

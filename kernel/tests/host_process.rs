@@ -618,6 +618,50 @@ fn managed_trigger(periodic: bool) -> Value {
 }
 
 #[test]
+fn registered_model_routes_dispatch_to_independent_scripts_and_reject_unknown_pairs() {
+    let dir = TempDir::new("model-routes");
+    let mut config = base_config(&dir);
+    let endpoint = |name: &str, tokens: u64| {
+        let script = json!({"scripts":[[{"type":"completed","usage":{"output_tokens":tokens}}]]});
+        let path = dir.write(&format!("{name}.json"), &script.to_string());
+        json!({"kind":"script", "path":text(&path), "provider":name, "model":"shared"})
+    };
+    config["model"] = endpoint("first", 11);
+    config["model_routes"] = json!([{"model":endpoint("second", 22)}]);
+    let trigger = json!({
+        "source":{"kind":"once","at_ms":0},
+        "limits":{"max_fires":1},
+        "target":{"kind":"llm"},
+        "input":{"blocks":[{"kind":"text","text":"hello"}]},
+        "lifecycle":{"renew_mode":"auto"}
+    });
+    config["triggers"] = json!([trigger,trigger]);
+    config["triggers"][1]["inference"] = json!({"provider":"second","model":"shared"});
+    let run = |doc: &Value| {
+        let path = config_path(&dir, doc);
+        Running::start(&path, &["--self-test","--panel-port","0"], &[]).wait()
+    };
+    let mut duplicate = config.clone();
+    duplicate["model_routes"][0]["model"] = config["model"].clone();
+    let refused = run(&duplicate);
+    assert_eq!(refused.code, EXIT_CONFIG, "{}", refused.stderr);
+    assert!(refused.stderr.contains("duplicate provider"), "{}", refused.stderr);
+    let mut unknown = config.clone();
+    unknown["triggers"][1]["inference"]["model"] = json!("unknown");
+    assert_eq!(run(&unknown).code, EXIT_CONFIG);
+    let finished = run(&config);
+    assert_eq!(finished.code, EXIT_OK, "{}", finished.stderr);
+    let events = jsonl(&dir.path().join("obs/events.jsonl"));
+    for (name, tokens) in [("first",11),("second",22)] {
+        let request = events.iter().find(|e| e["data"]["provider"] == name
+            && e["data"]["model"] == "shared").expect("request with configured provider");
+        let round = request["round"].as_u64().unwrap();
+        assert!(events.iter().any(|e| e["round"] == round && e["data"]["output_tokens"] == tokens),
+            "the intended script handled {name} round {round}");
+    }
+}
+
+#[test]
 fn a_pure_program_configuration_runs_and_stops_gracefully() {
     let dir = TempDir::new("pure");
     let mut config = base_config(&dir);
@@ -830,8 +874,19 @@ fn a_model_key_is_not_in_the_adapter_environment() {
     let mut config = base_config(&dir);
     config["device"]["adapter"] = json!(text(&probe));
     config["model"] = json!({"kind": "http", "provider": "deepseek-official", "model": "deepseek-chat", "key_env": "HRT_HOST_TEST_KEY"});
+    let extra = |name: &str, key: &str| json!({
+        "model":{"kind":"http", "provider":"local", "model":name,
+                 "base_url":"http://127.0.0.1:1", "key_env":key}
+    });
+    config["model_routes"] = json!([
+        extra("shared", "HRT_HOST_TEST_KEY"),
+        extra("independent", "HRT_HOST_TEST_EXTRA")
+    ]);
     let path = config_path(&dir, &config);
-    let host = Running::start(&path, &["--self-test", "--panel-port", "0"], &[("HRT_HOST_TEST_KEY", secret)]);
+    let other = "route-probe-marker";
+    let host = Running::start(&path, &["--self-test", "--panel-port", "0"], &[
+        ("HRT_HOST_TEST_KEY", secret), ("HRT_HOST_TEST_EXTRA", other)
+    ]);
     let url = host.panel_url();
 
     // The probe writes its environment before it answers `hello`.
@@ -850,6 +905,7 @@ fn a_model_key_is_not_in_the_adapter_environment() {
     let env: Value = serde_json::from_str(&text).expect("the environment is JSON");
     let env = env.as_object().expect("the environment is an object");
     assert!(env.keys().any(|name| name.eq_ignore_ascii_case("PATH")), "the adapter still inherits the ordinary environment");
+    assert!(!env.contains_key("HRT_HOST_TEST_EXTRA") && !text.contains(other));
     assert!(!env.contains_key("HRT_HOST_TEST_KEY"), "the adapter inherited the key variable");
     assert!(!text.contains(secret), "the key value is in the adapter environment");
     assert_no_leftovers(&dir);

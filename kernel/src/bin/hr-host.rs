@@ -450,17 +450,10 @@ fn page_url(base: &Path, url: &str) -> Result<String, String> {
 
 /// Read the key from the source the configuration names. The value never
 /// appears in the error.
-///
-/// A key that comes from the environment is removed from the environment of
-/// the process before anything else starts: no child (adapter, browser,
-/// managed worker, compiler) inherits it.
 fn read_key(source: &KeySource, base: &Path) -> Result<SecretKey, ConfigError> {
     match source {
         KeySource::Env(name) => {
             let value = std::env::var(name);
-            // SAFETY: the process is still single-threaded here; no other
-            // thread can read the environment while it is changed.
-            unsafe { std::env::remove_var(name) };
             match value {
                 Ok(value) if !value.trim().is_empty() => Ok(SecretKey(value.trim().to_owned())),
                 Ok(_) => Err(ConfigError::new("model.key_env", format!("environment variable `{name}` is empty"))),
@@ -514,6 +507,85 @@ fn http_transport(
     ))
 }
 
+type SharedModel = Arc<dyn ModelTransport + Send + Sync>;
+
+fn prepare_transport(model: &ResolvedModel, base: &Path, key: Option<SecretKey>) -> Result<SharedModel, ConfigError> {
+    match model {
+        ResolvedModel::Http { provider, .. } => {
+            http_transport(provider.clone(), &key.expect("HTTP route has a prepared key"))
+        }
+        ResolvedModel::Script { path, .. } => {
+            let file = resolve(base, path);
+            let scripted = std::fs::read_to_string(&file)
+                .map_err(|error| format!("cannot read `{}`: {error}", file.display()))
+                .and_then(|text| serde_json::from_str::<ScriptFile>(&text).map_err(|error| format!("invalid script: {error}")))
+                .and_then(ScriptFile::transport)
+                .map_err(|why| ConfigError::new("model.path", why))?;
+            Ok(Arc::new(scripted))
+        }
+    }
+}
+
+fn prepare_models(resolved: &Resolved, base: &Path) -> Result<Option<SharedModel>, ConfigError> {
+    use hyperreactor_kernel::transport::{ModelCapabilities, ModelRoute, ModelRouter, ModelRule, ProviderConfig};
+
+    let Some(primary) = &resolved.model else { return Ok(None) };
+    let entries = std::iter::once((primary, ModelCapabilities::legacy()))
+        .chain(resolved.model_routes.iter().map(|(model, caps)| (model, *caps)));
+    // Snapshot all keys first. Several approved models may use the same
+    // variable. Scrub even on failure, before constructing any transport.
+    let prepared: Vec<_> = entries.map(|(model, caps)| {
+        let key = match model {
+            ResolvedModel::Http { key, .. } => read_key(key, base).map(Some),
+            ResolvedModel::Script { .. } => Ok(None),
+        };
+        (model, caps, key)
+    }).collect();
+    for (model, _, _) in &prepared {
+        if let ResolvedModel::Http { key: KeySource::Env(name), .. } = model {
+            // SAFETY: startup is still single-threaded. No adapter, worker
+            // or transport has been started.
+            unsafe { std::env::remove_var(name) };
+        }
+    }
+    let mut routes = Vec::new();
+    for (index, (model, capabilities, key)) in prepared.into_iter().enumerate() {
+        let transport = key.and_then(|key| prepare_transport(model, base, key)).map_err(|mut error| {
+            if index > 0 {
+                error.path = format!("model_routes[{}].{}", index - 1, error.path);
+            }
+            error
+        })?;
+        if resolved.model_routes.is_empty() {
+            return Ok(Some(transport));
+        }
+        let mut provider = match model {
+            ResolvedModel::Http { provider, .. } => provider.clone(),
+            ResolvedModel::Script { provider, .. } => ProviderConfig {
+                name: provider.clone(),
+                endpoint: String::new(),
+                accept_event_stream: false,
+                send_tools: true,
+                max_output_tokens: None,
+                models: None,
+                connect_timeout: Duration::ZERO,
+                response_timeout: Duration::ZERO,
+                stream_timeout: Duration::ZERO,
+                idle_timeout: None,
+                idle_connection_age: Duration::ZERO,
+            },
+        };
+        // A preset may know other models, and a custom endpoint may allow
+        // every model. Neither expands the operator's registered pair.
+        provider.models = Some(vec![ModelRule {
+            name: model.model().to_owned(),
+            efforts: model.allowed_efforts().to_vec(),
+        }]);
+        routes.push(ModelRoute::new(provider, capabilities, transport));
+    }
+    Ok(Some(Arc::new(ModelRouter::new(routes))))
+}
+
 fn prepare(config: &HostConfig, resolved: &Resolved, base: &Path) -> Result<Prepared, Vec<ConfigError>> {
     let mut errors = Vec::new();
 
@@ -548,28 +620,13 @@ fn prepare(config: &HostConfig, resolved: &Resolved, base: &Path) -> Result<Prep
         adapter_args.push(channel.clone());
     }
 
-    let mut model = None;
-    match &resolved.model {
-        None => {}
-        Some(ResolvedModel::Http { provider, key, .. }) => match read_key(key, base) {
-            Ok(key) => match http_transport(provider.clone(), &key) {
-                Ok(transport) => model = Some(transport),
-                Err(error) => errors.push(error),
-            },
-            Err(error) => errors.push(error),
-        },
-        Some(ResolvedModel::Script { path, .. }) => {
-            let file = resolve(base, path);
-            match std::fs::read_to_string(&file)
-                .map_err(|error| format!("cannot read `{}`: {error}", file.display()))
-                .and_then(|text| serde_json::from_str::<ScriptFile>(&text).map_err(|error| format!("invalid script: {error}")))
-                .and_then(ScriptFile::transport)
-            {
-                Ok(transport) => model = Some(Arc::new(transport) as Arc<dyn ModelTransport + Send + Sync>),
-                Err(why) => errors.push(ConfigError::new("model.path", why)),
-            }
+    let model = match prepare_models(resolved, base) {
+        Ok(model) => model,
+        Err(error) => {
+            errors.push(error);
+            None
         }
-    }
+    };
 
     let jsonl = match (&config.observability.jsonl, &config.observability.dir) {
         (Some(path), None) => Some(resolve(base, path)),

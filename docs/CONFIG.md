@@ -71,6 +71,12 @@ hr-host --config <path> [--headless|--headed] [--panel-port N] [--self-test]
 | `device.wake_poll_us` | uint | `500` | 设备泵线程轮询适配器并唤醒宿主的间隔微秒数；泵 active 且宿主在同一时刻重复 step（预卷等待循环）时，宿主也会非阻塞直接 drain 设备并与泵线程串行化，以少等一个间隔（见 `docs/HOST.md` 高帧率收口 r3） |
 | `device.idle_poll_us` | uint | `5000` | 没有在途请求时设备泵阻塞等待的微秒数上限；适配器没有到达通知，这个值界定一条主动消息（事件、紧停）最久等多久 |
 | `model` | null \| {kind: http\|script, …} | `null` | 模型传输：`null`（纯程序）、`{"kind":"http", …}` 或 `{"kind":"script", …}` |
+| `model_routes` | array | `[]` | 附加可信路由，每项含 model 对象及可选的 capabilities，要求供应端与模型组合唯一 |
+| `model_routes[].model` | model | `—` | 与 model 相同的脚本或 HTTP 端点配置 |
+| `model_routes[].capabilities.text` | bool | `true` | 允许文本输入 |
+| `model_routes[].capabilities.image` | bool | `true` | 允许图像输入 |
+| `model_routes[].capabilities.video` | bool | `true` | 允许视频帧输入 |
+| `model_routes[].capabilities.audio` | bool | `false` | 允许音频输入 |
 | `model.kind` | string | `—` | 模型类型：`http` 或 `script` |
 | `model.provider` | string | `—` | 供应端名：`deepseek-official`、`opendesign-amr`，或带 `base_url` 的自定义名 |
 | `model.base_url` | string|null | `null` | Responses 端点；覆盖预置供应端的端点。必须是 https，回环地址可用 http |
@@ -197,6 +203,23 @@ hr-host --config <path> [--headless|--headed] [--panel-port N] [--self-test]
 - 托管调用的宿主侧轮次期限取 `programs.call_timeout_ms`（0 时保留缺省的 30 秒）；部署器看门狗在配置了正数时取其加 1 秒，作为宿主未按期限取消时的兜底，0 时保留部署器默认的 5 秒。超期的调用由宿主取消（`round.aborted{reason:"deadline"}`，报告 `CallIsolated{reason:Cancelled}`）；隔离后仍不回复的挂死宽限保持默认 5 秒。独占实例被撤 RUN 后宿主持续泵部署器直到操作系统退出确认（`program.finished` 报告 `Terminated { exit_code: Some(..) }`），不会因轮次已经结束而停止观察。
 - 指向托管程序的 Trigger 在版本就绪之前不登记；就绪之前宿主就退出（例如 `--self-test` 到时）按运行期失败处理，退出码 1。部署失败（编译、启动、产物复核）同样处理。
 - 托管轮次的 `Turn` 从出队起归部署器所有。宿主每步只泵一次部署器，在部署器报告该调用完成、被隔离、被丢弃或丢失时结束对应的轮次（`round.finished` / `round.aborted`）。超过 `programs.call_timeout_ms`（缺省 30 秒）的调用由宿主取消（`round.aborted{reason:"deadline"}`）。优雅停止先等在途轮次在排空预算内全部终结（完成或被取消），超时才算未排空。
+
+### 同时使用多个模型
+
+保留默认的 `model`，将附加路由写入顶层 `model_routes`。例如以下配置片段增加一个仅接收文本的脚本模型。
+
+```json
+{
+  "model_routes": [{
+    "model": {"kind":"script", "path":"fast.json", "provider":"local", "model":"fast"},
+    "capabilities": {"image":false, "video":false}
+  }]
+}
+```
+
+Trigger 在 `inference` 中指定 `provider` 和 `model`，缺失的分量取自主模型。组合必须唯一且已注册，匹配失败不会改投其他账号。附加 HTTP 路由沿用主模型的配置格式及密钥规则，可共用环境变量。每个路由独立声明输入能力，声明不改变供应端的实际协议。主模型沿用默认能力。
+
+只登记可接收相同上下文的可信端点。授予切换模型的权限前，检查历史消息、预卷和工具结果是否允许发往所有可选端点。Trigger 不能自行增加端点或指定密钥来源。
 
 ## 3. Trigger 条目
 
