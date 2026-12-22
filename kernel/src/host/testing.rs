@@ -944,9 +944,9 @@ pub mod perf {
         pub stress_count: usize,
         /// Groups of every stage workload.
         pub stage_repeats: usize,
-        /// A short smoke run keeps its M5 window open until both light
-        /// Triggers have produced at least one real sample, so a heavy tier
-        /// cannot end with an empty light row. Off for full measurements.
+        /// In smoke runs wait boundedly for both light Triggers in M5 and
+        /// for both light timing categories in M6. Full runs keep their
+        /// original stop conditions even when a category has no samples.
         pub require_light_samples: bool,
     }
 
@@ -3575,6 +3575,35 @@ pub mod perf {
         text
     }
 
+    /// Split the light Trigger's sealed→sent spans by whether the seal time
+    /// falls inside any heavy round's started→stream window. The third vector
+    /// is the matching seal timestamp for each outside sample; the live
+    /// watchdog uses it to avoid treating a seal during a still-open heavy
+    /// assembly as permanently outside (that window may close later).
+    fn m6_light_categories(analysis: &Analysis, heavy: Handle, light: Handle) -> (Vec<u64>, Vec<u64>, Vec<u64>) {
+        let windows: Vec<(u64, u64)> = analysis
+            .rounds
+            .iter()
+            .filter(|r| r.trigger == Some(heavy))
+            .filter_map(|r| Some((r.started_us?, r.request_us?)))
+            .collect();
+        let mut inside = Vec::new();
+        let mut outside = Vec::new();
+        let mut outside_seals = Vec::new();
+        for round in analysis.rounds.iter().filter(|r| r.trigger == Some(light)) {
+            let Some(sample) = round.span(round.seal_us, round.send_us) else {
+                continue;
+            };
+            let seal = round.seal_us.unwrap_or(0);
+            if windows.iter().any(|(start, end)| seal >= *start && seal <= *end) {
+                inside.push(sample);
+            } else {
+                outside.push(sample);
+                outside_seals.push(seal);
+            }
+        }
+        (inside, outside, outside_seals)
+    }
     /// M6. One heavy Trigger whose prefix carries about 100K tokens and whose
     /// request carries eight prepared images, next to a light Trigger that
     /// seals a single character. The light M4 is split by whether the sealing
@@ -3715,17 +3744,75 @@ pub mod perf {
         let stop = host.stop_handle();
         let acts = device.sends();
         let light_target = opts.heavy_samples * 4;
+        let require_m6_samples = opts.require_light_samples;
+        let watch_acts = acts.clone();
+        let watch_acks = device.acks();
+        let watch_bus = bus.clone();
+        let watch_transport = transport.clone();
         let watchdog = thread::spawn(move || {
             let started = Instant::now();
+            // A fixed stop at the nominal window, or at a small act count,
+            // can lose a whole M6 category under external load: a slow heavy
+            // assembly may swallow every light seal, or heavy rounds may be
+            // starved so no light seal lands inside a window. Smoke mode keeps
+            // the real measurement running until both inside/outside have a
+            // genuine sealed→sent sample, with a hard cap so a broken host
+            // still terminates explicitly.
+            let hard_cap = duration + Duration::from_secs(20);
             loop {
-                let count = acts
+                let count = watch_acts
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner)
                     .iter()
                     .filter(|s| s.kind == "act")
                     .count();
-                if count >= light_target || started.elapsed() > duration {
-                    break;
+                let elapsed = started.elapsed();
+                if count >= light_target || elapsed > duration {
+                    if !require_m6_samples {
+                        break;
+                    }
+                    let events = watch_bus.snapshot(0);
+                    let requests = watch_transport.request_logs();
+                    let stream_events = watch_transport.event_logs();
+                    let sends: Vec<SendLog> = watch_acts
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .iter()
+                        .filter(|s| s.kind == "act")
+                        .cloned()
+                        .collect();
+                    let acks = watch_acks
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .clone();
+                    let analysis = analyze(&events, &requests, &stream_events, &sends, &acks);
+                    let (inside, _, outside_seals) =
+                        m6_light_categories(&analysis, heavy, light);
+                    // A seal seen during a still-open heavy round could become
+                    // inside once that round reaches ModelTransport::stream.
+                    // Only count an outside sample whose seal predates every
+                    // open heavy window (or there is no open window).
+                    let earliest_open = analysis
+                        .rounds
+                        .iter()
+                        .filter(|r| {
+                            r.trigger == Some(heavy)
+                                && r.started_us.is_some()
+                                && r.request_us.is_none()
+                                && r.finished_us.is_none()
+                                && r.aborted.is_none()
+                        })
+                        .filter_map(|r| r.started_us)
+                        .min();
+                    let outside_stable = outside_seals
+                        .iter()
+                        .any(|seal| earliest_open.is_none_or(|start| *seal < start));
+                    if !inside.is_empty() && outside_stable {
+                        break;
+                    }
+                    if elapsed >= hard_cap {
+                        break;
+                    }
                 }
                 thread::sleep(Duration::from_millis(2));
             }
@@ -3741,12 +3828,6 @@ pub mod perf {
             &device.act_sends(),
             &device.act_acks(),
         );
-        let windows: Vec<(u64, u64)> = analysis
-            .rounds
-            .iter()
-            .filter(|r| r.trigger == Some(heavy))
-            .filter_map(|r| Some((r.started_us?, r.request_us?)))
-            .collect();
         let tokens: Vec<u64> = analysis
             .rounds
             .iter()
@@ -3793,18 +3874,22 @@ pub mod perf {
                 .then(|| r.span(r.started_us, r.request_us))
                 .flatten()
         });
-        let mut inside = Vec::new();
-        let mut outside = Vec::new();
-        for round in analysis.rounds.iter().filter(|r| r.trigger == Some(light)) {
-            let Some(sample) = round.span(round.seal_us, round.send_us) else {
-                continue;
-            };
-            let seal = round.seal_us.unwrap_or(0);
-            if windows.iter().any(|(start, end)| seal >= *start && seal <= *end) {
-                inside.push(sample);
-            } else {
-                outside.push(sample);
-            }
+        let (inside, outside, _) = m6_light_categories(&analysis, heavy, light);
+        if opts.require_light_samples {
+            assert!(
+                !inside.is_empty(),
+                "M6 smoke bounded wait hit its hard cap with no light seal inside a heavy assembly window (nominal {:?} + 20s; light rounds {}, heavy rounds {})",
+                duration,
+                analysis.rounds.iter().filter(|r| r.trigger == Some(light)).count(),
+                analysis.rounds.iter().filter(|r| r.trigger == Some(heavy)).count(),
+            );
+            assert!(
+                !outside.is_empty(),
+                "M6 smoke bounded wait hit its hard cap with no light seal outside a heavy assembly window (nominal {:?} + 20s; light rounds {}, heavy rounds {})",
+                duration,
+                analysis.rounds.iter().filter(|r| r.trigger == Some(light)).count(),
+                analysis.rounds.iter().filter(|r| r.trigger == Some(heavy)).count(),
+            );
         }
         let mut all = inside.clone();
         all.extend(outside.iter().copied());

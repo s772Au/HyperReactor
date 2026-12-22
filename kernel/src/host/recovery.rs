@@ -204,13 +204,20 @@ fn build_payload_forced(host: &Host, saved_at_us: u64, revision: u64, forced: Op
     })
 }
 
-/// Stable digest of everything that makes a checkpoint dirty, excluding its
-/// envelope revision/saved timestamp/checksum. Used to avoid rewriting on idle
-/// scheduler ticks.
+/// Stable dirty-state digest, excluding the revision and save timestamp.
 pub fn state_signature(payload: &CheckpointPayload) -> Result<String, String> {
-    let mut plain = payload.clone(); plain.revision = 0; plain.saved_at_us = 0;
-    let bytes = serde_json::to_vec(&plain).map_err(|e| e.to_string())?;
-    Ok(crate::checkpoint::hex_bytes(&crate::native::sha256(&bytes)))
+    signature_for_save(payload.clone()).map(|(_, signature)| signature)
+}
+
+/// Normalize only the owned snapshot, never the live Host. Return the same
+/// allocation with its envelope fields restored for the actual durable save.
+fn signature_for_save(mut payload: CheckpointPayload) -> Result<(CheckpointPayload, String), String> {
+    let revision = std::mem::take(&mut payload.revision);
+    let saved_at = std::mem::take(&mut payload.saved_at_us);
+    let signature = crate::checkpoint::payload_checksum(&payload).map_err(|e| e.to_string())?;
+    payload.revision = revision;
+    payload.saved_at_us = saved_at;
+    Ok((payload, signature))
 }
 
 fn check_archive(host: &Host, saved: &ArchiveRef) -> Result<i64, String> {
@@ -567,10 +574,12 @@ impl Host {
         let result = (|| -> Result<(), String> {
             let mut payload = build_payload(self, now, revision)?;
             payload.pending.step_write_ahead = Some(mark);
-            let sig = state_signature(&payload)?;
             let store = self.checkpoint.as_mut().expect("checkpoint checked");
             store.save(payload).map_err(|e| e.to_string())?;
-            self.checkpoint_last_state = Some(sig);
+            // Only this barrier has step_write_ahead. A subsequent ordinary
+            // snapshot must replace it even when all Trigger state is idle.
+            // The store still seals and syncs the full barrier on every step.
+            self.checkpoint_last_state = None;
             Ok(())
         })();
         if let Err(error) = result { self.fail_checkpoint(now, &error); }
@@ -593,7 +602,7 @@ impl Host {
         let revision = store.revision().saturating_add(1);
         let result = (|| -> Result<(), String> {
             let payload = build_payload_forced(self, now, revision, Some(&item))?;
-            let signature = state_signature(&payload)?;
+            let (payload, signature) = signature_for_save(payload)?;
             let store = self.checkpoint.as_mut().expect("checkpoint checked");
             store.save(payload).map_err(|e| e.to_string())?;
             self.checkpoint_last_state = Some(signature);
@@ -644,7 +653,7 @@ impl Host {
             // awaiting receipts even if this round has more work to send.
             payload.pending.dispatches.extend(requests);
             payload.pending.device_records.extend(possible);
-            let signature = state_signature(&payload)?;
+            let (payload, signature) = signature_for_save(payload)?;
             if self.checkpoint_last_state.as_deref() == Some(signature.as_str()) {
                 return Ok(());
             }
@@ -667,7 +676,7 @@ impl Host {
         let Some(store) = self.checkpoint.as_ref() else { return Err("checkpoint.mode is off".to_owned()); };
         let revision = store.revision().saturating_add(1);
         let payload = build_payload(self, now, revision)?;
-        let signature = state_signature(&payload)?;
+        let (payload, signature) = signature_for_save(payload)?;
         if !explicit && self.checkpoint_last_state.as_deref() == Some(signature.as_str()) { return Ok(store.revision()); }
         let store = self.checkpoint.as_mut().expect("checkpoint checked above");
         let saved = store.save(payload).map_err(|e| e.to_string())?;
@@ -683,24 +692,14 @@ impl Host {
         self.estop("checkpoint commit failed; durable state was not advanced");
     }
     /// Commit boundary after one successful Host::step pass. Dirty state is saved
-    /// before the next external model/device action can start; idle ticks are
-    /// skipped. A write failure emits checkpoint.failed and estops the Host; the
-    /// previous checkpoint remains the last good version.
+    /// before the next external model/device action can start. Only a matching
+    /// snapshot without a step marker can skip the write. A write failure emits
+    /// checkpoint.failed and estops the Host, preserving the last good version.
     pub(crate) fn checkpoint_after_step(&mut self, now: u64) {
         if self.checkpoint.is_none() || self.checkpoint_failed { return; }
-        let Some(store) = self.checkpoint.as_ref() else { return; };
-        let team = (|| -> Result<Option<String>, String> {
-            let payload = build_payload(self, now, store.revision().saturating_add(1))?;
-            let signature = state_signature(&payload)?;
-            if self.checkpoint_last_state.as_deref() == Some(signature.as_str()) { return Ok(None); }
-            let _ = payload; Ok(Some(signature))
-        })();
-        match team {
-            Ok(None) => {}
-            Ok(Some(_)) => {
-                if let Err(error) = self.commit_checkpoint(now, false) { self.fail_checkpoint(now, &error); }
-            }
-            Err(error) => self.fail_checkpoint(now, &error),
+        // Compare and persist the same snapshot, including its archive head.
+        if let Err(error) = self.commit_checkpoint(now, false) {
+            self.fail_checkpoint(now, &error);
         }
     }
 }
