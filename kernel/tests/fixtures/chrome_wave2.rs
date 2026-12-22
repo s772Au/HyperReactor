@@ -570,7 +570,24 @@ fn wave2_p03_estop_releases_a_really_held_key_in_real_chrome_and_stops() {
         let last_keydown = console.iter().rposition(|s| s.contains("wave2-key keydown a")).expect("keydown");
         let first_keyup = console.iter().position(|s| s.contains("wave2-key keyup a held=false")).expect("keyup");
         assert!(last_keydown < first_keyup, "key down precedes key up: {console:?}");
-        assert!(logs.iter().any(|s| s.contains("estop") && (s.contains("released key:A") || s.contains("released key:a"))), "adapter logged releasing the held key at Estop: {logs:?}");
+        let keyups = console.iter().filter(|s| s.contains("wave2-key keyup a held=false")).count();
+        assert_eq!(keyups, 1, "one held key is physically lifted once (no duplicate keyup from racing releases): {console:?}");
+        // Explicit round-cleanup release and the adapter estop share one release chain. Either may
+        // arrive first at the adapter, but the held key must be reported released by exactly one
+        // path; an estop that finds it already lifted must honestly log released nothing.
+        let release_replies_key_a = wire_from_adapter(&wire_all).into_iter().filter(|m| {
+            m["type"] == "release" && m["released"].as_array().is_some_and(|released| {
+                released.iter().any(|s| s.as_str().is_some_and(|s| s.eq_ignore_ascii_case("key:A")))
+            })
+        }).count();
+        let estop_logs: Vec<&String> = logs.iter().filter(|s| s.contains("estop (")).collect();
+        assert_eq!(estop_logs.len(), 1, "adapter logged one estop outcome: {logs:?}");
+        let estop_released_key_a = estop_logs[0].contains("released key:A") || estop_logs[0].contains("released key:a");
+        assert_eq!(release_replies_key_a + usize::from(estop_released_key_a), 1,
+            "held key A reported released by exactly one release path (explicit release replies with key:A={release_replies_key_a}, estop logs={estop_logs:?}): {logs:?}");
+        if !estop_released_key_a {
+            assert!(estop_logs[0].contains("released nothing"), "explicit release already lifted key A; estop must not claim to have released it: {estop_logs:?}");
+        }
         assert!(estops_sent >= 1, "host sent an Estop message to the adapter");
         assert!(events.iter().any(|e| e["kind"] == "estop"), "HRt event stream records the Estop");
         assert_reconciled(evidence, &events);

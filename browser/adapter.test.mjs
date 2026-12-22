@@ -1647,6 +1647,64 @@ test("a release during a long press lifts the key without waiting for the act", 
   }
 });
 
+// Explicit round-cleanup releases and estop used to race on the held sets:
+// both could issue a keyup or one could falsely claim the other's release.
+// Both arrival orders now share releaseChain, so exactly one path lifts and
+// reports the key and the other sees it already released.
+test("explicit release and estop share one physical keyup in both arrival orders", async () => {
+  const races = [
+    { name: "explicit first", explicitFirst: true },
+    { name: "estop first", explicitFirst: false },
+  ];
+  for (const race of races) {
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const device = await Adapter.start();
+      try {
+        const epoch = await device.epoch();
+        applied(
+          await device.request("act", {
+            op: "hold_key",
+            text: "Shift",
+            epoch,
+            ttl_ms: 60_000,
+          }),
+        );
+        const reason = `release race ${race.name} ${attempt}`;
+        let release;
+        if (race.explicitFirst) {
+          release = device.open("release", { keys: ["Shift"], buttons: [] });
+          device.write(JSON.stringify({ type: "estop", reason }));
+        } else {
+          device.write(JSON.stringify({ type: "estop", reason }));
+          release = device.open("release", { keys: ["Shift"], buttons: [] });
+        }
+        const log = await device.waitFor(
+          (msg) => msg.type === "log" && msg.msg.startsWith(`estop (${reason}):`),
+          `${race.name} estop log`,
+        );
+        const reply = await release.reply;
+        assert.equal(reply.error, undefined, JSON.stringify(reply.error));
+        const keys = await device.json("#keys-out");
+        const keyups = keys.filter(([type, key]) => type === "keyup" && key === "Shift");
+        assert.equal(
+          keyups.length,
+          1,
+          `${race.name} attempt ${attempt}: the held key is physically lifted once: ${JSON.stringify(keys)}`,
+        );
+        if (race.explicitFirst) {
+          assert.deepEqual(reply.released, ["key:Shift"], "the earlier explicit release owns the keyup");
+          assert.match(log.msg, /released nothing$/, "estop must not claim a key the explicit release already lifted");
+        } else {
+          assert.deepEqual(reply.released, [], "explicit release sees the key already lifted by estop");
+          assert.match(log.msg, /released key:Shift$/, "estop owns the keyup when it arrives first");
+        }
+      } finally {
+        await device.stop();
+      }
+    }
+  }
+});
+
 // A graceful exit lifts held keys before closing the page.
 test("shutdown releases a held key before the browser is closed", async () => {
   const device = await Adapter.start();
