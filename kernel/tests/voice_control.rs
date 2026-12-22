@@ -577,6 +577,44 @@ fn cross_thread_voice_stop_wakes_run_preempts_new_requests_and_settles_once() {
 // ---------------------------------------------------------------------------
 
 #[test]
+fn voice_stop_during_final_hit_test_prevents_the_click() {
+    use hyperreactor_kernel::{
+        host::{VoiceControlHandle, device_bridge::HitTestHook},
+        security::{EffectRequest, HitTest, SceneState},
+    };
+
+    struct StopDuringCheck(VoiceControlHandle);
+    impl HitTestHook for StopDuringCheck {
+        fn hit_test(&self, _: &EffectRequest, _: &SceneState) -> Option<HitTest> {
+            self.0.request_stop();
+            None
+        }
+    }
+
+    let mut booted = boot_doc(doc(
+        Some(voice_on()),
+        admission(2, 6, 1, 2),
+        vec![voice_trigger(json!({"rpm_class": "voice"}), ALL_RIGHTS, "reactor")],
+    ));
+    let control = booted.host.voice_control_handle();
+    booted.host.bridge_mut().install_hit_test(Arc::new(StopDuringCheck(control)));
+    let gate = VoiceGate::local();
+    let ack = booted.host.voice_indication(gate.query(1, 1, "click it", None, NOW).unwrap(), NOW);
+    assert_eq!(ack.kind, VoiceAckKind::Accepted);
+    let round = ack.round.unwrap();
+    booted.transport.function_call(0, "c1", "click", r#"{"x":10,"y":20}"#);
+    booted.transport.complete(0);
+    let mut now = NOW + 1_000;
+    pump_until(&mut booted.host, &mut now, |h| h.is_estopped());
+    assert_eq!(booted.host.estop_reason(), Some("voice_stop"));
+    assert_eq!(wait_device_estop(&booted.device), vec!["voice_stop"]);
+    assert!(booted.device.acts().is_empty(), "Stop was latched before Device::send");
+    assert!(round_events(&booted.host, EventKind::EffectDispatched, round).is_empty());
+    assert_eq!(round_events(&booted.host, EventKind::EffectRejected, round).len(), 1);
+    assert_eq!(round_events(&booted.host, EventKind::RoundAborted, round).len(), 1);
+}
+
+#[test]
 fn voice_stop_releases_held_device_actions_and_never_redispatches_them() {
     let mut booted = boot_doc(doc(
         Some(voice_on()),
@@ -812,4 +850,55 @@ fn voice_query_round_commits_through_scripted_transport_and_recording_device() {
     assert_eq!(count_kind(&host, &EventKind::RoundCommitted), 1);
     assert_eq!(count_kind(&host, &EventKind::RoundAborted), 0);
     host.shutdown();
+}
+
+#[cfg(feature = "sqlite")]
+fn blocked_checkpoint(tag: &str) -> (Booted, std::path::PathBuf) {
+    let dir = std::env::temp_dir().join(format!(
+        "hr-voice-checkpoint-{tag}-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+    ));
+    std::fs::create_dir(&dir).unwrap();
+    let mut config = doc(
+        Some(voice_on()),
+        admission(2, 6, 1, 2),
+        vec![voice_trigger(json!({"rpm_class": "voice"}), ALL_RIGHTS, "reactor")],
+    );
+    config["archive"] = json!({"mode": "durable", "path": dir.join("archive.sqlite")});
+    config["checkpoint"] = json!({"mode": "durable", "path": dir.join("state.json")});
+    let booted = boot_doc(config);
+    std::fs::create_dir(dir.join("state.checkpoint.tmp")).unwrap();
+    (booted, dir)
+}
+
+#[cfg(feature = "sqlite")]
+#[test]
+fn pending_stop_precedes_a_failing_step_barrier() {
+    let (mut booted, dir) = blocked_checkpoint("entry");
+    booted.host.voice_control_handle().request_stop();
+    booted.host.step(NOW + 1);
+    assert!(booted.host.checkpoint_failed(), "the barrier still runs");
+    assert_eq!(booted.host.estop_reason(), Some("voice_stop"));
+    assert_eq!(wait_device_estop(&booted.device), vec!["voice_stop"]);
+    assert!(booted.device.acts().is_empty());
+    drop(booted);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[cfg(feature = "sqlite")]
+#[test]
+fn failed_model_write_ahead_releases_the_unsent_voice_turn() {
+    let (mut booted, dir) = blocked_checkpoint("model");
+    let gate = VoiceGate::local();
+    let indication = gate.query(1, 1, "query", None, NOW).unwrap();
+    let _ = booted.host.voice_indication(indication, NOW);
+    assert!(booted.host.checkpoint_failed());
+    assert!(booted.host.is_estopped());
+    assert_eq!(booted.transport.len(), 0);
+    assert!(booted.host.rounds().is_empty());
+    let state = booted.host.kernel().state(booted.handles[0]).unwrap();
+    assert_eq!(state.inflight(), 0, "unsent model request leaked an admission");
+    drop(booted);
+    std::fs::remove_dir_all(dir).unwrap();
 }

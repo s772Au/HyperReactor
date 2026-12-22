@@ -3139,6 +3139,10 @@ impl Host {
     /// Commit and dispatch every kernel job that is ready. The device bridge
     /// re-checks permission, freshness and final validation at this point.
     pub fn dispatch_effects(&mut self, now: u64) -> usize {
+        if self.voice_stop_pending() {
+            self.voice_stop_checkpoint(now);
+            return 0;
+        }
         // Recompute the declaration installation immediately before the only
         // inline submit path. This catches effective tg edits, copies, a new
         // generation, pause/resume, program revision edits and revocations.
@@ -3152,7 +3156,14 @@ impl Host {
             rounds: &mut self.rounds,
             bus: &self.bus,
         };
-        self.bridge.dispatch(self.harness.kernel_mut(), now, &mut ctx)
+        // Observe Stop again after write-ahead and inside each final check.
+        // Only the Host consumes the latch, after bridge borrows are released.
+        let stop = self.config.voice.enabled.then_some(&self.voice_shared.stop_latched);
+        let sent = self.bridge.dispatch_interruptible(self.harness.kernel_mut(), now, &mut ctx, stop);
+        if self.voice_stop_pending() {
+            self.voice_stop_checkpoint(now);
+        }
+        sent
     }
 
     /// Settle every device request still in flight as `uncertain`. The
@@ -3892,6 +3903,10 @@ impl Host {
     /// could start at `now` is left, so `next_wake_us` never has to offer an
     /// instant that has passed.
     pub fn step(&mut self, now: u64) -> usize {
+        // A Stop already waiting at entry must not wait for a disk flush.
+        if self.voice_stop_pending() {
+            self.voice_stop_checkpoint(now);
+        }
         self.checkpoint_before_step(now);
         let started = self.step_inner(now);
         self.checkpoint_after_step(now);
