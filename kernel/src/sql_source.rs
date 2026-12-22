@@ -597,6 +597,17 @@ impl SqlSource {
             .or_default()
     }
 
+    /// A nonblocking barrier through an earlier sample. The caller binds
+    /// pending and required to the same writer instance, in that order.
+    /// Never mark later writes covered just because an older read is ready.
+    pub(crate) fn cover_visible_prefix(&self, writer: &Writer, pending: u64, required: u64) -> bool {
+        if writer.watermark().1 < required {
+            return false;
+        }
+        self.cover(writer.key(), pending);
+        true
+    }
+
     fn cover(&self, key: [u8; 16], target: u64) {
         if let Some(progress) = self
             .progress

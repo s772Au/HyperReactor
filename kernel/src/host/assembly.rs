@@ -1207,7 +1207,7 @@ fn assemble_with<R>(
                         }
                     }
                     Kind::Text => {
-                        let sample = text_block(host, config_ref, source, turn, feed, now);
+                        let sample = text_block(host, round, config_ref, source, turn, feed, now);
                         if !sample.is_empty() {
                             observation = true;
                         }
@@ -1995,6 +1995,7 @@ fn degrade_suffix(
 /// never invented.
 fn text_block(
     host: &Host,
+    _round: &RoundState,
     config: Option<&TriggerConfig>,
     source: crate::Handle,
     turn: &crate::Turn,
@@ -2032,7 +2033,11 @@ fn text_block(
             #[cfg(feature = "sqlite")]
             {
                 if host.archive().is_wired() {
-                    host.archive().query(turn, crate::sql_source::SqlBlock::of(feed), std::time::Duration::ZERO).text()
+                    let block = crate::sql_source::SqlBlock::of(feed);
+                    match _round.context_read.as_deref() {
+                        Some(read) => host.archive().deferred_query(turn, block, read),
+                        None => host.archive().query(turn, block, std::time::Duration::ZERO),
+                    }.text()
                 } else {
                     "[sql] not-wired: this host has no context archive".to_owned()
                 }
