@@ -59,6 +59,25 @@ fn with_round_attribution(host: &Host, round: RoundId, mut data: Value) -> Value
 /// host reports it as a detached, non-preemptible invocation (W7.3).
 const IN_PROCESS_CANCEL_GRACE_US: u64 = 100_000;
 
+/// An immutable snapshot issued to one program invocation. Sharing the
+/// bytes is cheap. The pin cannot be serialized or used by another round.
+#[derive(Clone)]
+pub struct FramePin {
+    source: Handle,
+    round: RoundId,
+    frame: Arc<StoredFrame>,
+}
+
+impl FramePin {
+    pub fn frame(&self) -> &StoredFrame { &self.frame }
+}
+
+impl std::fmt::Debug for FramePin {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FramePin").field("round", &self.round).finish_non_exhaustive()
+    }
+}
+
 /// What a program sends to the host thread.
 #[derive(Debug, Clone)]
 pub enum ProgramRequest {
@@ -68,6 +87,9 @@ pub enum ProgramRequest {
     Signal { call: u64, name: String, payload: Value },
     /// Call another entry and wait for one reply.
     Call { call: u64, to: Handle, args: Value },
+    CallFrame { call: u64, to: Handle, args: Value, pin: FramePin },
+    ForwardFrame { call: u64, to: Handle, args: Value, roi: Option<Roi> },
+    ReceivedFrame { call: u64 },
     /// Answer the call this invocation was invoked by.
     Reply { value: Value },
     /// A text chunk. Never executed, only reported.
@@ -131,7 +153,14 @@ impl Ticket {
 /// The latest frame the host published, shared with every program thread.
 #[derive(Debug, Default)]
 pub struct FrameStore {
-    latest: Mutex<Option<Arc<StoredFrame>>>,
+    latest: Mutex<PublishedFrame>,
+}
+
+#[derive(Debug, Default)]
+struct PublishedFrame {
+    frame: Option<Arc<StoredFrame>>,
+    crops: Vec<Arc<StoredFrame>>,
+    bytes: usize,
 }
 
 impl FrameStore {
@@ -141,23 +170,51 @@ impl FrameStore {
 
     /// Publish a frame. Readers keep the version they already hold.
     pub fn publish(&self, frame: Arc<StoredFrame>) {
-        *self.latest.lock().unwrap_or_else(PoisonError::into_inner) = Some(frame);
+        *self.latest.lock().unwrap_or_else(PoisonError::into_inner) = PublishedFrame {
+            frame: Some(frame),
+            ..Default::default()
+        };
+    }
+
+    // Called by the single runner after checking the reader's live rights
+    // and declared feeds. Never use a frame id as proof of identity. Do not
+    // hold the publication lock while copying the pixels.
+    fn crop(&self, frame: &Arc<StoredFrame>, roi: Roi) -> Option<Arc<StoredFrame>> {
+        {
+            let current = self.latest.lock().unwrap_or_else(PoisonError::into_inner);
+            if current.frame.as_ref().is_some_and(|f| Arc::ptr_eq(f, frame))
+                && let Some(hit) = current.crops.iter().find(|c| c.geometry == roi)
+            {
+                return Some(hit.clone());
+            }
+        }
+        let result = Arc::new(crop(frame, roi)?);
+        let mut current = self.latest.lock().unwrap_or_else(PoisonError::into_inner);
+        if current.frame.as_ref().is_some_and(|f| Arc::ptr_eq(f, frame))
+            && current.crops.len() < 64
+            && current.bytes.saturating_add(result.pixels.len()) <= 64 * 1024 * 1024
+        {
+            current.bytes += result.pixels.len();
+            current.crops.push(result.clone());
+        }
+        Some(result)
     }
 
     pub fn latest(&self) -> Option<Arc<StoredFrame>> {
         self.latest
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .clone()
+            .frame.clone()
     }
 
     pub fn clear(&self) {
-        *self.latest.lock().unwrap_or_else(PoisonError::into_inner) = None;
+        *self.latest.lock().unwrap_or_else(PoisonError::into_inner) = PublishedFrame::default();
     }
 }
 
 /// What a program can do from its own thread.
 pub struct ProgramCtx {
+    round: RoundId,
     tx: Sender<ProgramRequest>,
     rx: Receiver<ProgramResponse>,
     /// Wakes a sleeping host after every request. A program message is an
@@ -257,6 +314,42 @@ impl ProgramCtx {
         .flatten()
     }
 
+    /// Pin the exact snapshot authorized by this round's VIEW and feeds.
+    pub fn pin_frame(&mut self, roi: Option<Roi>) -> Option<FramePin> {
+        let frame = self.read_frame(roi)?;
+        if frame.encoded || frame.geometry.dimensions() != (frame.width, frame.height)
+            || (frame.width as usize).checked_mul(frame.height as usize)?.checked_mul(4)? != frame.pixels.len()
+        {
+            return None;
+        }
+        Some(FramePin { source: self.source, round: self.round, frame })
+    }
+
+    /// Delegate a pin for this call only. No VIEW right is transferred.
+    pub fn call_with_frame(&mut self, to: Handle, args: Value, pin: &FramePin) -> Result<Ticket, ProgramError> {
+        let call = self.next_ticket();
+        self.send(ProgramRequest::CallFrame { call, to, args, pin: pin.clone() })?;
+        self.await_start(call)
+    }
+
+    /// Relay the received capability once, optionally narrowing its ROI.
+    /// The capability is consumed before route admission, even on refusal.
+    pub fn forward_frame(&mut self, to: Handle, args: Value, roi: Option<Roi>) -> Result<Ticket, ProgramError> {
+        let call = self.next_ticket();
+        self.send(ProgramRequest::ForwardFrame { call, to, args, roi })?;
+        self.await_start(call)
+    }
+
+    /// Read this invocation's delegated frame, never the live publisher.
+    pub fn received_frame(&mut self) -> Option<Arc<StoredFrame>> {
+        let call = self.next_ticket();
+        self.send(ProgramRequest::ReceivedFrame { call }).ok()?;
+        self.wait_for(call, |response| match response {
+            ProgramResponse::Frame { call: id, frame } if id == call => Some(frame),
+            _ => None,
+        }).ok().flatten()
+    }
+
     /// Submit one effect and return its ticket. The round stays in flight:
     /// a long-running program may submit as many as it needs.
     pub fn submit(&mut self, action: Action) -> Result<Ticket, ProgramError> {
@@ -303,6 +396,10 @@ impl ProgramCtx {
     pub fn call(&mut self, to: Handle, args: Value) -> Result<Ticket, ProgramError> {
         let call = self.next_ticket();
         self.send(ProgramRequest::Call { call, to, args })?;
+        self.await_start(call)
+    }
+
+    fn await_start(&mut self, call: u64) -> Result<Ticket, ProgramError> {
         match self.wait_for(call, |response| match response {
             ProgramResponse::CallStarted { call: id } if id == call => Some(Ok(())),
             ProgramResponse::CallFailed { call: id, reason } if id == call => Some(Err(reason)),
@@ -411,10 +508,12 @@ fn crop(frame: &StoredFrame, roi: Roi) -> Option<StoredFrame> {
     if dx.checked_add(w)? > width || dy.checked_add(h)? > height {
         return None;
     }
-    if frame.encoded {
+    let stride = (width as usize).checked_mul(4)?;
+    if frame.encoded || (frame.width, frame.height) != (width, height)
+        || frame.pixels.len() != stride.checked_mul(height as usize)?
+    {
         return None;
     }
-    let stride = width as usize * 4;
     let mut pixels = Vec::with_capacity(w as usize * h as usize * 4);
     for row in 0..h as usize {
         let start = (dy as usize + row) * stride + dx as usize * 4;
@@ -1045,6 +1144,7 @@ impl InProcRunner {
         });
         let task = move |_token: PoolToken| {
             let mut ctx = ProgramCtx {
+                round,
                 tx: request_tx,
                 rx: response_rx,
                 wake: context_wake,
@@ -1211,23 +1311,50 @@ impl InProcRunner {
                     .tx
                     .send(ProgramResponse::Signal { call, delivered });
             }
-            ProgramRequest::Call { call, to, args } => {
+            ProgramRequest::ReceivedFrame { call } => {
+                let frame = running.turn.as_ref()
+                    .filter(|_| accepting)
+                    .and_then(|turn| host.kernel().program_frame(turn))
+                    .and_then(|(frame, roi)| match roi {
+                        Some(region) if region != frame.geometry => crop(&frame, region).map(Arc::new),
+                        _ => Some(frame),
+                    });
+                let _ = running.tx.send(ProgramResponse::Frame { call, frame });
+            }
+            ProgramRequest::Call { call, to, .. }
+            | ProgramRequest::CallFrame { call, to, .. }
+            | ProgramRequest::ForwardFrame { call, to, .. } => {
                 let model = host.model_configured();
-                let outcome = if accepting {
-                    match running.turn.as_ref() {
-                        Some(turn) => host.kernel_mut().call(
-                            turn,
-                            to,
-                            CallArgs::from(args),
-                            now,
-                            |_from, _to| true,
-                            || model,
-                        ),
-                        None => None,
+                let outcome = running.turn.as_mut().filter(|_| accepting).and_then(|turn| {
+                    // Only a ProgramCtx entry can consume the attached
+                    // pixels. Do not silently drop them on another runner.
+                    if !matches!(&request, ProgramRequest::Call { .. }) {
+                        let target = host.kernel().config(to)?.target.program.as_ref()?;
+                        let spec = host.programs().get(target.id)?;
+                        if !spec.entries.iter().any(|entry| entry.name == target.function
+                            && matches!(entry.body, Body::Thread(_)))
+                        {
+                            return None;
+                        }
                     }
-                } else {
-                    None
-                };
+                    let args = match request {
+                        ProgramRequest::Call { args, .. } => CallArgs::from(args),
+                        ProgramRequest::CallFrame { args, pin, .. } => {
+                            if pin.source != running.source || pin.round != running.round {
+                                return None;
+                            }
+                            let resource = host.kernel().program_frame_ref(turn, pin.frame)?;
+                            CallArgs::from((args, resource))
+                        }
+                        ProgramRequest::ForwardFrame { args, roi, .. } => {
+                            host.kernel().program_frame(turn)?;
+                            let resource = host.kernel().delegate_received(turn, roi)?;
+                            CallArgs::from((args, resource))
+                        }
+                        _ => unreachable!(),
+                    };
+                    host.kernel_mut().call(turn, to, args, now, |_from, _to| true, || model)
+                });
                 match outcome {
                     Some((child, reply)) => {
                         let round = host.dispatch_turn(child, None, now);
@@ -1309,11 +1436,11 @@ impl InProcRunner {
                 let frame = match (live, declared, roi) {
                     (false, _, _) => None,
                     (true, Some(regions), Some(roi)) if regions.is_empty() => {
-                        latest.and_then(|frame| crop(&frame, roi)).map(Arc::new)
+                        latest.and_then(|frame| self.frames.crop(&frame, roi))
                     }
                     (true, Some(regions), Some(roi)) => {
                         if regions.iter().any(|region| region.contains(roi)) {
-                            latest.and_then(|frame| crop(&frame, roi)).map(Arc::new)
+                            latest.and_then(|frame| self.frames.crop(&frame, roi))
                         } else {
                             None
                         }
@@ -1323,7 +1450,7 @@ impl InProcRunner {
                         if regions.iter().any(|region| region.contains(frame.geometry)) {
                             Some(frame)
                         } else if regions.len() == 1 && frame.geometry.contains(regions[0]) {
-                            crop(&frame, regions[0]).map(Arc::new)
+                            self.frames.crop(&frame, regions[0])
                         } else {
                             None
                         }
