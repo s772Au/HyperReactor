@@ -427,6 +427,9 @@ enum Head {
 /// `docs/ARCHIVE-HOST.md`.
 pub struct ArchiveHost {
     archive: Option<Archive>,
+    /// Direct-mapped, local to this open archive. No grants, labels,
+    /// missing rows or failures are cached.
+    lineage_roots: Vec<Option<(i64, i64)>>,
     writer: Option<Arc<Writer>>,
     /// Points handed to the writer that may still owe a commit, so a bounded
     /// restart can re-enqueue exactly the unstamped ones.
@@ -744,6 +747,7 @@ impl ArchiveHost {
         Self {
             archive: None,
             writer: None,
+            lineage_roots: Vec::new(),
             pending: Mutex::new(Vec::new()),
             recoveries: 0,
             sql,
@@ -789,6 +793,7 @@ impl ArchiveHost {
         Ok(Self {
             archive: Some(reader),
             writer: Some(writer),
+            lineage_roots: Vec::new(),
             pending: Mutex::new(Vec::new()),
             recoveries: 0,
             sql,
@@ -1103,6 +1108,14 @@ impl ArchiveHost {
         let grants = archive.live_grants_of(holder).ok()?;
         grants.into_iter().find(|g| g.id == id && g.verb == verb && g.scope == history::Scope::Branch)
     }
+    /// Fresh, ordered by grant primary key. A failed read supplies no
+    /// authority. Used only within a single reconciliation pass.
+    pub(crate) fn live_holder_rows(&self, holder: &str) -> Vec<history::Grant> {
+        self.archive.as_ref()
+            .and_then(|archive| archive.live_grants_of(holder).ok())
+            .unwrap_or_default()
+    }
+
     /// All still-live rows for one holder and verb (including node-scoped and
     /// field-restricted rows; callers apply their own exact legacy filter).
     pub(crate) fn live_grants_of(&self, holder: &str, verb: Verb) -> Vec<history::Grant> {
@@ -1535,6 +1548,26 @@ impl ArchiveHost {
     /// prefix a round actually runs from without relying on a mutable head.
     pub fn node_of(&self, point: &CachePoint) -> Option<i64> {
         self.stored_id(point)
+    }
+
+    /// Host maintenance repeatedly looks up the same published points.
+    /// Parent and edited_into are immutable in the append-only archive.
+    /// A new point (including an edit) or a reopened archive needs a fresh
+    /// lookup. This is structural metadata only, never a permission check.
+    pub(crate) fn lineage_root(&mut self, node: i64) -> Result<i64, Error> {
+        const SLOTS: usize = 256;
+        let index = node as usize % SLOTS;
+        if let Some(Some((id, root))) = self.lineage_roots.get(index)
+            && *id == node
+        {
+            return Ok(*root);
+        }
+        let root = self.branch_root(node)?;
+        if self.lineage_roots.is_empty() {
+            self.lineage_roots.resize(SLOTS, None);
+        }
+        self.lineage_roots[index] = Some((node, root));
+        Ok(root)
     }
 
     /// Branch root of an archived node (an edit node is filed into the branch
@@ -2417,4 +2450,29 @@ fn render_bounded(rows: &[Vec<Value>], max_rows: usize, budget: usize) -> (Strin
         break;
     }
     (body, shown, truncated)
+}
+
+#[cfg(test)]
+mod lineage_tests {
+    use super::*;
+    use crate::inference::Protocol;
+
+    #[test]
+    fn only_successful_roots_are_reused_and_collisions_recheck_the_node() {
+        let mut host = ArchiveHost::ephemeral().unwrap();
+        assert!(host.lineage_root(1).is_err());
+        assert!(host.lineage_roots.is_empty());
+        let point = CachePoint::committed(
+            vec![serde_json::json!({"role":"system","content":"root"})],
+            vec![],
+            Protocol::Functions,
+        ).unwrap();
+        let id = host.save(None, &point).unwrap();
+        assert_eq!(host.lineage_root(id).unwrap(), id);
+        let slots = host.lineage_roots.len();
+        assert!(slots > 0);
+        assert!(host.lineage_root(id + slots as i64).is_err());
+        assert_eq!(host.lineage_root(id).unwrap(), id);
+        assert_eq!(host.lineage_roots.len(), slots);
+    }
 }

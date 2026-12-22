@@ -2154,25 +2154,44 @@ impl Host {
     /// no allocations, handle scans or database reads.
     #[cfg(feature = "sqlite")]
     fn reconcile_archive_reads(&mut self, withdraw_self: Option<Handle>) {
-        // Fingerprint-None legacy entries and Some-fingerprint mismatches both
-        // require a complete saved-id whole-branch predicate before adoption.
-        // Branchless legacy entries were rejected at restore; normal existing
-        // valid fingerprints are unchanged by re-adopting the same exact row.
-        let legacy_rows: Vec<Option<crate::history::Grant>> = self.archive_acl.iter().map(|entry| self.archive_acl_mismatch_whole_row(entry)).collect();
-        for (entry, row) in self.archive_acl.iter_mut().zip(legacy_rows) {
-            if let Some(row) = row {
-                entry.fingerprint = Some(Self::archive_acl_fingerprint(&row));
-                entry.branch = Some(row.node);
+        // Read the live SQL rows (including revocation filtering) once
+        // per holder for this pass. The same row must satisfy both legacy
+        // adoption and fingerprint matching. Never reuse this snapshot for
+        // a later pass, access decision or destructive revoke.
+        let mut by_holder = HashMap::<String, Vec<usize>>::new();
+        for (index, entry) in self.archive_acl.iter().enumerate() {
+            by_holder.entry(entry.holder.clone()).or_default().push(index);
+        }
+        let mut rows = vec![false; self.archive_acl.len()];
+        for (holder, indices) in by_holder {
+            let grants = self.archive.live_holder_rows(&holder);
+            for index in indices {
+                let entry = &mut self.archive_acl[index];
+                // The grant id is a primary key. A replacement with the
+                // wrong scope or verb cannot satisfy the ledger entry.
+                let Ok(pos) = grants.binary_search_by_key(&entry.grant_id, |g| g.id) else {
+                    continue;
+                };
+                let grant = &grants[pos];
+                if grant.verb != entry.verb || grant.scope != crate::history::Scope::Branch {
+                    continue;
+                }
+                // Re-adopt a legacy fingerprint only for the saved branch
+                // and a whole, host-issued, non-derived grant.
+                if entry.branch == Some(grant.node) && grant.fields.is_none()
+                    && grant.issuer == "host" && grant.derived_from.is_none()
+                {
+                    entry.fingerprint = Some(Self::archive_acl_fingerprint(grant));
+                }
+                rows[index] = entry.fingerprint.as_ref().is_some_and(|fp| {
+                    Self::archive_acl_fingerprint_matches(grant, fp, entry.branch)
+                });
             }
         }
-        // Match every ledger row against the exact live SQL fingerprint before
-        // deciding it is still ours. A reused id now naming a successor row is
-        // dead identity: drop the old record without revoking the successor.
-        let rows: Vec<Option<crate::history::Grant>> = self.archive_acl.iter().map(|entry| self.archive_acl_live_row(entry)).collect();
         let mut lost = Vec::new();
         let mut index = 0usize;
         self.archive_acl.retain(|entry| {
-            let row_live = rows.get(index).is_some_and(Option::is_some);
+            let row_live = rows[index];
             index += 1;
             let keep = match entry.source {
                 ArchiveAclSource::OwnBranch { holder } => {
@@ -2259,29 +2278,6 @@ impl Host {
             }
         }
         Ok(())
-    }
-
-    /// Record an archive ACL row created for one authorization source.
-    /// Identical `(source, verb, grant_id)` records are deduplicated: the
-    /// archive itself returns the same row id for identical grants, so two
-    /// sources can share a row; each keeps its own record and the row is
-    /// revoked only when the last one is released.
-    /// An ACL ledger entry can be re-adopted only from the exact saved grant
-    /// id, which must still name a unique host-issued unrestricted whole-branch
-    /// row for the saved holder/verb/branch (fields IS NULL, issuer host, no
-    /// derived_from). This handles both pre-r8 fingerprint=None entries and
-    /// r8 Some-fingerprint entries whose saved fingerprint was tampered/mismatched:
-    /// either way the row identity is established from the complete predicate,
-    /// never from a naked id. A restricted, foreign or missing successor never
-    /// matches and is never adopted, revoked or deleted.
-    #[cfg(feature = "sqlite")]
-    fn archive_acl_mismatch_whole_row(&self, entry: &ArchiveAclEntry) -> Option<crate::history::Grant> {
-        let branch = entry.branch?;
-        let grants = self.archive.live_grants_of(&entry.holder, entry.verb);
-        let mut matching = grants.into_iter().filter(|g| g.id == entry.grant_id && g.scope == crate::history::Scope::Branch && g.node == branch && g.fields.is_none() && g.issuer == "host" && g.derived_from.is_none());
-        let row = matching.next()?;
-        if matching.next().is_some() { return None; }
-        Some(row)
     }
 
     #[cfg(feature = "sqlite")]
@@ -2617,7 +2613,7 @@ impl Host {
             let Some(slot) = self.harness.kernel().slots.get(target.slot()) else { continue; };
             if slot.generation != target.generation { continue; }
             let Some(node) = self.target_archive_node(target) else { continue; };
-            let Ok(branch) = self.archive.branch_root(node) else { continue; };
+            let Ok(branch) = self.archive.lineage_root(node) else { continue; };
             current.insert(target, (node, branch));
         }
         // Own-branch grants: only reissue Read+Edit when both were reachable on
@@ -2716,7 +2712,7 @@ impl Host {
                 .collect()
         };
         for (handle, ring, node) in candidates {
-            let Ok(branch) = self.archive.branch_root(node) else {
+            let Ok(branch) = self.archive.lineage_root(node) else {
                 continue;
             };
             match self.archive_grants.get(&handle).copied() {
