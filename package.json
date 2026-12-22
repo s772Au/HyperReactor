@@ -6,7 +6,7 @@
     "demo": "cargo run --manifest-path kernel/Cargo.toml --locked --example tg_demo",
     "build": "cargo build --manifest-path kernel/Cargo.toml --release --locked --all-features --bin hr-host",
     "test": "npm run test:host",
-    "test:host": "cargo test --manifest-path kernel/Cargo.toml --locked --all-features --lib --test kernel_contract --test host_llm --test encoder_thread_counts --test direct_macro --test host_loop --test host_program --test w3_stream --test w5_input --test transport --no-fail-fast -- --test-threads=2",
+    "test:host": "cargo test --manifest-path kernel/Cargo.toml --locked --all-features --lib --test kernel_contract --test host_llm --test encoder_thread_counts --test direct_macro --test host_loop --test host_program --test fix_concurrent_model_rounds_r2 --test host_recovery --test recovery_process --test program_pending_recovery --test w3_stream --test w5_input --test transport --no-fail-fast -- --test-threads=2",
     "test:resident": "cargo test --manifest-path kernel/Cargo.toml --release --locked --all-features --test acceptance_strict -- --test-threads=1",
     "test:browser": "cargo test --manifest-path kernel/Cargo.toml --release --locked --all-features --test acceptance_strict -- --ignored --nocapture --test-threads=1",
     "test:ring2": "npm run test:browser -- ring2_first_symbol_precedes_stream_end"
