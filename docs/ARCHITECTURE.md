@@ -37,12 +37,13 @@
 
 ## 3. Trigger 契约形状
 
-`contract::TriggerConfig` 是一棵有固定字段名的树。字段路径用点号和下标表示，例如 `source.period_ms`、`input.blocks[0].text`、`capture.feeds[1].formats`。tg 的 JSON 增量用同一棵树的名字（嵌套对象），叶子解析成规范路径。
+`contract::TriggerConfig` 是一棵有固定字段名的树。字段路径用点号和下标表示，例如 `source.period_ms`、`input.blocks[0].text`、`capture.feeds[1].formats`。tg 的 JSON 增量用同一棵树的名字（嵌套对象），叶子解析成规范路径。**本节是早期形状摘要，已补入 `frame_change` 以便阅读；完整字段、类型、默认值和校验规则以自动生成的 [CONTRACT.md](CONTRACT.md) 及 `kernel/src/contract` 为准。**
 
 ```
 identity    id（运行时分配，T1、T1.2） ring owner scope(shared|private) group labels
-source      kind(once|periodic|condition|signal|external)
+source      kind(once|periodic|condition|signal|external|frame_change)
             at_ms first_ms period_ms jitter_ms
+            frame_change{feed settle_ms max_wait_ms cooldown_ms noise_filter(off|standard|strict)}
             condition{ref edge(rising|falling|both) cooldown_ms}
             signal{name} external{channel}
 schedule    priority missed(skip|coalesce|catch_up) max_inflight max_catch_up

@@ -249,7 +249,7 @@ hr-host --config <path> [--headless|--headed] [--panel-port N] [--self-test]
 
 ```json
 {
-  "repeat": false,
+  "repeat": true,
   "scripts": [
     [
       {"type": "text", "text": "I will click the button."},
@@ -260,7 +260,7 @@ hr-host --config <path> [--headless|--headed] [--panel-port N] [--self-test]
 }
 ```
 
-每个脚本对应一次请求，按顺序播放；`repeat: true` 时唯一的脚本用于每次请求。每个脚本必须以终止事件结束。步骤类型：
+`repeat: false` 时每个脚本对应一次请求、按顺序播放，脚本用尽后的请求失败（`scripted transport has no script left`）；`repeat: true` 时唯一的脚本用于每次请求（因此 `scripts` 恰好包含一个脚本）。每个脚本必须以终止事件结束。下面及 §6.1 的示例使用 `repeat: true`，让固定 8 秒的 `--self-test` 能完成多轮。步骤类型：
 
 | `type` | 字段 | 含义 |
 |---|---|---|
@@ -278,6 +278,27 @@ hr-host --config <path> [--headless|--headed] [--panel-port N] [--self-test]
 ## 6. 完整示例
 
 ### 6.1 本地合成页 + 脚本化模型
+
+先在仓库根目录创建 `scripts/` 并把下面这份**完整**脚本保存为 `scripts/model-script.json`（它和 §5 的示例相同，使用 `repeat: true`；不是仓库自带文件）。再在根目录把下一段配置保存为 `local-demo.json`；配置里的相对路径以配置文件所在目录为基准，所以脚本路径就是 `scripts/model-script.json`。
+
+```json
+{
+  "repeat": true,
+  "scripts": [
+    [
+      {"type": "text", "text": "I will click the button."},
+      {"type": "function_args_done", "call_id": "call-1", "name": "click", "arguments": "{\"x\":120,\"y\":80}"},
+      {"type": "completed"}
+    ]
+  ]
+}
+```
+
+```powershell
+New-Item -ItemType Directory -Force scripts | Out-Null
+# 把上面的脚本 JSON 保存为 scripts/model-script.json，把下面的配置保存为 local-demo.json
+cargo run --locked --manifest-path kernel/Cargo.toml --bin hr-host -- --config local-demo.json --self-test
+```
 
 <!-- example -->
 ```json
@@ -336,7 +357,7 @@ hr-host --config <path> [--headless|--headed] [--panel-port N] [--self-test]
 }
 ```
 
-说明：本例把 `security.policy.rules` 里的 S01、S09、S20、S22、S23 关掉，是为了让无头浏览器里的本地 `file:` 页面上的坐标点击能通过提交点评估；这组开关只适合本地合成页。`budget` 省略，脚本化模型不需要模型上限。仓库不附带 `scripts/model-script.json`：把第 5 节的脚本存成这个文件（相对配置文件所在目录），示例即可原样运行；`kernel/tests/host_process.rs::the_documented_example_runs` 就是这样跑它的。
+说明：本例把 `security.policy.rules` 里的 S01、S09、S20、S22、S23 关掉，是为了让无头浏览器里的本地 `file:` 页面上的坐标点击能通过提交点评估；这组开关只适合本地合成页。`budget` 省略，脚本化模型不需要模型上限。**预期结果：** `--self-test` 固定运行 8 秒，周期 Trigger 每 1000 ms 发射一次，因此使用上面 `repeat: true` 的脚本应完成 **8 个模型轮/8 次脚本请求**，最后一行的 JSON 摘要为 `outcome:"stopped"`、`effects.applied:8`、`effects.dispatched:8`，进程退出码 0，不出现 `scripted transport has no script left`。如果误用 `repeat:false` 的单脚本，只有第 1 轮能点击成功，随后 7 轮都会以 `scripted transport has no script left` 中止，但宿主仍以退出码 0 结束；**退出码 0 不代表每轮都成功**，应按摘要中的模型轮数/效果计数和 JSONL 中的 `round.aborted` 核对。仓库不附带 `scripts/model-script.json`，上面的脚本块是需由操作者保存的完整内容；`kernel/tests/host_process.rs::the_documented_example_runs` 会自动从本文抽取脚本并运行该示例。
 
 ### 6.2 游戏页 + HTTP 模型
 
@@ -469,6 +490,4 @@ hr-host --config <path> [--headless|--headed] [--panel-port N] [--self-test]
 | `triggers[0]: admission` | 登记时内核准入拒绝（周期模型 Trigger 的频率超过 `base_rpm`） | 降低频率或提高 `kernel.admission` |
 
 
-### 2.2 Durable checkpoint / recovery（P08）
-
-`checkpoint.mode=durable` 需要显式 `checkpoint.path` 与 durable `archive.path`；配置解析（`HostConfig::checkpoint_startup_path`）拒绝缺路径、与 archive 同文件、非 `FULL` fsync 以及未实现的 `recovery.on_restart=resume_rebased`。缺省 `off` 不创建路径、不写文件；`Host::checkpoint_now()` 在 off 模式返回错误且无 I/O。`Host::try_new` 在打开其他持久资源前获取同 path 独占 owner；损坏/截断/checksum 错/未知 schema/archive 证据不匹配直接拒绝启动，不静默清空。详见 `docs/RECOVERY.md`。
+> 持久 checkpoint、配置约束、实际重启与 `--recovery-check`/`--recovery-resume` 走查见 [恢复指南](RECOVERY.md)。
