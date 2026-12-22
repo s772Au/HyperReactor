@@ -105,6 +105,12 @@ fn real_program_device_click_pending_hard_kill_reopen_dedupes_without_replay() {
     assert_eq!(report.abandoned.iter().filter(|i| i.kind == "program_request" && i.round == Some(1)).count(), 1, "old Program round reported abandoned once: {report:?}");
     assert_eq!(report.uncertain.len(), 1, "old pending device effect reported uncertain once: {report:?}");
     assert_eq!(report.uncertain[0].kind, "device_effect");
+    let uncertain = &report.uncertain[0];
+    assert_eq!(uncertain.round, Some(1), "Program pending device effect preserves its round attribution: {uncertain:?}");
+    assert_eq!(uncertain.round_root, Some(1), "root attribution preserved: {uncertain:?}");
+    assert_eq!(uncertain.epoch, Some(1), "epoch attribution preserved: {uncertain:?}");
+    assert_eq!(uncertain.trigger, Some(report.restored_triggers[0].clone()), "trigger attribution matches restored paused Program Trigger: {uncertain:?}");
+    assert_eq!(listed.iter().filter(|i| i.id == uncertain.id).count(), 1, "attributed uncertain descriptor still listed once");
     assert!(host.rounds().is_empty(), "old Program round not restored as live"); assert_eq!(host.pending_device_effects(), 0, "old device pending not restored");
     assert_eq!(device.acts().len(), 0, "no old device action replayed"); assert_eq!(device.held_tickets().len(), 0, "no old hold recreated");
     assert_eq!(host.kernel().receipts(h, 0, u64::MAX).count(), 0, "no old receipt reissued");

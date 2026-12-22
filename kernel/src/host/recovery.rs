@@ -60,6 +60,7 @@ pub fn pending_descriptors(host: &Host) -> PendingCheckpoint {
 fn pending_descriptors_forced(host: &Host, forced: Option<&PendingItem>) -> PendingCheckpoint {
     let mut pending = PendingCheckpoint::default();
     let bridge_rounds = host.bridge.pending_round_ids();
+    let bridge_attributed_rounds = host.bridge.pending_attributed_round_ids();
     let macro_live_ids = host.checkpoint_macro_active_journal_ids();
     let mut active: Vec<PendingItem> = Vec::new();
     for item in &host.checkpoint_dispatches {
@@ -112,9 +113,22 @@ fn pending_descriptors_forced(host: &Host, forced: Option<&PendingItem>) -> Pend
         if item.epoch.is_some_and(|epoch| covered_macro_epochs.contains(&epoch)) { continue; }
         pending.macro_invocations.push(item);
     }
-    for (index, round) in bridge_rounds.iter().enumerate() {
-        if round.is_some_and(|id| covered_device_rounds.contains(&id)) { continue; }
-        pending.device_effects.push(PendingItem { kind: "device_effect".to_owned(), id: format!("pending:{index}"), round: *round, trigger: None, round_root: None, macro_id: None, macro_version: None, epoch: None });
+    for (index, owner) in bridge_rounds.iter().enumerate() {
+        // Owner round remains the device policy/coverage key. Only when the owner
+        // is None (Program local stream) use its bound Program round for audit
+        // attribution, and only while that round is still live in the table.
+        let program = owner.is_none().then(|| bridge_attributed_rounds.get(index).copied().flatten()).flatten().and_then(|id| {
+            host.rounds.iter().find(|r| r.id.get() == id && r.kind == RoundKind::Program)
+        });
+        let attributed = owner.or_else(|| program.map(|r| r.id.get()));
+        // Coverage suppression remains owner-only, exactly as before: a
+        // fallback attribution must not hide a descriptor from the snapshot.
+        if owner.is_some_and(|id| covered_device_rounds.contains(&id)) { continue; }
+        let (trigger, round_root, epoch) = match program {
+            Some(r) => (Some(hc(r.source)), Some(r.root_round.get()), Some(r.id.get())),
+            None => (None, None, None),
+        };
+        pending.device_effects.push(PendingItem { kind: "device_effect".to_owned(), id: format!("pending:{index}"), round: attributed, trigger, round_root, macro_id: None, macro_version: None, epoch });
     }
     pending.dispatches = active;
     pending

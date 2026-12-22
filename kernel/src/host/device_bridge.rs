@@ -405,6 +405,14 @@ impl DeviceBridge {
         self.pending.iter().map(|p| p.round.map(RoundId::get)).collect()
     }
 
+    /// Audit attribution of each pending device effect, separate from the
+    /// owner `round` used by device policy/held/release and coverage. Program
+    /// local streams keep owner `None` but may carry the Program round used
+    /// only for event/ledger/recovery reporting.
+    pub(crate) fn pending_attributed_round_ids(&self) -> Vec<Option<u64>> {
+        self.pending.iter().map(|p| p.attributed_round.map(RoundId::get)).collect()
+    }
+
     /// Everything the bridge is waiting for, including the scene request and
     /// the host's own captures. The device pump polls only while this is
     /// greater than zero.
