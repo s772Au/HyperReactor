@@ -131,6 +131,8 @@ impl EffectLedger {
 /// One in-flight round.
 #[derive(Debug)]
 pub struct RoundState {
+    #[cfg(feature = "sqlite")]
+    pub(super) context_read: Option<Box<crate::archive_host::ContextRead>>,
     pub id: RoundId,
     /// The Trigger instance that emitted the round.
     pub source: Handle,
@@ -395,6 +397,8 @@ impl RoundTable {
             .as_ref()
             .is_some_and(|c| c.target.exclusive_instance);
         let state = RoundState {
+            #[cfg(feature = "sqlite")]
+            context_read: None,
             id,
             source: turn.source(),
             kind,

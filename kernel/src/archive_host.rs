@@ -337,6 +337,7 @@ impl EventLog {
 ///   was decided; `visible_version` is the highest node id of those commits.
 /// * `pending` / `covered` — the `SqlSource` bookkeeping: commits enqueued
 ///   through it and commits a completed barrier recorded as visible.
+///   A deferred context read reports its own prefix, excluding later writes.
 ///
 /// A record whose `state` is `Rows` or `Empty` always satisfies
 /// `visible_tickets >= required` and `covered >= pending`. A result decided
@@ -357,6 +358,15 @@ pub struct QueryWatermark {
     pub visible_version: i64,
     /// How long a budgeted `query` waited for visibility, microseconds.
     pub waited_us: u64,
+}
+
+/// Visibility requirement of an already started input query. Ticket numbers
+/// are local to one writer, even when a restart reopens the same database.
+#[derive(Debug)]
+pub(crate) struct ContextRead {
+    writer: std::sync::Weak<Writer>,
+    required: u64,
+    pending: u64,
 }
 
 impl QueryWatermark {
@@ -1381,6 +1391,60 @@ impl ArchiveHost {
             return ready;
         }
         false
+    }
+
+    pub(crate) fn begin_context_read(&self) -> Option<Box<ContextRead>> {
+        let writer = self.writer.as_ref()?;
+        let pending = self.sql.progress(writer).0;
+        Some(Box::new(ContextRead {
+            writer: Arc::downgrade(writer),
+            required: writer.watermark().0,
+            pending,
+        }))
+    }
+
+    /// On recovery all outstanding writes have been re-enqueued. Rebind
+    /// once to the replacement queue without resetting the round's timeout.
+    pub(crate) fn context_ready(&self, read: &mut Option<Box<ContextRead>>) -> bool {
+        let Some(writer) = self.writer.as_ref() else { return false };
+        if read.as_ref().is_none_or(|r| r.writer.as_ptr() != Arc::as_ptr(writer)) {
+            *read = self.begin_context_read();
+        }
+        read.as_ref().is_some_and(|r| self.context_visible(r))
+    }
+
+    fn context_visible(&self, read: &ContextRead) -> bool {
+        self.writer.as_ref().is_some_and(|writer| {
+            read.writer.as_ptr() == Arc::as_ptr(writer)
+                && !writer.failed()
+                && writer.watermark().1 >= read.required
+        })
+    }
+
+    /// A deferred input has already started its read. Later enqueues are
+    /// not dependencies. Keep their global coverage untouched, and recheck
+    /// the current principal and SQL wiring when actually running the query.
+    pub(crate) fn deferred_query(&self, turn: &Turn, block: SqlBlock, read: &ContextRead) -> SqlText {
+        let (Some(archive), Some(writer)) = (&self.archive, &self.writer) else {
+            return SqlText::NotWired("no archive is wired into this host".into());
+        };
+        if !self.context_visible(read)
+            || !self.sql.cover_visible_prefix(writer, read.pending, read.required)
+        {
+            return SqlText::Failed("not yet visible".into());
+        }
+        let text = self.sql.text_for(turn, block, archive);
+        self.record_query(QueryWatermark {
+            kind: "context",
+            state: sql_text_state(&text),
+            required: read.required,
+            visible_tickets: writer.watermark().1,
+            covered: self.sql.progress(writer).1,
+            pending: read.pending,
+            visible_version: writer.visible(),
+            waited_us: 0,
+        });
+        text
     }
 
     /// Drop stamped points from the bounded recovery list so a resident host

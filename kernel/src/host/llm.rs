@@ -565,7 +565,13 @@ fn start_at(host: &mut Host, id: RoundId, now: u64, compaction_depth: u8) {
         return;
     };
     #[cfg(feature = "sqlite")]
-    if round_reads_sql(host, state) && host.archive().is_wired() && !host.archive().writes_ready() {
+    if round_reads_sql(host, state) && host.archive().is_wired()
+        && state.context_read.is_none() && !host.archive().writes_ready()
+    {
+        let read = host.archive().begin_context_read();
+        if let Some(round) = host.round_mut(id) {
+            round.context_read = read;
+        }
         // Keep the turn in the round table and let the host loop retry once the
         // writer has committed; no scheduler thread and no other round waits.
         host.defer_archive_round(id, now);
@@ -573,7 +579,14 @@ fn start_at(host: &mut Host, id: RoundId, now: u64, compaction_depth: u8) {
     }
     let source = state.source;
     let round_version = state.version.get();
-    let assembled = match assembly::assemble_dispatch(host, state, now) {
+    let result = assembly::assemble_dispatch(host, state, now);
+    // The fence belongs to this assembly only. A compaction retry on a
+    // newly edited branch must sample the writer again.
+    #[cfg(feature = "sqlite")]
+    if state.context_read.is_some() && let Some(round) = host.round_mut(id) {
+        round.context_read = None;
+    }
+    let assembled = match result {
         Ok(assembled) => assembled,
         // The budget-triggered compaction plan fits the history window. Report
         // it; when the trusted host authorized this Trigger (and the archive

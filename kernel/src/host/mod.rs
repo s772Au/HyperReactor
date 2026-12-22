@@ -2985,10 +2985,10 @@ impl Host {
         }
         let waiting = std::mem::take(&mut self.archive_waiting);
         for (id, since) in waiting {
-            if self.rounds.get(id).is_none_or(|round| round.ended()) {
+            let Some(round) = self.rounds.get_mut(id).filter(|round| !round.ended()) else {
                 continue;
-            }
-            if self.archive.writes_ready() {
+            };
+            if self.archive.context_ready(&mut round.context_read) {
                 llm::start(self, id, now);
             } else if now.saturating_sub(since) >= ARCHIVE_WAIT_TIMEOUT_US {
                 self.fail_round(

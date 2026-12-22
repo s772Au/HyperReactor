@@ -2893,6 +2893,104 @@ fn a_reader_holding_a_snapshot_does_not_block_concurrent_commits_or_lose_any() {
     }
 }
 
+fn deferred_sql_world(tag: &str) -> (World, PathBuf) {
+    let db = temp_db(tag);
+    let mut config = HostConfig::default();
+    config.archive.path = Some(db.to_string_lossy().into_owned());
+    add_sql(&mut config, "latest", "SELECT cp,pos,body FROM items ORDER BY cp DESC,pos DESC LIMIT 5");
+    let scripts = vec![
+        vec![TransportEvent::TextDelta("alpha".to_owned()), completed()],
+        vec![TransportEvent::TextDelta("delta".to_owned()), completed()],
+    ];
+    let mut world = World::new(config, scripts, ProgramRegistry::new());
+    world.path = Some(db.clone());
+    world.register(0, model_trigger("m", vec![sql_block("latest")]));
+    world.deliver("m");
+    world.settle();
+    world.host.archive().clear_query_watermarks();
+    (world, db)
+}
+
+#[test]
+fn deferred_context_rebinds_when_recovery_resets_writer_tickets() {
+    let (mut world, db) = deferred_sql_world("w6-rebind-watermark");
+    let conn = rusqlite::Connection::open(&db).unwrap();
+    conn.execute_batch(
+        "CREATE TRIGGER fail_deferred BEFORE INSERT ON checkpoints BEGIN
+         SELECT RAISE(ABORT, 'injected write failure'); END;",
+    ).unwrap();
+    let point = hyperreactor_kernel::prompt::CachePoint::committed(
+        vec![json!({"role":"user","content":"replay"})], vec![],
+        hyperreactor_kernel::inference::Protocol::Functions,
+    ).unwrap();
+    world.host.archive().commit(None, point).unwrap();
+    let old = world.host.archive().writer_watermark().0;
+    for _ in 0..2000 {
+        if world.host.archive().writer_failed() { break; }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(world.host.archive().writer_failed());
+    world.deliver("m");
+    assert_eq!(world.transport.requests().len(), 1);
+    conn.execute_batch("DROP TRIGGER fail_deferred").unwrap();
+    assert!(world.host.archive_mut().recover_writer());
+    let replacement = world.host.archive().writer_watermark().0;
+    assert!(replacement > 0 && replacement < old);
+    world.settle();
+    let requests = world.transport.requests();
+    assert_eq!(requests.len(), 2);
+    assert!(suffix_text(&requests[1]).contains("alpha"));
+    let records = world.host.archive().query_watermarks();
+    let record = records.iter().find(|r| r.kind == "context" && r.succeeded()).unwrap();
+    assert_eq!(record.required, replacement);
+    assert!(record.reached());
+}
+
+#[test]
+fn deferred_context_waits_for_its_own_watermark_not_a_later_locked_batch() {
+    let (mut world, db) = deferred_sql_world("w6-fixed-watermark");
+    let lock = rusqlite::Connection::open(&db).unwrap();
+    let enqueue = |world: &World, text: &str| {
+        lock.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let point = hyperreactor_kernel::prompt::CachePoint::committed(
+            vec![json!({"role":"user","content":text})], vec![],
+            hyperreactor_kernel::inference::Protocol::Functions,
+        ).unwrap();
+        world.host.archive().commit(None, point).unwrap();
+        world.host.archive().writer_watermark().0
+    };
+    let required = enqueue(&world, "earlier");
+    world.deliver("m");
+    world.step(0);
+    assert_eq!(world.transport.requests().len(), 1);
+    lock.execute_batch("ROLLBACK").unwrap();
+    assert!(world.host.archive().await_writes(Duration::from_secs(5)));
+
+    // Do not step the scheduler between releasing the first batch and
+    // holding the second. Only the original round's read can be ready.
+    let later = enqueue(&world, "later");
+    assert!(later > required);
+    for _ in 0..100 {
+        world.step(0);
+        if world.transport.requests().len() == 2 { break; }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let requests = world.transport.requests();
+    let records = world.host.archive().query_watermarks();
+    let fresh = world.host.archive().sql_query(
+        &RoundRef::host(0), "SELECT count(*) AS n FROM checkpoints", &[],
+    ).unwrap();
+    lock.execute_batch("ROLLBACK").unwrap();
+    assert_eq!(requests.len(), 2, "later writes must not starve a deferred SQL block");
+    assert!(suffix_text(&requests[1]).contains("alpha"));
+    let record = records.iter().find(|r| r.kind == "context" && r.succeeded()).unwrap();
+    assert_eq!(record.required, required);
+    assert!(record.reached() && record.visible_tickets < later);
+    assert_eq!(record.waited_us, 0);
+    assert_eq!(fresh, hyperreactor_kernel::sql_source::SqlText::Failed("not yet visible".into()));
+    world.settle();
+}
+
 #[test]
 fn successful_queries_record_the_required_watermark_and_the_visible_version() {
     let db = temp_db("w6-r2-watermark");
