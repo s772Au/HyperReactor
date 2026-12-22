@@ -522,6 +522,8 @@ API：`ArchiveHost::ephemeral()` 是规范名；`ArchiveHost::in_memory()` 保�
 
 回归用例位于 `w6_context` 的 `deferred_context_*`。分别在第二批写入仍被锁住时验证旧轮可读、新查询继续等待，以及在写入器重启后验证新旧票号不会混用。
 
+变化订阅也按轮询开始时的水位等待。前一批已经提交、后一批仍在写时，只有同一代且配置未变的订阅可以完成上次轮询。宿主重新核对授权和实际查询结果，等待期间只保留写入水位和订阅配置弱引用。新订阅和热编辑后的订阅从新的水位开始。变化信号唤醒的模型轮次若包含 SQL 输入，仍要满足它自己开始读取时的水位。多次提交之间未轮询到的中间结果仍可能合并。
+
 - `Writer::watermark() -> (queued, done)`：`queued` 是曾成功入队的 commit 票数，`done` 是已提交票数；`visible()` 是最高可见节点号。`Writer::failure()` 给最后失败原因。
 - 每次 `ArchiveHost::query`（`sql:` 上下文块，kind=`"context"`）与 `ArchiveHost::sql_query`（模型 `sql` 工具，kind=`"tool"`）都追加 `QueryWatermark { kind, state, required, visible_tickets, covered, pending, visible_version, waited_us }`，最多保留最近 256 条：`query_watermarks()` 读取，`clear_query_watermarks()` 清空。**边界**：正式宿主的 `sql` 工具入口（`host/intents.rs::archive_sql`）在 `writes_ready()` 为假时直接返回 `NotYetVisible` 工具结果而不调用 `ArchiveHost::sql_query`，因此这种被延迟的待定读不会产生 `QueryWatermark` 记录；模型仍收到明确的待定态（`w6_context::the_model_sql_tool_says_not_yet_visible_while_a_commit_is_pending_and_never_serves_the_old_view` 验证）。只有真正进入 `sql_query` 的读才落水位。
 - `required` = 查询开始时的 `queued` 票数 **v**；`visible_tickets` = 结果确定时的 `done`；`visible_version` = 当时最高可见节点号；`pending/covered` 是 `SqlSource` 的记账（`SqlSource::progress(writer)`）。**成功记录（state=`Rows`/`Empty`）必须满足 `visible_tickets >= required` 且 `covered >= pending`**（`QueryWatermark::reached()`；调试断言）。`state` 取精确值 `Rows/Empty/NotYetVisible/NotAuthorized/NotWired/QueryFailed/Rejected/NoArchive`。
