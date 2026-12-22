@@ -716,6 +716,15 @@ struct CandidateFeed {
     stats: CandidateFeedStats,
 }
 
+/// One outstanding change poll, with no retained principal or result text.
+/// A new generation or a hot edit must start at its own visibility boundary.
+#[cfg(feature = "sqlite")]
+#[derive(Default)]
+struct SqlChangeWait {
+    read: Option<Box<crate::archive_host::ContextRead>>,
+    configs: HashMap<Handle, std::sync::Weak<crate::contract::TriggerConfig>>,
+}
+
 pub struct Host {
     config: HostConfig,
     harness: Harness,
@@ -762,6 +771,8 @@ pub struct Host {
     /// SQL change detector over every `sql:` input block and its signal sequence.
     #[cfg(feature = "sqlite")]
     sql_changes: crate::sql_source::ChangeDetector,
+    #[cfg(feature = "sqlite")]
+    sql_change_wait: SqlChangeWait,
     #[cfg(feature = "sqlite")]
     sql_signal_seq: u64,
     rounds: RoundTable,
@@ -1145,6 +1156,8 @@ impl Host {
             archive_last_recovery: 0,
             #[cfg(feature = "sqlite")]
             sql_changes,
+            #[cfg(feature = "sqlite")]
+            sql_change_wait: SqlChangeWait::default(),
             #[cfg(feature = "sqlite")]
             sql_signal_seq: 0,
             rounds: RoundTable::new(),
@@ -2915,16 +2928,35 @@ impl Host {
         // exists); skipping it here can never deliver a derived row because
         // there is no subscriber to deliver to.
         if self.sql_subscriptions().is_empty() {
+            self.sql_change_wait = SqlChangeWait::default();
             return;
         }
         // A tg grant/revoke that arrived outside a model round (for example a
         // test or panel calling Harness::tg directly) is applied before any
         // subscription is evaluated.
         self.sync_archive_acl();
-        if !self.archive.writes_ready() {
-            return;
+        let mut subscriptions = self.sql_subscriptions();
+        if self.archive.writes_ready() {
+            self.sql_change_wait = SqlChangeWait::default();
+        } else {
+            // The previous poll only needs the batch it observed. If newer
+            // writes are pending, start their poll before delivering signals.
+            let wait = &mut self.sql_change_wait;
+            if wait.read.is_some() && !self.archive.context_ready(&mut wait.read) {
+                return;
+            }
+            let next = subscriptions.iter().map(|sub| {
+                (sub.subscriber, Arc::downgrade(&sub.config))
+            }).collect();
+            let previous = std::mem::replace(&mut wait.configs, next);
+            wait.read = self.archive.begin_context_read();
+            // Use only current identities and freshly reconciled grants.
+            subscriptions.retain(|sub| {
+                previous.get(&sub.subscriber).is_some_and(|config| {
+                    config.as_ptr() == Arc::as_ptr(&sub.config)
+                })
+            });
         }
-        let subscriptions = self.sql_subscriptions();
         if subscriptions.is_empty() {
             return;
         }

@@ -1124,6 +1124,81 @@ fn a_failed_archive_write_is_explicit_and_never_substitutes_an_old_value() {
 // ---------------------------------------------------------------------------
 
 #[test]
+fn committed_sql_change_can_wake_a_subscriber_during_the_next_batch() {
+    check_signal_boundary("unchanged");
+}
+
+#[test]
+fn a_deferred_change_poll_excludes_edited_and_revoked_subscribers() {
+    check_signal_boundary("edited");
+    check_signal_boundary("revoked");
+}
+
+fn check_signal_boundary(case: &str) {
+    let db = temp_db(&format!("w6-signal-watermark-{case}"));
+    let mut config = HostConfig::default();
+    config.archive.path = Some(db.to_string_lossy().into_owned());
+    add_sql(&mut config, "latest",
+        "SELECT json_extract(body,'$.content') AS value FROM items WHERE cp = \
+         (SELECT max(id) FROM checkpoints WHERE trigger_id='T1') \
+         AND json_extract(body,'$.role')='assistant' ORDER BY pos");
+    let scripts = ["alpha", "delta", "seen"].map(|value| {
+        vec![TransportEvent::TextDelta(value.to_owned()), completed()]
+    }).to_vec();
+    let mut world = World::new(config, scripts, ProgramRegistry::new());
+    world.path = Some(db.clone());
+    let source = world.register(0, text_trigger("src"));
+    world.deliver("src");
+    world.settle();
+    let consumer = world.register(1, signal_trigger(
+        "sql-change", vec![sql_block("latest"), program_block("signal")],
+    ));
+    world.host.allow_root(consumer, source, "read").unwrap();
+    world.settle();
+    assert_eq!(world.transport.requests().len(), 1);
+
+    let lock = rusqlite::Connection::open(&db).unwrap();
+    lock.execute_batch("BEGIN IMMEDIATE").unwrap();
+    world.deliver("src");
+    world.settle_rounds_only(0);
+    assert!(!world.host.archive().writes_ready());
+    world.step(0);
+    lock.execute_batch("ROLLBACK").unwrap();
+    assert!(world.host.archive().await_writes(Duration::from_secs(5)));
+    if case == "revoked" {
+        world.host.withdraw_root(consumer, source, "read");
+    } else if case == "edited" {
+        let mgr = world.host.register(2, Ring::System, Rights::ALL, Arc::new(text_trigger("mgr")), world.now).unwrap();
+        world.host.allow_root(mgr, consumer, "write:identity.group").unwrap();
+        let h = world.host.harness_mut();
+        let mut turn = h.kernel_mut().trigger(
+            mgr, Event::ExternalChannel { channel: "mgr".to_owned() }, world.now, || true,
+        ).unwrap();
+        h.tg(&mut turn, r#"set T2 {"identity":{"group":"new"}}"#, world.now).unwrap();
+        h.kernel_mut().fail(turn);
+    }
+    lock.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let later = hyperreactor_kernel::prompt::CachePoint::committed(
+        vec![json!({"role":"user","content":"later"})], vec![],
+        hyperreactor_kernel::inference::Protocol::Functions,
+    ).unwrap();
+    world.host.archive().commit(None, later).unwrap();
+    for _ in 0..4 { world.step(0); }
+    let waiting = world.host.rounds().iter().filter(|r| r.source == consumer).count();
+    assert_eq!(world.transport.requests().len(), 2, "the new SQL input has its own later watermark");
+    lock.execute_batch("ROLLBACK").unwrap();
+    world.settle();
+    let requests = world.transport.requests();
+    assert_eq!(waiting, usize::from(case == "unchanged"), "wrong early delivery for {case}");
+    if case == "revoked" {
+        assert_eq!(requests.len(), 2, "the subscriber lost its read grant");
+    } else {
+        assert_eq!(requests.len(), 3, "one committed change, one signal");
+        assert!(suffix_text(&requests[2]).contains("delta"));
+    }
+}
+
+#[test]
 fn sql_change_signals_only_authorized_consumers_on_b_and_c_with_the_same_text() {
     let mut config = HostConfig::default();
     add_sql(
