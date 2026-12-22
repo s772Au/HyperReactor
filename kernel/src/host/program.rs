@@ -989,6 +989,14 @@ impl InProcRunner {
             host.abort_round_without_turn(round, "the durable pending descriptor for the program dispatch could not be written", now);
             return;
         }
+        // The runner owns the invocation during write-ahead. Return its
+        // permit without launching a worker. The outer host drive consumes
+        // the latch once the runner is back in the runner table.
+        if host.voice_stop_pending() {
+            host.kernel_mut().fail(invocation.turn);
+            host.abort_round_without_turn(round, crate::voice::VOICE_STOP_REASON, now);
+            return;
+        }
         let spec = match spec {
             Body::Host(body) => {
                 self.start_host(host, round, invocation, body, now);

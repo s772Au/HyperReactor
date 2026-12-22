@@ -1664,7 +1664,9 @@ fn admit_pending_model(
     if model.stream.is_some() {
         return true;
     }
-    if model.launch.is_none() || host.model.is_none() {
+    // Includes retries from a shared quota wait and the first attempt
+    // after durable write-ahead. Leave cancellation to the outer Host.
+    if host.voice_stop_pending() || model.launch.is_none() || host.model.is_none() {
         return false;
     }
     if model.lease.is_none() {

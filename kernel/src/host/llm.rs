@@ -665,16 +665,6 @@ fn start_at(host: &mut Host, id: RoundId, now: u64, compaction_depth: u8) {
         let _ = host.voice_stop_checkpoint(now);
         return;
     }
-    let stream = match host.kernel_mut().open_stream(turn, now) {
-        Ok(stream) => stream,
-        Err(turn) => {
-            if let Some(state) = host.round_mut(id) {
-                state.turn = Some(turn);
-            }
-            host.fail_round(id, "the kernel refused to open a model stream", now);
-            return;
-        }
-    };
     // Assembly already refused a host without a model transport.
     let Some(transport) = host.model.clone() else {
         unreachable!("assembly refuses a round without a model transport");
@@ -702,10 +692,31 @@ fn start_at(host: &mut Host, id: RoundId, now: u64, compaction_depth: u8) {
         macro_version: None,
         epoch: Some(id.get()),
     };
+    // Keep the Turn local until the durable write succeeds. An unsent
+    // stream is not yet in llm_rounds, so cancel_all cannot reclaim it.
     if !host.checkpoint_record_dispatch(descriptor, now) {
-        host.fail_round(id, "the durable pending descriptor for the model request could not be written", now);
+        host.kernel_mut().fail(turn);
+        host.abort_round_without_turn(id, "the durable pending descriptor for the model request could not be written", now);
         return;
     }
+    // Stop can arrive while the write-ahead file is being synced.
+    if host.voice_stop_pending() {
+        if let Some(state) = host.round_mut(id) {
+            state.turn = Some(turn);
+        }
+        host.voice_stop_checkpoint(now);
+        return;
+    }
+    let stream = match host.kernel_mut().open_stream(turn, now) {
+        Ok(stream) => stream,
+        Err(turn) => {
+            if let Some(state) = host.round_mut(id) {
+                state.turn = Some(turn);
+            }
+            host.fail_round(id, "the kernel refused to open a model stream", now);
+            return;
+        }
+    };
     transport.stream_dispatch(dispatch, cancel.clone(), sink);
     // The drain wakes the host's own loop when it first sees the source
     // closed, and reads the host's clock for its time bound: under `run()` that
@@ -884,6 +895,16 @@ pub fn cancel_all(host: &mut Host, reason: &str, now: u64) {
     }
 }
 
+// pump_round temporarily removes its round from llm_rounds. A Stop
+// consumed inside the device bridge cannot reach it through cancel_all.
+fn cancel_detached(host: &mut Host, mut round: ModelRound, now: u64) {
+    let reason = host.estop_reason().unwrap_or("cancelled").to_owned();
+    abort(host, &mut round, &reason, now);
+    if !end_aborted(host, &mut round, now) {
+        host.llm_rounds.push(round);
+    }
+}
+
 fn pump_round(host: &mut Host, id: RoundId, now: u64) {
     let Some(index) = host.llm_rounds.iter().position(|round| round.id == id) else {
         return;
@@ -896,11 +917,7 @@ fn pump_round(host: &mut Host, id: RoundId, now: u64) {
             .is_some_and(|state| state.cancel.cancelled())
         || round.turn.as_ref().is_some_and(Turn::cancelled);
     if cancelled && round.state != ModelState::Done {
-        let reason = host.estop_reason().unwrap_or("cancelled").to_owned();
-        abort(host, &mut round, &reason, now);
-        if !end_aborted(host, &mut round, now) {
-            host.llm_rounds.push(round);
-        }
+        cancel_detached(host, round, now);
         return;
     }
     match round.state {
@@ -986,6 +1003,10 @@ fn pump_round(host: &mut Host, id: RoundId, now: u64) {
             host.dispatch_effects(now);
             sync_timeline(host, &mut round, now);
             report_undispatched_rejections(host, &mut round, now);
+            if host.is_estopped() {
+                cancel_detached(host, round, now);
+                return;
+            }
         }
         ModelState::Draining => {
             if round.aborted.is_some() {
@@ -1000,6 +1021,10 @@ fn pump_round(host: &mut Host, id: RoundId, now: u64) {
             host.dispatch_effects(now);
             sync_timeline(host, &mut round, now);
             report_undispatched_rejections(host, &mut round, now);
+            if host.is_estopped() {
+                cancel_detached(host, round, now);
+                return;
+            }
             if round.held.is_empty()
                 && round.barrier.is_none()
                 && round.pending_macros.is_empty()

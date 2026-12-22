@@ -741,6 +741,16 @@ impl DeviceBridge {
     /// refused is counted by [`DeviceBridge::stats`], not here. Never blocks:
     /// a request is queued, not awaited.
     pub fn dispatch(&mut self, kernel: &mut Kernel, now: u64, ctx: &mut BridgeContext<'_>) -> usize {
+        self.dispatch_interruptible(kernel, now, ctx, None)
+    }
+
+    pub(super) fn dispatch_interruptible(
+        &mut self,
+        kernel: &mut Kernel,
+        now: u64,
+        ctx: &mut BridgeContext<'_>,
+        stop: Option<&std::sync::atomic::AtomicBool>,
+    ) -> usize {
         self.track_scene(ctx.scene, now);
         let mut sent = 0usize;
         loop {
@@ -766,6 +776,7 @@ impl DeviceBridge {
                 ..
             } = self;
             let state = SubmitState {
+                stop,
                 device,
                 config,
                 policy,
@@ -1363,6 +1374,7 @@ impl DeviceBridge {
 /// Everything the submit callback needs. One struct keeps the borrows of the
 /// bridge fields disjoint and lets the callback be a plain function.
 struct SubmitState<'a> {
+    stop: Option<&'a std::sync::atomic::AtomicBool>,
     device: &'a Arc<dyn Device>,
     config: &'a DeviceConfig,
     policy: &'a security::Policy,
@@ -1496,9 +1508,12 @@ fn submit(k: &Kernel, job: &Job, at: u64, mut state: SubmitState<'_>) -> Submiss
         act.revision = Some(planned.revision);
     }
 
-    if state.estopped || state.closed {
+    let stopped = |latch: Option<&std::sync::atomic::AtomicBool>| {
+        latch.is_some_and(|flag| flag.load(std::sync::atomic::Ordering::SeqCst))
+    };
+    if state.estopped || state.closed || stopped(state.stop) {
         state.stats.refused += 1;
-        let reason = if state.estopped { "estop" } else { "device closed" };
+        let reason = if state.closed && !state.estopped { "device closed" } else { "estop" };
         return refuse(
             &mut state,
             Refusal {
@@ -1590,6 +1605,7 @@ fn submit(k: &Kernel, job: &Job, at: u64, mut state: SubmitState<'_>) -> Submiss
         .and_then(|hook| hook.hit_test(&request, &scene));
     let mut verdict = security::evaluate(&request, &scene, &context, state.policy);
     if let Verdict::Confirm { rule, .. } = &verdict
+        && !stopped(state.stop)
         && let Some(hook) = state.approval
         && let Some(confirmation) = hook.approve(&request, &scene, *rule)
     {
@@ -1614,6 +1630,26 @@ fn submit(k: &Kernel, job: &Job, at: u64, mut state: SubmitState<'_>) -> Submiss
                 rule: Some(rule),
                 at,
                 macro_origin: macro_origin.clone(),
+            },
+        );
+    }
+
+    // The hit test or approval callback may have blocked. Do not treat
+    // the earlier check as permission to send after a trusted Stop.
+    if stopped(state.stop) {
+        state.stats.refused += 1;
+        return refuse(
+            &mut state,
+            Refusal {
+                source: job.source,
+                stream,
+                round: ledger_round,
+                effect_id,
+                op: translated.op,
+                reason: "estop".to_owned(),
+                rule: None,
+                at,
+                macro_origin,
             },
         );
     }
