@@ -57,7 +57,7 @@
 | `inference.protocol` | enum(functions\|compact\|symbols) | `"functions"`（现有 Profile 默认 functions（DESIGN.md:103）） | drain | none | read, write | 输出协议；改动在在途轮次排空后生效 | 仅模型目标；非模型目标必须保持默认 | 用户原话 U040 L2855 |
 | `inference.max_output` | uint | `null`（null 表示供应端默认） | hot | none | read, write | 单轮最大输出 Token | 仅模型目标；给出时 ≥ 1 | 实现需要：ARCHITECTURE.md §3 与 §8 的 ModelRequest.max_output；原始材料未规定 |
 | `inference.target_ttfa_ms` | uint | `null`（不设时延目标） | hot | none | read, write | 目标 TTFA（毫秒），参考值 | 仅模型目标；给出时 ≥ 1 | 助手提议 A033 L832 |
-| `inference.tool_search` | enum(off\|on) | `"off"`（Ring 2 默认不配置，Ring 1 默认关闭（DESIGN.md:359–360）） | hot | none | read, write | 是否允许供应端的工具搜索（设计默认值，不是执行限制） | 仅模型目标；on 要求 protocol=functions | 用户原话 U042 L3096 |
+| `inference.tool_search` | enum(off\|on) | `"off"`（Ring 2 默认不配置，Ring 1 默认关闭（DESIGN.md:359–360）） | hot | none | read, write | 是否允许供应端的工具搜索（设计默认值，不是执行限制） | 仅模型目标；on 要求 protocol=functions 且 input.tools.core=true | 用户原话 U042 L3096 |
 | `context.anchor` | name | `"base"`（实现需要：宿主创建的根 Trigger 也用 base 指向根检查点） | hot | none | read, write；别名 ctx | 不可变前缀的引用：本轮起点、本轮提交后、指定 Trigger 的当前前缀或显式节点 | `base`、`self`、`T<正整数>[.<正整数>]`、`C<数字>` 或 `node:<非空>`；至多 128 字节 | 用户原话 U058 L4109 |
 | `context.follow` | bool | `true` | hot | none | read, write；别名 ctx | 后续轮沿最近提交的分支推进（真）或从同一初始前缀分叉（假） | 布尔值 | 实现需要：沿用浏览器宿主 Route.follow（kernel/src/browser.rs:52）；原始材料未规定（scout-thread-trigger §1.6） |
 | `context.rewind_after` | uint | `null` | hot | none | read, write；别名 ctx | 按提交次数回溯到锚点 | 给出时 1–100 | 实现需要：沿用浏览器宿主 Route.rewind_after 及其 1–100 范围（kernel/src/browser.rs:145、240）；原始材料未规定 |

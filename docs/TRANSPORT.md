@@ -102,7 +102,7 @@ HTTP 和路由发送前还会检查工具策略。若 `send_tools=false`，请�
 | `response.content_part.added` | `Other` | 未知 | 同上 |
 | `response.content_part.done` | `Other` | 未知 | 同上 |
 | `response.refusal.delta` | `Other` | 未知 | 同上 |
-| `tool_search_call.created` | `Other` | 未知 | 传输层没有任何 `tool_search` 处理，也没有实测；其它 `tool_search*` 同样进 `Other` |
+| `tool_search_call.created` | `Other` | 未知 | 单独的 created 事件不执行搜索。Host 只处理 `response.output_item.done` 内的 `tool_search_call` |
 | `ping` | `Other` | 未知 | 非 `response.` 前缀事件的例子 |
 | `custom` | `Other` | 未知 | 负载不是 JSON 的未知事件，原样保留 |
 | `[DONE]` | 流结束，不是事件 | 未知 | 是否真的收到没有记录 |
@@ -241,3 +241,12 @@ HTTP 和路由发送前还会检查工具策略。若 `send_tools=false`，请�
 - `reasoning_text.delta` 与 `reasoning_summary_text.delta` 合并为同一个变体。
 - 取消依赖 ureq 的 `Agent::shutdown()`；连接建立阶段不能立刻取消。
 - 没有重试和退避。lane 上限只约束本传输的并发，请求之间不排队重试。
+
+
+### 客户端延迟加载动作定义
+
+兼容 [DeepSeek Responses 客户端搜索格式](https://api-docs.deepseek.com/guides/tool_calls/) 的端点可显式启用 `inference.tool_search=on`。需要 Functions、`input.tools.core=true` 和允许发送工具的端点。默认关闭，纯宏档不会暴露此功能。请先确认端点支持此协议。
+
+开启时保留管理工具，把 `input.tools.tail` 明列的动作定义从本轮顶层工具中移出。模型可用 `arguments.query` 指定一个或多个动作名，空格分隔，忽略大小写。只返回本轮菜单与仍然有效的 Tail、动作权限交集内的函数定义。找不到时返回空列表。加载定义不授予权限，动作提交仍需实时授权。
+
+Host 仅在提交前配对完成的搜索调用和结果，保留原 call_id，舍弃供应端附加的定义。每轮最多 16 次搜索，编号至多 512 字节，查询至多 1024 字节。重复编号、未开启时的调用或非法参数导致该轮不提交。已执行的副作用不会回滚。需要后续轮次读取时应使用跟随分支并安排下一次触发。固定锚点不会自动前移，搜索也不会绕过 Trigger 自行发起推理。脚本与协议夹具覆盖此行为，尚未实测在线供应端。

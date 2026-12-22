@@ -1380,6 +1380,13 @@ pub fn validate(config: &TriggerConfig) -> Result<(), Vec<Violation>> {
     limits(&config.limits, &config.source, &config.target, &mut out);
     target(&config.target, &mut out);
     inference(&config.inference, &config.target, &mut out);
+    if config.inference.tool_search == ToolSearch::On && !config.input.tools.core {
+        out.push(violation(
+            "inference.tool_search",
+            "inference.tool_search.core",
+            "client tool search requires input.tools.core",
+        ));
+    }
     context(&config.context, &mut out);
     input(&config.input, &config.capture, config.source.kind, &mut out);
     capture(&config.capture, &mut out);

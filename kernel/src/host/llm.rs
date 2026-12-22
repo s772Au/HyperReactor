@@ -1391,6 +1391,43 @@ fn release_after_calls(host: &mut Host, round: &mut ModelRound, now: u64) {
     }
 }
 
+/// Pair completed searches before publication. Never copy provider-supplied
+/// definitions into a trusted loading record or start another inference.
+fn pair_searches(kernel: &crate::Kernel, turn: &Turn, items: &mut Vec<Value>) -> Result<(), &'static str> {
+    match items.iter().filter(|item| item["type"] == "tool_search_call").count() {
+        0 => return Ok(()),
+        1..=16 => {}
+        _ => return Err("too many client tool searches in one round"),
+    }
+    let mut ids = BTreeSet::new();
+    for item in items.iter().filter(|item| item["type"] == "function_call") {
+        if let Some(id) = item["call_id"].as_str() {
+            ids.insert(id.to_owned());
+        }
+    }
+    let mut paired = Vec::with_capacity(items.len());
+    for item in items.drain(..) {
+        if item["type"] != "tool_search_call" {
+            paired.push(item);
+            continue;
+        }
+        let id = item["call_id"].as_str().filter(|s| !s.trim().is_empty() && s.len() <= 512)
+            .ok_or("invalid tool search id")?;
+        let query = item["arguments"]["query"].as_str()
+            .filter(|s| !s.trim().is_empty() && s.len() <= 1024)
+            .ok_or("invalid tool search query")?;
+        if item["execution"] != "client" || !ids.insert(id.to_owned()) {
+            return Err("invalid or duplicate client tool search");
+        }
+        let tools = kernel.search_tail(turn, query).ok_or("client tool search is not enabled")?;
+        paired.push(json!({"type":"tool_search_call","call_id":id,"execution":"client",
+                           "arguments":{"query":query}}));
+        paired.push(json!({"type":"tool_search_output","call_id":id,"execution":"client","tools":tools}));
+    }
+    *items = paired;
+    Ok(())
+}
+
 /// Commit the branch and return the turn with its lifecycle decision.
 fn commit(host: &mut Host, round: &mut ModelRound, now: u64) {
     if let Some(reason) = round.archive_conflict.take() {
@@ -1487,6 +1524,12 @@ fn commit(host: &mut Host, round: &mut ModelRound, now: u64) {
                 }
             }
         }
+    }
+    if let Some(turn) = round.turn.as_ref()
+        && let Err(reason) = pair_searches(host.kernel(), turn, &mut round.output)
+    {
+        abort(host, round, reason, now);
+        return;
     }
     let Some(mut turn) = round.turn.take() else {
         round.state = ModelState::Done;
@@ -2124,7 +2167,7 @@ fn item_of(event: &TransportEvent) -> Option<Value> {
     match event {
         TransportEvent::ItemDone(value) => {
             let item = parser_item(value);
-            matches!(item["type"].as_str(), Some("function_call" | "message")).then(|| item.clone())
+            matches!(item["type"].as_str(), Some("function_call" | "message" | "tool_search_call")).then(|| item.clone())
         }
         TransportEvent::FunctionArgsDone {
             call_id,

@@ -740,6 +740,32 @@ impl Kernel {
             && self.lookup(t.source()).is_some()
             && t.recipe.as_ref().is_some_and(|r| r.search_enabled)
     }
+    /// Answer only from the same filtered Functions menu as the actual
+    /// request. Search never grants execution or trusts provider schemas.
+    pub(crate) fn search_tail(&self, turn: &Turn, query: &str) -> Option<Vec<Value>> {
+        let recipe = turn.recipe.as_ref()?;
+        let slot = self.lookup(turn.source())?;
+        if !self.can_search_tools(turn) || !recipe.core_tools || recipe.macro_only
+            || turn.executor_only() || !slot.recipe.as_ref()?.search_enabled
+        {
+            return None;
+        }
+        let tail = &turn.config()?.input.tools.tail;
+        let live_tail = &slot.config.as_ref()?.input.tools.tail;
+        let terms: Vec<_> = query.split(|c: char| !c.is_alphanumeric() && c != '_')
+            .filter(|word| !word.is_empty()).collect();
+        Some(recipe.request_tools(false).into_iter().filter(|tool| {
+            let Some(name) = tool["name"].as_str() else { return false };
+            let Some(entry) = action_core_name(name) else { return false };
+            tool["type"] == "function"
+                && tail.iter().any(|n| n == entry.name())
+                && live_tail.iter().any(|n| n == entry.name())
+                && slot.rights.contains(entry.rights())
+                && terms.iter().any(|word| word.eq_ignore_ascii_case(name)
+                    || word.eq_ignore_ascii_case(entry.name()))
+        }).collect())
+    }
+
     fn bind_checked(
         &mut self,
         h: Handle,
@@ -1611,7 +1637,23 @@ impl Kernel {
             let tool = json!({"type":"function","name":"run","description":"Choose at most one listed operation.","parameters":{"type":"object","properties":{"op":{"type":"string","enum":names}},"required":["op"],"additionalProperties":false}});
             return Ok(t.profile().request(Value::Array(input), vec![tool]));
         }
-        let tools = recipe.request_tools(recipe.search_enabled);
+        let mut tools = recipe.request_tools(recipe.search_enabled);
+        if recipe.search_enabled && recipe.core_tools && !recipe.macro_only
+            && let Some(config) = t.config()
+        {
+            // Keep stable management tools up front. Only explicitly named
+            // tail action schemas are eligible for deferred loading.
+            tools.retain(|tool| !tool["name"].as_str().and_then(action_core_name)
+                .is_some_and(|entry| config.input.tools.tail.iter().any(|n| n == entry.name())));
+            if !tools.iter().any(|tool| tool["type"] == "tool_search") {
+                tools.push(json!({
+                    "type":"tool_search", "execution":"client",
+                    "description":"Load action schemas by exact names from Actions, separated by spaces.",
+                    "parameters":{"type":"object","properties":{"query":{"type":"string"}},
+                                  "required":["query"],"additionalProperties":false}
+                }));
+            }
+        }
         // The output allowlist travels with the turn. Rights and remaining
         // fires are live. Automatic renewal needs no token on normal rounds.
         let hint = t.profile().protocol != Protocol::Functions

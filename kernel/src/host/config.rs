@@ -2948,21 +2948,6 @@ impl HostConfig {
                 }
             }
 
-            // `inference.tool_search=on` asks the provider to run a client-side
-            // tool search. This host has no handler that answers a
-            // `tool_search_call` with the authorized catalog, so the value
-            // cannot take effect here: refuse it explicitly instead of
-            // accepting a setting that would buy a search round trip nothing
-            // can serve.
-            if target == TargetKind::Llm
-                && config.inference.tool_search == contract::config::ToolSearch::On
-            {
-                errors.push(ConfigError::new(
-                    format!("{base}.inference.tool_search"),
-                    "tool_search=on is not wired into this host: the client-side tool_search round trip has no handler; keep tool_search=off",
-                ));
-            }
-
             // Budget fields are host-side admission effects. Check them against
             // the admission this host actually configures before any timer or
             // round exists.
