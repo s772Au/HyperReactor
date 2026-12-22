@@ -204,6 +204,32 @@ impl Admission {
             Refusal::Concurrency | Refusal::Voice | Refusal::Clock => None,
         }
     }
+    /// Earliest possible shared model start when a pool is full. A
+    /// reservation projection alone is not proof of a timed wait. Recheck
+    /// live boost ownership on every query without charging a request.
+    pub(crate) fn model_pool_refund(&self, owner: Handle, now: u64) -> Option<u64> {
+        if now != self.now {
+            return None;
+        }
+        let reason = if self.voice_source == Some(owner) {
+            if self.voice.starts.len() < self.limits.voice_rpm {
+                return None;
+            }
+            Refusal::VoiceQuota
+        } else {
+            if self.normal.starts.len() < self.base() {
+                return None;
+            }
+            if let Some((h, cap, until)) = self.boost
+                && h == owner && now < until && self.extra.starts.len() < cap
+            {
+                return None;
+            }
+            Refusal::Boost
+        };
+        self.next_refund_for(owner, reason).filter(|at| *at > now)
+    }
+
     fn base(&self) -> usize {
         self.limits.base_rpm - self.limits.voice_rpm
     }
