@@ -1570,7 +1570,11 @@ fn commit(host: &mut Host, round: &mut ModelRound, now: u64) {
         abort(host, round, &reason, now);
         return;
     }
-    let branch = host.kernel_mut().commit_branch(&mut turn, delta);
+    // Two-phase staged commit: branch construction must not activate deferred
+    // children yet. An archive handoff refusal below returns the still-staged
+    // turn to abort/fail_round, whose complete(None) retires awaiting children;
+    // only a point the host accepted may become their next recipe prefix.
+    let branch = host.kernel_mut().commit_branch_deferred(&mut turn, delta);
     #[cfg(feature = "sqlite")]
     if let Some(point) = branch.clone() {
         // Archive the committed point asynchronously. Its node id becomes
@@ -1584,6 +1588,11 @@ fn commit(host: &mut Host, round: &mut ModelRound, now: u64) {
             abort(host, round, &reason, now);
             return;
         }
+    }
+    // The archive accepted the point (or no archive is wired): now activate
+    // any deferred `new`/`sleep` children against that exact point.
+    if let Some(point) = branch.as_ref() {
+        host.kernel_mut().activate_staged_children(&mut turn, point);
     }
     if let Some(point) = branch.clone()
         && follow

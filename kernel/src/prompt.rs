@@ -695,12 +695,20 @@ impl Kernel {
     /// Host supplies the actual suffix and complete provider output including
     /// paired tool results. Never rebuild a past suffix from live feeds.
     pub fn commit_branch(&mut self, t: &mut Turn, delta: Vec<Value>) -> Option<Arc<CachePoint>> {
+        let point = self.commit_branch_deferred(t, delta)?;
+        self.activate_staged_children(t, &point);
+        Some(point)
+    }
+    /// Host-only first half of a staged commit: create the branch point and
+    /// clear `collected`, but leave deferred children awaiting until the host
+    /// has accepted the point (for example after the archive accepted it).
+    pub(crate) fn commit_branch_deferred(&mut self, t: &mut Turn, delta: Vec<Value>) -> Option<Arc<CachePoint>> {
         if !t.collected || !self.permits(t.source, Rights::COMMIT) || delta.is_empty() {
             return None;
         }
         let p = &t.recipe.as_ref()?.point;
         t.collected = false;
-        let point = Arc::new(CachePoint {
+        Some(Arc::new(CachePoint {
             #[cfg(feature = "sqlite")]
             storage: Default::default(),
             #[cfg(feature = "sqlite")]
@@ -712,12 +720,16 @@ impl Kernel {
             core: p.core.clone(),
             protocol: p.protocol,
             mentions: OnceLock::new(),
-        });
+        }))
+    }
+    /// Host-only second half: bind waiting staged children to the accepted
+    /// point. Leaving them awaiting until here makes an archive handoff error
+    /// follow the ordinary failed-turn path, which retires them with `None`.
+    pub(crate) fn activate_staged_children(&mut self, t: &mut Turn, point: &Arc<CachePoint>) {
         if t.staged {
-            self.resolve_children(t, Some(&point));
+            self.resolve_children(t, Some(point));
             t.staged = false;
         }
-        Some(point)
     }
     /// Host-only. Bind once per generation while no turns are active.
     pub fn bind_prompt(&mut self, h: Handle, point: Arc<CachePoint>, blocks: Vec<Block>) -> bool {
@@ -1968,4 +1980,97 @@ pub(crate) fn checkpoint_fresh_point(cp: &crate::checkpoint::RecipeCheckpoint) -
     let core = cp.fresh_core.clone().ok_or_else(|| "checkpoint recipe lacks fresh core catalog".to_owned())?;
     let protocol = parse_checkpoint_protocol(&cp.protocol).ok_or_else(|| "unknown recipe protocol".to_owned())?;
     CachePoint::committed(items, core, protocol).ok_or_else(|| "fresh recipe prefix cannot be rebuilt".to_owned())
+}
+
+#[cfg(test)]
+mod staged_commit_tests {
+    use super::*;
+    use crate::{Carried, State, Target, Turn};
+    use std::sync::Arc;
+
+    fn test_recipe(point: Arc<CachePoint>) -> Arc<Recipe> {
+        Arc::new(Recipe {
+            routes: vec![], advanced_tg: false, macro_only: false,
+            tg_grammar: TgGrammar::RenewOnly, tg_base: TgGrammar::RenewOnly,
+            point, search_enabled: false, blocks: vec![], core_tools: true, core_allowed: None,
+            track_algorithms: None, menu_actions: vec![], anchor_node: None, pending_anchor: None,
+        })
+    }
+
+    fn staged_fixture(sleep: bool) -> (Kernel, Handle, u64, Turn, Arc<CachePoint>, Arc<CachePoint>) {
+        let mut k = Kernel::new(4);
+        let parent = k.register(0, Rights::ALL).expect("parent slot");
+        let child = k.register(1, Rights::ALL).expect("child slot");
+        let old = CachePoint::committed(vec![json!({"role":"user","content":"seed"})], vec![], Protocol::Functions).unwrap();
+        let parent_recipe = test_recipe(old.clone());
+        let child_recipe = test_recipe(old.clone());
+        let sequence = 42;
+        let turn = Turn {
+            fired_us: 0, recipe: Some(Arc::clone(&parent_recipe)), renew_requested: false,
+            collected: true, staged: true, macro_sent: false, source: parent,
+            ring: Ring::Reactor, sequence, grace: false, target: Target::Llm, depth: 0,
+            grant: None, signal: None, cancellation: None,
+            carried: Arc::new(Carried { inference: Default::default(), config: None, caller: None }),
+        };
+        k.slots[parent.slot].active = 1;
+        k.slots[parent.slot].recipe = Some(parent_recipe);
+        if sleep {
+            // `sleep` stopped the parent's FIRE but retains COMMIT; only that
+            // combination may activate an awaiting_commit_only child.
+            k.slots[parent.slot].stopped = true;
+            k.slots[parent.slot].rights.0 &= !Rights::FIRE.0;
+        }
+        k.slots[child.slot].state = State::Running;
+        k.slots[child.slot].awaiting = Some((parent, sequence));
+        k.slots[child.slot].awaiting_commit_only = sleep;
+        k.slots[child.slot].recipe = Some(child_recipe);
+        k.inflight.insert((parent, sequence));
+        let handle = k.slots[child.slot].recipe.as_ref().unwrap().point.clone();
+        (k, parent, sequence, turn, old, handle)
+    }
+
+    #[test]
+    fn staged_children_stay_awaiting_until_the_branch_is_accepted_and_retire_on_handoff_failure() {
+        for sleep in [false, true] {
+            let (mut k, parent, _sequence, mut turn, old, _) = staged_fixture(sleep);
+            let child = Handle { kernel: parent.kernel, slot: 1, generation: k.slots[1].generation };
+            let point = k.commit_branch_deferred(&mut turn, vec![json!({"role":"assistant","content":"unarchived"})]).expect("branch point");
+            assert!(turn.staged, "staged remains true until host acceptance (sleep={sleep})");
+            assert!(!turn.collected, "branch construction consumed the collected suffix (sleep={sleep})");
+            let s = &k.slots[child.slot];
+            assert!(s.state == State::Running, "child still Running before acceptance (sleep={sleep})");
+            assert_eq!(s.awaiting, Some((parent, 42)), "child is still owned by the unaccepted parent turn");
+            assert_eq!(s.awaiting_commit_only, sleep);
+            assert!(Arc::ptr_eq(&s.recipe.as_ref().unwrap().point, &old), "child must not point at the unarchived new point");
+            assert!(!Arc::ptr_eq(&s.recipe.as_ref().unwrap().point, &point));
+            // Err-B path: handoff failed, so activate_staged_children is not called;
+            // the ordinary failed-turn path retires still-staged children.
+            k.fail(turn);
+            assert_eq!(k.slots[parent.slot].active, 0, "parent in-flight slot released (sleep={sleep})");
+            let s = &k.slots[child.slot];
+            assert!(s.state == State::Vacant, "unaccepted child retired (sleep={sleep})");
+            assert!(s.awaiting.is_none());
+            assert!(!s.rights.contains(Rights::FIRE));
+            assert!(Arc::ptr_eq(&s.recipe.as_ref().unwrap().point, &old), "retired child never adopted the unarchived point");
+            assert!(!Arc::ptr_eq(&s.recipe.as_ref().unwrap().point, &point));
+        }
+    }
+
+    #[test]
+    fn accepted_branch_activates_new_and_sleep_children_on_the_new_point() {
+        for sleep in [false, true] {
+            let (mut k, parent, _sequence, mut turn, old, _) = staged_fixture(sleep);
+            let child = Handle { kernel: parent.kernel, slot: 1, generation: k.slots[1].generation };
+            let point = k.commit_branch_deferred(&mut turn, vec![json!({"role":"assistant","content":"accepted"})]).expect("branch point");
+            k.activate_staged_children(&mut turn, &point);
+            assert!(!turn.staged, "accepted commit clears staged (sleep={sleep})");
+            let s = &k.slots[child.slot];
+            assert!(s.state == State::Running, "eligible child remains Running (sleep={sleep})");
+            assert!(s.awaiting.is_none());
+            assert!(!s.awaiting_commit_only);
+            assert!(s.rights.contains(Rights::FIRE));
+            assert!(Arc::ptr_eq(&s.recipe.as_ref().unwrap().point, &point), "child binds only to the accepted point (sleep={sleep})");
+            assert!(!Arc::ptr_eq(&s.recipe.as_ref().unwrap().point, &old));
+        }
+    }
 }
