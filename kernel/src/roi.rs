@@ -86,7 +86,9 @@ pub struct RoiPlan {
     split: bool,
 }
 impl RoiPlan {
-    pub(crate) fn new(regions: &[Roi]) -> Option<Self> {
+    /// Plan up to 16 caller-supplied rectangles. This only partitions
+    /// geometry and never authorizes access to the resulting tiles.
+    pub fn new(regions: &[Roi]) -> Option<Self> {
         if regions.is_empty() || regions.len() > 16 {
             return None;
         }

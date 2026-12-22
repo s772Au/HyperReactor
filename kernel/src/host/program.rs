@@ -90,6 +90,7 @@ pub enum ProgramRequest {
     CallFrame { call: u64, to: Handle, args: Value, pin: FramePin },
     ForwardFrame { call: u64, to: Handle, args: Value, roi: Option<Roi> },
     ReceivedFrame { call: u64 },
+    ReceivedTiles { call: u64, plan: Arc<crate::roi::RoiPlan> },
     /// Answer the call this invocation was invoked by.
     Reply { value: Value },
     /// A text chunk. Never executed, only reported.
@@ -123,6 +124,7 @@ pub enum ProgramResponse {
     CallFailed { call: u64, reason: String },
     /// The latest frame, if the host has one.
     Frame { call: u64, frame: Option<Arc<StoredFrame>> },
+    Tiles { call: u64, tiles: Option<Vec<Arc<StoredFrame>>> },
     /// The round was cancelled; a blocked program must return.
     Cancelled,
 }
@@ -340,6 +342,18 @@ impl ProgramCtx {
         self.await_start(call)
     }
 
+    /// Share exact subrectangles with other calls on the same pinned frame.
+    /// The plan must include this invocation's entire delegated region.
+    /// Every returned tile carries its own physical geometry.
+    pub fn received_tiles(&mut self, plan: Arc<crate::roi::RoiPlan>) -> Option<Vec<Arc<StoredFrame>>> {
+        let call = self.next_ticket();
+        self.send(ProgramRequest::ReceivedTiles { call, plan }).ok()?;
+        self.wait_for(call, |response| match response {
+            ProgramResponse::Tiles { call: id, tiles } if id == call => Some(tiles),
+            _ => None,
+        }).ok().flatten()
+    }
+
     /// Read this invocation's delegated frame, never the live publisher.
     pub fn received_frame(&mut self) -> Option<Arc<StoredFrame>> {
         let call = self.next_ticket();
@@ -493,9 +507,70 @@ fn response_matches(response: &ProgramResponse, call: u64) -> bool {
         | ProgramResponse::CallStarted { call: id }
         | ProgramResponse::CallReturned { call: id, .. }
         | ProgramResponse::CallFailed { call: id, .. }
+        | ProgramResponse::Tiles { call: id, .. }
         | ProgramResponse::Frame { call: id, .. } => *id == call,
         ProgramResponse::Cancelled => false,
     }
+}
+
+/// Single-runner cache. A weak parent prevents pointer reuse without
+/// pinning a potentially large retired source. Permissions are never cached.
+#[derive(Default)]
+struct DelegatedCrops {
+    entries: Vec<(std::sync::Weak<StoredFrame>, Arc<StoredFrame>)>,
+}
+
+impl DelegatedCrops {
+    fn get(&mut self, source: &Arc<StoredFrame>, region: Roi) -> Option<Arc<StoredFrame>> {
+        if source.geometry == region {
+            return Some(source.clone());
+        }
+        let mut bytes = 0usize;
+        self.entries.retain(|(parent, tile)| {
+            if parent.strong_count() == 0 {
+                return false;
+            }
+            bytes += tile.pixels.len();
+            true
+        });
+        if let Some((_, tile)) = self.entries.iter().find(|(parent, tile)| {
+            parent.as_ptr() == Arc::as_ptr(source) && tile.geometry == region
+        }) {
+            return Some(tile.clone());
+        }
+        let tile = Arc::new(crop(source, region)?);
+        if self.entries.len() < 64 && bytes.saturating_add(tile.pixels.len()) <= 64 * 1024 * 1024 {
+            self.entries.push((Arc::downgrade(source), tile.clone()));
+        }
+        Some(tile)
+    }
+}
+
+#[test]
+fn delegated_crops_follow_allocation_identity_and_bound_retained_tiles() {
+    let frame = |value| Arc::new(StoredFrame {
+        id: 1, width: 65, height: 1, pixels: vec![value; 65 * 4],
+        encoded: false, captured_us: 1, sequence: 1, scene: 1,
+        geometry: Roi::new(-5, 0, 65, 1).unwrap(),
+    });
+    let mut cache = DelegatedCrops::default();
+    let source = frame(7);
+    let other = frame(9);
+    let region = Roi::new(-5, 0, 1, 1).unwrap();
+    let held = cache.get(&source, region).unwrap();
+    assert_eq!(cache.get(&other, region).unwrap().pixels, [9; 4]);
+    assert!(Arc::ptr_eq(&held, &cache.get(&source, region).unwrap()));
+    assert!(cache.get(&source, Roi::new(-6, 0, 2, 1).unwrap()).is_none());
+    drop(source);
+    for x in -5..60 {
+        let part = cache.get(&other, Roi::new(x, 0, 1, 1).unwrap()).unwrap();
+        assert_eq!(part.pixels, [9; 4]);
+    }
+    assert_eq!(cache.entries.len(), 64);
+    assert_eq!(held.pixels, [7; 4]);
+    drop(other);
+    cache.get(&frame(11), region).unwrap();
+    assert_eq!(cache.entries.len(), 1);
 }
 
 /// Copy the region of a frame that `roi` names, in physical pixels.
@@ -771,6 +846,7 @@ pub struct InProcRunner {
     host_running: Vec<HostRunning>,
     /// The body of a Kernel Program round: the host itself runs one builtin.
     kernel_body: HostFn,
+    delegated_crops: DelegatedCrops,
     frames: Arc<FrameStore>,
     /// The resident pool the thread bodies run on. `None` when the pool could
     /// not be started: every invocation then fails with that reason.
@@ -806,6 +882,7 @@ impl InProcRunner {
             running: Vec::new(),
             host_running: Vec::new(),
             kernel_body: kernel_body(),
+            delegated_crops: DelegatedCrops::default(),
             frames,
             pool,
         }
@@ -1315,11 +1392,21 @@ impl InProcRunner {
                 let frame = running.turn.as_ref()
                     .filter(|_| accepting)
                     .and_then(|turn| host.kernel().program_frame(turn))
-                    .and_then(|(frame, roi)| match roi {
-                        Some(region) if region != frame.geometry => crop(&frame, region).map(Arc::new),
-                        _ => Some(frame),
-                    });
+                    .and_then(|(frame, roi)| self.delegated_crops.get(&frame, roi.unwrap_or(frame.geometry)));
                 let _ = running.tx.send(ProgramResponse::Frame { call, frame });
+            }
+            ProgramRequest::ReceivedTiles { call, plan } => {
+                let tiles = running.turn.as_ref()
+                    .filter(|_| accepting)
+                    .and_then(|turn| host.kernel().program_frame(turn))
+                    .and_then(|(frame, roi)| {
+                        let authorized = roi.unwrap_or(frame.geometry);
+                        plan.parts(authorized)?.map(|tile| {
+                            if !authorized.contains(tile) { return None; }
+                            self.delegated_crops.get(&frame, tile)
+                        }).collect::<Option<Vec<_>>>()
+                    });
+                let _ = running.tx.send(ProgramResponse::Tiles { call, tiles });
             }
             ProgramRequest::Call { call, to, .. }
             | ProgramRequest::CallFrame { call, to, .. }
