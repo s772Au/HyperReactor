@@ -801,6 +801,15 @@ let deviceChain = Promise.resolve();
 // sleeping through a long hold. This chain only orders releases among
 // themselves.
 let releaseChain = Promise.resolve();
+// Every physical up (act key/button release, explicit release, interrupted-act
+// cleanup, estop, shutdown) enters through this one ordered chain.
+function queueRelease(operation) {
+  const run = releaseChain.then(operation);
+  releaseChain = run.catch((error) => {
+    log("error", `release failed: ${String(error?.message ?? error)}`);
+  });
+  return run;
+}
 
 const checkpoint = () => {
   if (stopped) throw new Interrupted();
@@ -832,9 +841,11 @@ async function buttonDown(button, clickCount = 1) {
   }
 }
 async function buttonUp(button, clickCount = 1) {
-  if (!held.buttons.has(button)) return;
-  await page.mouse.up({ button, clickCount });
-  held.buttons.delete(button);
+  await queueRelease(async () => {
+    if (!held.buttons.has(button)) return;
+    await page.mouse.up({ button, clickCount });
+    held.buttons.delete(button);
+  });
 }
 async function keyDown(key) {
   held.keys.add(key);
@@ -846,9 +857,11 @@ async function keyDown(key) {
   }
 }
 async function keyUp(key) {
-  if (!held.keys.has(key)) return;
-  await page.keyboard.up(key);
-  held.keys.delete(key);
+  await queueRelease(async () => {
+    if (!held.keys.has(key)) return;
+    await page.keyboard.up(key);
+    held.keys.delete(key);
+  });
 }
 
 // Where the pointer is, as far as this adapter knows.
@@ -859,9 +872,9 @@ async function movePointer(x, y, options) {
   pointer.y = y;
 }
 
-// Everything held goes up at once. Taking the sets first makes concurrent
-// calls idempotent.
-function releaseAll() {
+// Everything held goes up at once. Callers enter through releaseAll below,
+// which serialises this snapshot/clear with explicit releases on releaseChain.
+function releaseAllNow() {
   const keys = [...held.keys];
   const buttons = [...held.buttons];
   held.keys.clear();
@@ -888,6 +901,15 @@ function releaseAll() {
     }
     return released;
   })();
+}
+
+// All physical releases (explicit release messages, an interrupted act, estop
+// and shutdown) share one ordered chain. Two independent callers that both
+// inspect the held sets can otherwise issue duplicate keyup/mouseup, or one can
+// claim a key the other is already lifting. This chain only orders releases; it
+// never waits behind a running act, and estop still latches/aborts immediately.
+function releaseAll() {
+  return queueRelease(() => releaseAllNow());
 }
 
 async function resetOwn() {

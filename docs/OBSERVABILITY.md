@@ -205,6 +205,7 @@ pub struct ObsEvent {
 - **每个被接受的请求恰好触发一次宿主回调** `EstopHandler`，参数为 `EstopRequest { reason, source: "panel", remote }`。`reason` 取请求体 JSON 的 `reason` 字段（截断到 256 字符），无法解析时为 `panel`。缺 `X-HRt-Estop` 头的请求返回 `403` 且**不触发**回调；其它方法返回 `405`。
 - 紧停路径不持有投影锁，不排在 `/summary` 的折叠之后；它有独立的连接名额，不会被普通请求挤掉。
 - 面板只请求宿主停止；已发生的物理动作不可回滚，状态不确定的动作不自动重放（ARCHITECTURE I7）。宿主收到回调后如何停、停到什么范围，由宿主决定。
+- **设备适配器物理释放归属：** `browser/adapter.mjs` 把显式 `release`、动作自身的 key/button up、被中断动作清理、`estop` 与 shutdown 的所有物理释放串行在同一条只排序释放的队列中（绝不排在运行中的 act/长按睡眠之后）；`estop` 到达时仍立即 latch 并中止当前动作。每个仍按下的键/按钮只能由一个释放调用实际上抬并报告：先到的释放（例如轮次清理的显式 `release`）完成后，稍后的 `estop` 若发现已无按下项，必须诚实报告 `released nothing` / 空 `released` 清单，不得把已被前一路径抬起的键再算作 estop 释放；同一键/按钮不会因竞态重复发出 keyup/mouseup（真实页面只出现一次 keyup）。浏览器 up 调用失败时仍保留 held 项以便后续释放重试；释放队列绝不延长或绕过 estop 的停止 latch。
 
 ## 9. 生产者须知
 
