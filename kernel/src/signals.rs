@@ -19,12 +19,41 @@ enum ResourceOrigin {
     Delegated,
 }
 
+// Pool snapshots are BGRA. Program snapshots are immutable RGBA and
+// must never be exposed through the BGRA row or mapping APIs.
+enum FrameBody {
+    Pool(Frame),
+    Program(std::sync::Arc<crate::media::frame::StoredFrame>),
+}
+
+impl FrameBody {
+    fn bounds(&self) -> Roi {
+        match self {
+            Self::Pool(frame) => frame.bounds(),
+            Self::Program(frame) => frame.geometry,
+        }
+    }
+
+    fn pool(&self) -> Option<&Frame> {
+        match self {
+            Self::Pool(frame) => Some(frame),
+            Self::Program(_) => None,
+        }
+    }
+}
+
+impl std::fmt::Debug for FrameBody {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("FrameBody").field(&self.bounds()).finish()
+    }
+}
+
 /// Host-only, move-only argument. No integer or JSON representation grants access.
 #[derive(Debug)]
 pub struct ResourceRef {
     issuer: Handle,
     sequence: u64,
-    frame: Frame,
+    frame: FrameBody,
     region: Option<Roi>,
     origin: ResourceOrigin,
 }
@@ -34,7 +63,7 @@ impl ResourceRef {
         if self.region.is_some() {
             return None;
         }
-        let _ = self.frame.rows(region)?;
+        self.frame.bounds().contains(region).then_some(())?;
         self.region = Some(region);
         Some(self)
     }
@@ -167,10 +196,44 @@ impl Kernel {
         Some(ResourceRef {
             issuer: caller.source,
             sequence: caller.sequence,
-            frame: self.view_latest(caller, pool)?,
+            frame: FrameBody::Pool(self.view_latest(caller, pool)?),
             region: None,
             origin: ResourceOrigin::Pinned,
         })
+    }
+
+    /// The program runner verifies that this immutable snapshot was
+    /// returned by the current invocation's authorized read. call() checks
+    /// live rights, route, generation and delegation ancestry as usual.
+    pub(crate) fn program_frame_ref(
+        &self,
+        caller: &Turn,
+        frame: std::sync::Arc<crate::media::frame::StoredFrame>,
+    ) -> Option<ResourceRef> {
+        if !self.can_execute(caller)
+            || !self.permits(caller.source, Rights::VIEW | Rights::DELEGATE_FRAME | Rights::SIGNAL)
+        {
+            return None;
+        }
+        Some(ResourceRef {
+            issuer: caller.source,
+            sequence: caller.sequence,
+            frame: FrameBody::Program(frame),
+            region: None,
+            origin: ResourceOrigin::Pinned,
+        })
+    }
+
+    pub(crate) fn program_frame(
+        &self,
+        turn: &Turn,
+    ) -> Option<(std::sync::Arc<crate::media::frame::StoredFrame>, Option<Roi>)> {
+        if !self.can_execute(turn) {
+            return None;
+        }
+        let resource = turn.signal.as_ref()?.resource.as_ref()?;
+        let FrameBody::Program(frame) = &resource.frame else { return None };
+        Some((frame.clone(), resource.region))
     }
 
     /// Attenuate a frame this running invocation received through `call` and
@@ -193,7 +256,7 @@ impl Kernel {
             (Some(current), Some(next)) if current.contains(next) => Some(next),
             (Some(_), Some(_)) => return None,
             (None, Some(next)) => {
-                let _ = received.frame.rows(next)?;
+                received.frame.bounds().contains(next).then_some(())?;
                 Some(next)
             }
             (None, None) => None,
@@ -214,7 +277,7 @@ impl Kernel {
             return None;
         }
         let r = callee.signal.as_ref()?.resource.as_ref()?;
-        r.region.is_none().then_some(&r.frame)
+        r.region.is_none().then_some(r.frame.pool()?)
     }
     /// Trusted local processing can borrow the rows without an allocation.
     pub fn received_rows<'a>(&self, callee: &'a Turn) -> Option<impl Iterator<Item = &'a [u8]>> {
@@ -222,7 +285,7 @@ impl Kernel {
             return None;
         }
         let r = callee.signal.as_ref()?.resource.as_ref()?;
-        r.frame.rows(r.region?)
+        r.frame.pool()?.rows(r.region?)
     }
     /// Resolve only after route admission and dequeue. Never disclose the source.
     pub fn received_roi(&self, callee: &mut Turn) -> std::io::Result<Frame> {
@@ -235,8 +298,8 @@ impl Kernel {
             .as_mut()
             .and_then(|m| m.resource.as_mut())
             .ok_or(PermissionDenied)?;
-        let isolated = r.frame.isolated_roi(r.region.ok_or(PermissionDenied)?)?;
-        r.frame = isolated.clone();
+        let isolated = r.frame.pool().ok_or(PermissionDenied)?.isolated_roi(r.region.ok_or(PermissionDenied)?)?;
+        r.frame = FrameBody::Pool(isolated.clone());
         Ok(isolated)
     }
 
@@ -260,7 +323,7 @@ impl Kernel {
                 if !region.contains(part) {
                     return Err(PermissionDenied.into());
                 }
-                tiles.push(r.frame.isolated_roi(part)?);
+                tiles.push(r.frame.pool().ok_or(PermissionDenied)?.isolated_roi(part)?);
             }
             msg.tiles = tiles;
             msg.resource = None;
@@ -295,6 +358,21 @@ impl Kernel {
                 return None;
             }
             r.region = Some(region);
+        }
+        // A delegated program snapshot cannot widen the receiving
+        // Trigger's declared inputs. Require an explicit smaller pin or
+        // relay when a requested region would cross feed boundaries.
+        if let Some(r) = &resource
+            && matches!(r.frame, FrameBody::Program(_))
+        {
+            let feeds = &self.config(to)?.capture.feeds;
+            let region = r.region.unwrap_or(r.frame.bounds());
+            if !feeds.is_empty() && !feeds.iter().any(|feed| match feed.roi {
+                None => true,
+                Some(b) => Roi::new(b.x, b.y, b.w, b.h).is_some_and(|limit| limit.contains(region)),
+            }) {
+                return None;
+            }
         }
         if let Some(r) = &resource
             && (r.issuer != caller.source

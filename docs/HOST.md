@@ -184,6 +184,9 @@ Preparing → Executing → Draining → Committing → Finished
 - `signal(name, payload)`：发具名信号。宿主检查发送者的 `signal` 位，再由内核按名字投递给订阅者；负载与认证发送者随信号进入它启动的每个轮次（`Signal` 输入块由内核放进提示），超限负载整条信号不启动任何轮次；
 - `call` / `wait_call` / `call_and_wait`：调用另一个入口并等回复（`signals::call` + `Reply`）；
 - `latest_frame` / `frame_roi`：读宿主发布的最新帧（`FrameStore`，零拷贝 `Arc`）或按物理像素裁剪一次；
+- `pin_frame(roi)` 固定本轮获准读取的一帧原始 RGBA，返回的 `FramePin` 仅在原调用轮可发起委托。`call_with_frame(to, args, &pin)` 检查当前 VIEW、DELEGATE_FRAME、SIGNAL、目标入口授权与接收方声明的范围，随后走普通调用队列，用 `wait_call` 取回复。JSON 里写帧编号不能获得授权。
+- `received_frame()` 只读本次委托，不授予最新帧的读取权。`forward_frame(to, args, roi)` 要求 DELEGATE_FRAME 和 SIGNAL，可缩小区域，不能扩大。转交会消耗收到的引用，后续准入失败也不会重放。上游撤权会阻止后续读取和执行，已经交给受信代码的字节无法收回。
+- 同一发布帧的相同裁剪由宿主复用，最多保留 64 项、合计 64 MiB，超出时独立裁剪。换帧或清空即丢弃缓存。这条调用路径仅支持 `Body::Thread`，不向托管进程或模型传递原始帧。
 - `cancelled` / `cancellation`：轮询取消标志；
 - `text`、`renew`、`reply`、`args`、`event`、`source`。
 

@@ -787,6 +787,165 @@ fn a_program_calls_another_entry_and_gets_the_reply() {
 }
 
 #[test]
+fn program_call_pins_one_frame_and_relays_only_a_narrower_region() {
+    check_frame_chain(false);
+}
+
+#[test]
+fn revoking_source_view_stops_a_live_delegated_reader() {
+    check_frame_chain(true);
+}
+
+fn check_frame_chain(revoke: bool) {
+    use hyperreactor_kernel::{host::program::ProgramFn, media::frame::StoredFrame, roi::Roi};
+    let targets = Arc::new(Mutex::new(Vec::<Handle>::new()));
+    let finished = Arc::new(Mutex::new(None));
+    let mut registry = ProgramRegistry::new();
+    let mut install = |id, body: ProgramFn| {
+        registry.install(ProgramSpec::new(id, limits()).entry(EntrySpec {
+            name: "run".into(),
+            access: Access::Concurrent(1.try_into().unwrap()),
+            default: Policy::Ordered,
+            rights: Rights::ALL,
+            body: Body::Thread(body),
+        }));
+    };
+    let first = Roi::new(11, 20, 2, 1).unwrap();
+    let last = Roi::new(12, 20, 1, 1).unwrap();
+    let wide = Roi::new(10, 20, 3, 1).unwrap();
+    let ids = targets.clone();
+    let done = finished.clone();
+    let pinned = Arc::new(AtomicBool::new(false));
+    let ready = pinned.clone();
+    let changed = Arc::new(AtomicBool::new(false));
+    let updated = changed.clone();
+    let blocked = Arc::new(AtomicBool::new(false));
+    let waiting = blocked.clone();
+    let revoked = Arc::new(AtomicBool::new(false));
+    let released = revoked.clone();
+    let token = Arc::new(Mutex::new(None));
+    let shared = token.clone();
+    let stopped = finished.clone();
+    install(17, Arc::new(move |ctx| {
+        let next = ids.lock().unwrap()[1];
+        let pin = ctx.pin_frame(Some(first)).ok_or("missing source")?;
+        let same = ctx.pin_frame(Some(first)).ok_or("second pin")?;
+        if !std::ptr::eq(same.frame(), pin.frame()) { return Err("duplicate crop".into()); }
+        *shared.lock().unwrap() = Some(pin.clone());
+        ready.store(true, Ordering::SeqCst);
+        while !updated.load(Ordering::SeqCst) && !ctx.cancelled() {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let newer = ctx.pin_frame(Some(first)).ok_or("new frame")?;
+        if newer.frame().sequence != 2 || newer.frame().pixels != [99; 8] {
+            return Err("stale crop reused".into());
+        }
+        let too_wide = ctx.pin_frame(None).ok_or("missing full pin")?;
+        if ctx.call_with_frame(next, json!({}), &too_wide).is_ok() {
+            return Err("receiver feed bound was ignored".into());
+        }
+        let ticket = ctx.call_with_frame(next, json!({}), &pin).map_err(|e| format!("{e:?}"))?;
+        let answer = ctx.wait_call(ticket).map_err(|e| format!("{e:?}"))?;
+        if !revoke { *done.lock().unwrap() = Some(answer); }
+        Ok(())
+    }));
+    let ids = targets.clone();
+    install(18, Arc::new(move |ctx| {
+        let next = ids.lock().unwrap()[2];
+        if revoke {
+            waiting.store(true, Ordering::SeqCst);
+            while !released.load(Ordering::SeqCst) && !ctx.cancelled() {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            let denied = ctx.received_frame().is_none();
+            *stopped.lock().unwrap() = Some(json!(denied));
+            return Ok(());
+        }
+        let frame = ctx.received_frame().ok_or("no delegated frame")?;
+        let foreign = token.lock().unwrap().clone().unwrap();
+        if ctx.call_with_frame(next, json!({}), &foreign).is_ok() {
+            return Err("foreign pin was accepted".into());
+        }
+        let isolated = frame.geometry == first && frame.pixels == [5,6,7,8,9,10,11,12]
+            && frame.sequence == 1 && ctx.latest_frame().is_none()
+            && ctx.forward_frame(next, json!({}), Some(wide)).is_err();
+        let ticket = ctx.forward_frame(next, json!({}), Some(last)).map_err(|e| format!("{e:?}"))?;
+        let result = ctx.wait_call(ticket).map_err(|e| format!("{e:?}"))?;
+        let consumed = ctx.received_frame().is_none() && ctx.forward_frame(next, json!({}), None).is_err();
+        ctx.reply(json!([isolated, consumed, result]));
+        Ok(())
+    }));
+    install(19, Arc::new(move |ctx| {
+        let frame = ctx.received_frame().ok_or("missing relay")?;
+        let isolated = frame.geometry == last && frame.pixels == [9,10,11,12]
+            && frame.sequence == 1 && ctx.latest_frame().is_none();
+        ctx.reply(json!(isolated));
+        Ok(())
+    }));
+    let mut config = HostConfig::default();
+    config.tools.enabled = false;
+    config.concurrency.slots = 16;
+    let mut deps = HostDeps::new(Arc::new(RecordingDevice::new(scene("https://example.com", 1, 1))));
+    deps.programs = registry;
+    let clock = Arc::new(ManualClock::new(NOW));
+    deps.clock = clock.clone();
+    let mut host = Host::new(config, deps);
+    let restricted = Rights::FIRE | Rights::RUN | Rights::SIGNAL | Rights::COMMIT
+        | Rights::RENEW | Rights::DELEGATE_FRAME;
+    for i in 0..3 {
+        let source = if i == 0 { external("go") } else { callable_signal() };
+        let mut c = to_function(source, 17 + i as u64, "run");
+        c.target.policy = QueuePolicy::Ordered;
+        if i == 1 {
+            use hyperreactor_kernel::contract::config::{FeedSpec, FeedWindow, LatestWindow};
+            c.capture.feeds.push(FeedSpec {
+                id: 1,
+                roi: Some(hyperreactor_kernel::contract::config::Roi { x: 11, y: 20, w: 2, h: 1 }),
+                window: FeedWindow {
+                    latest: Some(LatestWindow { count: 1, max_age_ms: 1_000 }),
+                    ..Default::default()
+                },
+                ..Default::default()
+            });
+        }
+        let rights = if i == 0 { Rights::ALL } else { restricted };
+        let h = host.register(i, Ring::Reactor, rights, Arc::new(c), NOW).unwrap();
+        targets.lock().unwrap().push(h);
+    }
+    for i in 0..2 {
+        let entry = host.kernel().resolve(18 + i as u64, "run").unwrap();
+        assert!(host.kernel_mut().set_call_grant(targets.lock().unwrap()[i], entry, true));
+    }
+    let publish = |host: &Host, sequence| {
+        host.frames().publish(Arc::new(StoredFrame {
+            id: sequence, width: 3, height: 1, encoded: false, captured_us: NOW, sequence,
+            scene: 1, geometry: wide,
+            pixels: if sequence == 1 { (1..=12).collect() } else { vec![99; 12] },
+        }));
+    };
+    publish(&host, 1);
+    assert_eq!(host.deliver(Event::ExternalChannel { channel: "go".into() }, NOW + 1), 1);
+    let start = Instant::now();
+    while finished.lock().unwrap().is_none() && start.elapsed() < Duration::from_secs(4) {
+        host.step(clock.advance(100));
+        if blocked.load(Ordering::SeqCst) && !revoked.load(Ordering::SeqCst) {
+            let source = targets.lock().unwrap()[0];
+            assert!(host.kernel_mut().revoke(None, source, Rights::VIEW, |_, _, _| true));
+            revoked.store(true, Ordering::SeqCst);
+        }
+        if pinned.load(Ordering::SeqCst) && !changed.load(Ordering::SeqCst) {
+            publish(&host, 2);
+            changed.store(true, Ordering::SeqCst);
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    changed.store(true, Ordering::SeqCst);
+    revoked.store(true, Ordering::SeqCst);
+    let expected = if revoke { json!(true) } else { json!([true,true,true]) };
+    assert_eq!(*finished.lock().unwrap(), Some(expected));
+}
+
+#[test]
 fn a_full_lane_returns_the_invocation_and_the_host_fails_it_explicitly() {
     let mut world = World::new();
     world.gate.store(false, Ordering::SeqCst);
