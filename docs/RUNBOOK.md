@@ -40,7 +40,7 @@ cargo run --locked --manifest-path kernel/Cargo.toml --bin hr-host -- --config p
 
 **托管 Program（可选）：** 自己写 Rust/C++ 单文件 worker 需显式 `programs.managed.root` / `id_base` / `submissions`（`language:"rust"`、`trust:"trusted"`、`source` 指向审查过的源码），由宿主编译、握手并激活；目标 id 写 `id_base`（默认 `4294967296`）。`trust:"untrusted"` 永远拒绝，源码必须单文件且不可声明外部依赖。接口/拒绝见 [MANAGED.md](MANAGED.md)，可运行示例见 `kernel/tests/host_process.rs` 的 `a_managed_round_ends`、`a_pure_program_configuration_runs_and_stops_gracefully` 及 `kernel/examples/workers/threshold.rs`。
 
-**Program 边界：** Program 的本地效果事件用 `round` 与稳定 call id 的 `effect_id` 归因；`round.finished`/`round.aborted` 的 `effect_ledger` 对 Program 只统计本轮直属本地效果，由实际终态事件分类 applied/rejected/uncertain。**Kernel Program 轮的 `effect_ledger` 暂不暴露**（其 ledger 尚只含 queued），不要把缺失当零副作用。宏派生效果不会计入调用者轮 ledger。设备效果仍需真实回执；receipt 不跨崩溃持久化，未知不自动重放。详见 [OBSERVABILITY.md](OBSERVABILITY.md)。
+**Program 效果归属。** Program 的本地效果按 `round` 和 `effect_id` 归属。Program 与 Kernel Program 的终态 `effect_ledger` 只统计本轮直属效果。宏步骤另行核对。持久模式下，用 `action_id` 查询最近保存的设备结果，未知结果不重放。详见 [OBSERVABILITY.md](OBSERVABILITY.md)。
 
 ## 2. 首次运行 Macro（需要发布 + live use grant）
 
@@ -87,6 +87,6 @@ cargo test --locked --manifest-path kernel/Cargo.toml --all-features --test dire
 | Program 目标配置报 `not installed by this host` / `no entry` | 目标 id 必须为 `18446744073709551615`（Kernel）、已启用工具程序 id，或 `programs.managed.id_base`；函数名必须是该程序入口。 |
 | Program 部署拒绝 `untrusted sources are never deployed` / 依赖/语言错误 | 仅部署审查过的可信单文件 Rust/C++；检查 `programs.managed.submissions[0]`。 |
 | `round.aborted reason:"deadline"` 或 in-flight 被隔离 | 托管程序超过 `programs.call_timeout_ms`（缺省 30 秒，配置正数时加 1 秒看门狗）；检查 worker 回复与阻塞。 |
-| Kernel Program 的 `round.finished` 没有 `effect_ledger` | 预期边界，Kernel 轮未接入 ledger 暴露；不要判成失败；看实际效果事件与设备回执。 |
+| Kernel Program 回报 `rejected=1` 且 `dispatched=0` | 检查派发前的最终守卫和 `effect.rejected` 事件。到达设备桥前的否决不会产生设备票据。 |
 
 真实浏览器 P03 Estop 物理释放语义见 [OBSERVABILITY.md](OBSERVABILITY.md) 第 8 节；多轮 JSONL 与 manifest 见该文第 6 节。

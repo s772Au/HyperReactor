@@ -66,16 +66,16 @@ hr-host --config <你的durable配置.json> --recovery-check --recovery-resume
 ## 3. 报告里三类旧工作与不重放边界
 
 - `abandoned`：旧 Program 轮次/调用未结束（例如程序请求描述符 `program_request` 或 `program:round:N`）；恢复只报告，不把它当作存活轮次继续。动态 Trigger 仍保留为暂停状态，旧轮次本身不恢复为运行中。
-- `uncertain`：已派发但未收到终态的设备效果（`device_effect`）。旧效果保持不确定：**不自动重发、不补发、不取消已发生动作**；设备动作不可回滚（ARCHITECTURE I7）。若它是 Program 本地流且对应 Program 轮仍存活，恢复描述符的审计字段 `round` / `trigger` / `round_root` / `epoch` 保留该程序轮归因（owner 语义和 pending 设备策略不变；没有存活 Program 归因时这些字段为 null）；跨恢复的 round 编号是 Host-local，需连同 revision/Trigger handle 与崩溃前事件核对。详见 [OBSERVABILITY.md](OBSERVABILITY.md) 的恢复描述符 owner/attributed 段。
+- `uncertain` 包括派发前的保守记录（`device_request`）和等待设备回执的动作（`device_effect`）。候选可能因资源冲突、依赖或守卫未通过而未发出。重启不重放动作，已经发生的物理效果不能回滚。轮次归属与设备所有权分别记录，详见 [OBSERVABILITY.md](OBSERVABILITY.md)。
 - `interrupted`：在途模型/模型请求等被中断的工作；同样报告一次，不把旧模型请求重放。`pending.dispatches` 中仍有 live 粒度的描述符会覆盖对应的粗粒度描述符；恢复报告不是设备收据。
 
-**Receipts：** 设备终态在运行时由设备桥/观察事件报告；receipt 不持久化、不做跨崩溃 receipt linking，恢复后不会凭空补发旧回执。旧设备效果的迟到回执只在下一次真正由显式恢复后的新工作触发相应流程时才可能产生；恢复动作本身不重放旧动作，也不会把不确定旧效果伪造成 applied。
+**跨重启核对动作。** 持久模式下，按派发或终态事件的 `action_id` 在 `Host::device_receipts()` 中查找。最近 256 条历史和当前未完成的票据随检查点保存。崩溃时以最后一次成功保存为准。已返回票据但无终态的动作恢复为 `uncertain`，只有派发前证据的候选保留为 `possible`。两者均不可重放。历史记录没有设备操作权。字段、保留范围与降级限制见 [OBSERVABILITY.md](OBSERVABILITY.md)。
 
 ## 4. Fail-closed 与排查
 
 - 空/截断/损坏 JSON、checksum 错、未知 schema、缺失或不匹配的 archive 证据会导致 `Host::try_new` 拒绝启动，不静默清空检查点。修复前先保留坏文件副本；不要用删除检查点掩盖启动错误。
 - 同一检查点路径独占 owner；另一个进程已持有该 durable Host 时，重开失败而不是并行写。旧进程被硬杀后重启才回收 stale owner。
-- 检查点只保存契约 Trigger/动态宿主状态与 pending 描述符；临时 turns/tokens、旧设备效果队列、权限墓碑/宏版本的生命周期仍按各自规则恢复（撤销的授权不会复活）。更多字段和严格范围见 [ARCHIVE-HOST.md](ARCHIVE-HOST.md) 与 `kernel/tests/host_recovery.rs`、`kernel/tests/recovery_process.rs`、`kernel/tests/recovery_hrhost.rs`。
+- 检查点保存契约 Trigger、动态宿主状态、pending 描述符和有界的设备回执历史；临时 turns/tokens、旧设备效果队列、权限墓碑/宏版本的生命周期仍按各自规则恢复（撤销的授权不会复活）。更多字段和严格范围见 [ARCHIVE-HOST.md](ARCHIVE-HOST.md) 与 `kernel/tests/host_recovery.rs`、`kernel/tests/recovery_process.rs`、`kernel/tests/recovery_hrhost.rs`。
 
 ## 5. 仓库自带可执行核对
 
