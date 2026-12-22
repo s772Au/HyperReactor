@@ -1044,21 +1044,87 @@ fn the_formal_config_pins_the_kernel_program_version_and_refuses_an_unknown_one(
 // ---------------------------------------------------------------------------
 
 #[test]
-fn tool_search_on_is_refused_by_the_formal_config_while_off_is_the_working_default() {
-    let mut on = external_trigger("go", json!({"rpm_class": "shared"}));
+fn tool_search_pairs_a_client_call_with_only_the_live_tail_and_replays_on_next_fire() {
+    let mut on = external_trigger("go", json!(null));
     on["inference"]["tool_search"] = json!("on");
+    on["input"]["tools"]["tail"] = json!(["speak", "click"]);
+    on["rights"] = json!(["fire", "renew", "commit", "run", "tts", "inference"]);
+    on["context"] = json!({"follow":true});
     let doc = json!({"model": model_section(), "triggers": [on]});
-    let config = HostConfig::from_json_str(&doc.to_string()).expect("the shape parses");
-    let errors = config
-        .resolve(NOW)
-        .expect_err("tool_search=on is refused by the formal host");
-    assert!(
-        errors
-            .iter()
-            .any(|error| error.path == "triggers[0].inference.tool_search"
-                && error.message.contains("tool_search=on is not wired")),
-        "{errors:?}"
-    );
+    let done = Step::Event(TransportEvent::Completed {usage: None});
+    let search = |id: &str, query: &str| {
+        use hyperreactor_kernel::transport::{ResponseMapper, SseFrame};
+        let frame = SseFrame {
+            event: "response.output_item.done".into(),
+            id: None,
+            data: json!({"type":"response.output_item.done","item":{
+                "type":"tool_search_call","call_id":id,"execution":"client","arguments":{"query":query},
+                "tools":[{"type":"function","name":"injected"}]
+            }}).to_string(),
+        };
+        let mut events = Vec::new();
+        let _ = ResponseMapper::new().map(&frame, &mut events);
+        assert_eq!(events.len(), 1);
+        Step::Event(events.pop().unwrap())
+    };
+    let transport = ScriptedTransport::new(vec![
+        vec![search("one", "speak click"), search("two", "click"), done.clone()],
+        vec![done],
+    ]);
+    let (mut host, _) = boot(doc, Arc::new(transport.clone()));
+    let mut now = NOW;
+    run_round(&mut host, "go", &mut now);
+    let requests = transport.requests();
+    assert_eq!(requests.len(), 1);
+    let tools = requests[0].tools.as_deref().unwrap();
+    assert!(tools.iter().any(|t| t["type"] == "tool_search" && t["execution"] == "client"));
+    assert!(!tools.iter().any(|t| t["name"] == "speak" || t["name"] == "click"));
+    run_round(&mut host, "go", &mut now);
+    let requests = transport.requests();
+    let history = &requests[1].input;
+    for (id, count) in [("one", 1), ("two", 0)] {
+        let i = history.iter().position(|item| item["call_id"] == id).unwrap();
+        assert_eq!(history[i]["type"], "tool_search_call");
+        assert!(history[i].get("tools").is_none());
+        let result = &history[i+1];
+        assert_eq!(result["call_id"], id);
+        assert_eq!(result["type"], "tool_search_output");
+        assert_eq!(result["tools"].as_array().unwrap().len(), count);
+        if count != 0 {
+            assert_eq!(result["tools"][0]["name"], "speak");
+        }
+    }
+    host.shutdown();
+}
+
+#[test]
+fn tool_search_unsolicited_or_duplicate_calls_leave_no_search_history() {
+    for mode in ["off", "on"] {
+        let mut trigger = external_trigger("go", json!(null));
+        trigger["inference"]["tool_search"] = json!(mode);
+        trigger["context"] = json!({"follow":true});
+        let doc = json!({"model":model_section(), "triggers":[trigger]});
+        let call = Step::Event(TransportEvent::ItemDone(json!({
+            "type":"tool_search_call","call_id":"dup","execution":"client","arguments":{"query":"click"}
+        })));
+        let mut first = vec![call.clone()];
+        if mode == "on" {
+            first.push(call);
+        }
+        let done = Step::Event(TransportEvent::Completed {usage:None});
+        first.push(done.clone());
+        let transport = ScriptedTransport::new(vec![first, vec![done]]);
+        let (mut host, _) = boot(doc, Arc::new(transport.clone()));
+        let mut now = NOW;
+        run_round(&mut host, "go", &mut now);
+        run_round(&mut host, "go", &mut now);
+        assert_eq!(transport.requests()[1].input.len(), 1, "failed turn committed in {mode}");
+        host.shutdown();
+    }
+}
+
+#[test]
+fn tool_search_off_keeps_the_default_menu() {
     // off is the accepted default and sends no tool_search declaration.
     let transport = scripted();
     let doc = json!({"model": model_section(), "triggers": [external_trigger("go", json!({"rpm_class": "shared"}))]});

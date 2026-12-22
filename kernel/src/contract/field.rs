@@ -734,7 +734,7 @@ pub static FIELDS: &[FieldSpec] = &[
     field("inference.target_ttfa_ms", UINT, "null", "不设时延目标", HOT, FREE, RW,
         "仅模型目标；给出时 ≥ 1", "目标 TTFA（毫秒），参考值", asst(33, 832)),
     field("inference.tool_search", FieldType::Enum(ToolSearch::VALUES), "\"off\"", "Ring 2 默认不配置，Ring 1 默认关闭（DESIGN.md:359–360）", HOT, FREE, RW,
-        "仅模型目标；on 要求 protocol=functions",
+        "仅模型目标；on 要求 protocol=functions 且 input.tools.core=true",
         "是否允许供应端的工具搜索（设计默认值，不是执行限制）", user(42, 3096)),
 
     // context

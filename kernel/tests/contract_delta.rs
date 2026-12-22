@@ -1600,6 +1600,15 @@ fn target_and_inference_rules() {
         "inference.tool_search.functions",
         "inference.tool_search",
     );
+    expect_rule(
+        &with(periodic(), |c| {
+            c.inference.tool_search = ToolSearch::On;
+            c.inference.protocol = Protocol::Functions;
+            c.input.tools.core = false;
+        }),
+        "inference.tool_search.core",
+        "inference.tool_search",
+    );
     assert_eq!(
         validate(&with(periodic(), |c| {
             c.inference.tool_search = ToolSearch::On;
