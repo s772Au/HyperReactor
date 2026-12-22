@@ -1848,3 +1848,28 @@ fn private_scope_checks_the_exact_creator_generation_in_the_reducer() {
     f.run("T1", "pause T2").expect("the actual owner holds pause");
     assert!(!f.config("T2").lifecycle.enabled);
 }
+
+#[test]
+fn group_updates_do_not_partially_commit_or_cross_private_scope() {
+    use hyperreactor_kernel::contract::config::Scope;
+    let mut f = Fixture::new();
+    let mut shared = periodic_llm();
+    shared.identity.group = Some("pair".into());
+    let mut private = shared.clone();
+    private.identity.scope = Scope::Private;
+    private.identity.owner = "T3".into();
+    f.add("T2", Ring::Reactor, shared.clone());
+    f.add("T4", Ring::Reactor, private);
+    for target in ["T2", "T4"] {
+        f.use_right("T1", target, Right::read(path("identity.group")));
+        f.use_right("T1", target, Right::whole(Verb::Pause));
+    }
+    assert_eq!(f.run("T1", "pause group:pair").unwrap_err().code(), ErrorCode::Permission);
+    assert_eq!(f.version("T2"), 1);
+    f.add("T4", Ring::Reactor, shared);
+    let result = f.run("T1", "pause group:pair").unwrap();
+    assert_eq!(result.receipt.json["changed"], 2);
+    assert_eq!(result.events.len(), 2);
+    assert_eq!(result.effects.len(), 2);
+    assert_eq!(f.run("T1", "pause group:pair").unwrap().receipt.json["changed"], 0);
+}

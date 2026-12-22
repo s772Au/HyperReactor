@@ -64,6 +64,11 @@ impl ProjectionConfig {
 /// One trigger as seen through the event stream.
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct TriggerView {
+    // Arbitrary configuration text is exposed only by the raw panel endpoint.
+    #[serde(skip)]
+    pub group: Option<String>,
+    #[serde(skip)]
+    pub labels: Vec<String>,
     pub label: String,
     pub kernel: u64,
     pub slot: u64,
@@ -533,6 +538,8 @@ impl Projection {
         };
         let view = self.trigger_view(reference, event.at_us);
         view.updated_at_us = event.at_us;
+        view.group = text(&event.data, "group");
+        view.labels = trigger_labels(&event.data["labels"]);
         view.status = Some(text(&event.data, "status").unwrap_or_else(|| "running".to_string()));
         if let Some(version) = first_number(&event.data, &["config_version", "version"]) {
             view.config_version = Some(version);
@@ -552,6 +559,15 @@ impl Projection {
         if let Some(reference) = reference {
             let view = self.trigger_view(reference, event.at_us);
             view.updated_at_us = event.at_us;
+            if let Some(items) = event.data["changes"].as_array() {
+                for item in items {
+                    match item["path"].as_str() {
+                        Some("identity.group") => view.group = text(item, "after"),
+                        Some("identity.labels") => view.labels = trigger_labels(&item["after"]),
+                        _ => {}
+                    }
+                }
+            }
             if let Some(version) = version {
                 view.config_version = Some(version);
             }
@@ -1366,6 +1382,11 @@ enum FrameCount {
 /// Effects that count as a successful operation in the action rate.
 fn is_action_op(op: &str) -> bool {
     matches!(op, "click" | "dblclick" | "fill")
+}
+
+fn trigger_labels(value: &Value) -> Vec<String> {
+    value.as_array().into_iter().flatten().filter_map(Value::as_str)
+        .take(32).map(str::to_owned).collect()
 }
 
 fn text(data: &Value, key: &str) -> Option<String> {

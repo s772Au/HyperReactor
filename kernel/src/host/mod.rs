@@ -6232,6 +6232,8 @@ impl Host {
                         json!({
                             "config_version": event.version.get(),
                             "source": source,
+                            "group": event.after.as_ref().and_then(|c| c.identity.group.as_deref()),
+                            "labels": event.after.as_ref().map(|c| &c.identity.labels),
                             "status": "running",
                         }),
                     );

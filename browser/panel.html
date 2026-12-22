@@ -239,6 +239,9 @@
       <section class="split">
         <div class="box">
           <h2>Trigger</h2>
+          <input id="trigger-filter" type="search" maxlength="128" autocomplete="off"
+            placeholder="按编号筛选，原始模式可查组和标签" aria-label="筛选 Trigger 编号、组或标签"
+            style="width:100%;padding:6px 9px;margin:0 0 8px;color:inherit;background:transparent;border:1px solid currentColor;border-radius:5px">
           <div id="triggers" class="scroll"></div>
         </div>
         <div class="box">
@@ -750,6 +753,8 @@ function applyEvent(state, event) {
     case "trigger.created": {
       if (!ref) break;
       const view = triggerView(state, ref, at);
+      view.group = text(data, "group");
+      view.labels = Array.isArray(data.labels) ? data.labels.filter(x => typeof x === "string").slice(0, 32) : [];
       view.status = text(data, "status") ?? "running";
       const version = firstNumber(data, ["config_version", "version"]);
       if (version !== null) view.config_version = version;
@@ -772,6 +777,11 @@ function applyEvent(state, event) {
         if (!item || typeof item !== "object") continue;
         const path = typeof item.path === "string" ? item.path : null;
         if (path === null) continue;
+        if (ref && path === "identity.group") triggerView(state, ref, at).group = text(item, "after");
+        if (ref && path === "identity.labels") {
+          triggerView(state, ref, at).labels = Array.isArray(item.after)
+            ? item.after.filter(x => typeof x === "string").slice(0, 32) : [];
+        }
         changes.push({
           path,
           before: item.before === undefined ? null : item.before,
@@ -1404,10 +1414,17 @@ function renderLatency(sum) {
   );
 }
 
-function renderTriggers(sum) {
+function renderTriggers(sum, options = {}) {
+  const raw = Boolean(options?.raw);
+  const query = (options?.filter || "").trim().toLowerCase();
+  const rows = sum.triggers.filter(t => {
+    const keys = raw ? [t.label, t.group, ...(t.labels || [])] : [t.label];
+    return !query || keys.some(key => typeof key === "string" && key.toLowerCase().includes(query));
+  });
   return table(
     [
       "Trigger",
+      ...(raw ? ["组", "标签"] : []),
       "状态",
       "配置版本",
       "下次到期 µs",
@@ -1419,8 +1436,9 @@ function renderTriggers(sum) {
       "结束原因",
       "更新 µs",
     ],
-    sum.triggers.map((trigger) => [
+    rows.map((trigger) => [
       escapeHtml(trigger.label),
+      ...(raw ? [cell(trigger.group), cell((trigger.labels || []).join(", "))] : []),
       cell(trigger.status),
       cell(trigger.config_version),
       cell(trigger.next_due_us),
@@ -1683,7 +1701,7 @@ function renderEvents(events, limit, options) {
 function renderPanel(sum, events, options) {
   return [
     renderMetrics(sum),
-    renderTriggers(sum),
+    renderTriggers(sum, options),
     renderRounds(sum),
     renderEffects(sum),
     renderFrames(sum),
@@ -1714,14 +1732,21 @@ function boot() {
     node.textContent = message;
     node.dataset.kind = kind || "ok";
   };
-  const options = () => ({ raw });
+  const filter = el("trigger-filter");
+  const options = () => ({ raw, filter: filter.value });
+  let current = null;
+  let epoch = 0;
+  filter.oninput = () => {
+    if (current) el("triggers").innerHTML = renderTriggers(current, options());
+  };
 
   function render(host) {
     const local = summary(state, dropped);
     const useHost = Boolean(host) && (dropped > 0 || local.gaps > 0 || host.seq > local.seq);
     const view = useHost ? host : local;
     el("metrics").innerHTML = renderMetrics(view);
-    el("triggers").innerHTML = renderTriggers(view);
+    current = view;
+    el("triggers").innerHTML = renderTriggers(view, options());
     el("rounds").innerHTML = renderRounds(view);
     el("effects").innerHTML = renderEffects(view);
     el("frames").innerHTML = renderFrames(view);
@@ -1743,6 +1768,7 @@ function boot() {
 
   async function poll() {
     if (paused) return;
+    const started = epoch;
     const summaryQuery = raw ? "?raw=1" : "";
     const eventsQuery = raw ? "&raw=1" : "";
     try {
@@ -1755,6 +1781,7 @@ function boot() {
       }
       const host = await summaryRes.json();
       const batch = await eventsRes.json();
+      if (started !== epoch) return;
       const events = Array.isArray(batch.events) ? batch.events : [];
       if (events.length && events[0].seq > cursor + 1) {
         state.gaps += events[0].seq - cursor - 1;
@@ -1807,11 +1834,14 @@ function boot() {
   el("raw").onchange = (event) => {
     // Raw payloads may carry model output and page text, so they are fetched
     // only while the toggle is on; the client view restarts from scratch.
+    epoch += 1;
+    filter.value = "";
     raw = Boolean(event && event.target && event.target.checked);
     state = createProjection();
     recent = [];
     cursor = 0;
     dropped = 0;
+    render(null);
     poll();
   };
   poll();
