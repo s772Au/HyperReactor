@@ -2044,6 +2044,7 @@ pub fn pump(host: &mut Host, now: u64) {
                     if host.bridge_mut().take_local_uncertain(pending.stream) {
                         host.macro_invocations[index].uncertain = true;
                     }
+                    let had_terminal = terminal.is_some();
                     let op = pending.op.clone();
                     let result = if status == Status::Success {
                         Ok(json!({"applied": true, "op": op}))
@@ -2060,11 +2061,35 @@ pub fn pump(host: &mut Host, now: u64) {
                             }),
                         }
                     };
+                    // The bridge is authoritative for device terminals. A
+                    // rejection decided earlier by the kernel/bridge guard (or
+                    // a collection failure) has no device terminal yet: record
+                    // one authoritative class for this invocation's totals, but
+                    // never replace an existing bridge/device terminal.
+                    if !had_terminal {
+                        let audit_terminal = match &result {
+                            Ok(_) => MacroEffectTerminal::Applied,
+                            Err(StepError::Rejected { .. }) => MacroEffectTerminal::Rejected(String::new()),
+                            // Unknown/collection/unsupported terminal without a
+                            // device receipt is uncertain, never a fake reject.
+                            Err(_) => MacroEffectTerminal::Uncertain(String::new()),
+                        };
+                        host.bridge_mut().note_macro_terminal(pending.stream, audit_terminal);
+                    }
                     terminal_effects.push((pending, result));
                 }
                 Err(ToolsError::Busy) => keep_effects.push(pending),
                 Err(error) => {
                     let _ = host.bridge_mut().take_local_uncertain(pending.stream);
+                    // Collection failed without a device terminal: the effect
+                    // is unknown for this invocation's audit totals, never a
+                    // definite rejection. Existing real terminals are kept.
+                    if host.bridge().macro_effect_terminal(pending.stream).is_none() {
+                        host.bridge_mut().note_macro_terminal(
+                            pending.stream,
+                            MacroEffectTerminal::Uncertain(String::new()),
+                        );
+                    }
                     terminal_effects.push((
                         pending,
                         Err(StepError::Failed {
@@ -2203,6 +2228,11 @@ pub fn pump(host: &mut Host, now: u64) {
                 host.bridge_mut().track_local(pending.stream);
             }
             let uncertain = invocation.uncertain;
+            // Aggregate this invocation's own accepted effects from the bridge
+            // authority before the terminal registry is forgotten. Do not scan
+            // events/steps/Projection and do not include nested invocations or
+            // caller-round direct effects. The snapshot is emitted once below.
+            let derived_effect_ledger = host.bridge().macro_effect_ledger(id.get());
             let MacroInvocation {
                 caller_round,
                 root_round,
@@ -2275,6 +2305,7 @@ pub fn pump(host: &mut Host, now: u64) {
                 "kind": kind,
                 "value": value,
                 "outcome": format!("{outcome:?}"),
+                "derived_effect_ledger": derived_effect_ledger.to_json(),
                 "direct": direct,
                 "caller_round": caller_round.get(),
                 "origin": "macro",

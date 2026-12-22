@@ -462,6 +462,7 @@ fn ring1_publishes_and_grants_then_direct_macro_round_clicks_without_a_model_rou
     assert_eq!(finished[0].data["version"], 1);
     assert_eq!(finished[0].data["direct"], true);
     assert_eq!(finished[0].data["counters"]["effects"], 1);
+    assert_eq!(finished[0].data["derived_effect_ledger"], json!({"queued":1,"dispatched":1,"applied":1,"rejected":0,"uncertain":0}), "direct macro emits its own authoritative effect totals");
     let result = rig.host.last_macro_result(t2).expect("last_macro_result recorded");
     assert_eq!(result["kind"], "returned");
     assert_eq!(result["value"], true);
@@ -941,6 +942,7 @@ fn direct_macro_grant_and_run_revocation_cancel_in_flight_and_refuse_later_round
     assert!(grant.events_of(EventKind::RoundAborted).is_empty(), "the direct round aborts only after the cancelled invocation drains");
     let drained = release_held_unknown_and_wait_drained(&mut grant, 0, 1, 1, "GrantRevoked", h, 1);
     assert_eq!(drained.data["kind"], "cancelled");
+    assert_eq!(drained.data["derived_effect_ledger"], json!({"queued":1,"dispatched":1,"applied":0,"rejected":0,"uncertain":1}), "unknown late receipt is counted once in own totals even though invocation stayed cancelled");
     assert_eq!(grant.acts().len(), 1, "the cancelled effect is not replayed");
     // A later delivery is refused explicitly: the revoked grant does not fall back to another version.
     let next = grant.try_deliver("r2");
@@ -969,6 +971,7 @@ fn direct_macro_grant_and_run_revocation_cancel_in_flight_and_refuse_later_round
     // a late success is recorded once but must not turn the decided Cancelled into Returned.
     let drained = release_held_applied_and_wait_drained(&mut run, 0, 1, 1, "CallerCancelled", h, 1);
     assert_eq!(drained.data["kind"], "cancelled");
+    assert_eq!(drained.data["derived_effect_ledger"], json!({"queued":1,"dispatched":1,"applied":1,"rejected":0,"uncertain":0}), "late applied against RUN cancellation appears once");
     assert!(drained.data["steps"][0]["status"].as_str().unwrap().contains("Done(Object"), "late applied receipt is recorded on the draining step: {}", drained.data);
     assert_eq!(run.acts().len(), 1, "revoking RUN does not replay the in-flight act");
     assert_eq!(run.try_deliver("r2"), 0, "the revoked Trigger no longer starts direct macro rounds");
@@ -1229,6 +1232,8 @@ fn model_same_round_concurrent_macro_intents_have_independent_uncertain_markers_
     assert_eq!(finished.len(), 2, "both model macro invocations finished: {:?}", rig.host.bus().snapshot(0).into_iter().map(|e| (e.kind.as_str().to_owned(), e.data)).collect::<Vec<_>>());
     let a = finished.iter().find(|e| e.data["kind"] == "failed").expect("A failed on a truly uncertain receipt");
     let b = finished.iter().find(|e| e.data["kind"] == "returned").expect("B applied and returned");
+    assert_eq!(a.data["derived_effect_ledger"], json!({"queued":1,"dispatched":1,"applied":0,"rejected":0,"uncertain":1}), "model-invoked A has own uncertain total");
+    assert_eq!(b.data["derived_effect_ledger"], json!({"queued":1,"dispatched":1,"applied":1,"rejected":0,"uncertain":0}), "model-invoked B has own applied total; same local id did not mix");
     assert_eq!(a.data["direct"], false);
     assert_eq!(b.data["direct"], false);
     assert_eq!(a.data["caller_round"], b.data["caller_round"], "both intents belong to the same ModelRound");
@@ -1237,6 +1242,10 @@ fn model_same_round_concurrent_macro_intents_have_independent_uncertain_markers_
     assert_eq!(b.data["value"], true);
     // The ModelRound must finish normally with its receipts delivered.
     assert!(rig.until(|rig| rig.host.llm_rounds().is_empty()), "the model round did not finish after its macro receipts");
+    let caller_round = a.data["caller_round"].as_u64().expect("caller round");
+    let committed = rig.events_of(EventKind::RoundCommitted).into_iter().find(|event| event.round == Some(caller_round)).expect("caller model round committed");
+    assert_eq!(committed.data["effect_ledger"], json!({"queued":0,"dispatched":0,"applied":0,"rejected":0,"uncertain":0}), "caller round direct-only ledger excludes both model-invoked macro-derived effects");
+    assert_eq!(committed.data["effects"], 0, "legacy committed effects count remains direct-only");
     assert!(rig.events("macro.refused").is_empty());
 }
 
@@ -1305,6 +1314,7 @@ fn assert_second_cancelled_before_unknown_receipt(rig: &mut Rig, h: Handle, expe
     assert_eq!(second.data["kind"], "cancelled", "{}", second.data);
     assert!(second.data["outcome"].as_str().unwrap().contains(expected_outcome), "{}", second.data);
     assert_eq!(second.data["direct"], true);
+    assert_eq!(second.data["derived_effect_ledger"], json!({"queued":1,"dispatched":0,"applied":0,"rejected":1,"uncertain":0}), "withdrawn second invocation: accepted queued effect was never bridged, so dispatched=0 and its terminal is rejected");
     assert_eq!(second.data["drained"], true);
     assert!(second.data.get("uncertain").is_none(), "the withdrawn second effect never reached the device and must not be uncertain: {}", second.data);
     assert_eq!(rig.acts().len(), 1, "the second invocation's kernel-queued effect was withdrawn before dispatch");

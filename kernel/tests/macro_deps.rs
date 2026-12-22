@@ -664,6 +664,7 @@ fn legacy_rejected_click_skips_dependent_signal_and_fails_macro() {
     assert!(rig.until(|rig| rig.events("macro.finished").len() == 1), "macro settles failed: refused={:?}", rig.refused());
     let finished = &rig.events("macro.finished")[0];
     assert_eq!(finished.data["kind"], "failed", "{}", finished.data);
+    assert_eq!(finished.data["derived_effect_ledger"], json!({"queued":1,"dispatched":1,"applied":0,"rejected":1,"uncertain":0}), "device rejection is one queued/dispatched/rejected terminal");
     let outcome = finished.data["outcome"].as_str().unwrap_or_default();
     assert!(outcome.contains("Unreachable"), "the return waits on skipped steps: {outcome}");
     let steps = finished.data["steps"].to_string();
@@ -697,6 +698,7 @@ fn legacy_uncertain_click_is_never_replayed_and_skips_dependent_signal() {
     assert!(rig.until(|rig| rig.events("macro.finished").len() == 1), "macro settles failed: refused={:?}", rig.refused());
     let finished = &rig.events("macro.finished")[0];
     assert_eq!(finished.data["kind"], "failed", "{}", finished.data);
+    assert_eq!(finished.data["derived_effect_ledger"], json!({"queued":1,"dispatched":1,"applied":0,"rejected":0,"uncertain":1}), "unknown device receipt stays uncertain, never rejected");
     let outcome = finished.data["outcome"].as_str().unwrap_or_default();
     assert!(outcome.contains("Unreachable"), "the macro cannot return after an uncertain dependency: {outcome}");
     let steps = finished.data["steps"].to_string();
@@ -1002,6 +1004,7 @@ fn macro_step_effect_links_root_parent_invocation_stream_ticket_and_child_round(
         .expect("macro.finished");
     assert_eq!(finished.round, Some(parent));
     assert_eq!(finished.data["kind"], "returned", "{}", finished.data);
+    assert_eq!(finished.data["derived_effect_ledger"], json!({"queued":1,"dispatched":1,"applied":1,"rejected":0,"uncertain":0}), "own macro authority totals applied once");
     assert_eq!(finished.data["root_round"], json!(parent));
     assert_eq!(finished.data["parent_round"], json!(parent));
     assert_eq!(finished.data["drained"], true);
@@ -1209,6 +1212,7 @@ fn concurrent_macros_keep_same_local_effect_id_failure_and_late_receipts_apart()
     assert!(rig.until(|rig| finishes(&rig.host.bus().snapshot(0), inv_b).is_some()), "B finished first");
     events = rig.host.bus().snapshot(0);
     assert_eq!(finishes(&events, inv_b).unwrap().data["kind"], "failed");
+    assert_eq!(finishes(&events, inv_b).unwrap().data["derived_effect_ledger"], json!({"queued":1,"dispatched":1,"applied":0,"rejected":1,"uncertain":0}), "B's own rejection counted without A");
     assert!(finishes(&events, inv_a).is_none(), "A is still draining after B failed");
     // A's applied receipt arrives late, after its sibling invocation finished.
     assert!(rig.device.answer_held(ticket_for(inv_a), ActScript::applied()));
@@ -1216,6 +1220,7 @@ fn concurrent_macros_keep_same_local_effect_id_failure_and_late_receipts_apart()
     finish_caller(&mut rig, caller);
     events = rig.host.bus().snapshot(0);
     assert_eq!(finishes(&events, inv_a).unwrap().data["kind"], "returned");
+    assert_eq!(finishes(&events, inv_a).unwrap().data["derived_effect_ledger"], json!({"queued":1,"dispatched":1,"applied":1,"rejected":0,"uncertain":0}), "A's late applied receipt counted once in its own totals");
     // Each outcome event carries the invocation and its own device ticket.
     for &inv in &ids {
         let outcome = events
@@ -1391,6 +1396,8 @@ fn sequential_effects_in_one_invocation_allocate_monotonic_local_ids_without_reu
         .filter(|event| event.kind == EventKind::EffectQueued && event.data["invocation"] == json!(invocation))
         .collect();
     assert_eq!(queued.len(), 2, "two sequential effect steps queued once each");
+    let finished = events.iter().find(|event| event.kind == EventKind::Other("macro.finished".to_owned())).expect("macro finished");
+    assert_eq!(finished.data["derived_effect_ledger"], json!({"queued":2,"dispatched":2,"applied":2,"rejected":0,"uncertain":0}), "both own local ids [1,2] aggregate to two applied effects");
     let ids: Vec<u64> = queued.iter().map(|event| event.data["effect_id"].as_u64().unwrap()).collect();
     assert_eq!(ids, vec![1, 2], "same invocation uses monotonic local ids [1,2] across settled effects");
     let steps: Vec<&str> = queued.iter().map(|event| event.data["step"].as_str().unwrap()).collect();
@@ -1456,7 +1463,9 @@ fn failed_macro_effect_is_not_reused_and_a_retry_is_a_fresh_invocation() {
         .collect();
     assert_eq!(finishes.len(), 2);
     assert_eq!(finishes[0].data["kind"], "failed");
+    assert_eq!(finishes[0].data["derived_effect_ledger"], json!({"queued":1,"dispatched":1,"applied":0,"rejected":1,"uncertain":0}), "first attempt rejection not merged with retry");
     assert_eq!(finishes[1].data["kind"], "returned");
+    assert_eq!(finishes[1].data["derived_effect_ledger"], json!({"queued":1,"dispatched":1,"applied":1,"rejected":0,"uncertain":0}), "retry invocation has its own applied total");
     let terminals: Vec<&ObsEvent> = events
         .iter()
         .filter(|event| matches!(event.kind, EventKind::EffectApplied | EventKind::EffectRejected | EventKind::EffectUncertain))
@@ -1587,6 +1596,7 @@ fn macro_finished_keeps_missing_device_end_empty_for_a_clickless_macro() {
     finish_caller(&mut rig, caller);
     let finished = &rig.events("macro.finished")[0];
     assert_eq!(finished.data["kind"], "returned", "{}", finished.data);
+    assert_eq!(finished.data["derived_effect_ledger"], json!({"queued":0,"dispatched":0,"applied":0,"rejected":0,"uncertain":0}), "clickless macro has an explicit zero own totals object");
     assert!(finished.data["device_end_us"].is_null(), "a clickless macro has no device end: {}", finished.data);
     assert!(finished.data["outcome_us"].is_u64());
     assert!(finished.data["finished_us"].is_u64());
@@ -1658,6 +1668,7 @@ fn timed_out_macro_keeps_pending_effect_attribution_until_the_late_receipt_drain
     assert_eq!(applied.data["origin"], "macro_step");
     let finished = &rig.events("macro.finished")[0];
     assert_eq!(finished.data["kind"], "failed", "{}", finished.data);
+    assert_eq!(finished.data["derived_effect_ledger"], json!({"queued":1,"dispatched":1,"applied":1,"rejected":0,"uncertain":0}), "late applied receipt is counted once despite timed-out outcome");
     let outcome = finished.data["outcome"].as_str().unwrap_or_default();
     assert!(outcome.contains("Timeout"), "the runner outcome stays Timeout: {outcome}");
     let outcome_us = finished.data["outcome_us"].as_u64().expect("outcome instant");

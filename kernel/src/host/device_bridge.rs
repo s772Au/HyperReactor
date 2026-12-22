@@ -26,7 +26,7 @@ use crate::{
     },
     host::{
         config::DeviceConfig,
-        round::{RoundId, RoundKind, RoundTable},
+        round::{EffectLedger, RoundId, RoundKind, RoundTable},
         scene::SceneState,
     },
     input::Button,
@@ -226,6 +226,9 @@ pub enum MacroEffectTerminal {
 #[derive(Clone, Debug)]
 struct MacroEffectState {
     origin: MacroEffectOrigin,
+    /// True once this macro job reached the bridge commit point. A macro
+    /// effect refused by a kernel guard before submission stays false.
+    dispatched: bool,
     terminal: Option<MacroEffectTerminal>,
 }
 
@@ -591,8 +594,43 @@ impl DeviceBridge {
         self.macro_effects.retain(|entry| entry.origin.stream != stream);
         self.macro_effects.push(MacroEffectState {
             origin,
+            dispatched: false,
             terminal: None,
         });
+    }
+
+    /// Authoritative per-invocation totals for this macro's own accepted
+    /// effects, read before [`Self::forget_macro_effects`]. One entry per
+    /// accepted effect: queued counts all entries, dispatched counts bridge
+    /// commit points, and each terminal class is counted at most once. A
+    /// pending/unknown entry is neither applied nor rejected. This is a fresh
+    /// aggregate over live bridge authority, not an event/projection scan.
+    pub fn macro_effect_ledger(&self, invocation: u64) -> EffectLedger {
+        let mut ledger = EffectLedger::default();
+        for entry in self.macro_effects.iter().filter(|entry| entry.origin.invocation == invocation) {
+            ledger.queued += 1;
+            if entry.dispatched {
+                ledger.dispatched += 1;
+            }
+            match &entry.terminal {
+                Some(MacroEffectTerminal::Applied) => ledger.applied += 1,
+                Some(MacroEffectTerminal::Rejected(_)) => ledger.rejected += 1,
+                Some(MacroEffectTerminal::Uncertain(_)) => ledger.uncertain += 1,
+                None => {},
+            }
+        }
+        ledger
+    }
+
+    /// Record an authoritative terminal that was decided at host collection
+    /// (for example a kernel guard refusal before the bridge commit point).
+    /// Never replaces an already recorded device/bridge terminal.
+    pub fn note_macro_terminal(&mut self, stream: Stream, terminal: MacroEffectTerminal) {
+        if let Some(entry) = self.macro_effects.iter_mut().find(|entry| entry.origin.stream == stream)
+            && entry.terminal.is_none()
+        {
+            entry.terminal = Some(terminal);
+        }
     }
 
     /// Drop every macro effect still attributed to a finished invocation.
@@ -614,7 +652,10 @@ impl DeviceBridge {
             .macro_effects
             .iter_mut()
             .find(|entry| entry.origin.stream == stream)
+            && entry.terminal.is_none()
         {
+            // First authoritative terminal wins; duplicate/late settlements
+            // never increment or reclassify this effect again.
             entry.terminal = Some(terminal);
         }
     }
@@ -1423,6 +1464,15 @@ fn submit(k: &Kernel, job: &Job, at: u64, mut state: SubmitState<'_>) -> Submiss
             .and_then(|r| r.effect_id_for(stream, job.ticket.id()).or_else(|| r.local_effect_id(stream)))
             .unwrap_or(u64::from(job.ticket.id())),
     };
+    if let Some(origin) = &macro_origin {
+        if let Some(entry) = state.macro_effects.iter_mut().find(|entry| entry.origin.stream == stream) {
+            // Count arrival at the bridge commit point once, exactly where a
+            // direct round ledger counts dispatched. This is not a physical
+            // device-send proof; host output and bridge refusals reach here.
+            entry.dispatched = true;
+        }
+        let _ = origin;
+    }
     if let Some(r) = ledger_round.and_then(|id| state.rounds.get_mut(id)) {
         r.ledger.dispatched += 1;
     }
@@ -1677,7 +1727,9 @@ fn submit(k: &Kernel, job: &Job, at: u64, mut state: SubmitState<'_>) -> Submiss
             let mut data = json!({"effect_id": effect_id, "op": translated.op});
             if let Some(origin) = &macro_origin {
                 add_macro_fields(&mut data, origin, stream);
-                state.macro_effects.iter_mut().find(|entry| entry.origin.stream == stream).map(|entry| entry.terminal = Some(MacroEffectTerminal::Applied));
+                if let Some(entry) = state.macro_effects.iter_mut().find(|entry| entry.origin.stream == stream) && entry.terminal.is_none() {
+                    entry.terminal = Some(MacroEffectTerminal::Applied);
+                }
             }
             state.bus.emit(
                 at,
@@ -1782,7 +1834,7 @@ fn refuse(state: &mut SubmitState<'_>, refusal: Refusal) -> Submission {
     if let Some(origin) = &macro_origin {
         let stream = origin.stream;
         add_macro_fields(&mut data, origin, stream);
-        if let Some(entry) = state.macro_effects.iter_mut().find(|entry| entry.origin.stream == stream) {
+        if let Some(entry) = state.macro_effects.iter_mut().find(|entry| entry.origin.stream == stream) && entry.terminal.is_none() {
             entry.terminal = Some(MacroEffectTerminal::Rejected(data["reason"].as_str().unwrap_or_default().to_owned()));
         }
     }
