@@ -69,6 +69,9 @@ pub struct HostConfig {
     pub device: DeviceConfig,
     /// `null` runs program Triggers only, with zero model RPM (DR-22).
     pub model: Option<ModelConfig>,
+    /// Additional host-approved endpoints. Never supplied by a Trigger.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub model_routes: Vec<HostModelRoute>,
     /// The context archive shared by model rounds and node anchors.
     pub archive: ArchiveConfig,
     pub programs: ProgramsConfig,
@@ -378,6 +381,16 @@ pub struct ScriptModelConfig {
     pub model: String,
     /// Provider name Triggers may name in `inference.provider`.
     pub provider: String,
+}
+
+impl ScriptModelConfig {
+    pub(super) fn model_name(&self) -> &str {
+        if self.model.is_empty() { DEFAULT_SCRIPT_MODEL } else { &self.model }
+    }
+
+    pub(super) fn provider_name(&self) -> &str {
+        if self.provider.is_empty() { DEFAULT_SCRIPT_PROVIDER } else { &self.provider }
+    }
 }
 
 impl Default for ModelConfig {
@@ -1081,6 +1094,15 @@ pub enum KeySource {
     File(String),
 }
 
+/// The host explicitly authorizes the route and its input modalities.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HostModelRoute {
+    pub model: ModelConfig,
+    #[serde(default)]
+    pub capabilities: crate::transport::ModelCapabilities,
+}
+
 /// The model a resolved configuration runs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ResolvedModel {
@@ -1200,6 +1222,7 @@ pub struct PlannedGrant {
 pub struct Resolved {
     pub triggers: Vec<PlannedTrigger>,
     pub model: Option<ResolvedModel>,
+    pub model_routes: Vec<(ResolvedModel, crate::transport::ModelCapabilities)>,
     pub programs: ResolvedPrograms,
 }
 
@@ -1312,6 +1335,12 @@ pub static FIELDS: &[FieldDoc] = &[
     field("device.wake_poll_us", Kind::Uint, "500", "设备泵线程轮询适配器并唤醒宿主的间隔微秒数"),
     field("device.idle_poll_us", Kind::Uint, "5000", "没有在途请求时设备泵阻塞等待的微秒数上限；适配器没有到达通知，这个值界定一条主动消息（事件、紧停）最久等多久"),
     field("model", Kind::Model, "null", "模型传输：`null`（纯程序）、`{\"kind\":\"http\", …}` 或 `{\"kind\":\"script\", …}`"),
+    field("model_routes", Kind::Array, "[]", "附加可信路由，每项含 model 对象及可选的 capabilities，要求供应端与模型组合唯一"),
+    field("model_routes[].model", Kind::Model, "—", "与 model 相同的脚本或 HTTP 端点配置"),
+    field("model_routes[].capabilities.text", Kind::Bool, "true", "允许文本输入"),
+    field("model_routes[].capabilities.image", Kind::Bool, "true", "允许图像输入"),
+    field("model_routes[].capabilities.video", Kind::Bool, "true", "允许视频帧输入"),
+    field("model_routes[].capabilities.audio", Kind::Bool, "false", "允许音频输入"),
     field("model.kind", Kind::String, "—", "模型类型：`http` 或 `script`"),
     field("model.provider", Kind::String, "—", "供应端名：`deepseek-official`、`opendesign-amr`，或带 `base_url` 的自定义名"),
     field("model.base_url", Kind::NullableString, "null", "Responses 端点；覆盖预置供应端的端点。必须是 https，回环地址可用 http"),
@@ -1799,6 +1828,9 @@ impl HostConfig {
         if let Some(value) = section(&map, "model", errors) {
             config.model = value;
         }
+        if let Some(value) = section(&map, "model_routes", errors) {
+            config.model_routes = value;
+        }
         if let Some(value) = section(&map, "archive", errors) {
             config.archive = value;
         }
@@ -1874,7 +1906,26 @@ impl HostConfig {
         self.check_voice(&mut errors);
         self.check_kernel(&mut errors);
         self.check_device(&mut errors);
-        let model = self.check_model(&mut errors);
+        let model = self.model.as_ref().and_then(|m| Self::check_model(m, &mut errors));
+        let mut model_routes = Vec::new();
+        if !self.model_routes.is_empty() && self.model.is_none() {
+            errors.push(ConfigError::new("model_routes", "additional routes require a default model"));
+        }
+        for (index, entry) in self.model_routes.iter().enumerate() {
+            let mut issues = Vec::new();
+            let candidate = Self::check_model(&entry.model, &mut issues);
+            for error in issues {
+                errors.push(ConfigError::new(format!("model_routes[{index}].{}", error.path), error.message));
+            }
+            if let Some(route) = candidate {
+                if model.iter().chain(model_routes.iter().map(|(m, _)| m))
+                    .any(|other| other.provider() == route.provider() && other.model() == route.model())
+                {
+                    errors.push(ConfigError::new(format!("model_routes[{index}]"), "duplicate provider and model"));
+                }
+                model_routes.push((route, entry.capabilities));
+            }
+        }
         let programs = self.check_programs(&mut errors);
         self.check_tools(&mut errors);
         self.check_tracking(&mut errors);
@@ -1885,11 +1936,12 @@ impl HostConfig {
         self.check_audit(&mut errors);
         self.check_checkpoint(&mut errors);
         self.check_budget(&mut errors);
-        let triggers = self.plan_triggers(now_us, model.as_ref(), &programs, &mut errors);
+        let triggers = self.plan_triggers(now_us, model.as_ref(), &model_routes, &programs, &mut errors);
         if errors.is_empty() {
             Ok(Resolved {
                 triggers,
                 model,
+                model_routes,
                 programs,
             })
         } else {
@@ -2053,8 +2105,7 @@ impl HostConfig {
         }
     }
 
-    fn check_model(&self, errors: &mut Vec<ConfigError>) -> Option<ResolvedModel> {
-        let model = self.model.as_ref()?;
+    fn check_model(model: &ModelConfig, errors: &mut Vec<ConfigError>) -> Option<ResolvedModel> {
         match model {
             ModelConfig::Http(http) => {
                 if http.provider.trim().is_empty() {
@@ -2190,16 +2241,8 @@ impl HostConfig {
                 }
                 Some(ResolvedModel::Script {
                     path: script.path.clone(),
-                    model: if script.model.is_empty() {
-                        DEFAULT_SCRIPT_MODEL.to_owned()
-                    } else {
-                        script.model.clone()
-                    },
-                    provider: if script.provider.is_empty() {
-                        DEFAULT_SCRIPT_PROVIDER.to_owned()
-                    } else {
-                        script.provider.clone()
-                    },
+                    model: script.model_name().to_owned(),
+                    provider: script.provider_name().to_owned(),
                 })
             }
         }
@@ -2519,12 +2562,13 @@ impl HostConfig {
         &self,
         now_us: u64,
         model: Option<&ResolvedModel>,
+        routes: &[(ResolvedModel, crate::transport::ModelCapabilities)],
         programs: &ResolvedPrograms,
         errors: &mut Vec<ConfigError>,
     ) -> Vec<PlannedTrigger> {
         let slots = self.concurrency.slots;
         let reserved: BTreeSet<usize> = self.tool_slots().map(|(any, track)| [any, track].into_iter().collect()).unwrap_or_default();
-        let limits = self.model_limits(model);
+
 
         // Parse every entry and apply its host fields.
         let mut drafts: Vec<Draft> = Vec::new();
@@ -2729,6 +2773,16 @@ impl HostConfig {
             let target = config.target.kind;
             let mut managed = false;
 
+            // Never match half a route or pick the first endpoint by name.
+            // Missing components use the primary pair, just as assembly does.
+            let model = model.map(|primary| {
+                let provider = config.inference.provider.as_deref().unwrap_or(primary.provider());
+                let name = config.inference.model.as_deref().unwrap_or(primary.model());
+                routes.iter().map(|(route, _)| route)
+                    .find(|route| route.provider() == provider && route.model() == name)
+                    .unwrap_or(primary)
+            });
+            let limits = self.model_limits(model);
             match target {
                 TargetKind::Llm => match model {
                     None => errors.push(ConfigError::new(
