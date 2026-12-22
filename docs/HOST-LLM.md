@@ -77,11 +77,13 @@ Timing 块只读本轮的配置快照与内核调度状态：周期源取 `runti
 统计只取 `Host::latency`（`TimelineStore`）中与供应商、模型、思考档位、协议及**本轮最终实际图片负载**（采集预算与后缀裁剪之后真正发出的图像）完全相同的桶；`host.window` 不再参与组装。组装从已准备图像得到初值；若预算裁剪把最终负载跨到另一个图片档位，则用最终档位的桶重建 Timing 块并重新估算，直到桶与发出图像一致（提交记录时 `llm::start` 用同一最终 `image_load` 建桶）。输出格式：
 
 ```
-p50/p95 TTFT=a/bms TTFA=c/dms RTT=e/fms scope=[provider/model/effort=…/functions/image_tier=N]
+p50/p95 TTFT=a/bms TTFA=c/dms response=e/fms scope=[provider/model/effort=…/functions/image_tier=N]
 ```
 
+- `response` 是发送到整轮结束的时间，旧版误标为 `RTT`。仅直接新建连接有独立测量时，`round.timeline` 才会附带 `direct_connect_us`、`assumed_handshake_rtts` 和 `net_rtt_estimate_us`。样本足够时 scope 中追加 `net_rtt_est=9000/12000us`，对应 p50/p95。连接复用、代理连接和没有测量的传输不会贡献新的握手样本。
+- 估算取 ureq 默认连接器的耗时除以假设的往返次数（HTTP 一次，HTTPS 默认两次）。这包含连接建立、本机调度、TLS 校验或地址重试的成本，不能当作纯网络实测值。统计不发送探测请求，不借用模型生成时间，不为复用连接补零。
 - 周期/一次性源在每个分位后追加 `~计划数/计划数 slots`（`Schedule::forecast` 按剩余次数与到期截断）；条件/信号/外部源写 `no fixed schedule`，不编造未来轮次。
-- 桶不存在或样本不足 `min_samples` 时写 `p50/p95 no samples …`；同一供应商/模型/档位但协议不同也是冷桶；scope 末尾的 `image_tier` 是最终图片档位，跨档裁剪后显示裁剪后的档位。
+- 桶不存在或样本不足 `min_samples` 时写 `p50/p95 no samples …`；同一供应商/模型/档位但协议不同也是冷桶；scope 中的 `image_tier` 是最终图片档位，跨档裁剪后显示裁剪后的档位。
 - 配置了 `inference.target_ttfa_ms` 时，Timing 末尾追加本轮快照的 `target_ttfa=125ms`。同桶有足够的 TTFA 样本时才追加 `p95_overrun=175ms`，表示历史 P95 超出本轮目标的时长，向上取整到毫秒，达标为零。不配置 Timing 就不注入。目标仅供参考，不改变思考档位、排队和动作权限。
 - 已提交轮次的 `round.timeline` 事件在配置目标时包含 `target_ttfa_ms`。仅当本轮存在有效的发送到首次动作时间差时，才有 `ttfa_overrun_us`，这是本轮实际超出目标的微秒数。没有动作不计作达标。
 - 某指标没有观测（例如从未发生动作）就不输出该字段，尤其不会把 TTFA 报成 0。

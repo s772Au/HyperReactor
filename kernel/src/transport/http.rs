@@ -151,6 +151,12 @@ pub trait HttpBackend: Send + Sync + 'static {
     /// it closes the read end.
     fn open(&self, request: &HttpRequest) -> Result<Box<dyn Read + 'static>, HttpFailure>;
 
+    /// Elapsed microseconds inside the connector of the last successful
+    /// open on this exclusive lane. None on reuse, proxy or no measurement.
+    fn direct_connect_us(&self) -> Option<u64> {
+        None
+    }
+
     /// Closes every connection this backend holds, including the one of a
     /// request in flight. Called from another thread; must return promptly
     /// and must make a blocked or later read return.
@@ -656,6 +662,11 @@ impl Worker {
         };
         let (end, reusable) = match post.and_then(|post| lease.backend.open(&post)) {
             Ok(mut reader) => {
+                if let Some(us) = lease.backend.direct_connect_us() {
+                    let tls = self.provider.endpoint.get(..8)
+                        .is_some_and(|scheme| scheme.eq_ignore_ascii_case("https://"));
+                    let _ = cancel.inner.connection.set((us, tls));
+                }
                 let report = pump(&mut reader, &cancel, &self.options, |event| {
                     sink.send(event)
                 });

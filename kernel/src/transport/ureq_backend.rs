@@ -15,12 +15,47 @@ use super::{
     http::{HttpBackend, HttpFailure, HttpRequest},
     sanitize,
 };
-use std::io::{self, Read};
+use std::{
+    io::{self, Read},
+    sync::{Arc, atomic::{AtomicU64, Ordering}},
+    time::Instant,
+};
+use ureq::unversioned::{
+    resolver::DefaultResolver,
+    transport::{ConnectionDetails, Connector, DefaultConnector, Transport},
+};
 
 const MAX_DETAIL_CHARS: usize = 200;
 const ERROR_BODY_BYTES: u64 = 1024;
 
+/// Time only new direct connections. Keep the upstream resolver, TCP,
+/// proxy handling, TLS and certificate checks unchanged.
+#[derive(Debug)]
+struct TimedConnector {
+    inner: DefaultConnector,
+    elapsed: Arc<AtomicU64>,
+}
+
+impl Connector<()> for TimedConnector {
+    type Out = Box<dyn Transport>;
+
+    fn connect(
+        &self,
+        details: &ConnectionDetails,
+        chained: Option<()>,
+    ) -> Result<Option<Self::Out>, ureq::Error> {
+        let start = Instant::now();
+        let result = self.inner.connect(details, chained)?;
+        if result.is_some() && details.config.proxy().is_none() {
+            let micros = start.elapsed().as_micros().clamp(1, u64::MAX as u128) as u64;
+            self.elapsed.store(micros, Ordering::Release);
+        }
+        Ok(result)
+    }
+}
+
 pub struct UreqBackend {
+    elapsed: Arc<AtomicU64>,
     agent: ureq::Agent,
 }
 
@@ -51,8 +86,18 @@ impl UreqBackend {
                     .build(),
             )
             .build();
+        Self::from_config(config)
+    }
+
+    fn from_config(config: ureq::config::Config) -> Self {
+        let elapsed = Arc::new(AtomicU64::new(0));
+        let connector = TimedConnector {
+            inner: DefaultConnector::default(),
+            elapsed: elapsed.clone(),
+        };
         Self {
-            agent: config.new_agent(),
+            elapsed,
+            agent: ureq::Agent::with_parts(config, connector, DefaultResolver::default()),
         }
     }
 }
@@ -65,6 +110,8 @@ impl std::fmt::Debug for UreqBackend {
 
 impl HttpBackend for UreqBackend {
     fn open(&self, request: &HttpRequest) -> Result<Box<dyn Read + 'static>, HttpFailure> {
+        // A pool hit bypasses the connector. Never reuse its last sample.
+        self.elapsed.store(0, Ordering::Release);
         let mut builder = self
             .agent
             .post(request.url.as_str())
@@ -84,6 +131,11 @@ impl HttpBackend for UreqBackend {
         Ok(Box::new(TimeoutReader {
             inner: response.into_body().into_reader(),
         }))
+    }
+
+    fn direct_connect_us(&self) -> Option<u64> {
+        let value = self.elapsed.load(Ordering::Acquire);
+        (value != 0).then_some(value)
     }
 
     fn interrupt(&self) {
@@ -201,6 +253,43 @@ mod tests {
         let mut out = Vec::new();
         reader.read_to_end(&mut out).unwrap();
         assert_eq!(out, b"abc");
+    }
+
+    #[test]
+    fn direct_connection_is_measured_only_on_the_first_request_of_a_live_socket() {
+        use std::{io::{BufRead, BufReader, Write}, net::TcpListener, time::Duration};
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        let timeout = Duration::from_secs(5);
+        let server = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            drop(listener);
+            stream.set_read_timeout(Some(timeout)).unwrap();
+            let mut reader = BufReader::new(stream);
+            for _ in 0..2 {
+                loop {
+                    let mut line = String::new();
+                    assert!(reader.read_line(&mut line).unwrap() > 0);
+                    if line == "\r\n" { break; }
+                }
+                let mut body = [0; 2];
+                reader.read_exact(&mut body).unwrap();
+                assert_eq!(&body, b"{}");
+                reader.get_mut().write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}").unwrap();
+            }
+        });
+        let config = ureq::config::Config::builder().proxy(None).timeout_global(Some(timeout)).build();
+        let backend = UreqBackend::from_config(config);
+        let request = HttpRequest {
+            url, authorization: "local".into(), accept: None, body: "{}".into(),
+        };
+        for fresh in [true, false] {
+            let mut body = String::new();
+            backend.open(&request).unwrap().read_to_string(&mut body).unwrap();
+            assert_eq!(body, "{}");
+            assert_eq!(backend.direct_connect_us().is_some(), fresh);
+        }
+        server.join().unwrap();
     }
 
     #[test]

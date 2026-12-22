@@ -1540,7 +1540,7 @@ impl Kernel {
                     for (key, sample, n) in [
                         ("TTFT", timing.ttft, forecast.before_first),
                         ("TTFA", timing.ttfa, forecast.before_action),
-                        ("RTT", timing.response, forecast.before_done),
+                        ("response", timing.response, forecast.before_done),
                     ] {
                         if let Some(s) = sample {
                             let mut field = format!(

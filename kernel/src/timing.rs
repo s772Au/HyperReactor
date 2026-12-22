@@ -546,9 +546,18 @@ impl TimelineStore {
     /// Record one successful round. `false` rejects the whole timeline: a known
     /// stage precedes the stage it is measured from, and nothing is written.
     pub fn record(&mut self, key: &BucketKey, timeline: &RoundTimeline) -> bool {
-        let Some(derived) = self.config.derived(timeline) else {
+        self.record_with_network(key, timeline, None)
+    }
+
+    /// The request's connector duration is measured on the transport clock.
+    /// Do not synthesize an absolute connected_us on the host clock.
+    pub(crate) fn record_with_network(
+        &mut self, key: &BucketKey, timeline: &RoundTimeline, network_us: Option<u64>,
+    ) -> bool {
+        let Some(mut derived) = self.config.derived(timeline) else {
             return false;
         };
+        derived.net_rtt_us = network_us.or(derived.net_rtt_us);
         let capacity = self.config.capacity;
         self.buckets
             .entry(key.clone())
