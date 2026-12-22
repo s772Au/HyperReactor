@@ -3090,6 +3090,7 @@ impl Host {
             None => Outcome::Stale,
         };
         let mut data = json!({"outcome": format!("{outcome:?}")});
+        round.attach_audit_effect_ledger(&mut data);
         round.attach_attribution(&mut data);
         self.bus.emit(
             now,
@@ -3112,7 +3113,7 @@ impl Host {
             return;
         };
         let mut data = json!({"reason": reason});
-        existing.audit_effect_ledger().attach_to(&mut data);
+        existing.attach_audit_effect_ledger(&mut data);
         existing.attach_attribution(&mut data);
         let Some(mut round) = self.rounds.remove(id) else { return; };
         self.checkpoint_clear_dispatches_round(id, None);
@@ -5947,7 +5948,7 @@ impl Host {
             return;
         };
         let mut data = json!({"reason": reason});
-        existing.audit_effect_ledger().attach_to(&mut data);
+        existing.attach_audit_effect_ledger(&mut data);
         existing.attach_attribution(&mut data);
         let Some(round) = self.rounds.remove(id) else { return; };
         self.checkpoint_clear_dispatches_round(id, None);
