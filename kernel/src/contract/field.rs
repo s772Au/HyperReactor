@@ -612,7 +612,7 @@ pub static FIELDS: &[FieldSpec] = &[
         "不含空白与控制字符，至多 128 字节；只能在创建、复制或受权的 reincarnate 时给出", "创建者", early(776)),
     field("identity.scope", FieldType::Enum(Scope::VALUES), "\"shared\"", "", NEW_GENERATION, FREE, RW,
         "取值 shared | private；只能在创建、复制或受权的 reincarnate 时给出",
-        "shared：同组协作启停；private：仅创建者可管", early(778)),
+        "shared 按授权管理；private 仅创建者或 Ring 0 可管理，仍需相应权限", early(778)),
     field("identity.group", NAME, "null", "不属于任何组", HOT, FREE, RW,
         "null，或非空、不含空白且至多 128 字节的字符串", "组标识，用于成组启停", early(779)),
     field("identity.labels", NAMELIST, "[]", "", HOT, FREE, RW,

@@ -15,7 +15,7 @@
 | `identity.id` | name | `""`（创建时由运行时分配） | runtime | none | read | 实例标识；首代 T1，槽位复用后 T1.2，旧编号不指向新实例 | 空串，或 `T<正整数>` / `T<正整数>.<正整数>`；至多 128 字节 | 助手提议 A119 L4102 |
 | `identity.ring` | enum(system\|supervisor\|reactor) | `"reactor"`（tg 新建的实例默认 Ring 2（A119 L4102）） | new_generation | none | read, write | 管理上限，与思考强度、时延目标相互独立 | 取值 system \| supervisor \| reactor；只能在创建、复制或受权的 reincarnate 时给出 | 用户原话 U036 L2549 |
 | `identity.owner` | name | `""`（空串表示宿主） | new_generation | none | read, write | 创建者 | 不含空白与控制字符，至多 128 字节；只能在创建、复制或受权的 reincarnate 时给出 | 早期提议 P776 |
-| `identity.scope` | enum(shared\|private) | `"shared"` | new_generation | none | read, write | shared：同组协作启停；private：仅创建者可管 | 取值 shared \| private；只能在创建、复制或受权的 reincarnate 时给出 | 早期提议 P778 |
+| `identity.scope` | enum(shared\|private) | `"shared"` | new_generation | none | read, write | shared 按授权管理；private 仅创建者或 Ring 0 可管理，仍需相应权限 | 取值 shared \| private；只能在创建、复制或受权的 reincarnate 时给出 | 早期提议 P778 |
 | `identity.group` | name | `null`（不属于任何组） | hot | none | read, write | 组标识，用于成组启停 | null，或非空、不含空白且至多 128 字节的字符串 | 早期提议 P779 |
 | `identity.labels` | name[] | `[]` | hot | none | read, write | 自由标签，供面板筛选与检索 | 至多 32 个；每个标签非空、不含空白、至多 128 字节；不重复 | 实现需要：ARCHITECTURE.md §3 列出 labels，用于面板筛选与检索；原始材料未规定（scout-thread-trigger §3） |
 | `source.kind` | enum(once\|periodic\|condition\|signal\|external\|frame_change) | `"once"`（实现需要：默认取一次性定时，创建时须给出 at_ms 或改为其他类型） | drain | re_admit | read, write | 何时启动一轮；与执行目标独立选择；改动在在途轮次排空后生效 | 取值 once \| periodic \| condition \| signal \| external \| frame_change | 助手提议 A039 L1002 |
