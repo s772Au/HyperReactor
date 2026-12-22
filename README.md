@@ -51,6 +51,23 @@ The test opens a local page in headless Chrome. A loopback model sends `X` and w
 
 The test substitutes a local endpoint for the [fixture configuration](browser/check-reaction.json). Running that configuration directly selects an external provider. Its local-file and coordinate exceptions belong only to the fixture. Read [security and operator guidance](SECURITY.md) before connecting other devices or providers.
 
+## See one run: JSONL, manifest and the local panel
+
+Build the local scripted example from [CONFIG.md §6.1](docs/CONFIG.md) (`scripts/model-script.json` + `local-demo.json`) and start it without `--self-test`; the panel listens on `http://127.0.0.1:17391/` (or whatever URL `hr-host` prints). While it runs:
+
+```sh
+curl.exe http://127.0.0.1:17391/summary
+curl.exe "http://127.0.0.1:17391/events?since=0"
+```
+
+The first `/summary` during startup may be empty; poll `/events?since=0` until events appear. For the latest run in `obs/events.jsonl` (the file appends across runs; `events.jsonl.manifest.json` contains only the latest run's metadata, not event counts):
+
+```sh
+node -e "const fs=require('fs');const es=fs.readFileSync('obs/events.jsonl','utf8').trim().split(/\r?\n/).map(JSON.parse);const i=es.findLastIndex(e=>e.kind==='host.started');const r=es.slice(i);const n=k=>r.filter(e=>e.kind===k).length;console.log({run_id:r[0].data.run_id,committed:n('round.committed'),aborted:n('round.aborted'),applied:n('effect.applied')})"
+```
+
+This counts from the last `host.started` to the end, so it isolates one run. `exit 0` means a normal stop, not that every fired round committed: always check `round.aborted` beside `applied`. See [OBSERVABILITY.md](docs/OBSERVABILITY.md) for event fields and [RECOVERY.md](docs/RECOVERY.md) for durable checkpoints and the embedded recovery example.
+
 ## How the work fits together
 
 | Need | Mechanism | Start here |

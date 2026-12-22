@@ -20,7 +20,7 @@
     "rights": ["fire", "renew", "commit", "inference", "hid", "view"],
     "root_grants": [{"holder": "self", "target": "self", "right": "read"}, {"holder": "self", "target": "self", "right": "renew"}],
     "source": {"kind": "periodic", "period_ms": 1000},
-    "schedule": {"priority": 1, "missed": "skip"},
+    "schedule": {"priority": 1, "max_inflight": 1, "missed": "skip"},
     "limits": {"max_fires": 600, "budget": {"rpm_class": "reserved"}},
     "target": {"kind": "llm"},
     "inference": {"effort": "high", "protocol": "functions"},
@@ -38,9 +38,29 @@
 }
 ```
 
-首次运行该 JSON 若使用 `hr-host --config recovery-demo.json --self-test` 会按 §6.1 完成 8 轮/8 个 click；durable 模式在每步前写 write-ahead、步后用最新状态替换，并可通过嵌入宿主的 `Host::checkpoint_now()` 显式写下一个修订。产物是 `archive` 与 `checkpoint` 指定的 SQLite/JSON 文件（检查点含 revision、动态 Trigger/权限/宏元数据与 pending 描述符，不含密钥）。**注意（已实测的公开边界）：** `hr-host --self-test` 到时会优雅停止并收回/终止静态 Trigger；用这次自停止留下的检查点立刻以同一配置 `--recovery-check`，当前公开实现会 fail-closed 报 `the configured static Trigger differs from the recovered definition/Ring/Rights; refusing to silently replace recovered state`。因此本文不把 `--self-test` 自停止产物当作可恢复的 paused 快照，也不建议绕过该校验。可恢复检查点由嵌入 Host 在运行中调用 `Host::checkpoint_now()`（或正常驱动 step 的 write-ahead）后停止产生；公开可执行的 CLI 走查见 §2 的 `recovery_hrhost` 测试，它先用 Host API 创建运行中检查点，再用真实 `hr-host` 子进程验证恢复。
+**`--self-test` 的实测预期（不是固定的 8 轮承诺）：** durable 模式在每步前写 write-ahead、步后用最新状态替换，并可通过嵌入宿主的 `Host::checkpoint_now()` 显式写下一个修订。周期 Trigger 的上下文需要按顺序提交时示例显式写了 `schedule.max_inflight:1`：一次本地验证在 durable 配置上观察到加该字段后的自测为 **4 次发射、4 次 committed/finished、4 个 applied、0 个 aborted**；另一次本地复跑更新后的同一示例得到 **8 次发射、8 次 committed/finished、8 个 applied、0 个 aborted**。串行化在这两次实测中都避免了下文的重叠 stale-abort，但在同样 8 秒窗口里写盘/启动/调度耗时决定实际发射数，**4–8 轮都可能，绝不能把 4 或 8 当作硬保证**。
+
+**没有 `max_inflight:1` 的时序风险（已复现与保留的反例）：** 默认周期模型轮允许重叠（`max_inflight` 默认 4），durable 提交若在旧 archive head 上迟到会 fail-closed：一次本地验证观察到 **7 次发射、7 次请求、7 次 applied/dispatched，但只有 4 个 `round.committed`/`round.finished`，另有 3 个 `round.aborted`，原因 `archive commit conflict: stale archive commit: follow=true base point is not the exact current archive head`**；三次点击均已 applied，说明 aborted 不等于无副作用。该冲突是时序敏感的：后续本地复跑同文档配置曾得到 7 次发射且 7 次 committed、0 aborted，另一次得到 8 次发射且 8 次 committed、0 aborted。因此：**不要宣称 durable self-test 确定 8 轮或 0 aborted；必须检查 JSONL 实际 `round.committed`/`round.finished`/`round.aborted` 计数**。
+
+**摘要局限（当前公开行为，供产品后续）：** 宿主最后一行 JSON 摘要只给 `rounds`、`model.requests`、`effects.applied/dispatched/denied/rejected/uncertain`；它**不显示 `round.aborted` 或单独 committed 数**，所以 `exit_code:0` + `applied:7` 不能说明 7 轮都提交成功。实际核对命令（按 §6 的跨运行规则，只统计最后一次 `host.started` 起的行）：见根 README 的最小 JSONL 片段，或直接读 `obs-recovery-demo/events.jsonl` 的 `round.committed`/`round.aborted`。
+
+**产物与纯 CLI 恢复边界：** 产物是 `archive` 与 `checkpoint` 指定的 SQLite/JSON 文件（检查点含 revision、动态 Trigger/权限/宏元数据、pending 描述符，以及持久模式有界的设备证据/回执历史——最多保留最近 256 条并含当前未完成票据，按事件 `action_id` 通过 `Host::device_receipts()` 查询；空历史不写新字段、旧 v1 可读；详见 [OBSERVABILITY.md](OBSERVABILITY.md) 的“按动作读取回执”；不含密钥）。`hr-host --self-test` 到时会优雅停止并收回/终止静态 Trigger；用这次自停止留下的检查点立刻以同一配置 `--recovery-check`，当前公开实现会 fail-closed 报 `the configured static Trigger differs from the recovered definition/Ring/Rights; refusing to silently replace recovered state`。因此本文不把 `--self-test` 自停止产物当作可恢复的 paused 快照，也不建议绕过该校验。可恢复检查点由嵌入 Host 在运行中调用 `Host::checkpoint_now()`（或正常驱动 step 的 write-ahead）后停止产生；下面 §2.1 提供完整可编译的嵌入示例并实跑验证，§2.2 是维护者的真实 CLI 回归测试。
 
 ## 2. 重启后先查恢复报告（不会自动恢复工作）
+
+### 2.1 完整可运行示例：嵌入 Host 写检查点 → 真实 CLI check/resume（实跑 happy path）
+
+`kernel/examples/recovery_demo.rs` 是不需要 Chrome、Node 或模型密钥的完整程序：它用公开 API `HostConfig::check`、`HostDeps`、`Host::try_new`、`register_planned`、`allow_root` 建立运行中的静态 Trigger，调用 `Host::checkpoint_now()` 得到 revision 1 的检查点后 `drop(host)`，并写出可供真实 `hr-host` 读取的 `host.json`。在仓库根选择一个新的状态目录（示例拒绝覆盖已有 `host.json`）：
+
+```powershell
+cargo run --locked --offline --release --all-features --manifest-path kernel/Cargo.toml --example recovery_demo -- target/recovery-demo
+cargo run --locked --offline --release --all-features --manifest-path kernel/Cargo.toml --bin hr-host -- --config target/recovery-demo/host.json --recovery-check
+cargo run --locked --offline --release --all-features --manifest-path kernel/Cargo.toml --bin hr-host -- --config target/recovery-demo/host.json --recovery-check --recovery-resume
+```
+
+**实测结果（Release all-features）：** 第 1 条退出 0，打印 `wrote … revision 1; T1 status at save: Running`，不启动浏览器/模型。第 2 条真实 `hr-host` 退出 0，输出 `hr-host: recovery {…}`：`report.recovered=true`、`restart_policy:"pause"`、`restored_triggers`/`paused_triggers` 各含 T1 slot0 generation1、`restored_permissions:3`、`interrupted/abandoned/uncertain:[]`；`before` 与 `after` 都是 `{label:"T1",status:"paused"}`，`resumed:0`。第 3 条退出 0：`before` 为 paused、`after` 为 `{label:"T1",status:"running"}`，`resumed:1`。这证明嵌入 API 生成的运行中检查点可被普通真实 CLI check 并显式 resume；纯 `hr-host --self-test` 自停产物则按 §1 的 fail-closed 边界拒绝。
+
+### 2.2 仓库自带真实子进程恢复测试
 
 公开仓库提供真实 `hr-host` 子进程恢复走查（不需要 Chrome 或模型密钥；测试内部用确定性记录设备，并用 Host API 先建立运行中的静态/动态 Trigger 与检查点）：
 

@@ -52,7 +52,15 @@ cargo run --locked --manifest-path kernel/Cargo.toml --bin hr-host -- --config p
 cargo test --locked --manifest-path kernel/Cargo.toml --all-features --test direct_macro -- --test-threads=1
 ```
 
-嵌入宿主时的最小步骤（与测试中的 `publish`/`direct_trigger` 一致；`def` 是 `MacroDef` 或合法 legacy/rich `define` 形状）：
+**完整可编译的首次运行示例：** `kernel/examples/macro_demo.rs` 把下面的步骤写成单一 `main`（真实公开 import：`host::config::{HostConfig, Resolved}`、`host::program::ProgramRegistry`、`macros::{MacroDef, Principal}`、`contract::perm::Level`；无模型密钥、无浏览器/网络）：
+
+```powershell
+cargo run --locked --offline --release --all-features --manifest-path kernel/Cargo.toml --example macro_demo
+```
+
+**实跑结果（Release all-features）：** 退出 0。它创建嵌入 `Host` 和 recording device，解析并 `publish_approved` 一个 click 宏 `id:"7" version:1`，以 `Principal::Trigger(T1)` 写 live `Level::Use` grant，`deliver` channel `r2` 后 `step`；输出事件计数 `effect.applied:1`、`round.started:1`、`macro.invoked:1`、`macro.step:2`、`macro.finished:1`（`kind:"returned"`, `direct:true`, `steps` 两项 Done）、`round.finished:1`、`round.aborted:0`；`device.acts` 恰一次 `Click {x:120,y:80}`，最后一行 `macro_demo: OK …`。这验证了发布→授权→直接调度→宏步骤设备回执→终态的完整公开 API 路径；它不是 `hr-host` 静态配置路线。
+
+嵌入宿主时的最小步骤（与测试中的 `publish`/`direct_trigger` 及示例 `macro_demo.rs` 一致；`def` 是 `MacroDef` 或合法 legacy/rich `define` 形状）：
 
 1. **创建宿主**：`Host::new(...)` 或 `Host::try_new(config, deps)`；令 `now` 为宿主时钟微秒。宏 id 用规范十进制字符串，例如 `"7"`；legacy `define` 生成的 `"T2.A"` 不能被数字直接目标寻址。
 2. **发布并授权**：通过宿主宏运行器发布已批准定义（公开 API `host.macro_runner_mut().publish_approved(def, now)`；模型路径为 Ring 1 的 `define` 工具）。目标 Trigger 需要 live use grant。公开类型是 `hyperreactor_kernel::macros::Principal`（枚举变体 `Host`、`Trigger(Handle)`；`kernel/tests/direct_macro.rs` 用 `Principal::Trigger`），不要另造主体包装类型：

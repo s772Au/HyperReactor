@@ -357,7 +357,7 @@ cargo run --locked --manifest-path kernel/Cargo.toml --bin hr-host -- --config l
 }
 ```
 
-说明：本例把 `security.policy.rules` 里的 S01、S09、S20、S22、S23 关掉，是为了让无头浏览器里的本地 `file:` 页面上的坐标点击能通过提交点评估；这组开关只适合本地合成页。`budget` 省略，脚本化模型不需要模型上限。**预期结果：** `--self-test` 固定运行 8 秒，周期 Trigger 每 1000 ms 发射一次，因此使用上面 `repeat: true` 的脚本应完成 **8 个模型轮/8 次脚本请求**，最后一行的 JSON 摘要为 `outcome:"stopped"`、`effects.applied:8`、`effects.dispatched:8`，进程退出码 0，不出现 `scripted transport has no script left`。如果误用 `repeat:false` 的单脚本，只有第 1 轮能点击成功，随后 7 轮都会以 `scripted transport has no script left` 中止，但宿主仍以退出码 0 结束；**退出码 0 不代表每轮都成功**，应按摘要中的模型轮数/效果计数和 JSONL 中的 `round.aborted` 核对。仓库不附带 `scripts/model-script.json`，上面的脚本块是需由操作者保存的完整内容；`kernel/tests/host_process.rs::the_documented_example_runs` 会自动从本文抽取脚本并运行该示例。
+说明：本例把 `security.policy.rules` 里的 S01、S09、S20、S22、S23 关掉，是为了让无头浏览器里的本地 `file:` 页面上的坐标点击能通过提交点评估；这组开关只适合本地合成页。`budget` 省略，脚本化模型不需要模型上限。**预期结果（实测示例，不是固定轮数保证）：** `--self-test` 固定运行 8 秒，周期 Trigger 每 1000 ms 发射一次；在轻量本机、非 durable 的本节配置上，一次本地复跑与文档示例复跑均实际观察到 **8 个模型轮、8 次请求、`effects.applied:8`、`effects.dispatched:8`、`outcome:"stopped"`、退出码 0**，且无 `scripted transport has no script left`。但 8 不是契约：轮数取决于启动/首场景/首轮延迟、模型与适配器耗时以及停止时刻，可能只完成 7 轮或更少；**实际以摘要中的 `model.rounds`/`effects.applied` 与 JSONL 中按 `run_id` 分组的 `round.committed`、`round.finished` 为准，并检查 `round.aborted`（摘要不显示）**。如果误用 `repeat:false` 的单脚本，脚本用尽后每个后续请求都会以 `scripted transport has no script left` 中止（实跑可表现为首轮点击成功后其余轮全部中止），而宿主仍以退出码 0 结束；**退出码 0 只表示正常停止，不代表每轮都成功，也不代表 applied 的工作都已提交**。`repeat:true` 保证每个实际发出的请求都有脚本可用，不保证固定完成多少轮。仓库不附带 `scripts/model-script.json`，上面的脚本块是需由操作者保存的完整内容；`kernel/tests/host_process.rs::the_documented_example_runs` 会自动从本文抽取脚本并运行该示例。
 
 ### 6.2 游戏页 + HTTP 模型
 
