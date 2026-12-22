@@ -72,6 +72,7 @@ lifecycle   enabled renew_mode(explicit|auto|once) grace
 
 变更类别的补充约定：
 
+- `identity.scope=private` 的管理操作要求调用者是创建者的原始代际或 Ring 0，并通过既有授权、方向和额度检查。限制涵盖修改、扩额、暂停、恢复、停止、删除、换代、授权和撤权。宿主仍可紧停，实例仍能按原权限续订或停止自己。查询与复制分别检查原有权限，私有管理不等于内容保密。共享档沿用显式授权，组名不赋权。
 - `identity.ring`、`identity.owner`、`identity.scope` 属于 `new_generation`：只能在创建、复制或受权的 `reincarnate` 时给出，`set` 不接受。`reincarnate Tn {json}` 由持有 `reincarnate` 权的调用者发起，产生新代际（新编号），旧代际退役；任何调用者都不能升高自己的 Ring。
 - `source.kind`、`target.kind`、`inference.protocol` 属于 `drain`：在途轮次保留配置快照，排空后生效。
 - `validity.guards[i].entry` 指明最终验证绑定的动作入口（内核按入口绑定 guard）；`limits.budget.burst_ttl_ms` 是临时提额的期限。

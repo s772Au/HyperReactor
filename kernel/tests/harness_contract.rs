@@ -147,7 +147,20 @@ struct World {
 }
 impl World {
     fn new() -> Self {
-        let mut k = kernel();
+        Self::with_kernel(kernel(), instance("leaf", "leaf"))
+    }
+    fn with_leaf(leaf_config: TriggerConfig) -> Self {
+        let mut k = Kernel::with_limits(12, Limits {
+            base_rpm: 600, hard_rpm: 650, voice_rpm: 0, concurrency: 8, voice_slots: 0,
+        }).unwrap();
+        install_program(&mut k, 17);
+        install_program(&mut k, 18);
+        assert!(k.set_program_version(17, 1));
+        k.define_tool("click", Offer::Direct(Builtin::Click));
+        Self::with_kernel(k, leaf_config)
+    }
+    fn with_kernel(mut k: Kernel, leaf_config: TriggerConfig) -> Self {
+        let model = leaf_config.target.kind == TargetKind::Llm;
         let root = k
             .register_config(
                 0,
@@ -171,7 +184,7 @@ impl World {
                 2,
                 Ring::Reactor,
                 Rights::ALL,
-                Arc::new(instance("leaf", "leaf")),
+                Arc::new(leaf_config),
                 0,
             )
             .unwrap();
@@ -185,7 +198,9 @@ impl World {
             )
             .unwrap();
         for (h, tag) in [(root, "root"), (sup, "sup"), (leaf, "leaf"), (peer, "peer")] {
-            assert!(k.bind_config_prompt(h, point(tag)));
+            if model || h != leaf {
+                assert!(k.bind_config_prompt(h, point(tag)));
+            }
         }
         let mut w = World {
             h: Harness::new(k),
@@ -2430,4 +2445,321 @@ fn a_capture_feed_id_that_collides_is_refused_on_registration() {
     );
     assert_eq!(h.kernel().live_instances(), 1);
     h.kernel_mut().fail(t);
+}
+#[test]
+fn every_trigger_leaf_round_trips_through_tg_delegation_and_cascade() {
+    use hyperreactor_kernel::contract::field::FIELDS;
+    for field in FIELDS {
+        for verb in ["read", "write"] {
+            if verb == "write" && !field.verbs.write {
+                continue;
+            }
+            // One independent authority tree per verb and leaf. No broad
+            // grants on the target can mask an accidental sibling grant.
+            let mut w = World::new();
+            let (root, sup, leaf, peer) = (w.root, w.sup, w.leaf, w.peer);
+            assert!(w.h.kernel_mut().enable_management(sup, true));
+            let path = field.path.replace("[*]", "[0]");
+            let right = format!("{verb}:{path}");
+            let authority = format!("@@{right}");
+            w.h.allow(root, leaf, &authority).unwrap_or_else(|e| panic!("{authority}: {e:?}"));
+            assert!(!w.h.has(root, leaf, &right), "{right}");
+            assert_eq!(w.tg(root, &format!("grant T2 T3 {right} @")), Ok(json!(true)), "{right}");
+            assert!(w.h.has(sup, leaf, &format!("@{right}")), "{right}");
+            assert!(!w.h.has(sup, leaf, &right), "{right}");
+            assert_eq!(w.tg(sup, &format!("grant T4 T3 {right}")), Ok(json!(true)), "{right}");
+            assert!(w.h.has(peer, leaf, &right), "{right}");
+            assert!(!w.h.has(peer, leaf, &format!("@{right}")), "{right}");
+            assert!(w.h.kernel_mut().enable_management(peer, true));
+            let expected = hyperreactor_kernel::contract::delta::leaves_of(
+                &w.h.kernel().config(leaf).unwrap().to_value(),
+            ).into_iter().filter(|(key, _)| key.to_string() == path).collect::<Vec<_>>();
+            let seen = w.tg(peer, "get T3");
+            if verb == "read" && !expected.is_empty() {
+                let receipt = seen.unwrap_or_else(|e| panic!("{right}: {e:?}"));
+                assert_eq!(
+                    hyperreactor_kernel::contract::delta::leaves_of(&receipt["config"]),
+                    expected, "{right}",
+                );
+            } else {
+                // A write-only grant cannot read. An optional absent branch
+                // contributes no leaves and must not reveal any sibling either.
+                assert_eq!(seen, Err(Error::Denied), "{right}");
+            }
+            let opposite = if verb == "read" { "write" } else { "read" };
+            assert!(!w.h.has(peer, leaf, &format!("{opposite}:{path}")), "{right}");
+            for other in FIELDS {
+                let sibling = other.path.replace("[*]", "[0]");
+                if sibling != path {
+                    assert!(!w.h.has(peer, leaf, &format!("{verb}:{sibling}")), "{right} reached {sibling}");
+                }
+            }
+            if path.contains("[0]") {
+                let sibling = path.replace("[0]", "[1]");
+                assert!(!w.h.has(peer, leaf, &format!("{verb}:{sibling}")), "{right} reached {sibling}");
+            }
+            assert_eq!(w.tg(root, &format!("revoke T2 T3 {right} @")), Ok(json!(true)), "{right}");
+            assert_eq!(w.tg(peer, "get T3"), Err(Error::Denied), "{right}");
+            assert!(!w.h.has(peer, leaf, &right), "{right}");
+            assert!(!w.h.has(sup, leaf, &format!("@{right}")), "{right}");
+            assert!(w.h.has(root, leaf, &authority), "{right}");
+        }
+    }
+}
+
+#[test]
+fn every_hot_field_is_editable_through_tg_and_reaches_the_registered_instance() {
+    use hyperreactor_kernel::contract::{
+        delta::apply_delta,
+        field::{ChangeClass, FIELDS},
+    };
+    let mut failures = Vec::new();
+    for field in FIELDS.iter().filter(|field| field.change == ChangeClass::Hot) {
+        let path = field.path;
+        let mut seed = instance("leaf", "leaf").to_value();
+        if path.starts_with("source.condition.") {
+            seed["source"] = json!({"kind":"condition","condition":{"ref":"ready"}});
+        } else if path.starts_with("source.signal.") || path == "source.call_only" {
+            seed["source"] = json!({"kind":"signal","signal":{"name":"*"}});
+        } else if path.starts_with("source.frame_change.") {
+            seed["source"] = json!({"kind":"frame_change","frame_change":{"feed":1}});
+            seed["capture"]["feeds"] = json!([{"id":1,"window":{"latest":{}}},{"id":2,"window":{"latest":{}}}]);
+        } else if path == "source.at_ms" {
+            seed["source"] = json!({"kind":"once","at_ms":500});
+        } else if matches!(path, "source.first_ms" | "source.period_ms" | "source.jitter_ms" | "schedule.max_catch_up") {
+            seed["source"] = json!({"kind":"periodic","period_ms":500});
+            seed["limits"]["budget"]["rpm_class"] = json!("reserved");
+            if path == "schedule.max_catch_up" {
+                seed["schedule"] = json!({"missed":"catch_up","max_catch_up":2});
+            }
+        }
+        let value = match path {
+            "identity.group" | "source.condition.ref" | "source.signal.name" | "source.external.channel"
+                | "inference.provider" | "inference.model" | "input.blocks[*].text" => json!("updated"),
+            "identity.labels" | "output.macros" => json!(["updated"]),
+            "source.at_ms" | "source.first_ms" | "source.period_ms" => json!(800),
+            "source.jitter_ms" | "source.condition.cooldown_ms" => json!(10),
+            "source.condition.edge" => json!("falling"),
+            "source.frame_change.feed" => json!(2),
+            "source.frame_change.settle_ms" | "source.frame_change.cooldown_ms" => json!(70),
+            "source.frame_change.max_wait_ms" => json!(900),
+            "source.frame_change.noise_filter" => json!("strict"),
+            "source.call_only" | "view.enabled" => json!(true),
+            "schedule.priority" | "schedule.max_inflight" | "schedule.max_catch_up" => json!(3),
+            "schedule.missed" => json!("coalesce"),
+            "limits.max_fires" => json!(17),
+            "limits.expires_at_us" => json!(1_000_000),
+            "inference.effort" => json!("low"),
+            "inference.max_output" => json!(128),
+            "inference.target_ttfa_ms" => json!(75),
+            "inference.tool_search" => json!("on"),
+            "context.anchor" => json!("T3"),
+            "context.follow" | "input.blocks[*].enabled" | "output.free_text" | "lifecycle.enabled" => json!(false),
+            "context.rewind_after" | "context.rewind_gate.tokens" | "context.rewind_gate.bytes"
+                | "context.rewind_gate.turns" | "view.max_ttl_turns" | "view.max_pure_rounds" => json!(4),
+            "view.modes" => json!(["wide"]),
+            "view.max_fps" => json!(15.0),
+            "view.max_window_ms" | "view.max_ttl_ms" => json!(1000),
+            "output.actions" => json!(["click"]),
+            "output.lifecycle" => json!(["renew"]),
+            "output.max_actions" => json!(10),
+            "lifecycle.renew_mode" => json!("auto"),
+            _ => panic!("add a hot edit case for {path}"),
+        };
+        let patch = path.rsplit('.').fold(value, |child, key| {
+            if let Some(list) = key.strip_suffix("[*]") {
+                json!({(list):[child]})
+            } else {
+                json!({(key):child})
+            }
+        });
+        let initial = TriggerConfig::from_value(&seed).unwrap_or_else(|e| panic!("{path}: {e:?}"));
+        let mut w = World::with_leaf(initial);
+        let (root, leaf) = (w.root, w.leaf);
+        let initial = w.h.kernel().config(leaf).unwrap();
+        let (expected, _) = apply_delta(initial, &patch).unwrap_or_else(|e| panic!("{path}: {e:?}"));
+        let command = format!("set T3 {patch}");
+        let right = format!("write:{}", path.replace("[*]", "[0]"));
+        assert_eq!(w.tg(root, &command), Err(Error::Denied), "{path}");
+        w.h.allow(root, leaf, &right).unwrap();
+        match w.tg(root, &command) {
+            Ok(_) => {
+                let current = w.h.kernel().config(leaf).unwrap();
+                if current.to_value() != expected.to_value() {
+                    failures.push(format!("{path}: registered config differs"));
+                }
+            }
+            Err(error) => failures.push(format!("{path}: {error:?}")),
+        }
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
+}
+
+#[test]
+fn every_drain_field_is_editable_through_tg_when_the_instance_is_idle() {
+    use hyperreactor_kernel::contract::{
+        delta::apply_delta,
+        field::{ChangeClass, FIELDS},
+        manage::named_leaves,
+    };
+    let mut failures = Vec::new();
+    for field in FIELDS.iter().filter(|field| field.change == ChangeClass::Drain) {
+        let path = field.path;
+        let mut seed = instance("leaf", "leaf").to_value();
+        if path.starts_with("target.macro.") {
+            seed["target"] = json!({"kind":"macro","macro":{"id":11}});
+        } else if path.starts_with("target.") && path != "target.kind" {
+            seed["target"] = json!({"kind":"program","program":{"id":17,"function":"predict"}});
+        } else if path.starts_with("capture.feeds") || path.starts_with("input.blocks") {
+            let window = match path {
+                "capture.feeds[*].window.at_ms" => json!({"at_ms":-100}),
+                "capture.feeds[*].window.range_ms" => json!({"range_ms":[-200,0],"fps":10.0}),
+                "capture.feeds[*].window.preroll_ms" | "capture.feeds[*].window.fps" =>
+                    json!({"preroll_ms":500,"fps":10.0}),
+                _ => json!({"latest":{}}),
+            };
+            seed["capture"]["feeds"] = json!([
+                {"id":1,"window":window,"roi":{"x":1,"y":1,"w":40,"h":40}},
+                {"id":2,"window":{"latest":{}}}
+            ]);
+            if path.starts_with("input.blocks") {
+                seed["input"]["blocks"] = json!([{"kind":"image","source":"feed:1"}]);
+            }
+        } else if path.starts_with("validity.guards") {
+            seed["validity"]["guards"] = json!([{"kind":"builtin","entry":"click","params":{"target_visible":true}}]);
+        } else if path == "limits.budget.burst_ttl_ms" {
+            seed["limits"]["budget"]["burst"] = json!(5);
+        }
+        let value = match path {
+            "source.kind" | "limits.budget.rpm_class" => json!("periodic"),
+            "limits.budget.burst" => json!(3),
+            "limits.budget.burst_ttl_ms" => json!(200),
+            "target.kind" => json!("program"),
+            "target.program.id" => json!(18),
+            "target.program.function" => json!("reset"),
+            "target.program.version" | "target.macro.version" => json!(1),
+            "target.macro.id" => json!(12),
+            "target.policy" => json!("latest"),
+            "target.exclusive_instance" | "validity.skip_after_newer_success" => json!(true),
+            "inference.protocol" => json!("compact"),
+            "context.edit" => json!([{"Keep":1}]),
+            "input.blocks[*].kind" => json!("video"),
+            "input.blocks[*].source" => json!("feed:2"),
+            "input.blocks[*].params" => json!({"label":"near"}),
+            "input.blocks[*].preroll_ms" | "input.blocks[*].max_age_ms" | "validity.max_age_ms" => json!(200),
+            "input.blocks[*].sample_at" => json!("event"),
+            "input.tools.core" => json!(false),
+            "input.tools.tail" => json!(["click"]),
+            "capture.feeds[*].id" | "capture.feeds[*].window.latest.count" => json!(3),
+            "capture.feeds[*].roi.x" | "capture.feeds[*].roi.y" => json!(2),
+            "capture.feeds[*].roi.w" | "capture.feeds[*].roi.h" => json!(25),
+            "capture.feeds[*].scale" => json!("css"),
+            "capture.feeds[*].window.latest.max_age_ms" | "capture.feeds[*].window.preroll_ms" => json!(300),
+            "capture.feeds[*].window.at_ms" => json!(-250),
+            "capture.feeds[*].window.range_ms" => json!([-500,0]),
+            "capture.feeds[*].window.fps" => json!(20.0),
+            "capture.feeds[*].formats" => json!(["raw","grid"]),
+            "capture.feeds[*].quality" => json!(75),
+            "capture.feeds[*].detail" => json!("low"),
+            "capture.feeds[*].max_frames" | "capture.budget.max_images" => json!(8),
+            "capture.feeds[*].max_bytes" | "capture.budget.max_bytes" => json!(1048576),
+            "capture.budget.max_tokens" => json!(2048),
+            "validity.guards[*].kind" => json!("program"),
+            "validity.guards[*].entry" => json!("move"),
+            "validity.guards[*].params" => json!({"foreground_window":"unchanged"}),
+            _ => panic!("add a drain edit case for {path}"),
+        };
+        let patch = match path {
+            "source.kind" | "limits.budget.rpm_class" => json!({
+                "source":{"kind":"periodic","period_ms":500,"external":null},
+                "limits":{"budget":{"rpm_class":"reserved"}}
+            }),
+            "target.kind" => json!({"target":{"kind":"program","program":{"id":17,"function":"predict"}}}),
+            "validity.guards[*].kind" => json!({"validity":{"guards":[{"kind":"program","params":{"program":"P17.predict"}}]}}),
+            _ => path.rsplit('.').fold(value, |child, key| {
+                if let Some(list) = key.strip_suffix("[*]") {
+                    json!({(list):[child]})
+                } else {
+                    json!({(key):child})
+                }
+            }),
+        };
+        let initial = TriggerConfig::from_value(&seed).unwrap_or_else(|e| panic!("{path}: {e:?}"));
+        let mut w = World::with_leaf(initial);
+        let (root, leaf) = (w.root, w.leaf);
+        let initial = w.h.kernel().config(leaf).unwrap();
+        let (expected, changes) = match apply_delta(initial, &patch) {
+            Ok(pair) => pair,
+            Err(e) => { failures.push(format!("{path}: delta {e:?}")); continue; }
+        };
+        let concrete = path.replace("[*]", "[0]");
+        assert!(changes.iter().any(|change| change.path.to_string() == concrete), "{path}");
+        let named = named_leaves(initial, &patch).unwrap();
+        let command = format!("set T3 {patch}");
+        for key in named {
+            if key.to_string() != concrete {
+                w.h.allow(root, leaf, &format!("write:{key}")).unwrap();
+            }
+        }
+        assert_eq!(w.tg(root, &command), Err(Error::Denied), "{path}");
+        w.h.allow(root, leaf, &format!("write:{concrete}")).unwrap();
+        match w.tg(root, &command) {
+            Ok(_) => {
+                let current = w.h.kernel().config(leaf).unwrap();
+                if current.to_value() != expected.to_value() {
+                    failures.push(format!("{path}: registered config differs"));
+                }
+            }
+            Err(error) => failures.push(format!("{path}: {error:?}")),
+        }
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
+}
+
+#[test]
+fn private_management_requires_the_creator_or_system_and_an_actual_grant() {
+    use hyperreactor_kernel::contract::config::Scope;
+    let mut private = instance("leaf", "leaf");
+    private.identity.scope = Scope::Private;
+    private.identity.owner = "T2".to_owned();
+    let mut w = World::with_leaf(private);
+    let (root, sup, leaf, peer) = (w.root, w.sup, w.leaf, w.peer);
+    for actor in [sup, peer] {
+        assert!(w.h.kernel_mut().enable_management(actor, true));
+    }
+    let edit = r#"set T3 {"input":{"blocks":[{"text":"updated"}]}}"#;
+    // Scope is an additional ceiling, never a grant.
+    assert_eq!(w.tg(root, edit), Err(Error::Denied));
+    assert_eq!(w.tg(sup, edit), Err(Error::Denied));
+    w.full(peer, leaf);
+    w.h.allow(peer, leaf, "@text").unwrap();
+    assert_eq!(w.tg(peer, "get T3").unwrap()["text"], "leaf");
+    for line in [
+        edit, "pause T3", "resume T3", "stop T3 fire", "stop T3 all", "delete T3",
+        "grant T2 T3 text", r#"reincarnate T3 {"identity":{"scope":"shared"}}"#, "extend T3 {\"limits\":{\"max_fires\":9}}",
+    ] {
+        assert_eq!(w.tg(peer, line), Err(Error::Denied), "{line}");
+    }
+    assert_eq!(w.tg(peer, "get T3").unwrap()["version"], 1);
+    w.h.allow(sup, leaf, "text").unwrap();
+    assert_eq!(w.tg(sup, edit), Ok(json!(true)));
+    w.h.allow(root, leaf, "pause").unwrap();
+    assert_eq!(w.tg(root, "pause T3"), Ok(json!(true)));
+    assert_eq!(w.tg(peer, "get T3").unwrap()["text"], "updated");
+}
+
+#[test]
+fn identity_fields_only_change_on_a_successful_generation_switch() {
+    let mut w = World::new();
+    let root = w.root;
+    let patch = r#"{"identity":{"ring":"supervisor","owner":"T1","scope":"private"}}"#;
+    assert!(w.tg(root, &format!("set T1 {patch}")).is_err());
+    assert!(w.tg(root, r#"reincarnate T1 {"identity":{"owner":"T2"}}"#).is_err());
+    assert_eq!(w.tg(root, &format!("reincarnate T1 {patch}")), Ok(json!("T1.2")));
+    let new = w.h.resolve("T1.2").unwrap();
+    let identity = &w.h.kernel().config(new).unwrap().identity;
+    assert_eq!(identity.owner, "T1");
+    assert_eq!(identity.scope, hyperreactor_kernel::contract::config::Scope::Private);
+    assert_eq!(w.h.kernel().ring(new), Some(Ring::Supervisor));
+    assert!(w.h.kernel().state(root).is_none());
 }

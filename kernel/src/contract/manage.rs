@@ -286,6 +286,34 @@ fn join_short(parts: &[String]) -> String {
     out
 }
 
+/// Scope limits management even when a broad grant exists. Ownership is
+/// generation-specific and never substitutes for a permission check.
+pub(crate) fn scope_allows(config: &TriggerConfig, operator: &str, ring: Ring) -> bool {
+    config.identity.scope != super::config::Scope::Private
+        || ring == Ring::System
+        || config.identity.owner == operator
+}
+
+pub(crate) fn managed_target(command: &TgCommand) -> Option<&str> {
+    match command {
+        TgCommand::Set { target, .. }
+        | TgCommand::Extend { target, .. }
+        | TgCommand::Reincarnate { target, .. }
+        | TgCommand::Pause { target }
+        | TgCommand::Resume { target }
+        | TgCommand::Delete { target }
+        | TgCommand::Stop { target, .. }
+        | TgCommand::Grant { target, .. }
+        | TgCommand::Revoke { target, .. }
+        | TgCommand::RevokeCaps { target, .. } => Some(target),
+        // Copy and New use their own read and creation rights. Neither
+        // mutates the source. Renewal and sleep concern only the caller.
+        TgCommand::Copy { .. } | TgCommand::New { .. } | TgCommand::Renew { .. }
+        | TgCommand::Sleep { .. } | TgCommand::List | TgCommand::Get { .. }
+        | TgCommand::Perms { .. } => None,
+    }
+}
+
 /// Apply one command issued by the `operator` Trigger.
 ///
 /// The exposure is checked again here: a command parsed under a wider
@@ -303,6 +331,13 @@ pub fn apply(
         ));
     }
     exists(world, operator)?;
+    if let Some(target) = managed_target(command)
+        && !(target == operator && matches!(command, TgCommand::Stop { .. }))
+        && let Some(store) = world.configs.get(target)
+        && !world.host.ring(operator).is_some_and(|ring| scope_allows(store.config(), operator, ring))
+    {
+        return Err(permission("management denied"));
+    }
     match command {
         TgCommand::Renew { target } => renew(world, operator, target.as_deref()),
         TgCommand::List => list(world, operator),

@@ -1829,3 +1829,22 @@ fn the_host_allocates_the_next_generation() {
         assert!(perms.list(&Principal::trigger("T1"), "T2").len() == 1);
     }
 }
+
+#[test]
+fn private_scope_checks_the_exact_creator_generation_in_the_reducer() {
+    let mut f = Fixture::new();
+    let mut config = periodic_llm();
+    config.identity.scope = hyperreactor_kernel::contract::config::Scope::Private;
+    config.identity.owner = "T1".into();
+    f.add("T2", Ring::Reactor, config);
+    f.add("T1.2", Ring::Supervisor, periodic_llm());
+    for operator in ["T1", "T1.2", "T3"] {
+        f.use_right(operator, "T2", Right::whole(Verb::Pause));
+    }
+    for actor in ["T1.2", "T3"] {
+        assert_eq!(f.run(actor, "pause T2").unwrap_err().code(), ErrorCode::Permission);
+        assert_eq!(f.version("T2"), 1);
+    }
+    f.run("T1", "pause T2").expect("the actual owner holds pause");
+    assert!(!f.config("T2").lifecycle.enabled);
+}

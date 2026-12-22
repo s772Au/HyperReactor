@@ -1745,11 +1745,24 @@ impl Harness {
             _ => Ok(line.to_string()),
         }
     }
+    // Check before preparing edits, allocating a generation, resolving
+    // anchors, or forwarding legacy grants outside the contract reducer.
+    fn check_scope(&self, who: Handle, target: Handle) -> Result<()> {
+        let ring = ring_of(self.kernel.ring(who).ok_or(Denied)?);
+        if let Some(config) = self.kernel.config(target)
+            && !manage::scope_allows(config, &id(who), ring)
+        {
+            return Err(Denied);
+        }
+        Ok(())
+    }
+
     /// `grant` and `revoke` of the two browser-only names, with the old rules.
     fn legacy_extra(&mut self, verb: &str, t: &Turn, words: &[&str]) -> Result<Value> {
         let who = t.source;
         let holder = self.resolve(words[0])?;
         let target = self.resolve(words[1])?;
+        self.check_scope(who, target)?;
         let op = words[2];
         if !valid(op) || who == holder || !self.has(who, target, &format!("@{op}")) || !self.kernel.may_manage(t, holder) {
             return Err(Denied);
@@ -1846,6 +1859,12 @@ impl Harness {
             }
             Err(error) => return Err(map_error(error)),
         };
+        if let Some(name) = manage::managed_target(&command)
+            && let Some(target) = self.handle(name)
+            && !(target == who && matches!(command, TgCommand::Stop { .. }))
+        {
+            self.check_scope(who, target)?;
+        }
         // A renewal needs the kernel bit as well as the grant.
         if matches!(command, TgCommand::Renew { .. }) && !self.kernel.permits(who, Rights::RENEW) {
             return Err(Denied);
