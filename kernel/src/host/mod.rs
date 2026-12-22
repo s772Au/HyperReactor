@@ -3057,6 +3057,12 @@ impl Host {
         let source = turn.source();
         let origin = self.pending_round_origin.take();
         let id = self.rounds.begin(turn, now);
+        // Capture the event cursor before this round's first event is emitted.
+        // ModelRound starts from it instead of scanning the whole bus history.
+        let bus_start_seq = self.bus.latest_seq();
+        if let Some(round) = self.rounds.get_mut(id) {
+            round.bus_start_seq = bus_start_seq;
+        }
         if let Some(origin) = origin
             && let Some(round) = self.rounds.get_mut(id)
         {

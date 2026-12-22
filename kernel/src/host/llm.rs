@@ -870,7 +870,11 @@ fn start_at(host: &mut Host, id: RoundId, now: u64, compaction_depth: u8) {
         actions: 0,
         timeline,
         usage: None,
-        bus_cursor: 0,
+        // Start at the sequence captured when this round began, before its
+        // RoundStarted/RoundAssembled events. Old retained events belong to
+        // other rounds and cannot match this id; all events for this round are
+        // after this cursor and still observed by sync_timeline.
+        bus_cursor: host.round(id).map_or(0, |round| round.bus_start_seq),
     });
 }
 
