@@ -1598,7 +1598,7 @@ fn item_cost(value: &Value, limits: &ModelLimits) -> (u64, u64, usize) {
                     image = image.saturating_add(limits.image_tokens(&ImageShape::new(
                         u32::MAX,
                         u32::MAX,
-                        Detail::High,
+                        Detail::from_image_part(part),
                     )));
                     parts += 1;
                 }
@@ -1632,7 +1632,7 @@ fn item_parts(value: &Value) -> Vec<BudgetPart> {
                 Some("input_image") => parts.push(BudgetPart::Image(ImageShape::new(
                     u32::MAX,
                     u32::MAX,
-                    Detail::High,
+                    Detail::from_image_part(part),
                 ))),
                 _ => {
                     if let Some(text) = part["text"].as_str() {
@@ -2753,5 +2753,18 @@ impl std::fmt::Debug for Ticket {
             .field("lane", &self.state.lane)
             .field("ready", &self.state.is_ready())
             .finish()
+    }
+}
+
+#[test]
+fn replay_cost_and_parts_agree_on_capture_detail() {
+    let limits = ModelLimits::deepseek();
+    for (hint, expected) in [("low", Detail::Low), ("high", Detail::High), ("unknown", Detail::High)] {
+        let message = serde_json::json!({"role":"user", "content":[
+            {"type":"input_image","image_url":"a","detail":hint}
+        ]});
+        let shape = ImageShape::new(u32::MAX, u32::MAX, expected);
+        assert_eq!(item_cost(&message, &limits).1, limits.image_tokens(&shape));
+        assert_eq!(item_parts(&message), vec![BudgetPart::Image(shape)]);
     }
 }

@@ -15,6 +15,16 @@ pub enum Detail {
     High,
 }
 
+impl Detail {
+    /// Older history can omit the hint. Only an explicit low hint reduces cost.
+    pub(crate) fn from_image_part(part: &Value) -> Self {
+        match part.get("detail").and_then(Value::as_str) {
+            Some("low") => Self::Low,
+            _ => Self::High,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ImageShape {
     pub width: u32,

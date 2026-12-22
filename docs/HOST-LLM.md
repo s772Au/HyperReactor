@@ -98,6 +98,8 @@ p50/p95 TTFT=a/bms TTFA=c/dms response=e/fms scope=[provider/model/effort=…/fu
 
 ### 预算
 
+采集源的 `capture.feeds[].detail` 随每张图像写入 Responses 的 `input_image.detail`，也保留在已提交的历史中。同一 URL 来自不同采集源时各自计费估算。采集预算、上下文估算与历史回放都使用该提示，旧历史缺少提示时按 high 保守估算。low 和 high 由供应商解释，宿主保留原始编码和坐标，不保证远端实际分辨率或计费。
+
 发送前用 `budget::estimate` 估算（展开的检查点路径 + 本轮后缀 + 工具 + 输出预留）：
 
 1. **采集预算**（`capture.budget.*` 与 `HostConfig.budget`）：图像张数、字节、视觉 token 超限时丢弃最旧且未固定的图像，原因写进 `round.assembled` 的 `degraded`。

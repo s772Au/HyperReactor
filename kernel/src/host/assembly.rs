@@ -381,7 +381,7 @@ pub struct CommitSuffix {
 enum CommitEntry {
     Text { text: String },
     Audio { url: String },
-    PreparedImage { source: Arc<PreparedBlock>, image_index: usize, note: Option<String> },
+    PreparedImage { source: Arc<PreparedBlock>, image_index: usize, detail: Option<Detail>, note: Option<String> },
     LiteralImage { url: String, note: Option<String> },
 }
 
@@ -397,7 +397,8 @@ impl CommitSuffix {
                     let note = annotation_text(annotations);
                     match origin {
                         Some(origin) => entries.push(CommitEntry::PreparedImage {
-                            source: Arc::clone(&origin.source), image_index: origin.image_index, note,
+                            source: Arc::clone(&origin.source), image_index: origin.image_index,
+                            detail: origin.detail, note,
                         }),
                         None => entries.push(CommitEntry::LiteralImage { url: url.clone(), note }),
                     }
@@ -417,12 +418,12 @@ impl CommitSuffix {
             match entry {
                 CommitEntry::Text { text } => content.push(json!({"type":"input_text","text":text})),
                 CommitEntry::Audio { url } => content.push(prompt::audio_part(url.clone())),
-                CommitEntry::PreparedImage { source, image_index, note } => {
+                CommitEntry::PreparedImage { source, image_index, detail, note } => {
                     let PreparedSample::Images(images) = &source.sample else {
                         return None;
                     };
                     let image = images.get(*image_index)?;
-                    content.push(prompt::image_part(image.url.clone()));
+                    content.push(feed_image_part(image.url.clone(), *detail));
                     if let Some(text) = note {
                         content.push(json!({"type":"input_text","text":text}));
                     }
@@ -1100,20 +1101,17 @@ fn assemble_with<R>(
                                 // range_ms, preroll_ms/FPS, ROI crops, scaled or
                                 // non-raw encodings, DPR != 1.0 and extra frames fail
                                 // closed instead of being sent unverified.
-                                let capture_staged_valid =
-                                    if feed.id & crate::prompt::CAPTURE_FEED_ID_OFFSET != 0 {
-                                        config_ref
-                                            .and_then(|config| {
-                                                config.capture.feeds.iter().find(|spec| {
-                                                    spec.id == config_feed_id(feed.id)
-                                                })
-                                            })
-                                            .is_some_and(|spec| {
-                                                staged_capture_valid(spec, images, now, scene_dpr)
-                                            })
-                                    } else {
-                                        true
-                                    };
+                                let capture = feed.id & crate::prompt::CAPTURE_FEED_ID_OFFSET != 0;
+                                let spec = config_ref.filter(|_| capture).and_then(|config| {
+                                    config.capture.feeds.iter().find(|spec| spec.id == config_feed_id(feed.id))
+                                });
+                                let capture_staged_valid = !capture || spec.is_some_and(|spec| {
+                                    staged_capture_valid(spec, images, now, scene_dpr)
+                                });
+                                let detail = spec.map(|spec| match spec.detail {
+                                    crate::contract::config::Detail::Low => Detail::Low,
+                                    crate::contract::config::Detail::High => Detail::High,
+                                });
                                 let too_old = |max_age_us: u64| {
                                     images.iter().any(|image| {
                                         image.captured_us > now
@@ -1143,7 +1141,7 @@ fn assemble_with<R>(
                                             // any image bytes. Never match a placeholder by value.
                                             let token = String::with_capacity(1);
                                             resolved_origins.insert(token.as_ptr() as usize, ImageOrigin {
-                                                source: Arc::clone(source), image_index: index,
+                                                source: Arc::clone(source), image_index: index, detail,
                                             });
                                             token
                                         } else {
@@ -1153,7 +1151,7 @@ fn assemble_with<R>(
                                             let url = images[index].url.clone();
                                             if !url.is_empty() {
                                                 resolved_origins.insert(url.as_ptr() as usize, ImageOrigin {
-                                                    source: Arc::clone(source), image_index: index,
+                                                    source: Arc::clone(source), image_index: index, detail,
                                                 });
                                             }
                                             url
@@ -1600,6 +1598,19 @@ enum SuffixPart {
 struct ImageOrigin {
     source: Arc<PreparedBlock>,
     image_index: usize,
+    detail: Option<Detail>,
+}
+
+fn feed_image_part(url: String, detail: Option<Detail>) -> Value {
+    let mut part = prompt::image_part(url);
+    if let Some(detail) = detail {
+        part["detail"] = json!(detail);
+    }
+    part
+}
+
+fn image_shape(width: u32, height: u32, origin: &Option<ImageOrigin>) -> ImageShape {
+    ImageShape::new(width, height, origin.as_ref().and_then(|o| o.detail).unwrap_or_default())
 }
 
 impl AsRef<str> for ImageOrigin {
@@ -1615,7 +1626,7 @@ impl SuffixPart {
     fn budget(&self) -> Part {
         match self {
             Self::Text { text, .. } | Self::Notice { text } => Part::Text(text.clone()),
-            Self::Image { width, height, .. } => Part::Image(ImageShape::new(*width, *height, Detail::High)),
+            Self::Image { width, height, origin, .. } => Part::Image(image_shape(*width, *height, origin)),
             Self::Audio { url } => Part::Text(url.clone()),
         }
     }
@@ -1699,7 +1710,7 @@ fn suffix_parts(item: &mut Value, prepared: &RoundInputs<'_>, resolved_origins: 
                     } else {
                         known.iter().rposition(|(image, _, _)| image.url == url)
                     };
-                    index.map(|i| { let (image, source, image_index) = known.remove(i); (image.width, image.height, image.pinned, image.captured_us, image.annotations.clone(), ImageOrigin { source, image_index }) })
+                    index.map(|i| { let (image, source, image_index) = known.remove(i); (image.width, image.height, image.pinned, image.captured_us, image.annotations.clone(), ImageOrigin { source, image_index, detail: None }) })
                 };
                 let (width, height, pinned, captured_us, annotations, origin) = match found {
                     Some((w, h, p, c, a, o)) => (w, h, p, c, a, Some(o)),
@@ -1724,10 +1735,11 @@ fn suffix_item(parts: Vec<SuffixPart>, slots: &mut ImageSlots, shared_images: bo
             SuffixPart::Text { text, .. } | SuffixPart::Notice { text } => content.push(json!({"type":"input_text","text":text})),
             SuffixPart::Audio { url } => content.push(prompt::audio_part(url)),
             SuffixPart::Image { url, annotations, origin, .. } => {
+                let detail = origin.as_ref().and_then(|o| o.detail);
                 if shared_images && url.is_empty() && let Some(origin) = origin {
                     slots.push(content.len(), origin.as_ref().len(), origin);
                 }
-                content.push(prompt::image_part(url));
+                content.push(feed_image_part(url, detail));
                 if let Some(text) = annotation_text(&annotations) {
                     content.push(json!({"type":"input_text","text":text}));
                 }
@@ -1807,7 +1819,7 @@ fn item_of(value: &Value) -> Item {
                 Some("input_image") => parts.push(Part::Image(ImageShape::new(
                     u32::MAX,
                     u32::MAX,
-                    Detail::High,
+                    Detail::from_image_part(part),
                 ))),
                 _ => {
                     if let Some(text) = part["text"].as_str() {
@@ -1874,11 +1886,9 @@ fn apply_image_budget(
         .min()
         .map(u64::from);
     let image_tokens = |part: &SuffixPart| match part {
-        SuffixPart::Image { width, height, .. } => limits.image_tokens(&ImageShape::new(
-            *width,
-            *height,
-            Detail::High,
-        )),
+        SuffixPart::Image { width, height, origin, .. } => {
+            limits.image_tokens(&image_shape(*width, *height, origin))
+        }
         SuffixPart::Text { .. } | SuffixPart::Notice { .. } | SuffixPart::Audio { .. } => 0,
     };
     let image_bytes = |part: &SuffixPart| match part {
@@ -2085,12 +2095,33 @@ mod tests {
             prompt::image_part("a".into()),
         ]);
         let mut body = Profile::default().request(Value::Array(vec![message]), vec![]);
-        let parts = suffix_parts(&mut body["input"][0], &view, &mut HashMap::new());
+        let mut parts = suffix_parts(&mut body["input"][0], &view, &mut HashMap::new());
+        // Same URL, distinct hints. Only the second image gets a low budget.
+        if let SuffixPart::Image { origin: Some(origin), .. } = &mut parts[1] {
+            origin.detail = Some(Detail::Low);
+        }
+        assert_eq!(parts[1].budget(), Part::image(1, 1, Detail::Low));
+        let limits = ModelLimits::deepseek();
+        let mut config = TriggerConfig::default();
+        let low = limits.image_tokens(&ImageShape::new(1, 1, Detail::Low));
+        let high = limits.image_tokens(&ImageShape::new(1, 1, Detail::High));
+        assert!(high > low);
+        config.capture.budget.max_tokens = Some(low.try_into().unwrap());
+        for (index, keep) in [(1, true), (3, false)] {
+            let mut one = vec![parts[index].clone()];
+            apply_image_budget(&mut one, &config, &Default::default(), &limits, &mut Vec::new());
+            assert_eq!(!one.is_empty(), keep);
+        }
+        let history = CommitSuffix::from_parts(parts.iter(), None).unwrap().materialize().unwrap();
+        assert_eq!(history["content"][2]["detail"], "low");
+        assert!(matches!(&item_of(&history).parts[2], Part::Image(shape) if shape.detail == Detail::Low));
         let content = &suffix_item(parts, &mut ImageSlots::default(), false).unwrap()["content"];
         assert_eq!(content[0]["image_url"].as_str().unwrap().as_ptr(), allocation);
         for (i, label) in [(1, "frame-2"), (3, "frame-1"), (6, "frame-3")] {
             assert!(content[i]["text"].as_str().unwrap().contains(label));
         }
+        assert_eq!(content[2]["detail"], "low");
+        assert!(content[5].get("detail").is_none());
         assert_eq!(content[4], json!({"type":"input_audio","audio_url":"sound"}));
         assert_eq!(content[7], json!({"type":"input_image","image_url":"a"}));
         assert_eq!(content.as_array().unwrap().len(), 8);
