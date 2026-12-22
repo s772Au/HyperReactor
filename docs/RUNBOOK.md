@@ -55,7 +55,17 @@ cargo test --locked --manifest-path kernel/Cargo.toml --all-features --test dire
 嵌入宿主时的最小步骤（与测试中的 `publish`/`direct_trigger` 一致；`def` 是 `MacroDef` 或合法 legacy/rich `define` 形状）：
 
 1. **创建宿主**：`Host::new(...)` 或 `Host::try_new(config, deps)`；令 `now` 为宿主时钟微秒。宏 id 用规范十进制字符串，例如 `"7"`；legacy `define` 生成的 `"T2.A"` 不能被数字直接目标寻址。
-2. **发布并授权**：通过宿主宏运行器发布已批准定义（公开 API `host.macro_runner_mut().publish_approved(def, now)`；模型路径为 Ring 1 的 `define` 工具）。目标 Trigger 需要 live use grant：`host.macro_runner_mut().grant(None, MacroPrincipal::Trigger(target_handle), "7", 1, Level::Use, now)`（或由 define 的 `grant` 列表授予目标）。高风险动作还需活的批准者批准；发布者当前权限必须覆盖定义声明的 `required_rights`。
+2. **发布并授权**：通过宿主宏运行器发布已批准定义（公开 API `host.macro_runner_mut().publish_approved(def, now)`；模型路径为 Ring 1 的 `define` 工具）。目标 Trigger 需要 live use grant。公开类型是 `hyperreactor_kernel::macros::Principal`（枚举变体 `Host`、`Trigger(Handle)`；`kernel/tests/direct_macro.rs` 用 `Principal::Trigger`），不要另造主体包装类型：
+
+   ```rust
+   use hyperreactor_kernel::{contract::perm::Level, macros::Principal};
+   let principal = Principal::Trigger(target_handle);
+   host.macro_runner_mut()
+       .grant(None, principal, "7", 1, Level::Use, now)
+       .expect("live use grant for direct macro target");
+   ```
+
+   也可由 `define` 的 `grant` 列表授予目标。高风险动作还需活的批准者批准（`Principal::Trigger(handle)` 为被批准者）；发布者当前权限必须覆盖定义声明的 `required_rights`。
 3. **登记直接目标**：配置里的 Trigger 示例形状（字段名和权限要求见 [CONTRACT.md](CONTRACT.md) 与 [MACROS.md](MACROS.md) 第 12 节）：
    ```json
    {"slot": 2, "ring": "reactor", "owner": "T1", "rights": ["fire", "renew", "commit", "run"],
