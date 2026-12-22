@@ -47,6 +47,23 @@ npm run test:ring2
 
 测试会替换[示例配置](browser/check-reaction.json)中的供应商地址。直接启动该配置会选择外部服务。针对本地页面和固定坐标的例外仅供此测试使用。接入真实环境前请阅读[安全说明](SECURITY.md)。
 
+## 查看一次运行：JSONL、manifest 与本地面板
+
+按 [CONFIG.md 第 6.1 节](docs/CONFIG.md) 保存 `scripts/model-script.json` 与 `local-demo.json`，不带 `--self-test` 启动；面板地址 `http://127.0.0.1:17391/`（以 `hr-host` 打印的 URL 为准）。运行中可查：
+
+```sh
+curl.exe http://127.0.0.1:17391/summary
+curl.exe "http://127.0.0.1:17391/events?since=0"
+```
+
+启动初期第一次 `/summary` 可能为空，轮询 `/events?since=0` 直到出现事件。默认 `obs/events.jsonl` 跨多次运行追加，`events.jsonl.manifest.json` 只记录最近一次运行的元数据（不是事件计数）；下面的 Node 片段从最后一个 `host.started` 起只统计最近一次运行：
+
+```sh
+node -e "const fs=require('fs');const es=fs.readFileSync('obs/events.jsonl','utf8').trim().split(/\r?\n/).map(JSON.parse);const i=es.findLastIndex(e=>e.kind==='host.started');const r=es.slice(i);const n=k=>r.filter(e=>e.kind===k).length;console.log({run_id:r[0].data.run_id,committed:n('round.committed'),aborted:n('round.aborted'),applied:n('effect.applied')})"
+```
+
+**退出码 0 只表示正常停止，不代表每次发射都已提交**：请同时看 `round.aborted` 与 `round.committed`，不要只读 `applied`。字段说明见 [OBSERVABILITY.md](docs/OBSERVABILITY.md)，durable 检查点和可运行的嵌入恢复示例见 [RECOVERY.md](docs/RECOVERY.md)。
+
 ## 继续了解
 
 - [设计原则](docs/DESIGN-COMPASS.md)解释为什么要完整定义任务，同时按需分配能力。
