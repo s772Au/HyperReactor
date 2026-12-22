@@ -315,9 +315,50 @@ pub struct PendingItem {
     #[serde(default)]
     pub epoch: Option<u64>,
 }
+
+/// Unique within one checkpoint lineage, including when process-local
+/// stream counters, round numbers and adapter tickets restart at one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DeviceActionId {
+    pub session: u64,
+    pub stream: (u64, u64),
+    pub call: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DeviceOutcome {
+    /// May have reached the adapter before it returned a ticket.
+    Possible,
+    /// Adapter returned a ticket. No terminal result has been committed.
+    Pending,
+    Applied,
+    Rejected,
+    Uncertain,
+}
+
+/// Audit evidence only. No action arguments, error text or executable handles.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DeviceRecord {
+    pub id: DeviceActionId,
+    pub trigger: HandleCheckpoint,
+    pub round: Option<u64>,
+    pub effect_id: u64,
+    pub invocation: Option<u64>,
+    pub ticket: Option<u64>,
+    pub outcome: DeviceOutcome,
+    pub at_us: u64,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default)]
 #[serde(deny_unknown_fields)]
 pub struct PendingCheckpoint {
+    /// Redacted audit history plus outstanding actions. Omit empty extensions
+    /// so existing v1 checksums remain valid without migration.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub device_records: Vec<DeviceRecord>,
     pub model_rounds: Vec<PendingItem>,
     pub macro_invocations: Vec<PendingItem>,
     pub program_invocations: Vec<PendingItem>,
@@ -535,6 +576,9 @@ impl CheckpointStore {
         }
         let envelope = payload.seal()?;
         let bytes = serde_json::to_vec(&envelope).map_err(|e| CheckpointError::Corrupt(e.to_string()))?;
+        if bytes.len() as u64 > MAX_CHECKPOINT_BYTES {
+            return Err(CheckpointError::Corrupt("checkpoint exceeds size bound".to_owned()));
+        }
         let tmp = self.path.with_extension("checkpoint.tmp");
         let mut file = File::create(&tmp).map_err(|e| CheckpointError::Io(format!("{}: {e}", tmp.display())))?;
         file.write_all(&bytes).map_err(|e| CheckpointError::Io(format!("write {}: {e}", tmp.display())))?;

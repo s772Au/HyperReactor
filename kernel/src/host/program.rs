@@ -22,7 +22,7 @@ use crate::{
     entries::{Access, Entry},
     host::{
         Host,
-        round::{Phase, RoundId},
+        round::{Phase, RoundId, RoundKind},
     },
     media::frame::StoredFrame,
     obs::EventKind,
@@ -759,6 +759,18 @@ impl InProcRunner {
             HostResult::Stream { stream, reply } => {
                 if let Some(state) = host.rounds_mut().get_mut(round) {
                     state.stream = Some(stream);
+                    if state.kind == RoundKind::Kernel {
+                        // invoke_kernel accepted exactly one typed call. Bind
+                        // the same id used by submit_local and by the bridge.
+                        state.bind_effect_id(stream, 1, 1);
+                        host.bus().emit(
+                            now,
+                            EventKind::EffectQueued,
+                            Some(source),
+                            Some(round.get()),
+                            json!({"effect_id": 1, "op": function}),
+                        );
+                    }
                 }
                 self.host_running.push(HostRunning {
                     round,
@@ -818,24 +830,33 @@ impl InProcRunner {
             }
             let status = status.expect("checked above");
             host.settle_tool_stream(running.stream, status, now);
-            // A host tool action (any/track) is a local kernel stream, so the
-            // bridge never emits its terminal rejection. If its final guard
-            // refused it, report the same concrete effect.rejected shape the
-            // model path uses, on the tool round that queued the action.
-            if status == Status::ConditionFailed
-                && let Some(detail) = host.kernel().guard_refusal(running.stream, 1)
-            {
+            // A guard can refuse an any/track or builtin call before
+            // submit. For a builtin, account for the single unsent call
+            // here. Never infer the outcome of a dispatched device action
+            // from the less precise kernel status.
+            let unsent = status != Status::Success && host.round(running.round)
+                .is_some_and(|r| r.kind == RoundKind::Kernel && r.ledger.dispatched == 0);
+            if unsent && let Some(state) = host.round_mut(running.round) {
+                state.ledger.rejected += 1;
+            }
+            let detail = (status == Status::ConditionFailed)
+                .then(|| host.kernel().guard_refusal(running.stream, 1))
+                .flatten();
+            if unsent || detail.is_some() {
+                let reason = match detail {
+                    Some(why) => format!("refused before dispatch: final guard did not hold: {why}"),
+                    None => format!("refused before dispatch: {status:?}"),
+                };
+                let mut data = json!({"effect_id": 1, "op": running.function, "reason": reason});
+                if !unsent {
+                    data["delegated"] = json!(true);
+                }
                 host.bus().emit(
                     now,
                     EventKind::EffectRejected,
                     Some(running.source),
                     Some(running.round.get()),
-                    json!({
-                        "effect_id": 1,
-                        "op": running.function,
-                        "reason": format!("refused before dispatch: final guard did not hold: {detail}"),
-                        "delegated": true,
-                    }),
+                    data,
                 );
             }
             let reply = running

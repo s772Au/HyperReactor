@@ -275,23 +275,13 @@ impl RoundState {
         self.effect_ids.push((stream, call, effect_id));
     }
 
-    /// Attach an audit ledger only where the round kind's internal ledger has
-    /// complete direct-effect semantics. Model and macro-caller rounds qualify,
-    /// and program rounds now bind each local effect stream to their ledger
-    /// (queued/dispatched/settled are all tracked). Kernel rounds still lack
-    /// stream attribution and stay omitted so their partial ledger is not
-    /// exposed as a complete applied count.
+    /// Direct effects only. A macro's child steps have their own events.
     pub fn attach_audit_effect_ledger(&self, data: &mut serde_json::Value) {
-        if matches!(self.kind, RoundKind::Model | RoundKind::Macro | RoundKind::Program) {
-            self.audit_effect_ledger().attach_to(data);
-        }
+        self.audit_effect_ledger().attach_to(data);
     }
 
-    /// Audit snapshot for round commit/abort events. The existing recovery
-    /// ledger only increments `queued` for program rounds; model effects are
-    /// recorded in `effect_ids` when the kernel accepts them. Fill the
-    /// snapshot from that set without changing the internal ledger used by
-    /// recovery checks.
+    /// Program streams count accepted requests directly. Model and Kernel
+    /// calls bind stable effect IDs. Keep recovery bookkeeping independent.
     pub fn audit_effect_ledger(&self) -> EffectLedger {
         let mut ledger = self.ledger;
         ledger.queued = ledger.queued.max(self.effect_ids.len() as u64);
