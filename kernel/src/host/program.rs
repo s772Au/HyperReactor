@@ -49,6 +49,7 @@ pub use tools::{ANY_PROGRAM, ANY_SIGNAL, TRACK_PROGRAM, TRACK_SIGNAL, ToolState}
 /// so their end events must carry the same chain as their `round.started`.
 fn with_round_attribution(host: &Host, round: RoundId, mut data: Value) -> Value {
     if let Some(state) = host.round(round) {
+        state.attach_audit_effect_ledger(&mut data);
         state.attach_attribution(&mut data);
     }
     data
@@ -1131,6 +1132,7 @@ impl InProcRunner {
                     running.effects.push((call, *stream));
                     if let Some(state) = host.rounds_mut().get_mut(running.round) {
                         state.ledger.queued += 1;
+                        state.bind_effect_stream(*stream, call);
                     }
                     host.bus().emit(
                         now,

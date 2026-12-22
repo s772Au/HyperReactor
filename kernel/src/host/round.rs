@@ -177,6 +177,9 @@ pub struct RoundState {
     pub turn: Option<Turn>,
     /// Stream of the kernel job round this round opened, when it has one.
     pub stream: Option<Stream>,
+    /// Local kernel effect streams opened by a program round (a round may own
+    /// several; used for ledger and event attribution, not device policy).
+    pub effect_streams: Vec<(Stream, u64)>,
     /// Text chunks the target produced. Never executed, only reported.
     pub text: Vec<String>,
     /// The target asked to renew its source Trigger.
@@ -273,13 +276,13 @@ impl RoundState {
     }
 
     /// Attach an audit ledger only where the round kind's internal ledger has
-    /// complete direct-effect semantics. Model rounds (and macro caller rounds,
-    /// whose direct ledger is their own; macro-derived effects are separate)
-    /// qualify. Program/Kernel effect ledgers currently track queueing but not
-    /// stream-attributed dispatch/settlement, so exposing them as a complete
-    /// ledger would misreport applied effects as zero.
+    /// complete direct-effect semantics. Model and macro-caller rounds qualify,
+    /// and program rounds now bind each local effect stream to their ledger
+    /// (queued/dispatched/settled are all tracked). Kernel rounds still lack
+    /// stream attribution and stay omitted so their partial ledger is not
+    /// exposed as a complete applied count.
     pub fn attach_audit_effect_ledger(&self, data: &mut serde_json::Value) {
-        if matches!(self.kind, RoundKind::Model | RoundKind::Macro) {
+        if matches!(self.kind, RoundKind::Model | RoundKind::Macro | RoundKind::Program) {
             self.audit_effect_ledger().attach_to(data);
         }
     }
@@ -293,6 +296,21 @@ impl RoundState {
         let mut ledger = self.ledger;
         ledger.queued = ledger.queued.max(self.effect_ids.len() as u64);
         ledger
+    }
+
+    /// Register one local kernel effect stream owned by this program round.
+    pub fn bind_effect_stream(&mut self, stream: Stream, effect_id: u64) {
+        if let Some(entry) = self.effect_streams.iter_mut().find(|(known, _)| *known == stream) {
+            entry.1 = effect_id;
+        } else {
+            self.effect_streams.push((stream, effect_id));
+        }
+    }
+
+    /// Stable program-call effect id bound to one local stream, for effect
+    /// event attribution so queued/dispatched/applied join on the same id.
+    pub fn local_effect_id(&self, stream: Stream) -> Option<u64> {
+        self.effect_streams.iter().find(|(known, _)| *known == stream).map(|(_, id)| *id)
     }
 
     /// The stable queued effect id of a kernel call, if this round queued it.
@@ -410,6 +428,7 @@ impl RoundTable {
             view: None,
             turn: Some(turn),
             stream: None,
+            effect_streams: Vec::new(),
             text: Vec::new(),
             renew: false,
             aborted: None,
@@ -438,6 +457,18 @@ impl RoundTable {
             .iter()
             .find(|r| r.stream == Some(stream))
             .map(|r| r.id)
+    }
+
+    /// Ledger/event attribution for any effect stream owned by a round,
+    /// including program local effect streams. Device planned/held/release
+    /// policy keeps using `by_stream` so program behavior is unchanged.
+    pub fn effect_round(&self, stream: Stream) -> Option<RoundId> {
+        self.by_stream(stream).or_else(|| {
+            self.rounds
+                .iter()
+                .find(|r| r.effect_streams.iter().any(|(known, _)| *known == stream))
+                .map(|r| r.id)
+        })
     }
 
     pub fn iter(&self) -> impl Iterator<Item = &RoundState> {

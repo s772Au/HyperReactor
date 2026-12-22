@@ -10,7 +10,7 @@ use std::io::{Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpStream};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Every kind named by `docs/ARCHITECTURE.md` section 9, in document order.
 const SECTION_NINE: [&str; 30] = [
@@ -1298,6 +1298,184 @@ fn panel_answers_early_rejections_instead_of_resetting() {
     let foreign = request(addr, "GET", "/summary", &[("Host", "evil.example")], None)
         .expect("foreign host still answers");
     assert_eq!(foreign.status, 403);
+}
+
+/// The early 413 is written before the oversize body has been consumed. A
+/// client that is slow to read its answer (or slow to finish sending the body)
+/// must still receive 413 rather than a Windows loopback reset while the
+/// server drains bounded input before closing.
+#[test]
+fn panel_early_rejection_survives_slow_clients_without_resetting() {
+    for slow_sender in [false, true] {
+        let (server, _, calls) = panel();
+        let addr = server.local_addr();
+        let body = "x".repeat(70 * 1024);
+        let mut client = TcpStream::connect(addr).expect("connect slow client");
+        client.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        client.set_write_timeout(Some(Duration::from_secs(5))).unwrap();
+        let head = format!(
+            "POST /estop HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nX-HRt-Estop: 1\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            addr.port(),
+            body.len()
+        );
+        client.write_all(head.as_bytes()).expect("write headers");
+        if slow_sender {
+            // Exceed the old 200ms trailing-drain budget between chunks; the
+            // repaired bounded drain (1s) still accepts the remaining body.
+            let split = 32 * 1024;
+            client.write_all(&body.as_bytes()[..split]).expect("write first body chunk");
+            client.flush().expect("flush first chunk");
+            std::thread::sleep(Duration::from_millis(300));
+            let second = client.write_all(&body.as_bytes()[split..]);
+            let _ = client.flush();
+            let mut raw = String::new();
+            let read = client.read_to_string(&mut raw);
+            if let Err(error) = second {
+                panic!("slow sender lost the connection before sending the body: {error}");
+            }
+            read.expect("slow sender still receives the early rejection");
+            assert!(raw.starts_with("HTTP/1.1 413"), "{raw}");
+        } else {
+            // Send all 70KiB immediately, then delay reading longer than the
+            // old drain timeout; the old 64KiB cap left bytes unread and reset
+            // the socket before this read. The fixed drain waits for the client
+            // to read its 413 and close, without unbounded waiting.
+            client.write_all(body.as_bytes()).expect("write body");
+            client.flush().expect("flush body");
+            std::thread::sleep(Duration::from_millis(300));
+            let mut raw = String::new();
+            client
+                .read_to_string(&mut raw)
+                .expect("slow reader still receives the early rejection");
+            assert!(raw.starts_with("HTTP/1.1 413"), "{raw}");
+        }
+        assert!(calls.lock().expect("estop log").is_empty(), "a rejected body never invokes estop");
+    }
+}
+
+/// A client that sends a small body chunk every 100ms keeps each individual
+/// read below any per-read timeout. The drain budget must nevertheless be a
+/// single absolute wall-clock deadline: the connection must be closed by the
+/// 400ms connection deadline even when the configured drain timeout is 1s.
+#[test]
+fn panel_early_rejection_trickle_cannot_extend_the_absolute_drain_deadline() {
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let sink = calls.clone();
+    let estop: EstopHandler = Arc::new(move |request| sink.lock().expect("estop log").push(request));
+    let server = PanelServer::bind_with(
+        EventBus::new(64),
+        PanelServerConfig {
+            addr: SocketAddr::from((Ipv4Addr::LOCALHOST, 0)),
+            max_connections: 4,
+            max_control_connections: 1,
+            connection_deadline: Duration::from_millis(400),
+            drain_timeout: Duration::from_millis(1_000),
+            ..PanelServerConfig::default()
+        },
+        estop,
+    )
+    .expect("bind panel");
+    let addr = server.local_addr();
+    let mut client = TcpStream::connect(addr).expect("connect trickle client");
+    client.set_write_timeout(Some(Duration::from_millis(250))).unwrap();
+    client
+        .write_all(
+            format!(
+                "POST /estop HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nX-HRt-Estop: 1\r\nContent-Length: {}\r\n\r\n",
+                addr.port(),
+                64 * 4096
+            )
+            .as_bytes(),
+        )
+        .expect("write headers");
+    let chunk = [b'x'; 4096];
+    let started = Instant::now();
+    let mut chunks = 0;
+    while chunks < 64 && started.elapsed() < Duration::from_millis(900) {
+        std::thread::sleep(Duration::from_millis(100));
+        if client.write_all(&chunk).is_err() {
+            break;
+        }
+        chunks += 1;
+    }
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed < Duration::from_millis(900),
+        "trickled early rejection held the draining worker beyond its absolute deadline: wrote {chunks} chunks in {elapsed:?}"
+    );
+    assert!(chunks < 10, "a closed/reset socket stops trickling early, wrote {chunks} chunks");
+    assert!(calls.lock().expect("estop log").is_empty(), "the rejected trickle never invokes estop");
+}
+
+/// A pool-refused ordinary connection is answered on the accept loop. A
+/// trickle body must not reset its bounded 200ms absolute drain budget and
+/// delay a following emergency stop.
+#[test]
+fn panel_refusal_trickle_cannot_hold_the_accept_loop_or_delay_estop() {
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let sink = calls.clone();
+    let estop: EstopHandler = Arc::new(move |request| sink.lock().expect("estop log").push(request));
+    let server = PanelServer::bind_with(
+        EventBus::new(64),
+        PanelServerConfig {
+            addr: SocketAddr::from((Ipv4Addr::LOCALHOST, 0)),
+            max_connections: 1,
+            max_control_connections: 1,
+            connection_deadline: Duration::from_secs(5),
+            drain_timeout: Duration::from_millis(1_000),
+            ..PanelServerConfig::default()
+        },
+        estop,
+    )
+    .expect("bind panel");
+    let addr = server.local_addr();
+    // Hold the only ordinary slot open with an incomplete body.
+    let mut idle = TcpStream::connect(addr).expect("open idle ordinary connection");
+    idle.write_all(
+        format!(
+            "GET /summary HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nContent-Length: 100\r\n\r\n",
+            addr.port()
+        )
+        .as_bytes(),
+    )
+    .expect("write idle headers");
+    std::thread::sleep(Duration::from_millis(50));
+    let trickle = std::thread::spawn(move || {
+        let mut client = TcpStream::connect(addr).expect("connect refused trickler");
+        client.set_write_timeout(Some(Duration::from_millis(250))).unwrap();
+        client
+            .write_all(
+                format!(
+                    "GET /summary HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nContent-Length: {}\r\n\r\n",
+                    addr.port(),
+                    64 * 4096
+                )
+                .as_bytes(),
+            )
+            .expect("write trickle headers");
+        let chunk = [b'y'; 4096];
+        let started = Instant::now();
+        let mut chunks = 0;
+        while chunks < 64 && started.elapsed() < Duration::from_millis(900) {
+            std::thread::sleep(Duration::from_millis(100));
+            if client.write_all(&chunk).is_err() {
+                break;
+            }
+            chunks += 1;
+        }
+    });
+    std::thread::sleep(Duration::from_millis(120));
+    let started = Instant::now();
+    let stop = request(addr, "POST", "/estop", &[("X-HRt-Estop", "1")], Some("{}"))
+        .expect("a refused trickler must not starve the following emergency stop");
+    let elapsed = started.elapsed();
+    assert_eq!(stop.status, 200);
+    assert!(
+        elapsed < Duration::from_millis(900),
+        "refused-connection drain held the accept loop too long before estop: {elapsed:?}"
+    );
+    trickle.join().expect("join trickle client");
+    assert_eq!(calls.lock().expect("estop log").len(), 1, "the genuine stop ran");
 }
 
 #[test]
