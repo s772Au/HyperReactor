@@ -1639,7 +1639,16 @@ fn commit(host: &mut Host, round: &mut ModelRound, now: u64) {
     } else {
         Decision::Silent
     };
-    let recorded = host.latency.record(&round.bucket, &round.timeline);
+    let mut timeline_event = timeline_json(&round.timeline, turn.profile());
+    let network_us = round.cancel.direct_connection().map(|(duration, tls)| {
+        let trips = if tls { host.latency.config().handshake_round_trips.get() } else { 1 };
+        let estimate = duration.div_ceil(u64::from(trips));
+        timeline_event["direct_connect_us"] = json!(duration);
+        timeline_event["assumed_handshake_rtts"] = json!(trips);
+        timeline_event["net_rtt_estimate_us"] = json!(estimate);
+        estimate
+    });
+    let recorded = host.latency.record_with_network(&round.bucket, &round.timeline, network_us);
     host.note_view_outcome(round.source, round.view_attempts, round.pure_view);
     emit_refusals(host, round, now);
     host.bus.emit(
@@ -1647,7 +1656,7 @@ fn commit(host: &mut Host, round: &mut ModelRound, now: u64) {
         EventKind::Other("round.timeline".to_owned()),
         Some(round.source),
         Some(round.id.get()),
-        timeline_json(&round.timeline, turn.profile()),
+        timeline_event,
     );
     if let Some(state) = host.round_mut(round.id) {
         state.turn = Some(turn);

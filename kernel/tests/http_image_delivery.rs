@@ -38,6 +38,9 @@ impl HttpBackend for Recorder {
         let done = b"event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"usage\":{\"input_tokens\":12,\"output_tokens\":0}}}\n\n";
         Ok(Box::new(Cursor::new(done)))
     }
+    fn direct_connect_us(&self) -> Option<u64> {
+        Some(18_000)
+    }
     fn interrupt(&self) {}
 }
 
@@ -174,5 +177,44 @@ fn http_round_keeps_surviving_snapshot_and_commits_annotations_in_order() {
     assert_eq!(after[2].0, NEW);
     assert!(after[2].1.contains("replacement"));
     assert!(bodies.try_recv().is_err());
+    host.shutdown();
+}
+
+#[test]
+fn direct_handshake_estimate_reaches_the_next_timing_block_only_after_warming() {
+    use hyperreactor_kernel::contract::config::{BlockKind, BlockSpec};
+    let (posts, bodies) = mpsc::channel();
+    let provider = ProviderConfig {
+        name: "record".into(),
+        endpoint: "https://offline.invalid/".into(),
+        ..ProviderConfig::deepseek_official()
+    };
+    let http = HttpTransport::with_backend(
+        provider, "offline", Arc::new(move || Box::new(Recorder(posts.clone()))),
+    );
+    let mut deps = HostDeps::new(Arc::new(RecordingDevice::default()));
+    deps.model = Some(Arc::new(http));
+    deps.clock = Arc::new(ManualClock::new(NOW));
+    let mut config = HostConfig::default();
+    config.tools.enabled = false;
+    let mut host = Host::new(config, deps);
+    drive_until(&mut host, |h| h.scene().observed);
+    let mut trigger = perf::model_trigger(None, "test", Protocol::Functions, "model", vec![], 1, "look");
+    trigger.inference.provider = Some("record".into());
+    trigger.input.blocks.push(BlockSpec { kind: BlockKind::Timing, ..Default::default() });
+    host.register(0, Ring::Reactor, Rights::ALL, Arc::new(trigger), NOW).unwrap();
+    for n in 0..=20 {
+        assert_eq!(host.deliver(Event::ExternalChannel { channel: "test".into() }, NOW), 1);
+        drive_until(&mut host, |h| h.rounds().is_empty() && h.llm_rounds().is_empty());
+        let body = bodies.recv_timeout(WAIT).unwrap();
+        assert_eq!(body["input"].to_string().contains("net_rtt_est=9000/9000us"), n == 20);
+    }
+    let events = host.bus().snapshot(0);
+    let timeline = events.iter().find(|event|
+        event.kind == hyperreactor_kernel::obs::EventKind::Other("round.timeline".to_owned())
+    ).unwrap();
+    assert_eq!(timeline.data["direct_connect_us"], 18_000);
+    assert_eq!(timeline.data["assumed_handshake_rtts"], 2);
+    assert_eq!(timeline.data["net_rtt_estimate_us"], 9_000);
     host.shutdown();
 }

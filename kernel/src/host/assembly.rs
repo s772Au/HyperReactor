@@ -1056,6 +1056,10 @@ fn assemble_with<R>(
             protocol_name(protocol)
         );
         let stage = host.latency.snapshot(&key);
+        let scope = match stage.net_rtt {
+            Some(s) => format!("{scope} net_rtt_est={}/{}us", s.p50_us, s.p95_us),
+            None => scope,
+        };
         let timing = Timing {
             ttft: stage.ttft,
             ttfa: stage.ttfa,

@@ -242,6 +242,8 @@ fn timing_observes_the_request_target_without_inventing_a_cold_overrun() {
     assert!(!cold.contains("overrun"), "{cold}");
     let warm = timing(20);
     assert!(warm.contains("target_ttfa=125ms"), "{warm}");
+    assert!(warm.contains("response="), "{warm}");
+    assert!(!warm.contains("RTT=") && !warm.contains("net_rtt_est="), "{warm}");
     assert!(warm.contains("p95_overrun=175ms"), "{warm}");
     let events = rig.host.bus().snapshot(0);
     let observed = events.iter().rev()

@@ -330,6 +330,9 @@ pub struct CancelToken {
 
 #[derive(Default)]
 struct CancelInner {
+    // Request-scoped side channel. No extra stream item, wakeup, or change
+    // to the clock used to mark the first response byte.
+    connection: std::sync::OnceLock<(u64, bool)>,
     cancelled: AtomicBool,
     state: Mutex<CancelState>,
     acknowledged: Condvar,
@@ -343,6 +346,11 @@ struct CancelState {
 }
 
 impl CancelToken {
+    /// New direct connection duration (microseconds) and whether TLS was used.
+    pub fn direct_connection(&self) -> Option<(u64, bool)> {
+        self.inner.connection.get().copied()
+    }
+
     pub fn new() -> Self {
         Self::default()
     }
