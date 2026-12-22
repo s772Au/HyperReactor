@@ -6,7 +6,7 @@ Run these commands from the repository root. Use a recent Rust toolchain, a C/C+
 | --- | --- | --- |
 | `cargo run --locked --manifest-path kernel/Cargo.toml --example tg_demo` | Timer, request assembly, scripted decisions, commit and renewal | Five independent branches |
 | `cargo check --locked --manifest-path kernel/Cargo.toml --all-targets --all-features` | Compile all targets | Successful exit |
-| `npm test` | Library, contract, model rounds, streaming, input and transport | Each active suite passes |
+| `npm test` | Library, contract, model rounds, streaming, input, transport, concurrent archive selection and checkpoint recovery | Each active suite passes |
 | `npm run test:resident` | Release host processes with local model and device fixtures | 11 active cases. Browser cases are marked ignored |
 | `npm run test:ring2` | Local Chrome page and one streaming action | `panel_applied_before_completion=true` |
 | `npm run test:browser` | All ignored browser cases from both Chrome modules | 12 cases including pixel-only canvas changes |
