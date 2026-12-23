@@ -344,3 +344,5 @@ fn real_child_mid_step_model_dispatch_crash_is_detected_from_write_ahead_and_not
 
 #[path = "recovery_process/device_dispatch.rs"]
 mod device_dispatch;
+#[path = "recovery_process/combined_winner_late.rs"]
+mod combined_winner_late;
