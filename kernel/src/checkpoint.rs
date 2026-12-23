@@ -122,7 +122,7 @@ pub struct HarnessCheckpoint {
     /// pre-P05 credential snapshot (safe migration: both sides become
     /// zero/NONE, never silently promoted); new snapshots always carry Some.
     #[serde(default)]
-    pub classes: Option<BTreeMap<String, crate::history::ContentClass>>,
+    pub classes: Option<BTreeMap<String, crate::content_class::ContentClass>>,
     pub extra: Vec<(HandleCheckpoint, HandleCheckpoint, String, Option<HandleCheckpoint>)>,
     pub clock: u64,
 }
@@ -249,7 +249,7 @@ pub struct ArchivePrincipalCheckpoint {
     /// "system" | "supervisor" | "reactor".
     pub ring: String,
     pub clearance: u8,
-    pub allowed_classes: crate::history::ContentClass,
+    pub allowed_classes: crate::content_class::ContentClass,
     pub host: bool,
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default)]
@@ -261,7 +261,7 @@ pub struct ArchiveIdentityCheckpoint {
     #[serde(default)]
     pub clearance: u8,
     #[serde(default)]
-    pub content_classes: crate::history::ContentClass,
+    pub content_classes: crate::content_class::ContentClass,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(deny_unknown_fields)]
@@ -535,7 +535,7 @@ impl CheckpointStore {
                     return Ok((lock_path, file));
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && attempt == 0 => {
-                    let stale = fs::read_to_string(&lock_path).ok().and_then(|s| s.trim().parse::<u32>().ok()).and_then(crate::archive_host::process_alive) == Some(false);
+                    let stale = fs::read_to_string(&lock_path).ok().and_then(|s| s.trim().parse::<u32>().ok()).and_then(process_alive) == Some(false);
                     if stale { let _ = fs::remove_file(&lock_path); continue; }
                     return Err(CheckpointError::Locked(lock_path.display().to_string()));
                 }
@@ -718,4 +718,40 @@ pub fn resume_restored_trigger(kernel: &mut crate::Kernel, h: crate::Handle) -> 
         // keep the restored configuration version and runtime counters.
     }
     true
+}
+
+/// Whether a process id still names a live process. `None` means the platform
+/// could not answer, in which case a leftover is kept instead of guessed at.
+#[cfg(windows)]
+pub(crate) fn process_alive(pid: u32) -> Option<bool> {
+    use windows_sys::Win32::Foundation::{
+        CloseHandle, ERROR_INVALID_PARAMETER, GetLastError, STILL_ACTIVE,
+    };
+    use windows_sys::Win32::System::Threading::{
+        GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+    // SAFETY: plain Win32 query calls; the handle is closed on every path that
+    // opened one and the out-pointer is a valid local.
+    unsafe {
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if handle.is_null() {
+            return Some(GetLastError() != ERROR_INVALID_PARAMETER);
+        }
+        let mut code = 0u32;
+        let ok = GetExitCodeProcess(handle, &mut code);
+        CloseHandle(handle);
+        if ok == 0 {
+            return None;
+        }
+        Some(code == STILL_ACTIVE as u32)
+    }
+}
+
+#[cfg(not(windows))]
+pub(crate) fn process_alive(pid: u32) -> Option<bool> {
+    let proc = std::path::Path::new("/proc");
+    if !proc.is_dir() {
+        return None;
+    }
+    Some(proc.join(pid.to_string()).exists())
 }

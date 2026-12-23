@@ -922,6 +922,8 @@ impl Host {
     /// the infallible convenience signature for tests and panics with this
     /// same message; the production binary uses this checked constructor.
     pub fn try_new(config: HostConfig, deps: HostDeps) -> Result<Self, String> {
+        #[cfg(not(feature = "sqlite"))]
+        config.standalone_archive_check().map_err(|e| format!("{}: {}", e.path, e.message))?;
         // Checkpoint ownership is acquired before any other durable resource is
         // opened, so a second Host on the same path is refused immediately. Off
         // mode never touches the filesystem here.
@@ -2012,11 +2014,18 @@ impl Host {
     pub fn set_content_classes(
         &mut self,
         handle: Handle,
-        classes: crate::history::ContentClass,
+        classes: crate::content_class::ContentClass,
     ) {
         self.harness.set_content_classes(handle, classes);
         #[cfg(feature = "sqlite")]
         self.archive.set_content_classes(handle, classes);
+    }
+
+    #[cfg(not(feature = "sqlite"))]
+    pub fn apply_recovered_static_policy(
+        &mut self, _: Handle, _: crate::Ring, _: u8, _: crate::content_class::ContentClass,
+    ) -> Result<(u8, crate::content_class::ContentClass), String> {
+        Err("recovery requires SQLite archive support".to_owned())
     }
 
     /// hr-host recovered static adoption: the recovered snapshot and current
@@ -2025,16 +2034,17 @@ impl Host {
     /// Archive principal and Harness credential maps agree. This preserves a
     /// dynamic host-set downgrade stored in the snapshot and never resurrects a
     /// privilege removed by current config or an old pre-P05 snapshot (zero).
+    #[cfg(feature = "sqlite")]
     pub fn apply_recovered_static_policy(
         &mut self,
         handle: Handle,
         ring: crate::Ring,
         configured_clearance: u8,
-        configured_classes: crate::history::ContentClass,
-    ) -> Result<(u8, crate::history::ContentClass), String> {
+        configured_classes: crate::content_class::ContentClass,
+    ) -> Result<(u8, crate::content_class::ContentClass), String> {
         let restored = self.archive.principal_for(handle, ring).ok_or_else(|| "recovered static Trigger has no Archive principal".to_owned())?;
         let clearance = restored.clearance().min(configured_clearance);
-        let classes = crate::history::ContentClass(restored.allowed_classes().bits() & configured_classes.bits());
+        let classes = crate::content_class::ContentClass(restored.allowed_classes().bits() & configured_classes.bits());
         self.set_clearance(handle, clearance);
         self.set_content_classes(handle, classes);
         let after = self.archive.principal_for(handle, ring).ok_or_else(|| "recovered static Trigger lost its Archive principal".to_owned())?;
@@ -2051,41 +2061,34 @@ impl Host {
         Ok((clearance, classes))
     }
     /// Host-only audited content label operation on an archived node.
+    #[cfg(feature = "sqlite")]
     pub fn label_content(
         &mut self,
         node: i64,
-        add: crate::history::ContentClass,
-        remove: crate::history::ContentClass,
+        add: crate::content_class::ContentClass,
+        remove: crate::content_class::ContentClass,
     ) -> Result<crate::history::ContentLabelAudit, crate::archive_host::Error> {
         let who = crate::history::Principal::host();
-        #[cfg(feature = "sqlite")]
-        {
-            self.archive.label_content(&who, node, add, remove)?;
-            let audits = self.archive.content_label_audit()?;
-            let audit = audits.into_iter().rev().find(|a| a.node == node).ok_or_else(|| {
-                crate::archive_host::Error::Rejected("content label audit row is missing".into())
-            })?;
-            self.bus.emit(
-                self.now,
-                EventKind::Other("content.labels.changed".to_owned()),
-                None,
-                None,
-                json!({
-                    "node": node,
-                    "before": audit.before.names(),
-                    "added": audit.added.names(),
-                    "removed": audit.removed.names(),
-                    "after": audit.after.names(),
-                    "actor": audit.actor,
-                }),
-            );
-            Ok(audit)
-        }
-        #[cfg(not(feature = "sqlite"))]
-        {
-            let _ = (who, node, add, remove);
-            Err(crate::archive_host::Error::NoArchive)
-        }
+        self.archive.label_content(&who, node, add, remove)?;
+        let audits = self.archive.content_label_audit()?;
+        let audit = audits.into_iter().rev().find(|a| a.node == node).ok_or_else(|| {
+            crate::archive_host::Error::Rejected("content label audit row is missing".into())
+        })?;
+        self.bus.emit(
+            self.now,
+            EventKind::Other("content.labels.changed".to_owned()),
+            None,
+            None,
+            json!({
+                "node": node,
+                "before": audit.before.names(),
+                "added": audit.added.names(),
+                "removed": audit.removed.names(),
+                "after": audit.after.names(),
+                "actor": audit.actor,
+            }),
+        );
+        Ok(audit)
     }
 
     /// Issue one configured root grant through the production path used by

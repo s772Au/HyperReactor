@@ -557,7 +557,7 @@ struct History {
     archive: Option<std::sync::Mutex<crate::history::Archive>>,
     clearance: BTreeMap<String, u8>,
     /// Semantic content categories a Trigger may read; empty by default.
-    classes: BTreeMap<String, crate::history::ContentClass>,
+    classes: BTreeMap<String, crate::content_class::ContentClass>,
 }
 
 impl History {
@@ -1000,7 +1000,7 @@ impl Harness {
     }
     /// The semantic content categories a Trigger may read in the archive;
     /// none until the host sets them. Kept in sync by `Host::set_content_classes`.
-    pub fn set_content_classes(&mut self, who: Handle, classes: crate::history::ContentClass) {
+    pub fn set_content_classes(&mut self, who: Handle, classes: crate::content_class::ContentClass) {
         self.history.classes.insert(id(who), classes);
     }
     /// Every anchor resolution since the last call: what was bound to which
@@ -2319,6 +2319,7 @@ impl Harness {
     /// or parent. This is the read-only capability the old host gave creators
     /// children for their own context; it never grants Edit and never carries
     /// content_classes/clearance credentials, which remain default on the child.
+    #[cfg(feature = "sqlite")]
     fn grant_anchored_prefix_read(&mut self, child: Handle, prepared: &Prepared) {
         if prepared.node.is_none() {
             return;
@@ -2643,6 +2644,7 @@ impl Harness {
                         // grant for the child on those exact archive nodes. It does
                         // not carry the host's class/clearance credentials: a labeled
                         // node stays hidden while the child's masks remain default.
+                        #[cfg(feature = "sqlite")]
                         self.grant_anchored_prefix_read(child, &prepared);
                     }
                     // The source's locked host policy is replayed before any
@@ -2680,6 +2682,7 @@ impl Harness {
                         if let Some(binding) = &prepared.anchor {
                             self.node_bound(Some(who), binding);
                         }
+                        #[cfg(feature = "sqlite")]
                         self.grant_anchored_prefix_read(next, &prepared);
                     }
                     // The new generation keeps the old one's locked policies.

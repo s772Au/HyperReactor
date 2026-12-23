@@ -2313,7 +2313,7 @@ pub fn intent_name(intent: &Intent) -> &'static str {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "sqlite"))]
 mod errb_handoff_fault_tests {
     use super::*;
     use crate::contract::{TriggerConfig, config::{BlockKind, BlockSpec, ExternalSpec, Protocol, RenewMode, SourceKind, TargetKind}};

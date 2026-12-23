@@ -29,7 +29,7 @@ use crate::{
         perm::{Level, Right, Verb},
     },
     entries::{Builtin, KERNEL_ID},
-    history::ContentClass,
+    content_class::ContentClass,
     host::program::{ANY_PROGRAM, TRACK_PROGRAM},
     obs::DEFAULT_PANEL_PORT,
     security,
@@ -1979,7 +1979,25 @@ impl HostConfig {
 
     /// The archive mode contract: the default is a private temporary file on
     /// disk, `memory` is refused explicitly, and `durable` needs a path.
+    #[cfg(not(feature = "sqlite"))]
+    pub(super) fn standalone_archive_check(&self) -> Result<(), ConfigError> {
+        let path = if self.archive.mode.is_some() || self.archive.path.is_some() {
+            "archive"
+        } else if self.checkpoint.mode != CheckpointMode::Off {
+            "checkpoint.mode"
+        } else if !self.sql_programs.programs.is_empty() {
+            "sql_programs"
+        } else {
+            return Ok(());
+        };
+        Err(ConfigError::new(path, "this build has no SQL archive support"))
+    }
+
     fn check_archive(&self, errors: &mut Vec<ConfigError>) {
+        #[cfg(not(feature = "sqlite"))]
+        if let Err(error) = self.standalone_archive_check() {
+            errors.push(error);
+        }
         if let Err((path, why)) = self.archive.resolved_mode() {
             errors.push(ConfigError::new(path, why));
         }
@@ -3172,6 +3190,24 @@ impl HostConfig {
 mod tests {
     use super::*;
 
+    #[cfg(not(feature = "sqlite"))]
+    #[test]
+    fn standalone_rejects_archive_requests_before_opening_storage() {
+        use crate::host::{Host, HostDeps, testing::{RecordingDevice, scene}};
+        for (input, path) in [
+            (r#"{"archive":{"path":"unavailable.sqlite"}}"#, "archive"),
+            (r#"{"archive":{"mode":"ephemeral"}}"#, "archive"),
+            (r#"{"checkpoint":{"mode":"durable"}}"#, "checkpoint.mode"),
+            (r#"{"sql_programs":{"programs":{"daily":{"query":"SELECT 1"}}}}"#, "sql_programs"),
+        ] {
+            let config = parse(input);
+            let errors = config.resolve(0).unwrap_err();
+            assert!(errors.iter().any(|e| e.path == path && e.message.contains("no SQL archive")));
+            let deps = HostDeps::new(std::sync::Arc::new(RecordingDevice::new(scene("about:blank", 1, 1))));
+            assert!(matches!(Host::try_new(config, deps), Err(e) if e.contains("no SQL archive")));
+        }
+    }
+
     fn parse(text: &str) -> HostConfig {
         let mut config = HostConfig::from_json_str(text).expect("the document parses");
         // Every test that resolves a configuration gives the device a page.
@@ -3370,7 +3406,10 @@ mod tests {
             ("program:999.foo", "program 999 is not installed"),
             ("program:18446744073709551615.fly", "exports no entry `fly`"),
             ("program:4611686018427387904.look", "exports only `click`"),
+            #[cfg(feature = "sqlite")]
             ("sql:daily", "not defined under sql_programs"),
+            #[cfg(not(feature = "sqlite"))]
+            ("sql:daily", "no SQL archive support"),
         ] {
             let errors = parse(&text(source)).resolve(0).unwrap_err();
             assert!(
@@ -3380,6 +3419,11 @@ mod tests {
                 "{source}: {errors:?}"
             );
         }
+    }
+
+    #[test]
+    #[cfg(feature = "sqlite")]
+    fn sql_program_bindings_require_valid_definitions() {
         // A Program defined under `sql_programs` makes the block valid.
         let model = r#""model":{"kind":"http","provider":"opendesign-amr","model":"minimax-m4","key_env":"HRT_KEY","effort":"high","send_tools":true}"#;
         let defined = format!(

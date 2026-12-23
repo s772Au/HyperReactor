@@ -1923,11 +1923,16 @@ fn run(args: Args) -> i32 {
         let resumed = if args.recovery_resume { host.resume_all_recovered() } else { 0 };
         let after = host.recovery_status_snapshot();
         let mut permission_checks = Vec::new();
+        #[cfg(not(feature = "sqlite"))]
+        let p05_checks: Vec<serde_json::Value> = Vec::new();
+        #[cfg(feature = "sqlite")]
         let mut p05_checks = Vec::new();
+        #[cfg(feature = "sqlite")]
         let harness_credentials = host.harness().checkpoint_export().ok();
         for (label, handle) in &registrar(&shared).handles {
             permission_checks.push(json!({"label": label, "self_renew": host.harness().has(*handle, *handle, "renew"), "self_read": host.harness().has(*handle, *handle, "read")}));
         }
+        #[cfg(feature = "sqlite")]
         for handle in host.live_handles() {
             let label = host.trigger_label(handle);
             if let Some(ring) = host.harness().kernel().ring(handle) {
