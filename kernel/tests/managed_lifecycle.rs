@@ -1666,3 +1666,56 @@ fn occupied_artifact_and_reused_staging_survive_cleanup() {
     drop(rig);
     cleanup(&dir);
 }
+
+#[test]
+#[ignore = "compiles and launches a reviewed Windows worker"]
+fn ready_reports_staging_cleanup_failure_while_successful() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let dir = root("ready-cleanup-failure");
+    let mut rig = Rig::new(&dir, DeployPolicy::default());
+    let id = rig
+        .d
+        .submit(THRESHOLD, "rust", limits(1), TrustLevel::Trusted)
+        .unwrap();
+    let staging = rig.d.staging_dir(id);
+    // Hold a file open without delete sharing inside the fresh staging dir
+    // while rustc compiles. The successful build must still expose the
+    // staging cleanup failure rather than silently dropping it.
+    let deadline = Instant::now() + BUILD;
+    let mut held = None;
+    while held.is_none() {
+        if staging.is_dir() {
+            match std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .share_mode(0)
+                .open(staging.join("held-by-test.tmp"))
+            {
+                Ok(file) => held = Some(file),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {},
+                Err(e) => panic!("could not hold staging file: {e}"),
+            }
+        }
+        assert!(Instant::now() < deadline, "staging dir never appeared: {staging:?}");
+        if held.is_none() {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+    let status = rig.d.wait(id, BUILD).unwrap();
+    assert_eq!(status.phase, Phase::Ready, "{status:?}");
+    assert_eq!(status.sha256.as_deref().map(str::len), Some(64));
+    let reports = rig.d.take_reports();
+    assert!(
+        reports.iter().any(|r| matches!(r, Report::CleanupFailed { id: rid, path } if *rid == id && path == &staging)),
+        "Ready success must report staging cleanup failure: {reports:#?}"
+    );
+    assert!(
+        reports.iter().any(|r| matches!(r, Report::Deployed { id: rid, .. } if *rid == id)),
+        "build itself still succeeded: {reports:#?}"
+    );
+    assert!(staging.exists(), "lock kept staging present until released");
+    drop(held);
+    drop(rig);
+    cleanup(&dir);
+}

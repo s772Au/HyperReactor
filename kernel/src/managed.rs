@@ -1041,6 +1041,9 @@ enum DeployEvent {
         sha256: [u8; 32],
         compile: Duration,
         launch: Duration,
+        /// Failed removal of the now-unneeded staging directory. It must stay
+        /// observable on the successful path too, as Report::CleanupFailed.
+        cleanup: Option<PathBuf>,
     },
     Failed {
         id: SubmissionId,
@@ -1338,6 +1341,9 @@ fn build(
     })?;
     let sha256 = sha256_file(&compiled.path).map_err(io_error)?;
     spec.ownership.artifact.create(&spec.artifact_dir).map_err(io_error)?;
+    if matches!(spec.runtime, Runtime::TrustedLowIntegrity) {
+        crate::native::label_low_mandatory(&spec.artifact_dir).map_err(io_error)?;
+    }
     let name = compiled
         .path
         .file_name()
@@ -1374,6 +1380,7 @@ fn build_thread(spec: Build) {
             sha256,
             compile,
             launch,
+            cleanup,
         },
         Err(BuildError::Cancelled) => {
             let cleanup = spec.ownership.artifact.remove(&spec.artifact_dir).err().or(cleanup);
@@ -1420,6 +1427,7 @@ fn relaunch_thread(spec: Relaunch) {
             sha256: spec.sha256,
             compile: spec.artifact.elapsed,
             launch,
+            cleanup: None,
         },
         Err(BuildError::Cancelled) => DeployEvent::Cancelled {
             id: spec.id,
@@ -1837,7 +1845,11 @@ impl Deployer {
                 sha256,
                 compile,
                 launch,
+                cleanup,
             } => {
+                if let Some(path) = cleanup {
+                    self.reports.push(Report::CleanupFailed { id, path });
+                }
                 let Some(v) = self.versions.get_mut(&id) else {
                     return;
                 };

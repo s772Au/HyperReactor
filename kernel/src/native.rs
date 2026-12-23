@@ -310,6 +310,20 @@ pub fn compile_confined(
     )
 }
 
+/// Label a host-owned disposable managed build directory for the Low-IL
+/// confined compiler. Windows mandatory no-write-up otherwise denies the
+/// compiler writes inside the ordinary Medium-integrity TEMP/root. Only this
+/// directory inherits the Low label; its parent, deployment root and TEMP are
+/// deliberately not modified.
+#[cfg(windows)]
+pub(crate) fn label_low_mandatory(path: &Path) -> io::Result<()> {
+    win::label_low_mandatory(path)
+}
+#[cfg(not(windows))]
+pub(crate) fn label_low_mandatory(_path: &Path) -> io::Result<()> {
+    Ok(())
+}
+
 /// Create the staging directory if needed and return it with the artifact path.
 #[cfg(windows)]
 fn prepare_staging(staging: &Path) -> io::Result<(PathBuf, PathBuf)> {
@@ -320,6 +334,7 @@ fn prepare_staging(staging: &Path) -> io::Result<(PathBuf, PathBuf)> {
         Err(e) => return Err(e),
     }
     let staging = staging.canonicalize()?;
+    label_low_mandatory(&staging)?;
     let path = staging.join(format!("worker{}", std::env::consts::EXE_SUFFIX));
     Ok((staging, path))
 }
@@ -471,6 +486,64 @@ mod win {
 
     fn wide_path(path: &Path) -> Vec<u16> {
         path.as_os_str().encode_wide().chain([0]).collect()
+    }
+
+    /// Mark one host-owned disposable build directory with an inheritable Low
+    /// mandatory label. Only this directory (and objects created inside it) is
+    /// relaxed for the Low-IL confined compiler; parent/root/TEMP are untouched.
+    pub(super) fn label_low_mandatory(path: &Path) -> io::Result<()> {
+        let target = wide_path(path);
+        let sddl = wide("S:(ML;OICI;NW;;;LW)");
+        // SAFETY: every pointer is valid for the duration of the call. The
+        // converted security descriptor owns its SACL and is freed after
+        // SetNamedSecurityInfoW has made its own copy.
+        unsafe {
+            let mut sd: PSECURITY_DESCRIPTOR = null_mut();
+            if ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                sddl.as_ptr(),
+                SDDL_REVISION_1,
+                &mut sd,
+                null_mut(),
+            ) == 0
+            {
+                return Err(io::Error::last_os_error());
+            }
+            if sd.is_null() {
+                return Err(io::Error::other(
+                    "mandatory label SDDL produced no descriptor",
+                ));
+            }
+            let mut present: i32 = 0;
+            let mut defaulted: i32 = 0;
+            let mut sacl: *mut ACL = null_mut();
+            let got = GetSecurityDescriptorSacl(sd, &mut present, &mut sacl, &mut defaulted);
+            let result = if got == 0 {
+                Err(io::Error::last_os_error())
+            } else if present == 0 || sacl.is_null() {
+                Err(io::Error::other("mandatory label SDDL produced no SACL"))
+            } else {
+                let code = SetNamedSecurityInfoW(
+                    target.as_ptr(),
+                    SE_FILE_OBJECT,
+                    LABEL_SECURITY_INFORMATION,
+                    null_mut(),
+                    null_mut(),
+                    null(),
+                    sacl,
+                );
+                if code == 0 {
+                    Ok(())
+                } else {
+                    let error = io::Error::from_raw_os_error(code as i32);
+                    Err(io::Error::new(
+                        error.kind(),
+                        format!("set Low mandatory label on {}: {error}", path.display()),
+                    ))
+                }
+            };
+            LocalFree(sd);
+            result
+        }
     }
 
     /// One command-line argument, quoted the way `std::process::Command` does.
@@ -993,5 +1066,56 @@ impl Artifact {
                     startup: start.elapsed(),
                 })
             })
+    }
+}
+
+#[cfg(all(test, windows))]
+mod low_label_tests {
+    use super::label_low_mandatory;
+    use std::{
+        path::Path,
+        process::Command,
+        time::{SystemTime, UNIX_EPOCH},
+    };
+
+    fn labels(path: &Path) -> String {
+        let out = Command::new("icacls")
+            .arg(path)
+            .output()
+            .expect("icacls available on Windows");
+        assert!(out.status.success(), "icacls failed for {path:?}");
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    }
+
+    #[test]
+    fn low_label_on_fresh_build_dir_is_inherited_by_children_only() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let base =
+            std::env::temp_dir().join(format!("hrt-low-label-{}-{nanos}", std::process::id()));
+        let staging = base.join("staging");
+        std::fs::create_dir_all(&staging).unwrap();
+        let base_before = labels(&base);
+        label_low_mandatory(&staging).unwrap();
+        let marked = labels(&staging);
+        assert!(
+            marked.contains("Low Mandatory Level"),
+            "staging label: {marked}"
+        );
+        let child = staging.join("child.tmp");
+        std::fs::write(&child, b"reviewed build input").unwrap();
+        let sub = staging.join("subdir");
+        std::fs::create_dir(&sub).unwrap();
+        for path in [&child, &sub] {
+            let text = labels(path);
+            assert!(
+                text.contains("Low Mandatory Level"),
+                "{path:?} did not inherit Low: {text}"
+            );
+        }
+        assert_eq!(labels(&base), base_before, "parent must not be relabeled");
+        std::fs::remove_dir_all(&base).unwrap();
     }
 }
