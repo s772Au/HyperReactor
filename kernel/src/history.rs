@@ -372,8 +372,8 @@ pub struct Archive {
     _cleanup: Option<Arc<dyn std::any::Any + Send + Sync>>,
     /// One-entry memo of the most recently committed serialized payload, held
     /// as the exact parsed Value it was serialized from. payloads is append-only;
-    /// only committed ids enter here, so structural equality guarantees the same
-    /// JSON text and the same row id the bucket+body lookup would return.
+    /// only committed ids enter here, and `serialization_exact` proves the same
+    /// JSON text and row id as the bucket+body lookup before any reuse.
     encode_memo: Option<(Arc<Value>, i64)>,
 }
 
@@ -558,11 +558,39 @@ fn encode_serialized(db: &Connection, s: &str) -> Result<i64> {
     Ok(db.last_insert_rowid())
 }
 
-/// Serialize each segment item, reusing the last committed structurally identical
-/// payload without serializing, hashing, or re-reading it back from SQLite for
-/// dedup. A miss follows the existing full JSON/bucket/body/INSERT path and
-/// enters this memo only after the enclosing transaction commits. Equal parsed
-/// Values serialize to identical JSON text, so a hit returns the same row id.
+/// Exact check for whether two parsed JSON values serialize to the same text.
+/// `Value`'s own equality is numeric for some number representations (for
+/// example it treats +0.0 and -0.0 alike although JSON spells them differently),
+/// so it is NOT used as the cache comparator. Strings are compared exactly;
+/// arrays recursively in order; objects in the map's actual iteration order
+/// (the order serde_json serializes, including under `preserve_order`); and
+/// numbers by their exact canonical JSON spelling (distinguishing signed zero
+/// and integer 1 from float 1.0). Null and booleans match only their variant.
+fn serialization_exact(a: &Value, b: &Value) -> bool {
+    match (a, b) {
+        (Value::Null, Value::Null) => true,
+        (Value::Bool(x), Value::Bool(y)) => x == y,
+        (Value::Number(x), Value::Number(y)) => x.to_string() == y.to_string(),
+        (Value::String(x), Value::String(y)) => x == y,
+        (Value::Array(x), Value::Array(y)) => {
+            x.len() == y.len() && x.iter().zip(y.iter()).all(|(a, b)| serialization_exact(a, b))
+        }
+        (Value::Object(x), Value::Object(y)) => {
+            x.len() == y.len()
+                && x.iter().zip(y.iter()).all(|((ka, va), (kb, vb))| {
+                    ka == kb && serialization_exact(va, vb)
+                })
+        }
+        _ => false,
+    }
+}
+
+/// Serialize each segment item, reusing the last committed payload whose exact
+/// serialization equals this item's, without serializing, hashing, or reading
+/// it back from SQLite for dedup. A miss follows the existing full JSON/bucket/
+/// body/INSERT path and enters this memo only after the enclosing transaction
+/// commits. `serialization_exact` is the equivalence predicate, so equal cache
+/// hits necessarily write the same JSON bytes and keep the same row id.
 fn segment_memo(
     db: &Connection,
     cp: i64,
@@ -573,7 +601,7 @@ fn segment_memo(
     for (i, v) in items.iter().enumerate() {
         let cached = memo
             .as_ref()
-            .and_then(|(value, id)| (value.as_ref() == v).then_some(*id));
+            .and_then(|(value, id)| serialization_exact(value.as_ref(), v).then_some(*id));
         let id = if let Some(id) = cached {
             id
         } else {
@@ -4107,5 +4135,47 @@ impl SqlRegistry {
             last_run_us: p.last_run_us,
             consumers: p.consumers.len(),
         })
+    }
+}
+
+#[cfg(test)]
+mod phase9_exact_comparator_tests {
+    use super::serialization_exact;
+    use serde_json::Value;
+    fn parse(s: &str) -> Value { serde_json::from_str(s).unwrap() }
+    #[test]
+    fn nested_signed_zero_and_number_forms_are_not_equal() {
+        let pos = parse(r#"{"a":[0.0,{"x":1.0}],"b":{"c":[1.0,null,true,"s"]}}"#);
+        let neg = parse(r#"{"a":[-0.0,{"x":1.0}],"b":{"c":[1.0,null,true,"s"]}}"#);
+        assert_eq!(pos, neg, "serde Value equality aliases signed zero; comparator must not");
+        assert_ne!(pos.to_string(), neg.to_string());
+        assert!(!serialization_exact(&pos, &neg));
+        assert!(!serialization_exact(&neg, &pos));
+        assert!(serialization_exact(&pos, &pos.clone()));
+        let one = parse("1");
+        let one_float = parse("1.0");
+        assert_ne!(one.to_string(), one_float.to_string());
+        assert!(!serialization_exact(&one, &one_float));
+        assert!(!serialization_exact(&one_float, &one));
+        assert!(serialization_exact(&one, &parse("1")));
+        assert!(serialization_exact(&one_float, &parse("1.0")));
+        let bigger = parse("18446744073709551615");
+        assert!(serialization_exact(&bigger, &parse("18446744073709551615")));
+        assert!(!serialization_exact(&bigger, &parse("18446744073709551614")));
+    }
+    #[test]
+    fn arrays_objects_strings_bools_and_null_match_serialization_exactly() {
+        assert!(serialization_exact(&parse("[1,2,[3]]"), &parse("[1,2,[3]]")));
+        assert!(!serialization_exact(&parse("[1,2]"), &parse("[2,1]")));
+        assert!(serialization_exact(&parse(r#"{"a":1,"b":[true,null]}"#), &parse(r#"{"a":1,"b":[true,null]}"#)));
+        let a = parse(r#"{"a":1,"b":2}"#);
+        let b = parse(r#"{"b":2,"a":1}"#);
+        assert_eq!(serialization_exact(&a, &b), a.to_string() == b.to_string(),
+            "objects: comparator must follow the Map's actual iteration/serialization order");
+        assert!(!serialization_exact(&parse("true"), &parse("false")));
+        assert!(!serialization_exact(&parse("null"), &parse("false")));
+        assert!(!serialization_exact(&parse("\"1\""), &parse("1")));
+        assert!(!serialization_exact(&parse("\"A\""), &parse("\"a\"")));
+        assert!(serialization_exact(&parse("\"A\""), &parse("\"A\"")));
     }
 }
