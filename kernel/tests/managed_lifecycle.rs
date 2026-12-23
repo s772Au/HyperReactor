@@ -1715,6 +1715,20 @@ fn ready_reports_staging_cleanup_failure_while_successful() {
         "build itself still succeeded: {reports:#?}"
     );
     assert!(staging.exists(), "lock kept staging present until released");
+    // The fresh Deployer staging is labeled Low by Ownership::create's caller,
+    // and a child created inside it during compilation inherits that label.
+    for path in [&staging, &staging.join("held-by-test.tmp")] {
+        let out = std::process::Command::new("icacls")
+            .arg(path)
+            .output()
+            .expect("icacls available on Windows");
+        assert!(out.status.success(), "icacls failed for {path:?}");
+        let label = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            label.contains("Low Mandatory Level"),
+            "fresh Deployer staging/child must inherit Low: {path:?}: {label}"
+        );
+    }
     drop(held);
     drop(rig);
     cleanup(&dir);

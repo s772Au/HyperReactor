@@ -1326,6 +1326,10 @@ fn build(
         return Err(BuildError::Cancelled);
     }
     spec.ownership.staging.create(&spec.staging).map_err(io_error)?;
+    // Ownership::create made this staging directory fresh; label only that
+    // own directory now, before writing source. compile_confined must not
+    // relabel preexisting caller directories (prepare_staging sees it exists).
+    crate::native::label_low_mandatory(&spec.staging).map_err(io_error)?;
     let source = spec.staging.join(spec.language.file_name());
     std::fs::write(&source, &spec.source).map_err(io_error)?;
     let compiled = compile_confined(

@@ -327,14 +327,19 @@ pub(crate) fn label_low_mandatory(_path: &Path) -> io::Result<()> {
 /// Create the staging directory if needed and return it with the artifact path.
 #[cfg(windows)]
 fn prepare_staging(staging: &Path) -> io::Result<(PathBuf, PathBuf)> {
-    // The caller may have created the staging directory to place the source in it.
-    match std::fs::create_dir(staging) {
-        Ok(()) => {}
-        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+    // Label only a directory this call actually created. A caller-supplied
+    // existing directory (AlreadyExists), including its contents and parent,
+    // must never be relabeled. Such a directory may fail closed if it does not
+    // already permit the Low-IL compiler to write; the caller owns its access.
+    let created = match std::fs::create_dir(staging) {
+        Ok(()) => true,
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => false,
         Err(e) => return Err(e),
-    }
+    };
     let staging = staging.canonicalize()?;
-    label_low_mandatory(&staging)?;
+    if created {
+        label_low_mandatory(&staging)?;
+    }
     let path = staging.join(format!("worker{}", std::env::consts::EXE_SUFFIX));
     Ok((staging, path))
 }
@@ -1117,5 +1122,56 @@ mod low_label_tests {
         }
         assert_eq!(labels(&base), base_before, "parent must not be relabeled");
         std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn existing_caller_build_dir_is_never_relabelled_by_prepare_or_public_compile() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let base = std::env::temp_dir().join(format!(
+            "hrt-existing-scope-{}-{nanos}",
+            std::process::id()
+        ));
+        let existing = base.join("existing");
+        std::fs::create_dir_all(&existing).unwrap();
+        let marker = existing.join("marker.txt");
+        std::fs::write(&marker, b"caller-owned").unwrap();
+        let child = existing.join("child.tmp");
+        std::fs::write(&child, b"existing child").unwrap();
+        let source = existing.join("main.rs");
+        std::fs::write(&source, "fn main() {}\n").unwrap();
+        let base_before = labels(&base);
+        let dir_before = labels(&existing);
+        let marker_before = labels(&marker);
+        let child_before = labels(&child);
+        // prepare_staging sees AlreadyExists: it must not relabel the caller's
+        // directory or its existing contents. Returning paths is fine; later
+        // compilation under the low-IL token may fail closed.
+        let _ = super::prepare_staging(&existing);
+        assert_eq!(labels(&existing), dir_before, "prepare_staging relabeled existing dir");
+        assert_eq!(labels(&marker), marker_before, "prepare_staging changed marker label");
+        assert_eq!(labels(&base), base_before, "prepare_staging changed parent label");
+        // Public compile_confined on the same existing caller directory: either
+        // proceeds with the caller's existing access or fails closed, but never
+        // lowers labels of the directory, its marker/child, or its parent.
+        let limits = super::CompileLimits {
+            timeout: std::time::Duration::from_secs(10),
+            ..Default::default()
+        };
+        let _outcome = super::compile_confined(
+            super::Language::Rust,
+            &source,
+            &existing,
+            &limits,
+            &std::sync::atomic::AtomicBool::new(false),
+        );
+        assert_eq!(labels(&existing), dir_before, "compile_confined relabeled existing dir");
+        assert_eq!(labels(&marker), marker_before, "compile_confined changed marker label");
+        assert_eq!(labels(&child), child_before, "compile_confined changed child label");
+        assert_eq!(labels(&base), base_before, "compile_confined changed parent label");
+        assert_eq!(std::fs::read(&marker).unwrap(), b"caller-owned");
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

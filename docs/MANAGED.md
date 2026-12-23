@@ -94,9 +94,9 @@ Job 对象带 `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`：超时、取消、宿主崩
 
 ### Windows 受限编译目录的 Low mandatory label
 
-Windows 普通用户 `%TEMP%` 与普通部署根目录默认是 Medium 完整性标签。低完整性受限 rustc 受 mandatory no-write-up 约束，不能在未降标签的 Medium 目录创建临时文件。正式 `Deployer` / `prepare_trusted` 的受限编译路径因此在宿主**成功新建自己的一次性暂存目录 `tmp-<id>` 后、启动编译器前**，只对该目录用 `SetNamedSecurityInfoW(LABEL_SECURITY_INFORMATION)` 设置可继承的 Low mandatory label（SDDL `S:(ML;OICI;NW;;;LW)`）；成功编译出产物后，`TrustedLowIntegrity` 路径宿主新建自己的 `v<id>` 版本目录并在移入 `worker.exe` 前对它设置同样的标签（`AppContainer` 的版本目录不改标签；其 staging 仍需标 Low 供同一受限编译器写入）。SDDL/安全描述符转换或设置失败都按构建失败处理，不继续启动编译器、不静默忽略。
+Windows 普通用户 `%TEMP%` 与普通部署根目录默认是 Medium 完整性标签。低完整性受限 rustc 受 mandatory no-write-up 约束，不能在未降标签的 Medium 目录创建临时文件。正式路径因此**只在目录确由宿主/本次调用实际新建时**用 `SetNamedSecurityInfoW(LABEL_SECURITY_INFORMATION)` 设置可继承的 Low mandatory label（SDDL `S:(ML;OICI;NW;;;LW)`）：`Deployer` 在 `Ownership::create` 成功新建自己的 fresh staging 后、写源码/启动编译器前只对该 staging 设 Low label；`native::compile_confined` / `prepare_staging` 只在 `create_dir` 返回新建成功时标它刚建的 staging（`prepare_trusted` 用此路径新建 build 目录）。成功编译出产物后，`TrustedLowIntegrity` 路径宿主新建自己的 `v<id>` 版本目录并在移入 `worker.exe` 前对其设置同样的标签（`AppContainer` 版本目录不改标签；其 fresh staging 仍标 Low 供同一低完整性受限编译器写入）。**caller 预存/已存在的目录（`AlreadyExists`）绝不被自动标标签，也不修改其已有内容或父目录；其原有访问条件保持不变，低完整性编译器可能因不可写而 fail-closed（不提供非受限 fallback）。** SDDL/安全描述符转换或设置失败都按构建失败处理，不继续启动编译器、不静默忽略。
 
-- 只标记这两个新的一次性构建目录；**不修改其父目录、部署根目录或用户 TEMP 的标签，不改 DACL/owner，也不放宽编译器的低完整性受限令牌与 Job 约束，没有非受控编译 fallback**。
+- 只标记宿主/本次调用**实际新建**的一次性构建目录；**绝不标记 caller 已存在的目录（含其已有marker/内容/父目录），不修改父目录、部署 root 或用户 TEMP 的标签，不改 DACL/owner，也不放宽编译器的低完整性受限令牌与 Job 约束，没有非受控编译 fallback**。新轻量回归验证 existing dir + marker + parent labels 调用 `prepare_staging`/public `compile_confined` 前后不变（允许编译失败但标签不变）；fresh staging 由 `Deployer` 自己标且继承到子文件。
 - rustc 在暂存目录创建的子目录、临时文件和 `worker.exe` 继承 Low label；`TrustedLowIntegrity` 移入同样标 Low 的版本目录后仍可被低完整性 worker 执行。普通 Medium `%TEMP%`/部署 root 下因此不再需要外部 `icacls` 或 `TEMP` 环境预置。
 - 该自动机制只给宿主自己的构建目录降标签，并不使其他程序获得 Medium TEMP/root 的写权限；它也不是不可信源码的隔离方案。宿主必须保持部署根目录私有。
 - **残余风险（TOCTOU/同用户低完整性进程，非本修复的授权边界）**：标为 Low 的暂存/版本目录可被同一 Windows 用户/会话中其他低完整性进程写入（若能定位并打开这些路径）；更高完整性进程本就可写入。受信源码编译期间到产物哈希/启动复核之间仍存在恶意同用户低完整性进程篡改 staging、rustc 输出或 `v<id>` 内容的 TOCTOU 风险。启动后的重哈希只能检出部分运行中产物被替换，不能认证源码/编译器产出的可信性，也不能防同用户内存/句柄级攻击。只部署已审查源码，不把 `TrustedLowIntegrity` 当恶意同用户隔离边界；编译器仍拥有用户身份的文件读取权限。
