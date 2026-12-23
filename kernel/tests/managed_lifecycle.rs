@@ -1,7 +1,10 @@
 //! T-MP1: controlled deployment lifecycle of managed programs.
 //!
-//! End-to-end cases compile and launch trusted fixtures and are marked
-//! `#[ignore]`. Run them with:
+//! On Windows, `managed_roi_round_trip`, `occupied_artifact_and_reused_staging_survive_cleanup`
+//! and `ready_reports_staging_cleanup_failure_while_successful` are `#[cfg(windows)]`
+//! and run by default; they compile and launch reviewed Windows workers without
+//! an external `icacls`/TEMP override. Other end-to-end fixtures remain marked
+//! `#[ignore]`; run those with:
 //!
 //! `cargo test --offline --all-features --test managed_lifecycle -- --include-ignored`
 //!
@@ -1532,8 +1535,8 @@ fn switch_rejects_a_trigger_above_the_target_limits() {
     cleanup(&dir);
 }
 
+#[cfg(windows)]
 #[test]
-#[ignore = "compiles and launches a real Windows worker"]
 fn managed_roi_round_trip() {
     use hyperreactor_kernel::{frames::FramePool, roi::Roi};
     const WORKER: &str = r#"
@@ -1646,8 +1649,8 @@ fn failed_build_and_retirement_leave_foreign_directories_intact() {
     cleanup(&dir);
 }
 
+#[cfg(windows)]
 #[test]
-#[ignore = "builds a reviewed Windows worker"]
 fn occupied_artifact_and_reused_staging_survive_cleanup() {
     let dir = root("artifact-conflict");
     let mut rig = Rig::new(&dir, DeployPolicy::default());
@@ -1667,8 +1670,8 @@ fn occupied_artifact_and_reused_staging_survive_cleanup() {
     cleanup(&dir);
 }
 
+#[cfg(windows)]
 #[test]
-#[ignore = "compiles and launches a reviewed Windows worker"]
 fn ready_reports_staging_cleanup_failure_while_successful() {
     use std::os::windows::fs::OpenOptionsExt;
     let dir = root("ready-cleanup-failure");

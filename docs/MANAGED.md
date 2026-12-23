@@ -326,7 +326,13 @@ cargo test --offline --all-features --test managed_lifecycle
 cargo test --offline --all-features --test managed_lifecycle -- --include-ignored
 ```
 
-端到端用例要编译并启动工作进程，标了 `#[ignore]`，用第二条命令运行；默认用户 TEMP/部署 root 下不需要外部 `icacls` 或环境覆盖（Windows 由正式路径自动只标记一次性暂存/版本目录）。这些真实编译/启动用例仍不在默认（不带 `--ignored`）CI 集合里，因此核心 E2E 的默认 CI 覆盖仍是已知缺口；发布验证应显式运行它们。`ready_reports_staging_cleanup_failure_while_successful` 是新增的成功 Ready 清理故障回归。
+**在 Windows 上，五条经审查的 Managed Windows worker 端到端用例现在默认运行，不带 `#[ignore]`，并由 `#[cfg(windows)]` 保证非 Windows 不编译/不启动 Windows worker：**
+- `host_program`：`managed_roi_from_program_ctx`、`managed_roi_tiles_and_relay`（内部 loop forward/second_worker/no_grant/no_delegate/widen/swapped/revoke 七 modes）。
+- `managed_lifecycle`：`managed_roi_round_trip`、`occupied_artifact_and_reused_staging_survive_cleanup`、`ready_reports_staging_cleanup_failure_while_successful`（F2 成功 Ready 清理故障回归）。
+
+默认 Windows 上 `cargo test --offline --all-features --test host_program` 与 `--test managed_lifecycle`（可加 `--release`）会实际编译并启动这些 reviewed worker；需要 `PATH` 中可用的 `rustc` 与正常可写的用户 `%TEMP%`/部署 root。**不需要外部 `icacls`、环境变量预置或 `--ignored`/`--include-ignored`**：正式 `Deployer`/受限编译路径会自动只对本次新建的一次性 staging 与 TrustedLowIntegrity fresh `v<id>` 设可继承 Low label（见上面的“Windows 受限编译目录的 Low mandatory label”及 F3 残余边界）；`native::compile_confined`/`prepare_staging` 对 caller 既有目录不降标签。
+
+**范围披露：** 这次只把上述五条 reviewed Managed Windows worker E2E 纳入默认 Windows 运行。`managed_lifecycle` 其余历史端到端用例（编译超时/失败/资源上限/取消/异步切换/回收/崩溃/看门狗/配额等）仍是 `#[ignore]`（本轮默认 Windows 运行的旧 ignored 计数为 23，全部是既有旧测试），仍用第二条 `--include-ignored` 命令显式运行；其他 suite 的既有 ignored（如 `acceptance_strict` 的 Chrome 用例、`host_process`、`isolation_untrusted` 等）也保持原有范围。非 Windows 上上述五条被 cfg 排除、不会 launch。默认 Windows CI 现在覆盖这五条真实 worker 编译/启动；并不宣称所有历史 ignored 用例都已默认覆盖。
 
 | 用例 | 覆盖 |
 |---|---|
@@ -337,7 +343,9 @@ cargo test --offline --all-features --test managed_lifecycle -- --include-ignore
 | `compile_resource_limits_terminate_the_compiler` | 输出目录配额、编译 CPU 上限 |
 | `cancelled_build_cleans_the_temporary_directory` | 取消路径清理；在途部署数上限 |
 | `async_deploy_keeps_old_version_serving_and_rolls_back` | 产物哈希一致；成功路径清理；新版本就绪前旧版本可用；切换；回滚 |
-| `ready_reports_staging_cleanup_failure_while_successful` | 成功 Ready 后的暂存清理失败以 CleanupFailed 可观察（测试锁住暂存文件）；实际编译并启动 reviewed Windows worker；在默认 TEMP 下验证 |
+| `ready_reports_staging_cleanup_failure_while_successful` | 成功 Ready 后的暂存清理失败以 CleanupFailed 可观察（测试锁住暂存文件并断言 fresh staging/child Low）；实际编译并启动 reviewed Windows worker；Windows 默认运行（`#[cfg(windows)]`，无 `#[ignore]`） |
+| `managed_roi_round_trip` | reviewed Windows worker ROI round-trip；Windows 默认运行（`#[cfg(windows)]`，无 `#[ignore]`） |
+| `occupied_artifact_and_reused_staging_survive_cleanup` | 既有 artifact/staging 冲突下 foreign 目录保留，reviewed Windows worker；Windows 默认运行（`#[cfg(windows)]`，无 `#[ignore]`） |
 | `retention_reclaims_unused_versions_unless_pinned` | 版本回收、手工固定、回滚跳过已回收版本 |
 | `crash_rolls_back_to_the_previous_healthy_version` | 崩溃恢复：回滚 |
 | `crash_restarts_the_version_and_tampered_artifacts_are_refused` | 崩溃恢复：重启；重新启动前复核哈希 |
