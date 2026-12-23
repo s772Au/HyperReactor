@@ -323,16 +323,17 @@ ROI2 ticketA ticketB FWD1 {"to":"T3","roi":[12,20,1,1],"args":42}
 
 ```powershell
 cargo test --offline --all-features --test managed_lifecycle
-cargo test --offline --all-features --test managed_lifecycle -- --include-ignored
 ```
 
-**在 Windows 上，五条经审查的 Managed Windows worker 端到端用例现在默认运行，不带 `#[ignore]`，并由 `#[cfg(windows)]` 保证非 Windows 不编译/不启动 Windows worker：**
+**在 Windows 上，以下 reviewed Managed Windows worker 端到端用例现在默认运行，不带 `#[ignore]`，并由 `#[cfg(windows)]` 保证非 Windows 不编译/不启动 Windows worker：**
 - `host_program`：`managed_roi_from_program_ctx`、`managed_roi_tiles_and_relay`（内部 loop forward/second_worker/no_grant/no_delegate/widen/swapped/revoke 七 modes）。
-- `managed_lifecycle`：`managed_roi_round_trip`、`occupied_artifact_and_reused_staging_survive_cleanup`、`ready_reports_staging_cleanup_failure_while_successful`（F2 成功 Ready 清理故障回归）。
+- `managed_lifecycle`：**该文件全部 29 条测试**（3 条既有非worker校验 + `failed_build_and_retirement_leave_foreign_directories_intact` + `managed_roi_round_trip` + `occupied_artifact_and_reused_staging_survive_cleanup` + `ready_reports_staging_cleanup_failure_while_successful` + 原 23 条编译/启动 trusted fixture 的旧 E2E：compile_timeout/failure/resource_limits/cancel、async deploy、retention、crash rollback/restart/tamper、watchdog、cancel/revoke、exclusive periodic binding、output/cpu/memory quota、queued calls、hang fallback、switch limits 等）。Windows 默认 `cargo test --offline --all-features --test managed_lifecycle` 实际运行全部 29 条；非 Windows 上这 28 条需编译/启动模式/Windows worker 的 `#[cfg(windows)]` 测试被排除（不做launch），仅保留不依赖 worker 的纯库测试。
 
 默认 Windows 上 `cargo test --offline --all-features --test host_program` 与 `--test managed_lifecycle`（可加 `--release`）会实际编译并启动这些 reviewed worker；需要 `PATH` 中可用的 `rustc` 与正常可写的用户 `%TEMP%`/部署 root。**不需要外部 `icacls`、环境变量预置或 `--ignored`/`--include-ignored`**：正式 `Deployer`/受限编译路径会自动只对本次新建的一次性 staging 与 TrustedLowIntegrity fresh `v<id>` 设可继承 Low label（见上面的“Windows 受限编译目录的 Low mandatory label”及 F3 残余边界）；`native::compile_confined`/`prepare_staging` 对 caller 既有目录不降标签。
 
-**范围披露：** 这次只把上述五条 reviewed Managed Windows worker E2E 纳入默认 Windows 运行。`managed_lifecycle` 其余历史端到端用例（编译超时/失败/资源上限/取消/异步切换/回收/崩溃/看门狗/配额等）仍是 `#[ignore]`（本轮默认 Windows 运行的旧 ignored 计数为 23，全部是既有旧测试），仍用第二条 `--include-ignored` 命令显式运行；其他 suite 的既有 ignored（如 `acceptance_strict` 的 Chrome 用例、`host_process`、`isolation_untrusted` 等）也保持原有范围。非 Windows 上上述五条被 cfg 排除、不会 launch。默认 Windows CI 现在覆盖这五条真实 worker 编译/启动；并不宣称所有历史 ignored 用例都已默认覆盖。
+**风险披露（timing-sensitive 8条）：** `managed_lifecycle` 的 `compile_timeout_cleans_the_temporary_directory`、`compile_resource_limits_terminate_the_compiler`、`cancelled_build_cleans_the_temporary_directory`、`watchdog_isolates_only_the_timed_out_call`、`watchdog_restarts_a_hung_worker`、`hang_detection_falls_back_to_the_call_timeout`、`cpu_quota_restarts_the_worker`、`output_quota_terminates_or_restarts_the_worker` 依赖墙钟/调度/CPU或输出限额（测试内原本较宽松的 limits 保留不改）。共享机极端负载/慢CI下可能出现时间性flaky；应保持现有timeouts/limits并在Windows CI中显式运行，若出现失败保留原始日志并诊断，不要为通过而放宽断言/limits。
+
+**范围披露：** 本轮把 `managed_lifecycle` 全部旧23条 trusted-fixture E2E 与既有6条一起纳入默认 Windows（全29条）；默认全集 verified 后仍有 **34 条其他suite的既有 ignored**：`acceptance_strict` 12（Chrome等）、`host_process` 8、`isolation_untrusted` 12、`programs` 1、`w6_context` 1；它们保持原范围，不在本次提升/未宣称默认。非 Windows 被 cfg 的 worker E2E 不 compile/launch。
 
 | 用例 | 覆盖 |
 |---|---|
