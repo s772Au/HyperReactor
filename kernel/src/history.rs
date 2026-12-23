@@ -370,6 +370,11 @@ pub struct Archive {
     /// connection (reader, writer thread, Harness) holds the same guard; the
     /// files are removed only after the last connection and the host drop.
     _cleanup: Option<Arc<dyn std::any::Any + Send + Sync>>,
+    /// One-entry memo of the most recently committed serialized payload, held
+    /// as the exact parsed Value it was serialized from. payloads is append-only;
+    /// only committed ids enter here, so structural equality guarantees the same
+    /// JSON text and the same row id the bucket+body lookup would return.
+    encode_memo: Option<(Arc<Value>, i64)>,
 }
 
 #[derive(Default)]
@@ -526,6 +531,12 @@ impl PendingGrantRevocation {
 
 fn encode(db: &Connection, v: &Value) -> Result<i64> {
     let s = v.to_string();
+    encode_serialized(db, &s)
+}
+
+/// Store or reuse one serialized payload. `s` is the exact archive-body text
+/// that the bucket hash and full-body equality lookup operate on.
+fn encode_serialized(db: &Connection, s: &str) -> Result<i64> {
     let mut h = DefaultHasher::new();
     s.hash(&mut h);
     let bucket = h.finish() as i64;
@@ -546,6 +557,36 @@ fn encode(db: &Connection, v: &Value) -> Result<i64> {
     )?;
     Ok(db.last_insert_rowid())
 }
+
+/// Serialize each segment item, reusing the last committed structurally identical
+/// payload without serializing, hashing, or re-reading it back from SQLite for
+/// dedup. A miss follows the existing full JSON/bucket/body/INSERT path and
+/// enters this memo only after the enclosing transaction commits. Equal parsed
+/// Values serialize to identical JSON text, so a hit returns the same row id.
+fn segment_memo(
+    db: &Connection,
+    cp: i64,
+    items: &[Value],
+    memo: &mut Option<(Arc<Value>, i64)>,
+) -> Result<()> {
+    let mut ins = db.prepare_cached("INSERT INTO segments VALUES(?,?,?)")?;
+    for (i, v) in items.iter().enumerate() {
+        let cached = memo
+            .as_ref()
+            .and_then(|(value, id)| (value.as_ref() == v).then_some(*id));
+        let id = if let Some(id) = cached {
+            id
+        } else {
+            let s = v.to_string();
+            let id = encode_serialized(db, &s)?;
+            *memo = Some((Arc::new(v.clone()), id));
+            id
+        };
+        ins.execute(params![cp, i as i64, id])?;
+    }
+    Ok(())
+}
+
 fn segment(db: &Connection, cp: i64, items: &[Value]) -> Result<()> {
     let mut ins = db.prepare_cached("INSERT INTO segments VALUES(?,?,?)")?;
     for (i, v) in items.iter().enumerate() {
@@ -585,6 +626,7 @@ impl Archive {
             clock: Arc::new(wall_clock),
             journal,
             _cleanup: None,
+            encode_memo: None,
         })
     }
     /// Open a host-private temporary database. Same schema and real WAL as
@@ -1144,6 +1186,9 @@ impl Archive {
         let mut stamps = Vec::new();
         let mut last = None;
         let mut top = 0;
+        // Only committed payload ids enter this local memo; on any error or
+        // rollback it is dropped and the previous committed memo stays intact.
+        let mut memo = self.encode_memo.clone();
         for point in points {
             let mut path = vec![];
             let mut parent = None;
@@ -1221,7 +1266,7 @@ impl Archive {
                 tx.execute("INSERT INTO checkpoints(parent,catalog,run,trigger_id,turn_no,ring,clearance,content_classes) VALUES(?,?,?,?,?,?,?,?)",params![parent,catalog,run,trigger,turn,ring,inherited_clearance,inherited_classes])?;
                 let id = tx.last_insert_rowid();
                 top = top.max(id);
-                segment(&tx, id, &p.delta)?;
+                segment_memo(&tx, id, &p.delta, &mut memo)?;
                 staged.insert(Arc::as_ptr(p), id);
                 stamps.push((p, id));
                 parent = Some(id);
@@ -1229,6 +1274,7 @@ impl Archive {
             last = parent;
         }
         tx.commit()?;
+        self.encode_memo = memo;
         for (p, id) in stamps {
             p.storage.lock().unwrap().push((self.key, id));
         }
