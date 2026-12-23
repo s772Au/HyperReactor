@@ -2518,6 +2518,7 @@ fn managed_roi_from_program_ctx() {
 fn managed_roi_tiles_and_relay() {
     for mode in [
         "forward",
+        "second_worker",
         "no_grant",
         "no_delegate",
         "widen",
@@ -2616,16 +2617,19 @@ fn main() {
         }
         let f: Vec<_> = line.splitn(10,' ').collect();
         assert_eq!(f[0],"ROI1");
-        assert_eq!(&f[3..8], &["11","20","1","1","7"]);
+        let relay = f[9] == "42";
+        assert_eq!(&f[3..8], &[if relay { "12" } else { "11" },"20","1","1","7"]);
         let h = f[2].parse().unwrap();
         unsafe {
             let p = MapViewOfFile(h,4,0,0,4);
             assert!(!p.is_null());
-            assert_eq!(std::slice::from_raw_parts(p,4), &[7,6,5,8]);
+            assert!(MapViewOfFile(h,2,0,0,4).is_null());
+            let expected = if relay { [11,10,9,12] } else { [7,6,5,8] };
+            assert_eq!(std::slice::from_raw_parts(p,4), &expected);
             assert_ne!(UnmapViewOfFile(p),0);
             assert_ne!(CloseHandle(h),0);
         }
-        println!("ROI1 {} true",f[1]);
+        println!("ROI1 {} {}",f[1],if relay { "42" } else { "true" });
     }
 }
 "#;
@@ -2645,6 +2649,26 @@ fn main() {
         1,
     ))));
     deps.runners.push(Box::new(Driver(runner.clone())));
+    let mut sink_id = 19;
+    let downstream = (mode == "second_worker").then(|| {
+        let mut d = Deployer::new(
+            &root.join("sink"),
+            limits(),
+            Runtime::TrustedLowIntegrity,
+            20000,
+        )
+        .unwrap()
+        .with_roi_protocol();
+        let id = d
+            .submit(worker, "rust", limits(), TrustLevel::Trusted)
+            .unwrap();
+        let status = d.wait(id, Duration::from_secs(60)).unwrap();
+        assert_eq!(status.phase, Phase::Ready, "{status:?}");
+        let downstream = Rc::new(RefCell::new(ManagedRunner::new(d)));
+        deps.runners.push(Box::new(Driver(downstream.clone())));
+        sink_id = id.0;
+        (id, downstream)
+    });
     deps.programs
         .install(ProgramSpec::new(17, limits()).entry(EntrySpec {
             name: "run".into(),
@@ -2734,7 +2758,25 @@ fn main() {
                 Rights::RUN
             },
     ));
-    let mut next = to_function(callable_signal(), 19, "read");
+    if let Some((id, downstream)) = &downstream {
+        downstream
+            .borrow_mut()
+            .deployer_mut()
+            .switch(host.kernel_mut(), *id)
+            .unwrap();
+        host.kernel_mut()
+            .export(
+                sink_id,
+                "read",
+                Entry {
+                    access: Access::Concurrent(1.try_into().unwrap()),
+                    default: Policy::Ordered,
+                    rights: Rights::ALL,
+                },
+            )
+            .unwrap();
+    }
+    let mut next = to_function(callable_signal(), sink_id, "read");
     next.target.policy = QueuePolicy::Ordered;
     host.register(
         2,
@@ -2744,7 +2786,7 @@ fn main() {
         NOW,
     )
     .unwrap();
-    let sink = host.kernel().resolve(19, "read").unwrap();
+    let sink = host.kernel().resolve(sink_id, "read").unwrap();
     if mode != "no_grant" {
         assert!(
             host.kernel_mut()
@@ -2785,7 +2827,10 @@ fn main() {
         done.lock().unwrap().is_some() && (mode != "revoke" || seen.load(Ordering::SeqCst) == 2)
     });
     let answer = done.lock().unwrap().take().unwrap();
-    if !tiled || mode == "forward" {
+    if let Some((_, downstream)) = downstream {
+        assert_eq!(answer.unwrap(), json!(42));
+        downstream.borrow_mut().shutdown(&mut host);
+    } else if !tiled || mode == "forward" {
         assert_eq!(answer.unwrap(), json!(true), "{mode}");
     } else {
         assert!(answer.is_err(), "{mode}: {answer:?}");
