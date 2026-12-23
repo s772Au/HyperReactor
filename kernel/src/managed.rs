@@ -1176,29 +1176,50 @@ impl WorkerIo {
     }
 }
 
-/// Removes the temporary compile directory on every path, including a panic.
-struct Staging {
-    path: PathBuf,
-    armed: bool,
-}
+/// A path alone is not authority to remove a directory. Hold a Windows
+/// directory handle without delete sharing until cleanup or deployer drop.
+/// Build roots must be private to the host, including their ancestors.
+#[derive(Default)]
+struct OwnedDirectory(std::sync::Mutex<Option<std::fs::File>>);
 
-impl Staging {
-    fn new(path: PathBuf) -> Self {
-        Self { path, armed: true }
+impl OwnedDirectory {
+    fn create(&self, path: &Path) -> io::Result<()> {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x02000000;
+        const SHARE_READ_WRITE: u32 = 3;
+        std::fs::create_dir(path)?;
+        let dir = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(SHARE_READ_WRITE)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+            .open(path)?;
+        *self.0.lock().expect("private build directory") = Some(dir);
+        Ok(())
     }
 
-    /// Remove the directory now and report a path that could not be removed.
-    fn close(mut self) -> Result<(), PathBuf> {
-        self.armed = false;
-        remove_retry(&self.path)
+    fn remove(&self, path: &Path) -> Result<(), PathBuf> {
+        let mut guard = self.0.lock().expect("private build directory");
+        let Some(dir) = guard.take() else {
+            return Ok(());
+        };
+        // Consume the claim exactly once, even on failure. Retirement must
+        // never retry cleanup on a path now occupied by a different build.
+        drop(dir);
+        remove_retry(path)
     }
 }
 
-impl Drop for Staging {
+#[derive(Default)]
+struct Ownership {
+    staging: OwnedDirectory,
+    artifact: OwnedDirectory,
+}
+
+struct Staging<'a>(&'a Build);
+
+impl Drop for Staging<'_> {
     fn drop(&mut self) {
-        if self.armed {
-            let _ = remove_retry(&self.path);
-        }
+        let _ = self.0.ownership.staging.remove(&self.0.staging);
     }
 }
 
@@ -1220,6 +1241,7 @@ enum BuildError {
 }
 
 struct Build {
+    ownership: Arc<Ownership>,
     id: SubmissionId,
     generation: u64,
     language: Language,
@@ -1300,7 +1322,7 @@ fn build(
     if spec.cancel.load(Ordering::Acquire) {
         return Err(BuildError::Cancelled);
     }
-    std::fs::create_dir(&spec.staging).map_err(io_error)?;
+    spec.ownership.staging.create(&spec.staging).map_err(io_error)?;
     let source = spec.staging.join(spec.language.file_name());
     std::fs::write(&source, &spec.source).map_err(io_error)?;
     let compiled = compile_confined(
@@ -1315,7 +1337,7 @@ fn build(
         other => BuildError::Failed(other.to_string()),
     })?;
     let sha256 = sha256_file(&compiled.path).map_err(io_error)?;
-    std::fs::create_dir(&spec.artifact_dir).map_err(io_error)?;
+    spec.ownership.artifact.create(&spec.artifact_dir).map_err(io_error)?;
     let name = compiled
         .path
         .file_name()
@@ -1339,10 +1361,10 @@ fn build(
 }
 
 fn build_thread(spec: Build) {
-    let staging = Staging::new(spec.staging.clone());
+    let _staging = Staging(&spec);
     let result = build(&spec);
     // Success, failure, timeout and cancellation all end here.
-    let cleanup = staging.close().err();
+    let cleanup = spec.ownership.staging.remove(&spec.staging).err();
     let event = match result {
         Ok((worker, io, sha256, compile, launch)) => DeployEvent::Ready {
             id: spec.id,
@@ -1354,7 +1376,7 @@ fn build_thread(spec: Build) {
             launch,
         },
         Err(BuildError::Cancelled) => {
-            let _ = remove_retry(&spec.artifact_dir);
+            let cleanup = spec.ownership.artifact.remove(&spec.artifact_dir).err().or(cleanup);
             DeployEvent::Cancelled {
                 id: spec.id,
                 generation: spec.generation,
@@ -1362,7 +1384,7 @@ fn build_thread(spec: Build) {
             }
         }
         Err(BuildError::Failed(reason)) => {
-            let _ = remove_retry(&spec.artifact_dir);
+            let cleanup = spec.ownership.artifact.remove(&spec.artifact_dir).err().or(cleanup);
             DeployEvent::Failed {
                 id: spec.id,
                 generation: spec.generation,
@@ -1429,6 +1451,7 @@ struct Call {
 }
 
 struct Version {
+    ownership: Arc<Ownership>,
     id: SubmissionId,
     generation: u64,
     language: Language,
@@ -1686,7 +1709,9 @@ impl Deployer {
             .ok_or(Reject::RevisionSpaceExhausted)?;
         let id = SubmissionId(self.next_id);
         let staging = self.staging_dir(id);
+        let ownership = Arc::new(Ownership::default());
         let spec = Build {
+            ownership: ownership.clone(),
             id,
             generation: 1,
             language,
@@ -1713,6 +1738,7 @@ impl Deployer {
         self.versions.insert(
             id,
             Version {
+                ownership,
                 id,
                 generation: 1,
                 language,
@@ -2746,7 +2772,7 @@ impl Deployer {
     }
 
     fn reclaim(&mut self, k: &mut Kernel, id: SubmissionId) -> bool {
-        let dirs = [self.artifact_dir(id), self.staging_dir(id)];
+        let artifact_dir = self.artifact_dir(id);
         {
             let Some(v) = self.versions.get_mut(&id) else {
                 return false;
@@ -2764,13 +2790,8 @@ impl Deployer {
         // Isolated calls hold no turn, so they never block reclamation, but
         // anything still queued in the kernel must be failed.
         self.drain_queue(k, id);
-        let mut failure = None;
-        for dir in dirs {
-            if let Err(path) = remove_retry(&dir) {
-                failure = Some(path);
-            }
-        }
-        if let Some(path) = failure {
+        let v = self.versions.get(&id).expect("checked");
+        if let Err(path) = v.ownership.artifact.remove(&artifact_dir) {
             self.reports.push(Report::CleanupFailed { id, path });
             return false;
         }

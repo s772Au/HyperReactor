@@ -1615,3 +1615,46 @@ fn main() {
     drop(rig);
     cleanup(&dir);
 }
+
+#[test]
+fn failed_build_and_retirement_leave_foreign_directories_intact() {
+    let dir = root("occupied");
+    let mut rig = Rig::new(&dir, DeployPolicy::default());
+    let expected = SubmissionId(10_000);
+    let temp = rig.d.staging_dir(expected);
+    let artifact = rig.d.artifact_dir(expected);
+    for path in [&temp, &artifact] {
+        std::fs::create_dir(path).unwrap();
+        std::fs::write(path.join("marker"), b"prior deployment").unwrap();
+    }
+    let id = rig.d.submit(THRESHOLD, "rust", limits(1), TrustLevel::Trusted).unwrap();
+    assert_eq!(id, expected);
+    assert_eq!(rig.d.wait(id, BUILD).unwrap().phase, Phase::Failed);
+    assert!(rig.d.retire(&mut rig.k, id));
+    for path in [temp, artifact] {
+        assert_eq!(std::fs::read(path.join("marker")).unwrap(), b"prior deployment");
+    }
+    drop(rig);
+    cleanup(&dir);
+}
+
+#[test]
+#[ignore = "builds a reviewed Windows worker"]
+fn occupied_artifact_and_reused_staging_survive_cleanup() {
+    let dir = root("artifact-conflict");
+    let mut rig = Rig::new(&dir, DeployPolicy::default());
+    let expected = SubmissionId(10_000);
+    let artifact = rig.d.artifact_dir(expected);
+    std::fs::create_dir(&artifact).unwrap();
+    std::fs::write(artifact.join("marker"), b"original").unwrap();
+    let id = rig.d.submit(THRESHOLD, "rust", limits(1), TrustLevel::Trusted).unwrap();
+    assert_eq!(rig.d.wait(id, BUILD).unwrap().phase, Phase::Failed);
+    let temp = rig.d.staging_dir(id);
+    std::fs::create_dir(&temp).unwrap();
+    std::fs::write(temp.join("marker"), b"new owner").unwrap();
+    assert!(rig.d.retire(&mut rig.k, id));
+    assert_eq!(std::fs::read(artifact.join("marker")).unwrap(), b"original");
+    assert_eq!(std::fs::read(temp.join("marker")).unwrap(), b"new owner");
+    drop(rig);
+    cleanup(&dir);
+}

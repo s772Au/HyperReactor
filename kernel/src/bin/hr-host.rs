@@ -882,11 +882,8 @@ mod managed_host {
             _ => Runtime::TrustedLowIntegrity,
         };
         let root = super::resolve(base, &managed.root);
-        // A second deployment into the same root fails inside the deployer:
-        // it creates the artifact directory of the version it builds, and the
-        // directory an earlier run left behind is still there. Its failure
-        // path then deletes that directory, so the earlier artifact is lost
-        // as well. Say so before anything is submitted.
+        // Report an existing artifact early. The deployer independently
+        // requires fresh directories, including for direct API callers.
         let artifact = root.join(format!("v{}", managed.id_base));
         if artifact.exists() {
             return Err(ConfigError::new(
