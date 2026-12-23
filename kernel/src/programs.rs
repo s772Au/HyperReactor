@@ -38,6 +38,7 @@ pub(crate) struct Program {
     /// round is fired. `install_program` defaults it to 1.
     pub(crate) version: u64,
     pub(crate) dedicated: bool,
+    pub(crate) managed_roi: bool,
     pending: VecDeque<Invocation>,
     running: Vec<(Handle, u64, Target, Policy)>,
 }
@@ -88,6 +89,7 @@ impl Kernel {
                 entries: Vec::new(),
                 version: 1,
                 dedicated: false,
+                managed_roi: false,
                 pending: VecDeque::new(),
                 running: Vec::new(),
             },

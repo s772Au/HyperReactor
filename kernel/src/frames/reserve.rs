@@ -9,6 +9,16 @@ use std::{
     thread,
 };
 
+const MAX_PAGES: usize = 64;
+const MAX_PAGE_BYTES: usize = 64 * 1024 * 1024;
+const MAX_TOTAL_BYTES: usize = 128 * 1024 * 1024;
+
+fn page_size(region: Roi) -> Option<usize> {
+    let (w, h) = region.dimensions();
+    (w as usize).checked_mul(h as usize)?.checked_mul(4)
+        .filter(|&n| n <= MAX_PAGE_BYTES)
+}
+
 enum Job {
     Fill(usize),
     Dispose(Crops),
@@ -28,20 +38,32 @@ pub struct RoiReserve {
     hits: AtomicUsize,
 }
 impl RoiReserve {
+    /// Best-effort startup hints. An oversized feed must not prevent
+    /// smaller exact crops from using the remaining inventory.
+    pub fn from_hints(regions: impl IntoIterator<Item = Roi>) -> io::Result<Option<Arc<Self>>> {
+        let mut budget = MAX_TOTAL_BYTES;
+        let selected: Vec<_> = regions.into_iter().filter(|&region| {
+            let Some(remaining) = page_size(region).and_then(|n| budget.checked_sub(n)) else {
+                return false;
+            };
+            budget = remaining;
+            true
+        }).take(MAX_PAGES).collect();
+        if selected.is_empty() {
+            return Ok(None);
+        }
+        Self::start(&selected).map(Some)
+    }
+
     /// One inventory item per requested rectangle, including repeated sizes.
     pub fn start(regions: &[Roi]) -> io::Result<Arc<Self>> {
-        if regions.is_empty() || regions.len() > 64 {
+        if regions.is_empty() || regions.len() > MAX_PAGES {
             return Err(io::ErrorKind::InvalidInput.into());
         }
-        let mut budget = 128usize * 1024 * 1024;
+        let mut budget = MAX_TOTAL_BYTES;
         let mut sizes = Vec::new();
         for region in regions {
-            let (w, h) = region.dimensions();
-            let len = (w as usize)
-                .checked_mul(h as usize)
-                .and_then(|n| n.checked_mul(4))
-                .filter(|&n| n <= 64 * 1024 * 1024)
-                .ok_or(io::ErrorKind::InvalidInput)?;
+            let len = page_size(*region).ok_or(io::ErrorKind::InvalidInput)?;
             budget = budget
                 .checked_sub(len)
                 .ok_or(io::ErrorKind::QuotaExceeded)?;
@@ -136,4 +158,20 @@ impl RoiReserve {
         let mut owed = self.state.owed.lock().unwrap();
         self.flush(&mut owed);
     }
+}
+
+#[test]
+fn oversize_hints_do_not_disable_the_next_small_crop() {
+    let huge = Roi::new(0, 0, 8192, 8192).unwrap();
+    let small = Roi::new(0, 0, 2, 3).unwrap();
+    assert!(RoiReserve::from_hints([huge]).unwrap().is_none());
+    assert!(RoiReserve::start(&[huge, small]).is_err());
+    let pool = RoiReserve::from_hints([huge, small]).unwrap().unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while pool.ready() == 0 {
+        assert!(std::time::Instant::now() < deadline);
+        thread::yield_now();
+    }
+    assert!(pool.take(24).is_some());
+    assert_eq!(pool.hits(), 1);
 }

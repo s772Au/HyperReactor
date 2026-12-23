@@ -1,6 +1,10 @@
 //! Single producer, immutable BGRA snapshots. Only the host owns the pool.
 use crate::{Kernel, Rights, Turn, roi::Roi};
 mod reserve;
+#[cfg(windows)]
+mod program_roi;
+#[cfg(windows)]
+pub(crate) use program_roi::ProgramMappings;
 pub use reserve::RoiReserve;
 use std::{
     io,
@@ -418,6 +422,27 @@ mod win {
                 .ok_or(io::ErrorKind::PermissionDenied)?;
             self.duplicate_frame(worker, id, tile)
         }
+        pub(crate) fn grant_managed_roi(
+            &self,
+            turn: &mut Turn,
+            worker: &IsolatedWorker,
+            mappings: &mut ProgramMappings,
+        ) -> io::Result<RemoteFrame> {
+            let Some((source, region)) = self.program_frame(turn) else {
+                return self.grant_received_roi(turn, worker);
+            };
+            let denied = io::ErrorKind::PermissionDenied;
+            let id = turn.target().program_id().ok_or(denied)?;
+            if !worker.matches(self.id, id) {
+                return Err(denied.into());
+            }
+            let frame = mappings.get(&source, region.ok_or(denied)?)?;
+            if !self.can_execute(turn) {
+                return Err(denied.into());
+            }
+            self.duplicate_frame(worker, id, &frame)
+        }
+
         pub fn grant_received_roi(
             &self,
             t: &mut Turn,

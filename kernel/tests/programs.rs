@@ -173,7 +173,10 @@ fn deploy_trusted_sources() {
     for (language, source) in [
         (
             Language::Rust,
-            include_str!("../examples/workers/threshold.rs"),
+            concat!(
+                "const _: () = assert!(option_env!(\"CARGO_MANIFEST_DIR\").is_none());\n",
+                include_str!("../examples/workers/threshold.rs")
+            ),
         ),
         (
             Language::Cpp,

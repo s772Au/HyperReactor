@@ -11,14 +11,13 @@
 //!   rollback, retention, crash recovery, a per-call watchdog and quotas.
 //!
 //! Untrusted source is rejected. No isolation scheme for unreviewed code has
-//! been verified on this host and the compiler runs with host privileges, so
+//! been verified on this host. The confined compiler still has user read access, so
 //! there is deliberately no path that accepts it.
 use crate::{
     Decision, Kernel, Turn,
     isolation::IsolatedWorker,
     native::{
-        Artifact, CompileError, CompileLimits, Language, compile_async, compile_constrained, hex,
-        sha256_file,
+        Artifact, CompileError, CompileLimits, Language, compile_confined, hex, sha256_file,
     },
     programs::Limits,
 };
@@ -138,9 +137,14 @@ pub fn prepare_trusted(
                 Language::Cpp => "main.cpp",
             });
             std::fs::write(&file, sub.source)?;
-            let artifact = compile_async(sub.language, &file, &dir.join("build"))?
-                .join()
-                .map_err(|_| io::Error::other("compiler thread failed"))??;
+            let artifact = compile_confined(
+                sub.language,
+                &file,
+                &dir.join("build"),
+                &CompileLimits::default(),
+                &std::sync::atomic::AtomicBool::new(false),
+            )
+            .map_err(io::Error::other)?;
             let start = Instant::now();
             let mut worker = match runtime {
                 Runtime::AppContainer => artifact.isolated()?,
@@ -1299,7 +1303,7 @@ fn build(
     std::fs::create_dir(&spec.staging).map_err(io_error)?;
     let source = spec.staging.join(spec.language.file_name());
     std::fs::write(&source, &spec.source).map_err(io_error)?;
-    let compiled = compile_constrained(
+    let compiled = compile_confined(
         spec.language,
         &source,
         &spec.staging,
@@ -1412,6 +1416,7 @@ fn relaunch_thread(spec: Relaunch) {
 
 struct Call {
     id: CallId,
+    roi: Option<crate::frames::RemoteFrame>,
     /// `None` once the call was isolated. The entry stays in the queue so the
     /// worker's late reply is consumed by this call and not by the next one.
     turn: Option<Turn>,
@@ -1475,6 +1480,8 @@ pub struct Deployer {
     events_tx: Sender<DeployEvent>,
     reports: Vec<Report>,
     next_call: u64,
+    roi_protocol: bool,
+    mappings: crate::frames::ProgramMappings,
     kernel_id: Option<u64>,
     /// Host-owned event reference of the invocation the last `next*` call
     /// released, so a host-side runner can find the round it belongs to.
@@ -1482,6 +1489,19 @@ pub struct Deployer {
 }
 
 impl Deployer {
+    /// Opt a trusted worker into the ROI1 line protocol. A worker must
+    /// unmap and close the read-only handle before returning its ticket.
+    pub fn with_roi_protocol(mut self) -> Self {
+        self.roi_protocol = true;
+        self
+    }
+
+    /// Supply an asynchronous inventory for pinned program crops. This
+    /// does not authorize any source, receiver or rectangle.
+    pub fn set_roi_reserve(&mut self, reserve: Option<Arc<crate::frames::RoiReserve>>) {
+        self.mappings.reserve = reserve;
+    }
+
     /// `id_base` is the first kernel revision id of this deployment. The host
     /// picks a range that does not collide with its own program ids.
     pub fn new(
@@ -1507,6 +1527,8 @@ impl Deployer {
             events_tx,
             reports: Vec::new(),
             next_call: 1,
+            roi_protocol: false,
+            mappings: Default::default(),
             kernel_id: None,
             last_event: None,
         })
@@ -1648,7 +1670,13 @@ impl Deployer {
             id,
             generation: 1,
             language,
-            source: source.to_owned(),
+            source: if self.roi_protocol && matches!(language, Language::Rust) {
+                // Trusted ABI shim, never part of the submitted source. Keep
+                // dependency validation identical for ordinary and ROI workers.
+                format!("{source}\n{}", include_str!("managed_roi.rs"))
+            } else {
+                source.to_owned()
+            },
             staging: staging.clone(),
             artifact_dir: self.artifact_dir(id),
             runtime: self.runtime,
@@ -1918,6 +1946,7 @@ impl Deployer {
         if !k.install_program(id.0, v.limits) {
             return Err(());
         }
+        k.programs.get_mut(&id.0).ok_or(())?.managed_roi = self.roi_protocol;
         v.installed = true;
         if let Some(worker) = v.worker.as_mut() {
             worker.identify(k.id, id.0);
@@ -2099,20 +2128,68 @@ impl Deployer {
             {
                 continue;
             }
-            let Some(item) = k.next_program(id.0, now, &mut cancelled) else {
+            let Some(mut item) = k.next_program(id.0, now, &mut cancelled) else {
                 if v.phase == Phase::Draining && !has_live_calls(v) {
                     v.phase = Phase::Ready;
                 }
                 continue;
             };
-            let line = encode(&item.turn, item.event);
+            let mut line = encode(&item.turn, item.event);
+            if line.contains(&b'\n')
+                || (self.roi_protocol && (line.contains(&b'\r') || line.starts_with(b"ROI1 ")))
+            {
+                k.fail(item.turn);
+                self.reports.push(Report::Fault {
+                    id,
+                    detail: "invalid request framing".into(),
+                });
+                continue;
+            }
+            let roi = if item.turn.has_frame_argument() {
+                let grant = v
+                    .worker
+                    .as_ref()
+                    .filter(|_| self.roi_protocol)
+                    .and_then(|worker| {
+                        k.grant_managed_roi(&mut item.turn, worker, &mut self.mappings).ok()
+                    });
+                let Some(grant) = grant else {
+                    k.fail(item.turn);
+                    // Only this invocation failed authorization. Reporting
+                    // a worker fault would abort unrelated host rounds.
+                    cancelled(item.event);
+                    continue;
+                };
+                let frame = grant.frame();
+                let bounds = frame.bounds();
+                let (x, y) = bounds.desktop(0, 0).expect("nonempty grant");
+                let (w, h) = bounds.dimensions();
+                let mut header = format!(
+                    "ROI1 {} {} {x} {y} {w} {h} {} {} ",
+                    grant.ticket(),
+                    grant.remote_handle(),
+                    frame.sequence(),
+                    frame.captured_us()
+                )
+                .into_bytes();
+                header.append(&mut line);
+                line = header;
+                Some(grant)
+            } else {
+                None
+            };
             let number = self.next_call;
-            if line.contains(&b'\n') || io.requests.try_send(line).is_err() {
+            if io.requests.try_send(line).is_err() {
                 k.fail(item.turn);
                 self.reports.push(Report::Fault {
                     id,
                     detail: "request line was rejected".into(),
                 });
+                if roi.is_some() {
+                    // The duplicated handle is already in this worker.
+                    self.stop(k, id);
+                    return None;
+                }
                 continue;
             }
             io.queued.fetch_add(1, Ordering::AcqRel);
@@ -2120,6 +2197,7 @@ impl Deployer {
             self.last_event = Some(item.event);
             v.calls.push_back(Call {
                 id: CallId(number),
+                roi,
                 turn: Some(item.turn),
                 sent_at: Instant::now(),
                 isolated_at: None,
@@ -2331,6 +2409,36 @@ impl Deployer {
             });
             self.stop(k, id);
             return;
+        };
+        if call.roi.is_some() && call.turn.as_ref().is_some_and(Turn::cancelled) {
+            k.fail(call.turn.take().expect("checked above"));
+            self.reports.push(Report::CallIsolated {
+                id,
+                call: call.id,
+                reason: IsolateReason::Revoked,
+            });
+        }
+        let line = if let Some(grant) = call.roi.take() {
+            let ack = format!("ROI1 {} ", grant.ticket());
+            let ticket = grant.ticket();
+            let Some(payload) = line.strip_prefix(ack.as_bytes()).filter(|_| {
+                v.worker
+                    .as_ref()
+                    .is_some_and(|worker| grant.acknowledge(worker, ticket))
+            }) else {
+                if let Some(turn) = call.turn.take() {
+                    k.fail(turn);
+                }
+                self.reports.push(Report::Fault {
+                    id,
+                    detail: "invalid ROI acknowledgement".into(),
+                });
+                self.stop(k, id);
+                return;
+            };
+            payload.to_vec()
+        } else {
+            line
         };
         let Some(mut turn) = call.turn.take() else {
             self.reports.push(Report::LateReply { id, call: call.id });

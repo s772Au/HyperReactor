@@ -63,6 +63,7 @@ const IN_PROCESS_CANCEL_GRACE_US: u64 = 100_000;
 /// bytes is cheap. The pin cannot be serialized or used by another round.
 #[derive(Clone)]
 pub struct FramePin {
+    explicit_roi: bool,
     source: Handle,
     round: RoundId,
     frame: Arc<StoredFrame>,
@@ -324,7 +325,7 @@ impl ProgramCtx {
         {
             return None;
         }
-        Some(FramePin { source: self.source, round: self.round, frame })
+        Some(FramePin { explicit_roi: roi.is_some(), source: self.source, round: self.round, frame })
     }
 
     /// Delegate a pin for this call only. No VIEW right is transferred.
@@ -1413,13 +1414,13 @@ impl InProcRunner {
             | ProgramRequest::ForwardFrame { call, to, .. } => {
                 let model = host.model_configured();
                 let outcome = running.turn.as_mut().filter(|_| accepting).and_then(|turn| {
-                    // Only a ProgramCtx entry can consume the attached
-                    // pixels. Do not silently drop them on another runner.
+                    // Require a pixel consumer registered by the host. A JSON
+                    // program declaration alone cannot enable handle transfer.
                     if !matches!(&request, ProgramRequest::Call { .. }) {
                         let target = host.kernel().config(to)?.target.program.as_ref()?;
-                        let spec = host.programs().get(target.id)?;
-                        if !spec.entries.iter().any(|entry| entry.name == target.function
-                            && matches!(entry.body, Body::Thread(_)))
+                        let managed = host.kernel().programs.get(&target.id)?.managed_roi;
+                        if !managed && !host.programs().get(target.id)?.entries.iter().any(|entry|
+                            entry.name == target.function && matches!(entry.body, Body::Thread(_)))
                         {
                             return None;
                         }
@@ -1430,7 +1431,9 @@ impl InProcRunner {
                             if pin.source != running.source || pin.round != running.round {
                                 return None;
                             }
+                            let bounds = pin.frame.geometry;
                             let resource = host.kernel().program_frame_ref(turn, pin.frame)?;
+                            let resource = if pin.explicit_roi { resource.restrict(bounds)? } else { resource };
                             CallArgs::from((args, resource))
                         }
                         ProgramRequest::ForwardFrame { args, roi, .. } => {
