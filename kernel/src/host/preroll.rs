@@ -4039,9 +4039,14 @@ mod tests {
         assert_eq!(result.images.len(), 2);
         assert_eq!(result.images[0].width, 64, "raw image first in configured order");
         assert_eq!(result.images[1].width, 64, "flow image second");
-        assert_eq!(result.ready.len(), 2, "both formats have a ready block when the report exists");
-        assert_eq!(result.ready[0].key().format.as_str(), "raw");
-        assert_eq!(result.ready[1].key().format.as_str(), "flow");
+        #[cfg(feature = "browser-host")]
+        {
+            assert_eq!(result.ready.len(), 2, "both formats have a ready block when the report exists");
+            assert_eq!(result.ready[0].key().format.as_str(), "raw");
+            assert_eq!(result.ready[1].key().format.as_str(), "flow");
+        }
+        #[cfg(not(feature = "browser-host"))]
+        assert!(result.ready.is_empty(), "no JPEG URL without the browser codec");
         assert_eq!(result.frames, vec![1, 2]);
         assert!(result.encoded_on == "hr-encode-0" || result.encoded_on == "hr-encode-1", "merged on a pool worker: {}", result.encoded_on);
     }

@@ -6,6 +6,7 @@ pub mod change;
 pub mod checkpoint;
 #[cfg(feature = "browser-host")]
 pub mod browser;
+pub mod content_class;
 pub mod contract;
 pub mod entries;
 pub mod executor;

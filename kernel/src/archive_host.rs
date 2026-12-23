@@ -564,41 +564,7 @@ fn temp_archive_pid(base: &str) -> Option<u32> {
         .ok()
 }
 
-/// Whether a process id still names a live process. `None` means the platform
-/// could not answer, in which case a leftover is kept instead of guessed at.
-#[cfg(windows)]
-pub(crate) fn process_alive(pid: u32) -> Option<bool> {
-    use windows_sys::Win32::Foundation::{
-        CloseHandle, ERROR_INVALID_PARAMETER, GetLastError, STILL_ACTIVE,
-    };
-    use windows_sys::Win32::System::Threading::{
-        GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
-    };
-    // SAFETY: plain Win32 query calls; the handle is closed on every path that
-    // opened one and the out-pointer is a valid local.
-    unsafe {
-        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
-        if handle.is_null() {
-            return Some(GetLastError() != ERROR_INVALID_PARAMETER);
-        }
-        let mut code = 0u32;
-        let ok = GetExitCodeProcess(handle, &mut code);
-        CloseHandle(handle);
-        if ok == 0 {
-            return None;
-        }
-        Some(code == STILL_ACTIVE as u32)
-    }
-}
-
-#[cfg(not(windows))]
-pub(crate) fn process_alive(pid: u32) -> Option<bool> {
-    let proc = std::path::Path::new("/proc");
-    if !proc.is_dir() {
-        return None;
-    }
-    Some(proc.join(pid.to_string()).exists())
-}
+use crate::checkpoint::process_alive;
 
 /// Sweep host-private temporary archives in the process temp directory that
 /// belong to processes that no longer exist. Called before every new

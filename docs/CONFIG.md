@@ -1,5 +1,7 @@
 # 宿主配置（hr-host）
 
+默认构建启用浏览器、SQLite 和网络传输。嵌入式使用可通过 `cargo build --locked --manifest-path kernel/Cargo.toml --no-default-features` 构建精简内核和宿主。该组合保留内存中的 Trigger、程序调度和权限检查，不创建临时 SQLite 归档。配置中不要指定归档路径、归档模式、持久检查点或 SQL Program。需要归档但不需要浏览器时可追加 `--features sqlite`。没有浏览器编解码器时，预卷仍可生成原始像素结果，不生成 JPEG 请求地址。
+
 本文是 `hr-host` 配置文件格式的说明。宿主进程读一个 JSON 文档，装配内核、设备适配器、模型传输、程序、面板与事件落盘，登记配置里的 Trigger，然后运行宿主循环。宿主循环本身见 `docs/HOST.md`；Trigger 契约字段见 `docs/CONTRACT.md`；安全策略见 `docs/SECURITY.md`。
 
 `capture.change.*` 只配置 frame_change 本地 watcher 的采样资源上限，不是模型请求频率字段；算法/权限/锚点语义见 [CHANGE.md](CHANGE.md)。实现位置：`kernel/src/host/config.rs`（类型、字段表、校验）与 `kernel/src/bin/hr-host.rs`（进程）。本文的字段表与实现里的 `FIELDS` 表由测试 `kernel/tests/host_process.rs::the_field_table_matches_the_document` 逐行核对，本文两个完整示例由 `the_documented_examples_are_valid` 解析并校验。

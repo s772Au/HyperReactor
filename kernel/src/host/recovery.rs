@@ -263,7 +263,7 @@ fn validate_p05_credentials(
     let Some(classes) = &harness.classes else { return Ok(()); };
     let identities = host.archive_identities.as_ref().expect("both sides presence checked");
     use std::collections::BTreeMap;
-    let mut archive: BTreeMap<String, (u8, crate::history::ContentClass)> = BTreeMap::new();
+    let mut archive: BTreeMap<String, (u8, crate::content_class::ContentClass)> = BTreeMap::new();
     for entry in identities {
         let id = crate::harness::id(handle(&entry.handle));
         if archive.insert(id.clone(), (entry.clearance, entry.content_classes)).is_some() {
@@ -290,7 +290,7 @@ fn validate_p05_credentials(
         match archive.get(id) {
             Some((_, archive_classes)) if archive_classes == content => {}
             Some((_, archive_classes)) => return Err(format!("P05 content_classes mismatch for {id}: Harness {:?}, Archive {:?}", content.bits(), archive_classes.bits())),
-            None if *content == crate::history::ContentClass::NONE => {}
+            None if *content == crate::content_class::ContentClass::NONE => {}
             None => return Err(format!("P05 content_classes for {id} has no Archive identity")),
         }
     }
