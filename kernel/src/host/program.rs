@@ -1994,7 +1994,7 @@ impl ProgramRunner for ManagedRunner {
         let mut cancelled = Vec::new();
         if let Some(call) = self
             .deployer
-            .next(host.kernel_mut(), now, |event| cancelled.push(event))
+            .next_from_host(host, now, |event| cancelled.push(event))
         {
             // A trigger that asked for an exclusive instance gets one: after
             // this, revoking RUN terminates the process. As in the formal

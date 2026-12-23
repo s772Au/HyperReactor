@@ -232,6 +232,57 @@ impl Kernel {
         })
     }
 
+    #[cfg(windows)]
+    pub(crate) fn attach_managed_input(
+        &mut self,
+        turn: &mut Turn,
+        frame: std::sync::Arc<crate::media::frame::StoredFrame>,
+        scene: u64,
+        now: u64,
+    ) -> Option<()> {
+        if !self.can_execute(turn) || !self.permits(turn.source, Rights::VIEW)
+            || turn.has_frame_argument() || frame.scene != scene
+            || frame.geometry.dimensions() != (frame.width, frame.height)
+        {
+            return None;
+        }
+        let [feed] = turn.config()?.capture.feeds.as_slice() else { return None };
+        let max_age = feed.window.latest.as_ref()?.max_age_ms.saturating_mul(1000);
+        let b = feed.roi?;
+        let region = Roi::new(b.x, b.y, b.w, b.h)?;
+        if now.checked_sub(frame.captured_us)? > max_age || !frame.geometry.contains(region) {
+            return None;
+        }
+        // Browser capture delivers JPEG. Decode only a 1:1 capture of
+        // precisely this feed, never a larger encoded desktop on the lane.
+        let frame = if frame.encoded {
+            if frame.geometry != region {
+                return None;
+            }
+            let pixels = crate::media::codec::rgba8(&frame).ok()?.into_owned();
+            std::sync::Arc::new(crate::media::frame::StoredFrame {
+                pixels, encoded: false, ..(*frame).clone()
+            })
+        } else {
+            frame
+        };
+        let root = self.slots[turn.source.slot].frame_authority.get_or_insert_default().clone();
+        turn.cancellation = Some(Cancellation::linked(
+            turn.cancellation.take().into_iter().chain([root]),
+        ));
+        let message = turn.signal.get_or_insert_with(|| Box::new(Message {
+            from: None, args: Value::Null, resource: None, tiles: Vec::new(), tx: None,
+        }));
+        message.resource = Some(ResourceRef {
+            issuer: turn.source,
+            sequence: turn.sequence,
+            frame: FrameBody::Program(frame),
+            region: Some(region),
+            origin: ResourceOrigin::Pinned,
+        });
+        Some(())
+    }
+
     /// The program runner verifies that this immutable snapshot was
     /// returned by the current invocation's authorized read. call() checks
     /// live rights, route, generation and delegation ancestry as usual.

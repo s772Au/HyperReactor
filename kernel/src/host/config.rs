@@ -501,6 +501,13 @@ pub struct SqlProgramConfig {
     pub nodes: Option<Vec<i64>>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RelayGrant {
+    pub from: String,
+    pub to: String,
+}
+
 /// Out-of-process program deployment. The compiler is not sandboxed, so only
 /// host-reviewed sources are ever submitted.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -512,6 +519,8 @@ pub struct ManagedConfig {
     pub roi_protocol: bool,
     pub roi_tiles: bool,
     pub roi_relay: bool,
+    pub roi_inputs: Vec<String>,
+    pub relay_grants: Vec<RelayGrant>,
     /// Directory that holds staging and artifact directories.
     pub root: String,
     /// First kernel revision id of this deployment.
@@ -530,6 +539,8 @@ impl Default for ManagedConfig {
             roi_protocol: false,
             roi_tiles: false,
             roi_relay: false,
+            roi_inputs: Vec::new(),
+            relay_grants: Vec::new(),
             root: "target/managed".to_owned(),
             id_base: 1 << 32,
             runtime: "trusted_low_integrity".to_owned(),
@@ -1371,6 +1382,10 @@ pub static FIELDS: &[FieldDoc] = &[
     field("programs.managed", Kind::NullableObject, "null", "托管（进程外）程序部署"),
     field("programs.managed.root", Kind::String, "\"target/managed\"", "部署根目录，存放暂存与产物目录"),
     field("programs.managed.id_base", Kind::Uint, "4294967296", "托管程序的内核版本号，Trigger 的 `target.program.id` 写它"),
+    field("programs.managed.roi_inputs", Kind::StringArray, "[]", "按单个显式 ROI 的 latest 窗口接收帧的托管 Trigger ID"),
+    field("programs.managed.relay_grants", Kind::Array, "[]", "托管转委托调用授权，每项为来源和目标 Trigger ID"),
+    field("programs.managed.relay_grants[].from", Kind::String, "—", "转委托来源 Trigger ID"),
+    field("programs.managed.relay_grants[].to", Kind::String, "—", "转委托目标 Trigger ID"),
     field("programs.managed.roi_relay", Kind::Bool, "false", "允许 ROI 回执转委托，需同时启用 roi_protocol"),
     field("programs.managed.roi_tiles", Kind::Bool, "false", "允许 ROI2 多图块交付，需同时启用 roi_protocol"),
     field("programs.managed.roi_protocol", Kind::Bool, "false", "启用受信工作进程的 ROI1 只读映射协议"),
@@ -1951,6 +1966,33 @@ impl HostConfig {
         self.check_checkpoint(&mut errors);
         self.check_budget(&mut errors);
         let triggers = self.plan_triggers(now_us, model.as_ref(), &model_routes, &programs, &mut errors);
+        if let Some(managed) = &self.programs.managed {
+            let find = |id: &str| triggers.iter().find(|t| t.managed && t.id == id);
+            for (i, id) in managed.roi_inputs.iter().enumerate() {
+                let valid = managed.roi_protocol && find(id).is_some_and(|source| {
+                    source.rights.contains(Rights::VIEW)
+                        && matches!(source.config.capture.feeds.as_slice(), [feed]
+                            if feed.roi.is_some() && feed.window.latest.is_some())
+                });
+                if !valid {
+                    errors.push(ConfigError::new(format!("programs.managed.roi_inputs[{i}]"),
+                        "requires roi_protocol and a Managed Trigger with VIEW and one explicit latest ROI"));
+                }
+            }
+            for (i, RelayGrant { from, to }) in managed.relay_grants.iter().enumerate() {
+                let valid = managed.roi_relay && from != to
+                    && find(from).is_some_and(|t| t.rights.contains(Rights::SIGNAL | Rights::DELEGATE_FRAME))
+                    && find(to).is_some_and(|t| {
+                        t.config.source.kind == crate::contract::config::SourceKind::Signal
+                            && t.config.source.signal.as_ref()
+                                .is_some_and(|s| s.name.is_empty() || s.name == "*")
+                    });
+                if !valid {
+                    errors.push(ConfigError::new(format!("programs.managed.relay_grants[{i}]"),
+                        "requires roi_relay, a Managed sender with SIGNAL and DELEGATE_FRAME and a distinct callable Managed signal target"));
+                }
+            }
+        }
         if errors.is_empty() {
             Ok(Resolved {
                 triggers,
@@ -3496,6 +3538,16 @@ mod tests {
                 .any(|error| error.path == "programs.managed.roi_protocol"));
             source["programs"]["managed"]["roi_protocol"] = true.into();
             assert!(parse(&source.to_string()).resolve(0).is_ok());
+        }
+        let mut denied: serde_json::Value = serde_json::from_str(&shared).unwrap();
+        let m = &mut denied["programs"]["managed"];
+        m["roi_protocol"] = true.into();
+        m["roi_relay"] = true.into();
+        m["roi_inputs"] = serde_json::json!(["T1", "T99"]);
+        m["relay_grants"] = serde_json::json!([{"from":"T1","to":"T2"}, {"from":"T1","to":"T1"}]);
+        let errors = parse(&denied.to_string()).resolve(0).unwrap_err();
+        for field in ["roi_inputs[0]", "roi_inputs[1]", "relay_grants[0]", "relay_grants[1]"] {
+            assert!(errors.iter().any(|e| e.path == format!("programs.managed.{field}")));
         }
         let mut independent: serde_json::Value = serde_json::from_str(&shared).unwrap();
         independent["programs"]["managed"]["max_workers"] = 2.into();

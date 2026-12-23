@@ -668,6 +668,7 @@ struct Registrar {
     plan: Vec<PlannedTrigger>,
     handles: BTreeMap<String, Handle>,
     granted: BTreeSet<(usize, usize)>,
+    relay_grants: Vec<[String; 2]>,
 }
 
 /// Shared by the host loop and the managed runner.
@@ -678,11 +679,12 @@ fn registrar(shared: &SharedRegistrar) -> std::sync::MutexGuard<'_, Registrar> {
 }
 
 impl Registrar {
-    fn new(plan: Vec<PlannedTrigger>) -> SharedRegistrar {
+    fn new(plan: Vec<PlannedTrigger>, relay_grants: Vec<[String; 2]>) -> SharedRegistrar {
         Arc::new(Mutex::new(Self {
             plan,
             handles: BTreeMap::new(),
             granted: BTreeSet::new(),
+            relay_grants,
         }))
     }
 
@@ -699,6 +701,19 @@ impl Registrar {
 
     /// Issue every grant whose holder and target are registered.
     fn grants(&mut self, host: &mut Host, now: u64, errors: &mut Vec<ConfigError>) {
+        // Consume each operator grant once. A later registration must never
+        // re-enable a grant revoked after startup.
+        self.relay_grants.retain(|[from, to]| {
+            let (Some(&holder), Some(&recipient)) = (self.handles.get(from), self.handles.get(to)) else {
+                return true;
+            };
+            let granted = host.kernel().target(recipient)
+                .is_some_and(|entry| host.kernel_mut().set_call_grant(holder, entry, true));
+            if !granted {
+                errors.push(ConfigError::new("programs.managed.relay_grants", "function grant refused"));
+            }
+            false
+        });
         for trigger in &self.plan {
             for (position, grant) in trigger.grants.iter().enumerate() {
                 if self.granted.contains(&(trigger.index, position)) {
@@ -843,6 +858,9 @@ mod managed_host {
     pub struct ManagedHost {
         runner: ManagedRunner,
         registrar: SharedRegistrar,
+        inputs: Vec<String>,
+        routes: Vec<[String; 2]>,
+        registered: usize,
         /// Triggers by the program they wait for.
         pending: BTreeMap<u64, Vec<PlannedTrigger>>,
         activated: BTreeSet<u64>,
@@ -922,6 +940,7 @@ mod managed_host {
             .with_policy(policy);
         if managed.roi_protocol {
             deployer = deployer.with_roi_protocol();
+            deployer.configure_roi_routes(Vec::new(), Vec::new());
             if managed.roi_relay {
                 deployer = deployer.with_roi_relay();
             }
@@ -977,6 +996,9 @@ mod managed_host {
             ManagedHost {
                 runner: ManagedRunner::new(deployer),
                 registrar: shared,
+                inputs: managed.roi_inputs.clone(),
+                routes: managed.relay_grants.iter().map(|g| [g.from.clone(), g.to.clone()]).collect(),
+                registered: 0,
                 pending,
                 activated: BTreeSet::new(),
                 program: revision,
@@ -1196,6 +1218,20 @@ mod managed_host {
                     _ => {}
                 }
             }
+            // Registration order depends on compiler completion. Resolve
+            // config names only against the append-only startup registry.
+            if !self.inputs.is_empty() || !self.routes.is_empty() {
+                let plan = registrar(&self.registrar);
+                if plan.handles.len() != self.registered {
+                    let inputs = self.inputs.iter()
+                        .filter_map(|name| plan.handles.get(name).copied()).collect();
+                    let routes = self.routes.iter().filter_map(|[from, to]| {
+                        Some((*plan.handles.get(from)?, to.clone(), *plan.handles.get(to)?))
+                    }).collect();
+                    self.runner.deployer_mut().configure_roi_routes(inputs, routes);
+                    self.registered = plan.handles.len();
+                }
+            }
             self.adopt(host, now);
             // Dequeue one invocation and pump the deployer exactly once.
             // T04's `ManagedRunner::poll` pumps a second time and takes the
@@ -1205,7 +1241,7 @@ mod managed_host {
             let call = self
                 .runner
                 .deployer_mut()
-                .next(host.kernel_mut(), now, |event| dropped.push(event));
+                .next_from_host(host, now, |event| dropped.push(event));
             let dropped_count = dropped.len();
             // A stale invocation the lane skipped is named by its event
             // reference, not by its position: end exactly that round.
@@ -1843,7 +1879,9 @@ fn run(args: Args) -> i32 {
 
     // From here on every early return drops `started`, which closes the
     // device, the panel and the sink.
-    let shared = Registrar::new(resolved.triggers);
+    let relay_grants = config.programs.managed.as_ref()
+        .map(|managed| managed.relay_grants.iter().map(|g| [g.from.clone(), g.to.clone()]).collect()).unwrap_or_default();
+    let shared = Registrar::new(resolved.triggers, relay_grants);
     let mut managed_state: Vec<Arc<ManagedState>> = Vec::new();
     let mut runners: Vec<Box<dyn ProgramRunner>> = Vec::new();
     if config.programs.managed.is_some() {

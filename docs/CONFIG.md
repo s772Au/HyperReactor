@@ -99,6 +99,10 @@ hr-host --config <path> [--headless|--headed] [--panel-port N] [--self-test]
 | `programs.managed` | object|null | `null` | 托管（进程外）程序部署 |
 | `programs.managed.root` | string | `"target/managed"` | 部署根目录，存放暂存与产物目录 |
 | `programs.managed.id_base` | uint | `4294967296` | 托管程序的内核版本号，Trigger 的 `target.program.id` 写它 |
+| `programs.managed.roi_inputs` | string[] | `[]` | 按单个显式 ROI 的 latest 窗口接收帧的托管 Trigger ID |
+| `programs.managed.relay_grants` | array | `[]` | 托管转委托调用授权，每项为来源和目标 Trigger ID |
+| `programs.managed.relay_grants[].from` | string | `—` | 转委托来源 Trigger ID |
+| `programs.managed.relay_grants[].to` | string | `—` | 转委托目标 Trigger ID |
 | `programs.managed.roi_relay` | bool | `false` | 允许 ROI 回执转委托，需同时启用 roi_protocol |
 | `programs.managed.roi_tiles` | bool | `false` | 允许 ROI2 多图块交付，需同时启用 roi_protocol |
 | `programs.managed.roi_protocol` | bool | `false` | 启用受信工作进程的 ROI1 只读映射协议 |
@@ -200,10 +204,12 @@ hr-host --config <path> [--headless|--headed] [--panel-port N] [--self-test]
 
 ### 2.2 托管程序
 
-`programs.managed` 部署一个进程外程序（`docs/MANAGED.md`）：
+`programs.managed` 部署一个或多个进程外程序（`docs/MANAGED.md`）：
 
 - `root`、`submissions[].source` 的相对路径以配置文件所在目录为基准。
 - `submissions` 至少一项，数量不得超过 max_workers（默认 1）。第 i 项从零开始编号，程序 ID 为 id_base + i。每项独立编译、启动和回收，独占约束只针对同一程序。提高上限会增加同时编译和运行的资源占用。`trust` 只能是 `trusted`；`untrusted` 一律拒绝，因为编译器没有沙箱。`language` 是 `rust` 或 `cpp`，源码必须是单文件、无依赖声明。
+- 例如两个进程分别绑定配置中的 T1、T2。设置 `"max_workers":2,"roi_protocol":true,"roi_relay":true,"roi_inputs":["T1"],"relay_grants":[{"from":"T1","to":"T2"}]`。这里的编号按配置顺序解析，异步编译完成顺序不影响目的地。宿主在双方注册后授予一次函数调用权。之后撤权不会因第三个程序注册而自动恢复。
+- T1 需有 VIEW、SIGNAL 和 DELEGATE_FRAME，且仅配置一个带显式 ROI 和 latest 窗口的 feed。预卷应发布原始帧，或发布与该区域完全一致的 1:1 JPEG。出队时取同场景且满足 max_age_ms 的最新一帧，缺帧、过期或无法完整裁出授权区域时取消该轮。已有上游帧时沿用上游授权。T2 使用名称为 `*` 的 signal 源，可不授予 VIEW。工作进程在 ROI 回执中写入 `FWD1 {"to":"T2","roi":[2,2,1,1],"args":42}` 即可请求转交一个像素。未列入 relay_grants 的 CLI 路线默认拒绝。
 - 提交后编译、哈希、启动与握手在部署器自己的线程上进行，宿主循环照常运行。版本就绪后宿主把它切入内核，按等待中的 Trigger 所写的 `target.program.function`（以及它们的 `input.blocks[].source` 里引用的 `program:<id>.<name>`）声明具名入口，再登记这些 Trigger。
 - 多个 Trigger 可以共享同一个托管程序：每个 Trigger 按自己的 `target.policy`（`ordered`、`parallel` 或 `exclusive`）在内核队列里排队，由宿主用每次调用自己的事件引用精确对应回它的轮次；`latest` 仍被拒绝（被替换的调用没有可结算的轮次）。`target.exclusive_instance` 需要一个独占的操作系统 Job，因此声明它的托管 Trigger 必须独占该程序：同一托管程序绑定多个 Trigger 时配置在部署前拒绝这个组合。
 - 托管调用的宿主侧轮次期限取 `programs.call_timeout_ms`（0 时保留缺省的 30 秒）；部署器看门狗在配置了正数时取其加 1 秒，作为宿主未按期限取消时的兜底，0 时保留部署器默认的 5 秒。超期的调用由宿主取消（`round.aborted{reason:"deadline"}`，报告 `CallIsolated{reason:Cancelled}`）；隔离后仍不回复的挂死宽限保持默认 5 秒。独占实例被撤 RUN 后宿主持续泵部署器直到操作系统退出确认（`program.finished` 报告 `Terminated { exit_code: Some(..) }`），不会因轮次已经结束而停止观察。
