@@ -1552,16 +1552,18 @@ fn commit(host: &mut Host, round: &mut ModelRound, now: u64) {
         round.state = ModelState::Done;
         return;
     };
-    let mut delta = Vec::new();
+    let mut delta: Vec<Arc<Value>> = Vec::new();
     if let Some(suffix) = round.suffix.take() {
-        // History gets its own freshly materialized owned message here, long
-        // after the outgoing request was handed to the transport. Prepared
-        // snapshot retention differs from history bytes and never aliases.
-        if let Some(value) = suffix.materialize() {
+        // History owns immutable materialized messages. An identical image-only
+        // suffix may reuse the exact frozen Arc from the host's bounded cache;
+        // mixed suffixes and ephemeral-view omissions keep the original fresh
+        // materialization path. Neither history nor the outgoing request is
+        // ever mutated, and archive serialization reads the same owned JSON.
+        if let Some(value) = suffix.materialize_shared(&mut host.suffix_cache) {
             delta.push(value);
         }
     }
-    delta.extend(std::mem::take(&mut round.output));
+    delta.extend(std::mem::take(&mut round.output).into_iter().map(Arc::new));
     #[cfg(feature = "sqlite")]
     if host.archive().is_wired()
         && let Err(error) = host.archive().commit_ready()
@@ -1578,7 +1580,7 @@ fn commit(host: &mut Host, round: &mut ModelRound, now: u64) {
     // children yet. An archive handoff refusal below returns the still-staged
     // turn to abort/fail_round, whose complete(None) retires awaiting children;
     // only a point the host accepted may become their next recipe prefix.
-    let branch = host.kernel_mut().commit_branch_deferred(&mut turn, delta);
+    let branch = host.kernel_mut().commit_branch_deferred_shared(&mut turn, delta);
     #[cfg(feature = "sqlite")]
     if let Some(point) = branch.clone() {
         // Archive the committed point asynchronously. Its node id becomes

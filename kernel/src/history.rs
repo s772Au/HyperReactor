@@ -594,20 +594,22 @@ fn serialization_exact(a: &Value, b: &Value) -> bool {
 fn segment_memo(
     db: &Connection,
     cp: i64,
-    items: &[Value],
+    items: &[Arc<Value>],
     memo: &mut Option<(Arc<Value>, i64)>,
 ) -> Result<()> {
     let mut ins = db.prepare_cached("INSERT INTO segments VALUES(?,?,?)")?;
     for (i, v) in items.iter().enumerate() {
         let cached = memo
             .as_ref()
-            .and_then(|(value, id)| serialization_exact(value.as_ref(), v).then_some(*id));
+            .and_then(|(value, id)| serialization_exact(value.as_ref(), v.as_ref()).then_some(*id));
         let id = if let Some(id) = cached {
             id
         } else {
-            let s = v.to_string();
+            let s = v.as_ref().to_string();
             let id = encode_serialized(db, &s)?;
-            *memo = Some((Arc::new(v.clone()), id));
+            // The memo shares the immutable committed value; it never aliases
+            // mutable state, and a transaction error drops only the local Arc.
+            *memo = Some((Arc::clone(v), id));
             id
         };
         ins.execute(params![cp, i as i64, id])?;
@@ -1336,7 +1338,7 @@ impl Archive {
             }
             parent = Some(Arc::new(CachePoint {
                 parent,
-                delta,
+                delta: delta.into_iter().map(Arc::new).collect(),
                 protocol,
                 core: core.clone(),
                 mentions: OnceLock::new(),
@@ -3016,7 +3018,7 @@ impl SqlProgram {
         )?;
         let mut bytes = 0;
         for (i, v) in cp.delta.iter().enumerate() {
-            let body = v.to_string();
+            let body = v.as_ref().to_string();
             bytes += body.len();
             if bytes > 262144 {
                 return Err(Error::Limit);
@@ -3543,7 +3545,7 @@ impl Live {
         )?;
         let mut bytes = 0;
         for (i, v) in cp.delta.iter().enumerate() {
-            let body = v.to_string();
+            let body = v.as_ref().to_string();
             bytes += body.len();
             if bytes > l.delta_bytes {
                 return Err(Error::Limit);

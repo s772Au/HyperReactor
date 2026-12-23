@@ -717,8 +717,11 @@ impl History {
         }
         points.reverse();
         let own = points.len() == 1;
+        let owned_delta = |point: &CachePoint| -> Vec<Value> {
+            point.delta.iter().map(|value| value.as_ref().clone()).collect()
+        };
         let segments: Vec<(i64, Vec<Value>)> = if own {
-            vec![(node, points[0].delta.clone())]
+            vec![(node, owned_delta(points[0]))]
         } else {
             if points.len() != prefix.len() + 1 {
                 return Err(AnchorRefusal::Unavailable);
@@ -727,7 +730,7 @@ impl History {
                 .iter()
                 .copied()
                 .zip(&points)
-                .map(|(id, point)| (id, point.delta.clone()))
+                .map(|(id, point)| (id, owned_delta(point)))
                 .collect()
         };
         // The uncut prefix: the archive's own chain.

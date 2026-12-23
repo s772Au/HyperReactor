@@ -34,7 +34,7 @@ use crate::{
 use crate::media::frame::Annotation;
 use serde_json::{Value, json};
 use std::collections::{BTreeSet, HashMap};
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 /// One image a feed prepared for a round.
 #[derive(Debug, Clone, PartialEq)]
@@ -437,6 +437,103 @@ impl CommitSuffix {
             }
         }
         Some(prompt::user_message(content))
+    }
+
+    /// Materialize for an immutable CachePoint delta. For suffixes made of
+    /// prepared images and small text (the common prepared-screenshot round),
+    /// a small host-local cache reuses the exact owned JSON `Value` while all
+    /// its source PreparedBlocks remain live. Sharing an immutable Arc avoids
+    /// copying multi-megabyte data URLs; no mutable history/outgoing/prepared
+    /// access is ever handed out. Audio/literal URL suffixes are not cached and
+    /// keep the original fresh materialize path unchanged. Cache capacity is deliberately tiny and entries are validated
+    /// through Weak source identities, so a reusable block is never misidentified
+    /// after drop/address reuse.
+    pub(crate) fn materialize_shared(&self, cache: &mut CommitSuffixCache) -> Option<Arc<Value>> {
+        let cacheable = !self.entries.is_empty()
+            && self.entries.iter().all(|entry| {
+                matches!(entry, CommitEntry::PreparedImage { .. } | CommitEntry::Text { .. })
+            });
+        if !cacheable {
+            return self.materialize().map(Arc::new);
+        }
+        let key: Vec<MatchedEntry> = self
+            .entries
+            .iter()
+            .filter_map(|entry| match entry {
+                CommitEntry::Text { text } => Some(MatchedEntry::Text { text: text.clone() }),
+                CommitEntry::PreparedImage { source, image_index, detail, note } => Some(MatchedEntry::Image {
+                    source: Arc::downgrade(source),
+                    image_index: *image_index,
+                    detail: *detail,
+                    note: note.clone(),
+                }),
+                _ => None,
+            })
+            .collect();
+        if let Some(hit) = cache.entries.iter().find(|entry| entry.key_matches(&key)) {
+            return Some(Arc::clone(&hit.value));
+        }
+        let value = Arc::new(self.materialize()?);
+        if cache.entries.len() >= CommitSuffixCache::MAX_ENTRIES {
+            cache.entries.remove(0);
+        }
+        cache.entries.push(CachedSuffix { key, value: Arc::clone(&value) });
+        Some(value)
+    }
+}
+
+/// Bounded host-local reuse cache for immutable materialized prepared-image/text
+/// suffixes. It stores only the already-owned Value (no second copy) plus Weak
+/// source keys.
+/// If a PreparedBlock is replaced/dropped, its Weak fails validation and the
+/// cached Value is never reused for a different block; bounded eviction makes
+/// the extra retained memory at most MAX_ENTRIES messages per Host.
+#[derive(Debug, Default)]
+pub(crate) struct CommitSuffixCache {
+    entries: Vec<CachedSuffix>,
+}
+impl CommitSuffixCache {
+    const MAX_ENTRIES: usize = 2;
+}
+#[derive(Debug)]
+struct CachedSuffix {
+    key: Vec<MatchedEntry>,
+    value: Arc<Value>,
+}
+#[derive(Debug)]
+enum MatchedEntry {
+    Text { text: String },
+    Image {
+        source: Weak<PreparedBlock>,
+        image_index: usize,
+        detail: Option<Detail>,
+        note: Option<String>,
+    },
+}
+impl MatchedEntry {
+    fn same(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Text { text: a }, Self::Text { text: b }) => a == b,
+            (
+                Self::Image { source: a, image_index: ai, detail: ad, note: an },
+                Self::Image { source: b, image_index: bi, detail: bd, note: bn },
+            ) => {
+                ai == bi
+                    && ad == bd
+                    && an == bn
+                    && match (a.upgrade(), b.upgrade()) {
+                        (Some(x), Some(y)) => Arc::ptr_eq(&x, &y),
+                        _ => false,
+                    }
+            }
+            _ => false,
+        }
+    }
+}
+impl CachedSuffix {
+    fn key_matches(&self, current: &[MatchedEntry]) -> bool {
+        self.key.len() == current.len()
+            && self.key.iter().zip(current).all(|(a, b)| a.same(b))
     }
 }
 
@@ -1793,7 +1890,7 @@ fn history_shape(recipe: &Recipe) -> HistoryShape {
     let segments = chain
         .iter()
         .enumerate()
-        .map(|(index, point)| Segment::new(index as u64, point.delta.iter().map(item_of).collect()))
+        .map(|(index, point)| Segment::new(index as u64, point.delta.iter().map(|v| item_of(v.as_ref())).collect()))
         .collect();
     HistoryShape { segments }
 }
@@ -2180,6 +2277,78 @@ mod tests {
         let boundary = [image(now - 1_000_000)];
         assert!(staged_capture_valid(&spec, &boundary, now, 1.0), "age boundary is inclusive");
         assert!(!staged_capture_valid(&spec, &[], now, 1.0), "empty images");
+    }
+
+    fn phase12_suffix(source: &Arc<PreparedBlock>, detail: Option<Detail>, text: Option<&str>, indexes: &[usize]) -> CommitSuffix {
+        let mut parts = Vec::new();
+        if let Some(text) = text { parts.push(SuffixPart::Text { text: text.to_owned(), pinned: false }); }
+        for &index in indexes {
+            parts.push(SuffixPart::Image {
+                url: format!("token-{index}"),
+                origin: Some(ImageOrigin { source: Arc::clone(source), image_index: index, detail }),
+                width: 1, height: 1, pinned: false, captured_us: 1, annotations: Vec::new(), ephemeral: false,
+            });
+        }
+        CommitSuffix::from_parts(parts.iter(), None).unwrap()
+    }
+    #[test]
+    fn phase12_shared_materialize_immutable_exact_and_invalidates_dead_source() {
+        let image = |url: &str| PreparedImage { url: url.into(), width: 1, height: 1, pinned: false, captured_us: 1, annotations: Vec::new() };
+        let block = Arc::new(PreparedBlock { feed: 1, sample: PreparedSample::Images(vec![image("data-a"), image("data-b")]), prepared_us: 1, generation: 1 });
+        let suffix = phase12_suffix(&block, Some(Detail::High), Some("instruction"), &[0, 1]);
+        let fresh = suffix.materialize().unwrap();
+        let mut cache = CommitSuffixCache::default();
+        let first = suffix.materialize_shared(&mut cache).unwrap();
+        let second = suffix.materialize_shared(&mut cache).unwrap();
+        assert!(Arc::ptr_eq(&first, &second), "same live prepared suffix must reuse the frozen owned message");
+        assert_eq!(first.as_ref(), &fresh);
+        assert_eq!(serde_json::to_string(first.as_ref()).unwrap(), fresh.to_string());
+        let mut probe = Arc::clone(&first);
+        assert!(Arc::get_mut(&mut probe).is_none(), "shared history message must stay immutable while cached");
+        // Outgoing/fresh owned message is independent; mutating it cannot touch history.
+        let mut outgoing = fresh.clone();
+        outgoing["content"][2]["image_url"] = Value::String("changed".into());
+        assert_eq!(first["content"][2]["image_url"], "data-b");
+        // Distinct detail is distinct serialized history; never reuse by URL alone.
+        let low = phase12_suffix(&block, Some(Detail::Low), Some("instruction"), &[0, 1]).materialize_shared(&mut cache).unwrap();
+        assert!(!Arc::ptr_eq(&first, &low));
+        assert_ne!(serde_json::to_string(low.as_ref()).unwrap(), serde_json::to_string(first.as_ref()).unwrap());
+        // If the prepared block is replaced, a new Arc allocation at the same address must not hit old cache entry.
+        drop(suffix); drop(block);
+        let replacement = Arc::new(PreparedBlock { feed: 1, sample: PreparedSample::Images(vec![image("data-a"), image("data-b")]), prepared_us: 1, generation: 1 });
+        let fresh_suffix = phase12_suffix(&replacement, Some(Detail::High), Some("instruction"), &[0, 1]);
+        let third = fresh_suffix.materialize_shared(&mut cache).unwrap();
+        assert!(!Arc::ptr_eq(&first, &third), "dead Weak source must invalidate cached suffix even if new source content is equal");
+        assert_eq!(third.as_ref(), &fresh);
+    }
+    #[test]
+    fn phase12_unshared_audio_fallback_is_fresh_but_equal() {
+        let parts = [SuffixPart::Audio { url: "sound".into() }];
+        let suffix = CommitSuffix::from_parts(parts.iter(), None).unwrap();
+        let mut cache = CommitSuffixCache::default();
+        let a = suffix.materialize_shared(&mut cache).unwrap();
+        let b = suffix.materialize_shared(&mut cache).unwrap();
+        assert!(!Arc::ptr_eq(&a, &b));
+        assert_eq!(serde_json::to_string(a.as_ref()).unwrap(), serde_json::to_string(b.as_ref()).unwrap());
+    }
+    #[test]
+    #[ignore = "Phase12 profiling microbench: run explicitly with --ignored --nocapture"]
+    fn phase12_microbench_materialize_owned_vs_shared() {
+        let url = "data:image/jpeg;base64,".to_owned() + &"A".repeat(598_000);
+        let images: Vec<PreparedImage> = (0..8).map(|_| PreparedImage { url: url.clone(), width: 1280, height: 720, pinned: true, captured_us: 1, annotations: Vec::new() }).collect();
+        let block = Arc::new(PreparedBlock { feed: 1, sample: PreparedSample::Images(images), prepared_us: 1, generation: 1 });
+        let suffix = phase12_suffix(&block, None, Some("look at the screen"), &[0,1,2,3,4,5,6,7]);
+        let _owned = suffix.materialize().unwrap();
+        let mut cache = CommitSuffixCache::default();
+        let _warm = suffix.materialize_shared(&mut cache).unwrap();
+        let iters = 100usize;
+        let mut owned = Vec::with_capacity(iters); let mut shared = Vec::with_capacity(iters);
+        for _ in 0..iters { let t = std::time::Instant::now(); let v = suffix.materialize().unwrap(); owned.push(t.elapsed().as_micros() as u64); std::hint::black_box(v); }
+        for _ in 0..iters { let t = std::time::Instant::now(); let v = suffix.materialize_shared(&mut cache).unwrap(); shared.push(t.elapsed().as_micros() as u64); std::hint::black_box(v); }
+        for (name, v) in [("owned", &mut owned), ("shared_hit", &mut shared)] {
+            v.sort_unstable(); let sum: u128 = v.iter().map(|x| *x as u128).sum();
+            println!("PHASE12_MICRO {name} n={} p50={} p95={} p99={} max={} mean={:.2}", v.len(), v[v.len()/2], v[(v.len() as f64 * 0.95).ceil() as usize - 1], v[(v.len() as f64 * 0.99).ceil() as usize - 1], v.last().unwrap(), sum as f64 / v.len() as f64);
+        }
     }
 
 }

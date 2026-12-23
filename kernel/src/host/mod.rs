@@ -837,6 +837,9 @@ pub struct Host {
     /// Legacy compatibility pool: retained for the old `prepared_mut` API,
     /// but no round or registration reads it any more.
     prepared: assembly::PreparedInputs,
+    /// Bounded reuse of immutable materialized prepared-image/text commit suffixes
+    /// (no mutable history access is shared; see host::assembly::CommitSuffixCache).
+    suffix_cache: assembly::CommitSuffixCache,
     /// Trusted embedding staging bound to one Trigger incarnation and its
     /// current configuration version. Key = (kernel, slot, generation, version).
     staged: HashMap<(Handle, u64), assembly::PreparedInputs>,
@@ -1199,6 +1202,7 @@ impl Host {
             }),
             window: crate::timing::Window::new(samples),
             prepared: assembly::PreparedInputs::new(),
+            suffix_cache: assembly::CommitSuffixCache::default(),
             staged: HashMap::new(),
             program_output: HashMap::new(),
             due: HashMap::new(),
