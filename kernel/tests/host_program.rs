@@ -2507,14 +2507,12 @@ fn builtin_terminal_ledgers_distinguish_refusal_from_unknown_and_success() {
 
 #[cfg(windows)]
 #[test]
-#[ignore = "launches a reviewed Windows worker"]
 fn managed_roi_from_program_ctx() {
     managed_roi_case("single");
 }
 
 #[cfg(windows)]
 #[test]
-#[ignore = "launches reviewed Windows workers"]
 fn managed_roi_tiles_and_relay() {
     for mode in [
         "forward",
