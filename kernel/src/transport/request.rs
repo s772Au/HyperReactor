@@ -133,6 +133,48 @@ struct Reasoning<'a> {
     effort: &'a str,
 }
 
+impl Body<'_> {
+    /// Safe typed encoder for a Body with shared image slots. Top-level member
+    /// order mirrors the struct declaration (and therefore serde's ordinary
+    /// output exactly): input, instructions, max_output_tokens, model,
+    /// reasoning, stream, tool_choice, tools. Every value except the shared
+    /// URL strings is written by serde_json itself; the String is freshly
+    /// owned by this call. No byte array or unchecked UTF-8 conversion exists
+    /// on this path.
+    pub(super) fn encode_shared(&self, capacity: usize) -> Result<String, ()> {
+        let mut out = String::with_capacity(capacity);
+        out.push('{');
+        out.push_str("\"input\":");
+        super::dispatch::append_input_json(&mut out, &self.input)?;
+        if let Some(value) = self.instructions {
+            out.push_str(",\"instructions\":");
+            super::dispatch::append_json(&mut out, value)?;
+        }
+        if let Some(value) = self.max_output_tokens {
+            out.push_str(",\"max_output_tokens\":");
+            super::dispatch::append_json(&mut out, &value)?;
+        }
+        out.push_str(",\"model\":");
+        super::dispatch::append_json(&mut out, self.model)?;
+        if let Some(value) = self.reasoning.as_ref() {
+            out.push_str(",\"reasoning\":");
+            super::dispatch::append_json(&mut out, value)?;
+        }
+        out.push_str(",\"stream\":");
+        super::dispatch::append_json(&mut out, &self.stream)?;
+        if let Some(value) = self.tool_choice {
+            out.push_str(",\"tool_choice\":");
+            super::dispatch::append_json(&mut out, value)?;
+        }
+        if let Some(value) = self.tools {
+            out.push_str(",\"tools\":");
+            super::dispatch::append_json(&mut out, value)?;
+        }
+        out.push('}');
+        Ok(out)
+    }
+}
+
 /// A real dispatch must not silently strip an active function menu.
 /// Compact and Symbols can still carry an inert catalog with choice "none".
 pub(super) fn dispatch_body<'a>(
