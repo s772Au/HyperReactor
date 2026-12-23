@@ -2092,3 +2092,45 @@ fn a_real_ctrl_break_is_an_emergency_stop() {
     assert!(events.iter().any(|event| event["kind"] == "estop"));
     assert_no_leftovers(&dir);
 }
+
+#[cfg(windows)]
+#[test]
+#[ignore = "compiles two reviewed workers and launches the real host"]
+fn independent_managed_workers_finish_separate_rounds() {
+    let dir = TempDir::new("independent-workers");
+    let mut config = base_config(&dir);
+    let first = dir.write("first.rs", WORKER_FAST);
+    let second = dir.write("second.rs", WORKER_FAST);
+    config["programs"] = managed_config(&dir, &first);
+    config["programs"]["managed"]["max_workers"] = json!(2);
+    config["programs"]["managed"]["submissions"].as_array_mut().unwrap().push(
+        json!({"source":text(&second),"language":"rust","trust":"trusted"})
+    );
+    let mut other = managed_trigger(false);
+    other["target"]["program"]["id"] = json!(MANAGED_PROGRAM + 1);
+    other["target"]["exclusive_instance"] = json!(true);
+    config["triggers"] = json!([managed_trigger(false),other]);
+    let path = config_path(&dir, &config);
+    let host = Running::start(&path, &["--panel-port", "0"], &[]);
+    let url = host.panel_url();
+    let deadline = Instant::now() + Duration::from_secs(150);
+    loop {
+        let (_, body) = get(&url, "/events");
+        let events: Value = serde_json::from_str(&body).unwrap();
+        let list = events["events"].as_array().unwrap();
+        if list.iter().filter(|event| event["kind"] == "round.finished").count() >= 2 {
+            break;
+        }
+        assert!(Instant::now() < deadline, "{}", host.stderr());
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(post_estop(&url, Some("X-HRt-Estop: 1")).0, 200);
+    let finished = host.wait();
+    assert_eq!(finished.code, EXIT_ESTOP, "{}", finished.stderr);
+    let events = jsonl(&dir.path().join("obs/events.jsonl"));
+    assert!(!kinds(&events).contains("round.aborted"));
+    for id in [MANAGED_PROGRAM, MANAGED_PROGRAM+1] {
+        assert!(dir.path().join(format!("managed/v{id}/worker.exe")).is_file());
+    }
+    assert_no_leftovers(&dir);
+}

@@ -871,12 +871,15 @@ mod managed_host {
     pub fn build(
         config: &HostConfig,
         prepared: &Prepared,
+        index: usize,
         base: &Path,
         shared: SharedRegistrar,
     ) -> Result<(ManagedHost, Arc<ManagedState>), ConfigError> {
         let Some(managed) = &config.programs.managed else {
             return Err(ConfigError::new("programs.managed", "no managed programs are configured"));
         };
+        let revision = managed.id_base.checked_add(index as u64)
+            .ok_or_else(|| ConfigError::new("programs.managed.id_base", "program id overflow"))?;
         let runtime = match managed.runtime.as_str() {
             "app_container" => Runtime::AppContainer,
             _ => Runtime::TrustedLowIntegrity,
@@ -884,14 +887,14 @@ mod managed_host {
         let root = super::resolve(base, &managed.root);
         // Report an existing artifact early. The deployer independently
         // requires fresh directories, including for direct API callers.
-        let artifact = root.join(format!("v{}", managed.id_base));
+        let artifact = root.join(format!("v{}", revision));
         if artifact.exists() {
             return Err(ConfigError::new(
                 "programs.managed.root",
                 format!(
                     "{} already holds version {}: a deployment root is used once; point programs.managed.root at a fresh directory or change programs.managed.id_base",
                     root.display(),
-                    managed.id_base
+                    revision
                 ),
             ));
         }
@@ -909,7 +912,7 @@ mod managed_host {
             policy.watchdog.call_timeout =
                 Duration::from_millis(config.programs.call_timeout_ms).saturating_add(Duration::from_secs(1));
         }
-        let mut deployer = Deployer::new(root, limits(), runtime, managed.id_base)
+        let mut deployer = Deployer::new(root, limits(), runtime, revision)
             .map_err(|error| {
                 ConfigError::new(
                     "programs.managed.root",
@@ -923,7 +926,8 @@ mod managed_host {
                 deployer = deployer.with_roi_relay();
             }
         }
-        for (index, (source, language)) in prepared.managed.iter().enumerate() {
+        {
+            let (source, language) = &prepared.managed[index];
             deployer
                 .submit(source, language, limits(), TrustLevel::Trusted)
                 .map_err(|reject| ConfigError::new(format!("programs.managed.submissions[{index}]"), reject.to_string()))?;
@@ -939,7 +943,9 @@ mod managed_host {
                     .as_ref()
                     .map(|program| program.id)
                     .unwrap_or_default();
-                pending.entry(program).or_default().push(trigger.clone());
+                if program == revision {
+                    pending.entry(program).or_default().push(trigger.clone());
+                }
             }
         }
         if managed.roi_protocol {
@@ -973,7 +979,7 @@ mod managed_host {
                 registrar: shared,
                 pending,
                 activated: BTreeSet::new(),
-                program: managed.id_base,
+                program: revision,
                 open: VecDeque::new(),
                 deadline_us,
                 now: 0,
@@ -1475,7 +1481,7 @@ fn drain_and_release(
     host: &mut Host,
     clock: &ProcessClock,
     signals: &Signals,
-    managed: Option<&ManagedState>,
+    managed: &[Arc<ManagedState>],
 ) -> Drain {
     // The host takes FIRE from every live Trigger. A round in flight keeps
     // its turn and finishes; nothing new starts.
@@ -1499,7 +1505,7 @@ fn drain_and_release(
         if host.bridge().is_closed() {
             return Drain::DeviceLost;
         }
-        let managed_open = managed.is_some_and(|state| state.open() > 0);
+        let managed_open = managed.iter().any(|state| state.open() > 0);
         if host.rounds().is_empty() && host.bridge().pending() == 0 && !managed_open {
             break true;
         }
@@ -1573,7 +1579,7 @@ fn run_loop(
     clock: &ProcessClock,
     signals: &Signals,
     self_test: Option<Duration>,
-    managed: Option<&ManagedState>,
+    managed: &[Arc<ManagedState>],
 ) -> Outcome {
     let stop = host.stop_handle();
     let ready_by = Instant::now() + READY_TIMEOUT;
@@ -1597,7 +1603,7 @@ fn run_loop(
         if host.bridge().is_closed() {
             return Outcome::DeviceLost;
         }
-        if let Some(failure) = managed.and_then(ManagedState::failure) {
+        if let Some(failure) = managed.iter().find_map(|state| state.failure()) {
             return Outcome::Failed(failure);
         }
         // A Kernel Program round is settled by the next step once its stream
@@ -1624,7 +1630,7 @@ fn run_loop(
         if let Some(seconds) = self_test {
             // The window starts once every configured Trigger is registered,
             // so a managed program has the time it needs to deploy.
-            if deadline.is_none() && managed.is_none_or(ManagedState::ready) {
+            if deadline.is_none() && managed.iter().all(|state| state.ready()) {
                 deadline = Some(Instant::now() + seconds);
             }
             match deadline {
@@ -1838,17 +1844,20 @@ fn run(args: Args) -> i32 {
     // From here on every early return drops `started`, which closes the
     // device, the panel and the sink.
     let shared = Registrar::new(resolved.triggers);
-    let mut managed_state: Option<Arc<ManagedState>> = None;
+    let mut managed_state: Vec<Arc<ManagedState>> = Vec::new();
     let mut runners: Vec<Box<dyn ProgramRunner>> = Vec::new();
     if config.programs.managed.is_some() {
         #[cfg(windows)]
         {
-            let (runner, state) = match managed_host::build(&config, &prepared, &base, shared.clone()) {
-                Ok(built) => built,
-                Err(error) => return config_failure(&[error]),
-            };
-            managed_state = Some(state);
-            runners.push(Box::new(runner));
+            for index in 0..prepared.managed.len() {
+                let built = managed_host::build(&config, &prepared, index, &base, shared.clone());
+                let (runner, state) = match built {
+                    Ok(built) => built,
+                    Err(error) => return config_failure(&[error]),
+                };
+                managed_state.push(state);
+                runners.push(Box::new(runner));
+            }
         }
         #[cfg(not(windows))]
         {
@@ -2028,10 +2037,10 @@ fn run(args: Args) -> i32 {
     }
 
     let self_test = args.self_test.then(|| Duration::from_secs(seconds));
-    let outcome = run_loop(&mut host, &clock, &signals, self_test, managed_state.as_deref());
+    let outcome = run_loop(&mut host, &clock, &signals, self_test, &managed_state);
 
     let (code, label, drained) = match outcome {
-        Outcome::Stopped => match drain_and_release(&mut host, &clock, &signals, managed_state.as_deref()) {
+        Outcome::Stopped => match drain_and_release(&mut host, &clock, &signals, &managed_state) {
             Drain::Drained => (EXIT_OK, "stopped", true),
             Drain::TimedOut => (EXIT_OK, "stopped", false),
             Drain::Estopped(reason) => {
@@ -2051,7 +2060,7 @@ fn run(args: Args) -> i32 {
         }
         Outcome::DeviceLost => {
             let drained = matches!(
-                drain_and_release(&mut host, &clock, &signals, managed_state.as_deref()),
+                drain_and_release(&mut host, &clock, &signals, &managed_state),
                 Drain::Drained
             );
             eprintln!("hr-host: the device process is gone");
@@ -2059,7 +2068,7 @@ fn run(args: Args) -> i32 {
         }
         Outcome::Failed(message) => {
             let drained = matches!(
-                drain_and_release(&mut host, &clock, &signals, managed_state.as_deref()),
+                drain_and_release(&mut host, &clock, &signals, &managed_state),
                 Drain::Drained
             );
             eprintln!("hr-host: {message}");

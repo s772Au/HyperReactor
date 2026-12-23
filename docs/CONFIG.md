@@ -103,7 +103,8 @@ hr-host --config <path> [--headless|--headed] [--panel-port N] [--self-test]
 | `programs.managed.roi_tiles` | bool | `false` | 允许 ROI2 多图块交付，需同时启用 roi_protocol |
 | `programs.managed.roi_protocol` | bool | `false` | 启用受信工作进程的 ROI1 只读映射协议 |
 | `programs.managed.runtime` | string | `"trusted_low_integrity"` | 运行隔离：`app_container` 或 `trusted_low_integrity` |
-| `programs.managed.submissions` | array | `[]` | 本宿主部署的托管程序源码；一次部署一个版本，所以恰好一项 |
+| `programs.managed.max_workers` | uint | `1` | 宿主允许独立部署的工作进程数上限 |
+| `programs.managed.submissions` | array | `[]` | 每项独立部署一个工作进程，按数组顺序分配程序 ID |
 | `programs.managed.submissions[].source` | string | `—` | 单文件源码路径；相对路径以配置文件所在目录为基准 |
 | `programs.managed.submissions[].language` | string | `—` | 源码语言：`rust` 或 `cpp` |
 | `programs.managed.submissions[].trust` | string | `—` | 信任级别：只有 `trusted` 可部署，`untrusted` 一律拒绝 |
@@ -202,7 +203,7 @@ hr-host --config <path> [--headless|--headed] [--panel-port N] [--self-test]
 `programs.managed` 部署一个进程外程序（`docs/MANAGED.md`）：
 
 - `root`、`submissions[].source` 的相对路径以配置文件所在目录为基准。
-- `submissions` 恰好一项。`trust` 只能是 `trusted`；`untrusted` 一律拒绝，因为编译器没有沙箱。`language` 是 `rust` 或 `cpp`，源码必须是单文件、无依赖声明。
+- `submissions` 至少一项，数量不得超过 max_workers（默认 1）。第 i 项从零开始编号，程序 ID 为 id_base + i。每项独立编译、启动和回收，独占约束只针对同一程序。提高上限会增加同时编译和运行的资源占用。`trust` 只能是 `trusted`；`untrusted` 一律拒绝，因为编译器没有沙箱。`language` 是 `rust` 或 `cpp`，源码必须是单文件、无依赖声明。
 - 提交后编译、哈希、启动与握手在部署器自己的线程上进行，宿主循环照常运行。版本就绪后宿主把它切入内核，按等待中的 Trigger 所写的 `target.program.function`（以及它们的 `input.blocks[].source` 里引用的 `program:<id>.<name>`）声明具名入口，再登记这些 Trigger。
 - 多个 Trigger 可以共享同一个托管程序：每个 Trigger 按自己的 `target.policy`（`ordered`、`parallel` 或 `exclusive`）在内核队列里排队，由宿主用每次调用自己的事件引用精确对应回它的轮次；`latest` 仍被拒绝（被替换的调用没有可结算的轮次）。`target.exclusive_instance` 需要一个独占的操作系统 Job，因此声明它的托管 Trigger 必须独占该程序：同一托管程序绑定多个 Trigger 时配置在部署前拒绝这个组合。
 - 托管调用的宿主侧轮次期限取 `programs.call_timeout_ms`（0 时保留缺省的 30 秒）；部署器看门狗在配置了正数时取其加 1 秒，作为宿主未按期限取消时的兜底，0 时保留部署器默认的 5 秒。超期的调用由宿主取消（`round.aborted{reason:"deadline"}`，报告 `CallIsolated{reason:Cancelled}`）；隔离后仍不回复的挂死宽限保持默认 5 秒。独占实例被撤 RUN 后宿主持续泵部署器直到操作系统退出确认（`program.finished` 报告 `Terminated { exit_code: Some(..) }`），不会因轮次已经结束而停止观察。

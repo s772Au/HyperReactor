@@ -506,6 +506,8 @@ pub struct SqlProgramConfig {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ManagedConfig {
+    /// Host-approved number of independent workers, each with its own job.
+    pub max_workers: usize,
     /// Require a reviewed worker that understands ROI1 when enabled.
     pub roi_protocol: bool,
     pub roi_tiles: bool,
@@ -524,6 +526,7 @@ pub struct ManagedConfig {
 impl Default for ManagedConfig {
     fn default() -> Self {
         Self {
+            max_workers: 1,
             roi_protocol: false,
             roi_tiles: false,
             roi_relay: false,
@@ -1372,7 +1375,8 @@ pub static FIELDS: &[FieldDoc] = &[
     field("programs.managed.roi_tiles", Kind::Bool, "false", "允许 ROI2 多图块交付，需同时启用 roi_protocol"),
     field("programs.managed.roi_protocol", Kind::Bool, "false", "启用受信工作进程的 ROI1 只读映射协议"),
     field("programs.managed.runtime", Kind::String, "\"trusted_low_integrity\"", "运行隔离：`app_container` 或 `trusted_low_integrity`"),
-    field("programs.managed.submissions", Kind::Array, "[]", "本宿主部署的托管程序源码；一次部署一个版本，所以恰好一项"),
+    field("programs.managed.max_workers", Kind::Uint, "1", "宿主允许独立部署的工作进程数上限"),
+    field("programs.managed.submissions", Kind::Array, "[]", "每项独立部署一个工作进程，按数组顺序分配程序 ID"),
     field("programs.managed.submissions[].source", Kind::String, "—", "单文件源码路径；相对路径以配置文件所在目录为基准"),
     field("programs.managed.submissions[].language", Kind::String, "—", "源码语言：`rust` 或 `cpp`"),
     field("programs.managed.submissions[].trust", Kind::String, "—", "信任级别：只有 `trusted` 可部署，`untrusted` 一律拒绝"),
@@ -2317,12 +2321,12 @@ impl HostConfig {
             if config.submissions.is_empty() {
                 errors.push(ConfigError::new(
                     "programs.managed.submissions",
-                    "no source to deploy: list the one managed program this host deploys",
+                    "no source to deploy: list at least one managed program",
                 ));
-            } else if config.submissions.len() > 1 {
+            } else if config.submissions.len() > config.max_workers {
                 errors.push(ConfigError::new(
                     "programs.managed.submissions",
-                    "this host deploys one managed program at a time; list one submission",
+                    "submission count exceeds programs.managed.max_workers",
                 ));
             }
             for (index, submission) in config.submissions.iter().enumerate() {
@@ -2785,9 +2789,9 @@ impl HostConfig {
             .map(|(slot, position)| (instance_id(*slot), drafts[*position].config.identity.ring))
             .collect();
         // Indices of the Triggers that bind to the managed program.
-        let mut managed_bound: Vec<usize> = Vec::new();
+        let mut managed_bound = BTreeMap::<u64, usize>::new();
         // Managed Triggers that ask for an exclusive OS-terminated instance.
-        let mut managed_exclusive: Vec<usize> = Vec::new();
+        let mut managed_exclusive = Vec::new();
         // Indices of the Triggers that own the single reserved voice lane and
         // the single temporary raise. The admission state has one owner for
         // each; a second declaration is refused instead of silently replacing
@@ -2909,9 +2913,9 @@ impl HostConfig {
                         errors.push(ConfigError::new(format!("{base}.{leaf}"), why));
                     } else if programs.managed.contains_key(&program.id) {
                         managed = true;
-                        managed_bound.push(draft.index);
+                        *managed_bound.entry(program.id).or_default() += 1;
                         if config.target.exclusive_instance {
-                            managed_exclusive.push(draft.index);
+                            managed_exclusive.push((program.id, draft.index));
                         }
                         if config.target.policy == contract::config::Policy::Latest {
                             errors.push(ConfigError::new(
@@ -3190,8 +3194,8 @@ impl HostConfig {
         // instance is a private OS job for one revocation boundary, though: a
         // worker shared with another Trigger cannot be terminated on behalf of
         // one caller. Refuse the combination before anything is deployed.
-        if managed_bound.len() > 1 {
-            for index in &managed_exclusive {
+        for (program, index) in managed_exclusive {
+            if managed_bound[&program] > 1 {
                 errors.push(ConfigError::new(
                     format!("triggers[{index}].target.exclusive_instance"),
                     "an exclusive instance needs the managed program to itself: only one Trigger may bind it",
@@ -3493,6 +3497,13 @@ mod tests {
             source["programs"]["managed"]["roi_protocol"] = true.into();
             assert!(parse(&source.to_string()).resolve(0).is_ok());
         }
+        let mut independent: serde_json::Value = serde_json::from_str(&shared).unwrap();
+        independent["programs"]["managed"]["max_workers"] = 2.into();
+        let second = independent["programs"]["managed"]["submissions"][0].clone();
+        independent["programs"]["managed"]["submissions"].as_array_mut().unwrap().push(second);
+        independent["triggers"][0]["target"]["exclusive_instance"] = true.into();
+        independent["triggers"][0]["target"]["program"]["id"] = 101.into();
+        assert_eq!(parse(&independent.to_string()).resolve(0).unwrap().programs.managed.len(), 2);
         let resolved = parse(&shared).resolve(0).expect("three Triggers share one managed program");
         assert_eq!(resolved.triggers.iter().filter(|trigger| trigger.managed).count(), 3);
         assert!(parse(&format!(r#"{{{managed},"triggers":[{}]}}"#, trigger("ordered", true))).resolve(0).is_ok());
