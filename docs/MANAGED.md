@@ -27,7 +27,7 @@ let id = d.submit(source, "rust", limits, TrustLevel::Trusted)?;
 <root>/v<id>/worker.exe   版本产物
 ```
 
-宿主应使用私有部署根目录，保证上级目录不被外部写入。部署器只在成功新建临时目录或版本目录后才获得该目录的清理权。目录同名冲突直接失败，不清理原有目录。清理时一次性消费该权利，版本回收不会删除后来复用临时路径的文件。目录句柄在使用期间禁止共享删除。外部文件锁造成清理失败时检查 CleanupFailed 报告。
+宿主应使用私有部署根目录，保证上级目录不被外部写入。部署器只在成功新建临时目录或版本目录后才获得该目录的清理权。目录同名冲突直接失败，不清理原有目录。清理时一次性消费该权利，版本回收不会删除后来复用临时路径的文件。目录句柄在使用期间禁止共享删除。外部文件锁造成清理失败时检查 CleanupFailed 报告；成功 Ready 的暂存目录清理失败也会在该版本就绪时以 `Report::CleanupFailed { id, path }` 上报，不会因构建/启动成功而丢失。版本目录在运行期间保留，回收时的清理失败同样上报。
 
 ## 2. 提交接口
 
@@ -92,6 +92,15 @@ Job 对象带 `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`：超时、取消、宿主崩
 
 编译器是 `PATH` 里的 `rustc` 或 `clang++`，参数与 `compile_async` 相同；`TEMP` / `TMP` / `TMPDIR` 指向暂存目录。
 
+### Windows 受限编译目录的 Low mandatory label
+
+Windows 普通用户 `%TEMP%` 与普通部署根目录默认是 Medium 完整性标签。低完整性受限 rustc 受 mandatory no-write-up 约束，不能在未降标签的 Medium 目录创建临时文件。正式路径因此**只在目录确由宿主/本次调用实际新建时**用 `SetNamedSecurityInfoW(LABEL_SECURITY_INFORMATION)` 设置可继承的 Low mandatory label（SDDL `S:(ML;OICI;NW;;;LW)`）：`Deployer` 在 `Ownership::create` 成功新建自己的 fresh staging 后、写源码/启动编译器前只对该 staging 设 Low label；`native::compile_confined` / `prepare_staging` 只在 `create_dir` 返回新建成功时标它刚建的 staging（`prepare_trusted` 用此路径新建 build 目录）。成功编译出产物后，`TrustedLowIntegrity` 路径宿主新建自己的 `v<id>` 版本目录并在移入 `worker.exe` 前对其设置同样的标签（`AppContainer` 版本目录不改标签；其 fresh staging 仍标 Low 供同一低完整性受限编译器写入）。**caller 预存/已存在的目录（`AlreadyExists`）绝不被自动标标签，也不修改其已有内容或父目录；其原有访问条件保持不变，低完整性编译器可能因不可写而 fail-closed（不提供非受限 fallback）。** SDDL/安全描述符转换或设置失败都按构建失败处理，不继续启动编译器、不静默忽略。
+
+- 只标记宿主/本次调用**实际新建**的一次性构建目录；**绝不标记 caller 已存在的目录（含其已有marker/内容/父目录），不修改父目录、部署 root 或用户 TEMP 的标签，不改 DACL/owner，也不放宽编译器的低完整性受限令牌与 Job 约束，没有非受控编译 fallback**。新轻量回归验证 existing dir + marker + parent labels 调用 `prepare_staging`/public `compile_confined` 前后不变（允许编译失败但标签不变）；fresh staging 由 `Deployer` 自己标且继承到子文件。
+- rustc 在暂存目录创建的子目录、临时文件和 `worker.exe` 继承 Low label；`TrustedLowIntegrity` 移入同样标 Low 的版本目录后仍可被低完整性 worker 执行。普通 Medium `%TEMP%`/部署 root 下因此不再需要外部 `icacls` 或 `TEMP` 环境预置。
+- 该自动机制只给宿主自己的构建目录降标签，并不使其他程序获得 Medium TEMP/root 的写权限；它也不是不可信源码的隔离方案。宿主必须保持部署根目录私有。
+- **残余风险（TOCTOU/同用户低完整性进程，非本修复的授权边界）**：标为 Low 的暂存/版本目录可被同一 Windows 用户/会话中其他低完整性进程写入（若能定位并打开这些路径）；更高完整性进程本就可写入。受信源码编译期间到产物哈希/启动复核之间仍存在恶意同用户低完整性进程篡改 staging、rustc 输出或 `v<id>` 内容的 TOCTOU 风险。启动后的重哈希只能检出部分运行中产物被替换，不能认证源码/编译器产出的可信性，也不能防同用户内存/句柄级攻击。只部署已审查源码，不把 `TrustedLowIntegrity` 当恶意同用户隔离边界；编译器仍拥有用户身份的文件读取权限。
+
 ### 临时目录清理
 
 `tmp-<id>` 在四条路径上都删除：
@@ -103,7 +112,7 @@ Job 对象带 `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`：超时、取消、宿主崩
 | 超时 | 终止编译器 Job 后删除 `tmp-<id>` 和 `v<id>` |
 | 取消 | 终止编译器 Job 后删除 `tmp-<id>` 和 `v<id>` |
 
-删除带重试（40 次，每次 50 ms）。删不掉的目录以 `Report::CleanupFailed { id, path }` 报告。守卫对象在构建线程 panic 时也会删除目录。
+删除带重试（40 次，每次 50 ms）。删不掉的目录以 `Report::CleanupFailed { id, path }` 报告。**成功构建/启动的 Ready 路径也会保留暂存目录清理错误**：`DeployEvent::Ready` 携带 `cleanup: Option<PathBuf>`，在版本进入 Ready 时同样加入 `CleanupFailed` 报告（与 `Deployed`/`Activated` 在同一事件处理批次可见）；失败、取消、超时和版本回收的清理失败也继续上报。`ready_reports_staging_cleanup_failure_while_successful` 在构建期间对暂存目录内文件持无删除共享锁，强制成功 Ready 后的清理失败并断言报告存在。
 
 ### 产物哈希
 
@@ -317,7 +326,7 @@ cargo test --offline --all-features --test managed_lifecycle
 cargo test --offline --all-features --test managed_lifecycle -- --include-ignored
 ```
 
-端到端用例要编译并启动工作进程，标了 `#[ignore]`，用第二条命令运行。
+端到端用例要编译并启动工作进程，标了 `#[ignore]`，用第二条命令运行；默认用户 TEMP/部署 root 下不需要外部 `icacls` 或环境覆盖（Windows 由正式路径自动只标记一次性暂存/版本目录）。这些真实编译/启动用例仍不在默认（不带 `--ignored`）CI 集合里，因此核心 E2E 的默认 CI 覆盖仍是已知缺口；发布验证应显式运行它们。`ready_reports_staging_cleanup_failure_while_successful` 是新增的成功 Ready 清理故障回归。
 
 | 用例 | 覆盖 |
 |---|---|
@@ -328,6 +337,7 @@ cargo test --offline --all-features --test managed_lifecycle -- --include-ignore
 | `compile_resource_limits_terminate_the_compiler` | 输出目录配额、编译 CPU 上限 |
 | `cancelled_build_cleans_the_temporary_directory` | 取消路径清理；在途部署数上限 |
 | `async_deploy_keeps_old_version_serving_and_rolls_back` | 产物哈希一致；成功路径清理；新版本就绪前旧版本可用；切换；回滚 |
+| `ready_reports_staging_cleanup_failure_while_successful` | 成功 Ready 后的暂存清理失败以 CleanupFailed 可观察（测试锁住暂存文件）；实际编译并启动 reviewed Windows worker；在默认 TEMP 下验证 |
 | `retention_reclaims_unused_versions_unless_pinned` | 版本回收、手工固定、回滚跳过已回收版本 |
 | `crash_rolls_back_to_the_previous_healthy_version` | 崩溃恢复：回滚 |
 | `crash_restarts_the_version_and_tampered_artifacts_are_refused` | 崩溃恢复：重启；重新启动前复核哈希 |
