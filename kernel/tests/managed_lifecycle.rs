@@ -1,12 +1,12 @@
 //! T-MP1: controlled deployment lifecycle of managed programs.
 //!
-//! On Windows, `managed_roi_round_trip`, `occupied_artifact_and_reused_staging_survive_cleanup`
-//! and `ready_reports_staging_cleanup_failure_while_successful` are `#[cfg(windows)]`
-//! and run by default; they compile and launch reviewed Windows workers without
-//! an external `icacls`/TEMP override. Other end-to-end fixtures remain marked
-//! `#[ignore]`; run those with:
-//!
-//! `cargo test --offline --all-features --test managed_lifecycle -- --include-ignored`
+//! On Windows all tests in this file run by default. Tests that compile or
+//! launch reviewed Windows workers are `#[cfg(windows)]` and have no `#[ignore]`;
+//! they work under a normally writable TEMP with `rustc` on PATH, without an
+//! external `icacls`/TEMP override (the formal deploy path Low-labels only its
+//! own fresh staging/TrustedLowIntegrity version dirs). Non-Windows omits those
+//! worker tests. Assertions and original generous limits are unchanged; eight
+//! wall-clock/quota-sensitive cases are documented in docs/MANAGED.md.
 //!
 //! Fixtures come from `kernel/examples/workers/`. Behaviours the shipped
 //! fixtures do not cover (a version marker, a crashing worker, slow and
@@ -545,8 +545,8 @@ fn submission_is_validated_before_anything_is_written() {
     cleanup(&dir);
 }
 
+#[cfg(windows)]
 #[test]
-#[ignore = "compiles and launches a trusted fixture"]
 fn compile_timeout_cleans_the_temporary_directory() {
     let dir = root("timeout");
     let mut policy = DeployPolicy::default();
@@ -565,8 +565,8 @@ fn compile_timeout_cleans_the_temporary_directory() {
     cleanup(&dir);
 }
 
+#[cfg(windows)]
 #[test]
-#[ignore = "compiles a trusted fixture"]
 fn compile_failure_cleans_the_temporary_directory() {
     let dir = root("failure");
     let mut d = deployer(&dir, DeployPolicy::default());
@@ -586,8 +586,8 @@ fn compile_failure_cleans_the_temporary_directory() {
     cleanup(&dir);
 }
 
+#[cfg(windows)]
 #[test]
-#[ignore = "starts a compiler on a trusted fixture"]
 fn compile_resource_limits_terminate_the_compiler() {
     let dir = root("compile-limits");
     let mut policy = DeployPolicy::default();
@@ -620,8 +620,8 @@ fn compile_resource_limits_terminate_the_compiler() {
     cleanup(&dir);
 }
 
+#[cfg(windows)]
 #[test]
-#[ignore = "starts a compiler on a slow fixture"]
 fn cancelled_build_cleans_the_temporary_directory() {
     let dir = root("cancel");
     let mut policy = DeployPolicy::default();
@@ -646,8 +646,8 @@ fn cancelled_build_cleans_the_temporary_directory() {
     cleanup(&dir);
 }
 
+#[cfg(windows)]
 #[test]
-#[ignore = "compiles and launches trusted fixtures"]
 fn async_deploy_keeps_old_version_serving_and_rolls_back() {
     let dir = root("switch");
     let mut rig = Rig::new(&dir, DeployPolicy::default());
@@ -717,8 +717,8 @@ fn async_deploy_keeps_old_version_serving_and_rolls_back() {
     cleanup(&dir);
 }
 
+#[cfg(windows)]
 #[test]
-#[ignore = "compiles and launches trusted fixtures"]
 fn retention_reclaims_unused_versions_unless_pinned() {
     let dir = root("retention");
     let mut policy = DeployPolicy::default();
@@ -760,8 +760,8 @@ fn retention_reclaims_unused_versions_unless_pinned() {
     cleanup(&dir);
 }
 
+#[cfg(windows)]
 #[test]
-#[ignore = "compiles and launches trusted fixtures"]
 fn crash_rolls_back_to_the_previous_healthy_version() {
     let dir = root("crash-rollback");
     let mut policy = DeployPolicy::default();
@@ -798,8 +798,8 @@ fn crash_rolls_back_to_the_previous_healthy_version() {
     cleanup(&dir);
 }
 
+#[cfg(windows)]
 #[test]
-#[ignore = "compiles and launches trusted fixtures"]
 fn crash_restarts_the_version_and_tampered_artifacts_are_refused() {
     let dir = root("crash-restart");
     let mut policy = DeployPolicy::default();
@@ -858,8 +858,8 @@ fn crash_restarts_the_version_and_tampered_artifacts_are_refused() {
     cleanup(&dir);
 }
 
+#[cfg(windows)]
 #[test]
-#[ignore = "compiles and launches a trusted fixture"]
 fn watchdog_isolates_only_the_timed_out_call() {
     let dir = root("watchdog");
     let mut policy = DeployPolicy::default();
@@ -897,8 +897,8 @@ fn watchdog_isolates_only_the_timed_out_call() {
     cleanup(&dir);
 }
 
+#[cfg(windows)]
 #[test]
-#[ignore = "compiles and launches a trusted fixture"]
 fn watchdog_restarts_a_hung_worker() {
     let dir = root("hung");
     let mut policy = DeployPolicy::default();
@@ -929,8 +929,8 @@ fn watchdog_restarts_a_hung_worker() {
     cleanup(&dir);
 }
 
+#[cfg(windows)]
 #[test]
-#[ignore = "compiles and launches a trusted fixture"]
 fn cancelling_one_call_keeps_the_shared_service() {
     let dir = root("call-cancel");
     let mut rig = Rig::new(&dir, DeployPolicy::default());
@@ -960,8 +960,8 @@ fn cancelling_one_call_keeps_the_shared_service() {
     cleanup(&dir);
 }
 
+#[cfg(windows)]
 #[test]
-#[ignore = "compiles and launches a trusted fixture"]
 fn revoking_run_terminates_an_exclusive_worker() {
     let dir = root("exclusive");
     let mut rig = Rig::new(&dir, DeployPolicy::default());
@@ -1020,8 +1020,8 @@ fn revoking_run_terminates_an_exclusive_worker() {
     cleanup(&dir);
 }
 
+#[cfg(windows)]
 #[test]
-#[ignore = "compiles and launches trusted fixtures"]
 fn a_periodic_trigger_that_owns_its_version_can_bind_an_exclusive_instance() {
     // The revision is bound to this one Trigger only. Exclusivity is a property
     // of who can be affected by terminating the worker, not of the source
@@ -1091,8 +1091,8 @@ fn a_periodic_trigger_that_owns_its_version_can_bind_an_exclusive_instance() {
 /// every later call: the second call is not refused as if another owner were
 /// asking. Revoking RUN afterwards still terminates and confirms the OS exit
 /// through the stop handle installed by the first binding.
+#[cfg(windows)]
 #[test]
-#[ignore = "compiles and launches trusted fixtures"]
 fn a_periodic_trigger_completes_repeated_exclusive_calls_on_the_same_dedicated_binding() {
     let dir = root("exclusive-repeat");
     let mut rig = Rig::new(&dir, DeployPolicy::default());
@@ -1166,8 +1166,8 @@ fn a_periodic_trigger_completes_repeated_exclusive_calls_on_the_same_dedicated_b
     cleanup(&dir);
 }
 
+#[cfg(windows)]
 #[test]
-#[ignore = "compiles and launches trusted fixtures"]
 fn a_trigger_sharing_the_version_is_not_terminated_for_another_callers_revocation() {
     // Two Triggers on the same revision: neither may bind an exclusive
     // instance, so a revocation cannot kill the shared worker of the other.
@@ -1226,8 +1226,8 @@ fn a_trigger_sharing_the_version_is_not_terminated_for_another_callers_revocatio
     cleanup(&dir);
 }
 
+#[cfg(windows)]
 #[test]
-#[ignore = "compiles and launches trusted fixtures"]
 fn output_quota_terminates_or_restarts_the_worker() {
     let dir = root("quota-output");
     let mut policy = DeployPolicy::default();
@@ -1280,8 +1280,8 @@ fn output_quota_terminates_or_restarts_the_worker() {
     cleanup(&dir);
 }
 
+#[cfg(windows)]
 #[test]
-#[ignore = "compiles and launches a trusted fixture"]
 fn cpu_quota_restarts_the_worker() {
     let dir = root("quota-cpu");
     let mut policy = DeployPolicy::default();
@@ -1315,8 +1315,8 @@ fn cpu_quota_restarts_the_worker() {
     cleanup(&dir);
 }
 
+#[cfg(windows)]
 #[test]
-#[ignore = "compiles and launches a trusted fixture"]
 fn memory_quota_denies_an_oversized_allocation() {
     let dir = root("quota-memory");
     let mut policy = DeployPolicy::default();
@@ -1331,8 +1331,8 @@ fn memory_quota_denies_an_oversized_allocation() {
     cleanup(&dir);
 }
 
+#[cfg(windows)]
 #[test]
-#[ignore = "compiles and launches trusted fixtures"]
 fn queued_calls_fail_when_a_crash_rolls_back() {
     let dir = root("queued-crash");
     let mut policy = DeployPolicy::default();
@@ -1380,8 +1380,8 @@ fn queued_calls_fail_when_a_crash_rolls_back() {
     cleanup(&dir);
 }
 
+#[cfg(windows)]
 #[test]
-#[ignore = "compiles and launches a trusted fixture"]
 fn queued_calls_fail_on_hard_stop_and_reclaim() {
     let dir = root("queued-stop");
     let mut rig = Rig::new(&dir, DeployPolicy::default()).ordered();
@@ -1412,8 +1412,8 @@ fn queued_calls_fail_on_hard_stop_and_reclaim() {
     cleanup(&dir);
 }
 
+#[cfg(windows)]
 #[test]
-#[ignore = "compiles and launches trusted fixtures"]
 fn isolated_call_without_reply_does_not_block_reclaim() {
     let dir = root("tombstone");
     let mut policy = DeployPolicy::default();
@@ -1445,8 +1445,8 @@ fn isolated_call_without_reply_does_not_block_reclaim() {
     cleanup(&dir);
 }
 
+#[cfg(windows)]
 #[test]
-#[ignore = "compiles and launches a trusted fixture"]
 fn hang_detection_falls_back_to_the_call_timeout() {
     let dir = root("hang-fallback");
     let mut policy = DeployPolicy::default();
@@ -1475,8 +1475,8 @@ fn hang_detection_falls_back_to_the_call_timeout() {
     cleanup(&dir);
 }
 
+#[cfg(windows)]
 #[test]
-#[ignore = "compiles and launches trusted fixtures"]
 fn switch_rejects_a_trigger_above_the_target_limits() {
     let dir = root("rights");
     let ceiling = Limits {
