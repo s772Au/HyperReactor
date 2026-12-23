@@ -922,6 +922,7 @@ impl Kernel {
                         State::Running if s.stopped => Status::Revoked,
                         State::Running if s.paused || !config.lifecycle.enabled => Status::Paused,
                         State::Running => Status::Running,
+                        State::PendingGrace if s.paused => Status::Paused,
                         State::PendingGrace => Status::PendingGrace,
                         State::InGrace => Status::InGrace,
                         State::Draining => Status::Draining,

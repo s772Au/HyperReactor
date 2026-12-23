@@ -2507,6 +2507,36 @@ fn every_trigger_leaf_round_trips_through_tg_delegation_and_cascade() {
     }
 }
 
+fn checkpoint_copy(w: &World, path: &str) -> Harness {
+    use hyperreactor_kernel::checkpoint::{export_kernel, restore_kernel};
+    let source = w.h.kernel();
+    let saved = (
+        export_kernel(source).unwrap(),
+        w.h.checkpoint_export().unwrap(),
+        w.h.checkpoint_permissions(),
+    );
+    let bytes = serde_json::to_vec(&saved).unwrap();
+    let (kernel_cp, harness_cp, permissions) = serde_json::from_slice(&bytes).unwrap();
+    let mut fresh = kernel();
+    restore_kernel(&mut fresh, &kernel_cp).unwrap_or_else(|e| panic!("{path}: {e:?}"));
+    let mut restored = Harness::new(fresh);
+    restored.checkpoint_restore(&harness_cp, &permissions).unwrap_or_else(|e| panic!("{path}: {e}"));
+    assert_eq!(serde_json::to_value(restored.checkpoint_export().unwrap().configs).unwrap(),
+        serde_json::to_value(harness_cp.configs).unwrap(), "{path}: configuration history");
+    restored
+}
+
+fn verify_edited_checkpoint(w: &World, path: &str) {
+    let restored = checkpoint_copy(w, path);
+    let source = w.h.kernel();
+    let after = restored.kernel();
+    assert_eq!(after.config(w.leaf).unwrap().to_value(), source.config(w.leaf).unwrap().to_value(), "{path}");
+    assert_eq!(after.state(w.leaf).unwrap().version(), source.state(w.leaf).unwrap().version(), "{path}");
+    assert_eq!(after.state(w.leaf).unwrap().status(), hyperreactor_kernel::contract::Status::Paused, "{path}");
+    let right = format!("write:{}", path.replace("[*]", "[0]"));
+    assert!(restored.has(w.root, w.leaf, &right), "{path}: field grant not restored");
+}
+
 #[test]
 fn every_hot_field_is_editable_through_tg_and_reaches_the_registered_instance() {
     use hyperreactor_kernel::contract::{
@@ -2585,6 +2615,7 @@ fn every_hot_field_is_editable_through_tg_and_reaches_the_registered_instance() 
         match w.tg(root, &command) {
             Ok(_) => {
                 let current = w.h.kernel().config(leaf).unwrap();
+                verify_edited_checkpoint(&w, path);
                 if current.to_value() != expected.to_value() {
                     failures.push(format!("{path}: registered config differs"));
                 }
@@ -2706,6 +2737,7 @@ fn every_drain_field_is_editable_through_tg_when_the_instance_is_idle() {
         match w.tg(root, &command) {
             Ok(_) => {
                 let current = w.h.kernel().config(leaf).unwrap();
+                verify_edited_checkpoint(&w, path);
                 if current.to_value() != expected.to_value() {
                     failures.push(format!("{path}: registered config differs"));
                 }
@@ -2762,6 +2794,11 @@ fn identity_fields_only_change_on_a_successful_generation_switch() {
     assert_eq!(identity.scope, hyperreactor_kernel::contract::config::Scope::Private);
     assert_eq!(w.h.kernel().ring(new), Some(Ring::Supervisor));
     assert!(w.h.kernel().state(root).is_none());
+    let restored = checkpoint_copy(&w, "identity");
+    assert_eq!(restored.resolve("T1.2"), Ok(new));
+    assert_eq!(restored.kernel().ring(new), Some(Ring::Supervisor));
+    assert_eq!(&restored.kernel().config(new).unwrap().identity, identity);
+    assert!(restored.kernel().state(root).is_none());
 }
 
 #[test]

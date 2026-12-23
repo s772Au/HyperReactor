@@ -287,6 +287,44 @@ fn off_mode_checkpoint_now_does_no_io() {
 }
 
 #[test]
+fn durable_resume_keeps_only_the_unstarted_grace_confirmation() {
+    use hyperreactor_kernel::{Decision, Outcome, contract::Status};
+    let dir = temp_dir("grace");
+    let mut host = reopen(&dir);
+    let mut c = TriggerConfig::default();
+    c.source.kind = SourceKind::External;
+    c.source.external = Some(ExternalSpec { channel: "ask".into() });
+    c.limits.max_fires = Some(4);
+    c.limits.expires_at_us = Some(NOW + 500_000_000);
+    c.lifecycle.renew_mode = RenewMode::Explicit;
+    let h = host.register(0, Ring::Reactor, Rights::ALL, Arc::new(c), NOW).unwrap();
+    let user = || Event::ExternalChannel { channel: "ask".into() };
+    let t = host.kernel_mut().trigger(h, user(), NOW, || true).unwrap();
+    assert_eq!(host.kernel_mut().finish(t, Decision::Silent), Outcome::ScheduleGrace);
+    host.checkpoint_now().unwrap();
+    drop(host);
+
+    let mut host = reopen(&dir);
+    assert!(host.recovery_report().unwrap().paused_triggers.iter().any(|p| p.slot == h.slot()));
+    assert_eq!(host.resume_all_recovered(), 1);
+    assert_eq!(host.kernel().state(h).unwrap().status(), Status::PendingGrace);
+    assert!(host.kernel_mut().trigger(h, user(), NOW + 1, || true).is_none());
+    let confirmation = host.kernel_mut().trigger(h, Event::Grace, NOW + 2, || true).unwrap();
+    assert!(confirmation.is_grace());
+    host.checkpoint_now().unwrap();
+    drop(confirmation);
+    drop(host);
+
+    let mut host = reopen(&dir);
+    assert_eq!(host.resume_all_recovered(), 0);
+    assert!(host.resume_recovered(h).is_err());
+    assert!(host.kernel_mut().trigger(h, user(), NOW + 3, || true).is_none());
+    assert!(host.kernel_mut().trigger(h, Event::Grace, NOW + 4, || true).is_none());
+    drop(host);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
 fn llm_trigger_definition_and_recipe_restore_paused_without_issuing_a_model_request() {
     let dir = temp_dir("recipe");
     let mut host = reopen(&dir);
