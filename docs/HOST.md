@@ -59,6 +59,8 @@ pub fn estop(&mut self, reason: &str)       // 紧急停止
 
 `step(now)` 消费掉所有**到期且可推进**的项，所以 `next_wake_us` 只返回**仍在未来的真实定时器**（`at > now`）：到期的时隙、到期且可启动的 Grace 轮、预卷时刻、轮次的时效期限、运行器调用期限与队列重试都在 `step` 里处理。无法推进的项（被拦住的 Grace、无期限的在途轮次、等待设备回执、等待程序消息）不会被提供：
 
+**模型轮的纯内部收尾（Phase15 候选）：** 既有 `step`/`drive`/`llm::pump` 规则不变：每个 pass 的 `drive` 照常对每个在途轮按旧规则做一次有界排空或状态推进，既有 due/idle 多 pass 也可在同一 step 内多次泵各轮。Phase15 新增的只是：在最后一次 `drive` 后若此刻无到期可启动项，且**所有**在途模型轮均为 clean（列表非空；仅 Draining/Committing、非 aborted/cancelled、无 calls/pending calls/macros/held/barrier/deferred/after deferred、settled、`can_advance`），`step_inner` 才在同一 `now` 额外追加最多 2 个完整 pass，让这些轮完成 Draining→collect→Committing→commit→Done，事件时间戳提前到本次 now，`next_wake_us` 不再为它们提供 `now + 1`。**任何 Streaming/积压/等待 tool 或 effect/blocked/aborted 轮存在时 guard 为假，不追加 Phase15 extra pass，保持既有路径**（长积压轮仍每 pass 至多排空一批、封口动作不被 extra pass 提前；本 step 才由 Streaming 转 Draining 的 clean companion 不会被 extra pass collect/commit；但 step 入口已 Draining/Committing 的轮仍按旧首 pass 规则可 collect/commit 一次，若既有 due/idle 多 pass 发生也可能按旧规则继续）；详见 `docs/HOST-LLM.md`。
+
 - Trigger 的 `next_due_us` 与到期的 `expires_at_us`；
 - 预卷的下一个采集时刻；
 - 轮次的时效期限（`validity.max_age_ms`）；

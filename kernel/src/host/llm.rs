@@ -886,6 +886,53 @@ pub fn pump(host: &mut Host, now: u64) {
     }
 }
 
+/// Whether **all** in-flight model rounds can advance by internal state
+/// transitions alone, with no external effect, tool call, held turn, timer,
+/// or cancellation pending. The list must be non-empty. Used by `step_inner`
+/// to grant the same host step bounded extra passes instead of asking the
+/// caller to wake again at now+1us for Draining→Committing→Done.
+///
+/// The quantifier is deliberately `all`: an extra pass calls the global
+/// `drive` / `llm::pump`, which walks every round. If even one round is
+/// Streaming (a backlog or an open stream), waiting on a tool/effect, held,
+/// aborted or otherwise non-clean, there must be no extra pass: every round
+/// keeps the existing one-batch-per-step / single-pump path. Only when every
+/// round is clean may the same step finish their internal transitions.
+pub(super) fn all_rounds_immediately_ready(host: &Host) -> bool {
+    if host.is_estopped() || host.llm_rounds.is_empty() {
+        return false;
+    }
+    host.llm_rounds.iter().all(|round| {
+        if round.state != ModelState::Draining && round.state != ModelState::Committing {
+            return false;
+        }
+        if round.aborted.is_some()
+            || round.turn.as_ref().is_some_and(Turn::cancelled)
+            || host.round(round.id).is_some_and(|state| state.cancel.cancelled())
+        {
+            return false;
+        }
+        if !round.calls.is_empty()
+            || !round.pending_calls.is_empty()
+            || !round.pending_macros.is_empty()
+            || !round.deferred.is_empty()
+            || !round.after_deferred.is_empty()
+        {
+            return false;
+        }
+        match round.state {
+            ModelState::Draining => {
+                round.held.is_empty()
+                    && round.barrier.is_none()
+                    && round.settled(host.kernel())
+                    && round.can_advance(host.kernel())
+            }
+            ModelState::Committing => round.can_advance(host.kernel()),
+            ModelState::Streaming | ModelState::Done => false,
+        }
+    })
+}
+
 /// Cancel one model round: the transport is asked to stop, the kernel stream
 /// is aborted and the device withdraws what has not started.
 pub fn cancel_round(host: &mut Host, id: RoundId, reason: &str, now: u64) {

@@ -30,18 +30,24 @@ Preparing（组装）→ Executing（传输流）→ Draining（效果排空）�
 
 **常驻循环不会睡在自己的工作上。** 一个能自己推进的轮次（可以收流的排空、可以提交的提交）在 `Host::next_wake_us` 里给出下一个瞬间；程序回复一次调用时唤醒循环；传输事件由发送端唤醒。
 
+**同一 `step` 内推进 clean 模型轮（Phase15 候选，全在途轮均 clean 才成立）。** `Host::step_inner` 在正常调度和 `drive` 之后，若此刻没有到期且可启动的 Trigger/handle（`has_startable_due_item_skipping` 为假），且**全部**在途模型轮均满足 clean immediate guard（列表非空；状态仅 Draining/Committing；非 aborted、非 turn/cancel-token cancelled；`calls`、`pending_calls`、`pending_macros`、`held`、`barrier`、`deferred`、`after_deferred` 全空；内核调用 settled 且 `can_advance(kernel)` 为真），则允许最多 **2 个有界额外 pass**：它们仍在同一 `Host::step(now)` 内，每个 pass 照常执行循环头的停止/语音检查、`prune_deferred`、调度和完整的 `drive`。因此这些 clean 轮的 Draining→`collect`→Committing→`commit`→Done 在同一 `now` 完成，不再由 `next_wake_us` 提供 `now + 1`；`round.committed` 等报告事件的时间戳相应提前到本次 `now`。
+
+**混合在途轮不获得 Phase15 额外 pass（既有 due/idle 多 pass 不变）。** 这里限定的是 Phase15 新增的 extra pass，不是“每 step 每轮只泵一次”的承诺：既有 `step_inner` 因到期可启动项或既有 idle 重试逻辑，本来就可以在同一 step 内运行多个 pass；每个 pass 的 `drive` 都会 `llm::pump` 各在途轮，并按原规则让该轮做一次有界排空或状态推进，所以同一 step 内同一轮可能被泵多次——这是既有行为，Phase15 没有改变。Phase15 的 extra pass 只在 `llm_rounds` 非空且**所有**在途轮均 clean、并且此刻没有到期可启动项（`has_startable_due_item_skipping` 为假）时追加，最多 2 个。只要存在任意 Streaming/积压流轮、等待 tool/device/宏调用、held/barrier、aborted 或其他 non-clean 轮，guard 就为假，**不追加这些 extra pass**，保持既有路径：该 step 的每个原有 pass/drive 仍按原规则逐轮泵。因而本 step 才由 Streaming 转为 Draining 的 clean companion 不会在 mixed step 被 extra pass 收流/提交（旧路径要等 `next_wake_us` 的下一 step 或既有后续 pass）；**step 入口已经是 Draining/Committing 的轮不受此限：它们仍按旧首 pass 的 `llm::pump` 规则可 collect（Draining→Committing）或 commit（Committing→Done）一次；若既有 due/idle 多 pass 发生，也可能继续按旧规则推进。** 禁止用“至少一个 round 可立即推进”的存在量词替代 Phase15 extra pass 的 all-clean guard，因为 extra pass 的 `drive`/`llm::pump` 会遍历所有轮，会提前排空另一轮的第二批或提前下发其封口动作。
+
+**公平与优先级：** Phase15 extra pass 只在没有 startable due trigger 时发生；有到期可启动项时走原有调度的既有多 pass（其中每个 pass/drive 可按旧规则再次泵各轮）。所有在途轮均 clean 且非空时，新增 extra pass 每 pass 仍一次遍历全部在途轮，最多 2 个、有界；不删 sleep、不改阈值、不改变公开 `step` 签名/返回值。
+
 **通知直达（`EventSink`）。** 传输层没有转发线程。`ModelTransport::stream_into(req, cancel, sink)` 拿到宿主建的 `EventSink`：发送前把积压计数加一，发送后唤醒宿主；最后一份 sink 被销毁时通道关闭、置 `closed`、再唤醒一次（按引用计数判断最后一份，所以 `stream()` 返回时不会误报关闭）。`ModelRound` 的队列就是传输层自己的通道，`backlog` / `closed` 的语义与有转发线程时相同。`ModelTransport::stream(req, cancel)` 仍给只收集事件的调用方用（不计数的默认实现）。`EventSink` 取代了裸 `Sender`：传输实现里不再有裸发送点，漏掉一处就编译不过。
 
 **有界排空（`StreamDrain`）。** 一轮流的队列由 `ModelRound::queue`（`ChannelSource`，包住传输层的通道与积压计数）和 `ModelRound::drain`（`StreamDrain`）持有，契约见 `docs/STREAM-DRAIN.md`。一次调用按到达顺序把事件交给解析器，序号由 drain 给出，直到以下之一成立：解析器封口了一条指令（立即返回，这一步里 `dispatch_effects` 就把它交给设备）；传输终止、失败或取消；达到上限（256 个事件、1 MiB、2 ms）且队列里还有事件；队列空；源关闭。有事件时至少取一个，所以一路流不会停摆；未封口的参数片段留在解析器里，下一次接着喂。上限只决定“何时停”，不丢事件。
 
 - **时间上限从调用时刻起算**（`round.drain.now_us()`），不传步骤开头的 `now`（指南 5.2 的陷阱）。drain 的时钟是宿主自己的 `Clock` 对象，时间上限量的是**这个时钟两次读数之差**，不是系统时间：`run()` 配 `MonotonicClock` 时它就是真实单调时间，上限照常生效；注入时钟冻结时（测试里的 `ManualClock` 不推进）读数之差恒为 0，上限永远不触发，真实时间过去多久都无关，由事件数与字节数负责有界；注入时钟若按真实时间推进，上限照常生效。`step(now)` 传入的 `now` 不参与时间上限。
-- **公平**：每轮每步只排空一次，各轮之间轮转；`dispatch_effects` 留在 `pump_round` 里，轮次 B 封口的动作在它封口的那一步就交给设备。
+- **公平（既有规则）**：每个 `drive` pass 的 `llm::pump` 对每个在途轮按原规则做一次有界排空或状态推进，各轮之间轮转；`dispatch_effects` 留在 `pump_round` 里，轮次 B 封口的动作在它封口的那一步就交给设备。既有 due/idle 多 pass 可在同一 step 内多次 `drive`/`pump`，因此“每 step 每轮仅一次”不是承诺。**Phase15 的变更仅限上述 all-clean 收尾：** 仅当在途轮列表非空且所有轮均为 clean Draining/Committing、且没有到期可启动项时，`step_inner` 才在既有 pass 之外追加最多 2 个完整 pass 推进内部 collect/commit；只要有一轮仍在 Streaming（有积压或未终止）或有 tool/effect/宏/held/barrier/aborted/blocked 等 non-clean 轮，guard 为假，**不追加 extra pass**，既有 due/idle 多 pass 与每次 drive/pump 的逐轮规则保持不变。
 - **关闭**：发送端在最后一份 sink 销毁时置 `closed` 并唤醒；drain 第一次观察到关闭时再唤醒一次（重复唤醒无害）。`batch.closed` 且仍在 `Streaming` 时按原原因 `abort`。
 - **字段名**：接入指南把队列字段叫 `source`；`ModelRound` 已用 `source` 表示 Trigger，所以这里叫 `queue`。
 
 **没接的标志与后果。** `pump_round` 只读 `DrainBatch` 的 `closed`；`truncated_by`、`overflowed`、`sealed` 与 `backlog` 都丢弃。
 
-- `truncated_by`：被上限截断的一批只是提前返回，剩下的事件留在队列里，`can_advance` 仍为真、`next_wake_us` 给出 `now + 1`，下一步接着取——不丢事件，代价是宿主不记录是哪个上限截断的（没有事件、没有计数）。调参时要看，只能临时加日志。
+- `truncated_by`：被上限截断的一批只是提前返回，剩下的事件留在队列里，`can_advance` 仍为真、`next_wake_us` 给出 `now + 1`，下一步接着取——不丢事件，代价是宿主不记录是哪个上限截断的（没有事件、没有计数）。调参时要看，只能临时加日志。 **只要存在任何 Streaming/积压轮（包括被截断的这一类），all-clean guard 必为假，所以不会在同一 `step` 追加 extra pass 排空它的第二批或提前下发封口动作。**
 - `overflowed`：传输层的通道是**无界**的 `mpsc::channel()`，不会因为满而丢事件，所以溢出标志恒为假、没有接。代价是队列没有内存上界：一个产出速度长期快于宿主排空速度的传输会让队列一直增长（排空上限只限制每步取多少，不限制队列长度）。若将来换成有界队列并开始丢事件，宿主今天看不到：解析器会少一段片段，轮次要么一直等不到封口，要么在流关闭时按“the transport closed without a terminal event”结束。届时必须把标志接到事件上。
 - `sealed`：drain 记下的封口标识（事件序号、意图序号、条数、调用号）。宿主在 sink 里自己判断封口并返回 `Signal::Sealed`，批里的这个标识没有再读；`EventOutcome` 记的是这一批封口的意图、失败原因与终止标志，不含它。
 
