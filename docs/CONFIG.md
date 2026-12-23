@@ -99,6 +99,7 @@ hr-host --config <path> [--headless|--headed] [--panel-port N] [--self-test]
 | `programs.managed` | object|null | `null` | 托管（进程外）程序部署 |
 | `programs.managed.root` | string | `"target/managed"` | 部署根目录，存放暂存与产物目录 |
 | `programs.managed.id_base` | uint | `4294967296` | 托管程序的内核版本号，Trigger 的 `target.program.id` 写它 |
+| `programs.managed.roi_protocol` | bool | `false` | 启用受信工作进程的 ROI1 只读映射协议 |
 | `programs.managed.runtime` | string | `"trusted_low_integrity"` | 运行隔离：`app_container` 或 `trusted_low_integrity` |
 | `programs.managed.submissions` | array | `[]` | 本宿主部署的托管程序源码；一次部署一个版本，所以恰好一项 |
 | `programs.managed.submissions[].source` | string | `—` | 单文件源码路径；相对路径以配置文件所在目录为基准 |

@@ -67,7 +67,7 @@ fn submit(&mut self, source: &str, language: &str, limits: Limits, trust: TrustL
 | `TrustLevel::Trusted` | 宿主操作者审查过的源码 | 进入部署流程 |
 | `TrustLevel::Untrusted` | 模型产物或任何未经审查的来源 | 无条件拒绝，`Reject::UntrustedSource` |
 
-拒绝原因：不可信代码的隔离编译环境和运行隔离在本机都没有验证，编译器以宿主权限运行。没有任何开关可以绕过这条拒绝。开放不可信程序自动部署之前，隔离编译和运行环境的验证是必要条件，由另外的任务完成。
+编译器仍拥有用户身份对应的文件读取权限。低完整性、源码检查和 Job 配额都不能保证私有文件不可读。即使选择 AppContainer 运行产物，编译阶段也不具备这个边界。部署始终拒绝不可信源码。
 
 运行期权限位只约束通过内核发出的请求。受信工作进程仍可直接调用系统接口，`TrustedLowIntegrity` 只用于已审查源码。
 
@@ -75,7 +75,7 @@ fn submit(&mut self, source: &str, language: &str, limits: Limits, trust: TrustL
 
 ### 编译约束
 
-`native::compile_constrained` 在后台线程里编译。编译器进程以 `CREATE_SUSPENDED` 创建，放入 Job 对象之后才恢复运行，所以编译器本身和它派生的子进程都受这些约束：
+`Deployer` 和 `prepare_trusted` 都在后台线程调用 `native::compile_confined`。编译器使用低完整性受限令牌，工作目录和临时目录指向构建目录。环境仅保留系统、处理器和工具链搜索相关变量。启动失败时直接报错，不回退到普通令牌。编译器进程以 `CREATE_SUSPENDED` 创建，放入 Job 对象之后才恢复运行，所以编译器本身和它派生的子进程都受这些约束：
 
 | 约束 | 默认值 | 执行方式 |
 |---|---|---|
@@ -225,6 +225,21 @@ fn rollback(&mut self, k: &mut Kernel) -> Result<SubmissionId, RollbackError>
 `Kernel::bind_exclusive(turn, worker)` 的首次绑定要求“这个工作进程只属于这一个 Trigger”：该修订只能被 `turn.source()` 这一个 slot 绑定、Turn 仍可执行、Trigger 仍持有 RUN 且尚未绑定；来源种类不限于 `Once`，只有单个 Trigger 绑定的 periodic/signal/external 实例同样可以由 OS Job 强停，因为撤 RUN 取消的在途调用全都属于它。**绑定之后**，同一独占修订、同一仍存活的 Trigger 槽位（仍持有 RUN 且 stop handle 仍在）的每次后续调用都识别为既有所有者，返回良性的 `AlreadyExists`：不再走 `stop.is_none()` 的首次绑定判定，也不再取消该轮；因此 periodic/exclusive_instance 可以连续多轮运行，首次绑定安装的私有 Job stop handle 仍是撤 RUN 时的终止开关。不同 Trigger/槽位、另一槽位共享修订、旧代际句柄或已撤 RUN 仍返回 `PermissionDenied`，不会为一个调用者杀共享进程。正式 `ManagedHost` 与库级 `ManagedRunner::poll` 都把 `AlreadyExists` 视为已绑定；`ManagedRunner` 遇到其他绑定错误会 `cancel` 该调用并发 `ProgramCancelled{reason:"exclusive instance unavailable: …"}`，不静默放行。`Kernel::bind_exclusive`、`Deployer::bind_exclusive` 与 `report` 的 `Report::Terminated { exit_code }` 是三个不同的层：前者绑定意图，中者记账，后者由 `pump` 在 `exited` 后确认。
 
 `Deployer::next` / `next_with` 每次出队后 `last_event()` 给出该调用的宿主事件引用（未出队则为 `None`）。宿主据此把调用对应到自己的轮次，而不能假设出队顺序等于轮次创建顺序。
+
+### Windows 跨进程 ROI
+
+hr-host 配置项 `programs.managed.roi_protocol` 默认关闭。使用 API 的宿主在提交前为整个部署显式启用 `Deployer::with_roi_protocol()`。普通参数调用保持原协议。带帧调用要求受限的 FramePool 引用或 ProgramCtx 显式指定 ROI 的帧，缺少区域、授权、绑定或协议时拒绝，不能丢弃帧后照常调用。JSON 数字不能授予句柄。自定义编码器须保留 `ROI1 ` 行首且不得注入换行。
+
+```text
+ROI1 ticket handle x y width height sequence captured_us arguments
+ROI1 ticket result
+```
+
+ProgramCtx 可用 `pin_frame(Some(roi))` 和 `call_with_frame`，或通过 `forward_frame` 缩小上游范围。接收端的 feed 和调用授权仍然有效。宿主只把目标区域从 RGBA 转成 BGRA。同一部署按同一个不可变帧对象和完全相同的区域复用映射，最多缓存 16 项且总计不超过 64 MiB。在途映射独立保留到回执或进程退出。
+
+启用协议时，hr-host 用启动时指向 Managed 的 Trigger 的 feed 矩形异步预分配映射。最多 64 项，每项最多 64 MiB，总计最多 128 MiB。超预算的条目跳过，后续小区域仍可入选。缓存未命中才消耗同字节数的全新页面，取用后异步补充。动态修改的区域、缺货或预分配失败时仍可按实际大小分配。预分配不授予权限，不复用已交付的页面。嵌入式宿主可调用 `Deployer::set_roi_reserve` 更新库存。
+
+第一行由宿主发送，按空格至多拆分为十段。十进制句柄只在目标进程有效。映射仅含指定矩形，按行紧排 BGRA，每像素四字节。Rust 工作进程可用宿主在提交校验后附加的 `crate::hrt_roi` 原始 Windows 接口。用 `FILE_MAP_READ` 映射，读取后先解除映射并关闭句柄，再按第二行格式依次回复。示例见 `managed_roi_round_trip`。撤权或取消会使调用方无法取得结果，不能收回对方已经读取的数据。回执依赖已审查的工作进程遵守关闭约定。票据不匹配会停止该版本。
 
 ## 6. 回滚与回收
 

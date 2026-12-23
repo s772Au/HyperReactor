@@ -2504,3 +2504,171 @@ fn builtin_terminal_ledgers_distinguish_refusal_from_unknown_and_success() {
     }
     assert_eq!(world.device.acts().len(), 3);
 }
+
+#[cfg(windows)]
+#[test]
+#[ignore = "launches a reviewed Windows worker"]
+fn managed_roi_from_program_ctx() {
+    use hyperreactor_kernel::{
+        entries::Entry,
+        host::program::{ManagedRunner, ProgramRunner},
+        managed::{Deployer, Phase, Runtime, TrustLevel},
+        media::frame::StoredFrame,
+        roi::Roi,
+    };
+    use std::{cell::RefCell, rc::Rc};
+    struct Driver(Rc<RefCell<ManagedRunner>>);
+    impl ProgramRunner for Driver {
+        fn programs(&self) -> Vec<u64> {
+            self.0.borrow().programs()
+        }
+        fn poll(&mut self, host: &mut Host, now: u64) {
+            let mut runner = self.0.borrow_mut();
+            runner.poll(host, now);
+            runner.pump(host);
+        }
+        fn cancel_all(&mut self, host: &mut Host, why: &str) {
+            self.0.borrow_mut().cancel_all(host, why);
+        }
+        fn busy(&self) -> bool {
+            self.0.borrow().busy()
+        }
+        fn shutdown(&mut self, host: &mut Host) {
+            self.0.borrow_mut().shutdown(host);
+        }
+    }
+    let root = std::env::temp_dir().join(format!(
+        "hrt-pin-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let mut d = Deployer::new(&root, limits(), Runtime::TrustedLowIntegrity, 10000)
+        .unwrap()
+        .with_roi_protocol();
+    let reserve = hyperreactor_kernel::frames::RoiReserve::start(&[
+        Roi::new(11, 20, 1, 1).unwrap(),
+    ]).unwrap();
+    d.set_roi_reserve(Some(reserve.clone()));
+    wait_condition("fresh mapped page", || reserve.ready() == 1);
+    let worker = r#"
+use std::io::{self,BufRead};
+use crate::hrt_roi::*;
+fn main() {
+    println!("ready");
+    for line in io::stdin().lock().lines() {
+        let line = line.unwrap();
+        let f: Vec<_> = line.splitn(10,' ').collect();
+        assert_eq!(f[0],"ROI1");
+        assert_eq!(&f[3..8], &["11","20","1","1","7"]);
+        let h = f[2].parse().unwrap();
+        unsafe {
+            let p = MapViewOfFile(h,4,0,0,4);
+            assert!(!p.is_null());
+            assert_eq!(std::slice::from_raw_parts(p,4), &[7,6,5,8]);
+            assert_ne!(UnmapViewOfFile(p),0);
+            assert_ne!(CloseHandle(h),0);
+        }
+        println!("ROI1 {} true",f[1]);
+    }
+}
+"#;
+    let id = d
+        .submit(worker, "rust", limits(), TrustLevel::Trusted)
+        .unwrap();
+    let status = d.wait(id, Duration::from_secs(60)).unwrap();
+    assert_eq!(status.phase, Phase::Ready, "{status:?}");
+    let runner = Rc::new(RefCell::new(ManagedRunner::new(d)));
+    let recipient = Arc::new(Mutex::new(None::<Handle>));
+    let to = recipient.clone();
+    let done = Arc::new(Mutex::new(None));
+    let result = done.clone();
+    let mut deps = HostDeps::new(Arc::new(RecordingDevice::new(scene(
+        "https://example.com",
+        1,
+        1,
+    ))));
+    deps.runners.push(Box::new(Driver(runner.clone())));
+    deps.programs
+        .install(ProgramSpec::new(17, limits()).entry(EntrySpec {
+            name: "run".into(),
+            access: Access::Concurrent(1.try_into().unwrap()),
+            default: Policy::Ordered,
+            rights: Rights::ALL,
+            body: Body::Thread(Arc::new(move |ctx| {
+                let next = to.lock().unwrap().unwrap();
+                let pin = ctx.pin_frame(Roi::new(11, 20, 1, 1)).ok_or("no pin")?;
+                let answer = ctx
+                    .call_with_frame(next, json!({}), &pin)
+                    .and_then(|t| ctx.wait_call(t));
+                *result.lock().unwrap() = Some(answer);
+                Ok(())
+            })),
+        }));
+    let clock = Arc::new(ManualClock::new(NOW));
+    deps.clock = clock.clone();
+    let mut host = Host::new(HostConfig::default(), deps);
+    runner
+        .borrow_mut()
+        .deployer_mut()
+        .switch(host.kernel_mut(), id)
+        .unwrap();
+    let entry = host
+        .kernel_mut()
+        .export(
+            id.0,
+            "run",
+            Entry {
+                access: Access::Concurrent(1.try_into().unwrap()),
+                default: Policy::Ordered,
+                rights: Rights::ALL,
+            },
+        )
+        .unwrap();
+    let register = |host: &mut Host, i, source, program, rights| {
+        let mut c = to_function(source, program, "run");
+        c.target.policy = QueuePolicy::Ordered;
+        host.register(i, Ring::Reactor, rights, Arc::new(c), NOW)
+            .unwrap()
+    };
+    let caller = register(&mut host, 0, external("go"), 17, Rights::ALL);
+    *recipient.lock().unwrap() = Some(register(
+        &mut host,
+        1,
+        callable_signal(),
+        id.0,
+        Rights::FIRE | Rights::RUN | Rights::SIGNAL | Rights::COMMIT | Rights::RENEW,
+    ));
+    assert!(host.kernel_mut().set_call_grant(caller, entry, true));
+    host.frames().publish(Arc::new(StoredFrame {
+        id: 1,
+        width: 3,
+        height: 1,
+        pixels: (1..=12).collect(),
+        encoded: false,
+        captured_us: NOW,
+        sequence: 7,
+        scene: 1,
+        geometry: Roi::new(10, 20, 3, 1).unwrap(),
+    }));
+    assert_eq!(
+        host.deliver(
+            Event::ExternalChannel {
+                channel: "go".into()
+            },
+            NOW + 1
+        ),
+        1
+    );
+    wait_condition("managed ROI reply", || {
+        host.step(clock.advance(100));
+        done.lock().unwrap().is_some()
+    });
+    assert_eq!(done.lock().unwrap().take().unwrap().unwrap(), json!(true));
+    assert_eq!(reserve.hits(), 1);
+    wait_condition("reserve refill", || reserve.ready() == 1);
+    runner.borrow_mut().shutdown(&mut host);
+    let _ = std::fs::remove_dir_all(root);
+}

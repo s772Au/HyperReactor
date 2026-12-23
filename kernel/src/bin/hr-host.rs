@@ -920,6 +920,9 @@ mod managed_host {
                 )
             })?
             .with_policy(policy);
+        if managed.roi_protocol {
+            deployer = deployer.with_roi_protocol();
+        }
         for (index, (source, language)) in prepared.managed.iter().enumerate() {
             deployer
                 .submit(source, language, limits(), TrustLevel::Trusted)
@@ -937,6 +940,17 @@ mod managed_host {
                     .map(|program| program.id)
                     .unwrap_or_default();
                 pending.entry(program).or_default().push(trigger.clone());
+            }
+        }
+        if managed.roi_protocol {
+            // Hints only. Missing, edited or over-budget feeds take the
+            // exact-sized allocation path without changing authorization.
+            let regions = pending.values().flatten()
+                .flat_map(|trigger| &trigger.config.capture.feeds)
+                .filter_map(|feed| feed.roi)
+                .filter_map(|r| hyperreactor_kernel::roi::Roi::new(r.x, r.y, r.w, r.h));
+            if let Ok(reserve) = hyperreactor_kernel::frames::RoiReserve::from_hints(regions) {
+                deployer.set_roi_reserve(reserve);
             }
         }
         let state = Arc::new(ManagedState::default());

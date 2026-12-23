@@ -91,6 +91,12 @@ pub(crate) struct Message {
     tx: Option<SyncSender<Value>>,
 }
 impl Turn {
+    pub(crate) fn has_frame_argument(&self) -> bool {
+        self.signal
+            .as_ref()
+            .is_some_and(|message| message.resource.is_some())
+    }
+
     pub fn arguments(&self) -> Option<&Value> {
         self.signal.as_ref().map(|m| &m.args)
     }

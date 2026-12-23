@@ -255,7 +255,7 @@ impl Rig {
     }
 
     /// Enqueue a call in the kernel without dispatching it to a worker.
-    fn enqueue(&mut self, args: Value) -> Reply {
+    fn enqueue(&mut self, args: impl Into<hyperreactor_kernel::signals::CallArgs>) -> Reply {
         let caller = self.caller.as_ref().unwrap();
         let endpoint = self.endpoint.expect("endpoint");
         let (turn, reply) = self
@@ -1528,6 +1528,90 @@ fn switch_rejects_a_trigger_above_the_target_limits() {
     rig.d.switch(&mut rig.k, v3).unwrap();
     assert_eq!(rig.k.target(endpoint), Some(Target::Program(v3.0)));
     assert_eq!(rig.round_trip(json!(200)), json!("hit"));
+    drop(rig);
+    cleanup(&dir);
+}
+
+#[test]
+#[ignore = "compiles and launches a real Windows worker"]
+fn managed_roi_round_trip() {
+    use hyperreactor_kernel::{frames::FramePool, roi::Roi};
+    const WORKER: &str = r#"
+use std::io::{self, BufRead};
+use crate::hrt_roi::*;
+const _: () = assert!(option_env!("CARGO_MANIFEST_DIR").is_none());
+fn main() {
+    println!("ready");
+    for line in io::stdin().lock().lines() {
+        let line = line.unwrap();
+        if !line.starts_with("ROI1 ") { println!("{}", line); continue; }
+        let f:Vec<_> = line.splitn(10,' ').collect();
+        assert_eq!(&f[3..7], &["1","0","1","2"]);
+        assert_eq!(f[8],"123");
+        let h:usize = f[2].parse().unwrap();
+        unsafe {
+            assert!(MapViewOfFile(h,2,0,0,8).is_null());
+            let p = MapViewOfFile(h,4,0,0,8);
+            assert!(!p.is_null());
+            assert_eq!(std::slice::from_raw_parts(p,8), &[4,5,6,7,16,17,18,19]);
+            assert_ne!(UnmapViewOfFile(p),0);
+            assert_ne!(CloseHandle(h),0);
+        }
+        let ticket = if f[9]=="false" { "wrong" } else { f[1] };
+        println!("ROI1 {} {}", ticket, f[9]);
+    }
+}
+"#;
+    let dir = root("roi");
+    let mut rig = Rig::new(&dir, DeployPolicy::default());
+    rig.d = deployer(&dir, DeployPolicy::default()).with_roi_protocol();
+    let id = rig.deploy(WORKER, "rust", 1);
+    rig.activate(id);
+    let mut pool = FramePool::new(Roi::new(0, 0, 3, 2).unwrap(), 2).unwrap();
+    pool.try_publish(123, |bytes| {
+        for (i, b) in bytes.iter_mut().enumerate() {
+            *b = i as u8;
+        }
+        Ok(())
+    })
+    .unwrap();
+    let frame = |r: &Rig| r.k.frame_ref(r.caller.as_ref().unwrap(), &pool).unwrap();
+    let crop = |r: &Rig| frame(r).restrict(Roi::new(1, 0, 1, 2).unwrap()).unwrap();
+    let denied = rig.enqueue((json!(true), frame(&rig)));
+    let mut dropped = Vec::new();
+    assert!(rig.d.next(&mut rig.k, 1, |event| dropped.push(event)).is_none());
+    assert_eq!(dropped, [1]);
+    assert!(matches!(rig.poll(&denied), Poll::Cancelled));
+    assert!(!rig.d.take_reports().iter().any(|r| matches!(r, Report::Fault { .. })));
+    let reply = rig.enqueue((json!("two words"), crop(&rig)));
+    rig.d.next(&mut rig.k, 1, |_| {}).unwrap();
+    assert_eq!(rig.await_reply(&reply), json!("two words"));
+    assert_eq!(rig.round_trip(json!(42)), json!(42));
+    let _cancelled = rig.enqueue((json!(true), crop(&rig)));
+    let call = rig.d.next(&mut rig.k, 1, |_| {}).unwrap();
+    assert!(rig.d.cancel(&mut rig.k, call));
+    rig.pump_until(|reports| {
+        reports
+            .iter()
+            .any(|r| matches!(r, Report::LateReply { call: c, .. } if *c == call))
+    });
+    let revoked = rig.enqueue((json!(true), crop(&rig)));
+    rig.d.next(&mut rig.k, 1, |_| {}).unwrap();
+    let issuer = rig.caller.as_ref().unwrap().source();
+    assert!(rig.k.revoke(None, issuer, Rights::VIEW, |_, _, _| true));
+    assert!(matches!(rig.poll(&revoked), Poll::Cancelled));
+    rig.pump_until(|reports| {
+        reports
+            .iter()
+            .any(|r| matches!(r, Report::LateReply { .. }))
+    });
+    assert!(matches!(rig.poll(&revoked), Poll::Cancelled));
+    rig.k.finish(rig.caller.take().unwrap(), Decision::Renew);
+    let fresh = rig.k.register(2, Rights::ALL).unwrap();
+    rig.caller = Some(rig.k.dispatch(fresh).unwrap());
+    let _bad = rig.enqueue((json!(false), crop(&rig)));
+    rig.d.next(&mut rig.k, 1, |_| {}).unwrap();
+    rig.pump_until(|reports| reports.iter().any(|r| matches!(r, Report::Fault { detail, .. } if detail == "invalid ROI acknowledgement")));
     drop(rig);
     cleanup(&dir);
 }

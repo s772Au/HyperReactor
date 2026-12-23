@@ -506,6 +506,8 @@ pub struct SqlProgramConfig {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ManagedConfig {
+    /// Require a reviewed worker that understands ROI1 when enabled.
+    pub roi_protocol: bool,
     /// Directory that holds staging and artifact directories.
     pub root: String,
     /// First kernel revision id of this deployment.
@@ -520,6 +522,7 @@ pub struct ManagedConfig {
 impl Default for ManagedConfig {
     fn default() -> Self {
         Self {
+            roi_protocol: false,
             root: "target/managed".to_owned(),
             id_base: 1 << 32,
             runtime: "trusted_low_integrity".to_owned(),
@@ -1361,6 +1364,7 @@ pub static FIELDS: &[FieldDoc] = &[
     field("programs.managed", Kind::NullableObject, "null", "托管（进程外）程序部署"),
     field("programs.managed.root", Kind::String, "\"target/managed\"", "部署根目录，存放暂存与产物目录"),
     field("programs.managed.id_base", Kind::Uint, "4294967296", "托管程序的内核版本号，Trigger 的 `target.program.id` 写它"),
+    field("programs.managed.roi_protocol", Kind::Bool, "false", "启用受信工作进程的 ROI1 只读映射协议"),
     field("programs.managed.runtime", Kind::String, "\"trusted_low_integrity\"", "运行隔离：`app_container` 或 `trusted_low_integrity`"),
     field("programs.managed.submissions", Kind::Array, "[]", "本宿主部署的托管程序源码；一次部署一个版本，所以恰好一项"),
     field("programs.managed.submissions[].source", Kind::String, "—", "单文件源码路径；相对路径以配置文件所在目录为基准"),
