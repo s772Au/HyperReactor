@@ -849,15 +849,30 @@ fn check_frame_chain(revoke: bool) {
         if !revoke { *done.lock().unwrap() = Some(answer); }
         Ok(())
     }));
+    use hyperreactor_kernel::roi::RoiPlan;
+    let overlap = Roi::new(12, 20, 2, 1).unwrap();
+    let plan = Arc::new(RoiPlan::new(&[wide, first, last, overlap]).unwrap());
+    let shared_tile = Arc::new(Mutex::new(None));
+    let parent_tile = shared_tile.clone();
+    let parent_plan = plan.clone();
     let ids = targets.clone();
     install(18, Arc::new(move |ctx| {
         let next = ids.lock().unwrap()[2];
+        let tiles = ctx.received_tiles(parent_plan.clone()).ok_or("missing tiles")?;
+        if tiles.len() != 2 || tiles[0].pixels != [5,6,7,8] || tiles[1].geometry != last {
+            return Err("tile outside authorized frame".into());
+        }
+        *parent_tile.lock().unwrap() = Some(tiles[1].clone());
+        if ctx.received_tiles(Arc::new(RoiPlan::new(&[wide]).unwrap())).is_some() {
+            return Err("a wider plan was accepted".into());
+        }
         if revoke {
             waiting.store(true, Ordering::SeqCst);
             while !released.load(Ordering::SeqCst) && !ctx.cancelled() {
                 std::thread::sleep(Duration::from_millis(1));
             }
-            let denied = ctx.received_frame().is_none();
+            let denied = ctx.received_frame().is_none()
+                && ctx.received_tiles(parent_plan.clone()).is_none();
             *stopped.lock().unwrap() = Some(json!(denied));
             return Ok(());
         }
@@ -871,13 +886,20 @@ fn check_frame_chain(revoke: bool) {
             && ctx.forward_frame(next, json!({}), Some(wide)).is_err();
         let ticket = ctx.forward_frame(next, json!({}), Some(last)).map_err(|e| format!("{e:?}"))?;
         let result = ctx.wait_call(ticket).map_err(|e| format!("{e:?}"))?;
-        let consumed = ctx.received_frame().is_none() && ctx.forward_frame(next, json!({}), None).is_err();
+        let consumed = ctx.received_frame().is_none()
+            && ctx.received_tiles(parent_plan.clone()).is_none()
+            && ctx.forward_frame(next, json!({}), None).is_err();
         ctx.reply(json!([isolated, consumed, result]));
         Ok(())
     }));
     install(19, Arc::new(move |ctx| {
         let frame = ctx.received_frame().ok_or("missing relay")?;
-        let isolated = frame.geometry == last && frame.pixels == [9,10,11,12]
+        let again = ctx.received_frame().ok_or("second read failed")?;
+        let tiles = ctx.received_tiles(plan.clone()).ok_or("missing relay tile")?;
+        let held = shared_tile.lock().unwrap();
+        let isolated = tiles.len() == 1 && Arc::ptr_eq(&frame, &tiles[0])
+            && Arc::ptr_eq(&frame, held.as_ref().unwrap()) && Arc::ptr_eq(&frame, &again)
+            && frame.geometry == last && frame.pixels == [9,10,11,12]
             && frame.sequence == 1 && ctx.latest_frame().is_none();
         ctx.reply(json!(isolated));
         Ok(())

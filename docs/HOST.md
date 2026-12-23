@@ -187,6 +187,8 @@ Preparing → Executing → Draining → Committing → Finished
 - `pin_frame(roi)` 固定本轮获准读取的一帧原始 RGBA，返回的 `FramePin` 仅在原调用轮可发起委托。`call_with_frame(to, args, &pin)` 检查当前 VIEW、DELEGATE_FRAME、SIGNAL、目标入口授权与接收方声明的范围，随后走普通调用队列，用 `wait_call` 取回复。JSON 里写帧编号不能获得授权。
 - `received_frame()` 只读本次委托，不授予最新帧的读取权。`forward_frame(to, args, roi)` 要求 DELEGATE_FRAME 和 SIGNAL，可缩小区域，不能扩大。转交会消耗收到的引用，后续准入失败也不会重放。上游撤权会阻止后续读取和执行，已经交给受信代码的字节无法收回。
 - 同一发布帧的相同裁剪由宿主复用，最多保留 64 项、合计 64 MiB，超出时独立裁剪。换帧或清空即丢弃缓存。这条调用路径仅支持 `Body::Thread`，不向托管进程或模型传递原始帧。
+- 对包含或交叠区域，可预先用 `RoiPlan::new(&regions)` 规划最多 16 个物理矩形，再用 `received_tiles(Arc::clone(&plan))` 读取当前获授区域。计划只描述几何关系，必须包含当前获授矩形，返回值仅含该矩形内的紧密 RGBA 图块。用各块的 `geometry` 定位。规划超过 16 块时回退到各自的精确矩形。
+- 进程内运行器另外缓存委托帧的裁剪，按同一源对象和精确矩形复用，最多 64 项、64 MiB。超过缓存上限仍按原权限单独裁剪。发布下一帧不会改变已固定的帧，缓存通过弱引用识别旧源，下次裁剪时淘汰失效项。普通读取和图块读取每次都重新校验委托。缓存命中不授予新权限。
 - `cancelled` / `cancellation`：轮询取消标志；
 - `text`、`renew`、`reply`、`args`、`event`、`source`。
 
