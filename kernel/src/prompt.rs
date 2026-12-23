@@ -47,7 +47,10 @@ pub struct CachePoint {
     #[cfg(feature = "sqlite")]
     pub(crate) origin: Option<(Handle, u64, Ring)>,
     pub(crate) parent: Option<Arc<CachePoint>>,
-    pub(crate) delta: Vec<Value>,
+    /// Committed-only values are immutable. Storing shared message values lets an
+    /// identical suffix reuse its owned history JSON without copying image URLs;
+    /// no caller can obtain `&mut Value` from a CachePoint.
+    pub(crate) delta: Vec<Arc<Value>>,
     pub(crate) core: Arc<Vec<Value>>,
     pub(crate) protocol: Protocol,
 }
@@ -66,7 +69,7 @@ impl CachePoint {
             #[cfg(feature = "sqlite")]
             origin: None,
             parent: None,
-            delta: history,
+            delta: history.into_iter().map(Arc::new).collect(),
             core: Arc::new(core),
             protocol,
         }))
@@ -91,7 +94,9 @@ impl CachePoint {
             path.push(&p.delta);
             current = p.parent.as_deref();
         }
-        path.into_iter().rev().flatten()
+        path.into_iter()
+            .rev()
+            .flat_map(|delta| delta.iter().map(Arc::as_ref))
     }
 
     /// Optional local index for structured Responses events. The hot request
@@ -695,14 +700,23 @@ impl Kernel {
     /// Host supplies the actual suffix and complete provider output including
     /// paired tool results. Never rebuild a past suffix from live feeds.
     pub fn commit_branch(&mut self, t: &mut Turn, delta: Vec<Value>) -> Option<Arc<CachePoint>> {
-        let point = self.commit_branch_deferred(t, delta)?;
+        let shared = delta.into_iter().map(Arc::new).collect();
+        let point = self.commit_branch_deferred_shared(t, shared)?;
         self.activate_staged_children(t, &point);
         Some(point)
     }
     /// Host-only first half of a staged commit: create the branch point and
     /// clear `collected`, but leave deferred children awaiting until the host
     /// has accepted the point (for example after the archive accepted it).
+    #[allow(dead_code)]
     pub(crate) fn commit_branch_deferred(&mut self, t: &mut Turn, delta: Vec<Value>) -> Option<Arc<CachePoint>> {
+        let shared = delta.into_iter().map(Arc::new).collect();
+        self.commit_branch_deferred_shared(t, shared)
+    }
+    /// Commit with values that may be shared immutable history messages. The
+    /// CachePoint only ever exposes `&Value`; archive serialization reads the
+    /// same bytes and loaded points materialize independent Arcs on readback.
+    pub(crate) fn commit_branch_deferred_shared(&mut self, t: &mut Turn, delta: Vec<Arc<Value>>) -> Option<Arc<CachePoint>> {
         if !t.collected || !self.permits(t.source, Rights::COMMIT) || delta.is_empty() {
             return None;
         }
