@@ -1976,7 +1976,7 @@ impl ManagedRunner {
     /// deployer pumps it once per step and settles every report itself: a
     /// report taken here would otherwise be invisible to that owner.
     pub fn pump(&mut self, host: &mut Host) -> Vec<crate::managed::Report> {
-        self.deployer.pump(host.kernel_mut())
+        self.deployer.pump_host(host)
     }
 }
 

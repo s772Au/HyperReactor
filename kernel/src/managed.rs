@@ -1414,9 +1414,12 @@ fn relaunch_thread(spec: Relaunch) {
     let _ = spec.tx.send(event);
 }
 
+mod relay;
+
 struct Call {
+    relay: Option<relay::Relay>,
     id: CallId,
-    roi: Option<crate::frames::RemoteFrame>,
+    roi: Vec<crate::frames::RemoteFrame>,
     /// `None` once the call was isolated. The entry stays in the queue so the
     /// worker's late reply is consumed by this call and not by the next one.
     turn: Option<Turn>,
@@ -1481,6 +1484,8 @@ pub struct Deployer {
     reports: Vec<Report>,
     next_call: u64,
     roi_protocol: bool,
+    roi_relay: bool,
+    roi_plan: Option<crate::roi::RoiPlan>,
     mappings: crate::frames::ProgramMappings,
     kernel_id: Option<u64>,
     /// Host-owned event reference of the invocation the last `next*` call
@@ -1494,6 +1499,19 @@ impl Deployer {
     pub fn with_roi_protocol(mut self) -> Self {
         self.roi_protocol = true;
         self
+    }
+
+    /// Accept a terminal FWD1 request on an acknowledged ROI call.
+    /// Requires a ManagedRunner owner to dispatch the child through Host.
+    pub fn with_roi_relay(mut self) -> Self {
+        self.roi_relay = true;
+        self
+    }
+
+    /// Enable ROI2 delivery for exact regions partitioned by this host plan.
+    /// A single part or an unknown region keeps the ROI1 wire format.
+    pub fn set_roi_plan(&mut self, plan: Option<crate::roi::RoiPlan>) {
+        self.roi_plan = plan;
     }
 
     /// Supply an asynchronous inventory for pinned program crops. This
@@ -1528,6 +1546,8 @@ impl Deployer {
             reports: Vec::new(),
             next_call: 1,
             roi_protocol: false,
+            roi_relay: false,
+            roi_plan: None,
             mappings: Default::default(),
             kernel_id: None,
             last_event: None,
@@ -2128,7 +2148,7 @@ impl Deployer {
             {
                 continue;
             }
-            let Some(mut item) = k.next_program(id.0, now, &mut cancelled) else {
+            let Some(item) = k.next_program(id.0, now, &mut cancelled) else {
                 if v.phase == Phase::Draining && !has_live_calls(v) {
                     v.phase = Phase::Ready;
                 }
@@ -2136,7 +2156,10 @@ impl Deployer {
             };
             let mut line = encode(&item.turn, item.event);
             if line.contains(&b'\n')
-                || (self.roi_protocol && (line.contains(&b'\r') || line.starts_with(b"ROI1 ")))
+                || (self.roi_protocol
+                    && (line.contains(&b'\r')
+                        || line.starts_with(b"ROI1 ")
+                        || line.starts_with(b"ROI2 ")))
             {
                 k.fail(item.turn);
                 self.reports.push(Report::Fault {
@@ -2145,39 +2168,55 @@ impl Deployer {
                 });
                 continue;
             }
-            let roi = if item.turn.has_frame_argument() {
-                let grant = v
-                    .worker
-                    .as_ref()
-                    .filter(|_| self.roi_protocol)
-                    .and_then(|worker| {
-                        k.grant_managed_roi(&mut item.turn, worker, &mut self.mappings).ok()
-                    });
-                let Some(grant) = grant else {
+            let mut roi = Vec::new();
+            if item.turn.has_frame_argument() {
+                let granted =
+                    v.worker
+                        .as_ref()
+                        .filter(|_| self.roi_protocol)
+                        .is_some_and(|worker| {
+                            k.grant_managed_roi(
+                                &item.turn,
+                                worker,
+                                &mut self.mappings,
+                                self.roi_plan.as_ref(),
+                                &mut roi,
+                            )
+                            .is_ok()
+                        });
+                if !granted {
                     k.fail(item.turn);
-                    // Only this invocation failed authorization. Reporting
-                    // a worker fault would abort unrelated host rounds.
                     cancelled(item.event);
+                    if !roi.is_empty() {
+                        // Partial delivery left handles in the target process.
+                        self.stop(k, id);
+                        return None;
+                    }
                     continue;
+                }
+                let mut header = if roi.len() == 1 {
+                    b"ROI1 ".to_vec()
+                } else {
+                    format!("ROI2 {} ", roi.len()).into_bytes()
                 };
-                let frame = grant.frame();
-                let bounds = frame.bounds();
-                let (x, y) = bounds.desktop(0, 0).expect("nonempty grant");
-                let (w, h) = bounds.dimensions();
-                let mut header = format!(
-                    "ROI1 {} {} {x} {y} {w} {h} {} {} ",
-                    grant.ticket(),
-                    grant.remote_handle(),
-                    frame.sequence(),
-                    frame.captured_us()
-                )
-                .into_bytes();
+                for grant in &roi {
+                    let frame = grant.frame();
+                    let bounds = frame.bounds();
+                    let (x, y) = bounds.desktop(0, 0).expect("nonempty grant");
+                    let (w, h) = bounds.dimensions();
+                    write!(
+                        &mut header,
+                        "{} {} {x} {y} {w} {h} {} {} ",
+                        grant.ticket(),
+                        grant.remote_handle(),
+                        frame.sequence(),
+                        frame.captured_us()
+                    )
+                    .expect("writing to Vec");
+                }
                 header.append(&mut line);
                 line = header;
-                Some(grant)
-            } else {
-                None
-            };
+            }
             let number = self.next_call;
             if io.requests.try_send(line).is_err() {
                 k.fail(item.turn);
@@ -2185,7 +2224,7 @@ impl Deployer {
                     id,
                     detail: "request line was rejected".into(),
                 });
-                if roi.is_some() {
+                if !roi.is_empty() {
                     // The duplicated handle is already in this worker.
                     self.stop(k, id);
                     return None;
@@ -2196,6 +2235,7 @@ impl Deployer {
             self.next_call += 1;
             self.last_event = Some(item.event);
             v.calls.push_back(Call {
+                relay: None,
                 id: CallId(number),
                 roi,
                 turn: Some(item.turn),
@@ -2223,6 +2263,9 @@ impl Deployer {
             };
             k.fail(turn);
             c.isolated_at = Some(Instant::now());
+            if c.relay.is_some() {
+                v.calls.retain(|c| c.id != call);
+            }
             self.reports.push(Report::CallIsolated {
                 id,
                 call,
@@ -2402,7 +2445,12 @@ impl Deployer {
         let Some(v) = self.versions.get_mut(&id) else {
             return;
         };
-        let Some(mut call) = v.calls.pop_front() else {
+        let Some(mut call) = v
+            .calls
+            .iter()
+            .position(|c| c.relay.is_none())
+            .and_then(|i| v.calls.remove(i))
+        else {
             self.reports.push(Report::Fault {
                 id,
                 detail: "worker produced output with no call in flight".into(),
@@ -2410,7 +2458,7 @@ impl Deployer {
             self.stop(k, id);
             return;
         };
-        if call.roi.is_some() && call.turn.as_ref().is_some_and(Turn::cancelled) {
+        if !call.roi.is_empty() && call.turn.as_ref().is_some_and(Turn::cancelled) {
             k.fail(call.turn.take().expect("checked above"));
             self.reports.push(Report::CallIsolated {
                 id,
@@ -2418,13 +2466,23 @@ impl Deployer {
                 reason: IsolateReason::Revoked,
             });
         }
-        let line = if let Some(grant) = call.roi.take() {
-            let ack = format!("ROI1 {} ", grant.ticket());
-            let ticket = grant.ticket();
-            let Some(payload) = line.strip_prefix(ack.as_bytes()).filter(|_| {
-                v.worker
-                    .as_ref()
-                    .is_some_and(|worker| grant.acknowledge(worker, ticket))
+        let had_roi = !call.roi.is_empty();
+        let line = if had_roi {
+            let mut ack = if call.roi.len() == 1 {
+                b"ROI1 ".to_vec()
+            } else {
+                b"ROI2 ".to_vec()
+            };
+            for grant in &call.roi {
+                write!(&mut ack, "{} ", grant.ticket()).expect("writing to Vec");
+            }
+            let Some(payload) = line.strip_prefix(ack.as_slice()).filter(|_| {
+                v.worker.as_ref().is_some_and(|worker| {
+                    call.roi.drain(..).all(|grant| {
+                        let ticket = grant.ticket();
+                        grant.acknowledge(worker, ticket)
+                    })
+                })
             }) else {
                 if let Some(turn) = call.turn.take() {
                     k.fail(turn);
@@ -2444,6 +2502,15 @@ impl Deployer {
             self.reports.push(Report::LateReply { id, call: call.id });
             return;
         };
+        if had_roi
+            && self.roi_relay
+            && let Some(request) = line.strip_prefix(b"FWD1 ")
+        {
+            call.turn = Some(turn);
+            call.relay = Some(relay::Relay::Request(request.to_vec()));
+            v.calls.push_back(call);
+            return;
+        }
         let text = String::from_utf8_lossy(&line);
         let text = text.trim_end_matches(['\n', '\r']);
         let value = serde_json::from_str::<serde_json::Value>(text)
@@ -2486,6 +2553,8 @@ impl Deployer {
                 reason,
             });
         }
+        // A relay consumed its worker reply before it started waiting.
+        v.calls.retain(|c| c.turn.is_some() || c.relay.is_none());
         let grace = watchdog.hang_grace.unwrap_or(watchdog.call_timeout);
         if !restart
             && v.calls

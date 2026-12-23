@@ -2509,6 +2509,28 @@ fn builtin_terminal_ledgers_distinguish_refusal_from_unknown_and_success() {
 #[test]
 #[ignore = "launches a reviewed Windows worker"]
 fn managed_roi_from_program_ctx() {
+    managed_roi_case("single");
+}
+
+#[cfg(windows)]
+#[test]
+#[ignore = "launches reviewed Windows workers"]
+fn managed_roi_tiles_and_relay() {
+    for mode in [
+        "forward",
+        "no_grant",
+        "no_delegate",
+        "widen",
+        "swapped",
+        "revoke",
+    ] {
+        managed_roi_case(mode);
+    }
+}
+
+#[cfg(windows)]
+fn managed_roi_case(mode: &'static str) {
+    let tiled = mode != "single";
     use hyperreactor_kernel::{
         entries::Entry,
         host::program::{ManagedRunner, ProgramRunner},
@@ -2548,9 +2570,18 @@ fn managed_roi_from_program_ctx() {
     let mut d = Deployer::new(&root, limits(), Runtime::TrustedLowIntegrity, 10000)
         .unwrap()
         .with_roi_protocol();
-    let reserve = hyperreactor_kernel::frames::RoiReserve::start(&[
-        Roi::new(11, 20, 1, 1).unwrap(),
-    ]).unwrap();
+    if tiled {
+        d = d.with_roi_relay();
+        let plan = hyperreactor_kernel::roi::RoiPlan::new(&[
+            Roi::new(11, 20, 2, 1).unwrap(),
+            Roi::new(12, 20, 1, 1).unwrap(),
+        ])
+        .unwrap();
+        assert!(plan.split());
+        d.set_roi_plan(Some(plan));
+    }
+    let reserve =
+        hyperreactor_kernel::frames::RoiReserve::start(&[Roi::new(11, 20, 1, 1).unwrap()]).unwrap();
     d.set_roi_reserve(Some(reserve.clone()));
     wait_condition("fresh mapped page", || reserve.ready() == 1);
     let worker = r#"
@@ -2560,6 +2591,29 @@ fn main() {
     println!("ready");
     for line in io::stdin().lock().lines() {
         let line = line.unwrap();
+        if line.starts_with("ROI2 ") {
+            let f: Vec<_> = line.splitn(19,' ').collect();
+            assert_eq!(f[1],"2");
+            for (i, x, bytes) in [(2,"11",[7,6,5,8]), (10,"12",[11,10,9,12])] {
+                assert_eq!(&f[i+2..i+7], &[x,"20","1","1","7"]);
+                let h = f[i+1].parse().unwrap();
+                unsafe {
+                    assert!(MapViewOfFile(h,2,0,0,4).is_null());
+                    let p = MapViewOfFile(h,4,0,0,4);
+                    assert!(!p.is_null());
+                    assert_eq!(std::slice::from_raw_parts(p,4), &bytes);
+                    assert_ne!(UnmapViewOfFile(p),0);
+                    assert_ne!(CloseHandle(h),0);
+                }
+            }
+            if f[18] == "\"swapped\"" {
+                println!("ROI2 {} {} true", f[10], f[2]);
+            } else {
+                let x = if f[18] == "\"widen\"" { 10 } else { 12 };
+                println!("ROI2 {} {} FWD1 {{\"to\":\"T3\",\"roi\":[{},20,1,1],\"args\":42}}", f[2],f[10],x);
+            }
+            continue;
+        }
         let f: Vec<_> = line.splitn(10,' ').collect();
         assert_eq!(f[0],"ROI1");
         assert_eq!(&f[3..8], &["11","20","1","1","7"]);
@@ -2599,11 +2653,41 @@ fn main() {
             rights: Rights::ALL,
             body: Body::Thread(Arc::new(move |ctx| {
                 let next = to.lock().unwrap().unwrap();
-                let pin = ctx.pin_frame(Roi::new(11, 20, 1, 1)).ok_or("no pin")?;
+                let pin = ctx
+                    .pin_frame(Roi::new(11, 20, if tiled { 2 } else { 1 }, 1))
+                    .ok_or("no pin")?;
                 let answer = ctx
-                    .call_with_frame(next, json!({}), &pin)
+                    .call_with_frame(next, json!(mode), &pin)
                     .and_then(|t| ctx.wait_call(t));
                 *result.lock().unwrap() = Some(answer);
+                Ok(())
+            })),
+        }));
+    let seen = Arc::new(AtomicU64::new(0));
+    let count = seen.clone();
+    deps.programs
+        .install(ProgramSpec::new(19, limits()).entry(EntrySpec {
+            name: "read".into(),
+            access: Access::Concurrent(1.try_into().unwrap()),
+            default: Policy::Ordered,
+            rights: Rights::ALL,
+            body: Body::Thread(Arc::new(move |ctx| {
+                assert_eq!(ctx.args(), Some(&json!(42)));
+                count.fetch_add(1, Ordering::SeqCst);
+                if mode == "revoke" {
+                    let deadline = Instant::now() + Duration::from_secs(5);
+                    while !ctx.cancelled() && Instant::now() < deadline {
+                        std::thread::yield_now();
+                    }
+                    if ctx.cancelled() {
+                        count.store(2, Ordering::SeqCst);
+                    }
+                    return Ok(());
+                }
+                let frame = ctx.received_frame().ok_or("no delegated pixels")?;
+                assert_eq!(frame.geometry, Roi::new(12, 20, 1, 1).unwrap());
+                assert_eq!(frame.pixels, [9, 10, 11, 12]);
+                ctx.reply(json!(true));
                 Ok(())
             })),
         }));
@@ -2639,8 +2723,34 @@ fn main() {
         1,
         callable_signal(),
         id.0,
-        Rights::FIRE | Rights::RUN | Rights::SIGNAL | Rights::COMMIT | Rights::RENEW,
+        Rights::FIRE
+            | Rights::RUN
+            | Rights::SIGNAL
+            | Rights::COMMIT
+            | Rights::RENEW
+            | if tiled && mode != "no_delegate" {
+                Rights::DELEGATE_FRAME
+            } else {
+                Rights::RUN
+            },
     ));
+    let mut next = to_function(callable_signal(), 19, "read");
+    next.target.policy = QueuePolicy::Ordered;
+    host.register(
+        2,
+        Ring::Reactor,
+        Rights::FIRE | Rights::RUN | Rights::SIGNAL | Rights::COMMIT | Rights::RENEW,
+        Arc::new(next),
+        NOW,
+    )
+    .unwrap();
+    let sink = host.kernel().resolve(19, "read").unwrap();
+    if mode != "no_grant" {
+        assert!(
+            host.kernel_mut()
+                .set_call_grant(recipient.lock().unwrap().unwrap(), sink, true)
+        );
+    }
     assert!(host.kernel_mut().set_call_grant(caller, entry, true));
     host.frames().publish(Arc::new(StoredFrame {
         id: 1,
@@ -2662,12 +2772,33 @@ fn main() {
         ),
         1
     );
+    let mut revoked = false;
     wait_condition("managed ROI reply", || {
         host.step(clock.advance(100));
-        done.lock().unwrap().is_some()
+        if mode == "revoke" && !revoked && seen.load(Ordering::SeqCst) == 1 {
+            assert!(
+                host.kernel_mut()
+                    .revoke(None, caller, Rights::VIEW, |_, _, _| true)
+            );
+            revoked = true;
+        }
+        done.lock().unwrap().is_some() && (mode != "revoke" || seen.load(Ordering::SeqCst) == 2)
     });
-    assert_eq!(done.lock().unwrap().take().unwrap().unwrap(), json!(true));
-    assert_eq!(reserve.hits(), 1);
+    let answer = done.lock().unwrap().take().unwrap();
+    if !tiled || mode == "forward" {
+        assert_eq!(answer.unwrap(), json!(true), "{mode}");
+    } else {
+        assert!(answer.is_err(), "{mode}: {answer:?}");
+    }
+    assert_eq!(
+        seen.load(Ordering::SeqCst),
+        if mode == "revoke" {
+            2
+        } else {
+            u64::from(mode == "forward")
+        }
+    );
+    assert!((1..=2).contains(&reserve.hits()));
     wait_condition("reserve refill", || reserve.ready() == 1);
     runner.borrow_mut().shutdown(&mut host);
     let _ = std::fs::remove_dir_all(root);

@@ -91,6 +91,12 @@ pub(crate) struct Message {
     tx: Option<SyncSender<Value>>,
 }
 impl Turn {
+    #[cfg(windows)]
+    pub(crate) fn pool_argument(&self) -> Option<(&Frame, Roi)> {
+        let resource = self.signal.as_ref()?.resource.as_ref()?;
+        Some((resource.frame.pool()?, resource.region?))
+    }
+
     pub(crate) fn has_frame_argument(&self) -> bool {
         self.signal
             .as_ref()

@@ -422,25 +422,47 @@ mod win {
                 .ok_or(io::ErrorKind::PermissionDenied)?;
             self.duplicate_frame(worker, id, tile)
         }
+        /// Prepare every tile before duplicating the first handle. Keep the
+        /// original restricted resource on the turn for one attenuated relay.
         pub(crate) fn grant_managed_roi(
             &self,
-            turn: &mut Turn,
+            turn: &Turn,
             worker: &IsolatedWorker,
             mappings: &mut ProgramMappings,
-        ) -> io::Result<RemoteFrame> {
-            let Some((source, region)) = self.program_frame(turn) else {
-                return self.grant_received_roi(turn, worker);
-            };
+            plan: Option<&crate::roi::RoiPlan>,
+            grants: &mut Vec<RemoteFrame>,
+        ) -> io::Result<()> {
             let denied = io::ErrorKind::PermissionDenied;
             let id = turn.target().program_id().ok_or(denied)?;
-            if !worker.matches(self.id, id) {
+            if !worker.matches(self.id, id) || !self.can_execute(turn) {
                 return Err(denied.into());
             }
-            let frame = mappings.get(&source, region.ok_or(denied)?)?;
-            if !self.can_execute(turn) {
+            let program = self.program_frame(turn);
+            let pool = turn.pool_argument();
+            let region = match (&program, pool) {
+                (Some((_, Some(region))), None) => *region,
+                (None, Some((_, region))) => region,
+                _ => return Err(denied.into()),
+            };
+            let parts: Vec<_> = plan.and_then(|p| p.parts(region))
+                .map(|parts| parts.collect()).unwrap_or_else(|| vec![region]);
+            if parts.is_empty() || parts.iter().any(|&part| !region.contains(part)) {
                 return Err(denied.into());
             }
-            self.duplicate_frame(worker, id, &frame)
+            let mut frames = Vec::with_capacity(parts.len());
+            for part in parts {
+                frames.push(match &program {
+                    Some((source, _)) => mappings.get(source, part)?,
+                    None => pool.ok_or(denied)?.0.isolated_roi(part)?,
+                });
+            }
+            for frame in frames {
+                if !self.can_execute(turn) {
+                    return Err(denied.into());
+                }
+                grants.push(self.duplicate_frame(worker, id, &frame)?);
+            }
+            Ok(())
         }
 
         pub fn grant_received_roi(

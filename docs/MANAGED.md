@@ -241,6 +241,27 @@ ProgramCtx 可用 `pin_frame(Some(roi))` 和 `call_with_frame`，或通过 `forw
 
 第一行由宿主发送，按空格至多拆分为十段。十进制句柄只在目标进程有效。映射仅含指定矩形，按行紧排 BGRA，每像素四字节。Rust 工作进程可用宿主在提交校验后附加的 `crate::hrt_roi` 原始 Windows 接口。用 `FILE_MAP_READ` 映射，读取后先解除映射并关闭句柄，再按第二行格式依次回复。示例见 `managed_roi_round_trip`。撤权或取消会使调用方无法取得结果，不能收回对方已经读取的数据。回执依赖已审查的工作进程遵守关闭约定。票据不匹配会停止该版本。
 
+### 多图块和主动转委托
+
+`programs.managed.roi_tiles` 与 `programs.managed.roi_relay` 各自默认关闭，均需开启 `roi_protocol`。普通调用和只读单块仍用原协议。回退到旧工作进程前先关闭这两个选项。
+
+开启多图块后，hr-host 根据启动时的 Managed feed 矩形建立 RoiPlan，并按图块准备库存。嵌入式宿主可通过 `Deployer::set_roi_plan` 更新计划。只选择与实际授权区域完全匹配的分区。无匹配、单块或超出计划容量时仍交付精确范围的 ROI1。每块独立只读，没有指向更大父图的句柄。下例为两块时的请求和回执，重复部分每块八个十进制字段。
+
+```text
+ROI2 2 ticketA handleA xA yA wA hA sequenceA capturedA ticketB handleB xB yB wB hB sequenceB capturedB arguments
+ROI2 ticketA ticketB result
+```
+
+工作进程先解除所有映射并关闭句柄，再按原顺序回传完整票据列表。部分复制句柄失败或票据不匹配会停止该工作进程。授权拒绝只结束对应调用。
+
+启用转委托时，受信工作进程可在 ROI1 或 ROI2 的回执中以 `FWD1` 代替直接结果。嵌入式宿主需使用 `with_roi_relay()` 并由 `ManagedRunner::pump` 驱动。以下示例把原区域内的一小块交给当前代的 T3。
+
+```text
+ROI2 ticketA ticketB FWD1 {"to":"T3","roi":[12,20,1,1],"args":42}
+```
+
+这是一次终结调用的转交，不能再用同一资源发起第二次转交。省略 roi 时保持现有范围。目标名称须包含实际代号，不能用旧代访问重建的 Trigger。宿主要求 SIGNAL、DELEGATE_FRAME、目标函数调用授权和接收 feed 范围检查。接收者无需 VIEW。ProgramCtx 的帧可转给线程函数或支持 ROI 的 Managed 函数，FramePool 引用只能转给支持 ROI 的 Managed 函数。宿主在等待子调用时保留父轮和看门狗，子调用的回复直接返回最初调用者。撤权、取消和超时会使在途委托失效。工作进程后续的独立回复不会误配到已经转交的轮次。
+
 ## 6. 回滚与回收
 
 | 接口 | 作用 |
