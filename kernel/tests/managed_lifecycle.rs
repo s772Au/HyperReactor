@@ -1575,19 +1575,27 @@ fn main() {
         Ok(())
     })
     .unwrap();
-    let frame = |r: &Rig| r.k.frame_ref(r.caller.as_ref().unwrap(), &pool).unwrap();
-    let crop = |r: &Rig| frame(r).restrict(Roi::new(1, 0, 1, 2).unwrap()).unwrap();
-    let denied = rig.enqueue((json!(true), frame(&rig)));
+    let frame = |r: &Rig, pool: &FramePool| r.k.frame_ref(r.caller.as_ref().unwrap(), pool).unwrap();
+    let crop = |r: &Rig, pool: &FramePool| frame(r, pool).restrict(Roi::new(1, 0, 1, 2).unwrap()).unwrap();
+    let denied = rig.enqueue((json!(true), frame(&rig, &pool)));
     let mut dropped = Vec::new();
     assert!(rig.d.next(&mut rig.k, 1, |event| dropped.push(event)).is_none());
     assert_eq!(dropped, [1]);
     assert!(matches!(rig.poll(&denied), Poll::Cancelled));
     assert!(!rig.d.take_reports().iter().any(|r| matches!(r, Report::Fault { .. })));
-    let reply = rig.enqueue((json!("two words"), crop(&rig)));
+    let reply = rig.enqueue((json!("two words"), crop(&rig, &pool)));
     rig.d.next(&mut rig.k, 1, |_| {}).unwrap();
+    // Keep the reply unpumped. Neither of the two capture slots may be
+    // pinned by the worker's outstanding read-only crop.
+    for _ in 0..4 {
+        assert!(pool.try_publish(123, |pixels| {
+            for (i, byte) in pixels.iter_mut().enumerate() { *byte = i as u8; }
+            Ok(())
+        }).unwrap().is_some());
+    }
     assert_eq!(rig.await_reply(&reply), json!("two words"));
     assert_eq!(rig.round_trip(json!(42)), json!(42));
-    let _cancelled = rig.enqueue((json!(true), crop(&rig)));
+    let _cancelled = rig.enqueue((json!(true), crop(&rig, &pool)));
     let call = rig.d.next(&mut rig.k, 1, |_| {}).unwrap();
     assert!(rig.d.cancel(&mut rig.k, call));
     rig.pump_until(|reports| {
@@ -1595,7 +1603,7 @@ fn main() {
             .iter()
             .any(|r| matches!(r, Report::LateReply { call: c, .. } if *c == call))
     });
-    let revoked = rig.enqueue((json!(true), crop(&rig)));
+    let revoked = rig.enqueue((json!(true), crop(&rig, &pool)));
     rig.d.next(&mut rig.k, 1, |_| {}).unwrap();
     let issuer = rig.caller.as_ref().unwrap().source();
     assert!(rig.k.revoke(None, issuer, Rights::VIEW, |_, _, _| true));
@@ -1609,9 +1617,52 @@ fn main() {
     rig.k.finish(rig.caller.take().unwrap(), Decision::Renew);
     let fresh = rig.k.register(2, Rights::ALL).unwrap();
     rig.caller = Some(rig.k.dispatch(fresh).unwrap());
-    let _bad = rig.enqueue((json!(false), crop(&rig)));
+    let _bad = rig.enqueue((json!(false), crop(&rig, &pool)));
     rig.d.next(&mut rig.k, 1, |_| {}).unwrap();
     rig.pump_until(|reports| reports.iter().any(|r| matches!(r, Report::Fault { detail, .. } if detail == "invalid ROI acknowledgement")));
+    drop(rig);
+    cleanup(&dir);
+}
+
+#[test]
+fn failed_build_and_retirement_leave_foreign_directories_intact() {
+    let dir = root("occupied");
+    let mut rig = Rig::new(&dir, DeployPolicy::default());
+    let expected = SubmissionId(10_000);
+    let temp = rig.d.staging_dir(expected);
+    let artifact = rig.d.artifact_dir(expected);
+    for path in [&temp, &artifact] {
+        std::fs::create_dir(path).unwrap();
+        std::fs::write(path.join("marker"), b"prior deployment").unwrap();
+    }
+    let id = rig.d.submit(THRESHOLD, "rust", limits(1), TrustLevel::Trusted).unwrap();
+    assert_eq!(id, expected);
+    assert_eq!(rig.d.wait(id, BUILD).unwrap().phase, Phase::Failed);
+    assert!(rig.d.retire(&mut rig.k, id));
+    for path in [temp, artifact] {
+        assert_eq!(std::fs::read(path.join("marker")).unwrap(), b"prior deployment");
+    }
+    drop(rig);
+    cleanup(&dir);
+}
+
+#[test]
+#[ignore = "builds a reviewed Windows worker"]
+fn occupied_artifact_and_reused_staging_survive_cleanup() {
+    let dir = root("artifact-conflict");
+    let mut rig = Rig::new(&dir, DeployPolicy::default());
+    let expected = SubmissionId(10_000);
+    let artifact = rig.d.artifact_dir(expected);
+    std::fs::create_dir(&artifact).unwrap();
+    std::fs::write(artifact.join("marker"), b"original").unwrap();
+    let id = rig.d.submit(THRESHOLD, "rust", limits(1), TrustLevel::Trusted).unwrap();
+    assert_eq!(rig.d.wait(id, BUILD).unwrap().phase, Phase::Failed);
+    let temp = rig.d.staging_dir(id);
+    std::fs::create_dir(&temp).unwrap();
+    std::fs::write(temp.join("marker"), b"new owner").unwrap();
+    assert!(rig.d.retire(&mut rig.k, id));
+    assert_eq!(std::fs::read(artifact.join("marker")).unwrap(), b"original");
+    assert_eq!(std::fs::read(temp.join("marker")).unwrap(), b"new owner");
     drop(rig);
     cleanup(&dir);
 }

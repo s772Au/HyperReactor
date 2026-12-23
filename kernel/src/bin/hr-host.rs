@@ -882,11 +882,8 @@ mod managed_host {
             _ => Runtime::TrustedLowIntegrity,
         };
         let root = super::resolve(base, &managed.root);
-        // A second deployment into the same root fails inside the deployer:
-        // it creates the artifact directory of the version it builds, and the
-        // directory an earlier run left behind is still there. Its failure
-        // path then deletes that directory, so the earlier artifact is lost
-        // as well. Say so before anything is submitted.
+        // Report an existing artifact early. The deployer independently
+        // requires fresh directories, including for direct API callers.
         let artifact = root.join(format!("v{}", managed.id_base));
         if artifact.exists() {
             return Err(ConfigError::new(
@@ -922,6 +919,9 @@ mod managed_host {
             .with_policy(policy);
         if managed.roi_protocol {
             deployer = deployer.with_roi_protocol();
+            if managed.roi_relay {
+                deployer = deployer.with_roi_relay();
+            }
         }
         for (index, (source, language)) in prepared.managed.iter().enumerate() {
             deployer
@@ -949,6 +949,13 @@ mod managed_host {
                 .flat_map(|trigger| &trigger.config.capture.feeds)
                 .filter_map(|feed| feed.roi)
                 .filter_map(|r| hyperreactor_kernel::roi::Roi::new(r.x, r.y, r.w, r.h));
+            let mut regions: Vec<_> = regions.collect();
+            if managed.roi_tiles
+                && let Some(plan) = hyperreactor_kernel::roi::RoiPlan::new(&regions)
+            {
+                regions = plan.inventory();
+                deployer.set_roi_plan(Some(plan));
+            }
             if let Ok(reserve) = hyperreactor_kernel::frames::RoiReserve::from_hints(regions) {
                 deployer.set_roi_reserve(reserve);
             }
@@ -1135,7 +1142,7 @@ mod managed_host {
 
         /// Apply what the deployer reported since the last pump.
         fn settle(&mut self, host: &mut Host, now: u64) {
-            let reports = self.runner.deployer_mut().pump(host.kernel_mut());
+            let reports = self.runner.pump(host);
             for report in reports {
                 // The program events T04's managed runner emits per report.
                 let kind = match &report {

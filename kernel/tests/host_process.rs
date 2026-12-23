@@ -1396,6 +1396,8 @@ fn a_managed_round_ends() {
     let source = dir.write("worker.rs", WORKER_FAST);
     config["programs"] = managed_config(&dir, &source);
     config["programs"]["managed"]["roi_protocol"] = json!(true);
+    config["programs"]["managed"]["roi_tiles"] = json!(true);
+    config["programs"]["managed"]["roi_relay"] = json!(true);
     config["triggers"] = json!([managed_trigger(false)]);
     let path = config_path(&dir, &config);
     // The host runs until this test stops it, so the deployment has all the

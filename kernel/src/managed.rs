@@ -1176,29 +1176,50 @@ impl WorkerIo {
     }
 }
 
-/// Removes the temporary compile directory on every path, including a panic.
-struct Staging {
-    path: PathBuf,
-    armed: bool,
-}
+/// A path alone is not authority to remove a directory. Hold a Windows
+/// directory handle without delete sharing until cleanup or deployer drop.
+/// Build roots must be private to the host, including their ancestors.
+#[derive(Default)]
+struct OwnedDirectory(std::sync::Mutex<Option<std::fs::File>>);
 
-impl Staging {
-    fn new(path: PathBuf) -> Self {
-        Self { path, armed: true }
+impl OwnedDirectory {
+    fn create(&self, path: &Path) -> io::Result<()> {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x02000000;
+        const SHARE_READ_WRITE: u32 = 3;
+        std::fs::create_dir(path)?;
+        let dir = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(SHARE_READ_WRITE)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+            .open(path)?;
+        *self.0.lock().expect("private build directory") = Some(dir);
+        Ok(())
     }
 
-    /// Remove the directory now and report a path that could not be removed.
-    fn close(mut self) -> Result<(), PathBuf> {
-        self.armed = false;
-        remove_retry(&self.path)
+    fn remove(&self, path: &Path) -> Result<(), PathBuf> {
+        let mut guard = self.0.lock().expect("private build directory");
+        let Some(dir) = guard.take() else {
+            return Ok(());
+        };
+        // Consume the claim exactly once, even on failure. Retirement must
+        // never retry cleanup on a path now occupied by a different build.
+        drop(dir);
+        remove_retry(path)
     }
 }
 
-impl Drop for Staging {
+#[derive(Default)]
+struct Ownership {
+    staging: OwnedDirectory,
+    artifact: OwnedDirectory,
+}
+
+struct Staging<'a>(&'a Build);
+
+impl Drop for Staging<'_> {
     fn drop(&mut self) {
-        if self.armed {
-            let _ = remove_retry(&self.path);
-        }
+        let _ = self.0.ownership.staging.remove(&self.0.staging);
     }
 }
 
@@ -1220,6 +1241,7 @@ enum BuildError {
 }
 
 struct Build {
+    ownership: Arc<Ownership>,
     id: SubmissionId,
     generation: u64,
     language: Language,
@@ -1300,7 +1322,7 @@ fn build(
     if spec.cancel.load(Ordering::Acquire) {
         return Err(BuildError::Cancelled);
     }
-    std::fs::create_dir(&spec.staging).map_err(io_error)?;
+    spec.ownership.staging.create(&spec.staging).map_err(io_error)?;
     let source = spec.staging.join(spec.language.file_name());
     std::fs::write(&source, &spec.source).map_err(io_error)?;
     let compiled = compile_confined(
@@ -1315,7 +1337,7 @@ fn build(
         other => BuildError::Failed(other.to_string()),
     })?;
     let sha256 = sha256_file(&compiled.path).map_err(io_error)?;
-    std::fs::create_dir(&spec.artifact_dir).map_err(io_error)?;
+    spec.ownership.artifact.create(&spec.artifact_dir).map_err(io_error)?;
     let name = compiled
         .path
         .file_name()
@@ -1339,10 +1361,10 @@ fn build(
 }
 
 fn build_thread(spec: Build) {
-    let staging = Staging::new(spec.staging.clone());
+    let _staging = Staging(&spec);
     let result = build(&spec);
     // Success, failure, timeout and cancellation all end here.
-    let cleanup = staging.close().err();
+    let cleanup = spec.ownership.staging.remove(&spec.staging).err();
     let event = match result {
         Ok((worker, io, sha256, compile, launch)) => DeployEvent::Ready {
             id: spec.id,
@@ -1354,7 +1376,7 @@ fn build_thread(spec: Build) {
             launch,
         },
         Err(BuildError::Cancelled) => {
-            let _ = remove_retry(&spec.artifact_dir);
+            let cleanup = spec.ownership.artifact.remove(&spec.artifact_dir).err().or(cleanup);
             DeployEvent::Cancelled {
                 id: spec.id,
                 generation: spec.generation,
@@ -1362,7 +1384,7 @@ fn build_thread(spec: Build) {
             }
         }
         Err(BuildError::Failed(reason)) => {
-            let _ = remove_retry(&spec.artifact_dir);
+            let cleanup = spec.ownership.artifact.remove(&spec.artifact_dir).err().or(cleanup);
             DeployEvent::Failed {
                 id: spec.id,
                 generation: spec.generation,
@@ -1414,9 +1436,12 @@ fn relaunch_thread(spec: Relaunch) {
     let _ = spec.tx.send(event);
 }
 
+mod relay;
+
 struct Call {
+    relay: Option<relay::Relay>,
     id: CallId,
-    roi: Option<crate::frames::RemoteFrame>,
+    roi: Vec<crate::frames::RemoteFrame>,
     /// `None` once the call was isolated. The entry stays in the queue so the
     /// worker's late reply is consumed by this call and not by the next one.
     turn: Option<Turn>,
@@ -1426,6 +1451,7 @@ struct Call {
 }
 
 struct Version {
+    ownership: Arc<Ownership>,
     id: SubmissionId,
     generation: u64,
     language: Language,
@@ -1481,6 +1507,8 @@ pub struct Deployer {
     reports: Vec<Report>,
     next_call: u64,
     roi_protocol: bool,
+    roi_relay: bool,
+    roi_plan: Option<crate::roi::RoiPlan>,
     mappings: crate::frames::ProgramMappings,
     kernel_id: Option<u64>,
     /// Host-owned event reference of the invocation the last `next*` call
@@ -1494,6 +1522,19 @@ impl Deployer {
     pub fn with_roi_protocol(mut self) -> Self {
         self.roi_protocol = true;
         self
+    }
+
+    /// Accept a terminal FWD1 request on an acknowledged ROI call.
+    /// Requires a ManagedRunner owner to dispatch the child through Host.
+    pub fn with_roi_relay(mut self) -> Self {
+        self.roi_relay = true;
+        self
+    }
+
+    /// Enable ROI2 delivery for exact regions partitioned by this host plan.
+    /// A single part or an unknown region keeps the ROI1 wire format.
+    pub fn set_roi_plan(&mut self, plan: Option<crate::roi::RoiPlan>) {
+        self.roi_plan = plan;
     }
 
     /// Supply an asynchronous inventory for pinned program crops. This
@@ -1528,6 +1569,8 @@ impl Deployer {
             reports: Vec::new(),
             next_call: 1,
             roi_protocol: false,
+            roi_relay: false,
+            roi_plan: None,
             mappings: Default::default(),
             kernel_id: None,
             last_event: None,
@@ -1666,7 +1709,9 @@ impl Deployer {
             .ok_or(Reject::RevisionSpaceExhausted)?;
         let id = SubmissionId(self.next_id);
         let staging = self.staging_dir(id);
+        let ownership = Arc::new(Ownership::default());
         let spec = Build {
+            ownership: ownership.clone(),
             id,
             generation: 1,
             language,
@@ -1693,6 +1738,7 @@ impl Deployer {
         self.versions.insert(
             id,
             Version {
+                ownership,
                 id,
                 generation: 1,
                 language,
@@ -2136,7 +2182,10 @@ impl Deployer {
             };
             let mut line = encode(&item.turn, item.event);
             if line.contains(&b'\n')
-                || (self.roi_protocol && (line.contains(&b'\r') || line.starts_with(b"ROI1 ")))
+                || (self.roi_protocol
+                    && (line.contains(&b'\r')
+                        || line.starts_with(b"ROI1 ")
+                        || line.starts_with(b"ROI2 ")))
             {
                 k.fail(item.turn);
                 self.reports.push(Report::Fault {
@@ -2145,39 +2194,55 @@ impl Deployer {
                 });
                 continue;
             }
-            let roi = if item.turn.has_frame_argument() {
-                let grant = v
-                    .worker
-                    .as_ref()
-                    .filter(|_| self.roi_protocol)
-                    .and_then(|worker| {
-                        k.grant_managed_roi(&mut item.turn, worker, &mut self.mappings).ok()
-                    });
-                let Some(grant) = grant else {
+            let mut roi = Vec::new();
+            if item.turn.has_frame_argument() {
+                let granted =
+                    v.worker
+                        .as_ref()
+                        .filter(|_| self.roi_protocol)
+                        .is_some_and(|worker| {
+                            k.grant_managed_roi(
+                                &mut item.turn,
+                                worker,
+                                &mut self.mappings,
+                                self.roi_plan.as_ref(),
+                                &mut roi,
+                            )
+                            .is_ok()
+                        });
+                if !granted {
                     k.fail(item.turn);
-                    // Only this invocation failed authorization. Reporting
-                    // a worker fault would abort unrelated host rounds.
                     cancelled(item.event);
+                    if !roi.is_empty() {
+                        // Partial delivery left handles in the target process.
+                        self.stop(k, id);
+                        return None;
+                    }
                     continue;
+                }
+                let mut header = if roi.len() == 1 {
+                    b"ROI1 ".to_vec()
+                } else {
+                    format!("ROI2 {} ", roi.len()).into_bytes()
                 };
-                let frame = grant.frame();
-                let bounds = frame.bounds();
-                let (x, y) = bounds.desktop(0, 0).expect("nonempty grant");
-                let (w, h) = bounds.dimensions();
-                let mut header = format!(
-                    "ROI1 {} {} {x} {y} {w} {h} {} {} ",
-                    grant.ticket(),
-                    grant.remote_handle(),
-                    frame.sequence(),
-                    frame.captured_us()
-                )
-                .into_bytes();
+                for grant in &roi {
+                    let frame = grant.frame();
+                    let bounds = frame.bounds();
+                    let (x, y) = bounds.desktop(0, 0).expect("nonempty grant");
+                    let (w, h) = bounds.dimensions();
+                    write!(
+                        &mut header,
+                        "{} {} {x} {y} {w} {h} {} {} ",
+                        grant.ticket(),
+                        grant.remote_handle(),
+                        frame.sequence(),
+                        frame.captured_us()
+                    )
+                    .expect("writing to Vec");
+                }
                 header.append(&mut line);
                 line = header;
-                Some(grant)
-            } else {
-                None
-            };
+            }
             let number = self.next_call;
             if io.requests.try_send(line).is_err() {
                 k.fail(item.turn);
@@ -2185,7 +2250,7 @@ impl Deployer {
                     id,
                     detail: "request line was rejected".into(),
                 });
-                if roi.is_some() {
+                if !roi.is_empty() {
                     // The duplicated handle is already in this worker.
                     self.stop(k, id);
                     return None;
@@ -2196,6 +2261,7 @@ impl Deployer {
             self.next_call += 1;
             self.last_event = Some(item.event);
             v.calls.push_back(Call {
+                relay: None,
                 id: CallId(number),
                 roi,
                 turn: Some(item.turn),
@@ -2223,6 +2289,9 @@ impl Deployer {
             };
             k.fail(turn);
             c.isolated_at = Some(Instant::now());
+            if c.relay.is_some() {
+                v.calls.retain(|c| c.id != call);
+            }
             self.reports.push(Report::CallIsolated {
                 id,
                 call,
@@ -2402,7 +2471,12 @@ impl Deployer {
         let Some(v) = self.versions.get_mut(&id) else {
             return;
         };
-        let Some(mut call) = v.calls.pop_front() else {
+        let Some(mut call) = v
+            .calls
+            .iter()
+            .position(|c| c.relay.is_none())
+            .and_then(|i| v.calls.remove(i))
+        else {
             self.reports.push(Report::Fault {
                 id,
                 detail: "worker produced output with no call in flight".into(),
@@ -2410,7 +2484,7 @@ impl Deployer {
             self.stop(k, id);
             return;
         };
-        if call.roi.is_some() && call.turn.as_ref().is_some_and(Turn::cancelled) {
+        if !call.roi.is_empty() && call.turn.as_ref().is_some_and(Turn::cancelled) {
             k.fail(call.turn.take().expect("checked above"));
             self.reports.push(Report::CallIsolated {
                 id,
@@ -2418,13 +2492,23 @@ impl Deployer {
                 reason: IsolateReason::Revoked,
             });
         }
-        let line = if let Some(grant) = call.roi.take() {
-            let ack = format!("ROI1 {} ", grant.ticket());
-            let ticket = grant.ticket();
-            let Some(payload) = line.strip_prefix(ack.as_bytes()).filter(|_| {
-                v.worker
-                    .as_ref()
-                    .is_some_and(|worker| grant.acknowledge(worker, ticket))
+        let had_roi = !call.roi.is_empty();
+        let line = if had_roi {
+            let mut ack = if call.roi.len() == 1 {
+                b"ROI1 ".to_vec()
+            } else {
+                b"ROI2 ".to_vec()
+            };
+            for grant in &call.roi {
+                write!(&mut ack, "{} ", grant.ticket()).expect("writing to Vec");
+            }
+            let Some(payload) = line.strip_prefix(ack.as_slice()).filter(|_| {
+                v.worker.as_ref().is_some_and(|worker| {
+                    call.roi.drain(..).all(|grant| {
+                        let ticket = grant.ticket();
+                        grant.acknowledge(worker, ticket)
+                    })
+                })
             }) else {
                 if let Some(turn) = call.turn.take() {
                     k.fail(turn);
@@ -2444,6 +2528,15 @@ impl Deployer {
             self.reports.push(Report::LateReply { id, call: call.id });
             return;
         };
+        if had_roi
+            && self.roi_relay
+            && let Some(request) = line.strip_prefix(b"FWD1 ")
+        {
+            call.turn = Some(turn);
+            call.relay = Some(relay::Relay::Request(request.to_vec()));
+            v.calls.push_back(call);
+            return;
+        }
         let text = String::from_utf8_lossy(&line);
         let text = text.trim_end_matches(['\n', '\r']);
         let value = serde_json::from_str::<serde_json::Value>(text)
@@ -2486,6 +2579,8 @@ impl Deployer {
                 reason,
             });
         }
+        // A relay consumed its worker reply before it started waiting.
+        v.calls.retain(|c| c.turn.is_some() || c.relay.is_none());
         let grace = watchdog.hang_grace.unwrap_or(watchdog.call_timeout);
         if !restart
             && v.calls
@@ -2677,7 +2772,7 @@ impl Deployer {
     }
 
     fn reclaim(&mut self, k: &mut Kernel, id: SubmissionId) -> bool {
-        let dirs = [self.artifact_dir(id), self.staging_dir(id)];
+        let artifact_dir = self.artifact_dir(id);
         {
             let Some(v) = self.versions.get_mut(&id) else {
                 return false;
@@ -2695,13 +2790,8 @@ impl Deployer {
         // Isolated calls hold no turn, so they never block reclamation, but
         // anything still queued in the kernel must be failed.
         self.drain_queue(k, id);
-        let mut failure = None;
-        for dir in dirs {
-            if let Err(path) = remove_retry(&dir) {
-                failure = Some(path);
-            }
-        }
-        if let Some(path) = failure {
+        let v = self.versions.get(&id).expect("checked");
+        if let Err(path) = v.ownership.artifact.remove(&artifact_dir) {
             self.reports.push(Report::CleanupFailed { id, path });
             return false;
         }

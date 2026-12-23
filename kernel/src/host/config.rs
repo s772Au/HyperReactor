@@ -508,6 +508,8 @@ pub struct SqlProgramConfig {
 pub struct ManagedConfig {
     /// Require a reviewed worker that understands ROI1 when enabled.
     pub roi_protocol: bool,
+    pub roi_tiles: bool,
+    pub roi_relay: bool,
     /// Directory that holds staging and artifact directories.
     pub root: String,
     /// First kernel revision id of this deployment.
@@ -523,6 +525,8 @@ impl Default for ManagedConfig {
     fn default() -> Self {
         Self {
             roi_protocol: false,
+            roi_tiles: false,
+            roi_relay: false,
             root: "target/managed".to_owned(),
             id_base: 1 << 32,
             runtime: "trusted_low_integrity".to_owned(),
@@ -1364,6 +1368,8 @@ pub static FIELDS: &[FieldDoc] = &[
     field("programs.managed", Kind::NullableObject, "null", "托管（进程外）程序部署"),
     field("programs.managed.root", Kind::String, "\"target/managed\"", "部署根目录，存放暂存与产物目录"),
     field("programs.managed.id_base", Kind::Uint, "4294967296", "托管程序的内核版本号，Trigger 的 `target.program.id` 写它"),
+    field("programs.managed.roi_relay", Kind::Bool, "false", "允许 ROI 回执转委托，需同时启用 roi_protocol"),
+    field("programs.managed.roi_tiles", Kind::Bool, "false", "允许 ROI2 多图块交付，需同时启用 roi_protocol"),
     field("programs.managed.roi_protocol", Kind::Bool, "false", "启用受信工作进程的 ROI1 只读映射协议"),
     field("programs.managed.runtime", Kind::String, "\"trusted_low_integrity\"", "运行隔离：`app_container` 或 `trusted_low_integrity`"),
     field("programs.managed.submissions", Kind::Array, "[]", "本宿主部署的托管程序源码；一次部署一个版本，所以恰好一项"),
@@ -2296,6 +2302,12 @@ impl HostConfig {
         }
         let mut managed = BTreeMap::new();
         if let Some(config) = &self.programs.managed {
+            if (config.roi_tiles || config.roi_relay) && !config.roi_protocol {
+                errors.push(ConfigError::new(
+                    "programs.managed.roi_protocol",
+                    "roi_tiles and roi_relay require roi_protocol",
+                ));
+            }
             if !matches!(config.runtime.as_str(), "app_container" | "trusted_low_integrity") {
                 errors.push(ConfigError::new(
                     "programs.managed.runtime",
@@ -3473,6 +3485,14 @@ mod tests {
             trigger("parallel", false),
             trigger("exclusive", false)
         );
+        for key in ["roi_tiles", "roi_relay"] {
+            let mut source: serde_json::Value = serde_json::from_str(&shared).unwrap();
+            source["programs"]["managed"][key] = true.into();
+            assert!(parse(&source.to_string()).resolve(0).unwrap_err().iter()
+                .any(|error| error.path == "programs.managed.roi_protocol"));
+            source["programs"]["managed"]["roi_protocol"] = true.into();
+            assert!(parse(&source.to_string()).resolve(0).is_ok());
+        }
         let resolved = parse(&shared).resolve(0).expect("three Triggers share one managed program");
         assert_eq!(resolved.triggers.iter().filter(|trigger| trigger.managed).count(), 3);
         assert!(parse(&format!(r#"{{{managed},"triggers":[{}]}}"#, trigger("ordered", true))).resolve(0).is_ok());

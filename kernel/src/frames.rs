@@ -149,6 +149,44 @@ impl Frame {
         *cached = Some(result.clone());
         Ok(result)
     }
+    /// Input is a single pool frame or one validated, disjoint partition
+    /// retained from the previous hop. Only reassemble when a new crop
+    /// straddles a tile boundary.
+    #[cfg(windows)]
+    fn from_parts(parts: &[Frame], bounds: Roi) -> io::Result<Self> {
+        if let Some(frame) = parts.iter().find(|f| f.bounds.contains(bounds)) {
+            return frame.isolated_roi(bounds);
+        }
+        let invalid = io::ErrorKind::InvalidInput;
+        let first = parts.first().ok_or(invalid)?;
+        let (x, y) = bounds.desktop(0, 0).ok_or(invalid)?;
+        let (w, h) = bounds.dimensions();
+        let stride = (w as usize).checked_mul(4).ok_or(invalid)?;
+        let len = stride.checked_mul(h as usize).ok_or(invalid)?;
+        let mut pixels = Pixels::new(len)?;
+        let mut written = 0usize;
+        for tile in parts {
+            let Some(area) = bounds.intersection(tile.bounds) else { continue };
+            let (left, top) = area.desktop(0, 0).ok_or(invalid)?;
+            let mut offset = top.abs_diff(y) as usize * stride + left.abs_diff(x) as usize * 4;
+            for row in tile.rows(area).ok_or(invalid)? {
+                pixels.write().get_mut(offset..offset + row.len()).ok_or(invalid)?
+                    .copy_from_slice(row);
+                written += row.len();
+                offset += stride;
+            }
+        }
+        if written != len {
+            return Err(invalid.into());
+        }
+        Ok(Self {
+            bounds,
+            reserve: None,
+            slot: Arc::new(Slot { pixels, retired: AtomicBool::new(false), crops: None }),
+            ..first.clone()
+        })
+    }
+
     pub fn sequence(&self) -> u64 {
         self.sequence
     }
@@ -422,25 +460,51 @@ mod win {
                 .ok_or(io::ErrorKind::PermissionDenied)?;
             self.duplicate_frame(worker, id, tile)
         }
+        /// Prepare every tile before duplicating the first handle. Keep the
+        /// original restricted resource on the turn for one attenuated relay.
         pub(crate) fn grant_managed_roi(
             &self,
             turn: &mut Turn,
             worker: &IsolatedWorker,
             mappings: &mut ProgramMappings,
-        ) -> io::Result<RemoteFrame> {
-            let Some((source, region)) = self.program_frame(turn) else {
-                return self.grant_received_roi(turn, worker);
-            };
+            plan: Option<&crate::roi::RoiPlan>,
+            grants: &mut Vec<RemoteFrame>,
+        ) -> io::Result<()> {
             let denied = io::ErrorKind::PermissionDenied;
             let id = turn.target().program_id().ok_or(denied)?;
-            if !worker.matches(self.id, id) {
+            if !worker.matches(self.id, id) || !self.can_execute(turn) {
                 return Err(denied.into());
             }
-            let frame = mappings.get(&source, region.ok_or(denied)?)?;
-            if !self.can_execute(turn) {
+            let program = self.program_frame(turn);
+            let pool = turn.pool_argument();
+            let region = match (&program, pool) {
+                (Some((_, Some(region))), None) => *region,
+                (None, Some((_, region))) => region,
+                _ => return Err(denied.into()),
+            };
+            let parts: Vec<_> = plan.and_then(|p| p.parts(region))
+                .map(|parts| parts.collect()).unwrap_or_else(|| vec![region]);
+            if parts.is_empty() || parts.iter().any(|&part| !region.contains(part)) {
                 return Err(denied.into());
             }
-            self.duplicate_frame(worker, id, &frame)
+            let mut frames = Vec::with_capacity(parts.len());
+            for part in parts {
+                frames.push(match &program {
+                    Some((source, _)) => mappings.get(source, part)?,
+                    None => Frame::from_parts(pool.ok_or(denied)?.0, part)?,
+                });
+            }
+            for frame in &frames {
+                if !self.can_execute(turn) {
+                    return Err(denied.into());
+                }
+                grants.push(self.duplicate_frame(worker, id, frame)?);
+            }
+            if program.is_none() {
+                // Never hold a capture slot across worker I/O or a relay.
+                turn.detach_pool_argument(frames);
+            }
+            Ok(())
         }
 
         pub fn grant_received_roi(
@@ -522,6 +586,27 @@ mod win {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn detached_tiles_reassemble_only_the_requested_pixels() {
+        let region = Roi::new(-2, 0, 4, 2).unwrap();
+        let mut pool = FramePool::new(region, 2).unwrap();
+        pool.try_publish(8, |pixels| {
+            for (i, byte) in pixels.iter_mut().enumerate() { *byte = i as u8; }
+            Ok(())
+        }).unwrap();
+        let source = pool.latest().unwrap();
+        let parts = [-2, 0].map(|x| source.isolated_roi(Roi::new(x, 0, 2, 2).unwrap()).unwrap());
+        drop(source);
+        let middle = Roi::new(-1, 0, 2, 2).unwrap();
+        let frame = Frame::from_parts(&parts, middle).unwrap();
+        assert_eq!(frame.bytes(), &[4,5,6,7,8,9,10,11,20,21,22,23,24,25,26,27]);
+        assert_eq!(frame.bounds(), middle);
+        assert_eq!(frame.captured_us(), 8);
+        assert!(Frame::from_parts(&parts[..1], middle).is_err());
+        assert!(Frame::from_parts(&parts, Roi::new(-3,0,3,2).unwrap()).is_err());
+    }
 
     /// An unacknowledged grant retires its slot. The next capture must reclaim the
     /// capacity with a fresh mapping instead of shrinking the pool for good.
