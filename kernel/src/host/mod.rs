@@ -4027,6 +4027,7 @@ impl Host {
         };
         let mut started = 0;
         let mut idle_passes = 0;
+        let mut immediate_model_passes = 0u8;
         for _ in 0..STEP_PASSES {
             let mut pass = 0;
             // Voice Stop can arrive from another thread during the previous
@@ -4088,7 +4089,20 @@ impl Host {
             self.report_admission(now, refusals);
             self.drive(now);
             started += pass;
-            if self.estopped.is_some() || !self.has_startable_due_item_skipping(now, &cold_handles) {
+            let immediate_models = !self.is_estopped() && llm::all_rounds_immediately_ready(self);
+            if self.estopped.is_some() {
+                return started;
+            }
+            let due_now = self.has_startable_due_item_skipping(now, &cold_handles);
+            if !due_now {
+                // A round that can collect/commit purely internally gets a bounded
+                // extra pass in this same host.step; it never asks the caller to
+                // wait at now+1us for an internal transition. Every pass still
+                // runs the same stop/cancel checks, scheduler and drive stages.
+                if immediate_models && immediate_model_passes < 2 {
+                    immediate_model_passes += 1;
+                    continue;
+                }
                 return started;
             }
             // Something is due and can start although the scheduler started

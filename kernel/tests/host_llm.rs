@@ -4587,6 +4587,215 @@ fn a_round_emits_its_stages_and_enters_a_latency_bucket() {
 }
 
 #[test]
+fn a_clean_round_drains_collects_and_commits_inside_one_step() {
+    let (mut fixture, transport) = manual_fixture();
+    let mut config = model(Protocol::Functions);
+    single_round(&mut config);
+    let _handle = fixture.register(0, Ring::Reactor, config);
+    assert_eq!(fire(&mut fixture.host, fixture.now), 1);
+    let sink = transport.sink(0);
+    assert!(sink.send(TransportEvent::TextDelta("same step".into())));
+    assert!(sink.send(TransportEvent::Completed { usage: None }));
+    let at = fixture.now;
+    fixture.host.step(at);
+    assert!(
+        fixture.host.llm_rounds().is_empty(),
+        "the clean Draining/Committing round fully settles inside this one step"
+    );
+    assert_eq!(fixture.events(&EventKind::RoundStarted).len(), 1);
+    assert_eq!(fixture.events(&EventKind::RoundCommitted).len(), 1);
+    assert_eq!(fixture.events(&EventKind::RoundFinished).len(), 1);
+}
+
+#[test]
+fn two_clean_rounds_both_settle_inside_the_same_step() {
+    let (mut fixture, transport) = manual_fixture();
+    let mut first = model(Protocol::Functions);
+    let mut second = model(Protocol::Functions);
+    single_round(&mut first);
+    single_round(&mut second);
+    let _a = fixture.register(0, Ring::Reactor, first);
+    let _b = fixture.register(1, Ring::Reactor, second);
+    assert_eq!(fire(&mut fixture.host, fixture.now), 2);
+    let sink_a = transport.sink(0);
+    let sink_b = transport.sink(1);
+    assert!(sink_a.send(TransportEvent::TextDelta("round a".into())));
+    assert!(sink_a.send(TransportEvent::Completed { usage: None }));
+    assert!(sink_b.send(TransportEvent::TextDelta("round b".into())));
+    assert!(sink_b.send(TransportEvent::Completed { usage: None }));
+    let at = fixture.now;
+    fixture.host.step(at);
+    assert!(
+        fixture.host.llm_rounds().is_empty(),
+        "both rounds advance through their internal phases without starving each other"
+    );
+    assert_eq!(fixture.events(&EventKind::RoundStarted).len(), 2);
+    assert_eq!(fixture.events(&EventKind::RoundCommitted).len(), 2);
+    assert_eq!(fixture.events(&EventKind::RoundFinished).len(), 2);
+}
+
+#[test]
+fn immediate_commit_never_skips_a_pending_tool_call() {
+    let (mut fixture, transport) = manual_fixture();
+    let mut config = model(Protocol::Functions);
+    single_round(&mut config);
+    let _handle = fixture.register(0, Ring::Reactor, config);
+    assert_eq!(fire(&mut fixture.host, fixture.now), 1);
+    let sink = transport.sink(0);
+    assert!(sink.send(TransportEvent::FunctionArgsDone {
+        call_id: "c1".into(),
+        name: "click".into(),
+        arguments: r#"{"x":10,"y":20}"#.into(),
+    }));
+    assert!(sink.send(TransportEvent::Completed { usage: None }));
+    let at = fixture.now;
+    // The sealed call returns the first drain batch at once so the device sees
+    // it in that step; the terminal event is still queued behind it.
+    fixture.host.step(at);
+    assert_eq!(fixture.events(&EventKind::RoundCommitted).len(), 0);
+    assert_eq!(fixture.host.llm_rounds().len(), 1);
+    assert_eq!(fixture.host.llm_rounds()[0].calls.len(), 1);
+    fixture.host.step(at);
+    assert_eq!(
+        fixture.events(&EventKind::RoundCommitted).len(),
+        0,
+        "a round with a tool call must keep its existing settlement path"
+    );
+    assert_eq!(fixture.host.llm_rounds().len(), 1);
+    let state = fixture.host.llm_rounds()[0].state;
+    assert!(
+        matches!(state, llm::ModelState::Draining),
+        "the call-bearing round stops before collect; state={state:?}"
+    );
+    let id = fixture.host.llm_rounds()[0].id;
+    llm::cancel_round(&mut fixture.host, id, "test cleanup", fixture.now);
+    fixture.settle();
+}
+
+#[test]
+fn mixed_clean_and_long_backlog_keep_one_batch_and_no_immediate_commit() {
+    let (mut fixture, transport) = manual_fixture();
+    let mut long_config = model(Protocol::Functions);
+    let mut clean_config = model(Protocol::Functions);
+    single_round(&mut long_config);
+    single_round(&mut clean_config);
+    let long_handle = fixture.register(0, Ring::Reactor, long_config);
+    let clean_handle = fixture.register(1, Ring::Reactor, clean_config);
+    assert_eq!(fire(&mut fixture.host, fixture.now), 2, "two rounds start");
+    let long_sink = transport.sink(0);
+    let clean_sink = transport.sink(1);
+    for index in 0..400 {
+        assert!(long_sink.send(reasoning(&format!("thinking {index}"))));
+    }
+    assert!(long_sink.send(sealed_click("c1", 1)));
+    assert!(clean_sink.send(TransportEvent::TextDelta("clean".into())));
+    assert!(clean_sink.send(TransportEvent::Completed { usage: None }));
+    // One mixed step keeps the old per-round single-pump behavior: the long
+    // streaming round takes exactly one bounded batch; the clean round drains
+    // to Draining but neither collects nor commits in this step.
+    fixture.host.step(fixture.now);
+    let long = fixture
+        .host
+        .llm_rounds()
+        .iter()
+        .find(|round| round.source == long_handle)
+        .expect("the long streaming round is still in flight");
+    assert_eq!(
+        long.seq, 256,
+        "one mixed step must not give the long streaming round an extra pass"
+    );
+    assert!(matches!(long.state, llm::ModelState::Streaming));
+    let clean = fixture
+        .host
+        .llm_rounds()
+        .iter()
+        .find(|round| round.source == clean_handle)
+        .expect("the clean round is still in flight");
+    assert!(
+        matches!(clean.state, llm::ModelState::Draining),
+        "the clean round may reach Draining, not collect or commit in a mixed step: {:?}",
+        clean.state
+    );
+    assert_eq!(
+        fixture.events(&EventKind::RoundCommitted).len(),
+        0,
+        "no round commits in the mixed step"
+    );
+    assert!(
+        fixture.acts().is_empty(),
+        "the long round's sealed click stays behind its backlog and is not dispatched early: {:?}",
+        fixture.acts()
+    );
+    for id in fixture
+        .host
+        .llm_rounds()
+        .iter()
+        .map(|round| round.id)
+        .collect::<Vec<_>>()
+    {
+        llm::cancel_round(&mut fixture.host, id, "test cleanup", fixture.now);
+    }
+    fixture.settle();
+}
+
+#[test]
+fn mixed_clean_and_tool_call_round_do_not_commit_clean_immediately() {
+    let (mut fixture, transport) = manual_fixture();
+    let mut tool_config = model(Protocol::Functions);
+    let mut clean_config = model(Protocol::Functions);
+    single_round(&mut tool_config);
+    single_round(&mut clean_config);
+    let tool_handle = fixture.register(0, Ring::Reactor, tool_config);
+    let clean_handle = fixture.register(1, Ring::Reactor, clean_config);
+    assert_eq!(fire(&mut fixture.host, fixture.now), 2, "two rounds start");
+    let tool_sink = transport.sink(0);
+    let clean_sink = transport.sink(1);
+    assert!(tool_sink.send(sealed_click("c1", 5)));
+    assert!(clean_sink.send(TransportEvent::TextDelta("clean".into())));
+    assert!(clean_sink.send(TransportEvent::Completed { usage: None }));
+    // The tool-bearing round is not clean, so the clean companion must not
+    // receive the extra immediate pass while the tool round still needs its
+    // existing call/settlement path.
+    fixture.host.step(fixture.now);
+    let tool_round = fixture
+        .host
+        .llm_rounds()
+        .iter()
+        .find(|round| round.source == tool_handle)
+        .expect("the tool round remains in flight");
+    assert!(
+        !tool_round.calls.is_empty() || !matches!(tool_round.state, llm::ModelState::Done),
+        "the tool round was not bypassed to Done"
+    );
+    let clean = fixture
+        .host
+        .llm_rounds()
+        .iter()
+        .find(|round| round.source == clean_handle)
+        .expect("the clean round is still in flight");
+    assert!(
+        matches!(clean.state, llm::ModelState::Draining),
+        "the clean round only reaches Draining in a mixed tool/clean step: {:?}",
+        clean.state
+    );
+    assert_eq!(
+        fixture.events(&EventKind::RoundCommitted).len(),
+        0,
+        "neither the clean nor the tool round commits in this mixed step"
+    );
+    for id in fixture
+        .host
+        .llm_rounds()
+        .iter()
+        .map(|round| round.id)
+        .collect::<Vec<_>>()
+    {
+        llm::cancel_round(&mut fixture.host, id, "test cleanup", fixture.now);
+    }
+    fixture.settle();
+}
+
+#[test]
 fn a_free_text_round_commits_its_text_only_when_allowed() {
     let mut fixture = Fixture::new(vec![vec![text("hello there"), completed()]]);
     let mut config = model(Protocol::Functions);
