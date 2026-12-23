@@ -2174,7 +2174,7 @@ impl Deployer {
             {
                 continue;
             }
-            let Some(item) = k.next_program(id.0, now, &mut cancelled) else {
+            let Some(mut item) = k.next_program(id.0, now, &mut cancelled) else {
                 if v.phase == Phase::Draining && !has_live_calls(v) {
                     v.phase = Phase::Ready;
                 }
@@ -2202,7 +2202,7 @@ impl Deployer {
                         .filter(|_| self.roi_protocol)
                         .is_some_and(|worker| {
                             k.grant_managed_roi(
-                                &item.turn,
+                                &mut item.turn,
                                 worker,
                                 &mut self.mappings,
                                 self.roi_plan.as_ref(),

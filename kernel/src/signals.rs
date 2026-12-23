@@ -23,6 +23,8 @@ enum ResourceOrigin {
 // must never be exposed through the BGRA row or mapping APIs.
 enum FrameBody {
     Pool(Frame),
+    #[cfg(windows)]
+    Detached(Roi, Vec<Frame>),
     Program(std::sync::Arc<crate::media::frame::StoredFrame>),
 }
 
@@ -30,6 +32,8 @@ impl FrameBody {
     fn bounds(&self) -> Roi {
         match self {
             Self::Pool(frame) => frame.bounds(),
+            #[cfg(windows)]
+            Self::Detached(region, _) => *region,
             Self::Program(frame) => frame.geometry,
         }
     }
@@ -37,6 +41,8 @@ impl FrameBody {
     fn pool(&self) -> Option<&Frame> {
         match self {
             Self::Pool(frame) => Some(frame),
+            #[cfg(windows)]
+            Self::Detached(_, _) => None,
             Self::Program(_) => None,
         }
     }
@@ -92,9 +98,21 @@ pub(crate) struct Message {
 }
 impl Turn {
     #[cfg(windows)]
-    pub(crate) fn pool_argument(&self) -> Option<(&Frame, Roi)> {
+    pub(crate) fn pool_argument(&self) -> Option<(&[Frame], Roi)> {
         let resource = self.signal.as_ref()?.resource.as_ref()?;
-        Some((resource.frame.pool()?, resource.region?))
+        let parts = match &resource.frame {
+            FrameBody::Pool(frame) => std::slice::from_ref(frame),
+            FrameBody::Detached(_, parts) => parts.as_slice(),
+            FrameBody::Program(_) => return None,
+        };
+        Some((parts, resource.region?))
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn detach_pool_argument(&mut self, frames: Vec<Frame>) {
+        let resource = self.signal.as_mut().and_then(|m| m.resource.as_mut())
+            .expect("checked frame argument");
+        resource.frame = FrameBody::Detached(resource.region.expect("checked region"), frames);
     }
 
     pub(crate) fn has_frame_argument(&self) -> bool {

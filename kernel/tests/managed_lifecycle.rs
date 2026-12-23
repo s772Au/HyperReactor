@@ -1575,19 +1575,27 @@ fn main() {
         Ok(())
     })
     .unwrap();
-    let frame = |r: &Rig| r.k.frame_ref(r.caller.as_ref().unwrap(), &pool).unwrap();
-    let crop = |r: &Rig| frame(r).restrict(Roi::new(1, 0, 1, 2).unwrap()).unwrap();
-    let denied = rig.enqueue((json!(true), frame(&rig)));
+    let frame = |r: &Rig, pool: &FramePool| r.k.frame_ref(r.caller.as_ref().unwrap(), pool).unwrap();
+    let crop = |r: &Rig, pool: &FramePool| frame(r, pool).restrict(Roi::new(1, 0, 1, 2).unwrap()).unwrap();
+    let denied = rig.enqueue((json!(true), frame(&rig, &pool)));
     let mut dropped = Vec::new();
     assert!(rig.d.next(&mut rig.k, 1, |event| dropped.push(event)).is_none());
     assert_eq!(dropped, [1]);
     assert!(matches!(rig.poll(&denied), Poll::Cancelled));
     assert!(!rig.d.take_reports().iter().any(|r| matches!(r, Report::Fault { .. })));
-    let reply = rig.enqueue((json!("two words"), crop(&rig)));
+    let reply = rig.enqueue((json!("two words"), crop(&rig, &pool)));
     rig.d.next(&mut rig.k, 1, |_| {}).unwrap();
+    // Keep the reply unpumped. Neither of the two capture slots may be
+    // pinned by the worker's outstanding read-only crop.
+    for _ in 0..4 {
+        assert!(pool.try_publish(123, |pixels| {
+            for (i, byte) in pixels.iter_mut().enumerate() { *byte = i as u8; }
+            Ok(())
+        }).unwrap().is_some());
+    }
     assert_eq!(rig.await_reply(&reply), json!("two words"));
     assert_eq!(rig.round_trip(json!(42)), json!(42));
-    let _cancelled = rig.enqueue((json!(true), crop(&rig)));
+    let _cancelled = rig.enqueue((json!(true), crop(&rig, &pool)));
     let call = rig.d.next(&mut rig.k, 1, |_| {}).unwrap();
     assert!(rig.d.cancel(&mut rig.k, call));
     rig.pump_until(|reports| {
@@ -1595,7 +1603,7 @@ fn main() {
             .iter()
             .any(|r| matches!(r, Report::LateReply { call: c, .. } if *c == call))
     });
-    let revoked = rig.enqueue((json!(true), crop(&rig)));
+    let revoked = rig.enqueue((json!(true), crop(&rig, &pool)));
     rig.d.next(&mut rig.k, 1, |_| {}).unwrap();
     let issuer = rig.caller.as_ref().unwrap().source();
     assert!(rig.k.revoke(None, issuer, Rights::VIEW, |_, _, _| true));
@@ -1609,7 +1617,7 @@ fn main() {
     rig.k.finish(rig.caller.take().unwrap(), Decision::Renew);
     let fresh = rig.k.register(2, Rights::ALL).unwrap();
     rig.caller = Some(rig.k.dispatch(fresh).unwrap());
-    let _bad = rig.enqueue((json!(false), crop(&rig)));
+    let _bad = rig.enqueue((json!(false), crop(&rig, &pool)));
     rig.d.next(&mut rig.k, 1, |_| {}).unwrap();
     rig.pump_until(|reports| reports.iter().any(|r| matches!(r, Report::Fault { detail, .. } if detail == "invalid ROI acknowledgement")));
     drop(rig);

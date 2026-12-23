@@ -70,6 +70,16 @@ impl Roi {
         let (x, y) = (i64::from(self.x), i64::from(self.y));
         (x, y, x + i64::from(self.w), y + i64::from(self.h))
     }
+    #[cfg(windows)]
+    pub(crate) fn intersection(self, other: Self) -> Option<Self> {
+        let (l, t, r, b) = self.edges();
+        let (x, y, u, v) = other.edges();
+        let left = l.max(x);
+        let top = t.max(y);
+        Self::new(left as i32, top as i32, (r.min(u) - left).try_into().ok()?,
+            (b.min(v) - top).try_into().ok()?)
+    }
+
     pub(crate) fn contains(self, other: Self) -> bool {
         let (l, t, r, b) = self.edges();
         let (x, y, u, v) = other.edges();
