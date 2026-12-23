@@ -2,7 +2,7 @@
 //! content index in the newly assembled user message. Never search a prefix,
 //! compare URL contents or interpret user strings as substitution tokens.
 use super::ModelRequest;
-use serde::ser::{Serialize, SerializeMap, SerializeSeq, Serializer};
+use serde::Serialize;
 use serde_json::Value;
 
 /// Owned by one dispatch, with no public access to its incomplete JSON.
@@ -85,94 +85,44 @@ pub(super) struct Input<'a> {
 }
 
 impl Serialize for Input<'_> {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let Some(images) = self.images.filter(|slots| !slots.is_empty()) else {
-            return self.items.serialize(serializer);
-        };
-        use serde::ser::Error;
-        let Some(message) = self
-            .items
-            .get(images.message)
-            .filter(|item| item["role"] == "user")
-        else {
-            return Err(S::Error::custom("missing prepared user message"));
-        };
-        let mut seq = serializer.serialize_seq(Some(self.items.len()))?;
-        let (before, rest) = self.items.split_at(images.message);
-        for item in before {
-            seq.serialize_element(item)?;
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        if self.images.is_some_and(|slots| !slots.is_empty()) {
+            return Err(serde::ser::Error::custom(
+                "shared image input must use the typed String encoder",
+            ));
         }
-        seq.serialize_element(&ReplaceField(
-            message,
-            "content",
-            Content(&message["content"], images),
-        ))?;
-        for item in &rest[1..] {
-            seq.serialize_element(item)?;
-        }
-        seq.end()
+        self.items.serialize(serializer)
     }
 }
 
-struct Content<'a>(&'a Value, &'a ImageSlots);
-
-impl Serialize for Content<'_> {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        use serde::ser::Error;
-        let parts = self
-            .0
-            .as_array()
-            .ok_or_else(|| S::Error::custom("expected user content"))?;
-        let mut seq = serializer.serialize_seq(Some(parts.len()))?;
-        let mut urls = self.1.urls.iter().peekable();
-        for (index, part) in parts.iter().enumerate() {
-            if let Some((_, url)) = urls.next_if(|(i, _)| *i == index) {
-                if part["type"] != "input_image" || part["image_url"] != "" {
-                    return Err(S::Error::custom("unexpected prepared image slot"));
-                }
-                seq.serialize_element(&ReplaceField(
-                    part,
-                    "image_url",
-                    ImageUrl(url.as_ref().as_ref()),
-                ))?;
-            } else {
-                seq.serialize_element(part)?;
-            }
-        }
-        if urls.next().is_some() {
-            return Err(S::Error::custom("missing prepared image slot"));
-        }
-        seq.end()
-    }
+/// Append one ordinary serde_json value to a preallocated UTF-8 String.
+/// Every non-URL field and non-slot part uses serde_json's own writer so the
+/// escaping, number formatting and member order stay exactly those of the
+/// ordinary (no shared slots) encoder.
+pub(super) fn append_json<T: Serialize + ?Sized>(
+    out: &mut String,
+    value: &T,
+) -> Result<(), ()> {
+    out.push_str(&serde_json::to_string(value).map_err(|_| ())?);
+    Ok(())
 }
 
-struct ReplaceField<'a, T>(&'a Value, &'static str, T);
-
-impl<T: Serialize> Serialize for ReplaceField<'_, T> {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        use serde::ser::Error;
-        let object = self
-            .0
-            .as_object()
-            .filter(|map| map.contains_key(self.1))
-            .ok_or_else(|| S::Error::custom("missing prepared image field"))?;
-        let mut map = serializer.serialize_map(Some(object.len()))?;
-        for (key, value) in object {
-            if key == self.1 {
-                map.serialize_entry(key, &self.2)?;
-            } else {
-                map.serialize_entry(key, value)?;
-            }
-        }
-        map.end()
+/// Safe typed URL writer for the shared-slot path: a plain ASCII URL may be
+/// quoted without escaping; every other valid UTF-8 URL goes through
+/// serde_json::to_string, which owns its output and cannot produce invalid
+/// UTF-8 or mis-escape a control/quote/backslash/non-ASCII character.
+fn append_image_url_json(out: &mut String, url: &str) -> Result<(), ()> {
+    let bytes = url.as_bytes();
+    let plain = plain_ascii(bytes);
+    if plain {
+        out.push('"');
+        out.push_str(url);
+        out.push('"');
+    } else {
+        out.push_str(&serde_json::to_string(url).map_err(|_| ())?);
     }
+    Ok(())
 }
-
-// For this private HTTP representation only, serialize_bytes denotes a UTF-8
-// URL. All other fields are normal serde_json values or scalar metadata.
-// Most JPEG URLs are large ASCII strings. Scan them with a reduction that
-// vectorizes, keeping serde_json's full escaping for every other case.
-struct ImageFormatter;
 
 fn plain_ascii(bytes: &[u8]) -> bool {
     bytes.iter().fold(0u8, |bad, &b| {
@@ -180,48 +130,113 @@ fn plain_ascii(bytes: &[u8]) -> bool {
     }) == 0
 }
 
-impl serde_json::ser::Formatter for ImageFormatter {
-    fn write_byte_array<W: ?Sized + std::io::Write>(
-        &mut self,
-        writer: &mut W,
-        value: &[u8],
-    ) -> std::io::Result<()> {
-        if plain_ascii(value) {
-            writer.write_all(b"\"")?;
-            writer.write_all(value)?;
-            writer.write_all(b"\"")
+fn append_replace_field<F>(
+    out: &mut String,
+    value: &Value,
+    field: &str,
+    mut replacement: F,
+) -> Result<(), ()>
+where
+    F: FnMut(&mut String) -> Result<(), ()>,
+{
+    let Some(object) = value.as_object().filter(|map| map.contains_key(field)) else {
+        return Err(());
+    };
+    out.push('{');
+    let mut first = true;
+    for (key, member) in object {
+        if !first {
+            out.push(',');
+        }
+        first = false;
+        append_json(out, key)?;
+        out.push(':');
+        if key == field {
+            replacement(out)?;
         } else {
-            let url = std::str::from_utf8(value).map_err(std::io::Error::other)?;
-            serde_json::to_writer(writer, url).map_err(std::io::Error::other)
+            append_json(out, member)?;
         }
     }
+    out.push('}');
+    Ok(())
 }
 
-struct ImageUrl<'a>(&'a str);
-
-impl Serialize for ImageUrl<'_> {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_bytes(self.0.as_bytes())
+fn append_content(out: &mut String, content: &Value, images: &ImageSlots) -> Result<(), ()> {
+    let parts = content.as_array().ok_or(())?;
+    let mut urls = images.urls.iter().peekable();
+    out.push('[');
+    for (index, part) in parts.iter().enumerate() {
+        if index > 0 {
+            out.push(',');
+        }
+        if let Some((_, url)) = urls.next_if(|(slot_index, _)| *slot_index == index) {
+            if part.get("type").and_then(Value::as_str) != Some("input_image")
+                || part.get("image_url").and_then(Value::as_str) != Some("")
+            {
+                return Err(());
+            }
+            append_replace_field(out, part, "image_url", |out| {
+                append_image_url_json(out, url.as_ref().as_ref())
+            })?;
+        } else {
+            append_json(out, part)?;
+        }
     }
+    if urls.next().is_some() {
+        return Err(());
+    }
+    out.push(']');
+    Ok(())
 }
 
-/// This is the only serializer of a Body containing shared slots. Reserve
-/// space for the surviving URLs plus a small envelope. The hint is capped,
-/// never a limit on the request or a reason to skip a budget check.
+/// Append the JSON representation of input. This is the safe typed writer
+/// for the only byte-carrying fields: slots replace exactly the same
+/// image_url strings, in slots order, with ordinary serde_json used for
+/// every other field. Malformed slot coordinates still return Err(()).
+pub(super) fn append_input_json(out: &mut String, input: &Input<'_>) -> Result<(), ()> {
+    let Some(images) = input.images.filter(|slots| !slots.is_empty()) else {
+        return append_json(out, &input.items);
+    };
+    let Some(message) = input
+        .items
+        .get(images.message)
+        .filter(|item| item.get("role").and_then(Value::as_str) == Some("user"))
+    else {
+        return Err(());
+    };
+    out.push('[');
+    let (before, rest) = input.items.split_at(images.message);
+    for (index, item) in before.iter().enumerate() {
+        if index > 0 {
+            out.push(',');
+        }
+        append_json(out, item)?;
+    }
+    if images.message > 0 {
+        out.push(',');
+    }
+    append_replace_field(out, message, "content", |out| {
+        append_content(out, &message["content"], images)
+    })?;
+    for item in &rest[1..] {
+        out.push(',');
+        append_json(out, item)?;
+    }
+    out.push(']');
+    Ok(())
+}
+
+/// This is the only encoder of a Body containing shared slots. Reserve space
+/// for the surviving URLs plus a small envelope. The hint is capped, never a
+/// limit on the request or a reason to skip a budget check. The output is an
+/// owned String built only with safe String/serde_json APIs.
 pub(super) fn encode(body: &super::request::Body<'_>) -> Result<String, ()> {
     let Some(images) = body.input.images.filter(|slots| !slots.is_empty()) else {
         return serde_json::to_string(body).map_err(|_| ());
     };
     let capacity = images.bytes.saturating_add(8192).min(16 * 1024 * 1024);
-    let mut out = Vec::with_capacity(capacity);
-    body.serialize(&mut serde_json::Serializer::with_formatter(
-        &mut out,
-        ImageFormatter,
-    ))
-    .map_err(|_| ())?;
-    String::from_utf8(out).map_err(|_| ())
+    body.encode_shared(capacity)
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -431,16 +446,11 @@ mod tests {
     }
 
     #[test]
-    fn optimized_url_bytes_are_identical_to_serde_json_including_every_ascii_byte() {
+    fn typed_url_writer_is_identical_to_serde_json_including_every_ascii_byte() {
         fn check(url: &str) {
-            let mut encoded = Vec::new();
-            ImageUrl(url)
-                .serialize(&mut serde_json::Serializer::with_formatter(
-                    &mut encoded,
-                    ImageFormatter,
-                ))
-                .unwrap();
-            assert_eq!(encoded, serde_json::to_vec(url).unwrap());
+            let mut encoded = String::new();
+            append_image_url_json(&mut encoded, url).unwrap();
+            assert_eq!(encoded, serde_json::to_string(url).unwrap());
         }
         check("");
         check("data:image/jpeg;base64,/x+YZ==");
@@ -458,6 +468,48 @@ mod tests {
         check(&format!("{large}\n"));
         assert!(plain_ascii(large.as_bytes()));
         assert!(!plain_ascii(&[0xff]));
+    }
+
+    #[test]
+    fn shared_encode_mixed_plain_escaped_duplicate_and_empty_urls_is_wire_exact_valid_utf8() {
+        let cfg = provider();
+        let plain = Arc::<str>::from(("data:image/jpeg;base64,".to_owned() + &"/a+".repeat(350_000)).as_str());
+        let urls: [Arc<str>; 5] = [
+            Arc::clone(&plain),
+            Arc::<str>::from(URL),
+            Arc::clone(&plain),
+            Arc::<str>::from(""),
+            Arc::<str>::from("q\"\\\n😀"),
+        ];
+        let content = vec![
+            json!({"type":"input_image","image_url":"","detail":"high"}),
+            json!({"type":"input_image","image_url":""}),
+            json!({"type":"input_image","image_url":"","detail":"low"}),
+            json!({"type":"input_image","image_url":""}),
+            json!({"type":"input_image","image_url":""}),
+            json!({"type":"input_text","text":"tail \" 中文 😀"}),
+            json!({"type":"input_image","image_url":"literal","detail":"high"}),
+        ];
+        // Put the shared slots in non-adjacent positions with text and a literal between.
+        let mut request = ModelRequest::new("model", "record", vec![json!({"role":"user","content":content})]);
+        request.instructions = Some("instr \" / 中文".into());
+        request.tools = Some(vec![json!({"type":"function","name":"t","description":"desc 😀"})]);
+        let mut expected = request.clone();
+        let mut slots = ImageSlots::new(0);
+        let positions = [0usize, 1, 2, 3, 4];
+        for (url, &part) in urls.iter().zip(positions.iter()) {
+            slots.push(part, url.as_bytes().len(), Arc::clone(url));
+            expected.input[0]["content"][part]["image_url"] = json!(url.as_ref());
+        }
+        let dispatch = DispatchRequest::new(request, slots);
+        let mut body = crate::transport::request::dispatch_body(&cfg, &dispatch.request).unwrap();
+        body.input.images = Some(&dispatch.images);
+        let got = encode(&body).unwrap();
+        let ordinary = build_body(&cfg, &expected).unwrap();
+        assert_eq!(got, serde_json::to_string(&ordinary).unwrap());
+        assert!(std::str::from_utf8(got.as_bytes()).is_ok());
+        assert!(got.contains("literal"));
+        assert!(got.len() > 2 * plain.len());
     }
 
     #[test]
@@ -486,4 +538,5 @@ mod tests {
             assert!(encode(&body).is_err());
         }
     }
+
 }
