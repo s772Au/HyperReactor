@@ -518,7 +518,9 @@ fn compact_renew_hint_tracks_rights_lifecycle_and_remaining_fires() {
         fixture.settle();
         let requests = fixture.transport.requests();
         let instructions = requests[0].instructions.as_deref().unwrap();
-        assert_eq!(instructions.contains("Renew R;"), expected, "{mode:?} {fires} {permitted} {instructions}");
+        // The machine-facing hint is the raw R; command, never a prose label.
+        assert_eq!(instructions.contains(" R;"), expected, "{mode:?} {fires} {permitted} {instructions}");
+        assert!(!instructions.contains("Renew R;"), "English label leaked into {instructions}");
     }
 }
 

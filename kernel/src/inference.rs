@@ -56,11 +56,14 @@ impl Profile {
         match self.protocol {
             Protocol::Functions => (),
             Protocol::Compact => {
-                let renew = if hint { "Renew R; " } else { "" };
-                body["instructions"] = Value::String([
-                    "Actions first. Commands only. End each with ; Click C x y; Speak S text; Run listed macro A id; ",
-                    renew, "No commentary.",
-                ].concat());
+                // Describe only the parser's raw wire grammar. Do not put English
+                // command labels (Click/Speak/Run/Renew) next to the examples: a
+                // real model copied "Speak S ACK;" from the old wording, while the
+                // Compact parser accepts only the single-letter forms below.
+                let renew = if hint { " R;" } else { "" };
+                body["instructions"] = Value::String(format!(
+                    "Actions first. Commands only. No labels or commentary. Each command ends with ;. Raw grammar: C x y; S text; A id;{renew}"
+                ));
             }
             Protocol::Symbols => {
                 let renew = if hint { " Append + to renew." } else { "" };
@@ -97,5 +100,84 @@ impl Kernel {
         }
         self.slots[target.slot].inference = profile;
         true
+    }
+}
+
+#[cfg(test)]
+mod compact_instruction_tests {
+    use super::*;
+    use crate::host::{
+        intent::{Effect, IntentKind, Op, Target},
+        parser::{Event, ParseError, Parser},
+    };
+
+    fn compact_instructions(hint: bool) -> String {
+        let profile = Profile { effort: Effort::Low, protocol: Protocol::Compact, target_ms: None };
+        let body = profile.request_with_renewal(json!([]), Vec::new(), hint);
+        assert_eq!(body["protocol"], Value::Null, "instructions must not add unrelated body fields");
+        assert_eq!(body["reasoning"]["effort"], json!("low"));
+        assert_eq!(body["stream"], json!(true));
+        body["instructions"].as_str().expect("Compact carries instructions").to_owned()
+    }
+
+    fn fx(op: Op, target: Target, text: Option<&str>, count: Option<u32>) -> IntentKind {
+        IntentKind::Effect(Effect::new(op, target, text.map(str::to_owned), count))
+    }
+
+    fn only_intent(raw: &str) -> Result<IntentKind, ParseError> {
+        let mut parser = Parser::new(Protocol::Compact);
+        let step = parser.feed(1, &Event::TextDelta(raw.to_owned()));
+        if let Some(error) = step.error() {
+            return Err(error.clone());
+        }
+        assert_eq!(step.intents().len(), 1, "{raw} seals exactly one intent");
+        let kind = step.intents()[0].kind.clone();
+        assert!(parser.feed(2, &Event::Completed { usage: None }).is_ok(), "{raw}");
+        assert_eq!(parser.finish(), Ok(()), "{raw}");
+        Ok(kind)
+    }
+
+    #[test]
+    fn compact_instructions_are_unambiguous_raw_grammar_and_include_renew_only_with_hint() {
+        let with_hint = compact_instructions(true);
+        let without_hint = compact_instructions(false);
+        assert_eq!(
+            with_hint,
+            "Actions first. Commands only. No labels or commentary. Each command ends with ;. Raw grammar: C x y; S text; A id; R;"
+        );
+        assert_eq!(
+            without_hint,
+            "Actions first. Commands only. No labels or commentary. Each command ends with ;. Raw grammar: C x y; S text; A id;"
+        );
+        // The former wording named each operation in English before its code. A
+        // real model copied "Speak " into its output and Host rejected it as a
+        // malformed Compact command; those labels must not return.
+        for forbidden in ["Click", "Speak", "Run listed macro", "Renew R", "No commentary"] {
+            assert!(!with_hint.contains(forbidden), "label {forbidden:?} leaked into hint=true: {with_hint}");
+            assert!(!without_hint.contains(forbidden), "label {forbidden:?} leaked into hint=false: {without_hint}");
+        }
+        assert!(with_hint.ends_with(" A id; R;"));
+        assert!(without_hint.ends_with(" A id;"));
+        assert_eq!(with_hint.strip_suffix(" R;"), Some(without_hint.as_str()));
+        assert!(!without_hint.split_ascii_whitespace().any(|token| token == "R;"), "R grammar requires renewal hint");
+    }
+
+    #[test]
+    fn raw_compact_grammar_examples_are_accepted_unchanged_but_english_labelled_commands_still_malformed() {
+        // These are the exact four raw shapes shown by the new instructions.
+        let raw_cases = [
+            ("C 3 4;", fx(Op::Click, Target::Point { x: 3, y: 4 }, None, None)),
+            ("S ACK;", fx(Op::Speak, Target::None, Some("ACK"), None)),
+            ("A 7;", IntentKind::Macro { id: "7".into(), args: vec![] }),
+            ("R;", IntentKind::Renew),
+        ];
+        for (raw, expected) in raw_cases {
+            assert_eq!(only_intent(raw).unwrap_or_else(|e| panic!("{raw}: {e:?}")), expected, "raw grammar {raw}");
+        }
+        // The instruction fix must not widen the wire parser: the old ambiguous
+        // English labels (including the real model's "Speak S ACK;") are invalid.
+        for labelled in ["Click C 3 4;", "Speak S ACK;", "Run listed macro A 7;", "Renew R;", "Click;"] {
+            assert_eq!(only_intent(labelled), Err(ParseError::Malformed), "labelled command must stay malformed: {labelled}");
+        }
     }
 }
