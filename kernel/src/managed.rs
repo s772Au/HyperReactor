@@ -1518,6 +1518,7 @@ pub struct Deployer {
     events_tx: Sender<DeployEvent>,
     reports: Vec<Report>,
     next_call: u64,
+    call_protocol: bool,
     roi_protocol: bool,
     roi_relay: bool,
     roi_inputs: Vec<crate::Handle>,
@@ -1531,6 +1532,13 @@ pub struct Deployer {
 }
 
 impl Deployer {
+    /// Opt in before submission. Workers see the kernel-selected entry and
+    /// must echo the call number. Different responses can arrive out of order.
+    pub fn with_call_protocol(mut self) -> Self {
+        self.call_protocol = true;
+        self
+    }
+
     /// Opt a trusted worker into the ROI1 line protocol. A worker must
     /// unmap and close the read-only handle before returning its ticket.
     pub fn with_roi_protocol(mut self) -> Self {
@@ -1589,6 +1597,7 @@ impl Deployer {
             events_tx,
             reports: Vec::new(),
             next_call: 1,
+            call_protocol: false,
             roi_protocol: false,
             roi_relay: false,
             roi_inputs: Vec::new(),
@@ -2161,7 +2170,7 @@ impl Deployer {
     ///
     /// The default request line is the JSON arguments of a call, or the decimal
     /// event reference of a plain turn. The protocol is one request line in,
-    /// one reply line out, in order.
+    /// one reply line out, in order unless CALL1 is enabled.
     pub fn next(&mut self, k: &mut Kernel, now: u64, cancelled: impl FnMut(u64)) -> Option<CallId> {
         self.next_with(k, now, cancelled, |turn, event| match turn.arguments() {
             Some(value) => value.to_string().into_bytes(),
@@ -2225,7 +2234,8 @@ impl Deployer {
             let Some(io) = v.io.as_ref() else {
                 continue;
             };
-            if v.calls.iter().filter(|c| c.turn.is_some()).count() >= v.limits.concurrency.get()
+            if self.next_call == u64::MAX
+                || v.calls.iter().filter(|c| c.turn.is_some()).count() >= v.limits.concurrency.get()
                 || io.queued.load(Ordering::Acquire) >= REQUEST_BACKLOG
             {
                 continue;
@@ -2236,8 +2246,26 @@ impl Deployer {
                 }
                 continue;
             };
+            // Resolve the entry from the admitted kernel target, never from
+            // arguments. A bare program target has no function name.
+            let function = if self.call_protocol {
+                match item.turn.target() {
+                    crate::triggers::Target::Program(_) => Some("-".to_owned()),
+                    target => {
+                        let Some(name) = k.entry_name(target) else {
+                            k.fail(item.turn);
+                            cancelled(item.event);
+                            continue;
+                        };
+                        Some(name.to_owned())
+                    }
+                }
+            } else {
+                None
+            };
             let mut line = encode(&item.turn, item.event);
             if line.contains(&b'\n')
+                || (self.call_protocol && line.contains(&b'\r'))
                 || (self.roi_protocol
                     && (line.contains(&b'\r')
                         || line.starts_with(b"ROI1 ")
@@ -2310,6 +2338,11 @@ impl Deployer {
                 line = header;
             }
             let number = self.next_call;
+            if let Some(name) = function {
+                let mut envelope = format!("CALL1 {number} {name} ").into_bytes();
+                envelope.append(&mut line);
+                line = envelope;
+            }
             if io.requests.try_send(line).is_err() {
                 k.fail(item.turn);
                 self.reports.push(Report::Fault {
@@ -2537,20 +2570,34 @@ impl Deployer {
         let Some(v) = self.versions.get_mut(&id) else {
             return;
         };
-        let Some(mut call) = v
-            .calls
-            .iter()
-            .position(|c| c.relay.is_none())
-            .and_then(|i| v.calls.remove(i))
+        let response = if self.call_protocol {
+            // Only a live wire request (including an isolated tombstone)
+            // may consume one response. A relay has already replied.
+            line.strip_prefix(b"CALL1 ").and_then(|rest| {
+                let end = rest.iter().position(|&b| b == b' ')?;
+                let token = rest.get(..end)?;
+                if token.first() == Some(&b'0') || !token.iter().all(u8::is_ascii_digit) {
+                    return None;
+                }
+                let number = std::str::from_utf8(token).ok()?.parse::<u64>().ok()?;
+                let index = v.calls.iter()
+                    .position(|c| c.relay.is_none() && c.id == CallId(number))?;
+                Some((index, rest[end + 1..].to_vec()))
+            })
+        } else {
+            v.calls.iter().position(|c| c.relay.is_none()).map(|i| (i, line))
+        };
+        let Some((mut call, line)) = response.and_then(|(i, line)| v.calls.remove(i).map(|c| (c, line)))
         else {
             self.reports.push(Report::Fault {
                 id,
-                detail: "worker produced output with no call in flight".into(),
+                detail: if self.call_protocol { "invalid or unexpected CALL1 response" }
+                    else { "worker produced output with no call in flight" }.into(),
             });
             self.stop(k, id);
             return;
         };
-        if !call.roi.is_empty() && call.turn.as_ref().is_some_and(Turn::cancelled) {
+        if (self.call_protocol || !call.roi.is_empty()) && call.turn.as_ref().is_some_and(Turn::cancelled) {
             k.fail(call.turn.take().expect("checked above"));
             self.reports.push(Report::CallIsolated {
                 id,

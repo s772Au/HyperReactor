@@ -239,6 +239,43 @@ fn rollback(&mut self, k: &mut Kernel) -> Result<SubmissionId, RollbackError>
 
 `Deployer::next` / `next_with` 每次出队后 `last_event()` 给出该调用的宿主事件引用（未出队则为 `None`）。宿主据此把调用对应到自己的轮次，而不能假设出队顺序等于轮次创建顺序。
 
+### 同一程序的不同排队策略
+
+画面更新可配置 `target.policy = "latest"`，同时让另一条信号 Trigger 用 `ordered` 处理每个事件。两者可指向同一函数。latest 只替换同一 Trigger 代次、同为普通轮或同为 Grace 的待派发调用。已经交给工作进程的调用继续运行，撤权和超时仍然生效。要在旧轮运行时接收新事件，`schedule.max_inflight` 需要允许多轮在途。
+
+被替换的调用不会写入工作进程。宿主按事件引用结算该轮，产生一次 `program.cancelled` 和一次 `round.aborted`。已经被 Managed 接管的待派发轮次也遵循相同规则。程序实例的独占约束不因 latest 而改变。
+
+### 具名入口与并发回复
+
+在单个 `programs.managed.submissions[]` 对象中声明 `entries`，该工作进程就使用 CALL1 协议。嵌入式宿主在提交前调用 `Deployer::with_call_protocol()`，再用 `Kernel::export` 声明入口。启动握手仍为 `ready`。以下字段放在同一个 submission 内。
+
+```json
+{
+  "source": "worker.rs",
+  "language": "rust",
+  "trust": "trusted",
+  "entries": [
+    {"name":"predict","concurrency":2,"rights":["fire","run","renew","commit","view"]},
+    {"name":"reset","exclusive":true,"rights":["fire","run","renew","commit"]}
+  ]
+}
+```
+
+入口表必须非空。宿主只导出表内函数，不再通过 Trigger 或输入块推断其它入口。每个具名入口声明权限上限，Trigger 仍须自己持有对应权利。跨程序调用另需该函数的调用授权。上述配置允许两个 predict 同时在途。reset 必须等所有在途调用结束，运行期间也阻止同实例的其它调用。独占入口不可绑定 parallel 策略。各入口共用实例的四个并发名额。实例内部并行处理和输出行的原子写入由程序负责。
+
+请求行依次是 CALL1、十进制调用号、内核选定的函数名和原请求。只有嵌入式整程序调用使用 `-` 代替函数名。每个调用回复一整行，保留调用号、去掉函数名。例如下列两行请求可按相反顺序回复。
+
+```text
+CALL1 7 predict {"x":1}
+CALL1 8 predict {"x":2}
+CALL1 8 {"value":24}
+CALL1 7 {"value":12}
+```
+
+ROI1、ROI2 原请求和票据回执放在 CALL1 外层头之后。不能省略回执或更改票据顺序。使用 FWD1 后，父调用仍等待子调用结束，工作进程不能再回复同一编号。缺失、未知、重复或格式错误的调用号导致该版本停止。已取消的调用仍须回复，迟到结果会被丢弃。超时和异常终止策略继续生效。编号只用于对应请求，不提供访问权。
+
+回退时同时移除 entries 并切回旧版工作进程。缺省协议不发送函数名，按到达顺序配对。切换到显式表前请检查所有引用该程序的 Trigger、输入块和 worker 实现。
+
 ### Windows 跨进程 ROI
 
 hr-host 配置项 `programs.managed.roi_protocol` 默认关闭。使用 API 的宿主在提交前为整个部署显式启用 `Deployer::with_roi_protocol()`。普通参数调用保持原协议。带帧调用要求受限的 FramePool 引用或 ProgramCtx 显式指定 ROI 的帧，缺少区域、授权、绑定或协议时拒绝，不能丢弃帧后照常调用。JSON 数字不能授予句柄。自定义编码器须保留 `ROI1 ` 行首且不得注入换行。
@@ -374,8 +411,8 @@ cargo test --offline --all-features --test managed_lifecycle
 ## 10. 已知限制
 
 - 不可信源码的隔离编译和运行隔离没有实现，`Untrusted` 一律拒绝。
-- 工作进程协议是严格的文本协议：一行请求对应一行回复，按顺序到达。没有请求号。
-- 被取消或被隔离的调用，工作进程仍须回复一行，部署器才能把后续回复对上号。不回复的进程由挂死检测重启。
+- 工作进程使用一行请求、一行回复。缺省协议要求按序回复，CALL1 支持乱序回复。
+- 被取消或被隔离的调用，工作进程仍须回复一行，以便部署器回收跟踪状态。不回复的进程由挂死检测重启。
 - 声明检查是词法级的，复杂写法可能漏判。
 - 切换只移动整程序目标。Trigger 绑定到具名入口时切换被拒绝，需要宿主先改绑。
 - 权限复核只覆盖 Trigger 自身的权限位和准入；版本之间 `concurrency`、`pending_per_trigger` 的差异由各版本自己的 `Limits` 表达。

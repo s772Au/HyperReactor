@@ -2139,31 +2139,50 @@ fn independent_managed_workers_finish_separate_rounds() {
 #[test]
 #[ignore = "real CLI, local headless capture and two reviewed workers"]
 fn managed_cli_relays_a_restricted_latest_frame() {
-    cli_relay(true, false);
+    cli_relay(true, false, false);
 }
 
 #[cfg(windows)]
 #[test]
 #[ignore = "real CLI without a relay grant"]
 fn managed_cli_refuses_unlisted_relay() {
-    cli_relay(false, false);
+    cli_relay(false, false, false);
 }
 
 #[cfg(windows)]
 #[test]
 #[ignore = "real CLI with an overlapping ROI in another worker"]
 fn managed_cli_partitions_across_worker_boundaries() {
-    cli_relay(true, true);
+    cli_relay(true, true, false);
 }
 
 #[cfg(windows)]
-fn cli_relay(authorized: bool, tiled: bool) {
+#[test]
+#[ignore = "real CLI with CALL1 entries, ROI2 and terminal forwarding"]
+fn managed_named_entries_tagged_roi_relay() {
+    cli_relay(true, true, true);
+}
+
+#[cfg(windows)]
+fn cli_relay(authorized: bool, tiled: bool, tagged: bool) {
     const WORKER: &str = r#"
 use std::io::{self, BufRead};
 use crate::hrt_roi::*;
 fn main() {
     println!("ready");
     for line in io::stdin().lock().lines().map_while(Result::ok) {
+        let line = if TAGGED {
+            let mut fields = line.splitn(4, ' ');
+            assert_eq!(fields.next(), Some("CALL1"));
+            let number: u64 = fields.next().unwrap().parse().unwrap();
+            let function = fields.next().unwrap();
+            let payload = fields.next().unwrap();
+            assert_eq!(function, if payload.starts_with("ROI2 ") { "predict" } else { "reset" });
+            print!("CALL1 {number} ");
+            payload
+        } else {
+            line.as_str()
+        };
         if line.starts_with("ROI2 ") {
             let f:Vec<_> = line.splitn(19,' ').collect();
             assert_eq!(f[1],"2");
@@ -2208,7 +2227,7 @@ fn main() {
 "#;
     let dir = TempDir::new(if authorized { "cli-relay" } else { "cli-denied" });
     let mut config = base_config(&dir);
-    let file = dir.write("worker.rs", &format!("const TILED: bool = {tiled};\n{WORKER}"));
+    let file = dir.write("worker.rs", &format!("const TILED: bool = {tiled}; const TAGGED: bool = {tagged};\n{WORKER}"));
     config["programs"] = managed_config(&dir, &file);
     let m = &mut config["programs"]["managed"];
     m["max_workers"] = json!(2);
@@ -2232,6 +2251,17 @@ fn main() {
     if tiled {
         receiver["capture"] = sender["capture"].clone();
         receiver["capture"]["feeds"][0]["roi"]["w"] = json!(8);
+    }
+    if tagged {
+        sender["target"]["program"]["function"] = json!("predict");
+        receiver["target"]["program"]["function"] = json!("reset");
+        receiver["target"]["policy"] = json!("ordered");
+        m["submissions"][0]["entries"] = json!([{
+            "name":"predict", "concurrency":2, "rights":sender["rights"]
+        }]);
+        m["submissions"][1]["entries"] = json!([{
+            "name":"reset", "exclusive":true, "rights":receiver["rights"]
+        }]);
     }
     config["triggers"] = json!([sender,receiver,capture_trigger()]);
     let path = config_path(&dir, &config);
@@ -2264,5 +2294,62 @@ fn main() {
     assert_eq!(post_estop(&url, Some("X-HRt-Estop: 1")).0, 200);
     let finished = host.wait();
     assert_eq!(finished.code, EXIT_ESTOP, "{}", finished.stderr);
+    assert_no_leftovers(&dir);
+}
+
+#[cfg(windows)]
+#[test]
+#[ignore = "real host and reviewed slow worker with mixed policies"]
+fn managed_latest_retires_replaced_rounds_without_dropping_ordered_events() {
+    let dir = TempDir::new("managed-latest");
+    let mut config = base_config(&dir);
+    let source = dir.write("worker.rs", WORKER_PACED);
+    config["programs"] = managed_config(&dir, &source);
+    config["programs"]["call_timeout_ms"] = json!(15000);
+    let mut latest = managed_trigger(true);
+    latest["source"] = json!({"kind":"periodic","first_ms":100,"period_ms":100});
+    latest["limits"] = json!({"max_fires":4});
+    latest["schedule"] = json!({"max_inflight":4});
+    latest["target"]["policy"] = json!("latest");
+    latest["target"]["program"]["function"] = json!("screen");
+    let mut ordered = latest.clone();
+    ordered["target"]["policy"] = json!("ordered");
+    ordered["target"]["program"]["function"] = json!("messages");
+    ordered["limits"]["max_fires"] = json!(2);
+    config["triggers"] = json!([latest,ordered]);
+    let path = config_path(&dir, &config);
+    let host = Running::start(&path, &["--panel-port", "0"], &[]);
+    let url = host.panel_url();
+    let deadline = Instant::now() + Duration::from_secs(90);
+    loop {
+        let (_, body) = get(&url, "/events");
+        let events: Value = serde_json::from_str(&body).unwrap();
+        let list = events["events"].as_array().unwrap();
+        let ended = list.iter().filter(|e| e["kind"] == "round.finished"
+            || e["kind"] == "round.aborted").count();
+        if ended >= 6 { break; }
+        assert!(Instant::now() < deadline, "ended={ended}: {}", host.stderr());
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(post_estop(&url, Some("X-HRt-Estop: 1")).0, 200);
+    let finished = host.wait();
+    assert_eq!(finished.code, EXIT_ESTOP, "{}", finished.stderr);
+    let events = jsonl(&dir.path().join("obs/events.jsonl"));
+    let rounds = |name: &str| events.iter()
+        .filter(|e| e["kind"] == "program.enqueued" && e["data"]["function"] == name)
+        .map(|e| e["round"].as_u64().unwrap()).collect::<Vec<_>>();
+    let screen = rounds("screen");
+    let messages = rounds("messages");
+    assert_eq!(screen.len(), 4);
+    assert_eq!(messages.len(), 2);
+    let count = |id: u64, kind: &str| events.iter()
+        .filter(|e| e["round"] == id && e["kind"] == kind).count();
+    for &id in screen.iter().chain(&messages) {
+        let dropped = screen[1..3].contains(&id);
+        assert_eq!(count(id, "program.started"), usize::from(!dropped), "round {id}");
+        assert_eq!(count(id, "round.finished"), usize::from(!dropped), "round {id}");
+        assert_eq!(count(id, "program.cancelled"), usize::from(dropped), "round {id}");
+        assert_eq!(count(id, "round.aborted"), usize::from(dropped), "round {id}");
+    }
     assert_no_leftovers(&dir);
 }

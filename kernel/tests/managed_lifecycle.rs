@@ -1736,3 +1736,96 @@ fn ready_reports_staging_cleanup_failure_while_successful() {
     drop(rig);
     cleanup(&dir);
 }
+
+#[test]
+fn tagged_worker_routes_out_of_order_and_rejects_duplicate_replies() {
+    use hyperreactor_kernel::entries::{Access, Entry};
+    let dir = root("tagged-replies");
+    let mut rig = Rig::new(&dir, DeployPolicy::default());
+    rig.d = deployer(&dir, DeployPolicy::default()).with_call_protocol();
+    let id = rig.deploy(r#"
+use std::io::{self, BufRead};
+fn main() {
+    println!("ready");
+    let mut input = io::stdin().lock().lines().map_while(Result::ok);
+    let mut stale = String::new();
+    while let Some(first) = input.next() {
+        let a: Vec<_> = first.splitn(4, ' ').collect();
+        assert_eq!(a[0], "CALL1");
+        if a[2] == "reset" {
+            println!("CALL1 {} true", a[1]);
+            continue;
+        }
+        assert_eq!(a[2], "predict");
+        let second = input.next().unwrap();
+        let b: Vec<_> = second.splitn(4, ' ').collect();
+        assert_eq!(b[2], "predict");
+        if a[3] == "50" {
+            println!("CALL1 {} 999", stale);
+        } else {
+            println!("CALL1 {} {}", b[1], b[3]);
+            println!("CALL1 {} {}", a[1], a[3]);
+            stale = a[1].to_owned();
+        }
+    }
+}
+"#, "rust", 2);
+    rig.d.switch(&mut rig.k, id).unwrap();
+    let target = rig.k.export(id.0, "predict", Entry {
+        access: Access::Concurrent(limits(2).concurrency),
+        default: Policy::Parallel,
+        rights: limits(2).rights,
+    }).unwrap();
+    let reset = rig.k.export(id.0, "reset", Entry {
+        access: Access::Exclusive,
+        default: Policy::Ordered,
+        rights: limits(2).rights,
+    }).unwrap();
+    let reset_endpoint = rig.k.register_trigger(2, limits(2).rights, Trigger {
+        target: reset, source: Source::Signal, expires_us: u64::MAX,
+        max_fires: 10.try_into().unwrap(), policy: Some(Policy::Ordered),
+    }).unwrap();
+    rig.endpoint = rig.k.register_trigger(1, limits(2).rights, Trigger {
+        target, source: Source::Signal, expires_us: u64::MAX,
+        max_fires: 10.try_into().unwrap(), policy: Some(Policy::Parallel),
+    });
+    assert!(rig.k.set_call_grant(rig.caller.as_ref().unwrap().source(), target, true));
+    let caller = rig.caller.as_ref().unwrap();
+    assert!(rig.k.call(caller, reset_endpoint, json!(0), 1, |_, _| true, || false).is_none());
+    assert!(rig.k.set_call_grant(caller.source(), reset, true));
+    let (_, first) = rig.call(json!(10));
+    let (_, second) = rig.call(json!(20));
+    let predict = rig.endpoint.replace(reset_endpoint);
+    let reset_reply = rig.enqueue(json!(0));
+    rig.settle();
+    rig.endpoint = predict;
+    assert_eq!(rig.await_reply(&second), json!(20));
+    assert_eq!(rig.await_reply(&first), json!(10));
+    assert!(rig.d.next(&mut rig.k, 1, |_| panic!()).is_some());
+    let third = rig.enqueue(json!(30));
+    // Even though another execution slot is free, reset holds the instance.
+    rig.settle();
+    assert_eq!(rig.await_reply(&reset_reply), json!(true));
+    let cancel = rig.d.next(&mut rig.k, 1, |_| panic!()).unwrap();
+    let late = third;
+    assert!(rig.d.cancel(&mut rig.k, cancel));
+    let (_, fourth) = rig.call(json!(40));
+    assert_eq!(rig.await_reply(&fourth), json!(40));
+    assert!(matches!(rig.poll(&late), Poll::Cancelled));
+    let (_, fifth) = rig.call(json!(50));
+    let (_, sixth) = rig.call(json!(60));
+    let deadline = Instant::now() + CALL;
+    loop {
+        let reports = rig.d.pump(&mut rig.k);
+        if reports.iter().any(|report| matches!(report, Report::Fault { detail, .. }
+            if detail.contains("CALL1"))) {
+            break;
+        }
+        assert!(Instant::now() < deadline, "no duplicate reply fault");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(matches!(rig.poll(&fifth), Poll::Cancelled));
+    assert!(matches!(rig.poll(&sixth), Poll::Cancelled));
+    drop(rig);
+    cleanup(&dir);
+}
