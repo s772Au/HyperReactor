@@ -153,6 +153,8 @@
 
 增量文本，按 `;` 封口。每条完整指令立即产出，不等后续文本。
 
+**模型可见指令只列原始单字母语法，不把英文动词当作命令标签。** `Profile::Compact` 的 instructions 为 raw grammar：`Actions first. Commands only. No labels or commentary. Each command ends with ;. Raw grammar: C x y; S text; A id; [R;]`；其中 `R;` 只在允许续订提示（`hint=true`）时出现。`Click`、`Speak`、`Run listed macro`、`Renew` 不是线上命令前缀，例如 `Speak S ACK;` 必须继续返回 `Malformed`，不会为兼容提示词而放宽解析器或改变协议语义。回归测试在 `kernel/src/inference.rs` 锁定 instructions 与解析行为。
+
 ```
 指令     := 指令体 ';'
 指令体   := 'C' ' ' x ' ' y | 'S' ' ' text | 'A' ' ' id | 'R'
