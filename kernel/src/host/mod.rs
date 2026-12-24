@@ -6099,6 +6099,12 @@ impl Host {
         Some(self.queued.remove(index).1)
     }
 
+    /// A full program lane returned this invocation for a later retry.
+    /// Runners must leave both the turn and its round with the host.
+    pub fn awaiting_lane_retry(&self, round: RoundId) -> bool {
+        self.retry.iter().any(|(_, id, _, _)| *id == round)
+    }
+
     /// The host-owned event reference of a round whose invocation is still in
     /// the host queue. A runner that adopts the round before the kernel lane
     /// releases it uses this to match the released invocation to its round
@@ -6147,6 +6153,8 @@ impl Host {
             return;
         };
         let (_, round, _, function) = self.queued.remove(index);
+        let latest = self.rounds.get(round).and_then(|r| r.config.as_ref())
+            .is_some_and(|c| c.target.policy == crate::contract::config::Policy::Latest);
         self.bus.emit(
             now,
             EventKind::ProgramCancelled,
@@ -6154,7 +6162,12 @@ impl Host {
             Some(round.get()),
             json!({"program": program, "function": function, "event": event, "reason": "dropped from the lane"}),
         );
-        self.rounds.remove(round);
+        self.forget_exclusive_pending(round);
+        if latest {
+            self.abort_round_without_turn(round, "dropped from the lane", now);
+        } else {
+            self.rounds.remove(round);
+        }
     }
 
     /// The instant of the next attempt of a handed-back invocation. The

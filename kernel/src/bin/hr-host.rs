@@ -1098,17 +1098,32 @@ mod managed_host {
                 .map(|round| round.id)
                 .collect();
             for id in ids {
+                // A full lane can still be retrying. The host owns it
+                // until an enqueue actually assigns a queue entry.
+                let Some(event) = host.queued_event(id) else {
+                    if !host.awaiting_lane_retry(id) {
+                        host.abort_round_without_turn(id, "managed round was not queued", now);
+                    }
+                    continue;
+                };
                 if let Some(round) = host.forget_round(id) {
-                    let Some(event) = host.queued_event(id) else {
-                        host.bus().emit(
-                            now,
-                            EventKind::RoundAborted,
-                            Some(round.source),
-                            Some(id.get()),
-                            json!({"reason": "managed round was not queued"}),
-                        );
-                        continue;
-                    };
+                    if round.config.as_ref().is_some_and(|c|
+                        c.target.policy == hyperreactor_kernel::contract::config::Policy::Latest)
+                    {
+                        // The kernel has already failed a replaced invocation.
+                        // Its host row may have moved here on a prior step.
+                        // Preserve dispatched calls, other sources and Grace.
+                        let replaced: Vec<_> = self.open.iter()
+                            .filter(|prior| prior.call.is_none() && prior.source == round.source
+                                && !host.kernel().pending_invocation(self.program, prior.source, prior.event))
+                            .map(|prior| (prior.id, prior.event)).collect();
+                        for (old, prior) in replaced {
+                            host.bus().emit(now, EventKind::ProgramCancelled, Some(round.source),
+                                Some(old.get()), json!({"program": self.program, "event": prior,
+                                    "reason": "superseded by latest"}));
+                            self.end_event(host, now, prior, "superseded by latest");
+                        }
+                    }
                     // The host no longer queues this round: it would otherwise
                     // announce a cancellation for every managed round that
                     // ever ran, at every emergency stop.

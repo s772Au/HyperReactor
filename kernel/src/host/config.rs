@@ -3040,12 +3040,6 @@ impl HostConfig {
                         if config.target.exclusive_instance {
                             managed_exclusive.push((program.id, draft.index));
                         }
-                        if config.target.policy == contract::config::Policy::Latest {
-                            errors.push(ConfigError::new(
-                                format!("{base}.target.policy"),
-                                "a managed target cannot use the `latest` queue policy: a superseded invocation would be lost",
-                            ));
-                        }
                     }
                 }
                 TargetKind::Macro => {}
@@ -3629,7 +3623,7 @@ mod tests {
     }
 
     #[test]
-    fn several_triggers_share_the_managed_program_but_never_with_latest() {
+    fn several_triggers_share_the_managed_program_with_distinct_policies() {
         let managed = r#""programs":{"managed":{"id_base":100,"submissions":[{"source":"a.rs","language":"rust","trust":"trusted"}]}}"#;
         let trigger = |policy: &str, exclusive: bool| {
             format!(
@@ -3674,9 +3668,9 @@ mod tests {
         let resolved = parse(&shared).resolve(0).expect("three Triggers share one managed program");
         assert_eq!(resolved.triggers.iter().filter(|trigger| trigger.managed).count(), 3);
         assert!(parse(&format!(r#"{{{managed},"triggers":[{}]}}"#, trigger("ordered", true))).resolve(0).is_ok());
-        // Latest cannot be reconciled with the deployer's per-call round.
-        let errors = parse(&format!(r#"{{{managed},"triggers":[{}]}}"#, trigger("latest", false))).resolve(0).unwrap_err();
-        assert_eq!(errors[0].path, "triggers[0].target.policy");
+        let mixed = format!(r#"{{{managed},"triggers":[{},{}]}}"#,
+            trigger("latest", false), trigger("ordered", false));
+        assert_eq!(parse(&mixed).resolve(0).unwrap().triggers.len(), 2);
         // An exclusive OS instance cannot be shared with another Trigger.
         let errors = parse(&format!(
             r#"{{{managed},"triggers":[{},{}]}}"#,

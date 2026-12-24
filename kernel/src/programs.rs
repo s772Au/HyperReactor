@@ -257,6 +257,14 @@ impl Kernel {
         }))
     }
 
+    /// Host-side correlation for adopted rounds. An event reference is
+    /// opaque bookkeeping and never authorizes a dequeue.
+    pub fn pending_invocation(&self, program: u64, source: Handle, event: u64) -> bool {
+        self.programs.get(&program).is_some_and(|p| {
+            p.pending.iter().any(|i| i.turn.source == source && i.event == event)
+        })
+    }
+
     /// Revalidate on dequeue. Cancelled event references are returned for recycling.
     pub fn next_program(
         &mut self,

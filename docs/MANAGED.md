@@ -239,6 +239,12 @@ fn rollback(&mut self, k: &mut Kernel) -> Result<SubmissionId, RollbackError>
 
 `Deployer::next` / `next_with` 每次出队后 `last_event()` 给出该调用的宿主事件引用（未出队则为 `None`）。宿主据此把调用对应到自己的轮次，而不能假设出队顺序等于轮次创建顺序。
 
+### 同一程序的不同排队策略
+
+画面更新可配置 `target.policy = "latest"`，同时让另一条信号 Trigger 用 `ordered` 处理每个事件。两者可指向同一函数。latest 只替换同一 Trigger 代次、同为普通轮或同为 Grace 的待派发调用。已经交给工作进程的调用继续运行，撤权和超时仍然生效。要在旧轮运行时接收新事件，`schedule.max_inflight` 需要允许多轮在途。
+
+被替换的调用不会写入工作进程。宿主按事件引用结算该轮，产生一次 `program.cancelled` 和一次 `round.aborted`。已经被 Managed 接管的待派发轮次也遵循相同规则。程序实例的独占约束不因 latest 而改变。
+
 ### 具名入口与并发回复
 
 在单个 `programs.managed.submissions[]` 对象中声明 `entries`，该工作进程就使用 CALL1 协议。嵌入式宿主在提交前调用 `Deployer::with_call_protocol()`，再用 `Kernel::export` 声明入口。启动握手仍为 `ready`。以下字段放在同一个 submission 内。

@@ -2296,3 +2296,60 @@ fn main() {
     assert_eq!(finished.code, EXIT_ESTOP, "{}", finished.stderr);
     assert_no_leftovers(&dir);
 }
+
+#[cfg(windows)]
+#[test]
+#[ignore = "real host and reviewed slow worker with mixed policies"]
+fn managed_latest_retires_replaced_rounds_without_dropping_ordered_events() {
+    let dir = TempDir::new("managed-latest");
+    let mut config = base_config(&dir);
+    let source = dir.write("worker.rs", WORKER_PACED);
+    config["programs"] = managed_config(&dir, &source);
+    config["programs"]["call_timeout_ms"] = json!(15000);
+    let mut latest = managed_trigger(true);
+    latest["source"] = json!({"kind":"periodic","first_ms":100,"period_ms":100});
+    latest["limits"] = json!({"max_fires":4});
+    latest["schedule"] = json!({"max_inflight":4});
+    latest["target"]["policy"] = json!("latest");
+    latest["target"]["program"]["function"] = json!("screen");
+    let mut ordered = latest.clone();
+    ordered["target"]["policy"] = json!("ordered");
+    ordered["target"]["program"]["function"] = json!("messages");
+    ordered["limits"]["max_fires"] = json!(2);
+    config["triggers"] = json!([latest,ordered]);
+    let path = config_path(&dir, &config);
+    let host = Running::start(&path, &["--panel-port", "0"], &[]);
+    let url = host.panel_url();
+    let deadline = Instant::now() + Duration::from_secs(90);
+    loop {
+        let (_, body) = get(&url, "/events");
+        let events: Value = serde_json::from_str(&body).unwrap();
+        let list = events["events"].as_array().unwrap();
+        let ended = list.iter().filter(|e| e["kind"] == "round.finished"
+            || e["kind"] == "round.aborted").count();
+        if ended >= 6 { break; }
+        assert!(Instant::now() < deadline, "ended={ended}: {}", host.stderr());
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(post_estop(&url, Some("X-HRt-Estop: 1")).0, 200);
+    let finished = host.wait();
+    assert_eq!(finished.code, EXIT_ESTOP, "{}", finished.stderr);
+    let events = jsonl(&dir.path().join("obs/events.jsonl"));
+    let rounds = |name: &str| events.iter()
+        .filter(|e| e["kind"] == "program.enqueued" && e["data"]["function"] == name)
+        .map(|e| e["round"].as_u64().unwrap()).collect::<Vec<_>>();
+    let screen = rounds("screen");
+    let messages = rounds("messages");
+    assert_eq!(screen.len(), 4);
+    assert_eq!(messages.len(), 2);
+    let count = |id: u64, kind: &str| events.iter()
+        .filter(|e| e["round"] == id && e["kind"] == kind).count();
+    for &id in screen.iter().chain(&messages) {
+        let dropped = screen[1..3].contains(&id);
+        assert_eq!(count(id, "program.started"), usize::from(!dropped), "round {id}");
+        assert_eq!(count(id, "round.finished"), usize::from(!dropped), "round {id}");
+        assert_eq!(count(id, "program.cancelled"), usize::from(dropped), "round {id}");
+        assert_eq!(count(id, "round.aborted"), usize::from(dropped), "round {id}");
+    }
+    assert_no_leftovers(&dir);
+}
