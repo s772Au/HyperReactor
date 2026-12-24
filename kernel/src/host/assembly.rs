@@ -699,10 +699,15 @@ pub fn core_tools() -> Vec<Value> {
             "type": "object",
             "description": "Any JSON value.",
         })),
-        tool("edit", "Edit the context branch: Keep, Delete, Edit.", json!({
-            "type": "array",
-            "items": {"type": "object"},
-        })),
+        // Function-tool `parameters` must describe an argument object. The
+        // canonical Edit value is still an array; the Functions tool exposes
+        // it under the required single `ops` property, and parser.rs unwraps
+        // that property before running the same canonical validation. The
+        // legacy raw-array function arguments and explicit `{"edit":...}`
+        // wrapper remain accepted by the parser.
+        tool("edit", "Edit the context branch: Keep, Delete, Edit.", object(json!({
+            "ops": {"type": "array", "items": {"type": "object"}},
+        }), &["ops"])),
         tool("sql", "Run a read-only query over the archive.", object(json!({
             "query": {"type": "string"},
             "args": {"type": "array"},

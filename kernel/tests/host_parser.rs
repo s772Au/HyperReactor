@@ -959,6 +959,81 @@ fn a_tool_named_after_an_operation_takes_its_own_parameters() {
 }
 
 #[test]
+fn edit_tool_schema_is_an_argument_object_with_required_ops_array() {
+    let tools = hyperreactor_kernel::host::assembly::core_tools();
+    let edit = tools
+        .iter()
+        .find(|tool| tool["name"] == "edit")
+        .expect("the edit function tool is installed");
+    assert_eq!(edit["type"], "function");
+    assert_eq!(
+        edit["parameters"],
+        json!({
+            "type": "object",
+            "properties": {
+                "ops": {"type": "array", "items": {"type": "object"}},
+            },
+            "required": ["ops"],
+            "additionalProperties": false,
+        }),
+        "providers require function arguments to be described by an object schema: {edit}"
+    );
+}
+
+#[test]
+fn edit_function_arguments_accept_the_object_shape_and_legacy_array() {
+    let expected = IntentKind::Edit(vec![
+        EditOp::Keep(2),
+        EditOp::Edit(2, "summary".into()),
+        EditOp::Delete(1),
+    ]);
+    for arguments in [
+        r#"{"ops":[{"Keep":2},{"Edit":[2,"summary"]},{"Delete":1}]}"#,
+        r#"[{"Keep":2},{"Edit":[2,"summary"]},{"Delete":1}]"#,
+        r#"{"edit":[{"Keep":2},{"Edit":[2,"summary"]},{"Delete":1}]}"#,
+    ] {
+        let mut p = FunctionsParser::new();
+        let step = seal(&mut p, 0, "a", "edit", arguments);
+        assert!(step.is_ok(), "{arguments}: {:?}", step.error());
+        assert_eq!(step.intents().len(), 1, "{arguments}");
+        assert_eq!(step.intents()[0].kind, expected, "{arguments}");
+    }
+}
+
+#[test]
+fn malformed_edit_object_ops_and_extra_keys_remain_malformed() {
+    for arguments in [
+        r#"{}"#,
+        r#"{"ops":null}"#,
+        r#"{"ops":[]}"#,
+        r#"{"ops":"not-an-array"}"#,
+        r#"{"ops":{"Keep":1}}"#,
+        r#"{"ops":[{"Keep":0}]}"#,
+        r#"{"ops":[{"Keep":1.5}]}"#,
+        r#"{"ops":[{"Keep":1,"Delete":2}]}"#,
+        r#"{"ops":[{"Edit":[1]}]}"#,
+        r#"{"ops":[{"Edit":[1,2]}]}"#,
+        r#"{"ops":[{"keep":1}]}"#,
+        r#"{"ops":[{"Keep":1}],"extra":true}"#,
+        r#"{"ops":[{"Keep":1}],"text":"x"}"#,
+        r#"{"edit":{"ops":[{"Keep":1}]}}"#,
+    ] {
+        let mut p = FunctionsParser::new();
+        let step = seal(&mut p, 0, "a", "edit", arguments);
+        assert!(step.intents().is_empty(), "{arguments}");
+        assert_eq!(step.error(), Some(&ParseError::Malformed), "{arguments}");
+    }
+    // `after` is the existing command-level field, not an edit parameter. An
+    // edit cannot carry it; keep the parser's pre-existing error class.
+    let mut p = FunctionsParser::new();
+    let step = seal(&mut p, 0, "a", "edit", r#"{"ops":[{"Keep":1}],"after":[1]}"#);
+    assert_eq!(
+        step.error(),
+        Some(&ParseError::Unsupported("after is only valid on an effect"))
+    );
+}
+
+#[test]
 fn custom_tool_call_items_are_rejected() {
     let item = json!({"type": "custom_tool_call", "call_id": "c1", "name": "x", "input": "{}"});
     let mut p = FunctionsParser::new();
