@@ -2092,3 +2092,143 @@ fn a_real_ctrl_break_is_an_emergency_stop() {
     assert!(events.iter().any(|event| event["kind"] == "estop"));
     assert_no_leftovers(&dir);
 }
+
+#[cfg(windows)]
+#[test]
+#[ignore = "compiles two reviewed workers and launches the real host"]
+fn independent_managed_workers_finish_separate_rounds() {
+    let dir = TempDir::new("independent-workers");
+    let mut config = base_config(&dir);
+    let first = dir.write("first.rs", WORKER_FAST);
+    let second = dir.write("second.rs", WORKER_FAST);
+    config["programs"] = managed_config(&dir, &first);
+    config["programs"]["managed"]["max_workers"] = json!(2);
+    config["programs"]["managed"]["submissions"].as_array_mut().unwrap().push(
+        json!({"source":text(&second),"language":"rust","trust":"trusted"})
+    );
+    let mut other = managed_trigger(false);
+    other["target"]["program"]["id"] = json!(MANAGED_PROGRAM + 1);
+    other["target"]["exclusive_instance"] = json!(true);
+    config["triggers"] = json!([managed_trigger(false),other]);
+    let path = config_path(&dir, &config);
+    let host = Running::start(&path, &["--panel-port", "0"], &[]);
+    let url = host.panel_url();
+    let deadline = Instant::now() + Duration::from_secs(150);
+    loop {
+        let (_, body) = get(&url, "/events");
+        let events: Value = serde_json::from_str(&body).unwrap();
+        let list = events["events"].as_array().unwrap();
+        if list.iter().filter(|event| event["kind"] == "round.finished").count() >= 2 {
+            break;
+        }
+        assert!(Instant::now() < deadline, "{}", host.stderr());
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(post_estop(&url, Some("X-HRt-Estop: 1")).0, 200);
+    let finished = host.wait();
+    assert_eq!(finished.code, EXIT_ESTOP, "{}", finished.stderr);
+    let events = jsonl(&dir.path().join("obs/events.jsonl"));
+    assert!(!kinds(&events).contains("round.aborted"));
+    for id in [MANAGED_PROGRAM, MANAGED_PROGRAM+1] {
+        assert!(dir.path().join(format!("managed/v{id}/worker.exe")).is_file());
+    }
+    assert_no_leftovers(&dir);
+}
+
+#[cfg(windows)]
+#[test]
+#[ignore = "real CLI, local headless capture and two reviewed workers"]
+fn managed_cli_relays_a_restricted_latest_frame() {
+    cli_relay(true);
+}
+
+#[cfg(windows)]
+#[test]
+#[ignore = "real CLI without a relay grant"]
+fn managed_cli_refuses_unlisted_relay() {
+    cli_relay(false);
+}
+
+#[cfg(windows)]
+fn cli_relay(authorized: bool) {
+    const WORKER: &str = r#"
+use std::io::{self, BufRead};
+use crate::hrt_roi::*;
+fn main() {
+    println!("ready");
+    for line in io::stdin().lock().lines().map_while(Result::ok) {
+        let f:Vec<_> = line.splitn(10,' ').collect();
+        assert_eq!(f[0],"ROI1");
+        let h:usize = f[2].parse().unwrap();
+        unsafe {
+            assert!(MapViewOfFile(h,2,0,0,4).is_null());
+            let p = MapViewOfFile(h,4,0,0,4);
+            assert!(!p.is_null());
+            assert_ne!(UnmapViewOfFile(p),0);
+            assert_ne!(CloseHandle(h),0);
+        }
+        if f[3..7] == ["0","0","16","16"] {
+            println!("ROI1 {} FWD1 {{\"to\":\"T2\",\"roi\":[2,2,1,1],\"args\":42}}",f[1]);
+        } else {
+            assert_eq!(f[3..7],["2","2","1","1"]);
+            assert_eq!(f[9],"42");
+            println!("ROI1 {} true",f[1]);
+        }
+    }
+}
+"#;
+    let dir = TempDir::new(if authorized { "cli-relay" } else { "cli-denied" });
+    let mut config = base_config(&dir);
+    let file = dir.write("worker.rs", WORKER);
+    config["programs"] = managed_config(&dir, &file);
+    let m = &mut config["programs"]["managed"];
+    m["max_workers"] = json!(2);
+    m["roi_protocol"] = json!(true);
+    m["roi_relay"] = json!(true);
+    m["roi_inputs"] = json!(["T1"]);
+    if authorized {
+        m["relay_grants"] = json!([{"from":"T1","to":"T2"}]);
+    }
+    let second = m["submissions"][0].clone();
+    m["submissions"].as_array_mut().unwrap().push(second);
+    let mut sender = managed_trigger(true);
+    sender["source"]["first_ms"] = json!(3000);
+    sender["rights"] = json!(["fire","renew","commit","run","view","signal","delegate_frame"]);
+    sender["capture"] = json!({"feeds":[{"id":1,"roi":{"x":0,"y":0,"w":16,"h":16},
+        "formats":["raw"],"window":{"latest":{"count":1,"max_age_ms":10000}}}]});
+    let mut receiver = managed_trigger(true);
+    receiver["target"]["program"]["id"] = json!(MANAGED_PROGRAM + 1);
+    receiver["source"] = json!({"kind":"signal","signal":{"name":"*"}});
+    config["triggers"] = json!([sender,receiver,capture_trigger()]);
+    let path = config_path(&dir, &config);
+    let host = Running::start(&path, &["--panel-port", "0"], &[]);
+    let url = host.panel_url();
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        let (_, body) = get(&url, "/events");
+        let events: Value = serde_json::from_str(&body).unwrap();
+        let list = events["events"].as_array().unwrap();
+        let completed = |id: u64| list.iter().any(|queued| {
+            queued["kind"] == "program.enqueued" && queued["data"]["program"] == id
+                && queued["round"].is_number()
+                && list.iter().any(|event| event["kind"] == "round.finished"
+                    && event["round"] == queued["round"] && event["trigger"] == queued["trigger"])
+        });
+        if !authorized {
+            assert!(!list.iter().any(|e| e["kind"] == "program.enqueued"
+                && e["data"]["program"] == MANAGED_PROGRAM + 1));
+            if list.iter().any(|e| e["kind"] == "round.aborted" && e["data"]["reason"] == "Cancelled") {
+                break;
+            }
+        } else if completed(MANAGED_PROGRAM) && completed(MANAGED_PROGRAM + 1) {
+            break;
+        }
+        assert!(Instant::now() < deadline, "{} {:?}", host.stderr(),
+            list.iter().rev().take(16).map(|e| &e["kind"]).collect::<Vec<_>>());
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert_eq!(post_estop(&url, Some("X-HRt-Estop: 1")).0, 200);
+    let finished = host.wait();
+    assert_eq!(finished.code, EXIT_ESTOP, "{}", finished.stderr);
+    assert_no_leftovers(&dir);
+}

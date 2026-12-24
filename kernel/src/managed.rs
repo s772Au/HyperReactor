@@ -1520,6 +1520,8 @@ pub struct Deployer {
     next_call: u64,
     roi_protocol: bool,
     roi_relay: bool,
+    roi_inputs: Vec<crate::Handle>,
+    relay_routes: Option<Vec<(crate::Handle, String, crate::Handle)>>,
     roi_plan: Option<crate::roi::RoiPlan>,
     mappings: crate::frames::ProgramMappings,
     kernel_id: Option<u64>,
@@ -1541,6 +1543,13 @@ impl Deployer {
     pub fn with_roi_relay(mut self) -> Self {
         self.roi_relay = true;
         self
+    }
+
+    /// Restrict CLI frame sources and relay destinations to exact Trigger generations.
+    /// Kernel rights and function grants are still checked for every invocation.
+    pub fn configure_roi_routes(&mut self, inputs: Vec<crate::Handle>, routes: Vec<(crate::Handle, String, crate::Handle)>) {
+        self.roi_inputs = inputs;
+        self.relay_routes = Some(routes);
     }
 
     /// Enable ROI2 delivery for exact regions partitioned by this host plan.
@@ -1582,6 +1591,8 @@ impl Deployer {
             next_call: 1,
             roi_protocol: false,
             roi_relay: false,
+            roi_inputs: Vec::new(),
+            relay_routes: None,
             roi_plan: None,
             mappings: Default::default(),
             kernel_id: None,
@@ -2164,8 +2175,37 @@ impl Deployer {
         &mut self,
         k: &mut Kernel,
         now: u64,
+        cancelled: impl FnMut(u64),
+        encode: impl Fn(&Turn, u64) -> Vec<u8>,
+    ) -> Option<CallId> {
+        self.next_inner(k, now, cancelled, encode, None)
+    }
+
+    /// Take the latest scene-matched frame at resource dequeue, only when
+    /// explicitly requested by the host and no upstream pin was supplied.
+    pub fn next_from_host(
+        &mut self,
+        host: &mut crate::host::Host,
+        now: u64,
+        cancelled: impl FnMut(u64),
+    ) -> Option<CallId> {
+        if self.roi_inputs.is_empty() {
+            return self.next(host.kernel_mut(), now, cancelled);
+        }
+        let frames = host.frames().clone();
+        let scene = host.scene().epoch;
+        self.next_inner(host.kernel_mut(), now, cancelled, |turn, event| {
+            turn.arguments().map_or_else(|| event.to_string(), |value| value.to_string()).into_bytes()
+        }, Some((&frames, scene)))
+    }
+
+    fn next_inner(
+        &mut self,
+        k: &mut Kernel,
+        now: u64,
         mut cancelled: impl FnMut(u64),
         encode: impl Fn(&Turn, u64) -> Vec<u8>,
+        input: Option<(&crate::host::program::FrameStore, u64)>,
     ) -> Option<CallId> {
         self.last_event = None;
         let mut order: Vec<SubmissionId> = self.active.into_iter().collect();
@@ -2208,6 +2248,16 @@ impl Deployer {
                     id,
                     detail: "invalid request framing".into(),
                 });
+                continue;
+            }
+            if !item.turn.has_frame_argument() && !self.roi_inputs.is_empty()
+                && self.roi_inputs.contains(&item.turn.source())
+                && input.and_then(|(store, scene)| {
+                    k.attach_managed_input(&mut item.turn, store.latest()?, scene, now)
+                }).is_none()
+            {
+                k.fail(item.turn);
+                cancelled(item.event);
                 continue;
             }
             let mut roi = Vec::new();

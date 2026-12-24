@@ -28,12 +28,14 @@ pub(super) enum Relay {
     Waiting(Reply, Guard),
 }
 
-fn start(host: &mut Host, parent: &mut Turn, bytes: &[u8]) -> Option<Relay> {
+fn start(host: &mut Host, parent: &mut Turn, bytes: &[u8], routes: Option<&[(crate::Handle, String, crate::Handle)]>) -> Option<Relay> {
     let request: Request = serde_json::from_slice(bytes).ok()?;
-    let to = host
-        .live_handles()
-        .into_iter()
-        .find(|&h| crate::harness::id(h) == request.to)?;
+    let to = match routes {
+        Some(routes) => routes.iter()
+            .find(|(from, name, _)| *from == parent.source() && *name == request.to)?.2,
+        None => host.live_handles().into_iter()
+            .find(|&h| crate::harness::id(h) == request.to)?,
+    };
     let target = host.kernel().config(to)?.target.program.as_ref()?;
     // A managed relay must retain an explicit region. A thread can only
     // consume program pins, never a raw FramePool reference.
@@ -91,7 +93,7 @@ impl Deployer {
                     continue;
                 };
                 let result = match relay {
-                    Relay::Request(bytes) => match start(host, turn, bytes) {
+                    Relay::Request(bytes) => match start(host, turn, bytes, self.relay_routes.as_deref()) {
                         Some(waiting) => {
                             *relay = waiting;
                             Poll::Pending
@@ -108,7 +110,8 @@ impl Deployer {
                 let mut turn = call.turn.take().expect("live parent");
                 let kernel = host.kernel_mut();
                 if let Poll::Returned(value) = result
-                    && kernel.reply(&mut turn, value)
+                    && kernel.can_execute(&turn)
+                    && (!turn.expects_reply() || kernel.reply(&mut turn, value))
                 {
                     kernel.finish(turn, Decision::Renew);
                     reports.push(Report::Completed { id, call: call.id });
