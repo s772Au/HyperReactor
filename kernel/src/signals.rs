@@ -232,14 +232,35 @@ impl Kernel {
         })
     }
 
+    /// Pin one authorized rectangle without first obtaining a whole-frame
+    /// view. This also supports a caller with several independent feeds.
+    pub fn frame_ref_roi(&self, caller: &Turn, pool: &FramePool, region: Roi) -> Option<ResourceRef> {
+        if !self.can_execute(caller)
+            || !self.permits(caller.source, Rights::VIEW | Rights::DELEGATE_FRAME | Rights::SIGNAL)
+            || caller.config().is_some_and(|c| !crate::frames::covers(&c.capture.feeds, region))
+        {
+            return None;
+        }
+        let frame = pool.latest()?;
+        frame.bounds().contains(region).then_some(())?;
+        Some(ResourceRef {
+            issuer: caller.source,
+            sequence: caller.sequence,
+            frame: FrameBody::Pool(frame),
+            region: Some(region),
+            origin: ResourceOrigin::Pinned,
+        })
+    }
+
     #[cfg(windows)]
     pub(crate) fn attach_managed_input(
         &mut self,
         turn: &mut Turn,
-        frame: std::sync::Arc<crate::media::frame::StoredFrame>,
+        store: &crate::host::program::FrameStore,
         scene: u64,
         now: u64,
     ) -> Option<()> {
+        let frame = store.latest()?;
         if !self.can_execute(turn) || !self.permits(turn.source, Rights::VIEW)
             || turn.has_frame_argument() || frame.scene != scene
             || frame.geometry.dimensions() != (frame.width, frame.height)
@@ -253,19 +274,7 @@ impl Kernel {
         if now.checked_sub(frame.captured_us)? > max_age || !frame.geometry.contains(region) {
             return None;
         }
-        // Browser capture delivers JPEG. Decode only a 1:1 capture of
-        // precisely this feed, never a larger encoded desktop on the lane.
-        let frame = if frame.encoded {
-            if frame.geometry != region {
-                return None;
-            }
-            let pixels = crate::media::codec::rgba8(&frame).ok()?.into_owned();
-            std::sync::Arc::new(crate::media::frame::StoredFrame {
-                pixels, encoded: false, ..(*frame).clone()
-            })
-        } else {
-            frame
-        };
+        let frame = store.managed_pixels(frame, region)?;
         let root = self.slots[turn.source.slot].frame_authority.get_or_insert_default().clone();
         turn.cancellation = Some(Cancellation::linked(
             turn.cancellation.take().into_iter().chain([root]),
@@ -440,18 +449,15 @@ impl Kernel {
             }
             r.region = Some(region);
         }
-        // A delegated program snapshot cannot widen the receiving
-        // Trigger's declared inputs. Require an explicit smaller pin or
-        // relay when a requested region would cross feed boundaries.
-        if let Some(r) = &resource
-            && matches!(r.frame, FrameBody::Program(_))
-        {
-            let feeds = &self.config(to)?.capture.feeds;
-            let region = r.region.unwrap_or(r.frame.bounds());
-            if !feeds.is_empty() && !feeds.iter().any(|feed| match feed.roi {
-                None => true,
-                Some(b) => Roi::new(b.x, b.y, b.w, b.h).is_some_and(|limit| limit.contains(region)),
-            }) {
+        // The same receiving contract applies to program pins, pool
+        // frames and detached tiles, before charging or dispatching a turn.
+        if let Some(r) = &resource {
+            let feeds = match self.config(to) {
+                Some(config) => config.capture.feeds.as_slice(),
+                None if matches!(r.frame, FrameBody::Program(_)) => return None,
+                None => &[],
+            };
+            if !crate::frames::covers(feeds, r.region.unwrap_or_else(|| r.frame.bounds())) {
                 return None;
             }
         }

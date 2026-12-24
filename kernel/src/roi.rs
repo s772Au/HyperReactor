@@ -89,7 +89,7 @@ impl Roi {
 
 /// Compile once on subscription changes. Each tile belongs to a fixed set of
 /// rectangles. A plan describes geometry only and cannot confer permission.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct RoiPlan {
     regions: Vec<Roi>,
     tiles: Vec<(Roi, u16)>,

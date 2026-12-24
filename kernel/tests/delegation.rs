@@ -472,3 +472,70 @@ fn upstream_revocation_fences_redelegated_pending_active_and_cached_tiles() {
         k.finish(a, Decision::Renew);
     }
 }
+#[test]
+fn pool_pins_respect_both_capture_contracts_before_dispatch() {
+    use hyperreactor_kernel::{
+        Ring,
+        contract::{TriggerConfig, config::{
+            ExternalSpec, FeedSpec, FeedWindow, LatestWindow, ProgramRef,
+            Roi as Bounds, SignalSpec, SourceKind, TargetKind,
+        }},
+    };
+    let mut kernel = Kernel::new(2);
+    let mut pool = FramePool::new(Roi::new(0, 0, 8, 4).unwrap(), 2).unwrap();
+    pool.try_publish(1, |bytes| { bytes.fill(71); Ok(()) }).unwrap();
+    let mut handles = Vec::new();
+    for (slot, id) in [17, 18].into_iter().enumerate() {
+        let rights = Rights::ALL;
+        let limits = Limits {
+            rights, concurrency: 2.try_into().unwrap(),
+            pending_per_trigger: 2.try_into().unwrap(), default: Policy::Ordered,
+        };
+        assert!(kernel.install_program(id, limits));
+        kernel.export(id, "read", Entry {
+            rights, access: Access::Concurrent(limits.concurrency), default: Policy::Ordered,
+        }).unwrap();
+        let mut c = TriggerConfig::default();
+        if slot == 0 {
+            c.source.kind = SourceKind::External;
+            c.source.external = Some(ExternalSpec { channel: "frame".into() });
+        } else {
+            c.source.kind = SourceKind::Signal;
+            c.source.signal = Some(SignalSpec { name: "*".into() });
+        }
+        c.target.kind = TargetKind::Program;
+        c.target.program = Some(ProgramRef { id, version: None, function: "read".into() });
+        c.target.policy = hyperreactor_kernel::contract::config::Policy::Ordered;
+        c.limits.expires_at_us = Some(1_000_000);
+        c.capture.feeds.push(FeedSpec {
+            id: 1,
+            roi: Some(Bounds { x: 0, y: 0, w: if slot == 0 { 4 } else { 2 }, h: 4 }),
+            window: FeedWindow {
+                latest: Some(LatestWindow { count: 1, max_age_ms: 100 }),
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+        handles.push(kernel.register_config(slot, Ring::Reactor, rights, c.into(), 0).unwrap());
+    }
+    let (from, to) = (handles[0], handles[1]);
+    assert!(kernel.set_call_grant(from, kernel.target(to).unwrap(), true));
+    let turn = kernel.deliver_external_to(from, "frame", None, 1, |_| true).unwrap().pop().unwrap();
+    kernel.enqueue_program(Invocation { turn, event: 1 }).unwrap();
+    let a = kernel.next_program(17, 1, |_| panic!()).unwrap().turn;
+    let view = kernel.view_latest(&a, &pool).unwrap();
+    assert_eq!(view.bounds(), Roi::new(0, 0, 4, 4).unwrap());
+    assert_eq!(view.bytes().len(), 64);
+    assert!(kernel.frame_ref_roi(&a, &pool, Roi::new(4, 0, 1, 1).unwrap()).is_none());
+    let wide = kernel.frame_ref(&a, &pool).unwrap();
+    assert!(kernel.call(&a, to, (json!(0), wide), 2, |_, _| panic!(), || panic!()).is_none());
+    let area = Roi::new(1, 1, 1, 1).unwrap();
+    let pin = kernel.frame_ref_roi(&a, &pool, area).unwrap();
+    let (turn, _) = kernel.call(&a, to, (json!(1), pin), 3, |_, _| true, || panic!()).unwrap();
+    kernel.enqueue_program(Invocation { turn, event: 2 }).unwrap();
+    let mut b = kernel.next_program(18, 3, |_| panic!()).unwrap().turn;
+    assert!(kernel.received_frame(&b).is_none());
+    assert_eq!(kernel.received_roi(&mut b).unwrap().bytes(), &[71; 4]);
+    kernel.finish(b, Decision::Renew);
+    kernel.finish(a, Decision::Renew);
+}

@@ -2648,7 +2648,11 @@ fn main() {
     ))));
     deps.runners.push(Box::new(Driver(runner.clone())));
     let mut sink_id = 19;
+    // A fresh, exactly sized probe would be consumed if the downstream
+    // deployment copied the already mapped second tile again.
+    let probe = hyperreactor_kernel::frames::RoiReserve::start(&[Roi::new(12, 20, 1, 1).unwrap()]).unwrap();
     let downstream = (mode == "second_worker").then(|| {
+        wait_condition("sink page ready", || probe.ready() == 1);
         let mut d = Deployer::new(
             &root.join("sink"),
             limits(),
@@ -2657,6 +2661,7 @@ fn main() {
         )
         .unwrap()
         .with_roi_protocol();
+        d.set_roi_reserve(Some(probe.clone()));
         let id = d
             .submit(worker, "rust", limits(), TrustLevel::Trusted)
             .unwrap();
@@ -2841,6 +2846,9 @@ fn main() {
             u64::from(mode == "forward")
         }
     );
+    if mode == "second_worker" {
+        assert_eq!(probe.hits(), 0, "the same physical tile was copied twice");
+    }
     assert!((1..=2).contains(&reserve.hits()));
     wait_condition("reserve refill", || reserve.ready() == 1);
     runner.borrow_mut().shutdown(&mut host);

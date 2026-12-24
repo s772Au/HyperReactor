@@ -2139,24 +2139,49 @@ fn independent_managed_workers_finish_separate_rounds() {
 #[test]
 #[ignore = "real CLI, local headless capture and two reviewed workers"]
 fn managed_cli_relays_a_restricted_latest_frame() {
-    cli_relay(true);
+    cli_relay(true, false);
 }
 
 #[cfg(windows)]
 #[test]
 #[ignore = "real CLI without a relay grant"]
 fn managed_cli_refuses_unlisted_relay() {
-    cli_relay(false);
+    cli_relay(false, false);
 }
 
 #[cfg(windows)]
-fn cli_relay(authorized: bool) {
+#[test]
+#[ignore = "real CLI with an overlapping ROI in another worker"]
+fn managed_cli_partitions_across_worker_boundaries() {
+    cli_relay(true, true);
+}
+
+#[cfg(windows)]
+fn cli_relay(authorized: bool, tiled: bool) {
     const WORKER: &str = r#"
 use std::io::{self, BufRead};
 use crate::hrt_roi::*;
 fn main() {
     println!("ready");
     for line in io::stdin().lock().lines().map_while(Result::ok) {
+        if line.starts_with("ROI2 ") {
+            let f:Vec<_> = line.splitn(19,' ').collect();
+            assert_eq!(f[1],"2");
+            assert_eq!(f[4..8], ["0","0","8","16"]);
+            assert_eq!(f[12..16], ["8","0","8","16"]);
+            for i in [3,11] {
+                let h:usize = f[i].parse().unwrap();
+                unsafe {
+                    assert!(MapViewOfFile(h,2,0,0,4).is_null());
+                    let p = MapViewOfFile(h,4,0,0,8*16*4);
+                    assert!(!p.is_null());
+                    assert_ne!(UnmapViewOfFile(p),0);
+                    assert_ne!(CloseHandle(h),0);
+                }
+            }
+            println!("ROI2 {} {} FWD1 {{\"to\":\"T2\",\"roi\":[0,0,8,16],\"args\":42}}", f[2], f[10]);
+            continue;
+        }
         let f:Vec<_> = line.splitn(10,' ').collect();
         assert_eq!(f[0],"ROI1");
         let h:usize = f[2].parse().unwrap();
@@ -2170,7 +2195,11 @@ fn main() {
         if f[3..7] == ["0","0","16","16"] {
             println!("ROI1 {} FWD1 {{\"to\":\"T2\",\"roi\":[2,2,1,1],\"args\":42}}",f[1]);
         } else {
-            assert_eq!(f[3..7],["2","2","1","1"]);
+            if TILED {
+                assert_eq!(f[3..7],["0","0","8","16"]);
+            } else {
+                assert_eq!(f[3..7],["2","2","1","1"]);
+            }
             assert_eq!(f[9],"42");
             println!("ROI1 {} true",f[1]);
         }
@@ -2179,12 +2208,13 @@ fn main() {
 "#;
     let dir = TempDir::new(if authorized { "cli-relay" } else { "cli-denied" });
     let mut config = base_config(&dir);
-    let file = dir.write("worker.rs", WORKER);
+    let file = dir.write("worker.rs", &format!("const TILED: bool = {tiled};\n{WORKER}"));
     config["programs"] = managed_config(&dir, &file);
     let m = &mut config["programs"]["managed"];
     m["max_workers"] = json!(2);
     m["roi_protocol"] = json!(true);
     m["roi_relay"] = json!(true);
+    m["roi_tiles"] = json!(tiled);
     m["roi_inputs"] = json!(["T1"]);
     if authorized {
         m["relay_grants"] = json!([{"from":"T1","to":"T2"}]);
@@ -2199,6 +2229,10 @@ fn main() {
     let mut receiver = managed_trigger(true);
     receiver["target"]["program"]["id"] = json!(MANAGED_PROGRAM + 1);
     receiver["source"] = json!({"kind":"signal","signal":{"name":"*"}});
+    if tiled {
+        receiver["capture"] = sender["capture"].clone();
+        receiver["capture"]["feeds"][0]["roi"]["w"] = json!(8);
+    }
     config["triggers"] = json!([sender,receiver,capture_trigger()]);
     let path = config_path(&dir, &config);
     let host = Running::start(&path, &["--panel-port", "0"], &[]);
