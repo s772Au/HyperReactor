@@ -2236,8 +2236,19 @@ fn a_fresh_same_tick_pre_roll_reply_is_prepared_before_the_due_round_assembles()
     assert_eq!(media["planned"], 3);
     assert_eq!(media["filled"], 3);
     assert_eq!(media["missing"], 0);
-    let missing: Vec<_> = world.events(EventKind::FrameMissing).into_iter().filter(|event| event.at_us == overdue).collect();
-    assert!(missing.is_empty(), "the valid reply is not reported missing at the due tick: {missing:?}");
+    // The repeating Completed transport may finish this round and let the
+    // same Host::step start a separate Grace attempt at the same instant. That
+    // later round has its own round id and legitimately reports NoObservation
+    // after the first round consumed the one prepared observation. Check the
+    // observation contract on the round assembled above, not on every round
+    // that the model script happens to start in the tick.
+    let target_round = assembled[0].round.expect("the assembled round has an id");
+    let missing: Vec<_> = world
+        .events(EventKind::FrameMissing)
+        .into_iter()
+        .filter(|event| event.at_us == overdue && event.round == Some(target_round))
+        .collect();
+    assert!(missing.is_empty(), "the valid reply is not reported missing for target round {target_round} at the due tick: {missing:?}");
     assert_eq!(world.host.preroll().submitted(), 1, "one window, one encode submission");
 }
 
