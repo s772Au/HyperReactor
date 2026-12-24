@@ -122,6 +122,11 @@ pub struct ModelRound {
     /// its pending prefix to become visible. Bounded by the same visibility
     /// deadline as SQL rounds; cleared once the prefix is stamped or refused.
     pub archive_wait_since: Option<u64>,
+    /// The archive writer is alive but temporarily has no queue room. The
+    /// collected turn, suffix and output stay untouched in this round; a later
+    /// step retries commit after the writer notifier wakes the host. This is
+    /// not a terminal error and suppresses the `now + 1` self-retry wake.
+    pub archive_backpressure: bool,
     /// A stale Edit conflict: the round is aborted at the commit point so a
     /// concurrent in-flight round cannot overwrite the winning edit prefix.
     pub archive_conflict: Option<String>,
@@ -249,7 +254,11 @@ impl ModelRound {
                     && (self.aborted.is_some()
                         || (self.held.is_empty() && self.barrier.is_none()))
             }
-            ModelState::Committing => self.pending_calls.is_empty() && self.pending_macros.is_empty(),
+            ModelState::Committing => {
+                self.pending_calls.is_empty()
+                    && self.pending_macros.is_empty()
+                    && !self.archive_backpressure
+            }
             ModelState::Done => false,
         }
     }
@@ -808,6 +817,7 @@ fn start_at(host: &mut Host, id: RoundId, now: u64, compaction_depth: u8) {
         unmappable,
         config: host.round(id).and_then(|state| state.config.clone()),
         archive_wait_since: None,
+        archive_backpressure: false,
         archive_conflict: None,
         archive_head_version: {
             #[cfg(feature = "sqlite")]
@@ -1589,6 +1599,30 @@ fn commit(host: &mut Host, round: &mut ModelRound, now: u64) {
             }
         }
     }
+    // Archive backpressure is a temporary condition, not a failed commit.
+    // Preflight it here, after stale-edit/head conflict checks and before any
+    // destructive step (pair_searches, turn.take, suffix/output take,
+    // materialize or kernel commit_branch). A full healthy writer leaves the
+    // whole round pending in Committing so a later step retries exactly once;
+    // nothing is consumed, aborted, reported committed or mapped to a head.
+    // The writer completion notifier wakes the host when room appears; the
+    // blocked flag makes can_advance false so next_wake_us does not offer
+    // now+1 busy-spin retries. A failed/stopped writer is named explicitly by
+    // commit_ready and keeps the existing terminal error path.
+    #[cfg(feature = "sqlite")]
+    if host.archive().is_wired() {
+        if host.archive().commit_backpressure() {
+            round.archive_backpressure = true;
+            return;
+        }
+        round.archive_backpressure = false;
+        if let Err(error) = host.archive().commit_ready() {
+            let reason = format!("archive commit failed: {error}");
+            abort(host, round, &reason, now);
+            return;
+        }
+    }
+
     if let Some(turn) = round.turn.as_ref()
         && let Err(reason) = pair_searches(host.kernel(), turn, &mut round.output)
     {

@@ -2853,6 +2853,12 @@ impl Writer {
         let g = self.lock();
         g.stopped && g.done < g.queued
     }
+    /// Non-blocking: the writer thread has stopped (failure, panic or closed
+    /// channel). A healthy but slow writer is not stopped; hosts use this to
+    /// distinguish temporary backpressure from a terminal writer failure.
+    pub(crate) fn stopped(&self) -> bool {
+        self.lock().stopped
+    }
     /// Non-blocking reservation check used before a host commits an
     /// irreversible kernel branch: the writer must still be alive and the
     /// bounded channel must have room for at least one more point.

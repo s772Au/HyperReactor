@@ -4656,12 +4656,12 @@ fn delegated_management_cannot_latch_a_revoked_archive_read() {
 // ---------------------------------------------------------------------------
 
 #[test]
-fn the_formal_host_refuses_a_commit_explicitly_when_the_archive_queue_is_full_then_recovers() {
+fn the_formal_host_defers_a_commit_while_the_archive_queue_is_full_then_commits_exactly_once() {
     use hyperreactor_kernel::{archive_host::WRITE_QUEUE, inference::Protocol, prompt::CachePoint};
     let capacity = WRITE_QUEUE;
     let scripts = vec![
-        vec![TransportEvent::TextDelta("first-request".to_owned()), completed()],
-        vec![TransportEvent::TextDelta("unused-recovery-script".to_owned()), completed()],
+        vec![TransportEvent::TextDelta("deferred-round".to_owned()), completed()],
+        vec![TransportEvent::TextDelta("next-round".to_owned()), completed()],
     ];
     let config = HostConfig::default();
     let mut world = World::new(config, scripts, ProgramRegistry::new());
@@ -4669,9 +4669,7 @@ fn the_formal_host_refuses_a_commit_explicitly_when_the_archive_queue_is_full_th
     let head_before = world.host.archive().head(Some(handle));
     let location = world.host.archive().location().expect("wired ephemeral archive").to_owned();
 
-    // Hold the database write lock. The writer blocks on its first batch, then
-    // the public archive queue is filled to its documented bounded capacity.
-    // This is fast (no model rounds are needed to occupy the queue).
+    // Hold the database write lock while filling the bounded archive channel.
     let lock = rusqlite::Connection::open(&location).unwrap();
     lock.execute_batch("BEGIN IMMEDIATE").unwrap();
     let mut accepted = 0usize;
@@ -4695,68 +4693,294 @@ fn the_formal_host_refuses_a_commit_explicitly_when_the_archive_queue_is_full_th
         }
     }
     let refusal = refusal.expect("the bounded archive queue fills while the writer is blocked");
-    assert!(refusal.contains("queue is full"), "the public commit refuses explicitly: {refusal}");
+    assert!(refusal.contains("queue is full"), "the low-level ArchiveHost commit refuses explicitly: {refusal}");
     assert!(accepted >= capacity, "the accepted firehose reached the queue capacity: {accepted}");
     assert!(world.host.archive().pending_points() <= capacity + 32, "the recovery list stays bounded");
     assert!(!world.host.archive().writer_failed(), "a blocked writer is slow, not failed");
+    let pending_before = world.host.archive().pending_points();
 
-    // A model round reaching the commit point now fails the preflight before
-    // the kernel branch exists: no RoundCommitted is emitted for it.
+    // A model round reaching the full archive must remain pending, not abort,
+    // take its turn, consume its suffix/output or claim a committed node.
     world.deliver("m");
-    world.settle_rounds_only(1_000);
-    assert_eq!(world.transport.requests().len(), 1, "the round reached the model and then tried to commit");
-    let aborted = world.events(EventKind::RoundAborted);
-    assert_eq!(world.events(EventKind::RoundCommitted).len(), 0, "the host never claims the refused commit succeeded");
-    assert_eq!(aborted.len(), 1, "the over-capacity round aborts explicitly: {aborted:?}");
-    let reason = aborted[0].data["reason"].as_str().unwrap_or_default();
-    assert!(
-        reason.contains("archive commit failed") && reason.contains("queue is full"),
-        "the refusal names the full bounded archive queue, not a fake success: {reason}"
+    let mut blocked = false;
+    for _ in 0..5_000 {
+        world.step(1_000);
+        if world.transport.requests().len() == 1
+            && world.host.llm_rounds().iter().any(|round| round.archive_backpressure)
+        {
+            blocked = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_micros(100));
+    }
+    assert!(blocked, "the round reached the full archive and is safely pending");
+    assert_eq!(world.transport.requests().len(), 1, "the round was not re-inferred");
+    assert_eq!(world.events(EventKind::RoundCommitted).len(), 0, "the host never claims the deferred commit succeeded");
+    assert_eq!(world.events(EventKind::RoundAborted).len(), 0, "backpressure is temporary, not an abort");
+    let blocked_round = world
+        .host
+        .llm_rounds()
+        .iter()
+        .find(|round| round.archive_backpressure)
+        .expect("the deferred round stays live in Committing");
+    assert_eq!(blocked_round.state, hyperreactor_kernel::host::llm::ModelState::Committing);
+    assert!(blocked_round.turn.is_some(), "the collected turn is still owned by the round");
+    assert!(!blocked_round.can_advance(world.host.kernel()), "a backpressured commit is not immediately ready");
+    assert_eq!(world.host.archive().head(Some(handle)), head_before, "the deferred round changed no mapped head");
+    assert_eq!(world.host.archive().pending_points(), pending_before, "the deferred round enqueued no point");
+    assert!(!world.host.archive().writer_failed(), "the blocked writer is still healthy");
+    assert_ne!(
+        world.host.next_wake_us(),
+        Some(world.now.saturating_add(1)),
+        "a blocked commit must not ask for now+1 busy-spin retries; the writer notifier wakes the host"
     );
-    assert_eq!(world.host.archive().head(Some(handle)), head_before, "the refused round changed no mapped head");
 
-    // Release the write lock: the stalled writer commits every accepted point.
+    // Release the write lock. The writer drains the accepted fillers, notifies
+    // the host, and the unchanged round retries its commit exactly once.
     lock.execute_batch("ROLLBACK").unwrap();
     drop(lock);
-    let mut ready = false;
+    let mut committed = false;
+    for _ in 0..40_000 {
+        world.step(1_000);
+        if world.events(EventKind::RoundCommitted).len() == 1
+            && world.host.llm_rounds().is_empty()
+            && world.host.archive().writes_ready()
+        {
+            committed = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_micros(100));
+    }
+    assert!(committed, "the deferred round commits once the writer has room");
+    assert_eq!(world.events(EventKind::RoundCommitted).len(), 1, "the deferred round commits exactly once");
+    assert_eq!(world.events(EventKind::RoundAborted).len(), 0, "backpressure never aborted the round");
+    assert_eq!(world.transport.requests().len(), 1, "retrying commit did not re-infer or duplicate work");
+    assert_ne!(world.host.archive().head(Some(handle)), head_before, "exactly one new mapped head appeared");
+    let mut caught_up = false;
     for _ in 0..40_000 {
         world.step(1_000);
         if world.host.archive().writes_ready() && world.host.archive().caught_up() {
-            ready = true;
+            caught_up = true;
             break;
         }
-        std::thread::sleep(Duration::from_millis(1));
+        std::thread::sleep(Duration::from_micros(100));
     }
-    assert!(ready, "the released writer drained all accepted commits");
+    assert!(caught_up, "the released writer drained every accepted and deferred commit");
     assert_eq!(world.host.archive().pending_points(), 0, "caught-up recovery list is empty");
     assert!(!world.host.archive().writer_failed());
 
-    // Regression (P09 M3 long-run): the preflight-refused round took its turn
-    // out of `round.turn` to attempt the archive commit. The failed turn must
-    // be put back so abort/fail releases its kernel in-flight slot; otherwise
-    // the live Trigger stays capped at max_inflight and silently refuses every
-    // later delivery. A subsequent delivery must start and commit normally.
-    let started = world.host.deliver(
-        Event::ExternalChannel { channel: "m".to_owned() },
-        world.now,
-    );
-    assert_eq!(started, 1, "the refused round released its in-flight slot");
-    world.settle();
-    assert_eq!(world.transport.requests().len(), 2, "the next delivery reaches the model after recovery");
-    assert_eq!(world.events(EventKind::RoundCommitted).len(), 1, "only the recovered delivery commits");
-    assert_eq!(world.events(EventKind::RoundAborted).len(), 1, "the original refusal stays the only abort");
-
     let raw = rusqlite::Connection::open(&location).unwrap();
     let count: i64 = raw.query_row("SELECT count(*) FROM checkpoints", [], |row| row.get(0)).unwrap();
-    assert_eq!(count, 2 + accepted as i64, "the initial prefix, accepted commits, and the recovered delivery were archived");
+    assert_eq!(count, 2 + accepted as i64, "initial prefix, accepted fillers and the deferred round are durable exactly once");
     for index in [0usize, accepted / 2, accepted - 1] {
         let found: i64 = raw
             .query_row("SELECT count(*) FROM items WHERE body LIKE ?1", [format!("%\"filler-{index}\"%")], |row| row.get(0))
             .unwrap();
         assert_eq!(found, 1, "accepted point {index} is durable exactly once");
     }
+    let round_rows: i64 = raw.query_row("SELECT count(*) FROM items WHERE body LIKE ?1", ["%deferred-round%"], |row| row.get(0)).unwrap();
+    assert_eq!(round_rows, 1, "the formerly backpressured round body is stored exactly once");
     drop(raw);
-    assert_eq!(world.events(EventKind::RoundAborted).len(), 1, "only the over-capacity attempt aborted");
+
+    // The live round released its in-flight slot without consuming the turn:
+    // a later delivery starts and commits normally, with no hidden retry copy.
+    let started = world.host.deliver(
+        Event::ExternalChannel { channel: "m".to_owned() },
+        world.now,
+    );
+    assert_eq!(started, 1, "the once-blocked round released its in-flight slot");
+    world.settle();
+    assert_eq!(world.transport.requests().len(), 2, "the next delivery reaches the model after recovery");
+    assert_eq!(world.events(EventKind::RoundCommitted).len(), 2, "the next delivery commits too");
+    assert_eq!(world.events(EventKind::RoundAborted).len(), 0, "neither delivery aborted");
+    let raw = rusqlite::Connection::open(&location).unwrap();
+    let count: i64 = raw.query_row("SELECT count(*) FROM checkpoints", [], |row| row.get(0)).unwrap();
+    assert_eq!(count, 3 + accepted as i64, "only the two model rounds plus accepted fillers and initial prefix exist");
+}
+
+fn block_and_fill_archive(world: &mut World, capacity: usize) -> (rusqlite::Connection, usize) {
+    use hyperreactor_kernel::{inference::Protocol, prompt::CachePoint};
+    let location = world.host.archive().location().expect("wired ephemeral archive").to_owned();
+    let lock = rusqlite::Connection::open(&location).unwrap();
+    lock.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let mut accepted = 0usize;
+    let mut refusal = None;
+    for index in 0..capacity + 64 {
+        let point = CachePoint::committed(
+            vec![json!({"role":"assistant","content": format!("filler-{index}")})],
+            vec![],
+            Protocol::Functions,
+        )
+        .unwrap();
+        match world.host.archive().commit(None, point) {
+            Ok(()) => {
+                accepted += 1;
+                assert!(accepted <= capacity + 32, "channel plus in-flight batch bounds accepted points");
+            }
+            Err(error) => {
+                refusal = Some(error.to_string());
+                break;
+            }
+        }
+    }
+    let refusal = refusal.expect("bounded archive queue fills while writer is blocked");
+    assert!(refusal.contains("queue is full"), "low-level ArchiveHost::commit still refuses explicitly: {refusal}");
+    assert!(accepted >= capacity, "accepted reached queue capacity: {accepted}");
+    assert!(!world.host.archive().writer_failed(), "blocked writer is slow, not failed");
+    (lock, accepted)
+}
+
+fn wait_until_blocked_round(world: &mut World) -> hyperreactor_kernel::host::round::RoundId {
+    for _ in 0..5_000 {
+        world.step(1_000);
+        if world.transport.requests().len() == 1
+            && world.host.llm_rounds().iter().any(|round| round.archive_backpressure)
+        {
+            return world.host.llm_rounds()[0].id;
+        }
+        std::thread::sleep(Duration::from_micros(100));
+    }
+    panic!("round did not reach safe archive backpressure");
+}
+
+#[test]
+fn cancelling_a_backpressured_round_does_not_commit_or_wait_for_the_writer() {
+    use hyperreactor_kernel::archive_host::WRITE_QUEUE;
+    let scripts = vec![vec![TransportEvent::TextDelta("never-committed-cancel".to_owned()), completed()]];
+    let mut world = World::new(HostConfig::default(), scripts, ProgramRegistry::new());
+    let handle = world.register(0, text_trigger("m"));
+    let head_before = world.host.archive().head(Some(handle));
+    let (lock, accepted) = block_and_fill_archive(&mut world, WRITE_QUEUE);
+    let pending_before = world.host.archive().pending_points();
+    world.deliver("m");
+    let id = wait_until_blocked_round(&mut world);
+    assert_eq!(world.events(EventKind::RoundCommitted).len(), 0);
+    assert_eq!(world.events(EventKind::RoundAborted).len(), 0);
+    hyperreactor_kernel::host::llm::cancel_round(&mut world.host, id, "cancel during archive backpressure", world.now);
+    assert_eq!(world.events(EventKind::RoundAborted).len(), 1, "the blocked round cancels explicitly");
+    assert!(world.events(EventKind::RoundAborted)[0].data["reason"].as_str().unwrap_or_default().contains("cancel during archive backpressure"));
+    assert_eq!(world.events(EventKind::RoundCommitted).len(), 0, "cancel never commits");
+    assert!(world.host.llm_rounds().is_empty(), "the cancelled round released its in-flight slot");
+    assert_eq!(world.host.archive().head(Some(handle)), head_before, "cancel changed no mapped head");
+    assert_eq!(world.host.archive().pending_points(), pending_before, "cancel enqueued no deferred point");
+    lock.execute_batch("ROLLBACK").unwrap();
+    drop(lock);
+    let mut drained = false;
+    for _ in 0..40_000 {
+        world.step(1_000);
+        if world.host.archive().writes_ready() && world.host.archive().caught_up() && world.host.archive().pending_points() == 0 {
+            drained = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_micros(100));
+    }
+    assert!(drained, "the filler queue drained after cancel");
+    assert_eq!(world.events(EventKind::RoundCommitted).len(), 0, "no late commit appears after cancel");
+    assert_eq!(world.events(EventKind::RoundAborted).len(), 1, "cancel remains the only abort");
+    assert_eq!(world.transport.requests().len(), 1);
+    let raw = rusqlite::Connection::open(&world.host.archive().location().unwrap()).unwrap();
+    let count: i64 = raw.query_row("SELECT count(*) FROM checkpoints", [], |row| row.get(0)).unwrap();
+    assert_eq!(count, 1 + accepted as i64, "only initial prefix and accepted fillers were written");
+    let cancelled_rows: i64 = raw.query_row("SELECT count(*) FROM items WHERE body LIKE ?1", ["%never-committed-cancel%"], |row| row.get(0)).unwrap();
+    assert_eq!(cancelled_rows, 0, "cancelled blocked round body is not stored");
+}
+
+#[test]
+fn estop_during_archive_backpressure_aborts_safely_without_commit() {
+    use hyperreactor_kernel::archive_host::WRITE_QUEUE;
+    let scripts = vec![vec![TransportEvent::TextDelta("never-committed-estop".to_owned()), completed()]];
+    let mut world = World::new(HostConfig::default(), scripts, ProgramRegistry::new());
+    let handle = world.register(0, text_trigger("m"));
+    let head_before = world.host.archive().head(Some(handle));
+    let (lock, accepted) = block_and_fill_archive(&mut world, WRITE_QUEUE);
+    let pending_before = world.host.archive().pending_points();
+    world.deliver("m");
+    let _ = wait_until_blocked_round(&mut world);
+    world.host.estop("estop during archive backpressure");
+    for _ in 0..100 {
+        world.step(1_000);
+        if world.host.llm_rounds().is_empty() { break; }
+        std::thread::sleep(Duration::from_micros(100));
+    }
+    assert_eq!(world.events(EventKind::RoundAborted).len(), 1, "estop explicitly aborts the blocked round");
+    let reason = world.events(EventKind::RoundAborted)[0].data["reason"].as_str().unwrap_or_default().to_owned();
+    assert!(reason.contains("estop during archive backpressure"), "estop reason is preserved: {reason}");
+    assert_eq!(world.events(EventKind::RoundCommitted).len(), 0);
+    assert!(world.host.llm_rounds().is_empty());
+    assert_eq!(world.host.archive().head(Some(handle)), head_before);
+    assert_eq!(world.host.archive().pending_points(), pending_before, "estop abort enqueued no point");
+    lock.execute_batch("ROLLBACK").unwrap();
+    drop(lock);
+    let mut drained = false;
+    for _ in 0..40_000 {
+        world.step(1_000);
+        if world.host.archive().writes_ready() && world.host.archive().caught_up() && world.host.archive().pending_points() == 0 {
+            drained = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_micros(100));
+    }
+    assert!(drained);
+    assert_eq!(world.events(EventKind::RoundCommitted).len(), 0, "stopped host never late-commits the blocked round");
+    assert_eq!(world.events(EventKind::RoundAborted).len(), 1);
+    let raw = rusqlite::Connection::open(&world.host.archive().location().unwrap()).unwrap();
+    let count: i64 = raw.query_row("SELECT count(*) FROM checkpoints", [], |row| row.get(0)).unwrap();
+    assert_eq!(count, 1 + accepted as i64);
+}
+
+#[test]
+fn a_stale_edit_wins_over_a_backpressured_round_before_it_can_commit() {
+    use hyperreactor_kernel::{archive_host::WRITE_QUEUE, inference::Protocol, prompt::CachePoint};
+    let scripts = vec![vec![TransportEvent::TextDelta("never-committed-stale".to_owned()), completed()]];
+    let mut world = World::new(HostConfig::default(), scripts, ProgramRegistry::new());
+    let handle = world.register(0, text_trigger("m"));
+    let base1 = CachePoint::committed(vec![json!({"role":"assistant","content":"base-one"})], vec![], Protocol::Functions).unwrap();
+    let base2 = CachePoint::committed(vec![json!({"role":"assistant","content":"base-two"})], vec![], Protocol::Functions).unwrap();
+    let id1 = world.host.archive_mut().save(Some(handle), &base1).unwrap();
+    let id2 = world.host.archive_mut().save(Some(handle), &base2).unwrap();
+    assert_ne!(id1, id2);
+    let head_at_block = world.host.archive().head(Some(handle));
+    assert!(head_at_block.is_some());
+    let (lock, accepted) = block_and_fill_archive(&mut world, WRITE_QUEUE);
+    world.deliver("m");
+    let _ = wait_until_blocked_round(&mut world);
+    assert_eq!(world.host.archive().head(Some(handle)), head_at_block);
+    // An intervening edit-barrier selection must make the waiting round stale;
+    // conflict detection runs before commit/backpressure decisions on retry.
+    world.host.archive_mut().set_head(Some(handle), id1).unwrap();
+    let edited_head = world.host.archive().head(Some(handle));
+    assert_ne!(edited_head, head_at_block, "set_head selected the winning earlier node");
+    for _ in 0..100 {
+        world.step(1_000);
+        if !world.events(EventKind::RoundAborted).is_empty() || !world.events(EventKind::RoundCommitted).is_empty() { break; }
+        std::thread::sleep(Duration::from_micros(100));
+    }
+    assert_eq!(world.events(EventKind::RoundAborted).len(), 1, "the stale round aborts explicitly even while the queue is full: {:?}", world.events(EventKind::RoundAborted));
+    let reason = world.events(EventKind::RoundAborted)[0].data["reason"].as_str().unwrap_or_default().to_owned();
+    assert!(reason.contains("archive commit conflict") && reason.contains("stale archive commit"), "stale edit reason is explicit: {reason}");
+    assert_eq!(world.events(EventKind::RoundCommitted).len(), 0);
+    assert!(world.host.llm_rounds().is_empty());
+    lock.execute_batch("ROLLBACK").unwrap();
+    drop(lock);
+    let mut drained = false;
+    for _ in 0..40_000 {
+        world.step(1_000);
+        if world.host.archive().writes_ready() && world.host.archive().caught_up() && world.host.archive().pending_points() == 0 {
+            drained = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_micros(100));
+    }
+    assert!(drained);
+    assert_eq!(world.host.archive().head(Some(handle)), edited_head, "the stale round never overwrites the winning edit head");
+    assert_eq!(world.events(EventKind::RoundCommitted).len(), 0);
+    assert_eq!(world.events(EventKind::RoundAborted).len(), 1);
+    assert_eq!(world.transport.requests().len(), 1);
+    let raw = rusqlite::Connection::open(&world.host.archive().location().unwrap()).unwrap();
+    let count: i64 = raw.query_row("SELECT count(*) FROM checkpoints", [], |row| row.get(0)).unwrap();
+    assert_eq!(count, 3 + accepted as i64, "initial prefix, the two selected base nodes and accepted fillers only");
+    let stale_rows: i64 = raw.query_row("SELECT count(*) FROM items WHERE body LIKE ?1", ["%never-committed-stale%"], |row| row.get(0)).unwrap();
+    assert_eq!(stale_rows, 0, "the stale round was never archived");
 }
 
 #[test]
