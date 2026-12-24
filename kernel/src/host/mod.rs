@@ -3999,15 +3999,36 @@ impl Host {
         }
         // A pre-roll block whose encoder job finished since the previous pass
         // must be in `prepared` before the scheduler routes a turn due at
-        // this instant. `drive()` polls the pool only after the scheduler, so
-        // without this early collection a result that lands inside the final
-        // host step before the deadline is missed even though it was ready in
-        // time. Only already-finished results are collected here; gc, capture
-        // dispatch, planning, submission and the rest of `PreRoll::poll` still
+        // this instant. A capture reply drained above can also settle the last
+        // ticket of a timed window now: without finishing that fresh window
+        // here the scheduler assembles the due round first and `drive()`
+        // only later submits it and emits FrameSelected for a request that
+        // already degraded to missing. Collection is still result-only for
+        // older jobs; only a freshly ingested reply-driven window is submitted
+        // and only its tiny encoder jobs are awaited. gc, capture dispatch,
+        // planning, timeout settlement and the rest of `PreRoll::poll` still
         // run in `drive()` after configuration events are drained.
         {
             let mut preroll = std::mem::take(&mut self.preroll);
             preroll.collect_finished(self, now);
+            // The device drain above may have just settled the last capture
+            // ticket of a timed window at this same instant. Submit that ready
+            // window here so a tiny encode can become prepared before the
+            // scheduler assembles a due round. Otherwise the round is built
+            // missing first and drive()/poll() emits FrameSelected only after
+            // the request degraded. Only a freshly ingested reply-driven block
+            // enters this path, and only its tiny encoder jobs are awaited.
+            if preroll.last_ingest_us() == Some(now) {
+                preroll.submit_settled_blocks(self, now);
+                preroll.collect_finished(self, now);
+                while preroll.tiny_inflight() > 0 {
+                    preroll.collect_finished(self, now);
+                    if preroll.tiny_inflight() == 0 {
+                        break;
+                    }
+                    std::hint::spin_loop();
+                }
+            }
             self.preroll = preroll;
         }
         // Change-driven local captures may have finished in poll_device above.

@@ -2169,3 +2169,114 @@ fn a_tiny_block_is_prepared_in_its_submit_step_without_duplicate_encoding_and_ex
     assert_eq!(world.host.image_url_calls(), encodes, "the ready hit caused no host encode");
     assert!(after.hits > stats.hits, "ready hits are observable: before={stats:?} after={after:?}");
 }
+
+/// Drive a model-trigger world to the step that issues the last capture of
+/// its first timed window. The sampling instant for that last ticket is held
+/// until release, with a caller-chosen reported capture time.
+fn world_holding_last_pre_roll_reply(captured_us: u64) -> (World, Handle, u64) {
+    let due = NOW + 1_000 * MS;
+    let mut world = World::model(CapturePlan::faithful().late(due - 60 * MS, captured_us).holding());
+    let handle = world
+        .host
+        .register(0, Ring::Reactor, Rights::ALL, Arc::new(pool_trigger()), NOW)
+        .expect("a model trigger");
+    assert_eq!(world.host.kernel().next_due_us(handle).expect("a timer"), due);
+    // fps=10, lead=50ms: the deadline capture is requested at now=due-50ms.
+    while world.clock.now() + 50 * MS < due {
+        world.step();
+    }
+    assert_eq!(world.clock.now(), due - 50 * MS);
+    let scripted = world.scripted.as_ref().expect("scripted device");
+    for _ in 0..2_000 {
+        if scripted.late_held.load(Ordering::SeqCst) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    assert!(scripted.late_held.load(Ordering::SeqCst), "the last reply is held by the device");
+    assert_eq!(world.captures(), 3, "all three instants of the window were requested");
+    assert!(world.events(EventKind::TriggerFired).is_empty(), "the trigger has not fired yet");
+    (world, handle, due)
+}
+
+#[test]
+fn a_fresh_same_tick_pre_roll_reply_is_prepared_before_the_due_round_assembles() {
+    let (mut world, _handle, due) = world_holding_last_pre_roll_reply(due_minus_5ms());
+    let scripted = world.scripted.clone().expect("scripted device");
+    let overdue = due + 235_042;
+    world.clock.advance(overdue - world.clock.now());
+    world.release();
+    for _ in 0..2_000 {
+        if scripted.held.lock().unwrap().is_empty() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    assert!(scripted.held.lock().unwrap().is_empty(), "the held reply was handed to the pump");
+    // Let the device pump enqueue the reply; no host step runs in between.
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    assert!(world.events(EventKind::FrameSelected).is_empty(), "no window could be selected before its last reply");
+    assert!(world.events(EventKind::RoundAssembled).is_empty());
+    world.host.step(overdue);
+    let captured: Vec<_> = world.events(EventKind::FrameCaptured);
+    let selected: Vec<_> = world.events(EventKind::FrameSelected);
+    let assembled: Vec<_> = world.events(EventKind::RoundAssembled);
+    assert_eq!(captured.len(), 3, "all capture replies arrived");
+    assert_eq!(captured.last().unwrap().at_us, overdue, "the last reply was ingested at this step entry");
+    assert_eq!(selected.len(), 1, "the ready window was selected exactly once");
+    assert_eq!(selected[0].at_us, overdue);
+    assert_eq!(selected[0].data["complete"], true, "frame: {}", selected[0].data);
+    assert_eq!(selected[0].data["planned"], 3);
+    assert_eq!(selected[0].data["filled"], 3);
+    assert_eq!(assembled.len(), 1, "the overdue trigger assembled one round");
+    assert_eq!(assembled[0].at_us, overdue);
+    assert!(selected[0].seq < assembled[0].seq, "the prepared selection precedes round assembly");
+    let media = &assembled[0].data["media"][0];
+    assert_eq!(media["complete"], true, "the due round carries the freshly prepared window: {media}");
+    assert_eq!(media["planned"], 3);
+    assert_eq!(media["filled"], 3);
+    assert_eq!(media["missing"], 0);
+    // The repeating Completed transport may finish this round and let the
+    // same Host::step start a separate Grace attempt at the same instant. That
+    // later round has its own round id and legitimately reports NoObservation
+    // after the first round consumed the one prepared observation. Check the
+    // observation contract on the round assembled above, not on every round
+    // that the model script happens to start in the tick.
+    let target_round = assembled[0].round.expect("the assembled round has an id");
+    let missing: Vec<_> = world
+        .events(EventKind::FrameMissing)
+        .into_iter()
+        .filter(|event| event.at_us == overdue && event.round == Some(target_round))
+        .collect();
+    assert!(missing.is_empty(), "the valid reply is not reported missing for target round {target_round} at the due tick: {missing:?}");
+    assert_eq!(world.host.preroll().submitted(), 1, "one window, one encode submission");
+}
+
+fn due_minus_5ms() -> u64 { NOW + 1_000 * MS - 5 * MS }
+
+#[test]
+fn a_same_tick_pre_roll_reply_captured_after_the_deadline_stays_missing() {
+    let late_captured = NOW + 1_000 * MS + 1;
+    let (mut world, _handle, due) = world_holding_last_pre_roll_reply(late_captured);
+    let scripted = world.scripted.clone().expect("scripted device");
+    let overdue = due + 235_042;
+    world.clock.advance(overdue - world.clock.now());
+    world.release();
+    for _ in 0..2_000 {
+        if scripted.held.lock().unwrap().is_empty() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    assert!(scripted.held.lock().unwrap().is_empty(), "the held reply was handed to the pump");
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    world.host.step(overdue);
+    assert!(world.events(EventKind::RoundAssembled).is_empty(), "no complete observation can be assembled from the too-late window");
+    let aborted: Vec<_> = world.events(EventKind::RoundAborted);
+    assert_eq!(aborted.len(), 1);
+    assert!(aborted[0].data["reason"].as_str().is_some_and(|reason| reason.contains("input assembly failed: NoObservation")), "unexpected abort: {}", aborted[0].data);
+    assert!(world.events(EventKind::FrameSelected).is_empty(), "the too-late window is not submitted as ready at this tick");
+    assert!(world.events(EventKind::FrameMissing).iter().any(|event| event.at_us == overdue && event.data["reason"] == "capture started after the deadline"), "the late capture is reported missing");
+    assert_eq!(world.host.image_url_calls(), 0, "no fresh image can be built for the round from the late capture");
+    assert_eq!(world.host.preroll().submitted(), 0, "the too-late window is never submitted as prepared");
+}
