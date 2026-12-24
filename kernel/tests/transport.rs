@@ -1519,7 +1519,7 @@ fn http_bytes_preserve_the_old_map_order_and_provider_policy() {
             transport.check_request(&req).unwrap();
             let events = testing::collect(transport.stream(req, CancelToken::new()));
             assert!(matches!(events.last(), Some(TransportEvent::Completed { .. })));
-            assert_eq!(shared.requests()[i].1.body, expected.to_string());
+            assert_eq!(shared.requests()[i].1.body.as_str(), expected.to_string());
         }
     }
 }
