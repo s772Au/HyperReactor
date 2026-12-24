@@ -2918,21 +2918,26 @@ fn scene_change_drops_prepared_and_ready_blocks_and_says_so() {
 
 #[test]
 fn a_config_version_change_drops_old_ready_blocks() {
-    // docs/READY-BLOCKS.md 7.5: a configuration version change must drop the
-    // ready blocks of the old version. The host connects
-    // `Invalidation::Version` in `drain_config_events`, but `drive()` takes
-    // `self.preroll` out with `mem::take` and calls `drain_config_events`
-    // while it is out: the invalidation lands on the empty placeholder and is
-    // then overwritten. (docs/VERIFY-VIDEO.md defect V-8.)
+    // docs/READY-BLOCKS.md 7.5 (regression for V-8): a configuration version
+    // change must drop the ready blocks of the old version. The old test used
+    // total ready blocks == 0 after two steps as a proxy for that deletion.
+    // A fresh-reply tiny block may now legitimately become prepared in time,
+    // so the store can already hold up to the two current-version raw+flow
+    // blocks. Check that the old raw block was actually invalidated instead,
+    // and if anything is ready, that it is the new version's complete block.
     let due_ms = 11_000;
+    let due = due_ms * MS;
     let mut fx = Fixture::new(DevPlan::default());
     let feed = feed_cfg(1, preroll_window(200, 10.0), &["raw"]);
     let planned = model_trigger_cfg(due_ms, Some(1_000), vec![feed]);
     let handle = fx.register(0, planned.clone());
     let _block = fx
-        .wait_block(due_ms * MS, 500)
+        .wait_block(due, 500)
         .expect("a version-1 block before the deadline");
-    assert_eq!(fx.host.preroll().ready_stats().blocks, 1);
+    let before = fx.host.preroll().ready_stats();
+    assert_eq!(before.blocks, 1, "version 1 asked for exactly one raw ready block");
+    assert_eq!(before.planned_blocks, 1);
+    assert_eq!(before.invalidated, 0);
 
     // Replace the configuration with a new version whose feed requests a
     // different format before the deadline.
@@ -2961,10 +2966,33 @@ fn a_config_version_change_drops_old_ready_blocks() {
     );
     let stats = fx.host.preroll().ready_stats();
     assert_eq!(
-        stats.blocks, 0,
-        "a config version change must drop the ready blocks of the old version; ready_stats={stats:?} (invalidated={})",
-        stats.invalidated
+        stats.invalidated.saturating_sub(before.invalidated),
+        1,
+        "the version change must drop the single old-version raw ready block; before={before:?} after={stats:?}"
     );
+    assert_eq!(stats.latest_blocks, 0, "the old raw block was planned-ready, not latest: {stats:?}");
+    assert_eq!(stats.planned_blocks, stats.blocks, "all remaining ready blocks are current planned blocks: {stats:?}");
+    assert!(stats.blocks <= 2, "version 2 requested only raw+flow, so at most two current ready blocks may exist: {stats:?}");
+    if stats.blocks > 0 {
+        let preroll = fx.host.preroll();
+        let current = preroll
+            .prepared()
+            .iter()
+            .find(|block| block.trigger == handle && block.version == 2 && block.deadline_us == due && block.feed_id == "1")
+            .expect("ready entries exist only after a current version-2 block was prepared");
+        assert_eq!(current.formats, vec!["raw".to_owned(), "flow".to_owned()]);
+        assert_eq!(current.images.len(), 2, "both current-version formats were really encoded");
+        assert!(current.complete, "the early current-version block has every planned frame: {current:?}");
+        assert!(fx.events(EventKind::FrameSelected).iter().any(|event| {
+            event.data["version"] == json!(2)
+                && event.data["deadline_us"] == json!(due)
+                && event.data["complete"] == json!(true)
+        }), "a prepared early block must have been selected for version 2, never for version 1");
+    }
+    // A version-2 round taking this window cannot match the stale version-1
+    // prepared entry (take requires block.version == request.version); the next
+    // regression, a_version_2_round_never_receives_a_version_1_image, checks
+    // the delivered payload URLs against the old and new blocks directly.
 }
 
 #[test]
