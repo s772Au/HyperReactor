@@ -1779,7 +1779,17 @@ impl PreRoll {
         // before any actual submission discards this unused prewarm and rolls
         // pools_created back (see clear).
         self.prewarm_pool_for_pending_block();
-        // Blocks whose instants are all settled are handed to the encoder.
+        self.submit_settled_blocks(host, now);
+        self.collect_finished(host, now);
+    }
+
+    /// Hand every non-live block whose capture instants are all settled to the
+    /// encoder. Idempotent: submitted/skipped keys are retained and never
+    /// submitted twice. This is the submission half of poll, also called
+    /// immediately after a fresh reply settles the last ticket and before the
+    /// scheduler dispatches a due round. It does not plan, issue captures,
+    /// time out pending tickets, run gc or collect finished jobs itself.
+    pub fn submit_settled_blocks(&mut self, host: &Host, now: u64) {
         let mut keys: Vec<BlockKey> = Vec::new();
         for slot in &self.slots {
             if slot.live {
@@ -1813,7 +1823,6 @@ impl PreRoll {
                 self.submit(host, key, now);
             }
         }
-        self.collect_finished(host, now);
     }
 
     /// Collect **only** encoder jobs that have already finished: drain the
