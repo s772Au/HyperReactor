@@ -1,4 +1,4 @@
-//! Single-owner cache for immutable program pins handed to a Managed worker.
+//! Kernel-owned cache for immutable program pins shared across Managed workers.
 use super::*;
 use crate::media::frame::StoredFrame;
 use std::sync::Weak;
@@ -6,11 +6,10 @@ use std::sync::Weak;
 #[derive(Default)]
 pub(crate) struct ProgramMappings {
     entries: Vec<(Weak<StoredFrame>, Frame)>,
-    pub(crate) reserve: Option<Arc<RoiReserve>>,
 }
 
 impl ProgramMappings {
-    pub(super) fn get(&mut self, source: &Arc<StoredFrame>, bounds: Roi) -> io::Result<Frame> {
+    pub(super) fn get(&mut self, source: &Arc<StoredFrame>, bounds: Roi, reserve: Option<&RoiReserve>) -> io::Result<Frame> {
         let key = Arc::downgrade(source);
         self.entries.retain(|(origin, frame)| {
             origin.strong_count() != 0 && !frame.slot.retired.load(Ordering::Acquire)
@@ -40,7 +39,7 @@ impl ProgramMappings {
         let len = row * h as usize;
         let offset = y.abs_diff(top) as usize * stride + x.abs_diff(left) as usize * 4;
         // Only pristine mappings from the allocator, never a previous reader's pages.
-        let mut pixels = match self.reserve.as_ref().and_then(|pool| pool.take(len)) {
+        let mut pixels = match reserve.and_then(|pool| pool.take(len)) {
             Some(pages) => pages,
             None => Pixels::new(len)?,
         };
@@ -93,25 +92,25 @@ fn cache_uses_pin_identity_and_exact_bounds() {
         geometry: Roi::new(-2, 4, 3, 2).unwrap(),
     });
     let bounds = Roi::new(-1, 4, 1, 2).unwrap();
-    let a = cache.get(&source, bounds).unwrap();
+    let a = cache.get(&source, bounds, None).unwrap();
     assert_eq!(a.bytes(), &[6, 5, 4, 7, 18, 17, 16, 19]);
     assert!(Arc::ptr_eq(
         &a.slot,
-        &cache.get(&source, bounds).unwrap().slot
+        &cache.get(&source, bounds, None).unwrap().slot
     ));
     let other = Arc::new((*source).clone());
     assert!(!Arc::ptr_eq(
         &a.slot,
-        &cache.get(&other, bounds).unwrap().slot
+        &cache.get(&other, bounds, None).unwrap().slot
     ));
     assert!(!Arc::ptr_eq(
         &a.slot,
-        &cache.get(&source, source.geometry).unwrap().slot
+        &cache.get(&source, source.geometry, None).unwrap().slot
     ));
-    assert!(cache.get(&source, Roi::new(-1, 4, 3, 2).unwrap()).is_err());
+    assert!(cache.get(&source, Roi::new(-1, 4, 3, 2).unwrap(), None).is_err());
     a.slot.retired.store(true, Ordering::Release);
     assert!(!Arc::ptr_eq(
         &a.slot,
-        &cache.get(&source, bounds).unwrap().slot
+        &cache.get(&source, bounds, None).unwrap().slot
     ));
 }

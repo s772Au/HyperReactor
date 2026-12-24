@@ -161,6 +161,8 @@ pub struct FrameStore {
 
 #[derive(Debug, Default)]
 struct PublishedFrame {
+    #[cfg(windows)]
+    decoded: Option<Arc<StoredFrame>>,
     frame: Option<Arc<StoredFrame>>,
     crops: Vec<Arc<StoredFrame>>,
     bytes: usize,
@@ -201,6 +203,40 @@ impl FrameStore {
             current.crops.push(result.clone());
         }
         Some(result)
+    }
+
+    /// Called only after checking live rights, age, scene and geometry.
+    /// Keep the decoded identity stable across independent Managed runners.
+    #[cfg(windows)]
+    pub(crate) fn managed_pixels(&self, frame: Arc<StoredFrame>, region: Roi) -> Option<Arc<StoredFrame>> {
+        if !frame.encoded {
+            return Some(frame);
+        }
+        if frame.geometry != region || region.dimensions() != (frame.width, frame.height) {
+            return None;
+        }
+        let same = |p: &PublishedFrame| p.frame.as_ref().is_some_and(|f| Arc::ptr_eq(f, &frame));
+        {
+            let published = self.latest.lock().unwrap_or_else(PoisonError::into_inner);
+            if same(&published) && let Some(hit) = &published.decoded {
+                return Some(hit.clone());
+            }
+        }
+        let pixels = crate::media::codec::rgba8(&frame).ok()?.into_owned();
+        let decoded = Arc::new(StoredFrame {
+            id: frame.id, width: frame.width, height: frame.height,
+            pixels, encoded: false, captured_us: frame.captured_us,
+            sequence: frame.sequence, scene: frame.scene, geometry: region,
+        });
+        let mut published = self.latest.lock().unwrap_or_else(PoisonError::into_inner);
+        if same(&published) && published.bytes.saturating_add(decoded.pixels.len()) <= 64 * 1024 * 1024 {
+            if let Some(hit) = &published.decoded {
+                return Some(hit.clone());
+            }
+            published.bytes += decoded.pixels.len();
+            published.decoded = Some(decoded.clone());
+        }
+        Some(decoded)
     }
 
     pub fn latest(&self) -> Option<Arc<StoredFrame>> {
@@ -2101,4 +2137,28 @@ pub fn install(host: &mut Host, registry: &ProgramRegistry) -> Vec<u64> {
         installed.push(spec.id);
     }
     installed
+}
+
+#[cfg(all(test, windows, feature = "browser-host"))]
+#[test]
+fn managed_decode_is_scoped_to_the_exact_publication() {
+    let store = FrameStore::new();
+    let roi = Roi::new(4, 8, 8, 8).unwrap();
+    let frame = Arc::new(StoredFrame {
+        id: 1, width: 8, height: 8,
+        pixels: crate::media::codec::encode_jpeg(&[17; 256], 8, 8, 90).unwrap(),
+        encoded: true, captured_us: 2, sequence: 3, scene: 4, geometry: roi,
+    });
+    store.publish(frame.clone());
+    let first = store.managed_pixels(frame.clone(), roi).unwrap();
+    assert!(!first.encoded);
+    assert_eq!(first.pixels.len(), 256);
+    assert!(Arc::ptr_eq(&first, &store.managed_pixels(frame.clone(), roi).unwrap()));
+    assert!(store.managed_pixels(frame.clone(), Roi::new(4, 8, 1, 1).unwrap()).is_none());
+    let next = Arc::new((*frame).clone());
+    store.publish(next.clone());
+    let second = store.managed_pixels(next.clone(), roi).unwrap();
+    assert!(!Arc::ptr_eq(&first, &second));
+    store.managed_pixels(frame, roi).unwrap();
+    assert!(Arc::ptr_eq(&second, &store.managed_pixels(next, roi).unwrap()));
 }

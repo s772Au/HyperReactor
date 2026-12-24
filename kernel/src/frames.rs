@@ -314,13 +314,27 @@ impl FramePool {
         Ok(replaced)
     }
 }
+/// A single feed must cover the entire request. Adjacent rectangles do
+/// not authorize a bounding box. Legacy triggers have no capture contract.
+pub(crate) fn covers(feeds: &[crate::contract::config::FeedSpec], region: Roi) -> bool {
+    feeds.is_empty() || feeds.iter().any(|feed| feed.roi.is_none_or(|b| {
+        Roi::new(b.x, b.y, b.w, b.h).is_some_and(|limit| limit.contains(region))
+    }))
+}
+
 impl Kernel {
     pub fn view_latest(&self, t: &Turn, pool: &FramePool) -> Option<Frame> {
-        if self.can_execute(t) && self.permits(t.source(), Rights::VIEW) {
-            pool.latest()
-        } else {
-            None
+        if !self.can_execute(t) || !self.permits(t.source(), Rights::VIEW) {
+            return None;
         }
+        let frame = pool.latest()?;
+        let feeds = t.config().map_or(&[][..], |c| c.capture.feeds.as_slice());
+        if covers(feeds, frame.bounds()) {
+            return Some(frame);
+        }
+        let [feed] = feeds else { return None };
+        let b = feed.roi?;
+        frame.isolated_roi(Roi::new(b.x, b.y, b.w, b.h)?).ok()
     }
 }
 
@@ -463,10 +477,10 @@ mod win {
         /// Prepare every tile before duplicating the first handle. Keep the
         /// original restricted resource on the turn for one attenuated relay.
         pub(crate) fn grant_managed_roi(
-            &self,
+            &mut self,
             turn: &mut Turn,
             worker: &IsolatedWorker,
-            mappings: &mut ProgramMappings,
+            reserve: Option<&RoiReserve>,
             plan: Option<&crate::roi::RoiPlan>,
             grants: &mut Vec<RemoteFrame>,
         ) -> io::Result<()> {
@@ -490,7 +504,7 @@ mod win {
             let mut frames = Vec::with_capacity(parts.len());
             for part in parts {
                 frames.push(match &program {
-                    Some((source, _)) => mappings.get(source, part)?,
+                    Some((source, _)) => self.program_mappings.get(source, part, reserve)?,
                     None => Frame::from_parts(pool.ok_or(denied)?.0, part)?,
                 });
             }
@@ -534,7 +548,8 @@ mod win {
                 .ok_or(io::ErrorKind::PermissionDenied)?;
             if !worker.matches(self.id, id)
                 || !self.can_execute(t)
-                || !(self.permits(t.source(), Rights::VIEW)
+                || !((self.permits(t.source(), Rights::VIEW)
+                    && t.config().is_none_or(|c| covers(&c.capture.feeds, frame.bounds())))
                     || self
                         .received_frame(t)
                         .is_some_and(|f| Arc::ptr_eq(&f.slot, &frame.slot)))

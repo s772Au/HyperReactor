@@ -1523,7 +1523,7 @@ pub struct Deployer {
     roi_inputs: Vec<crate::Handle>,
     relay_routes: Option<Vec<(crate::Handle, String, crate::Handle)>>,
     roi_plan: Option<crate::roi::RoiPlan>,
-    mappings: crate::frames::ProgramMappings,
+    roi_reserve: Option<Arc<crate::frames::RoiReserve>>,
     kernel_id: Option<u64>,
     /// Host-owned event reference of the invocation the last `next*` call
     /// released, so a host-side runner can find the round it belongs to.
@@ -1561,7 +1561,7 @@ impl Deployer {
     /// Supply an asynchronous inventory for pinned program crops. This
     /// does not authorize any source, receiver or rectangle.
     pub fn set_roi_reserve(&mut self, reserve: Option<Arc<crate::frames::RoiReserve>>) {
-        self.mappings.reserve = reserve;
+        self.roi_reserve = reserve;
     }
 
     /// `id_base` is the first kernel revision id of this deployment. The host
@@ -1594,7 +1594,7 @@ impl Deployer {
             roi_inputs: Vec::new(),
             relay_routes: None,
             roi_plan: None,
-            mappings: Default::default(),
+            roi_reserve: None,
             kernel_id: None,
             last_event: None,
         })
@@ -2253,7 +2253,7 @@ impl Deployer {
             if !item.turn.has_frame_argument() && !self.roi_inputs.is_empty()
                 && self.roi_inputs.contains(&item.turn.source())
                 && input.and_then(|(store, scene)| {
-                    k.attach_managed_input(&mut item.turn, store.latest()?, scene, now)
+                    k.attach_managed_input(&mut item.turn, store, scene, now)
                 }).is_none()
             {
                 k.fail(item.turn);
@@ -2270,7 +2270,7 @@ impl Deployer {
                             k.grant_managed_roi(
                                 &mut item.turn,
                                 worker,
-                                &mut self.mappings,
+                                self.roi_reserve.as_deref(),
                                 self.roi_plan.as_ref(),
                                 &mut roi,
                             )

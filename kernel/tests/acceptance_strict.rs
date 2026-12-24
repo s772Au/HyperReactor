@@ -428,6 +428,11 @@ struct Running {
 impl Running {
     fn start(evidence: &Evidence, config_path: &Path, extra: &[&str], env: &[(&str, &str)]) -> Self {
         let mut command = Command::new(host_bin());
+        // This fixture binds its own HTTP model on 127.0.0.1. Keep synthetic
+        // requests on loopback even when the test runner uses a proxy.
+        for key in ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"] {
+            command.env_remove(key);
+        }
         command.arg("--config").arg(config_path).args(extra).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
         for (name, value) in env { command.env(name, value); }
         let mut child = command.spawn().expect("the hr-host process starts");

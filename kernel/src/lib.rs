@@ -379,6 +379,10 @@ pub enum Outcome {
 }
 
 pub struct Kernel {
+    // Immutable pixels may be shared by independently authorized deployers
+    // of this kernel. No worker handles or permissions live in this cache.
+    #[cfg(windows)]
+    program_mappings: frames::ProgramMappings,
     admission: Option<admission::Admission>,
     id: u64,
     slots: Vec<Slot>,
@@ -409,6 +413,8 @@ impl Kernel {
             .try_update(Ordering::Relaxed, Ordering::Relaxed, |v| v.checked_add(1))
             .expect("kernel id overflow");
         let mut kernel = Self {
+            #[cfg(windows)]
+            program_mappings: Default::default(),
             admission: None,
             id,
             tools: tools::Tools::default(),

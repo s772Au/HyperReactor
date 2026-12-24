@@ -883,6 +883,31 @@ mod managed_host {
         }
     }
 
+    #[derive(Default)]
+    pub struct Delivery {
+        plan: Option<hyperreactor_kernel::roi::RoiPlan>,
+        reserve: Option<Arc<hyperreactor_kernel::frames::RoiReserve>>,
+    }
+
+    /// One bounded inventory and one partition across all startup workers.
+    /// These are geometry hints. A stale or unknown shape uses its exact crop.
+    pub fn delivery(config: &HostConfig, shared: &SharedRegistrar) -> Delivery {
+        use hyperreactor_kernel::{frames::RoiReserve, roi::{Roi, RoiPlan}};
+        let Some(managed) = config.programs.managed.as_ref().filter(|m| m.roi_protocol) else {
+            return Delivery::default();
+        };
+        let regions: Vec<_> = registrar(shared).plan.iter()
+            .filter(|trigger| trigger.managed)
+            .flat_map(|trigger| &trigger.config.capture.feeds)
+            .filter_map(|feed| feed.roi)
+            .filter_map(|r| Roi::new(r.x, r.y, r.w, r.h))
+            .collect();
+        let plan = managed.roi_tiles.then(|| RoiPlan::new(&regions)).flatten();
+        let inventory = plan.as_ref().map(RoiPlan::inventory).unwrap_or(regions);
+        let reserve = RoiReserve::from_hints(inventory).ok().flatten();
+        Delivery { plan, reserve }
+    }
+
     /// Build the deployer, submit the source and collect the Triggers that
     /// wait for it. Submission is non-blocking; compiling happens on the
     /// deployer's own threads.
@@ -892,6 +917,7 @@ mod managed_host {
         index: usize,
         base: &Path,
         shared: SharedRegistrar,
+        delivery: &Delivery,
     ) -> Result<(ManagedHost, Arc<ManagedState>), ConfigError> {
         let Some(managed) = &config.programs.managed else {
             return Err(ConfigError::new("programs.managed", "no managed programs are configured"));
@@ -967,24 +993,8 @@ mod managed_host {
                 }
             }
         }
-        if managed.roi_protocol {
-            // Hints only. Missing, edited or over-budget feeds take the
-            // exact-sized allocation path without changing authorization.
-            let regions = pending.values().flatten()
-                .flat_map(|trigger| &trigger.config.capture.feeds)
-                .filter_map(|feed| feed.roi)
-                .filter_map(|r| hyperreactor_kernel::roi::Roi::new(r.x, r.y, r.w, r.h));
-            let mut regions: Vec<_> = regions.collect();
-            if managed.roi_tiles
-                && let Some(plan) = hyperreactor_kernel::roi::RoiPlan::new(&regions)
-            {
-                regions = plan.inventory();
-                deployer.set_roi_plan(Some(plan));
-            }
-            if let Ok(reserve) = hyperreactor_kernel::frames::RoiReserve::from_hints(regions) {
-                deployer.set_roi_reserve(reserve);
-            }
-        }
+        deployer.set_roi_plan(delivery.plan.clone());
+        deployer.set_roi_reserve(delivery.reserve.clone());
         let state = Arc::new(ManagedState::default());
         state.deploying.store(true, Ordering::SeqCst);
         state.waiting.store(pending.values().map(Vec::len).sum(), Ordering::SeqCst);
@@ -1887,8 +1897,9 @@ fn run(args: Args) -> i32 {
     if config.programs.managed.is_some() {
         #[cfg(windows)]
         {
+            let delivery = managed_host::delivery(&config, &shared);
             for index in 0..prepared.managed.len() {
-                let built = managed_host::build(&config, &prepared, index, &base, shared.clone());
+                let built = managed_host::build(&config, &prepared, index, &base, shared.clone(), &delivery);
                 let (runner, state) = match built {
                     Ok(built) => built,
                     Err(error) => return config_failure(&[error]),
