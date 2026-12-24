@@ -625,16 +625,34 @@ fn segment(db: &Connection, cp: i64, items: &[Value]) -> Result<()> {
     Ok(())
 }
 
+/// SQLite page size selected for new **ArchiveHost** databases. The larger
+/// page reduces overflow-page and WAL bookkeeping for the multi-megabyte first
+/// payload of an image round without changing durability, ordering or IDs.
+/// SQLite keeps the existing page size when an older file is reopened.
+/// Lower-level [`Archive::open`] / [`Archive::open_temporary`] keep SQLite's
+/// default page size (tests relying on `limit_pages` stay byte-compatible);
+/// [`ArchiveHost::ephemeral_limited`] likewise uses that legacy default.
+pub(crate) const HOST_ARCHIVE_PAGE_SIZE_KIB: i64 = 32;
+
 impl Archive {
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
-        Self::open_with_pragmas(path, false)
+        Self::open_with_pragmas(path, false, None)
     }
-    fn open_with_pragmas(path: impl AsRef<Path>, ephemeral: bool) -> Result<Self> {
+    /// Host-owned durable archive: new files use the tuned page size; existing
+    /// files retain their on-disk page size because SQLite only applies this
+    /// pragma before the first table is created.
+    pub(crate) fn open_host(path: impl AsRef<Path>) -> Result<Self> {
+        Self::open_with_pragmas(path, false, Some(HOST_ARCHIVE_PAGE_SIZE_KIB))
+    }
+    fn open_with_pragmas(path: impl AsRef<Path>, ephemeral: bool, page_size_kib: Option<i64>) -> Result<Self> {
         let path = path.as_ref();
         let journal = revocation_journal_path(path);
         let db = Connection::open(path)?;
         // A background writer or a second reader may hold the lock for one batch.
         db.busy_timeout(std::time::Duration::from_secs(5))?;
+        if let Some(kib) = page_size_kib {
+            db.execute_batch(&format!("PRAGMA page_size={};", kib * 1024))?;
+        }
         if ephemeral {
             // Must be set before the schema transaction: an ephemeral host file
             // should never pay a disk fsync on creation/SCHEMA/WAL setup.
@@ -669,7 +687,12 @@ impl Archive {
     /// never for `archive.path`: the caller-supplied durable file uses
     /// [`Archive::open`] and keeps SQLite's ordinary synchronous durability.
     pub fn open_temporary(path: impl AsRef<Path>) -> Result<Self> {
-        Self::open_with_pragmas(path, true)
+        Self::open_with_pragmas(path, true, None)
+    }
+    /// Host-private ephemeral archive with the tuned page size for new files.
+    /// `open_temporary` and `ephemeral_limited` intentionally keep legacy pages.
+    pub(crate) fn open_temporary_host(path: impl AsRef<Path>) -> Result<Self> {
+        Self::open_with_pragmas(path, true, Some(HOST_ARCHIVE_PAGE_SIZE_KIB))
     }
     /// Test hook for the disk-full regression: cap this connection's database
     /// at `pages` SQLite pages (`PRAGMA max_page_count`), so a later write

@@ -677,8 +677,8 @@ impl ArchiveHost {
     /// connections share the WAL database; `open` creates it when needed.
     pub fn open(path: impl AsRef<Path>) -> Result<Self, Error> {
         let location = path.as_ref().to_string_lossy().into_owned();
-        let reader = Archive::open(&location).map_err(history_error)?;
-        let writer = Archive::open(&location).map_err(history_error)?;
+        let reader = Archive::open_host(&location).map_err(history_error)?;
+        let writer = Archive::open_host(&location).map_err(history_error)?;
         Self::with_archive(reader, writer, Some(location), None)
     }
 
@@ -697,8 +697,8 @@ impl ArchiveHost {
         let path = private_temp_archive_path()?;
         let files = Arc::new(TempArchiveFiles { path: path.clone() });
         let location = path.to_string_lossy().into_owned();
-        let reader = Archive::open_temporary(&location).map_err(history_error)?;
-        let writer = Archive::open_temporary(&location).map_err(history_error)?;
+        let reader = Archive::open_temporary_host(&location).map_err(history_error)?;
+        let writer = Archive::open_temporary_host(&location).map_err(history_error)?;
         Self::with_archive(reader, writer, Some(location), Some(files))
     }
 
@@ -2542,5 +2542,54 @@ mod lineage_tests {
         assert!(host.lineage_root(id + slots as i64).is_err());
         assert_eq!(host.lineage_root(id).unwrap(), id);
         assert_eq!(host.lineage_roots.len(), slots);
+    }
+
+    #[test]
+    fn new_host_archives_use_the_tuned_page_size_but_legacy_files_and_limited_fixtures_keep_theirs() {
+        fn page_size(path: &str) -> i64 {
+            rusqlite::Connection::open(path).unwrap().query_row("PRAGMA page_size", [], |row| row.get(0)).unwrap()
+        }
+        let ephemeral = ArchiveHost::ephemeral().unwrap();
+        assert_eq!(page_size(ephemeral.location().unwrap()), crate::history::HOST_ARCHIVE_PAGE_SIZE_KIB * 1024);
+        drop(ephemeral);
+        // The page-capped SQLITE_FULL fixture keeps SQLite's default 4 KiB pages.
+        let limited = ArchiveHost::ephemeral_limited(200).unwrap();
+        assert_eq!(page_size(limited.location().unwrap()), 4096);
+        drop(limited);
+
+        let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let path = std::env::temp_dir().join(format!("hyperreact-phase19-pagesize-{}-{stamp}.sqlite", std::process::id()));
+        let name = path.to_string_lossy().into_owned();
+        // A raw lower-level Archive keeps the old page size (callers that use limit_pages stay byte-compatible).
+        drop(Archive::open(&path).unwrap());
+        assert_eq!(page_size(&name), 4096);
+        // Host::open on an existing file never rewrites its page size, and the archive still writes normally.
+        let mut host = ArchiveHost::open(&path).unwrap();
+        let point = CachePoint::committed(
+            vec![serde_json::json!({"role":"assistant","content":"legacy-pages-ok"})],
+            vec![], Protocol::Functions,
+        ).unwrap();
+        host.commit(None, point).unwrap();
+        assert!(host.await_writes(std::time::Duration::from_secs(5)));
+        assert_eq!(page_size(&name), 4096, "existing on-disk page size is retained");
+        host.close().unwrap();
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(format!("{name}-wal"));
+        let _ = std::fs::remove_file(format!("{name}-shm"));
+
+        let fresh = std::env::temp_dir().join(format!("hyperreact-phase19-pagesize-new-{}-{stamp}.sqlite", std::process::id()));
+        let fresh_name = fresh.to_string_lossy().into_owned();
+        {
+            let mut host = ArchiveHost::open(&fresh).unwrap();
+            let point = CachePoint::committed(
+                vec![serde_json::json!({"role":"assistant","content":"new-pages-ok"})],
+                vec![], Protocol::Functions,
+            ).unwrap();
+            host.commit(None, point).unwrap();
+            assert!(host.await_writes(std::time::Duration::from_secs(5)));
+            assert_eq!(page_size(&fresh_name), crate::history::HOST_ARCHIVE_PAGE_SIZE_KIB * 1024);
+            host.close().unwrap();
+        }
+        for path in [fresh_name.clone(), format!("{fresh_name}-wal"), format!("{fresh_name}-shm")] { let _ = std::fs::remove_file(path); }
     }
 }
