@@ -1470,10 +1470,26 @@ impl ArchiveHost {
         if writer.failed() {
             return Err(Error::Rejected("archive writer failed; the commit was not queued".into()));
         }
+        if writer.stopped() {
+            return Err(Error::QueryFailed("archive writer stopped".into()));
+        }
         if !writer.has_room() {
             return Err(Error::Rejected("archive writer queue is full; the commit was not queued".into()));
         }
         Ok(())
+    }
+
+    /// Non-blocking temporary backpressure: the writer is alive but its bounded
+    /// queue cannot accept another point yet. A host model round must keep its
+    /// turn/suffix/output untouched and retry on a later step instead of
+    /// aborting; the writer's existing completion notifier wakes that step.
+    /// A failed/stopped writer is NOT reported here; commit_ready names it as an
+    /// explicit terminal error.
+    pub(crate) fn commit_backpressure(&self) -> bool {
+        let Some(writer) = self.writer.as_ref() else {
+            return false;
+        };
+        !writer.stopped() && !writer.has_room()
     }
 
     /// Compare the committed base prefix of a model round with this
