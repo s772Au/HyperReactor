@@ -857,6 +857,7 @@ mod managed_host {
 
     pub struct ManagedHost {
         runner: ManagedRunner,
+        entries: Option<Vec<(String, Entry)>>,
         registrar: SharedRegistrar,
         inputs: Vec<String>,
         routes: Vec<[String; 2]>,
@@ -964,6 +965,19 @@ mod managed_host {
                 )
             })?
             .with_policy(policy);
+        let entries = if let Some(entries) = &managed.submissions[index].entries {
+            let mut exports = Vec::with_capacity(entries.len());
+            for (i, spec) in entries.iter().enumerate() {
+                let entry = spec.resolve().map_err(|reason| ConfigError::new(
+                    format!("programs.managed.submissions[{index}].entries[{i}]"), reason,
+                ))?;
+                exports.push((spec.name.clone(), entry));
+            }
+            deployer = deployer.with_call_protocol();
+            Some(exports)
+        } else {
+            None
+        };
         if managed.roi_protocol {
             deployer = deployer.with_roi_protocol();
             deployer.configure_roi_routes(Vec::new(), Vec::new());
@@ -1005,6 +1019,7 @@ mod managed_host {
         Ok((
             ManagedHost {
                 runner: ManagedRunner::new(deployer),
+                entries,
                 registrar: shared,
                 inputs: managed.roi_inputs.clone(),
                 routes: managed.relay_grants.iter().map(|g| [g.from.clone(), g.to.clone()]).collect(),
@@ -1031,11 +1046,9 @@ mod managed_host {
             self.activated.insert(id.0);
             self.state.deploying.store(false, Ordering::SeqCst);
             let triggers = self.pending.remove(&id.0).unwrap_or_default();
-            // A managed worker exports no named entries of its own, so the
-            // host declares the functions its Triggers name: the target of the
-            // Triggers bound to it and every input block of any Trigger that
-            // reads from it.
-            let functions: BTreeSet<String> = {
+            // Explicit tables are closed. Legacy workers keep their
+            // existing startup-derived function names and FIFO framing.
+            let exports = self.entries.take().unwrap_or_else(|| {
                 let plan = registrar(&self.registrar);
                 let targets = triggers
                     .iter()
@@ -1047,14 +1060,14 @@ mod managed_host {
                         (program.parse::<u64>().ok()? == id.0).then(|| function.to_owned())
                     })
                 });
-                targets.chain(blocks).collect()
-            };
-            for function in functions {
-                let entry = Entry {
-                    access: Access::Concurrent(NonZeroUsize::new(4).expect("4 is not zero")),
-                    default: Policy::Ordered,
-                    rights: Rights::ALL,
-                };
+                targets.chain(blocks).collect::<BTreeSet<_>>().into_iter()
+                    .map(|name| (name, Entry {
+                        access: Access::Concurrent(limits().concurrency),
+                        default: Policy::Ordered,
+                        rights: Rights::ALL,
+                    })).collect()
+            });
+            for (function, entry) in exports {
                 if host.kernel_mut().export(id.0, &function, entry).is_none() {
                     self.state
                         .fail(format!("managed program {} cannot export `{function}`", id.0));

@@ -2139,31 +2139,50 @@ fn independent_managed_workers_finish_separate_rounds() {
 #[test]
 #[ignore = "real CLI, local headless capture and two reviewed workers"]
 fn managed_cli_relays_a_restricted_latest_frame() {
-    cli_relay(true, false);
+    cli_relay(true, false, false);
 }
 
 #[cfg(windows)]
 #[test]
 #[ignore = "real CLI without a relay grant"]
 fn managed_cli_refuses_unlisted_relay() {
-    cli_relay(false, false);
+    cli_relay(false, false, false);
 }
 
 #[cfg(windows)]
 #[test]
 #[ignore = "real CLI with an overlapping ROI in another worker"]
 fn managed_cli_partitions_across_worker_boundaries() {
-    cli_relay(true, true);
+    cli_relay(true, true, false);
 }
 
 #[cfg(windows)]
-fn cli_relay(authorized: bool, tiled: bool) {
+#[test]
+#[ignore = "real CLI with CALL1 entries, ROI2 and terminal forwarding"]
+fn managed_named_entries_tagged_roi_relay() {
+    cli_relay(true, true, true);
+}
+
+#[cfg(windows)]
+fn cli_relay(authorized: bool, tiled: bool, tagged: bool) {
     const WORKER: &str = r#"
 use std::io::{self, BufRead};
 use crate::hrt_roi::*;
 fn main() {
     println!("ready");
     for line in io::stdin().lock().lines().map_while(Result::ok) {
+        let line = if TAGGED {
+            let mut fields = line.splitn(4, ' ');
+            assert_eq!(fields.next(), Some("CALL1"));
+            let number: u64 = fields.next().unwrap().parse().unwrap();
+            let function = fields.next().unwrap();
+            let payload = fields.next().unwrap();
+            assert_eq!(function, if payload.starts_with("ROI2 ") { "predict" } else { "reset" });
+            print!("CALL1 {number} ");
+            payload
+        } else {
+            line.as_str()
+        };
         if line.starts_with("ROI2 ") {
             let f:Vec<_> = line.splitn(19,' ').collect();
             assert_eq!(f[1],"2");
@@ -2208,7 +2227,7 @@ fn main() {
 "#;
     let dir = TempDir::new(if authorized { "cli-relay" } else { "cli-denied" });
     let mut config = base_config(&dir);
-    let file = dir.write("worker.rs", &format!("const TILED: bool = {tiled};\n{WORKER}"));
+    let file = dir.write("worker.rs", &format!("const TILED: bool = {tiled}; const TAGGED: bool = {tagged};\n{WORKER}"));
     config["programs"] = managed_config(&dir, &file);
     let m = &mut config["programs"]["managed"];
     m["max_workers"] = json!(2);
@@ -2232,6 +2251,17 @@ fn main() {
     if tiled {
         receiver["capture"] = sender["capture"].clone();
         receiver["capture"]["feeds"][0]["roi"]["w"] = json!(8);
+    }
+    if tagged {
+        sender["target"]["program"]["function"] = json!("predict");
+        receiver["target"]["program"]["function"] = json!("reset");
+        receiver["target"]["policy"] = json!("ordered");
+        m["submissions"][0]["entries"] = json!([{
+            "name":"predict", "concurrency":2, "rights":sender["rights"]
+        }]);
+        m["submissions"][1]["entries"] = json!([{
+            "name":"reset", "exclusive":true, "rights":receiver["rights"]
+        }]);
     }
     config["triggers"] = json!([sender,receiver,capture_trigger()]);
     let path = config_path(&dir, &config);

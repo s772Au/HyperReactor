@@ -553,12 +553,54 @@ impl Default for ManagedConfig {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ManagedSubmission {
+    /// A closed list opts this submission into CALL1. Omission preserves FIFO.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entries: Option<Vec<ManagedEntry>>,
     /// Single-file source. A relative path resolves against the config file.
     pub source: String,
     /// `rust` or `cpp`.
     pub language: String,
     /// Only `trusted` is deployable; `untrusted` is refused (DR-15).
     pub trust: TrustLevel,
+}
+
+/// A host-reviewed entry ceiling. Only the Trigger grants actual rights.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ManagedEntry {
+    pub name: String,
+    pub rights: Vec<String>,
+    #[serde(default)]
+    pub exclusive: bool,
+    #[serde(default)]
+    pub concurrency: usize,
+}
+
+impl ManagedEntry {
+    pub fn resolve(&self) -> Result<crate::entries::Entry, &'static str> {
+        use crate::entries::{Access, Entry};
+        if !is_identifier(&self.name) {
+            return Err("invalid managed entry name");
+        }
+        let access = match (self.exclusive, self.concurrency) {
+            (true, 0) => Access::Exclusive,
+            (false, n @ 1..=4) => Access::Concurrent(n.try_into().expect("positive")),
+            _ => return Err("use exclusive=true or concurrency between 1 and 4"),
+        };
+        let mut rights = Rights::default();
+        for name in &self.rights {
+            let (_, bit) = RIGHT_NAMES.iter().find(|(known, _)| known == name)
+                .ok_or("unknown managed entry right")?;
+            if rights.contains(*bit) {
+                return Err("duplicate managed entry right");
+            }
+            rights = rights | *bit;
+        }
+        if !rights.contains(Rights::FIRE | Rights::RUN) {
+            return Err("managed entries require fire and run");
+        }
+        Ok(Entry { access, rights, default: crate::programs::Policy::Ordered })
+    }
 }
 
 /// Trust level of a managed submission.
@@ -1392,6 +1434,11 @@ pub static FIELDS: &[FieldDoc] = &[
     field("programs.managed.runtime", Kind::String, "\"trusted_low_integrity\"", "运行隔离：`app_container` 或 `trusted_low_integrity`"),
     field("programs.managed.max_workers", Kind::Uint, "1", "宿主允许独立部署的工作进程数上限"),
     field("programs.managed.submissions", Kind::Array, "[]", "每项独立部署一个工作进程，按数组顺序分配程序 ID"),
+    field("programs.managed.submissions[].entries", Kind::Array, "—", "显式入口表，启用 CALL1。省略时沿用旧协议"),
+    field("programs.managed.submissions[].entries[].name", Kind::String, "—", "唯一函数名"),
+    field("programs.managed.submissions[].entries[].rights", Kind::StringArray, "—", "入口权限上限，必须包含 fire 和 run"),
+    field("programs.managed.submissions[].entries[].exclusive", Kind::Bool, "false", "独占整个程序实例"),
+    field("programs.managed.submissions[].entries[].concurrency", Kind::Uint, "0", "非独占入口并发上限 1 到 4，独占时为 0"),
     field("programs.managed.submissions[].source", Kind::String, "—", "单文件源码路径；相对路径以配置文件所在目录为基准"),
     field("programs.managed.submissions[].language", Kind::String, "—", "源码语言：`rust` 或 `cpp`"),
     field("programs.managed.submissions[].trust", Kind::String, "—", "信任级别：只有 `trusted` 可部署，`untrusted` 一律拒绝"),
@@ -1667,7 +1714,7 @@ fn grant_rights(name: &str) -> Option<Vec<Right>> {
 }
 
 /// Whether this host runs `function` of program `id`, and why not.
-fn check_program_entry(id: u64, function: &str, programs: &ResolvedPrograms) -> Result<(), String> {
+fn check_program_entry(id: u64, function: &str, programs: &ResolvedPrograms, managed: Option<&ManagedConfig>) -> Result<(), String> {
     if id == KERNEL_ID {
         return match Builtin::ALL.iter().find(|builtin| builtin.name() == function) {
             Some(_) => Ok(()),
@@ -1680,7 +1727,13 @@ fn check_program_entry(id: u64, function: &str, programs: &ResolvedPrograms) -> 
             }
         };
     }
-    if programs.managed.contains_key(&id) {
+    if let Some(&index) = programs.managed.get(&id) {
+        if let Some(entries) = managed.and_then(|m| m.submissions.get(index))
+            .and_then(|s| s.entries.as_ref())
+        {
+            return entries.iter().any(|e| e.name == function).then_some(())
+                .ok_or_else(|| format!("undeclared managed entry `{function}`"));
+        }
         // The host declares on the managed version the functions its Triggers
         // name, so any identifier is a function the worker may serve.
         return if is_identifier(function) {
@@ -2385,6 +2438,20 @@ impl HostConfig {
                         format!("unsupported language `{}`; use `rust` or `cpp`", submission.language),
                     ));
                 }
+                if let Some(entries) = &submission.entries {
+                    let mut seen = BTreeSet::new();
+                    if entries.is_empty() {
+                        errors.push(ConfigError::new(format!("{path}.entries"), "entry list cannot be empty"));
+                    }
+                    for (i, entry) in entries.iter().enumerate() {
+                        if !seen.insert(&entry.name) {
+                            errors.push(ConfigError::new(format!("{path}.entries[{i}].name"), "duplicate entry"));
+                        }
+                        if let Err(why) = entry.resolve() {
+                            errors.push(ConfigError::new(format!("{path}.entries[{i}]"), why));
+                        }
+                    }
+                }
                 if submission.source.trim().is_empty() {
                     errors.push(ConfigError::new(format!("{path}.source"), "the source file must be named"));
                 }
@@ -2946,7 +3013,7 @@ impl HostConfig {
                             format!("the Kernel Program entry `{}` needs the right it names", builtin.name()),
                         ));
                     }
-                    if let Err(why) = check_program_entry(program.id, &program.function, programs) {
+                    if let Err(why) = check_program_entry(program.id, &program.function, programs, self.programs.managed.as_ref()) {
                         let leaf = if why.starts_with("program ") {
                             "target.program.id"
                         } else {
@@ -2955,6 +3022,20 @@ impl HostConfig {
                         errors.push(ConfigError::new(format!("{base}.{leaf}"), why));
                     } else if programs.managed.contains_key(&program.id) {
                         managed = true;
+                        if let Some(entry) = self.programs.managed.as_ref()
+                            .and_then(|m| m.submissions[programs.managed[&program.id]].entries.as_ref())
+                            .and_then(|entries| entries.iter().find(|e| e.name == program.function))
+                            .and_then(|e| e.resolve().ok())
+                        {
+                            if !entry.rights.contains(draft.rights) {
+                                errors.push(ConfigError::new(format!("{base}.rights"), "Trigger exceeds entry rights"));
+                            }
+                            if entry.access == crate::entries::Access::Exclusive
+                                && config.target.policy == contract::config::Policy::Parallel
+                            {
+                                errors.push(ConfigError::new(format!("{base}.target.policy"), "parallel conflicts with exclusive entry"));
+                            }
+                        }
                         *managed_bound.entry(program.id).or_default() += 1;
                         if config.target.exclusive_instance {
                             managed_exclusive.push((program.id, draft.index));
@@ -3104,7 +3185,7 @@ impl HostConfig {
                         .and_then(|(id, function)| Some((id.parse::<u64>().ok()?, function)));
                     match parsed {
                         Some((id, function)) => {
-                            if let Err(why) = check_program_entry(id, function, programs) {
+                            if let Err(why) = check_program_entry(id, function, programs, self.programs.managed.as_ref()) {
                                 errors.push(ConfigError::new(path, why));
                             }
                         }
@@ -3511,6 +3592,40 @@ mod tests {
             "sql:bad",
             "sql program `bad` is invalid",
         );
+    }
+
+    #[test]
+    fn managed_named_entries_are_closed_and_do_not_elevate_triggers() {
+        use serde_json::json;
+        let valid = json!({
+            "programs":{"managed":{"id_base":100,"submissions":[{
+                "source":"a.rs","language":"rust","trust":"trusted","entries":[
+                    {"name":"predict","exclusive":false,"concurrency":2,"rights":["fire","run","renew"]},
+                    {"name":"reset","exclusive":true,"rights":["fire","run"]}
+                ]
+            }]}},
+            "triggers":[{"source":{"kind":"once","at_ms":0},"limits":{"max_fires":1},
+                "target":{"kind":"program","policy":"parallel","program":{"id":100,"function":"predict"}},
+                "rights":["fire","run"]}]
+        });
+        let plan = parse(&valid.to_string()).resolve(0).unwrap();
+        assert!(!plan.triggers[0].rights.contains(Rights::RENEW));
+        for (path, value) in [
+            ("/triggers/0/target/program/function", json!("unknown")),
+            ("/triggers/0/target/program/function", json!("reset")),
+            ("/triggers/0/rights", json!(["fire","run","view"])),
+            ("/programs/managed/submissions/0/entries", json!([])),
+            ("/programs/managed/submissions/0/entries/1/name", json!("predict")),
+            ("/programs/managed/submissions/0/entries/0/concurrency", json!(5)),
+            ("/programs/managed/submissions/0/entries/0/exclusive", json!(true)),
+            ("/programs/managed/submissions/0/entries/0/rights", json!(["fire","run","view","view"])),
+            ("/programs/managed/submissions/0/entries/0/rights", json!(["fire","run","unknown"])),
+            ("/programs/managed/submissions/0/entries/0/rights", json!(["fire"])),
+        ] {
+            let mut bad = valid.clone();
+            *bad.pointer_mut(path).unwrap() = value;
+            assert!(parse(&bad.to_string()).resolve(0).is_err(), "{path}");
+        }
     }
 
     #[test]

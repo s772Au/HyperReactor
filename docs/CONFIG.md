@@ -109,6 +109,11 @@ hr-host --config <path> [--headless|--headed] [--panel-port N] [--self-test]
 | `programs.managed.runtime` | string | `"trusted_low_integrity"` | 运行隔离：`app_container` 或 `trusted_low_integrity` |
 | `programs.managed.max_workers` | uint | `1` | 宿主允许独立部署的工作进程数上限 |
 | `programs.managed.submissions` | array | `[]` | 每项独立部署一个工作进程，按数组顺序分配程序 ID |
+| `programs.managed.submissions[].entries` | array | `—` | 显式入口表，启用 CALL1。省略时沿用旧协议 |
+| `programs.managed.submissions[].entries[].name` | string | `—` | 唯一函数名 |
+| `programs.managed.submissions[].entries[].rights` | string[] | `—` | 入口权限上限，必须包含 fire 和 run |
+| `programs.managed.submissions[].entries[].exclusive` | bool | `false` | 独占整个程序实例 |
+| `programs.managed.submissions[].entries[].concurrency` | uint | `0` | 非独占入口并发上限 1 到 4，独占时为 0 |
 | `programs.managed.submissions[].source` | string | `—` | 单文件源码路径；相对路径以配置文件所在目录为基准 |
 | `programs.managed.submissions[].language` | string | `—` | 源码语言：`rust` 或 `cpp` |
 | `programs.managed.submissions[].trust` | string | `—` | 信任级别：只有 `trusted` 可部署，`untrusted` 一律拒绝 |
@@ -210,7 +215,8 @@ hr-host --config <path> [--headless|--headed] [--panel-port N] [--self-test]
 - `submissions` 至少一项，数量不得超过 max_workers（默认 1）。第 i 项从零开始编号，程序 ID 为 id_base + i。每项独立编译、启动和回收，独占约束只针对同一程序。提高上限会增加同时编译和运行的资源占用。`trust` 只能是 `trusted`；`untrusted` 一律拒绝，因为编译器没有沙箱。`language` 是 `rust` 或 `cpp`，源码必须是单文件、无依赖声明。
 - 例如两个进程分别绑定配置中的 T1、T2。设置 `"max_workers":2,"roi_protocol":true,"roi_relay":true,"roi_inputs":["T1"],"relay_grants":[{"from":"T1","to":"T2"}]`。这里的编号按配置顺序解析，异步编译完成顺序不影响目的地。宿主在双方注册后授予一次函数调用权。之后撤权不会因第三个程序注册而自动恢复。
 - T1 需有 VIEW、SIGNAL 和 DELEGATE_FRAME，且仅配置一个带显式 ROI 和 latest 窗口的 feed。预卷应发布原始帧，或发布与该区域完全一致的 1:1 JPEG。出队时取同场景且满足 max_age_ms 的最新一帧，缺帧、过期或无法完整裁出授权区域时取消该轮。已有上游帧时沿用上游授权。T2 使用名称为 `*` 的 signal 源，可不授予 VIEW。工作进程在 ROI 回执中写入 `FWD1 {"to":"T2","roi":[2,2,1,1],"args":42}` 即可请求转交一个像素。未列入 relay_grants 的 CLI 路线默认拒绝。
-- 提交后编译、哈希、启动与握手在部署器自己的线程上进行，宿主循环照常运行。版本就绪后宿主把它切入内核，按等待中的 Trigger 所写的 `target.program.function`（以及它们的 `input.blocks[].source` 里引用的 `program:<id>.<name>`）声明具名入口，再登记这些 Trigger。
+- 每项可用 `entries` 声明完整入口表并启用 [CALL1 协议](MANAGED.md#具名入口与并发回复)。具名入口按表中权限上限、并发数或整实例独占约束运行。配置权限不能超过入口上限，转委托需要另行授权。
+- 提交后编译、哈希、启动与握手在部署器自己的线程上进行，宿主循环照常运行。版本就绪后宿主把它切入内核。未配置 entries 时，宿主按等待中的 Trigger 所写的 `target.program.function`（以及它们的 `input.blocks[].source` 里引用的 `program:<id>.<name>`）声明具名入口，再登记这些 Trigger。
 - 多个 Trigger 可以共享同一个托管程序：每个 Trigger 按自己的 `target.policy`（`ordered`、`parallel` 或 `exclusive`）在内核队列里排队，由宿主用每次调用自己的事件引用精确对应回它的轮次；`latest` 仍被拒绝（被替换的调用没有可结算的轮次）。`target.exclusive_instance` 需要一个独占的操作系统 Job，因此声明它的托管 Trigger 必须独占该程序：同一托管程序绑定多个 Trigger 时配置在部署前拒绝这个组合。
 - 托管调用的宿主侧轮次期限取 `programs.call_timeout_ms`（0 时保留缺省的 30 秒）；部署器看门狗在配置了正数时取其加 1 秒，作为宿主未按期限取消时的兜底，0 时保留部署器默认的 5 秒。超期的调用由宿主取消（`round.aborted{reason:"deadline"}`，报告 `CallIsolated{reason:Cancelled}`）；隔离后仍不回复的挂死宽限保持默认 5 秒。独占实例被撤 RUN 后宿主持续泵部署器直到操作系统退出确认（`program.finished` 报告 `Terminated { exit_code: Some(..) }`），不会因轮次已经结束而停止观察。
 - 指向托管程序的 Trigger 在版本就绪之前不登记；就绪之前宿主就退出（例如 `--self-test` 到时）按运行期失败处理，退出码 1。部署失败（编译、启动、产物复核）同样处理。
