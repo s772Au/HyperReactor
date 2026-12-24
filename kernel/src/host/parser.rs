@@ -1501,13 +1501,27 @@ fn command_for_tool(name: &str, value: Value) -> Result<Command, ParseError> {
     if name == "trace" {
         return Ok(Command::Trace(value));
     }
-    // The `reply` tool's schema is any JSON value, and `edit` takes a JSON
-    // array of operations: neither can be wrapped into an object first.
+    // The `reply` tool's schema is any JSON value, so it cannot be wrapped into
+    // an object first.
     if name == "reply" {
         return Ok(Command::Reply { value });
     }
-    if name == "edit" && value.is_array() {
-        return parse_canonical("edit", value, None, None);
+    // The `edit` tool's schema carries the canonical operation array under the
+    // required single `ops` object property. Unwrap only that exact shape and
+    // run the same canonical validation. The legacy raw-array function
+    // arguments and the explicit `{"edit":[...]}` command wrapper remain
+    // unchanged; extra keys and malformed `ops` are not normalized here.
+    if name == "edit" {
+        if value.is_array() {
+            return parse_canonical("edit", value, None, None);
+        }
+        if let Some(ops) = value
+            .as_object()
+            .filter(|object| object.len() == 1)
+            .and_then(|object| object.get("ops"))
+        {
+            return parse_canonical("edit", ops.clone(), None, None);
+        }
     }
     let obj = object(&value)?;
     // The define tool also carries the versioned publication shape:

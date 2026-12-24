@@ -615,6 +615,43 @@ fn model_entry_keep_and_edit_create_new_nodes_and_the_next_round_reads_them() {
     assert!(!fourth.contains("\"alpha\""), "the replaced item is gone from the next prefix");
     assert!(world.refusals().is_empty(), "no edit was refused");
 }
+
+#[test]
+fn function_tool_edit_object_ops_publishes_keep_like_the_legacy_array() {
+    // Phase32: the Functions edit tool now advertises an argument object with
+    // required `ops`. Host must unwrap that exact shape for execution without
+    // changing the canonical Edit value or the legacy raw-array callers.
+    let scripts = vec![
+        vec![TransportEvent::TextDelta("alpha".to_owned()), completed()],
+        vec![
+            call("c1", "edit", r#"{"ops":[{"Keep":2}]}"#),
+            completed(),
+        ],
+    ];
+    let mut world = World::new(HostConfig::default(), scripts, ProgramRegistry::new());
+    let handle = world.register(0, text_trigger("m"));
+    world.deliver("m");
+    world.settle();
+    assert!(world.refusals().is_empty(), "the first round committed no edit");
+    let first = world.host.archive().head(Some(handle)).expect("the first commit is visible");
+
+    world.deliver("m");
+    world.settle();
+    let edited = world.host.archive_mut().drain_events();
+    assert_eq!(edited.len(), 1, "the object-shaped edit call published one node; refusals={:?}", world.refusals());
+    let keep_node = match edited[0] {
+        hyperreactor_kernel::archive_host::ArchiveEvent::Edited { node, .. } => node,
+    };
+    let head = world.host.archive().head(Some(handle)).unwrap();
+    {
+        let archive = world.host.harness_mut().archive_mut().expect("harness archive");
+        let keep = archive.node(keep_node).unwrap().unwrap();
+        assert_eq!(keep.edited_from, Some(first), "Keep edited the first commit");
+        assert_eq!(archive.node(head).unwrap().unwrap().parent, Some(keep_node));
+        assert_eq!(archive.load(keep_node).unwrap().items().count(), 2);
+    }
+    assert!(world.refusals().is_empty(), "the Host executed edit without a tool refusal");
+}
 #[test]
 fn model_entry_delete_and_two_edits_in_one_round_are_ordered_and_immutable() {
     let scripts = vec![
