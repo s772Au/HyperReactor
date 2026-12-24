@@ -130,6 +130,9 @@ pub fn turn_prefix(turn: &Turn) -> Option<Arc<CachePoint>>
 
 `Writer` 是单写者、失败即停（`Unavailable`）：如果写入批次因锁冲突失败（例如 WAL 下另一连接持写锁导致 `save_batch` 先读后写升级立刻 `DatabaseBusy`），之后 `await_writes` 一直 `false`、查询一直 `not yet visible`，不会伪装成旧值。测试用慢插入触发器制造“写入进行中”，不抢写锁。
 
+**Phase19 本地候选：新宿主归档的 SQLite 页大小。** `ArchiveHost::open` 新建持久库与 `ArchiveHost::ephemeral` 新建宿主临时库时，在首个 schema 前设置 `PRAGMA page_size=32768`（32 KiB）；`Archive::open` / `Archive::open_temporary` 低层入口和 `ArchiveHost::ephemeral_limited` 测试夹具保留 SQLite 默认 4 KiB，因此以页计数的上限/回滚夹具字节语义不变。SQLite 对已有非空数据库忽略该 pragma，旧持久归档继续使用原有页大小，无需迁移、不改 schema、节点 ID、事务顺序、WAL/同步级别或恢复逻辑；只是新库使用更大的 B-tree/overflow 页，减少首个约4.78 MiB 图像历史 payload 的溢出页和 WAL 账本开销。ad42302 + 临时 Phase17 cache 的零间隔 N1000 ABBA2 实测（每模式2 baseline+2 candidate，各2000行全committed）：ephemeral 32 KiB 新库 mean 429.44→332.38µs（−22.6%）、P99.9 4.091→1.608ms、极端 max 95.433→3.657ms；持久新库 mean 395.98→289.87µs（−26.8%）、P99.9 7.715→1.273ms、max 107.986→3.358ms（新库文件5,025,792→5,636,096B，页面仍32 KiB）；不改 `WRITE_QUEUE=256` / `WRITER_BATCH=32` / 同步设置。旧4 KiB库保持旧页大小，收益仅适用于新库；已打开旧库不会自动迁移。
+
+
 `await_writes` 的单槽与并发边界见 §7 和 §10.2。
 
 ## 4. 错误分类
