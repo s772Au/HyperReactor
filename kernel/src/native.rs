@@ -493,10 +493,48 @@ mod win {
         path.as_os_str().encode_wide().chain([0]).collect()
     }
 
+    /// A restricted host may inherit the required label without permission
+    /// to rewrite it. Accept only the complete label, including propagation
+    /// to both files and directories. Unknown forms take the normal set path.
+    pub(super) fn has_build_label(path: &Path) -> bool {
+        let mut sd: PSECURITY_DESCRIPTOR = null_mut();
+        let mut text = null_mut();
+        let mut len = 0;
+        // SAFETY: the path is terminated. Both outputs are LocalAlloc buffers.
+        // The successful conversion supplies the UTF-16 allocation length,
+        // including its terminator. No reference survives LocalFree.
+        unsafe {
+            if GetNamedSecurityInfoW(
+                wide_path(path).as_ptr(), SE_FILE_OBJECT, LABEL_SECURITY_INFORMATION,
+                null_mut(), null_mut(), null_mut(), null_mut(), &mut sd,
+            ) != 0 {
+                return false;
+            }
+            let converted = ConvertSecurityDescriptorToStringSecurityDescriptorW(
+                sd, SDDL_REVISION_1, LABEL_SECURITY_INFORMATION, &mut text, &mut len,
+            );
+            LocalFree(sd);
+            if converted == 0 || text.is_null() {
+                return false;
+            }
+            let value = String::from_utf16_lossy(std::slice::from_raw_parts(text, len as usize));
+            LocalFree(text.cast());
+            let label = value.trim_end_matches('\0');
+            let ace = label.strip_prefix("S:AI").or_else(|| label.strip_prefix("S:"));
+            matches!(ace, Some(
+                "(ML;OICI;NW;;;LW)" | "(ML;OICIID;NW;;;LW)"
+                | "(ML;OICI;NW;;;S-1-16-4096)" | "(ML;OICIID;NW;;;S-1-16-4096)"
+            ))
+        }
+    }
+
     /// Mark one host-owned disposable build directory with an inheritable Low
     /// mandatory label. Only this directory (and objects created inside it) is
     /// relaxed for the Low-IL confined compiler; parent/root/TEMP are untouched.
     pub(super) fn label_low_mandatory(path: &Path) -> io::Result<()> {
+        if has_build_label(path) {
+            return Ok(());
+        }
         let target = wide_path(path);
         let sddl = wide("S:(ML;OICI;NW;;;LW)");
         // SAFETY: every pointer is valid for the duration of the call. The
@@ -1104,6 +1142,7 @@ mod low_label_tests {
         std::fs::create_dir_all(&staging).unwrap();
         let base_before = labels(&base);
         label_low_mandatory(&staging).unwrap();
+        assert!(super::win::has_build_label(&staging));
         let marked = labels(&staging);
         assert!(
             marked.contains("Low Mandatory Level"),
@@ -1113,6 +1152,8 @@ mod low_label_tests {
         std::fs::write(&child, b"reviewed build input").unwrap();
         let sub = staging.join("subdir");
         std::fs::create_dir(&sub).unwrap();
+        assert!(super::win::has_build_label(&sub));
+        assert!(!super::win::has_build_label(&child));
         for path in [&child, &sub] {
             let text = labels(path);
             assert!(

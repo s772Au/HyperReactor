@@ -94,6 +94,8 @@ Job 对象带 `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`：超时、取消、宿主崩
 
 ### Windows 受限编译目录的 Low mandatory label
 
+如果宿主新建的目录已从父目录继承完全匹配的 Low 标签（文件和目录均继承，禁止向上写入），宿主会保留该标签，避免重复写入安全描述符。仅存在 Low 标签而缺少继承标志并不足够。读取失败或标签不匹配时仍须成功设置标签才能继续。该检查只用于原本需要设置标签的新建目录。
+
 Windows 普通用户 `%TEMP%` 与普通部署根目录默认是 Medium 完整性标签。低完整性受限 rustc 受 mandatory no-write-up 约束，不能在未降标签的 Medium 目录创建临时文件。正式路径因此**只在目录确由宿主/本次调用实际新建时**用 `SetNamedSecurityInfoW(LABEL_SECURITY_INFORMATION)` 设置可继承的 Low mandatory label（SDDL `S:(ML;OICI;NW;;;LW)`）：`Deployer` 在 `Ownership::create` 成功新建自己的 fresh staging 后、写源码/启动编译器前只对该 staging 设 Low label；`native::compile_confined` / `prepare_staging` 只在 `create_dir` 返回新建成功时标它刚建的 staging（`prepare_trusted` 用此路径新建 build 目录）。成功编译出产物后，`TrustedLowIntegrity` 路径宿主新建自己的 `v<id>` 版本目录并在移入 `worker.exe` 前对其设置同样的标签（`AppContainer` 版本目录不改标签；其 fresh staging 仍标 Low 供同一低完整性受限编译器写入）。**caller 预存/已存在的目录（`AlreadyExists`）绝不被自动标标签，也不修改其已有内容或父目录；其原有访问条件保持不变，低完整性编译器可能因不可写而 fail-closed（不提供非受限 fallback）。** SDDL/安全描述符转换或设置失败都按构建失败处理，不继续启动编译器、不静默忽略。
 
 - 只标记宿主/本次调用**实际新建**的一次性构建目录；**绝不标记 caller 已存在的目录（含其已有marker/内容/父目录），不修改父目录、部署 root 或用户 TEMP 的标签，不改 DACL/owner，也不放宽编译器的低完整性受限令牌与 Job 约束，没有非受控编译 fallback**。新轻量回归验证 existing dir + marker + parent labels 调用 `prepare_staging`/public `compile_confined` 前后不变（允许编译失败但标签不变）；fresh staging 由 `Deployer` 自己标且继承到子文件。
