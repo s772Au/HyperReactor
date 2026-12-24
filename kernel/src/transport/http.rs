@@ -38,6 +38,121 @@ use std::{
 const MAX_DETAIL_CHARS: usize = 200;
 const WAIT_SLICE: Duration = Duration::from_millis(5);
 
+/// An immutable encoded request body, cheap to clone and shared only within
+/// one transport's bounded encoded-body cache. It deliberately contains no
+/// URL, authorization header or credential; every HttpRequest composes those
+/// fields fresh. `Arc<String>` moves the freshly encoded String onto the
+/// shared allocation without copying its multi-megabyte payload.
+#[derive(Clone, PartialEq, Eq)]
+pub struct HttpBody(Arc<String>);
+
+impl HttpBody {
+    pub(crate) fn new(body: String) -> Self {
+        Self(Arc::new(body))
+    }
+
+    pub fn as_str(&self) -> &str {
+        self.0.as_str()
+    }
+
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
+impl From<String> for HttpBody {
+    fn from(body: String) -> Self {
+        Self::new(body)
+    }
+}
+
+impl From<&str> for HttpBody {
+    fn from(body: &str) -> Self {
+        Self::new(body.to_owned())
+    }
+}
+
+impl std::ops::Deref for HttpBody {
+    type Target = str;
+
+    fn deref(&self) -> &str {
+        self.as_str()
+    }
+}
+
+impl AsRef<str> for HttpBody {
+    fn as_ref(&self) -> &str {
+        self.as_str()
+    }
+}
+
+impl fmt::Display for HttpBody {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl fmt::Debug for HttpBody {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("HttpBody").field(&self.len()).finish()
+    }
+}
+
+const ENCODED_BODY_CACHE_CAPACITY: usize = 1;
+
+/// Exact cache key: the complete ModelRequest plus every shared slot's
+/// position and weak immutable-origin identity. Equality is never a hash and
+/// never compares URL bytes: the live Arc identity proves the same prepared
+/// block + index, while the request equality covers every other field
+/// (model/provider/input/tools/instructions/effort/order/detail/etc.).
+struct BodyCacheKey {
+    request: ModelRequest,
+    slots: super::dispatch::ImageSlotsKey,
+}
+
+impl BodyCacheKey {
+    fn matches(&self, request: &ModelRequest, slots: &super::dispatch::ImageSlotsKey) -> bool {
+        self.request == *request && self.slots.matches(slots)
+    }
+}
+
+/// Bounded FIFO of encoded bodies, private to one HttpTransport (shared by its
+/// clones/workers). Only an immutable body is retained; the key's slot origins
+/// are Weak so an entry never prolongs prepared-image lifetime. At most one
+/// body is retained. The cache stores no credentials/headers.
+struct EncodedBodyCache {
+    entries: Mutex<Vec<(BodyCacheKey, HttpBody)>>,
+}
+
+impl EncodedBodyCache {
+    fn new() -> Self {
+        Self { entries: Mutex::new(Vec::new()) }
+    }
+
+    fn lookup(&self, request: &ModelRequest, slots: &super::dispatch::ImageSlotsKey) -> Option<HttpBody> {
+        let entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
+        entries
+            .iter()
+            .find(|(key, _)| key.matches(request, slots))
+            .map(|(_, body)| body.clone())
+    }
+
+    fn insert(&self, request: ModelRequest, slots: super::dispatch::ImageSlotsKey, body: HttpBody) {
+        let mut entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
+        // A fresh miss always replaces its slot rather than retaining two
+        // equal bodies; capacity is one bounded recent encoded body.
+        entries.retain(|(key, _)| !key.matches(&request, &slots));
+        entries.push((BodyCacheKey { request, slots }, body));
+        while entries.len() > ENCODED_BODY_CACHE_CAPACITY {
+            entries.remove(0);
+        }
+    }
+}
+
 /// One POST to the Responses endpoint.
 #[derive(Clone, PartialEq, Eq)]
 pub struct HttpRequest {
@@ -45,8 +160,8 @@ pub struct HttpRequest {
     /// Complete `Authorization` header value.
     pub authorization: String,
     pub accept: Option<String>,
-    /// JSON request body.
-    pub body: String,
+    /// JSON request body, immutable and cheap to clone.
+    pub body: HttpBody,
 }
 
 impl HttpRequest {
@@ -55,15 +170,22 @@ impl HttpRequest {
         authorization: &Secret,
         body: Body<'_>,
     ) -> Result<Self, HttpFailure> {
-        Ok(Self {
+        let encoded = HttpBody::new(
+            super::dispatch::encode(&body)
+                .map_err(|_| HttpFailure::other("cannot encode request"))?,
+        );
+        Ok(Self::from_encoded(provider, authorization, encoded))
+    }
+
+    fn from_encoded(provider: &ProviderConfig, authorization: &Secret, body: HttpBody) -> Self {
+        Self {
             url: provider.endpoint.clone(),
             authorization: authorization.expose().to_owned(),
             accept: provider
                 .accept_event_stream
                 .then(|| "text/event-stream".to_owned()),
-            body: super::dispatch::encode(&body)
-                .map_err(|_| HttpFailure::other("cannot encode request"))?,
-        })
+            body,
+        }
     }
 }
 
@@ -408,6 +530,7 @@ pub struct HttpTransport {
     authorization: Secret,
     lanes: Arc<Lanes>,
     options: PumpOptions,
+    bodies: Arc<EncodedBodyCache>,
 }
 
 impl HttpTransport {
@@ -430,6 +553,7 @@ impl HttpTransport {
                 counters: Counters::default(),
             }),
             options: PumpOptions::default(),
+            bodies: Arc::new(EncodedBodyCache::new()),
         }
     }
 
@@ -581,6 +705,7 @@ impl ModelTransport for HttpTransport {
             authorization: self.authorization.clone(),
             lanes: self.lanes.clone(),
             options: self.options,
+            bodies: self.bodies.clone(),
         };
         let acknowledged = cancel.clone();
         let worker_sink = sink.clone();
@@ -606,9 +731,29 @@ struct Worker {
     authorization: Secret,
     lanes: Arc<Lanes>,
     options: PumpOptions,
+    bodies: Arc<EncodedBodyCache>,
 }
 
 impl Worker {
+    /// Reuse the immutable encoded body only for an exactly equal certified
+    /// shared-slot dispatch. Misses run the original safe typed encoder.
+    fn encoded_body(&self, request: &DispatchRequest, body: &Body<'_>) -> Result<HttpBody, HttpFailure> {
+        let slots = request.images.cache_key();
+        if let Some(key) = slots.as_ref()
+            && let Some(body) = self.bodies.lookup(&request.request, key)
+        {
+            return Ok(body);
+        }
+        let encoded = HttpBody::new(
+            super::dispatch::encode(body)
+                .map_err(|_| HttpFailure::other("cannot encode request"))?,
+        );
+        if let Some(slots) = slots {
+            self.bodies.insert(request.request.clone(), slots, encoded.clone());
+        }
+        Ok(encoded)
+    }
+
     fn run(self, request: DispatchRequest, cancel: CancelToken, sink: EventSink) {
         let counters = &self.lanes.counters;
         Counters::bump(&counters.requests);
@@ -648,7 +793,10 @@ impl Worker {
         // before waiting for the server. Cancellation during encoding must
         // still prevent the backend from opening.
         body.input.images = Some(&request.images);
-        let post = HttpRequest::encode(&self.provider, &self.authorization, body);
+        let post = self
+            .encoded_body(&request, &body)
+            .map(|encoded| HttpRequest::from_encoded(&self.provider, &self.authorization, encoded));
+        drop(body);
         drop(request);
         let hook = self.arm(&lease, &cancel);
         let Some(hook) = hook else {
@@ -829,5 +977,379 @@ mod tests {
         std::thread::sleep(Duration::from_millis(20));
         token.cancel();
         assert_eq!(waiter.join().unwrap().err(), Some(AcquireError::Cancelled));
+    }
+}
+#[cfg(test)]
+mod body_cache_tests {
+    use super::*;
+    use crate::transport::{ImageSlots, OriginToken, PreparedImageUrl, build_body};
+    use serde_json::json;
+    use std::sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    };
+    use std::time::{Duration, Instant};
+
+    const WAIT: Duration = Duration::from_secs(10);
+    const SSE: &[u8] = b"event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\"}}\n\n";
+
+    fn test_provider(endpoint: &str) -> ProviderConfig {
+        ProviderConfig {
+            name: "record".into(),
+            endpoint: endpoint.into(),
+            ..ProviderConfig::deepseek_official()
+        }
+    }
+
+    fn wire(request: &ModelRequest) -> String {
+        serde_json::to_string(&build_body(&test_provider("offline"), request).unwrap()).unwrap()
+    }
+
+    struct TestSource { url: String }
+
+    struct TestPrepared { source: Arc<TestSource> }
+
+    impl AsRef<str> for TestPrepared {
+        fn as_ref(&self) -> &str { &self.source.url }
+    }
+
+    impl PreparedImageUrl for TestPrepared {
+        fn prepared_origin(&self) -> OriginToken {
+            let source: Arc<dyn std::any::Any + Send + Sync> = self.source.clone();
+            OriginToken::new(Arc::downgrade(&source), 0)
+        }
+    }
+
+    fn prepared_dispatch(
+        url: &str,
+        source: Arc<TestSource>,
+        detail: Option<&str>,
+    ) -> (DispatchRequest, ModelRequest) {
+        let mut part = json!({"type":"input_image","image_url":""});
+        if let Some(detail) = detail { part["detail"] = json!(detail); }
+        let request = ModelRequest::new(
+            "model",
+            "record",
+            vec![json!({"role":"user","content":[part]})],
+        );
+        let mut expected = request.clone();
+        expected.input[0]["content"][0]["image_url"] = json!(url);
+        let mut slots = ImageSlots::new(0);
+        slots.push_prepared(0, url.len(), TestPrepared { source });
+        (DispatchRequest::new(request, slots), expected)
+    }
+
+    fn plain_dispatch(url: &str) -> (DispatchRequest, ModelRequest) {
+        let request = ModelRequest::new(
+            "model",
+            "record",
+            vec![json!({"role":"user","content":[{"type":"input_image","image_url":""}]})],
+        );
+        let mut expected = request.clone();
+        expected.input[0]["content"][0]["image_url"] = json!(url);
+        let mut slots = ImageSlots::new(0);
+        slots.push(0, url.len(), url.to_owned());
+        (DispatchRequest::new(request, slots), expected)
+    }
+
+    #[derive(Clone, Default)]
+    struct Capture {
+        seen: Arc<Mutex<Vec<HttpRequest>>>,
+        opens: Arc<AtomicUsize>,
+    }
+
+    impl HttpBackend for Capture {
+        fn open(&self, req: &HttpRequest) -> Result<Box<dyn Read + 'static>, HttpFailure> {
+            self.opens.fetch_add(1, Ordering::SeqCst);
+            self.seen.lock().unwrap().push(req.clone());
+            Ok(Box::new(std::io::Cursor::new(SSE)))
+        }
+        fn interrupt(&self) {}
+    }
+
+    fn capture_transport(
+        endpoint: &str,
+        key: &str,
+    ) -> (HttpTransport, Capture) {
+        let capture = Capture::default();
+        let made = capture.clone();
+        let http = HttpTransport::with_backend(
+            test_provider(endpoint),
+            key,
+            Arc::new(move || Box::new(made.clone())),
+        );
+        (http, capture)
+    }
+
+    fn wait_seen(capture: &Capture, count: usize) {
+        let deadline = Instant::now() + WAIT;
+        loop {
+            if capture.seen.lock().unwrap().len() >= count { return; }
+            assert!(Instant::now() < deadline, "request did not reach backend");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    fn send(http: &HttpTransport, capture: &Capture, dispatch: DispatchRequest, count: usize) -> HttpRequest {
+        let (sink, events, _, _) = EventSink::new(|| {});
+        let cancel = CancelToken::new();
+        <HttpTransport as ModelTransport>::stream_dispatch(http, dispatch, cancel.clone(), sink);
+        wait_seen(capture, count);
+        assert!(cancel.wait_acknowledged(WAIT));
+        assert!(matches!(events.recv_timeout(WAIT).unwrap(), TransportEvent::Completed { .. }));
+        capture.seen.lock().unwrap()[count - 1].clone()
+    }
+
+    #[test]
+    fn exact_equal_certified_dispatch_reuses_one_immutable_body_and_matches_fresh_wire() {
+        let (http, capture) = capture_transport("offline", "key-A");
+        let url = format!("data:测试/😀,line\n\"quoted\"\\end{}", "A".repeat(4096));
+        let source = Arc::new(TestSource { url: url.clone() });
+        let (first, expected) = prepared_dispatch(&url, source.clone(), Some("high"));
+        let first = send(&http, &capture, first, 1);
+        assert_eq!(first.body.as_str(), wire(&expected));
+        assert_eq!(first.authorization, "Bearer key-A");
+        assert_eq!(first.url, "offline");
+        assert!(!first.body.contains("key-A"), "authorization never lives in the cached body");
+
+        let (second, expected2) = prepared_dispatch(&url, source.clone(), Some("high"));
+        assert_eq!(expected, expected2);
+        let second = send(&http, &capture, second, 2);
+        assert_eq!(second.body, first.body);
+        assert_eq!(second.body.as_str(), wire(&expected2));
+        assert!(Arc::ptr_eq(&second.body.0, &first.body.0), "exact equal dispatch reuses immutable body Arc");
+        assert_eq!(capture.opens.load(Ordering::SeqCst), 2, "backend still runs once per dispatch");
+        assert_eq!(format!("{:?}", second.body), format!("HttpBody({})", second.body.len()));
+        assert_eq!(second.body.len(), second.body.as_str().len());
+        assert_eq!(second.body.as_ref(), second.body.as_str());
+        assert_eq!(second.body.to_string(), second.body.as_str());
+        assert_eq!(second.body.clone(), second.body);
+    }
+
+    #[test]
+    fn any_request_or_dispatcher_change_misses_and_uses_fresh_encoded_body() {
+        let (http, capture) = capture_transport("offline", "key-A");
+        let url = "data:image/jpeg;base64,plainAAAA";
+        let source = Arc::new(TestSource { url: url.to_owned() });
+        let (base, base_expected) = prepared_dispatch(url, source.clone(), Some("high"));
+        let first = send(&http, &capture, base, 1);
+        assert_eq!(first.body.as_str(), wire(&base_expected));
+        let mut previous = first.body.clone();
+        let mut count = 1;
+
+        enum Change {
+            Model,
+            Instructions,
+            Tools,
+            ToolChoice,
+            Effort,
+            MaxOutput,
+            InputOrder,
+            Detail,
+            Bytes,
+            NewOrigin,
+        }
+        for change in [
+            Change::Model, Change::Instructions, Change::Tools, Change::ToolChoice,
+            Change::Effort, Change::MaxOutput, Change::InputOrder, Change::Detail,
+            Change::Bytes, Change::NewOrigin,
+        ] {
+            let (mut dispatch, mut expected) = prepared_dispatch(url, source.clone(), Some("high"));
+            let label = match change {
+                Change::Model => { dispatch.request.model = "model-2".into(); expected.model = "model-2".into(); "model" }
+                Change::Instructions => { dispatch.request.instructions = Some("instruction changed".into()); expected.instructions = dispatch.request.instructions.clone(); "instructions" }
+                Change::Tools => { let tools = Some(vec![json!({"type":"function","name":"changed"})]); dispatch.request.tools = tools.clone(); expected.tools = tools; "tools" }
+                Change::ToolChoice => { dispatch.request.tool_choice = Some("auto".into()); expected.tool_choice = dispatch.request.tool_choice.clone(); "tool_choice" }
+                Change::Effort => { dispatch.request.effort = Some("low".into()); expected.effort = dispatch.request.effort.clone(); "effort" }
+                Change::MaxOutput => { dispatch.request.max_output = Some(128); expected.max_output = Some(128); "max_output" }
+                Change::InputOrder => {
+                    let tail = json!({"role":"assistant","content":[{"type":"output_text","text":"previous"}]});
+                    dispatch.request.input.push(tail.clone());
+                    expected.input.push(tail);
+                    "input order/text"
+                }
+                Change::Detail => { dispatch.request.input[0]["content"][0]["detail"] = json!("low"); expected.input[0]["content"][0]["detail"] = json!("low"); "detail" }
+                Change::Bytes => { dispatch.images.bytes += 1; "slot bytes" }
+                Change::NewOrigin => {
+                    let other = Arc::new(TestSource { url: url.to_owned() });
+                    let (mut d2, _) = prepared_dispatch(url, other, Some("high"));
+                    d2.request = dispatch.request.clone();
+                    dispatch = d2;
+                    "different immutable origin block with equal URL"
+                }
+            };
+            let request = send(&http, &capture, dispatch, count + 1);
+            count += 1;
+            assert_eq!(request.body.as_str(), wire(&expected), "{label} must encode exact changed bytes");
+            assert!(!Arc::ptr_eq(&request.body.0, &previous.0), "{label} must miss and return a fresh owned body");
+            previous = request.body.clone();
+        }
+    }
+
+    #[test]
+    fn stale_or_reallocated_origin_never_hits_and_cache_does_not_prolong_images() {
+        let (http, capture) = capture_transport("offline", "key-A");
+        let url = "data:image/jpeg;base64,staleAAAA";
+        let old_body;
+        let weak;
+        {
+            let source = Arc::new(TestSource { url: url.to_owned() });
+            weak = Arc::downgrade(&source);
+            let (dispatch, expected) = prepared_dispatch(url, source.clone(), Some("high"));
+            let req = send(&http, &capture, dispatch, 1);
+            assert_eq!(req.body.as_str(), wire(&expected));
+            old_body = req.body.clone();
+            assert_eq!(Arc::strong_count(&source), 1, "only the live source remains; cache holds Weak");
+        }
+        assert!(weak.upgrade().is_none(), "cache/request key must not keep the prepared image block alive");
+        // A new block may even get the same allocator address; old Weak is dead.
+        let new_source = Arc::new(TestSource { url: url.to_owned() });
+        let (dispatch2, expected2) = prepared_dispatch(url, new_source.clone(), Some("high"));
+        let req2 = send(&http, &capture, dispatch2, 2);
+        assert_eq!(req2.body.as_str(), wire(&expected2));
+        assert!(!Arc::ptr_eq(&req2.body.0, &old_body.0), "stale/reallocated origin must miss fresh");
+        assert!(weak.upgrade().is_none());
+    }
+
+    #[test]
+    fn no_image_plain_and_mixed_uncertified_slots_keep_fresh_paths() {
+        let (http, capture) = capture_transport("offline", "key-A");
+        let url = "data:image/jpeg;base64,plainAAAA";
+        let mut count = 0;
+        // Plain (uncertified) shared slot: never cached even with equal values.
+        let (plain1, expected1) = plain_dispatch(url);
+        let req1 = send(&http, &capture, plain1, { count += 1; count });
+        assert_eq!(req1.body.as_str(), wire(&expected1));
+        let (plain2, expected2) = plain_dispatch(url);
+        let req2 = send(&http, &capture, plain2, { count += 1; count });
+        assert_eq!(req2.body.as_str(), wire(&expected2));
+        assert!(!Arc::ptr_eq(&req1.body.0, &req2.body.0), "uncertified plain slot must encode fresh");
+        // Mixed certified + plain: cache key is None, both dispatches fresh.
+        let source = Arc::new(TestSource { url: url.to_owned() });
+        let make_mixed = || {
+            let content = vec![
+                json!({"type":"input_image","image_url":"","detail":"high"}),
+                json!({"type":"input_image","image_url":"","detail":"low"}),
+                json!({"type":"input_text","text":"tail"}),
+            ];
+            let request = ModelRequest::new("model", "record", vec![json!({"role":"user","content":content})]);
+            let mut expected = request.clone();
+            expected.input[0]["content"][0]["image_url"] = json!(url);
+            expected.input[0]["content"][1]["image_url"] = json!("data:image/png;base64,literalAAA");
+            let mut slots = ImageSlots::new(0);
+            slots.push_prepared(0, url.len(), TestPrepared { source: source.clone() });
+            slots.push(1, 31, "data:image/png;base64,literalAAA".to_owned());
+            (DispatchRequest::new(request, slots), expected)
+        };
+        let (m1, me1) = make_mixed();
+        let mr1 = send(&http, &capture, m1, { count += 1; count });
+        assert_eq!(mr1.body.as_str(), wire(&me1));
+        let (m2, me2) = make_mixed();
+        let mr2 = send(&http, &capture, m2, { count += 1; count });
+        assert_eq!(mr2.body.as_str(), wire(&me2));
+        assert!(!Arc::ptr_eq(&mr1.body.0, &mr2.body.0), "mixed uncertified slots must miss fresh");
+        // No-image (ordinary owned ModelRequest) path unchanged and fresh.
+        let request = ModelRequest::new("model", "record", vec![json!({"role":"user","content":[{"type":"input_text","text":"no images"}]})]);
+        let r1 = send(&http, &capture, DispatchRequest::from(request.clone()), { count += 1; count });
+        assert_eq!(r1.body.as_str(), wire(&request));
+        let r2 = send(&http, &capture, DispatchRequest::from(request.clone()), { count += 1; count });
+        assert_eq!(r2.body.as_str(), wire(&request));
+        assert!(!Arc::ptr_eq(&r1.body.0, &r2.body.0), "no-images path remains fresh ordinary serde encode");
+    }
+
+    #[test]
+    fn cloned_transport_shares_cache_but_authorization_and_endpoint_are_fresh_per_instance() {
+        let url = "data:image/jpeg;base64,sharedAAAA";
+        let source = Arc::new(TestSource { url: url.to_owned() });
+        let (a, cap_a) = capture_transport("https://a.invalid/", "key-A");
+        let (d1, expected) = prepared_dispatch(url, source.clone(), Some("high"));
+        let first = send(&a, &cap_a, d1, 1);
+        let (d2, _) = prepared_dispatch(url, source.clone(), Some("high"));
+        let cloned = a.clone();
+        let second = send(&cloned, &cap_a, d2, 2);
+        assert_eq!(second.body, first.body);
+        assert!(Arc::ptr_eq(&first.body.0, &second.body.0), "clones share the bounded body cache");
+        assert_eq!(first.authorization, "Bearer key-A");
+        assert_eq!(first.url, "https://a.invalid/");
+        assert!(!first.body.contains("key-A"));
+        assert_eq!(first.body.as_str(), wire(&expected));
+
+        let (b, cap_b) = capture_transport("https://b.invalid/", "key-B");
+        let (d3, _) = prepared_dispatch(url, source.clone(), Some("high"));
+        let other = send(&b, &cap_b, d3, 1);
+        assert_eq!(other.body, first.body, "identical request payload bytes");
+        assert!(!Arc::ptr_eq(&other.body.0, &first.body.0), "cache is per transport instance");
+        assert_eq!(other.authorization, "Bearer key-B");
+        assert_eq!(other.url, "https://b.invalid/");
+        assert!(!other.body.contains("key-B"));
+    }
+
+    #[test]
+    fn concurrent_equal_and_different_certified_dispatches_never_cross_contaminate() {
+        let (http, capture) = capture_transport("offline", "key-A");
+        let url_a = "data:image/jpeg;base64,concurrentAAAA";
+        let url_b = "data:image/jpeg;base64,otherBBBB";
+        let source_a = Arc::new(TestSource { url: url_a.to_owned() });
+        let source_b = Arc::new(TestSource { url: url_b.to_owned() });
+        let expected_a_outer = wire(&prepared_dispatch(url_a, source_a.clone(), Some("high")).1);
+        let expected_a = expected_a_outer.clone();
+        let expected_b_outer = wire(&prepared_dispatch(url_b, source_b.clone(), Some("high")).1);
+        let expected_b = expected_b_outer.clone();
+        let http_a = http.clone();
+        let http_b = http.clone();
+        let seen_a = capture.seen.clone();
+        let seen_b = capture.seen.clone();
+        let sa = source_a.clone();
+        let sb = source_b.clone();
+        let ta = std::thread::spawn(move || -> (HttpRequest, TransportEvent) {
+            let (dispatch, _) = prepared_dispatch(url_a, sa, Some("high"));
+            let (sink, events, _, _) = EventSink::new(|| {});
+            let cancel = CancelToken::new();
+            <HttpTransport as ModelTransport>::stream_dispatch(&http_a, dispatch, cancel.clone(), sink);
+            assert!(cancel.wait_acknowledged(WAIT));
+            let req = seen_a.lock().unwrap().iter().find(|r| r.body.as_str() == expected_a).cloned().expect("A reached backend");
+            (req, events.recv_timeout(WAIT).unwrap())
+        });
+        let tb = std::thread::spawn(move || -> (HttpRequest, TransportEvent) {
+            let (dispatch, _) = prepared_dispatch(url_b, sb, Some("high"));
+            let (sink, events, _, _) = EventSink::new(|| {});
+            let cancel = CancelToken::new();
+            <HttpTransport as ModelTransport>::stream_dispatch(&http_b, dispatch, cancel.clone(), sink);
+            assert!(cancel.wait_acknowledged(WAIT));
+            let req = seen_b.lock().unwrap().iter().find(|r| r.body.as_str() == expected_b).cloned().expect("B reached backend");
+            (req, events.recv_timeout(WAIT).unwrap())
+        });
+        let (ra, ea) = ta.join().unwrap();
+        let (rb, eb) = tb.join().unwrap();
+        assert!(matches!(ea, TransportEvent::Completed { .. }));
+        assert!(matches!(eb, TransportEvent::Completed { .. }));
+        assert_eq!(ra.body.as_str(), expected_a_outer);
+        assert_eq!(rb.body.as_str(), expected_b_outer);
+        assert_ne!(ra.body, rb.body);
+        assert_eq!(capture.seen.lock().unwrap().len(), 2);
+        assert_eq!(capture.opens.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn http_body_read_api_clone_eq_debug_len_and_borrowing_backends_work() {
+        let body = HttpBody::from("{\"a\":1}".to_owned());
+        let clone = body.clone();
+        assert_eq!(body, clone);
+        assert_eq!(body.as_str(), "{\"a\":1}");
+        assert_eq!(&*body, "{\"a\":1}");
+        assert_eq!(body.as_ref(), "{\"a\":1}");
+        assert_eq!(body.len(), 7);
+        assert!(!body.is_empty());
+        assert!(format!("{body:?}").contains("HttpBody"));
+        assert!(format!("{body:?}").contains('7'));
+        let request = HttpRequest { url: "offline".into(), authorization: "secret-token".into(), accept: Some("text/event-stream".into()), body };
+        let debug = format!("{request:?}");
+        assert!(debug.contains("<redacted>"));
+        assert!(!debug.contains("secret-token"));
+        assert!(!debug.contains("\\\"a\\\""));
+        assert!(serde_json::from_str::<serde_json::Value>(&request.body).is_ok());
+        assert_eq!(request.clone(), request);
+        // ureq/backend-facing read APIs use &str without moving the shared body.
+        assert!(request.body.as_str().starts_with('{'));
     }
 }

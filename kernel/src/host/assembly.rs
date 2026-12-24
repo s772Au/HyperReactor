@@ -1719,6 +1719,15 @@ impl AsRef<str> for ImageOrigin {
     }
 }
 
+impl crate::transport::PreparedImageUrl for ImageOrigin {
+    fn prepared_origin(&self) -> crate::transport::OriginToken {
+        // Weak identity only: the cache must never keep a prepared image
+        // block alive. `self.source` itself is held by the live dispatch.
+        let source: Arc<dyn std::any::Any + Send + Sync> = self.source.clone();
+        crate::transport::OriginToken::new(Arc::downgrade(&source), self.image_index)
+    }
+}
+
 impl SuffixPart {
     fn budget(&self) -> Part {
         match self {
@@ -1834,7 +1843,7 @@ fn suffix_item(parts: Vec<SuffixPart>, slots: &mut ImageSlots, shared_images: bo
             SuffixPart::Image { url, annotations, origin, .. } => {
                 let detail = origin.as_ref().and_then(|o| o.detail);
                 if shared_images && url.is_empty() && let Some(origin) = origin {
-                    slots.push(content.len(), origin.as_ref().len(), origin);
+                    slots.push_prepared(content.len(), origin.as_ref().len(), origin);
                 }
                 content.push(feed_image_part(url, detail));
                 if let Some(text) = annotation_text(&annotations) {
@@ -2331,6 +2340,42 @@ mod tests {
         assert!(!Arc::ptr_eq(&a, &b));
         assert_eq!(serde_json::to_string(a.as_ref()).unwrap(), serde_json::to_string(b.as_ref()).unwrap());
     }
+    #[test]
+    fn phase17_prepared_origin_token_is_weak_identity_of_same_arc_not_plain_url() {
+        use crate::transport::{OriginToken, PreparedImageUrl};
+        let image = || PreparedImage { url: "data:same-url".to_owned(), width: 1280, height: 720, pinned: true, captured_us: 1, annotations: Vec::new() };
+        let block = Arc::new(PreparedBlock {
+            feed: 1,
+            sample: PreparedSample::Images(vec![image()]),
+            prepared_us: 1,
+            generation: 1,
+        });
+        let origin = ImageOrigin { source: Arc::clone(&block), image_index: 0, detail: None };
+        let token: OriginToken = origin.prepared_origin();
+        let same_origin_token = origin.prepared_origin();
+        assert!(token.same(&same_origin_token), "same immutable prepared block + index certifies identity");
+
+        let other = Arc::new(PreparedBlock {
+            feed: 1,
+            sample: PreparedSample::Images(vec![image()]),
+            prepared_us: 1,
+            generation: 1,
+        });
+        let other_origin = ImageOrigin { source: Arc::clone(&other), image_index: 0, detail: None };
+        let other_token = other_origin.prepared_origin();
+        assert!(!token.same(&other_token), "equal URL from a distinct prepared block is never the same origin");
+
+        let weak = Arc::downgrade(&block);
+        drop(origin);
+        drop(same_origin_token);
+        drop(block);
+        assert!(weak.upgrade().is_none(), "origin tokens never keep the prepared image block alive");
+        assert!(!token.same(&token), "dead weak origin cannot match even itself");
+        drop(other_origin);
+        drop(other);
+        drop(other_token);
+    }
+
     #[test]
     #[ignore = "Phase12 profiling microbench: run explicitly with --ignored --nocapture"]
     fn phase12_microbench_materialize_owned_vs_shared() {

@@ -30,7 +30,7 @@ HTTP 和路由发送前还会检查工具策略。若 `send_tools=false`，请�
 
 ## 2. 请求形状
 
-`build_body(provider, request)` 供需要独立 JSON 值的调用方使用。它和正式 HTTP 请求都从 `checked_body` 取得同一份借用视图。宿主和路由预检只校验供应端、流式模式、模型、推理强度和输出上限，无须遍历图片、工具或历史。工作线程仍独立校验，获取 lane 后直接序列化，在等待响应前释放原请求。预热使用同一编码路径。没有引入跨轮缓存。
+`build_body(provider, request)` 供需要独立 JSON 值的调用方使用。它和正式 HTTP 请求都从 `checked_body` 取得同一份借用视图。宿主和路由预检只校验供应端、流式模式、模型、推理强度和输出上限，无须遍历图片、工具或历史。工作线程仍独立校验，获取 lane 后直接序列化，在等待响应前释放原请求。预热使用同一编码路径。**Phase20 本地候选（Phase17 编码体缓存 rebase 到当前 main）**为完全相同的共享槽 dispatch 引入有界（1条）不可变编码体复用；无图像/普通/字面量/混合非认证槽及任何不一致请求仍每次 fresh 编码。见 §2 末尾。“跨轮”这里仅指同一 transport 上多次 dispatch 的编码体，不是历史/供应商缓存。
 
 | 请求体字段 | 来源 | 说明 |
 |---|---|---|
@@ -78,6 +78,13 @@ HTTP 和路由发送前还会检查工具策略。若 `send_tools=false`，请�
 - 历史提交仍从本轮快照独立生成，临时视图的省略规则不变。历史前缀、图像采集、JPEG 编码、网络和供应商推理未因此免除开销。原 `bench_host` 的 M3 终点在自定义传输入口，不能用于推断 HTTP 序列化成本。
 
 回归见 `transport::dispatch::tests` 与 `tests/http_image_delivery.rs`。后者在 HTTP 编码前替换现场图像，验证字节预算、同 URL 不同标注、下一轮历史和替换后的新图。
+
+### 同请求不可变编码体复用（Phase20 本地候选，待审；Phase17 原型的 rebase）
+
+- `HttpRequest.body` 从 `String` 改为公开的只读 `HttpBody`（内部 `Arc<String>`，无额外拷贝：fresh `String` 直接移入 Arc）。`HttpBody` 保留 `Clone`、`PartialEq`、`Eq`、`Debug`、`Deref<Target=str>`、`AsRef<str>`、`as_str()`、`len()`、`is_empty()`、`Display`；`HttpRequest` 其余字段（URL、Authorization、Accept）每次依旧从 transport 当前配置 fresh 构造，缓存只存 body，绝不存凭据/头。`HttpBackend::open(&HttpRequest)` 仍只读借用。调用方构造 `HttpRequest` 若有 `String` body 需 `.into()`；读取 body 的 `.len()/as_str()/解引用` 不变。
+- **精确而非哈希的 key**：完整 `ModelRequest` 逐字段 `PartialEq`（model/provider/input/tools/tool_choice/instructions/effort/max_output/stream 及嵌套顺序/文本）＋每个共享槽的位置、`message/bytes`、以及 **immutable prepared origin identity**。只有 `ImageOrigin` 经 `PreparedImageUrl::prepared_origin()` 认证：`Weak<dyn Any + Send + Sync>` 指向原 `Arc<PreparedBlock>` + `image_index`；比较时双方 `Weak::upgrade()` 且 `Arc::ptr_eq`，要求同一活分配。缓存/键只存 Weak，不延长 prepared 图像块寿命；旧块释放后 Weak upgrade 失败，即使 allocator 在同址复用也不匹配。等 URL 的不同块/普通 `String` 槽、literal/empty/audio 槽、混合未认证槽都不缓存；无 `images` 的旧编码路径不变。
+- **容量/并发**：`EncodedBodyCache` 每 `HttpTransport` 私有、`Arc` 克隆共享，容量 **1**（FIFO替换）；命中只锁内比较返回 `HttpBody` clone（Arc 计数），miss 在锁外跑原安全 typed encoder fresh owned String 后生成新 `HttpBody` 并替换；并发相同 miss 可各自 fresh 编码（无 singleflight），不共享可变缓冲。命中不重新扫描4.78MB URL；wire字节与 fresh ordinary `build_body + serde_json` 逐byte相同。
+- **Phase20 验证/剩余风险：** 本候选是 Phase17 编码体缓存（原 fc71788 上的本地提交4542c97）在公共 stable 37c7299 的干净 rebase，保留当前main的PR54 archive背压deferral、external PR55–57 Managed ROI/framing与PR58新宿主32KiB页大小；缓存6个改动文件无冲突。Phase17早期在fc71788上曾因archive队列满abort而引出PR54；当前main已把满队列变为有界非阻塞defer/同轮一次重试，PR58又降低首个4.78MB历史payload的冷写入极尾。本轮重新测量见 `PHASE20-BODY-CACHE-REBASED`：最终候选与currentmain基线独立fresh二进制，零间隔N1000全部committed；不改变任何archive/Managed/framing/page-size代码。仍未解决/需审：公开`HttpRequest.body`类型改为`HttpBody`是breaking构造变更；容量1仅重用紧邻完全相等且全部共享槽certified的dispatch，miss可能付key/旧body替换成本；旧编码体存活至下一miss/transport drop（有界但不延长图像块）；合成awake不是生产SLA/全target证明，独立review与full-target/E1前不合入。
 
 ## 3. 事件表
 

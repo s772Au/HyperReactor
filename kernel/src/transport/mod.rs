@@ -20,7 +20,7 @@
 mod dispatch;
 #[doc(hidden)]
 pub use dispatch::DispatchRequest;
-pub(crate) use dispatch::ImageSlots;
+pub(crate) use dispatch::{ImageSlots, OriginToken, PreparedImageUrl};
 mod events;
 mod http;
 mod pump;
@@ -34,7 +34,7 @@ pub mod testing;
 
 pub use events::{MAPPED_EVENTS, MapStatus, ResponseMapper};
 pub use http::{
-    BackendFactory, HttpBackend, HttpFailure, HttpFailureKind, HttpRequest, HttpTransport,
+    BackendFactory, HttpBackend, HttpBody, HttpFailure, HttpFailureKind, HttpRequest, HttpTransport,
     LaneLimits, TransportStats,
 };
 pub use pump::{PumpOptions, PumpReport, StreamEnd, pump};

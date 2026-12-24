@@ -4,6 +4,10 @@
 use super::ModelRequest;
 use serde::Serialize;
 use serde_json::Value;
+use std::{
+    any::Any,
+    sync::{Arc, Weak},
+};
 
 /// Owned by one dispatch, with no public access to its incomplete JSON.
 /// The host only builds shared slots when the selected transport explicitly
@@ -17,12 +21,76 @@ pub struct DispatchRequest {
     pub(super) images: ImageSlots,
 }
 
+/// A prepared image URL that certifies an immutable owning block for
+/// sharing an already-encoded HTTP body. Only host assembly's prepared-image
+/// origin implements this; plain/literal URLs never enter the cache.
+pub(crate) trait PreparedImageUrl: AsRef<str> + Send + Sync + 'static {
+    /// Weak identity of the owning immutable snapshot plus the image index.
+    /// Creating this token never keeps the snapshot alive.
+    fn prepared_origin(&self) -> OriginToken;
+}
+
+/// Weak, stable identity of one prepared image slot (an immutable
+/// `Arc<PreparedBlock>` allocation plus its image index). Storing it never
+/// extends the image block's lifetime. A recycled allocator address cannot
+/// match: the old Weak upgrade fails once the block is gone, and a live match
+/// requires both sides to upgrade to the very same Arc allocation.
+#[derive(Clone)]
+pub(crate) struct OriginToken {
+    source: Weak<dyn Any + Send + Sync>,
+    image_index: usize,
+}
+
+impl OriginToken {
+    pub(crate) fn new(source: Weak<dyn Any + Send + Sync>, image_index: usize) -> Self {
+        Self { source, image_index }
+    }
+
+    pub(crate) fn same(&self, other: &Self) -> bool {
+        if self.image_index != other.image_index {
+            return false;
+        }
+        match (self.source.upgrade(), other.source.upgrade()) {
+            (Some(left), Some(right)) => Arc::ptr_eq(&left, &right),
+            _ => false,
+        }
+    }
+}
+
+#[derive(Clone)]
+pub(super) struct ImageSlotsKey {
+    pub(super) message: usize,
+    pub(super) bytes: usize,
+    pub(super) slots: Vec<(usize, OriginToken)>,
+}
+
+impl ImageSlotsKey {
+    pub(super) fn matches(&self, other: &Self) -> bool {
+        self.message == other.message
+            && self.bytes == other.bytes
+            && self.slots.len() == other.slots.len()
+            && self
+                .slots
+                .iter()
+                .zip(&other.slots)
+                .all(|((part, origin), (other_part, other_origin))| {
+                    part == other_part && origin.same(other_origin)
+                })
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct ImageSlots {
-    message: usize,
-    bytes: usize,
+    pub(super) message: usize,
+    pub(super) bytes: usize,
     // In content order, including gaps for annotations and text.
-    urls: Vec<(usize, Box<dyn AsRef<str> + Send + Sync>)>,
+    pub(super) urls: Vec<Slot>,
+}
+
+pub(super) struct Slot {
+    pub(super) part: usize,
+    url: Box<dyn AsRef<str> + Send + Sync>,
+    origin: Option<OriginToken>,
 }
 
 impl ImageSlots {
@@ -40,13 +108,41 @@ impl ImageSlots {
         bytes: usize,
         url: impl AsRef<str> + Send + Sync + 'static,
     ) {
-        debug_assert!(self.urls.last().is_none_or(|(prev, _)| *prev < part));
+        debug_assert!(self.urls.last().is_none_or(|slot| slot.part < part));
         self.bytes = self.bytes.saturating_add(bytes);
-        self.urls.push((part, Box::new(url)));
+        self.urls.push(Slot { part, url: Box::new(url), origin: None });
+    }
+
+    /// Add a slot whose URL belongs to an immutable prepared image block.
+    /// Only these slots can certify an exact body-cache key.
+    pub(crate) fn push_prepared(
+        &mut self,
+        part: usize,
+        bytes: usize,
+        url: impl PreparedImageUrl,
+    ) {
+        debug_assert!(self.urls.last().is_none_or(|slot| slot.part < part));
+        self.bytes = self.bytes.saturating_add(bytes);
+        let origin = url.prepared_origin();
+        self.urls.push(Slot { part, url: Box::new(url), origin: Some(origin) });
     }
 
     pub(super) fn is_empty(&self) -> bool {
         self.urls.is_empty()
+    }
+
+    /// A cacheable key only when every slot is certified by a prepared
+    /// immutable origin. Empty, plain or literal-only slots never cache.
+    pub(super) fn cache_key(&self) -> Option<ImageSlotsKey> {
+        if self.urls.is_empty() {
+            return None;
+        }
+        let slots = self
+            .urls
+            .iter()
+            .map(|slot| Some((slot.part, slot.origin.clone()?)))
+            .collect::<Option<Vec<_>>>()?;
+        Some(ImageSlotsKey { message: self.message, bytes: self.bytes, slots })
     }
 }
 
@@ -58,8 +154,8 @@ impl DispatchRequest {
     pub(super) fn materialize(&mut self) -> &ModelRequest {
         if !self.images.is_empty() {
             let content = &mut self.request.input[self.images.message]["content"];
-            for (i, url) in std::mem::take(&mut self.images.urls) {
-                content[i]["image_url"] = Value::String(url.as_ref().as_ref().to_owned());
+            for slot in std::mem::take(&mut self.images.urls) {
+                content[slot.part]["image_url"] = Value::String(slot.url.as_ref().as_ref().to_owned());
             }
         }
         &self.request
@@ -169,14 +265,14 @@ fn append_content(out: &mut String, content: &Value, images: &ImageSlots) -> Res
         if index > 0 {
             out.push(',');
         }
-        if let Some((_, url)) = urls.next_if(|(slot_index, _)| *slot_index == index) {
+        if let Some(slot) = urls.next_if(|slot| slot.part == index) {
             if part.get("type").and_then(Value::as_str) != Some("input_image")
                 || part.get("image_url").and_then(Value::as_str) != Some("")
             {
                 return Err(());
             }
             append_replace_field(out, part, "image_url", |out| {
-                append_image_url_json(out, url.as_ref().as_ref())
+                append_image_url_json(out, slot.url.as_ref().as_ref())
             })?;
         } else {
             append_json(out, part)?;
@@ -304,7 +400,7 @@ mod tests {
     struct Recorder(mpsc::Sender<String>);
     impl HttpBackend for Recorder {
         fn open(&self, req: &HttpRequest) -> Result<Box<dyn Read + 'static>, HttpFailure> {
-            self.0.send(req.body.clone()).unwrap();
+            self.0.send(req.body.as_str().to_owned()).unwrap();
             Ok(Box::new(Cursor::new(b"event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\"}}\n\n")))
         }
         fn interrupt(&self) {}
@@ -526,7 +622,7 @@ mod tests {
         for bad_index in [0usize, 3, 99] {
             // The recording slots must be in increasing order, and point to
             // a field of an image in a real message.
-            dispatch.images.urls[1].0 = bad_index;
+            dispatch.images.urls[1].part = bad_index;
             if bad_index == 3 {
                 dispatch.request.input[1]["content"][3] =
                     json!({"type":"input_text","text":"no URL here"});
