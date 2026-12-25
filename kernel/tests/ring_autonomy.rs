@@ -1466,6 +1466,13 @@ fn ring2_macro_selector_explicitly_refuses_forged_tools_despite_grants_and_archi
     assert_eq!(rig.events("macro.invoked").len(), 1);
     assert!(rig.refused().is_empty(), "the legitimate selector call was accepted: {:?}", rig.refused());
     assert!(rig.host.archive().is_wired(), "the default sqlite archive is armed for this regression");
+    // Round commits are handed to the archive's asynchronous writer. Flush
+    // every legitimate commit accepted before this snapshot so a delayed
+    // checkpoint cannot appear between the before/after counts and be
+    // misattributed to the forged edit.
+    assert!(rig.host.archive().await_writes(Duration::from_secs(5)), "pre-snapshot legitimate commits become visible");
+    assert_eq!(rig.host.archive().pending_points(), 0, "no pre-snapshot checkpoint remains queued");
+    assert!(rig.host.archive().caught_up(), "archive writer caught up before the armed snapshot");
     // Seed a real mapped checkpoint so the archive grants below are live on a
     // source node the forged edit would otherwise be allowed to rewrite.
     let base = hyperreactor_kernel::prompt::CachePoint::committed(vec![json!({"role":"assistant","content":"armed archive base"})], vec![], hyperreactor_kernel::inference::Protocol::Functions).unwrap();
@@ -1484,6 +1491,9 @@ fn ring2_macro_selector_explicitly_refuses_forged_tools_despite_grants_and_archi
     let edits_before = rig.host.harness_mut().archive_mut().expect("archive").select_as(&host_principal, "SELECT count(*) AS n FROM edit_index", &[]).unwrap()[0][0].as_i64().unwrap();
     let commits_before = rig.events("round.committed").len();
     rig.deliver("r2");
+    assert!(rig.host.archive().await_writes(Duration::from_secs(5)), "the refused round and its own lifecycle branch settle before attribution");
+    assert_eq!(rig.host.archive().pending_points(), 0, "no accepted checkpoint remains queued after the forged round");
+    assert!(rig.host.archive().caught_up(), "archive writer caught up before inspecting the forged round");
     let refused = rig.refused();
     assert_eq!(refused.len(), calls.len(), "every forged unadvertised tool is explicitly refused, none silently dropped: {refused:?}");
     for event in &refused {
@@ -1499,13 +1509,29 @@ fn ring2_macro_selector_explicitly_refuses_forged_tools_despite_grants_and_archi
     assert!(rig.host.archive_mut().drain_events().is_empty(), "forged edit queued no archive event");
     let checkpoints_after = rig.host.harness_mut().archive_mut().expect("archive").select_as(&host_principal, "SELECT count(*) AS n FROM checkpoints", &[]).unwrap()[0][0].as_i64().unwrap();
     let edits_after = rig.host.harness_mut().archive_mut().expect("archive").select_as(&host_principal, "SELECT count(*) AS n FROM edit_index", &[]).unwrap()[0][0].as_i64().unwrap();
-    assert_eq!(checkpoints_after, checkpoints_before, "forged edit published no checkpoint");
     assert_eq!(edits_after, edits_before, "forged edit appended no edit_index row");
     let committed = &rig.events("round.committed")[commits_before..];
-    assert!(!committed.is_empty(), "the refused round still settles its lifecycle");
+    assert_eq!(committed.len(), 1, "only the refused selector round settles its lifecycle");
     for event in committed {
         assert_eq!(event.trigger, Some(t2));
         assert_eq!(event.data["effects"], 0, "refused tools committed zero effects: {}", event.data);
+        assert_eq!(event.data["branch"], true, "the refusal receipts form the round's own normal branch");
+    }
+    // The barrier above makes the writer settle. The refused round itself still
+    // archives its ordinary model-branch checkpoint containing the error tool
+    // receipts; that legitimate lifecycle row is the ONLY checkpoint delta.
+    // Attribute every new row by provenance: no edited_from/edited_into link,
+    // no edit_index row, no ArchiveEvent::Edited, trigger T2 and parent is the
+    // prior legitimate round (not the armed saved edit target).
+    let checkpoint_rows = rig.host.harness_mut().archive_mut().expect("archive").select_as(&host_principal, "SELECT id,parent,edited_from,edited_into,run,trigger_id,turn_no,ring,creator FROM checkpoints ORDER BY id", &[]).unwrap();
+    assert_eq!(checkpoint_rows.len() as i64, checkpoints_after, "one queried row per checkpoint count");
+    assert_eq!(checkpoints_after, checkpoints_before + committed.len() as i64, "the only new checkpoint is the refused round's own normal branch commit; forged edit publishes none");
+    let new_rows = &checkpoint_rows[checkpoints_before as usize..];
+    assert_eq!(new_rows.len(), committed.len(), "all and only the lifecycle commit rows are new");
+    for row in new_rows {
+        assert!(row[2].is_null() && row[3].is_null(), "new checkpoint has no edited_from/edited_into link: {row:?}");
+        assert_eq!(row[5], json!("T2"), "new lifecycle checkpoint belongs to selector T2");
+        assert_ne!(row[1].as_i64(), Some(head_before), "lifecycle branch descends from the prior legitimate round, not the armed saved edit target: {row:?}");
     }
     // The refusal is returned as a failed function_call_output, not a SQL
     // result or an edit outcome. The next request carries those receipts back.
