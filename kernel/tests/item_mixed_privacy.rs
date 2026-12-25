@@ -111,6 +111,9 @@ fn item_labels_public_projection_edits_sql_revocation_and_rollback() {
     let djson = serde_json::to_string(&db.load(deleted).unwrap().items().collect::<Vec<_>>()).unwrap();
     assert!(!djson.contains("CANARY-MIXED-ITEM-OMEGA") && djson.contains("[SAFE-REWRITE]"));
     assert_eq!(db.item_content_labels(deleted).unwrap().len(), 3);
+    assert!(db.project_visible(&host, deleted, ContentClass::NONE, "[REDACTED-DELETED-VIEW]").is_err(), "node union not covered by item rows must fail closed before explicit relabel");
+    db.label_content(&host, deleted, ContentClass::NONE, ContentClass::SECURITY).unwrap();
+    assert_eq!(db.node(deleted).unwrap().unwrap().content_classes, ContentClass::NONE, "host explicit relabel lowers after sensitive item was deleted");
     let proj_deleted = db.project_visible(&host, deleted, ContentClass::NONE, "[REDACTED-DELETED-VIEW]").unwrap();
     assert_eq!(db.node(proj_deleted).unwrap().unwrap().content_classes, ContentClass::NONE);
     let pjd = serde_json::to_string(&db.load(proj_deleted).unwrap().items().collect::<Vec<_>>()).unwrap();
@@ -132,6 +135,66 @@ fn item_labels_public_projection_edits_sql_revocation_and_rollback() {
     assert!(db.load_for(&low, node).is_err(), "rollback never makes the mixed node public");
     let fail = db.project_visible(&host, node, ContentClass::NONE, "[ROLLBACK]");
     assert!(fail.is_err(), "missing item-label rows after rollback fail closed: {fail:?}");
+    drop(db); cleanup(&path);
+}
+
+#[test]
+fn review_regression_c1_first_init_inherits_node_bits_and_c2_missing_rows_remove_fails_closed() {
+    let path = temp("c1-c2-regression"); cleanup(&path);
+    let mut db = Archive::open(&path).unwrap();
+    let host = Principal::host();
+    // C1 reviewer scenario: node is already SECURITY via host label_content, no item rows yet.
+    let node = db.save(&mixed_point("PUBLIC-C1-ITEM", "C1-EXISTING-SECRET-ITEM")).unwrap();
+    db.label_content(&host, node, ContentClass::SECURITY, ContentClass::NONE).unwrap();
+    assert_eq!(db.node(node).unwrap().unwrap().content_classes, ContentClass::SECURITY);
+    assert_eq!(db.item_content_labels(node).unwrap(), Vec::new(), "host node label alone has no item rows");
+    let audit = db.label_item(&host, node, 3, ContentClass::PRIVACY, ContentClass::NONE).unwrap();
+    let sec_priv = ContentClass::SECURITY | ContentClass::PRIVACY;
+    assert_eq!((audit.before, audit.added, audit.removed, audit.after), (ContentClass::SECURITY, ContentClass::PRIVACY, ContentClass::NONE, sec_priv));
+    assert_eq!(db.node(node).unwrap().unwrap().content_classes, sec_priv);
+    let labels = db.item_content_labels(node).unwrap();
+    assert_eq!(labels.len(), 4);
+    assert!(labels.iter().enumerate().all(|(i, (pos, c))| *pos == i && c.contains(ContentClass::SECURITY)), "all positions inherit pre-existing node SECURITY: {labels:?}");
+    assert_eq!(labels[3].1, sec_priv);
+    let blocked = db.project_visible(&host, node, ContentClass::NONE, "[C1-REDACT]");
+    assert!(matches!(blocked, Err(HistoryError::Protected)), "inherited SECURITY on protected system item refuses projection rather than leaking any raw item: {blocked:?}");
+    assert!(serde_json::to_string(&db.load(node).unwrap().items().collect::<Vec<_>>()).unwrap().contains("C1-EXISTING-SECRET-ITEM"));
+    // Without a protected system item, every ordinary item is redacted because all rows inherited SECURITY.
+    let plain = CachePoint::committed(vec![
+        json!({"role":"user","content":"PUBLIC-C1-NOSYS"}),
+        json!({"role":"user","content":"C1-NOSYS-EXISTING-SECRET"}),
+        json!({"role":"assistant","content":"tail"}),
+    ], vec![hyperreactor_kernel::harness::schema()], Protocol::Functions).unwrap();
+    let nosys = db.save(&plain).unwrap();
+    db.label_content(&host, nosys, ContentClass::SECURITY, ContentClass::NONE).unwrap();
+    db.label_item(&host, nosys, 2, ContentClass::PRIVACY, ContentClass::NONE).unwrap();
+    let p = db.project_visible(&host, nosys, ContentClass::NONE, "[C1-REDACT]").unwrap();
+    let pjson = serde_json::to_string(&db.load(p).unwrap().items().collect::<Vec<_>>()).unwrap();
+    assert!(!pjson.contains("C1-NOSYS-EXISTING-SECRET") && !pjson.contains("PUBLIC-C1-NOSYS"), "C1 fail-open leaked raw protected items: {pjson}");
+    assert!(pjson.contains("[C1-REDACT]"));
+    assert_eq!(db.node(p).unwrap().unwrap().content_classes, ContentClass::NONE);
+    assert!(serde_json::to_string(&db.load(nosys).unwrap().items().collect::<Vec<_>>()).unwrap().contains("C1-NOSYS-EXISTING-SECRET"));
+    // Coverage guard: rows exist but do not cover a node protection bit added later -> project_visible fails closed.
+    let node2 = db.save(&mixed_point("PUBLIC-COVER-ITEM", "COVER-SECRET-ITEM")).unwrap();
+    db.label_item(&host, node2, 2, ContentClass::PRIVACY, ContentClass::NONE).unwrap();
+    db.label_content(&host, node2, ContentClass::SECURITY, ContentClass::NONE).unwrap();
+    assert_eq!(db.node(node2).unwrap().unwrap().content_classes, ContentClass::SECURITY | ContentClass::PRIVACY);
+    let covered = db.item_content_labels(node2).unwrap();
+    assert_eq!(covered.iter().filter(|(_, c)| c.contains(ContentClass::SECURITY)).count(), 0, "SECURITY was added only at node level after item rows");
+    let likely_leak = db.project_visible(&host, node2, ContentClass::NONE, "[COVER-REDACT]");
+    assert!(matches!(likely_leak, Err(HistoryError::Invalid)), "uncovered node protection bits must fail closed: {likely_leak:?}");
+    assert!(serde_json::to_string(&db.load(node2).unwrap().items().collect::<Vec<_>>()).unwrap().contains("COVER-SECRET-ITEM"));
+    // C2 reviewer scenario: marker=1 with missing rows must make label_content(remove) Err(Invalid), not lower public.
+    let node3 = db.save(&mixed_point("PUBLIC-C2-ITEM", "C2-SECRET-ITEM")).unwrap();
+    db.label_item(&host, node3, 2, ContentClass::PRIVACY, ContentClass::NONE).unwrap();
+    assert_eq!(db.node(node3).unwrap().unwrap().content_classes, ContentClass::PRIVACY);
+    { let raw = rusqlite::Connection::open(&path).unwrap(); raw.execute("DELETE FROM item_content_labels WHERE node=?1", [node3]).unwrap(); }
+    let digest_before = db.digest().unwrap();
+    let remove = db.label_content(&host, node3, ContentClass::NONE, ContentClass::PRIVACY);
+    assert!(matches!(remove, Err(HistoryError::Invalid)), "marker1 missing rows must refuse label_content removal: {remove:?}");
+    assert_eq!(db.node(node3).unwrap().unwrap().content_classes, ContentClass::PRIVACY, "failed remove must not downgrade node to public");
+    assert_eq!(db.digest().unwrap(), digest_before, "failed remove leaves digest unchanged");
+    assert!(matches!(db.project_visible(&host, node3, ContentClass::NONE, "[C2]"), Err(HistoryError::Invalid)));
     drop(db); cleanup(&path);
 }
 

@@ -1628,13 +1628,19 @@ impl Archive {
         let authority = self.authorize(who, id, None)?;
         let p = self.load_for(who, id)?;
         let src: Vec<_> = p.items().collect();
-        let labels = self.item_label_vector(id, src.len())?;
-        let labeled: i64 = self.db.query_row(
-            "SELECT item_labeled FROM checkpoints WHERE id=?", [id], |r| r.get(0),
+        let (labeled, node_classes): (i64, i64) = self.db.query_row(
+            "SELECT item_labeled,content_classes FROM checkpoints WHERE id=?", [id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
         ).optional()?.ok_or(Error::Invalid)?;
         if labeled == 0 {
             return Err(Error::Invalid);
         }
+        let labels_check = self.item_label_vector(id, src.len())?;
+        let covered = labels_check.iter().fold(0u16, |acc, label| acc | label.bits());
+        if ((node_classes as u16) & !covered) != 0 {
+            return Err(Error::Invalid);
+        }
+        let labels = labels_check;
         let mut items = Vec::with_capacity(src.len());
         let mut out_labels = Vec::with_capacity(src.len());
         let mut union = ContentClass::NONE;
@@ -2180,6 +2186,10 @@ impl Archive {
         if !who.is_host() {
             return Err(Error::Protected);
         }
+        // Fail closed on incomplete explicit item labels before any mutation:
+        // marker=1 with missing rows must never be interpreted as all-public.
+        let item_count = self.load(id)?.items().count();
+        let _ = self.item_label_vector(id, item_count)?;
         let before = self
             .db
             .query_row("SELECT content_classes FROM checkpoints WHERE id=?", [id], |r| {
@@ -2255,18 +2265,23 @@ impl Archive {
             [node], |r| r.get(0),
         ).optional()?;
         if descendant.is_some() { return Err(Error::Invalid); }
-        // First explicit label on this view initializes every logical item as
-        // public (zero) so a future rollback/lost table is detectable: marker
-        // item_labeled=1 with missing rows fails closed instead of treating all
-        // items as public.
-        let labeled: i64 = tx.query_row(
-            "SELECT item_labeled FROM checkpoints WHERE id=?", [node], |r| r.get(0),
+        // First explicit label on this view inherits every bit already present
+        // on the node into every logical item: a prior node-level SECURITY must
+        // never be auto-zeroed into an apparently public item table. Marker
+        // item_labeled=1 plus missing rows still fails closed on later reads.
+        let (labeled, node_classes): (i64, i64) = tx.query_row(
+            "SELECT item_labeled,content_classes FROM checkpoints WHERE id=?", [node],
+            |r| Ok((r.get(0)?, r.get(1)?)),
         ).optional()?.ok_or(Error::Invalid)?;
         if labeled == 0 {
+            // First explicit item label on a view inherits every protection bit
+            // already present on the node (for example a prior host
+            // label_content(SECURITY)). Existing items are never silently
+            // declared public just because the item table had no rows yet.
             for p in 0..item_count {
                 tx.execute(
-                    "INSERT OR IGNORE INTO item_content_labels(node,pos,content_classes) VALUES(?,?,0)",
-                    params![node, i64::try_from(p).map_err(|_| Error::Limit)?],
+                    "INSERT OR IGNORE INTO item_content_labels(node,pos,content_classes) VALUES(?,?,?)",
+                    params![node, i64::try_from(p).map_err(|_| Error::Limit)?, node_classes],
                 )?;
             }
             tx.execute("UPDATE checkpoints SET item_labeled=1 WHERE id=?", [node])?;
