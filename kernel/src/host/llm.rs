@@ -50,6 +50,17 @@ use std::{
 /// Longest output text one round commits, in bytes.
 const MAX_OUTPUT_TEXT: usize = 64 * 1024;
 
+/// Round125 normal (non-macro) LLM round upstream EventSink bounds. The
+/// nonblocking bounded queue holds at most this many transport events; each
+/// single event payload is at most 4MiB UTF-8/JSON bytes; accepted queued
+/// payload sum is at most 8MiB. Built-in policy, no config bypass. HTTP's
+/// default `PumpOptions::max_stream_bytes` is 4MiB raw SSE, so valid normal
+/// HTTP responses fit these allowances; larger Manual/Scripted responses are
+/// deliberately rejected fail-closed at the bounded upstream queue.
+pub const NORMAL_MODEL_EVENT_QUEUE_CAPACITY: usize = 8_192;
+pub const NORMAL_MODEL_EVENT_QUEUE_MAX_EVENT_BYTES: u64 = 4 * 1024 * 1024;
+pub const NORMAL_MODEL_EVENT_QUEUE_MAX_BYTES: u64 = 8 * 1024 * 1024;
+
 /// Stage of a model round.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ModelState {
@@ -696,10 +707,17 @@ fn start_at(host: &mut Host, id: RoundId, now: u64, compaction_depth: u8) {
     // sends it, wakes the host after it, and marks the stream closed when the
     // last sender is gone. The round's queue is the transport's own channel;
     // no forwarder thread sits in between.
-    let (sink, rx, backlog, closed) = EventSink::new({
-        let stop = host.stop_handle();
-        move || stop.wake()
-    });
+    let (sink, rx, backlog, closed) = EventSink::new_bounded(
+        {
+            let stop = host.stop_handle();
+            move || stop.wake()
+        },
+        NORMAL_MODEL_EVENT_QUEUE_CAPACITY,
+        NORMAL_MODEL_EVENT_QUEUE_MAX_EVENT_BYTES,
+        NORMAL_MODEL_EVENT_QUEUE_MAX_BYTES,
+    );
+    let overflowed = sink.overflowed();
+    let queued_bytes = sink.queued_bytes();
     // Granular write-ahead before the transport can receive the external
     // model request. A crash after this point and before the step boundary
     // must still report the request as interrupted, with its round/root/id.
@@ -747,7 +765,7 @@ fn start_at(host: &mut Host, id: RoundId, now: u64, compaction_depth: u8) {
     let stop = host.stop_handle();
     let clock = host.clock.clone();
     let drain = StreamDrain::with_clock(move || stop.wake(), move || clock.now_us());
-    let queue = ChannelSource::new(rx, backlog);
+    let queue = ChannelSource::with_bounded_accounting(rx, backlog, overflowed, queued_bytes);
     host.model_requests += 1;
     let profile = profile_of(host, id);
     let bucket = host.latency.key(
@@ -1065,7 +1083,12 @@ fn pump_round(host: &mut Host, id: RoundId, now: u64) {
                 }
             }
             if batch.closed && round.state == ModelState::Streaming {
-                abort(host, &mut round, "the transport closed without a terminal event", now);
+                let reason = if batch.overflowed {
+                    "the model transport event queue overflowed its bounded upstream capacity; the step response is incomplete"
+                } else {
+                    "the transport closed without a terminal event"
+                };
+                abort(host, &mut round, reason, now);
             }
             // A barrier lets its successors through as soon as what came
             // before it settled, without waiting for the stream to end.

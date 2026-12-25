@@ -26,13 +26,13 @@
 //!
 //! Owned by task T-DRAIN (P0-D). See `docs/STREAM-DRAIN.md`.
 
-use crate::transport::TransportEvent;
+use crate::transport::{TransportEvent, event_payload_size};
 use serde_json::Value;
 use std::{
     fmt,
     sync::{
         Arc,
-        atomic::{AtomicBool, AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
         mpsc::{Receiver, TryRecvError},
     },
     time::Instant,
@@ -422,6 +422,7 @@ pub struct ChannelSource {
     rx: Receiver<TransportEvent>,
     backlog: Arc<AtomicUsize>,
     overflow: Option<Arc<AtomicBool>>,
+    queued_bytes: Option<Arc<AtomicU64>>,
 }
 
 impl ChannelSource {
@@ -432,6 +433,7 @@ impl ChannelSource {
             rx,
             backlog,
             overflow: None,
+            queued_bytes: None,
         }
     }
 
@@ -446,7 +448,20 @@ impl ChannelSource {
             rx,
             backlog,
             overflow: Some(overflow),
+            queued_bytes: None,
         }
+    }
+
+    /// Normal bounded EventSink adapter: same backlog/overflow flags plus the
+    /// bounded queue's payload-byte reservation counter. Each event taken by
+    /// the drain releases exactly its `event_payload_size` bytes.
+    pub fn with_bounded_accounting(
+        rx: Receiver<TransportEvent>,
+        backlog: Arc<AtomicUsize>,
+        overflow: Arc<AtomicBool>,
+        queued_bytes: Arc<AtomicU64>,
+    ) -> Self {
+        Self { rx, backlog, overflow: Some(overflow), queued_bytes: Some(queued_bytes) }
     }
 }
 
@@ -455,6 +470,9 @@ impl Source for ChannelSource {
         match self.rx.try_recv() {
             Ok(event) => {
                 uncount(&self.backlog);
+                if let Some(bytes) = &self.queued_bytes {
+                    bytes.fetch_sub(event_payload_size(&event), Ordering::SeqCst);
+                }
                 Ok(Some(event))
             }
             Err(TryRecvError::Empty) => Ok(None),

@@ -14,6 +14,7 @@ use hyperreactor_kernel::{
     entries::Access,
     host::{
         Host, HostDeps, MonotonicClock, StopHandle,
+        llm::{NORMAL_MODEL_EVENT_QUEUE_CAPACITY, NORMAL_MODEL_EVENT_QUEUE_MAX_BYTES, NORMAL_MODEL_EVENT_QUEUE_MAX_EVENT_BYTES},
         config::HostConfig,
         program::{Body, EntrySpec, ProgramCtx, ProgramRegistry, ProgramSpec},
         testing::{RecordingDevice, RecordingOutput, scene},
@@ -21,7 +22,7 @@ use hyperreactor_kernel::{
     obs::{EventBus, EventKind, ObsEvent},
     programs::{Limits, Policy},
     transport::{
-        ModelTransport, TransportEvent,
+        CancelToken, EventSink, ModelRequest, ModelTransport, TransportEvent,
         testing::{ScriptedTransport, Step},
     },
 };
@@ -99,6 +100,10 @@ struct World {
 
 impl World {
     fn new(scripts: Vec<Vec<Step>>, with_poker: bool) -> Self {
+        Self::with_transport(Arc::new(ScriptedTransport::new(scripts)), with_poker)
+    }
+
+    fn with_transport(transport: Arc<dyn ModelTransport + Send + Sync>, with_poker: bool) -> Self {
         let device = Arc::new(RecordingDevice::new(scene("https://example.com/app", 1, 1)));
         let log = Arc::new(Mutex::new(Vec::new()));
         let poke_log = log.clone();
@@ -131,12 +136,11 @@ impl World {
         }
         config.security.policy = policy;
 
-        let transport = ScriptedTransport::new(scripts);
         let mut deps = HostDeps::new(device.clone());
         deps.output = Arc::new(RecordingOutput::new());
         deps.programs = registry;
         deps.clock = Arc::new(MonotonicClock::new());
-        deps.model = Some(Arc::new(transport.clone()) as Arc<dyn ModelTransport + Send + Sync>);
+        deps.model = Some(transport);
         let mut host = Host::new(config, deps);
         for _ in 0..2_000 {
             if host.scene().observed {
@@ -334,4 +338,70 @@ fn a_wake_that_lands_inside_the_step_does_not_stall_the_stream() {
         !world.log.lock().unwrap().is_empty(),
         "the poker really woke the loop"
     );
+}
+
+// ---------- Round125 PHASE125: normal LLM rounds use bounded upstream EventSink ----------
+const NORMAL_QUEUE_OVERFLOW: &str = "the model transport event queue overflowed its bounded upstream capacity; the step response is incomplete";
+
+#[derive(Clone)]
+struct BurstTransport { events: Arc<Mutex<Option<Vec<TransportEvent>>>> }
+impl ModelTransport for BurstTransport {
+    /// Deliberately sends synchronously on the Host thread (inside stream_into):
+    /// bounded try_send must neither block/deadlock nor accept past a bound.
+    fn stream_into(&self, _request: ModelRequest, _cancel: CancelToken, sink: EventSink) {
+        let events = self.events.lock().unwrap().take();
+        if let Some(events) = events { for event in events { if !sink.send(event) { break; } } }
+    }
+}
+
+fn assert_normal_upstream_overflow(tag: &str, events: Vec<TransportEvent>) {
+    let transport = Arc::new(BurstTransport { events: Arc::new(Mutex::new(Some(events))) });
+    let mut world = World::with_transport(transport, false);
+    world.run_for(|events| events.iter().any(|event| event.kind == EventKind::RoundAborted));
+    let aborted = world.events(EventKind::RoundAborted);
+    assert_eq!(aborted.len(), 1, "{tag}: exactly one typed round abort: {aborted:?}");
+    assert_eq!(aborted[0].data["reason"], json!(NORMAL_QUEUE_OVERFLOW), "fixed upstream overflow reason, not transport-closed generic: {}", aborted[0].data);
+    assert!(aborted[0].data.to_string().len() < 4096, "abort event uses fixed reason, never echoes huge payload");
+    assert!(world.events(EventKind::RoundCommitted).is_empty(), "overflow must not commit any partial normal response");
+    assert!(world.events(EventKind::EffectDispatched).is_empty(), "no effect from partial overflowed response");
+    assert!(world.host.llm_rounds().is_empty(), "aborted round settled, no in-flight retry/deadlock");
+    let fired = world.events(EventKind::TriggerFired).len(); assert_eq!(fired, 1, "single-shot normal round started once (no retry request)");
+}
+
+#[test]
+fn normal_llm_bounded_event_queue_accepts_exact_limits_and_commits_normally() {
+    // Exact upstream per-event limit4MiB passes unchanged via real Scripted worker+Host run.
+    let big = "n".repeat(NORMAL_MODEL_EVENT_QUEUE_MAX_EVENT_BYTES as usize);
+    let mut world = World::new(vec![vec![text(&big), done()]], false);
+    world.run_for(|events| events.iter().any(|event| event.kind == EventKind::RoundFinished));
+    assert_eq!(world.events(EventKind::RoundCommitted).len(), 1, "exactly max-size normal event accepted and response commits");
+    assert_eq!(world.events(EventKind::RoundFinished).len(), 1);
+    assert!(world.events(EventKind::RoundAborted).is_empty());
+    drop(world);
+    // Exact queued payload budget8MiB: eight1MiB events queued by Scripted worker before Host drains.
+    let chunk = "q".repeat((NORMAL_MODEL_EVENT_QUEUE_MAX_BYTES / 8) as usize);
+    let mut script: Vec<Step> = (0..8).map(|_| text(&chunk)).collect(); script.push(done());
+    let mut world = World::new(vec![script], false);
+    world.run_for(|events| events.iter().any(|event| event.kind == EventKind::RoundFinished));
+    assert_eq!(world.events(EventKind::RoundCommitted).len(), 1, "exact queued-byte budget accepted, normal completion unchanged");
+    assert_eq!(world.events(EventKind::RoundFinished).len(), 1);
+    assert!(world.events(EventKind::RoundAborted).is_empty());
+}
+
+#[test]
+fn normal_llm_bounded_event_queue_overflows_fail_closed_without_partial_commit_or_retry() {
+    // One event above4MiB: bounded try_send refuses synchronously; Scripted worker stops/closes;
+    // Host observes closed+overflowed and aborts with fixed typed reason.
+    let over = "x".repeat(NORMAL_MODEL_EVENT_QUEUE_MAX_EVENT_BYTES as usize + 1);
+    assert_normal_upstream_overflow("single-4MiB", vec![TransportEvent::TextDelta(over), TransportEvent::Completed { usage: None }]);
+    // Event-count bound: exactly8192 zero-payload events accepted; 8193rd refused and closes.
+    let mut count_events: Vec<TransportEvent> = (0..=NORMAL_MODEL_EVENT_QUEUE_CAPACITY).map(|_| TransportEvent::ReasoningDelta(String::new())).collect();
+    count_events.push(TransportEvent::Completed { usage: None });
+    assert_normal_upstream_overflow("count-8192", count_events);
+    // Queued payload-byte bound: eight1MiB deltas exactly8MiB accepted; ninth pushes over and is refused.
+    // Host drains accepted prefix but no terminal success/commit; overflow abort typed fixed.
+    let chunk = "z".repeat((NORMAL_MODEL_EVENT_QUEUE_MAX_BYTES / 8) as usize);
+    let mut bytes_events: Vec<TransportEvent> = (0..9).map(|_| TransportEvent::TextDelta(chunk.clone())).collect();
+    bytes_events.push(TransportEvent::Completed { usage: None });
+    assert_normal_upstream_overflow("bytes-8MiB", bytes_events);
 }
