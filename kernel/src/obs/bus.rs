@@ -61,9 +61,33 @@ impl State {
         self.ring.push_back(event);
     }
 
+    /// Index of the first retained event with `seq > cursor`, or `len` when
+    /// there is none. Every emit assigns `latest + 1`; a full ring evicts only
+    /// its front before pushing that next sequence at the back. Retained
+    /// sequence numbers are therefore contiguous and ascending, so the index
+    /// is arithmetic rather than a scan of the ring.
+    fn index_after(&self, cursor: u64) -> usize {
+        let Some(front) = self.ring.front() else { return 0; };
+        if cursor < front.seq {
+            return 0;
+        }
+        // cursor >= front.seq: skip the front and every retained event up to
+        // and including the cursor. `checked_add`/`try_from` keep an extreme
+        // cursor (including u64::MAX on 32-bit targets) from wrapping into a
+        // valid-looking index.
+        let Some(index) = cursor
+            .checked_sub(front.seq)
+            .and_then(|delta| delta.checked_add(1))
+            .and_then(|skip| usize::try_from(skip).ok())
+        else {
+            return self.ring.len();
+        };
+        index.min(self.ring.len())
+    }
+
     fn next_after(&self, cursor: u64) -> Option<&ObsEvent> {
-        // The ring is ordered by seq, so the first match is the next event.
-        self.ring.iter().find(|event| event.seq > cursor)
+        let index = self.index_after(cursor);
+        self.ring.get(index)
     }
 }
 
@@ -196,12 +220,11 @@ impl EventBus {
     /// An emitter may advance the ring as soon as the caller starts formatting.
     pub(super) fn snapshot_with_stats(&self, since_seq: u64) -> (Vec<ObsEvent>, BusStats) {
         let state = self.inner.lock();
-        let events = state
-            .ring
-            .iter()
-            .filter(|event| event.seq > since_seq)
-            .cloned()
-            .collect();
+        // Locate the suffix by contiguous-seq arithmetic under the same lock,
+        // then clone only those new events. Cursor stats still describe this
+        // exact snapshot even if an emitter advances the ring afterwards.
+        let start = state.index_after(since_seq);
+        let events = state.ring.range(start..).cloned().collect();
         (events, state.stats())
     }
 
@@ -332,4 +355,141 @@ mod snapshot_tests {
         assert!(empty.is_empty());
         assert_eq!(unchanged, after);
     }
+    fn publish(bus: &EventBus, last: u64) {
+        for n in 1..=last {
+            assert_eq!(bus.emit(n, EventKind::RoundStarted, None, Some(n), Value::Null), n);
+        }
+    }
+
+    fn seqs(events: &[ObsEvent]) -> Vec<u64> {
+        events.iter().map(|event| event.seq).collect()
+    }
+
+    fn assert_snapshot(bus: &EventBus, cursor: u64, expected: &[u64]) {
+        let (events, stats) = bus.snapshot_with_stats(cursor);
+        assert_eq!(seqs(&events), expected, "snapshot_with_stats({cursor})");
+        assert_eq!(stats, bus.stats(), "snapshot_with_stats({cursor}) stats");
+        assert_eq!(seqs(&bus.snapshot(cursor)), expected, "snapshot({cursor})");
+        assert!(expected.len() <= stats.retained, "returned suffix fits inside retained count");
+    }
+
+    #[test]
+    fn snapshot_suffix_matches_every_cursor_position_and_extremes() {
+        let bus = EventBus::new(8);
+        for cursor in [0, 1, 99, u64::MAX - 1, u64::MAX] {
+            assert_snapshot(&bus, cursor, &[]);
+            let (events, stats) = bus.snapshot_with_stats(cursor);
+            assert!(events.is_empty());
+            assert_eq!((stats.latest_seq, stats.emitted, stats.dropped, stats.retained, stats.capacity), (0, 0, 0, 0, 8));
+        }
+        publish(&bus, 5);
+        for cursor in 0u64..=7 {
+            let expected: Vec<u64> = if cursor < 5 { (cursor + 1..=5).collect() } else { Vec::new() };
+            assert_snapshot(&bus, cursor, &expected);
+        }
+        for cursor in [6, 7, 50, u64::MAX - 1, u64::MAX] {
+            assert_snapshot(&bus, cursor, &[]);
+        }
+        let (_, stats) = bus.snapshot_with_stats(3);
+        assert_eq!((stats.latest_seq, stats.emitted, stats.dropped, stats.retained, stats.capacity), (5, 5, 0, 5, 8));
+    }
+
+    #[test]
+    fn snapshot_with_evicted_ring_returns_only_the_retained_new_suffix() {
+        let bus = EventBus::new(4);
+        publish(&bus, 6);
+        let retained_stats = bus.stats();
+        assert_eq!((retained_stats.latest_seq, retained_stats.emitted, retained_stats.dropped, retained_stats.retained, retained_stats.capacity), (6, 6, 2, 4, 4));
+        let cases: Vec<(u64, Vec<u64>)> = vec![
+            (0, vec![3, 4, 5, 6]),
+            (1, vec![3, 4, 5, 6]),
+            (2, vec![3, 4, 5, 6]),
+            (3, vec![4, 5, 6]),
+            (4, vec![5, 6]),
+            (5, vec![6]),
+            (6, vec![]),
+            (7, vec![]),
+            (99, vec![]),
+            (u64::MAX, vec![]),
+        ];
+        for (cursor, expected) in cases {
+            assert_snapshot(&bus, cursor, &expected);
+            let (events, stats) = bus.snapshot_with_stats(cursor);
+            assert_eq!(stats, retained_stats, "stats must describe the exact snapshot at cursor {cursor}");
+            assert!(events.iter().all(|event| event.seq > cursor), "every returned event is newer than the cursor");
+            assert_eq!(seqs(&events), expected);
+        }
+    }
+
+    #[test]
+    fn capacity_one_ring_keeps_exact_snapshot_and_subscription_semantics() {
+        let bus = EventBus::new(1);
+        assert_snapshot(&bus, 0, &[]);
+        assert_snapshot(&bus, 1, &[]);
+        assert_snapshot(&bus, u64::MAX, &[]);
+        publish(&bus, 1);
+        assert_eq!((bus.stats().latest_seq, bus.stats().dropped, bus.stats().retained), (1, 0, 1));
+        for (cursor, expected) in [(0u64, vec![1u64]), (1, vec![]), (2, vec![]), (u64::MAX, vec![])] {
+            assert_snapshot(&bus, cursor, &expected);
+        }
+        assert_eq!(bus.emit(2, EventKind::RoundStarted, None, Some(2), Value::Null), 2, "the next emit continues seq after the capacity-one eviction");
+        let stats = bus.stats();
+        assert_eq!((stats.latest_seq, stats.emitted, stats.dropped, stats.retained, stats.capacity), (2, 2, 1, 1, 1));
+        for (cursor, expected) in [(0u64, vec![2u64]), (1, vec![2]), (2, vec![]), (u64::MAX, vec![])] {
+            assert_snapshot(&bus, cursor, &expected);
+        }
+        let mut old = bus.subscribe_since(0);
+        let event = old.next().expect("retained capacity-one event");
+        assert_eq!(event.seq, 2);
+        assert_eq!((old.cursor(), old.lagged()), (2, 1), "cursor0 missed the evicted seq1");
+        assert!(old.next().is_none());
+        assert!(old.poll().is_empty());
+        let mut exact = bus.subscribe_since(1);
+        assert_eq!(exact.next().expect("seq2 is newer than cursor1").seq, 2);
+        assert_eq!((exact.cursor(), exact.lagged()), (2, 0));
+        assert!(exact.next().is_none());
+    }
+
+    #[test]
+    fn subscription_next_after_positions_lag_and_consumes_each_retained_event_once() {
+        let bus = EventBus::new(3);
+        publish(&bus, 5); // retained [3,4,5], dropped 2
+        let mut old = bus.subscribe_since(0);
+        assert_eq!(old.next().expect("oldest retained").seq, 3);
+        assert_eq!((old.cursor(), old.lagged()), (3, 2));
+        assert_eq!(old.next().expect("next retained").seq, 4);
+        assert_eq!((old.cursor(), old.lagged()), (4, 2));
+        assert_eq!(seqs(&old.poll()), [5], "poll drains exactly the remaining suffix");
+        assert_eq!((old.cursor(), old.lagged()), (5, 2));
+        assert!(old.next().is_none());
+        assert!(old.poll().is_empty());
+
+        let mut front = bus.subscribe_since(3);
+        assert_eq!(seqs(&front.poll()), [4, 5], "cursor equal to oldest skips that oldest");
+        assert_eq!((front.cursor(), front.lagged()), (5, 0));
+
+        let mut near = bus.subscribe_since(4);
+        assert_eq!(near.next().expect("one event after near-tail cursor").seq, 5);
+        assert_eq!((near.cursor(), near.lagged()), (5, 0));
+        assert!(near.next().is_none());
+
+        let mut latest = bus.subscribe_since(5);
+        assert!(latest.next().is_none());
+        assert!(latest.poll().is_empty());
+        assert_eq!((latest.cursor(), latest.lagged()), (5, 0));
+
+        let mut above = bus.subscribe_since(99);
+        assert!(above.next().is_none());
+        assert!(above.poll().is_empty());
+        assert_eq!((above.cursor(), above.lagged()), (99, 0));
+
+        let mut live = bus.subscribe_since(5);
+        assert!(live.next().is_none());
+        assert_eq!(bus.emit(6, EventKind::RoundFinished, None, Some(6), Value::Null), 6);
+        assert_eq!(live.next().expect("future emit after existing cursor").seq, 6);
+        assert_eq!((live.cursor(), live.lagged()), (6, 0));
+        assert!(live.next().is_none());
+        assert_snapshot(&bus, 5, &[6]);
+    }
+
 }

@@ -124,8 +124,8 @@ pub struct ObsEvent {
 `EventBus` 是有界环形缓冲，克隆后共享同一缓冲与计数。
 
 - `emit` / `emit_event` 分配下一个 `seq` 并返回；缓冲满时丢弃最旧事件并累加 `dropped`。`emit` 只在环形缓冲的互斥锁内做 O(1) 的入队，不等待订阅者、不做 I/O、不触碰文件或网络。
-- `snapshot(since_seq)` 返回 `seq > since_seq` 的全部保留事件，顺序递增。
-- `subscribe()` / `subscribe_since(cursor)` 返回游标式订阅：订阅者从共享环形缓冲读取，按 `seq` 严格递增交付，不占额外内存。缓冲淘汰造成跳号时，`lagged()` 给出被跳过的条数。
+- `snapshot(since_seq)` / `snapshot_with_stats(since_seq)` 返回 `seq > since_seq` 的全部保留事件，顺序递增；后者在同一互斥锁内同时给出与这份精确快照一致的 `stats()`。保留事件的 `seq` 从最旧到最新连续递增，因此实现用起点算术定位后只克隆 `seq > since_seq` 的新尾部（`VecDeque::range`），不遍历/不克隆更旧保留项：游标早于最旧保留项时返回全部保留事件，等于最新或更大时返回空；语义、`stats/dropped/latest` 与淘汰规则不变。
+- `subscribe()` / `subscribe_since(cursor)` 返回游标式订阅：订阅者从共享环形缓冲读取，按 `seq` 严格递增交付，不占额外内存。缓冲淘汰造成跳号时，`lagged()` 给出被跳过的条数。`next`/`next_timeout`/`poll` 的下一事件同样按连续 `seq` 直接定位保留项，只有真正交付的保留事件被克隆。
 - `stats()` 返回 `latest_seq`、`emitted`、`dropped`、`retained`、`capacity`。
 
 默认容量 4096（`DEFAULT_CAPACITY`）。
