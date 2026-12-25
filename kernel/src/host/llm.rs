@@ -61,6 +61,16 @@ pub const NORMAL_MODEL_EVENT_QUEUE_CAPACITY: usize = 8_192;
 pub const NORMAL_MODEL_EVENT_QUEUE_MAX_EVENT_BYTES: u64 = 4 * 1024 * 1024;
 pub const NORMAL_MODEL_EVENT_QUEUE_MAX_BYTES: u64 = 8 * 1024 * 1024;
 
+/// Host-wide accepted payload budget shared across all ordinary (non-macro)
+/// LLM model streams in this Host instance. Every event actually drained/
+/// accepted by a normal round's ChannelSource is atomically charged by exact
+/// event_payload_size (including terminal usage/error payload); reservation
+/// remains charged until that model stream completes/fails/cancels/closes, then
+/// is released. 12MiB = 8MiB per-stream queued cap plus 4MiB peer headroom; it
+/// also lets two individually valid <8MiB accepted streams genuinely contend
+/// (global must be <16MiB for that). Independent from the macro Host budget.
+pub const NORMAL_MODEL_GLOBAL_PAYLOAD_MAX_BYTES: u64 = 12 * 1024 * 1024;
+
 /// Stage of a model round.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ModelState {
@@ -765,7 +775,10 @@ fn start_at(host: &mut Host, id: RoundId, now: u64, compaction_depth: u8) {
     let stop = host.stop_handle();
     let clock = host.clock.clone();
     let drain = StreamDrain::with_clock(move || stop.wake(), move || clock.now_us());
-    let queue = ChannelSource::with_bounded_accounting(rx, backlog, overflowed, queued_bytes);
+    let queue = ChannelSource::with_global_payload_budget(
+        rx, backlog, overflowed, queued_bytes,
+        host.normal_model_payload_reserved.clone(), NORMAL_MODEL_GLOBAL_PAYLOAD_MAX_BYTES,
+    );
     host.model_requests += 1;
     let profile = profile_of(host, id);
     let bucket = host.latency.key(
@@ -1060,6 +1073,9 @@ fn pump_round(host: &mut Host, id: RoundId, now: u64) {
                 )
             };
             round.seq = round.drain.seq();
+            if batch.terminal || batch.failed || batch.aborted || batch.closed {
+                release_normal_payload_budget(host, &mut round);
+            }
             if outcome.usage.is_some() {
                 round.usage = outcome.usage.clone();
             }
@@ -1083,12 +1099,14 @@ fn pump_round(host: &mut Host, id: RoundId, now: u64) {
                 }
             }
             if batch.closed && round.state == ModelState::Streaming {
-                let reason = if batch.overflowed {
-                    "the model transport event queue overflowed its bounded upstream capacity; the step response is incomplete"
+                let reason: String = if batch.budget_exceeded {
+                    format!("the model response exceeded the host-wide normal model accepted payload budget ({} bytes)", NORMAL_MODEL_GLOBAL_PAYLOAD_MAX_BYTES)
+                } else if batch.overflowed {
+                    "the model transport event queue overflowed its bounded upstream capacity; the step response is incomplete".to_owned()
                 } else {
-                    "the transport closed without a terminal event"
+                    "the transport closed without a terminal event".to_owned()
                 };
-                abort(host, &mut round, reason, now);
+                abort(host, &mut round, &reason, now);
             }
             // A barrier lets its successors through as soon as what came
             // before it settled, without waiting for the stream to end.
@@ -1950,7 +1968,21 @@ fn timeline_json(timeline: &crate::timing::RoundTimeline, profile: crate::infere
 /// work — its unstarted acts and the inputs it holds. Another round's effects
 /// and held inputs are left alone; only a host emergency stop withdraws
 /// everything.
+fn release_normal_payload_budget(host: &mut Host, round: &mut ModelRound) {
+    let reserved = round.queue.take_budget_reserved();
+    if reserved > 0 {
+        let previous = host.normal_model_payload_reserved.fetch_sub(reserved, Ordering::SeqCst);
+        debug_assert!(previous >= reserved, "normal payload ledger must cover this stream reservation");
+    }
+}
+
 fn abort(host: &mut Host, round: &mut ModelRound, reason: &str, now: u64) {
+    // Every abort (transport Failed/Cancelled, timeout, revoke/cancel, upstream
+    // overflow/budget refusal, parse/protocol failure, cleanup) releases this
+    // stream's accepted-payload reservation exactly once. Success terminal
+    // drains release in pump_round before state transitions; repeated abort or
+    // later end_aborted sees zero and never subtracts twice.
+    release_normal_payload_budget(host, round);
     if round.aborted.is_some() {
         return;
     }

@@ -77,6 +77,12 @@ pub trait Source {
         false
     }
 
+    /// Whether the Host-wide normal-model accepted payload budget refused the
+    /// next event for this source (distinct from upstream queue overflow).
+    fn budget_exceeded(&self) -> bool {
+        false
+    }
+
     /// Whether nothing is queued.
     fn is_empty(&self) -> bool {
         self.len() == 0
@@ -215,6 +221,9 @@ pub struct DrainBatch {
     pub backlog: usize,
     /// The source reports that it dropped events.
     pub overflowed: bool,
+    /// The Host-wide normal-model accepted payload budget refused the next
+    /// event; the source is closed for this drain without delivering it.
+    pub budget_exceeded: bool,
     /// The bound that ended the call while events were still queued.
     pub truncated_by: Option<Limit>,
     /// Ordinal of the last event of the batch in this stream; 0 when the
@@ -334,6 +343,7 @@ impl StreamDrain {
             batch.closed = true;
             batch.backlog = source.len();
             batch.overflowed = source.overflowed();
+            batch.budget_exceeded = source.budget_exceeded();
             return batch;
         }
         let mut hit: Option<Limit> = None;
@@ -392,6 +402,7 @@ impl StreamDrain {
         }
         batch.backlog = source.len();
         batch.overflowed = source.overflowed();
+        batch.budget_exceeded = source.budget_exceeded();
         // A bound truncated the call only when something was left to take.
         batch.truncated_by = hit.filter(|_| batch.backlog > 0);
         batch.elapsed_us = self.elapsed(now);
@@ -423,6 +434,10 @@ pub struct ChannelSource {
     backlog: Arc<AtomicUsize>,
     overflow: Option<Arc<AtomicBool>>,
     queued_bytes: Option<Arc<AtomicU64>>,
+    /// Per-Host normal-model accepted payload ledger shared across streams.
+    global_budget: Option<(Arc<AtomicU64>, u64)>,
+    budget_reserved: u64,
+    budget_exceeded: bool,
 }
 
 impl ChannelSource {
@@ -434,6 +449,9 @@ impl ChannelSource {
             backlog,
             overflow: None,
             queued_bytes: None,
+            global_budget: None,
+            budget_reserved: 0,
+            budget_exceeded: false,
         }
     }
 
@@ -449,6 +467,9 @@ impl ChannelSource {
             backlog,
             overflow: Some(overflow),
             queued_bytes: None,
+            global_budget: None,
+            budget_reserved: 0,
+            budget_exceeded: false,
         }
     }
 
@@ -461,8 +482,33 @@ impl ChannelSource {
         overflow: Arc<AtomicBool>,
         queued_bytes: Arc<AtomicU64>,
     ) -> Self {
-        Self { rx, backlog, overflow: Some(overflow), queued_bytes: Some(queued_bytes) }
+        Self { rx, backlog, overflow: Some(overflow), queued_bytes: Some(queued_bytes), global_budget: None, budget_reserved: 0, budget_exceeded: false }
     }
+
+    /// Normal bounded EventSink adapter plus a shared per-Host accepted payload
+    /// budget. Every event actually taken is atomically charged by its exact
+    /// payload size; if it would cross `global_limit`, that event is not
+    /// delivered, the source closes for this drain and `budget_exceeded=true`.
+    /// Reservations stay charged until the Host releases them at stream end/
+    /// abort via `take_budget_reserved`.
+    pub fn with_global_payload_budget(
+        rx: Receiver<TransportEvent>,
+        backlog: Arc<AtomicUsize>,
+        overflow: Arc<AtomicBool>,
+        queued_bytes: Arc<AtomicU64>,
+        global_ledger: Arc<AtomicU64>,
+        global_limit: u64,
+    ) -> Self {
+        Self { rx, backlog, overflow: Some(overflow), queued_bytes: Some(queued_bytes), global_budget: Some((global_ledger, global_limit)), budget_reserved: 0, budget_exceeded: false }
+    }
+
+    /// Bytes successfully reserved against the shared Host normal payload pool
+    /// by this source and not yet returned by `take_budget_reserved`.
+    pub fn budget_reserved(&self) -> u64 { self.budget_reserved }
+
+    /// Take this stream's reservation for releasing exactly once when its model
+    /// stream terminates, fails, is cancelled/times out or is cleaned up.
+    pub fn take_budget_reserved(&mut self) -> u64 { std::mem::take(&mut self.budget_reserved) }
 }
 
 impl Source for ChannelSource {
@@ -470,8 +516,22 @@ impl Source for ChannelSource {
         match self.rx.try_recv() {
             Ok(event) => {
                 uncount(&self.backlog);
-                if let Some(bytes) = &self.queued_bytes {
-                    bytes.fetch_sub(event_payload_size(&event), Ordering::SeqCst);
+                let bytes = event_payload_size(&event);
+                if let Some(queued) = &self.queued_bytes {
+                    queued.fetch_sub(bytes, Ordering::SeqCst);
+                }
+                if let Some((ledger, limit)) = &self.global_budget {
+                    let mut current = ledger.load(Ordering::SeqCst);
+                    loop {
+                        let Some(next) = current.checked_add(bytes).filter(|next| *next <= *limit) else {
+                            self.budget_exceeded = true;
+                            return Err(Closed);
+                        };
+                        match ledger.compare_exchange(current, next, Ordering::SeqCst, Ordering::SeqCst) {
+                            Ok(_) => { self.budget_reserved = self.budget_reserved.saturating_add(bytes); break; }
+                            Err(actual) => current = actual,
+                        }
+                    }
                 }
                 Ok(Some(event))
             }
@@ -489,6 +549,8 @@ impl Source for ChannelSource {
             .as_ref()
             .is_some_and(|flag| flag.load(Ordering::SeqCst))
     }
+
+    fn budget_exceeded(&self) -> bool { self.budget_exceeded }
 }
 
 /// Takes one event off a backlog counter, never below zero: a counter its

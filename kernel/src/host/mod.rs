@@ -878,6 +878,11 @@ pub struct Host {
     /// model child calls in this Host (bounded by
     /// macro_host::MODEL_GLOBAL_PAYLOAD_MAX_BYTES). Released on every dispose.
     macro_model_payload_reserved: u64,
+    /// Host-wide accepted payload bytes currently held by ordinary (non-macro)
+    /// LLM model streams, reserved per event in ChannelSource and released when
+    /// each stream completes/fails/cancels/closes. Bounded by
+    /// llm::NORMAL_MODEL_GLOBAL_PAYLOAD_MAX_BYTES; independent from the macro pool.
+    normal_model_payload_reserved: Arc<AtomicU64>,
     /// Host ACL data scopes of calling Triggers, intersected with a macro's
     /// declared data scope before every step. No entry means the host has no
     /// caller-side restriction for that Trigger.
@@ -1238,6 +1243,7 @@ impl Host {
             macro_results: HashMap::new(),
             macro_model_requests: 0,
             macro_model_payload_reserved: 0,
+            normal_model_payload_reserved: Arc::new(AtomicU64::new(0)),
             caller_scopes: HashMap::new(),
             enabled_core_tools: BTreeSet::new(),
             pending_round_origin: None,
