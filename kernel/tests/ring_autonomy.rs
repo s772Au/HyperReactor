@@ -2147,3 +2147,127 @@ fn ring2_macro_selector_slow_macro_live_grant_revoke_cancels_in_progress_without
     assert_eq!(final_state.late_attempted, 2);
     assert_eq!(final_state.late_delivered, 0, "the late events stayed rejected to the end");
 }
+
+/// Deterministic overlap of two `follow=true` model rounds from the same
+/// periodic Trigger. Round one is parked at the GateTransport before it can
+/// deliver any response; the next scheduled fire still starts round two under
+/// `max_inflight=2`. Round two answers first, commits its unique text branch and
+/// becomes the winner. Round one is released only afterwards with its own
+/// response; its ordinary follow commit must fail closed on the stale archive
+/// base before any branch/effect publication, leaving the winner content,
+/// archive head, effects and terminal counters untouched and never replaying
+/// the stale request.
+#[cfg(feature = "sqlite")]
+#[test]
+fn follow_true_overlapping_periodic_rounds_stale_abort_preserves_winner_without_replay() {
+    let mut config: Value = serde_json::from_str(&selector_case()).unwrap();
+    config["triggers"].as_array_mut().unwrap().truncate(1);
+    let trigger = &mut config["triggers"][0];
+    trigger["ring"] = json!("reactor");
+    trigger.as_object_mut().unwrap().remove("management");
+    trigger["rights"] = json!(["fire", "renew", "commit", "inference", "hid", "tts", "view"]);
+    trigger["root_grants"] = json!([{"holder": "self", "target": "self", "right": "renew"}]);
+    trigger["source"] = json!({"kind": "periodic", "first_ms": 2_000, "period_ms": 10_000});
+    trigger["schedule"] = json!({"priority": 1, "max_inflight": 2, "missed": "skip"});
+    trigger["limits"]["max_fires"] = json!(2);
+    trigger["limits"]["budget"] = json!({"rpm_class": "reserved"});
+    trigger["output"] = json!({"actions": [], "free_text": true});
+    let winner_events = vec![
+        TransportEvent::TextDelta("WINNER_KEPT".to_owned()),
+        TransportEvent::Completed { usage: None },
+    ];
+    let stale_events = vec![
+        TransportEvent::TextDelta("STALE_LOSER".to_owned()),
+        TransportEvent::Completed { usage: None },
+    ];
+    // Request index 0 (round one) is held at the real worker gate; its events
+    // are the `late` vector released below. Request index 1 (round two) uses
+    // its normal scripted response immediately and commits first.
+    let gate = GateTransport::new(vec![vec![], winner_events], 0, stale_events);
+    let mut rig = rig_with_model(&config.to_string(), Arc::new(gate.clone()));
+    let t1 = rig.handle("T1");
+    let first_due = rig.host.kernel().next_due_us(t1).expect("the periodic Trigger has a first due time");
+    assert!(first_due >= rig.now, "the first fire is still in the future after host observation");
+    rig.now = first_due;
+    rig.host.step(first_due);
+    rig.now += 1_000;
+    assert_eq!(rig.events("round.started").len(), 1, "the first periodic fire starts round one");
+    gate.wait_held();
+    let parked = gate.state();
+    assert!(parked.held && !parked.open, "round one transport worker is parked before delivering any response");
+    assert_eq!(parked.late_attempted, 0, "no response has been released yet");
+    assert_eq!(gate.requests().len(), 1);
+    assert!(rig.acts().is_empty(), "round one has produced no device action while held");
+    assert!(rig.events("round.committed").is_empty() && rig.events("round.aborted").is_empty());
+
+    let second_due = rig.host.kernel().next_due_us(t1).expect("a second periodic fire remains");
+    assert!(second_due > first_due, "the second due is a later periodic tick");
+    rig.now = second_due;
+    rig.host.step(second_due);
+    rig.now += 1_000;
+    assert_eq!(rig.events("round.started").len(), 2, "round two starts while round one is still in flight under max_inflight=2");
+    assert_eq!(gate.requests().len(), 2, "two real model requests are in flight");
+    assert!(rig.until(|rig| rig.events("round.committed").len() == 1 && rig.events("round.finished").len() == 1 && rig.events("round.aborted").is_empty()), "round two answers and commits while round one remains held: {:?}", rig.refused());
+
+    let committed = rig.events("round.committed");
+    assert_eq!(committed.len(), 1, "exactly the faster round two has committed");
+    let winner_round = committed[0].round.expect("committed event has its round id");
+    assert_eq!(committed[0].data["branch"], true);
+    assert_eq!(committed[0].data["effects"], 0, "plain-text winner commits with zero effects: {}", committed[0].data);
+    let finished = rig.events("round.finished");
+    assert_eq!(finished.len(), 1, "only the winner has finished normally");
+    assert_eq!(finished[0].round, Some(winner_round));
+    assert!(rig.acts().is_empty(), "neither plain-text round reaches the device");
+    assert!(rig.events("effect.applied").is_empty() && rig.events("effect.rejected").is_empty(), "no effect was applied or rejected");
+    let held = gate.state();
+    assert!(held.held && !held.open && held.finished == 1, "round one worker is still parked after the winner commits");
+    assert_eq!(held.late_attempted, 0);
+    assert!(rig.host.archive().await_writes(Duration::from_secs(5)), "the winner checkpoint becomes visible");
+    let winner_head = rig.host.archive().head(Some(t1)).expect("the winner branch is the mapped archive head");
+    let head_version_while_held = rig.host.archive().head_version(Some(t1));
+    let winner_content = rig.host.harness_mut().archive_mut().expect("archive").load(winner_head).expect("load winner checkpoint").items().map(|item| item.to_string()).collect::<Vec<_>>().join("\n");
+    assert!(winner_content.contains("WINNER_KEPT"), "winner branch really contains its committed model output: {winner_content}");
+    assert!(!winner_content.contains("STALE_LOSER"), "the held older response has not been published: {winner_content}");
+
+    // Release the parked upstream only after the winner is committed and archived.
+    gate.release();
+    let drained = gate.wait_finished(2);
+    assert_eq!(drained.finished, 2, "both real transport workers have finished");
+    assert_eq!(drained.late_attempted, 2, "round one really sent its text and Completed events after release");
+    assert_eq!(drained.late_delivered, 2, "the still-open round one receiver accepted both events for processing");
+    assert!(rig.until(|rig| rig.events("round.aborted").len() == 1 && rig.host.llm_rounds().is_empty() && rig.host.rounds().is_empty()), "the stale older round settles fail-closed: {:?} refused={:?}", rig.events("round.aborted"), rig.refused());
+
+    let aborted = rig.events("round.aborted");
+    assert_eq!(aborted.len(), 1, "only the late older round aborted");
+    assert_eq!(aborted[0].round, Some(1), "round one is the stale loser: {aborted:?}");
+    let reason = aborted[0].data["reason"].as_str().unwrap_or_default();
+    assert_eq!(reason, "archive commit conflict: stale archive commit: follow=true base point is not the exact current archive head");
+    for effect_state in ["queued", "dispatched", "applied", "rejected", "uncertain"] {
+        assert_eq!(aborted[0].data["effect_ledger"][effect_state], 0, "the stale round {effect_state} no effect: {}", aborted[0].data);
+    }
+    assert_eq!(rig.events("round.started").len(), 2, "no replacement/replayed round was started");
+    let committed_after = rig.events("round.committed");
+    assert_eq!(committed_after.len(), 1, "the stale round published no competing commit");
+    assert_eq!(committed_after[0].round, Some(winner_round), "the original winner commit is preserved");
+    let finished_after = rig.events("round.finished");
+    assert_eq!(finished_after.len(), 1, "the stale round is not a normal finished round");
+    assert_eq!(finished_after[0].round, Some(winner_round), "the only normal terminal finish belongs to the winner");
+    assert!(rig.acts().is_empty(), "the stale round never dispatched an effect");
+    assert!(rig.events("effect.applied").is_empty() && rig.events("effect.rejected").is_empty(), "stale abort applied no effect and queued none for replay");
+    assert!(rig.host.archive().await_writes(Duration::from_secs(5)), "post-abort writer has nothing new to hide");
+    assert_eq!(rig.host.archive().head(Some(t1)), Some(winner_head), "archive head still maps the winner branch, not a stale sibling");
+    assert_eq!(rig.host.archive().head_version(Some(t1)), head_version_while_held, "abort did not retarget or bump the mapped archive head");
+    let content_after = rig.host.harness_mut().archive_mut().expect("archive").load(winner_head).expect("reload winner checkpoint").items().map(|item| item.to_string()).collect::<Vec<_>>().join("\n");
+    assert_eq!(content_after, winner_content, "the preserved winner checkpoint bytes/items are unchanged after stale abort");
+    assert!(content_after.contains("WINNER_KEPT") && !content_after.contains("STALE_LOSER"), "only the winner output remains published: {content_after}");
+    let requests_before = gate.requests().len();
+    assert_eq!(requests_before, 2, "no retry request was issued");
+    rig.step();
+    rig.step();
+    assert_eq!(gate.requests().len(), requests_before, "later steps issue no retry");
+    assert!(rig.acts().is_empty(), "later steps never replay a stale effect");
+    assert_eq!(rig.events("round.committed").len(), 1);
+    assert_eq!(rig.events("round.finished").len(), 1);
+    assert_eq!(rig.events("round.aborted").len(), 1);
+    assert_eq!(rig.host.archive().head(Some(t1)), Some(winner_head), "winner remains mapped after further steps");
+}
