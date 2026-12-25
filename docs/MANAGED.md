@@ -420,3 +420,24 @@ cargo test --offline --all-features --test managed_lifecycle
 - 回收后内核里该版本的程序记录仍然存在，只是不再使用。
 - 配额采样和看门狗都依赖宿主按时调用 `pump`。
 - 没有接入浏览器宿主里的 worker。
+
+## 11. D6-0A 安全事实与批准骨架（仅类型/纯策略，不启用 untrusted）
+
+Round114 D6-0A 新增 `kernel/src/managed/sandbox.rs`（公开模块路径 `hyperreactor_kernel::managed::sandbox`），按 Round113 威胁模型把“不可伪造的证明”先落到类型和纯判定上。**它没有接入任何执行路径，也没有新能力被启用。**
+
+### 11.1 边界与保证
+
+- `SandboxFacts` 是不可变测量快照，字段私有、无公开构造、无 serde 实现；预期沙箱谓词要求 AppContainer、低完整性 RID 4096、非提升、零启用特权、AppContainer SID、无 capability SID、六个 HARDENED mitigation 位（image_load/strict_handle/extension_point/font/dynamic_code/dep）以及单进程 Job / kill-on-close 两项证明。任一缺失都是事实不匹配，不能降级为 `TrustedLowIntegrity`。
+- `SandboxAttestation`（别名 `Attestation`）字段私有，绑定完整 `CandidateProvenance` 摘要、候选 id、源码/产物/工具链/策略摘要、`ExecutionDomain::SandboxedAppContainer`、测量事实以及绝对 `[issued_us, expires_us)`。D6-0A 没有生产构造器/证明铸造入口；只有模块内测试夹具可模拟未来已验证启动器，策略仍会重新检查事实与 domain。任何“已有 AppContainer 枚举值”本身不等于有效 attestation。
+- `ApprovalStamp` 字段私有、无公开构造、无 serde、不可 Clone/Copy；只能经不透明 `OperatorAuthority` 的 `issue_approval` 铸造。批准绑定完整候选摘要、源码/产物/工具链/策略摘要、未来沙箱 domain、批准人以及绝对有效期，不能批准 legacy reviewed 路径。D6-0A 的 `OperatorAuthority` 同样无公开构造；保留的 Host 操作者入口仅为 crate-private 且本轮仅测试编译，不进入 JSON/tool/tg/worker/TASK 协议。
+- 批准可由签发操作者通过 `OperatorAuthority::revoke(&ApprovalStamp)` 单调撤销（幂等，二次返回 false，无复活/解除撤销）；有效性迟于策略、过期、尚未生效或超最大年龄即拒。每次策略决定不修改证明本体。
+- `CandidateProvenance` 是公开的**未信任声明**，不是 proof：来源 Model/Operator、源码/产物/工具链/评测摘要、语言、字节数、创建时间、策略摘要等变动都会改变 canonical digest，使已有 attestation 或 approval 的绑定失效。来源为 Model 的候选即使带未来证明也不能在 `TrustLevel::Trusted` 分支自称 reviewed；它只能在显式未来策略下走 untrusted 分支。
+- `SandboxPolicy::default()` 对 untrusted 绝对拒绝（`UntrustedDisabled`），即使递上结构完整、尚未过期的证明也拒绝。`future_attested_sandbox(...)` 是显式未来配置，仍只在 `Runtime::AppContainer` 且所有事实/domain/policy 摘要/artifact 绑定/新鲜度/撤销检查全部通过时返回 `AllowFutureAttestedSandbox`；`Runtime::TrustedLowIntegrity` 的 untrusted 永远 `SandboxClassUnsupported`。`AllowFutureAttestedSandbox` 不是 live allow，`is_reviewed_live_allow()` 为 false；只有 `AllowReviewed` 对应当前操作者审查的 Trusted 路径。
+- `UntrustedLimits` 只作为未来配额配置并进入策略摘要（默认 64KiB 源码、250ms wall、100ms CPU、128MiB 内存、64KiB/16MiB 输出、并发 1、restarts 0）；D6-0A **不执行/不强制**这些限制，只让无效上限/零槽 default-deny。
+
+### 11.2 未启用与残余
+
+- `Deployer::submit(..., TrustLevel::Untrusted)` 仍在任何候选/运行时检查之前返回 `Reject::UntrustedSource`，未改动、未弱化；旧 Trusted / TrustedLowIntegrity / AppContainer-reviewed 部署流程不变。
+- 没有第二个 live 策略消费点；没有把 `SandboxPolicy`、`ApprovalStamp` 或 `SandboxAttestation` 接入 `Deployer::new/submit/switch/rollback`、`IsolatedWorker` 启动、`Kernel` 权限或任何模型工具。因此 D6-0A 不新增 untrusted native 编译/运行、不开放 predictor/guard/live 路径。
+- 未实现 D6-0B/C 及以后：真实启动后 token/mitigation/job facts 的 OS 采集与强制、只读 artifact/独立 scratch 硬化、AppContainer 编译 cell/固定工具链、独立评估与候选账本、外部操作者审批控制面及持久撤销/审计、实际并发槽调度与资源强制、任何端到端 untrusted 执行。当前类型只提供后续独立复核片的最小安全词汇；不能据此宣称 D6 完成或 untrusted 已可批准运行。
+- 本片仅单元测试/静态类型与纯策略验证，不执行真实 worker/HTTP/网络，也不触碰既有 `managed_lifecycle` live E2E 范围；对抗测试覆盖 JSON 无法构造的私有字段/无 serde 设计、默认拒、模型自称 trusted、事实逐项失败、证据/域/产物/策略不匹配、新鲜度精确边界、撤销与幂等、缺证明和未来允许的正面控制。
