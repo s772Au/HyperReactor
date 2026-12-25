@@ -705,9 +705,25 @@ pub fn core_tools() -> Vec<Value> {
         // that property before running the same canonical validation. The
         // legacy raw-array function arguments and explicit `{"edit":...}`
         // wrapper remain accepted by the parser.
-        tool("edit", "Edit the context branch: Keep, Delete, Edit.", object(json!({
-            "ops": {"type": "array", "items": {"type": "object"}},
-        }), &["ops"])),
+        tool(
+            "edit",
+            r#"Edit the committed context branch. Pass a non-empty `ops` array; each item is exactly one canonical operation object with exactly one key: {"Keep":N} keeps N context units; {"Delete":N} deletes N context units; {"Edit":[N,"text"]} replaces N context units with replacement text. N must be a positive integer (>= 1); keys are exact and case-sensitive. Each item is a single-key map, not a wrapper such as {"op":"Keep"}. Example: {"ops":[{"Keep":2},{"Delete":1},{"Edit":[2,"replacement text"]}]}."#,
+            object(json!({
+                "ops": {
+                    "type": "array",
+                    "description": r#"Ordered non-empty list of edit operations. Each item is exactly one of {"Keep":N}, {"Delete":N}, or {"Edit":[N,"text"]} with exact capitalized key names. N is a positive integer (>= 1)."#,
+                    "items": {
+                        "type": "object",
+                        "description": r#"Exactly one canonical edit operation with exactly one key: {"Keep":N} keeps N units, {"Delete":N} deletes N units, or {"Edit":[N,"text"]} replaces N units with the given text. N is a positive integer (>= 1). Use one of these single-key shapes per object, never a wrapper like {"op":"Keep"}. The examples show all three valid shapes."#,
+                        "examples": [
+                            {"Keep": 2},
+                            {"Delete": 1},
+                            {"Edit": [2, "replacement text"]},
+                        ],
+                    },
+                },
+            }), &["ops"]),
+        ),
         tool("sql", "Run a read-only query over the archive.", object(json!({
             "query": {"type": "string"},
             "args": {"type": "array"},

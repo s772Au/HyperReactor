@@ -967,16 +967,49 @@ fn edit_tool_schema_is_an_argument_object_with_required_ops_array() {
         .expect("the edit function tool is installed");
     assert_eq!(edit["type"], "function");
     assert_eq!(
+        edit["description"],
+        r#"Edit the committed context branch. Pass a non-empty `ops` array; each item is exactly one canonical operation object with exactly one key: {"Keep":N} keeps N context units; {"Delete":N} deletes N context units; {"Edit":[N,"text"]} replaces N context units with replacement text. N must be a positive integer (>= 1); keys are exact and case-sensitive. Each item is a single-key map, not a wrapper such as {"op":"Keep"}. Example: {"ops":[{"Keep":2},{"Delete":1},{"Edit":[2,"replacement text"]}]}."#
+    );
+    assert_eq!(
         edit["parameters"],
         json!({
             "type": "object",
             "properties": {
-                "ops": {"type": "array", "items": {"type": "object"}},
+                "ops": {
+                    "type": "array",
+                    "description": r#"Ordered non-empty list of edit operations. Each item is exactly one of {"Keep":N}, {"Delete":N}, or {"Edit":[N,"text"]} with exact capitalized key names. N is a positive integer (>= 1)."#,
+                    "items": {
+                        "type": "object",
+                        "description": r#"Exactly one canonical edit operation with exactly one key: {"Keep":N} keeps N units, {"Delete":N} deletes N units, or {"Edit":[N,"text"]} replaces N units with the given text. N is a positive integer (>= 1). Use one of these single-key shapes per object, never a wrapper like {"op":"Keep"}. The examples show all three valid shapes."#,
+                        "examples": [
+                            {"Keep": 2},
+                            {"Delete": 1},
+                            {"Edit": [2, "replacement text"]},
+                        ],
+                    },
+                },
             },
             "required": ["ops"],
             "additionalProperties": false,
         }),
         "providers require function arguments to be described by an object schema: {edit}"
+    );
+    // These are annotations only: the outer object/required ops contract is
+    // unchanged and no schema combinator is needed to make the three canonical
+    // single-key shapes discoverable. The examples themselves must be valid
+    // edit operations accepted by the same parser (which still independently
+    // rejects malformed shapes, below).
+    let ops = &edit["parameters"]["properties"]["ops"];
+    assert!(ops["items"].get("oneOf").is_none(), "do not rely on a provider-sensitive union: {ops}");
+    assert!(ops["items"].get("anyOf").is_none(), "do not rely on a provider-sensitive union: {ops}");
+    let examples = ops["items"]["examples"].as_array().expect("canonical examples");
+    let mut p = FunctionsParser::new();
+    let step = seal(&mut p, 0, "a", "edit", &json!({"ops": examples}).to_string());
+    assert!(step.is_ok(), "schema examples are valid canonical operations: {:?}", step.error());
+    assert_eq!(
+        step.intents()[0].kind,
+        IntentKind::Edit(vec![EditOp::Keep(2), EditOp::Delete(1), EditOp::Edit(2, "replacement text".into())]),
+        "the schema examples mean exactly what their descriptions say"
     );
 }
 
@@ -1014,6 +1047,10 @@ fn malformed_edit_object_ops_and_extra_keys_remain_malformed() {
         r#"{"ops":[{"Edit":[1]}]}"#,
         r#"{"ops":[{"Edit":[1,2]}]}"#,
         r#"{"ops":[{"keep":1}]}"#,
+        // The observed natural-language failure used an `op` wrapper and
+        // lowercase string names; schema discoverability must not make this
+        // malformed shape acceptable.
+        r#"{"ops":[{"op":"Keep"},{"op":"Keep"},{"op":"Delete"}]}"#,
         r#"{"ops":[{"Keep":1}],"extra":true}"#,
         r#"{"ops":[{"Keep":1}],"text":"x"}"#,
         r#"{"edit":{"ops":[{"Keep":1}]}}"#,

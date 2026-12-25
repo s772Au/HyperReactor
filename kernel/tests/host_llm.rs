@@ -1744,6 +1744,57 @@ fn eight_prepared_images_and_the_tool_catalog_survive_request_assembly() {
     );
 }
 
+#[cfg(feature = "sqlite")]
+#[test]
+fn functions_wire_request_exposes_valid_edit_operation_shapes() {
+    let mut fixture = Fixture::new(vec![vec![completed()]]);
+    let mut config = model(Protocol::Functions);
+    single_round(&mut config);
+    let _handle = fixture.register(0, Ring::Reactor, config);
+    assert_eq!(fire(&mut fixture.host, fixture.now), 1);
+    fixture.settle();
+    let requests = fixture.transport.requests();
+    assert_eq!(requests.len(), 1);
+    let request = &requests[0];
+    let tools = request.tools.as_ref().expect("the Functions request carries a tool catalog");
+    let edit = tools.iter().find(|tool| tool["name"] == "edit").expect("the wired archive exposes edit");
+    assert_eq!(edit["type"], "function");
+    let parameters = &edit["parameters"];
+    assert_eq!(parameters["type"], "object", "the provider requires argument objects: {edit}");
+    assert_eq!(parameters["required"], json!(["ops"]));
+    assert_eq!(parameters["additionalProperties"], false);
+    let ops = &parameters["properties"]["ops"];
+    assert_eq!(ops["type"], "array");
+    assert_eq!(ops["items"]["type"], "object");
+    // Provider-safe annotations only: metadata, no new oneOf/anyOf validation
+    // keyword in the schema sent to the provider.
+    assert!(ops["items"].get("oneOf").is_none());
+    assert!(ops["items"].get("anyOf").is_none());
+    let examples = json!([{"Keep": 2}, {"Delete": 1}, {"Edit": [2, "replacement text"]}]);
+    assert_eq!(ops["items"]["examples"], examples);
+    for text in [edit["description"].as_str(), ops["description"].as_str(), ops["items"]["description"].as_str()] {
+        let text = text.expect("the model-facing description is present on the wire schema");
+        for shape in [r#"{"Keep":N}"#, r#"{"Delete":N}"#, r#"{"Edit":[N,"text"]}"#] {
+            assert!(text.contains(shape), "edit schema description must name {shape}: {text}");
+        }
+        assert!(text.contains("positive integer"), "counts must be described as positive integers: {text}");
+    }
+    let item_description = ops["items"]["description"].as_str().expect("item description");
+    assert!(item_description.contains("exactly one key"), "the single-key item rule must be explicit: {item_description}");
+    // The transport builds the actual Responses body from the request. Its
+    // serialization must preserve the full tool catalog and annotations,
+    // without needing any provider-specific schema rewriting.
+    let mut provider = hyperreactor_kernel::transport::ProviderConfig::deepseek_official();
+    provider.name = request.provider.clone();
+    provider.send_tools = true;
+    let body = hyperreactor_kernel::transport::build_body(&provider, request).expect("the Functions provider body");
+    assert_eq!(body["tools"], json!(tools), "the provider body forwards the complete tool catalog");
+    let wire_edit = body["tools"].as_array().expect("serialized tools").iter().find(|tool| tool["name"] == "edit").expect("edit survived serialization");
+    assert_eq!(wire_edit, edit, "description, items description and examples all reach the wire unchanged");
+    assert_eq!(wire_edit["parameters"]["properties"]["ops"]["items"]["examples"], examples);
+    assert!(wire_edit["parameters"]["properties"]["ops"]["items"].get("oneOf").is_none());
+}
+
 #[test]
 fn a_missing_feed_degrades_the_request_and_says_so() {
     let mut fixture = Fixture::new(vec![vec![completed()]]);
