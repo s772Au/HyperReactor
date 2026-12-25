@@ -47,6 +47,13 @@ fn scene_at(dpr: f64) -> adapter::SceneInfo {
     info
 }
 
+/// A real browser-sized scene at DPR 1: not the tiny 64x48 fixture.
+fn scene_sized(w: u32, h: u32) -> adapter::SceneInfo {
+    let mut info = scene("https://example.com/app", 1, 1);
+    info.viewport = adapter::Viewport { w, h, dpr: 1.0 };
+    info
+}
+
 /// The geometry a scripted device reports for a capture.
 #[derive(Debug, Clone, Copy)]
 struct Reported {
@@ -368,9 +375,13 @@ impl World {
     /// has a scripted model transport: a model round can start and take a
     /// prepared block.
     fn model(plan: CapturePlan) -> Self {
-        let scene = small_scene();
+        Self::model_sized(plan, small_scene())
+    }
+
+    /// Same scripted model world, on a browser-sized scene instead of 64x48.
+    fn model_sized(plan: CapturePlan, scene: adapter::SceneInfo) -> Self {
         let device = Arc::new(RecordingDevice::new(scene.clone()));
-        device.set_frames(SyntheticFrames::new(64, 48).with_step(0));
+        device.set_frames(SyntheticFrames::new(scene.viewport.w, scene.viewport.h).with_step(0));
         let mut config = HostConfig::default();
         config.tools.enabled = false;
         config.concurrency.slots = 8;
@@ -2253,6 +2264,162 @@ fn a_fresh_same_tick_pre_roll_reply_is_prepared_before_the_due_round_assembles()
 }
 
 fn due_minus_5ms() -> u64 { NOW + 1_000 * MS - 5 * MS }
+
+/// Round117: drive a held last reply on a real browser-sized scene and a
+/// chosen format recipe. The geometry is intentionally NOT 64x48.
+fn world_holding_last_reply_real_size(
+    captured_us: u64,
+    width: u32,
+    height: u32,
+    formats: &[&str],
+) -> (World, u64) {
+    let due = NOW + 1_000 * MS;
+    let plan = CapturePlan::faithful().late(due - 60 * MS, captured_us).holding();
+    let mut world = World::model_sized(plan, scene_sized(width, height));
+    let mut trigger = pool_trigger();
+    trigger.capture.feeds[0].formats = formats.iter().map(|name| (*name).to_owned()).collect();
+    let handle = world.host.register(0, Ring::Reactor, Rights::ALL, Arc::new(trigger), NOW).expect("a model trigger");
+    assert_eq!(world.host.kernel().next_due_us(handle).expect("a timer"), due);
+    while world.clock.now() + 50 * MS < due { world.step(); }
+    assert_eq!(world.clock.now(), due - 50 * MS);
+    let scripted = world.scripted.clone().expect("scripted device");
+    for _ in 0..5_000 {
+        if scripted.late_held.load(Ordering::SeqCst) { break; }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    assert!(scripted.late_held.load(Ordering::SeqCst), "the last reply is held by the device");
+    assert_eq!(world.captures(), 3, "all three instants of the window were requested");
+    (world, due)
+}
+
+/// Release the held reply at `overdue` and step once at that instant. Returns
+/// the elapsed wall time of the host step for bounded-readiness assertions.
+fn release_and_step_real_size(world: &mut World, due: u64) -> (u64, std::time::Duration) {
+    let scripted = world.scripted.clone().expect("scripted device");
+    let overdue = due + 235_042;
+    world.clock.advance(overdue - world.clock.now());
+    world.release();
+    for _ in 0..5_000 {
+        if scripted.held.lock().unwrap().is_empty() { break; }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    assert!(scripted.held.lock().unwrap().is_empty(), "the held reply was handed to the pump");
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    assert!(world.events(EventKind::RoundAssembled).is_empty(), "nothing assembled before the host step");
+    let started = std::time::Instant::now();
+    world.host.step(overdue);
+    (overdue, started.elapsed())
+}
+
+fn assert_real_size_same_tick_ready(width: u32, height: u32, formats: &[&str]) -> std::time::Duration {
+    let (mut world, due) = world_holding_last_reply_real_size(due_minus_5ms(), width, height, formats);
+    let (overdue, elapsed) = release_and_step_real_size(&mut world, due);
+    let captured: Vec<_> = world.events(EventKind::FrameCaptured);
+    let selected: Vec<_> = world.events(EventKind::FrameSelected);
+    let assembled: Vec<_> = world.events(EventKind::RoundAssembled);
+    eprintln!("REAL_SIZE {width}x{height} formats={formats:?} step_elapsed_us={} captured={} selected={} assembled={}", elapsed.as_micros(), captured.len(), selected.len(), assembled.len());
+    assert_eq!(captured.last().map(|event| event.at_us), Some(overdue), "fresh last reply ingested at this step entry");
+    assert_eq!(selected.len(), 1, "the ordinary-size freshly captured window was selected");
+    assert_eq!(selected[0].data["complete"], true, "selection is complete: {}", selected[0].data);
+    assert_eq!(selected[0].data["planned"], 3);
+    assert_eq!(selected[0].data["filled"], 3);
+    assert_eq!(assembled.len(), 1, "the overdue trigger assembled one round");
+    assert_eq!(assembled[0].at_us, overdue);
+    assert!(selected[0].seq < assembled[0].seq, "the prepared ordinary-size selection precedes round assembly");
+    let media = &assembled[0].data["media"][0];
+    assert_eq!(media["complete"], true, "the first due round carries the freshly prepared full-size window: {media}");
+    assert_eq!(media["planned"], 3);
+    assert_eq!(media["filled"], 3);
+    assert_eq!(media["missing"], 0, "no missing instant in the ordinary-size fresh window: {media}");
+    let target_round = assembled[0].round.expect("round id");
+    let missing: Vec<_> = world.events(EventKind::FrameMissing).into_iter().filter(|event| event.at_us == overdue && event.round == Some(target_round)).collect();
+    assert!(missing.is_empty(), "no FrameMissing for the target round: {missing:?}");
+    assert_eq!(world.host.preroll().submitted(), 1, "one window, one encode submission");
+    assert_eq!(world.host.image_url_calls(), 0, "the ordinary-size prepared block was encoded off the host thread; no fallback encode");
+    let stats = world.host.preroll().ready_stats();
+    assert!(stats.hits >= formats.len() as u64, "the due round consumed the freshly prepared ordinary-size ready blocks, not a host fallback encode: {stats:?}");
+    assert!(stats.blocks >= formats.len(), "the prepared blocks entered the official ready store: {stats:?}");
+    assert!(world.host.image_url_calls() == 0, "no host fallback encode after ready-store hit");
+    elapsed
+}
+
+#[test]
+fn a_640x360_raw_fresh_reply_is_prepared_before_the_due_round_assembles() {
+    assert_real_size_same_tick_ready(640, 360, &["raw"]);
+}
+
+#[test]
+fn a_1280x720_raw_plus_flow_fresh_reply_is_prepared_before_the_due_round_assembles() {
+    assert_real_size_same_tick_ready(1280, 720, &["raw", "flow"]);
+}
+
+#[test]
+fn stop_interrupts_the_bounded_ordinary_readiness_wait_and_fails_closed() {
+    let (mut world, due) = world_holding_last_reply_real_size(due_minus_5ms(), 1280, 720, &["raw", "flow"]);
+    let scripted = world.scripted.clone().expect("scripted device");
+    let overdue = due + 235_042;
+    world.clock.advance(overdue - world.clock.now());
+    world.release();
+    for _ in 0..5_000 {
+        if scripted.held.lock().unwrap().is_empty() { break; }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    assert!(scripted.held.lock().unwrap().is_empty(), "the held reply was handed to the pump");
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    assert!(world.events(EventKind::RoundAssembled).is_empty(), "nothing assembled before the host step");
+    // Spawn the Stop only immediately before step: it must arrive while the
+    // worker is being awaited, not before the entry Stop check.
+    let stop = world.host.stop_handle();
+    let stopper = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        stop.stop();
+    });
+    let started = std::time::Instant::now();
+    world.host.step(overdue);
+    let elapsed = started.elapsed();
+    stopper.join().expect("stop thread");
+    eprintln!("REAL_SIZE_STOP 1280x720 step_elapsed_us={}", elapsed.as_micros());
+    assert!(elapsed < std::time::Duration::from_millis(100), "Stop must interrupt the wait well before its 250ms budget; took {elapsed:?}");
+    assert!(world.host.is_estopped(), "Stop arriving during the wait is latched immediately, not at the next host step");
+    assert_eq!(world.host.estop_reason(), Some("stop handle"));
+    assert!(world.events(EventKind::RoundAssembled).is_empty(), "Stop prevents a due round from assembling after the interrupted wait");
+    let interrupted: Vec<_> = world.events(EventKind::FrameMissing).into_iter().filter(|event| event.at_us == overdue && event.data["readiness_outcome"] == "interrupted by stop").collect();
+    assert!(!interrupted.is_empty(), "the interrupted readiness wait is explicitly diagnosed");
+    assert_eq!(world.host.preroll().planned(), 0, "estop clears planned pre-roll work");
+    assert_eq!(world.host.image_url_calls(), 0, "no host fallback encode on Stop");
+}
+
+#[test]
+fn an_unfinished_ordinary_encode_expires_bounded_fails_closed_and_finishes_for_later() {
+    let (mut world, due) = world_holding_last_reply_real_size(due_minus_5ms(), 1280, 720, &["raw", "flow"]);
+    world.host.set_preroll_reply_readiness_budget_us(1);
+    let (overdue, elapsed) = release_and_step_real_size(&mut world, due);
+    eprintln!("REAL_SIZE_BOUND 1280x720 formats=[raw,flow] budget_us=1 step_elapsed_us={} submitted={}", elapsed.as_micros(), world.host.preroll().submitted());
+    assert!(elapsed < std::time::Duration::from_millis(100), "a one-microsecond budget must not spin until the ordinary encode completes; step took {elapsed:?}");
+    assert!(world.events(EventKind::RoundAssembled).is_empty(), "an unfinished ordinary-size fresh encode must not silently assemble a missing/stale round");
+    let aborted: Vec<_> = world.events(EventKind::RoundAborted);
+    assert!(!aborted.is_empty(), "the due round fails closed with an explicit abort");
+    assert!(aborted.iter().any(|event| event.data["reason"].as_str().is_some_and(|reason| reason.contains("input assembly failed: NoObservation"))), "unexpected abort: {:?}", aborted.iter().map(|event| &event.data).collect::<Vec<_>>());
+    let diagnostic: Vec<_> = world.events(EventKind::FrameMissing).into_iter().filter(|event| event.at_us == overdue && event.data["readiness_outcome"] == "bounded wall deadline expired").collect();
+    assert!(!diagnostic.is_empty(), "expired readiness has an explicit diagnostic");
+    assert!(diagnostic.iter().all(|event| event.data["budget_us"] == 1 && event.data["reason"].as_str().is_some_and(|reason| reason.contains("bounded fresh-reply readiness wait"))), "diagnostic names the bounded wait: {:?}", diagnostic.iter().map(|event| &event.data).collect::<Vec<_>>());
+    assert_eq!(world.host.preroll().submitted(), 1, "timeout did not submit a duplicate encode");
+    assert!(world.host.preroll().prepared().is_empty(), "nothing is falsely prepared at deadline expiry");
+    assert_eq!(world.host.image_url_calls(), 0, "no stale host-side fallback image encode is produced");
+    // The same job is still running asynchronously. Repeated same-instant steps
+    // do not wait again; once it finishes it enters the official ready store for
+    // a later fresh round (bounded recovery, no blocking on abandoned work).
+    let recovery_started = std::time::Instant::now();
+    let mut recovered = false;
+    while recovery_started.elapsed() < std::time::Duration::from_secs(5) {
+        world.host.step(overdue);
+        if world.host.preroll().ready_stats().blocks >= 2 { recovered = true; break; }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    assert!(recovered, "the abandoned encode still completes asynchronously for a later fresh round; stats={:?}", world.host.preroll().ready_stats());
+    assert_eq!(world.host.preroll().submitted(), 1, "recovery reused the same encode, no retry amplification");
+    assert_eq!(world.host.preroll().pools_created(), 1, "still one persistent pool");
+}
 
 #[test]
 fn a_same_tick_pre_roll_reply_captured_after_the_deadline_stays_missing() {

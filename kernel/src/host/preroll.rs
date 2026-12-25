@@ -55,6 +55,7 @@ use std::sync::{
 };
 use std::thread::JoinHandle;
 use std::str::FromStr;
+use std::time::Duration;
 
 /// Reason of an instant whose capture started after the deadline of its block.
 const LATE_CAPTURE: &str = "LateCapture";
@@ -965,6 +966,15 @@ fn merge_outcomes(meta: BatchMeta, outcomes: Vec<Option<FormatOutcome>>, encoded
     }
 }
 
+/// Wall-clock bound for the reply-driven readiness wait introduced by Round117.
+/// The host may briefly wait for an encoder worker that is already running a
+/// dependency-free JPEG/flow job of a fresh reply block due now; it never waits
+/// for a device, model, network, or a job without a bounded wall deadline.
+/// 250 ms is deliberately much larger than the measured ordinary 640x360 raw /
+/// 1280x720 raw+flow encode so normal fresh replies complete deterministically,
+/// while a stop/budget expiry returns bounded and fails closed with diagnostics.
+pub const REPLY_READINESS_WALL_BUDGET: Duration = Duration::from_millis(250);
+
 /// Pixel-format work units below which a submitted block is tiny: the
 /// reply-driven same-instant wait may finish it before returning. Units are
 /// `sum(frame pixels) * formats`; 64x48 x 11 frames x raw+flow = 67,584 < budget.
@@ -998,6 +1008,15 @@ pub struct PreRoll {
     /// deterministic same-instant finish waits only on this set, not on slow
     /// jobs or pending capture tickets.
     tiny_inflight: HashSet<BlockKey>,
+    /// Non-tiny reply-driven jobs: they were submitted at the host instant a
+    /// fresh capture reply was ingested. Only those whose deadline is due now
+    /// participate in the bounded readiness wait; earlier/asynchronous jobs do
+    /// not block a host step.
+    reply_inflight: HashSet<BlockKey>,
+    /// Keys for which the single bounded readiness wait already expired or was
+    /// interrupted by Stop. Repeated same-instant steps must not wait again;
+    /// the job remains in `inflight` and may still finish for a later round.
+    readiness_abandoned: HashSet<BlockKey>,
     /// Blocks that were handled without an encode: a reader that lost VIEW, or
     /// a specification that is gone.
     skipped: HashSet<BlockKey>,
@@ -1097,6 +1116,8 @@ impl PreRoll {
             submitted: Vec::new(),
             inflight: HashSet::new(),
             tiny_inflight: HashSet::new(),
+            reply_inflight: HashSet::new(),
+            readiness_abandoned: HashSet::new(),
             skipped: HashSet::new(),
             prepared: Vec::new(),
             pool: None,
@@ -1140,6 +1161,8 @@ impl PreRoll {
         self.submitted.clear();
         self.inflight.clear();
         self.tiny_inflight.clear();
+        self.reply_inflight.clear();
+        self.readiness_abandoned.clear();
         self.skipped.clear();
         self.prepared.clear();
         self.shared.clear();
@@ -1271,6 +1294,70 @@ impl PreRoll {
     /// Tiny encoder jobs still outstanding (the deterministic fast-finish set).
     pub fn tiny_inflight(&self) -> usize {
         self.tiny_inflight.len()
+    }
+
+    /// Non-tiny jobs submitted on a fresh-reply instant (observable diagnostic).
+    pub fn reply_inflight(&self) -> usize {
+        self.reply_inflight.len()
+    }
+
+    /// Tiny jobs this same-instant wait is still allowed to wait for. A key
+    /// already abandoned at its wall deadline is not waited on again.
+    pub(crate) fn pending_tiny_wait(&self) -> usize {
+        self.tiny_inflight.iter().filter(|key| !self.readiness_abandoned.contains(key)).count()
+    }
+
+    /// Ordinary reply-driven jobs whose deadline is due now and which have not
+    /// already exhausted their single bounded wait. Only these, plus tiny jobs,
+    /// are readiness dependencies; earlier/asynchronous work is never awaited.
+    pub(crate) fn due_reply_inflight(&self, now: u64) -> usize {
+        self.reply_inflight.iter()
+            .filter(|key| key.deadline_us <= now && !self.readiness_abandoned.contains(key))
+            .count()
+    }
+
+    /// Expire/interruption settlement for the bounded wait. Each pending key is
+    /// abandoned once and gets an explicit fail-closed diagnostic; the encoder
+    /// result is still allowed to finish asynchronously later. Returns the
+    /// number of keys abandoned. The caller must not claim these are prepared.
+    pub(crate) fn abandon_readiness_wait(
+        &mut self,
+        host: &Host,
+        now: u64,
+        wait_tiny: bool,
+        wait_due_reply: bool,
+        budget: Duration,
+        why: &str,
+    ) -> usize {
+        let mut keys: Vec<BlockKey> = Vec::new();
+        if wait_tiny {
+            keys.extend(self.tiny_inflight.iter().copied()
+                .filter(|key| !self.readiness_abandoned.contains(key)));
+        }
+        if wait_due_reply {
+            keys.extend(self.reply_inflight.iter().copied()
+                .filter(|key| key.deadline_us <= now && !self.readiness_abandoned.contains(key)));
+        }
+        keys.sort_unstable_by_key(|key| (key.deadline_us, key.feed));
+        keys.dedup();
+        for key in &keys {
+            self.readiness_abandoned.insert(*key);
+            host.bus().emit(
+                now,
+                EventKind::FrameMissing,
+                Some(key.trigger),
+                None,
+                json!({
+                    "feed": key.feed.to_string(),
+                    "deadline_us": key.deadline_us,
+                    "reason": "pre-roll encoder was not ready within the bounded fresh-reply readiness wait; the due round fails closed and no stale frame is used",
+                    "readiness_outcome": why,
+                    "budget_us": budget.as_micros() as u64,
+                    "remedy": "the encode continues asynchronously and may serve a later fresh round",
+                }),
+            );
+        }
+        keys.len()
     }
 
     /// How many capture instants are planned right now.
@@ -2098,16 +2185,20 @@ impl PreRoll {
         // The pool is created by the first block that needs it, and kept for
         // the host's life (no thread exists while only planning/capturing).
         let tiny = encode_work_is_tiny(&job.frames, job.formats.len());
+        let reply_driven = self.last_ingest_us == Some(now);
         self.ensure_pool();
         self.prewarmed_unused = false;
         let queued = self.pool.as_mut().is_some_and(|pool| {
             if tiny { pool.submit_tiny(job) } else { pool.submit(job) }
         });
         if queued && tiny { self.tiny_inflight.insert(key); }
+        if queued && !tiny && reply_driven { self.reply_inflight.insert(key); }
     }
 
     fn finish(&mut self, host: &Host, result: EncodeResult, now: u64) {
         self.tiny_inflight.remove(&result.key);
+        self.reply_inflight.remove(&result.key);
+        self.readiness_abandoned.remove(&result.key);
         self.inflight.remove(&result.key);
         let EncodeResult {
             key,
