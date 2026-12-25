@@ -9,6 +9,7 @@ use hyperreactor_kernel::{
     },
     host::config::{AdmissionConfig, HostConfig, ModelConfig, ScriptModelConfig},
     native::sha256,
+    voice::{MAX_UTTERANCE_BYTES_HARD, truncate_utterance},
 };
 use serde_json::{Value, json};
 use std::{fs, path::PathBuf, process::{Command, Output, Stdio}, sync::atomic::{AtomicU64, Ordering}};
@@ -46,7 +47,9 @@ fn config(channel: &str, enabled: bool, max_utterance_bytes: usize, rights: &[&s
     c.voice.enabled = enabled;
     c.voice.channel = channel.to_owned();
     c.voice.max_utterance_bytes = max_utterance_bytes;
-    c.concurrency.admission = Some(AdmissionConfig { base_rpm: 6, hard_rpm: 8, voice_rpm: 1, concurrency: 2, voice_slots: 1 });
+    // The offline session permits up to eight ordered voice queries; the test
+    // voice lane must be able to accept them without hitting its one-minute RPM.
+    c.concurrency.admission = Some(AdmissionConfig { base_rpm: 16, hard_rpm: 20, voice_rpm: 8, concurrency: 2, voice_slots: 1 });
     let mut t = TriggerConfig::default();
     t.source.kind = SourceKind::External;
     t.source.external = Some(ExternalSpec { channel: channel.to_owned() });
@@ -282,4 +285,274 @@ fn actual_hr_host_voice_query_refuses_model_routes_before_host_and_never_opens_a
     assert!(records[0]["typed"].as_str().unwrap().contains("model_routes"), "{}", records[0]["typed"]);
     assert_eq!(records[0]["requests_emitted"], 0);
     assert!(out.stderr.len() > 0);
+}
+
+// ---- Phase131: explicit local transcript-file inputs ------------------------
+
+#[test]
+fn actual_hr_host_voice_query_reads_unicode_newlines_quotes_from_transcript_file_and_verifies_actual_request() {
+    let cfg = temp("file-default.json", &config("voice-in", true, 8192, FULL_RIGHTS));
+    let text = "打开设置\n第二行 \"quoted\" \\ slash";
+    let transcript = temp("unicode-newline-quotes.txt", text.as_bytes());
+    let path = transcript.0.to_str().unwrap().to_owned();
+    let out = run(&["voice-query", "--config", cfg.0.to_str().unwrap(), "--transcript-file", &path, "--utterance-id", "43"]);
+    assert_eq!(out.status.code(), Some(0), "stderr: {}\nstdout: {}", String::from_utf8_lossy(&out.stderr), String::from_utf8_lossy(&out.stdout));
+    assert!(out.stderr.is_empty());
+    let records = rows(&out);
+    assert_eq!(records.len(), 2, "one verified actual request then summary: {records:?}");
+    let r = &records[0];
+    assert_eq!(r["schema"], SCHEMA);
+    assert_eq!(r["event"], "voice_request");
+    assert_eq!(r["query_index"], 0);
+    assert_eq!(r["seq"], 1);
+    assert_eq!(r["utterance_id"], 43);
+    assert_eq!(r["owner_trigger"], "T1");
+    assert_eq!(r["channel"], "voice-in");
+    assert_eq!(r["ack_kind"], "accepted");
+    assert_eq!(r["original_bytes"], text.len() as u64);
+    assert_eq!(r["request_text_bytes"], text.len() as u64);
+    assert_eq!(r["truncated"], false);
+    assert_eq!(r["original_text_sha256"], digest(text.as_bytes()));
+    assert_eq!(r["request_text_sha256"], digest(text.as_bytes()));
+    assert_eq!(r["confidence"], Value::Null);
+    assert_eq!(r["request_index"], 0);
+    assert_eq!(r["requests_so_far"], 1);
+    assert_eq!(r["provider"], "offline-voice");
+    assert_eq!(r["model"], "scripted-voice");
+    assert_eq!(r["request_voice_query_count"], 1);
+    assert_eq!(r["request_transcript_verified"], true);
+    assert_eq!(r["route_verified"], true);
+    let s = &records[1];
+    assert_eq!(s["event"], "summary");
+    assert_eq!(s["status"], "ok");
+    assert_eq!(s["queries"], 1);
+    assert_eq!(s["accepted"], 1);
+    assert_eq!(s["requests"], 1);
+    assert_eq!(s["host_model_requests"], 1);
+    assert_eq!(s["host_model_rounds"], 1);
+    assert_eq!(s["transcript_printed"], false);
+    let raw = String::from_utf8(out.stdout).unwrap();
+    assert!(!raw.contains(text), "raw transcript must not be echoed: {raw}");
+    for part in ["打开设置", "第二行", "quoted", "slash", &path] {
+        assert!(!raw.contains(part), "output must not echo transcript fragment/path {part:?}: {raw}");
+    }
+    assert_eq!(fs::read(&transcript.0).unwrap(), text.as_bytes(), "file content is read only and unchanged");
+}
+
+#[test]
+fn actual_hr_host_voice_query_pairs_multiple_transcript_files_in_order_and_proves_utf8_bounds() {
+    let max_bytes = 24usize;
+    let cfg = temp("multi-files.json", &config("voice-in", true, max_bytes, FULL_RIGHTS));
+    let texts = [
+        "第一 \"quoted\"\nline2 end",
+        "second file with unicode 你好\nend",
+        "third short",
+    ];
+    let ids = [11u64, 12, 13];
+    let files: Vec<_> = texts.iter().enumerate().map(|(i, text)| temp(&format!("multi-{i}.txt"), text.as_bytes())).collect();
+    let paths: Vec<String> = files.iter().map(|file| file.0.to_str().unwrap().to_owned()).collect();
+    let out = run(&[
+        "voice-query", "--config", cfg.0.to_str().unwrap(),
+        "--transcript-file", &paths[0], "--utterance-id", "11",
+        "--transcript-file", &paths[1], "--utterance-id", "12",
+        "--transcript-file", &paths[2], "--utterance-id", "13",
+        "--confidence", "0.35",
+    ]);
+    assert_eq!(out.status.code(), Some(0), "stderr: {}\nstdout: {}", String::from_utf8_lossy(&out.stderr), String::from_utf8_lossy(&out.stdout));
+    assert!(out.stderr.is_empty());
+    let records = rows(&out);
+    assert_eq!(records.len(), 4, "three actual request records plus summary: {records:?}");
+    for (index, (text, id)) in texts.iter().zip(ids).enumerate() {
+        let (expected_text, original_bytes, truncated) = truncate_utterance(text, max_bytes);
+        assert_eq!(original_bytes, text.len());
+        assert!(!expected_text.is_empty(), "test input must not truncate to empty");
+        let r = &records[index];
+        assert_eq!(r["event"], "voice_request");
+        assert_eq!(r["query_index"], index as u64);
+        assert_eq!(r["seq"], index as u64 + 1);
+        assert_eq!(r["utterance_id"], id);
+        assert_eq!(r["original_bytes"], text.len() as u64);
+        assert_eq!(r["request_text_bytes"], expected_text.len() as u64);
+        assert_eq!(r["truncated"], truncated);
+        assert_eq!(r["original_text_sha256"], digest(text.as_bytes()));
+        assert_eq!(r["request_text_sha256"], digest(expected_text.as_bytes()));
+        assert_eq!(r["confidence"].as_f64().unwrap(), 0.35);
+        assert_eq!(r["request_index"], index as u64);
+        assert_eq!(r["requests_so_far"], index as u64 + 1);
+        assert_eq!(r["request_transcript_verified"], true);
+        assert_eq!(r["route_verified"], true);
+    }
+    assert!(records[0]["truncated"] == true && records[1]["truncated"] == true, "the first two files exceed the 24-byte bound");
+    assert_eq!(records[2]["truncated"], false, "the short third file fits the bound");
+    let s = &records[3];
+    assert_eq!(s["event"], "summary");
+    assert_eq!(s["status"], "ok");
+    assert_eq!(s["queries"], 3);
+    assert_eq!(s["accepted"], 3);
+    assert_eq!(s["duplicates"], 0);
+    assert_eq!(s["rejected"], 0);
+    assert_eq!(s["requests"], 3);
+    assert_eq!(s["host_model_requests"], 3);
+    assert_eq!(s["host_model_rounds"], 3);
+    let raw = String::from_utf8(out.stdout).unwrap();
+    for text in &texts { assert!(!raw.contains(text), "multi-file transcript echoed: {raw}"); }
+    for path in &paths { assert!(!raw.contains(path), "file path echoed in output: {path:?}"); }
+}
+
+#[test]
+fn actual_hr_host_voice_query_file_inputs_keep_duplicate_same_id_semantics_without_a_second_request() {
+    let cfg = temp("file-duplicate.json", &config("voice-in", true, 8192, FULL_RIGHTS));
+    let first = "first file transcript";
+    let late = "late file revision must not rewrite the started request";
+    let f1 = temp("dup-first.txt", first.as_bytes());
+    let f2 = temp("dup-late.txt", late.as_bytes());
+    let p1 = f1.0.to_str().unwrap().to_owned();
+    let p2 = f2.0.to_str().unwrap().to_owned();
+    let out = run(&["voice-query", "--config", cfg.0.to_str().unwrap(), "--transcript-file", &p1, "--utterance-id", "17", "--transcript-file", &p2, "--utterance-id", "17"]);
+    assert_eq!(out.status.code(), Some(0), "stderr: {}\nstdout: {}", String::from_utf8_lossy(&out.stderr), String::from_utf8_lossy(&out.stdout));
+    assert!(out.stderr.is_empty());
+    let records = rows(&out);
+    assert_eq!(records.len(), 3, "one actual request, one duplicate no-op, one summary: {records:?}");
+    let r = &records[0];
+    assert_eq!(r["event"], "voice_request");
+    assert_eq!(r["seq"], 1);
+    assert_eq!(r["utterance_id"], 17);
+    assert_eq!(r["original_bytes"], first.len() as u64);
+    assert_eq!(r["request_text_sha256"], digest(first.as_bytes()));
+    assert_eq!(r["requests_so_far"], 1);
+    let d = &records[1];
+    assert_eq!(d["event"], "duplicate");
+    assert_eq!(d["seq"], 2);
+    assert_eq!(d["utterance_id"], 17);
+    assert_eq!(d["ack_kind"], "duplicate");
+    assert_eq!(d["new_requests"], 0);
+    assert_eq!(d["requests_so_far"], 1);
+    assert_eq!(d["request_index"], Value::Null);
+    let s = &records[2];
+    assert_eq!(s["event"], "summary");
+    assert_eq!(s["queries"], 2);
+    assert_eq!(s["accepted"], 1);
+    assert_eq!(s["duplicates"], 1);
+    assert_eq!(s["requests"], 1);
+    assert_eq!(s["host_model_requests"], 1);
+    assert_eq!(s["host_model_rounds"], 1);
+    let raw = String::from_utf8(out.stdout).unwrap();
+    assert!(!raw.contains(first) && !raw.contains(late));
+    assert!(!raw.contains(&p1) && !raw.contains(&p2));
+}
+
+#[test]
+fn actual_hr_host_voice_query_mixes_inline_and_file_pairs_in_order_and_rejects_both_for_one_pair() {
+    let cfg = temp("mixed.json", &config("voice-in", true, 8192, FULL_RIGHTS));
+    let inline = "inline pair transcript";
+    let file_text = "file pair transcript 你好";
+    let file = temp("mixed-file.txt", file_text.as_bytes());
+    let file_path = file.0.to_str().unwrap().to_owned();
+    let out = run(&["voice-query", "--config", cfg.0.to_str().unwrap(), "--transcript", inline, "--utterance-id", "21", "--transcript-file", &file_path, "--utterance-id", "22"]);
+    assert_eq!(out.status.code(), Some(0), "stderr: {}\nstdout: {}", String::from_utf8_lossy(&out.stderr), String::from_utf8_lossy(&out.stdout));
+    let records = rows(&out);
+    assert_eq!(records.len(), 3, "two actual requests then summary: {records:?}");
+    assert_eq!(records[0]["utterance_id"], 21);
+    assert_eq!(records[0]["original_text_sha256"], digest(inline.as_bytes()));
+    assert_eq!(records[0]["request_index"], 0);
+    assert_eq!(records[1]["utterance_id"], 22);
+    assert_eq!(records[1]["original_text_sha256"], digest(file_text.as_bytes()));
+    assert_eq!(records[1]["request_index"], 1);
+    assert_eq!(records[2]["event"], "summary");
+    assert_eq!(records[2]["queries"], 2);
+    assert_eq!(records[2]["accepted"], 2);
+    assert_eq!(records[2]["requests"], 2);
+    let raw = String::from_utf8(out.stdout).unwrap();
+    assert!(!raw.contains(inline) && !raw.contains(file_text) && !raw.contains(&file_path));
+
+    // Two sources for one pair: two source flags but one utterance id. The
+    // parser rejects it as usage (exit2, no JSON records, no Host).
+    let out = run(&["voice-query", "--config", cfg.0.to_str().unwrap(), "--transcript", "must not be sent", "--transcript-file", &file_path, "--utterance-id", "30"]);
+    assert_eq!(out.status.code(), Some(2), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    assert!(out.stdout.is_empty(), "usage refusal has no formal request/error records");
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    assert!(stderr.contains("cannot share one pair") || stderr.contains("each transcript source"), "{stderr}");
+    assert!(!stderr.contains("must not be sent") && !stderr.contains(&file_path), "usage refusal must not echo inline/file input: {stderr}");
+}
+
+#[test]
+fn actual_hr_host_voice_query_empty_transcript_file_is_gate_rejected_before_host_with_zero_requests() {
+    let cfg = temp("empty-file.json", &config("voice-in", true, 8192, FULL_RIGHTS));
+    let empty = temp("empty.txt", b"");
+    let path = empty.0.to_str().unwrap().to_owned();
+    let out = run(&["voice-query", "--config", cfg.0.to_str().unwrap(), "--transcript-file", &path, "--utterance-id", "31"]);
+    assert_eq!(out.status.code(), Some(4), "stderr: {} stdout: {}", String::from_utf8_lossy(&out.stderr), String::from_utf8_lossy(&out.stdout));
+    let records = rows(&out);
+    assert_eq!(records.len(), 1, "no request record and no summary for an empty file: {records:?}");
+    let e = &records[0];
+    assert_eq!(e["event"], "error");
+    assert_eq!(e["kind"], "empty_transcript");
+    assert!(e["typed"].as_str().unwrap().contains("empty_transcript"));
+    assert_eq!(e["queries_planned"], 1);
+    assert_eq!(e["queries_processed"], 0);
+    assert_eq!(e["requests_emitted"], 0);
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    assert!(!stdout.contains("voice_request") && !stdout.contains("summary"));
+    assert!(!stdout.contains(&path) && !stderr.contains(&path), "file path not echoed");
+}
+
+#[test]
+fn actual_hr_host_voice_query_rejects_transcript_file_over_hard_limit_via_bounded_read_before_host() {
+    let cfg = temp("over-file.json", &config("voice-in", true, 8192, FULL_RIGHTS));
+    let marker = b"DO-NOT-ECHO-HARD-LIMIT-MARKER";
+    let mut bytes = marker.to_vec();
+    bytes.resize(MAX_UTTERANCE_BYTES_HARD + 65_536, b'a');
+    let file = temp("over-hard-limit.txt", &bytes);
+    let path = file.0.to_str().unwrap().to_owned();
+    let out = run(&["voice-query", "--config", cfg.0.to_str().unwrap(), "--transcript-file", &path, "--utterance-id", "41"]);
+    assert_eq!(out.status.code(), Some(4), "stderr: {} stdout: {}", String::from_utf8_lossy(&out.stderr), String::from_utf8_lossy(&out.stdout));
+    let records = rows(&out);
+    assert_eq!(records.len(), 1, "typed error only; no request and no fake summary: {records:?}");
+    let e = &records[0];
+    assert_eq!(e["event"], "error");
+    assert_eq!(e["kind"], "transcript_too_large");
+    let typed = e["typed"].as_str().unwrap();
+    assert!(typed.contains(&MAX_UTTERANCE_BYTES_HARD.to_string()), "{typed}");
+    assert!(typed.contains(&(MAX_UTTERANCE_BYTES_HARD + 1).to_string()), "bounded read cap is named: {typed}");
+    assert_eq!(e["queries_planned"], 1);
+    assert_eq!(e["queries_processed"], 0);
+    assert_eq!(e["requests_emitted"], 0);
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    assert!(!stdout.contains("voice_request") && !stdout.contains("summary"));
+    let marker_text = std::str::from_utf8(marker).unwrap();
+    assert!(!stdout.contains(marker_text) && !stderr.contains(marker_text), "over-limit file content not echoed");
+    assert!(!stdout.contains(&path) && !stderr.contains(&path), "over-limit file path not echoed");
+    assert!(stdout.len() < 4096 && stderr.len() < 4096, "bounded error records");
+}
+
+#[test]
+fn actual_hr_host_voice_query_missing_directory_or_non_utf8_transcript_file_is_typed_path_free_with_zero_requests() {
+    let cfg = temp("bad-files.json", &config("voice-in", true, 8192, FULL_RIGHTS));
+    let missing = std::env::temp_dir().join(format!("hr-phase131-definitely-missing-{}-{}.txt", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+    let _ = fs::remove_file(&missing);
+    let directory = std::env::temp_dir();
+    let invalid_utf8 = temp("not-utf8.bin", &[0xff, 0xfe, 0x80, b'x']);
+    for (path, expected_kind) in [
+        (missing.to_str().unwrap().to_owned(), "transcript_file_not_found"),
+        (directory.to_str().unwrap().to_owned(), "transcript_file_not_regular"),
+        (invalid_utf8.0.to_str().unwrap().to_owned(), "transcript_file_not_utf8"),
+    ] {
+        let out = run(&["voice-query", "--config", cfg.0.to_str().unwrap(), "--transcript-file", &path, "--utterance-id", "51"]);
+        assert_eq!(out.status.code(), Some(4), "{expected_kind} stderr: {} stdout: {}", String::from_utf8_lossy(&out.stderr), String::from_utf8_lossy(&out.stdout));
+        let records = rows(&out);
+        assert_eq!(records.len(), 1, "{expected_kind}: typed error only, no request/summary: {records:?}");
+        let e = &records[0];
+        assert_eq!(e["event"], "error");
+        assert_eq!(e["kind"], expected_kind);
+        assert_eq!(e["queries_planned"], 1);
+        assert_eq!(e["queries_processed"], 0);
+        assert_eq!(e["requests_emitted"], 0);
+        let stdout = String::from_utf8(out.stdout).unwrap();
+        let stderr = String::from_utf8(out.stderr).unwrap();
+        assert!(!stdout.contains("voice_request") && !stdout.contains("summary"));
+        assert!(!stdout.contains(&path) && !stderr.contains(&path), "{expected_kind}: path must not leak: stdout={stdout} stderr={stderr}");
+        assert!(stdout.len() < 4096 && stderr.len() < 4096, "{expected_kind}: bounded error");
+    }
 }

@@ -1,7 +1,7 @@
 //! Explicit offline operator mode `hr-host voice-query` (Phase127).
 //!
 //! A trusted local operator supplies bounded transcript strings explicitly on
-//! the command line. This module constructs real `VoiceGate::query`
+//! the command line or from bounded local transcript files. This module constructs real `VoiceGate::query`
 //! indications and feeds them to the ordinary `Host::voice_indication` voice
 //! lane. It never reads a microphone, runs ASR/TTS, starts a device/model
 //! adapter, opens a network connection, or synthesizes an authorization.
@@ -22,12 +22,13 @@ use hyperreactor_kernel::{
         ModelTransport, ModelRequest, TransportEvent,
         testing::{ScriptedTransport, Step},
     },
-    voice::{VoiceAckKind, VoiceGate, truncate_utterance},
+    voice::{MAX_UTTERANCE_BYTES_HARD, VoiceAckKind, VoiceGate, truncate_utterance},
 };
 use serde_json::{Value, json};
 use std::collections::HashMap;
-use std::io::Write;
-use std::path::PathBuf;
+use std::fs::File;
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -38,12 +39,22 @@ const EXIT_FORMAL_FAILURE: i32 = 4;
 const MAX_ERROR_TEXT: usize = 384;
 const MAX_QUERIES: usize = 8;
 const SETTLE_TIMEOUT: Duration = Duration::from_secs(5);
-const USAGE: &str = "usage: hr-host voice-query --config <host.json> --transcript <text> --utterance-id <ID> [--transcript <text> --utterance-id <ID> ...] [--confidence <0..1>]";
+/// Read at most one byte past the gate's hard limit. The file therefore can
+/// never be loaded into unbounded memory: files over the limit stop here and
+/// are refused before any Host or request exists.
+const TRANSCRIPT_FILE_READ_CAP: usize = MAX_UTTERANCE_BYTES_HARD + 1;
+const USAGE: &str = "usage: hr-host voice-query --config <host.json> (--transcript <text> | --transcript-file <path>) --utterance-id <ID> [(--transcript <text> | --transcript-file <path>) --utterance-id <ID> ...] [--confidence <0..1>]";
+
+#[derive(Debug)]
+enum TranscriptInput {
+    Inline(String),
+    File(PathBuf),
+}
 
 #[derive(Debug)]
 struct Options {
     config: PathBuf,
-    queries: Vec<(u64, String)>,
+    queries: Vec<(u64, TranscriptInput)>,
     confidence: Option<f64>,
 }
 #[derive(Debug)]
@@ -68,7 +79,7 @@ fn emit(out: &mut impl Write, value: &Value) -> Result<(), std::io::Error> {
 }
 fn parse(args: &[String]) -> Result<Option<Options>, String> {
     let mut config = None;
-    let mut transcripts: Vec<String> = Vec::new();
+    let mut sources: Vec<TranscriptInput> = Vec::new();
     let mut utterance_ids: Vec<u64> = Vec::new();
     let mut confidence: Option<f64> = None;
     let mut i = 0usize;
@@ -76,7 +87,7 @@ fn parse(args: &[String]) -> Result<Option<Options>, String> {
         let flag = args[i].as_str();
         match flag {
             "--help" | "-h" => return Ok(None),
-            "--config" | "--transcript" | "--utterance-id" | "--confidence" => {
+            "--config" | "--transcript" | "--transcript-file" | "--utterance-id" | "--confidence" => {
                 i += 1;
                 let value = args.get(i).ok_or_else(|| format!("{flag} needs a value"))?;
                 match flag {
@@ -84,7 +95,11 @@ fn parse(args: &[String]) -> Result<Option<Options>, String> {
                         if config.is_some() { return Err("--config may be given once".to_owned()); }
                         config = Some(PathBuf::from(value));
                     }
-                    "--transcript" => transcripts.push(value.clone()),
+                    "--transcript" => sources.push(TranscriptInput::Inline(value.clone())),
+                    "--transcript-file" => {
+                        if value.is_empty() { return Err("--transcript-file needs a nonempty path".to_owned()); }
+                        sources.push(TranscriptInput::File(PathBuf::from(value)));
+                    }
                     "--utterance-id" => {
                         utterance_ids.push(value.parse::<u64>().map_err(|_| format!("`{value}` is not a positive utterance id"))?);
                     }
@@ -100,16 +115,62 @@ fn parse(args: &[String]) -> Result<Option<Options>, String> {
         i += 1;
     }
     let config = config.ok_or("--config is required")?;
-    if transcripts.is_empty() || utterance_ids.is_empty() {
-        return Err("--transcript and --utterance-id are required".to_owned());
+    if sources.is_empty() || utterance_ids.is_empty() {
+        return Err("--transcript or --transcript-file and --utterance-id are required".to_owned());
     }
-    if transcripts.len() != utterance_ids.len() {
-        return Err("each --transcript needs exactly one matching --utterance-id, in occurrence order".to_owned());
+    if sources.len() != utterance_ids.len() {
+        return Err("each transcript source (--transcript or --transcript-file) needs exactly one matching --utterance-id, in occurrence order; inline and file inputs cannot share one pair".to_owned());
     }
-    if transcripts.len() > MAX_QUERIES {
+    if sources.len() > MAX_QUERIES {
         return Err(format!("at most {MAX_QUERIES} ordered utterance pairs are accepted in one offline session"));
     }
-    Ok(Some(Options { config, queries: transcripts.into_iter().zip(utterance_ids).map(|(text, id)| (id, text)).collect(), confidence }))
+    Ok(Some(Options {
+        config,
+        queries: sources.into_iter().zip(utterance_ids).map(|(source, id)| (id, source)).collect(),
+        confidence,
+    }))
+}
+
+/// Read one explicitly named local transcript file without echoing its path or
+/// contents in errors. Metadata and the read are bounded by the VoiceGate hard
+/// limit plus one byte. The file is plaintext operator input at rest, not
+/// encrypted or anonymized, and no lock/snapshot is taken; this is documented
+/// in docs/VOICE-QUERY-CLI.md.
+fn read_transcript_file(path: &Path) -> Result<String, Failure> {
+    const NOT_FOUND: &str = "transcript file was not found; path is not echoed";
+    const UNAVAILABLE: &str = "transcript file metadata is unavailable; path is not echoed";
+    const NOT_REGULAR: &str = "transcript file is not a regular file; path is not echoed";
+    const OPEN_FAILED: &str = "transcript file cannot be opened; path is not echoed";
+    const READ_FAILED: &str = "transcript file cannot be read; content and path are not echoed";
+    let metadata = match std::fs::metadata(path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Err(Failure::new("transcript_file_not_found", NOT_FOUND)),
+        Err(_) => return Err(Failure::new("transcript_file_unavailable", UNAVAILABLE)),
+    };
+    if !metadata.is_file() {
+        return Err(Failure::new("transcript_file_not_regular", NOT_REGULAR));
+    }
+    let mut file = match File::open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Err(Failure::new("transcript_file_not_found", NOT_FOUND)),
+        Err(_) => return Err(Failure::new("transcript_file_open_failed", OPEN_FAILED)),
+    };
+    if !file.metadata().is_ok_and(|metadata| metadata.is_file()) {
+        return Err(Failure::new("transcript_file_not_regular", NOT_REGULAR));
+    }
+    let mut bytes = Vec::new();
+    let mut bounded = file.take(TRANSCRIPT_FILE_READ_CAP as u64);
+    if bounded.read_to_end(&mut bytes).is_err() {
+        return Err(Failure::new("transcript_file_read_failed", READ_FAILED));
+    }
+    if bytes.len() > MAX_UTTERANCE_BYTES_HARD {
+        return Err(Failure::new(
+            "transcript_too_large",
+            format!("transcript file exceeds the VoiceGate hard limit of {MAX_UTTERANCE_BYTES_HARD} bytes; at most {TRANSCRIPT_FILE_READ_CAP} bytes were read"),
+        ));
+    }
+    String::from_utf8(bytes)
+        .map_err(|_| Failure::new("transcript_file_not_utf8", "transcript file is not valid UTF-8; content is not echoed"))
 }
 fn emit_failure(out: &mut impl Write, failure: &Failure, queries_planned: usize, queries_processed: usize, requests_emitted: usize) -> i32 {
     let record = json!({
@@ -266,6 +327,20 @@ pub fn run(args: &[String]) -> i32 {
     if let Err(failure) = offline_restrictions(&config, &resolved) {
         return emit_failure(&mut out, &failure, options.queries.len(), 0, 0);
     }
+    // Resolve inline and file-backed inputs in pair order before any Host exists.
+    // File errors are typed, bounded, path-free and raw-free; no transcript file
+    // content is ever placed in events, records or stderr on failure.
+    let mut resolved_queries: Vec<(u64, String)> = Vec::with_capacity(options.queries.len());
+    for (utterance_id, source) in &options.queries {
+        let transcript = match source {
+            TranscriptInput::Inline(text) => text.clone(),
+            TranscriptInput::File(path) => match read_transcript_file(path) {
+                Ok(text) => text,
+                Err(failure) => return emit_failure(&mut out, &failure, options.queries.len(), 0, 0),
+            },
+        };
+        resolved_queries.push((*utterance_id, transcript));
+    }
     let expected_provider = resolved.model.as_ref().and_then(|model| match model { ResolvedModel::Script { provider, .. } => Some(provider.clone()), _ => None }).unwrap_or_default();
     let expected_model = resolved.model.as_ref().map(|model| model.model().to_owned()).unwrap_or_default();
     let voice_channel = config.voice.channel.clone();
@@ -273,7 +348,7 @@ pub fn run(args: &[String]) -> i32 {
     // Validate every trusted-local gate construction before a Host exists.
     // Malformed operator input can therefore never be reported as a request.
     let gate = VoiceGate::local();
-    for (index, (utterance_id, transcript)) in options.queries.iter().enumerate() {
+    for (index, (utterance_id, transcript)) in resolved_queries.iter().enumerate() {
         let seq = (index + 1) as u64;
         if let Err(error) = gate.query(seq, *utterance_id, transcript.clone(), options.confidence, 0) {
             return emit_failure(&mut out,
@@ -327,7 +402,7 @@ pub fn run(args: &[String]) -> i32 {
         let owner_label = host.kernel().voice_binding().and_then(|owner| handles.iter().find(|(_, handle)| **handle == owner).map(|(id, _)| id.clone()));
         let mut accepted = 0usize;
         let mut duplicates = 0usize;
-        for (index, (utterance_id, transcript)) in options.queries.iter().enumerate() {
+        for (index, (utterance_id, transcript)) in resolved_queries.iter().enumerate() {
             let seq = (index + 1) as u64;
             let at_us = clock.now_us();
             let indication = gate.query(seq, *utterance_id, transcript.clone(), options.confidence, at_us).map_err(|error| Failure::new(error.code(), format!("VoiceGate::query rejected query {index}: {error}")))?;
@@ -396,7 +471,7 @@ pub fn run(args: &[String]) -> i32 {
         Ok(json!({
             "schema": SCHEMA, "event": "summary", "mode": MODE, "offline_scripted": true, "diagnostic_only": false, "status": "ok",
             "voice_enabled": true, "voice_owner": owner, "channel": voice_channel,
-            "queries": options.queries.len(), "accepted": accepted, "duplicates": duplicates, "rejected": 0,
+            "queries": resolved_queries.len(), "accepted": accepted, "duplicates": duplicates, "rejected": 0,
             "requests": script.requests().len(), "host_model_requests": requests, "host_model_rounds": rounds,
             "provider": expected_provider, "model": expected_model, "route_verified": true, "request_transcript_verified": true,
             "transport": "in-process ScriptedTransport Completed only (no HTTP/network/key/tool calls)",
