@@ -16,6 +16,7 @@ use hyperreactor_kernel::{
     host::{
         Host, HostDeps, ManualClock,
         macro_host::{MODEL_CALL_PAYLOAD_MAX_BYTES, MODEL_EVENT_MAX_BYTES, MODEL_EVENT_QUEUE_CAPACITY, MODEL_EVENT_QUEUE_MAX_BYTES, MODEL_EVENT_QUEUE_MAX_EVENT_BYTES, MODEL_GLOBAL_PAYLOAD_MAX_BYTES},
+        llm::NORMAL_MODEL_GLOBAL_PAYLOAD_MAX_BYTES,
         config::{AdmissionConfig, HostConfig, SymbolConfig as HCfgSymbol},
         program::{Body, EntrySpec, ProgramCtx, ProgramRegistry, ProgramSpec},
         testing::{ActScript, RecordingDevice, RecordingOutput, scene},
@@ -2853,4 +2854,110 @@ fn macro_model_event_sink_upstream_bounds_fail_closed_count_byte_and_oversize() 
     let cumulative = format!("exceeded the cumulative payload byte limit ({} bytes)", MODEL_CALL_PAYLOAD_MAX_BYTES);
     assert_bounded_macro_failed(&mut rig, caller, &sink, &token, &cumulative);
     assert_eq!(sink.queued_bytes().load(std::sync::atomic::Ordering::SeqCst), 0, "accepted queued payload released on receive/drop");
+}
+
+// ---------- Round126 PHASE126: per-Host global accepted payload budget across normal LLM streams ----------
+const NORMAL_GLOBAL_CHUNK: usize = 1024 * 1024;
+fn normal_budget_rig(channels: &[&str]) -> (Rig, Vec<Handle>) {
+    let mut rig = Rig::new(vec![], ProgramRegistry::new()); let mut handles = Vec::new();
+    for (slot, channel) in channels.iter().enumerate() {
+        let mut config = model_trigger(channel, Protocol::Functions, vec![]);
+        config.input.tools.core = false; config.input.tools.tail.clear();
+        config.input.blocks[0].text = format!("normal global budget stream {channel}");
+        handles.push(rig.register(slot, Ring::Reactor, config));
+    }
+    (rig, handles)
+}
+fn start_normal_trigger(rig: &mut Rig, channel: &str, expected_requests: usize, expected_live: usize) -> (EventSink, CancelToken) {
+    let index = rig.requests().len();
+    assert_eq!(rig.host.deliver(Event::ExternalChannel { channel: channel.to_owned() }, rig.now), 1, "normal trigger {channel} starts one round");
+    assert!(rig.until(|rig| rig.requests().len() == expected_requests && rig.host.llm_rounds().len() == expected_live), "normal request {channel} started: {:?}", rig.refused());
+    (rig.transport.sink(index), rig.transport.cancel(index))
+}
+fn normal_payload_event(rig: &Rig, kind: EventKind) -> Vec<ObsEvent> { rig.host.bus().snapshot(0).into_iter().filter(|event| event.kind == kind).collect() }
+fn feed_one_mib_pair(rig: &mut Rig, a: &EventSink, b: &EventSink) {
+    for _ in 0..6 {
+        assert!(a.send(TransportEvent::TextDelta("a".repeat(NORMAL_GLOBAL_CHUNK))));
+        assert!(b.send(TransportEvent::TextDelta("b".repeat(NORMAL_GLOBAL_CHUNK))));
+        rig.step(); // one1MiB drain allowance per normal round: exactly one event from each
+    }
+    assert!(normal_payload_event(rig, EventKind::RoundAborted).is_empty(), "both streams stay within global pool");
+    assert!(normal_payload_event(rig, EventKind::RoundCommitted).is_empty(), "no terminal yet: both accepted reservations live");
+}
+fn normal_global_reason() -> String { format!("the model response exceeded the host-wide normal model accepted payload budget ({} bytes)", NORMAL_MODEL_GLOBAL_PAYLOAD_MAX_BYTES) }
+
+#[test]
+fn normal_model_global_payload_budget_two_legal_streams_crossing_rejects_only_offender_peer_commits() {
+    assert_eq!(NORMAL_MODEL_GLOBAL_PAYLOAD_MAX_BYTES, 12 * 1024 * 1024);
+    assert!(NORMAL_MODEL_GLOBAL_PAYLOAD_MAX_BYTES < 2 * 8 * 1024 * 1024, "two individually-valid <8MiB streams can contend for the shared pool");
+    let (mut rig, handles) = normal_budget_rig(&["normal-a", "normal-b"]);
+    let (a, a_token) = start_normal_trigger(&mut rig, "normal-a", 1, 1);
+    let (b, b_token) = start_normal_trigger(&mut rig, "normal-b", 2, 2);
+    feed_one_mib_pair(&mut rig, &a, &b); // a6MiB + b6MiB = exactly12MiB reserved, neither finished
+    assert!(b.send(TransportEvent::TextDelta("B".repeat(NORMAL_GLOBAL_CHUNK)))); // b seventh MiB crosses
+    assert!(rig.until(|rig| normal_payload_event(rig, EventKind::RoundAborted).len() == 1), "b reaches typed global budget abort: {:?}", rig.refused());
+    let aborted = normal_payload_event(&rig, EventKind::RoundAborted);
+    assert_eq!(aborted.len(), 1); assert_eq!(aborted[0].trigger, Some(handles[1]), "only normal-b is aborted");
+    assert_eq!(aborted[0].data["reason"], json!(normal_global_reason()), "fixed global-budget reason: {}", aborted[0].data);
+    assert!(aborted[0].data.to_string().len() < 4096, "abort does not echo6MiB prefix or seventh MiB payload");
+    assert!(b_token.is_cancelled(), "offender stream transport token canceled"); assert!(!a_token.is_cancelled(), "peer token untouched");
+    assert!(normal_payload_event(&rig, EventKind::RoundCommitted).is_empty(), "no partial commit of offender6MiB response");
+    assert!(normal_payload_event(&rig, EventKind::EffectDispatched).is_empty());
+    assert_eq!(rig.requests().len(), 2, "no retry/replacement normal request");
+    assert_eq!(normal_payload_event(&rig, EventKind::TriggerFired).len(), 2);
+    assert!(a.send(done()));
+    assert!(rig.until(|rig| normal_payload_event(rig, EventKind::RoundCommitted).len() == 1), "peer a commits normally after b fails: {:?}", rig.refused());
+    let committed = normal_payload_event(&rig, EventKind::RoundCommitted); assert_eq!(committed[0].trigger, Some(handles[0]));
+    assert_eq!(normal_payload_event(&rig, EventKind::RoundAborted).len(), 1); assert_eq!(rig.requests().len(), 2);
+    assert!(rig.until(|rig| rig.host.llm_rounds().is_empty() && rig.host.rounds().is_empty()), "both normal rounds settle");
+}
+
+#[test]
+fn normal_model_global_payload_budget_exact_boundary_finish_releases_for_later_stream() {
+    let (mut rig, handles) = normal_budget_rig(&["bound-a", "bound-b", "bound-c", "bound-d"]);
+    let (a, _at) = start_normal_trigger(&mut rig, "bound-a", 1, 1);
+    let (b, _bt) = start_normal_trigger(&mut rig, "bound-b", 2, 2);
+    feed_one_mib_pair(&mut rig, &a, &b); // exactly12MiB total boundary, both pending
+    assert!(a.send(done())); // success terminal releases a's6MiB, b still pending6
+    assert!(rig.until(|rig| normal_payload_event(rig, EventKind::RoundCommitted).len() == 1), "a commits on exact boundary");
+    assert_eq!(normal_payload_event(&rig, EventKind::RoundCommitted)[0].trigger, Some(handles[0]));
+    assert!(normal_payload_event(&rig, EventKind::RoundAborted).is_empty()); assert_eq!(rig.host.llm_rounds().len(), 1, "only b still live");
+    let (c, _ct) = start_normal_trigger(&mut rig, "bound-c", 3, 2);
+    for _ in 0..6 { assert!(c.send(TransportEvent::TextDelta("c".repeat(NORMAL_GLOBAL_CHUNK)))); } assert!(c.send(done()));
+    assert!(rig.until(|rig| normal_payload_event(rig, EventKind::RoundCommitted).len() == 2), "c uses exactly released6MiB + remaining6 and commits: {:?}", rig.refused());
+    let committed = normal_payload_event(&rig, EventKind::RoundCommitted); assert!(committed.iter().any(|e| e.trigger == Some(handles[2])));
+    assert!(normal_payload_event(&rig, EventKind::RoundAborted).is_empty()); assert_eq!(rig.requests().len(), 3);
+    assert!(b.send(done()));
+    assert!(rig.until(|rig| normal_payload_event(rig, EventKind::RoundCommitted).len() == 3), "b commits");
+    let (d, dt) = start_normal_trigger(&mut rig, "bound-d", 4, 1);
+    for _ in 0..8 { assert!(d.send(TransportEvent::TextDelta("d".repeat(NORMAL_GLOBAL_CHUNK)))); } assert!(d.send(done()));
+    assert!(rig.until(|rig| normal_payload_event(rig, EventKind::RoundCommitted).len() == 4), "later d uses full released pool for8MiB accepted text: {:?}", rig.refused());
+    assert_eq!(normal_payload_event(&rig, EventKind::RoundCommitted)[3].trigger, Some(handles[3]));
+    assert!(normal_payload_event(&rig, EventKind::RoundAborted).is_empty()); assert!(!dt.is_cancelled()); assert_eq!(rig.requests().len(), 4);
+    assert!(rig.until(|rig| rig.host.llm_rounds().is_empty() && rig.host.rounds().is_empty()));
+}
+
+#[test]
+fn normal_model_global_payload_budget_cancel_releases_offender_and_later_stream_has_full_pool() {
+    let (mut rig, handles) = normal_budget_rig(&["cancel-a", "cancel-b", "cancel-c", "retry-d"]);
+    let (a, a_token) = start_normal_trigger(&mut rig, "cancel-a", 1, 1);
+    let (b, b_token) = start_normal_trigger(&mut rig, "cancel-b", 2, 2);
+    feed_one_mib_pair(&mut rig, &a, &b); // ledger12
+    a_token.cancel(); assert!(a.send(TransportEvent::Cancelled));
+    assert!(rig.until(|rig| normal_payload_event(rig, EventKind::RoundAborted).len() == 1), "cancelled a aborts promptly");
+    assert_eq!(normal_payload_event(&rig, EventKind::RoundAborted)[0].trigger, Some(handles[0]));
+    assert!(normal_payload_event(&rig, EventKind::RoundCommitted).is_empty()); assert!(!b_token.is_cancelled()); assert_eq!(normal_payload_event(&rig, EventKind::RoundAborted).len(), 1);
+    let (c, _ct) = start_normal_trigger(&mut rig, "cancel-c", 3, 2);
+    for _ in 0..6 { assert!(c.send(TransportEvent::TextDelta("e".repeat(NORMAL_GLOBAL_CHUNK)))); } assert!(c.send(done()));
+    assert!(rig.until(|rig| normal_payload_event(rig, EventKind::RoundCommitted).len() == 1), "c commits using released cancelled reservation: {:?}", rig.refused());
+    assert_eq!(normal_payload_event(&rig, EventKind::RoundCommitted)[0].trigger, Some(handles[2]));
+    assert!(b.send(done()));
+    assert!(rig.until(|rig| normal_payload_event(rig, EventKind::RoundCommitted).len() == 2), "b commits");
+    assert_eq!(normal_payload_event(&rig, EventKind::RoundAborted).len(), 1);
+    let (d, d_token) = start_normal_trigger(&mut rig, "retry-d", 4, 1);
+    for _ in 0..8 { assert!(d.send(TransportEvent::TextDelta("f".repeat(NORMAL_GLOBAL_CHUNK)))); } assert!(d.send(done()));
+    assert!(rig.until(|rig| normal_payload_event(rig, EventKind::RoundCommitted).len() == 3), "later d reserves8MiB after cancel/finish release: {:?}", rig.refused());
+    assert_eq!(normal_payload_event(&rig, EventKind::RoundCommitted)[2].trigger, Some(handles[3]));
+    assert!(!d_token.is_cancelled()); assert_eq!(rig.requests().len(), 4, "no automatic retry of cancelled/aborted streams");
+    assert!(rig.until(|rig| rig.host.llm_rounds().is_empty() && rig.host.rounds().is_empty()));
 }
