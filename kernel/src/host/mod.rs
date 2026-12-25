@@ -874,6 +874,10 @@ pub struct Host {
     macro_results: HashMap<Handle, Value>,
     /// Model requests a macro's explicit model step made.
     macro_model_requests: u64,
+    /// Currently reserved non-terminal payload bytes across all pending macro
+    /// model child calls in this Host (bounded by
+    /// macro_host::MODEL_GLOBAL_PAYLOAD_MAX_BYTES). Released on every dispose.
+    macro_model_payload_reserved: u64,
     /// Host ACL data scopes of calling Triggers, intersected with a macro's
     /// declared data scope before every step. No entry means the host has no
     /// caller-side restriction for that Trigger.
@@ -1233,6 +1237,7 @@ impl Host {
             macro_bindings: HashMap::new(),
             macro_results: HashMap::new(),
             macro_model_requests: 0,
+            macro_model_payload_reserved: 0,
             caller_scopes: HashMap::new(),
             enabled_core_tools: BTreeSet::new(),
             pending_round_origin: None,
