@@ -1746,6 +1746,74 @@ fn w5_real_wav_file_producer_reaches_formal_audio_input_request() {
 }
 
 
+#[test]
+fn w5_real_extensible_pcm_and_float32_files_reach_formal_audio_request() {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    use hyperreactor_kernel::media::audio::{AudioFileProducer, KSDATAFORMAT_SUBTYPE_IEEE_FLOAT, KSDATAFORMAT_SUBTYPE_PCM, WAVE_FORMAT_EXTENSIBLE, WAVE_FORMAT_IEEE_FLOAT, decode_wav};
+    use std::fs;
+    fn with_fmt(fmt: &[u8], data: &[u8]) -> Vec<u8> {
+        let mut v = Vec::new(); v.extend_from_slice(b"RIFF"); v.extend_from_slice(&((4 + 8 + fmt.len() + 8 + data.len()) as u32).to_le_bytes()); v.extend_from_slice(b"WAVE");
+        v.extend_from_slice(b"fmt "); v.extend_from_slice(&(fmt.len() as u32).to_le_bytes()); v.extend_from_slice(fmt);
+        v.extend_from_slice(b"data"); v.extend_from_slice(&(data.len() as u32).to_le_bytes()); v.extend_from_slice(data); v
+    }
+    fn ext_fmt(guid: &[u8; 16], channels: u16, rate: u32, bits: u16, valid: u16) -> Vec<u8> {
+        let align = channels * bits / 8; let mut f = Vec::new();
+        f.extend_from_slice(&WAVE_FORMAT_EXTENSIBLE.to_le_bytes()); f.extend_from_slice(&channels.to_le_bytes()); f.extend_from_slice(&rate.to_le_bytes()); f.extend_from_slice(&(rate * u32::from(align)).to_le_bytes()); f.extend_from_slice(&align.to_le_bytes()); f.extend_from_slice(&bits.to_le_bytes());
+        f.extend_from_slice(&22u16.to_le_bytes()); f.extend_from_slice(&valid.to_le_bytes()); f.extend_from_slice(&0u32.to_le_bytes()); f.extend_from_slice(guid); assert_eq!(f.len(), 40); f
+    }
+    let pcm_samples: Vec<i16> = [0, 32767, -32768, 1234, -2345, 30000, 1, -1].to_vec();
+    let pcm_bytes: Vec<u8> = pcm_samples.iter().flat_map(|x| x.to_le_bytes()).collect();
+    let ext_pcm = with_fmt(&ext_fmt(&KSDATAFORMAT_SUBTYPE_PCM, 2, 44_100, 16, 16), &pcm_bytes);
+    let classic_float_samples = [0.0f32, -0.0, 1.0, -1.0, 0.5, -0.5, 0.25, -0.25];
+    let classic_expected = [0i16, 0, 32767, -32768, 16384, -16384, 8192, -8192];
+    let float_bytes: Vec<u8> = classic_float_samples.iter().flat_map(|x| x.to_le_bytes()).collect();
+    let mut classic_float_fmt = Vec::new(); classic_float_fmt.extend_from_slice(&WAVE_FORMAT_IEEE_FLOAT.to_le_bytes()); classic_float_fmt.extend_from_slice(&1u16.to_le_bytes()); classic_float_fmt.extend_from_slice(&48_000u32.to_le_bytes()); classic_float_fmt.extend_from_slice(&(48_000u32 * 4).to_le_bytes()); classic_float_fmt.extend_from_slice(&4u16.to_le_bytes()); classic_float_fmt.extend_from_slice(&32u16.to_le_bytes());
+    let classic_float = with_fmt(&classic_float_fmt, &float_bytes);
+    let ext_float_input = [0.75f32, -0.75, 1.0, -1.0];
+    let ext_float_expected = [24575i16, -24576, 32767, -32768];
+    let ext_float_bytes: Vec<u8> = ext_float_input.iter().flat_map(|x| x.to_le_bytes()).collect();
+    let ext_float = with_fmt(&ext_fmt(&KSDATAFORMAT_SUBTYPE_IEEE_FLOAT, 1, 16_000, 32, 32), &ext_float_bytes);
+    let cases: Vec<(&str, Vec<u8>, Vec<i16>, u32, u16)> = vec![
+        ("extensible_pcm16_stereo", ext_pcm, pcm_samples, 44_100, 2),
+        ("classic_float32_mono", classic_float, classic_expected.to_vec(), 48_000, 1),
+        ("extensible_float32_mono", ext_float, ext_float_expected.to_vec(), 16_000, 1),
+    ];
+    let audio = ManualTransport::default();
+    let router = ModelRouter::new(vec![ModelRoute::new(provider_rule("audio-local", "audio-model", &["low", "high"], None), ModelCapabilities::all(), Arc::new(audio.clone()) as Arc<dyn ModelTransport + Send + Sync>)]);
+    let (host, _) = bare_host(Arc::new(router));
+    let mut rig = Rig { host, now: NOW + 10_000, transport: ManualTransport::default(), device: Arc::new(RecordingDevice::default()) };
+    let mut config = external_route("audio-formats", "audio-local", "audio-model", Protocol::Functions);
+    config.input.blocks = vec![BlockSpec { kind: BlockKind::Text, text: "listen to the real audio formats".to_owned(), ..Default::default() }, BlockSpec { kind: BlockKind::Audio, source: Some("program:17.filter".to_owned()), ..Default::default() }];
+    let handle = rig.host.register(0, Ring::Reactor, Rights::ALL, Arc::new(config), rig.now).expect("audio trigger registers");
+    let dir = std::env::temp_dir().join(format!("hr-phase49-audio-{}", std::process::id())); let _ = fs::remove_dir_all(&dir); fs::create_dir_all(&dir).unwrap();
+    for (index, (name, wav_bytes, expected, rate, channels)) in cases.into_iter().enumerate() {
+        let path = dir.join(format!("{name}.wav")); fs::write(&path, &wav_bytes).unwrap();
+        let captured = AudioFileProducer::capture(&path).unwrap_or_else(|e| panic!("{name} capture failed: {e:?}"));
+        assert_eq!((captured.sample_rate(), captured.channels()), (rate, channels), "{name} metadata");
+        assert_eq!(captured.samples(), expected.as_slice(), "{name} normalized samples");
+        let canonical = captured.canonical_wav(); assert_eq!(canonical[20..22], [1, 0], "{name} canonical tag is PCM"); assert_eq!(canonical[34..36], [16, 0], "{name} canonical bits16");
+        assert_eq!(decode_wav(&canonical).unwrap(), captured, "{name} canonical PCM16 is decodable to the same value");
+        let captured_us = rig.now + 1; let generation = rig.host.scene().generation;
+        assert!(rig.host.stage_captured_audio(&captured, 1, captured_us) >= 1, "{name} staged through Host");
+        { let staged = rig.host.staged_for_mut(handle).unwrap().get(1).unwrap(); assert_eq!(staged.sample, hyperreactor_kernel::host::assembly::PreparedSample::Audio(vec![captured.data_url()]), "{name} scoped official sample"); assert_eq!((staged.generation, staged.prepared_us), (generation, captured_us)); }
+        let sent = rig.now + 1_000_000;
+        assert_eq!(rig.host.deliver(hyperreactor_kernel::triggers::Event::ExternalChannel { channel: "audio-formats".to_owned() }, sent), 1, "{name} delivers");
+        let sink = audio.sink(index); let _ = sink.send(TransportEvent::TextDelta("heard".to_owned())); let _ = sink.send(TransportEvent::Completed { usage: None });
+        rig.settle_at(sent + 400_000);
+        let requests = audio.requests.lock().unwrap().clone(); assert_eq!(requests.len(), index + 1, "{name} yields one request per delivery");
+        let value = serde_json::to_value(&requests[index].input).unwrap(); let content = content_of(&value);
+        let urls: Vec<String> = content.iter().filter(|part| part["type"] == "input_audio").filter_map(|part| part["audio_url"].as_str().map(str::to_owned)).collect();
+        let expected_url = captured.data_url(); assert_eq!(urls, vec![expected_url.clone()], "{name} carries exactly the producer URL");
+        let carried = STANDARD.decode(urls[0].strip_prefix(hyperreactor_kernel::media::audio::AUDIO_WAV_DATA_URL_PREFIX).unwrap()).unwrap();
+        assert_eq!(carried, canonical, "{name} actual request wire bytes equal canonical PCM16 WAVE");
+        assert_eq!(decode_wav(&carried).unwrap().samples(), expected.as_slice(), "{name} wire decodes to expected finite PCM16 samples");
+        assert!(texts(&requests[index].input).join(" | ").contains("listen to the real audio formats"), "{name} preserves instruction");
+        let _ = fs::remove_file(&path);
+    }
+    let _ = fs::remove_dir(&dir);
+}
+
+
 fn text_feed_blocks(reject: bool, with_text: bool, text: &str) -> Vec<BlockSpec> {
     let mut params = serde_json::Map::new();
     if reject {
