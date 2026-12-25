@@ -5735,7 +5735,6 @@ impl Host {
         let view_active = view.is_some();
         let source_label = self.trigger_label(source);
         let viewport = self.scene.viewport_roi();
-        let quality = self.config.device.capture_quality;
         let mut preroll = std::mem::take(&mut self.preroll);
         let mut delivered = assembly::PreparedInputs::new();
         let mut reports = Vec::new();
@@ -5946,8 +5945,11 @@ impl Host {
                     // an image is the one it was actually encoded with: a
                     // skipped format leaves no hole in the order.
                     let format = block.image_formats.get(index)?;
+                    // The ready key and the fallback host encode both use the
+                    // quality the block was actually planned and encoded with:
+                    // its declared capture feed quality (from the snapshot).
                     let ready = report.as_ref().and_then(|report| {
-                        let key = preroll::key_of(&block, report, format, quality)?;
+                        let key = preroll::key_of(&block, report, format, block.quality)?;
                         preroll.ready_get(&key, source)
                     });
                     let url = match ready {
@@ -5958,7 +5960,7 @@ impl Host {
                         None => {
                             post_trigger_encodes += 1;
                             self.image_url_calls.fetch_add(1, Ordering::Relaxed);
-                            image_url(image, quality)
+                            image_url(image, block.quality)
                         }
                     };
                     url.map(|url| {
