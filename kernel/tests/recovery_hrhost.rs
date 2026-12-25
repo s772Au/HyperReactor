@@ -13,6 +13,8 @@ json!({"device":{"url":"page.html"},"kernel":{"slots":12},"tools":{"enabled":fal
   "source":{"kind":"external","external":{"channel":"op"}},"limits":{"max_fires":20,"expires_at_us":LATE},"target":{"kind":"llm"},"inference":{"protocol":"functions"},
   "input":{"blocks":[{"kind":"text","text":"hr-host operator"}]},"lifecycle":{"renew_mode":"auto"}}]}).to_string()}
 fn parse_probe(stdout:&str)->Value{stdout.lines().find_map(|l|l.strip_prefix("hr-host: recovery ")).map(|s|serde_json::from_str(s).expect("probe JSON")).expect("hr-host recovery probe line")}
+fn snapshot(dir:&Path)->std::collections::BTreeMap<String,Vec<u8>>{fn walk(base:&Path,dir:&Path,out:&mut std::collections::BTreeMap<String,Vec<u8>>){for e in std::fs::read_dir(dir).unwrap_or_else(|e|panic!("read {}: {e}",dir.display())){let e=e.unwrap();let p=e.path();if e.file_type().unwrap().is_dir(){walk(base,&p,out)}else{out.insert(p.strip_prefix(base).unwrap().to_string_lossy().replace('\\',"/"),std::fs::read(&p).unwrap());}}}let mut out=std::collections::BTreeMap::new();walk(dir,dir,&mut out);out}
+fn revision_of(dir:&Path)->u64{let raw=std::fs::read(dir.join("state.json")).expect("checkpoint file after explicit resume");let env=hyperreactor_kernel::checkpoint::decode_envelope(&raw).expect("valid checkpoint envelope");env.payload.revision}
 fn run_probe(config:&Path,resume:bool)->Value{let mut c=Command::new(env!("CARGO_BIN_EXE_hr-host"));c.arg("--config").arg(config).arg("--recovery-check");if resume{c.arg("--recovery-resume");}let out=c.output().expect("spawn real hr-host binary");assert!(out.status.success(),"hr-host probe exits 0: status {:?}\nstdout: {}\nstderr: {}",out.status,String::from_utf8_lossy(&out.stdout),String::from_utf8_lossy(&out.stderr));parse_probe(&String::from_utf8_lossy(&out.stdout))}
 
 #[test]
@@ -29,23 +31,22 @@ fn real_hr_host_subprocess_reads_recovered_static_and_dynamic_triggers_without_r
     let mut dc=TriggerConfig::default(); dc.source.kind=SourceKind::External; dc.source.external=Some(ExternalSpec{channel:"dyn".into()}); dc.target.kind=TargetKind::Llm; dc.inference.protocol=Protocol::Functions; dc.input.blocks=vec![BlockSpec{kind:BlockKind::Text,text:"dynamic restored child".into(),..Default::default()}]; dc.limits.max_fires=Some(3); dc.limits.expires_at_us=Some(LATE);
     let t2=host.register(1,Ring::Reactor,Rights::ALL,Arc::new(dc),NOW).expect("dynamic Trigger registered outside static config"); assert_eq!(host.harness().resolve("T2").unwrap(),t2); host.set_clearance(t2,1); host.set_content_classes(t2,ContentClass::PRIVACY);
     let rev=host.checkpoint_now().expect("durable checkpoint before hr-host replacement"); assert!(rev>=1); drop(host);
+    let before_check=snapshot(&dir); assert_eq!(revision_of(&dir),rev,"fixture saved revision");
     let paused=run_probe(&config_path,false);
+    assert_eq!(paused["read_only"],json!(true),"default recovery-check advertises read-only inspection: {paused}");
+    assert_eq!(snapshot(&dir),before_check,"read-only check must leave EVERY durable/state/archive/artifact byte unchanged and create no lock/tmp files");
     let report=&paused["report"]; assert_eq!(report["recovered"],json!(true)); assert_eq!(report["revision"],json!(rev));
-    let before=paused["before"].as_array().unwrap(); assert!(before.iter().any(|r|r["label"]==json!("T1")&&r["status"]==json!("paused")),"static T1 restored paused: {before:?}");
-    assert!(before.iter().any(|r|r["label"]==json!("T2")&&r["status"]==json!("paused")),"dynamic T2 restored paused: {before:?}");
-    assert_eq!(paused["resumed"],json!(0)); assert_eq!(paused["after"],paused["before"],"no resume without explicit flag");
-    let checks=paused["permission_checks"].as_array().unwrap(); assert!(checks.iter().any(|c|c["label"]==json!("T1")&&c["self_renew"]==json!(false)),"revoked root was not re-granted by hr-host registration: {checks:?}"); assert!(checks.iter().any(|c|c["label"]==json!("T1")&&c["self_read"]==json!(true)),"live root retained from checkpoint");
-    let p05=paused["p05_checks"].as_array().expect("hr-host reports recovered P05 principals");
-    let t1p05=p05.iter().find(|c|c["label"]==json!("T1")).expect("static T1 P05 check");
-    assert_eq!(t1p05["clearance"],json!(2),"static T1 clearance recovered/adopted: {t1p05}"); assert_eq!(t1p05["classes"],json!(3),"static T1 security+privacy recovered/adopted: {t1p05}");
-    assert_eq!(t1p05["harness_clearance"],json!(2)); assert_eq!(t1p05["harness_classes"],json!(3),"Harness and Archive agree after hr-host static adoption");
-    let t2p05=p05.iter().find(|c|c["label"]==json!("T2")).expect("dynamic T2 P05 check");
-    assert_eq!(t2p05["clearance"],json!(1),"dynamic host-set clearance persisted"); assert_eq!(t2p05["classes"],json!(2),"dynamic host-set privacy class persisted");
-    assert_eq!(t2p05["harness_clearance"],json!(1)); assert_eq!(t2p05["harness_classes"],json!(2));
-    assert!(report["interrupted"].as_array().unwrap().is_empty()&&report["abandoned"].as_array().unwrap().is_empty(),"no old pending work restored");
+    let before=paused["before"].as_array().unwrap(); assert!(before.iter().any(|r|r["label"]==json!("T1")&&r["status"]==json!("paused")),"static T1 inspected paused: {before:?}"); assert!(before.iter().any(|r|r["label"]==json!("T2")&&r["status"]==json!("paused")),"dynamic T2 inspected paused: {before:?}");
+    assert_eq!(paused["resumed"],json!(0)); assert_eq!(paused["after"],paused["before"],"no resume without explicit flag"); assert!(paused.get("permission_checks").is_none()&&paused.get("p05_checks").is_none(),"pure inspect does not pretend to execute Host permission/archive checks");
+    let paused_again=run_probe(&config_path,false); assert_eq!(paused_again["report"],paused["report"]); assert_eq!(snapshot(&dir),before_check,"repeated read-only check is idempotent and byte-clean"); assert_eq!(revision_of(&dir),rev);
     let resumed=run_probe(&config_path,true); let after=resumed["after"].as_array().unwrap();
-    assert!(after.iter().any(|r|r["label"]==json!("T1")&&r["status"]==json!("running")),"explicit flag resumes static T1: {after:?}");
-    assert!(after.iter().any(|r|r["label"]==json!("T2")&&r["status"]==json!("running")),"explicit flag resumes dynamic T2: {after:?}");
+    assert!(after.iter().any(|r|r["label"]==json!("T1")&&r["status"]==json!("running")),"explicit flag resumes static T1: {after:?}"); assert!(after.iter().any(|r|r["label"]==json!("T2")&&r["status"]==json!("running")),"explicit flag resumes dynamic T2: {after:?}");
     assert!(resumed["resumed"].as_u64().unwrap()>=2);
+    assert_eq!(resumed["report"]["revision"],json!(rev)); assert!(revision_of(&dir)>rev,"only explicit --recovery-resume advances the durable revision; now {}",revision_of(&dir)); assert_ne!(snapshot(&dir),before_check);
+    let checks=resumed["permission_checks"].as_array().expect("explicit restore reports permission checks"); assert!(checks.iter().any(|c|c["label"]==json!("T1")&&c["self_renew"]==json!(false)),"revoked root was not re-granted by hr-host registration: {checks:?}"); assert!(checks.iter().any(|c|c["label"]==json!("T1")&&c["self_read"]==json!(true)),"live root retained from checkpoint");
+    let p05=resumed["p05_checks"].as_array().expect("explicit restore reports recovered P05 principals");
+    let t1p05=p05.iter().find(|c|c["label"]==json!("T1")).expect("static T1 P05 check"); assert_eq!(t1p05["clearance"],json!(2)); assert_eq!(t1p05["classes"],json!(3)); assert_eq!(t1p05["harness_clearance"],json!(2)); assert_eq!(t1p05["harness_classes"],json!(3));
+    let t2p05=p05.iter().find(|c|c["label"]==json!("T2")).expect("dynamic T2 P05 check"); assert_eq!(t2p05["clearance"],json!(1)); assert_eq!(t2p05["classes"],json!(2)); assert_eq!(t2p05["harness_clearance"],json!(1)); assert_eq!(t2p05["harness_classes"],json!(2));
+    assert!(resumed["report"]["interrupted"].as_array().unwrap().is_empty()&&resumed["report"]["abandoned"].as_array().unwrap().is_empty(),"no old pending work restored");
     let _=std::fs::remove_dir_all(&dir);
 }

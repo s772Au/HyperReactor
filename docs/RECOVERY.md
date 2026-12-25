@@ -48,7 +48,7 @@
 
 **摘要中的轮次结果（additive retained 观测）：** 宿主最后一行 JSON 摘要现在同时给出 `rounds`、`rounds_committed`、`rounds_aborted`，以及 `model.requests`、`effects.applied/dispatched/denied/rejected/uncertain` 等既有字段。前三个计数来自**同一份 retained 总线快照**：分别计数仍被有界环保留的 `round.started`、`round.committed`、`round.aborted`；`0` 合法，且不改变退出码或既有键。它们不是 durable 总数：`events.dropped` 是环满时淘汰的事件数，若 `events.dropped > 0`，这些保留计数可能低估实际轮次（尤其已终结的早期轮）；跨运行或需要完整历史时仍按 `host.started.run_id` 分组检查 JSONL（见根 README 的命令）。因此 `exit_code:0` + `applied:7` 仍不能说明 7 轮都提交成功；看 `rounds_committed`/`rounds_aborted` 的保留值，并在 `events.dropped > 0` 或需要 durable 审计时以 JSONL 的 `round.committed`/`round.aborted` 为准。
 
-**产物与纯 CLI 恢复边界：** 产物是 `archive` 与 `checkpoint` 指定的 SQLite/JSON 文件（检查点含 revision、动态 Trigger/权限/宏元数据、pending 描述符，以及持久模式有界的设备证据/回执历史——最多保留最近 256 条并含当前未完成票据，按事件 `action_id` 通过 `Host::device_receipts()` 查询；空历史不写新字段、旧 v1 可读；详见 [OBSERVABILITY.md](OBSERVABILITY.md) 的“按动作读取回执”；不含密钥）。`hr-host --self-test` 到时会优雅停止并收回/终止静态 Trigger；用这次自停止留下的检查点立刻以同一配置 `--recovery-check`，当前公开实现会 fail-closed 报 `the configured static Trigger differs from the recovered definition/Ring/Rights; refusing to silently replace recovered state`。因此本文不把 `--self-test` 自停止产物当作可恢复的 paused 快照，也不建议绕过该校验。可恢复检查点由嵌入 Host 在运行中调用 `Host::checkpoint_now()`（或正常驱动 step 的 write-ahead）后停止产生；下面 §2.1 提供完整可编译的嵌入示例并实跑验证，§2.2 是维护者的真实 CLI 回归测试。
+**产物与纯 CLI 恢复边界：** 产物是 `archive` 与 `checkpoint` 指定的 SQLite/JSON 文件（检查点含 revision、动态 Trigger/权限/宏元数据、pending 描述符，以及持久模式有界的设备证据/回执历史——最多保留最近 256 条并含当前未完成票据，按事件 `action_id` 通过 `Host::device_receipts()` 查询；空历史不写新字段、旧 v1 可读；详见 [OBSERVABILITY.md](OBSERVABILITY.md) 的“按动作读取回执”；不含密钥）。`hr-host --self-test` 到时会优雅停止并收回/终止静态 Trigger；它不产生可恢复的 paused 快照。为让此事实随产物可验证，自测结束会在 checkpoint 旁留下 `<checkpoint文件名>.self-test.json` 显式标记（绑定该 checkpoint 原始字节 SHA256 与 revision）；最后一行摘要含 `self_test` 对象：`resumable:false`、`reason`、`checkpoint`、`non_resumable_marker` 与 `guidance`。`--recovery-check`/`--recovery-resume` 对这个未被后续真实保存替代的标记 fail-closed 退出 2，stderr 引导使用 `Host::checkpoint_now()`（见 §2.1）而不是把自测产物当恢复点；旧版自测产物仍由静态 Trigger 定义比对 fail-closed 拒绝，不放宽定义校验。后续嵌入宿主用 `Host::checkpoint_now()` 成功写下 revision 更高的有效快照时，旧标记因字节/版本不匹配自然失效，无需改写有效 checkpoint。可恢复检查点必须由嵌入 Host 在运行中调用 `Host::checkpoint_now()`（或正常驱动 step 的 write-ahead）后停止产生；无需也不应把 `--self-test` 当恢复验证。
 
 ## 2. 重启后先查恢复报告（不会自动恢复工作）
 
@@ -62,9 +62,9 @@ cargo run --locked --offline --release --all-features --manifest-path kernel/Car
 cargo run --locked --offline --release --all-features --manifest-path kernel/Cargo.toml --bin hr-host -- --config target/recovery-demo/host.json --recovery-check --recovery-resume
 ```
 
-**实测结果（Release all-features）：** 第 1 条退出 0，打印 `wrote … revision 1; T1 status at save: Running`，不启动浏览器/模型。第 2 条真实 `hr-host` 退出 0，输出 `hr-host: recovery {…}`：`report.recovered=true`、`restart_policy:"pause"`、`restored_triggers`/`paused_triggers` 各含 T1 slot0 generation1、`restored_permissions:3`、`interrupted/abandoned/uncertain:[]`；`before` 与 `after` 都是 `{label:"T1",status:"paused"}`，`resumed:0`。第 3 条退出 0：`before` 为 paused、`after` 为 `{label:"T1",status:"running"}`，`resumed:1`。这证明嵌入 API 生成的运行中检查点可被普通真实 CLI check 并显式 resume；纯 `hr-host --self-test` 自停产物则按 §1 的 fail-closed 边界拒绝。
+**实测结果（Release all-features，round117 只读检查后）：** 第 1 条退出 0，打印 `wrote … revision 1; T1 status at save: Running`，不启动浏览器/模型。第 2 条真实 `hr-host --recovery-check` 退出 0，输出 `hr-host: recovery {…}` 且含 `read_only:true`：`report.recovered=true`、`restart_policy:"pause"`、`restored_triggers`/`paused_triggers` 各含 T1 slot0 generation1、`restored_permissions:3`、`interrupted/abandoned/uncertain:[]`；`before` 与 `after` 都是 `{label:"T1",status:"paused"}`，`resumed:0`；检查前后状态目录内 checkpoint/archive 等所有文件字节不变、无新增锁/tmp/JSONL。第 3 条显式 `--recovery-check --recovery-resume` 退出 0：`before` 为 paused、`after` 为 `{label:"T1",status:"running"}`，`resumed:1`，并含 `permission_checks`/`p05_checks`；退出后 checkpoint revision 增大（这是唯一显式写入/恢复操作）。
 
-**重要：`--recovery-check` 不是只读检查，durable 状态文件会写盘并推进 revision。** `hr-host` 在 `--recovery-check` 中恢复 Host 后会最多驱动 400 次 `host.step`（步长 1000 µs，直到场景被观测到）；durable Host 的步界检查点会把新状态保存到 `checkpoint.path`。stdout 里的 `report.revision` 只是启动时恢复报告的版本快照，不是命令退出后的文件版本。当前公开源码实测：`recovery_demo` 写出 revision 1；随后不带 `--recovery-resume` 的第 2 条命令 stdout 为 `report.revision:1`、`resumed:0`、`before`/`after` 均 paused，但退出后 `state.json` 的 revision 已变为 **5**；再执行第 3 条带 resume 的命令 stdout 为 `report.revision:5`、`resumed:1`、`after` running，退出后文件 revision 已变为 **9**。因此需要保留原始快照时，先复制 `state.json`（及配套 archive）备份或在只读副本上检查；不要把 `--recovery-check` 当作不改文件的只读校验。`--recovery-resume` 则会把恢复的 Trigger 从 paused 持久化为 running。此检查仍不重放旧 pending/设备效果、不改变旧效果的 uncertain 事实。
+**只读契约（round117 修正）：** 不带 `--recovery-resume` 的 `--recovery-check` 在任何 JSONL/manifest/panel/bus/Host/checkpoint store/archive writer 创建之前分支到纯检查：读取并校验 checkpoint bytes/checksum/schema；校验配置的 `recovery.on_restart`、静态 Trigger 定义/Ring/Rights 与恢复记录一致、P05 凭据成对一致；用只读 SELECT（archive 以 SQLite `mode=ro&immutable=1` URI 打开，不建 `-wal/-shm`、不加锁）读取 archive durable max 与已保存 head 节点存在性；用纯内存 `restore_kernel` 计算恢复状态与 paused 列表并报告 `uncertain/interrupted/abandoned`。它不获取 `checkpoint.lock`、不创建目录/锁/临时文件、不运行 migrations、不启动设备/模型/浏览器、不调用 `Host::step`、不写 checkpoint/archive，也不写 JSONL 或 manifest。正常退出码 0 且 JSON 带 `read_only:true`；健康检查前后状态目录所有文件字节/哈希一致且重复检查幂等。checkpoint 缺失时退出 0、`report:null`、`before/after:[]`，不创建任何文件；损坏/checksum 错/static 不匹配/archive 不一致 fail-closed 退出 2、stdout 为空、文件不变。此只读 archive 查询只读取静止的主 archive 文件；若活 writer 或未 checkpoint 的 WAL 仍有未落主文件数据，可能因证据陈旧而 fail-closed 拒绝，不会为了检查去改写 archive。只有显式 `--recovery-check --recovery-resume` 会建立可写 Host、驱动必要的启动检查并恢复 paused Trigger；它推进 checkpoint revision，仍不重放旧 pending/设备效果、不改变旧效果的 uncertain 事实。普通不带 `--recovery-check` 的 durable 运行仍按原有恢复规则（默认 pause，显式 API 才 resume）。
 
 ### 2.2 仓库自带真实子进程恢复测试
 
@@ -74,18 +74,17 @@ cargo run --locked --offline --release --all-features --manifest-path kernel/Car
 cargo test --locked --offline --manifest-path kernel/Cargo.toml --release --all-features --test recovery_hrhost -- --nocapture --test-threads=1
 ```
 
-该测试的 `run_probe` 真实执行 `hr-host --config <host.json> --recovery-check`（首次检查）与追加 `--recovery-resume` 的第二次检查；测试断言退出 0、`report.recovered=true`、报告的 revision 与写入一致、静态 T1/动态 T2 都恢复为 `paused`、未显式 flag 时 `resumed:0` 且 `before==after`、撤权根不回生，带 flag 时 `T2` 等恢复为 `running`。嵌入宿主时用同样的 `Host::checkpoint_now()` 创建检查点后，对同一配置运行：
+该测试的 `run_probe` 真实执行 `hr-host --config <host.json> --recovery-check`（只读首次检查，断言完整状态目录 snapshot 前后逐字节相同、无 lock/tmp/JSONL 新文件、`read_only:true`）与追加 `--recovery-resume` 的唯一显式写入检查；断言退出 0、`report.recovered=true`、报告的 revision 与写入一致、静态 T1/动态 T2 都检查/恢复为 `paused`、未显式 flag 时 `resumed:0` 且 `before==after`、撤权根不回生，带 flag 时 `T1/T2` 恢复为 `running`、revised revision 增长，且 `permission_checks`/`p05_checks` 中撤权根保持撤回、P05 仍一致。`recovery_operator_contract` 另外真实子进程验证 corrupt/checksum、`resume_rebased` 配置拒绝、static 定义不一致均在 stdout 空/退出 2 下保持字节不变，验证 uncertain `step_write_ahead` 描述符只在只读报告出现一次且不重放/不写盘，并验证 self-test 标记拒绝会引导 `Host::checkpoint_now()`、真实 checkpoint_now 后旧标记失效。嵌入宿主时用同样的 `Host::checkpoint_now()` 创建检查点后，对同一配置运行：
 
 ```powershell
 hr-host --config <你的durable配置.json> --recovery-check
 hr-host --config <你的durable配置.json> --recovery-check --recovery-resume
 ```
 
-`--recovery-check` 是单次恢复检查：使用确定性的进程内记录设备，不启动 Chrome/浏览器、不运行常驻调度循环，打印一行前缀为 `hr-host: recovery ` 的 JSON 后以 0 退出。JSON 含：
-
-- `report`：`recovered:true`、`revision`、`saved_at_us`、`restart_policy:"pause"`、`restored_triggers`、`paused_triggers` 以及 `interrupted` / `abandoned` / `uncertain` 描述符列表。
-- `before` / `after`：恢复检查前后逐 Trigger 的 label、status、fires 等状态；不加 `--recovery-resume` 时两者相同，恢复的 Trigger 为 `paused`，`resumed:0`。
-- 检查辅助字段 `permission_checks` / `p05_checks`（撤权的根权限/凭据不回生）。
+`--recovery-check` 是单次只读检查：默认（无 `--recovery-resume`）不启动 Host/设备/浏览器/调度循环、不写 JSONL/manifest/panel、不拿 checkpoint 锁或写 durable 文件；打印一行前缀为 `hr-host: recovery ` 的 JSON 后以 0 退出。JSON 含：
+- `read_only:true`、`report`（`recovered:true`、`revision`、`saved_at_us`、`restart_policy:"pause"`、`restored_triggers`、`paused_triggers`、`interrupted`/`abandoned`/`uncertain` 描述符列表）、`before`/`after`（逐 Trigger 的 label、slot、generation、status；只读检查中两者相同且 live 恢复实例为 `paused`）、`resumed:0`。
+- 纯检查不输出 `permission_checks`/`p05_checks`，因为它没有执行 Host/Archive 运行时；它仍校验静态定义以及 P05 快照成对一致与 archive 只读证据。显式恢复输出才含这两个字段，用于核对撤权根不复活和 P05 凭据一致。
+- 非零退出：配置（含 `resume_rebased` 未实现拒绝）、checkpoint 损坏/校验和不匹配、静态定义不一致、archive 证据不一致或 self-test 标记拒绝均退出 2、stdout 为空、stderr 有带原因的 `hr-host: recovery-check:` / `hr-host: recovery refused:`，且不写任何文件。
 
 需要显式恢复时才加 `--recovery-resume`（仅与 `--recovery-check` 一起生效；见上方实际命令）。这会先打印恢复报告和 `before`，调用 `resume_all_recovered` 后打印 `after`；`resumed` 为实际恢复数量，`after` 中相应 Trigger 变为 `running`。不加 `--recovery-check` 的普通 `hr-host --config <durable配置.json>` 会恢复状态但保持恢复的 Trigger 暂停，不会擅自重放旧工作；常驻进程或嵌入宿主需要由宿主/调用方通过公开 API `Host::resume_recovered(handle)`（单个）或 `Host::resume_all_recovered()`（全部）显式恢复，并继续驱动 `step`/`deliver`。恢复 Harness 不会重新执行旧根授权；静态配置的 Trigger 定义/Ring/Rights 与检查点不一致时拒绝启动。
 
@@ -108,7 +107,8 @@ hr-host --config <你的durable配置.json> --recovery-check --recovery-resume
 ```powershell
 cargo test --locked --offline --manifest-path kernel/Cargo.toml --release --all-features --test host_recovery -- --test-threads=1
 cargo test --locked --offline --manifest-path kernel/Cargo.toml --release --all-features --test recovery_hrhost -- --test-threads=1
+cargo test --locked --offline --manifest-path kernel/Cargo.toml --release --all-features --test recovery_operator_contract -- --test-threads=1
 cargo test --locked --offline --manifest-path kernel/Cargo.toml --release --all-features --test recovery_process -- --test-threads=1
 ```
 
-它们验证 durable roundtrip、恢复后 paused、显式 resume、撤权/宏生命周期、真 `hr-host --recovery-check` 子进程、以及真实子进程硬杀后的去重/不重放。恢复指南本身不承诺重放旧效果来“补齐”副作用。
+它们验证 durable roundtrip、恢复后 paused、显式 resume、撤权/宏生命周期、真 `hr-host --recovery-check` 只读字节不变子进程、self-test 不可续标记/引导、`resume_rebased` 拒绝、以及真实子进程硬杀后的去重/不重放。恢复指南本身不承诺重放旧效果来“补齐”副作用。

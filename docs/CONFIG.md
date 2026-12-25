@@ -26,7 +26,7 @@ hr-host --config <path> [--headless|--headed] [--panel-port N] [--self-test]
 | `--config <path>` | 配置文件，必填 |
 | `--headless` / `--headed` | 覆盖 `device.headless` |
 | `--panel-port N` | 覆盖 `panel.port`；`0` 表示由系统分配空闲端口（配置文件里的 `0` 表示禁用面板） |
-| `--self-test` | 所有配置的 Trigger 登记完成后运行固定 8 秒，然后按优雅停止路径退出并打印摘要；托管程序 120 秒内没有就绪按运行期失败退出。环境变量 `HRT_SELF_TEST_SECONDS` 只供测试调整这段时间 |
+| `--self-test` | 所有配置的 Trigger 登记完成后运行固定 8 秒，然后按优雅停止路径退出并打印摘要；托管程序 120 秒内没有就绪按运行期失败退出。环境变量 `HRT_SELF_TEST_SECONDS` 只供测试调整这段时间。自测是诊断运行，**不产生可恢复 paused 快照**：durable 配置会在 checkpoint 旁写绑定字节/版本的 `.self-test.json` 非可续标记，摘要 `self_test` 的 `resumable:false` 和 guidance 引导用嵌入 `Host::checkpoint_now()`（见 RECOVERY.md §2.1）；`--recovery-check` 对标记拒绝，不把它当恢复点 |
 
 退出码：
 

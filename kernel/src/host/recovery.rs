@@ -6,6 +6,7 @@
 //! interrupted/abandoned/uncertain. They are never restored, retried or replayed.
 
 use super::round::{RoundId, RoundKind};
+use super::config::HostConfig;
 use super::Host;
 use crate::checkpoint::{
     ArchiveRef, CheckpointPayload, HandleCheckpoint, HostCheckpoint, MacroBindingCheckpoint,
@@ -14,7 +15,8 @@ use crate::checkpoint::{
 use crate::Handle;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 /// Host API view of one restart. `interrupted`/`abandoned`/`uncertain` each
 /// contain every pending descriptor from the recovered checkpoint exactly once.
@@ -36,6 +38,37 @@ pub struct RecoveryReport {
     pub interrupted: Vec<PendingItem>,
     pub abandoned: Vec<PendingItem>,
     pub uncertain: Vec<PendingItem>,
+}
+
+/// Result of a pure read-only recovery inspection: same report shape as a
+/// restored Host plus the paused/live status rows derived from the checkpoint.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct RecoveryInspection { pub report: RecoveryReport, pub before: serde_json::Value }
+
+/// Shared classification used by live restore and read-only inspection so a
+/// pending descriptor appears exactly once and is never replayed.
+fn report_for_checkpoint(cp: &CheckpointPayload, restored_triggers: Vec<HandleCheckpoint>, paused_triggers: Vec<HandleCheckpoint>, archive_visible_version: i64) -> RecoveryReport {
+    let mut report = RecoveryReport {
+        recovered: true, schema_version: cp.schema_version, revision: cp.revision, saved_at_us: cp.saved_at_us,
+        archive_visible_version, restart_policy: "pause".to_owned(),
+        restored_configs: cp.harness.configs.len(), restored_permissions: cp.permissions.grants.len(),
+        restored_macros: cp.macros.registry.entries.len(), restored_macro_grants: cp.macros.grants.grants.len(),
+        restored_triggers, paused_triggers,
+        interrupted: Vec::new(), abandoned: Vec::new(), uncertain: Vec::new(),
+    };
+    for item in cp.pending.model_rounds.clone() { report.interrupted.push(item); }
+    for item in cp.pending.program_invocations.clone() { report.abandoned.push(item); }
+    for item in cp.pending.macro_invocations.clone() { report.abandoned.push(item); }
+    for item in cp.pending.device_effects.clone() { report.uncertain.push(item); }
+    for item in cp.pending.dispatches.clone() {
+        match item.kind.as_str() {
+            "model_request" | "macro_model_step" => report.interrupted.push(item),
+            "program_request" | "macro_invocation" => report.abandoned.push(item),
+            _ => report.uncertain.push(item),
+        }
+    }
+    if let Some(item) = cp.pending.step_write_ahead.clone() { report.uncertain.push(item); }
+    report
 }
 
 pub(crate) fn hc(h: Handle) -> HandleCheckpoint { HandleCheckpoint { kernel: h.kernel, slot: h.slot, generation: h.generation } }
@@ -532,27 +565,7 @@ pub fn restore_on_start(host: &mut Host, envelope: crate::checkpoint::Checkpoint
     for h in &handles {
         if let Some(state) = kernel.state(handle(h)) && state.status() == crate::contract::Status::Paused { paused.push(h.clone()); }
     }
-    let mut report = RecoveryReport {
-        recovered: true, schema_version: cp.schema_version, revision: cp.revision, saved_at_us: cp.saved_at_us,
-        archive_visible_version: visible, restart_policy: "pause".to_owned(),
-        restored_configs: cp.harness.configs.len(), restored_permissions: cp.permissions.grants.len(),
-        restored_macros: cp.macros.registry.entries.len(), restored_macro_grants: cp.macros.grants.grants.len(),
-        restored_triggers: handles, paused_triggers: paused,
-        interrupted: Vec::new(), abandoned: Vec::new(), uncertain: Vec::new(),
-    };
-    // Each descriptor appears in exactly one outcome list and is never replayed.
-    for item in cp.pending.model_rounds { report.interrupted.push(item); }
-    for item in cp.pending.program_invocations { report.abandoned.push(item); }
-    for item in cp.pending.macro_invocations { report.abandoned.push(item); }
-    for item in cp.pending.device_effects { report.uncertain.push(item); }
-    for item in cp.pending.dispatches {
-        match item.kind.as_str() {
-            "model_request" | "macro_model_step" => report.interrupted.push(item),
-            "program_request" | "macro_invocation" => report.abandoned.push(item),
-            _ => report.uncertain.push(item),
-        }
-    }
-    if let Some(item) = cp.pending.step_write_ahead { report.uncertain.push(item); }
+    let report = report_for_checkpoint(&cp, handles.clone(), paused, visible);
     host.bridge.recover_receipts(cp.pending.device_records)?;
     host.recovery = Some(report.clone());
     host.checkpoint_last_state = Some(restored_signature);
@@ -783,4 +796,189 @@ impl Host {
         let _ = self.harness.kernel().state(handle);
         Ok(())
     }
+}
+
+
+const SELF_TEST_MARKER_KIND: &str = "hyperreactor.self_test_non_resumable.v1";
+const SELF_TEST_GUIDANCE: &str = "This checkpoint was left by hr-host --self-test and is explicitly non-resumable diagnostic state (self-test stops the Trigger and does not create a recoverable paused snapshot). For a recoverable checkpoint, call Host::checkpoint_now() from an embedding host while the Trigger is running, stop that host, then use hr-host --recovery-check or --recovery-resume; see docs/RECOVERY.md section 2.1.";
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SelfTestMarker { kind: String, revision: u64, sha256: String }
+
+/// Companion non-resumability marker written by --self-test. Bound to exact
+/// checkpoint bytes/revision so a later valid Host::checkpoint_now() save makes
+/// an older marker stale without editing the valid checkpoint itself.
+pub fn self_test_marker_path(checkpoint: &Path) -> PathBuf {
+    let name = checkpoint.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "checkpoint".to_owned());
+    checkpoint.with_file_name(format!("{name}.self-test.json"))
+}
+
+pub fn mark_self_test_checkpoint(checkpoint: &Path) -> Result<Option<PathBuf>, String> {
+    let bytes = match std::fs::read(checkpoint) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(format!("cannot read self-test checkpoint {}: {error}", checkpoint.display())),
+    };
+    let envelope = crate::checkpoint::decode_envelope(&bytes).map_err(|e| e.to_string())?;
+    let marker = SelfTestMarker { kind: SELF_TEST_MARKER_KIND.to_owned(), revision: envelope.payload.revision, sha256: crate::checkpoint::hex_bytes(&crate::native::sha256(&bytes)) };
+    let path = self_test_marker_path(checkpoint);
+    let body = serde_json::to_vec(&marker).map_err(|e| e.to_string())?;
+    std::fs::write(&path, body).map_err(|e| format!("cannot write self-test marker {}: {e}", path.display()))?;
+    Ok(Some(path))
+}
+
+fn self_test_marker_refusal(checkpoint: &Path, bytes: &[u8], revision: u64) -> Result<Option<String>, String> {
+    let path = self_test_marker_path(checkpoint);
+    let raw = match std::fs::read(&path) {
+        Ok(raw) => raw,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(format!("cannot read self-test marker {}: {error}", path.display())),
+    };
+    let marker: SelfTestMarker = serde_json::from_slice(&raw).map_err(|e| format!("invalid self-test marker {}: {e}", path.display()))?;
+    let hash = crate::checkpoint::hex_bytes(&crate::native::sha256(bytes));
+    if marker.kind == SELF_TEST_MARKER_KIND && marker.revision == revision && marker.sha256 == hash {
+        return Ok(Some(format!("checkpoint {} is marked non-resumable. {SELF_TEST_GUIDANCE}", checkpoint.display())));
+    }
+    Ok(None)
+}
+
+/// Explicit refusal before any mutable recovery/resume setup when the selected
+/// checkpoint is a --self-test artifact. Reads files only; never rewrites them.
+pub fn self_test_artifact_refusal(config: &HostConfig) -> Option<String> {
+    let path = config.checkpoint_startup_path().ok().flatten()?;
+    let bytes = std::fs::read(&path).ok()?;
+    let envelope = crate::checkpoint::decode_envelope(&bytes).ok()?;
+    match self_test_marker_refusal(&path, &bytes, envelope.payload.revision) {
+        Ok(Some(reason)) => Some(reason), Ok(None) => None, Err(error) => Some(error),
+    }
+}
+
+fn read_checkpoint_bytes(path: &Path) -> Result<Option<Vec<u8>>, String> {
+    let meta = match std::fs::metadata(path) {
+        Ok(meta) => meta,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(format!("cannot stat checkpoint {}: {error}", path.display())),
+    };
+    if meta.len() > crate::checkpoint::MAX_CHECKPOINT_BYTES { return Err("checkpoint exceeds size bound".to_owned()); }
+    std::fs::read(path).map(Some).map_err(|e| format!("cannot read checkpoint {}: {e}", path.display()))
+}
+
+#[cfg(feature = "sqlite")]
+fn inspect_archive_readonly(configured: Option<&str>, saved: &ArchiveRef) -> Result<i64, String> {
+    let current = configured.map(str::trim).filter(|p| !p.is_empty());
+    match (saved.path.as_deref(), current) {
+        (Some(old), Some(now)) if normalized_path(old) == normalized_path(now) => {}
+        (None, None) => {}
+        (old, now) => return Err(format!("checkpoint archive mismatch: checkpoint expected {old:?}, configuration opens {now:?}")),
+    }
+    if saved.present && saved.path.as_deref().is_some_and(|p| !Path::new(p).exists()) {
+        return Err("checkpoint archive mismatch: the archive file recorded by the checkpoint is missing".to_owned());
+    }
+    let Some(path) = current else {
+        if saved.present || saved.visible_version > 0 || !saved.heads.is_empty() {
+            return Err("checkpoint archive mismatch: archive evidence exists but configuration has no durable archive path".to_owned());
+        }
+        return Ok(0);
+    };
+    if !Path::new(path).exists() {
+        if saved.present { return Err("checkpoint archive mismatch: the archive file is missing".to_owned()); }
+        return Ok(0);
+    }
+    // SQLite's normal read-only WAL open still creates/maps -wal/-shm and can
+    // rewrite the main header. An immutable URI query is truly byte-read-only:
+    // no sidecar creation, no locks and no writes. It reads the quiescent main
+    // archive file only; a live/uncheckpointed WAL may therefore fail closed as
+    // stale evidence instead of being touched by this diagnostic command.
+    let raw_path = path.replace('\\', "/");
+    let mut encoded = String::new();
+    for byte in raw_path.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'/' | b':' | b'.' | b'_' | b'-' | b'~') { encoded.push(byte as char); }
+        else { encoded.push_str(&format!("%{byte:02X}")); }
+    }
+    let uri = if raw_path.starts_with('/') { format!("file://{encoded}?mode=ro&immutable=1") } else { format!("file:///{encoded}?mode=ro&immutable=1") };
+    let db = rusqlite::Connection::open_with_flags(&uri, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_URI)
+        .map_err(|e| format!("checkpoint archive mismatch: archive cannot be opened immutably: {e}"))?;
+    db.busy_timeout(Duration::from_secs(1)).map_err(|e| format!("checkpoint archive mismatch: read-only archive busy timeout failed: {e}"))?;
+    let tables: i64 = db.query_row("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='checkpoints'", [], |r| r.get(0))
+        .map_err(|e| format!("checkpoint archive mismatch: archive evidence cannot be read: {e}"))?;
+    if tables == 0 {
+        if saved.visible_version > 0 || !saved.heads.is_empty() || saved.present {
+            return Err("checkpoint archive mismatch: archive has no checkpoints table".to_owned());
+        }
+        return Ok(0);
+    }
+    let visible: i64 = db.query_row("SELECT COALESCE(MAX(id),0) FROM checkpoints", [], |r| r.get(0))
+        .map_err(|e| format!("checkpoint archive mismatch: archive evidence cannot be read: {e}"))?;
+    if visible < saved.visible_version {
+        return Err(format!("checkpoint archive mismatch: archive durable node max {visible} is older than checkpoint evidence {}", saved.visible_version));
+    }
+    for expected in &saved.heads {
+        let present: i64 = db.query_row("SELECT COUNT(*) FROM checkpoints WHERE id=?1", rusqlite::params![expected.node], |r| r.get(0))
+            .map_err(|e| format!("checkpoint archive mismatch: saved head node {} cannot be read: {e}", expected.node))?;
+        if present == 0 {
+            return Err(format!("checkpoint archive mismatch: Trigger slot {} generation {} saved head node {} is unavailable", expected.handle.slot, expected.handle.generation, expected.node));
+        }
+    }
+    Ok(visible)
+}
+
+#[cfg(not(feature = "sqlite"))]
+fn inspect_archive_readonly(_configured: Option<&str>, saved: &ArchiveRef) -> Result<i64, String> {
+    if saved.present || saved.visible_version > 0 || !saved.heads.is_empty() {
+        return Err("checkpoint contains archive evidence but this build has no archive support".to_owned());
+    }
+    Ok(0)
+}
+
+fn validate_planned_static(checkpoint: &CheckpointPayload, planned: &[super::config::PlannedTrigger]) -> Result<(), String> {
+    for trigger in planned.iter().filter(|trigger| !trigger.managed) {
+        let Some(saved) = checkpoint.kernel.slots.iter().find(|slot| slot.slot == trigger.slot) else {
+            return Err(format!("triggers[{}]: the recovered checkpoint has no contract Trigger in this configured static slot; refusing to silently replace recovered state", trigger.index));
+        };
+        let mut recovered_value = saved.config.clone();
+        let mut planned_value = trigger.config.to_value();
+        recovered_value.as_object_mut().and_then(|m| m.remove("identity"));
+        planned_value.as_object_mut().and_then(|m| m.remove("identity"));
+        let ring = match trigger.ring { crate::Ring::System => "system", crate::Ring::Supervisor => "supervisor", crate::Ring::Reactor => "reactor" };
+        if recovered_value != planned_value || saved.ring != ring || saved.rights != trigger.rights.bits() {
+            return Err(format!("triggers[{}]: the configured static Trigger differs from the recovered definition/Ring/Rights; refusing to silently replace recovered state", trigger.index));
+        }
+    }
+    Ok(())
+}
+
+/// Pure read-only operator inspection of a durable recovery checkpoint.
+/// Reads checkpoint bytes and (with sqlite) opens the archive read-only; never
+/// takes the checkpoint ownership lock, writes a checkpoint, opens an archive
+/// writer, runs migrations, registers Triggers or drives Host::step.
+/// Returns Ok(None) when no checkpoint exists yet.
+pub fn inspect_recovery_checkpoint(config: &HostConfig, planned: &[super::config::PlannedTrigger]) -> Result<Option<RecoveryInspection>, String> {
+    let Some(path) = config.checkpoint_startup_path()? else { return Ok(None); };
+    let Some(bytes) = read_checkpoint_bytes(&path)? else { return Ok(None); };
+    let envelope = crate::checkpoint::decode_envelope(&bytes).map_err(|e| e.to_string())?;
+    let cp = envelope.payload;
+    if cp.schema_version != SCHEMA_VERSION { return Err(format!("unsupported checkpoint schema version {}", cp.schema_version)); }
+    if cp.saved_at_us > 0 && config.recovery.on_restart != super::config::RecoveryRestartMode::Pause {
+        return Err("recovery.on_restart is not pause; schema v1 only implements safe pause".to_owned());
+    }
+    if let Some(reason) = self_test_marker_refusal(&path, &bytes, cp.revision)? { return Err(reason); }
+    let visible = inspect_archive_readonly(config.archive.path.as_deref(), &cp.archive)?;
+    validate_p05_credentials(&cp.harness, &cp.host)?;
+    validate_planned_static(&cp, planned)?;
+    let mut kernel = crate::Kernel::new(cp.kernel.capacity);
+    let handles = crate::checkpoint::restore_kernel(&mut kernel, &cp.kernel).map_err(|e| e.to_string())?;
+    let mut paused = Vec::new();
+    for h in &handles {
+        let handle = Handle { kernel: h.kernel, slot: h.slot, generation: h.generation };
+        if kernel.state(handle).is_some_and(|state| state.status() == crate::contract::Status::Paused) { paused.push(h.clone()); }
+    }
+    let report = report_for_checkpoint(&cp, handles.clone(), paused, visible);
+    let mut rows = Vec::new();
+    for h in &handles {
+        let handle = Handle { kernel: h.kernel, slot: h.slot, generation: h.generation };
+        let status = kernel.state(handle).map(|state| state.status().as_str()).unwrap_or("gone");
+        rows.push(json!({"label": crate::harness::id(handle), "slot": h.slot, "generation": h.generation, "status": status}));
+    }
+    Ok(Some(RecoveryInspection { report, before: json!(rows) }))
 }
