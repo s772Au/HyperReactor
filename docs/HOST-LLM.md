@@ -64,7 +64,7 @@ Preparing（组装）→ Executing（传输流）→ Draining（效果排空）�
 | `Timing` | 内核按当前 Trigger 配置快照的调度状态与本轮路由桶的统计生成（见下） | — |
 | `Tools` | 内核按 `input.tools.tail` 与 `tools` 块从宿主工具目录取 | 目录里没有的名字不产生要约 |
 
-- **工具**：核心目录是 `harness::schema()`（tg）加上统一命令模式的全部操作（`assembly::core_tools()`），按 `input.tools.core` 携带；尾部工具由宿主目录提供。`assembly::install_action_tools` 把内核的每个动作入口注册成目录项，Trigger 用 `input.tools.tail` 声明本轮允许的动作——**内核只接受配方要约过的动作**。Functions 的每个工具 `parameters` 顶层都必须是对象 schema；其中 `edit` 以必需的单属性 `ops`（对象数组）描述规范 `Edit` 操作数组，`parser::command_for_tool` 仅对工具名 `edit` 且参数恰为 `{"ops":[…]}` 解开该包装后复用原 canonical 校验。旧的原始数组工具参数与显式 `{"edit":[…]}` 命令仍兼容，校验规则不变；详见 `docs/PROTOCOLS.md` §3.3。
+- **工具**：核心目录是 `harness::schema()`（tg）加上统一命令模式的全部操作（`assembly::core_tools()`），按 `input.tools.core` 携带；尾部工具由宿主目录提供。`assembly::install_action_tools` 把内核的每个动作入口注册成目录项，Trigger 用 `input.tools.tail` 声明本轮允许的动作——**内核只接受配方要约过的动作**。Functions 的每个工具 `parameters` 顶层都必须是对象 schema；其中 `edit` 以必需的单属性 `ops`（对象数组）描述规范 `Edit` 操作数组，其 tool description、`ops`/items description 与 items `examples` 显式给出三种单键形状 `{"Keep":N}`、`{"Delete":N}`、`{"Edit":[N,"text"]}`（N 正整数、恰一键、键名大小写精确、Edit为`[N,文本]`，不是`{"op":"Keep"}`包装）；这些只是标准注解，不加 `oneOf`/`anyOf`、不改结构或校验。`parser::command_for_tool` 仅对工具名 `edit` 且参数恰为 `{"ops":[…]}` 解开该包装后复用原 canonical 校验。旧的原始数组工具参数与显式 `{"edit":[…]}` 命令仍兼容，校验规则不变；详见 `docs/PROTOCOLS.md` §3.3。
 - **模型参数**：`inference.model` / `provider` / `max_output` 来自配置快照，缺省回落到 `HostConfig.model`；`effort`、协议与 `instructions` 来自内核的推理档位（`ModelRequest.instructions` 承载 Compact / Symbols 的协议指令，`transport::request::build_body` 写入请求体）。`tool_choice` 同样传给选定传输。
 - **前缀**：`assembly::prefix` 为新实例绑定一个空的不可变前缀（核心工具 + 协议）。`context.follow` 为真时，提交后的检查点成为后续轮次的前缀。
 
