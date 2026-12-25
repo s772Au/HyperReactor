@@ -81,6 +81,10 @@ struct CapturePlan {
     /// Hold the first capture requested at or after `late_from_us` until the
     /// test releases it.
     hold_late: bool,
+    /// Round117 real-size fixture: hold EVERY capture reply until release so
+    /// all three frames reach the host in one deterministic poll batch. The
+    /// legacy holding() still holds only the first late reply.
+    hold_all: bool,
 }
 
 impl CapturePlan {
@@ -92,6 +96,7 @@ impl CapturePlan {
             late_from_us: None,
             late_started_us: 0,
             hold_late: false,
+            hold_all: false,
         }
     }
 
@@ -103,6 +108,7 @@ impl CapturePlan {
             late_from_us: None,
             late_started_us: 0,
             hold_late: false,
+            hold_all: false,
         }
     }
 
@@ -117,6 +123,13 @@ impl CapturePlan {
     /// The first late capture is held until [`ScriptedDevice::release`].
     fn holding(mut self) -> Self {
         self.hold_late = true;
+        self
+    }
+
+    /// Round117 ordinary-size fixture: hold all capture replies until release.
+    fn holding_all(mut self) -> Self {
+        self.hold_late = true;
+        self.hold_all = true;
         self
     }
 }
@@ -257,13 +270,17 @@ impl ScriptedDevice {
 
 impl Device for ScriptedDevice {
     fn send(&self, request: DeviceRequest, now_us: u64) -> Ticket {
+        // Test fixture race fix: RecordingDevice::send answers synchronously, so
+        // the pump thread can poll/rewrite this response before a post-send map
+        // insert. Holding the request map across send+insert makes the ticket →
+        // CaptureRequest lookup deterministic; otherwise a frame occasionally
+        // got the unknown-geometry bucket and a real-size positive lost a frame.
+        let mut requests = self.requests.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let ticket = self.inner.send(request.clone(), now_us);
         if let DeviceRequest::Capture(capture) = request {
-            self.requests
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .insert(ticket, capture);
+            requests.insert(ticket, capture);
         }
+        drop(requests);
         ticket
     }
 
@@ -290,11 +307,21 @@ impl Device for ScriptedDevice {
                             .plan
                             .late_from_us
                             .is_some_and(|from| response.sent_us >= from);
+                        if self.plan.hold_all && !late {
+                            // The synthetic source's step=0 clock reports 0 for
+                            // non-late replies (ingest would stamp them with the
+                            // release instant). For the deterministic real-size
+                            // batch fixture, report the planned sampling instant:
+                            // requests lead each instant by 50ms in pool_trigger.
+                            let at = response.sent_us.saturating_add(50_000);
+                            reply.started_us = at;
+                            reply.finished_us = at;
+                        }
                         self.rewrite(reply, request.as_ref(), late);
-                        if late
-                            && self.plan.hold_late
-                            && !self.late_held.swap(true, Ordering::SeqCst)
-                        {
+                        let hold_this = self.plan.hold_late
+                            && (self.plan.hold_all || (late && !self.late_held.load(Ordering::SeqCst)));
+                        if hold_this {
+                            self.late_held.store(true, Ordering::SeqCst);
                             self.held
                                 .lock()
                                 .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -2274,7 +2301,11 @@ fn world_holding_last_reply_real_size(
     formats: &[&str],
 ) -> (World, u64) {
     let due = NOW + 1_000 * MS;
-    let plan = CapturePlan::faithful().late(due - 60 * MS, captured_us).holding();
+    // Hold ALL three replies (not only the last): the legacy single-last hold
+    // left earlier natural replies to a real-time pump race, which could reach
+    // submit with only two frames under stress. One release now yields one
+    // deterministic poll batch of all3 before the fresh overdue step.
+    let plan = CapturePlan::faithful().late(due - 60 * MS, captured_us).holding_all();
     let mut world = World::model_sized(plan, scene_sized(width, height));
     let mut trigger = pool_trigger();
     trigger.capture.feeds[0].formats = formats.iter().map(|name| (*name).to_owned()).collect();
@@ -2318,6 +2349,10 @@ fn assert_real_size_same_tick_ready(width: u32, height: u32, formats: &[&str]) -
     let selected: Vec<_> = world.events(EventKind::FrameSelected);
     let assembled: Vec<_> = world.events(EventKind::RoundAssembled);
     eprintln!("REAL_SIZE {width}x{height} formats={formats:?} step_elapsed_us={} captured={} selected={} assembled={}", elapsed.as_micros(), captured.len(), selected.len(), assembled.len());
+    if selected.len() != 1 || selected[0].data["filled"] != 3 {
+        let tf: Vec<_> = world.host.preroll().timeline().frames().map(|f| (f.id, f.captured_us, f.width, f.height, f.sequence, f.scene, f.geometry, f.encoded)).collect();
+        eprintln!("REAL_SIZE_DEBUG timeline={tf:?} selected={:?}", selected[0].data);
+    }
     assert_eq!(captured.last().map(|event| event.at_us), Some(overdue), "fresh last reply ingested at this step entry");
     assert_eq!(selected.len(), 1, "the ordinary-size freshly captured window was selected");
     assert_eq!(selected[0].data["complete"], true, "selection is complete: {}", selected[0].data);
@@ -2337,9 +2372,22 @@ fn assert_real_size_same_tick_ready(width: u32, height: u32, formats: &[&str]) -
     assert_eq!(world.host.preroll().submitted(), 1, "one window, one encode submission");
     assert_eq!(world.host.image_url_calls(), 0, "the ordinary-size prepared block was encoded off the host thread; no fallback encode");
     let stats = world.host.preroll().ready_stats();
+    // Deterministic consumed-hit invariant. A ReadyStore hit means get() found
+    // an officially inserted block; image_url_calls==0 shows the complete due
+    // round used those hits rather than a host-side fallback encode. Do NOT
+    // assert the post-consumption live `stats.blocks`: after the round consumes
+    // hits, an asynchronous capture/scene invalidation may legitimately drop
+    // those already-consumed blocks before this test thread resumes.
     assert!(stats.hits >= formats.len() as u64, "the due round consumed the freshly prepared ordinary-size ready blocks, not a host fallback encode: {stats:?}");
-    assert!(stats.blocks >= formats.len(), "the prepared blocks entered the official ready store: {stats:?}");
-    assert!(world.host.image_url_calls() == 0, "no host fallback encode after ready-store hit");
+    assert_eq!(world.host.image_url_calls(), 0, "no host fallback encode after ready-store hit");
+    // Accounting conservation for every hit: each block that produced a hit was
+    // inserted and is now live, invalidated, or evicted (rejected blocks never
+    // enter and never hit). This is a monotonic accounting oracle independent of
+    // whether background invalidation won the race to decrement `blocks`.
+    let accounted = stats.blocks
+        .saturating_add(stats.invalidated as usize)
+        .saturating_add(stats.evictions as usize);
+    assert!(accounted >= formats.len(), "ready-store hits imply prior insertion; live+invalidated+evicted blocks account for them: {stats:?}");
     elapsed
 }
 
