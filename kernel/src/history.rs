@@ -84,6 +84,16 @@ pub fn edit_text(text: &str, ops: &[Op]) -> Result<String> {
     .collect())
 }
 /// The union of explicit item labels on a node view. Missing rows mean zero.
+/// PHASE49: bump the single durable item-label revision once inside the
+/// caller's IMMEDIATE transaction. Every archive mutation that can change the
+/// checkpoint evidence (label_item, label_content, publish, save_batch) calls
+/// this exactly once before commit; a failed transaction rolls the bump back.
+fn bump_item_label_revision(db: &Connection) -> Result<()> {
+    let changed = db.execute("UPDATE item_label_revision SET revision=revision+1 WHERE id=1", [])?;
+    if changed != 1 { return Err(Error::Invalid); }
+    Ok(())
+}
+
 fn item_label_union(db: &Connection, node: i64) -> Result<i64> {
     let mut stmt = db.prepare("SELECT content_classes FROM item_content_labels WHERE node=?")?;
     let mut rows = stmt.query([node])?;
@@ -374,6 +384,15 @@ CREATE TABLE IF NOT EXISTS item_content_label_audit(
  at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS item_content_label_audit_node ON item_content_label_audit(node);
+-- PHASE49: a single durable monotonic revision, bumped once per metadata-
+-- changing transaction. Initialized to zero when upgraded from an archive
+-- without this table; checkpoint evidence uses it to accept newer archive
+-- state while still detecting older-archive rollback and same-revision tamper.
+CREATE TABLE IF NOT EXISTS item_label_revision(
+ id INTEGER PRIMARY KEY CHECK(id=1),
+ revision INTEGER NOT NULL
+);
+INSERT OR IGNORE INTO item_label_revision(id,revision) VALUES(1,0);
 "#;
 
 /// Add the label columns to an archive written before they existed. Existing
@@ -1415,6 +1434,7 @@ impl Archive {
             }
             last = parent;
         }
+        bump_item_label_revision(&tx)?;
         tx.commit()?;
         self.encode_memo = memo;
         for (p, id) in stamps {
@@ -2000,6 +2020,7 @@ impl Archive {
                 params![child, inherited_classes, 0i64, inherited_classes & !after, after, who.id, at],
             )?;
         }
+        bump_item_label_revision(&tx)?;
         tx.commit()?;
         Ok(child)
     }
@@ -2214,6 +2235,7 @@ impl Archive {
              VALUES(?,?,?,?,?,?,'label',?)",
             params![id, before, i64::from(add.bits()), i64::from(remove.bits()), after, who.id, at],
         )?;
+        bump_item_label_revision(&tx)?;
         tx.commit()?;
         Ok(())
     }
@@ -2320,6 +2342,7 @@ impl Archive {
                 params![node, node_before, node_after & !node_before, 0i64, node_after, who.id, at],
             )?;
         }
+        bump_item_label_revision(&tx)?;
         tx.commit()?;
         Ok(ItemLabelAudit {
             id: audit_id, node, pos: pos as i64,
@@ -2364,9 +2387,10 @@ impl Archive {
 
     /// PHASE49: compact durable evidence for the additive item-level privacy
     /// metadata. The archive DB remains the authority; checkpoint JSON stores
-    /// only this digest/counts. `epoch` is the monotonic audit high-water mark;
-    /// a same-epoch state must match the digest exactly, while a newer epoch is
-    /// allowed (labels written after the last checkpoint are durable too).
+    /// only this digest/counts. `revision` is the single persistent monotonic
+    /// item_label_revision bumped by every evidence-changing transaction; a
+    /// same-revision state must match the digest exactly, while a newer revision
+    /// is allowed (labels/edits after the last checkpoint are durable too).
     pub fn item_label_evidence(&self) -> Result<crate::checkpoint::ItemLabelEvidence> {
         let mut bytes: Vec<u8> = Vec::new();
         let mut put = |value: &str| {
@@ -2409,10 +2433,11 @@ impl Archive {
             for i in 6..8 { put(&r.get::<_, String>(i)?); }
             put(&r.get::<_, i64>(8)?.to_string());
         }
-        let epoch = item_audit_max.max(node_audit_max) as u64;
+        let revision: i64 = self.db.query_row("SELECT revision FROM item_label_revision WHERE id=1", [], |r| r.get(0))?;
+        if revision < 0 { return Err(Error::Invalid); }
         let digest = crate::checkpoint::hex_bytes(&crate::native::sha256(&bytes));
         Ok(crate::checkpoint::ItemLabelEvidence {
-            epoch, item_audit_max: item_audit_max as u64, node_audit_max: node_audit_max as u64,
+            revision: revision as u64, item_audit_max: item_audit_max as u64, node_audit_max: node_audit_max as u64,
             labeled_nodes, item_rows, digest,
         })
     }
@@ -2539,6 +2564,7 @@ impl Archive {
                 "SELECT id,node,pos,before_mask,added_mask,removed_mask,after_mask,actor,kind,at FROM item_content_label_audit ORDER BY id",
                 10,
             ),
+            ("SELECT id,revision FROM item_label_revision ORDER BY id", 2),
         ] {
             let mut stmt = self.db.prepare_cached(sql)?;
             let mut rows = stmt.query([])?;

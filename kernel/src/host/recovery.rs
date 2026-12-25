@@ -258,14 +258,14 @@ fn check_archive(host: &Host, saved: &ArchiveRef) -> Result<i64, String> {
             return Err("checkpoint archive mismatch: checkpoint has item-label evidence but no archive is wired".to_owned());
         }
         let current = host.archive.item_label_evidence().map_err(|e| format!("checkpoint archive mismatch: item-label evidence cannot be read: {e:?}"))?;
-        if saved_labels.epoch > current.epoch {
-            return Err(format!("checkpoint archive mismatch: archive item-label epoch {} is older than checkpoint evidence {}", current.epoch, saved_labels.epoch));
+        if saved_labels.revision > current.revision {
+            return Err(format!("checkpoint archive mismatch: archive item-label revision {} is older than checkpoint evidence {}", current.revision, saved_labels.revision));
         }
-        if saved_labels.epoch == current.epoch && current != *saved_labels {
-            return Err(format!("checkpoint archive mismatch: archive item-label state at epoch {} differs from checkpoint evidence", current.epoch));
+        if saved_labels.revision == current.revision && current != *saved_labels {
+            return Err(format!("checkpoint archive mismatch: archive item-label state at revision {} differs from checkpoint evidence", current.revision));
         }
-        // A strictly newer epoch means host label operations persisted in the
-        // durable archive after the last checkpoint; archive is the authority.
+        // A strictly newer revision means host label/edit operations persisted
+        // in the durable archive after the last checkpoint; archive is authoritative.
     }
     #[cfg(not(feature = "sqlite"))]
     let _ = &saved.item_labels;

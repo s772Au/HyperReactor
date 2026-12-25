@@ -6,7 +6,7 @@
 use hyperreactor_kernel::{
     Ring,
     archive_host::RoundRef,
-    history::{ContentClass, Principal, Scope, Verb},
+    history::{Archive, ContentClass, Principal, Scope, Verb},
     host::{Host, HostDeps, ManualClock, config::HostConfig, testing::{RecordingDevice, RecordingOutput, scene}},
     prompt::CachePoint,
     security::{Mode, Policy, Rule},
@@ -88,6 +88,9 @@ fn drive(host: &mut Host, transport: &ManualTransport, _low: hyperreactor_kernel
     }
 }
 fn sql_text(res: Result<SqlText, hyperreactor_kernel::archive_host::Error>) -> String { format!("{res:?}") }
+fn raw_revision(archive: &Path) -> i64 { let raw = rusqlite::Connection::open(archive).unwrap(); raw.query_row("SELECT revision FROM item_label_revision WHERE id=1", [], |r| r.get(0)).unwrap() }
+
+
 
 #[test]
 fn item_labels_audits_and_clean_projection_survive_checkpoint_restart_without_raw_model_read() {
@@ -164,7 +167,7 @@ fn missing_item_rows_after_checkpoint_restore_remain_node_protected_and_fail_clo
     { let raw = rusqlite::Connection::open(&arch).unwrap(); let deleted=raw.execute("DELETE FROM item_content_labels WHERE node=?1",[source]).unwrap(); assert_eq!(deleted,4); let marker:i64=raw.query_row("SELECT item_labeled FROM checkpoints WHERE id=?",[source],|r|r.get(0)).unwrap(); assert_eq!(marker,1); let audits:i64=raw.query_row("SELECT count(*) FROM item_content_label_audit WHERE node=?",[source],|r|r.get(0)).unwrap(); assert_eq!(audits,1); }
     // New checkpoint carries item-label evidence: same-epoch missing rows are detected and restore refuses before mutation.
     let err = try_boot(&dir, transport.clone()).err().expect("new checkpoint must reject lost item-label rows");
-    assert!(err.contains("archive item-label state at epoch") || err.contains("archive item-label epoch"), "explicit item-label evidence mismatch: {err}");
+    assert!(err.contains("archive item-label state at revision") || err.contains("archive item-label revision"), "explicit item-label evidence mismatch: {err}");
     { let raw = rusqlite::Connection::open(&arch).unwrap(); let (marker,classes):(i64,i64)=raw.query_row("SELECT item_labeled,content_classes FROM checkpoints WHERE id=?",[source],|r|Ok((r.get(0)?,r.get(1)?))).unwrap(); assert_eq!((marker,classes),(1,2),"rejected restore leaves durable marker/node union untouched"); }
     // Legacy checkpoint (pre-PHASE49 evidence field absent) remains readable; runtime item operations stay fail-closed.
     rewrite_checkpoint_without_item_evidence(&dir);
@@ -214,7 +217,7 @@ fn ordinary_no_item_label_checkpoint_recovers_old_behavior_and_tables_absent() {
 }
 
 #[test]
-fn archive_item_label_rollback_to_lower_epoch_is_refused_by_checkpoint_evidence() {
+fn archive_item_label_rollback_to_lower_revision_is_refused_by_checkpoint_evidence() {
     let dir = std::env::temp_dir().join(format!("hr-phase49-rollback-{}", std::process::id()));let _ = std::fs::remove_dir_all(&dir); std::fs::create_dir_all(&dir).unwrap();
     let transport = Arc::new(ManualTransport::default());
     let (mut host, _low) = boot(&dir, transport.clone());
@@ -231,7 +234,103 @@ fn archive_item_label_rollback_to_lower_epoch_is_refused_by_checkpoint_evidence(
     for suffix in ["", "-wal", "-shm"] { let _ = std::fs::remove_file(format!("{}{suffix}", arch.display())); }
     std::fs::copy(&backup, &arch).unwrap();
     let err = try_boot(&dir, transport.clone()).err().expect("older archive epoch must be refused");
-    assert!(err.contains("archive item-label epoch") && err.contains("older than checkpoint evidence"), "anti-rollback diagnostic: {err}");
+    assert!(err.contains("archive item-label revision") && err.contains("older than checkpoint evidence"), "anti-rollback diagnostic: {err}");
     { let raw = rusqlite::Connection::open(&arch).unwrap(); let marker:i64=raw.query_row("SELECT item_labeled FROM checkpoints WHERE id=?",[source],|r|r.get(0)).unwrap(); assert_eq!(marker,0); }
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn r1_checkpoint_then_legal_remove_add_and_same_union_changes_restart_as_newer_revision() {
+    let dir = std::env::temp_dir().join(format!("hr-phase49-r1-revision-{}", std::process::id())); let _ = std::fs::remove_dir_all(&dir); std::fs::create_dir_all(&dir).unwrap();
+    let transport = Arc::new(ManualTransport::default());
+    let (mut host, low) = boot(&dir, transport.clone());
+    let arch = dir.join("archive.sqlite");
+    let hostp = Principal::host(); let low_label = host.trigger_label(low);
+    let source = host.archive_mut().save(None, &mixed("PHASE49-R1-PUBLIC", "PHASE49-R1-SECRET-CANARY")).unwrap();
+    host.archive_mut().grant(&hostp, &low_label, Verb::Read, Scope::Node, source, None).unwrap();
+    let low_who = host.archive().principal_for(low, Ring::System).unwrap();
+    assert!(host.archive().prefix_for(&low_who, source).is_ok(), "source starts public before explicit labels");
+    let r0 = raw_revision(&arch);
+    // Exact R1 sequence: add item PRIV -> item audit1 + node audit1; remove item PRIV -> item audit2, no node audit. Old max-epoch evidence stayed at 2.
+    host.label_item(source, 2, ContentClass::PRIVACY, ContentClass::NONE).unwrap(); assert_eq!(raw_revision(&arch), r0 + 1);
+    let node_audits_after_add = host.archive().open_connection().unwrap().content_label_audit().unwrap().len();
+    host.label_item(source, 2, ContentClass::NONE, ContentClass::PRIVACY).unwrap(); assert_eq!(raw_revision(&arch), r0 + 2);
+    assert_eq!(host.archive().open_connection().unwrap().content_label_audit().unwrap().len(), node_audits_after_add, "removing the item bit does not lower node union or add a node audit");
+    assert_eq!(host.archive().node(source).unwrap().unwrap().content_classes, ContentClass::PRIVACY);
+    assert_eq!(host.archive().open_connection().unwrap().item_content_labels(source).unwrap()[2].1, ContentClass::NONE);
+    assert!(host.archive().prefix_for(&low_who, source).is_err(), "node union PRIVACY still protects raw node after item removal");
+    host.checkpoint_now().unwrap();
+    let cp: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(dir.join("state.json")).unwrap()).unwrap();
+    assert_eq!(cp["payload"]["archive"]["item_labels"]["revision"].as_u64(), Some((r0 + 2) as u64), "checkpoint records persistent revision2");
+    drop(host);
+    // Legal host label_content(remove PRIVACY) after checkpoint: node audit id2 does NOT exceed item max2 in old max rule, but persistent revision strictly +1.
+    let (mut host, _low) = boot(&dir, transport.clone());
+    assert_eq!(host.archive().node(source).unwrap().unwrap().content_classes, ContentClass::PRIVACY);
+    host.label_content(source, ContentClass::NONE, ContentClass::PRIVACY).unwrap();
+    assert_eq!(raw_revision(&arch), r0 + 3, "label_content successful transaction bumps revision exactly once");
+    assert_eq!(host.archive().node(source).unwrap().unwrap().content_classes, ContentClass::NONE);
+    drop(host);
+    let (mut host, low) = boot(&dir, transport.clone());
+    let low_who = host.archive().principal_for(low, Ring::System).unwrap();
+    assert_eq!(host.archive().node(source).unwrap().unwrap().content_classes, ContentClass::NONE);
+    assert!(host.archive().open_connection().unwrap().load_for(&low_who, source).is_ok(), "explicit post-checkpoint host removal is preserved so low read follows new union");
+    host.label_content(source, ContentClass::PRIVACY, ContentClass::NONE).unwrap(); assert_eq!(raw_revision(&arch), r0 + 4);
+    assert!(host.archive().prefix_for(&low_who, source).is_err());
+    drop(host);
+    let (mut host, _low) = boot(&dir, transport.clone());
+    assert_eq!(host.archive().node(source).unwrap().unwrap().content_classes, ContentClass::PRIVACY);
+    let node_audits_before = host.archive().open_connection().unwrap().content_label_audit().unwrap().len();
+    host.label_item(source, 2, ContentClass::PRIVACY, ContentClass::NONE).unwrap(); assert_eq!(raw_revision(&arch), r0 + 5);
+    assert_eq!(host.archive().open_connection().unwrap().content_label_audit().unwrap().len(), node_audits_before, "adding an already-union item bit creates no node audit");
+    assert_eq!(host.archive().node(source).unwrap().unwrap().content_classes, ContentClass::PRIVACY);
+    drop(host);
+    let (mut host, _low) = boot(&dir, transport.clone());
+    assert_eq!(host.archive().node(source).unwrap().unwrap().content_classes, ContentClass::PRIVACY);
+    assert_eq!(host.archive().open_connection().unwrap().item_content_labels(source).unwrap()[2].1, ContentClass::PRIVACY, "post-checkpoint item label retained across restart");
+    host.label_item(source, 2, ContentClass::NONE, ContentClass::PRIVACY).unwrap(); assert_eq!(raw_revision(&arch), r0 + 6);
+    assert_eq!(host.archive().node(source).unwrap().unwrap().content_classes, ContentClass::PRIVACY);
+    drop(host);
+    let (mut host, _low) = boot(&dir, transport.clone());
+    assert_eq!(host.archive().node(source).unwrap().unwrap().content_classes, ContentClass::PRIVACY);
+    assert_eq!(host.archive().open_connection().unwrap().item_content_labels(source).unwrap()[2].1, ContentClass::NONE);
+    let low_who = host.archive().principal_for(low, Ring::System).unwrap();
+    assert!(host.archive().prefix_for(&low_who, source).is_err());
+    host.label_content(source, ContentClass::NONE, ContentClass::PRIVACY).unwrap(); assert_eq!(raw_revision(&arch), r0 + 7);
+    assert_eq!(host.archive().node(source).unwrap().unwrap().content_classes, ContentClass::NONE);
+    drop(host);
+    let (mut host, low) = boot(&dir, transport.clone());
+    let low_who = host.archive().principal_for(low, Ring::System).unwrap();
+    assert_eq!(host.archive().node(source).unwrap().unwrap().content_classes, ContentClass::NONE);
+    assert_eq!(raw_revision(&arch), r0 + 7, "restart itself never bumps metadata revision");
+    assert!(host.archive().prefix_for(&low_who, source).is_ok(), "latest explicit NONE union preserved after repeated newer-revision recovery");
+    assert_eq!(host.archive().prefix_for(&low_who, source).unwrap().items().count(), 4);
+    drop(host); let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn migrated_batch116_archive_without_revision_table_starts_at_zero_and_keeps_labels() {
+    let path = std::env::temp_dir().join(format!("hr-phase49-r1-migrate-{}.sqlite", std::process::id())); let _ = std::fs::remove_file(&path);
+    let host = Principal::host();
+    let node = {
+        let mut db = Archive::open(&path).unwrap();
+        let node = db.save(&mixed("PHASE49-MIGRATE-PUBLIC", "PHASE49-MIGRATE-SECRET")).unwrap();
+        db.label_item(&host, node, 2, ContentClass::PRIVACY, ContentClass::NONE).unwrap();
+        assert_eq!(db.item_content_labels(node).unwrap()[2].1, ContentClass::PRIVACY);
+        assert_eq!(db.item_content_label_audit().unwrap().len(), 1);
+        node
+    };
+    // Simulate a Batch116 archive created before item_label_revision existed; its label rows/audits/node bits remain.
+    { let raw = rusqlite::Connection::open(&path).unwrap(); raw.execute_batch("DROP TABLE item_label_revision;").unwrap(); }
+    let mut db = Archive::open(&path).unwrap();
+    { let raw = rusqlite::Connection::open(&path).unwrap(); let revision:i64=raw.query_row("SELECT revision FROM item_label_revision WHERE id=1",[],|r|r.get(0)).unwrap(); assert_eq!(revision,0,"migration initializes the single revision row at zero"); }
+    assert_eq!(db.node(node).unwrap().unwrap().content_classes, ContentClass::PRIVACY, "migration keeps existing node union");
+    assert_eq!(db.item_content_labels(node).unwrap()[2].1, ContentClass::PRIVACY, "migration keeps existing item labels");
+    assert_eq!(db.item_content_label_audit().unwrap().len(), 1, "migration keeps existing item audit");
+    let ev0 = db.item_label_evidence().unwrap();
+    assert_eq!((ev0.revision, ev0.item_rows, ev0.labeled_nodes), (0, 4, 1)); assert!(!ev0.digest.is_empty());
+    // First post-migration metadata transaction bumps the single revision to1 and leaves original audit/rows intact.
+    db.label_item(&host, node, 2, ContentClass::NONE, ContentClass::PRIVACY).unwrap();
+    let ev1 = db.item_label_evidence().unwrap(); assert_eq!((ev1.revision, ev1.labeled_nodes, ev1.item_rows), (1, 1, 4));
+    assert_eq!(db.item_content_label_audit().unwrap().len(), 2); assert_eq!(db.node(node).unwrap().unwrap().content_classes, ContentClass::PRIVACY);
+    drop(db); let _ = std::fs::remove_file(&path);
 }
