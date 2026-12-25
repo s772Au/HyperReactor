@@ -8,7 +8,7 @@ use crate::{
     triggers::{Source, Target},
 };
 use serde_json::{Value, json};
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 use std::sync::{Arc, OnceLock};
 
 /// Descriptive metadata only. Never a list of executable grants.
@@ -176,6 +176,41 @@ pub(crate) fn image_part(url: String) -> Value {
     let mut part = json!({"type":"input_image"});
     part["image_url"] = Value::String(url);
     part
+}
+
+/// Host-owned, archive/history-only marker on an `input_image` part. It is
+/// never part of the provider input schema: `request_with_renewal` strips it
+/// from the owned provider copy, and live request suffix parts stay clean.
+pub(crate) const PINNED_IMAGE_FIELD: &str = "pinned";
+
+/// Whether a committed history image is a pinned keyframe. Missing/false/other
+/// (old histories) is unpinned; only the literal boolean true pins.
+pub(crate) fn image_pinned(part: &Value) -> bool {
+    part.get(PINNED_IMAGE_FIELD).and_then(Value::as_bool) == Some(true)
+}
+
+/// Build an archive/history image part carrying the explicit pinned identity.
+/// Unpinned images keep the old wire-compatible shape (the marker is omitted).
+pub(crate) fn history_image_part(url: String, pinned: bool) -> Value {
+    let mut part = image_part(url);
+    if pinned {
+        part[PINNED_IMAGE_FIELD] = Value::Bool(true);
+    }
+    part
+}
+
+/// Strip host-only image metadata from the owned provider request copy. The
+/// stored CachePoint/history values are untouched because prompt assembly hands
+/// us owned clones; the provider never sees `pinned`.
+pub(crate) fn strip_host_only_image_fields(input: &mut Value) {
+    let Value::Array(items) = input else { return; };
+    for item in items {
+        let Some(content) = item.get_mut("content").and_then(Value::as_array_mut) else { continue; };
+        for part in content {
+            if part.get("type").and_then(Value::as_str) != Some("input_image") { continue; }
+            if let Some(map) = part.as_object_mut() { map.remove(PINNED_IMAGE_FIELD); }
+        }
+    }
 }
 
 pub(crate) fn audio_part(url: String) -> Value {
@@ -1485,6 +1520,23 @@ impl Kernel {
         timing: Timing,
         scope: &str,
         allow_audio: bool,
+        resolve: impl FnMut(Feed) -> Option<Sample>,
+    ) -> Result<Value, BuildError> {
+        self.responses_request_with_signal_guard(t, now, timing, scope, allow_audio, &HashSet::new(), resolve)
+    }
+
+    /// Round118 host-only variant: `stale_signal_feeds` are signal-feed ids whose
+    /// payload has no acceptable max_age under the host clock. Their payload is
+    /// replaced by an explicit missing note and is never put in a request. Other
+    /// feeds and static program/SQL definitions are unchanged.
+    pub(crate) fn responses_request_with_signal_guard(
+        &self,
+        t: &Turn,
+        now: u64,
+        timing: Timing,
+        scope: &str,
+        allow_audio: bool,
+        stale_signal_feeds: &HashSet<u32>,
         mut resolve: impl FnMut(Feed) -> Option<Sample>,
     ) -> Result<Value, BuildError> {
         if !self.can_execute(t) {
@@ -1512,7 +1564,14 @@ impl Kernel {
                             None => String::new(),
                         };
                         if !payload.is_empty() {
-                            content.push(text(&payload));
+                            if stale_signal_feeds.contains(&f.id) {
+                                content.push(text(&format!(
+                                    "[host] feed {}: signal payload omitted (round delivery time is from the future or older than max_age_ms)",
+                                    f.id & !SIGNAL_FEED_ID_OFFSET
+                                )));
+                            } else {
+                                content.push(text(&payload));
+                            }
                         }
                         continue;
                     }

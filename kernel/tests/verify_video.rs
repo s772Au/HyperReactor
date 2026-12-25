@@ -913,11 +913,13 @@ fn expected_url(pixels: &[u8], width: u32, height: u32, quality: u8) -> String {
     )
 }
 
-fn block_urls(block: &PreparedBlock, quality: u8) -> Vec<String> {
+fn block_urls(block: &PreparedBlock) -> Vec<String> {
+    // Expected payload uses the quality actually carried by the planned block:
+    // the declared capture-feed quality, not the device request quality.
     block
         .images
         .iter()
-        .map(|image| expected_url(&image.pixels, image.width, image.height, quality))
+        .map(|image| expected_url(&image.pixels, image.width, image.height, block.quality))
         .collect()
 }
 
@@ -1101,7 +1103,7 @@ fn full_chain_periodic_trigger_serves_the_request_from_its_ready_block() {
     }
 
     // The capture requests asked for the feed's rectangle in CSS pixels, at
-    // device scale, with the host's capture quality.
+    // device scale, with the host's device request quality (device.capture_quality).
     let captures = fx.dev.capture_requests();
     assert_eq!(captures.len(), 3, "one capture per instant");
     for request in &captures {
@@ -1118,13 +1120,14 @@ fn full_chain_periodic_trigger_serves_the_request_from_its_ready_block() {
         assert_eq!(request.quality, 77);
     }
 
-    // The request URL is the JPEG of this block's encoded image at the host's
-    // capture quality (77), not the feed's declared quality (20).
+    // The request URL is the JPEG of this block's encoded image at the feed's
+    // declared quality (20), not the device's capture-request quality (77).
     let image = &block.images[0];
-    let expected = expected_url(&image.pixels, image.width, image.height, 77);
-    let with_feed_quality = expected_url(&image.pixels, image.width, image.height, 20);
+    assert_eq!(block.quality, 20, "the prepared block carries the declared feed quality");
+    let expected = expected_url(&image.pixels, image.width, image.height, 20);
+    let with_device_quality = expected_url(&image.pixels, image.width, image.height, 77);
     assert_ne!(
-        expected, with_feed_quality,
+        expected, with_device_quality,
         "the two qualities produce different JPEG URLs"
     );
 
@@ -1248,7 +1251,7 @@ fn full_chain_once_trigger_delivers_its_prepared_block() {
         .expect("the ready block is prepared before the one-shot deadline");
     assert!(fx.clock.now() < due);
     assert_eq!(block.frames.len(), 3);
-    let expected = block_urls(&block, fx.host.config().device.capture_quality);
+    let expected = block_urls(&block);
     assert_eq!(expected.len(), 1);
 
     assert!(fx.fire_round(due, 300), "the one-shot round ends");
@@ -1426,7 +1429,7 @@ fn all_nine_formats_from_one_feed_reach_the_request_in_config_order() {
         ]
     );
 
-    let expected_urls = block_urls(&block, 80);
+    let expected_urls = block_urls(&block);
     assert_eq!(expected_urls.len(), 9);
 
     assert!(fx.fire_round(due, 300), "the round with nine images ends");
@@ -2311,7 +2314,7 @@ fn feed_max_frames_truncates_to_the_newest_frames_and_reports_budget() {
     assert!(fx.fire_round(due, 300), "the round ends");
     let requests = fx.transport.requests();
     assert_eq!(requests.len(), 1);
-    let expected = block_urls(&block, fx.host.config().device.capture_quality);
+    let expected = block_urls(&block);
     assert_eq!(content_images(&requests[0]), expected, "the delivered image is from the kept frames");
     // The host reports that the prepared block is short of the window.
     let missing = fx.events(EventKind::FrameMissing);
@@ -2444,8 +2447,8 @@ fn two_triggers_with_different_rois_feeds_and_fps_stay_isolated() {
         .count();
     assert_eq!((asked_a, asked_b), (3, 2));
 
-    let urls_a = block_urls(&block_a, fx.host.config().device.capture_quality);
-    let urls_b = block_urls(&block_b, fx.host.config().device.capture_quality);
+    let urls_a = block_urls(&block_a);
+    let urls_b = block_urls(&block_b);
     assert_eq!(urls_a.len(), 1);
     assert_eq!(urls_b.len(), 2);
     assert_ne!(urls_a[0], urls_b[0]);
@@ -2595,7 +2598,7 @@ fn a_large_roi_frame_never_serves_a_small_roi_reader() {
     assert!(fx.fire_round(due, 300), "both rounds end");
     let requests = fx.transport.requests();
     assert_eq!(requests.len(), 2);
-    let big_urls = block_urls(&big_block, fx.host.config().device.capture_quality);
+    let big_urls = block_urls(&big_block);
     let mut big_requests = 0;
     let mut small_requests = 0;
     for request in &requests {
@@ -2738,7 +2741,7 @@ fn capture_budget_drops_the_oldest_unpinned_image_and_says_so() {
     let handle = fx.register(0, config);
     let block = fx.wait_block(due, 500).expect("a prepared block with two images");
     assert_eq!(block.images.len(), 2);
-    let urls = block_urls(&block, fx.host.config().device.capture_quality);
+    let urls = block_urls(&block);
     assert_eq!(urls.len(), 2);
 
     assert!(fx.fire_round(due, 300), "the round ends");
@@ -2818,7 +2821,7 @@ fn ready_block_over_capacity_is_rejected_silently_and_encoded_on_the_host_thread
     assert_eq!(requests.len(), 1);
     let images = content_images(&requests[0]);
     assert_eq!(images.len(), 1, "the block is still delivered");
-    assert_eq!(images[0], block_urls(&block, fx.host.config().device.capture_quality)[0]);
+    assert_eq!(images[0], block_urls(&block)[0]);
     assert_eq!(
         fx.host.image_url_calls(),
         1,
@@ -3030,7 +3033,7 @@ fn a_version_2_round_never_receives_a_version_1_image() {
     let requests = fx.transport.requests();
     assert_eq!(requests.len(), 1);
     let images = content_images(&requests[0]);
-    let old_urls = block_urls(&block, fx.host.config().device.capture_quality);
+    let old_urls = block_urls(&block);
     assert!(
         images.iter().all(|url| !old_urls.contains(url)),
         "the version-1 image never reaches the version-2 round: {images:?}"
@@ -3127,8 +3130,8 @@ fn after_a_round_commits_the_taken_block_is_gone_and_a_later_round_reprepares() 
     assert!(fx.settle_at(second_due, 300), "the second round commits");
     let requests = fx.transport.requests();
     assert_eq!(requests.len(), 2);
-    let first_urls = block_urls(&first_block, fx.host.config().device.capture_quality);
-    let second_urls = block_urls(&second_block, fx.host.config().device.capture_quality);
+    let first_urls = block_urls(&first_block);
+    let second_urls = block_urls(&second_block);
     assert_eq!(content_images(&requests[0]), first_urls);
     assert_eq!(content_images(&requests[1]), second_urls);
     assert_ne!(content_images(&requests[0]), content_images(&requests[1]));
@@ -3275,7 +3278,7 @@ fn a_round_without_a_ready_entry_falls_back_to_host_encoding() {
     assert!(fx.fire_round(due, 300), "the round ends");
     let requests = fx.transport.requests();
     assert_eq!(requests.len(), 1);
-    let expected = block_urls(&block, 66);
+    let expected = block_urls(&block);
     assert_eq!(content_images(&requests[0]), expected, "the fallback produces the same JPEG");
     assert_eq!(
         fx.host.image_url_calls(),
@@ -4665,10 +4668,10 @@ fn w46_real_adapter_input_and_voice_events_reach_the_periodic_glyph_payload() {
         .expect("the glyph round sends an image");
     let images = content_images(main);
     assert_eq!(images.len(), 2, "raw and glyph both reach the request in config order");
-    assert_eq!(images[0], expected_url(&raw.pixels, 64, 48, 80), "raw keeps the plain frame bytes");
+    assert_eq!(images[0], expected_url(&raw.pixels, 64, 48, 90), "raw keeps the plain frame bytes");
     assert_eq!(
         images[1],
-        expected_url(&image.pixels, 64, 48, 80),
+        expected_url(&image.pixels, 64, 48, 90),
         "the glyph entry carries exactly the event-baked JPEG"
     );
     let content = last_user_content(main);
@@ -4894,7 +4897,7 @@ fn w46_events_older_than_the_glyph_window_are_not_baked_or_sent() {
         .chunks_exact(4)
         .flat_map(|p| [p[0], p[1], p[2], 255])
         .collect();
-    assert_eq!(content_images(main)[0], expected_url(&opaque, 64, 48, 80));
+    assert_eq!(content_images(main)[0], expected_url(&opaque, 64, 48, 90));
 }
 
 #[test]
@@ -4995,7 +4998,7 @@ fn w46_interactions_do_not_cross_a_scene_change_and_new_scene_events_do() {
     let note = w46_image_note(new_request);
     assert!(note.contains(&format!("kind=glyph_click clickable=false bbox=x=18 y=8 w=15 h=15 label=left click at (25,15) {}", w46_relative(new_click, latest))), "{note}");
     assert!(!note.contains("(20,12)"), "the old-scene click never reaches the request: {note}");
-    assert_eq!(content_images(new_request)[0], expected_url(&image.pixels, 64, 48, 80));
+    assert_eq!(content_images(new_request)[0], expected_url(&image.pixels, 64, 48, 90));
 }
 
 #[test]
@@ -5066,7 +5069,7 @@ fn w46_ongoing_voice_span_is_closed_by_a_later_explicit_closed_span() {
         .iter()
         .find(|request| !content_images(request).is_empty())
         .expect("the glyph round sends an image");
-    assert_eq!(content_images(main)[0], expected_url(&image.pixels, 64, 48, 80));
+    assert_eq!(content_images(main)[0], expected_url(&image.pixels, 64, 48, 90));
     let note = w46_image_note(main);
     assert!(note.contains(&format!("kind=glyph_voice clickable=false bbox=x=48 y=0 w=7 h=3 label=voice {} to {}", w46_relative(open_at, latest), w46_relative(closed_start, latest))), "{note}");
     assert!(note.contains(&format!("kind=glyph_voice clickable=false bbox=x=54 y=0 w=7 h=3 label=voice {} to {}", w46_relative(closed_start, latest), w46_relative(closed_end, latest))), "{note}");
@@ -5155,7 +5158,7 @@ fn w46_out_of_order_ongoing_voice_starts_close_at_the_next_later_voice_event() {
         .iter()
         .find(|request| !content_images(request).is_empty())
         .expect("the glyph round sends an image");
-    assert_eq!(content_images(main)[0], expected_url(&image.pixels, 64, 48, 80));
+    assert_eq!(content_images(main)[0], expected_url(&image.pixels, 64, 48, 90));
     let note = w46_image_note(main);
     assert!(note.contains(&format!("kind=glyph_voice clickable=false bbox=x=48 y=0 w=7 h=3 label=voice {} to {}", w46_relative(earlier_open, latest), w46_relative(later_open, latest))), "{note}");
     assert!(note.contains(&format!("kind=glyph_voice clickable=false bbox=x=54 y=0 w=7 h=3 label=voice {} to {}", w46_relative(later_open, latest), w46_relative(newest_open, latest))), "{note}");
@@ -5213,7 +5216,7 @@ fn w46_capacity_eviction_by_non_voice_recomputes_derived_voice_boundary_to_now()
     assert!(fx.fire_round(due, 400), "the glyph round ends");
     let requests = fx.transport.requests();
     let main = requests.iter().find(|request| !content_images(request).is_empty()).expect("the glyph round sends an image");
-    assert_eq!(content_images(main)[0], expected_url(&image.pixels, 64, 48, 80));
+    assert_eq!(content_images(main)[0], expected_url(&image.pixels, 64, 48, 90));
     let note = w46_image_note(main);
     assert!(note.contains(&format!("kind=glyph_voice clickable=false bbox=x=48 y=0 w=16 h=3 label={expected_to_now}")), "{note}");
     assert!(!note.contains("to -0.150s"), "the evicted V(10.8) boundary must not survive: {note}");
@@ -5270,7 +5273,7 @@ fn w46_capacity_eviction_by_non_voice_recomputes_to_the_next_retained_voice_boun
     assert!(fx.fire_round(due, 400), "the glyph round ends");
     let requests = fx.transport.requests();
     let main = requests.iter().find(|request| !content_images(request).is_empty()).expect("the glyph round sends an image");
-    assert_eq!(content_images(main)[0], expected_url(&image.pixels, 64, 48, 80));
+    assert_eq!(content_images(main)[0], expected_url(&image.pixels, 64, 48, 90));
     let note = w46_image_note(main);
     assert!(note.contains(&format!("kind=glyph_voice clickable=false bbox=x=48 y=0 w=13 h=3 label={o_expected}")), "{note}");
     assert!(note.contains(&format!("kind=glyph_voice clickable=false bbox=x=60 y=0 w=4 h=3 label={w_expected}")), "{note}");
@@ -5336,7 +5339,7 @@ fn early_collected_version_1_result_never_reaches_a_version_2_round() {
     let old_block = old_block.expect("the in-flight v1 result is collected before config drain");
     assert_eq!(old_block.version, 1);
     assert_eq!(old_block.formats, vec!["raw".to_owned()]);
-    let old_urls = block_urls(&old_block, fx.host.config().device.capture_quality);
+    let old_urls = block_urls(&old_block);
     assert!(!old_urls.is_empty());
     // Next normal step drains the config event (Invalidation::Version v2) and
     // invalidates v1 ready blocks before the v2 round is due.
@@ -5461,4 +5464,163 @@ fn input_block_max_age_ms_rejects_stale_delivered_frames_and_accepts_fresh_ones(
         || aborted[0].to_lowercase().contains("no frame"),
         "the abort names the missing observation: {aborted:?}"
     );
+}
+
+// ---------------------------------------------------------------------------
+// Declared per-feed capture quality: formal config -> snapshot -> encode/ready/request
+// ---------------------------------------------------------------------------
+
+/// Resolve one TriggerConfig through the formal HostConfig JSON parser and
+/// `resolve(now)` path, then return its planned slot and resolved config.
+fn formal_resolved_trigger(fx: &Fixture, config: &TriggerConfig) -> (usize, TriggerConfig) {
+    let document = json!({
+        "device": {"url": "page.html"},
+        "model": {"kind": "script", "path": "unused-script.json", "model": "scripted", "provider": "scripted"},
+        "triggers": [serde_json::to_value(config).expect("the trigger config is JSON")],
+    });
+    let host_config = hyperreactor_kernel::host::config::HostConfig::from_json_str(&document.to_string())
+        .expect("the formal HostConfig document parses");
+    let planned = host_config.resolve(fx.clock.now()).expect("the formal HostConfig resolves").triggers;
+    assert_eq!(planned.len(), 1, "one resolved trigger");
+    (planned[0].slot, (*planned[0].config).clone())
+}
+
+#[test]
+fn declared_quality_is_per_feed_in_the_ready_keys_and_final_jpeg_while_device_requests_stay_at_device_quality() {
+    let due_ms = 11_000;
+    let due = due_ms * MS;
+    let mut fx = Fixture::with_tune(DevPlan::default(), |config| {
+        config.device.capture_quality = 77;
+    });
+    let mut feed_a = feed_cfg(1, preroll_window(200, 10.0), &["raw"]);
+    feed_a.quality = 20;
+    let mut feed_b = feed_cfg(2, preroll_window(200, 10.0), &["raw"]);
+    feed_b.quality = 95;
+    let config = model_trigger_cfg(due_ms, Some(1_000), vec![feed_a, feed_b]);
+    let (slot, resolved) = formal_resolved_trigger(&fx, &config);
+    assert_eq!(
+        resolved.capture.feeds.iter().map(|feed| feed.quality).collect::<Vec<_>>(),
+        vec![20, 95],
+        "declared per-feed qualities survive formal JSON parse and resolve"
+    );
+    let _handle = fx.register(slot, resolved);
+
+    let mut prepared = None;
+    for _ in 0..3000 {
+        fx.step();
+        let blocks: Vec<_> = fx
+            .host
+            .preroll()
+            .prepared()
+            .iter()
+            .filter(|block| block.deadline_us == due)
+            .cloned()
+            .collect();
+        if blocks.len() == 2 {
+            prepared = Some(blocks);
+            break;
+        }
+        thread::sleep(Duration::from_millis(1));
+    }
+    let blocks = prepared.expect("both feed blocks are prepared before the deadline");
+    let block_a = blocks.iter().find(|block| block.feed_id == "1").expect("feed 1 block");
+    let block_b = blocks.iter().find(|block| block.feed_id == "2").expect("feed 2 block");
+    assert_eq!(block_a.quality, 20, "feed 1 carries its own declared quality");
+    assert_eq!(block_b.quality, 95, "feed 2 carries its own declared quality");
+    let expected_a = block_urls(block_a);
+    let expected_b = block_urls(block_b);
+    assert_eq!(expected_a, vec![expected_url(&block_a.images[0].pixels, 64, 48, 20)]);
+    assert_eq!(expected_b, vec![expected_url(&block_b.images[0].pixels, 64, 48, 95)]);
+    assert_ne!(expected_a[0], expected_url(&block_a.images[0].pixels, 64, 48, 77));
+    assert_ne!(expected_a[0], expected_b[0], "two feeds do not share a quality payload");
+    assert_eq!(fx.host.preroll().ready_stats().blocks, 2, "each feed has its own ready block");
+    let captures = fx.dev.capture_requests();
+    assert!(!captures.is_empty());
+    assert!(
+        captures.iter().all(|request| request.quality == 77),
+        "device capture requests keep the host device.capture_quality, not the feed encoding quality"
+    );
+
+    assert!(fx.fire_round(due, 400), "the two-feed round ends");
+    let requests = fx.transport.requests();
+    assert_eq!(requests.len(), 1);
+    let images = content_images(&requests[0]);
+    assert_eq!(images.len(), 2, "both capture feeds reach the final request");
+    assert_eq!(images[0], expected_a[0], "feed 1's JPEG uses its declared quality 20");
+    assert_eq!(images[1], expected_b[0], "feed 2's JPEG uses its declared quality 95");
+    let stats = fx.host.preroll().ready_stats();
+    assert!(stats.hits >= 2, "both images hit ready blocks keyed by their own quality: {stats:?}");
+    assert_eq!(fx.host.image_url_calls(), 0, "no post-trigger host encode was needed");
+    assert_eq!(fx.events(EventKind::RoundCommitted).len(), 1);
+}
+
+#[test]
+fn changing_declared_quality_drops_old_ready_blocks_and_the_next_round_uses_the_new_quality() {
+    let due1 = 11_000 * MS;
+    let due2 = 16_000 * MS;
+    let mut fx = Fixture::with_tune(DevPlan::default(), |config| {
+        config.device.capture_quality = 77;
+    });
+    let mut feed = feed_cfg(1, preroll_window(200, 10.0), &["raw"]);
+    feed.quality = 20;
+    let mut config = model_trigger_cfg(11_000, Some(5_000), vec![feed]);
+    config.limits.max_fires = Some(2);
+    config.lifecycle.renew_mode = RenewMode::Auto;
+    let (slot, resolved) = formal_resolved_trigger(&fx, &config);
+    assert_eq!(resolved.capture.feeds[0].quality, 20);
+    let handle = fx.register(slot, resolved);
+
+    let block1 = fx.wait_block(due1, 500).expect("the version-1 block is prepared");
+    assert_eq!((block1.version, block1.quality), (1, 20));
+    assert!(fx.fire_round(due1, 400), "the first round ends");
+    let requests = fx.transport.requests();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(content_images(&requests[0])[0], block_urls(&block1)[0]);
+    let before = fx.host.preroll().ready_stats();
+    assert!(before.blocks >= 1, "the old quality block remains cached until invalidation: {before:?}");
+
+    // A drain-class quality edit on the live Trigger becomes version 2. Its
+    // config event must invalidate the old version's ready blocks; otherwise
+    // an old-quality URL could remain addressable past its declared policy.
+    let now = fx.clock.now();
+    let mut next: TriggerConfig = fx.host.kernel().config(handle).expect("the live config").as_ref().clone();
+    next.capture.feeds[0].quality = 60;
+    fx.host
+        .kernel_mut()
+        .replace_config(handle, Arc::new(next), ConfigVersion::new(2).expect("version 2"), now)
+        .expect("the quality edit is accepted");
+    fx.step();
+    let after = fx.host.preroll().ready_stats();
+    assert!(
+        after.invalidated > before.invalidated && after.blocks == 0,
+        "old version ready blocks are invalidated on the quality edit: before={before:?}, after={after:?}"
+    );
+
+    let mut block2 = None;
+    for _ in 0..12000 {
+        fx.step();
+        if let Some(block) = fx
+            .host
+            .preroll()
+            .prepared()
+            .iter()
+            .find(|block| block.deadline_us == due2 && block.version == 2 && block.quality == 60)
+        {
+            block2 = Some(block.clone());
+            break;
+        }
+        thread::sleep(Duration::from_millis(1));
+    }
+    let block2 = block2.expect("the version-2 block is prepared for the next period");
+    assert_eq!((block2.version, block2.quality), (2, 60));
+    assert_eq!(block_urls(&block2), vec![expected_url(&block2.images[0].pixels, 64, 48, 60)]);
+    assert_ne!(block_urls(&block2)[0], block_urls(&block1)[0]);
+    assert!(fx.fire_round(due2, 400), "the second round ends");
+    let requests = fx.transport.requests();
+    assert_eq!(requests.len(), 2);
+    let second = &requests[1];
+    assert_eq!(content_images(second)[0], block_urls(&block2)[0], "the new round uses quality 60");
+    assert_ne!(content_images(second)[0], block_urls(&block1)[0], "not the old quality 20 payload");
+    assert_eq!(fx.host.image_url_calls(), 0, "the new ready block is hit at quality 60");
+    assert_eq!(fx.events(EventKind::RoundCommitted).len(), 2);
 }

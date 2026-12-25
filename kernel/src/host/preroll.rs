@@ -225,6 +225,11 @@ pub struct PreparedBlock {
     /// when the block has no glyph image or its glyph had no events. Part of
     /// the ready key so two overlays of the same frames never share a URL.
     pub interaction: u64,
+    /// The JPEG quality actually used for this block's images and ready key:
+    /// the declared `capture.feeds[*].quality` of the snapshot this block was
+    /// sampled with. A view feed carries the host device capture quality in
+    /// its snapshot; staged input blocks are not `PreparedBlock`s.
+    pub quality: u8,
 }
 
 /// One capture the host planned for an instant of a pre-roll window.
@@ -332,7 +337,9 @@ struct EncodeJob {
     /// What the device reported about the first frame of the block. A block
     /// whose frames carry no report is not put into the ready store.
     report: Option<FrameGeometry>,
-    /// The quality the host passes to `encode_jpeg` for this block.
+    /// The quality passed to `encode_jpeg` for this block: the declared
+    /// `capture.feeds[*].quality` from the snapshot (never the device's
+    /// global capture-request quality).
     quality: u8,
     missing: Vec<(String, String)>,
     truncated: bool,
@@ -756,7 +763,9 @@ fn expected_ready_geometry(report: &FrameGeometry, expected: Roi) -> Option<Geom
     ))
 }
 
-/// The key of one image of a prepared block, from the block itself.
+/// The key of one image of a prepared block, from the block itself. The caller
+/// passes the same `quality` that was used to encode the block (`block.quality`,
+/// the declared capture-feed quality), never the device's request quality.
 pub fn key_of(
     block: &PreparedBlock,
     report: &FrameGeometry,
@@ -2083,7 +2092,10 @@ impl PreRoll {
         // What the device reported about the first frame: the ready key takes
         // its geometry from here, never from the planned region.
         let report = first.and_then(|(id, _)| self.reported.get(&id).copied());
-        let quality = host.config().device.capture_quality;
+        // The declared per-feed quality is part of the planned snapshot. The
+        // device capture request uses device.capture_quality; this value is
+        // the host JPEG/ready payload quality for this feed only.
+        let quality = snapshot.spec.quality;
         let geometry = if unknown_any {
             None
         } else {
@@ -2397,6 +2409,7 @@ impl PreRoll {
             prepared_us,
             encoded_on,
             interaction,
+            quality: snapshot.spec.quality,
         });
     }
 
@@ -3129,6 +3142,7 @@ impl PreRoll {
             } else {
                 0
             },
+            quality: spec.quality,
         })
     }
 

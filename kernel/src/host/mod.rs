@@ -2684,6 +2684,30 @@ impl Host {
         }
     }
 
+    /// Round118: when `program_block_text` is rendering an actual cached
+    /// Program invocation result (not a static not-wired/denied/definition-absent
+    /// diagnostic), return the host-clock instant that result content/status was
+    /// last updated (`ProgramOutput.updated_us`, written by the formal runtime
+    /// on every accepted chunk and terminal state). Static definitions with no
+    /// invocation entry have no age and return None, so they are never aged.
+    pub(crate) fn program_block_updated_us(&self, reader: Handle, source: &str) -> Option<u64> {
+        let entry = self.program_output.get(source)?;
+        if matches!(&entry.state, ProgramTextState::Failed(reason) if reason == "producer stopped") {
+            return Some(entry.updated_us);
+        }
+        let authorized = reader == entry.producer || self.harness.has(reader, entry.producer, "read");
+        if !authorized { return None; }
+        let installed = source
+            .strip_prefix("program:")
+            .and_then(|rest| rest.split_once('.'))
+            .and_then(|(id, function)| id.parse::<u64>().ok().map(|id| (id, function)))
+            .is_some_and(|(id, function)| {
+                self.programs.get(id).is_some_and(|spec| spec.entries.iter().any(|entry| entry.name == function))
+            });
+        if !installed { return None; }
+        Some(entry.updated_us)
+    }
+
     /// Carry still-legitimate archive authority onto a branch a restored target
     /// opens later. A branch-scope SQL grant only covers its own lineage, so a
     /// new branch root is unreachable by the old row. This extends the row only
@@ -5711,7 +5735,6 @@ impl Host {
         let view_active = view.is_some();
         let source_label = self.trigger_label(source);
         let viewport = self.scene.viewport_roi();
-        let quality = self.config.device.capture_quality;
         let mut preroll = std::mem::take(&mut self.preroll);
         let mut delivered = assembly::PreparedInputs::new();
         let mut reports = Vec::new();
@@ -5922,8 +5945,11 @@ impl Host {
                     // an image is the one it was actually encoded with: a
                     // skipped format leaves no hole in the order.
                     let format = block.image_formats.get(index)?;
+                    // The ready key and the fallback host encode both use the
+                    // quality the block was actually planned and encoded with:
+                    // its declared capture feed quality (from the snapshot).
                     let ready = report.as_ref().and_then(|report| {
-                        let key = preroll::key_of(&block, report, format, quality)?;
+                        let key = preroll::key_of(&block, report, format, block.quality)?;
                         preroll.ready_get(&key, source)
                     });
                     let url = match ready {
@@ -5934,7 +5960,7 @@ impl Host {
                         None => {
                             post_trigger_encodes += 1;
                             self.image_url_calls.fetch_add(1, Ordering::Relaxed);
-                            image_url(image, quality)
+                            image_url(image, block.quality)
                         }
                     };
                     url.map(|url| {

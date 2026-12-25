@@ -37,14 +37,14 @@
 | `frame_generation` | 帧代：块所编码的帧集合的代号 |
 | `geometry` | 块显示的像素，见下 |
 | `format` | `capture.feeds[i].formats` 里的编码名（`media::timeline::Format`） |
-| `quality` | 实际传给编码器的质量。宿主今天是 `host.config.device.capture_quality`（默认 90），不是 `capture.feeds[i].quality`；quality 决定量化表，JPEG 统一采用编码器的标准 4:2:0 色度布局 `F_2_2`（q<90 原本如此，q>=90 也不再切到更慢的 4:4:4）。`ReadyBlock.encoder_version`（当前 `ENCODER_VERSION=2`）只是负载来源元数据：不在 `ReadyKey` 中，`ReadyStore` 的 insert/get/is_stale 不读它，也不按它失效；ReadyStore 是单个 Host 的进程内内存，新 Host/重启自然为空，单进程内编译期常量不会混用旧布局，运行中无旧块迁移 |
+| `quality` | 实际传给编码器的质量：计划快照里的声明 `capture.feeds[i].quality`（默认 90；由 formal config → resolve → 该 feed 的 `FeedSnapshot.spec.quality` → `EncodeTask.quality`/`PreparedBlock.quality` 贯穿）；不再用 `host.config.device.capture_quality` 做 Trigger 采集编码。`device.capture_quality` 仍是设备 `capture` 请求的 JPEG 质量（及 view 合成 feed 的固定 quality）；`capture.feeds[i].quality` 不改变设备请求 quality。quality 决定量化表，JPEG 统一采用编码器的标准 4:2:0 色度布局 `F_2_2`（q<90 原本如此，q>=90 也不再切到更慢的 4:4:4）。多个 feed 各自以自己的 quality 编、各自进键，互不串用；改声明 quality 是配置替换（新 version + `Invalidation::Version` 丢旧版块），不是原地改键。`ReadyBlock.encoder_version`（当前 `ENCODER_VERSION=2`）只是负载来源元数据：不在 `ReadyKey` 中，`ReadyStore` 的 insert/get/is_stale 不读它，也不按它失效；ReadyStore 是单个 Host 的进程内内存，新 Host/重启自然为空，单进程内编译期常量不会混用旧布局，运行中无旧块迁移 |
 | `scene` | 帧所属的场景代际 |
 | `interaction` | `glyph` 图**可见时间窗内**交互事件的指纹（`interaction_fingerprint(events, last_frame_captured_us)`）；窗外旧/未来事件不参与。空可见集、其它格式或无事件 glyph 为 0；只写 `glyph` 的块用指纹，非 glyph 格式保持 0，因此不改变 raw/flow 等格式的命中率 |
 
 - **帧代**：`frame_generation(ids)`。单帧就是它的时间轴帧 id；多帧编码（flow、rank、slit、boxes 用 2 帧，rgb、trail 用 3 帧，grid 用 4 帧）把帧数与全部 id 混成一个 64 位值，所以只有帧集合完全相同才同代。
 - **几何**（`Geometry`）：`region`（物理像素区域，半开区间）、`origin_dev`、`scale`、`dpr`、`size`（图像像素尺寸）。五个字段都进键。`dpr` 用 `Dpr` 包装，只接受有限且大于 0 的值，按位比较，不因取整合并两次采集。存储只比较这些值，不从其中几个推另一个。
 - **键只在一个地方构造**：`ReadyKey` 的字段公开，没有构造函数。写入侧与查找侧各写一个字面量时，编译器只保证九个字段齐全，不保证取值来源一致；两边一旦不同，命中率就是零。宿主用同一个 `key_of`（第 7.1 节）构造各处的键。
-- **交互事件进键（W4.6/r2）**：`glyph` 编码读 `request.events`；宿主从预卷计划与设备 `user_input`／语音事件生成它们，并先按最后一帧 `captured_us` 与 `glyph.window_ms`（默认 1 s）筛出编码器可见的事件，再由 `interaction_generation(visible_events)` 混合 kind、at_us、坐标、文本与直到时刻（空可见集返回 0）。块的 `PreparedBlock.interaction` 就是编码任务烘入的同一指纹，查找用 `key_of(block, …)` 取它；不同叠加层不共享 URL，无事件 glyph 不复用有事件 URL，窗外旧事件也不会造成无谓 miss。`EncodeParams` 与 `detail` 仍不在键里（宿主传 `EncodeParams::default()`，改设备级 `capture_quality` 也不换 `version`），由调用方按 §7.5 失效后重新预热。
+- **交互事件进键（W4.6/r2）**：`glyph` 编码读 `request.events`；宿主从预卷计划与设备 `user_input`／语音事件生成它们，并先按最后一帧 `captured_us` 与 `glyph.window_ms`（默认 1 s）筛出编码器可见的事件，再由 `interaction_generation(visible_events)` 混合 kind、at_us、坐标、文本与直到时刻（空可见集返回 0）。块的 `PreparedBlock.interaction` 就是编码任务烘入的同一指纹，查找用 `key_of(block, …)` 取它；不同叠加层不共享 URL，无事件 glyph 不复用有事件 URL，窗外旧事件也不会造成无谓 miss。`EncodeParams` 与 `detail` 仍不在键里（宿主传 `EncodeParams::default()`；改设备级 `capture_quality` 不换 `version`，且它已不决定 Trigger 采集图的编码质量）；Feed 的声明 `quality` 进 `ReadyKey.quality`，其配置修改走新 `version` 与 §7.5 的 `Invalidation::Version` 丢弃旧块。
 - **不做包含判断**：存储只做完全相等的比较。更大的区域不会被交给更小区域的读者；重叠区域也不共享。要判断包含关系，调用方用 `Region` 自己判断。
 - **几何未知的块不进共享存储**：键要求几何。设备没有报告几何的帧，留在宿主自己的保留区域。
 
@@ -198,7 +198,7 @@ fn ready_block(
 }
 ```
 
-- `quality` 是实际传给 `encode_jpeg` 的值（`host.config.device.capture_quality`），不是 Feed 的 `quality`。
+- `quality` 是实际传给 `encode_jpeg` 的值：计划快照的声明 `capture.feeds[i].quality`（view 合成 feed 的 snapshot 例外地取 host 的 `device.capture_quality`，见 ACTIVE-VISION）；`PreparedBlock.quality` 携带同一个值，`key_of(block, …, block.quality)` 和回退的 `image_url(image, block.quality)` 都读它，不再从 device 全局值推。
 - 现在的 `EncodeJob` 只带 `geometry`、`dpr`、`scale`，没有 `origin_dev` 与 `size`；接入时要把 `Slot.report`（`FrameGeometry`）一并传进编码任务。`geometry: None`（设备没有报告几何）的块不进存储，留在宿主自己的保留区域。
 - 传输层若直接收字节，用 `Payload::Jpeg(Arc<[u8]>)`，其余不变。编码器版本号由宿主维护，编码算法或参数变化时加一。
 
@@ -230,8 +230,8 @@ if let Some(block) = store.get(&key, trigger) {
 | 配置版本变化 | `drain_config_events` 的 `Edited` / `Retargeted` 分支（第 1865–1873 行） | `invalidate(Version { trigger, version })` |
 | Trigger 失去 VIEW | `drain_config_events` 的 `Revoked` 分支（第 1882–1897 行） | `invalidate(Revoked { reader: trigger })` |
 | 几何变化 | `take` / `finish` 的 `geometry changed` 分支 | `invalidate(Roi { trigger, feed_id, geometry })` |
-| 格式或质量变化 | 配置替换 | `invalidate(Format { trigger, feed_id, formats, quality })` |
-| 设备级 `capture_quality` 变化 | 宿主配置替换 | `invalidate(All)`（它不属于任何 Trigger 的版本） |
+| Feed 格式或声明 `quality` 变化 | 配置替换（新 version）→ `Edited` 事件 | `invalidate(Version { trigger, version })`（该 Trigger 的旧版块全部丢弃；`Format` 变体保留但没有单独调用点） |
+| 设备级 `capture_quality` 变化 | 宿主配置替换（非运行时接口） | 影响设备 `capture` 请求和 view 合成 feed 的 snapshot；不再改变普通 capture feed 的主机 JPEG 质量；`All` 仅紧停/清空用 |
 | 每步清理 | `PreRoll` 的保留窗口回收（第 545–549 行） | `invalidate(Expired { now_us: now.saturating_sub(retention) })` |
 | 紧停 | `PreRoll::clear()` | `invalidate(All)` |
 
@@ -264,7 +264,7 @@ if let Some(block) = store.get(&key, trigger) {
 - **失效**：场景代际变化（`invalidate`）、配置版本变化与 Trigger 被撤（`drain_config_events`）、读者失去 VIEW（`poll` 每步核对）、过期（`gc`，`now − retention`）、紧停（`clear`）各接一次 `invalidate`；几何不符在两处接 `Roi`：`take` 拒绝一个几何不符的块时按“请求期望的区域 + 设备报告的其余字段”失效，`finish` 的“geometry changed”按当前报告的几何失效。
 - **没接的**：
   - `contains` 跳过重复编码：跳过编码就没有 `PreparedBlock` 可交付，要改 `take` 的语义。后果是同一帧集合被再次请求时编码池仍会再编一次（不在宿主线程上），不会产生错误图像。
-  - `Format` 失效没有调用点：设备级 `capture_quality` 构造后没有运行时替换入口，Feed 的 `formats` 变化走配置替换、由 `Version` 失效覆盖。`All` 只用于紧停清理。
+  - `Format` 失效没有单独调用点：Feed 的 `formats` 或声明 `quality` 变化走配置替换（新 version），由 `Invalidation::Version` 整体丢弃旧版块覆盖；`All` 只用于紧停清理。设备级 `capture_quality` 不是运行时替换接口。
   - 两种拒收不发事件、也没有独立编码队列：`DuplicateKey` 表示键下已有块；`OverCapacity` 时块不进存储，交付时未命中，宿主线程按旧路径编码，延迟回到接入前，而且过载时命中率静默降为 0。默认 64 MB 容量下 1280×720 的块（约 0.65 MB）远小于容量，正常不会触发。
   - `take` 之后若块的第一帧已从时间轴淘汰，交付侧取不到设备报告，存储里有块也查不到键，回退到宿主线程编码。
 

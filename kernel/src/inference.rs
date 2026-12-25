@@ -43,7 +43,10 @@ impl Profile {
         self.request_with_renewal(input, tools, true)
     }
 
-    pub(crate) fn request_with_renewal(self, input: Value, tools: Vec<Value>, hint: bool) -> Value {
+    pub(crate) fn request_with_renewal(self, mut input: Value, tools: Vec<Value>, hint: bool) -> Value {
+        // History carries host-only pinned-image identity for archive/compaction.
+        // The provider copy is owned; strip it here without touching cache points.
+        crate::prompt::strip_host_only_image_fields(&mut input);
         let mut body = json!({"model":"deepseek-flash","stream":true,"reasoning":{"effort":self.effort}});
         // json! serializes interpolated Values again, including all history and frames.
         body["input"] = input;

@@ -1633,7 +1633,7 @@ fn item_parts(value: &Value) -> Vec<BudgetPart> {
                     u32::MAX,
                     u32::MAX,
                     Detail::from_image_part(part),
-                ))),
+                ).pinned(crate::prompt::image_pinned(part)))),
                 _ => {
                     if let Some(text) = part["text"].as_str() {
                         parts.push(BudgetPart::Text(text.to_owned()));
