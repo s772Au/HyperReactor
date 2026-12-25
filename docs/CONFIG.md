@@ -20,9 +20,10 @@
 ```
 hr-host --config <path> [--headless|--headed] [--panel-port N] [--self-test]
 hr-host audio-file <path> [--max-chunk-bytes N]
+hr-host audio-request --config <host.json> --wav <local.wav> --trigger <T#> --channel <channel> [--feed N] [--max-chunk-bytes N]
 ```
 
-`audio-file`是只读本地WAV诊断子命令，不读`--config`、不创建Host/model/设备/网络，只在stdout打印有界JSONL chunk长度/SHA摘要及summary/error（诊断decode-only，不是ASR/mic/pacing/正式请求）；契约见[AUDIO-FILE-CLI.md](AUDIO-FILE-CLI.md)。
+`audio-file`是只读本地WAV诊断子命令，不读`--config`、不创建Host/model/设备/网络，只在stdout打印有界JSONL chunk长度/SHA摘要及summary/error（诊断decode-only，不是ASR/mic/pacing/正式请求）；契约见[AUDIO-FILE-CLI.md](AUDIO-FILE-CLI.md)。`audio-request`是**显式offline one-shot正式路径**：从配置登记静态授权Trigger，用真实MonotonicClock staging每个真实WAV chunk，经正式`Host::deliver`到内置offline recording scripted transport；仅观察到含该块canonical URL的实际`ModelRequest`才输出成功JSONL。它不启动普通host的adapter/model HTTP/panel/JSONL daemon，不是ASR/mic/pacing；要求script单route、ephemeral archive、checkpoint off、无managed/voice等，见[AUDIO-FORMAL-REQUEST.md](AUDIO-FORMAL-REQUEST.md)。
 
 | 参数 | 作用 |
 |---|---|
@@ -39,7 +40,7 @@ hr-host audio-file <path> [--max-chunk-bytes N]
 | 1 | 运行期失败（设备适配器起不来、面板端口被占用、设备进程消失、托管程序部署失败） |
 | 2 | 配置错误（命令行、文件、校验、密钥来源读不到） |
 | 3 | 紧急停止（Ctrl-Break、面板 `POST /estop`、设备自己紧停） |
-| 4 | 仅`hr-host audio-file`诊断：格式/截断无效、raw/decoded超限、bound/output限额、midstream解码失败；typed JSON error+stderr，非零failclosed |
+| 4 | 仅`audio-file`/`audio-request`：前者格式/截断无效、raw/decoded超限、bound/output限额、midstream解码失败；后者配置/权限/限额/实际请求未发生或不匹配等typed拒。stdout JSON error+stderr，非零failclosed；`audio-request`成功必须有真实offline transport请求，非诊断成功 |
 
 宿主退出前在标准输出的最后一行打印一个 JSON 摘要：`outcome`、`exit_code`、`drained`（优雅停止时在途轮次是否全部结束）、`triggers`、`rounds`、`rounds_committed`、`rounds_aborted`、`effects`、`events`，以及 `model`。`rounds`、`rounds_committed`、`rounds_aborted` 是**同一份 retained 总线快照**的观测：分别计数仍被有界环形缓冲保留的 `round.started`、`round.committed`、`round.aborted` 事件数（`0` 是合法观测；新增两个字段是 additive，不改变既有键、日志、阈值或退出码）。它们**不是 durable 总数或面板投影计数**：`events.dropped` 统计因环满被淘汰的旧事件；若 `events.dropped > 0`，这些保留计数可能低估实际轮次（尤其是早期已终结的轮），应结合按 `host.started.run_id` 分组的 JSONL 或保留能力核对；只有未被淘汰的事件才被计数。`model.admission_charges` 与 `model.admission_inflight` 是内核准入自己的计数：没有模型轮次时两者都是 0，这是不发起模型请求的证据；`model.rounds` 与 `model.requests` 是宿主自己的计数。
 

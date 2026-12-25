@@ -30,7 +30,7 @@ pub trait Source {
 - `Ok(None)` 是队列空但仍开着；`Err(Closed)` 是生产者已走、不会再有事件。关闭的队列先把它还持有的事件交完，空了之后才报 `Closed`。
 - `len()` 只用于报告（`backlog`、`has_more()`、`truncated_by`）。只允许偏高（生产者先计数后发送），不允许偏低：偏高只是让下一次调用发现队列已空，偏低会把没取的事件藏起来。
 - `overflowed()`：队列因满而丢过事件。只报告，drain 不替宿主决定怎么办。
-- `ChannelSource::new(rx, backlog)` / `with_overflow(rx, backlog, flag)`：对接 `mpsc::Receiver` 与生产者自己的积压计数；取到事件时把计数饱和减一，所以宿主读到的计数始终是“这一轮还没取的事件数”。
+- `ChannelSource::new(rx, backlog)` / `with_overflow(rx, backlog, flag)`：对接 `mpsc::Receiver` 与生产者自己的积压计数；取到事件时把计数饱和减一，所以宿主读到的计数始终是“这一轮还没取的事件数”。`with_bounded_accounting(rx,backlog,overflow,queued_bytes)`（PHASE125普通LLM有界sink）还持生产端 `EventSink::new_bounded` 的原子queued payload bytes计数，取到事件时按 `event_payload_size` 释放；`StreamDrain` 已报告 `batch.overflowed`，宿主在closed时据此给固定typed upstream-overflow abort而不把partial响应当正常收流。
 
 ### 2.2 sink 与信号
 
