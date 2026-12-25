@@ -1659,6 +1659,18 @@ impl Host {
     /// each under its own Handle and current configuration version. This is
     /// the explicit trusted embedding/test helper for a multi-instance host;
     /// it grants no cross-instance lookup and does not widen any rights or ROI.
+    /// Stage one real decoded audio capture for every currently live configured
+    /// instance, using the host's current scene generation. This is the only
+    /// convenience entry added for file-backed PCM; it delegates to the same
+    /// scoped `stage_for_live` path as other staged inputs and grants no new
+    /// rights. `feed` is the audio block index/recipe feed id, `captured_us` is
+    /// the host monotonic instant the embedder read the capture. The file
+    /// producer is not a microphone/ASR/full-duplex producer.
+    pub fn stage_captured_audio(&mut self, audio: &crate::media::audio::CapturedAudio, feed: u32, captured_us: u64) -> usize {
+        let generation = self.scene().generation;
+        self.stage_for_live(audio.prepared_block(feed, generation, captured_us))
+    }
+
     pub fn stage_for_live(&mut self, block: assembly::PreparedBlock) -> usize {
         let handles = self.live_handles();
         let mut staged = 0usize;

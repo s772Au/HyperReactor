@@ -1671,6 +1671,81 @@ fn w5_4_capabilities_accept_or_explain_each_media_modality() {
 }
 
 
+#[test]
+fn w5_real_wav_file_producer_reaches_formal_audio_input_request() {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    use hyperreactor_kernel::media::audio::{AUDIO_WAV_DATA_URL_PREFIX, AudioFileProducer, decode_wav};
+    use std::fs;
+
+    // Real PCM16LE stereo samples, written as an ordinary RIFF/WAVE file on disk.
+    let rate = 16_000u32; let channels = 2u16;
+    let samples: Vec<i16> = (0..32).map(|i| match i % 8 { 0 => -32768, 1 => -1234, 2 => 0, 3 => 1234, 4 => 32767, 5 => 30000, 6 => -30000, _ => 7 }).collect();
+    let pcm: Vec<u8> = samples.iter().flat_map(|s| s.to_le_bytes()).collect();
+    let mut wav = Vec::new();
+    wav.extend_from_slice(b"RIFF"); wav.extend_from_slice(&(36 + pcm.len() as u32).to_le_bytes()); wav.extend_from_slice(b"WAVE");
+    wav.extend_from_slice(b"fmt "); wav.extend_from_slice(&16u32.to_le_bytes()); wav.extend_from_slice(&1u16.to_le_bytes()); wav.extend_from_slice(&channels.to_le_bytes()); wav.extend_from_slice(&rate.to_le_bytes());
+    wav.extend_from_slice(&(rate * u32::from(channels) * 2).to_le_bytes()); wav.extend_from_slice(&(channels * 2).to_le_bytes()); wav.extend_from_slice(&16u16.to_le_bytes());
+    wav.extend_from_slice(b"data"); wav.extend_from_slice(&(pcm.len() as u32).to_le_bytes()); wav.extend_from_slice(&pcm);
+    let dir = std::env::temp_dir().join(format!("hr-phase48-audio-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir); fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("captured_pcm16_stereo.wav"); fs::write(&path, &wav).unwrap();
+
+    // The producer reads and decodes the actual file; no PreparedSample is hand-built.
+    let captured = AudioFileProducer::capture(&path).expect("real PCM16 WAVE file is decoded");
+    assert_eq!((captured.sample_rate(), captured.channels(), captured.frames(), captured.duration_us()), (rate, channels, 16, 1_000));
+    assert_eq!(captured.samples(), samples.as_slice());
+    assert_eq!(captured.pcm_s16le(), pcm, "PCM16LE input bytes survive decode/canonicalization exactly");
+    assert_eq!(decode_wav(&captured.canonical_wav()).unwrap(), captured, "canonical WAVE is itself a valid decoded audio value");
+
+    let audio = ManualTransport::default();
+    let router = ModelRouter::new(vec![ModelRoute::new(
+        provider_rule("audio-local", "audio-model", &["low", "high"], None),
+        ModelCapabilities::all(),
+        Arc::new(audio.clone()) as Arc<dyn ModelTransport + Send + Sync>,
+    )]);
+    let (host, _) = bare_host(Arc::new(router));
+    let mut rig = Rig { host, now: NOW + 10_000, transport: ManualTransport::default(), device: Arc::new(RecordingDevice::default()) };
+    let mut config = external_route("audio-file", "audio-local", "audio-model", Protocol::Functions);
+    config.input.blocks = vec![
+        BlockSpec { kind: BlockKind::Text, text: "listen to the captured wav".to_owned(), ..Default::default() },
+        BlockSpec { kind: BlockKind::Audio, source: Some("program:17.filter".to_owned()), ..Default::default() },
+    ];
+    let handle = rig.host.register(0, Ring::Reactor, Rights::ALL, Arc::new(config), rig.now).expect("audio trigger registers");
+    let captured_us = rig.now + 1;
+    let generation = rig.host.scene().generation;
+    let staged_live = rig.host.stage_captured_audio(&captured, 1, captured_us);
+    assert!(staged_live >= 1, "producer block is staged through the formal live-instance path");
+    {
+        let staged = rig.host.staged_for_mut(handle).expect("registered trigger has a scoped staging area").get(1).expect("audio feed 1 is visible to this live handle");
+        assert_eq!(staged.sample, hyperreactor_kernel::host::assembly::PreparedSample::Audio(vec![captured.data_url()]));
+        assert_eq!((staged.generation, staged.prepared_us), (generation, captured_us));
+    }
+
+    let sent = rig.now + 1_000_000;
+    assert_eq!(rig.host.deliver(hyperreactor_kernel::triggers::Event::ExternalChannel { channel: "audio-file".to_owned() }, sent), 1);
+    let sink = audio.sink(0);
+    let _ = sink.send(TransportEvent::TextDelta("heard".to_owned()));
+    let _ = sink.send(TransportEvent::Completed { usage: None });
+    rig.settle_at(sent + 400_000);
+    let requests = audio.requests.lock().unwrap().clone();
+    assert_eq!(requests.len(), 1, "the audio block is an observation and produces one formal model request");
+    let value = serde_json::to_value(&requests[0].input).unwrap();
+    let content = content_of(&value);
+    let audio_urls: Vec<String> = content.iter().filter(|part| part["type"] == "input_audio").filter_map(|part| part["audio_url"].as_str().map(str::to_owned)).collect();
+    let expected_url = captured.data_url();
+    assert!(expected_url.starts_with(AUDIO_WAV_DATA_URL_PREFIX));
+    assert_eq!(audio_urls, vec![expected_url.clone()], "model sees the real decoded canonical WAVE, not a fabricated marker");
+    let encoded = audio_urls[0].strip_prefix(AUDIO_WAV_DATA_URL_PREFIX).unwrap();
+    let carried = STANDARD.decode(encoded).expect("request audio_url carries strict base64");
+    assert_eq!(carried, captured.canonical_wav());
+    let decoded_back = decode_wav(&carried).expect("the exact bytes on the model wire decode as the captured WAVE");
+    assert_eq!(decoded_back.samples(), samples.as_slice());
+    let prompt = texts(&requests[0].input).join(" | ");
+    assert!(prompt.contains("listen to the captured wav"), "same round also carries its text instruction: {prompt}");
+    let _ = fs::remove_file(&path); let _ = fs::remove_dir(&dir);
+}
+
+
 fn text_feed_blocks(reject: bool, with_text: bool, text: &str) -> Vec<BlockSpec> {
     let mut params = serde_json::Map::new();
     if reject {

@@ -1,0 +1,19 @@
+# Real PCM/WAVE file input slice (Phase48)
+
+This document fixes the boundary of the bounded audio-input slice added on this branch. It is not a microphone, ASR or full-duplex voice feature.
+
+## What is real here
+- `hyperreactor_kernel::media::audio::AudioFileProducer::capture(path)` opens a local file and reads at most `MAX_AUDIO_FILE_BYTES` (16 MiB). It accepts RIFF/WAVE PCM format tag 1, 1–8 channels, sample rate 1–384000 Hz, unsigned 8-bit or signed little-endian 16/24/32-bit samples. The RIFF size, chunk bounds/padding, unique format/data chunks, format alignment, byte rate and complete frames are validated. Unknown chunks are skipped; compressed/non-PCM, malformed and empty inputs are refused with typed errors.
+- It actually decodes interleaved samples to signed 16-bit. PCM16LE is exact; 8-bit maps `(byte-128)<<8`, 24/32-bit keep their most-significant 16 bits. Canonical output is a valid PCM16LE RIFF/WAVE with the same sample rate, channel count, frame count and interleaved order. No resampling, gain or clip is applied.
+- `CapturedAudio::prepared_block(feed, generation, captured_us)` returns the ordinary official `PreparedSample::Audio(vec![data_url])` block; `data_url` is strict standard base64 of canonical WAVE bytes under `data:audio/wav;base64,`. `Host::stage_captured_audio(&captured, feed, captured_us)` delegates to existing `stage_for_live`, using the host's current scene generation. Visibility is therefore the existing exact live Handle + configuration version + scene-generation staged-input path; this adds no rights and does not create a bypass for model/page input.
+- The integration test writes actual PCM16LE stereo RIFF bytes to a temporary disk file, calls the file producer, stages the resulting captured block and delivers an external trigger through a real `Host`. The one formal assembled `ModelRequest` contains `input_audio.audio_url`; the test base64-decodes those exact wire bytes, decodes the WAVE, and checks the sample array equals the original file samples. This is a real file→decode→formal request path, not a hand-built `AUDIO-A` marker.
+
+## What is deliberately absent / unverified
+- No microphone device capture, OS audio permission/session, live PCM streaming, rollover/pre-roll cadence, voice activity detection, resampling, denoising, ASR/transcriber, partial transcripts, or full-duplex streaming. `CapturedAudio::duration_us` is metadata only; staging a file does not sleep/paces samples or pretend playback occurred.
+- No real-provider audio format verification: the existing request shape `input_audio` + `audio_url` remains the host's minimal convention for an audio-capable `ModelRoute`; only real local file decode and the formal request path are exercised. No paid provider/network/key is used.
+- No provider config-file capability extension, no raw audio history edit/recovery feature, no arbitrary URI/network fetch. The producer accepts a trusted local path and rejects oversized/invalid/compressed data.
+- No claim that a file read at a single monotonic timestamp is a recorded microphone event at that timestamp. `captured_us` is caller-supplied embedder staging time, matching `PreparedBlock.prepared_us`; the original WAV has no wall-clock capture timestamp.
+
+## Regression contract
+- Existing text/image/video assembly, capability omission/refuse decisions, staged visibility, request cache/key rules and prompt serialization are unchanged. Audio suffix values remain unshared literal materialization; no cache was added.
+- Bounded input: file cap16 MiB; decoded interleaved PCM16 cap16 MiB (independent bound, so an 8-bit source that expands 2× is refused above its limit); channels≤8; sample rates≤384kHz; frame alignment enforced. Canonical WAVE is at most 44+16 MiB bytes, so its base64 data URL is at most about22.37 MB. Callers remain responsible for model budgets just as for other literal audio URL inputs; no automatic compression/truncation/chunking.

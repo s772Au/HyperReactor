@@ -60,7 +60,7 @@ Preparing（组装）→ Executing（传输流）→ Draining（效果排空）�
 | `Text` | 配置文本 | — |
 | `Feed(Frames)`（图像 / 视频块与 `capture.feeds`） | 宿主已准备的块（`Host::prepared_mut()`） | 在块位置写一条 `[host] feed N: no frame in the requested window` 文本，其余块照常保留；无任何观察时才以 `NoObservation` 失败 |
 | `Feed(Text)`（动作回执 / SQL / 程序输出） | 回执块读内核回执缓冲；SQL 与程序输出在本基线没有接线，贡献空串 | 贡献空串，不编造。**文本形状 Feed 一律按文本处理**：不参与 image/video/audio 能力判定，不因 `image=false` 被记 unsupported/omitted，也不受 `params.on_unsupported=reject` 影响；非空回执是合法观察 |
-| `Feed(Audio)` | 宿主准备的 `PreparedSample::Audio` 片段；路由声明 `audio` 能力时发送 | 不支持或未准备时写说明（不支持由能力协商决定，未准备写 no audio）；唯一观察缺失时失败。**生产端缺口**：本基线只有测试/宿主直接准备的样本，没有音频预卷或采集生产者 |
+| `Feed(Audio)` | 宿主准备的 `PreparedSample::Audio` 片段；路由声明 `audio` 能力时发送 | 不支持或未准备时写说明（不支持由能力协商决定，未准备写 no audio）；唯一观察缺失时失败。**真实文件切片（Phase48）**：`media::audio::AudioFileProducer::capture` 有界读取实际 RIFF/WAVE PCM 文件并解码/规范化为 PCM16 WAVE data URL，`CapturedAudio::prepared_block` + `Host::stage_captured_audio` 进入既有正式 staged 路径。**仍无麦克风采集、音频预卷、ASR、实时播放节奏或全双工语音**；该生产者不是 live voice。 |
 | `Timing` | 内核按当前 Trigger 配置快照的调度状态与本轮路由桶的统计生成（见下） | — |
 | `Tools` | 内核按 `input.tools.tail` 与 `tools` 块从宿主工具目录取 | 目录里没有的名字不产生要约 |
 
@@ -196,7 +196,7 @@ p50/p95 TTFT=a/bms TTFA=c/dms response=e/fms scope=[provider/model/effort=…/fu
 - 上下文编辑与 SQL 需要宿主接上 `history::Archive`（归档接线在宿主进程任务）。
 - **多端点配置文件未展开**：`ModelRouter` / `ModelCapabilities` 已可用于宿主 `HostDeps.model` 与库测试；`HostConfig.model` 仍是单模型配置节，尚未提供声明多个端点的 JSON 配置入口。单端点传输会在组装前按 provider 规则拒绝错配。
 - **`hr-host` 单传输入口未接 `ModelRouter`**：宿主进程配置解析只构建一个端点/传输；多端点是库与 `HostDeps.model` 注入层能力，W5.3 只按部分交付。
-- **音频请求形状是宿主对声明支持音频的模拟后端的最小约定**（`input_audio` + `audio_url`）；真实供应商的原生音频格式未验证，不在本轮声称支持。**音频生产缺口**：当前分支没有预卷/媒体/设备生产者产出 `PreparedSample::Audio`，只有宿主测试通过 `prepared_mut()` 注入；能力声明也只存在于 `ModelRoute`，没有配置文件字段。
+- **音频请求形状是宿主对声明支持音频的模拟后端的最小约定**（`input_audio` + `audio_url`）；真实供应商的原生音频格式未验证，不在本轮声称支持。**音频生产边界（Phase48）**：新增 bounded `media::audio::AudioFileProducer`，实际读盘解码 PCM WAVE 并规范化为 PCM16 data URL，经 `Host::stage_captured_audio` 进入正式 `PreparedSample::Audio` staged 路径；仍是本地文件输入，不是麦克风/预卷/ASR/全双工。没有音频设备或实时节奏生产者；`ModelCapabilities.audio` 在路由 API 声明，宿主配置其他能力字段未作扩展。
 - **视频块按预卷帧作为图像发送**并附块说明；供应商原生视频输入格式未验证。
 - **元素绑定的指针效果**：适配器协议没有命中测试消息，默认策略（最小授权）下 `click {"id":n}` 这类元素绑定效果会被安全引擎拒绝（S20–S23）。宿主进程必须二选一：(a) 在构造设备桥时装配 `HitTestHook`（由设备或宿主实测目标元素仍在预期位置）——钩子接线属于 T07；(b) 在 `HostConfig.security.policy` 里显式关闭 `Rule::TargetIdentity`、`Rule::HitTestMissing`、`Rule::HitTestFailed`、`Rule::UnidentifiedTarget` 并承担后果——纯坐标场景（画布游戏）按后者配置，测试用的 `open_policy()` 也是后者。
 - `drag` 的统一模式只带一个端点，内核动作需要源与终点 → 明确错误回执（T-DRAG / T03c 合入后按目标映射）。
