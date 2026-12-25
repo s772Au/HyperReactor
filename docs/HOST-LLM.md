@@ -60,7 +60,7 @@ Preparing（组装）→ Executing（传输流）→ Draining（效果排空）�
 | `Text` | 配置文本 | — |
 | `Feed(Frames)`（图像 / 视频块与 `capture.feeds`） | 宿主已准备的块（`Host::prepared_mut()`） | 在块位置写一条 `[host] feed N: no frame in the requested window` 文本，其余块照常保留；无任何观察时才以 `NoObservation` 失败 |
 | `Feed(Text)`（动作回执 / SQL / 程序输出） | 回执块读内核回执缓冲；SQL 与程序输出在本基线没有接线，贡献空串 | 贡献空串，不编造。**文本形状 Feed 一律按文本处理**：不参与 image/video/audio 能力判定，不因 `image=false` 被记 unsupported/omitted，也不受 `params.on_unsupported=reject` 影响；非空回执是合法观察 |
-| `Feed(Audio)` | 宿主准备的 `PreparedSample::Audio` 片段；路由声明 `audio` 能力时发送 | 不支持或未准备时写说明（不支持由能力协商决定，未准备写 no audio）；唯一观察缺失时失败。**真实文件切片（Phase48–49）**：`media::audio::AudioFileProducer::capture` 有界读取实际 RIFF/WAVE 文件，支持PCM、WAVE_FORMAT_EXTENSIBLE PCM、经典/extensible IEEE float32（有限[-1,1]，非无损量化到PCM16；NaN/Inf/越界typed拒绝），并规范化为PCM16 WAVE data URL，`CapturedAudio::prepared_block` + `Host::stage_captured_audio` 进入既有正式 staged 路径。**仍无麦克风采集、音频预卷、ASR、实时播放节奏或全双工语音**；该生产者不是 live voice。 |
+| `Feed(Audio)` | 宿主准备的 `PreparedSample::Audio` 片段；路由声明 `audio` 能力时发送 | 不支持或未准备时写说明（不支持由能力协商决定，未准备写 no audio）；唯一观察缺失时失败。**真实文件切片（Phase48–49）**：`media::audio::AudioFileProducer::capture` 有界读取实际 RIFF/WAVE 文件，支持PCM、WAVE_FORMAT_EXTENSIBLE PCM、经典/extensible IEEE float32（有限[-1,1]，非无损量化到PCM16；NaN/Inf/越界typed拒绝），并规范化为PCM16 WAVE data URL，`CapturedAudio::prepared_block` + `Host::stage_captured_audio` 进入既有正式 staged 路径。**Phase52另增有界本地`media::audio_stream::AudioFileStream`，可逐frame-aligned chunk读取同一真实WAVE文件并各经正式stage/request；仍是本地文件chunk，不是麦克风、实时硬件/播放节奏或全双工。仍无麦克风采集、音频预卷、ASR、实时播放节奏或全双工语音**；该生产者不是 live voice。 |
 | `Timing` | 内核按当前 Trigger 配置快照的调度状态与本轮路由桶的统计生成（见下） | — |
 | `Tools` | 内核按 `input.tools.tail` 与 `tools` 块从宿主工具目录取 | 目录里没有的名字不产生要约 |
 

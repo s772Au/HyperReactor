@@ -23,7 +23,8 @@ pub const DEFAULT_CAPACITY: usize = 4096;
 pub const MAX_CAPACITY: usize = 65_536;
 
 /// One already-redacted structural event record.
-#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct AuditRecord {
     /// Sequence assigned by the event bus.
     pub seq: u64,
@@ -184,6 +185,10 @@ const SAFE_TOKEN_FIELDS: &[&str] = &[
     "program", "source", "status", "target", "to", "verb", "via", "from",
 ];
 
+/// Redact one event through the same whitelist used by the in-memory index.
+/// Used by the optional durable audit journal; raw event data never leaves here.
+pub fn redact_event(event: &ObsEvent) -> AuditRecord { project(event) }
+
 fn project(event: &ObsEvent) -> AuditRecord {
     let mut safe = Map::new();
     if let Some(data) = event.data.as_object() {
@@ -254,6 +259,104 @@ fn project(event: &ObsEvent) -> AuditRecord {
     }
 }
 
+
+/// Round120 durable-journal readback revalidation: prove an already-deserialized
+/// AuditRecord is still exactly one of the shapes `project` can emit. The
+/// journal checksum only binds bytes, so it cannot make hand-written extra
+/// fields, non-whitelisted data, wrong JSON types or inconsistent redaction
+/// flags trustworthy. This validator is intentionally independent of any raw
+/// ObsEvent: it checks closed output grammar (keys/types/normalization/derived
+/// flags), never looks at or requires original sensitive input.
+pub(crate) fn validate_redacted_record(record: &AuditRecord) -> Result<(), String> {
+    // sanitize_kind keeps a safe ASCII token <=64 bytes or maps to "other".
+    if record.kind != "other" && safe_token(&record.kind, 64).as_deref() != Some(record.kind.as_str()) {
+        return Err(format!("record.kind is not a sanitized safe token or 'other': {:?}", record.kind));
+    }
+    if record.config_change != (record.kind == "trigger.config_changed") {
+        return Err(format!("record.config_change must equal kind==trigger.config_changed (got {} for {:?})", record.config_change, record.kind));
+    }
+    let data = record.data.as_object().ok_or_else(|| "record.data must be a whitelist object, not scalar/array/null".to_owned())?;
+    for (key, value) in data {
+        let bad = |what: &str| format!("record.data[{key:?}] {what}");
+        match key.as_str() {
+            // Raw reason/error text is irreversibly reduced to a closed category;
+            // null/absent raw key produces no field, every retained field is string.
+            "reason" | "error" => {
+                let text = value.as_str().ok_or_else(|| bad("must be a category string"))?;
+                if !is_reason_category(text) {
+                    return Err(bad("is not a member of the closed reason_category output set (arbitrary/raw text forbidden)"));
+                }
+            }
+            // Raw `changes` is transformed into only the sanitized `paths` list.
+            "paths" => {
+                let paths = value.as_array().ok_or_else(|| bad("must be an array of sanitized path strings"))?;
+                if paths.len() > 64 { return Err(bad("has more than 64 paths")); }
+                for path in paths {
+                    let text = path.as_str().ok_or_else(|| bad("path item must be a string"))?;
+                    if path_component(text) != text {
+                        return Err(bad("path item is not path_component-normalized (raw/out-of-charset or oversize path)"));
+                    }
+                }
+            }
+            "stream" | "frame_ids" | "child_rounds" => {
+                let values = value.as_array().ok_or_else(|| bad("must be an array of u64"))?;
+                if values.len() > 64 { return Err(bad("has more than 64 numbers")); }
+                if values.iter().any(|item| item.as_u64().is_none()) {
+                    return Err(bad("contains a non-u64 item (negative/float/string/object forbidden)"));
+                }
+            }
+            // Leading identifier only <=32 ASCII alphanumeric/underscore, or other.
+            "outcome" => {
+                let text = value.as_str().ok_or_else(|| bad("must be an outcome_category string"))?;
+                if outcome_category(text) != text {
+                    return Err(bad("is not an outcome_category-normalized leading identifier (raw/arbitrary text forbidden)"));
+                }
+            }
+            // Only sanitized path_component strings are retained; arbitrary strings/
+            // objects/numbers under raw `path` are dropped by the projection.
+            "path" => {
+                let text = value.as_str().ok_or_else(|| bad("must be a sanitized path string"))?;
+                if path_component(text) != text {
+                    return Err(bad("is not path_component-normalized (raw/out-of-charset or oversize path forbidden)"));
+                }
+            }
+            _ if SAFE_NUMBER_BOOL_FIELDS.contains(&key.as_str()) => {
+                if !(value.is_boolean() || value.is_i64() || value.is_u64()) {
+                    return Err(bad("must be a JSON boolean or integer (float/null/string/container forbidden)"));
+                }
+            }
+            _ if SAFE_TOKEN_FIELDS.contains(&key.as_str()) => {
+                let text = value.as_str().ok_or_else(|| bad("must be a sanitized ASCII token string"))?;
+                if safe_token(text, 96).as_deref() != Some(text) {
+                    return Err(bad("is not a safe_token-normalized token (raw/oversize/out-of-charset text forbidden)"));
+                }
+            }
+            _ => return Err(format!("record.data key {key:?} is not in the AuditIndex projection whitelist")),
+        }
+    }
+    // Derived redaction classifications must agree with the projected fields.
+    // These are exactly `is_failure` reconstructed from normalized output: the
+    // only raw values it inspects are unsafe-token/boolean/numeric inputs which
+    // project either copies losslessly (true/status/outcome category) or omits
+    // such that they cannot make the original failure true.
+    let outcome = data.get("outcome").and_then(Value::as_str);
+    let status = data.get("status").and_then(Value::as_str);
+    let failed_outcome = || outcome.is_some_and(|s| s.starts_with("Failed") || s.starts_with("Cancelled") || s.starts_with("Aborted"));
+    let expected_failure = match record.kind.as_str() {
+        "round.aborted" | "effect.rejected" | "effect.uncertain" | "admission.denied"
+        | "program.cancelled" | "estop" | "input.release_failed" | "macro.refused"
+        | "intent.refused" | "tool.receipt_unsettled" | "context.edit.refused" | "budget.refused" => true,
+        "macro.finished" => data.get("uncertain").and_then(Value::as_bool) == Some(true) || failed_outcome(),
+        "program.finished" => matches!(status, Some("failed" | "cancelled" | "Failed" | "Cancelled" | "ConditionFailed")),
+        "round.finished" => failed_outcome(),
+        _ => false,
+    };
+    if record.failure != expected_failure {
+        return Err(format!("record.failure={} is inconsistent with kind/data projection (expected {expected_failure})", record.failure));
+    }
+    Ok(())
+}
+
 fn sanitize_kind(kind: &str) -> String {
     safe_token(kind, 64).unwrap_or_else(|| "other".to_owned())
 }
@@ -310,75 +413,88 @@ fn number_array(value: &Value) -> Option<Vec<u64>> {
     Some(out)
 }
 
+/// Stable keyword -> closed category label table shared by projection and
+/// readback membership validation. Outputs include underscore labels.
+const REASON_TABLE: &[(&str, &str)] = &[
+    ("not authorized", "permission"),
+    ("unauthorized", "permission"),
+    ("permission", "permission"),
+    ("forbidden", "permission"),
+    ("protected", "protected"),
+    ("approval", "approval"),
+    ("not offered", "not_offered"),
+    ("withdraw", "withdrawn"),
+    ("revoked", "revoked"),
+    ("emergency stop", "estop"),
+    ("estop", "estop"),
+    ("cancelled", "cancelled"),
+    ("canceled", "cancelled"),
+    ("cancel", "cancelled"),
+    ("timed out", "timeout"),
+    ("timeout", "timeout"),
+    ("deadline", "timeout"),
+    ("clock", "clock"),
+    ("stale", "stale"),
+    ("not yet visible", "not_visible"),
+    ("not wired", "not_wired"),
+    ("no archive", "no_archive"),
+    ("no context archive", "no_archive"),
+    ("admission", "admission"),
+    ("quota", "quota"),
+    ("rate limit", "quota"),
+    ("budget", "budget"),
+    ("limit", "limit"),
+    ("exhaust", "limit"),
+    ("expired", "expired"),
+    ("expiry", "expired"),
+    ("not found", "not_found"),
+    ("unknown", "unknown"),
+    ("missing", "missing"),
+    ("malformed", "malformed"),
+    ("invalid", "invalid"),
+    ("unsupported", "unsupported"),
+    ("not implemented", "unsupported"),
+    ("unavailable", "unavailable"),
+    ("unreachable", "unavailable"),
+    ("connection", "transport"),
+    ("transport", "transport"),
+    ("provider", "provider"),
+    ("http", "transport"),
+    ("disconnect", "transport"),
+    ("stream", "transport"),
+    ("assembly", "assembly"),
+    ("scene", "scene"),
+    ("conflict", "conflict"),
+    ("closed", "closed"),
+    ("stalled", "timeout"),
+    ("refused", "refused"),
+    ("rejected", "rejected"),
+    ("failure", "failed"),
+    ("failed", "failed"),
+    ("error", "error"),
+];
+
 /// Closed error/reason category. Raw free text (which may include model output,
 /// page text, tool/SQL fragments, URLs or credentials) is never returned.
-/// Matching uses only stable keywords and returns a fixed label.
+/// Matching uses only stable keywords and returns a fixed label from REASON_TABLE.
 pub fn reason_category(raw: &str) -> String {
     let lower = raw.to_ascii_lowercase();
-    const TABLE: &[(&str, &str)] = &[
-        ("not authorized", "permission"),
-        ("unauthorized", "permission"),
-        ("permission", "permission"),
-        ("forbidden", "permission"),
-        ("protected", "protected"),
-        ("approval", "approval"),
-        ("not offered", "not_offered"),
-        ("withdraw", "withdrawn"),
-        ("revoked", "revoked"),
-        ("emergency stop", "estop"),
-        ("estop", "estop"),
-        ("cancelled", "cancelled"),
-        ("canceled", "cancelled"),
-        ("cancel", "cancelled"),
-        ("timed out", "timeout"),
-        ("timeout", "timeout"),
-        ("deadline", "timeout"),
-        ("clock", "clock"),
-        ("stale", "stale"),
-        ("not yet visible", "not_visible"),
-        ("not wired", "not_wired"),
-        ("no archive", "no_archive"),
-        ("no context archive", "no_archive"),
-        ("admission", "admission"),
-        ("quota", "quota"),
-        ("rate limit", "quota"),
-        ("budget", "budget"),
-        ("limit", "limit"),
-        ("exhaust", "limit"),
-        ("expired", "expired"),
-        ("expiry", "expired"),
-        ("not found", "not_found"),
-        ("unknown", "unknown"),
-        ("missing", "missing"),
-        ("malformed", "malformed"),
-        ("invalid", "invalid"),
-        ("unsupported", "unsupported"),
-        ("not implemented", "unsupported"),
-        ("unavailable", "unavailable"),
-        ("unreachable", "unavailable"),
-        ("connection", "transport"),
-        ("transport", "transport"),
-        ("provider", "provider"),
-        ("http", "transport"),
-        ("disconnect", "transport"),
-        ("stream", "transport"),
-        ("assembly", "assembly"),
-        ("scene", "scene"),
-        ("conflict", "conflict"),
-        ("closed", "closed"),
-        ("stalled", "timeout"),
-        ("refused", "refused"),
-        ("rejected", "rejected"),
-        ("failure", "failed"),
-        ("failed", "failed"),
-        ("error", "error"),
-    ];
-    for (needle, category) in TABLE {
+    for (needle, category) in REASON_TABLE {
         if lower.contains(needle) {
             return (*category).to_owned();
         }
     }
     "other".to_owned()
+}
+
+
+/// Membership in the exact closed set of `reason_category` outputs: every
+/// category label in `REASON_TABLE` plus `other`. Do NOT feed a stored label
+/// back through `reason_category`: raw phrases such as `not offered` produce
+/// underscore labels (`not_offered`) which are valid outputs but are not
+/// themselves raw needles (reclassification would incorrectly return other).
+pub(crate) fn is_reason_category(text: &str) -> bool {
+    text == "other" || REASON_TABLE.iter().any(|(_, category)| *category == text)
 }
 
 /// Keep only the leading result-enum identifier (Failed(Timeout) -> Failed,

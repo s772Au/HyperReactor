@@ -16,6 +16,7 @@ use serde_json::Value;
 /// The kernel keeps handle fields private, so the observability layer reads
 /// them here and offers an explicit conversion in both directions.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct TriggerRef {
     pub kernel: u64,
     pub slot: u64,

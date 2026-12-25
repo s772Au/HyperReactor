@@ -6,6 +6,7 @@ pub mod encode;
 pub mod codec;
 pub mod frame;
 pub mod audio;
+pub mod audio_stream;
 pub mod observer;
 pub mod ready;
 pub mod timeline;

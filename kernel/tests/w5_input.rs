@@ -1951,6 +1951,200 @@ fn w5_nonframe_max_age_audio_uses_formal_prepared_us_and_fails_closed_without_tr
     }
 }
 
+#[test]
+fn w5_round119_signal_max_age_runtime_injected_stale_future_mixed_and_all_signal_counts() {
+    let run = |blocks: Vec<BlockSpec>, delta_us: i128, payload: &str| -> (usize, String, Vec<String>) {
+        let transport = ManualTransport::default();
+        let router = ModelRouter::new(vec![ModelRoute::new(
+            provider_rule("test-provider", "receiver-model", &["low", "high"], None),
+            ModelCapabilities::text_only(),
+            Arc::new(transport.clone()) as Arc<dyn ModelTransport + Send + Sync>,
+        )]);
+        let (mut host, _) = bare_host(Arc::new(router));
+        let base = NOW + 10_000;
+        let sender = host.register(0, Ring::Reactor, Rights::ALL, Arc::new(sender_config()), base).expect("formal sender registers");
+        let mut receiver = signal_receiver_config();
+        receiver.input.blocks = blocks;
+        receiver.capture.feeds.clear();
+        let recv = host.register(1, Ring::Reactor, Rights::ALL, Arc::new(receiver), base).expect("formal signal receiver registers");
+        assert!(sender.slot() != recv.slot());
+        let assembly_now = base + 100_000;
+        let fired_us = u64::try_from(i128::from(assembly_now) - delta_us).expect("fired_us nonnegative");
+        // Formal kernel delivery builds a real sender Turn; the payload then goes
+        // through the same kernel signal_with payload attachment as the sender
+        // model's signal tool. We deliberately control when the child is adopted,
+        // so assembly_now can be later (stale) or earlier (future) than fired_us.
+        let sender_turns = host.kernel_mut().deliver(hyperreactor_kernel::triggers::Event::ExternalChannel { channel: "sender".to_owned() }, fired_us, |_| true);
+        assert!(!sender_turns.is_empty(), "real sender turn created");
+        let caller = &sender_turns[0];
+        let mut children = host.kernel_mut().signal_named_with(caller, "wake", Some(serde_json::Value::String(payload.to_owned())), fired_us, |_, _| true, || true).expect("signal payload accepted");
+        assert_eq!(children.len(), 1, "receiver handle subscribes to wake");
+        let child = children.remove(0);
+        assert_eq!(child.fired_us(), fired_us, "Turn.fired_us is the kernel emission time, not fabricated");
+        host.dispatch(child, assembly_now);
+        for _ in 0..2_000 { if !transport.requests.lock().unwrap().is_empty() || host.rounds().is_empty() { break; } std::thread::sleep(Duration::from_millis(1)); }
+        let requests = transport.requests.lock().unwrap().clone();
+        let prompt = requests.iter().map(|request| texts(&request.input).join(" | ")).collect::<Vec<_>>().join(" || ");
+        let aborted = host.bus().snapshot(0).into_iter().filter(|event| event.kind == EventKind::RoundAborted).filter_map(|event| event.data["reason"].as_str().map(str::to_owned)).collect();
+        for (index, _) in requests.iter().enumerate() {
+            let sink = transport.sink(index); let _ = sink.send(TransportEvent::TextDelta("done".to_owned())); let _ = sink.send(TransportEvent::Completed { usage: None });
+        }
+        host.shutdown();
+        (requests.len(), prompt, aborted)
+    };
+    let signal_block = |kind: BlockKind, max_age_ms: u64| BlockSpec { kind, source: Some("signal".to_owned()), max_age_ms: Some(max_age_ms), ..Default::default() };
+    let static_text = || BlockSpec { kind: BlockKind::Text, text: "static-anchor".to_owned(), ..Default::default() };
+    let payload = "OLD-SECRET-PAYLOAD";
+    // Future by 1us relative to assembly: all three signal-source kinds reject;
+    // static text keeps request with explicit omission note and no old value.
+    for kind in [BlockKind::Program, BlockKind::Receipts, BlockKind::Sql] {
+        let (count, prompt, aborted) = run(vec![static_text(), signal_block(kind, 1_000)], -1, payload);
+        assert_eq!(count, 1, "{kind:?} future with static text sends: {aborted:?}");
+        assert!(!prompt.contains(payload), "{kind:?} future must not contain old payload: {prompt:?}");
+        assert!(prompt.contains("signal payload omitted (round delivery time is from the future or older than max_age_ms)"), "{kind:?} fixed future omission note: {prompt:?}");
+        assert!(prompt.contains("static-anchor"), "static text intact: {prompt:?}");
+    }
+    // Future-only signal (no other observation) also fails closed: omission is not observation.
+    for kind in [BlockKind::Program, BlockKind::Receipts, BlockKind::Sql] {
+        let (count, prompt, aborted) = run(vec![signal_block(kind, 1_000)], -1, payload);
+        assert_eq!(count, 0, "{kind:?} future-only must send zero requests: {prompt:?} {aborted:?}");
+        assert_eq!(aborted.len(), 1, "{kind:?} future-only aborts once: {aborted:?}");
+        assert!(aborted[0].to_lowercase().contains("noobservation"), "{kind:?} future-only NoObservation: {aborted:?}");
+    }
+
+    // Stale by 1us beyond the 1ms bound: same fixed omission for every signal-source kind.
+    for kind in [BlockKind::Program, BlockKind::Receipts, BlockKind::Sql] {
+        let (count, prompt, aborted) = run(vec![static_text(), signal_block(kind, 1)], 1_001, payload);
+        assert_eq!(count, 1, "{kind:?} stale with static text sends: {aborted:?}");
+        assert!(!prompt.contains(payload), "{kind:?} stale must not contain old payload: {prompt:?}");
+        assert!(prompt.contains("[host] feed 1: signal payload omitted (round delivery time is from the future or older than max_age_ms)"), "{kind:?} fixed stale omission note/feed id: {prompt:?}");
+    }
+    // Only stale signal (no static text): omission note must NOT count as an observation.
+    for kind in [BlockKind::Program, BlockKind::Receipts, BlockKind::Sql] {
+        let (count, prompt, aborted) = run(vec![signal_block(kind, 1)], 1_001, payload);
+        assert_eq!(count, 0, "{kind:?} stale-only must send zero requests: prompt={prompt:?} aborted={aborted:?}");
+        assert!(!prompt.contains(payload));
+        assert_eq!(aborted.len(), 1, "{kind:?} stale-only abort once: {aborted:?}");
+        assert!(aborted[0].to_lowercase().contains("noobservation"), "{kind:?} fails NoObservation: {aborted:?}");
+    }
+    // Exact boundary: age == max_age_ms => fresh full payload and no omission.
+    let (count, prompt, aborted) = run(vec![signal_block(BlockKind::Program, 1)], 1_000, payload);
+    assert_eq!(count, 1, "boundary age==max sends: {aborted:?}");
+    assert!(prompt.contains(payload), "boundary fresh preserves payload: {prompt:?}");
+    assert!(!prompt.contains("signal payload omitted"), "no omission at boundary: {prompt:?}");
+    // Mixed fresh/stale signal sources in the same receiver: same age1001us,
+    // Program max_age1ms is stale (fixed omission), Receipts max_age2ms is fresh.
+    // Mixed keeps request/observation via the fresh source; old payload occurs
+    // only once (fresh) and stale feed has no old value.
+    let mixed_blocks = vec![signal_block(BlockKind::Program, 1), signal_block(BlockKind::Receipts, 2)];
+    let (count, prompt, aborted) = run(mixed_blocks.clone(), 1_001, payload);
+    assert_eq!(count, 1, "mixed fresh/stale keeps request: {aborted:?}");
+    assert_eq!(prompt.matches(payload).count(), 1, "payload only through fresh signal source, not stale Program: {prompt:?}");
+    assert!(prompt.contains("[host] feed 0: signal payload omitted"), "stale Program block (position0) fixed omission: {prompt:?}");
+    assert!(!prompt.contains("[host] feed 1: signal payload omitted"), "fresh Receipts block (position1) not omitted: {prompt:?}");
+    // All signal sources stale but static text present: all_signal_count>0 all stale,
+    // yet static text still observation; both notes rendered without old payload.
+    let all_signal_stale = vec![static_text(), signal_block(BlockKind::Program, 1), signal_block(BlockKind::Receipts, 1), signal_block(BlockKind::Sql, 1)];
+    let (count, prompt, aborted) = run(all_signal_stale, 1_001, payload);
+    assert_eq!(count, 1, "all signal stale + static text sends: {aborted:?}");
+    assert!(!prompt.contains(payload), "no old value from any stale signal consumer: {prompt:?}");
+    assert_eq!(prompt.matches("signal payload omitted").count(), 3, "all three stale signal blocks get fixed omission notes: {prompt:?}");
+    assert!(prompt.contains("static-anchor"), "static observation remains: {prompt:?}");
+    // All signal sources stale, no static: all-signal count still yields NoObservation.
+    let all_only = vec![signal_block(BlockKind::Program, 1), signal_block(BlockKind::Receipts, 1), signal_block(BlockKind::Sql, 1)];
+    let (count, prompt, aborted) = run(all_only, 1_001, payload);
+    assert_eq!(count, 0, "all-signal stale only sends zero: {prompt:?} {aborted:?}");
+    assert!(aborted.iter().any(|reason| reason.to_lowercase().contains("noobservation")), "explicit NoObservation with all_signal_count3: {aborted:?}");
+    // Future with static text for mixed kinds also leaves no old value; fresh lower bound preserved for all kinds.
+    for kind in [BlockKind::Program, BlockKind::Receipts, BlockKind::Sql] {
+        let (count, prompt, _) = run(vec![signal_block(kind, 1_000)], 0, payload);
+        assert_eq!(count, 1, "{kind:?} fresh age0 sends");
+        assert!(prompt.contains(payload) && !prompt.contains("signal payload omitted"), "{kind:?} fresh payload kept: {prompt:?}");
+    }
+}
+
+#[test]
+fn w5_real_wav_file_stream_chunks_each_reach_formal_audio_request() {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    use hyperreactor_kernel::media::audio::{AUDIO_WAV_DATA_URL_PREFIX, KSDATAFORMAT_SUBTYPE_PCM, WAVE_FORMAT_EXTENSIBLE, decode_wav};
+    use hyperreactor_kernel::media::audio_stream::{AudioFileStream, AudioStreamConfig};
+    use std::fs;
+    fn chunk(id: &[u8; 4], payload: &[u8]) -> Vec<u8> { let mut v = Vec::new(); v.extend_from_slice(id); v.extend_from_slice(&(payload.len() as u32).to_le_bytes()); v.extend_from_slice(payload); if payload.len() & 1 == 1 { v.push(0); } v }
+    fn riff(parts: &[Vec<u8>]) -> Vec<u8> { let body: usize = parts.iter().map(Vec::len).sum(); let mut v = Vec::new(); v.extend_from_slice(b"RIFF"); v.extend_from_slice(&((4 + body) as u32).to_le_bytes()); v.extend_from_slice(b"WAVE"); for part in parts { v.extend_from_slice(part); } v }
+    fn pcm_fmt(tag: u16, channels: u16, rate: u32, bits: u16) -> Vec<u8> { let align = channels * bits / 8; let mut f = Vec::new(); f.extend_from_slice(&tag.to_le_bytes()); f.extend_from_slice(&channels.to_le_bytes()); f.extend_from_slice(&rate.to_le_bytes()); f.extend_from_slice(&(rate * u32::from(align)).to_le_bytes()); f.extend_from_slice(&align.to_le_bytes()); f.extend_from_slice(&bits.to_le_bytes()); f }
+    fn ext_pcm12_fmt(channels: u16, rate: u32, bits: u16, valid: u16) -> Vec<u8> { let mut f = pcm_fmt(WAVE_FORMAT_EXTENSIBLE, channels, rate, bits); f.extend_from_slice(&22u16.to_le_bytes()); f.extend_from_slice(&valid.to_le_bytes()); f.extend_from_slice(&0u32.to_le_bytes()); f.extend_from_slice(&KSDATAFORMAT_SUBTYPE_PCM); assert_eq!(f.len(), 40); f }
+    let odd_junk = chunk(b"JUNK", &[0x11, 0x22, 0x33, 0x44, 0x55]); let odd_tail = chunk(b"LIST", &[1, 2, 3]);
+    // Classic stereo PCM16, 7 frames -> chunks of 2,2,2,1 frames with max raw bound 8 bytes.
+    let pcm16_samples: Vec<i16> = vec![0, 1, -1, 100, -100, 32767, -32768, 1234, -2345, 30000, -30000, 7, -7, 42];
+    let pcm16_data: Vec<u8> = pcm16_samples.iter().flat_map(|s| s.to_le_bytes()).collect();
+    let pcm16_file = riff(&[odd_junk.clone(), chunk(b"fmt ", &pcm_fmt(1, 2, 44_100, 16)), chunk(b"data", &pcm16_data), odd_tail.clone()]);
+    // Extensible PCM16 stereo, valid_bits12 with zero low padding, 5 frames -> 2,2,1 frames at bound8.
+    let raw_pcm: Vec<u32> = vec![0x0000, 0x1000, 0x7ff0, 0x8000, 0xfff0, 0x1230, 0x0000, 0xabc0, 0x8000, 0x7ff0];
+    let ext_expected: Vec<i16> = raw_pcm.iter().map(|v| *v as u16 as i16).collect();
+    let ext_data: Vec<u8> = raw_pcm.iter().flat_map(|v| (*v as u16).to_le_bytes()).collect();
+    let ext_file = riff(&[odd_junk.clone(), chunk(b"fmt ", &ext_pcm12_fmt(2, 48_000, 16, 12)), chunk(b"data", &ext_data), odd_tail.clone()]);
+    // Classic IEEE float32 mono, 5 frames -> 2,2,1 frames at bound8; finite normalized values only.
+    let float_expected: Vec<i16> = vec![0, 8192, -8192, 32767, -32768];
+    let float_data: Vec<u8> = [0.0f32, 0.25, -0.25, 1.0, -1.0].iter().flat_map(|v| v.to_le_bytes()).collect();
+    let float_file = riff(&[odd_junk.clone(), chunk(b"fmt ", &pcm_fmt(3, 1, 16_000, 32)), chunk(b"data", &float_data), odd_tail.clone()]);
+    // Classic PCM8 unsigned mono, odd data size7 with RIFF pad -> frame chunks of4 then3 frames at bound4.
+    let pcm8_raw = [0u8, 128, 255, 64, 192, 32, 224];
+    let pcm8_expected: Vec<i16> = pcm8_raw.iter().map(|&b| (i16::from(b) - 128) << 8).collect();
+    let pcm8_file = riff(&[odd_junk.clone(), chunk(b"fmt ", &pcm_fmt(1, 1, 8_000, 8)), chunk(b"data", &pcm8_raw), odd_tail.clone()]);
+    let cases: Vec<(&str, Vec<u8>, Vec<i16>, u32, u16, usize, Vec<usize>)> = vec![
+        ("classic_pcm16_stereo", pcm16_file, pcm16_samples, 44_100, 2, 8, vec![2, 2, 2, 1]),
+        ("extensible_pcm16_valid12", ext_file, ext_expected, 48_000, 2, 8, vec![2, 2, 1]),
+        ("classic_float32", float_file, float_expected, 16_000, 1, 8, vec![2, 2, 1]),
+        ("classic_pcm8_odd_data", pcm8_file, pcm8_expected, 8_000, 1, 4, vec![4, 3]),
+    ];
+    let audio = ManualTransport::default();
+    let router = ModelRouter::new(vec![ModelRoute::new(provider_rule("audio-local", "audio-model", &["low", "high"], None), ModelCapabilities::all(), Arc::new(audio.clone()) as Arc<dyn ModelTransport + Send + Sync>)]);
+    let (host, _) = bare_host(Arc::new(router));
+    let mut rig = Rig { host, now: NOW + 10_000, transport: ManualTransport::default(), device: Arc::new(RecordingDevice::default()) };
+    let mut config = external_route("audio-stream", "audio-local", "audio-model", Protocol::Functions);
+    config.input.blocks = vec![BlockSpec { kind: BlockKind::Text, text: "listen to each streamed file chunk".to_owned(), ..Default::default() }, BlockSpec { kind: BlockKind::Audio, source: Some("program:17.filter".to_owned()), ..Default::default() }];
+    let handle = rig.host.register(0, Ring::Reactor, Rights::ALL, Arc::new(config), rig.now).expect("audio trigger registers");
+    let dir = std::env::temp_dir().join(format!("hr-phase52-audio-stream-{}", std::process::id())); let _ = fs::remove_dir_all(&dir); fs::create_dir_all(&dir).unwrap();
+    let mut total_requests = 0usize; let mut total_chunks = 0usize;
+    for (name, file_bytes, expected, rate, channels, bound, expected_chunk_frames) in cases {
+        let path = dir.join(format!("{name}.wav")); fs::write(&path, &file_bytes).unwrap();
+        let mut stream = AudioFileStream::open(&path, AudioStreamConfig::new(bound)).unwrap();
+        assert_eq!((stream.sample_rate(), stream.channels()), (rate, channels), "{name} header metadata");
+        assert_eq!(stream.total_frames() as usize, expected.len() / channels as usize, "{name} total frames");
+        let opened_read = stream.bytes_read(); assert!(opened_read < file_bytes.len() as u64, "{name} open read only headers/fmt, not whole raw file");
+        let mut emitted_frames = 0usize; let mut chunk_frames = Vec::new();
+        while let Some(captured) = stream.next_chunk().unwrap_or_else(|e| panic!("{name} chunk failed: {e:?}")) {
+            let count = captured.frames(); let first_sample = emitted_frames * channels as usize; let end_sample = first_sample + count * channels as usize;
+            assert_eq!(captured.samples(), &expected[first_sample..end_sample], "{name} chunk {total_chunks} normalized samples/order");
+            let canonical = captured.canonical_wav(); assert_eq!(canonical[20..22], [1, 0], "{name} chunk canonical PCM tag1"); assert_eq!(canonical[34..36], [16, 0], "{name} chunk canonical bits16");
+            assert_eq!(decode_wav(&canonical).unwrap(), captured, "{name} chunk canonical re-decodes to itself");
+            let captured_us = rig.now + 1; let generation = rig.host.scene().generation;
+            assert!(rig.host.stage_captured_audio(&captured, 1, captured_us) >= 1, "{name} chunk staged via same official Host API");
+            { let staged = rig.host.staged_for_mut(handle).unwrap().get(1).unwrap(); assert_eq!(staged.sample, hyperreactor_kernel::host::assembly::PreparedSample::Audio(vec![captured.data_url()])); assert_eq!((staged.generation, staged.prepared_us), (generation, captured_us)); }
+            let sent = rig.now + 1_000_000;
+            assert_eq!(rig.host.deliver(hyperreactor_kernel::triggers::Event::ExternalChannel { channel: "audio-stream".to_owned() }, sent), 1);
+            let sink = audio.sink(total_requests); let _ = sink.send(TransportEvent::TextDelta("heard".to_owned())); let _ = sink.send(TransportEvent::Completed { usage: None });
+            rig.settle_at(sent + 400_000);
+            let requests = audio.requests.lock().unwrap().clone(); assert_eq!(requests.len(), total_requests + 1, "{name} one formal request per staged chunk");
+            let value = serde_json::to_value(&requests[total_requests].input).unwrap(); let content = content_of(&value);
+            let urls: Vec<String> = content.iter().filter(|part| part["type"] == "input_audio").filter_map(|part| part["audio_url"].as_str().map(str::to_owned)).collect();
+            assert_eq!(urls, vec![captured.data_url()], "{name} request carries exactly this chunk URL");
+            let wire = STANDARD.decode(urls[0].strip_prefix(AUDIO_WAV_DATA_URL_PREFIX).unwrap()).unwrap(); assert_eq!(wire, canonical);
+            let decoded_back = decode_wav(&wire).unwrap(); assert_eq!(decoded_back.samples(), &expected[first_sample..end_sample], "{name} request wire decodes to this chunk only, exact expected samples");
+            assert!(texts(&requests[total_requests].input).join(" | ").contains("listen to each streamed file chunk"));
+            emitted_frames += count; chunk_frames.push(count); total_requests += 1; total_chunks += 1;
+        }
+        assert_eq!(chunk_frames, expected_chunk_frames, "{name} frame-aligned chunk sequence including fractional last chunk");
+        assert_eq!(emitted_frames * channels as usize, expected.len()); assert_eq!(stream.frames_emitted() as usize, emitted_frames); assert_eq!(stream.chunks_emitted(), expected_chunk_frames.len());
+        assert!(stream.next_chunk().unwrap().is_none(), "{name} clean idempotent EOF after declared frames");
+        assert_eq!(stream.bytes_read(), opened_read + stream.data_bytes(), "{name} only header/fmt plus declared raw data read; unknown payload/pads never read");
+        assert!(stream.bytes_read() < file_bytes.len() as u64, "{name} sparse unknown chunks/pad bytes remain unread, no whole-file load");
+        let _ = fs::remove_file(&path);
+    }
+    assert_eq!(total_chunks, 12); assert_eq!(total_requests, 12); let _ = fs::remove_dir(&dir);
+}
+
+
 fn text_feed_blocks(reject: bool, with_text: bool, text: &str) -> Vec<BlockSpec> {
     let mut params = serde_json::Map::new();
     if reject {
