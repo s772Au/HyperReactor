@@ -414,7 +414,7 @@ pub struct CommitSuffix {
 enum CommitEntry {
     Text { text: String },
     Audio { url: String },
-    PreparedImage { source: Arc<PreparedBlock>, image_index: usize, detail: Option<Detail>, note: Option<String> },
+    PreparedImage { source: Arc<PreparedBlock>, image_index: usize, detail: Option<Detail>, note: Option<String>, pinned: bool },
     LiteralImage { url: String, note: Option<String> },
 }
 
@@ -426,12 +426,12 @@ impl CommitSuffix {
                 SuffixPart::Text { text, .. } => entries.push(CommitEntry::Text { text: text.clone() }),
                 SuffixPart::Notice { .. } => {}
                 SuffixPart::Audio { url } => entries.push(CommitEntry::Audio { url: url.clone() }),
-                SuffixPart::Image { url, annotations, origin, .. } => {
+                SuffixPart::Image { url, annotations, origin, pinned, .. } => {
                     let note = annotation_text(annotations);
                     match origin {
                         Some(origin) => entries.push(CommitEntry::PreparedImage {
                             source: Arc::clone(&origin.source), image_index: origin.image_index,
-                            detail: origin.detail, note,
+                            detail: origin.detail, note, pinned: *pinned,
                         }),
                         None => entries.push(CommitEntry::LiteralImage { url: url.clone(), note }),
                     }
@@ -451,12 +451,17 @@ impl CommitSuffix {
             match entry {
                 CommitEntry::Text { text } => content.push(json!({"type":"input_text","text":text})),
                 CommitEntry::Audio { url } => content.push(prompt::audio_part(url.clone())),
-                CommitEntry::PreparedImage { source, image_index, detail, note } => {
+                CommitEntry::PreparedImage { source, image_index, detail, note, pinned } => {
                     let PreparedSample::Images(images) = &source.sample else {
                         return None;
                     };
                     let image = images.get(*image_index)?;
-                    content.push(feed_image_part(image.url.clone(), *detail));
+                    // Archive/history materialization persists the explicit keyframe identity.
+                    // Only the host-owned history part carries it; the outgoing suffix/wire
+                    // is built by suffix_item and the provider-copy sanitizer strips it.
+                    let mut part = prompt::history_image_part(image.url.clone(), *pinned);
+                    if let Some(detail) = detail { part["detail"] = json!(detail); }
+                    content.push(part);
                     if let Some(text) = note {
                         content.push(json!({"type":"input_text","text":text}));
                     }
@@ -494,11 +499,12 @@ impl CommitSuffix {
             .iter()
             .filter_map(|entry| match entry {
                 CommitEntry::Text { text } => Some(MatchedEntry::Text { text: text.clone() }),
-                CommitEntry::PreparedImage { source, image_index, detail, note } => Some(MatchedEntry::Image {
+                CommitEntry::PreparedImage { source, image_index, detail, note, pinned } => Some(MatchedEntry::Image {
                     source: Arc::downgrade(source),
                     image_index: *image_index,
                     detail: *detail,
                     note: note.clone(),
+                    pinned: *pinned,
                 }),
                 _ => None,
             })
@@ -541,6 +547,7 @@ enum MatchedEntry {
         image_index: usize,
         detail: Option<Detail>,
         note: Option<String>,
+        pinned: bool,
     },
 }
 impl MatchedEntry {
@@ -548,12 +555,13 @@ impl MatchedEntry {
         match (self, other) {
             (Self::Text { text: a }, Self::Text { text: b }) => a == b,
             (
-                Self::Image { source: a, image_index: ai, detail: ad, note: an },
-                Self::Image { source: b, image_index: bi, detail: bd, note: bn },
+                Self::Image { source: a, image_index: ai, detail: ad, note: an, pinned: ap },
+                Self::Image { source: b, image_index: bi, detail: bd, note: bn, pinned: bp },
             ) => {
                 ai == bi
                     && ad == bd
                     && an == bn
+                    && ap == bp
                     && match (a.upgrade(), b.upgrade()) {
                         (Some(x), Some(y)) => Arc::ptr_eq(&x, &y),
                         _ => false,
@@ -1982,7 +1990,7 @@ fn item_of(value: &Value) -> Item {
                     u32::MAX,
                     u32::MAX,
                     Detail::from_image_part(part),
-                ))),
+                ).pinned(prompt::image_pinned(part)))),
                 _ => {
                     if let Some(text) = part["text"].as_str() {
                         parts.push(Part::Text(text.to_owned()));
@@ -2452,4 +2460,25 @@ mod tests {
         }
     }
 
+    #[test]
+    fn phase50_item_of_reads_persisted_pinned_identity_and_old_history_stays_unpinned() {
+        let history=json!({"role":"user","content":[
+            {"type":"input_image","image_url":"data:true","pinned":true},
+            {"type":"input_image","image_url":"data:false","pinned":false},
+            {"type":"input_image","image_url":"data:old"}
+        ]});
+        let item=item_of(&history);
+        let flags:Vec<bool>=item.images().map(|image|image.pinned).collect();
+        assert_eq!(flags,vec![true,false,false],"only explicit true pins; false/absent old history stay unpinned");
+        assert!(!item.pinned,"image pin is carried on ImageShape, not fabricated as whole-item pin");
+        // The live request suffix stays provider-clean even though its budget part is pinned.
+        let parts=vec![SuffixPart::Image{url:"data:live".to_owned(),origin:None,width:1,height:1,pinned:true,captured_us:1,annotations:Vec::new(),ephemeral:false}];
+        let wire=suffix_item(parts,&mut ImageSlots::default(),false).unwrap();
+        assert!(wire["content"][0].get("pinned").is_none(),"live suffix/wire image part has no host-only marker");
+        // Provider-copy sanitizer removes archive marker without mutating its source.
+        let stored=Value::Array(vec![history.clone()]);
+        let body=crate::inference::Profile::default().request(stored.clone(),Vec::new());
+        assert!(body["input"][0]["content"][0].get("pinned").is_none(),"provider copy strips host-only pinned metadata");
+        assert_eq!(stored[0]["content"][0]["pinned"],json!(true),"source/history value still carries pinned identity");
+    }
 }

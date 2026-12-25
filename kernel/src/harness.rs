@@ -525,7 +525,7 @@ fn shape_item(item: &Value) -> crate::budget::Item {
         Value::Array(blocks) => {
             for block in blocks {
                 if block["type"] == "input_image" {
-                    parts.push(Part::Image(ImageShape::new(u32::MAX, u32::MAX, Detail::High)));
+                    parts.push(Part::Image(ImageShape::new(u32::MAX, u32::MAX, Detail::High).pinned(crate::prompt::image_pinned(block))));
                 } else if let Some(text) = block["text"].as_str() {
                     parts.push(Part::Text(text.to_owned()));
                 } else {

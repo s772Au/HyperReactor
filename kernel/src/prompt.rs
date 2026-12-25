@@ -178,6 +178,41 @@ pub(crate) fn image_part(url: String) -> Value {
     part
 }
 
+/// Host-owned, archive/history-only marker on an `input_image` part. It is
+/// never part of the provider input schema: `request_with_renewal` strips it
+/// from the owned provider copy, and live request suffix parts stay clean.
+pub(crate) const PINNED_IMAGE_FIELD: &str = "pinned";
+
+/// Whether a committed history image is a pinned keyframe. Missing/false/other
+/// (old histories) is unpinned; only the literal boolean true pins.
+pub(crate) fn image_pinned(part: &Value) -> bool {
+    part.get(PINNED_IMAGE_FIELD).and_then(Value::as_bool) == Some(true)
+}
+
+/// Build an archive/history image part carrying the explicit pinned identity.
+/// Unpinned images keep the old wire-compatible shape (the marker is omitted).
+pub(crate) fn history_image_part(url: String, pinned: bool) -> Value {
+    let mut part = image_part(url);
+    if pinned {
+        part[PINNED_IMAGE_FIELD] = Value::Bool(true);
+    }
+    part
+}
+
+/// Strip host-only image metadata from the owned provider request copy. The
+/// stored CachePoint/history values are untouched because prompt assembly hands
+/// us owned clones; the provider never sees `pinned`.
+pub(crate) fn strip_host_only_image_fields(input: &mut Value) {
+    let Value::Array(items) = input else { return; };
+    for item in items {
+        let Some(content) = item.get_mut("content").and_then(Value::as_array_mut) else { continue; };
+        for part in content {
+            if part.get("type").and_then(Value::as_str) != Some("input_image") { continue; }
+            if let Some(map) = part.as_object_mut() { map.remove(PINNED_IMAGE_FIELD); }
+        }
+    }
+}
+
 pub(crate) fn audio_part(url: String) -> Value {
     let mut part = json!({"type":"input_audio"});
     part["audio_url"] = Value::String(url);
