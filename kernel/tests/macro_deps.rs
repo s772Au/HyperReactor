@@ -15,7 +15,7 @@ use hyperreactor_kernel::{
     entries::Access,
     host::{
         Host, HostDeps, ManualClock,
-        macro_host::{MODEL_CALL_PAYLOAD_MAX_BYTES, MODEL_EVENT_MAX_BYTES, MODEL_GLOBAL_PAYLOAD_MAX_BYTES},
+        macro_host::{MODEL_CALL_PAYLOAD_MAX_BYTES, MODEL_EVENT_MAX_BYTES, MODEL_EVENT_QUEUE_CAPACITY, MODEL_EVENT_QUEUE_MAX_BYTES, MODEL_EVENT_QUEUE_MAX_EVENT_BYTES, MODEL_GLOBAL_PAYLOAD_MAX_BYTES},
         config::{AdmissionConfig, HostConfig, SymbolConfig as HCfgSymbol},
         program::{Body, EntrySpec, ProgramCtx, ProgramRegistry, ProgramSpec},
         testing::{ActScript, RecordingDevice, RecordingOutput, scene},
@@ -2809,4 +2809,48 @@ fn macro_model_global_payload_budget_cancel_releases_offender_so_other_pending_c
     let value = delta.data["value"].as_str().expect("delta result"); assert_eq!(value.len() as u64, MODEL_CALL_PAYLOAD_MAX_BYTES); assert!(value.bytes().all(|b| b == b'z'));
     assert!(!streams[3].2.is_cancelled());
     finish_caller(&mut rig, caller);
+}
+
+// ---------- Round124 PHASE124: bounded upstream macro EventSink (nonblocking) ----------
+#[test]
+fn macro_model_event_sink_upstream_bounds_fail_closed_count_byte_and_oversize() {
+    let overflow_detail = "the model transport event queue overflowed its bounded upstream capacity";
+    // 1. One event above the upstream per-event queue budget is refused by send
+    // synchronously (never blocks/waits for the Host), closes the upstream
+    // stream, wakes Host, and surfaces as typed failed with no value/retry.
+    let (mut rig, caller, sink, token) = start_bounded_model_macro("queue-upstream-oversize");
+    assert!(!sink.send(TransportEvent::TextDelta("x".repeat(MODEL_EVENT_QUEUE_MAX_EVENT_BYTES as usize + 1))), "oversize upstream event refused immediately");
+    assert!(sink.overflowed().load(std::sync::atomic::Ordering::SeqCst));
+    assert!(sink.closed().load(std::sync::atomic::Ordering::SeqCst));
+    assert_eq!(sink.backlog().load(std::sync::atomic::Ordering::SeqCst), 0, "refused event is not counted as queued");
+    assert_bounded_macro_failed(&mut rig, caller, &sink, &token, overflow_detail);
+    drop(rig);
+    // 2. Event-count bound: exactly MODEL_EVENT_QUEUE_CAPACITY zero-payload
+    // events accepted (existing 4096-event drain semantics preserved); the next
+    // one is refused, upstream closes/wakes, accepted prefix drains then typed
+    // upstream overflow failure. No silent successful empty response.
+    let (mut rig, caller, sink, token) = start_bounded_model_macro("queue-upstream-count");
+    for _ in 0..MODEL_EVENT_QUEUE_CAPACITY { assert!(sink.send(TransportEvent::ReasoningDelta(String::new()))); }
+    assert_eq!(sink.queued_bytes().load(std::sync::atomic::Ordering::SeqCst), 0);
+    assert_eq!(sink.backlog().load(std::sync::atomic::Ordering::SeqCst), MODEL_EVENT_QUEUE_CAPACITY);
+    assert!(!sink.send(TransportEvent::ReasoningDelta(String::new())), "queue capacity +1 refused nonblockingly");
+    assert!(sink.overflowed().load(std::sync::atomic::Ordering::SeqCst)); assert!(sink.closed().load(std::sync::atomic::Ordering::SeqCst));
+    assert_eq!(sink.backlog().load(std::sync::atomic::Ordering::SeqCst), MODEL_EVENT_QUEUE_CAPACITY, "refused extra event not counted");
+    assert_bounded_macro_failed(&mut rig, caller, &sink, &token, overflow_detail);
+    drop(rig);
+    // 3. Queued payload-byte bound: nine1MiB events accepted exactly up to 9MiB
+    // upstream queue budget; the tenth is refused synchronously. Host drains
+    // accepted prefix and fails closed (existing per-call8MiB detail wins first)
+    // with no partial returned value/token canceled/no retry. queued_bytes
+    // decreases as events are received (observed before refusal and drained).
+    let (mut rig, caller, sink, token) = start_bounded_model_macro("queue-upstream-bytes");
+    let chunk = "b".repeat(MODEL_EVENT_MAX_BYTES as usize);
+    for _ in 0..9 { assert!(sink.send(TransportEvent::TextDelta(chunk.clone()))); }
+    assert_eq!(sink.queued_bytes().load(std::sync::atomic::Ordering::SeqCst), MODEL_EVENT_QUEUE_MAX_BYTES);
+    assert!(!sink.send(TransportEvent::TextDelta(chunk)), "10th MiB refused: queued payload byte budget would be exceeded");
+    assert!(sink.overflowed().load(std::sync::atomic::Ordering::SeqCst));
+    assert_eq!(sink.queued_bytes().load(std::sync::atomic::Ordering::SeqCst), MODEL_EVENT_QUEUE_MAX_BYTES, "refused event does not add queued bytes");
+    let cumulative = format!("exceeded the cumulative payload byte limit ({} bytes)", MODEL_CALL_PAYLOAD_MAX_BYTES);
+    assert_bounded_macro_failed(&mut rig, caller, &sink, &token, &cumulative);
+    assert_eq!(sink.queued_bytes().load(std::sync::atomic::Ordering::SeqCst), 0, "accepted queued payload released on receive/drop");
 }

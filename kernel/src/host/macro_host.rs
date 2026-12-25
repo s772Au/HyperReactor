@@ -25,14 +25,14 @@ use crate::{
     obs::EventKind,
     signals::{Poll, Reply},
     tools::{Action, Error as ToolsError, Status, Stream},
-    transport::{CancelToken, EventSink, ModelRequest as HttpRequest, TransportEvent},
+    transport::{CancelToken, EventSink, ModelRequest as HttpRequest, TransportEvent, event_payload_size},
 };
 use serde_json::{Map, Value, json};
 use std::{
     collections::{HashSet, VecDeque},
     sync::{
         Arc,
-        atomic::{AtomicBool, AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
         mpsc::{Receiver, TryRecvError},
     },
 };
@@ -53,6 +53,18 @@ const MODEL_EVENTS_PER_PASS: usize = 256;
 /// item values, other event/data and provider usage JSON. Oversize rejects the
 /// pending step; it is never truncated into a successful result.
 pub const MODEL_EVENT_MAX_BYTES: u64 = 1024 * 1024;
+
+/// PHASE124 upstream macro-lane EventSink bounds: nonblocking bounded channel
+/// (never waits for the Host). At most 4096 queued events per stream; one
+/// upstream event payload <=8MiB (oversize >1MiB is still accepted here so the
+/// existing downstream per-event/precall typed limits stay authoritative);
+/// queued payload bytes <=9MiB = full 8MiB per-call valid nonterminal payload
+/// plus up to 1MiB terminal usage/error. All valid macro responses admitted by
+/// downstream caps fit; overflow closes the stream immediately, wakes Host,
+/// and surfaces as a fixed typed failed step, never silent success.
+pub const MODEL_EVENT_QUEUE_CAPACITY: usize = 4096;
+pub const MODEL_EVENT_QUEUE_MAX_EVENT_BYTES: u64 = MODEL_CALL_PAYLOAD_MAX_BYTES;
+pub const MODEL_EVENT_QUEUE_MAX_BYTES: u64 = MODEL_CALL_PAYLOAD_MAX_BYTES + MODEL_EVENT_MAX_BYTES;
 
 /// Maximum cumulative non-terminal payload bytes (text, reasoning, tool
 /// arguments, item/other structural payloads) accepted for one pending macro
@@ -142,6 +154,10 @@ struct PendingModelStream {
     backlog: Arc<AtomicUsize>,
     cancel: CancelToken,
     closed: Arc<AtomicBool>,
+    /// Bounded upstream queue payload bytes; released as Host receives events.
+    queued_bytes: Arc<AtomicU64>,
+    /// Set when EventSink refused an upstream event (count/per-event/queued-byte).
+    overflowed: Arc<AtomicBool>,
 }
 
 fn approval_revoked(runner: &crate::macros::MacroRunner, inv: &MacroInvocation) -> bool {
@@ -1848,7 +1864,11 @@ fn admit_pending_model(
     // last sender closes; the host only ever polls the receiver with
     // `try_recv`.
     let stop = host.stop_handle();
-    let (sink, receiver, backlog, closed) = EventSink::new(move || stop.wake());
+    let (sink, receiver, backlog, closed) = EventSink::new_bounded(
+        move || stop.wake(), MODEL_EVENT_QUEUE_CAPACITY, MODEL_EVENT_QUEUE_MAX_EVENT_BYTES, MODEL_EVENT_QUEUE_MAX_BYTES,
+    );
+    let queued_bytes = sink.queued_bytes();
+    let overflowed = sink.overflowed();
     transport.stream_into(launch.http, cancel.clone(), sink);
     host.macro_model_requests = host.macro_model_requests.saturating_add(1);
     host.bus.emit(
@@ -1863,6 +1883,8 @@ fn admit_pending_model(
         backlog,
         cancel,
         closed,
+        queued_bytes,
+        overflowed,
     });
     true
 }
@@ -2007,19 +2029,23 @@ fn poll_pending_models(
             let mut drained = 0usize;
             while drained < MODEL_EVENTS_PER_PASS {
                 let event = stream.receiver.try_recv();
-                if event.is_ok() {
-                    stream.backlog.fetch_sub(1, Ordering::SeqCst);
-                }
                 let event = match event {
-                    Ok(event) => event,
+                    Ok(event) => {
+                        stream.backlog.fetch_sub(1, Ordering::SeqCst);
+                        stream.queued_bytes.fetch_sub(event_payload_size(&event), Ordering::SeqCst);
+                        event
+                    },
                     // The sender could enqueue its terminal event and close
                     // just after Empty. Only Disconnected proves the queue
                     // is empty and no more events can arrive.
                     Err(TryRecvError::Empty) => break,
                     Err(TryRecvError::Disconnected) => {
-                        result = Some(Err(StepError::Failed {
-                            detail: "the model step stream closed without a terminal event".to_owned(),
-                        }));
+                        let detail = if stream.overflowed.load(Ordering::SeqCst) {
+                            "the model transport event queue overflowed its bounded upstream capacity; the step response is incomplete"
+                        } else {
+                            "the model step stream closed without a terminal event"
+                        };
+                        result = Some(Err(StepError::Failed { detail: detail.to_owned() }));
                         break;
                     }
                 };

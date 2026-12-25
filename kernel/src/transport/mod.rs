@@ -50,8 +50,8 @@ use std::{
     fmt,
     sync::{
         Arc, Condvar, Mutex, MutexGuard, PoisonError,
-        atomic::{AtomicBool, AtomicUsize, Ordering},
-        mpsc::{Receiver, Sender, channel},
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
+        mpsc::{Receiver, Sender, SyncSender, TrySendError, channel, sync_channel},
     },
     time::{Duration, Instant},
 };
@@ -233,19 +233,63 @@ pub trait ModelTransport {
 /// * when the **last** clone is dropped the channel closes, the stream is
 ///   marked closed and the host is woken once more — a stream that is over
 ///   has to settle even when its queue is empty and nothing else will come.
+///
+/// `new` is the legacy unbounded channel used by ordinary model rounds.
+/// `new_bounded` is an opt-in nonblocking bounded queue for the macro child
+/// model lane: per-event and queued-payload budgets plus an event count bound.
+/// Its `send` never waits: an event that would exceed an upstream bound is
+/// refused, the queue is permanently closed with `overflowed=true`, the host
+/// is woken and drains the accepted prefix to a closed-without-terminal typed
+/// failure — never a silent truncation into Completed success.
 pub struct EventSink {
     inner: Arc<SinkInner>,
 }
 
+enum SinkSender {
+    Unbounded(Sender<TransportEvent>),
+    Bounded(SyncSender<TransportEvent>),
+}
+
 struct SinkInner {
-    tx: Mutex<Option<Sender<TransportEvent>>>,
+    tx: Mutex<Option<SinkSender>>,
     backlog: Arc<AtomicUsize>,
     closed: Arc<AtomicBool>,
+    overflow: Arc<AtomicBool>,
+    queued_bytes: Arc<AtomicU64>,
+    bounded: bool,
+    max_event_bytes: u64,
+    max_queued_bytes: u64,
     wake: Box<dyn Fn() + Send + Sync>,
 }
 
+/// Payload byte size of one transport event (UTF-8 bytes for strings; JSON
+/// serialization byte count for structured value payloads; Cancelled/None
+/// usage zero). Used by the bounded upstream queue accounting.
+pub(crate) fn event_payload_size(event: &TransportEvent) -> u64 {
+    struct Counter { bytes: u64 }
+    impl std::io::Write for Counter {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> { self.bytes = self.bytes.saturating_add(buf.len() as u64); Ok(buf.len()) }
+        fn flush(&mut self) -> std::io::Result<()> { Ok(()) }
+    }
+    fn json_bytes(value: &Value) -> u64 {
+        let mut counter = Counter { bytes: 0 };
+        let _ = serde_json::to_writer(&mut counter, value);
+        counter.bytes
+    }
+    let text = |s: &str| s.len() as u64;
+    match event {
+        TransportEvent::TextDelta(s) | TransportEvent::ReasoningDelta(s) | TransportEvent::Failed { error: s } => text(s),
+        TransportEvent::FunctionArgsDelta { call_id, delta } => text(call_id).saturating_add(text(delta)),
+        TransportEvent::FunctionArgsDone { call_id, name, arguments } => text(call_id).saturating_add(text(name)).saturating_add(text(arguments)),
+        TransportEvent::ItemAdded(v) | TransportEvent::ItemDone(v) => json_bytes(v),
+        TransportEvent::Completed { usage: Some(v) } => json_bytes(v),
+        TransportEvent::Completed { usage: None } | TransportEvent::Cancelled => 0,
+        TransportEvent::Other { event, data } => text(event).saturating_add(json_bytes(data)),
+    }
+}
+
 impl EventSink {
-    /// A sink with its receiving end and the two counters the host reads.
+    /// A legacy unbounded sink with its receiving end and the counters the host reads.
     pub fn new(
         wake: impl Fn() + Send + Sync + 'static,
     ) -> (
@@ -257,61 +301,98 @@ impl EventSink {
         let (tx, rx) = channel();
         let backlog = Arc::new(AtomicUsize::new(0));
         let closed = Arc::new(AtomicBool::new(false));
-        let sink = Self {
-            inner: Arc::new(SinkInner {
-                tx: Mutex::new(Some(tx)),
-                backlog: backlog.clone(),
-                closed: closed.clone(),
-                wake: Box::new(wake),
-            }),
-        };
+        let sink = Self { inner: Arc::new(SinkInner {
+            tx: Mutex::new(Some(SinkSender::Unbounded(tx))), backlog: backlog.clone(), closed: closed.clone(),
+            overflow: Arc::new(AtomicBool::new(false)), queued_bytes: Arc::new(AtomicU64::new(0)),
+            bounded: false, max_event_bytes: 0, max_queued_bytes: 0, wake: Box::new(wake),
+        }) };
         (sink, rx, backlog, closed)
     }
 
-    /// Send one event: counted before it is sent, announced after. `false`
-    /// when the receiving end is gone; the count is taken back then.
-    pub fn send(&self, event: TransportEvent) -> bool {
-        self.inner.backlog.fetch_add(1, Ordering::SeqCst);
-        let sent = match self
-            .inner
-            .tx
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .as_ref()
-        {
-            Some(tx) => tx.send(event).is_ok(),
-            None => false,
-        };
-        if !sent {
-            self.inner.backlog.fetch_sub(1, Ordering::SeqCst);
-            return false;
-        }
+    /// Nonblocking bounded sink: at most `event_capacity` queued events, each
+    /// payload <= `max_event_bytes`, accepted queued payload sum <= `max_queued_bytes`.
+    /// Returns the same host-facing tuple. Overflow permanently closes the
+    /// stream fail-closed; `send` never blocks or waits for the host.
+    pub fn new_bounded(
+        wake: impl Fn() + Send + Sync + 'static,
+        event_capacity: usize,
+        max_event_bytes: u64,
+        max_queued_bytes: u64,
+    ) -> (Self, Receiver<TransportEvent>, Arc<AtomicUsize>, Arc<AtomicBool>) {
+        let (tx, rx) = sync_channel(event_capacity.max(1));
+        let backlog = Arc::new(AtomicUsize::new(0)); let closed = Arc::new(AtomicBool::new(false));
+        let sink = Self { inner: Arc::new(SinkInner {
+            tx: Mutex::new(Some(SinkSender::Bounded(tx))), backlog: backlog.clone(), closed: closed.clone(),
+            overflow: Arc::new(AtomicBool::new(false)), queued_bytes: Arc::new(AtomicU64::new(0)),
+            bounded: true, max_event_bytes, max_queued_bytes, wake: Box::new(wake),
+        }) };
+        (sink, rx, backlog, closed)
+    }
+
+    fn trip_overflow(&self) {
+        let _ = self.inner.tx.lock().unwrap_or_else(PoisonError::into_inner).take();
+        self.inner.overflow.store(true, Ordering::SeqCst);
+        self.inner.closed.store(true, Ordering::SeqCst);
         (self.inner.wake)();
-        true
+    }
+
+    /// Send one event: counted before it is sent, announced after. `false`
+    /// when the receiving end is gone or a bounded upstream budget refuses it;
+    /// the count is taken back then. Bounded sends only try_send (never block).
+    pub fn send(&self, event: TransportEvent) -> bool {
+        if !self.inner.bounded {
+            self.inner.backlog.fetch_add(1, Ordering::SeqCst);
+            let sent = match self.inner.tx.lock().unwrap_or_else(PoisonError::into_inner).as_ref() {
+                Some(SinkSender::Unbounded(tx)) => tx.send(event).is_ok(),
+                _ => false,
+            };
+            if !sent { self.inner.backlog.fetch_sub(1, Ordering::SeqCst); return false; }
+            (self.inner.wake)(); return true;
+        }
+        let bytes = event_payload_size(&event);
+        self.inner.backlog.fetch_add(1, Ordering::SeqCst);
+        if bytes > self.inner.max_event_bytes { self.inner.backlog.fetch_sub(1, Ordering::SeqCst); self.trip_overflow(); return false; }
+        // Reserve queued payload bytes atomically; the host releases a received
+        // event's bytes in the macro drain. No waiting: exceeding budget closes.
+        let mut reserved = self.inner.queued_bytes.load(Ordering::SeqCst);
+        loop {
+            let Some(next) = reserved.checked_add(bytes).filter(|n| *n <= self.inner.max_queued_bytes) else {
+                self.inner.backlog.fetch_sub(1, Ordering::SeqCst); self.trip_overflow(); return false;
+            };
+            match self.inner.queued_bytes.compare_exchange(reserved, next, Ordering::SeqCst, Ordering::SeqCst) {
+                Ok(_) => break,
+                Err(actual) => reserved = actual,
+            }
+        }
+        let attempt = {
+            let locked = self.inner.tx.lock().unwrap_or_else(PoisonError::into_inner);
+            match locked.as_ref() {
+                Some(SinkSender::Bounded(tx)) => match tx.try_send(event) { Ok(()) => Ok(()), Err(TrySendError::Full(_)) => Err(true), Err(TrySendError::Disconnected(_)) => Err(false) },
+                _ => Err(false),
+            }
+        };
+        match attempt {
+            Ok(()) => { (self.inner.wake)(); true }
+            Err(full) => { self.inner.queued_bytes.fetch_sub(bytes, Ordering::SeqCst); self.inner.backlog.fetch_sub(1, Ordering::SeqCst); if full { self.trip_overflow(); } false }
+        }
     }
 
     /// Events sent and not yet taken by the host.
-    pub fn backlog(&self) -> Arc<AtomicUsize> {
-        self.inner.backlog.clone()
-    }
-
-    /// Set once the last clone of this sink is dropped.
-    pub fn closed(&self) -> Arc<AtomicBool> {
-        self.inner.closed.clone()
-    }
+    pub fn backlog(&self) -> Arc<AtomicUsize> { self.inner.backlog.clone() }
+    /// Set once the last clone is dropped, or earlier when a bounded queue trips overflow.
+    pub fn closed(&self) -> Arc<AtomicBool> { self.inner.closed.clone() }
+    /// Bounded sink only: payload bytes currently reserved in the queue.
+    pub fn queued_bytes(&self) -> Arc<AtomicU64> { self.inner.queued_bytes.clone() }
+    /// Bounded sink only: true after any upstream event-count/per-event/byte-budget refusal.
+    pub fn overflowed(&self) -> Arc<AtomicBool> { self.inner.overflow.clone() }
 }
 
 impl Clone for EventSink {
-    fn clone(&self) -> Self {
-        Self {
-            inner: self.inner.clone(),
-        }
-    }
+    fn clone(&self) -> Self { Self { inner: self.inner.clone() } }
 }
 
 impl Drop for SinkInner {
     fn drop(&mut self) {
-        // The last clone is gone: close the channel, then say so, then wake.
         let _ = self.tx.lock().unwrap_or_else(PoisonError::into_inner).take();
         self.closed.store(true, Ordering::SeqCst);
         (self.wake)();
