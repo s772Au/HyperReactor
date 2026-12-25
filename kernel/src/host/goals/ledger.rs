@@ -4,7 +4,7 @@
 //! dispatch/effects, model tools, auto_accept or evaluator receipts are wired.
 use super::canonical::{hash_value};
 use super::schema::*;
-use rusqlite::{params,Connection,OptionalExtension,Transaction,TransactionBehavior};
+use rusqlite::{params,Connection,OpenFlags,OptionalExtension,Transaction,TransactionBehavior};
 use serde::{Deserialize,Serialize};
 use serde_json::{json,Value};
 use std::{fs::{self,OpenOptions},io::Write,path::{Path,PathBuf},time::Duration};
@@ -65,22 +65,7 @@ impl GoalLedger{
   }
   Ok(())
  }
- fn verify(&self)->Result<(),String>{
-  let integrity:String=self.conn.query_row("PRAGMA integrity_check",[],|r|r.get(0)).map_err(db)?;if integrity!="ok"{return Err(format!("goal ledger failclosed: sqlite integrity_check={integrity}"));}
-  let mut stmt=self.conn.prepare("SELECT definition_json,definition_hash FROM goal_definitions").map_err(db)?;let rows=stmt.query_map([],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?))).map_err(db)?;
-  for row in rows{let (text,stored)=row.map_err(db)?;let def:GoalDefinition=serde_json::from_str(&text).map_err(|e|format!("goal ledger failclosed: corrupt definition: {e}"))?;if def.definition_hash!=stored{return Err("goal ledger failclosed: tampered definition embedded/column hash mismatch".into())}validate_definition(&def).map_err(|e|format!("goal ledger failclosed: invalid definition evidence: {e}"))?;}
-  {let mut st=self.conn.prepare("SELECT record_json,record_hash FROM goal_evidence").map_err(db)?;let rows=st.query_map([],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?))).map_err(db)?;for row in rows{let (js,stored)=row.map_err(db)?;let rec:EvidenceRecord=serde_json::from_str(&js).map_err(|e|format!("goal ledger failclosed: corrupt evidence record: {e}"))?;if rec.record_hash!=stored||rec.hash()?!=rec.record_hash{return Err("goal ledger failclosed: tampered evidence embedded/column/computed hash mismatch".into())}}}
-  {let mut st=self.conn.prepare("SELECT manifest_json,manifest_hash FROM goal_manifests").map_err(db)?;let rows=st.query_map([],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?))).map_err(db)?;for row in rows{let (js,stored)=row.map_err(db)?;let rec:EvidenceManifest=serde_json::from_str(&js).map_err(|e|format!("goal ledger failclosed: corrupt evidence manifest: {e}"))?;if rec.manifest_hash!=stored||rec.hash()?!=rec.manifest_hash{return Err("goal ledger failclosed: tampered evidence manifest embedded/column/computed hash mismatch".into())}}}
-  {let mut st=self.conn.prepare("SELECT report_json,report_hash FROM goal_reports").map_err(db)?;let rows=st.query_map([],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?))).map_err(db)?;for row in rows{let (js,stored)=row.map_err(db)?;let rec:EvaluationReport=serde_json::from_str(&js).map_err(|e|format!("goal ledger failclosed: corrupt report: {e}"))?;if rec.report_hash!=stored||rec.hash()?!=rec.report_hash{return Err("goal ledger failclosed: tampered evaluation report embedded/column/computed hash mismatch".into())}}}
-  {let mut st=self.conn.prepare("SELECT decision_json,decision_hash FROM goal_acceptances").map_err(db)?;let rows=st.query_map([],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?))).map_err(db)?;for row in rows{let (js,stored)=row.map_err(db)?;let rec:AcceptanceDecision=serde_json::from_str(&js).map_err(|e|format!("goal ledger failclosed: corrupt acceptance decision: {e}"))?;if rec.decision_hash!=stored||rec.hash()?!=rec.decision_hash{return Err("goal ledger failclosed: tampered acceptance decision embedded/column/computed hash mismatch".into())}}}
-  {let mut st=self.conn.prepare("SELECT invalidation_json,invalidation_hash FROM goal_invalidations").map_err(db)?;let rows=st.query_map([],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?))).map_err(db)?;for row in rows{let (js,stored)=row.map_err(db)?;let rec:AcceptanceInvalidation=serde_json::from_str(&js).map_err(|e|format!("goal ledger failclosed: corrupt invalidation: {e}"))?;if rec.invalidation_hash!=stored||rec.hash()?!=rec.invalidation_hash{return Err("goal ledger failclosed: tampered acceptance invalidation embedded/column/computed hash mismatch".into())}}}
-  let mut stmt=self.conn.prepare("SELECT event_json FROM goal_audit ORDER BY seq").map_err(db)?;let rows=stmt.query_map([],|r|r.get::<_,String>(0)).map_err(db)?;let mut expected_seq=1u64;let mut prev=GENESIS.to_owned();let mut events:Vec<GoalAuditEvent>=Vec::new();
-  for row in rows{let text=row.map_err(db)?;let ev:GoalAuditEvent=serde_json::from_str(&text).map_err(|e|format!("goal ledger failclosed: corrupt audit event: {e}"))?;if ev.seq!=expected_seq{return Err(format!("goal ledger failclosed: audit seq {} != expected {expected_seq}",ev.seq))}if ev.prev_hash!=prev{return Err(format!("goal ledger failclosed: audit prev hash mismatch at seq {}",ev.seq))}if ev.record_hash!=ev.compute_hash()?{return Err(format!("goal ledger failclosed: audit record hash mismatch at seq {}",ev.seq))}prev=ev.record_hash.clone();expected_seq+=1;events.push(ev);}
-  if events.len()>0{let stored:i64=self.conn.query_row("SELECT COUNT(*) FROM goal_audit",[],|r|r.get(0)).map_err(db)?;if stored as usize!=events.len(){return Err("goal ledger failclosed: audit count mismatch".into())}}
-  verify_states_commands(&self.conn,&events,&self.operator)?;
-  Ok(())
- }
-
+ fn verify(&self)->Result<(),String>{verify_connection(&self.conn,&self.operator)}
  fn recover_active_to_paused(&mut self)->Result<(),String>{
   let tx=self.conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(db)?;
   let active=latest_states_with_status(&tx,GoalStatus::Active)?;
@@ -223,6 +208,56 @@ impl GoalLedger{
   let seq=next_audit_seq(tx)?;let ep=next_goal_epoch(tx,&p.goal_id)?;let ns=GoalStateRecord{record_type:GOAL_STATE.into(),goal_id:p.goal_id.clone(),version:p.version,status:GoalStatus::Paused,revision:after,epoch:ep,standing:false,updated_at_us:now,status_reason:Some(format!("acceptance_invalidated:{}",p.reason)),accepted_acceptance_id:None};insert_state(tx,&ns,seq)?;let ph=hash_value("goal.invalidate.v1",&serde_json::to_value(&inv).map_err(db)?)?;append_audit(tx,seq,&cmd.command_id,&cmd.action,&cmd.actor,&p.goal_id,p.version,&ph,now)?;Ok(())
  }
 }
+/// Read-only verification summary. Counts are structural metadata only; no
+/// definition/evidence/report content or paths are returned.
+#[derive(Clone,Debug,Serialize)]
+pub struct GoalLedgerInspection{pub schema_version:u32,pub goals:u64,pub versions:u64,pub evidence_records:u64,pub manifests:u64,pub reports:u64,pub acceptances:u64,pub invalidations:u64,pub state_records:u64,pub commands:u64,pub audit_events:u64}
+
+fn verify_connection(conn:&Connection,operator:&str)->Result<(),String>{
+  let integrity:String=conn.query_row("PRAGMA integrity_check",[],|r|r.get(0)).map_err(db)?;if integrity!="ok"{return Err(format!("goal ledger failclosed: sqlite integrity_check={integrity}"));}
+  let mut stmt=conn.prepare("SELECT definition_json,definition_hash FROM goal_definitions").map_err(db)?;let rows=stmt.query_map([],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?))).map_err(db)?;
+  for row in rows{let (text,stored)=row.map_err(db)?;let def:GoalDefinition=serde_json::from_str(&text).map_err(|e|format!("goal ledger failclosed: corrupt definition: {e}"))?;if def.definition_hash!=stored{return Err("goal ledger failclosed: tampered definition embedded/column hash mismatch".into())}validate_definition(&def).map_err(|e|format!("goal ledger failclosed: invalid definition evidence: {e}"))?;}
+  {let mut st=conn.prepare("SELECT record_json,record_hash FROM goal_evidence").map_err(db)?;let rows=st.query_map([],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?))).map_err(db)?;for row in rows{let (js,stored)=row.map_err(db)?;let rec:EvidenceRecord=serde_json::from_str(&js).map_err(|e|format!("goal ledger failclosed: corrupt evidence record: {e}"))?;if rec.record_hash!=stored||rec.hash()?!=rec.record_hash{return Err("goal ledger failclosed: tampered evidence embedded/column/computed hash mismatch".into())}}}
+  {let mut st=conn.prepare("SELECT manifest_json,manifest_hash FROM goal_manifests").map_err(db)?;let rows=st.query_map([],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?))).map_err(db)?;for row in rows{let (js,stored)=row.map_err(db)?;let rec:EvidenceManifest=serde_json::from_str(&js).map_err(|e|format!("goal ledger failclosed: corrupt evidence manifest: {e}"))?;if rec.manifest_hash!=stored||rec.hash()?!=rec.manifest_hash{return Err("goal ledger failclosed: tampered evidence manifest embedded/column/computed hash mismatch".into())}}}
+  {let mut st=conn.prepare("SELECT report_json,report_hash FROM goal_reports").map_err(db)?;let rows=st.query_map([],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?))).map_err(db)?;for row in rows{let (js,stored)=row.map_err(db)?;let rec:EvaluationReport=serde_json::from_str(&js).map_err(|e|format!("goal ledger failclosed: corrupt report: {e}"))?;if rec.report_hash!=stored||rec.hash()?!=rec.report_hash{return Err("goal ledger failclosed: tampered evaluation report embedded/column/computed hash mismatch".into())}}}
+  {let mut st=conn.prepare("SELECT decision_json,decision_hash FROM goal_acceptances").map_err(db)?;let rows=st.query_map([],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?))).map_err(db)?;for row in rows{let (js,stored)=row.map_err(db)?;let rec:AcceptanceDecision=serde_json::from_str(&js).map_err(|e|format!("goal ledger failclosed: corrupt acceptance decision: {e}"))?;if rec.decision_hash!=stored||rec.hash()?!=rec.decision_hash{return Err("goal ledger failclosed: tampered acceptance decision embedded/column/computed hash mismatch".into())}}}
+  {let mut st=conn.prepare("SELECT invalidation_json,invalidation_hash FROM goal_invalidations").map_err(db)?;let rows=st.query_map([],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?))).map_err(db)?;for row in rows{let (js,stored)=row.map_err(db)?;let rec:AcceptanceInvalidation=serde_json::from_str(&js).map_err(|e|format!("goal ledger failclosed: corrupt invalidation: {e}"))?;if rec.invalidation_hash!=stored||rec.hash()?!=rec.invalidation_hash{return Err("goal ledger failclosed: tampered acceptance invalidation embedded/column/computed hash mismatch".into())}}}
+  let mut stmt=conn.prepare("SELECT event_json FROM goal_audit ORDER BY seq").map_err(db)?;let rows=stmt.query_map([],|r|r.get::<_,String>(0)).map_err(db)?;let mut expected_seq=1u64;let mut prev=GENESIS.to_owned();let mut events:Vec<GoalAuditEvent>=Vec::new();
+  for row in rows{let text=row.map_err(db)?;let ev:GoalAuditEvent=serde_json::from_str(&text).map_err(|e|format!("goal ledger failclosed: corrupt audit event: {e}"))?;if ev.seq!=expected_seq{return Err(format!("goal ledger failclosed: audit seq {} != expected {expected_seq}",ev.seq))}if ev.prev_hash!=prev{return Err(format!("goal ledger failclosed: audit prev hash mismatch at seq {}",ev.seq))}if ev.record_hash!=ev.compute_hash()?{return Err(format!("goal ledger failclosed: audit record hash mismatch at seq {}",ev.seq))}prev=ev.record_hash.clone();expected_seq+=1;events.push(ev);}
+  if events.len()>0{let stored:i64=conn.query_row("SELECT COUNT(*) FROM goal_audit",[],|r|r.get(0)).map_err(db)?;if stored as usize!=events.len(){return Err("goal ledger failclosed: audit count mismatch".into())}}
+  verify_states_commands(&conn,&events,operator)?;
+  Ok(())
+}
+
+fn count_rows(conn:&Connection,sql:&str)->Result<u64,String>{let n:i64=conn.query_row(sql,[],|r|r.get(0)).map_err(db)?;u64::try_from(n).map_err(|_| "goal ledger negative count".to_owned())}
+fn inspection_for(conn:&Connection)->Result<GoalLedgerInspection,String>{Ok(GoalLedgerInspection{schema_version:2,goals:count_rows(conn,"SELECT COUNT(DISTINCT goal_id) FROM goal_definitions")?,versions:count_rows(conn,"SELECT COUNT(*) FROM goal_definitions")?,evidence_records:count_rows(conn,"SELECT COUNT(*) FROM goal_evidence")?,manifests:count_rows(conn,"SELECT COUNT(*) FROM goal_manifests")?,reports:count_rows(conn,"SELECT COUNT(*) FROM goal_reports")?,acceptances:count_rows(conn,"SELECT COUNT(*) FROM goal_acceptances")?,invalidations:count_rows(conn,"SELECT COUNT(*) FROM goal_invalidations")?,state_records:count_rows(conn,"SELECT COUNT(*) FROM goal_states")?,commands:count_rows(conn,"SELECT COUNT(*) FROM goal_commands")?,audit_events:count_rows(conn,"SELECT COUNT(*) FROM goal_audit")?})}
+fn sqlite_uri_path(path:&Path)->Result<String,String>{let abs=std::path::absolute(path).map_err(db)?;let mut s=abs.to_string_lossy().replace('\\', "/");if !s.starts_with('/'){s.insert(0,'/');}let mut out=String::with_capacity(s.len()+32);for b in s.bytes(){if b.is_ascii_alphanumeric()||matches!(b,b'/'|b':'|b'-'|b'_'|b'.'|b'~'){out.push(b as char);}else{out.push_str(&format!("%{b:02X}"));}}Ok(out)}
+fn open_read_only_connection(path:&Path)->Result<Connection,String>{
+ let mut wal_name=path.file_name().map(|n|n.to_string_lossy().into_owned()).unwrap_or_else(||"goals".into());wal_name.push_str("-wal");let wal=path.with_file_name(wal_name);if wal.exists(){return Err("goal ledger failclosed: WAL sidecar present; read-only inspect requires a cleanly closed database with no active writer".into())}
+ let uri=format!("file://{}?mode=ro&immutable=1",sqlite_uri_path(path)?);let conn=Connection::open_with_flags(uri,OpenFlags::SQLITE_OPEN_READ_ONLY|OpenFlags::SQLITE_OPEN_URI|OpenFlags::SQLITE_OPEN_NO_MUTEX).map_err(db)?;conn.busy_timeout(Duration::from_millis(250)).map_err(db)?;Ok(conn)
+}
+/// Inspect/verify an existing GoalLedger strictly read-only. Opens SQLite with
+/// READ_ONLY (never creates a DB/WAL), takes no writer process lock, never
+/// auto-pauses active states and never runs recovery writes. Applies the same
+/// full hash/state/command/audit verification as GoalLedger::open and reads
+/// only counts; missing/malformed/unsupported/wrong-operator ledgers fail closed.
+pub fn inspect_goal_ledger_read_only(path:&Path,operator:&str)->Result<GoalLedgerInspection,String>{
+ if !token_ok(operator,256){return Err("goal ledger operator identity must be 1..=256 non-control bytes".into())}
+ let conn=open_read_only_connection(path)?;
+ let version:Option<String>=conn.query_row("SELECT value FROM goal_meta WHERE key='schema_version'",[],|r|r.get(0)).optional().map_err(db)?;if version.as_deref()!=Some(SCHEMA_VERSION){return Err("goal ledger failclosed: missing or unsupported schema_version".into())}
+ verify_connection(&conn,operator)?;inspection_for(&conn)
+}
+/// Read-only status: full verification plus the latest GoalStateRecord per
+/// (goal_id,version). Never auto-pauses or writes; returns only structural
+/// state metadata, not definitions/evidence/report payloads.
+pub fn read_goal_states_read_only(path:&Path,operator:&str)->Result<(GoalLedgerInspection,Vec<GoalStateRecord>),String>{
+ if !token_ok(operator,256){return Err("goal ledger operator identity must be 1..=256 non-control bytes".into())}
+ let conn=open_read_only_connection(path)?;
+ let version:Option<String>=conn.query_row("SELECT value FROM goal_meta WHERE key='schema_version'",[],|r|r.get(0)).optional().map_err(db)?;if version.as_deref()!=Some(SCHEMA_VERSION){return Err("goal ledger failclosed: missing or unsupported schema_version".into())}
+ verify_connection(&conn,operator)?;let inspection=inspection_for(&conn)?;
+ let mut stmt=conn.prepare("SELECT g.record_json FROM goal_states g INNER JOIN (SELECT goal_id,version,MAX(revision) AS mr FROM goal_states GROUP BY goal_id,version) m ON g.goal_id=m.goal_id AND g.version=m.version AND g.revision=m.mr ORDER BY g.goal_id,g.version").map_err(db)?;let rows=stmt.query_map([],|r|r.get::<_,String>(0)).map_err(db)?;let mut states=Vec::new();for row in rows{states.push(serde_json::from_str(&row.map_err(db)?).map_err(db)?);}Ok((inspection,states))
+}
+
 fn verify_states_commands(conn:&Connection,events:&[GoalAuditEvent],operator:&str)->Result<(),String>{
  let mut stmt=conn.prepare("SELECT command_id,request_hash,result_json,actor,action,request_json FROM goal_commands ORDER BY command_id").map_err(db)?;let rows=stmt.query_map([],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,String>(3)?,r.get::<_,String>(4)?,r.get::<_,String>(5)?))).map_err(db)?;
  let mut commands:std::collections::BTreeMap<String,(String,String)> = std::collections::BTreeMap::new();

@@ -7,6 +7,8 @@
 //! ```text
 //! hr-host --config <path> [--headless|--headed] [--panel-port N] [--self-test]
 //! hr-host --audit-journal-check <existing-path> [--audit-journal-max-bytes N]
+//! hr-host goals <apply|verify|status> --db <path> --operator <name> ...
+//! hr-host privacy <label-node|label-item|project-visible|show-projection> ...
 //! ```
 //!
 //! Exit codes: `0` normal stop, `1` runtime failure, `2` configuration error,
@@ -22,6 +24,9 @@
 //! Every component the process starts is torn down in reverse order when the
 //! process leaves, including the paths where assembly fails after the device
 //! is already running.
+
+#[path = "../goals_cli.rs"]
+mod goals_cli;
 
 use hyperreactor_kernel::{
     Handle, Rights,
@@ -102,7 +107,7 @@ const DEVICE_HELLO_SECONDS: u64 = 60;
 /// 30 seconds for that; killing it earlier would leave the browser behind.
 const DEVICE_SHUTDOWN_SECONDS: u64 = 45;
 
-const USAGE: &str = "usage: hr-host --config <path> [--headless|--headed] [--panel-port N] [--run-id ID] [--self-test]\n       hr-host --audit-journal-check <existing-path> [--audit-journal-max-bytes N]\n       hr-host audio-file <path> [--max-chunk-bytes N]";
+const USAGE: &str = "usage: hr-host --config <path> [--headless|--headed] [--panel-port N] [--run-id ID] [--self-test]\n       hr-host --audit-journal-check <existing-path> [--audit-journal-max-bytes N]\n       hr-host audio-file <path> [--max-chunk-bytes N]\n       hr-host goals <apply|verify|status> --db <path> --operator <name> ... (see hr-host goals --help)\n       hr-host privacy label-node <existing-archive.sqlite> <node> [--add security,privacy,health] [--remove ...]\n       hr-host privacy label-item <existing-archive.sqlite> <node> <zero-based-pos> [--add ...] [--remove ...]\n       hr-host privacy project-visible <existing-archive.sqlite> <source-node> --allowed none|security,privacy,health --marker <explicit-redaction-marker>\n       hr-host privacy show-projection <existing-archive.sqlite> <projection-node> --allowed none|security,privacy,health";
 
 /// The command line.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -124,6 +129,9 @@ struct Args {
     audit_journal_check: Option<PathBuf>,
     /// Optional configured-style cap for `--audit-journal-check` (1024..=64MiB).
     audit_journal_max_bytes: Option<u64>,
+    /// `hr-host privacy ...`: explicit host-only P05 operator commands; never
+    /// combined with Host/model/device/network startup.
+    privacy_cli: Option<Vec<String>>,
 
     /// `hr-host audio-file <path>`: read-only local WAV diagnostic using the
     /// public bounded `AudioFileStream`; never starts Host/model/device/network.
@@ -157,6 +165,13 @@ fn parse_args(argv: impl Iterator<Item = String>) -> Result<Option<Args>, String
                 other => return Err(format!("unknown argument `{other}` for audio-file")),
             }
         }
+        return Ok(Some(args));
+    }
+    if argv.peek().map(String::as_str) == Some("privacy") {
+        argv.next();
+        let rest: Vec<String> = argv.collect();
+        if rest.first().is_some_and(|arg| arg == "--help" || arg == "-h") { return Ok(None); }
+        args.privacy_cli = Some(rest);
         return Ok(Some(args));
     }
     while let Some(arg) = argv.next() {
@@ -1880,6 +1895,162 @@ fn check_audit_journal(path: &Path, requested_max: Option<u64>) -> i32 {
     }
 }
 
+/// Typed, path-free/payload-free operator diagnostic for the P05 CLI. Never
+/// echoes the archive path, node content, marker text, SQL or raw OS errors.
+fn privacy_cli_error(operation: &str, code: &str, message: &str) -> i32 {
+    let body = json!({"ok": false, "operation": operation, "error": {"code": code, "message": message}});
+    eprintln!("hr-host: privacy error {body}");
+    EXIT_CONFIG
+}
+
+/// Strict operator spelling: explicit category names (security/privacy/health),
+/// comma-separated union; `none` is accepted only where the option allows it.
+fn privacy_cli_classes(raw: &str, allow_none: bool) -> Result<hyperreactor_kernel::history::ContentClass, ()> {
+    use hyperreactor_kernel::history::ContentClass;
+    let parts: Vec<&str> = raw.split(',').collect();
+    if parts.is_empty() { return Err(()); }
+    if parts.len() == 1 && parts[0].trim().eq_ignore_ascii_case("none") {
+        return if allow_none { Ok(ContentClass::NONE) } else { Err(()) };
+    }
+    let mut mask = ContentClass::NONE;
+    for part in parts {
+        let name = part.trim();
+        let class = ContentClass::parse_name(name).ok_or(())?;
+        mask = mask | class;
+    }
+    Ok(mask)
+}
+
+fn privacy_cli_mask_flags(rest: &[String]) -> Result<(hyperreactor_kernel::history::ContentClass, hyperreactor_kernel::history::ContentClass), ()> {
+    use hyperreactor_kernel::history::ContentClass;
+    let mut add: Option<ContentClass> = None;
+    let mut remove: Option<ContentClass> = None;
+    let mut index = 0usize;
+    while index < rest.len() {
+        let flag = rest[index].as_str();
+        let value = rest.get(index + 1).ok_or(())?;
+        let parsed = privacy_cli_classes(value, true)?;
+        match flag {
+            "--add" if add.is_none() => add = Some(parsed),
+            "--remove" if remove.is_none() => remove = Some(parsed),
+            _ => return Err(()),
+        }
+        index += 2;
+    }
+    let add = add.unwrap_or(ContentClass::NONE);
+    let remove = remove.unwrap_or(ContentClass::NONE);
+    if add.bits() == 0 && remove.bits() == 0 { return Err(()); }
+    Ok((add, remove))
+}
+
+fn privacy_cli_open(path: &str) -> Option<hyperreactor_kernel::history::Archive> {
+    // Management targets an existing local archive only. Never create a new DB.
+    let p = Path::new(path);
+    if path.trim().is_empty() { return None; }
+    let meta = std::fs::metadata(p).ok()?;
+    if !meta.is_file() || meta.len() == 0 { return None; }
+    hyperreactor_kernel::history::Archive::open(p).ok()
+}
+
+fn privacy_cli_history_code(operation: &str, error: hyperreactor_kernel::history::Error) -> i32 {
+    use hyperreactor_kernel::history::Error as E;
+    match error {
+        E::Invalid => privacy_cli_error(operation, "invalid_or_unlabeled", "archive refused: invalid node/view, unlabeled view, incomplete item labels, or node union not covered"),
+        E::Protected => privacy_cli_error(operation, "protected", "archive refused: protected item/authority; explicit host-only policy did not allow this operation"),
+        E::Unpaired => privacy_cli_error(operation, "unpaired", "archive refused: tool call/result pairing invalid"),
+        E::Limit => privacy_cli_error(operation, "limit", "archive refused: operation exceeds an archive limit"),
+        E::Denied => privacy_cli_error(operation, "denied", "archive refused: caller lacks the required permission"),
+        _ => privacy_cli_error(operation, "archive_error", "archive storage failed closed; no success summary was produced"),
+    }
+}
+
+/// Formal operator P05 surface. Explicit commands only: node/item labels and
+/// conservative visible projection are written through the existing host-only
+/// Archive APIs under Principal::host(); no classifier, implicit label, ACL
+/// override, raw source readback or model guess is performed here. The only
+/// content-returning command is show-projection, restricted to a node proven
+/// by durable projection audit + metadata and an explicit allowed-class mask.
+fn run_privacy_cli(tokens: &[String]) -> i32 {
+    use hyperreactor_kernel::history::{ContentClass, Principal};
+    let operation = tokens.first().map(String::as_str).unwrap_or("privacy");
+    let archive_path = tokens.get(1).map(String::as_str);
+    let node_text = tokens.get(2).map(String::as_str);
+    let rest = if tokens.len() > 3 { &tokens[3..] } else { &[] };
+    let host = Principal::host();
+    match operation {
+        "label-node" => {
+            let Some(path) = archive_path else { return privacy_cli_error(operation, "invalid_argument", "label-node needs an existing archive path and node id; no Host was started"); };
+            let Some(node) = node_text.and_then(|s| s.parse::<i64>().ok()).filter(|n| *n > 0) else { return privacy_cli_error(operation, "invalid_argument", "node must be a positive decimal id"); };
+            let Ok((add, remove)) = privacy_cli_mask_flags(rest) else { return privacy_cli_error(operation, "invalid_argument", "label-node requires explicit --add and/or --remove security|privacy|health|none (at least one non-none category)"); };
+            let Some(mut db) = privacy_cli_open(path) else { return privacy_cli_error(operation, "archive_unavailable", "existing non-empty archive file could not be opened; nothing was created"); };
+            let before = match db.node(node) { Ok(Some(info)) => info, Ok(None) => return privacy_cli_error(operation, "node_not_found", "archive has no such node"), Err(e) => return privacy_cli_history_code(operation, e) };
+            if let Err(e) = db.label_content(&host, node, add, remove) { return privacy_cli_history_code(operation, e); }
+            let after = match db.node(node) { Ok(Some(info)) => info, Ok(None) => return privacy_cli_error(operation, "archive_error", "labeled node metadata disappeared"), Err(e) => return privacy_cli_history_code(operation, e) };
+            println!("hr-host: privacy {}", json!({"ok": true, "operation": "label-node", "node": node, "before": before.content_classes.names(), "added": add.names(), "removed": remove.names(), "after": after.content_classes.names()}));
+            EXIT_OK
+        }
+        "label-item" => {
+            let Some(path) = archive_path else { return privacy_cli_error(operation, "invalid_argument", "label-item needs archive, node and zero-based position; no Host was started"); };
+            let Some(node) = node_text.and_then(|s| s.parse::<i64>().ok()).filter(|n| *n > 0) else { return privacy_cli_error(operation, "invalid_argument", "node must be a positive decimal id"); };
+            let Some(pos) = tokens.get(3).and_then(|s| s.parse::<usize>().ok()) else { return privacy_cli_error(operation, "invalid_argument", "item position must be a zero-based nonnegative decimal integer"); };
+            let rest = if tokens.len() > 4 { &tokens[4..] } else { &[] };
+            let Ok((add, remove)) = privacy_cli_mask_flags(rest) else { return privacy_cli_error(operation, "invalid_argument", "label-item requires explicit --add and/or --remove security|privacy|health|none (at least one non-none category)"); };
+            let Some(mut db) = privacy_cli_open(path) else { return privacy_cli_error(operation, "archive_unavailable", "existing non-empty archive file could not be opened; nothing was created"); };
+            let audit = match db.label_item(&host, node, pos, add, remove) { Ok(a) => a, Err(e) => return privacy_cli_history_code(operation, e) };
+            println!("hr-host: privacy {}", json!({"ok": true, "operation": "label-item", "node": audit.node, "pos": audit.pos, "before": audit.before.names(), "added": audit.added.names(), "removed": audit.removed.names(), "after": audit.after.names()}));
+            EXIT_OK
+        }
+        "project-visible" => {
+            let Some(path) = archive_path else { return privacy_cli_error(operation, "invalid_argument", "project-visible needs archive and source node; no Host was started"); };
+            let Some(source) = node_text.and_then(|s| s.parse::<i64>().ok()).filter(|n| *n > 0) else { return privacy_cli_error(operation, "invalid_argument", "source node must be a positive decimal id"); };
+            let mut allowed: Option<ContentClass> = None; let mut marker: Option<String> = None; let mut i = 0usize;
+            while i < rest.len() {
+                let value = match rest.get(i + 1) { Some(v) => v, None => return privacy_cli_error(operation, "invalid_argument", "project-visible needs explicit --allowed and --marker values") };
+                match rest[i].as_str() {
+                    "--allowed" if allowed.is_none() => allowed = match privacy_cli_classes(value, true) { Ok(v) => Some(v), Err(()) => return privacy_cli_error(operation, "invalid_argument", "--allowed accepts none or a comma-separated list of security, privacy, health") },
+                    "--marker" if marker.is_none() => { if value.is_empty() || value.len() > 1024 { return privacy_cli_error(operation, "invalid_argument", "--marker must be explicit, nonempty and at most 1024 UTF-8 bytes"); } marker = Some(value.clone()); },
+                    _ => return privacy_cli_error(operation, "invalid_argument", "project-visible accepts only one --allowed and one --marker"),
+                }
+                i += 2;
+            }
+            let (Some(allowed), Some(marker)) = (allowed, marker) else { return privacy_cli_error(operation, "invalid_argument", "project-visible requires explicit --allowed and --marker; no implicit public projection is made"); };
+            let Some(mut db) = privacy_cli_open(path) else { return privacy_cli_error(operation, "archive_unavailable", "existing non-empty archive file could not be opened; nothing was created"); };
+            let before = match db.node(source) { Ok(Some(info)) => info, Ok(None) => return privacy_cli_error(operation, "node_not_found", "archive has no such source node"), Err(e) => return privacy_cli_history_code(operation, e) };
+            let projection = match db.project_visible(&host, source, allowed, &marker) { Ok(id) => id, Err(e) => return privacy_cli_history_code(operation, e) };
+            let after = match db.node(projection) { Ok(Some(info)) => info, Ok(None) => return privacy_cli_error(operation, "archive_error", "projection metadata unreadable after commit"), Err(e) => return privacy_cli_history_code(operation, e) };
+            // Deliberately no source items, marker text, or projection body in this summary.
+            println!("hr-host: privacy {}", json!({"ok": true, "operation": "project-visible", "source": source, "projection": projection, "allowed": allowed.names(), "source_content_classes": before.content_classes.names(), "projection_content_classes": after.content_classes.names(), "projection_clearance": after.clearance, "projection_parent": after.parent}));
+            EXIT_OK
+        }
+        "show-projection" => {
+            let Some(path) = archive_path else { return privacy_cli_error(operation, "invalid_argument", "show-projection needs archive and projection node; no Host was started"); };
+            let Some(node) = node_text.and_then(|s| s.parse::<i64>().ok()).filter(|n| *n > 0) else { return privacy_cli_error(operation, "invalid_argument", "projection node must be a positive decimal id"); };
+            let mut allowed: Option<ContentClass> = None; let mut i = 0usize;
+            while i < rest.len() {
+                let value = match rest.get(i + 1) { Some(v) => v, None => return privacy_cli_error(operation, "invalid_argument", "show-projection needs explicit --allowed") };
+                match rest[i].as_str() {
+                    "--allowed" if allowed.is_none() => allowed = match privacy_cli_classes(value, true) { Ok(v) => Some(v), Err(()) => return privacy_cli_error(operation, "invalid_argument", "--allowed accepts none or a comma-separated list of security, privacy, health") },
+                    _ => return privacy_cli_error(operation, "invalid_argument", "show-projection accepts only one explicit --allowed"),
+                }
+                i += 2;
+            }
+            let Some(allowed) = allowed else { return privacy_cli_error(operation, "invalid_argument", "show-projection requires explicit --allowed; no implicit class access is granted") };
+            let Some(db) = privacy_cli_open(path) else { return privacy_cli_error(operation, "archive_unavailable", "existing non-empty archive file could not be opened; nothing was created"); };
+            let info = match db.node(node) { Ok(Some(info)) => info, Ok(None) => return privacy_cli_error(operation, "node_not_found", "archive has no such node"), Err(e) => return privacy_cli_history_code(operation, e) };
+            let audits = match db.content_label_audit() { Ok(a) => a, Err(e) => return privacy_cli_history_code(operation, e) };
+            let proven = info.parent.is_none() && info.edited_from.is_some() && info.clearance == 0 && audits.iter().any(|a| a.node == node && a.kind == "projection" && a.actor == host.id() && a.after == info.content_classes);
+            if !proven { return privacy_cli_error(operation, "not_projection", "show-projection only reads nodes proven by durable host projection audit and root metadata"); }
+            if info.content_classes.bits() & !allowed.bits() != 0 { return privacy_cli_error(operation, "class_not_allowed", "--allowed does not cover the projection's retained content classes; no content was printed"); }
+            let point = match db.load(node) { Ok(p) => p, Err(e) => return privacy_cli_history_code(operation, e) };
+            let items: Vec<Value> = point.items().map(|item| (*item).clone()).collect();
+            // Intentionally the only content output: a verified explicit host projection filtered by operator --allowed. No source body/audit text/raw metadata is printed.
+            println!("hr-host: privacy {}", json!({"ok": true, "operation": "show-projection", "node": node, "allowed": allowed.names(), "content_classes": info.content_classes.names(), "items": items}));
+            EXIT_OK
+        }
+        _ => privacy_cli_error("privacy", "invalid_argument", "privacy requires an explicit operation: label-node, label-item, project-visible, or show-projection; no Host was started"),
+    }
+}
+
 fn run(args: Args) -> i32 {
     if let Some(journal_path) = args.audit_journal_check.as_deref() {
         let mixed = args.config.is_some() || args.headless.is_some() || args.panel_port.is_some() || args.run_id.is_some() || args.self_test || args.recovery_check || args.recovery_resume;
@@ -2581,6 +2752,9 @@ fn run_audio_file_diagnostic(path: &Path, max_chunk_bytes: usize) -> i32 {
 
 fn main() -> ExitCode {
     let raw: Vec<String> = std::env::args().skip(1).collect();
+    if raw.first().map(String::as_str) == Some("goals") {
+        return ExitCode::from(goals_cli::run(&raw[1..]) as u8);
+    }
     let audit_journal_cli = raw.iter().any(|arg| arg == "--audit-journal-check" || arg == "--audit-journal-max-bytes");
     let args = match parse_args(raw.into_iter()) {
         Ok(Some(args)) => args,
@@ -2596,6 +2770,9 @@ fn main() -> ExitCode {
             return ExitCode::from(EXIT_CONFIG as u8);
         }
     };
+    if let Some(tokens) = args.privacy_cli.as_deref() {
+        return ExitCode::from(run_privacy_cli(tokens) as u8);
+    }
     if let Some(path) = args.audio_file.as_deref() {
         let bound = args
             .audio_max_chunk_bytes
