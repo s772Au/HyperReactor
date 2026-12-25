@@ -5462,4 +5462,3 @@ fn input_block_max_age_ms_rejects_stale_delivered_frames_and_accepts_fresh_ones(
         "the abort names the missing observation: {aborted:?}"
     );
 }
-
