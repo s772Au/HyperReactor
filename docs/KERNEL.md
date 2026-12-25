@@ -285,7 +285,8 @@
 - 成功锚定/派生的模型子实例：Harness 对继承前缀的归档节点给只读节点授权，Host 对动态实例后续 authored/裁剪前缀节点补只读节点授权（不向动态实例授予继承分支 Edit，保持只读锚定语义）；子实例自身 clearance/classes 仍是默认 0/NONE，带标签节点继续拒绝，宿主须显式赋权。
 - 模型 `tg get`/`set`/`new` 永远看不见或写入宿主字段 `clearance`/`content_classes`；它们在 HostConfig 计划阶段进入 `PlannedTrigger`（`triggers[].clearance`, `triggers[].content_classes`），不进入 TriggerConfig，因此不在可编辑版本/模型配置里。`new`/`copy`/`reincarnate` 得到的子句柄默认 clearance 0/classes NONE（失败关闭），宿主可显式 set 赋权。
 - 续轮/锚定派生/预算 `rewind_gate` 裁剪新根/显式编辑/压缩保存的节点由 `History::publish`/`save_batch` 继承 parent 与 `edited_from` 工作来源链全部类别并集（clearance 取最大）；trimmed root 的 provenance 在首次保存时生效并传给同批及后续子提交，替换文本不能洗白。旧 `label` 只改 clearance/creator；类别只能宿主 `label_content` 显式重标并写审计。`project_context`/`ArchiveHost::project` 是已清理的宿主独立自包含投影（classes=0、clearance=0、parent=NULL、edited_from=source），原节点不变。
-- 未闭：节点内 item 级自动混合脱敏、legacy browser 的正式类别配置、自动摘要/脱敏器、新子实例凭证隐式继承。详见 `docs/CONTEXT-ACL.md` §10 与 `docs/ARCHIVE-HOST.md` §15。
+- PHASE48 item 级首片（仅宿主 API，不暴露 tg/config）：`Archive::label_item` 显式标记 leaf 视图的逻辑 item 类别并单调抬高节点 union；`project_visible` 仅保留 label 为 allowed 子集的项并生成新公共投影节点，未标注/行缺失 fail closed；编辑/字段编辑/压缩/续轮继承 item 标签，节点级 union 与模型请求门禁不变。详见 `docs/CONTEXT-ACL.md` PHASE48 节与 `docs/ARCHIVE-HOST.md` §15.4。
+- 未闭：节点内自动混合字符串脱敏/分类器、legacy browser 正式类别配置、自动摘要、新子实例凭证隐式继承、Host checkpoint/recovery 对新增 item-label archive 表的序列化。详见 `docs/CONTEXT-ACL.md` PHASE48 节与 `docs/ARCHIVE-HOST.md` §15.4。
 
 
 ## Durable checkpoint snapshot/restore (P08)

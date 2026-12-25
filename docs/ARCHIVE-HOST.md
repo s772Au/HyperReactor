@@ -634,7 +634,7 @@ pub fn ArchiveHost::grant(&mut self, issuer: &Principal, holder: &str, verb: Ver
 
 ### 15.4 未闭
 
-- 节点内 item 级自动混合脱敏未闭（必须宿主投影/拆节点重标）。
+- 节点内 item 级自动混合脱敏：PHASE48 首版新增宿主显式 per-item 类别标签（`label_item`/`item_content_labels`，仅 leaf 视图、节点 union 下界不降）、`item_labeled` 标记与审计、Edit/压缩/续轮继承、host-only `project_visible`（只保留 label⊆allowed 的 item，其余非保护项替换为宿主 marker，新自包含节点 union=保留 label，低权只能读该投影；未标注或无完整行 fail closed）。仍**未做**自动 PII/health 分类、自动混合字符串部分脱敏、逐项 clearance、对所有历史有子节点视图的追溯标注，以及 Host checkpoint/recovery 对该新增 archive 表的打包/恢复；仅供宿主/Ring1 精修层显式调用，不是模型 tg/config 表面。原节点级 union 与 §10/§15 强制读取全部保持不变。
 - 旧浏览器桥 `browser.rs` legacy `edit` 只改宿主 `load_for`，无正式 HostConfig 身份/类别配置，整体按可信宿主边界。
 - 新模型子实例默认无凭证，不继承宿主集合；宿主须调用 `set_content_classes`/`set_clearance` 显式赋权。锚定成功时子实例获得继承前缀节点的只读节点授权，Host 也对其后续 authored/裁剪前缀节点补只读节点授权（绝不给继承分支 Edit）；标签过滤仍按子实例自身默认 NONE 凭证执行，带标签节点保持隐藏。
 - 未新增自动摘要/自动脱敏器；只具备显式编辑/投影与继承。

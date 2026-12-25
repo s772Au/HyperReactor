@@ -2103,6 +2103,49 @@ impl Host {
         Ok(audit)
     }
 
+    /// Host-only explicit item label on a leaf archived node view, with an
+    /// audited union raise of the node's content_classes. No model tg command
+    /// and no classifier can call this.
+    #[cfg(feature = "sqlite")]
+    pub fn label_item(
+        &mut self,
+        node: i64,
+        pos: usize,
+        add: crate::content_class::ContentClass,
+        remove: crate::content_class::ContentClass,
+    ) -> Result<crate::history::ItemLabelAudit, crate::archive_host::Error> {
+        let who = crate::history::Principal::host();
+        let audit = self.archive.label_item(&who, node, pos, add, remove)?;
+        self.bus.emit(
+            self.now,
+            EventKind::Other("content.item.labels.changed".to_owned()),
+            None,
+            None,
+            json!({
+                "node": node,
+                "pos": pos,
+                "before": audit.before.names(),
+                "added": audit.added.names(),
+                "removed": audit.removed.names(),
+                "after": audit.after.names(),
+                "actor": audit.actor,
+            }),
+        );
+        Ok(audit)
+    }
+
+    /// Host-only item-aware projection helper. The host explicitly supplies
+    /// the allowed class mask and marker; no automatic classification occurs.
+    #[cfg(feature = "sqlite")]
+    pub fn project_visible(
+        &mut self,
+        source: i64,
+        allowed: crate::content_class::ContentClass,
+        redaction_marker: &str,
+    ) -> Result<i64, crate::archive_host::Error> {
+        self.archive.project_visible(source, allowed, redaction_marker)
+    }
+
     /// Issue one configured root grant through the production path used by
     /// `hr-host` (`triggers[].root_grants`): the Harness records the contract
     /// permission, and a `read`/`get` grant also gives the holder archive

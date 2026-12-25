@@ -83,6 +83,40 @@ pub fn edit_text(text: &str, ops: &[Op]) -> Result<String> {
     .into_iter()
     .collect())
 }
+/// The union of explicit item labels on a node view. Missing rows mean zero.
+fn item_label_union(db: &Connection, node: i64) -> Result<i64> {
+    let mut stmt = db.prepare("SELECT content_classes FROM item_content_labels WHERE node=?")?;
+    let mut rows = stmt.query([node])?;
+    let mut union = 0i64;
+    while let Some(row) = rows.next()? {
+        union |= row.get::<_, i64>(0)?;
+    }
+    Ok(union)
+}
+/// Compute inherited labels for item-level `Keep`/`Delete`/`Edit`. Kept items
+/// keep their label; a replacement inherits the union of every original item
+/// it consumed (so editing text or deleting the visible part cannot wash it).
+fn splice_item_labels(src: &[ContentClass], ops: &[Op]) -> Result<Vec<ContentClass>> {
+    let mut rest = src;
+    let mut out = Vec::new();
+    for op in ops {
+        let n = match op { Op::Keep(n) | Op::Delete(n) | Op::Edit(n, _) => *n };
+        if n == 0 || n > rest.len() { return Err(Error::Invalid); }
+        let (part, tail) = rest.split_at(n);
+        match op {
+            Op::Keep(_) => out.extend_from_slice(part),
+            Op::Delete(_) => {}
+            Op::Edit(_, _) => {
+                let mut union = ContentClass::NONE;
+                for label in part { union = union | *label; }
+                out.push(union);
+            }
+        }
+        rest = tail;
+    }
+    out.extend_from_slice(rest);
+    Ok(out)
+}
 
 pub use crate::content_class::ContentClass;
 
@@ -256,6 +290,7 @@ CREATE TABLE IF NOT EXISTS checkpoints(
  run TEXT, trigger_id TEXT, turn_no INTEGER, ring INTEGER,
  creator TEXT, clearance INTEGER NOT NULL DEFAULT 0,
  content_classes INTEGER NOT NULL DEFAULT 0,
+ item_labeled INTEGER NOT NULL DEFAULT 0,
  created INTEGER NOT NULL DEFAULT(unixepoch()),
  CHECK(parent IS NULL OR edited_from IS NULL)
 );
@@ -316,6 +351,29 @@ CREATE TABLE IF NOT EXISTS content_label_audit(
  at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS content_label_audit_node ON content_label_audit(node);
+-- P05 item-level first slice (additive, host-only): explicit category labels on
+-- logical item positions of a leaf checkpoint view, with monotonic node-union
+-- propagation and an audit row per host change. Old binaries ignore these
+-- tables; rollback keeps the node-level content_classes union intact.
+CREATE TABLE IF NOT EXISTS item_content_labels(
+ node INTEGER NOT NULL REFERENCES checkpoints,
+ pos INTEGER NOT NULL,
+ content_classes INTEGER NOT NULL DEFAULT 0,
+ PRIMARY KEY(node,pos)
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS item_content_label_audit(
+ id INTEGER PRIMARY KEY,
+ node INTEGER NOT NULL REFERENCES checkpoints,
+ pos INTEGER NOT NULL,
+ before_mask INTEGER NOT NULL,
+ added_mask INTEGER NOT NULL,
+ removed_mask INTEGER NOT NULL,
+ after_mask INTEGER NOT NULL,
+ actor TEXT NOT NULL,
+ kind TEXT NOT NULL,
+ at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS item_content_label_audit_node ON item_content_label_audit(node);
 "#;
 
 /// Add the label columns to an archive written before they existed. Existing
@@ -331,6 +389,7 @@ fn migrate(db: &Connection) -> Result<()> {
         ("creator", "TEXT"),
         ("clearance", "INTEGER NOT NULL DEFAULT 0"),
         ("content_classes", "INTEGER NOT NULL DEFAULT 0"),
+        ("item_labeled", "INTEGER NOT NULL DEFAULT 0"),
         ("edited_into", "INTEGER REFERENCES checkpoints"),
     ] {
         if !columns.contains(name) {
@@ -1283,14 +1342,16 @@ impl Archive {
             // a cut root nor a first continuation can be lowered.
             let mut inherited_classes: i64 = 0;
             let mut inherited_clearance: i64 = 0;
+            let mut inherited_item_labeled: i64 = 0;
             if let Some(id) = parent {
-                let (classes, clearance): (i64, i64) = tx.query_row(
-                    "SELECT content_classes,clearance FROM checkpoints WHERE id=?",
+                let (classes, clearance, item_labeled): (i64, i64, i64) = tx.query_row(
+                    "SELECT content_classes,clearance,item_labeled FROM checkpoints WHERE id=?",
                     [id],
-                    |r| Ok((r.get(0)?, r.get(1)?)),
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
                 )?;
                 inherited_classes |= classes;
                 inherited_clearance = inherited_clearance.max(clearance);
+                inherited_item_labeled = item_labeled;
             }
             for p in &path {
                 if let Some(provenance) = *p
@@ -1316,10 +1377,38 @@ impl Archive {
                     ),
                     None => (None, None, None, None),
                 };
-                tx.execute("INSERT INTO checkpoints(parent,catalog,run,trigger_id,turn_no,ring,clearance,content_classes) VALUES(?,?,?,?,?,?,?,?)",params![parent,catalog,run,trigger,turn,ring,inherited_clearance,inherited_classes])?;
+                tx.execute("INSERT INTO checkpoints(parent,catalog,run,trigger_id,turn_no,ring,clearance,content_classes,item_labeled) VALUES(?,?,?,?,?,?,?,?,?)",params![parent,catalog,run,trigger,turn,ring,inherited_clearance,inherited_classes,inherited_item_labeled])?;
                 let id = tx.last_insert_rowid();
                 top = top.max(id);
                 segment_memo(&tx, id, &p.delta, &mut memo)?;
+                // Continuations copy the explicit item-label rows (including
+                // zero/public rows) from their parent view. The marker travels
+                // too; if rows were lost on rollback the view fails closed.
+                if let Some(pid) = parent {
+                    let inherited_rows: Vec<(i64, i64)> = {
+                        let mut stmt = tx.prepare("SELECT pos,content_classes FROM item_content_labels WHERE node=?")?;
+                        let rows = stmt.query_map([pid], |r| Ok((r.get(0)?, r.get(1)?)))?;
+                        rows.collect::<rusqlite::Result<_>>()?
+                    };
+                    let inherited_len = i64::try_from(inherited_rows.len()).map_err(|_| Error::Limit)?;
+                    for (pos, classes) in inherited_rows {
+                        tx.execute(
+                            "INSERT INTO item_content_labels(node,pos,content_classes) VALUES(?,?,?)",
+                            params![id, pos, classes],
+                        )?;
+                    }
+                    // New delta items appended by this commit are public by default
+                    // but still get explicit zero rows so every logical position of
+                    // the marked child view is present for future projections.
+                    if inherited_item_labeled != 0 {
+                        for offset in 0..p.delta.len() {
+                            tx.execute(
+                                "INSERT INTO item_content_labels(node,pos,content_classes) VALUES(?,?,0)",
+                                params![id, inherited_len + i64::try_from(offset).map_err(|_| Error::Limit)?],
+                            )?;
+                        }
+                    }
+                }
                 staged.insert(Arc::as_ptr(p), id);
                 stamps.push((p, id));
                 parent = Some(id);
@@ -1422,7 +1511,9 @@ impl Archive {
                 Err(s) => json!({"role":"user","content":s}),
             })
             .collect();
-        self.publish(id, into, &items, who, &authority, "items", None, None, ops, None)
+        let src_labels = self.item_label_vector(id, src.len())?;
+        let labels = splice_item_labels(&src_labels, ops)?;
+        self.publish(id, into, &items, who, &authority, "items", None, None, ops, None, Some(&labels))
     }
 
     pub fn edit_field_as(
@@ -1437,6 +1528,7 @@ impl Archive {
         let authority = self.authorize(who, id, into)?;
         let p = self.load_for(who, id)?;
         let mut items: Vec<_> = p.items().cloned().collect();
+        let labels = self.item_label_vector(id, items.len())?;
         let item = items.get_mut(pos).ok_or(Error::Invalid)?;
         if !matches!(item["role"].as_str(), Some("user" | "assistant")) {
             return Err(Error::Protected);
@@ -1477,6 +1569,7 @@ impl Archive {
             part,
             ops,
             None,
+            Some(&labels),
         )
     }
 
@@ -1509,7 +1602,60 @@ impl Archive {
                 Err(s) => json!({"role":"user","content":s}),
             })
             .collect();
-        self.publish(id, None, &items, who, &authority, "items", None, None, ops, Some(ContentClass::NONE.bits()))
+        // A host-explicit project_context is a trusted sanitized fork: its
+        // supplied ops/markers are the authority, so item labels are explicitly
+        // cleared to public on the projection (source labels remain untouched).
+        let cleared = vec![ContentClass::NONE; items.len()];
+        self.publish(id, None, &items, who, &authority, "items", None, None, ops, Some(ContentClass::NONE.bits()), Some(&cleared))
+    }
+
+    /// Host-only item-aware public projection. Requires explicit per-item labels
+    /// on the source view (`item_labeled=1`, every logical position present);
+    /// keeps items whose label is a subset of `allowed`, replaces every other
+    /// non-protected item with `redaction_marker`, and publishes a new
+    /// self-contained node whose content_classes is the union of the *kept* item
+    /// labels and whose clearance is 0. Nothing is auto-classified: an
+    /// unlabeled or rollback-damaged view fails closed instead of copying raw
+    /// items as public. Source bytes, labels and head are untouched.
+    pub fn project_visible(
+        &mut self,
+        who: &Principal,
+        id: i64,
+        allowed: ContentClass,
+        redaction_marker: &str,
+    ) -> Result<i64> {
+        if !who.is_host() { return Err(Error::Protected); }
+        let authority = self.authorize(who, id, None)?;
+        let p = self.load_for(who, id)?;
+        let src: Vec<_> = p.items().collect();
+        let labels = self.item_label_vector(id, src.len())?;
+        let labeled: i64 = self.db.query_row(
+            "SELECT item_labeled FROM checkpoints WHERE id=?", [id], |r| r.get(0),
+        ).optional()?.ok_or(Error::Invalid)?;
+        if labeled == 0 {
+            return Err(Error::Invalid);
+        }
+        let mut items = Vec::with_capacity(src.len());
+        let mut out_labels = Vec::with_capacity(src.len());
+        let mut union = ContentClass::NONE;
+        for (item, label) in src.iter().zip(labels) {
+            if (label.bits() & !allowed.bits()) == 0 {
+                items.push((*item).clone());
+                out_labels.push(label);
+                union = union | label;
+            } else {
+                if matches!(item["role"].as_str(), Some("system" | "developer")) {
+                    return Err(Error::Protected);
+                }
+                items.push(json!({"role":"user","content":redaction_marker}));
+                out_labels.push(ContentClass::NONE);
+            }
+        }
+        validate_pairs(&items)?;
+        self.publish(
+            id, None, &items, who, &authority, "visible_items", None, None, &[],
+            Some(union.bits()), Some(&out_labels),
+        )
     }
 }
 
@@ -1744,8 +1890,14 @@ impl Archive {
         part: Option<usize>,
         ops: &[Op],
         classes_override: Option<u16>,
+        item_labels: Option<&[ContentClass]>,
     ) -> Result<i64> {
         validate_pairs(items)?;
+        if let Some(labels) = item_labels
+            && labels.len() != items.len()
+        {
+            return Err(Error::Invalid);
+        }
         let (_, edited_from, _, _) = self.node_row(id)?;
         let target = self.branch_of(into.unwrap_or(id))?;
         // The result republishes every source item, so it inherits the
@@ -1770,7 +1922,14 @@ impl Archive {
                 |r| r.get::<_, i64>(0),
             )?;
         }
-        let content_classes = classes_override.map(i64::from).unwrap_or(inherited_classes);
+        let label_union = match item_labels {
+            Some(labels) => labels.iter().fold(ContentClass::NONE, |acc, label| acc | *label),
+            None => ContentClass::NONE,
+        };
+        let content_classes = classes_override
+            .map(i64::from)
+            .unwrap_or(inherited_classes | i64::from(label_union.bits()));
+        let item_labeled = i64::from(item_labels.is_some());
         let at = (self.clock)();
         let text = self.authority_text(authority)?;
         let ops = serde_json::to_string(ops)?;
@@ -1784,12 +1943,20 @@ impl Archive {
             .map_err(|_| Error::Limit)?;
         let tx = self.db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         tx.execute(
-            "INSERT INTO checkpoints(edited_from,edited_into,catalog,run,trigger_id,turn_no,ring,creator,clearance,content_classes)
-             SELECT ?1,?2,catalog,run,trigger_id,turn_no,ring,?3,?4,?5 FROM checkpoints WHERE id=?1",
-            params![id, target, who.id, clearance, content_classes],
+            "INSERT INTO checkpoints(edited_from,edited_into,catalog,run,trigger_id,turn_no,ring,creator,clearance,content_classes,item_labeled)
+             SELECT ?1,?2,catalog,run,trigger_id,turn_no,ring,?3,?4,?5,?6 FROM checkpoints WHERE id=?1",
+            params![id, target, who.id, clearance, content_classes, item_labeled],
         )?;
         let child = tx.last_insert_rowid();
         segment(&tx, child, items)?;
+        if let Some(labels) = item_labels {
+            for (pos, label) in labels.iter().enumerate() {
+                tx.execute(
+                    "INSERT INTO item_content_labels(node,pos,content_classes) VALUES(?,?,?)",
+                    params![child, i64::try_from(pos).map_err(|_| Error::Limit)?, i64::from(label.bits())],
+                )?;
+            }
+        }
         tx.execute(
             "INSERT INTO edit_index(node,source,target,kind,pos,part,ops,actor,authority,edit_grant,read_grant,write_grant,at)
              VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
@@ -2020,9 +2187,14 @@ impl Archive {
             })
             .optional()?
             .ok_or(Error::Invalid)?;
-        let after = i64::from(((before as u16) | add.bits()) & !remove.bits());
+        let requested = i64::from(((before as u16) | add.bits()) & !remove.bits());
         let at = (self.clock)();
         let tx = self.db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        // Explicit per-item labels are a lower bound of the node union. A host
+        // cannot lower a node below a category still carried by one of its
+        // items; it must first clear that item label and then relabel the node.
+        let item_required = item_label_union(&tx, id)?;
+        let after = requested | item_required;
         tx.execute(
             "UPDATE checkpoints SET content_classes=?1 WHERE id=?2",
             params![after, id],
@@ -2057,6 +2229,146 @@ impl Archive {
             })
         })?;
         rows.collect::<rusqlite::Result<Vec<_>>>().map_err(Into::into)
+    }
+
+    /// Host-only explicit per-item category label. `pos` indexes the logical
+    /// items of the reconstructed node view. The node must be a leaf (no
+    /// descendants that would already have copied unlabeled items); otherwise
+    /// the call is refused. Adding a bit monotonically raises the node union;
+    /// removing an item bit never lowers that union automatically. Every call
+    /// writes an `item_content_label_audit` row in the same transaction.
+    pub fn label_item(
+        &mut self,
+        who: &Principal,
+        node: i64,
+        pos: usize,
+        add: ContentClass,
+        remove: ContentClass,
+    ) -> Result<ItemLabelAudit> {
+        if !who.is_host() { return Err(Error::Protected); }
+        let item_count = self.load(node)?.items().count();
+        if pos >= item_count { return Err(Error::Invalid); }
+        let at = (self.clock)();
+        let tx = self.db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let descendant: Option<i64> = tx.query_row(
+            "SELECT 1 FROM checkpoints WHERE parent=?1 OR edited_from=?1 OR edited_into=?1 LIMIT 1",
+            [node], |r| r.get(0),
+        ).optional()?;
+        if descendant.is_some() { return Err(Error::Invalid); }
+        // First explicit label on this view initializes every logical item as
+        // public (zero) so a future rollback/lost table is detectable: marker
+        // item_labeled=1 with missing rows fails closed instead of treating all
+        // items as public.
+        let labeled: i64 = tx.query_row(
+            "SELECT item_labeled FROM checkpoints WHERE id=?", [node], |r| r.get(0),
+        ).optional()?.ok_or(Error::Invalid)?;
+        if labeled == 0 {
+            for p in 0..item_count {
+                tx.execute(
+                    "INSERT OR IGNORE INTO item_content_labels(node,pos,content_classes) VALUES(?,?,0)",
+                    params![node, i64::try_from(p).map_err(|_| Error::Limit)?],
+                )?;
+            }
+            tx.execute("UPDATE checkpoints SET item_labeled=1 WHERE id=?", [node])?;
+        }
+        let before: i64 = tx.query_row(
+            "SELECT content_classes FROM item_content_labels WHERE node=? AND pos=?",
+            params![node, i64::try_from(pos).map_err(|_| Error::Limit)?], |r| r.get(0),
+        ).optional()?.ok_or(Error::Invalid)?;
+        let desired = ((before as u16) | add.bits()) & !remove.bits();
+        let after = i64::from(desired);
+        let added = i64::from(desired & !(before as u16));
+        let removed = i64::from((before as u16) & !desired);
+        tx.execute(
+            "UPDATE item_content_labels SET content_classes=?1 WHERE node=?2 AND pos=?3",
+            params![after, node, i64::try_from(pos).map_err(|_| Error::Limit)?],
+        )?;
+        tx.execute(
+            "INSERT INTO item_content_label_audit(node,pos,before_mask,added_mask,removed_mask,after_mask,actor,kind,at)
+             VALUES(?,?,?,?,?,?,?,'label_item',?)",
+            params![node, pos as i64, before, added, removed, after, who.id, at],
+        )?;
+        let audit_id = tx.last_insert_rowid();
+        let node_before: i64 = tx.query_row(
+            "SELECT content_classes FROM checkpoints WHERE id=?", [node], |r| r.get(0),
+        )?;
+        let required = item_label_union(&tx, node)?;
+        let node_after = node_before | required;
+        if node_after != node_before {
+            tx.execute(
+                "UPDATE checkpoints SET content_classes=?1 WHERE id=?2",
+                params![node_after, node],
+            )?;
+            tx.execute(
+                "INSERT INTO content_label_audit(node,before_mask,added_mask,removed_mask,after_mask,actor,kind,at)
+                 VALUES(?,?,?,?,?,?, 'item_label', ?)",
+                params![node, node_before, node_after & !node_before, 0i64, node_after, who.id, at],
+            )?;
+        }
+        tx.commit()?;
+        Ok(ItemLabelAudit {
+            id: audit_id, node, pos: pos as i64,
+            before: ContentClass::from_bits(before as u16),
+            added: ContentClass::from_bits(added as u16),
+            removed: ContentClass::from_bits(removed as u16),
+            after: ContentClass::from_bits(desired),
+            actor: who.id.clone(), kind: "label_item".to_owned(), at,
+        })
+    }
+
+    /// Host audit trail for explicit item-label changes, oldest first. Not part
+    /// of the restricted model SQL surface.
+    pub fn item_content_label_audit(&self) -> Result<Vec<ItemLabelAudit>> {
+        let mut stmt = self.db.prepare_cached(
+            "SELECT id,node,pos,before_mask,added_mask,removed_mask,after_mask,actor,kind,at
+             FROM item_content_label_audit ORDER BY id",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok(ItemLabelAudit {
+                id: r.get(0)?, node: r.get(1)?, pos: r.get(2)?,
+                before: ContentClass::from_bits(r.get::<_, i64>(3)? as u16),
+                added: ContentClass::from_bits(r.get::<_, i64>(4)? as u16),
+                removed: ContentClass::from_bits(r.get::<_, i64>(5)? as u16),
+                after: ContentClass::from_bits(r.get::<_, i64>(6)? as u16),
+                actor: r.get(7)?, kind: r.get(8)?, at: r.get(9)?,
+            })
+        })?;
+        rows.collect::<rusqlite::Result<Vec<_>>>().map_err(Into::into)
+    }
+
+    /// Host-only diagnostic: explicit item labels stored on a node view.
+    pub fn item_content_labels(&self, node: i64) -> Result<Vec<(usize, ContentClass)>> {
+        let mut stmt = self.db.prepare_cached(
+            "SELECT pos,content_classes FROM item_content_labels WHERE node=? ORDER BY pos",
+        )?;
+        let rows = stmt.query_map([node], |r| {
+            Ok((r.get::<_, i64>(0)? as usize, ContentClass::from_bits(r.get::<_, i64>(1)? as u16)))
+        })?;
+        rows.collect::<rusqlite::Result<Vec<_>>>().map_err(Into::into)
+    }
+
+    /// Logical item labels for a node view. Fail closed when the write marker
+    /// says explicit labels existed but rows are missing (for example a
+    /// rolled-back database that dropped the additive table while keeping the
+    /// checkpoint column).
+    fn item_label_vector(&self, node: i64, len: usize) -> Result<Vec<ContentClass>> {
+        let labeled: i64 = self.db.query_row(
+            "SELECT item_labeled FROM checkpoints WHERE id=?", [node], |r| r.get(0),
+        ).optional()?.ok_or(Error::Invalid)?;
+        let mut out = vec![ContentClass::NONE; len];
+        let rows = self.item_content_labels(node)?;
+        if labeled == 0 {
+            if !rows.is_empty() { return Err(Error::Invalid); }
+            return Ok(out);
+        }
+        let mut seen = vec![false; len];
+        for (pos, label) in rows {
+            if pos >= len || seen[pos] { return Err(Error::Invalid); }
+            seen[pos] = true;
+            out[pos] = label;
+        }
+        if !seen.into_iter().all(|s| s) { return Err(Error::Invalid); }
+        Ok(out)
     }
 
     /// Nodes `who` may reach with `verb`, each with the fields it may see.
@@ -2129,8 +2441,8 @@ impl Archive {
         let mut h = DefaultHasher::new();
         for (sql, cols) in [
             (
-                "SELECT id,parent,edited_from,edited_into,catalog,run,trigger_id,turn_no,ring,creator,clearance,content_classes,created FROM checkpoints ORDER BY id",
-                13usize,
+                "SELECT id,parent,edited_from,edited_into,catalog,run,trigger_id,turn_no,ring,creator,clearance,content_classes,item_labeled,created FROM checkpoints ORDER BY id",
+                14usize,
             ),
             (
                 "SELECT cp,pos,body FROM segments JOIN payloads ON payloads.id=segments.payload ORDER BY cp,pos",
@@ -2148,6 +2460,14 @@ impl Archive {
             (
                 "SELECT id,node,before_mask,added_mask,removed_mask,after_mask,actor,kind,at FROM content_label_audit ORDER BY id",
                 9,
+            ),
+            (
+                "SELECT node,pos,content_classes FROM item_content_labels ORDER BY node,pos",
+                3,
+            ),
+            (
+                "SELECT id,node,pos,before_mask,added_mask,removed_mask,after_mask,actor,kind,at FROM item_content_label_audit ORDER BY id",
+                10,
             ),
         ] {
             let mut stmt = self.db.prepare_cached(sql)?;
@@ -2196,6 +2516,22 @@ pub struct NodeInfo {
 pub struct ContentLabelAudit {
     pub id: i64,
     pub node: i64,
+    pub before: ContentClass,
+    pub added: ContentClass,
+    pub removed: ContentClass,
+    pub after: ContentClass,
+    pub actor: String,
+    pub kind: String,
+    pub at: i64,
+}
+
+/// One durable host-only per-item label change. `pos` is the zero-based logical
+/// item index in the node's reconstructed view (root-first, like `load`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ItemLabelAudit {
+    pub id: i64,
+    pub node: i64,
+    pub pos: i64,
     pub before: ContentClass,
     pub added: ContentClass,
     pub removed: ContentClass,
