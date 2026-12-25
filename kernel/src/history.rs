@@ -2386,19 +2386,17 @@ impl Archive {
     }
 
     /// PHASE49: compact durable evidence for the additive item-level privacy
-    /// metadata. The archive DB remains the authority; checkpoint JSON stores
-    /// only this digest/counts. `revision` is the single persistent monotonic
-    /// item_label_revision bumped by every evidence-changing transaction; a
-    /// same-revision state must match the digest exactly, while a newer revision
-    /// is allowed (labels/edits after the last checkpoint are durable too).
-    pub fn item_label_evidence(&self) -> Result<crate::checkpoint::ItemLabelEvidence> {
+    /// metadata, computed from any connection opened on the archive schema.
+    /// Shared by the live Host check and the immutable read-only operator
+    /// inspector so digest/count/audit evidence rules cannot drift.
+    pub(crate) fn item_label_evidence_from_db(db: &Connection) -> Result<crate::checkpoint::ItemLabelEvidence> {
         let mut bytes: Vec<u8> = Vec::new();
         let mut put = |value: &str| {
             bytes.extend_from_slice(&(value.len() as u64).to_le_bytes());
             bytes.extend_from_slice(value.as_bytes());
         };
         let mut labeled_nodes = 0u64;
-        let mut stmt = self.db.prepare("SELECT id,item_labeled,content_classes,clearance FROM checkpoints WHERE item_labeled != 0 ORDER BY id")?;
+        let mut stmt = db.prepare("SELECT id,item_labeled,content_classes,clearance FROM checkpoints WHERE item_labeled != 0 ORDER BY id")?;
         let mut rows = stmt.query([])?;
         while let Some(r) = rows.next()? {
             labeled_nodes += 1;
@@ -2406,7 +2404,7 @@ impl Archive {
             for i in 0..4 { put(&r.get::<_, i64>(i)?.to_string()); }
         }
         let mut item_rows = 0u64;
-        let mut stmt = self.db.prepare("SELECT node,pos,content_classes FROM item_content_labels ORDER BY node,pos")?;
+        let mut stmt = db.prepare("SELECT node,pos,content_classes FROM item_content_labels ORDER BY node,pos")?;
         let mut rows = stmt.query([])?;
         while let Some(r) = rows.next()? {
             item_rows += 1;
@@ -2414,7 +2412,7 @@ impl Archive {
             for i in 0..3 { put(&r.get::<_, i64>(i)?.to_string()); }
         }
         let mut item_audit_max = 0i64;
-        let mut stmt = self.db.prepare("SELECT id,node,pos,before_mask,added_mask,removed_mask,after_mask,actor,kind,at FROM item_content_label_audit ORDER BY id")?;
+        let mut stmt = db.prepare("SELECT id,node,pos,before_mask,added_mask,removed_mask,after_mask,actor,kind,at FROM item_content_label_audit ORDER BY id")?;
         let mut rows = stmt.query([])?;
         while let Some(r) = rows.next()? {
             let id:i64 = r.get(0)?; item_audit_max = item_audit_max.max(id);
@@ -2424,7 +2422,7 @@ impl Archive {
             put(&r.get::<_, i64>(9)?.to_string());
         }
         let mut node_audit_max = 0i64;
-        let mut stmt = self.db.prepare("SELECT id,node,before_mask,added_mask,removed_mask,after_mask,actor,kind,at FROM content_label_audit ORDER BY id")?;
+        let mut stmt = db.prepare("SELECT id,node,before_mask,added_mask,removed_mask,after_mask,actor,kind,at FROM content_label_audit ORDER BY id")?;
         let mut rows = stmt.query([])?;
         while let Some(r) = rows.next()? {
             let id:i64 = r.get(0)?; node_audit_max = node_audit_max.max(id);
@@ -2433,13 +2431,22 @@ impl Archive {
             for i in 6..8 { put(&r.get::<_, String>(i)?); }
             put(&r.get::<_, i64>(8)?.to_string());
         }
-        let revision: i64 = self.db.query_row("SELECT revision FROM item_label_revision WHERE id=1", [], |r| r.get(0))?;
+        let revision: i64 = db.query_row("SELECT revision FROM item_label_revision WHERE id=1", [], |r| r.get(0))?;
         if revision < 0 { return Err(Error::Invalid); }
         let digest = crate::checkpoint::hex_bytes(&crate::native::sha256(&bytes));
         Ok(crate::checkpoint::ItemLabelEvidence {
             revision: revision as u64, item_audit_max: item_audit_max as u64, node_audit_max: node_audit_max as u64,
             labeled_nodes, item_rows, digest,
         })
+    }
+    /// PHASE49: compact durable evidence for the additive item-level privacy
+    /// metadata. The archive DB remains the authority; checkpoint JSON stores
+    /// only this digest/counts. The revision is the single persistent monotonic
+    /// item_label_revision bumped by every evidence-changing transaction; a
+    /// same-revision state must match the digest exactly, while a newer revision
+    /// is allowed (labels/edits after the last checkpoint are durable too).
+    pub fn item_label_evidence(&self) -> Result<crate::checkpoint::ItemLabelEvidence> {
+        Self::item_label_evidence_from_db(&self.db)
     }
 
     /// Logical item labels for a node view. Fail closed when the write marker

@@ -876,13 +876,13 @@ fn inspect_archive_readonly(configured: Option<&str>, saved: &ArchiveRef) -> Res
         return Err("checkpoint archive mismatch: the archive file recorded by the checkpoint is missing".to_owned());
     }
     let Some(path) = current else {
-        if saved.present || saved.visible_version > 0 || !saved.heads.is_empty() {
+        if saved.present || saved.visible_version > 0 || !saved.heads.is_empty() || saved.item_labels.is_some() {
             return Err("checkpoint archive mismatch: archive evidence exists but configuration has no durable archive path".to_owned());
         }
         return Ok(0);
     };
     if !Path::new(path).exists() {
-        if saved.present { return Err("checkpoint archive mismatch: the archive file is missing".to_owned()); }
+        if saved.present || saved.item_labels.is_some() { return Err("checkpoint archive mismatch: the archive file is missing".to_owned()); }
         return Ok(0);
     }
     // SQLite's normal read-only WAL open still creates/maps -wal/-shm and can
@@ -903,7 +903,7 @@ fn inspect_archive_readonly(configured: Option<&str>, saved: &ArchiveRef) -> Res
     let tables: i64 = db.query_row("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='checkpoints'", [], |r| r.get(0))
         .map_err(|e| format!("checkpoint archive mismatch: archive evidence cannot be read: {e}"))?;
     if tables == 0 {
-        if saved.visible_version > 0 || !saved.heads.is_empty() || saved.present {
+        if saved.visible_version > 0 || !saved.heads.is_empty() || saved.present || saved.item_labels.is_some() {
             return Err("checkpoint archive mismatch: archive has no checkpoints table".to_owned());
         }
         return Ok(0);
@@ -920,12 +920,27 @@ fn inspect_archive_readonly(configured: Option<&str>, saved: &ArchiveRef) -> Res
             return Err(format!("checkpoint archive mismatch: Trigger slot {} generation {} saved head node {} is unavailable", expected.handle.slot, expected.handle.generation, expected.node));
         }
     }
+    if let Some(saved_labels) = &saved.item_labels {
+        // Same revision => every saved count/audit-highwater/digest must match
+        // the archive's current metadata exactly; a strictly newer revision is
+        // legal post-checkpoint label/edit state and stays archive-authoritative.
+        // Use the exact live computation helper so explicit-resume check_archive
+        // and immutable operator inspection cannot drift in digest or rules.
+        let current = crate::history::Archive::item_label_evidence_from_db(&db)
+            .map_err(|e| format!("checkpoint archive mismatch: item-label evidence cannot be read: {e:?}"))?;
+        if saved_labels.revision > current.revision {
+            return Err(format!("checkpoint archive mismatch: archive item-label revision {} is older than checkpoint evidence {}", current.revision, saved_labels.revision));
+        }
+        if saved_labels.revision == current.revision && current != *saved_labels {
+            return Err(format!("checkpoint archive mismatch: archive item-label state at revision {} differs from checkpoint evidence", current.revision));
+        }
+    }
     Ok(visible)
 }
 
 #[cfg(not(feature = "sqlite"))]
 fn inspect_archive_readonly(_configured: Option<&str>, saved: &ArchiveRef) -> Result<i64, String> {
-    if saved.present || saved.visible_version > 0 || !saved.heads.is_empty() {
+    if saved.present || saved.visible_version > 0 || !saved.heads.is_empty() || saved.item_labels.is_some() {
         return Err("checkpoint contains archive evidence but this build has no archive support".to_owned());
     }
     Ok(0)
