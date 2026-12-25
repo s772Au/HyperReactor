@@ -634,7 +634,7 @@ fn a_model_trigger_without_a_model_never_charges_admission() {
 use hyperreactor_kernel::adapter::{Caps, Device, Ticket};
 use hyperreactor_kernel::host::Clock;
 use hyperreactor_kernel::host::config::AdmissionConfig;
-use hyperreactor_kernel::host::program::ProgramFn;
+use hyperreactor_kernel::host::program::{ProgramFn, ProgramRunner};
 use hyperreactor_kernel::obs::ObsEvent;
 use hyperreactor_kernel::security::{Mode, Policy as SecurityPolicy, Rule};
 use hyperreactor_kernel::tools::Action;
@@ -717,6 +717,30 @@ fn loop_host_with(
     model: Option<Arc<dyn ModelTransport + Send + Sync>>,
     tweak: impl FnOnce(&mut HostConfig),
 ) -> Host {
+    loop_host_core(device, programs, clock, model, tweak, None)
+}
+
+/// Same host fixture with the test-only `PassProbeRunner` installed. The
+/// runner polls on the host thread in every real `Host::step`; it is how
+/// `LoopClock` distinguishes a new pass from an optional post-step read.
+fn loop_host_probed(
+    device: Arc<dyn Device>,
+    programs: ProgramRegistry,
+    clock: Arc<LoopClock>,
+    model: Option<Arc<dyn ModelTransport + Send + Sync>>,
+    tweak: impl FnOnce(&mut HostConfig),
+) -> Host {
+    loop_host_core(device, programs, clock.clone(), model, tweak, Some(clock))
+}
+
+fn loop_host_core(
+    device: Arc<dyn Device>,
+    programs: ProgramRegistry,
+    clock: Arc<dyn Clock>,
+    model: Option<Arc<dyn ModelTransport + Send + Sync>>,
+    tweak: impl FnOnce(&mut HostConfig),
+    probe: Option<Arc<LoopClock>>,
+) -> Host {
     let mut config = HostConfig::default();
     config.tools.enabled = false;
     config.concurrency.slots = 8;
@@ -726,6 +750,9 @@ fn loop_host_with(
     deps.programs = programs;
     deps.clock = clock;
     deps.model = model;
+    if let Some(clock) = probe {
+        deps.runners.push(Box::new(PassProbeRunner { clock }));
+    }
     Host::new(config, deps)
 }
 
@@ -1094,14 +1121,30 @@ fn a_wake_after_the_deadline_and_before_the_block_is_not_lost() {
 
 // ---- concurrent windows: 500 wakes each, none lost -------------------------
 
-/// A clock that counts the passes of `Host::run` — one read before the step,
-/// one after the deadline — and remembers the highest generation a pass
-/// started at. `before_block` runs on the second read of a pass.
+/// Test-only clock for `Host::run`. A pass count is a *real new pass*: the
+/// host thread read the clock and then actually entered `Host::step`, proven
+/// by `PassProbeRunner::poll` being called by `Host::drive` on the host thread
+/// during that step. The optional second clock read (only when
+/// `next_wake_us` offers a deadline) is never counted as another pass.
+/// `seen` therefore does not depend on read parity or on how many optional
+/// reads a pass happens to make.
+///
+/// `before_block` runs on the post-step read, immediately before the host
+/// computes its remaining time and enters its wait. The waker uses that
+/// handshake to reach the wait boundary before issuing its explicit wake.
 struct LoopClock {
     now: AtomicU64,
     handle: Arc<OnceLock<StopHandle>>,
+    /// Total `now_us` calls (including optional post-step reads), diagnostic only.
     reads: AtomicU64,
+    /// Host-thread `Host::step` entries proven by the runner probe's poll.
+    passes: AtomicU64,
+    /// Highest stop generation observed at the clock read of such a pass.
     seen: AtomicU64,
+    last_read: AtomicU64,
+    stepped_read: AtomicU64,
+    last_read_generation: AtomicU64,
+    host_thread: OnceLock<std::thread::ThreadId>,
     before_block: Option<Box<dyn Fn() + Send + Sync>>,
 }
 
@@ -1111,28 +1154,58 @@ impl LoopClock {
             now: AtomicU64::new(now_us),
             handle: Arc::new(OnceLock::new()),
             reads: AtomicU64::new(0),
+            passes: AtomicU64::new(0),
             seen: AtomicU64::new(0),
+            last_read: AtomicU64::new(0),
+            stepped_read: AtomicU64::new(0),
+            last_read_generation: AtomicU64::new(0),
+            host_thread: OnceLock::new(),
             before_block,
         })
     }
 
     fn passes(&self) -> u64 {
-        self.reads.load(Ordering::SeqCst).div_ceil(2)
+        self.passes.load(Ordering::SeqCst)
     }
 
     fn seen(&self) -> u64 {
         self.seen.load(Ordering::SeqCst)
     }
+
+    /// Called by `PassProbeRunner::poll` on the host thread. Only the first
+    /// runner poll after a new pass-start clock read counts that pass and
+    /// publishes the generation that read observed. Calls from other threads
+    /// and repeated runner polls in the same step are ignored.
+    fn step_polled(&self) {
+        if self.host_thread.get().is_none_or(|host| *host != std::thread::current().id()) {
+            return;
+        }
+        let read = self.last_read.load(Ordering::SeqCst);
+        if read == 0 || self.stepped_read.load(Ordering::SeqCst) == read {
+            return;
+        }
+        self.stepped_read.store(read, Ordering::SeqCst);
+        let generation = self.last_read_generation.load(Ordering::SeqCst);
+        self.seen.fetch_max(generation, Ordering::SeqCst);
+        self.passes.fetch_add(1, Ordering::SeqCst);
+    }
 }
 
 impl Clock for LoopClock {
     fn now_us(&self) -> u64 {
+        let previous_read = self.last_read.load(Ordering::SeqCst);
+        let post_step = previous_read != 0
+            && self.stepped_read.load(Ordering::SeqCst) == previous_read;
+        let generation = self.handle.get().map_or(0, |handle| handle.generation());
         let read = self.reads.fetch_add(1, Ordering::SeqCst) + 1;
-        if !read.is_multiple_of(2) {
-            if let Some(handle) = self.handle.get() {
-                self.seen.fetch_max(handle.generation(), Ordering::SeqCst);
-            }
-        } else if let Some(hook) = &self.before_block {
+        self.last_read_generation.store(generation, Ordering::SeqCst);
+        self.last_read.store(read, Ordering::SeqCst);
+        let _ = self
+            .host_thread
+            .get_or_init(|| std::thread::current().id());
+        if post_step
+            && let Some(hook) = &self.before_block
+        {
             hook();
         }
         self.now.load(Ordering::SeqCst)
@@ -1202,6 +1275,33 @@ impl Device for HandshakeSend {
     }
 }
 
+/// A no-op public `ProgramRunner`: `Host::drive` polls every registered
+/// runner on the host thread at the end of a real `Host::step`. This runner
+/// has no programs, no deadlines, and does nothing except tell the clock that
+/// the step belonging to the latest clock read actually ran. It is test-only
+/// instrumentation, not a production hook.
+struct PassProbeRunner {
+    clock: Arc<LoopClock>,
+}
+
+impl ProgramRunner for PassProbeRunner {
+    fn programs(&self) -> Vec<u64> {
+        Vec::new()
+    }
+
+    fn poll(&mut self, _host: &mut Host, _now: u64) {
+        self.clock.step_polled();
+    }
+
+    fn cancel_all(&mut self, _host: &mut Host, _reason: &str) {}
+
+    fn busy(&self) -> bool {
+        false
+    }
+
+    fn shutdown(&mut self, _host: &mut Host) {}
+}
+
 /// Wakes the loop once per announced window and returns how many wakes the
 /// loop never answered with a new pass. Stops the loop when it is done.
 fn waker(
@@ -1251,18 +1351,19 @@ fn no_wake_inside_the_step_is_lost_in_five_hundred_passes() {
     const ROUNDS: usize = 500;
     let inner = Arc::new(RecordingDevice::new(scene("https://example.com/app", 1, 1)));
     let (handshake, inside, woken) = Handshake::new();
-    let device = Arc::new(HandshakeSend {
+    let clock = LoopClock::new(NOW, None);
+    let handshake_send = Arc::new(HandshakeSend {
         inner: inner.clone(),
         handshake,
     });
+    let device = handshake_send as Arc<dyn Device>;
     let program: ProgramFn = Arc::new(|ctx: &mut ProgramCtx| {
         for _ in 0..ROUNDS {
             let _ = ctx.act(Action::Click { x: 10, y: 20 });
         }
         Ok(())
     });
-    let clock = LoopClock::new(NOW, None);
-    let mut host = loop_host_with(
+    let mut host = loop_host_probed(
         device,
         registry_with("predict", concurrent(), program),
         clock.clone(),
@@ -1319,7 +1420,7 @@ fn no_wake_after_the_deadline_is_lost_in_five_hundred_passes() {
     let hook: Box<dyn Fn() + Send + Sync> = Box::new(move || handshake.enter());
     let clock = LoopClock::new(NOW, Some(hook));
     let device = Arc::new(RecordingDevice::new(scene("https://example.com/app", 1, 1)));
-    let mut host = loop_host_with(device, ProgramRegistry::new(), clock.clone(), None, |config| {
+    let mut host = loop_host_probed(device, ProgramRegistry::new(), clock.clone(), None, |config| {
         config.clock.idle_wake_us = 60_000_000;
     });
     clock.handle.set(host.stop_handle()).ok();
@@ -1366,22 +1467,43 @@ fn a_program_message_wakes_a_waiting_loop_and_is_served() {
 fn an_explicit_wake_makes_the_loop_step() {
     let _serial = serial();
     // What a transport event or a panel callback does: wake the host's own
-    // handle from another thread.
-    let clock = LoopClock::new(NOW, None);
+    // handle from another thread. A long (60 s) idle deadline puts the loop
+    // at the post-step wait boundary, where the hook hands off to the waker;
+    // the explicit wake, not that far deadline, is what must produce the next
+    // real Host::step within BOUND. The earlier
+    // `an_explicit_wake_reaches_a_waiting_loop` keeps the no-deadline wait
+    // path covered. No wall-clock sleep guesses when the host is waiting.
+    let (at_wait_tx, at_wait_rx) = channel::<()>();
+    let hook: Box<dyn Fn() + Send + Sync> = Box::new(move || {
+        let _ = at_wait_tx.send(());
+    });
+    let clock = LoopClock::new(NOW, Some(hook));
     let device = Arc::new(RecordingDevice::new(scene("https://example.com/app", 1, 1)));
-    let mut host = loop_host(device, ProgramRegistry::new(), clock.clone());
+    let mut host = loop_host_probed(device, ProgramRegistry::new(), clock.clone(), None, |config| {
+        config.clock.idle_wake_us = 60_000_000;
+    });
     clock.handle.set(host.stop_handle()).ok();
     let handle = host.stop_handle();
     let observed = clock.clone();
     let thread = std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(20));
+        if at_wait_rx.recv_timeout(BOUND).is_err() {
+            handle.stop();
+            return false;
+        }
+        // The host thread has finished its step and reached the post-step
+        // clock read immediately before computing remaining time/waiting.
         let before = observed.passes();
         handle.wake();
         let generation = handle.generation();
         let deadline = Instant::now() + BOUND;
-        while observed.seen() < generation && Instant::now() < deadline {
+        while (observed.seen() < generation || observed.passes() <= before)
+            && Instant::now() < deadline
+        {
             std::thread::sleep(Duration::from_millis(1));
         }
+        // `passes` is incremented only by a real host-thread ProgramRunner
+        // poll (one per Host::step), and `seen` only with the generation
+        // captured at that pass-start clock read.
         let stepped = observed.seen() >= generation && observed.passes() > before;
         handle.stop();
         stepped
