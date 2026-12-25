@@ -15,7 +15,7 @@ use hyperreactor_kernel::{
     entries::Access,
     host::{
         Host, HostDeps, ManualClock,
-        macro_host::{MODEL_CALL_PAYLOAD_MAX_BYTES, MODEL_EVENT_MAX_BYTES},
+        macro_host::{MODEL_CALL_PAYLOAD_MAX_BYTES, MODEL_EVENT_MAX_BYTES, MODEL_EVENT_QUEUE_CAPACITY, MODEL_EVENT_QUEUE_MAX_BYTES, MODEL_EVENT_QUEUE_MAX_EVENT_BYTES, MODEL_GLOBAL_PAYLOAD_MAX_BYTES},
         config::{AdmissionConfig, HostConfig, SymbolConfig as HCfgSymbol},
         program::{Body, EntrySpec, ProgramCtx, ProgramRegistry, ProgramSpec},
         testing::{ActScript, RecordingDevice, RecordingOutput, scene},
@@ -2668,4 +2668,189 @@ fn macro_model_payload_bounds_many_deltas_crossing_cumulative_text_and_tool_limi
     assert!(sink.send(TransportEvent::FunctionArgsDone { call_id: "c".to_owned(), name: "click".to_owned(), arguments: "{}".to_owned() }));
     assert!(sink.send(done()));
     assert_bounded_macro_failed(&mut rig, caller, &sink, &token, &cumulative);
+}
+
+// ---------- Round123 PHASE123: Host-wide accepted payload budget across concurrent macro model calls ----------
+fn start_global_model_macros(defs: &[(&str, &str)]) -> (Rig, usize, Vec<(usize, EventSink, CancelToken)>) {
+    // One Ring2 caller round invokes every bound macro code at once. Keep the
+    // Symbols trigger Explicit/single-fire; all later accounting reuse happens
+    // inside that same live caller round, not through a second trigger fire.
+    let (mut rig, _t2) = standard_rig_with_fires(registry(Arc::new(Mutex::new(Vec::new())), None), defs.len() as u32, 1);
+    for (id, code) in defs { define_model_macro(&mut rig, id, code, 30_000); }
+    let codes: String = defs.iter().map(|(_, code)| *code).collect();
+    let caller = invoke_symbol(&mut rig, &codes);
+    let expected_requests = 1 + 2 * defs.len();
+    assert!(rig.until(|rig| rig.events("macro.model.request").len() == defs.len() && rig.requests().len() == expected_requests), "all concurrent macro model requests started: {:?}", rig.refused());
+    let requests = rig.requests(); let first_model_request = defs.len() + 1;
+    let streams = defs.iter().map(|(id, _)| {
+        let index = (first_model_request..requests.len()).find(|&index| format!("{:?}", requests[index].input).contains(id)).expect("macro model request carries its prompt id");
+        (index, rig.transport.sink(index), rig.transport.cancel(index))
+    }).collect();
+    (rig, caller, streams)
+}
+
+fn send_full_text_deltas(sink: &EventSink, byte: &str, count: usize) {
+    for _ in 0..count { assert!(sink.send(TransportEvent::TextDelta(byte.repeat(MODEL_EVENT_MAX_BYTES as usize)))); }
+}
+
+#[test]
+fn macro_model_global_payload_budget_two_peers_crossing_rejects_only_offender_and_peer_completes() {
+    assert!(MODEL_GLOBAL_PAYLOAD_MAX_BYTES < 2 * MODEL_CALL_PAYLOAD_MAX_BYTES, "global pool is smaller than two full per-call caps, so two individually valid calls really contend");
+    assert_eq!(MODEL_GLOBAL_PAYLOAD_MAX_BYTES, 12 * 1024 * 1024);
+    let (mut rig, caller, streams) = start_global_model_macros(&[("alpha", "A"), ("beta", "B")]);
+    let (alpha_sink, alpha_token) = (&streams[0].1, &streams[0].2); let (beta_sink, beta_token) = (&streams[1].1, &streams[1].2);
+    // Each call stays below its own 8MiB per-call cap: alpha would accept 6MiB,
+    // beta has 7MiB queued; sum 13MiB > shared 12MiB. No terminal yet so both
+    // reservations coexist across this nonblocking pass.
+    send_full_text_deltas(alpha_sink, "a", 6);
+    send_full_text_deltas(beta_sink, "b", 7);
+    assert_eq!(rig.host.next_wake_us(), Some(rig.now + 1), "queued events wake the host without waiting");
+    rig.step();
+    let finished = rig.events("macro.finished");
+    assert_eq!(finished.len(), 1, "only the call crossing the shared budget fails in this pass: {finished:?}");
+    let offender = &finished[0];
+    assert_eq!(offender.data["id"], "beta", "poll order alpha then beta: beta requests the 13th MiB and is the offender");
+    assert_eq!(offender.data["kind"], "failed", "global budget rejection is typed failed, not success: {}", offender.data);
+    assert!(offender.data["value"].is_null(), "offending call returns no partial 6MiB prefix: {}", offender.data);
+    let fixed = format!("the model step response exceeded the host-wide macro model payload budget ({} bytes)", MODEL_GLOBAL_PAYLOAD_MAX_BYTES);
+    let steps = offender.data["steps"].to_string(); assert!(steps.contains(&fixed), "fixed global-budget detail in failed step: {steps}");
+    assert!(offender.data.to_string().len() < 4096, "failure event carries fixed reason, not 6MiB/13MiB payload");
+    assert!(beta_token.is_cancelled(), "offender stream is cancelled/disposed");
+    assert!(!alpha_token.is_cancelled(), "peer inside its own reservation/budget is not cancelled");
+    assert_eq!(rig.events("macro.finished").len(), 1, "peer remains pending, not failed or force-completed");
+    assert_eq!(rig.host.macro_model_requests(), 2); assert_eq!(rig.requests().len(), 5, "no retry/replacement request");
+    // The peer was not starved by beta's failure: its accepted 6MiB reservation
+    // is intact and its own terminal completes normally.
+    assert!(alpha_sink.send(done()));
+    assert!(rig.until(|rig| rig.events("macro.finished").len() == 2), "alpha completes after beta failed: {:?}", rig.refused());
+    let finished = rig.events("macro.finished");
+    let alpha = finished.iter().find(|event| event.data["id"] == "alpha").expect("alpha finished");
+    assert_eq!(alpha.data["kind"], "returned", "{}", alpha.data);
+    let value = alpha.data["value"].as_str().expect("alpha text result");
+    assert_eq!(value.len() as u64, 6 * MODEL_EVENT_MAX_BYTES, "peer's entire accepted 6MiB prefix is returned intact");
+    assert!(value.bytes().all(|b| b == b'a'));
+    assert!(!alpha_token.is_cancelled());
+    let _ = beta_sink.send(done()); rig.step(); rig.step(); assert_eq!(rig.events("macro.finished").len(), 2, "late beta terminal cannot revive rejected call");
+    finish_caller(&mut rig, caller);
+    assert_eq!(rig.requests().len(), 5, "rejected offender never retried");
+}
+
+#[test]
+fn macro_model_global_payload_budget_exact_boundary_completes_and_finish_releases_the_pool() {
+    let (mut rig, caller, streams) = start_global_model_macros(&[("alpha", "A"), ("beta", "B"), ("gamma", "C")]);
+    // Two distinct pending calls each 6MiB (<8MiB per-call) exactly fill 12MiB.
+    send_full_text_deltas(&streams[0].1, "a", 6);
+    send_full_text_deltas(&streams[1].1, "b", 6);
+    assert_eq!(rig.host.next_wake_us(), Some(rig.now + 1)); rig.step();
+    assert!(rig.events("macro.finished").is_empty(), "no terminal yet: both calls pending at exact shared boundary");
+    assert!(!streams[0].2.is_cancelled() && !streams[1].2.is_cancelled());
+    // Alpha finishes alone: its success disposes/releases its 6MiB reservation.
+    assert!(streams[0].1.send(done())); rig.step();
+    let finished = rig.events("macro.finished");
+    assert_eq!(finished.len(), 1, "only alpha terminal so far: {finished:?}");
+    assert_eq!(finished[0].data["id"], "alpha"); assert_eq!(finished[0].data["kind"], "returned");
+    assert!(!streams[1].2.is_cancelled(), "beta still pending and unaffected");
+    // Third pending call gamma asks for 6MiB. Beta still holds 6MiB: gamma
+    // fits exactly only if alpha's completed call released its reservation.
+    send_full_text_deltas(&streams[2].1, "g", 6); rig.step();
+    let finished = rig.events("macro.finished");
+    assert_eq!(finished.len(), 1, "gamma accepted exact residual 6MiB and stays pending, not failed: {finished:?}");
+    assert!(!streams[2].2.is_cancelled());
+    assert!(streams[1].1.send(done())); assert!(streams[2].1.send(done()));
+    assert!(rig.until(|rig| rig.events("macro.finished").len() == 3), "finish-release peers complete: {:?}", rig.refused());
+    let finished = rig.events("macro.finished");
+    let beta = finished.iter().find(|event| event.data["id"] == "beta").unwrap(); let gamma = finished.iter().find(|event| event.data["id"] == "gamma").unwrap();
+    assert_eq!(beta.data["kind"], "returned", "{}", beta.data); assert_eq!(gamma.data["kind"], "returned", "{}", gamma.data);
+    assert_eq!(beta.data["value"].as_str().unwrap().len() as u64, 6 * MODEL_EVENT_MAX_BYTES); assert_eq!(gamma.data["value"].as_str().unwrap().len() as u64, 6 * MODEL_EVENT_MAX_BYTES);
+    assert!(beta.data["value"].as_str().unwrap().bytes().all(|b| b == b'b')); assert!(gamma.data["value"].as_str().unwrap().bytes().all(|b| b == b'g'));
+    finish_caller(&mut rig, caller);
+}
+
+#[test]
+fn macro_model_global_payload_budget_cancel_releases_offender_so_other_pending_calls_progress_without_leak() {
+    let (mut rig, caller, streams) = start_global_model_macros(&[("alpha", "A"), ("beta", "B"), ("gamma", "C"), ("delta", "D")]);
+    // alpha 5MiB + beta 5MiB = 10MiB reserved; gamma not started delivering yet.
+    send_full_text_deltas(&streams[0].1, "a", 5); send_full_text_deltas(&streams[1].1, "b", 5);
+    rig.step();
+    assert!(rig.events("macro.finished").is_empty(), "alpha/beta hold 10MiB with no terminal yet");
+    assert!(!streams[0].2.is_cancelled() && !streams[1].2.is_cancelled() && !streams[2].2.is_cancelled());
+    // Cancel alpha's transport stream explicitly. Its 5MiB reservation must be
+    // released; before release only 2MiB of shared space remained (10+7>12).
+    streams[0].2.cancel(); assert!(streams[0].1.send(TransportEvent::Cancelled));
+    // gamma wants 7MiB (<8MiB per-call). It is queued only after alpha's cancel is drained.
+    send_full_text_deltas(&streams[2].1, "g", 7);
+    rig.step();
+    let finished = rig.events("macro.finished");
+    let cancelled = finished.iter().find(|event| event.data["id"] == "alpha").expect("cancelled alpha settled");
+    assert_ne!(cancelled.data["kind"], "returned", "cancelled stream is never returned as success: {}", cancelled.data);
+    assert!(cancelled.data["value"].is_null(), "cancelled call returns no 5MiB partial value: {}", cancelled.data);
+    assert!(streams[0].2.is_cancelled());
+    assert!(finished.iter().all(|event| event.data["id"] != "gamma"), "gamma has no terminal yet; it holds accepted reservation");
+    assert!(rig.until(|rig| rig.host.next_wake_us().is_some()), "host remains schedulable");
+    // beta reservation5 + gamma reservation7 = shared exact12; gamma could only
+    // accept its full 7MiB because alpha's cancellation released its 5MiB.
+    assert!(streams[1].1.send(done())); assert!(streams[2].1.send(done()));
+    assert!(rig.until(|rig| rig.events("macro.finished").len() == 3), "beta and gamma complete independently: {:?}", rig.refused());
+    let finished = rig.events("macro.finished");
+    let beta = finished.iter().find(|event| event.data["id"] == "beta").unwrap(); let gamma = finished.iter().find(|event| event.data["id"] == "gamma").unwrap();
+    assert_eq!(beta.data["kind"], "returned", "{}", beta.data); assert_eq!(gamma.data["kind"], "returned", "{}", gamma.data);
+    assert_eq!(beta.data["value"].as_str().unwrap().len() as u64, 5 * MODEL_EVENT_MAX_BYTES); assert_eq!(gamma.data["value"].as_str().unwrap().len() as u64, 7 * MODEL_EVENT_MAX_BYTES);
+    assert!(beta.data["value"].as_str().unwrap().bytes().all(|b| b == b'b')); assert!(gamma.data["value"].as_str().unwrap().bytes().all(|b| b == b'g'));
+    assert!(!streams[1].2.is_cancelled() && !streams[2].2.is_cancelled());
+    // beta/gamma successes released their 5+7MiB; alpha was already released
+    // by cancellation. The fourth call delta has been pending empty all along.
+    // It can now reserve the full 8MiB per-call cap only if none leaked.
+    send_full_text_deltas(&streams[3].1, "z", 8);
+    assert!(streams[3].1.send(done()));
+    assert!(rig.until(|rig| rig.events("macro.finished").len() == 4), "pending delta uses fully released pool: {:?}", rig.refused());
+    let finished = rig.events("macro.finished");
+    let delta = finished.iter().find(|event| event.data["id"] == "delta").expect("delta finished");
+    assert_eq!(delta.data["kind"], "returned", "{}", delta.data);
+    let value = delta.data["value"].as_str().expect("delta result"); assert_eq!(value.len() as u64, MODEL_CALL_PAYLOAD_MAX_BYTES); assert!(value.bytes().all(|b| b == b'z'));
+    assert!(!streams[3].2.is_cancelled());
+    finish_caller(&mut rig, caller);
+}
+
+// ---------- Round124 PHASE124: bounded upstream macro EventSink (nonblocking) ----------
+#[test]
+fn macro_model_event_sink_upstream_bounds_fail_closed_count_byte_and_oversize() {
+    let overflow_detail = "the model transport event queue overflowed its bounded upstream capacity";
+    // 1. One event above the upstream per-event queue budget is refused by send
+    // synchronously (never blocks/waits for the Host), closes the upstream
+    // stream, wakes Host, and surfaces as typed failed with no value/retry.
+    let (mut rig, caller, sink, token) = start_bounded_model_macro("queue-upstream-oversize");
+    assert!(!sink.send(TransportEvent::TextDelta("x".repeat(MODEL_EVENT_QUEUE_MAX_EVENT_BYTES as usize + 1))), "oversize upstream event refused immediately");
+    assert!(sink.overflowed().load(std::sync::atomic::Ordering::SeqCst));
+    assert!(sink.closed().load(std::sync::atomic::Ordering::SeqCst));
+    assert_eq!(sink.backlog().load(std::sync::atomic::Ordering::SeqCst), 0, "refused event is not counted as queued");
+    assert_bounded_macro_failed(&mut rig, caller, &sink, &token, overflow_detail);
+    drop(rig);
+    // 2. Event-count bound: exactly MODEL_EVENT_QUEUE_CAPACITY zero-payload
+    // events accepted (existing 4096-event drain semantics preserved); the next
+    // one is refused, upstream closes/wakes, accepted prefix drains then typed
+    // upstream overflow failure. No silent successful empty response.
+    let (mut rig, caller, sink, token) = start_bounded_model_macro("queue-upstream-count");
+    for _ in 0..MODEL_EVENT_QUEUE_CAPACITY { assert!(sink.send(TransportEvent::ReasoningDelta(String::new()))); }
+    assert_eq!(sink.queued_bytes().load(std::sync::atomic::Ordering::SeqCst), 0);
+    assert_eq!(sink.backlog().load(std::sync::atomic::Ordering::SeqCst), MODEL_EVENT_QUEUE_CAPACITY);
+    assert!(!sink.send(TransportEvent::ReasoningDelta(String::new())), "queue capacity +1 refused nonblockingly");
+    assert!(sink.overflowed().load(std::sync::atomic::Ordering::SeqCst)); assert!(sink.closed().load(std::sync::atomic::Ordering::SeqCst));
+    assert_eq!(sink.backlog().load(std::sync::atomic::Ordering::SeqCst), MODEL_EVENT_QUEUE_CAPACITY, "refused extra event not counted");
+    assert_bounded_macro_failed(&mut rig, caller, &sink, &token, overflow_detail);
+    drop(rig);
+    // 3. Queued payload-byte bound: nine1MiB events accepted exactly up to 9MiB
+    // upstream queue budget; the tenth is refused synchronously. Host drains
+    // accepted prefix and fails closed (existing per-call8MiB detail wins first)
+    // with no partial returned value/token canceled/no retry. queued_bytes
+    // decreases as events are received (observed before refusal and drained).
+    let (mut rig, caller, sink, token) = start_bounded_model_macro("queue-upstream-bytes");
+    let chunk = "b".repeat(MODEL_EVENT_MAX_BYTES as usize);
+    for _ in 0..9 { assert!(sink.send(TransportEvent::TextDelta(chunk.clone()))); }
+    assert_eq!(sink.queued_bytes().load(std::sync::atomic::Ordering::SeqCst), MODEL_EVENT_QUEUE_MAX_BYTES);
+    assert!(!sink.send(TransportEvent::TextDelta(chunk)), "10th MiB refused: queued payload byte budget would be exceeded");
+    assert!(sink.overflowed().load(std::sync::atomic::Ordering::SeqCst));
+    assert_eq!(sink.queued_bytes().load(std::sync::atomic::Ordering::SeqCst), MODEL_EVENT_QUEUE_MAX_BYTES, "refused event does not add queued bytes");
+    let cumulative = format!("exceeded the cumulative payload byte limit ({} bytes)", MODEL_CALL_PAYLOAD_MAX_BYTES);
+    assert_bounded_macro_failed(&mut rig, caller, &sink, &token, &cumulative);
+    assert_eq!(sink.queued_bytes().load(std::sync::atomic::Ordering::SeqCst), 0, "accepted queued payload released on receive/drop");
 }

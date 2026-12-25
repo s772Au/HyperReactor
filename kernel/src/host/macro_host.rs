@@ -25,14 +25,14 @@ use crate::{
     obs::EventKind,
     signals::{Poll, Reply},
     tools::{Action, Error as ToolsError, Status, Stream},
-    transport::{CancelToken, EventSink, ModelRequest as HttpRequest, TransportEvent},
+    transport::{CancelToken, EventSink, ModelRequest as HttpRequest, TransportEvent, event_payload_size},
 };
 use serde_json::{Map, Value, json};
 use std::{
     collections::{HashSet, VecDeque},
     sync::{
         Arc,
-        atomic::{AtomicBool, AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
         mpsc::{Receiver, TryRecvError},
     },
 };
@@ -54,11 +54,33 @@ const MODEL_EVENTS_PER_PASS: usize = 256;
 /// pending step; it is never truncated into a successful result.
 pub const MODEL_EVENT_MAX_BYTES: u64 = 1024 * 1024;
 
+/// PHASE124 upstream macro-lane EventSink bounds: nonblocking bounded channel
+/// (never waits for the Host). At most 4096 queued events per stream; one
+/// upstream event payload <=8MiB (oversize >1MiB is still accepted here so the
+/// existing downstream per-event/precall typed limits stay authoritative);
+/// queued payload bytes <=9MiB = full 8MiB per-call valid nonterminal payload
+/// plus up to 1MiB terminal usage/error. All valid macro responses admitted by
+/// downstream caps fit; overflow closes the stream immediately, wakes Host,
+/// and surfaces as a fixed typed failed step, never silent success.
+pub const MODEL_EVENT_QUEUE_CAPACITY: usize = 4096;
+pub const MODEL_EVENT_QUEUE_MAX_EVENT_BYTES: u64 = MODEL_CALL_PAYLOAD_MAX_BYTES;
+pub const MODEL_EVENT_QUEUE_MAX_BYTES: u64 = MODEL_CALL_PAYLOAD_MAX_BYTES + MODEL_EVENT_MAX_BYTES;
+
 /// Maximum cumulative non-terminal payload bytes (text, reasoning, tool
 /// arguments, item/other structural payloads) accepted for one pending macro
 /// model child call. Crossing it cancels/drops that stream and fails the step;
 /// already collected partial text is never settled or committed.
 pub const MODEL_CALL_PAYLOAD_MAX_BYTES: u64 = 8 * 1024 * 1024;
+
+/// Host-wide accepted non-terminal payload budget shared by every pending macro
+/// model child call in this Host, across all invocations and their streams.
+/// A reservation is charged atomically when an event is accepted and released
+/// when that call finishes, fails, is cancelled or its receiver is disposed.
+/// 12MiB = one full per-call cap (8MiB) plus bounded headroom for concurrent
+/// peers: a single noisy call cannot consume the whole shared budget and
+/// starve every unrelated pending call. This is per Host/MacroRunner, not a
+/// process-global or cross-host static pool.
+pub const MODEL_GLOBAL_PAYLOAD_MAX_BYTES: u64 = 12 * 1024 * 1024;
 
 /// One character the host has bound to a macro version for a Trigger.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -111,6 +133,10 @@ struct PendingModel {
     /// Payload bytes accepted for this child call so far (non-terminal events).
     /// Bounded by MODEL_CALL_PAYLOAD_MAX_BYTES; on overflow the step fails.
     payload_bytes: u64,
+    /// Bytes currently reserved in this Host's shared macro payload budget for
+    /// this call. Equal to payload_bytes while live; release exactly once when
+    /// the stream/pending entry is disposed.
+    reserved_bytes: u64,
     /// The provider's own usage object from `Completed`, when delivered.
     usage: Option<Value>,
 }
@@ -128,6 +154,10 @@ struct PendingModelStream {
     backlog: Arc<AtomicUsize>,
     cancel: CancelToken,
     closed: Arc<AtomicBool>,
+    /// Bounded upstream queue payload bytes; released as Host receives events.
+    queued_bytes: Arc<AtomicU64>,
+    /// Set when EventSink refused an upstream event (count/per-event/queued-byte).
+    overflowed: Arc<AtomicBool>,
 }
 
 fn approval_revoked(runner: &crate::macros::MacroRunner, inv: &MacroInvocation) -> bool {
@@ -1635,11 +1665,17 @@ fn cancel_ids(host: &mut Host, ids: &[InvocationId], reason: CancelReason, now: 
     // admission lanes are returned too.
     let mut cancels: Vec<CancelToken> = Vec::new();
     let mut leases: Vec<u64> = Vec::new();
+    let mut released_payload = 0u64;
     for invocation in &mut host.macro_invocations {
         if !ids.contains(&invocation.invocation) {
             continue;
         }
         for mut model in invocation.pending_models.drain(..) {
+            // This eager cancellation path drains pending models directly
+            // instead of calling dispose_pending_model; release each call's
+            // shared-budget reservation here too so cancel/estop cannot leak.
+            released_payload = released_payload.saturating_add(model.reserved_bytes);
+            model.reserved_bytes = 0;
             if let Some(stream) = &model.stream {
                 cancels.push(stream.cancel.clone());
             }
@@ -1648,6 +1684,7 @@ fn cancel_ids(host: &mut Host, ids: &[InvocationId], reason: CancelReason, now: 
             }
         }
     }
+    host.macro_model_payload_reserved = host.macro_model_payload_reserved.saturating_sub(released_payload);
     for cancel in cancels {
         cancel.cancel();
     }
@@ -1774,6 +1811,11 @@ fn emit_progress(
 /// its admission lane, and drop the receiver so later transport events can
 /// never reach the host or settle anything again.
 fn dispose_pending_model(host: &mut Host, model: &mut PendingModel, cancel_stream: bool) {
+    // Release this call's own global accepted-payload reservation on every exit
+    // (success, per-event/per-call/global failure, timeout/cancel, disconnect,
+    // receiver disposal). Never touch another pending call's reservation.
+    host.macro_model_payload_reserved = host.macro_model_payload_reserved.saturating_sub(model.reserved_bytes);
+    model.reserved_bytes = 0;
     if cancel_stream && let Some(stream) = &model.stream {
         stream.cancel.cancel();
     }
@@ -1822,7 +1864,11 @@ fn admit_pending_model(
     // last sender closes; the host only ever polls the receiver with
     // `try_recv`.
     let stop = host.stop_handle();
-    let (sink, receiver, backlog, closed) = EventSink::new(move || stop.wake());
+    let (sink, receiver, backlog, closed) = EventSink::new_bounded(
+        move || stop.wake(), MODEL_EVENT_QUEUE_CAPACITY, MODEL_EVENT_QUEUE_MAX_EVENT_BYTES, MODEL_EVENT_QUEUE_MAX_BYTES,
+    );
+    let queued_bytes = sink.queued_bytes();
+    let overflowed = sink.overflowed();
     transport.stream_into(launch.http, cancel.clone(), sink);
     host.macro_model_requests = host.macro_model_requests.saturating_add(1);
     host.bus.emit(
@@ -1837,6 +1883,8 @@ fn admit_pending_model(
         backlog,
         cancel,
         closed,
+        queued_bytes,
+        overflowed,
     });
     true
 }
@@ -1981,19 +2029,23 @@ fn poll_pending_models(
             let mut drained = 0usize;
             while drained < MODEL_EVENTS_PER_PASS {
                 let event = stream.receiver.try_recv();
-                if event.is_ok() {
-                    stream.backlog.fetch_sub(1, Ordering::SeqCst);
-                }
                 let event = match event {
-                    Ok(event) => event,
+                    Ok(event) => {
+                        stream.backlog.fetch_sub(1, Ordering::SeqCst);
+                        stream.queued_bytes.fetch_sub(event_payload_size(&event), Ordering::SeqCst);
+                        event
+                    },
                     // The sender could enqueue its terminal event and close
                     // just after Empty. Only Disconnected proves the queue
                     // is empty and no more events can arrive.
                     Err(TryRecvError::Empty) => break,
                     Err(TryRecvError::Disconnected) => {
-                        result = Some(Err(StepError::Failed {
-                            detail: "the model step stream closed without a terminal event".to_owned(),
-                        }));
+                        let detail = if stream.overflowed.load(Ordering::SeqCst) {
+                            "the model transport event queue overflowed its bounded upstream capacity; the step response is incomplete"
+                        } else {
+                            "the model step stream closed without a terminal event"
+                        };
+                        result = Some(Err(StepError::Failed { detail: detail.to_owned() }));
                         break;
                     }
                 };
@@ -2021,7 +2073,22 @@ fn poll_pending_models(
                         }));
                         break;
                     }
+                    // Atomically reserve this accepted event against the shared
+                    // Host-wide budget (same single-threaded poll turn as the
+                    // per-call accounting, no await). On refusal this call fails
+                    // and dispose releases only its own existing reservation;
+                    // other pending calls keep theirs and continue unaffected.
+                    let shared = host.macro_model_payload_reserved.saturating_add(payload_bytes);
+                    if shared > MODEL_GLOBAL_PAYLOAD_MAX_BYTES {
+                        model.text.clear();
+                        result = Some(Err(StepError::Failed {
+                            detail: format!("the model step response exceeded the host-wide macro model payload budget ({MODEL_GLOBAL_PAYLOAD_MAX_BYTES} bytes)"),
+                        }));
+                        break;
+                    }
                     model.payload_bytes = cumulative;
+                    model.reserved_bytes = cumulative;
+                    host.macro_model_payload_reserved = shared;
                 }
                 match event {
                     TransportEvent::TextDelta(delta) => {
@@ -3321,6 +3388,7 @@ impl StepHost for MacroStepHost<'_> {
             stream: None,
             text: String::new(),
             payload_bytes: 0,
+            reserved_bytes: 0,
             usage: None,
         };
         // Granular write-ahead: persist the macro model-step descriptor and
