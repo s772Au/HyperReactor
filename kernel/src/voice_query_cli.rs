@@ -118,7 +118,7 @@ fn emit_failure(out: &mut impl Write, failure: &Failure, queries_planned: usize,
         "queries_planned": queries_planned, "queries_processed": queries_processed, "requests_emitted": requests_emitted,
     });
     let _ = emit(out, &record);
-    eprintln!("hr-host: voice-query: {}", failure.typed);
+    eprintln!("hr-host: voice-query: {}", bounded(failure.typed.clone()));
     EXIT_FORMAL_FAILURE
 }
 fn offline_restrictions(config: &HostConfig, resolved: &Resolved) -> Result<(), Failure> {

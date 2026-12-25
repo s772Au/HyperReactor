@@ -283,4 +283,3 @@ fn actual_hr_host_voice_query_refuses_model_routes_before_host_and_never_opens_a
     assert_eq!(records[0]["requests_emitted"], 0);
     assert!(out.stderr.len() > 0);
 }
-
