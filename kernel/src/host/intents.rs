@@ -217,6 +217,28 @@ fn archive_sql(
 
 fn dispatch(host: &mut Host, round: &mut ModelRound, queued: Queued, now: u64) {
     let kind = queued.intent.kind.clone();
+    // A formal `macro_selector` round has exactly one offered tool: `run`.
+    // Its immutable recipe flag (not the editable model config) is
+    // authoritative, matching macro_host::invoke's selector snapshot guard.
+    // Everything else is refused here before any host-level route such as
+    // archive edit/sql, management, signal, trace or a direct effect can
+    // inspect grants or touch state. These forged intents still receive an
+    // explicit receipt and intent.refused, never a silent lifecycle commit.
+    let selector_only = round
+        .caller_twin
+        .recipe
+        .as_ref()
+        .is_some_and(|recipe| recipe.macro_only && recipe.protocol() == crate::inference::Protocol::Functions);
+    // `Completed` also seals the harmless protocol end marker without a tool
+    // call id. That lifecycle marker stays acceptable; a forged `end` tool call
+    // has a call id and is refused like every other non-run tool.
+    let protocol_end = queued.call_id.is_none() && matches!(&kind, IntentKind::End);
+    if selector_only && !matches!(&kind, IntentKind::Macro { .. }) && !protocol_end {
+        let tool = llm::intent_name(&queued.intent);
+        round.sealed.insert(queued.intent.seq, Sealed::Other);
+        round.refuse(&queued, &format!("tool `{tool}` is not offered in this macro selector round; only `run` may choose an advertised macro"));
+        return;
+    }
     match kind {
         IntentKind::View(raw) => {
             round.sealed.insert(queued.intent.seq, Sealed::Other);
