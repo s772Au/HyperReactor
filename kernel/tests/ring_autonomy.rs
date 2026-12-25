@@ -21,12 +21,12 @@ use hyperreactor_kernel::{
     macros::Principal,
     obs::{EventBus, EventKind, ObsEvent},
     security::{Mode, Policy, Rule},
-    transport::{ModelRequest, TransportEvent, testing::{ScriptedTransport, Step}},
+    transport::{CancelToken, EventSink, ModelRequest, ModelTransport, TransportEvent, testing::{ScriptedTransport, Step}},
     triggers::Event,
 };
 use serde_json::{Value, json};
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 const NOW: u64 = 1_000_000;
@@ -1839,9 +1839,179 @@ fn ring2_macro_selector_reincarnate_protocol_rewrite_is_invalid_and_fail_closed(
     assert!(rig.events("macro.invoked").is_empty());
 }
 
+/// Test-local transport with a real worker-thread hold/gate. Normal requests
+/// deliver their events like a script; the gated request blocks its worker on
+/// a condition variable until the test opens the gate (only after the Host has
+/// reported cancellation), then deliberately tries to deliver its late events
+/// to the EventSink and records how many attempts were attempted/delivered.
+/// There are no fixed sleeps in the assertion path.
+#[derive(Clone)]
+struct GateTransport {
+    inner: Arc<GateInner>,
+}
+struct GateInner {
+    state: Mutex<GateState>,
+    cv: Condvar,
+    requests: Mutex<Vec<ModelRequest>>,
+    events: Vec<Vec<TransportEvent>>,
+    gate_index: usize,
+    late: Vec<TransportEvent>,
+}
+#[derive(Clone, Copy, Default)]
+struct GateState {
+    held: bool,
+    open: bool,
+    finished: usize,
+    late_attempted: usize,
+    late_delivered: usize,
+}
+impl GateTransport {
+    fn new(events: Vec<Vec<TransportEvent>>, gate_index: usize, late: Vec<TransportEvent>) -> Self {
+        Self {
+            inner: Arc::new(GateInner {
+                state: Mutex::new(GateState::default()),
+                cv: Condvar::new(),
+                requests: Mutex::new(Vec::new()),
+                events,
+                gate_index,
+                late,
+            }),
+        }
+    }
+    fn requests(&self) -> Vec<ModelRequest> {
+        self.inner.requests.lock().unwrap().clone()
+    }
+    fn state(&self) -> GateState {
+        *self.inner.state.lock().unwrap()
+    }
+    /// Block until the gated worker reports that it is parked at the gate.
+    fn wait_held(&self) {
+        let mut state = self.inner.state.lock().unwrap();
+        while !state.held {
+            state = self.inner.cv.wait(state).unwrap();
+        }
+    }
+    /// Open the gate exactly once; the waiting worker then tries its late events.
+    fn release(&self) {
+        let mut state = self.inner.state.lock().unwrap();
+        state.open = true;
+        self.inner.cv.notify_all();
+    }
+    /// Block until at least `count` transport workers have finished.
+    fn wait_finished(&self, count: usize) -> GateState {
+        let mut state = self.inner.state.lock().unwrap();
+        while state.finished < count {
+            state = self.inner.cv.wait(state).unwrap();
+        }
+        *state
+    }
+}
+impl ModelTransport for GateTransport {
+    fn stream_into(&self, request: ModelRequest, _cancel: CancelToken, sink: EventSink) {
+        let index = {
+            let mut requests = self.inner.requests.lock().unwrap();
+            requests.push(request);
+            requests.len() - 1
+        };
+        let inner = self.inner.clone();
+        std::thread::spawn(move || {
+            if index == inner.gate_index {
+                {
+                    let mut state = inner.state.lock().unwrap();
+                    state.held = true;
+                    inner.cv.notify_all();
+                    while !state.open {
+                        state = inner.cv.wait(state).unwrap();
+                    }
+                }
+                // The gate is opened by the test only after the Host reported
+                // cancellation. Ignore the cancel token on purpose: this worker
+                // represents a slow upstream that really sends its late events.
+                let mut delivered = 0usize;
+                for event in &inner.late {
+                    if sink.send(event.clone()) {
+                        delivered += 1;
+                    }
+                }
+                let mut state = inner.state.lock().unwrap();
+                state.late_attempted += inner.late.len();
+                state.late_delivered += delivered;
+                state.finished += 1;
+                inner.cv.notify_all();
+            } else {
+                let events = inner.events.get(index).cloned().unwrap_or_default();
+                for event in events {
+                    let _ = sink.send(event);
+                }
+                let mut state = inner.state.lock().unwrap();
+                state.finished += 1;
+                inner.cv.notify_all();
+            }
+        });
+    }
+}
+
+/// The same formal configuration rig as `Rig::start`, with the test-supplied
+/// model transport instead of a scripted one. `Rig.transport` stays an unused
+/// empty script so the existing polling helpers remain unchanged.
+fn rig_with_model(config_text: &str, model: Arc<dyn ModelTransport + Send + Sync>) -> Rig {
+    let (mut config, resolved) = HostConfig::check(config_text, NOW)
+        .unwrap_or_else(|errors| panic!("configuration refused: {errors:#?}"));
+    config.security.policy = open_policy();
+    let device = Arc::new(RecordingDevice::default());
+    let output = Arc::new(RecordingOutput::new());
+    let transport = ScriptedTransport::new(Vec::new());
+    let host = Host::new(
+        config,
+        HostDeps {
+            device: device.clone(),
+            output,
+            model: Some(model),
+            bus: EventBus::default(),
+            programs: Default::default(),
+            runners: Vec::new(),
+            clock: Arc::new(ManualClock::new(NOW)),
+        },
+    );
+    let mut rig = Rig {
+        host,
+        device,
+        transport,
+        handles: HashMap::new(),
+        now: NOW,
+    };
+    rig.observe();
+    for trigger in &resolved.triggers {
+        let handle = rig
+            .host
+            .register_planned(trigger, rig.now)
+            .unwrap_or_else(|error| panic!("register {}: {error:?}", trigger.id));
+        rig.handles.insert(trigger.id.clone(), handle);
+    }
+    for trigger in &resolved.triggers {
+        for grant in &trigger.grants {
+            let holder = *rig
+                .handles
+                .get(&grant.holder)
+                .unwrap_or_else(|| panic!("unknown grant holder {}", grant.holder));
+            let target = *rig
+                .handles
+                .get(&grant.target)
+                .unwrap_or_else(|| panic!("unknown grant target {}", grant.target));
+            rig.host
+                .allow_root(holder, target, &grant.op)
+                .unwrap_or_else(|error| panic!("grant {} `{}`: {error}", trigger.id, grant.op));
+        }
+    }
+    rig
+}
+
 /// A selector can start a slow macro; revoking the live use grant after
 /// invocation start cancels the in-progress macro. The post-model click step
-/// never starts, late model events do not settle it again, and no replay runs.
+/// never starts. A gated transport worker is released only after the Host
+/// reports cancellation, then really tries to deliver late TextDelta+Completed
+/// events; both are attempted and both hit the closed receiver, with no
+/// re-settlement, no click and no replay.
 #[test]
 fn ring2_macro_selector_slow_macro_live_grant_revoke_cancels_in_progress_without_replay() {
     let mut def = selector_define("fast", 30, 40, json!(["T2"]));
@@ -1855,35 +2025,61 @@ fn ring2_macro_selector_slow_macro_live_grant_revoke_cancels_in_progress_without
     ]);
     def["macro"]["budget"] = json!({"max_model_rounds": 1, "max_program_calls": 0, "max_effects": 1, "max_wall_ms": 5000, "max_steps": 4});
     def["macro"]["required_rights"] = json!(["inference", "hid"]);
-    let scripts = vec![
-        vec![answer("p1", "define", &def.to_string()), done()],
-        vec![answer("c1", "run", r#"{"op":"fast@1"}"#), done()],
-        // The macro's model request is deliberately slow; it will finish after revocation.
-        vec![Step::Wait(Duration::from_millis(150)), Step::Event(TransportEvent::TextDelta("late".to_owned())), done()],
-        // After revocation: empty menu, then a forged call.
-        vec![done()],
-        vec![answer("c2", "run", r#"{"op":"fast@1"}"#), done()],
+    let define_call = TransportEvent::FunctionArgsDone {
+        call_id: "p1".to_owned(),
+        name: "define".to_owned(),
+        arguments: def.to_string(),
+    };
+    let run_call = TransportEvent::FunctionArgsDone {
+        call_id: "c1".to_owned(),
+        name: "run".to_owned(),
+        arguments: r#"{"op":"fast@1"}"#.to_owned(),
+    };
+    let completed = TransportEvent::Completed { usage: None };
+    let events = vec![
+        // request 0: Ring 1 publish.
+        vec![define_call, completed.clone()],
+        // request 1: selector round chooses the pinned op.
+        vec![run_call.clone(), completed.clone()],
+        // request 2 is the gated slow macro model request (events supplied below).
+        vec![],
+        // request 3: selector round after revocation (empty menu).
+        vec![completed.clone()],
+        // request 4: forged post-revocation run call.
+        vec![run_call, completed.clone()],
     ];
+    let late = vec![
+        TransportEvent::TextDelta("late".to_owned()),
+        completed,
+    ];
+    let gate = GateTransport::new(events, 2, late);
     let config: Value = serde_json::from_str(&selector_case()).unwrap();
-    let mut rig = Rig::start(&with_policy_grants(config), scripts);
+    let mut rig = rig_with_model(&with_policy_grants(config), Arc::new(gate.clone()));
     let t2 = rig.handle("T2");
     rig.deliver("r1");
     assert_eq!(rig.events("macro.published").len(), 1, "slow macro published: {:?}", rig.refused());
     assert!(rig.refused().is_empty());
+    assert!(!gate.state().held, "the slow macro request has not started yet");
 
     // Start the selector round without settling; wait until the macro is
-    // invoked and its slow model request is open, then revoke the live grant.
+    // invoked and its slow model request worker is parked at the gate.
     let started = rig.host.deliver(Event::ExternalChannel { channel: "r2".to_owned() }, rig.now);
     assert_eq!(started, 1, "selector round started");
     rig.now += 1_000;
     assert!(
-        rig.until(|rig| rig.events("macro.invoked").len() == 1 && rig.transport.requests().len() >= 3),
+        rig.until(|rig| rig.events("macro.invoked").len() == 1 && gate.requests().len() >= 3),
         "the macro started its slow model request: {:?}",
         rig.refused()
     );
+    gate.wait_held();
+    let parked = gate.state();
+    assert!(parked.held && !parked.open, "the slow model worker is parked at the deterministic gate");
+    assert_eq!(parked.late_attempted, 0, "no late event was attempted before revocation");
+    assert_eq!(parked.late_delivered, 0);
     assert!(rig.events("macro.finished").is_empty(), "the slow macro is in progress");
     assert_eq!(rig.acts().len(), 0, "no click has happened while the model step is pending");
-    assert_eq!(rig.transport.requests().len(), 3, "publish, selector round, slow macro model request");
+    assert_eq!(gate.requests().len(), 3, "publish, selector round, slow macro model request");
+
     let grant = rig
         .host
         .macro_runner()
@@ -1913,25 +2109,32 @@ fn ring2_macro_selector_slow_macro_live_grant_revoke_cancels_in_progress_without
     assert!(!steps.contains("\"id\":\"click\",\"status\":\"Done"), "the click step never ran: {steps}");
     assert_eq!(rig.acts().len(), 0, "no post-start action reached the device: {:?}", rig.acts());
     assert_eq!(rig.events("macro.invoked").len(), 1);
-    assert_eq!(rig.transport.requests().len(), 3, "no retry request for the cancelled macro");
+    assert_eq!(gate.requests().len(), 3, "no retry request for the cancelled macro");
     assert!(
         rig.until(|rig| rig.host.rounds().is_empty() && rig.host.llm_rounds().is_empty()),
         "the selector round settles after cancellation: {:?}",
         rig.refused()
     );
+    let after_cancel = gate.state();
+    assert!(after_cancel.held && !after_cancel.open, "the worker is still parked after cancellation");
+    assert_eq!(after_cancel.late_attempted, 0, "still no late event attempted before the gate opens");
 
-    // Let the slow model transport finish and send its late events to the
-    // closed receiver: they must not re-settle, start the click, or replay.
-    std::thread::sleep(Duration::from_millis(180));
+    // Open the gate only now, after the Host has cancelled the macro and
+    // settled the round: the slow upstream really sends its two late events.
+    gate.release();
+    let drained = gate.wait_finished(3);
+    assert_eq!(drained.finished, 3, "all transport workers finished, including the gated one");
+    assert_eq!(drained.late_attempted, 2, "TextDelta and Completed were both attempted after cancellation");
+    assert_eq!(drained.late_delivered, 0, "both late events hit the closed receiver, none was delivered");
     rig.step();
     rig.step();
     assert_eq!(rig.events("macro.finished").len(), 1, "late model events do not settle again");
     assert_eq!(rig.acts().len(), 0, "late model completion never starts the click");
     assert_eq!(rig.events("macro.invoked").len(), 1);
-    assert_eq!(rig.transport.requests().len(), 3);
+    assert_eq!(gate.requests().len(), 3);
 
     rig.deliver("r2");
-    let after_revoke = rig.transport.requests().last().unwrap().clone();
+    let after_revoke = gate.requests().last().unwrap().clone();
     assert_eq!(tool_names(&after_revoke), Vec::<String>::new(), "no run tool or tg after revocation");
     let refused_before = rig.refused().len();
     rig.deliver("r2");
@@ -1939,4 +2142,8 @@ fn ring2_macro_selector_slow_macro_live_grant_revoke_cancels_in_progress_without
     assert_eq!(rig.acts().len(), 0, "no replay after revocation");
     assert_eq!(rig.events("macro.invoked").len(), 1);
     assert_eq!(rig.events("macro.finished").len(), 1);
+    let final_state = gate.wait_finished(5);
+    assert_eq!(final_state.finished, 5, "every transport worker finished");
+    assert_eq!(final_state.late_attempted, 2);
+    assert_eq!(final_state.late_delivered, 0, "the late events stayed rejected to the end");
 }
