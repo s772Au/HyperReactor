@@ -1450,6 +1450,10 @@ fn relaunch_thread(spec: Relaunch) {
 
 mod relay;
 
+/// D6-0A private safety facts, operator approval and default-deny policy
+/// skeleton. It is not wired to Deployer or any execution path yet.
+pub mod sandbox;
+
 struct Call {
     relay: Option<relay::Relay>,
     id: CallId,
