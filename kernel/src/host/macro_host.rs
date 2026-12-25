@@ -1047,10 +1047,70 @@ fn refresh_symbols(host: &mut Host, handle: Handle, _now: u64) -> bool {
 
 /// Refresh every Trigger that has macro bindings. Called before model rounds
 /// are assembled so withdrawn approvals or grants leave the menu at once.
+/// Refresh the single `run` tool menu of one locked Ring 2 selector recipe.
+/// The ops are version-pinned authorized macro ids: an id from the current
+/// output.macros allowlist whose newest live, unretired, approval-live version
+/// still has a live use grant for this Trigger. No grant, no op; editing the
+/// allowlist or revoking a grant removes the op from the next round. In-flight
+/// rounds keep their snapshot and revalidate the grant at invocation.
+pub(super) fn refresh_selector(host: &mut Host, handle: Handle) -> bool {
+    if !host.kernel().macro_selector(handle) {
+        return false;
+    }
+    let Some(ids) = host.kernel().config(handle).map(|config| config.output.macros.clone()) else {
+        return false;
+    };
+    let holder = Principal::Trigger(handle);
+    let mut ops: Vec<String> = Vec::new();
+    for id in ids {
+        if !macro_allowed(host, handle, &id) {
+            continue;
+        }
+        let mut versions = host.macro_runner().registry().versions(&id);
+        versions.sort_unstable();
+        for version in versions.into_iter().rev() {
+            let live = host.macro_runner().get(&id, version).is_some_and(|entry| {
+                // `run {"op":...}` carries no arguments: a macro with a
+                // required parameter can never be called from this tier, so it
+                // is not advertised (mirrors the Symbols binding refusal).
+                !entry.is_retired()
+                    && !entry.is_approval_revoked()
+                    && entry.def.params.iter().all(|param| !param.required)
+            });
+            if live
+                && host
+                    .macro_runner()
+                    .grants()
+                    .check_use(holder, &id, version)
+                    .is_some()
+            {
+                ops.push(format!("{id}@{version}"));
+                break;
+            }
+        }
+    }
+    if host.kernel_mut().set_macro_selector_ops(handle, &ops) {
+        true
+    } else {
+        // Never leave a previous menu behind when the refreshed ops are
+        // malformed; the empty list is always a valid fail-closed menu.
+        host.kernel_mut().set_macro_selector_ops(handle, &[]);
+        false
+    }
+}
+
 pub(super) fn refresh_all(host: &mut Host, now: u64) {
     let handles: Vec<Handle> = host.macro_bindings.keys().copied().collect();
     for handle in handles {
         let _ = refresh_symbols(host, handle, now);
+    }
+    let selectors: Vec<Handle> = host
+        .live_handles()
+        .into_iter()
+        .filter(|handle| host.kernel().macro_selector(*handle))
+        .collect();
+    for handle in selectors {
+        let _ = refresh_selector(host, handle);
     }
     refresh_core_menus(host);
 }
@@ -1417,6 +1477,17 @@ fn invoke(
         });
     if !allowed_by_round || !macro_allowed(host, round.source, id) {
         round.refuse(queued, &format!("macro {id} is not allowed in this round"));
+        return;
+    }
+    // A locked selector round may only choose an op that was actually in its
+    // advertised run menu (id@version). The menu snapshot pins the version;
+    // the live use grant, allowlist and retirement are still rechecked below.
+    if let Some(recipe) = round.caller_twin.recipe.as_ref()
+        && recipe.macro_only
+        && recipe.protocol() == crate::inference::Protocol::Functions
+        && !recipe.routes.iter().any(|(op, _)| op == raw_id)
+    {
+        round.refuse(queued, &format!("operation `{raw_id}` is not in this selector round's menu"));
         return;
     }
     let def = entry.def.clone();

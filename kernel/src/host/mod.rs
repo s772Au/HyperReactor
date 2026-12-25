@@ -1817,10 +1817,18 @@ impl Host {
                 return Err(RegisterError::Prompt);
             }
         }
-        if trigger.execution == config::ExecutionMode::MacroOnly {
+        if matches!(trigger.execution, config::ExecutionMode::MacroOnly | config::ExecutionMode::MacroSelector) {
             if !self.harness.kernel_mut().set_macro_only(handle, true) {
                 self.harness.kernel_mut().revoke(None, handle, crate::Rights::ALL, |_, _, _| true);
                 return Err(RegisterError::Prompt);
+            }
+            if trigger.execution == config::ExecutionMode::MacroSelector {
+                if !self.harness.kernel().macro_selector(handle)
+                    || !macro_host::refresh_selector(self, handle)
+                {
+                    self.harness.kernel_mut().revoke(None, handle, crate::Rights::ALL, |_, _, _| true);
+                    return Err(RegisterError::Prompt);
+                }
             }
         }
         Ok(handle)
