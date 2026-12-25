@@ -2354,6 +2354,72 @@ fn a_1280x720_raw_plus_flow_fresh_reply_is_prepared_before_the_due_round_assembl
 }
 
 #[test]
+fn an_unrelated_slow_large_job_does_not_delay_a_fast_due_trigger() {
+    let width = 1920;
+    let height = 1080;
+    let due = NOW + 1_000 * MS;
+    let mut world = World::model_sized(CapturePlan::faithful(), scene_sized(width, height));
+    let mut heavy_trigger = pool_trigger();
+    heavy_trigger.capture.feeds[0].formats = vec!["raw".to_owned(), "flow".to_owned()];
+    let heavy = world.host.register(0, Ring::Reactor, Rights::ALL, Arc::new(heavy_trigger), NOW).expect("heavy trigger");
+    let mut fast_trigger = pool_trigger();
+    fast_trigger.capture.feeds[0].roi = Some(ConfigRoi { x: 0, y: 0, w: 64, h: 48 });
+    let fast = world.host.register(1, Ring::Reactor, Rights::ALL, Arc::new(fast_trigger), NOW).expect("fast trigger");
+    assert_eq!(world.host.kernel().next_due_us(heavy).expect("heavy timer"), due);
+    assert_eq!(world.host.kernel().next_due_us(fast).expect("fast timer"), due);
+    // Let the heavy full-scene window finish its reply-driven encode submission
+    // asynchronously (deadline still in the future), while the fast trigger is
+    // a tiny ROI. Then stop only the heavy Trigger firing: its already running
+    // general-worker job remains in flight and is NOT a dependency of fast's due.
+    let mut saw_heavy_inflight = false;
+    let mut guard = 0;
+    while world.clock.now() < due && guard < 200 {
+        world.step();
+        guard += 1;
+        if world.host.preroll().reply_inflight() > 0 {
+            saw_heavy_inflight = true;
+            break;
+        }
+        // Give the scripted device's large raw frames real time to be generated
+        // on its pump before the next logical step; the injected clock itself
+        // still advances only by the normal 10ms per step until submission.
+        if world.clock.now() < due { std::thread::sleep(std::time::Duration::from_millis(5)); }
+    }
+    eprintln!("UNRELATED_DEBUG clock={} due={} captures={} submitted={} inflight={} reply_inflight={} prepared={} selected={} missing={}", world.clock.now(), due, world.captures(), world.host.preroll().submitted(), world.host.preroll().inflight(), world.host.preroll().reply_inflight(), world.host.preroll().prepared().len(), world.events(EventKind::FrameSelected).len(), world.events(EventKind::FrameMissing).len());
+    assert!(saw_heavy_inflight, "the large raw+flow job was submitted on a fresh reply before its deadline");
+    assert!(world.clock.now() < due, "heavy async job submitted before its deadline");
+    assert!(world.host.kernel_mut().revoke(None, heavy, Rights::FIRE, |_, _, _| true), "heavy Trigger stops being startable due");
+    while world.clock.now() < due { world.step(); }
+    assert_eq!(world.clock.now(), due);
+    assert!(world.host.preroll().reply_inflight() > 0, "the unrelated heavy encode is still pending at fast's due instant");
+    let started = std::time::Instant::now();
+    world.host.step(due);
+    let elapsed = started.elapsed();
+    eprintln!("REAL_SIZE_UNRELATED heavy={}x{} still_inflight={} fast_step_elapsed_us={} assembled={}", width, height, world.host.preroll().reply_inflight(), elapsed.as_micros(), world.events(EventKind::RoundAssembled).len());
+    assert!(world.host.preroll().reply_inflight() > 0, "fast due step returned while the unrelated heavy job was still running");
+    assert!(elapsed < std::time::Duration::from_millis(50), "fast due round did not wait for the unrelated slow/large job; step took {elapsed:?}");
+    let assembled: Vec<_> = world.events(EventKind::RoundAssembled).into_iter().filter(|event| event.at_us == due).collect();
+    assert!(!assembled.is_empty(), "the fast due Trigger assembled its own round while the heavy job stayed asynchronous");
+    assert_eq!(world.host.preroll().submitted(), 2, "one heavy async encode and one fast encode, no duplicate submit");
+    let target_round = assembled[0].round.expect("first assembled round id");
+    let media = &assembled[0].data["media"][0];
+    assert_eq!(media["complete"], true, "the fast due round itself has its complete ready observation: {media}");
+    assert_eq!(media["missing"], 0, "the fast due round has no missing positions: {media}");
+    // A repeating mock transport may legitimately start a second Grace round
+    // at the same instant after the first consumed the single ready observation;
+    // mirror the existing same-tick test and check the fast round assembled above.
+    let fast_missing: Vec<_> = world.events(EventKind::FrameMissing).into_iter().filter(|event| event.at_us == due && event.trigger == Some(fast) && event.round == Some(target_round)).collect();
+    assert!(fast_missing.is_empty(), "the fast trigger's due round has no readiness failure: {fast_missing:?}");
+    // Let the unrelated encode drain normally for later rounds; bounded wait.
+    let drain = std::time::Instant::now();
+    while world.host.preroll().reply_inflight() > 0 && drain.elapsed() < std::time::Duration::from_secs(5) {
+        world.host.step(due);
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    assert_eq!(world.host.preroll().reply_inflight(), 0, "the heavy job still completes asynchronously after the fast round");
+}
+
+#[test]
 fn stop_interrupts_the_bounded_ordinary_readiness_wait_and_fails_closed() {
     let (mut world, due) = world_holding_last_reply_real_size(due_minus_5ms(), 1280, 720, &["raw", "flow"]);
     let scripted = world.scripted.clone().expect("scripted device");

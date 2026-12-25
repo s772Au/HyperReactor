@@ -4029,38 +4029,46 @@ impl Host {
         started
     }
 
-    /// Round117 bounded reply-readiness wait. The caller has already ingested
-    /// a fresh reply and submitted its settled window, or is at the due instant
+    /// Round117 bounded reply-readiness wait. The caller already ingested a
+    /// fresh reply and submitted its settled window, or is at the due instant
     /// with an older reply-driven encode still overdue. Tiny jobs keep their
     /// old deterministic fast-finish path; ordinary (e.g. 640x360 raw /
-    /// 1280x720 raw+flow) jobs may wait only while a starting due round needs
-    /// them and only until the fixed wall deadline. Stop/estop interrupts the
-    /// wait. On expiry the pending keys are abandoned once with an explicit
-    /// fail-closed FrameMissing diagnostic; the workers keep running for a
-    /// later fresh round and repeated steps never spin on the abandoned keys.
-    fn wait_for_preroll_readiness(&mut self, now: u64, wait_tiny: bool, wait_due_reply: bool) -> bool {
+    /// 1280x720 raw+flow) jobs wait only when their OWN Trigger is in `due`
+    /// (the exact startable due handles) and their block deadline is due now.
+    /// An unrelated slow/large job never blocks a fast due. No spin: the host
+    /// blocks on its existing StopHandle notification, which encoder workers
+    /// wake when a batch finishes (`StopHandle::wake`), with a single wall
+    /// timeout bounded by the budget; Stop/voice-stop also signals that wait.
+    /// On expiry pending waited keys are abandoned once with explicit
+    /// fail-closed diagnostics; workers continue asynchronously for later.
+    fn wait_for_preroll_readiness(&mut self, now: u64, wait_tiny: bool, wait_due_reply: bool, due: &[Handle]) -> bool {
         if !wait_tiny && !wait_due_reply { return false; }
         let budget = self.preroll_reply_readiness_budget;
         let started = Instant::now();
         loop {
+            // Read before collecting: a worker finishing between the read and
+            // the blocking wait bumps the generation, so the wait cannot be lost.
+            let seen = self.stop.generation();
             let mut preroll = std::mem::take(&mut self.preroll);
             preroll.collect_finished(self, now);
             self.preroll = preroll;
             let tiny_pending = wait_tiny && self.preroll.pending_tiny_wait() > 0;
-            let reply_pending = wait_due_reply && self.preroll.due_reply_inflight(now) > 0;
+            let reply_pending = wait_due_reply && self.preroll.due_reply_inflight(now, due) > 0;
             if !tiny_pending && !reply_pending { break; }
             let stop_requested = self.stop.is_stopped() || self.estopped.is_some() || self.voice_stop_pending();
-            if stop_requested || started.elapsed() >= budget {
+            let elapsed = started.elapsed();
+            if stop_requested || elapsed >= budget {
                 let why = if stop_requested { "interrupted by stop" } else { "bounded wall deadline expired" };
                 let mut preroll = std::mem::take(&mut self.preroll);
-                let _abandoned = preroll.abandon_readiness_wait(self, now, tiny_pending, reply_pending, budget, why);
+                let _abandoned = preroll.abandon_readiness_wait(self, now, tiny_pending, reply_pending, due, budget, why);
                 self.preroll = preroll;
-                if self.stop.is_stopped() && self.estopped.is_none() {
-                    self.estop("stop handle");
-                }
+                if self.stop.is_stopped() && self.estopped.is_none() { self.estop("stop handle"); }
                 return self.estopped.is_some();
             }
-            std::hint::spin_loop();
+            // Real blocking wait on the host's notification object (Windows
+            // waitable or portable condvar), NOT a busy spin. The worker's
+            // existing batch-finish wake, a manual wake, or Stop ends it early.
+            self.stop.wait(Some(budget.saturating_sub(elapsed)), seen);
         }
         false
     }
@@ -4136,10 +4144,10 @@ impl Host {
                 preroll.collect_finished(self, now);
             }
             let wait_tiny = fresh_reply && preroll.pending_tiny_wait() > 0;
-            let wait_due_reply = preroll.due_reply_inflight(now) > 0
-                && self.has_startable_due_item_skipping(now, &[]);
             self.preroll = preroll;
-            if self.wait_for_preroll_readiness(now, wait_tiny, wait_due_reply) {
+            let due_triggers = self.startable_due_handles(now, &[]);
+            let wait_due_reply = self.preroll.due_reply_inflight(now, &due_triggers) > 0;
+            if self.wait_for_preroll_readiness(now, wait_tiny, wait_due_reply, &due_triggers) {
                 // Stop arrived while the bounded wait was in progress: latch it
                 // now and take the same settle-only exit as the entry Stop path.
                 self.poll_device(now);
@@ -4653,34 +4661,29 @@ impl Host {
     /// bounded candidate cold-start grace are skipped: they are due yet
     /// deliberately not consumed, so neither the step loop nor next_wake_us
     /// may spin on them.
-    fn has_startable_due_item_skipping(&self, now: u64, skipped: &[Handle]) -> bool {
-        if self.estopped.is_some() {
-            return false;
-        }
+    /// Handles whose item is due and startable now (same admission/deferred
+    /// rules as the scheduler pass). Round117 uses this exact set to decide
+    /// which reply-driven preroll blocks are real dependencies of due rounds.
+    fn startable_due_handles(&self, now: u64, skipped: &[Handle]) -> Vec<Handle> {
+        let mut due = Vec::new();
+        if self.estopped.is_some() { return due; }
         let kernel = self.harness.kernel();
-        if now < kernel.clock {
-            // Time never runs backwards: the scheduler refuses the whole pass.
-            return false;
-        }
+        if now < kernel.clock { return due; }
         let release_epoch = kernel.admission_release_epoch();
         for (index, slot) in kernel.slots.iter().enumerate() {
-            let handle = Handle {
-                kernel: kernel.id,
-                slot: index,
-                generation: slot.generation,
-            };
-            if skipped.contains(&handle) {
-                continue;
-            }
+            let handle = Handle { kernel: kernel.id, slot: index, generation: slot.generation };
+            if skipped.contains(&handle) { continue; }
             if self.startable_now(slot, handle, now)
-                && !self.deferred.iter().any(|wait| {
-                    wait.handle == handle && self.wait_holds(wait, now, release_epoch)
-                })
+                && !self.deferred.iter().any(|wait| wait.handle == handle && self.wait_holds(wait, now, release_epoch))
             {
-                return true;
+                due.push(handle);
             }
         }
-        false
+        due
+    }
+
+    fn has_startable_due_item_skipping(&self, now: u64, skipped: &[Handle]) -> bool {
+        !self.startable_due_handles(now, skipped).is_empty()
     }
 
     /// Everything a step does after the scheduler produced its turns.
@@ -4838,9 +4841,9 @@ impl Host {
         // replays from old timeline frames are excluded by last_ingest_us.
         let retry_fresh = self.retry_same_instant && self.preroll.last_ingest_us() == Some(now);
         let wait_tiny = retry_fresh && self.preroll.pending_tiny_wait() > 0;
-        let wait_due_reply = retry_fresh && self.preroll.due_reply_inflight(now) > 0
-            && self.has_startable_due_item_skipping(now, &[]);
-        self.wait_for_preroll_readiness(now, wait_tiny, wait_due_reply);
+        let due_triggers = self.startable_due_handles(now, &[]);
+        let wait_due_reply = retry_fresh && self.preroll.due_reply_inflight(now, &due_triggers) > 0;
+        self.wait_for_preroll_readiness(now, wait_tiny, wait_due_reply, &due_triggers);
         // The device pump polls only while something is in flight.
         self.pump
             .set_active(!settle_only && (self.bridge.outstanding() > 0 || self.preroll.planned() > 0));

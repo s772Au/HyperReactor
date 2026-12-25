@@ -994,6 +994,24 @@ fn encode_work_is_tiny(frames: &[Arc<StoredFrame>], formats: usize) -> bool {
         .is_some_and(|total| total <= TINY_ENCODE_UNITS)
 }
 
+/// Round117 dependency predicate: only a non-tiny fresh-reply job whose
+/// block deadline is due now AND whose own Trigger is startable due at this
+/// instant can block the bounded wait. Earlier jobs, abandoned jobs, and an
+/// unrelated slow/large job of another not-startable Trigger do not count.
+fn due_reply_dependency(key: &BlockKey, now: u64, due_triggers: &[Handle], abandoned: &HashSet<BlockKey>) -> bool {
+    key.deadline_us <= now
+        && due_triggers.contains(&key.trigger)
+        && !abandoned.contains(key)
+}
+
+fn due_reply_keys(inflight: &HashSet<BlockKey>, now: u64, due_triggers: &[Handle], abandoned: &HashSet<BlockKey>) -> Vec<BlockKey> {
+    let mut keys: Vec<BlockKey> = inflight.iter().copied()
+        .filter(|key| due_reply_dependency(key, now, due_triggers, abandoned))
+        .collect();
+    keys.sort_unstable_by_key(|key| (key.deadline_us, key.trigger.slot, key.feed));
+    keys
+}
+
 /// The pre-roll state of one host.
 pub struct PreRoll {
     config: PreRollConfig,
@@ -1307,13 +1325,12 @@ impl PreRoll {
         self.tiny_inflight.iter().filter(|key| !self.readiness_abandoned.contains(key)).count()
     }
 
-    /// Ordinary reply-driven jobs whose deadline is due now and which have not
-    /// already exhausted their single bounded wait. Only these, plus tiny jobs,
-    /// are readiness dependencies; earlier/asynchronous work is never awaited.
-    pub(crate) fn due_reply_inflight(&self, now: u64) -> usize {
-        self.reply_inflight.iter()
-            .filter(|key| key.deadline_us <= now && !self.readiness_abandoned.contains(key))
-            .count()
+    /// Ordinary reply-driven jobs whose deadline is due now, whose Trigger has
+    /// a startable due item at this instant (the exact `due_triggers` returned
+    /// by Host), and which have not exhausted their single bounded wait. An
+    /// unrelated slow/large Trigger's job is never a dependency of a fast due.
+    pub(crate) fn due_reply_inflight(&self, now: u64, due_triggers: &[Handle]) -> usize {
+        due_reply_keys(&self.reply_inflight, now, due_triggers, &self.readiness_abandoned).len()
     }
 
     /// Expire/interruption settlement for the bounded wait. Each pending key is
@@ -1326,6 +1343,7 @@ impl PreRoll {
         now: u64,
         wait_tiny: bool,
         wait_due_reply: bool,
+        due_triggers: &[Handle],
         budget: Duration,
         why: &str,
     ) -> usize {
@@ -1335,8 +1353,7 @@ impl PreRoll {
                 .filter(|key| !self.readiness_abandoned.contains(key)));
         }
         if wait_due_reply {
-            keys.extend(self.reply_inflight.iter().copied()
-                .filter(|key| key.deadline_us <= now && !self.readiness_abandoned.contains(key)));
+            keys.extend(due_reply_keys(&self.reply_inflight, now, due_triggers, &self.readiness_abandoned));
         }
         keys.sort_unstable_by_key(|key| (key.deadline_us, key.feed));
         keys.dedup();
@@ -3740,6 +3757,32 @@ mod tests {
             formats: formats.iter().map(|name| (*name).to_owned()).collect(),
             ..ContractFeed::default()
         }
+    }
+
+    #[test]
+    fn round117_waits_only_for_reply_jobs_of_startable_due_triggers_not_unrelated_slow_work() {
+        let fast = Handle { kernel: 7, slot: 1, generation: 1 };
+        let unrelated_slow = Handle { kernel: 7, slot: 2, generation: 1 };
+        let key = |trigger, deadline_us, feed| BlockKey { trigger, version: 1, deadline_us, feed };
+        let fast_due = key(fast, 1_000, 1);
+        let fast_future = key(fast, 2_000, 1);
+        let slow_same_deadline = key(unrelated_slow, 1_000, 1);
+        let slow_older = key(unrelated_slow, 500, 1);
+        let inflight: HashSet<BlockKey> = [fast_due, fast_future, slow_same_deadline, slow_older].into_iter().collect();
+        let none = HashSet::new();
+        // The fast due Trigger needs only its own due block. Even though the
+        // unrelated slow large job is also reply-driven/overdue, it is not a dependency.
+        assert_eq!(due_reply_keys(&inflight, 1_500, &[fast], &none), vec![fast_due]);
+        assert_eq!(due_reply_dependency(&slow_same_deadline, 1_500, &[fast], &none), false);
+        assert_eq!(due_reply_dependency(&slow_older, 1_500, &[fast], &none), false);
+        assert_eq!(due_reply_dependency(&fast_future, 1_500, &[fast], &none), false, "pre-deadline fast work stays asynchronous");
+        // If the slow Trigger is itself startable due, its own due/overdue blocks are dependencies too.
+        assert_eq!(due_reply_keys(&inflight, 1_500, &[fast, unrelated_slow], &none), vec![slow_older, fast_due, slow_same_deadline]);
+        // A block abandoned once is never waited again. Other Trigger's due job remains untouched.
+        let abandoned: HashSet<BlockKey> = [fast_due].into_iter().collect();
+        assert_eq!(due_reply_keys(&inflight, 1_500, &[fast, unrelated_slow], &abandoned), vec![slow_older, slow_same_deadline]);
+        assert!(due_reply_keys(&inflight, 1_500, &[fast], &abandoned).is_empty());
+        assert!(due_reply_keys(&inflight, 1_500, &[], &none).is_empty(), "no startable due item means no ordinary wait dependency");
     }
 
     #[test]
