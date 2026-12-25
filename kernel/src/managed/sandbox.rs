@@ -7,23 +7,47 @@
 //!
 //! * SandboxFacts is an immutable snapshot of measured token/mitigation/job
 //!   facts. It has private fields and no public constructor.
+//! * SandboxObservation is an opaque host-only OS observation source (facts
+//!   plus observation time) with private fields and no public constructor or
+//!   serde implementation. Candidates cannot self-report facts into it.
 //! * SandboxAttestation (alias Attestation) is a future artifact-bound,
-//!   time-bounded statement over those facts. D6-0A mints none in production.
+//!   time-bounded statement over an observed snapshot. D6-0A mints none in
+//!   production and requires a SandboxObservation for the checked constructor.
 //! * ApprovalStamp is an operator-only, revocable approval bound to a
 //!   candidate, artifact, toolchain, policy and domain. It has private fields,
-//!   no public constructor and no serde implementation. OperatorAuthority has
-//!   a private seal; its host entry is crate-private and test-only here.
+//!   no public constructor and no serde implementation, and carries a unique
+//!   stamp id plus a monotonic revocation epoch. OperatorAuthority has a
+//!   private seal; its host entry is crate-private and test-only here.
 //! * SandboxPolicy::evaluate is a pure decision function. The default policy
 //!   rejects every untrusted execution regardless of supplied proofs. An
-//!   explicitly future-enabled policy returns AllowFutureAttestedSandbox only
-//!   for complete, fresh, unrevoked, exactly bound attestation + approval.
+//!   explicitly future-enabled policy returns a future-only decision for
+//!   complete, fresh, unrevoked, exactly bound attestation + approval. The
+//!   public PolicyDecision is an opaque struct with a private kind field and
+//!   NO Clone/Copy; its allow variants are private. External safe Rust cannot
+//!   construct, destructure, clone or copy an allow/seal/lease to rebuild a
+//!   permit for another domain. is_allowed() is true only for the reviewed
+//!   path; the future decision carries a private DecisionLease bound to the
+//!   exact approval stamp id, revocation epoch and domain.
+//!   PolicyDecision::recheck_future_attested must be called by any future
+//!   launch/commit gate; it is a point-in-time helper only, not an atomic
+//!   permit or a live closure of revocation TOCTOU. Revocation must cancel
+//!   in-flight work and the final launch/commit under the host revocation
+//!   lock/epoch must recheck again.
 //!
-//! Nothing in D6-0A enables execution. Existing Deployer::submit still returns
-//! Reject::UntrustedSource unconditionally for TrustLevel::Untrusted and no
-//! production caller invokes this policy. Existing reviewed/trusted deployment
-//! flows are unchanged. A future integration must implement the real compile
-//! cell, AppContainer hardening, operator approval command and independent
-//! acceptance gates before consuming AllowFutureAttestedSandbox.
+//! Round115 hardening addresses the pure-module portions of review B1-B4:
+//! strict parsed/normalized SID checks, opaque host observation, opaque
+//! non-clone decisions with reviewed/future distinction, revocation lease
+//! recheck and final-gate documentation. B1 TOCTOU and B2 trusted attribution,
+//! observation max-age and clock remain future live integration gates, not
+//! closed by this skeleton. Nothing in D6-0A enables execution. Existing
+//! Deployer::submit still returns Reject::UntrustedSource unconditionally for
+//! TrustLevel::Untrusted and no production caller invokes this policy.
+//! Existing reviewed/trusted deployment flows are unchanged. TrustLevel/origin
+//! attribution and now_us remain explicit caller inputs: a future Host must
+//! source them from trusted host attribution, OS measurement and a monotonic
+//! trusted clock. A future integration must implement the real compile cell,
+//! AppContainer hardening, operator approval command and independent
+//! acceptance gates before consuming any future decision.
 //!
 //! Raw JSON cannot construct proof values: none implements serde
 //! Serialize/Deserialize, proof fields are private and no proof type has a
@@ -35,12 +59,92 @@ use crate::{
     managed::{Runtime, TrustLevel},
     native::{hex, sha256},
 };
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 /// Mandatory low integrity RID (SECURITY_MANDATORY_LOW_RID).
 pub const LOW_INTEGRITY_RID: u32 = 0x1000;
-const APP_CONTAINER_SID_PREFIX: &str = "S-1-15-2-";
-const CAPABILITY_SID_PREFIX: &str = "S-1-15-3-";
+
+static NEXT_STAMP_ID: AtomicU64 = AtomicU64::new(1);
+const MAX_SID_AUTHORITY: u64 = 0xffff_ffff_ffff;
+const MAX_SID_SUBAUTHORITIES: usize = 15;
+
+/// Internal numeric Windows SID. Parsing is deliberately stricter than a
+/// prefix check: only ASCII S-1-<authority decimal>-<subauthority decimal>...
+/// with bounded numeric fields; leading zeroes are normalized rather than
+/// treated as a different authority. Surrounding ASCII whitespace is trimmed
+/// and the stored normalized form is always re-parsed by the predicate.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct WindowsSid {
+    revision: u8,
+    authority: u64,
+    subauthorities: Vec<u32>,
+}
+
+impl WindowsSid {
+    fn parse(raw: &str) -> Result<Self, ()> {
+        let text = raw.trim_matches(|c: char| c.is_ascii_whitespace());
+        let mut parts = text.split('-');
+        if parts.next() != Some("S") {
+            return Err(());
+        }
+        let revision_text = parts.next().ok_or(())?;
+        if !is_decimal(revision_text, 3) {
+            return Err(());
+        }
+        let revision: u8 = revision_text.parse().map_err(|_| ())?;
+        if revision != 1 {
+            return Err(());
+        }
+        let authority_text = parts.next().ok_or(())?;
+        if !is_decimal(authority_text, 20) {
+            return Err(());
+        }
+        let authority: u64 = authority_text.parse().map_err(|_| ())?;
+        if authority > MAX_SID_AUTHORITY {
+            return Err(());
+        }
+        let mut subauthorities = Vec::new();
+        for sub in parts {
+            if subauthorities.len() >= MAX_SID_SUBAUTHORITIES || !is_decimal(sub, 10) {
+                return Err(());
+            }
+            subauthorities.push(sub.parse::<u32>().map_err(|_| ())?);
+        }
+        if subauthorities.is_empty() {
+            return Err(());
+        }
+        Ok(Self {
+            revision,
+            authority,
+            subauthorities,
+        })
+    }
+
+    fn normalized(&self) -> String {
+        let mut out = format!("S-{}-{}", self.revision, self.authority);
+        for sub in &self.subauthorities {
+            out.push('-');
+            out.push_str(&sub.to_string());
+        }
+        out
+    }
+
+    fn is_app_container(&self) -> bool {
+        self.revision == 1
+            && self.authority == 15
+            && self.subauthorities.len() >= 3
+            && self.subauthorities[0] == 2
+            && self.subauthorities[1] == 1
+    }
+
+    fn is_capability(&self) -> bool {
+        self.revision == 1 && self.authority == 15 && self.subauthorities.first() == Some(&3)
+    }
+}
+
+fn is_decimal(text: &str, max_digits: usize) -> bool {
+    !text.is_empty() && text.len() <= max_digits && text.bytes().all(|b| b.is_ascii_digit())
+}
 
 /// The governance domain an execution would run under. D6-0A only classifies
 /// decisions; it launches neither domain.
@@ -69,6 +173,7 @@ pub enum SandboxFactError {
     EnabledPrivileges(u32),
     MissingAppContainerSid,
     InvalidAppContainerSid(String),
+    MalformedSid(String),
     CapabilityPresent(String),
     MissingHardening(&'static str),
     SingleProcessJobNotProven,
@@ -110,13 +215,39 @@ impl SandboxFacts {
         single_process_job: bool,
         kill_on_close_job: bool,
     ) -> Result<Self, SandboxFactError> {
+        let app_container_sid = token
+            .app_container_sid
+            .as_deref()
+            .ok_or(SandboxFactError::MissingAppContainerSid)?;
+        let parsed_app = WindowsSid::parse(app_container_sid)
+            .map_err(|_| SandboxFactError::InvalidAppContainerSid(app_container_sid.to_owned()))?;
+        if !parsed_app.is_app_container() {
+            return Err(SandboxFactError::InvalidAppContainerSid(
+                app_container_sid.to_owned(),
+            ));
+        }
+        let mut enabled_groups = Vec::with_capacity(token.groups.len());
+        for group in &token.groups {
+            let parsed = WindowsSid::parse(group)
+                .map_err(|_| SandboxFactError::MalformedSid(group.clone()))?;
+            if parsed.is_capability() {
+                return Err(SandboxFactError::CapabilityPresent(parsed.normalized()));
+            }
+            enabled_groups.push(parsed.normalized());
+        }
+        let mut inactive_groups = Vec::with_capacity(token.inactive_groups.len());
+        for group in &token.inactive_groups {
+            let parsed = WindowsSid::parse(group)
+                .map_err(|_| SandboxFactError::MalformedSid(group.clone()))?;
+            inactive_groups.push(parsed.normalized());
+        }
         let facts = Self {
             app_container: token.app_container,
             integrity: token.integrity,
             elevated: token.elevated,
-            app_container_sid: token.app_container_sid.clone(),
-            enabled_groups: token.groups.clone(),
-            inactive_groups: token.inactive_groups.clone(),
+            app_container_sid: Some(parsed_app.normalized()),
+            enabled_groups,
+            inactive_groups,
             privileges: token.privileges,
             mitigations,
             capabilities,
@@ -157,15 +288,22 @@ impl SandboxFacts {
         let Some(sid) = &self.app_container_sid else {
             return Err(SandboxFactError::MissingAppContainerSid);
         };
-        if !sid.starts_with(APP_CONTAINER_SID_PREFIX) {
+        let parsed = WindowsSid::parse(sid)
+            .map_err(|_| SandboxFactError::InvalidAppContainerSid(sid.clone()))?;
+        if !parsed.is_app_container() {
             return Err(SandboxFactError::InvalidAppContainerSid(sid.clone()));
         }
-        if let Some(group) = self
-            .enabled_groups
-            .iter()
-            .find(|group| group.starts_with(CAPABILITY_SID_PREFIX))
-        {
-            return Err(SandboxFactError::CapabilityPresent(group.clone()));
+        for group in &self.enabled_groups {
+            let parsed = WindowsSid::parse(group)
+                .map_err(|_| SandboxFactError::MalformedSid(group.clone()))?;
+            if parsed.is_capability() {
+                return Err(SandboxFactError::CapabilityPresent(parsed.normalized()));
+            }
+        }
+        // Inactive capability groups grant nothing, but their SID syntax still
+        // has to be valid on every predicate recheck (not only checked()).
+        for group in &self.inactive_groups {
+            WindowsSid::parse(group).map_err(|_| SandboxFactError::MalformedSid(group.clone()))?;
         }
         if let Some(capability) = self.capabilities.first() {
             return Err(SandboxFactError::CapabilityPresent(capability.clone()));
@@ -226,6 +364,37 @@ impl SandboxFacts {
     }
 }
 
+/// Opaque host-only OS observation of sandbox facts and measurement time.
+///
+/// Private fields, no public constructor and no serde implementation. A
+/// candidate/caller cannot self-report facts through this type; future trusted
+/// host measurement code must construct it (test fixtures model that seam).
+/// The module still does not query the OS or produce one in production.
+#[derive(Clone, Debug, PartialEq, Eq)]
+/// ```compile_fail
+/// let _: hyperreactor_kernel::managed::sandbox::SandboxObservation = serde_json::from_str("{\"facts\":{},\"observed_us\":1}").unwrap();
+/// ```
+pub struct SandboxObservation {
+    facts: SandboxFacts,
+    observed_us: u64,
+}
+
+impl SandboxObservation {
+    /// Test-only trusted-observation fixture. Normal construction is not
+    /// available to candidates or outside this module.
+    #[cfg(test)]
+    fn measured(facts: SandboxFacts, observed_us: u64) -> Self {
+        Self { facts, observed_us }
+    }
+
+    pub fn facts(&self) -> &SandboxFacts {
+        &self.facts
+    }
+
+    pub fn observed_us(&self) -> u64 {
+        self.observed_us
+    }
+}
 /// Future host-observed facts and artifact/domain binding. No serde impl and
 /// no public constructor. Attestation is an alias kept for the blueprint's
 /// shorter name. No production function returns this type in D6-0A, so every
@@ -245,6 +414,7 @@ pub struct SandboxAttestation {
     toolchain_digest: String,
     policy_digest: String,
     facts: SandboxFacts,
+    observed_us: u64,
     issued_us: u64,
     expires_us: u64,
 }
@@ -259,6 +429,7 @@ pub enum AttestationError {
     InvalidCandidate(&'static str),
     InvalidDomain,
     InvalidInterval,
+    ObservationAfterIssue,
 }
 
 impl SandboxAttestation {
@@ -268,7 +439,7 @@ impl SandboxAttestation {
     fn seal_checked(
         domain: ExecutionDomain,
         candidate: &CandidateProvenance,
-        facts: SandboxFacts,
+        observation: SandboxObservation,
         issued_us: u64,
         expires_us: u64,
     ) -> Result<Self, AttestationError> {
@@ -278,9 +449,14 @@ impl SandboxAttestation {
         if domain != ExecutionDomain::SandboxedAppContainer {
             return Err(AttestationError::InvalidDomain);
         }
+        let observed_us = observation.observed_us;
+        let facts = observation.facts;
         facts
             .expect_hardened()
             .map_err(AttestationError::FactsNotExpected)?;
+        if observed_us > issued_us {
+            return Err(AttestationError::ObservationAfterIssue);
+        }
         if issued_us >= expires_us {
             return Err(AttestationError::InvalidInterval);
         }
@@ -293,6 +469,7 @@ impl SandboxAttestation {
             toolchain_digest: candidate.toolchain_digest.clone(),
             policy_digest: candidate.policy_digest.clone(),
             facts,
+            observed_us,
             issued_us,
             expires_us,
         })
@@ -317,6 +494,7 @@ impl SandboxAttestation {
             toolchain_digest: candidate.toolchain_digest.clone(),
             policy_digest: candidate.policy_digest.clone(),
             facts,
+            observed_us: issued_us,
             issued_us,
             expires_us,
         }
@@ -327,6 +505,9 @@ impl SandboxAttestation {
     }
     pub fn facts(&self) -> &SandboxFacts {
         &self.facts
+    }
+    pub fn observation_us(&self) -> u64 {
+        self.observed_us
     }
     pub fn candidate_id(&self) -> &str {
         &self.candidate_id
@@ -584,7 +765,10 @@ impl OperatorAuthority {
         if issued_us >= expires_us {
             return Err(ApprovalError::InvalidInterval);
         }
+        let stamp_id = NEXT_STAMP_ID.fetch_add(1, Ordering::Relaxed);
         Ok(ApprovalStamp {
+            stamp_id,
+            revocation_epoch: AtomicU64::new(0),
             domain,
             candidate_digest: candidate.digest(),
             candidate_id: candidate.candidate_id.clone(),
@@ -605,7 +789,11 @@ impl OperatorAuthority {
         if self.operator_id != stamp.approver {
             return Err(ApprovalError::NotIssuer);
         }
-        Ok(!stamp.revoked.swap(true, Ordering::SeqCst))
+        let changed = !stamp.revoked.swap(true, Ordering::SeqCst);
+        if changed {
+            stamp.revocation_epoch.fetch_add(1, Ordering::SeqCst);
+        }
+        Ok(changed)
     }
 }
 
@@ -621,6 +809,8 @@ impl OperatorAuthority {
 /// let _: hyperreactor_kernel::managed::sandbox::ApprovalStamp = serde_json::from_str("{\"domain\":\"SandboxedAppContainer\",\"approved\":true}").unwrap();
 /// ```
 pub struct ApprovalStamp {
+    stamp_id: u64,
+    revocation_epoch: AtomicU64,
     domain: ExecutionDomain,
     candidate_digest: String,
     candidate_id: String,
@@ -635,6 +825,12 @@ pub struct ApprovalStamp {
 }
 
 impl ApprovalStamp {
+    pub fn stamp_id(&self) -> u64 {
+        self.stamp_id
+    }
+    pub fn revocation_epoch(&self) -> u64 {
+        self.revocation_epoch.load(Ordering::SeqCst)
+    }
     pub fn domain(&self) -> ExecutionDomain {
         self.domain
     }
@@ -758,64 +954,62 @@ impl SandboxPolicy {
         now_us: u64,
     ) -> PolicyDecision {
         if let Some(field) = invalid_provenance(candidate) {
-            return PolicyDecision::Deny(PolicyDenial::InvalidProvenance { field });
+            return PolicyDecision::deny(PolicyDenial::InvalidProvenance { field });
         }
         if trust == TrustLevel::Trusted {
             if candidate.origin != CandidateOrigin::Operator {
-                return PolicyDecision::Deny(PolicyDenial::TrustedOriginNotReviewed);
+                return PolicyDecision::deny(PolicyDenial::TrustedOriginNotReviewed);
             }
-            return PolicyDecision::AllowReviewed {
-                domain: ExecutionDomain::ReviewedLowIntegrity,
-            };
+            return PolicyDecision::reviewed();
         }
         if !matches!(runtime, Runtime::AppContainer) {
-            return PolicyDecision::Deny(PolicyDenial::SandboxClassUnsupported);
+            return PolicyDecision::deny(PolicyDenial::SandboxClassUnsupported);
         }
         let policy_digest = self.digest();
         if candidate.policy_digest != policy_digest {
-            return PolicyDecision::Deny(PolicyDenial::PolicyDigestMismatch);
+            return PolicyDecision::deny(PolicyDenial::PolicyDigestMismatch);
         }
         let Some(limits) = &self.untrusted else {
-            return PolicyDecision::Deny(PolicyDenial::UntrustedDisabled);
+            return PolicyDecision::deny(PolicyDenial::UntrustedDisabled);
         };
         if !limits.valid() || self.max_untrusted_slots == 0 {
-            return PolicyDecision::Deny(PolicyDenial::NoUntrustedSlots);
+            return PolicyDecision::deny(PolicyDenial::NoUntrustedSlots);
         }
         if self.attestation_max_age_us == 0 || self.approval_max_age_us == 0 {
-            return PolicyDecision::Deny(PolicyDenial::InvalidPolicy);
+            return PolicyDecision::deny(PolicyDenial::InvalidPolicy);
         }
         if candidate.source_bytes > limits.max_source_bytes {
-            return PolicyDecision::Deny(PolicyDenial::SourceLimitExceeded);
+            return PolicyDecision::deny(PolicyDenial::SourceLimitExceeded);
         }
         let Some(attestation) = attestation else {
-            return PolicyDecision::Deny(PolicyDenial::MissingAttestation);
+            return PolicyDecision::deny(PolicyDenial::MissingAttestation);
         };
         let Some(approval) = approval else {
-            return PolicyDecision::Deny(PolicyDenial::MissingApproval);
+            return PolicyDecision::deny(PolicyDenial::MissingApproval);
         };
         if attestation.domain != ExecutionDomain::SandboxedAppContainer {
-            return PolicyDecision::Deny(PolicyDenial::AttestationDomainMismatch {
+            return PolicyDecision::deny(PolicyDenial::AttestationDomainMismatch {
                 expected: ExecutionDomain::SandboxedAppContainer,
                 actual: attestation.domain,
             });
         }
         if approval.domain != ExecutionDomain::SandboxedAppContainer {
-            return PolicyDecision::Deny(PolicyDenial::ApprovalDomainMismatch {
+            return PolicyDecision::deny(PolicyDenial::ApprovalDomainMismatch {
                 expected: ExecutionDomain::SandboxedAppContainer,
                 actual: approval.domain,
             });
         }
         if attestation.policy_digest != policy_digest || approval.policy_digest != policy_digest {
-            return PolicyDecision::Deny(PolicyDenial::PolicyDigestMismatch);
+            return PolicyDecision::deny(PolicyDenial::PolicyDigestMismatch);
         }
         let candidate_digest = candidate.digest();
         if attestation.candidate_digest != candidate_digest {
-            return PolicyDecision::Deny(PolicyDenial::AttestationBindingMismatch {
+            return PolicyDecision::deny(PolicyDenial::AttestationBindingMismatch {
                 field: "candidate",
             });
         }
         if approval.candidate_digest != candidate_digest {
-            return PolicyDecision::Deny(PolicyDenial::ApprovalBindingMismatch {
+            return PolicyDecision::deny(PolicyDenial::ApprovalBindingMismatch {
                 field: "candidate",
             });
         }
@@ -824,7 +1018,7 @@ impl SandboxPolicy {
             || attestation.artifact_sha256 != candidate.artifact_sha256
             || attestation.toolchain_digest != candidate.toolchain_digest
         {
-            return PolicyDecision::Deny(PolicyDenial::AttestationBindingMismatch {
+            return PolicyDecision::deny(PolicyDenial::AttestationBindingMismatch {
                 field: "artifact",
             });
         }
@@ -833,12 +1027,15 @@ impl SandboxPolicy {
             || approval.artifact_sha256 != candidate.artifact_sha256
             || approval.toolchain_digest != candidate.toolchain_digest
         {
-            return PolicyDecision::Deny(PolicyDenial::ApprovalBindingMismatch {
+            return PolicyDecision::deny(PolicyDenial::ApprovalBindingMismatch {
                 field: "artifact",
             });
         }
         if let Err(error) = attestation.facts.expect_hardened() {
-            return PolicyDecision::Deny(PolicyDenial::AttestationFactsNotExpected(error));
+            return PolicyDecision::deny(PolicyDenial::AttestationFactsNotExpected(error));
+        }
+        if attestation.observed_us > attestation.issued_us {
+            return PolicyDecision::deny(PolicyDenial::AttestationObservationAfterIssue);
         }
         if let Err(denial) = check_fresh(
             attestation.issued_us,
@@ -847,10 +1044,10 @@ impl SandboxPolicy {
             self.attestation_max_age_us,
             FreshnessKind::Attestation,
         ) {
-            return PolicyDecision::Deny(denial);
+            return PolicyDecision::deny(denial);
         }
         if approval.is_revoked() {
-            return PolicyDecision::Deny(PolicyDenial::ApprovalRevoked);
+            return PolicyDecision::deny(PolicyDenial::ApprovalRevoked);
         }
         if let Err(denial) = check_fresh(
             approval.issued_us,
@@ -859,11 +1056,13 @@ impl SandboxPolicy {
             self.approval_max_age_us,
             FreshnessKind::Approval,
         ) {
-            return PolicyDecision::Deny(denial);
+            return PolicyDecision::deny(denial);
         }
-        PolicyDecision::AllowFutureAttestedSandbox {
+        PolicyDecision::future(DecisionLease {
             domain: ExecutionDomain::SandboxedAppContainer,
-        }
+            stamp_id: approval.stamp_id,
+            approval_epoch: approval.revocation_epoch(),
+        })
     }
 }
 
@@ -907,28 +1106,210 @@ fn check_fresh(
     Ok(())
 }
 
-/// Result of the pure D6 policy gate. Only AllowReviewed is reachable from any
-/// existing production path. AllowFutureAttestedSandbox is a future-only
-/// decision value; D6-0A has no consumer that executes it.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum PolicyDecision {
-    AllowReviewed { domain: ExecutionDomain },
-    AllowFutureAttestedSandbox { domain: ExecutionDomain },
+/// Private sealed reviewed allow token. No Clone/Copy/PartialEq is needed:
+/// the opaque PolicyDecision owns it and external code cannot name or build it.
+#[derive(Debug, PartialEq, Eq)]
+struct PolicySeal;
+
+/// Opaque snapshot binding a future-only policy decision to one exact
+/// ApprovalStamp identity, revocation epoch and governance domain. Private
+/// fields, no public constructor, and NO Clone/Copy: a decision cannot be
+/// copied or destructured into a seal/lease to rebuild another allow domain.
+/// It is not a credential. Any launch/commit gate must recheck current state.
+#[derive(Debug, PartialEq, Eq)]
+pub struct DecisionLease {
+    domain: ExecutionDomain,
+    stamp_id: u64,
+    approval_epoch: u64,
+}
+
+impl DecisionLease {
+    pub fn approval_epoch(&self) -> u64 {
+        self.approval_epoch
+    }
+
+    pub fn domain(&self) -> ExecutionDomain {
+        self.domain
+    }
+
+    fn same_binding(&self, other: &Self) -> bool {
+        self.domain == other.domain
+            && self.stamp_id == other.stamp_id
+            && self.approval_epoch == other.approval_epoch
+    }
+
+    /// Point-in-time check only. A concurrent revoke after this check still
+    /// requires the caller's final atomic launch/commit gate and cancellation
+    /// of in-flight work; this helper does not make a TOCTOU window disappear.
+    pub fn is_current_for(&self, approval: &ApprovalStamp) -> bool {
+        self.domain == ExecutionDomain::SandboxedAppContainer
+            && !approval.is_revoked()
+            && self.stamp_id == approval.stamp_id
+            && self.approval_epoch == approval.revocation_epoch()
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum DecisionKind {
+    AllowReviewed {
+        domain: ExecutionDomain,
+        _seal: PolicySeal,
+    },
+    AllowFutureAttestedSandbox {
+        domain: ExecutionDomain,
+        lease: DecisionLease,
+    },
     Deny(PolicyDenial),
 }
 
+/// Opaque result of the pure D6 policy gate.
+///
+/// The decision has one private field and no public allow constructors. It is
+/// deliberately NOT Clone/Copy, and its reviewed/future allow variants are
+/// private: external Rust cannot destructure a seal or lease to reconstruct
+/// an allow for another domain. Only crate-internal evaluate() mints values.
+/// Only is_allowed()/is_reviewed_live_allow() for AllowReviewed is an existing
+/// reviewed live allow; AllowFutureAttestedSandbox is future-only,
+/// is_allowed() is false for it, and its lease must be rechecked at final
+/// launch/commit. D6-0A has no consumer.
+#[derive(Debug, PartialEq, Eq)]
+/// ```compile_fail
+/// let _ = hyperreactor_kernel::managed::sandbox::PolicyDecision { kind: todo!() };
+/// ```
+///
+/// ```compile_fail
+/// fn needs_clone<T: Clone>() {}
+/// needs_clone::<hyperreactor_kernel::managed::sandbox::PolicyDecision>();
+/// ```
+///
+/// ```compile_fail
+/// fn needs_copy<T: Copy>() {}
+/// needs_copy::<hyperreactor_kernel::managed::sandbox::DecisionLease>();
+/// ```
+///
+/// ```compile_fail
+/// fn needs_clone<T: Clone>() {}
+/// needs_clone::<hyperreactor_kernel::managed::sandbox::DecisionLease>();
+/// ```
+///
+/// ```compile_fail
+/// fn needs_copy<T: Copy>() {}
+/// needs_copy::<hyperreactor_kernel::managed::sandbox::PolicyDecision>();
+/// ```
+pub struct PolicyDecision {
+    kind: DecisionKind,
+}
+
 impl PolicyDecision {
-    /// True for either policy allow variant. This is only a pure decision;
-    /// callers must still use is_reviewed_live_allow() to distinguish the only
-    /// existing reviewed path from the future-only sandbox variant.
+    fn deny(reason: PolicyDenial) -> Self {
+        Self {
+            kind: DecisionKind::Deny(reason),
+        }
+    }
+
+    fn reviewed() -> Self {
+        Self {
+            kind: DecisionKind::AllowReviewed {
+                domain: ExecutionDomain::ReviewedLowIntegrity,
+                _seal: PolicySeal,
+            },
+        }
+    }
+
+    fn future(lease: DecisionLease) -> Self {
+        Self {
+            kind: DecisionKind::AllowFutureAttestedSandbox {
+                domain: lease.domain,
+                lease,
+            },
+        }
+    }
+
+    /// True ONLY for the existing reviewed trusted path. A future attested
+    /// sandbox decision is deliberately not a live allow in D6-0A.
     pub fn is_allowed(&self) -> bool {
-        matches!(
-            self,
-            Self::AllowReviewed { .. } | Self::AllowFutureAttestedSandbox { .. }
-        )
+        matches!(self.kind, DecisionKind::AllowReviewed { .. })
     }
     pub fn is_reviewed_live_allow(&self) -> bool {
-        matches!(self, Self::AllowReviewed { .. })
+        matches!(self.kind, DecisionKind::AllowReviewed { .. })
+    }
+    pub fn is_future_attested_only(&self) -> bool {
+        matches!(self.kind, DecisionKind::AllowFutureAttestedSandbox { .. })
+    }
+    pub fn is_denied(&self) -> bool {
+        matches!(self.kind, DecisionKind::Deny(_))
+    }
+    pub fn denial(&self) -> Option<&PolicyDenial> {
+        match &self.kind {
+            DecisionKind::Deny(reason) => Some(reason),
+            _ => None,
+        }
+    }
+    pub fn domain(&self) -> Option<ExecutionDomain> {
+        match &self.kind {
+            DecisionKind::AllowReviewed { domain, .. }
+            | DecisionKind::AllowFutureAttestedSandbox { domain, .. } => Some(*domain),
+            DecisionKind::Deny(_) => None,
+        }
+    }
+    pub fn future_lease(&self) -> Option<&DecisionLease> {
+        match &self.kind {
+            DecisionKind::AllowFutureAttestedSandbox { lease, .. } => Some(lease),
+            _ => None,
+        }
+    }
+
+    /// Mandatory point-in-time recheck helper for any future launch/commit
+    /// gate that might consume a future decision. It checks the original
+    /// decision domain and lease, re-runs the full pure policy against the same
+    /// approval identity/revocation epoch and current now_us. An evaluated
+    /// allow is not reusable after revocation, reapproval, policy/artifact
+    /// change, or freshness expiry. This is NOT an atomic commit primitive:
+    /// the future host must perform the final check under its revocation
+    /// lock/epoch at launch/commit and cancel in-flight work when approval is
+    /// revoked. D6-0A has no such consumer.
+    pub fn recheck_future_attested(
+        &self,
+        policy: &SandboxPolicy,
+        candidate: &CandidateProvenance,
+        attestation: Option<&SandboxAttestation>,
+        approval: Option<&ApprovalStamp>,
+        now_us: u64,
+    ) -> Result<(), PolicyDenial> {
+        let DecisionKind::AllowFutureAttestedSandbox { domain, lease } = &self.kind else {
+            return Err(PolicyDenial::NotFutureAttestedDecision);
+        };
+        if *domain != ExecutionDomain::SandboxedAppContainer || lease.domain != *domain {
+            return Err(PolicyDenial::DecisionStale);
+        }
+        let Some(approval) = approval else {
+            return Err(PolicyDenial::MissingApproval);
+        };
+        if approval.is_revoked() {
+            return Err(PolicyDenial::ApprovalRevoked);
+        }
+        if !lease.is_current_for(approval) {
+            return Err(PolicyDenial::DecisionStale);
+        }
+        let fresh = policy.evaluate(
+            TrustLevel::Untrusted,
+            Runtime::AppContainer,
+            candidate,
+            attestation,
+            Some(approval),
+            now_us,
+        );
+        if fresh.is_future_attested_only()
+            && fresh.future_lease().is_some_and(|fresh_lease| {
+                fresh_lease.same_binding(lease) && fresh_lease.domain == *domain
+            })
+        {
+            Ok(())
+        } else if let Some(reason) = fresh.denial() {
+            Err(reason.clone())
+        } else {
+            Err(PolicyDenial::DecisionStale)
+        }
     }
 }
 
@@ -962,6 +1343,7 @@ pub enum PolicyDenial {
         field: &'static str,
     },
     AttestationFactsNotExpected(SandboxFactError),
+    AttestationObservationAfterIssue,
     AttestationInvalidInterval,
     AttestationNotYetValid,
     AttestationExpired,
@@ -971,6 +1353,8 @@ pub enum PolicyDenial {
     ApprovalNotYetValid,
     ApprovalExpired,
     ApprovalTooOld,
+    NotFutureAttestedDecision,
+    DecisionStale,
 }
 
 #[cfg(test)]
@@ -1030,11 +1414,15 @@ mod tests {
         SandboxFacts::checked(token(), mitigations(), Vec::new(), true, true).unwrap()
     }
 
+    fn observation() -> SandboxObservation {
+        SandboxObservation::measured(facts(), 900)
+    }
+
     fn attestation(_policy: &SandboxPolicy, candidate: &CandidateProvenance) -> SandboxAttestation {
         SandboxAttestation::seal_checked(
             ExecutionDomain::SandboxedAppContainer,
             candidate,
-            facts(),
+            observation(),
             1_000,
             5_000,
         )
@@ -1069,7 +1457,7 @@ mod tests {
         );
         assert_eq!(
             decision,
-            PolicyDecision::Deny(PolicyDenial::UntrustedDisabled)
+            PolicyDecision::deny(PolicyDenial::UntrustedDisabled)
         );
         assert!(!decision.is_allowed());
         assert_eq!(
@@ -1081,7 +1469,7 @@ mod tests {
                 None,
                 1_200
             ),
-            PolicyDecision::Deny(PolicyDenial::UntrustedDisabled)
+            PolicyDecision::deny(PolicyDenial::UntrustedDisabled)
         );
     }
 
@@ -1095,9 +1483,7 @@ mod tests {
         for runtime in [Runtime::TrustedLowIntegrity, Runtime::AppContainer] {
             assert_eq!(
                 deny_all.evaluate(TrustLevel::Trusted, runtime, &reviewed, None, None, 1_200),
-                PolicyDecision::AllowReviewed {
-                    domain: ExecutionDomain::ReviewedLowIntegrity
-                },
+                PolicyDecision::reviewed(),
                 "legacy trusted runtime choice stays allowed; policy is not wired to Deployer"
             );
         }
@@ -1111,7 +1497,7 @@ mod tests {
                 None,
                 1_200
             ),
-            PolicyDecision::Deny(PolicyDenial::TrustedOriginNotReviewed)
+            PolicyDecision::deny(PolicyDenial::TrustedOriginNotReviewed)
         );
         // Even valid future proofs cannot convert a model-origin claim into reviewed trust.
         let enabled = enabled_policy();
@@ -1127,7 +1513,7 @@ mod tests {
                 Some(&stamp),
                 1_200
             ),
-            PolicyDecision::Deny(PolicyDenial::TrustedOriginNotReviewed)
+            PolicyDecision::deny(PolicyDenial::TrustedOriginNotReviewed)
         );
     }
 
@@ -1145,16 +1531,23 @@ mod tests {
             Some(&stamp),
             1_200,
         );
-        assert_eq!(
-            decision,
-            PolicyDecision::AllowFutureAttestedSandbox {
-                domain: ExecutionDomain::SandboxedAppContainer
-            }
+        assert!(decision.is_future_attested_only());
+        assert!(
+            !decision.is_allowed(),
+            "future decision is not a live allow"
         );
-        assert!(decision.is_allowed());
         assert!(
             !decision.is_reviewed_live_allow(),
             "future allow is not a reviewed live allow"
+        );
+        let lease = decision.future_lease().expect("future decision is leased");
+        assert_eq!(lease.approval_epoch(), 0);
+        assert!(lease.is_current_for(&stamp));
+        assert_eq!(
+            decision
+                .recheck_future_attested(&enabled, &candidate, Some(&att), Some(&stamp), 1_200,),
+            Ok(()),
+            "a current decision revalidates before the future launch/commit gate"
         );
     }
 
@@ -1169,19 +1562,19 @@ mod tests {
         };
         assert_eq!(
             decide(Runtime::TrustedLowIntegrity, Some(&att), Some(&stamp)),
-            PolicyDecision::Deny(PolicyDenial::SandboxClassUnsupported)
+            PolicyDecision::deny(PolicyDenial::SandboxClassUnsupported)
         );
         assert_eq!(
             decide(Runtime::AppContainer, None, None),
-            PolicyDecision::Deny(PolicyDenial::MissingAttestation)
+            PolicyDecision::deny(PolicyDenial::MissingAttestation)
         );
         assert_eq!(
             decide(Runtime::AppContainer, Some(&att), None),
-            PolicyDecision::Deny(PolicyDenial::MissingApproval)
+            PolicyDecision::deny(PolicyDenial::MissingApproval)
         );
         assert_eq!(
             decide(Runtime::AppContainer, None, Some(&stamp)),
-            PolicyDecision::Deny(PolicyDenial::MissingAttestation)
+            PolicyDecision::deny(PolicyDenial::MissingAttestation)
         );
 
         let no_slots =
@@ -1198,7 +1591,7 @@ mod tests {
                 Some(&s),
                 1_200
             ),
-            PolicyDecision::Deny(PolicyDenial::NoUntrustedSlots)
+            PolicyDecision::deny(PolicyDenial::NoUntrustedSlots)
         );
         let no_age =
             SandboxPolicy::future_attested_sandbox(UntrustedLimits::default(), 1, 0, 20_000);
@@ -1214,7 +1607,7 @@ mod tests {
                 Some(&s),
                 1_200
             ),
-            PolicyDecision::Deny(PolicyDenial::InvalidPolicy)
+            PolicyDecision::deny(PolicyDenial::InvalidPolicy)
         );
         let mut limits = UntrustedLimits::default();
         limits.wall_us = 0;
@@ -1231,7 +1624,7 @@ mod tests {
                 Some(&s),
                 1_200
             ),
-            PolicyDecision::Deny(PolicyDenial::NoUntrustedSlots)
+            PolicyDecision::deny(PolicyDenial::NoUntrustedSlots)
         );
     }
 
@@ -1373,6 +1766,129 @@ mod tests {
     }
 
     #[test]
+    fn strict_sid_parser_normalizes_and_rejects_malformed_or_wrong_authority_sids() {
+        let parsed = WindowsSid::parse("  S-1-15-2-1-000123456-0789  ").unwrap();
+        assert_eq!(parsed.normalized(), "S-1-15-2-1-123456-789");
+        assert!(parsed.is_app_container());
+        let max = WindowsSid::parse("S-1-15-2-1-4294967295").unwrap();
+        assert!(max.is_app_container());
+        assert_eq!(max.subauthorities.last(), Some(&u32::MAX));
+        assert_eq!(
+            WindowsSid::parse("S-1-15-02-1-123456-789")
+                .unwrap()
+                .normalized(),
+            "S-1-15-2-1-123456-789"
+        );
+        let max = WindowsSid::parse("S-1-281474976710655-4294967295").unwrap();
+        assert_eq!(max.authority, MAX_SID_AUTHORITY);
+        assert!(!max.is_app_container());
+        assert!(WindowsSid::parse(&format!("S-1-15-{}", ["2"; 16].join("-"))).is_err());
+
+        let malformed = [
+            "",
+            "S",
+            "S-1",
+            "s-1-15-2-1-123",
+            "1-15-2-1-123",
+            "S-2-15-2-1-123",
+            "S-0-15-2-1-123",
+            "S-1-15-2-1-123-",
+            "S-1-15-2-1--123",
+            "S-1-15-2--2-1-123",
+            "S-1-15-2-1- 123",
+            "S-1-15-2-1-12 3",
+            "S-1-15-2-1-+123",
+            "S-1-15-2-1--1",
+            "S-1-15-2-1-0x10",
+            "S-1-15-2-1-123-abc",
+            "S-1-15-2-1-4294967296",
+            "S-1-281474976710656-1",
+        ];
+        for raw in malformed {
+            assert!(
+                WindowsSid::parse(raw).is_err(),
+                "malformed SID accepted: {raw:?}"
+            );
+            let mut t = token();
+            t.app_container_sid = Some(raw.to_owned());
+            assert_eq!(
+                SandboxFacts::checked(t, mitigations(), Vec::new(), true, true),
+                Err(SandboxFactError::InvalidAppContainerSid(raw.to_owned())),
+                "facts must reject malformed SID without accepting its prefix: {raw:?}"
+            );
+        }
+        let wrong_authority = [
+            "S-1-15-3-1-123456-789",
+            "S-1-15-2-2-123456-789",
+            "S-1-15-2-0-123456-789",
+            "S-1-16-2-1-123456-789",
+        ];
+        for raw in wrong_authority {
+            assert!(
+                WindowsSid::parse(raw).is_ok(),
+                "grammar valid but wrong authority/RID: {raw}"
+            );
+            let mut t = token();
+            t.app_container_sid = Some(raw.to_owned());
+            assert_eq!(
+                SandboxFacts::checked(t, mitigations(), Vec::new(), true, true),
+                Err(SandboxFactError::InvalidAppContainerSid(raw.to_owned())),
+                "wrong authority/subauthority must not pass AppContainer predicate: {raw}"
+            );
+        }
+
+        // Surrounding whitespace and decimal leading zeroes normalize; the
+        // stored facts use canonical strings.
+        let mut padded = token();
+        padded.app_container_sid = Some("  S-1-15-2-1-000123456-0789  ".to_owned());
+        padded.groups = vec!["S-1-1-0000".to_owned()];
+        padded.inactive_groups = vec!["S-1-5-32-0544".to_owned()];
+        let normalized =
+            SandboxFacts::checked(padded, mitigations(), Vec::new(), true, true).unwrap();
+        assert_eq!(
+            normalized.app_container_sid(),
+            Some("S-1-15-2-1-123456-789")
+        );
+        assert_eq!(normalized.enabled_groups(), &["S-1-1-0".to_owned()]);
+        assert_eq!(normalized.inactive_groups(), &["S-1-5-32-544".to_owned()]);
+
+        // Capability classification is by parsed authority/RID, not substring.
+        let mut t = token();
+        t.groups = vec!["S-1-15-3-0001".to_owned()];
+        assert_eq!(
+            SandboxFacts::checked(t, mitigations(), Vec::new(), true, true),
+            Err(SandboxFactError::CapabilityPresent("S-1-15-3-1".to_owned()))
+        );
+        let mut t = token();
+        t.groups = vec!["S-1-15-3-bad".to_owned()];
+        assert_eq!(
+            SandboxFacts::checked(t, mitigations(), Vec::new(), true, true),
+            Err(SandboxFactError::MalformedSid("S-1-15-3-bad".to_owned()))
+        );
+        let mut t = token();
+        t.inactive_groups = vec!["S-1-15-2-bad".to_owned()];
+        assert_eq!(
+            SandboxFacts::checked(t, mitigations(), Vec::new(), true, true),
+            Err(SandboxFactError::MalformedSid("S-1-15-2-bad".to_owned()))
+        );
+        let mut unchecked_bad_inactive = facts();
+        unchecked_bad_inactive.inactive_groups = vec!["S-1-15-2-bad".to_owned()];
+        assert_eq!(
+            unchecked_bad_inactive.expected_failure(),
+            Some(SandboxFactError::MalformedSid("S-1-15-2-bad".to_owned())),
+            "expect_hardened rechecks inactive-group syntax too"
+        );
+        let mut t = token();
+        t.app_container_sid = Some("S-1-15-2-1".to_owned());
+        assert_eq!(
+            SandboxFacts::checked(t, mitigations(), Vec::new(), true, true),
+            Err(SandboxFactError::InvalidAppContainerSid(
+                "S-1-15-2-1".to_owned()
+            ))
+        );
+    }
+
+    #[test]
     fn attestation_mint_rejects_bad_facts_domain_provenance_interval_and_policy_rechecks_forged_facts()
      {
         let enabled = enabled_policy();
@@ -1381,7 +1897,7 @@ mod tests {
             SandboxAttestation::seal_checked(
                 ExecutionDomain::ReviewedLowIntegrity,
                 &candidate,
-                facts(),
+                observation(),
                 1_000,
                 5_000
             ),
@@ -1391,7 +1907,7 @@ mod tests {
             SandboxAttestation::seal_checked(
                 ExecutionDomain::SandboxedAppContainer,
                 &candidate,
-                facts(),
+                observation(),
                 5_000,
                 5_000
             ),
@@ -1409,7 +1925,7 @@ mod tests {
             SandboxAttestation::seal_checked(
                 ExecutionDomain::SandboxedAppContainer,
                 &candidate,
-                raw_bad.clone(),
+                SandboxObservation::measured(raw_bad.clone(), 900),
                 1_000,
                 5_000
             ),
@@ -1434,7 +1950,7 @@ mod tests {
                 Some(&stamp),
                 1_200
             ),
-            PolicyDecision::Deny(PolicyDenial::AttestationFactsNotExpected(
+            PolicyDecision::deny(PolicyDenial::AttestationFactsNotExpected(
                 SandboxFactError::NotAppContainer
             ))
         );
@@ -1444,7 +1960,7 @@ mod tests {
             SandboxAttestation::seal_checked(
                 ExecutionDomain::SandboxedAppContainer,
                 &bad_candidate,
-                facts(),
+                observation(),
                 1_000,
                 5_000
             ),
@@ -1454,11 +1970,45 @@ mod tests {
             SandboxAttestation::seal_checked(
                 ExecutionDomain::SandboxedAppContainer,
                 &candidate,
-                facts(),
+                observation(),
                 5_000,
                 1_000
             ),
             Err(AttestationError::InvalidInterval)
+        );
+        let late_observation = SandboxObservation::measured(facts(), 1_001);
+        assert_eq!(late_observation.observed_us(), 1_001);
+        assert_eq!(
+            SandboxAttestation::seal_checked(
+                ExecutionDomain::SandboxedAppContainer,
+                &candidate,
+                late_observation,
+                1_000,
+                5_000
+            ),
+            Err(AttestationError::ObservationAfterIssue),
+            "a host observation newer than the attestation issue time cannot be claimed"
+        );
+        let mut forged_time = SandboxAttestation::seal_unchecked(
+            ExecutionDomain::SandboxedAppContainer,
+            &candidate,
+            facts(),
+            1_000,
+            5_000,
+        );
+        forged_time.observed_us = 1_001;
+        let stamp = approval(&candidate);
+        assert_eq!(
+            enabled.evaluate(
+                TrustLevel::Untrusted,
+                Runtime::AppContainer,
+                &candidate,
+                Some(&forged_time),
+                Some(&stamp),
+                1_200
+            ),
+            PolicyDecision::deny(PolicyDenial::AttestationObservationAfterIssue),
+            "policy also rechecks the observation timestamp on an internally forged proof"
         );
     }
 
@@ -1478,31 +2028,28 @@ mod tests {
                 now,
             )
         };
-        let allow = PolicyDecision::AllowFutureAttestedSandbox {
-            domain: ExecutionDomain::SandboxedAppContainer,
-        };
         assert_eq!(
             decide(999),
-            PolicyDecision::Deny(PolicyDenial::AttestationNotYetValid)
+            PolicyDecision::deny(PolicyDenial::AttestationNotYetValid)
         );
         assert_eq!(
             decide(1_000),
-            PolicyDecision::Deny(PolicyDenial::ApprovalNotYetValid)
+            PolicyDecision::deny(PolicyDenial::ApprovalNotYetValid)
         );
         assert_eq!(
             decide(1_099),
-            PolicyDecision::Deny(PolicyDenial::ApprovalNotYetValid)
+            PolicyDecision::deny(PolicyDenial::ApprovalNotYetValid)
         );
-        assert_eq!(decide(1_100), allow);
-        assert_eq!(decide(4_999), allow);
+        assert!(decide(1_100).is_future_attested_only());
+        assert!(decide(4_999).is_future_attested_only());
         assert_eq!(
             decide(5_000),
-            PolicyDecision::Deny(PolicyDenial::AttestationExpired)
+            PolicyDecision::deny(PolicyDenial::AttestationExpired)
         );
         let long_att = SandboxAttestation::seal_checked(
             ExecutionDomain::SandboxedAppContainer,
             &candidate,
-            facts(),
+            observation(),
             1_000,
             100_000,
         )
@@ -1517,27 +2064,28 @@ mod tests {
                 Some(&early_stamp),
                 6_000
             ),
-            PolicyDecision::Deny(PolicyDenial::ApprovalExpired)
+            PolicyDecision::deny(PolicyDenial::ApprovalExpired)
         );
         let long_att = SandboxAttestation::seal_checked(
             ExecutionDomain::SandboxedAppContainer,
             &candidate,
-            facts(),
+            observation(),
             1_000,
             500_000,
         )
         .unwrap();
         let long_stamp = operator_issue_for_test(&candidate, 1_000, 500_000);
-        assert_eq!(
-            enabled.evaluate(
-                TrustLevel::Untrusted,
-                Runtime::AppContainer,
-                &candidate,
-                Some(&long_att),
-                Some(&long_stamp),
-                11_000
-            ),
-            allow
+        assert!(
+            enabled
+                .evaluate(
+                    TrustLevel::Untrusted,
+                    Runtime::AppContainer,
+                    &candidate,
+                    Some(&long_att),
+                    Some(&long_stamp),
+                    11_000
+                )
+                .is_future_attested_only()
         );
         assert_eq!(
             enabled.evaluate(
@@ -1548,7 +2096,7 @@ mod tests {
                 Some(&long_stamp),
                 11_001
             ),
-            PolicyDecision::Deny(PolicyDenial::AttestationTooOld)
+            PolicyDecision::deny(PolicyDenial::AttestationTooOld)
         );
         assert_eq!(
             enabled.evaluate(
@@ -1559,14 +2107,14 @@ mod tests {
                 Some(&long_stamp),
                 21_000
             ),
-            PolicyDecision::Deny(PolicyDenial::AttestationTooOld)
+            PolicyDecision::deny(PolicyDenial::AttestationTooOld)
         );
         let mut aged = candidate.clone();
         aged.created_us = 0;
         let fresh_att = SandboxAttestation::seal_checked(
             ExecutionDomain::SandboxedAppContainer,
             &aged,
-            facts(),
+            observation(),
             500_000,
             600_000,
         )
@@ -1581,7 +2129,7 @@ mod tests {
                 Some(&old_approval),
                 500_000
             ),
-            PolicyDecision::Deny(PolicyDenial::ApprovalTooOld)
+            PolicyDecision::deny(PolicyDenial::ApprovalTooOld)
         );
     }
 
@@ -1608,23 +2156,70 @@ mod tests {
         let att = attestation(&enabled, &candidate);
         let stamp = approval(&candidate);
         let operator = OperatorAuthority::operator_for_host("operator-1").unwrap();
-        let allow = PolicyDecision::AllowFutureAttestedSandbox {
-            domain: ExecutionDomain::SandboxedAppContainer,
-        };
+        let decision = enabled.evaluate(
+            TrustLevel::Untrusted,
+            Runtime::AppContainer,
+            &candidate,
+            Some(&att),
+            Some(&stamp),
+            1_200,
+        );
+        assert!(decision.is_future_attested_only());
+        assert!(!decision.is_allowed());
+        assert_eq!(stamp.revocation_epoch(), 0);
+        assert!(decision.future_lease().unwrap().is_current_for(&stamp));
         assert_eq!(
-            enabled.evaluate(
-                TrustLevel::Untrusted,
-                Runtime::AppContainer,
-                &candidate,
-                Some(&att),
-                Some(&stamp),
-                1_200
-            ),
-            allow
+            decision.recheck_future_attested(&enabled, &candidate, Some(&att), Some(&stamp), 1_200),
+            Ok(()),
+            "recheck succeeds before revocation"
         );
         assert_eq!(operator.revoke(&stamp), Ok(true));
         assert!(stamp.is_revoked());
+        assert_eq!(stamp.revocation_epoch(), 1);
+        assert!(!decision.future_lease().unwrap().is_current_for(&stamp));
+        assert_eq!(
+            decision.recheck_future_attested(&enabled, &candidate, Some(&att), Some(&stamp), 1_200),
+            Err(PolicyDenial::ApprovalRevoked),
+            "evaluate-then-revoke invalidates the previously returned future decision"
+        );
         assert_eq!(operator.revoke(&stamp), Ok(false));
+        assert_eq!(
+            stamp.revocation_epoch(),
+            1,
+            "idempotent revoke does not move epoch again"
+        );
+        let replacement = approval(&candidate);
+        assert_ne!(replacement.stamp_id(), stamp.stamp_id());
+        assert_eq!(
+            decision.recheck_future_attested(
+                &enabled,
+                &candidate,
+                Some(&att),
+                Some(&replacement),
+                1_200
+            ),
+            Err(PolicyDenial::DecisionStale),
+            "old decision is bound to the exact revoked approval identity, not a replacement"
+        );
+        let replacement_decision = enabled.evaluate(
+            TrustLevel::Untrusted,
+            Runtime::AppContainer,
+            &candidate,
+            Some(&att),
+            Some(&replacement),
+            1_200,
+        );
+        assert_eq!(
+            replacement_decision.recheck_future_attested(
+                &enabled,
+                &candidate,
+                Some(&att),
+                Some(&replacement),
+                1_200
+            ),
+            Ok(()),
+            "a fresh evaluation for the replacement approval has its own lease"
+        );
         assert_eq!(
             enabled.evaluate(
                 TrustLevel::Untrusted,
@@ -1634,7 +2229,7 @@ mod tests {
                 Some(&stamp),
                 1_200
             ),
-            PolicyDecision::Deny(PolicyDenial::ApprovalRevoked)
+            PolicyDecision::deny(PolicyDenial::ApprovalRevoked)
         );
         let other = OperatorAuthority::operator_for_host("operator-2").unwrap();
         assert_eq!(other.revoke(&stamp), Err(ApprovalError::NotIssuer));
@@ -1646,17 +2241,18 @@ mod tests {
         let candidate = provenance(&enabled);
         let att = attestation(&enabled, &candidate);
         let stamp = approval(&candidate);
-        assert!(matches!(
-            enabled.evaluate(
-                TrustLevel::Untrusted,
-                Runtime::AppContainer,
-                &candidate,
-                Some(&att),
-                Some(&stamp),
-                1_200
-            ),
-            PolicyDecision::AllowFutureAttestedSandbox { .. }
-        ));
+        assert!(
+            enabled
+                .evaluate(
+                    TrustLevel::Untrusted,
+                    Runtime::AppContainer,
+                    &candidate,
+                    Some(&att),
+                    Some(&stamp),
+                    1_200
+                )
+                .is_future_attested_only()
+        );
         let mutations: [(&str, CandidateProvenance); 7] = [
             (
                 "candidate_id",
@@ -1718,7 +2314,7 @@ mod tests {
                     Some(&stamp),
                     1_200
                 ),
-                PolicyDecision::Deny(PolicyDenial::AttestationBindingMismatch {
+                PolicyDecision::deny(PolicyDenial::AttestationBindingMismatch {
                     field: "candidate"
                 }),
                 "changed provenance field {field} must invalidate both old proofs"
@@ -1726,7 +2322,7 @@ mod tests {
             let att_changed = SandboxAttestation::seal_checked(
                 ExecutionDomain::SandboxedAppContainer,
                 &changed,
-                facts(),
+                observation(),
                 1_000,
                 5_000,
             )
@@ -1740,7 +2336,7 @@ mod tests {
                     Some(&stamp),
                     1_200
                 ),
-                PolicyDecision::Deny(PolicyDenial::ApprovalBindingMismatch { field: "candidate" }),
+                PolicyDecision::deny(PolicyDenial::ApprovalBindingMismatch { field: "candidate" }),
                 "old approval for {field} change must not approve new candidate"
             );
         }
@@ -1763,7 +2359,7 @@ mod tests {
                 Some(&stamp),
                 1_200
             ),
-            PolicyDecision::Deny(PolicyDenial::PolicyDigestMismatch)
+            PolicyDecision::deny(PolicyDenial::PolicyDigestMismatch)
         );
         let mut provenance_policy_changed = candidate.clone();
         provenance_policy_changed.policy_digest = changed_policy.digest();
@@ -1776,14 +2372,14 @@ mod tests {
                 Some(&stamp),
                 1_200
             ),
-            PolicyDecision::Deny(PolicyDenial::PolicyDigestMismatch)
+            PolicyDecision::deny(PolicyDenial::PolicyDigestMismatch)
         );
         let mut source_too_large = provenance(&enabled);
         source_too_large.source_bytes = UntrustedLimits::default().max_source_bytes + 1;
         let att_large = SandboxAttestation::seal_checked(
             ExecutionDomain::SandboxedAppContainer,
             &source_too_large,
-            facts(),
+            observation(),
             1_000,
             5_000,
         )
@@ -1798,7 +2394,7 @@ mod tests {
                 Some(&stamp_large),
                 1_200
             ),
-            PolicyDecision::Deny(PolicyDenial::SourceLimitExceeded)
+            PolicyDecision::deny(PolicyDenial::SourceLimitExceeded)
         );
     }
 
@@ -1824,7 +2420,7 @@ mod tests {
                 Some(&stamp_sandbox),
                 1_200
             ),
-            PolicyDecision::Deny(PolicyDenial::AttestationDomainMismatch {
+            PolicyDecision::deny(PolicyDenial::AttestationDomainMismatch {
                 expected: ExecutionDomain::SandboxedAppContainer,
                 actual: ExecutionDomain::ReviewedLowIntegrity
             })
@@ -1842,6 +2438,8 @@ mod tests {
             ApprovalError::InvalidDomain
         );
         let reviewed_stamp = ApprovalStamp {
+            stamp_id: 999_999,
+            revocation_epoch: AtomicU64::new(0),
             domain: ExecutionDomain::ReviewedLowIntegrity,
             candidate_digest: candidate.digest(),
             candidate_id: candidate.candidate_id.clone(),
@@ -1863,7 +2461,7 @@ mod tests {
                 Some(&reviewed_stamp),
                 1_200
             ),
-            PolicyDecision::Deny(PolicyDenial::ApprovalDomainMismatch {
+            PolicyDecision::deny(PolicyDenial::ApprovalDomainMismatch {
                 expected: ExecutionDomain::SandboxedAppContainer,
                 actual: ExecutionDomain::ReviewedLowIntegrity
             })
@@ -1877,7 +2475,7 @@ mod tests {
                 Some(&stamp_sandbox),
                 1_200
             ),
-            PolicyDecision::Deny(PolicyDenial::SandboxClassUnsupported)
+            PolicyDecision::deny(PolicyDenial::SandboxClassUnsupported)
         );
         let reviewed_candidate = CandidateProvenance {
             origin: CandidateOrigin::Operator,
@@ -1892,9 +2490,115 @@ mod tests {
                 None,
                 1_200
             ),
-            PolicyDecision::AllowReviewed {
-                domain: ExecutionDomain::ReviewedLowIntegrity
-            }
+            PolicyDecision::reviewed()
+        );
+    }
+
+    #[test]
+    fn future_decision_recheck_rejects_expiry_policy_binding_changes_and_nonfuture_decisions() {
+        let enabled = enabled_policy();
+        let candidate = provenance(&enabled);
+        let att = attestation(&enabled, &candidate);
+        let stamp = approval(&candidate);
+        let decision = enabled.evaluate(
+            TrustLevel::Untrusted,
+            Runtime::AppContainer,
+            &candidate,
+            Some(&att),
+            Some(&stamp),
+            1_200,
+        );
+        assert!(decision.is_future_attested_only());
+        assert!(
+            !decision.is_allowed(),
+            "future decision is not live approval"
+        );
+        assert!(decision.is_reviewed_live_allow() == false);
+        assert_eq!(
+            decision.recheck_future_attested(&enabled, &candidate, Some(&att), Some(&stamp), 1_200),
+            Ok(())
+        );
+        assert_eq!(
+            decision.recheck_future_attested(&enabled, &candidate, Some(&att), Some(&stamp), 5_000),
+            Err(PolicyDenial::AttestationExpired),
+            "long-lived cached allow expires at absolute attestation expiry"
+        );
+        let changed_policy = SandboxPolicy::future_attested_sandbox(
+            UntrustedLimits {
+                wall_us: 250_001,
+                ..UntrustedLimits::default()
+            },
+            2,
+            10_000,
+            20_000,
+        );
+        assert_eq!(
+            decision.recheck_future_attested(
+                &changed_policy,
+                &candidate,
+                Some(&att),
+                Some(&stamp),
+                1_200
+            ),
+            Err(PolicyDenial::PolicyDigestMismatch)
+        );
+        let mut changed_artifact = candidate.clone();
+        let att_changed = SandboxAttestation::seal_checked(
+            ExecutionDomain::SandboxedAppContainer,
+            &changed_artifact,
+            observation(),
+            1_000,
+            5_000,
+        )
+        .unwrap();
+        changed_artifact.artifact_sha256 = hash(55);
+        assert_eq!(
+            decision.recheck_future_attested(
+                &enabled,
+                &changed_artifact,
+                Some(&att_changed),
+                Some(&stamp),
+                1_200
+            ),
+            Err(PolicyDenial::AttestationBindingMismatch { field: "candidate" })
+        );
+        let deny = enabled.evaluate(
+            TrustLevel::Untrusted,
+            Runtime::AppContainer,
+            &candidate,
+            None,
+            None,
+            1_200,
+        );
+        assert!(deny.is_denied());
+        assert!(deny.denial().is_some());
+        assert_eq!(
+            deny.recheck_future_attested(&enabled, &candidate, Some(&att), Some(&stamp), 1_200),
+            Err(PolicyDenial::NotFutureAttestedDecision)
+        );
+        let reviewed_candidate = CandidateProvenance {
+            origin: CandidateOrigin::Operator,
+            ..candidate.clone()
+        };
+        let reviewed = enabled.evaluate(
+            TrustLevel::Trusted,
+            Runtime::TrustedLowIntegrity,
+            &reviewed_candidate,
+            None,
+            None,
+            1_200,
+        );
+        assert!(reviewed.is_allowed());
+        assert!(reviewed.is_reviewed_live_allow());
+        assert!(!reviewed.is_future_attested_only());
+        assert!(reviewed.future_lease().is_none());
+        assert_eq!(
+            reviewed.domain(),
+            Some(ExecutionDomain::ReviewedLowIntegrity)
+        );
+        assert_eq!(
+            reviewed.recheck_future_attested(&enabled, &candidate, Some(&att), Some(&stamp), 1_200),
+            Err(PolicyDenial::NotFutureAttestedDecision)
         );
     }
 
