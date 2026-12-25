@@ -252,6 +252,39 @@ pub fn is_signal_feed(recipe_id: u32) -> bool {
         && recipe_id & crate::prompt::CAPTURE_FEED_ID_OFFSET == 0
 }
 
+/// The largest age (host monotonic microseconds) an image/video frame feed may
+/// have at assembly. A capture feed is referred to by enabled image/video input
+/// blocks as `feed:<capture id>`; when several enabled blocks name the same
+/// capture feed, the strictest declared age wins (a disabled block declares
+/// nothing). A positional block feed keeps the bound of its own block spec.
+/// Other sourced block kinds have no frame timestamp and keep their existing
+/// behavior.
+fn block_frame_max_age_us(config: &crate::contract::TriggerConfig, recipe_feed_id: u32) -> Option<u64> {
+    use crate::contract::config::BlockKind;
+    let capture = recipe_feed_id & crate::prompt::CAPTURE_FEED_ID_OFFSET != 0;
+    let capture_id = config_feed_id(recipe_feed_id);
+    let mut bound: Option<u64> = None;
+    for (position, spec) in config.input.blocks.iter().enumerate() {
+        if !spec.enabled || !matches!(spec.kind, BlockKind::Image | BlockKind::Video) {
+            continue;
+        }
+        let refers = if capture {
+            spec.source
+                .as_deref()
+                .and_then(|source| source.strip_prefix("feed:"))
+                .and_then(|id| id.parse::<u32>().ok())
+                == Some(capture_id)
+        } else {
+            position as u32 == recipe_feed_id
+        };
+        if refers && let Some(ms) = spec.max_age_ms {
+            let us = ms.saturating_mul(1000);
+            bound = Some(bound.map_or(us, |current| current.min(us)));
+        }
+    }
+    bound
+}
+
 /// One observable degradation of the suffix.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Degradation {
@@ -1208,10 +1241,13 @@ fn assemble_with<R>(
                         let shared_block = prepared.get_shared(feed.id);
                         match shared_block.as_ref().map(|block| &block.sample) {
                             Some(PreparedSample::Images(images)) if !images.is_empty() => {
+                                // `input.blocks[*].max_age_ms` applies to every
+                                // image/video frame feed, not only to trusted staged
+                                // blocks: an observation older than its declared bound
+                                // (or from the future) is not a current observation and
+                                // is treated as missing, never sent.
                                 let block_max_age_us = config_ref
-                                    .and_then(|config| config.input.blocks.get(feed.id as usize))
-                                    .and_then(|spec| spec.max_age_ms)
-                                    .map(|ms| ms.saturating_mul(1000));
+                                    .and_then(|config| block_frame_max_age_us(config, feed.id));
                                 // Staged capture blocks can bypass the capture
                                 // pipeline, so accept them only for the policy this
                                 // host can verify: a fresh latest frame with default
@@ -1236,10 +1272,9 @@ fn assemble_with<R>(
                                             || now.saturating_sub(image.captured_us) > max_age_us
                                     })
                                 };
-                                let stale_staged = prepared.staged_only(feed.id)
-                                    && (block_max_age_us.is_some_and(too_old)
-                                        || !capture_staged_valid);
-                                if stale_staged {
+                                let stale_age = block_max_age_us.is_some_and(too_old);
+                                let stale_staged = prepared.staged_only(feed.id) && !capture_staged_valid;
+                                if stale_age || stale_staged {
                                     if is_view_feed {
                                         view_missing = Some("the accepted view has no freshly prepared block".to_owned());
                                     }

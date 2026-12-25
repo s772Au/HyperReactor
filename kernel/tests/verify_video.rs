@@ -5358,3 +5358,108 @@ fn early_collected_version_1_result_never_reaches_a_version_2_round() {
     );
     assert_eq!(fx.events(EventKind::RoundCommitted).len(), 1);
 }
+
+// ---------------------------------------------------------------------------
+// Input block freshness: input.blocks[*].max_age_ms on delivered frame feeds
+// ---------------------------------------------------------------------------
+
+/// One 11 s periodic round with an image/video input block that names the
+/// capture feed `feed:1`, optionally bounded by `max_age_ms`. The capture feed
+/// window holds frames at due-250ms, due-150ms and due-50ms; at assembly now
+/// is due, so the newest frame is 50 ms old. Returns the model requests, their
+/// image URLs, their text parts and the round.aborted reasons.
+fn input_max_age_round(max_age_ms: Option<u64>, with_text: bool) -> (usize, Vec<String>, Vec<String>, Vec<String>) {
+    let due_ms = 11_000;
+    let due = due_ms * MS;
+    let mut fx = Fixture::new(DevPlan::default());
+    let feed = feed_cfg(1, preroll_window(200, 10.0), &["raw"]);
+    let mut config = model_trigger_cfg(due_ms, Some(1_000), vec![feed]);
+    if !with_text {
+        config.input.blocks.clear();
+    }
+    config.input.blocks.push(BlockSpec {
+        kind: BlockKind::Image,
+        source: Some("feed:1".to_owned()),
+        max_age_ms,
+        ..BlockSpec::default()
+    });
+    // The runtime under test is registered from the formal JSON configuration
+    // path, not from a hand-set test-only setter: serialize the TriggerConfig,
+    // parse the HostConfig document and resolve it like hr-host does.
+    let document = json!({
+        "device": {"url": "page.html"},
+        "model": {"kind": "script", "path": "unused-script.json", "model": "scripted", "provider": "scripted"},
+        "triggers": [serde_json::to_value(&config).expect("the trigger config is JSON")],
+    });
+    let host_config = hyperreactor_kernel::host::config::HostConfig::from_json_str(&document.to_string())
+        .expect("the formal HostConfig document parses");
+    let planned = host_config.resolve(fx.clock.now()).expect("the formal HostConfig resolves").triggers;
+    assert_eq!(planned.len(), 1, "one resolved trigger");
+    let resolved_max_age = planned[0]
+        .config
+        .input
+        .blocks
+        .iter()
+        .find(|block| block.kind == BlockKind::Image)
+        .and_then(|block| block.max_age_ms);
+    assert_eq!(resolved_max_age, max_age_ms, "max_age_ms survives parse and resolve");
+    let _handle = fx.register(planned[0].slot, (*planned[0].config).clone());
+    let block = fx.wait_block(due, 500).expect("the frame block is prepared before the deadline");
+    assert_eq!(block.frames.len(), 3, "three captured instants are available");
+    assert!(!block.images.is_empty(), "the encoder produced the image before assembly");
+    assert!(fx.fire_round(due, 400), "the scheduled round settles");
+    let requests = fx.transport.requests();
+    let request = requests.last();
+    let images = request.map(content_images).unwrap_or_default();
+    let texts = request.map(content_texts).unwrap_or_default();
+    let aborted = fx
+        .events(EventKind::RoundAborted)
+        .into_iter()
+        .filter_map(|event| event.data["reason"].as_str().map(str::to_owned))
+        .collect();
+    (requests.len(), images, texts, aborted)
+}
+
+#[test]
+fn input_block_max_age_ms_rejects_stale_delivered_frames_and_accepts_fresh_ones() {
+    // Control 1: without a bound the 50 ms old frame reaches the request.
+    let (requests, images, _, aborted) = input_max_age_round(None, true);
+    assert_eq!(requests, 1, "the unbounded control sends one request");
+    assert_eq!(images.len(), 1, "the unbounded control carries its frame");
+    assert!(aborted.is_empty(), "the control is not aborted: {aborted:?}");
+    // Control 2: the same holds when the image is the only input block.
+    let (requests, images, _, aborted) = input_max_age_round(None, false);
+    assert_eq!(requests, 1, "the image-only unbounded control sends one request");
+    assert_eq!(images.len(), 1, "the image-only control carries its frame");
+    assert!(aborted.is_empty(), "the image-only control is not aborted: {aborted:?}");
+
+    // A bound looser than the 50 ms age accepts the delivered frame.
+    let (requests, images, _, aborted) = input_max_age_round(Some(1_000), true);
+    assert_eq!(requests, 1, "a fresh frame keeps the round observable");
+    assert_eq!(images.len(), 1, "a frame within max_age_ms is sent");
+    assert!(aborted.is_empty(), "the fresh bound does not abort: {aborted:?}");
+
+    // A bound stricter than the 50 ms age turns the delivered frame into a
+    // missing observation: it is not sent even though a prepared block existed.
+    let (requests, images, texts, aborted) = input_max_age_round(Some(20), true);
+    assert_eq!(requests, 1, "the text block still allows a request, without the stale image");
+    assert!(images.is_empty(), "a frame older than max_age_ms must not be sent: {images:?}");
+    assert!(
+        texts.iter().any(|text| text.contains("no frame in the requested window")),
+        "the missing observation is visible in the payload: {texts:?}"
+    );
+    assert!(aborted.is_empty(), "the text block keeps this round observable: {aborted:?}");
+
+    // When the expired frame was the only possible observation, the round
+    // fails closed with no model request at all.
+    let (requests, images, _, aborted) = input_max_age_round(Some(20), false);
+    assert_eq!(requests, 0, "no model request carries only an expired observation: {images:?}");
+    assert!(images.is_empty());
+    assert_eq!(aborted.len(), 1, "the image-only stale round aborts once: {aborted:?}");
+    assert!(
+        aborted[0].to_lowercase().contains("observation")
+        || aborted[0].to_lowercase().contains("no frame"),
+        "the abort names the missing observation: {aborted:?}"
+    );
+}
+

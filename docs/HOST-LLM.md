@@ -74,6 +74,7 @@ Preparing（组装）→ Executing（传输流）→ Draining（效果排空）�
 
 - 缺帧 Feed 在它原来的位置得到 `[host] feed N: no frame in the requested window`，**仅替换该图像块**；同轮其余块（文本、Timing、图像、信号负载、回执、工具菜单、SQL/程序输出）保持相同语义、来源、权限与次序。宿主随后把缺失 feed 的配置 id 记入 `Assembled.missing`，由 `llm::start` 发射 `frame.missing`。
 - 只有当本轮没有任何其它观察（没有已准备的帧/音频、没有非空文本或信号负载）时，才以 `NoObservation` 失败，不发送请求，不编造内容。
+- **输入时效 `input.blocks[*].max_age_ms`（帧）**：在组装请求时对 `image`/`video` 帧 Feed 生效，普通预卷/即时交付的帧与可信 staged 帧同样检查：任一帧 `captured_us > now` 或 `now - captured_us > max_age_ms*1000`，该帧 Feed 即按缺帧处理（文本块仍在时写 `[host] feed N: no frame in the requested window` 并发送其余内容；唯一观察过期则 `NoObservation`，不发请求）。一个 capture Feed 被多个启用的 `image`/`video` 块以 `feed:<id>` 引用时取其中最小的 `max_age_ms`（最严格者）；关闭的块不声明约束。其它有来源但无帧时间戳的块（`audio`/`program`/`sql`/`receipts`/`signal`）当前仍只解析该字段、不在组装时按年龄拒绝。
 - 输入块顺序完全按当前配置快照 `input.blocks` 排列，采集 Feed 与工具尾随其后；修改配置重排块后，下一轮按新顺序发送。降级路径不再单独排版，也不再丢弃 Timing。
 
 ### 时延块与预测口径
