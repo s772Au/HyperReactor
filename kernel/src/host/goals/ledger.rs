@@ -19,6 +19,8 @@ fn short_id(cmd:&str)->String{crate::checkpoint::hex_bytes(&crate::native::sha25
 #[serde(deny_unknown_fields)]
 pub struct GoalAuditEvent{pub seq:u64,pub event_id:String,pub command_id:String,pub action:String,pub actor:String,pub goal_id:Option<String>,pub goal_version:Option<u64>,pub payload_hash:String,pub state_digest:Option<String>,pub recorded_at_us:u64,pub prev_hash:String,pub record_hash:String}
 impl GoalAuditEvent{pub fn compute_hash(&self)->Result<String,String>{let mut v=serde_json::to_value(self).map_err(db)?;if let Some(o)=v.as_object_mut(){o.remove("record_hash");}hash_value(GOAL_AUDIT_EVENT,&v)}}
+#[derive(Clone,Debug,PartialEq,Eq)] pub struct GoalBatchError{pub failed_index:usize,pub message:String}
+impl std::fmt::Display for GoalBatchError{fn fmt(&self,f:&mut std::fmt::Formatter<'_>)->std::fmt::Result{write!(f,"atomic goal batch failed at index {}: {}",self.failed_index,self.message)}}
 
 #[derive(Deserialize)] #[serde(deny_unknown_fields)] struct TargetPayload{pub goal_id:String,pub version:u64}
 #[derive(Deserialize)] #[serde(deny_unknown_fields)] struct InvalidatePayload{pub goal_id:String,pub version:u64,pub reason:String}
@@ -92,14 +94,15 @@ impl GoalLedger{
  pub fn acceptance_is_valid(&self,goal_id:&str,version:u64,acceptance_id:&str)->Result<bool,String>{let Some(acc)=self.acceptance(acceptance_id)? else{return Ok(false)};if acc.goal_id!=goal_id||acc.goal_version!=version{return Ok(false)}Ok(self.invalidations(acceptance_id)?.is_empty())}
  pub fn standing(&self,goal_id:&str,version:u64)->Result<bool,String>{let Some(st)=self.state(goal_id,version)? else{return Ok(false)};if !st.standing||st.status!=GoalStatus::Achieved{return Ok(false)}let Some(id)=st.accepted_acceptance_id.as_deref() else{return Ok(false)};self.acceptance_is_valid(goal_id,version,id)}
 
- pub fn apply(&mut self,command:&GoalCommandEnvelope,now_us:u64)->Result<Value,String>{
+ fn prepare_command(operator:&str,command:&GoalCommandEnvelope)->Result<(String,String),String>{
   if command.record_type!=GOAL_COMMAND{return Err("record_type must be goal.command.v1".into())}
   if command.command_id.is_empty()||command.command_id.len()>128||!command.actor.chars().all(|c|c.is_ascii_alphanumeric()||matches!(c,'.'|'_'|':'|'-')){return Err("invalid command_id/actor".into())}
-  if command.actor!=self.operator{return Err(format!("operator authentication required: actor {} is not configured operator {}",command.actor,self.operator))}
+  if command.actor!=operator{return Err(format!("operator authentication required: actor {} is not configured operator {}",command.actor,operator))}
   let request_hash=hash_value("goal.command_request.v1",&serde_json::to_value(command).map_err(db)?)?;
   let request_json=serde_json::to_string(command).map_err(db)?;
-  let operator=self.operator.to_owned();
-  let tx=self.conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(db)?;
+  Ok((request_hash,request_json))
+ }
+ fn apply_in_tx(operator:&str,tx:&Transaction<'_>,command:&GoalCommandEnvelope,now_us:u64,request_hash:&str,request_json:&str)->Result<Value,String>{
   let prior:Option<(String,String)>=tx.query_row("SELECT request_hash,result_json FROM goal_commands WHERE command_id=?1",[&command.command_id],|r|Ok((r.get(0)?,r.get(1)?))).optional().map_err(db)?;
   if let Some((stored_hash,result_json))=prior{
    if stored_hash!=request_hash{return Err(format!("command_id {} conflict: reused with different request payload/action/CAS",command.command_id))}
@@ -122,7 +125,36 @@ impl GoalLedger{
   let txt=serde_json::to_string(&result).map_err(db)?;
   tx.execute("INSERT INTO goal_commands(command_id,request_hash,result_json,actor,action,request_json) VALUES(?1,?2,?3,?4,?5,?6)",params![command.command_id,request_hash,txt,command.actor,command.action,request_json]).map_err(db)?;
   let _=(goal_id,version);
+  Ok(result)
+ }
+ /// Apply one operator command in its own immediate transaction (existing API).
+ pub fn apply(&mut self,command:&GoalCommandEnvelope,now_us:u64)->Result<Value,String>{
+  let operator=self.operator.to_owned();
+  let (request_hash,request_json)=Self::prepare_command(&operator,command)?;
+  let tx=self.conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(db)?;
+  let result=Self::apply_in_tx(&operator,&tx,command,now_us,&request_hash,&request_json)?;
   tx.commit().map_err(db)?;Ok(result)
+ }
+ /// Explicit all-or-nothing operator batch (1..=64 commands). Runs every
+ /// command through the same typed/idempotence/CAS/lifecycle validation inside
+ /// ONE immediate SQLite transaction; any validation/idempotence/CAS/core
+ /// error drops the transaction (rollback) and returns Err with the failed
+ /// index. No command/state/audit/evidence/report row from the batch remains.
+ /// Idempotent replays inside the batch return stored results; conflict fails
+ /// and rolls back. Restart recovery done by GoalLedger::open before this call
+ /// is a separate committed ledger transition, not part of this rollback.
+ pub fn apply_atomic_batch(&mut self,commands:&[GoalCommandEnvelope],now_us:u64)->Result<Vec<Value>,GoalBatchError>{
+  if commands.is_empty()||commands.len()>64{return Err(GoalBatchError{failed_index:0,message:"atomic batch requires 1..=64 commands".into()})}
+  let operator=self.operator.to_owned();
+  let tx=self.conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|e|GoalBatchError{failed_index:0,message:db(e)})?;
+  let mut results=Vec::with_capacity(commands.len());
+  for (index,command) in commands.iter().enumerate(){
+   let (request_hash,request_json)=match Self::prepare_command(&operator,command){Ok(v)=>v,Err(message)=>return Err(GoalBatchError{failed_index:index,message})};
+   let result=match Self::apply_in_tx(&operator,&tx,command,now_us,&request_hash,&request_json){Ok(v)=>v,Err(message)=>return Err(GoalBatchError{failed_index:index,message})};
+   results.push(result);
+  }
+  tx.commit().map_err(|e|GoalBatchError{failed_index:commands.len(),message:format!("commit failed: {}",db(e))})?;
+  Ok(results)
  }
 
  fn apply_create(operator:&str,tx:&Transaction<'_>,cmd:&GoalCommandEnvelope,now:u64)->Result<(Value,String,u64),String>{

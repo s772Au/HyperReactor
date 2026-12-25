@@ -11,7 +11,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 const EXIT_OK: i32 = 0;
 const EXIT_CONFIG: i32 = 2;
-const USAGE: &str = "usage: hr-host goals <subcommand> --db <path> --operator <name> [options]\n  apply  --command-file <strict-json-goal-command-or-array>\n  verify (read-only full chain/state/command verification summary)\n  status [--goal <goal-id>] (read-only verification plus latest state metadata)";
+const USAGE: &str = "usage: hr-host goals <subcommand> --db <path> --operator <name> [options]\n  apply  --command-file <strict-json-goal-command-or-array> [--atomic] (default sequential/non-atomic; --atomic all-or-nothing batch)\n  verify (read-only full chain/state/command verification summary)\n  status [--goal <goal-id>] (read-only verification plus latest state metadata)";
 const ACTIONS: [&str; 8] = ["CreateProposal", "Activate", "Pause", "Resume", "Abandon", "InvalidateAcceptance", "RecordOperatorEvidence", "Accept"];
 const RECUSE_ACTIONS: [&str; 5] = ["Bind", "Unbind", "BeginIteration", "EndIteration", "RevokeAuthority"];
 
@@ -31,7 +31,7 @@ fn now_us() -> Result<u64, &'static str> {
     u64::try_from(d.as_micros()).map_err(|_| "host clock microseconds overflow")
 }
 #[derive(Default)]
-struct Opts { db: Option<PathBuf>, operator: Option<String>, command_file: Option<PathBuf>, goal: Option<String> }
+struct Opts { db: Option<PathBuf>, operator: Option<String>, command_file: Option<PathBuf>, goal: Option<String>, atomic: bool }
 fn parse_opts(args: &[String], allow_command: bool, allow_goal: bool) -> Result<Opts, &'static str> {
     let mut o = Opts::default(); let mut i = 0usize;
     while i < args.len() {
@@ -41,6 +41,7 @@ fn parse_opts(args: &[String], allow_command: bool, allow_goal: bool) -> Result<
             "--db" => { if o.db.is_some() { return Err("duplicate --db option"); } o.db = Some(PathBuf::from(value(&mut i)?)); }
             "--operator" => { if o.operator.is_some() { return Err("duplicate --operator option"); } o.operator = Some(value(&mut i)?); }
             "--command-file" if allow_command => { if o.command_file.is_some() { return Err("duplicate --command-file option"); } o.command_file = Some(PathBuf::from(value(&mut i)?)); }
+            "--atomic" if allow_command => { if o.atomic { return Err("duplicate --atomic option"); } o.atomic = true; }
             "--goal" if allow_goal => { if o.goal.is_some() { return Err("duplicate --goal option"); } o.goal = Some(value(&mut i)?); }
             _ => return Err("unknown or misplaced goals option (only documented options are accepted)"),
         }
@@ -138,19 +139,30 @@ fn apply(rest: Vec<String>) -> i32 {
         Ok(l) => l,
         Err(e) => { let (code, msg) = classify_core_error("open", &e); return error(code, msg); }
     };
+    if o.atomic {
+        return match ledger.apply_atomic_batch(&commands, now) {
+            Ok(results) => { let body = json!({"operation":"goals","subcommand":"apply","read_only":false,"atomic":true,"valid":true,"processed":results.len(),"results":results}); println!("hr-host: goals apply {body}"); EXIT_OK }
+            Err(err) => {
+                let action = commands.get(err.failed_index).map(|c| c.action.as_str()).unwrap_or("batch");
+                let (code, msg) = classify_core_error(action, &err.message);
+                let body = json!({"operation":"goals","read_only":false,"atomic":true,"valid":false,"rolled_back":true,"processed":0,"failed_index":err.failed_index,"error":{"code":code,"message":msg}});
+                eprintln!("hr-host: goals error {body}"); EXIT_CONFIG
+            }
+        };
+    }
     let mut results = Vec::new();
     for (index, command) in commands.iter().enumerate() {
         match ledger.apply(command, now) {
             Ok(result) => results.push(result),
             Err(e) => {
                 let (code, msg) = classify_core_error(&command.action, &e);
-                let body = json!({"operation":"goals","read_only":false,"valid":false,"processed":index,"failed_index":index,"error":{"code":code,"message":msg}});
+                let body = json!({"operation":"goals","read_only":false,"atomic":false,"valid":false,"processed":index,"failed_index":index,"error":{"code":code,"message":msg}});
                 eprintln!("hr-host: goals error {body}");
                 return EXIT_CONFIG;
             }
         }
     }
-    let body = json!({"operation":"goals","subcommand":"apply","read_only":false,"valid":true,"processed":results.len(),"results":results});
+    let body = json!({"operation":"goals","subcommand":"apply","read_only":false,"atomic":false,"valid":true,"processed":results.len(),"results":results});
     println!("hr-host: goals apply {body}");
     EXIT_OK
 }
