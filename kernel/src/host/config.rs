@@ -1034,6 +1034,11 @@ pub enum ExecutionMode {
     /// Optional Ring 2 pure-macro tier: a Symbols round whose only offers are
     /// the version-pinned characters Ring 1 bound to live granted macros.
     MacroOnly,
+    /// Optional Ring 2 macro selector tier: a Functions round whose only tool
+    /// is `run {"op": "<id>@<version>"}`, built every round from the live use
+    /// grants and the non-empty output.macros allowlist. No core/tail tools,
+    /// no tg, no free text and no direct action surface.
+    MacroSelector,
 }
 
 /// The host fields of a Trigger entry.
@@ -1490,7 +1495,7 @@ pub static FIELDS: &[FieldDoc] = &[
     field("triggers[].root_grants[].right", Kind::String, "—", "契约权限名，如 `read`、`write:source.period_ms`、`text`、`fire`、`get`、`pause`"),
     field("triggers[].root_grants[].level", Kind::String, "\"use\"", "级别：`use`、`manage`、`manage_manage`"),
     field("triggers[].management", Kind::Bool, "false", "显式为 Ring 1 模型 Trigger 打开完整 `tg` 管理语法；仅 `ring=supervisor`、`target.kind=llm`、`inference.protocol=functions` 且 `input.tools.core=true` 时有效；不授予任何权限"),
-    field("triggers[].execution", Kind::String, "\"normal\"", "执行档：`normal` 为普通按授权执行；`macro_only` 为可选纯宏档，仅 Ring 2 Symbols Trigger 可用，要求 `output.macros` 非空、`output.free_text=false`、`input.tools.core=false`、无 tail/工具块，只暴露 Ring 1 绑定且版本钉死的获授权宏"),
+    field("triggers[].execution", Kind::String, "\"normal\"", "执行档：`normal` 为普通按授权执行；`macro_only` 为可选纯宏档，仅 Ring 2 Symbols Trigger 可用，要求 `output.macros` 非空、`output.free_text=false`、`input.tools.core=false`、无 tail/工具块，只暴露 Ring 1 绑定且版本钉死的获授权宏；`macro_selector` 为 Ring 2 Functions 选择器档，同一 fail-closed 限制但唯一工具是 `run {\"op\":\"<id>@<version>\"}`，枚举每轮从 `output.macros` 允许清单与 live use grant 刷新"),
     field("triggers[].clearance", Kind::Uint, "0", "宿主专用上下文归档清除级别 0–255；与 content_classes 为 AND：节点 clearance 不得高于调用者，且类别位必须全部在调用者允许集合内。模型 tg get 不可见，不可编辑"),
     field("triggers[].content_classes", Kind::StringArray, "[]", "宿主专用内容类别凭证：`security`、`privacy`、`health` 的任意子集；缺省 []（无类别凭证，任何带标签节点均不可读）。与 clearance 同时满足才可读；只影响后续读取/锚点/SQL/编辑，模型 tg get 不可见且不可修改"),
     field("obs.bus_capacity", Kind::Uint, "4096", "事件总线环形缓冲容量"),
@@ -3069,13 +3074,23 @@ impl HostConfig {
             // Optional pure-macro execution tier. It is fail-closed: every
             // surface that could reach a direct action or a tool-selection
             // round has to be absent before a Ring 2 Trigger may opt in.
-            if draft.host.execution == ExecutionMode::MacroOnly {
+            if matches!(draft.host.execution, ExecutionMode::MacroOnly | ExecutionMode::MacroSelector) {
+                let selector = draft.host.execution == ExecutionMode::MacroSelector;
+                let expected_protocol = if selector {
+                    contract::config::Protocol::Functions
+                } else {
+                    contract::config::Protocol::Symbols
+                };
                 let why = if config.identity.ring != ContractRing::Reactor {
                     Some("the pure-macro execution tier is only available to a Ring 2 (`reactor`) Trigger")
                 } else if config.target.kind != TargetKind::Llm {
                     Some("the pure-macro execution tier needs a model round: `target.kind` must be `llm`")
-                } else if config.inference.protocol != contract::config::Protocol::Symbols {
-                    Some("the pure-macro execution tier needs `inference.protocol: \"symbols\"`: a Symbols round has no function tools and no tg")
+                } else if config.inference.protocol != expected_protocol {
+                    Some(if selector {
+                        "the macro_selector tier needs `inference.protocol: \"functions\"`: its only tool is `run`"
+                    } else {
+                        "the pure-macro execution tier needs `inference.protocol: \"symbols\"`: a Symbols round has no function tools and no tg"
+                    })
                 } else if config.input.tools.core {
                     Some("the pure-macro execution tier requires `input.tools.core: false`")
                 } else if !config.input.tools.tail.is_empty() {
@@ -4051,6 +4066,39 @@ mod tests {
         .resolve(0)
         .unwrap_err();
         assert!(wrong.iter().any(|error| error.path == "triggers[0]"), "{wrong:?}");
+    }
+
+    #[test]
+    fn macro_selector_tier_is_explicit_functions_only_and_fail_closed() {
+        let model = r#""model":{"kind":"script","path":"script.json"}"#;
+        let selector = r#""ring":"reactor","execution":"macro_selector","source":{"kind":"external","external":{"channel":"r2"}},"limits":{"max_fires":5,"expires_at_us":9000000},"target":{"kind":"llm"},"inference":{"protocol":"functions"},"input":{"blocks":[{"kind":"text","text":"only macros"}],"tools":{"core":false,"tail":[]}},"output":{"actions":["click"],"macros":["fast"],"free_text":false}"#;
+        let resolved = parse(&format!(r#"{{{model},"triggers":[{{{selector}}}]}}"#)).resolve(0).unwrap();
+        assert_eq!(resolved.triggers[0].execution, ExecutionMode::MacroSelector);
+        assert_eq!(resolved.triggers[0].ring, Ring::Reactor);
+        for (label, changed) in [
+            ("symbols", selector.replace(r#""protocol":"functions""#, r#""protocol":"symbols""#)),
+            ("supervisor", selector.replace(r#""ring":"reactor""#, r#""ring":"supervisor""#)),
+            ("core", selector.replace(r#""core":false"#, r#""core":true"#)),
+            ("tail", selector.replace(r#""tail":[]"#, r#""tail":["click"]"#)),
+            (
+                "tools block",
+                selector.replace(
+                    r#""blocks":[{"kind":"text","text":"only macros"}]"#,
+                    r#""blocks":[{"kind":"text","text":"only macros"},{"kind":"tools","params":{"names":["tap"]}}]"#,
+                ),
+            ),
+            ("free_text", selector.replace(r#""free_text":false"#, r#""free_text":true"#)),
+            ("empty allowlist", selector.replace(r#""macros":["fast"]"#, r#""macros":[]"#)),
+        ] {
+            let errors = match parse(&format!(r#"{{{model},"triggers":[{{{changed}}}]}}"#)).resolve(0) {
+                Ok(_) => panic!("{label}: accepted a malformed selector"),
+                Err(errors) => errors,
+            };
+            assert!(
+                errors.iter().any(|error| error.path == "triggers[0].execution"),
+                "{label}: {errors:?}"
+            );
+        }
     }
 }
 

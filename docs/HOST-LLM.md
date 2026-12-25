@@ -124,7 +124,7 @@ p50/p95 TTFT=a/bms TTFA=c/dms response=e/fms scope=[provider/model/effort=…/fu
 - **首 token**：第一个携带模型输出的事件（文本增量、条目、工具参数）记 `Kernel::first_token` 与 `round.first_token`。
 - **每条完整意图立即处理**：封口即处理，随后 `dispatch_effects`，不等流结束。
 - **解析错误**：任何解析错误中止本轮（`abort_stream` + 失败收尾），已发生的动作不重放。
-- **Compact 的 `A id` 与 Functions 的 `macro` / Ring 2 的 `run(op)`** 都落到宏路径，见第 4 节。
+- **Compact 的 `A id` 与 Functions 的 `macro` / Ring 2 的 `run(op)`** 都落到宏路径，见第 4 节；显式 `execution: "macro_selector"` 的 Ring 2 Functions 选择器轮只下发 `run` 工具（`op` 为版本钉死的 `id@version` 枚举），由正式 `macro_host` 核对轮快照、允许清单与 live use grant 后经 `MacroRunner` 执行，详见 `docs/MACROS.md` 第 11 节。
 
 ## 4. 意图到内核的映射
 

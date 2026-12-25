@@ -1225,3 +1225,194 @@ fn macro_only_policy_refuses_copy_and_reincarnate_that_cannot_carry_it() {
     assert!(rig.acts().is_empty(), "the refused reincarnate produced no device action");
     assert!(rig.events("macro.invoked").is_empty());
 }
+
+// --- Ring 2 macro selector tier: formal Host path over the public config ---
+
+fn selector_case() -> String {
+    json!({
+        "device": {"url": "page.html"},
+        "kernel": {"slots": 4},
+        "tools": {"enabled": false},
+        "panel": {"port": 0},
+        "model": {"kind": "script", "path": "unused.json"},
+        "triggers": [
+            {
+                "slot": 0,
+                "ring": "supervisor",
+                "management": true,
+                "owner": "host",
+                "rights": ["fire", "renew", "commit", "inference", "hid", "tts", "view", "signal"],
+                "root_grants": [{"holder": "self", "target": "self", "right": "renew"}, {"holder": "self", "target": "T2", "right": "write"}],
+                "source": {"kind": "external", "external": {"channel": "r1"}},
+                "limits": {"max_fires": 10, "expires_at_us": LATE},
+                "target": {"kind": "llm"},
+                "inference": {"protocol": "functions"},
+                "input": {"blocks": [{"kind": "text", "text": "Publish the fast macro."}], "tools": {"core": true, "tail": []}},
+                "lifecycle": {"renew_mode": "auto"}
+            },
+            {
+                "slot": 1,
+                "ring": "reactor",
+                "execution": "macro_selector",
+                "owner": "T1",
+                "rights": ["fire", "renew", "commit", "inference", "hid", "tts", "view"],
+                "source": {"kind": "external", "external": {"channel": "r2"}},
+                "limits": {"max_fires": 20, "expires_at_us": LATE},
+                "target": {"kind": "llm"},
+                "inference": {"protocol": "functions"},
+                "input": {"blocks": [{"kind": "text", "text": "Select only an offered macro."}], "tools": {"core": false, "tail": []}},
+                "output": {"actions": ["click"], "macros": ["fast"], "free_text": false},
+                "lifecycle": {"renew_mode": "auto"}
+            }
+        ]
+    })
+    .to_string()
+}
+
+fn selector_define(id: &str, x: u32, y: u32, grant: Value) -> Value {
+    json!({
+        "macro": {
+            "id": id,
+            "version": 1,
+            "name": id,
+            "description": "selector macro",
+            "owner": "T1",
+            "ring": "supervisor",
+            "params": [],
+            "returns": "bool",
+            "steps": [
+                {"id": "s0", "after": [], "rights": ["hid"], "body": {"kind": "effect", "op": "click", "args": {"x": x, "y": y}, "resources": ["hid"], "high_risk": false}},
+                {"id": "done", "after": ["s0"], "rights": [], "body": {"kind": "return", "value": true}}
+            ],
+            "effects": {"actions": ["click"], "resources": ["hid"], "max_effects": 1, "allow_high_risk": false},
+            "data_scope": {"services": [], "origins": ["https://example.com"], "denied_origins": [], "read_only": false},
+            "budget": {"max_model_rounds": 0, "max_program_calls": 0, "max_effects": 1, "max_wall_ms": 5000, "max_steps": 4},
+            "lifetime": {},
+            "required_rights": ["hid"]
+        },
+        "grant": grant
+    })
+}
+
+#[test]
+fn ring2_macro_selector_menu_runs_only_pinned_authorized_ops_without_tg() {
+    let scripts = vec![
+        // 0. Before publication: the selector has no tool at all.
+        vec![done()],
+        // 1. Ring 1 publishes fast and other, both granted to T2; only fast is in T2's allowlist.
+        vec![
+            answer("p1", "define", &selector_define("fast", 30, 40, json!(["T2"])).to_string()),
+            answer("p2", "define", &selector_define("other", 1, 2, json!([])).to_string()),
+            done(),
+        ],
+        // 2. Selector picks the only advertised version-pinned op.
+        vec![answer("c1", "run", r#"{"op":"fast@1"}"#), done()],
+        // 3. A granted but non-allowlisted macro is not callable.
+        vec![answer("c2", "run", r#"{"op":"other@1"}"#), done()],
+        // 4. An unadvertised version and an unpinned id are both refused.
+        vec![answer("c3", "run", r#"{"op":"fast@2"}"#), done()],
+        vec![answer("c4", "run", r#"{"op":"fast"}"#), done()],
+        // 5. The grant is revoked after this round's menu snapshot was sent, before its call arrives.
+        vec![Step::Wait(Duration::from_millis(150)), answer("c5", "run", r#"{"op":"fast@1"}"#), done()],
+        // 6. After revocation the menu is empty; a forged call is refused.
+        vec![done()],
+        vec![answer("c6", "run", r#"{"op":"fast@1"}"#), done()],
+    ];
+    let mut rig = Rig::start(&selector_case(), scripts);
+    let t2 = rig.handle("T2");
+    assert!(rig.host.kernel().macro_selector(t2), "the formal plan installs the locked selector recipe");
+    rig.deliver("r2");
+    let request = rig.transport.requests().remove(0);
+    assert_eq!(tool_names(&request), Vec::<String>::new(), "no macro or tg exists before publication");
+    assert!(!tool_names(&request).iter().any(|name| name == "tg"));
+
+    rig.deliver("r1");
+    assert_eq!(rig.events("macro.published").len(), 2, "Ring 1 published both macros: {:?}", rig.refused());
+    assert!(rig.refused().is_empty(), "publication without a symbol binding is allowed: {:?}", rig.refused());
+    // The host may grant use of another macro to T2; T2's output.macros
+    // allowlist still excludes it from the selector menu and from invocation.
+    rig.host
+        .macro_runner_mut()
+        .grant(None, Principal::Trigger(t2), "other", 1, Level::Use, rig.now)
+        .expect("host can grant other to T2 directly");
+
+    rig.deliver("r2");
+    let requests = rig.transport.requests();
+    // 0: pre-publication T2 round, 1: Ring 1 define round, 2: selector round.
+    let selector_request = &requests[2];
+    assert_eq!(tool_names(selector_request), vec!["run".to_owned()], "the only function tool is run");
+    let tools = selector_request.tools.as_deref().expect("a tool catalog");
+    assert_eq!(tools.len(), 1);
+    assert_eq!(tools[0]["parameters"]["properties"]["op"]["enum"], json!(["fast@1"]), "only the allowed, live-granted, version-pinned macro is advertised");
+    assert!(!suffix_text(selector_request).contains("tg"), "no tg grammar is advertised");
+    let acts = rig.acts();
+    assert_eq!(acts.len(), 1, "the selected macro ran its one click");
+    assert_eq!(acts[0].at.map(|p| (p.x, p.y)), Some((30.0, 40.0)));
+    let invoked = rig.events("macro.invoked");
+    assert_eq!(invoked.len(), 1);
+    assert_eq!(invoked[0].data["id"], "fast");
+    assert_eq!(invoked[0].data["version"], 1);
+    assert_eq!(rig.events("macro.finished").len(), 1);
+    assert_eq!(rig.events("macro.finished")[0].data["kind"], "returned");
+    assert!(rig.refused().is_empty(), "the advertised call was accepted: {:?}", rig.refused());
+
+    // Non-allowlisted granted macro, unadvertised version, and unpinned id.
+    rig.deliver("r2");
+    rig.deliver("r2");
+    rig.deliver("r2");
+    let refused = rig.refused();
+    assert_eq!(refused.len(), 3, "three forged ops were refused: {refused:?}");
+    let reasons = refused.iter().map(|e| e.data["reason"].as_str().unwrap_or_default().to_owned()).collect::<Vec<_>>().join(" | ");
+    assert!(reasons.contains("not allowed in this round"), "other@1 hit the allowlist: {reasons}");
+    assert!(reasons.contains("unknown macro"), "fast@2 is not a published version: {reasons}");
+    assert!(reasons.contains("not in this selector round's menu"), "fast without its pinned version was refused: {reasons}");
+    assert_eq!(rig.acts().len(), 1, "forged ops reached no device action");
+    assert_eq!(rig.events("macro.invoked").len(), 1, "forged ops invoked nothing");
+    assert_eq!(rig.events("macro.finished").len(), 1);
+    let requests = rig.transport.requests();
+    for request in requests.iter().skip(3) {
+        // Every later menu still advertises only fast@1.
+        let menu = request.tools.as_ref().and_then(|t| t.first()).map(|t| t["parameters"]["properties"]["op"]["enum"].clone());
+        assert_eq!(menu, Some(json!(["fast@1"])), "the menu does not change on forged calls");
+    }
+
+    // A stale in-flight menu snapshot still has to pass the live use-grant check.
+    let before = rig.transport.requests().len();
+    let refused_before = rig.refused().len();
+    let started = rig.host.deliver(Event::ExternalChannel { channel: "r2".to_owned() }, rig.now);
+    assert_eq!(started, 1, "selector round started");
+    rig.now += 1_000;
+    assert!(rig.until(|rig| rig.transport.requests().len() == before + 1), "the selector request opened with a live grant");
+    let snapshot = rig.transport.requests()[before].tools.as_ref().unwrap()[0]["parameters"]["properties"]["op"]["enum"].clone();
+    assert_eq!(snapshot, json!(["fast@1"]), "the snapshot advertised the op while the grant was live");
+    let grant = rig
+        .host
+        .macro_runner()
+        .grants()
+        .list(Principal::Trigger(t2), "fast", 1)
+        .into_iter()
+        .find(|grant| grant.level == Level::Use)
+        .expect("T2 held the use grant")
+        .id;
+    rig.host.macro_runner_mut().revoke(None, grant).expect("host revokes use");
+    assert!(rig.until(|rig| rig.host.rounds().is_empty() && rig.host.llm_rounds().is_empty()), "the round with the revoked call settled");
+    let refused = rig.refused();
+    assert_eq!(refused.len(), refused_before + 1, "the stale op was refused after revocation: {refused:?}");
+    let reason = refused.last().unwrap().data["reason"].as_str().unwrap_or_default().to_owned();
+    assert!(reason.contains("refused") && reason.contains("fast"), "the receivable refusal names the revoked macro: {reason}");
+    assert_eq!(rig.acts().len(), 1, "the revoked in-flight call produced no click");
+    assert_eq!(rig.events("macro.invoked").len(), 1);
+
+    // The next menu is empty; a new forged call cannot reach the macro.
+    rig.deliver("r2");
+    let requests = rig.transport.requests();
+    let after_revoke = &requests[before + 1];
+    assert_eq!(tool_names(after_revoke), Vec::<String>::new(), "no run tool or tg after revocation");
+    assert!(after_revoke.tools.as_deref().unwrap_or_default().is_empty());
+    assert!(!suffix_text(after_revoke).contains("tg"));
+    rig.deliver("r2");
+    assert_eq!(rig.refused().len(), refused_before + 2, "the post-revoke forged call was refused: {:?}", rig.refused());
+    assert_eq!(rig.acts().len(), 1, "no replay after revocation");
+    assert_eq!(rig.events("macro.invoked").len(), 1);
+    assert_eq!(rig.events("macro.finished").len(), 1);
+}

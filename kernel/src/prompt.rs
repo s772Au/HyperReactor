@@ -1322,7 +1322,14 @@ impl Kernel {
         // edits inference.protocol: no function tool or tool-search parser
         // may come back through the configuration.
         if s.recipe.as_ref().is_some_and(|recipe| recipe.macro_only) {
-            s.inference.protocol = Protocol::Symbols;
+            // A locked selector recipe (Functions + the single run tool) keeps
+            // its protocol; a pure-macro Symbols recipe can never be switched
+            // to function tools or a management parser by an editable set.
+            s.inference.protocol = if s.recipe.as_ref().is_some_and(|recipe| recipe.protocol() == Protocol::Functions) {
+                Protocol::Functions
+            } else {
+                Protocol::Symbols
+            };
         }
         let search_enabled = config.inference.tool_search == crate::contract::config::ToolSearch::On
             && s.inference.protocol == Protocol::Functions;
@@ -1787,6 +1794,9 @@ impl Kernel {
                 Block::Tools(offers) => offers.iter().all(|offer| matches!(offer, Offer::SymbolMacro { .. })),
                 _ => true,
             });
+            // Selector routes are host-refreshed from live grants; a freshly
+            // locked recipe starts fail-closed with none until refreshed.
+            recipe.routes.clear();
             recipe.core_tools = false;
             recipe.menu_actions.clear();
             recipe.search_enabled = false;
@@ -1795,6 +1805,46 @@ impl Kernel {
             recipe.tg_base = TgGrammar::RenewOnly;
         }
         true
+    }
+    /// Replace the operation list of a locked Ring 2 selector recipe's single
+    /// `run` tool. Only a macro_only recipe whose prefix speaks Functions may
+    /// take routes; each op is a version-pinned macro id the host refreshed
+    /// from live use grants and the output allowlist. The destination handle
+    /// is the selector itself: prompt assembly only reads the names, and the
+    /// host executes a chosen op through its macro runner, never `run_macro`.
+    pub fn set_macro_selector_ops(&mut self, h: Handle, ops: &[String]) -> bool {
+        if self.ring(h) != Some(Ring::Reactor) || ops.len() > 64 {
+            return false;
+        }
+        let mut seen: Vec<&str> = Vec::new();
+        for op in ops {
+            if op.is_empty() || op.len() > 256 || op.chars().any(char::is_control) || seen.contains(&op.as_str()) {
+                return false;
+            }
+            seen.push(op.as_str());
+        }
+        let Some(slot) = self.slots.get_mut(h.slot).filter(|s| s.generation == h.generation) else {
+            return false;
+        };
+        let Some(recipe) = slot.recipe.as_mut() else {
+            return false;
+        };
+        if !recipe.macro_only || recipe.protocol() != Protocol::Functions {
+            return false;
+        }
+        let recipe = Arc::make_mut(recipe);
+        recipe.routes = ops.iter().map(|op| (op.clone(), h)).collect();
+        true
+    }
+    /// Whether this instance is a locked Ring 2 selector recipe: a pure-macro
+    /// policy whose prefix speaks Functions and can only carry the host-built
+    /// `run` tool. This is distinct from the Symbols macro_only trial.
+    pub fn macro_selector(&self, h: Handle) -> bool {
+        self.slots
+            .get(h.slot)
+            .filter(|slot| slot.generation == h.generation)
+            .and_then(|slot| slot.recipe.as_ref())
+            .is_some_and(|recipe| recipe.macro_only && recipe.protocol() == Protocol::Functions)
     }
     /// Whether the host's pure-macro Ring 2 policy is active on this instance.
     /// The recipe flag, not the editable contract config, is authoritative:
