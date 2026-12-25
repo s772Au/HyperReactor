@@ -1814,6 +1814,143 @@ fn w5_real_extensible_pcm_and_float32_files_reach_formal_audio_request() {
 }
 
 
+#[test]
+fn w5_nonframe_max_age_signal_payload_guard_keeps_fresh_guarded_positive_path() {
+    let run = |max_age_ms: Option<u64>| -> String {
+        let mut rig = Rig::new();
+        rig.host.register(0, Ring::Reactor, Rights::ALL, Arc::new(sender_config()), rig.now).expect("sender registers");
+        let mut receiver = signal_receiver_config();
+        // blocks[3] is the signal-sourced Program feed that carries the payload.
+        assert!(receiver.input.blocks[3].source.as_deref() == Some("signal"));
+        receiver.input.blocks[3].max_age_ms = max_age_ms;
+        rig.host.register(1, Ring::Reactor, Rights::ALL, Arc::new(receiver), rig.now).expect("receiver registers");
+        rig.now += 1_000_000;
+        install_receiver_images(&mut rig, true);
+        let sent = rig.now;
+        let (input, _) = run_signal_round(&mut rig, "guarded-fresh-payload", sent, false);
+        texts(input.as_array().expect("receiver input")).join(" | ")
+    };
+    let unbounded = run(None);
+    assert!(unbounded.contains("guarded-fresh-payload"), "unbounded signal payload as before: {unbounded:?}");
+    let bounded = run(Some(1_000_000));
+    assert!(bounded.contains("guarded-fresh-payload"), "guard with a generous max_age keeps a just-fired signal payload: {bounded:?}");
+    assert!(!bounded.contains("signal payload omitted"), "no spurious stale omission: {bounded:?}");
+    // Smallest valid bound: the just-fired signal turn is at age <= 1ms and its
+    // payload is still delivered; the guard does not reject fresh-origin payloads.
+    let tight = run(Some(1));
+    assert!(tight.contains("guarded-fresh-payload"), "tight bound accepts just-fired signal: {tight:?}");
+    assert!(!tight.contains("signal payload omitted"), "{tight:?}");
+}
+
+#[test]
+fn w5_nonframe_max_age_receipts_use_kernel_at_us_and_omit_stale_entries() {
+    let run = |max_age_ms: Option<u64>| -> (usize, String, Vec<String>) {
+        let transport = ManualTransport::default();
+        let router = ModelRouter::new(vec![ModelRoute::new(
+            provider_rule("receipt-age", "receipt-model", &["low", "high"], None),
+            ModelCapabilities::text_only(),
+            Arc::new(transport.clone()) as Arc<dyn ModelTransport + Send + Sync>,
+        )]);
+        let (host, _) = bare_host(Arc::new(router));
+        let mut rig = Rig { host, now: NOW + 10_000, transport: ManualTransport::default(), device: Arc::new(RecordingDevice::default()) };
+        let config = text_feed_config("receipt-age", "receipt-age", "receipt-model", vec![
+            BlockSpec { kind: BlockKind::Text, text: "receipt summary".to_owned(), ..Default::default() },
+            BlockSpec { kind: BlockKind::Receipts, source: Some("receipts".to_owned()), max_age_ms, ..Default::default() },
+        ]);
+        rig.host.register(0, Ring::Reactor, Rights::ALL, Arc::new(config), rig.now).expect("receipt trigger registers");
+        // Round 0 performs a real action so the kernel records an actual receipt.at_us.
+        let first = rig.now + 1_000_000;
+        let warm = run_route_round(&mut rig, &transport, "receipt-age", first, true);
+        assert!(!texts(warm.as_array().unwrap()).join(" | ").contains("reported="), "no action receipt existed before the click");
+        let sent = rig.now + 1_000_000;
+        let input = run_route_round(&mut rig, &transport, "receipt-age", sent, false);
+        let prompt = texts(input.as_array().unwrap()).join(" | ");
+        let aborted = rig.host.bus().snapshot(0).into_iter().filter(|event| event.kind == EventKind::RoundAborted).filter_map(|event| event.data["reason"].as_str().map(str::to_owned)).collect();
+        (transport.requests.lock().unwrap().len(), prompt, aborted)
+    };
+    let (count, prompt, aborted) = run(None);
+    assert_eq!(count, 2, "unbounded receipts control sends both rounds: {aborted:?}");
+    assert!(prompt.contains("reported="), "real kernel receipt is rendered without a bound: {prompt:?}");
+    let (count, prompt, aborted) = run(Some(100_000));
+    assert_eq!(count, 2, "loose 100s age keeps actual receipt: {aborted:?}");
+    assert!(prompt.contains("reported=") && !prompt.contains("omitted") && !prompt.contains("no action receipt"), "fresh receipt rendered: {prompt:?}");
+    let (count, prompt, aborted) = run(Some(1));
+    assert_eq!(count, 2, "static text keeps the stale-receipt round observable: {aborted:?}");
+    assert!(!prompt.contains("reported="), "stale receipt lines are never sent: {prompt:?}");
+    assert!(prompt.contains("no action receipt within max_age_ms"), "explicit missing diagnostic for all-stale receipts: {prompt:?}");
+}
+
+#[test]
+fn w5_nonframe_max_age_audio_uses_formal_prepared_us_and_fails_closed_without_trusted_age() {
+    use hyperreactor_kernel::media::audio::AudioFileProducer;
+    // Minimal valid PCM16 mono WAV, decoded by the real producer. The formal
+    // stage_captured_audio path writes its captured_us into PreparedBlock.prepared_us.
+    let mut wav = Vec::new();
+    let pcm = [1i16, -2, 3, -4];
+    wav.extend_from_slice(b"RIFF"); wav.extend_from_slice(&(36u32 + 8).to_le_bytes()); wav.extend_from_slice(b"WAVE");
+    wav.extend_from_slice(b"fmt "); wav.extend_from_slice(&16u32.to_le_bytes()); wav.extend_from_slice(&1u16.to_le_bytes()); wav.extend_from_slice(&1u16.to_le_bytes());
+    wav.extend_from_slice(&8000u32.to_le_bytes()); wav.extend_from_slice(&16000u32.to_le_bytes()); wav.extend_from_slice(&2u16.to_le_bytes()); wav.extend_from_slice(&16u16.to_le_bytes());
+    wav.extend_from_slice(b"data"); wav.extend_from_slice(&8u32.to_le_bytes()); for sample in pcm { wav.extend_from_slice(&sample.to_le_bytes()); }
+    let captured = AudioFileProducer::decode(&wav).expect("formal audio producer decodes the WAV");
+    let run = |max_age_ms: Option<u64>, age_offset_i128: i128, with_text: bool| -> (usize, bool, String, Vec<String>) {
+        let audio = ManualTransport::default();
+        let router = ModelRouter::new(vec![ModelRoute::new(
+            provider_rule("audio-age", "audio-model", &["low", "high"], None),
+            ModelCapabilities::all(),
+            Arc::new(audio.clone()) as Arc<dyn ModelTransport + Send + Sync>,
+        )]);
+        let (host, _) = bare_host(Arc::new(router));
+        let mut rig = Rig { host, now: NOW + 10_000, transport: ManualTransport::default(), device: Arc::new(RecordingDevice::default()) };
+        let mut config = external_route("audio-age", "audio-age", "audio-model", Protocol::Functions);
+        let mut blocks = Vec::new();
+        if with_text { blocks.push(BlockSpec { kind: BlockKind::Text, text: "listen".to_owned(), ..Default::default() }); }
+        blocks.push(BlockSpec { kind: BlockKind::Audio, source: Some("program:17.filter".to_owned()), max_age_ms, ..Default::default() });
+        config.input.blocks = blocks;
+        rig.host.register(0, Ring::Reactor, Rights::ALL, Arc::new(config), rig.now).expect("audio trigger registers");
+        let sent = rig.now + 1_000_000;
+        let captured_us = if age_offset_i128 == i128::MIN { 0 } else { u64::try_from(i128::from(sent) + age_offset_i128).expect("nonnegative declared time") };
+        assert!(rig.host.stage_captured_audio(&captured, 1, captured_us) >= 1, "official stage_captured_audio path");
+        assert_eq!(rig.host.deliver(hyperreactor_kernel::triggers::Event::ExternalChannel { channel: "audio-age".to_owned() }, sent), 1);
+        for _ in 0..2_000 { if !audio.requests.lock().unwrap().is_empty() { break; } std::thread::sleep(Duration::from_millis(1)); }
+        if audio.requests.lock().unwrap().is_empty() {
+            let aborted = rig.host.bus().snapshot(0).into_iter().filter(|event| event.kind == EventKind::RoundAborted).filter_map(|event| event.data["reason"].as_str().map(str::to_owned)).collect();
+            assert!(!with_text, "audio-age scenario max_age={max_age_ms:?} offset={age_offset_i128}: text observation should keep request; aborted={aborted:?}");
+            return (0, false, String::new(), aborted);
+        }
+        let sink = audio.sink(0); let _ = sink.send(TransportEvent::TextDelta("heard".to_owned())); let _ = sink.send(TransportEvent::Completed { usage: None });
+        rig.settle_at(sent + 400_000);
+        let requests = audio.requests.lock().unwrap().clone();
+        let carries_audio = requests.iter().any(|request| serde_json::to_value(&request.input).unwrap().to_string().contains("input_audio"));
+        let prompt = requests.iter().map(|request| texts(&request.input).join(" | ")).collect::<Vec<_>>().join(" || ");
+        let aborted = rig.host.bus().snapshot(0).into_iter().filter(|event| event.kind == EventKind::RoundAborted).filter_map(|event| event.data["reason"].as_str().map(str::to_owned)).collect();
+        (requests.len(), carries_audio, prompt, aborted)
+    };
+    // Unbounded preserves old behavior even for zero declared time.
+    for sent_offset in [-1_000_000i128, 0, 1] {
+        let (requests, carried, prompt, aborted) = run(None, sent_offset, true);
+        assert_eq!(requests, 1, "unbounded audio age offset {sent_offset} sends: {prompt:?} aborted={aborted:?}");
+        assert!(carried, "unbounded audio carries input_audio");
+        assert!(!prompt.contains("no audio in the requested window"));
+    }
+    // Declared 1000ms bound: inclusive fresh boundary accepted; stale/future/missing-time are missing observations.
+    let (requests, carried, prompt, aborted) = run(Some(1_000), -1_000_000, true);
+    assert_eq!((requests, carried), (1, true), "age==max_age_ms is fresh: {prompt:?} {aborted:?}");
+    for (offset, label) in [(-1_000_001i128, "stale by 1us"), (1, "future by 1us"), (i128::MIN, "zero/missing manifest time")] {
+        let (requests, carried, prompt, aborted) = run(Some(1_000), offset, true);
+        assert_eq!(requests, 1, "{label}: text keeps round; aborted={aborted:?}");
+        assert!(!carried, "{label}: stale/future audio must not be sent");
+        assert!(prompt.contains("no audio in the requested window") && prompt.contains("prepared_us is from the future or older than max_age_ms"), "{label}: explicit missing diagnostic: {prompt:?}");
+        assert!(aborted.is_empty(), "{label}: text observation keeps request");
+    }
+    // Audio as the ONLY observation fails closed (no request, explicit abort).
+    for offset in [-1_000_001i128, 1, i128::MIN] {
+        let (requests, carried, prompt, aborted) = run(Some(1_000), offset, false);
+        assert_eq!((requests, carried), (0, false), "audio-only stale/future/missing time offset {offset}: {prompt:?} {aborted:?}");
+        assert_eq!(aborted.len(), 1, "audio-only stale/future/missing time aborts once: {aborted:?}");
+        assert!(aborted[0].to_lowercase().contains("observation"), "abort names missing observation: {aborted:?}");
+    }
+}
+
 fn text_feed_blocks(reject: bool, with_text: bool, text: &str) -> Vec<BlockSpec> {
     let mut params = serde_json::Map::new();
     if reject {

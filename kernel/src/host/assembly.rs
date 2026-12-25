@@ -17,6 +17,7 @@
 //!
 //! Owned by task T05. See `docs/ARCHITECTURE.md` section 6 and `docs/HOST-LLM.md`.
 use super::{Host, round::RoundState};
+use std::collections::HashSet;
 use crate::{
     budget::{
         self, BudgetReport, CompactionPolicy, Detail, HistoryShape, ImageShape, Item, ModelLimits,
@@ -257,8 +258,8 @@ pub fn is_signal_feed(recipe_id: u32) -> bool {
 /// blocks as `feed:<capture id>`; when several enabled blocks name the same
 /// capture feed, the strictest declared age wins (a disabled block declares
 /// nothing). A positional block feed keeps the bound of its own block spec.
-/// Other sourced block kinds have no frame timestamp and keep their existing
-/// behavior.
+/// Other sourced block kinds use their own source-time checks below (or are
+/// explicitly documented as fresh-at-assembly/without a stored timestamp).
 fn block_frame_max_age_us(config: &crate::contract::TriggerConfig, recipe_feed_id: u32) -> Option<u64> {
     use crate::contract::config::BlockKind;
     let capture = recipe_feed_id & crate::prompt::CAPTURE_FEED_ID_OFFSET != 0;
@@ -283,6 +284,17 @@ fn block_frame_max_age_us(config: &crate::contract::TriggerConfig, recipe_feed_i
         }
     }
     bound
+}
+
+/// `max_age_ms` of one enabled positional input block (audio/program/receipts/
+/// SQL/static). Signal feeds carry the signal bit; positional identity masks it.
+/// Disabled blocks declare nothing, like frame feeds.
+fn block_positional_max_age_us(config: &crate::contract::TriggerConfig, recipe_feed_id: u32) -> Option<u64> {
+    let id = config_feed_id(recipe_feed_id) as usize;
+    config.input.blocks.get(id)
+        .filter(|spec| spec.enabled)
+        .and_then(|spec| spec.max_age_ms)
+        .map(|ms| ms.saturating_mul(1000))
 }
 
 /// One observable degradation of the suffix.
@@ -1168,6 +1180,31 @@ fn assemble_with<R>(
         });
     }
 
+    // Round118 signal-source age: signal payloads carry no timestamp of their
+    // own, but the kernel Turn already records `fired_us`, the host monotonic
+    // emission/delivery instant of the round that carries this payload. With
+    // an enabled signal-sourced Program/Receipts/Sql block declaring max_age,
+    // use that existing time; future/stale payloads are omitted and replaced
+    // by an explicit note, and never count as an observation. A static signal
+    // definition with no payload, or without max_age, is unchanged.
+    let mut stale_signal_feeds: HashSet<u32> = HashSet::new();
+    let mut stale_signal_count = 0usize;
+    let signal_feed_count = recipe.blocks.iter().filter(|block| matches!(block, Block::Feed(feed) if is_signal_feed(feed.id))).count();
+    if turn.signal_payload().is_some() && let Some(config) = config.as_ref() {
+        for (position, spec) in config.input.blocks.iter().enumerate() {
+            let signal_source = spec.enabled
+                && spec.source.as_deref() == Some("signal")
+                && matches!(spec.kind, crate::contract::config::BlockKind::Program | crate::contract::config::BlockKind::Receipts | crate::contract::config::BlockKind::Sql);
+            let Some(max_age_ms) = spec.max_age_ms.filter(|_| signal_source) else { continue };
+            let max_age_us = max_age_ms.saturating_mul(1000);
+            let fired_us = turn.fired_us();
+            if fired_us > now || now.saturating_sub(fired_us) > max_age_us {
+                stale_signal_feeds.insert((position as u32) | crate::prompt::SIGNAL_FEED_ID_OFFSET);
+                stale_signal_count += 1;
+            }
+        }
+    }
+
     let mut missing: Vec<u32> = Vec::new();
     let mut static_observation = false;
     for block in &recipe.blocks {
@@ -1182,7 +1219,12 @@ fn assemble_with<R>(
             Value::String(text) => text.clone(),
             other => serde_json::to_string(other).unwrap_or_default(),
         };
-        if !text.is_empty() {
+        // If every present signal feed was rejected as stale, the omission
+        // note must not masquerade as an observation. With no signal feed in
+        // the recipe, or at least one fresh payload consumer, legacy behavior
+        // (a payload-bearing call round is observable) stays unchanged.
+        let all_signal_feeds_stale = signal_feed_count > 0 && stale_signal_count >= signal_feed_count;
+        if !text.is_empty() && !all_signal_feeds_stale {
             static_observation = true;
         }
     }
@@ -1349,16 +1391,38 @@ fn assemble_with<R>(
                         }
                     }
                     Kind::Audio => {
-                        let clips = prepared.get(feed.id).and_then(|block| match &block.sample {
+                        let block = prepared.get(feed.id);
+                        let clips = block.and_then(|block| match &block.sample {
                             PreparedSample::Audio(clips) if !clips.is_empty() => Some(clips.clone()),
                             _ => None,
                         });
-                        match clips {
-                            Some(clips) => {
-                                observation = true;
-                                Some(Sample::Audio(clips))
+                        match (clips, block) {
+                            (Some(clips), Some(block)) => {
+                                // Audio has no per-clip frame timestamp. The existing
+                                // PreparedBlock.prepared_us is the trusted embedder's
+                                // capture/staging time (stage_captured_audio writes
+                                // captured_us there). Enforce the declared block age
+                                // against that value, never invent a fresh timestamp:
+                                // absent manifest time is 0 and is stale under a bound.
+                                let max_age = config_ref.and_then(|config| {
+                                    block_positional_max_age_us(config, feed.id)
+                                });
+                                let prepared_us = block.prepared_us;
+                                let stale = max_age.is_some_and(|max_age_us| {
+                                    prepared_us > now || now.saturating_sub(prepared_us) > max_age_us
+                                });
+                                if stale {
+                                    missing.push(config_feed_id(feed.id));
+                                    Some(Sample::Missing(format!(
+                                        "[host] feed {}: no audio in the requested window (prepared_us is from the future or older than max_age_ms)",
+                                        config_feed_id(feed.id)
+                                    )))
+                                } else {
+                                    observation = true;
+                                    Some(Sample::Audio(clips))
+                                }
                             }
-                            None => {
+                            _ => {
                                 missing.push(config_feed_id(feed.id));
                                 Some(Sample::Missing(format!(
                                     "[host] feed {}: no audio in the requested window",
@@ -1367,16 +1431,24 @@ fn assemble_with<R>(
                             }
                         }
                     }
-                    Kind::Text => {
-                        let sample = text_block(host, round, config_ref, source, turn, feed, now);
-                        if !sample.is_empty() {
-                            observation = true;
+                    Kind::Text => match text_block(host, round, config_ref, source, turn, feed, now) {
+                        Ok(sample) => {
+                            if !sample.is_empty() {
+                                observation = true;
+                            }
+                            Some(Sample::Text(sample))
                         }
-                        Some(Sample::Text(sample))
-                    }
+                        Err(note) => {
+                            // Time-bearing non-frame result was stale/future (or
+                            // lacked manifest time under a declared bound): it is a
+                            // missing observation, never sent and never counted.
+                            missing.push(config_feed_id(feed.id));
+                            Some(Sample::Missing(note))
+                        }
+                    },
                 }
             };
-            kernel.responses_request_with(
+            kernel.responses_request_with_signal_guard(
                 turn,
                 now,
                 timing,
@@ -1385,6 +1457,7 @@ fn assemble_with<R>(
                 // resolves to `Sample::Audio`; an unsupported or missing one
                 // resolves to `Sample::Missing(note)` and is rendered as a note.
                 true,
+                &stale_signal_feeds,
                 &mut resolve,
             )
         };
@@ -2160,9 +2233,6 @@ fn degrade_suffix(
     before - parts.len()
 }
 
-/// The text a non-frame feed contributes: action receipts, SQL rows or
-/// program output. A source the host has not wired contributes nothing; it is
-/// never invented.
 fn text_block(
     host: &Host,
     _round: &RoundState,
@@ -2171,61 +2241,96 @@ fn text_block(
     turn: &crate::Turn,
     feed: Feed,
     now: u64,
-) -> String {
-    let Some(config) = config else {
-        return String::new();
-    };
-    let Some(spec) = config
-        .input
-        .blocks
-        .iter()
-        .enumerate()
-        .find(|(position, _)| *position as u32 == feed.id)
+) -> Result<String, String> {
+    let Some(config) = config else { return Ok(String::new()); };
+    let Some(spec) = config.input.blocks.iter().enumerate()
+        .find(|(position, _)| *position as u32 == config_feed_id(feed.id))
         .map(|(_, spec)| spec)
-    else {
-        return String::new();
-    };
+    else { return Ok(String::new()); };
+    let max_age = block_positional_max_age_us(config, feed.id);
     match spec.kind {
         BlockKind::Receipts => {
+            let receipts: Vec<_> = host.kernel().receipts(source, 0, now).collect();
+            if receipts.is_empty() { return Ok(String::new()); }
             let mut lines = Vec::new();
-            for receipt in host.kernel().receipts(source, 0, now) {
+            let mut omitted = 0usize;
+            for receipt in receipts {
+                // Receipt.at_us is the kernel's existing monotonic action-result
+                // time. An invalid/out-of-bound entry is never rendered. With no
+                // fresh receipt left the block is a missing observation; a static
+                // empty receipt history remains empty and is not aged.
+                let out_of_bound = max_age.is_some_and(|max_age_us| {
+                    receipt.at_us > now || now.saturating_sub(receipt.at_us) > max_age_us
+                });
+                if out_of_bound { omitted += 1; continue; }
                 lines.push(format!(
                     "{} {} {:?} reported={}",
-                    receipt.at_us,
-                    receipt.method.name(),
-                    receipt.status,
-                    receipt.reported_success
+                    receipt.at_us, receipt.method.name(), receipt.status, receipt.reported_success
                 ));
             }
-            lines.join("\n")
+            if lines.is_empty() {
+                return Err(format!(
+                    "[host] feed {}: no action receipt within max_age_ms (stale or from the future); no receipt is sent",
+                    config_feed_id(feed.id)
+                ));
+            }
+            let mut text = lines.join("\n");
+            if omitted > 0 {
+                text.push_str(&format!(
+                    "\n[host] feed {}: omitted {omitted} receipt(s) outside max_age_ms",
+                    config_feed_id(feed.id)
+                ));
+            }
+            Ok(text)
         }
         BlockKind::Sql => {
+            // SQL is not a cached/historical sample with a hidden timestamp:
+            // both archive.query and deferred_query execute text_for at this
+            // assembly instant against the watermark-visible archive. Result
+            // time is therefore now (age 0); max_age has nothing older to reject.
+            // Historical row contents are query data, not a stale input snapshot.
             #[cfg(feature = "sqlite")]
             {
                 if host.archive().is_wired() {
                     let block = crate::sql_source::SqlBlock::of(feed);
-                    match _round.context_read.as_deref() {
+                    Ok(match _round.context_read.as_deref() {
                         Some(read) => host.archive().deferred_query(turn, block, read),
                         None => host.archive().query(turn, block, std::time::Duration::ZERO),
-                    }.text()
+                    }.text().to_owned())
                 } else {
-                    "[sql] not-wired: this host has no context archive".to_owned()
+                    Ok("[sql] not-wired: this host has no context archive".to_owned())
                 }
             }
             #[cfg(not(feature = "sqlite"))]
             {
                 let _ = turn;
-                "[sql] not-wired: this build has no SQL archive support".to_owned()
+                Ok("[sql] not-wired: this build has no SQL archive support".to_owned())
             }
         }
         BlockKind::Program => match spec.source.as_deref() {
-            Some(program_source) => host.program_block_text(source, program_source),
-            None => "[program] not-wired: the block names no program source".to_owned(),
+            Some(program_source) => {
+                // updated_us exists only for an actual cached invocation result;
+                // installed definitions / not-wired / empty definitions have None
+                // and are static diagnostic/configuration text, never aged.
+                let updated = host.program_block_updated_us(source, program_source);
+                let stale = updated.is_some_and(|updated_us| {
+                    max_age.is_some_and(|max_age_us| {
+                        updated_us > now || now.saturating_sub(updated_us) > max_age_us
+                    })
+                });
+                if stale {
+                    return Err(format!(
+                        "[host] feed {}: no program result within max_age_ms (result update time is stale or from the future); cached text is not sent",
+                        config_feed_id(feed.id)
+                    ));
+                }
+                Ok(host.program_block_text(source, program_source))
+            }
+            None => Ok("[program] not-wired: the block names no program source".to_owned()),
         },
-        _ => String::new(),
+        _ => Ok(String::new()),
     }
 }
-
 /// Whether a configuration asks for a model round.
 pub fn is_model(config: &TriggerConfig) -> bool {
     config.target.kind == TargetKind::Llm

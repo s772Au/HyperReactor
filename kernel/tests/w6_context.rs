@@ -777,6 +777,66 @@ fn suffix_text(request: &ModelRequest) -> String {
 // ---------------------------------------------------------------------------
 
 #[test]
+fn round118_program_result_max_age_ages_actual_output_but_not_static_definitions_or_queries() {
+    let make_round = || vec![TransportEvent::TextDelta("ok".to_owned()), completed()];
+    let scripts = vec![make_round(), make_round(), make_round()];
+    let mut world = World::new(HostConfig::default(), scripts, program_reporter());
+    let producer = world.register(1, program_trigger("prog"));
+    let mut bounded = program_block("program:17.report");
+    bounded.max_age_ms = Some(50);
+    let both_blocks = vec![BlockSpec { kind: BlockKind::Text, text: "look".to_owned(), ..Default::default() }, bounded.clone()];
+    let _model = world.register(0, model_trigger("m", both_blocks.clone()));
+    let _only = world.register(2, model_trigger("monly", vec![bounded.clone()]));
+    world.host.allow_root(_model, producer, "read").unwrap();
+    world.host.allow_root(_only, producer, "read").unwrap();
+    // Static installed definition, no invocation result yet: empty diagnostic is
+    // observable and NEVER treated as a stale time-bearing sample.
+    world.deliver("monly"); world.settle();
+    let requests = world.transport.requests();
+    assert_eq!(requests.len(), 1, "static program definition is an observation");
+    let first = suffix_text(&requests[0]);
+    assert!(first.contains("[program program:17.report] empty"), "{first}");
+    assert!(!first.contains("no program result within max_age_ms"), "{first}");
+    // A real invocation sets the host-runtime updated_us.
+    world.deliver("prog"); world.settle();
+    assert_eq!(world.transport.requests().len(), 1, "program round sends no model request");
+    world.deliver("m"); world.settle();
+    let requests = world.transport.requests();
+    assert_eq!(requests.len(), 2);
+    let fresh = suffix_text(&requests[1]);
+    assert!(fresh.contains("program says hi") && fresh.contains("[program program:17.report] text:"), "fresh actual result is sent: {fresh}");
+    assert!(!fresh.contains("no program result within max_age_ms"), "{fresh}");
+    // Age the same cached result beyond max_age_ms=50. It is now missing: the
+    // static text keeps the round alive and carries an explicit note, never old output.
+    world.step(60_000);
+    world.deliver("m"); world.settle();
+    let requests = world.transport.requests();
+    assert_eq!(requests.len(), 3, "static text still makes a request; stale result omitted");
+    let stale = suffix_text(&requests[2]);
+    assert!(!stale.contains("program says hi"), "stale cached program output must not be sent: {stale}");
+    assert!(stale.contains("no program result within max_age_ms") && stale.contains("cached text is not sent"), "explicit missing diagnostic: {stale}");
+    // With the program block as the only observation, the same stale result
+    // fails closed: no new model request, explicit abort.
+    let before = world.transport.requests().len();
+    world.deliver("monly"); world.settle();
+    assert_eq!(world.transport.requests().len(), before, "stale-only program result sends no request");
+    let aborted: Vec<_> = world.host.bus().snapshot(0).into_iter().filter(|event| event.kind == EventKind::RoundAborted).filter_map(|event| event.data["reason"].as_str().map(str::to_owned)).collect();
+    assert!(aborted.iter().any(|reason| reason.to_lowercase().contains("observation")), "abort names missing observation: {aborted:?}");
+    // SQL in the same formal host remains fresh-at-assembly: no result cache time
+    // exists to age, so a max_age field does not age definitions/results incorrectly.
+    let mut config = HostConfig::default(); add_sql(&mut config, "r", "SELECT 1 AS value");
+    let mut sql_world = World::new(config, vec![make_round()], ProgramRegistry::new());
+    let mut sql = sql_block("r"); sql.max_age_ms = Some(1);
+    let _sql_model = sql_world.register(0, model_trigger("sqlage", vec![sql]));
+    sql_world.deliver("sqlage"); sql_world.settle();
+    let sql_requests = sql_world.transport.requests();
+    assert_eq!(sql_requests.len(), 1, "fresh SQL computed at assembly is observable");
+    let sql_suffix = suffix_text(&sql_requests[0]);
+    assert!(sql_suffix.contains("[sql] rows:"), "SQL result sent: {sql_suffix}");
+    assert!(!sql_suffix.contains("max_age_ms"), "SQL has no stale cache semantics: {sql_suffix}");
+}
+
+#[test]
 fn sql_program_and_signal_blocks_reach_the_model_suffix_with_distinct_states() {
     let mut config = HostConfig::default();
     add_sql(
