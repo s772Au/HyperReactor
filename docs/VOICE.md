@@ -1,6 +1,6 @@
 # 语音控制面（P03 / G-08）
 
-本地可信语音前端把识别结果交给宿主时，有三种语义：一次 **Query**（把 bounded transcript 作为数据发给声明的 voice 外部通道的实际模型轮次）、一次 **Redirect**（只取消指定的、尚未提交的 voice 来源请求）和本地确定性的 **Stop**（不依赖模型、不等模型、不让新动作越过停止点）。真实麦克风/ASR 和任何 HTTP/回环端点都不在本任务的实现范围内；这里交付的是 Rust API、宿主状态机和测试。详见本文末尾的“范围与未验证项”。
+本地可信语音前端把识别结果交给宿主时，有三种语义：一次 **Query**（把 bounded transcript 作为数据发给声明的 voice 外部通道的实际模型轮次）、一次 **Redirect**（只取消指定的、尚未提交的 voice 来源请求）和本地确定性的 **Stop**（不依赖模型、不等模型、不让新动作越过停止点）。真实麦克风/ASR 和任何 HTTP/回环端点都不在本任务的实现范围内；这里交付的是 Rust API、宿主状态机和测试。另有 Phase127 的显式 offline operator transcript CLI `hr-host voice-query`（只把本机操作者 argv 当可信本地 transcript，经真实 `VoiceGate::query`/正式 Host voice lane 到内置 `ScriptedTransport`，不是 ASR/mic 后端），契约见 [VOICE-QUERY-CLI.md](VOICE-QUERY-CLI.md)。详见本文末尾的“范围与未验证项”。
 
 ## 1. 信任边界与构造
 
@@ -114,7 +114,7 @@ host.run(); // 被 wake，下一次 step 一开始消费 Stop 并 estop
 
 - `VoiceControlHandle::submit / send` 接受 gate 构造的 `VoiceIndication`。`Stop` 永远只置原子闩锁并 wake（即使非 Stop 邮箱满也接受）；`Query / Redirect` 进一个容量 64 的 `Mutex<VecDeque>` 邮箱，满时返回 `VoiceSendError::MailboxFull`（调用线程可自行丢弃/重试），入队后 wake。只有持有 `&mut Host` 的拥有者线程才能消费邮箱、改变轮次。
 - `request_stop()/stop()`：设置闩锁并 wake，返回是否从 false 变为 true（幂等提示，不是“estop 已结算”确认）；`wake()` 仅唤醒宿主等待。
-- 句柄是给可信本地 sidecar/embedder 的进程内 Rust API。页面的 JS、模型输出、signal 数据没有指向该句柄的调用路径；宿主也没有新增未经认证的 HTTP/回环语音端点。**`hr-host` 二进制没有接入真实麦克风/ASR/sidecar**，没有真实后端向它投递数据；本任务不验证真实 ASR 识别质量、音频生命周期、噪声/置信度校准、网络回环认证或跨进程时延。
+- 句柄是给可信本地 sidecar/embedder 的进程内 Rust API。页面的 JS、模型输出、signal 数据没有指向该句柄的调用路径；宿主也没有新增未经认证的 HTTP/回环语音端点。Phase127 新增**显式 offline operator 模式** `hr-host voice-query`：本机操作者在 argv 中明文给出 bounded transcript，进程内真实 `VoiceGate::query`/`Host::voice_indication` 走正式 voice lane 到实际 in-process `ScriptedTransport` 并核验实际 `ModelRequest` 后才输出摘要（不是 ASR/mic/真实模型后端、不新增权利/通道/权限，详见 [VOICE-QUERY-CLI.md](VOICE-QUERY-CLI.md)）。**`hr-host` 正常常驻模式仍没有接入真实麦克风/ASR/sidecar**，没有真实后端向它投递数据；本任务不验证真实 ASR 识别质量、音频生命周期、噪声/置信度校准、网络回环认证或跨进程时延。
 - 重启语义：voice 队列、去重表、known ids、闩锁/邮箱均在 Host 内存中，不写归档/配置/磁盘，也不由 HostConfig 恢复；新 Host 从空队列/空已知 id 开始。旧的宿主停止不会阻止新 Host 按配置启动。
 
 ## 7. 事件与 ack 摘要（均不含 transcript 原文）
