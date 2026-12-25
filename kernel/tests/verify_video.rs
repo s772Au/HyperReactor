@@ -5624,4 +5624,3 @@ fn changing_declared_quality_drops_old_ready_blocks_and_the_next_round_uses_the_
     assert_eq!(fx.host.image_url_calls(), 0, "the new ready block is hit at quality 60");
     assert_eq!(fx.events(EventKind::RoundCommitted).len(), 2);
 }
-
