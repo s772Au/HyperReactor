@@ -145,7 +145,8 @@ impl AudioFileProducer {
         }
         decode_wav(&bytes)
     }
-    /// Decode bytes that already came from a real file/byte slice.
+    /// Decode bytes that already came from a real file/byte slice. The same
+    /// `MAX_AUDIO_FILE_BYTES` raw-byte bound as `capture` applies here.
     pub fn decode(bytes: &[u8]) -> Result<CapturedAudio, AudioInputError> {
         decode_wav(bytes)
     }
@@ -161,6 +162,14 @@ fn io_u32(b: &[u8], at: usize) -> u32 {
 /// Strict bounded PCM WAVE decoder. Unknown RIFF chunks are skipped, but the
 /// RIFF declared size, format chunk, alignment and frame completeness are checked.
 pub fn decode_wav(bytes: &[u8]) -> Result<CapturedAudio, AudioInputError> {
+    // F1: the raw bound belongs to decoding itself, not only the path reader.
+    // Both `AudioFileProducer::decode` and direct slices pass through here.
+    if bytes.len() > MAX_AUDIO_FILE_BYTES {
+        return Err(AudioInputError::FileTooLarge {
+            bytes: bytes.len() as u64,
+            limit: MAX_AUDIO_FILE_BYTES,
+        });
+    }
     if bytes.len() < 12 {
         return Err(AudioInputError::TooShort);
     }
@@ -466,6 +475,34 @@ mod tests {
             Err(AudioInputError::DecodedPcmTooLarge {
                 bytes: MAX_CAPTURE_PCM_BYTES + 2,
                 limit: MAX_CAPTURE_PCM_BYTES
+            })
+        );
+    }
+    #[test]
+    fn raw_slice_bound_applies_to_every_public_decode_entry() {
+        // A valid PCM16 WAV exactly at the raw limit is accepted, and its decoded bytes remain under the separate cap.
+        let boundary_data = vec![0u8; MAX_AUDIO_FILE_BYTES - 44];
+        let boundary = wav(1, 1, 8_000, 16, &boundary_data);
+        assert_eq!(boundary.len(), MAX_AUDIO_FILE_BYTES);
+        assert!(decode_wav(&boundary).is_ok());
+        drop(boundary);
+        drop(boundary_data);
+        // Valid PCM16 WAV with total raw length exactly 16 MiB + 2 bytes. Its decoded
+        // PCM16 byte count is MAX-42 (<MAX_CAPTURE_PCM_BYTES), so before F1 this
+        // raw slice was accepted although capture(path) refused the same bytes.
+        let over_data = vec![0u8; MAX_AUDIO_FILE_BYTES - 42];
+        let over = wav(1, 1, 8_000, 16, &over_data);
+        assert_eq!(over.len(), MAX_AUDIO_FILE_BYTES + 2);
+        let expected = Err(AudioInputError::FileTooLarge {
+            bytes: (MAX_AUDIO_FILE_BYTES + 2) as u64,
+            limit: MAX_AUDIO_FILE_BYTES,
+        });
+        assert_eq!(decode_wav(&over), expected);
+        assert_eq!(
+            AudioFileProducer::decode(&over),
+            Err(AudioInputError::FileTooLarge {
+                bytes: (MAX_AUDIO_FILE_BYTES + 2) as u64,
+                limit: MAX_AUDIO_FILE_BYTES
             })
         );
     }
