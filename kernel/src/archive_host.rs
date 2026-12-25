@@ -1234,6 +1234,29 @@ impl ArchiveHost {
         archive.content_label_audit().map_err(history_error)
     }
 
+    /// Host-only explicit per-item category label on a leaf node view. Raises
+    /// the node's content_classes union monotonically; never lowers it. A
+    /// non-host principal is refused and every successful call is audited.
+    pub fn label_item(
+        &mut self,
+        who: &Principal,
+        node: i64,
+        pos: usize,
+        add: ContentClass,
+        remove: ContentClass,
+    ) -> Result<history::ItemLabelAudit, Error> {
+        if !who.is_host() { return Err(Error::NotAuthorized); }
+        let archive = self.archive.as_mut().ok_or(Error::NoArchive)?;
+        archive.label_item(who, node, pos, add, remove).map_err(history_error)
+    }
+
+    /// Durable host audit trail for explicit item-label changes.
+    pub fn item_content_label_audit(&self) -> Result<Vec<history::ItemLabelAudit>, Error> {
+        let archive = self.archive.as_ref().ok_or(Error::NoArchive)?;
+        archive.item_content_label_audit().map_err(history_error)
+    }
+
+
     /// Save a point synchronously on the host thread and map `trigger` to
     /// its node. Use this for an initial prefix or a host-created root; round
     /// commits go through [`ArchiveHost::commit`] instead.
@@ -2320,6 +2343,16 @@ impl ArchiveHost {
         let archive = self.archive.as_mut().ok_or(Error::NoArchive)?;
         archive
             .project_context(&Principal::host(), source, ops)
+            .map_err(history_error)
+    }
+
+    /// Convenience host-only wrapper for item-aware public projection; the
+    /// caller supplies the allowed category mask and redaction marker. The
+    /// source node/bytes/labels stay untouched.
+    pub fn project_visible(&mut self, source: i64, allowed: ContentClass, redaction_marker: &str) -> Result<i64, Error> {
+        let archive = self.archive.as_mut().ok_or(Error::NoArchive)?;
+        archive
+            .project_visible(&Principal::host(), source, allowed, redaction_marker)
             .map_err(history_error)
     }
 

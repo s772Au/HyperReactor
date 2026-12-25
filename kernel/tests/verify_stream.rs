@@ -2326,7 +2326,15 @@ fn a1_a_normal_round_refused_by_the_rpm_limit_reports_the_refusal_with_a_reason_
 /// and the admission window allows it.
 #[test]
 fn a2_a_normal_round_deferred_by_the_concurrency_limit_starts_when_the_slot_frees() {
-    let mut rig = Rig::scripted(
+    // Use the hand-driven transport, not scripted producer threads. A scripted
+    // worker can deliver A's renew+Completed while the first host.step is still
+    // draining; the scheduler may then legitimately finish A and admit B in a
+    // later pass at the same logical instant. Cumulative scripted requests are
+    // therefore not an ownership oracle. Here only this test can open A's
+    // stream or answer it, so a second request while A is unanswered is an
+    // actual concurrency violation, and B's start can be checked against A's
+    // finished event without depending on OS thread timing.
+    let mut rig = Rig::manual(
         admission_config(AdmissionConfig {
             base_rpm: 60,
             hard_rpm: 90,
@@ -2334,10 +2342,6 @@ fn a2_a_normal_round_deferred_by_the_concurrency_limit_starts_when_the_slot_free
             concurrency: 1,
             voice_slots: 0,
         }),
-        vec![
-            vec![event(call_event("c1", "renew", "{}")), event(done_event())],
-            vec![event(call_event("c2", "renew", "{}")), event(done_event())],
-        ],
         RecordingDevice::new(scene("https://example.com/app", 1, 1)),
         open_policy(),
     );
@@ -2354,15 +2358,35 @@ fn a2_a_normal_round_deferred_by_the_concurrency_limit_starts_when_the_slot_free
         config.limits.budget.rpm_class = RpmClass::Reserved;
         config
     };
-    let _a = rig.register(0, periodic(1_010, 120_000));
+    let a_handle = rig.register(0, periodic(1_010, 120_000));
     let b_handle = rig.register(1, periodic(1_010, 120_000));
     while rig.now < due_us {
         rig.advance(MS);
     }
     rig.advance(MS);
+    // A is parked unanswered on the sole slot. No background producer exists,
+    // so these hand-driven state/event checks cannot race a completed reply.
     assert_eq!(rig.streams(), 1, "one concurrency slot: only one round starts");
     assert_eq!(rig.host.llm_rounds().len(), 1, "the first round occupies the slot");
+    assert_eq!(rig.host.llm_rounds()[0].source, a_handle, "A, the lower due slot, owns the only stream");
+    assert_eq!(rig.count(&EventKind::RoundStarted), 1, "only A has a RoundStarted event while it owns the slot");
+    assert_eq!(rig.count(&EventKind::RoundFinished), 0, "A is still held open: no round has finished yet");
+    assert_eq!(rig.count(&EventKind::RoundStarted).saturating_sub(rig.count(&EventKind::RoundFinished)), 1, "exactly one live model round is held");
     assert!(rig.host.kernel().admission_charges().1 > 0, "the kernel counted the refusal");
+    // Hold A open and keep stepping the manual clock: B is due but cannot open
+    // a second request, and no asynchronous reply can finish A behind our back.
+    for _ in 0..4 {
+        rig.step();
+    }
+    assert_eq!(rig.streams(), 1, "while A is unanswered, the sole concurrency slot opens no second request");
+    assert_eq!(rig.host.llm_rounds().len(), 1, "A alone remains in flight across held steps");
+    assert_eq!(rig.host.llm_rounds()[0].source, a_handle, "the held round is still A");
+    assert_eq!(rig.count(&EventKind::RoundStarted), 1, "B has no RoundStarted event while A is held");
+    assert_eq!(rig.count(&EventKind::RoundFinished), 0, "A remains unfinished until this test replies");
+    // Now explicitly deliver A's renew+Completed through its own sink.
+    let sink = rig.sink(0);
+    assert!(sink.send(call_event("c1", "renew", "{}")));
+    assert!(sink.send(done_event()));
     // The first round renews and ends; its concurrency slot returns. With
     // enough RPM left the waiting Trigger is admitted in the same step, at
     // the release instant -- not one quota slot later (W1.2).
@@ -2407,9 +2431,15 @@ fn a2_a_normal_round_deferred_by_the_concurrency_limit_starts_when_the_slot_free
         (2, 1),
         "both rounds are charged once; the single concurrency refusal is not repeated"
     );
+    // B owns the only slot now; explicitly deliver its scripted renew+Completed
+    // through the second manual sink. No worker thread can do this early.
+    let sink_b = rig.sink(1);
+    assert!(sink_b.send(call_event("c2", "renew", "{}")));
+    assert!(sink_b.send(done_event()));
     assert!(rig.until(BOUND, |rig| rig.count(&EventKind::RoundFinished) == 2));
     rig.settle();
     assert_eq!(rig.count(&EventKind::RoundAborted), 0);
+    assert_eq!(rig.host.kernel().admission_charges(), (2, 1), "answering B changes neither charge nor the single refusal");
 }
 
 /// A-3: The voice reservation is not taken by normal traffic: normal rounds

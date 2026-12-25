@@ -1659,6 +1659,18 @@ impl Host {
     /// each under its own Handle and current configuration version. This is
     /// the explicit trusted embedding/test helper for a multi-instance host;
     /// it grants no cross-instance lookup and does not widen any rights or ROI.
+    /// Stage one real decoded audio capture for every currently live configured
+    /// instance, using the host's current scene generation. This is the only
+    /// convenience entry added for file-backed PCM; it delegates to the same
+    /// scoped `stage_for_live` path as other staged inputs and grants no new
+    /// rights. `feed` is the audio block index/recipe feed id, `captured_us` is
+    /// the host monotonic instant the embedder read the capture. The file
+    /// producer is not a microphone/ASR/full-duplex producer.
+    pub fn stage_captured_audio(&mut self, audio: &crate::media::audio::CapturedAudio, feed: u32, captured_us: u64) -> usize {
+        let generation = self.scene().generation;
+        self.stage_for_live(audio.prepared_block(feed, generation, captured_us))
+    }
+
     pub fn stage_for_live(&mut self, block: assembly::PreparedBlock) -> usize {
         let handles = self.live_handles();
         let mut staged = 0usize;
@@ -2101,6 +2113,49 @@ impl Host {
             }),
         );
         Ok(audit)
+    }
+
+    /// Host-only explicit item label on a leaf archived node view, with an
+    /// audited union raise of the node's content_classes. No model tg command
+    /// and no classifier can call this.
+    #[cfg(feature = "sqlite")]
+    pub fn label_item(
+        &mut self,
+        node: i64,
+        pos: usize,
+        add: crate::content_class::ContentClass,
+        remove: crate::content_class::ContentClass,
+    ) -> Result<crate::history::ItemLabelAudit, crate::archive_host::Error> {
+        let who = crate::history::Principal::host();
+        let audit = self.archive.label_item(&who, node, pos, add, remove)?;
+        self.bus.emit(
+            self.now,
+            EventKind::Other("content.item.labels.changed".to_owned()),
+            None,
+            None,
+            json!({
+                "node": node,
+                "pos": pos,
+                "before": audit.before.names(),
+                "added": audit.added.names(),
+                "removed": audit.removed.names(),
+                "after": audit.after.names(),
+                "actor": audit.actor,
+            }),
+        );
+        Ok(audit)
+    }
+
+    /// Host-only item-aware projection helper. The host explicitly supplies
+    /// the allowed class mask and marker; no automatic classification occurs.
+    #[cfg(feature = "sqlite")]
+    pub fn project_visible(
+        &mut self,
+        source: i64,
+        allowed: crate::content_class::ContentClass,
+        redaction_marker: &str,
+    ) -> Result<i64, crate::archive_host::Error> {
+        self.archive.project_visible(source, allowed, redaction_marker)
     }
 
     /// Issue one configured root grant through the production path used by
