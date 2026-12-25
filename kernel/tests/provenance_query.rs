@@ -1219,6 +1219,7 @@ fn audit_capacity_is_configurable_bounded_and_reports_evictions() {
         audit: AuditQueryConfig {
             query_enabled: true,
             capacity: 0,
+            journal: Default::default(),
         },
         ..HostConfig::default()
     };
@@ -1231,6 +1232,7 @@ fn audit_capacity_is_configurable_bounded_and_reports_evictions() {
         audit: AuditQueryConfig {
             query_enabled: true,
             capacity: 65_537,
+            journal: Default::default(),
         },
         ..HostConfig::default()
     };

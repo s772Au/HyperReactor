@@ -10,6 +10,7 @@
 //! a step: monotonic microseconds are injected (`Host::step(now)`).
 pub mod assembly;
 pub mod audit_index;
+pub mod audit_journal;
 pub mod change_watch;
 pub mod config;
 pub mod device_bridge;
@@ -783,6 +784,7 @@ pub struct Host {
     /// Bounded, pre-redacted provenance index; Some only with the explicit
     /// audit.query_enabled opt-in. Populated synchronously by a bus observer.
     audit_index: Option<Arc<Mutex<audit_index::AuditIndex>>>,
+    audit_journal: Option<audit_journal::DurableAuditJournal>,
     clock: Arc<dyn Clock>,
     model: Option<Arc<dyn ModelTransport + Send + Sync>>,
     programs: ProgramRegistry,
@@ -1029,18 +1031,31 @@ impl Host {
         // Provenance audit is explicit opt-in. The observer runs synchronously
         // under the bus emission and records only the pre-redacted projection;
         // when disabled no observer is installed and no audit memory is kept.
+        // Optional durable audit journal: opened and fully hash-chain validated
+        // fail-closed before any observer is installed; default path None keeps
+        // host behavior and I/O unchanged. Only the already-redacted AuditRecord
+        // projection is written, never raw ObsEvent fields.
+        let audit_journal = match config.audit.journal.path.as_deref().map(str::trim).filter(|p| !p.is_empty()) {
+            Some(path) => Some(audit_journal::DurableAuditJournal::open(std::path::Path::new(path), config.audit.journal.max_bytes, config.audit.journal.fsync_each_record)?),
+            None => None,
+        };
         let audit_index = if config.audit.query_enabled {
-            let index = Arc::new(Mutex::new(audit_index::AuditIndex::new(config.audit.capacity)));
-            let tap = Arc::clone(&index);
-            bus.add_observer(crate::obs::bus::EventObserver::new(move |event| {
-                tap.lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .record(event);
-            }));
-            Some(index)
+            Some(Arc::new(Mutex::new(audit_index::AuditIndex::new(config.audit.capacity))))
         } else {
             None
         };
+        if audit_index.is_some() || audit_journal.is_some() {
+            let tap = audit_index.as_ref().map(Arc::clone);
+            let journal = audit_journal.clone();
+            bus.add_observer(crate::obs::bus::EventObserver::new(move |event| {
+                if let Some(index) = &tap {
+                    index.lock().unwrap_or_else(PoisonError::into_inner).record(event);
+                }
+                if let Some(journal) = &journal {
+                    journal.append(event);
+                }
+            }));
+        }
         let mut pump_failed = None;
         let pump = match DevicePump::start(
             deps.device.clone(),
@@ -1173,6 +1188,7 @@ impl Host {
             preroll,
             bus,
             audit_index,
+            audit_journal,
             clock: deps.clock,
             model: deps.model,
             programs: registry.clone(),

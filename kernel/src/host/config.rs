@@ -954,6 +954,21 @@ impl Default for ObservabilityConfig {
     }
 }
 
+/// Optional durable append-only audit journal. Path None (default) disables
+/// the feature and leaves all existing behavior untouched.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct AuditJournalConfig {
+    /// Local file path for the append-only redacted audit journal.
+    pub path: Option<String>,
+    /// Hard file size cap (bytes). Once reached new records are dropped and counted.
+    pub max_bytes: u64,
+    /// Call sync_data after each complete appended record. False uses OS cache only.
+    pub fsync_each_record: bool,
+}
+impl Default for AuditJournalConfig {
+    fn default() -> Self { Self { path: None, max_bytes: 8 * 1024 * 1024, fsync_each_record: false } }
+}
 /// Bounded provenance index configuration (P06/G-16). Disabled by default.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -963,6 +978,9 @@ pub struct AuditQueryConfig {
     /// Maximum audit records retained in process; oldest records are evicted
     /// and counted when full. Bounded to 1..=65536.
     pub capacity: usize,
+    /// Optional durable append-only redacted journal; default path None disables.
+    #[serde(default)]
+    pub journal: AuditJournalConfig,
 }
 
 impl Default for AuditQueryConfig {
@@ -970,6 +988,7 @@ impl Default for AuditQueryConfig {
         Self {
             query_enabled: false,
             capacity: 4096,
+            journal: AuditJournalConfig::default(),
         }
     }
 }
@@ -1507,6 +1526,9 @@ pub static FIELDS: &[FieldDoc] = &[
     field("obs.latency_samples", Kind::Uint, "64", "每个时延分桶保留的样本数"),
     field("audit.query_enabled", Kind::Bool, "false", "显式启用只读溯源工具 `trace` 和有界内存审计索引；默认关闭且不保留审计记录"),
     field("audit.capacity", Kind::Uint, "4096", "`trace` 审计索引保留的事件数上限（1–65536）；满时淘汰最旧记录并计入 `audit.dropped`"),
+    field("audit.journal.path", Kind::NullableString, "null", "（可选）本地 durable audit journal 文件路径；null/省略=关闭（默认）。只追加已脱敏 AuditRecord/哈希链，不改写/轮转；不读取网络路径"),
+    field("audit.journal.max_bytes", Kind::Uint, "8388608", "（可选）journal 文件大小硬上限，1024–67108864 字节；达上限后新记录丢弃并计 dropped_capacity，已有字节不改写"),
+    field("audit.journal.fsync_each_record", Kind::Bool, "false", "（可选）每条完整记录追加后 sync_data；false 仅 OS 缓存。true 仍不承诺硬件断电/跨盘持久, 非 exactly-once"),
     field("checkpoint.mode", Kind::Any, "off", "`off`（默认，零 I/O）或 `durable`（原子checkpoint持久）"),
     field("checkpoint.path", Kind::Any, "null", "durable 时必填的 checkpoint 文件路径；与 archive.path 不同"),
     field("checkpoint.fsync", Kind::Any, "FULL", "checkpoint fsync 级别；首版仅接受 FULL"),
@@ -2664,6 +2686,14 @@ impl HostConfig {
                 "audit.capacity",
                 "audit.capacity must be between 1 and 65536 records",
             ));
+        }
+        if let Some(path) = self.audit.journal.path.as_deref() {
+            if path.trim().is_empty() {
+                errors.push(ConfigError::new("audit.journal.path", "audit.journal.path must be a non-empty local file path when set; use null to disable"));
+            }
+        }
+        if self.audit.journal.max_bytes < 1024 || self.audit.journal.max_bytes > 64 * 1024 * 1024 {
+            errors.push(ConfigError::new("audit.journal.max_bytes", "audit.journal.max_bytes must be between 1024 and 67108864 bytes"));
         }
     }
 

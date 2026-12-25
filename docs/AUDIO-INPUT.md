@@ -17,3 +17,6 @@ This document fixes the boundary of the bounded audio-input slice added on this 
 ## Regression contract
 - Existing text/image/video assembly, capability omission/refuse decisions, staged visibility, request cache/key rules and prompt serialization are unchanged. Audio suffix values remain unshared literal materialization; no cache was added.
 - Bounded input: file cap16 MiB; decoded interleaved PCM16 cap16 MiB (independent bound, so an 8-bit source that expands 2× is refused above its limit); channels≤8; sample rates≤384kHz; frame alignment enforced. Canonical WAVE is at most 44+16 MiB bytes, so its base64 data URL is at most about22.37 MB. Callers remain responsible for model budgets just as for other literal audio URL inputs; no automatic compression/truncation/chunking.
+
+## Bounded local chunk reader (Phase52)
+- `media::audio_stream::AudioFileStream` reads a real local WAVE file incrementally as frame-aligned chunks capped by `AudioStreamConfig.max_chunk_bytes` (<=64 KiB) while preserving the fixed whole-file raw/decoded16 MiB caps and all format/default rules above. It is local file chunking only, not a microphone, real-time pacing or full-duplex stream; see [AUDIO-FILE-STREAM.md](AUDIO-FILE-STREAM.md).
