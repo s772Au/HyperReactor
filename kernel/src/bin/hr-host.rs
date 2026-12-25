@@ -8,6 +8,7 @@
 //! hr-host --config <path> [--headless|--headed] [--panel-port N] [--self-test]
 //! hr-host voice-query --config <host.json> --transcript <text> --utterance-id <ID> [...]
 //! hr-host --audit-journal-check <existing-path> [--audit-journal-max-bytes N]
+//! hr-host --audit-journal-read <existing-path> [--audit-journal-after-seq N] [--audit-journal-limit M] [--audit-journal-max-bytes N]
 //! hr-host goals <apply|verify|status> --db <path> --operator <name> ...
 //! hr-host privacy <label-node|label-item|project-visible|show-projection> ...
 //! ```
@@ -112,7 +113,7 @@ const DEVICE_HELLO_SECONDS: u64 = 60;
 /// 30 seconds for that; killing it earlier would leave the browser behind.
 const DEVICE_SHUTDOWN_SECONDS: u64 = 45;
 
-const USAGE: &str = "usage: hr-host --config <path> [--headless|--headed] [--panel-port N] [--run-id ID] [--self-test]\n       hr-host --audit-journal-check <existing-path> [--audit-journal-max-bytes N]\n       hr-host audio-file <path> [--max-chunk-bytes N]\n       hr-host audio-request --config <host.json> --wav <local.wav> --trigger <T#> --channel <channel> [--feed N] [--max-chunk-bytes N]\n       hr-host goals <apply|verify|status> --db <path> --operator <name> ... (see hr-host goals --help)\n       hr-host privacy label-node <existing-archive.sqlite> <node> [--add security,privacy,health] [--remove ...]\n       hr-host privacy label-item <existing-archive.sqlite> <node> <zero-based-pos> [--add ...] [--remove ...]\n       hr-host privacy project-visible <existing-archive.sqlite> <source-node> --allowed none|security,privacy,health --marker <explicit-redaction-marker>\n       hr-host privacy show-projection <existing-archive.sqlite> <projection-node> --allowed none|security,privacy,health";
+const USAGE: &str = "usage: hr-host --config <path> [--headless|--headed] [--panel-port N] [--run-id ID] [--self-test]\n       hr-host --audit-journal-check <existing-path> [--audit-journal-max-bytes N]\n       hr-host --audit-journal-read <existing-path> [--audit-journal-after-seq N] [--audit-journal-limit M<=1000] [--audit-journal-max-bytes N]\n       hr-host audio-file <path> [--max-chunk-bytes N]\n       hr-host audio-request --config <host.json> --wav <local.wav> --trigger <T#> --channel <channel> [--feed N] [--max-chunk-bytes N]\n       hr-host goals <apply|verify|status> --db <path> --operator <name> ... (see hr-host goals --help)\n       hr-host privacy label-node <existing-archive.sqlite> <node> [--add security,privacy,health] [--remove ...]\n       hr-host privacy label-item <existing-archive.sqlite> <node> <zero-based-pos> [--add ...] [--remove ...]\n       hr-host privacy project-visible <existing-archive.sqlite> <source-node> --allowed none|security,privacy,health --marker <explicit-redaction-marker>\n       hr-host privacy show-projection <existing-archive.sqlite> <projection-node> --allowed none|security,privacy,health";
 
 /// The command line.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -132,8 +133,14 @@ struct Args {
     /// Read-only operator check of an explicit existing durable audit journal.
     /// Never starts a Host or creates an empty file; prints a JSON summary.
     audit_journal_check: Option<PathBuf>,
-    /// Optional configured-style cap for `--audit-journal-check` (1024..=64MiB).
+    /// Optional configured-style cap for `--audit-journal-check`/`--audit-journal-read` (1024..=64MiB).
     audit_journal_max_bytes: Option<u64>,
+    /// Read-only paginated redacted-events view of an explicit existing audit journal.
+    audit_journal_read: Option<PathBuf>,
+    /// Return entries with journal_seq strictly greater than this (default 0).
+    audit_journal_after_seq: Option<u64>,
+    /// Page size 1..=1000 (default 1000).
+    audit_journal_limit: Option<u64>,
     /// `hr-host privacy ...`: explicit host-only P05 operator commands; never
     /// combined with Host/model/device/network startup.
     privacy_cli: Option<Vec<String>>,
@@ -211,6 +218,20 @@ fn parse_args(argv: impl Iterator<Item = String>) -> Result<Option<Args>, String
             "--audit-journal-max-bytes" => {
                 let value = argv.next().ok_or("--audit-journal-max-bytes needs a byte count")?;
                 args.audit_journal_max_bytes = Some(value.parse().map_err(|_| format!("`{value}` is not a byte count"))?);
+            }
+            "--audit-journal-read" => {
+                if args.audit_journal_read.is_some() { return Err("--audit-journal-read may be given only once".to_owned()); }
+                args.audit_journal_read = Some(PathBuf::from(argv.next().ok_or("--audit-journal-read needs a path")?));
+            }
+            "--audit-journal-after-seq" => {
+                if args.audit_journal_after_seq.is_some() { return Err("--audit-journal-after-seq may be given only once".to_owned()); }
+                let value = argv.next().ok_or("--audit-journal-after-seq needs a sequence number")?;
+                args.audit_journal_after_seq = Some(value.parse().map_err(|_| "invalid --audit-journal-after-seq count".to_owned())?);
+            }
+            "--audit-journal-limit" => {
+                if args.audit_journal_limit.is_some() { return Err("--audit-journal-limit may be given only once".to_owned()); }
+                let value = argv.next().ok_or("--audit-journal-limit needs a page size")?;
+                args.audit_journal_limit = Some(value.parse().map_err(|_| "invalid --audit-journal-limit count".to_owned())?);
             }
             other => return Err(format!("unknown argument `{other}`")),
         }
@@ -1816,6 +1837,12 @@ fn audit_journal_typed_error(code: &str, message: &str) -> i32 {
     EXIT_CONFIG
 }
 
+fn audit_journal_read_typed_error(code: &str, message: &str) -> i32 {
+    let error = json!({"read_only": true, "valid": false, "error": {"code": code, "message": message}});
+    eprintln!("hr-host: audit-journal-read error {error}");
+    EXIT_CONFIG
+}
+
 fn audit_journal_error_line(error: &str) -> Option<u64> {
     let rest = error.split_once(" line ")?.1;
     let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
@@ -1895,6 +1922,83 @@ fn check_audit_journal(path: &Path, requested_max: Option<u64>) -> i32 {
                 body["error"]["line"] = json!(line);
             }
             eprintln!("hr-host: audit-journal-check error {body}");
+            EXIT_CONFIG
+        }
+    }
+}
+
+/// Read-only paginated view of already-redacted journal records. The full
+/// existing file is bounded-read and fail-closed revalidated first; only after
+/// complete validation is a page emitted. Never constructs a Host or writes,
+/// creates, repairs or truncates anything. Output contains only validated
+/// AuditRecord data and hash-chain metadata (no raw events/path/secret).
+fn read_audit_journal_page(path: &Path, requested_after: Option<u64>, requested_limit: Option<u64>, requested_max: Option<u64>) -> i32 {
+    use hyperreactor_kernel::host::audit_journal::{read_audit_journal_bounded, HARD_MAX_BYTES};
+    if path.to_string_lossy().trim().is_empty() {
+        return audit_journal_read_typed_error("invalid_argument", "--audit-journal-read requires a non-empty explicit path");
+    }
+    let cap = requested_max.unwrap_or(HARD_MAX_BYTES);
+    if !(1024..=HARD_MAX_BYTES).contains(&cap) {
+        return audit_journal_read_typed_error("invalid_argument", "--audit-journal-max-bytes must be an integer between 1024 and 67108864 bytes inclusive");
+    }
+    let after = requested_after.unwrap_or(0);
+    let limit = requested_limit.unwrap_or(1000);
+    if !(1..=1000).contains(&limit) {
+        return audit_journal_read_typed_error("invalid_argument", "--audit-journal-limit must be an integer between 1 and 1000 inclusive");
+    }
+    match std::fs::metadata(path) {
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return audit_journal_read_typed_error("journal_missing", "existing audit journal file was not found; the read-only view created nothing");
+        }
+        Err(_) => return audit_journal_read_typed_error("journal_unreadable", "audit journal metadata could not be read"),
+    }
+    match read_audit_journal_bounded(path, cap) {
+        Ok(readback) => {
+            let total = readback.entries.len() as u64;
+            let highwater = readback.entries.last().map(|entry| entry.journal_seq).unwrap_or(0);
+            let filtered: Vec<&hyperreactor_kernel::host::audit_journal::AuditJournalLine> = readback.entries.iter().filter(|entry| entry.journal_seq > after).collect();
+            let page_len = (filtered.len() as u64).min(limit) as usize;
+            let page = &filtered[..page_len];
+            let more = filtered.len() > page_len;
+            let first_seq = page.first().map(|entry| entry.journal_seq);
+            let last_seq = page.last().map(|entry| entry.journal_seq);
+            let next_after_seq = if more { last_seq } else { None };
+            let entries: Vec<Value> = page.iter().map(|entry| json!({
+                "v": entry.v,
+                "journal_seq": entry.journal_seq,
+                "prev": entry.prev,
+                "record": entry.record,
+                "hash": entry.hash,
+            })).collect();
+            let body = json!({
+                "read_only": true,
+                "valid": true,
+                "empty": total == 0,
+                "format_version": 1,
+                "hard_max_bytes": HARD_MAX_BYTES,
+                "max_bytes": cap,
+                "total": total,
+                "highwater": highwater,
+                "after_seq": after,
+                "limit": limit,
+                "returned": page.len(),
+                "first_seq": first_seq,
+                "last_seq": last_seq,
+                "more": more,
+                "next_after_seq": next_after_seq,
+                "entries": entries,
+            });
+            println!("hr-host: audit-journal-read {body}");
+            EXIT_OK
+        }
+        Err(error) => {
+            let (code, message) = audit_journal_error_class(&error);
+            let mut body = json!({"read_only": true, "valid": false, "error": {"code": code, "message": message}});
+            if let Some(line) = audit_journal_error_line(&error) {
+                body["error"]["line"] = json!(line);
+            }
+            eprintln!("hr-host: audit-journal-read error {body}");
             EXIT_CONFIG
         }
     }
@@ -2057,15 +2161,27 @@ fn run_privacy_cli(tokens: &[String]) -> i32 {
 }
 
 fn run(args: Args) -> i32 {
+    let host_mixed = args.config.is_some() || args.headless.is_some() || args.panel_port.is_some() || args.run_id.is_some() || args.self_test || args.recovery_check || args.recovery_resume;
+    if args.audit_journal_read.is_some() && args.audit_journal_check.is_some() {
+        return audit_journal_read_typed_error("invalid_argument", "--audit-journal-read and --audit-journal-check are mutually exclusive");
+    }
+    if let Some(journal_path) = args.audit_journal_read.as_deref() {
+        if host_mixed {
+            return audit_journal_read_typed_error("invalid_argument", "--audit-journal-read is read-only and cannot be combined with Host/config/recovery/self-test/check options");
+        }
+        return read_audit_journal_page(journal_path, args.audit_journal_after_seq, args.audit_journal_limit, args.audit_journal_max_bytes);
+    }
     if let Some(journal_path) = args.audit_journal_check.as_deref() {
-        let mixed = args.config.is_some() || args.headless.is_some() || args.panel_port.is_some() || args.run_id.is_some() || args.self_test || args.recovery_check || args.recovery_resume;
-        if mixed {
-            return audit_journal_typed_error("invalid_argument", "--audit-journal-check is read-only and cannot be combined with Host/config/recovery/self-test options");
+        if host_mixed || args.audit_journal_after_seq.is_some() || args.audit_journal_limit.is_some() {
+            return audit_journal_typed_error("invalid_argument", "--audit-journal-check summary is read-only and cannot be combined with Host/config/recovery/self-test/read pagination options");
         }
         return check_audit_journal(journal_path, args.audit_journal_max_bytes);
     }
+    if args.audit_journal_after_seq.is_some() || args.audit_journal_limit.is_some() {
+        return audit_journal_read_typed_error("invalid_argument", "--audit-journal-after-seq/--audit-journal-limit require --audit-journal-read");
+    }
     if args.audit_journal_max_bytes.is_some() {
-        return audit_journal_typed_error("invalid_argument", "--audit-journal-max-bytes requires --audit-journal-check");
+        return audit_journal_typed_error("invalid_argument", "--audit-journal-max-bytes requires --audit-journal-check or --audit-journal-read");
     }
     let Some(config_path) = args.config else {
         eprintln!("hr-host: --config is required\n{USAGE}");
@@ -2766,12 +2882,16 @@ fn main() -> ExitCode {
     if raw.first().map(String::as_str) == Some("goals") {
         return ExitCode::from(goals_cli::run(&raw[1..]) as u8);
     }
-    let audit_journal_cli = raw.iter().any(|arg| arg == "--audit-journal-check" || arg == "--audit-journal-max-bytes");
+    let audit_journal_read_cli = raw.iter().any(|arg| matches!(arg.as_str(), "--audit-journal-read" | "--audit-journal-after-seq" | "--audit-journal-limit"));
+    let audit_journal_cli = audit_journal_read_cli || raw.iter().any(|arg| arg == "--audit-journal-check" || arg == "--audit-journal-max-bytes");
     let args = match parse_args(raw.into_iter()) {
         Ok(Some(args)) => args,
         Ok(None) => {
             println!("{USAGE}");
             return ExitCode::SUCCESS;
+        }
+        Err(_why) if audit_journal_read_cli => {
+            return ExitCode::from(audit_journal_read_typed_error("invalid_argument", "invalid audit-journal-read argument; use --audit-journal-read <existing-path> [--audit-journal-after-seq N] [--audit-journal-limit 1..=1000] [--audit-journal-max-bytes 1024..=67108864] and no Host/check options") as u8);
         }
         Err(_why) if audit_journal_cli => {
             return ExitCode::from(audit_journal_typed_error("invalid_argument", "invalid audit-journal-check argument; use --audit-journal-check <existing-path> [--audit-journal-max-bytes 1024..=67108864] and no Host options") as u8);
