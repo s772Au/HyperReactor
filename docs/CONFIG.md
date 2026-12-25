@@ -19,7 +19,10 @@
 
 ```
 hr-host --config <path> [--headless|--headed] [--panel-port N] [--self-test]
+hr-host audio-file <path> [--max-chunk-bytes N]
 ```
+
+`audio-file`是只读本地WAV诊断子命令，不读`--config`、不创建Host/model/设备/网络，只在stdout打印有界JSONL chunk长度/SHA摘要及summary/error（诊断decode-only，不是ASR/mic/pacing/正式请求）；契约见[AUDIO-FILE-CLI.md](AUDIO-FILE-CLI.md)。
 
 | 参数 | 作用 |
 |---|---|
@@ -36,6 +39,7 @@ hr-host --config <path> [--headless|--headed] [--panel-port N] [--self-test]
 | 1 | 运行期失败（设备适配器起不来、面板端口被占用、设备进程消失、托管程序部署失败） |
 | 2 | 配置错误（命令行、文件、校验、密钥来源读不到） |
 | 3 | 紧急停止（Ctrl-Break、面板 `POST /estop`、设备自己紧停） |
+| 4 | 仅`hr-host audio-file`诊断：格式/截断无效、raw/decoded超限、bound/output限额、midstream解码失败；typed JSON error+stderr，非零failclosed |
 
 宿主退出前在标准输出的最后一行打印一个 JSON 摘要：`outcome`、`exit_code`、`drained`（优雅停止时在途轮次是否全部结束）、`triggers`、`rounds`、`rounds_committed`、`rounds_aborted`、`effects`、`events`，以及 `model`。`rounds`、`rounds_committed`、`rounds_aborted` 是**同一份 retained 总线快照**的观测：分别计数仍被有界环形缓冲保留的 `round.started`、`round.committed`、`round.aborted` 事件数（`0` 是合法观测；新增两个字段是 additive，不改变既有键、日志、阈值或退出码）。它们**不是 durable 总数或面板投影计数**：`events.dropped` 统计因环满被淘汰的旧事件；若 `events.dropped > 0`，这些保留计数可能低估实际轮次（尤其是早期已终结的轮），应结合按 `host.started.run_id` 分组的 JSONL 或保留能力核对；只有未被淘汰的事件才被计数。`model.admission_charges` 与 `model.admission_inflight` 是内核准入自己的计数：没有模型轮次时两者都是 0，这是不发起模型请求的证据；`model.rounds` 与 `model.requests` 是宿主自己的计数。
 

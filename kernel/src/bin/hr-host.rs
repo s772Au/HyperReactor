@@ -6,6 +6,7 @@
 //!
 //! ```text
 //! hr-host --config <path> [--headless|--headed] [--panel-port N] [--self-test]
+//! hr-host --audit-journal-check <existing-path> [--audit-journal-max-bytes N]
 //! ```
 //!
 //! Exit codes: `0` normal stop, `1` runtime failure, `2` configuration error,
@@ -61,6 +62,8 @@ const EXIT_RUNTIME: i32 = 1;
 const EXIT_CONFIG: i32 = 2;
 /// Emergency stop.
 const EXIT_ESTOP: i32 = 3;
+/// `hr-host audio-file` diagnostic: invalid/oversized input, chunk/output limit or output failure.
+const EXIT_AUDIO_DIAGNOSTIC: i32 = 4;
 
 /// How long `--self-test` runs before it stops gracefully.
 const SELF_TEST_SECONDS: u64 = 8;
@@ -99,7 +102,7 @@ const DEVICE_HELLO_SECONDS: u64 = 60;
 /// 30 seconds for that; killing it earlier would leave the browser behind.
 const DEVICE_SHUTDOWN_SECONDS: u64 = 45;
 
-const USAGE: &str = "usage: hr-host --config <path> [--headless|--headed] [--panel-port N] [--run-id ID] [--self-test]";
+const USAGE: &str = "usage: hr-host --config <path> [--headless|--headed] [--panel-port N] [--run-id ID] [--self-test]\n       hr-host --audit-journal-check <existing-path> [--audit-journal-max-bytes N]\n       hr-host audio-file <path> [--max-chunk-bytes N]";
 
 /// The command line.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -116,12 +119,46 @@ struct Args {
     /// With `--recovery-check`, explicitly resume every paused restored Trigger
     /// before printing the post-resume status (same API an embedding host uses).
     recovery_resume: bool,
+    /// Read-only operator check of an explicit existing durable audit journal.
+    /// Never starts a Host or creates an empty file; prints a JSON summary.
+    audit_journal_check: Option<PathBuf>,
+    /// Optional configured-style cap for `--audit-journal-check` (1024..=64MiB).
+    audit_journal_max_bytes: Option<u64>,
+
+    /// `hr-host audio-file <path>`: read-only local WAV diagnostic using the
+    /// public bounded `AudioFileStream`; never starts Host/model/device/network.
+    audio_file: Option<PathBuf>,
+    /// Optional per-chunk raw-byte bound for `audio-file` (default 16 KiB, max 64 KiB).
+    audio_max_chunk_bytes: Option<usize>,
 }
 
 /// `Ok(None)` means `--help` was asked for.
 fn parse_args(argv: impl Iterator<Item = String>) -> Result<Option<Args>, String> {
     let mut args = Args::default();
-    let mut argv = argv;
+    let mut argv = argv.peekable();
+    if argv.peek().map(String::as_str) == Some("audio-file") {
+        argv.next();
+        let path = argv.next().ok_or("audio-file needs a local WAV path")?;
+        args.audio_file = Some(PathBuf::from(path));
+        while let Some(arg) = argv.next() {
+            match arg.as_str() {
+                "--help" | "-h" => return Ok(None),
+                "--max-chunk-bytes" => {
+                    if args.audio_max_chunk_bytes.is_some() {
+                        return Err("--max-chunk-bytes may be given only once".to_owned());
+                    }
+                    let value = argv.next().ok_or("--max-chunk-bytes needs a byte count")?;
+                    args.audio_max_chunk_bytes = Some(
+                        value
+                            .parse::<usize>()
+                            .map_err(|_| format!("`{value}` is not a byte count"))?,
+                    );
+                }
+                other => return Err(format!("unknown argument `{other}` for audio-file")),
+            }
+        }
+        return Ok(Some(args));
+    }
     while let Some(arg) = argv.next() {
         match arg.as_str() {
             "--help" | "-h" => return Ok(None),
@@ -132,18 +169,29 @@ fn parse_args(argv: impl Iterator<Item = String>) -> Result<Option<Args>, String
             "--headed" => args.headless = Some(false),
             "--panel-port" => {
                 let value = argv.next().ok_or("--panel-port needs a port")?;
-                args.panel_port = Some(value.parse().map_err(|_| format!("`{value}` is not a port"))?);
+                args.panel_port = Some(
+                    value
+                        .parse()
+                        .map_err(|_| format!("`{value}` is not a port"))?,
+                );
             }
             "--run-id" => {
                 let id = argv.next().ok_or("--run-id needs an id")?;
                 if !valid_run_id(&id) {
-                    return Err(format!("`{id}` is not a run id (use 1-128 letters, digits, `-`, `_`, `.` or `:`)"));
+                    return Err(format!(
+                        "`{id}` is not a run id (use 1-128 letters, digits, `-`, `_`, `.` or `:`)"
+                    ));
                 }
                 args.run_id = Some(id);
             }
             "--self-test" => args.self_test = true,
             "--recovery-check" => args.recovery_check = true,
             "--recovery-resume" => args.recovery_resume = true,
+            "--audit-journal-check" => args.audit_journal_check = Some(PathBuf::from(argv.next().ok_or("--audit-journal-check needs a path")?)),
+            "--audit-journal-max-bytes" => {
+                let value = argv.next().ok_or("--audit-journal-max-bytes needs a byte count")?;
+                args.audit_journal_max_bytes = Some(value.parse().map_err(|_| format!("`{value}` is not a byte count"))?);
+            }
             other => return Err(format!("unknown argument `{other}`")),
         }
     }
@@ -1740,7 +1788,109 @@ fn runtime_failure(message: &str) -> i32 {
     EXIT_RUNTIME
 }
 
+/// Typed, path-free diagnostic for the read-only audit-journal CLI. The JSON
+/// contains only fixed categories, never a journal path, raw record or payload.
+fn audit_journal_typed_error(code: &str, message: &str) -> i32 {
+    let error = json!({"read_only": true, "valid": false, "error": {"code": code, "message": message}});
+    eprintln!("hr-host: audit-journal-check error {error}");
+    EXIT_CONFIG
+}
+
+fn audit_journal_error_line(error: &str) -> Option<u64> {
+    let rest = error.split_once(" line ")?.1;
+    let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+    digits.parse().ok()
+}
+
+fn audit_journal_error_class(error: &str) -> (&'static str, &'static str) {
+    if error.contains("tail is truncated") {
+        ("journal_tail_truncated", "audit journal tail is truncated: missing trailing newline")
+    } else if error.contains("exceeds configured max_bytes") {
+        ("journal_oversize", "audit journal exceeds the selected max_bytes cap or the 64 MiB hard bound")
+    } else if error.contains("corrupt JSON") {
+        ("journal_corrupt_json", "audit journal contains malformed JSON")
+    } else if error.contains("is empty (corrupt middle)") {
+        ("journal_empty_line", "audit journal contains an empty line (corrupt middle)")
+    } else if error.contains("unsupported version") {
+        ("journal_unsupported_version", "audit journal contains an unsupported format version")
+    } else if error.contains("journal_seq") {
+        ("journal_sequence", "audit journal sequence is not contiguous (gap/rollback/corruption)")
+    } else if error.contains("prev hash mismatch") {
+        ("journal_hash_chain", "audit journal previous-hash link does not match")
+    } else if error.contains("checksum mismatch") {
+        ("journal_checksum", "audit journal line checksum does not match its validated canonical record")
+    } else if error.contains("nonconforming redacted record") {
+        ("journal_record_schema", "audit journal record failed the redaction grammar/schema validation")
+    } else if error.contains("cannot read audit journal") {
+        ("journal_unreadable", "audit journal metadata/file could not be read")
+    } else {
+        ("journal_invalid", "audit journal failed fail-closed validation")
+    }
+}
+
+/// Pure read-only operator check: no Host construction, no directory/file
+/// creation, no append/repair/truncate. Missing files stay missing. Validation
+/// uses the same bounded readback as Host recovery; only a public summary is
+/// printed (no raw records, paths, secrets or base64).
+fn check_audit_journal(path: &Path, requested_max: Option<u64>) -> i32 {
+    use hyperreactor_kernel::host::audit_journal::{read_audit_journal_bounded, HARD_MAX_BYTES};
+    let shown = path.to_string_lossy();
+    if shown.trim().is_empty() {
+        return audit_journal_typed_error("invalid_argument", "--audit-journal-check requires a non-empty explicit path");
+    }
+    let cap = requested_max.unwrap_or(HARD_MAX_BYTES);
+    if !(1024..=HARD_MAX_BYTES).contains(&cap) {
+        return audit_journal_typed_error("invalid_argument", "--audit-journal-max-bytes must be an integer between 1024 and 67108864 bytes inclusive");
+    }
+    match std::fs::metadata(path) {
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return audit_journal_typed_error("journal_missing", "existing audit journal file was not found; the read-only check created nothing");
+        }
+        Err(_) => return audit_journal_typed_error("journal_unreadable", "audit journal metadata could not be read"),
+    }
+    match read_audit_journal_bounded(path, cap) {
+        Ok(readback) => {
+            let count = readback.entries.len() as u64;
+            let summary = json!({
+                "read_only": true,
+                "valid": true,
+                "empty": count == 0,
+                "count": count,
+                "first_seq": readback.entries.first().map(|entry| entry.journal_seq),
+                "last_seq": readback.entries.last().map(|entry| entry.journal_seq),
+                "final_hash": readback.last_hash,
+                "bytes": readback.bytes,
+                "max_bytes": cap,
+                "hard_max_bytes": HARD_MAX_BYTES,
+                "format_version": 1,
+            });
+            println!("hr-host: audit-journal-check {summary}");
+            EXIT_OK
+        }
+        Err(error) => {
+            let (code, message) = audit_journal_error_class(&error);
+            let mut body = json!({"read_only": true, "valid": false, "error": {"code": code, "message": message}});
+            if let Some(line) = audit_journal_error_line(&error) {
+                body["error"]["line"] = json!(line);
+            }
+            eprintln!("hr-host: audit-journal-check error {body}");
+            EXIT_CONFIG
+        }
+    }
+}
+
 fn run(args: Args) -> i32 {
+    if let Some(journal_path) = args.audit_journal_check.as_deref() {
+        let mixed = args.config.is_some() || args.headless.is_some() || args.panel_port.is_some() || args.run_id.is_some() || args.self_test || args.recovery_check || args.recovery_resume;
+        if mixed {
+            return audit_journal_typed_error("invalid_argument", "--audit-journal-check is read-only and cannot be combined with Host/config/recovery/self-test options");
+        }
+        return check_audit_journal(journal_path, args.audit_journal_max_bytes);
+    }
+    if args.audit_journal_max_bytes.is_some() {
+        return audit_journal_typed_error("invalid_argument", "--audit-journal-max-bytes requires --audit-journal-check");
+    }
     let Some(config_path) = args.config else {
         eprintln!("hr-host: --config is required\n{USAGE}");
         return EXIT_CONFIG;
@@ -2270,17 +2420,187 @@ fn run(args: Args) -> i32 {
     code
 }
 
+/// Machine-readable schema for the read-only `audio-file` local WAV diagnostic.
+const AUDIO_FILE_DIAGNOSTIC_SCHEMA: &str = "hyperreactor.kernel.audio-file-diagnostic/1";
+/// Operator diagnostic output is bounded independently from raw/decoded input caps.
+const MAX_AUDIO_DIAGNOSTIC_CHUNKS: u64 = 4096;
+/// Longest source-level typed error text printed by the diagnostic (UTF-8-safe cap).
+const MAX_AUDIO_DIAGNOSTIC_ERROR_CHARS_BYTES: usize = 384;
+
+fn bounded_audio_diagnostic_text(text: String) -> String {
+    if text.len() <= MAX_AUDIO_DIAGNOSTIC_ERROR_CHARS_BYTES {
+        return text;
+    }
+    let mut end = MAX_AUDIO_DIAGNOSTIC_ERROR_CHARS_BYTES;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}...(truncated)", &text[..end])
+}
+
+fn audio_diagnostic_kind(
+    error: &hyperreactor_kernel::media::audio_stream::AudioStreamError,
+) -> &'static str {
+    use hyperreactor_kernel::media::audio_stream::AudioStreamError;
+    match error {
+        AudioStreamError::Input(_) => "input",
+        AudioStreamError::InvalidChunkBytes { .. } => "invalid_chunk_bytes",
+        AudioStreamError::ChunkBoundBelowFrame { .. } => "chunk_bound_below_frame",
+        AudioStreamError::FormatChunkTooLarge { .. } => "format_chunk_too_large",
+        AudioStreamError::TruncatedStreamData { .. } => "truncated_stream_data",
+        AudioStreamError::ChunkDecode { .. } => "chunk_decode",
+        AudioStreamError::DecodedFrameMismatch { .. } => "decoded_frame_mismatch",
+    }
+}
+
+fn write_audio_diagnostic_line(out: &mut impl Write, record: &Value) -> std::io::Result<()> {
+    let line = serde_json::to_string(record).map_err(std::io::Error::other)?;
+    writeln!(out, "{line}")?;
+    out.flush()
+}
+
+fn audio_diagnostic_failure(
+    out: &mut impl Write,
+    kind: &str,
+    typed: String,
+    chunks: usize,
+    frames: u64,
+) -> i32 {
+    let record = json!({"schema": AUDIO_FILE_DIAGNOSTIC_SCHEMA, "event": "error", "kind": kind, "typed": typed, "chunks_emitted": chunks, "frames_emitted": frames, "diagnostic_only": true});
+    if let Err(why) = write_audio_diagnostic_line(out, &record) {
+        eprintln!("hr-host: audio-file: could not write diagnostic error: {why}");
+        return EXIT_RUNTIME;
+    }
+    eprintln!("hr-host: audio-file: {typed}");
+    EXIT_AUDIO_DIAGNOSTIC
+}
+
+/// `hr-host audio-file <path> [--max-chunk-bytes N]` is a read-only local-file diagnostic.
+/// It streams chunks through the public bounded `AudioFileStream`, prints one JSON line per
+/// canonical chunk (digests/lengths only, never raw audio/base64) and a final summary or typed
+/// error line, and never constructs a Host, model, adapter, network request or timer.
+fn run_audio_file_diagnostic(path: &Path, max_chunk_bytes: usize) -> i32 {
+    use hyperreactor_kernel::{
+        checkpoint::hex_bytes,
+        media::audio_stream::{AudioFileStream, AudioStreamConfig},
+        native::sha256,
+    };
+    let mut out = std::io::stdout().lock();
+    let mut stream = match AudioFileStream::open(path, AudioStreamConfig::new(max_chunk_bytes)) {
+        Ok(stream) => stream,
+        Err(error) => {
+            return audio_diagnostic_failure(
+                &mut out,
+                audio_diagnostic_kind(&error),
+                bounded_audio_diagnostic_text(format!("{error:?}")),
+                0,
+                0,
+            );
+        }
+    };
+    let max_frames = stream.max_frames_per_chunk() as u64;
+    let planned_chunks = stream.total_frames().div_ceil(max_frames.max(1));
+    if planned_chunks > MAX_AUDIO_DIAGNOSTIC_CHUNKS {
+        let typed = format!(
+            "OutputLimit {{ planned_chunks: {planned_chunks}, limit: {MAX_AUDIO_DIAGNOSTIC_CHUNKS}, max_chunk_bytes: {max_chunk_bytes} }}"
+        );
+        return audio_diagnostic_failure(&mut out, "output_limit", typed, 0, 0);
+    }
+    let file_bytes = std::fs::metadata(path).map(|meta| meta.len()).ok();
+    let mut total_canonical_wav_bytes = 0usize;
+    let mut total_pcm_s16le_bytes = 0usize;
+    loop {
+        match stream.next_chunk() {
+            Ok(Some(chunk)) => {
+                let canonical_wav = chunk.canonical_wav();
+                let pcm_s16le = chunk.pcm_s16le();
+                let index = stream.chunks_emitted().saturating_sub(1);
+                let first_frame = stream
+                    .frames_emitted()
+                    .saturating_sub(chunk.frames() as u64);
+                let record = json!({
+                    "schema": AUDIO_FILE_DIAGNOSTIC_SCHEMA,
+                    "event": "chunk",
+                    "diagnostic_only": true,
+                    "index": index,
+                    "first_frame": first_frame,
+                    "frames": chunk.frames(),
+                    "sample_rate": chunk.sample_rate(),
+                    "channels": chunk.channels(),
+                    "nominal_duration_us": chunk.duration_us(),
+                    "pcm_s16le_bytes": pcm_s16le.len(),
+                    "pcm_s16le_sha256": hex_bytes(&sha256(&pcm_s16le)),
+                    "canonical_wav_bytes": canonical_wav.len(),
+                    "canonical_wav_sha256": hex_bytes(&sha256(&canonical_wav)),
+                });
+                total_canonical_wav_bytes =
+                    total_canonical_wav_bytes.saturating_add(canonical_wav.len());
+                total_pcm_s16le_bytes = total_pcm_s16le_bytes.saturating_add(pcm_s16le.len());
+                if let Err(why) = write_audio_diagnostic_line(&mut out, &record) {
+                    eprintln!("hr-host: audio-file: could not write chunk record: {why}");
+                    return EXIT_RUNTIME;
+                }
+            }
+            Ok(None) => break,
+            Err(error) => {
+                return audio_diagnostic_failure(
+                    &mut out,
+                    audio_diagnostic_kind(&error),
+                    bounded_audio_diagnostic_text(format!("{error:?}")),
+                    stream.chunks_emitted(),
+                    stream.frames_emitted(),
+                );
+            }
+        }
+    }
+    let summary = json!({
+        "schema": AUDIO_FILE_DIAGNOSTIC_SCHEMA,
+        "event": "summary",
+        "diagnostic_only": true,
+        "status": "ok",
+        "chunks": stream.chunks_emitted(),
+        "frames": stream.frames_emitted(),
+        "total_frames": stream.total_frames(),
+        "sample_rate": stream.sample_rate(),
+        "channels": stream.channels(),
+        "chunk_bytes_bound": max_chunk_bytes,
+        "max_frames_per_chunk": stream.max_frames_per_chunk(),
+        "file_bytes": file_bytes,
+        "data_bytes": stream.data_bytes(),
+        "bytes_read": stream.bytes_read(),
+        "canonical_wav_bytes_total": total_canonical_wav_bytes,
+        "pcm_s16le_bytes_total": total_pcm_s16le_bytes,
+        "end": "eof",
+    });
+    if let Err(why) = write_audio_diagnostic_line(&mut out, &summary) {
+        eprintln!("hr-host: audio-file: could not write summary record: {why}");
+        return EXIT_RUNTIME;
+    }
+    EXIT_OK
+}
+
 fn main() -> ExitCode {
-    let args = match parse_args(std::env::args().skip(1)) {
+    let raw: Vec<String> = std::env::args().skip(1).collect();
+    let audit_journal_cli = raw.iter().any(|arg| arg == "--audit-journal-check" || arg == "--audit-journal-max-bytes");
+    let args = match parse_args(raw.into_iter()) {
         Ok(Some(args)) => args,
         Ok(None) => {
             println!("{USAGE}");
             return ExitCode::SUCCESS;
+        }
+        Err(_why) if audit_journal_cli => {
+            return ExitCode::from(audit_journal_typed_error("invalid_argument", "invalid audit-journal-check argument; use --audit-journal-check <existing-path> [--audit-journal-max-bytes 1024..=67108864] and no Host options") as u8);
         }
         Err(why) => {
             eprintln!("hr-host: {why}\n{USAGE}");
             return ExitCode::from(EXIT_CONFIG as u8);
         }
     };
+    if let Some(path) = args.audio_file.as_deref() {
+        let bound = args
+            .audio_max_chunk_bytes
+            .unwrap_or(hyperreactor_kernel::media::audio_stream::DEFAULT_AUDIO_STREAM_CHUNK_BYTES);
+        return ExitCode::from(run_audio_file_diagnostic(path, bound) as u8);
+    }
     ExitCode::from(run(args) as u8)
 }
