@@ -65,7 +65,7 @@ HTTP 和路由发送前还会检查工具策略。若 `send_tools=false`，请�
 
 **多端点路由。** `ModelRouter` 持有若干 `ModelRoute { provider: ProviderConfig, capabilities: ModelCapabilities, transport }`，按 `(request.provider, request.model)` 选择端点；每个端点仍走上面的 provider 校验。`ModelTransport::route_ok` 与 `check_request` 供宿主在开流前预检（不打开连接、不发送请求），未知 provider/model、effort 或输出上限不符即拒绝；`capabilities` 声明该路由接受的文本/图像/视频/音频模态。`HttpTransport` 同样实现了这两项预检。单端点传输保持默认实现（接受任意路由），以便离线测试替身继续工作。
 
-当前 `ModelRouter` 仅通过 `HostDeps.model` 注入；`HostConfig.model` 与 `hr-host` 配置仍是单端点，没有多端点 JSON 或能力声明配置字段。`HttpTransport` 未声明能力，沿用旧默认（文本/图像/视频帧支持，音频拒绝）。
+`ModelRouter` 不只通过 `HostDeps.model` 注入：正式 `HostConfig.model_routes` 已提供附加端点 JSON（每项的 `model` 与主模型同形的脚本或 HTTP 配置，可选 `capabilities.text` / `image` / `video` / `audio`，缺省 true/true/true/false），要求保留主 `model`，且 provider/model 组合唯一。`hr-host::prepare_models` 在 `model_routes` 非空时把主模型（legacy 能力，模型/effort 白名单固定为已注册对）与附加路由装配为 `ModelRouter`，为空时仍直接返回单端点传输。`HttpTransport` 自身不声明能力；经 `ModelRouter` 配置时能力来自 `ModelRoute.capabilities`（配置字段即上述 `model_routes[].capabilities`）。无声明或单端点传输仍沿用 `ModelCapabilities::legacy()`：文本、图像、预卷视频帧接受，音频拒绝。配置声明只参与宿主的能力协商，不检查供应商真实协议；供应商原生音频/视频与此不是同一回事，hr-host 多端点的实测范围与边界见 `docs/HOST-LLM.md` 的“多供应商路由与能力协商”和“已知限制”。
 
 ### 已准备图像的传输与兼容路径
 
