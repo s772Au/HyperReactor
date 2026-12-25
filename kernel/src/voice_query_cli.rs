@@ -1,0 +1,422 @@
+//! Explicit offline operator mode `hr-host voice-query` (Phase127).
+//!
+//! A trusted local operator supplies bounded transcript strings explicitly on
+//! the command line. This module constructs real `VoiceGate::query`
+//! indications and feeds them to the ordinary `Host::voice_indication` voice
+//! lane. It never reads a microphone, runs ASR/TTS, starts a device/model
+//! adapter, opens a network connection, or synthesizes an authorization.
+//! A success record is printed only after the actual in-process
+//! `ScriptedTransport` received the formal `ModelRequest` and its route and
+//! appended `voice_query` payload matched the configured bounds exactly.
+use hyperreactor_kernel::{
+    checkpoint::hex_bytes,
+    host::{
+        Clock, Host, HostDeps, MonotonicClock,
+        config::{ArchiveMode, CheckpointMode, HostConfig, Resolved, ResolvedModel},
+        device_bridge::NullOutput,
+        testing::RecordingDevice,
+    },
+    native::sha256,
+    obs::EventBus,
+    transport::{
+        ModelTransport, ModelRequest, TransportEvent,
+        testing::{ScriptedTransport, Step},
+    },
+    voice::{VoiceAckKind, VoiceGate, truncate_utterance},
+};
+use serde_json::{Value, json};
+use std::collections::HashMap;
+use std::io::Write;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+const SCHEMA: &str = "hyperreactor.kernel.voice-query/1";
+const MODE: &str = "offline_operator_one_shot";
+const EXIT_USAGE: i32 = 2;
+const EXIT_FORMAL_FAILURE: i32 = 4;
+const MAX_ERROR_TEXT: usize = 384;
+const MAX_QUERIES: usize = 8;
+const SETTLE_TIMEOUT: Duration = Duration::from_secs(5);
+const USAGE: &str = "usage: hr-host voice-query --config <host.json> --transcript <text> --utterance-id <ID> [--transcript <text> --utterance-id <ID> ...] [--confidence <0..1>]";
+
+#[derive(Debug)]
+struct Options {
+    config: PathBuf,
+    queries: Vec<(u64, String)>,
+    confidence: Option<f64>,
+}
+#[derive(Debug)]
+struct Failure {
+    kind: &'static str,
+    typed: String,
+}
+impl Failure {
+    fn new(kind: &'static str, typed: impl Into<String>) -> Self {
+        Self { kind, typed: bounded(typed.into()) }
+    }
+}
+fn bounded(text: String) -> String {
+    if text.len() <= MAX_ERROR_TEXT { return text; }
+    let mut end = MAX_ERROR_TEXT;
+    while !text.is_char_boundary(end) { end -= 1; }
+    format!("{}...(truncated)", &text[..end])
+}
+fn emit(out: &mut impl Write, value: &Value) -> Result<(), std::io::Error> {
+    writeln!(out, "{}", serde_json::to_string(value).map_err(std::io::Error::other)?)?;
+    out.flush()
+}
+fn parse(args: &[String]) -> Result<Option<Options>, String> {
+    let mut config = None;
+    let mut transcripts: Vec<String> = Vec::new();
+    let mut utterance_ids: Vec<u64> = Vec::new();
+    let mut confidence: Option<f64> = None;
+    let mut i = 0usize;
+    while i < args.len() {
+        let flag = args[i].as_str();
+        match flag {
+            "--help" | "-h" => return Ok(None),
+            "--config" | "--transcript" | "--utterance-id" | "--confidence" => {
+                i += 1;
+                let value = args.get(i).ok_or_else(|| format!("{flag} needs a value"))?;
+                match flag {
+                    "--config" => {
+                        if config.is_some() { return Err("--config may be given once".to_owned()); }
+                        config = Some(PathBuf::from(value));
+                    }
+                    "--transcript" => transcripts.push(value.clone()),
+                    "--utterance-id" => {
+                        utterance_ids.push(value.parse::<u64>().map_err(|_| format!("`{value}` is not a positive utterance id"))?);
+                    }
+                    "--confidence" => {
+                        if confidence.is_some() { return Err("--confidence may be given once".to_owned()); }
+                        confidence = Some(value.parse::<f64>().map_err(|_| format!("`{value}` is not a confidence number"))?);
+                    }
+                    _ => unreachable!(),
+                }
+            }
+            other => return Err(format!("unknown voice-query argument `{other}`")),
+        }
+        i += 1;
+    }
+    let config = config.ok_or("--config is required")?;
+    if transcripts.is_empty() || utterance_ids.is_empty() {
+        return Err("--transcript and --utterance-id are required".to_owned());
+    }
+    if transcripts.len() != utterance_ids.len() {
+        return Err("each --transcript needs exactly one matching --utterance-id, in occurrence order".to_owned());
+    }
+    if transcripts.len() > MAX_QUERIES {
+        return Err(format!("at most {MAX_QUERIES} ordered utterance pairs are accepted in one offline session"));
+    }
+    Ok(Some(Options { config, queries: transcripts.into_iter().zip(utterance_ids).map(|(text, id)| (id, text)).collect(), confidence }))
+}
+fn emit_failure(out: &mut impl Write, failure: &Failure, queries_planned: usize, queries_processed: usize, requests_emitted: usize) -> i32 {
+    let record = json!({
+        "schema": SCHEMA, "event": "error", "mode": MODE, "offline_scripted": true, "diagnostic_only": false,
+        "kind": failure.kind, "typed": bounded(failure.typed.clone()),
+        "queries_planned": queries_planned, "queries_processed": queries_processed, "requests_emitted": requests_emitted,
+    });
+    let _ = emit(out, &record);
+    eprintln!("hr-host: voice-query: {}", bounded(failure.typed.clone()));
+    EXIT_FORMAL_FAILURE
+}
+fn offline_restrictions(config: &HostConfig, resolved: &Resolved) -> Result<(), Failure> {
+    if config.clock.start_us != 0 {
+        return Err(Failure::new("unsupported_config", "offline voice-query requires clock.start_us=0; timestamps come from a fresh real MonotonicClock"));
+    }
+    if !resolved.model_routes.is_empty() || !matches!(resolved.model, Some(ResolvedModel::Script { .. })) {
+        return Err(Failure::new("unsupported_config", "offline voice-query permits exactly one model declaration with kind=script and no model_routes; HTTP/mixed routes are refused before Host startup"));
+    }
+    if config.archive.resolved_mode() != Ok(ArchiveMode::Ephemeral) {
+        return Err(Failure::new("unsupported_config", "offline voice-query requires archive mode ephemeral with no archive.path; durable archive paths are refused"));
+    }
+    if config.checkpoint.mode != CheckpointMode::Off {
+        return Err(Failure::new("unsupported_config", "offline voice-query requires checkpoint.mode=off; durable checkpoint/recovery is not run"));
+    }
+    if config.programs.managed.is_some() {
+        return Err(Failure::new("unsupported_config", "managed Programs are refused by the one-shot operator bridge; no child processes or deployments are started"));
+    }
+    Ok(())
+}
+
+fn wait_for_one_request(host: &mut Host, clock: &MonotonicClock, script: &ScriptedTransport, before: usize, index: usize) -> Result<ModelRequest, Failure> {
+    let deadline = Instant::now() + SETTLE_TIMEOUT;
+    loop {
+        host.step(clock.now_us());
+        let requests = script.requests();
+        if requests.len() == before + 1 && host.rounds().is_empty() && host.llm_rounds().is_empty() {
+            return Ok(requests[before].clone());
+        }
+        if requests.len() > before + 1 {
+            return Err(Failure::new("unexpected_requests", format!("transport received {} requests for voice query {index}", requests.len() - before)));
+        }
+        if requests.len() == before && host.rounds().is_empty() && host.llm_rounds().is_empty() {
+            return Err(Failure::new("request_not_emitted", format!("accepted voice query {index} ended without a transport dispatch; no success synthesized")));
+        }
+        if Instant::now() >= deadline {
+            return Err(Failure::new("request_timeout", format!("voice query {index} did not settle to one actual transport request within 5s")));
+        }
+        std::thread::sleep(Duration::from_micros(100));
+    }
+}
+
+/// Find exactly one formal `voice_query` JSON value in the request; it must be
+/// a plain user input_text item at the end, as `host::llm` appends it.
+fn extract_voice_query(request: &ModelRequest) -> Result<Value, Failure> {
+    let mut found: Option<(usize, Value)> = None;
+    for (item_index, item) in request.input.iter().enumerate() {
+        let Some(parts) = item["content"].as_array() else { continue; };
+        for part in parts {
+            if part["type"] != "input_text" { continue; }
+            let Some(text) = part["text"].as_str() else { continue; };
+            let Ok(value) = serde_json::from_str::<Value>(text) else { continue; };
+            if value.get("voice_query").is_some() {
+                if found.is_some() {
+                    return Err(Failure::new("request_payload_mismatch", "actual ModelRequest carries more than one voice_query input payload"));
+                }
+                found = Some((item_index, value));
+            }
+        }
+    }
+    let Some((item_index, value)) = found else {
+        return Err(Failure::new("request_payload_mismatch", "actual ModelRequest carries no voice_query input payload"));
+    };
+    if item_index + 1 != request.input.len() {
+        return Err(Failure::new("request_payload_mismatch", "voice_query payload is not in the final input item"));
+    }
+    if request.input[item_index]["role"] != "user" {
+        return Err(Failure::new("request_payload_mismatch", "voice_query payload's final input item is not a user item"));
+    }
+    let Some(top) = value.as_object() else {
+        return Err(Failure::new("request_payload_mismatch", "voice_query payload JSON is not an object"));
+    };
+    if top.len() != 1 {
+        return Err(Failure::new("request_payload_mismatch", "voice_query payload JSON has fields besides voice_query"));
+    }
+    let Some(payload) = value.get("voice_query") else {
+        return Err(Failure::new("request_payload_mismatch", "voice_query payload is missing"));
+    };
+    Ok(payload.clone())
+}
+
+fn verify_voice_payload(payload: &Value, seq: u64, utterance_id: u64, expected_text: &str, original_bytes: usize, truncated: bool, confidence: Option<f64>, at_us: u64) -> Result<(), Failure> {
+    let Some(fields) = payload.as_object() else {
+        return Err(Failure::new("request_payload_mismatch", "voice_query payload is not an object"));
+    };
+    let expected_fields = if confidence.is_some() { 7 } else { 6 };
+    if fields.len() != expected_fields {
+        return Err(Failure::new("request_payload_mismatch", format!("voice_query payload has {} fields, expected {expected_fields}", fields.len())));
+    }
+    let field_u64 = |name: &str| payload.get(name).and_then(Value::as_u64);
+    if field_u64("utterance_id") != Some(utterance_id) {
+        return Err(Failure::new("request_payload_mismatch", "voice_query utterance_id differs from the operator query"));
+    }
+    if field_u64("seq") != Some(seq) {
+        return Err(Failure::new("request_payload_mismatch", "voice_query seq differs from the gate sequence"));
+    }
+    if field_u64("at_us") != Some(at_us) {
+        return Err(Failure::new("request_payload_mismatch", "voice_query at_us differs from the operator invocation timestamp"));
+    }
+    if field_u64("original_bytes") != Some(original_bytes as u64) {
+        return Err(Failure::new("request_payload_mismatch", "voice_query original_bytes differs from the raw transcript byte length"));
+    }
+    if payload.get("text").and_then(Value::as_str) != Some(expected_text) {
+        return Err(Failure::new("request_payload_mismatch", "voice_query text differs from the configured-bounds UTF-8 truncation of the operator transcript"));
+    }
+    if payload.get("truncated").and_then(Value::as_bool) != Some(truncated) {
+        return Err(Failure::new("request_payload_mismatch", "voice_query truncated differs from the configured max_utterance_bytes expectation"));
+    }
+    match confidence {
+        Some(expected) => {
+            if payload.get("confidence").and_then(Value::as_f64) != Some(expected) {
+                return Err(Failure::new("request_payload_mismatch", "voice_query confidence differs from the operator confidence"));
+            }
+        }
+        None => {
+            if fields.contains_key("confidence") {
+                return Err(Failure::new("request_payload_mismatch", "voice_query carries confidence although the operator gave none"));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Run one bounded, explicit trusted-local-operator-transcript session.
+pub fn run(args: &[String]) -> i32 {
+    let options = match parse(args) {
+        Ok(Some(options)) => options,
+        Ok(None) => { println!("{USAGE}"); return 0; }
+        Err(why) => { eprintln!("hr-host: voice-query: {why}\n{USAGE}"); return EXIT_USAGE; }
+    };
+    let mut out = std::io::stdout().lock();
+    let clock = Arc::new(MonotonicClock::new());
+    let text = match std::fs::read_to_string(&options.config) {
+        Ok(text) => text,
+        Err(why) => return emit_failure(&mut out, &Failure::new("config_io", format!("cannot read host config: {why}")), options.queries.len(), 0, 0),
+    };
+    let opened_at = clock.now_us();
+    let (config, resolved) = match HostConfig::check(&text, opened_at) {
+        Ok(checked) => checked,
+        Err(errors) => {
+            let typed = errors.iter().map(ToString::to_string).collect::<Vec<_>>().join("; ");
+            return emit_failure(&mut out, &Failure::new("config_invalid", typed), options.queries.len(), 0, 0);
+        }
+    };
+    if let Err(failure) = offline_restrictions(&config, &resolved) {
+        return emit_failure(&mut out, &failure, options.queries.len(), 0, 0);
+    }
+    let expected_provider = resolved.model.as_ref().and_then(|model| match model { ResolvedModel::Script { provider, .. } => Some(provider.clone()), _ => None }).unwrap_or_default();
+    let expected_model = resolved.model.as_ref().map(|model| model.model().to_owned()).unwrap_or_default();
+    let voice_channel = config.voice.channel.clone();
+    let max_utterance_bytes = config.voice.max_utterance_bytes;
+    // Validate every trusted-local gate construction before a Host exists.
+    // Malformed operator input can therefore never be reported as a request.
+    let gate = VoiceGate::local();
+    for (index, (utterance_id, transcript)) in options.queries.iter().enumerate() {
+        let seq = (index + 1) as u64;
+        if let Err(error) = gate.query(seq, *utterance_id, transcript.clone(), options.confidence, 0) {
+            return emit_failure(&mut out,
+                &Failure::new(error.code(), format!("VoiceGate::query rejected query {index} (seq {seq}, utterance {utterance_id}): {error}; no Host was constructed and no request was sent")),
+                options.queries.len(), 0, 0);
+        }
+    }
+    // Actual in-process ScriptedTransport: records real ModelRequests and sends
+    // only Completed. No model script file, HTTP, provider SDK, key or network.
+    let script = ScriptedTransport::repeating(vec![Step::Event(TransportEvent::Completed { usage: None })]);
+    let bus = EventBus::new(4096);
+    let deps = HostDeps {
+        device: Arc::new(RecordingDevice::default()),
+        output: Arc::new(NullOutput),
+        model: Some(Arc::new(script.clone()) as Arc<dyn ModelTransport + Send + Sync>),
+        bus,
+        programs: Default::default(),
+        runners: Vec::new(),
+        clock: clock.clone() as Arc<dyn Clock>,
+    };
+    let mut host = match Host::try_new(config, deps) {
+        Ok(host) => host,
+        Err(why) => return emit_failure(&mut out, &Failure::new("host_startup", why), options.queries.len(), 0, 0),
+    };
+    let mut processed = 0usize;
+    let result = (|| -> Result<Value, Failure> {
+        let now = clock.now_us();
+        let mut handles = HashMap::new();
+        for trigger in &resolved.triggers {
+            if trigger.managed {
+                return Err(Failure::new("unsupported_managed_trigger", format!("Trigger {} is managed; offline voice-query supports static Triggers only", trigger.id)));
+            }
+            let handle = host.register_planned(trigger, now).map_err(|error| Failure::new("trigger_registration_refused", format!("{}: {error}", trigger.id)))?;
+            handles.insert(trigger.id.clone(), handle);
+        }
+        // Only the operator configuration root_grants are issued, after every
+        // named Trigger exists, exactly once. No new grant is synthesized here.
+        for trigger in &resolved.triggers {
+            for grant in &trigger.grants {
+                let Some(holder) = handles.get(&grant.holder) else { return Err(Failure::new("grant_refused", format!("configuration grant holder `{}` is not registered", grant.holder))); };
+                let Some(target_handle) = handles.get(&grant.target) else { return Err(Failure::new("grant_refused", format!("configuration grant target `{}` is not registered", grant.target))); };
+                host.allow_root(*holder, *target_handle, &grant.op).map_err(|error| Failure::new("grant_refused", format!("configured grant `{}` refused: {error}", grant.op)))?;
+            }
+        }
+        let scene_deadline = Instant::now() + Duration::from_secs(5);
+        while !host.scene().observed {
+            if Instant::now() >= scene_deadline { return Err(Failure::new("scene_unobserved", "in-process recording device did not produce the startup scene within 5s; no request synthesized")); }
+            host.step(clock.now_us());
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let owner_label = host.kernel().voice_binding().and_then(|owner| handles.iter().find(|(_, handle)| **handle == owner).map(|(id, _)| id.clone()));
+        let mut accepted = 0usize;
+        let mut duplicates = 0usize;
+        for (index, (utterance_id, transcript)) in options.queries.iter().enumerate() {
+            let seq = (index + 1) as u64;
+            let at_us = clock.now_us();
+            let indication = gate.query(seq, *utterance_id, transcript.clone(), options.confidence, at_us).map_err(|error| Failure::new(error.code(), format!("VoiceGate::query rejected query {index}: {error}")))?;
+            let before_requests = script.requests().len();
+            let ack = host.voice_indication(indication, clock.now_us());
+            processed = index + 1;
+            match ack.kind {
+                VoiceAckKind::Accepted => {
+                    if ack.round.is_none() { return Err(Failure::new("voice_ack_mismatch", format!("accepted voice query {index} has no round; no request accepted"))); }
+                    let (expected_text, original_bytes, truncated) = truncate_utterance(transcript, max_utterance_bytes);
+                    let request = wait_for_one_request(&mut host, &clock, &script, before_requests, index)?;
+                    if request.provider != expected_provider || request.model != expected_model {
+                        return Err(Failure::new("request_route_mismatch", format!("actual request route `{}/{}` differs from configured script declaration `{expected_provider}/{expected_model}`", request.provider, request.model)));
+                    }
+                    let payload = extract_voice_query(&request)?;
+                    verify_voice_payload(&payload, seq, *utterance_id, &expected_text, original_bytes, truncated, options.confidence, at_us)?;
+                    if ack.seq != seq || ack.utterance_id != *utterance_id || ack.text_bytes != Some(expected_text.len()) || ack.original_bytes != Some(original_bytes) || ack.truncated != truncated {
+                        return Err(Failure::new("voice_ack_mismatch", format!("Host voice ack bounds differ from the verified request payload for query {index}")));
+                    }
+                    let owner = owner_label.clone().ok_or_else(|| Failure::new("voice_owner_missing", "accepted voice query has no live voice owner label"))?;
+                    let record = json!({
+                        "schema": SCHEMA, "event": "voice_request", "mode": MODE, "offline_scripted": true, "diagnostic_only": false,
+                        "query_index": index, "seq": seq, "utterance_id": utterance_id, "owner_trigger": owner, "channel": voice_channel,
+                        "at_us": at_us, "round": ack.round, "ack_kind": "accepted", "ack_reason": ack.reason,
+                        "original_bytes": original_bytes, "request_text_bytes": expected_text.len(), "truncated": truncated,
+                        "original_text_sha256": hex_bytes(&sha256(transcript.as_bytes())), "request_text_sha256": hex_bytes(&sha256(expected_text.as_bytes())),
+                        "confidence": options.confidence, "request_index": before_requests, "requests_so_far": before_requests + 1,
+                        "provider": request.provider, "model": request.model, "request_voice_query_count": 1,
+                        "request_transcript_verified": true, "route_verified": true,
+                    });
+                    emit(&mut out, &record).map_err(|error| Failure::new("output_io", format!("cannot write voice request record: {error}")))?;
+                    accepted += 1;
+                }
+                VoiceAckKind::Duplicate => {
+                    let after = script.requests().len();
+                    if after != before_requests {
+                        return Err(Failure::new("unexpected_requests", format!("Duplicate voice query {index} produced {} unexpected transport request(s); no fake success", after - before_requests)));
+                    }
+                    let record = json!({
+                        "schema": SCHEMA, "event": "duplicate", "mode": MODE, "offline_scripted": true, "diagnostic_only": false,
+                        "query_index": index, "seq": seq, "utterance_id": utterance_id, "owner_trigger": owner_label, "channel": voice_channel,
+                        "at_us": at_us, "ack_kind": "duplicate", "ack_reason": ack.reason, "queue_len": ack.queue_len,
+                        "requests_so_far": after, "new_requests": 0, "request_index": null,
+                    });
+                    emit(&mut out, &record).map_err(|error| Failure::new("output_io", format!("cannot write duplicate record: {error}")))?;
+                    duplicates += 1;
+                }
+                VoiceAckKind::Rejected => {
+                    let reason = ack.reason.as_deref().unwrap_or("unspecified");
+                    return Err(Failure::new("voice_rejected", format!("Host::voice_indication rejected query {index}: {reason}; no request emitted")));
+                }
+                other => {
+                    let reason = ack.reason.as_deref().unwrap_or("unspecified");
+                    return Err(Failure::new("voice_ack_not_accepted", format!("Host::voice_indication returned {other:?} ({reason}) for query {index}; only an immediately accepted query can produce the one-shot request")));
+                }
+            }
+        }
+        if !host.rounds().is_empty() || !host.llm_rounds().is_empty() {
+            return Err(Failure::new("rounds_not_settled", "voice-query rounds remained active after every request was verified; no success summary synthesized"));
+        }
+        let (rounds, requests) = host.model_counters();
+        if script.requests().len() != accepted || requests as usize != accepted || rounds as usize != accepted {
+            return Err(Failure::new("request_count_mismatch", format!("actual transport requests {}, host model requests {requests}, host model rounds {rounds}, accepted voice queries {accepted}; no fake success", script.requests().len())));
+        }
+        let owner = owner_label.ok_or_else(|| Failure::new("voice_owner_missing", "successful voice queries have no live voice owner label"))?;
+        Ok(json!({
+            "schema": SCHEMA, "event": "summary", "mode": MODE, "offline_scripted": true, "diagnostic_only": false, "status": "ok",
+            "voice_enabled": true, "voice_owner": owner, "channel": voice_channel,
+            "queries": options.queries.len(), "accepted": accepted, "duplicates": duplicates, "rejected": 0,
+            "requests": script.requests().len(), "host_model_requests": requests, "host_model_rounds": rounds,
+            "provider": expected_provider, "model": expected_model, "route_verified": true, "request_transcript_verified": true,
+            "transport": "in-process ScriptedTransport Completed only (no HTTP/network/key/tool calls)",
+            "clock": "std::time::Instant-backed MonotonicClock",
+            "at_us_semantics": "elapsed microseconds at the trusted local operator voice_indication; not microphone/hardware capture, ASR timestamp, wall-clock or pacing",
+            "asr_or_microphone": false, "transcript_printed": false,
+        }))
+    })();
+    host.shutdown();
+    match result {
+        Ok(summary) => {
+            if let Err(error) = emit(&mut out, &summary) {
+                eprintln!("hr-host: voice-query: cannot write summary: {error}");
+                return 1;
+            }
+            0
+        }
+        Err(failure) => {
+            let requests = script.requests().len();
+            emit_failure(&mut out, &failure, options.queries.len(), processed, requests)
+        }
+    }
+}

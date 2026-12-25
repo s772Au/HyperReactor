@@ -6,6 +6,7 @@
 //!
 //! ```text
 //! hr-host --config <path> [--headless|--headed] [--panel-port N] [--self-test]
+//! hr-host voice-query --config <host.json> --transcript <text> --utterance-id <ID> [...]
 //! hr-host --audit-journal-check <existing-path> [--audit-journal-max-bytes N]
 //! hr-host goals <apply|verify|status> --db <path> --operator <name> ...
 //! hr-host privacy <label-node|label-item|project-visible|show-projection> ...
@@ -29,6 +30,8 @@
 mod goals_cli;
 #[path = "../audio_request_cli.rs"]
 mod audio_request_cli;
+#[path = "../voice_query_cli.rs"]
+mod voice_query_cli;
 
 use hyperreactor_kernel::{
     Handle, Rights,
@@ -2756,6 +2759,9 @@ fn main() -> ExitCode {
     let raw: Vec<String> = std::env::args().skip(1).collect();
     if raw.first().map(String::as_str) == Some("audio-request") {
         return ExitCode::from(audio_request_cli::run(&raw[1..]) as u8);
+    }
+    if raw.first().map(String::as_str) == Some("voice-query") {
+        return ExitCode::from(voice_query_cli::run(&raw[1..]) as u8);
     }
     if raw.first().map(String::as_str) == Some("goals") {
         return ExitCode::from(goals_cli::run(&raw[1..]) as u8);
