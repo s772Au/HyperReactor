@@ -1250,6 +1250,12 @@ impl ArchiveHost {
         archive.label_item(who, node, pos, add, remove).map_err(history_error)
     }
 
+    /// PHASE49 durable evidence digest/high-water mark for item-label metadata.
+    pub fn item_label_evidence(&self) -> Result<crate::checkpoint::ItemLabelEvidence, Error> {
+        let archive = self.archive.as_ref().ok_or(Error::NoArchive)?;
+        archive.item_label_evidence().map_err(history_error)
+    }
+
     /// Durable host audit trail for explicit item-label changes.
     pub fn item_content_label_audit(&self) -> Result<Vec<history::ItemLabelAudit>, Error> {
         let archive = self.archive.as_ref().ok_or(Error::NoArchive)?;

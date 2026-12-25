@@ -2362,6 +2362,61 @@ impl Archive {
         rows.collect::<rusqlite::Result<Vec<_>>>().map_err(Into::into)
     }
 
+    /// PHASE49: compact durable evidence for the additive item-level privacy
+    /// metadata. The archive DB remains the authority; checkpoint JSON stores
+    /// only this digest/counts. `epoch` is the monotonic audit high-water mark;
+    /// a same-epoch state must match the digest exactly, while a newer epoch is
+    /// allowed (labels written after the last checkpoint are durable too).
+    pub fn item_label_evidence(&self) -> Result<crate::checkpoint::ItemLabelEvidence> {
+        let mut bytes: Vec<u8> = Vec::new();
+        let mut put = |value: &str| {
+            bytes.extend_from_slice(&(value.len() as u64).to_le_bytes());
+            bytes.extend_from_slice(value.as_bytes());
+        };
+        let mut labeled_nodes = 0u64;
+        let mut stmt = self.db.prepare("SELECT id,item_labeled,content_classes,clearance FROM checkpoints WHERE item_labeled != 0 ORDER BY id")?;
+        let mut rows = stmt.query([])?;
+        while let Some(r) = rows.next()? {
+            labeled_nodes += 1;
+            put("node");
+            for i in 0..4 { put(&r.get::<_, i64>(i)?.to_string()); }
+        }
+        let mut item_rows = 0u64;
+        let mut stmt = self.db.prepare("SELECT node,pos,content_classes FROM item_content_labels ORDER BY node,pos")?;
+        let mut rows = stmt.query([])?;
+        while let Some(r) = rows.next()? {
+            item_rows += 1;
+            put("item");
+            for i in 0..3 { put(&r.get::<_, i64>(i)?.to_string()); }
+        }
+        let mut item_audit_max = 0i64;
+        let mut stmt = self.db.prepare("SELECT id,node,pos,before_mask,added_mask,removed_mask,after_mask,actor,kind,at FROM item_content_label_audit ORDER BY id")?;
+        let mut rows = stmt.query([])?;
+        while let Some(r) = rows.next()? {
+            let id:i64 = r.get(0)?; item_audit_max = item_audit_max.max(id);
+            put("item_audit"); put(&id.to_string());
+            for i in 1..7 { put(&r.get::<_, i64>(i)?.to_string()); }
+            for i in 7..9 { put(&r.get::<_, String>(i)?); }
+            put(&r.get::<_, i64>(9)?.to_string());
+        }
+        let mut node_audit_max = 0i64;
+        let mut stmt = self.db.prepare("SELECT id,node,before_mask,added_mask,removed_mask,after_mask,actor,kind,at FROM content_label_audit ORDER BY id")?;
+        let mut rows = stmt.query([])?;
+        while let Some(r) = rows.next()? {
+            let id:i64 = r.get(0)?; node_audit_max = node_audit_max.max(id);
+            put("node_audit"); put(&id.to_string());
+            for i in 1..6 { put(&r.get::<_, i64>(i)?.to_string()); }
+            for i in 6..8 { put(&r.get::<_, String>(i)?); }
+            put(&r.get::<_, i64>(8)?.to_string());
+        }
+        let epoch = item_audit_max.max(node_audit_max) as u64;
+        let digest = crate::checkpoint::hex_bytes(&crate::native::sha256(&bytes));
+        Ok(crate::checkpoint::ItemLabelEvidence {
+            epoch, item_audit_max: item_audit_max as u64, node_audit_max: node_audit_max as u64,
+            labeled_nodes, item_rows, digest,
+        })
+    }
+
     /// Logical item labels for a node view. Fail closed when the write marker
     /// says explicit labels existed but rows are missing (for example a
     /// rolled-back database that dropped the additive table while keeping the

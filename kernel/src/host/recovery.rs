@@ -130,11 +130,13 @@ fn pending_descriptors_forced(host: &Host, forced: Option<&PendingItem>) -> Pend
     pending
 }
 
-fn archive_ref(host: &Host) -> ArchiveRef {
+fn archive_ref(host: &Host) -> Result<ArchiveRef, String> {
     let path = host.config.archive.path.as_deref().map(str::trim).filter(|p| !p.is_empty()).map(str::to_owned);
     let present = path.as_deref().is_some_and(|p| Path::new(p).exists());
     let mut head_count = 0u64;
     let mut heads = Vec::new();
+    #[cfg(feature = "sqlite")]
+    let mut item_labels = None;
     #[cfg(feature = "sqlite")]
     {
         if host.archive.is_wired() {
@@ -147,9 +149,16 @@ fn archive_ref(host: &Host) -> ArchiveRef {
     }
     #[cfg(feature = "sqlite")]
     let visible_version = if host.archive.is_wired() { host.archive.durable_node_max().unwrap_or(0) } else { 0 };
+    #[cfg(feature = "sqlite")]
+    if host.archive.is_wired() {
+        // PHASE49: durable archive rows stay in SQLite; the checkpoint stores
+        // only a digest/epoch so an older/corrupt archive lacking the additive
+        // item-label metadata cannot silently roll back item privacy state.
+        item_labels = Some(host.archive.item_label_evidence().map_err(|e| format!("checkpoint archive item-label evidence: {e:?}"))?);
+    }
     #[cfg(not(feature = "sqlite"))]
     let visible_version = 0i64;
-    ArchiveRef { path, present, visible_version, head_count, heads }
+    Ok(ArchiveRef { path, present, visible_version, head_count, heads, item_labels })
 }
 
 /// Build a complete checkpoint payload from live Host state. Definitions live in
@@ -196,7 +205,7 @@ fn build_payload_forced(host: &Host, saved_at_us: u64, revision: u64, forced: Op
     validate_p05_credentials(&harness, &host_cp)?;
     Ok(CheckpointPayload {
         schema_version: SCHEMA_VERSION, revision, saved_at_us,
-        archive: archive_ref(host),
+        archive: archive_ref(host)?,
         kernel, harness, permissions,
         macros: crate::checkpoint::MacrosCheckpoint { registry, grants, next_invocation: host.macro_runner.next_invocation() },
         host: host_cp,
@@ -243,6 +252,23 @@ fn check_archive(host: &Host, saved: &ArchiveRef) -> Result<i64, String> {
         // is restored after recipes are bound (see restore_on_start).
         host.archive.prefix(expected.node).map_err(|e| format!("checkpoint archive mismatch: Trigger slot {} generation {} saved head node {} is unavailable: {e}", expected.handle.slot, expected.handle.generation, expected.node))?;
     }
+    #[cfg(feature = "sqlite")]
+    if let Some(saved_labels) = &saved.item_labels {
+        if !host.archive.is_wired() {
+            return Err("checkpoint archive mismatch: checkpoint has item-label evidence but no archive is wired".to_owned());
+        }
+        let current = host.archive.item_label_evidence().map_err(|e| format!("checkpoint archive mismatch: item-label evidence cannot be read: {e:?}"))?;
+        if saved_labels.epoch > current.epoch {
+            return Err(format!("checkpoint archive mismatch: archive item-label epoch {} is older than checkpoint evidence {}", current.epoch, saved_labels.epoch));
+        }
+        if saved_labels.epoch == current.epoch && current != *saved_labels {
+            return Err(format!("checkpoint archive mismatch: archive item-label state at epoch {} differs from checkpoint evidence", current.epoch));
+        }
+        // A strictly newer epoch means host label operations persisted in the
+        // durable archive after the last checkpoint; archive is the authority.
+    }
+    #[cfg(not(feature = "sqlite"))]
+    let _ = &saved.item_labels;
     Ok(visible)
 }
 

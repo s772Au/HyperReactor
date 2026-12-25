@@ -286,7 +286,8 @@
 - 模型 `tg get`/`set`/`new` 永远看不见或写入宿主字段 `clearance`/`content_classes`；它们在 HostConfig 计划阶段进入 `PlannedTrigger`（`triggers[].clearance`, `triggers[].content_classes`），不进入 TriggerConfig，因此不在可编辑版本/模型配置里。`new`/`copy`/`reincarnate` 得到的子句柄默认 clearance 0/classes NONE（失败关闭），宿主可显式 set 赋权。
 - 续轮/锚定派生/预算 `rewind_gate` 裁剪新根/显式编辑/压缩保存的节点由 `History::publish`/`save_batch` 继承 parent 与 `edited_from` 工作来源链全部类别并集（clearance 取最大）；trimmed root 的 provenance 在首次保存时生效并传给同批及后续子提交，替换文本不能洗白。旧 `label` 只改 clearance/creator；类别只能宿主 `label_content` 显式重标并写审计。`project_context`/`ArchiveHost::project` 是已清理的宿主独立自包含投影（classes=0、clearance=0、parent=NULL、edited_from=source），原节点不变。
 - PHASE48 item 级首片（仅宿主 API，不暴露 tg/config）：`Archive::label_item` 显式标记 leaf 视图的逻辑 item 类别并单调抬高节点 union；`project_visible` 仅保留 label 为 allowed 子集的项并生成新公共投影节点，未标注/行缺失 fail closed；编辑/字段编辑/压缩/续轮继承 item 标签，节点级 union 与模型请求门禁不变。详见 `docs/CONTEXT-ACL.md` PHASE48 节与 `docs/ARCHIVE-HOST.md` §15.4。
-- 未闭：节点内自动混合字符串脱敏/分类器、legacy browser 正式类别配置、自动摘要、新子实例凭证隐式继承、Host checkpoint/recovery 对新增 item-label archive 表的序列化。详见 `docs/CONTEXT-ACL.md` PHASE48 节与 `docs/ARCHIVE-HOST.md` §15.4。
+- PHASE49 durable：item_content_labels/item_content_label_audit/item_labeled 保留在同一 durable archive SQLite；checkpoint JSON仅保存 ArchiveRef.item_labels 证据（epoch/counts/SHA-256 digest，不复制raw rows/audit），恢复拒绝旧epoch回滚/同epoch digest不一致，允许更新epoch；旧checkpoint缺字段兼容，缺行+marker仍failclosed。详见 `docs/ARCHIVE-HOST.md` Checkpoint boundary 与 `kernel/tests/item_label_recovery.rs`。
+- 未闭：节点内自动混合字符串脱敏/分类器、legacy browser 正式类别配置、自动摘要、新子实例凭证隐式继承。Host P08 checkpoint/recovery现以durable archive+evidence保留item标签（PHASE49）。详见 `docs/CONTEXT-ACL.md` PHASE48 节与 `docs/ARCHIVE-HOST.md` §15.4。
 
 
 ## Durable checkpoint snapshot/restore (P08)
