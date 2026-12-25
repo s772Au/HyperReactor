@@ -27,6 +27,8 @@
 
 #[path = "../goals_cli.rs"]
 mod goals_cli;
+#[path = "../audio_request_cli.rs"]
+mod audio_request_cli;
 
 use hyperreactor_kernel::{
     Handle, Rights,
@@ -107,7 +109,7 @@ const DEVICE_HELLO_SECONDS: u64 = 60;
 /// 30 seconds for that; killing it earlier would leave the browser behind.
 const DEVICE_SHUTDOWN_SECONDS: u64 = 45;
 
-const USAGE: &str = "usage: hr-host --config <path> [--headless|--headed] [--panel-port N] [--run-id ID] [--self-test]\n       hr-host --audit-journal-check <existing-path> [--audit-journal-max-bytes N]\n       hr-host audio-file <path> [--max-chunk-bytes N]\n       hr-host goals <apply|verify|status> --db <path> --operator <name> ... (see hr-host goals --help)\n       hr-host privacy label-node <existing-archive.sqlite> <node> [--add security,privacy,health] [--remove ...]\n       hr-host privacy label-item <existing-archive.sqlite> <node> <zero-based-pos> [--add ...] [--remove ...]\n       hr-host privacy project-visible <existing-archive.sqlite> <source-node> --allowed none|security,privacy,health --marker <explicit-redaction-marker>\n       hr-host privacy show-projection <existing-archive.sqlite> <projection-node> --allowed none|security,privacy,health";
+const USAGE: &str = "usage: hr-host --config <path> [--headless|--headed] [--panel-port N] [--run-id ID] [--self-test]\n       hr-host --audit-journal-check <existing-path> [--audit-journal-max-bytes N]\n       hr-host audio-file <path> [--max-chunk-bytes N]\n       hr-host audio-request --config <host.json> --wav <local.wav> --trigger <T#> --channel <channel> [--feed N] [--max-chunk-bytes N]\n       hr-host goals <apply|verify|status> --db <path> --operator <name> ... (see hr-host goals --help)\n       hr-host privacy label-node <existing-archive.sqlite> <node> [--add security,privacy,health] [--remove ...]\n       hr-host privacy label-item <existing-archive.sqlite> <node> <zero-based-pos> [--add ...] [--remove ...]\n       hr-host privacy project-visible <existing-archive.sqlite> <source-node> --allowed none|security,privacy,health --marker <explicit-redaction-marker>\n       hr-host privacy show-projection <existing-archive.sqlite> <projection-node> --allowed none|security,privacy,health";
 
 /// The command line.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -2752,6 +2754,9 @@ fn run_audio_file_diagnostic(path: &Path, max_chunk_bytes: usize) -> i32 {
 
 fn main() -> ExitCode {
     let raw: Vec<String> = std::env::args().skip(1).collect();
+    if raw.first().map(String::as_str) == Some("audio-request") {
+        return ExitCode::from(audio_request_cli::run(&raw[1..]) as u8);
+    }
     if raw.first().map(String::as_str) == Some("goals") {
         return ExitCode::from(goals_cli::run(&raw[1..]) as u8);
     }

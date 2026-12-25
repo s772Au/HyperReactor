@@ -1,6 +1,8 @@
 # `hr-host audio-file`：本地 WAV 操作者诊断入口（Phase53）
 
 `hr-host audio-file` 是正式 release `hr-host.exe` 的只读本地文件诊断子命令。它直接调用 public `hyperreactor_kernel::media::audio_stream::AudioFileStream`，真实增量读取用户给出的 WAV，并在 stdout 输出有界 JSON Lines。**它是 diagnostic decode-only：不是 ASR/转写、不是麦克风或实时硬件采集、不是 pacing/播放、不是全双工，也不是 Host/model request。** 不创建 Host、Trigger、adapter、浏览器、SQLite/archive、panel、事件 JSONL 或网络/model/provider 调用；不需要 `--config`，不使用 API key。
+> Phase125 adds a separate explicit offline one-shot **formal request** mode: `hr-host audio-request --config ... --wav ... --trigger T1 --channel ... [--feed N] [--max-chunk-bytes N]` stages each real WAV chunk and emits only after an actual Host/scripted transport `ModelRequest` carries its canonical audio URL. `audio-file` below remains diagnostic decode-only; the two modes must not be conflated. See [AUDIO-FORMAL-REQUEST.md](AUDIO-FORMAL-REQUEST.md).
+
 
 ## 调用
 ```text
