@@ -659,7 +659,16 @@ fn p02_real_periodic_max_fires_aging_warns_then_stays_silent_after_exhaustion() 
         let control = write_control(evidence, &adapter_control(evidence));
         let mock = MockModel::start(evidence, vec![vec![completed_event()]]);
         let blocks = json!([{"kind":"text","text":"P02 real process: periodic finite max_fires aging."}]);
-        let trigger = model_trigger("reactor", periodic_source(100, 250), 5, "auto", true, blocks, true, &[], &[], FAR);
+        let mut trigger = model_trigger("reactor", periodic_source(100, 250), 5, "auto", true, blocks, true, &[], &[], FAR);
+        // This case asserts a serial sequence of five aged max_fires rounds.
+        // The default periodic ceiling is four concurrent LLM rounds; under a
+        // slow or loaded start, round two may legitimately overlap round one.
+        // Follow=true then correctly aborts the stale-base loser, but that makes
+        // the number of committed/finished rounds timing-dependent. Require one
+        // in-flight round here so the five expected rounds are serialized by the
+        // Trigger contract itself. Keep all five committed/finished, zero aborted,
+        // five fired/requests and exact aging-text assertions below unchanged.
+        trigger["schedule"]["max_inflight"] = json!(1);
         let config = base_config(evidence, &mock, &control, vec![trigger], false, None);
         let mut host = process(evidence, &config, 3);
         let finished = host.wait(Duration::from_secs(30));
