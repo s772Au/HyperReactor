@@ -47,6 +47,19 @@ use std::{
 /// per stream and the host never waits.
 const MODEL_EVENTS_PER_PASS: usize = 256;
 
+/// Maximum payload bytes accepted from one transport event of a macro model
+/// step. The bound covers all event payload-bearing variants: text/reasoning
+/// deltas, function-argument call-id/name/delta/done strings, failed error text,
+/// item values, other event/data and provider usage JSON. Oversize rejects the
+/// pending step; it is never truncated into a successful result.
+pub const MODEL_EVENT_MAX_BYTES: u64 = 1024 * 1024;
+
+/// Maximum cumulative non-terminal payload bytes (text, reasoning, tool
+/// arguments, item/other structural payloads) accepted for one pending macro
+/// model child call. Crossing it cancels/drops that stream and fails the step;
+/// already collected partial text is never settled or committed.
+pub const MODEL_CALL_PAYLOAD_MAX_BYTES: u64 = 8 * 1024 * 1024;
+
 /// One character the host has bound to a macro version for a Trigger.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MacroBinding {
@@ -95,6 +108,9 @@ struct PendingModel {
     stream: Option<PendingModelStream>,
     /// Text collected from `TextDelta` events so far.
     text: String,
+    /// Payload bytes accepted for this child call so far (non-terminal events).
+    /// Bounded by MODEL_CALL_PAYLOAD_MAX_BYTES; on overflow the step fails.
+    payload_bytes: u64,
     /// The provider's own usage object from `Completed`, when delivered.
     usage: Option<Value>,
 }
@@ -1825,6 +1841,51 @@ fn admit_pending_model(
     true
 }
 
+
+struct PayloadByteCounter { bytes: u64, limit: u64, exceeded: bool }
+impl std::io::Write for PayloadByteCounter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let next = self.bytes.saturating_add(buf.len() as u64);
+        if next > self.limit { self.exceeded = true; return Err(std::io::Error::other("macro model payload byte limit")); }
+        self.bytes = next;
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> { Ok(()) }
+}
+
+/// Serialized JSON byte length of one payload value, stopping as soon as the
+/// limit is exceeded and never allocating a second serialized copy.
+fn json_payload_bytes(value: &Value, limit: u64) -> Option<u64> {
+    let mut counter = PayloadByteCounter { bytes: 0, limit, exceeded: false };
+    match serde_json::to_writer(&mut counter, value) { Ok(()) => Some(counter.bytes), Err(_) => None }
+}
+
+/// Size one transport event payload in bytes. Strings use UTF-8 byte length
+/// (multibyte characters count their actual bytes, never chars/truncation).
+/// Returns None when any payload field makes this single event exceed limit.
+fn event_payload_bytes(event: &TransportEvent, limit: u64) -> Option<u64> {
+    let string_bytes = |text: &str| text.len() as u64;
+    let combined = |parts: &[u64]| -> Option<u64> {
+        let total = parts.iter().fold(0u64, |sum, part| sum.saturating_add(*part));
+        (total <= limit).then_some(total)
+    };
+    match event {
+        TransportEvent::TextDelta(text) | TransportEvent::ReasoningDelta(text) => combined(&[string_bytes(text)]),
+        TransportEvent::FunctionArgsDelta { call_id, delta } => combined(&[string_bytes(call_id), string_bytes(delta)]),
+        TransportEvent::FunctionArgsDone { call_id, name, arguments } => combined(&[string_bytes(call_id), string_bytes(name), string_bytes(arguments)]),
+        TransportEvent::ItemAdded(value) | TransportEvent::ItemDone(value) => json_payload_bytes(value, limit),
+        TransportEvent::Completed { usage: Some(usage) } => json_payload_bytes(usage, limit),
+        TransportEvent::Completed { usage: None } | TransportEvent::Cancelled => Some(0),
+        TransportEvent::Failed { error } => combined(&[string_bytes(error)]),
+        TransportEvent::Other { event, data } => {
+            let name = string_bytes(event);
+            if name > limit { return None; }
+            let data = json_payload_bytes(data, limit)?;
+            combined(&[name, data])
+        }
+    }
+}
+
 /// Drain and settle the pending model steps of one macro invocation without
 /// ever waiting for the transport. Every pending stream gets its own
 /// `MODEL_EVENTS_PER_PASS` allowance in this pass, so one invocation can drain
@@ -1923,34 +1984,8 @@ fn poll_pending_models(
                 if event.is_ok() {
                     stream.backlog.fetch_sub(1, Ordering::SeqCst);
                 }
-                match event {
-                    Ok(TransportEvent::TextDelta(delta)) => {
-                        model.text.push_str(&delta);
-                        drained += 1;
-                    }
-                    Ok(TransportEvent::ReasoningDelta(_)) => {
-                        drained += 1;
-                    }
-                    Ok(TransportEvent::Completed { usage }) => {
-                        model.usage = usage;
-                        result = Some(Ok(Value::String(std::mem::take(&mut model.text))));
-                        break;
-                    }
-                    Ok(TransportEvent::Failed { error }) => {
-                        result = Some(Err(StepError::Failed {
-                            detail: format!("the model step failed: {error}"),
-                        }));
-                        break;
-                    }
-                    Ok(TransportEvent::Cancelled) => {
-                        result = Some(Err(StepError::Uncertain {
-                            detail: "the model step was cancelled".to_owned(),
-                        }));
-                        break;
-                    }
-                    Ok(_) => {
-                        drained += 1;
-                    }
+                let event = match event {
+                    Ok(event) => event,
                     // The sender could enqueue its terminal event and close
                     // just after Empty. Only Disconnected proves the queue
                     // is empty and no more events can arrive.
@@ -1960,6 +1995,65 @@ fn poll_pending_models(
                             detail: "the model step stream closed without a terminal event".to_owned(),
                         }));
                         break;
+                    }
+                };
+                // Enforce the single-event cap before retaining/copying any
+                // payload. An oversize event is a typed step failure, never
+                // truncated into text and never terminal success. Dropping
+                // the receiver/cancelling the token below abandons later events.
+                let Some(payload_bytes) = event_payload_bytes(&event, MODEL_EVENT_MAX_BYTES) else {
+                    model.text.clear();
+                    result = Some(Err(StepError::Failed {
+                        detail: format!("the model step response exceeded the per-event payload byte limit ({MODEL_EVENT_MAX_BYTES} bytes)"),
+                    }));
+                    break;
+                };
+                // Bound the cumulative payload across this one child model call.
+                // Count ignored tool/reasoning/item/other payloads too, so they
+                // cannot bypass the memory bound; terminal usage/error text is
+                // checked by the per-event cap above and not accumulated as text.
+                if !event.is_terminal() {
+                    let cumulative = model.payload_bytes.saturating_add(payload_bytes);
+                    if cumulative > MODEL_CALL_PAYLOAD_MAX_BYTES {
+                        model.text.clear();
+                        result = Some(Err(StepError::Failed {
+                            detail: format!("the model step response exceeded the cumulative payload byte limit ({MODEL_CALL_PAYLOAD_MAX_BYTES} bytes)"),
+                        }));
+                        break;
+                    }
+                    model.payload_bytes = cumulative;
+                }
+                match event {
+                    TransportEvent::TextDelta(delta) => {
+                        model.text.push_str(&delta);
+                        drained += 1;
+                    }
+                    TransportEvent::ReasoningDelta(_) => {
+                        drained += 1;
+                    }
+                    TransportEvent::Completed { usage } => {
+                        model.usage = usage;
+                        result = Some(Ok(Value::String(std::mem::take(&mut model.text))));
+                        break;
+                    }
+                    TransportEvent::Failed { error } => {
+                        result = Some(Err(StepError::Failed {
+                            detail: format!("the model step failed: {error}"),
+                        }));
+                        break;
+                    }
+                    TransportEvent::Cancelled => {
+                        result = Some(Err(StepError::Uncertain {
+                            detail: "the model step was cancelled".to_owned(),
+                        }));
+                        break;
+                    }
+                    TransportEvent::ItemAdded(_)
+                    | TransportEvent::ItemDone(_)
+                    | TransportEvent::FunctionArgsDelta { .. }
+                    | TransportEvent::FunctionArgsDone { .. }
+                    | TransportEvent::Other { .. } => {
+                        drained += 1;
                     }
                 }
             }
@@ -3226,6 +3320,7 @@ impl StepHost for MacroStepHost<'_> {
             launch: Some(Box::new(ModelLaunch { http, event })),
             stream: None,
             text: String::new(),
+            payload_bytes: 0,
             usage: None,
         };
         // Granular write-ahead: persist the macro model-step descriptor and

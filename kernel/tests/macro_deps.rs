@@ -15,6 +15,7 @@ use hyperreactor_kernel::{
     entries::Access,
     host::{
         Host, HostDeps, ManualClock,
+        macro_host::{MODEL_CALL_PAYLOAD_MAX_BYTES, MODEL_EVENT_MAX_BYTES},
         config::{AdmissionConfig, HostConfig, SymbolConfig as HCfgSymbol},
         program::{Body, EntrySpec, ProgramCtx, ProgramRegistry, ProgramSpec},
         testing::{ActScript, RecordingDevice, RecordingOutput, scene},
@@ -2533,4 +2534,138 @@ fn check_shared_rpm(hard_rpm: usize) {
     assert_eq!(finished.data["steps"][0]["step_ticket"], 1);
     finish_caller(&mut rig, caller);
     assert_eq!(rig.requests().len(), 3, "exactly one macro model request was sent");
+}
+
+// ---------- Round121 PHASE53: macro child model transport payload bounds ----------
+fn start_bounded_model_macro(id: &str) -> (Rig, usize, EventSink, CancelToken) {
+    let (mut rig, _t2) = standard_rig(registry(Arc::new(Mutex::new(Vec::new())), None));
+    define_model_macro(&mut rig, id, "A", 30_000);
+    let caller = invoke_symbol(&mut rig, "A");
+    assert!(rig.until(|rig| rig.events("macro.model.request").len() == 1 && rig.requests().len() == 3), "macro model request started: {:?}", rig.refused());
+    let sink = rig.transport.sink(2);
+    let token = rig.transport.cancel(2);
+    (rig, caller, sink, token)
+}
+
+fn assert_bounded_macro_failed(rig: &mut Rig, caller: usize, sink: &EventSink, token: &CancelToken, detail: &str) {
+    assert_eq!(rig.host.next_wake_us(), Some(rig.now + 1), "wake for queued over-bound events must not be lost");
+    let one = Instant::now();
+    rig.step();
+    assert!(one.elapsed() < Duration::from_millis(500), "over-bound drain must fail without waiting for more transport events");
+    assert!(rig.until(|rig| rig.events("macro.finished").len() == 1), "over-bound macro settles: {:?}", rig.refused());
+    let finished = rig.events("macro.finished");
+    let failure = &finished[0];
+    assert_eq!(failure.data["kind"], "failed", "typed failed outcome, never truncated success: {}", failure.data);
+    assert!(failure.data["value"].is_null(), "no partial/oversize text is returned or committed as value: {}", failure.data);
+    let steps = failure.data["steps"].to_string();
+    assert!(steps.contains(detail), "fixed typed failure detail {detail:?} expected in steps: {steps}");
+    assert!(failure.data.to_string().len() < 4096, "failure event uses fixed detail, not echoed huge payload");
+    assert!(token.is_cancelled(), "over-bound stream cancels its transport token");
+    assert_eq!(rig.host.macro_model_requests(), 1, "one child model request, no retry");
+    assert_eq!(rig.requests().len(), 3, "no replacement request after failure");
+    let _ = sink.send(done());
+    rig.step(); rig.step();
+    assert_eq!(rig.events("macro.finished").len(), 1, "late events after receiver disposal cannot revive or duplicate macro");
+    finish_caller(rig, caller);
+    assert_eq!(rig.requests().len(), 3, "settled failure never retries");
+}
+
+#[test]
+fn macro_model_payload_bounds_accept_normal_multibyte_event_and_exact_cumulative_text_boundary() {
+    let (mut rig, caller, sink, token) = start_bounded_model_macro("bounds-multibyte");
+    let prefix_len = MODEL_EVENT_MAX_BYTES as usize - 2;
+    let mut boundary = "a".repeat(prefix_len);
+    boundary.push('é'); // two UTF-8 bytes: total length exactly MODEL_EVENT_MAX_BYTES
+    assert_eq!(boundary.len() as u64, MODEL_EVENT_MAX_BYTES);
+    assert!(boundary.is_char_boundary(prefix_len));
+    assert!(sink.send(TransportEvent::TextDelta(boundary.clone())));
+    assert!(sink.send(done()));
+    assert_eq!(rig.host.next_wake_us(), Some(rig.now + 1));
+    assert!(rig.until(|rig| rig.events("macro.finished").len() == 1), "normal boundary response settles");
+    let success = rig.events("macro.finished");
+    let answer = &success[0];
+    assert_eq!(answer.data["kind"], "returned", "{}", answer.data);
+    let value = answer.data["value"].as_str().expect("returned text");
+    assert_eq!(value.len() as u64, MODEL_EVENT_MAX_BYTES, "exactly capped multibyte delta retained, not truncated");
+    assert!(value.ends_with('é') && value == boundary, "UTF-8 scalar stays intact at byte boundary");
+    assert!(!token.is_cancelled(), "accepted boundary does not cancel stream");
+    assert_eq!(rig.events("macro.model.request").len(), 1);
+    finish_caller(&mut rig, caller);
+    drop(rig);
+
+    // Many text deltas filling exactly the per-call cumulative cap still complete normally.
+    let (mut rig, caller, sink, _token) = start_bounded_model_macro("bounds-cumulative-exact");
+    let chunk = MODEL_EVENT_MAX_BYTES as usize;
+    let count = (MODEL_CALL_PAYLOAD_MAX_BYTES as usize) / chunk;
+    assert_eq!(count * chunk, MODEL_CALL_PAYLOAD_MAX_BYTES as usize);
+    for _ in 0..count { assert!(sink.send(TransportEvent::TextDelta("b".repeat(chunk)))); }
+    assert!(sink.send(done()));
+    assert!(rig.until(|rig| rig.events("macro.finished").len() == 1), "exact cumulative boundary is valid and completes");
+    let success = rig.events("macro.finished");
+    let answer = &success[0];
+    assert_eq!(answer.data["kind"], "returned", "{}", answer.data);
+    let value = answer.data["value"].as_str().expect("returned text");
+    assert_eq!(value.len() as u64, MODEL_CALL_PAYLOAD_MAX_BYTES, "all accepted deltas retained for exact-boundary success");
+    assert!(value.bytes().all(|b| b == b'b'));
+    finish_caller(&mut rig, caller);
+}
+
+#[test]
+fn macro_model_payload_bounds_single_oversize_text_tool_reasoning_and_usage_fail_closed() {
+    let over = MODEL_EVENT_MAX_BYTES as usize + 1;
+    let per_event = format!("exceeded the per-event payload byte limit ({} bytes)", MODEL_EVENT_MAX_BYTES);
+    // TextDelta: previously accepted prefix stays partial and is cleared/never returned.
+    let (mut rig, caller, sink, token) = start_bounded_model_macro("bounds-oversize-text");
+    assert!(sink.send(TransportEvent::TextDelta("PARTIAL-PREFIX-MUST-NOT-COMMIT".to_owned())));
+    assert!(sink.send(TransportEvent::TextDelta("x".repeat(over))));
+    assert!(sink.send(done()));
+    assert_bounded_macro_failed(&mut rig, caller, &sink, &token, &per_event);
+    assert_eq!(&rig.events("macro.finished")[0].data["kind"], "failed");
+    assert!(!rig.events("macro.finished")[0].data.to_string().contains("PARTIAL-PREFIX"));
+    drop(rig);
+    // ReasoningDelta is ignored content-wise but is still a payload event subject to the cap.
+    let (mut rig, caller, sink, token) = start_bounded_model_macro("bounds-oversize-reasoning");
+    assert!(sink.send(TransportEvent::ReasoningDelta("r".repeat(over))));
+    assert!(sink.send(done()));
+    assert_bounded_macro_failed(&mut rig, caller, &sink, &token, &per_event);
+    drop(rig);
+    // Tool argument strings (call-id/name/arguments collectively) are bounded too.
+    let (mut rig, caller, sink, token) = start_bounded_model_macro("bounds-oversize-tool-args");
+    assert!(sink.send(TransportEvent::FunctionArgsDelta { call_id: "call-1".to_owned(), delta: "t".repeat(over) }));
+    assert!(sink.send(TransportEvent::FunctionArgsDone { call_id: "call-1".to_owned(), name: "click".to_owned(), arguments: "t".repeat(over) }));
+    assert!(sink.send(done()));
+    assert_bounded_macro_failed(&mut rig, caller, &sink, &token, &per_event);
+    drop(rig);
+    // Terminal Completed usage JSON is bounded before model.usage can retain it.
+    let (mut rig, caller, sink, token) = start_bounded_model_macro("bounds-oversize-usage");
+    assert!(sink.send(TransportEvent::TextDelta("ok-before-oversize-usage".to_owned())));
+    assert!(sink.send(TransportEvent::Completed { usage: Some(json!({"opaque": "u".repeat(over)})) }));
+    assert_bounded_macro_failed(&mut rig, caller, &sink, &token, &per_event);
+    assert_eq!(&rig.events("macro.finished")[0].data["kind"], "failed");
+    assert!(!rig.events("macro.finished")[0].data.to_string().contains("ok-before-oversize-usage"));
+}
+
+#[test]
+fn macro_model_payload_bounds_many_deltas_crossing_cumulative_text_and_tool_limits_fail_closed() {
+    let cumulative = format!("exceeded the cumulative payload byte limit ({} bytes)", MODEL_CALL_PAYLOAD_MAX_BYTES);
+    let chunk = MODEL_EVENT_MAX_BYTES as usize;
+    let count = (MODEL_CALL_PAYLOAD_MAX_BYTES as usize) / chunk;
+    // Many TextDelta events individually valid and exactly filling the call cap:
+    // the next valid one-byte delta crosses the cumulative bound and fails.
+    let (mut rig, caller, sink, token) = start_bounded_model_macro("bounds-cross-text");
+    for _ in 0..count { assert!(sink.send(TransportEvent::TextDelta("a".repeat(chunk)))); }
+    assert_eq!(sink.backlog().load(std::sync::atomic::Ordering::SeqCst) as u64, MODEL_CALL_PAYLOAD_MAX_BYTES / MODEL_EVENT_MAX_BYTES);
+    assert!(sink.send(TransportEvent::TextDelta("Z".to_owned())));
+    assert!(sink.send(done()));
+    assert_bounded_macro_failed(&mut rig, caller, &sink, &token, &cumulative);
+    drop(rig);
+    // Many ignored tool-argument deltas are still accounted against the same
+    // per-child-call cumulative payload bound; crossing fails closed.
+    let (mut rig, caller, sink, token) = start_bounded_model_macro("bounds-cross-tool-args");
+    let tool_chunk = 256 * 1024usize;
+    let events = (MODEL_CALL_PAYLOAD_MAX_BYTES as usize / tool_chunk) + 2;
+    for _ in 0..events { assert!(sink.send(TransportEvent::FunctionArgsDelta { call_id: "c".to_owned(), delta: "t".repeat(tool_chunk) })); }
+    assert!(sink.send(TransportEvent::FunctionArgsDone { call_id: "c".to_owned(), name: "click".to_owned(), arguments: "{}".to_owned() }));
+    assert!(sink.send(done()));
+    assert_bounded_macro_failed(&mut rig, caller, &sink, &token, &cumulative);
 }

@@ -11,6 +11,7 @@
 pub mod assembly;
 pub mod audit_index;
 pub mod audit_journal;
+pub mod goals;
 pub mod change_watch;
 pub mod config;
 pub mod device_bridge;
