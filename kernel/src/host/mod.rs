@@ -810,6 +810,8 @@ pub struct Host {
     last_step_now: Option<u64>,
     /// Whether the current step is a same-instant retry of the previous one.
     retry_same_instant: bool,
+    /// Lowerable but hard-capped wall budget for Round117 fresh-reply readiness.
+    preroll_reply_readiness_budget: Duration,
     /// Program rounds queued in a lane, as `(program, round, event, function)`.
     queued: Vec<(u64, RoundId, u64, String)>,
     /// Invocations a full lane refused, as `(invocation, round, attempts, next
@@ -1188,6 +1190,7 @@ impl Host {
             now: 0,
             last_step_now: None,
             retry_same_instant: false,
+            preroll_reply_readiness_budget: crate::host::preroll::REPLY_READINESS_WALL_BUDGET,
             queued: Vec::new(),
             retry: Vec::new(),
             deferred: Vec::new(),
@@ -1523,6 +1526,15 @@ impl Host {
 
     pub fn preroll_mut(&mut self) -> &mut PreRoll {
         &mut self.preroll
+    }
+
+    /// Operator/test tuning for the bounded fresh-reply readiness wait: lower
+    /// or restore it in microseconds, never above the hard 250 ms constant. A
+    /// zero budget disables waiting; expired waits fail closed with diagnostics
+    /// and keep the encode asynchronous. This does not change tiny/frame rules.
+    pub fn set_preroll_reply_readiness_budget_us(&mut self, budget_us: u64) {
+        self.preroll_reply_readiness_budget = Duration::from_micros(budget_us)
+            .min(crate::host::preroll::REPLY_READINESS_WALL_BUDGET);
     }
 
     /// The latest frame the host published to program threads.
@@ -4017,6 +4029,50 @@ impl Host {
         started
     }
 
+    /// Round117 bounded reply-readiness wait. The caller already ingested a
+    /// fresh reply and submitted its settled window, or is at the due instant
+    /// with an older reply-driven encode still overdue. Tiny jobs keep their
+    /// old deterministic fast-finish path; ordinary (e.g. 640x360 raw /
+    /// 1280x720 raw+flow) jobs wait only when their OWN Trigger is in `due`
+    /// (the exact startable due handles) and their block deadline is due now.
+    /// An unrelated slow/large job never blocks a fast due. No spin: the host
+    /// blocks on its existing StopHandle notification, which encoder workers
+    /// wake when a batch finishes (`StopHandle::wake`), with a single wall
+    /// timeout bounded by the budget; Stop/voice-stop also signals that wait.
+    /// On expiry pending waited keys are abandoned once with explicit
+    /// fail-closed diagnostics; workers continue asynchronously for later.
+    fn wait_for_preroll_readiness(&mut self, now: u64, wait_tiny: bool, wait_due_reply: bool, due: &[Handle]) -> bool {
+        if !wait_tiny && !wait_due_reply { return false; }
+        let budget = self.preroll_reply_readiness_budget;
+        let started = Instant::now();
+        loop {
+            // Read before collecting: a worker finishing between the read and
+            // the blocking wait bumps the generation, so the wait cannot be lost.
+            let seen = self.stop.generation();
+            let mut preroll = std::mem::take(&mut self.preroll);
+            preroll.collect_finished(self, now);
+            self.preroll = preroll;
+            let tiny_pending = wait_tiny && self.preroll.pending_tiny_wait() > 0;
+            let reply_pending = wait_due_reply && self.preroll.due_reply_inflight(now, due) > 0;
+            if !tiny_pending && !reply_pending { break; }
+            let stop_requested = self.stop.is_stopped() || self.estopped.is_some() || self.voice_stop_pending();
+            let elapsed = started.elapsed();
+            if stop_requested || elapsed >= budget {
+                let why = if stop_requested { "interrupted by stop" } else { "bounded wall deadline expired" };
+                let mut preroll = std::mem::take(&mut self.preroll);
+                let _abandoned = preroll.abandon_readiness_wait(self, now, tiny_pending, reply_pending, due, budget, why);
+                self.preroll = preroll;
+                if self.stop.is_stopped() && self.estopped.is_none() { self.estop("stop handle"); }
+                return self.estopped.is_some();
+            }
+            // Real blocking wait on the host's notification object (Windows
+            // waitable or portable condvar), NOT a busy spin. The worker's
+            // existing batch-finish wake, a manual wake, or Stop ends it early.
+            self.stop.wait(Some(budget.saturating_sub(elapsed)), seen);
+        }
+        false
+    }
+
     fn step_inner(&mut self, now: u64) -> usize {
         let repeated_now = self.last_step_now == Some(now);
         self.last_step_now = Some(now);
@@ -4076,23 +4132,29 @@ impl Host {
             preroll.collect_finished(self, now);
             // The device drain above may have just settled the last capture
             // ticket of a timed window at this same instant. Submit that ready
-            // window here so a tiny encode can become prepared before the
-            // scheduler assembles a due round. Otherwise the round is built
-            // missing first and drive()/poll() emits FrameSelected only after
-            // the request degraded. Only a freshly ingested reply-driven block
-            // enters this path, and only its tiny encoder jobs are awaited.
-            if preroll.last_ingest_us() == Some(now) {
+            // window here so its encode can become prepared before the
+            // scheduler assembles a due round. Tiny jobs preserve their legacy
+            // deterministic fast finish. Ordinary reply-driven jobs (Round117)
+            // are awaited only when their deadline is due now and a round can
+            // start, only within the bounded wall deadline, and fail closed
+            // with diagnostics on expiry/stop (see wait_for_preroll_readiness).
+            let fresh_reply = preroll.last_ingest_us() == Some(now);
+            if fresh_reply {
                 preroll.submit_settled_blocks(self, now);
                 preroll.collect_finished(self, now);
-                while preroll.tiny_inflight() > 0 {
-                    preroll.collect_finished(self, now);
-                    if preroll.tiny_inflight() == 0 {
-                        break;
-                    }
-                    std::hint::spin_loop();
-                }
             }
+            let wait_tiny = fresh_reply && preroll.pending_tiny_wait() > 0;
             self.preroll = preroll;
+            let due_triggers = self.startable_due_handles(now, &[]);
+            let wait_due_reply = self.preroll.due_reply_inflight(now, &due_triggers) > 0;
+            if self.wait_for_preroll_readiness(now, wait_tiny, wait_due_reply, &due_triggers) {
+                // Stop arrived while the bounded wait was in progress: latch it
+                // now and take the same settle-only exit as the entry Stop path.
+                self.poll_device(now);
+                self.deferred.clear();
+                self.drive(now);
+                return 0;
+            }
         }
         // Change-driven local captures may have finished in poll_device above.
         // Deliver one merged FrameChange summary per subscriber through the
@@ -4599,34 +4661,29 @@ impl Host {
     /// bounded candidate cold-start grace are skipped: they are due yet
     /// deliberately not consumed, so neither the step loop nor next_wake_us
     /// may spin on them.
-    fn has_startable_due_item_skipping(&self, now: u64, skipped: &[Handle]) -> bool {
-        if self.estopped.is_some() {
-            return false;
-        }
+    /// Handles whose item is due and startable now (same admission/deferred
+    /// rules as the scheduler pass). Round117 uses this exact set to decide
+    /// which reply-driven preroll blocks are real dependencies of due rounds.
+    fn startable_due_handles(&self, now: u64, skipped: &[Handle]) -> Vec<Handle> {
+        let mut due = Vec::new();
+        if self.estopped.is_some() { return due; }
         let kernel = self.harness.kernel();
-        if now < kernel.clock {
-            // Time never runs backwards: the scheduler refuses the whole pass.
-            return false;
-        }
+        if now < kernel.clock { return due; }
         let release_epoch = kernel.admission_release_epoch();
         for (index, slot) in kernel.slots.iter().enumerate() {
-            let handle = Handle {
-                kernel: kernel.id,
-                slot: index,
-                generation: slot.generation,
-            };
-            if skipped.contains(&handle) {
-                continue;
-            }
+            let handle = Handle { kernel: kernel.id, slot: index, generation: slot.generation };
+            if skipped.contains(&handle) { continue; }
             if self.startable_now(slot, handle, now)
-                && !self.deferred.iter().any(|wait| {
-                    wait.handle == handle && self.wait_holds(wait, now, release_epoch)
-                })
+                && !self.deferred.iter().any(|wait| wait.handle == handle && self.wait_holds(wait, now, release_epoch))
             {
-                return true;
+                due.push(handle);
             }
         }
-        false
+        due
+    }
+
+    fn has_startable_due_item_skipping(&self, now: u64, skipped: &[Handle]) -> bool {
+        !self.startable_due_handles(now, skipped).is_empty()
     }
 
     /// Everything a step does after the scheduler produced its turns.
@@ -4776,32 +4833,17 @@ impl Host {
         if !settle_only {
             self.pump_change_watch(now);
         }
-        // A tiny submitted block (pixel-format work <= TINY_ENCODE_UNITS, e.g.
-        // raw+flow at 64x48) is completed before this same-instant reply step
-        // returns: the persistent pool was warmed when the final capture
-        // ticket was issued, and the host collects result-only until its tiny
-        // job is done. This is deterministic even when the OS schedules a
-        // fresh worker late (the former fixed 350us spin was not). Only tiny
-        // jobs wait; pending captures and slow/large encodes do not enter this
-        // path and stay asynchronous. Same-instant reply-driven blocks only:
-        // config-change replays from old timeline frames keep their old timing.
-        if self.retry_same_instant
-            && self.preroll.last_ingest_us() == Some(now)
-            && self.preroll.tiny_inflight() > 0
-        {
-            // Spin without yielding the host thread away under load: the
-            // encoder worker runs on its own pool thread (the OS preempts a
-            // spinner on a single core), and the host collects the moment it
-            // finishes. yield_now here let loaded shared-machine threads run
-            // for milliseconds and inflated the first-round tail.
-            while self.preroll.tiny_inflight() > 0 {
-                let mut preroll = std::mem::take(&mut self.preroll);
-                preroll.collect_finished(self, now);
-                self.preroll = preroll;
-                if self.preroll.tiny_inflight() == 0 { break; }
-                std::hint::spin_loop();
-            }
-        }
+        // Same-instant reply-driven jobs that reached this tail already get
+        // their bounded finish chance here too. Tiny blocks preserve the legacy
+        // deterministic same-step path. Ordinary blocks (Round117) are awaited
+        // only if overdue and a startable round exists, only to the fixed wall
+        // deadline, with Stop checks and fail-closed diagnostics. Config-change
+        // replays from old timeline frames are excluded by last_ingest_us.
+        let retry_fresh = self.retry_same_instant && self.preroll.last_ingest_us() == Some(now);
+        let wait_tiny = retry_fresh && self.preroll.pending_tiny_wait() > 0;
+        let due_triggers = self.startable_due_handles(now, &[]);
+        let wait_due_reply = retry_fresh && self.preroll.due_reply_inflight(now, &due_triggers) > 0;
+        self.wait_for_preroll_readiness(now, wait_tiny, wait_due_reply, &due_triggers);
         // The device pump polls only while something is in flight.
         self.pump
             .set_active(!settle_only && (self.bridge.outstanding() > 0 || self.preroll.planned() > 0));

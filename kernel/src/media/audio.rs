@@ -1,18 +1,41 @@
-//! Bounded real-file PCM/WAVE producer for the formal `PreparedSample::Audio` path.
+//! Bounded real-file WAVE producer for the formal `PreparedSample::Audio` path.
 //!
 //! Scope is deliberately narrow: a trusted local embedder reads a RIFF/WAVE
-//! PCM file, this module validates and decodes it, and returns a canonical
-//! 16-bit PCM WAVE data URL attached to an ordinary `PreparedBlock`. The block
-//! enters a live round only through `Host::stage_captured_audio` (same
+//! file through a bounded producer, this module validates and decodes it to a
+//! canonical signed-16 PCM WAVE data URL attached to a `PreparedBlock`. The
+//! block enters a live round only through `Host::stage_captured_audio` (same
 //! generation/Handle/configuration-version visibility as every other staged
-//! input). There is no microphone capture, resampling, speech recognition,
-//! full-duplex session, or claim that a file is live voice.
+//! input). There is no microphone capture, live pacing, ASR or full duplex.
 //!
-//! Canonicalization is deterministic and lossy only when the source is wider
-//! than 16 bits: 24/32-bit signed PCM keeps its most-significant 16 bits;
-//! unsigned 8-bit PCM maps 128 to zero and expands to 16 bits. Sample rate,
-//! channel count and interleaved frame order are preserved. No clipping or
-//! resampling is performed.
+//! Supported input encodings:
+//! - PCM: classic format tag 1 or WAVE_FORMAT_EXTENSIBLE with the PCM GUID;
+//!   unsigned 8-bit or signed little-endian 16/24/32-bit samples. Extensible
+//!   valid-bit counts must be 1..=container bits and stored valid bits are
+//!   left-justified as the extensible PCM convention requires. **Fail-closed
+//!   padding:** when valid_bits < container bits, every unused raw low padding
+//!   bit must be zero; any nonzero padding returns typed
+//!   `NonZeroPcmPadding { sample_index, container_bits, valid_bits, raw_bits }`.
+//!   Conversion masks unused low bits before applying the unsigned-8-bit
+//!   `(masked - 128) << 8` bias or signed 16/24/32 narrowing. It never carries
+//!   padding garbage into canonical samples. Classic PCM has valid==container
+//!   so its padding mask is zero. Canonicalization keeps the top 16 valid
+//!   container bits: 16-bit PCM with 16 valid bits is exact; wider or fewer
+//!   valid bits are narrowed to their most-significant16. No resampling/gain/clip.
+//! - IEEE binary32 little-endian: classic tag 3 or extensible IEEE_FLOAT GUID,
+//!   32 container bits, valid bits exactly 32. EVERY sample must be finite and
+//!   inside the normalized closed range [-1, 1]. NaN, either infinity and finite
+//!   out-of-range values are typed errors, never silently clipped or zeroed.
+//!   Conversion is deterministic and necessarily lossy: for s >= 0,
+//!   `round(s * 32767)`; for s < 0, `round(s * 32768)`; Rust `f32::round` ties
+//!   away from zero; negative zero maps to 0. Thus +1 maps to +32767 and -1 to
+//!   -32768. The canonical output is ordinary PCM16 RIFF/WAVE (tag 1), losing
+//!   float precision and clipping behaviour present in the original file.
+//!
+//! Raw input (MAX_AUDIO_FILE_BYTES) and decoded PCM16 bytes
+//! (MAX_CAPTURE_PCM_BYTES) are independently capped at 16 MiB in every public
+//! decode/capture entry. These encodings remain file input, not a microphone,
+//! ASR, or evidence of what a real provider accepts.
+
 use std::fmt;
 use std::fs::File;
 use std::io::Read;
@@ -26,18 +49,41 @@ pub const MAX_AUDIO_FILE_BYTES: usize = 16 * 1024 * 1024;
 pub const MAX_CAPTURE_PCM_BYTES: usize = 16 * 1024 * 1024;
 /// Supported PCM containers: 8 unsigned, 16/24/32 signed little-endian.
 pub const MAX_AUDIO_CHANNELS: u16 = 8;
+/// Classic WAVE format tags understood by this bounded decoder.
+pub const WAVE_FORMAT_PCM: u16 = 1;
+pub const WAVE_FORMAT_IEEE_FLOAT: u16 = 3;
+pub const WAVE_FORMAT_EXTENSIBLE: u16 = 0xFFFE;
+/// `KSDATAFORMAT_SUBTYPE_PCM` in GUID little-endian wire layout.
+pub const KSDATAFORMAT_SUBTYPE_PCM: [u8; 16] = [
+    0x01, 0, 0, 0, 0, 0, 0x10, 0, 0x80, 0, 0, 0xaa, 0, 0x38, 0x9b, 0x71,
+];
+/// `KSDATAFORMAT_SUBTYPE_IEEE_FLOAT` in GUID little-endian wire layout.
+pub const KSDATAFORMAT_SUBTYPE_IEEE_FLOAT: [u8; 16] = [
+    0x03, 0, 0, 0, 0, 0, 0x10, 0, 0x80, 0, 0, 0xaa, 0, 0x38, 0x9b, 0x71,
+];
 /// Audio is a local staged input, not a background polling producer.
 pub const AUDIO_WAV_DATA_URL_PREFIX: &str = "data:audio/wav;base64,";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AudioInputError {
     Io(String),
-    FileTooLarge { bytes: u64, limit: usize },
-    DecodedPcmTooLarge { bytes: usize, limit: usize },
+    FileTooLarge {
+        bytes: u64,
+        limit: usize,
+    },
+    DecodedPcmTooLarge {
+        bytes: usize,
+        limit: usize,
+    },
     TooShort,
     NotRiffWave,
-    RiffSizeMismatch { declared: u64, actual: u64 },
-    TruncatedChunk { id: [u8; 4] },
+    RiffSizeMismatch {
+        declared: u64,
+        actual: u64,
+    },
+    TruncatedChunk {
+        id: [u8; 4],
+    },
     ChunkOverflow,
     DuplicateFormat,
     DuplicateData,
@@ -45,13 +91,44 @@ pub enum AudioInputError {
     MissingData,
     FormatTooShort,
     UnsupportedFormat(u16),
+    UnsupportedFloatBits(u16),
+    ExtensibleFormatTooShort,
+    InvalidExtensibleCbSize(u16),
+    InvalidValidBits {
+        valid: u16,
+        container: u16,
+    },
+    NonZeroPcmPadding {
+        sample_index: usize,
+        container_bits: u16,
+        valid_bits: u16,
+        raw_bits: u32,
+    },
+    UnsupportedExtensibleSubformat([u8; 16]),
+    NonFiniteFloat {
+        sample_index: usize,
+        bits: u32,
+    },
+    FloatOutOfRange {
+        sample_index: usize,
+        bits: u32,
+    },
     UnsupportedBits(u16),
     InvalidChannels(u16),
     InvalidSampleRate(u32),
-    InvalidBlockAlign { declared: u16, expected: u32 },
-    InvalidByteRate { declared: u32, expected: u32 },
+    InvalidBlockAlign {
+        declared: u16,
+        expected: u32,
+    },
+    InvalidByteRate {
+        declared: u32,
+        expected: u32,
+    },
     EmptyPcm,
-    PcmNotFrameAligned { bytes: usize, block_align: u16 },
+    PcmNotFrameAligned {
+        bytes: usize,
+        block_align: u16,
+    },
 }
 impl fmt::Display for AudioInputError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -159,11 +236,43 @@ fn io_u32(b: &[u8], at: usize) -> u32 {
     u32::from_le_bytes([b[at], b[at + 1], b[at + 2], b[at + 3]])
 }
 
-/// Strict bounded PCM WAVE decoder. Unknown RIFF chunks are skipped, but the
-/// RIFF declared size, format chunk, alignment and frame completeness are checked.
+#[derive(Debug, Clone, Copy)]
+struct WaveFormat {
+    tag: u16,
+    channels: u16,
+    sample_rate: u32,
+    block_align: u16,
+    byte_rate: u32,
+    bits: u16,
+    valid_bits: Option<u16>,
+    subformat: Option<[u8; 16]>,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SampleEncoding {
+    Pcm { bits: u16, valid_bits: u16 },
+    Float32,
+}
+
+/// Fail-closed mask for unused low bits of an extensible PCM container. Valid
+/// bits are left-justified; any nonzero padding must be rejected before conversion.
+/// Classic PCM always passes `valid_bits == bits`, producing a zero mask.
+fn pcm_padding_mask(container_bits: u16, valid_bits: u16) -> u64 {
+    let padding = container_bits - valid_bits;
+    if padding == 0 {
+        0
+    } else {
+        (1u64 << padding) - 1
+    }
+}
+
+/// Strict bounded PCM / IEEE-float WAVE decoder. Unknown RIFF chunks are skipped,
+/// but RIFF/chunk bounds, format/subformat, alignment and complete frames are checked.
+/// PCM: unsigned8 or signed16/24/32 little-endian (classic tag1 or extensible PCM GUID).
+/// Float: IEEE-754 binary32 little-endian (classic tag3 or extensible float GUID),
+/// finite normalized [-1,1] only, deterministically rounded to signed16 PCM.
 pub fn decode_wav(bytes: &[u8]) -> Result<CapturedAudio, AudioInputError> {
     // F1: the raw bound belongs to decoding itself, not only the path reader.
-    // Both `AudioFileProducer::decode` and direct slices pass through here.
+    // capture(path), AudioFileProducer::decode and direct slices all pass here.
     if bytes.len() > MAX_AUDIO_FILE_BYTES {
         return Err(AudioInputError::FileTooLarge {
             bytes: bytes.len() as u64,
@@ -184,7 +293,7 @@ pub fn decode_wav(bytes: &[u8]) -> Result<CapturedAudio, AudioInputError> {
         });
     }
     let mut at = 12usize;
-    let mut fmt: Option<(u16, u16, u32, u16, u32, u16)> = None;
+    let mut fmt: Option<WaveFormat> = None;
     let mut data: Option<&[u8]> = None;
     while at < bytes.len() {
         if bytes.len() - at < 8 {
@@ -207,14 +316,36 @@ pub fn decode_wav(bytes: &[u8]) -> Result<CapturedAudio, AudioInputError> {
             if size < 16 {
                 return Err(AudioInputError::FormatTooShort);
             }
-            fmt = Some((
-                io_u16(bytes, start),
-                io_u16(bytes, start + 2),
-                io_u32(bytes, start + 4),
-                io_u16(bytes, start + 12),
-                io_u32(bytes, start + 8),
-                io_u16(bytes, start + 14),
-            ));
+            let tag = io_u16(bytes, start);
+            let mut valid_bits = None;
+            let mut subformat = None;
+            if tag == WAVE_FORMAT_EXTENSIBLE {
+                // WAVEFORMATEXTENSIBLE = 18-byte WAVEFORMATEX + 22 bytes extension.
+                if size < 40 {
+                    return Err(AudioInputError::ExtensibleFormatTooShort);
+                }
+                let cb_size = io_u16(bytes, start + 16);
+                if cb_size < 22 {
+                    return Err(AudioInputError::InvalidExtensibleCbSize(cb_size));
+                }
+                if size < 18 + cb_size as usize {
+                    return Err(AudioInputError::ExtensibleFormatTooShort);
+                }
+                valid_bits = Some(io_u16(bytes, start + 18));
+                let mut guid = [0u8; 16];
+                guid.copy_from_slice(&bytes[start + 24..start + 40]);
+                subformat = Some(guid);
+            }
+            fmt = Some(WaveFormat {
+                tag,
+                channels: io_u16(bytes, start + 2),
+                sample_rate: io_u32(bytes, start + 4),
+                block_align: io_u16(bytes, start + 12),
+                byte_rate: io_u32(bytes, start + 8),
+                bits: io_u16(bytes, start + 14),
+                valid_bits,
+                subformat,
+            });
         } else if &id == b"data" {
             if data.is_some() {
                 return Err(AudioInputError::DuplicateData);
@@ -226,49 +357,100 @@ pub fn decode_wav(bytes: &[u8]) -> Result<CapturedAudio, AudioInputError> {
             return Err(AudioInputError::TruncatedChunk { id });
         }
     }
-    let (format, channels, sample_rate, block_align, byte_rate, bits) =
-        fmt.ok_or(AudioInputError::MissingFormat)?;
+    let fmt = fmt.ok_or(AudioInputError::MissingFormat)?;
     let data = data.ok_or(AudioInputError::MissingData)?;
-    if format != 1 {
-        return Err(AudioInputError::UnsupportedFormat(format));
+    let encoding = match fmt.tag {
+        WAVE_FORMAT_PCM => {
+            if !matches!(fmt.bits, 8 | 16 | 24 | 32) {
+                return Err(AudioInputError::UnsupportedBits(fmt.bits));
+            }
+            SampleEncoding::Pcm {
+                bits: fmt.bits,
+                valid_bits: fmt.bits,
+            }
+        }
+        WAVE_FORMAT_IEEE_FLOAT => {
+            if fmt.bits != 32 {
+                return Err(AudioInputError::UnsupportedFloatBits(fmt.bits));
+            }
+            SampleEncoding::Float32
+        }
+        WAVE_FORMAT_EXTENSIBLE => {
+            let guid = fmt
+                .subformat
+                .ok_or(AudioInputError::ExtensibleFormatTooShort)?;
+            let valid = fmt
+                .valid_bits
+                .ok_or(AudioInputError::ExtensibleFormatTooShort)?;
+            if guid == KSDATAFORMAT_SUBTYPE_PCM {
+                if !matches!(fmt.bits, 8 | 16 | 24 | 32) {
+                    return Err(AudioInputError::UnsupportedBits(fmt.bits));
+                }
+                if valid == 0 || valid > fmt.bits {
+                    return Err(AudioInputError::InvalidValidBits {
+                        valid,
+                        container: fmt.bits,
+                    });
+                }
+                // Preserve valid_bits: conversion must validate unused low padding.
+                SampleEncoding::Pcm {
+                    bits: fmt.bits,
+                    valid_bits: valid,
+                }
+            } else if guid == KSDATAFORMAT_SUBTYPE_IEEE_FLOAT {
+                if fmt.bits != 32 {
+                    return Err(AudioInputError::UnsupportedFloatBits(fmt.bits));
+                }
+                if valid != fmt.bits {
+                    return Err(AudioInputError::InvalidValidBits {
+                        valid,
+                        container: fmt.bits,
+                    });
+                }
+                SampleEncoding::Float32
+            } else {
+                return Err(AudioInputError::UnsupportedExtensibleSubformat(guid));
+            }
+        }
+        other => return Err(AudioInputError::UnsupportedFormat(other)),
+    };
+    if !(1..=MAX_AUDIO_CHANNELS).contains(&fmt.channels) {
+        return Err(AudioInputError::InvalidChannels(fmt.channels));
     }
-    if !(1..=MAX_AUDIO_CHANNELS).contains(&channels) {
-        return Err(AudioInputError::InvalidChannels(channels));
+    if fmt.sample_rate == 0 || fmt.sample_rate > 384_000 {
+        return Err(AudioInputError::InvalidSampleRate(fmt.sample_rate));
     }
-    if sample_rate == 0 || sample_rate > 384_000 {
-        return Err(AudioInputError::InvalidSampleRate(sample_rate));
-    }
-    if !matches!(bits, 8 | 16 | 24 | 32) {
-        return Err(AudioInputError::UnsupportedBits(bits));
-    }
-    let bytes_per_sample = bits as u32 / 8;
-    let expected_align = channels as u32 * bytes_per_sample;
-    if u32::from(block_align) != expected_align {
+    let bytes_per_sample = match encoding {
+        SampleEncoding::Pcm { bits, .. } => bits as u32 / 8,
+        SampleEncoding::Float32 => 4,
+    };
+    let expected_align = fmt.channels as u32 * bytes_per_sample;
+    if u32::from(fmt.block_align) != expected_align {
         return Err(AudioInputError::InvalidBlockAlign {
-            declared: block_align,
+            declared: fmt.block_align,
             expected: expected_align,
         });
     }
     let expected_rate =
-        sample_rate
+        fmt.sample_rate
             .checked_mul(expected_align)
             .ok_or(AudioInputError::InvalidByteRate {
-                declared: byte_rate,
+                declared: fmt.byte_rate,
                 expected: u32::MAX,
             })?;
-    if byte_rate != expected_rate {
+    if fmt.byte_rate != expected_rate {
         return Err(AudioInputError::InvalidByteRate {
-            declared: byte_rate,
+            declared: fmt.byte_rate,
             expected: expected_rate,
         });
     }
     if data.is_empty() {
         return Err(AudioInputError::EmptyPcm);
     }
-    if data.len() % block_align as usize != 0 {
+    if data.len() % fmt.block_align as usize != 0 {
         return Err(AudioInputError::PcmNotFrameAligned {
             bytes: data.len(),
-            block_align,
+            block_align: fmt.block_align,
         });
     }
     let decoded_bytes = data.len() / bytes_per_sample as usize * 2;
@@ -279,38 +461,111 @@ pub fn decode_wav(bytes: &[u8]) -> Result<CapturedAudio, AudioInputError> {
         });
     }
     let mut samples = Vec::with_capacity(data.len() / bytes_per_sample as usize);
-    match bits {
-        8 => {
-            for &b in data {
-                samples.push((i16::from(b) - 128) << 8);
+    match encoding {
+        SampleEncoding::Pcm {
+            bits: 8,
+            valid_bits,
+        } => {
+            let mask = pcm_padding_mask(8, valid_bits) as u8;
+            for (sample_index, &raw) in data.iter().enumerate() {
+                if raw & mask != 0 {
+                    return Err(AudioInputError::NonZeroPcmPadding {
+                        sample_index,
+                        container_bits: 8,
+                        valid_bits,
+                        raw_bits: raw.into(),
+                    });
+                }
+                let masked = raw & !mask; // bias AFTER masking valid MSBs of unsigned offset-binary
+                samples.push((i16::from(masked) - 128) << 8);
             }
         }
-        16 => {
-            for c in data.chunks_exact(2) {
-                samples.push(i16::from_le_bytes([c[0], c[1]]));
+        SampleEncoding::Pcm {
+            bits: 16,
+            valid_bits,
+        } => {
+            let mask = pcm_padding_mask(16, valid_bits) as u16;
+            for (sample_index, c) in data.chunks_exact(2).enumerate() {
+                let raw = u16::from_le_bytes([c[0], c[1]]);
+                if raw & mask != 0 {
+                    return Err(AudioInputError::NonZeroPcmPadding {
+                        sample_index,
+                        container_bits: 16,
+                        valid_bits,
+                        raw_bits: raw.into(),
+                    });
+                }
+                samples.push((raw & !mask) as i16); // valid bits are already the most-significant16 container bits
             }
         }
-        24 => {
-            for c in data.chunks_exact(3) {
-                let raw = i32::from(c[0]) | (i32::from(c[1]) << 8) | (i32::from(c[2]) << 16);
-                let signed = if raw & 0x80_00_00 != 0 {
-                    raw | !0x00ff_ffff
+        SampleEncoding::Pcm {
+            bits: 24,
+            valid_bits,
+        } => {
+            let mask = pcm_padding_mask(24, valid_bits) as u32;
+            for (sample_index, c) in data.chunks_exact(3).enumerate() {
+                let raw = u32::from(c[0]) | (u32::from(c[1]) << 8) | (u32::from(c[2]) << 16);
+                if raw & mask != 0 {
+                    return Err(AudioInputError::NonZeroPcmPadding {
+                        sample_index,
+                        container_bits: 24,
+                        valid_bits,
+                        raw_bits: raw,
+                    });
+                }
+                let masked = raw & !mask;
+                let signed = if masked & 0x80_0000 != 0 {
+                    masked | !0x00ff_ffff
                 } else {
-                    raw
+                    masked
                 };
                 samples.push((signed >> 8) as i16);
             }
         }
-        32 => {
-            for c in data.chunks_exact(4) {
-                samples.push((i32::from_le_bytes([c[0], c[1], c[2], c[3]]) >> 16) as i16);
+        SampleEncoding::Pcm {
+            bits: 32,
+            valid_bits,
+        } => {
+            let mask = pcm_padding_mask(32, valid_bits) as u32;
+            for (sample_index, c) in data.chunks_exact(4).enumerate() {
+                let raw = u32::from_le_bytes([c[0], c[1], c[2], c[3]]);
+                if raw & mask != 0 {
+                    return Err(AudioInputError::NonZeroPcmPadding {
+                        sample_index,
+                        container_bits: 32,
+                        valid_bits,
+                        raw_bits: raw,
+                    });
+                }
+                let masked = raw & !mask;
+                samples.push(((masked as i32) >> 16) as i16);
+            }
+        }
+        SampleEncoding::Float32 => {
+            for (sample_index, c) in data.chunks_exact(4).enumerate() {
+                let bits = u32::from_le_bytes([c[0], c[1], c[2], c[3]]);
+                let value = f32::from_bits(bits);
+                if !value.is_finite() {
+                    return Err(AudioInputError::NonFiniteFloat { sample_index, bits });
+                }
+                // Strict normalized domain: finite out-of-range values are overflow, not silently clipped.
+                if !(-1.0..=1.0).contains(&value) {
+                    return Err(AudioInputError::FloatOutOfRange { sample_index, bits });
+                }
+                // Asymmetric endpoint-preserving scale; ties round away from zero (f32::round).
+                let scaled = if value >= 0.0 {
+                    value * 32767.0
+                } else {
+                    value * 32768.0
+                };
+                samples.push(scaled.round() as i16);
             }
         }
         _ => unreachable!(),
     }
     Ok(CapturedAudio {
-        sample_rate,
-        channels,
+        sample_rate: fmt.sample_rate,
+        channels: fmt.channels,
         samples,
     })
 }
@@ -382,6 +637,305 @@ mod tests {
         }
         v
     }
+    fn wav_with_fmt(fmt: &[u8], data: &[u8]) -> Vec<u8> {
+        let fpad = fmt.len() & 1;
+        let dpad = data.len() & 1;
+        let body_len = 4 + 8 + fmt.len() + fpad + 8 + data.len() + dpad;
+        let mut v = Vec::new();
+        v.extend_from_slice(b"RIFF");
+        v.extend_from_slice(&(body_len as u32).to_le_bytes());
+        v.extend_from_slice(b"WAVE");
+        v.extend_from_slice(b"fmt ");
+        v.extend_from_slice(&(fmt.len() as u32).to_le_bytes());
+        v.extend_from_slice(fmt);
+        if fpad == 1 {
+            v.push(0);
+        }
+        v.extend_from_slice(b"data");
+        v.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        v.extend_from_slice(data);
+        if dpad == 1 {
+            v.push(0);
+        }
+        v
+    }
+    fn extensible_fmt(
+        subformat: &[u8; 16],
+        channels: u16,
+        rate: u32,
+        bits: u16,
+        valid_bits: u16,
+        cb_size: u16,
+    ) -> Vec<u8> {
+        let align = channels * bits / 8;
+        let mut f = Vec::new();
+        f.extend_from_slice(&WAVE_FORMAT_EXTENSIBLE.to_le_bytes());
+        f.extend_from_slice(&channels.to_le_bytes());
+        f.extend_from_slice(&rate.to_le_bytes());
+        f.extend_from_slice(&(rate * u32::from(align)).to_le_bytes());
+        f.extend_from_slice(&align.to_le_bytes());
+        f.extend_from_slice(&bits.to_le_bytes());
+        f.extend_from_slice(&cb_size.to_le_bytes());
+        f.extend_from_slice(&valid_bits.to_le_bytes());
+        f.extend_from_slice(&0u32.to_le_bytes());
+        f.extend_from_slice(subformat);
+        assert_eq!(f.len(), 40);
+        f
+    }
+    fn float_data(values: &[f32]) -> Vec<u8> {
+        values.iter().flat_map(|v| v.to_le_bytes()).collect()
+    }
+    #[test]
+    fn extensible_pcm_subtype_and_valid_bits_decode_like_pcm() {
+        let samples = [0i16, i16::MAX, i16::MIN, 123, -456, 32767];
+        let data: Vec<u8> = samples.iter().flat_map(|x| x.to_le_bytes()).collect();
+        let fmt = extensible_fmt(&KSDATAFORMAT_SUBTYPE_PCM, 2, 44_100, 16, 16, 22);
+        let got = decode_wav(&wav_with_fmt(&fmt, &data)).unwrap();
+        assert_eq!(
+            (got.sample_rate(), got.channels(), got.frames()),
+            (44_100, 2, 3)
+        );
+        assert_eq!(got.samples(), &samples);
+        assert_eq!(
+            got.canonical_wav()[20..22],
+            [1, 0],
+            "canonical output is classic PCM tag1"
+        );
+        assert_eq!(decode_wav(&got.canonical_wav()).unwrap(), got);
+        // Common 24-valid-bits in a 32-bit container: left-justified valid bits keep top16.
+        // Padding low 8 bits are zero in these properly formed 24-valid-in-32 values.
+        let data32: Vec<u8> = [i32::MIN, 0, 0x7fff_ff00i32]
+            .iter()
+            .flat_map(|x| x.to_le_bytes())
+            .collect();
+        let fmt24 = extensible_fmt(&KSDATAFORMAT_SUBTYPE_PCM, 1, 48_000, 32, 24, 22);
+        let got24 = decode_wav(&wav_with_fmt(&fmt24, &data32)).unwrap();
+        assert_eq!(got24.samples(), &[i16::MIN, 0, i16::MAX]);
+    }
+    #[test]
+    fn extensible_pcm_nonzero_low_padding_rejected_and_valid_msb_mapping_preserved() {
+        let decoded =
+            |container_bits: u16, valid: u16, raw: &[u32]| -> Result<Vec<i16>, AudioInputError> {
+                let mut data = Vec::new();
+                for &value in raw {
+                    match container_bits {
+                        8 => data.push(value as u8),
+                        16 => data.extend_from_slice(&(value as u16).to_le_bytes()),
+                        24 => data.extend_from_slice(&value.to_le_bytes()[..3]),
+                        32 => data.extend_from_slice(&value.to_le_bytes()),
+                        _ => unreachable!(),
+                    }
+                }
+                let fmt = extensible_fmt(
+                    &KSDATAFORMAT_SUBTYPE_PCM,
+                    1,
+                    48_000,
+                    container_bits,
+                    valid,
+                    22,
+                );
+                decode_wav(&wav_with_fmt(&fmt, &data)).map(|audio| audio.samples().to_vec())
+            };
+        // Container16 valid12: zero low4 padding maps valid MSBs as signed16 left-justified.
+        assert_eq!(
+            decoded(16, 12, &[0x0000, 0x8000, 0xfff0, 0x1230]),
+            Ok(vec![0, -32768, -16, 4656])
+        );
+        assert_eq!(
+            decoded(16, 12, &[0x1230, 0x1231]),
+            Err(AudioInputError::NonZeroPcmPadding {
+                sample_index: 1,
+                container_bits: 16,
+                valid_bits: 12,
+                raw_bits: 0x1231
+            })
+        );
+        // Container16 valid8: low8 padding must be zero; valid signed byte maps into high byte of i16.
+        assert_eq!(
+            decoded(16, 8, &[0x0000, 0x8000, 0xff00, 0x1200]),
+            Ok(vec![0, -32768, -256, 4608])
+        );
+        assert_eq!(
+            decoded(16, 8, &[0x1201]),
+            Err(AudioInputError::NonZeroPcmPadding {
+                sample_index: 0,
+                container_bits: 16,
+                valid_bits: 8,
+                raw_bits: 0x1201
+            })
+        );
+        // Container8 valid4: unsigned offset-binary bias applies AFTER masking; low nibble must be zero.
+        assert_eq!(
+            decoded(8, 4, &[0x00, 0x80, 0xf0, 0x30]),
+            Ok(vec![-32768, 0, 28672, -20480])
+        );
+        assert_eq!(
+            decoded(8, 4, &[0x31]),
+            Err(AudioInputError::NonZeroPcmPadding {
+                sample_index: 0,
+                container_bits: 8,
+                valid_bits: 4,
+                raw_bits: 0x31
+            })
+        );
+        // Containers24/32 with valid<16: nonzero low padding is refused before truncation.
+        assert_eq!(
+            decoded(24, 12, &[0x000000, 0x800000, 0xfff000, 0x123000]),
+            Ok(vec![0, -32768, -16, 4656])
+        );
+        assert_eq!(
+            decoded(24, 12, &[0x123001]),
+            Err(AudioInputError::NonZeroPcmPadding {
+                sample_index: 0,
+                container_bits: 24,
+                valid_bits: 12,
+                raw_bits: 0x123001
+            })
+        );
+        assert_eq!(
+            decoded(32, 12, &[0x00000000, 0x80000000, 0xfff00000, 0x12300000]),
+            Ok(vec![0, -32768, -16, 4656])
+        );
+        assert_eq!(
+            decoded(32, 12, &[0x12300001]),
+            Err(AudioInputError::NonZeroPcmPadding {
+                sample_index: 0,
+                container_bits: 32,
+                valid_bits: 12,
+                raw_bits: 0x12300001
+            })
+        );
+    }
+    #[test]
+    fn float32_classic_and_extensible_use_documented_normalized_pcm16_mapping() {
+        let input = [0.0f32, -0.0, 1.0, -1.0, 0.5, -0.5, 0.25, -0.25];
+        let expected = [0i16, 0, 32767, -32768, 16384, -16384, 8192, -8192];
+        let data = float_data(&input);
+        let classic = decode_wav(&wav(WAVE_FORMAT_IEEE_FLOAT, 1, 48_000, 32, &data)).unwrap();
+        assert_eq!(classic.samples(), &expected);
+        assert_eq!(
+            (classic.sample_rate(), classic.channels(), classic.frames()),
+            (48_000, 1, 8)
+        );
+        let fmt = extensible_fmt(&KSDATAFORMAT_SUBTYPE_IEEE_FLOAT, 1, 48_000, 32, 32, 22);
+        let extensible = decode_wav(&wav_with_fmt(&fmt, &data)).unwrap();
+        assert_eq!(
+            extensible, classic,
+            "extensible float subtype yields exactly the same decoded value as classic tag3"
+        );
+        assert_eq!(extensible.canonical_wav()[20..22], [1, 0]);
+        assert_eq!(extensible.canonical_wav()[34..36], [16, 0]);
+        assert_eq!(
+            decode_wav(&extensible.canonical_wav()).unwrap().samples(),
+            &expected
+        );
+        assert_eq!(
+            decode_wav(&wav(
+                WAVE_FORMAT_IEEE_FLOAT,
+                1,
+                48_000,
+                32,
+                &float_data(&[f32::from_bits(1), -0.000001])
+            ))
+            .unwrap()
+            .samples(),
+            &[0, 0]
+        );
+    }
+    #[test]
+    fn float_nan_infinity_and_finite_overflow_are_typed_rejected() {
+        for (value, bits) in [
+            (f32::NAN, 0x7fc0_0000u32),
+            (f32::INFINITY, 0x7f80_0000),
+            (f32::NEG_INFINITY, 0xff80_0000),
+        ] {
+            assert_eq!(
+                decode_wav(&wav(3, 1, 48_000, 32, &float_data(&[value]))),
+                Err(AudioInputError::NonFiniteFloat {
+                    sample_index: 0,
+                    bits
+                })
+            );
+        }
+        let mixed = float_data(&[0.25, f32::INFINITY]);
+        assert_eq!(
+            decode_wav(&wav(3, 1, 48_000, 32, &mixed)),
+            Err(AudioInputError::NonFiniteFloat {
+                sample_index: 1,
+                bits: 0x7f80_0000
+            })
+        );
+        for value in [1.0001f32, -1.0001, f32::MAX, f32::MIN] {
+            let bits = value.to_bits();
+            assert_eq!(
+                decode_wav(&wav(3, 1, 48_000, 32, &float_data(&[value]))),
+                Err(AudioInputError::FloatOutOfRange {
+                    sample_index: 0,
+                    bits
+                })
+            );
+        }
+        assert_eq!(
+            decode_wav(&wav(3, 1, 48_000, 16, &[0, 0])),
+            Err(AudioInputError::UnsupportedFloatBits(16))
+        );
+    }
+    #[test]
+    fn extensible_malformed_subtype_and_valid_bits_are_typed_rejected() {
+        let good = extensible_fmt(&KSDATAFORMAT_SUBTYPE_PCM, 1, 48_000, 16, 16, 22);
+        assert_eq!(
+            decode_wav(&wav_with_fmt(&good[..36], &[0, 0])),
+            Err(AudioInputError::ExtensibleFormatTooShort)
+        );
+        let cb21 = extensible_fmt(&KSDATAFORMAT_SUBTYPE_PCM, 1, 48_000, 16, 16, 21);
+        assert_eq!(
+            decode_wav(&wav_with_fmt(&cb21, &[0, 0])),
+            Err(AudioInputError::InvalidExtensibleCbSize(21))
+        );
+        let zero_valid = extensible_fmt(&KSDATAFORMAT_SUBTYPE_PCM, 1, 48_000, 16, 0, 22);
+        assert_eq!(
+            decode_wav(&wav_with_fmt(&zero_valid, &[0, 0])),
+            Err(AudioInputError::InvalidValidBits {
+                valid: 0,
+                container: 16
+            })
+        );
+        let over_valid = extensible_fmt(&KSDATAFORMAT_SUBTYPE_PCM, 1, 48_000, 16, 17, 22);
+        assert_eq!(
+            decode_wav(&wav_with_fmt(&over_valid, &[0, 0])),
+            Err(AudioInputError::InvalidValidBits {
+                valid: 17,
+                container: 16
+            })
+        );
+        let float24 = extensible_fmt(&KSDATAFORMAT_SUBTYPE_IEEE_FLOAT, 1, 48_000, 32, 24, 22);
+        assert_eq!(
+            decode_wav(&wav_with_fmt(&float24, &[0; 4])),
+            Err(AudioInputError::InvalidValidBits {
+                valid: 24,
+                container: 32
+            })
+        );
+        let mut unknown = KSDATAFORMAT_SUBTYPE_PCM;
+        unknown[0] = 2;
+        assert_eq!(
+            decode_wav(&wav_with_fmt(
+                &extensible_fmt(&unknown, 1, 48_000, 16, 16, 22),
+                &[0, 0]
+            )),
+            Err(AudioInputError::UnsupportedExtensibleSubformat(unknown))
+        );
+        let badbits = extensible_fmt(&KSDATAFORMAT_SUBTYPE_PCM, 1, 48_000, 12, 12, 22);
+        assert_eq!(
+            decode_wav(&wav_with_fmt(&badbits, &[0, 0])),
+            Err(AudioInputError::UnsupportedBits(12))
+        );
+        let badfloat = extensible_fmt(&KSDATAFORMAT_SUBTYPE_IEEE_FLOAT, 1, 48_000, 16, 16, 22);
+        assert_eq!(
+            decode_wav(&wav_with_fmt(&badfloat, &[0, 0])),
+            Err(AudioInputError::UnsupportedFloatBits(16))
+        );
+    }
     #[test]
     fn pcm16_stereo_is_decoded_and_canonicalized_without_changing_samples() {
         let samples = [0i16, i16::MAX, i16::MIN, 123, -456, 32767];
@@ -439,8 +993,8 @@ mod tests {
     #[test]
     fn malformed_or_unsupported_wav_is_refused_not_silently_injected() {
         assert_eq!(
-            decode_wav(&wav(3, 1, 16_000, 16, &[0, 0])),
-            Err(AudioInputError::UnsupportedFormat(3))
+            decode_wav(&wav(2, 1, 16_000, 16, &[0, 0])),
+            Err(AudioInputError::UnsupportedFormat(2))
         );
         assert_eq!(
             decode_wav(&wav(1, 1, 16_000, 16, &[0])),

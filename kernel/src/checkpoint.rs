@@ -392,6 +392,29 @@ pub struct ArchiveRef {
     /// newer descendant id, since node ids are monotonic) after restart.
     #[serde(default)]
     pub heads: Vec<ArchiveHeadCheckpoint>,
+    /// PHASE49 durable evidence for the additive item-level label tables and
+    /// the node-label audit high-water mark. The archive DB remains the sole
+    /// durable authority (rows are not duplicated into the JSON snapshot); this
+    /// digest plus persistent revision lets recovery detect an older/corrupt
+    /// archive that lost explicit item-label metadata while accepting newer
+    /// legitimate metadata. Older checkpoints omit this field and stay readable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub item_labels: Option<ItemLabelEvidence>,
+}
+/// Digest/counts of the archive's item-level privacy metadata at checkpoint
+/// time. Only metadata is captured (never item bodies, actor names or raw audit
+/// rows). `revision` is the archive's single persistent monotonic
+/// `item_label_revision` value, bumped once per metadata-changing transaction;
+/// same-revision state must match the digest exactly.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+pub struct ItemLabelEvidence {
+    pub revision: u64,
+    pub item_audit_max: u64,
+    pub node_audit_max: u64,
+    pub labeled_nodes: u64,
+    pub item_rows: u64,
+    pub digest: String,
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default)]
 #[serde(deny_unknown_fields)]

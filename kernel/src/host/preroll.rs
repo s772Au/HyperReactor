@@ -55,6 +55,7 @@ use std::sync::{
 };
 use std::thread::JoinHandle;
 use std::str::FromStr;
+use std::time::Duration;
 
 /// Reason of an instant whose capture started after the deadline of its block.
 const LATE_CAPTURE: &str = "LateCapture";
@@ -965,6 +966,15 @@ fn merge_outcomes(meta: BatchMeta, outcomes: Vec<Option<FormatOutcome>>, encoded
     }
 }
 
+/// Wall-clock bound for the reply-driven readiness wait introduced by Round117.
+/// The host may briefly wait for an encoder worker that is already running a
+/// dependency-free JPEG/flow job of a fresh reply block due now; it never waits
+/// for a device, model, network, or a job without a bounded wall deadline.
+/// 250 ms is deliberately much larger than the measured ordinary 640x360 raw /
+/// 1280x720 raw+flow encode so normal fresh replies complete deterministically,
+/// while a stop/budget expiry returns bounded and fails closed with diagnostics.
+pub const REPLY_READINESS_WALL_BUDGET: Duration = Duration::from_millis(250);
+
 /// Pixel-format work units below which a submitted block is tiny: the
 /// reply-driven same-instant wait may finish it before returning. Units are
 /// `sum(frame pixels) * formats`; 64x48 x 11 frames x raw+flow = 67,584 < budget.
@@ -984,6 +994,24 @@ fn encode_work_is_tiny(frames: &[Arc<StoredFrame>], formats: usize) -> bool {
         .is_some_and(|total| total <= TINY_ENCODE_UNITS)
 }
 
+/// Round117 dependency predicate: only a non-tiny fresh-reply job whose
+/// block deadline is due now AND whose own Trigger is startable due at this
+/// instant can block the bounded wait. Earlier jobs, abandoned jobs, and an
+/// unrelated slow/large job of another not-startable Trigger do not count.
+fn due_reply_dependency(key: &BlockKey, now: u64, due_triggers: &[Handle], abandoned: &HashSet<BlockKey>) -> bool {
+    key.deadline_us <= now
+        && due_triggers.contains(&key.trigger)
+        && !abandoned.contains(key)
+}
+
+fn due_reply_keys(inflight: &HashSet<BlockKey>, now: u64, due_triggers: &[Handle], abandoned: &HashSet<BlockKey>) -> Vec<BlockKey> {
+    let mut keys: Vec<BlockKey> = inflight.iter().copied()
+        .filter(|key| due_reply_dependency(key, now, due_triggers, abandoned))
+        .collect();
+    keys.sort_unstable_by_key(|key| (key.deadline_us, key.trigger.slot, key.feed));
+    keys
+}
+
 /// The pre-roll state of one host.
 pub struct PreRoll {
     config: PreRollConfig,
@@ -998,6 +1026,15 @@ pub struct PreRoll {
     /// deterministic same-instant finish waits only on this set, not on slow
     /// jobs or pending capture tickets.
     tiny_inflight: HashSet<BlockKey>,
+    /// Non-tiny reply-driven jobs: they were submitted at the host instant a
+    /// fresh capture reply was ingested. Only those whose deadline is due now
+    /// participate in the bounded readiness wait; earlier/asynchronous jobs do
+    /// not block a host step.
+    reply_inflight: HashSet<BlockKey>,
+    /// Keys for which the single bounded readiness wait already expired or was
+    /// interrupted by Stop. Repeated same-instant steps must not wait again;
+    /// the job remains in `inflight` and may still finish for a later round.
+    readiness_abandoned: HashSet<BlockKey>,
     /// Blocks that were handled without an encode: a reader that lost VIEW, or
     /// a specification that is gone.
     skipped: HashSet<BlockKey>,
@@ -1097,6 +1134,8 @@ impl PreRoll {
             submitted: Vec::new(),
             inflight: HashSet::new(),
             tiny_inflight: HashSet::new(),
+            reply_inflight: HashSet::new(),
+            readiness_abandoned: HashSet::new(),
             skipped: HashSet::new(),
             prepared: Vec::new(),
             pool: None,
@@ -1140,6 +1179,8 @@ impl PreRoll {
         self.submitted.clear();
         self.inflight.clear();
         self.tiny_inflight.clear();
+        self.reply_inflight.clear();
+        self.readiness_abandoned.clear();
         self.skipped.clear();
         self.prepared.clear();
         self.shared.clear();
@@ -1271,6 +1312,69 @@ impl PreRoll {
     /// Tiny encoder jobs still outstanding (the deterministic fast-finish set).
     pub fn tiny_inflight(&self) -> usize {
         self.tiny_inflight.len()
+    }
+
+    /// Non-tiny jobs submitted on a fresh-reply instant (observable diagnostic).
+    pub fn reply_inflight(&self) -> usize {
+        self.reply_inflight.len()
+    }
+
+    /// Tiny jobs this same-instant wait is still allowed to wait for. A key
+    /// already abandoned at its wall deadline is not waited on again.
+    pub(crate) fn pending_tiny_wait(&self) -> usize {
+        self.tiny_inflight.iter().filter(|key| !self.readiness_abandoned.contains(key)).count()
+    }
+
+    /// Ordinary reply-driven jobs whose deadline is due now, whose Trigger has
+    /// a startable due item at this instant (the exact `due_triggers` returned
+    /// by Host), and which have not exhausted their single bounded wait. An
+    /// unrelated slow/large Trigger's job is never a dependency of a fast due.
+    pub(crate) fn due_reply_inflight(&self, now: u64, due_triggers: &[Handle]) -> usize {
+        due_reply_keys(&self.reply_inflight, now, due_triggers, &self.readiness_abandoned).len()
+    }
+
+    /// Expire/interruption settlement for the bounded wait. Each pending key is
+    /// abandoned once and gets an explicit fail-closed diagnostic; the encoder
+    /// result is still allowed to finish asynchronously later. Returns the
+    /// number of keys abandoned. The caller must not claim these are prepared.
+    pub(crate) fn abandon_readiness_wait(
+        &mut self,
+        host: &Host,
+        now: u64,
+        wait_tiny: bool,
+        wait_due_reply: bool,
+        due_triggers: &[Handle],
+        budget: Duration,
+        why: &str,
+    ) -> usize {
+        let mut keys: Vec<BlockKey> = Vec::new();
+        if wait_tiny {
+            keys.extend(self.tiny_inflight.iter().copied()
+                .filter(|key| !self.readiness_abandoned.contains(key)));
+        }
+        if wait_due_reply {
+            keys.extend(due_reply_keys(&self.reply_inflight, now, due_triggers, &self.readiness_abandoned));
+        }
+        keys.sort_unstable_by_key(|key| (key.deadline_us, key.feed));
+        keys.dedup();
+        for key in &keys {
+            self.readiness_abandoned.insert(*key);
+            host.bus().emit(
+                now,
+                EventKind::FrameMissing,
+                Some(key.trigger),
+                None,
+                json!({
+                    "feed": key.feed.to_string(),
+                    "deadline_us": key.deadline_us,
+                    "reason": "pre-roll encoder was not ready within the bounded fresh-reply readiness wait; the due round fails closed and no stale frame is used",
+                    "readiness_outcome": why,
+                    "budget_us": budget.as_micros() as u64,
+                    "remedy": "the encode continues asynchronously and may serve a later fresh round",
+                }),
+            );
+        }
+        keys.len()
     }
 
     /// How many capture instants are planned right now.
@@ -2098,16 +2202,20 @@ impl PreRoll {
         // The pool is created by the first block that needs it, and kept for
         // the host's life (no thread exists while only planning/capturing).
         let tiny = encode_work_is_tiny(&job.frames, job.formats.len());
+        let reply_driven = self.last_ingest_us == Some(now);
         self.ensure_pool();
         self.prewarmed_unused = false;
         let queued = self.pool.as_mut().is_some_and(|pool| {
             if tiny { pool.submit_tiny(job) } else { pool.submit(job) }
         });
         if queued && tiny { self.tiny_inflight.insert(key); }
+        if queued && !tiny && reply_driven { self.reply_inflight.insert(key); }
     }
 
     fn finish(&mut self, host: &Host, result: EncodeResult, now: u64) {
         self.tiny_inflight.remove(&result.key);
+        self.reply_inflight.remove(&result.key);
+        self.readiness_abandoned.remove(&result.key);
         self.inflight.remove(&result.key);
         let EncodeResult {
             key,
@@ -3649,6 +3757,32 @@ mod tests {
             formats: formats.iter().map(|name| (*name).to_owned()).collect(),
             ..ContractFeed::default()
         }
+    }
+
+    #[test]
+    fn round117_waits_only_for_reply_jobs_of_startable_due_triggers_not_unrelated_slow_work() {
+        let fast = Handle { kernel: 7, slot: 1, generation: 1 };
+        let unrelated_slow = Handle { kernel: 7, slot: 2, generation: 1 };
+        let key = |trigger, deadline_us, feed| BlockKey { trigger, version: 1, deadline_us, feed };
+        let fast_due = key(fast, 1_000, 1);
+        let fast_future = key(fast, 2_000, 1);
+        let slow_same_deadline = key(unrelated_slow, 1_000, 1);
+        let slow_older = key(unrelated_slow, 500, 1);
+        let inflight: HashSet<BlockKey> = [fast_due, fast_future, slow_same_deadline, slow_older].into_iter().collect();
+        let none = HashSet::new();
+        // The fast due Trigger needs only its own due block. Even though the
+        // unrelated slow large job is also reply-driven/overdue, it is not a dependency.
+        assert_eq!(due_reply_keys(&inflight, 1_500, &[fast], &none), vec![fast_due]);
+        assert_eq!(due_reply_dependency(&slow_same_deadline, 1_500, &[fast], &none), false);
+        assert_eq!(due_reply_dependency(&slow_older, 1_500, &[fast], &none), false);
+        assert_eq!(due_reply_dependency(&fast_future, 1_500, &[fast], &none), false, "pre-deadline fast work stays asynchronous");
+        // If the slow Trigger is itself startable due, its own due/overdue blocks are dependencies too.
+        assert_eq!(due_reply_keys(&inflight, 1_500, &[fast, unrelated_slow], &none), vec![slow_older, fast_due, slow_same_deadline]);
+        // A block abandoned once is never waited again. Other Trigger's due job remains untouched.
+        let abandoned: HashSet<BlockKey> = [fast_due].into_iter().collect();
+        assert_eq!(due_reply_keys(&inflight, 1_500, &[fast, unrelated_slow], &abandoned), vec![slow_older, slow_same_deadline]);
+        assert!(due_reply_keys(&inflight, 1_500, &[fast], &abandoned).is_empty());
+        assert!(due_reply_keys(&inflight, 1_500, &[], &none).is_empty(), "no startable due item means no ordinary wait dependency");
     }
 
     #[test]

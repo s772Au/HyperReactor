@@ -1784,6 +1784,23 @@ fn run(args: Args) -> i32 {
     if let Some(port) = args.panel_port {
         config.panel.port = port;
     }
+    let self_test_checkpoint = if args.self_test { config.checkpoint_startup_path().ok().flatten() } else { None };
+    // Read-only operator check: pure file/SQLite SELECT inspection, before any
+    // JSONL/manifest/panel/Host/archive writer or checkpoint ownership lock is created.
+    if args.recovery_check && !args.recovery_resume {
+        match hyperreactor_kernel::host::recovery::inspect_recovery_checkpoint(&config, &resolved.triggers) {
+            Ok(Some(inspection)) => println!("hr-host: recovery {}", json!({"read_only": true, "report": inspection.report, "before": inspection.before, "resumed": 0, "after": inspection.before})),
+            Ok(None) => println!("hr-host: recovery {}", json!({"read_only": true, "report": Value::Null, "before": [], "resumed": 0, "after": []})),
+            Err(error) => { eprintln!("hr-host: recovery-check: {error}"); return EXIT_CONFIG; }
+        }
+        return EXIT_OK;
+    }
+    if args.recovery_check && args.recovery_resume {
+        if let Some(reason) = hyperreactor_kernel::host::recovery::self_test_artifact_refusal(&config) {
+            eprintln!("hr-host: recovery refused: {reason}");
+            return EXIT_CONFIG;
+        }
+    }
     let base = config_path.parent().map(Path::to_path_buf).unwrap_or_default();
     // Still single-threaded: this is where a key leaves the environment.
     let prepared = match prepare(&config, &resolved, &base) {
@@ -2116,7 +2133,7 @@ fn run(args: Args) -> i32 {
     let self_test = args.self_test.then(|| Duration::from_secs(seconds));
     let outcome = run_loop(&mut host, &clock, &signals, self_test, &managed_state);
 
-    let (code, label, drained) = match outcome {
+    let (mut code, label, drained) = match outcome {
         Outcome::Stopped => match drain_and_release(&mut host, &clock, &signals, &managed_state) {
             Drain::Drained => (EXIT_OK, "stopped", true),
             Drain::TimedOut => (EXIT_OK, "stopped", false),
@@ -2191,6 +2208,28 @@ fn run(args: Args) -> i32 {
     // Every event emitted before this point is on disk before the process
     // leaves: the pump drains the ring once more, then the sink flushes.
     started.close();
+    let mut self_test_marker: Option<PathBuf> = None;
+    let mut self_test_marker_error: Option<String> = None;
+    if args.self_test {
+        if let Some(path) = self_test_checkpoint.as_deref() {
+            match hyperreactor_kernel::host::recovery::mark_self_test_checkpoint(path) {
+                Ok(marker) => self_test_marker = marker,
+                Err(error) => {
+                    eprintln!("hr-host: self-test checkpoint cannot be marked non-resumable: {error}");
+                    self_test_marker_error = Some(error);
+                    code = EXIT_RUNTIME;
+                }
+            }
+        }
+    }
+    let self_test_summary = args.self_test.then(|| json!({
+        "resumable": false,
+        "reason": "--self-test stops the Trigger and is diagnostic only; it does not leave a recoverable paused snapshot",
+        "checkpoint": self_test_checkpoint.as_deref().map(display_path),
+        "non_resumable_marker": self_test_marker.as_deref().map(display_path),
+        "marker_error": self_test_marker_error,
+        "guidance": "For a recoverable checkpoint, call Host::checkpoint_now() from an embedding Host while the Trigger is running, then stop that Host and use --recovery-check/--recovery-resume (docs/RECOVERY.md section 2.1)."
+    }));
     let summary = json!({
         "run_id": run_id,
         "manifest": manifest_file.as_ref().map(|path| display_path(path)),
@@ -2223,6 +2262,7 @@ fn run(args: Args) -> i32 {
         },
         "jsonl": prepared.jsonl.as_ref().map(|path| display_path(path)),
         "panel": panel_url,
+        "self_test": self_test_summary,
     });
     let mut out = std::io::stdout().lock();
     let _ = writeln!(out, "{summary}");
