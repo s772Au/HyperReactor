@@ -9,6 +9,7 @@
 //! and is drained with `try_recv` only, so `Host::step` never waits for a
 //! model reply.
 use super::{Host, intents::Queued, llm::ModelRound};
+use super::payload_budget::{PayloadBudgetRefusal, PayloadPool};
 use super::device_bridge::{MacroEffectOrigin, MacroEffectTerminal};
 use super::round::{MacroOrigin, RoundId, RoundOriginHint};
 use crate::{
@@ -255,6 +256,10 @@ pub struct MacroInvocation {
     /// uncertain device receipt. Set only from that stream's bridge outcome;
     /// concurrent invocations of the same caller never share this flag.
     uncertain: bool,
+    /// Typed accepted-payload ledger refusal that failed one of this
+    /// invocation's model steps; emitted additively as `payload_budget` on
+    /// `macro.finished` (and on the direct macro caller's `round.aborted`).
+    payload_budget_refusal: Option<PayloadBudgetRefusal>,
 }
 
 impl Host {
@@ -457,6 +462,7 @@ pub fn start_direct(
                 step_trace,
                 device_end_us: None,
                 uncertain: false,
+                payload_budget_refusal: None,
             });
             let item = crate::checkpoint::PendingItem {
                 kind: "macro_invocation".to_owned(),
@@ -1585,6 +1591,7 @@ fn invoke(
         step_trace,
         device_end_us: None,
         uncertain: false,
+        payload_budget_refusal: None,
     });
     let item = crate::checkpoint::PendingItem {
         kind: "macro_invocation".to_owned(),
@@ -1684,7 +1691,7 @@ fn cancel_ids(host: &mut Host, ids: &[InvocationId], reason: CancelReason, now: 
             }
         }
     }
-    host.macro_model_payload_reserved = host.macro_model_payload_reserved.saturating_sub(released_payload);
+    host.payload_budget.release(PayloadPool::Macro, released_payload);
     for cancel in cancels {
         cancel.cancel();
     }
@@ -1814,8 +1821,8 @@ fn dispose_pending_model(host: &mut Host, model: &mut PendingModel, cancel_strea
     // Release this call's own global accepted-payload reservation on every exit
     // (success, per-event/per-call/global failure, timeout/cancel, disconnect,
     // receiver disposal). Never touch another pending call's reservation.
-    host.macro_model_payload_reserved = host.macro_model_payload_reserved.saturating_sub(model.reserved_bytes);
-    model.reserved_bytes = 0;
+    let reserved = std::mem::take(&mut model.reserved_bytes);
+    host.payload_budget.release(PayloadPool::Macro, reserved);
     if cancel_stream && let Some(stream) = &model.stream {
         stream.cancel.cancel();
     }
@@ -2073,14 +2080,22 @@ fn poll_pending_models(
                         }));
                         break;
                     }
-                    // Atomically reserve this accepted event against the shared
-                    // Host-wide budget (same single-threaded poll turn as the
-                    // per-call accounting, no await). On refusal this call fails
-                    // and dispose releases only its own existing reservation;
-                    // other pending calls keep theirs and continue unaffected.
-                    let shared = host.macro_model_payload_reserved.saturating_add(payload_bytes);
-                    if shared > MODEL_GLOBAL_PAYLOAD_MAX_BYTES {
+                    // Charge this accepted event to the macro pool and the Host
+                    // total in one ledger step (same single-threaded poll turn
+                    // as the per-call accounting, no await). The pool is checked
+                    // first, so the legacy macro-budget detail wins; a tighter
+                    // Host total refuses with scope host_total. On refusal this
+                    // call fails and dispose releases only its own existing
+                    // reservation; other pending calls keep theirs and continue.
+                    if let Err(refusal) = host.payload_budget.try_charge(PayloadPool::Macro, payload_bytes) {
                         model.text.clear();
+                        if let Some(invocation) = host
+                            .macro_invocations
+                            .iter_mut()
+                            .find(|invocation| invocation.invocation == id)
+                        {
+                            invocation.payload_budget_refusal.get_or_insert(refusal);
+                        }
                         result = Some(Err(StepError::Failed {
                             detail: format!("the model step response exceeded the host-wide macro model payload budget ({MODEL_GLOBAL_PAYLOAD_MAX_BYTES} bytes)"),
                         }));
@@ -2088,7 +2103,6 @@ fn poll_pending_models(
                     }
                     model.payload_bytes = cumulative;
                     model.reserved_bytes = cumulative;
-                    host.macro_model_payload_reserved = shared;
                 }
                 match event {
                     TransportEvent::TextDelta(delta) => {
@@ -2475,6 +2489,7 @@ pub fn pump(host: &mut Host, now: u64) {
                 step_trace,
                 device_end_us,
                 caller_source,
+                payload_budget_refusal,
                 ..
             } = invocation;
             let direct = queued.is_none();
@@ -2557,6 +2572,9 @@ pub fn pump(host: &mut Host, now: u64) {
                 "steps": steps_json,
             });
             if uncertain { result["uncertain"] = json!(true); }
+            if let Some(refusal) = payload_budget_refusal {
+                refusal.attach_to(&mut result);
+            }
             host.macro_results.insert(caller_source, result.clone());
             host.bus.emit(
                 now,
@@ -2574,11 +2592,11 @@ pub fn pump(host: &mut Host, now: u64) {
                         let _ = host.finish_round(caller_round, crate::Decision::Silent, now);
                     }
                     Outcome::Failed(failure) => {
-                        host.fail_round(
-                            caller_round,
-                            &format!("the direct macro failed: {failure:?}"),
-                            now,
-                        );
+                        let reason = format!("the direct macro failed: {failure:?}");
+                        match payload_budget_refusal {
+                            Some(refusal) => host.fail_round_with_accepted_payload_refusal(caller_round, &reason, refusal, now),
+                            None => host.fail_round(caller_round, &reason, now),
+                        }
                     }
                     Outcome::Cancelled(reason) => {
                         host.fail_round(

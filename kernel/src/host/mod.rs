@@ -21,6 +21,7 @@ pub mod intents;
 pub mod llm;
 pub mod macro_host;
 pub mod notices;
+pub mod payload_budget;
 pub mod parser;
 pub mod preroll;
 pub mod program;
@@ -898,15 +899,13 @@ pub struct Host {
     macro_results: HashMap<Handle, Value>,
     /// Model requests a macro's explicit model step made.
     macro_model_requests: u64,
-    /// Currently reserved non-terminal payload bytes across all pending macro
-    /// model child calls in this Host (bounded by
-    /// macro_host::MODEL_GLOBAL_PAYLOAD_MAX_BYTES). Released on every dispose.
-    macro_model_payload_reserved: u64,
-    /// Host-wide accepted payload bytes currently held by ordinary (non-macro)
-    /// LLM model streams, reserved per event in ChannelSource and released when
-    /// each stream completes/fails/cancels/closes. Bounded by
-    /// llm::NORMAL_MODEL_GLOBAL_PAYLOAD_MAX_BYTES; independent from the macro pool.
-    normal_model_payload_reserved: Arc<AtomicU64>,
+    /// This Host's accepted model-stream payload ledger: the normal pool
+    /// (bounded by llm::NORMAL_MODEL_GLOBAL_PAYLOAD_MAX_BYTES), the macro pool
+    /// (bounded by macro_host::MODEL_GLOBAL_PAYLOAD_MAX_BYTES) and their total
+    /// boundary (payload_budget::HOST_ACCEPTED_PAYLOAD_MAX_BYTES). Ordinary
+    /// streams charge/release the normal pool in ChannelSource/pump; macro
+    /// model steps charge the macro pool at poll and release on dispose.
+    payload_budget: Arc<payload_budget::HostAcceptedPayloadBudget>,
     /// Host ACL data scopes of calling Triggers, intersected with a macro's
     /// declared data scope before every step. No entry means the host has no
     /// caller-side restriction for that Trigger.
@@ -1267,8 +1266,7 @@ impl Host {
             macro_bindings: HashMap::new(),
             macro_results: HashMap::new(),
             macro_model_requests: 0,
-            macro_model_payload_reserved: 0,
-            normal_model_payload_reserved: Arc::new(AtomicU64::new(0)),
+            payload_budget: Arc::new(payload_budget::HostAcceptedPayloadBudget::new()),
             caller_scopes: HashMap::new(),
             enabled_core_tools: BTreeSet::new(),
             pending_round_origin: None,
@@ -1611,6 +1609,38 @@ impl Host {
     /// the caller round's own request.
     pub fn macro_model_requests(&self) -> u64 {
         self.macro_model_requests
+    }
+    /// Accepted model-stream payload bytes reserved right now by this Host
+    /// across both pools (bounded by
+    /// `payload_budget::HOST_ACCEPTED_PAYLOAD_MAX_BYTES`).
+    pub fn accepted_payload_reserved(&self) -> u64 {
+        self.payload_budget.reserved_total()
+    }
+    /// Accepted payload bytes reserved right now by ordinary LLM streams
+    /// (bounded by `llm::NORMAL_MODEL_GLOBAL_PAYLOAD_MAX_BYTES`).
+    pub fn normal_model_payload_reserved(&self) -> u64 {
+        self.payload_budget.reserved_normal()
+    }
+    /// Accepted payload bytes reserved right now by pending macro model
+    /// steps (bounded by `macro_host::MODEL_GLOBAL_PAYLOAD_MAX_BYTES`).
+    pub fn macro_model_payload_reserved(&self) -> u64 {
+        self.payload_budget.reserved_macro()
+    }
+    /// Read-only accepted-payload snapshot:
+    /// `{"total":{"reserved","limit"},"normal":{...},"macro":{...}}`.
+    pub fn payload_budget_snapshot(&self) -> Value {
+        self.payload_budget.snapshot_json()
+    }
+    /// Test-only: replace this Host's accepted-payload ledger before any
+    /// model stream has reserved bytes. `HostAcceptedPayloadBudget::with_limits`
+    /// clamps every limit to the built-in ceiling, so this can only tighten
+    /// the budget; production hosts always keep the built-in ledger and no
+    /// HostConfig field or environment switch reaches it.
+    #[doc(hidden)]
+    pub fn set_accepted_payload_budget_for_test(&mut self, budget: payload_budget::HostAcceptedPayloadBudget) {
+        assert!(self.payload_budget.is_idle(), "the Host accepted-payload budget still has live reservations");
+        assert!(budget.is_idle(), "the replacement accepted-payload budget must start empty");
+        self.payload_budget = Arc::new(budget);
     }
     /// Characters currently bound to macro versions for one Trigger.
     pub fn macro_bindings(&self, handle: Handle) -> &[macro_host::MacroBinding] {
@@ -3492,6 +3522,29 @@ impl Host {
     /// an emergency stop. The turn is returned as failed, which the kernel
     /// never counts as silence.
     pub fn fail_round(&mut self, id: RoundId, reason: &str, now: u64) {
+        self.fail_round_with_payload_budget(id, reason, None, now);
+    }
+
+    /// Abort a round because the Host accepted-payload ledger refused its next
+    /// model event. The additive `payload_budget` receipt names the bound that
+    /// refused; the `reason` text stays exactly the legacy one.
+    pub(crate) fn fail_round_with_accepted_payload_refusal(
+        &mut self,
+        id: RoundId,
+        reason: &str,
+        refusal: payload_budget::PayloadBudgetRefusal,
+        now: u64,
+    ) {
+        self.fail_round_with_payload_budget(id, reason, Some(refusal), now);
+    }
+
+    fn fail_round_with_payload_budget(
+        &mut self,
+        id: RoundId,
+        reason: &str,
+        refusal: Option<payload_budget::PayloadBudgetRefusal>,
+        now: u64,
+    ) {
         // Snapshot the settled ledger while the round still exists; the
         // abort event is emitted after its turn/device cleanup.
         let Some(existing) = self.rounds.get(id) else {
@@ -3500,6 +3553,9 @@ impl Host {
         let mut data = json!({"reason": reason});
         existing.attach_audit_effect_ledger(&mut data);
         existing.attach_attribution(&mut data);
+        if let Some(refusal) = refusal {
+            refusal.attach_to(&mut data);
+        }
         let Some(mut round) = self.rounds.remove(id) else { return; };
         self.checkpoint_clear_dispatches_round(id, None);
         if let Some(turn) = round.turn.take() {

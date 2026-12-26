@@ -17,6 +17,7 @@ use hyperreactor_kernel::{
         Host, HostDeps, ManualClock,
         macro_host::{MODEL_CALL_PAYLOAD_MAX_BYTES, MODEL_EVENT_MAX_BYTES, MODEL_EVENT_QUEUE_CAPACITY, MODEL_EVENT_QUEUE_MAX_BYTES, MODEL_EVENT_QUEUE_MAX_EVENT_BYTES, MODEL_GLOBAL_PAYLOAD_MAX_BYTES},
         llm::NORMAL_MODEL_GLOBAL_PAYLOAD_MAX_BYTES,
+        payload_budget::{HostAcceptedPayloadBudget, HOST_ACCEPTED_PAYLOAD_MAX_BYTES},
         config::{AdmissionConfig, HostConfig, SymbolConfig as HCfgSymbol},
         program::{Body, EntrySpec, ProgramCtx, ProgramRegistry, ProgramSpec},
         testing::{ActScript, RecordingDevice, RecordingOutput, scene},
@@ -2960,4 +2961,665 @@ fn normal_model_global_payload_budget_cancel_releases_offender_and_later_stream_
     assert_eq!(normal_payload_event(&rig, EventKind::RoundCommitted)[2].trigger, Some(handles[3]));
     assert!(!d_token.is_cancelled()); assert_eq!(rig.requests().len(), 4, "no automatic retry of cancelled/aborted streams");
     assert!(rig.until(|rig| rig.host.llm_rounds().is_empty() && rig.host.rounds().is_empty()));
+}
+
+// ---------- G-Integration-4: per-Host accepted-payload total ledger ----------
+const TOTAL_LEDGER_CHUNK: usize = 1024 * 1024;
+const TOTAL_LEDGER_MIB: u64 = 1024 * 1024;
+
+fn total_payload_rig(
+    total_limit: Option<u64>,
+    normal_channels: &[&str],
+    macros: &[(&str, &str)],
+) -> (Rig, Vec<Handle>, Vec<(EventSink, CancelToken)>, Vec<(EventSink, CancelToken)>) {
+    let (mut rig, _t2) = standard_rig_with_fires(
+        registry(Arc::new(Mutex::new(Vec::new())), None),
+        macros.len().max(1) as u32,
+        1,
+    );
+    if let Some(total_limit) = total_limit {
+        assert_eq!(rig.host.accepted_payload_reserved(), 0, "the test budget is installed before any payload");
+        rig.host.set_accepted_payload_budget_for_test(HostAcceptedPayloadBudget::with_limits(
+            NORMAL_MODEL_GLOBAL_PAYLOAD_MAX_BYTES,
+            MODEL_GLOBAL_PAYLOAD_MAX_BYTES,
+            total_limit,
+        ));
+    }
+    let mut handles = Vec::new();
+    for (offset, channel) in normal_channels.iter().enumerate() {
+        let mut config = model_trigger(channel, Protocol::Functions, vec![]);
+        config.input.tools.core = false;
+        config.input.tools.tail.clear();
+        config.input.blocks[0].text = format!("accepted-payload total ledger stream {channel}");
+        handles.push(rig.register(5 + offset, Ring::Reactor, config));
+    }
+    for (id, code) in macros {
+        define_model_macro(&mut rig, id, code, 30_000);
+    }
+    let codes: String = macros.iter().map(|(_, code)| *code).collect();
+    let caller = invoke_symbol(&mut rig, &codes);
+    let expected_requests = 2 * macros.len() + 1;
+    assert!(
+        rig.until(|rig| rig.events("macro.model.request").len() == macros.len() && rig.requests().len() == expected_requests),
+        "all concurrent macro model requests started: {:?}",
+        rig.refused()
+    );
+    // The caller Symbols round is an ordinary LLM stream too: its code text is
+    // a normal accepted payload. End that stream now (the round still waits
+    // for its pending macro invocations), so the MiB arithmetic below covers
+    // only the streams under test.
+    assert!(rig.transport.sink(caller).send(done()), "the caller stream accepts its terminal");
+    assert!(
+        rig.until(|rig| rig.host.normal_model_payload_reserved() == 0),
+        "the caller's accepted-payload reservation was released while its macros stay pending"
+    );
+    let requests = rig.requests();
+    let macro_streams = macros
+        .iter()
+        .map(|(id, _)| {
+            let index = (macros.len() + 1..requests.len())
+                .find(|&index| format!("{:?}", requests[index].input).contains(id))
+                .expect("the macro model request carries its prompt id");
+            (rig.transport.sink(index), rig.transport.cancel(index))
+        })
+        .collect();
+    let mut normal_streams = Vec::new();
+    for channel in normal_channels {
+        normal_streams.push(start_ledger_normal(&mut rig, channel));
+    }
+    (rig, handles, macro_streams, normal_streams)
+}
+
+fn start_ledger_normal(rig: &mut Rig, channel: &str) -> (EventSink, CancelToken) {
+    let index = rig.requests().len();
+    assert_eq!(
+        rig.host.deliver(Event::ExternalChannel { channel: channel.to_owned() }, rig.now),
+        1,
+        "normal ledger trigger {channel} starts one round"
+    );
+    assert!(
+        rig.until(|rig| rig.requests().len() == index + 1),
+        "normal ledger request {channel} started: {:?}",
+        rig.refused()
+    );
+    (rig.transport.sink(index), rig.transport.cancel(index))
+}
+
+fn feed_mib(sink: &EventSink, byte: &str, count: usize) {
+    for _ in 0..count {
+        assert!(
+            sink.send(TransportEvent::TextDelta(byte.repeat(TOTAL_LEDGER_CHUNK))),
+            "one MiB accepted event fits the bounded upstream queue"
+        );
+    }
+}
+
+fn feed_ledger_normal(rig: &mut Rig, sink: &EventSink, byte: &str, count: usize) {
+    feed_mib(sink, byte, count);
+    for _ in 0..count {
+        rig.step();
+    }
+}
+
+fn finish_ledger_callers(rig: &mut Rig) {
+    assert!(
+        rig.until(|rig| rig.host.llm_rounds().is_empty() && rig.host.rounds().is_empty()),
+        "all model and macro rounds settled; refused={:?}",
+        rig.refused()
+    );
+}
+
+fn assert_ledger(snapshot: &Value, normal: u64, macro_reserved: u64, total_limit: u64) {
+    let total = normal + macro_reserved;
+    assert_eq!(snapshot["normal"]["reserved"], json!(normal), "normal reserved: {snapshot}");
+    assert_eq!(snapshot["macro"]["reserved"], json!(macro_reserved), "macro reserved: {snapshot}");
+    assert_eq!(snapshot["total"]["reserved"], json!(total), "total == normal + macro: {snapshot}");
+    assert_eq!(snapshot["normal"]["limit"], json!(NORMAL_MODEL_GLOBAL_PAYLOAD_MAX_BYTES));
+    assert_eq!(snapshot["macro"]["limit"], json!(MODEL_GLOBAL_PAYLOAD_MAX_BYTES));
+    assert_eq!(snapshot["total"]["limit"], json!(total_limit));
+    assert!(total <= total_limit, "the Host accepted-payload total is never exceeded");
+}
+
+#[test]
+fn accepted_payload_total_ledger_mixed_normal_macro_exact_24mib_and_pool_precedence() {
+    assert_eq!(HOST_ACCEPTED_PAYLOAD_MAX_BYTES, 24 * 1024 * 1024);
+    assert_eq!(
+        HOST_ACCEPTED_PAYLOAD_MAX_BYTES,
+        NORMAL_MODEL_GLOBAL_PAYLOAD_MAX_BYTES + MODEL_GLOBAL_PAYLOAD_MAX_BYTES
+    );
+    let (mut rig, handles, macros, normals) = total_payload_rig(
+        None,
+        &["ledger-normal-a", "ledger-normal-b"],
+        &[("alpha", "A"), ("beta", "B")],
+    );
+    // Two ordinary rounds accept 6MiB each: exactly the normal pool.
+    feed_ledger_normal(&mut rig, &normals[0].0, "n", 6);
+    feed_ledger_normal(&mut rig, &normals[1].0, "m", 6);
+    // Two macro calls accept 6MiB each: exactly the macro pool, total 24MiB.
+    feed_mib(&macros[0].0, "a", 6);
+    feed_mib(&macros[1].0, "b", 6);
+    rig.step();
+    assert!(normal_payload_event(&rig, EventKind::RoundAborted).is_empty(), "the old legal 24MiB mix is still legal");
+    assert!(rig.events("macro.finished").is_empty());
+    assert_eq!(rig.host.accepted_payload_reserved(), 24 * TOTAL_LEDGER_MIB);
+    assert_ledger(&rig.host.payload_budget_snapshot(), 12 * TOTAL_LEDGER_MIB, 12 * TOTAL_LEDGER_MIB, HOST_ACCEPTED_PAYLOAD_MAX_BYTES);
+    assert_eq!(rig.host.normal_model_payload_reserved(), 12 * TOTAL_LEDGER_MIB);
+    assert_eq!(rig.host.macro_model_payload_reserved(), 12 * TOTAL_LEDGER_MIB);
+
+    let requests = rig.requests().len();
+    // One more normal byte: the normal pool refuses before the total gate, with
+    // the unchanged legacy reason and a typed additive receipt.
+    assert!(normals[0].0.send(TransportEvent::TextDelta("z".to_owned())));
+    assert!(
+        rig.until(|rig| normal_payload_event(rig, EventKind::RoundAborted).len() == 1),
+        "normal pool refusal aborts the offender: {:?}",
+        rig.refused()
+    );
+    let aborted = normal_payload_event(&rig, EventKind::RoundAborted);
+    assert_eq!(aborted[0].trigger, Some(handles[0]));
+    assert_eq!(aborted[0].data["reason"], json!(normal_global_reason()), "legacy normal reason is byte-identical");
+    assert_eq!(
+        aborted[0].data["payload_budget"],
+        json!({"scope": "normal_pool", "limit_bytes": NORMAL_MODEL_GLOBAL_PAYLOAD_MAX_BYTES}),
+        "pool-first refusal names the normal pool, not host_total: {}",
+        aborted[0].data
+    );
+    assert!(aborted[0].data.to_string().len() < 4096, "receipt does not echo accepted payload");
+    assert!(!aborted[0].data.to_string().contains(&"n".repeat(256)), "no payload bytes in the receipt: {}", aborted[0].data);
+    assert!(normals[0].1.is_cancelled(), "offender stream cancelled");
+    assert!(!normals[1].1.is_cancelled(), "normal peer is untouched");
+    assert_eq!(rig.host.normal_model_payload_reserved(), 6 * TOTAL_LEDGER_MIB, "offender's 6MiB released, refused byte not charged");
+    assert_eq!(rig.host.macro_model_payload_reserved(), 12 * TOTAL_LEDGER_MIB);
+    assert_ledger(&rig.host.payload_budget_snapshot(), 6 * TOTAL_LEDGER_MIB, 12 * TOTAL_LEDGER_MIB, HOST_ACCEPTED_PAYLOAD_MAX_BYTES);
+
+    // One more macro byte: the macro pool (still full) refuses before the now
+    // non-full total gate; legacy detail unchanged, receipt scope macro_pool.
+    assert!(macros[0].0.send(TransportEvent::TextDelta("z".to_owned())));
+    assert!(rig.until(|rig| rig.events("macro.finished").len() == 1), "macro pool refusal fails only alpha: {:?}", rig.refused());
+    let finished = rig.events("macro.finished");
+    let offender = &finished[0];
+    assert_eq!(offender.data["id"], "alpha");
+    assert_eq!(offender.data["kind"], "failed");
+    assert!(offender.data["value"].is_null(), "no partial 6MiB value escapes");
+    let fixed_macro = format!("the model step response exceeded the host-wide macro model payload budget ({MODEL_GLOBAL_PAYLOAD_MAX_BYTES} bytes)");
+    assert!(offender.data["steps"].to_string().contains(&fixed_macro), "legacy macro detail is unchanged: {}", offender.data["steps"]);
+    assert_eq!(offender.data["payload_budget"], json!({"scope": "macro_pool", "limit_bytes": MODEL_GLOBAL_PAYLOAD_MAX_BYTES}));
+    assert!(offender.data.to_string().len() < 4096, "failure event carries fixed reason, not 6MiB payload");
+    assert!(!offender.data.to_string().contains(&"a".repeat(256)), "no macro payload echo");
+    assert!(macros[0].1.is_cancelled(), "macro offender token cancelled");
+    assert!(!macros[1].1.is_cancelled(), "macro peer keeps its reservation");
+    assert_eq!(rig.host.macro_model_payload_reserved(), 6 * TOTAL_LEDGER_MIB);
+    assert_eq!(rig.host.normal_model_payload_reserved(), 6 * TOTAL_LEDGER_MIB);
+    assert_ledger(&rig.host.payload_budget_snapshot(), 6 * TOTAL_LEDGER_MIB, 6 * TOTAL_LEDGER_MIB, HOST_ACCEPTED_PAYLOAD_MAX_BYTES);
+    assert_eq!(rig.requests().len(), requests, "neither pool refusal retried or replaced a request");
+
+    // Peers finish normally; every reservation returns to zero.
+    assert!(normals[1].0.send(done()));
+    assert!(macros[1].0.send(done()));
+    finish_ledger_callers(&mut rig);
+    assert_eq!(rig.requests().len(), requests);
+    assert_eq!(rig.host.accepted_payload_reserved(), 0);
+    assert_ledger(&rig.host.payload_budget_snapshot(), 0, 0, HOST_ACCEPTED_PAYLOAD_MAX_BYTES);
+}
+
+#[test]
+fn accepted_payload_total_ledger_mixed_finishes_release_and_both_pools_are_reusable() {
+    let (mut rig, _handles, macros, normals) = total_payload_rig(
+        None,
+        &["reuse-normal-a", "reuse-normal-b", "reuse-normal-c"],
+        &[("alpha", "A"), ("beta", "B"), ("gamma", "C")],
+    );
+    feed_ledger_normal(&mut rig, &normals[0].0, "a", 6);
+    feed_ledger_normal(&mut rig, &normals[1].0, "b", 6);
+    feed_mib(&macros[0].0, "x", 6);
+    feed_mib(&macros[1].0, "y", 6);
+    rig.step();
+    assert_ledger(&rig.host.payload_budget_snapshot(), 12 * TOTAL_LEDGER_MIB, 12 * TOTAL_LEDGER_MIB, HOST_ACCEPTED_PAYLOAD_MAX_BYTES);
+
+    // One normal round finishes: only its own 6MiB returns.
+    assert!(normals[0].0.send(done()));
+    assert!(
+        rig.until(|rig| rig.host.normal_model_payload_reserved() == 6 * TOTAL_LEDGER_MIB && rig.host.accepted_payload_reserved() == 18 * TOTAL_LEDGER_MIB),
+        "normal finish releases exactly its own 6MiB: {:?}",
+        rig.host.payload_budget_snapshot()
+    );
+    assert!(rig.events("macro.finished").is_empty());
+    // One macro call finishes: only its own 6MiB returns.
+    assert!(macros[0].0.send(done()));
+    assert!(
+        rig.until(|rig| rig.host.macro_model_payload_reserved() == 6 * TOTAL_LEDGER_MIB && rig.host.accepted_payload_reserved() == 12 * TOTAL_LEDGER_MIB),
+        "macro finish releases exactly its own 6MiB: {:?}",
+        rig.host.payload_budget_snapshot()
+    );
+    assert_ledger(&rig.host.payload_budget_snapshot(), 6 * TOTAL_LEDGER_MIB, 6 * TOTAL_LEDGER_MIB, HOST_ACCEPTED_PAYLOAD_MAX_BYTES);
+    // The second macro finishes too: macro pool empty, normal-b still holds 6.
+    assert!(macros[1].0.send(done()));
+    assert!(
+        rig.until(|rig| rig.host.macro_model_payload_reserved() == 0 && rig.host.accepted_payload_reserved() == 6 * TOTAL_LEDGER_MIB),
+        "both finished macro calls released their bytes: {:?}",
+        rig.host.payload_budget_snapshot()
+    );
+    // A third (already invoked, still empty) macro call now accepts the full
+    // 8MiB per-call cap: 6MiB normal + 8MiB macro = 14MiB total.
+    feed_mib(&macros[2].0, "g", 8);
+    rig.step();
+    assert_ledger(&rig.host.payload_budget_snapshot(), 6 * TOTAL_LEDGER_MIB, 8 * TOTAL_LEDGER_MIB, HOST_ACCEPTED_PAYLOAD_MAX_BYTES);
+    assert_eq!(rig.events("macro.finished").len(), 2, "gamma stays pending with its accepted 8MiB");
+    assert!(!macros[2].1.is_cancelled());
+
+    // normal-b finishes; a third normal round now accepts 8MiB alongside gamma.
+    assert!(normals[1].0.send(done()));
+    assert!(
+        rig.until(|rig| rig.host.normal_model_payload_reserved() == 0 && rig.host.accepted_payload_reserved() == 8 * TOTAL_LEDGER_MIB),
+        "normal-b finish releases its 6MiB: {:?}",
+        rig.host.payload_budget_snapshot()
+    );
+    feed_ledger_normal(&mut rig, &normals[2].0, "c", 8);
+    assert_ledger(&rig.host.payload_budget_snapshot(), 8 * TOTAL_LEDGER_MIB, 8 * TOTAL_LEDGER_MIB, HOST_ACCEPTED_PAYLOAD_MAX_BYTES);
+    assert_eq!(rig.events("macro.finished").len(), 2);
+
+    // Everything settles: no reservation survives a finished round or call.
+    assert!(normals[2].0.send(done()));
+    assert!(macros[2].0.send(done()));
+    finish_ledger_callers(&mut rig);
+    assert_eq!(rig.host.accepted_payload_reserved(), 0);
+    assert_eq!(rig.host.normal_model_payload_reserved(), 0);
+    assert_eq!(rig.host.macro_model_payload_reserved(), 0);
+    assert_ledger(&rig.host.payload_budget_snapshot(), 0, 0, HOST_ACCEPTED_PAYLOAD_MAX_BYTES);
+}
+
+#[test]
+fn accepted_payload_total_ledger_mixed_macro_cancel_releases_only_the_cancelled_call() {
+    let (mut rig, _handles, macros, normals) = total_payload_rig(
+        None,
+        &["cancel-normal-a", "cancel-normal-b"],
+        &[("alpha", "A"), ("beta", "B"), ("gamma", "C")],
+    );
+    feed_ledger_normal(&mut rig, &normals[0].0, "n", 6);
+    feed_ledger_normal(&mut rig, &normals[1].0, "m", 6);
+    feed_mib(&macros[0].0, "a", 6);
+    feed_mib(&macros[1].0, "b", 6);
+    rig.step();
+    assert_ledger(&rig.host.payload_budget_snapshot(), 12 * TOTAL_LEDGER_MIB, 12 * TOTAL_LEDGER_MIB, HOST_ACCEPTED_PAYLOAD_MAX_BYTES);
+
+    // Cancel alpha mid-flight: its 6MiB returns at disposal; beta and both
+    // ordinary streams keep theirs.
+    macros[0].1.cancel();
+    assert!(macros[0].0.send(TransportEvent::Cancelled));
+    assert!(rig.until(|rig| rig.events("macro.finished").len() == 1), "cancelled alpha settles: {:?}", rig.refused());
+    let finished = rig.events("macro.finished");
+    let cancelled = &finished[0];
+    assert_eq!(cancelled.data["id"], "alpha");
+    assert_ne!(cancelled.data["kind"], "returned", "cancelled call is never success: {}", cancelled.data);
+    assert!(cancelled.data["value"].is_null(), "no partial 6MiB value is returned: {}", cancelled.data);
+    assert!(cancelled.data.get("payload_budget").is_none(), "a transport cancel is not a payload-budget refusal");
+    assert!(macros[0].1.is_cancelled());
+    assert!(!macros[1].1.is_cancelled() && !macros[2].1.is_cancelled());
+    assert!(!normals[0].1.is_cancelled() && !normals[1].1.is_cancelled());
+    assert!(normal_payload_event(&rig, EventKind::RoundAborted).is_empty());
+    assert_ledger(&rig.host.payload_budget_snapshot(), 12 * TOTAL_LEDGER_MIB, 6 * TOTAL_LEDGER_MIB, HOST_ACCEPTED_PAYLOAD_MAX_BYTES);
+
+    // gamma was empty pending; its 6MiB only fits if the cancelled call really
+    // released the macro pool (12MiB reserved again, still exactly 24 total).
+    feed_mib(&macros[2].0, "g", 6);
+    rig.step();
+    assert_ledger(&rig.host.payload_budget_snapshot(), 12 * TOTAL_LEDGER_MIB, 12 * TOTAL_LEDGER_MIB, HOST_ACCEPTED_PAYLOAD_MAX_BYTES);
+    assert_eq!(rig.events("macro.finished").len(), 1, "gamma holds an accepted reservation and stays pending");
+    assert!(!macros[2].1.is_cancelled());
+
+    assert!(normals[0].0.send(done()));
+    assert!(normals[1].0.send(done()));
+    assert!(macros[1].0.send(done()));
+    assert!(macros[2].0.send(done()));
+    finish_ledger_callers(&mut rig);
+    assert_ledger(&rig.host.payload_budget_snapshot(), 0, 0, HOST_ACCEPTED_PAYLOAD_MAX_BYTES);
+}
+
+#[test]
+fn accepted_payload_total_ledger_host_total_refuses_macro_offender_with_typed_receipt() {
+    let total_limit = 13 * TOTAL_LEDGER_MIB;
+    let (mut rig, _handles, macros, normals) = total_payload_rig(
+        Some(total_limit),
+        &["host-total-normal-a"],
+        &[("alpha", "A"), ("beta", "B")],
+    );
+    feed_ledger_normal(&mut rig, &normals[0].0, "n", 6);
+    feed_mib(&macros[0].0, "a", 6);
+    rig.step();
+    assert_ledger(&rig.host.payload_budget_snapshot(), 6 * TOTAL_LEDGER_MIB, 6 * TOTAL_LEDGER_MIB, total_limit);
+    assert!(rig.events("macro.finished").is_empty());
+
+    // 7th MiB on alpha: pool 7 <= 12 and total 13 == T: exact boundary, legal.
+    feed_mib(&macros[0].0, "a", 1);
+    rig.step();
+    assert_ledger(&rig.host.payload_budget_snapshot(), 6 * TOTAL_LEDGER_MIB, 7 * TOTAL_LEDGER_MIB, total_limit);
+    assert!(rig.events("macro.finished").is_empty(), "the exact Host-total boundary is accepted");
+    assert!(!macros[0].1.is_cancelled());
+
+    // 8th MiB on alpha: still within its 8MiB per-call cap and the 12MiB macro
+    // pool, but 6 + 8 = 14MiB total > 13MiB: only the Host total refuses.
+    feed_mib(&macros[0].0, "a", 1);
+    assert!(rig.until(|rig| rig.events("macro.finished").len() == 1), "host-total refusal settles alpha: {:?}", rig.refused());
+    let finished = rig.events("macro.finished");
+    let offender = &finished[0];
+    assert_eq!(offender.data["id"], "alpha");
+    assert_eq!(offender.data["kind"], "failed");
+    assert!(offender.data["value"].is_null(), "no 7MiB partial value escapes");
+    let fixed = format!("the model step response exceeded the host-wide macro model payload budget ({MODEL_GLOBAL_PAYLOAD_MAX_BYTES} bytes)");
+    assert!(offender.data["steps"].to_string().contains(&fixed), "legacy macro detail unchanged: {}", offender.data["steps"]);
+    assert_eq!(offender.data["payload_budget"], json!({"scope": "host_total", "limit_bytes": total_limit}));
+    assert!(offender.data.to_string().len() < 4096, "no 7MiB payload echo");
+    assert!(macros[0].1.is_cancelled(), "offender stream cancelled");
+    assert!(!macros[1].1.is_cancelled(), "macro peer is untouched");
+    assert!(normal_payload_event(&rig, EventKind::RoundAborted).is_empty(), "normal peer is untouched");
+    assert!(!normals[0].1.is_cancelled());
+    // The refused event is not charged and alpha's prior 7MiB is released.
+    assert_ledger(&rig.host.payload_budget_snapshot(), 6 * TOTAL_LEDGER_MIB, 0, total_limit);
+    assert_eq!(rig.host.accepted_payload_reserved(), 6 * TOTAL_LEDGER_MIB);
+
+    let requests = rig.requests().len();
+    // beta (pending empty) can reserve 6MiB: total 12 <= 13, macro 6 <= 12.
+    feed_mib(&macros[1].0, "b", 6);
+    rig.step();
+    assert_ledger(&rig.host.payload_budget_snapshot(), 6 * TOTAL_LEDGER_MIB, 6 * TOTAL_LEDGER_MIB, total_limit);
+    assert_eq!(rig.events("macro.finished").len(), 1, "beta stays pending after its peer's refusal");
+    assert!(!macros[1].1.is_cancelled());
+
+    assert!(macros[1].0.send(done()));
+    assert!(normals[0].0.send(done()));
+    finish_ledger_callers(&mut rig);
+    assert_eq!(rig.requests().len(), requests, "host-total refusal never retries or replaces a request");
+    assert_ledger(&rig.host.payload_budget_snapshot(), 0, 0, total_limit);
+}
+
+#[test]
+fn accepted_payload_total_ledger_host_total_refuses_normal_round_with_typed_receipt_and_peer_continues() {
+    let total_limit = 13 * TOTAL_LEDGER_MIB;
+    let (mut rig, handles, macros, normals) = total_payload_rig(
+        Some(total_limit),
+        &["host-total-normal", "host-total-normal-peer"],
+        &[("alpha", "A")],
+    );
+    feed_ledger_normal(&mut rig, &normals[0].0, "n", 6);
+    feed_mib(&macros[0].0, "m", 6);
+    rig.step();
+    assert_ledger(&rig.host.payload_budget_snapshot(), 6 * TOTAL_LEDGER_MIB, 6 * TOTAL_LEDGER_MIB, total_limit);
+
+    // The next normal MiB reaches T exactly: still legal, no abort.
+    feed_ledger_normal(&mut rig, &normals[0].0, "n", 1);
+    assert_ledger(&rig.host.payload_budget_snapshot(), 7 * TOTAL_LEDGER_MIB, 6 * TOTAL_LEDGER_MIB, total_limit);
+    assert!(normal_payload_event(&rig, EventKind::RoundAborted).is_empty());
+
+    // Another normal MiB: normal 8 <= 12 pool, total 14 > 13 -> host_total only.
+    assert!(normals[0].0.send(TransportEvent::TextDelta("n".repeat(TOTAL_LEDGER_CHUNK))));
+    assert!(rig.until(|rig| normal_payload_event(rig, EventKind::RoundAborted).len() == 1), "host-total refusal aborts the normal offender: {:?}", rig.refused());
+    let aborted = normal_payload_event(&rig, EventKind::RoundAborted);
+    assert_eq!(aborted[0].trigger, Some(handles[0]));
+    assert_eq!(aborted[0].data["reason"], json!(normal_global_reason()), "legacy normal reason stays byte-identical");
+    assert_eq!(aborted[0].data["payload_budget"], json!({"scope": "host_total", "limit_bytes": total_limit}));
+    assert!(aborted[0].data.to_string().len() < 4096, "no accepted payload echo in round.aborted");
+    assert!(!aborted[0].data.to_string().contains(&"n".repeat(256)));
+    assert!(normals[0].1.is_cancelled());
+    assert!(!normals[1].1.is_cancelled(), "normal peer is untouched");
+    assert!(!macros[0].1.is_cancelled(), "macro peer is untouched");
+    assert!(rig.events("macro.finished").is_empty(), "macro peer holds its reservation and continues");
+    assert_ledger(&rig.host.payload_budget_snapshot(), 0, 6 * TOTAL_LEDGER_MIB, total_limit);
+
+    let requests = rig.requests().len();
+    // A second normal round accepts 6MiB: normal 6 <= 12, total 12 <= 13.
+    feed_ledger_normal(&mut rig, &normals[1].0, "p", 6);
+    assert_ledger(&rig.host.payload_budget_snapshot(), 6 * TOTAL_LEDGER_MIB, 6 * TOTAL_LEDGER_MIB, total_limit);
+    assert_eq!(normal_payload_event(&rig, EventKind::RoundAborted).len(), 1);
+    assert!(rig.events("macro.finished").is_empty());
+
+    assert!(normals[1].0.send(done()));
+    assert!(macros[0].0.send(done()));
+    finish_ledger_callers(&mut rig);
+    assert_eq!(rig.requests().len(), requests, "normal host-total refusal never retries or replaces a request");
+    assert_ledger(&rig.host.payload_budget_snapshot(), 0, 0, total_limit);
+}
+
+#[test]
+fn accepted_payload_total_ledger_exact_boundary_accepts_zero_bytes_and_never_charges_refused_event() {
+    let total_limit = 12 * TOTAL_LEDGER_MIB;
+    let (mut rig, _handles, macros, normals) = total_payload_rig(
+        Some(total_limit),
+        &["boundary-normal"],
+        &[("alpha", "A")],
+    );
+    feed_ledger_normal(&mut rig, &normals[0].0, "n", 6);
+    feed_mib(&macros[0].0, "a", 6);
+    rig.step();
+    assert_ledger(&rig.host.payload_budget_snapshot(), 6 * TOTAL_LEDGER_MIB, 6 * TOTAL_LEDGER_MIB, total_limit);
+
+    // At the exact total boundary, zero-byte events still pass both pools.
+    assert!(normals[0].0.send(TransportEvent::TextDelta(String::new())));
+    assert!(macros[0].0.send(TransportEvent::ReasoningDelta(String::new())));
+    rig.step();
+    assert!(normal_payload_event(&rig, EventKind::RoundAborted).is_empty(), "zero-byte normal event never refuses");
+    assert!(rig.events("macro.finished").is_empty(), "zero-byte macro event never refuses");
+    assert_ledger(&rig.host.payload_budget_snapshot(), 6 * TOTAL_LEDGER_MIB, 6 * TOTAL_LEDGER_MIB, total_limit);
+
+    // One non-zero byte would cross T: the normal round is refused, the event
+    // is not charged, its prior 6MiB is released and alpha's remains.
+    assert!(normals[0].0.send(TransportEvent::TextDelta("x".to_owned())));
+    assert!(rig.until(|rig| normal_payload_event(rig, EventKind::RoundAborted).len() == 1), "one byte past T refuses: {:?}", rig.refused());
+    let aborted = normal_payload_event(&rig, EventKind::RoundAborted);
+    assert_eq!(aborted[0].data["payload_budget"], json!({"scope": "host_total", "limit_bytes": total_limit}));
+    assert_eq!(aborted[0].data["reason"], json!(normal_global_reason()));
+    assert_ledger(&rig.host.payload_budget_snapshot(), 0, 6 * TOTAL_LEDGER_MIB, total_limit);
+
+    assert!(macros[0].0.send(done()));
+    finish_ledger_callers(&mut rig);
+    assert_ledger(&rig.host.payload_budget_snapshot(), 0, 0, total_limit);
+}
+
+#[test]
+fn accepted_payload_total_ledger_one_step_charges_only_the_first_winner() {
+    let total_limit = 13 * TOTAL_LEDGER_MIB;
+    let (mut rig, _handles, macros, normals) = total_payload_rig(
+        Some(total_limit),
+        &["preempt-normal"],
+        &[("alpha", "A")],
+    );
+    feed_ledger_normal(&mut rig, &normals[0].0, "n", 6);
+    feed_mib(&macros[0].0, "a", 6);
+    rig.step();
+    assert_ledger(&rig.host.payload_budget_snapshot(), 6 * TOTAL_LEDGER_MIB, 6 * TOTAL_LEDGER_MIB, total_limit);
+
+    // Both sides want the last MiB in the same Host step. `drive` pumps normal
+    // rounds before macro invocations; the single ledger serializes the two
+    // charges and never splits the remainder.
+    feed_mib(&normals[0].0, "n", 1);
+    feed_mib(&macros[0].0, "a", 1);
+    assert!(rig.until(|rig| rig.events("macro.finished").len() == 1), "the loser of the same-step race fails as host_total: {:?}", rig.refused());
+    let finished = rig.events("macro.finished");
+    assert_eq!(finished[0].data["id"], "alpha");
+    assert_eq!(finished[0].data["kind"], "failed");
+    assert!(finished[0].data["value"].is_null());
+    assert_eq!(finished[0].data["payload_budget"], json!({"scope": "host_total", "limit_bytes": total_limit}));
+    let fixed = format!("the model step response exceeded the host-wide macro model payload budget ({MODEL_GLOBAL_PAYLOAD_MAX_BYTES} bytes)");
+    assert!(finished[0].data["steps"].to_string().contains(&fixed));
+    assert!(normal_payload_event(&rig, EventKind::RoundAborted).is_empty(), "the first charger keeps its accepted MiB");
+    assert!(!normals[0].1.is_cancelled());
+    // normal-a won the MiB (6+1=7), alpha failed and its prior 6MiB returned.
+    assert_ledger(&rig.host.payload_budget_snapshot(), 7 * TOTAL_LEDGER_MIB, 0, total_limit);
+    assert!(normals[0].0.send(done()));
+    finish_ledger_callers(&mut rig);
+    assert_ledger(&rig.host.payload_budget_snapshot(), 0, 0, total_limit);
+}
+
+#[test]
+fn accepted_payload_total_ledger_repeated_cancel_releases_once_and_full_pools_return() {
+    let (mut rig, handles, macros, normals) = total_payload_rig(
+        None,
+        &["repeat-normal-a", "repeat-normal-b"],
+        &[("alpha", "A"), ("beta", "B")],
+    );
+    feed_ledger_normal(&mut rig, &normals[0].0, "n", 8);
+    feed_mib(&macros[0].0, "a", 6);
+    rig.step();
+    assert_ledger(&rig.host.payload_budget_snapshot(), 8 * TOTAL_LEDGER_MIB, 6 * TOTAL_LEDGER_MIB, HOST_ACCEPTED_PAYLOAD_MAX_BYTES);
+
+    // Cancel the normal round through the real cancel entry point, twice: the
+    // second call finds no round and the reservation cannot be subtracted again.
+    let round_id = rig.host.llm_rounds().iter().find(|round| round.source == handles[0]).expect("normal-a model round").id;
+    hyperreactor_kernel::host::llm::cancel_round(&mut rig.host, round_id, "repeated cancel first", rig.now);
+    hyperreactor_kernel::host::llm::cancel_round(&mut rig.host, round_id, "repeated cancel second", rig.now);
+    rig.step();
+    let aborted = normal_payload_event(&rig, EventKind::RoundAborted);
+    assert_eq!(aborted.len(), 1, "repeated cancel produces one abort: {aborted:?}");
+    assert_eq!(aborted[0].trigger, Some(handles[0]));
+    assert!(aborted[0].data.get("payload_budget").is_none(), "a caller cancel is not a payload-budget refusal");
+    assert_ledger(&rig.host.payload_budget_snapshot(), 0, 6 * TOTAL_LEDGER_MIB, HOST_ACCEPTED_PAYLOAD_MAX_BYTES);
+    assert!(normals[0].1.is_cancelled());
+    assert!(!normals[1].1.is_cancelled() && !macros[0].1.is_cancelled() && !macros[1].1.is_cancelled());
+
+    // Cancel alpha on the transport: its 6MiB returns once; beta is untouched.
+    macros[0].1.cancel();
+    assert!(macros[0].0.send(TransportEvent::Cancelled));
+    assert!(rig.until(|rig| rig.events("macro.finished").len() == 1));
+    assert_ledger(&rig.host.payload_budget_snapshot(), 0, 0, HOST_ACCEPTED_PAYLOAD_MAX_BYTES);
+    assert!(!macros[1].1.is_cancelled());
+
+    // Both pools are fully reusable: normal 8MiB and macro 8MiB coexist (16MiB).
+    feed_ledger_normal(&mut rig, &normals[1].0, "p", 8);
+    assert_ledger(&rig.host.payload_budget_snapshot(), 8 * TOTAL_LEDGER_MIB, 0, HOST_ACCEPTED_PAYLOAD_MAX_BYTES);
+    feed_mib(&macros[1].0, "b", 8);
+    rig.step();
+    assert_ledger(&rig.host.payload_budget_snapshot(), 8 * TOTAL_LEDGER_MIB, 8 * TOTAL_LEDGER_MIB, HOST_ACCEPTED_PAYLOAD_MAX_BYTES);
+    assert_eq!(rig.events("macro.finished").len(), 1, "beta stays pending with its new full 8MiB reservation");
+
+    assert!(normals[1].0.send(done()));
+    assert!(macros[1].0.send(done()));
+    finish_ledger_callers(&mut rig);
+    assert_eq!(rig.host.accepted_payload_reserved(), 0);
+    assert_ledger(&rig.host.payload_budget_snapshot(), 0, 0, HOST_ACCEPTED_PAYLOAD_MAX_BYTES);
+}
+
+#[test]
+fn accepted_payload_total_ledger_timeout_and_estop_release_the_reservations() {
+    let (mut rig, _handles, macros, normals) = total_payload_rig(
+        None,
+        &["release-normal-a"],
+        &[("alpha", "A")],
+    );
+    feed_ledger_normal(&mut rig, &normals[0].0, "n", 8);
+    feed_mib(&macros[0].0, "a", 6);
+    rig.step();
+    assert_ledger(&rig.host.payload_budget_snapshot(), 8 * TOTAL_LEDGER_MIB, 6 * TOTAL_LEDGER_MIB, HOST_ACCEPTED_PAYLOAD_MAX_BYTES);
+
+    // Advance past the macro model step's absolute 30 s deadline: the failed
+    // (timed out) step disposes and returns its 6MiB; the normal round keeps.
+    rig.now += 31_000_000;
+    rig.step();
+    assert!(rig.until(|rig| rig.events("macro.finished").len() == 1), "timed-out alpha settles: {:?}", rig.refused());
+    let finished = rig.events("macro.finished");
+    assert_eq!(finished[0].data["id"], "alpha");
+    assert_eq!(finished[0].data["kind"], "failed");
+    assert!(finished[0].data.get("payload_budget").is_none(), "a wall-time timeout is not a payload-budget refusal");
+    assert_eq!(rig.host.macro_model_payload_reserved(), 0, "timeout releases the macro reservation");
+    assert_eq!(rig.host.normal_model_payload_reserved(), 8 * TOTAL_LEDGER_MIB, "the normal peer keeps its reservation");
+    assert_ledger(&rig.host.payload_budget_snapshot(), 8 * TOTAL_LEDGER_MIB, 0, HOST_ACCEPTED_PAYLOAD_MAX_BYTES);
+    assert!(!normals[0].1.is_cancelled());
+
+    // Emergency stop aborts the remaining ordinary stream and returns its 8MiB.
+    rig.host.estop("accepted-payload ledger estop");
+    rig.step();
+    assert!(rig.until(|rig| rig.host.llm_rounds().is_empty() && rig.host.rounds().is_empty()), "estop settles every round");
+    assert_eq!(rig.host.normal_model_payload_reserved(), 0, "estop releases the normal reservation");
+    assert_eq!(rig.host.macro_model_payload_reserved(), 0);
+    assert_eq!(rig.host.accepted_payload_reserved(), 0);
+    assert_ledger(&rig.host.payload_budget_snapshot(), 0, 0, HOST_ACCEPTED_PAYLOAD_MAX_BYTES);
+}
+
+#[test]
+fn accepted_payload_total_ledger_charges_normal_terminal_usage_and_error_bytes() {
+    let total_limit = TOTAL_LEDGER_MIB;
+    let (mut rig, handles) = normal_budget_rig(&["terminal-usage", "terminal-error"]);
+    rig.host.set_accepted_payload_budget_for_test(HostAcceptedPayloadBudget::with_limits(
+        NORMAL_MODEL_GLOBAL_PAYLOAD_MAX_BYTES,
+        MODEL_GLOBAL_PAYLOAD_MAX_BYTES,
+        total_limit,
+    ));
+    let (usage_sink, usage_token) = start_normal_trigger(&mut rig, "terminal-usage", 1, 1);
+    feed_ledger_normal(&mut rig, &usage_sink, "u", 1);
+    assert_ledger(&rig.host.payload_budget_snapshot(), TOTAL_LEDGER_MIB, 0, total_limit);
+    // A Completed event carrying provider usage is payload-bearing and is
+    // charged before terminal handling, so at the exact total it is refused.
+    assert!(usage_sink.send(TransportEvent::Completed { usage: Some(json!({"input_tokens": 1, "output_tokens": 1})) }));
+    assert!(rig.until(|rig| normal_payload_event(rig, EventKind::RoundAborted).len() == 1), "terminal usage bytes count: {:?}", rig.refused());
+    let aborted = normal_payload_event(&rig, EventKind::RoundAborted);
+    assert_eq!(aborted[0].trigger, Some(handles[0]));
+    assert_eq!(aborted[0].data["reason"], json!(normal_global_reason()));
+    assert_eq!(aborted[0].data["payload_budget"], json!({"scope": "host_total", "limit_bytes": total_limit}));
+    assert!(usage_token.is_cancelled());
+    assert_ledger(&rig.host.payload_budget_snapshot(), 0, 0, total_limit);
+
+    // A Failed error string is payload-bearing too; the same boundary refuses it.
+    let (error_sink, error_token) = start_normal_trigger(&mut rig, "terminal-error", 2, 1);
+    feed_ledger_normal(&mut rig, &error_sink, "e", 1);
+    assert_ledger(&rig.host.payload_budget_snapshot(), TOTAL_LEDGER_MIB, 0, total_limit);
+    assert!(error_sink.send(TransportEvent::Failed { error: "upstream failed".to_owned() }));
+    assert!(rig.until(|rig| normal_payload_event(rig, EventKind::RoundAborted).len() == 2), "terminal error bytes count: {:?}", rig.refused());
+    let aborted = normal_payload_event(&rig, EventKind::RoundAborted);
+    assert_eq!(aborted[1].trigger, Some(handles[1]));
+    assert_eq!(aborted[1].data["reason"], json!(normal_global_reason()));
+    assert_eq!(aborted[1].data["payload_budget"], json!({"scope": "host_total", "limit_bytes": total_limit}));
+    assert!(error_token.is_cancelled());
+    assert_ledger(&rig.host.payload_budget_snapshot(), 0, 0, total_limit);
+    finish_ledger_callers(&mut rig);
+}
+
+#[test]
+fn accepted_payload_total_ledger_macro_terminal_usage_is_not_charged_to_the_shared_pool() {
+    let (mut rig, _handles, macros, _normals) = total_payload_rig(
+        None,
+        &[],
+        &[("alpha", "A"), ("beta", "B")],
+    );
+    // Two calls each 6MiB fill the 12MiB macro pool exactly.
+    feed_mib(&macros[0].0, "a", 6);
+    feed_mib(&macros[1].0, "b", 6);
+    rig.step();
+    assert_ledger(&rig.host.payload_budget_snapshot(), 0, 12 * TOTAL_LEDGER_MIB, HOST_ACCEPTED_PAYLOAD_MAX_BYTES);
+    // alpha's terminal usage passes the 1MiB per-event cap but is NOT accumulated
+    // into the shared non-terminal pool (existing asymmetry): it completes even
+    // though a charged terminal would cross the full 12MiB macro pool.
+    let usage = TransportEvent::Completed { usage: Some(json!({"opaque": "u".repeat(1024 * 1024 - 64)})) };
+    assert!(macros[0].0.send(usage), "terminal usage fits the 1MiB per-event cap");
+    assert!(rig.until(|rig| rig.events("macro.finished").len() == 1), "terminal usage is not charged to the shared pool: {:?}", rig.refused());
+    let finished = rig.events("macro.finished");
+    assert_eq!(finished[0].data["id"], "alpha");
+    assert_eq!(finished[0].data["kind"], "returned", "{}", finished[0].data);
+    assert_eq!(finished[0].data["value"].as_str().map(str::len), Some(6 * TOTAL_LEDGER_CHUNK));
+    assert_ledger(&rig.host.payload_budget_snapshot(), 0, 6 * TOTAL_LEDGER_MIB, HOST_ACCEPTED_PAYLOAD_MAX_BYTES);
+    assert!(macros[1].0.send(done()));
+    finish_ledger_callers(&mut rig);
+    assert_ledger(&rig.host.payload_budget_snapshot(), 0, 0, HOST_ACCEPTED_PAYLOAD_MAX_BYTES);
+}
+
+#[test]
+fn accepted_payload_total_ledger_is_per_host_and_a_fresh_host_starts_at_zero() {
+    let (mut rig_a, _handles_a) = normal_budget_rig(&["ledger-host-a"]);
+    let (a_sink, a_token) = start_normal_trigger(&mut rig_a, "ledger-host-a", 1, 1);
+    for _ in 0..8 {
+        assert!(a_sink.send(TransportEvent::TextDelta("a".repeat(NORMAL_GLOBAL_CHUNK))));
+        rig_a.step();
+    }
+    assert_eq!(rig_a.host.accepted_payload_reserved(), 8 * TOTAL_LEDGER_MIB);
+    let (mut rig_b, _handles_b) = normal_budget_rig(&["ledger-host-b"]);
+    assert_eq!(rig_b.host.accepted_payload_reserved(), 0, "a new Host starts with an empty ledger");
+    assert_eq!(rig_b.host.normal_model_payload_reserved(), 0);
+    assert_eq!(rig_b.host.macro_model_payload_reserved(), 0);
+    assert_ledger(&rig_b.host.payload_budget_snapshot(), 0, 0, HOST_ACCEPTED_PAYLOAD_MAX_BYTES);
+    // B's own 8MiB neither shares nor disturbs A's reservation.
+    let (b_sink, _b_token) = start_normal_trigger(&mut rig_b, "ledger-host-b", 1, 1);
+    for _ in 0..8 {
+        assert!(b_sink.send(TransportEvent::TextDelta("b".repeat(NORMAL_GLOBAL_CHUNK))));
+        rig_b.step();
+    }
+    assert_eq!(rig_b.host.accepted_payload_reserved(), 8 * TOTAL_LEDGER_MIB);
+    assert_eq!(rig_a.host.accepted_payload_reserved(), 8 * TOTAL_LEDGER_MIB, "Host A's ledger is independent from Host B");
+    assert!(!a_token.is_cancelled());
 }

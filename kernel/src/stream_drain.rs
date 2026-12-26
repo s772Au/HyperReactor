@@ -26,6 +26,7 @@
 //!
 //! Owned by task T-DRAIN (P0-D). See `docs/STREAM-DRAIN.md`.
 
+use crate::host::payload_budget::{HostAcceptedPayloadBudget, PayloadBudgetRefusal, PayloadPool};
 use crate::transport::{TransportEvent, event_payload_size};
 use serde_json::Value;
 use std::{
@@ -81,6 +82,12 @@ pub trait Source {
     /// next event for this source (distinct from upstream queue overflow).
     fn budget_exceeded(&self) -> bool {
         false
+    }
+
+    /// The typed accepted-payload refusal behind `budget_exceeded`, when the
+    /// source knows which bound refused.
+    fn budget_refusal(&self) -> Option<PayloadBudgetRefusal> {
+        None
     }
 
     /// Whether nothing is queued.
@@ -224,6 +231,9 @@ pub struct DrainBatch {
     /// The Host-wide normal-model accepted payload budget refused the next
     /// event; the source is closed for this drain without delivering it.
     pub budget_exceeded: bool,
+    /// The typed refusal behind `budget_exceeded`; `None` for sources that
+    /// only report the flag.
+    pub budget_refusal: Option<PayloadBudgetRefusal>,
     /// The bound that ended the call while events were still queued.
     pub truncated_by: Option<Limit>,
     /// Ordinal of the last event of the batch in this stream; 0 when the
@@ -344,6 +354,7 @@ impl StreamDrain {
             batch.backlog = source.len();
             batch.overflowed = source.overflowed();
             batch.budget_exceeded = source.budget_exceeded();
+            batch.budget_refusal = source.budget_refusal();
             return batch;
         }
         let mut hit: Option<Limit> = None;
@@ -403,6 +414,7 @@ impl StreamDrain {
         batch.backlog = source.len();
         batch.overflowed = source.overflowed();
         batch.budget_exceeded = source.budget_exceeded();
+        batch.budget_refusal = source.budget_refusal();
         // A bound truncated the call only when something was left to take.
         batch.truncated_by = hit.filter(|_| batch.backlog > 0);
         batch.elapsed_us = self.elapsed(now);
@@ -434,10 +446,12 @@ pub struct ChannelSource {
     backlog: Arc<AtomicUsize>,
     overflow: Option<Arc<AtomicBool>>,
     queued_bytes: Option<Arc<AtomicU64>>,
-    /// Per-Host normal-model accepted payload ledger shared across streams.
-    global_budget: Option<(Arc<AtomicU64>, u64)>,
+    /// Per-Host accepted-payload ledger shared across streams; this source
+    /// charges the normal pool.
+    payload_budget: Option<Arc<HostAcceptedPayloadBudget>>,
     budget_reserved: u64,
     budget_exceeded: bool,
+    budget_refusal: Option<PayloadBudgetRefusal>,
 }
 
 impl ChannelSource {
@@ -449,9 +463,10 @@ impl ChannelSource {
             backlog,
             overflow: None,
             queued_bytes: None,
-            global_budget: None,
+            payload_budget: None,
             budget_reserved: 0,
             budget_exceeded: false,
+            budget_refusal: None,
         }
     }
 
@@ -467,9 +482,10 @@ impl ChannelSource {
             backlog,
             overflow: Some(overflow),
             queued_bytes: None,
-            global_budget: None,
+            payload_budget: None,
             budget_reserved: 0,
             budget_exceeded: false,
+            budget_refusal: None,
         }
     }
 
@@ -482,29 +498,33 @@ impl ChannelSource {
         overflow: Arc<AtomicBool>,
         queued_bytes: Arc<AtomicU64>,
     ) -> Self {
-        Self { rx, backlog, overflow: Some(overflow), queued_bytes: Some(queued_bytes), global_budget: None, budget_reserved: 0, budget_exceeded: false }
+        Self { rx, backlog, overflow: Some(overflow), queued_bytes: Some(queued_bytes), payload_budget: None, budget_reserved: 0, budget_exceeded: false, budget_refusal: None }
     }
 
     /// Normal bounded EventSink adapter plus a shared per-Host accepted payload
-    /// budget. Every event actually taken is atomically charged by its exact
-    /// payload size; if it would cross `global_limit`, that event is not
-    /// delivered, the source closes for this drain and `budget_exceeded=true`.
-    /// Reservations stay charged until the Host releases them at stream end/
-    /// abort via `take_budget_reserved`.
+    /// ledger. Every event actually taken is charged by its exact payload size
+    /// to the normal pool and the Host total in one ledger step; if it would
+    /// cross either bound, that event is not delivered, the source closes for
+    /// this drain, `budget_exceeded=true` and `budget_refusal` carries the
+    /// typed scope/limit. Reservations stay charged until the Host releases
+    /// them at stream end/abort via `take_budget_reserved`.
     pub fn with_global_payload_budget(
         rx: Receiver<TransportEvent>,
         backlog: Arc<AtomicUsize>,
         overflow: Arc<AtomicBool>,
         queued_bytes: Arc<AtomicU64>,
-        global_ledger: Arc<AtomicU64>,
-        global_limit: u64,
+        payload_budget: Arc<HostAcceptedPayloadBudget>,
     ) -> Self {
-        Self { rx, backlog, overflow: Some(overflow), queued_bytes: Some(queued_bytes), global_budget: Some((global_ledger, global_limit)), budget_reserved: 0, budget_exceeded: false }
+        Self { rx, backlog, overflow: Some(overflow), queued_bytes: Some(queued_bytes), payload_budget: Some(payload_budget), budget_reserved: 0, budget_exceeded: false, budget_refusal: None }
     }
 
     /// Bytes successfully reserved against the shared Host normal payload pool
     /// by this source and not yet returned by `take_budget_reserved`.
     pub fn budget_reserved(&self) -> u64 { self.budget_reserved }
+
+    /// The typed scope/limit of the accepted-payload refusal that closed this
+    /// source, once one happened.
+    pub fn budget_refusal(&self) -> Option<PayloadBudgetRefusal> { self.budget_refusal }
 
     /// Take this stream's reservation for releasing exactly once when its model
     /// stream terminates, fails, is cancelled/times out or is cleaned up.
@@ -520,16 +540,15 @@ impl Source for ChannelSource {
                 if let Some(queued) = &self.queued_bytes {
                     queued.fetch_sub(bytes, Ordering::SeqCst);
                 }
-                if let Some((ledger, limit)) = &self.global_budget {
-                    let mut current = ledger.load(Ordering::SeqCst);
-                    loop {
-                        let Some(next) = current.checked_add(bytes).filter(|next| *next <= *limit) else {
+                if let Some(budget) = &self.payload_budget {
+                    match budget.try_charge(PayloadPool::Normal, bytes) {
+                        Ok(()) => {
+                            self.budget_reserved = self.budget_reserved.saturating_add(bytes);
+                        }
+                        Err(refusal) => {
                             self.budget_exceeded = true;
+                            self.budget_refusal = Some(refusal);
                             return Err(Closed);
-                        };
-                        match ledger.compare_exchange(current, next, Ordering::SeqCst, Ordering::SeqCst) {
-                            Ok(_) => { self.budget_reserved = self.budget_reserved.saturating_add(bytes); break; }
-                            Err(actual) => current = actual,
                         }
                     }
                 }
@@ -551,6 +570,8 @@ impl Source for ChannelSource {
     }
 
     fn budget_exceeded(&self) -> bool { self.budget_exceeded }
+
+    fn budget_refusal(&self) -> Option<PayloadBudgetRefusal> { self.budget_refusal }
 }
 
 /// Takes one event off a backlog counter, never below zero: a counter its
