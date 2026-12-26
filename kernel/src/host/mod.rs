@@ -3574,6 +3574,31 @@ impl Host {
         ack
     }
 
+    /// Record a successfully accepted/queued/finalized closure and emit the
+    /// bounded, transcript-free observation event. A rejected new final is
+    /// never marked: closure requires the Host outcome Accepted or Queued.
+    fn voice_finalize_ack(&mut self, ind: &crate::voice::VoiceIndication, ack: &crate::voice::VoiceAck, now: u64) {
+        use crate::voice::VoiceAckKind;
+        if !ind.is_final() || !matches!(ack.kind, VoiceAckKind::Accepted | VoiceAckKind::Queued | VoiceAckKind::Finalized) {
+            return;
+        }
+        let id = ack.utterance_id;
+        if !self.voice_state.mark_finalized(id) { return; }
+        let from_pending = self.voice_state.pending_of(id).map(|p| (p.text.len(), p.original_bytes, p.truncated));
+        let (bytes, original, truncated) = from_pending.unwrap_or((ack.text_bytes.unwrap_or(0), ack.original_bytes.unwrap_or(0), ack.truncated));
+        let ack_kind = match ack.kind {
+            VoiceAckKind::Finalized => "finalized",
+            VoiceAckKind::Accepted => "accepted",
+            VoiceAckKind::Queued => "queued",
+            _ => "other",
+        };
+        self.bus.emit(now, EventKind::Other("voice.query.finalized".to_owned()), None, None, json!({
+            "seq": ind.seq(), "utterance_id": id, "ack_kind": ack_kind,
+            "bytes": bytes, "original_bytes": original, "truncated": truncated,
+            "queue_len": self.voice_state.pending_len(),
+        }));
+    }
+
     fn voice_owner_check(&self) -> Result<Handle, &'static str> {
         let kernel = self.harness.kernel();
         let Some(owner) = kernel.voice_binding() else { return Err("no_voice_owner"); };
@@ -3783,7 +3808,12 @@ impl Host {
             return self.voice_reject_ack(ind, now, "estopped");
         }
         let utid = ind.utterance_id();
-        match self.voice_state.submit_query(ind.seq(), utid, ind.text(), ind.confidence(), ind.at_us()) {
+        let acceptance = if ind.is_final() {
+            self.voice_state.submit_query_final(ind.seq(), utid, ind.text(), ind.confidence(), ind.at_us())
+        } else {
+            self.voice_state.submit_query(ind.seq(), utid, ind.text(), ind.confidence(), ind.at_us())
+        };
+        match acceptance {
             Err(error) => self.voice_reject_ack(ind, now, error.code()),
             Ok(QueryAcceptance::Duplicate { .. }) => {
                 let mut ack = Self::voice_ack(ind, VoiceAckKind::Duplicate);
@@ -3796,15 +3826,20 @@ impl Host {
             Ok(QueryAcceptance::Updated { .. }) => {
                 let (bytes, original, truncated) = self.voice_state.pending_of(utid)
                     .map_or((0, 0, false), |p| (p.text.len(), p.original_bytes, p.truncated));
-                let mut ack = Self::voice_ack(ind, VoiceAckKind::Updated);
+                let kind = if ind.is_final() { VoiceAckKind::Finalized } else { VoiceAckKind::Updated };
+                let mut ack = Self::voice_ack(ind, kind);
                 ack.queue_len = self.voice_state.pending_len();
                 ack.text_bytes = Some(bytes);
                 ack.original_bytes = Some(original);
                 ack.truncated = truncated;
-                self.bus.emit(now, EventKind::Other("voice.query.updated".to_owned()), None, None, json!({
-                    "seq": ind.seq(), "utterance_id": utid, "bytes": bytes,
-                    "original_bytes": original, "truncated": truncated, "queue_len": ack.queue_len
-                }));
+                if ind.is_final() {
+                    self.voice_finalize_ack(ind, &ack, now);
+                } else {
+                    self.bus.emit(now, EventKind::Other("voice.query.updated".to_owned()), None, None, json!({
+                        "seq": ind.seq(), "utterance_id": utid, "bytes": bytes,
+                        "original_bytes": original, "truncated": truncated, "queue_len": ack.queue_len
+                    }));
+                }
                 ack
             }
             Ok(QueryAcceptance::New { .. }) => {
@@ -3826,6 +3861,7 @@ impl Host {
                         "queue_len": ack.queue_len, "bytes": bytes, "original_bytes": original,
                         "truncated": truncated,
                     }));
+                    self.voice_finalize_ack(ind, &ack, now);
                     return ack;
                 }
                 if self.voice_commit_in_flight() {
@@ -3839,6 +3875,7 @@ impl Host {
                         "queue_len": ack.queue_len, "bytes": bytes, "original_bytes": original,
                         "truncated": truncated,
                     }));
+                    self.voice_finalize_ack(ind, &ack, now);
                     return ack;
                 }
                 let attempt = self.voice_service_front(now);
@@ -3856,6 +3893,7 @@ impl Host {
                 ack.text_bytes = Some(bytes);
                 ack.original_bytes = Some(original);
                 ack.truncated = truncated;
+                self.voice_finalize_ack(ind, &ack, now);
                 ack
             }
         }
