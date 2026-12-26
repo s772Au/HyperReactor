@@ -1674,8 +1674,19 @@ impl Host {
     /// clamps every limit to the built-in ceiling, so this can only tighten
     /// the budget; production hosts always keep the built-in ledger and no
     /// HostConfig field or environment switch reaches it.
+    ///
+    /// The replacement fails closed (panics) while any ordinary model round is
+    /// live or any other owner still holds the current ledger `Arc`: an open
+    /// normal stream captures the ledger when its `ChannelSource` is built, so
+    /// swapping it then would let old and new streams charge two ledgers and
+    /// exceed the replacement total. Both ledgers must also be idle. This seam
+    /// stays compiled because integration tests are separate crates and cannot
+    /// see `#[cfg(test)]` items, and a Cargo test feature would gate whole test
+    /// targets/invocations; the checks above are the fail-closed boundary.
     #[doc(hidden)]
     pub fn set_accepted_payload_budget_for_test(&mut self, budget: payload_budget::HostAcceptedPayloadBudget) {
+        assert!(self.llm_rounds.is_empty(), "cannot replace the Host accepted-payload budget while model rounds are live: their streams captured the current ledger");
+        assert_eq!(Arc::strong_count(&self.payload_budget), 1, "cannot replace the Host accepted-payload budget while another owner still holds the current ledger");
         assert!(self.payload_budget.is_idle(), "the Host accepted-payload budget still has live reservations");
         assert!(budget.is_idle(), "the replacement accepted-payload budget must start empty");
         self.payload_budget = Arc::new(budget);
