@@ -108,6 +108,13 @@ pub enum ProgramRequest {
     },
 }
 
+// Keep the public ProgramRequest enum compatible with exhaustive matches.
+// A change sample is available only on this in-process channel.
+enum WorkerRequest {
+    Program(ProgramRequest),
+    ChangeFrame { call: u64 },
+}
+
 /// What the host sends back to a program thread.
 #[derive(Debug, Clone)]
 pub enum ProgramResponse {
@@ -254,7 +261,7 @@ impl FrameStore {
 /// What a program can do from its own thread.
 pub struct ProgramCtx {
     round: RoundId,
-    tx: Sender<ProgramRequest>,
+    tx: Sender<WorkerRequest>,
     rx: Receiver<ProgramResponse>,
     /// Wakes a sleeping host after every request. A program message is an
     /// outside event, so the host must not have to poll for it.
@@ -334,6 +341,18 @@ impl ProgramCtx {
     /// every read; a restricted Trigger receives only its region.
     pub fn latest_frame(&mut self) -> Option<Arc<StoredFrame>> {
         self.read_frame(None)
+    }
+
+    /// Read the retained raw device-scale sample that triggered this round.
+    /// Each read checks live rights, revision, scene, geometry and age. A
+    /// missing sample never falls back to the latest publisher or another feed.
+    pub fn change_frame(&mut self) -> Option<Arc<StoredFrame>> {
+        let call = self.next_ticket();
+        self.send_worker(WorkerRequest::ChangeFrame { call }).ok()?;
+        self.wait_for(call, |response| match response {
+            ProgramResponse::Frame { call: id, frame } if id == call => Some(frame),
+            _ => None,
+        }).ok().flatten()
     }
 
     /// The latest frame restricted to `roi`, copied once. The region must lie
@@ -484,6 +503,10 @@ impl ProgramCtx {
     }
 
     fn send(&mut self, request: ProgramRequest) -> Result<(), ProgramError> {
+        self.send_worker(WorkerRequest::Program(request))
+    }
+
+    fn send_worker(&mut self, request: WorkerRequest) -> Result<(), ProgramError> {
         if self.cancel.cancelled() {
             return Err(ProgramError::Cancelled);
         }
@@ -840,7 +863,7 @@ struct Running {
     event: u64,
     turn: Option<Turn>,
     tx: Sender<ProgramResponse>,
-    rx: Receiver<ProgramRequest>,
+    rx: Receiver<WorkerRequest>,
     /// The pool ticket of the task body, until the pool reports that the
     /// body left.
     ticket: Option<PoolTicket>,
@@ -1275,11 +1298,11 @@ impl InProcRunner {
                 timeout,
             };
             let error = spec(&mut ctx).err();
-            let _ = ctx.tx.send(ProgramRequest::Finish {
+            let _ = ctx.tx.send(WorkerRequest::Program(ProgramRequest::Finish {
                 renew: ctx.renew,
                 reply: ctx.reply.clone(),
                 error,
-            });
+            }));
             // The host may be asleep waiting for this program.
             (ctx.wake)();
         };
@@ -1348,7 +1371,7 @@ impl InProcRunner {
         }
     }
 
-    fn handle(&mut self, index: usize, host: &mut Host, now: u64, request: ProgramRequest) {
+    fn handle(&mut self, index: usize, host: &mut Host, now: u64, request: WorkerRequest) {
         let Some(running) = self.running.get_mut(index) else {
             return;
         };
@@ -1357,6 +1380,16 @@ impl InProcRunner {
         // the cancellation, so fence it here as well as in ProgramCtx::send.
         let accepting = running.cancelled.is_none()
             && running.deadline_us.is_none_or(|deadline| now < deadline);
+        let request = match request {
+            WorkerRequest::Program(request) => request,
+            WorkerRequest::ChangeFrame { call } => {
+                let frame = running.turn.as_ref()
+                    .filter(|_| accepting)
+                    .and_then(|turn| host.program_change_frame(running.round, turn, now));
+                let _ = running.tx.send(ProgramResponse::Frame { call, frame });
+                return;
+            }
+        };
         match request {
             ProgramRequest::Effect { call, action } => {
                 let result = if !accepting {

@@ -89,6 +89,13 @@ struct PendingChange {
     // by the time a busy Trigger has room for another round.
     version: u64,
     event: Event,
+    sample: ChangeSample,
+}
+
+#[derive(Debug)]
+pub(super) struct ChangeSample {
+    frame: std::sync::Weak<StoredFrame>,
+    generation: u64,
 }
 
 /// One active subscriber that could not be admitted because every watcher slot
@@ -368,7 +375,10 @@ impl Host {
                 "bboxes": bboxes.iter().map(|b| json!({"x": b.x, "y": b.y, "width": b.width, "height": b.height})).collect::<Vec<_>>(),
                 "algorithm": crate::change::ALGORITHM_NAME, "algorithm_version": crate::change::ALGORITHM_VERSION,
             }));
-            self.change_watch.pending_events.push_back(PendingChange { trigger, version, event });
+            self.change_watch.pending_events.push_back(PendingChange {
+                trigger, version, event,
+                sample: ChangeSample { frame: Arc::downgrade(&frame), generation: self.scene.generation },
+            });
         }
         true
     }
@@ -412,7 +422,10 @@ impl Host {
                     "config_version": version, "reason": reason.as_str(), "settled": settled,
                     "forced": forced, "anchor_fallback": true,
                 }));
-                self.change_watch.pending_events.push_back(PendingChange { trigger, version, event });
+                self.change_watch.pending_events.push_back(PendingChange {
+                    trigger, version, event,
+                    sample: ChangeSample { frame: Arc::downgrade(&frame), generation: self.scene.generation },
+                });
             }
         }
         true
@@ -530,7 +543,14 @@ impl Host {
                 // Directed delivery returned exactly the emitter's turn; never
                 // dispatch another Trigger's turn from a shared feed id.
                 debug_assert_eq!(turn.source(), change.trigger);
-                self.dispatch_turn(turn, None, now);
+                let id = self.dispatch_turn(turn, None, now);
+                // Program dispatch enqueues the invocation. Bind the exact
+                // sample before the runner can service its first request.
+                if let Some(round) = self.rounds.get_mut(id)
+                    && round.kind == super::RoundKind::Program
+                {
+                    round.change_sample = Some(change.sample);
+                }
             } else {
                 // Capped/admission-refused: keep one bounded latest candidate
                 // for this trigger only. Revoked/paused/expired/spent drops.
@@ -539,6 +559,54 @@ impl Host {
             }
         }
         self.change_watch.deferred_events = deferred;
+    }
+
+    /// A worker supplies neither a frame id nor a feed id. Only directed
+    /// watcher delivery can bind this reference to a program round.
+    pub(super) fn program_change_frame(
+        &self,
+        id: super::RoundId,
+        turn: &crate::Turn,
+        now: u64,
+    ) -> Option<Arc<StoredFrame>> {
+        let round = self.rounds.get(id)?;
+        let sample = round.change_sample.as_ref()?;
+        let kernel = self.kernel();
+        if sample.generation != self.scene.generation
+            || round.source != turn.source()
+            || !kernel.can_execute(turn)
+            || !kernel.permits(round.source, Rights::RUN | Rights::VIEW | Rights::CAPTURE)
+            || kernel.config_version(round.source) != Some(round.version.get())
+            || kernel.is_stopped(round.source)
+            || kernel.expired_at(round.source, now)
+        {
+            return None;
+        }
+        let config = turn.config()?;
+        let feed_id = config.source.frame_change.as_ref()?.feed;
+        let feed = config.capture.feeds.iter().find(|feed| feed.id == feed_id)?;
+        let expected = match feed.roi {
+            Some(_) => preroll::feed_geometry(feed)?,
+            None => self.scene.viewport_roi()?,
+        };
+        let frame = sample.frame.upgrade()?;
+        let latest = feed.window.latest?;
+        let max_age_ms = latest.max_age_ms.min(config.validity.max_age_ms.unwrap_or(u64::MAX));
+        let max_bytes = feed.max_bytes.min(config.capture.budget.max_bytes.unwrap_or(u64::MAX));
+        // Reject snapped/expanded regions and resampled images. The raw
+        // buffer must represent precisely the authorized physical pixels.
+        if feed.scale != Scale::Device
+            || !feed.formats.iter().any(|format| format == "raw")
+            || frame.scene != self.scene.epoch
+            || frame.geometry != expected
+            || (frame.width, frame.height) != expected.dimensions()
+            || frame.encoded
+            || frame.pixels.len() as u64 > max_bytes
+            || now.checked_sub(frame.captured_us)? > max_age_ms.saturating_mul(1_000)
+        {
+            return None;
+        }
+        Some(frame)
     }
 
     /// True when an eligible live frame_change subscriber is not represented
