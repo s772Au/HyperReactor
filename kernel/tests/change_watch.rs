@@ -112,9 +112,11 @@ impl World {
     fn with_max_watchers(replies: Vec<CaptureReply>, max_watchers: usize) -> Self { Self::build(replies, None, None, max_watchers, 8 * 1024 * 1024) }
     fn with_max_frame_bytes(replies: Vec<CaptureReply>, max_frame_bytes: usize) -> Self { Self::build(replies, None, None, 8, max_frame_bytes) }
     fn build(replies: Vec<CaptureReply>, transport: Option<ScriptedTransport>, programs: Option<ProgramRegistry>, max_watchers: usize, max_frame_bytes: usize) -> Self {
+        Self::build_with_config(replies, transport, programs, max_watchers, max_frame_bytes, HostConfig::default())
+    }
+    fn build_with_config(replies: Vec<CaptureReply>, transport: Option<ScriptedTransport>, programs: Option<ProgramRegistry>, max_watchers: usize, max_frame_bytes: usize, mut cfg: HostConfig) -> Self {
         let device = Arc::new(RecordingDevice::new(small_scene()));
         for reply in replies { device.script_capture(reply); }
-        let mut cfg = HostConfig::default();
         cfg.tools.enabled = false;
         cfg.concurrency.slots = (max_watchers + 2).max(8);
         cfg.capture.change.sample_ms = 50;
@@ -413,6 +415,119 @@ fn shared_watcher_both_subscribers_emit_one_round_each_without_broadcast_duplica
     assert_eq!(changes.len(), 2);
     assert_eq!(world.transport.requests().len(), 2, "two subscribers -> exactly one round each, no broadcast duplicates: {stats:?}");
     assert_eq!(states.iter().map(|s| s.as_ref().map(|x| x.1)).collect::<Vec<_>>(), vec![Some(1), Some(1)], "each trigger fires exactly once: {states:?}");
+}
+
+#[test]
+fn shared_frame_priority_and_admission_wait_follow_the_released_model_slot() {
+    use hyperreactor_kernel::{Decision, contract::config::ExternalSpec, host::config::AdmissionConfig};
+
+    let mut cfg = HostConfig::default();
+    cfg.concurrency.admission = Some(AdmissionConfig { concurrency: 1, ..Default::default() });
+    let mut replies = vec![reply(&canvas()); 5];
+    replies.extend(vec![reply(&paint(canvas(), 8, 8, 12, 12, [240, 20, 20, 255])); 60]);
+    let mut world = World::build_with_config(replies, None, None, 8, 8 * 1024 * 1024, cfg);
+    let low = config(1, 0, 600, 0, NoiseFilter::Standard);
+    let mut high = low.clone();
+    high.schedule.priority = 255;
+    let mut busy = low.clone();
+    busy.source.kind = SourceKind::External;
+    busy.source.frame_change = None;
+    busy.source.external = Some(ExternalSpec { channel: "hold".into() });
+    busy.capture.feeds.clear();
+    let low = world.register(low);
+    let high = world.host.register(1, Ring::Reactor, Rights::ALL, Arc::new(high), NOW).unwrap();
+    let busy = world.host.register(2, Ring::Reactor, Rights::ALL, Arc::new(busy), NOW).unwrap();
+    let held = world.host.kernel_mut().trigger(
+        busy, Event::ExternalChannel { channel: "hold".into() }, NOW, || true,
+    ).unwrap();
+    world.advance_ms(900);
+    assert_eq!(world.changes().len(), 2);
+    assert!(world.transport.requests().is_empty());
+    let refused = world.host.kernel().admission_charges();
+    let waiting = world.host.bus().snapshot(0);
+
+    world.host.kernel_mut().finish(held, Decision::Renew);
+    world.advance_ms(800);
+    let fired: Vec<_> = world.host.bus().snapshot(0).iter()
+        .filter(|event| event.kind == EventKind::RoundStarted)
+        .filter_map(|event| event.trigger).collect();
+    assert_eq!(fired, [high, low], "priority decides who takes the released slot");
+    assert_eq!(world.transport.requests().len(), 2);
+    assert_eq!(refused, (1, 2), "one refusal per pending change until capacity changes");
+    assert_eq!(waiting.iter().filter(|e| e.kind == EventKind::AdmissionWait).count(), 2);
+    assert!(!waiting.iter().any(|e| e.kind == EventKind::AdmissionDenied));
+}
+
+#[test]
+fn saturated_shared_watcher_keeps_the_waiting_peer_ahead_of_newer_changes() {
+    use hyperreactor_kernel::host::config::AdmissionConfig;
+
+    let mut cfg = HostConfig::default();
+    cfg.concurrency.admission = Some(AdmissionConfig { concurrency: 1, ..Default::default() });
+    let mut replies = vec![reply(&canvas()); 4];
+    for i in 0..120 {
+        let x = if i % 2 == 0 { 8 } else { 35 };
+        replies.push(reply(&paint(canvas(), x, 8, 12, 12, [240, 20, 20, 255])));
+    }
+    let transport = ScriptedTransport::repeating(vec![
+        Step::Wait(Duration::from_millis(100)),
+        Step::Event(TransportEvent::TextDelta("done".into())),
+        Step::Event(TransportEvent::Completed { usage: None }),
+    ]);
+    let mut world = World::build_with_config(replies, Some(transport), None, 8, 8 * 1024 * 1024, cfg);
+    let low = config(1, 0, 600, 0, NoiseFilter::Off);
+    let mut high = low.clone();
+    high.schedule.priority = 255;
+    let low = world.register(low);
+    let high = world.host.register(1, Ring::Reactor, Rights::ALL, Arc::new(high), NOW).unwrap();
+    world.advance_ms(4_000);
+    let starts: Vec<_> = world.host.bus().snapshot(0).iter()
+        .filter(|e| e.kind == EventKind::RoundStarted).filter_map(|e| e.trigger).collect();
+    assert!(starts.len() >= 4, "{starts:?}");
+    assert_eq!(&starts[..4], &[high, low, high, low], "a fresh decision must not jump a parked peer");
+    assert_eq!(world.host.kernel().admission_charges().0 as usize, starts.len());
+    world.host.estop("end of saturation test");
+}
+
+#[test]
+fn a_waiting_change_coalesces_without_recharging_and_rechecks_burst_or_revoke() {
+    use hyperreactor_kernel::host::config::AdmissionConfig;
+
+    for mode in ["burst", "revoke", "refund"] {
+        let mut cfg = HostConfig::default();
+        cfg.concurrency.admission = Some(AdmissionConfig { base_rpm: 1, hard_rpm: 2, ..Default::default() });
+        let mut replies = vec![reply(&canvas()); 4];
+        for x in [8, 24, 40] {
+            replies.extend(vec![reply(&paint(canvas(), x, 8, 12, 12, [240, 20, 20, 255])); 7]);
+        }
+        let mut world = World::build_with_config(replies, None, None, 8, 8 * 1024 * 1024, cfg);
+        let h = world.register(config(1, 0, 600, 0, NoiseFilter::Standard));
+        world.advance_ms(1_100);
+        let starts = world.host.bus().snapshot(0);
+        let first = starts.iter().find(|e| e.kind == EventKind::RoundStarted).unwrap().at_us;
+        assert_eq!(world.changes().len(), 3, "{mode}");
+        assert_eq!(world.host.kernel().admission_charges(), (1, 1), "{mode}");
+        assert_eq!(starts.iter().filter(|e| e.kind == EventKind::AdmissionWait).count(), 1);
+        let now = world.clock.now();
+        match mode {
+            "refund" => {
+                let at = world.clock.advance(first + 60_000_000 - 1 - now);
+                world.host.step(at);
+                assert_eq!(world.host.kernel().admission_charges(), (1, 1));
+                assert_eq!(world.host.next_wake_us(), Some(at + 1));
+                world.host.step(world.clock.advance(1));
+            }
+            "revoke" => {
+                assert!(world.host.kernel_mut().revoke(None, h, Rights::VIEW, |_, _, _| true));
+                world.host.kernel_mut().grant_burst(h, 1, now + 2_000_000).unwrap();
+            }
+            _ => world.host.kernel_mut().grant_burst(h, 1, now + 2_000_000).unwrap(),
+        }
+        world.advance_ms(100);
+        let expected = if mode == "revoke" { 1 } else { 2 };
+        assert_eq!(world.host.kernel().admission_charges(), (expected, 1), "{mode}");
+        assert_eq!(world.host.kernel().state(h).unwrap().fires(), expected, "{mode}");
+    }
 }
 
 #[test]
