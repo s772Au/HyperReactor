@@ -114,7 +114,7 @@ const DEVICE_HELLO_SECONDS: u64 = 60;
 /// 30 seconds for that; killing it earlier would leave the browser behind.
 const DEVICE_SHUTDOWN_SECONDS: u64 = 45;
 
-const USAGE: &str = "usage: hr-host --config <path> [--headless|--headed] [--panel-port N] [--run-id ID] [--self-test]\n       hr-host --audit-journal-check <existing-path> [--audit-journal-max-bytes N]\n       hr-host --audit-journal-read <existing-path> [--audit-journal-after-seq N] [--audit-journal-limit M<=1000] [--audit-journal-max-bytes N]\n              [--audit-journal-kind KIND] [--audit-journal-round N] [--audit-journal-failures-only]\n       hr-host audio-file <path> [--max-chunk-bytes N]\n       hr-host audio-request --config <host.json> --wav <local.wav> --trigger <T#> --channel <channel> [--feed N] [--max-chunk-bytes N]\n       hr-host goals <apply|verify|status> --db <path> --operator <name> ... (see hr-host goals --help)\n       hr-host privacy label-node <existing-archive.sqlite> <node> [--add security,privacy,health] [--remove ...]\n       hr-host privacy label-item <existing-archive.sqlite> <node> <zero-based-pos> [--add ...] [--remove ...]\n       hr-host privacy project-visible <existing-archive.sqlite> <source-node> --allowed none|security,privacy,health --marker <explicit-redaction-marker>\n       hr-host privacy show-projection <existing-archive.sqlite> <projection-node> --allowed none|security,privacy,health";
+const USAGE: &str = "usage: hr-host --config <path> [--headless|--headed] [--panel-port N] [--run-id ID] [--self-test]\n       hr-host --config <path> --recovery-check [--recovery-resume | --recovery-receipts]\n       hr-host --audit-journal-check <existing-path> [--audit-journal-max-bytes N]\n       hr-host --audit-journal-read <existing-path> [--audit-journal-after-seq N] [--audit-journal-limit M<=1000] [--audit-journal-max-bytes N]\n              [--audit-journal-kind KIND] [--audit-journal-round N] [--audit-journal-failures-only]\n       hr-host audio-file <path> [--max-chunk-bytes N]\n       hr-host audio-request --config <host.json> --wav <local.wav> --trigger <T#> --channel <channel> [--feed N] [--max-chunk-bytes N]\n       hr-host goals <apply|verify|status> --db <path> --operator <name> ... (see hr-host goals --help)\n       hr-host privacy label-node <existing-archive.sqlite> <node> [--add security,privacy,health] [--remove ...]\n       hr-host privacy label-item <existing-archive.sqlite> <node> <zero-based-pos> [--add ...] [--remove ...]\n       hr-host privacy project-visible <existing-archive.sqlite> <source-node> --allowed none|security,privacy,health --marker <explicit-redaction-marker>\n       hr-host privacy show-projection <existing-archive.sqlite> <projection-node> --allowed none|security,privacy,health";
 
 /// The command line.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -131,6 +131,9 @@ struct Args {
     /// With `--recovery-check`, explicitly resume every paused restored Trigger
     /// before printing the post-resume status (same API an embedding host uses).
     recovery_resume: bool,
+    /// With pure `--recovery-check` (never with `--recovery-resume`), add the
+    /// bounded read-only raw persisted device-record projection.
+    recovery_receipts: bool,
     /// Read-only operator check of an explicit existing durable audit journal.
     /// Never starts a Host or creates an empty file; prints a JSON summary.
     audit_journal_check: Option<PathBuf>,
@@ -221,6 +224,7 @@ fn parse_args(argv: impl Iterator<Item = String>) -> Result<Option<Args>, String
             "--self-test" => args.self_test = true,
             "--recovery-check" => args.recovery_check = true,
             "--recovery-resume" => args.recovery_resume = true,
+            "--recovery-receipts" => args.recovery_receipts = true,
             "--audit-journal-check" => args.audit_journal_check = Some(PathBuf::from(argv.next().ok_or("--audit-journal-check needs a path")?)),
             "--audit-journal-max-bytes" => {
                 let value = argv.next().ok_or("--audit-journal-max-bytes needs a byte count")?;
@@ -1866,6 +1870,13 @@ fn audit_journal_read_typed_error(code: &str, message: &str) -> i32 {
     EXIT_CONFIG
 }
 
+/// Fixed, path-free pre-read diagnostic for misuse of the opt-in receipts flag.
+fn recovery_receipts_typed_error(message: &str) -> i32 {
+    let error = json!({"read_only": true, "valid": false, "error": {"code": "invalid_argument", "message": message}});
+    eprintln!("hr-host: recovery-receipts error {error}");
+    EXIT_CONFIG
+}
+
 /// Exact kind filter input is bounded to the closed safe-token grammar used by
 /// the already-redacted AuditRecord.kind field (never an expression/pattern).
 fn valid_audit_kind_filter(kind: &str) -> bool {
@@ -2209,6 +2220,9 @@ fn run_privacy_cli(tokens: &[String]) -> i32 {
 }
 
 fn run(args: Args) -> i32 {
+    if args.recovery_receipts && (!args.recovery_check || args.recovery_resume) {
+        return recovery_receipts_typed_error("--recovery-receipts requires --recovery-check without --recovery-resume; no config, checkpoint or archive was read");
+    }
     let host_mixed = args.config.is_some() || args.headless.is_some() || args.panel_port.is_some() || args.run_id.is_some() || args.self_test || args.recovery_check || args.recovery_resume;
     let filters_present = args.audit_journal_kind.is_some() || args.audit_journal_round.is_some() || args.audit_journal_failures_only;
     if args.audit_journal_read.is_some() && args.audit_journal_check.is_some() {
@@ -2280,7 +2294,9 @@ fn run(args: Args) -> i32 {
     // JSONL/manifest/panel/Host/archive writer or checkpoint ownership lock is created.
     if args.recovery_check && !args.recovery_resume {
         match hyperreactor_kernel::host::recovery::inspect_recovery_checkpoint(&config, &resolved.triggers) {
+            Ok(Some(inspection)) if args.recovery_receipts => println!("hr-host: recovery {}", json!({"read_only": true, "report": inspection.report, "before": inspection.before, "resumed": 0, "after": inspection.before, "persisted_device_receipts": inspection.persisted_device_receipts})),
             Ok(Some(inspection)) => println!("hr-host: recovery {}", json!({"read_only": true, "report": inspection.report, "before": inspection.before, "resumed": 0, "after": inspection.before})),
+            Ok(None) if args.recovery_receipts => println!("hr-host: recovery {}", json!({"read_only": true, "report": Value::Null, "before": [], "resumed": 0, "after": [], "persisted_device_receipts": hyperreactor_kernel::host::recovery::PersistedDeviceReceipts::default()})),
             Ok(None) => println!("hr-host: recovery {}", json!({"read_only": true, "report": Value::Null, "before": [], "resumed": 0, "after": []})),
             Err(error) => { eprintln!("hr-host: recovery-check: {error}"); return EXIT_CONFIG; }
         }

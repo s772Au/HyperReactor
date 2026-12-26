@@ -92,6 +92,8 @@ pub struct ObsEvent {
 在仓库根目录运行 `cargo test --locked --manifest-path kernel/Cargo.toml --test recovery_process device_dispatch::`。测试使用模拟设备和独立子进程，覆盖派发时退出、正常写盘后等待回执时退出、同轮再次派发、并发轮次恢复出的下一请求前缀，以及写盘失败阻止发送。
 
 **按动作读取回执。** 持久模式下，Host 端可用 `host.device_receipts().find(|r| r.id == id)` 读取最近的设备结果。派发和终态事件共享 `action_id`，由启动时的下一检查点版本、内核流和调用号组成，仅在同一检查点谱系内唯一。记录关联 Trigger、轮次、效果编号、宏调用号（如有）、数字票据和 Host 时间，不保存操作参数、设备错误原文或画面。仅统计经过设备桥的动作，不含管理消息和宿主直接输出。
+**纯只读预检的持久收据投影。** `hr-host --config <durable配置> --recovery-check --recovery-receipts`（仅纯检查，不能与 `--recovery-resume` 同用）输出 additive 的 `persisted_device_receipts: {total, returned, omitted, records}`。它直接来自解码的 `checkpoint.pending.device_records`，保留 raw `pending`/`applied`/`rejected`/`uncertain` 与原有字段，不调用恢复后的 `Host::device_receipts()`、不把 `pending` 改写成 `uncertain`、不截断到运行时256历史。`records` 为持久化存储顺序的最后至多 **512** 条原始 `DeviceRecord`（固定显示尾部，不按时间排序；不是持久化/有效性上限）；`total` 是全部 raw 条数，`returned` 是实际数组长度，`omitted=total-returned`。因此合法 256 条已结算历史 + 未完成 pending/possible（total≥257）全部返回；超过512时明示省略元数据而不静默丢弃；空或缺失列表/无 checkpoint 为全零加 `records:[]`。
+- 该字段是 persisted raw evidence 的形状投影，**仅 checkpoint 解码/serde 形状校验**，并非运行时已验证收据或权威结果：纯预检未调用 `recover_receipts`，不检查其会话/单调性/唯一 ID/票据-结果语义，也不授权、不重放、不改变设备权限。只含 `DeviceRecord` 已脱敏的 typed 数字/枚举/句柄字段，无参数、错误原文、帧、路径、载荷或可执行句柄。没有新 flag 的旧 `--recovery-check` 输出字节完全不变；新 flag 只允许 pure recovery-check，误用为 typed exit2/stdout 空且读取配置前拒绝；仍不 boot Host、不取锁、不写文件，corrupt fail-closed且快照字节/mtime 不变。详见 [RECOVERY.md](RECOVERY.md)。
 
 - `possible` 是派发前候选，可能仍在等资源或被守卫拦截。`pending` 表示设备已返回票据，重启后归为 `uncertain`。`applied`、`rejected`、`uncertain` 记录已结算的结果。重启后保留的候选和未知结果只供查看，不会生成可执行请求或反复触发恢复告警。
 - 复用现有原子检查点，已结算结果在下一次成功保存时持久化。若在两次保存之间退出，以最后成功保存的证据为准。保留最近 256 条历史记录和当前未完成的票据。恢复时未决项转入历史，同样受此上限约束。未开启持久化时迭代器为空。
