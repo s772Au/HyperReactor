@@ -612,6 +612,28 @@ fn feeds_offer_refresh_and_timeout_deadlines_to_next_wake_us() {
     assert_eq!(wake, vworld.clock.now() + 20_000, "vision wake is the next capture due time");
 }
 
+#[test]
+fn stopping_with_a_candidate_request_outstanding_accounts_for_the_late_answer_once() {
+    let device = RecordingDevice::new(scene_at(1, 1, 1.0));
+    device.set_candidate_items(vec![item(1, "Go", 100, 100, 40, 20, 1)]);
+    device.hold_candidates(true);
+    let mut world = World::with_device(device, feed(true));
+    assert!(world.pump_until(|w| !w.device.held_request_tickets().is_empty()));
+    let ticket = world.device.held_request_tickets()[0];
+    world.host.estop("stop handle");
+    assert_eq!(world.host.candidate_stats().abandoned, 1);
+    assert!(world.device.answer_request(ticket));
+    assert!(world.pump_until(|w| w.host.candidate_stats().answers == 1));
+    world.tick(1_000);
+    let stats = world.host.candidate_stats();
+    assert_eq!((stats.requests, stats.answers, stats.abandoned), (1, 1, 1));
+    assert_eq!((stats.published, stats.rejected), (0, 1));
+    assert_eq!(stats.last_reject_code, Some("late_observation"));
+    assert_eq!(world.events("candidate.rejected").len(), 1);
+    assert!(world.host.tools().candidates().is_none());
+    assert_eq!(world.host.bridge().outstanding(), 0);
+}
+
 /// The real Host::run loop (real monotonic clock, no manual step) refreshes
 /// the candidate feed and retries timed-out requests while nobody else wakes it.
 #[test]
@@ -625,8 +647,21 @@ fn host_run_with_a_real_clock_refreshes_candidates_and_retries_timeouts() {
     config.tools.candidates = CandidateFeedConfig { enabled: true, refresh_ms: 20, max_age_ms: 1_000, timeout_ms: 120, roi: None };
     let mut host = Host::new(config, HostDeps::new(Arc::new(device)));
     let stop = host.stop_handle();
+    // Stop between requests. Cutting off a healthy device at an arbitrary
+    // instant can abandon an outstanding ticket and correctly reject its
+    // reply as late. The held-ticket test above exercises that case separately.
+    let mut events = host.bus().subscribe();
     let stopper = std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(650));
+        let deadline = Instant::now() + Duration::from_millis(650);
+        let mut published = 0;
+        while published < 5 && Instant::now() < deadline {
+            let Some(event) = events.next_timeout(deadline.saturating_duration_since(Instant::now())) else {
+                break;
+            };
+            if event.kind.as_str() == "candidate.published" {
+                published += 1;
+            }
+        }
         stop.stop();
     });
     let started = Instant::now();
@@ -635,10 +670,11 @@ fn host_run_with_a_real_clock_refreshes_candidates_and_retries_timeouts() {
     assert!(started.elapsed() < Duration::from_secs(3), "Host::run left on the stop handle");
     let stats = host.candidate_stats().clone();
     assert!(stats.requests >= 5, "the idle loop kept asking for candidates: {stats:?}");
-    assert!(stats.published >= 4, "successive snapshots were published without any external wake: {stats:?}");
+    assert!(stats.published >= 5, "successive snapshots were published without any external wake: {stats:?}");
     assert_eq!(stats.rejected, 0, "{stats:?}");
+    assert_eq!(stats.abandoned, 0, "{stats:?}");
     let published = host.bus().snapshot(0).into_iter().filter(|e| e.kind == EventKind::Other("candidate.published".to_owned())).count();
-    assert!(published >= 4, "candidate.published events: {published}");
+    assert!(published >= 5, "candidate.published events: {published}");
 
     // (b) Silent device: every request times out; the timeout itself must wake
     // the loop, abandon the ticket and issue a newer request.
