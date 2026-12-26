@@ -1205,6 +1205,22 @@ impl ArchiveHost {
         archive.grant(issuer, holder, verb, scope, node, fields).map_err(history_error)
     }
 
+    /// Host-only read-only nested field path grant wrapper (PHASE142 Candidate3).
+    /// Same host/verb/scope/bounds/durable-revocation semantics as Archive::grant_paths;
+    /// legacy grant(...) above remains literal top-level v1 fields.
+    pub fn grant_paths(
+        &mut self,
+        issuer: &Principal,
+        holder: &str,
+        verb: Verb,
+        scope: history::Scope,
+        node: i64,
+        paths: &[&str],
+    ) -> Result<i64, Error> {
+        let archive = self.archive.as_mut().ok_or(Error::NoArchive)?;
+        archive.grant_paths(issuer, holder, verb, scope, node, paths).map_err(history_error)
+    }
+
     /// Host-only numeric clearance/creator label (existing T-C1 API exposed on
     /// the host wrapper). Semantic categories use `label_content`.
     pub fn label(&mut self, node: i64, creator: Option<&str>, clearance: Option<u8>) -> Result<(), Error> {

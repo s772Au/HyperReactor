@@ -152,3 +152,173 @@ fn read_corrupt_badjson_tail_gap_tamper_unknown_oversize_cap_low_typed_no_stdout
     let out = run_read(&valid, None, None, Some(1023)); assert_eq!(typed_read_error(&out, Some("invalid_argument")), "invalid_argument"); assert_eq!(snapshot(&valid), snapshot(&valid));
     let _ = fs::remove_dir_all(&dir);
 }
+
+
+// ---------- Round142 PHASE142: exact read-only filters on validated redacted AuditRecords ----------
+const FILTER_CANARIES: [&str; 3] = ["PHASE142-CANARY-FILTER-RAW", "PHASE142-CANARY-FILTER-BODY", "PHASE142-CANARY-FILTER-APIKEY"];
+fn emit_filter(host: &Host, at: u64, kind: &str, round: Option<u64>, failed: bool, tag: &str) {
+    let data = match kind {
+        "round.aborted" => json!({"id": tag, "status": "failed", "reason": "PHASE142-CANARY-FILTER-RAW", "error": "PHASE142-CANARY-FILTER-RAW", "content": "PHASE142-CANARY-FILTER-BODY", "api_key": "PHASE142-CANARY-FILTER-APIKEY", "count": 7, "changes": [{"path": "audit.capacity", "before": "PHASE142-CANARY-FILTER-RAW", "after": "PHASE142-CANARY-FILTER-RAW"}]}),
+        "round.finished" => json!({"id": tag, "status": if failed { "failed" } else { "completed" }, "outcome": if failed { "Failed" } else { "Done" }, "count": 7}),
+        "round.started" => json!({"id": tag, "status": "running", "count": 1}),
+        _ => json!({"id": tag, "status": "ok", "content": "PHASE142-CANARY-FILTER-BODY", "api_key": "PHASE142-CANARY-FILTER-APIKEY", "note": {"raw": "PHASE142-CANARY-FILTER-RAW"}}),
+    };
+    host.bus().emit(at, EventKind::Other(kind.to_owned()), None, round, data);
+}
+fn make_filter_host_journal(dir: &Path) -> PathBuf {
+    let journal = dir.join("filters.journal.jsonl"); let text = config_text(dir, &journal, 65536);
+    let (mut config, _resolved) = HostConfig::check(&text, NOW).expect("phase142 fixture config"); config.security.policy = open_policy();
+    let host = Host::try_new(config, deps()).expect("phase142 real Host writer with journal");
+    // seq:1 started/r1/false,2 aborted/r2/true,3 finished/r2/true,4 finished/r3/false,5 custom/rNone/false,
+    // 6 aborted/r4/true,7 finished/r4/false,8 aborted/r1/true,9 custom/rNone/false,10 started/r5/false.
+    emit_filter(&host, 2000, "round.started", Some(1), false, "phase142-1");
+    emit_filter(&host, 2001, "round.aborted", Some(2), true, "phase142-2");
+    emit_filter(&host, 2002, "round.finished", Some(2), true, "phase142-3");
+    emit_filter(&host, 2003, "round.finished", Some(3), false, "phase142-4");
+    emit_filter(&host, 2004, "custom.note", None, false, "phase142-5");
+    emit_filter(&host, 2005, "round.aborted", Some(4), true, "phase142-6");
+    emit_filter(&host, 2006, "round.finished", Some(4), false, "phase142-7");
+    emit_filter(&host, 2007, "round.aborted", Some(1), true, "phase142-8");
+    emit_filter(&host, 2008, "custom.note", None, false, "phase142-9");
+    emit_filter(&host, 2009, "round.started", Some(5), false, "phase142-10");
+    let stats = host.audit_journal_stats().expect("journal opt-in active"); assert_eq!(stats.write_errors, 0, "real Host writer stats: {stats:?}"); assert_eq!(stats.appended, 10, "real Host writer appended: {stats:?}"); assert!(stats.bytes_on_disk > 1024);
+    drop(host); journal
+}
+fn run_read_filters(path: &Path, kind: Option<&str>, round: Option<u64>, failures_only: bool, after: Option<u64>, limit: Option<u64>, cap: Option<u64>) -> Output {
+    let mut c = Command::new(env!("CARGO_BIN_EXE_hr-host")); c.arg("--audit-journal-read").arg(path);
+    if let Some(k) = kind { c.arg("--audit-journal-kind").arg(k); }
+    if let Some(r) = round { c.arg("--audit-journal-round").arg(r.to_string()); }
+    if failures_only { c.arg("--audit-journal-failures-only"); }
+    if let Some(v) = after { c.arg("--audit-journal-after-seq").arg(v.to_string()); }
+    if let Some(v) = limit { c.arg("--audit-journal-limit").arg(v.to_string()); }
+    if let Some(v) = cap { c.arg("--audit-journal-max-bytes").arg(v.to_string()); }
+    c.output().expect("spawn real hr-host filtered audit-journal-read")
+}
+fn seqs(body: &Value) -> Vec<u64> { body["entries"].as_array().unwrap().iter().map(|e| e["journal_seq"].as_u64().unwrap()).collect() }
+fn no_filter_leak(text: &str, path: &Path) { no_leak(text, path, &FILTER_CANARIES); }
+
+#[test]
+fn phase142_filters_exact_and_empty_and_legacy_unfiltered_compatibility_with_real_host_journal() {
+    let dir = unique("filters-valid"); let journal = make_filter_host_journal(&dir); let before = snapshot(&journal); let dir_before = entries(&dir);
+    let rb = read_audit_journal_bounded(&journal, HARD_MAX_BYTES).expect("reference readback valid"); assert_eq!(rb.entries.len(), 10);
+    assert_eq!(rb.entries.iter().map(|e| e.record.kind.as_str()).collect::<Vec<_>>(), vec!["round.started","round.aborted","round.finished","round.finished","custom.note","round.aborted","round.finished","round.aborted","custom.note","round.started"]);
+    assert_eq!(rb.entries.iter().map(|e| e.record.failure).collect::<Vec<_>>(), vec![false,true,true,false,false,true,false,true,false,false]);
+    assert_eq!(rb.entries.iter().map(|e| e.record.round).collect::<Vec<_>>(), vec![Some(1),Some(2),Some(2),Some(3),None,Some(4),Some(4),Some(1),None,Some(5)]);
+
+    // Legacy unfiltered invocation: exact old schema/key set, no additive fields, stable output and library-equal entries.
+    let (full_text, full) = ok_body(&run_read(&journal, None, None, None)); no_filter_leak(&full_text, &journal);
+    let legacy_keys = vec!["after_seq","empty","entries","first_seq","format_version","hard_max_bytes","highwater","last_seq","limit","max_bytes","more","next_after_seq","read_only","returned","total","valid"];
+    let mut actual_keys: Vec<&str> = full.as_object().unwrap().keys().map(|k| k.as_str()).collect(); actual_keys.sort(); assert_eq!(actual_keys, legacy_keys, "unfiltered invocation must keep exact legacy key set (no filters/matched fields)");
+    assert!(full.get("filters").is_none() && full.get("matched").is_none()); assert_eq!(full["total"].as_u64(), Some(10)); assert_eq!(full["returned"].as_u64(), Some(10)); assert_eq!(full["empty"], json!(false)); assert_eq!(full["more"], json!(false)); assert_eq!(full["next_after_seq"], Value::Null);
+    for (i, entry) in full["entries"].as_array().unwrap().iter().enumerate() { assert_eq!(entry, &serde_json::to_value(&rb.entries[i]).unwrap()); }
+    let (again_text, _) = ok_body(&run_read(&journal, None, None, None)); assert_eq!(again_text, full_text, "unfiltered output stable/identical across invocations");
+    let (_, pref_page) = ok_body(&run_read(&journal, Some(2), Some(2), None)); assert_eq!(pref_page["total"].as_u64(), Some(10)); assert_eq!(seqs(&pref_page), vec![3,4]); assert!(pref_page.get("matched").is_none() && pref_page.get("filters").is_none(), "legacy paginated invocation also no additive fields");
+
+    // Single exact filters. Every match set is also cross-checked against library validated records.
+    let cases: Vec<(&str, Option<&str>, Option<u64>, bool, Vec<u64>)> = vec![
+        ("kind_finished", Some("round.finished"), None, false, vec![3,4,7]),
+        ("kind_custom", Some("custom.note"), None, false, vec![5,9]),
+        ("kind_aborted", Some("round.aborted"), None, false, vec![2,6,8]),
+        ("kind_started", Some("round.started"), None, false, vec![1,10]),
+        ("round2", None, Some(2), false, vec![2,3]),
+        ("round4", None, Some(4), false, vec![6,7]),
+        ("failures", None, None, true, vec![2,3,6,8]),
+        ("and_kind_failures", Some("round.finished"), None, true, vec![3]),
+        ("and_kind_round", Some("round.finished"), Some(4), false, vec![7]),
+        ("and_kind_round_failures", Some("round.aborted"), Some(2), true, vec![2]),
+        ("and_all_three_none", Some("custom.note"), None, true, vec![]),
+    ];
+    for (tag, kind, round, failures_only, expected_seqs) in cases {
+        let out = run_read_filters(&journal, kind, round, failures_only, None, None, None); let (text, body) = ok_body(&out); no_filter_leak(&text, &journal);
+        assert_eq!(body["read_only"], json!(true)); assert_eq!(body["valid"], json!(true)); assert_eq!(body["total"].as_u64(), Some(10), "{tag}: total remains full validated count"); assert_eq!(body["matched"].as_u64(), Some(expected_seqs.len() as u64), "{tag}: matched full-journal AND count"); assert_eq!(body["empty"], json!(false), "{tag}: empty keeps total==0 meaning, not matched==0");
+        let expected_pairs = seqs(&body); assert_eq!(expected_pairs, expected_seqs, "{tag}: matched seq set");
+        assert_eq!(body["returned"].as_u64(), Some(expected_seqs.len() as u64)); assert_eq!(body["more"], json!(false)); assert_eq!(body["next_after_seq"], Value::Null);
+        assert_eq!(body["first_seq"].as_u64(), expected_seqs.first().copied()); assert_eq!(body["last_seq"].as_u64(), expected_seqs.last().copied());
+        assert_eq!(body["filters"]["kind"], json!(kind)); assert_eq!(body["filters"]["round"], json!(round)); assert_eq!(body["filters"]["failures_only"], json!(failures_only));
+        for entry in body["entries"].as_array().unwrap() { let seq = entry["journal_seq"].as_u64().unwrap(); assert_eq!(entry, &serde_json::to_value(&rb.entries[(seq-1) as usize]).unwrap(), "{tag}: entry equals library validated line"); let rec = &entry["record"]; if let Some(k) = kind { assert_eq!(rec["kind"], json!(k)); } if let Some(r) = round { assert_eq!(rec["round"], json!(r)); } if failures_only { assert_eq!(rec["failure"], json!(true)); } }
+    }
+    // Valid exact kind that appears in no record (and valid round that matches none) is a normal successful zero-match result, not invalid_argument.
+    for (tag, kind, round, failures_only) in [("absent_kind",Some("other"),None,false), ("absent_round",None,Some(99),false), ("absent_all",Some("other"),Some(99),true)] {
+        let (text, body)=ok_body(&run_read_filters(&journal,kind,round,failures_only,None,None,None)); no_filter_leak(&text,&journal);
+        assert_eq!(body["valid"],json!(true),"{tag}"); assert_eq!(body["total"].as_u64(),Some(10)); assert_eq!(body["matched"].as_u64(),Some(0)); assert_eq!(body["returned"].as_u64(),Some(0)); assert_eq!(body["first_seq"],Value::Null); assert_eq!(body["last_seq"],Value::Null); assert_eq!(body["more"],json!(false)); assert_eq!(body["next_after_seq"],Value::Null); assert_eq!(body["entries"],json!([])); assert_eq!(body["filters"]["kind"],json!(kind)); assert_eq!(body["filters"]["round"],json!(round));
+    }
+    assert_eq!(snapshot(&journal), before); assert_eq!(entries(&dir), dir_before); let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn phase142_filters_paging_over_matches_after_cursor_no_skip_dup_empty_none_stale_out_of_range() {
+    let dir = unique("filters-pages"); let journal = make_filter_host_journal(&dir); let before = snapshot(&journal); let dir_before = entries(&dir);
+    let rb = read_audit_journal_bounded(&journal, HARD_MAX_BYTES).unwrap();
+    // failures-only matches [2,3,6,8]; limit1 pages using next_after_seq cover all exactly once, each page total10 matched4.
+    let mut seen=Vec::new(); let mut after=0u64; let mut pages=0;
+    loop {
+        let (text, page)=ok_body(&run_read_filters(&journal,None,None,true,Some(after),Some(1),None)); no_filter_leak(&text,&journal);
+        assert_eq!(page["total"].as_u64(),Some(10)); assert_eq!(page["matched"].as_u64(),Some(4)); assert_eq!(page["after_seq"].as_u64(),Some(after)); assert_eq!(page["limit"].as_u64(),Some(1));
+        let list=page["entries"].as_array().unwrap(); assert!(list.len()<=1); let more=page["more"].as_bool().unwrap();
+        if let Some(first)=list.first() { let seq=first["journal_seq"].as_u64().unwrap(); assert_eq!(first,&serde_json::to_value(&rb.entries[(seq-1) as usize]).unwrap()); assert_eq!(page["first_seq"].as_u64(),Some(seq)); assert_eq!(page["last_seq"].as_u64(),Some(seq)); seen.push(seq); } else { assert_eq!(page["first_seq"],Value::Null); assert_eq!(page["last_seq"],Value::Null); }
+        if more { assert_eq!(page["next_after_seq"].as_u64(),page["last_seq"].as_u64()); } else { assert_eq!(page["next_after_seq"],Value::Null); }
+        pages+=1; assert!(pages<=6,"must terminate bounded"); if !more { break; } after=page["last_seq"].as_u64().unwrap();
+    }
+    assert_eq!(pages,4); assert_eq!(seen,vec![2,3,6,8],"matches pages no skip/dup"); assert_eq!(snapshot(&journal),before); assert_eq!(entries(&dir),dir_before);
+    let check2=|after:Option<u64>,limit:Option<u64>| ok_body(&run_read_filters(&journal,None,None,true,after,limit,None)).1;
+    let p=check2(Some(3),Some(1)); assert_eq!(seqs(&p),vec![6]); assert_eq!(p["matched"].as_u64(),Some(4)); assert_eq!(p["more"],json!(true)); assert_eq!(p["next_after_seq"].as_u64(),Some(6));
+    let p=check2(Some(6),Some(1)); assert_eq!(seqs(&p),vec![8]); assert_eq!(p["more"],json!(false)); assert_eq!(p["next_after_seq"],Value::Null);
+    let p=check2(Some(1),Some(2)); assert_eq!(seqs(&p),vec![2,3]); assert_eq!(p["more"],json!(true)); assert_eq!(p["next_after_seq"].as_u64(),Some(3)); let p2=check2(Some(3),Some(2)); assert_eq!(seqs(&p2),vec![6,8]); assert_eq!(p2["more"],json!(false)); assert_eq!(p2["next_after_seq"],Value::Null);
+    for after in [8u64,9,10,999_999] { let p=check2(Some(after),Some(2)); assert_eq!(p["valid"],json!(true)); assert_eq!(p["total"].as_u64(),Some(10)); assert_eq!(p["matched"].as_u64(),Some(4)); assert_eq!(p["after_seq"].as_u64(),Some(after)); assert_eq!(p["returned"].as_u64(),Some(0)); assert_eq!(p["first_seq"],Value::Null); assert_eq!(p["last_seq"],Value::Null); assert_eq!(p["more"],json!(false)); assert_eq!(p["next_after_seq"],Value::Null); assert_eq!(p["entries"],json!([])); }
+    // kind=round.finished matches [3,4,7]; cursor after4 leaves only7; after7 gives normal empty no cursor loop.
+    let p=check2_kind(&journal, "round.finished", Some(4), Some(1)); assert_eq!(seqs(&p),vec![7]); assert_eq!(p["matched"].as_u64(),Some(3)); assert_eq!(p["more"],json!(false)); assert_eq!(p["next_after_seq"],Value::Null); let p=check2_kind(&journal,"round.finished",Some(7),Some(1)); assert_eq!(p["returned"].as_u64(),Some(0)); assert_eq!(p["matched"].as_u64(),Some(3)); assert_eq!(p["more"],json!(false)); assert_eq!(p["next_after_seq"],Value::Null);
+    // after before first matching entry: after0/limit2 over failures -> [2,3] more next3; limit after match is applied, not before.
+    let p=check2(Some(0),Some(2)); assert_eq!(seqs(&p),vec![2,3]); assert_eq!(p["more"],json!(true)); assert_eq!(p["next_after_seq"].as_u64(),Some(3)); let p=check2(Some(0),Some(1000)); assert_eq!(seqs(&p),vec![2,3,6,8]); assert_eq!(p["more"],json!(false));
+    assert_eq!(snapshot(&journal),before); assert_eq!(entries(&dir),dir_before); let _=fs::remove_dir_all(&dir);
+}
+fn check2_kind(journal: &Path, kind: &str, after: Option<u64>, limit: Option<u64>) -> Value { ok_body(&run_read_filters(journal, Some(kind), None, false, after, limit, None)).1 }
+
+#[test]
+fn phase142_invalid_filters_and_conflicts_typed_pre_read_no_stdout_no_change_and_validation_before_filters() {
+    let dir=unique("filters-invalid"); let missing=dir.join("missing.jsonl"); let missing_dir=dir.join("never").join("missing.jsonl");
+    let out=run_raw(&["--audit-journal-read","--audit-journal-kind","other",missing.to_str().unwrap()]); // "other" consumed as read path, then missing path unknown -> read parse error
+    let _=out; // detailed invalid cases below on existing fixture
+    let valid=make_filter_host_journal(&dir); let before=snapshot(&valid); let dir_before=entries(&dir); let vs=valid.to_str().unwrap(); let vname=valid.file_name().unwrap().to_str().unwrap();
+    // Missing file + valid filters: journal_missing, still nothing created; invalid filter + missing path: invalid_argument before metadata (no file created).
+    let out=run_read_filters(&missing,Some("round.aborted"),Some(2),true,None,None,None); assert_eq!(typed_read_error(&out,Some("journal_missing")),"journal_missing"); assert!(!missing.exists()); assert!(!missing_dir.exists());
+    let out=run_raw(&["--audit-journal-read",missing.to_str().unwrap(),"--audit-journal-kind","bad kind","--audit-journal-failures-only"]); assert_eq!(typed_read_error(&out,Some("invalid_argument")),"invalid_argument"); assert!(!missing.exists());
+    let out=run_raw(&["--audit-journal-read",missing.to_str().unwrap(),"--audit-journal-round","12x"]); assert_eq!(typed_read_error(&out,Some("invalid_argument")),"invalid_argument"); assert!(!missing.exists());
+    let out=run_raw(&["--audit-journal-read",missing.to_str().unwrap(),"--audit-journal-round","-1"]); assert_eq!(typed_read_error(&out,Some("invalid_argument")),"invalid_argument"); assert!(!missing.exists());
+
+    let long_kind="k".repeat(65); let long_space_kind="k".repeat(64)+" "; let newline_kind="round.aborted\n";
+    let bad_owned: Vec<Vec<String>> = vec![
+        vec!["--audit-journal-kind".into(),"round.aborted".into()], vec!["--audit-journal-round".into(),"2".into()], vec!["--audit-journal-failures-only".into()],
+        vec!["--audit-journal-read".into(),vs.into(),"--audit-journal-kind".into()], vec!["--audit-journal-read".into(),vs.into(),"--audit-journal-kind".into(),"".into()], vec!["--audit-journal-read".into(),vs.into(),"--audit-journal-kind".into(),"round aborted".into()], vec!["--audit-journal-read".into(),vs.into(),"--audit-journal-kind".into(),"round.aborted!".into()], vec!["--audit-journal-read".into(),vs.into(),"--audit-journal-kind".into(),newline_kind.into()], vec!["--audit-journal-read".into(),vs.into(),"--audit-journal-kind".into(),long_kind.clone()], vec!["--audit-journal-read".into(),vs.into(),"--audit-journal-kind".into(),long_space_kind.clone()],
+        vec!["--audit-journal-read".into(),vs.into(),"--audit-journal-kind".into(),"round.aborted".into(),"--audit-journal-kind".into(),"round.finished".into()],
+        vec!["--audit-journal-read".into(),vs.into(),"--audit-journal-round".into()], vec!["--audit-journal-read".into(),vs.into(),"--audit-journal-round".into(),"abc".into()], vec!["--audit-journal-read".into(),vs.into(),"--audit-journal-round".into(),"-1".into()], vec!["--audit-journal-read".into(),vs.into(),"--audit-journal-round".into(),"1.0".into()], vec!["--audit-journal-read".into(),vs.into(),"--audit-journal-round".into(),"+1".into()], vec!["--audit-journal-read".into(),vs.into(),"--audit-journal-round".into(),"".into()], vec!["--audit-journal-read".into(),vs.into(),"--audit-journal-round".into(),"2".into(),"--audit-journal-round".into(),"3".into()],
+        vec!["--audit-journal-read".into(),vs.into(),"--audit-journal-failures-only".into(),"--audit-journal-failures-only".into()], vec!["--audit-journal-read".into(),vs.into(),"--audit-journal-failures-only=true".into()], vec!["--audit-journal-read".into(),vs.into(),"--audit-journal-regex".into(),".*".into()],
+        vec!["--audit-journal-read".into(),vs.into(),"--audit-journal-kind".into(),"round.aborted".into(),"--audit-journal-check".into(),vs.into()], vec!["--audit-journal-check".into(),vs.into(),"--audit-journal-read".into(),vs.into(),"--audit-journal-failures-only".into()],
+        vec!["--audit-journal-check".into(),vs.into(),"--audit-journal-kind".into(),"round.aborted".into()], vec!["--audit-journal-check".into(),vs.into(),"--audit-journal-round".into(),"2".into()], vec!["--audit-journal-check".into(),vs.into(),"--audit-journal-failures-only".into()],
+        vec!["--audit-journal-read".into(),vs.into(),"--audit-journal-kind".into(),"round.aborted".into(),"--config".into(),"unused-host.json".into()], vec!["--audit-journal-read".into(),vs.into(),"--audit-journal-round".into(),"2".into(),"--recovery-check".into()],
+        vec!["--audit-journal-read".into(),vs.into(),"--audit-journal-kind".into(),"round.aborted".into(),"--audit-journal-limit".into(),"0".into()], vec!["--audit-journal-read".into(),vs.into(),"--audit-journal-failures-only".into(),"--audit-journal-max-bytes".into(),"1023".into()],
+    ];
+    for owned in bad_owned {
+        let args: Vec<&str>=owned.iter().map(String::as_str).collect(); let out=run_raw(&args); assert_eq!(out.status.code(),Some(2),"invalid args exit2: {args:?} stderr={}",String::from_utf8_lossy(&out.stderr)); assert!(out.stdout.is_empty(),"invalid args no stdout: {args:?}");
+        let stderr=String::from_utf8_lossy(&out.stderr); assert!(!stderr.contains(vs)&&!stderr.contains(vname),"typed CLI diagnostic must not echo journal path: {stderr}"); for canary in FILTER_CANARIES { assert!(!stderr.contains(canary),"typed diagnostic must not echo raw {canary}: {stderr}"); } assert!(!stderr.contains("bad kind")&&!stderr.contains("round aborted"),"invalid filter value must not be echoed: {stderr}");
+        let e=json_body(&out.stderr); assert_eq!(e["valid"],json!(false)); assert_eq!(e["error"]["code"],json!("invalid_argument"),"{args:?} -> {e}"); assert!(e["error"]["message"].is_string());
+        let has_read=args.iter().any(|a| *a=="--audit-journal-read"||*a=="--audit-journal-kind"||*a=="--audit-journal-round"||*a=="--audit-journal-failures-only"); let has_check=args.iter().any(|a| *a=="--audit-journal-check");
+        if has_check && !args.iter().any(|a| *a=="--audit-journal-read") { assert!(stderr.starts_with("hr-host: audit-journal-check error "),"check-only plus filters keeps old check typed prefix: {args:?} {stderr}"); } else { assert!(stderr.starts_with("hr-host: audit-journal-read error "),"read/filter/mixed typed prefix: {args:?} {stderr}"); }
+        assert_eq!(snapshot(&valid),before,"invalid args unchanged bytes/hash/len/mtime: {args:?}"); assert_eq!(entries(&dir),dir_before);
+    }
+    // Help lists new filters and retains old modes; legacy check summary still no entries.
+    let help=run_raw(&["--help"]); assert_eq!(help.status.code(),Some(0)); let ht=String::from_utf8_lossy(&help.stdout); for flag in ["--audit-journal-check","--audit-journal-read","--audit-journal-after-seq","--audit-journal-limit","--audit-journal-kind","--audit-journal-round","--audit-journal-failures-only"] { assert!(ht.contains(flag),"help missing {flag}: {ht}"); }
+    let check=run_check(&valid,None); assert_eq!(check.status.code(),Some(0)); let cj=json_body(&check.stdout); assert_eq!(cj["valid"],json!(true)); assert_eq!(cj["count"].as_u64(),Some(10)); assert!(!String::from_utf8_lossy(&check.stdout).contains("entries"));
+
+    // Whole-file validation/redaction first even when filter matches zero entries; failures are typed/no stdout/unchanged bytes/mtime.
+    let bytes=fs::read(&valid).unwrap(); let mut corrupt: Vec<(&str,PathBuf,&str)> = Vec::new();
+    let bad=dir.join("filter-badjson.jsonl"); fs::write(&bad,b"not-json\n").unwrap(); corrupt.push(("bad_json",bad,"journal_corrupt_json"));
+    let tail=dir.join("filter-tail.jsonl"); fs::write(&tail,&bytes[..bytes.len()-5]).unwrap(); corrupt.push(("tail",tail,"journal_tail_truncated"));
+    let first_end=bytes.iter().position(|b| *b==b'\n').unwrap(); let first=&bytes[..first_end]; let marker=b"\"hash\":\""; let mark=first.windows(marker.len()).rposition(|w| w==marker).unwrap()+marker.len(); let mut tampered=bytes.clone(); tampered[mark]=if tampered[mark]==b'0' {b'1'} else {b'0'}; let tp=dir.join("filter-tampered.jsonl"); fs::write(&tp,&tampered).unwrap(); corrupt.push(("checksum",tp.clone(),"journal_checksum"));
+    for (name,path,expected_code) in corrupt {
+        let cb=snapshot(&path); let out=run_read_filters(&path,Some("other"),Some(999),true,None,Some(10),None);
+        assert_eq!(typed_read_error(&out,Some(expected_code)),expected_code,"case {name} with zero-match filters must still fail closed");
+        let stderr=String::from_utf8_lossy(&out.stderr); no_filter_leak(&stderr,&path); assert!(!stderr.contains("not-json")); assert_eq!(snapshot(&path),cb,"case {name}: bytes/hash/len/mtime unchanged"); assert_eq!(fs::read(&path).unwrap(),cb.0,"case {name}: raw bytes unchanged");
+    }
+    for (name,out,expected) in [("oversize_cap_zero_match",run_read_filters(&valid,Some("other"),Some(999),true,None,None,Some(1024)),"journal_oversize"),("tamper_then_cap_low",run_read_filters(&tp,Some("other"),Some(999),true,None,None,Some(1024)),"journal_oversize")] { assert_eq!(typed_read_error(&out,Some(expected)),expected,"{name}"); assert_eq!(snapshot(&valid),before); let _=name; }
+    assert_eq!(snapshot(&valid),before); let _=fs::remove_dir_all(&dir);
+}

@@ -267,7 +267,7 @@ pub struct ArchiveIdentityCheckpoint {
 #[serde(deny_unknown_fields)]
 pub struct ArchiveGrantFingerprintCheckpoint {
     #[serde(default)]
-    pub fields: Option<Vec<String>>,
+    pub fields: Option<crate::field_acl::FieldAccess>,
     pub issuer: String,
     pub at: i64,
     #[serde(default)]

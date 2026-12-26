@@ -63,6 +63,7 @@ pub enum VoiceError {
     TooManySupersedes,
     StopReasonTooLong,
     QueueFull,
+    UtteranceFinalized,
 }
 
 impl VoiceError {
@@ -80,6 +81,7 @@ impl VoiceError {
             Self::TooManySupersedes => "too_many_supersedes",
             Self::StopReasonTooLong => "stop_reason_too_long",
             Self::QueueFull => "queue_full",
+            Self::UtteranceFinalized => "utterance_finalized",
         }
     }
 }
@@ -107,6 +109,9 @@ pub struct VoiceIndication {
     text: Option<String>,
     confidence: Option<f64>,
     at_us: u64,
+    /// Trusted-local explicit "this is the final revision of this utterance"
+    /// marker. Only `VoiceGate::query_final` sets it; non-Query kinds are never final.
+    final_: bool,
 }
 
 impl VoiceIndication {
@@ -116,6 +121,10 @@ impl VoiceIndication {
     pub fn text(&self) -> Option<&str> { self.text.as_deref() }
     pub fn confidence(&self) -> Option<f64> { self.confidence }
     pub fn at_us(&self) -> u64 { self.at_us }
+    /// True only for a Query built by `VoiceGate::query_final`. The Host uses
+    /// this marker to close one pending utterance; it is data about the local
+    /// speech front end's final revision, never a permission or model instruction.
+    pub fn is_final(&self) -> bool { self.final_ }
 }
 
 /// Capability object for the trusted local gate/embedder. There is no wire
@@ -144,6 +153,35 @@ impl VoiceGate {
         confidence: Option<f64>,
         at_us: u64,
     ) -> Result<VoiceIndication, VoiceError> {
+        self.query_with_final(seq, utterance_id, text, confidence, at_us, false)
+    }
+
+    /// Trusted-local explicit final revision of one utterance. Same arguments
+    /// and validation as `query`, but the returned indication carries the
+    /// final marker. When accepted into the pending queue it both replaces the
+    /// current pending text/confidence/seq/at_us and closes that utterance;
+    /// later revisions of the same id are typed rejected. Immediate
+    /// Accepted/Duplicate behavior for non-final Query is unchanged.
+    pub fn query_final(
+        &self,
+        seq: u64,
+        utterance_id: u64,
+        text: impl Into<String>,
+        confidence: Option<f64>,
+        at_us: u64,
+    ) -> Result<VoiceIndication, VoiceError> {
+        self.query_with_final(seq, utterance_id, text, confidence, at_us, true)
+    }
+
+    fn query_with_final(
+        &self,
+        seq: u64,
+        utterance_id: u64,
+        text: impl Into<String>,
+        confidence: Option<f64>,
+        at_us: u64,
+        final_: bool,
+    ) -> Result<VoiceIndication, VoiceError> {
         Self::base(seq, utterance_id)?;
         let text = text.into();
         validate_text(&text)?;
@@ -155,6 +193,7 @@ impl VoiceGate {
             text: Some(text),
             confidence,
             at_us,
+            final_,
         })
     }
 
@@ -175,6 +214,7 @@ impl VoiceGate {
             text: None,
             confidence: None,
             at_us,
+            final_: false,
         })
     }
 
@@ -200,6 +240,7 @@ impl VoiceGate {
             text: None,
             confidence: None,
             at_us,
+            final_: false,
         })
     }
 }
@@ -310,6 +351,9 @@ pub struct VoiceState {
     pending: VecDeque<PendingVoice>,
     known: HashSet<u64>,
     known_order: VecDeque<u64>,
+    /// Utterances explicitly closed by a final marker. This set is a subset
+    /// of `known` and is evicted with that bounded history; never persisted.
+    finalized: HashSet<u64>,
     known_limit: usize,
 }
 
@@ -324,6 +368,7 @@ impl VoiceState {
             pending: VecDeque::new(),
             known: HashSet::new(),
             known_order: VecDeque::new(),
+            finalized: HashSet::new(),
             known_limit,
         }
     }
@@ -338,6 +383,18 @@ impl VoiceState {
         self.pending.iter().find(|p| p.utterance_id == utterance_id)
     }
     pub fn is_known(&self, utterance_id: u64) -> bool { self.known.contains(&utterance_id) }
+    pub fn is_finalized(&self, utterance_id: u64) -> bool { self.finalized.contains(&utterance_id) }
+    /// Record the Host-confirmed closure of a known utterance. Closure is
+    /// intentionally deferred for a brand-new final Query until the Host knows
+    /// it was Accepted or Queued (a Rejected new final does not close the id).
+    pub fn mark_finalized(&mut self, utterance_id: u64) -> bool {
+        if self.known.contains(&utterance_id) {
+            self.finalized.insert(utterance_id);
+            true
+        } else {
+            false
+        }
+    }
     pub fn is_pending(&self, utterance_id: u64) -> bool {
         self.pending.iter().any(|p| p.utterance_id == utterance_id)
     }
@@ -373,6 +430,7 @@ impl VoiceState {
                             self.known_order.push_back(candidate);
                         } else {
                             self.known.remove(&candidate);
+                            self.finalized.remove(&candidate);
                             evicted = true;
                             break;
                         }
@@ -381,14 +439,16 @@ impl VoiceState {
                 if !evicted { break; }
             } else {
                 self.known.remove(&old);
+                self.finalized.remove(&old);
             }
         }
     }
 
-    /// Submit a Query/partial revision. Sequence must already be consumed via
-    /// check_sequence. Revisions of a still-pending utterance replace the text
-    /// and are reported as Updated (no second trigger); revisions arriving
-    /// after dispatch or supersession are Duplicate and have no effect.
+    /// Submit a non-final Query/partial revision. Sequence must already be
+    /// consumed via check_sequence. Revisions of a still-pending utterance
+    /// replace the text and are reported as Updated (no second trigger);
+    /// revisions arriving after dispatch or supersession are Duplicate and
+    /// have no effect; a finalized id is typedly rejected before any mutation.
     pub fn submit_query(
         &mut self,
         seq: u64,
@@ -397,7 +457,41 @@ impl VoiceState {
         confidence: Option<f64>,
         at_us: u64,
     ) -> Result<QueryAcceptance, VoiceError> {
+        self.submit_query_with_final(seq, utterance_id, text, confidence, at_us, false)
+    }
+
+    /// Submit a trusted-local explicit-final revision. For an existing pending
+    /// utterance this validates/updates the pending fields and closes the id
+    /// (late revisions then fail with UtteranceFinalized). For a known
+    /// non-pending id it is an ordinary Duplicate and never retroactively
+    /// finalizes it. For a brand-new id it creates the pending utterance; the
+    /// Host calls mark_finalized only after Accepted/Queued (a rejected new
+    /// final does not close the id). Returns Updated for pending closure; the
+    /// Host maps that final update to VoiceAckKind::Finalized.
+    pub fn submit_query_final(
+        &mut self,
+        seq: u64,
+        utterance_id: u64,
+        text: Option<&str>,
+        confidence: Option<f64>,
+        at_us: u64,
+    ) -> Result<QueryAcceptance, VoiceError> {
+        self.submit_query_with_final(seq, utterance_id, text, confidence, at_us, true)
+    }
+
+    fn submit_query_with_final(
+        &mut self,
+        seq: u64,
+        utterance_id: u64,
+        text: Option<&str>,
+        confidence: Option<f64>,
+        at_us: u64,
+        is_final: bool,
+    ) -> Result<QueryAcceptance, VoiceError> {
         if utterance_id == 0 { return Err(VoiceError::InvalidUtterance); }
+        // Final closure wins over pending/known handling: a late revision may
+        // not mutate the closed pending utterance or turn dispatch into revival.
+        if self.finalized.contains(&utterance_id) { return Err(VoiceError::UtteranceFinalized); }
         if let Some(index) = self.pending.iter().position(|p| p.utterance_id == utterance_id) {
             if let Some(text) = text {
                 validate_text(text)?;
@@ -420,6 +514,7 @@ impl VoiceState {
                 self.pending[index].at_us = at_us;
                 self.pending[index].seq = seq;
             }
+            if is_final { self.finalized.insert(utterance_id); }
             return Ok(QueryAcceptance::Updated { utterance_id });
         }
         if self.known.contains(&utterance_id) {
@@ -478,6 +573,9 @@ pub enum VoiceAckKind {
     Accepted,
     Queued,
     Updated,
+    /// A final Query revision updated and closed an existing pending utterance.
+    /// Late same-id revisions are then Rejected("utterance_finalized").
+    Finalized,
     Duplicate,
     Redirected,
     Stopped,
@@ -554,8 +652,21 @@ mod tests {
         let q = gate.query(1, 7, "hello", Some(0.75), 10).unwrap();
         assert_eq!(q.kind(), &VoiceKind::Query);
         assert_eq!(q.text(), Some("hello"));
-        let s = gate.stop(2, 8, Some("safety"), 20).unwrap();
+        assert!(!q.is_final(), "ordinary query is non-final");
+        let qf = gate.query_final(2, 7, "hello final", Some(0.8), 20).unwrap();
+        assert_eq!(qf.kind(), &VoiceKind::Query, "final stays the unit Query kind plus private marker");
+        assert_eq!(qf.text(), Some("hello final"));
+        assert_eq!(qf.confidence(), Some(0.8));
+        assert!(qf.is_final());
+        assert_eq!(gate.query_final(0, 1, "hi", None, 10).unwrap_err(), VoiceError::InvalidSequence);
+        assert_eq!(gate.query_final(1, 0, "hi", None, 10).unwrap_err(), VoiceError::InvalidUtterance);
+        assert_eq!(gate.query_final(1, 1, "  ", None, 10).unwrap_err(), VoiceError::EmptyTranscript);
+        assert_eq!(gate.query_final(1, 1, "hi", Some(f64::INFINITY), 10).unwrap_err(), VoiceError::InvalidConfidence);
+        let s = gate.stop(3, 8, Some("safety"), 30).unwrap();
         assert_eq!(s.kind(), &VoiceKind::Stop { reason: Some("safety".to_owned()) });
+        assert!(!s.is_final(), "only query_final sets the marker");
+        let r = gate.redirect(4, 9, &[7], 40).unwrap();
+        assert!(!r.is_final());
     }
 
     #[test]
@@ -607,5 +718,57 @@ mod tests {
         assert_eq!(state.clear_pending(), vec![5, 6]);
         assert_eq!(state.pending_len(), 0);
         assert_eq!(state.submit_query(3, 5, Some("again"), None, 0).unwrap(), QueryAcceptance::Duplicate { utterance_id: 5 });
+    }
+
+    #[test]
+    fn final_marker_closes_pending_rejects_late_revisions_without_mutation_and_is_bounded_with_known() {
+        let mut state = VoiceState::new(1, 64);
+        assert_eq!(state.submit_query(1, 10, Some("early partial"), Some(0.2), 100).unwrap(), QueryAcceptance::New { utterance_id: 10 });
+        assert_eq!(state.submit_query_final(2, 10, Some("final revision"), Some(0.9), 110).unwrap(), QueryAcceptance::Updated { utterance_id: 10 });
+        assert!(state.is_finalized(10));
+        let closed = state.pending_of(10).cloned().unwrap();
+        assert_eq!(closed.text, "final revision");
+        assert_eq!(closed.confidence, Some(0.9));
+        assert_eq!(closed.seq, 2);
+        assert_eq!(closed.at_us, 110);
+        // Late non-final and late final revisions are both typed rejected and
+        // leave every stored pending field (including stored seq/at_us) intact.
+        assert_eq!(state.submit_query(3, 10, Some("late non-final"), Some(0.1), 120).unwrap_err(), VoiceError::UtteranceFinalized);
+        assert_eq!(VoiceError::UtteranceFinalized.code(), "utterance_finalized");
+        assert_eq!(state.submit_query_final(4, 10, Some("late final"), Some(0.05), 130).unwrap_err(), VoiceError::UtteranceFinalized);
+        assert_eq!(state.pending_of(10), Some(&closed), "late revisions do not mutate pending text/confidence/seq/at_us");
+        assert_eq!(state.pending_len(), 1);
+        // Known non-pending non-finalized ids keep ordinary Duplicate; a final
+        // marker arriving after dispatch/supersession cannot retroactively close.
+        assert_eq!(state.take_pending(10).unwrap().text, "final revision");
+        assert_eq!(state.submit_query_final(5, 10, Some("too late final"), None, 140).unwrap_err(), VoiceError::UtteranceFinalized, "already-finalized dispatched id stays finalized");
+        assert_eq!(state.submit_query(6, 20, Some("nonfinal"), None, 150).unwrap(), QueryAcceptance::New { utterance_id: 20 });
+        assert_eq!(state.take_pending(20).unwrap().text, "nonfinal");
+        assert_eq!(state.submit_query_final(7, 20, Some("final after dispatch"), Some(0.3), 160).unwrap(), QueryAcceptance::Duplicate { utterance_id: 20 });
+        assert!(!state.is_finalized(20), "final after known nonpending is ordinary Duplicate, no retroactive closure");
+        assert_eq!(state.submit_query(8, 20, Some("ordinary duplicate"), None, 170).unwrap(), QueryAcceptance::Duplicate { utterance_id: 20 });
+        // Finalized flags are bounded by the same known history (max_pending=1 -> 32 known ids).
+        for n in 0..32u64 {
+            let id = 1000 + n;
+            assert_eq!(state.submit_query(100 + n, id, Some("new known id"), None, 200 + n).unwrap(), QueryAcceptance::New { utterance_id: id });
+            let _ = state.take_pending(id).unwrap();
+        }
+        assert!(!state.is_known(10) && !state.is_finalized(10), "finalized id evicted with bounded known history");
+        assert_eq!(state.submit_query(200, 10, Some("reused after eviction"), None, 300).unwrap(), QueryAcceptance::New { utterance_id: 10 });
+    }
+
+    #[test]
+    fn clear_pending_retains_finalized_closure_and_late_state_rejection() {
+        let mut state = VoiceState::new(2, 64);
+        assert_eq!(state.submit_query(1, 30, Some("partial"), None, 0).unwrap(), QueryAcceptance::New { utterance_id: 30 });
+        assert_eq!(state.submit_query_final(2, 30, Some("closed"), Some(0.8), 10).unwrap(), QueryAcceptance::Updated { utterance_id: 30 });
+        assert!(state.is_finalized(30));
+        // Stop uses clear_pending; it removes pending work but retains known/finalized ids.
+        assert_eq!(state.clear_pending(), vec![30]);
+        assert_eq!(state.pending_len(), 0);
+        assert!(state.is_known(30) && state.is_finalized(30));
+        assert_eq!(state.submit_query(3, 30, Some("late after clear/stop"), None, 20).unwrap_err(), VoiceError::UtteranceFinalized);
+        assert_eq!(state.submit_query_final(4, 30, Some("late final after clear/stop"), None, 30).unwrap_err(), VoiceError::UtteranceFinalized);
+        assert!(state.is_finalized(30));
     }
 }

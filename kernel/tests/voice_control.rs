@@ -3,7 +3,7 @@
 //! used; a test constructs VoiceIndication through the trusted VoiceGate.
 
 use hyperreactor_kernel::{
-    Handle,
+    Handle, Rights,
     host::{
         Host, HostDeps, ManualClock,
         config::HostConfig,
@@ -15,7 +15,7 @@ use hyperreactor_kernel::{
         CancelToken, EventSink, ModelRequest, ModelTransport, TransportEvent,
     },
     triggers::Event,
-    voice::{VoiceAckKind, VoiceGate},
+    voice::{VoiceAckKind, VoiceGate, truncate_utterance},
 };
 use serde_json::{Value, json};
 use std::{
@@ -89,6 +89,7 @@ struct Booted {
     transport: Arc<ManualTransport>,
     device: Arc<RecordingDevice>,
 }
+
 
 fn boot_doc(doc: Value) -> Booted {
     let mut config = parse_doc(doc);
@@ -901,4 +902,498 @@ fn failed_model_write_ahead_releases_the_unsent_voice_turn() {
     assert_eq!(state.inflight(), 0, "unsent model request leaked an admission");
     drop(booted);
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+// ---------------------------------------------------------------------------
+// Phase142: trusted-local explicit-final utterance closure
+// ---------------------------------------------------------------------------
+
+fn other_events(host: &Host, name: &str) -> Vec<hyperreactor_kernel::obs::ObsEvent> {
+    events(host).into_iter().filter(|event| event.kind == EventKind::Other(name.to_owned())).collect()
+}
+
+#[test]
+fn voice_final_closes_pending_utterance_and_late_revisions_are_typed_rejected_without_mutation() {
+    let mut booted = boot_doc(doc(
+        Some(json!({"enabled": true, "max_pending": 2, "max_utterance_bytes": 64})),
+        admission(10, 20, 1, 1),
+        vec![voice_trigger(json!({"rpm_class": "voice"}), ALL_RIGHTS, "reactor")],
+    ));
+    let gate = VoiceGate::local();
+    let first = booted.host.voice_indication(gate.query(1, 1, "first query", None, NOW).unwrap(), NOW);
+    assert_eq!(first.kind, VoiceAckKind::Accepted);
+    assert_eq!(booted.transport.len(), 1);
+    let partial = booted.host.voice_indication(gate.query(2, 2, "early partial", Some(0.2), NOW + 1_000).unwrap(), NOW + 1_000);
+    assert_eq!(partial.kind, VoiceAckKind::Queued);
+    assert_eq!(partial.reason.as_deref(), Some("voice_slots"));
+    assert_eq!(partial.queue_len, 1);
+    assert_eq!(booted.transport.len(), 1);
+
+    let final_text = "final pending text";
+    let final_ack = booted.host.voice_indication(gate.query_final(3, 2, final_text, Some(0.9), NOW + 2_000).unwrap(), NOW + 2_000);
+    assert_eq!(final_ack.kind, VoiceAckKind::Finalized, "{final_ack:?}");
+    assert_eq!(final_ack.seq, 3);
+    assert_eq!(final_ack.utterance_id, 2);
+    assert_eq!(final_ack.reason, None);
+    assert_eq!(final_ack.round, None, "final revision of a pending utterance is not a second accepted round");
+    assert_eq!(final_ack.queue_len, 1);
+    assert_eq!(final_ack.text_bytes, Some(final_text.len()));
+    assert_eq!(final_ack.original_bytes, Some(final_text.len()));
+    assert!(!final_ack.truncated);
+    assert_eq!(booted.transport.len(), 1, "closing pending utterance starts no request");
+    let finalized = other_events(&booted.host, "voice.query.finalized");
+    assert_eq!(finalized.len(), 1, "one transcript-free closure observation");
+    assert_eq!(finalized[0].data["seq"], 3);
+    assert_eq!(finalized[0].data["utterance_id"], 2);
+    assert_eq!(finalized[0].data["ack_kind"], "finalized");
+    assert_eq!(finalized[0].data["bytes"], final_text.len());
+    assert_eq!(finalized[0].data["original_bytes"], final_text.len());
+    assert_eq!(finalized[0].data["truncated"], false);
+    assert_eq!(finalized[0].data["queue_len"], 1);
+    assert!(other_events(&booted.host, "voice.query.updated").is_empty(), "final closure is not the ordinary non-final Updated event");
+
+    let late = booted.host.voice_indication(gate.query(4, 2, "late non-final must never apply", Some(0.1), NOW + 3_000).unwrap(), NOW + 3_000);
+    assert_eq!(late.kind, VoiceAckKind::Rejected, "{late:?}");
+    assert_eq!(late.reason.as_deref(), Some("utterance_finalized"));
+    assert_eq!(late.seq, 4);
+    assert_eq!(late.utterance_id, 2);
+    assert_eq!(booted.transport.len(), 1);
+    let late_final = booted.host.voice_indication(gate.query_final(5, 2, "late final must never apply", Some(0.05), NOW + 4_000).unwrap(), NOW + 4_000);
+    assert_eq!(late_final.kind, VoiceAckKind::Rejected, "{late_final:?}");
+    assert_eq!(late_final.reason.as_deref(), Some("utterance_finalized"));
+    assert_eq!(late_final.seq, 5);
+    assert_eq!(booted.transport.len(), 1);
+    assert_eq!(other_events(&booted.host, "voice.query.finalized").len(), 1);
+    assert!(other_events(&booted.host, "voice.query.updated").is_empty());
+    let rejected = other_events(&booted.host, "voice.rejected");
+    assert_eq!(rejected.iter().filter(|event| event.data["utterance_id"] == 2 && event.data["reason"] == "utterance_finalized").count(), 2, "both late revisions are observable typed rejections");
+
+    booted.transport.complete(0);
+    let mut now = NOW + 100_000;
+    pump_until(&mut booted.host, &mut now, |host| booted.transport.len() >= 2 || host.is_estopped());
+    assert_eq!(booted.transport.len(), 2);
+    let payload = booted.transport.payload(1);
+    assert_eq!(payload["voice_query"]["utterance_id"], 2);
+    assert_eq!(payload["voice_query"]["text"], final_text);
+    assert_eq!(payload["voice_query"]["confidence"], 0.9);
+    assert_eq!(payload["voice_query"]["seq"], 3);
+    assert_eq!(payload["voice_query"]["at_us"], NOW + 2_000);
+    assert_eq!(payload["voice_query"]["original_bytes"], final_text.len());
+    assert_eq!(payload["voice_query"]["truncated"], false);
+
+    let late_after_dispatch = booted.host.voice_indication(gate.query(6, 2, "late after dispatch", None, now).unwrap(), now);
+    assert_eq!(late_after_dispatch.kind, VoiceAckKind::Rejected);
+    assert_eq!(late_after_dispatch.reason.as_deref(), Some("utterance_finalized"));
+    let late_final_after_dispatch = booted.host.voice_indication(gate.query_final(7, 2, "late final after dispatch", None, now).unwrap(), now);
+    assert_eq!(late_final_after_dispatch.kind, VoiceAckKind::Rejected);
+    assert_eq!(late_final_after_dispatch.reason.as_deref(), Some("utterance_finalized"));
+    assert_eq!(booted.transport.len(), 2, "closed utterance never revives or sends a late revision");
+    assert_eq!(other_events(&booted.host, "voice.query.duplicate").len(), 0);
+    booted.host.shutdown();
+}
+
+#[test]
+fn voice_final_new_utterances_record_closure_for_accepted_and_queued_outcomes() {
+    let mut booted = boot_doc(doc(
+        Some(json!({"enabled": true, "max_pending": 2, "max_utterance_bytes": 64})),
+        admission(10, 20, 1, 1),
+        vec![voice_trigger(json!({"rpm_class": "voice"}), ALL_RIGHTS, "reactor")],
+    ));
+    let gate = VoiceGate::local();
+    let accepted = booted.host.voice_indication(gate.query_final(1, 11, "final immediate", Some(0.7), NOW).unwrap(), NOW);
+    assert_eq!(accepted.kind, VoiceAckKind::Accepted, "{accepted:?}");
+    assert!(accepted.round.is_some());
+    assert_eq!(accepted.seq, 1);
+    assert_eq!(accepted.utterance_id, 11);
+    assert_eq!(accepted.text_bytes, Some("final immediate".len()));
+    assert_eq!(accepted.original_bytes, Some("final immediate".len()));
+    assert!(!accepted.truncated);
+    assert_eq!(booted.transport.len(), 1);
+    let accepted_events = other_events(&booted.host, "voice.query.finalized");
+    assert_eq!(accepted_events.len(), 1);
+    assert_eq!(accepted_events[0].data["ack_kind"], "accepted");
+    assert_eq!(accepted_events[0].data["utterance_id"], 11);
+    assert_eq!(accepted_events[0].data["seq"], 1);
+    let late_accepted = booted.host.voice_indication(gate.query(2, 11, "late after accepted final", Some(0.2), NOW + 1_000).unwrap(), NOW + 1_000);
+    assert_eq!(late_accepted.kind, VoiceAckKind::Rejected);
+    assert_eq!(late_accepted.reason.as_deref(), Some("utterance_finalized"));
+    assert_eq!(booted.transport.len(), 1);
+
+    let queued = booted.host.voice_indication(gate.query_final(3, 12, "final queued", Some(0.6), NOW + 2_000).unwrap(), NOW + 2_000);
+    assert_eq!(queued.kind, VoiceAckKind::Queued, "{queued:?}");
+    assert_eq!(queued.reason.as_deref(), Some("voice_slots"));
+    assert_eq!(queued.queue_len, 1);
+    assert_eq!(queued.text_bytes, Some("final queued".len()));
+    assert_eq!(queued.original_bytes, Some("final queued".len()));
+    assert_eq!(booted.transport.len(), 1);
+    let queued_events = other_events(&booted.host, "voice.query.finalized");
+    assert_eq!(queued_events.len(), 2);
+    assert_eq!(queued_events[1].data["ack_kind"], "queued");
+    assert_eq!(queued_events[1].data["utterance_id"], 12);
+    assert_eq!(queued_events[1].data["seq"], 3);
+    let late_queued = booted.host.voice_indication(gate.query_final(4, 12, "late final must never apply", Some(0.1), NOW + 3_000).unwrap(), NOW + 3_000);
+    assert_eq!(late_queued.kind, VoiceAckKind::Rejected);
+    assert_eq!(late_queued.reason.as_deref(), Some("utterance_finalized"));
+    assert_eq!(booted.transport.len(), 1);
+
+    booted.transport.complete(0);
+    let mut now = NOW + 100_000;
+    pump_until(&mut booted.host, &mut now, |host| booted.transport.len() >= 2 || host.is_estopped());
+    assert_eq!(booted.transport.len(), 2);
+    let payload = booted.transport.payload(1);
+    assert_eq!(payload["voice_query"]["utterance_id"], 12);
+    assert_eq!(payload["voice_query"]["text"], "final queued");
+    assert_eq!(payload["voice_query"]["confidence"], 0.6);
+    assert_eq!(payload["voice_query"]["seq"], 3);
+    assert_eq!(payload["voice_query"]["at_us"], NOW + 2_000);
+    let late_after_start = booted.host.voice_indication(gate.query(5, 12, "late after queued final started", None, now).unwrap(), now);
+    assert_eq!(late_after_start.kind, VoiceAckKind::Rejected);
+    assert_eq!(late_after_start.reason.as_deref(), Some("utterance_finalized"));
+    assert_eq!(booted.transport.len(), 2);
+    assert_eq!(other_events(&booted.host, "voice.query.finalized").len(), 2, "no duplicate closure event from a rejected late revision");
+    booted.host.shutdown();
+}
+
+#[test]
+fn voice_final_on_dispatched_or_redirected_known_id_stays_ordinary_duplicate_without_retroactive_closure() {
+    let mut booted = boot_doc(doc(
+        Some(json!({"enabled": true, "max_pending": 2, "max_utterance_bytes": 64})),
+        admission(10, 20, 1, 1),
+        vec![voice_trigger(json!({"rpm_class": "voice"}), ALL_RIGHTS, "reactor")],
+    ));
+    let gate = VoiceGate::local();
+    let first = booted.host.voice_indication(gate.query(1, 21, "non-final immediate", Some(0.7), NOW).unwrap(), NOW);
+    assert_eq!(first.kind, VoiceAckKind::Accepted);
+    assert_eq!(booted.transport.len(), 1);
+    let final_after_dispatch = booted.host.voice_indication(gate.query_final(2, 21, "final after dispatch", Some(0.2), NOW + 1_000).unwrap(), NOW + 1_000);
+    assert_eq!(final_after_dispatch.kind, VoiceAckKind::Duplicate, "{final_after_dispatch:?}");
+    assert_eq!(final_after_dispatch.reason, None);
+    assert_eq!(final_after_dispatch.seq, 2);
+    assert_eq!(final_after_dispatch.utterance_id, 21);
+    assert_eq!(booted.transport.len(), 1);
+    let normal_late = booted.host.voice_indication(gate.query(3, 21, "ordinary late duplicate", None, NOW + 2_000).unwrap(), NOW + 2_000);
+    assert_eq!(normal_late.kind, VoiceAckKind::Duplicate, "no retroactive utterance_finalized state");
+    assert_eq!(normal_late.reason, None);
+    assert_eq!(booted.transport.len(), 1);
+    assert!(other_events(&booted.host, "voice.query.finalized").is_empty(), "final on already-dispatched id never closes it");
+    let pending = booted.host.voice_indication(gate.query(4, 22, "pending before redirect", None, NOW + 3_000).unwrap(), NOW + 3_000);
+    assert_eq!(pending.kind, VoiceAckKind::Queued);
+    let redirect = booted.host.voice_indication(gate.redirect(5, 23, &[22], NOW + 4_000).unwrap(), NOW + 4_000);
+    assert_eq!(redirect.kind, VoiceAckKind::Redirected);
+    assert_eq!(redirect.superseded, vec![22]);
+    assert_eq!(booted.transport.len(), 1);
+    let final_after_redirect = booted.host.voice_indication(gate.query_final(6, 22, "final after redirect", Some(0.4), NOW + 5_000).unwrap(), NOW + 5_000);
+    assert_eq!(final_after_redirect.kind, VoiceAckKind::Duplicate, "{final_after_redirect:?}");
+    assert_eq!(final_after_redirect.reason, None);
+    assert_eq!(booted.transport.len(), 1);
+    let normal_after_redirect = booted.host.voice_indication(gate.query(7, 22, "normal after redirect", None, NOW + 6_000).unwrap(), NOW + 6_000);
+    assert_eq!(normal_after_redirect.kind, VoiceAckKind::Duplicate, "Redirected id was not retroactively finalized");
+    assert_eq!(normal_after_redirect.reason, None);
+    assert_eq!(booted.transport.len(), 1);
+    assert!(other_events(&booted.host, "voice.query.finalized").is_empty(), "neither final nor normal late query finalized a known nonpending id");
+    booted.host.shutdown();
+}
+
+#[test]
+fn voice_final_new_rejected_by_queue_full_or_no_fire_never_marks_closure() {
+    let gate = VoiceGate::local();
+    // queue_full path: a new final rejected by bounded max_pending must not close.
+    let mut booted = boot_doc(doc(
+        Some(json!({"enabled": true, "max_pending": 2, "max_utterance_bytes": 64})),
+        admission(10, 20, 1, 1),
+        vec![voice_trigger(json!({"rpm_class": "voice"}), ALL_RIGHTS, "reactor")],
+    ));
+    let first = booted.host.voice_indication(gate.query(1, 1, "occupy slot", None, NOW).unwrap(), NOW);
+    assert_eq!(first.kind, VoiceAckKind::Accepted);
+    assert_eq!(booted.transport.len(), 1);
+    assert_eq!(booted.host.voice_indication(gate.query(2, 2, "queued one", None, NOW + 1_000).unwrap(), NOW + 1_000).kind, VoiceAckKind::Queued);
+    assert_eq!(booted.host.voice_indication(gate.query(3, 3, "queued two", None, NOW + 2_000).unwrap(), NOW + 2_000).kind, VoiceAckKind::Queued);
+    let rejected = booted.host.voice_indication(gate.query_final(4, 4, "final rejected by queue full", Some(0.8), NOW + 3_000).unwrap(), NOW + 3_000);
+    assert_eq!(rejected.kind, VoiceAckKind::Rejected, "{rejected:?}");
+    assert_eq!(rejected.reason.as_deref(), Some("queue_full"));
+    assert_eq!(rejected.utterance_id, 4);
+    assert_eq!(booted.transport.len(), 1);
+    assert!(other_events(&booted.host, "voice.query.finalized").is_empty(), "rejected new final must not emit closure");
+    let rejected_events = other_events(&booted.host, "voice.rejected");
+    assert_eq!(rejected_events.iter().filter(|event| event.data["utterance_id"] == 4 && event.data["reason"] == "queue_full").count(), 1);
+    // Still full: retrying id4 is queue_full again, never utterance_finalized.
+    let retry_full = booted.host.voice_indication(gate.query(5, 4, "retry while queue full", None, NOW + 4_000).unwrap(), NOW + 4_000);
+    assert_eq!(retry_full.kind, VoiceAckKind::Rejected);
+    assert_eq!(retry_full.reason.as_deref(), Some("queue_full"), "rejected final did not poison the id as finalized");
+    assert_eq!(booted.transport.len(), 1);
+    // After one pending slot is admitted, id4 can be queued normally as a new id.
+    booted.transport.complete(0);
+    let mut now = NOW + 100_000;
+    pump_until(&mut booted.host, &mut now, |host| booted.transport.len() >= 2 || host.is_estopped());
+    assert_eq!(booted.transport.len(), 2);
+    let retry = booted.host.voice_indication(gate.query(6, 4, "retry after release", None, now).unwrap(), now);
+    assert_eq!(retry.kind, VoiceAckKind::Queued, "{retry:?}");
+    assert_eq!(retry.queue_len, 2);
+    assert_eq!(retry.reason.as_deref(), Some("voice_slots"), "inherited reason of the pending front refusal");
+    assert!(!matches!(retry.kind, VoiceAckKind::Rejected), "retry is not utterance_finalized");
+    assert!(other_events(&booted.host, "voice.query.finalized").is_empty());
+    assert_eq!(booted.transport.len(), 2);
+    let final_after_retry = booted.host.voice_indication(gate.query_final(7, 4, "now legitimately final", Some(0.9), now).unwrap(), now);
+    assert_eq!(final_after_retry.kind, VoiceAckKind::Finalized, "{final_after_retry:?}");
+    assert_eq!(other_events(&booted.host, "voice.query.finalized").len(), 1, "the later legitimate final is the first closure");
+    let late = booted.host.voice_indication(gate.query(8, 4, "late after legitimate final", None, now).unwrap(), now);
+    assert_eq!(late.kind, VoiceAckKind::Rejected);
+    assert_eq!(late.reason.as_deref(), Some("utterance_finalized"));
+    assert_eq!(booted.transport.len(), 2);
+    booted.host.shutdown();
+
+    // no_fire path: keep the voice owner live with an in-flight accepted round,
+    // then revoke FIRE through the kernel's monotonic permission API. While the
+    // round is still active the owner remains resolvable, so Host's explicit
+    // no_fire check rejects the pending of a new final. The Rejected ack must not
+    // mark finalization; the known id remains ordinary Duplicate.
+    let mut nofire = boot_doc(doc(
+        Some(json!({"enabled": true, "max_pending": 2, "max_utterance_bytes": 64})),
+        admission(10, 20, 1, 1),
+        vec![voice_trigger(json!({"rpm_class": "voice"}), ALL_RIGHTS, "reactor")],
+    ));
+    let live_ack = nofire.host.voice_indication(gate.query(1, 41, "hold owner live with active round", None, NOW).unwrap(), NOW);
+    assert_eq!(live_ack.kind, VoiceAckKind::Accepted, "{live_ack:?}");
+    assert_eq!(nofire.transport.len(), 1);
+    let owner_handle = nofire.handles[0];
+    let revoked = nofire.host.kernel_mut().revoke(None, owner_handle, Rights::FIRE, |_, _, _| true);
+    assert!(revoked, "FIRE is revocable while the owner has an active round");
+    let ack = nofire.host.voice_indication(gate.query_final(2, 42, "final without fire must not close", Some(0.8), NOW).unwrap(), NOW);
+    assert_eq!(ack.kind, VoiceAckKind::Rejected, "{ack:?}");
+    assert_eq!(ack.reason.as_deref(), Some("no_fire"));
+    assert_eq!(nofire.transport.len(), 1, "only the earlier live owner round request exists; the rejected new final emits none");
+    assert!(other_events(&nofire.host, "voice.query.finalized").is_empty(), "rejected no_fire final is not finalized");
+    let after_nf = nofire.host.voice_indication(gate.query(3, 42, "known after rejected final", None, NOW + 1_000).unwrap(), NOW + 1_000);
+    assert_eq!(after_nf.kind, VoiceAckKind::Duplicate, "not utterance_finalized: {after_nf:?}");
+    assert_eq!(after_nf.reason, None);
+    let after_nf_final = nofire.host.voice_indication(gate.query_final(4, 42, "final after rejected final", None, NOW + 2_000).unwrap(), NOW + 2_000);
+    assert_eq!(after_nf_final.kind, VoiceAckKind::Duplicate, "known non-pending final is ordinary Duplicate, not closure: {after_nf_final:?}");
+    assert_eq!(after_nf_final.reason, None);
+    assert!(other_events(&nofire.host, "voice.query.finalized").is_empty());
+    assert_eq!(nofire.transport.len(), 1, "late Duplicate attempts emit no requests");
+    nofire.host.shutdown();
+}
+
+#[test]
+fn voice_stop_retains_finalized_state_and_late_queries_remain_rejected() {
+    let mut booted = boot_doc(doc(
+        Some(json!({"enabled": true, "max_pending": 2, "max_utterance_bytes": 64})),
+        admission(10, 20, 1, 1),
+        vec![voice_trigger(json!({"rpm_class": "voice"}), ALL_RIGHTS, "reactor")],
+    ));
+    let gate = VoiceGate::local();
+    let first = booted.host.voice_indication(gate.query(1, 51, "occupy voice slot", None, NOW).unwrap(), NOW);
+    assert_eq!(first.kind, VoiceAckKind::Accepted);
+    assert_eq!(booted.host.voice_indication(gate.query(2, 52, "pending to finalize", None, NOW + 1_000).unwrap(), NOW + 1_000).kind, VoiceAckKind::Queued);
+    let closed = booted.host.voice_indication(gate.query_final(3, 52, "closed before stop", Some(0.85), NOW + 2_000).unwrap(), NOW + 2_000);
+    assert_eq!(closed.kind, VoiceAckKind::Finalized, "{closed:?}");
+    assert_eq!(other_events(&booted.host, "voice.query.finalized").len(), 1);
+    assert_eq!(booted.transport.len(), 1);
+    let stop = booted.host.voice_indication(gate.stop(4, 53, None, NOW + 3_000).unwrap(), NOW + 3_000);
+    assert_eq!(stop.kind, VoiceAckKind::Stopped, "{stop:?}");
+    assert_eq!(stop.reason.as_deref(), Some("voice_stop"));
+    assert!(booted.host.is_estopped());
+    assert_eq!(booted.host.estop_reason(), Some("voice_stop"));
+    assert_eq!(booted.transport.len(), 1);
+    assert_eq!(other_events(&booted.host, "voice.query.finalized").len(), 1, "Stop does not erase the closure observation");
+    // Stop's existing estopped precedence remains: late queries cannot reach or revive
+    // the closed utterance; the retained finalized state is asserted at VoiceState level.
+    let late = booted.host.voice_indication(gate.query(5, 52, "late after stop must not revive", None, NOW + 4_000).unwrap(), NOW + 4_000);
+    assert_eq!(late.kind, VoiceAckKind::Rejected, "{late:?}");
+    assert_eq!(late.reason.as_deref(), Some("estopped"), "existing Stop precedence is preserved");
+    let late_final = booted.host.voice_indication(gate.query_final(6, 52, "late final after stop", None, NOW + 5_000).unwrap(), NOW + 5_000);
+    assert_eq!(late_final.kind, VoiceAckKind::Rejected);
+    assert_eq!(late_final.reason.as_deref(), Some("estopped"));
+    let new_after_stop = booted.host.voice_indication(gate.query(7, 54, "new speech after stop", None, NOW + 6_000).unwrap(), NOW + 6_000);
+    assert_eq!(new_after_stop.kind, VoiceAckKind::Rejected);
+    assert_eq!(new_after_stop.reason.as_deref(), Some("estopped"));
+    assert_eq!(booted.transport.len(), 1, "stop/late queries produce no new request");
+    assert_eq!(other_events(&booted.host, "voice.query.finalized").len(), 1, "late rejected queries do not emit closure");
+    booted.host.shutdown();
+}
+
+#[test]
+fn voice_redirect_of_finalized_pending_utterance_keeps_finalized_late_rejection() {
+    let mut booted = boot_doc(doc(
+        Some(json!({"enabled": true, "max_pending": 2, "max_utterance_bytes": 64})),
+        admission(10, 20, 1, 1),
+        vec![voice_trigger(json!({"rpm_class": "voice"}), ALL_RIGHTS, "reactor")],
+    ));
+    let gate = VoiceGate::local();
+    assert_eq!(booted.host.voice_indication(gate.query(1, 61, "occupy voice slot", None, NOW).unwrap(), NOW).kind, VoiceAckKind::Accepted);
+    assert_eq!(booted.host.voice_indication(gate.query(2, 62, "pending to finalize", None, NOW + 1_000).unwrap(), NOW + 1_000).kind, VoiceAckKind::Queued);
+    let closed = booted.host.voice_indication(gate.query_final(3, 62, "final before redirect", Some(0.8), NOW + 2_000).unwrap(), NOW + 2_000);
+    assert_eq!(closed.kind, VoiceAckKind::Finalized, "{closed:?}");
+    assert_eq!(other_events(&booted.host, "voice.query.finalized").len(), 1);
+    let redirect = booted.host.voice_indication(gate.redirect(4, 63, &[62], NOW + 3_000).unwrap(), NOW + 3_000);
+    assert_eq!(redirect.kind, VoiceAckKind::Redirected, "{redirect:?}");
+    assert_eq!(redirect.superseded, vec![62]);
+    assert!(redirect.ignored.is_empty());
+    assert_eq!(booted.transport.len(), 1);
+    let late = booted.host.voice_indication(gate.query(5, 62, "late after final redirect", None, NOW + 4_000).unwrap(), NOW + 4_000);
+    assert_eq!(late.kind, VoiceAckKind::Rejected, "finalized state survives Redirect: {late:?}");
+    assert_eq!(late.reason.as_deref(), Some("utterance_finalized"));
+    let late_final = booted.host.voice_indication(gate.query_final(6, 62, "late final after final redirect", None, NOW + 5_000).unwrap(), NOW + 5_000);
+    assert_eq!(late_final.kind, VoiceAckKind::Rejected);
+    assert_eq!(late_final.reason.as_deref(), Some("utterance_finalized"));
+    assert_eq!(booted.transport.len(), 1);
+    assert_eq!(other_events(&booted.host, "voice.query.finalized").len(), 1, "redirect/late rejection emit no closure");
+    booted.host.shutdown();
+}
+
+#[test]
+fn voice_final_host_known_history_eviction_boundary_changes_late_rejection_at_exact_limit() {
+    let mut booted = boot_doc(doc(
+        Some(json!({"enabled": true, "max_pending": 2, "max_utterance_bytes": 64})),
+        admission(50, 100, 1, 1),
+        vec![voice_trigger(json!({"rpm_class": "voice"}), ALL_RIGHTS, "reactor")],
+    ));
+    let gate = VoiceGate::local();
+    let mut seq = 1u64;
+    let mut now = NOW;
+    let seed = booted.host.voice_indication(gate.query_final(seq, 10, "final seed", Some(0.8), now).unwrap(), now); seq += 1;
+    assert_eq!(seed.kind, VoiceAckKind::Accepted);
+    assert_eq!(booted.transport.len(), 1);
+    booted.transport.complete(0);
+    now += 100_000;
+    pump_until(&mut booted.host, &mut now, |host| host.rounds().is_empty() && host.llm_rounds().is_empty());
+    let before = booted.host.voice_indication(gate.query(seq, 10, "late before eviction", None, now).unwrap(), now); seq += 1;
+    assert_eq!(before.kind, VoiceAckKind::Rejected);
+    assert_eq!(before.reason.as_deref(), Some("utterance_finalized"));
+    // max_pending=2 => known_limit=max(32,16)=32. Seed id10 + 31 fillers = 32 known:
+    // the finalized id is not yet evicted; fillers are accepted and drained one by one.
+    for n in 0..31u64 {
+        let id = 100 + n;
+        let ack = booted.host.voice_indication(gate.query(seq, id, "known filler", None, now).unwrap(), now); seq += 1;
+        assert_eq!(ack.kind, VoiceAckKind::Accepted, "filler {id} at {n}: {ack:?}");
+        let index = booted.transport.len() - 1;
+        booted.transport.complete(index);
+        now += 100_000;
+        pump_until(&mut booted.host, &mut now, |host| host.rounds().is_empty() && host.llm_rounds().is_empty());
+    }
+    assert_eq!(booted.transport.len(), 32, "seed + 31 fillers");
+    let at_limit = booted.host.voice_indication(gate.query(seq, 10, "late at known boundary before eviction", None, now).unwrap(), now); seq += 1;
+    assert_eq!(at_limit.kind, VoiceAckKind::Rejected, "at exactly known_limit=32 id10 is still finalized: {at_limit:?}");
+    assert_eq!(at_limit.reason.as_deref(), Some("utterance_finalized"));
+    assert_eq!(booted.transport.len(), 32);
+    // The 32nd new known id makes known=33 > 32: oldest non-pending id10 is evicted
+    // with its finalized flag together, so reuse is new again and not utterance_finalized.
+    let evictor = booted.host.voice_indication(gate.query(seq, 131, "evicting filler", None, now).unwrap(), now); seq += 1;
+    assert_eq!(evictor.kind, VoiceAckKind::Accepted, "{evictor:?}");
+    assert_eq!(booted.transport.len(), 33);
+    booted.transport.complete(32);
+    now += 100_000;
+    pump_until(&mut booted.host, &mut now, |host| host.rounds().is_empty() && host.llm_rounds().is_empty());
+    let reused = booted.host.voice_indication(gate.query(seq, 10, "reused after eviction", None, now).unwrap(), now); seq += 1;
+    assert_eq!(reused.kind, VoiceAckKind::Accepted, "evicted id10 is a new normal utterance: {reused:?}");
+    assert_ne!(reused.reason.as_deref(), Some("utterance_finalized"));
+    assert_eq!(booted.transport.len(), 34);
+    assert_eq!(other_events(&booted.host, "voice.query.finalized").len(), 1, "eviction/reuse does not create retroactive closure events");
+    booted.host.shutdown();
+}
+
+#[test]
+fn voice_final_late_seq_is_consumed_globally_and_equal_seq_replay_wins_over_finalized() {
+    let mut booted = boot_doc(doc(
+        Some(json!({"enabled": true, "max_pending": 2, "max_utterance_bytes": 64})),
+        admission(10, 20, 1, 1),
+        vec![voice_trigger(json!({"rpm_class": "voice"}), ALL_RIGHTS, "reactor")],
+    ));
+    let gate = VoiceGate::local();
+    assert_eq!(booted.host.voice_indication(gate.query(1, 71, "occupy voice slot", None, NOW).unwrap(), NOW).kind, VoiceAckKind::Accepted);
+    assert_eq!(booted.host.voice_indication(gate.query(2, 72, "pending early", None, NOW + 1_000).unwrap(), NOW + 1_000).kind, VoiceAckKind::Queued);
+    let closed = booted.host.voice_indication(gate.query_final(3, 72, "closed pending seq3", Some(0.8), NOW + 2_000).unwrap(), NOW + 2_000);
+    assert_eq!(closed.kind, VoiceAckKind::Finalized, "{closed:?}");
+    assert_eq!(booted.transport.len(), 1);
+    // Equal seq replay is rejected by check_sequence before the finalized-state check.
+    let equal_replay = booted.host.voice_indication(gate.query(3, 72, "equal seq replay after final", None, NOW + 3_000).unwrap(), NOW + 3_000);
+    assert_eq!(equal_replay.kind, VoiceAckKind::Rejected, "{equal_replay:?}");
+    assert_eq!(equal_replay.reason.as_deref(), Some("sequence_replay"));
+    assert_eq!(booted.transport.len(), 1);
+    // A newer late revision is finalized-rejected but still advances global last_seq to 4.
+    let late4 = booted.host.voice_indication(gate.query(4, 72, "late seq4 must be consumed", None, NOW + 4_000).unwrap(), NOW + 4_000);
+    assert_eq!(late4.kind, VoiceAckKind::Rejected);
+    assert_eq!(late4.reason.as_deref(), Some("utterance_finalized"));
+    let reuse4 = booted.host.voice_indication(gate.query(4, 73, "reuse consumed seq4 on new id", None, NOW + 5_000).unwrap(), NOW + 5_000);
+    assert_eq!(reuse4.kind, VoiceAckKind::Rejected, "global seq4 was consumed by the rejected late revision: {reuse4:?}");
+    assert_eq!(reuse4.reason.as_deref(), Some("sequence_replay"));
+    let next5 = booted.host.voice_indication(gate.query(5, 73, "valid seq5 after advancement", None, NOW + 6_000).unwrap(), NOW + 6_000);
+    assert_eq!(next5.kind, VoiceAckKind::Queued, "seq5 advances beyond the rejected seq4: {next5:?}");
+    assert_eq!(next5.queue_len, 2);
+    assert_eq!(booted.transport.len(), 1);
+    // The final revision's stored seq stayed 3 despite equal replay/seq4 late rev.
+    booted.transport.complete(0);
+    let mut now = NOW + 100_000;
+    pump_until(&mut booted.host, &mut now, |host| booted.transport.len() >= 2 || host.is_estopped());
+    assert_eq!(booted.transport.len(), 2);
+    let payload = booted.transport.payload(1);
+    assert_eq!(payload["voice_query"]["utterance_id"], 72);
+    assert_eq!(payload["voice_query"]["text"], "closed pending seq3");
+    assert_eq!(payload["voice_query"]["confidence"], 0.8);
+    assert_eq!(payload["voice_query"]["seq"], 3);
+    assert_eq!(payload["voice_query"]["at_us"], NOW + 2_000);
+    assert_eq!(other_events(&booted.host, "voice.query.finalized").len(), 1);
+    booted.host.shutdown();
+}
+
+#[test]
+fn voice_queued_behind_pending_ack_zero_bounds_is_inherited_and_final_closure_event_reports_real_bounds() {
+    let mut booted = boot_doc(doc(
+        Some(json!({"enabled": true, "max_pending": 3, "max_utterance_bytes": 16})),
+        admission(10, 20, 1, 1),
+        vec![voice_trigger(json!({"rpm_class": "voice"}), ALL_RIGHTS, "reactor")],
+    ));
+    let gate = VoiceGate::local();
+    assert_eq!(booted.host.voice_indication(gate.query(1, 81, "first", None, NOW).unwrap(), NOW).kind, VoiceAckKind::Accepted);
+    let front_text = "front pending";
+    let front = booted.host.voice_indication(gate.query(2, 82, front_text, None, NOW + 1_000).unwrap(), NOW + 1_000);
+    assert_eq!(front.kind, VoiceAckKind::Queued);
+    assert_eq!(front.text_bytes, Some(front_text.len()), "the front pending id gets its real bounds");
+    assert_eq!(front.original_bytes, Some(front_text.len()));
+    assert!(!front.truncated);
+    // Preexisting main811 quirk: `bytes` is computed from `front_pending().filter(id==utid)`,
+    // so a new id queued behind another pending utterance reports Some(0)/Some(0)/false
+    // even though its own pending text is long/truncated. This is inherited behavior,
+    // pinned here rather than silently changing the frozen ack contract.
+    let behind_text = "queued behind text much too long";
+    let (expected_behind, original_behind, truncated_behind) = truncate_utterance(behind_text, 16);
+    assert!(truncated_behind && !expected_behind.is_empty());
+    let behind = booted.host.voice_indication(gate.query(3, 83, behind_text, None, NOW + 2_000).unwrap(), NOW + 2_000);
+    assert_eq!(behind.kind, VoiceAckKind::Queued, "{behind:?}");
+    assert_eq!(behind.queue_len, 2);
+    assert_eq!(behind.text_bytes, Some(0), "inherited queued-behind pending zero text_bytes quirk");
+    assert_eq!(behind.original_bytes, Some(0), "inherited queued-behind pending zero original_bytes quirk");
+    assert!(!behind.truncated, "inherited queued-behind pending false truncated quirk");
+    let queued83 = other_events(&booted.host, "voice.queued").into_iter().find(|event| event.data["utterance_id"] == 83).expect("voice.queued for id83");
+    assert_eq!(queued83.data["bytes"], 0);
+    assert_eq!(queued83.data["original_bytes"], 0);
+    assert_eq!(queued83.data["truncated"], false);
+    assert_eq!(original_behind, behind_text.len());
+    let final_text = "final queued behind pending long";
+    let (expected_final, original_final, truncated_final) = truncate_utterance(final_text, 16);
+    assert!(truncated_final && !expected_final.is_empty());
+    let final_ack = booted.host.voice_indication(gate.query_final(4, 84, final_text, Some(0.7), NOW + 3_000).unwrap(), NOW + 3_000);
+    assert_eq!(final_ack.kind, VoiceAckKind::Queued, "new final queued behind pending keeps ordinary Queued kind: {final_ack:?}");
+    assert_eq!(final_ack.reason.as_deref(), Some("voice_slots"));
+    assert_eq!(final_ack.queue_len, 3);
+    assert_eq!(final_ack.text_bytes, Some(0), "frozen ack quirk preserved for new final queued behind pending");
+    assert_eq!(final_ack.original_bytes, Some(0));
+    assert!(!final_ack.truncated);
+    assert_eq!(booted.transport.len(), 1);
+    let finalized = other_events(&booted.host, "voice.query.finalized");
+    assert_eq!(finalized.len(), 1);
+    assert_eq!(finalized[0].data["ack_kind"], "queued");
+    assert_eq!(finalized[0].data["seq"], 4);
+    assert_eq!(finalized[0].data["utterance_id"], 84);
+    assert_eq!(finalized[0].data["bytes"], expected_final.len(), "closure event uses the pending utterance's real bounded bytes");
+    assert_eq!(finalized[0].data["original_bytes"], original_final, "closure event uses the real original byte count");
+    assert_eq!(finalized[0].data["truncated"], truncated_final, "closure event reports the real truncated bit");
+    assert_eq!(finalized[0].data["queue_len"], 3);
+    assert_ne!(expected_final.len(), 0);
+    let late = booted.host.voice_indication(gate.query(5, 84, "late after queued-behind final", None, NOW + 4_000).unwrap(), NOW + 4_000);
+    assert_eq!(late.kind, VoiceAckKind::Rejected);
+    assert_eq!(late.reason.as_deref(), Some("utterance_finalized"));
+    assert_eq!(booted.transport.len(), 1);
+    assert_eq!(other_events(&booted.host, "voice.query.finalized").len(), 1);
+    booted.host.shutdown();
 }

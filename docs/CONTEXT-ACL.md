@@ -45,7 +45,7 @@
 | `verb` | `read` / `edit` / `write`，三者互不蕴含 |
 | `scope` | `node`（恰好一个节点）或 `branch`（该分支全部节点） |
 | `node` | `node` 作用域的节点 id，或 `branch` 作用域的分支根 id |
-| `fields` | 仅 `read`：可见的项顶层键（JSON 数组）；NULL 表示全部字段 |
+| `fields` | 仅 `read`：NULL 全部字段；旧版 JSON 字符串数组为 v1 顶层字面键；新版 tagged canonical JSON 对象为 v2 嵌套字段路径（见 §1.4，存储 TEXT 不变） |
 | `issuer` | 发放者 |
 | `derived_from` | 派生自哪条授权 |
 | `at` | 发放时间（微秒） |
@@ -53,6 +53,12 @@
 `Archive::grant` 只接受宿主发放；`write` 授权总是归一到分支根。相同记录重复发放返回已有 id（但待撤行不参与去重，重新授予会取得新 id）。`Archive::revoke_grant` 只接受宿主调用，走与 Host 相同的持久意图路径并级联删除 `derived_from` 指向它的授权（失败时 root 与派生行的意图都被记录，派生读行不会复活）；已发布的内容不回滚。
 
 非宿主身份只能通过编辑创建节点。发布成功后，归档为编辑者写入两条节点级授权（`read`、`edit`，`derived_from` 为本次的编辑授权），使编辑者能读和继续修订自己的结果；宿主收回编辑授权时这两条一并消失。
+
+**嵌套字段路径（PHASE142/Candidate3）。** `Archive::grant_paths(issuer, holder, Verb::Read, scope, node, paths)` 与 `ArchiveHost::grant_paths` 是宿主专用的新入口；旧 `grant(...)` 的 `fields: Option<&[&str]>` 仍是 v1 字面顶层键，绝不解析点号/反斜杠。新路径语法为点分字面对象键：未转义 `.` 分隔非空段；`\.` 表示键中的字面点、`\\` 表示字面反斜杠，其他反斜杠转义/尾随反斜杠非法；不做 Unicode 规范化/大小写折叠/trim，`*`/`?`/`[0]` 等只是字面键字符，绝不 wildcard/数组遍历/索引。段数 1..=8、单路径解码段字节和 ≤512 UTF-8 bytes、原始点分输入 ≤1024 bytes、每 grant 1..=64 paths；越界/空列表返回 `Invalid` 且在写库前拒绝。v2 以固定规范对象 `{"format":"hyperreactor.field-paths/2","paths":[["profile","name"],...]}` 存在既有 `grants.fields` TEXT（零 DDL）：host 输入规范化去重、按段 UTF-8 字节序排序并移除被同 grant 较短前缀覆盖的路径，语义等价 grant 产生同 raw/同 dedup id；v1 数组顺序/字节/raw 指纹完全保留。读取严格 fail-closed：tagged v2 必须 exact canonical（未知版本/额外字段/错误类型/非规范排序/重复/非规范空白/非法路径全部 `Error::Invalid`），绝不回退为 legacy/full；旧 v1 数组只作顶层字面键。v2 存储原文在解析前有 1MiB 上限（超出 `Error::Invalid` fail-closed）；该上限故意不作用于 legacy v1 数组：旧读取器/新读取器都按旧 `Vec<String>` 行为接受任意大小（受 SQLite 限制）的字符串数组作为字面顶层键，不把大数组误判为 full/丢弃，也不新增对旧数据的 widening/leak；新增嵌套路径输入本身只经 `grant_paths` 的规范 v2 路径编码。
+
+**可见性/门控语义。** `Some(FieldAccess)` 永远 restricted（legacy/v1 或 v2 均不是 full）；`fields=None` 仍表示全部字段且 old union None-wins。多个 restricted grant 的 trie 取并集（终端路径授予当前整个值子树，包括对象/标量/null/数组保持不变；非终端只递归 JSON object，数组不展开放置，缺失键省略，空中间对象省略，终端空对象/数组保留；顶层非对象/无可见键的项丢行）。`select_as` 仅把投影后的 JSON 写入内存 items/body，SQL schema 仍只有 checkpoints/items/edit_index/grants，隐藏 sibling 不入库不出现于 json_extract/GLOB/错误；own-holder grants 只显示自己的原始 `fields` TEXT（v1 数组或 v2 opaque canonical JSON，不展平）。任何 restricted grant 仍使 non-host `may_read` false、`may_edit` false、`load_for` denied、edit/严格 edit_index 排除；clearance/content_classes/scope/revocation 检查先于字段投影。v1 `fields['profile']` 与 v2 `grant_paths(["profile"])` 同子树但 raw/row 不同，撤销一条另一条仍有效；v2 narrower 从不清减 legacy/unrestricted。
+
+**降级边界。** 旧 811 读取器把 `fields` 解成 `Vec<String>`；存在 v2 行时旧读取器对解码失败 fail-closed（不授予 unrestricted/full），但旧二进制不支持 v2：升级后如要降级，必须恢复升级前备份或用新二进制先 revoke/migrate 全部 v2 grants，禁止假设旧代码忽略路径限制。pending checkpoint fingerprint 的 fields 也用同一格式序列化（legacy 数组形状不变，v2 为对象）；旧读取器同样 fail-closed。
 
 ### 1.5 判定
 
@@ -153,7 +159,7 @@
 
 ## 8. 边界
 
-- 字段可见性只到项的顶层键，不支持嵌套路径。
+- 字段可见性：旧 `grant` 只到项顶层字面键；新 host-only `grant_paths` 支持受限嵌套对象路径（终端整值子树/数组 opaque、非终端不穿过数组、无 wildcard/索引/负规则；见 §1.4）。仍不支持完整 JSONPath/SQL路径表达式、数组部分投影或 deny/negative paths；非读门控仍是全有或全无。
 - `select_as` 的范围上限仍是 4096 个节点，超限返回 `Limit`。
 - 授权记录没有有效期和委托发放；只有宿主能发放和收回。
 - `save` 写入的节点默认 `creator` 为 NULL，宿主需要时用 `label` 标注。

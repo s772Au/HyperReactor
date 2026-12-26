@@ -3,6 +3,7 @@
 use hyperreactor_kernel::{
     Handle, Rights, Ring,
     adapter::ActOp,
+    field_acl::FieldAccess,
     contract::{TriggerConfig, Status, config::{BlockKind, BlockSpec, ExternalSpec, RenewMode, RpmClass, SourceKind, TargetKind, Protocol}},
     host::{Host, HostDeps, ManualClock, config::{HostConfig, ArchiveMode, CheckpointMode}, testing::{RecordingDevice, RecordingOutput, scene}},
     macros::Principal,
@@ -390,16 +391,16 @@ fn old_snapshot_revoked_field_restricted_successor_reusing_grant_id_is_not_widen
     assert!(!rig2.host.harness().has(t3r,t1r,"read"),"old snapshot must not revive revoked Harness read when only field-restricted successor exists");
     assert!(!archive_reader_can_read(&rig2,t3r,h0),"old branch is only field-restricted after restore, not full read");
     let ring=Ring::Reactor; let p=rig2.host.archive().principal_for(t3r,ring).unwrap(); let conn=rig2.host.archive().open_connection().unwrap(); assert!(!conn.may_read(&p,h0).unwrap(),"restricted successor must not be treated as full may_read"); assert!(conn.authorized(&p,HV::Read).unwrap().contains(&h0),"field-restricted projection still reaches its allowed branch");
-    let rows:Vec<_>=conn.all_live_grants().unwrap().into_iter().filter(|g|g.holder=="T3"&&g.verb==HV::Read&&g.scope==HS::Branch).map(|g|(g.id,g.node,g.fields)).collect(); assert_eq!(rows.len(),1); assert_eq!(rows[0].0,old_id); assert_eq!(rows[0].2,Some(vec!["role".to_string()])); drop(conn);
+    let rows:Vec<_>=conn.all_live_grants().unwrap().into_iter().filter(|g|g.holder=="T3"&&g.verb==HV::Read&&g.scope==HS::Branch).map(|g|(g.id,g.node,g.fields)).collect(); assert_eq!(rows.len(),1); assert_eq!(rows[0].0,old_id); assert_eq!(rows[0].2,Some(FieldAccess::from_legacy(vec!["role".to_string()]))); drop(conn);
     rig2.host.resume_recovered(t1r).unwrap(); rig2.fire("op"); let h1=rig2.host.archive().head(Some(t1r)).unwrap(); let b1=rig2.host.archive().branch_root(h1).unwrap(); assert_ne!(b1,b0,"restored target opened a new branch root");
     assert!(!rig2.host.harness().has(t3r,t1r,"read"),"revoked Harness read stays absent after target new branch");
     let conn=rig2.host.archive().open_connection().unwrap(); let rows:Vec<_>=conn.all_live_grants().unwrap().into_iter().filter(|g|g.holder=="T3"&&g.verb==HV::Read&&g.scope==HS::Branch).map(|g|(g.id,g.node,g.fields)).collect(); drop(conn);
     assert!(rows.iter().all(|(_,node,fields)|*node!=h1 || fields.is_some()),"lineage carry must not create a whole-field Read on new branch from field-restricted successor: {rows:?}");
-    assert_eq!(rows.len(),1,"no new T3 read row created from reused-id successor: {rows:?}"); assert_eq!(rows[0].0,old_id); assert_eq!(rows[0].2,Some(vec!["role".to_string()]));
+    assert_eq!(rows.len(),1,"no new T3 read row created from reused-id successor: {rows:?}"); assert_eq!(rows[0].0,old_id); assert_eq!(rows[0].2,Some(FieldAccess::from_legacy(vec!["role".to_string()])));
     assert!(!archive_reader_can_read(&rig2,t3r,h1),"SECURITY: field restriction must not widen to full branch read");
     assert!(rig2.host.checkpoint_now().is_ok()); drop(rig2);
     let rig3=Rig::open(&dir,&[],vec![]); let t1s=rig3.host.harness().resolve("T1").unwrap(); let t3s=rig3.host.harness().resolve("T3").unwrap(); assert!(!rig3.host.harness().has(t3s,t1s,"read")); assert!(!archive_reader_can_read(&rig3,t3s,h1),"restriction remains after another restart");
-    let conn=rig3.host.archive().open_connection().unwrap(); let rows:Vec<_>=conn.all_live_grants().unwrap().into_iter().filter(|g|g.holder=="T3"&&g.verb==HV::Read&&g.scope==HS::Branch).map(|g|(g.id,g.node,g.fields)).collect(); drop(conn); assert_eq!(rows.len(),1); assert_eq!(rows[0].2,Some(vec!["role".to_string()]));
+    let conn=rig3.host.archive().open_connection().unwrap(); let rows:Vec<_>=conn.all_live_grants().unwrap().into_iter().filter(|g|g.holder=="T3"&&g.verb==HV::Read&&g.scope==HS::Branch).map(|g|(g.id,g.node,g.fields)).collect(); drop(conn); assert_eq!(rows.len(),1); assert_eq!(rows[0].2,Some(FieldAccess::from_legacy(vec!["role".to_string()])));
     drop(rig3); let _=std::fs::remove_dir_all(&dir);
 }
 
@@ -514,16 +515,16 @@ fn pre_r8_legacy_id_reused_by_restricted_successor_is_not_deleted_or_carried(){
     let t1r=rig2.host.harness().resolve("T1").unwrap(); let t3r=rig2.host.harness().resolve("T3").unwrap();
     assert!(!rig2.host.harness().has(t3r,t1r,"read"),"legacy source withdrawn immediately, not preserved via restricted successor reach");
     let conn=rig2.host.archive().open_connection().unwrap(); let rows:Vec<_>=conn.all_live_grants().unwrap().into_iter().filter(|g|g.holder=="T3"&&g.verb==HV::Read&&g.scope==HS::Branch).map(|g|(g.id,g.node,g.fields)).collect(); drop(conn);
-    assert_eq!(rows,vec![(new_id,b0,Some(vec!["role".to_string()]))],"restricted successor row is not blindly deleted by legacy migration/revoke: {rows:?}");
+    assert_eq!(rows,vec![(new_id,b0,Some(FieldAccess::from_legacy(vec!["role".to_string()])))],"restricted successor row is not blindly deleted by legacy migration/revoke: {rows:?}");
     assert!(!archive_reader_can_read(&rig2,t3r,h0),"legacy old whole-branch authority is denied");
     let p=rig2.host.archive().principal_for(t3r,Ring::Reactor).unwrap(); let conn=rig2.host.archive().open_connection().unwrap(); assert!(!conn.may_read(&p,h0).unwrap()); assert!(conn.authorized(&p,HV::Read).unwrap().contains(&h0),"restricted field projection remains independently valid"); drop(conn);
-    rig2.host.withdraw_root(t3r,t1r,"read"); let conn=rig2.host.archive().open_connection().unwrap(); let rows:Vec<_>=conn.all_live_grants().unwrap().into_iter().filter(|g|g.holder=="T3"&&g.verb==HV::Read&&g.scope==HS::Branch).map(|g|(g.id,g.fields)).collect(); drop(conn); assert_eq!(rows,vec![(new_id,Some(vec!["role".to_string()]))],"real withdraw of old Harness read does not delete independently granted restricted successor");
+    rig2.host.withdraw_root(t3r,t1r,"read"); let conn=rig2.host.archive().open_connection().unwrap(); let rows:Vec<_>=conn.all_live_grants().unwrap().into_iter().filter(|g|g.holder=="T3"&&g.verb==HV::Read&&g.scope==HS::Branch).map(|g|(g.id,g.fields)).collect(); drop(conn); assert_eq!(rows,vec![(new_id,Some(FieldAccess::from_legacy(vec!["role".to_string()])))],"real withdraw of old Harness read does not delete independently granted restricted successor");
     rig2.host.resume_recovered(t1r).unwrap(); rig2.fire("op"); let h1=rig2.host.archive().head(Some(t1r)).unwrap(); let b1=rig2.host.archive().branch_root(h1).unwrap(); assert_ne!(b1,b0);
     let conn=rig2.host.archive().open_connection().unwrap(); let rows:Vec<_>=conn.all_live_grants().unwrap().into_iter().filter(|g|g.holder=="T3"&&g.verb==HV::Read&&g.scope==HS::Branch).map(|g|(g.id,g.node,g.fields)).collect(); drop(conn);
-    assert_eq!(rows,vec![(new_id,b0,Some(vec!["role".to_string()]))],"legacy id reuse causes neither successor deletion nor whole-field carry to new branch: {rows:?}"); assert!(!archive_reader_can_read(&rig2,t3r,h1),"no whole read on new branch");
+    assert_eq!(rows,vec![(new_id,b0,Some(FieldAccess::from_legacy(vec!["role".to_string()])))],"legacy id reuse causes neither successor deletion nor whole-field carry to new branch: {rows:?}"); assert!(!archive_reader_can_read(&rig2,t3r,h1),"no whole read on new branch");
     assert!(rig2.host.checkpoint_now().is_ok()); drop(rig2);
     let rig3=Rig::open(&dir,&[],vec![]); let t1s=rig3.host.harness().resolve("T1").unwrap(); let t3s=rig3.host.harness().resolve("T3").unwrap(); assert!(!rig3.host.harness().has(t3s,t1s,"read")); assert!(!archive_reader_can_read(&rig3,t3s,h1));
-    let conn=rig3.host.archive().open_connection().unwrap(); let rows:Vec<_>=conn.all_live_grants().unwrap().into_iter().filter(|g|g.holder=="T3"&&g.verb==HV::Read&&g.scope==HS::Branch).map(|g|(g.id,g.node,g.fields)).collect(); drop(conn); assert_eq!(rows,vec![(new_id,b0,Some(vec!["role".to_string()]))]);
+    let conn=rig3.host.archive().open_connection().unwrap(); let rows:Vec<_>=conn.all_live_grants().unwrap().into_iter().filter(|g|g.holder=="T3"&&g.verb==HV::Read&&g.scope==HS::Branch).map(|g|(g.id,g.node,g.fields)).collect(); drop(conn); assert_eq!(rows,vec![(new_id,b0,Some(FieldAccess::from_legacy(vec!["role".to_string()])))]);
     drop(rig3); let _=std::fs::remove_dir_all(&dir);
 }
 
@@ -536,7 +537,7 @@ fn tamper_delegated_read_fingerprint(dir:&std::path::Path, mode:&str)->usize{
         let Some(fp)=entry.fingerprint.as_mut() else {continue;};
         match mode {
             "at" => {fp.at=fp.at.checked_add(777).unwrap(); changed+=1;}
-            "fields" => {fp.fields=Some(vec!["role".to_string()]); changed+=1;}
+            "fields" => {fp.fields=Some(FieldAccess::from_legacy(vec!["role".to_string()])); changed+=1;}
             "issuer" => {fp.issuer="tampered-issuer".to_string(); changed+=1;}
             "derived_from" => {fp.derived_from=Some(777); changed+=1;}
             other => panic!("unknown tamper mode {other}"),
@@ -595,15 +596,15 @@ fn tampered_fingerprint_with_reused_restricted_successor_is_not_deleted_or_carri
     let t1r=rig2.host.harness().resolve("T1").unwrap(); let t3r=rig2.host.harness().resolve("T3").unwrap();
     assert!(!rig2.host.harness().has(t3r,t1r,"read"),"tampered fingerprint cannot preserve old Harness source through restricted successor");
     let conn=rig2.host.archive().open_connection().unwrap(); let rows:Vec<_>=conn.all_live_grants().unwrap().into_iter().filter(|g|g.holder=="T3"&&g.verb==HV::Read&&g.scope==HS::Branch).map(|g|(g.id,g.node,g.fields)).collect(); drop(conn);
-    assert_eq!(rows,vec![(new_id,b0,Some(vec!["role".to_string()]))],"tampered ledger mismatch does not delete or adopt restricted successor: {rows:?}");
+    assert_eq!(rows,vec![(new_id,b0,Some(FieldAccess::from_legacy(vec!["role".to_string()])))],"tampered ledger mismatch does not delete or adopt restricted successor: {rows:?}");
     assert!(!archive_reader_can_read(&rig2,t3r,h0),"tampered old whole-branch authority denied");
     let p=rig2.host.archive().principal_for(t3r,Ring::Reactor).unwrap(); let conn=rig2.host.archive().open_connection().unwrap(); assert!(!conn.may_read(&p,h0).unwrap()); assert!(conn.authorized(&p,HV::Read).unwrap().contains(&h0),"restricted projection remains independently valid"); drop(conn);
-    rig2.host.withdraw_root(t3r,t1r,"read"); let conn=rig2.host.archive().open_connection().unwrap(); let rows:Vec<_>=conn.all_live_grants().unwrap().into_iter().filter(|g|g.holder=="T3"&&g.verb==HV::Read&&g.scope==HS::Branch).map(|g|(g.id,g.fields)).collect(); drop(conn); assert_eq!(rows,vec![(new_id,Some(vec!["role".to_string()]))],"real withdraw leaves restricted successor untouched");
+    rig2.host.withdraw_root(t3r,t1r,"read"); let conn=rig2.host.archive().open_connection().unwrap(); let rows:Vec<_>=conn.all_live_grants().unwrap().into_iter().filter(|g|g.holder=="T3"&&g.verb==HV::Read&&g.scope==HS::Branch).map(|g|(g.id,g.fields)).collect(); drop(conn); assert_eq!(rows,vec![(new_id,Some(FieldAccess::from_legacy(vec!["role".to_string()])))],"real withdraw leaves restricted successor untouched");
     rig2.host.resume_recovered(t1r).unwrap(); rig2.fire("op"); let h1=rig2.host.archive().head(Some(t1r)).unwrap(); let b1=rig2.host.archive().branch_root(h1).unwrap(); assert_ne!(b1,b0);
-    let conn=rig2.host.archive().open_connection().unwrap(); let rows:Vec<_>=conn.all_live_grants().unwrap().into_iter().filter(|g|g.holder=="T3"&&g.verb==HV::Read&&g.scope==HS::Branch).map(|g|(g.id,g.node,g.fields)).collect(); drop(conn); assert_eq!(rows,vec![(new_id,b0,Some(vec!["role".to_string()]))],"no whole carry/widening from tampered legacy id after new branch"); assert!(!archive_reader_can_read(&rig2,t3r,h1));
+    let conn=rig2.host.archive().open_connection().unwrap(); let rows:Vec<_>=conn.all_live_grants().unwrap().into_iter().filter(|g|g.holder=="T3"&&g.verb==HV::Read&&g.scope==HS::Branch).map(|g|(g.id,g.node,g.fields)).collect(); drop(conn); assert_eq!(rows,vec![(new_id,b0,Some(FieldAccess::from_legacy(vec!["role".to_string()])))],"no whole carry/widening from tampered legacy id after new branch"); assert!(!archive_reader_can_read(&rig2,t3r,h1));
     assert!(rig2.host.checkpoint_now().is_ok()); drop(rig2);
     let rig3=Rig::open(&dir,&[],vec![]); let t1s=rig3.host.harness().resolve("T1").unwrap(); let t3s=rig3.host.harness().resolve("T3").unwrap(); assert!(!rig3.host.harness().has(t3s,t1s,"read")); assert!(!archive_reader_can_read(&rig3,t3s,h1));
-    let conn=rig3.host.archive().open_connection().unwrap(); let rows:Vec<_>=conn.all_live_grants().unwrap().into_iter().filter(|g|g.holder=="T3"&&g.verb==HV::Read&&g.scope==HS::Branch).map(|g|(g.id,g.node,g.fields)).collect(); drop(conn); assert_eq!(rows,vec![(new_id,b0,Some(vec!["role".to_string()]))]);
+    let conn=rig3.host.archive().open_connection().unwrap(); let rows:Vec<_>=conn.all_live_grants().unwrap().into_iter().filter(|g|g.holder=="T3"&&g.verb==HV::Read&&g.scope==HS::Branch).map(|g|(g.id,g.node,g.fields)).collect(); drop(conn); assert_eq!(rows,vec![(new_id,b0,Some(FieldAccess::from_legacy(vec!["role".to_string()])))]);
     drop(rig3); let _=std::fs::remove_dir_all(&dir);
 }
 
@@ -621,4 +622,48 @@ fn tampered_branch_with_live_unrestricted_whole_row_is_refused_fail_closed(){
     let err=match Rig::try_open(&dir,&[pub_trigger],vec![]){Ok(_)=>panic!("tampered branch with live unrestricted whole row must refuse restore"),Err(error)=>error};
     assert!(err.contains("mismatched fingerprint or branch")&&err.contains("ambiguous unrestricted whole-branch row")&&err.contains("refusing unsafe restore"),"explicit fail-closed branch tamper error: {err}");
     let _=std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn round143_v2_pending_checkpoint_recovery_end_to_end_host_restores_safely_failclosed() {
+    use hyperreactor_kernel::checkpoint::{CheckpointEnvelope, PendingItem};
+    use hyperreactor_kernel::history::{Principal as HP, Scope as HS, Verb as HV};
+    let dir=std::env::temp_dir().join(format!("hr-r143-v2-pending-recovery-{}",std::process::id())); let _=std::fs::remove_dir_all(&dir); std::fs::create_dir_all(&dir).unwrap();
+    let child_cfg=json!({"source":{"kind":"external","external":{"channel":"dyn"}},"limits":{"max_fires":20,"expires_at_us":LATE},"target":{"kind":"llm"},"inference":{"protocol":"functions"},"input":{"blocks":[{"kind":"text","text":"archive reader child"}]},"lifecycle":{"renew_mode":"auto"}});
+    let pub_trigger=(Ring::System,model_trigger("op","operator target lifecycle"));
+    let mut rig=Rig::open(&dir,&[pub_trigger.clone()],vec![tg_script(&format!("new base {child_cfg}")),tg_script("copy T2"),tg_script("copy T3"),tg_script("grant T3 T1 read")]);
+    let t1=rig.host.harness().resolve("T1").unwrap(); rig.fire("op");
+    let t2=rig.host.harness().resolve("T2").unwrap(); for op in ["read","write","new","copy","reincarnate","pause","resume","stop","delete","renew"]{rig.host.allow_root(t1,t2,op).unwrap();}
+    for _ in 0..3{rig.fire("op");} assert!(rig.refused().is_empty(),"setup commands accepted: {:?}",rig.refused());
+    let t3=rig.host.harness().resolve("T3").unwrap(); let h0=rig.host.archive().head(Some(t1)).unwrap(); let b0=rig.host.archive().branch_root(h0).unwrap();
+    assert!(archive_reader_can_read(&rig,t3,h0),"T3 initially has full delegated read on old branch");
+    // Independent host-created v2 restricted grant, not in Host archive_acl ledger; restart must leave it restricted and live.
+    let viewer_id=rig.host.archive_mut().grant_paths(&HP::host(),"phase143-viewer",HV::Read,HS::Branch,b0,&["role"]).unwrap(); assert!(viewer_id>0);
+    assert!(rig.host.checkpoint_now().is_ok());
+    let conn=rig.host.archive().open_connection().unwrap(); let gs=conn.all_live_grants().unwrap(); let old:Vec<_>=gs.iter().filter(|g|g.holder=="T3"&&g.verb==HV::Read&&g.scope==HS::Branch&&g.fields.is_none()).collect();
+    assert_eq!(old.len(),1,"one T3 whole branch grant before checkpoint"); let old_id=old[0].id; let old_branch=old[0].node; assert_eq!(old_branch,b0); drop(conn);
+    let v2=r#"{"format":"hyperreactor.field-paths/2","paths":[["role"]]}"#;
+    { let db_path=dir.join("archive.sqlite"); let conn=rusqlite::Connection::open(&db_path).unwrap(); conn.execute("UPDATE grants SET fields=?1 WHERE id=?2",rusqlite::params![v2,old_id]).unwrap(); }
+    let raw=std::fs::read_to_string(dir.join("state.json")).unwrap(); let mut env:CheckpointEnvelope=serde_json::from_str(&raw).unwrap();
+    let access:FieldAccess=serde_json::from_str(v2).unwrap(); let mut updated=0;
+    for entry in &mut env.payload.host.archive_acl { if entry.kind=="read" && entry.holder=="T3" && entry.grant_id==old_id { assert_eq!(entry.verb,"read"); let fp=entry.fingerprint.as_mut().expect("v2 fingerprint slot"); assert!(fp.fields.is_none(),"pre-injection full fingerprint"); fp.fields=Some(access.clone()); updated+=1; } }
+    assert_eq!(updated,1,"exactly one Host-managed T3 archive ACL fingerprint carries the v2 access restriction");
+    env.payload.pending.model_rounds.push(PendingItem{kind:"model_round".into(),id:"round:143".into(),round:Some(143),trigger:None,..Default::default()});
+    env.payload.pending.device_effects.push(PendingItem{kind:"device_effect".into(),id:"pending:143".into(),round:None,trigger:None,..Default::default()});
+    env.checksum=hyperreactor_kernel::checkpoint::payload_checksum(&env.payload).unwrap();
+    drop(rig); std::fs::write(dir.join("state.json"),serde_json::to_string(&env).unwrap()).unwrap();
+    // ACTUAL Host::try_new recovery from sealed durable state.json with pending descriptors and typed v2 fingerprint; not a serde-only test.
+    let mut rig2=Rig::open(&dir,&[pub_trigger.clone()],vec![]);
+    let report=rig2.host.recovery_report().expect("Host recovery report present"); assert!(report.interrupted.iter().any(|i|i.id=="round:143"),"pending model descriptor reported as interrupted: {:?}",report.interrupted); assert!(report.uncertain.iter().any(|i|i.id=="pending:143"),"pending device descriptor reported uncertain: {:?}",report.uncertain);
+    let t1b=rig2.host.harness().resolve("T1").unwrap(); let t3b=rig2.host.harness().resolve("T3").unwrap();
+    assert!(!rig2.host.harness().has(t3b,t1b,"read"),"v2 restricted archive grant must NEVER preserve a full Harness read source");
+    let conn=rig2.host.archive().open_connection().unwrap(); let live=conn.all_live_grants().unwrap();
+    let viewer=live.iter().find(|g|g.holder=="phase143-viewer").expect("unmanaged v2 grant survives actual Host recovery"); assert_eq!(viewer.id,viewer_id); assert!(viewer.fields.as_ref().unwrap().is_nested());
+    let outside=HP::new("phase143-viewer",Ring::Reactor,2).unwrap(); let rows=conn.select_as(&outside,"SELECT body FROM items ORDER BY cp,pos",&[]).unwrap(); assert!(!rows.is_empty(),"restricted viewer still reaches permitted rows after Host recovery"); for row in &rows { let b:Value=serde_json::from_str(row[0].as_str().unwrap()).unwrap(); assert!(b.get("role").is_some() && b.get("content").is_none(),"restored unrelated v2 grant stays restricted: {b}"); }
+    assert!(!archive_reader_can_read(&rig2,t3b,h0),"Host must not treat typed restricted v2 grant as full read");
+    let t3_rows:Vec<_>=live.iter().filter(|g|g.holder=="T3"&&g.verb==HV::Read&&g.scope==HS::Branch).collect(); for g in &t3_rows { assert!(g.fields.is_some(),"no T3 full read may be recreated by recovery: {g:?}"); }
+    assert!(t3_rows.is_empty(),"recovery withdrew the v2-restricted T3 managed read and revoked/cleaned its branch row, never restoring full: {t3_rows:?}");
+    assert!(!rig2.host.archive().reaches(t3b,Ring::Reactor,h0,HV::Read).unwrap(),"v2-restricted managed read gone after recovery cleanup");
+    assert_eq!(viewer.id,viewer_id); assert_eq!(viewer.node,b0);
+    drop(conn); drop(rig2); let _=std::fs::remove_dir_all(&dir);
 }

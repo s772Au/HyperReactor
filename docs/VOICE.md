@@ -15,7 +15,7 @@ match q.kind() { VoiceKind::Query => {}, _ => unreachable!() }
 # Ok::<(), hyperreactor_kernel::voice::VoiceError>(())
 ```
 
-- `VoiceIndication` 的字段是私有的，只能经 `VoiceGate` 的 `query / redirect / stop` 构造；没有 `Deserialize`、`From<Value>` 或 JSON 解析入口。模型回复、页面事件、设备回执、SQL 行、signal payload 都只是文本/JSON 数据，不能构造出 `VoiceKind::Stop`，也不能调用宿主或句柄的 Rust API。
+- `VoiceIndication` 的字段是私有的，只能经 `VoiceGate` 的 `query / query_final / redirect / stop` 构造；没有 `Deserialize`、`From<Value>` 或 JSON 解析入口。`query_final` 与 `query` 参数和校验相同（seq/utterance_id/非空文本/confidence/1 MiB硬限），但带私有 final 标记，只能通过 `VoiceIndication::is_final()` 读出；`query` 永远非final，Redirect/Stop 永不为final。final 是可信本地语音前端对“这是该 utterance 的最终修订”的显式声明，不是权限/模型指令，不自动检测语音结束或切分 utterance。模型回复、页面事件、设备回执、SQL 行、signal payload 都只是文本/JSON 数据，不能构造出 `VoiceKind::Stop`，也不能调用宿主或句柄的 Rust API。
 - `VoiceGate` 是给可信本地语音前端/嵌入者的 capability 对象，不是网络协议类型。只有把语音前端本身放在可信边界内，这个保证才成立；不要把页面或模型提供的字符串直接交给 Rust 调用方。
 - 每个指示带严格递增的正 `seq`（由本地 gate 赋号）。宿主对同一 Host 实例要求 `seq > last_seq`；重放、乱序、0 都返回 `Rejected{reason:"sequence_replay"|"invalid_sequence"}`，不触碰队列/轮次。被 payload 校验拒绝的 seq 也已消耗；`voice.enabled=false` 时完全不进入状态机。
 - `utterance_id` 为正整数，是语音请求的稳定身份；`Redirect.supersedes` 引用这些 `utterance_id`。
@@ -56,8 +56,17 @@ match q.kind() { VoiceKind::Query => {}, _ => unreachable!() }
 - 若上一 voice 轮次已离开流式阶段但仍在 `Draining`/`Committing`（例如等待设备回执或异步归档提交），下一个 pending Query 会等到该轮提交/结束后的下一步再启动（此时 ack 可为 `Queued{reason:"voice_commit_pending"}`），避免用陈旧分支基点启动后继轮次；这只是等待，不占新额度。
 - `max_pending` 只计算尚未被准入的 utterance。队列满后的新 utterance 返回 `Rejected("queue_full")`；重复 `utterance_id` 或 partial 修订不占新槽。
 - 等待按 FIFO；释放 voice 槽（`admission_release_epoch` 前进）或真实退款时刻到达后，宿主在下一步/下一次 drive 的服务点重试。等待中的 Query 不是普通调度事件，不消耗普通配额；同一 pending utterance 不会因重复轮询而变成多个轮次。
-- **partial / 合并**：同一 `utterance_id` 的后续 Query 在它仍 pending（voice 槽/RPM 满而尚未准入）时只替换待发文本（用新 `seq`、可选更新 confidence），返回 `Updated`，**不再触发**第二个轮次；等到真正准入时使用最后一次文本。首个 Query 若立即获准，则它已成为真实轮次，之后的同 id 修订返回 `Duplicate`，不进入/修改已发出的请求，也不会重触发。第一版没有“显式 final”字段或中途流式改写；ASR 应在本地把 partial 合并到同一 id，并接受“开始即已固定”的边界。
-- 同 `utterance_id` 已经派发、已 supersede 或在有界去重历史内的重复 Query 返回 `Duplicate`，无新请求。去重历史有界（约 `max(32, 8*max_pending)`，最多 4096 个 id）；极久远的 id 不保证永久幂等，生产应使用单调/不复用的 utterance_id。
+- **partial / 合并**：同一 `utterance_id` 的后续**非final** Query 在它仍 pending（voice 槽/RPM 满而尚未准入）时只替换待发文本（用新 `seq`、可选更新 confidence、`at_us`），返回 `Updated`，**不再触发**第二个轮次；等到真正准入时使用最后一次文本。首个 Query 若立即获准，则它已成为真实轮次，之后的同 id 修订返回 `Duplicate`，不进入/修改已发出的请求，也不会重触发。
+- **显式 final（Phase142）**：`gate.query_final(seq, utterance_id, text, confidence, at_us)` 是唯一的 final 标记构造（`is_final()==true`），参数/校验与 query 相同，final revision 携最终待发文本/confidence。语义冻结如下：
+  - 对**仍 pending** 的已有的 `utterance_id`：校验通过后替换 pending text/confidence/at_us/stored seq（同一次最终修订），关闭该 utterance，返回 `VoiceAckKind::Finalized`（不再返回 Updated；不发第二个轮次/不绕过准入，pending 仍在原队列，随后按正常 FIFO/voice_rpm/voice_slots 准入）。事件为 `voice.query.finalized`（替代该修订的 `voice.query.updated`），不含 transcript。
+  - 作为**新 utterance**：若立即获准返回原有 `Accepted + round`；若需等待（voice_slots/voice_rpm/voice_commit_pending/前面有 pending 等）返回原有 `Queued + reason`；这两者都记录该 id 的 final closure（ack kind 不变，并 emit `voice.query.finalized`，`ack_kind` data 为 accepted/queued）。新 final 若被拒（如 `queue_full`/`no_fire`/准入拒绝）**不**记录 closure。
+  - **late revision after final**：closure 建立后，同 `utterance_id` 的任何后续 Query/query_final（无论 pended、已派发或已 Redirected）均返回 `VoiceAckKind::Rejected`、`reason = Some("utterance_finalized")`；不修改 pending text/confidence/at_us/stored seq、不改已发请求、不重启/不复活、不发新请求/事件动作；仅已有的 `voice.rejected` 观测事件和 ack。该迟到指示仍消耗本次输入的全局 `seq`（现有 `check_sequence` 先于 payload 与状态判断，变成 Rejected 的 seq 不回收），但 pending stored seq 保持 final 修订时的值。
+  - final 对**已派发、已 Redirect 或其它 known 非pending** id：是普通 `Duplicate`（无 `voice.query.finalized`、无 retroactive closure、不修改已发请求）；之后同 id 非final Query 仍 Duplicate。未知 id 正常按新 utterance 处理；Stop 后的 Query 仍先被 `estopped` 拒绝。
+  - **bounded**：finalized id 标记是 `known` 去重历史的子集，随其上限 `max(32, 8*max_pending)`（最多4096）一起淘汰；淘汰后的 id 不再保证 final 拒绝（同 dedupe caveat）；不持久化、新 Host 不恢复。
+  - final 不会自动触发准入/模型层打断/自动 Redirect/ASR；Stop/Redirect/max_pending/rpm/voice slots 对非final与其余路径语义保持。
+  - **边界顺序（Phase143 测试 pin）**：新 final 被 `queue_full` 或 owner 在活跃轮次中被撤销 `fire` 后的 `no_fire` 拒绝时不记录 closure（之后同 id 仍可按 known/non-final 规则处理，不会被误标 utterance_finalized）。已 finalized id 的迟到指示仍先经过 `check_sequence`：相同/更旧 seq 返回 `Rejected("sequence_replay")`；合法更新的 seq 才返回 `Rejected("utterance_finalized")` 并消耗该全局 input seq（复用该 seq 给别的 id 会 `sequence_replay`，pending stored seq 保持 final 值）。Stop 后既有 `estopped` 优先：late Query/query_final 返回 `Rejected("estopped")`；`voice_clear_state` 的 `clear_pending` 只清 pending，finalized/known 标记保留且 closure 观测不撤回，无新请求/不复活。Redirect 已 finalized 的 pending id 后，late revision 仍 `Rejected("utterance_finalized")`。known 历史恰好等于上限时 finalized id 仍拒绝；新增第 `known_limit+1` 个 known id 时才淘汰最旧 nonpending id（连同 finalized 标记）。
+  - **既有 queued-behind ack bounds quirk（Phase143 pin，不改冻结 ack 语义）**：`Host::voice_query` 的 New 分支历史只用 `front_pending().filter(id==utid)` 计算队列字节。若一个新 Query/new final 排在别的 pending utterance 后面，其 `Queued` ack 的 `text_bytes=Some(0)`、`original_bytes=Some(0)`、`truncated=false`，对应 `voice.queued` 事件 `bytes:0/original_bytes:0/truncated:false`（即使 pending 内真实文本非空/已截断）；main811 基线已如此。该 quirk 不影响 ack.kind/reason、queue_len、pending 实际文本或最终 admission 的实际请求；新 `voice.query.finalized` closure 事件从 pending 实际值报告 bytes/original_bytes/truncated（见事件表）。
+- 同 `utterance_id` 已经派发、已 supersede 或在有界去重历史内且未 finalized 的重复 Query 返回 `Duplicate`，无新请求；已 finalized 的 late revision 按上面的 `Rejected("utterance_finalized")`。去重历史有界（约 `max(32, 8*max_pending)`，最多 4096 个 id）；极久远的 id 不保证永久幂等，生产应使用单调/不复用的 utterance_id。
 - 空/仅空白 transcript 由 gate 拒绝；首条 Query 缺文本为 `missing_transcript`。长度按原始 UTF-8 字节计算；超限截断到 `max_utterance_bytes` 字符边界，ack/事件给 `text_bytes`、`original_bytes`、`truncated`。若配置上限小到截断后为空（如上限 1 字节而首字符是 3 字节汉字），返回 `Rejected("empty_after_limit")`，不派发空请求。gate 另设 1 MiB 的硬性构造上限 `transcript_too_large`。
 - 关闭/无 owner/错 ring/错通道/无 inference 等负例都保证 `transport.requests()==0`（测试覆盖）。
 
@@ -79,7 +88,7 @@ match q.kind() { VoiceKind::Query => {}, _ => unreachable!() }
 `gate.redirect(seq, utterance_id, &[target_utterance_ids], at_us)`；`supersedes` 是此前 Query 的 `utterance_id` 列表，非空且 ≤64 项（gate 校验）。`Host::voice_indication(Redirect)`：
 
 - 输入 ids 去重并保持顺序。
-- 若 id 在未准入 pending 队列：从队列移除，计入 ack `superseded`；若它是当前队首等待，清掉等待记账。已知 id 保持去重状态，之后同 id 的 Query 是 `Duplicate`，不能再次触发。
+- 若 id 在未准入 pending 队列：从队列移除，计入 ack `superseded`；若它是当前队首等待，清掉等待记账。已知 id 保持去重状态，之后同 id 的 Query 是 `Duplicate`，不能再次触发；若该 id 在 Redirect 前已被 final 关闭，则 Redirect 移除 pending 后 late Query 仍因 finalized 标记返回 `Rejected("utterance_finalized")`（Redirect 本身不创建 closure，也不会回溯 finalize 已派发 known id）。
 - 若 id 是仍活着的 voice-origin 模型轮次且尚未结束：只对该轮调用既有 `llm::cancel_round(..., "voice_redirect", now)`；若轮次处在尚未进入 llm_rounds 的准备阶段（例如归档写等待），则对该 id 走 `fail_round("voice_redirect")`。轮次通过既有取消路径结束：已派发效果按既有规则至多一次（开始过的为 unknown，不再重放），未开始的排队动作被撤回；产生既有 `round.aborted{reason:"voice_redirect"}`，绝不产生该轮的 `round.committed`。迟到的模型回复不会复活/重放。
 - 已被取消、已完成/已提交、未知、重复出现的 id，以及别的 Trigger 的 RoundId/非 voice 轮次、其他来源动作：全部无效果，只列入 ack `ignored`。宿主只在自己的 `voice_rounds` 映射和带 voice payload 标记的轮次上取消，绝不按调用者给的裸 RoundId 取消普通轮次；没有“越权取消其他 Trigger”的路径。
 - 一个 Redirect 混合有效和无效 id 时，逐个处理有效项，无效项仅忽略；不产生新的模型请求。`voice.redirected` 事件记录 `superseded / ignored / cancelled_rounds`，不含 transcript。
@@ -112,7 +121,7 @@ std::thread::spawn(move || {
 host.run(); // 被 wake，下一次 step 一开始消费 Stop 并 estop
 ```
 
-- `VoiceControlHandle::submit / send` 接受 gate 构造的 `VoiceIndication`。`Stop` 永远只置原子闩锁并 wake（即使非 Stop 邮箱满也接受）；`Query / Redirect` 进一个容量 64 的 `Mutex<VecDeque>` 邮箱，满时返回 `VoiceSendError::MailboxFull`（调用线程可自行丢弃/重试），入队后 wake。只有持有 `&mut Host` 的拥有者线程才能消费邮箱、改变轮次。
+- `VoiceControlHandle::submit / send` 接受 gate 构造的 `VoiceIndication`（含 query_final 的 Query）。`Stop` 永远只置原子闩锁并 wake（即使非 Stop 邮箱满也接受）；`Query（含 final marker）/ Redirect` 进一个容量 64 的 `Mutex<VecDeque>` 邮箱，满时返回 `VoiceSendError::MailboxFull`（调用线程可自行丢弃/重试），入队后 wake。只有持有 `&mut Host` 的拥有者线程才能消费邮箱、改变轮次。
 - `request_stop()/stop()`：设置闩锁并 wake，返回是否从 false 变为 true（幂等提示，不是“estop 已结算”确认）；`wake()` 仅唤醒宿主等待。
 - 句柄是给可信本地 sidecar/embedder 的进程内 Rust API。页面的 JS、模型输出、signal 数据没有指向该句柄的调用路径；宿主也没有新增未经认证的 HTTP/回环语音端点。Phase127/131/132/133 的**显式 offline operator 模式** `hr-host voice-query`：本机操作者在 argv 中明文给出 bounded transcript，或用 `--transcript-file <path>` 从有界读取的本地明文文件输入，或用 literal `--transcript-file -` 从有界单次 stdin 输入（最多一个 stdin 源；stdin默认30000ms、可选 `--stdin-timeout-ms` 1..=600000 wall-clock读取预算，仅与 literal `-`一起合法否则usage exit2；worker内`stdin.lock().take(1,048,577)`读取经mpsc发送、调用线程`recv_timeout`；超时 typed `transcript_stdin_timeout` exit4唯一stdout error、zeroHost/zeroReq、无raw/path；helper仅在`hr-host` main返回exit4后随CLI进程退出由OS终止，不是协作取消/unlock OS read、不是daemon/嵌入清理，不覆盖config/gate/Host步骤；OS suspend/调度可延迟，不是严格实时/no-hang保证；避免 transcript 正文出现在 argv；普通文件仍是 at-rest 明文，stdin 避免 CLI 建/落盘文件但其上游 pipe producer/源文件/heredoc/父进程/OS内存/swap/日志/审计/终端日志不在CLI控制内；CLI 不做加密/匿名化/安全擦除，路径（含`-`）仍在 argv，受 OS 权限/审计/备份边界约束）；进程内真实 `VoiceGate::query`/`Host::voice_indication` 走正式 voice lane 到实际 in-process `ScriptedTransport` 并核验实际 `ModelRequest` 后才输出摘要（不是 ASR/mic/真实模型后端、不新增权利/通道/权限，详见 [VOICE-QUERY-CLI.md](VOICE-QUERY-CLI.md)）。**`hr-host` 正常常驻模式仍没有接入真实麦克风/ASR/sidecar**，没有真实后端向它投递数据；本任务不验证真实 ASR 识别质量、音频生命周期、噪声/置信度校准、网络回环认证或跨进程时延。
 - 重启语义：voice 队列、去重表、known ids、闩锁/邮箱均在 Host 内存中，不写归档/配置/磁盘，也不由 HostConfig 恢复；新 Host 从空队列/空已知 id 开始。旧的宿主停止不会阻止新 Host 按配置启动。
@@ -123,20 +132,21 @@ host.run(); // 被 wake，下一次 step 一开始消费 Stop 并 estop
 |---|---|---|
 | `voice.query` | Query 获准并启动真实轮次 | status=started, seq, utterance_id, round, channel, bytes, original_bytes, truncated |
 | `voice.queued` | Query 因 voice 槽/RPM 等准入原因等待 | seq, utterance_id, reason, queue_len, channel 等 |
-| `voice.query.updated` | pending partial 只替换文本 | seq, utterance_id, bytes, original_bytes, truncated, queue_len |
-| `voice.query.duplicate` | 重复/迟到 partial 被忽略 | seq, utterance_id, queue_len |
-| `voice.rejected` | 启用状态下 malformed/负权限/队列满/estopped 等 | seq(若有), utterance_id(若有), reason |
+| `voice.query.updated` | pending **非final** partial 只替换文本（ack Updated） | seq, utterance_id, bytes, original_bytes, truncated, queue_len |
+| `voice.query.finalized` | final 成功关闭 utterance：pending final revision（ack Finalized）或 new final Accepted/Queued closure | seq, utterance_id, ack_kind(finalized/accepted/queued), bytes, original_bytes, truncated, queue_len |
+| `voice.query.duplicate` | 重复/迟到非final或 known 非pending 的 final 被忽略为 Duplicate（已 finalized 的 late revision 是 `voice.rejected`） | seq, utterance_id, queue_len |
+| `voice.rejected` | 启用状态下 malformed/负权限/队列满/estopped/已 finalized 的 late revision（reason=utterance_finalized）等 | seq(若有), utterance_id(若有), reason |
 | `voice.redirected` | 有效 Redirect 被处理（即使全 ignored） | seq, utterance_id, superseded, ignored, cancelled_rounds, reason=voice_redirect |
 | `voice.stopped` | voice 发起的第一次 Stop 已生效 | reason=voice_stop, detail(本地备注或 null) |
 | `EventKind::Estop` | 同上（既有事件） | reason=voice_stop, source=voice, media_inflight |
 
-`VoiceAck` 字段：`seq, utterance_id, kind, reason, round, queue_len, text_bytes, original_bytes, truncated, superseded, ignored`；`kind` 为 `Accepted / Queued / Updated / Duplicate / Redirected / Stopped / AlreadyStopped / Rejected`，`accepted()` 对非 Rejected 为 true（Duplicate/AlreadyStopped 表示幂等 no-op，阅读 ack.kind 判断实际效果）。Ack 不携带 transcript。`voice.enabled=false` 时直接返回 `Rejected("voice_disabled")`，不发任何事件、不写队列/状态。
+`VoiceAck` 字段：`seq, utterance_id, kind, reason, round, queue_len, text_bytes, original_bytes, truncated, superseded, ignored`；`kind` 为 `Accepted / Queued / Updated / Finalized / Duplicate / Redirected / Stopped / AlreadyStopped / Rejected`；`Finalized` 专指 final revision 更新并关闭了已有 pending utterance（新 final 的立即获准/等待分别仍是 Accepted/Queued，closure 由 `voice.query.finalized` 事件与后续拒绝可观察）；`Rejected` 的 reason `utterance_finalized` 表示该 id 已被 final 关闭的迟到修订；`accepted()` 对非 Rejected 为 true（Duplicate/AlreadyStopped 表示幂等 no-op，阅读 ack.kind 判断实际效果）。Ack 不携带 transcript。`voice.enabled=false` 时直接返回 `Rejected("voice_disabled")`，不发任何事件、不写队列/状态。
 
 ## 8. 边界/已知限制
 
 - **真实 ASR/麦克风、音频权限、回环/跨进程 sidecar 端点未实现、未验证**；当前是纯 Rust 本地 API 与宿主状态机测试。
 - **Redirect 不自动生成后续发言**；只取消指定 pending/活跃未提交 voice 请求。
-- Partial 只有在 utterance 尚未准入时合并；已启动轮次的迟到修订是 Duplicate，不会修改已发请求；没有 final 标志，也没有“听到一半才停止”的模型层自动打断（本地 Stop 是整机紧停）。
+- 非final Partial 只有在 utterance 尚未准入时合并；已启动轮次的迟到非final修订是 Duplicate，不会修改已发请求。**显式 final 是可信本地语音前端/embedder 的显式 marker**（`query_final`/`is_final()`）：对 pending 修订返回 Finalized 并关闭该 id，对新建 utterance 保留 Accepted/Queued 并记录 closure，对已派发/已 Redirected/已淘汰的 id 不能回溯 finalize（Duplicate/淘汰后重新可用）；late revision 是 `Rejected("utterance_finalized")`，不修改 stored text/confidence/at_us/seq。final 不自动检测“说到一半”/句尾/自动切分，也不是 ASR、自动 Redirect 或模型层打断（本地 Stop 仍整机紧停）。
 - transcript 仅作为模型输入数据；不负责检测模型层面的 prompt injection，也不会为语音内容扩权。
 - 去重历史有界；极久远且已淘汰的 utterance_id 不保证永久幂等。
 - `max_utterance_bytes` 只界定 transcript 文本本体；JSON 封装/转义和其余模型上下文的 token 预算仍按既有模型预算/assembler 规则。只有 `max_pending` 内的 voice Query 会占用队列；事件里不会出现 transcript 原文。
@@ -145,7 +155,7 @@ host.run(); // 被 wake，下一次 step 一开始消费 Stop 并 estop
 
 ## 9. 测试与验收映射
 
-`kernel/src/voice.rs` 的纯单测覆盖：gate 私有/受检构造、空文本/非法置信度/序号、UTF-8 截断、有界队列、partial 单触发合并、去重/重放、清除后不复活。`kernel/tests/voice_control.rs` 用正式 `HostConfig` JSON + `resolve/register` + 手工 model transport + `RecordingDevice` 覆盖：
+`kernel/src/voice.rs` 的纯单测覆盖：gate 私有/受检构造、`query_final` 参数/校验/`is_final()`、空文本/非法置信度/序号、UTF-8 截断、有界队列、partial 单触发合并、去重/重放、清除后不复活、final 关闭/迟到 typed reject/不改 pending/随 known history 淘汰。`kernel/tests/voice_control.rs` 用正式 `HostConfig` JSON + `resolve/register` + 手工 model transport + `RecordingDevice` 覆盖：
 
 - 默认关闭/disabled：无事件、无请求、Stop 不 estop（含跨线程句柄）；
 - 普通并发槽全占时 voice 预留槽仍起真实轮次，transcript 有界数据只在该 voice 轮次请求里，普通 Trigger 不受影响；
@@ -155,5 +165,6 @@ host.run(); // 被 wake，下一次 step 一开始消费 Stop 并 estop
 - held device act 被释放/取消而不重放，设备只收到一次 voice estop；
 - Redirect 只取消点名活跃 voice 轮/待准入 utterance，其他 Trigger 正常提交，未知/重复/越界 id 仅 ignored，Cancelled 后代 late result 不复活；
 - 新 Host 不恢复 pending/known 状态。
+- Phase142 final closure：pending final revision 返回 Finalized、只替换一次并关闭、late nonfinal/late final 均 Rejected(utterance_finalized) 不改 pending 状态、释放槽后用 final text/confidence/seq/at_us 实际请求而非迟到修订；新 final 作为 Accepted+round 或 Queued+reason 都记录 closure 且 late 拒绝；final 到达已派发/已 Redirected 的 known id 是普通 Duplicate、无 retroactive closure、之后非final仍 Duplicate；`voice.query.finalized` 事件不含 transcript；finalized 随 known 淘汰。
 
 这里只覆盖控制面，未验证实际麦克风和语音识别。
