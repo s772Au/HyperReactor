@@ -321,6 +321,33 @@ fn w2_5_signal_call_program_reply_execute_and_refuse_per_ring() {
         rig.drive_until(|r| r.host.rounds().is_empty() && r.host.llm_rounds().is_empty());
         assert_eq!(rig.transport.requests().len(), 1, "denied signal delivered no subscriber round ({ring:?})");
         assert!(rig.refused() >= 1, "denied signal refused ({ring:?})");
+        let refusal = rig
+            .host
+            .bus()
+            .snapshot(0)
+            .into_iter()
+            .rev()
+            .find(|event| event.kind == EventKind::Other("intent.refused".to_owned()))
+            .expect("the denied signal has its intent.refused receipt");
+        let reason = refusal.data["reason"].as_str().unwrap_or_default();
+        assert!(
+            !reason.contains("no instance subscribes"),
+            "a subscriber was refused, not absent: {reason}"
+        );
+        assert!(reason.contains("admitted=0"), "the refusal carries the admitted count: {reason}");
+        let refused_count: usize = reason
+            .split("refused=")
+            .nth(1)
+            .and_then(|tail| tail.split_whitespace().next())
+            .and_then(|value| value.parse().ok())
+            .expect("the refusal carries a numeric refused count");
+        assert!(refused_count > 0, "there are real refused subscribers, not no-subscriber: {reason}");
+        assert_eq!(
+            reason.matches(": refused (").count(),
+            refused_count,
+            "every refused count is backed by one per-attempt reason: {reason}"
+        );
+        assert!(reason.contains("pending=0") && reason.contains("unknown=0"), "{reason}");
 
         // call -> bound program Trigger answers the call.
         let counter = Arc::new(AtomicUsize::new(0));

@@ -423,6 +423,8 @@ pub struct Kernel {
     events: VecDeque<ConfigEvent>,
     /// Additive periodic-tick ledger observations, drained by the host.
     tick_events: VecDeque<crate::triggers::TickEvent>,
+    /// Additive broadcast-event merge/drop receipts, drained by the host.
+    event_notices: VecDeque<crate::triggers::EventNotice>,
     /// Tools the host offers to configurations, by name.
     catalog: Vec<(String, prompt::Offer)>,
     /// Host-declared core tools for contract model recipes. `None` leaves the
@@ -453,6 +455,7 @@ impl Kernel {
             clock: 0,
             events: VecDeque::new(),
             tick_events: VecDeque::new(),
+            event_notices: VecDeque::new(),
             catalog: Vec::new(),
             core_filter: None,
             inflight: Default::default(),
@@ -656,6 +659,15 @@ impl Kernel {
     ) -> bool {
         if !self.can_revoke(caller, target, bits, allowed) {
             return false;
+        }
+        if bits.contains(Rights::FIRE)
+            || (bits.contains(Rights::RUN)
+                && self
+                    .slots
+                    .get(target.slot)
+                    .is_some_and(|s| s.cancellation.is_some()))
+        {
+            self.discard_pending_offer(target.slot, self.clock, "revoked");
         }
         let s = &mut self.slots[target.slot];
         if bits.contains(Rights::RUN) {

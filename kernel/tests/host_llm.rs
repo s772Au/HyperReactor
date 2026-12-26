@@ -2280,7 +2280,7 @@ fn two_periodic_triggers_take_turns_under_one_concurrency_slot() {
 }
 
 #[test]
-fn an_external_round_refused_by_the_quota_is_denied_with_the_reason() {
+fn an_external_round_refused_by_the_quota_waits_for_refund_without_a_denial() {
     let mut config = HostConfig::default();
     config.concurrency.admission = Some(AdmissionConfig {
         base_rpm: 1,
@@ -2298,22 +2298,27 @@ fn an_external_round_refused_by_the_quota_is_denied_with_the_reason() {
     fixture.settle();
     assert_eq!(fire(&mut fixture.host, fixture.now), 0, "the quota is spent");
     assert!(
-        fixture.events(&EventKind::AdmissionDenied).iter().any(|event| {
-            event.trigger == Some(a) && event.data["reason"] == json!("per-minute quota spent")
-        }),
-        "{:?}",
+        fixture.events(&EventKind::AdmissionDenied).is_empty(),
+        "a retained broadcast event is not permanently denied: {:?}",
         fixture.events(&EventKind::AdmissionDenied)
     );
+    let waits = fixture.events(&EventKind::AdmissionWait);
+    assert_eq!(waits.len(), 1, "one truthful admission.wait: {waits:?}");
+    assert_eq!(waits[0].trigger, Some(a));
+    assert_eq!(waits[0].data["reason"], json!("per-minute quota spent"));
+    assert_eq!(waits[0].data["wait"], json!(true));
+    assert_eq!(waits[0].data["waited_us"], json!(0));
+    let ledger = fixture.host.kernel().event_ledger(a).expect("event ledger");
+    assert_eq!((ledger.offered, ledger.admitted, ledger.merged, ledger.dropped, ledger.pending), (2, 1, 0, 0, 1));
+    assert_eq!(fixture.host.kernel().tick_ledger(a).expect("tick ledger").opportunities, 0);
     assert!(fixture.host.llm_rounds().is_empty());
 }
 
 #[test]
-fn a_denied_external_request_is_visible_and_spends_nothing() {
-    // W1.1 (A1): one RPM, two concurrency slots. The first external request
-    // starts and charges; the second is denied for the spent minute. The
-    // denial names the Trigger, the reason and that it will not wait, spends
-    // no fire and leaves nothing queued. After the minute refunds, a fresh
-    // request is admitted.
+fn a_pending_external_request_is_visible_and_spends_nothing_until_refund() {
+    // G-Runtime-7: the second external request is a bounded latest-wins
+    // pending offer, not a denial and not an immediate retry. It spends no
+    // fire or charge, waits on the real refund, starts once, and charges once.
     let transport = ManualTransport::default();
     let mut config = HostConfig::default();
     config.concurrency.admission = Some(AdmissionConfig {
@@ -2367,75 +2372,109 @@ fn a_denied_external_request_is_visible_and_spends_nothing() {
     assert_eq!(
         deliver(&mut fixture, "b", start),
         0,
-        "the single RPM denies the second request"
+        "the single RPM keeps the second request pending"
     );
     assert_eq!(transport.streams(), 1, "only one model stream is opened");
     assert_eq!(fixture.host.llm_rounds().len(), 1);
-    let denied = fixture.events(&EventKind::AdmissionDenied);
-    assert_eq!(denied.len(), 1, "one denial event: {denied:?}");
-    assert_eq!(denied[0].trigger, Some(second), "it names the refused Trigger");
-    assert_eq!(denied[0].at_us, start);
-    assert_eq!(denied[0].data["reason"], json!("per-minute quota spent"));
-    assert_eq!(denied[0].data["wait"], json!(false));
     assert!(
-        fixture.events(&EventKind::AdmissionWait).is_empty(),
-        "an external refusal is not retried"
+        fixture.events(&EventKind::AdmissionDenied).is_empty(),
+        "a retained broadcast event is not reported as permanently denied"
     );
+    let waits = fixture.events(&EventKind::AdmissionWait);
+    assert_eq!(waits.len(), 1, "one truthful wait event: {waits:?}");
+    assert_eq!(waits[0].trigger, Some(second), "it names the refused Trigger");
+    assert_eq!(waits[0].at_us, start);
+    assert_eq!(waits[0].data["reason"], json!("per-minute quota spent"));
+    assert_eq!(waits[0].data["wait"], json!(true));
+    assert_eq!(waits[0].data["waited_us"], json!(0));
     assert_eq!(
         fixture.host.kernel().admission_charges(),
         (before.0 + 1, before.1 + 1),
         "the refusal charges nothing and is counted once"
     );
     let second_state = fixture.host.kernel().state(second).expect("second state");
-    assert_eq!(second_state.fires(), 0, "the denied request spends no fire");
+    assert_eq!(second_state.fires(), 0, "the pending request spends no fire");
     assert_eq!(
         second_state.remaining_fires(),
         Some(5),
         "the budget is untouched"
+    );
+    let ledger = fixture.host.kernel().event_ledger(second).expect("event ledger");
+    assert_eq!(
+        (ledger.offered, ledger.admitted, ledger.merged, ledger.dropped, ledger.pending),
+        (1, 0, 0, 0, 1)
+    );
+    assert_eq!(ledger.pending_since_us, Some(start));
+    assert_eq!(
+        fixture.host.kernel().tick_ledger(second).expect("tick ledger").opportunities,
+        0,
+        "the event opportunity is not charged to the Periodic tick ledger"
     );
     assert!(
         fixture
             .events(&EventKind::TriggerFired)
             .iter()
             .all(|event| event.trigger != Some(second)),
-        "the denied request emits no trigger.fired"
+        "the pending request emits no trigger.fired before it starts"
     );
-    // No hidden queue: time passing without a new request changes nothing.
+    // Time passing before the real refund changes nothing: the deferred wait
+    // keeps the scheduler from re-offering it every step and from polling at
+    // synthetic quota slots.
     for _ in 0..100 {
         fixture.step();
     }
-    assert_eq!(transport.streams(), 1, "the denied request was not queued");
+    assert!(fixture.now < start + 60_000_000);
+    assert_eq!(transport.streams(), 1, "no retry while the quota is spent");
     assert_eq!(fixture.events(&EventKind::RoundStarted).len(), 1);
-    let now = fixture.now;
-    assert_eq!(deliver(&mut fixture, "b", now), 0, "still spent");
-    let denied = fixture.events(&EventKind::AdmissionDenied);
-    assert_eq!(denied.len(), 2);
-    assert_eq!(denied[1].trigger, Some(second));
-    assert_eq!(denied[1].data["reason"], json!("per-minute quota spent"));
+    assert_eq!(
+        fixture.host.kernel().admission_charges(),
+        (before.0 + 1, before.1 + 1),
+        "no extra real admission attempt before the refund"
+    );
+    assert_eq!(fixture.events(&EventKind::AdmissionWait).len(), 1);
+    assert_eq!(
+        fixture.host.kernel().event_ledger(second).expect("event ledger").pending,
+        1
+    );
     // End the first round; the spent minute still holds until its refund.
     let id = fixture.host.llm_rounds()[0].id;
     llm::cancel_round(&mut fixture.host, id, "done", fixture.now);
     fixture.host.step(fixture.now);
-    assert_eq!(transport.streams(), 1, "no queued retry starts");
+    assert_eq!(transport.streams(), 1, "release alone does not bypass the refund");
     assert!(fixture.host.llm_rounds().is_empty());
-    // After one minute the quota refunds; a new external request is admitted.
-    fixture.now = start + 60_000_001;
-    let now = fixture.now;
     assert_eq!(
-        deliver(&mut fixture, "b", now),
-        1,
-        "the refund admits a fresh request"
+        fixture.host.kernel().event_ledger(second).expect("event ledger").pending,
+        1
     );
-    assert_eq!(transport.streams(), 2);
+    // The real refund wakes and starts the one retained opportunity once.
+    fixture.now = start + 60_000_000;
+    let refund = fixture.now;
+    fixture.host.step(refund);
+    assert_eq!(transport.streams(), 2, "the refund starts the pending request");
     assert_eq!(
         fixture.host.kernel().state(second).expect("second state").fires(),
-        1
+        1,
+        "exactly one fire on admission"
     );
     assert_eq!(
         fixture.host.kernel().admission_charges(),
-        (before.0 + 2, before.1 + 2),
-        "two admitted rounds, two refusals, no extra charge"
+        (before.0 + 2, before.1 + 1),
+        "two admitted rounds and one refusal, no charge for waiting"
     );
+    let started: Vec<_> = fixture
+        .events(&EventKind::RoundStarted)
+        .into_iter()
+        .filter(|event| event.trigger == Some(second))
+        .collect();
+    assert_eq!(started.len(), 1, "one coalesced round, not a replay queue");
+    assert_eq!(started[0].at_us, refund, "the refund is the actual start time");
+    let ledger = fixture.host.kernel().event_ledger(second).expect("event ledger");
+    assert_eq!(
+        (ledger.offered, ledger.admitted, ledger.merged, ledger.dropped, ledger.pending),
+        (1, 1, 0, 0, 0)
+    );
+    assert_eq!(fixture.events(&EventKind::AdmissionWait).len(), 1, "no polling wait repeated");
+    // Retire the admitted round normally so no test stream is left open.
     for id in fixture
         .host
         .llm_rounds()
@@ -2648,7 +2687,7 @@ fn a_grace_round_is_retried_at_the_real_quota_refund() {
 }
 
 #[test]
-fn every_refused_subscriber_of_one_delivery_gets_its_own_event() {
+fn every_shared_admission_refused_subscriber_keeps_one_pending_wait() {
     let mut config = HostConfig::default();
     config.concurrency.slots = 400;
     config.concurrency.admission = Some(AdmissionConfig {
@@ -2659,19 +2698,39 @@ fn every_refused_subscriber_of_one_delivery_gets_its_own_event() {
         voice_slots: 0,
     });
     let mut fixture = Fixture::repeating_with_config(vec![call("c1", "renew", "{}"), completed()], config);
-    for slot in 0..300 {
-        fixture.register(slot, Ring::Reactor, model(Protocol::Functions));
-    }
+    let handles: Vec<Handle> = (0..300)
+        .map(|slot| fixture.register(slot, Ring::Reactor, model(Protocol::Functions)))
+        .collect();
     assert_eq!(fire(&mut fixture.host, fixture.now), 1, "one round starts");
-    let denied = fixture.events(&EventKind::AdmissionDenied);
-    assert_eq!(denied.len(), 299, "every refused Trigger has its own event");
-    let mut handles: Vec<Handle> = denied.iter().filter_map(|event| event.trigger).collect();
-    handles.sort_by_key(|handle| handle.slot());
-    handles.dedup();
-    assert_eq!(handles.len(), 299, "one event per handle");
+    assert!(
+        fixture.events(&EventKind::AdmissionDenied).is_empty(),
+        "refused broadcast subscribers are retained, not permanently denied"
+    );
+    let waits = fixture.events(&EventKind::AdmissionWait);
+    assert_eq!(waits.len(), 299, "every refused Trigger has its own wait: {waits:?}");
+    let mut waiting_handles: Vec<Handle> = waits.iter().filter_map(|event| event.trigger).collect();
+    waiting_handles.sort_by_key(|handle| handle.slot());
+    waiting_handles.dedup();
+    assert_eq!(waiting_handles.len(), 299, "one truthful wait per handle");
+    assert!(waits.iter().all(|event| {
+        event.data["reason"] == json!("concurrency limit reached")
+            && event.data["wait"] == json!(true)
+            && event.data["waited_us"].as_u64().is_some()
+    }));
+    let kernel = fixture.host.kernel();
+    let ledgers: Vec<_> = handles
+        .iter()
+        .map(|handle| kernel.event_ledger(*handle).expect("event ledger"))
+        .collect();
+    assert_eq!(ledgers.iter().filter(|ledger| ledger.admitted == 1).count(), 1);
+    assert_eq!(ledgers.iter().filter(|ledger| ledger.pending == 1).count(), 299);
+    assert!(ledgers.iter().all(|ledger| ledger.offered == 1 && ledger.dropped == 0 && ledger.merged == 0));
+    // Cancel the winner without stepping: the next pass would start one
+    // pending offer, which is intentionally the release epoch's job. Here we
+    // only assert no offer was silently lost or duplicated at delivery time.
     let id = fixture.host.llm_rounds()[0].id;
     llm::cancel_round(&mut fixture.host, id, "done", fixture.now);
-    fixture.settle();
+    fixture.host.shutdown();
 }
 
 #[test]
@@ -4180,18 +4239,21 @@ fn reserved_periodic_voice_borrow_burst_and_local_program_keep_their_lanes() {
     );
     fixture.now = t_deny;
     assert_eq!(transport.streams(), 1);
-    let denied = fixture.events(&EventKind::AdmissionDenied);
-    assert_eq!(
-        denied.len(),
-        1,
-        "{denied:?} kinds={:?} charges={:?} waits={:?}",
-        fixture.kinds(),
-        fixture.host.kernel().admission_charges(),
-        fixture.events(&EventKind::AdmissionWait)
+    assert!(
+        fixture.events(&EventKind::AdmissionDenied).is_empty(),
+        "a temporarily refused broadcast Condition is pending, not permanently denied"
     );
-    assert_eq!(denied[0].trigger, Some(condition));
-    assert_eq!(denied[0].data["reason"], json!("per-minute quota spent"));
-    assert_eq!(denied[0].data["wait"], json!(false));
+    let waits = fixture.events(&EventKind::AdmissionWait);
+    assert_eq!(
+        waits.len(),
+        1,
+        "{waits:?} kinds={:?} charges={:?}",
+        fixture.kinds(),
+        fixture.host.kernel().admission_charges()
+    );
+    assert_eq!(waits[0].trigger, Some(condition));
+    assert_eq!(waits[0].data["reason"], json!("per-minute quota spent"));
+    assert_eq!(waits[0].data["wait"], json!(true));
     assert_eq!(fixture.host.kernel().admission_charges(), (1, 1));
     // The reserved Periodic starts at its own due instant even though the
     // shared capacity was borrowed.
@@ -4292,14 +4354,15 @@ fn reserved_periodic_voice_borrow_burst_and_local_program_keep_their_lanes() {
         0,
         "the voice slot is full"
     );
-    let denied = fixture.events(&EventKind::AdmissionDenied);
-    assert_eq!(denied.len(), 3, "{denied:?}");
-    assert_eq!(denied[1].trigger, Some(condition));
-    assert_eq!(denied[1].data["reason"], json!("burst does not apply"));
-    assert_eq!(denied[1].data["wait"], json!(false));
-    assert_eq!(denied[2].trigger, Some(voice));
-    assert_eq!(denied[2].data["reason"], json!("voice quota or slots spent"));
-    assert_eq!(denied[2].data["wait"], json!(false));
+    assert!(fixture.events(&EventKind::AdmissionDenied).is_empty());
+    let waits = fixture.events(&EventKind::AdmissionWait);
+    assert_eq!(waits.len(), 3, "{waits:?}");
+    assert_eq!(waits[1].trigger, Some(condition));
+    assert_eq!(waits[1].data["reason"], json!("burst does not apply"));
+    assert_eq!(waits[1].data["wait"], json!(true));
+    assert_eq!(waits[2].trigger, Some(voice));
+    assert_eq!(waits[2].data["reason"], json!("voice quota or slots spent"));
+    assert_eq!(waits[2].data["wait"], json!(true));
     assert_eq!(fixture.host.kernel().admission_charges(), (4, 3));
     assert_eq!(transport.streams(), 4);
     // After the boost deadline the extra lane is reclaimed; a local program
@@ -4313,10 +4376,12 @@ fn reserved_periodic_voice_borrow_burst_and_local_program_keep_their_lanes() {
         0,
         "the expired boost admits nothing"
     );
-    let denied = fixture.events(&EventKind::AdmissionDenied);
-    assert_eq!(denied.len(), 4, "{denied:?}");
-    assert_eq!(denied[3].trigger, Some(condition));
-    assert_eq!(denied[3].data["reason"], json!("burst does not apply"));
+    assert!(fixture.events(&EventKind::AdmissionDenied).is_empty());
+    let waits = fixture.events(&EventKind::AdmissionWait);
+    assert_eq!(waits.len(), 4, "{waits:?}");
+    assert_eq!(waits[3].trigger, Some(condition));
+    assert_eq!(waits[3].data["reason"], json!("burst does not apply"));
+    assert_eq!(waits[3].data["wait"], json!(true));
     assert_eq!(
         fixture.host.deliver(
             Event::ExternalChannel {
@@ -4347,20 +4412,63 @@ fn reserved_periodic_voice_borrow_burst_and_local_program_keep_their_lanes() {
         (4, 4),
         "only the refused condition adds a refusal; the program adds nothing"
     );
-    // When the first normal start refunds, the normal lane admits again.
+    // When the first normal start refunds, the one pending Condition offer
+    // starts at the exact refund instant, uses the freed RPM slot and only
+    // then fires/charges once. A fresh event arriving afterwards no longer
+    // borrows the now-full normal concurrency capacity: it becomes the next
+    // pending offer (with a truthful concurrency wait), rather than failing
+    // silently or stealing the already-admitted offer's slot.
     let t_refund = t0 + 60_000_000;
     fixture.now = t_refund;
     fixture.host.step(t_refund);
+    assert_eq!(transport.streams(), 5, "the real refund starts the pending Condition once");
+    assert_eq!(
+        fixture.host.kernel().admission_charges(),
+        (5, 4),
+        "the pending start charges exactly once; no new refusal on the successful retry"
+    );
+    assert!(
+        fixture
+            .events(&EventKind::RoundStarted)
+            .iter()
+            .any(|event| event.trigger == Some(condition) && event.at_us == t_refund),
+        "the pending Condition starts at the refund, not at a synthetic earlier instant"
+    );
     let t_again = t_refund + 1_000;
     assert_eq!(fixture.host.deliver(cond(false), t_refund), 0);
+    let fresh = fixture.host.deliver(cond(true), t_again);
     assert_eq!(
-        fixture.host.deliver(cond(true), t_again),
-        1,
-        "the refunded base slot admits a normal round again"
+        fresh,
+        0,
+        "the freed RPM slot was already consumed by the one pending offer; normal concurrency is full"
     );
     assert_eq!(transport.streams(), 5);
-    assert_eq!(fixture.host.kernel().admission_charges(), (5, 4));
-    cancel_all_manual_rounds(&mut fixture);
+    assert_eq!(
+        fixture.host.kernel().admission_charges(),
+        (5, 5),
+        "the fresh event is refused for concurrency without charging"
+    );
+    let waits = fixture.events(&EventKind::AdmissionWait);
+    assert_eq!(waits.len(), 5, "{waits:?}");
+    assert_eq!(waits.last().and_then(|event| event.trigger), Some(condition));
+    assert_eq!(waits.last().unwrap().data["reason"], json!("concurrency limit reached"));
+    assert_eq!(waits.last().unwrap().data["wait"], json!(true));
+    let ledger = fixture.host.kernel().event_ledger(condition).expect("event ledger");
+    assert_eq!(
+        (ledger.offered, ledger.admitted, ledger.merged, ledger.dropped, ledger.pending),
+        (6, 3, 0, 2, 1),
+        "the latest blocked Condition is the one pending offer; reverted older offers have visible drops"
+    );
+    for id in fixture
+        .host
+        .llm_rounds()
+        .iter()
+        .map(|round| round.id)
+        .collect::<Vec<_>>()
+    {
+        llm::cancel_round(&mut fixture.host, id, "done", fixture.now);
+    }
+    fixture.host.shutdown();
 }
 
 #[test]

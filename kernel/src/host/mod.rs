@@ -3856,10 +3856,19 @@ impl Host {
             let generation = self.scene.generation;
             self.preroll.record_voice_activity(generation, now, None);
         }
+        let (refused_before, releases) = {
+            let kernel = self.harness.kernel();
+            (kernel.admission_charges().1, kernel.admission_release_epoch())
+        };
         let turns = self.harness.kernel_mut().deliver(event, now, |_handle| model);
         let refusals = self.harness.kernel_mut().take_admission_refusals();
-        self.report_admission(now, refusals);
+        self.drain_event_notices();
         let started = turns.len();
+        let started_handles: Vec<Handle> = turns.iter().map(Turn::source).collect();
+        // An event refusal is already a real deferred wait on the delivery
+        // instant; do not cause an extra real refusal on the next step.
+        self.note_admission(now, refused_before, &started_handles, &refusals, releases);
+        self.report_admission(now, refusals);
         for turn in turns {
             self.dispatch_turn(turn, None, now);
         }
@@ -4382,6 +4391,10 @@ impl Host {
         }
         self.estopped = Some(reason.to_owned());
         let now = self.now;
+        self.harness
+            .kernel_mut()
+            .discard_all_pending_events(now, "estopped");
+        self.drain_event_notices();
         self.voice_clear_state();
         self.clear_views(now, "host estopped");
         #[cfg(feature = "sqlite")]
@@ -4638,7 +4651,9 @@ impl Host {
             // that deadline, and pre-roll prepared its blocks for it.
             self.due.clear();
             for handle in self.live_handles() {
-                if let Some(due) = self.harness.kernel().next_due_us(handle) {
+                if let Some(due) = self.harness.kernel().next_due_us(handle)
+                    .or_else(|| self.harness.kernel().pending_event_opportunity_us(handle))
+                {
                     self.due.insert(handle, due);
                 }
             }
@@ -4664,6 +4679,7 @@ impl Host {
                 )
             {
                 self.drain_tick_events();
+                self.drain_event_notices();
                 for turn in turns {
                     if self.voice_stop_checkpoint(now) || self.estopped.is_some() {
                         self.deferred.clear();
@@ -4891,11 +4907,16 @@ impl Host {
         for refusal in refusals {
             let handle = refusal.handle;
             let kernel = self.harness.kernel();
-            let due = kernel.next_due_us(handle).filter(|at| *at <= now);
+            let pending_since = kernel.pending_event_since_us(handle);
+            let pending = pending_since.is_some();
+            let due = kernel
+                .next_due_us(handle)
+                .or_else(|| kernel.pending_event_opportunity_us(handle))
+                .filter(|at| *at <= now);
             let queued = kernel.slots.get(handle.slot()).is_some_and(|slot| {
                 slot.state == crate::State::PendingGrace || slot.runtime.owed > 0
             });
-            let waiting = due.is_some() || queued;
+            let waiting = due.is_some() || queued || pending;
             let data = if waiting {
                 // The instant this handle started waiting: its due instant
                 // (only when that instant has come), or the first refusal for
@@ -4903,10 +4924,8 @@ impl Host {
                 // next-due value is in the future and says nothing about the
                 // wait. A retry that is refused again reports the whole wait.
                 let since = *self.waiting_since.entry(handle).or_insert_with(|| {
-                    self.due
-                        .get(&handle)
-                        .copied()
-                        .filter(|at| *at <= now)
+                    pending_since
+                        .or_else(|| self.due.get(&handle).copied().filter(|at| *at <= now))
                         .or(due)
                         .unwrap_or(refusal.at_us)
                 });
@@ -4925,9 +4944,12 @@ impl Host {
             };
             self.bus.emit(now, kind, Some(handle), None, data);
         }
-        // A handle that is no longer waiting forgets when it started.
+        // A handle that is no longer waiting forgets when it started. A capped
+        // event pending has no global refusal/deferred row yet, so keep its
+        // wait start while its pending offer exists.
         let waiting: Vec<Handle> = self.deferred.iter().map(|wait| wait.handle).collect();
-        self.waiting_since.retain(|handle, _| waiting.contains(handle));
+        let kernel = self.harness.kernel();
+        self.waiting_since.retain(|handle, _| waiting.contains(handle) || kernel.has_pending_event(*handle));
     }
 
     /// Defer every item that is due and can start: the scheduler refused it
@@ -5088,6 +5110,7 @@ impl Host {
                     crate::State::Running => {
                         slot.runtime.owed > 0
                             || kernel.next_due_us(handle).is_some_and(|at| at <= now)
+                            || kernel.pending_event_startable(handle, now)
                     }
                     _ => false,
                 }
@@ -5327,6 +5350,9 @@ impl Host {
             }
         };
         if let Some(at) = self.scheduler_deadline() {
+            offer(at);
+        }
+        if let Some(at) = self.harness.kernel().next_pending_event_deadline_us() {
             offer(at);
         }
         // `step` consumes what is due and can start. An item that became
@@ -5622,6 +5648,10 @@ impl Host {
         self.candidate_feed.next_due_us = now;
         self.reset_vision(now, "scene changed");
         self.reset_change_watch_scene(now, !initial_observation);
+        self.harness
+            .kernel_mut()
+            .discard_all_pending_events(now, "scene_changed");
+        self.drain_event_notices();
     }
 
     /// Drop one outstanding candidates request without its reply: forget its
@@ -6549,6 +6579,22 @@ impl Host {
                 tick.at_us,
                 EventKind::Other("trigger.tick".to_owned()),
                 Some(tick.trigger),
+                None,
+                data,
+            );
+        }
+    }
+
+    /// Map broadcast-event merge/drop receipts to trigger.event on the bus.
+    fn drain_event_notices(&mut self) {
+        for notice in self.harness.kernel_mut().take_event_notices() {
+            let at = notice.at_us;
+            let trigger = notice.trigger;
+            let data = notice.to_json();
+            self.bus.emit(
+                at,
+                EventKind::Other("trigger.event".to_owned()),
+                Some(trigger),
                 None,
                 data,
             );

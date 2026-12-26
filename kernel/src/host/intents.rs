@@ -762,56 +762,112 @@ fn signal(
         // The payload travels with the signal: the round it starts reads it
         // with `Turn::signal_payload`, and a `Signal` input block puts it into
         // the prompt. Dropping it here would make the host bypass the kernel.
-        match host
-            .kernel_mut()
-            .signal_with(turn, handle, payload, now, |_, _| allowed, || model)
-        {
-            Ok(Some(child)) => {
-                host.adopt_turn(child, now);
-                round.pure_view = false;
-                round.tool_result(queued, json!({"signalled": to}));
+        let report = match host.kernel_mut().signal_with_report(
+            turn,
+            handle,
+            payload,
+            now,
+            |_, _| allowed,
+            || model,
+        ) {
+            Ok(report) => report,
+            Err(error) => {
+                round.refuse(
+                    queued,
+                    &format!("the signal was refused: {}", llm::tools_error(&error)),
+                );
+                return;
             }
-            Ok(None) => round.refuse(
-                queued,
-                "the signal was not authorized or the target cannot receive it",
-            ),
-            Err(error) => round.refuse(
-                queued,
-                &format!(
-                    "the signal was refused: {}",
-                    llm::tools_error(&error)
-                ),
-            ),
+        };
+        let receipt = report.receipt(to);
+        if report.admitted() > 0 {
+            for child in report.turns {
+                host.adopt_turn(child, now);
+            }
+            round.pure_view = false;
+            // Existing success field (`signalled`) stays compatible; counts and
+            // per-attempt reasons make partial/refused outcomes explicit.
+            round.tool_result(queued, receipt);
+        } else {
+            let reason = signal_failure_message(to, &report);
+            let mut receipt = receipt;
+            receipt["error"] = json!(reason);
+            round.refuse_receipt(queued, &reason, receipt);
         }
         return;
     }
     // A named signal reaches every instance subscribed to it; the kernel's
     // SIGNAL right is the gate, the host does not narrow it further.
-    let children = match host
-        .kernel_mut()
-        .signal_named_with(turn, to, payload, now, |_, _| true, || model)
-    {
-        Ok(children) => children,
+    let report = match host.kernel_mut().signal_named_with_report(
+        turn,
+        to,
+        payload,
+        now,
+        |_, _| true,
+        || model,
+    ) {
+        Ok(report) => report,
         Err(error) => {
             round.refuse(
                 queued,
-                &format!(
-                    "the signal was refused: {}",
-                    llm::tools_error(&error)
-                ),
+                &format!("the signal was refused: {}", llm::tools_error(&error)),
             );
             return;
         }
     };
-    if children.is_empty() {
+    if report.no_subscribers() {
         round.refuse(queued, "no instance subscribes to this signal");
         return;
     }
-    for child in children {
+    let receipt = report.receipt(to);
+    if report.admitted() == 0 {
+        // There were subscribers: never call an all-refused send "no subscriber".
+        let reason = signal_failure_message(to, &report);
+        let mut receipt = receipt;
+        receipt["error"] = json!(reason);
+        round.refuse_receipt(queued, &reason, receipt);
+        return;
+    }
+    for child in report.turns {
         host.adopt_turn(child, now);
     }
     round.pure_view = false;
-    round.tool_result(queued, json!({"signalled": to, "delivered": true}));
+    // All-admitted and partial both keep delivered:true for compatibility;
+    // admitted/refused/pending/unknown/partial and attempt reasons are explicit.
+    round.tool_result(queued, receipt);
+}
+
+/// Human/error string carrying the same structured counts as the tool receipt.
+/// Used for refused signal intents and macro StepError diagnostics.
+fn signal_failure_message(to: &str, report: &crate::triggers::SignalReport) -> String {
+    let reasons = report
+        .attempts
+        .iter()
+        .map(|attempt| {
+            let outcome = if attempt.admitted {
+                "admitted"
+            } else if attempt.pending {
+                "pending"
+            } else if attempt.unknown {
+                "unknown"
+            } else {
+                "refused"
+            };
+            match &attempt.reason {
+                Some(reason) => format!("slot {}: {} ({})", attempt.handle.slot(), outcome, reason),
+                None => format!("slot {}: {}", attempt.handle.slot(), outcome),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("; ");
+    format!(
+        "signal to `{to}` was not delivered: admitted={} refused={} pending={} unknown={} [{}]",
+        report.admitted(),
+        report.refused(),
+        report.pending(),
+        report.unknown(),
+        reasons
+    )
 }
 
 /// One call: the child round runs and its reply is this call's tool result.

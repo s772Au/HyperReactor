@@ -365,6 +365,16 @@ impl Admission {
         });
         None
     }
+    /// The most recent refusal recorded for this handle (used to name the
+    /// temporary block stored with a pending broadcast event).
+    pub(crate) fn last_refusal(&self, h: Handle) -> Option<Refusal> {
+        self.refusals
+            .iter()
+            .rev()
+            .find(|record| record.handle == h)
+            .map(|record| record.reason)
+    }
+
     fn choose_lane(
         &mut self,
         slots: &[Slot],

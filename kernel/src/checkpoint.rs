@@ -37,6 +37,24 @@ pub struct KernelCheckpoint {
     pub slots: Vec<SlotCheckpoint>,
 }
 
+/// Redacted summary of a pending broadcast event present at export time. The
+/// event payload itself never enters a checkpoint; restore drops the offer once
+/// and reports it as restarted (never replays it).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+pub struct PendingEventCheckpoint {
+    pub source: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    pub opportunity_us: u64,
+    pub first_refused_us: u64,
+    pub attempts: u32,
+    pub superseded: u32,
+    pub deadline_us: u64,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub last_reason: String,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default)]
 #[serde(deny_unknown_fields)]
 pub struct RuntimeCheckpoint {
@@ -61,6 +79,16 @@ pub struct RuntimeCheckpoint {
     pub ticks_coalesced: u64,
     #[serde(default, skip_serializing_if = "is_zero")]
     pub ticks_admission_refused: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_event: Option<PendingEventCheckpoint>,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub event_offered: u64,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub event_admitted: u64,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub event_merged: u64,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub event_dropped: u64,
 }
 
 fn is_zero(value: &u64) -> bool {
@@ -682,7 +710,7 @@ pub fn export_kernel(kernel: &crate::Kernel) -> Result<KernelCheckpoint, Checkpo
             run_revoked: slot.run_revoked,
             terminal: slot.terminal.as_ref().map(|t| serde_json::to_value(t).ok().and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_else(|| "running".to_owned())),
             terminal_at: slot.terminal_at,
-            runtime: RuntimeCheckpoint { base: runtime.base, tick: runtime.tick, matched: runtime.matched, cooldown_until: runtime.cooldown_until, last: runtime.last, owed: runtime.owed, spent: runtime.spent, owed_due: runtime.owed_due.iter().copied().collect(), pending_due: runtime.pending_due, trailing_due: runtime.trailing_due, opportunities: runtime.opportunities, ticks_skipped: runtime.ticks_skipped, ticks_coalesced: runtime.ticks_coalesced, ticks_admission_refused: runtime.ticks_admission_refused },
+            runtime: RuntimeCheckpoint { base: runtime.base, tick: runtime.tick, matched: runtime.matched, cooldown_until: runtime.cooldown_until, last: runtime.last, owed: runtime.owed, spent: runtime.spent, owed_due: runtime.owed_due.iter().copied().collect(), pending_due: runtime.pending_due, trailing_due: runtime.trailing_due, opportunities: runtime.opportunities, ticks_skipped: runtime.ticks_skipped, ticks_coalesced: runtime.ticks_coalesced, ticks_admission_refused: runtime.ticks_admission_refused, pending_event: runtime.pending_offer.as_ref().map(|pending| { let (source, name) = match &pending.event { crate::triggers::Event::ConditionNamed { name, .. } => ("condition", Some(name.clone())), crate::triggers::Event::Condition(_) => ("condition", None), crate::triggers::Event::Signal { name } => ("signal", Some(name.clone())), crate::triggers::Event::ExternalChannel { channel } => ("external", Some(channel.clone())), crate::triggers::Event::External => ("external", None), _ => ("event", None) }; PendingEventCheckpoint { source: source.to_owned(), name, opportunity_us: pending.opportunity_us, first_refused_us: pending.first_refused_us, attempts: pending.attempts, superseded: pending.superseded, deadline_us: pending.deadline_us, last_reason: pending.last_reason.to_owned() } }), event_offered: runtime.event_offered, event_admitted: runtime.event_admitted, event_merged: runtime.event_merged, event_dropped: runtime.event_dropped },
             recipe: slot.recipe.as_ref().map(|recipe| recipe.checkpoint_export()),
         });
     }
@@ -729,7 +757,7 @@ pub fn restore_kernel(kernel: &mut crate::Kernel, cp: &KernelCheckpoint) -> Resu
         if owed_due.is_empty() && sc.runtime.owed > 0 {
             owed_due.extend(std::iter::repeat(sc.runtime.base).take(sc.runtime.owed as usize));
         }
-        slot.runtime = crate::triggers::ConfigRuntime { base: sc.runtime.base, tick: sc.runtime.tick, matched: sc.runtime.matched, cooldown_until: sc.runtime.cooldown_until, last: sc.runtime.last, owed: sc.runtime.owed, owed_due, spent: sc.runtime.spent, opportunities: sc.runtime.opportunities, ticks_skipped: sc.runtime.ticks_skipped, ticks_coalesced: sc.runtime.ticks_coalesced, ticks_admission_refused: sc.runtime.ticks_admission_refused, pending_due: sc.runtime.pending_due, trailing_due: sc.runtime.trailing_due };
+        slot.runtime = crate::triggers::ConfigRuntime { base: sc.runtime.base, tick: sc.runtime.tick, matched: sc.runtime.matched, cooldown_until: sc.runtime.cooldown_until, last: sc.runtime.last, owed: sc.runtime.owed, owed_due, spent: sc.runtime.spent, opportunities: sc.runtime.opportunities, ticks_skipped: sc.runtime.ticks_skipped, ticks_coalesced: sc.runtime.ticks_coalesced, ticks_admission_refused: sc.runtime.ticks_admission_refused, pending_due: sc.runtime.pending_due, trailing_due: sc.runtime.trailing_due, pending_offer: None, event_offered: sc.runtime.event_offered, event_admitted: sc.runtime.event_admitted, event_merged: sc.runtime.event_merged, event_dropped: sc.runtime.event_dropped.saturating_add(u64::from(sc.runtime.pending_event.is_some())) };
         slot.last_error = None; // free-form model/provider errors never enter a checkpoint
     }
     kernel.id = cp.kernel_id;
@@ -737,11 +765,32 @@ pub fn restore_kernel(kernel: &mut crate::Kernel, cp: &KernelCheckpoint) -> Resu
     kernel.clock = cp.clock;
     kernel.slots = fresh;
     kernel.events.clear();
+    kernel.event_notices.clear();
     kernel.inflight.clear();
     let mut handles = Vec::new();
     for sc in &cp.slots {
         kernel.rebind(sc.slot);
         handles.push(HandleCheckpoint { kernel: cp.kernel_id, slot: sc.slot, generation: sc.generation });
+        if let Some(pending) = &sc.runtime.pending_event {
+            let source = match pending.source.as_str() {
+                "signal" => "signal",
+                "external" => "external",
+                _ => "condition",
+            };
+            kernel.event_notices.push_back(crate::triggers::EventNotice {
+                trigger: crate::Handle { kernel: cp.kernel_id, slot: sc.slot, generation: sc.generation },
+                at_us: cp.clock,
+                opportunity_us: pending.opportunity_us,
+                outcome: "dropped",
+                source,
+                name: pending.name.clone(),
+                reason: Some("restarted"),
+                waited_us: cp.clock.saturating_sub(pending.first_refused_us),
+                attempts: pending.attempts,
+                merged: pending.superseded,
+                merged_into: None,
+            });
+        }
     }
     Ok(handles)
 }

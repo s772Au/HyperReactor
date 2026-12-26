@@ -2381,7 +2381,7 @@ fn macro_model_step_uses_the_shared_admission_ledger_without_a_second_round_lane
     rig.register(1, Ring::Reactor, ring2);
     let mut third = model_trigger("r3", Protocol::Functions, vec![]);
     third.limits.max_fires = Some(1);
-    rig.register(2, Ring::Reactor, third);
+    let third_handle = rig.register(2, Ring::Reactor, third);
     assert_eq!(rig.host.kernel().admission_charges(), (0, 0));
     define_model_macro(&mut rig, "think", "A", 2_000);
     assert_eq!(
@@ -2431,24 +2431,33 @@ fn macro_model_step_uses_the_shared_admission_ledger_without_a_second_round_lane
     assert_eq!(rig.requests().len(), 3, "the refused third round never sent a request");
     assert_eq!(
         rig.host.kernel().admission_charges(),
-        (3, 1),
-        "three model requests charged; the third round's concurrency refusal is counted"
+        (3, 2),
+        "three model requests charged; the third round's concurrency refusal and its real release retry refused by the still-spent RPM are both counted"
     );
-    // The RPM pool is still spent for this minute; after the refund the same
-    // trigger is admitted again.
+    let ledger = rig.host.kernel().event_ledger(third_handle).expect("third event ledger");
+    assert_eq!((ledger.offered, ledger.admitted, ledger.merged, ledger.dropped, ledger.pending), (1, 0, 0, 0, 1));
+    // The RPM pool is still spent for this minute; a fresh r3 event merges the
+    // old pending offer into one latest opportunity and is refused by RPM.
     rig.fire("r3");
     rig.step();
     assert_eq!(rig.requests().len(), 3, "the third trigger is still over RPM");
-    assert_eq!(rig.host.kernel().admission_charges(), (3, 2), "the RPM refusal is counted");
+    assert_eq!(rig.host.kernel().admission_charges(), (3, 3), "the fresh event's RPM refusal is counted once");
+    let ledger = rig.host.kernel().event_ledger(third_handle).expect("third event ledger");
+    assert_eq!((ledger.offered, ledger.admitted, ledger.merged, ledger.dropped, ledger.pending), (2, 0, 1, 0, 1));
     rig.now += 60_000_001;
     rig.step();
+    // The retained opportunity starts at the real refund; its max_fires=1 is
+    // now exhausted, so the extra fresh fire below is explicitly dropped rather
+    // than starting a second round or being silently lost.
     rig.fire("r3");
     assert!(
         rig.until(|rig| rig.requests().len() == 4),
         "the deferred trigger starts after the per-minute refund: charges={:?}",
         rig.host.kernel().admission_charges()
     );
-    assert_eq!(rig.host.kernel().admission_charges(), (4, 2));
+    assert_eq!(rig.host.kernel().admission_charges(), (4, 3));
+    let ledger = rig.host.kernel().event_ledger(third_handle).expect("third event ledger");
+    assert_eq!((ledger.offered, ledger.admitted, ledger.merged, ledger.dropped, ledger.pending), (3, 1, 1, 1, 0));
     assert!(rig.transport.sink(3).send(done()));
     assert!(rig.until(|rig| rig.host.llm_rounds().is_empty()), "third round settles");
 }
