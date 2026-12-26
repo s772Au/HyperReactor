@@ -1069,8 +1069,8 @@ pub struct PreRoll {
     /// Every stored frame, shared. The timeline owns a copy; programs and
     /// encoder jobs only clone the pointer.
     shared: HashMap<u64, Arc<StoredFrame>>,
-    /// The newest frame, shared with program threads. Published once per
-    /// frame, never copied per step.
+    /// Newest ordinary capture eligible for the program publisher. Watcher
+    /// samples share the timeline but never enter this slot.
     latest: Option<Arc<StoredFrame>>,
     /// The id of the frame the host last published to program threads.
     published: Option<u64>,
@@ -2604,7 +2604,15 @@ impl PreRoll {
         match self.timeline.push(frame) {
             timeline::PushOutcome::Stored { evicted } => {
                 self.shared.insert(id, shared.clone());
-                self.latest = Some(shared);
+                // Replies can arrive out of order. Keep the same ordering as
+                // the timeline, restricted to ordinary captures.
+                if self.latest.as_ref().is_none_or(|latest| {
+                    (captured, id) > (latest.captured_us, latest.id)
+                        || evicted.contains(&latest.id)
+                        || !self.shared.contains_key(&latest.id)
+                }) {
+                    self.latest = Some(shared);
+                }
                 match &report {
                     Some(report) => {
                         self.reported.insert(id, *report);
@@ -2782,19 +2790,15 @@ impl PreRoll {
         .unwrap_or_else(|| Roi::new(i32::MIN, i32::MIN, 1, 1).expect("1x1"))
     }
 
-    /// Publish the newest stored frame to program threads. The frame was
-    /// shared when it arrived; publishing is a pointer copy, and it happens
-    /// only when the newest frame changed.
+    /// Publish only ordinary captures. The newest timeline entry can be a
+    /// private change sample, including when the watcher has no subscribers left.
     pub fn publish_latest(&mut self, _host: &Host) {
-        let newest = self.timeline.frames().last().map(|frame| frame.id);
-        if newest.is_none() || self.published == newest {
+        let Some(frame) = &self.latest else { return; };
+        if self.published == Some(frame.id) || !self.shared.contains_key(&frame.id) {
             return;
         }
-        if let Some(frame) = newest.and_then(|id| self.shared.get(&id).cloned()) {
-            self.published = Some(frame.id);
-            self.latest = Some(frame.clone());
-            self.frames.publish(frame);
-        }
+        self.published = Some(frame.id);
+        self.frames.publish(frame.clone());
     }
 
     /// The prepared block of one trigger, version, deadline and feed. A block

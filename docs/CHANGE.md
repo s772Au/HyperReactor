@@ -124,6 +124,26 @@ frame_seq, config_version and current_version. It starts no round and charges no
 all revision changes, including edits outside the detector. A new observation under the current
 revision can still fire. Coalescing within the queue continues to keep only the newest decision.
 
+### Reading the triggering sample in a local program
+
+A trusted `Body::Thread` entry can call `ProgramCtx::change_frame()` to inspect the exact RGBA
+sample behind the directed decision. Match its `sequence` to `frame_seq` on the observation.
+The Host binds a weak reference at observation time. Queuing a decision or a round does not
+keep the pixel buffer alive. If the sample is gone, the method returns `None`. An entry can
+skip that observation or signal that it needs a fresh one.
+
+Each read requires the active invocation, live RUN, VIEW and CAPTURE rights, the original
+configuration revision and scene generation, and an unexpired Trigger. The feed must use
+device scale, a latest window and a format list including raw. The sample must match the
+physical region exactly, fit both byte limits, and be fresh under the window and Trigger
+validity limits. The method returns `None` if any check fails. A caller that already holds an
+Arc keeps those bytes after revocation. Sending a signal with the sequence grants no access.
+
+Ordinary captures continue to supply `latest_frame()`. Watcher samples remain in the
+bounded media timeline and never replace the program publisher. A program that needs
+the triggering pixels should use `change_frame()`. Delegated call frames still use
+`received_frame()`. Managed workers have no new interface.
+
 ### Permissions, lifecycle and anchors
 
 - A watcher subscriber exists only while its Trigger is live, not stopped, status is Running/PendingGrace/

@@ -606,13 +606,21 @@ fn deferred_change_stays_with_its_revision_while_an_ordered_peer_keeps_running()
     let peer_runs = Arc::new(AtomicUsize::new(0));
     let gate = release.clone();
     let runs = peer_runs.clone();
+    let samples = Arc::new(Mutex::new(Vec::new()));
+    let seen = samples.clone();
     let programs = registry_for_test(Body::Thread(Arc::new(move |ctx: &mut ProgramCtx| {
         if ctx.source().slot() == 1 {
+            if ctx.change_frame().is_some() {
+                return Err("signal transferred a private frame".to_owned());
+            }
             if runs.fetch_add(1, Ordering::SeqCst) < 2 {
                 return Ok(());
             }
         } else {
-            ctx.signal("observed", json!({})).map_err(|error| format!("{error:?}"))?;
+            let frame = ctx.change_frame().ok_or("missing change sample")?;
+            seen.lock().unwrap().push((frame.sequence, frame.pixels[(8 * 64 + 8) * 4]));
+            ctx.signal("observed", json!({"sequence": frame.sequence}))
+                .map_err(|error| format!("{error:?}"))?;
         }
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
         while !ctx.cancelled() && !gate.swap(false, Ordering::SeqCst)
@@ -666,6 +674,12 @@ fn deferred_change_stays_with_its_revision_while_an_ordered_peer_keeps_running()
     world.advance_ms(500);
     assert_eq!(world.host.kernel().state(source).unwrap().fires(), 2);
     assert_eq!(world.changes().last().unwrap()["config_version"], 2);
+    let changes = world.changes();
+    assert_eq!(*samples.lock().unwrap(), [
+        (changes[0]["frame_seq"].as_u64().unwrap(), 240),
+        (changes[2]["frame_seq"].as_u64().unwrap(), 20),
+    ]);
+    assert!(world.host.frames().latest().is_none());
     assert_eq!(peer_runs.load(Ordering::SeqCst), 2);
     assert!(world.host.kernel_mut().revoke(None, source, Rights::RUN, |_, _, _| true));
     world.advance_ms(300);
@@ -690,6 +704,124 @@ fn deferred_change_stays_with_its_revision_while_an_ordered_peer_keeps_running()
     assert!(!world.host.programs_busy());
     assert!(world.host.rounds().is_empty());
     assert!(world.transport.requests().is_empty());
+}
+
+#[test]
+fn change_frame_rechecks_the_same_sample_on_every_read() {
+    use hyperreactor_kernel::contract::ConfigVersion;
+
+    for case in ["live", "view", "capture", "age", "revision", "scene"] {
+        let blank = vec![0u8; 32 * 24 * 4];
+        let changed = vec![255u8; 32 * 24 * 4];
+        let mut replies = vec![reply_dims(&blank, 32, 24); 3];
+        replies.extend(vec![reply_dims(&changed, 32, 24); 50]);
+        let reads = Arc::new(Mutex::new(Vec::new()));
+        let observed = reads.clone();
+        let resume = Arc::new(AtomicBool::new(false));
+        let gate = resume.clone();
+        let registry = registry_for_test(Body::Thread(Arc::new(move |ctx: &mut ProgramCtx| {
+            let first = ctx.change_frame().ok_or("missing first sample")?;
+            observed.lock().unwrap().push(Some(first.clone()));
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            while !gate.load(Ordering::SeqCst) && !ctx.cancelled() {
+                if std::time::Instant::now() >= deadline {
+                    return Err("worker was never released".to_owned());
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            let second = ctx.change_frame();
+            observed.lock().unwrap().push(second);
+            Ok(())
+        })));
+        let mut world = World::with_programs(replies, registry);
+        let mut cfg = program_config(1, NoiseFilter::Standard);
+        cfg.capture.feeds[0].roi = Some(hyperreactor_kernel::contract::config::Roi {
+            x: 8, y: 4, w: 32, h: 24,
+        });
+        let source = world.register(cfg);
+        for _ in 0..150 {
+            world.steps(1);
+            if !reads.lock().unwrap().is_empty() { break; }
+        }
+        let first = reads.lock().unwrap().first().cloned().flatten().expect("first read");
+        assert_eq!(first.geometry.desktop(0, 0), Some((8, 4)));
+        assert_eq!(first.pixels, changed);
+        assert_eq!(first.sequence, world.changes()[0]["frame_seq"].as_u64().unwrap());
+
+        // Later captures must neither replace the sample nor extend its age.
+        world.advance_ms(150);
+        match case {
+            "live" => {}
+            "view" | "capture" => {
+                let right = if case == "view" { Rights::VIEW } else { Rights::CAPTURE };
+                assert!(world.host.kernel_mut().revoke(None, source, right, |_, _, _| true));
+            }
+            "age" => world.advance_ms(1_000),
+            "revision" => {
+                let mut next = (**world.host.kernel().config(source).unwrap()).clone();
+                next.source.frame_change.as_mut().unwrap().settle_ms = 200;
+                world.host.kernel_mut().replace_config(
+                    source, Arc::new(next), ConfigVersion::new(2).unwrap(), world.clock.now(),
+                ).unwrap();
+            }
+            "scene" => {
+                world.device.push(DeviceMessage::Event(adapter::Event {
+                    kind: adapter::EventKind::Scene, epoch: Some(2), revision: Some(2),
+                    data: json!({"type": "event", "kind": "scene"}),
+                }));
+                world.steps(3);
+                assert_ne!(world.host.scene().epoch, first.scene);
+            }
+            _ => unreachable!(),
+        }
+        resume.store(true, Ordering::SeqCst);
+        for _ in 0..100 {
+            world.steps(1);
+            if reads.lock().unwrap().len() >= 2 { break; }
+        }
+        let second = reads.lock().unwrap().get(1).cloned().expect("second read completed");
+        if case == "live" {
+            assert!(Arc::ptr_eq(&first, &second.unwrap()));
+        } else {
+            assert!(second.is_none(), "stale read after {case}");
+        }
+        assert!(world.host.frames().latest().is_none());
+        world.host.shutdown();
+    }
+}
+
+#[test]
+fn change_frame_respects_feed_format_and_byte_limits_without_replacing_the_publisher() {
+    use hyperreactor_kernel::{media::frame::StoredFrame, roi::Roi};
+
+    for case in ["format", "feed bytes", "round bytes"] {
+        let observed = Arc::new(Mutex::new(Vec::new()));
+        let reads = observed.clone();
+        let registry = registry_for_test(Body::Thread(Arc::new(move |ctx: &mut ProgramCtx| {
+            let sample = ctx.change_frame();
+            reads.lock().unwrap().push(sample.is_some());
+            Ok(())
+        })));
+        let mut replies = vec![reply(&canvas()); 3];
+        replies.extend(vec![reply(&paint(canvas(), 8, 8, 12, 12, [240, 20, 20, 255])); 30]);
+        let mut world = World::with_programs(replies, registry);
+        let published = Arc::new(StoredFrame {
+            id: 4, width: 64, height: 48, encoded: false, captured_us: NOW, sequence: 4,
+            scene: 1, geometry: Roi::new(0, 0, 64, 48).unwrap(), pixels: canvas(),
+        });
+        world.host.frames().publish(published.clone());
+        let mut cfg = program_config(1, NoiseFilter::Standard);
+        match case {
+            "format" => cfg.capture.feeds[0].formats = vec!["flow".to_owned()],
+            "feed bytes" => cfg.capture.feeds[0].max_bytes = (64 * 48 * 4) - 1,
+            "round bytes" => cfg.capture.budget.max_bytes = Some((64 * 48 * 4) - 1),
+            _ => unreachable!(),
+        }
+        world.register(cfg);
+        world.advance_ms(900);
+        assert_eq!(*observed.lock().unwrap(), [false], "{case}");
+        assert!(Arc::ptr_eq(&published, &world.host.frames().latest().unwrap()));
+    }
 }
 
 #[test]
