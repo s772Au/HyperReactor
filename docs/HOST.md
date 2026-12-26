@@ -176,7 +176,7 @@ Preparing → Executing → Draining → Committing → Finished
 | 运行器 | 说明 |
 |---|---|
 | `InProcRunner` | 进程内可信程序。每个调用独占一条常驻池的长线程（见下），线程与宿主之间只有两条通道：请求（效果、信号、调用、回复、文本、续订、读帧、结束）与响应。它从不阻塞宿主线程。 |
-| `ManagedRunner`（`#[cfg(windows)]`） | 托管程序（`managed::Deployer`）。部署器自己持有 `Turn`：`next` 出队并发给工作进程。**`ManagedRunner::poll` 只出队、不再 `pump`**：报告由拥有部署器的一方每步泵一次并自己结算（`hr-host` 的 `ManagedHost` 就是这样做的），同一步内完成的调用不会被别人取走。独占轮次的 `bind_exclusive` 重复绑定（同一 Trigger 既有所有者）得到的 `AlreadyExists` 被忽略；其他绑定错误会 `cancel` 该调用并发 `ProgramCancelled`（`exclusive instance unavailable: …`），不静默启动。 |
+| `ManagedRunner`（`#[cfg(windows)]`） | 托管程序（`managed::Deployer`）。部署器自己持有 `Turn`：`next` 出队并发给工作进程。**`ManagedRunner::poll` 只出队、不再 `pump`**：报告由拥有部署器的一方每步泵一次并自己结算（`hr-host` 的 `ManagedHost` 就是这样做的），同一步内完成的调用不会被别人取走。部署器按出队轮次的配置快照检查独占绑定，在复制 ROI 句柄和发送请求前完成。相同所有者可重复调用。绑定失败时按程序和队列事件定位原轮次，发 `ProgramCancelled` 和 `RoundAborted`，不分配调用号，也不发 `ProgramStarted`。 |
 
 **线程体跑在常驻池上。** `InProcRunner` 在 `Host::new` 时建一个 `kernel/src/pool.rs` 的 `Pool`（契约见 `docs/POOL.md`），程序体走长道 `spawn_long`：一条长线程在第一次需要时创建，之后常驻，调用之间复用；一个运行中的调用仍然独占一条线程，语义与“每个调用一条新线程”相同，只是线程不再随调用创建与销毁。池的上限是 `programs.pool_long_workers`（默认 64），达到上限时提交被拒，轮次以 `no program thread: …` 明确失败并把 `Turn` 交回内核（`kernel.fail`）——不排队重试。`advance()` 每步 `poll` 一次票，四种终态（`Finished` / `Panicked` / `Cancelled` / 票已退休）都算“线程体已离开”：`Panicked` 的调用按失败结束轮次，`Cancelled`（排队中被取消、从未运行）按取消结束，都不会留在 `running` 里。池令牌跟随轮次的取消；超时与 `cancel_all` 显式置位。宿主销毁时 `pool.cancel_all()` 后 `pool.shutdown()`（有界等待，不理令牌的任务体被留下并报告）。`Host::program_pool_metrics()` 给出池的计数。
 

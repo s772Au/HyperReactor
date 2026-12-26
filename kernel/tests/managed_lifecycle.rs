@@ -1168,6 +1168,90 @@ fn a_periodic_trigger_completes_repeated_exclusive_calls_on_the_same_dedicated_b
 
 #[cfg(windows)]
 #[test]
+fn configured_exclusive_calls_bind_before_dispatch_or_leave_the_shared_worker_untouched() {
+    use hyperreactor_kernel::{
+        Ring,
+        contract::{ConfigVersion, TriggerConfig, config::{ProgramRef, RenewMode, RpmClass, SourceKind, TargetKind}},
+        entries::{Access, Entry},
+    };
+
+    for (shared, parked) in [(true, true), (true, false), (false, false)] {
+        let dir = root("configured-exclusive");
+        let mut rig = Rig::new(&dir, DeployPolicy::default());
+        let id = rig.deploy(THRESHOLD, "rust", 2);
+        rig.d.switch(&mut rig.k, id).unwrap();
+        let rights = limits(1).rights;
+        rig.k.export(id.0, "run", Entry {
+            access: Access::Concurrent(1.try_into().unwrap()),
+            default: Policy::Ordered,
+            rights,
+        }).unwrap();
+        let mut config = TriggerConfig::default();
+        config.target.kind = TargetKind::Program;
+        config.target.program = Some(ProgramRef { id: id.0, version: None, function: "run".into() });
+        config.target.exclusive_instance = true;
+        config.source.kind = SourceKind::Periodic;
+        config.source.first_ms = Some(0);
+        config.source.period_ms = Some(1_000);
+        config.limits.expires_at_us = Some(60_000_000);
+        config.limits.budget.rpm_class = RpmClass::Shared;
+        config.lifecycle.renew_mode = RenewMode::Auto;
+        let owner = rig.k.register_config(1, Ring::Reactor, rights, config.clone().into(), 0).unwrap();
+        let mut prior = None;
+        let other = shared.then(|| {
+            config.target.exclusive_instance = false;
+            if !parked {
+                return rig.k.register_config(2, Ring::Reactor, rights, config.into(), 0).unwrap();
+            }
+            // A target change may already have passed admission, but cannot
+            // take effect while a turn for the previous target is still live.
+            assert!(rig.k.install_program(42, limits(1)));
+            rig.k.export(42, "run", Entry { access: Access::Exclusive, default: Policy::Ordered, rights }).unwrap();
+            let mut before = config.clone();
+            before.target.program.as_mut().unwrap().id = 42;
+            let h = rig.k.register_config(2, Ring::Reactor, rights, before.into(), 0).unwrap();
+            prior = rig.k.trigger(h, Event::Timer, 0, || unreachable!());
+            assert!(prior.is_some());
+            rig.k.replace_config(h, config.into(), ConfigVersion::new(2).unwrap(), 0).unwrap();
+            assert_eq!(rig.k.config(h).unwrap().target.program.as_ref().unwrap().id, 42);
+            h
+        });
+        for (event, source) in [(1, owner), (2, other.unwrap_or(owner))] {
+            let now = (event - 1) * 1_000_000;
+            let turn = rig.k.trigger(source, Event::Timer, now, || unreachable!()).unwrap();
+            rig.k.enqueue_program(Invocation { turn, event }).unwrap();
+            let mut dropped = Vec::new();
+            let call = rig.d.next_with(&mut rig.k, now, |e| dropped.push(e), |_, _| b"200".to_vec());
+            if shared && event == 1 {
+                assert_eq!(call, None, "an exclusive call must never enter the shared worker queue");
+                assert_eq!(dropped, [event]);
+                assert_eq!(rig.d.last_event(), None);
+                assert_eq!(rig.d.status(id).unwrap().inflight, 0);
+                assert!(rig.k.revoke(None, owner, Rights::RUN, |_, _, _| true));
+                if let Some(turn) = prior.take() {
+                    rig.k.finish(turn, Decision::Renew);
+                    assert_eq!(rig.k.config(other.unwrap()).unwrap().target.program.as_ref().unwrap().id, id.0);
+                }
+                continue;
+            }
+            assert!(dropped.is_empty());
+            let call = call.unwrap();
+            rig.pump_until(|reports| reports.iter().any(|r|
+                matches!(r, Report::Completed { call: c, .. } if *c == call)));
+        }
+        if !shared {
+            assert!(rig.k.revoke(None, owner, Rights::RUN, |_, _, _| true));
+            rig.pump_until(|reports| reports.iter().any(|r|
+                matches!(r, Report::Terminated { id: v, exit_code: Some(_) } if *v == id)));
+            assert_eq!(rig.d.active(), None);
+        }
+        drop(rig);
+        cleanup(&dir);
+    }
+}
+
+#[cfg(windows)]
+#[test]
 fn a_trigger_sharing_the_version_is_not_terminated_for_another_callers_revocation() {
     // Two Triggers on the same revision: neither may bind an exclusive
     // instance, so a revocation cannot kill the shared worker of the other.

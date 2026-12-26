@@ -186,6 +186,15 @@ impl Kernel {
             .get(&id)
             .ok_or(io::ErrorKind::NotFound)?
             .dedicated;
+        // A parked target change already passed admission. It installs when
+        // the old turn drains, without another dedicated-program check.
+        if self.slots.iter().enumerate().any(|(i, s)| {
+            i != h.slot && (s.bound_to(id) || s.pending.as_ref().is_some_and(|(next, _)| {
+                next.target.program.as_ref().is_some_and(|p| p.id == id)
+            }))
+        }) {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
         if dedicated {
             // The revision already belongs to the Trigger that made the first
             // binding. Every later call of that same live slot is benign: the
@@ -196,12 +205,7 @@ impl Kernel {
             let same_owner = self.lookup(h).is_some_and(|s| {
                 s.stop.is_some() && s.bound_to(id) && s.rights.contains(crate::Rights::RUN)
             });
-            let other_slot_bound = self
-                .slots
-                .iter()
-                .enumerate()
-                .any(|(i, s)| i != h.slot && s.bound_to(id));
-            if same_owner && !other_slot_bound {
+            if same_owner {
                 return Err(io::ErrorKind::AlreadyExists.into());
             }
             // A different Trigger, another slot's binding, a re-registered
@@ -215,13 +219,7 @@ impl Kernel {
         let sole_caller = self.lookup(h).is_some_and(|s| {
             s.stop.is_none() && s.bound_to(id) && s.rights.contains(crate::Rights::RUN)
         });
-        if !sole_caller
-            || self
-                .slots
-                .iter()
-                .enumerate()
-                .any(|(i, s)| i != h.slot && s.bound_to(id))
-        {
+        if !sole_caller {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
         let stop = worker.stop_handle()?;
@@ -2188,10 +2186,10 @@ impl Deployer {
         &mut self,
         k: &mut Kernel,
         now: u64,
-        cancelled: impl FnMut(u64),
+        mut cancelled: impl FnMut(u64),
         encode: impl Fn(&Turn, u64) -> Vec<u8>,
     ) -> Option<CallId> {
-        self.next_inner(k, now, cancelled, encode, None)
+        self.next_inner(k, now, |_, event, _| cancelled(event), encode, None)
     }
 
     /// Take the latest scene-matched frame at resource dequeue, only when
@@ -2200,23 +2198,31 @@ impl Deployer {
         &mut self,
         host: &mut crate::host::Host,
         now: u64,
-        cancelled: impl FnMut(u64),
+        mut cancelled: impl FnMut(u64),
     ) -> Option<CallId> {
-        if self.roi_inputs.is_empty() {
-            return self.next(host.kernel_mut(), now, cancelled);
-        }
-        let frames = host.frames().clone();
-        let scene = host.scene().epoch;
+        self.next_from_host_checked(host, now, |_, event, _| cancelled(event))
+    }
+
+    /// Like [`Self::next_from_host`], also report the binding error when an
+    /// exclusive invocation is refused before dispatch. The version and event
+    /// identify its queued round even when no call id was allocated.
+    pub fn next_from_host_checked(
+        &mut self,
+        host: &mut crate::host::Host,
+        now: u64,
+        cancelled: impl FnMut(SubmissionId, u64, Option<io::Error>),
+    ) -> Option<CallId> {
+        let input = (!self.roi_inputs.is_empty()).then(|| (host.frames().clone(), host.scene().epoch));
         self.next_inner(host.kernel_mut(), now, cancelled, |turn, event| {
             turn.arguments().map_or_else(|| event.to_string(), |value| value.to_string()).into_bytes()
-        }, Some((&frames, scene)))
+        }, input.as_ref().map(|(frames, scene)| (frames.as_ref(), *scene)))
     }
 
     fn next_inner(
         &mut self,
         k: &mut Kernel,
         now: u64,
-        mut cancelled: impl FnMut(u64),
+        mut cancelled: impl FnMut(SubmissionId, u64, Option<io::Error>),
         encode: impl Fn(&Turn, u64) -> Vec<u8>,
         input: Option<(&crate::host::program::FrameStore, u64)>,
     ) -> Option<CallId> {
@@ -2244,7 +2250,7 @@ impl Deployer {
             {
                 continue;
             }
-            let Some(mut item) = k.next_program(id.0, now, &mut cancelled) else {
+            let Some(mut item) = k.next_program(id.0, now, |event| cancelled(id, event, None)) else {
                 if v.phase == Phase::Draining && !has_live_calls(v) {
                     v.phase = Phase::Ready;
                 }
@@ -2258,7 +2264,7 @@ impl Deployer {
                     target => {
                         let Some(name) = k.entry_name(target) else {
                             k.fail(item.turn);
-                            cancelled(item.event);
+                            cancelled(id, item.event, None);
                             continue;
                         };
                         Some(name.to_owned())
@@ -2289,8 +2295,23 @@ impl Deployer {
                 }).is_none()
             {
                 k.fail(item.turn);
-                cancelled(item.event);
+                cancelled(id, item.event, None);
                 continue;
+            }
+            // The turn snapshot follows lane reordering, retries and adoption.
+            // Bind before duplicating any handle or queueing worker input.
+            if v.dedicated || item.turn.config().is_some_and(|c| c.target.exclusive_instance) {
+                let binding = v.worker.as_ref()
+                    .ok_or_else(|| io::Error::from(io::ErrorKind::NotConnected))
+                    .and_then(|worker| k.bind_exclusive(&item.turn, worker));
+                if let Err(error) = binding
+                    && error.kind() != io::ErrorKind::AlreadyExists
+                {
+                    k.fail(item.turn);
+                    cancelled(id, item.event, Some(error));
+                    continue;
+                }
+                v.dedicated = true;
             }
             let mut roi = Vec::new();
             if item.turn.has_frame_argument() {
@@ -2310,7 +2331,7 @@ impl Deployer {
                         });
                 if !granted {
                     k.fail(item.turn);
-                    cancelled(item.event);
+                    cancelled(id, item.event, None);
                     if !roi.is_empty() {
                         // Partial delivery left handles in the target process.
                         self.stop(k, id);
