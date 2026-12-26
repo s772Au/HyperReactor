@@ -257,6 +257,22 @@ fn denied_events(host: &Host) -> Vec<hyperreactor_kernel::obs::ObsEvent> {
         .collect()
 }
 
+fn wait_events(host: &Host) -> Vec<hyperreactor_kernel::obs::ObsEvent> {
+    host.bus()
+        .snapshot(0)
+        .into_iter()
+        .filter(|event| event.kind == EventKind::AdmissionWait)
+        .collect()
+}
+
+fn event_receipts(host: &Host) -> Vec<hyperreactor_kernel::obs::ObsEvent> {
+    host.bus()
+        .snapshot(0)
+        .into_iter()
+        .filter(|event| event.kind.as_str() == "trigger.event")
+        .collect()
+}
+
 fn pump_rounds_empty(host: &mut Host, now: &mut u64) {
     for _ in 0..4000 {
         host.step(*now);
@@ -374,13 +390,41 @@ fn unrelated_hot_edits_preserve_the_raise_until_and_cannot_readmit_an_expired_ex
     assert_eq!(host.kernel().admission_charges(), (3, 2));
     assert_eq!(host.kernel().active_burst(), None);
 
-    let denied = denied_events(&host);
-    assert_eq!(denied.len(), 2, "one expiry refusal and one post-refund refusal: {denied:?}");
-    for event in &denied {
+    assert!(
+        denied_events(&host).is_empty(),
+        "neither the expired-raise refusal nor the post-refund refusal is a permanent denial"
+    );
+    let waits = wait_events(&host);
+    assert_eq!(
+        waits.len(),
+        2,
+        "one expiry refusal wait and one post-refund refusal wait: {waits:?}"
+    );
+    for (event, at) in waits.iter().zip([original_deadline, extra_refund]) {
         assert_eq!(event.trigger, Some(owner));
         assert_eq!(event.data["reason"], json!("burst does not apply"));
-        assert_eq!(event.data["wait"], json!(false));
+        assert_eq!(event.data["wait"], json!(true));
+        assert_eq!(event.at_us, at);
     }
+    // The first pending offer was not left alive across the t0+58s edits: the
+    // edit dropped it once with a visible trigger.event receipt, never fired
+    // it, and only the second post-refund refusal remains pending.
+    let receipts = event_receipts(&host);
+    assert_eq!(receipts.len(), 1, "one explicit drop receipt: {receipts:?}");
+    assert_eq!(receipts[0].trigger, Some(owner));
+    assert_eq!(receipts[0].data["outcome"], json!("dropped"));
+    assert_eq!(receipts[0].data["reason"], json!("config_changed"));
+    assert_eq!(receipts[0].data["source"], json!("external"));
+    assert_eq!(receipts[0].data["opportunity_us"], json!(original_deadline));
+    assert_eq!(receipts[0].data["at_us"], json!(after_expiry));
+    let ledger = host.kernel().event_ledger(owner).expect("event ledger");
+    assert_eq!(
+        (ledger.offered, ledger.admitted, ledger.merged, ledger.dropped, ledger.pending),
+        (5, 3, 0, 1, 1),
+        "three admitted, one edited-away drop, one latest pending; no silent loss or double fire"
+    );
+    assert_eq!(ledger.pending_since_us, Some(extra_refund));
+    assert!(host.kernel().has_pending_event(owner));
     host.shutdown();
 }
 
@@ -462,11 +506,27 @@ fn explicit_burst_ttl_edits_use_the_original_anchor_and_expired_shortenings_are_
     assert_eq!(transport.streams(), 1);
     assert_eq!(host.kernel().admission_charges(), (1, 1));
     assert_eq!(host.kernel().active_burst(), None);
+    assert!(
+        denied_events(&host).is_empty(),
+        "the withdrawn grant refusal is a pending wait, not a permanent denial"
+    );
+    let waits = wait_events(&host);
+    assert_eq!(waits.len(), 1, "one truthful wait: {waits:?}");
+    assert_eq!(waits[0].trigger, Some(owner));
     assert_eq!(
-        denied_events(&host).last().unwrap().data["reason"],
+        waits[0].data["reason"],
         json!("per-minute quota spent"),
         "the withdrawn grant no longer exists to produce a burst refusal"
     );
+    assert_eq!(waits[0].data["wait"], json!(true));
+    assert_eq!(waits[0].at_us, shorten_at);
+    let ledger = host.kernel().event_ledger(owner).expect("event ledger");
+    assert_eq!(
+        (ledger.offered, ledger.admitted, ledger.merged, ledger.dropped, ledger.pending),
+        (2, 1, 0, 0, 1),
+        "the refusal retains exactly one latest opportunity"
+    );
+    assert_eq!(ledger.pending_since_us, Some(shorten_at));
 
     // An explicit TTL extension after the past shortening still uses the
     // original anchor t0: until = t0+60s, NOT t0+30s+60s.
@@ -474,6 +534,21 @@ fn explicit_burst_ttl_edits_use_the_original_anchor_and_expired_shortenings_are_
     replace_and_drain(&mut host, owner, rearm_at, 4, |c| {
         c.limits.budget.burst_ttl_ms = Some(60_000);
     });
+    let receipts = event_receipts(&host);
+    assert_eq!(receipts.len(), 1, "the edit drops the old pending offer with its own receipt: {receipts:?}");
+    assert_eq!(receipts[0].trigger, Some(owner));
+    assert_eq!(receipts[0].data["outcome"], json!("dropped"));
+    assert_eq!(receipts[0].data["reason"], json!("config_changed"));
+    assert_eq!(receipts[0].data["source"], json!("external"));
+    assert_eq!(receipts[0].data["opportunity_us"], json!(shorten_at));
+    assert_eq!(receipts[0].data["at_us"], json!(rearm_at));
+    let ledger = host.kernel().event_ledger(owner).expect("event ledger");
+    assert_eq!(
+        (ledger.offered, ledger.admitted, ledger.merged, ledger.dropped, ledger.pending),
+        (2, 1, 0, 1, 0),
+        "the old opportunity is visibly dropped and cannot cross the edit"
+    );
+    assert!(!host.kernel().has_pending_event(owner));
     let rearmed = anchor + 60_000_000;
     assert_eq!(host.kernel().active_burst(), Some((owner, 1, rearmed)));
     assert_ne!(host.kernel().active_burst(), Some((owner, 1, rearm_at + 60_000_000)));
@@ -702,10 +777,24 @@ fn unrelated_edits_without_a_raise_do_not_create_one() {
     );
     assert_eq!(transport.streams(), 1);
     assert_eq!(host.kernel().admission_charges(), (1, 1));
-    let denied = denied_events(&host);
-    assert_eq!(denied.len(), 1, "{denied:?}");
-    assert_eq!(denied[0].trigger, Some(owner));
-    assert_eq!(denied[0].data["reason"], json!("per-minute quota spent"));
+    assert!(
+        denied_events(&host).is_empty(),
+        "a temporarily refused broadcast event is pending, not permanently denied"
+    );
+    let waits = wait_events(&host);
+    assert_eq!(waits.len(), 1, "one truthful wait: {waits:?}");
+    assert_eq!(waits[0].trigger, Some(owner));
+    assert_eq!(waits[0].data["reason"], json!("per-minute quota spent"));
+    assert_eq!(waits[0].data["wait"], json!(true));
+    assert_eq!(waits[0].at_us, NOW + 2 * SECOND);
+    let ledger = host.kernel().event_ledger(owner).expect("event ledger");
+    assert_eq!(
+        (ledger.offered, ledger.admitted, ledger.merged, ledger.dropped, ledger.pending),
+        (2, 1, 0, 0, 1),
+        "one pending offer, no denial or hidden replay"
+    );
+    assert_eq!(ledger.pending_since_us, Some(NOW + 2 * SECOND));
+    assert!(host.kernel().has_pending_event(owner));
     host.shutdown();
 }
 

@@ -209,6 +209,15 @@ pub(crate) struct ConfigRuntime {
     pub(crate) pending_due: Option<u64>,
     /// One coalesced latest tick waiting for its slot/dependency to clear.
     pub(crate) trailing_due: Option<u64>,
+    /// The one bounded latest-wins offer for a broadcast Condition/Signal/
+    /// External opportunity temporarily blocked by this Trigger's cap or the
+    /// shared admission. Never persisted or restored (restart drops it).
+    pub(crate) pending_offer: Option<PendingOffer>,
+    /// Event-source opportunity ledger (separate from the Periodic tick ledger).
+    pub(crate) event_offered: u64,
+    pub(crate) event_admitted: u64,
+    pub(crate) event_merged: u64,
+    pub(crate) event_dropped: u64,
 }
 
 /// Observable accounting of one Trigger's periodic opportunities. Every tick
@@ -248,6 +257,251 @@ impl TickEvent {
             "merged_into": self.merged_into,
         })
     }
+}
+
+
+/// Maximum time a blocked broadcast event opportunity may wait before it is
+/// dropped with a visible receipt. One RPM window; validity, when declared,
+/// still applies from its original arrival. Not configurable in phase 1.
+pub const EVENT_PENDING_MAX_US: u64 = 60_000_000;
+
+/// A bounded, coalesced, latest-wins opportunity for a Condition/Signal/
+/// External Trigger. It never carries a sender or an authorization token, and
+/// it is deliberately absent from the checkpoint (a restart drops it).
+#[derive(Clone)]
+pub(crate) struct PendingOffer {
+    pub(crate) event: Event,
+    pub(crate) payload: Option<Value>,
+    pub(crate) opportunity_us: u64,
+    pub(crate) first_refused_us: u64,
+    pub(crate) attempts: u32,
+    pub(crate) last_reason: &'static str,
+    pub(crate) version: u64,
+    pub(crate) deadline_us: u64,
+    /// Older offers merged into this one while it waited.
+    pub(crate) superseded: u32,
+}
+
+/// Observable accounting of one Trigger's broadcast event opportunities.
+/// Conservation: offered == admitted + merged + dropped + pending.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct EventLedger {
+    pub offered: u64,
+    pub admitted: u64,
+    pub merged: u64,
+    pub dropped: u64,
+    pub pending: u32,
+    pub pending_since_us: Option<u64>,
+    pub pending_superseded: u32,
+}
+
+/// Additive `trigger.event` observation for merge/drop receipts (never for a
+/// started round; a started round is already covered by trigger.fired and
+/// round.timeline without a fake round.aborted).
+#[derive(Debug, Clone, PartialEq)]
+pub struct EventNotice {
+    pub trigger: Handle,
+    pub at_us: u64,
+    pub opportunity_us: u64,
+    pub outcome: &'static str,
+    pub source: &'static str,
+    pub name: Option<String>,
+    pub reason: Option<&'static str>,
+    pub waited_us: u64,
+    pub attempts: u32,
+    pub merged: u32,
+    pub merged_into: Option<u64>,
+}
+
+impl EventNotice {
+    pub fn to_json(&self) -> Value {
+        serde_json::json!({
+            "outcome": self.outcome,
+            "source": self.source,
+            "name": self.name,
+            "reason": self.reason,
+            "opportunity_us": self.opportunity_us,
+            "at_us": self.at_us,
+            "waited_us": self.waited_us,
+            "attempts": self.attempts,
+            "merged": self.merged,
+            "merged_into": self.merged_into,
+        })
+    }
+}
+
+/// One sender-signal attempt against one subscribed/directed Handle. Sender
+/// paths are not retained as pending in phase 1, so `pending` is explicit 0;
+/// `unknown` is used when the kernel cannot attribute a not-started attempt to
+/// a precise gate. No attempt is ever folded into "no subscriber".
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SignalAttempt {
+    pub handle: Handle,
+    pub admitted: bool,
+    pub pending: bool,
+    pub unknown: bool,
+    pub reason: Option<String>,
+}
+
+impl SignalAttempt {
+    pub fn admitted(handle: Handle) -> Self {
+        Self { handle, admitted: true, pending: false, unknown: false, reason: None }
+    }
+    pub fn refused(handle: Handle, reason: impl Into<String>) -> Self {
+        let reason = reason.into();
+        let unknown = reason == "unknown";
+        Self { handle, admitted: false, pending: false, unknown, reason: Some(reason) }
+    }
+}
+
+/// Truthful sender-signal outcome. `turns` keeps the existing success API; the
+/// per-attempt reasons and counts distinguish no subscriber (attempts empty)
+/// from all/partial refused (non-empty attempts with admitted/refused counts).
+#[derive(Debug, Default)]
+pub struct SignalReport {
+    pub turns: Vec<Turn>,
+    pub attempts: Vec<SignalAttempt>,
+}
+
+impl SignalReport {
+    pub fn admitted(&self) -> usize { self.attempts.iter().filter(|a| a.admitted).count() }
+    pub fn refused(&self) -> usize { self.attempts.iter().filter(|a| !a.admitted && !a.pending && !a.unknown).count() }
+    pub fn pending(&self) -> usize { self.attempts.iter().filter(|a| a.pending).count() }
+    pub fn unknown(&self) -> usize { self.attempts.iter().filter(|a| a.unknown).count() }
+    pub fn attempts(&self) -> usize { self.attempts.len() }
+    pub fn no_subscribers(&self) -> bool { self.attempts.is_empty() }
+    /// Machine-readable receipt shared by the model tool and macro diagnostics.
+    pub fn receipt(&self, to: &str) -> Value {
+        serde_json::json!({
+            "signalled": to,
+            "delivered": self.admitted() > 0,
+            "partial": self.admitted() > 0 && (self.refused() + self.pending() + self.unknown()) > 0,
+            "admitted": self.admitted(),
+            "refused": self.refused(),
+            "pending": self.pending(),
+            "unknown": self.unknown(),
+            "attempts": self.attempts.iter().map(|a| serde_json::json!({
+                "slot": a.handle.slot(),
+                "admitted": a.admitted,
+                "pending": a.pending,
+                "unknown": a.unknown,
+                "reason": a.reason,
+            })).collect::<Vec<_>>(),
+        })
+    }
+}
+
+/// Identity of a pending-eligible broadcast event.
+fn event_identity(event: &Event) -> Option<(&'static str, Option<String>)> {
+    match event {
+        Event::ConditionNamed { name, .. } => Some(("condition", Some(name.clone()))),
+        Event::Condition(_) => Some(("condition", None)),
+        Event::Signal { name } => Some(("signal", Some(name.clone()))),
+        Event::ExternalChannel { channel } => Some(("external", Some(channel.clone()))),
+        Event::External => Some(("external", None)),
+        _ => None,
+    }
+}
+
+fn event_notice(
+    h: Handle,
+    now: u64,
+    outcome: &'static str,
+    reason: Option<&'static str>,
+    offer: &PendingOffer,
+    merged_into: Option<u64>,
+) -> EventNotice {
+    let (source, name) = event_identity(&offer.event).unwrap_or(("event", None));
+    EventNotice {
+        trigger: h,
+        at_us: now,
+        opportunity_us: offer.opportunity_us,
+        outcome,
+        source,
+        name,
+        reason,
+        waited_us: now.saturating_sub(offer.first_refused_us),
+        attempts: offer.attempts,
+        merged: offer.superseded,
+        merged_into,
+    }
+}
+
+/// Drop the one pending offer, record it once and queue its visible receipt.
+fn drop_pending_slot(
+    slot: &mut Slot,
+    h: Handle,
+    now: u64,
+    reason: &'static str,
+    notices: &mut VecDeque<EventNotice>,
+) -> bool {
+    let Some(offer) = slot.runtime.pending_offer.take() else {
+        return false;
+    };
+    slot.runtime.event_dropped = slot.runtime.event_dropped.saturating_add(1);
+    notices.push_back(event_notice(h, now, "dropped", Some(reason), &offer, None));
+    true
+}
+
+/// Supersede the existing pending offer with a newer eligible arrival. The old
+/// opportunity is combined (never started) and the returned count is attached
+/// to the newer pending offer if it also ends up blocked.
+fn merge_pending_slot(
+    slot: &mut Slot,
+    h: Handle,
+    now: u64,
+    notices: &mut VecDeque<EventNotice>,
+) -> u32 {
+    let Some(old) = slot.runtime.pending_offer.take() else {
+        return 0;
+    };
+    slot.runtime.event_merged = slot.runtime.event_merged.saturating_add(1);
+    notices.push_back(event_notice(h, now, "merged", None, &old, Some(now)));
+    old.superseded.saturating_add(1)
+}
+
+/// Record a freshly offered broadcast event that terminates before it can start
+/// (expired/halted/target unavailable/clock/start failure). The opportunity was
+/// already offered (or is offered here) and is now visibly dropped, so
+/// offered == admitted + merged + dropped + pending stays exact.
+fn drop_fresh_event_slot(
+    slot: &mut Slot,
+    h: Handle,
+    now: u64,
+    event: &Event,
+    reason: &'static str,
+    notices: &mut VecDeque<EventNotice>,
+) {
+    slot.runtime.event_offered = slot.runtime.event_offered.saturating_add(1);
+    let offer = PendingOffer {
+        event: event.clone(),
+        payload: None,
+        opportunity_us: now,
+        first_refused_us: now,
+        attempts: 0,
+        last_reason: reason,
+        version: slot.version.get(),
+        deadline_us: slot
+            .config
+            .as_ref()
+            .and_then(|c| c.limits.expires_at_us)
+            .unwrap_or(now.saturating_add(EVENT_PENDING_MAX_US))
+            .min(now.saturating_add(EVENT_PENDING_MAX_US)),
+        superseded: 0,
+    };
+    record_dropped_offer(slot, h, now, &offer, reason, notices);
+}
+
+fn record_dropped_offer(
+    slot: &mut Slot,
+    h: Handle,
+    now: u64,
+    offer: &PendingOffer,
+    reason: &'static str,
+    notices: &mut VecDeque<EventNotice>,
+) {
+    slot.runtime.event_dropped = slot.runtime.event_dropped.saturating_add(1);
+    notices.push_back(event_notice(h, now, "dropped", Some(reason), offer, None));
 }
 
 /// What a checked replacement does to the slot.
@@ -1071,6 +1325,7 @@ impl Kernel {
         now: u64,
     ) -> Handle {
         self.clock = self.clock.max(now);
+        self.discard_pending_offer(index, now, "config_changed");
         let h = self.register(index, rights).expect("the slot was checked");
         let config = normalized(&config, crate::harness::id(h), ring);
         let s = &mut self.slots[index];
@@ -1230,6 +1485,7 @@ impl Kernel {
         if !self.can_stop_firing(h) {
             return false;
         }
+        self.discard_pending_offer(h.slot, self.clock, "stopped");
         let s = &mut self.slots[h.slot];
         s.stopped = true;
         s.rights.0 &= !Rights::FIRE.0;
@@ -1421,6 +1677,7 @@ impl Kernel {
         now: u64,
         emit: bool,
     ) {
+        self.discard_pending_offer(h.slot, now, "config_changed");
         let s = &mut self.slots[h.slot];
         s.updated_at_us = now;
         match plan {
@@ -1511,6 +1768,7 @@ impl Kernel {
         mut skip: impl FnMut(Handle) -> bool,
         mut admit: impl FnMut(Handle) -> bool,
     ) -> Vec<Turn> {
+        self.settle_pending_events(now);
         self.expire(now);
         let mut due: Vec<(u8, u64, usize)> = Vec::new();
         for (slot, s) in self.slots.iter().enumerate() {
@@ -1529,7 +1787,16 @@ impl Kernel {
             if s.stopped {
                 continue;
             }
-            if s.state == State::PendingGrace || s.runtime.owed > 0 {
+            if s.runtime.pending_offer.is_some() {
+                // A pending broadcast offer waits for its own in-flight ceiling
+                // to clear; do not spin on it every pass while capped.
+                if let Some(config) = &s.config
+                    && (s.active as u32) < config.effective_max_inflight()
+                    && let Some(at) = s.runtime.pending_offer.as_ref().map(|p| p.opportunity_us)
+                {
+                    due.push((priority, at, slot));
+                }
+            } else if s.state == State::PendingGrace || s.runtime.owed > 0 {
                 due.push((priority, now, slot));
             } else if let Some(at) = self.next_due_us(h)
                 && at <= now
@@ -1546,15 +1813,20 @@ impl Kernel {
                 slot,
                 generation: s.generation,
             };
+            let pending = s.runtime.pending_offer.is_some();
             let event = if s.state == State::PendingGrace {
                 Event::Grace
             } else {
                 Event::Timer
             };
-            // One trigger attempt per slot per pass: a catch-up debt or a
-            // coalesced trailing tick never drains a whole backlog into one
-            // release and can never eat every fresh slot in the same pass.
-            if let Some(t) = self.trigger(h, event.clone(), now, || admit(h)) {
+            // One attempt per slot per pass: a catch-up debt, coalesced trailing
+            // tick or latest-wins pending event never drains a backlog at once.
+            let turn = if pending {
+                self.retry_pending_event(h, now, || admit(h))
+            } else {
+                self.trigger(h, event.clone(), now, || admit(h))
+            };
+            if let Some(t) = turn {
                 out.push(t);
             }
         }
@@ -1588,6 +1860,10 @@ impl Kernel {
         let payload = checked_payload(payload)?;
         let event = event.into();
         self.clock = self.clock.max(now);
+        // Settle pending lifetimes, but do not retire expired subscribers before
+        // target selection: a fresh broadcast hitting one still gets its one
+        // visible dropped/expired receipt before `end` retires the instance.
+        self.settle_pending_events(now);
         let targets = match &event {
             Event::ConditionNamed { name, .. } => self.subscribers(SourceKind::Condition, |s| matches_name(s, name)),
             Event::Condition(_) => self.subscribers(SourceKind::Condition, matches_unnamed),
@@ -1603,13 +1879,7 @@ impl Kernel {
         };
         let turns = targets
             .into_iter()
-            .filter_map(|h| self.trigger(h, event.clone(), now, || admit(h)))
-            .map(|mut turn| {
-                if let Some(payload) = &payload {
-                    crate::signals::attach_payload(&mut turn, None, payload.clone());
-                }
-                turn
-            })
+            .filter_map(|h| self.trigger_retaining(h, event.clone(), payload.as_ref(), now, || admit(h)))
             .collect();
         Ok(turns)
     }
@@ -1692,6 +1962,45 @@ impl Kernel {
             })
             .collect();
         Ok(turns)
+    }
+
+    /// Truthful named-signal report. Every actual subscriber yields one attempt
+    /// with its admission outcome/reason; an empty attempt list means genuinely
+    /// no subscriber, while all-refused keeps those attempts and counts. This
+    /// sender path does not create pending offers (pending is always 0 here).
+    pub fn signal_named_with_report(
+        &mut self,
+        caller: &Turn,
+        name: &str,
+        payload: impl Into<Option<Value>>,
+        now: u64,
+        allow: impl Fn(Handle, Handle) -> bool,
+        mut admit: impl FnMut() -> bool,
+    ) -> Result<SignalReport, crate::tools::Error> {
+        let payload = checked_payload(payload)?;
+        let mut allow = allow;
+        let mut report = SignalReport::default();
+        let subscribers = self.signal_subscribers(name);
+        for to in subscribers {
+            match self.deliver_checked_traced(
+                caller,
+                to,
+                now,
+                Delivery {
+                    named: Some(name),
+                    payload: payload.as_ref(),
+                },
+                &mut allow,
+                &mut admit,
+            ) {
+                Ok(turn) => {
+                    report.attempts.push(SignalAttempt::admitted(to));
+                    report.turns.push(turn);
+                }
+                Err(reason) => report.attempts.push(SignalAttempt::refused(to, reason)),
+            }
+        }
+        Ok(report)
     }
 
     /// Due time is an absolute timestamp. A late host skips missed slots.
@@ -1805,9 +2114,32 @@ impl Kernel {
     ) -> Option<Turn> {
         let event = event.into();
         if self.lookup(h).is_some_and(|s| s.config.is_some()) {
-            return self.fire_config(h, event, now, 0, admit_llm);
+            return self.fire_config(h, event, now, 0, admit_llm, false, None);
         }
         self.fire(h, Some(event), now, 0, admit_llm)
+    }
+
+    /// Trusted Host broadcast delivery of a payload-carrying event. Unlike the
+    /// synchronous sender paths this has no caller Turn/reply/token, so a
+    /// temporarily blocked Condition/Signal/External opportunity may be kept
+    /// as at most one latest-wins pending offer and retried by `ready`.
+    fn trigger_retaining(
+        &mut self,
+        h: Handle,
+        event: Event,
+        payload: Option<&Value>,
+        now: u64,
+        admit_llm: impl FnOnce() -> bool,
+    ) -> Option<Turn> {
+        let mut turn = if self.lookup(h).is_some_and(|s| s.config.is_some()) {
+            self.fire_config(h, event, now, 0, admit_llm, true, payload)
+        } else {
+            self.fire(h, Some(event), now, 0, admit_llm)
+        }?;
+        if let Some(payload) = payload {
+            crate::signals::attach_payload(&mut turn, None, payload.clone());
+        }
+        Some(turn)
     }
 
     /// Directed delivery of one Host watcher's FrameChange decision to the
@@ -1879,6 +2211,57 @@ impl Kernel {
         }
         Ok(self.deliver_signal_with(caller, to, now, payload.as_ref(), allow, admit_llm))
     }
+
+    /// Directed Handle signal with a truthful one-attempt receipt. Preserves the
+    /// existing `signal_with` success/None API; callers that need per-attempt
+    /// reasons use this report instead of guessing from an empty Option.
+    pub fn signal_with_report(
+        &mut self,
+        caller: &Turn,
+        to: Handle,
+        payload: impl Into<Option<Value>>,
+        now: u64,
+        allow: impl FnOnce(Handle, Handle) -> bool,
+        admit_llm: impl FnOnce() -> bool,
+    ) -> Result<SignalReport, crate::tools::Error> {
+        let payload = checked_payload(payload)?;
+        let mut report = SignalReport::default();
+        if self
+            .lookup(to)
+            .is_some_and(|s| s.schedule.is_some_and(|p| p.region.is_some()))
+        {
+            report.attempts.push(SignalAttempt::refused(to, "unroutable_region"));
+            return Ok(report);
+        }
+        if caller.executor_only() {
+            report.attempts.push(SignalAttempt::refused(to, "executor_only"));
+            return Ok(report);
+        }
+        let mut allow_once = Some(allow);
+        let mut allow_fn = |source: Handle, target: Handle| {
+            allow_once.take().expect("allow called once")(source, target)
+        };
+        let mut admit_once = Some(admit_llm);
+        let mut admit_fn = || admit_once.take().expect("admit called once")();
+        match self.deliver_checked_traced(
+            caller,
+            to,
+            now,
+            Delivery {
+                named: None,
+                payload: payload.as_ref(),
+            },
+            &mut allow_fn,
+            &mut admit_fn,
+        ) {
+            Ok(turn) => {
+                report.attempts.push(SignalAttempt::admitted(to));
+                report.turns.push(turn);
+            }
+            Err(reason) => report.attempts.push(SignalAttempt::refused(to, reason)),
+        }
+        Ok(report)
+    }
     pub(crate) fn signal_checked(
         &mut self,
         caller: &Turn,
@@ -1934,6 +2317,114 @@ impl Kernel {
             allow,
             admit_llm,
         )
+    }
+
+    /// Existing Option API plus a precise not-started reason for the sender
+    /// receipt. Admission refusals use the kernel's recorded reason; the other
+    /// gates are classified from live state without granting anything.
+    fn deliver_checked_traced<A: FnMut(Handle, Handle) -> bool, D: FnMut() -> bool>(
+        &mut self,
+        caller: &Turn,
+        to: Handle,
+        now: u64,
+        delivery: Delivery<'_>,
+        allow: &mut A,
+        admit: &mut D,
+    ) -> Result<Turn, String> {
+        let allowed = std::cell::Cell::new(true);
+        let refused_before = self.admission_charges().1;
+        let turn = self.deliver_checked(
+            caller,
+            to,
+            now,
+            delivery,
+            |source, target| {
+                let ok = allow(source, target);
+                allowed.set(ok);
+                ok
+            },
+            || admit(),
+        );
+        if let Some(turn) = turn {
+            return Ok(turn);
+        }
+        if !self.can_execute(caller) {
+            return Err("sender_not_authorized".to_owned());
+        }
+        if caller.depth >= 16 {
+            return Err("depth_limit".to_owned());
+        }
+        if !self.permits(caller.source, Rights::SIGNAL) {
+            return Err("signal_right_missing".to_owned());
+        }
+        if !allowed.get() {
+            return Err("unauthorized".to_owned());
+        }
+        if self.admission_charges().1 > refused_before {
+            if let Some(reason) = self
+                .admission
+                .as_ref()
+                .and_then(|admission| admission.last_refusal(to))
+            {
+                return Err(reason.reason().to_owned());
+            }
+            return Err("admission_refused".to_owned());
+        }
+        Err(self.delivery_failure_reason(caller, to, now))
+    }
+
+    fn delivery_failure_reason(&self, caller: &Turn, to: Handle, now: u64) -> String {
+        let Some(slot) = self.lookup(to) else {
+            return "target_unavailable".to_owned();
+        };
+        if slot.stopped {
+            return "stopped".to_owned();
+        }
+        let Some(config) = slot.config.as_ref() else {
+            return "not_running".to_owned();
+        };
+        if config.source.kind != SourceKind::Signal || config.source.signal.is_none() {
+            return "not_signal_subscriber".to_owned();
+        }
+        if config.limits.expires_at_us.is_some_and(|expires| now >= expires) {
+            return "expired".to_owned();
+        }
+        if halted(slot) {
+            return "halted".to_owned();
+        }
+        if exhausted(slot) || single_round(slot) {
+            return "exhausted".to_owned();
+        }
+        if slot.state != State::Running {
+            return "not_running".to_owned();
+        }
+        if self.target_of(config).is_none() {
+            return "target_unavailable".to_owned();
+        }
+        if !slot.rights.contains(Rights::FIRE) {
+            return "revoked".to_owned();
+        }
+        if (slot.active as u32) >= config.effective_max_inflight() {
+            return "inflight_cap".to_owned();
+        }
+        if let Some(target) = self.target(to)
+            && target.named()
+        {
+            let Some(caller_slot) = self.lookup(caller.source) else {
+                return "sender_not_authorized".to_owned();
+            };
+            if let Target::Kernel(bounds) = target
+                && !caller_slot.rights.contains(bounds.rights())
+            {
+                return "unauthorized".to_owned();
+            }
+            if !caller_slot.grants.iter().any(|(granted, _)| *granted == target) {
+                return "grant_missing".to_owned();
+            }
+        }
+        // The same choose path passed; only the host admit closure can still
+        // refuse (for example no model configured). Report that exact gate.
+        "host_unavailable".to_owned()
     }
 
     /// One authorized signal delivery. `named` is `None` for the
@@ -2000,7 +2491,7 @@ impl Kernel {
             None
         };
         let mut child = match s.config.is_some() {
-            true => self.fire_config(to, event, now, caller.depth + 1, admit)?,
+            true => self.fire_config(to, event, now, caller.depth + 1, admit, false, None)?,
             false => self.fire(to, None, now, caller.depth + 1, admit)?,
         };
         child.grant = token;
@@ -2315,6 +2806,13 @@ impl Kernel {
 
     /// Take an instance out of service and record why.
     pub(crate) fn end(&mut self, slot: usize, status: Status, at: u64, cancel: bool) {
+        let reason = match status {
+            Status::Expired => "expired",
+            Status::Exhausted => "exhausted",
+            Status::Revoked => "revoked",
+            _ => "stopped",
+        };
+        self.discard_pending_offer(slot, at, reason);
         let s = &mut self.slots[slot];
         // The first reason and its time stand; a later pass over a draining
         // instance does not move them.
@@ -2353,6 +2851,7 @@ impl Kernel {
         now: u64,
         emit: bool,
     ) {
+        self.discard_pending_offer(slot, now, "config_changed");
         let s = &self.slots[slot];
         let Some(before) = s.config.clone() else {
             return;
@@ -2511,14 +3010,35 @@ impl Kernel {
         now: u64,
         depth: u8,
         admit: impl FnOnce() -> bool,
+        retain: bool,
+        payload: Option<&Value>,
     ) -> Option<Turn> {
-        let config = self.lookup(h).filter(|s| !s.stopped)?.config.clone()?;
+        // A Host broadcast fresh event that terminates before any pending can
+        // be created still has to balance the event ledger with a visible drop.
+        // Sender/voice/legacy calls (retain=false) keep their original paths.
+        let fresh_broadcast = retain && event_identity(&event).is_some();
+        if self.lookup(h).is_none() {
+            return None;
+        }
+        if self.slots[h.slot].stopped {
+            if fresh_broadcast {
+                drop_fresh_event_slot(&mut self.slots[h.slot], h, now, &event, "stopped", &mut self.event_notices);
+            }
+            return None;
+        }
+        let config = self.lookup(h)?.config.clone()?;
         self.clock = self.clock.max(now);
         if config.limits.expires_at_us.is_some_and(|e| now >= e) {
+            if fresh_broadcast {
+                drop_fresh_event_slot(&mut self.slots[h.slot], h, now, &event, "expired", &mut self.event_notices);
+            }
             self.end(h.slot, Status::Expired, now, true);
             return None;
         }
         if self.target_of(&config).is_none() {
+            if fresh_broadcast {
+                drop_fresh_event_slot(&mut self.slots[h.slot], h, now, &event, "target_unavailable", &mut self.event_notices);
+            }
             let reason = match config.target.program.as_ref() {
                 Some(p) if p.version.is_some() => match self.programs.get(&p.id) {
                     Some(program) if Some(program.version) != p.version => format!(
@@ -2536,10 +3056,16 @@ impl Kernel {
         }
         let s = &mut self.slots[h.slot];
         if now < s.runtime.last {
+            if fresh_broadcast {
+                drop_fresh_event_slot(s, h, now, &event, "clock", &mut self.event_notices);
+            }
             return None;
         }
         s.runtime.last = now;
         if halted(s) {
+            if fresh_broadcast {
+                drop_fresh_event_slot(s, h, now, &event, "stopped", &mut self.event_notices);
+            }
             return None;
         }
         // Two different confirmations share the `Turn::is_grace` marking. The
@@ -2559,6 +3085,8 @@ impl Kernel {
         let mut periodic_fresh = false;
         let mut periodic_owed = false;
         let mut periodic_trailing = false;
+        let mut event_source: Option<&'static str> = None;
+        let mut event_superseded = 0u32;
         let mut cooldown = None;
         if silent_grace {
             if s.state != State::PendingGrace || exhausted(s) || capped {
@@ -2566,6 +3094,10 @@ impl Kernel {
             }
         } else {
             if s.state != State::Running || exhausted(s) || single_round(s) {
+                if fresh_broadcast {
+                    let reason = if exhausted(s) || single_round(s) { "exhausted" } else { "stopped" };
+                    drop_fresh_event_slot(s, h, now, &event, reason, &mut self.event_notices);
+                }
                 return None;
             }
             match config.source.kind {
@@ -2634,18 +3166,37 @@ impl Kernel {
                         Edge::Falling => !value && previous.unwrap_or(true),
                         Edge::Both => previous.is_some_and(|p| p != value),
                     };
-                    if !edge || now < s.runtime.cooldown_until || capped {
+                    // A pending Rising/Falling edge is valid only while the
+                    // condition still holds its observed value. Reverting it is
+                    // terminal (one dropped receipt), not a new opportunity.
+                    if retain && let Some(pending) = s.runtime.pending_offer.as_ref() {
+                        let pending_value = match &pending.event {
+                            Event::ConditionNamed { value, .. } | Event::Condition(value) => Some(*value),
+                            _ => None,
+                        };
+                        let reverted = pending_value.is_some_and(|pending_value| match spec.edge {
+                            Edge::Rising => !value && pending_value,
+                            Edge::Falling => value && !pending_value,
+                            Edge::Both => false,
+                        });
+                        if reverted {
+                            drop_pending_slot(s, h, now, "condition_reverted", &mut self.event_notices);
+                        }
+                    }
+                    if !edge || now < s.runtime.cooldown_until {
                         return None;
                     }
+                    event_source = Some("condition");
                     cooldown = Some(now.saturating_add(ms(spec.cooldown_ms)));
                 }
                 SourceKind::Signal => {
                     let Event::Signal { name } = &event else {
                         return None;
                     };
-                    if !matches_name(&config.source.signal.as_ref()?.name, name) || capped {
+                    if !matches_name(&config.source.signal.as_ref()?.name, name) {
                         return None;
                     }
+                    event_source = Some("signal");
                 }
                 SourceKind::External => {
                     let channel = match &event {
@@ -2655,9 +3206,10 @@ impl Kernel {
                         Event::External => matches_unnamed(&config.source.external.as_ref()?.channel),
                         _ => return None,
                     };
-                    if !channel || capped {
+                    if !channel {
                         return None;
                     }
+                    event_source = Some("external");
                 }
                 SourceKind::FrameChange => {
                     let Event::FrameChange { feed, .. } = &event else { return None; };
@@ -2674,6 +3226,34 @@ impl Kernel {
                 }
             }
         }
+        if let Some(_source) = event_source {
+            let s = &mut self.slots[h.slot];
+            if retain {
+                s.runtime.event_offered = s.runtime.event_offered.saturating_add(1);
+                event_superseded = merge_pending_slot(s, h, now, &mut self.event_notices);
+            }
+            if capped {
+                if retain {
+                    let deadline_us = config
+                        .limits
+                        .expires_at_us
+                        .unwrap_or(u64::MAX)
+                        .min(now.saturating_add(EVENT_PENDING_MAX_US));
+                    s.runtime.pending_offer = Some(PendingOffer {
+                        event: event.clone(),
+                        payload: payload.cloned(),
+                        opportunity_us: now,
+                        first_refused_us: now,
+                        attempts: 0,
+                        last_reason: "inflight_cap",
+                        version: s.version.get(),
+                        deadline_us,
+                        superseded: event_superseded,
+                    });
+                }
+                return None;
+            }
+        }
         let mut lane = None;
         if config.target.kind == TargetKind::Llm {
             let timer = charged && config.source.kind == SourceKind::Periodic;
@@ -2681,8 +3261,33 @@ impl Kernel {
                 match a.choose(&self.slots, h, now, timer) {
                     Some(l) => lane = Some(l),
                     None => {
-                        // Global admission refused: the opportunity stays
-                        // pending and due; the host retries at refund.
+                        if event_source.is_some() {
+                            let reason = a.last_refusal(h).map_or("admission_refused", |r| r.reason());
+                            if retain {
+                                let s = &mut self.slots[h.slot];
+                                let deadline_us = config
+                                    .limits
+                                    .expires_at_us
+                                    .unwrap_or(u64::MAX)
+                                    .min(now.saturating_add(EVENT_PENDING_MAX_US));
+                                s.runtime.pending_offer = Some(PendingOffer {
+                                    event: event.clone(),
+                                    payload: payload.cloned(),
+                                    opportunity_us: now,
+                                    first_refused_us: now,
+                                    attempts: 1,
+                                    last_reason: reason,
+                                    version: s.version.get(),
+                                    deadline_us,
+                                    superseded: event_superseded,
+                                });
+                            }
+                            // Event sources have their own event ledger; never
+                            // emit a Periodic tick admission_wait for them.
+                            return None;
+                        }
+                        // Global admission refused: the Periodic opportunity
+                        // stays pending and due; the host retries at refund.
                         let rt = &mut self.slots[h.slot].runtime;
                         rt.ticks_admission_refused = rt.ticks_admission_refused.saturating_add(1);
                         self.tick_events.push_back(TickEvent {
@@ -2698,6 +3303,29 @@ impl Kernel {
                 }
             }
             if !admit() {
+                if event_source.is_some() {
+                    if retain {
+                        let s = &mut self.slots[h.slot];
+                        let deadline_us = config
+                            .limits
+                            .expires_at_us
+                            .unwrap_or(u64::MAX)
+                            .min(now.saturating_add(EVENT_PENDING_MAX_US));
+                        s.runtime.pending_offer = Some(PendingOffer {
+                            event: event.clone(),
+                            payload: payload.cloned(),
+                            opportunity_us: now,
+                            first_refused_us: now,
+                            attempts: 1,
+                            last_reason: "host_unavailable",
+                            version: s.version.get(),
+                            deadline_us,
+                            superseded: event_superseded,
+                        });
+                        drop_pending_slot(s, h, now, "host_unavailable", &mut self.event_notices);
+                    }
+                    return None;
+                }
                 // Not an admission refusal: the host cannot start this round.
                 // A fresh Periodic instant follows the selected missed policy;
                 // a queued owed/trailing item simply waits for a live host.
@@ -2721,7 +3349,10 @@ impl Kernel {
         // The round is admitted: commit what the source consumed.
         let s = &mut self.slots[h.slot];
         s.updated_at_us = now;
-        if charged {
+        // Source events commit fire/cooldown only after start() actually
+        // succeeds below; a failed start must not count as a fire or start a
+        // cooldown while the ledger records one dropped offer.
+        if charged && event_source.is_none() {
             if let Some(until) = cooldown {
                 s.runtime.cooldown_until = until;
             }
@@ -2751,11 +3382,285 @@ impl Kernel {
             s.fires += 1;
             s.last_fire_us = Some(now);
         }
-        let mut t = self.start(h, confirmation, now, opportunity_us)?;
+        let mut t = match self.start(h, confirmation, now, opportunity_us) {
+            Some(turn) => turn,
+            None => {
+                // The fresh offer was already counted as offered and any older
+                // pending was merged/cleared before admission. If the final
+                // start unexpectedly refuses, it is a terminal dropped offer
+                // (never a silent conservation hole).
+                if retain && event_source.is_some() {
+                    let slot = &mut self.slots[h.slot];
+                    let deadline_us = config
+                        .limits
+                        .expires_at_us
+                        .unwrap_or(u64::MAX)
+                        .min(now.saturating_add(EVENT_PENDING_MAX_US));
+                    let offer = PendingOffer {
+                        event: event.clone(),
+                        payload: None,
+                        opportunity_us,
+                        first_refused_us: now,
+                        attempts: 1,
+                        last_reason: "start_failed",
+                        version: slot.version.get(),
+                        deadline_us,
+                        superseded: event_superseded,
+                    };
+                    record_dropped_offer(slot, h, now, &offer, "start_failed", &mut self.event_notices);
+                }
+                return None;
+            }
+        };
+        if charged && event_source.is_some() {
+            let s = &mut self.slots[h.slot];
+            if let Some(until) = cooldown {
+                s.runtime.cooldown_until = until;
+            }
+            s.fires += 1;
+            s.last_fire_us = Some(now);
+        }
+        if retain && event_source.is_some() {
+            let rt = &mut self.slots[h.slot].runtime;
+            rt.event_admitted = rt.event_admitted.saturating_add(1);
+        }
         if let (Some(a), Some(lane)) = (&mut self.admission, lane) {
             a.charge(lane, t.sequence);
         }
         t.depth = depth;
         Some(t)
+    }
+
+    /// Retry the one bounded pending broadcast offer under exactly the same
+    /// target/ceiling/admission/rights checks as a fresh arrival. It never
+    /// refreshes opportunity_us, never adds a periodic tick, and a successful
+    /// start charges one lane/fire once.
+    fn retry_pending_event(
+        &mut self,
+        h: Handle,
+        now: u64,
+        admit_llm: impl FnOnce() -> bool,
+    ) -> Option<Turn> {
+        let config = self.lookup(h)?.config.clone()?;
+        let pending = self.slots[h.slot].runtime.pending_offer.clone()?;
+        if pending.version != self.slots[h.slot].version.get() {
+            self.discard_pending_offer(h.slot, now, "config_changed");
+            return None;
+        }
+        if config.limits.expires_at_us.is_some_and(|e| now >= e) {
+            self.discard_pending_offer(h.slot, now, "expired");
+            return None;
+        }
+        if now > pending.deadline_us {
+            self.discard_pending_offer(h.slot, now, "pending_expired");
+            return None;
+        }
+        if self.target_of(&config).is_none() {
+            self.discard_pending_offer(h.slot, now, "target_unavailable");
+            return None;
+        }
+        let (is_exhausted, is_single, is_running, is_halted, has_fire, active) = {
+            let s = self.lookup(h)?;
+            (
+                exhausted(s),
+                single_round(s),
+                s.state == State::Running,
+                halted(s),
+                s.rights.contains(Rights::FIRE),
+                s.active,
+            )
+        };
+        if is_exhausted || is_single {
+            self.discard_pending_offer(h.slot, now, "exhausted");
+            return None;
+        }
+        if !is_running {
+            self.discard_pending_offer(h.slot, now, "stopped");
+            return None;
+        }
+        if is_halted {
+            self.discard_pending_offer(h.slot, now, "stopped");
+            return None;
+        }
+        if !has_fire {
+            self.discard_pending_offer(h.slot, now, "revoked");
+            return None;
+        }
+        if active as u32 >= config.effective_max_inflight() {
+            return None;
+        }
+        if matches!(
+            &pending.event,
+            Event::ConditionNamed { .. } | Event::Condition(_)
+        ) {
+            let value = match &pending.event {
+                Event::ConditionNamed { value, .. } | Event::Condition(value) => *value,
+                _ => false,
+            };
+            if self.slots[h.slot].runtime.matched != Some(value) {
+                self.discard_pending_offer(h.slot, now, "condition_reverted");
+                return None;
+            }
+        }
+        let attempts = pending.attempts.saturating_add(1);
+        if let Some(p) = self.slots[h.slot].runtime.pending_offer.as_mut() {
+            p.attempts = attempts;
+        }
+        let mut lane = None;
+        if config.target.kind == TargetKind::Llm {
+            if let Some(a) = &mut self.admission {
+                match a.choose(&self.slots, h, now, false) {
+                    Some(l) => lane = Some(l),
+                    None => {
+                        let reason = a
+                            .last_refusal(h)
+                            .map_or("admission_refused", |refusal| refusal.reason());
+                        if let Some(p) = self.slots[h.slot].runtime.pending_offer.as_mut() {
+                            p.last_reason = reason;
+                        }
+                        return None;
+                    }
+                }
+            }
+            if !admit_llm() {
+                self.discard_pending_offer(h.slot, now, "host_unavailable");
+                return None;
+            }
+        }
+        let confirmation = config.lifecycle.grace;
+        let Some(mut turn) = self.start(h, confirmation, now, pending.opportunity_us) else {
+            self.discard_pending_offer(h.slot, now, "start_failed");
+            return None;
+        };
+        {
+            let s = &mut self.slots[h.slot];
+            s.runtime.pending_offer = None;
+            s.runtime.event_admitted = s.runtime.event_admitted.saturating_add(1);
+            if config.source.kind == SourceKind::Condition {
+                let cooldown_ms = config
+                    .source
+                    .condition
+                    .as_ref()
+                    .map_or(0, |c| c.cooldown_ms);
+                s.runtime.cooldown_until = now.saturating_add(ms(cooldown_ms));
+            }
+            s.updated_at_us = now;
+            s.fires = s.fires.saturating_add(1);
+            s.last_fire_us = Some(now);
+        }
+        if let Some(payload) = &pending.payload {
+            crate::signals::attach_payload(&mut turn, None, payload.clone());
+        }
+        if let (Some(a), Some(lane)) = (&mut self.admission, lane) {
+            a.charge(lane, turn.sequence);
+        }
+        Some(turn)
+    }
+
+    /// Drop pending offers whose configured expiry or bounded pending deadline
+    /// has arrived. The caller is the deterministic scheduler clock; this is
+    /// not a polling timer and is invoked from ready/deliver wakes.
+    pub fn settle_pending_events(&mut self, now: u64) {
+        for slot in 0..self.slots.len() {
+            let (deadline, expired) = {
+                let s = &self.slots[slot];
+                let Some(p) = &s.runtime.pending_offer else {
+                    continue;
+                };
+                let expires = s.config.as_ref().and_then(|c| c.limits.expires_at_us);
+                (p.deadline_us, expires.is_some_and(|e| now >= e))
+            };
+            if expired {
+                self.discard_pending_offer(slot, now, "expired");
+            } else if now > deadline {
+                self.discard_pending_offer(slot, now, "pending_expired");
+            }
+        }
+    }
+
+    /// Drop the pending offer of one slot with a visible terminal receipt.
+    pub(crate) fn discard_pending_offer(&mut self, slot: usize, now: u64, reason: &'static str) -> bool {
+        let Some(s) = self.slots.get(slot) else {
+            return false;
+        };
+        let h = Handle {
+            kernel: self.id,
+            slot,
+            generation: s.generation,
+        };
+        drop_pending_slot(&mut self.slots[slot], h, now, reason, &mut self.event_notices)
+    }
+
+    /// Host scene/estop invalidation: drop every pending offer once with its
+    /// own receipt; returns how many were dropped. No old event survives.
+    pub fn discard_all_pending_events(&mut self, now: u64, reason: &'static str) -> usize {
+        let mut dropped = 0;
+        for slot in 0..self.slots.len() {
+            if self.slots[slot].runtime.pending_offer.is_some()
+                && self.discard_pending_offer(slot, now, reason)
+            {
+                dropped += 1;
+            }
+        }
+        dropped
+    }
+
+    pub fn has_pending_event(&self, h: Handle) -> bool {
+        self.lookup(h).is_some_and(|s| s.runtime.pending_offer.is_some())
+    }
+
+    pub fn pending_event_opportunity_us(&self, h: Handle) -> Option<u64> {
+        self.lookup(h)?.runtime.pending_offer.as_ref().map(|p| p.opportunity_us)
+    }
+
+    pub fn pending_event_since_us(&self, h: Handle) -> Option<u64> {
+        self.lookup(h)?.runtime.pending_offer.as_ref().map(|p| p.first_refused_us)
+    }
+
+    pub fn pending_event_deadline_us(&self, h: Handle) -> Option<u64> {
+        self.lookup(h)?.runtime.pending_offer.as_ref().map(|p| p.deadline_us)
+    }
+
+    pub fn pending_event_startable(&self, h: Handle, now: u64) -> bool {
+        let Some(s) = self.lookup(h) else { return false };
+        let Some(config) = s.config.as_ref() else { return false };
+        let Some(p) = s.runtime.pending_offer.as_ref() else { return false };
+        s.state == State::Running
+            && !halted(s)
+            && !exhausted(s)
+            && !single_round(s)
+            && (s.active as u32) < config.effective_max_inflight()
+            && p.opportunity_us <= now
+            && now <= p.deadline_us
+            && config.limits.expires_at_us.is_none_or(|e| now < e)
+    }
+
+    /// Earliest pending deadline for the next deterministic wake (or None).
+    pub fn next_pending_event_deadline_us(&self) -> Option<u64> {
+        self.slots
+            .iter()
+            .filter_map(|s| s.runtime.pending_offer.as_ref().map(|p| p.deadline_us))
+            .min()
+    }
+
+    /// Observable event-opportunity ledger, separate from TickLedger.
+    pub fn event_ledger(&self, h: Handle) -> Option<EventLedger> {
+        let s = self.lookup(h)?;
+        let rt = &s.runtime;
+        let pending = rt.pending_offer.as_ref();
+        Some(EventLedger {
+            offered: rt.event_offered,
+            admitted: rt.event_admitted,
+            merged: rt.event_merged,
+            dropped: rt.event_dropped,
+            pending: u32::from(pending.is_some()),
+            pending_since_us: pending.map(|p| p.first_refused_us),
+            pending_superseded: pending.map_or(0, |p| p.superseded),
+        })
+    }
+
+    /// Drain additive broadcast-event receipts. Host maps them to trigger.event.
+    pub fn take_event_notices(&mut self) -> Vec<EventNotice> {
+        self.event_notices.drain(..).collect()
     }
 }

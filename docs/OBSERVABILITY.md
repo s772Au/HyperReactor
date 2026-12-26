@@ -66,6 +66,7 @@ pub struct ObsEvent {
 | `grant.changed` | `holder`、`verb`、`path`、`level`、`action`、`source`、`cascaded` | 授权变更与来源 |
 | `admission.wait` | `reason`、`wait`（true）、`waited_us`（或 `wait_us`、`waited_ms`） | 预算等待次数、累计与最长等待 |
 | `admission.denied` | `reason`、`wait`（false） | 拒绝次数与最近原因 |
+| `trigger.event` | `outcome`（`merged`/`dropped`）、`source`、`name`、`reason`、`opportunity_us`、`at_us`、`waited_us`、`attempts`、`merged`、`merged_into` | additive 广播事件 pending 回执；当前未参与原有 Trigger 计数，不伪造轮次或送达 |
 | `frame.captured` | `feed` | 该 feed 采集数 +1，更新首末时刻 |
 | `frame.dropped` | `feed`、`count`（缺省 1）、`reason` | 丢帧数与最近一次丢帧原因 |
 | `frame.selected` | `feed`、`count`（缺省 1） | 选中帧数 |

@@ -276,31 +276,43 @@ fn a_voice_trigger_from_config_uses_the_reserved_lane_when_normal_concurrency_is
     // Fill the one normal slot (concurrency 2 minus the reserved voice slot).
     assert_eq!(host.deliver(channel_event("go"), now), 1);
     pump(&mut host, &mut now, |_host| transport.streams() == 1);
-    // The second normal event is refused for concurrency, visibly.
-    let refused = host.deliver(channel_event("go"), now);
+    // The second normal event is refused for concurrency and retained as the
+    // one latest-wins pending offer. It is not a permanent denial and it is
+    // not re-offered before a real lane release or quota refund wakes it.
+    assert_eq!(
+        host.deliver(channel_event("go"), now),
+        0,
+        "the normal lane is full; the event is pending"
+    );
+    let denied = host
+        .bus()
+        .snapshot(0)
+        .into_iter()
+        .filter(|event| event.kind == EventKind::AdmissionDenied)
+        .collect::<Vec<_>>();
+    assert!(denied.is_empty(), "retained broadcast events are not denied: {denied:?}");
     let waits: Vec<_> = host
         .bus()
         .snapshot(0)
         .into_iter()
-        .filter(|event| {
-            event.kind == EventKind::AdmissionWait || event.kind == EventKind::AdmissionDenied
-        })
+        .filter(|event| event.kind == EventKind::AdmissionWait)
         .collect();
-    assert!(
-        waits.iter().any(|event| event.trigger == Some(normal)
-            && event.data["reason"] == json!("concurrency limit reached")),
-        "the normal Trigger is waited for concurrency: {waits:?}"
+    assert_eq!(waits.len(), 1, "one truthful wait: {waits:?}");
+    assert_eq!(waits[0].trigger, Some(normal));
+    assert_eq!(waits[0].data["reason"], json!("concurrency limit reached"));
+    assert_eq!(waits[0].data["wait"], json!(true));
+    let ledger = host.kernel().event_ledger(normal).expect("event ledger");
+    assert_eq!(
+        (ledger.offered, ledger.admitted, ledger.merged, ledger.dropped, ledger.pending),
+        (2, 1, 0, 0, 1)
     );
-    if refused == 0 {
-        // A refused event is retried by the scheduler; make sure no retry sneaks
-        // through while the slot is held.
-        host.step(now);
-    }
+    host.step(now);
     assert_eq!(
         transport.streams(),
         1,
-        "only the normal round holds the ordinary slot"
+        "only the normal round holds the ordinary slot; no retry while it stays held"
     );
+    assert_eq!(host.kernel().admission_charges(), (1, 1));
     // The voice Trigger is admitted through the reserved lane right away.
     assert_eq!(
         host.deliver(channel_event("voice"), now),
@@ -315,9 +327,32 @@ fn a_voice_trigger_from_config_uses_the_reserved_lane_when_normal_concurrency_is
             .unwrap()
             .contains("look at the screen voice")
     );
-    // Finish both rounds; nothing lingers.
+    // Finish both rounds. The normal completion releases the ordinary lane;
+    // the pending normal offer is then started exactly once (a third stream),
+    // and finishing that round leaves nothing queued or replayed.
     transport.complete(0);
     transport.complete(1);
+    pump(&mut host, &mut now, |_host| transport.streams() == 3);
+    let requests = transport.requests();
+    assert_eq!(requests.len(), 3, "one coalesced retry, not a queue");
+    assert!(
+        serde_json::to_string(&requests[2].input)
+            .unwrap()
+            .contains("look at the screen go"),
+        "the released normal round carries the retained normal event"
+    );
+    assert_eq!(
+        host.kernel().state(normal).expect("normal state").fires(),
+        2,
+        "the pending normal offer fires once on release"
+    );
+    assert_eq!(host.kernel().admission_charges(), (3, 1));
+    let ledger = host.kernel().event_ledger(normal).expect("event ledger");
+    assert_eq!(
+        (ledger.offered, ledger.admitted, ledger.merged, ledger.dropped, ledger.pending),
+        (2, 2, 0, 0, 0)
+    );
+    transport.complete(2);
     pump(&mut host, &mut now, |host| {
         host.rounds().is_empty() && host.llm_rounds().is_empty()
     });

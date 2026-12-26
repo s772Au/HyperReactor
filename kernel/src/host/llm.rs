@@ -335,6 +335,13 @@ impl ModelRound {
 
     /// A short error receipt; the intent is not executed.
     pub fn refuse(&mut self, queued: &Queued, reason: &str) {
+        self.refuse_receipt(queued, reason, json!({"error": reason}));
+    }
+
+    /// A refused intent with a caller-provided structured receipt. The intent is
+    /// still marked refused/not executed; only the data the model reads gains
+    /// truthful counts and per-attempt reasons instead of a bare error string.
+    pub fn refuse_receipt(&mut self, queued: &Queued, reason: &str, value: Value) {
         self.refused.insert(queued.intent.seq);
         self.outcomes.insert(queued.intent.seq, false);
         self.refusals.push((
@@ -342,7 +349,7 @@ impl ModelRound {
             intent_name(&queued.intent),
             reason.to_owned(),
         ));
-        self.tool_result(queued, json!({"error": reason}));
+        self.tool_result(queued, value);
     }
 
     /// Append model text to the branch as an assistant message.

@@ -3186,39 +3186,46 @@ impl StepHost for MacroStepHost<'_> {
             {
                 let _ = self.host.kernel_mut().set_call_grant(self.caller_source, target, true);
             }
-            let sent = self.host.kernel_mut().signal_with(
+            let report = match self.host.kernel_mut().signal_with_report(
                 &self.caller,
                 handle,
                 Some(request.payload.clone()),
                 self.now,
                 |_, _| allowed,
                 || model,
-            );
-            match sent {
-                Ok(Some(child)) => {
-                    let child_round = spawn_macro_child(
-                        self.host,
-                        child,
-                        self.caller_round,
-                        self.invocation.get(),
-                        &request.step,
-                        "signal",
-                        self.now,
-                    );
-                    self.record_signal_child(&request.step, child_round);
-                    return Ok(Submission::Done(json!(true)));
-                }
-                Ok(None) => {
-                    return Err(StepError::Rejected {
-                        detail: format!("the signal to `{route}` was not authorized or delivered"),
-                    });
-                }
+            ) {
+                Ok(report) => report,
                 Err(error) => {
                     return Err(StepError::Rejected {
                         detail: format!("the kernel refused the signal: {error:?}"),
                     });
                 }
+            };
+            let detail = macro_signal_failure(&report, route);
+            let admitted = report.admitted();
+            let incomplete = report.refused() + report.pending() + report.unknown() > 0;
+            if admitted == 0 {
+                return Err(StepError::Rejected { detail });
             }
+            // Admitted turns already hold kernel active/charge state. Always
+            // adopt every one of them before reporting a partial rejection; an
+            // early Err here would orphan those turns and leak their slot.
+            for child in report.turns {
+                let child_round = spawn_macro_child(
+                    self.host,
+                    child,
+                    self.caller_round,
+                    self.invocation.get(),
+                    &request.step,
+                    "signal",
+                    self.now,
+                );
+                self.record_signal_child(&request.step, child_round);
+            }
+            if incomplete {
+                return Err(StepError::Rejected { detail });
+            }
+            return Ok(Submission::Done(json!(true)));
         }
         let allowed = self.host.kernel().permits(self.caller_source, Rights::SIGNAL);
         if !allowed {
@@ -3226,38 +3233,51 @@ impl StepHost for MacroStepHost<'_> {
                 detail: "the caller no longer holds signal".to_owned(),
             });
         }
-        let sent = self.host.kernel_mut().signal_named_with(
+        let report = match self.host.kernel_mut().signal_named_with_report(
             &self.caller,
             route,
             Some(request.payload.clone()),
             self.now,
             |_, _| allowed,
             || model,
-        );
-        match sent {
-            Ok(children) if !children.is_empty() => {
-                for child in children {
-                    let child_round = spawn_macro_child(
-                        self.host,
-                        child,
-                        self.caller_round,
-                        self.invocation.get(),
-                        &request.step,
-                        "signal",
-                        self.now,
-                    );
-                    self.record_signal_child(&request.step, child_round);
-                }
-                Ok(Submission::Done(json!(true)))
+        ) {
+            Ok(report) => report,
+            Err(error) => {
+                return Err(StepError::Rejected {
+                    detail: format!("the kernel refused the signal: {error:?}"),
+                });
             }
-            Ok(_) => Err(StepError::Rejected {
-                detail: format!("no instance subscribes to signal `{route}`"),
-            }),
-            Err(error) => Err(StepError::Rejected {
-                detail: format!("the kernel refused the signal: {error:?}"),
-            }),
+        };
+        let detail = macro_signal_failure(&report, route);
+        let admitted = report.admitted();
+        let incomplete = report.refused() + report.pending() + report.unknown() > 0;
+        if admitted == 0 {
+            // All-refused: no kernel turns were started, so nothing can leak.
+            // The rejection carries explicit counts/reasons; never "no
+            // subscriber" when attempts are non-empty.
+            return Err(StepError::Rejected { detail });
         }
+        // Partial: admitted children already hold kernel active/charge state.
+        // Adopt/spawn every admitted turn BEFORE returning the truthful partial
+        // rejection, so none is orphaned and the host owns their settlement.
+        for child in report.turns {
+            let child_round = spawn_macro_child(
+                self.host,
+                child,
+                self.caller_round,
+                self.invocation.get(),
+                &request.step,
+                "signal",
+                self.now,
+            );
+            self.record_signal_child(&request.step, child_round);
+        }
+        if incomplete {
+            return Err(StepError::Rejected { detail });
+        }
+        Ok(Submission::Done(json!(true)))
     }
+
 
     fn model(&mut self, request: ModelRequest) -> Result<Submission, StepError> {
         if request.cancellation.cancelled() {
@@ -3724,5 +3744,58 @@ fn action_of(op: &str, target: Option<&ResolvedTarget>, args: &Value) -> Result<
             })
         }
         other => Err(format!("effect `{other}` cannot be expressed as a kernel action")),
+    }
+}
+
+/// Macro macro-signal diagnostics use the same counts/reasons as the model
+/// tool receipt; an empty attempt list is the only no-subscriber case.
+/// All-refused and partial sends are rejected with that structured detail,
+/// never with a false "no subscriber" or a bare `true` success.
+fn macro_signal_failure(report: &crate::triggers::SignalReport, route: &str) -> String {
+    if report.no_subscribers() {
+        return format!("no instance subscribes to signal `{route}`");
+    }
+    format!("signal to `{route}` was not fully delivered: {}", report.receipt(route))
+}
+
+#[cfg(test)]
+mod signal_receipt_tests {
+    use super::macro_signal_failure;
+    use crate::{Handle, triggers::{SignalAttempt, SignalReport}};
+
+    fn report(items: Vec<SignalAttempt>) -> SignalReport {
+        SignalReport { turns: Vec::new(), attempts: items }
+    }
+
+    #[test]
+    fn macro_failure_detail_distinguishes_no_subscriber_from_all_refused() {
+        let no_sub = report(Vec::new());
+        assert!(macro_signal_failure(&no_sub, "orders").contains("no instance subscribes"));
+        let all_refused = report(vec![
+            SignalAttempt::refused(Handle { kernel: 1, slot: 1, generation: 1 }, "inflight_cap"),
+            SignalAttempt::refused(Handle { kernel: 1, slot: 2, generation: 1 }, "unauthorized"),
+        ]);
+        let detail = macro_signal_failure(&all_refused, "orders");
+        assert!(!detail.contains("no instance subscribes"), "all-refused is not no-subscriber: {detail}");
+        assert!(detail.contains("\"admitted\":0"), "{detail}");
+        assert!(detail.contains("\"refused\":2"), "{detail}");
+        assert!(detail.contains("\"partial\":false"), "{detail}");
+        assert!(detail.contains("inflight_cap") && detail.contains("unauthorized"), "{detail}");
+    }
+
+    #[test]
+    fn macro_failure_detail_keeps_partial_admitted_and_refused_visible() {
+        let partial = report(vec![
+            SignalAttempt::admitted(Handle { kernel: 1, slot: 1, generation: 1 }),
+            SignalAttempt::refused(Handle { kernel: 1, slot: 2, generation: 1 }, "inflight_cap"),
+        ]);
+        // Simulate the receipt counts for an admitted attempt as well: the
+        // helper must expose both sides, never a bare success boolean.
+        let detail = macro_signal_failure(&partial, "orders");
+        assert!(detail.contains("\"partial\":true"), "{detail}");
+        assert!(detail.contains("inflight_cap"), "{detail}");
+        let receipt = partial.receipt("orders");
+        assert_eq!(receipt["admitted"], serde_json::json!(1));
+        assert_eq!(receipt["refused"], serde_json::json!(1));
     }
 }

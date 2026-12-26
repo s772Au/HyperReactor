@@ -1548,3 +1548,87 @@ fn cancelled_concurrent_direct_invocations_withdraw_the_kernel_queued_second_cli
     assert_eq!(rig.try_deliver("r2"), 0, "an estopped host starts no future direct macro round");
     assert_eq!(rig.host.last_macro_result(h).unwrap()["kind"], "cancelled");
 }
+
+/// Production Host + macro runner partial named signal: one real Program
+/// subscriber is admitted and one lacks its signal grant (refused). The
+/// admitted child Turn must be adopted/spawned and settle; the macro reports
+/// a truthful partial rejection without leaking active/inflight state or
+/// starving the admitted subscriber on the next invocation.
+#[test]
+fn direct_macro_named_signal_partial_adopts_child_and_releases_every_slot() {
+    let (programs, log) = step_programs();
+    let config = host_config(vec![direct_trigger(Some(0), 31, None, "r2", "auto", 20, all_rights())]);
+    let mut rig = Rig::start_with_programs(&config, vec![], programs);
+    let caller = rig.handle("T1");
+    let def = macro_def(
+        "31",
+        1,
+        json!([]),
+        "bool",
+        json!([
+            {"id": "tell", "after": [], "rights": ["signal"], "body": {"kind": "signal", "route": "orders", "payload": {"go": true}}},
+            {"id": "ret", "after": ["tell"], "rights": [], "body": {"kind": "return", "value": true}}
+        ]),
+        json!(["signal"]),
+        json!({"actions": [], "resources": [], "max_effects": 0, "allow_high_risk": false}),
+    );
+    publish(&mut rig, &def, &[caller]);
+
+    let mut subscriber = TriggerConfig::default();
+    subscriber.source.kind = SourceKind::Signal;
+    subscriber.source.signal = Some(SignalSpec { name: "orders".to_owned() });
+    subscriber.target.kind = TargetKind::Program;
+    subscriber.target.program = Some(ProgramRef { id: 42, version: None, function: "receive".to_owned() });
+    subscriber.limits.max_fires = Some(20);
+    subscriber.limits.expires_at_us = Some(LATE);
+    subscriber.lifecycle.renew_mode = RenewMode::Auto;
+    rig.register_manual("T2", 1, Ring::Reactor, Rights::ALL, subscriber.clone());
+    // The second subscriber is real and matching but paused/disabled: its
+    // per-subscriber gate refuses with `halted`, not an absent subscriber.
+    let mut paused_subscriber = subscriber;
+    paused_subscriber.lifecycle.enabled = false;
+    rig.register_manual("T3", 2, Ring::Reactor, Rights::ALL, paused_subscriber);
+    let admitted = rig.handle("T2");
+    let refused = rig.handle("T3");
+    // Program entries expose a callable target, so the caller needs the kernel
+    // call grant for the admitted subscriber. The paused subscriber would
+    // still refuse at its per-source halted gate even if the target is shared.
+    let admitted_target = rig.host.kernel().target(admitted).expect("admitted subscriber target");
+    assert!(rig.host.kernel_mut().set_call_grant(caller, admitted_target, true));
+
+    for invocation in 0..2 {
+        rig.deliver("r2");
+        let finished = rig.events("macro.finished");
+        assert_eq!(finished.len(), invocation + 1, "macro settled exactly once: {finished:?}");
+        let result = finished.last().unwrap();
+        assert_eq!(result.data["kind"], "failed", "partial is not reported as full success: {}", result.data);
+        let steps = result.data["steps"].to_string();
+        assert!(steps.contains("not fully delivered"), "partial detail is present: {steps}");
+        assert!(steps.contains("halted"), "the refused subscriber keeps its concrete reason: {steps}");
+        assert!(steps.contains("admitted") && steps.contains("refused"), "counts are present: {steps}");
+        assert!(!steps.contains("no instance subscribes"), "all-refused/partial is never mislabeled no-subscriber: {steps}");
+        let admitted_state = rig.host.kernel().state(admitted).expect("admitted subscriber state");
+        assert_eq!(admitted_state.fires(), invocation as u64 + 1, "the admitted child really ran once per invocation");
+        assert_eq!(admitted_state.inflight(), 0, "the adopted child settled; no orphan Turn holds active/charge");
+        let refused_state = rig.host.kernel().state(refused).expect("refused subscriber state");
+        assert_eq!(refused_state.fires(), 0, "the refused subscriber started no round");
+        assert_eq!(refused_state.inflight(), 0, "refused attempt leaked no active/inflight state");
+        assert!(
+            rig.host.rounds().is_empty() && rig.host.llm_rounds().is_empty(),
+            "macro and adopted child rounds all settled"
+        );
+        let child_starts = rig
+            .events_of(EventKind::RoundStarted)
+            .into_iter()
+            .filter(|event| event.trigger == Some(admitted) && event.data["via"] == json!("signal"))
+            .count();
+        assert_eq!(child_starts, invocation + 1, "the admitted signal child spawned once each invocation");
+    }
+    let log = log.lock().unwrap().clone();
+    assert_eq!(
+        log.iter().filter(|line| line.contains("program:signal:")).count(),
+        2,
+        "both adopted children executed and settled; the refused subscriber never ran: {log:?}"
+    );
+    assert_eq!(rig.host.last_macro_result(caller).unwrap()["kind"], "failed");
+}
