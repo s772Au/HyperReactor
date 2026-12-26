@@ -962,6 +962,33 @@ fn cancelling_one_call_keeps_the_shared_service() {
 
 #[cfg(windows)]
 #[test]
+fn a_buffered_fifo_answer_cannot_complete_a_revoked_call() {
+    let dir = root("fifo-revoked");
+    let mut rig = Rig::new(&dir, DeployPolicy::default());
+    let id = rig.deploy(THRESHOLD, "rust", 2);
+    rig.activate(id);
+    let (call, reply) = rig.call(json!(200));
+    let endpoint = rig.endpoint.unwrap();
+    assert!(rig.k.revoke(None, endpoint, Rights::RUN, |_, _, _| true));
+    // Let the fast worker queue its reply before the first pump can sweep
+    // the cancellation. The same assertions hold if the reply arrives later.
+    std::thread::sleep(Duration::from_millis(100));
+    let reports = rig.pump_until(|batch| batch.iter().any(|r| matches!(r,
+        Report::LateReply { call: c, .. } | Report::Completed { call: c, .. } if *c == call
+    )));
+    assert!(!reports.contains(&Report::Completed { id, call }), "{reports:?}");
+    let isolated = Report::CallIsolated { id, call, reason: IsolateReason::Revoked };
+    assert_eq!(reports.iter().filter(|r| **r == isolated).count(), 1);
+    assert_eq!(reports.iter().filter(|r| **r == Report::LateReply { id, call }).count(), 1);
+    assert_eq!(rig.poll(&reply), Poll::Cancelled);
+    assert_eq!(rig.d.status(id).unwrap().inflight, 0);
+    assert!(!rig.d.worker().unwrap().exited(0).unwrap());
+    drop(rig);
+    cleanup(&dir);
+}
+
+#[cfg(windows)]
+#[test]
 fn revoking_run_terminates_an_exclusive_worker() {
     let dir = root("exclusive");
     let mut rig = Rig::new(&dir, DeployPolicy::default());

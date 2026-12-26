@@ -617,6 +617,38 @@ fn managed_trigger(periodic: bool) -> Value {
     })
 }
 
+#[cfg(windows)]
+fn assert_managed_receipts(events: &[Value], kind: &str, expected: usize) {
+    let mut calls = BTreeSet::new();
+    for event in events.iter().filter(|e| e["data"]["report"].as_str().is_some_and(|s| s.starts_with(kind))) {
+        let program = event["data"]["program"].as_u64().expect("managed receipt identifies the version");
+        let call = event["data"]["call"].as_u64().expect("managed receipt identifies the call");
+        assert!(calls.insert((program, call)), "one receipt per version and call");
+        let started: Vec<_> = events.iter().filter(|e|
+            e["kind"] == "program.started" && e["data"]["program"] == program && e["data"]["call"] == call
+        ).collect();
+        assert_eq!(started.len(), 1);
+        assert!(event["round"].is_u64() && event["trigger"]["slot"].is_u64());
+        assert_eq!(event["trigger"], started[0]["trigger"]);
+        assert_eq!(event["round"], started[0]["round"]);
+        let (program_end, round_end) = if kind == "Completed" {
+            ("program.finished", "round.finished")
+        } else {
+            ("program.cancelled", "round.aborted")
+        };
+        assert_eq!(event["kind"], program_end);
+        let ends: Vec<_> = events.iter().filter(|e|
+            e["kind"] == round_end && e["round"] == event["round"] && e["trigger"] == event["trigger"]
+        ).collect();
+        assert_eq!(ends.len(), 1);
+        if kind == "CallIsolated" {
+            assert!(event["data"]["reason"].is_string());
+            assert_eq!(event["data"]["reason"], ends[0]["data"]["reason"]);
+        }
+    }
+    assert_eq!(calls.len(), expected);
+}
+
 #[test]
 fn registered_model_routes_dispatch_to_independent_scripts_and_reject_unknown_pairs() {
     let dir = TempDir::new("model-routes");
@@ -1484,6 +1516,7 @@ fn a_managed_call_past_its_deadline_is_cancelled() {
         .count();
     assert!(deadlines >= 1, "no call outlived its deadline: {events:#?}");
     assert!(isolated >= deadlines, "{isolated} calls were isolated for {deadlines} deadlines");
+    assert_managed_receipts(&events, "CallIsolated", isolated);
     assert_no_leftovers(&dir);
 }
 
@@ -1619,6 +1652,7 @@ fn triggers_with_different_lanes_share_one_managed_program_and_each_round_ends_o
         .filter_map(|event| event["round"].as_u64())
         .collect();
     assert_eq!(started_calls.len(), 4, "each program.started names its own round: {events:#?}");
+    assert_managed_receipts(&events, "Completed", 4);
     assert_no_leftovers(&dir);
 }
 
@@ -2024,6 +2058,10 @@ fn revoking_one_trigger_of_a_shared_managed_worker_does_not_kill_the_other_trigg
         }),
         "the revoked caller was isolated: {events:#?}"
     );
+    assert!(events.iter().any(|e| e["kind"] == "program.cancelled"
+        && e["trigger"]["slot"] == 0 && e["round"].is_u64()
+        && e["data"]["program"] == MANAGED_PROGRAM && e["data"]["call"].is_u64()
+        && e["data"]["reason"] == "Revoked"));
     assert!(
         !events.iter().any(|event| {
             event["kind"] == "program.finished"
@@ -2129,6 +2167,7 @@ fn independent_managed_workers_finish_separate_rounds() {
     assert_eq!(finished.code, EXIT_ESTOP, "{}", finished.stderr);
     let events = jsonl(&dir.path().join("obs/events.jsonl"));
     assert!(!kinds(&events).contains("round.aborted"));
+    assert_managed_receipts(&events, "Completed", 2);
     for id in [MANAGED_PROGRAM, MANAGED_PROGRAM+1] {
         assert!(dir.path().join(format!("managed/v{id}/worker.exe")).is_file());
     }

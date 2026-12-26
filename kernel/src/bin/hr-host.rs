@@ -1301,17 +1301,11 @@ mod managed_host {
             host.bus().emit(now, kind, Some(round.source), Some(round.id.get()), data);
         }
 
-        /// End the round a report names: the deployer's reports carry the
-        /// call, so the round is found by it and not by position.
-        fn end_call(&mut self, host: &mut Host, now: u64, call: CallId, finished: bool, reason: &str) {
-            let Some(index) = self.open.iter().position(|round| round.call == Some(call)) else {
-                return;
-            };
-            if let Some(round) = self.open.remove(index) {
-                // A call the deadline cancelled ends as a deadline.
-                let reason = if round.cancelling { "deadline" } else { reason };
-                self.end(host, now, round, finished, reason);
-            }
+        // A call number belongs to one deployer. Resolve it once, while
+        // the original round and Trigger generation are still available.
+        fn take_call(&mut self, call: CallId) -> Option<OpenRound> {
+            let index = self.open.iter().position(|round| round.call == Some(call))?;
+            self.open.remove(index)
         }
 
         /// End the oldest `count` rounds the lane never released.
@@ -1353,19 +1347,44 @@ mod managed_host {
         fn settle(&mut self, host: &mut Host, now: u64) {
             let reports = self.runner.pump(host);
             for report in reports {
-                // The program events T04's managed runner emits per report.
-                let kind = match &report {
-                    Report::Completed { .. } => EventKind::ProgramFinished,
-                    Report::CallIsolated { .. } | Report::QueueDropped { .. } => EventKind::ProgramCancelled,
-                    _ => EventKind::ProgramFinished,
+                let terminal = match &report {
+                    Report::Completed { id, call } => Some((*id, *call, None)),
+                    Report::CallIsolated { id, call, reason } => Some((*id, *call, Some(*reason))),
+                    _ => None,
+                };
+                if let Some((id, call, isolation)) = terminal {
+                    let round = self.take_call(call);
+                    let reason = isolation.map(|reason| {
+                        if round.as_ref().is_some_and(|r| r.cancelling) {
+                            "deadline".to_owned()
+                        } else {
+                            format!("{reason:?}")
+                        }
+                    });
+                    let finished = isolation.is_none();
+                    let kind = if finished { EventKind::ProgramFinished } else { EventKind::ProgramCancelled };
+                    let mut data = json!({"program": id.0, "call": call.0, "report": format!("{report:?}")});
+                    if let Some(reason) = &reason {
+                        data["reason"] = json!(reason);
+                    }
+                    host.bus().emit(
+                        now, kind, round.as_ref().map(|r| r.source), round.as_ref().map(|r| r.id.get()),
+                        data,
+                    );
+                    if let Some(round) = round {
+                        self.end(host, now, round, finished, reason.as_deref().unwrap_or_default());
+                    }
+                    continue;
+                }
+                // Deployment, process and late-reply reports do not settle a call.
+                let kind = if matches!(report, Report::QueueDropped { .. }) {
+                    EventKind::ProgramCancelled
+                } else {
+                    EventKind::ProgramFinished
                 };
                 host.bus()
                     .emit(now, kind, None, None, json!({"report": format!("{report:?}")}));
                 match &report {
-                    Report::Completed { call, .. } => self.end_call(host, now, *call, true, ""),
-                    Report::CallIsolated { call, reason, .. } => {
-                        self.end_call(host, now, *call, false, &format!("{reason:?}"))
-                    }
                     Report::QueueDropped { calls, .. } => {
                         self.end_pending_front(host, now, *calls, "dropped from the lane");
                     }
@@ -1446,7 +1465,7 @@ mod managed_host {
                     round.call.is_none() && event.is_some_and(|event| round.event == event)
                 }) {
                     round.call = Some(call);
-                    dispatched = Some(round.id.get());
+                    dispatched = Some((round.source, round.id.get()));
                 }
                 if dispatched.is_none() {
                     // The lane released an invocation whose round is not here.
@@ -1468,8 +1487,8 @@ mod managed_host {
                 host.bus().emit(
                     now,
                     EventKind::ProgramStarted,
-                    None,
-                    dispatched,
+                    dispatched.map(|(source, _)| source),
+                    dispatched.map(|(_, id)| id),
                     json!({"program": self.program, "call": call.0}),
                 );
             }

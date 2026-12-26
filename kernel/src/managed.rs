@@ -2622,7 +2622,9 @@ impl Deployer {
             self.stop(k, id);
             return;
         };
-        if (self.call_protocol || !call.roi.is_empty()) && call.turn.as_ref().is_some_and(Turn::cancelled) {
+        // pump drains buffered replies before sweeping cancellations. The
+        // plain FIFO protocol must observe revocation at this boundary too.
+        if call.turn.as_ref().is_some_and(Turn::cancelled) {
             k.fail(call.turn.take().expect("checked above"));
             self.reports.push(Report::CallIsolated {
                 id,
