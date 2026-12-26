@@ -2078,40 +2078,38 @@ impl ProgramRunner for ManagedRunner {
 
     fn poll(&mut self, host: &mut Host, now: u64) {
         let mut cancelled = Vec::new();
-        if let Some(call) = self
-            .deployer
-            .next_from_host(host, now, |event| cancelled.push(event))
-        {
-            // A trigger that asked for an exclusive instance gets one: after
-            // this, revoking RUN terminates the process. As in the formal
-            // `ManagedHost` path, a repeated binding of the same dedicated
-            // owner is benign (`AlreadyExists`), while any other binding error
-            // isolates this call and is reported instead of being ignored.
-            let exclusive = host.take_exclusive_pending();
-            if let Some(round) = exclusive
-                && let Err(error) = self.deployer.bind_exclusive(host.kernel_mut(), call)
-                && error.kind() != std::io::ErrorKind::AlreadyExists
-            {
-                let program = self.deployer.call_version(call).map(|id| id.0);
-                let _ = self.deployer.cancel(host.kernel_mut(), call);
-                host.bus().emit(
-                    now,
-                    EventKind::ProgramCancelled,
-                    None,
-                    Some(round.get()),
-                    json!({
-                        "program": program,
-                        "call": call.0,
-                        "reason": format!("exclusive instance unavailable: {error}"),
-                    }),
-                );
+        let call = self.deployer.next_from_host_checked(host, now, |id, event, error| {
+            cancelled.push((id.0, event, error));
+        });
+        for (program, event, error) in cancelled {
+            let Some(error) = error else {
+                host.cancel_queued(program, event, now);
+                continue;
+            };
+            let round = host.take_queued(program, event);
+            let reason = format!("exclusive instance unavailable: {error}");
+            host.bus().emit(
+                now, EventKind::ProgramCancelled, None, round.map(RoundId::get),
+                json!({"program": program, "event": event, "reason": reason}),
+            );
+            if let Some(round) = round {
+                host.forget_exclusive_pending(round);
+                host.abort_round_without_turn(round, &reason, now);
+            }
+        }
+        if let Some(call) = call {
+            let program = self.deployer.call_version(call).map(|id| id.0);
+            let round = program.zip(self.deployer.last_event())
+                .and_then(|(id, event)| host.take_queued(id, event));
+            if let Some(round) = round {
+                host.forget_exclusive_pending(round);
             }
             host.bus().emit(
                 now,
                 EventKind::ProgramStarted,
                 None,
-                exclusive.map(RoundId::get),
-                json!({"program": self.deployer.call_version(call).map(|id| id.0), "call": call.0}),
+                round.map(RoundId::get),
+                json!({"program": program, "call": call.0}),
             );
         }
         // The deployer's reports are not taken here. A runner that owns the

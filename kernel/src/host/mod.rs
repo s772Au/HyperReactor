@@ -6555,15 +6555,6 @@ impl Host {
             .map(|(_, _, event, _)| *event)
     }
 
-    /// The next round whose configuration asked for an exclusive instance.
-    pub(crate) fn take_exclusive_pending(&mut self) -> Option<RoundId> {
-        if self.exclusive_pending.is_empty() {
-            None
-        } else {
-            Some(self.exclusive_pending.remove(0))
-        }
-    }
-
     /// Forget the queue entry of a round another runner adopted. That runner
     /// owns the round from then on: the host no longer counts it as queued,
     /// and an emergency stop does not announce a cancellation for it.

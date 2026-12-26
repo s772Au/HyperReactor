@@ -2585,6 +2585,12 @@ fn managed_roi_from_program_ctx() {
 
 #[cfg(windows)]
 #[test]
+fn managed_exclusive_refusal_returns_one_cancellation_before_copying_roi() {
+    managed_roi_case("exclusive_denied");
+}
+
+#[cfg(windows)]
+#[test]
 fn managed_roi_tiles_and_relay() {
     for mode in [
         "forward",
@@ -2601,7 +2607,8 @@ fn managed_roi_tiles_and_relay() {
 
 #[cfg(windows)]
 fn managed_roi_case(mode: &'static str) {
-    let tiled = mode != "single";
+    let denied = mode == "exclusive_denied";
+    let tiled = !denied && mode != "single";
     use hyperreactor_kernel::{
         entries::Entry,
         host::program::{ManagedRunner, ProgramRunner},
@@ -2812,6 +2819,7 @@ fn main() {
         .unwrap();
     let register = |host: &mut Host, i, source, program, rights| {
         let mut c = to_function(source, program, "run");
+        c.target.exclusive_instance = denied && i == 1;
         c.target.policy = QueuePolicy::Ordered;
         host.register(i, Ring::Reactor, rights, Arc::new(c), NOW)
             .unwrap()
@@ -2850,6 +2858,11 @@ fn main() {
                 },
             )
             .unwrap();
+    }
+    if denied {
+        // Dynamic registrations can share a revision even though a static
+        // hr-host config would reject this combination before deployment.
+        register(&mut host, 3, external("unrelated"), id.0, Rights::FIRE | Rights::RUN);
     }
     let mut next = to_function(callable_signal(), sink_id, "read");
     next.target.policy = QueuePolicy::Ordered;
@@ -2905,6 +2918,20 @@ fn main() {
     if let Some((_, downstream)) = downstream {
         assert_eq!(answer.unwrap(), json!(42));
         downstream.borrow_mut().shutdown(&mut host);
+    } else if denied {
+        assert!(answer.is_err());
+        let events = host.bus().snapshot(0);
+        let cancelled: Vec<_> = events.iter().filter(|e|
+            e.kind == EventKind::ProgramCancelled && e.data["program"] == id.0).collect();
+        assert_eq!(cancelled.len(), 1);
+        let refusal = cancelled[0];
+        assert!(refusal.round.is_some());
+        assert!(refusal.data["reason"].as_str().unwrap().contains("exclusive instance unavailable"));
+        assert!(refusal.data["event"].is_u64());
+        assert!(refusal.data.get("call").is_none());
+        assert!(!events.iter().any(|e| e.kind == EventKind::ProgramStarted && e.data["program"] == id.0));
+        assert_eq!(events.iter().filter(|e|
+            e.kind == EventKind::RoundAborted && e.round == refusal.round).count(), 1);
     } else if !tiled || mode == "forward" {
         assert_eq!(answer.unwrap(), json!(true), "{mode}");
     } else {
@@ -2921,7 +2948,11 @@ fn main() {
     if mode == "second_worker" {
         assert_eq!(probe.hits(), 0, "the same physical tile was copied twice");
     }
-    assert!((1..=2).contains(&reserve.hits()));
+    if denied {
+        assert_eq!(reserve.hits(), 0, "no ROI grant should have been prepared");
+    } else {
+        assert!((1..=2).contains(&reserve.hits()));
+    }
     wait_condition("reserve refill", || reserve.ready() == 1);
     runner.borrow_mut().shutdown(&mut host);
     let _ = std::fs::remove_dir_all(root);

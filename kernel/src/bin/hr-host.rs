@@ -988,8 +988,6 @@ mod managed_host {
         id: RoundId,
         source: Handle,
         since: u64,
-        /// The Trigger asked for an exclusive instance.
-        exclusive: bool,
         /// The call the lane released this round as.
         call: Option<CallId>,
         /// Host-owned event reference of the queued invocation. The lane may
@@ -1279,7 +1277,6 @@ mod managed_host {
                         id,
                         source: round.source,
                         since: now,
-                        exclusive: round.exclusive,
                         call: None,
                         event,
                         cancelling: false,
@@ -1421,27 +1418,35 @@ mod managed_host {
             // T04's `ManagedRunner::poll` pumps a second time and takes the
             // reports with it, so a call that finishes inside this step would
             // never reach `settle`; this runner pumps instead of delegating.
-            let mut dropped: Vec<u64> = Vec::new();
+            let mut dropped = Vec::new();
             let call = self
                 .runner
                 .deployer_mut()
-                .next_from_host(host, now, |event| dropped.push(event));
+                .next_from_host_checked(host, now, |_, event, error| dropped.push((event, error)));
             let dropped_count = dropped.len();
             // A stale invocation the lane skipped is named by its event
             // reference, not by its position: end exactly that round.
-            for event in dropped {
-                self.end_event(host, now, event, "dropped from the lane");
+            for (event, error) in dropped {
+                if let Some(error) = error {
+                    let reason = format!("exclusive instance unavailable: {error}");
+                    let round = self.open.iter().find(|r| r.event == event && r.call.is_none());
+                    host.bus().emit(
+                        now, EventKind::ProgramCancelled, round.map(|r| r.source), round.map(|r| r.id.get()),
+                        json!({"program": self.program, "event": event, "reason": reason}),
+                    );
+                    self.end_event(host, now, event, &reason);
+                } else {
+                    self.end_event(host, now, event, "dropped from the lane");
+                }
             }
             if let Some(call) = call {
                 let mut dispatched = None;
-                let mut exclusive = false;
                 let event = self.runner.deployer().last_event();
                 if let Some(round) = self.open.iter_mut().find(|round| {
                     round.call.is_none() && event.is_some_and(|event| round.event == event)
                 }) {
                     round.call = Some(call);
                     dispatched = Some(round.id.get());
-                    exclusive = round.exclusive;
                 }
                 if dispatched.is_none() {
                     // The lane released an invocation whose round is not here.
@@ -1459,26 +1464,6 @@ mod managed_host {
                             "reason": "the released invocation matched no open managed round",
                         }),
                     );
-                } else if exclusive {
-                    // A Trigger that asked for an exclusive instance gets
-                    // one: revoking RUN terminates the process. A repeated
-                    // binding of the same dedicated version is already done.
-                    if let Err(error) = self.runner.deployer_mut().bind_exclusive(host.kernel_mut(), call)
-                        && error.kind() != std::io::ErrorKind::AlreadyExists
-                    {
-                        let _ = self.runner.deployer_mut().cancel(host.kernel_mut(), call);
-                        host.bus().emit(
-                            now,
-                            EventKind::ProgramCancelled,
-                            None,
-                            dispatched,
-                            json!({
-                                "program": self.program,
-                                "call": call.0,
-                                "reason": format!("exclusive instance unavailable: {error}"),
-                            }),
-                        );
-                    }
                 }
                 host.bus().emit(
                     now,
