@@ -173,6 +173,8 @@ p50/p95 TTFT=a/bms TTFA=c/dms response=e/fms scope=[provider/model/effort=…/fu
 
 **显式 `resources` 的调度含义**：命令声明的类别中，只有不属于该 op 固有类别的那些（`extra = declared − required`）会成为闭集粗类租约，沿内核命令进入 `Tools` 仲裁。固有类别仍由动作自身的细粒度 claim 表示，未额外声明的动作（包括普通 `click` 与 `speak`）不被粗化。互斥规则：`hid` 与所有非 output/virtual 的动作 claim（含 key/button/pointer/click/drag/typing/focus）互斥；`virtual` 与任意窗口的 virtual claim 互斥；`voice`/`hud`/`view` 与对应位的 output claim 互斥；同类显式租约互斥，不同类互不影响。额外类与动作 claim 在 reserve 时作为同一份 reservation 原子取得，等待时不占租约；成功或失败回执、最终 guard 否决随 ticket 一起释放，`abandon_stream` 释放其流仍持有的 grant；撤销/取消/`after`/过期与重试沿用既有语义。`any`/`track` 的额外类随工具负载交给内置工具程序并绑定在最终本地 click；Compact/Symbols 没有显式 `resources` 语法。宏/program 的类型化租约不在阶段 1：宏的 `effects.resources` 仍是开放策略词表。`effect.queued.resources` 继续是合并后的 required ∪ declared；带额外类时另带 `extra_resources`。
 
+**调度优先级（阶段 2）**：该轮配置快照的 `schedule.priority` 在 `open_round` 换算为内核仲裁序（数值大者先；默认 1 对应旧默认 rank 128，0→129，legacy 无配置仍 128）。`set_priority` 保留旧语义（数值小者更急，供输入叠层与 `Job.priority`）并同时作为仲裁序。reserve 在满足依赖、guard 路径、权限、时效与资源（claim + 显式额外类）可用性的候选中按“公平轮次优先、再 rank、再原 round/call 顺序”授予；等待不占租约、Running 不抢占、不同资源并行、`after` 未满足不越过。被严格更高优先级的冲突授予越过 4 次就绪等待者提升为公平轮次，按提升序 FIFO、不降级；撤销/取消/失败释放资源，被拒绝/取消或依赖未满足的等待者不计。priority 不绕过准入与资源租约；`schedule.priority` 的启动排序（ready/deliver）不变。
+
 **内核不接受的形状**：`drag` 的统一模式只带一个端点，内核动作需要源与终点 → 明确回执。
 
 ## 5. 提交与结束

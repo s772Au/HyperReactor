@@ -188,6 +188,8 @@
 
 内核只把 `extra = declared − required` 作为显式粗类租约（闭集仍是 `hid`/`virtual`/`voice`/`hud`/`view`）：固有类别继续由动作 claim 表示，未声明额外类的动作保持既有细粒度并行。`hid` 与所有非 output/virtual 的动作 claim 互斥；`virtual` 与任意窗口的 virtual claim 互斥；`voice`/`hud`/`view` 与对应 output 位互斥；同类租约互斥，不同类不互相阻塞。额外类与动作 claim 在派发时一起原子取得，完成/失败回执或最终 guard 否决时随 ticket 释放；等待者不占租约，`after` 先于授予。`any`/`track` 的额外类经工具负载绑定到最终本地 click。Compact/Symbols 没有显式 `resources` 语法，宏步骤仍拒绝 `resources`。
 
+**优先级与公平轮次（阶段 2）**：每个轮次在 `open_round` 从自己的配置快照取 `schedule.priority` 并换算成内核仲裁序 `rank = 129 − priority`（数值大者先；默认 1→128，与旧默认及无配置的 legacy 轮次对齐；0→129）。旧 `set_priority` 保留数值小者更急的语义并同时设为仲裁序；`Job.priority` 与输入叠层仍是旧 u8（阶段 2 不改其比较）。`reserve` 先按既有规则筛出依赖已成功、权限/时效合格且 guard 路径允许的候选，再从资源（动作 claim 与显式额外类租约）可用者中按“公平轮次优先，其次 rank 小者，其次原 round/call 到达序”选一个并原子授予；等待者不占任何租约，Running 不被抢占，不同资源的低优先级仍可并行，`after` 未满足的调用既不可授予也不计公平计数。被严格更高优先级且资源冲突的授予越过的就绪等待者累计 4 次后提升为公平轮次（`promoted_at` 单调、只升不降，多个公平轮次按提升序后到达序 FIFO）；撤销/取消/超时/拒绝的等待者、被取走 turn 的轮次以及不冲突的授予不计。priority 不绕过准入或资源租约。
+
 | `op` | 固有资源类别 | 对应内核权限 | 适配器 `act.op` |
 |---|---|---|---|
 | `click`、`dblclick`、`fill`、`press`、`key_down`、`key_up`、`move`、`drag`、`scroll`、`hover` | `hid` | `HID` | 同名 |
