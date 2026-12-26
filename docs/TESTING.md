@@ -82,6 +82,48 @@ assemble owned URLs directly (no slot construction or deferred restore), while
 built-in HTTP/router routes keep shared snapshots. Report both separately and
 keep failed runs; neither measurement establishes real time to first action.
 
+## GPerf pilot harness (bench_gperf)
+
+`kernel/examples/bench_gperf.rs` is the controlled eight-image pilot for the
+G-Perf measurement line. It reuses the synthetic prepared-image fixture and
+drives the public Host -> built-in HTTP -> recording backend path; it does not
+use a GPU, cloud, network or real model. Configurations are `T0` (light
+control), `T1` (hot eight-image same-origin), `T2` (fresh origin forced miss),
+`T3` (cold process), `T5-hit` and `T5-miss` (paired immediate light ping).
+Classes come from the Trigger handle and a unique prompt marker, not body
+length.
+
+```sh
+cargo run --release --locked --manifest-path kernel/Cargo.toml --example bench_gperf -- \
+  --config T2 --count 4 --warmup 0 --verify --raw verify.jsonl --summary verify.summary.json
+cargo run --release --locked --manifest-path kernel/Cargo.toml --example bench_gperf -- \
+  --config T2 --count 100 --warmup 0 --raw run.jsonl --summary run.summary.json --meta run.meta.json
+```
+
+Run `--verify` in a separate process; it parses the body and checks the image
+URL order/count, so timed runs must not pass it. `--freeze-host-clock` fixes
+only the Host logical clock used to build requests; it is a controlled
+diagnostic for the encoded-body hit path, not production clock semantics. The
+pilot does not claim a P99 target; formal release runs need 5 independent
+processes x 10,000 observations per configuration.
+
+`T_local_finish` is the real Probe time when the synchronous EventObserver sees
+`round.finished`/`round.aborted` minus the real time before that leg's deliver
+call. `T_ser` is the Recorder.open real time minus the same start. `T_quiescent`
+is the first real time after the terminal event when Host rounds are empty,
+bridge outstanding is zero, transport `in_flight` and `lanes_busy` are zero,
+and the archive has made every write visible. After a host step, harness waits
+call the existing `HttpTransport::wait_quiescent(remaining)` and
+`ArchiveHost::await_writes(remaining)` with one shared `--timeout-ms` deadline,
+then recheck the full predicate; only residual Host/device work uses the Host
+StopHandle notification. No fixed sleep or 100 ms polling bound is used. Raw
+rows record `terminal_wait_us`, `quiescence_timeout`, and `quiescence_waits`
+(`transport_idle_us`, `archive_visible_us`, `host_stop_us`, calls and sequence).
+A deadline expiry records `quiescent=false` and `quiescence_timeout=true`,
+keeps the raw row and makes the process exit 1; it is not a completed cleanup.
+Old pilot quiescent columns taken before this fix are diagnostic only and are
+not precise idle times.
+
 ## Measure durable Host steps
 
 Run `cargo run --release --locked --manifest-path kernel/Cargo.toml --example durable_step -- 32 256`.

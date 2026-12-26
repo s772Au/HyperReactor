@@ -15,15 +15,22 @@
 //! sees that round's round.finished / round.aborted event, minus the real
 //! monotonic time just before that leg's Host::deliver call. T_ser =
 //! Recorder.open's real time (body fully materialized and handed to backend)
-//! minus the same start. T_quiescent = time when Host rounds are empty, the
-//! device bridge has no outstanding request, the transport has no admitted
-//! worker and no busy lane, and the archive writer has made every write
-//! visible, minus the same start. Waiting is event-driven through
-//! StopHandle::wait with a safety timeout only; the wait time is reported as
-//! harness_wait_us and is never substituted for a task timestamp.
+//! minus the same start. T_quiescent = first observed time after the terminal
+//! event when Host rounds are empty, the device bridge has no outstanding
+//! request, the transport has no admitted worker and no busy lane, and the
+//! archive has made every write visible, minus the same start. One deadline
+//! (--timeout-ms, shared with the terminal wait) bounds all waiting. After a
+//! host step, quiescence calls HttpTransport::wait_quiescent(remaining) and
+//! ArchiveHost::await_writes(remaining) directly, then rechecks the full
+//! predicate; only residual Host/device state uses StopHandle::wait. No fixed
+//! sleep or 100 ms polling bound is used. A timeout is recorded as
+//! quiescent=false and quiescence_timeout=true, keeps the sample, and makes
+//! the process exit 1. Wait durations/types are recorded in quiescence_waits
+//! and are never substituted for T_ser/T_local_finish.
 //!
 //! This is a pilot/diagnostic tool, not proof of G-Perf-1/2 acceptance. It does
 //! not use a GPU, cloud, network or real model, and it does not claim P99<1ms.
+#![recursion_limit = "256"]
 use hyperreactor_kernel::{
     Handle, Rights, Ring,
     contract::config::Protocol,
@@ -55,13 +62,51 @@ use std::{
 };
 
 const DONE_SSE: &[u8] = b"event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"usage\":{\"input_tokens\":12,\"output_tokens\":0}}}\n\n";
-const SAFETY_WAIT: Duration = Duration::from_millis(100);
 const DEFAULT_TIMEOUT_MS: u64 = 15_000;
 
 struct Timer(Arc<Probe>);
 impl Clock for Timer {
     fn now_us(&self) -> u64 {
         self.0.now_us()
+    }
+}
+
+#[cfg(test)]
+mod quiescence_wait_tests {
+    use super::QuiescenceWaits;
+
+    #[test]
+    fn records_wait_kinds_totals_and_order() {
+        let mut waits = QuiescenceWaits::default();
+        waits.record_transport(12, true);
+        waits.record_archive(3, false);
+        waits.record_host_stop(5);
+        assert_eq!(waits.total_us, 20);
+        assert_eq!(waits.transport_idle_us, 12);
+        assert_eq!(waits.archive_visible_us, 3);
+        assert_eq!(waits.host_stop_us, 5);
+        assert_eq!(
+            (
+                waits.transport_calls,
+                waits.archive_calls,
+                waits.host_stop_calls
+            ),
+            (1, 1, 1)
+        );
+        assert_eq!(waits.transport_last_returned, Some(true));
+        assert_eq!(waits.archive_last_returned, Some(false));
+        assert_eq!(
+            waits.sequence,
+            vec!["transport_idle", "archive_visible", "host_stop"]
+        );
+    }
+
+    #[test]
+    fn default_ledger_is_empty_for_old_raw_json() {
+        let waits: QuiescenceWaits = serde_json::from_str("{}").unwrap();
+        assert_eq!(waits.total_us, 0);
+        assert_eq!(waits.transport_calls, 0);
+        assert!(waits.sequence.is_empty());
     }
 }
 
@@ -564,6 +609,46 @@ impl Observer {
     }
 }
 
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+#[serde(default)]
+struct QuiescenceWaits {
+    total_us: u64,
+    transport_idle_us: u64,
+    archive_visible_us: u64,
+    host_stop_us: u64,
+    transport_calls: u32,
+    archive_calls: u32,
+    host_stop_calls: u32,
+    transport_last_returned: Option<bool>,
+    archive_last_returned: Option<bool>,
+    sequence: Vec<String>,
+}
+
+impl QuiescenceWaits {
+    fn record_transport(&mut self, elapsed_us: u64, returned: bool) {
+        self.total_us = self.total_us.saturating_add(elapsed_us);
+        self.transport_idle_us = self.transport_idle_us.saturating_add(elapsed_us);
+        self.transport_calls = self.transport_calls.saturating_add(1);
+        self.transport_last_returned = Some(returned);
+        self.sequence.push("transport_idle".into());
+    }
+
+    fn record_archive(&mut self, elapsed_us: u64, returned: bool) {
+        self.total_us = self.total_us.saturating_add(elapsed_us);
+        self.archive_visible_us = self.archive_visible_us.saturating_add(elapsed_us);
+        self.archive_calls = self.archive_calls.saturating_add(1);
+        self.archive_last_returned = Some(returned);
+        self.sequence.push("archive_visible".into());
+    }
+
+    fn record_host_stop(&mut self, elapsed_us: u64) {
+        self.total_us = self.total_us.saturating_add(elapsed_us);
+        self.host_stop_us = self.host_stop_us.saturating_add(elapsed_us);
+        self.host_stop_calls = self.host_stop_calls.saturating_add(1);
+        self.sequence.push("host_stop".into());
+    }
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug)]
 struct Sample {
     schema: String,
@@ -589,6 +674,12 @@ struct Sample {
     quiescent_at_us: Option<u64>,
     quiescent: bool,
     harness_wait_us: u64,
+    #[serde(default)]
+    terminal_wait_us: u64,
+    #[serde(default)]
+    quiescence_timeout: bool,
+    #[serde(default)]
+    quiescence_waits: QuiescenceWaits,
     body_bytes: Option<u64>,
     images: Option<usize>,
     verify_ok: Option<bool>,
@@ -646,6 +737,21 @@ fn archive_state(_host: &Host) -> (Option<bool>, Option<u64>, Option<u64>) {
     (None, None, None)
 }
 
+/// Wait for the archive writer to make every accepted point visible. Uses the
+/// existing archive Condvar/helper wait; only valid while this single harness
+/// thread submits no new archive points. Returns true when there is no wired
+/// writer or the writer reports visibility.
+#[cfg(feature = "sqlite")]
+fn wait_archive_visible(host: &Host, remaining: Duration) -> bool {
+    let archive = host.archive();
+    !archive.is_wired() || archive.await_writes(remaining)
+}
+
+#[cfg(not(feature = "sqlite"))]
+fn wait_archive_visible(_host: &Host, _remaining: Duration) -> bool {
+    true
+}
+
 fn bench_quiescent(host: &Host, http: &HttpTransport) -> bool {
     let stats = http.stats();
     host.rounds().is_empty()
@@ -656,9 +762,10 @@ fn bench_quiescent(host: &Host, http: &HttpTransport) -> bool {
         && archive_ready(host)
 }
 
-/// Step the host until done is true or the real deadline passes. The wait
-/// uses the host StopHandle notification; the timeout is a safety bound,
-/// not a sampling cadence. Returns (done, accumulated_wait_us).
+/// Step the host until done is true or the real deadline passes. This is the
+/// terminal-event wait (not the post-terminal quiescence wait): it sleeps on
+/// the host StopHandle notification and never polls on a fixed interval; the
+/// deadline is the single safety bound. Returns (done, accumulated_wait_us).
 fn pump_until(
     host: &mut Host,
     probe: &Probe,
@@ -678,7 +785,7 @@ fn pump_until(
         if now >= deadline {
             return (false, waited_us);
         }
-        let budget = deadline.saturating_duration_since(now).min(SAFETY_WAIT);
+        let budget = deadline.saturating_duration_since(now);
         let wait_start = Instant::now();
         stop.wait(Some(budget), seen);
         waited_us = waited_us.saturating_add(wait_start.elapsed().as_micros() as u64);
@@ -750,15 +857,18 @@ impl Bench {
         let light_launched = light_handle.is_some() && delivered_light == 1;
 
         let observer = self.observer.clone();
-        let mut harness_wait_us = 0u64;
+        // One safety deadline is shared by the terminal wait and the whole
+        // post-terminal quiescence wait for this iteration. It is never reset
+        // by a sub-wait and is not a sampling cadence.
+        let wait_deadline = Instant::now() + timeout;
+        let mut terminal_wait_us = 0u64;
         let mut terminal_ok = true;
         if heavy_launched || light_launched {
-            let deadline = Instant::now() + timeout;
             let (ok, waited) = pump_until(
                 &mut self.h,
                 &self.p,
                 &self.stop,
-                deadline,
+                wait_deadline,
                 self.frozen_now_us,
                 |_host| {
                     let heavy_done = !heavy_launched || observer.terminal_count(heavy) > heavy_base;
@@ -772,20 +882,68 @@ impl Bench {
                 },
             );
             terminal_ok = ok;
-            harness_wait_us = harness_wait_us.saturating_add(waited);
+            terminal_wait_us = waited;
         }
 
-        let http_for_pred = self.http.clone();
-        let qdeadline = Instant::now() + timeout;
-        let (quiescent, waited) = pump_until(
-            &mut self.h,
-            &self.p,
-            &self.stop,
-            qdeadline,
-            self.frozen_now_us,
-            |host| bench_quiescent(host, &http_for_pred),
-        );
-        harness_wait_us = harness_wait_us.saturating_add(waited);
+        // Post-terminal quiescence uses subsystem conditions directly: after a
+        // host step/predicate check it calls HttpTransport::wait_quiescent and
+        // archive.await_writes with the remaining shared budget, then rechecks
+        // the full predicate with another host step. Only residual Host/device
+        // state can then wait on the StopHandle (event-driven, same deadline).
+        // A false result is recorded as quiescence_timeout; it is never turned
+        // into a completed quiescence and never discards the sample.
+        let mut quiescence_waits = QuiescenceWaits::default();
+        let mut quiescent = false;
+        loop {
+            if Instant::now() >= wait_deadline {
+                break;
+            }
+            let step_now = self.frozen_now_us.unwrap_or_else(|| self.p.now_us());
+            self.h.step(step_now);
+            if bench_quiescent(&self.h, &self.http) {
+                quiescent = true;
+                break;
+            }
+            let remaining = wait_deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                break;
+            }
+            let wait_start = Instant::now();
+            let transport_ok = self.http.wait_quiescent(remaining);
+            let transport_elapsed = wait_start.elapsed().as_micros() as u64;
+            quiescence_waits.record_transport(transport_elapsed, transport_ok);
+            if Instant::now() >= wait_deadline {
+                break;
+            }
+            let remaining = wait_deadline.saturating_duration_since(Instant::now());
+            let wait_start = Instant::now();
+            let archive_ok = wait_archive_visible(&self.h, remaining);
+            let archive_elapsed = wait_start.elapsed().as_micros() as u64;
+            quiescence_waits.record_archive(archive_elapsed, archive_ok);
+            if Instant::now() >= wait_deadline {
+                break;
+            }
+            // Recheck after the direct waits with a fresh host step and a
+            // fresh generation read before that step so a wake is not lost.
+            let seen_after_waits = self.stop.generation();
+            let step_now = self.frozen_now_us.unwrap_or_else(|| self.p.now_us());
+            self.h.step(step_now);
+            if bench_quiescent(&self.h, &self.http) {
+                quiescent = true;
+                break;
+            }
+            let remaining = wait_deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                break;
+            }
+            // Transport and archive have just reported idle/visible; any
+            // remaining condition is Host/device state advanced by host events.
+            let wait_start = Instant::now();
+            self.stop.wait(Some(remaining), seen_after_waits);
+            quiescence_waits.record_host_stop(wait_start.elapsed().as_micros() as u64);
+        }
+        let quiescence_timeout = !quiescent;
+        let harness_wait_us = terminal_wait_us.saturating_add(quiescence_waits.total_us);
         let quiescent_at = quiescent.then(|| self.p.now_us());
 
         let stats_after = self.http.stats();
@@ -918,6 +1076,9 @@ impl Bench {
                 quiescent_at_us: quiescent_at,
                 quiescent,
                 harness_wait_us,
+                terminal_wait_us,
+                quiescence_timeout,
+                quiescence_waits: quiescence_waits.clone(),
                 body_bytes: open.map(|open| open.body_bytes),
                 images,
                 verify_ok,
@@ -1196,6 +1357,7 @@ struct ClassSummary {
     cache_expected_mismatches: usize,
     cache_expected_checked: usize,
     verify_failures: usize,
+    quiescent_timeouts: usize,
 }
 
 #[derive(Clone, Debug, Default, Serialize)]
@@ -1243,6 +1405,10 @@ fn summarize_run(rows: &[Sample], run_id: &str, config: &str) -> RunSummary {
             .iter()
             .filter(|row| row.verify_ok == Some(false))
             .count();
+        let quiescent_timeouts: usize = class_rows
+            .iter()
+            .filter(|row| row.quiescence_timeout || !row.quiescent)
+            .count();
         let total_lookups = cache_hits.saturating_add(cache_misses);
         classes.insert(
             name,
@@ -1261,6 +1427,7 @@ fn summarize_run(rows: &[Sample], run_id: &str, config: &str) -> RunSummary {
                 cache_expected_mismatches,
                 cache_expected_checked,
                 verify_failures,
+                quiescent_timeouts,
             },
         );
     }
@@ -1493,7 +1660,10 @@ fn exit_code_for_rows(rows: &[Sample]) -> i32 {
         .iter()
         .any(|row| matches!(row.outcome.as_str(), "timeout" | "unfinished"));
     let verify_failure = rows.iter().any(|row| row.verify_ok == Some(false));
-    if harness_failure || verify_failure {
+    let quiescence_failure = rows
+        .iter()
+        .any(|row| row.quiescence_timeout || !row.quiescent);
+    if harness_failure || verify_failure || quiescence_failure {
         1
     } else {
         0
@@ -1831,11 +2001,16 @@ fn run_pilot(opts: &Options) -> Result<i32, String> {
         "proc_delta": proc_delta_json(&proc_start, &proc_end),
         "transport_final": transport_stats_json(&http_final_stats),
         "harness_abort": harness_abort,
+        "quiescence_timeouts": measured_rows
+            .iter()
+            .filter(|row| row.quiescence_timeout || !row.quiescent)
+            .count(),
         "notes": [
             "T_local_finish is the observer real monotonic timestamp at round.finished/round.aborted emission minus the real time just before that leg Host::deliver call.",
             "T_ser is Recorder.open real time minus the same start; it covers worker dispatch, admission/lane wait, cache lookup/encode and body handoff, not model or network.",
-            "T_quiescent is the first observed real time with empty Host rounds, zero bridge outstanding requests, transport in_flight=0 and lanes_busy=0, and archive writes ready; it is observed by a separate pump pass after the terminal event.",
-            "Waiting is StopHandle-based with a safety timeout; fixed sleep is not part of any task timestamp. The 100 ms wait bound is a safety net, not a sampling cadence.",
+            "T_quiescent is the first observed real time with empty Host rounds, zero bridge outstanding requests, transport in_flight=0 and lanes_busy=0, and archive writes ready; it is observed after the terminal event by direct HttpTransport::wait_quiescent + ArchiveHost::await_writes calls and host steps, with one shared safety deadline.",
+            "Quiescence waiting never sleeps for a fixed interval. durations are recorded in quiescence_waits (transport_idle_us, archive_visible_us, host_stop_us, calls, sequence); a deadline expiry records quiescent=false/quiescence_timeout=true, keeps the sample, and makes the process exit 1.",
+            "Waiting for the terminal event uses the host StopHandle notification with the same shared deadline; fixed sleep is not part of any task timestamp.",
             "This is pilot/diagnostic data only: no GPU, no cloud, no network, no real model; it is not evidence that P99<1ms is met. Formal 5-process x 10k runs remain required.",
             "Classes come from trigger handle and a unique prompt marker, not body length. A marker outside the first 512 body bytes triggers a counted full-body scan (recorder_fallback_full_scans).",
         ],
@@ -1924,6 +2099,7 @@ fn main() {
                             .keys()
                             .any(|outcome| outcome == "timeout" || outcome == "unfinished")
                             || class.verify_failures > 0
+                            || class.quiescent_timeouts > 0
                     })
                 });
                 if failed {
