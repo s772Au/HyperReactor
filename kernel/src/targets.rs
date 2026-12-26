@@ -317,6 +317,9 @@ struct DynamicState {
     source: Arc<dyn CandidateSource>,
     limits: LedgerLimits,
     region: Roi,
+    // Current snapshot age limit. Kept beside the region so a host that
+    // changes viewport/age reconfigures both under the same ledger lock.
+    age: u64,
     scene: Option<Scene>,
     version: u64,
     captured: u64,
@@ -803,6 +806,7 @@ impl TargetSet {
                     source: Arc::new(source),
                     limits,
                     region,
+                    age: max_age_us,
                     scene: None,
                     version: 0,
                     captured: 0,
@@ -814,6 +818,21 @@ impl TargetSet {
                 unconfirmed: AtomicU64::new(0),
             })),
         })
+    }
+    /// Host only. Apply a new region/age to this dynamic set without replacing
+    /// the Arc: the accepted observation, task ledgers (consumed, quarantined,
+    /// in-flight) and reservations stay exactly as they were. The next
+    /// reservation observes the source under the new bounds and age; the next
+    /// submit revalidates under the same current policy. An observation with a
+    /// member outside the new region is unsound and is refused by `observe`.
+    pub(crate) fn reconfigure(&self, region: Roi, max_age_us: u64) -> bool {
+        let Some(dynamic) = &self.dynamic else {
+            return false;
+        };
+        let mut d = DynamicState::guard(&dynamic.state);
+        d.region = region;
+        d.age = max_age_us;
+        true
     }
     /// Host only. All users of the same set arbitrate against one ledger.
     pub fn grant(&self, owner: Handle) -> AnyMatching {
@@ -834,6 +853,9 @@ impl TargetSet {
     fn granted(&self, owner: Handle, filter: Option<Arc<MemberFilter>>) -> AnyMatching {
         AnyMatching {
             owner,
+            // Published sets keep the age captured at grant time. Dynamic
+            // reservations read `DynamicState::age` under the ledger lock so
+            // reconfiguration applies to their next selection and submit.
             age: self.age,
             state: Arc::downgrade(&self.state),
             dynamic: self.dynamic.as_ref().map(|d| DynamicBinding {
@@ -1044,10 +1066,11 @@ impl Request {
         };
         let shared = binding.ledger.upgrade()?;
         let mut d = DynamicState::try_guard(&shared.state)?;
+        let age = d.age;
         let (candidate, version, until, scene) = d.reserve(
             binding.task?,
             binding.stream()?,
-            self.grant.age,
+            age,
             now,
             self.grant.filter.as_deref(),
         )?;
@@ -1128,7 +1151,7 @@ impl Request {
         {
             return None;
         }
-        let until = d.captured.saturating_add(self.grant.age);
+        let until = d.captured.saturating_add(d.age);
         let reservation = d
             .reservations
             .iter_mut()

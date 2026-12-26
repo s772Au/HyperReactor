@@ -76,7 +76,8 @@ lifecycle   enabled renew_mode(explicit|auto|once) grace
 - `list` 根据字段读权限分别显示组名与标签。面板默认只按编号筛选，开启原始数据后可用组名和标签筛选。它们是自由文本，可能进入原始事件与日志，请勿写入敏感信息。
 - `identity.scope=private` 的管理操作要求调用者是创建者的原始代际或 Ring 0，并通过既有授权、方向和额度检查。限制涵盖修改、扩额、暂停、恢复、停止、删除、换代、授权和撤权。宿主仍可紧停，实例仍能按原权限续订或停止自己。查询与复制分别检查原有权限，私有管理不等于内容保密。共享档沿用显式授权，组名不赋权。
 - `identity.ring`、`identity.owner`、`identity.scope` 属于 `new_generation`：只能在创建、复制或受权的 `reincarnate` 时给出，`set` 不接受。`reincarnate Tn {json}` 由持有 `reincarnate` 权的调用者发起，产生新代际（新编号），旧代际退役；任何调用者都不能升高自己的 Ring。
-- `source.kind`、`target.kind`、`inference.protocol` 属于 `drain`：在途轮次保留配置快照，排空后生效。
+- `inference.protocol` 属于 `immutable`：输出协议与实例绑定的不可变前缀、配方、菜单和解析器同源，`set` 增量不能原位切换（整条拒绝，原配置、版本、配方与事件不变，在途轮次继续用旧配方）。要换协议需以 `copy`/`new` 等相容替换创建绑定到协议匹配前缀的新实例（全新协议前缀由宿主注册提供）；锚点或继承前缀协议不匹配的创建、复制与换代由前缀绑定检查拒绝。
+- `source.kind`、`target.kind` 属于 `drain`：在途轮次保留配置快照，排空后生效。
 - `validity.guards[i].entry` 指明最终验证绑定的动作入口（内核按入口绑定 guard）；`limits.budget.burst_ttl_ms` 是临时提额的期限。
 - 增量里，可选字段写 `null` 表示清空；数组用 `{"$remove": [下标...]}` 删除元素（下标按删除前的数组计）。非可选字段的 `null` 仍然拒绝。删除与清空后整棵树重新校验，任一条规则不满足即整条拒绝。
 

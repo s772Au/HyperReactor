@@ -144,10 +144,15 @@ fn the_change_classes_follow_the_revised_contract() {
     }
     assert_eq!(class("lifecycle.grace"), ChangeClass::Immutable);
     assert_eq!(class("identity.id"), ChangeClass::Runtime);
-    for path in ["source.kind", "target.kind", "inference.protocol"] {
+    for path in ["source.kind", "target.kind"] {
         assert_eq!(class(path), ChangeClass::Drain, "{path}");
         assert!(class(path).editable_in_delta(), "{path}");
     }
+    // The output protocol is bound to the immutable prefix and recipe: a set
+    // delta cannot switch it; a different protocol needs a new binding.
+    assert_eq!(class("inference.protocol"), ChangeClass::Immutable);
+    assert!(!class("inference.protocol").editable_in_delta());
+    assert!(!spec("inference.protocol").expect("registered").verbs.write);
     assert!(!ChangeClass::NewGeneration.editable_in_delta());
     assert!(!ChangeClass::Immutable.editable_in_delta());
     assert!(!ChangeClass::Runtime.editable_in_delta());

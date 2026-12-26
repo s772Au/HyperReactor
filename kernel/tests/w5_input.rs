@@ -486,24 +486,19 @@ fn install_receiver_images(rig: &mut Rig, with_block: bool) {
             staged.clear();
         }
     }
+    // The explicit `feed:2` block is bound to the capture feed key: stage the
+    // frame where the formal capture delivery installs it. `with_block=false`
+    // leaves the block without a frame so the round must degrade it in place.
     if with_block {
         rig.host.stage_for_live(hyperreactor_kernel::host::assembly::PreparedBlock {
-            feed: 2,
+            feed: hyperreactor_kernel::host::assembly::capture_feed_key(2),
             sample: hyperreactor_kernel::host::assembly::PreparedSample::Images(vec![
-                prepared_image("data:image/jpeg;base64,BLOCK", rig.now),
+                prepared_image("data:image/jpeg;base64,CAPTURE", rig.now),
             ]),
             prepared_us: rig.now,
             generation: 1,
         });
     }
-    rig.host.stage_for_live(hyperreactor_kernel::host::assembly::PreparedBlock {
-        feed: hyperreactor_kernel::host::assembly::capture_feed_key(2),
-        sample: hyperreactor_kernel::host::assembly::PreparedSample::Images(vec![
-            prepared_image("data:image/jpeg;base64,CAPTURE", rig.now),
-        ]),
-        prepared_us: rig.now,
-        generation: 1,
-    });
 }
 
 fn signal_receiver_config() -> TriggerConfig {
@@ -711,7 +706,7 @@ fn w5_1_missing_frame_degrades_only_the_image_and_keeps_other_blocks() {
     assert!(receipts_at < menu_at, "receipts precede the tool tail");
     let block_image_at = normal
         .iter()
-        .position(|part| part["type"] == "input_image" && part["image_url"].as_str().is_some_and(|url| url.contains("BLOCK")))
+        .position(|part| part["type"] == "input_image" && part["image_url"].as_str().is_some_and(|url| url.contains("CAPTURE")))
         .expect("the target image is in the request");
     assert!(timing_at < block_image_at && block_image_at < payload_at);
 
@@ -1426,8 +1421,9 @@ fn install_media_blocks(rig: &mut Rig) {
             generation: 1,
         });
     };
-    install(rig, 1, PreparedSample::Images(images("IMG-BLOCK", 1, rig.now)));
-    install(rig, 2, PreparedSample::Images(images("VID-F", 2, rig.now)));
+    // The explicit image/video blocks source capture feeds 11/12, so their
+    // frames are staged under those capture keys; the audio block and its
+    // program-fed clip keep the positional key 3.
     install(
         rig,
         3,
@@ -1545,7 +1541,7 @@ fn w5_4_capabilities_accept_or_explain_each_media_modality() {
     let text_content = texts(&request.input).join(" | ");
     assert!(text_content.contains("describe all"), "{text_content}");
     assert!(
-        text_content.contains("[host] video block 2: 2 pre-rolled frame(s)"),
+        text_content.contains("[host] video block 12: 1 pre-rolled frame(s)"),
         "the video block announces its pre-rolled frames: {text_content}"
     );
     assert!(text_content.contains("Actions: [click]"), "{text_content}");
@@ -1557,9 +1553,6 @@ fn w5_4_capabilities_accept_or_explain_each_media_modality() {
     assert_eq!(
         images,
         vec![
-            "data:image/jpeg;base64,IMG-BLOCK-0",
-            "data:image/jpeg;base64,VID-F-0",
-            "data:image/jpeg;base64,VID-F-1",
             "data:image/jpeg;base64,CAP-IMG11-0",
             "data:image/jpeg;base64,CAP-VID12-0",
         ],
@@ -1595,11 +1588,9 @@ fn w5_4_capabilities_accept_or_explain_each_media_modality() {
     let basic_texts = texts(&request.input);
     let joined = basic_texts.join(" | ");
     for needle in [
-        "block 1: image is not supported by route basic/text-only; omitted",
-        "block 2: video is not supported by route basic/text-only; omitted",
         "block 3: audio is not supported by route basic/text-only; omitted",
         "block 11: image is not supported by route basic/text-only; omitted",
-        "block 12: image is not supported by route basic/text-only; omitted",
+        "block 12: video is not supported by route basic/text-only; omitted",
     ] {
         assert!(joined.contains(needle), "missing degraded note {needle:?}: {joined}");
     }
@@ -1615,7 +1606,7 @@ fn w5_4_capabilities_accept_or_explain_each_media_modality() {
         .data["degraded"]
         .clone();
     let reasons = degraded.as_array().cloned().unwrap_or_default();
-    assert!(reasons.len() >= 5, "each omission is reported: {reasons:?}");
+    assert_eq!(reasons.len(), 3, "each capture/audio omission is reported once: {reasons:?}");
     assert!(reasons.iter().any(|r| r.as_str().is_some_and(|s| s.contains("video"))));
     assert!(reasons.iter().any(|r| r.as_str().is_some_and(|s| s.contains("audio"))));
 
@@ -1640,7 +1631,7 @@ fn w5_4_capabilities_accept_or_explain_each_media_modality() {
         .collect();
     let reason = aborted.last().unwrap().data["reason"].as_str().unwrap_or_default().to_owned();
     assert!(
-        reason.contains("UnsupportedModality") && reason.contains("block 1"),
+        reason.contains("UnsupportedModality") && reason.contains("block 11"),
         "the reject policy names the block and modality: {reason}"
     );
 
@@ -2615,7 +2606,7 @@ fn w5_2_timing_uses_final_image_load_bucket_after_capture_budget() {
 
 #[test]
 fn w4_7_staged_block_spec_max_age_rejects_stale_and_accepts_fresh_frame() {
-    use hyperreactor_kernel::host::assembly::{PreparedBlock, PreparedSample};
+    use hyperreactor_kernel::host::assembly::{PreparedBlock, PreparedSample, capture_feed_key};
     let mut rig = Rig::new();
     let mut config = prefix_config("w47-age", "age-check", "click", false);
     config.input.blocks[1].max_age_ms = Some(1_000);
@@ -2628,7 +2619,7 @@ fn w4_7_staged_block_spec_max_age_rejects_stale_and_accepts_fresh_frame() {
         let staged = rig.host.staged_for_mut(handle).expect("live age scope");
         staged.clear();
         staged.install(PreparedBlock {
-            feed: 1,
+            feed: capture_feed_key(1),
             sample: PreparedSample::Images(vec![prepared_image(
                 "data:image/jpeg;base64,W47-STALE-BY-AGE",
                 sent.saturating_sub(2_000_000),
@@ -2649,7 +2640,7 @@ fn w4_7_staged_block_spec_max_age_rejects_stale_and_accepts_fresh_frame() {
         let staged = rig.host.staged_for_mut(handle).expect("live age scope");
         staged.clear();
         staged.install(PreparedBlock {
-            feed: 1,
+            feed: capture_feed_key(1),
             sample: PreparedSample::Images(vec![prepared_image(
                 "data:image/jpeg;base64,W47-FRESH-BY-AGE",
                 sent,
@@ -2681,12 +2672,6 @@ fn w4_7_staged_capture_latest_max_age_rejects_stale_and_accepts_fresh_frame() {
         let staged = rig.host.staged_for_mut(handle).expect("live capture age scope");
         staged.clear();
         staged.install(PreparedBlock {
-            feed: 1,
-            sample: PreparedSample::Images(vec![prepared_image("BASE-BLOCK-STALE-CAPTURE", sent)]),
-            prepared_us: sent,
-            generation: 1,
-        });
-        staged.install(PreparedBlock {
             feed: capture_feed_key(1),
             sample: PreparedSample::Images(vec![prepared_image(
                 "data:image/jpeg;base64,W47-STALE-CAPTURE",
@@ -2698,10 +2683,17 @@ fn w4_7_staged_capture_latest_max_age_rejects_stale_and_accepts_fresh_frame() {
     }
     let (stale_input, _) = run_external_round(&mut rig, "w47-capage", sent);
     let stale_text = serde_json::to_string(&stale_input).unwrap();
-    assert!(stale_text.contains("BASE-BLOCK-STALE-CAPTURE"));
     assert!(
         !stale_text.contains("W47-STALE-CAPTURE"),
         "a staged capture frame older than FeedSpec.latest.max_age_ms is not sent"
+    );
+    assert!(
+        stale_text.contains("capture-age-check"),
+        "the text block keeps the stale-capture round observable: {stale_text}"
+    );
+    assert!(
+        stale_text.contains("[host] feed 1: no frame in the requested window"),
+        "the explicit image block reports the missing capture at its position: {stale_text}"
     );
     let assembled = rig
         .host
@@ -2722,12 +2714,6 @@ fn w4_7_staged_capture_latest_max_age_rejects_stale_and_accepts_fresh_frame() {
     {
         let staged = rig.host.staged_for_mut(handle).expect("live capture age scope");
         staged.clear();
-        staged.install(PreparedBlock {
-            feed: 1,
-            sample: PreparedSample::Images(vec![prepared_image("BASE-BLOCK-FRESH-CAPTURE", sent)]),
-            prepared_us: sent,
-            generation: 1,
-        });
         staged.install(PreparedBlock {
             feed: capture_feed_key(1),
             sample: PreparedSample::Images(vec![prepared_image(
@@ -2772,17 +2758,10 @@ fn w4_7_staged_capture_fails_closed_for_at_range_and_preroll_windows() {
             .register(0, Ring::Reactor, Rights::ALL, Arc::new(config), rig.now)
             .expect("window trigger registers");
         let sent = rig.now + 2_000_000;
-        let base = format!("W47-BASE-{label}");
         let marker = format!("W47-WINDOW-{label}");
         {
             let staged = rig.host.staged_for_mut(handle).expect("live window scope");
             staged.clear();
-            staged.install(PreparedBlock {
-                feed: 1,
-                sample: PreparedSample::Images(vec![prepared_image(&base, sent)]),
-                prepared_us: sent,
-                generation: 1,
-            });
             staged.install(PreparedBlock {
                 feed: capture_feed_key(1),
                 sample: PreparedSample::Images(vec![prepared_image(
@@ -2795,7 +2774,11 @@ fn w4_7_staged_capture_fails_closed_for_at_range_and_preroll_windows() {
         }
         let (input, _) = run_external_round(&mut rig, &channel, sent);
         let text = serde_json::to_string(&input).unwrap();
-        assert!(text.contains(&base), "{label}: the fresh base block keeps the request observable");
+        assert!(text.contains("window-check"), "{label}: the text block keeps the request observable: {text}");
+        assert!(
+            text.contains("[host] feed 1: no frame in the requested window"),
+            "{label}: the explicit image block reports the unstaged capture at its position: {text}"
+        );
         assert!(
             !text.contains(&marker),
             "{label}: a staged capture outside latest is rejected, not sent"
