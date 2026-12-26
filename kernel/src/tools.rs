@@ -13,6 +13,10 @@ const HUD: u8 = 4;
 const VIEW: u8 = 8;
 const MAX_CALLS: usize = 128;
 const MAX_BYTES: usize = 65536;
+/// Number of higher-priority conflicting grants that may pass a ready waiting
+/// call before it is promoted to a fair turn. A promoted call is served ahead
+/// of every non-promoted waiter and still holds nothing until granted.
+const FAIR_TURN_BYPASSES: u16 = 4;
 
 /// Per-trigger start policy. A new dispatch alone never invalidates an action.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -211,6 +215,28 @@ fn class_conflict(claim: Claim, extras: &[Resource], other_claim: Claim, other_e
             .any(|&class| class_conflicts_claim(class, claim))
 }
 
+/// Whether a held reservation excludes one waiter: the same claim conflict as
+/// before (including the legacy priority stacking exception), plus explicit
+/// class leases in both directions. Busy checks and fair-turn accounting use
+/// this one predicate, so "conflict" means exactly "this holder blocks it".
+fn reservation_conflicts(
+    held_claim: Claim,
+    held_extras: &[Resource],
+    held_priority: u8,
+    claim: Claim,
+    extras: &[Resource],
+    priority: u8,
+) -> bool {
+    let stackable = held_claim == claim
+        && matches!(
+            held_claim,
+            Claim::Key(_) | Claim::Button(_) | Claim::Pointer | Claim::Focus
+        )
+        && priority < held_priority;
+    (held_claim.conflicts(claim) && !stackable)
+        || class_conflict(claim, extras, held_claim, held_extras)
+}
+
 impl Action {
     fn claims(&self) -> (Rights, Claim) {
         let claim = match self {
@@ -322,6 +348,11 @@ struct Call {
     extra_resources: Vec<Resource>,
     action: Option<Action>,
     state: Status,
+    /// Ready conflicting grants of strictly higher priority that passed this
+    /// waiting call. Only then does it move towards a fair turn.
+    bypassed: u16,
+    /// When the call was promoted to a fair turn; never cleared or reduced.
+    promoted_at: Option<u64>,
 }
 
 struct Round {
@@ -341,6 +372,11 @@ struct Round {
     /// Sequence and source of the turn the host took out of this round.
     taken: Option<(u64, Handle)>,
     priority: u8,
+    /// Arbitration rank, smaller first. Taken from the round's configuration
+    /// snapshot (`schedule.priority` larger = earlier) or legacy `set_priority`
+    /// (smaller = more urgent). `priority` above stays the legacy u8 for the
+    /// input stack, layering and `Job.priority`.
+    rank: i16,
     sent: u64,
     first: Option<u64>,
     action: Option<u64>,
@@ -394,6 +430,8 @@ pub(crate) struct Tools {
     receipt_limit: usize,
     rounds: Vec<Round>,
     busy: Vec<Held>,
+    /// Monotonic sequence for fair-turn promotion order (smaller = earlier).
+    promote_seq: u64,
 }
 impl Tools {
     pub(crate) fn fence(&mut self, source: Handle, b: crate::entries::Builtin) {
@@ -565,6 +603,13 @@ impl Kernel {
             return Err(turn);
         }
         let stream = Stream(self.id, turn.sequence);
+        // The round keeps its own configuration snapshot: a model round gets
+        // the configured `schedule.priority` (larger = earlier, default 1)
+        // mapped onto the internal rank; legacy slots without a config keep
+        // the old default anchor 128.
+        let rank = turn
+            .config()
+            .map_or(128, |c| 129 - i16::from(c.schedule.priority));
         self.tools.rounds.push(Round {
             any: None,
             lease: None,
@@ -580,6 +625,7 @@ impl Kernel {
             turn,
             taken: None,
             priority: 128,
+            rank,
             sent: sent_us,
             first: None,
             action: None,
@@ -970,7 +1016,11 @@ impl Kernel {
         if !r.calls.is_empty() || r.done.is_some() {
             return Err(Error::Busy);
         }
+        // Legacy priority has always meant "smaller is more urgent" for the
+        // input stack and for layering. It is now also the arbitration rank,
+        // while `Round.priority`/`Job.priority` remain the legacy u8.
         r.priority = priority;
+        r.rank = i16::from(priority);
         Ok(())
     }
 
@@ -1242,6 +1292,8 @@ impl Kernel {
             extra_resources,
             action: Some(cmd.action),
             state: Status::Waiting,
+            bypassed: 0,
+            promoted_at: None,
         });
         Ok(())
     }
@@ -1252,11 +1304,42 @@ impl Kernel {
         self.reserve(now, false)
     }
 
+    /// Pick the best grantable waiting call across all rounds, atomically grant
+    /// its claim and extra classes, then charge fair-turn bypasses.
+    ///
+    /// The static order is `rank` (smaller first), then the existing round and
+    /// call order. A call passed over `FAIR_TURN_BYPASSES` times by strictly
+    /// higher-priority conflicting grants is promoted: it goes before every
+    /// non-promoted waiter, ordered by promotion time then arrival. Only
+    /// Waiting calls whose deps already succeeded are candidates; a grant never
+    /// preempts a Running holder and never crosses an unsatisfied `after`.
     fn reserve(&mut self, now: u64, inline: bool) -> Result<Option<Job>, Error> {
-        let Tools { rounds, busy, .. } = &mut self.tools;
+        struct Ready {
+            round: usize,
+            call: usize,
+            rank: i16,
+            promoted_at: Option<u64>,
+            blocked: bool,
+        }
+        let Tools {
+            rounds,
+            busy,
+            promote_seq,
+            ..
+        } = &mut self.tools;
         let mut withheld = false;
-        for r in rounds {
-            r.advance(now)?;
+        let mut ready: Vec<Ready> = Vec::new();
+        let mut transitions: Vec<(usize, usize, Status)> = Vec::new();
+        let count = rounds.len();
+        let mut horizon = count;
+        for ri in 0..count {
+            let r = &rounds[ri];
+            if now < r.last {
+                // `advance` would report a clock rollback when the old forward
+                // scan reached this round; remember where that would happen.
+                horizon = ri;
+                break;
+            }
             if r.taken.is_some() {
                 // The host holds this round's turn: nothing new is dispatched
                 // for it, and what is already running goes on.
@@ -1265,75 +1348,178 @@ impl Kernel {
             }
             let source = r.turn.source;
             let rights = self.slots[source.slot].rights;
-            for (i, c) in r.calls.iter_mut().enumerate() {
+            // Simulate the old forward scan's deps cascade without committing
+            // transitions the selected grant would never have reached.
+            let mut failed = r.failed;
+            for (ci, c) in r.calls.iter().enumerate() {
                 if c.state != Status::Waiting {
                     continue;
                 }
-                if c.deps & r.failed != 0 {
-                    c.state = Status::Skipped;
+                let terminal = if c.deps & failed != 0 {
+                    Some(Status::Skipped)
                 } else if r.invalid
                     || c.fenced
                     || r.turn.cancelled()
                     || !rights.contains(c.rights)
                     || self.slots[source.slot].blocked & c.method.bit() != 0
                 {
-                    c.state = Status::Denied;
+                    Some(Status::Denied)
                 } else if r.deadline.is_some_and(|d| now >= d)
                     || self.slots[source.slot]
                         .completed
                         .newer(c.resources, r.origin)
                 {
-                    c.state = Status::Stale;
-                } else if (!inline
+                    Some(Status::Stale)
+                } else {
+                    None
+                };
+                if let Some(state) = terminal {
+                    transitions.push((ri, ci, state));
+                    failed |= 1u128 << ci;
+                    continue;
+                }
+                if c.deps & !r.succeeded != 0 {
+                    // Unsatisfied dependencies make the call neither grantable
+                    // nor eligible for fair-turn accounting.
+                    continue;
+                }
+                if !inline
                     && (r.any.is_some()
                         || r.track.is_some()
                         || r.visual.is_some()
                         || self.slots[source.slot].guards.has(c.method)
-                        || self.slots[source.slot].guard_specs.iter().any(|(m, _)| *m == c.method)))
-                    || c.deps & !r.succeeded != 0
-                    || busy.iter().any(|held| {
-                        let stackable = held.claim == c.resources
-                            && matches!(
-                                held.claim,
-                                Claim::Key(_) | Claim::Button(_) | Claim::Pointer | Claim::Focus
-                            )
-                            && r.priority < held.priority;
-                        (held.claim.conflicts(c.resources) && !stackable)
-                            || class_conflict(
-                                c.resources,
-                                &c.extra_resources,
-                                held.claim,
-                                &held.extra_resources,
-                            )
-                    })
+                        || self.slots[source.slot]
+                            .guard_specs
+                            .iter()
+                            .any(|(m, _)| *m == c.method))
                 {
                     continue;
-                } else {
-                    busy.push(Held {
-                        claim: c.resources,
-                        ticket: Ticket(r.stream, c.id),
-                        priority: r.priority,
-                        extra_resources: c.extra_resources.clone(),
-                    });
-                    c.state = Status::Running;
-                    if !inline {
-                        r.action.get_or_insert(now);
-                    }
-                    return Ok(Some(Job {
-                        ticket: Ticket(r.stream, c.id),
-                        priority: r.priority,
-                        source,
-                        action: c.action.take().unwrap(),
-                    }));
                 }
-                r.failed |= 1u128 << i;
+                let blocked = busy.iter().any(|held| {
+                    reservation_conflicts(
+                        held.claim,
+                        &held.extra_resources,
+                        held.priority,
+                        c.resources,
+                        &c.extra_resources,
+                        r.priority,
+                    )
+                });
+                ready.push(Ready {
+                    round: ri,
+                    call: ci,
+                    rank: r.rank,
+                    promoted_at: c.promoted_at,
+                    blocked,
+                });
             }
         }
-        if withheld {
-            Err(Error::TurnTaken)
-        } else {
-            Ok(None)
+        let chosen = ready
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| !c.blocked)
+            .min_by(|(_, a), (_, b)| {
+                let arrival = (a.round, a.call).cmp(&(b.round, b.call));
+                match (a.promoted_at, b.promoted_at) {
+                    (Some(x), Some(y)) => x.cmp(&y).then(arrival),
+                    (Some(_), None) => std::cmp::Ordering::Less,
+                    (None, Some(_)) => std::cmp::Ordering::Greater,
+                    (None, None) => a.rank.cmp(&b.rank).then(arrival),
+                }
+            })
+            .map(|(i, _)| i);
+        // Only calls before the selected grant had their terminal transition
+        // applied by the old forward scan; later ones stay lazy until a pass
+        // actually reaches them. Selection above still considered them all.
+        let chosen_pos = chosen.map(|i| (ready[i].round, ready[i].call));
+        let advance_through = match chosen_pos {
+            Some((ri, _)) => ri + 1,
+            None if horizon < count => horizon,
+            None => count,
+        };
+        for (ri, ci, state) in transitions {
+            let reached = match chosen_pos {
+                Some((gr, gc)) => ri < gr || (ri == gr && ci < gc),
+                None if horizon < count => ri < horizon,
+                None => true,
+            };
+            if reached {
+                let r = &mut rounds[ri];
+                r.calls[ci].state = state;
+                r.failed |= 1u128 << ci;
+            }
         }
+        for r in &mut rounds[..advance_through] {
+            r.advance(now)?;
+        }
+        let Some(index) = chosen else {
+            return if horizon < count {
+                Err(Error::Clock)
+            } else if withheld {
+                Err(Error::TurnTaken)
+            } else {
+                Ok(None)
+            };
+        };
+        let selected = &ready[index];
+        let (gr, gc, grank) = (selected.round, selected.call, selected.rank);
+        let (ticket, held, action, source, claim, extras, priority) = {
+            let r = &mut rounds[gr];
+            let c = &mut r.calls[gc];
+            let ticket = Ticket(r.stream, c.id);
+            let claim = c.resources;
+            let extras = c.extra_resources.clone();
+            let priority = r.priority;
+            let held = Held {
+                claim,
+                ticket,
+                priority,
+                extra_resources: extras.clone(),
+            };
+            let action = c.action.take().expect("waiting call has an action");
+            c.state = Status::Running;
+            if !inline {
+                r.action.get_or_insert(now);
+            }
+            (ticket, held, action, r.turn.source, claim, extras, priority)
+        };
+        busy.push(held);
+        // Charge only the ready waiting calls this grant truly passed over:
+        // they must conflict with the granted reservation, be strictly lower
+        // in static priority, and still be waiting candidates (terminal,
+        // dependency-blocked, taken and guard-withheld calls are not in
+        // `ready`). A promoted call keeps its place and is not demoted.
+        for other in &ready {
+            if other.round == gr && other.call == gc {
+                continue;
+            }
+            if other.rank <= grank {
+                continue;
+            }
+            let other_priority = rounds[other.round].priority;
+            let l = &mut rounds[other.round].calls[other.call];
+            if !reservation_conflicts(
+                claim,
+                &extras,
+                priority,
+                l.resources,
+                &l.extra_resources,
+                other_priority,
+            ) {
+                continue;
+            }
+            l.bypassed = l.bypassed.saturating_add(1);
+            if l.promoted_at.is_none() && l.bypassed >= FAIR_TURN_BYPASSES {
+                l.promoted_at = Some(*promote_seq);
+                *promote_seq = (*promote_seq).saturating_add(1);
+            }
+        }
+        Ok(Some(Job {
+            ticket,
+            priority,
+            source,
+            action,
+        }))
     }
 
     /// Recheck immediately before submitting effects. A stale reply cannot release a newer claim.
