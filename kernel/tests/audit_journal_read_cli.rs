@@ -1,5 +1,6 @@
 //! PHASE129 real-process tests for hr-host --audit-journal-read paginated redacted view.
 use hyperreactor_kernel::{
+    Handle, Rights,
     host::{Host, HostDeps, ManualClock, audit_journal::{read_audit_journal_bounded, HARD_MAX_BYTES}, config::HostConfig, testing::{RecordingDevice, RecordingOutput, scene}},
     obs::EventKind,
     security::{Mode, Policy, Rule},
@@ -157,13 +158,16 @@ fn read_corrupt_badjson_tail_gap_tamper_unknown_oversize_cap_low_typed_no_stdout
 // ---------- Round142 PHASE142: exact read-only filters on validated redacted AuditRecords ----------
 const FILTER_CANARIES: [&str; 3] = ["PHASE142-CANARY-FILTER-RAW", "PHASE142-CANARY-FILTER-BODY", "PHASE142-CANARY-FILTER-APIKEY"];
 fn emit_filter(host: &Host, at: u64, kind: &str, round: Option<u64>, failed: bool, tag: &str) {
+    emit_filter_triggered(host, at, None, kind, round, failed, tag);
+}
+fn emit_filter_triggered(host: &Host, at: u64, trigger: Option<Handle>, kind: &str, round: Option<u64>, failed: bool, tag: &str) {
     let data = match kind {
         "round.aborted" => json!({"id": tag, "status": "failed", "reason": "PHASE142-CANARY-FILTER-RAW", "error": "PHASE142-CANARY-FILTER-RAW", "content": "PHASE142-CANARY-FILTER-BODY", "api_key": "PHASE142-CANARY-FILTER-APIKEY", "count": 7, "changes": [{"path": "audit.capacity", "before": "PHASE142-CANARY-FILTER-RAW", "after": "PHASE142-CANARY-FILTER-RAW"}]}),
         "round.finished" => json!({"id": tag, "status": if failed { "failed" } else { "completed" }, "outcome": if failed { "Failed" } else { "Done" }, "count": 7}),
         "round.started" => json!({"id": tag, "status": "running", "count": 1}),
         _ => json!({"id": tag, "status": "ok", "content": "PHASE142-CANARY-FILTER-BODY", "api_key": "PHASE142-CANARY-FILTER-APIKEY", "note": {"raw": "PHASE142-CANARY-FILTER-RAW"}}),
     };
-    host.bus().emit(at, EventKind::Other(kind.to_owned()), None, round, data);
+    host.bus().emit(at, EventKind::Other(kind.to_owned()), trigger, round, data);
 }
 fn make_filter_host_journal(dir: &Path) -> PathBuf {
     let journal = dir.join("filters.journal.jsonl"); let text = config_text(dir, &journal, 65536);
@@ -321,4 +325,218 @@ fn phase142_invalid_filters_and_conflicts_typed_pre_read_no_stdout_no_change_and
     }
     for (name,out,expected) in [("oversize_cap_zero_match",run_read_filters(&valid,Some("other"),Some(999),true,None,None,Some(1024)),"journal_oversize"),("tamper_then_cap_low",run_read_filters(&tp,Some("other"),Some(999),true,None,None,Some(1024)),"journal_oversize")] { assert_eq!(typed_read_error(&out,Some(expected)),expected,"{name}"); assert_eq!(snapshot(&valid),before); let _=name; }
     assert_eq!(snapshot(&valid),before); let _=fs::remove_dir_all(&dir);
+}
+
+// ---------- Round144 PHASE144: exact read-only canonical trigger label filter ----------
+fn make_trigger_filter_host_journal(dir: &Path) -> PathBuf {
+    let journal = dir.join("triggers.journal.jsonl");
+    let base = config_text(dir, &journal, 65536);
+    let mut doc: Value = serde_json::from_str(&base).unwrap();
+    let mut second = doc["triggers"][0].clone();
+    second["slot"] = json!(1);
+    doc["triggers"].as_array_mut().unwrap().push(second);
+    let text = doc.to_string();
+    let (mut config, resolved) = HostConfig::check(&text, NOW).expect("phase144 trigger fixture config");
+    config.security.policy = open_policy();
+    let planned = resolved.triggers;
+    let mut host = Host::try_new(config, deps()).expect("phase144 real Host writer with journal");
+    for trigger in &planned {
+        host.register_planned(trigger, NOW).expect("phase144 fixture register planned trigger");
+    }
+    let handles = host.live_handles();
+    let h1 = handles.iter().copied().find(|h| h.slot() == 0).expect("slot0 T1 live");
+    let h2 = handles.iter().copied().find(|h| h.slot() == 1).expect("slot1 T2 live");
+    assert_eq!(host.trigger_label(h1), "T1");
+    assert_eq!(host.trigger_label(h2), "T2");
+    let h1_config = host.kernel().config(h1).cloned().expect("T1 config");
+    let h1_ring = host.kernel().ring(h1).expect("T1 ring");
+    let h1_rights = host.kernel().rights(h1).expect("T1 rights");
+    // seq:1 T1 started/r1/F,2 T1 aborted/r2/T,3 T1 finished/r2/T,4 None finished/r3/F,
+    // 5 T2 custom/rNone/F,6 T1 aborted/r1/T,7 T2 custom/rNone/F,8 None started/r5/F.
+    // Then retire T1 generation1 and re-register the same slot/config to get the real
+    // second generation handle (T1.2); emit seq9 T1.2 aborted/r4/T, seq10 T1.2 finished/r4/F.
+    emit_filter_triggered(&host, 2000, Some(h1), "round.started", Some(1), false, "phase144-1");
+    emit_filter_triggered(&host, 2001, Some(h1), "round.aborted", Some(2), true, "phase144-2");
+    emit_filter_triggered(&host, 2002, Some(h1), "round.finished", Some(2), true, "phase144-3");
+    emit_filter_triggered(&host, 2003, None, "round.finished", Some(3), false, "phase144-4");
+    emit_filter_triggered(&host, 2004, Some(h2), "custom.note", None, false, "phase144-5");
+    emit_filter_triggered(&host, 2005, Some(h1), "round.aborted", Some(1), true, "phase144-6");
+    emit_filter_triggered(&host, 2006, Some(h2), "custom.note", None, false, "phase144-7");
+    emit_filter_triggered(&host, 2007, None, "round.started", Some(5), false, "phase144-8");
+    let revoked = host.kernel_mut().revoke(None, h1, Rights::ALL, |_, _, _| true);
+    assert!(revoked, "retire T1 generation1 for the second generation fixture");
+    let t1_2 = host.register(h1.slot(), h1_ring, h1_rights, h1_config, NOW + 10_000).expect("re-register T1 generation2");
+    assert_eq!(host.trigger_label(t1_2), "T1.2", "real second generation label");
+    emit_filter_triggered(&host, 2008, Some(t1_2), "round.aborted", Some(4), true, "phase144-9");
+    emit_filter_triggered(&host, 2009, Some(t1_2), "round.finished", Some(4), false, "phase144-10");
+    let stats = host.audit_journal_stats().expect("journal opt-in active");
+    assert_eq!(stats.write_errors, 0, "real Host writer stats: {stats:?}");
+    assert_eq!(stats.appended, 10, "real Host writer appended exactly the 10 fixture records: {stats:?}");
+    assert!(stats.bytes_on_disk > 1024);
+    drop(host); journal
+}
+fn run_read_trigger_filters(path: &Path, trigger: Option<&str>, kind: Option<&str>, round: Option<u64>, failures_only: bool, after: Option<u64>, limit: Option<u64>, cap: Option<u64>) -> Output {
+    let mut c = Command::new(env!("CARGO_BIN_EXE_hr-host")); c.arg("--audit-journal-read").arg(path);
+    if let Some(t) = trigger { c.arg("--audit-journal-trigger").arg(t); }
+    if let Some(k) = kind { c.arg("--audit-journal-kind").arg(k); }
+    if let Some(r) = round { c.arg("--audit-journal-round").arg(r.to_string()); }
+    if failures_only { c.arg("--audit-journal-failures-only"); }
+    if let Some(v) = after { c.arg("--audit-journal-after-seq").arg(v.to_string()); }
+    if let Some(v) = limit { c.arg("--audit-journal-limit").arg(v.to_string()); }
+    if let Some(v) = cap { c.arg("--audit-journal-max-bytes").arg(v.to_string()); }
+    c.output().expect("spawn real hr-host trigger-filtered audit-journal-read")
+}
+fn trigger_of(entry: &Value) -> Option<String> {
+    let trigger = &entry["record"]["trigger"];
+    if trigger.is_null() { return None; }
+    let _kernel = trigger["kernel"].as_u64()?;
+    let slot = trigger["slot"].as_u64()?;
+    let generation = trigger["generation"].as_u64()?;
+    // `label()` deliberately ignores the kernel id; this fixture is a single real Host.
+    Some(if generation <= 1 { format!("T{}", slot + 1) } else { format!("T{}.{}", slot + 1, generation) })
+}
+
+#[test]
+fn phase144_trigger_exact_t1_t12_absent_and_and_filters_with_real_host_journal() {
+    let dir = unique("trigger-filters-valid"); let journal = make_trigger_filter_host_journal(&dir); let before = snapshot(&journal); let dir_before = entries(&dir);
+    let rb = read_audit_journal_bounded(&journal, HARD_MAX_BYTES).expect("reference readback valid"); assert_eq!(rb.entries.len(), 10);
+    assert_eq!(rb.entries.iter().map(|e| e.record.trigger.map(|t| t.label())).collect::<Vec<_>>(), vec![Some("T1".to_owned()),Some("T1".to_owned()),Some("T1".to_owned()),None,Some("T2".to_owned()),Some("T1".to_owned()),Some("T2".to_owned()),None,Some("T1.2".to_owned()),Some("T1.2".to_owned())]);
+    // Unfiltered and existing filters without trigger keep their exact legacy schema/bytes.
+    let (legacy_text, legacy) = ok_body(&run_read(&journal, None, None, None)); no_filter_leak(&legacy_text, &journal);
+    assert!(legacy.get("filters").is_none() && legacy.get("matched").is_none());
+    let (legacy_again, _) = ok_body(&run_read(&journal, None, None, None)); assert_eq!(legacy_again, legacy_text, "unfiltered output stable/legacy");
+    let (kind_text, kind_only) = ok_body(&run_read_filters(&journal, Some("round.finished"), None, false, None, None, None)); no_filter_leak(&kind_text, &journal);
+    assert_eq!(kind_only["matched"].as_u64(), Some(3)); assert_eq!(seqs(&kind_only), vec![3,4,10]);
+    let mut keys: Vec<&str> = kind_only["filters"].as_object().unwrap().keys().map(|k| k.as_str()).collect(); keys.sort(); assert_eq!(keys, vec!["failures_only","kind","round"], "existing filter object has no trigger key when not supplied");
+    let (kind_again, _) = ok_body(&run_read_filters(&journal, Some("round.finished"), None, false, None, None, None)); assert_eq!(kind_again, kind_text, "existing filtered output byte-identical/stable");
+    let (_kind_round_text, kind_round) = ok_body(&run_read_filters(&journal, Some("round.finished"), Some(2), true, None, None, None)); assert_eq!(seqs(&kind_round), vec![3]); assert!(kind_round["filters"].get("trigger").is_none());
+    // Single exact trigger filters; present T1/T1.2/T2 are distinct and absent triggers never match.
+    let cases: Vec<(&str, Option<&str>, Option<&str>, Option<u64>, Vec<u64>)> = vec![
+        ("t1", Some("T1"), None, None, vec![1,2,3,6]),
+        ("t1_2", Some("T1.2"), None, None, vec![9,10]),
+        ("t2", Some("T2"), None, None, vec![5,7]),
+        ("t1_kind_finished", Some("T1"), Some("round.finished"), None, vec![3]),
+        ("t1_round2", Some("T1"), None, Some(2), vec![2,3]),
+        ("t1_failures", Some("T1"), None, None, vec![2,3,6]),
+        ("t1_round2_failures", Some("T1"), None, Some(2), vec![2,3]),
+        ("t1_2_round4", Some("T1.2"), None, Some(4), vec![9,10]),
+        ("t1_2_finished_round4", Some("T1.2"), Some("round.finished"), Some(4), vec![10]),
+        ("t1_2_failures", Some("T1.2"), None, None, vec![9]),
+        ("t1_custom_none", Some("T1"), Some("custom.note"), None, vec![]),
+        ("t2_custom", Some("T2"), Some("custom.note"), None, vec![5,7]),
+        ("t1_round4_absent", Some("T1"), None, Some(4), vec![]),
+        ("t1_finished_failures", Some("T1"), Some("round.finished"), None, vec![3]),
+    ];
+    for (tag, trigger, kind, round, expected) in cases {
+        let failures_only = tag.contains("failures");
+        let (text, body) = ok_body(&run_read_trigger_filters(&journal, trigger, kind, round, failures_only, None, None, None)); no_filter_leak(&text, &journal);
+        assert_eq!(body["valid"], json!(true), "{tag}"); assert_eq!(body["total"].as_u64(), Some(10), "{tag}"); assert_eq!(body["matched"].as_u64(), Some(expected.len() as u64), "{tag}: matched full validated AND set");
+        assert_eq!(seqs(&body), expected, "{tag}: exact seq set"); assert_eq!(body["returned"].as_u64(), Some(expected.len() as u64), "{tag}");
+        assert_eq!(body["more"], json!(false), "{tag}"); assert_eq!(body["next_after_seq"], Value::Null, "{tag}");
+        assert_eq!(body["filters"]["trigger"], json!(trigger), "{tag}: trigger supplied additive key");
+        assert_eq!(body["filters"]["kind"], json!(kind)); assert_eq!(body["filters"]["round"], json!(round)); assert_eq!(body["filters"]["failures_only"], json!(failures_only));
+        for entry in body["entries"].as_array().unwrap() {
+            let seq = entry["journal_seq"].as_u64().unwrap(); assert_eq!(entry, &serde_json::to_value(&rb.entries[(seq-1) as usize]).unwrap(), "{tag}: entry equals library validated line");
+            assert_eq!(trigger_of(entry).as_deref(), trigger, "{tag}: every returned record matches exact canonical human label");
+        }
+    }
+    // Valid canonical labels with no matching record are successful zero-match pages, never invalid.
+    for trigger in ["T3", "T999", "T1.3", "T18446744073709551615"] {
+        let (text, body) = ok_body(&run_read_trigger_filters(&journal, Some(trigger), None, None, false, None, None, None)); no_filter_leak(&text, &journal);
+        assert_eq!(body["valid"], json!(true), "{trigger}"); assert_eq!(body["total"].as_u64(), Some(10)); assert_eq!(body["matched"].as_u64(), Some(0), "{trigger} absent is zero-match");
+        assert_eq!(body["returned"].as_u64(), Some(0)); assert_eq!(body["entries"], json!([])); assert_eq!(body["first_seq"], Value::Null); assert_eq!(body["last_seq"], Value::Null); assert_eq!(body["more"], json!(false)); assert_eq!(body["next_after_seq"], Value::Null);
+        assert_eq!(body["filters"]["trigger"], json!(trigger)); assert_eq!(body["filters"]["kind"], Value::Null); assert_eq!(body["filters"]["round"], Value::Null); assert_eq!(body["filters"]["failures_only"], json!(false));
+    }
+    // Trigger filter excludes every record with absent trigger (seq4/8) even with a valid absent label.
+    assert!(seqs(&ok_body(&run_read_trigger_filters(&journal, Some("T3"), None, None, false, None, None, None)).1).is_empty());
+    // Help lists the new flag and preserves old flags/modes.
+    let help = run_raw(&["--help"]); assert_eq!(help.status.code(), Some(0)); let ht = String::from_utf8_lossy(&help.stdout); for flag in ["--audit-journal-check","--audit-journal-read","--audit-journal-kind","--audit-journal-round","--audit-journal-failures-only","--audit-journal-trigger"] { assert!(ht.contains(flag), "help missing {flag}: {ht}"); }
+    assert_eq!(snapshot(&journal), before); assert_eq!(entries(&dir), dir_before); let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn phase144_trigger_filter_paging_after_limit_more_and_and_cursor() {
+    let dir = unique("trigger-filters-pages"); let journal = make_trigger_filter_host_journal(&dir); let before = snapshot(&journal); let dir_before = entries(&dir);
+    let rb = read_audit_journal_bounded(&journal, HARD_MAX_BYTES).unwrap();
+    // T1 matches [1,2,3,6]: cursor pages with limit1 over the filtered match stream cover exactly once.
+    let mut seen = Vec::new(); let mut after = 0u64; let mut pages = 0u64;
+    loop {
+        let (text, page) = ok_body(&run_read_trigger_filters(&journal, Some("T1"), None, None, false, Some(after), Some(1), None)); no_filter_leak(&text, &journal);
+        assert_eq!(page["valid"], json!(true)); assert_eq!(page["total"].as_u64(), Some(10)); assert_eq!(page["matched"].as_u64(), Some(4), "matched is full validated AND count, independent of after/limit");
+        assert_eq!(page["after_seq"].as_u64(), Some(after)); assert_eq!(page["limit"].as_u64(), Some(1)); assert_eq!(page["filters"]["trigger"], json!("T1"));
+        let list = page["entries"].as_array().unwrap(); assert!(list.len() <= 1); let more = page["more"].as_bool().unwrap();
+        if let Some(first) = list.first() {
+            let seq = first["journal_seq"].as_u64().unwrap(); assert_eq!(first, &serde_json::to_value(&rb.entries[(seq-1) as usize]).unwrap()); assert_eq!(trigger_of(first).as_deref(), Some("T1"));
+            assert_eq!(page["first_seq"].as_u64(), Some(seq)); assert_eq!(page["last_seq"].as_u64(), Some(seq)); seen.push(seq);
+        } else { assert_eq!(page["first_seq"], Value::Null); assert_eq!(page["last_seq"], Value::Null); }
+        if more { assert_eq!(page["next_after_seq"].as_u64(), page["last_seq"].as_u64()); } else { assert_eq!(page["next_after_seq"], Value::Null); }
+        pages += 1; assert!(pages <= 6, "bounded pagination terminates"); if !more { break; } after = page["last_seq"].as_u64().unwrap();
+    }
+    assert_eq!(pages, 4); assert_eq!(seen, vec![1,2,3,6], "trigger matches page without skip/dup");
+    let page = |after: Option<u64>, limit: Option<u64>| ok_body(&run_read_trigger_filters(&journal, Some("T1"), None, None, false, after, limit, None)).1;
+    let p = page(Some(2), Some(2)); assert_eq!(seqs(&p), vec![3,6]); assert_eq!(p["matched"].as_u64(), Some(4)); assert_eq!(p["more"], json!(false)); assert_eq!(p["next_after_seq"], Value::Null);
+    let p = page(Some(1), Some(1)); assert_eq!(seqs(&p), vec![2]); assert_eq!(p["matched"].as_u64(), Some(4)); assert_eq!(p["more"], json!(true)); assert_eq!(p["next_after_seq"].as_u64(), Some(2));
+    let p = page(Some(3), Some(1)); assert_eq!(seqs(&p), vec![6]); assert_eq!(p["matched"].as_u64(), Some(4)); assert_eq!(p["more"], json!(false)); assert_eq!(p["next_after_seq"], Value::Null);
+    for after in [6u64, 7, 10, 999_999] { let p = page(Some(after), Some(2)); assert_eq!(p["valid"], json!(true)); assert_eq!(p["total"].as_u64(), Some(10)); assert_eq!(p["matched"].as_u64(), Some(4)); assert_eq!(p["after_seq"].as_u64(), Some(after)); assert_eq!(p["returned"].as_u64(), Some(0)); assert_eq!(p["first_seq"], Value::Null); assert_eq!(p["last_seq"], Value::Null); assert_eq!(p["more"], json!(false)); assert_eq!(p["next_after_seq"], Value::Null); assert_eq!(p["entries"], json!([])); }
+    let and_page = |after: Option<u64>, limit: Option<u64>| ok_body(&run_read_trigger_filters(&journal, Some("T1"), None, Some(2), false, after, limit, None)).1;
+    let p = and_page(Some(1), Some(1)); assert_eq!(seqs(&p), vec![2]); assert_eq!(p["matched"].as_u64(), Some(2)); assert_eq!(p["more"], json!(true)); assert_eq!(p["next_after_seq"].as_u64(), Some(2)); assert_eq!(p["filters"]["trigger"], json!("T1")); assert_eq!(p["filters"]["round"], json!(2));
+    let p = and_page(Some(2), Some(1)); assert_eq!(seqs(&p), vec![3]); assert_eq!(p["matched"].as_u64(), Some(2)); assert_eq!(p["more"], json!(false)); assert_eq!(p["next_after_seq"], Value::Null);
+    let p = and_page(Some(3), Some(1)); assert_eq!(seqs(&p), Vec::<u64>::new()); assert_eq!(p["matched"].as_u64(), Some(2)); assert_eq!(p["more"], json!(false));
+    let p = ok_body(&run_read_trigger_filters(&journal, Some("T1.2"), None, None, false, Some(0), Some(1), None)).1; assert_eq!(seqs(&p), vec![9]); assert_eq!(p["matched"].as_u64(), Some(2)); assert_eq!(p["more"], json!(true)); assert_eq!(p["next_after_seq"].as_u64(), Some(9));
+    let p = ok_body(&run_read_trigger_filters(&journal, Some("T1.2"), None, None, false, Some(9), Some(1), None)).1; assert_eq!(seqs(&p), vec![10]); assert_eq!(p["matched"].as_u64(), Some(2)); assert_eq!(p["more"], json!(false)); assert_eq!(p["next_after_seq"], Value::Null);
+    let p = ok_body(&run_read_trigger_filters(&journal, Some("T2"), None, None, false, None, Some(1), None)).1; assert_eq!(seqs(&p), vec![5]); assert_eq!(p["matched"].as_u64(), Some(2)); assert_eq!(p["more"], json!(true)); assert_eq!(p["next_after_seq"].as_u64(), Some(5));
+    let p = ok_body(&run_read_trigger_filters(&journal, Some("T2"), None, None, false, Some(5), Some(1), None)).1; assert_eq!(seqs(&p), vec![7]); assert_eq!(p["matched"].as_u64(), Some(2)); assert_eq!(p["more"], json!(false));
+    let p = ok_body(&run_read_trigger_filters(&journal, Some("T3"), None, None, false, Some(0), Some(1), None)).1; assert_eq!(p["valid"], json!(true)); assert_eq!(p["matched"].as_u64(), Some(0)); assert_eq!(p["returned"].as_u64(), Some(0)); assert_eq!(p["more"], json!(false)); assert_eq!(p["next_after_seq"], Value::Null); assert_eq!(p["entries"], json!([]));
+    assert_eq!(snapshot(&journal), before); assert_eq!(entries(&dir), dir_before); let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn phase144_trigger_invalid_duplicate_conflicts_pre_read_validate_first_and_no_change() {
+    let dir = unique("trigger-filters-invalid"); let journal = make_trigger_filter_host_journal(&dir); let before = snapshot(&journal); let dir_before = entries(&dir);
+    let js = journal.to_str().unwrap(); let jname = journal.file_name().unwrap().to_str().unwrap();
+    let mut invalid: Vec<String> = ["", "T", "t1", "T0", "T00", "T01", "T1.", "T.1", "T1.0", "T1.00", "T1.01", "T1.1", "T1.2.3", "T1.2.", "T 1", " T1", "T1 ", "T1\n", "T1\t", "T-1", "T+1", "T1.x", "T1.*", "T1|T2", "T1,T2", "T1;T2", "T1(2)", "T1[2]", "T1/2", "T1:2", "T1_2", "T18446744073709551616", "T1.18446744073709551616", "T１", "T１２", "T1.２"] .iter().map(|s| s.to_string()).collect();
+    invalid.push(format!("T{}", "9".repeat(64))); invalid.push(format!("T1.{}", "9".repeat(64)));
+    for label in &invalid {
+        let out = run_read_trigger_filters(&journal, Some(label), None, None, false, None, None, None);
+        assert_eq!(typed_read_error(&out, Some("invalid_argument")), "invalid_argument", "invalid trigger label must be typed pre-read: {label:?}");
+        let stderr = String::from_utf8_lossy(&out.stderr); assert!(!stderr.contains(js) && !stderr.contains(jname), "typed error must not echo journal path: {stderr}");
+        assert!(!stderr.contains("PHASE142-CANARY"), "invalid trigger error must not leak data: {stderr}");
+        assert_eq!(snapshot(&journal), before, "invalid trigger {label:?} leaves bytes/hash/len/mtime unchanged"); assert_eq!(entries(&dir), dir_before);
+    }
+    let missing_val = run_raw(&["--audit-journal-read", js, "--audit-journal-trigger"]); assert_eq!(typed_read_error(&missing_val, Some("invalid_argument")), "invalid_argument");
+    for args in [
+        vec!["--audit-journal-read", js, "--audit-journal-trigger", "T1", "--audit-journal-trigger", "T1"],
+        vec!["--audit-journal-read", js, "--audit-journal-trigger", "T1", "--audit-journal-trigger", "T1.2"],
+    ] { let out = run_raw(&args); assert_eq!(typed_read_error(&out, Some("invalid_argument")), "invalid_argument", "duplicate trigger flag: {args:?}"); assert_eq!(snapshot(&journal), before); }
+    let conflict_cases: Vec<(&str, Vec<&str>)> = vec![
+        ("trigger_alone", vec!["--audit-journal-trigger", "T1"]),
+        ("trigger_check", vec!["--audit-journal-check", js, "--audit-journal-trigger", "T1"]),
+        ("trigger_read_check", vec!["--audit-journal-read", js, "--audit-journal-check", js, "--audit-journal-trigger", "T1"]),
+        ("trigger_config", vec!["--audit-journal-read", js, "--audit-journal-trigger", "T1", "--config", "unused-host.json"]),
+        ("trigger_recovery", vec!["--audit-journal-read", js, "--audit-journal-trigger", "T1", "--recovery-check"]),
+        ("trigger_without_read_after", vec!["--audit-journal-trigger", "T1", "--audit-journal-after-seq", "1"]),
+    ];
+    for (tag, args) in conflict_cases {
+        let out = run_raw(&args); assert_eq!(out.status.code(), Some(2), "{tag}: {args:?} stderr={}", String::from_utf8_lossy(&out.stderr)); assert!(out.stdout.is_empty(), "{tag}: stdout empty");
+        let stderr = String::from_utf8_lossy(&out.stderr); assert!(!stderr.contains(js) && !stderr.contains(jname), "{tag}: no path leak: {stderr}");
+        let e = json_body(&out.stderr); assert_eq!(e["read_only"], json!(true), "{tag}"); assert_eq!(e["valid"], json!(false)); assert_eq!(e["error"]["code"], json!("invalid_argument"), "{tag}: {e}");
+        if tag == "trigger_check" { assert!(stderr.starts_with("hr-host: audit-journal-check error "), "check-only conflict keeps old check typed prefix: {stderr}"); }
+        assert_eq!(snapshot(&journal), before); assert_eq!(entries(&dir), dir_before);
+    }
+    let missing = dir.join("missing.jsonl"); let missing_dir = dir.join("never").join("missing.jsonl");
+    let out = run_read_trigger_filters(&missing, Some("T01"), None, None, false, None, None, None); assert_eq!(typed_read_error(&out, Some("invalid_argument")), "invalid_argument"); assert!(!missing.exists());
+    let out = run_read_trigger_filters(&missing_dir, Some("T0"), None, None, false, None, None, None); assert_eq!(typed_read_error(&out, Some("invalid_argument")), "invalid_argument"); assert!(!missing_dir.parent().unwrap().exists());
+    let out = run_read_trigger_filters(&missing, Some("T1"), None, None, false, None, None, None); assert_eq!(typed_read_error(&out, Some("journal_missing")), "journal_missing"); assert!(!missing.exists()); assert!(!missing_dir.parent().unwrap().exists());
+    let bytes = fs::read(&journal).unwrap(); let mut corrupt: Vec<(&str, PathBuf, &str)> = Vec::new();
+    let badjson = dir.join("trigger-badjson.jsonl"); fs::write(&badjson, b"not-json\n").unwrap(); corrupt.push(("bad_json", badjson, "journal_corrupt_json"));
+    let tail = dir.join("trigger-tail.jsonl"); fs::write(&tail, &bytes[..bytes.len()-5]).unwrap(); corrupt.push(("tail", tail, "journal_tail_truncated"));
+    let first_end = bytes.iter().position(|b| *b == b'\n').unwrap(); let first = &bytes[..first_end]; let marker = b"\"hash\":\""; let mark = first.windows(marker.len()).rposition(|w| w == marker).unwrap() + marker.len(); let mut tampered = bytes.clone(); tampered[mark] = if tampered[mark] == b'0' { b'1' } else { b'0' }; let tp = dir.join("trigger-tampered.jsonl"); fs::write(&tp, &tampered).unwrap(); corrupt.push(("checksum", tp, "journal_checksum"));
+    let dir_after_corrupt = entries(&dir);
+    for (name, path, expected) in corrupt {
+        let cb = snapshot(&path); let out = run_read_trigger_filters(&path, Some("T1"), None, None, false, None, Some(10), None);
+        assert_eq!(typed_read_error(&out, Some(expected)), expected, "{name}: valid matching trigger still validates whole file first");
+        let stderr = String::from_utf8_lossy(&out.stderr); assert!(!stderr.contains("not-json"), "{name}: no raw content echo"); assert_eq!(snapshot(&path), cb, "{name}: bytes/hash/len/mtime unchanged"); assert_eq!(fs::read(&path).unwrap(), cb.0);
+    }
+    let out = run_read_trigger_filters(&journal, Some("T1"), None, None, false, None, None, Some(1024)); assert_eq!(typed_read_error(&out, Some("journal_oversize")), "journal_oversize"); assert_eq!(snapshot(&journal), before);
+    assert_eq!(snapshot(&journal), before); assert_eq!(entries(&dir), dir_after_corrupt); let _ = fs::remove_dir_all(&dir);
 }

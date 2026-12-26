@@ -10,7 +10,7 @@ use super::config::HostConfig;
 use super::Host;
 use crate::checkpoint::{
     ArchiveRef, CheckpointPayload, HandleCheckpoint, HostCheckpoint, MacroBindingCheckpoint,
-    PendingCheckpoint, PendingItem, SCHEMA_VERSION,
+    DeviceRecord, PendingCheckpoint, PendingItem, SCHEMA_VERSION,
 };
 use crate::Handle;
 use serde::{Deserialize, Serialize};
@@ -40,10 +40,44 @@ pub struct RecoveryReport {
     pub uncertain: Vec<PendingItem>,
 }
 
+/// Fixed display tail for the opt-in read-only persisted receipt projection.
+/// This is NOT a persistence, validity or runtime-receipt limit. A valid durable
+/// checkpoint may contain the 256-record settled history plus outstanding
+/// pending/possible records; the raw persisted count can therefore exceed 256
+/// and even this display tail. total/omitted make any tail omission explicit.
+pub const PERSISTED_DEVICE_RECEIPTS_DISPLAY_LIMIT: usize = 512;
+
+/// Read-only bounded tail projection of raw persisted device-record entries.
+/// records are the last up to 512 entries in stored order (not time-sorted
+/// and not a chronological claim); total/omitted account for every raw entry.
+/// These are serde/checkpoint-shaped audit records, not runtime device receipts
+/// after recovery: Pending is not reclassified and no receipt identity or
+/// authorization validation or replay is performed here.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct PersistedDeviceReceipts {
+    pub total: usize,
+    pub returned: usize,
+    pub omitted: usize,
+    pub records: Vec<DeviceRecord>,
+}
+
+impl PersistedDeviceReceipts {
+    fn from_raw(records: &[DeviceRecord]) -> Self {
+        let total = records.len();
+        let start = total.saturating_sub(PERSISTED_DEVICE_RECEIPTS_DISPLAY_LIMIT);
+        let tail = records[start..].to_vec();
+        let returned = tail.len();
+        let omitted = total - returned;
+        Self { total, returned, omitted, records: tail }
+    }
+}
+
 /// Result of a pure read-only recovery inspection: same report shape as a
 /// restored Host plus the paused/live status rows derived from the checkpoint.
+/// Raw persisted device receipts are exposed only by the opt-in CLI flag; this
+/// field is a bounded stored-order projection and does not alter report.
 #[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct RecoveryInspection { pub report: RecoveryReport, pub before: serde_json::Value }
+pub struct RecoveryInspection { pub report: RecoveryReport, pub before: serde_json::Value, pub persisted_device_receipts: PersistedDeviceReceipts }
 
 /// Shared classification used by live restore and read-only inspection so a
 /// pending descriptor appears exactly once and is never replayed.
@@ -995,5 +1029,53 @@ pub fn inspect_recovery_checkpoint(config: &HostConfig, planned: &[super::config
         let status = kernel.state(handle).map(|state| state.status().as_str()).unwrap_or("gone");
         rows.push(json!({"label": crate::harness::id(handle), "slot": h.slot, "generation": h.generation, "status": status}));
     }
-    Ok(Some(RecoveryInspection { report, before: json!(rows) }))
+    let persisted_device_receipts = PersistedDeviceReceipts::from_raw(&cp.pending.device_records);
+    Ok(Some(RecoveryInspection { report, before: json!(rows), persisted_device_receipts }))
+}
+
+#[cfg(test)]
+mod persisted_receipt_projection_tests {
+    use super::*;
+    use crate::checkpoint::{DeviceActionId, DeviceOutcome};
+
+    fn raw(count: usize) -> Vec<DeviceRecord> {
+        (0..count).map(|i| DeviceRecord {
+            id: DeviceActionId { session: 7, stream: (0, i as u64), call: i as u32 },
+            trigger: HandleCheckpoint { kernel: 0, slot: 0, generation: 1 },
+            round: Some(i as u64 + 1),
+            effect_id: i as u64 + 11,
+            invocation: None,
+            ticket: Some(i as u64 + 101),
+            outcome: if i + 1 == count { DeviceOutcome::Pending } else { DeviceOutcome::Applied },
+            at_us: i as u64 + 1000,
+        }).collect()
+    }
+
+    #[test]
+    fn empty_and_shape_valid_257_are_returned_in_stored_order_without_reclassification() {
+        assert_eq!(PersistedDeviceReceipts::from_raw(&[]), PersistedDeviceReceipts::default());
+        let records = raw(257);
+        let projection = PersistedDeviceReceipts::from_raw(&records);
+        assert_eq!((projection.total, projection.returned, projection.omitted), (257, 257, 0));
+        assert_eq!(projection.records, records);
+        let value = serde_json::to_value(&projection).unwrap();
+        assert_eq!(value["total"], json!(257));
+        assert_eq!(value["returned"], json!(257));
+        assert_eq!(value["omitted"], json!(0));
+        assert_eq!(value["records"][256]["outcome"], json!("pending"));
+        let keys: Vec<_> = value["records"][0].as_object().unwrap().keys().cloned().collect();
+        assert_eq!(keys, ["at_us", "effect_id", "id", "invocation", "outcome", "round", "ticket", "trigger"]);
+    }
+
+    #[test]
+    fn display_tail_512_metadata_accounts_for_every_omitted_raw_record() {
+        assert_eq!(PERSISTED_DEVICE_RECEIPTS_DISPLAY_LIMIT, 512);
+        let records = raw(520);
+        let projection = PersistedDeviceReceipts::from_raw(&records);
+        assert_eq!((projection.total, projection.returned, projection.omitted), (520, 512, 8));
+        assert_eq!(projection.records, records[8..]);
+        assert_eq!(projection.records.first().unwrap().effect_id, 19);
+        assert_eq!(projection.records.last().unwrap().at_us, 1519);
+        assert_eq!(projection.records.last().unwrap().outcome, DeviceOutcome::Pending);
+    }
 }

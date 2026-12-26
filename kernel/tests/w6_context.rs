@@ -3104,8 +3104,22 @@ fn deferred_context_rebinds_when_recovery_resets_writer_tickets() {
     assert!(world.host.archive().writer_failed());
     world.deliver("m");
     assert_eq!(world.transport.requests().len(), 1);
+    // Host::deliver -> drive -> maintain_archive auto-recovers a failed writer
+    // at the bounded recovery interval even while fail_deferred is still
+    // installed. That fresh writer must actually fail against the installed
+    // trigger before this test drops it: otherwise a direct recover_writer()
+    // races the fresh writer thread and correctly returns false because the
+    // writer is not failed yet. Synchronize on the genuine failed state, then
+    // exercise the separate manual recovery path and its ticket reset.
+    assert_eq!(world.host.archive().writer_restarts(), 1, "deliver auto-recovers the failed writer once");
+    for _ in 0..2000 {
+        if world.host.archive().writer_failed() { break; }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(world.host.archive().writer_failed(), "auto-recovered fresh writer must fail against fail_deferred while the trigger is still installed");
     conn.execute_batch("DROP TRIGGER fail_deferred").unwrap();
     assert!(world.host.archive_mut().recover_writer());
+    assert_eq!(world.host.archive().writer_restarts(), 2, "manual direct recovery after trigger removal");
     let replacement = world.host.archive().writer_watermark().0;
     assert!(replacement > 0 && replacement < old);
     world.settle();

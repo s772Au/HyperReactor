@@ -633,5 +633,44 @@ fn terminal_receipts_survive_reused_round_and_ticket_numbers_without_payloads() 
     assert_eq!(host.device_receipts().collect::<Vec<_>>(), saved);
     assert!(device.acts().is_empty());
     drop(host);
+    // Pure hr-host opt-in projection from the real durable checkpoint just written by Host.
+    let config_path = dir.join("host.json");
+    std::fs::create_dir_all(dir.join("browser")).unwrap();
+    std::fs::write(dir.join("page.html"), "<html><body>receipt probe</body></html>").unwrap();
+    std::fs::write(dir.join("browser/adapter.mjs"), "// pure recovery-check never launches this adapter\n").unwrap();
+    let mut probe_config = config(&dir); probe_config.device.url = "page.html".into();
+    std::fs::write(&config_path, serde_json::to_string(&probe_config).unwrap()).unwrap();
+    let raw_checkpoint = std::fs::read(dir.join("state.json")).unwrap();
+    let envelope = hyperreactor_kernel::checkpoint::decode_envelope(&raw_checkpoint).unwrap();
+    let expected_raw = envelope.payload.pending.device_records;
+    assert_eq!(expected_raw, saved, "actual Host persisted records include applied, rejected and uncertain with Pending->Uncertain already part of the saved raw evidence");
+    assert_eq!(expected_raw.len(), 3);
+    let archive_before = std::fs::read(dir.join("archive.sqlite")).unwrap();
+    let state_mtime = std::fs::metadata(dir.join("state.json")).unwrap().modified().unwrap();
+    let archive_mtime = std::fs::metadata(dir.join("archive.sqlite")).unwrap().modified().unwrap();
+    let mut outputs = Vec::new();
+    for _ in 0..2 {
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_hr-host"))
+            .arg("--config").arg(&config_path).args(["--recovery-check", "--recovery-receipts"])
+            .output().expect("spawn pure hr-host receipts probe");
+        assert!(out.status.success(), "real hr-host receipts probe exits 0: status {:?}\nstdout: {}\nstderr: {}", out.status, String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        outputs.push(out.stdout);
+    }
+    assert_eq!(outputs[0], outputs[1], "repeated opt-in probe is byte-idempotent");
+    let stdout = String::from_utf8_lossy(&outputs[0]);
+    let parsed: serde_json::Value = stdout.lines().find_map(|l| l.strip_prefix("hr-host: recovery ")).map(|s| serde_json::from_str(s).expect("probe JSON")).expect("real recovery probe line");
+    assert_eq!(parsed["read_only"], json!(true));
+    let projection = &parsed["persisted_device_receipts"];
+    assert_eq!(projection["total"], json!(3));
+    assert_eq!(projection["returned"], json!(3));
+    assert_eq!(projection["omitted"], json!(0));
+    assert_eq!(projection["records"], json!(expected_raw), "raw persisted receipts match actual Host-saved records exactly, including outcome values and order");
+    let outcomes: Vec<_> = projection["records"].as_array().unwrap().iter().map(|r| r["outcome"].clone()).collect();
+    assert_eq!(outcomes, vec![json!("applied"), json!("rejected"), json!("uncertain")]);
+    assert_eq!(std::fs::read(dir.join("state.json")).unwrap(), raw_checkpoint, "pure receipts probe leaves checkpoint bytes unchanged");
+    assert_eq!(std::fs::read(dir.join("archive.sqlite")).unwrap(), archive_before, "pure receipts probe leaves archive bytes unchanged");
+    assert_eq!(std::fs::metadata(dir.join("state.json")).unwrap().modified().unwrap(), state_mtime);
+    assert_eq!(std::fs::metadata(dir.join("archive.sqlite")).unwrap().modified().unwrap(), archive_mtime);
+    assert!(!dir.join("state.json.lock").exists() && !dir.join("state.lock").exists(), "pure probe creates no checkpoint lock");
     std::fs::remove_dir_all(dir).unwrap();
 }

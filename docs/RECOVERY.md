@@ -79,11 +79,14 @@ cargo test --locked --offline --manifest-path kernel/Cargo.toml --release --all-
 ```powershell
 hr-host --config <你的durable配置.json> --recovery-check
 hr-host --config <你的durable配置.json> --recovery-check --recovery-resume
+hr-host --config <你的durable配置.json> --recovery-check --recovery-receipts
 ```
 
 `--recovery-check` 是单次只读检查：默认（无 `--recovery-resume`）不启动 Host/设备/浏览器/调度循环、不写 JSONL/manifest/panel、不拿 checkpoint 锁或写 durable 文件；打印一行前缀为 `hr-host: recovery ` 的 JSON 后以 0 退出。JSON 含：
 - `read_only:true`、`report`（`recovered:true`、`revision`、`saved_at_us`、`restart_policy:"pause"`、`restored_triggers`、`paused_triggers`、`interrupted`/`abandoned`/`uncertain` 描述符列表）、`before`/`after`（逐 Trigger 的 label、slot、generation、status；只读检查中两者相同且 live 恢复实例为 `paused`）、`resumed:0`。
 - 纯检查不输出 `permission_checks`/`p05_checks`，因为它没有执行 Host/Archive 运行时；它仍校验静态定义以及 P05 快照成对一致与 archive 只读证据。显式恢复输出才含这两个字段，用于核对撤权根不复活和 P05 凭据一致。
+**可选只读持久设备收据投影。** 仅当纯只读检查同时给 `--recovery-check --recovery-receipts`（且不给 `--recovery-resume`）才增加顶层 `persisted_device_receipts`；无此新 flag 的旧 `--recovery-check` 输出字节保持不变，不新增字段。该对象是 `{total, returned, omitted, records}`：`total` 是解码后的 `checkpoint.pending.device_records` 原始条数，`records` 是其中**按持久化存储顺序的最后至多 512 条**（固定显示尾部；不是按 `at_us` 排序，也不是“最近/chronological latest”声称），`returned=records.length`，`omitted=total-returned`。空/缺失列表或无既有 checkpoint 时为 `total:0, returned:0, omitted:0, records:[]`；合法 checkpoint 的 256 条已结算历史加未完成 `pending`/`possible` 可超过 256，仍按实际 raw 条数正常返回，512 只是显示上限而非持久化/有效性界限；超出时以 `total/omitted` 明示省略，不静默丢弃。
+- `persisted_device_receipts` 是**持久化的原始审计证据投影**，不是恢复后的 `Host::device_receipts()`：`pending` 保持 raw `pending`，不转成 `uncertain`、不限制为运行时256条历史、不声称已作身份/会话/唯一性/票据-结果验证（目前仅沿用 checkpoint 解码/serde 形状校验；纯检查不调用 `recover_receipts`，不验证其语义、不授权、不重放）。每条仅输出已脱敏的 typed `DeviceRecord` 字段（`id`、`trigger`、`round`、`effect_id`、`invocation`、`ticket`、`outcome`、`at_us`）：无动作参数、错误原文、帧、路径、原始载荷或可执行句柄；这些数字身份只是关联标签，不能操作设备。该可选投影仍完全只读：不 boot Host、不取锁、不写检查点/JSONL、不写 archive，快照字节与 mtime 不变；损坏仍按既有校验 fail-closed、stdout 为空。`--recovery-receipts` 只允许与纯 `--recovery-check` 同用，和 `--recovery-resume`、其他模式或无 `--recovery-check` 的组合在读取配置前以 typed `invalid_argument`、退出码 2、stdout 空拒绝。
 - 非零退出：配置（含 `resume_rebased` 未实现拒绝）、checkpoint 损坏/校验和不匹配、静态定义不一致、archive 证据不一致或 self-test 标记拒绝均退出 2、stdout 为空、stderr 有带原因的 `hr-host: recovery-check:` / `hr-host: recovery refused:`，且不写任何文件。
 
 需要显式恢复时才加 `--recovery-resume`（仅与 `--recovery-check` 一起生效；见上方实际命令）。这会先打印恢复报告和 `before`，调用 `resume_all_recovered` 后打印 `after`；`resumed` 为实际恢复数量，`after` 中相应 Trigger 变为 `running`。不加 `--recovery-check` 的普通 `hr-host --config <durable配置.json>` 会恢复状态但保持恢复的 Trigger 暂停，不会擅自重放旧工作；常驻进程或嵌入宿主需要由宿主/调用方通过公开 API `Host::resume_recovered(handle)`（单个）或 `Host::resume_all_recovered()`（全部）显式恢复，并继续驱动 `step`/`deliver`。恢复 Harness 不会重新执行旧根授权；静态配置的 Trigger 定义/Ring/Rights 与检查点不一致时拒绝启动。
