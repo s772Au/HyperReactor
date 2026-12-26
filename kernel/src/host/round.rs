@@ -157,6 +157,12 @@ pub struct RoundState {
     pub effect_ids: Vec<(Stream, u32, u64)>,
     /// Monotonic microseconds the scheduler emitted the round at.
     pub fired_us: u64,
+    /// The scheduled opportunity/arrival this round serves. Validity anchors here.
+    pub opportunity_us: u64,
+    /// Oldest observation timestamp actually used by this round, when one exists.
+    pub evidence_us: Option<u64>,
+    /// Earliest hard age deadline of an observation used by this round.
+    pub evidence_deadline_us: Option<u64>,
     pub started_us: u64,
     /// The timer deadline this round was emitted for, when the scheduler
     /// started it from a timer. Pre-roll prepared its blocks for that instant;
@@ -280,6 +286,24 @@ impl MediaFeedReport {
 }
 
 impl RoundState {
+    /// Validity deadline anchored at min(opportunity, oldest used evidence).
+    pub fn validity_deadline_us(&self) -> Option<u64> {
+        let anchor = self.opportunity_us.min(self.evidence_us.unwrap_or(self.opportunity_us));
+        self.config
+            .as_ref()?
+            .validity
+            .max_age_ms
+            .map(|ms| anchor.saturating_add(ms.saturating_mul(1_000)))
+    }
+
+    /// The single hard action-start gate: validity and evidence age both hold.
+    pub fn action_deadline_us(&self) -> Option<u64> {
+        match (self.validity_deadline_us(), self.evidence_deadline_us) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        }
+    }
+
     /// Record the stable queued effect id for one kernel call on one stream.
     pub fn bind_effect_id(&mut self, stream: Stream, call: u32, effect_id: u64) {
         self.effect_ids.push((stream, call, effect_id));
@@ -423,6 +447,9 @@ impl RoundTable {
             ledger: EffectLedger::default(),
             effect_ids: Vec::new(),
             fired_us: turn.fired_us(),
+            opportunity_us: turn.opportunity_us(),
+            evidence_us: None,
+            evidence_deadline_us: None,
             started_us: now,
             deadline_us: None,
             prepared: crate::host::assembly::PreparedInputs::new(),

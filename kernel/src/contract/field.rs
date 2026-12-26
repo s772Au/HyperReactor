@@ -734,7 +734,7 @@ pub static FIELDS: &[FieldSpec] = &[
         "仅模型目标；给出时 ≥ 1", "单轮最大输出 Token",
         need("ARCHITECTURE.md §3 与 §8 的 ModelRequest.max_output；原始材料未规定")),
     field("inference.target_ttfa_ms", UINT, "null", "不设时延目标", HOT, FREE, RW,
-        "仅模型目标；给出时 ≥ 1", "目标 TTFA（毫秒），参考值", asst(33, 832)),
+        "仅模型目标；给出时 ≥ 1", "目标 TTFA（毫秒），软调度目标：优先按 opportunity→首次被接受动作计量；不取消合法动作、不放宽 validity/权限/准入", asst(33, 832)),
     field("inference.tool_search", FieldType::Enum(ToolSearch::VALUES), "\"off\"", "Ring 2 默认不配置，Ring 1 默认关闭（DESIGN.md:359–360）", HOT, FREE, RW,
         "仅模型目标；on 要求 protocol=functions 且 input.tools.core=true",
         "是否允许供应端的工具搜索（设计默认值，不是执行限制）", user(42, 3096)),
@@ -877,7 +877,7 @@ pub static FIELDS: &[FieldSpec] = &[
 
     // validity
     field("validity.max_age_ms", UINT, "null", "未声明即全部保留（A099 L3305）", DRAIN, FREE, RW,
-        "给出时 ≥ 1", "从触发时刻算起，动作允许启动的最大年龄", user(46, 3186)),
+        "给出时 ≥ 1", "硬截止 `action_start <= anchor + max_age_ms`；`anchor=min(opportunity_us, 本轮实际使用观测的最早时间戳)`。periodic 的 opportunity 是计划 due，事件轮是到达时刻；无观测用 opportunity。准入/装配/排队时间都消耗它，不能借 target 续命", user(46, 3186)),
     field("validity.skip_after_newer_success", BOOL, "false", "", DRAIN, FREE, RW,
         "布尔值", "更新轮成功操作冲突资源后跳过旧动作", asst(99, 3305)),
     field("validity.guards[*].kind", FieldType::Enum(GuardKind::VALUES), "\"builtin\"", "", DRAIN, FREE, RW,

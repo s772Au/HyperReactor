@@ -63,7 +63,7 @@ pub fn estop(&mut self, reason: &str)       // 紧急停止
 
 - Trigger 的 `next_due_us` 与到期的 `expires_at_us`；
 - 预卷的下一个采集时刻；
-- 轮次的时效期限（`validity.max_age_ms`）；
+- 轮次的动作硬截止（`action_deadline_us`：validity 从 opportunity/最早证据锚起算，并与各证据 `max_age_ms` 的截止取早；替代旧的 `fired_us + max_age`）；
 - 运行器自己声明的调用期限（`ProgramRunner::next_deadline_us`）；
 - 队列满后的重试时刻（`programs.retry_us`，间隔随尝试次数翻倍）；
 - 被准入拒绝的到期项的惩罚时刻（见下）。
@@ -80,9 +80,9 @@ pub fn estop(&mut self, reason: &str)       // 紧急停止
 
 **同一步内的真实原因转移。** 一次释放后的重试是真实的第二次准入尝试：若同一个等待先在趟初因并发/语音槽位被拒、同一步驱动释放槽后再次被提供，而当时只剩 RPM/语音额度不足，它会先记一条 `concurrency limit reached`（或语音槽位）再记一条 `per-minute quota spent`（或语音额度），两条 `admission.wait` 都带同一等待起点，获准的轮次才扣费一次；这不是轮询，槽持续占用期间不会按配额时隙重复出现。
 
-**被准入拒绝的到期项保持到期。** 内核只在轮次被准入之后才推进 Periodic 的 `runtime.base` / `tick` / `owed`（D-2 之前先推进再问准入，被拒的周期轮因此被跳过）：被拒的轮次不 `fires += 1`、不扣 RPM、不消耗 `max_fires`，重试成功时只扣一次。`missed=skip` 仍然只丢弃“过期未发的时隙”，不丢弃被准入拒绝的那一个；达到在途上限（`effective_max_inflight`）的实例照旧消耗掉该时刻，什么也不排队。**External 被拒不延后重试**：`fire` 仍然返回 0，事件不补发，只在总线上留下 `admission.denied`（见第 10 节）。重试只属于到期的 Periodic / Once / Grace 项。
+**被准入拒绝的到期项保持到期，自身上限/follow 依赖则按 missed 记账。** 内核只在轮次被准入之后才推进 Periodic 的 `runtime.base` / `tick` / owed（D-2）：被全局准入拒绝的轮次不 `fires += 1`、不扣 RPM、不消耗 `max_fires`，重试成功时只扣一次，其 opportunity 保持原 due（`round.timeline.admission_wait_us` 如实计等待，validity 也从该 opportunity 消耗）。达到在途上限（`effective_max_inflight`）或 follow=true leader 尚未结束时，该 due tick 不再静默消失：按 `schedule.missed` 记 `trigger.tick`（skipped/coalesced/owed），`Kernel::tick_ledger(h)` 给出 opportunities/fires/skipped/coalesced/admission_refused/owed_pending/trailing_pending；守恒关系为 `opportunities == fires + skipped + coalesced + owed_pending + trailing_pending + current_pending`。`coalesce` 至多保留一个最新 trailing，`catch_up` 的 owed 保留原始 due 且有界，每 pass 最多起一个 owed/trailing，仍受 cap/全局准入/validity 约束。**External 被拒不延后重试**：`fire` 仍然返回 0，事件不补发，只在总线上留下 `admission.denied`（见第 10 节）。重试只属于到期的 Periodic / Once / Grace 项。
 
-**模型并发的严格真实前缀。** 周期模型 Trigger 的 `schedule.max_inflight` 缺省为 4，它只限制在途轮数上限，不提供排序、自动合并或 completion-order 串行化。每个轮次以它实际装配/发出的不可变前缀为 commit parent；没有把迟到轮输出重挂到较新 head 的融合路径。当 mapped archive head 在该普通 `context.follow=true` 轮在途期间被其他提交推进，该轮完成时即使旧 base 仍是新 head 的祖先也不再允许建 sibling 覆盖：commit 在 `turn.take()` 前 fail-closed stale abort（`archive commit conflict: stale archive commit: follow=true base point is not the exact current archive head`），先提交的 winner 保持 mapped head/chain，迟到轮的归档输出不写入且效果不重放。模型/host `edit`、`set_head`、恢复 `save` 的 barrier 还要求 exact head（见 `ARCHIVE-HOST.md §7`）。要确保“下一周期轮实际请求包含上一轮已提交输出”，请在依赖顺序的 Trigger 上显式写 `schedule.max_inflight: 1`（周期 4/其他默认 1 的字段定义见 `CONTRACT.md`）。`context.follow=false` 保持固定锚点的显式 sibling 分支语义：其提交不推进下一轮前缀，mapped head 只是最近 sibling，不是线性历史；同锚点并发 follow=false 或与 follow=true/编辑交错时仍受 ancestry/edit barrier 约束，不能当作自动合并的独立并发提交。详见 `ARCHIVE-HOST.md §7`。
+**模型并发的严格真实前缀。** 每个轮次仍以它实际装配/发出的不可变前缀为 commit parent；没有把迟到轮输出重挂到较新 head 的融合路径。周期模型 `context.follow=true`（默认）现在是单 leader 依赖链：leader 提交/终止前后续 tick 按 `schedule.missed` 入账，不再并发同 base 后 stale-abort；leader 提交后的下一轮实际请求包含其输出。`schedule.max_inflight`（周期默认 4，其他默认 1）仍是不可绕过的在途硬上限，主要服务 `context.follow=false` 的显式 sibling 路径。follow=false 同锚点、无 edit 的并发/顺序轮可各自提交 sibling 并移动 mapped head（适合独立采样高帧率 Trigger），但锚点已非当前 head 祖先时仍受 ancestry/edit barrier 约束。非周期事件重叠、`edit`/`set_head`/恢复 `save` 或意外外部分支仍要求 exact head：commit 在 `turn.take()` 前 fail-closed stale abort，winner 保持 mapped head/chain，迟到输出不写入、效果不重放。详见 `ARCHIVE-HOST.md §7` 与 `CONFIG.md`。
 
 **在途工作本身不产生期限。** 只有设备回执、程序消息、传输事件或面板请求才能推进的轮次没有期限：`next_wake_us` 返回 `None`，宿主睡到被唤醒。每个这样的生产者都必须唤醒：`DevicePump`、每个 `ProgramCtx`、T05 的传输转发与面板回调（`Host::wake()`）。`clock.idle_wake_us` 非零时按它兜底。
 
