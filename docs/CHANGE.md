@@ -117,6 +117,16 @@ event per Trigger instead of an unbounded queue. Ineligible, paused, revoked, ex
 subscribers drop queued events. Shared-watcher subscribers keep independent policy, detector, baseline, ROI,
 cooldown and fire accounting; a replay/retry targets only the original emitter.
 
+Within a batch of new directed changes the host offers higher `schedule.priority` first. Ties keep
+queue order. New arrivals go behind already queued decisions. Replacing the sample for a waiting
+subscriber keeps its position, so a busy producer cannot take every released slot from its peer.
+This does not displace a running request. A queued refusal emits `admission.wait`
+with the elapsed wait. A concurrency wait is retried on a lane release. A full model pool waits
+for its actual refund or a new usable burst allowance. A reservation projection alone cannot
+prove that deadline, so such a refusal remains eligible for retry. A new sample coalesced into
+the same revision retains its wait. Before dispatch the host still checks the original
+subscriber, revision and live permissions, and the kernel still decides admission.
+
 Both normal and fallback `frame.change` observations carry `config_version`. A queued decision belongs
 to that revision, even when an edit reuses the same feed number. If a delivery attempt sees a newer
 effective revision, the host emits `change.event_discarded` with reason `config_changed`, feed,
@@ -194,10 +204,14 @@ round. `kernel/src/change.rs`
 unit tests cover the pure state machine (static, noise/area, cursor mask, settle, max-wait, A->B->A,
 scroll, cooldown, multi-hotspot, epoch, anchor, three noise tiers).
 
+The shared-frame admission tests cover one occupied model slot, high-priority dispatch after
+release, sustained shared contention, coalescing under a full RPM budget, the exact refund instant,
+a new burst and VIEW revocation.
+The reserved voice lane is for external voice owners.
+
 Not closed in this slice: real Chrome/adapter E2E, voice-Query anchor (no Host Query interface), model
 `tg delete` of a derived Trigger was denied by the contract permission store (watcher drop is covered by
-VIEW/CAPTURE revoke, expiry, stop, `tg stop`, estop; deletion management itself is outside this slice), and
-explicit admission/RPM/voice-full refusal retry has only the capped in-flight deferred retry formal test.
+VIEW/CAPTURE revoke, expiry, stop, `tg stop`, estop; deletion management itself is outside this slice).
 An anchor with no usable frame emits no synthetic event; the Host logs `change.frame_rejected` rather than
 a separate FrameMissing bus event, and no frame/round is fabricated. These remain open for independent
 review and follow-up; existing weak tests were not removed or relaxed.

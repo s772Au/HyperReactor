@@ -11,6 +11,7 @@
 use super::Host;
 use crate::{
     Handle, Rights,
+    admission::Refusal,
     adapter::{CaptureReply, CaptureRequest, Caret, Scale as AdapterScale, Ticket},
     change::{ChangeDecision, ChangeDetector, ChangeFrame, ChangePolicy, ChangeReason},
     contract::{config::{FeedSpec as ContractFeed, Scale}, state::Status},
@@ -90,6 +91,36 @@ struct PendingChange {
     version: u64,
     event: Event,
     sample: ChangeSample,
+    wait: Option<ChangeWait>,
+}
+
+struct ChangeWait {
+    since_us: u64,
+    reason: Refusal,
+    releases: u64,
+    refund: Option<u64>,
+    burst: usize,
+}
+
+impl PendingChange {
+    fn burst(&self, kernel: &crate::Kernel, now: u64) -> usize {
+        kernel.active_burst().filter(|&(owner, _, until)| owner == self.trigger && now < until)
+            .map_or(0, |(_, cap, _)| cap)
+    }
+
+    // None means a lane release is required. Only a genuinely full pool
+    // certifies a refund deadline; reservation projections can change sooner.
+    fn retry_at(&self, kernel: &crate::Kernel, now: u64) -> Option<u64> {
+        let Some(wait) = &self.wait else { return Some(now); };
+        match wait.reason {
+            Refusal::Concurrency | Refusal::Voice if wait.releases == kernel.admission_release_epoch() => None,
+            Refusal::Clock => Some(kernel.admission_clock_floor_us()),
+            Refusal::Rpm | Refusal::Boost | Refusal::VoiceQuota if self.burst(kernel, now) <= wait.burst => {
+                Some(wait.refund.unwrap_or(now))
+            }
+            _ => Some(now),
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -376,7 +407,7 @@ impl Host {
                 "algorithm": crate::change::ALGORITHM_NAME, "algorithm_version": crate::change::ALGORITHM_VERSION,
             }));
             self.change_watch.pending_events.push_back(PendingChange {
-                trigger, version, event,
+                trigger, version, event, wait: None,
                 sample: ChangeSample { frame: Arc::downgrade(&frame), generation: self.scene.generation },
             });
         }
@@ -423,7 +454,7 @@ impl Host {
                     "forced": forced, "anchor_fallback": true,
                 }));
                 self.change_watch.pending_events.push_back(PendingChange {
-                    trigger, version, event,
+                    trigger, version, event, wait: None,
                     sample: ChangeSample { frame: Arc::downgrade(&frame), generation: self.scene.generation },
                 });
             }
@@ -495,9 +526,20 @@ impl Host {
     /// kept as one coalesced deferred item per Trigger (newer replaces older),
     /// never an unbounded queue. Ineligible/revoked/paused triggers are dropped.
     pub(super) fn flush_change_events(&mut self, now: u64) {
-        let fresh = std::mem::take(&mut self.change_watch.pending_events);
-        for change in fresh {
-            if let Some(existing) = self.change_watch.deferred_events.iter_mut().find(|item| item.trigger == change.trigger) {
+        let mut fresh = std::mem::take(&mut self.change_watch.pending_events);
+        // Rank only new arrivals. A continuously changing high-priority
+        // subscriber must not reclaim each release ahead of a parked peer.
+        if fresh.len() > 1 {
+            fresh.make_contiguous().sort_by_key(|change| {
+                std::cmp::Reverse(self.kernel().config(change.trigger).map_or(0, |c| c.schedule.priority))
+            });
+        }
+        for mut change in fresh {
+            if let Some(existing) = self.change_watch.deferred_events.iter_mut()
+                .find(|item| item.trigger == change.trigger && item.version == change.version)
+            {
+                // Replace the sample in place without resetting its queue age.
+                change.wait = existing.wait.take();
                 *existing = change;
             } else {
                 self.change_watch.deferred_events.push_back(change);
@@ -506,7 +548,7 @@ impl Host {
         let queued = std::mem::take(&mut self.change_watch.deferred_events);
         let model = self.model_configured();
         let mut deferred = VecDeque::new();
-        for change in queued {
+        for mut change in queued {
             let can_fire = {
                 let kernel = self.harness.kernel();
                 let Some(state) = kernel.state(change.trigger) else { continue; };
@@ -535,9 +577,33 @@ impl Host {
                     && !spent
             };
             if !can_fire { continue; }
+            if change.retry_at(self.kernel(), now).is_none_or(|at| at > now) {
+                deferred.push_back(change);
+                continue;
+            }
+            let refused_before = self.kernel().admission_charges().1;
             let turn = self.harness.kernel_mut().deliver_frame_change_to(
                 change.trigger, change.event.clone(), now, || model);
-            let refusals = self.harness.kernel_mut().take_admission_refusals();
+            let mut refusals = self.harness.kernel_mut().take_admission_refusals();
+            // Only the current directed attempt is parked here. Preserve
+            // unrelated records for the host's ordinary admission reporter.
+            if turn.is_none() && self.kernel().admission_charges().1 != refused_before
+                && refusals.last().is_some_and(|r| r.handle == change.trigger && r.at_us == now)
+            {
+                let refusal = refusals.pop().expect("matched above");
+                let kernel = self.kernel();
+                let since_us = change.wait.as_ref().map_or(now, |wait| wait.since_us);
+                change.wait = Some(ChangeWait {
+                    since_us,
+                    reason: refusal.reason,
+                    releases: kernel.admission_release_epoch(),
+                    refund: kernel.admission.as_ref().and_then(|a| a.model_pool_refund(change.trigger, now)),
+                    burst: change.burst(kernel, now),
+                });
+                self.bus.emit(now, EventKind::AdmissionWait, Some(change.trigger), None, json!({
+                    "reason": refusal.reason.reason(), "wait": true, "waited_us": now.saturating_sub(since_us),
+                }));
+            }
             if !refusals.is_empty() { self.report_admission(now, refusals); }
             if let Some(turn) = turn {
                 // Directed delivery returned exactly the emitter's turn; never
@@ -667,8 +733,13 @@ impl Host {
             };
             at = Some(at.map_or(due, |current| current.min(due)));
         }
-        if !self.change_watch.deferred_events.is_empty() || !self.change_watch.pending_events.is_empty() {
-            let retry = now.saturating_add(1_000);
+        let soon = now.saturating_add(1_000);
+        if !self.change_watch.pending_events.is_empty() {
+            at = Some(at.map_or(soon, |current| current.min(soon)));
+        }
+        for change in &self.change_watch.deferred_events {
+            let Some(due) = change.retry_at(self.kernel(), now) else { continue; };
+            let retry = if due <= now { soon } else { due };
             at = Some(at.map_or(retry, |current| current.min(retry)));
         }
         at.map(|due| due.max(now.saturating_add(1)))
