@@ -81,13 +81,19 @@ fn config(feed_id: u32, settle_ms: u64, max_wait_ms: u64, cooldown_ms: u64, filt
 }
 const TEST_PROGRAM: u64 = 0x70a1;
 fn noop_registry_for_test(marks: Arc<Mutex<Vec<u64>>>) -> ProgramRegistry {
+    registry_for_test(Body::Thread(Arc::new(move |_ctx: &mut ProgramCtx| {
+        marks.lock().unwrap().push(1);
+        Ok(())
+    })))
+}
+fn registry_for_test(body: Body) -> ProgramRegistry {
     let mut registry = ProgramRegistry::new();
     registry.install(ProgramSpec::new(TEST_PROGRAM, Limits { concurrency: 8.try_into().unwrap(), pending_per_trigger: 16.try_into().unwrap(), default: Policy::Ordered, rights: Rights::ALL }).entry(EntrySpec {
         name: "noop".to_owned(),
         access: Access::Concurrent(8.try_into().unwrap()),
         default: Policy::Ordered,
         rights: Rights::ALL,
-        body: Body::Thread(Arc::new(move |_ctx: &mut ProgramCtx| { marks.lock().unwrap().push(1); Ok(()) })),
+        body,
     }));
     registry
 }
@@ -580,6 +586,110 @@ fn slow_inflight_round_coalesces_deferred_frame_change_and_retries_it_without_lo
     assert_eq!(world.transport.requests().len(), 2, "deferred event retried and not lost: changes={:?} stats={stats:?}", world.changes());
     assert_eq!(world.changes().len(), 2, "both changes emitted summary events once each");
     assert_eq!(world.host.kernel().state(handle).map(|s| s.fires()), Some(2), "one fire per emitted directed event");
+}
+
+#[test]
+fn deferred_change_stays_with_its_revision_while_an_ordered_peer_keeps_running() {
+    use hyperreactor_kernel::contract::{ConfigVersion, config::{RenewMode, SignalSpec}};
+    use std::sync::atomic::AtomicUsize;
+
+    let base = canvas();
+    let a = paint(canvas(), 8, 8, 12, 12, [240, 20, 20, 255]);
+    let b = paint(canvas(), 34, 22, 14, 14, [20, 220, 90, 255]);
+    let mut replies = vec![reply(&base); 5];
+    replies.push(reply(&a));
+    replies.extend(vec![reply(&b); 120]);
+
+    // Slot 0 feeds slot 1 through a real program signal. The first two
+    // consumer calls finish normally. Hold the third for the emergency stop.
+    let release = Arc::new(AtomicBool::new(false));
+    let peer_runs = Arc::new(AtomicUsize::new(0));
+    let gate = release.clone();
+    let runs = peer_runs.clone();
+    let programs = registry_for_test(Body::Thread(Arc::new(move |ctx: &mut ProgramCtx| {
+        if ctx.source().slot() == 1 {
+            if runs.fetch_add(1, Ordering::SeqCst) < 2 {
+                return Ok(());
+            }
+        } else {
+            ctx.signal("observed", json!({})).map_err(|error| format!("{error:?}"))?;
+        }
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while !ctx.cancelled() && !gate.swap(false, Ordering::SeqCst)
+            && std::time::Instant::now() < deadline
+        {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        Ok(())
+    })));
+    let mut world = World::with_programs(replies, programs);
+    let mut producer = program_config(1, NoiseFilter::Standard);
+    producer.lifecycle.renew_mode = RenewMode::Auto;
+    producer.source.frame_change.as_mut().unwrap().cooldown_ms = 0;
+    let mut peer = producer.clone();
+    peer.source.kind = SourceKind::Signal;
+    peer.source.frame_change = None;
+    peer.source.signal = Some(SignalSpec { name: "observed".to_owned() });
+    peer.capture.feeds.clear();
+    let peer = world.host.register(1, Ring::Reactor, Rights::ALL, Arc::new(peer), NOW).unwrap();
+    let source = world.register(producer);
+    world.advance_ms(900);
+    assert_eq!(world.changes().len(), 2);
+    assert!(world.host.change_watch_stats().retried_events > 0);
+    assert_eq!(peer_runs.load(Ordering::SeqCst), 1);
+
+    // Same handle and feed, different detector policy. The second decision
+    // was made under the old policy and must not enter the new subscriber.
+    let mut next = (**world.host.kernel().config(source).unwrap()).clone();
+    next.source.frame_change.as_mut().unwrap().settle_ms = 500;
+    world.host.kernel_mut().replace_config(
+        source, Arc::new(next), ConfigVersion::new(2).unwrap(), world.clock.now(),
+    ).unwrap();
+    release.store(true, Ordering::SeqCst);
+    world.advance_ms(500);
+    assert_eq!(world.host.kernel().state(source).unwrap().fires(), 1);
+    assert!(world.host.rounds().is_empty());
+    assert_eq!(peer_runs.load(Ordering::SeqCst), 1);
+    let changes = world.changes();
+    assert_eq!(changes[1]["config_version"], 1);
+    let discarded: Vec<_> = world.host.bus().snapshot(0).into_iter()
+        .filter(|e| e.kind == EventKind::Other("change.event_discarded".to_owned()))
+        .collect();
+    assert_eq!(discarded.len(), 1);
+    assert_eq!(discarded[0].trigger, Some(source));
+    assert_eq!(discarded[0].data["frame_seq"], changes[1]["frame_seq"]);
+    assert_eq!(discarded[0].data["config_version"], 1);
+    assert_eq!(discarded[0].data["current_version"], 2);
+
+    // A fresh decision still gets through. Revoke only its running program.
+    world.host.note_change_anchor(world.clock.now());
+    world.advance_ms(500);
+    assert_eq!(world.host.kernel().state(source).unwrap().fires(), 2);
+    assert_eq!(world.changes().last().unwrap()["config_version"], 2);
+    assert_eq!(peer_runs.load(Ordering::SeqCst), 2);
+    assert!(world.host.kernel_mut().revoke(None, source, Rights::RUN, |_, _, _| true));
+    world.advance_ms(300);
+    let cancelled = |host: &Host| {
+        host.bus().snapshot(0).into_iter()
+            .filter(|e| e.kind == EventKind::ProgramCancelled)
+            .map(|e| e.trigger)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(cancelled(&world.host), [Some(source)]);
+    let signal = Event::Signal { name: "observed".to_owned() };
+    assert_eq!(world.host.deliver(signal.clone(), world.clock.now()), 1);
+    world.advance_ms(300);
+    assert_eq!(peer_runs.load(Ordering::SeqCst), 3);
+    assert_eq!(world.host.kernel().state(peer).unwrap().fires(), 3);
+    assert!(world.host.programs_busy());
+    world.host.estop("operator stop");
+    assert_eq!(world.host.deliver(signal, world.clock.now()), 0);
+    world.advance_ms(300);
+    assert_eq!(cancelled(&world.host), [Some(source), Some(peer)]);
+    assert_eq!(peer_runs.load(Ordering::SeqCst), 3);
+    assert!(!world.host.programs_busy());
+    assert!(world.host.rounds().is_empty());
+    assert!(world.transport.requests().is_empty());
 }
 
 #[test]

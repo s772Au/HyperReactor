@@ -12,7 +12,7 @@ use super::Host;
 use crate::{
     Handle, Rights,
     adapter::{CaptureReply, CaptureRequest, Caret, Scale as AdapterScale, Ticket},
-    change::{ChangeBox, ChangeDecision, ChangeDetector, ChangeFrame, ChangePolicy, ChangeReason},
+    change::{ChangeDecision, ChangeDetector, ChangeFrame, ChangePolicy, ChangeReason},
     contract::{config::{FeedSpec as ContractFeed, Scale}, state::Status},
     contract::config::SourceKind,
     host::preroll::{self, FrameGeometry},
@@ -83,7 +83,13 @@ struct Watcher {
     frame_report: Option<FrameGeometry>,
 }
 
-struct PendingChange { trigger: Handle, event: Event }
+struct PendingChange {
+    trigger: Handle,
+    // The subscriber that made the decision may already have been replaced
+    // by the time a busy Trigger has room for another round.
+    version: u64,
+    event: Event,
+}
 
 /// One active subscriber that could not be admitted because every watcher slot
 /// is occupied and no existing same-key watcher can take it. Kept per active
@@ -332,7 +338,7 @@ impl Host {
         self.change_watch.watchers[index].frame_report = Some(report);
         let change_frame = change_frame_of(&frame, self.scene.epoch);
         let feed_id = self.change_watch.watchers[index].key.feed;
-        let mut emitted: Vec<(Handle, ChangeReason, Vec<ChangeBox>, bool, bool)> = Vec::new();
+        let mut emitted = Vec::new();
         for sub in &mut self.change_watch.watchers[index].subscribers {
             let decision = if sub.anchor_pending {
                 sub.anchor_pending = false;
@@ -344,25 +350,25 @@ impl Host {
                 ChangeDecision::Emit { reason, bboxes, settled, forced } => {
                     if reason == ChangeReason::Anchor { self.change_watch.stats.anchors += 1; }
                     self.change_watch.stats.emits += 1;
-                    emitted.push((sub.trigger, reason, bboxes, settled, forced));
+                    emitted.push((sub.trigger, sub.version, reason, bboxes, settled, forced));
                 }
                 ChangeDecision::Noise => self.change_watch.stats.noise += 1,
                 ChangeDecision::Pending => self.change_watch.stats.pending += 1,
                 ChangeDecision::None => {}
             }
         }
-        for (trigger, reason, bboxes, settled, forced) in emitted {
+        for (trigger, version, reason, bboxes, settled, forced) in emitted {
             let event = Event::FrameChange {
                 feed: feed_id, frame_seq: frame.sequence, captured_us: frame.captured_us,
                 reason, bboxes: bboxes.clone(), settled, forced,
             };
             self.bus.emit(now, EventKind::Other("frame.change".to_owned()), Some(trigger), None, json!({
                 "feed": feed_id, "frame_seq": frame.sequence, "captured_us": frame.captured_us,
-                "epoch": self.scene.epoch, "reason": reason.as_str(), "settled": settled, "forced": forced,
+                "epoch": self.scene.epoch, "config_version": version, "reason": reason.as_str(), "settled": settled, "forced": forced,
                 "bboxes": bboxes.iter().map(|b| json!({"x": b.x, "y": b.y, "width": b.width, "height": b.height})).collect::<Vec<_>>(),
                 "algorithm": crate::change::ALGORITHM_NAME, "algorithm_version": crate::change::ALGORITHM_VERSION,
             }));
-            self.change_watch.pending_events.push_back(PendingChange { trigger, event });
+            self.change_watch.pending_events.push_back(PendingChange { trigger, version, event });
         }
         true
     }
@@ -389,20 +395,24 @@ impl Host {
         // the anchor is allowed to be pixel-silent; no synthetic frame is made.
         let fallback = self.change_watch.watchers[index].last_frame.clone().filter(|frame| frame.scene == self.scene.epoch);
         if let Some(frame) = fallback {
-            let mut emitted: Vec<(Handle, ChangeReason, Vec<ChangeBox>, bool, bool)> = Vec::new();
+            let mut emitted = Vec::new();
             for sub in &mut self.change_watch.watchers[index].subscribers {
                 if sub.anchor_pending {
                     sub.anchor_pending = false;
                     if let ChangeDecision::Emit { reason, bboxes, settled, forced } = sub.detector.anchor(None, now) {
                         self.change_watch.stats.anchors += 1; self.change_watch.stats.emits += 1;
-                        emitted.push((sub.trigger, reason, bboxes, settled, forced));
+                        emitted.push((sub.trigger, sub.version, reason, bboxes, settled, forced));
                     }
                 }
             }
-            for (trigger, reason, bboxes, settled, forced) in emitted {
+            for (trigger, version, reason, bboxes, settled, forced) in emitted {
                 let event = Event::FrameChange { feed: feed_id, frame_seq: frame.sequence, captured_us: frame.captured_us, reason, bboxes: bboxes.clone(), settled, forced };
-                self.bus.emit(now, EventKind::Other("frame.change".to_owned()), Some(trigger), None, json!({"feed": feed_id, "frame_seq": frame.sequence, "captured_us": frame.captured_us, "reason": reason.as_str(), "settled": settled, "forced": forced, "anchor_fallback": true}));
-                self.change_watch.pending_events.push_back(PendingChange { trigger, event });
+                self.bus.emit(now, EventKind::Other("frame.change".to_owned()), Some(trigger), None, json!({
+                    "feed": feed_id, "frame_seq": frame.sequence, "captured_us": frame.captured_us,
+                    "config_version": version, "reason": reason.as_str(), "settled": settled,
+                    "forced": forced, "anchor_fallback": true,
+                }));
+                self.change_watch.pending_events.push_back(PendingChange { trigger, version, event });
             }
         }
         true
@@ -487,11 +497,19 @@ impl Host {
             let can_fire = {
                 let kernel = self.harness.kernel();
                 let Some(state) = kernel.state(change.trigger) else { continue; };
+                let Event::FrameChange { feed, frame_seq, .. } = &change.event else { continue; };
+                // A feed id is local to a configuration. Even on the same
+                // handle it can now refer to a different ROI or detector.
+                if state.version().get() != change.version {
+                    self.bus.emit(now, EventKind::Other("change.event_discarded".to_owned()),
+                        Some(change.trigger), None, json!({
+                            "reason": "config_changed", "feed": feed, "frame_seq": frame_seq,
+                            "config_version": change.version, "current_version": state.version().get(),
+                        }));
+                    continue;
+                }
                 let Some(config) = kernel.config(change.trigger) else { continue; };
-                let feed_ok = match &change.event {
-                    crate::triggers::Event::FrameChange { feed, .. } => config.source.frame_change.as_ref().is_some_and(|spec| spec.feed == *feed),
-                    _ => false,
-                };
+                let feed_ok = config.source.frame_change.as_ref().is_some_and(|spec| spec.feed == *feed);
                 // remaining_fires()==Some(0) is exhausted; a once-renewed
                 // instance that already fired cannot take another FrameChange.
                 let spent = state.remaining_fires() == Some(0)
