@@ -184,6 +184,7 @@ Preparing → Executing → Draining → Committing → Finished
 
 - `submit` / `act` / `wait_effect`：提交效果（`program_effect`）并等回执；
 - `signal(name, payload)`：发具名信号。宿主检查发送者的 `signal` 位，再由内核按名字投递给订阅者；负载与认证发送者随信号进入它启动的每个轮次（`Signal` 输入块由内核放进提示），超限负载整条信号不启动任何轮次；
+- 进程内程序用 `sender()` 读取内核随调用或信号负载记录的直接发送者，用 `expects_reply()` 判断本轮是否有回复通道。宿主广播的发送者为 `None`。即使负载中的字段声称自己有某个身份或回复通道，也只作为 `args()` 数据处理。发送者身份不授予权限。
 - `call` / `wait_call` / `call_and_wait`：调用另一个入口并等回复（`signals::call` + `Reply`）；
 - `latest_frame` / `frame_roi`：读宿主发布的最新帧（`FrameStore`，零拷贝 `Arc`）或按物理像素裁剪一次；
 - `change_frame()` 供进程内程序读取触发本轮的[变化帧](CHANGE.md#reading-the-triggering-sample-in-a-local-program)。仅支持含 raw 的设备像素 latest 窗口，每次读取都检查当前权限、版本、场景、区域、时效和字节上限。样本失效或被回收时返回 `None`。观察器的样本不会替换全局最新帧。

@@ -707,6 +707,78 @@ fn revoking_one_caller_does_not_stop_the_other() {
 }
 
 #[test]
+fn a_worker_distinguishes_calls_signals_and_host_payloads_without_trusting_json() {
+    let payload = json!({"from": "T99", "sender": "T99", "expects_reply": true});
+    let message = payload.clone();
+    let producer = ProgramSpec::new(92, limits()).entry(EntrySpec {
+        name: "notify".to_owned(),
+        access: Access::Concurrent(1.try_into().unwrap()),
+        default: Policy::Ordered,
+        rights: Rights::ALL,
+        body: Body::Thread(Arc::new(move |ctx: &mut ProgramCtx| {
+            ctx.signal("request", message.clone()).map_err(|e| format!("{e:?}"))?;
+            Ok(())
+        })),
+    });
+    let observed = Arc::new(Mutex::new(Vec::new()));
+    let records = observed.clone();
+    let receiver = ProgramSpec::new(91, limits()).entry(EntrySpec {
+        name: "receive".to_owned(),
+        access: Access::Concurrent(1.try_into().unwrap()),
+        default: Policy::Ordered,
+        rights: Rights::ALL,
+        body: Body::Thread(Arc::new(move |ctx: &mut ProgramCtx| {
+            records.lock().unwrap().push((
+                ctx.source(), ctx.sender(), ctx.expects_reply(), ctx.args().cloned(),
+            ));
+            if ctx.expects_reply() {
+                ctx.reply(json!("ack"));
+            }
+            Ok(())
+        })),
+    });
+    let mut world = World::build(vec![receiver, producer], |_| {});
+    let receiver = world.register(0, to_function(callable_signal(), 91, "receive")).unwrap();
+    let origin = world.register(1, external("request")).unwrap();
+    let producer = world.register(2, to_function(external("notify"), 92, "notify")).unwrap();
+    let now = world.clock.now();
+    let caller = world.host.kernel_mut().trigger(origin, Event::ExternalChannel {
+        channel: "request".to_owned(),
+    }, now, || true).unwrap();
+    assert!(world.host.kernel_mut()
+        .call(&caller, receiver, payload.clone(), now, |_, _| true, || true).is_none());
+    let entry = world.host.kernel().resolve(91, "receive").unwrap();
+    assert!(world.host.kernel_mut().set_call_grant(origin, entry, true));
+    let (child, reply) = world.host.kernel_mut()
+        .call(&caller, receiver, payload.clone(), now, |_, _| true, || true).unwrap();
+    world.host.dispatch(child, now);
+    pump_until_idle(&mut world);
+    assert_eq!(
+        reply.poll(world.host.kernel(), &caller),
+        hyperreactor_kernel::signals::Poll::Returned(json!("ack"))
+    );
+
+    world.host.kernel_mut().fail(caller);
+
+    let notify = Event::ExternalChannel { channel: "notify".to_owned() };
+    assert_eq!(world.host.deliver(notify, world.clock.now()), 1);
+    pump_until_idle(&mut world);
+
+    let now = world.clock.now();
+    let mut turns = world.host.kernel_mut().deliver_with(
+        Event::Signal { name: "request".to_owned() }, payload.clone(), now, |_| true,
+    ).unwrap();
+    assert_eq!(turns.len(), 1);
+    world.host.dispatch(turns.pop().unwrap(), now);
+    pump_until_idle(&mut world);
+    assert_eq!(*observed.lock().unwrap(), [
+        (receiver, Some(origin), true, Some(payload.clone())),
+        (receiver, Some(producer), false, Some(payload.clone())),
+        (receiver, None, false, Some(payload)),
+    ]);
+}
+
+#[test]
 fn a_program_calls_another_entry_and_gets_the_reply() {
     let mut world = World::new();
     let mut msg = to_function(signal("msg"), 17, "predict");

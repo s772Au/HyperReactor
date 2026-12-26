@@ -271,6 +271,8 @@ pub struct ProgramCtx {
     program: u64,
     function: String,
     event: u64,
+    sender: Option<Handle>,
+    expects_reply: bool,
     args: Option<Value>,
     next_call: u64,
     renew: bool,
@@ -299,7 +301,18 @@ impl ProgramCtx {
         self.event
     }
 
-    /// Arguments of the call this round was invoked by, if any.
+    /// Immediate sender recorded by the kernel for this call or payload.
+    /// A host broadcast has no sender. Identity does not confer any rights.
+    pub fn sender(&self) -> Option<Handle> {
+        self.sender
+    }
+
+    /// Only a call carries a reply channel. A signal can also have a sender.
+    pub fn expects_reply(&self) -> bool {
+        self.expects_reply
+    }
+
+    /// Opaque call arguments or signal payload. Use `sender()` for identity.
     pub fn args(&self) -> Option<&Value> {
         self.args.as_ref()
     }
@@ -1258,6 +1271,8 @@ impl InProcRunner {
             .unwrap_or_default();
         let exclusive = host.rounds().get(round).is_some_and(|r| r.exclusive);
         let source = invocation.turn.source();
+        let sender = invocation.turn.sender();
+        let expects_reply = invocation.turn.expects_reply();
         let args = invocation.turn.arguments().cloned();
         let timeout = match host.config().programs.call_timeout_ms {
             0 => Duration::from_secs(5),
@@ -1290,6 +1305,8 @@ impl InProcRunner {
                 program: context_program,
                 function: context_function,
                 event,
+                sender,
+                expects_reply,
                 args,
                 next_call: 0,
                 renew: false,
