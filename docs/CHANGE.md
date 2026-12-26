@@ -94,7 +94,8 @@ ROI the watcher requested. No reply is synthesized and no failure is turned into
 Decoded RGBA8 frames (from raw replies or bounded JPEG) enter the bounded PreRoll timeline/shared frame
 table through `store_watcher_frame`; they are not published to the global latest FrameStore. The `Event::FrameChange { feed, frame_seq, captured_us,
 reason, bboxes, settled, forced }` is **directed** to the actual emitter: the watcher's pending item keeps
-its `Handle`, and the host calls the crate-private `Kernel::deliver_frame_change_to(target, event, ...)`.
+its `Handle` and subscriber configuration version. The host checks the version before each delivery
+attempt, then calls the crate-private `Kernel::deliver_frame_change_to(target, event, ...)`.
 Generic `Kernel::deliver(Event::FrameChange)` never broadcasts by numeric feed id (feed ids are local to
 each Trigger's `capture.feeds`), and no user-visible event field can name another target. The directed
 method re-checks the live generation, FrameChange source, matching own feed id and current
@@ -115,6 +116,13 @@ fire/admission; retries for a temporarily capped/admission-refused subscriber ke
 event per Trigger instead of an unbounded queue. Ineligible, paused, revoked, expired, exhausted or stopped
 subscribers drop queued events. Shared-watcher subscribers keep independent policy, detector, baseline, ROI,
 cooldown and fire accounting; a replay/retry targets only the original emitter.
+
+Both normal and fallback `frame.change` observations carry `config_version`. A queued decision belongs
+to that revision, even when an edit reuses the same feed number. If a delivery attempt sees a newer
+effective revision, the host emits `change.event_discarded` with reason `config_changed`, feed,
+frame_seq, config_version and current_version. It starts no round and charges no fire. This applies to
+all revision changes, including edits outside the detector. A new observation under the current
+revision can still fire. Coalescing within the queue continues to keep only the newest decision.
 
 ### Permissions, lifecycle and anchors
 
