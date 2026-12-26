@@ -756,4 +756,19 @@ mod tests {
         assert!(!state.is_known(10) && !state.is_finalized(10), "finalized id evicted with bounded known history");
         assert_eq!(state.submit_query(200, 10, Some("reused after eviction"), None, 300).unwrap(), QueryAcceptance::New { utterance_id: 10 });
     }
+
+    #[test]
+    fn clear_pending_retains_finalized_closure_and_late_state_rejection() {
+        let mut state = VoiceState::new(2, 64);
+        assert_eq!(state.submit_query(1, 30, Some("partial"), None, 0).unwrap(), QueryAcceptance::New { utterance_id: 30 });
+        assert_eq!(state.submit_query_final(2, 30, Some("closed"), Some(0.8), 10).unwrap(), QueryAcceptance::Updated { utterance_id: 30 });
+        assert!(state.is_finalized(30));
+        // Stop uses clear_pending; it removes pending work but retains known/finalized ids.
+        assert_eq!(state.clear_pending(), vec![30]);
+        assert_eq!(state.pending_len(), 0);
+        assert!(state.is_known(30) && state.is_finalized(30));
+        assert_eq!(state.submit_query(3, 30, Some("late after clear/stop"), None, 20).unwrap_err(), VoiceError::UtteranceFinalized);
+        assert_eq!(state.submit_query_final(4, 30, Some("late final after clear/stop"), None, 30).unwrap_err(), VoiceError::UtteranceFinalized);
+        assert!(state.is_finalized(30));
+    }
 }
