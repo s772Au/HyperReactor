@@ -796,6 +796,69 @@ fn app_container_failure_modes_are_exact() {
     }
 }
 
+/// Smoke test of the pre-resume final fact check against a real AppContainer
+/// token. It launches an already built system binary so it does not depend on
+/// the worker toolchain being able to link in this environment. This checks
+/// that the real token/mitigation/job observations pass the policy; it is not
+/// a substitute for the full strict-isolation end-to-end acceptance.
+#[test]
+#[ignore = "launches a prebuilt system binary in an AppContainer"]
+fn app_container_fact_check_accepts_a_real_token() {
+    let dir = std::env::temp_dir().join(format!("hr-fact-check-{}", unique()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let binary = dir.join("whoami.exe");
+    std::fs::copy(r"C:\Windows\System32\whoami.exe", &binary).unwrap();
+    let worker = match IsolatedWorker::launch_with(&binary, &LaunchOptions::app_container()) {
+        Ok(worker) => worker,
+        Err(e) => {
+            let _ = std::fs::remove_dir_all(&dir);
+            panic!("AppContainer launch with final fact verification failed: {e}");
+        }
+    };
+    let facts = worker.token_facts().expect("worker token facts");
+    let mitigations = worker.mitigation_facts().expect("worker mitigation facts");
+    println!("token: {}", token_summary(&facts));
+    println!("privilege details: {:?}", facts.privilege_details);
+    println!("capabilities: {:?}", facts.capabilities);
+    println!("mitigations: {mitigations:?}");
+    assert!(facts.app_container);
+    assert_eq!(facts.integrity, 4096);
+    assert!(!facts.elevated);
+    assert!(facts.capabilities.is_empty());
+    assert_eq!(facts.privilege_details.len(), facts.privileges as usize);
+    drop(worker);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Smoke test for the other launch profile: a real low integrity restricted
+/// token and its job must pass the same final fact predicate without using
+/// the worker toolchain.
+#[test]
+#[ignore = "launches a prebuilt system binary at low integrity"]
+fn trusted_low_integrity_fact_check_accepts_prebuilt_binary() {
+    let dir = std::env::temp_dir().join(format!("hr-fact-check-low-{}", unique()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let binary = dir.join("whoami.exe");
+    std::fs::copy(r"C:\Windows\System32\whoami.exe", &binary).unwrap();
+    let worker = match IsolatedWorker::launch_with(&binary, &LaunchOptions::trusted_low_integrity()) {
+        Ok(worker) => worker,
+        Err(e) => {
+            let _ = std::fs::remove_dir_all(&dir);
+            panic!("low integrity launch with final fact verification failed: {e}");
+        }
+    };
+    let facts = worker.token_facts().expect("worker token facts");
+    let mitigations = worker.mitigation_facts().expect("worker mitigation facts");
+    println!("token: {}", token_summary(&facts));
+    println!("privilege details: {:?}", facts.privilege_details);
+    println!("capabilities: {:?}", facts.capabilities);
+    println!("mitigations: {mitigations:?}");
+    assert!(!facts.app_container);
+    assert_eq!(facts.integrity, 4096);
+    drop(worker);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Run a system binary under `token` and return its exit code and output.
 unsafe fn run_as(token: HANDLE, image: &str) -> (u32, String) {
     let path = wide(image);

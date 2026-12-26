@@ -1394,6 +1394,8 @@ mod tests {
             groups: vec!["S-1-1-0".to_owned()],
             inactive_groups: vec!["S-1-5-32-544".to_owned()],
             privileges: 0,
+            privilege_details: Vec::new(),
+            capabilities: Vec::new(),
         }
     }
 

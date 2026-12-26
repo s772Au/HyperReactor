@@ -443,7 +443,7 @@ Round114 D6-0A 新增、Round115 按独立安全审 B1–B4 硬化的 `kernel/sr
 
 - `Deployer::submit(..., TrustLevel::Untrusted)` 仍在任何候选/运行时检查之前返回 `Reject::UntrustedSource`，未改动、未弱化；旧 Trusted / TrustedLowIntegrity / AppContainer-reviewed 部署流程不变。
 - 没有第二个 live 策略消费点；没有把 `SandboxPolicy`、`ApprovalStamp` 或 `SandboxAttestation` 接入 `Deployer::new/submit/switch/rollback`、`IsolatedWorker` 启动、`Kernel` 权限或任何模型工具。因此 D6-0A 不新增 untrusted native 编译/运行、不开放 predictor/guard/live 路径。
-- 未实现 D6-0B/C 及以后：真实启动后 token/mitigation/job facts 的 OS 采集与强制、只读 artifact/独立 scratch 硬化、AppContainer 编译 cell/固定工具链、独立评估与候选账本、外部操作者审批控制面及持久撤销/审计、实际并发槽调度与资源强制、任何端到端 untrusted 执行。当前类型只提供后续独立复核片的最小安全词汇；不能据此宣称 D6 完成或 untrusted 已可批准运行。
+- 未实现 D6-0B/C 及以后（D6 自身）：真实启动后 token/mitigation/job facts 的 OS 采集与强制、只读 artifact/独立 scratch 硬化、AppContainer 编译 cell/固定工具链、独立评估与候选账本、外部操作者审批控制面及持久撤销/审计、实际并发槽调度与资源强制、任何端到端 untrusted 执行。当前类型只提供后续独立复核片的最小安全词汇；不能据此宣称 D6 完成或 untrusted 已可批准运行。注：G-Isolation-2 S1 已在既有 `IsolatedWorker::launch_*` 启动路径加入真实 OS facts 终检（见 §12）；这些观察只用于该次挂起启动的通过/终止判定，不构造 `SandboxObservation`/attestation、不接入本节 D6 策略、也不启用 untrusted。
 - 本片仅单元测试/静态类型与纯策略验证，不执行真实 worker/HTTP/网络，也不触碰既有 `managed_lifecycle` live E2E 范围；对抗测试覆盖 JSON 无法构造的私有字段/无 serde 设计、默认拒、模型自称 trusted、事实逐项失败、证据/域/产物/策略不匹配、新鲜度精确边界、撤销与幂等、缺证明和未来允许的正面控制。
 ### 11.3 Round115 硬化与未来 live 必须仍处理的闸门
 
@@ -452,3 +452,39 @@ Round114 D6-0A 新增、Round115 按独立安全审 B1–B4 硬化的 `kernel/sr
 - **B3 SID**：r2 完整解析/规范化、malformed/wrong authority/RID/overflow negatives 与 `checked()`/`expect_hardened()` 对 enabled/inactive groups 的重查均已加入；未来 OS 适配层仍需把真实 `TokenFacts`/capability 查询接入 `SandboxObservation` 生产构造并独立验证 AppContainer SID 形态/Windows 版本兼容；D6-0A 没有实际调用 Windows API。
 - **B4 判定值（r2 修正）**：Round115 r1 的 sealed enum + Clone/Copy 可被外部从已有 allow 复制 seal/lease 后改 domain 重建，独立静态审发现并驳回；r2 改为真正 opaque struct、allow variant/字段全私有、seal/lease/decision 均无 Clone/Copy，compile-fail 覆盖字段、Clone、Copy 与解构重建，并增加 `recheck_future_attested` 的原 decision/domain/lease 绑定。`is_allowed()` 只表示 reviewed live allow，未来分支必须显式检查 `is_future_attested_only()` 并执行最终 gate；pure `evaluate(Trusted, Operator-origin)` 仍可产生 reviewed decision，不代表生产执行许可，也没有任何生产 consumer。此项只关闭 safe-Rust 外部伪造 API 的漏洞，不关闭 B1/B2/B5。
 - **B5 仍未实现**：真实 sandbox 编译/运行、OS facts 采集、operator 审批控制面、持久撤销审计、并发槽/资源强制、取消在途等 enforcement 均为后续独立切片；本轮不启用任何 untrusted 路径，旧 `Deployer::submit` Untrusted 拒绝与现有 reviewed 流程不变。
+
+
+## 12. AppContainer 启动事实终检（G-Isolation-2 S1）
+
+Round4 G-Isolation-2 S1 在 `IsolatedWorker::launch_impl` 的 `ResumeThread` 之前，把原先只信 `TokenFacts.app_container` 的启动检查替换为集中式终检。实现位于 `kernel/src/isolation.rs` 的 `observe_launch_facts` 与 `kernel/src/isolation/launch_facts.rs` 的纯谓词 `verify_launch_facts`。这只加固已有的受信启动路径：`TrustLevel::Untrusted` 仍无条件 `Reject::UntrustedSource`，不改任何准入、权限位、默认运行策略或用工具链 PATH（另一切片负责）。
+
+### 12.1 真实事实来自当前挂起进程与 Job 句柄
+
+`observe_launch_facts(process, job)` 只使用本次启动刚创建且拥有所有权的句柄：
+
+| 事实 | 采集 API |
+|---|---|
+| 主令牌：AppContainer 标志、AppContainer SID、完整性 RID、提升、启用/非启用组、特权名与启用态、capability 列表 | `OpenProcessToken(process, TOKEN_QUERY)` 后逐项 `GetTokenInformation`（`TokenIsAppContainer`、`TokenAppContainerSid`、`TokenIntegrityLevel`、`TokenElevation`、`TokenGroups`、`TokenPrivileges` + `LookupPrivilegeNameW`、`TokenCapabilities`） |
+| mitigation 实际位 | 对同一进程 `GetProcessMitigationPolicy` 的 image_load/strict_handle/extension_point/font/dynamic_code/system_call_disable/child_process 与 `GetProcessDEPPolicy` |
+| Job 成员、限额、活跃进程数 | `IsProcessInJob(process, job)`、`QueryInformationJobObject(job, JobObjectExtendedLimitInformation)`、`QueryInformationJobObject(job, JobObjectBasicAccountingInformation)` |
+
+查询、解析或名称解析失败都返回错误（不把失败默认为 `false`/`0`/空列表）；截断的组/特权/capability 缓冲区同样报错。没有任何调用者传入或 worker 自报的 facts 能进入该谓词。
+
+### 12.2 通过谓词（按首个失败字段返回原因）
+
+- 令牌类型：`AppContainer` 必须 `app_container == true`；`TrustedLowIntegrity` 必须不是 AppContainer 令牌。
+- 完整性：两种 profile 都要求 RID **精确等于 4096**（`0x1000`），低于或高于 Low 都拒绝，不再把“≤4096”当作同义。
+- AppContainer 专属：`app_container_sid` 必须与本次 `SECURITY_CAPABILITIES` 使用的容器 SID 字符串**精确相等**（缺失或为空也拒）；`elevated == false`，且启用组中不得包含一组**已知高权 BUILTIN/域组**（定向拒绝名单，不是完整组白名单）：`S-1-5-32-544` Administrators、`S-1-5-32-548` Account Operators、`S-1-5-32-549` Server Operators、`S-1-5-32-550` Print Operators、`S-1-5-32-551` Backup Operators、`S-1-5-32-552` Replicator；以及任意域 `S-1-5-21-<3 段域标识>-<RID>` 的 RID 512 Domain Admins、518 Schema Admins、519 Enterprise Admins、520 Group Policy Creator Owners、521 Read-only Domain Controllers、522 Cloneable Domain Controllers、526 Key Admins、527 Enterprise Key Admins、498 Enterprise Read-only Domain Controllers、516 Domain Controllers（按数值解析 SID，不是字符串前缀；未列入的普通组如 Users `S-1-5-32-545`、Domain Users RID 513、Everyone 不被本检查拒绝）。这是已核实的已知高权组定向拒绝，不是“全部非特权组”的完整白名单；未来高权组需按可靠 SID 规则补充——两者与 elevated 是独立硬检查；实测在提升管理员宿主（High/12288、elevated=true）上创建的 AppContainer worker 同时报 `TokenElevation=1`、`TokenElevationType=Full(2)`、`TokenIsRestricted=0` 且 `S-1-5-32-544` 在启用组中，因此不能把 AppContainer 的 `TokenElevation=1` 解释为“无 admin”而放宽检查；`TokenCapabilities` 为空且 `TokenGroups` 中没有启用的 capability SID（authority=15、首 subauthority=3，按数值解析判定；未启用/deny-only 的 capability 组不授权，沿用 D6 口径）；特权逐项必须在实测基线白名单内：`SeChangeNotifyPrivilege` 为启用、`SeIncreaseWorkingSetPrivilege` 为禁用，任何其他特权或二者启用态改变都拒。同时要求 `TokenPrivileges` 报告的计数等于成功解析出的特权条目数，避免名称解析遗漏使白名单检查不完整。白名单来自 Windows 11 build 26300 ARM64 的 `app_container_denies_every_escape` 实测基线（2 项、1 项启用）；换系统/版本若出现不同默认特权，只能先复核基线再改白名单，不能跳过检查。
+- mitigation：**请求的硬化必须生效，额外硬化不算降级**。请求 `image_load` / `strict_handle` / `extension_point` / `font` 时要求对应 bit `0x1` 为 1（同策略额外硬化位允许；不请求时不要求该位为 0）；请求 `no_dynamic_code` 时要求 `dynamic_code & 0x7 == 0x1`（`0x2 AllowThreadOptOut`、`0x4 AllowRemoteDowngrade` 是放松位，置位即拒；不请求时不作要求）。AppContainer 还要求 `system_call_disable == 0`、`child_process == 0`，且 `dep & 0x1 == 1`。**不是整字面相等**：真实实测 HARDENED 为 `image_load=1, strict_handle=3, extension_point=1, font=1, dynamic_code=1, system_call_disable=0, child_process=0, dep=3`；NONE 仍报 `strict_handle=3`（系统默认硬化），其余为 0、dep=3；low-integrity BASELINE 为 `image_load=1, strict_handle=3, extension_point=1, font=1, dynamic_code=0, ... dep=3`。因此 `strict_handle=3`（RaiseException + HandleExceptionsPermanentlyEnabled）与 `dep=3`（DEP + ATL thunk emulation disabled）不能当作不匹配，精确要求整 flags 会误拒真实 worker。这只校验“请求的硬化真的生效且 dynamic_code 未被放松”，不新增 mitigation 策略。
+- Job：`IsProcessInJob` 必须报告成员；`LimitFlags` 必须精确等于 `KILL_ON_JOB_CLOSE | ACTIVE_PROCESS` 加上本次请求的 `JOB_MEMORY`（有 `memory` 时）与 `PROCESS_TIME`（有 `cpu_time` 时），不接受 `BREAKAWAY_OK` 等额外标志；`ActiveProcessLimit == 1`；请求了内存时 `JobMemoryLimit` 必须等于请求字节数；请求了 CPU 时 `PerProcessUserTimeLimit` 必须等于按 100 ns 取整后的请求值；`ActiveProcesses == 1`（此刻只应有那个挂起 worker）。
+
+### 12.3 失败处理与不可降级
+
+任一查询/解析失败或谓词返回不匹配时，launch 不会调用 `ResumeThread`：先显式 `TerminateProcess` 并 `WaitForSingleObject` 等待（错误时仍由 `Suspended` 的 `Drop` 再次终止并等待兜底），随后返回 `LaunchError`。`LaunchError.step` 按类别为 `verify-app-container-token`、`verify-low-integrity-token`、`verify-integrity-level`、`verify-app-container-sid`、`verify-elevation`、`verify-admin-group`、`verify-capabilities`、`verify-privileges`、`verify-mitigations`、`verify-job`（显式终止本身失败时为 `verify-terminate-worker`），`detail` 写明期望与实际；没有低完整性或普通令牌 fallback，也不重试降级。
+
+### 12.4 测试证据与未覆盖边界
+
+- 合成单测（`kernel/src/isolation/launch_facts.rs`，`cargo test --offline --lib launch_facts`）覆盖：AppContainer 正例（默认、带内存+CPU、`Mitigations::NONE` 含实测默认 strict_handle=3、真实观测到的额外硬化位 strict_handle=3/dep=3）、TrustedLowIntegrity 正例；非 AppContainer 令牌、Low 以外的 RID、错误/缺失 SID、缺失期望 SID、非空 capabilities、启用 capability 组、额外特权（启用或禁用）、白名单特权启用态改变、特权计数与解析数不一致、启用 Administrators 组（即使 elevated=false）、其它已知高权启用组（reviewer 5 组 551/549/548/550/域 RID 512；以及 552、518/519 等域高权组）逐项拒、普通 Users/Domain Users/Everyone 允许、每个请求 mitigation 缺位（含 DEP/system_call_disable/child_process）、dynamic_code 放松位 3/5/7、未请求时额外硬化位被接受（NONE+strict_handle=3/image_load=1/dynamic_code=1 正例）、Job 非成员、缺少 kill-on-close、出现 BREAKAWAY_OK、ActiveProcessLimit 非 1、内存/CPU 限额缺失或不等、活跃进程数非 1，以及 `step` 映射。它们只证明纯谓词，不是 Windows OS 事实已正确采集的正向验收。
+- 与 D6-0A 的边界：D6 纯策略仍要求零启用特权（`SandboxFacts` 的 `privileges == 0`）；S1 只按实测 AppContainer 基线白名单允许 `SeChangeNotifyPrivilege` 启用并拒绝其他特权。本轮不修改 D6 谓词/测试，不把 S1 的观察接入 `SandboxObservation`/attestation，也不据此放宽 D6。
+- 真实 Windows 正向/负向验收**尚未完成**：需要用新实现实际启动既有受信 AppContainer worker 并 round_trip（含内存/CPU 配额与 `Mitigations::NONE` 的旧用例），确认所有真实令牌/组/特权名/mitigation/Job 字段与白名单一致；再在测试注入点改变请求/期望证明不匹配时 worker 未 resume、进程终止且无 fallback。当前不能以合成单测或文档宣称真实环境已通过。另有 ignored 真实令牌 smoke `isolation_untrusted::app_container_fact_check_accepts_a_real_token`：用预编译系统二进制避免依赖工具链链接；正向验收要求**非提升宿主令牌**。本机实测（`impl-isolation-s1-09` 日志）：提升管理员宿主（父令牌 High/12288、elevated=true、administrators=true）下 AppContainer worker 报 integrity=4096、app_container=true、SID 正常、elevated=true、TokenElevationType=Full(2)、TokenIsRestricted=0、启用组含 S-1-5-32-544、特权白名单两项、capabilities=[]；HARDENED mitigation 实际值见上；NONE 也报 strict_handle=3（`impl-isolation-s1-13` 日志）；Job member=true、limit_flags=0x2008、ActiveProcessLimit=1、ActiveProcesses=1。S1 按 `verify-elevation` fail-closed 终止（未声称已跑非提升宿主正例）。另一方面 `trusted_low_integrity_fact_check_accepts_prebuilt_binary` 真实低完整性 smoke 已实际启动通过（integrity=4096、app_container=false、特权 1 项 SeChangeNotify、BASELINE mitigation 上述值、Job member/flags/active 正确；`impl-isolation-s1-12` 日志）。这只是 TrustedLowIntegrity 真实正例，不是 AppContainer 正验。
+- 残余边界：终检是 `ResumeThread` 前的时间点检查，不持续复查运行中 worker；没有枚举该进程可能同时所属的其他嵌套 Job（只证明它属于本次创建的 Job 且该 Job 的限额/成员正确）；`TokenGroups` 中的未启用 capability 组不授予访问，但若策略要求连未启用 capability 组也拒绝，需要另行收紧并重新对齐 D6；不把本轮观察接入 D6 `SandboxObservation`/attestation；未验证其他 Windows 版本/架构的默认特权与 mitigation 报告是否与实测基线一致；未做真实环境负例注入前，仍不能宣称 G-Isolation-2 的严格运行隔离验收完成，untrusted 继续硬拒。

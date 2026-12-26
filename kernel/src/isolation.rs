@@ -35,6 +35,12 @@ use windows_sys::Win32::{
     System::{JobObjects::*, Threading::*},
 };
 
+mod launch_facts;
+pub use launch_facts::{
+    CONTAINER_ALLOWED_PRIVILEGES, JobFacts, LOW_INTEGRITY_RID, LaunchFactMismatch,
+    LaunchFacts, PrivilegeFact, verify_launch_facts,
+};
+
 fn wide(s: &OsStr) -> Vec<u16> {
     s.encode_wide().chain([0]).collect()
 }
@@ -444,6 +450,25 @@ fn query_mitigation(process: HANDLE, policy: PROCESS_MITIGATION_POLICY) -> io::R
     Ok(flags)
 }
 
+/// Query every mitigation policy the launch verifier compares. Any query
+/// failure is an error; there is no default that looks like a safe value.
+fn query_process_mitigations(process: HANDLE) -> io::Result<MitigationFacts> {
+    let mut dep = 0u32;
+    let mut permanent = 0;
+    // SAFETY: both out parameters are valid for the duration of the call.
+    ok(unsafe { GetProcessDEPPolicy(process, &mut dep, &mut permanent) })?;
+    Ok(MitigationFacts {
+        image_load: query_mitigation(process, ProcessImageLoadPolicy)?,
+        strict_handle: query_mitigation(process, ProcessStrictHandleCheckPolicy)?,
+        extension_point: query_mitigation(process, ProcessExtensionPointDisablePolicy)?,
+        font: query_mitigation(process, ProcessFontDisablePolicy)?,
+        dynamic_code: query_mitigation(process, ProcessDynamicCodePolicy)?,
+        system_call_disable: query_mitigation(process, ProcessSystemCallDisablePolicy)?,
+        child_process: query_mitigation(process, ProcessChildProcessPolicy)?,
+        dep,
+    })
+}
+
 impl Drop for Container {
     fn drop(&mut self) {
         // SAFETY: the SID and the name are owned by this object.
@@ -506,7 +531,7 @@ impl Job {
                 flags |= JOB_OBJECT_LIMIT_PROCESS_TIME;
                 // The limit is expressed in 100 nanosecond units.
                 limits.BasicLimitInformation.PerProcessUserTimeLimit =
-                    i64::try_from(cpu.as_nanos() / 100).unwrap_or(i64::MAX);
+                    launch_facts::cpu_limit_ticks(cpu);
             }
             limits.BasicLimitInformation.LimitFlags = flags;
             ok(SetInformationJobObject(
@@ -542,6 +567,36 @@ impl Job {
             )
         })?;
         Ok(info)
+    }
+
+    /// Read the job's limits and membership back from the kernel. The caller
+    /// passes the suspended worker handle; every successful call must see the
+    /// worker in this job and exactly the requested limits.
+    fn facts(&self, process: HANDLE) -> io::Result<JobFacts> {
+        let mut member = 0;
+        // SAFETY: both handles are live for the duration of the call and
+        // `member` is a valid out parameter.
+        ok(unsafe { IsProcessInJob(process, self.handle.as_raw_handle(), &mut member) })?;
+        let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+        // SAFETY: the buffer matches the class size and outlives the call.
+        ok(unsafe {
+            QueryInformationJobObject(
+                self.handle.as_raw_handle(),
+                JobObjectExtendedLimitInformation,
+                (&raw mut limits).cast(),
+                size_of_val(&limits) as u32,
+                null_mut(),
+            )
+        })?;
+        let accounting = self.accounting()?;
+        Ok(JobFacts {
+            member: member != 0,
+            limit_flags: limits.BasicLimitInformation.LimitFlags,
+            active_process_limit: limits.BasicLimitInformation.ActiveProcessLimit,
+            job_memory_limit: limits.JobMemoryLimit,
+            per_process_user_time_limit: limits.BasicLimitInformation.PerProcessUserTimeLimit,
+            active_processes: accounting.ActiveProcesses,
+        })
     }
 
     /// Accumulated user plus kernel time of every process that ran in the job.
@@ -605,7 +660,15 @@ pub struct TokenFacts {
     /// Group SIDs that are present but not enabled (deny-only or disabled).
     /// They never grant access.
     pub inactive_groups: Vec<String>,
+    /// Number of privileges in the token, enabled and disabled together.
     pub privileges: u32,
+    /// Every privilege with its resolved name and enabled state. The launch
+    /// verifier rejects a token whose reported count and resolved names do not
+    /// agree instead of guessing which privileges are present.
+    pub privilege_details: Vec<PrivilegeFact>,
+    /// Every SID returned by `TokenCapabilities`. A capability-less
+    /// AppContainer launch must observe an empty list.
+    pub capabilities: Vec<String>,
 }
 
 fn token_bytes(token: HANDLE, class: TOKEN_INFORMATION_CLASS) -> io::Result<Vec<u8>> {
@@ -641,7 +704,10 @@ fn token_groups(
 ) -> io::Result<(Vec<String>, Vec<String>)> {
     let buf = token_bytes(token, class)?;
     if buf.len() < 8 {
-        return Ok((Vec::new(), Vec::new()));
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "short TOKEN_GROUPS buffer",
+        ));
     }
     let count = u32::from_le_bytes(buf[0..4].try_into().unwrap()) as usize;
     // TOKEN_GROUPS is { DWORD GroupCount; SID_AND_ATTRIBUTES Groups[] } and
@@ -651,21 +717,118 @@ fn token_groups(
     let mut inactive = Vec::new();
     for _ in 0..count {
         if off + 16 > buf.len() {
-            break;
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "truncated TOKEN_GROUPS buffer",
+            ));
         }
         let sid = usize::from_le_bytes(buf[off..off + 8].try_into().unwrap()) as PSID;
         let attributes = u32::from_le_bytes(buf[off + 8..off + 12].try_into().unwrap());
+        // A truncated group list or an unformattable SID must fail closed: a
+        // skipped group could hide an enabled capability.
+        let text = sid_string(sid).ok_or_else(|| {
+            io::Error::other("TOKEN_GROUPS contains a SID that could not be formatted")
+        })?;
         // SE_GROUP_ENABLED is 0x4; a deny-only or disabled group grants nothing.
-        if let Some(sid) = sid_string(sid) {
-            if attributes & 0x4 != 0 {
-                enabled.push(sid);
-            } else {
-                inactive.push(sid);
-            }
+        if attributes & 0x4 != 0 {
+            enabled.push(text);
+        } else {
+            inactive.push(text);
         }
         off += 16;
     }
     Ok((enabled, inactive))
+}
+
+/// Resolve every entry of `TokenPrivileges` to its name and enabled state.
+/// Failure is an error: an unresolved privilege must not be mistaken for a
+/// missing one. `TOKEN_PRIVILEGES` is { DWORD PrivilegeCount;
+/// LUID_AND_ATTRIBUTES Privileges[] }, with each entry 12 bytes (8-byte LUID
+/// plus 4-byte attributes).
+fn token_privileges(token: HANDLE) -> io::Result<Vec<PrivilegeFact>> {
+    let buf = token_bytes(token, TokenPrivileges)?;
+    if buf.len() < 4 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "short TokenPrivileges buffer",
+        ));
+    }
+    let count = u32::from_le_bytes(buf[0..4].try_into().unwrap()) as usize;
+    let mut off = 4usize;
+    let mut out = Vec::with_capacity(count);
+    for _ in 0..count {
+        if off + 12 > buf.len() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "truncated TokenPrivileges buffer",
+            ));
+        }
+        let luid = LUID {
+            LowPart: u32::from_le_bytes(buf[off..off + 4].try_into().unwrap()),
+            HighPart: i32::from_le_bytes(buf[off + 4..off + 8].try_into().unwrap()),
+        };
+        let attributes = u32::from_le_bytes(buf[off + 8..off + 12].try_into().unwrap());
+        let mut len = 0u32;
+        // SAFETY: the first call asks for the required buffer size. The LUID
+        // is a local value that outlives both calls.
+        unsafe { LookupPrivilegeNameW(null(), &luid, null_mut(), &mut len) };
+        if len == 0 {
+            return Err(io::Error::other(format!(
+                "LookupPrivilegeNameW failed for LUID {:#x}:{:#x}: {}",
+                luid.LowPart,
+                luid.HighPart,
+                io::Error::last_os_error()
+            )));
+        }
+        let mut name = vec![0u16; len as usize + 1];
+        // SAFETY: `name` is writable for `len` UTF-16 code units.
+        if unsafe { LookupPrivilegeNameW(null(), &luid, name.as_mut_ptr(), &mut len) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        name.truncate(len as usize);
+        let name = String::from_utf16(&name).map_err(|_| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                "privilege name is not valid UTF-16",
+            )
+        })?;
+        out.push(PrivilegeFact {
+            name,
+            enabled: attributes & SE_PRIVILEGE_ENABLED != 0,
+        });
+        off += 12;
+    }
+    Ok(out)
+}
+
+/// SIDs returned by `TokenCapabilities`, which has `TOKEN_GROUPS` layout.
+/// Every entry is retained; an empty-capability token must return none.
+fn token_capabilities(token: HANDLE) -> io::Result<Vec<String>> {
+    let buf = token_bytes(token, TokenCapabilities)?;
+    if buf.len() < 8 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "short TokenCapabilities buffer",
+        ));
+    }
+    let count = u32::from_le_bytes(buf[0..4].try_into().unwrap()) as usize;
+    let mut off = 8usize;
+    let mut out = Vec::with_capacity(count);
+    for _ in 0..count {
+        if off + 16 > buf.len() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "truncated TokenCapabilities buffer",
+            ));
+        }
+        let sid = usize::from_le_bytes(buf[off..off + 8].try_into().unwrap()) as PSID;
+        let text = sid_string(sid).ok_or_else(|| {
+            io::Error::other("TokenCapabilities contains a SID that could not be formatted")
+        })?;
+        out.push(text);
+        off += 16;
+    }
+    Ok(out)
 }
 
 fn token_facts(token: HANDLE) -> io::Result<TokenFacts> {
@@ -673,24 +836,56 @@ fn token_facts(token: HANDLE) -> io::Result<TokenFacts> {
     unsafe {
         let integrity = {
             let buf = token_bytes(token, TokenIntegrityLevel)?;
+            if buf.len() < size_of::<PSID>() {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "short TokenIntegrityLevel buffer",
+                ));
+            }
             let sid = *(buf.as_ptr() as *const PSID);
+            if sid.is_null() {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "TokenIntegrityLevel has no SID",
+                ));
+            }
             *GetSidSubAuthority(sid, 0)
         };
-        let app_container = u32::from_le_bytes(
-            token_bytes(token, TokenIsAppContainer)?[0..4]
-                .try_into()
-                .unwrap(),
-        ) == 1;
+        let container = token_bytes(token, TokenIsAppContainer)?;
+        if container.len() < 4 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "short TokenIsAppContainer buffer",
+            ));
+        }
+        let app_container =
+            u32::from_le_bytes(container[0..4].try_into().unwrap()) == 1;
         let app_container_sid = match token_bytes(token, TokenAppContainerSid) {
-            Ok(buf) => sid_string(*(buf.as_ptr() as *const PSID)),
+            Ok(buf) if buf.len() >= size_of::<PSID>() => {
+                let sid = *(buf.as_ptr() as *const PSID);
+                sid_string(sid)
+            }
+            Ok(_) => None,
+            Err(e) if app_container => return Err(e),
             Err(_) => None,
         };
-        let elevated = token_bytes(token, TokenElevation)
-            .map(|b| u32::from_le_bytes(b[0..4].try_into().unwrap()) == 1)
-            .unwrap_or(false);
-        let privileges = token_bytes(token, TokenPrivileges)
-            .map(|b| u32::from_le_bytes(b[0..4].try_into().unwrap()))
-            .unwrap_or(0);
+        let elevation = token_bytes(token, TokenElevation)?;
+        if elevation.len() < 4 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "short TokenElevation buffer",
+            ));
+        }
+        let elevated = u32::from_le_bytes(elevation[0..4].try_into().unwrap()) == 1;
+        let privilege_details = token_privileges(token)?;
+        let privileges = u32::try_from(privilege_details.len()).map_err(|_| {
+            io::Error::new(io::ErrorKind::InvalidData, "too many token privileges")
+        })?;
+        let capabilities = match token_capabilities(token) {
+            Ok(capabilities) => capabilities,
+            Err(e) if app_container => return Err(e),
+            Err(_) => Vec::new(),
+        };
         let (groups, inactive_groups) = token_groups(token, TokenGroups)?;
         Ok(TokenFacts {
             integrity,
@@ -700,6 +895,8 @@ fn token_facts(token: HANDLE) -> io::Result<TokenFacts> {
             groups,
             inactive_groups,
             privileges,
+            privilege_details,
+            capabilities,
         })
     }
 }
@@ -728,6 +925,21 @@ impl Suspended {
     fn thread(&self) -> HANDLE {
         self.thread.as_ref().expect("suspended thread").as_raw_handle()
     }
+    /// Terminate the still-suspended worker and wait briefly for the kernel to
+    /// confirm that it has exited. The `Drop` guard remains the backstop for
+    /// every error path (including a failure of this call).
+    fn terminate_and_wait(&self) -> io::Result<()> {
+        // SAFETY: the process handle is owned by this object.
+        unsafe {
+            if TerminateProcess(self.process(), 1) == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            match WaitForSingleObject(self.process(), 2000) {
+                WAIT_OBJECT_0 => Ok(()),
+                _ => Err(io::Error::last_os_error()),
+            }
+        }
+    }
     /// Give up the kill guard and hand the handles to the caller.
     fn disarm(mut self) -> (OwnedHandle, OwnedHandle) {
         (
@@ -747,6 +959,37 @@ impl Drop for Suspended {
             WaitForSingleObject(process.as_raw_handle(), 2000);
         }
     }
+}
+
+/// Collect every fact compared by [`verify_launch_facts`] from the suspended
+/// process itself and from the job that owns it. Each item comes from a live
+/// handle owned by this launch: the token from `OpenProcessToken(process)`,
+/// mitigations from `GetProcessMitigationPolicy` / `GetProcessDEPPolicy` on
+/// `process`, and job membership/limits/accounting from `IsProcessInJob` and
+/// `QueryInformationJobObject` on `job`. There is no caller-supplied fact and
+/// no default value on a query error.
+fn observe_launch_facts(
+    process: HANDLE,
+    job: &Job,
+) -> Result<LaunchFacts, (&'static str, io::Error)> {
+    let mut raw = null_mut();
+    // SAFETY: `raw` receives a new handle owned by the token value below.
+    unsafe { ok(OpenProcessToken(process, TOKEN_QUERY, &mut raw)) }
+        .map_err(|e| ("OpenProcessToken(worker)", e))?;
+    // SAFETY: the handle was returned by OpenProcessToken and is owned here.
+    let token = unsafe { OwnedHandle::from_raw_handle(raw) };
+    let token = token_facts(token.as_raw_handle())
+        .map_err(|e| ("GetTokenInformation(worker)", e))?;
+    let mitigations = query_process_mitigations(process)
+        .map_err(|e| ("GetProcessMitigationPolicy(worker)", e))?;
+    let job = job
+        .facts(process)
+        .map_err(|e| ("QueryInformationJobObject(worker)", e))?;
+    Ok(LaunchFacts {
+        token,
+        mitigations,
+        job,
+    })
 }
 
 pub struct IsolatedWorker {
@@ -809,21 +1052,7 @@ impl IsolatedWorker {
 
     /// The mitigation policies the kernel reports for the running worker.
     pub fn mitigation_facts(&self) -> io::Result<MitigationFacts> {
-        let process = self.process.as_raw_handle();
-        let mut dep = 0u32;
-        let mut permanent = 0;
-        // SAFETY: both out parameters are valid for the duration of the call.
-        ok(unsafe { GetProcessDEPPolicy(process, &mut dep, &mut permanent) })?;
-        Ok(MitigationFacts {
-            image_load: query_mitigation(process, ProcessImageLoadPolicy)?,
-            strict_handle: query_mitigation(process, ProcessStrictHandleCheckPolicy)?,
-            extension_point: query_mitigation(process, ProcessExtensionPointDisablePolicy)?,
-            font: query_mitigation(process, ProcessFontDisablePolicy)?,
-            dynamic_code: query_mitigation(process, ProcessDynamicCodePolicy)?,
-            system_call_disable: query_mitigation(process, ProcessSystemCallDisablePolicy)?,
-            child_process: query_mitigation(process, ProcessChildProcessPolicy)?,
-            dep,
-        })
+        query_process_mitigations(self.process.as_raw_handle())
     }
 
     pub fn exit_code(&self) -> io::Result<u32> {
@@ -1151,34 +1380,38 @@ impl IsolatedWorker {
                 "AssignProcessToJobObject",
                 AssignProcessToJobObject(job.handle.as_raw_handle(), suspended.process()),
             )?;
-            let mut token = null_mut();
-            check_step(
-                "OpenProcessToken(worker)",
-                OpenProcessToken(suspended.process(), TOKEN_QUERY, &mut token),
-            )?;
-            let token = OwnedHandle::from_raw_handle(token);
-            let facts = token_facts(token.as_raw_handle())
-                .map_err(|e| fail_with("GetTokenInformation(worker)", e))?;
-            let expected = match options.profile {
-                Profile::AppContainer => {
-                    if !facts.app_container {
-                        return Err(LaunchError {
-                            step: "verify-app-container-token",
-                            code: 0,
-                            detail: "the worker token is not an AppContainer token".into(),
-                        });
-                    }
-                    None
-                }
-                Profile::TrustedLowIntegrity => Some(4096),
-            };
-            if let Some(rid) = expected
-                && facts.integrity != rid
-            {
-                return Err(LaunchError {
-                    step: "verify-integrity-level",
+            let observed = observe_launch_facts(suspended.process(), &job)
+                .map_err(|(step, e)| fail_with(step, e))?;
+            // The expected SID is the SID requested in SECURITY_CAPABILITIES
+            // above, formatted from the same Container value that is kept for
+            // the lifetime of the worker.
+            let expected_sid = match &container {
+                Some(container) => Some(sid_string(container.sid()).ok_or(LaunchError {
+                    step: "verify-app-container-sid",
                     code: 0,
-                    detail: format!("the worker token integrity is {}", facts.integrity),
+                    detail: "the requested AppContainer SID could not be formatted".into(),
+                })?),
+                None => None,
+            };
+            if let Err(mismatch) =
+                verify_launch_facts(options, expected_sid.as_deref(), &observed)
+            {
+                // Never resume on a mismatch. Termination is explicit here; the
+                // Suspended Drop below is the backstop if this call also fails
+                // or if any fact query returned an error above.
+                return Err(match suspended.terminate_and_wait() {
+                    Ok(()) => LaunchError {
+                        step: mismatch.step(),
+                        code: 0,
+                        detail: mismatch.to_string(),
+                    },
+                    Err(e) => LaunchError {
+                        step: "verify-terminate-worker",
+                        code: e.raw_os_error().unwrap_or(-1),
+                        detail: format!(
+                            "{mismatch}; terminating the suspended worker failed: {e}"
+                        ),
+                    },
                 });
             }
             if ResumeThread(suspended.thread()) == u32::MAX {
