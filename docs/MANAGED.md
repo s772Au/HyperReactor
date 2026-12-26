@@ -227,6 +227,10 @@ fn rollback(&mut self, k: &mut Kernel) -> Result<SubmissionId, RollbackError>
 
 ### 单次调用撤权隔离
 
+`hr-host` 的 `program.started` 和对应的 `Completed` 或 `CallIsolated` 回执携带 `data.program` 与 `data.call`，并按原轮次标记 `trigger` 和 `round`。不同部署可以使用相同的调用号，关联时要同时匹配程序版本。取消时 `data.reason` 与该轮的 `round.aborted` 原因一致。事件保留已有的 `data.report` 文本。部署、进程退出和迟到回复等报告不参与轮次配对。
+
+普通 FIFO、CALL1 和 ROI 调用收到回复时都复核撤权。如果撤权先于宿主处理已经缓冲的答复，部署器报告一次 `CallIsolated` 并把该答复计为 `LateReply`，不会再报告 `Completed`。
+
 | 操作 | 进程 | 其他调用 |
 |---|---|---|
 | `cancel(k, call)`：取消一个运行中的调用 | 不终止 | 不受影响 |
