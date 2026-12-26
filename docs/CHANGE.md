@@ -179,6 +179,12 @@ the triggering pixels should use `change_frame()`. Delegated call frames still u
 - `Host::estop` clears every watcher, pending capture and queued FrameChange event. Scene epoch/revision
   changes (`on_scene_changed`) cancel pending captures, clear all private baselines/candidates and queued
   events, and arm a fresh-epoch anchor. No old-epoch frame can be delivered to the new epoch.
+- Device replies can arrive before the next scheduler pass. At receipt the Host checks the
+  capture deadline, scene and each subscriber's live handle, expiry, permissions and revision.
+  The same checks govern failed captures that might use a baseline. Revoked subscribers emit
+  no new `frame.change` observation. A live peer can still use a shared reply. With no live
+  subscriber the watcher skips decoding and storage. At or past the deadline the reply is
+  stale. A later timely capture can still satisfy a pending anchor.
 - Anchors: trusted `user_input` `click | pointerdown | dblclick | doubleclick | keydown | text | input |
   type` events arm one anchor capture/round; hover, move, scroll and wheel do not. A later scene change
   (after the first observation) arms a fresh-epoch anchor. An anchor whose capture fails can still
@@ -216,7 +222,13 @@ release, sustained shared contention, coalescing under a full RPM budget, the ex
 a new burst and VIEW revocation.
 The reserved voice lane is for external voice owners.
 
-Not closed in this slice: real Chrome/adapter E2E, model
+Run `npm run test:browser -- wave2_p07_real_chrome` with local Chrome for two real adapter
+cases. Both use a loopback model. One changes the page and handles a click. The second paints
+only canvas pixels and checks the two settled changes without a scene revision.
+The `watcher_reply` tests use a held device response and a manual clock to exercise revocation,
+edits, expiry, timeout and a shared peer on the exact polling boundary.
+
+In the original management scenario, model
 `tg delete` of a derived Trigger was denied by the contract permission store (watcher drop is covered by
 VIEW/CAPTURE revoke, expiry, stop, `tg stop`, estop; deletion management itself is outside this slice).
 An anchor with no usable frame emits no synthetic event; the Host logs `change.frame_rejected` rather than

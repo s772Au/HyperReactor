@@ -1155,6 +1155,130 @@ impl adapter::Device for HoldCaptures {
 }
 
 #[test]
+fn watcher_reply_rechecks_each_subscriber_before_observation_or_anchor_fallback() {
+    for (shared, failed, revoke) in [
+        (false, false, Rights::VIEW), (false, true, Rights::CAPTURE),
+        (true, false, Rights::CAPTURE), (true, true, Rights::VIEW),
+    ] {
+        let (mut world, held, first, peer) = held_anchor(shared, None);
+        assert!(world.host.kernel_mut().revoke(None, first, revoke, |_, _, _| true));
+        release_anchor(&mut world, &held, failed);
+        let changes: Vec<_> = world.host.bus().snapshot(0).into_iter()
+            .filter(|event| event.kind == EventKind::Other("frame.change".into())).collect();
+        assert_eq!(changes.iter().map(|e| e.trigger).collect::<Vec<_>>(),
+            peer.into_iter().map(Some).collect::<Vec<_>>(), "shared={shared} failed={failed}");
+        if let Some(event) = changes.first() {
+            assert_eq!(event.data["anchor_fallback"].as_bool().unwrap_or(false), failed);
+        }
+        assert_eq!(world.host.change_watch_stats().frames, 1 + u64::from(shared && !failed));
+        world.advance_ms(200);
+        assert_eq!(world.transport.requests().len(), usize::from(shared));
+        assert_eq!(world.host.kernel().state(first).unwrap().fires(), 0);
+        if let Some(peer) = peer { assert_eq!(world.host.kernel().state(peer).unwrap().fires(), 1); }
+    }
+}
+
+#[test]
+fn watcher_reply_one_millisecond_before_timeout_still_requires_the_original_live_revision() {
+    use hyperreactor_kernel::contract::ConfigVersion;
+    for mode in ["live", "expired", "edited"] {
+        let expiry = (mode == "expired").then_some(NOW + 249 * MS);
+        let (mut world, held, first, _) = held_anchor(false, expiry);
+        if mode == "edited" {
+            let mut next = (**world.host.kernel().config(first).unwrap()).clone();
+            next.source.frame_change.as_mut().unwrap().settle_ms = 500;
+            world.host.kernel_mut().replace_config(
+                first, Arc::new(next), ConfigVersion::new(2).unwrap(), NOW,
+            ).unwrap();
+        }
+        world.clock.advance(249 * MS);
+        release_anchor(&mut world, &held, false);
+        assert_eq!(world.changes().len(), usize::from(mode == "live"), "{mode}");
+        let stats = world.host.change_watch_stats();
+        assert_eq!(stats.timeouts, 0);
+        assert_eq!(stats.frames, 1 + u64::from(mode == "live"));
+        assert_eq!(stats.stale, u64::from(mode != "live"));
+    }
+}
+
+#[test]
+fn watcher_reply_at_timeout_is_stale_even_when_polled_before_the_next_drive() {
+    for failed in [false, true] {
+        let (mut world, held, first, _) = held_anchor(false, None);
+        world.clock.advance(250 * MS);
+        release_anchor(&mut world, &held, failed);
+        assert!(world.changes().is_empty(), "a late reply must not emit even via fallback");
+        let stats = world.host.change_watch_stats();
+        assert_eq!((stats.frames, stats.timeouts, stats.stale), (1, 1, 1));
+        assert_eq!(world.host.kernel().state(first).unwrap().fires(), 0);
+        // The next timely capture can still satisfy the explicit request.
+        world.advance_ms(200);
+        assert_eq!(world.host.change_watch_stats().timeouts, 1);
+        assert_eq!(world.host.kernel().state(first).unwrap().fires(), 1);
+        assert_eq!(world.transport.requests().len(), 1);
+        assert_eq!(world.changes()[0]["anchor_fallback"], serde_json::Value::Null);
+    }
+}
+
+// Complete one baseline at a fixed instant, then withhold the next anchor
+// response. Advance simulated time only when the test explicitly asks for it.
+fn held_anchor(shared: bool, expiry: Option<u64>) -> (World, Arc<HoldCaptures>, Handle, Option<Handle>) {
+    let device = Arc::new(RecordingDevice::new(small_scene()));
+    for _ in 0..16 { device.script_capture(reply(&canvas())); }
+    let held = Arc::new(HoldCaptures::new(device.clone()));
+    held.release();
+    let clock = Arc::new(ManualClock::new(NOW));
+    let transport = ScriptedTransport::repeating(vec![Step::Event(TransportEvent::Completed { usage: None })]);
+    let mut cfg = HostConfig::default();
+    cfg.tools.enabled = false;
+    cfg.capture.change.timeout_ms = 250;
+    let mut deps = HostDeps::new(held.clone());
+    deps.clock = clock.clone();
+    deps.model = Some(Arc::new(transport.clone()));
+    let mut world = World { host: Host::new(cfg, deps), device, clock, transport };
+    let mut trigger = config(1, 150, 600, 100, NoiseFilter::Standard);
+    if expiry.is_some() { trigger.limits.expires_at_us = expiry; }
+    let first = world.register(trigger.clone());
+    let peer = shared.then(|| world.host.register(1, Ring::Reactor, Rights::ALL, Arc::new(trigger), NOW).unwrap());
+    for _ in 0..200 {
+        world.host.step(NOW);
+        if world.host.change_watch_stats().frames == 1 { break; }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert_eq!(world.host.change_watch_stats().frames, 1);
+    held.holding.store(true, Ordering::SeqCst);
+    world.host.note_change_anchor(NOW);
+    for _ in 0..200 {
+        world.host.step(NOW);
+        if !held.held.lock().unwrap().is_empty() { break; }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert_eq!(held.held.lock().unwrap().len(), 1);
+    (world, held, first, peer)
+}
+
+fn release_anchor(world: &mut World, held: &HoldCaptures, failed: bool) {
+    use hyperreactor_kernel::host::device_bridge::BridgeEvent;
+    let ticket = {
+        let mut replies = held.held.lock().unwrap();
+        let DeviceMessage::Response(reply) = &mut replies[0] else { panic!("expected capture") };
+        if failed {
+            reply.body = adapter::ResponseBody::Failed(adapter::Failure { code: "missing".into(), message: "missing".into() });
+        }
+        reply.ticket
+    };
+    held.release();
+    for _ in 0..200 {
+        let replies = world.host.poll_device(world.clock.now());
+        if replies.iter().any(|e| matches!(e,
+            BridgeEvent::Capture { ticket: id, .. } | BridgeEvent::Failed { ticket: id, .. } if *id == ticket
+        )) { return; }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    panic!("held response was never polled");
+}
+
+#[test]
 fn delayed_late_capture_ticket_is_stale_and_never_becomes_a_frame_or_round() {
     let base = canvas(); let button = paint(canvas(), 8, 8, 12, 12, [240, 20, 20, 255]);
     let raw_device = Arc::new(RecordingDevice::new(small_scene()));
