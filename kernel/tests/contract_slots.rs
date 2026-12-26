@@ -495,6 +495,7 @@ fn a_parked_replacement_is_cancelled_by_the_effective_configuration() {
     // The kernel normalizes identity at registration: compare with its own Arc.
     let old = k.config(h).unwrap().clone();
     let in_flight = k.trigger(h, Event::Timer, 10 * MS, || true).unwrap();
+    let next_due = k.next_due_us(h);
     // A target change waits for the in-flight round.
     assert!(
         k.replace_config(h, Arc::new(to_function((*old).clone(), 17, "predict")), version(2), 10 * MS)
@@ -503,6 +504,16 @@ fn a_parked_replacement_is_cancelled_by_the_effective_configuration() {
     assert!(std::sync::Arc::ptr_eq(&k.config(h).unwrap().clone(), &old));
     // Sending the effective configuration back with a higher version cancels it.
     assert!(k.replace_config(h, old.clone(), version(3), 11 * MS).is_ok());
+    assert_eq!(k.config_version(h), Some(3));
+    assert_eq!(k.next_due_us(h), next_due);
+    // A delayed retry of either accepted version cannot re-park the target.
+    for stale in [version(2), version(3)] {
+        let retry = Arc::new(to_function((*old).clone(), 17, "predict"));
+        assert_eq!(
+            k.replace_config(h, retry, stale, 12 * MS),
+            Err(ReplaceError::Version { current: version(3), given: stale })
+        );
+    }
     k.fail(in_flight);
     assert!(std::sync::Arc::ptr_eq(&k.config(h).unwrap().clone(), &old));
     assert!(
