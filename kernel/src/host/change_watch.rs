@@ -176,11 +176,22 @@ impl Host {
         self.bridge.forget_capture_request(ticket);
     }
 
+    fn live_watch_version(kernel: &crate::Kernel, handle: Handle, now: u64) -> Option<u64> {
+        if !kernel.permits(handle, Rights::VIEW | Rights::CAPTURE)
+            || kernel.is_stopped(handle) || kernel.expired_at(handle, now)
+        {
+            return None;
+        }
+        let state = kernel.state(handle)?;
+        matches!(state.status(), Status::Running | Status::PendingGrace | Status::InGrace)
+            .then(|| state.version().get())
+    }
+
     /// Reconcile watcher subscribers with the live Trigger table. Inactive,
     /// revoked, stopped, paused, expired, exhausted or rewritten instances lose
     /// their detector and buffers at once; an empty watcher abandons its
     /// in-flight capture and is removed.
-    fn active_change_subscribers(&self) -> Vec<(WatchKey, Handle, u64, ChangePolicy, ContractFeed)> {
+    fn active_change_subscribers(&self, now: u64) -> Vec<(WatchKey, Handle, u64, ChangePolicy, ContractFeed)> {
         let mut desired = Vec::new();
         if !self.change_enabled() { return desired; }
         let kernel = self.harness.kernel();
@@ -188,17 +199,15 @@ impl Host {
             let Some(config) = kernel.config(handle) else { continue; };
             if config.source.kind != SourceKind::FrameChange { continue; }
             let Some(spec) = config.source.frame_change.as_ref() else { continue; };
+            let Some(version) = Self::live_watch_version(kernel, handle, now) else { continue; };
             let Some(feed) = config.capture.feeds.iter().find(|feed| feed.id == spec.feed).cloned() else { continue; };
-            if !kernel.permits(handle, Rights::VIEW | Rights::CAPTURE) || kernel.is_stopped(handle) { continue; }
-            let Some(state) = kernel.state(handle) else { continue; };
-            if !matches!(state.status(), Status::Running | Status::PendingGrace | Status::InGrace) { continue; }
-            desired.push((WatchKey::of(&feed), handle, state.version().get(), policy_of(spec), feed));
+            desired.push((WatchKey::of(&feed), handle, version, policy_of(spec), feed));
         }
         desired
     }
 
     pub(super) fn sync_change_watch(&mut self, now: u64) {
-        let desired = self.active_change_subscribers();
+        let desired = self.active_change_subscribers(now);
         // Drop subscribers whose version/policy vanished or are no longer eligible.
         for watcher in &mut self.change_watch.watchers {
             watcher.subscribers.retain(|sub| desired.iter().any(|(key, handle, version, policy, _)| {
@@ -257,6 +266,13 @@ impl Host {
         }
     }
 
+    fn change_timeout(&mut self, ticket: Ticket, now: u64) {
+        self.change_watch.stats.timeouts += 1;
+        self.change_watch.stats.last_reject = Some("timeout");
+        self.change_forget_ticket(ticket);
+        self.bus.emit(now, EventKind::Other("change.capture_stale".to_owned()), None, None, json!({"reason": "timeout"}));
+    }
+
     /// Issue local raw captures for watchers that are due and process bounded
     /// timeouts. Called after configuration drain, from drive(). A timeout is a
     /// stale local capture, never a model request or a synthesized frame.
@@ -281,12 +297,7 @@ impl Host {
                 watcher.next_due_us = now.saturating_add(sample_us);
             }
         }
-        for ticket in timed_out {
-            self.change_watch.stats.timeouts += 1;
-            self.change_watch.stats.last_reject = Some("timeout");
-            self.change_forget_ticket(ticket);
-            self.bus.emit(now, EventKind::Other("change.capture_stale".to_owned()), None, None, json!({"reason": "timeout"}));
-        }
+        for ticket in timed_out { self.change_timeout(ticket, now); }
         // Plan due requests without holding a mutable watcher borrow across bridge access.
         let mut issue: Vec<(usize, Roi, AdapterScale)> = Vec::new();
         for (index, watcher) in self.change_watch.watchers.iter().enumerate() {
@@ -324,7 +335,7 @@ impl Host {
 
     /// Consume a capture reply for a watcher ticket. Returns false when the
     /// ticket is not ours (so vision/preroll can handle it).
-    pub(super) fn ingest_change_capture(&mut self, ticket: Ticket, reply: &CaptureReply, now: u64) -> bool {
+    pub(super) fn ingest_change_capture(&mut self, ticket: Ticket, reply: Result<&CaptureReply, &str>, now: u64) -> bool {
         let Some(index) = self.change_watch.watchers.iter().position(|watcher| watcher.pending.as_ref().is_some_and(|p| p.ticket == ticket)) else {
             if self.change_watch.forgotten.iter().any(|forgotten| *forgotten == ticket) {
                 self.change_watch.stats.stale += 1;
@@ -335,6 +346,14 @@ impl Host {
         let pending = self.change_watch.watchers[index].pending.take().expect("position matched pending");
         let sample_us = self.config.capture.change.sample_ms.max(1).saturating_mul(1_000);
         self.change_watch.watchers[index].next_due_us = now.saturating_add(sample_us);
+        // poll_device can run before the next timer and subscription pass.
+        // Apply the same deadline to successful captures and failed anchors.
+        let timeout_us = self.config.capture.change.timeout_ms.max(1).saturating_mul(1_000);
+        if now >= pending.issued_us.saturating_add(timeout_us) {
+            self.change_watch.stats.stale += 1;
+            self.change_timeout(ticket, now);
+            return true;
+        }
         if pending.epoch != self.scene.epoch || pending.generation != self.scene.generation {
             self.change_watch.stats.stale += 1;
             self.change_watch.stats.last_reject = Some("stale_epoch");
@@ -343,6 +362,20 @@ impl Host {
             self.bus.emit(now, EventKind::Other("change.frame_rejected".to_owned()), None, None, json!({"reason": "stale_epoch", "ticket": ticket.get()}));
             return true;
         }
+        // Revoke access before decoding pixels, touching a detector or using
+        // a previous frame for fallback. Other subscribers can still proceed.
+        let kernel = self.harness.kernel();
+        let subscribers = &mut self.change_watch.watchers[index].subscribers;
+        subscribers.retain(|sub| Self::live_watch_version(kernel, sub.trigger, now) == Some(sub.version));
+        if subscribers.is_empty() || !self.change_enabled() {
+            self.change_watch.stats.stale += 1;
+            self.change_watch.stats.last_reject = Some("no_live_subscriber");
+            return true;
+        }
+        let reply = match reply {
+            Ok(reply) => reply,
+            Err(reason) => return self.ingest_change_failure(index, ticket, reason, now),
+        };
         self.change_watch.stats.replies += 1;
         let max_bytes = self.config.capture.change.max_frame_bytes;
         let bytes = (reply.frame.w as usize).checked_mul(reply.frame.h as usize).and_then(|v| v.checked_mul(4));
@@ -414,24 +447,12 @@ impl Host {
         true
     }
 
-    /// Consume a failed capture reply for a watcher ticket.
-    pub(super) fn ingest_change_failure(&mut self, ticket: Ticket, reason: &str, now: u64) -> bool {
-        let Some(index) = self.change_watch.watchers.iter().position(|watcher| watcher.pending.as_ref().is_some_and(|p| p.ticket == ticket)) else {
-            if self.change_watch.forgotten.iter().any(|forgotten| *forgotten == ticket) {
-                self.change_watch.stats.stale += 1;
-                return true;
-            }
-            return false;
-        };
-        let _ = self.change_watch.watchers[index].pending.take();
-        let sample_us = self.config.capture.change.sample_ms.max(1).saturating_mul(1_000);
-        self.change_watch.watchers[index].next_due_us = now.saturating_add(sample_us);
+    /// A timely failure on a watcher with at least one live subscriber.
+    fn ingest_change_failure(&mut self, index: usize, ticket: Ticket, reason: &str, now: u64) -> bool {
         self.change_watch.stats.rejected += 1;
         self.change_watch.stats.last_reject = Some("capture_failed");
         self.bus.emit(now, EventKind::Other("change.frame_rejected".to_owned()), None, None, json!({"reason": "capture_failed", "detail": reason, "ticket": ticket.get()}));
         let feed_id = self.change_watch.watchers[index].key.feed;
-        let sample_us_for_event = sample_us;
-        let _ = sample_us_for_event;
         // An anchor that has a current-epoch baseline still gets its one round:
         // the anchor is allowed to be pixel-silent; no synthetic frame is made.
         let fallback = self.change_watch.watchers[index].last_frame.clone().filter(|frame| frame.scene == self.scene.epoch);
@@ -685,8 +706,8 @@ impl Host {
     /// max_watchers slots are occupied by active keys) never forces now+1ms;
     /// existing watcher sample/timeout timers remain the only wakes. This uses
     /// the same active-subscriber and key/version/policy criteria as sync.
-    fn change_reconcile_wake_needed(&self) -> bool {
-        let desired = self.active_change_subscribers();
+    fn change_reconcile_wake_needed(&self, now: u64) -> bool {
+        let desired = self.active_change_subscribers(now);
         if desired.is_empty() { return false; }
         let max_watchers = self.config.capture.change.max_watchers.max(1);
         // Watchers that survive the next sync's stale-subscriber pruning.
@@ -719,7 +740,7 @@ impl Host {
         let timeout_us = self.config.capture.change.timeout_ms.max(1).saturating_mul(1_000);
         let sample_us = self.config.capture.change.sample_ms.max(1).saturating_mul(1_000);
         let mut at: Option<u64> = None;
-        if self.change_reconcile_wake_needed() {
+        if self.change_reconcile_wake_needed(now) {
             // Reconcile/receive the new watcher on the next bounded pass.
             at = Some(now.saturating_add(1_000));
         }
