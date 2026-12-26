@@ -884,6 +884,187 @@ fn independent_effects_of_one_round_are_dispatched_together() {
 }
 
 #[test]
+fn explicit_voice_click_serializes_with_speak_end_to_end() {
+    let device = RecordingDevice::default();
+    device.hold_acts(true);
+    let mut fixture = Fixture::with_config(
+        vec![vec![
+            call(
+                "c1",
+                "click",
+                r#"{"x":1,"y":2,"resources":["hid","voice"]}"#,
+            ),
+            call("c2", "speak", r#"{"text":"hi"}"#),
+            completed(),
+        ]],
+        HostConfig::default(),
+        device,
+    );
+    let _handle = fixture.register(0, Ring::Reactor, model(Protocol::Functions));
+    fire(&mut fixture.host, fixture.now);
+    assert!(
+        fixture.until(|f| f.acts().len() == 1),
+        "the explicit click reached the held device"
+    );
+    for _ in 0..20 {
+        fixture.step();
+    }
+    assert!(
+        fixture.output.spoken().is_empty(),
+        "speak waits for the click's explicit voice class lease"
+    );
+    assert_eq!(fixture.acts().len(), 1);
+    let queued = fixture.events(&EventKind::EffectQueued);
+    let click = queued
+        .iter()
+        .find(|event| event.data["op"] == json!("click"))
+        .expect("the click was queued");
+    assert_eq!(click.data["resources"], json!(["hid", "voice"]));
+    assert_eq!(click.data["extra_resources"], json!(["voice"]));
+    fixture.device.hold_acts(false);
+    fixture.device.start_acts();
+    fixture.settle();
+    assert_eq!(fixture.acts().len(), 1);
+    assert_eq!(fixture.output.spoken(), vec!["hi".to_owned()]);
+    assert_eq!(fixture.events(&EventKind::EffectApplied).len(), 2);
+}
+
+#[test]
+fn required_only_and_non_conflicting_explicit_resources_keep_speak_parallel() {
+    // Declaring only the class click already requires adds no extra lease and
+    // leaves the historical parallel click + speak intact.
+    let device = RecordingDevice::default();
+    device.hold_acts(true);
+    let mut fixture = Fixture::with_config(
+        vec![vec![
+            call("c1", "click", r#"{"x":1,"y":2,"resources":["hid"]}"#),
+            call("c2", "speak", r#"{"text":"hi"}"#),
+            completed(),
+        ]],
+        HostConfig::default(),
+        device,
+    );
+    let _handle = fixture.register(0, Ring::Reactor, model(Protocol::Functions));
+    fire(&mut fixture.host, fixture.now);
+    assert!(
+        fixture.until(|f| !f.output.spoken().is_empty()),
+        "speak does not wait for a click that declared only its required class"
+    );
+    assert_eq!(fixture.acts().len(), 1, "the click is still held by the device");
+    let queued = fixture.events(&EventKind::EffectQueued);
+    let click = queued
+        .iter()
+        .find(|event| event.data["op"] == json!("click"))
+        .expect("the click was queued");
+    assert_eq!(click.data["resources"], json!(["hid"]));
+    assert!(
+        click.data.get("extra_resources").is_none(),
+        "a required class is not repeated as an explicit extra: {}",
+        click.data
+    );
+    fixture.device.hold_acts(false);
+    fixture.device.start_acts();
+    fixture.settle();
+    assert_eq!(fixture.acts().len(), 1);
+    assert_eq!(fixture.events(&EventKind::EffectApplied).len(), 2);
+
+    // An explicit class only excludes its own face. `view` does not meet the
+    // click claim or a voice output, so both effects still run together.
+    let device = RecordingDevice::default();
+    device.hold_acts(true);
+    let mut fixture = Fixture::with_config(
+        vec![vec![
+            call(
+                "c1",
+                "click",
+                r#"{"x":1,"y":2,"resources":["hid","view"]}"#,
+            ),
+            call("c2", "speak", r#"{"text":"hi"}"#),
+            completed(),
+        ]],
+        HostConfig::default(),
+        device,
+    );
+    let _handle = fixture.register(0, Ring::Reactor, model(Protocol::Functions));
+    fire(&mut fixture.host, fixture.now);
+    assert!(
+        fixture.until(|f| !f.output.spoken().is_empty()),
+        "an explicit view class does not block speak"
+    );
+    let queued = fixture.events(&EventKind::EffectQueued);
+    let click = queued
+        .iter()
+        .find(|event| event.data["op"] == json!("click"))
+        .expect("the click was queued");
+    assert_eq!(click.data["resources"], json!(["hid", "view"]));
+    assert_eq!(click.data["extra_resources"], json!(["view"]));
+    fixture.device.hold_acts(false);
+    fixture.device.start_acts();
+    fixture.settle();
+    assert_eq!(fixture.acts().len(), 1);
+    assert_eq!(fixture.events(&EventKind::EffectApplied).len(), 2);
+}
+
+#[test]
+fn explicit_extra_classes_on_an_any_click_serialize_with_speak_end_to_end() {
+    let device = RecordingDevice::default();
+    device.hold_acts(true);
+    let mut fixture = Fixture::with_config(
+        vec![vec![
+            call(
+                "c1",
+                "any",
+                r#"{"ids":[1],"count":1,"resources":["hid","view","voice"]}"#,
+            ),
+            call("c2", "speak", r#"{"text":"hi"}"#),
+            completed(),
+        ]],
+        HostConfig::default(),
+        device,
+    );
+    fixture.host.tools_mut().set_candidates(
+        &[hyperreactor_kernel::adapter::Candidate {
+            object_id: 1,
+            kind: "button".to_owned(),
+            label: "Go".to_owned(),
+            x: 100,
+            y: 100,
+            w: 40,
+            h: 20,
+            selected: false,
+            generation: 1,
+        }],
+        hyperreactor_kernel::targets::Scene {
+            namespace: 0,
+            epoch: 1,
+        },
+        fixture.now,
+        1.0,
+    );
+    let _handle = fixture.register(0, Ring::Reactor, model(Protocol::Functions));
+    fire(&mut fixture.host, fixture.now);
+    assert!(
+        fixture.until(|f| f.acts().len() == 1),
+        "the selector's final click reached the held device"
+    );
+    for _ in 0..40 {
+        fixture.step();
+    }
+    assert!(
+        fixture.output.spoken().is_empty(),
+        "the selector click's explicit voice class excludes speak"
+    );
+    assert_eq!(fixture.acts().len(), 1);
+    fixture.device.hold_acts(false);
+    fixture.device.start_acts();
+    fixture.settle();
+    assert_eq!(fixture.acts().len(), 1);
+    assert_eq!(fixture.output.spoken(), vec!["hi".to_owned()]);
+}
+
+
+
+#[test]
 fn a_failed_predecessor_skips_its_successor() {
     let mut fixture = Fixture::with_config(
         vec![vec![

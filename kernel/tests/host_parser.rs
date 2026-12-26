@@ -46,6 +46,7 @@ fn assert_effect(
         restore: a_restore,
         after: a_after,
         resources: a_resources,
+        extra_resources: a_extra_resources,
     }) = intent.effect()
     else {
         panic!("expected an effect, got {intent:?}");
@@ -58,6 +59,14 @@ fn assert_effect(
     assert!(!*a_restore, "restore");
     assert_eq!(a_after.as_slice(), after, "after");
     assert_eq!(a_resources.as_slice(), resources, "resources");
+    // Explicit classes beyond the operation's required ones are kept apart;
+    // they are the only classes that become coarse kernel leases.
+    let extra: Vec<Resource> = resources
+        .iter()
+        .copied()
+        .filter(|class| !op.resources().contains(class))
+        .collect();
+    assert_eq!(a_extra_resources, &extra, "extra_resources");
 }
 
 fn seal(p: &mut FunctionsParser, seq: u64, id: &str, name: &str, arguments: &str) -> Step {
@@ -1507,6 +1516,49 @@ fn malformed_commands_are_rejected() {
 }
 
 #[test]
+fn explicit_resources_keep_only_the_extra_classes_for_the_kernel_lease() {
+    use Resource::*;
+    let effect = |arguments: &str| match first(arguments) {
+        Ok(IntentKind::Effect(effect)) => effect,
+        other => panic!("expected an effect for {arguments}: {other:?}"),
+    };
+    // Declaring only a required class adds no extra lease.
+    let plain = effect(r#"{"click":{"x":1,"y":2}}"#);
+    assert_eq!(plain.resources, vec![Hid]);
+    assert!(plain.extra_resources.is_empty());
+    let required = effect(r#"{"click":{"x":1,"y":2},"resources":["hid"]}"#);
+    assert_eq!(required.resources, vec![Hid]);
+    assert!(required.extra_resources.is_empty());
+    // One explicitly added class is the only extra, and the merged list keeps
+    // its historical required-first order.
+    let voice = effect(r#"{"speak":{"text":"hi"},"resources":["voice","hud"]}"#);
+    assert_eq!(voice.resources, vec![Voice, Hud]);
+    assert_eq!(voice.extra_resources, vec![Hud]);
+    let announce = effect(r#"{"announce":{"text":"hi"},"resources":["voice","hud"]}"#);
+    assert_eq!(announce.resources, vec![Voice, Hud]);
+    assert!(announce.extra_resources.is_empty());
+    // Selector effects keep their declared extras too: their final click runs
+    // inside the bound tool program.
+    let any = effect(
+        r#"{"any":{"ids":[1],"count":1},"resources":["view","voice","hid"]}"#,
+    );
+    assert_eq!(any.op, Op::Any);
+    assert_eq!(any.resources, vec![Hid, View, Voice]);
+    assert_eq!(any.extra_resources, vec![Voice]);
+    let track = effect(r#"{"track":{"id":1},"resources":["hid","view","voice"]}"#);
+    assert_eq!(track.op, Op::Track);
+    assert_eq!(track.resources, vec![Hid, View, Voice]);
+    assert_eq!(track.extra_resources, vec![Voice]);
+    // Serialized intents stay unchanged when there is nothing extra; only an
+    // explicit extra class adds the additive field.
+    let json = serde_json::to_value(&plain).expect("an effect serializes");
+    assert!(json.get("extra_resources").is_none(), "{json}");
+    let json = serde_json::to_value(&voice).expect("an effect serializes");
+    assert_eq!(json["extra_resources"], json!(["hud"]), "{json}");
+}
+
+
+#[test]
 fn shapes_outside_the_vocabulary_are_unsupported() {
     let unsupported = [
         r#"{"define":"T2","code":"A","steps":[{"done":true}]}"#,
@@ -1607,6 +1659,7 @@ fn declared_resources_may_add_classes_but_never_remove_them() {
             restore: false,
             after: vec![],
             resources: vec![Hid, Virtual],
+            extra_resources: vec![Virtual],
         })
     );
     assert_eq!(
@@ -1620,6 +1673,7 @@ fn declared_resources_may_add_classes_but_never_remove_them() {
             restore: false,
             after: vec![],
             resources: vec![Virtual, Hid],
+            extra_resources: vec![Hid],
         }))
     );
     assert_eq!(

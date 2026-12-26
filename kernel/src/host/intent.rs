@@ -7,7 +7,7 @@
 //! malformed input. See `docs/ARCHITECTURE.md` section 6 and `docs/PROTOCOLS.md`.
 //!
 //! Owned by task T05a. See `docs/ARCHITECTURE.md` section 6.
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// Maximum number of model-issued commands in one round. The end marker that
@@ -109,6 +109,13 @@ pub struct Effect {
     /// Resource classes this effect occupies: the classes `op` always needs,
     /// plus every class the command declared explicitly.
     pub resources: Vec<Resource>,
+    /// Resource classes declared explicitly that `op` does not already need.
+    /// These are the classes that become coarse kernel class leases: the
+    /// required classes above stay represented by the action's own claim, so
+    /// a plain effect never occupies a whole class. Kept separate because the
+    /// merged `resources` list cannot tell the two apart.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub extra_resources: Vec<Resource>,
 }
 
 impl Effect {
@@ -123,6 +130,7 @@ impl Effect {
             restore: false,
             after: Vec::new(),
             resources: op.resources().to_vec(),
+            extra_resources: Vec::new(),
         }
     }
 }
@@ -301,7 +309,7 @@ impl TrackMethod {
 }
 
 /// Kernel resource classes (`Rights::HID`, `TTS`, `HUD`, `VIRTUAL`, `VIEW`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Resource {
     /// Physical keyboard, mouse and pointer.

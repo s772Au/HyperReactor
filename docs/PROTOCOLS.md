@@ -186,6 +186,8 @@
 
 `Effect` 的资源类别是 `op` 的固有类别加上命令显式声明的类别。显式声明只能增加，不能减少：声明缺少固有类别时返回 `Resource`；声明重复、含未知类别或出现在非效果命令上返回 `Malformed`。
 
+内核只把 `extra = declared − required` 作为显式粗类租约（闭集仍是 `hid`/`virtual`/`voice`/`hud`/`view`）：固有类别继续由动作 claim 表示，未声明额外类的动作保持既有细粒度并行。`hid` 与所有非 output/virtual 的动作 claim 互斥；`virtual` 与任意窗口的 virtual claim 互斥；`voice`/`hud`/`view` 与对应 output 位互斥；同类租约互斥，不同类不互相阻塞。额外类与动作 claim 在派发时一起原子取得，完成/失败回执或最终 guard 否决时随 ticket 释放；等待者不占租约，`after` 先于授予。`any`/`track` 的额外类经工具负载绑定到最终本地 click。Compact/Symbols 没有显式 `resources` 语法，宏步骤仍拒绝 `resources`。
+
 | `op` | 固有资源类别 | 对应内核权限 | 适配器 `act.op` |
 |---|---|---|---|
 | `click`、`dblclick`、`fill`、`press`、`key_down`、`key_up`、`move`、`drag`、`scroll`、`hover` | `hid` | `HID` | 同名 |

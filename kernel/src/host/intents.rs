@@ -493,7 +493,14 @@ fn effect_intent(
     };
     let outcome = match round.protocol {
         crate::inference::Protocol::Functions => {
-            let command = json!({"after": after, "action": wire});
+            let mut command = json!({"after": after, "action": wire});
+            if !effect.extra_resources.is_empty() {
+                command["extra_resources"] = json!(effect
+                    .extra_resources
+                    .iter()
+                    .map(|r| r.name())
+                    .collect::<Vec<_>>());
+            }
             host.kernel_mut().tool_chunk(
                 round.stream,
                 call_id,
@@ -553,6 +560,13 @@ fn effect_intent(
                 "seq": queued.intent.seq,
                 "resources": effect.resources.iter().map(|r| r.name()).collect::<Vec<_>>(),
             });
+            if !effect.extra_resources.is_empty() {
+                data["extra_resources"] = json!(effect
+                    .extra_resources
+                    .iter()
+                    .map(|r| r.name())
+                    .collect::<Vec<_>>());
+            }
             if let Some(call_id) = &queued.call_id {
                 data["call_id"] = json!(call_id);
             }
@@ -595,7 +609,7 @@ fn tool_effect(
         );
         return;
     };
-    let payload = match effect.op {
+    let mut payload = match effect.op {
         Op::Any => json!({
             "task": task_key(round),
             "count": effect.count.unwrap_or(1),
@@ -624,6 +638,16 @@ fn tool_effect(
             payload
         }
     };
+    // Selector effects become a click inside the bound tool program. Carry
+    // the declared extra classes with the payload so that final local click
+    // can hold them; plain selector effects keep the historical payload.
+    if !effect.extra_resources.is_empty() {
+        payload["extra_resources"] = json!(effect
+            .extra_resources
+            .iter()
+            .map(|r| r.name())
+            .collect::<Vec<_>>());
+    }
     // The host bound this Trigger as a tool: the binding is the authorization.
     start_call(
         host,

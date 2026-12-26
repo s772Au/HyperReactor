@@ -143,7 +143,7 @@ p50/p95 TTFT=a/bms TTFA=c/dms response=e/fms scope=[provider/model/effort=…/fu
 | 意图 | 处理 |
 |---|---|
 | `Effect`（click / dblclick / fill / press / key_down / key_up / hold_key / hold_button / move / scroll / hover / focus / virtual_click / speak / display / announce / capture） | 翻译成内核动作线格式并 `tool_chunk`；`after` 映射到本轮已入队的调用编号，引用非效果意图的 `after` 视为已满足；被拒绝的前置意图使后继拒绝 |
-| `Effect(any / track)` | **模型轮不能直接用 `program_any_click_dynamic` / `program_track_click`**（内核要求程序轮 Turn）。改为投给宿主绑定的工具 Trigger：`Host::bind_tool_handle("any" / "track", handle)`；句柄存在时用 `kernel.call` 投递负载（`any`：`{"task","count","selector"}`；`track`：`{"track"}`），程序轮执行后回复作为该调用的工具结果；句柄不存在时返回明确错误回执、不执行任何效果。工具 Trigger 只能被**调用**到达（带回复通道），信号不行 |
+| `Effect(any / track)` | **模型轮不能直接用 `program_any_click_dynamic` / `program_track_click`**（内核要求程序轮 Turn）。改为投给宿主绑定的工具 Trigger：`Host::bind_tool_handle("any" / "track", handle)`；句柄存在时用 `kernel.call` 投递负载（`any`：`{"task","count","selector"}`；`track`：`{"track"}`；有显式额外资源类时两者另带 `extra_resources`，由内置工具程序绑定到最终本地 click），程序轮执行后回复作为该调用的工具结果；句柄不存在时返回明确错误回执、不执行任何效果。工具 Trigger 只能被**调用**到达（带回复通道），信号不行 |
 | `Manage` | `harness.tg(&mut turn, line, now)`（流中即时执行），回执作为该调用的工具结果；Ring 2 由 tg 暴露策略只接受 `+`；`new self` 仍等提交阶段 |
 | `Signal` | 配方路由名 → `kernel.signal_with`（带 `harness.has(…, "signal")` 授权）；`Tn` 编号 → 同上；否则按信号名 `kernel.signal_named_with`；负载与认证发送者随信号进入轮次，`Signal` 输入块由内核放进提示；超限负载由内核拒绝并变成明确回执；子轮次由宿主接管 |
 | `Call` | `kernel.call`，子轮次由宿主接管，`Reply::poll` 的返回值作为工具结果（流上轮询）；超时或取消变成错误回执 |
@@ -171,7 +171,9 @@ p50/p95 TTFT=a/bms TTFA=c/dms response=e/fms scope=[provider/model/effort=…/fu
 
 **`wait` 的毫秒数。** 解析器校验 `1..3000` 毫秒后丢弃，意图不带时长；屏障按“前置效果全部终结”放行，不按时钟等待。工具 schema 仍要求 `ms`（解析器要求），语义以本节为准。
 
-**内核不接受的形状**：`drag` 的统一模式只带一个端点，内核动作需要源与终点 → 明确回执。命令显式声明的 `resources` 内核命令结构没有字段可带，只记录在 `effect.queued` 事件里。
+**显式 `resources` 的调度含义**：命令声明的类别中，只有不属于该 op 固有类别的那些（`extra = declared − required`）会成为闭集粗类租约，沿内核命令进入 `Tools` 仲裁。固有类别仍由动作自身的细粒度 claim 表示，未额外声明的动作（包括普通 `click` 与 `speak`）不被粗化。互斥规则：`hid` 与所有非 output/virtual 的动作 claim（含 key/button/pointer/click/drag/typing/focus）互斥；`virtual` 与任意窗口的 virtual claim 互斥；`voice`/`hud`/`view` 与对应位的 output claim 互斥；同类显式租约互斥，不同类互不影响。额外类与动作 claim 在 reserve 时作为同一份 reservation 原子取得，等待时不占租约；成功或失败回执、最终 guard 否决随 ticket 一起释放，`abandon_stream` 释放其流仍持有的 grant；撤销/取消/`after`/过期与重试沿用既有语义。`any`/`track` 的额外类随工具负载交给内置工具程序并绑定在最终本地 click；Compact/Symbols 没有显式 `resources` 语法。宏/program 的类型化租约不在阶段 1：宏的 `effects.resources` 仍是开放策略词表。`effect.queued.resources` 继续是合并后的 required ∪ declared；带额外类时另带 `extra_resources`。
+
+**内核不接受的形状**：`drag` 的统一模式只带一个端点，内核动作需要源与终点 → 明确回执。
 
 ## 5. 提交与结束
 
@@ -196,7 +198,7 @@ p50/p95 TTFT=a/bms TTFA=c/dms response=e/fms scope=[provider/model/effort=…/fu
 
 `timing::RoundTimeline` 的阶段由本执行器填：`input_ready_us`、`sent_us`、`first_byte_us`、`first_token_us`、`first_intent_us`、`first_action_us`（首个 `effect.dispatched` / `effect.applied`）、`commit_start_us`（首个设备提交）、`commit_end_us` 与 `receipt_us`（首个回执）、`round_end_us`；`capture_start_us` / `capture_end_us` 取本轮所用采集块的就绪窗口。`connected_us`（传输层不报告新连接）与 `observed_us`（宿主不观测效果）保持未知。成功轮次写入 `TimelineStore`（按模型 / 供应端 / 思考档位 / 协议 / 图片负载分桶），中止轮次不写。
 
-事件（`docs/OBSERVABILITY.md` 第 2 节的字段名）：`round.assembled`（含降级原因）、`round.first_token`、`round.first_action`、`effect.queued`（含 `seq` 与 `resources`）、`round.committed`、`round.finished` / `round.aborted`、`frame.missing`、`intent.refused`、`round.cancelling`、`round.timeline`。
+事件（`docs/OBSERVABILITY.md` 第 2 节的字段名）：`round.assembled`（含降级原因）、`round.first_token`、`round.first_action`、`effect.queued`（含 `seq` 与 `resources`，带额外类时另有 `extra_resources`）、`round.committed`、`round.finished` / `round.aborted`、`frame.missing`、`intent.refused`、`round.cancelling`、`round.timeline`。
 
 ## 8. 已知限制
 

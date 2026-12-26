@@ -58,7 +58,7 @@ pub struct ObsEvent {
 | `round.committed` | `branch`、`effects`、`effect_ledger{queued,dispatched,applied,rejected,uncertain}` | 提交时刻与分支标识；`effects` 保持既有语义=本轮 `dispatched` 数，`effect_ledger` 为本轮自身实际计数快照（additive，见下） |
 | `round.finished` | `outcome`、归属字段同上；模型轮/宏调用者轮经 `finish_round` 或 program 轮终态路径带 `effect_ledger{queued,dispatched,applied,rejected,uncertain}` | 结束时刻与结果；移出在途；**轮次结束**（不等同于提交或设备回执）；`effect_ledger` 为本轮自身实际计数快照（additive，见下，含 Kernel 内置工具） |
 | `round.aborted` | `reason`、归属字段同上；模型轮/宏调用者轮经宿主 `fail_round` / `abort_round_without_turn`、program runner 终态路径带 `effect_ledger{queued,dispatched,applied,rejected,uncertain}` | 中止时刻与取消原因；移出在途；记入取消列表；`effect_ledger` 是轮移除前已结算的实际计数快照（additive，见下，含 Kernel 内置工具） |
-| `effect.queued` | `effect_id`、`op`；宏步骤另带归属字段 | 建立效果记录；直属轮效果数 +1，派生效果只计入直接父轮的 `derived_effects` |
+| `effect.queued` | `effect_id`、`op`；模型 Functions 的显式效果另带 `seq`、`resources`，有额外类时带 `extra_resources`（仅记录，不参与投影）；宏步骤另带归属字段 | 建立效果记录；直属轮效果数 +1，派生效果只计入直接父轮的 `derived_effects` |
 | `effect.dispatched` | `effect_id`、`op`、`ticket`（派发后）；宏步骤另带归属字段 | 派发时刻与设备票据 |
 | `effect.applied` | `effect_id`、`op`、`ticket`；宏步骤另带归属字段 | 设备确认时刻；设备提交时延样本；点击与填入成功数 +1；**设备结束** |
 | `effect.rejected` | `effect_id`、`op`、`reason`；宏步骤另带归属字段 | 拒绝状态与原因；**设备结束**（未到设备时为拒绝终态） |
