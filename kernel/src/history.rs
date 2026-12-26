@@ -449,11 +449,14 @@ pub struct Archive {
     /// connection (reader, writer thread, Harness) holds the same guard; the
     /// files are removed only after the last connection and the host drop.
     _cleanup: Option<Arc<dyn std::any::Any + Send + Sync>>,
-    /// One-entry memo of the most recently committed serialized payload, held
-    /// as the exact parsed Value it was serialized from. payloads is append-only;
-    /// only committed ids enter here, and `serialization_exact` proves the same
-    /// JSON text and row id as the bucket+body lookup before any reuse.
-    encode_memo: Option<(Arc<Value>, i64)>,
+    /// Bounded MRU memo (`ENCODE_MEMO_CAPACITY` entries) of recently committed
+    /// serialized payloads, held as the exact parsed Values they were serialized
+    /// from. payloads is append-only; only ids from a successful COMMIT enter
+    /// here, and `serialization_exact` proves the same JSON text and row id as
+    /// the bucket+body lookup before any reuse. A failed save_batch drops its
+    /// transaction-local working copy, so the previously committed entries stay
+    /// intact.
+    encode_memo: EncodeMemo,
 }
 
 #[derive(Default)]
@@ -664,31 +667,80 @@ fn serialization_exact(a: &Value, b: &Value) -> bool {
     }
 }
 
-/// Serialize each segment item, reusing the last committed payload whose exact
-/// serialization equals this item's, without serializing, hashing, or reading
-/// it back from SQLite for dedup. A miss follows the existing full JSON/bucket/
-/// body/INSERT path and enters this memo only after the enclosing transaction
-/// commits. `serialization_exact` is the equivalence predicate, so equal cache
-/// hits necessarily write the same JSON bytes and keep the same row id.
+/// How many recently committed serialized payloads one writer connection keeps
+/// for exact reuse. Two covers the paired heavy/light suffixes of one round
+/// without letting a long-lived archive retain an unbounded value history.
+const ENCODE_MEMO_CAPACITY: usize = 2;
+
+/// Bounded MRU memo of payloads already committed on this `Archive`
+/// connection, newest first. An entry is published only after its enclosing
+/// transaction commits; `payloads` is append-only, so a committed row id cannot
+/// disappear while this connection lives. Reopening the archive (including a
+/// recovered writer) constructs a fresh empty memo, so ids never leak across
+/// databases or writer instances.
+#[derive(Clone, Default)]
+struct EncodeMemo {
+    entries: Vec<(Arc<Value>, i64)>,
+}
+
+impl EncodeMemo {
+    /// Exact-serialization lookup. A hit moves the entry to the front, so the
+    /// next eviction drops the least recently used committed payload.
+    fn find(&mut self, value: &Value) -> Option<i64> {
+        let index = self
+            .entries
+            .iter()
+            .position(|(saved, _)| serialization_exact(saved.as_ref(), value))?;
+        let entry = self.entries.remove(index);
+        let id = entry.1;
+        self.entries.insert(0, entry);
+        Some(id)
+    }
+
+    /// Remember a payload inserted by the current transaction-local working
+    /// copy. The caller publishes that copy only after COMMIT; a rollback drops
+    /// it. Replacing an exact duplicate and truncating past the capacity keeps
+    /// one entry per serialization and releases evicted `Arc`s immediately.
+    fn remember(&mut self, value: Arc<Value>, id: i64) {
+        if let Some(index) = self
+            .entries
+            .iter()
+            .position(|(saved, _)| serialization_exact(saved.as_ref(), value.as_ref()))
+        {
+            self.entries.remove(index);
+        }
+        self.entries.insert(0, (value, id));
+        if self.entries.len() > ENCODE_MEMO_CAPACITY {
+            self.entries.truncate(ENCODE_MEMO_CAPACITY);
+        }
+        debug_assert!(self.entries.len() <= ENCODE_MEMO_CAPACITY);
+    }
+}
+
+/// Serialize each segment item, reusing a recently committed payload whose
+/// exact serialization equals this item's, without serializing, hashing, or
+/// reading it back from SQLite for dedup. A miss follows the existing full
+/// JSON/bucket/body/INSERT path and enters the memo's working copy only; that
+/// copy is published after the enclosing transaction commits. The memo holds
+/// at most `ENCODE_MEMO_CAPACITY` values. `serialization_exact` is the
+/// equivalence predicate, so equal cache hits necessarily write the same JSON
+/// bytes and keep the same row id.
 fn segment_memo(
     db: &Connection,
     cp: i64,
     items: &[Arc<Value>],
-    memo: &mut Option<(Arc<Value>, i64)>,
+    memo: &mut EncodeMemo,
 ) -> Result<()> {
     let mut ins = db.prepare_cached("INSERT INTO segments VALUES(?,?,?)")?;
     for (i, v) in items.iter().enumerate() {
-        let cached = memo
-            .as_ref()
-            .and_then(|(value, id)| serialization_exact(value.as_ref(), v.as_ref()).then_some(*id));
-        let id = if let Some(id) = cached {
+        let id = if let Some(id) = memo.find(v.as_ref()) {
             id
         } else {
             let s = v.as_ref().to_string();
             let id = encode_serialized(db, &s)?;
             // The memo shares the immutable committed value; it never aliases
             // mutable state, and a transaction error drops only the local Arc.
-            *memo = Some((Arc::clone(v), id));
+            memo.remember(Arc::clone(v), id);
             id
         };
         ins.execute(params![cp, i as i64, id])?;
@@ -753,7 +805,7 @@ impl Archive {
             clock: Arc::new(wall_clock),
             journal,
             _cleanup: None,
-            encode_memo: None,
+            encode_memo: EncodeMemo::default(),
         })
     }
     /// Open a host-private temporary database. Same schema and real WAL as
@@ -4680,5 +4732,171 @@ mod phase9_exact_comparator_tests {
         assert!(!serialization_exact(&parse("\"1\""), &parse("1")));
         assert!(!serialization_exact(&parse("\"A\""), &parse("\"a\"")));
         assert!(serialization_exact(&parse("\"A\""), &parse("\"A\"")));
+    }
+}
+
+#[cfg(test)]
+mod encode_memo_tests {
+    use super::{Archive, ENCODE_MEMO_CAPACITY, EncodeMemo};
+    use crate::{inference::Protocol, prompt::CachePoint};
+    use serde_json::{Value, json};
+    use std::sync::Arc;
+
+    fn memo_ids(memo: &EncodeMemo) -> Vec<i64> {
+        memo.entries.iter().map(|(_, id)| *id).collect()
+    }
+
+    fn memo_texts(memo: &EncodeMemo) -> Vec<String> {
+        memo.entries.iter().map(|(value, _)| value.to_string()).collect()
+    }
+
+    fn parse(text: &str) -> Value {
+        serde_json::from_str(text).unwrap()
+    }
+
+    fn cleanup(path: &std::path::Path) {
+        for suffix in ["", "-wal", "-shm", "-journal"] {
+            let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
+        }
+    }
+
+    #[test]
+    fn bounded_mru_promotes_exact_hits_and_releases_evicted_values() {
+        assert_eq!(ENCODE_MEMO_CAPACITY, 2, "the committed payload memo starts at capacity two");
+        let mut memo = EncodeMemo::default();
+        let a = Arc::new(json!({"role": "user", "content": [{"type": "input_text", "text": "A"}]}));
+        let weak_a = Arc::downgrade(&a);
+        memo.remember(a.clone(), 10);
+        drop(a);
+        assert_eq!(memo_ids(&memo), vec![10]);
+
+        let b = Arc::new(json!({"role": "user", "content": "B"}));
+        let weak_b = Arc::downgrade(&b);
+        memo.remember(b.clone(), 11);
+        drop(b);
+        assert_eq!(memo_ids(&memo), vec![11, 10]);
+
+        // A hit by an independently parsed, deep-cloned Value promotes A to MRU;
+        // the exact comparator ignores pointer identity, not JSON spelling.
+        let lookup_a = json!({"role": "user", "content": [{"type": "input_text", "text": "A"}]});
+        assert_eq!(memo.find(&lookup_a), Some(10));
+        assert_eq!(memo_ids(&memo), vec![10, 11]);
+
+        // A third distinct serialization evicts the least recently used B and
+        // drops the memo's Arc to it immediately.
+        let c = Arc::new(json!({"n": 0.0}));
+        memo.remember(c.clone(), 12);
+        drop(c);
+        assert_eq!(memo_ids(&memo), vec![12, 10]);
+        assert!(weak_b.upgrade().is_none(), "evicted B must not stay retained by the memo");
+        assert_eq!(memo.find(&parse(r#"{"n":-0.0}"#)), None, "signed zero is not an exact hit");
+        assert_eq!(memo.find(&parse(r#"{"n":0.0}"#)), Some(12));
+        assert_eq!(memo_ids(&memo), vec![12, 10]);
+
+        // Integer 1 and float 1.0 do not alias either. Adding integer 1 evicts A.
+        let one = Arc::new(json!({"n": 1}));
+        memo.remember(one.clone(), 13);
+        drop(one);
+        assert_eq!(memo_ids(&memo), vec![13, 12]);
+        assert!(weak_a.upgrade().is_none(), "evicted A must not stay retained by the memo");
+        assert_eq!(memo.find(&json!({"n": 1.0})), None);
+        assert_eq!(memo.find(&json!({"n": 1})), Some(13));
+        assert_eq!(memo_ids(&memo), vec![13, 12]);
+
+        // Re-remembering an exact duplicate replaces the old entry instead of
+        // growing the bounded set; hits keep their committed row id.
+        memo.remember(Arc::new(parse(r#"{"n":0.0}"#)), 12);
+        assert_eq!(memo_ids(&memo), vec![12, 13]);
+        assert_eq!(memo.entries.len(), ENCODE_MEMO_CAPACITY);
+
+        let mut last = 0;
+        for id in 100..200 {
+            memo.remember(Arc::new(json!({"id": id})), id);
+            last = id;
+            assert!(memo.entries.len() <= ENCODE_MEMO_CAPACITY, "memo stays bounded");
+            assert_eq!(memo_ids(&memo)[0], id, "a new committed payload enters as MRU");
+        }
+        assert_eq!(memo_ids(&memo), vec![last, last - 1]);
+    }
+
+    #[test]
+    fn alternating_heavy_light_hits_stay_resident_in_both_orders() {
+        let heavy = Arc::new(json!({"role": "user", "content": "H".repeat(4096)}));
+        let light = Arc::new(json!({"role": "user", "content": "light"}));
+        let mut memo = EncodeMemo::default();
+        // First H,L pair misses and fills both entries; H is then the older entry.
+        assert_eq!(memo.find(heavy.as_ref()), None);
+        memo.remember(Arc::clone(&heavy), 31);
+        assert_eq!(memo.find(light.as_ref()), None);
+        memo.remember(Arc::clone(&light), 32);
+        assert_eq!(memo_ids(&memo), vec![32, 31]);
+        for round in 0..8 {
+            assert_eq!(memo.find(heavy.as_ref()), Some(31), "round {round}: H stays an exact hit after L");
+            assert_eq!(memo_ids(&memo), vec![31, 32], "a heavy hit promotes H to MRU");
+            assert_eq!(memo.find(light.as_ref()), Some(32), "round {round}: L stays an exact hit after H");
+            assert_eq!(memo_ids(&memo), vec![32, 31], "a light hit promotes L to MRU");
+            assert_eq!(memo.entries.len(), ENCODE_MEMO_CAPACITY);
+        }
+        // Values are compared as JSON text, so an independently parsed deep copy
+        // hits while the same numeric value with a different spelling does not.
+        assert_eq!(memo.find(&json!({"role": "user", "content": "H".repeat(4096)})), Some(31));
+        assert_eq!(memo.find(&json!([1])), None);
+        assert_eq!(memo.find(&json!([1.0])), None);
+    }
+
+    #[test]
+    fn fresh_archive_memo_is_empty_bounded_and_discarded_on_reopen() {
+        let path = std::env::temp_dir().join(format!(
+            "phase9-encode-memo-unit-{}-{}.sqlite",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        cleanup(&path);
+        let point = |value: Value| {
+            CachePoint::committed(vec![value], vec![], Protocol::Functions).unwrap()
+        };
+        let a = json!({"role": "user", "content": "A committed"});
+        let b = json!({"role": "assistant", "content": "B committed"});
+        let c = json!({"role": "user", "content": "C committed"});
+        let mut archive = Archive::open(&path).unwrap();
+        assert!(archive.encode_memo.entries.is_empty(), "open starts with a fresh memo");
+        archive.save(&point(a.clone())).unwrap();
+        assert_eq!(memo_texts(&archive.encode_memo), vec![a.to_string()]);
+        archive.save(&point(b.clone())).unwrap();
+        assert_eq!(memo_texts(&archive.encode_memo), vec![b.to_string(), a.to_string()]);
+        let id_c = archive.save(&point(c.clone())).unwrap();
+        assert_eq!(memo_ids(&archive.encode_memo).len(), ENCODE_MEMO_CAPACITY);
+        assert_eq!(memo_texts(&archive.encode_memo), vec![c.to_string(), b.to_string()]);
+        let payload_c = archive.encode_memo.entries[0].1;
+        let checkpoints_c: i64 = archive.db.query_row(
+            "SELECT count(*) FROM checkpoints WHERE id=?",
+            [id_c],
+            |row| row.get(0),
+        ).unwrap();
+        assert_eq!(checkpoints_c, 1);
+        let rows_before: i64 = archive
+            .db
+            .query_row("SELECT count(*) FROM payloads", [], |row| row.get(0))
+            .unwrap();
+        drop(archive);
+
+        let mut reopened = Archive::open(&path).unwrap();
+        assert!(reopened.encode_memo.entries.is_empty(), "reopen must not carry old row ids");
+        reopened.save(&point(c.clone())).unwrap();
+        assert_eq!(memo_texts(&reopened.encode_memo), vec![c.to_string()]);
+        assert_eq!(
+            reopened.encode_memo.entries[0].1, payload_c,
+            "a fresh memo misses and SQL lookup returns the original committed payload row id"
+        );
+        let rows_after: i64 = reopened
+            .db
+            .query_row("SELECT count(*) FROM payloads", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(rows_after, rows_before, "reopened memo reuse adds no payload row");
+        drop(reopened);
+        cleanup(&path);
     }
 }
