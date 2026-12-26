@@ -896,7 +896,7 @@ pub static FIELDS: &[FieldSpec] = &[
     field("lifecycle.renew_mode", FieldType::Enum(RenewMode::VALUES), "\"explicit\"", "", HOT, FREE, RW,
         "取值 explicit | auto | once", "正常完成后的续订方式", asst(126, 4510)),
     field("lifecycle.grace", BOOL, "false", "", IMMUTABLE, FREE, R,
-        "布尔值；创建后不可改", "本实例是否为来源静默后的确认轮", user(6, 190)),
+        "布尔值；创建后不可改", "常驻确认：来源事件启动的每轮仍是确认轮并需显式续订，但照普通轮计一次 fire；仅静默后一次 Event::Grace 确认免 fire", user(6, 190)),
 ];
 
 fn parsed() -> &'static [(FieldPath, &'static FieldSpec)] {
