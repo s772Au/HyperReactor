@@ -47,6 +47,24 @@ pub struct RuntimeCheckpoint {
     pub last: u64,
     pub owed: u32,
     pub spent: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub owed_due: Vec<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_due: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trailing_due: Option<u64>,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub opportunities: u64,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub ticks_skipped: u64,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub ticks_coalesced: u64,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub ticks_admission_refused: u64,
+}
+
+fn is_zero(value: &u64) -> bool {
+    *value == 0
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default)]
@@ -664,7 +682,7 @@ pub fn export_kernel(kernel: &crate::Kernel) -> Result<KernelCheckpoint, Checkpo
             run_revoked: slot.run_revoked,
             terminal: slot.terminal.as_ref().map(|t| serde_json::to_value(t).ok().and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_else(|| "running".to_owned())),
             terminal_at: slot.terminal_at,
-            runtime: RuntimeCheckpoint { base: runtime.base, tick: runtime.tick, matched: runtime.matched, cooldown_until: runtime.cooldown_until, last: runtime.last, owed: runtime.owed, spent: runtime.spent },
+            runtime: RuntimeCheckpoint { base: runtime.base, tick: runtime.tick, matched: runtime.matched, cooldown_until: runtime.cooldown_until, last: runtime.last, owed: runtime.owed, spent: runtime.spent, owed_due: runtime.owed_due.iter().copied().collect(), pending_due: runtime.pending_due, trailing_due: runtime.trailing_due, opportunities: runtime.opportunities, ticks_skipped: runtime.ticks_skipped, ticks_coalesced: runtime.ticks_coalesced, ticks_admission_refused: runtime.ticks_admission_refused },
             recipe: slot.recipe.as_ref().map(|recipe| recipe.checkpoint_export()),
         });
     }
@@ -707,7 +725,11 @@ pub fn restore_kernel(kernel: &mut crate::Kernel, cp: &KernelCheckpoint) -> Resu
             crate::State::Running
         };
         slot.cancellation = (config.target.kind != crate::contract::config::TargetKind::Llm).then(Default::default);
-        slot.runtime = crate::triggers::ConfigRuntime { base: sc.runtime.base, tick: sc.runtime.tick, matched: sc.runtime.matched, cooldown_until: sc.runtime.cooldown_until, last: sc.runtime.last, owed: sc.runtime.owed, spent: sc.runtime.spent };
+        let mut owed_due: std::collections::VecDeque<u64> = sc.runtime.owed_due.iter().copied().collect();
+        if owed_due.is_empty() && sc.runtime.owed > 0 {
+            owed_due.extend(std::iter::repeat(sc.runtime.base).take(sc.runtime.owed as usize));
+        }
+        slot.runtime = crate::triggers::ConfigRuntime { base: sc.runtime.base, tick: sc.runtime.tick, matched: sc.runtime.matched, cooldown_until: sc.runtime.cooldown_until, last: sc.runtime.last, owed: sc.runtime.owed, owed_due, spent: sc.runtime.spent, opportunities: sc.runtime.opportunities, ticks_skipped: sc.runtime.ticks_skipped, ticks_coalesced: sc.runtime.ticks_coalesced, ticks_admission_refused: sc.runtime.ticks_admission_refused, pending_due: sc.runtime.pending_due, trailing_due: sc.runtime.trailing_due };
         slot.last_error = None; // free-form model/provider errors never enter a checkpoint
     }
     kernel.id = cp.kernel_id;

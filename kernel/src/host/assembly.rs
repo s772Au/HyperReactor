@@ -16,7 +16,7 @@
 //! not fit is refused with the reason.
 //!
 //! Owned by task T05. See `docs/ARCHITECTURE.md` section 6 and `docs/HOST-LLM.md`.
-use super::{Host, round::RoundState};
+use super::{Host, UsedImageEvidence, image_evidence_key, round::RoundState};
 use std::collections::HashSet;
 use crate::{
     budget::{
@@ -448,6 +448,12 @@ pub struct Assembled<R = ModelRequest> {
     pub degradations: Vec<Degradation>,
     /// Feeds that had no frame; the request says so in a text block.
     pub missing: Vec<u32>,
+    /// Oldest observation timestamp actually used by this request.
+    pub evidence_us: Option<u64>,
+    /// Earliest hard evidence-age deadline from the used observations.
+    pub evidence_deadline_us: Option<u64>,
+    /// Used image URLs the host must remember for later history evidence.
+    pub(crate) used_images: Vec<UsedImageEvidence>,
     pub model: String,
     pub provider: String,
 }
@@ -1289,7 +1295,7 @@ fn assemble_with<R>(
     // images. The latency recorder at commit uses the same final image load.
     let mut load = expected_image_load(recipe, &prepared, &unsupported_notes);
     let mut attempts = 0u8;
-    let (body, input, tools, suffix_blocks, commit_suffix, image_load, report, degradations, slots) = loop {
+    let (body, input, tools, suffix_blocks, commit_suffix, image_load, report, degradations, slots, evidence_us, evidence_deadline_us, used_images) = loop {
         attempts += 1;
         let key = host
             .latency
@@ -1701,7 +1707,19 @@ fn assemble_with<R>(
             } else {
                 CommitSuffix::from_parts(parts.iter(), None)
             };
-            // Record final positions after trimming and annotation insertion.
+            // Record final positions after trimming and annotation insertion, and
+            // capture the evidence actually used before the suffix parts move.
+            let (evidence_us, evidence_deadline_us, used_images) = evidence_bounds(
+                host,
+                config.as_deref(),
+                round,
+                &prepared,
+                turn,
+                source,
+                now,
+                &parts,
+                &stale_signal_feeds,
+            );
             let mut slots = ImageSlots::new(suffix_index.unwrap_or_default());
             let suffix_value = suffix_item(parts, &mut slots, shared_images);
             let suffix_blocks = suffix_value
@@ -1719,7 +1737,7 @@ fn assemble_with<R>(
                     }
                 }
             }
-            break (body, input, tools, suffix_blocks, commit_suffix, image_load, report, degradations, slots);
+            break (body, input, tools, suffix_blocks, commit_suffix, image_load, report, degradations, slots, evidence_us, evidence_deadline_us, used_images);
         }
         load = image_load;
     };
@@ -1749,9 +1767,200 @@ fn assemble_with<R>(
         report,
         degradations,
         missing,
+        evidence_us,
+        evidence_deadline_us,
+        used_images,
         model,
         provider,
     })
+}
+
+/// Earliest hard age deadline of the observations this assembled request uses.
+/// Images are read from the final suffix parts, so budget trimming does not
+/// leave a dropped frame's age on the request. Positional evidence is checked
+/// with the same bounds assembly applied above; stale evidence is never included.
+fn evidence_bounds(
+    host: &Host,
+    config: Option<&TriggerConfig>,
+    round: &RoundState,
+    prepared: &RoundInputs<'_>,
+    turn: &crate::Turn,
+    source: crate::Handle,
+    now: u64,
+    parts: &[SuffixPart],
+    stale_signal_feeds: &HashSet<u32>,
+) -> (Option<u64>, Option<u64>, Vec<UsedImageEvidence>) {
+    let mut oldest: Option<u64> = None;
+    let mut deadline: Option<u64> = None;
+    let mut used_images = Vec::new();
+    let mut observe_at = |at: u64, at_deadline: Option<u64>| {
+        oldest = Some(oldest.map_or(at, |current| current.min(at)));
+        if let Some(d) = at_deadline {
+            deadline = Some(deadline.map_or(d, |current| current.min(d)));
+        }
+    };
+    // Fresh suffix frames are evidence too, and their provenance is remembered
+    // for every later round whose history prefix carries the committed URL.
+    for part in parts {
+        if let SuffixPart::Image { url, captured_us, origin: Some(origin), .. } = part {
+            let bound = config.and_then(|config| frame_evidence_max_age_us(config, round, origin.source.feed));
+            let deadline_us = bound.map(|age| captured_us.saturating_add(age));
+            observe_at(*captured_us, deadline_us);
+            // In the shared-dispatch path `url` is a temporary placeholder
+            // token until the transport copy is materialized. The stable
+            // identity is the source PreparedImage's actual data/provider URL,
+            // which is also what commit_suffix writes into history.
+            let actual_url = <ImageOrigin as AsRef<str>>::as_ref(origin);
+            used_images.push(UsedImageEvidence {
+                key: image_evidence_key(actual_url),
+                captured_us: *captured_us,
+                deadline_us,
+            });
+        }
+    }
+    // Committed-history images are *used observations*: prompt::responses_
+    // request_with... copies recipe.point.items() verbatim into the outgoing
+    // input. Their URL alone survives in history, so the Host's provenance
+    // index restores the original capture/deadline. A legacy/unknown history
+    // frame under a declared validity or frame-age policy cannot prove its age
+    // and fails closed immediately.
+    let history_bound = config.and_then(|config| history_frame_max_age_us(config, round));
+    let history_policy = history_bound.is_some()
+        || config.is_some_and(|config| config.validity.max_age_ms.is_some());
+    if let Some(recipe) = turn.recipe.as_ref() {
+        for item in recipe.point.items() {
+            let Some(content) = item.get("content").and_then(Value::as_array) else { continue };
+            for part in content {
+                if part.get("type").and_then(Value::as_str) != Some("input_image") {
+                    continue;
+                }
+                let Some(url) = part.get("image_url").and_then(|value| {
+                    value.as_str().or_else(|| value.get("url").and_then(Value::as_str))
+                }) else { continue };
+                if let Some(stamp) = host.image_evidence(url) {
+                    let current = history_bound.map(|bound| stamp.captured_us.saturating_add(bound));
+                    let effective = match (stamp.deadline_us, current) {
+                        (Some(a), Some(b)) => Some(a.min(b)),
+                        (a, b) => a.or(b),
+                    };
+                    observe_at(stamp.captured_us, effective);
+                } else if history_policy {
+                    observe_at(0, Some(0));
+                }
+            }
+        }
+    }
+    let Some(config) = config else {
+        return (oldest, deadline, used_images);
+    };
+    for (position, spec) in config.input.blocks.iter().enumerate() {
+        if !spec.enabled {
+            continue;
+        }
+        let feed_id = block_feed_key(position, spec);
+        let max_age = block_positional_max_age_us(config, feed_id);
+        match spec.kind {
+            BlockKind::Audio => {
+                if let Some(block) = prepared.get(feed_id)
+                    && let PreparedSample::Audio(clips) = &block.sample
+                    && !clips.is_empty()
+                    && !max_age.is_some_and(|bound| {
+                        block.prepared_us > now || now.saturating_sub(block.prepared_us) > bound
+                    })
+                {
+                    observe_at(block.prepared_us, max_age.map(|age| block.prepared_us.saturating_add(age)));
+                }
+            }
+            BlockKind::Receipts if spec.source.as_deref() != Some("signal") => {
+                for receipt in host.kernel().receipts(source, 0, now) {
+                    let stale = max_age.is_some_and(|bound| {
+                        receipt.at_us > now || now.saturating_sub(receipt.at_us) > bound
+                    });
+                    if !stale {
+                        observe_at(receipt.at_us, max_age.map(|age| receipt.at_us.saturating_add(age)));
+                    }
+                }
+            }
+            BlockKind::Program if spec.source.as_deref() != Some("signal") => {
+                if let Some(source_name) = spec.source.as_deref()
+                    && let Some(updated) = host.program_block_updated_us(source, source_name)
+                    && !max_age.is_some_and(|bound| {
+                        updated > now || now.saturating_sub(updated) > bound
+                    })
+                {
+                    observe_at(updated, max_age.map(|age| updated.saturating_add(age)));
+                }
+            }
+            BlockKind::Sql if spec.source.as_deref() != Some("signal") => {
+                // A SQL result is evaluated at this assembly instant.
+                observe_at(now, max_age.map(|age| now.saturating_add(age)));
+            }
+            BlockKind::Program | BlockKind::Receipts | BlockKind::Sql
+                if spec.source.as_deref() == Some("signal") && turn.signal_payload().is_some() =>
+            {
+                let signal_feed = (position as u32) | crate::prompt::SIGNAL_FEED_ID_OFFSET;
+                if !stale_signal_feeds.contains(&signal_feed) {
+                    let at = turn.fired_us();
+                    observe_at(at, max_age.map(|age| at.saturating_add(age)));
+                }
+            }
+            _ => {}
+        }
+    }
+    (oldest, deadline, used_images)
+}
+
+/// Conservation bound for a history image whose feeding block is not known
+/// from the URL alone: the strictest frame-age policy currently declared.
+fn history_frame_max_age_us(config: &TriggerConfig, round: &RoundState) -> Option<u64> {
+    let mut bound: Option<u64> = None;
+    let mut tighten = |age: u64| {
+        bound = Some(bound.map_or(age, |current| current.min(age)));
+    };
+    for spec in &config.input.blocks {
+        if spec.enabled
+            && matches!(spec.kind, BlockKind::Image | BlockKind::Video)
+            && let Some(ms) = spec.max_age_ms
+        {
+            tighten(ms.saturating_mul(1_000));
+        }
+    }
+    for feed in &config.capture.feeds {
+        if let Some(latest) = &feed.window.latest {
+            tighten(latest.max_age_ms.saturating_mul(1_000));
+        }
+    }
+    if let Some(view) = &round.view
+        && let Some(latest) = &view.spec.feed.window.latest
+    {
+        tighten(latest.max_age_ms.saturating_mul(1_000));
+    }
+    bound
+}
+
+/// Strictest frame age for one recipe feed: its enabled image/video input
+/// blocks and a capture feed's latest-window bound. The earliest deadline is
+/// enforced again at final dispatch by the kernel.
+fn frame_evidence_max_age_us(config: &TriggerConfig, round: &RoundState, feed_id: u32) -> Option<u64> {
+    let mut bound = block_frame_max_age_us(config, feed_id);
+    let mut tighten = |age_us: u64| {
+        bound = Some(bound.map_or(age_us, |current| current.min(age_us)));
+    };
+    if feed_id & crate::prompt::CAPTURE_FEED_ID_OFFSET != 0 {
+        let capture_id = config_feed_id(feed_id);
+        if let Some(feed) = config.capture.feeds.iter().find(|feed| feed.id == capture_id)
+            && let Some(latest) = &feed.window.latest
+        {
+            tighten(latest.max_age_ms.saturating_mul(1_000));
+        }
+    }
+    if feed_id == (crate::prompt::VIEW_FEED_ID | crate::prompt::CAPTURE_FEED_ID_OFFSET)
+        && let Some(view) = &round.view
+        && let Some(latest) = &view.spec.feed.window.latest
+    {
+        tighten(latest.max_age_ms.saturating_mul(1_000));
+    }
+    bound
 }
 
 fn effort_name(effort: crate::inference::Effort) -> &'static str {

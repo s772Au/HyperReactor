@@ -2177,18 +2177,15 @@ fn ring2_macro_selector_slow_macro_live_grant_revoke_cancels_in_progress_without
     assert_eq!(final_state.late_delivered, 0, "the late events stayed rejected to the end");
 }
 
-/// Deterministic overlap of two `follow=true` model rounds from the same
-/// periodic Trigger. Round one is parked at the GateTransport before it can
-/// deliver any response; the next scheduled fire still starts round two under
-/// `max_inflight=2`. Round two answers first, commits its unique text branch and
-/// becomes the winner. Round one is released only afterwards with its own
-/// response; its ordinary follow commit must fail closed on the stale archive
-/// base before any branch/effect publication, leaving the winner content,
-/// archive head, effects and terminal counters untouched and never replaying
-/// the stale request.
+/// Deterministic serialization of a `follow=true` periodic Trigger. The
+/// leader is parked at GateTransport before it can deliver any response; the
+/// next scheduled fire must NOT start a same-base round under `max_inflight=2`.
+/// Instead the blocked tick is visible as a skipped follow_dependency
+/// opportunity, and only after the released leader commits can a later tick
+/// follow its actual prefix. No speculative loser, stale abort or replay exists.
 #[cfg(feature = "sqlite")]
 #[test]
-fn follow_true_overlapping_periodic_rounds_stale_abort_preserves_winner_without_replay() {
+fn follow_true_periodic_waits_for_its_leader_and_accounts_skipped_ticks() {
     let mut config: Value = serde_json::from_str(&selector_case()).unwrap();
     config["triggers"].as_array_mut().unwrap().truncate(1);
     let trigger = &mut config["triggers"][0];
@@ -2212,7 +2209,10 @@ fn follow_true_overlapping_periodic_rounds_stale_abort_preserves_winner_without_
     // Request index 0 (round one) is held at the real worker gate; its events
     // are the `late` vector released below. Request index 1 (round two) uses
     // its normal scripted response immediately and commits first.
-    let gate = GateTransport::new(vec![vec![], winner_events], 0, stale_events);
+    // Under follow=true serialization only the leader request exists; its
+    // gated response is the winning output released after the next tick.
+    let _ = stale_events;
+    let gate = GateTransport::new(Vec::new(), 0, winner_events);
     let mut rig = rig_with_model(&config.to_string(), Arc::new(gate.clone()));
     let t1 = rig.handle("T1");
     let first_due = rig.host.kernel().next_due_us(t1).expect("the periodic Trigger has a first due time");
@@ -2234,69 +2234,46 @@ fn follow_true_overlapping_periodic_rounds_stale_abort_preserves_winner_without_
     rig.now = second_due;
     rig.host.step(second_due);
     rig.now += 1_000;
-    assert_eq!(rig.events("round.started").len(), 2, "round two starts while round one is still in flight under max_inflight=2");
-    assert_eq!(gate.requests().len(), 2, "two real model requests are in flight");
-    assert!(rig.until(|rig| rig.events("round.committed").len() == 1 && rig.events("round.finished").len() == 1 && rig.events("round.aborted").is_empty()), "round two answers and commits while round one remains held: {:?}", rig.refused());
+    assert_eq!(rig.events("round.started").len(), 1, "follow=true waits for its leader; no same-base overlap round starts");
+    assert_eq!(gate.requests().len(), 1, "the held leader is the only model request");
+    let ledger = rig.host.kernel().tick_ledger(t1).expect("tick ledger");
+    assert!(ledger.ticks_skipped >= 1, "the blocked tick is visible in the ledger, not silently consumed: {ledger:?}");
+    let tick_skipped = rig
+        .host
+        .bus()
+        .snapshot(0)
+        .into_iter()
+        .filter(|e| e.kind == EventKind::Other("trigger.tick".to_owned()))
+        .find(|e| e.data["outcome"] == json!("skipped") && e.trigger == Some(t1))
+        .expect("blocked tick event");
+    assert_eq!(tick_skipped.data["reason"], json!("follow_dependency"));
+    assert!(rig.events("round.aborted").is_empty());
+
+    // Release the leader only after the blocked tick: its answer commits and
+    // becomes the real prefix that the next tick must follow.
+    gate.release();
+    let drained = gate.wait_finished(1);
+    assert_eq!(drained.finished, 1, "the single leader transport worker finished");
+    assert_eq!(drained.late_attempted, 2, "the leader sent its late response events");
+    assert!(rig.until(|rig| rig.events("round.committed").len() == 1 && rig.events("round.finished").len() == 1 && rig.host.llm_rounds().is_empty() && rig.host.rounds().is_empty()), "the released leader commits without an overlap loser: {:?} refused={:?}", rig.events("round.aborted"), rig.refused());
 
     let committed = rig.events("round.committed");
-    assert_eq!(committed.len(), 1, "exactly the faster round two has committed");
+    assert_eq!(committed.len(), 1, "exactly the leader has committed");
     let winner_round = committed[0].round.expect("committed event has its round id");
     assert_eq!(committed[0].data["branch"], true);
-    assert_eq!(committed[0].data["effects"], 0, "plain-text winner commits with zero effects: {}", committed[0].data);
+    assert_eq!(committed[0].data["effects"], 0, "plain-text leader commits with zero effects: {}", committed[0].data);
     let finished = rig.events("round.finished");
-    assert_eq!(finished.len(), 1, "only the winner has finished normally");
+    assert_eq!(finished.len(), 1, "the leader has finished normally");
     assert_eq!(finished[0].round, Some(winner_round));
-    assert!(rig.acts().is_empty(), "neither plain-text round reaches the device");
+    assert!(rig.events("round.aborted").is_empty(), "no follow-conflict stale abort exists in the serialized path");
+    assert!(rig.acts().is_empty(), "the plain-text leader reaches no device");
     assert!(rig.events("effect.applied").is_empty() && rig.events("effect.rejected").is_empty(), "no effect was applied or rejected");
-    let held = gate.state();
-    assert!(held.held && !held.open && held.finished == 1, "round one worker is still parked after the winner commits");
-    assert_eq!(held.late_attempted, 0);
-    assert!(rig.host.archive().await_writes(Duration::from_secs(5)), "the winner checkpoint becomes visible");
-    let winner_head = rig.host.archive().head(Some(t1)).expect("the winner branch is the mapped archive head");
-    let head_version_while_held = rig.host.archive().head_version(Some(t1));
+    assert!(rig.host.archive().await_writes(Duration::from_secs(5)), "the leader checkpoint becomes visible");
+    let winner_head = rig.host.archive().head(Some(t1)).expect("the leader branch is the mapped archive head");
     let winner_content = rig.host.harness_mut().archive_mut().expect("archive").load(winner_head).expect("load winner checkpoint").items().map(|item| item.to_string()).collect::<Vec<_>>().join("\n");
-    assert!(winner_content.contains("WINNER_KEPT"), "winner branch really contains its committed model output: {winner_content}");
-    assert!(!winner_content.contains("STALE_LOSER"), "the held older response has not been published: {winner_content}");
-
-    // Release the parked upstream only after the winner is committed and archived.
-    gate.release();
-    let drained = gate.wait_finished(2);
-    assert_eq!(drained.finished, 2, "both real transport workers have finished");
-    assert_eq!(drained.late_attempted, 2, "round one really sent its text and Completed events after release");
-    assert_eq!(drained.late_delivered, 2, "the still-open round one receiver accepted both events for processing");
-    assert!(rig.until(|rig| rig.events("round.aborted").len() == 1 && rig.host.llm_rounds().is_empty() && rig.host.rounds().is_empty()), "the stale older round settles fail-closed: {:?} refused={:?}", rig.events("round.aborted"), rig.refused());
-
-    let aborted = rig.events("round.aborted");
-    assert_eq!(aborted.len(), 1, "only the late older round aborted");
-    assert_eq!(aborted[0].round, Some(1), "round one is the stale loser: {aborted:?}");
-    let reason = aborted[0].data["reason"].as_str().unwrap_or_default();
-    assert_eq!(reason, "archive commit conflict: stale archive commit: follow=true base point is not the exact current archive head");
-    for effect_state in ["queued", "dispatched", "applied", "rejected", "uncertain"] {
-        assert_eq!(aborted[0].data["effect_ledger"][effect_state], 0, "the stale round {effect_state} no effect: {}", aborted[0].data);
-    }
-    assert_eq!(rig.events("round.started").len(), 2, "no replacement/replayed round was started");
-    let committed_after = rig.events("round.committed");
-    assert_eq!(committed_after.len(), 1, "the stale round published no competing commit");
-    assert_eq!(committed_after[0].round, Some(winner_round), "the original winner commit is preserved");
-    let finished_after = rig.events("round.finished");
-    assert_eq!(finished_after.len(), 1, "the stale round is not a normal finished round");
-    assert_eq!(finished_after[0].round, Some(winner_round), "the only normal terminal finish belongs to the winner");
-    assert!(rig.acts().is_empty(), "the stale round never dispatched an effect");
-    assert!(rig.events("effect.applied").is_empty() && rig.events("effect.rejected").is_empty(), "stale abort applied no effect and queued none for replay");
-    assert!(rig.host.archive().await_writes(Duration::from_secs(5)), "post-abort writer has nothing new to hide");
-    assert_eq!(rig.host.archive().head(Some(t1)), Some(winner_head), "archive head still maps the winner branch, not a stale sibling");
-    assert_eq!(rig.host.archive().head_version(Some(t1)), head_version_while_held, "abort did not retarget or bump the mapped archive head");
-    let content_after = rig.host.harness_mut().archive_mut().expect("archive").load(winner_head).expect("reload winner checkpoint").items().map(|item| item.to_string()).collect::<Vec<_>>().join("\n");
-    assert_eq!(content_after, winner_content, "the preserved winner checkpoint bytes/items are unchanged after stale abort");
-    assert!(content_after.contains("WINNER_KEPT") && !content_after.contains("STALE_LOSER"), "only the winner output remains published: {content_after}");
-    let requests_before = gate.requests().len();
-    assert_eq!(requests_before, 2, "no retry request was issued");
-    rig.step();
-    rig.step();
-    assert_eq!(gate.requests().len(), requests_before, "later steps issue no retry");
-    assert!(rig.acts().is_empty(), "later steps never replay a stale effect");
-    assert_eq!(rig.events("round.committed").len(), 1);
-    assert_eq!(rig.events("round.finished").len(), 1);
-    assert_eq!(rig.events("round.aborted").len(), 1);
-    assert_eq!(rig.host.archive().head(Some(t1)), Some(winner_head), "winner remains mapped after further steps");
+    assert!(winner_content.contains("WINNER_KEPT"), "the leader branch really contains its committed model output: {winner_content}");
+    assert!(!winner_content.contains("STALE_LOSER"), "the second speculative round never existed: {winner_content}");
+    assert_eq!(gate.requests().len(), 1, "no same-base speculative request was issued or replayed");
+    assert_eq!(rig.events("round.started").len(), 1, "no replacement round was started by the blocked tick");
+    assert_eq!(rig.host.archive().head(Some(t1)), Some(winner_head), "leader remains mapped after further steps");
 }

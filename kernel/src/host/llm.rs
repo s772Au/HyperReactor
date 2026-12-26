@@ -243,6 +243,8 @@ pub struct ModelRound {
     pub refusals: Vec<(u64, &'static str, String)>,
     /// Effects this round enqueued.
     pub actions: u32,
+    /// Effects reported as stale before dispatch (never sent to the device).
+    pub stale_actions: u32,
     pub timeline: crate::timing::RoundTimeline,
     /// The provider's own `usage` object from its terminal receipt, when one
     /// was received. Nothing here is inferred from the local request.
@@ -658,10 +660,21 @@ fn start_at(host: &mut Host, id: RoundId, now: u64, compaction_depth: u8) {
         report,
         degradations,
         missing,
+        evidence_us,
+        evidence_deadline_us,
+        used_images,
         model,
         provider,
     } = assembled;
-    // A trusted local voice Query travels as one bounded data value in this
+    if let Some(state) = host.round_mut(id) {
+        state.evidence_us = evidence_us;
+        state.evidence_deadline_us = evidence_deadline_us;
+    }
+    // Remember the original provenance of every image URL this request used.
+    // History copies only the URL, so a later round reading that committed
+    // image resolves the same captured_us/deadline instead of treating it as new.
+    host.remember_image_evidence(used_images);
+    // A trusted local Voice Query travels as one bounded data value in this
     // round's outgoing request only. It is never committed to history, never
     // stored on disk and carries no right or authority. Assembly already saw
     // the payload as the signal observation, so NoObservation cannot reject a
@@ -678,7 +691,7 @@ fn start_at(host: &mut Host, id: RoundId, now: u64, compaction_depth: u8) {
     // outgoing request below. Nothing is written to `round.suffix`,
     // `commit_suffix` or a CachePoint; no reassembly can add it twice.
     let notice = host.round(id).map(|round| notices::round_notice(host, round, now));
-    let Some(turn) = host.rounds.take_turn(id) else {
+    let Some(mut turn) = host.rounds.take_turn(id) else {
         host.fail_round(id, "the round lost its turn", now);
         return;
     };
@@ -757,6 +770,7 @@ fn start_at(host: &mut Host, id: RoundId, now: u64, compaction_depth: u8) {
         host.voice_stop_checkpoint(now);
         return;
     }
+    turn.set_evidence(evidence_us, evidence_deadline_us);
     let stream = match host.kernel_mut().open_stream(turn, now) {
         Ok(stream) => stream,
         Err(turn) => {
@@ -909,6 +923,7 @@ fn start_at(host: &mut Host, id: RoundId, now: u64, compaction_depth: u8) {
         refused: BTreeSet::new(),
         refusals: Vec::new(),
         actions: 0,
+        stale_actions: 0,
         timeline,
         usage: None,
         // Start at the sequence captured when this round began, before its
@@ -1241,6 +1256,7 @@ fn report_undispatched_rejections(host: &Host, round: &mut ModelRound, now: u64)
         let Some(status) = host.kernel().status(round.stream, call.id) else {
             continue;
         };
+        let stale = status == crate::tools::Status::Stale;
         let reason: String = match status {
             crate::tools::Status::Denied => "denied before dispatch: permission was withdrawn or the call was fenced".to_owned(),
             crate::tools::Status::Skipped => "skipped before dispatch: a dependency did not succeed".to_owned(),
@@ -1261,6 +1277,9 @@ fn report_undispatched_rejections(host: &Host, round: &mut ModelRound, now: u64)
             json!({"effect_id": effect_id, "op": call.op, "reason": reason}),
         );
         round.settled_effects.insert(effect_id);
+        if stale {
+            round.stale_actions = round.stale_actions.saturating_add(1);
+        }
     }
 }
 
@@ -1791,7 +1810,18 @@ fn commit(host: &mut Host, round: &mut ModelRound, now: u64) {
     } else {
         Decision::Silent
     };
-    let mut timeline_event = timeline_json(&round.timeline, turn.profile());
+    let accounting = host
+        .round(round.id)
+        .map(|state| TimelineAccounting {
+            fired_us: state.fired_us,
+            opportunity_us: state.opportunity_us,
+            evidence_us: state.evidence_us,
+            evidence_deadline_us: state.evidence_deadline_us,
+            action_deadline_us: state.action_deadline_us(),
+            stale_actions: u64::from(round.stale_actions),
+        })
+        .unwrap_or_default();
+    let mut timeline_event = timeline_json(&round.timeline, turn.profile(), &accounting);
     let network_us = round.cancel.direct_connection().map(|(duration, tls)| {
         let trips = if tls { host.latency.config().handshake_round_trips.get() } else { 1 };
         let estimate = duration.div_ceil(u64::from(trips));
@@ -1936,8 +1966,24 @@ fn cache_hit_tokens(usage: Option<&Value>) -> Option<u64> {
         .or_else(|| usage["cached_tokens"].as_u64())
 }
 
-/// The stages this executor observed, for the panel and for tests.
-fn timeline_json(timeline: &crate::timing::RoundTimeline, profile: crate::inference::Profile) -> Value {
+#[derive(Debug, Clone, Copy, Default)]
+pub(super) struct TimelineAccounting {
+    pub fired_us: u64,
+    pub opportunity_us: u64,
+    pub evidence_us: Option<u64>,
+    pub evidence_deadline_us: Option<u64>,
+    pub action_deadline_us: Option<u64>,
+    pub stale_actions: u64,
+}
+
+/// The stages this executor observed, for the panel and for tests. The older
+/// `ttfa_us` and `ttfa_overrun_us` remain the provider-stage (sent→action)
+/// compatibility fields; the contract opportunity metric is additive.
+fn timeline_json(
+    timeline: &crate::timing::RoundTimeline,
+    profile: crate::inference::Profile,
+    accounting: &TimelineAccounting,
+) -> Value {
     let mut event = json!({
         "capture_start_us": timeline.capture_start_us,
         "capture_end_us": timeline.capture_end_us,
@@ -1951,7 +1997,28 @@ fn timeline_json(timeline: &crate::timing::RoundTimeline, profile: crate::infere
         "commit_end_us": timeline.commit_end_us,
         "receipt_us": timeline.receipt_us,
         "round_end_us": timeline.round_end_us,
+        "opportunity_us": accounting.opportunity_us,
+        "admission_wait_us": accounting.fired_us.saturating_sub(accounting.opportunity_us),
+        "evidence_us": accounting.evidence_us,
+        "evidence_deadline_us": accounting.evidence_deadline_us,
+        "action_deadline_us": accounting.action_deadline_us,
+        "stale_actions": accounting.stale_actions,
     });
+    if let Some(elapsed) = timeline.sent_us
+        .and_then(|sent| sent.checked_sub(accounting.fired_us))
+    {
+        event["assemble_us"] = json!(elapsed);
+    }
+    if let Some(elapsed) = timeline
+        .first_action_us
+        .and_then(|action| action.checked_sub(accounting.opportunity_us))
+    {
+        event["opportunity_ttfa_us"] = json!(elapsed);
+        if let Some(target) = profile.target_ms {
+            let target_us = u64::from(target.get()) * 1_000;
+            event["opportunity_overrun_us"] = json!(elapsed.saturating_sub(target_us));
+        }
+    }
     if let Some(target) = profile.target_ms {
         let target_us = u64::from(target.get()) * 1_000;
         event["target_ttfa_ms"] = json!(target);

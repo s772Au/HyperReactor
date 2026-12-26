@@ -58,11 +58,43 @@ use round::{Phase, RoundId, RoundKind, RoundOriginHint, RoundState, RoundTable};
 use scene::SceneState;
 use serde_json::{Value, json};
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
 use std::sync::{
     Arc, Mutex, PoisonError,
     atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
 };
 use std::time::{Duration, Instant};
+
+
+/// Bounded identity of a used frame URL for host-local evidence provenance.
+/// The map is trusted in-process metadata (never model supplied); collisions
+/// are 64-bit SipHash + length and only ever fail closed by using an older age.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct ImageEvidenceKey {
+    pub(crate) hash: u64,
+    pub(crate) len: usize,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ImageEvidenceStamp {
+    pub(crate) captured_us: u64,
+    pub(crate) deadline_us: Option<u64>,
+}
+
+/// A used image this assembly read, to remember in the Host's evidence index.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct UsedImageEvidence {
+    pub(crate) key: ImageEvidenceKey,
+    pub(crate) captured_us: u64,
+    pub(crate) deadline_us: Option<u64>,
+}
+
+pub(crate) fn image_evidence_key(url: &str) -> ImageEvidenceKey {
+    let mut hasher = DefaultHasher::new();
+    url.hash(&mut hasher);
+    ImageEvidenceKey { hash: hasher.finish(), len: url.len() }
+}
 
 /// Monotonic microseconds for `Host::run`. A step never reads it: `step` takes
 /// the time it is given (ARCHITECTURE I5).
@@ -872,6 +904,11 @@ pub struct Host {
     /// Trusted embedding staging bound to one Trigger incarnation and its
     /// current configuration version. Key = (kernel, slot, generation, version).
     staged: HashMap<(Handle, u64), assembly::PreparedInputs>,
+    /// Host-only evidence provenance of image URLs actually used by an
+    /// assembled request. Committed history keeps the URL; the index restores
+    /// its original captured_us/deadline so a later round using that history
+    /// frame cannot treat it as freshly observed. The oldest stamp wins.
+    image_evidence: HashMap<ImageEvidenceKey, ImageEvidenceStamp>,
     /// Bounded latest Program output, by `program:<id>.<function>` source.
     program_output: HashMap<String, ProgramOutput>,
     /// The timer deadline every live instance was due at when the scheduler
@@ -1258,6 +1295,7 @@ impl Host {
             prepared: assembly::PreparedInputs::new(),
             suffix_cache: assembly::CommitSuffixCache::default(),
             staged: HashMap::new(),
+            image_evidence: HashMap::new(),
             program_output: HashMap::new(),
             due: HashMap::new(),
             image_url_calls: AtomicUsize::new(0),
@@ -1684,6 +1722,38 @@ impl Host {
 
     pub fn estop_reason(&self) -> Option<&str> {
         self.estopped.as_deref()
+    }
+
+    /// The host-local provenance of an image URL that a previous round
+    /// actually used (suffix or committed history). Committed history carries
+    /// only the URL, so this index restores the original captured timestamp
+    /// and hard evidence deadline for the later round that reads it again.
+    pub(super) fn image_evidence(&self, url: &str) -> Option<ImageEvidenceStamp> {
+        self.image_evidence.get(&image_evidence_key(url)).copied()
+    }
+
+    /// Remember the oldest observed provenance for an image URL used by this
+    /// assembly. Reusing the same URL with a later capture never makes an
+    /// older history frame look fresh; equal captures keep the stricter deadline.
+    pub(super) fn remember_image_evidence(&mut self, used: impl IntoIterator<Item = UsedImageEvidence>) {
+        for stamp in used {
+            match self.image_evidence.entry(stamp.key) {
+                std::collections::hash_map::Entry::Vacant(slot) => {
+                    slot.insert(ImageEvidenceStamp { captured_us: stamp.captured_us, deadline_us: stamp.deadline_us });
+                }
+                std::collections::hash_map::Entry::Occupied(mut slot) => {
+                    let current = slot.get_mut();
+                    if stamp.captured_us < current.captured_us {
+                        *current = ImageEvidenceStamp { captured_us: stamp.captured_us, deadline_us: stamp.deadline_us };
+                    } else if stamp.captured_us == current.captured_us {
+                        current.deadline_us = match (current.deadline_us, stamp.deadline_us) {
+                            (Some(a), Some(b)) => Some(a.min(b)),
+                            (a, b) => a.or(b),
+                        };
+                    }
+                }
+            }
+        }
     }
 
     /// Whether a model transport is configured. Every admission closure the
@@ -4521,6 +4591,7 @@ impl Host {
                     |_handle| model,
                 )
             {
+                self.drain_tick_events();
                 for turn in turns {
                     if self.voice_stop_checkpoint(now) || self.estopped.is_some() {
                         self.deferred.clear();
@@ -4922,6 +4993,16 @@ impl Host {
                     return false;
                 }
                 if slot.active as u32 >= config.effective_max_inflight() {
+                    return false;
+                }
+                // follow=true is a dependency contract: a periodic Trigger
+                // waits for its leader (skip/coalesce/catch-up accounts for
+                // the tick) instead of starting a same-base sibling.
+                if config.target.kind == TargetKind::Llm
+                    && config.context.follow
+                    && config.source.kind == crate::contract::config::SourceKind::Periodic
+                    && slot.active > 0
+                {
                     return false;
                 }
                 if kernel.target_of(config).is_none() {
@@ -6388,10 +6469,29 @@ impl Host {
         }
     }
 
+    /// Map the kernel's additive tick-ledger observations to the event bus.
+    fn drain_tick_events(&mut self) {
+        for tick in self.harness.kernel_mut().take_tick_events() {
+            let data = tick.to_json();
+            self.bus.emit(
+                tick.at_us,
+                EventKind::Other("trigger.tick".to_owned()),
+                Some(tick.trigger),
+                None,
+                data,
+            );
+        }
+    }
+
     pub(crate) fn dispatch_turn(&mut self, turn: Turn, deadline: Option<u64>, now: u64) -> RoundId {
         macro_host::refresh_all(self, now);
         let source = turn.source();
         let target = turn.target();
+        let opportunity_us = turn.opportunity_us();
+        let fired_tick = !turn.is_grace()
+            && turn
+                .config()
+                .is_some_and(|config| config.source.kind == crate::contract::config::SourceKind::Periodic);
         // A tool Trigger is reachable only through a call. A signal carries no
         // reply channel — T03e gives a signal its payload and its sender, so
         // the sender alone no longer tells a signal from a call — and the round
@@ -6410,6 +6510,22 @@ impl Host {
             json!({"next_due_us": next_due}),
         );
         let id = self.begin_round(turn, now);
+        if fired_tick {
+            self.bus.emit(
+                now,
+                EventKind::Other("trigger.tick".to_owned()),
+                Some(source),
+                Some(id.get()),
+                json!({
+                    "opportunity_us": opportunity_us,
+                    "due_us": opportunity_us,
+                    "outcome": "fired",
+                    "reason": null,
+                    "merged_into": null,
+                    "admission_wait_us": now.saturating_sub(opportunity_us),
+                }),
+            );
+        }
         if let Some(voice) = self.pending_voice_payload.take()
             && let Some(state) = self.rounds.get_mut(id)
         {
@@ -7004,11 +7120,7 @@ fn single_round(slot: &crate::Slot) -> bool {
 /// The instant at which a round's freshness budget runs out. After it the
 /// next step is productive: the effect is settled as stale.
 fn round_deadline(round: &RoundState) -> Option<u64> {
-    round
-        .config
-        .as_ref()
-        .and_then(|config| config.validity.max_age_ms)
-        .map(|ms| round.fired_us.saturating_add(ms.saturating_mul(1_000)))
+    round.action_deadline_us()
 }
 
 /// The configuration of a signal-sourced tool Trigger.

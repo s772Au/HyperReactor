@@ -494,6 +494,9 @@ impl Kernel {
                 rejected
             }
         };
+        if started.is_none() && rejected == Status::Stale {
+            self.tools.stale_effects = self.tools.stale_effects.saturating_add(1);
+        }
         if started.is_none() && rejected == Status::ConditionFailed {
             let detail = refusal.unwrap_or_else(|| {
                 format!(
