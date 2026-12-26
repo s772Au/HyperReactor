@@ -30,7 +30,7 @@ use std::collections::HashMap;
 use std::fs::File;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, mpsc::{self, RecvTimeoutError}};
 use std::time::{Duration, Instant};
 
 const SCHEMA: &str = "hyperreactor.kernel.voice-query/1";
@@ -40,11 +40,13 @@ const EXIT_FORMAL_FAILURE: i32 = 4;
 const MAX_ERROR_TEXT: usize = 384;
 const MAX_QUERIES: usize = 8;
 const SETTLE_TIMEOUT: Duration = Duration::from_secs(5);
+const DEFAULT_STDIN_TIMEOUT_MS: u64 = 30_000;
+const MAX_STDIN_TIMEOUT_MS: u64 = 600_000;
 /// Read at most one byte past the gate's hard limit. The file therefore can
 /// never be loaded into unbounded memory: files over the limit stop here and
 /// are refused before any Host or request exists.
 const TRANSCRIPT_FILE_READ_CAP: usize = MAX_UTTERANCE_BYTES_HARD + 1;
-const USAGE: &str = "usage: hr-host voice-query --config <host.json> (--transcript <text> | --transcript-file <path|->) --utterance-id <ID> [(--transcript <text> | --transcript-file <path|->) --utterance-id <ID> ...] [--confidence <0..1>]";
+const USAGE: &str = "usage: hr-host voice-query --config <host.json> (--transcript <text> | --transcript-file <path|->) --utterance-id <ID> [(--transcript <text> | --transcript-file <path|->) --utterance-id <ID> ...] [--confidence <0..1>] [--stdin-timeout-ms <1..=600000>]";
 
 #[derive(Debug)]
 enum TranscriptInput {
@@ -59,6 +61,7 @@ struct Options {
     config: PathBuf,
     queries: Vec<(u64, TranscriptInput)>,
     confidence: Option<f64>,
+    stdin_timeout_ms: u64,
 }
 #[derive(Debug)]
 struct Failure {
@@ -85,12 +88,13 @@ fn parse(args: &[String]) -> Result<Option<Options>, String> {
     let mut sources: Vec<TranscriptInput> = Vec::new();
     let mut utterance_ids: Vec<u64> = Vec::new();
     let mut confidence: Option<f64> = None;
+    let mut stdin_timeout_ms: Option<u64> = None;
     let mut i = 0usize;
     while i < args.len() {
         let flag = args[i].as_str();
         match flag {
             "--help" | "-h" => return Ok(None),
-            "--config" | "--transcript" | "--transcript-file" | "--utterance-id" | "--confidence" => {
+            "--config" | "--transcript" | "--transcript-file" | "--utterance-id" | "--confidence" | "--stdin-timeout-ms" => {
                 i += 1;
                 let value = args.get(i).ok_or_else(|| format!("{flag} needs a value"))?;
                 match flag {
@@ -117,6 +121,14 @@ fn parse(args: &[String]) -> Result<Option<Options>, String> {
                         if confidence.is_some() { return Err("--confidence may be given once".to_owned()); }
                         confidence = Some(value.parse::<f64>().map_err(|_| format!("`{value}` is not a confidence number"))?);
                     }
+                    "--stdin-timeout-ms" => {
+                        if stdin_timeout_ms.is_some() { return Err("--stdin-timeout-ms may be given once".to_owned()); }
+                        let parsed = value.parse::<u64>().map_err(|_| format!("--stdin-timeout-ms must be an integer in 1..={MAX_STDIN_TIMEOUT_MS} milliseconds"))?;
+                        if !(1..=MAX_STDIN_TIMEOUT_MS).contains(&parsed) {
+                            return Err(format!("--stdin-timeout-ms must be in 1..={MAX_STDIN_TIMEOUT_MS} milliseconds"));
+                        }
+                        stdin_timeout_ms = Some(parsed);
+                    }
                     _ => unreachable!(),
                 }
             }
@@ -134,10 +146,14 @@ fn parse(args: &[String]) -> Result<Option<Options>, String> {
     if sources.len() > MAX_QUERIES {
         return Err(format!("at most {MAX_QUERIES} ordered utterance pairs are accepted in one offline session"));
     }
+    if stdin_timeout_ms.is_some() && !sources.iter().any(|source| matches!(source, TranscriptInput::Stdin)) {
+        return Err("--stdin-timeout-ms is only valid together with a literal --transcript-file - stdin source".to_owned());
+    }
     Ok(Some(Options {
         config,
         queries: sources.into_iter().zip(utterance_ids).map(|(source, id)| (id, source)).collect(),
         confidence,
+        stdin_timeout_ms: stdin_timeout_ms.unwrap_or(DEFAULT_STDIN_TIMEOUT_MS),
     }))
 }
 
@@ -186,17 +202,58 @@ fn read_transcript_file(path: &Path) -> Result<String, Failure> {
 /// Read at most `MAX_UTTERANCE_BYTES_HARD + 1` bytes from stdin behind its
 /// lock, with no metadata lookup or size-based preallocation. The pipe/buffer
 /// is single-shot operator input; anything past the cap is deliberately left
-/// unread so an oversized producer cannot force unbounded memory or block the
-/// CLI before the typed refusal. Errors are static, path-free and raw-free.
-fn read_transcript_stdin() -> Result<String, Failure> {
+/// unread so an oversized producer cannot force unbounded memory before the
+/// typed refusal. Errors are static, path-free and raw-free.
+///
+/// A bounded reader worker owns the blocking stdin lock/read and sends its
+/// result over a bounded `sync_channel(1)`. The calling thread waits with
+/// `recv_timeout` for the configured wall-clock budget. On timeout it returns
+/// `transcript_stdin_timeout` without joining/cancelling the worker: dropping
+/// the handle detaches that OS-blocked read, which ends only when this CLI
+/// process exits. This is not cooperative cancellation/unlocking and provides
+/// no daemon/embedding cleanup or hard real-time guarantee.
+fn read_transcript_stdin(timeout_ms: u64) -> Result<String, Failure> {
     const READ_FAILED: &str = "transcript stdin cannot be read; content is not echoed";
-    let stdin = std::io::stdin();
-    let locked = stdin.lock();
-    let mut bytes = Vec::new();
-    let mut bounded = locked.take(TRANSCRIPT_FILE_READ_CAP as u64);
-    if bounded.read_to_end(&mut bytes).is_err() {
-        return Err(Failure::new("transcript_file_read_failed", READ_FAILED));
-    }
+    const WORKER_FAILED: &str = "transcript stdin reader could not start or ended without a result; content is not echoed";
+    let (tx, rx) = mpsc::sync_channel::<Result<Vec<u8>, ()>>(1);
+    let worker = match std::thread::Builder::new()
+        .name("hr-host-stdin-reader".to_owned())
+        .spawn(move || {
+            let stdin = std::io::stdin();
+            let locked = stdin.lock();
+            let mut bytes = Vec::new();
+            let mut bounded = locked.take(TRANSCRIPT_FILE_READ_CAP as u64);
+            let result = bounded.read_to_end(&mut bytes).map(|_| bytes).map_err(|_| ());
+            // A timed-out CLI drops rx; this send then returns and the worker ends.
+            let _ = tx.send(result);
+        })
+    {
+        Ok(worker) => worker,
+        Err(_) => return Err(Failure::new("transcript_file_read_failed", WORKER_FAILED)),
+    };
+    let bytes = match rx.recv_timeout(Duration::from_millis(timeout_ms)) {
+        Ok(Ok(bytes)) => {
+            let _ = worker.join();
+            bytes
+        }
+        Ok(Err(())) => {
+            let _ = worker.join();
+            return Err(Failure::new("transcript_file_read_failed", READ_FAILED));
+        }
+        Err(RecvTimeoutError::Disconnected) => {
+            let _ = worker.join();
+            return Err(Failure::new("transcript_file_read_failed", WORKER_FAILED));
+        }
+        Err(RecvTimeoutError::Timeout) => {
+            // Do not join: the worker may still be blocked in the OS stdin read.
+            // hr-host's main returns this exit code, so the CLI process exits and
+            // the OS terminates the detached worker. No cooperative cancel/unlock.
+            return Err(Failure::new(
+                "transcript_stdin_timeout",
+                format!("stdin read did not finish within {timeout_ms} ms waiting for EOF or the {TRANSCRIPT_FILE_READ_CAP}-byte cap; no Host was constructed and no request was sent; the blocked stdin helper is not cooperatively cancelled and ends only when the CLI process exits"),
+            ));
+        }
+    };
     if bytes.len() > MAX_UTTERANCE_BYTES_HARD {
         return Err(Failure::new(
             "transcript_too_large",
@@ -372,7 +429,7 @@ pub fn run(args: &[String]) -> i32 {
                 Ok(text) => text,
                 Err(failure) => return emit_failure(&mut out, &failure, options.queries.len(), 0, 0),
             },
-            TranscriptInput::Stdin => match read_transcript_stdin() {
+            TranscriptInput::Stdin => match read_transcript_stdin(options.stdin_timeout_ms) {
                 Ok(text) => text,
                 Err(failure) => return emit_failure(&mut out, &failure, options.queries.len(), 0, 0),
             },
