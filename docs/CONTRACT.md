@@ -56,7 +56,7 @@
 | `inference.effort` | enum(none\|low\|medium\|high\|xhigh\|max) | `"none"`（现有 Profile 默认 none（DESIGN.md:103）） | hot | none | read, write；别名 effort | 思考强度 | 仅模型目标；非模型目标必须保持默认 | 用户原话 U018 L692 |
 | `inference.protocol` | enum(functions\|compact\|symbols) | `"functions"`（现有 Profile 默认 functions（DESIGN.md:103）） | immutable | none | read | 输出协议；与绑定的不可变前缀、配方、菜单和解析器同源，`set` 拒绝并保持原实例不变；换协议需 `copy`/`new` 等相容替换绑定到协议匹配的前缀 | 仅模型目标；非模型目标必须保持默认；已绑定实例不可原位改协议（immutable） | 用户原话 U040 L2855 |
 | `inference.max_output` | uint | `null`（null 表示供应端默认） | hot | none | read, write | 单轮最大输出 Token | 仅模型目标；给出时 ≥ 1 | 实现需要：ARCHITECTURE.md §3 与 §8 的 ModelRequest.max_output；原始材料未规定 |
-| `inference.target_ttfa_ms` | uint | `null`（不设时延目标） | hot | none | read, write | 目标 TTFA（毫秒），参考值 | 仅模型目标；给出时 ≥ 1 | 助手提议 A033 L832 |
+| `inference.target_ttfa_ms` | uint | `null`（不设时延目标） | hot | none | read, write | 目标 TTFA（毫秒），软调度目标：优先按 opportunity→首次被接受动作计量；不取消合法动作、不放宽 validity/权限/准入 | 仅模型目标；给出时 ≥ 1 | 助手提议 A033 L832 |
 | `inference.tool_search` | enum(off\|on) | `"off"`（Ring 2 默认不配置，Ring 1 默认关闭（DESIGN.md:359–360）） | hot | none | read, write | 是否允许供应端的工具搜索（设计默认值，不是执行限制） | 仅模型目标；on 要求 protocol=functions 且 input.tools.core=true | 用户原话 U042 L3096 |
 | `context.anchor` | name | `"base"`（实现需要：宿主创建的根 Trigger 也用 base 指向根检查点） | hot | none | read, write；别名 ctx | 不可变前缀的引用：本轮起点、本轮提交后、指定 Trigger 的当前前缀或显式节点 | `base`、`self`、`T<正整数>[.<正整数>]`、`C<数字>` 或 `node:<非空>`；至多 128 字节 | 用户原话 U058 L4109 |
 | `context.follow` | bool | `true` | hot | none | read, write；别名 ctx | 后续轮沿最近提交的分支推进（真）或从同一初始前缀分叉（假） | 布尔值 | 实现需要：沿用浏览器宿主 Route.follow（kernel/src/browser.rs:52）；原始材料未规定（scout-thread-trigger §1.6） |
@@ -107,7 +107,7 @@
 | `output.lifecycle` | name[] | `[]`（空表示未声明（不限制）） | hot | none | read, write | 本轮允许输出的生命周期动词 | 空表示未声明；至多 64 个；每个动词至多 128 字节；取值 fire \| renew \| pause \| resume \| stop \| delete \| copy \| new，不重复 | 助手提议 A087 L2848 |
 | `output.free_text` | bool | `true`（实现需要：现有解析不拒绝自由文本） | hot | none | read, write | 是否允许协议之外的自然语言文本 | 布尔值 | 助手提议 A087 L2848 |
 | `output.max_actions` | uint | `128`（内核每轮动作上限 128（kernel/src/tools.rs:13）） | hot | none | read, write | 单轮最多派发的动作数 | ≥ 1 | 实现需要：沿用内核每轮动作上限 128（kernel/src/tools.rs:13）；原始材料未规定 |
-| `validity.max_age_ms` | uint | `null`（未声明即全部保留（A099 L3305）） | drain | none | read, write；别名 fresh | 从触发时刻算起，动作允许启动的最大年龄 | 给出时 ≥ 1 | 用户原话 U046 L3186 |
+| `validity.max_age_ms` | uint | `null`（未声明即全部保留（A099 L3305）） | drain | none | read, write；别名 fresh | 硬截止 `action_start <= anchor + max_age_ms`；`anchor=min(opportunity_us, 本轮实际使用观测的最早时间戳)`。periodic 的 opportunity 是计划 due，事件轮是到达时刻；无观测用 opportunity。准入/装配/排队时间都消耗它，不能借 target 续命 | 给出时 ≥ 1 | 用户原话 U046 L3186 |
 | `validity.skip_after_newer_success` | bool | `false` | drain | none | read, write；别名 fresh | 更新轮成功操作冲突资源后跳过旧动作 | 布尔值 | 助手提议 A099 L3305 |
 | `validity.guards[*].kind` | enum(builtin\|program) | `"builtin"` | drain | none | read, write；别名 fresh | 最终验证的类型 | 取值 builtin \| program；guards 至多 16 个 | 用户原话 U048 L3312 |
 | `validity.guards[*].entry` | name | `"*"`（实现需要：默认绑定全部入口） | drain | none | read, write；别名 fresh | 最终验证绑定的动作入口 | `*`（全部入口）或内核动作入口名，如 click、move、speak；至多 128 字节 | 实现需要：内核 set_guard(h, method, …) 按动作入口绑定（kernel/src/tools/guarded.rs:44），契约需要指明入口 |

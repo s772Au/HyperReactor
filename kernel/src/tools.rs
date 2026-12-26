@@ -427,6 +427,8 @@ struct Held {
 #[derive(Default)]
 pub(crate) struct Tools {
     receipts: std::collections::VecDeque<Receipt>,
+    /// Calls whose waiting dispatch was refused Stale by the deadline gate.
+    stale_effects: u64,
     receipt_limit: usize,
     rounds: Vec<Round>,
     busy: Vec<Held>,
@@ -610,6 +612,20 @@ impl Kernel {
         let rank = turn
             .config()
             .map_or(128, |c| 129 - i16::from(c.schedule.priority));
+        // Validity is a hard budget from the opportunity/evidence anchor, not
+        // from the later admission instant. The earliest evidence deadline is
+        // a second, independent hard gate.
+        let anchor = turn
+            .evidence_us()
+            .map_or(turn.opportunity_us(), |evidence| evidence.min(turn.opportunity_us()));
+        let validity_deadline = self.slots[turn.source.slot]
+            .freshness
+            .max_age_us
+            .map(|age| anchor.saturating_add(age.get()));
+        let deadline = match (validity_deadline, turn.evidence_deadline_us()) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
         self.tools.rounds.push(Round {
             any: None,
             lease: None,
@@ -617,10 +633,7 @@ impl Kernel {
             visual: None,
             guard_authority: None,
             origin: turn.sequence,
-            deadline: self.slots[turn.source.slot]
-                .freshness
-                .max_age_us
-                .map(|age| turn.fired_us.saturating_add(age.get())),
+            deadline,
             stream,
             turn,
             taken: None,
@@ -665,6 +678,9 @@ impl Kernel {
         self.sequence = sequence;
         let effect = Turn {
             fired_us: owner.fired_us,
+            opportunity_us: owner.opportunity_us,
+            evidence_us: owner.evidence_us,
+            evidence_deadline_us: owner.evidence_deadline_us,
             recipe: None,
             renew_requested: false,
             collected: false,
@@ -709,6 +725,9 @@ impl Kernel {
         self.sequence = sequence;
         let effect = Turn {
             fired_us: owner.fired_us,
+            opportunity_us: owner.opportunity_us,
+            evidence_us: owner.evidence_us,
+            evidence_deadline_us: owner.evidence_deadline_us,
             recipe: None,
             renew_requested: false,
             collected: false,
@@ -963,7 +982,7 @@ impl Kernel {
         {
             return Err(Error::Unknown);
         }
-        let turn = self.start(source, false, now).ok_or(Error::Unknown)?;
+        let turn = self.start(source, false, now, now).ok_or(Error::Unknown)?;
         let s = self.open_stream(turn, now).expect("same kernel");
         self.submit_local(s, action, Vec::new(), now);
         Ok(s)
@@ -1325,6 +1344,7 @@ impl Kernel {
             rounds,
             busy,
             promote_seq,
+            stale_effects,
             ..
         } = &mut self.tools;
         let mut withheld = false;
@@ -1444,6 +1464,9 @@ impl Kernel {
                 None => true,
             };
             if reached {
+                if state == Status::Stale {
+                    *stale_effects = stale_effects.saturating_add(1);
+                }
                 let r = &mut rounds[ri];
                 r.calls[ci].state = state;
                 r.failed |= 1u128 << ci;
@@ -1533,6 +1556,11 @@ impl Kernel {
                         .iter()
                         .any(|other| other.claim == held.claim && other.priority < held.priority)
             })
+    }
+
+    /// Total calls refused Stale before a device dispatch.
+    pub fn stale_effects(&self) -> u64 {
+        self.tools.stale_effects
     }
 
     /// Deadline applies to starting a physical effect, never to its cleanup.

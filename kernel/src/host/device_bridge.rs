@@ -1849,16 +1849,17 @@ fn refuse(state: &mut SubmitState<'_>, refusal: Refusal) -> Submission {
 }
 
 /// How long an `act` may wait in the adapter: what is left of the round's
-/// freshness budget, or the host-wide ceiling.
+/// shared validity/evidence deadline, or the host-wide ceiling. The same
+/// anchor and evidence gate feed the kernel's hard Stale check.
 fn ttl_of(
     round: Option<&crate::host::round::RoundState>,
     at: u64,
     config: &DeviceConfig,
 ) -> Option<u64> {
     let left = round.and_then(|r| {
-        let max_age_ms = r.config.as_ref()?.validity.max_age_ms?;
-        let age_ms = at.saturating_sub(r.fired_us) / 1000;
-        max_age_ms.checked_sub(age_ms).filter(|left| *left > 0)
+        r.action_deadline_us()
+            .map(|deadline| deadline.saturating_sub(at).div_ceil(1_000))
+            .filter(|left| *left > 0)
     });
     match (left, config.act_ttl_ms) {
         (Some(a), Some(b)) => Some(a.min(b)),

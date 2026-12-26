@@ -2164,7 +2164,7 @@ mod staged_commit_tests {
         let child_recipe = test_recipe(old.clone());
         let sequence = 42;
         let turn = Turn {
-            fired_us: 0, recipe: Some(Arc::clone(&parent_recipe)), renew_requested: false,
+            fired_us: 0, opportunity_us: 0, evidence_us: None, evidence_deadline_us: None, recipe: Some(Arc::clone(&parent_recipe)), renew_requested: false,
             collected: true, staged: true, macro_sent: false, source: parent,
             ring: Ring::Reactor, sequence, grace: false, target: Target::Llm, depth: 0,
             grant: None, signal: None, cancellation: None,

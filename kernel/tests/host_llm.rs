@@ -2745,7 +2745,18 @@ fn a_catch_up_round_that_owes_rounds_waits_from_its_first_refusal() {
         .find(|event| event.trigger == Some(a))
         .expect("the owed round was refused");
     assert_eq!(first.data["reason"], json!("per-minute quota spent"));
-    assert_eq!(first.data["waited_us"], json!(0), "the first try has not waited");
+    // Contract migration: an owed tick is no longer a timeless backlog item.
+    // The first owed opportunity is the original tick due at 121.010s; its
+    // first refusal at the current instant reports the whole opportunity wait.
+    let first_owed_opportunity = 121_010_000u64;
+    assert_eq!(
+        first.data["waited_us"],
+        json!(first.at_us - first_owed_opportunity),
+        "the owed tick's wait is measured from its original opportunity"
+    );
+    assert!(first.data["waited_us"].as_u64().unwrap() > 0);
+    let ledger = fixture.host.kernel().tick_ledger(a).expect("ledger");
+    assert_eq!(ledger.owed_pending, 4, "four bounded owed ticks remain behind the refused first one");
     // The real refund of the earliest normal start is one minute after
     // 481.010 s; the old half-slot fallback (+30 s) must not retry it.
     let refund = 481_010_000 + 60_000_000;
@@ -4447,9 +4458,11 @@ fn ten_hz_blocked_for_350_ms_applies_each_missed_policy_at_the_host() {
     // W1.6: a 10 Hz Periodic model Trigger (high quota so only its own policy
     // is at work). Its first round starts at due and renews and ends. The
     // host then jumps 350 ms without a step, so the slots at +100/+200/+300
-    // are missed. Each policy starts a bounded, exact number of rounds:
-    // Skip keeps phase and starts one; Coalesce starts one and rephases from
-    // now; CatchUp(max_catch_up=2) starts two and drops the third.
+    // are missed. The one follow=true leader starts and the rest of the host
+    // lag is accounted by the policy: Skip keeps phase and drops two visibly;
+    // Coalesce rephases from now and records two coalesced; CatchUp(max_catch_up=2)
+    // queues two bounded owed opportunities (with their original dues) behind
+    // the active leader rather than starting same-base siblings in one pass.
     for (policy, max_catch_up) in [
         (Missed::Skip, None),
         (Missed::Coalesce, None),
@@ -4492,11 +4505,13 @@ fn ten_hz_blocked_for_350_ms_applies_each_missed_policy_at_the_host() {
             .map(|event| event.at_us)
             .collect();
         let resumed = starts.iter().filter(|at| **at == stall_at).count();
-        let expected_resumed = if policy == Missed::CatchUp { 2 } else { 1 };
-        let expected_next = if policy == Missed::Coalesce {
-            stall_at + 100_000
-        } else {
-            due + 400_000
+        // follow=true allows only one leader; CatchUp keeps its debt pending.
+        let expected_resumed = 1;
+        let expected_next = match policy {
+            Missed::Coalesce => stall_at + 100_000,
+            // The first owed tick keeps the original due it missed (+200ms).
+            Missed::CatchUp => due + 200_000,
+            Missed::Skip => due + 400_000,
         };
         assert_eq!(
             resumed, expected_resumed,
@@ -4530,12 +4545,42 @@ fn ten_hz_blocked_for_350_ms_applies_each_missed_policy_at_the_host() {
             (1 + expected_resumed as u64, 0),
             "{policy:?}: every started round is charged once; the global admission never refused"
         );
+        let ledger = fixture.host.kernel().tick_ledger(handle).expect("ledger");
+        let (coalesced, skipped, owed) = match policy {
+            Missed::Skip => (0, 2, 0),
+            Missed::Coalesce => (2, 0, 0),
+            Missed::CatchUp => (0, 0, 2),
+        };
+        assert_eq!(
+            (ledger.opportunities, ledger.fires, ledger.ticks_coalesced, ledger.ticks_skipped, ledger.owed_pending),
+            (4, 2, coalesced, skipped, owed),
+            "{policy:?}: every missed 10Hz tick is accounted exactly once: {ledger:?}"
+        );
         assert!(
             fixture.events(&EventKind::AdmissionWait).is_empty()
                 && fixture.events(&EventKind::AdmissionDenied).is_empty(),
             "{policy:?}: the backlog policy is not a global admission refusal"
         );
-        cancel_all_manual_rounds(&mut fixture);
+        if policy == Missed::CatchUp {
+            // Clear the two bounded owed rounds one at a time: they are
+            // intentionally still pending behind the active leader.
+            for _ in 0..8 {
+                let ids: Vec<_> = fixture.host.llm_rounds().iter().map(|round| round.id).collect();
+                for id in ids {
+                    llm::cancel_round(&mut fixture.host, id, "done", fixture.now);
+                }
+                fixture.host.step(fixture.now);
+                if fixture.host.rounds().is_empty()
+                    && fixture.host.llm_rounds().is_empty()
+                    && fixture.host.kernel().tick_ledger(handle).unwrap().owed_pending == 0
+                {
+                    break;
+                }
+            }
+            assert_eq!(fixture.host.kernel().tick_ledger(handle).unwrap().owed_pending, 0);
+        } else {
+            cancel_all_manual_rounds(&mut fixture);
+        }
     }
 }
 
@@ -4565,6 +4610,9 @@ fn max_inflight_caps_emission_without_becoming_global_admission() {
     let due = first_ms * 1_000;
     let mut trigger = periodic_test_config(first_ms, 100);
     trigger.schedule.max_inflight = Some(2);
+    // The ceiling is tested with explicit sibling concurrency: follow=true
+    // now waits for one leader and accounts blocked ticks via schedule.missed.
+    trigger.context.follow = false;
     let handle = fixture.register(0, Ring::Reactor, trigger);
     for step in 0..=3u64 {
         let at = due + step * 100_000;
@@ -4610,23 +4658,23 @@ fn max_inflight_caps_emission_without_becoming_global_admission() {
         }
         std::thread::sleep(Duration::from_micros(200));
     }
-    // Both capped rounds ended at +350 ms. The first completion commits and
-    // finishes; the second same-base follow=true overlap must stale-abort at
-    // commit instead of replacing/fusing the first winner.
+    // Both capped sibling rounds ended at +350 ms and both commit: follow=false
+    // is the explicit independent-sampling path, so there is no exact-head
+    // stale-abort between same-base siblings. The skipped ceiling ticks stay
+    // visible in the tick ledger.
     assert_eq!(
         fixture.events(&EventKind::RoundFinished).len(),
-        1,
-        "the first completing capped round finishes committed"
+        2,
+        "both capped sibling rounds finish committed"
     );
-    let stale = fixture.events(&EventKind::RoundAborted);
-    assert_eq!(stale.len(), 1, "the other overlapping round fails closed stale: {stale:?}");
-    let stale_reason = stale[0].data["reason"].as_str().unwrap_or_default();
-    assert!(stale_reason.contains("follow=true base point is not the exact current archive head"), "stale reason: {stale_reason}");
+    assert!(fixture.events(&EventKind::RoundAborted).is_empty(), "follow=false siblings do not stale-abort");
     assert!(fixture.host.llm_rounds().is_empty(), "both capped rounds ended and left no in-flight round");
+    let ledger = fixture.host.kernel().tick_ledger(handle).expect("ledger");
+    assert_eq!((ledger.opportunities, ledger.fires, ledger.ticks_skipped), (4, 2, 2), "ticks +0/+100 fired; +200/+300 were skipped by the ceiling: {ledger:?}");
     assert_eq!(
         fixture.events(&EventKind::RoundStarted).len(),
         2,
-        "no owed rounds start when the ceiling releases"
+        "no extra rounds start when the ceiling releases; the next slot is +400"
     );
     // The next planned slot at +400 ms starts one round normally.
     let next_at = due + 400_000;
@@ -5436,6 +5484,10 @@ fn ten_hz_freshness(skip: bool) -> TriggerConfig {
     config.limits.max_fires = Some(2);
     config.validity.skip_after_newer_success = skip;
     config.validity.max_age_ms = None;
+    // These cases exercise independent 10Hz siblings racing for a resource.
+    // follow=true is now a dependency (one leader); use the explicit sibling
+    // path that the design keeps for high-rate independent sampling.
+    config.context.follow = false;
     config
 }
 
@@ -5579,9 +5631,9 @@ fn w76_ten_hz_newer_success_skips_only_conflicting_old_actions() {
         assert!(older.send(event), "the older stream is still open");
     }
     fixture.host.step(old);
-    // The older round is now stale at commit (its base is not the exact head
-    // advanced by the newer round), so it drains/aborts rather than committing.
-    // Give its fail-closed abort settlement its own pass to reach terminal state.
+    // follow=false keeps the explicit sibling path: the older round commits
+    // as a sibling of the newer one; its expired click is still rejected by
+    // the hard validity gate and never reaches the device.
     for _ in 0..16 {
         fixture.host.step(old);
         if fixture.host.llm_rounds().is_empty() && fixture.host.rounds().is_empty() {
@@ -5592,11 +5644,8 @@ fn w76_ten_hz_newer_success_skips_only_conflicting_old_actions() {
         fixture.host.llm_rounds().is_empty() && fixture.host.rounds().is_empty(),
         "both rounds ended"
     );
-    let stale: Vec<_> = fixture.events(&EventKind::RoundAborted);
-    assert_eq!(stale.len(), 1, "the older follow=true overlap must fail closed stale: {stale:?}");
-    assert_eq!(stale[0].round, Some(1));
-    let stale_reason = stale[0].data["reason"].as_str().unwrap_or_default();
-    assert!(stale_reason.contains("follow=true base point is not the exact current archive head"), "stale reason: {stale_reason}");
+    assert!(fixture.events(&EventKind::RoundAborted).is_empty(), "follow=false siblings commit, never stale-abort");
+    assert_eq!(fixture.events(&EventKind::RoundCommitted).len(), 2, "both sibling outputs commit");
 
     // Per-round evidence: the 10 Hz trigger fired at t0 and t0+10 ms; the
     // newer speak was queued at its fire instant, the older click only at
@@ -5992,4 +6041,734 @@ fn w4_7_pre_registration_legacy_seed_is_inert_at_initial_version() {
             .contains("W47-PRE-REGISTER-INERT"),
         "the legacy pool is inert even at the first live configuration version"
     );
+}
+
+// ---------------------------------------------------------------------------
+// G-Runtime-4: TTFA opportunity/validity/evidence and the tick ledger.
+// ---------------------------------------------------------------------------
+
+fn ten_hz_ttfa_config(first_ms: u64, missed: Missed, max_inflight: u32, follow: bool) -> TriggerConfig {
+    let mut config = periodic_test_config(first_ms, 100);
+    config.schedule.missed = missed;
+    config.schedule.max_inflight = Some(max_inflight);
+    config.context.follow = follow;
+    config.lifecycle.renew_mode = RenewMode::Auto;
+    config.limits.max_fires = Some(100);
+    config
+}
+
+fn tick_events(fixture: &Fixture, trigger: Handle) -> Vec<ObsEvent> {
+    fixture
+        .events(&EventKind::Other("trigger.tick".to_owned()))
+        .into_iter()
+        .filter(|event| event.trigger == Some(trigger))
+        .collect()
+}
+
+#[test]
+fn ttfa_follow_true_ten_hz_serializes_the_leader_and_coalesces_ticks() {
+    let transport = ManualTransport::default();
+    let mut host_config = HostConfig::default();
+    host_config.concurrency.admission = Some(AdmissionConfig {
+        base_rpm: 600,
+        hard_rpm: 600,
+        voice_rpm: 0,
+        concurrency: 8,
+        voice_slots: 0,
+    });
+    let mut fixture = Fixture::manual_with_config(
+        transport.clone(),
+        Arc::new(ManualClock::new(NOW)),
+        host_config,
+    );
+    let t0 = fixture.now + 100_000 - fixture.now % 100_000;
+    let mut config = ten_hz_ttfa_config(t0 / 1_000, Missed::Coalesce, 4, true);
+    config.inference.target_ttfa_ms = Some(300);
+    let handle = fixture.register(0, Ring::Reactor, config);
+
+    fixture.now = t0;
+    fixture.host.step(t0);
+    assert_eq!(transport.streams(), 1, "A starts at tick 0");
+    for tick in 1..=2u64 {
+        fixture.now = t0 + tick * 100_000;
+        fixture.host.step(fixture.now);
+        assert_eq!(transport.streams(), 1, "the single leader excludes a sibling");
+    }
+    let first = transport.sink(0);
+    assert!(first.send(TransportEvent::FunctionArgsDone {
+        call_id: "c1".to_owned(),
+        name: "click".to_owned(),
+        arguments: r#"{"x":1,"y":2}"#.to_owned(),
+    }));
+    assert!(first.send(TransportEvent::Completed { usage: None }));
+    fixture.now = t0 + 300_000;
+    for _ in 0..12 {
+        fixture.host.step(fixture.now);
+        if fixture.events(&EventKind::RoundCommitted).len() >= 1 && transport.streams() >= 2 {
+            break;
+        }
+        std::thread::sleep(Duration::from_micros(200));
+    }
+    assert_eq!(fixture.events(&EventKind::RoundStarted).len(), 2, "A then trailing B at +300ms");
+    assert_eq!(fixture.events(&EventKind::RoundCommitted).len(), 1, "A commits at +300ms");
+    assert!(fixture.events(&EventKind::RoundAborted).is_empty());
+
+    for tick in 4..=5u64 {
+        fixture.now = t0 + tick * 100_000;
+        fixture.host.step(fixture.now);
+    }
+    let ledger = fixture.host.kernel().tick_ledger(handle).expect("ledger");
+    assert_eq!(
+        (ledger.opportunities, ledger.fires, ledger.ticks_coalesced, ledger.ticks_skipped),
+        (6, 2, 3, 0),
+        "ticks 0..500 are exactly fired/coalesced/pending: {ledger:?}"
+    );
+    assert!(ledger.trailing_pending, "tick 500 is the single trailing pending opportunity");
+    let ticks = tick_events(&fixture, handle);
+    assert_eq!(ticks.iter().filter(|e| e.data["outcome"] == json!("fired")).count(), 2, "{ticks:?}");
+    assert_eq!(ticks.iter().filter(|e| e.data["outcome"] == json!("coalesced")).count(), 3, "{ticks:?}");
+    assert!(ticks.iter().all(|e| e.data["outcome"] != json!("skipped")));
+
+    // A's provider-stage legacy field stays sent→action; the contract metric is opportunity→action.
+    let timelines = fixture.events(&EventKind::Other("round.timeline".to_owned()));
+    let a = timelines.iter().find(|e| e.data["opportunity_us"] == json!(t0)).expect("A timeline");
+    assert_eq!(a.data["admission_wait_us"], json!(0));
+    assert_eq!(a.data["opportunity_ttfa_us"], json!(300_000));
+    assert_eq!(a.data["ttfa_overrun_us"], json!(0));
+    assert_eq!(a.data["opportunity_overrun_us"], json!(0));
+    assert_eq!(a.data["target_ttfa_ms"], json!(300));
+    assert!(a.data.get("stale_actions").is_some());
+    assert_eq!(a.data["stale_actions"], json!(0));
+
+    // B commits at +600ms and trailing C uses the latest coalesced tick.
+    let second = transport.sink(1);
+    assert!(second.send(TransportEvent::FunctionArgsDone {
+        call_id: "c2".to_owned(),
+        name: "click".to_owned(),
+        arguments: r#"{"x":2,"y":3}"#.to_owned(),
+    }));
+    assert!(second.send(TransportEvent::Completed { usage: None }));
+    fixture.now = t0 + 600_000;
+    for _ in 0..16 {
+        fixture.host.step(fixture.now);
+        if fixture.events(&EventKind::RoundCommitted).len() >= 2 && transport.streams() >= 3 {
+            break;
+        }
+        std::thread::sleep(Duration::from_micros(200));
+    }
+    assert_eq!(fixture.events(&EventKind::RoundCommitted).len(), 2, "B commits at +600ms");
+    assert!(fixture.events(&EventKind::RoundAborted).is_empty(), "no follow-conflict stale abort");
+    let ledger = fixture.host.kernel().tick_ledger(handle).expect("ledger");
+    assert_eq!(ledger.opportunities, ledger.fires + ledger.ticks_coalesced + ledger.ticks_skipped + u64::from(ledger.owed_pending) + u64::from(ledger.trailing_pending) + u64::from(ledger.current_pending));
+    assert_eq!((ledger.fires, ledger.ticks_coalesced), (3, 4), "A, B and C fired; 100/200/400/500 coalesced: {ledger:?}");
+    assert!(fixture.acts().iter().all(|act| act.op == ActOp::Click));
+    cancel_all_manual_rounds(&mut fixture);
+}
+
+#[test]
+fn ttfa_max_inflight_one_skip_accounts_every_blocked_tick() {
+    let transport = ManualTransport::default();
+    let mut host_config = HostConfig::default();
+    host_config.concurrency.admission = Some(AdmissionConfig {
+        base_rpm: 600,
+        hard_rpm: 600,
+        voice_rpm: 0,
+        concurrency: 8,
+        voice_slots: 0,
+    });
+    let mut fixture = Fixture::manual_with_config(
+        transport.clone(),
+        Arc::new(ManualClock::new(NOW)),
+        host_config,
+    );
+    let t0 = fixture.now + 100_000 - fixture.now % 100_000;
+    let config = ten_hz_ttfa_config(t0 / 1_000, Missed::Skip, 1, false);
+    let handle = fixture.register(0, Ring::Reactor, config);
+    fixture.now = t0;
+    fixture.host.step(t0);
+    for tick in 1..=2u64 {
+        fixture.now = t0 + tick * 100_000;
+        fixture.host.step(fixture.now);
+    }
+    let first = transport.sink(0);
+    assert!(first.send(TransportEvent::FunctionArgsDone {
+        call_id: "c1".to_owned(),
+        name: "click".to_owned(),
+        arguments: r#"{"x":1,"y":2}"#.to_owned(),
+    }));
+    assert!(first.send(TransportEvent::Completed { usage: None }));
+    fixture.now = t0 + 300_000;
+    for _ in 0..12 {
+        fixture.host.step(fixture.now);
+        if fixture.events(&EventKind::RoundCommitted).len() >= 1 {
+            break;
+        }
+        std::thread::sleep(Duration::from_micros(200));
+    }
+    fixture.now = t0 + 400_000;
+    fixture.host.step(fixture.now);
+    fixture.now = t0 + 500_000;
+    fixture.host.step(fixture.now);
+
+    let starts: Vec<u64> = fixture.events(&EventKind::RoundStarted).iter().map(|e| e.at_us).collect();
+    assert_eq!(starts, vec![t0, t0 + 400_000], "max_inflight=1 frees the next 10Hz tick at +400ms");
+    assert_eq!(fixture.events(&EventKind::RoundCommitted).len(), 1);
+    assert!(fixture.events(&EventKind::RoundAborted).is_empty());
+    let ledger = fixture.host.kernel().tick_ledger(handle).expect("ledger");
+    assert_eq!((ledger.opportunities, ledger.fires, ledger.ticks_skipped, ledger.ticks_coalesced), (6, 2, 4, 0), "{ledger:?}");
+    assert_eq!(ledger.opportunities, ledger.fires + ledger.ticks_skipped + ledger.ticks_coalesced + u64::from(ledger.owed_pending) + u64::from(ledger.trailing_pending) + u64::from(ledger.current_pending));
+    let ticks = tick_events(&fixture, handle);
+    let skipped: Vec<_> = ticks.iter().filter(|e| e.data["outcome"] == json!("skipped")).collect();
+    assert_eq!(skipped.len(), 4, "{ticks:?}");
+    assert!(skipped.iter().all(|e| e.data["reason"] == json!("inflight_cap")), "{skipped:?}");
+    cancel_all_manual_rounds(&mut fixture);
+}
+
+#[test]
+fn ttfa_validity_is_anchored_at_opportunity_not_admission() {
+    for (max_age_ms, stale) in [(300u64, true), (500u64, false)] {
+        let transport = ManualTransport::default();
+        let mut host_config = HostConfig::default();
+        host_config.concurrency.admission = Some(AdmissionConfig {
+            base_rpm: 600,
+            hard_rpm: 600,
+            voice_rpm: 0,
+            concurrency: 1,
+            voice_slots: 0,
+        });
+        let mut fixture = Fixture::manual_with_config(
+            transport.clone(),
+            Arc::new(ManualClock::new(NOW)),
+            host_config,
+        );
+        let due = (fixture.now / 1_000 + 10) * 1_000;
+        let mut blocker = model(Protocol::Functions);
+        single_round(&mut blocker);
+        let _blocker = fixture.register(0, Ring::Reactor, blocker);
+        let mut periodic = periodic_test_config(due / 1_000, 100);
+        periodic.schedule.missed = Missed::Skip;
+        periodic.validity.max_age_ms = Some(max_age_ms);
+        periodic.inference.target_ttfa_ms = Some(300);
+        periodic.lifecycle.renew_mode = RenewMode::Auto;
+        periodic.limits.max_fires = Some(100);
+        let handle = fixture.register(1, Ring::Reactor, periodic);
+        assert_eq!(fixture.host.deliver(Event::External, fixture.now), 1);
+        let blocked = transport.sink(0);
+        fixture.now = due;
+        fixture.host.step(due);
+        assert_eq!(transport.streams(), 1, "the blocker holds the only global slot");
+        assert_eq!(fixture.events(&EventKind::AdmissionWait).len(), 1);
+
+        let fire_at = due + 250_000;
+        let _ = blocked.send(TransportEvent::TextDelta("blocker done".to_owned()));
+        let _ = blocked.send(TransportEvent::Completed { usage: None });
+        fixture.now = fire_at;
+        for _ in 0..24 {
+            fixture.host.step(fire_at);
+            if transport.streams() >= 2 {
+                break;
+            }
+            std::thread::sleep(Duration::from_micros(200));
+        }
+        assert_eq!(transport.streams(), 2, "periodic starts when the slot releases at +250ms");
+        let started_events = fixture.events(&EventKind::RoundStarted);
+        let started = started_events.iter().find(|e| e.trigger == Some(handle)).expect("started");
+        assert_eq!(started.at_us, fire_at);
+        assert_eq!(started.data["target"], json!("llm"));
+
+        let action_at = fire_at + 70_000; // opportunity + 320ms
+        let model_sink = transport.sink(1);
+        assert!(model_sink.send(TransportEvent::FunctionArgsDone {
+            call_id: "c1".to_owned(),
+            name: "click".to_owned(),
+            arguments: r#"{"x":1,"y":2}"#.to_owned(),
+        }));
+        assert!(model_sink.send(TransportEvent::Completed { usage: None }));
+        fixture.now = action_at;
+        for _ in 0..40 {
+            fixture.host.step(action_at);
+            if fixture.host.llm_rounds().is_empty() && fixture.events(&EventKind::Other("round.timeline".to_owned())).iter().any(|e| e.trigger == Some(handle)) {
+                break;
+            }
+            std::thread::sleep(Duration::from_micros(200));
+        }
+        let queued = fixture.events(&EventKind::EffectQueued).iter().filter(|e| e.trigger == Some(handle)).count();
+        let dispatched = fixture.events(&EventKind::EffectDispatched).iter().filter(|e| e.trigger == Some(handle)).count();
+        let applied = fixture.events(&EventKind::EffectApplied).iter().filter(|e| e.trigger == Some(handle)).count();
+        let rejected: Vec<_> = fixture.events(&EventKind::EffectRejected).into_iter().filter(|e| e.trigger == Some(handle)).collect();
+        let timeline = fixture.events(&EventKind::Other("round.timeline".to_owned()));
+        let line = timeline.iter().find(|e| e.trigger == Some(handle)).expect("timeline");
+        assert_eq!(queued, 1, "the action was queued before the final gate");
+        assert_eq!(line.data["opportunity_us"], json!(due));
+        assert_eq!(line.data["admission_wait_us"], json!(250_000));
+        assert_eq!(line.data["evidence_us"], serde_json::Value::Null, "text-only round has no evidence anchor");
+        let acts = fixture.acts();
+        if stale {
+            assert_eq!(dispatched, 0, "stale action must not reach the device");
+            assert_eq!(applied, 0);
+            assert_eq!(rejected.len(), 1, "{rejected:?}");
+            assert_eq!(rejected[0].data["reason"], json!("stale before dispatch: the effect missed its freshness window"));
+            assert!(acts.iter().all(|act| act.op != ActOp::Click));
+            assert!(fixture.events(&EventKind::RoundFirstAction).iter().all(|e| e.trigger != Some(handle)));
+            assert_eq!(line.data["stale_actions"], json!(1));
+            assert!(line.data.get("opportunity_ttfa_us").is_none(), "no valid first action means no TTFA sample");
+            assert!(fixture.host.kernel().stale_effects() >= 1);
+        } else {
+            assert_eq!(dispatched, 1, "within the anchored validity budget the action dispatches");
+            assert_eq!(applied, 1);
+            assert!(rejected.is_empty());
+            assert!(acts.iter().any(|act| act.op == ActOp::Click));
+            assert_eq!(line.data["opportunity_ttfa_us"], json!(320_000));
+            assert_eq!(line.data["opportunity_overrun_us"], json!(20_000));
+            assert_eq!(line.data["ttfa_overrun_us"], json!(0), "legacy provider-stage overrun = max(0, sent→action 70ms - target 300ms): {}", line.data);
+            assert_eq!(line.data["first_action_us"].as_u64().unwrap() - line.data["sent_us"].as_u64().unwrap(), 70_000, "legacy ttfa_us remains sent→action: {}", line.data);
+            assert_eq!(line.data["stale_actions"], json!(0));
+        }
+        cancel_all_manual_rounds(&mut fixture);
+    }
+}
+
+#[test]
+fn ttfa_evidence_age_is_rechecked_at_final_dispatch() {
+    for (block_max_age_ms, stale) in [(300u64, true), (500u64, false)] {
+        let transport = ManualTransport::default();
+        let mut fixture = Fixture::manual(
+            transport.clone(),
+            Arc::new(ManualClock::new(NOW)),
+        );
+        let t0 = (fixture.now + 200_000) / 1_000 * 1_000;
+        let mut config = once_test_config(t0 / 1_000);
+        config.capture.feeds = vec![feed()];
+        config.input.blocks.push(BlockSpec {
+            kind: BlockKind::Image,
+            source: Some("feed:0".to_owned()),
+            max_age_ms: Some(block_max_age_ms),
+            ..Default::default()
+        });
+        config.validity.max_age_ms = Some(500);
+        let handle = fixture.register(0, Ring::Reactor, config);
+        let generation = fixture.host.scene().generation;
+        fixture.host.staged_for_mut(handle).expect("live trigger").install(PreparedBlock {
+            feed: capture_feed_key(0),
+            sample: PreparedSample::Images(vec![PreparedImage {
+                url: "data:image/jpeg;base64,TTFA-E".to_owned(),
+                width: 8,
+                height: 8,
+                pinned: false,
+                captured_us: t0,
+                annotations: Vec::new(),
+            }]),
+            prepared_us: t0,
+            generation,
+        });
+        let turn = fixture
+            .host
+            .kernel_mut()
+            .trigger(handle, Event::Timer, t0, || true)
+            .expect("due once turn");
+        assert_eq!(turn.fired_us(), t0);
+        assert_eq!(turn.opportunity_us(), t0);
+        // Slow assembly: the turn fired at t0 but the request is assembled/sent at +250ms.
+        fixture.host.dispatch(turn, t0 + 250_000);
+        assert_eq!(transport.streams(), 1, "the frame was fresh at assembly (+250ms < +300/+500ms)");
+        let model_sink = transport.sink(0);
+        assert!(model_sink.send(TransportEvent::FunctionArgsDone {
+            call_id: "c1".to_owned(),
+            name: "click".to_owned(),
+            arguments: r#"{"x":1,"y":2}"#.to_owned(),
+        }));
+        assert!(model_sink.send(TransportEvent::Completed { usage: None }));
+        let action_at = t0 + 400_000;
+        fixture.now = action_at;
+        for _ in 0..48 {
+            fixture.host.step(action_at);
+            if fixture.host.llm_rounds().is_empty() && fixture.events(&EventKind::Other("round.timeline".to_owned())).iter().any(|e| e.trigger == Some(handle)) {
+                break;
+            }
+            std::thread::sleep(Duration::from_micros(200));
+        }
+        let timeline = fixture.events(&EventKind::Other("round.timeline".to_owned()));
+        let line = timeline.iter().find(|e| e.trigger == Some(handle)).expect("timeline");
+        assert_eq!(line.data["evidence_us"], json!(t0));
+        assert_eq!(line.data["evidence_deadline_us"], json!(t0 + block_max_age_ms * 1_000));
+        let queued = fixture.events(&EventKind::EffectQueued).iter().filter(|e| e.trigger == Some(handle)).count();
+        let dispatched = fixture.events(&EventKind::EffectDispatched).iter().filter(|e| e.trigger == Some(handle)).count();
+        let applied = fixture.events(&EventKind::EffectApplied).iter().filter(|e| e.trigger == Some(handle)).count();
+        let rejected: Vec<_> = fixture.events(&EventKind::EffectRejected).into_iter().filter(|e| e.trigger == Some(handle)).collect();
+        assert_eq!(queued, 1);
+        if stale {
+            assert_eq!(dispatched, 0, "400ms-old frame must not drive an action with a 300ms block bound");
+            assert_eq!(applied, 0);
+            assert!(fixture.acts().is_empty());
+            assert_eq!(rejected.len(), 1, "{rejected:?}");
+            assert_eq!(rejected[0].data["reason"], json!("stale before dispatch: the effect missed its freshness window"));
+            assert_eq!(line.data["stale_actions"], json!(1));
+            assert!(line.data.get("opportunity_ttfa_us").is_none());
+            assert!(fixture.host.kernel().stale_effects() >= 1);
+        } else {
+            assert_eq!(dispatched, 1, "a 500ms evidence bound still admits the action at +400ms");
+            assert_eq!(applied, 1);
+            assert!(rejected.is_empty());
+            assert!(fixture.acts().iter().any(|act| act.op == ActOp::Click));
+            assert_eq!(line.data["opportunity_ttfa_us"], json!(400_000));
+            assert_eq!(line.data["stale_actions"], json!(0));
+        }
+        cancel_all_manual_rounds(&mut fixture);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// History frames are used observations too (G-Runtime-4 blocker regression).
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Default)]
+struct HistoryCaptureTransport {
+    sinks: Arc<Mutex<Vec<EventSink>>>,
+    inputs: Arc<Mutex<Vec<String>>>,
+    shared: bool,
+}
+
+impl ModelTransport for HistoryCaptureTransport {
+    fn stream_into(&self, req: ModelRequest, _cancel: CancelToken, sink: EventSink) {
+        self.inputs
+            .lock()
+            .unwrap()
+            .push(serde_json::to_string(&req.input).expect("serialize history-capture input"));
+        self.sinks.lock().unwrap().push(sink);
+    }
+
+    fn supports_shared_dispatch(&self, _provider: &str, _model: &str) -> bool {
+        self.shared
+    }
+}
+
+impl HistoryCaptureTransport {
+    fn sink(&self, index: usize) -> EventSink {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            if let Some(sink) = self.sinks.lock().unwrap().get(index) {
+                return sink.clone();
+            }
+            assert!(Instant::now() < deadline, "history-capture stream {index} did not start");
+            std::thread::sleep(Duration::from_micros(200));
+        }
+    }
+
+    fn streams(&self) -> usize {
+        self.sinks.lock().unwrap().len()
+    }
+
+    fn inputs(&self) -> Vec<String> {
+        self.inputs.lock().unwrap().clone()
+    }
+}
+
+fn ttfa_history_fixture() -> (Fixture, HistoryCaptureTransport) {
+    ttfa_history_fixture_with(false)
+}
+
+fn ttfa_history_fixture_with(shared: bool) -> (Fixture, HistoryCaptureTransport) {
+    let mut config = HostConfig::default();
+    config.security.policy = open_policy();
+    let device = Arc::new(RecordingDevice::default());
+    let output = Arc::new(RecordingOutput::new());
+    let transport = HistoryCaptureTransport { shared, ..HistoryCaptureTransport::default() };
+    let host = Host::new(
+        config,
+        HostDeps {
+            device: device.clone(),
+            output: output.clone(),
+            model: Some(Arc::new(transport.clone())),
+            bus: EventBus::default(),
+            programs: Default::default(),
+            runners: Vec::new(),
+            clock: Arc::new(ManualClock::new(NOW)),
+        },
+    );
+    let mut fixture = Fixture {
+        host,
+        device,
+        output,
+        transport: ScriptedTransport::new(Vec::new()),
+        now: NOW,
+    };
+    fixture.observe();
+    (fixture, transport)
+}
+
+fn ttfa_history_config(validity_max_age_ms: Option<u64>) -> TriggerConfig {
+    let mut config = model(Protocol::Functions);
+    config.source.kind = SourceKind::External;
+    config.source.external = Some(ExternalSpec { channel: "*".to_owned() });
+    config.lifecycle.renew_mode = RenewMode::Auto;
+    config.limits.max_fires = Some(100);
+    config.limits.expires_at_us = Some(1_000_000_000);
+    config.capture.feeds = vec![feed()];
+    config.input.blocks.push(BlockSpec {
+        kind: BlockKind::Image,
+        source: Some("feed:0".to_owned()),
+        max_age_ms: Some(300),
+        ..Default::default()
+    });
+    config.validity.max_age_ms = validity_max_age_ms;
+    config
+}
+
+fn ttfa_history_round_one(
+    fixture: &mut Fixture,
+    transport: &HistoryCaptureTransport,
+    handle: Handle,
+    t0: u64,
+) {
+    let generation = fixture.host.scene().generation;
+    fixture.host.staged_for_mut(handle).expect("live trigger").install(PreparedBlock {
+        feed: capture_feed_key(0),
+        sample: PreparedSample::Images(vec![PreparedImage {
+            url: "data:image/jpeg;base64,TTFA-OLD-HISTORY-FRAME".to_owned(),
+            width: 8,
+            height: 8,
+            pinned: false,
+            captured_us: t0,
+            annotations: Vec::new(),
+        }]),
+        prepared_us: t0,
+        generation,
+    });
+    fixture.now = t0;
+    assert_eq!(fire(&mut fixture.host, t0), 1, "round 1 starts at t0 with the fresh frame");
+    assert_eq!(transport.streams(), 1);
+    let first = transport.sink(0);
+    assert!(first.send(TransportEvent::TextDelta("ROUND_ONE_HAS_SEEN_THIS".to_owned())));
+    assert!(first.send(TransportEvent::Completed { usage: None }));
+    for _ in 0..64 {
+        fixture.host.step(t0);
+        if fixture.events(&EventKind::RoundCommitted).iter().any(|e| e.trigger == Some(handle))
+            && fixture.host.llm_rounds().is_empty()
+        {
+            return;
+        }
+        std::thread::sleep(Duration::from_micros(200));
+    }
+    panic!("round 1 did not commit its image suffix into history");
+}
+
+fn ttfa_history_round_two(
+    fixture: &mut Fixture,
+    transport: &HistoryCaptureTransport,
+    handle: Handle,
+    at: u64,
+    action: Option<&str>,
+) -> (ObsEvent, Vec<ObsEvent>) {
+    fixture.now = at;
+    assert_eq!(fire(&mut fixture.host, at), 1, "round 2 starts at {at}");
+    assert_eq!(transport.streams(), 2);
+    let inputs = transport.inputs();
+    assert!(inputs[1].contains("TTFA-OLD-HISTORY-FRAME"), "round 2 sees the committed history frame: {}", inputs[1]);
+    let second = transport.sink(1);
+    if let Some(args) = action {
+        assert!(second.send(TransportEvent::FunctionArgsDone {
+            call_id: "c1".to_owned(),
+            name: "click".to_owned(),
+            arguments: args.to_owned(),
+        }));
+    }
+    assert!(second.send(TransportEvent::Completed { usage: None }));
+    for _ in 0..64 {
+        fixture.host.step(at);
+        if fixture.events(&EventKind::RoundCommitted).iter().filter(|e| e.trigger == Some(handle)).count() >= 2
+            && fixture.host.llm_rounds().is_empty()
+        {
+            break;
+        }
+        std::thread::sleep(Duration::from_micros(200));
+    }
+    let timelines: Vec<_> = fixture
+        .events(&EventKind::Other("round.timeline".to_owned()))
+        .into_iter()
+        .filter(|e| e.trigger == Some(handle))
+        .collect();
+    let line = timelines
+        .iter()
+        .find(|e| e.data["opportunity_us"] == json!(at))
+        .expect("round 2 timeline")
+        .clone();
+    let rejected: Vec<_> = fixture
+        .events(&EventKind::EffectRejected)
+        .into_iter()
+        .filter(|e| e.trigger == Some(handle))
+        .collect();
+    (line, rejected)
+}
+
+#[test]
+fn ttfa_history_only_frame_is_gated_by_original_evidence_deadline() {
+    let (mut fixture, transport) = ttfa_history_fixture();
+    let t0 = fixture.now + 100_000;
+    let handle = fixture.register(0, Ring::Reactor, ttfa_history_config(Some(500)));
+    ttfa_history_round_one(&mut fixture, &transport, handle, t0);
+    let stale_at = t0 + 1_000_000;
+    let (line, rejected) = ttfa_history_round_two(
+        &mut fixture,
+        &transport,
+        handle,
+        stale_at,
+        Some(r#"{"x":7,"y":8}"#),
+    );
+    assert_eq!(line.data["evidence_us"], json!(t0), "the committed history frame is the oldest used observation");
+    assert_eq!(line.data["evidence_deadline_us"], json!(t0 + 300_000));
+    assert_eq!(line.data["action_deadline_us"], json!(t0 + 300_000), "earliest evidence deadline wins over opportunity+validity");
+    assert_eq!(line.data["stale_actions"], json!(1));
+    assert!(line.data.get("opportunity_ttfa_us").is_none());
+    let clicks: Vec<_> = fixture.acts().into_iter().filter(|a| a.op == ActOp::Click).collect();
+    assert!(clicks.is_empty(), "a 1000ms-old history frame beyond its 300ms bound must not click: {clicks:?}");
+    assert_eq!(rejected.len(), 1, "the stale click is explicitly rejected: {rejected:?}");
+    assert_eq!(rejected[0].data["reason"], json!("stale before dispatch: the effect missed its freshness window"));
+    assert_eq!(fixture.events(&EventKind::EffectDispatched).iter().filter(|e| e.trigger == Some(handle)).count(), 0);
+    assert_eq!(fixture.events(&EventKind::EffectApplied).iter().filter(|e| e.trigger == Some(handle)).count(), 0);
+    cancel_all_manual_rounds(&mut fixture);
+}
+
+#[test]
+fn ttfa_history_frame_with_validity_none_still_obeys_the_300ms_evidence_bound() {
+    let (mut fixture, transport) = ttfa_history_fixture();
+    let t0 = fixture.now + 100_000;
+    let handle = fixture.register(0, Ring::Reactor, ttfa_history_config(None));
+    ttfa_history_round_one(&mut fixture, &transport, handle, t0);
+    let stale_at = t0 + 1_000_000;
+    let (line, rejected) = ttfa_history_round_two(
+        &mut fixture,
+        &transport,
+        handle,
+        stale_at,
+        Some(r#"{"x":7,"y":8}"#),
+    );
+    assert_eq!(line.data["evidence_us"], json!(t0));
+    assert_eq!(line.data["evidence_deadline_us"], json!(t0 + 300_000));
+    assert_eq!(line.data["action_deadline_us"], json!(t0 + 300_000), "validity=None does not disable the evidence gate");
+    assert_eq!(line.data["stale_actions"], json!(1));
+    assert!(line.data.get("opportunity_ttfa_us").is_none());
+    assert!(fixture.acts().iter().all(|act| act.op != ActOp::Click), "no expired-history click without validity.max_age");
+    assert_eq!(rejected.len(), 1);
+    assert_eq!(fixture.events(&EventKind::EffectApplied).iter().filter(|e| e.trigger == Some(handle)).count(), 0);
+    cancel_all_manual_rounds(&mut fixture);
+}
+
+#[test]
+fn ttfa_fresh_history_only_frame_is_positive_and_a_fresh_new_suffix_is_positive() {
+    // Fresh history-only: no new frame is staged for round 2; the committed
+    // image is still within its 300ms bound at +100ms and validity is None.
+    let (mut fixture, transport) = ttfa_history_fixture();
+    let t0 = fixture.now + 100_000;
+    let handle = fixture.register(0, Ring::Reactor, ttfa_history_config(None));
+    ttfa_history_round_one(&mut fixture, &transport, handle, t0);
+    fixture.host.staged_for_mut(handle).expect("live trigger").clear();
+    let fresh_at = t0 + 100_000;
+    let (line, rejected) = ttfa_history_round_two(
+        &mut fixture,
+        &transport,
+        handle,
+        fresh_at,
+        Some(r#"{"x":7,"y":8}"#),
+    );
+    assert_eq!(line.data["evidence_us"], json!(t0));
+    assert_eq!(line.data["evidence_deadline_us"], json!(t0 + 300_000));
+    assert_eq!(line.data["action_deadline_us"], json!(t0 + 300_000));
+    assert_eq!(line.data["stale_actions"], json!(0));
+    assert!(rejected.is_empty(), "{rejected:?}");
+    let clicks: Vec<_> = fixture.acts().into_iter().filter(|a| a.op == ActOp::Click).collect();
+    assert_eq!(clicks.len(), 1, "fresh history evidence admits the click: {clicks:?}");
+    assert_eq!(fixture.events(&EventKind::EffectDispatched).iter().filter(|e| e.trigger == Some(handle)).count(), 1);
+    cancel_all_manual_rounds(&mut fixture);
+
+    // Positive fresh new suffix with validity=None: a single round with a
+    // fresh staged frame has evidence deadline t0+300ms and can act at t0.
+    let (mut fixture, transport) = ttfa_history_fixture();
+    let t0 = fixture.now + 100_000;
+    let handle = fixture.register(0, Ring::Reactor, ttfa_history_config(None));
+    let generation = fixture.host.scene().generation;
+    fixture.host.staged_for_mut(handle).expect("live trigger").install(PreparedBlock {
+        feed: capture_feed_key(0),
+        sample: PreparedSample::Images(vec![PreparedImage {
+            url: "data:image/jpeg;base64,TTFA-FRESH-SUFFIX".to_owned(),
+            width: 8,
+            height: 8,
+            pinned: false,
+            captured_us: t0,
+            annotations: Vec::new(),
+        }]),
+        prepared_us: t0,
+        generation,
+    });
+    fixture.now = t0;
+    assert_eq!(fire(&mut fixture.host, t0), 1);
+    let sink = transport.sink(0);
+    assert!(sink.send(TransportEvent::FunctionArgsDone {
+        call_id: "c1".to_owned(),
+        name: "click".to_owned(),
+        arguments: r#"{"x":7,"y":8}"#.to_owned(),
+    }));
+    assert!(sink.send(TransportEvent::Completed { usage: None }));
+    for _ in 0..64 {
+        fixture.host.step(t0);
+        if fixture.events(&EventKind::RoundCommitted).iter().any(|e| e.trigger == Some(handle))
+            && fixture.host.llm_rounds().is_empty()
+        {
+            break;
+        }
+        std::thread::sleep(Duration::from_micros(200));
+    }
+    let line = fixture
+        .events(&EventKind::Other("round.timeline".to_owned()))
+        .into_iter()
+        .find(|e| e.trigger == Some(handle))
+        .expect("fresh suffix timeline");
+    assert_eq!(line.data["evidence_us"], json!(t0));
+    assert_eq!(line.data["evidence_deadline_us"], json!(t0 + 300_000));
+    assert_eq!(line.data["action_deadline_us"], json!(t0 + 300_000));
+    assert_eq!(line.data["stale_actions"], json!(0));
+    assert!(fixture.acts().iter().any(|act| act.op == ActOp::Click), "fresh suffix evidence admits the click");
+    cancel_all_manual_rounds(&mut fixture);
+}
+
+#[test]
+fn ttfa_shared_dispatch_history_evidence_uses_the_actual_materialized_url() {
+    // Shared dispatch keeps a placeholder token in SuffixPart::Image.url until
+    // the transport copy is materialized. The evidence index must key on the
+    // real PreparedImage data URL, so a committed history frame stays usable
+    // while fresh and still expires by its original 300ms bound.
+    for (delay, allowed) in [(100_000u64, true), (1_000_000u64, false)] {
+        let (mut fixture, transport) = ttfa_history_fixture_with(true);
+        let t0 = fixture.now + 100_000;
+        let handle = fixture.register(0, Ring::Reactor, ttfa_history_config(None));
+        ttfa_history_round_one(&mut fixture, &transport, handle, t0);
+        let transported = transport.inputs();
+        assert!(
+            transported[0].contains("TTFA-OLD-HISTORY-FRAME"),
+            "shared dispatch actually materialized the real data URL before transport: {}",
+            transported[0]
+        );
+        fixture.host.staged_for_mut(handle).expect("live trigger").clear();
+        let at = t0 + delay;
+        let (line, rejected) = ttfa_history_round_two(
+            &mut fixture,
+            &transport,
+            handle,
+            at,
+            Some(r#"{"x":7,"y":8}"#),
+        );
+        assert_eq!(line.data["evidence_us"], json!(t0), "shared history frame keeps its original capture time");
+        assert_eq!(line.data["evidence_deadline_us"], json!(t0 + 300_000));
+        assert_eq!(line.data["action_deadline_us"], json!(t0 + 300_000));
+        let clicks = fixture.acts().into_iter().filter(|act| act.op == ActOp::Click).count();
+        if allowed {
+            assert_eq!(line.data["stale_actions"], json!(0));
+            assert!(rejected.is_empty(), "{rejected:?}");
+            assert_eq!(clicks, 1, "fresh shared-dispatch history frame stays usable");
+        } else {
+            assert_eq!(line.data["stale_actions"], json!(1));
+            assert_eq!(rejected.len(), 1, "{rejected:?}");
+            assert_eq!(clicks, 0, "an expired shared-dispatch history frame still cannot click");
+        }
+        cancel_all_manual_rounds(&mut fixture);
+    }
 }

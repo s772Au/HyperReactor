@@ -136,81 +136,46 @@ fn set_head_to_descendant_is_a_strict_edit_barrier_and_late_plain_round_aborts()
     assert!(!text.contains("late-A-output"));
 }
 #[test]
-fn default_max4_strict_causal_overlap_late_old_base_rounds_abort_without_overwrite_or_fusion() {
+fn default_periodic_follow_true_serializes_leaders_and_skips_blocked_ticks() {
     let (mut h, t, bus) = host();
     let first_ms = NOW / 1000 + 10;
     let hnd: Handle = h.register(0, Ring::Reactor, Rights::ALL, Arc::new(periodic_config(first_ms, 100)), NOW).unwrap();
     let base = first_ms * 1000;
-    let _ = h.step(base); assert_eq!(t.streams(), 1, "round1 starts from initial base B0");
-    let _ = h.step(base + 100_000); assert_eq!(t.streams(), 2, "round2 overlaps round1; default periodic max_inflight=4");
-    let _ = h.step(base + 200_000); assert_eq!(t.streams(), 3, "round3 overlaps from the same B0");
-    assert!(!t.request_text(1).contains("second-output"));
-    // Completion order starts 2 -> 1 -> 3 -> 4. Round2 (base B0) is the first
-    // winner; its commit advances the follow=true prompt to its committed point.
-    t.complete(1, "second-output");
-    wait_for(&mut h, base + 205_000, &bus, "round2 first commit", || count(&bus, EventKind::RoundCommitted) == 1);
-    assert_eq!(count(&bus, EventKind::RoundAborted), 0);
-    assert!(h.archive_mut().await_writes(Duration::from_secs(10)));
-    let winner_head = h.archive().head(Some(hnd)).expect("winner head visible");
-    let winner_chain = h.archive().chain(winner_head).unwrap();
-    assert_eq!(winner_chain.len(), 2, "winner is a child of the initial base: {winner_chain:?}");
-    let winner_prefix = serde_json::to_string(&h.archive().prefix(winner_head).unwrap().items().collect::<Vec<_>>()).unwrap();
-    assert!(winner_prefix.contains("second-output"), "winner output committed: {winner_prefix}");
-    assert!(!winner_prefix.contains("first-output"));
-    // Late round1 was assembled from old B0 and never saw second-output. Strict
-    // fail-closed: it must stale-abort, never commit a sibling over the winner.
+    let _ = h.step(base);
+    assert_eq!(t.streams(), 1, "the first 10Hz tick starts the one follow leader");
+    let _ = h.step(base + 100_000);
+    assert_eq!(t.streams(), 1, "follow=true does not start a same-base sibling while the leader is in flight");
+    let _ = h.step(base + 200_000);
+    assert_eq!(t.streams(), 1, "blocked ticks are accounted by schedule.missed=skip, not overlapped");
+    // The leader commits: the next scheduled tick (base+300ms) starts from its prefix.
     t.complete(0, "first-output");
-    wait_for(&mut h, base + 205_000, &bus, "late round1 stale abort", || count(&bus, EventKind::RoundAborted) == 1);
-    assert_eq!(count(&bus, EventKind::RoundCommitted), 1, "late round1 must not commit");
+    wait_for(&mut h, base + 205_000, &bus, "leader commit", || count(&bus, EventKind::RoundCommitted) == 1);
+    assert_eq!(count(&bus, EventKind::RoundAborted), 0, "no follow-conflict stale abort");
     assert!(h.archive_mut().await_writes(Duration::from_secs(10)));
-    let after_late = h.archive().head(Some(hnd)).expect("head still visible");
-    assert_eq!(after_late, winner_head, "winner head must stay mapped after late round1");
-    let chain_after_late = h.archive().chain(after_late).unwrap();
-    assert_eq!(chain_after_late, winner_chain, "winner chain untouched, no sibling overwrite");
-    let prefix_after_late = serde_json::to_string(&h.archive().prefix(after_late).unwrap().items().collect::<Vec<_>>()).unwrap();
-    assert!(prefix_after_late.contains("second-output") && !prefix_after_late.contains("first-output"), "late output must be absent, winner retained: {prefix_after_late}");
-    // Next due at +300ms: follow=true prompt was advanced to the winner by the
-    // first commit, so round4 actually requests a prefix containing second-output.
+    let first_head = h.archive().head(Some(hnd)).expect("leader head visible");
+    let first_prefix = serde_json::to_string(&h.archive().prefix(first_head).unwrap().items().collect::<Vec<_>>()).unwrap();
+    assert!(first_prefix.contains("first-output"), "leader output committed: {first_prefix}");
     let _ = h.step(base + 305_000);
-    assert_eq!(t.streams(), 4, "round4 starts from the winner's committed prefix");
-    let fourth_req = t.request_text(3);
-    assert!(fourth_req.contains("second-output"), "round4 actual request saw the winner output: {fourth_req}");
-    assert!(!fourth_req.contains("first-output") && !fourth_req.contains("third-output"));
-    // Late round3 also started from old B0; completing it after the winner moved
-    // the head must fail closed too.
-    t.complete(2, "third-output");
-    wait_for(&mut h, base + 305_000, &bus, "late round3 stale abort", || count(&bus, EventKind::RoundAborted) == 2);
-    assert_eq!(count(&bus, EventKind::RoundCommitted), 1, "late round3 must not commit");
-    assert_eq!(h.archive().head(Some(hnd)), Some(winner_head), "winner head still mapped after late round3");
-    // Round4 saw second-output causally. Its own commit is allowed and becomes a
-    // child of the winner, never a fusion/rebase of late rounds.
-    t.complete(3, "fourth-output");
-    wait_for(&mut h, base + 305_000, &bus, "round4 causal commit", || count(&bus, EventKind::RoundCommitted) == 2);
-    let events = bus.snapshot(0);
-    let started: Vec<_> = events.iter().filter(|e| e.kind == EventKind::RoundStarted).filter_map(|e| e.round).collect();
-    let committed: Vec<_> = events.iter().filter(|e| e.kind == EventKind::RoundCommitted).filter_map(|e| e.round).collect();
-    let aborted: Vec<_> = events.iter().filter(|e| e.kind == EventKind::RoundAborted).filter_map(|e| e.round).collect();
-    assert_eq!(started, vec![1, 2, 3, 4], "all four overlapping starts happened under default max_inflight=4");
-    assert_eq!(committed, vec![2, 4], "only first winner and the causally-dependent fourth round commit");
-    assert_eq!(aborted, vec![1, 3], "late old-base round1 and round3 fail closed stale");
-    for e in events.iter().filter(|e| e.kind == EventKind::RoundAborted) {
-        let reason = e.data["reason"].as_str().unwrap_or_default();
-        assert!(reason.contains("archive commit conflict: stale archive commit: follow=true base point is not the exact current archive head"), "stale reason: {reason}");
-    }
+    assert_eq!(t.streams(), 2, "next tick after the leader commits starts the next leader");
+    let second_req = t.request_text(1);
+    assert!(second_req.contains("first-output"), "the next leader really follows the committed prefix: {second_req}");
+    let ledger = h.kernel().tick_ledger(hnd).expect("periodic ledger");
+    assert_eq!((ledger.opportunities, ledger.fires, ledger.ticks_skipped), (4, 2, 2), "ticks 0..300: fired at 0 and 300, skipped at 100 and 200: {ledger:?}");
+    assert_eq!(ledger.opportunities, ledger.fires + ledger.ticks_skipped + ledger.ticks_coalesced + u64::from(ledger.owed_pending) + u64::from(ledger.trailing_pending) + u64::from(ledger.current_pending));
+    // The second leader commits as a causal child of the first, never as a stale overlapping loser.
+    t.complete(1, "second-output");
+    wait_for(&mut h, base + 310_000, &bus, "second leader commit", || count(&bus, EventKind::RoundCommitted) == 2);
+    assert_eq!(count(&bus, EventKind::RoundAborted), 0, "serialized leaders never abort on stale follow bases");
     assert!(h.archive_mut().await_writes(Duration::from_secs(10)));
     let final_head = h.archive().head(Some(hnd)).expect("final head");
     let final_chain = h.archive().chain(final_head).unwrap();
-    assert!(final_chain.contains(&winner_head), "winner node remains an ancestor of final head: {final_chain:?}");
-    assert_eq!(final_chain.len(), 3, "one causal child after winner, no late sibling: {final_chain:?}");
+    assert!(final_chain.contains(&first_head), "the second leader is a child of the first: {final_chain:?}");
     let text = serde_json::to_string(&h.archive().prefix(final_head).unwrap().items().collect::<Vec<_>>()).unwrap();
-    let pos_winner = text.find("second-output").expect("winner output in final prefix");
-    let pos_fourth = text.find("fourth-output").expect("causal round4 output in final prefix");
-    assert!(pos_winner < pos_fourth, "round4 truly follows winner: {text}");
-    for late in ["first-output", "third-output"] {
-        assert!(!text.contains(late), "late stale output must never enter archive head history: {late} in {text}");
-    }
-    assert_eq!(text.matches("second-output").count(), 1, "winner committed once, no replay: {text}");
-    assert_eq!(text.matches("fourth-output").count(), 1, "causal round4 committed once, no replay: {text}");
+    let pos_first = text.find("first-output").expect("first leader output");
+    let pos_second = text.find("second-output").expect("second leader output");
+    assert!(pos_first < pos_second, "the second request truly followed the first: {text}");
+    assert_eq!(text.matches("first-output").count(), 1);
+    assert_eq!(text.matches("second-output").count(), 1);
 }
 #[test]
 fn direct_archive_edit_barrier_rejects_late_plain_round_and_keeps_edited_head() {
