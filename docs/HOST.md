@@ -184,6 +184,7 @@ Preparing → Executing → Draining → Committing → Finished
 
 - `submit` / `act` / `wait_effect`：提交效果（`program_effect`）并等回执；
 - `signal(name, payload)`：发具名信号。宿主检查发送者的 `signal` 位，再由内核按名字投递给订阅者；负载与认证发送者随信号进入它启动的每个轮次（`Signal` 输入块由内核放进提示），超限负载整条信号不启动任何轮次；
+- 进程内程序用 `sender()` 读取内核随调用或信号负载记录的直接发送者，用 `expects_reply()` 判断本轮是否有回复通道。宿主广播的发送者为 `None`。即使负载中的字段声称自己有某个身份或回复通道，也只作为 `args()` 数据处理。发送者身份不授予权限。
 - `call` / `wait_call` / `call_and_wait`：调用另一个入口并等回复（`signals::call` + `Reply`）；
 - `latest_frame` / `frame_roi`：读宿主发布的最新帧（`FrameStore`，零拷贝 `Arc`）或按物理像素裁剪一次；
 - `pin_frame(roi)` 固定本轮获准读取的一帧原始 RGBA，返回的 `FramePin` 仅在原调用轮可发起委托。`call_with_frame(to, args, &pin)` 检查当前 VIEW、DELEGATE_FRAME、SIGNAL、目标入口授权与接收方声明的范围，随后走普通调用队列，用 `wait_call` 取回复。JSON 里写帧编号不能获得授权。
