@@ -1257,7 +1257,16 @@ fn pump_round(host: &mut Host, id: RoundId, now: u64) {
 /// `effect.rejected` with the same `(round, effect_id)` and the reason. An
 /// effect the bridge did dispatch is left to the bridge: it emits applied,
 /// rejected or uncertain once, and this never invents an applied event.
-fn report_undispatched_rejections(host: &Host, round: &mut ModelRound, now: u64) {
+fn report_undispatched_rejections(host: &mut Host, round: &mut ModelRound, now: u64) {
+    // `dispatched_effects` and `settled_effects` are pump observations, not
+    // the authority. A drive-tail dispatch happens after the last pump body
+    // sync, and an embedder may drain bridge receipts with public
+    // `Host::poll_device(now)` without a `host.step`, so neither set may yet
+    // reflect them when cancellation enters here directly. Refresh both from
+    // the bridge's emitted events before deciding whether a helper rejection
+    // is still missing: a dispatched effect whose bridge terminal already
+    // happened must be left to that single terminal.
+    sync_timeline(host, round, now);
     for call in &round.calls {
         let effect_id = call.effect_id;
         if round.settled_effects.contains(&effect_id) || round.dispatched_effects.contains(&effect_id) {
@@ -1286,6 +1295,14 @@ fn report_undispatched_rejections(host: &Host, round: &mut ModelRound, now: u64)
             Some(round.id.get()),
             json!({"effect_id": effect_id, "op": call.op, "reason": reason}),
         );
+        // This helper is the round's only settlement authority for a call the
+        // bridge never received. Count the rejection in the same place that
+        // emits its terminal, so a later round.finished/round.aborted snapshot
+        // agrees with the event. The settled/dispatched guards above keep this
+        // exactly once across repeated pump passes and bridge-settled effects.
+        if let Some(state) = host.round_mut(round.id) {
+            state.ledger.rejected += 1;
+        }
         round.settled_effects.insert(effect_id);
         if stale {
             round.stale_actions = round.stale_actions.saturating_add(1);
@@ -2104,6 +2121,11 @@ fn end_aborted(host: &mut Host, round: &mut ModelRound, now: u64) -> bool {
             Some(crate::tools::Status::Waiting)
         )
     });
+    // Calls the kernel already ended without a bridge dispatch (denied,
+    // skipped, stale or guard-refused) must be reported while the kernel
+    // stream is still looked up in the round table. `collect_stream` below
+    // removes it, after which a status lookup would silently return None.
+    report_undispatched_rejections(host, round, now);
     let mut turn = round.turn.take();
     if turn.is_none() && !waiting {
         // No undelivered ticket: the stream closes and the turn comes back.
@@ -2118,6 +2140,10 @@ fn end_aborted(host: &mut Host, round: &mut ModelRound, now: u64) -> bool {
     if turn.is_none() {
         // Undelivered tickets are invalidated; the turn goes with them.
         let _ = host.kernel_mut().abort_stream(round.stream, now);
+        // `abort_stream` turned every still-Waiting call into Cancelled.
+        // Report those terminals now, before `collect_stream` removes the
+        // aborted stream and with it the kernel's per-call status table.
+        report_undispatched_rejections(host, round, now);
         let mut window = std::mem::replace(&mut host.window, crate::timing::Window::new(1));
         let collected = host.kernel_mut().collect_stream(round.stream, &mut window);
         host.window = window;
