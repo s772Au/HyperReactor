@@ -114,7 +114,7 @@
 | `validity.guards[*].params` | object | `{}` | drain | none | read, write；别名 fresh | 最终验证的参数 | builtin：只含 `foreground_window: "unchanged"` 或 `target_visible: true`；program：只含 `program: "P<十进制修订号>.<函数>"`（规范编码必须带大写 P，不接受裸数字或 P.函数；CONTRACT 占位符 `<程序>.<函数>` 即此编码），名称至多 128 字节；其中的字符串至多 65536 字节 | 助手提议 A099 L3305 |
 | `lifecycle.enabled` | bool | `true` | hot | none | read, write | 是否允许新的发射；暂停保留相位与额度 | 布尔值 | 早期提议 P792 |
 | `lifecycle.renew_mode` | enum(explicit\|auto\|once) | `"explicit"` | hot | none | read, write | 正常完成后的续订方式 | 取值 explicit \| auto \| once | 助手提议 A126 L4510 |
-| `lifecycle.grace` | bool | `false` | immutable | none | read | 本实例是否为来源静默后的确认轮 | 布尔值；创建后不可改 | 用户原话 U006 L190 |
+| `lifecycle.grace` | bool | `false` | immutable | none | read | 常驻确认：来源事件启动的每轮仍是确认轮并需显式续订，但照普通轮计一次 fire；仅静默后一次 Event::Grace 确认免 fire | 布尔值；创建后不可改 | 用户原话 U006 L190 |
 
 ## 2. 列的含义
 

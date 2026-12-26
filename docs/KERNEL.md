@@ -237,7 +237,7 @@
 - `renew_mode = explicit`（默认）：正常轮次没有续订就进 Grace，再静默则停止。
 - `renew_mode = auto`：正常完成后保持运行，不补 Grace。
 - `renew_mode = once`：发射一轮后结束，不产生终态。它的准入负载按 `limits.max_fires` 计算。
-- `lifecycle.grace`：该实例的每一轮都是确认轮，不消耗次数。
+- `lifecycle.grace`：常驻确认模式。该实例由来源事件启动的每一轮都是确认轮（`Turn::is_grace()` 为真，仍需显式续订），但照普通轮计一次 fire，并照常推进周期、冷却、`owed` 与 `once` 的 spent、记录 `last_fire_us`；达到 `max_fires` 即 `Exhausted`，续订不能延长预算。只有静默后紧邻的一次 `Event::Grace` 确认免 fire（`renew` 仍不增加 fires/expiry）。
 - 宏目标：`TargetKind::Macro` 现在映射为 `Target::Macro { id: u64, version: Option<u64> }`；注册表与宿主在独立模块，内核不检查宏是否发布。`target_of` 与 `check_target` 返回/接收该变体；`check_target` 要求配置的权限含 `Rights::RUN`（错误 `TargetError::Rights`），缺 `target.macro` 或 id=0 报契约校验/`TargetError::NoMacro`。`TargetError::MacroUnsupported` 已移除。内核只把直接宏钉进 `Turn`；宿主派发该轮时由同一个 `MacroRunner` 解析 published/未退役版本、live `use` grant、批准、预算与步骤权限，启动前拒绝不在内核生成效果。
 - 直接宏的 `target.macro.id` 是 `u64`，宿主按规范十进制字符串映射到注册表 `MacroDef.id`（见 `docs/MACROS.md` 第 12 节）；`version` 为 null 取启动时最新未退役版本，显式版本固定，均不回退。
 - `Kernel::macro_effect` 的 owner 接受 `Target::Llm` 与 `Target::Macro`：模型 `macro` 意图与直接宏目标共用本地效果 lane，program/kernel 轮次仍被拒绝。`Target::Macro` 的 `program_id()` 为 `None`、不属于具名调用入口。

@@ -1865,6 +1865,8 @@ impl Kernel {
     }
 
     /// The kernel permission bits an instance of this configuration starts with.
+    /// `RENEW` only lets a round ask to continue while budget remains: it adds
+    /// neither fires nor expiry, and cannot revive an exhausted instance.
     pub(crate) fn instance_rights(config: &TriggerConfig) -> Rights {
         let mut rights = Rights::FIRE | Rights::RENEW | Rights::COMMIT;
         if config.target.kind != TargetKind::Llm {
@@ -2139,7 +2141,10 @@ impl Kernel {
         self.rebind(slot);
     }
 
-    /// Completion of a round of a contract-configured instance.
+    /// Completion of a round of a contract-configured instance. A
+    /// `config.lifecycle.grace` confirmation round has already been charged by
+    /// `fire_config`, so `spent`/`single_round` bind it like any other round;
+    /// only the one free `Event::Grace` confirmation after silence is exempt.
     pub(crate) fn complete_config(&mut self, turn: Turn, decision: Option<crate::Decision>) -> crate::Outcome {
         use crate::{Decision, Outcome};
         let slot = turn.source.slot;
@@ -2260,14 +2265,16 @@ impl Kernel {
         if halted(s) {
             return None;
         }
-        // A confirmation instance (`lifecycle.grace`) starts Grace rounds from
-        // its own source; they consume no round.
-        let grace_event = event == Event::Grace;
-        let grace = grace_event || config.lifecycle.grace;
+        // Two different confirmations share the `Turn::is_grace` marking. The
+        // one-shot `Event::Grace` after silence is free; a source event on a
+        // `config.lifecycle.grace` confirmation instance is a charged round.
+        let silent_grace = event == Event::Grace;
+        let confirmation = silent_grace || config.lifecycle.grace;
+        let charged = !silent_grace;
         // Reaching the in-flight ceiling stops emission; nothing is queued.
         let capped = s.active as u32 >= config.effective_max_inflight();
         let mut cooldown = None;
-        if grace_event {
+        if silent_grace {
             if s.state != State::PendingGrace || exhausted(s) || capped {
                 return None;
             }
@@ -2365,14 +2372,14 @@ impl Kernel {
         }
         let mut lane = None;
         if config.target.kind == TargetKind::Llm {
-            let timer = !grace && config.source.kind == SourceKind::Periodic;
+            let timer = charged && config.source.kind == SourceKind::Periodic;
             if let Some(a) = &mut self.admission {
                 lane = Some(a.choose(&self.slots, h, now, timer)?);
             }
             if !admit() {
                 // Not an admission refusal: the host cannot start this round.
                 // A Periodic instant is consumed, as it always was.
-                if !grace && config.source.kind == SourceKind::Periodic && self.slots[h.slot].runtime.owed == 0 {
+                if charged && config.source.kind == SourceKind::Periodic && self.slots[h.slot].runtime.owed == 0 {
                     advance_periodic(&mut self.slots[h.slot], &config, now);
                 }
                 return None;
@@ -2381,7 +2388,7 @@ impl Kernel {
         // The round is admitted: commit what the source consumed.
         let s = &mut self.slots[h.slot];
         s.updated_at_us = now;
-        if !grace {
+        if charged {
             if let Some(until) = cooldown {
                 s.runtime.cooldown_until = until;
             }
@@ -2401,7 +2408,7 @@ impl Kernel {
             s.fires += 1;
             s.last_fire_us = Some(now);
         }
-        let mut t = self.start(h, grace, now)?;
+        let mut t = self.start(h, confirmation, now)?;
         if let (Some(a), Some(lane)) = (&mut self.admission, lane) {
             a.charge(lane, t.sequence);
         }

@@ -449,7 +449,8 @@ fn renew_modes_decide_what_keeps_an_instance_running() {
             .all(|e| !matches!(e.kind, ConfigEventKind::Exhausted | ConfigEventKind::Revoked))
     );
 
-    // lifecycle.grace: every round is a confirmation, no round is consumed.
+    // lifecycle.grace: every round is still a confirmation, but a source
+    // event on it is charged like any other round.
     let mut k = Kernel::new(8);
     let mut c = external("host");
     c.lifecycle.grace = true;
@@ -457,20 +458,28 @@ fn renew_modes_decide_what_keeps_an_instance_running() {
     let h = reg(&mut k, 0, c);
     let t = fire_external(&mut k, h, "host", 1);
     assert!(t.is_grace());
-    assert_eq!(k.state(h).unwrap().fires(), 0);
+    assert_eq!(k.state(h).unwrap().fires(), 1);
     assert_eq!(k.finish(t, Decision::Silent), Outcome::Stopped);
-    // A renewed confirmation keeps the instance, still without a consumed round.
+    // A renewed confirmation continues only while budget remains; each
+    // confirmation round consumes one fire and the last one ends exhausted.
     let mut c = external("host");
     c.lifecycle.grace = true;
-    c.limits.max_fires = Some(1);
+    c.limits.max_fires = Some(3);
     let h = reg(&mut k, 1, c);
     let t = fire_external(&mut k, h, "host", 2);
     assert!(t.is_grace());
     assert_eq!(k.finish(t, Decision::Renew), Outcome::Continued);
-    assert_eq!(k.state(h).unwrap().fires(), 0);
-    let t = fire_external(&mut k, h, "host", 2);
+    assert_eq!(k.state(h).unwrap().fires(), 1);
+    let t = fire_external(&mut k, h, "host", 3);
     assert!(t.is_grace());
-    k.fail(t);
+    assert_eq!(k.state(h).unwrap().fires(), 2);
+    assert_eq!(k.finish(t, Decision::Renew), Outcome::Continued);
+    let t = fire_external(&mut k, h, "host", 4);
+    assert!(t.is_grace());
+    assert_eq!(k.state(h).unwrap().fires(), 3);
+    assert_eq!(k.finish(t, Decision::Renew), Outcome::Stopped);
+    assert_eq!(k.state(h).unwrap().status(), Status::Exhausted);
+    assert!(fire_external_opt(&mut k, h, "host", 5).is_none());
 }
 
 fn fire_external_opt(k: &mut Kernel, h: Handle, channel: &str, now: u64) -> Option<hyperreactor_kernel::Turn> {
