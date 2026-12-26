@@ -893,6 +893,24 @@ fn input(
         if positions.len() < 2 {
             continue;
         }
+        // One capture feed is bound to one modality per round. An enabled
+        // image block and an enabled video block that name the same feed cannot
+        // both be honoured by the one capture sample: refuse the ambiguity at
+        // configuration time (all conflicting blocks are named). Several blocks
+        // of the same kind may still share the feed.
+        let has_image = positions.iter().any(|&i| input.blocks[i].kind == BlockKind::Image);
+        let has_video = positions.iter().any(|&i| input.blocks[i].kind == BlockKind::Video);
+        if has_image && has_video {
+            for &i in positions {
+                out.push(violation(
+                    format!("input.blocks[{i}].kind"),
+                    "input.blocks.kind.conflict",
+                    format!(
+                        "capture feed {id} is referenced by both image and video input blocks; enabled references to one feed must all have the same kind"
+                    ),
+                ));
+            }
+        }
         let first = input.blocks[positions[0]].sample_at;
         if positions.iter().any(|&i| input.blocks[i].sample_at != first) {
             for &i in positions {

@@ -39,7 +39,7 @@ use crate::{
     admission::{Refusal, RefusalRecord},
     contract::{
         ConfigEventKind, TriggerConfig,
-        config::{SampleAt, TargetKind},
+        config::{RpmClass, SampleAt, TargetKind},
     },
     harness::Harness,
     obs::{EventBus, EventKind},
@@ -727,9 +727,33 @@ struct SqlChangeWait {
     configs: HashMap<Handle, std::sync::Weak<crate::contract::TriggerConfig>>,
 }
 
+/// The effective admission-budget declaration of one Trigger. Only a real
+/// change of these three leaves may touch a temporary raise; unrelated edits
+/// and parked (not yet effective) replacements must leave it untouched.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct BudgetFields {
+    rpm_class: RpmClass,
+    burst: Option<u32>,
+    burst_ttl_ms: Option<u64>,
+}
+
+/// What this host last reconciled for a handle against the admission.
+/// `anchor` is the original instant the current raise was granted; TTL edits
+/// measure from it, not from the edit instant. `None` means no raise has been
+/// granted on this admission yet (for example after checkpoint recovery).
+#[derive(Clone, Copy)]
+struct AppliedBudget {
+    fields: BudgetFields,
+    anchor: Option<u64>,
+}
+
 pub struct Host {
     config: HostConfig,
     harness: Harness,
+    /// The last effective budget declaration this host actually reconciled per
+    /// live handle, with the original grant anchor of any active raise. Host
+    /// state only: admission is the authority for whether the grant is live.
+    budget_applied: HashMap<Handle, AppliedBudget>,
     /// Shared context archive (SQL text, Keep/Delete/Edit, commit history).
     #[cfg(feature = "sqlite")]
     archive: crate::archive_host::ArchiveHost,
@@ -1166,6 +1190,7 @@ impl Host {
         let mut host = Self {
             config,
             harness,
+            budget_applied: HashMap::new(),
             #[cfg(feature = "sqlite")]
             archive,
             #[cfg(feature = "sqlite")]
@@ -1308,6 +1333,7 @@ impl Host {
         }
         if let Some(envelope) = loaded_checkpoint {
             recovery::restore_on_start(&mut host, envelope)?;
+            host.seed_restored_budgets();
         }
         // The first observation of the scene is the one request a host makes
         // before it has any work; nothing else polls the device.
@@ -1806,7 +1832,7 @@ impl Host {
             .harness
             .kernel_mut()
             .register_config(slot, ring, rights, config.clone(), now)?;
-        self.apply_budget(handle, &config, now);
+        self.apply_budget(handle, &config, now, now);
         // A model instance needs an immutable prefix before its first round.
         if assembly::is_model(&config) {
             // Only tools this Trigger may actually use under its Ring and
@@ -1886,60 +1912,247 @@ impl Host {
         Ok(handle)
     }
 
-    /// Bind the budget fields of an effective configuration to the kernel's
-    /// admission. Registration and replacement were checked first, so this is
-    /// the commit half: a voice-class model Trigger owns the reserved voice
-    /// lane, a model Trigger with `burst` owns the one temporary raise until
-    /// `burst_ttl_ms` after `now` (no lifetime means until the host changes the
-    /// configuration). Any other class drops this handle's voice binding and
-    /// its raise; another Trigger's raise is never touched. Returns whether a
-    /// refusal happened (it cannot after the checks, but nothing is silent).
-    fn apply_budget(&mut self, handle: Handle, config: &TriggerConfig, now: u64) -> bool {
+    fn budget_fields(config: &TriggerConfig) -> BudgetFields {
         let budget = &config.limits.budget;
+        BudgetFields {
+            rpm_class: budget.rpm_class,
+            burst: budget.burst,
+            burst_ttl_ms: budget.burst_ttl_ms,
+        }
+    }
+
+    /// Seed the reconciled-budget table from every restored live configuration.
+    /// Admission is not checkpointed, so these declarations have no grant yet
+    /// (`anchor: None`): an unrelated first edit keeps it that way, while an
+    /// explicit burst/TTL edit after recovery can be compared with the restored
+    /// declaration and applies immediately from its effective instant.
+    fn seed_restored_budgets(&mut self) {
+        for handle in self.live_handles() {
+            let Some(config) = self.harness.kernel().config(handle).cloned() else {
+                continue;
+            };
+            let fields = Self::budget_fields(&config);
+            self.budget_applied.insert(handle, AppliedBudget { fields, anchor: None });
+        }
+    }
+
+    /// The fixed deadline of a raise granted at `anchor`: every later TTL edit
+    /// is measured from that original anchor, never from the edit instant.
+    fn budget_deadline(anchor: u64, ttl_ms: Option<u64>) -> u64 {
+        match ttl_ms {
+            Some(ms) => anchor.saturating_add(ms.saturating_mul(1000)),
+            None => u64::MAX,
+        }
+    }
+
+    fn refuse_budget(&mut self, handle: Handle, now: u64) {
+        self.bus.emit(
+            now,
+            EventKind::Other("budget.refused".to_owned()),
+            Some(handle),
+            None,
+            json!({"reason": "the admission refused a budget binding that had passed its check"}),
+        );
+    }
+
+    /// Refresh the voice lane for an effective configuration. This is
+    /// idempotent and runs for every effective edit, independently of the
+    /// temporary raise: the admission is not checkpointed, so a recovered
+    /// voice owner must bind again even when the edit did not touch budget.
+    fn refresh_voice_budget(&mut self, handle: Handle, config: &TriggerConfig) -> bool {
         let kernel = self.harness.kernel_mut();
-        let mut refused = false;
-        // The admission has one live owner for each binding. The formal
-        // register/replace checks already refuse a different owner; never
-        // overwrite one here even if a caller reaches this half directly.
-        let voice_owned_elsewhere = kernel
-            .voice_binding()
-            .is_some_and(|owner| owner != handle);
-        if budget.rpm_class == crate::contract::config::RpmClass::Voice {
-            if voice_owned_elsewhere {
-                refused = true;
-            } else if kernel.bind_voice(handle).is_none() {
-                refused = true;
-            }
+        let voice = config.limits.budget.rpm_class == RpmClass::Voice;
+        if voice {
+            let owned_elsewhere = kernel.voice_binding().is_some_and(|owner| owner != handle);
+            owned_elsewhere || kernel.bind_voice(handle).is_none()
         } else {
             kernel.unbind_voice(handle);
+            false
         }
-        match budget.burst {
-            Some(extra) => {
-                let until = match budget.burst_ttl_ms {
-                    Some(ms) => now.saturating_add(ms.saturating_mul(1000)),
-                    None => u64::MAX,
-                };
-                let raise_owned_elsewhere = kernel.active_burst().is_some_and(|(owner, _, expires)| {
-                    owner != handle && now < expires
-                });
-                if raise_owned_elsewhere {
-                    refused = true;
-                } else if kernel.grant_burst(handle, extra as usize, until).is_none() {
-                    refused = true;
+    }
+
+    /// The admission has one live owner for the temporary raise. The formal
+    /// checks already refuse another owner; never overwrite a live one here.
+    fn burst_owned_elsewhere(&self, handle: Handle, now: u64) -> bool {
+        self.harness
+            .kernel()
+            .active_burst()
+            .is_some_and(|(owner, _, expires)| owner != handle && now < expires)
+    }
+
+    fn grant_burst_checked(&mut self, handle: Handle, extra: u32, until: u64, now: u64) -> bool {
+        if self.burst_owned_elsewhere(handle, now) {
+            return false;
+        }
+        self.harness
+            .kernel_mut()
+            .grant_burst(handle, extra as usize, until)
+            .is_some()
+    }
+
+    /// Establish a new raise anchored at the effective instant `at`.
+    /// `now` is the host clock when the edit is processed. If the new lifetime
+    /// has already elapsed by `now`, no live grant is left behind: any old
+    /// record of this owner is withdrawn and only the original anchor is kept
+    /// (`Some(at)`) for a later explicit TTL extension. Returns `(anchor,
+    /// refused)`.
+    fn start_burst(
+        &mut self,
+        handle: Handle,
+        extra: u32,
+        fields: BudgetFields,
+        at: u64,
+        now: u64,
+    ) -> (Option<u64>, bool) {
+        let until = Self::budget_deadline(at, fields.burst_ttl_ms);
+        if until > now {
+            if self.grant_burst_checked(handle, extra, until, now) {
+                (Some(at), false)
+            } else {
+                (None, true)
+            }
+        } else if self.burst_owned_elsewhere(handle, now) {
+            (Some(at), true)
+        } else {
+            self.harness.kernel_mut().withdraw_burst(handle);
+            (Some(at), false)
+        }
+    }
+
+    /// Bind the budget of a newly registered or newly created handle. A raise
+    /// is anchored at its creation/effective instant `at`; `now` is the host
+    /// clock when this binding is processed. A lifetime already elapsed by
+    /// `now` is recorded only as an expired anchor (and never left live in the
+    /// admission). No lifetime means until the host removes/replaces it.
+    fn apply_budget(&mut self, handle: Handle, config: &TriggerConfig, at: u64, now: u64) -> bool {
+        let fields = Self::budget_fields(config);
+        let mut refused = self.refresh_voice_budget(handle, config);
+        let mut anchor = None;
+        if let Some(extra) = fields.burst {
+            let (grant_anchor, refused_grant) = self.start_burst(handle, extra, fields, at, now);
+            anchor = grant_anchor;
+            refused = refused || refused_grant;
+        } else {
+            self.harness.kernel_mut().withdraw_burst(handle);
+        }
+        self.budget_applied.insert(handle, AppliedBudget { fields, anchor });
+        if refused {
+            self.refuse_budget(handle, now);
+        }
+        refused
+    }
+
+    /// Reconcile the budget of an effective replacement against the declaration
+    /// last applied on this admission. Voice is refreshed every time. The raise
+    /// is touched only when its binding leaves really differ:
+    /// - a `burst_ttl_ms` edit moves the deadline to `original anchor + TTL`
+    ///   (shortening can never move it later; a deadline already past withdraws
+    ///   the old grant immediately so it cannot outlive the edit);
+    /// - a burst-amount-only edit preserves `until` (also when already expired)
+    ///   and updates only the cap;
+    /// - removing burst withdraws it; adding burst again (or the first grant on
+    ///   an admission with no applied grant) anchors a new lifetime at `at`;
+    /// - an unrelated effective edit, or the first edit after checkpoint
+    ///   restoration (which has no admission grant), changes nothing and only
+    ///   records the effective baseline.
+    /// The anchor of a new grant (or a TTL edit) is the effective instant `at`,
+    /// while `now` is the host clock when the event is processed: a lifetime
+    /// that has already elapsed by `now` withdraws/withholds the raise.
+    fn sync_effective_budget(&mut self, handle: Handle, config: &TriggerConfig, at: u64, now: u64) -> bool {
+        let desired = Self::budget_fields(config);
+        let mut refused = self.refresh_voice_budget(handle, config);
+        let Some(prev) = self.budget_applied.get(&handle).copied() else {
+            // Defensive fallback: a live handle without a reconciled declaration
+            // (recovery normally seeds it from the restored effective config) only
+            // records this baseline. It must not create or re-arm a raise; voice
+            // was refreshed above independently.
+            self.budget_applied.insert(handle, AppliedBudget { fields: desired, anchor: None });
+            if refused {
+                self.refuse_budget(handle, now);
+            }
+            return refused;
+        };
+        if prev.fields == desired {
+            if refused {
+                self.refuse_budget(handle, now);
+            }
+            return refused;
+        }
+        let ttl_changed = prev.fields.burst_ttl_ms != desired.burst_ttl_ms;
+        let amount_changed = prev.fields.burst != desired.burst;
+        let mut anchor = prev.anchor;
+        match (prev.fields.burst, desired.burst) {
+            (None, None) => {
+                anchor = None;
+            }
+            (Some(_), None) => {
+                // Withdrawal only clears a raise this handle owns, so another
+                // Trigger's live raise is never a reason to refuse the
+                // removal of this handle's own declaration.
+                self.harness.kernel_mut().withdraw_burst(handle);
+                anchor = None;
+            }
+            (None, Some(extra)) => {
+                let (grant_anchor, refused_grant) = self.start_burst(handle, extra, desired, at, now);
+                anchor = grant_anchor;
+                refused = refused || refused_grant;
+            }
+            (Some(_), Some(extra)) => {
+                if let Some(grant_anchor) = prev.anchor {
+                    if ttl_changed {
+                        let until = Self::budget_deadline(grant_anchor, desired.burst_ttl_ms);
+                        if until > now {
+                            if self.grant_burst_checked(handle, extra, until, now) {
+                                anchor = Some(grant_anchor);
+                            } else {
+                                refused = true;
+                            }
+                        } else if self.burst_owned_elsewhere(handle, now) {
+                            refused = true;
+                        } else {
+                            // The new deadline is already past. Do not hand a
+                            // non-future deadline to grant_burst (which would
+                            // refuse it and leave the old, longer grant intact).
+                            // Withdraw this owner's grant now; keep the original
+                            // anchor so a later explicit TTL extension still
+                            // measures from that anchor.
+                            self.harness.kernel_mut().withdraw_burst(handle);
+                            anchor = Some(grant_anchor);
+                        }
+                    } else if amount_changed {
+                        // Preserve the deadline (and an expired grant's expiry):
+                        // only the extra cap changes, even while expired. A
+                        // withdrawn grant is not recreated by an amount edit.
+                        let current_until = Self::budget_deadline(grant_anchor, prev.fields.burst_ttl_ms);
+                        if current_until <= now {
+                            if self.burst_owned_elsewhere(handle, now) {
+                                refused = true;
+                            } else {
+                                self.harness.kernel_mut().withdraw_burst(handle);
+                            }
+                        } else {
+                            let updated = self.harness.kernel_mut().resize_burst(handle, extra as usize);
+                            if !updated && self.burst_owned_elsewhere(handle, now) {
+                                refused = true;
+                            }
+                        }
+                        anchor = Some(grant_anchor);
+                    }
+                    // Only rpm_class changed: voice was refreshed above; the
+                    // raise's amount and deadline stay exactly as granted.
+                } else if ttl_changed || amount_changed {
+                    // A recovered baseline had no grant on this fresh admission.
+                    // An explicit burst or TTL edit establishes one from its
+                    // effective edit instant; unrelated edits never reach here.
+                    let (grant_anchor, refused_grant) = self.start_burst(handle, extra, desired, at, now);
+                    anchor = grant_anchor;
+                    refused = refused || refused_grant;
                 }
             }
-            None => {
-                kernel.withdraw_burst(handle);
-            }
         }
+        self.budget_applied.insert(handle, AppliedBudget { fields: desired, anchor });
         if refused {
-            self.bus.emit(
-                now,
-                EventKind::Other("budget.refused".to_owned()),
-                Some(handle),
-                None,
-                json!({"reason": "the admission refused a budget binding that had passed its check"}),
-            );
+            self.refuse_budget(handle, now);
         }
         refused
     }
@@ -5245,6 +5458,14 @@ impl Host {
         // the next pump pass.
         self.withdraw_candidates(now, "scene changed");
         self.abandon_candidate_pending();
+        // The one dynamic target set outlives a viewport/DPR change inside
+        // the same scene epoch. Move its bounds and age to the new scene now;
+        // its task ledger stays intact, while the withdrawn candidates make
+        // every observation fail closed until a matching fresh listing lands.
+        if let Some(region) = self.scene.viewport_roi() {
+            let max_age_us = self.candidate_max_age_us();
+            self.tools.sync_any_set(region, max_age_us);
+        }
         self.candidate_feed.next_due_us = now;
         self.reset_vision(now, "scene changed");
         self.reset_change_watch_scene(now, !initial_observation);
@@ -6529,8 +6750,13 @@ impl Host {
                     );
                     // A Trigger created through `tg new`/`copy` carries its own
                     // effective configuration: bind its voice lane or raise.
+                    // Use the Created snapshot itself: an edit queued behind it
+                    // is applied by its own Edited event, not by this creation.
                     if let Some(handle) = handle
-                        && let Some(config) = self.harness.kernel().config(handle).cloned()
+                        && let Some(config) = event
+                            .after
+                            .clone()
+                            .or_else(|| self.harness.kernel().config(handle).cloned())
                     {
                         // Reincarnation publishes the new generation's Created
                         // event before the old generation's Deleted event. The
@@ -6561,8 +6787,19 @@ impl Host {
                         if let Some(owner) = stale_boost {
                             self.harness.kernel_mut().withdraw_burst(owner);
                         }
-                        let at = self.now.max(event.at_us);
-                        self.apply_budget(handle, &config, at);
+                        // A Created event for a handle this host did not already
+                        // bind (tg new/copy/reincarnation) establishes its raise
+                        // at the creation instant. `Host::register` already bound
+                        // the same handle and recorded its budget; its later
+                        // Created drain only reconciles against that record and
+                        // must not move the deadline to the step clock.
+                        if self.budget_applied.contains_key(&handle) {
+                            let now = self.now.max(event.at_us);
+                            self.sync_effective_budget(handle, &config, event.at_us, now);
+                        } else {
+                            let now = self.now.max(event.at_us);
+                            self.apply_budget(handle, &config, event.at_us, now);
+                        }
                     }
                 }
                 ConfigEventKind::Edited | ConfigEventKind::Retargeted => {
@@ -6584,13 +6821,22 @@ impl Host {
                         json!({"version": event.version.get(), "actor": actor, "changes": changes}),
                     );
                     // The replacement is effective now (immediately, or once
-                    // the in-flight rounds drained): refresh the host-side
-                    // budget binding from the effective configuration.
+                    // the in-flight rounds drained). Read the kernel's effective
+                    // configuration here, never the event's parked target: a
+                    // managed `tg set` queues its Edited event before a Drain
+                    // replacement is installed. The tracked last-applied budget
+                    // decides whether voice (always refreshed) or the raise
+                    // (only on a real burst/TTL change) is reconciled.
                     if let Some(handle) = handle
                         && let Some(config) = self.harness.kernel().config(handle).cloned()
                     {
-                        let at = self.now.max(event.at_us);
-                        self.apply_budget(handle, &config, at);
+                        // `event.at_us` is the effective instant (when the
+                        // replacement became the kernel configuration), which
+                        // is the grant/TTL anchor. `self.now` is only the later
+                        // host step that processes the observation: a deadline
+                        // already elapsed by then must not be left live.
+                        let now = self.now.max(event.at_us);
+                        self.sync_effective_budget(handle, &config, event.at_us, now);
                     }
                 }
                 kind => {
@@ -6617,6 +6863,7 @@ impl Host {
                             // temporary raise: both belong to the live generation.
                             self.harness.kernel_mut().unbind_voice(handle);
                             self.harness.kernel_mut().withdraw_burst(handle);
+                            self.budget_applied.remove(&handle);
                         }
                         self.bus.emit(
                             event.at_us,

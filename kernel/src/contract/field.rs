@@ -726,8 +726,10 @@ pub static FIELDS: &[FieldSpec] = &[
         need("ARCHITECTURE.md §3 列出；原始材料未规定 Trigger 级供应端字段（scout-thread-trigger §1.3）")),
     field("inference.effort", FieldType::Enum(Effort::VALUES), "\"none\"", "现有 Profile 默认 none（DESIGN.md:103）", HOT, FREE, RW,
         "仅模型目标；非模型目标必须保持默认", "思考强度", user(18, 692)),
-    field("inference.protocol", FieldType::Enum(Protocol::VALUES), "\"functions\"", "现有 Profile 默认 functions（DESIGN.md:103）", DRAIN, FREE, RW,
-        "仅模型目标；非模型目标必须保持默认", "输出协议；改动在在途轮次排空后生效", user(40, 2855)),
+    field("inference.protocol", FieldType::Enum(Protocol::VALUES), "\"functions\"", "现有 Profile 默认 functions（DESIGN.md:103）", IMMUTABLE, FREE, R,
+        "仅模型目标；非模型目标必须保持默认；已绑定实例不可原位改协议（immutable）",
+        "输出协议；与绑定的不可变前缀、配方、菜单和解析器同源，`set` 拒绝并保持原实例不变；换协议需 `copy`/`new` 等相容替换绑定到协议匹配的前缀",
+        user(40, 2855)),
     field("inference.max_output", UINT, "null", "null 表示供应端默认", HOT, FREE, RW,
         "仅模型目标；给出时 ≥ 1", "单轮最大输出 Token",
         need("ARCHITECTURE.md §3 与 §8 的 ModelRequest.max_output；原始材料未规定")),
@@ -759,7 +761,7 @@ pub static FIELDS: &[FieldSpec] = &[
 
     // input
     field("input.blocks[*].kind", FieldType::Enum(BlockKind::VALUES), "\"text\"", "", DRAIN, FREE, RW,
-        "取值 text | image | video | audio | timing | tools | program | receipts | sql；blocks 至多 32 个",
+        "取值 text | image | video | audio | timing | tools | program | receipts | sql；blocks 至多 32 个；启用的 image/video 块显式引用同一 capture feed 时 kind 必须一致（不得同时有 image 与 video）",
         "注入块的类型", user(38, 2666)),
     field("input.blocks[*].text", STR, "\"\"", "", HOT, FREE, RW,
         "仅 kind=text 可非空；至多 65536 字节", "注入文本：指令、消息、Agent 通信、动作回执", user(54, 3638)),

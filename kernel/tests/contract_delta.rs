@@ -306,11 +306,26 @@ fn a_drain_kind_switch_is_accepted_in_one_delta() {
     assert_eq!(next.target.kind, TargetKind::Program);
     assert_eq!(validate(&next), Ok(()));
 
-    // Output protocol.
-    let (next, _) = apply_delta(&base, &json!({"inference": {"protocol": "compact"}}))
-        .expect("a protocol switch applies");
-    assert_eq!(next.inference.protocol, Protocol::Compact);
-    assert_eq!(validate(&next), Ok(()));
+    // Output protocol is immutable: it is bound to the prefix and recipe, so
+    // an edit delta cannot switch it in place. Creation may still choose it.
+    let err = apply_delta(&base, &json!({"inference": {"protocol": "compact"}}))
+        .expect_err("a protocol switch is not an edit");
+    assert_eq!(
+        err,
+        Reject::ChangeClass {
+            path: "inference.protocol".into(),
+            class: ChangeClass::Immutable
+        }
+    );
+    assert_eq!(base.to_value(), periodic().to_value(), "the refused edit leaves the base unchanged");
+    let (created, _) = apply_patch(
+        &base,
+        &json!({"inference": {"protocol": "compact"}}),
+        PatchMode::Create,
+    )
+    .expect("creation may choose the protocol");
+    assert_eq!(created.inference.protocol, Protocol::Compact);
+    assert_eq!(validate(&created), Ok(()));
 
     // A switch that leaves a stale field behind is still refused as a whole.
     let err = apply_delta(&base, &json!({"source": {"kind": "once"}}))

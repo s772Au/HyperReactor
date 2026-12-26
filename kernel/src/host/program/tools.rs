@@ -441,8 +441,11 @@ impl ToolState {
     }
 
     /// The any-click set, created on first use over the whole viewport.
+    /// Later calls return the same set and its one ledger, updating the
+    /// region and snapshot age in place when either parameter changed.
     pub fn any_set(&mut self, region: Roi, max_age_us: u64) -> Arc<TargetSet> {
         if let Some(set) = &self.any_set {
+            set.reconfigure(region, max_age_us);
             return set.clone();
         }
         let candidates = self.candidates.clone();
@@ -466,6 +469,14 @@ impl ToolState {
         let set = Arc::new(set);
         self.any_set = Some(set.clone());
         set
+    }
+
+    /// Sync an already-created any-click set with the host's current viewport
+    /// and age after a scene identity change, without creating one early.
+    pub(crate) fn sync_any_set(&mut self, region: Roi, max_age_us: u64) {
+        if let Some(set) = &self.any_set {
+            set.reconfigure(region, max_age_us);
+        }
     }
 
     /// The one shared any-click set and ledger, for reading stats or issuing

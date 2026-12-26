@@ -908,14 +908,16 @@ fn a_configuration_binds_recipe_feeds_profile_freshness_and_guards() {
         .unwrap();
     assert!(k.bind_config_prompt(h, point("root")));
 
-    // Feeds: one per sourced block, identified by its position, then the
-    // capture feeds; the disabled block binds nothing.
+    // Feeds: the video block binds capture feed 7 it names (capture key) and
+    // keeps the earliest pre-roll of the block (300 ms) and the window (150 ms);
+    // a non-frame sourced block keeps its position; the referenced capture feed
+    // is not appended again; the disabled block binds nothing.
     let feeds: Vec<Feed> = k.feeds(h).unwrap().collect();
     assert_eq!(
         feeds,
         [
             Feed {
-                id: 1,
+                id: 7 | CAPTURE_FEED_ID_OFFSET,
                 kind: Kind::Frames,
                 pre_roll_us: 300_000
             },
@@ -924,15 +926,11 @@ fn a_configuration_binds_recipe_feeds_profile_freshness_and_guards() {
                 kind: Kind::Text,
                 pre_roll_us: 0
             },
-            Feed {
-                id: 7 | CAPTURE_FEED_ID_OFFSET,
-                kind: Kind::Frames,
-                pre_roll_us: 150_000
-            },
         ]
     );
-    // A capture feed never shares an id with a sourced block, whatever the
-    // configuration says.
+    // A capture feed never shares an id with a sourced block position: the
+    // explicit video block is bound to the capture key and the referenced feed
+    // is not appended twice, whatever the configuration says.
     let mut collide = instance("host", "x");
     collide.input.blocks = vec![BlockSpec {
         kind: BlockKind::Video,
@@ -955,7 +953,7 @@ fn a_configuration_binds_recipe_feeds_profile_freshness_and_guards() {
         .unwrap();
     assert!(k.bind_config_prompt(other, point("root")));
     let ids: Vec<u32> = k.feeds(other).unwrap().map(|f| f.id).collect();
-    assert_eq!(ids, [0, CAPTURE_FEED_ID_OFFSET]);
+    assert_eq!(ids, [CAPTURE_FEED_ID_OFFSET]);
     // Guards: the named entry once, `*` for every entry.
     let guards = k.guard_bindings(h).to_vec();
     assert_eq!(guards.len(), Builtin::ALL.len() + 1);
@@ -1048,7 +1046,11 @@ fn a_configuration_binds_recipe_feeds_profile_freshness_and_guards() {
     assert!(texts.contains(&"sql-4"));
     assert_eq!(texts.iter().filter(|s| s.starts_with("Actions: [type]")).count(), 2);
     assert!(!texts.contains(&"off"));
-    assert_eq!(content[1]["image_url"], "img-1");
+    assert_eq!(
+        content[1]["image_url"],
+        format!("img-{}", 7 | CAPTURE_FEED_ID_OFFSET),
+        "the explicit video block resolves its capture-key feed"
+    );
     assert!(req["tools"].as_array().unwrap().is_empty(), "core tools are off");
 
     // A hot replacement rebinds the next round; the round in flight keeps the
@@ -2630,9 +2632,18 @@ fn every_hot_field_is_editable_through_tg_and_reaches_the_registered_instance() 
 fn every_drain_field_is_editable_through_tg_when_the_instance_is_idle() {
     use hyperreactor_kernel::contract::{
         delta::apply_delta,
-        field::{ChangeClass, FIELDS},
+        field::{self, ChangeClass, FieldPath, FIELDS},
         manage::named_leaves,
     };
+    // The protocol is bound to the immutable prefix and recipe; the old sweep
+    // wrongly expected a set to switch it. It is no longer a drain field, so
+    // the registry-driven loop below does not try it. The refusal and the
+    // unchanged config/recipe/menu are covered end to end by protocol_rebind.
+    let protocol = field::lookup(&FieldPath::parse("inference.protocol").expect("canonical path"))
+        .expect("inference.protocol is registered");
+    assert_eq!(protocol.change, ChangeClass::Immutable);
+    assert!(!protocol.change.editable_in_delta());
+    assert!(!protocol.verbs.write);
     let mut failures = Vec::new();
     for field in FIELDS.iter().filter(|field| field.change == ChangeClass::Drain) {
         let path = field.path;
@@ -2672,7 +2683,6 @@ fn every_drain_field_is_editable_through_tg_when_the_instance_is_idle() {
             "target.macro.id" => json!(12),
             "target.policy" => json!("latest"),
             "target.exclusive_instance" | "validity.skip_after_newer_success" => json!(true),
-            "inference.protocol" => json!("compact"),
             "context.edit" => json!([{"Keep":1}]),
             "input.blocks[*].kind" => json!("video"),
             "input.blocks[*].source" => json!("feed:2"),

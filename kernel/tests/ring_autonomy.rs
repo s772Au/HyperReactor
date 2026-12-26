@@ -943,30 +943,45 @@ fn macro_only_recipe_survives_a_later_set_that_tries_to_add_static_tools() {
     // Ring 1 holds write on T2 and uses the full grammar to turn its tools
     // back on and add the static tap symbol. The policy bound to the Ring 2
     // recipe must keep the pure-macro shape: no function tools, no static
-    // action character, no device effect from a forged symbol.
-    let set_line = r#"set T2 {"input":{"blocks":[{"kind":"text","text":"only macros"},{"kind":"tools","params":{"names":["tap"]}}],"tools":{"core":true,"tail":["tap"]}},"inference":{"protocol":"functions"}}"#;
+    // action character, no device effect from a forged symbol. A protocol
+    // rewrite in the same patch is an immutable field: the whole set is
+    // refused before any mutation; the tools-only edit still reaches the
+    // locked recipe and is stripped by the pure-macro policy.
+    let protocol_line = r#"set T2 {"input":{"blocks":[{"kind":"text","text":"only macros"},{"kind":"tools","params":{"names":["tap"]}}],"tools":{"core":true,"tail":["tap"]}},"inference":{"protocol":"functions"}}"#;
+    let set_line = r#"set T2 {"input":{"blocks":[{"kind":"text","text":"only macros"},{"kind":"tools","params":{"names":["tap"]}}],"tools":{"core":true,"tail":["tap"]}}}"#;
     let scripts = vec![
+        vec![answer("c0", "tg", &json!({"cmd": protocol_line}).to_string()), done()],
         vec![answer("c0", "tg", &json!({"cmd": set_line}).to_string()), done()],
         vec![done()],
         vec![delta("t"), done()],
     ];
     let mut rig = Rig::start(&pure_macro_case(), scripts);
     let t2 = rig.handle("T2");
-    rig.command(0, set_line);
+    let before = rig.host.kernel().config(t2).unwrap().clone();
+    let version = rig.host.kernel().config_version(t2);
+    rig.deliver("r1");
+    let refused = rig.refused();
+    assert_eq!(refused.len(), 1, "the protocol rewrite is refused whole: {refused:?}");
+    let reason = refused[0].data["reason"].as_str().unwrap_or_default().to_owned();
+    assert!(reason.contains("management command was refused") && reason.contains("Invalid"), "{reason}");
+    assert!(rig.host.kernel().macro_only(t2), "the locked pure-macro recipe stays intact after the refusal");
+    assert_eq!(rig.host.kernel().config(t2).unwrap().to_value(), before.to_value(), "a refused set leaves no partial tools edit");
+    assert_eq!(rig.host.kernel().config_version(t2), version, "a refused set does not bump the version");
+    rig.command(1, set_line);
     let edited = rig.host.kernel().config(t2).unwrap().clone();
     assert!(edited.input.tools.core && edited.input.tools.tail == ["tap"], "the contract edit was accepted");
-    assert_eq!(edited.inference.protocol, hyperreactor_kernel::contract::config::Protocol::Functions);
+    assert_eq!(edited.inference.protocol, hyperreactor_kernel::contract::config::Protocol::Symbols, "the protocol stayed Symbols: no in-place rewrite");
 
     rig.deliver("r2");
     let requests = rig.transport.requests();
-    assert_eq!(requests.len(), 2);
-    assert!(tool_names(&requests[1]).is_empty(), "no tool catalog may return: {:?}", tool_names(&requests[1]));
-    let menu = suffix_text(&requests[1]);
+    assert_eq!(requests.len(), 3, "refused protocol set, accepted tools set, pure-macro menu round");
+    assert!(tool_names(&requests[2]).is_empty(), "no tool catalog may return: {:?}", tool_names(&requests[2]));
+    let menu = suffix_text(&requests[2]);
     assert!(!menu.contains("t=tap here"), "static symbols stay stripped: {menu}");
     assert_eq!(rig.acts().len(), 0);
 
     rig.deliver("r2");
-    assert_eq!(rig.transport.requests().len(), 3, "the forged character still opened one request");
+    assert_eq!(rig.transport.requests().len(), 4, "the forged character still opened one request");
     assert_eq!(rig.acts().len(), 0, "the static tap symbol is not bound in the pure-macro tier");
 }
 
@@ -1080,16 +1095,19 @@ fn macro_only_empty_allowlist_after_set_is_fail_closed_end_to_end() {
 
 #[test]
 fn macro_only_policy_follows_copy_and_reincarnate_after_an_authorised_set() {
-    // Same authorised edit as the already passing rebind counterexample: it
-    // writes static tap, core tools and functions protocol into T2's stored
-    // contract config. Copy/reincarnate used to launder that into a normal
-    // Ring 2 instance; the locked host policy must follow the derived child.
-    // One static tail tap (not duplicated in a tools block) keeps the copy/reincarnate
-    // candidate bindable once patched back to symbols, which is the laundering path.
-    let set_line = r#"set T2 {"input":{"blocks":[{"kind":"text","text":"only macros"}],"tools":{"core":true,"tail":["tap"]}},"inference":{"protocol":"functions"}}"#;
+    // The first attempt includes an immutable protocol rewrite and is refused
+    // whole, leaving no tools or protocol change. The same tools edit without
+    // that leaf is accepted into T2's stored contract config; the locked host
+    // policy must follow it so copy/reincarnate cannot launder static tools.
+    // One static tail tap (not duplicated in a tools block) keeps the
+    // copy/reincarnate candidate bindable once patched back to symbols, which
+    // is the laundering path.
+    let protocol_line = r#"set T2 {"input":{"blocks":[{"kind":"text","text":"only macros"}],"tools":{"core":true,"tail":["tap"]}},"inference":{"protocol":"functions"}}"#;
+    let set_line = r#"set T2 {"input":{"blocks":[{"kind":"text","text":"only macros"}],"tools":{"core":true,"tail":["tap"]}}}"#;
     let copy_line = r#"copy T2 {"source":{"kind":"external","external":{"channel":"r6"}},"inference":{"protocol":"symbols"}}"#;
     let reinc_line = r#"reincarnate T2 {"inference":{"protocol":"symbols"}}"#;
     let scripts = vec![
+        vec![answer("s0", "tg", &json!({"cmd": protocol_line}).to_string()), done()],
         vec![answer("s1", "tg", &json!({"cmd": set_line}).to_string()), done()],
         vec![answer("s2", "tg", &json!({"cmd": copy_line}).to_string()), done()],
         vec![delta("t"), done()],
@@ -1100,13 +1118,24 @@ fn macro_only_policy_follows_copy_and_reincarnate_after_an_authorised_set() {
     let config_text = with_policy_grants(config);
     let mut rig = Rig::start(&config_text, scripts);
     let old_t2 = rig.handle("T2");
+    let before = rig.host.kernel().config(old_t2).unwrap().clone();
+    let version = rig.host.kernel().config_version(old_t2);
+    rig.deliver("r1");
+    let refused = rig.refused();
+    assert_eq!(refused.len(), 1, "the protocol rewrite is refused whole: {refused:?}");
+    let reason = refused[0].data["reason"].as_str().unwrap_or_default().to_owned();
+    assert!(reason.contains("management command was refused") && reason.contains("Invalid"), "{reason}");
+    assert_eq!(rig.host.kernel().config(old_t2).unwrap().to_value(), before.to_value(), "a refused set leaves no partial tools edit");
+    assert_eq!(rig.host.kernel().config_version(old_t2), version, "a refused set does not bump the version");
+    assert!(rig.host.kernel().macro_only(old_t2), "T2 stays a pure-macro recipe after the refusal");
 
-    rig.command(0, set_line);
+    rig.command(1, set_line);
     let edited = rig.host.kernel().config(old_t2).unwrap().clone();
     assert!(edited.input.tools.core && edited.input.tools.tail == ["tap"], "the authorised edit wrote static tools");
+    assert_eq!(edited.inference.protocol, hyperreactor_kernel::contract::config::Protocol::Symbols, "the protocol stayed Symbols: no in-place rewrite");
     assert!(rig.host.kernel().macro_only(old_t2), "T2 stays a pure-macro recipe after set");
 
-    rig.command(1, copy_line);
+    rig.command(2, copy_line);
     let copied = rig.host.harness().resolve("T3").expect("copy creates the next free slot (T3)");
     assert_eq!(rig.host.kernel().ring(copied), Some(Ring::Reactor));
     assert!(rig.host.kernel().macro_only(copied), "the copied instance inherits the locked pure-macro policy");
@@ -1120,15 +1149,15 @@ fn macro_only_policy_follows_copy_and_reincarnate_after_an_authorised_set() {
 
     rig.deliver("r6");
     let requests = rig.transport.requests();
-    assert_eq!(requests.len(), 3, "set, copy, copied T6 round");
-    let copied_request = &requests[2];
+    assert_eq!(requests.len(), 4, "refused set, accepted set, copy, copied T6 round");
+    let copied_request = &requests[3];
     assert!(tool_names(copied_request).is_empty(), "copied macro_only child exposes no functions: {:?}", tool_names(copied_request));
     let menu = suffix_text(copied_request);
     assert!(!menu.contains("t="), "copied child must not advertise the injected static tap: {menu}");
     assert!(rig.acts().is_empty(), "output `t` in the copied child executed zero actions");
     assert!(rig.events("macro.invoked").is_empty());
 
-    rig.command(3, reinc_line);
+    rig.command(4, reinc_line);
     let new_t2 = rig.host.harness().resolve("T2.2").expect("reincarnate leaves a live T2.2 generation");
     assert_ne!(new_t2, old_t2, "reincarnate creates a fresh generation");
     assert_eq!(rig.host.kernel().ring(new_t2), Some(Ring::Reactor));
@@ -1142,8 +1171,8 @@ fn macro_only_policy_follows_copy_and_reincarnate_after_an_authorised_set() {
 
     rig.deliver("r2");
     let requests = rig.transport.requests();
-    assert_eq!(requests.len(), 5, "reincarnate adds its command request and the new T2 round");
-    let new_request = &requests[4];
+    assert_eq!(requests.len(), 6, "two set attempts, copy, copied round, reincarnate command, new T2 round");
+    let new_request = &requests[5];
     assert!(tool_names(new_request).is_empty(), "the reincarnated pure-macro child exposes no functions: {:?}", tool_names(new_request));
     let menu = suffix_text(new_request);
     assert!(!menu.contains("t="), "the reincarnated child must not advertise the injected static tap: {menu}");

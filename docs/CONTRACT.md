@@ -54,7 +54,7 @@
 | `inference.model` | name | `null`（null 表示宿主默认模型） | hot | none | read, write | 模型名 | 仅模型目标可设；给出时非空、不含空白、至多 128 字节 | 助手提议 A109 L3631 |
 | `inference.provider` | name | `null`（null 表示宿主默认供应端） | hot | none | read, write | 供应端（官方或第三方） | 仅模型目标可设；给出时非空、不含空白、至多 128 字节 | 实现需要：ARCHITECTURE.md §3 列出；原始材料未规定 Trigger 级供应端字段（scout-thread-trigger §1.3） |
 | `inference.effort` | enum(none\|low\|medium\|high\|xhigh\|max) | `"none"`（现有 Profile 默认 none（DESIGN.md:103）） | hot | none | read, write；别名 effort | 思考强度 | 仅模型目标；非模型目标必须保持默认 | 用户原话 U018 L692 |
-| `inference.protocol` | enum(functions\|compact\|symbols) | `"functions"`（现有 Profile 默认 functions（DESIGN.md:103）） | drain | none | read, write | 输出协议；改动在在途轮次排空后生效 | 仅模型目标；非模型目标必须保持默认 | 用户原话 U040 L2855 |
+| `inference.protocol` | enum(functions\|compact\|symbols) | `"functions"`（现有 Profile 默认 functions（DESIGN.md:103）） | immutable | none | read | 输出协议；与绑定的不可变前缀、配方、菜单和解析器同源，`set` 拒绝并保持原实例不变；换协议需 `copy`/`new` 等相容替换绑定到协议匹配的前缀 | 仅模型目标；非模型目标必须保持默认；已绑定实例不可原位改协议（immutable） | 用户原话 U040 L2855 |
 | `inference.max_output` | uint | `null`（null 表示供应端默认） | hot | none | read, write | 单轮最大输出 Token | 仅模型目标；给出时 ≥ 1 | 实现需要：ARCHITECTURE.md §3 与 §8 的 ModelRequest.max_output；原始材料未规定 |
 | `inference.target_ttfa_ms` | uint | `null`（不设时延目标） | hot | none | read, write | 目标 TTFA（毫秒），参考值 | 仅模型目标；给出时 ≥ 1 | 助手提议 A033 L832 |
 | `inference.tool_search` | enum(off\|on) | `"off"`（Ring 2 默认不配置，Ring 1 默认关闭（DESIGN.md:359–360）） | hot | none | read, write | 是否允许供应端的工具搜索（设计默认值，不是执行限制） | 仅模型目标；on 要求 protocol=functions 且 input.tools.core=true | 用户原话 U042 L3096 |
@@ -65,7 +65,7 @@
 | `context.rewind_gate.bytes` | uint | `null` | hot | none | read, write；别名 ctx | 按累计字节门禁回溯 | 给出时 ≥ 1；三个门禁至多给一个 | 用户原话 U052 L3626 |
 | `context.rewind_gate.turns` | uint | `null` | hot | none | read, write；别名 ctx | 按累计轮数门禁回溯 | 给出时 ≥ 1；三个门禁至多给一个 | 用户原话 U052 L3626 |
 | `context.edit` | edit[] | `[]` | drain | none | read, write；别名 ctx | 生成下一前缀前施加的上下文编辑 | 至多 64 项；每项为 `{"Keep":n}`、`{"Delete":n}` 或 `{"Edit":[n,文本]}`，n ≥ 1；文本至多 65536 字节 | 用户原话 U062 L4665 |
-| `input.blocks[*].kind` | enum(text\|image\|video\|audio\|timing\|tools\|program\|receipts\|sql) | `"text"` | drain | none | read, write | 注入块的类型 | 取值 text \| image \| video \| audio \| timing \| tools \| program \| receipts \| sql；blocks 至多 32 个 | 用户原话 U038 L2666 |
+| `input.blocks[*].kind` | enum(text\|image\|video\|audio\|timing\|tools\|program\|receipts\|sql) | `"text"` | drain | none | read, write | 注入块的类型 | 取值 text \| image \| video \| audio \| timing \| tools \| program \| receipts \| sql；blocks 至多 32 个；启用的 image/video 块显式引用同一 capture feed 时 kind 必须一致（不得同时有 image 与 video） | 用户原话 U038 L2666 |
 | `input.blocks[*].text` | string | `""` | hot | none | read, write；别名 text | 注入文本：指令、消息、Agent 通信、动作回执 | 仅 kind=text 可非空；至多 65536 字节 | 用户原话 U054 L3638 |
 | `input.blocks[*].source` | name | `null` | drain | none | read, write | 提供该块的 Feed 或程序 | image \| video：feed:<id> 且存在于 capture.feeds；audio：program:<id>.<name>；program：program:<id>.<name> 或已存在的 feed:<id>；sql：sql:<name>；receipts：receipts；program \| sql \| receipts 也可取 signal（当前轮次的信号负载，仅 source.kind 为 signal 或 external 时）；text \| timing \| tools 必须为 null；至多 128 字节 | 助手提议 A087 L2848 |
 | `input.blocks[*].params` | object | `{}` | drain | none | read, write | 块类型的附加参数 | JSON 对象；其中的字符串至多 65536 字节 | 实现需要：ARCHITECTURE.md §3 列出；各块类型的附加参数，原始材料未规定 |

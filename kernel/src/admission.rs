@@ -688,6 +688,26 @@ impl Kernel {
             .as_ref()
             .and_then(|a| a.boost.filter(|&(_, _, until)| a.now < until))
     }
+    /// Host-only. Change the extra cap of the raise currently recorded for
+    /// `h` without moving its fixed `until`. An already expired raise stays
+    /// expired (the stored cap is still updated for a later explicit TTL edit).
+    /// Returns whether a grant owned by `h` was updated.
+    pub fn resize_burst(&mut self, h: Handle, extra: usize) -> bool {
+        let Some(a) = self.admission.as_mut() else {
+            return false;
+        };
+        let Some(boost) = a.boost.as_mut() else {
+            return false;
+        };
+        if boost.0 != h
+            || extra == 0
+            || extra > a.limits.hard_rpm.saturating_sub(a.limits.base_rpm)
+        {
+            return false;
+        }
+        boost.1 = extra;
+        true
+    }
     /// Read-only: the handle bound to the reserved voice lane, if any.
     pub fn voice_binding(&self) -> Option<Handle> {
         self.admission.as_ref().and_then(|a| a.voice_source)

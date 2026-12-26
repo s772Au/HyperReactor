@@ -1345,7 +1345,7 @@ fn sample_at_conflict_is_numeric_for_equivalent_feed_spellings() {
     agreeing["input"]["blocks"]
         .as_array_mut()
         .unwrap()
-        .push(json!({"kind": "video", "source": "feed:1", "sample_at": "event"}));
+        .push(json!({"kind": "image", "source": "feed:1", "sample_at": "event"}));
     parse_doc(json!({"model": model_section(), "triggers": [agreeing]}))
         .resolve(NOW)
         .expect("equivalent numeric feed spellings agreeing on sample_at resolve");

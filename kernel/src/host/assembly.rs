@@ -232,6 +232,53 @@ pub fn capture_feed_key(config_id: u32) -> u32 {
     config_id | crate::prompt::CAPTURE_FEED_ID_OFFSET
 }
 
+/// The capture feed an image/video block names as `feed:<id>`, parsed with the
+/// same numeric spelling as configuration validation.
+fn capture_source_id(spec: &crate::contract::config::BlockSpec) -> Option<u32> {
+    let id = spec.source.as_deref()?.strip_prefix("feed:")?.parse::<u64>().ok()?;
+    u32::try_from(id).ok()
+}
+
+/// Whether an enabled image/video block explicitly references this capture feed.
+fn refers_to_capture(spec: &crate::contract::config::BlockSpec, capture_id: u32) -> bool {
+    spec.enabled
+        && matches!(spec.kind, BlockKind::Image | BlockKind::Video)
+        && capture_source_id(spec) == Some(capture_id)
+}
+
+/// The strictest rejection policy of the enabled blocks that name a capture feed:
+/// any `on_unsupported=reject` refuses the round before it is sent.
+fn capture_rejects_unsupported(config: &TriggerConfig, capture_id: u32) -> bool {
+    config.input.blocks.iter().any(|spec| {
+        refers_to_capture(spec, capture_id)
+            && spec.params.get("on_unsupported").and_then(Value::as_str) == Some("reject")
+    })
+}
+
+/// Whether one recipe frame feed is a video block. A capture key takes the
+/// kind of the enabled blocks that explicitly reference it (validation refuses
+/// a mix of image and video for one feed); a positional feed keeps its own
+/// block kind. An unreferenced capture feed has no video block and stays image.
+fn recipe_feed_is_video(config: Option<&TriggerConfig>, feed: Feed) -> bool {
+    if feed.id & crate::prompt::CAPTURE_FEED_ID_OFFSET != 0 {
+        let capture_id = config_feed_id(feed.id);
+        return config.is_some_and(|config| {
+            config
+                .input
+                .blocks
+                .iter()
+                .any(|spec| refers_to_capture(spec, capture_id) && spec.kind == BlockKind::Video)
+        });
+    }
+    config.is_some_and(|config| {
+        config
+            .input
+            .blocks
+            .get(feed.id as usize)
+            .is_some_and(|spec| spec.kind == BlockKind::Video)
+    })
+}
+
 /// The recipe id of an input block feed of a configuration: the position of
 /// the block, with the signal offset when the block reads a signal.
 pub fn block_feed_key(position: usize, spec: &crate::contract::config::BlockSpec) -> u32 {
@@ -270,11 +317,7 @@ fn block_frame_max_age_us(config: &crate::contract::TriggerConfig, recipe_feed_i
             continue;
         }
         let refers = if capture {
-            spec.source
-                .as_deref()
-                .and_then(|source| source.strip_prefix("feed:"))
-                .and_then(|id| id.parse::<u32>().ok())
-                == Some(capture_id)
+            capture_source_id(spec) == Some(capture_id)
         } else {
             position as u32 == recipe_feed_id
         };
@@ -1360,14 +1403,7 @@ fn assemble_with<R>(
                                             url
                                         }
                                     }).collect::<Vec<_>>();
-                                let video = feed.id & crate::prompt::CAPTURE_FEED_ID_OFFSET == 0
-                                    && config_ref.is_some_and(|config| {
-                                        config
-                                            .input
-                                            .blocks
-                                            .get(feed.id as usize)
-                                            .is_some_and(|spec| spec.kind == BlockKind::Video)
-                                    });
+                                let video = recipe_feed_is_video(config_ref, feed);
                                 Some(if video {
                                     Sample::Video(urls)
                                 } else {
@@ -1761,7 +1797,17 @@ fn feed_modality(config: Option<&TriggerConfig>, feed: Feed) -> (InputModality, 
         return (InputModality::Text, config_feed_id(feed.id), false);
     }
     if feed.id & crate::prompt::CAPTURE_FEED_ID_OFFSET != 0 {
-        return (InputModality::Image, config_feed_id(feed.id), false);
+        // A real capture is delivered under its capture key. Its modality and
+        // rejection policy come from the enabled image/video blocks that name
+        // that feed, never from the fact that it was installed as a capture.
+        let capture_id = config_feed_id(feed.id);
+        let modality = if recipe_feed_is_video(config, feed) {
+            InputModality::Video
+        } else {
+            InputModality::Image
+        };
+        let reject_policy = config.is_some_and(|config| capture_rejects_unsupported(config, capture_id));
+        return (modality, capture_id, reject_policy);
     }
     let spec = config.and_then(|c| c.input.blocks.get(feed.id as usize));
     let modality = match spec.map(|s| s.kind) {

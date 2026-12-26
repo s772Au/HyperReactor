@@ -184,6 +184,440 @@ fn the_any_tool_clicks_a_member_and_consumes_it_after_the_receipt() {
     world.host.kernel_mut().fail(turn);
 }
 
+// ---------------------------------------------------------------------------
+// R1: the shared dynamic any-click set follows the current ROI and age while
+// keeping its one task ledger (consumed, quarantined and in-flight members).
+// ---------------------------------------------------------------------------
+
+fn roi_candidate(
+    object_id: u64,
+    x: i32,
+    y: i32,
+    w: u32,
+    h: u32,
+) -> Candidate {
+    Candidate {
+        object_id,
+        kind: "button".to_owned(),
+        label: format!("member-{object_id}"),
+        x,
+        y,
+        w,
+        h,
+        selected: false,
+        generation: 1,
+    }
+}
+
+/// Invoke the any tool at the host's current timeline. Unlike the historical
+/// fixed-NOW helper above, this stays after the scene observations produced by
+/// pumping a resize event, so only the real runtime guards decide the call.
+fn click_any_now(world: &mut World, task: &str) {
+    let turn = world.turn();
+    let now = world.clock.now().saturating_add(1);
+    let (round, reply) = world
+        .host
+        .signal_tool("any", &turn, json!({"task": task, "count": 1}), now)
+        .expect("the tool accepts the call");
+    for _ in 0..500 {
+        if world.host.rounds().get(round).is_none() {
+            break;
+        }
+        world.step();
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let _ = reply.poll(world.host.kernel(), &turn);
+    world.host.kernel_mut().fail(turn);
+}
+
+/// Change the device's viewport and report it through the real scene-event
+/// path. The same epoch keeps the task ledger across the geometry change.
+fn resize_world_viewport(
+    world: &mut World,
+    w: u32,
+    h: u32,
+    dpr: f64,
+    epoch: u64,
+    revision: u64,
+) {
+    let mut info = scene("https://example.com/app", epoch, revision);
+    info.viewport = hyperreactor_kernel::adapter::Viewport { w, h, dpr };
+    world.device.set_scene(info);
+    world
+        .device
+        .push(hyperreactor_kernel::adapter::DeviceMessage::Event(
+            hyperreactor_kernel::adapter::Event {
+                kind: hyperreactor_kernel::adapter::EventKind::Scene,
+                epoch: Some(epoch),
+                revision: Some(revision),
+                data: json!({
+                    "type": "event",
+                    "kind": "scene",
+                    "epoch": epoch,
+                    "revision": revision,
+                    "url": "https://example.com/app",
+                    "title": "Recording",
+                    "foreground": true,
+                    "visible": true,
+                    "viewport": {"w": w, "h": h, "dpr": dpr},
+                }),
+            },
+        ));
+    assert!(
+        pump_until(world, |world| {
+            world.host.scene().viewport.is_some_and(|v| {
+                v.w == w && v.h == h && v.dpr.to_bits() == dpr.to_bits()
+            })
+        }),
+        "the host adopted the new viewport {w}x{h}@{dpr}"
+    );
+}
+
+#[test]
+fn any_set_follows_a_grown_viewport_without_resetting_the_task_ledger() {
+    let mut world = World::new();
+    world.candidates();
+    click_any_now(&mut world, "resize-task");
+    let first = world.acts();
+    assert_eq!(first.len(), 1, "the first member was clicked");
+    assert_eq!(first[0].at.as_ref().unwrap().x, 120.0);
+
+    // 800x600 -> 1000x600 in the same scene epoch. The formal scene-change
+    // path withdraws the old listing and requests a fresh one.
+    resize_world_viewport(&mut world, 1_000, 600, 1.0, 1, 2);
+    assert!(
+        world.host.tools().candidates().is_none(),
+        "the old-ROI candidate listing was withdrawn"
+    );
+    click_any_now(&mut world, "resize-task");
+    assert_eq!(world.acts().len(), 1, "a withdrawn listing cannot authorize a click");
+
+    // The fresh listing contains the previously consumed member plus a new
+    // member at x=900, outside the old 800x600 ROI but inside 1000x600.
+    let items = vec![
+        roi_candidate(1, 100, 100, 40, 20),
+        roi_candidate(3, 900, 100, 40, 20),
+    ];
+    world.host.tools_mut().set_candidates(
+        &items,
+        Scene {
+            namespace: 0,
+            epoch: 1,
+        },
+        world.clock.now(),
+        1.0,
+    );
+    click_any_now(&mut world, "resize-task");
+    let acts = world.acts();
+    assert_eq!(acts.len(), 2, "the new member outside the old ROI was clicked");
+    let second = acts[1].at.as_ref().expect("a coordinate click");
+    assert_eq!((second.x, second.y), (920.0, 110.0));
+    assert_eq!(acts[1].epoch, 1, "the same epoch kept the logical task");
+
+    let region = world.host.scene().viewport_roi().unwrap();
+    assert_eq!(region.dimensions(), (1_000, 600));
+    let age = world.host.candidate_max_age_us();
+    let set = world.host.tools_mut().any_set(region, age);
+    let task = TaskKey {
+        scope: 0,
+        id: task_hash("resize-task"),
+    };
+    let stats = set.ledger_stats(task);
+    assert_eq!(
+        (stats.consumed, stats.quarantined, stats.held),
+        (2, 0, 0),
+        "both successful members share the original ledger: {stats:?}"
+    );
+    // The old consumed member still blocks under the same task: with both
+    // visible members consumed, another call has nothing left to pick.
+    click_any_now(&mut world, "resize-task");
+    assert_eq!(world.acts().len(), 2, "the consumed member was not offered again");
+}
+
+#[test]
+fn any_set_follows_a_dpr_growth_and_scales_the_new_member_for_the_device() {
+    let mut world = World::new();
+    world.candidates();
+    click_any_now(&mut world, "dpr-task");
+    assert_eq!(world.acts().len(), 1);
+
+    // 800x600@1 -> 800x600@2 keeps the epoch but doubles the physical ROI.
+    resize_world_viewport(&mut world, 800, 600, 2.0, 1, 2);
+    assert!(world.host.tools().candidates().is_none());
+    // CSS x=400 scales to physical x=800, outside the old 800-pixel-wide ROI
+    // and inside the new 1600x1200 physical ROI.
+    let items = vec![
+        roi_candidate(1, 100, 100, 40, 20),
+        roi_candidate(3, 400, 100, 40, 20),
+    ];
+    world.host.tools_mut().set_candidates(
+        &items,
+        Scene {
+            namespace: 0,
+            epoch: 1,
+        },
+        world.clock.now(),
+        2.0,
+    );
+    click_any_now(&mut world, "dpr-task");
+    let acts = world.acts();
+    assert_eq!(acts.len(), 2, "the DPR-scaled member was clicked");
+    let second = acts[1].at.as_ref().expect("a coordinate click");
+    assert_eq!((second.x, second.y), (420.0, 110.0));
+    let region = world.host.scene().viewport_roi().unwrap();
+    assert_eq!(region.dimensions(), (1_600, 1_200));
+    let age = world.host.candidate_max_age_us();
+    let set = world.host.tools_mut().any_set(region, age);
+    let stats = set.ledger_stats(TaskKey {
+        scope: 0,
+        id: task_hash("dpr-task"),
+    });
+    assert_eq!((stats.consumed, stats.quarantined, stats.held), (2, 0, 0));
+}
+
+#[test]
+fn any_set_keeps_quarantine_and_task_conflict_after_the_viewport_grows() {
+    let mut world = World::new();
+    world.candidates();
+    world.device.script([hyperreactor_kernel::host::testing::ActScript::uncertain(
+        "the device receipt was lost",
+    )]);
+    click_any_now(&mut world, "resize-quarantine");
+    let region = world.host.scene().viewport_roi().unwrap();
+    let age = world.host.candidate_max_age_us();
+    let set = world.host.tools_mut().any_set(region, age);
+    let task = TaskKey {
+        scope: 0,
+        id: task_hash("resize-quarantine"),
+    };
+    let before = set.ledger_stats(task);
+    assert_eq!(
+        (before.consumed, before.quarantined, before.held),
+        (0, 1, 0),
+        "the uncertain member is quarantined: {before:?}"
+    );
+
+    resize_world_viewport(&mut world, 1_000, 600, 1.0, 1, 2);
+    assert!(world.host.tools().candidates().is_none());
+    let items = vec![
+        roi_candidate(1, 100, 100, 40, 20),
+        roi_candidate(3, 900, 100, 40, 20),
+    ];
+    world.host.tools_mut().set_candidates(
+        &items,
+        Scene {
+            namespace: 0,
+            epoch: 1,
+        },
+        world.clock.now(),
+        1.0,
+    );
+    click_any_now(&mut world, "resize-quarantine");
+    let acts = world.acts();
+    assert_eq!(acts.len(), 2, "the quarantined member was not retried after the resize");
+    assert_eq!(acts[1].at.as_ref().unwrap().x, 920.0, "the new outer member was selected");
+    let after = set.ledger_stats(task);
+    assert_eq!(
+        (after.consumed, after.quarantined, after.held),
+        (1, 1, 0),
+        "the original ledger kept quarantine and recorded the new success: {after:?}"
+    );
+    let quarantined = set.quarantined(task);
+    assert_eq!(quarantined.len(), 1);
+    assert_eq!(quarantined[0].id.object, 1, "the uncertain old member remains the quarantined one");
+    click_any_now(&mut world, "resize-quarantine");
+    assert_eq!(world.acts().len(), 2, "quarantined and consumed members still block the task");
+}
+
+#[test]
+fn any_set_follows_a_shrunk_viewport_and_refuses_members_outside_it() {
+    let mut world = World::new();
+    // Member 2 starts inside 800x600 but will lie outside the shrunk 500x600.
+    let initial = vec![
+        roi_candidate(1, 100, 100, 40, 20),
+        roi_candidate(2, 700, 100, 40, 20),
+    ];
+    world.host.tools_mut().set_candidates(
+        &initial,
+        Scene {
+            namespace: 0,
+            epoch: 1,
+        },
+        world.clock.now(),
+        1.0,
+    );
+    click_any_now(&mut world, "shrink-task");
+    assert_eq!(world.acts().len(), 1);
+    assert_eq!(world.acts()[0].at.as_ref().unwrap().x, 120.0);
+
+    resize_world_viewport(&mut world, 500, 600, 1.0, 1, 2);
+    assert!(world.host.tools().candidates().is_none());
+    click_any_now(&mut world, "shrink-task");
+    assert_eq!(world.acts().len(), 1, "the withdrawn old listing is unavailable");
+
+    // A listing that still contains the old far member is unsound for the
+    // shrunk viewport and must fail the entire reservation, not just skip it.
+    world.host.tools_mut().set_candidates(
+        &initial,
+        Scene {
+            namespace: 0,
+            epoch: 1,
+        },
+        world.clock.now(),
+        1.0,
+    );
+    click_any_now(&mut world, "shrink-task");
+    assert_eq!(world.acts().len(), 1, "an out-of-ROI member rejects the listing");
+    let region = world.host.scene().viewport_roi().unwrap();
+    assert_eq!(region.dimensions(), (500, 600));
+    let age = world.host.candidate_max_age_us();
+    let set = world.host.tools_mut().any_set(region, age);
+    let task = TaskKey {
+        scope: 0,
+        id: task_hash("shrink-task"),
+    };
+    assert_eq!(set.ledger_stats(task).consumed, 1, "the failed listing changed no ledger");
+
+    // A coherent listing inside the new bounds is accepted. The old member 1
+    // remains consumed and the fresh member 3 in the right edge is selected.
+    let shrunk = vec![
+        roi_candidate(1, 100, 100, 40, 20),
+        roi_candidate(3, 440, 100, 40, 20),
+    ];
+    world.host.tools_mut().set_candidates(
+        &shrunk,
+        Scene {
+            namespace: 0,
+            epoch: 1,
+        },
+        world.clock.now(),
+        1.0,
+    );
+    click_any_now(&mut world, "shrink-task");
+    let acts = world.acts();
+    assert_eq!(acts.len(), 2, "the in-bounds new member was clicked");
+    assert_eq!(acts[1].at.as_ref().unwrap().x, 460.0);
+    let stats = set.ledger_stats(task);
+    assert_eq!((stats.consumed, stats.quarantined, stats.held), (2, 0, 0));
+}
+
+fn run_any_probe(
+    set: &hyperreactor_kernel::targets::TargetSet,
+    task: TaskKey,
+    now: u64,
+) -> (
+    Option<(i32, i32)>,
+    hyperreactor_kernel::tools::Status,
+) {
+    let mut kernel = hyperreactor_kernel::Kernel::new(2);
+    let owner = kernel
+        .register_trigger(
+            0,
+            Rights::ALL,
+            hyperreactor_kernel::triggers::Trigger {
+                target: hyperreactor_kernel::triggers::Target::Program(90),
+                source: hyperreactor_kernel::triggers::Source::External,
+                expires_us: u64::MAX,
+                max_fires: 1_000.try_into().unwrap(),
+                policy: None,
+            },
+        )
+        .unwrap();
+    let turn = kernel
+        .trigger(
+            owner,
+            hyperreactor_kernel::triggers::Event::External,
+            now,
+            || panic!("the queued round is not fired twice"),
+        )
+        .unwrap();
+    let stream = kernel
+        .program_any_click_dynamic(turn, &set.grant(owner), task, now, |_, _| true)
+        .expect("the dynamic grant accepts the turn");
+    let mut at = None;
+    let (_, status) = kernel
+        .dispatch_next(
+            || now,
+            |_, job, _| {
+                if let hyperreactor_kernel::tools::Action::Click { x, y } = &job.action {
+                    at = Some((*x, *y));
+                }
+                hyperreactor_kernel::tools::Submission::Complete
+            },
+        )
+        .unwrap()
+        .expect("a queued round");
+    if status == hyperreactor_kernel::tools::Status::Success {
+        let _ = kernel.collect_program(stream, hyperreactor_kernel::Decision::Renew);
+    }
+    (at, status)
+}
+
+// Internal parameter fixture: HostConfig is baked at construction, so there
+// is no formal Host hot-edit entry for tools.candidates.max_age_ms today.
+// This drives the same public ToolState::any_set parameter update that the
+// host's next any-click will use once a legal configuration reload exists.
+#[test]
+fn any_set_parameter_change_applies_the_new_max_age_to_the_next_selection() {
+    let mut tools = hyperreactor_kernel::host::program::tools::ToolState::new();
+    let region = Roi::new(0, 0, 800, 600).unwrap();
+    let scene = Scene {
+        namespace: 0,
+        epoch: 1,
+    };
+    let items = vec![Candidate {
+        object_id: 1,
+        kind: "button".to_owned(),
+        label: "Go".to_owned(),
+        x: 100,
+        y: 100,
+        w: 40,
+        h: 20,
+        selected: false,
+        generation: 1,
+    }];
+    // Captured at 100 us; the first any_set grants the historical 2 s age.
+    tools.set_candidates(&items, scene, 100, 1.0);
+    let set = tools.any_set(region, 2_000_000);
+    assert!(std::sync::Arc::ptr_eq(&set, &tools.any_set(region, 2_000_000)));
+
+    // The same parameters are a no-op; changing max_age updates the one set.
+    // At now=500 the old frame is 400 us old: above the new 100 us limit, so
+    // the next selection must refuse it (the stale 2 s policy would accept).
+    let set = tools.any_set(region, 100);
+    let stale = run_any_probe(
+        &set,
+        TaskKey {
+            scope: 1,
+            id: 1,
+        },
+        500,
+    );
+    assert_eq!(
+        (stale.0, stale.1),
+        (None, hyperreactor_kernel::tools::Status::ConditionFailed),
+        "the old frame exceeds the newly configured max_age"
+    );
+
+    // A fresh frame within the new limit passes through the same set/ledger
+    // and is selected at its actual coordinate.
+    tools.set_candidates(&items, scene, 450, 1.0);
+    let fresh = run_any_probe(
+        &tools.any_set(region, 100),
+        TaskKey {
+            scope: 1,
+            id: 2,
+        },
+        500,
+    );
+    assert_eq!(
+        fresh.0,
+        Some((120, 110)),
+        "the fresh frame passes under the new max_age"
+    );
+    assert_eq!(fresh.1, hyperreactor_kernel::tools::Status::Success);
+}
+
 #[test]
 fn a_second_signal_with_the_same_task_key_takes_another_member() {
     let mut world = World::new();

@@ -1180,10 +1180,25 @@ impl Kernel {
         true
     }
     /// The suffix a configuration binds: one block per enabled input block, a
-    /// frame feed per capture feed, then the tail tools. A block feed is
-    /// identified by the position of its block.
+    /// frame feed per capture feed that no enabled image/video block names, then
+    /// the tail tools. An enabled image/video block is bound to the capture feed
+    /// its `feed:<id>` source names (capture key); a positional block feed keeps
+    /// the position of its block.
     pub(crate) fn blocks_of(&self, config: &crate::contract::TriggerConfig) -> Vec<Block> {
         use crate::contract::config::BlockKind;
+        let capture_of = |spec: &crate::contract::config::BlockSpec| {
+            if !matches!(spec.kind, BlockKind::Image | BlockKind::Video) {
+                return None;
+            }
+            let id = spec.source.as_deref()?.strip_prefix("feed:")?.parse::<u32>().ok()?;
+            config.capture.feeds.iter().find(|feed| feed.id == id)
+        };
+        let mut referenced = std::collections::BTreeSet::new();
+        for spec in &config.input.blocks {
+            if spec.enabled && let Some(feed) = capture_of(spec) {
+                referenced.insert(feed.id);
+            }
+        }
         let mut blocks = Vec::new();
         for (position, spec) in config.input.blocks.iter().enumerate() {
             if !spec.enabled {
@@ -1195,11 +1210,25 @@ impl Kernel {
                 BlockKind::Text => Block::Text(spec.text.clone()),
                 BlockKind::Timing => Block::Timing,
                 BlockKind::Tools => Block::Tools(self.offers_named(&spec.params)),
-                BlockKind::Image | BlockKind::Video => Block::Feed(Feed {
-                    id,
-                    kind: Kind::Frames,
-                    pre_roll_us,
-                }),
+                BlockKind::Image | BlockKind::Video => match capture_of(spec) {
+                    // The capture feed is sampled once and installed under its
+                    // capture key. The block keeps its configured position; the
+                    // feed is not appended a second time below. The pre-roll
+                    // lead keeps the earliest start of the old block feed and
+                    // capture feed; the capture window itself stays FeedSpec.window.
+                    Some(capture) => Block::Feed(Feed {
+                        id: capture.id | CAPTURE_FEED_ID_OFFSET,
+                        kind: Kind::Frames,
+                        pre_roll_us: pre_roll_us.max(
+                            capture.window.preroll_ms.unwrap_or(0).saturating_mul(1000),
+                        ),
+                    }),
+                    None => Block::Feed(Feed {
+                        id,
+                        kind: Kind::Frames,
+                        pre_roll_us,
+                    }),
+                },
                 BlockKind::Audio => Block::Feed(Feed {
                     id,
                     kind: Kind::Audio,
@@ -1217,6 +1246,9 @@ impl Kernel {
             });
         }
         for feed in &config.capture.feeds {
+            if referenced.contains(&feed.id) {
+                continue;
+            }
             blocks.push(Block::Feed(Feed {
                 id: feed.id | CAPTURE_FEED_ID_OFFSET,
                 kind: Kind::Frames,
@@ -1601,9 +1633,12 @@ impl Kernel {
                                     }
                                 }
                                 Sample::Video(images) if !images.is_empty() => {
+                                    // A capture feed is internally bound with the
+                                    // capture bit; the announcement names the
+                                    // configuration-visible feed id.
                                     content.push(text(&format!(
                                         "[host] video block {}: {} pre-rolled frame(s)",
-                                        f.id,
+                                        f.id & !CAPTURE_FEED_ID_OFFSET,
                                         images.len()
                                     )));
                                     for url in images {
