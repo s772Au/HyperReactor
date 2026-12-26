@@ -115,14 +115,24 @@ impl World {
         Self::build_with_config(replies, transport, programs, max_watchers, max_frame_bytes, HostConfig::default())
     }
     fn build_with_config(replies: Vec<CaptureReply>, transport: Option<ScriptedTransport>, programs: Option<ProgramRegistry>, max_watchers: usize, max_frame_bytes: usize, mut cfg: HostConfig) -> Self {
-        let device = Arc::new(RecordingDevice::new(small_scene()));
-        for reply in replies { device.script_capture(reply); }
         cfg.tools.enabled = false;
         cfg.concurrency.slots = (max_watchers + 2).max(8);
         cfg.capture.change.sample_ms = 50;
         cfg.capture.change.timeout_ms = 250;
         cfg.capture.change.max_watchers = max_watchers;
         cfg.capture.change.max_frame_bytes = max_frame_bytes;
+        let mut world = Self::before_scene(replies, transport, programs, cfg);
+        for _ in 0..200 {
+            world.host.step(world.clock.now());
+            std::thread::sleep(Duration::from_millis(2));
+            if world.host.scene().observed { break; }
+        }
+        assert!(world.host.scene().observed, "scene observation arrives");
+        world
+    }
+    fn before_scene(replies: Vec<CaptureReply>, transport: Option<ScriptedTransport>, programs: Option<ProgramRegistry>, cfg: HostConfig) -> Self {
+        let device = Arc::new(RecordingDevice::new(small_scene()));
+        for reply in replies { device.script_capture(reply); }
         let clock = Arc::new(ManualClock::new(NOW));
         let transport = transport.unwrap_or_else(|| ScriptedTransport::repeating(vec![
             Step::Event(TransportEvent::TextDelta("visible change noted".to_owned())),
@@ -132,13 +142,7 @@ impl World {
         deps.clock = clock.clone();
         deps.model = Some(Arc::new(transport.clone()));
         if let Some(programs) = programs { deps.programs = programs; }
-        let mut host = Host::new(cfg, deps);
-        for _ in 0..200 {
-            host.step(clock.now());
-            std::thread::sleep(Duration::from_millis(2));
-            if host.scene().observed { break; }
-        }
-        assert!(host.scene().observed, "scene observation arrives");
+        let host = Host::new(cfg, deps);
         Self { host, device, clock, transport }
     }
     fn register(&mut self, config: TriggerConfig) -> Handle {
@@ -296,6 +300,100 @@ fn anchor_click_on_static_pixels_starts_exactly_one_round() {
     assert_eq!(world.transport.requests().len(), 1, "anchor round reaches model once");
     world.advance_ms(500); world.steps(10);
     assert_eq!(world.transport.requests().len(), 1, "static pixels after anchor stay quiet");
+}
+
+#[test]
+fn voice_query_anchor_requires_opt_in_and_dispatch_and_keeps_the_transcript_private() {
+    use hyperreactor_kernel::{
+        Decision, contract::config::{ExternalSpec, RenewMode}, host::config::AdmissionConfig,
+        voice::{VoiceAckKind, VoiceGate},
+    };
+
+    for mode in ["default", "immediate", "queued", "redirected", "revoked", "stopped", "startup",
+                 "denied", "voice_off", "watch_off"] {
+        let mut cfg = if mode == "default" {
+            HostConfig::default()
+        } else {
+            HostConfig::from_value(json!({"capture": {"change": {"voice_query_anchor": true}}})).unwrap()
+        };
+        cfg.voice.enabled = mode != "voice_off";
+        cfg.capture.change.enabled = mode != "watch_off";
+        cfg.concurrency.admission = Some(AdmissionConfig {
+            voice_slots: 1, voice_rpm: 4, concurrency: 2, ..Default::default()
+        });
+        cfg.tools.enabled = false;
+        let mut world = World::before_scene(vec![reply(&canvas()); 80], None, None, cfg);
+        let watcher = config(1, 150, 600, 100, NoiseFilter::Standard);
+        let mut voice = watcher.clone();
+        voice.source.kind = SourceKind::External;
+        voice.source.frame_change = None;
+        voice.source.external = Some(ExternalSpec { channel: "voice".into() });
+        voice.capture.feeds.clear();
+        voice.limits.budget.rpm_class = RpmClass::Voice;
+        voice.schedule.max_inflight = Some(4);
+        voice.lifecycle.renew_mode = RenewMode::Auto;
+        let watcher = world.register(watcher);
+        let owner = world.host.register(1, Ring::Reactor, Rights::FIRE | Rights::INFERENCE | Rights::COMMIT
+            | Rights::RENEW, Arc::new(voice), NOW).unwrap();
+        if mode != "startup" { world.advance_ms(250); }
+        assert!(world.changes().is_empty());
+        let gate = VoiceGate::local();
+        let now = world.clock.now();
+        if mode == "denied" {
+            assert!(world.host.kernel_mut().revoke(None, owner, Rights::INFERENCE, |_, _, _| true));
+        }
+        let held = matches!(mode, "queued" | "redirected" | "revoked" | "stopped").then(|| {
+            world.host.kernel_mut().trigger(owner, Event::ExternalChannel { channel: "voice".into() }, now, || true).unwrap()
+        });
+        let text = "private-test-utterance";
+        let ack = world.host.voice_indication(gate.query(1, 7, text, None, now).unwrap(), now);
+        if matches!(mode, "denied" | "voice_off") {
+            assert_eq!(ack.kind, VoiceAckKind::Rejected, "{mode}");
+            assert_eq!(ack.reason.as_deref(), Some(if mode == "denied" { "no_inference" } else { "voice_disabled" }));
+        } else if let Some(held) = held {
+            assert_eq!(ack.kind, VoiceAckKind::Queued, "{mode}: {ack:?}");
+            let updated = world.host.voice_indication(gate.query_final(2, 7, text, None, now).unwrap(), now);
+            assert_eq!(updated.kind, VoiceAckKind::Finalized);
+            world.advance_ms(200);
+            assert!(world.changes().is_empty());
+            assert!(world.transport.requests().is_empty());
+            let at = world.clock.now();
+            match mode {
+                "redirected" => {
+                    let redirect = gate.redirect(3, 8, &[7], at).unwrap();
+                    assert_eq!(world.host.voice_indication(redirect, at).kind, VoiceAckKind::Redirected);
+                }
+                "revoked" => assert!(world.host.kernel_mut().revoke(None, watcher, Rights::VIEW, |_, _, _| true)),
+                "stopped" => {
+                    let stop = gate.stop(3, 8, None, at).unwrap();
+                    assert_eq!(world.host.voice_indication(stop, at).kind, VoiceAckKind::Stopped);
+                }
+                _ => {}
+            }
+            world.host.kernel_mut().finish(held, Decision::Renew);
+        } else {
+            assert_eq!(ack.kind, VoiceAckKind::Accepted);
+            let duplicate = gate.query(2, 7, text, None, now).unwrap();
+            assert_eq!(world.host.voice_indication(duplicate, now).kind, VoiceAckKind::Duplicate);
+        }
+        world.advance_ms(500);
+        let anchored = matches!(mode, "immediate" | "queued" | "startup");
+        let delivered = !matches!(mode, "redirected" | "stopped" | "denied" | "voice_off");
+        let changes = world.changes();
+        assert_eq!(changes.len(), usize::from(anchored), "{mode}");
+        if anchored {
+            assert_eq!(changes[0]["reason"], "anchor");
+            assert_eq!(changes[0]["forced"], true);
+        }
+        let requests = world.transport.requests();
+        assert_eq!(requests.len(), usize::from(delivered) + usize::from(anchored), "{mode}");
+        for (index, request) in requests.iter().enumerate() {
+            let input = serde_json::to_string(&request.input).unwrap();
+            assert_eq!(input.contains(text), index == 0, "{mode}");
+            assert_eq!(input.contains("voice_query"), index == 0, "{mode}");
+        }
+        assert!(!world.host.bus().snapshot(0).iter().any(|event| event.data.to_string().contains(text)));
+    }
 }
 
 #[test]

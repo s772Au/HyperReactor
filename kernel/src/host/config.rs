@@ -655,6 +655,9 @@ pub struct CaptureConfig {
 pub struct ChangeWatchConfig {
     /// Enable local frame-change sampling for valid frame_change Triggers.
     pub enabled: bool,
+    /// Arm authorized watchers when an admitted local voice Query starts.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub voice_query_anchor: bool,
     /// Local capture interval in milliseconds (1..=10_000).
     pub sample_ms: u64,
     /// Bounded wait for one in-flight local capture before it is abandoned (1..=60_000).
@@ -669,6 +672,7 @@ impl Default for ChangeWatchConfig {
     fn default() -> Self {
         Self {
             enabled: true,
+            voice_query_anchor: false,
             sample_ms: 50,
             timeout_ms: 500,
             max_watchers: 16,
@@ -1472,6 +1476,7 @@ pub static FIELDS: &[FieldDoc] = &[
     field("preroll.encode_threads", Kind::Uint, "2", "编码线程数；编码不在宿主线程上运行"),
     field("preroll.lead_us", Kind::Uint, "50000", "采集请求比理论时刻提前的微秒数；实际提前量不超过半个帧周期"),
     field("capture.change.enabled", Kind::Bool, "true", "启用有效 frame_change Trigger 的本地变化 watcher；关闭时不采样、不派发"),
+    field("capture.change.voice_query_anchor", Kind::Bool, "false", "可信本地语音 Query 获准启动时，为已有权限的变化监听器请求锚点采样；不传递语音文本"),
     field("capture.change.sample_ms", Kind::Uint, "50", "watcher 本地采样间隔毫秒（1–10000）；是本地资源预算，不是模型请求频率"),
     field("capture.change.timeout_ms", Kind::Uint, "500", "watcher 单次在途采集最长等待毫秒（1–60000），超时放弃并记 Stale/Timeout"),
     field("capture.change.max_watchers", Kind::Uint, "16", "同时活跃的去重 watcher 上限（1–256）"),

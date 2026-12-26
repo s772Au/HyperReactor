@@ -10,7 +10,9 @@
 //! `ScriptedTransport` received the formal `ModelRequest` and its route and
 //! appended `voice_query` payload matched the configured bounds exactly.
 use hyperreactor_kernel::{
+    Rights,
     checkpoint::hex_bytes,
+    contract::config::{SourceKind, TargetKind},
     host::{
         Clock, Host, HostDeps, MonotonicClock,
         config::{ArchiveMode, CheckpointMode, HostConfig, Resolved, ResolvedModel},
@@ -288,6 +290,16 @@ fn offline_restrictions(config: &HostConfig, resolved: &Resolved) -> Result<(), 
     }
     if config.programs.managed.is_some() {
         return Err(Failure::new("unsupported_config", "managed Programs are refused by the one-shot operator bridge; no child processes or deployments are started"));
+    }
+    // The one-shot operator command verifies one request per accepted Query.
+    // A second, asynchronous model dispatch can race its completion check.
+    if config.voice.enabled && config.capture.change.enabled && config.capture.change.voice_query_anchor
+        && resolved.triggers.iter().any(|t| {
+            t.config.lifecycle.enabled && t.config.source.kind == SourceKind::FrameChange
+                && t.config.target.kind == TargetKind::Llm && t.rights.contains(Rights::VIEW | Rights::CAPTURE)
+        })
+    {
+        return Err(Failure::new("unsupported_config", "offline voice-query requires capture.change.voice_query_anchor=false when model watchers can sample"));
     }
     Ok(())
 }

@@ -49,6 +49,7 @@ match q.kind() { VoiceKind::Query => {}, _ => unreachable!() }
    - `source.kind=external`，且 `source.external.channel` 与 `voice.channel` 一致，或其为 `*`/空通配订阅；其他值 `wrong_channel`；
    - 当前权限同时含 `fire`、`inference`、`commit`（分别 `no_fire` / `no_inference` / `no_commit`）；不因语音自动扩权。缺省 `triggers[].rights` 只有 fire/renew/commit，因此 voice Trigger 必须显式授予 `inference`。
 4. 准入仍走既有 kernel voice lane（`rpm_class=voice` 及 `admission.voice_rpm / voice_slots`）。普通并发槽全满时 voice 预留槽仍能启动；语音槽或语音 RPM 满时 Query 进入本队列等待，不占普通流量额度，也不会偷普通槽。
+5. `capture.change.voice_query_anchor` 默认关闭。开启后，Query 获准启动时会向已有的 [frame_change 监听器](CHANGE.md) 请求一次锚点采样。排队期间、重复提交、拒绝和派发前取消都不会触发。监听器能观察锚点时机，各自需要 VIEW 和 CAPTURE，并独立消耗轮次与配额。宿主不向它们转发 transcript、发言 ID 或语音权限。多个请求可合并，采样也可使用当前场景已在途的帧。
 
 **结果与队列：**
 
