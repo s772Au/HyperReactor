@@ -1,7 +1,8 @@
 //! Explicit offline operator mode `hr-host voice-query` (Phase127).
 //!
 //! A trusted local operator supplies bounded transcript strings explicitly on
-//! the command line or from bounded local transcript files. This module constructs real `VoiceGate::query`
+//! the command line, from bounded local transcript files, or from stdin when
+//! `--transcript-file -` is given literally. This module constructs real `VoiceGate::query`
 //! indications and feeds them to the ordinary `Host::voice_indication` voice
 //! lane. It never reads a microphone, runs ASR/TTS, starts a device/model
 //! adapter, opens a network connection, or synthesizes an authorization.
@@ -43,12 +44,14 @@ const SETTLE_TIMEOUT: Duration = Duration::from_secs(5);
 /// never be loaded into unbounded memory: files over the limit stop here and
 /// are refused before any Host or request exists.
 const TRANSCRIPT_FILE_READ_CAP: usize = MAX_UTTERANCE_BYTES_HARD + 1;
-const USAGE: &str = "usage: hr-host voice-query --config <host.json> (--transcript <text> | --transcript-file <path>) --utterance-id <ID> [(--transcript <text> | --transcript-file <path>) --utterance-id <ID> ...] [--confidence <0..1>]";
+const USAGE: &str = "usage: hr-host voice-query --config <host.json> (--transcript <text> | --transcript-file <path|->) --utterance-id <ID> [(--transcript <text> | --transcript-file <path|->) --utterance-id <ID> ...] [--confidence <0..1>]";
 
 #[derive(Debug)]
 enum TranscriptInput {
     Inline(String),
     File(PathBuf),
+    /// Literal `--transcript-file -`: one bounded single-shot stdin read.
+    Stdin,
 }
 
 #[derive(Debug)]
@@ -97,8 +100,15 @@ fn parse(args: &[String]) -> Result<Option<Options>, String> {
                     }
                     "--transcript" => sources.push(TranscriptInput::Inline(value.clone())),
                     "--transcript-file" => {
-                        if value.is_empty() { return Err("--transcript-file needs a nonempty path".to_owned()); }
-                        sources.push(TranscriptInput::File(PathBuf::from(value)));
+                        if value.is_empty() { return Err("--transcript-file needs a nonempty path or literal `-` for stdin".to_owned()); }
+                        if value == "-" {
+                            if sources.iter().any(|source| matches!(source, TranscriptInput::Stdin)) {
+                                return Err("at most one --transcript-file - stdin source is allowed per invocation; no stdin was read".to_owned());
+                            }
+                            sources.push(TranscriptInput::Stdin);
+                        } else {
+                            sources.push(TranscriptInput::File(PathBuf::from(value)));
+                        }
                     }
                     "--utterance-id" => {
                         utterance_ids.push(value.parse::<u64>().map_err(|_| format!("`{value}` is not a positive utterance id"))?);
@@ -171,6 +181,30 @@ fn read_transcript_file(path: &Path) -> Result<String, Failure> {
     }
     String::from_utf8(bytes)
         .map_err(|_| Failure::new("transcript_file_not_utf8", "transcript file is not valid UTF-8; content is not echoed"))
+}
+
+/// Read at most `MAX_UTTERANCE_BYTES_HARD + 1` bytes from stdin behind its
+/// lock, with no metadata lookup or size-based preallocation. The pipe/buffer
+/// is single-shot operator input; anything past the cap is deliberately left
+/// unread so an oversized producer cannot force unbounded memory or block the
+/// CLI before the typed refusal. Errors are static, path-free and raw-free.
+fn read_transcript_stdin() -> Result<String, Failure> {
+    const READ_FAILED: &str = "transcript stdin cannot be read; content is not echoed";
+    let stdin = std::io::stdin();
+    let locked = stdin.lock();
+    let mut bytes = Vec::new();
+    let mut bounded = locked.take(TRANSCRIPT_FILE_READ_CAP as u64);
+    if bounded.read_to_end(&mut bytes).is_err() {
+        return Err(Failure::new("transcript_file_read_failed", READ_FAILED));
+    }
+    if bytes.len() > MAX_UTTERANCE_BYTES_HARD {
+        return Err(Failure::new(
+            "transcript_too_large",
+            format!("transcript stdin exceeds the VoiceGate hard limit of {MAX_UTTERANCE_BYTES_HARD} bytes; at most {TRANSCRIPT_FILE_READ_CAP} bytes were read"),
+        ));
+    }
+    String::from_utf8(bytes)
+        .map_err(|_| Failure::new("transcript_file_not_utf8", "transcript stdin is not valid UTF-8; content is not echoed"))
 }
 fn emit_failure(out: &mut impl Write, failure: &Failure, queries_planned: usize, queries_processed: usize, requests_emitted: usize) -> i32 {
     let record = json!({
@@ -335,6 +369,10 @@ pub fn run(args: &[String]) -> i32 {
         let transcript = match source {
             TranscriptInput::Inline(text) => text.clone(),
             TranscriptInput::File(path) => match read_transcript_file(path) {
+                Ok(text) => text,
+                Err(failure) => return emit_failure(&mut out, &failure, options.queries.len(), 0, 0),
+            },
+            TranscriptInput::Stdin => match read_transcript_stdin() {
                 Ok(text) => text,
                 Err(failure) => return emit_failure(&mut out, &failure, options.queries.len(), 0, 0),
             },
