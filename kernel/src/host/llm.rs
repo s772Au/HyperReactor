@@ -23,6 +23,7 @@ use super::{
     intent::{Intent, IntentKind},
     notices,
     intents::{self, Queued},
+    payload_budget::{PayloadBudgetRefusal, PayloadPool},
     parser::{Event as ParseEvent, ParseError, Parser},
     round::{EffectLedger, Phase, RoundId},
 };
@@ -236,6 +237,10 @@ pub struct ModelRound {
     pub turn: Option<Turn>,
     /// Why the round was aborted, once it was.
     pub aborted: Option<String>,
+    /// Typed accepted-payload ledger refusal behind this round's abort, when
+    /// the Host ledger refused the stream's next event. Carried additively on
+    /// `round.aborted` as `payload_budget`; the `reason` text is unchanged.
+    pub payload_budget_refusal: Option<PayloadBudgetRefusal>,
     pub first_token: bool,
     /// Intent sequences the host refused.
     pub refused: BTreeSet<u64>,
@@ -777,7 +782,7 @@ fn start_at(host: &mut Host, id: RoundId, now: u64, compaction_depth: u8) {
     let drain = StreamDrain::with_clock(move || stop.wake(), move || clock.now_us());
     let queue = ChannelSource::with_global_payload_budget(
         rx, backlog, overflowed, queued_bytes,
-        host.normal_model_payload_reserved.clone(), NORMAL_MODEL_GLOBAL_PAYLOAD_MAX_BYTES,
+        host.payload_budget.clone(),
     );
     host.model_requests += 1;
     let profile = profile_of(host, id);
@@ -905,6 +910,7 @@ fn start_at(host: &mut Host, id: RoundId, now: u64, compaction_depth: u8) {
         state: ModelState::Streaming,
         turn: None,
         aborted: None,
+        payload_budget_refusal: None,
         first_token: false,
         refused: BTreeSet::new(),
         refusals: Vec::new(),
@@ -1073,6 +1079,10 @@ fn pump_round(host: &mut Host, id: RoundId, now: u64) {
                 )
             };
             round.seq = round.drain.seq();
+            if batch.budget_exceeded {
+                // Typed scope/limit for the additive receipt on `round.aborted`.
+                round.payload_budget_refusal = batch.budget_refusal;
+            }
             if batch.terminal || batch.failed || batch.aborted || batch.closed {
                 release_normal_payload_budget(host, &mut round);
             }
@@ -1971,8 +1981,9 @@ fn timeline_json(timeline: &crate::timing::RoundTimeline, profile: crate::infere
 fn release_normal_payload_budget(host: &mut Host, round: &mut ModelRound) {
     let reserved = round.queue.take_budget_reserved();
     if reserved > 0 {
-        let previous = host.normal_model_payload_reserved.fetch_sub(reserved, Ordering::SeqCst);
-        debug_assert!(previous >= reserved, "normal payload ledger must cover this stream reservation");
+        // The pool and the Host total are returned together, once: the source
+        // has already taken its reservation above.
+        host.payload_budget.release(PayloadPool::Normal, reserved);
     }
 }
 
@@ -2065,7 +2076,10 @@ fn end_aborted(host: &mut Host, round: &mut ModelRound, now: u64) -> bool {
     }
     emit_refusals(host, round, now);
     round.state = ModelState::Done;
-    host.fail_round(round.id, &reason, now);
+    match round.payload_budget_refusal {
+        Some(refusal) => host.fail_round_with_accepted_payload_refusal(round.id, &reason, refusal, now),
+        None => host.fail_round(round.id, &reason, now),
+    }
     true
 }
 

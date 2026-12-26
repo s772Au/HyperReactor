@@ -82,6 +82,8 @@ pub struct ObsEvent {
 
 **`hr-host` 最终摘要的 retained 轮次计数。** `hr-host` 退出前最后一行 JSON 摘要的 `rounds` 计数同一份 retained 总线快照中的 `round.started`；additive 的 `rounds_committed` / `rounds_aborted` 在同一快照中分别计数 `round.committed` / `round.aborted`。它们不是 `Projection.summary()` 的投影计数，也不是 durable 历史总数：总线环有界，环满时最旧事件被淘汰并计入 `events.dropped`。`events.dropped == 0` 时保留事件覆盖本进程全部事件历史，三个计数与 JSONL 对应种类计数一致；`events.dropped > 0` 时保留计数可能低估实际发生轮次（`0` 仍可以是合法观测，例如确实没有该类事件），需要完整跨运行审计时应按 `host.started.run_id` 分组读取 JSONL 或轮转备份。新增字段不改变退出码、既有摘要键或状态机。
 
+**接受载荷预算拒绝的 typed 回执（additive，G-Integration-4）。** 仅当 per-Host accepted-payload 账本 `HostAcceptedPayloadBudget` 拒绝下一个模型事件时，`round.aborted.data`（普通模型轮，以及因宏模型步骤预算拒绝而失败的直接宏调用者轮）与 `macro.finished.data`（宏模型步骤预算拒绝）额外带 `payload_budget:{"scope":"normal_pool"|"macro_pool"|"host_total","limit_bytes":N}`：scope 标出命中的 normal/macro 子池或 Host 总门，limit_bytes 是该门当时的上限（默认 normal/macro 各12582912、总界25165824；仅测试可注入更小上限）。旧 `reason`、`macro.finished.steps[].detail` 文本与所有既有字段不变；事件长度固定、不回显被拒或已接受 payload，无自动重试；取消/超时/estop/普通失败等非预算拒绝不带此字段。只读查询见 `Host::{accepted_payload_reserved,normal_model_payload_reserved,macro_model_payload_reserved,payload_budget_snapshot}`（total==normal+macro）；没有按字节事件。
+
 **进程中断时的设备归属。** 启用持久检查点后，应结合恢复版本、Trigger 句柄、轮次和根轮次解读 `RecoveryReport.uncertain`。轮次编号只在本次 Host 生命周期内有效。
 
 - `device_request` 是派发前的保守记录。每次调度设备工作前，Host 查找仍有等待调用的内核流，按可归属的轮次各写一条。它覆盖设备已接收、Host 尚未拿到票据时退出的窗口。资源等待、依赖和最终权限检查都可能使动作没有发出，因此条数不能当成执行次数。写入失败会阻止本次发送并触发急停。
