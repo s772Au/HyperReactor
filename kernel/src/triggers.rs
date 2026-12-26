@@ -1036,7 +1036,8 @@ impl Kernel {
     /// configuration stays parked until the in-flight rounds of the slot have
     /// drained, and the instance starts no new round meanwhile. Sending the
     /// effective configuration back with a higher version cancels a parked
-    /// replacement. A change with `re_admit` budget impact is admitted again,
+    /// replacement and advances the version without rearming the instance.
+    /// A change with `re_admit` budget impact is admitted again,
     /// with the slot's own current load excluded. The event is emitted when the
     /// new configuration takes effect.
     pub fn replace_config(
@@ -1181,7 +1182,13 @@ impl Kernel {
         let s = &mut self.slots[h.slot];
         s.updated_at_us = now;
         match plan {
-            Plan::Cancel => s.pending = None,
+            Plan::Cancel => {
+                // The effective contents are unchanged, but the rollback is
+                // itself an accepted revision. Forgetting it would let a stale
+                // writer reuse the old version and undo the cancellation.
+                s.pending = None;
+                s.version = version;
+            }
             Plan::Park => s.pending = Some((next, version)),
             Plan::Install => {
                 s.pending = None;

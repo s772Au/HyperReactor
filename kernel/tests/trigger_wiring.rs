@@ -1393,6 +1393,60 @@ fn system_manager(mut admin: Value) -> Value {
     admin
 }
 
+#[test]
+fn cancelling_a_parked_edit_keeps_tg_versions_monotonic_through_the_next_dispatch() {
+    let transport = Arc::new(ManualTransport::default());
+    let mut worker = external_trigger("go", Value::Null);
+    worker["identity"] = json!({"scope": "shared"});
+    let doc = json!({
+        "model": model_section(),
+        "triggers": [worker, system_manager(external_trigger("admin", Value::Null))]
+    });
+    let (mut host, handles) = boot(doc, transport.clone());
+    let (worker, manager) = (handles[0], handles[1]);
+    let label = host.trigger_label(worker);
+    grant_all_management(&mut host, manager, worker);
+    let mut now = NOW;
+    assert_eq!(host.deliver(channel_event("go"), now), 1);
+    pump(&mut host, &mut now, |_| transport.streams() == 1);
+
+    // Changing the tool menu waits for the open round. Undo it before drain.
+    for (version, core) in [(1, false), (2, true)] {
+        let patch = json!({"v": version, "input": {"tools": {"core": core}}});
+        run_tg_probe(&mut host, manager, "admin", &format!("set {label} {patch}"), now).unwrap();
+        host.step(now);
+        assert!(host.kernel().config(worker).unwrap().input.tools.core);
+        let got = run_tg_probe(&mut host, manager, "admin", &format!("get {label}"), now).unwrap();
+        assert_eq!(got["version"], version + 1);
+    }
+    assert_eq!(host.rounds().iter().next().unwrap().version.get(), 1);
+    transport.complete(0);
+    pump(&mut host, &mut now, |host| host.rounds().is_empty());
+
+    // Only a writer that observed the rollback can redirect the next round.
+    for version in [1, 2, 3] {
+        let patch = json!({"v": version, "source": {"external": {"channel": "next"}}});
+        let result = run_tg_probe(&mut host, manager, "admin", &format!("set {label} {patch}"), now);
+        assert_eq!(result.is_ok(), version == 3, "v{version}: {result:?}");
+    }
+    host.step(now);
+    let versions: Vec<_> = host
+        .bus()
+        .snapshot(0)
+        .into_iter()
+        .filter(|event| event.kind == EventKind::TriggerConfigChanged && event.trigger == Some(worker))
+        .map(|event| event.data["version"].as_u64().unwrap())
+        .collect();
+    assert_eq!(versions, [2, 3, 4]);
+    assert_eq!(host.deliver(channel_event("go"), now), 0);
+    assert_eq!(host.deliver(channel_event("next"), now), 1);
+    pump(&mut host, &mut now, |_| transport.streams() == 2);
+    assert_eq!(host.rounds().iter().next().unwrap().version.get(), 4);
+    transport.complete(1);
+    pump(&mut host, &mut now, |host| host.rounds().is_empty());
+    host.shutdown();
+}
+
 fn voice_owner_trigger(expires_at_us: u64) -> Value {
     let mut trigger = external_trigger("voice", json!({"rpm_class": "voice"}));
     trigger["limits"]["expires_at_us"] = json!(expires_at_us);
