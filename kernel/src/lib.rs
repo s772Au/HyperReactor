@@ -81,6 +81,14 @@ impl Handle {
 #[must_use = "return each issued turn to finish or fail"]
 pub struct Turn {
     fired_us: u64,
+    /// The scheduled opportunity this round serves (Periodic due tick, or the
+    /// event arrival instant). Validity is measured from here, never from the
+    /// later admission/firing instant.
+    opportunity_us: u64,
+    /// Oldest observation timestamp actually used to assemble this round.
+    evidence_us: Option<u64>,
+    /// Earliest hard age deadline of any observation actually used by the round.
+    evidence_deadline_us: Option<u64>,
     recipe: Option<std::sync::Arc<prompt::Recipe>>,
     renew_requested: bool,
     collected: bool,
@@ -128,6 +136,21 @@ impl Turn {
     pub fn fired_us(&self) -> u64 {
         self.fired_us
     }
+    pub fn opportunity_us(&self) -> u64 {
+        self.opportunity_us
+    }
+    pub(crate) fn evidence_us(&self) -> Option<u64> {
+        self.evidence_us
+    }
+    pub(crate) fn evidence_deadline_us(&self) -> Option<u64> {
+        self.evidence_deadline_us
+    }
+    /// The host records the oldest used observation and its hard deadline
+    /// after assembly, before opening the kernel stream.
+    pub fn set_evidence(&mut self, oldest_us: Option<u64>, deadline_us: Option<u64>) {
+        self.evidence_us = oldest_us;
+        self.evidence_deadline_us = deadline_us;
+    }
     pub fn is_grace(&self) -> bool {
         self.grace
     }
@@ -164,6 +187,9 @@ impl Turn {
     pub fn twin(&self) -> Turn {
         Turn {
             fired_us: self.fired_us,
+            opportunity_us: self.opportunity_us,
+            evidence_us: self.evidence_us,
+            evidence_deadline_us: self.evidence_deadline_us,
             recipe: self.recipe.clone(),
             renew_requested: self.renew_requested,
             collected: self.collected,
@@ -395,6 +421,8 @@ pub struct Kernel {
     clock: u64,
     /// Configuration and lifecycle events of contract-configured instances.
     events: VecDeque<ConfigEvent>,
+    /// Additive periodic-tick ledger observations, drained by the host.
+    tick_events: VecDeque<crate::triggers::TickEvent>,
     /// Tools the host offers to configurations, by name.
     catalog: Vec<(String, prompt::Offer)>,
     /// Host-declared core tools for contract model recipes. `None` leaves the
@@ -424,6 +452,7 @@ impl Kernel {
             sequence: 0,
             clock: 0,
             events: VecDeque::new(),
+            tick_events: VecDeque::new(),
             catalog: Vec::new(),
             core_filter: None,
             inflight: Default::default(),
@@ -542,17 +571,19 @@ impl Kernel {
         if self.admission.is_some() || s.schedule.is_some() || s.config.is_some() {
             return None;
         }
-        self.start(h, false, self.clock)
+        let now = self.clock;
+        self.start(h, false, now, now)
     }
     pub fn dispatch_grace(&mut self, h: Handle) -> Option<Turn> {
         let s = self.lookup(h)?;
         if self.admission.is_some() || s.schedule.is_some() || s.config.is_some() {
             return None;
         }
-        self.start(h, true, self.clock)
+        let now = self.clock;
+        self.start(h, true, now, now)
     }
 
-    fn start(&mut self, h: Handle, grace: bool, now: u64) -> Option<Turn> {
+    fn start(&mut self, h: Handle, grace: bool, now: u64, opportunity_us: u64) -> Option<Turn> {
         let expected = if grace {
             State::PendingGrace
         } else {
@@ -593,6 +624,9 @@ impl Kernel {
         self.inflight.insert((h, sequence));
         Some(Turn {
             fired_us: now,
+            opportunity_us,
+            evidence_us: None,
+            evidence_deadline_us: None,
             recipe: s.recipe.clone(),
             renew_requested: false,
             collected: false,

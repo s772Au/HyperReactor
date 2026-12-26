@@ -307,14 +307,27 @@ fn catch_up_makes_up_at_most_max_catch_up_rounds() {
     let h = reg(&mut k, 0, missed_config(Missed::CatchUp, Some(2), 2));
     let t = k.trigger(h, Event::Timer, 0, model).unwrap();
     k.finish(t, Decision::Renew);
-    // Three slots were missed and two rounds are owed: both start in one pass.
-    let turns = k.ready(350 * MS, |_| true);
-    assert_eq!(turns.len(), 2);
-    assert_eq!(k.next_due_us(h), Some(400 * MS));
-    assert_eq!(k.state(h).unwrap().fires(), 3);
-    for t in turns {
-        k.finish(t, Decision::Renew);
+    // The late tick 100 fires one follow=true leader in this pass; ticks 200
+    // and 300 become two owed opportunities (bounded by max_catch_up=2).
+    let mut turns = k.ready(350 * MS, |_| true);
+    assert_eq!(turns.len(), 1, "one leader per pass; the backlog is owed, not sibling-started");
+    let ledger = k.tick_ledger(h).expect("tick ledger");
+    assert_eq!((ledger.opportunities, ledger.fires, ledger.owed_pending), (4, 2, 2), "one fired current + two bounded owed: {ledger:?}");
+    assert_eq!(k.next_due_us(h), Some(200 * MS), "the first owed opportunity keeps its original due");
+    k.finish(turns.pop().unwrap(), Decision::Renew);
+    // Follow=true allows one owed round per pass, in original-due order.
+    let mut owed = Vec::new();
+    for _ in 0..2 {
+        let mut next = k.ready(350 * MS, |_| true);
+        assert_eq!(next.len(), 1, "one owed round per pass");
+        owed.push(next[0].opportunity_us());
+        k.finish(next.pop().unwrap(), Decision::Renew);
     }
+    assert_eq!(owed, vec![200 * MS, 300 * MS]);
+    assert_eq!(k.state(h).unwrap().fires(), 4);
+    assert_eq!(k.next_due_us(h), Some(400 * MS));
+    let ledger = k.tick_ledger(h).expect("tick ledger");
+    assert_eq!((ledger.opportunities, ledger.fires, ledger.owed_pending), (4, 4, 0), "all four original ticks fired once: {ledger:?}");
     assert!(k.ready(399 * MS, |_| true).is_empty());
 }
 
@@ -341,7 +354,9 @@ fn inflight_ceiling_stops_emission_without_queueing() {
     // 10 Hz with rounds that take 300 ms: three rounds are in flight when the
     // next slot arrives, four right after it starts.
     let mut k = Kernel::new(1);
-    let c = periodic(0, 100);
+    let mut c = periodic(0, 100);
+    // Independent sibling concurrency path: follow=true is a single leader.
+    c.context.follow = false;
     assert_eq!(c.effective_max_inflight(), 4);
     let h = reg(&mut k, 0, c);
     let mut live: Vec<(u64, hyperreactor_kernel::Turn)> = Vec::new();
@@ -369,7 +384,9 @@ fn inflight_ceiling_stops_emission_without_queueing() {
     // Rounds that outlast four slots: the fifth slot finds the ceiling reached,
     // starts nothing and is not queued.
     let mut k = Kernel::new(1);
-    let h = reg(&mut k, 0, periodic(0, 100));
+    let mut sibling = periodic(0, 100);
+    sibling.context.follow = false;
+    let h = reg(&mut k, 0, sibling);
     let mut rounds = Vec::new();
     for (at, expected) in [(0, 1), (100, 1), (200, 1), (300, 1), (400, 0)] {
         let turns = k.ready(at * MS, |_| true);
@@ -393,6 +410,7 @@ fn inflight_ceiling_stops_emission_without_queueing() {
     let mut k = Kernel::new(1);
     let mut c = periodic(0, 100);
     c.schedule.max_inflight = Some(2);
+    c.context.follow = false;
     let h = reg(&mut k, 0, c);
     assert_eq!(k.ready(0, |_| true).len(), 1);
     assert_eq!(k.ready(100 * MS, |_| true).len(), 1);
@@ -575,7 +593,10 @@ fn revoking_fire_reports_revoked_with_the_actor() {
 #[test]
 fn hot_edit_reaches_the_next_round_and_not_the_inflight_one() {
     let mut k = Kernel::new(1);
-    let h = reg(&mut k, 0, text(&periodic(0, 100), "old"));
+    let mut base = periodic(0, 100);
+    // Hot edit overlap is the explicit follow=false sibling path.
+    base.context.follow = false;
+    let h = reg(&mut k, 0, text(&base, "old"));
     let old = k.trigger(h, Event::Timer, 0, model).unwrap();
     let before = current(&k, h);
     let next = text(&before, "new");

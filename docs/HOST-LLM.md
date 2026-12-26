@@ -88,6 +88,7 @@ Preparing（组装）→ Executing（传输流）→ Draining（效果排空）�
 - **信号负载（`signal`）**：signal-sourced `program`/`receipts`/`sql` 块实际渲染的是触发该轮的 signal/call payload（prompt builder 直接注入，不当程序/SQL查询执行）。payload 自身没带原始创建时间，但 `Turn.fired_us` 是内核已有 host monotonic 轮次发射/交付时间；对每个启用的 signal-sourced 块声明 `max_age_ms` 时，`fired_us > now` 或 `now - fired_us > max_age*1000` 则整条 payload 被 guarded prompt builder 替换为 `[host] feed N: signal payload omitted (round delivery time is from the future or older than max_age_ms)`，不注入任何旧 payload 文本且不计 observation；只有它时 `NoObservation`。**残余**：年龄从轮次 fired_us 起算，不证明 payload 最初被创建的时间；若 payload 在入队/转发前已长期滞留，本切片不会追溯原始创建时间（无此字段，不伪造）。无上限/新鲜路径不变，静态定义或无 payload 不老化。
 - **SQL 非 signal 查询（`sql`）**：不是缓存的历史采样，`archive.query`/`deferred_query` 在本轮组装时刻同步执行 `text_for`，并检查 writer watermark/上下文可见性；结果生成时间就是 `now`（age 0），没有更旧缓存结果时间戳可超龄。因此 `max_age_ms` 对 SQL 不拒绝、也不把静态 SQL 定义或查询结果误判过期；历史行内容是查询数据，不是过期的输入快照。未授权/未注册/not-wired 诊断保持静态。
 - **静态块**：`text`、`timing`、`tools` 是配置/内核统计而非带捕获时间的样本，不参与 age 拒绝。未声明 `max_age_ms` 的所有旧路径行为不变。
+- **最终动作前复查**：组装时的新鲜不是永久许可。`assemble` 记录本轮实际使用证据的最早时间戳 `evidence_us` 和最早硬到期 `evidence_deadline_us`（帧的 `captured_us` + `input.blocks[*].max_age_ms` 与 capture `latest.max_age_ms` 的严格者；音频 `prepared_us`、回执 `at_us`、程序 `updated_us` 同理）。内核在 `open_stream` 将该截止与 validity 截止取较早者作为动作硬门：`validity.max_age_ms` 的 anchor 为 `min(opportunity_us, evidence_us)`（无观测用 opportunity）；准入等待、装配、模型耗时、内核排队都消耗同一预算。动作在 `now >= deadline` 时置 `Stale`（零设备派发），`valid_job_at`/最终守卫/设备适配器 TTL 同源。`EffectQueued` 后终态仍为既有的 `EffectRejected`（原因 `stale before dispatch: the effect missed its freshness window`），并计入 `stale_actions`/`Kernel::stale_effects()`；不得用新帧替换旧帧，也不得用调度时钟刷新观测时间。持续对话中已提交进 history 前缀的图像同样是本轮实际使用的观测：宿主按图像 URL 保存其被首次使用时的原 `captured_us`/证据截止（同 URL 取最老/最严者），后续轮即使只从 history 读到旧图、没有新 suffix 图，也必须沿用该原始证据时间与 deadline；历史里没有可信时间来源的旧帧在声明了 validity 或帧龄上限时 fail-closed（deadline=0），不得当作新观测。此收紧无配置 opt-out。
 - 输入块顺序完全按当前配置快照 `input.blocks` 排列，采集 Feed 与工具尾随其后；修改配置重排块后，下一轮按新顺序发送。降级路径不再单独排版，也不再丢弃 Timing。
 
 ### 时延块与预测口径
@@ -104,8 +105,8 @@ p50/p95 TTFT=a/bms TTFA=c/dms response=e/fms scope=[provider/model/effort=…/fu
 - 估算取 ureq 默认连接器的耗时除以假设的往返次数（HTTP 一次，HTTPS 默认两次）。这包含连接建立、本机调度、TLS 校验或地址重试的成本，不能当作纯网络实测值。统计不发送探测请求，不借用模型生成时间，不为复用连接补零。
 - 周期/一次性源在每个分位后追加 `~计划数/计划数 slots`（`Schedule::forecast` 按剩余次数与到期截断）；条件/信号/外部源写 `no fixed schedule`，不编造未来轮次。
 - 桶不存在或样本不足 `min_samples` 时写 `p50/p95 no samples …`；同一供应商/模型/档位但协议不同也是冷桶；scope 中的 `image_tier` 是最终图片档位，跨档裁剪后显示裁剪后的档位。
-- 配置了 `inference.target_ttfa_ms` 时，Timing 末尾追加本轮快照的 `target_ttfa=125ms`。同桶有足够的 TTFA 样本时才追加 `p95_overrun=175ms`，表示历史 P95 超出本轮目标的时长，向上取整到毫秒，达标为零。不配置 Timing 就不注入。目标仅供参考，不改变思考档位、排队和动作权限。
-- 已提交轮次的 `round.timeline` 事件在配置目标时包含 `target_ttfa_ms`。仅当本轮存在有效的发送到首次动作时间差时，才有 `ttfa_overrun_us`，这是本轮实际超出目标的微秒数。没有动作不计作达标。
+- 配置了 `inference.target_ttfa_ms` 时，Timing 末尾追加本轮快照的 `target_ttfa=125ms`。同桶有足够的 TTFA 样本时才追加 `p95_overrun=175ms`，表示历史 P95 超出本轮目标的时长，向上取整到毫秒，达标为零。不配置 Timing 就不注入。目标是软调度声明，不取消合法动作、不改变思考档位/排队/权限，也不放宽 validity；超时只如实记 overrun。
+- 已提交轮次的 `round.timeline` 事件保留旧 `target_ttfa_ms` / `ttfa_overrun_us`（后者仍是发送→首动作的 provider-stage 兼容字段）。契约机会口径另加 `opportunity_us`、`admission_wait_us`、`assemble_us`、`opportunity_ttfa_us = first_action_us - opportunity_us`、`opportunity_overrun_us`、`evidence_us`、`evidence_deadline_us`、`action_deadline_us`、`stale_actions`。没有有效首动作（只有 queued/stale/rejected）就没有 `opportunity_ttfa_us`/overrun，绝不计作达标。
 - 某指标没有观测（例如从未发生动作）就不输出该字段，尤其不会把 TTFA 报成 0。
 
 ### 多供应商路由与能力协商

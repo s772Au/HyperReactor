@@ -17,7 +17,7 @@ use crate::{
     entries::Access,
 };
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::fmt;
 use std::num::{NonZeroU32, NonZeroU64};
 use std::sync::Arc;
@@ -196,8 +196,58 @@ pub(crate) struct ConfigRuntime {
     pub(crate) last: u64,
     /// Catch-up rounds still owed.
     pub(crate) owed: u32,
+    /// Original due instants of the catch-up rounds still owed, oldest first.
+    pub(crate) owed_due: VecDeque<u64>,
     /// A one-shot source has fired.
     pub(crate) spent: bool,
+    /// Periodic tick opportunities recorded so far.
+    pub(crate) opportunities: u64,
+    pub(crate) ticks_skipped: u64,
+    pub(crate) ticks_coalesced: u64,
+    pub(crate) ticks_admission_refused: u64,
+    /// Current due tick already recorded as an opportunity but not settled yet.
+    pub(crate) pending_due: Option<u64>,
+    /// One coalesced latest tick waiting for its slot/dependency to clear.
+    pub(crate) trailing_due: Option<u64>,
+}
+
+/// Observable accounting of one Trigger's periodic opportunities. Every tick
+/// is eventually fired, skipped, coalesced, owed or expired; none is silently
+/// lost and a coalesced tick is never counted as fired.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct TickLedger {
+    pub opportunities: u64,
+    pub fires: u64,
+    pub ticks_skipped: u64,
+    pub ticks_coalesced: u64,
+    pub ticks_admission_refused: u64,
+    pub owed_pending: u32,
+    pub trailing_pending: bool,
+    pub current_pending: bool,
+}
+
+/// One additive scheduler-ledger observation. `trigger.tick` on the host bus
+/// carries the same JSON shape.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TickEvent {
+    pub trigger: Handle,
+    pub at_us: u64,
+    pub opportunity_us: u64,
+    pub outcome: &'static str,
+    pub reason: Option<&'static str>,
+    pub merged_into: Option<u64>,
+}
+
+impl TickEvent {
+    pub fn to_json(&self) -> Value {
+        serde_json::json!({
+            "opportunity_us": self.opportunity_us,
+            "due_us": self.opportunity_us,
+            "outcome": self.outcome,
+            "reason": self.reason,
+            "merged_into": self.merged_into,
+        })
+    }
 }
 
 /// What a checked replacement does to the slot.
@@ -452,37 +502,229 @@ fn arm(config: &TriggerConfig, now: u64, runtime: &mut ConfigRuntime) {
 
 /// Next timer deadline including jitter.
 pub(crate) fn due_of(index: usize, slot: &Slot, config: &TriggerConfig) -> u64 {
+    tick_due(index, slot.generation, config, slot.runtime.base, slot.runtime.tick)
+}
+
+/// Due instant of the timer tick numbered `tick` from `base`.
+fn tick_due(index: usize, generation: u64, config: &TriggerConfig, base: u64, tick: u64) -> u64 {
     match config.source.kind {
-        SourceKind::Periodic => slot.runtime.base.saturating_add(jitter_us(
+        SourceKind::Periodic => base.saturating_add(jitter_us(
             index,
-            slot.generation,
-            slot.runtime.tick,
+            generation,
+            tick,
             ms(config.source.jitter_ms.unwrap_or(0)),
         )),
-        _ => slot.runtime.base,
+        _ => base,
     }
 }
 
-/// Advance a contract Periodic schedule past the instants that went by
-/// without a round, from its old base up to `now`. `Missed::Skip` drops them,
-/// `Coalesce` re-bases on `now`, `CatchUp` queues them in `owed`.
-fn advance_periodic(slot: &mut Slot, config: &TriggerConfig, now: u64) {
+/// Due instant of a later tick `offset` periods after `base`/`tick`.
+fn due_after(index: usize, generation: u64, config: &TriggerConfig, base: u64, tick: u64, offset: u64) -> u64 {
     let period = ms(config.source.period_ms.unwrap_or(1));
-    let missed = (now - slot.runtime.base) / period + 1;
-    slot.runtime.base = slot.runtime.base.saturating_add(missed.saturating_mul(period));
-    slot.runtime.tick = slot.runtime.tick.saturating_add(missed);
+    tick_due(
+        index,
+        generation,
+        config,
+        base.saturating_add(period.saturating_mul(offset)),
+        tick.saturating_add(offset),
+    )
+}
+
+/// Advance a Periodic schedule after its current tick was admitted and fired.
+/// Extra ticks that elapsed while the host was late are settled according to
+/// `schedule.missed`: skipped (visible), coalesced (dropped by the legacy
+/// host-lag coalesce path), or queued as bounded catch-up debt with their
+/// original opportunities. The fired tick itself is accounted by the caller.
+fn advance_periodic_after_fire(
+    index: usize,
+    generation: u64,
+    h: Handle,
+    slot: &mut Slot,
+    config: &TriggerConfig,
+    now: u64,
+    events: &mut VecDeque<TickEvent>,
+) {
+    let period = ms(config.source.period_ms.unwrap_or(1));
+    let base = slot.runtime.base;
+    let tick = slot.runtime.tick;
+    let missed = (now.saturating_sub(base)) / period + 1;
+    let extra = missed.saturating_sub(1);
+    let left = config
+        .limits
+        .max_fires
+        .map_or(u64::from(u32::MAX), |n| u64::from(n).saturating_sub(slot.fires).saturating_sub(1));
+    let rt = &mut slot.runtime;
+    rt.opportunities = rt.opportunities.saturating_add(extra);
     match config.schedule.missed {
-        Missed::Skip => {}
-        Missed::Coalesce => slot.runtime.base = now.saturating_add(period),
+        Missed::Skip => {
+            rt.ticks_skipped = rt.ticks_skipped.saturating_add(extra);
+            for k in 1..missed.min(129) {
+                events.push_back(TickEvent {
+                    trigger: h,
+                    at_us: now,
+                    opportunity_us: due_after(index, generation, config, base, tick, k),
+                    outcome: "skipped",
+                    reason: Some("host_lag"),
+                    merged_into: None,
+                });
+            }
+        }
+        Missed::Coalesce => {
+            rt.ticks_coalesced = rt.ticks_coalesced.saturating_add(extra);
+            let merged_into = now.saturating_add(period);
+            for k in 1..missed.min(129) {
+                events.push_back(TickEvent {
+                    trigger: h,
+                    at_us: now,
+                    opportunity_us: due_after(index, generation, config, base, tick, k),
+                    outcome: "coalesced",
+                    reason: Some("host_lag"),
+                    merged_into: Some(merged_into),
+                });
+            }
+        }
         Missed::CatchUp => {
-            let left = config
-                .limits
-                .max_fires
-                .map_or(u64::from(u32::MAX), |n| u64::from(n).saturating_sub(slot.fires));
-            slot.runtime.owed = missed
+            let cap = extra
                 .min(u64::from(config.schedule.max_catch_up.unwrap_or(1)))
                 .min(left) as u32;
+            for k in 1..=u64::from(cap) {
+                let due = due_after(index, generation, config, base, tick, k);
+                rt.owed_due.push_back(due);
+                events.push_back(TickEvent {
+                    trigger: h,
+                    at_us: now,
+                    opportunity_us: due,
+                    outcome: "owed",
+                    reason: None,
+                    merged_into: None,
+                });
+            }
+            rt.owed = rt.owed_due.len() as u32;
+            let dropped = extra.saturating_sub(u64::from(cap));
+            rt.ticks_skipped = rt.ticks_skipped.saturating_add(dropped);
+            for k in (1 + u64::from(cap))..missed.min(129) {
+                events.push_back(TickEvent {
+                    trigger: h,
+                    at_us: now,
+                    opportunity_us: due_after(index, generation, config, base, tick, k),
+                    outcome: "skipped",
+                    reason: Some("catch_up_limit"),
+                    merged_into: None,
+                });
+            }
         }
+    }
+    rt.base = base.saturating_add(missed.saturating_mul(period));
+    rt.tick = tick.saturating_add(missed);
+    if config.schedule.missed == Missed::Coalesce {
+        rt.base = now.saturating_add(period);
+    }
+}
+
+/// A due Periodic tick could not start because of this Trigger's own ceiling
+/// or a follow leader. Apply `schedule.missed` to every tick elapsed up to
+/// `now`, keeping the ledger exact and emitting one observable outcome per
+/// tick (events may be bounded for an extreme stall; counters stay exact).
+fn advance_periodic_blocked(
+    index: usize,
+    generation: u64,
+    h: Handle,
+    slot: &mut Slot,
+    config: &TriggerConfig,
+    now: u64,
+    reason: &'static str,
+    events: &mut VecDeque<TickEvent>,
+) {
+    let period = ms(config.source.period_ms.unwrap_or(1));
+    let base = slot.runtime.base;
+    let tick = slot.runtime.tick;
+    let missed = (now.saturating_sub(base)) / period + 1;
+    let left = config
+        .limits
+        .max_fires
+        .map_or(u64::from(u32::MAX), |n| u64::from(n).saturating_sub(slot.fires));
+    let rt = &mut slot.runtime;
+    rt.opportunities = rt.opportunities.saturating_add(missed.saturating_sub(1));
+    match config.schedule.missed {
+        Missed::Skip => {
+            rt.ticks_skipped = rt.ticks_skipped.saturating_add(missed);
+            for k in 0..missed.min(128) {
+                events.push_back(TickEvent {
+                    trigger: h,
+                    at_us: now,
+                    opportunity_us: due_after(index, generation, config, base, tick, k),
+                    outcome: "skipped",
+                    reason: Some(reason),
+                    merged_into: None,
+                });
+            }
+            rt.pending_due = None;
+            rt.trailing_due = None;
+        }
+        Missed::Coalesce => {
+            let latest = due_after(index, generation, config, base, tick, missed - 1);
+            let overwritten = missed.saturating_sub(1) + u64::from(rt.trailing_due.is_some());
+            rt.ticks_coalesced = rt.ticks_coalesced.saturating_add(overwritten);
+            if let Some(previous) = rt.trailing_due {
+                events.push_back(TickEvent {
+                    trigger: h,
+                    at_us: now,
+                    opportunity_us: previous,
+                    outcome: "coalesced",
+                    reason: Some(reason),
+                    merged_into: Some(latest),
+                });
+            }
+            for k in 0..(missed - 1).min(128) {
+                events.push_back(TickEvent {
+                    trigger: h,
+                    at_us: now,
+                    opportunity_us: due_after(index, generation, config, base, tick, k),
+                    outcome: "coalesced",
+                    reason: Some(reason),
+                    merged_into: Some(latest),
+                });
+            }
+            rt.pending_due = None;
+            rt.trailing_due = Some(latest);
+        }
+        Missed::CatchUp => {
+            let room = u64::from(config.schedule.max_catch_up.unwrap_or(1))
+                .min(left)
+                .saturating_sub(rt.owed_due.len() as u64);
+            let cap = missed.min(room);
+            for k in 0..cap {
+                let due = due_after(index, generation, config, base, tick, k);
+                rt.owed_due.push_back(due);
+                events.push_back(TickEvent {
+                    trigger: h,
+                    at_us: now,
+                    opportunity_us: due,
+                    outcome: "owed",
+                    reason: None,
+                    merged_into: None,
+                });
+            }
+            rt.owed = rt.owed_due.len() as u32;
+            let dropped = missed.saturating_sub(cap);
+            rt.ticks_skipped = rt.ticks_skipped.saturating_add(dropped);
+            for k in cap..missed.min(cap.saturating_add(128)) {
+                events.push_back(TickEvent {
+                    trigger: h,
+                    at_us: now,
+                    opportunity_us: due_after(index, generation, config, base, tick, k),
+                    outcome: "skipped",
+                    reason: Some("catch_up_limit"),
+                    merged_into: None,
+                });
+            }
+            rt.pending_due = None;
+        }
+    }
+    rt.base = base.saturating_add(missed.saturating_mul(period));
+    rt.tick = tick.saturating_add(missed);
+    if config.schedule.missed == Missed::Coalesce {
+        rt.base = now.saturating_add(period);
     }
 }
 
@@ -1309,12 +1551,11 @@ impl Kernel {
             } else {
                 Event::Timer
             };
-            // A catch-up instance keeps starting rounds until its debt is paid.
-            while let Some(t) = self.trigger(h, event.clone(), now, || admit(h)) {
+            // One trigger attempt per slot per pass: a catch-up debt or a
+            // coalesced trailing tick never drains a whole backlog into one
+            // release and can never eat every fresh slot in the same pass.
+            if let Some(t) = self.trigger(h, event.clone(), now, || admit(h)) {
                 out.push(t);
-                if self.slots[slot].runtime.owed == 0 {
-                    break;
-                }
             }
         }
         out
@@ -1463,7 +1704,16 @@ impl Kernel {
             if !matches!(config.source.kind, SourceKind::Once | SourceKind::Periodic) {
                 return None;
             }
-            let due = due_of(h.slot, slot, config);
+            // Pending catch-up debt or a coalesced trailing tick is the next
+            // opportunity the scheduler must serve, even while the nominal
+            // base has already moved past it.
+            let due = slot
+                .runtime
+                .owed_due
+                .front()
+                .copied()
+                .or(slot.runtime.trailing_due)
+                .unwrap_or_else(|| due_of(h.slot, slot, config));
             return (!halted(slot)
                 && slot.state == State::Running
                 && !exhausted(slot)
@@ -1482,6 +1732,28 @@ impl Kernel {
                 Source::Once { .. } | Source::Periodic { .. }
             ))
         .then_some(p.due)
+    }
+
+    /// Accounted periodic opportunities of one contract-configured instance.
+    pub fn tick_ledger(&self, h: Handle) -> Option<TickLedger> {
+        let s = self.lookup(h)?;
+        let rt = &s.runtime;
+        Some(TickLedger {
+            opportunities: rt.opportunities,
+            fires: s.fires,
+            ticks_skipped: rt.ticks_skipped,
+            ticks_coalesced: rt.ticks_coalesced,
+            ticks_admission_refused: rt.ticks_admission_refused,
+            owed_pending: rt.owed_due.len() as u32,
+            trailing_pending: rt.trailing_due.is_some(),
+            current_pending: rt.pending_due.is_some(),
+        })
+    }
+
+    /// Take the additive tick-ledger observations produced since the last
+    /// drain. The host maps them to `trigger.tick` events.
+    pub fn take_tick_events(&mut self) -> Vec<TickEvent> {
+        self.tick_events.drain(..).collect()
     }
 
     /// When the host must start preparing the inputs of the next timer round:
@@ -1768,6 +2040,11 @@ impl Kernel {
             return None;
         }
         let grace = event == Some(Event::Grace);
+        let opportunity_us = if !grace && matches!(p.config.source, Source::Periodic { .. } | Source::Once { .. }) {
+            p.due
+        } else {
+            now
+        };
         if s.paused || s.awaiting.is_some() {
             return None;
         }
@@ -1816,7 +2093,7 @@ impl Kernel {
         if matches!(p.config.source, Source::Once { .. }) {
             p.remaining = 0;
         }
-        let mut t = self.start(h, grace, now)?;
+        let mut t = self.start(h, grace, now, opportunity_us)?;
         if let (Some(a), Some(lane)) = (&mut self.admission, lane) {
             a.charge(lane, t.sequence);
         }
@@ -2271,8 +2548,17 @@ impl Kernel {
         let silent_grace = event == Event::Grace;
         let confirmation = silent_grace || config.lifecycle.grace;
         let charged = !silent_grace;
-        // Reaching the in-flight ceiling stops emission; nothing is queued.
+        // Reaching the in-flight ceiling stops emission unless the Trigger's
+        // selected missed policy accounts for the tick. A follow=true model
+        // Trigger additionally waits for its one leader: a second same-base
+        // sibling would only be stale-aborted at commit.
         let capped = s.active as u32 >= config.effective_max_inflight();
+        let follows = config.target.kind == TargetKind::Llm && config.context.follow;
+        let follow_blocked = follows && s.active > 0;
+        let mut opportunity_us = now;
+        let mut periodic_fresh = false;
+        let mut periodic_owed = false;
+        let mut periodic_trailing = false;
         let mut cooldown = None;
         if silent_grace {
             if s.state != State::PendingGrace || exhausted(s) || capped {
@@ -2292,21 +2578,39 @@ impl Kernel {
                     if event != Event::Timer {
                         return None;
                     }
-                    if s.runtime.owed == 0 {
-                        if now < due_of(h.slot, s, &config) {
+                    let nominal_due = due_of(h.slot, s, &config);
+                    if nominal_due <= now {
+                        // Record this opportunity exactly once. An admission
+                        // refusal leaves it pending for the next retry.
+                        if s.runtime.pending_due != Some(nominal_due) {
+                            s.runtime.pending_due = Some(nominal_due);
+                            s.runtime.opportunities = s.runtime.opportunities.saturating_add(1);
+                        }
+                        if follow_blocked || capped {
+                            let reason = if follow_blocked { "follow_dependency" } else { "inflight_cap" };
+                            let index = h.slot;
+                            let generation = s.generation;
+                            advance_periodic_blocked(index, generation, h, s, &config, now, reason, &mut self.tick_events);
                             return None;
                         }
-                        if capped {
-                            // The in-flight ceiling consumes the instant, as
-                            // it always did: nothing is queued for it.
-                            advance_periodic(s, &config, now);
+                        opportunity_us = s.runtime.pending_due.unwrap_or(nominal_due);
+                        periodic_fresh = true;
+                    } else if let Some(due) = s.runtime.owed_due.front().copied() {
+                        // Catch-up debt keeps its original opportunity and
+                        // waits for its own ceiling/dependency to clear; the
+                        // pending debt is never consumed by a later tick.
+                        if capped || follow_blocked {
                             return None;
                         }
-                        // Otherwise the schedule advances only once the round
-                        // is admitted (below): an instant the admission
-                        // refuses stays due, so the host can try it again.
-                        // Until then nothing is spent.
-                    } else if capped {
+                        opportunity_us = due;
+                        periodic_owed = true;
+                    } else if let Some(due) = s.runtime.trailing_due {
+                        if capped || follow_blocked {
+                            return None;
+                        }
+                        opportunity_us = due;
+                        periodic_trailing = true;
+                    } else {
                         return None;
                     }
                 }
@@ -2374,13 +2678,42 @@ impl Kernel {
         if config.target.kind == TargetKind::Llm {
             let timer = charged && config.source.kind == SourceKind::Periodic;
             if let Some(a) = &mut self.admission {
-                lane = Some(a.choose(&self.slots, h, now, timer)?);
+                match a.choose(&self.slots, h, now, timer) {
+                    Some(l) => lane = Some(l),
+                    None => {
+                        // Global admission refused: the opportunity stays
+                        // pending and due; the host retries at refund.
+                        let rt = &mut self.slots[h.slot].runtime;
+                        rt.ticks_admission_refused = rt.ticks_admission_refused.saturating_add(1);
+                        self.tick_events.push_back(TickEvent {
+                            trigger: h,
+                            at_us: now,
+                            opportunity_us,
+                            outcome: "admission_wait",
+                            reason: Some("global_admission"),
+                            merged_into: None,
+                        });
+                        return None;
+                    }
+                }
             }
             if !admit() {
                 // Not an admission refusal: the host cannot start this round.
-                // A Periodic instant is consumed, as it always was.
-                if charged && config.source.kind == SourceKind::Periodic && self.slots[h.slot].runtime.owed == 0 {
-                    advance_periodic(&mut self.slots[h.slot], &config, now);
+                // A fresh Periodic instant follows the selected missed policy;
+                // a queued owed/trailing item simply waits for a live host.
+                if charged && config.source.kind == SourceKind::Periodic && periodic_fresh {
+                    let index = h.slot;
+                    let generation = self.slots[h.slot].generation;
+                    advance_periodic_blocked(
+                        index,
+                        generation,
+                        h,
+                        &mut self.slots[h.slot],
+                        &config,
+                        now,
+                        "host_unavailable",
+                        &mut self.tick_events,
+                    );
                 }
                 return None;
             }
@@ -2392,23 +2725,33 @@ impl Kernel {
             if let Some(until) = cooldown {
                 s.runtime.cooldown_until = until;
             }
-            if config.source.kind == SourceKind::Periodic && s.runtime.owed == 0 {
-                // The round is admitted: commit the slots that went by
-                // without one. A round that waited for admission inside its
-                // own period advances by one period; `Missed::Skip` still
-                // drops the slots that went by.
-                advance_periodic(s, &config, now);
+            if config.source.kind == SourceKind::Periodic {
+                if periodic_fresh {
+                    if let Some(due) = s.runtime.pending_due.take() {
+                        opportunity_us = due;
+                    }
+                    let index = h.slot;
+                    let generation = s.generation;
+                    advance_periodic_after_fire(index, generation, h, s, &config, now, &mut self.tick_events);
+                } else if periodic_owed {
+                    if let Some(due) = s.runtime.owed_due.pop_front() {
+                        opportunity_us = due;
+                        s.runtime.owed = s.runtime.owed_due.len() as u32;
+                    }
+                } else if periodic_trailing {
+                    if let Some(due) = s.runtime.trailing_due.take() {
+                        opportunity_us = due;
+                    }
+                }
             }
             if config.source.kind == SourceKind::Once {
+                opportunity_us = s.runtime.base;
                 s.runtime.spent = true;
-            }
-            if s.runtime.owed > 0 {
-                s.runtime.owed -= 1;
             }
             s.fires += 1;
             s.last_fire_us = Some(now);
         }
-        let mut t = self.start(h, confirmation, now)?;
+        let mut t = self.start(h, confirmation, now, opportunity_us)?;
         if let (Some(a), Some(lane)) = (&mut self.admission, lane) {
             a.charge(lane, t.sequence);
         }
