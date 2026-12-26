@@ -10,6 +10,7 @@
 //! hr-host --audit-journal-check <existing-path> [--audit-journal-max-bytes N]
 //! hr-host --audit-journal-read <existing-path> [--audit-journal-after-seq N] [--audit-journal-limit M] [--audit-journal-max-bytes N]
 //!        [--audit-journal-kind KIND] [--audit-journal-round N] [--audit-journal-failures-only] [--audit-journal-trigger LABEL]
+//!        [--audit-journal-trigger-kernel N] [--audit-journal-trigger-slot N] [--audit-journal-trigger-generation N]
 //! hr-host goals <apply|verify|status> --db <path> --operator <name> ...
 //! hr-host privacy <label-node|label-item|project-visible|show-projection> ...
 //! ```
@@ -114,7 +115,7 @@ const DEVICE_HELLO_SECONDS: u64 = 60;
 /// 30 seconds for that; killing it earlier would leave the browser behind.
 const DEVICE_SHUTDOWN_SECONDS: u64 = 45;
 
-const USAGE: &str = "usage: hr-host --config <path> [--headless|--headed] [--panel-port N] [--run-id ID] [--self-test]\n       hr-host --config <path> --recovery-check [--recovery-resume | --recovery-receipts]\n       hr-host --audit-journal-check <existing-path> [--audit-journal-max-bytes N]\n       hr-host --audit-journal-read <existing-path> [--audit-journal-after-seq N] [--audit-journal-limit M<=1000] [--audit-journal-max-bytes N]\n              [--audit-journal-kind KIND] [--audit-journal-round N] [--audit-journal-failures-only] [--audit-journal-trigger LABEL]\n       hr-host audio-file <path> [--max-chunk-bytes N]\n       hr-host audio-request --config <host.json> --wav <local.wav> --trigger <T#> --channel <channel> [--feed N] [--max-chunk-bytes N]\n       hr-host goals <apply|verify|status> --db <path> --operator <name> ... (see hr-host goals --help)\n       hr-host privacy label-node <existing-archive.sqlite> <node> [--add security,privacy,health] [--remove ...]\n       hr-host privacy label-item <existing-archive.sqlite> <node> <zero-based-pos> [--add ...] [--remove ...]\n       hr-host privacy project-visible <existing-archive.sqlite> <source-node> --allowed none|security,privacy,health --marker <explicit-redaction-marker>\n       hr-host privacy show-projection <existing-archive.sqlite> <projection-node> --allowed none|security,privacy,health";
+const USAGE: &str = "usage: hr-host --config <path> [--headless|--headed] [--panel-port N] [--run-id ID] [--self-test]\n       hr-host --config <path> --recovery-check [--recovery-resume | --recovery-receipts]\n       hr-host --audit-journal-check <existing-path> [--audit-journal-max-bytes N]\n       hr-host --audit-journal-read <existing-path> [--audit-journal-after-seq N] [--audit-journal-limit M<=1000] [--audit-journal-max-bytes N]\n              [--audit-journal-kind KIND] [--audit-journal-round N] [--audit-journal-failures-only] [--audit-journal-trigger LABEL]\n              [--audit-journal-trigger-kernel N] [--audit-journal-trigger-slot N] [--audit-journal-trigger-generation N]\n       hr-host audio-file <path> [--max-chunk-bytes N]\n       hr-host audio-request --config <host.json> --wav <local.wav> --trigger <T#> --channel <channel> [--feed N] [--max-chunk-bytes N]\n       hr-host goals <apply|verify|status> --db <path> --operator <name> ... (see hr-host goals --help)\n       hr-host privacy label-node <existing-archive.sqlite> <node> [--add security,privacy,health] [--remove ...]\n       hr-host privacy label-item <existing-archive.sqlite> <node> <zero-based-pos> [--add ...] [--remove ...]\n       hr-host privacy project-visible <existing-archive.sqlite> <source-node> --allowed none|security,privacy,health --marker <explicit-redaction-marker>\n       hr-host privacy show-projection <existing-archive.sqlite> <projection-node> --allowed none|security,privacy,health";
 
 /// The command line.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -153,6 +154,12 @@ struct Args {
     audit_journal_failures_only: bool,
     /// Optional exact canonical human trigger label (`T<n>` or `T<n>.<g>=2..`).
     audit_journal_trigger: Option<String>,
+    /// Optional exact numeric `TriggerRef.kernel` filter (u64; AND with other filters).
+    audit_journal_trigger_kernel: Option<u64>,
+    /// Optional exact numeric `TriggerRef.slot` filter (raw 0-based handle slot; T<n> is slot n-1).
+    audit_journal_trigger_slot: Option<u64>,
+    /// Optional exact numeric `TriggerRef.generation` filter (u64; label T1.2 is generation 2).
+    audit_journal_trigger_generation: Option<u64>,
     /// `hr-host privacy ...`: explicit host-only P05 operator commands; never
     /// combined with Host/model/device/network startup.
     privacy_cli: Option<Vec<String>>,
@@ -267,6 +274,21 @@ fn parse_args(argv: impl Iterator<Item = String>) -> Result<Option<Args>, String
                 let value = argv.next().ok_or("--audit-journal-trigger needs a canonical trigger label")?;
                 if !valid_audit_trigger_filter(&value) { return Err("invalid --audit-journal-trigger canonical label (T<n> or T<n>.<g> with g>=2)".to_owned()); }
                 args.audit_journal_trigger = Some(value);
+            }
+            "--audit-journal-trigger-kernel" => {
+                if args.audit_journal_trigger_kernel.is_some() { return Err("--audit-journal-trigger-kernel may be given only once".to_owned()); }
+                let value = argv.next().ok_or("--audit-journal-trigger-kernel needs a numeric kernel id")?;
+                args.audit_journal_trigger_kernel = Some(parse_audit_decimal_u64("--audit-journal-trigger-kernel", &value)?);
+            }
+            "--audit-journal-trigger-slot" => {
+                if args.audit_journal_trigger_slot.is_some() { return Err("--audit-journal-trigger-slot may be given only once".to_owned()); }
+                let value = argv.next().ok_or("--audit-journal-trigger-slot needs a numeric slot")?;
+                args.audit_journal_trigger_slot = Some(parse_audit_decimal_u64("--audit-journal-trigger-slot", &value)?);
+            }
+            "--audit-journal-trigger-generation" => {
+                if args.audit_journal_trigger_generation.is_some() { return Err("--audit-journal-trigger-generation may be given only once".to_owned()); }
+                let value = argv.next().ok_or("--audit-journal-trigger-generation needs a numeric generation")?;
+                args.audit_journal_trigger_generation = Some(parse_audit_decimal_u64("--audit-journal-trigger-generation", &value)?);
             }
             other => return Err(format!("unknown argument `{other}`")),
         }
@@ -1915,6 +1937,16 @@ fn valid_audit_trigger_filter(label: &str) -> bool {
     }
 }
 
+/// Parse the non-negative ASCII-decimal u64 grammar used by numeric
+/// audit-journal filters. Signs, whitespace, fractions, hex and overflow are
+/// refused; leading zeroes denote the same number. Errors echo no supplied value.
+fn parse_audit_decimal_u64(flag: &str, value: &str) -> Result<u64, String> {
+    if value.is_empty() || !value.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(format!("invalid {flag} numeric"));
+    }
+    value.parse::<u64>().map_err(|_| format!("invalid {flag} numeric"))
+}
+
 fn audit_journal_error_line(error: &str) -> Option<u64> {
     let rest = error.split_once(" line ")?.1;
     let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
@@ -2004,7 +2036,19 @@ fn check_audit_journal(path: &Path, requested_max: Option<u64>) -> i32 {
 /// complete validation is a page emitted. Never constructs a Host or writes,
 /// creates, repairs or truncates anything. Output contains only validated
 /// AuditRecord data and hash-chain metadata (no raw events/path/secret).
-fn read_audit_journal_page(path: &Path, requested_after: Option<u64>, requested_limit: Option<u64>, requested_max: Option<u64>, requested_kind: Option<&str>, requested_round: Option<u64>, failures_only: bool, requested_trigger: Option<&str>) -> i32 {
+fn read_audit_journal_page(
+    path: &Path,
+    requested_after: Option<u64>,
+    requested_limit: Option<u64>,
+    requested_max: Option<u64>,
+    requested_kind: Option<&str>,
+    requested_round: Option<u64>,
+    failures_only: bool,
+    requested_trigger: Option<&str>,
+    requested_trigger_kernel: Option<u64>,
+    requested_trigger_slot: Option<u64>,
+    requested_trigger_generation: Option<u64>,
+) -> i32 {
     use hyperreactor_kernel::host::audit_journal::{read_audit_journal_bounded, HARD_MAX_BYTES};
     if path.to_string_lossy().trim().is_empty() {
         return audit_journal_read_typed_error("invalid_argument", "--audit-journal-read requires a non-empty explicit path");
@@ -2028,7 +2072,11 @@ fn read_audit_journal_page(path: &Path, requested_after: Option<u64>, requested_
             return audit_journal_read_typed_error("invalid_argument", "--audit-journal-trigger must be an exact canonical human trigger label T<n> or T<n>.<g> with canonical decimals and g>=2 (no pattern/expression)");
         }
     }
-    let filters_active = requested_kind.is_some() || requested_round.is_some() || failures_only || requested_trigger.is_some();
+    let trigger_filters_active = requested_trigger.is_some()
+        || requested_trigger_kernel.is_some()
+        || requested_trigger_slot.is_some()
+        || requested_trigger_generation.is_some();
+    let filters_active = requested_kind.is_some() || requested_round.is_some() || failures_only || trigger_filters_active;
     match std::fs::metadata(path) {
         Ok(_) => {}
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -2046,7 +2094,13 @@ fn read_audit_journal_page(path: &Path, requested_after: Option<u64>, requested_
                 requested_kind.is_none_or(|kind| entry.record.kind == kind)
                     && requested_round.is_none_or(|round| entry.record.round == Some(round))
                     && (!failures_only || entry.record.failure)
-                    && requested_trigger.is_none_or(|wanted| entry.record.trigger.as_ref().is_some_and(|trigger| trigger.label() == wanted))
+                    && (!trigger_filters_active
+                        || entry.record.trigger.as_ref().is_some_and(|trigger| {
+                            requested_trigger.is_none_or(|wanted| trigger.label() == wanted)
+                                && requested_trigger_kernel.is_none_or(|wanted| trigger.kernel == wanted)
+                                && requested_trigger_slot.is_none_or(|wanted| trigger.slot == wanted)
+                                && requested_trigger_generation.is_none_or(|wanted| trigger.generation == wanted)
+                        }))
             };
             let matched = readback.entries.iter().filter(|entry| matches_filters(entry)).count() as u64;
             let filtered: Vec<&hyperreactor_kernel::host::audit_journal::AuditJournalLine> = readback.entries.iter().filter(|entry| matches_filters(entry) && entry.journal_seq > after).collect();
@@ -2083,10 +2137,19 @@ fn read_audit_journal_page(path: &Path, requested_after: Option<u64>, requested_
             });
             if filters_active {
                 // Additive fields only when filters are supplied; unfiltered output remains byte-for-byte legacy.
-                // Existing kind/round/failures-only invocations keep their exact filter object (no trigger key).
+                // Existing kind/round/failures-only and label-only invocations keep their exact filter object; numeric trigger fields are added only when supplied.
                 let mut filters = json!({"kind": requested_kind, "round": requested_round, "failures_only": failures_only});
                 if let Some(trigger) = requested_trigger {
                     filters["trigger"] = json!(trigger);
+                }
+                if let Some(kernel) = requested_trigger_kernel {
+                    filters["trigger_kernel"] = json!(kernel);
+                }
+                if let Some(slot) = requested_trigger_slot {
+                    filters["trigger_slot"] = json!(slot);
+                }
+                if let Some(generation) = requested_trigger_generation {
+                    filters["trigger_generation"] = json!(generation);
                 }
                 body["filters"] = filters;
                 body["matched"] = json!(matched);
@@ -2267,7 +2330,13 @@ fn run(args: Args) -> i32 {
         return recovery_receipts_typed_error("--recovery-receipts requires --recovery-check without --recovery-resume; no config, checkpoint or archive was read");
     }
     let host_mixed = args.config.is_some() || args.headless.is_some() || args.panel_port.is_some() || args.run_id.is_some() || args.self_test || args.recovery_check || args.recovery_resume;
-    let filters_present = args.audit_journal_kind.is_some() || args.audit_journal_round.is_some() || args.audit_journal_failures_only || args.audit_journal_trigger.is_some();
+    let filters_present = args.audit_journal_kind.is_some()
+        || args.audit_journal_round.is_some()
+        || args.audit_journal_failures_only
+        || args.audit_journal_trigger.is_some()
+        || args.audit_journal_trigger_kernel.is_some()
+        || args.audit_journal_trigger_slot.is_some()
+        || args.audit_journal_trigger_generation.is_some();
     if args.audit_journal_read.is_some() && args.audit_journal_check.is_some() {
         return audit_journal_read_typed_error("invalid_argument", "--audit-journal-read and --audit-journal-check are mutually exclusive");
     }
@@ -2275,7 +2344,19 @@ fn run(args: Args) -> i32 {
         if host_mixed {
             return audit_journal_read_typed_error("invalid_argument", "--audit-journal-read is read-only and cannot be combined with Host/config/recovery/self-test/check options");
         }
-        return read_audit_journal_page(journal_path, args.audit_journal_after_seq, args.audit_journal_limit, args.audit_journal_max_bytes, args.audit_journal_kind.as_deref(), args.audit_journal_round, args.audit_journal_failures_only, args.audit_journal_trigger.as_deref());
+        return read_audit_journal_page(
+            journal_path,
+            args.audit_journal_after_seq,
+            args.audit_journal_limit,
+            args.audit_journal_max_bytes,
+            args.audit_journal_kind.as_deref(),
+            args.audit_journal_round,
+            args.audit_journal_failures_only,
+            args.audit_journal_trigger.as_deref(),
+            args.audit_journal_trigger_kernel,
+            args.audit_journal_trigger_slot,
+            args.audit_journal_trigger_generation,
+        );
     }
     if let Some(journal_path) = args.audit_journal_check.as_deref() {
         if host_mixed || args.audit_journal_after_seq.is_some() || args.audit_journal_limit.is_some() || filters_present {
@@ -2284,7 +2365,7 @@ fn run(args: Args) -> i32 {
         return check_audit_journal(journal_path, args.audit_journal_max_bytes);
     }
     if args.audit_journal_after_seq.is_some() || args.audit_journal_limit.is_some() || filters_present {
-        return audit_journal_read_typed_error("invalid_argument", "--audit-journal-after-seq/--audit-journal-limit/--audit-journal-kind/--audit-journal-round/--audit-journal-failures-only/--audit-journal-trigger require --audit-journal-read");
+        return audit_journal_read_typed_error("invalid_argument", "--audit-journal-after-seq/--audit-journal-limit/--audit-journal-kind/--audit-journal-round/--audit-journal-failures-only/--audit-journal-trigger/--audit-journal-trigger-kernel/--audit-journal-trigger-slot/--audit-journal-trigger-generation require --audit-journal-read");
     }
     if args.audit_journal_max_bytes.is_some() {
         return audit_journal_typed_error("invalid_argument", "--audit-journal-max-bytes requires --audit-journal-check or --audit-journal-read");
@@ -2990,7 +3071,21 @@ fn main() -> ExitCode {
     if raw.first().map(String::as_str) == Some("goals") {
         return ExitCode::from(goals_cli::run(&raw[1..]) as u8);
     }
-    let audit_journal_read_cli = raw.iter().any(|arg| matches!(arg.as_str(), "--audit-journal-read" | "--audit-journal-after-seq" | "--audit-journal-limit" | "--audit-journal-kind" | "--audit-journal-round" | "--audit-journal-failures-only" | "--audit-journal-trigger"));
+    let audit_journal_read_cli = raw.iter().any(|arg| {
+        matches!(
+            arg.as_str(),
+            "--audit-journal-read"
+                | "--audit-journal-after-seq"
+                | "--audit-journal-limit"
+                | "--audit-journal-kind"
+                | "--audit-journal-round"
+                | "--audit-journal-failures-only"
+                | "--audit-journal-trigger"
+                | "--audit-journal-trigger-kernel"
+                | "--audit-journal-trigger-slot"
+                | "--audit-journal-trigger-generation"
+        )
+    });
     let audit_journal_cli = audit_journal_read_cli || raw.iter().any(|arg| arg == "--audit-journal-check" || arg == "--audit-journal-max-bytes");
     let args = match parse_args(raw.into_iter()) {
         Ok(Some(args)) => args,
@@ -2999,7 +3094,7 @@ fn main() -> ExitCode {
             return ExitCode::SUCCESS;
         }
         Err(_why) if audit_journal_read_cli => {
-            return ExitCode::from(audit_journal_read_typed_error("invalid_argument", "invalid audit-journal-read argument; use --audit-journal-read <existing-path> [--audit-journal-after-seq N] [--audit-journal-limit 1..=1000] [--audit-journal-max-bytes 1024..=67108864] [--audit-journal-kind KIND] [--audit-journal-round N] [--audit-journal-failures-only] [--audit-journal-trigger LABEL] and no Host/check options") as u8);
+            return ExitCode::from(audit_journal_read_typed_error("invalid_argument", "invalid audit-journal-read argument; use --audit-journal-read <existing-path> [--audit-journal-after-seq N] [--audit-journal-limit 1..=1000] [--audit-journal-max-bytes 1024..=67108864] [--audit-journal-kind KIND] [--audit-journal-round N] [--audit-journal-failures-only] [--audit-journal-trigger LABEL] [--audit-journal-trigger-kernel N] [--audit-journal-trigger-slot N] [--audit-journal-trigger-generation N] and no Host/check options") as u8);
         }
         Err(_why) if audit_journal_cli => {
             return ExitCode::from(audit_journal_typed_error("invalid_argument", "invalid audit-journal-check argument; use --audit-journal-check <existing-path> [--audit-journal-max-bytes 1024..=67108864] and no Host options") as u8);
