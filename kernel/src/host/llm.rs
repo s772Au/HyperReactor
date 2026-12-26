@@ -2045,7 +2045,7 @@ fn timeline_json(
 /// work — its unstarted acts and the inputs it holds. Another round's effects
 /// and held inputs are left alone; only a host emergency stop withdraws
 /// everything.
-fn release_normal_payload_budget(host: &mut Host, round: &mut ModelRound) {
+pub(super) fn release_normal_payload_budget(host: &mut Host, round: &mut ModelRound) {
     let reserved = round.queue.take_budget_reserved();
     if reserved > 0 {
         // The pool and the Host total are returned together, once: the source

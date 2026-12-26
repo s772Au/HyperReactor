@@ -3623,3 +3623,76 @@ fn accepted_payload_total_ledger_is_per_host_and_a_fresh_host_starts_at_zero() {
     assert_eq!(rig_a.host.accepted_payload_reserved(), 8 * TOTAL_LEDGER_MIB, "Host A's ledger is independent from Host B");
     assert!(!a_token.is_cancelled());
 }
+
+#[test]
+fn accepted_payload_budget_test_setter_refuses_to_replace_a_ledger_already_captured_by_a_live_stream() {
+    let (mut rig, _handles) = normal_budget_rig(&["setter-guard-a", "setter-guard-b"]);
+    let (first, _first_token) = start_normal_trigger(&mut rig, "setter-guard-a", 1, 1);
+    // The live normal stream has accepted nothing yet, so the old ledger is
+    // idle. It still captured the old ledger `Arc` when its source was built.
+    assert_eq!(rig.host.normal_model_payload_reserved(), 0);
+    assert_eq!(rig.host.accepted_payload_reserved(), 0);
+    let replacement = HostAcceptedPayloadBudget::with_limits(
+        NORMAL_MODEL_GLOBAL_PAYLOAD_MAX_BYTES,
+        MODEL_GLOBAL_PAYLOAD_MAX_BYTES,
+        TOTAL_LEDGER_MIB,
+    );
+    let refused = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        rig.host.set_accepted_payload_budget_for_test(replacement);
+    }));
+    let panic = refused.expect_err("replacing a ledger captured by a live normal stream must panic");
+    let message = panic
+        .downcast_ref::<String>()
+        .map(String::as_str)
+        .or_else(|| panic.downcast_ref::<&str>().copied())
+        .unwrap_or_default();
+    assert!(
+        message.contains("model rounds are live") && message.contains("captured the current ledger"),
+        "the guard names the captured-ledger precondition: {message}"
+    );
+    // The refused call changed nothing: the original 24MiB ledger still governs.
+    assert_eq!(
+        rig.host.payload_budget_snapshot()["total"]["limit"],
+        json!(HOST_ACCEPTED_PAYLOAD_MAX_BYTES),
+        "the rejected replacement leaves the original ledger intact"
+    );
+    feed_mib(&first, "s", 1);
+    rig.step();
+    assert_eq!(
+        rig.host.accepted_payload_reserved(),
+        TOTAL_LEDGER_MIB,
+        "the live stream still charges the original ledger"
+    );
+    assert_ledger(&rig.host.payload_budget_snapshot(), TOTAL_LEDGER_MIB, 0, HOST_ACCEPTED_PAYLOAD_MAX_BYTES);
+    // Once the stream has ended and no round exists, replacement is allowed.
+    assert!(first.send(done()));
+    finish_ledger_callers(&mut rig);
+    assert_eq!(rig.host.accepted_payload_reserved(), 0);
+    let replacement = HostAcceptedPayloadBudget::with_limits(
+        NORMAL_MODEL_GLOBAL_PAYLOAD_MAX_BYTES,
+        MODEL_GLOBAL_PAYLOAD_MAX_BYTES,
+        TOTAL_LEDGER_MIB,
+    );
+    rig.host.set_accepted_payload_budget_for_test(replacement);
+    assert_ledger(&rig.host.payload_budget_snapshot(), 0, 0, TOTAL_LEDGER_MIB);
+    // The next stream is charged by the replacement ledger, whose total is 1MiB.
+    let (second, _second_token) = start_normal_trigger(&mut rig, "setter-guard-b", 2, 1);
+    feed_mib(&second, "t", 1);
+    rig.step();
+    assert_ledger(&rig.host.payload_budget_snapshot(), TOTAL_LEDGER_MIB, 0, TOTAL_LEDGER_MIB);
+    assert!(second.send(TransportEvent::TextDelta("z".to_owned())));
+    assert!(
+        rig.until(|rig| normal_payload_event(rig, EventKind::RoundAborted).len() == 1),
+        "the replacement ledger refuses the next byte: {:?}",
+        rig.refused()
+    );
+    let aborted = normal_payload_event(&rig, EventKind::RoundAborted);
+    assert_eq!(
+        aborted[0].data["payload_budget"],
+        json!({"scope": "host_total", "limit_bytes": TOTAL_LEDGER_MIB}),
+        "the new stream reports the replacement total, not the old 24MiB ledger"
+    );
+    assert_eq!(rig.host.accepted_payload_reserved(), 0);
+    finish_ledger_callers(&mut rig);
+    assert_ledger(&rig.host.payload_budget_snapshot(), 0, 0, TOTAL_LEDGER_MIB);
+}

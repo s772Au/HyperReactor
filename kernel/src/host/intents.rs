@@ -343,6 +343,11 @@ pub(super) fn give_back(host: &mut Host, round: &mut ModelRound, turn: Turn, now
         );
         round.aborted = Some(reason.clone());
         round.cancel.cancel();
+        // A failed hand-back ends the round without the usual abort/terminal
+        // pass: return this stream's accepted-payload reservation here, before
+        // the round is removed. `take_budget_reserved` makes any later release
+        // of the same stream a no-op, so this cannot subtract twice.
+        llm::release_normal_payload_budget(host, round);
         // The stream stays taken in the kernel and no later call can close
         // it: end it here, so the instance does not keep what the round held.
         let abandoned = host.kernel_mut().abandon_stream(round.stream);
@@ -1278,6 +1283,7 @@ mod tests {
         transport::testing::{ScriptedTransport, Step},
         triggers::Event,
     };
+    use crate::stream_drain::Source as _;
     use std::sync::Arc;
 
     const NOW: u64 = 1_000_000;
@@ -1402,6 +1408,138 @@ mod tests {
             "the turn is back in the kernel"
         );
     }
+
+    /// A host with one live normal round which has already accepted one byte
+    /// of model payload, and whose stream turn has been taken for an intent.
+    fn round_with_reserved_payload() -> (Host, llm::ModelRound, crate::Turn) {
+        let mut host = host_with(vec![vec![
+            Step::Event(crate::transport::TransportEvent::TextDelta("x".to_owned())),
+            // Keep the producer (and its sink) alive: dropping it right after
+            // the event would close the source and release this reservation.
+            Step::Block,
+        ]]);
+        let mut round = host.llm_rounds.swap_remove(0);
+        let taken = host
+            .kernel_mut()
+            .take_stream_turn(round.stream)
+            .expect("the turn of the open stream is taken");
+        if round.queue.budget_reserved() == 0 {
+            // `Host::deliver` drives once, so the scripted event may already
+            // have been accepted by that pass. Only pull it ourselves when it
+            // has not: then wait for the producer thread to enqueue it.
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            loop {
+                match round.queue.try_recv() {
+                    Ok(Some(event)) => {
+                        assert!(matches!(event, crate::transport::TransportEvent::TextDelta(_)));
+                        break;
+                    }
+                    Ok(None) => {
+                        assert!(std::time::Instant::now() < deadline, "the scripted event arrived");
+                        std::thread::sleep(std::time::Duration::from_millis(1));
+                    }
+                    Err(_) => panic!("the scripted stream closed before its event arrived"),
+                }
+            }
+        }
+        assert_eq!(round.queue.budget_reserved(), 1);
+        assert_eq!(host.normal_model_payload_reserved(), 1);
+        assert_eq!(host.accepted_payload_reserved(), 1);
+        (host, round, taken)
+    }
+
+    #[test]
+    fn a_refused_turn_releases_the_accepted_normal_payload_reservation_once() {
+        let (mut host, mut round, taken) = round_with_reserved_payload();
+        let id = round.id;
+        let second = crate::Handle {
+            kernel: host.kernel().id,
+            slot: 1,
+            generation: 1,
+        };
+        let other = host
+            .kernel_mut()
+            .trigger(
+                second,
+                Event::ExternalChannel {
+                    channel: "other".to_owned(),
+                },
+                NOW,
+                || true,
+            )
+            .expect("a turn of the second instance");
+        assert_ne!(other.sequence, taken.sequence);
+        give_back(&mut host, &mut round, other, NOW);
+        assert_eq!(round.state, llm::ModelState::Done);
+        assert!(
+            round
+                .aborted
+                .as_deref()
+                .is_some_and(|reason| reason.contains("not the one that was taken")),
+            "the failed hand-back says why: {:?}",
+            round.aborted
+        );
+        assert!(host.round(id).is_none(), "the round is over");
+        assert_eq!(
+            round.queue.budget_reserved(),
+            0,
+            "the failed hand-back took the round's single-use reservation"
+        );
+        assert_eq!(
+            host.normal_model_payload_reserved(),
+            0,
+            "the failed hand-back returns the normal pool"
+        );
+        assert_eq!(
+            host.accepted_payload_reserved(),
+            0,
+            "the failed hand-back returns the Host total"
+        );
+        assert_eq!(host.payload_budget_snapshot()["total"]["reserved"], json!(0));
+        // Repeating the release path is a no-op: the reservation was taken once.
+        llm::release_normal_payload_budget(&mut host, &mut round);
+        llm::release_normal_payload_budget(&mut host, &mut round);
+        assert_eq!(host.normal_model_payload_reserved(), 0);
+        assert_eq!(host.accepted_payload_reserved(), 0);
+        assert_eq!(host.payload_budget_snapshot()["total"]["reserved"], json!(0));
+    }
+
+    #[test]
+    fn an_in_place_turn_hand_back_keeps_the_reservation_until_the_round_releases_it() {
+        let (mut host, mut round, taken) = round_with_reserved_payload();
+        let id = round.id;
+        give_back(&mut host, &mut round, taken, NOW);
+        assert!(round.aborted.is_none(), "an in-place hand-back is not a failed one");
+        assert!(host.round(id).is_some(), "the round is still live");
+        assert_eq!(
+            round.queue.budget_reserved(),
+            1,
+            "an in-place hand-back does not return the payload reservation"
+        );
+        assert_eq!(host.normal_model_payload_reserved(), 1);
+        assert_eq!(host.accepted_payload_reserved(), 1);
+        let again = host
+            .kernel_mut()
+            .take_stream_turn(round.stream)
+            .expect("the turn is back in the kernel");
+        // The round's normal end releases its reservation exactly once.
+        llm::release_normal_payload_budget(&mut host, &mut round);
+        assert_eq!(round.queue.budget_reserved(), 0);
+        assert_eq!(host.normal_model_payload_reserved(), 0);
+        assert_eq!(host.accepted_payload_reserved(), 0);
+        llm::release_normal_payload_budget(&mut host, &mut round);
+        llm::release_normal_payload_budget(&mut host, &mut round);
+        assert_eq!(
+            host.normal_model_payload_reserved(),
+            0,
+            "repeating the release neither underflows nor subtracts twice"
+        );
+        give_back(&mut host, &mut round, again, NOW);
+        assert!(round.aborted.is_none(), "the in-place hand-back still succeeds");
+        assert_eq!(host.accepted_payload_reserved(), 0);
+        host.fail_round(id, "test cleanup", NOW);
+    }
+
 
     /// The host's own authorization check in `start_call`, before it sets the
     /// call grant. The kernel refuses such a call as well, so the end-to-end
