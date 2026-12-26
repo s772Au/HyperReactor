@@ -1,7 +1,7 @@
 //! PHASE129 real-process tests for hr-host --audit-journal-read paginated redacted view.
 use hyperreactor_kernel::{
     Handle, Rights,
-    host::{Host, HostDeps, ManualClock, audit_journal::{read_audit_journal_bounded, HARD_MAX_BYTES}, config::HostConfig, testing::{RecordingDevice, RecordingOutput, scene}},
+    host::{Host, HostDeps, ManualClock, audit_journal::{read_audit_journal_bounded, AuditJournalLine, HARD_MAX_BYTES}, config::HostConfig, testing::{RecordingDevice, RecordingOutput, scene}},
     obs::EventKind,
     security::{Mode, Policy, Rule},
     transport::testing::ScriptedTransport,
@@ -539,4 +539,450 @@ fn phase144_trigger_invalid_duplicate_conflicts_pre_read_validate_first_and_no_c
     }
     let out = run_read_trigger_filters(&journal, Some("T1"), None, None, false, None, None, Some(1024)); assert_eq!(typed_read_error(&out, Some("journal_oversize")), "journal_oversize"); assert_eq!(snapshot(&journal), before);
     assert_eq!(snapshot(&journal), before); assert_eq!(entries(&dir), dir_after_corrupt); let _ = fs::remove_dir_all(&dir);
+}
+
+// ---------- G-Integration-5: exact numeric kernel/slot/generation Trigger identity filters ----------
+
+#[derive(Default, Clone, Copy, Debug)]
+struct TriggerNumericFilter {
+    kernel: Option<u64>,
+    slot: Option<u64>,
+    generation: Option<u64>,
+}
+
+fn numeric_trigger_of(entry: &Value) -> Option<(u64, u64, u64)> {
+    let trigger = &entry["record"]["trigger"];
+    if trigger.is_null() {
+        return None;
+    }
+    Some((trigger["kernel"].as_u64()?, trigger["slot"].as_u64()?, trigger["generation"].as_u64()?))
+}
+
+// Open the same existing journal from a second real Host (fresh process-local kernel id)
+// and append the same ten-record trigger pattern through the ordinary writer path.
+// The journal chain continues across both real writers; no journal bytes are forged here.
+fn append_second_kernel_trigger_session(dir: &Path, journal: &Path) {
+    let mut doc: Value = serde_json::from_str(&config_text(dir, journal, 262_144)).unwrap();
+    let mut second = doc["triggers"][0].clone();
+    second["slot"] = json!(1);
+    doc["triggers"].as_array_mut().unwrap().push(second);
+    let text = doc.to_string();
+    let (mut config, resolved) = HostConfig::check(&text, NOW).expect("G-Integration-5 second-session config");
+    config.security.policy = open_policy();
+    let planned = resolved.triggers;
+    let mut host = Host::try_new(config, deps()).expect("second real Host opens the existing valid journal for append");
+    for trigger in &planned {
+        host.register_planned(trigger, NOW).expect("second session registers its planned triggers");
+    }
+    let handles = host.live_handles();
+    let h1 = handles.iter().copied().find(|h| h.slot() == 0).expect("second kernel slot0 T1 live");
+    let h2 = handles.iter().copied().find(|h| h.slot() == 1).expect("second kernel slot1 T2 live");
+    assert_eq!(host.trigger_label(h1), "T1");
+    assert_eq!(host.trigger_label(h2), "T2");
+    let h1_config = host.kernel().config(h1).cloned().expect("second T1 config");
+    let h1_ring = host.kernel().ring(h1).expect("second T1 ring");
+    let h1_rights = host.kernel().rights(h1).expect("second T1 rights");
+    emit_filter_triggered(&host, 3000, Some(h1), "round.started", Some(1), false, "g5-b-1");
+    emit_filter_triggered(&host, 3001, Some(h1), "round.aborted", Some(2), true, "g5-b-2");
+    emit_filter_triggered(&host, 3002, Some(h1), "round.finished", Some(2), true, "g5-b-3");
+    emit_filter_triggered(&host, 3003, None, "round.finished", Some(3), false, "g5-b-4");
+    emit_filter_triggered(&host, 3004, Some(h2), "custom.note", None, false, "g5-b-5");
+    emit_filter_triggered(&host, 3005, Some(h1), "round.aborted", Some(1), true, "g5-b-6");
+    emit_filter_triggered(&host, 3006, Some(h2), "custom.note", None, false, "g5-b-7");
+    emit_filter_triggered(&host, 3007, None, "round.started", Some(5), false, "g5-b-8");
+    let revoked = host.kernel_mut().revoke(None, h1, Rights::ALL, |_, _, _| true);
+    assert!(revoked, "retire second-kernel T1 generation1 for the second generation fixture");
+    let t1_2 = host.register(h1.slot(), h1_ring, h1_rights, h1_config, NOW + 10_000).expect("second kernel re-register T1 generation2");
+    assert_eq!(host.trigger_label(t1_2), "T1.2");
+    emit_filter_triggered(&host, 3008, Some(t1_2), "round.aborted", Some(4), true, "g5-b-9");
+    emit_filter_triggered(&host, 3009, Some(t1_2), "round.finished", Some(4), false, "g5-b-10");
+    let stats = host.audit_journal_stats().expect("second session journal opt-in active");
+    assert_eq!(stats.write_errors, 0, "second real writer stats: {stats:?}");
+    assert_eq!(stats.appended, 10, "second writer appended ten records: {stats:?}");
+    assert_eq!(stats.lines_on_disk, 20, "second writer continued the first writer's chain: {stats:?}");
+    drop(host);
+}
+
+fn make_cross_kernel_trigger_journal(dir: &Path) -> PathBuf {
+    let journal = make_trigger_filter_host_journal(dir);
+    append_second_kernel_trigger_session(dir, &journal);
+    journal
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_read_numeric(path: &Path, label: Option<&str>, numeric: TriggerNumericFilter, kind: Option<&str>, round: Option<u64>, failures_only: bool, after: Option<u64>, limit: Option<u64>, cap: Option<u64>) -> Output {
+    let mut c = Command::new(env!("CARGO_BIN_EXE_hr-host"));
+    c.arg("--audit-journal-read").arg(path);
+    if let Some(t) = label { c.arg("--audit-journal-trigger").arg(t); }
+    if let Some(v) = numeric.kernel { c.arg("--audit-journal-trigger-kernel").arg(v.to_string()); }
+    if let Some(v) = numeric.slot { c.arg("--audit-journal-trigger-slot").arg(v.to_string()); }
+    if let Some(v) = numeric.generation { c.arg("--audit-journal-trigger-generation").arg(v.to_string()); }
+    if let Some(k) = kind { c.arg("--audit-journal-kind").arg(k); }
+    if let Some(r) = round { c.arg("--audit-journal-round").arg(r.to_string()); }
+    if failures_only { c.arg("--audit-journal-failures-only"); }
+    if let Some(v) = after { c.arg("--audit-journal-after-seq").arg(v.to_string()); }
+    if let Some(v) = limit { c.arg("--audit-journal-limit").arg(v.to_string()); }
+    if let Some(v) = cap { c.arg("--audit-journal-max-bytes").arg(v.to_string()); }
+    c.output().expect("spawn real hr-host numeric-trigger-filtered audit-journal-read")
+}
+
+#[allow(clippy::too_many_arguments)]
+fn check_numeric_case(journal: &Path, rb: &[AuditJournalLine], label: Option<&str>, numeric: TriggerNumericFilter, kind: Option<&str>, round: Option<u64>, failures_only: bool, expected: &[u64], tag: &str) {
+    let out = run_read_numeric(journal, label, numeric, kind, round, failures_only, None, None, None);
+    let (text, body) = ok_body(&out);
+    no_filter_leak(&text, journal);
+    assert_eq!(body["read_only"], json!(true), "{tag}");
+    assert_eq!(body["valid"], json!(true), "{tag}");
+    assert_eq!(body["total"].as_u64(), Some(rb.len() as u64), "{tag}: total is the whole validated count");
+    assert_eq!(body["empty"], json!(false), "{tag}: empty keeps total==0 meaning");
+    assert_eq!(body["matched"].as_u64(), Some(expected.len() as u64), "{tag}: matched is the full-journal AND count");
+    assert_eq!(seqs(&body), expected, "{tag}: exact seq set");
+    assert_eq!(body["returned"].as_u64(), Some(expected.len() as u64), "{tag}");
+    assert_eq!(body["more"], json!(false), "{tag}");
+    assert_eq!(body["next_after_seq"], Value::Null, "{tag}");
+    assert_eq!(body["first_seq"].as_u64(), expected.first().copied(), "{tag}");
+    assert_eq!(body["last_seq"].as_u64(), expected.last().copied(), "{tag}");
+    let mut keys: Vec<&str> = body["filters"].as_object().expect("filters object").keys().map(|k| k.as_str()).collect();
+    keys.sort();
+    let mut want_keys = vec!["failures_only", "kind", "round"];
+    if label.is_some() { want_keys.push("trigger"); }
+    if numeric.kernel.is_some() { want_keys.push("trigger_kernel"); }
+    if numeric.slot.is_some() { want_keys.push("trigger_slot"); }
+    if numeric.generation.is_some() { want_keys.push("trigger_generation"); }
+    want_keys.sort();
+    assert_eq!(keys, want_keys, "{tag}: only additive keys for supplied filters (no null placeholders)");
+    assert_eq!(body["filters"]["kind"], json!(kind), "{tag}");
+    assert_eq!(body["filters"]["round"], json!(round), "{tag}");
+    assert_eq!(body["filters"]["failures_only"], json!(failures_only), "{tag}");
+    if let Some(label) = label { assert_eq!(body["filters"]["trigger"], json!(label), "{tag}"); }
+    if let Some(v) = numeric.kernel { assert_eq!(body["filters"]["trigger_kernel"], json!(v), "{tag}"); }
+    if let Some(v) = numeric.slot { assert_eq!(body["filters"]["trigger_slot"], json!(v), "{tag}"); }
+    if let Some(v) = numeric.generation { assert_eq!(body["filters"]["trigger_generation"], json!(v), "{tag}"); }
+    for entry in body["entries"].as_array().unwrap() {
+        let seq = entry["journal_seq"].as_u64().unwrap();
+        assert_eq!(entry, &serde_json::to_value(&rb[(seq - 1) as usize]).unwrap(), "{tag}: entry equals the validated library line");
+        let trigger = numeric_trigger_of(entry).unwrap_or_else(|| panic!("{tag}: trigger-filter matches must carry a trigger handle"));
+        if let Some(k) = numeric.kernel { assert_eq!(trigger.0, k, "{tag}: kernel mismatch"); }
+        if let Some(s) = numeric.slot { assert_eq!(trigger.1, s, "{tag}: slot mismatch"); }
+        if let Some(g) = numeric.generation { assert_eq!(trigger.2, g, "{tag}: generation mismatch"); }
+        if let Some(label) = label { assert_eq!(trigger_of(entry).as_deref(), Some(label), "{tag}: human label mismatch"); }
+        let record = &entry["record"];
+        if let Some(k) = kind { assert_eq!(record["kind"], json!(k), "{tag}"); }
+        if let Some(r) = round { assert_eq!(record["round"], json!(r), "{tag}"); }
+        if failures_only { assert_eq!(record["failure"], json!(true), "{tag}"); }
+    }
+}
+
+#[test]
+fn g_integration_5_numeric_trigger_identity_distinguishes_same_label_across_kernels_slots_and_generations() {
+    let dir = unique("numeric-trigger-cross-kernel");
+    let journal = make_cross_kernel_trigger_journal(&dir);
+    let before = snapshot(&journal);
+    let dir_before = entries(&dir);
+    let rb = read_audit_journal_bounded(&journal, HARD_MAX_BYTES).expect("cross-kernel reference readback valid");
+    assert_eq!(rb.entries.len(), 20);
+    let first_ten = vec![Some("T1".to_owned()), Some("T1".to_owned()), Some("T1".to_owned()), None, Some("T2".to_owned()), Some("T1".to_owned()), Some("T2".to_owned()), None, Some("T1.2".to_owned()), Some("T1.2".to_owned())];
+    let mut want_labels = first_ten.clone();
+    want_labels.extend(first_ten);
+    let labels: Vec<Option<String>> = rb.entries.iter().map(|entry| entry.record.trigger.map(|trigger| trigger.label())).collect();
+    assert_eq!(labels, want_labels);
+    let ka = rb.entries[0].record.trigger.expect("first kernel T1 handle").kernel;
+    let kb = rb.entries[10].record.trigger.expect("second kernel T1 handle").kernel;
+    assert_ne!(ka, kb, "two real Host writers must have distinct kernel ids");
+    for i in 0..10 {
+        let a = rb.entries[i].record.trigger;
+        let b = rb.entries[i + 10].record.trigger;
+        assert_eq!(a.map(|t| (t.slot, t.generation)), b.map(|t| (t.slot, t.generation)), "twin entry geometry {i}");
+        if let Some(t) = a { assert_eq!(t.kernel, ka); }
+        if let Some(t) = b { assert_eq!(t.kernel, kb); }
+    }
+    // Legacy unfiltered and old kind-only invocations keep their exact schema/bytes.
+    let (legacy_text, legacy) = ok_body(&run_read(&journal, None, None, None));
+    assert!(legacy.get("filters").is_none() && legacy.get("matched").is_none());
+    let (legacy_again, _) = ok_body(&run_read(&journal, None, None, None));
+    assert_eq!(legacy_again, legacy_text, "unfiltered output stable/legacy");
+    let (kind_text, kind_only) = ok_body(&run_read_filters(&journal, Some("round.finished"), None, false, None, None, None));
+    assert_eq!(kind_only["matched"].as_u64(), Some(6));
+    assert_eq!(seqs(&kind_only), vec![3, 4, 10, 13, 14, 20]);
+    let mut kind_keys: Vec<&str> = kind_only["filters"].as_object().unwrap().keys().map(|k| k.as_str()).collect();
+    kind_keys.sort();
+    assert_eq!(kind_keys, vec!["failures_only", "kind", "round"], "old non-trigger filter object has no new keys");
+    let (kind_again, _) = ok_body(&run_read_filters(&journal, Some("round.finished"), None, false, None, None, None));
+    assert_eq!(kind_again, kind_text);
+    // Old label-only filtering still matches T1 on BOTH kernels (label() deliberately ignores kernel),
+    // and its additive filters object remains exactly the legacy four-key shape.
+    for (label, expected) in [
+        ("T1", vec![1, 2, 3, 6, 11, 12, 13, 16]),
+        ("T1.2", vec![9, 10, 19, 20]),
+        ("T2", vec![5, 7, 15, 17]),
+    ] {
+        let out = run_read_trigger_filters(&journal, Some(label), None, None, false, None, None, None);
+        let (text, body) = ok_body(&out);
+        no_filter_leak(&text, &journal);
+        assert_eq!(body["total"].as_u64(), Some(20), "{label}");
+        assert_eq!(body["matched"].as_u64(), Some(expected.len() as u64), "{label}");
+        assert_eq!(seqs(&body), expected, "{label}: old human label alone matches both kernels");
+        let mut keys: Vec<&str> = body["filters"].as_object().unwrap().keys().map(|k| k.as_str()).collect();
+        keys.sort();
+        assert_eq!(keys, vec!["failures_only", "kind", "round", "trigger"], "{label}: label-only additive schema unchanged");
+        let (numeric_text, numeric_body) = ok_body(&run_read_numeric(&journal, Some(label), TriggerNumericFilter::default(), None, None, false, None, None, None));
+        assert_eq!(numeric_text, text, "{label}: no numeric supplied keeps byte-identical legacy label output");
+        assert_eq!(numeric_body, body);
+    }
+    let kf = |kernel: Option<u64>, slot: Option<u64>, generation: Option<u64>| TriggerNumericFilter { kernel, slot, generation };
+    let cases: Vec<(&str, Option<&str>, TriggerNumericFilter, Option<&str>, Option<u64>, bool, Vec<u64>)> = vec![
+        ("kernel_a_only", None, kf(Some(ka), None, None), None, None, false, vec![1, 2, 3, 5, 6, 7, 9, 10]),
+        ("kernel_b_only", None, kf(Some(kb), None, None), None, None, false, vec![11, 12, 13, 15, 16, 17, 19, 20]),
+        ("slot_0_across_kernels", None, kf(None, Some(0), None), None, None, false, vec![1, 2, 3, 6, 9, 10, 11, 12, 13, 16, 19, 20]),
+        ("slot_1_across_kernels", None, kf(None, Some(1), None), None, None, false, vec![5, 7, 15, 17]),
+        ("generation_1_across_kernels_slots", None, kf(None, None, Some(1)), None, None, false, vec![1, 2, 3, 5, 6, 7, 11, 12, 13, 15, 16, 17]),
+        ("generation_2_across_kernels", None, kf(None, None, Some(2)), None, None, false, vec![9, 10, 19, 20]),
+        ("generation_0_zero_match", None, kf(None, None, Some(0)), None, None, false, vec![]),
+        ("generation_3_zero_match", None, kf(None, None, Some(3)), None, None, false, vec![]),
+        ("kernel_a_slot_0_both_generations", None, kf(Some(ka), Some(0), None), None, None, false, vec![1, 2, 3, 6, 9, 10]),
+        ("kernel_a_slot_0_generation_1", None, kf(Some(ka), Some(0), Some(1)), None, None, false, vec![1, 2, 3, 6]),
+        ("kernel_a_slot_0_generation_2", None, kf(Some(ka), Some(0), Some(2)), None, None, false, vec![9, 10]),
+        ("kernel_b_slot_0_generation_1", None, kf(Some(kb), Some(0), Some(1)), None, None, false, vec![11, 12, 13, 16]),
+        ("kernel_b_slot_0_generation_2", None, kf(Some(kb), Some(0), Some(2)), None, None, false, vec![19, 20]),
+        ("kernel_b_slot_1_generation_1", None, kf(Some(kb), Some(1), Some(1)), None, None, false, vec![15, 17]),
+        ("kernel_a_slot_1_generation_1", None, kf(Some(ka), Some(1), Some(1)), None, None, false, vec![5, 7]),
+        ("kernel_a_slot_1_generation_2_zero_match", None, kf(Some(ka), Some(1), Some(2)), None, None, false, vec![]),
+        ("kernel_a_slot_0_generation_0_zero_match", None, kf(Some(ka), Some(0), Some(0)), None, None, false, vec![]),
+        ("absent_kernel_zero_match", None, kf(Some(9_999_999), None, None), None, None, false, vec![]),
+        ("absent_slot_zero_match", None, kf(Some(ka), Some(99), None), None, None, false, vec![]),
+        ("max_u64_kernel_zero_match", None, kf(Some(u64::MAX), None, None), None, None, false, vec![]),
+        ("label_t1_and_kernel_b", Some("T1"), kf(Some(kb), None, None), None, None, false, vec![11, 12, 13, 16]),
+        ("label_t1_2_and_kernel_a", Some("T1.2"), kf(Some(ka), None, None), None, None, false, vec![9, 10]),
+        ("label_t2_and_slot_0_contradiction", Some("T2"), kf(None, Some(0), None), None, None, false, vec![]),
+        ("label_t1_slot_0_gen_1_kernel_b", Some("T1"), kf(Some(kb), Some(0), Some(1)), None, None, false, vec![11, 12, 13, 16]),
+        ("label_t1_and_generation_2_contradiction", Some("T1"), kf(Some(ka), None, Some(2)), None, None, false, vec![]),
+        ("numeric_kernel_b_and_kind_finished", None, kf(Some(kb), None, None), Some("round.finished"), None, false, vec![13, 20]),
+        ("numeric_kernel_b_and_round_2", None, kf(Some(kb), None, None), None, Some(2), false, vec![12, 13]),
+        ("numeric_kernel_b_and_failures", None, kf(Some(kb), None, None), None, None, true, vec![12, 13, 16, 19]),
+        ("numeric_kernel_b_triple_round4_finished", None, kf(Some(kb), Some(0), Some(2)), Some("round.finished"), Some(4), false, vec![20]),
+        ("numeric_kernel_b_triple_round4_finished_failures_zero", None, kf(Some(kb), Some(0), Some(2)), Some("round.finished"), Some(4), true, vec![]),
+        ("label_t1_kernel_b_kind_finished_failures", Some("T1"), kf(Some(kb), None, None), Some("round.finished"), None, true, vec![13]),
+    ];
+    for (tag, label, numeric, kind, round, failures_only, expected) in cases {
+        check_numeric_case(&journal, &rb.entries, label, numeric, kind, round, failures_only, &expected, tag);
+    }
+    // Numeric filters use the same non-negative ASCII-decimal u64 grammar as --audit-journal-round:
+    // leading zeroes parse to the same number (unlike the strictly canonical human T<n> label).
+    let padded_kernel = format!("00{kb}");
+    let padded = run_raw(&["--audit-journal-read", journal.to_str().unwrap(), "--audit-journal-trigger-kernel", padded_kernel.as_str(), "--audit-journal-trigger-slot", "000", "--audit-journal-trigger-generation", "001"]);
+    let (padded_text, padded_body) = ok_body(&padded);
+    no_filter_leak(&padded_text, &journal);
+    assert_eq!(seqs(&padded_body), vec![11, 12, 13, 16], "leading zeroes parse to the same u64");
+    assert_eq!(padded_body["filters"]["trigger_kernel"], json!(kb));
+    assert_eq!(padded_body["filters"]["trigger_slot"], json!(0));
+    assert_eq!(padded_body["filters"]["trigger_generation"], json!(1));
+    let help = run_raw(&["--help"]);
+    assert_eq!(help.status.code(), Some(0));
+    let ht = String::from_utf8_lossy(&help.stdout);
+    for flag in ["--audit-journal-trigger", "--audit-journal-trigger-kernel", "--audit-journal-trigger-slot", "--audit-journal-trigger-generation"] {
+        assert!(ht.contains(flag), "help missing {flag}: {ht}");
+    }
+    assert_eq!(snapshot(&journal), before);
+    assert_eq!(entries(&dir), dir_before);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn g_integration_5_numeric_trigger_paging_after_limit_more_and_and_cursor() {
+    let dir = unique("numeric-trigger-pages");
+    let journal = make_cross_kernel_trigger_journal(&dir);
+    let before = snapshot(&journal);
+    let rb = read_audit_journal_bounded(&journal, HARD_MAX_BYTES).unwrap();
+    let ka = rb.entries[0].record.trigger.unwrap().kernel;
+    let kb = rb.entries[10].record.trigger.unwrap().kernel;
+    let exact_b_t1 = TriggerNumericFilter { kernel: Some(kb), slot: Some(0), generation: Some(1) };
+    let mut seen = Vec::new();
+    let mut after = 0u64;
+    let mut pages = 0u64;
+    loop {
+        let out = run_read_numeric(&journal, None, exact_b_t1, None, None, false, Some(after), Some(1), None);
+        let (text, page) = ok_body(&out);
+        no_filter_leak(&text, &journal);
+        assert_eq!(page["valid"], json!(true));
+        assert_eq!(page["total"].as_u64(), Some(20));
+        assert_eq!(page["matched"].as_u64(), Some(4), "matched is independent of after/limit");
+        assert_eq!(page["after_seq"].as_u64(), Some(after));
+        assert_eq!(page["limit"].as_u64(), Some(1));
+        assert_eq!(page["filters"]["trigger_kernel"], json!(kb));
+        assert_eq!(page["filters"]["trigger_slot"], json!(0));
+        assert_eq!(page["filters"]["trigger_generation"], json!(1));
+        assert_eq!(page["filters"]["kind"], Value::Null);
+        assert_eq!(page["filters"]["round"], Value::Null);
+        assert_eq!(page["filters"]["failures_only"], json!(false));
+        assert!(page["filters"].get("trigger").is_none());
+        let list = page["entries"].as_array().unwrap();
+        assert!(list.len() <= 1);
+        let more = page["more"].as_bool().unwrap();
+        if let Some(first) = list.first() {
+            let seq = first["journal_seq"].as_u64().unwrap();
+            assert_eq!(first, &serde_json::to_value(&rb.entries[(seq - 1) as usize]).unwrap());
+            assert_eq!(numeric_trigger_of(first), Some((kb, 0, 1)));
+            assert_eq!(trigger_of(first).as_deref(), Some("T1"));
+            assert_eq!(page["first_seq"].as_u64(), Some(seq));
+            assert_eq!(page["last_seq"].as_u64(), Some(seq));
+            seen.push(seq);
+        } else {
+            assert_eq!(page["first_seq"], Value::Null);
+            assert_eq!(page["last_seq"], Value::Null);
+        }
+        if more { assert_eq!(page["next_after_seq"].as_u64(), page["last_seq"].as_u64()); } else { assert_eq!(page["next_after_seq"], Value::Null); }
+        pages += 1;
+        assert!(pages <= 5, "bounded pagination terminates");
+        if !more { break; }
+        after = page["last_seq"].as_u64().unwrap();
+    }
+    assert_eq!(pages, 4);
+    assert_eq!(seen, vec![11, 12, 13, 16], "exact numeric triple pages without skip/dup");
+    for (after, limit, expected, more, next) in [
+        (Some(12), Some(2), vec![13, 16], false, None),
+        (Some(11), Some(1), vec![12], true, Some(12)),
+        (Some(16), Some(1), vec![], false, None),
+        (Some(999), None, vec![], false, None),
+    ] {
+        let (_, p) = ok_body(&run_read_numeric(&journal, None, exact_b_t1, None, None, false, after, limit, None));
+        assert_eq!(seqs(&p), expected);
+        assert_eq!(p["matched"].as_u64(), Some(4));
+        assert_eq!(p["more"], json!(more));
+        assert_eq!(p["next_after_seq"].as_u64(), next);
+    }
+    // Label + numeric kernel + kind + round + failures-only are all ANDed.
+    let without_generation = TriggerNumericFilter { kernel: Some(kb), slot: Some(0), generation: None };
+    let (_, combined) = ok_body(&run_read_numeric(&journal, Some("T1"), without_generation, Some("round.finished"), Some(2), true, None, None, None));
+    assert_eq!(seqs(&combined), vec![13]);
+    assert_eq!(combined["matched"].as_u64(), Some(1));
+    assert_eq!(combined["filters"]["trigger"], json!("T1"));
+    assert_eq!(combined["filters"]["trigger_kernel"], json!(kb));
+    assert_eq!(combined["filters"]["trigger_slot"], json!(0));
+    assert!(combined["filters"].get("trigger_generation").is_none());
+    let mut combined_keys: Vec<&str> = combined["filters"].as_object().unwrap().keys().map(|k| k.as_str()).collect();
+    combined_keys.sort();
+    assert_eq!(combined_keys, vec!["failures_only", "kind", "round", "trigger", "trigger_kernel", "trigger_slot"]);
+    let (_, after_13) = ok_body(&run_read_numeric(&journal, Some("T1"), without_generation, Some("round.finished"), Some(2), true, Some(13), None, None));
+    assert_eq!(after_13["valid"], json!(true));
+    assert_eq!(after_13["matched"].as_u64(), Some(1));
+    assert_eq!(after_13["returned"].as_u64(), Some(0));
+    assert_eq!(after_13["more"], json!(false));
+    assert_eq!(after_13["next_after_seq"], Value::Null);
+    // A valid numeric filter with no matching records is a successful zero-match page.
+    let (_, zero) = ok_body(&run_read_numeric(&journal, None, TriggerNumericFilter { kernel: Some(ka), slot: Some(1), generation: Some(2) }, None, None, false, Some(0), Some(1), None));
+    assert_eq!(zero["valid"], json!(true));
+    assert_eq!(zero["total"].as_u64(), Some(20));
+    assert_eq!(zero["matched"].as_u64(), Some(0));
+    assert_eq!(zero["returned"].as_u64(), Some(0));
+    assert_eq!(zero["entries"], json!([]));
+    assert_eq!(zero["first_seq"], Value::Null);
+    assert_eq!(zero["last_seq"], Value::Null);
+    assert_eq!(zero["more"], json!(false));
+    assert_eq!(zero["next_after_seq"], Value::Null);
+    assert_eq!(zero["filters"]["trigger_kernel"], json!(ka));
+    assert_eq!(zero["filters"]["trigger_slot"], json!(1));
+    assert_eq!(zero["filters"]["trigger_generation"], json!(2));
+    // Label T1.2 + numeric kernel A remains label-semantic and pages over its matching stream.
+    let (_, t12_a) = ok_body(&run_read_numeric(&journal, Some("T1.2"), TriggerNumericFilter { kernel: Some(ka), slot: None, generation: None }, None, None, false, Some(9), Some(1), None));
+    assert_eq!(seqs(&t12_a), vec![10]);
+    assert_eq!(t12_a["matched"].as_u64(), Some(2));
+    assert_eq!(t12_a["more"], json!(false));
+    assert_eq!(snapshot(&journal), before);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn g_integration_5_numeric_trigger_bad_values_duplicates_conflicts_and_validation_first_fail_closed() {
+    let dir = unique("numeric-trigger-invalid");
+    let journal = make_cross_kernel_trigger_journal(&dir);
+    let before = snapshot(&journal);
+    let dir_before = entries(&dir);
+    let js = journal.to_str().unwrap();
+    let jname = journal.file_name().unwrap().to_str().unwrap().to_owned();
+    let flags = ["--audit-journal-trigger-kernel", "--audit-journal-trigger-slot", "--audit-journal-trigger-generation"];
+    let bad_values = ["", "abc", "T1", "-1", "+1", "1.0", " 1", "1 ", "1\n", "1\t", "0x10", "1_000", "1,2", "1;2", "1/2", "１", "18446744073709551616", "99999999999999999999999999999999999999999"];
+    for flag in flags {
+        for value in bad_values {
+            let out = run_raw(&["--audit-journal-read", js, flag, value]);
+            assert_eq!(typed_read_error(&out, Some("invalid_argument")), "invalid_argument", "invalid numeric {flag} {value:?}");
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert!(!stderr.contains(js) && !stderr.contains(&jname), "typed error must not echo journal path: {stderr}");
+            assert!(!stderr.contains("PHASE142-CANARY"), "invalid numeric error must not leak data: {stderr}");
+            assert_eq!(snapshot(&journal), before, "invalid numeric {flag} {value:?} leaves bytes/hash/len/mtime unchanged");
+            assert_eq!(entries(&dir), dir_before);
+        }
+        let missing_val = run_raw(&["--audit-journal-read", js, flag]);
+        assert_eq!(typed_read_error(&missing_val, Some("invalid_argument")), "invalid_argument", "missing value for {flag}");
+        for second in ["1", "2"] {
+            let duplicate = run_raw(&["--audit-journal-read", js, flag, "1", flag, second]);
+            assert_eq!(typed_read_error(&duplicate, Some("invalid_argument")), "invalid_argument", "duplicate {flag}");
+        }
+        let alone = run_raw(&[flag, "1"]);
+        assert_eq!(typed_read_error(&alone, Some("invalid_argument")), "invalid_argument", "numeric filter alone requires read: {flag}");
+        let alone_after = run_raw(&[flag, "1", "--audit-journal-after-seq", "1"]);
+        assert_eq!(typed_read_error(&alone_after, Some("invalid_argument")), "invalid_argument");
+        let with_check = run_raw(&["--audit-journal-check", js, flag, "1"]);
+        assert_eq!(with_check.status.code(), Some(2), "check-only plus numeric filter: stderr={}", String::from_utf8_lossy(&with_check.stderr));
+        assert!(with_check.stdout.is_empty());
+        let stderr = String::from_utf8_lossy(&with_check.stderr);
+        assert!(stderr.starts_with("hr-host: audit-journal-check error "), "check-only conflict keeps old check typed prefix: {stderr}");
+        let e = json_body(&with_check.stderr);
+        assert_eq!(e["read_only"], json!(true));
+        assert_eq!(e["valid"], json!(false));
+        assert_eq!(e["error"]["code"], json!("invalid_argument"));
+        let read_check = run_raw(&["--audit-journal-read", js, "--audit-journal-check", js, flag, "1"]);
+        assert_eq!(typed_read_error(&read_check, Some("invalid_argument")), "invalid_argument");
+        let read_config = run_raw(&["--audit-journal-read", js, flag, "1", "--config", "unused-host.json"]);
+        assert_eq!(typed_read_error(&read_config, Some("invalid_argument")), "invalid_argument");
+        let read_recovery = run_raw(&["--audit-journal-read", js, flag, "1", "--recovery-check"]);
+        assert_eq!(typed_read_error(&read_recovery, Some("invalid_argument")), "invalid_argument");
+        assert_eq!(snapshot(&journal), before, "conflicts with {flag} leave bytes/hash/len/mtime unchanged");
+        assert_eq!(entries(&dir), dir_before);
+    }
+    let missing = dir.join("missing.jsonl");
+    let missing_s = missing.to_str().unwrap();
+    for flag in flags {
+        let out = run_raw(&["--audit-journal-read", missing_s, flag, "not-a-number"]);
+        assert_eq!(typed_read_error(&out, Some("invalid_argument")), "invalid_argument", "invalid numeric precedes metadata: {flag}");
+        assert!(!missing.exists());
+        let out = run_raw(&["--audit-journal-read", missing_s, flag, "1"]);
+        assert_eq!(typed_read_error(&out, Some("journal_missing")), "journal_missing", "valid numeric filter does not create missing path: {flag}");
+        assert!(!missing.exists());
+    }
+    let rb = read_audit_journal_bounded(&journal, HARD_MAX_BYTES).unwrap();
+    let ka = rb.entries[0].record.trigger.unwrap().kernel;
+    let valid_filter = TriggerNumericFilter { kernel: Some(ka), slot: Some(0), generation: Some(1) };
+    // Whole-file validation and redaction revalidation precede any numeric filtering.
+    let bytes = fs::read(&journal).unwrap();
+    let mut corrupt: Vec<(&str, PathBuf, &str)> = Vec::new();
+    let badjson = dir.join("numeric-badjson.jsonl");
+    fs::write(&badjson, b"not-json\n").unwrap();
+    corrupt.push(("bad_json", badjson, "journal_corrupt_json"));
+    let tail = dir.join("numeric-tail.jsonl");
+    fs::write(&tail, &bytes[..bytes.len() - 5]).unwrap();
+    corrupt.push(("tail", tail, "journal_tail_truncated"));
+    let first_end = bytes.iter().position(|b| *b == b'\n').unwrap();
+    let first = &bytes[..first_end];
+    let marker = b"\"hash\":\"";
+    let mark = first.windows(marker.len()).rposition(|w| w == marker).unwrap() + marker.len();
+    let mut tampered = bytes.clone();
+    tampered[mark] = if tampered[mark] == b'0' { b'1' } else { b'0' };
+    let tp = dir.join("numeric-tampered.jsonl");
+    fs::write(&tp, &tampered).unwrap();
+    corrupt.push(("checksum", tp, "journal_checksum"));
+    let dir_after_corrupt = entries(&dir);
+    for (name, path, expected) in corrupt {
+        let cb = snapshot(&path);
+        let out = run_read_numeric(&path, None, valid_filter, None, None, false, None, Some(10), None);
+        assert_eq!(typed_read_error(&out, Some(expected)), expected, "{name}: valid numeric filter validates whole file first");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(!stderr.contains("not-json"), "{name}: no raw content echo");
+        assert_eq!(snapshot(&path), cb, "{name}: bytes/hash/len/mtime unchanged");
+        assert_eq!(fs::read(&path).unwrap(), cb.0);
+    }
+    let out = run_read_numeric(&journal, None, valid_filter, None, None, false, None, None, Some(1024));
+    assert_eq!(typed_read_error(&out, Some("journal_oversize")), "journal_oversize");
+    assert_eq!(snapshot(&journal), before);
+    assert_eq!(entries(&dir), dir_after_corrupt);
+    let _ = fs::remove_dir_all(&dir);
 }
