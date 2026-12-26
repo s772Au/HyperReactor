@@ -18,6 +18,8 @@ Trigger exists, and only a `ChangeDecision::Emit` can start a model or program r
 - Host-local resource bounds are top-level `capture.change.*` in the host configuration (not Trigger
   leaves and not a model cadence): `enabled` (default true), `sample_ms` (50, 1..=10000), `timeout_ms`
   (500, 1..=60000), `max_watchers` (16, 1..=256), `max_frame_bytes` (8388608: maximum decoded raw RGBA bytes per reply, and also the maximum compressed wire bytes accepted before decode).
+  The host loads these settings from the checked file before startup. Omitted fields keep
+  their defaults. Invalid budgets fail configuration validation, even when sampling is disabled.
   See [CONFIG.md](CONFIG.md).
 
 ## Detector algorithm (implementation policy, versioned)

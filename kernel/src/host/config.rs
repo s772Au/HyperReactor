@@ -1952,6 +1952,9 @@ impl HostConfig {
         if let Some(value) = section(&map, "preroll", errors) {
             config.preroll = value;
         }
+        if let Some(value) = section(&map, "capture", errors) {
+            config.capture = value;
+        }
         if let Some(value) = section(&map, "tools", errors) {
             config.tools = value;
         }
