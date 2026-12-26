@@ -126,29 +126,60 @@ impl BodyCacheKey {
 /// body is retained. The cache stores no credentials/headers.
 struct EncodedBodyCache {
     entries: Mutex<Vec<(BodyCacheKey, HttpBody)>>,
+    hits: AtomicU64,
+    misses: AtomicU64,
+    inserts: AtomicU64,
+    evictions: AtomicU64,
 }
 
 impl EncodedBodyCache {
     fn new() -> Self {
-        Self { entries: Mutex::new(Vec::new()) }
+        Self {
+            entries: Mutex::new(Vec::new()),
+            hits: AtomicU64::new(0),
+            misses: AtomicU64::new(0),
+            inserts: AtomicU64::new(0),
+            evictions: AtomicU64::new(0),
+        }
     }
 
     fn lookup(&self, request: &ModelRequest, slots: &super::dispatch::ImageSlotsKey) -> Option<HttpBody> {
         let entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
-        entries
+        let found = entries
             .iter()
             .find(|(key, _)| key.matches(request, slots))
-            .map(|(_, body)| body.clone())
+            .map(|(_, body)| body.clone());
+        // Opt-in diagnostics only: these counters never change what the cache
+        // returns. Misses count cache-eligible lookups that found no body;
+        // uncertified/plain requests never reach this cache at all.
+        if found.is_some() {
+            self.hits.fetch_add(1, Ordering::Relaxed);
+        } else {
+            self.misses.fetch_add(1, Ordering::Relaxed);
+        }
+        found
     }
 
     fn insert(&self, request: ModelRequest, slots: super::dispatch::ImageSlotsKey, body: HttpBody) {
         let mut entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
         // A fresh miss always replaces its slot rather than retaining two
         // equal bodies; capacity is one bounded recent encoded body.
-        entries.retain(|(key, _)| !key.matches(&request, &slots));
+        let mut removed = 0u64;
+        entries.retain(|(key, _)| {
+            let keep = !key.matches(&request, &slots);
+            if !keep {
+                removed += 1;
+            }
+            keep
+        });
         entries.push((BodyCacheKey { request, slots }, body));
         while entries.len() > ENCODED_BODY_CACHE_CAPACITY {
             entries.remove(0);
+            removed += 1;
+        }
+        self.inserts.fetch_add(1, Ordering::Relaxed);
+        if removed > 0 {
+            self.evictions.fetch_add(removed, Ordering::Relaxed);
         }
     }
 }
@@ -319,6 +350,19 @@ pub struct TransportStats {
     pub lanes_created: u64,
     pub lanes_reused: u64,
     pub lanes_discarded: u64,
+    /// Cache-eligible encoded-body lookups that reused an immutable body.
+    pub cache_hits: u64,
+    /// Cache-eligible encoded-body lookups that had to encode freshly.
+    pub cache_misses: u64,
+    /// Freshly encoded bodies inserted into the bounded cache.
+    pub cache_inserts: u64,
+    /// Entries removed to keep the cache at its bound (including a same-key
+    /// replacement on an insert).
+    pub cache_evictions: u64,
+    /// Transport workers admitted but not yet returned to the pool.
+    pub in_flight: u64,
+    /// Lanes currently leased by a request.
+    pub lanes_busy: u64,
 }
 
 #[derive(Default)]
@@ -330,6 +374,7 @@ struct Counters {
     lanes_created: AtomicU64,
     lanes_reused: AtomicU64,
     lanes_discarded: AtomicU64,
+    in_flight: AtomicU64,
 }
 
 impl Counters {
@@ -384,6 +429,9 @@ struct Lanes {
     make: BackendFactory,
     inner: Mutex<Pool>,
     freed: Condvar,
+    /// Notified after a worker exits and returns its lane, so diagnostics can
+    /// wait for the transport to become quiescent.
+    idle: Condvar,
     next_id: AtomicU64,
     next_lease: AtomicU64,
     counters: Counters,
@@ -548,6 +596,7 @@ impl HttpTransport {
                     limits: LaneLimits::default(),
                 }),
                 freed: Condvar::new(),
+                idle: Condvar::new(),
                 next_id: AtomicU64::new(1),
                 next_lease: AtomicU64::new(1),
                 counters: Counters::default(),
@@ -588,6 +637,7 @@ impl HttpTransport {
 
     pub fn stats(&self) -> TransportStats {
         let c = &self.lanes.counters;
+        let busy = self.lanes.lock().lanes.iter().filter(|lane| lane.busy).count() as u64;
         TransportStats {
             requests: c.requests.load(Ordering::Relaxed),
             completed: c.completed.load(Ordering::Relaxed),
@@ -596,6 +646,49 @@ impl HttpTransport {
             lanes_created: c.lanes_created.load(Ordering::Relaxed),
             lanes_reused: c.lanes_reused.load(Ordering::Relaxed),
             lanes_discarded: c.lanes_discarded.load(Ordering::Relaxed),
+            cache_hits: self.bodies.hits.load(Ordering::Relaxed),
+            cache_misses: self.bodies.misses.load(Ordering::Relaxed),
+            cache_inserts: self.bodies.inserts.load(Ordering::Relaxed),
+            cache_evictions: self.bodies.evictions.load(Ordering::Relaxed),
+            in_flight: c.in_flight.load(Ordering::Acquire),
+            lanes_busy: busy,
+        }
+    }
+
+    /// Non-blocking diagnostic: no transport worker is admitted or running
+    /// and every lane is idle. Does not include archive/device work.
+    pub fn quiescent(&self) -> bool {
+        let pool = self.lanes.lock();
+        self.lanes.counters.in_flight.load(Ordering::Acquire) == 0
+            && pool.lanes.iter().all(|lane| !lane.busy)
+    }
+
+    /// Wait until no transport worker is admitted or running and every lane is
+    /// idle, or until `timeout` elapses. Returns whether the transport was
+    /// quiescent. A wait timeout is not an error; it is a diagnostic result.
+    /// The wait is woken by the worker's exit and lane return; it does not
+    /// sleep for a fixed period.
+    pub fn wait_quiescent(&self, timeout: Duration) -> bool {
+        let Some(deadline) = Instant::now().checked_add(timeout) else {
+            return self.quiescent();
+        };
+        let mut pool = self.lanes.lock();
+        loop {
+            if self.lanes.counters.in_flight.load(Ordering::Acquire) == 0
+                && pool.lanes.iter().all(|lane| !lane.busy)
+            {
+                return true;
+            }
+            let now = Instant::now();
+            if now >= deadline {
+                return false;
+            }
+            pool = self
+                .lanes
+                .idle
+                .wait_timeout(pool, deadline - now)
+                .unwrap_or_else(PoisonError::into_inner)
+                .0;
         }
     }
 
@@ -709,9 +802,16 @@ impl ModelTransport for HttpTransport {
         };
         let acknowledged = cancel.clone();
         let worker_sink = sink.clone();
+        // Admit the worker before the thread exists; the guard returns the
+        // admission on every exit path (including a failed spawn or panic).
+        self.lanes.counters.in_flight.fetch_add(1, Ordering::AcqRel);
+        let flight = FlightGuard { lanes: self.lanes.clone() };
         let spawned = std::thread::Builder::new()
             .name("hr-transport".into())
-            .spawn(move || worker.run(req, cancel, worker_sink));
+            .spawn(move || {
+                let _flight = flight;
+                worker.run(req, cancel, worker_sink);
+            });
         if let Err(e) = spawned {
             let _ = sink.send(TransportEvent::Failed {
                 error: format!(
@@ -723,6 +823,20 @@ impl ModelTransport for HttpTransport {
         }
         // `sink` is dropped here. The clone inside the worker keeps the stream
         // open; the stream closes when the worker is done with it.
+    }
+}
+
+/// One admitted transport worker. Dropping it returns the admission and wakes
+/// any diagnostic waiting for quiescence.
+struct FlightGuard {
+    lanes: Arc<Lanes>,
+}
+
+impl Drop for FlightGuard {
+    fn drop(&mut self) {
+        let _pool = self.lanes.lock();
+        self.lanes.counters.in_flight.fetch_sub(1, Ordering::AcqRel);
+        self.lanes.idle.notify_all();
     }
 }
 
@@ -890,6 +1004,7 @@ mod tests {
                 limits,
             }),
             freed: Condvar::new(),
+            idle: Condvar::new(),
             next_id: AtomicU64::new(1),
             next_lease: AtomicU64::new(1),
             counters: Counters::default(),
@@ -1351,5 +1466,109 @@ mod body_cache_tests {
         assert_eq!(request.clone(), request);
         // ureq/backend-facing read APIs use &str without moving the shared body.
         assert!(request.body.as_str().starts_with('{'));
+    }
+
+    #[test]
+    fn encoded_body_cache_diagnostics_count_hits_misses_inserts_and_evictions() {
+        let (http, capture) = capture_transport("offline", "key-A");
+        assert!(http.quiescent(), "a fresh transport has no admitted worker");
+        let url = "data:image/jpeg;base64,statsAAAA";
+        let source = Arc::new(TestSource { url: url.to_owned() });
+        let (first, _) = prepared_dispatch(url, source.clone(), Some("high"));
+        let _ = send(&http, &capture, first, 1);
+        assert!(http.wait_quiescent(WAIT));
+        let s = http.stats();
+        assert_eq!(
+            (s.cache_hits, s.cache_misses, s.cache_inserts, s.cache_evictions),
+            (0, 1, 1, 0),
+            "first certified dispatch is a miss and inserts its encoded body"
+        );
+        assert_eq!((s.in_flight, s.lanes_busy), (0, 0));
+
+        let (second, _) = prepared_dispatch(url, source.clone(), Some("high"));
+        let _ = send(&http, &capture, second, 2);
+        assert!(http.wait_quiescent(WAIT));
+        let s = http.stats();
+        assert_eq!(
+            (s.cache_hits, s.cache_misses, s.cache_inserts, s.cache_evictions),
+            (1, 1, 1, 0),
+            "an equal certified dispatch reuses the cached immutable body"
+        );
+
+        let other = Arc::new(TestSource { url: url.to_owned() });
+        let (fresh, _) = prepared_dispatch(url, other, Some("high"));
+        let _ = send(&http, &capture, fresh, 3);
+        assert!(http.wait_quiescent(WAIT));
+        let s = http.stats();
+        assert_eq!(
+            (s.cache_hits, s.cache_misses, s.cache_inserts, s.cache_evictions),
+            (1, 2, 2, 1),
+            "a new immutable origin misses, inserts, and evicts the old bound"
+        );
+
+        let (plain, _) = plain_dispatch(url);
+        let _ = send(&http, &capture, plain, 4);
+        assert!(http.wait_quiescent(WAIT));
+        let s = http.stats();
+        assert_eq!(
+            (s.cache_hits, s.cache_misses, s.cache_inserts, s.cache_evictions),
+            (1, 2, 2, 1),
+            "uncertified plain requests never enter the encoded-body cache"
+        );
+    }
+
+    struct GateBackend {
+        entered: std::sync::mpsc::SyncSender<()>,
+        release: Arc<Mutex<std::sync::mpsc::Receiver<()>>>,
+    }
+
+    impl HttpBackend for GateBackend {
+        fn open(&self, _: &HttpRequest) -> Result<Box<dyn Read + 'static>, HttpFailure> {
+            self.entered.send(()).unwrap();
+            let _ = self
+                .release
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .recv_timeout(WAIT);
+            Ok(Box::new(std::io::Cursor::new(SSE)))
+        }
+        fn interrupt(&self) {}
+    }
+
+    #[test]
+    fn quiescent_wait_observes_an_admitted_worker_and_wakes_when_it_returns() {
+        use std::sync::mpsc;
+        let (entered_tx, entered_rx) = mpsc::sync_channel(4);
+        let (release_tx, release_rx) = mpsc::channel();
+        let release_rx = Arc::new(Mutex::new(release_rx));
+        let http = HttpTransport::with_backend(
+            test_provider("gated"),
+            "key-A",
+            Arc::new(move || {
+                Box::new(GateBackend {
+                    entered: entered_tx.clone(),
+                    release: Arc::clone(&release_rx),
+                })
+            }),
+        );
+        let url = "data:image/jpeg;base64,gatedAAAA";
+        let source = Arc::new(TestSource { url: url.to_owned() });
+        let (dispatch, _) = prepared_dispatch(url, source, Some("high"));
+        let (sink, events, _, _) = EventSink::new(|| {});
+        let cancel = CancelToken::new();
+        <HttpTransport as ModelTransport>::stream_dispatch(&http, dispatch, cancel.clone(), sink);
+        entered_rx.recv_timeout(WAIT).expect("worker reached the backend");
+        let s = http.stats();
+        assert_eq!((s.in_flight, s.lanes_busy), (1, 1), "admitted worker owns a busy lane");
+        assert!(!http.quiescent());
+        assert!(!http.wait_quiescent(Duration::from_millis(20)));
+        assert_eq!(http.stats().in_flight, 1);
+        release_tx.send(()).unwrap();
+        assert!(cancel.wait_acknowledged(WAIT));
+        assert!(matches!(events.recv_timeout(WAIT).unwrap(), TransportEvent::Completed { .. }));
+        assert!(http.wait_quiescent(WAIT), "worker exit returns its admission and lane");
+        assert!(http.quiescent());
+        let s = http.stats();
+        assert_eq!((s.in_flight, s.lanes_busy, s.completed), (0, 0, 1));
     }
 }
