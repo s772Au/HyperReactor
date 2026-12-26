@@ -1241,10 +1241,25 @@ impl Kernel {
         now: u64,
         check: impl Fn(Candidate, u64) -> bool + Send + Sync + 'static,
     ) -> Result<Stream, Turn> {
+        self.program_any_click_dynamic_leased(turn, grant, task, now, Vec::new(), check)
+    }
+
+    /// Dynamic any-click with explicit extra resource classes from the selector
+    /// effect. The same ledger, preconditions and late binding apply; the
+    /// classes ride the final local click to the resource scheduler.
+    pub fn program_any_click_dynamic_leased(
+        &mut self,
+        turn: Turn,
+        grant: &AnyMatching,
+        task: TaskKey,
+        now: u64,
+        extra_resources: Vec<crate::host::intent::Resource>,
+        check: impl Fn(Candidate, u64) -> bool + Send + Sync + 'static,
+    ) -> Result<Stream, Turn> {
         let Some(scoped) = grant.scoped(task) else {
             return Err(turn);
         };
-        let stream = self.program_any_click(turn, &scoped, now, check)?;
+        let stream = self.program_any_click_leased(turn, &scoped, now, extra_resources, check)?;
         scoped.bind(stream);
         Ok(stream)
     }

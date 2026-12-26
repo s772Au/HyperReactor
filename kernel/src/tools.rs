@@ -1,5 +1,6 @@
 //! One scheduler per kernel. The host drives it on every complete call and worker reply.
 //! Only resource reservations and state transitions run on the single writer.
+use crate::host::intent::Resource;
 use crate::{Handle, Kernel, Rights, Turn, timing::Window};
 use serde::Deserialize;
 mod guarded;
@@ -181,6 +182,35 @@ impl Claim {
     }
 }
 
+/// Whether an explicit class lease excludes one action claim. Required
+/// claims are untouched: a plain click and a plain speak still run in
+/// parallel because `Claim::Click` and `Claim::Output(VOICE)` do not meet.
+fn class_conflicts_claim(class: Resource, claim: Claim) -> bool {
+    use Claim::*;
+    match class {
+        // The shared physical input face: every non-output, non-virtual
+        // action claim, including Focus and the keyboard/button claims.
+        Resource::Hid => !matches!(claim, Output(_) | Virtual(_)),
+        Resource::Virtual => matches!(claim, Virtual(_)),
+        Resource::Voice => matches!(claim, Output(bits) if bits & VOICE != 0),
+        Resource::Hud => matches!(claim, Output(bits) if bits & HUD != 0),
+        Resource::View => matches!(claim, Output(bits) if bits & VIEW != 0),
+    }
+}
+
+/// Whether one holder's explicit classes exclude another holder. Both
+/// directions are checked: a new class may meet a held claim and a held
+/// class may meet the new claim. Two leases of the same class are exclusive;
+/// different class leases do not conflict by themselves.
+fn class_conflict(claim: Claim, extras: &[Resource], other_claim: Claim, other_extras: &[Resource]) -> bool {
+    extras
+        .iter()
+        .any(|&class| class_conflicts_claim(class, other_claim) || other_extras.contains(&class))
+        || other_extras
+            .iter()
+            .any(|&class| class_conflicts_claim(class, claim))
+}
+
 impl Action {
     fn claims(&self) -> (Rights, Claim) {
         let claim = match self {
@@ -215,6 +245,11 @@ struct Command {
     #[serde(default)]
     after: Vec<u32>,
     action: Action,
+    /// Resource classes this effect explicitly declared **beyond** the
+    /// classes its action already claims. Required classes stay with the
+    /// action claim; only these become coarse class leases.
+    #[serde(default)]
+    extra_resources: Vec<Resource>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -284,6 +319,7 @@ struct Call {
     fenced: bool,
     method: crate::entries::Builtin,
     resources: Claim,
+    extra_resources: Vec<Resource>,
     action: Option<Action>,
     state: Status,
 }
@@ -343,12 +379,21 @@ pub struct Receipt {
     pub status: Status,
 }
 
+/// One granted reservation: the action claim plus the explicit class leases,
+/// owned together from reserve until release. A waiting call holds neither.
+struct Held {
+    claim: Claim,
+    ticket: Ticket,
+    priority: u8,
+    extra_resources: Vec<Resource>,
+}
+
 #[derive(Default)]
 pub(crate) struct Tools {
     receipts: std::collections::VecDeque<Receipt>,
     receipt_limit: usize,
     rounds: Vec<Round>,
-    busy: Vec<(Claim, Ticket, u8)>,
+    busy: Vec<Held>,
 }
 impl Tools {
     pub(crate) fn fence(&mut self, source: Handle, b: crate::entries::Builtin) {
@@ -359,6 +404,15 @@ impl Tools {
                 }
             }
         }
+    }
+    /// Release the complete reservation of one ticket: its claim and every
+    /// explicit class lease leave together. This is the single release point
+    /// used by completion, guard veto and abandoned streams.
+    fn release(&mut self, t: Ticket) {
+        self.busy.retain(|held| held.ticket != t);
+    }
+    fn release_stream(&mut self, s: Stream) {
+        self.busy.retain(|held| held.ticket.stream() != s);
     }
     fn get(&mut self, s: Stream) -> Result<&mut Round, Error> {
         self.rounds
@@ -405,6 +459,9 @@ impl Kernel {
         round.done = Some(last);
         round.calls.clear();
         round.partial.clear();
+        // The round's calls are gone, so no later job_done can acknowledge
+        // them: release every reservation they may still hold here.
+        self.tools.release_stream(s);
         self.complete(turn, None);
         true
     }
@@ -583,7 +640,7 @@ impl Kernel {
         let r = self.tools.get(stream)?;
         r.effect = true;
         r.origin = owner.sequence;
-        self.submit_local(stream, action, now);
+        self.submit_local(stream, action, Vec::new(), now);
         Ok(stream)
     }
 
@@ -628,7 +685,7 @@ impl Kernel {
         round.effect = true;
         round.local = true;
         round.origin = owner.sequence;
-        self.submit_local(stream, action, now);
+        self.submit_local(stream, action, Vec::new(), now);
         Ok(stream)
     }
     /// No target is selected until the pointer is reserved. The trusted
@@ -638,6 +695,20 @@ impl Kernel {
         turn: Turn,
         grant: &crate::targets::AnyMatching,
         now: u64,
+        check: impl Fn(crate::targets::Candidate, u64) -> bool + Send + Sync + 'static,
+    ) -> Result<Stream, Turn> {
+        self.program_any_click_leased(turn, grant, now, Vec::new(), check)
+    }
+
+    /// Any-click carrying explicit extra resource classes from the selector
+    /// effect. They ride the final local click and become class leases there;
+    /// a plain selector effect carries none.
+    pub fn program_any_click_leased(
+        &mut self,
+        turn: Turn,
+        grant: &crate::targets::AnyMatching,
+        now: u64,
+        extra_resources: Vec<Resource>,
         check: impl Fn(crate::targets::Candidate, u64) -> bool + Send + Sync + 'static,
     ) -> Result<Stream, Turn> {
         let rights = Rights::VIEW | Rights::RUN | Rights::HID;
@@ -656,7 +727,12 @@ impl Kernel {
             return Err(turn);
         };
         // This only declares the resource class. No pull path can expose it.
-        let stream = self.program_action(turn, Action::Click { x: 0, y: 0 }, now)?;
+        let stream = self.program_action_with_extras(
+            turn,
+            Action::Click { x: 0, y: 0 },
+            now,
+            extra_resources,
+        )?;
         let r = self.tools.get(stream).expect("new set action");
         r.calls[0].rights = rights;
         r.any = Some(Box::new(request));
@@ -671,6 +747,19 @@ impl Kernel {
         turn: Turn,
         target: &crate::tracking::TrackRef,
         now: u64,
+        latest: impl Fn() -> Option<crate::frames::Frame> + Send + Sync + 'static,
+    ) -> Result<Stream, Turn> {
+        self.program_track_click_leased(turn, target, now, Vec::new(), latest)
+    }
+
+    /// Tracked click carrying explicit extra resource classes from the
+    /// selector effect, bound on the final local click like any other action.
+    pub fn program_track_click_leased(
+        &mut self,
+        turn: Turn,
+        target: &crate::tracking::TrackRef,
+        now: u64,
+        extra_resources: Vec<Resource>,
         latest: impl Fn() -> Option<crate::frames::Frame> + Send + Sync + 'static,
     ) -> Result<Stream, Turn> {
         let rights = Rights::VIEW | Rights::RUN | Rights::HID;
@@ -691,7 +780,12 @@ impl Kernel {
         // The tracked action is still originated by this authenticated caller;
         // evaluate its declared guards against the final tracked coordinates.
         let authority = turn.sender();
-        let stream = self.program_action(turn, Action::Click { x, y }, now)?;
+        let stream = self.program_action_with_extras(
+            turn,
+            Action::Click { x, y },
+            now,
+            extra_resources,
+        )?;
         let round = self.tools.get(stream).expect("new tracked action");
         round.calls[0].rights = rights;
         round.track = Some(Box::new(track));
@@ -738,6 +832,19 @@ impl Kernel {
     /// Consume one program result without dispatching a second turn.
     /// The host authenticates the worker and validates output before submission.
     pub fn program_action(&mut self, turn: Turn, action: Action, now: u64) -> Result<Stream, Turn> {
+        self.program_action_with_extras(turn, action, now, Vec::new())
+    }
+
+    /// The same program action with explicit extra resource classes, used by
+    /// the selector tool programs to bind the model's declared extra classes
+    /// on the final local click. Other program actions carry none in phase 1.
+    fn program_action_with_extras(
+        &mut self,
+        turn: Turn,
+        action: Action,
+        now: u64,
+        extra_resources: Vec<Resource>,
+    ) -> Result<Stream, Turn> {
         if turn.target() == crate::triggers::Target::Llm
             || matches!(turn.target(),crate::triggers::Target::Kernel(b) if b!=action.builtin())
             || !self.can_execute(&turn)
@@ -745,9 +852,10 @@ impl Kernel {
             return Err(turn);
         }
         let stream = self.open_round(turn, now)?;
-        self.submit_local(stream, action, now);
+        self.submit_local(stream, action, extra_resources, now);
         Ok(stream)
     }
+
 
     pub fn collect_program(
         &mut self,
@@ -811,11 +919,11 @@ impl Kernel {
         }
         let turn = self.start(source, false, now).ok_or(Error::Unknown)?;
         let s = self.open_stream(turn, now).expect("same kernel");
-        self.submit_local(s, action, now);
+        self.submit_local(s, action, Vec::new(), now);
         Ok(s)
     }
 
-    fn submit_local(&mut self, s: Stream, action: Action, now: u64) {
+    fn submit_local(&mut self, s: Stream, action: Action, extra_resources: Vec<Resource>, now: u64) {
         let r = self.tools.get(s).expect("new round");
         r.local = true;
         Self::enqueue(
@@ -824,6 +932,7 @@ impl Kernel {
             Command {
                 after: Vec::new(),
                 action,
+                extra_resources,
             },
         )
         .expect("single typed action without dependencies");
@@ -990,6 +1099,7 @@ impl Kernel {
                 Command {
                     after: Vec::new(),
                     action,
+                    extra_resources: Vec::new(),
                 },
             )?;
         }
@@ -1085,6 +1195,7 @@ impl Kernel {
                 Command {
                     after: vec![],
                     action,
+                    extra_resources: Vec::new(),
                 },
             )?;
             r.fragment.clear();
@@ -1119,6 +1230,7 @@ impl Kernel {
                 .ok_or(Error::Dependency)?;
             deps |= 1u128 << i;
         }
+        let extra_resources = cmd.extra_resources;
         let (rights, resources) = cmd.action.claims();
         r.calls.push(Call {
             id,
@@ -1127,6 +1239,7 @@ impl Kernel {
             fenced: false,
             method: cmd.action.builtin(),
             resources,
+            extra_resources,
             action: Some(cmd.action),
             state: Status::Waiting,
         });
@@ -1178,18 +1291,30 @@ impl Kernel {
                         || self.slots[source.slot].guards.has(c.method)
                         || self.slots[source.slot].guard_specs.iter().any(|(m, _)| *m == c.method)))
                     || c.deps & !r.succeeded != 0
-                    || busy.iter().any(|&(held, _, priority)| {
-                        let stackable = held == c.resources
+                    || busy.iter().any(|held| {
+                        let stackable = held.claim == c.resources
                             && matches!(
-                                held,
+                                held.claim,
                                 Claim::Key(_) | Claim::Button(_) | Claim::Pointer | Claim::Focus
-                            );
-                        held.conflicts(c.resources) && !(stackable && r.priority < priority)
+                            )
+                            && r.priority < held.priority;
+                        (held.claim.conflicts(c.resources) && !stackable)
+                            || class_conflict(
+                                c.resources,
+                                &c.extra_resources,
+                                held.claim,
+                                &held.extra_resources,
+                            )
                     })
                 {
                     continue;
                 } else {
-                    busy.push((c.resources, Ticket(r.stream, c.id), r.priority));
+                    busy.push(Held {
+                        claim: c.resources,
+                        ticket: Ticket(r.stream, c.id),
+                        priority: r.priority,
+                        extra_resources: c.extra_resources.clone(),
+                    });
                     c.state = Status::Running;
                     if !inline {
                         r.action.get_or_insert(now);
@@ -1214,13 +1339,13 @@ impl Kernel {
     /// Recheck immediately before submitting effects. A stale reply cannot release a newer claim.
     pub fn valid_job(&self, t: Ticket) -> bool {
         self.live_job(t)
-            && self.tools.busy.iter().any(|&(claim, ticket, p)| {
-                ticket == t
+            && self.tools.busy.iter().any(|held| {
+                held.ticket == t
                     && !self
                         .tools
                         .busy
                         .iter()
-                        .any(|&(other, _, q)| other == claim && q < p)
+                        .any(|other| other.claim == held.claim && other.priority < held.priority)
             })
     }
 
@@ -1332,7 +1457,7 @@ impl Kernel {
             }
             self.tools.receipts.push_back(receipt);
         }
-        self.tools.busy.retain(|b| b.1 != t);
+        self.tools.release(t);
         Ok(())
     }
 

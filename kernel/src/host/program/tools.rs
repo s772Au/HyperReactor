@@ -927,6 +927,15 @@ pub fn any_body() -> HostFn {
                 reason: "the any signal carries no payload".to_owned(),
             };
         };
+        let extra_resources = match payload_extra_resources(&args) {
+            Ok(classes) => classes,
+            Err(reason) => {
+                return HostResult::Failed {
+                    turn: call.turn,
+                    reason,
+                };
+            }
+        };
         let Some(task) = args.get("task").and_then(Value::as_str) else {
             return HostResult::Failed {
                 turn: call.turn,
@@ -1015,7 +1024,7 @@ pub fn any_body() -> HostFn {
         let task_text = task.to_owned();
         match host
             .kernel_mut()
-            .program_any_click_dynamic(call.turn, &grant, key, call.now, check)
+            .program_any_click_dynamic_leased(call.turn, &grant, key, call.now, extra_resources, check)
         {
             Ok(stream) => {
                 host.tools_mut().track_any(stream, set, key);
@@ -1093,6 +1102,15 @@ pub fn track_body() -> HostFn {
                 turn: call.turn,
                 reason: "the track signal carries no payload".to_owned(),
             };
+        };
+        let extra_resources = match payload_extra_resources(&args) {
+            Ok(classes) => classes,
+            Err(reason) => {
+                return HostResult::Failed {
+                    turn: call.turn,
+                    reason,
+                };
+            }
         };
         let Some(name) = args.get("track").and_then(Value::as_str) else {
             return HostResult::Failed {
@@ -1194,7 +1212,7 @@ pub fn track_body() -> HostFn {
         let name = name.to_owned();
         match host
             .kernel_mut()
-            .program_track_click(call.turn, &track, call.now, latest)
+            .program_track_click_leased(call.turn, &track, call.now, extra_resources, latest)
         {
             Ok(stream) => {
                 // selected means the resolved algorithm choice was accepted
@@ -1219,4 +1237,17 @@ pub fn track_body() -> HostFn {
             }
         }
     })
+}
+
+/// Closed-set extra resource classes carried by a selector tool payload. The
+/// host only adds the field for an explicit declaration; an absent field means
+/// no extra lease. Anything else than the closed class names is refused.
+fn payload_extra_resources(
+    args: &Value,
+) -> Result<Vec<crate::host::intent::Resource>, String> {
+    match args.get("extra_resources") {
+        None => Ok(Vec::new()),
+        Some(value) => serde_json::from_value::<Vec<crate::host::intent::Resource>>(value.clone())
+            .map_err(|_| "`extra_resources` must list kernel resource classes".to_owned()),
+    }
 }

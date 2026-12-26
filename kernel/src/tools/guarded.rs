@@ -490,7 +490,7 @@ impl Kernel {
                 round.advance(finished)?;
                 round.calls[i].state = rejected;
                 round.failed |= 1u128 << i;
-                self.tools.busy.retain(|b| b.1 != ticket);
+                self.tools.release(ticket);
                 rejected
             }
         };

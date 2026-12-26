@@ -814,6 +814,9 @@ fn effect_with(
     resources: Option<Vec<Resource>>,
 ) -> Result<Command, ParseError> {
     let mut all: Vec<Resource> = op.resources().to_vec();
+    // Only classes beyond the ones `op` already needs become class leases.
+    // `all` keeps the historical required ∪ declared list for consumers.
+    let mut extra: Vec<Resource> = Vec::new();
     if let Some(declared) = resources {
         // An explicit declaration may add classes, never drop a required one.
         for class in op.resources() {
@@ -822,6 +825,9 @@ fn effect_with(
             }
         }
         for class in declared {
+            if !op.resources().contains(&class) && !extra.contains(&class) {
+                extra.push(class);
+            }
             if !all.contains(&class) {
                 all.push(class);
             }
@@ -836,6 +842,7 @@ fn effect_with(
         restore,
         after: after.unwrap_or_default(),
         resources: all,
+        extra_resources: extra,
     }))
 }
 
