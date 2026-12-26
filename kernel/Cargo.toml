@@ -8,6 +8,7 @@ description = "Trigger-based runtime for real-time and long-running agent tasks"
 
 [dependencies]
 base64 = { version = "0.22.1", optional = true }
+foldhash = "0.2.0"
 jpeg-encoder = { version = "0.7", optional = true }
 rusqlite = { version = "0.44", features = ["bundled", "hooks", "limits"], optional = true }
 serde = { version = "1", features = ["derive"] }
