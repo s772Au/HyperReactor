@@ -3992,6 +3992,11 @@ impl Host {
             self.voice_rounds.insert(pending.utterance_id, id);
         }
         self.voice_retry = None;
+        // Only the admitted Query arms a capture. A queued partial or a
+        // duplicate cannot fan out, and no voice payload enters the watcher.
+        if self.config.capture.change.voice_query_anchor && !self.voice_stop_pending() {
+            self.note_change_anchor(now);
+        }
         self.bus.emit(now, EventKind::Other("voice.query".to_owned()), Some(owner), Some(round), json!({
             "status": "started", "seq": pending.seq, "utterance_id": pending.utterance_id,
             "round": round, "channel": self.config.voice.channel,

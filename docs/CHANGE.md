@@ -63,10 +63,9 @@ State machine ([`ChangeDecision`]):
 - Emission sets `cooldown_until = now + cooldown_ms`. Changes observed inside cooldown remain one pending
   candidate (latest frame/boxes), are not dropped, and emit as soon as cooldown expires if settle/max-wait
   is satisfied. A cooldown may therefore delay a forced emission but cannot lose it.
-- The **first** scene observation after host startup (unobserved -> observed) resets any pre-existing
-  watcher baseline but does NOT arm an anchor or emit a startup round: the first current-epoch frame(s)
-  only establish the baseline. Later epoch/navigation/identity changes after observation still reset and
-  arm the fresh-epoch anchor described below; never substitute a stale-epoch frame.
+- The **first** scene observation after host startup resets the watcher baseline. By itself it
+  creates no anchor or startup round. An explicit anchor requested before discovery survives
+  this reset. Later epoch/navigation/identity changes arm a fresh-epoch anchor.
 - A scene epoch change resets the baseline to the first fresh-epoch frame and clears pending. Old-epoch
   frames are never compared or emitted.
 - `anchor(Some(current_frame))` replaces baseline/pending and emits `reason = anchor, forced = true` even
@@ -182,10 +181,16 @@ the triggering pixels should use `change_frame()`. Delegated call frames still u
   events, and arm a fresh-epoch anchor. No old-epoch frame can be delivered to the new epoch.
 - Anchors: trusted `user_input` `click | pointerdown | dblclick | doubleclick | keydown | text | input |
   type` events arm one anchor capture/round; hover, move, scroll and wheel do not. A later scene change
-  (after the first observation) arms a fresh-epoch anchor; the initial scene discovery does not. `Host::note_change_anchor(now)` is the public hook for a voice Query front end; the
-  current Host has no Query interface wired here, so voice-Query anchors are an explicit unclosed
-  integration point. An anchor whose capture fails can still emit using the latest current-epoch
-  baseline; with no such frame it emits nothing and the ordinary Missing path applies.
+  (after the first observation) arms a fresh-epoch anchor. An anchor whose capture fails can still
+  use the latest current-epoch baseline. With no usable frame it emits nothing.
+- Set `capture.change.voice_query_anchor` to `true` to have the Host call
+  `note_change_anchor(now)` when a trusted local [voice Query](VOICE.md) starts its admitted round.
+  The default is `false`. A queued Query waits for dispatch. Rejected, duplicate and redirected
+  pending Queries do not request captures. Each live subscriber needs its own VIEW and CAPTURE
+  and pays its usual dispatch cost. Watchers receive only the ordinary anchor signal. They can
+  observe its timing but receive no transcript, utterance ID or voice authority.
+  Multiple requests before a sample can coalesce. A current-epoch capture already in flight
+  can supply the frame, so the image need not postdate the Query.
 
 ## Evidence and limits
 
@@ -211,7 +216,7 @@ release, sustained shared contention, coalescing under a full RPM budget, the ex
 a new burst and VIEW revocation.
 The reserved voice lane is for external voice owners.
 
-Not closed in this slice: real Chrome/adapter E2E, voice-Query anchor (no Host Query interface), model
+Not closed in this slice: real Chrome/adapter E2E, model
 `tg delete` of a derived Trigger was denied by the contract permission store (watcher drop is covered by
 VIEW/CAPTURE revoke, expiry, stop, `tg stop`, estop; deletion management itself is outside this slice).
 An anchor with no usable frame emits no synthetic event; the Host logs `change.frame_rejected` rather than

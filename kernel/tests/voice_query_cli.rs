@@ -351,6 +351,36 @@ fn actual_hr_host_voice_query_refuses_model_routes_before_host_and_never_opens_a
     assert!(out.stderr.len() > 0);
 }
 
+#[test]
+fn offline_voice_query_refuses_extra_anchor_requests_before_reading_a_transcript() {
+    let mut doc: Value = serde_json::from_slice(&config("voice-in", true, 8192, FULL_RIGHTS)).unwrap();
+    doc["capture"]["change"]["voice_query_anchor"] = json!(true);
+    let mut observer = doc["triggers"][0].clone();
+    observer["source"] = json!({"kind": "frame_change", "frame_change": {"feed": 1}});
+    observer["limits"]["budget"]["rpm_class"] = json!("shared");
+    observer["capture"]["feeds"] = json!([{
+        "id": 1, "formats": ["raw"], "window": {"latest": {"count": 1, "max_age_ms": 1000}}
+    }]);
+    observer["rights"] = json!(["fire", "renew", "commit", "inference", "view", "capture"]);
+    doc["triggers"].as_array_mut().unwrap().push(observer);
+    let cfg = temp("anchored.json", &serde_json::to_vec(&doc).unwrap());
+    let out = run(&["voice-query", "--config", cfg.0.to_str().unwrap(),
+        "--transcript-file", "-", "--utterance-id", "1"]);
+    assert_eq!(out.status.code(), Some(4));
+    let records = rows(&out);
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0]["kind"], "unsupported_config", "{records:?}");
+    assert!(records[0]["typed"].as_str().unwrap().contains("voice_query_anchor"));
+    assert_eq!(records[0]["requests_emitted"], 0);
+
+    doc["capture"]["change"]["enabled"] = json!(false);
+    let cfg = temp("no-watching.json", &serde_json::to_vec(&doc).unwrap());
+    let out = run(&["voice-query", "--config", cfg.0.to_str().unwrap(),
+        "--transcript", "local input", "--utterance-id", "1"]);
+    assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stdout));
+    assert_eq!(rows(&out)[0]["event"], "voice_request");
+}
+
 // ---- Phase131: explicit local transcript-file inputs ------------------------
 
 #[test]

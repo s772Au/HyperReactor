@@ -4,7 +4,7 @@
 
 本文是 `hr-host` 配置文件格式的说明。宿主进程读一个 JSON 文档，装配内核、设备适配器、模型传输、程序、面板与事件落盘，登记配置里的 Trigger，然后运行宿主循环。宿主循环本身见 `docs/HOST.md`；Trigger 契约字段见 `docs/CONTRACT.md`；安全策略见 `docs/SECURITY.md`。
 
-`capture.change.*` 只配置 frame_change 本地 watcher 的采样资源上限，不是模型请求频率字段；算法/权限/锚点语义见 [CHANGE.md](CHANGE.md)。实现位置：`kernel/src/host/config.rs`（类型、字段表、校验）与 `kernel/src/bin/hr-host.rs`（进程）。本文的字段表与实现里的 `FIELDS` 表由测试 `kernel/tests/host_process.rs::the_field_table_matches_the_document` 逐行核对，本文两个完整示例由 `the_documented_examples_are_valid` 解析并校验。
+`capture.change.*` 配置 frame_change 本地 watcher 的采样预算和可选的语音 Query 锚点。算法、权限与锚点语义见 [CHANGE.md](CHANGE.md)。类型、字段表与校验位于 `kernel/src/host/config.rs`，进程入口位于 `kernel/src/bin/hr-host.rs`。本文的字段表与实现里的 `FIELDS` 表由测试 `kernel/tests/host_process.rs::the_field_table_matches_the_document` 逐行核对，本文两个完整示例由 `the_documented_examples_are_valid` 解析并校验。
 
 ## 1. 约定
 
@@ -129,6 +129,7 @@ hr-host voice-query --config <host.json> (--transcript <text> | --transcript-fil
 | `preroll.encode_threads` | uint | `2` | 编码线程数；编码不在宿主线程上运行 |
 | `preroll.lead_us` | uint | `50000` | 采集请求比理论时刻提前的微秒数；实际提前量不超过半个帧周期 |
 | `capture.change.enabled` | bool | `true` | 启用有效 frame_change Trigger 的本地变化 watcher；关闭时不采样、不派发 |
+| `capture.change.voice_query_anchor` | bool | `false` | 可信本地语音 Query 获准启动时，为已有权限的变化监听器请求锚点采样；不传递语音文本 |
 | `capture.change.sample_ms` | uint | `50` | watcher 本地采样间隔毫秒（1–10000）；是本地资源预算，不是模型请求频率 |
 | `capture.change.timeout_ms` | uint | `500` | watcher 单次在途采集最长等待毫秒（1–60000），超时放弃并记 Stale/Timeout |
 | `capture.change.max_watchers` | uint | `16` | 同时活跃的去重 watcher 上限（1–256） |

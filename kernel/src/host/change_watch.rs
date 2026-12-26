@@ -463,9 +463,8 @@ impl Host {
     }
 
     /// Force anchor-driven candidates on all live watcher subscribers.
-    /// Trusted user input and scene epoch changes call this; a voice Query
-    /// interface may call it when present. It never fabricates a frame: if no
-    /// current-epoch frame exists the next capture supplies it (or fails closed).
+    /// Trusted user input and opted-in voice Query starts call this.
+    /// If no current-epoch frame exists the next capture supplies it or fails closed.
     pub fn note_change_anchor(&mut self, now: u64) {
         if !self.change_enabled() { return; }
         self.sync_change_watch(now);
@@ -487,11 +486,9 @@ impl Host {
                 tickets.push(pending.ticket);
             }
             watcher.last_frame = None; watcher.frame_report = None; watcher.next_due_us = now;
-            // First scene observation only establishes the baseline for a
-            // watcher created at host startup; it is not a scene *change* and
-            // must not emit a startup anchor round. A later epoch/navigation
-            // change after observation keeps the fresh-epoch anchor behavior.
-            for sub in &mut watcher.subscribers { sub.detector.reset(); sub.anchor_pending = arm_anchor; }
+            // First observation alone establishes a baseline. Keep any explicit
+            // request that arrived before it. Later epoch changes arm a fresh anchor.
+            for sub in &mut watcher.subscribers { sub.detector.reset(); sub.anchor_pending |= arm_anchor; }
             self.change_watch.stats.scene_resets += 1;
         }
         self.change_watch.pending_events.clear();
