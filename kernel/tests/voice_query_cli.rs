@@ -12,7 +12,8 @@ use hyperreactor_kernel::{
     voice::{MAX_UTTERANCE_BYTES_HARD, truncate_utterance},
 };
 use serde_json::{Value, json};
-use std::io::Write as _;
+use std::io::{Read as _, Write as _};
+use std::time::{Duration, Instant};
 use std::{fs, path::PathBuf, process::{Command, Output, Stdio}, sync::atomic::{AtomicU64, Ordering}};
 const SCHEMA: &str = "hyperreactor.kernel.voice-query/1";
 static NEXT: AtomicU64 = AtomicU64::new(0);
@@ -50,6 +51,47 @@ fn run_with_stdin(args: &[&str], input: &[u8]) -> Output {
     let out = child.wait_with_output().expect("wait for hr-host");
     writer.join().unwrap();
     out
+}
+/// Real child with a piped stdin that the parent deliberately keeps OPEN. It
+/// writes an optional prefix but never closes the write handle while waiting;
+/// stdout/stderr are drained by reader threads. Polls try_wait with a bounded
+/// test-only wait limit and kills/reports a hanging child instead of hanging
+/// the test suite. The pipe is dropped only after the child exits.
+fn run_with_open_stdin(args: &[&str], prefix: &[u8], wait_limit: Duration) -> (Output, Duration) {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_hr-host"))
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn hr-host with open piped stdin");
+    let mut stdin = child.stdin.take().expect("child stdin pipe");
+    if !prefix.is_empty() {
+        stdin.write_all(prefix).expect("write stdin prefix");
+        stdin.flush().expect("flush stdin prefix");
+    }
+    let mut child_stdout = child.stdout.take().expect("child stdout pipe");
+    let mut child_stderr = child.stderr.take().expect("child stderr pipe");
+    let stdout_reader = std::thread::spawn(move || { let mut buf = Vec::new(); let _ = child_stdout.read_to_end(&mut buf); buf });
+    let stderr_reader = std::thread::spawn(move || { let mut buf = Vec::new(); let _ = child_stderr.read_to_end(&mut buf); buf });
+    let start = Instant::now();
+    let status = loop {
+        if let Some(status) = child.try_wait().expect("try_wait hr-host") {
+            break status;
+        }
+        if start.elapsed() > wait_limit {
+            let _ = child.kill();
+            let _ = child.wait();
+            drop(stdin);
+            panic!("hr-host did not exit within {wait_limit:?} while stdin stayed open; args={args:?}");
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    let elapsed = start.elapsed();
+    drop(stdin);
+    let stdout = stdout_reader.join().expect("stdout reader thread");
+    let stderr = stderr_reader.join().expect("stderr reader thread");
+    (Output { status, stdout, stderr }, elapsed)
 }
 fn rows(out: &Output) -> Vec<Value> {
     std::str::from_utf8(&out.stdout).unwrap().lines().map(|line| {
@@ -772,4 +814,113 @@ fn actual_hr_host_voice_query_rejects_multiple_stdin_sources_as_usage_without_st
     assert!(!stderr.contains("STDIN-SECOND-SOURCE-MUST-NOT-BE-USED"));
     assert!(!stderr.contains("voice_request") && !stderr.contains("summary"));
     assert!(stderr.len() < 4096);
+}
+
+// ---- Phase133: explicit stdin wall-clock timeout and worker cleanup ----------
+
+#[test]
+fn actual_hr_host_voice_query_times_out_open_stdin_promptly_typed_zero_host() {
+    let cfg = temp("stdin-timeout-open.json", &config("voice-in", true, 8192, FULL_RIGHTS));
+    let cfg_path = cfg.0.to_str().unwrap().to_owned();
+    // The parent keeps stdin write handle open, writes zero bytes and never sends EOF.
+    let (out, elapsed) = run_with_open_stdin(
+        &["voice-query", "--config", &cfg_path, "--transcript-file", "-", "--utterance-id", "71", "--stdin-timeout-ms", "100"],
+        b"",
+        Duration::from_secs(10),
+    );
+    eprintln!("PHASE133_OPEN_STDIN_TIMEOUT elapsed={elapsed:?} code={:?}", out.status.code());
+    assert_eq!(out.status.code(), Some(4), "elapsed={elapsed:?} stderr: {} stdout: {}", String::from_utf8_lossy(&out.stderr), String::from_utf8_lossy(&out.stdout));
+    assert!(elapsed < Duration::from_secs(5), "100ms stdin timeout must terminate the CLI promptly, not wait for EOF: elapsed={elapsed:?}");
+    let records = rows(&out);
+    assert_eq!(records.len(), 1, "stdout must be only the typed error; no request and no summary: {records:?}");
+    let e = &records[0];
+    assert_eq!(e["schema"], SCHEMA);
+    assert_eq!(e["event"], "error");
+    assert_eq!(e["kind"], "transcript_stdin_timeout");
+    let typed = e["typed"].as_str().unwrap();
+    assert!(typed.contains("100 ms"), "{typed}");
+    assert!(typed.contains("no Host was constructed") && typed.contains("no request was sent"), "{typed}");
+    assert!(typed.contains("not cooperatively cancelled"), "{typed}");
+    assert_eq!(e["queries_planned"], 1);
+    assert_eq!(e["queries_processed"], 0);
+    assert_eq!(e["requests_emitted"], 0);
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    assert_eq!(stdout.lines().count(), 1, "stdout only error JSONL record: {stdout}");
+    assert!(!stdout.contains("voice_request") && !stdout.contains("summary"));
+    assert!(stderr.contains("100 ms") && !stderr.contains("voice_request") && !stderr.contains("summary"));
+    assert!(!stdout.contains(&cfg_path) && !stderr.contains(&cfg_path), "no config/path echo in timeout failure");
+    assert!(stdout.len() < 4096 && stderr.len() < 4096, "bounded timeout failure");
+}
+
+#[test]
+fn actual_hr_host_voice_query_small_stdin_before_custom_timeout_is_accepted_and_verified() {
+    let cfg = temp("stdin-timeout-valid.json", &config("voice-in", true, 8192, FULL_RIGHTS));
+    let text = "timeout-mode small stdin 你好\n\"quoted\"";
+    // Custom 5000ms and the inclusive upper bound 600000ms are both accepted;
+    // closed small input arrives before either timer and traverses the real path.
+    for timeout_ms in ["5000", "600000"] {
+        let out = run_with_stdin(
+            &["voice-query", "--config", cfg.0.to_str().unwrap(), "--transcript-file", "-", "--utterance-id", "72", "--stdin-timeout-ms", timeout_ms],
+            text.as_bytes(),
+        );
+        assert_eq!(out.status.code(), Some(0), "timeout={timeout_ms} stderr: {} stdout: {}", String::from_utf8_lossy(&out.stderr), String::from_utf8_lossy(&out.stdout));
+        assert!(out.stderr.is_empty());
+        let records = rows(&out);
+        assert_eq!(records.len(), 2, "actual voice request then summary: {records:?}");
+        let r = &records[0];
+        assert_eq!(r["event"], "voice_request");
+        assert_eq!(r["utterance_id"], 72);
+        assert_eq!(r["original_bytes"], text.len() as u64);
+        assert_eq!(r["request_text_bytes"], text.len() as u64);
+        assert_eq!(r["truncated"], false);
+        assert_eq!(r["original_text_sha256"], digest(text.as_bytes()));
+        assert_eq!(r["request_text_sha256"], digest(text.as_bytes()));
+        assert_eq!(r["confidence"], Value::Null);
+        assert_eq!(r["request_index"], 0);
+        assert_eq!(r["requests_so_far"], 1);
+        assert_eq!(r["provider"], "offline-voice");
+        assert_eq!(r["model"], "scripted-voice");
+        assert_eq!(r["request_transcript_verified"], true);
+        assert_eq!(r["route_verified"], true);
+        let s = &records[1];
+        assert_eq!(s["event"], "summary");
+        assert_eq!(s["status"], "ok");
+        assert_eq!(s["queries"], 1);
+        assert_eq!(s["accepted"], 1);
+        assert_eq!(s["requests"], 1);
+        assert_eq!(s["host_model_requests"], 1);
+        assert_eq!(s["host_model_rounds"], 1);
+        let raw = String::from_utf8(out.stdout).unwrap();
+        assert!(!raw.contains(text), "stdin transcript echoed: {raw}");
+    }
+}
+
+#[test]
+fn actual_hr_host_voice_query_stdin_timeout_argument_validation_is_usage_exit2_without_host() {
+    let cfg = temp("stdin-timeout-args.json", &config("voice-in", true, 8192, FULL_RIGHTS));
+    let cfg_path = cfg.0.to_str().unwrap().to_owned();
+    let regular = temp("stdin-timeout-regular.txt", b"regular file must not enable timeout flag");
+    let regular_path = regular.0.to_str().unwrap().to_owned();
+    let args = |parts: &[&str]| -> Vec<String> { parts.iter().map(|part| part.to_string()).collect() };
+    let cases = vec![
+        (args(&["voice-query", "--config", &cfg_path, "--transcript-file", "-", "--utterance-id", "81", "--stdin-timeout-ms", "0"]), "1..=600000"),
+        (args(&["voice-query", "--config", &cfg_path, "--transcript-file", "-", "--utterance-id", "81", "--stdin-timeout-ms", "600001"]), "1..=600000"),
+        (args(&["voice-query", "--config", &cfg_path, "--transcript-file", "-", "--utterance-id", "81", "--stdin-timeout-ms", "-1"]), "1..=600000"),
+        (args(&["voice-query", "--config", &cfg_path, "--transcript-file", "-", "--utterance-id", "81", "--stdin-timeout-ms", "100", "--stdin-timeout-ms", "100"]), "may be given once"),
+        (args(&["voice-query", "--config", &cfg_path, "--transcript-file", "-", "--utterance-id", "81", "--stdin-timeout-ms"]), "needs a value"),
+        (args(&["voice-query", "--config", &cfg_path, "--transcript", "inline input must not use stdin timeout", "--utterance-id", "81", "--stdin-timeout-ms", "100"]), "only valid together with a literal --transcript-file - stdin source"),
+        (args(&["voice-query", "--config", &cfg_path, "--transcript-file", &regular_path, "--utterance-id", "81", "--stdin-timeout-ms", "100"]), "only valid together with a literal --transcript-file - stdin source"),
+    ];
+    for (case, needle) in cases {
+        let refs: Vec<&str> = case.iter().map(String::as_str).collect();
+        let out = run(&refs);
+        assert_eq!(out.status.code(), Some(2), "case={case:?} stderr={} stdout={}", String::from_utf8_lossy(&out.stderr), String::from_utf8_lossy(&out.stdout));
+        assert!(out.stdout.is_empty(), "usage refusal has no formal JSON/Host/request: {case:?} stdout={}", String::from_utf8_lossy(&out.stdout));
+        let stderr = String::from_utf8(out.stderr).unwrap();
+        assert!(stderr.contains(needle), "case={case:?} stderr={stderr}");
+        assert!(!stderr.contains("inline input must not use stdin timeout") && !stderr.contains(&regular_path) && !stderr.contains(&cfg_path));
+        assert!(!stderr.contains("voice_request") && !stderr.contains("summary"));
+        assert!(stderr.len() < 4096, "bounded usage refusal");
+    }
 }
