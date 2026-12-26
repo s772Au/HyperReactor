@@ -9,6 +9,7 @@ pub mod browser;
 pub mod content_class;
 pub mod contract;
 pub mod entries;
+pub mod field_acl;
 pub mod executor;
 pub mod frames;
 pub mod harness;

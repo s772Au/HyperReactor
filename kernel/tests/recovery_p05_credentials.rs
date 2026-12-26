@@ -4,6 +4,7 @@
 use hyperreactor_kernel::{
     Ring,
     archive_host::RoundRef,
+    field_acl::FieldAccess,
     history::{ContentClass, Verb},
     host::{Host, HostDeps, ManualClock, config::HostConfig, testing::{RecordingDevice, RecordingOutput, scene}},
     security::{Mode, Policy, Rule},
@@ -117,7 +118,7 @@ fn own_branch_revoked_row_reused_by_field_restricted_successor_is_not_carried_or
     let mut host=reopen_text(&dir); let t1r=host.harness().resolve("T1").unwrap(); let p=host.archive().principal_for(t1r,ring).unwrap(); assert_eq!((p.clearance(),p.allowed_classes()),(2,MASK));
     assert!(!full_read(&host,t1r,ring,node),"old own-branch full Read is not revived from reused id successor");
     let conn=host.archive().open_connection().unwrap(); let rows:Vec<_>=conn.all_live_grants().unwrap().into_iter().filter(|g|g.holder=="T1"&&g.scope==HS::Branch).map(|g|(g.id,g.verb,g.node,g.fields)).collect(); drop(conn);
-    assert_eq!(rows.len(),1,"no whole own-branch Read/Edit row resurrected or newly issued: {rows:?}"); assert_eq!(rows[0].0,new_id); assert_eq!(rows[0].1,Verb::Read); assert_eq!(rows[0].3,Some(vec!["role".to_string()]));
+    assert_eq!(rows.len(),1,"no whole own-branch Read/Edit row resurrected or newly issued: {rows:?}"); assert_eq!(rows[0].0,new_id); assert_eq!(rows[0].1,Verb::Read); assert_eq!(rows[0].3,Some(FieldAccess::from_legacy(vec!["role".to_string()])));
     {let conn=host.archive().open_connection().unwrap(); assert!(!conn.may_read(&p,node).unwrap(),"projection-only successor is not full may_read");} assert!(host.archive().reaches(t1r,ring,node,Verb::Read).unwrap(),"restricted row still reaches its allowed fields"); assert!(!host.archive().reaches(t1r,ring,node,Verb::Edit).unwrap(),"own Edit row was revoked and not revived");
     assert!(host.archive().prefix_for(&p,node).is_err(),"field-restricted reader may not reconstruct full prefix");
     assert!(host.checkpoint_now().is_ok()); drop(host);

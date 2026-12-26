@@ -1,6 +1,6 @@
 //! Immutable checkpoint archive. Use off the scheduler thread. The host owns
 //! authorization; only expose scoped SELECT to untrusted readers.
-use crate::{Ring, prompt::CachePoint};
+use crate::{Ring, field_acl::FieldAccess, prompt::CachePoint};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -227,8 +227,9 @@ impl Scope {
 }
 
 /// One authorization record. `node` is the checkpoint for `Node` and the
-/// branch root for `Branch`. `fields` narrows a read grant to the listed
-/// top-level item keys; `None` exposes every field.
+/// branch root for `Branch`. `fields=None` exposes every field; any
+/// `Some(FieldAccess)` is a typed read-only restriction: legacy v1 literal
+/// top-level keys or v2 nested field paths. `Some` is never full for gates.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Grant {
     pub id: i64,
@@ -236,7 +237,7 @@ pub struct Grant {
     pub verb: Verb,
     pub scope: Scope,
     pub node: i64,
-    pub fields: Option<Vec<String>>,
+    pub fields: Option<FieldAccess>,
     pub issuer: String,
     pub derived_from: Option<i64>,
     pub at: i64,
@@ -266,7 +267,7 @@ fn decode_grant(r: GrantRow) -> Result<Grant> {
             _ => Scope::Branch,
         },
         node: r.4,
-        fields: r.5.map(|s| serde_json::from_str(&s)).transpose()?,
+        fields: r.5.map(|s| FieldAccess::decode_stored(&s).map_err(|_| Error::Invalid)).transpose()?,
         issuer: r.6,
         derived_from: r.7,
         at: r.8,
@@ -2042,18 +2043,61 @@ impl Archive {
         if holder.is_empty() || holder == "host" {
             return Err(Error::Invalid);
         }
-        let (scope, node) = match scope {
-            Scope::Node if verb == Verb::Write => (Scope::Branch, self.branch_of(node)?),
-            Scope::Node => (Scope::Node, self.branch_of(node).map(|_| node)?),
-            Scope::Branch => (Scope::Branch, self.branch_of(node)?),
-        };
-        let fields = match (verb, fields) {
+        let (scope, node) = self.resolve_grant_scope(verb, scope, node)?;
+        let fields_text = match (verb, fields) {
             (_, None) => None,
             (Verb::Read, Some(keys)) if !keys.is_empty() && keys.iter().all(|k| !k.is_empty()) => {
+                // Legacy v1: raw JSON array of literal top-level keys, byte order preserved.
                 Some(serde_json::to_string(keys)?)
             }
             _ => return Err(Error::Invalid),
         };
+        self.grant_with_fields_text(issuer, holder, verb, scope, node, fields_text)
+    }
+
+    /// Host-only read-only nested field path grant (PHASE142 Candidate3).
+    /// Paths use dotted literal object segments with \. and \\ escapes only;
+    /// exact Unicode, no wildcard/array/normalization semantics. Stored as
+    /// canonical tagged v2 JSON in existing grants.fields TEXT, never DDL.
+    /// Legacy grant(...) above never parses dots and keeps v1 bytes unchanged.
+    pub fn grant_paths(
+        &mut self,
+        issuer: &Principal,
+        holder: &str,
+        verb: Verb,
+        scope: Scope,
+        node: i64,
+        paths: &[&str],
+    ) -> Result<i64> {
+        if !issuer.is_host() {
+            return Err(Error::Protected);
+        }
+        if holder.is_empty() || holder == "host" || verb != Verb::Read {
+            return Err(Error::Invalid);
+        }
+        let (scope, node) = self.resolve_grant_scope(verb, scope, node)?;
+        let access = FieldAccess::from_host_paths(paths).map_err(|_| Error::Invalid)?;
+        let fields_text = Some(access.encode_stored());
+        self.grant_with_fields_text(issuer, holder, verb, scope, node, fields_text)
+    }
+
+    fn resolve_grant_scope(&self, verb: Verb, scope: Scope, node: i64) -> Result<(Scope, i64)> {
+        match scope {
+            Scope::Node if verb == Verb::Write => Ok((Scope::Branch, self.branch_of(node)?)),
+            Scope::Node => Ok((Scope::Node, self.branch_of(node).map(|_| node)?)),
+            Scope::Branch => Ok((Scope::Branch, self.branch_of(node)?)),
+        }
+    }
+
+    fn grant_with_fields_text(
+        &mut self,
+        issuer: &Principal,
+        holder: &str,
+        verb: Verb,
+        scope: Scope,
+        node: i64,
+        fields: Option<String>,
+    ) -> Result<i64> {
         let at = (self.clock)();
         // The sidecar journal is an independent source of pending revocations.
         // A corrupt journal fails the grant closed instead of guessing.
@@ -2475,8 +2519,8 @@ impl Archive {
 
     /// Nodes `who` may reach with `verb`, each with the fields it may see.
     /// `None` means every field.
-    fn cover(&self, who: &Principal, verb: Verb) -> Result<HashMap<i64, Option<HashSet<String>>>> {
-        let mut map: HashMap<i64, Option<HashSet<String>>> = HashMap::new();
+    fn cover(&self, who: &Principal, verb: Verb) -> Result<HashMap<i64, Option<FieldAccess>>> {
+        let mut map: HashMap<i64, Option<FieldAccess>> = HashMap::new();
         if who.is_host() {
             let mut stmt = self.db.prepare_cached("SELECT id FROM checkpoints")?;
             let mut rows = stmt.query([])?;
@@ -2520,10 +2564,10 @@ impl Archive {
                 {
                     continue;
                 }
-                let entry = map.entry(n).or_insert_with(|| Some(HashSet::new()));
+                let entry = map.entry(n).or_insert_with(|| Some(FieldAccess::legacy(Vec::new())));
                 match (&g.fields, entry) {
                     (None, e) => *e = None,
-                    (Some(keys), Some(seen)) => seen.extend(keys.iter().cloned()),
+                    (Some(access), Some(seen)) => seen.union_with(access),
                     (Some(_), None) => {}
                 }
             }
@@ -2899,7 +2943,7 @@ impl Archive {
     /// quote hidden content.
     fn project(
         &self,
-        scope: &HashMap<i64, Option<HashSet<String>>>,
+        scope: &HashMap<i64, Option<FieldAccess>>,
         own: Option<&str>,
         strict: bool,
         sql: &str,
@@ -2962,7 +3006,7 @@ impl Archive {
                     }
                     let body = match fields {
                         None => Cow::Borrowed(body),
-                        Some(keys) => match redact(body, keys)? {
+                        Some(access) => match access.project_json(body)? {
                             Some(kept) => Cow::Owned(kept),
                             None => continue,
                         },
@@ -3032,17 +3076,6 @@ impl Archive {
         }
         limited_select(&mut db, sql, bindings, 2000)
     }
-}
-
-/// Keep only the listed top-level keys. An item left without any visible key
-/// is dropped from the result instead of failing the query.
-fn redact(body: &str, keys: &HashSet<String>) -> Result<Option<String>> {
-    let mut v: Value = serde_json::from_str(body)?;
-    let Some(obj) = v.as_object_mut() else {
-        return Ok(None);
-    };
-    obj.retain(|k, _| keys.contains(k));
-    Ok((!obj.is_empty()).then(|| v.to_string()))
 }
 
 fn limited_select(
