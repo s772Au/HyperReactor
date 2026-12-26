@@ -193,6 +193,22 @@ fn frame_change_contract_defaults_ranges_targets_and_own_feed() {
 }
 
 #[test]
+fn checked_capture_config_disables_sampling_even_for_explicit_anchors() {
+    let (cfg, _) = HostConfig::check(r#"{
+        "device":{"url":"about:blank"},
+        "capture":{"change":{"enabled":false}}
+    }"#, NOW).unwrap();
+    let mut world = World::build_with_config(vec![reply(&canvas()); 10], None, None, 8, 8 * 1024 * 1024, cfg);
+    world.register(config(1, 150, 600, 100, NoiseFilter::Standard));
+    world.host.note_change_anchor(world.clock.now());
+    world.advance_ms(300);
+    assert_eq!(world.captures(), 0, "disabled sampling must never reach the device");
+    assert_eq!(world.host.change_watch_stats().watchers_created, 0);
+    assert!(world.changes().is_empty());
+    assert!(world.transport.requests().is_empty());
+}
+
+#[test]
 fn static_page_samples_locally_for_three_seconds_but_requests_no_model() {
     let static_frame = canvas();
     let mut world = World::new((0..200).map(|_| reply(&static_frame)).collect());

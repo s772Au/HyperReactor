@@ -1195,6 +1195,43 @@ fn a_missing_key_source_is_a_configuration_error() {
 }
 
 #[test]
+fn capture_change_budgets_survive_all_config_loaders() {
+    let dir = TempDir::new("capture-change-config");
+    let mut config = base_config(&dir);
+    config["capture"] = json!({"change": {
+        "enabled": false, "sample_ms": 130, "timeout_ms": 800, "max_watchers": 3, "max_frame_bytes": 1024
+    }});
+    let path = config_path(&dir, &config);
+    let (parsed, _) = HostConfig::check_file(&path, 0).unwrap();
+    let change = &parsed.capture.change;
+    assert!(!change.enabled);
+    assert_eq!((change.sample_ms, change.timeout_ms, change.max_watchers, change.max_frame_bytes), (130, 800, 3, 1024));
+    assert_eq!(HostConfig::from_value(config.clone()).unwrap().capture, parsed.capture);
+    assert_eq!(HostConfig::from_json_str(&config.to_string()).unwrap().capture, parsed.capture);
+
+    config["capture"]["change"] = json!({"sample_ms": 200});
+    let mut expected = HostConfig::default().capture;
+    expected.change.sample_ms = 200;
+    assert_eq!(HostConfig::from_value(config).unwrap().capture, expected);
+}
+
+#[test]
+fn invalid_capture_change_budgets_prevent_startup() {
+    let dir = TempDir::new("capture-change-invalid");
+    let mut config = base_config(&dir);
+    config["capture"]["change"] = json!({
+        "enabled": false, "sample_ms": 0, "timeout_ms": 60001, "max_watchers": 257, "max_frame_bytes": 15
+    });
+    let path = config_path(&dir, &config);
+    let finished = Running::start(&path, &["--self-test"], &[]).wait();
+    assert_eq!(finished.code, EXIT_CONFIG);
+    assert!(finished.stdout.is_empty());
+    for field in ["sample_ms", "timeout_ms", "max_watchers", "max_frame_bytes"] {
+        assert!(finished.stderr.contains(&format!("capture.change.{field}:")), "{}", finished.stderr);
+    }
+}
+
+#[test]
 fn configuration_errors_are_listed_one_by_one() {
     let dir = TempDir::new("errors");
     let mut config = base_config(&dir);
