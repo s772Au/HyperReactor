@@ -16,7 +16,7 @@
 //! not fit is refused with the reason.
 //!
 //! Owned by task T05. See `docs/ARCHITECTURE.md` section 6 and `docs/HOST-LLM.md`.
-use super::{Host, UsedImageEvidence, image_evidence_key, round::RoundState};
+use super::{Host, ImageEvidenceKey, UsedImageEvidence, image_evidence_key, round::RoundState};
 use std::collections::HashSet;
 use crate::{
     budget::{
@@ -73,14 +73,40 @@ pub struct PreparedBlock {
     pub generation: u64,
 }
 
+/// One installed prepared block plus the image evidence keys precomputed once
+/// from its final, immutable PreparedSample::Images URLs. This is a private
+/// sidecar: the public PreparedBlock/PreparedImage shapes stay unchanged.
+#[derive(Debug, Clone)]
+pub(crate) struct PreparedEntry {
+    block: Arc<PreparedBlock>,
+    evidence: Arc<[ImageEvidenceKey]>,
+}
+
+impl PreparedEntry {
+    /// Compute the existing image_evidence_key for every real image URL of
+    /// this final block, once. Text/Audio blocks carry no image evidence keys.
+    pub(crate) fn new(block: PreparedBlock) -> Self {
+        let evidence: Arc<[ImageEvidenceKey]> = match &block.sample {
+            PreparedSample::Images(images) => images.iter().map(|image| image_evidence_key(&image.url)).collect::<Vec<_>>().into(),
+            PreparedSample::Text(_) | PreparedSample::Audio(_) => Vec::new().into(),
+        };
+        Self { block: Arc::new(block), evidence }
+    }
+
+    fn key(&self, image_index: usize) -> Option<ImageEvidenceKey> {
+        self.evidence.get(image_index).copied()
+    }
+}
+
 /// The blocks the host has ready for upcoming rounds. Pre-roll (T04) and the
 /// video wiring (T06) fill it; a model round only reads it.
 #[derive(Debug, Default)]
 pub struct PreparedInputs {
-    // Shared immutable snapshots: a round may capture one cheaply so its
-    // committed suffix can be materialized later without deep-cloning image
-    // URLs on the assembly/request hot path.
-    blocks: Vec<Arc<PreparedBlock>>,
+    // Shared immutable snapshots plus their immutable precomputed evidence
+    // keys: a round may capture one cheaply so its committed suffix can be
+    // materialized later without deep-cloning image URLs on the assembly/request
+    // hot path, and without rehashing the same real URLs every round.
+    blocks: Vec<PreparedEntry>,
 }
 
 impl PreparedInputs {
@@ -88,19 +114,31 @@ impl PreparedInputs {
         Self::default()
     }
 
-    /// Replace the block of one feed.
+    /// Replace the block of one feed. Keys are computed here, once, from the
+    /// block's final real image URLs.
     pub fn install(&mut self, block: PreparedBlock) {
-        self.blocks.retain(|b| b.feed != block.feed);
-        self.blocks.push(Arc::new(block));
+        let entry = PreparedEntry::new(block);
+        self.install_prepared(&entry);
+    }
+
+    /// Install clones of one already-keyed entry (used by stage_for_live so
+    /// multiple live handles share the same Arc sidecar without rehashing).
+    pub(crate) fn install_prepared(&mut self, entry: &PreparedEntry) {
+        self.blocks.retain(|existing| existing.block.feed != entry.block.feed);
+        self.blocks.push(entry.clone());
+    }
+
+    fn get_entry(&self, feed: u32) -> Option<&PreparedEntry> {
+        self.blocks.iter().find(|entry| entry.block.feed == feed)
     }
 
     pub fn get(&self, feed: u32) -> Option<&PreparedBlock> {
-        self.blocks.iter().find(|b| b.feed == feed).map(|b| b.as_ref())
+        self.get_entry(feed).map(|entry| entry.block.as_ref())
     }
 
     /// Every block of this store, in insertion order.
     pub fn blocks(&self) -> impl ExactSizeIterator<Item = &PreparedBlock> {
-        self.blocks.iter().map(|b| b.as_ref())
+        self.blocks.iter().map(|entry| entry.block.as_ref())
     }
 
     pub fn clear(&mut self) {
@@ -118,8 +156,13 @@ impl PreparedInputs {
     /// Drop every block prepared under an older scene generation.
     pub fn drop_before(&mut self, generation: u64) -> usize {
         let before = self.blocks.len();
-        self.blocks.retain(|b| b.generation >= generation);
+        self.blocks.retain(|entry| entry.block.generation >= generation);
         before - self.blocks.len()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn evidence_keys_for_test(&self, feed: u32) -> Option<Arc<[ImageEvidenceKey]>> {
+        self.get_entry(feed).map(|entry| Arc::clone(&entry.evidence))
     }
 }
 
@@ -147,14 +190,16 @@ impl<'a> RoundInputs<'a> {
             .or_else(|| self.staged.get(feed).filter(|block| block.generation == self.scene_generation))
     }
 
-    /// Cheap Arc snapshot of one feed's block under the usual precedence/freshness rules.
-    fn get_shared(&self, feed: u32) -> Option<Arc<PreparedBlock>> {
-        self.delivered
-            .blocks
-            .iter()
-            .find(|b| b.feed == feed)
-            .or_else(|| self.staged.blocks.iter().find(|b| b.feed == feed && b.generation == self.scene_generation))
-            .cloned()
+    /// Borrowed snapshot of one feed's entry under the usual precedence and
+    /// freshness rules. The entry keeps the block's immutable evidence keys.
+    fn get_shared(&self, feed: u32) -> Option<&'a PreparedEntry> {
+        let delivered: &'a PreparedInputs = self.delivered;
+        if let Some(entry) = delivered.blocks.iter().find(|entry| entry.block.feed == feed) {
+            return Some(entry);
+        }
+        let staged: &'a PreparedInputs = self.staged;
+        let generation = self.scene_generation;
+        staged.blocks.iter().find(|entry| entry.block.feed == feed && entry.block.generation == generation)
     }
 
     /// Every block this round may read.
@@ -165,11 +210,14 @@ impl<'a> RoundInputs<'a> {
             .chain(self.staged.blocks().filter(move |block| block.generation == generation))
     }
 
-    /// Cheap immutable snapshots of the blocks this round may read.
-    fn shared_blocks(&self) -> impl Iterator<Item = &'a Arc<PreparedBlock>> + 'a {
+    /// Cheap immutable snapshots of the entries (block + evidence sidecar)
+    /// this round may read.
+    fn shared_blocks(&self) -> impl Iterator<Item = &'a PreparedEntry> + 'a {
+        let delivered: &'a PreparedInputs = self.delivered;
+        let staged: &'a PreparedInputs = self.staged;
         let generation = self.scene_generation;
-        self.delivered.blocks.iter().chain(
-            self.staged.blocks.iter().filter(move |block| block.generation == generation),
+        delivered.blocks.iter().chain(
+            staged.blocks.iter().filter(move |entry| entry.block.generation == generation),
         )
     }
 
@@ -1337,8 +1385,8 @@ fn assemble_with<R>(
                 match feed.kind {
                     Kind::Frames => {
                         let is_view_feed = feed.id == view_feed_id;
-                        let shared_block = prepared.get_shared(feed.id);
-                        match shared_block.as_ref().map(|block| &block.sample) {
+                        let shared_entry = prepared.get_shared(feed.id);
+                        match shared_entry.map(|entry| &entry.block.sample) {
                             Some(PreparedSample::Images(images)) if !images.is_empty() => {
                                 // `input.blocks[*].max_age_ms` applies to every
                                 // image/video frame feed, not only to trusted staged
@@ -1386,14 +1434,18 @@ fn assemble_with<R>(
                                 observation = true;
                                 let urls =
                                     (0..images.len()).map(|index| {
-                                        let source = shared_block.as_ref().expect("matched image block");
+                                        let entry = shared_entry.expect("matched image block");
+                                        let source = &entry.block;
+                                        // Precomputed from the real PreparedImage URL at install;
+                                        // never from the shared-dispatch placeholder token below.
+                                        let evidence_key = entry.key(index).expect("prepared image block has one evidence key per image");
                                         if shared_images {
                                             // The prompt builder moves each String unchanged.
                                             // Reserve a distinct live allocation, without copying
                                             // any image bytes. Never match a placeholder by value.
                                             let token = String::with_capacity(1);
                                             resolved_origins.insert(token.as_ptr() as usize, ImageOrigin {
-                                                source: Arc::clone(source), image_index: index, detail,
+                                                source: Arc::clone(source), image_index: index, detail, evidence_key,
                                             });
                                             token
                                         } else {
@@ -1403,7 +1455,7 @@ fn assemble_with<R>(
                                             let url = images[index].url.clone();
                                             if !url.is_empty() {
                                                 resolved_origins.insert(url.as_ptr() as usize, ImageOrigin {
-                                                    source: Arc::clone(source), image_index: index, detail,
+                                                    source: Arc::clone(source), image_index: index, detail, evidence_key,
                                                 });
                                             }
                                             url
@@ -1806,13 +1858,13 @@ fn evidence_bounds(
             let bound = config.and_then(|config| frame_evidence_max_age_us(config, round, origin.source.feed));
             let deadline_us = bound.map(|age| captured_us.saturating_add(age));
             observe_at(*captured_us, deadline_us);
-            // In the shared-dispatch path `url` is a temporary placeholder
-            // token until the transport copy is materialized. The stable
-            // identity is the source PreparedImage's actual data/provider URL,
-            // which is also what commit_suffix writes into history.
-            let actual_url = <ImageOrigin as AsRef<str>>::as_ref(origin);
+            // The key was precomputed once at PreparedInputs install from the
+            // source PreparedImage's real data/provider URL (which is also what
+            // commit_suffix writes into history) and copied into this origin.
+            // In the shared-dispatch path `url` is only a temporary placeholder
+            // token; that placeholder is never hashed for evidence.
             used_images.push(UsedImageEvidence {
-                key: image_evidence_key(actual_url),
+                key: origin.evidence_key,
                 captured_us: *captured_us,
                 deadline_us,
             });
@@ -2088,6 +2140,9 @@ struct ImageOrigin {
     source: Arc<PreparedBlock>,
     image_index: usize,
     detail: Option<Detail>,
+    /// Precomputed from `source`'s real image URL at PreparedInputs install,
+    /// copied by value into this origin (never from a shared placeholder).
+    evidence_key: ImageEvidenceKey,
 }
 
 fn feed_image_part(url: String, detail: Option<Detail>) -> Value {
@@ -2163,11 +2218,12 @@ impl SuffixPart {
 fn suffix_parts(item: &mut Value, prepared: &RoundInputs<'_>, resolved_origins: &mut HashMap<usize, ImageOrigin>) -> Vec<SuffixPart> {
     // Each known image also carries a cheap Arc snapshot of its immutable
     // prepared block. Matching is by URL/nth occurrence exactly as before.
-    let mut known: Vec<(&PreparedImage, Arc<PreparedBlock>, usize)> = Vec::new();
-    for block in prepared.shared_blocks() {
-        if let PreparedSample::Images(images) = &block.sample {
+    let mut known: Vec<(&PreparedImage, Arc<PreparedBlock>, usize, ImageEvidenceKey)> = Vec::new();
+    for entry in prepared.shared_blocks() {
+        if let PreparedSample::Images(images) = &entry.block.sample {
             for (index, image) in images.iter().enumerate() {
-                known.push((image, Arc::clone(block), index));
+                let evidence_key = entry.key(index).expect("installed prepared image has an evidence key");
+                known.push((image, Arc::clone(&entry.block), index, evidence_key));
             }
         }
     }
@@ -2203,12 +2259,12 @@ fn suffix_parts(item: &mut Value, prepared: &RoundInputs<'_>, resolved_origins: 
                 let found = if let Some(values) = ptr_origin {
                     Some(values)
                 } else {
-                    let index = if known.last().is_some_and(|(image, _, _)| image.url == url) {
+                    let index = if known.last().is_some_and(|(image, _, _, _)| image.url == url) {
                         Some(known.len() - 1)
                     } else {
-                        known.iter().rposition(|(image, _, _)| image.url == url)
+                        known.iter().rposition(|(image, _, _, _)| image.url == url)
                     };
-                    index.map(|i| { let (image, source, image_index) = known.remove(i); (image.width, image.height, image.pinned, image.captured_us, image.annotations.clone(), ImageOrigin { source, image_index, detail: None }) })
+                    index.map(|i| { let (image, source, image_index, evidence_key) = known.remove(i); (image.width, image.height, image.pinned, image.captured_us, image.annotations.clone(), ImageOrigin { source, image_index, detail: None, evidence_key }) })
                 };
                 let (width, height, pinned, captured_us, annotations, origin) = match found {
                     Some((w, h, p, c, a, o)) => (w, h, p, c, a, Some(o)),
@@ -2716,9 +2772,11 @@ mod tests {
         let mut parts = Vec::new();
         if let Some(text) = text { parts.push(SuffixPart::Text { text: text.to_owned(), pinned: false }); }
         for &index in indexes {
+            let PreparedSample::Images(images) = &source.sample else { unreachable!("phase12 test suffix uses images") };
+            let evidence_key = image_evidence_key(&images[index].url);
             parts.push(SuffixPart::Image {
                 url: format!("token-{index}"),
-                origin: Some(ImageOrigin { source: Arc::clone(source), image_index: index, detail }),
+                origin: Some(ImageOrigin { source: Arc::clone(source), image_index: index, detail, evidence_key }),
                 width: 1, height: 1, pinned: false, captured_us: 1, annotations: Vec::new(), ephemeral: false,
             });
         }
@@ -2774,7 +2832,7 @@ mod tests {
             prepared_us: 1,
             generation: 1,
         });
-        let origin = ImageOrigin { source: Arc::clone(&block), image_index: 0, detail: None };
+        let origin = ImageOrigin { source: Arc::clone(&block), image_index: 0, detail: None, evidence_key: image_evidence_key("data:same-url") };
         let token: OriginToken = origin.prepared_origin();
         let same_origin_token = origin.prepared_origin();
         assert!(token.same(&same_origin_token), "same immutable prepared block + index certifies identity");
@@ -2785,7 +2843,7 @@ mod tests {
             prepared_us: 1,
             generation: 1,
         });
-        let other_origin = ImageOrigin { source: Arc::clone(&other), image_index: 0, detail: None };
+        let other_origin = ImageOrigin { source: Arc::clone(&other), image_index: 0, detail: None, evidence_key: image_evidence_key("data:same-url") };
         let other_token = other_origin.prepared_origin();
         assert!(!token.same(&other_token), "equal URL from a distinct prepared block is never the same origin");
 
@@ -2840,5 +2898,170 @@ mod tests {
         let body=crate::inference::Profile::default().request(stored.clone(),Vec::new());
         assert!(body["input"][0]["content"][0].get("pinned").is_none(),"provider copy strips host-only pinned metadata");
         assert_eq!(stored[0]["content"][0]["pinned"],json!(true),"source/history value still carries pinned identity");
+    }
+
+    #[test]
+    fn evidence_precompute_keys_match_direct_real_url_hash_for_unicode_control_quoted_and_long_urls() {
+        let long = format!("data:image/jpeg;base64,{}", "AbCdEfGh0123456789+/".repeat(30_000));
+        let urls: Vec<String> = vec![
+            "data:image/jpeg;base64,AA==".to_owned(),
+            "data:image/png;base64,é控制\n\t\"\\".to_owned(),
+            "provider://图像/\"quoted\"?x=1&y=\u{0}\u{1f}".to_owned(),
+            "a".repeat(600),
+            "data:image/jpeg;base64,AAAA".to_owned(),
+            "data:image/jpeg;base64,AAAB".to_owned(),
+            long,
+        ];
+        let images = urls.iter().map(|url| PreparedImage {
+            url: url.clone(), width: 8, height: 8, pinned: false, captured_us: 11, annotations: Vec::new(),
+        }).collect();
+        let mut ready = PreparedInputs::new();
+        ready.install(PreparedBlock { feed: 7, sample: PreparedSample::Images(images), prepared_us: 5, generation: 1 });
+        let empty = PreparedInputs::new();
+        let view = RoundInputs::new(&ready, &empty, 1);
+        let entry = view.get_shared(7).expect("installed prepared entry");
+        assert_eq!(entry.evidence.len(), urls.len());
+        for (index, url) in urls.iter().enumerate() {
+            let expected = image_evidence_key(url);
+            let actual = entry.key(index).expect("one precomputed key per real image");
+            assert_eq!((actual.hash, actual.len), (expected.hash, expected.len), "precomputed key differs bitwise at index {index}");
+            assert_eq!(actual, expected);
+            assert_eq!(actual.len, url.len());
+        }
+        // The shared-dispatch placeholder is an empty token; it is never the key source.
+        let placeholder = String::with_capacity(1);
+        assert_eq!(placeholder, "");
+        assert_ne!(entry.key(0).expect("key"), image_evidence_key(&placeholder));
+        assert_ne!(entry.key(0).expect("key"), image_evidence_key("token"));
+        let PreparedSample::Images(source_images) = &entry.block.sample else { unreachable!() };
+        assert_eq!(source_images[1].url, urls[1], "the sidecar must keep the real URL bytes");
+    }
+
+    #[test]
+    fn evidence_precompute_sidecar_is_shared_across_handle_stores_and_equal_for_new_same_bytes_blocks() {
+        let make_entry = |url: &str| PreparedEntry::new(PreparedBlock {
+            feed: 3,
+            sample: PreparedSample::Images(vec![PreparedImage {
+                url: url.to_owned(), width: 8, height: 8, pinned: false, captured_us: 1, annotations: Vec::new(),
+            }]),
+            prepared_us: 1,
+            generation: 1,
+        });
+        let first = make_entry("data:same-bytes");
+        let second = make_entry("data:same-bytes");
+        assert!(!Arc::ptr_eq(&first.block, &second.block), "new blocks are distinct immutable origins");
+        assert!(!Arc::ptr_eq(&first.evidence, &second.evidence));
+        assert_eq!(first.evidence.as_ref(), second.evidence.as_ref(), "same bytes + same hash function give equal keys");
+        assert_eq!(first.key(0), Some(image_evidence_key("data:same-bytes")));
+        let mut handle_a = PreparedInputs::new();
+        let mut handle_b = PreparedInputs::new();
+        handle_a.install_prepared(&first);
+        handle_b.install_prepared(&first);
+        let empty = PreparedInputs::new();
+        let from_a = RoundInputs::new(&handle_a, &empty, 1).get_shared(3).expect("handle a entry");
+        let from_b = RoundInputs::new(&handle_b, &empty, 1).get_shared(3).expect("handle b entry");
+        assert!(Arc::ptr_eq(&from_a.block, &from_b.block), "both handles share the immutable block Arc");
+        assert!(Arc::ptr_eq(&from_a.evidence, &from_b.evidence), "both handles share one precomputed sidecar Arc");
+        assert_eq!(from_a.key(0), from_b.key(0));
+        let mut public_install = PreparedInputs::new();
+        public_install.install(PreparedBlock {
+            feed: 3,
+            sample: PreparedSample::Images(vec![PreparedImage {
+                url: "data:same-bytes".to_owned(), width: 8, height: 8, pinned: false, captured_us: 1, annotations: Vec::new(),
+            }]),
+            prepared_us: 1,
+            generation: 1,
+        });
+        let from_public = RoundInputs::new(&public_install, &empty, 1).get_shared(3).expect("public install entry");
+        assert_eq!(from_public.key(0), from_a.key(0));
+        assert!(!Arc::ptr_eq(&from_public.evidence, &from_a.evidence), "a separately installed block has its own sidecar");
+    }
+
+    #[test]
+    fn evidence_precompute_inputs_replace_drop_before_clear_and_inflight_origins_keep_their_keys() {
+        let make_block = |feed: u32, generation: u64, url: &str| PreparedBlock {
+            feed,
+            sample: PreparedSample::Images(vec![PreparedImage {
+                url: url.to_owned(), width: 1, height: 1, pinned: false, captured_us: 1, annotations: Vec::new(),
+            }]),
+            prepared_us: 1,
+            generation,
+        };
+        let mut inputs = PreparedInputs::new();
+        inputs.install(make_block(1, 1, "data:old-a"));
+        inputs.install(make_block(2, 2, "data:live-b"));
+        let empty = PreparedInputs::new();
+        let old_origin = {
+            let entry = RoundInputs::new(&inputs, &empty, 1).get_shared(1).expect("old entry");
+            ImageOrigin {
+                source: Arc::clone(&entry.block), image_index: 0, detail: None,
+                evidence_key: entry.key(0).expect("old evidence key"),
+            }
+        };
+        let old_weak = Arc::downgrade(&old_origin.source);
+        assert_eq!(old_origin.evidence_key, image_evidence_key("data:old-a"));
+        inputs.install(make_block(1, 3, "data:new-a"));
+        let new_origin = {
+            let entry = RoundInputs::new(&inputs, &empty, 1).get_shared(1).expect("new entry");
+            assert_eq!(entry.key(0), Some(image_evidence_key("data:new-a")));
+            ImageOrigin {
+                source: Arc::clone(&entry.block), image_index: 0, detail: None,
+                evidence_key: entry.key(0).expect("new evidence key"),
+            }
+        };
+        assert!(old_weak.upgrade().is_some(), "an in-flight origin keeps its immutable block alive after replacement");
+        assert_eq!(old_origin.as_ref(), "data:old-a");
+        assert_eq!(old_origin.evidence_key, image_evidence_key("data:old-a"));
+        assert_eq!(inputs.drop_before(3), 1);
+        assert!(inputs.get(2).is_none(), "drop_before releases the older generation entry");
+        assert!(inputs.get(1).is_some());
+        inputs.clear();
+        assert!(inputs.is_empty());
+        assert_eq!(new_origin.as_ref(), "data:new-a");
+        assert_eq!(new_origin.evidence_key, image_evidence_key("data:new-a"));
+        assert_eq!(Arc::strong_count(&new_origin.source), 1, "clear drops the store's Arc, the in-flight origin keeps one");
+        drop(new_origin);
+        drop(old_origin);
+        assert!(old_weak.upgrade().is_none(), "the replaced block is released once no in-flight origin holds it");
+    }
+
+    #[test]
+    fn evidence_precompute_budget_keeps_keys_aligned_with_final_image_indices() {
+        let urls = ["data:A", "data:B", "data:C"];
+        let images = urls.iter().map(|url| PreparedImage {
+            url: (*url).to_owned(), width: 1, height: 1, pinned: false, captured_us: 1, annotations: Vec::new(),
+        }).collect();
+        let mut ready = PreparedInputs::new();
+        ready.install(PreparedBlock { feed: 1, sample: PreparedSample::Images(images), prepared_us: 1, generation: 1 });
+        let empty = PreparedInputs::new();
+        let view = RoundInputs::new(&ready, &empty, 1);
+        let message = prompt::user_message(vec![
+            prompt::image_part(urls[0].to_owned()),
+            prompt::image_part(urls[1].to_owned()),
+            prompt::image_part(urls[2].to_owned()),
+        ]);
+        let mut body = Profile::default().request(Value::Array(vec![message]), vec![]);
+        let mut parts = suffix_parts(&mut body["input"][0], &view, &mut HashMap::new());
+        assert_eq!(parts.len(), 3);
+        for (index, part) in parts.iter().enumerate() {
+            let SuffixPart::Image { origin: Some(origin), .. } = part else { panic!("image origin missing") };
+            assert_eq!(origin.image_index, index);
+            assert_eq!(origin.evidence_key, image_evidence_key(urls[index]));
+            assert_eq!(origin.as_ref(), urls[index]);
+        }
+        let mut config = TriggerConfig::default();
+        config.capture.budget.max_bytes = Some(12); // exactly two 6-byte image URLs
+        let mut degradations = Vec::new();
+        apply_image_budget(&mut parts, &config, &Default::default(), &ModelLimits::deepseek(), &mut degradations);
+        assert_eq!(parts.len(), 2, "the oldest unpinned image is budget-dropped");
+        let remaining: Vec<_> = parts.iter().filter_map(|part| match part {
+            SuffixPart::Image { origin: Some(origin), .. } => Some((origin.image_index, origin.as_ref().to_owned(), origin.evidence_key)),
+            _ => None,
+        }).collect();
+        assert_eq!(remaining.iter().map(|(index, _, _)| *index).collect::<Vec<_>>(), vec![1, 2]);
+        for (_, url, key) in &remaining {
+            assert_eq!(*key, image_evidence_key(url), "surviving suffix origin key must match its final sample URL");
+        }
+        assert!(!remaining.iter().any(|(_, _, key)| *key == image_evidence_key(urls[0])), "the dropped image's key is no longer present");
     }
 }

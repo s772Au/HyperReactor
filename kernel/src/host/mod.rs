@@ -1892,10 +1892,16 @@ impl Host {
 
     pub fn stage_for_live(&mut self, block: assembly::PreparedBlock) -> usize {
         let handles = self.live_handles();
+        if handles.is_empty() {
+            return 0;
+        }
+        // One real-URL key precomputation for this immutable block; every live
+        // handle gets a clone of the same block/sidecar Arcs, never a rehash.
+        let prepared = assembly::PreparedEntry::new(block);
         let mut staged = 0usize;
         for handle in handles {
             if let Some(inputs) = self.staged_for_mut(handle) {
-                inputs.install(block.clone());
+                inputs.install_prepared(&prepared);
                 staged += 1;
             }
         }
@@ -7551,5 +7557,57 @@ mod evidence_key_tests {
         let live = image_evidence_key(&urls[0]);
         assert_eq!(live, image_evidence_key(&urls[0]));
         assert_ne!(live, image_evidence_key(&urls[1]));
+    }
+}
+
+
+#[cfg(test)]
+mod evidence_precompute_tests {
+    use super::*;
+    use crate::contract::config::Protocol;
+    use crate::host::testing::RecordingDevice;
+    use crate::host::testing::perf::model_trigger;
+    use crate::transport::testing::ScriptedTransport;
+
+    fn staged_image_block(feed: u32, generation: u64, url: &str) -> assembly::PreparedBlock {
+        assembly::PreparedBlock {
+            feed,
+            sample: assembly::PreparedSample::Images(vec![assembly::PreparedImage {
+                url: url.to_owned(), width: 8, height: 8, pinned: false, captured_us: 1_000_000, annotations: Vec::new(),
+            }]),
+            prepared_us: 1_000_000,
+            generation,
+        }
+    }
+
+    #[test]
+    fn evidence_precompute_stage_for_live_keys_one_block_once_and_shares_the_sidecar_across_live_handles() {
+        let mut deps = HostDeps::new(Arc::new(RecordingDevice::default()));
+        deps.model = Some(Arc::new(ScriptedTransport::new(Vec::new())));
+        deps.clock = Arc::new(ManualClock::new(1_000_000));
+        let mut host = Host::new(HostConfig::default(), deps);
+        let trigger = |channel: &str, text: &str| Arc::new(model_trigger(None, channel, Protocol::Functions, "precompute-model", Vec::new(), 1, text));
+        let a = host.register(0, Ring::Reactor, crate::Rights::ALL, trigger("precompute-a", "first"), 1_000_000).expect("register first live trigger");
+        let b = host.register(1, Ring::Reactor, crate::Rights::ALL, trigger("precompute-b", "second"), 1_000_000).expect("register second live trigger");
+        let url = "data:image/jpeg;base64,PRECOMPUTE-ONCE";
+        let feed = assembly::capture_feed_key(0);
+        let generation = host.scene().generation;
+        let live = host.live_handles();
+        assert!(live.contains(&a) && live.contains(&b), "both registered handles are live");
+        let live_count = live.len();
+        assert!(live_count >= 2);
+        assert_eq!(host.stage_for_live(staged_image_block(feed, generation, url)), live_count, "every live handle staged the block");
+        let keys_a = host.staged_for_mut(a).expect("handle a is live").evidence_keys_for_test(feed).expect("handle a sidecar");
+        let keys_b = host.staged_for_mut(b).expect("handle b is live").evidence_keys_for_test(feed).expect("handle b sidecar");
+        assert!(Arc::ptr_eq(&keys_a, &keys_b), "both live handles share the one precomputed sidecar Arc");
+        assert_eq!(keys_a.as_ref(), &[image_evidence_key(url)][..]);
+        assert_eq!(keys_a[0], image_evidence_key(url));
+        // A later stage_for_live for the same handles replaces both scopes with one newly keyed Arc.
+        assert_eq!(host.stage_for_live(staged_image_block(feed, generation, url)), live_count);
+        let keys_a2 = host.staged_for_mut(a).expect("handle a is live").evidence_keys_for_test(feed).expect("handle a sidecar");
+        let keys_b2 = host.staged_for_mut(b).expect("handle b is live").evidence_keys_for_test(feed).expect("handle b sidecar");
+        assert!(Arc::ptr_eq(&keys_a2, &keys_b2));
+        assert!(!Arc::ptr_eq(&keys_a, &keys_a2), "re-staging installs a new immutable sidecar");
+        assert_eq!(keys_a2.as_ref(), &[image_evidence_key(url)][..]);
     }
 }

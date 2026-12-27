@@ -6932,3 +6932,22 @@ fn ttfa_shared_dispatch_history_evidence_uses_the_actual_materialized_url() {
         cancel_all_manual_rounds(&mut fixture);
     }
 }
+
+#[test]
+fn evidence_precompute_follow_true_history_still_resolves_through_the_host_hash_lookup() {
+    let (mut fixture, transport) = ttfa_history_fixture();
+    let t0 = fixture.now + 100_000;
+    let mut config = ttfa_history_config(None);
+    config.context.follow = true;
+    let handle = fixture.register(0, Ring::Reactor, config);
+    ttfa_history_round_one(&mut fixture, &transport, handle, t0);
+    // Round 2 has no fresh suffix image: the committed history image alone must resolve
+    // through Host::image_evidence(url) (the unchanged old hash path), not a fresh sidecar.
+    fixture.host.staged_for_mut(handle).expect("live trigger").clear();
+    let (line, rejected) = ttfa_history_round_two(&mut fixture, &transport, handle, t0 + 100_000, None);
+    assert_eq!(line.data["evidence_us"], json!(t0));
+    assert_eq!(line.data["evidence_deadline_us"], json!(t0 + 300_000));
+    assert_eq!(line.data["stale_actions"], json!(0));
+    assert!(rejected.is_empty(), "{rejected:?}");
+    cancel_all_manual_rounds(&mut fixture);
+}
