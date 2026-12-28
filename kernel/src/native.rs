@@ -73,16 +73,59 @@ fn toolchain(language: Language) -> (&'static str, &'static [&'static str]) {
     }
 }
 
+/// Ordinary Win32 form of a path that `fs::canonicalize` returned in Windows'
+/// extended-length form. Compiler children and the GNU tools they invoke
+/// receive this form instead of `\\?\...`; only a canonical drive path
+/// (`\\?\C:\...`) or UNC path (`\\?\UNC\server\share\...`) is converted.
+/// Other verbatim forms (device or volume paths) and every non-verbatim path
+/// are returned unchanged.
+fn plain_win32_path(path: &Path) -> PathBuf {
+    #[cfg(windows)]
+    {
+        let Some(text) = path.to_str() else {
+            return path.to_path_buf();
+        };
+        let Some(rest) = text.strip_prefix(r"\\?\") else {
+            return path.to_path_buf();
+        };
+        if let Some(unc) = rest.strip_prefix(r"UNC\") {
+            let Some((server, tail)) = unc.split_once('\\') else {
+                return path.to_path_buf();
+            };
+            if server.is_empty() || tail.is_empty() || tail.starts_with('\\') {
+                return path.to_path_buf();
+            }
+            return PathBuf::from(format!(r"\\{unc}"));
+        }
+        let bytes = rest.as_bytes();
+        if bytes.len() >= 3
+            && bytes[0].is_ascii_alphabetic()
+            && bytes[1] == b':'
+            && bytes[2] == b'\\'
+        {
+            return PathBuf::from(rest);
+        }
+        path.to_path_buf()
+    }
+    #[cfg(not(windows))]
+    {
+        path.to_path_buf()
+    }
+}
+
 fn command(language: Language, source: &Path, output: &Path, temp: &Path) -> Command {
     let (program, args) = toolchain(language);
+    let source = plain_win32_path(source);
+    let output = plain_win32_path(output);
+    let temp = plain_win32_path(temp);
     let mut cmd = Command::new(program);
     cmd.args(args)
-        .env("TEMP", temp)
-        .env("TMP", temp)
-        .env("TMPDIR", temp)
-        .arg(source)
+        .env("TEMP", &temp)
+        .env("TMP", &temp)
+        .env("TMPDIR", &temp)
+        .arg(&source)
         .arg("-o")
-        .arg(output);
+        .arg(&output);
     cmd
 }
 
@@ -451,7 +494,7 @@ fn supervise(
 
 #[cfg(windows)]
 mod win {
-    use super::{CompileError, Language, toolchain};
+    use super::{CompileError, Language, plain_win32_path, toolchain};
     use crate::isolation::{Attributes, Job};
     use std::{
         ffi::OsStr,
@@ -491,6 +534,12 @@ mod win {
 
     fn wide_path(path: &Path) -> Vec<u16> {
         path.as_os_str().encode_wide().chain([0]).collect()
+    }
+
+    /// A UTF-16 path for a child-process parameter, without the extended-length
+    /// prefix `canonicalize` adds on Windows.
+    fn plain_wide_path(path: &Path) -> Vec<u16> {
+        wide_path(&plain_win32_path(path))
     }
 
     /// A restricted host may inherit the required label without permission
@@ -616,6 +665,7 @@ mod win {
     /// The parent's environment with the temporary directories moved into
     /// the staging directory, as a UTF-16 environment block.
     fn environment(temp: &Path) -> Vec<u16> {
+        let temp = plain_win32_path(temp);
         let mut block = Vec::new();
         for (key, value) in std::env::vars_os() {
             let Some(key) = key.to_str() else {
@@ -648,6 +698,7 @@ mod win {
     /// path, the system directories and the staging directory as temporary
     /// space. Nothing else from the host environment is passed on.
     fn isolated_environment(temp: &Path) -> Vec<u16> {
+        let temp = plain_win32_path(temp);
         const KEEP: [&str; 13] = [
             "SystemRoot",
             "windir",
@@ -688,7 +739,10 @@ mod win {
 
     /// The full command line: program, fixed arguments, source and `-o output`.
     fn command_line(program: &OsStr, args: &[&str], source: &Path, output: &Path) -> Vec<u16> {
-        let mut line = quote(program);
+        let program = plain_win32_path(Path::new(program));
+        let source = plain_win32_path(source);
+        let output = plain_win32_path(output);
+        let mut line = quote(program.as_os_str());
         line.push(b' ' as u16);
         for arg in args {
             line.extend(quote(OsStr::new(arg)));
@@ -859,8 +913,8 @@ mod win {
                 },
             };
             let mut pi = PROCESS_INFORMATION::default();
-            let application = application.map(wide_path);
-            let cwd = cwd.map(wide_path);
+            let application = application.map(plain_wide_path);
+            let cwd = cwd.map(plain_wide_path);
             let app = application.as_ref().map_or(null(), |p| p.as_ptr());
             let dir = cwd.as_ref().map_or(null(), |p| p.as_ptr());
             let flags = EXTENDED_STARTUPINFO_PRESENT
@@ -925,6 +979,78 @@ mod win {
             }
             let mut code = 0;
             (GetExitCodeProcess(process.as_raw_handle(), &mut code) != 0).then_some(code)
+        }
+    }
+
+    #[cfg(test)]
+    mod boundary_tests {
+        use super::{command_line, environment, isolated_environment, plain_wide_path};
+        use std::{ffi::OsStr, path::Path};
+
+        fn text(line: &[u16]) -> String {
+            let end = line.iter().position(|c| *c == 0).unwrap_or(line.len());
+            String::from_utf16_lossy(&line[..end])
+        }
+
+        fn entries(block: &[u16]) -> Vec<(String, String)> {
+            let mut out = Vec::new();
+            let mut start = 0;
+            while let Some(end) = block[start..].iter().position(|c| *c == 0) {
+                if end == 0 {
+                    break;
+                }
+                let entry = String::from_utf16_lossy(&block[start..start + end]);
+                if let Some((key, value)) = entry.split_once('=') {
+                    out.push((key.to_owned(), value.to_owned()));
+                }
+                start += end + 1;
+            }
+            out
+        }
+
+        #[test]
+        fn compiler_command_line_uses_plain_program_source_and_output() {
+            let staging = Path::new(r"\\?\C:\Users\runner\AppData\Local\Temp\hrt-pin-1\tmp-10000");
+            let line = command_line(
+                OsStr::new(r"\\?\C:\Tools\rustc.exe"),
+                &["--edition=2024"],
+                &staging.join("main.rs"),
+                &staging.join("worker.exe"),
+            );
+            assert_eq!(
+                text(&line),
+                r"C:\Tools\rustc.exe --edition=2024 C:\Users\runner\AppData\Local\Temp\hrt-pin-1\tmp-10000\main.rs -o C:\Users\runner\AppData\Local\Temp\hrt-pin-1\tmp-10000\worker.exe"
+            );
+        }
+
+        #[test]
+        fn child_process_application_and_cwd_parameters_are_plain() {
+            let encoded = plain_wide_path(Path::new(r"\\?\C:\Program Files\rustc.exe"));
+            assert_eq!(
+                String::from_utf16(&encoded[..encoded.len() - 1]).unwrap(),
+                r"C:\Program Files\rustc.exe"
+            );
+        }
+
+        #[test]
+        fn compiler_environment_temp_variables_use_the_plain_staging_path() {
+            let staging = Path::new(r"\\?\C:\Users\runner\AppData\Local\Temp\hrt-pin-1\tmp-10000");
+            let plain = r"C:\Users\runner\AppData\Local\Temp\hrt-pin-1\tmp-10000";
+            for block in [environment(staging), isolated_environment(staging)] {
+                let env = entries(&block);
+                for name in ["TEMP", "TMP", "TMPDIR"] {
+                    let value = env
+                        .iter()
+                        .find(|(key, _)| key.as_str() == name)
+                        .map(|(_, value)| value.as_str());
+                    assert_eq!(value, Some(plain), "{name}");
+                }
+                for (key, value) in &env {
+                    if ["TEMP", "TMP", "TMPDIR"].contains(&key.as_str()) {
+                        assert!(!value.contains(r"\\?\"), "{key}={value}");
+                    }
+                }
+            }
         }
     }
 }
@@ -1214,5 +1340,119 @@ mod low_label_tests {
         assert_eq!(labels(&base), base_before, "compile_confined changed parent label");
         assert_eq!(std::fs::read(&marker).unwrap(), b"caller-owned");
         let _ = std::fs::remove_dir_all(&base);
+    }
+}
+
+#[cfg(all(test, windows))]
+mod compiler_path_tests {
+    use super::{Language, command, plain_win32_path};
+    use std::path::{Path, PathBuf};
+
+    fn plain(text: &str) -> PathBuf {
+        plain_win32_path(Path::new(text))
+    }
+
+    #[test]
+    fn canonical_drive_paths_lose_only_the_extended_prefix() {
+        assert_eq!(
+            plain(r"\\?\C:\Users\runner\AppData\Local\Temp\hrt-pin-1\tmp-10000\main.rs"),
+            PathBuf::from(r"C:\Users\runner\AppData\Local\Temp\hrt-pin-1\tmp-10000\main.rs")
+        );
+        assert_eq!(
+            plain(r"\\?\c:\build\worker.exe"),
+            PathBuf::from(r"c:\build\worker.exe")
+        );
+        assert_eq!(plain(r"\\?\C:\"), PathBuf::from(r"C:\"));
+        assert_eq!(
+            plain(r"\\?\C:\Users\测试\main.rs"),
+            PathBuf::from(r"C:\Users\测试\main.rs")
+        );
+    }
+
+    #[test]
+    fn canonical_unc_paths_keep_server_and_share() {
+        assert_eq!(
+            plain(r"\\?\UNC\server\share\dir\main.rs"),
+            PathBuf::from(r"\\server\share\dir\main.rs")
+        );
+        assert_eq!(
+            plain(r"\\?\UNC\server\share"),
+            PathBuf::from(r"\\server\share")
+        );
+        assert_eq!(
+            plain(r"\\?\UNC\server\share\"),
+            PathBuf::from(r"\\server\share\")
+        );
+    }
+
+    #[test]
+    fn non_verbatim_and_other_extended_forms_are_unchanged() {
+        for text in [
+            r"C:\Users\runner\main.rs",
+            r"\\server\share\main.rs",
+            r"\\.\C:\projection\main.rs",
+            r"\\?\Volume{00000000-0000-0000-0000-000000000000}\main.rs",
+            r"\\?\GLOBALROOT\Device\HarddiskVolume1\main.rs",
+            r"relative\main.rs",
+            r"\rooted\main.rs",
+            "",
+        ] {
+            assert_eq!(plain(text), PathBuf::from(text), "{text:?} changed");
+        }
+    }
+
+    #[test]
+    fn ambiguous_or_incomplete_extended_forms_are_unchanged() {
+        for text in [
+            r"\\?\C:",
+            r"\\?\C:relative\main.rs",
+            r"\\?\C:/relative/main.rs",
+            r"\\?\1:\main.rs",
+            r"\\?\CC:\main.rs",
+            r"\\?\",
+            r"\\?\unc\server\share\main.rs",
+            r"\\?\UNC\",
+            r"\\?\UNC\server",
+            r"\\?\UNC\server\",
+            r"\\?\UNC\server\\main.rs",
+            r"\\?\UNC\\share\main.rs",
+            r"//?/C:/main.rs",
+        ] {
+            assert_eq!(plain(text), PathBuf::from(text), "{text:?} changed");
+        }
+    }
+
+    #[test]
+    fn async_compile_command_uses_plain_source_output_and_temp() {
+        let staging = r"\\?\C:\Users\runner\AppData\Local\Temp\hrt-pin-1\tmp-10000";
+        let plain_staging = r"C:\Users\runner\AppData\Local\Temp\hrt-pin-1\tmp-10000";
+        let source = Path::new(staging).join("main.rs");
+        let output = Path::new(staging).join("worker.exe");
+        let cmd = command(Language::Rust, &source, &output, Path::new(staging));
+        let args: Vec<String> = cmd
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        let expected_source = format!(r"{plain_staging}\main.rs");
+        let expected_output = format!(r"{plain_staging}\worker.exe");
+        assert!(args.iter().any(|arg| arg == &expected_source), "{args:?}");
+        assert!(args.iter().any(|arg| arg == &expected_output), "{args:?}");
+        assert!(args.iter().all(|arg| !arg.contains(r"\\?\")), "{args:?}");
+        let env: Vec<(String, String)> = cmd
+            .get_envs()
+            .filter_map(|(key, value)| {
+                Some((
+                    key.to_string_lossy().into_owned(),
+                    value?.to_string_lossy().into_owned(),
+                ))
+            })
+            .collect();
+        for name in ["TEMP", "TMP", "TMPDIR"] {
+            let value = env
+                .iter()
+                .find(|(key, _)| key.as_str() == name)
+                .map(|(_, value)| value.as_str());
+            assert_eq!(value, Some(plain_staging), "{name}");
+        }
     }
 }
