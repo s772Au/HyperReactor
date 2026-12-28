@@ -20,13 +20,13 @@
 ## 1. 线程模型与不变量
 
 - **单一写入者。** `Host` 独占 `Harness`（内含 `Kernel`）。只有宿主线程调用内核；适配器、程序、传输层都不碰内核。
-- **时间注入。** `Host::step(now)` 的 `now` 由调用方给出（ARCHITECTURE I5）。宿主线程不 sleep、不做阻塞 I/O、不等模型或设备；`Host::run` 只在 `StopHandle` 上等待，它由 `kernel/src/wait.rs` 的 `DeadlineWait` 实现（Windows 上是高分辨率可等待定时器，其它平台是条件变量，见 `docs/WAIT.md`）。P09-9B 在 `Host::run` 层为临近的真实期限加了一个有界混合等待（见下文）：`DeadlineWait` 原语本身仍完全阻塞，不自旋；`run` 先阻塞到绝对期限前最多 4ms，再用 `spin_loop` 覆盖最后窗口并每次检查 wake/stop 代号，以吸收 Windows 高分辨率定时器的调度完成抖动（M1）。空闲 `None` 期限、长周期主体仍是阻塞等待；通知或 Stop 到达立即结束自旋并走上行 `step` 路径，不丢唤醒、不延迟停止。
+- **时间注入。** `Host::step(now)` 的 `now` 由调用方给出（ARCHITECTURE I5）。宿主线程不 sleep、不做阻塞 I/O、不等模型或设备；`Host::run` 只在 `StopHandle` 上等待，它由 `kernel/src/wait.rs` 的 `DeadlineWait` 实现（Windows 上是高分辨率可等待定时器，其它平台是条件变量，见 `docs/WAIT.md`）。P09-9B 在 `Host::run` 层为临近的真实期限加了一个有界混合等待（见下文）：`DeadlineWait` 原语本身仍完全阻塞，不自旋；`run` 先阻塞到绝对期限前最多 4ms，再用 `spin_loop` 覆盖最后窗口并每次检查 wake/stop 代号，以吸收 Windows 高分辨率定时器的调度完成抖动（M1）。空闲 `None` 期限、长周期主体仍是阻塞等待；通知或 Stop 到达立即结束自旋并走上行 `step` 路径，不丢唤醒、不延迟停止。视觉帧解码后的发布复核是 `step` 内新增的读取注入时钟之处（见下文 track 生产者）；连同既有流 drain，其余 step 工作仍使用入口 `now`，避免把解码前的入口时刻当作发布时刻。
 - **唤醒而不是轮询。** `next_wake_us` 只返回**仍在未来**的真实定时器（见第 2 节）；其余进展靠唤醒：设备回执由 `DevicePump` 线程（`hr-device-pump`，设备 I/O，不碰内核）排空并唤醒，程序消息由 `ProgramCtx` 唤醒，传输事件与面板请求调用 `Host::wake()`。唤醒用代号（generation）记录：`run()` 在**每一步之前**读取代号，`StopHandle::wait(timeout, seen)` 先比较代号再阻塞，所以落在 `step` 期间、取期限之后或进入等待之前的唤醒都会让下一次等待立即返回。
 - **不忙轮询。** 没有到期触发器、没有在途轮次、没有在途设备请求时，`step` 不向设备发任何请求（启动时的一次 `scene` 除外）。
 - **提交点复查。** 每个效果在真正提交前由设备桥同步复查权限、时效与最终验证（I6）；结果不缓存。
 - **不可回滚。** `uncertain` 的回执永不重放（I7）；紧停后不再发射新轮次。
 
-`HostDeps` 提供设备（`Arc<dyn adapter::Device>`）、模型传输（可选）、事件总线、程序注册表与时钟（只给 `run` 用）。`model: None` 时宿主不发起任何模型请求，纯程序 Trigger 照常运行。
+`HostDeps` 提供设备（`Arc<dyn adapter::Device>`）、模型传输（可选）、事件总线、程序注册表与时钟（供 `run`、流 drain 和解码后发布复核使用）。`model: None` 时宿主不发起任何模型请求，纯程序 Trigger 照常运行。
 
 **宿主拥有自己的唤醒句柄。** `Host::stop_handle()` 返回可克隆的 `StopHandle`；设备泵、程序线程、传输与面板都唤醒这同一个句柄。`Host::run()` 不接受外部句柄参数——传入外部句柄会让泵与宿主脱钩。调用方通过 `stop_handle().stop()` 停止循环、通过 `.wake()` 唤醒它。
 
@@ -354,7 +354,7 @@ let (round, reply) = host.signal_tool("any", &caller_turn, payload, now)?;
 
 **适配器视图生产者（track）。** `tools.vision.enabled=true` 时，`Host::pump_vision` 周期发 `capture`（`scale=css`, JPEG, CSS ROI = `tools.vision.roi` 或整视口；有界等待 `timeout_ms`），选择结果经 `Host::ingest_vision_capture` 用 `browser-host` 的 JPEG 解码成 BGRA，写入 `ToolState::view` 的帧池（`Host::vision_stats()` 记录采集/年龄/锁等待/拒绝原因）。随后在同一帧上：已绑定 tracker 调 `observe`；未绑定的 `tools.vision.tracks[]` 按精确 `label` 从最近候选快照取对象身份（namespace/object/generation）与中心，抽取 `icon_px` 方形图标补丁，`tracking::Tracker::start` 的身份源要求图标命中中心等于候选当前中心（换页或目标消失即不可见），成功则 `ToolState::bind_track(name, reference)`，使 `track` 工具以绑定身份测量中心提交点击。场景变化、签发 `track` Trigger 失去 VIEW/HID、断开或紧停会解除绑定并清空在途采集；`vision.requested / vision.frame / vision.track_bound / vision.track_lost / vision.rejected / vision.reset` 留痕。该生产者需要 `browser-host` 特性才能解码 JPEG；没有该特性时回包被拒绝 `decode_failed`，不会凭候选坐标伪造视图。
 
-宿主在解码和更换帧池前核对 `tools.vision.max_age_ms`。采样开始时间为零或晚于回执处理时间时，按本次请求的签发时间保守计龄。恰好达到上限仍可发布。超限回执记为 `vision.rejected`（`frame_expired`），附带原始票号和签发 Trigger 版本，不创建、替换或推进帧池。发布和取得该帧引用共用一次非阻塞加锁，后续发布不会改变这次交给跟踪器的帧。
+宿主在解码前以及解码后、更换帧池前核对 `tools.vision.max_age_ms`。采样开始时间为零或晚于回执处理时间时，按本次请求的签发时间保守计龄。解码后的复核按宿主注入时钟的当前读数（与本次回执处理时刻取较晚者）重新计龄，恰好达到上限仍可发布，超过上限则按发布时刻年龄拒绝；`vision.frame` 的 `age_us` 与 `Host::vision_stats().last_frame_age_us` 记的也是发布时刻年龄。超限回执记为 `vision.rejected`（`frame_expired`），附带原始票号和签发 Trigger 版本，不创建、替换或推进帧池。解码后、年龄判定前还会按同一发布时刻复核签发者是否仍有效、是否已急停或断开；失效以 `issuer_changed` 优先拒绝。发布和取得该帧引用共用一次非阻塞加锁，后续发布不会改变这次交给跟踪器的帧。
 
 r2 细节：capture 固定 `caret = initial`（不隐藏光标），Chrome 的截图路径因此不修改被观察 DOM，不会自行产生 mutation/revision；真实页面自身 DOM 变化仍由适配器的 `mutation` 事件推进 revision（不丢弃）。`Host::next_wake_us` 为 vision 刷新与 timeout 提供定时唤醒。同步 JPEG 解码在池锁之外运行，并在解码前限制压缩字节 ≤4 MiB、像素 ≤4,000,000（超限拒绝 `frame_too_large`）；`publish_view` 用 `try_lock`，池被读方占用时丢弃该帧（不阻塞宿主），帧拷贝范围由池尺寸限定。`ToolState::view(bounds)` 记录池的 CSS/viewport 边界；视口/DPR/ROI 变化导致 bounds 不同就重建新池（新 pool id、丢弃旧帧并解绑全部追踪引用），不会把新帧静默映射到旧矩形；错误尺寸的像素仍被 `publish_view` 拒绝。vision 的超时/reset 同样忘记桥票据并计 `abandoned`。
 

@@ -1089,6 +1089,180 @@ fn delayed_view(started_us: u64, elapsed: u64, prior_size: Option<(u32, u32)>) -
     host
 }
 
+/// Hold one view capture at its request instant NOW and return the host, the
+/// holding wrapper, the injected manual clock and the capture ticket. The
+/// caller chooses the step-entry instant at which the reply is folded and a
+/// later reading of the same clock: that gap models the synchronous JPEG
+/// decode between the entry now and the post-decode publication check.
+fn held_view_for_publication(max_age_ms: u64, started_us: u64, track_expires_at_us: Option<u64>) -> (Host, Arc<HoldCaptureDevice>, Arc<ManualClock>, Ticket) {
+    let inner = Arc::new(RecordingDevice::new(scene_at(1, 1, 1.0)));
+    let mut capture = frame_jpeg(None);
+    capture.started_us = started_us;
+    capture.finished_us = started_us;
+    inner.script_capture(capture);
+    let wrapped = Arc::new(HoldCaptureDevice::new(inner));
+    wrapped.hold.store(true, Ordering::SeqCst);
+    let mut cfg = HostConfig::default();
+    cfg.concurrency.slots = 8;
+    cfg.tools.candidates.enabled = false;
+    cfg.tools.vision = VisionConfig {
+        enabled: true, refresh_ms: 100, timeout_ms: 2_000, max_age_ms,
+        roi: Some(CandidateRoi { x: 0, y: 0, width: 200, height: 150 }),
+        tracks: Vec::new(),
+    };
+    let clock = Arc::new(ManualClock::new(NOW));
+    let mut deps = HostDeps::new(wrapped.clone());
+    deps.clock = clock.clone();
+    let mut host = Host::new(cfg, deps);
+    if let Some(expires_at_us) = track_expires_at_us {
+        use hyperreactor_kernel::contract::ConfigVersion;
+        let track = host.tool_handle("track").unwrap();
+        let mut config = (**host.kernel().config(track).unwrap()).clone();
+        config.limits.expires_at_us = Some(expires_at_us);
+        host.kernel_mut().replace_config(track, Arc::new(config), ConfigVersion::new(2).unwrap(), NOW).unwrap();
+    }
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while wrapped.held_len() == 0 {
+        assert!(Instant::now() < deadline, "capture was not requested");
+        host.step(NOW);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(host.vision_stats().last_request_us, Some(NOW));
+    let ticket = wrapped.held_tickets()[0];
+    (host, wrapped, clock, ticket)
+}
+
+/// Fold the held reply with entry_now as the caller's now while the same
+/// injected clock already reads publication_now by the time decode returns.
+/// In production the monotonic clock advances during the synchronous decode
+/// between those two instants; ManualClock makes that gap deterministic here.
+fn fold_held_view(host: &mut Host, wrapped: &Arc<HoldCaptureDevice>, clock: &Arc<ManualClock>, entry_now: u64, publication_now: u64) {
+    clock.set(publication_now);
+    wrapped.release_held(false, &wrapped.held_tickets());
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while host.vision_stats().answers == 0 {
+        assert!(Instant::now() < deadline, "held capture did not settle");
+        host.poll_device(entry_now);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+#[test]
+fn a_view_that_expires_during_decode_is_rejected_before_touching_the_pool() {
+    for prior in [None, Some((200, 150)), Some((20, 15))] {
+        let (mut host, wrapped, clock, ticket) = held_view_for_publication(300, NOW, None);
+        if let Some((w, h)) = prior {
+            host.tools_mut().view(Roi::new(0, 0, w, h).unwrap()).unwrap();
+            assert!(host.tools().publish_view(NOW - 1, &vec![3; (w * h * 4) as usize]));
+        }
+        // Entry now is 1 us inside the 300_000 us window measured from the
+        // valid sample time, but the injected host clock already reads 1 us
+        // past it when the synchronous decode returns. Only the pre-decode
+        // entry instant would accept this frame.
+        fold_held_view(&mut host, &wrapped, &clock, NOW + 299_999, NOW + 300_001);
+        let stats = host.vision_stats();
+        assert_eq!((stats.published, stats.rejected), (0, 1), "{prior:?}: {stats:?}");
+        assert_eq!(stats.last_reject_code, Some("frame_expired"), "{prior:?}: {stats:?}");
+        assert!(stats.last_reject.as_deref().unwrap_or_default().contains("300001 us old"), "{prior:?}: {:?}", stats.last_reject);
+        assert!(stats.last_frame_age_us.is_none(), "a rejected frame is not recorded as published: {stats:?}");
+        let events = host.bus().snapshot(0);
+        let request = events.iter().find(|e| e.kind == EventKind::Other("vision.requested".into())).unwrap();
+        let rejection = events.iter().find(|e| e.kind == EventKind::Other("vision.rejected".into())).unwrap();
+        assert_eq!(request.data["ticket"], ticket.get());
+        assert_eq!(rejection.trigger, host.tool_handle("track"));
+        assert_eq!(rejection.data["ticket"], ticket.get());
+        assert_eq!(rejection.data["issuer_version"], 1);
+        assert_eq!(rejection.data["code"], "frame_expired");
+        assert!(!events.iter().any(|e| e.kind == EventKind::Other("vision.frame".into())));
+        let latest = host.tools().view_pool().and_then(|p| p.lock().unwrap().latest());
+        assert_eq!(latest.map(|f| (f.bounds().dimensions(), f.sequence(), f.captured_us())),
+            prior.map(|size| (size, 1, NOW - 1)), "{prior:?}");
+    }
+}
+
+#[test]
+fn a_view_published_after_decode_reports_publication_age_and_accepts_the_exact_limit() {
+    for (publication_now, expected_age) in [(NOW + 499_999, 499_999u64), (NOW + 500_000, 500_000)] {
+        let (mut host, wrapped, clock, _ticket) = held_view_for_publication(500, NOW, None);
+        // Step entry is far inside the window; only the post-decode
+        // publication reading reaches the reported (and exact-boundary) age.
+        fold_held_view(&mut host, &wrapped, &clock, NOW + 100_000, publication_now);
+        let stats = host.vision_stats();
+        assert_eq!((stats.published, stats.rejected, stats.last_frame_age_us), (1, 0, Some(expected_age)), "publication at {publication_now}: {stats:?}");
+        let latest = host.tools().view_pool().unwrap().lock().unwrap().latest().unwrap();
+        assert_eq!((latest.captured_us(), latest.sequence()), (NOW, 1));
+        let frame = host.bus().snapshot(0).into_iter().find(|e| e.kind == EventKind::Other("vision.frame".into())).expect("vision.frame");
+        assert_eq!(frame.data["age_us"], json!(expected_age));
+        assert_eq!(frame.data["captured_us"], json!(NOW));
+    }
+}
+
+#[test]
+fn missing_or_future_start_times_stay_conservative_when_decode_crosses_the_limit() {
+    for started in [0, NOW + 300_000] {
+        let (mut host, wrapped, clock, _ticket) = held_view_for_publication(300, started, None);
+        // NOW+300_000 is still future at the entry instant NOW+299_999 but
+        // already past at the publication clock NOW+300_001. It must not turn
+        // into a fresh sample; a missing (0) start falls back the same way to
+        // the request's issue time NOW, whose publication age is 300_001 us.
+        fold_held_view(&mut host, &wrapped, &clock, NOW + 299_999, NOW + 300_001);
+        let stats = host.vision_stats();
+        assert_eq!((stats.published, stats.rejected, stats.last_reject_code), (0, 1, Some("frame_expired")), "started {started}: {stats:?}");
+        assert!(stats.last_frame_age_us.is_none(), "started {started}: {stats:?}");
+        assert!(stats.last_reject.as_deref().unwrap_or_default().contains("300001 us old"), "started {started}: {:?}", stats.last_reject);
+        assert!(host.tools().view_pool().is_none(), "started {started}");
+        assert!(!host.bus().snapshot(0).iter().any(|e| e.kind == EventKind::Other("vision.frame".into())), "started {started}");
+    }
+}
+
+#[test]
+fn stop_and_issuer_loss_still_take_priority_over_the_post_decode_age_check() {
+    // (a) A stop latched in the same device batch is seen before the decode.
+    // The injected clock also makes the frame older than max_age at
+    // publication time, yet the reported rejection is issuer_changed.
+    {
+        let (mut host, wrapped, clock, ticket) = held_view_for_publication(300, NOW, None);
+        clock.set(NOW + 300_001);
+        let mut batch = std::mem::take(&mut *wrapped.held.lock().unwrap());
+        batch.insert(0, DeviceMessage::Estop { reason: "operator stop".to_owned() });
+        wrapped.pass.lock().unwrap().extend(batch);
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while host.vision_stats().answers == 0 {
+            assert!(Instant::now() < deadline, "stopped capture reply did not settle");
+            host.poll_device(NOW + 299_999);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(host.is_estopped());
+        let stats = host.vision_stats();
+        assert_eq!((stats.published, stats.rejected), (0, 1), "{stats:?}");
+        assert_eq!(stats.last_reject_code, Some("issuer_changed"), "{stats:?}");
+        assert!(host.tools().view_pool().is_none());
+        let events = host.bus().snapshot(0);
+        let rejection = events.iter().find(|e| e.kind == EventKind::Other("vision.rejected".into())).unwrap();
+        assert_eq!(rejection.trigger, host.tool_handle("track"));
+        assert_eq!(rejection.data["ticket"], ticket.get());
+        assert_eq!(rejection.data["issuer_version"], 1);
+        assert!(!events.iter().any(|e| e.kind == EventKind::Other("vision.frame".into())));
+    }
+    // (b) The issuer is live at entry NOW+200_000 (expires at NOW+250_000),
+    // while decode moves the injected clock to NOW+300_001. At publication
+    // time the issuer has expired and the frame is over the 300_000 us limit;
+    // the publication-time authority recheck keeps issuer_changed first.
+    {
+        let (mut host, wrapped, clock, ticket) = held_view_for_publication(300, NOW, Some(NOW + 250_000));
+        fold_held_view(&mut host, &wrapped, &clock, NOW + 200_000, NOW + 300_001);
+        let stats = host.vision_stats();
+        assert_eq!((stats.published, stats.rejected), (0, 1), "{stats:?}");
+        assert_eq!(stats.last_reject_code, Some("issuer_changed"), "{stats:?}");
+        assert!(host.tools().view_pool().is_none());
+        let events = host.bus().snapshot(0);
+        let rejection = events.iter().find(|e| e.kind == EventKind::Other("vision.rejected".into())).unwrap();
+        assert_eq!(rejection.trigger, host.tool_handle("track"));
+        assert_eq!(rejection.data["ticket"], ticket.get());
+        assert_eq!(rejection.data["issuer_version"], 2);
+        assert!(!events.iter().any(|e| e.kind == EventKind::Other("vision.frame".into())));
+    }
+}
 #[test]
 fn expired_view_never_creates_replaces_or_advances_the_pool() {
     for prior in [None, Some((200, 150)), Some((20, 15))] {

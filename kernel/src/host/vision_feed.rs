@@ -324,6 +324,7 @@ impl Host {
     pub(crate) fn ingest_vision_capture(&mut self, ticket: adapter::Ticket, reply: &adapter::CaptureReply, now: u64) {
         let cfg = self.config.tools.vision.clone();
         let interval_us = cfg.refresh_ms.saturating_mul(1_000);
+        let max_age_us = cfg.max_age_ms.saturating_mul(1_000);
         self.vision.stats.answers += 1;
         let Some(pending) = self.vision.pending.take_if(|p| p.ticket == ticket) else {
             if !self.note_late_vision_ticket(now, ticket, None) {
@@ -375,7 +376,7 @@ impl Host {
             return;
         }
         let age = now.saturating_sub(captured_us);
-        if age > cfg.max_age_ms.saturating_mul(1_000) {
+        if age > max_age_us {
             // Even view(bounds) may evict another pool and its track refs.
             self.vision.next_due_us = now.saturating_add(interval_us);
             self.record_vision_reject(now, "frame_expired",
@@ -386,6 +387,26 @@ impl Host {
             self.reject_vision(now, "decode_failed", "the captured frame is not a decodable JPEG of the view size".to_owned(), interval_us);
             return;
         };
+        // The JPEG decode is synchronous on the host thread. `now` is the
+        // step-entry instant read before it ran, so it cannot by itself prove
+        // the frame is still fresh at publication. Re-read the same injected
+        // host clock (never earlier than `now`) before any bounds or
+        // view-pool work; stop and issuer loss still take priority over age.
+        let publish_now = self.clock.now_us().max(now);
+        if !self.accepts_tool_observation(tools::TRACK_SIGNAL, pending.issuer, publish_now) {
+            self.vision.next_due_us = now.saturating_add(interval_us);
+            self.record_vision_reject(now, "issuer_changed",
+                "the original vision issuer is no longer active at this version".to_owned(), Some(&pending));
+            return;
+        }
+        let age = publish_now.saturating_sub(captured_us);
+        if age > max_age_us {
+            // Even view(bounds) may evict another pool and its track refs.
+            self.vision.next_due_us = now.saturating_add(interval_us);
+            self.record_vision_reject(now, "frame_expired",
+                format!("view frame is {age} us old"), Some(&pending));
+            return;
+        }
         // The frame carries viewport CSS coordinates directly: its pool bounds
         // are the captured viewport rectangle, so measured track centres are
         // already in the coordinate space an adapter act expects.
@@ -526,7 +547,7 @@ impl Host {
                 let policy = TrackPolicy {
                     speed_px_s: binding.speed_px_s,
                     max_gap_us: binding.max_gap_us,
-                    max_age_us: cfg.max_age_ms.saturating_mul(1_000),
+                    max_age_us,
                     max_error_px: binding.max_error_px,
                 };
                 let Ok((predictor, live)) = self.tracking.instantiate(&chosen) else {

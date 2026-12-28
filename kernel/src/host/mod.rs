@@ -140,8 +140,11 @@ pub(crate) fn image_evidence_key(url: &str) -> ImageEvidenceKey {
     }
 }
 
-/// Monotonic microseconds for `Host::run`. A step never reads it: `step` takes
-/// the time it is given (ARCHITECTURE I5).
+/// Monotonic microseconds for `Host::run`. `step` takes its entry time as an
+/// argument (ARCHITECTURE I5). The post-decode vision publication check is a
+/// new in-step reader of this same injected clock; alongside the existing
+/// stream drain, all other step work still uses the entry `now`, so a slow
+/// decode cannot pass as the entry instant.
 pub trait Clock: Send + Sync {
     fn now_us(&self) -> u64;
 }
@@ -452,7 +455,8 @@ pub struct HostDeps {
     pub programs: ProgramRegistry,
     /// Extra runners, for example the managed out-of-process runner.
     pub runners: Vec<Box<dyn ProgramRunner>>,
-    /// Clock used by `Host::run` only.
+    /// Clock used by `Host::run`, the stream drain and the post-decode vision
+    /// publication check; other step work receives its instant as an argument.
     pub clock: Arc<dyn Clock>,
 }
 
