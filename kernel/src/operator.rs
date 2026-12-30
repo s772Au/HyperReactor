@@ -1040,7 +1040,7 @@ fn serve_operator_connection(stream: TcpStream, shared: Arc<OperatorShared>) {
             }
             Ok(BoundedLine::Bytes(bytes)) => {
                 header_bytes += bytes.len();
-                if header_bytes > MAX_OPERATOR_HEADER_BYTES || headers.len() >= MAX_OPERATOR_HEADERS {
+                if header_bytes > MAX_OPERATOR_HEADER_BYTES {
                     let _ = write_json_response(&mut stream, 400, &json!({"ok": false, "error": "HeadersTooLarge"}));
                     return;
                 }
@@ -1057,6 +1057,13 @@ fn serve_operator_connection(stream: TcpStream, shared: Arc<OperatorShared>) {
                 let line = sensitive_line.0.trim_end_matches(['\r', '\n']);
                 if line.is_empty() {
                     break;
+                }
+                // The terminating blank line is not a header: count only real
+                // header lines so exactly MAX_OPERATOR_HEADERS headers fit and
+                // the next one is refused.
+                if headers.len() >= MAX_OPERATOR_HEADERS {
+                    let _ = write_json_response(&mut stream, 400, &json!({"ok": false, "error": "HeadersTooLarge"}));
+                    return;
                 }
                 let Some((name, value)) = line.split_once(':') else {
                     let _ = write_json_response(&mut stream, 400, &json!({"ok": false, "error": "BadRequest"}));
