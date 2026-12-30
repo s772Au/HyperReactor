@@ -90,8 +90,8 @@ fn parse(args: &[String]) -> Result<Option<Options>, String> {
     let mut wav = None;
     let mut trigger = None;
     let mut channel = None;
-    let mut feed = 1u32;
-    let mut bound = DEFAULT_AUDIO_STREAM_CHUNK_BYTES;
+    let mut feed = None;
+    let mut bound = None;
     let mut i = 0usize;
     while i < args.len() {
         let flag = args[i].as_str();
@@ -126,14 +126,24 @@ fn parse(args: &[String]) -> Result<Option<Options>, String> {
                         channel = Some(value.clone());
                     }
                     "--feed" => {
-                        feed = value
-                            .parse::<u32>()
-                            .map_err(|_| format!("`{value}` is not an audio block index"))?;
+                        if feed.is_some() {
+                            return Err("--feed may be given once".to_owned());
+                        }
+                        feed = Some(
+                            value
+                                .parse::<u32>()
+                                .map_err(|_| format!("`{value}` is not an audio block index"))?,
+                        );
                     }
                     "--max-chunk-bytes" => {
-                        bound = value
-                            .parse::<usize>()
-                            .map_err(|_| format!("`{value}` is not a byte count"))?;
+                        if bound.is_some() {
+                            return Err("--max-chunk-bytes may be given once".to_owned());
+                        }
+                        bound = Some(
+                            value
+                                .parse::<usize>()
+                                .map_err(|_| format!("`{value}` is not a byte count"))?,
+                        );
                     }
                     _ => unreachable!(),
                 }
@@ -151,8 +161,8 @@ fn parse(args: &[String]) -> Result<Option<Options>, String> {
         wav: wav.ok_or("--wav is required")?,
         trigger: trigger.ok_or("--trigger is required")?,
         channel,
-        feed,
-        max_chunk_bytes: bound,
+        feed: feed.unwrap_or(1),
+        max_chunk_bytes: bound.unwrap_or(DEFAULT_AUDIO_STREAM_CHUNK_BYTES),
     }))
 }
 fn emit_failure(out: &mut impl Write, failure: &Failure, chunks: usize, requests: usize) -> i32 {
