@@ -121,8 +121,10 @@ fn play(script: Option<Arc<[Step]>>, cancel: CancelToken, sink: EventSink) {
                     return;
                 }
                 if event.is_terminal() {
-                    // A stream ends at its terminal event.
-                    break;
+                    // A stream ends at its terminal event: a cancellation
+                    // arriving with it must not append a second terminal.
+                    cancel.acknowledge();
+                    return;
                 }
             }
             Step::Wait(duration) => {

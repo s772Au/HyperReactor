@@ -124,8 +124,17 @@ impl PreparedInputs {
     /// Install clones of one already-keyed entry (used by stage_for_live so
     /// multiple live handles share the same Arc sidecar without rehashing).
     pub(crate) fn install_prepared(&mut self, entry: &PreparedEntry) {
-        self.blocks.retain(|existing| existing.block.feed != entry.block.feed);
+        self.remove(entry.block.feed);
         self.blocks.push(entry.clone());
+    }
+
+    /// Withdraw one feed and its evidence keys from this store. Returns true
+    /// if it was present. Other stores, pre-roll deliveries and already
+    /// assembled requests keep their own inputs.
+    pub fn remove(&mut self, feed: u32) -> bool {
+        let before = self.blocks.len();
+        self.blocks.retain(|entry| entry.block.feed != feed);
+        self.blocks.len() != before
     }
 
     fn get_entry(&self, feed: u32) -> Option<&PreparedEntry> {
@@ -2830,7 +2839,6 @@ fn estimate_cached(
     )
 }
 
-#[allow(dead_code)]
 fn estimate(
     path: &HistoryShape,
     parts: &[SuffixPart],
@@ -2939,8 +2947,10 @@ fn trim_images(
     measure(parts) <= limit
 }
 
-/// Cut the suffix until the request fits: images first, then the oldest
-/// blocks by cumulative cost. Returns how many blocks were dropped.
+/// Cut the suffix until the request fits: unpinned images first, then the
+/// oldest unpinned blocks by cumulative cost. Pinned blocks are never dropped
+/// by the budget: when no unpinned real block is left, degradation stops and
+/// the caller rejects the round. Returns how many blocks were dropped.
 fn degrade_suffix(
     host: &Host,
     recipe: &Recipe,
@@ -2961,15 +2971,19 @@ fn degrade_suffix(
             .count()
             > 1
     {
-        let index = parts
+        let candidate = parts
             .iter()
             .position(|part| !matches!(part, SuffixPart::Notice { .. }) && part.is_image() && !part.pinned())
             .or_else(|| {
                 parts.iter().position(|part| {
                     !matches!(part, SuffixPart::Notice { .. }) && !part.pinned()
                 })
-            })
-            .unwrap_or(0);
+            });
+        // Pinned blocks are never dropped by the budget. With no unpinned real
+        // candidate left, stop degrading and leave `report` over budget so the
+        // caller fails closed (CompactionRequired/OverBudget) instead of
+        // silently removing a pinned block.
+        let Some(index) = candidate else { break };
         parts.remove(index);
         *report = estimate_cached(host, recipe, parts, tools, max_output, limits);
     }
@@ -3452,6 +3466,11 @@ mod tests {
         let from_public = RoundInputs::new(&public_install, &empty, 1).get_shared(3).expect("public install entry");
         assert_eq!(from_public.key(0), from_a.key(0));
         assert!(!Arc::ptr_eq(&from_public.evidence, &from_a.evidence), "a separately installed block has its own sidecar");
+        assert!(handle_a.remove(3));
+        assert!(!handle_a.remove(3));
+        assert!(handle_a.evidence_keys_for_test(3).is_none());
+        assert_eq!(handle_b.get(3), Some(first.block.as_ref()));
+        assert!(Arc::ptr_eq(&handle_b.evidence_keys_for_test(3).unwrap(), &first.evidence));
     }
 
     #[test]

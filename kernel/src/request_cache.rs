@@ -1367,11 +1367,16 @@ fn plan_suffix<'a>(
         while kept.len() > floor
             && fixed.saturating_add(suffix_cost(&kept, limits).tokens) > limits.context
         {
-            let index = kept
+            // A pinned block is never dropped by the budget: when every
+            // remaining block is pinned, stop and let the over-budget check
+            // below refuse the request instead of discarding a pinned block.
+            let Some(index) = kept
                 .iter()
                 .position(|block| block.is_image() && !block.pinned())
                 .or_else(|| kept.iter().position(|block| !block.pinned()))
-                .unwrap_or(0);
+            else {
+                break;
+            };
             kept.remove(index);
         }
         let dropped = before - kept.len();

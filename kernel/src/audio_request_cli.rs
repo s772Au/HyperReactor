@@ -2,7 +2,7 @@
 //!
 //! This is the narrow actual formal path: a local real WAV is read in bounded
 //! frame-aligned chunks, each chunk is installed through the ordinary trusted
-//! `Host::stage_captured_audio` (same scoped PreparedBlock, canonical PCM16 WAVE
+//! `Host::stage_captured_audio_for` (one scoped PreparedBlock, canonical PCM16 WAVE
 //! data URL), then an explicitly named configured external-channel Trigger is
 //! fired through `Host::deliver`. The request must really reach an in-process
 //! recording scripted transport (Completed, no tool call) before a success record
@@ -90,8 +90,8 @@ fn parse(args: &[String]) -> Result<Option<Options>, String> {
     let mut wav = None;
     let mut trigger = None;
     let mut channel = None;
-    let mut feed = 1u32;
-    let mut bound = DEFAULT_AUDIO_STREAM_CHUNK_BYTES;
+    let mut feed = None;
+    let mut bound = None;
     let mut i = 0usize;
     while i < args.len() {
         let flag = args[i].as_str();
@@ -126,14 +126,24 @@ fn parse(args: &[String]) -> Result<Option<Options>, String> {
                         channel = Some(value.clone());
                     }
                     "--feed" => {
-                        feed = value
-                            .parse::<u32>()
-                            .map_err(|_| format!("`{value}` is not an audio block index"))?;
+                        if feed.is_some() {
+                            return Err("--feed may be given once".to_owned());
+                        }
+                        feed = Some(
+                            value
+                                .parse::<u32>()
+                                .map_err(|_| format!("`{value}` is not an audio block index"))?,
+                        );
                     }
                     "--max-chunk-bytes" => {
-                        bound = value
-                            .parse::<usize>()
-                            .map_err(|_| format!("`{value}` is not a byte count"))?;
+                        if bound.is_some() {
+                            return Err("--max-chunk-bytes may be given once".to_owned());
+                        }
+                        bound = Some(
+                            value
+                                .parse::<usize>()
+                                .map_err(|_| format!("`{value}` is not a byte count"))?,
+                        );
                     }
                     _ => unreachable!(),
                 }
@@ -151,8 +161,8 @@ fn parse(args: &[String]) -> Result<Option<Options>, String> {
         wav: wav.ok_or("--wav is required")?,
         trigger: trigger.ok_or("--trigger is required")?,
         channel,
-        feed,
-        max_chunk_bytes: bound,
+        feed: feed.unwrap_or(1),
+        max_chunk_bytes: bound.unwrap_or(DEFAULT_AUDIO_STREAM_CHUNK_BYTES),
     }))
 }
 fn emit_failure(out: &mut impl Write, failure: &Failure, chunks: usize, requests: usize) -> i32 {
@@ -425,6 +435,9 @@ pub fn run(args: &[String]) -> i32 {
             std::thread::sleep(Duration::from_millis(1));
         }
         let target_label = target.id.clone();
+        let target_handle = *handles.get(&target_label).ok_or_else(|| {
+            Failure::new("trigger_not_live", "target Handle missing after registration")
+        })?;
         let mut total_canonical_bytes = 0usize;
         let mut total_pcm_bytes = 0usize;
         for chunk_index in 0..planned_chunks {
@@ -440,24 +453,14 @@ pub fn run(args: &[String]) -> i32 {
             };
             // Real host monotonic reading captured once per chunk, immediately before the ordinary staging entry. No hardware/WAV-time claim.
             let captured_us = clock.now_us();
-            let staged = host.stage_captured_audio(&chunk, options.feed, captured_us);
-            if staged == 0 {
-                return Err(Failure::new("stage_refused", "Host::stage_captured_audio installed for zero live Trigger scopes; no request synthesized".to_owned()));
-            }
-            let target_handle = *handles.get(&target_label).ok_or_else(|| {
-                Failure::new(
-                    "trigger_not_live",
-                    "target Handle missing after registration",
-                )
-            })?;
-            let staged_block = host
-                .staged_for_mut(target_handle)
-                .and_then(|inputs| inputs.get(options.feed));
-            let Some(block) = staged_block else {
+            let Some(block) = host.stage_captured_audio_for(target_handle, &chunk, options.feed, captured_us) else {
+                if host.live_handles().is_empty() {
+                    return Err(Failure::new("stage_refused", "no live Trigger scopes; no request synthesized".to_owned()));
+                }
                 return Err(Failure::new(
                     "target_unavailable",
                     format!(
-                        "target {} is no longer live/stageable before chunk {chunk_index} (for example max_fires consumed, expiry or revocation/retirement); Host::stage_captured_audio installed {staged} scopes, no request fabricated",
+                        "target {} is no longer live/stageable before chunk {chunk_index} (for example max_fires consumed, expiry or revocation/retirement), no request fabricated",
                         target_label
                     ),
                 ));
@@ -692,6 +695,15 @@ fn validate_target(
             "selected Trigger has no explicit external channel subscription",
         ));
     };
+    // The kernel treats "*" on either side as a match. A wildcard event
+    // can fan out to unrelated named subscribers even when the selected
+    // Trigger also subscribes to "*". Reject it before staging or delivery.
+    if options.channel == "*" {
+        return Err(Failure::new(
+            "channel_not_exclusive",
+            "audio-request requires a named channel, a wildcard event can reach other Triggers",
+        ));
+    }
     if external.channel != options.channel {
         return Err(Failure::new(
             "trigger_channel_mismatch",

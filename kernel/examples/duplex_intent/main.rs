@@ -6,9 +6,10 @@ use hyperreactor_kernel::{
     host::{
         Host, HostDeps, ManualClock, VoiceSubmission,
         config::HostConfig,
+        registration::GroupSubscriptions,
         testing::{RecordingDevice, RecordingOutput},
     },
-    obs::EventKind,
+    obs::{EventKind, voice::{FinalQueryProgress, final_query_progress}},
     transport::{CancelToken, EventSink, ModelRequest, ModelTransport, TransportEvent},
     triggers::Event,
     voice::{VoiceAckKind, VoiceGate, VoiceIndication},
@@ -127,20 +128,19 @@ fn replay(final_text: &str, score: impl FnOnce(&str) -> Option<Score>) -> Option
     let cfg = config();
     let planned = cfg.resolve(START).unwrap().triggers;
     let mut host = Host::new(cfg, deps);
-    for t in planned {
-        host.register(t.slot, t.ring, t.rights, t.config, START)
-            .unwrap();
-    }
+    host.register_planned_group(&planned, GroupSubscriptions::RejectOverlap, START)
+        .expect("independent draft and voice channels");
     host.step(START);
-    assert_eq!(
-        host.deliver(
-            Event::ExternalChannel {
-                channel: "draft".into()
-            },
-            START
-        ),
-        1
+    let (started, drafts) = host.deliver_with_model_text(
+        Event::ExternalChannel {
+            channel: "draft".into(),
+        },
+        START,
     );
+    assert_eq!(started, 1);
+    let [draft_reply] = &drafts[..] else {
+        panic!("expected one draft round");
+    };
     let draft = receive(&mut host, &rx, START);
     let gate = VoiceGate::local();
     let old = host.voice_indication(
@@ -227,7 +227,16 @@ fn replay(final_text: &str, score: impl FnOnce(&str) -> Option<Score>) -> Option
         std::thread::yield_now();
     }
     assert!(rx.try_recv().is_err());
+    assert_eq!(draft_reply.result.try_recv().unwrap().as_deref(), Ok("independent"));
     let events = host.bus().snapshot(0);
+    assert_eq!(
+        final_query_progress(&old, &events),
+        Some(FinalQueryProgress::Aborted(old.round.unwrap()))
+    );
+    let Some(FinalQueryProgress::Committed(current_round)) = final_query_progress(&closed, &events)
+    else {
+        panic!("final revision did not commit");
+    };
     assert_eq!(
         events
             .iter()
@@ -240,6 +249,7 @@ fn replay(final_text: &str, score: impl FnOnce(&str) -> Option<Score>) -> Option
         .filter(|e| e.kind == EventKind::RoundCommitted)
         .collect::<Vec<_>>();
     assert_eq!(commits.len(), 2);
+    assert!(commits.iter().any(|e| e.round == Some(current_round)));
     assert_ne!(commits[0].trigger, commits[1].trigger);
     assert_ne!(commits[0].round, commits[1].round);
     assert!(commits.iter().all(|e| e.round != old.round));

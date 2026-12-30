@@ -321,46 +321,85 @@ fn trigger_config(period_ms: u64, window_ms: u64, fps: f64, formats: &[&str]) ->
     config
 }
 
-fn number_arg(args: &mut impl Iterator<Item = String>, name: &str) -> u64 {
-    args.next()
-        .unwrap_or_else(|| panic!("{name} needs a value"))
-        .parse()
-        .unwrap_or_else(|_| panic!("{name} needs a number"))
+fn value_arg(args: &mut impl Iterator<Item = String>, name: &str) -> Result<String, String> {
+    args.next().ok_or_else(|| format!("{name} needs a value"))
+}
+
+fn number_arg(args: &mut impl Iterator<Item = String>, name: &str) -> Result<u64, String> {
+    let raw = value_arg(args, name)?;
+    raw.parse::<u64>()
+        .map_err(|_| format!("{name} needs a non-negative integer, got {raw:?}"))
+}
+
+fn positive_arg(args: &mut impl Iterator<Item = String>, name: &str) -> Result<u64, String> {
+    let value = number_arg(args, name)?;
+    if value == 0 {
+        return Err(format!("{name} must be positive"));
+    }
+    Ok(value)
 }
 
 fn parse_options() -> Options {
-    let mut options = Options::default();
-    let mut args = std::env::args().skip(1);
-    while let Some(arg) = args.next() {
-        match arg.as_str() {
-            "--rounds" => options.rounds = number_arg(&mut args, "--rounds") as u32,
-            "--lead-us" => options.lead_us = number_arg(&mut args, "--lead-us"),
-            "--delay-us" => options.delay_us = number_arg(&mut args, "--delay-us"),
-            "--window-ms" => options.window_ms = number_arg(&mut args, "--window-ms"),
-            "--period-ms" => options.period_ms = number_arg(&mut args, "--period-ms"),
-            "--fps" => {
-                options.fps = args
-                    .next()
-                    .expect("--fps needs a comma list")
-                    .split(',')
-                    .map(|value| value.parse::<f64>().expect("fps number"))
-                    .collect();
-            }
-            "--modes" => {
-                let text = args.next().expect("--modes needs a comma list");
-                options.modes = text
-                    .split(',')
-                    .map(|name| match name {
-                        "raw" => ("deterministic_raw", vec!["raw"]),
-                        "raw+flow" => ("real_encoder_raw_flow", vec!["raw", "flow"]),
-                        other => panic!("unknown mode {other}"),
-                    })
-                    .collect();
-            }
-            other => panic!("unknown argument {other}"),
+    match parse_options_from(std::env::args().skip(1)) {
+        Ok(options) => options,
+        Err(error) => {
+            eprintln!("{error}");
+            eprintln!("usage: w45_wall_clock [--rounds N] [--lead-us N] [--delay-us N] [--window-ms N] [--period-ms N] [--fps LIST] [--modes LIST]");
+            std::process::exit(2);
         }
     }
-    options
+}
+
+fn parse_options_from(mut args: impl Iterator<Item = String>) -> Result<Options, String> {
+    let mut options = Options::default();
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--rounds" => {
+                let raw = value_arg(&mut args, "--rounds")?;
+                let rounds = raw
+                    .parse::<u32>()
+                    .map_err(|_| format!("--rounds needs a positive integer, got {raw:?}"))?;
+                if rounds == 0 {
+                    return Err("--rounds must be positive".into());
+                }
+                options.rounds = rounds;
+            }
+            "--lead-us" => options.lead_us = number_arg(&mut args, "--lead-us")?,
+            "--delay-us" => options.delay_us = number_arg(&mut args, "--delay-us")?,
+            "--window-ms" => options.window_ms = number_arg(&mut args, "--window-ms")?,
+            "--period-ms" => options.period_ms = positive_arg(&mut args, "--period-ms")?,
+            "--fps" => {
+                let text = value_arg(&mut args, "--fps")?;
+                let mut fps = Vec::new();
+                for value in text.split(',') {
+                    let parsed = value.parse::<f64>().map_err(|_| {
+                        format!("--fps needs finite positive numbers, got {value:?}")
+                    })?;
+                    if !parsed.is_finite() || parsed <= 0.0 {
+                        return Err(format!(
+                            "--fps needs finite positive numbers, got {value:?}"
+                        ));
+                    }
+                    fps.push(parsed);
+                }
+                options.fps = fps;
+            }
+            "--modes" => {
+                let text = value_arg(&mut args, "--modes")?;
+                let mut modes = Vec::new();
+                for name in text.split(',') {
+                    modes.push(match name {
+                        "raw" => ("deterministic_raw", vec!["raw"]),
+                        "raw+flow" => ("real_encoder_raw_flow", vec!["raw", "flow"]),
+                        other => return Err(format!("unknown mode {other}")),
+                    });
+                }
+                options.modes = modes;
+            }
+            other => return Err(format!("unknown argument {other}")),
+        }
+    }
+    Ok(options)
 }
 
 fn main() {
@@ -404,7 +443,14 @@ fn main() {
             }
             assert!(host.scene().observed, "the synthetic device reported its scene");
             let started_wall = Instant::now();
-            let run_for = Duration::from_millis(1_000 + u64::from(options.rounds.saturating_sub(1)) * options.period_ms + 300);
+            let run_for = Duration::from_millis(
+                1_000u64
+                    .saturating_add(
+                        u64::from(options.rounds.saturating_sub(1))
+                            .saturating_mul(options.period_ms),
+                    )
+                    .saturating_add(300),
+            );
             // (deadline_us -> (observed_now_us, submitted_us, complete, missing))
             let mut prepared_seen: BTreeMap<u64, (u64, u64, bool, usize)> = BTreeMap::new();
             while started_wall.elapsed() < run_for {
@@ -513,6 +559,81 @@ fn main() {
                 }
             }
             drop(host);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(args: &[&str]) -> Result<Options, String> {
+        parse_options_from(args.iter().map(|arg| (*arg).to_owned()))
+    }
+
+    #[test]
+    fn parses_defaults_and_overrides() {
+        let options = parse(&[]).expect("defaults parse");
+        assert_eq!(options.rounds, 12);
+        assert_eq!(options.lead_us, 30_000);
+        assert_eq!(options.delay_us, 15_000);
+        assert_eq!(options.window_ms, 200);
+        assert_eq!(options.period_ms, 400);
+        assert_eq!(options.fps, vec![10.0, 20.0, 30.0, 50.0]);
+        assert_eq!(
+            options.modes,
+            vec![
+                ("deterministic_raw", vec!["raw"]),
+                ("real_encoder_raw_flow", vec!["raw", "flow"]),
+            ]
+        );
+        let options = parse(&[
+            "--rounds",
+            "3",
+            "--lead-us",
+            "0",
+            "--delay-us",
+            "5",
+            "--window-ms",
+            "0",
+            "--period-ms",
+            "10",
+            "--fps",
+            "5,2.5",
+            "--modes",
+            "raw+flow",
+        ])
+        .expect("overrides parse");
+        assert_eq!(options.rounds, 3);
+        assert_eq!(options.lead_us, 0);
+        assert_eq!(options.delay_us, 5);
+        assert_eq!(options.window_ms, 0);
+        assert_eq!(options.period_ms, 10);
+        assert_eq!(options.fps, vec![5.0, 2.5]);
+        assert_eq!(
+            options.modes,
+            vec![("real_encoder_raw_flow", vec!["raw", "flow"])]
+        );
+    }
+
+    #[test]
+    fn rejects_missing_invalid_unknown_and_out_of_range_values() {
+        for args in [
+            vec!["--rounds"],
+            vec!["--rounds", "x"],
+            vec!["--rounds", "0"],
+            vec!["--rounds", "4294967296"],
+            vec!["--period-ms", "0"],
+            vec!["--fps", "0"],
+            vec!["--fps", "-1"],
+            vec!["--fps", "NaN"],
+            vec!["--fps", "inf"],
+            vec!["--fps", ""],
+            vec!["--modes", ""],
+            vec!["--modes", "unknown"],
+            vec!["--bogus"],
+        ] {
+            assert!(parse(&args).is_err(), "accepted {args:?}");
         }
     }
 }

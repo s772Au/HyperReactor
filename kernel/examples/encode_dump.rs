@@ -40,6 +40,10 @@ fn usage() -> ! {
     std::process::exit(2);
 }
 
+fn valid_scene(kind: &str) -> bool {
+    matches!(kind, "motion" | "scroll" | "scroll16" | "still" | "pointer")
+}
+
 fn scene(kind: &str, width: u32, height: u32, frames: usize) -> synthetic::Scene {
     match kind {
         "motion" => synthetic::horizontal_motion(width, height, frames, 10, PERIOD_US),
@@ -102,7 +106,6 @@ fn event_kind(event: &InteractionEvent) -> &'static str {
 }
 
 fn dump(format: Encoding, out_dir: &Path, kind: &str, variant: Option<&str>) -> std::io::Result<()> {
-    std::fs::create_dir_all(out_dir)?;
     let scene = scene(kind, WIDTH, HEIGHT, default_frames(format));
     let views = scene.views();
     let request = scene.request(&views, format, params(format, variant));
@@ -113,6 +116,8 @@ fn dump(format: Encoding, out_dir: &Path, kind: &str, variant: Option<&str>) -> 
             std::process::exit(1);
         }
     };
+    // Validate the scene and variant before creating any output directory.
+    std::fs::create_dir_all(out_dir)?;
     for (k, frame) in scene.frames.iter().enumerate() {
         write_ppm(&out_dir.join(format!("in_{k:02}.ppm")), WIDTH, HEIGHT, frame)?;
     }
@@ -172,6 +177,11 @@ fn dump(format: Encoding, out_dir: &Path, kind: &str, variant: Option<&str>) -> 
 
 /// Time every encoding at two sizes, on its default scene or on `kind`.
 fn bench(iterations: usize, kind: Option<&str>) {
+    if let Some(kind) = kind {
+        if !valid_scene(kind) {
+            usage();
+        }
+    }
     println!("| 编码 | 素材 | 帧数 | 1280x720 均值 ms | 1280x720 最小 ms | 640x360 均值 ms | 640x360 最小 ms |");
     println!("|---|---|---:|---:|---:|---:|---:|");
     for format in Encoding::ALL {

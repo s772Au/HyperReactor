@@ -22,12 +22,15 @@ pub mod intent;
 pub mod intents;
 pub mod llm;
 pub mod macro_host;
+mod model_text;
+pub use model_text::{ModelTextError, ModelTextReceipt};
 pub mod notices;
 pub mod payload_budget;
 pub mod parser;
 pub mod preroll;
 pub mod program;
 pub mod recovery;
+pub mod registration;
 pub mod round;
 pub mod scene;
 pub mod testing;
@@ -2038,29 +2041,40 @@ impl Host {
     /// slot reuse, a configuration edit or a retired Trigger therefore never
     /// reads blocks staged for an earlier scope. Returns None for a stale handle.
     pub fn staged_for_mut(&mut self, handle: Handle) -> Option<&mut assembly::PreparedInputs> {
-        if !self.live_handles().contains(&handle) {
-            return None;
-        }
-        let version = self.harness.kernel().state(handle)?.version().get();
+        let kernel = self.harness.kernel();
+        // Check the exact live incarnation without enumerating unrelated
+        // slots. A terminal state alone can outlive the configured instance.
+        kernel.config(handle)?;
+        let version = kernel.state(handle)?.version().get();
         Some(self.staged.entry((handle, version)).or_default())
     }
 
-    /// Stage copies of one block for every currently live configured instance,
-    /// each under its own Handle and current configuration version. This is
-    /// the explicit trusted embedding/test helper for a multi-instance host;
-    /// it grants no cross-instance lookup and does not widen any rights or ROI.
-    /// Stage one real decoded audio capture for every currently live configured
-    /// instance, using the host's current scene generation. This is the only
-    /// convenience entry added for file-backed PCM; it delegates to the same
-    /// scoped `stage_for_live` path as other staged inputs and grants no new
-    /// rights. `feed` is the audio block index/recipe feed id, `captured_us` is
-    /// the host monotonic instant the embedder read the capture. The file
-    /// producer is not a microphone/ASR/full-duplex producer.
+    /// Stage decoded audio for one configured Trigger in the current scene.
+    /// Return the installed block, or `None` if the Handle is no longer live.
+    /// The trusted embedder supplies the recipe feed and capture time on the
+    /// host monotonic clock. The request still applies its normal input checks.
+    pub fn stage_captured_audio_for(
+        &mut self,
+        handle: Handle,
+        audio: &crate::media::audio::CapturedAudio,
+        feed: u32,
+        captured_us: u64,
+    ) -> Option<&assembly::PreparedBlock> {
+        let generation = self.scene().generation;
+        let inputs = self.staged_for_mut(handle)?;
+        inputs.install(audio.prepared_block(feed, generation, captured_us));
+        inputs.get(feed)
+    }
+
+    /// Broadcast decoded audio to every currently live configured instance.
+    /// Use [`Self::stage_captured_audio_for`] for a single recipient.
     pub fn stage_captured_audio(&mut self, audio: &crate::media::audio::CapturedAudio, feed: u32, captured_us: u64) -> usize {
         let generation = self.scene().generation;
         self.stage_for_live(audio.prepared_block(feed, generation, captured_us))
     }
 
+    /// Stage a block for every live configured instance under its own Handle
+    /// and current configuration version. Grants no new rights or wider ROI.
     pub fn stage_for_live(&mut self, block: assembly::PreparedBlock) -> usize {
         let handles = self.live_handles();
         if handles.is_empty() {
@@ -2241,25 +2255,48 @@ impl Host {
             if !enabled {
                 // Resolution refuses every shape that cannot act on the switch.
                 // A hand-built plan that skipped it must not look successful.
-                self.harness.kernel_mut().revoke(None, handle, crate::Rights::ALL, |_, _, _| true);
+                self.rollback_registrations(&[handle], now);
                 return Err(RegisterError::Prompt);
             }
         }
         if matches!(trigger.execution, config::ExecutionMode::MacroOnly | config::ExecutionMode::MacroSelector) {
             if !self.harness.kernel_mut().set_macro_only(handle, true) {
-                self.harness.kernel_mut().revoke(None, handle, crate::Rights::ALL, |_, _, _| true);
+                self.rollback_registrations(&[handle], now);
                 return Err(RegisterError::Prompt);
             }
             if trigger.execution == config::ExecutionMode::MacroSelector {
                 if !self.harness.kernel().macro_selector(handle)
                     || !macro_host::refresh_selector(self, handle)
                 {
-                    self.harness.kernel_mut().revoke(None, handle, crate::Rights::ALL, |_, _, _| true);
+                    self.rollback_registrations(&[handle], now);
                     return Err(RegisterError::Prompt);
                 }
             }
         }
         Ok(handle)
+    }
+
+    // Only for handles just acquired here, before any dispatch or Host step.
+    // A caller can retry immediately, before the queued terminal event drains.
+    fn rollback_registrations(&mut self, handles: &[Handle], now: u64) {
+        if handles.is_empty() {
+            return;
+        }
+        for &handle in handles.iter().rev() {
+            let revoked = self.harness.kernel_mut().revoke(None, handle, crate::Rights::ALL, |_, _, _| true);
+            debug_assert!(revoked);
+            self.release_budget(handle);
+        }
+        // register() installed these before returning each handle. Reconcile
+        // once after the group leaves, preserving watchers shared with peers.
+        self.sync_guards(now);
+        self.sync_change_watch(now);
+    }
+
+    fn release_budget(&mut self, handle: Handle) {
+        self.harness.kernel_mut().unbind_voice(handle);
+        self.harness.kernel_mut().withdraw_burst(handle);
+        self.budget_applied.remove(&handle);
     }
 
     fn budget_fields(config: &TriggerConfig) -> BudgetFields {
@@ -4265,6 +4302,29 @@ impl Host {
     /// subscribe to it. The scheduler still decides whether a round starts;
     /// the host only routes the event and drives what follows.
     pub fn deliver(&mut self, event: impl Into<crate::triggers::Event>, now: u64) -> usize {
+        self.deliver_inner(event, now, None)
+    }
+
+    /// Deliver as in [`Self::deliver`] and subscribe to the committed plain text
+    /// of each model round started directly by this event. The count includes
+    /// all targets. Deferred work, children and other rounds driven here have
+    /// no receipt. Keep stepping the host while polling the receivers.
+    pub fn deliver_with_model_text(
+        &mut self,
+        event: impl Into<crate::triggers::Event>,
+        now: u64,
+    ) -> (usize, Vec<ModelTextReceipt>) {
+        let mut replies = Vec::new();
+        let started = self.deliver_inner(event, now, Some(&mut replies));
+        (started, replies)
+    }
+
+    fn deliver_inner(
+        &mut self,
+        event: impl Into<crate::triggers::Event>,
+        now: u64,
+        mut replies: Option<&mut Vec<ModelTextReceipt>>,
+    ) -> usize {
         self.now = now;
         // A direct Harness::tg grant/revoke since the last step is mirrored
         // before the first turn is dispatched (deliver/dispatch are public
@@ -4308,7 +4368,14 @@ impl Host {
         self.note_admission(now, refused_before, &started_handles, &refusals, releases);
         self.report_admission(now, refusals);
         for turn in turns {
-            self.dispatch_turn(turn, None, now);
+            if let Some(out) = replies.as_mut() && turn.target() == Target::Llm {
+                let source = turn.source();
+                let (sender, result) = std::sync::mpsc::sync_channel(1);
+                let round = self.dispatch_with_text(turn, None, now, Some(sender));
+                out.push(ModelTextReceipt { source, round, result });
+            } else {
+                self.dispatch_turn(turn, None, now);
+            }
         }
         self.drive(now);
         started
@@ -6053,7 +6120,7 @@ impl Host {
         // will wake the loop for it.
         for round in &self.llm_rounds {
             #[cfg(feature = "sqlite")]
-            if let Some(llm::PendingPublication { point, deadline }) = &round.pending_publication {
+            if let Some(llm::PendingPublication { point, deadline, .. }) = &round.pending_publication {
                 // Normally the writer wakes us. Check the stamp as well in
                 // case that wake raced with the end of the preceding step.
                 offer(if self.archive.node_of(point).is_some() {
@@ -7644,7 +7711,17 @@ impl Host {
         }
     }
 
-    pub(crate) fn dispatch_turn(&mut self, mut turn: Turn, deadline: Option<u64>, now: u64) -> RoundId {
+    pub(crate) fn dispatch_turn(&mut self, turn: Turn, deadline: Option<u64>, now: u64) -> RoundId {
+        self.dispatch_with_text(turn, deadline, now, None)
+    }
+
+    fn dispatch_with_text(
+        &mut self,
+        mut turn: Turn,
+        deadline: Option<u64>,
+        now: u64,
+        text_reply: Option<model_text::Sender>,
+    ) -> RoundId {
         turn.wake_on_reply(&self.stop.inner);
         macro_host::refresh_all(self, now);
         let source = turn.source();
@@ -7695,6 +7772,7 @@ impl Host {
         }
         if let Some(state) = self.rounds.get_mut(id) {
             state.deadline_us = deadline;
+            state.text_reply = text_reply.map(model_text::Pending::new);
         }
         if matches!(target, Target::Llm) {
             #[cfg(feature = "sqlite")]
@@ -8095,12 +8173,12 @@ impl Host {
                     // effective configuration: bind its voice lane or raise.
                     // Use the Created snapshot itself: an edit queued behind it
                     // is applied by its own Edited event, not by this creation.
+                    // Keep the creation event observable, but never bind a
+                    // retired generation over the caller's immediate retry.
                     if let Some(handle) = handle
-                        && let Some(config) = event
-                            .after
-                            .clone()
-                            .or_else(|| self.harness.kernel().config(handle).cloned())
+                        && let Some(live) = self.harness.kernel().config(handle)
                     {
+                        let config = event.after.clone().unwrap_or_else(|| live.clone());
                         // Reincarnation publishes the new generation's Created
                         // event before the old generation's Deleted event. The
                         // old handle still recorded as voice/raise owner is
@@ -8202,9 +8280,7 @@ impl Host {
                         if let Some(handle) = handle {
                             // A finished instance keeps no voice lane and no
                             // temporary raise: both belong to the live generation.
-                            self.harness.kernel_mut().unbind_voice(handle);
-                            self.harness.kernel_mut().withdraw_burst(handle);
-                            self.budget_applied.remove(&handle);
+                            self.release_budget(handle);
                             if self.pending_model_bindings.get(&handle.slot) == Some(&handle) {
                                 self.pending_model_bindings.remove(&handle.slot);
                             }

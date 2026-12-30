@@ -45,25 +45,43 @@ struct Args {
 }
 
 fn parse_args() -> Args {
+    match parse_args_from(std::env::args().skip(1)) {
+        Ok(args) => args,
+        Err(error) => {
+            eprintln!("{error}");
+            eprintln!("usage: bench_pool [--samples N] [--workers N] [--load N]");
+            std::process::exit(2);
+        }
+    }
+}
+
+fn parse_args_from(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
     let mut args = Args {
         samples: 20_000,
         workers: 4,
         load: 0,
     };
-    let mut it = std::env::args().skip(1);
     while let Some(arg) = it.next() {
-        let value = it.next().and_then(|v| v.parse().ok());
         match arg.as_str() {
-            "--samples" => args.samples = value.unwrap_or(args.samples),
-            "--workers" => args.workers = value.unwrap_or(args.workers),
-            "--load" => args.load = value.unwrap_or(args.load),
-            other => {
-                eprintln!("unknown argument {other}");
-                std::process::exit(2);
-            }
+            "--samples" => args.samples = value_arg(&mut it, "--samples")?,
+            "--workers" => args.workers = value_arg(&mut it, "--workers")?,
+            "--load" => args.load = value_arg(&mut it, "--load")?,
+            other => return Err(format!("unknown argument {other}")),
         }
     }
-    args
+    if args.samples == 0 {
+        return Err("--samples must be positive".into());
+    }
+    if args.workers == 0 {
+        return Err("--workers must be positive".into());
+    }
+    Ok(args)
+}
+
+fn value_arg(it: &mut impl Iterator<Item = String>, name: &str) -> Result<usize, String> {
+    let raw = it.next().ok_or_else(|| format!("{name} needs a value"))?;
+    raw.parse::<usize>()
+        .map_err(|_| format!("{name} needs a non-negative integer, got {raw:?}"))
 }
 
 /// What one task reports back.
@@ -299,21 +317,24 @@ fn main() {
     let mut pool_acc = Accum::default();
     let mut thread_acc = Accum::default();
     let blocks = args.samples.div_ceil(BLOCK);
+    let mut remaining = args.samples;
     for _ in 0..blocks {
+        let per_block = remaining.min(BLOCK);
+        remaining -= per_block;
         let cpu = sys::process_cpu();
-        for _ in 0..BLOCK {
+        for _ in 0..per_block {
             let (submitted, sample, caller_cpu_ns) = pool_sample(&pool);
             pool_acc.push(submitted, sample, caller_cpu_ns);
         }
         pool_acc.process_cpu_ns += sys::process_cpu().saturating_sub(cpu).as_nanos() as u64;
 
         let cpu = sys::process_cpu();
-        for _ in 0..BLOCK {
+        for _ in 0..per_block {
             let (submitted, sample, caller_cpu_ns) = thread_sample();
             thread_acc.push(submitted, sample, caller_cpu_ns);
         }
         thread_acc.process_cpu_ns += sys::process_cpu().saturating_sub(cpu).as_nanos() as u64;
-        thread_acc.threads += BLOCK as u64;
+        thread_acc.threads += per_block as u64;
     }
     let wall = wall_before.elapsed();
     let (busy_after, total_after) = sys::system_busy();
@@ -363,4 +384,35 @@ fn main() {
         "machine busy {:.1} % over the measurement (whole system, other processes included)",
         percent(busy, total)
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(args: &[&str]) -> Result<(usize, usize, usize), String> {
+        parse_args_from(args.iter().map(|arg| (*arg).to_owned()))
+            .map(|args| (args.samples, args.workers, args.load))
+    }
+
+    #[test]
+    fn parses_defaults_and_explicit_values() {
+        assert_eq!(parse(&[]), Ok((20_000, 4, 0)));
+        assert_eq!(
+            parse(&["--samples", "12", "--workers", "2", "--load", "3"]),
+            Ok((12, 2, 3))
+        );
+        assert_eq!(parse(&["--load", "0"]), Ok((20_000, 4, 0)));
+    }
+
+    #[test]
+    fn rejects_missing_invalid_unknown_and_zero_values() {
+        assert!(parse(&["--samples"]).is_err());
+        assert!(parse(&["--samples", "x"]).is_err());
+        assert!(parse(&["--samples", "--workers", "2"]).is_err());
+        assert!(parse(&["--workers", "-1"]).is_err());
+        assert!(parse(&["--bogus"]).is_err());
+        assert!(parse(&["--samples", "0"]).is_err());
+        assert!(parse(&["--workers", "0"]).is_err());
+    }
 }

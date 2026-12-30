@@ -9,6 +9,7 @@
 //! `browser/panel.html` mirrors them for the panel page.
 
 use super::event::{EventKind, ObsEvent, TriggerRef};
+use super::{number, percentile, text};
 use serde::Serialize;
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap, VecDeque};
@@ -1369,21 +1370,6 @@ fn trigger_labels(value: &Value) -> Vec<String> {
         .take(32).map(str::to_owned).collect()
 }
 
-fn text(data: &Value, key: &str) -> Option<String> {
-    data.get(key).and_then(Value::as_str).map(str::to_owned)
-}
-
-fn number(data: &Value, key: &str) -> Option<u64> {
-    data.get(key).and_then(|value| {
-        value.as_u64().or_else(|| {
-            value
-                .as_f64()
-                .filter(|number| number.is_finite() && *number >= 0.0)
-                .map(|number| number as u64)
-        })
-    })
-}
-
 fn first_number(data: &Value, keys: &[&str]) -> Option<u64> {
     keys.iter().find_map(|key| number(data, key))
 }
@@ -1425,15 +1411,4 @@ fn latency_stats(samples: &VecDeque<u64>) -> LatencyStats {
         p99: percentile(&sorted, 99),
         max: sorted.last().copied(),
     }
-}
-
-/// Nearest-rank percentile with integer arithmetic, so the Rust and the
-/// JavaScript projection cannot disagree on rounding.
-fn percentile(sorted: &[u64], percent: u64) -> Option<u64> {
-    if sorted.is_empty() {
-        return None;
-    }
-    let count = sorted.len() as u128;
-    let rank = ((percent as u128 * count + 99) / 100).max(1) as usize;
-    sorted.get(rank.min(sorted.len()) - 1).copied()
 }

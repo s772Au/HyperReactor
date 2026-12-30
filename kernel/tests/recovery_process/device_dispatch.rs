@@ -6,15 +6,7 @@ use hyperreactor_kernel::{
     adapter::{Caps, Device, DeviceMessage, DeviceRequest, Ticket},
     obs::EventKind,
 };
-use std::sync::Mutex;
 
-#[derive(Default)]
-struct Streams(Mutex<Vec<EventSink>>);
-impl ModelTransport for Streams {
-    fn stream_into(&self, _: ModelRequest, _: CancelToken, sink: EventSink) {
-        self.0.lock().unwrap().push(sink);
-    }
-}
 struct Cut {
     device: RecordingDevice,
     at: usize,

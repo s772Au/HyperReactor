@@ -96,7 +96,7 @@ impl GoalLedger{
 
  fn prepare_command(operator:&str,command:&GoalCommandEnvelope)->Result<(String,String),String>{
   if command.record_type!=GOAL_COMMAND{return Err("record_type must be goal.command.v1".into())}
-  if command.command_id.is_empty()||command.command_id.len()>128||!command.actor.chars().all(|c|c.is_ascii_alphanumeric()||matches!(c,'.'|'_'|':'|'-')){return Err("invalid command_id/actor".into())}
+  if command.command_id.is_empty()||command.command_id.len()>128||!command.command_id.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'.'|b'_'|b':'|b'-'))||!command.actor.chars().all(|c|c.is_ascii_alphanumeric()||matches!(c,'.'|'_'|':'|'-')){return Err("invalid command_id/actor".into())}
   if command.actor!=operator{return Err(format!("operator authentication required: actor {} is not configured operator {}",command.actor,operator))}
   let request_hash=hash_value("goal.command_request.v1",&serde_json::to_value(command).map_err(db)?)?;
   let request_json=serde_json::to_string(command).map_err(db)?;
@@ -352,7 +352,7 @@ fn verify_states_commands(conn:&Connection,events:&[GoalAuditEvent],operator:&st
   groups.entry(key).or_default().push(rec);
  }
  for (gid, mut es) in epochs_by_goal{es.sort_unstable();for (expected,actual) in es.iter().enumerate(){if *actual!=expected as u64{return Err(format!("goal ledger failclosed: non-contiguous goal epoch allocation for {gid}: expected {} got {}",expected,actual));}}}
- for v in groups.values(){let mut expected=1u64;for st in v{if st.revision!=expected{return Err(format!("goal ledger failclosed: non-contiguous state revisions for {} v{} expected {expected} got {}",st.goal_id,st.version,st.revision))}expected+=1;}let latest=v.last().unwrap();if latest.status==GoalStatus::Achieved{let aid=latest.accepted_acceptance_id.as_ref().unwrap();let invalid:i64=conn.query_row("SELECT COUNT(*) FROM goal_invalidations WHERE acceptance_id=?1",[aid],|r|r.get(0)).map_err(db)?;if invalid!=0{return Err("goal ledger failclosed: current achieved state has invalidated acceptance".into())}}}
+ for v in groups.values(){let mut expected=1u64;for st in v{if st.revision!=expected{return Err(format!("goal ledger failclosed: non-contiguous state revisions for {} v{} expected {expected} got {}",st.goal_id,st.version,st.revision))}expected+=1;}let Some(latest)=v.last()else{return Err("goal ledger failclosed: empty state history group".into())};if latest.status==GoalStatus::Achieved{let aid=latest.accepted_acceptance_id.as_ref().ok_or_else(||"goal ledger failclosed: achieved state has no accepted acceptance".to_owned())?;let invalid:i64=conn.query_row("SELECT COUNT(*) FROM goal_invalidations WHERE acceptance_id=?1",[aid],|r|r.get(0)).map_err(db)?;if invalid!=0{return Err("goal ledger failclosed: current achieved state has invalidated acceptance".into())}}}
  for (gid,v) in def_versions{if !groups.contains_key(&(gid.clone(),v)){return Err(format!("goal ledger failclosed: definition {gid} v{v} has no state history"))}}
  for ev in events{let digest=match by_seq.get(&(ev.seq as i64)){Some(list)=>Some(hash_value("goal.audit_state_bundle.v1",&serde_json::to_value(list).map_err(db)?)?),None=>None};if digest!=ev.state_digest{return Err(format!("goal ledger failclosed: audit state bundle mismatch at seq {}",ev.seq))}}
  Ok(())

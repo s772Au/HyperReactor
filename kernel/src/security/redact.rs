@@ -623,11 +623,20 @@ fn match_prefixed(rest: &str, prev: Option<char>, classes: &Redaction) -> Option
                 || head[..3].eq_ignore_ascii_case(b"pk_")
                 || head[..3].eq_ignore_ascii_case(b"rk_");
             let mode = head[3..].eq_ignore_ascii_case(b"live_") || head[3..].eq_ignore_ascii_case(b"test_");
-            if (kind && mode) || head.eq_ignore_ascii_case(b"whsec_") {
+            if kind && mode {
                 let run = token_run(&rest[8..], key_chars);
                 if run >= 10 {
                     return Some(whole(8 + run, API_KEY));
                 }
+            }
+        }
+        // `whsec_` is six bytes, not the eight-byte `sk_live_` shape above.
+        // Comparing the eight-byte `head` with the six-byte literal never
+        // matched and silently left Stripe webhook secrets unredacted.
+        if bytes.len() > 6 && bytes[..6].eq_ignore_ascii_case(b"whsec_") {
+            let run = token_run(&rest[6..], key_chars);
+            if run >= 10 {
+                return Some(whole(6 + run, API_KEY));
             }
         }
         // Mailgun: key- followed by exactly 32 hex digits.

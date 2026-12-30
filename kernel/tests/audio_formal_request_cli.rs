@@ -171,6 +171,71 @@ fn config_limits(channel: &str, rights: &[&str], max_fires: u32) -> Vec<u8> {
     serde_json::to_vec_pretty(&cv).unwrap()
 }
 #[test]
+fn audio_request_rejects_the_event_wildcard_before_any_dispatch() {
+    let file = riff(&[
+        chunk(b"fmt ", &pcm_fmt(1, 1, 16_000, 16)),
+        chunk(b"data", &pcm_bytes(&[1, -2, 3, -4])),
+    ]);
+    let wav = temp("wildcard.wav", &file);
+    let rights = ["fire", "renew", "commit", "inference", "hid", "view"];
+    let mut both: Value = serde_json::from_slice(&config("*", &rights)).unwrap();
+    let mut next: Value = serde_json::from_slice(&config("second", &rights)).unwrap();
+    both["triggers"].as_array_mut().unwrap().push(next["triggers"][0].take());
+    let cfg = temp("wildcard.json", &serde_json::to_vec(&both).unwrap());
+    for (trigger, channel) in [("T1", "*"), ("T2", "second")] {
+        let out = run(&[
+            "audio-request",
+            "--config", cfg.0.to_str().unwrap(),
+            "--wav", wav.0.to_str().unwrap(),
+            "--trigger", trigger,
+            "--channel", channel,
+            "--feed", "1",
+        ]);
+        assert_eq!(out.status.code(), Some(4));
+        let records = rows(&out);
+        assert_eq!(records.len(), 1);
+        let error = &records[0];
+        assert_eq!(error["event"], "error");
+        assert_eq!(error["kind"], "channel_not_exclusive", "{error}");
+        assert_eq!(error["requests_emitted"], 0);
+        assert_eq!(error["chunks_emitted"], 0);
+    }
+}
+
+#[test]
+fn audio_request_routes_to_the_second_trigger_with_the_same_feed_number() {
+    let file = riff(&[
+        chunk(b"fmt ", &pcm_fmt(1, 1, 16_000, 16)),
+        chunk(b"data", &pcm_bytes(&[7, -4, 2, -1])),
+    ]);
+    let wav = temp("two-triggers.wav", &file);
+    let rights = ["fire", "renew", "commit", "inference", "hid", "view"];
+    let mut both: Value = serde_json::from_slice(&config("first", &rights)).unwrap();
+    let mut next: Value = serde_json::from_slice(&config("second", &rights)).unwrap();
+    both["triggers"].as_array_mut().unwrap().push(next["triggers"][0].take());
+    let cfg = temp("two-triggers.json", &serde_json::to_vec(&both).unwrap());
+    let out = run(&[
+        "audio-request",
+        "--config", cfg.0.to_str().unwrap(),
+        "--wav", wav.0.to_str().unwrap(),
+        "--trigger", "T2",
+        "--channel", "second",
+        "--feed", "1",
+        "--max-chunk-bytes", "4",
+    ]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stdout));
+    let records = rows(&out);
+    assert_eq!(records.len(), 3);
+    for record in &records {
+        assert_eq!(record["target_trigger"], "T2");
+        assert_eq!(record["channel"], "second");
+    }
+    assert_eq!(records[0]["event"], "formal_request");
+    assert_eq!(records[1]["event"], "formal_request");
+    assert_eq!(records[2]["host_model_requests"], 2);
+}
+
+#[test]
 fn actual_hr_host_audio_request_stages_each_real_pcm16_chunk_and_emits_one_formal_scripted_request()
 {
     let samples: Vec<i16> = vec![

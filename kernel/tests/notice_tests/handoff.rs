@@ -128,6 +128,50 @@ fn pause_writer(host: &mut Host) -> std::sync::mpsc::Sender<()> {
 }
 
 #[test]
+fn model_text_receipt_waits_for_publication_and_observes_revocation() {
+    use std::sync::mpsc::TryRecvError;
+    for revoke in [false, true] {
+        let dir = Durable::new();
+        let mut rig = Rig::new_with_config(
+            vec![vec![text("only this answer"), completed()]],
+            NOW,
+            dir.config(),
+        );
+        let mut config = model(Protocol::Functions);
+        config.lifecycle.renew_mode = RenewMode::Auto;
+        config.context.follow = true;
+        config.source.external = Some(ExternalSpec { channel: "draft".into() });
+        let h = rig.register(0, Ring::System, config);
+        let (started, replies) = rig.host.deliver_with_model_text(event("draft"), NOW);
+        assert_eq!((started, replies.len()), (1, 1));
+        let reply = &replies[0];
+        let release = pause_writer(&mut rig.host);
+        let before = rig.host.archive().writer_watermark().0;
+        for _ in 0..1000 {
+            rig.host.step(NOW);
+            if rig.host.archive().writer_watermark().0 != before {
+                break;
+            }
+            thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(rig.host.archive().writer_watermark().0, before + 1);
+        assert_eq!(reply.result.try_recv(), Err(TryRecvError::Empty));
+        release.send(()).unwrap();
+        assert!(rig.host.archive().await_writes(Duration::from_secs(5)));
+        assert_eq!(reply.result.try_recv(), Err(TryRecvError::Empty));
+        if revoke {
+            assert!(rig.host.kernel_mut().revoke(None, h, Rights::COMMIT, |_, _, _| true));
+        }
+        rig.settle_at(NOW);
+        if revoke {
+            assert_eq!(reply.result.try_recv(), Err(TryRecvError::Disconnected));
+        } else {
+            assert_eq!(reply.result.try_recv().unwrap().as_deref(), Ok("only this answer"));
+        }
+    }
+}
+
+#[test]
 fn a_slow_writer_does_not_publish_a_partial_handoff_or_enqueue_twice() {
     enum Outcome {
         Publish,

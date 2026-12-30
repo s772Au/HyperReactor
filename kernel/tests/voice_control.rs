@@ -9,7 +9,7 @@ use hyperreactor_kernel::{
         config::HostConfig,
         testing::{RecordingDevice, RecordingOutput},
     },
-    obs::EventKind,
+    obs::{EventKind, voice::{FinalQueryProgress, final_query_progress}},
     security::{Mode, Policy, Rule},
     transport::{
         CancelToken, EventSink, ModelRequest, ModelTransport, TransportEvent,
@@ -410,12 +410,12 @@ fn queued_recipient_change_before_a_direct_query_frees_capacity_and_preserves_fi
     let gate = VoiceGate::local();
     let first = gate.query(1, 1, "occupy the slot", None, NOW).unwrap();
     assert_eq!(booted.host.voice_indication(first, NOW).kind, VoiceAckKind::Accepted);
-    for queued in [
+    let [partial, closed] = [
         gate.query(2, 2, "old partial", None, NOW + 1).unwrap(),
         gate.query_final(3, 3, "old final", None, NOW + 2).unwrap(),
-    ] {
-        assert_eq!(booted.host.voice_indication(queued, NOW + 2).kind, VoiceAckKind::Queued);
-    }
+    ].map(|queued| booted.host.voice_indication(queued, NOW + 2));
+    assert_eq!(partial.kind, VoiceAckKind::Queued);
+    assert_eq!(closed.kind, VoiceAckKind::Queued);
 
     let next = booted.handles[1];
     booted.host.kernel_mut().bind_voice(next).unwrap();
@@ -427,6 +427,8 @@ fn queued_recipient_change_before_a_direct_query_frees_capacity_and_preserves_fi
     let ids: Vec<_> = rejected.iter().filter(|e| e.data["reason"] == "voice_owner_changed")
         .map(|e| e.data["utterance_id"].as_u64().unwrap()).collect();
     assert_eq!(ids, [2, 3]);
+    assert_eq!(final_query_progress(&partial, &events(&booted.host)), None);
+    assert_eq!(final_query_progress(&closed, &events(&booted.host)), Some(FinalQueryProgress::Rejected));
     let late = gate.query(5, 2, "late partial", None, NOW + 4).unwrap();
     assert_eq!(booted.host.voice_indication(late, NOW + 4).kind, VoiceAckKind::Duplicate);
     let late = gate.query(6, 3, "late final", None, NOW + 5).unwrap();
@@ -1813,6 +1815,7 @@ fn voice_stop_retains_finalized_state_and_late_queries_remain_rejected() {
     assert_eq!(other_events(&booted.host, "voice.query.finalized").len(), 1);
     assert_eq!(booted.transport.len(), 1);
     let stop = booted.host.voice_indication(gate.stop(4, 53, None, NOW + 3_000).unwrap(), NOW + 3_000);
+    assert_eq!(final_query_progress(&closed, &events(&booted.host)), Some(FinalQueryProgress::Stopped));
     assert_eq!(stop.kind, VoiceAckKind::Stopped, "{stop:?}");
     assert_eq!(stop.reason.as_deref(), Some("voice_stop"));
     assert!(booted.host.is_estopped());
@@ -1851,6 +1854,7 @@ fn voice_redirect_of_finalized_pending_utterance_keeps_finalized_late_rejection(
     let redirect = booted.host.voice_indication(gate.redirect(4, 63, &[62], NOW + 3_000).unwrap(), NOW + 3_000);
     assert_eq!(redirect.kind, VoiceAckKind::Redirected, "{redirect:?}");
     assert_eq!(redirect.superseded, vec![62]);
+    assert_eq!(final_query_progress(&closed, &events(&booted.host)), Some(FinalQueryProgress::Withdrawn));
     assert!(redirect.ignored.is_empty());
     assert_eq!(booted.transport.len(), 1);
     let late = booted.host.voice_indication(gate.query(5, 62, "late after final redirect", None, NOW + 4_000).unwrap(), NOW + 4_000);
@@ -1876,6 +1880,76 @@ fn turn_over_voice_history(host: &mut Host, now: u64) {
         let drop_it = gate.redirect(seq + 1, 500 + n, &[id], now).unwrap();
         assert_eq!(host.voice_indication(drop_it, now).superseded, [id]);
     }
+}
+
+#[test]
+fn final_query_can_abort_during_dispatch_before_the_ack_exists() {
+    // A required staged audio block is absent at assembly time.
+    let mut t = voice_trigger(json!({"rpm_class":"voice"}), ALL_RIGHTS, "reactor");
+    t["input"]["blocks"] = json!([{
+        "kind":"audio", "source":"program:18446744073709551615.capture", "max_age_ms":20,
+        "params":{"min_media_items":1}
+    }]);
+    let mut b = boot_doc(doc(Some(voice_on()), admission(10, 20, 1, 1), vec![t]));
+    let host = &mut b.host;
+    let query = VoiceGate::local().query_final(1, 10, "final", None, NOW).unwrap();
+    let ack = host.voice_indication(query, NOW);
+    assert_eq!(ack.kind, VoiceAckKind::Accepted, "{ack:?}");
+    assert_eq!(b.transport.len(), 0);
+    let round = ack.round.unwrap();
+    let history = events(host);
+    let abort = history.iter().position(|e| e.kind == EventKind::RoundAborted && e.round == Some(round)).unwrap();
+    let start = history.iter().position(|e| e.kind.as_str() == "voice.query" && e.round == Some(round)).unwrap();
+    assert!(abort < start);
+    assert_eq!(final_query_progress(&ack, &history), Some(FinalQueryProgress::Aborted(round)));
+    assert_eq!(final_query_progress(&ack, &history[start..]), None, "early abort was evicted");
+    host.shutdown();
+}
+
+#[test]
+fn observe_only_the_acknowledged_final_even_when_an_old_round_reused_the_id() {
+    use FinalQueryProgress::*;
+    let gate = VoiceGate::local();
+    let mut b = boot_doc(doc(
+        Some(json!({"enabled":true, "max_pending":2})),
+        admission(50, 100, 1, 1),
+        vec![voice_trigger(json!({"rpm_class":"voice"}), ALL_RIGHTS, "reactor")],
+    ));
+    let mut now = NOW;
+    let old = b.host.voice_indication(gate.query_final(1, 10, "old", None, now).unwrap(), now);
+    let first = old.round.unwrap();
+    assert_eq!(final_query_progress(&old, &events(&b.host)), Some(Started(first)));
+    turn_over_voice_history(&mut b.host, now);
+    let redirect = gate.redirect(80, 900, &[10], now).unwrap();
+    assert_eq!(b.host.voice_indication(redirect, now).superseded, [10]);
+    assert_eq!(final_query_progress(&old, &events(&b.host)), Some(Aborted(first)));
+
+    let busy = gate.query(81, 901, "busy", None, now).unwrap();
+    assert_eq!(b.host.voice_indication(busy, now).kind, VoiceAckKind::Accepted);
+    let latest = gate.query_final(82, 10, "replacement", None, now).unwrap();
+    let ack = b.host.voice_indication(latest.clone(), now);
+    assert_eq!(ack.kind, VoiceAckKind::Queued);
+    let replay = b.host.voice_indication(latest, now);
+    assert_eq!(replay.reason.as_deref(), Some("sequence_replay"));
+    assert_eq!(final_query_progress(&replay, &events(&b.host)), None);
+    assert_eq!(final_query_progress(&ack, &events(&b.host)), Some(Finalized));
+
+    b.transport.complete(1);
+    pump_until(&mut b.host, &mut now, |_| b.transport.len() == 3);
+    let Some(Started(second)) = final_query_progress(&ack, &events(&b.host)) else {
+        panic!("missing second dispatch");
+    };
+    assert_ne!(second, first);
+    b.transport.complete(2);
+    pump_until(&mut b.host, &mut now, |host| !round_events(host, EventKind::RoundCommitted, second).is_empty());
+    let mut history = events(&b.host);
+    assert_eq!(final_query_progress(&ack, &history), Some(Committed(second)));
+    assert_eq!(final_query_progress(&old, &history), Some(Aborted(first)));
+    let start = history.iter().position(|e| e.kind == EventKind::RoundStarted && e.round == Some(second)).unwrap();
+    assert_eq!(final_query_progress(&ack, &history[start..]), None, "closure evicted");
+    history.remove(start);
+    assert_eq!(final_query_progress(&ack, &history), None, "missing evidence inside snapshot");
+    b.host.shutdown();
 }
 
 #[test]
@@ -1949,7 +2023,8 @@ fn redirect_retains_the_id_until_the_held_action_settles() {
     b.device.hold_acts(true);
     let gate = VoiceGate::local();
     let first = gate.query_final(1, 10, "initial", None, NOW).unwrap();
-    let round = b.host.voice_indication(first, NOW).round.unwrap();
+    let original = b.host.voice_indication(first, NOW);
+    let round = original.round.unwrap();
     b.transport.function_call(0, "c1", "click", r#"{"x":10,"y":20}"#);
     b.transport.complete(0);
     let mut now = NOW + 1_000;
@@ -1959,6 +2034,7 @@ fn redirect_retains_the_id_until_the_held_action_settles() {
     assert_eq!(b.host.voice_indication(redirect, now).superseded, [10]);
     assert!(round_events(&b.host, EventKind::RoundAborted, round).is_empty());
     // No intervening step. The device response has not been settled yet.
+    assert_eq!(final_query_progress(&original, &events(&b.host)), Some(FinalQueryProgress::Started(round)));
     let repeated = gate.redirect(81, 901, &[10], now).unwrap();
     assert_eq!(b.host.voice_indication(repeated, now).ignored, [10]);
     let late = gate.query(82, 10, "late", None, now).unwrap();
@@ -1968,6 +2044,7 @@ fn redirect_retains_the_id_until_the_held_action_settles() {
     pump_until(&mut b.host, &mut now, |host| {
         round_events(host, EventKind::RoundAborted, round).len() == 1
     });
+    assert_eq!(final_query_progress(&original, &events(&b.host)), Some(FinalQueryProgress::Aborted(round)));
     assert_eq!(b.device.acts().len(), 1);
     assert_eq!(b.transport.len(), 1);
     let reuse = gate.query(83, 10, "fresh", None, now).unwrap();

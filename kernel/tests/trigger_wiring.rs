@@ -830,6 +830,67 @@ fn runtime_register_and_replace_refuse_a_second_owner_and_revocation_allows_rebi
 }
 
 #[test]
+fn refused_plan_releases_only_its_own_admission_before_a_retry() {
+    use hyperreactor_kernel::{host::config::ExecutionMode, triggers::RegisterError};
+
+    for failed in 0..2 {
+        let config = parse_doc(json!({
+            "model": model_section(),
+            "kernel": {"slots": 8, "admission": {
+                "base_rpm": 6, "hard_rpm": 8, "voice_rpm": 1,
+                "concurrency": 3, "voice_slots": 1
+            }},
+            "triggers": [
+                external_trigger("voice", json!({"rpm_class": "voice"})),
+                external_trigger("burst", json!({"rpm_class": "shared", "burst": 1, "burst_ttl_ms": 1000}))
+            ]
+        }));
+        let plans = config.resolve(NOW).unwrap().triggers;
+        let mut deps = HostDeps::new(Arc::new(RecordingDevice::default()));
+        deps.clock = Arc::new(ManualClock::new(NOW));
+        let mut host = Host::new(config, deps);
+        let peer = host.register_planned(&plans[1 - failed], NOW).unwrap();
+        let live_before = host.live_handles();
+        // These hand-built plans pass ordinary registration, then fail
+        // management, the macro tier or selector setup respectively.
+        for (ring, management, execution, protocol) in [
+            (Ring::Reactor, true, ExecutionMode::Normal, Protocol::Functions),
+            (Ring::Supervisor, false, ExecutionMode::MacroOnly, Protocol::Functions),
+            (Ring::Reactor, false, ExecutionMode::MacroSelector, Protocol::Compact),
+        ] {
+            let mut invalid = plans[failed].clone();
+            invalid.ring = ring;
+            invalid.management = management;
+            invalid.execution = execution;
+            Arc::make_mut(&mut invalid.config).inference.protocol = protocol;
+            assert_eq!(host.register_planned(&invalid, NOW), Err(RegisterError::Prompt));
+            assert_eq!(host.live_handles(), live_before);
+        }
+        let next = host.register_planned(&plans[failed], NOW).expect("retry without a Host step");
+        let (voice, burst) = if failed == 0 { (next, peer) } else { (peer, next) };
+        let check = |host: &Host| {
+            assert_eq!(host.kernel().voice_binding(), Some(voice));
+            assert_eq!(host.kernel().active_burst(), Some((burst, 1, NOW + 1_000_000)));
+        };
+        check(&host);
+        host.step(NOW);
+        check(&host);
+        let events = host.bus().snapshot(0);
+        assert!(!events.iter().any(|e| e.kind == EventKind::Other("budget.refused".into())));
+        let retired: Vec<_> = events.iter()
+            .filter(|e| e.kind == EventKind::TriggerCreated)
+            .filter_map(|e| e.trigger)
+            .filter(|h| h.slot() == next.slot() && *h != next)
+            .collect();
+        assert_eq!(retired.len(), 3);
+        for h in retired {
+            assert!(events.iter().any(|e| e.trigger == Some(h) && e.kind == EventKind::TriggerFinished));
+        }
+        host.shutdown();
+    }
+}
+
+#[test]
 fn voice_expiry_releases_the_lane_for_a_new_voice_owner() {
     let transport = Arc::new(ManualTransport::default());
     let mut trigger = external_trigger("voice", json!({"rpm_class": "voice"}));

@@ -216,13 +216,14 @@ impl Rig {
         self.clock.set(now);
         let generation = self.host.scene().generation;
         let staged = self.host.staged_for_mut(self.owner).unwrap();
-        staged.clear();
         for (block, include) in sensor::window(samples, generation, start)
             .into_iter()
             .zip(present)
         {
             if include {
                 staged.install(block);
+            } else {
+                staged.remove(block.feed);
             }
         }
         assert_eq!(
@@ -392,7 +393,21 @@ fn synthetic_windows_respect_deadlines_and_interruption() {
 fn incomplete_windows_never_reach_the_policy() {
     for (present, block) in [([true, false], 1), ([false, true], 0)] {
         let mut rig = Rig::new(base_rights() | Rights::VIEW);
+        // Even a fresh sample from a previous window must not fill a gap.
+        let generation = rig.host.scene().generation;
+        let start = rig.clock.now() + 1_000_000;
+        let [image, audio] = sensor::window(&[(12, 750)], generation, start);
+        let missing = if present[0] { audio.feed } else { image.feed };
+        let mut sibling = audio.clone();
+        sibling.feed = 47;
+        let staged = rig.host.staged_for_mut(rig.owner).unwrap();
+        staged.install(image);
+        staged.install(audio);
+        staged.install(sibling.clone());
         rig.fire_with(&[(15, 500), (17, 0)], present);
+        let staged = rig.host.staged_for_mut(rig.owner).unwrap();
+        assert!(staged.get(missing).is_none());
+        assert_eq!(staged.get(sibling.feed), Some(&sibling));
         assert!(
             rig.receive.try_recv().is_err(),
             "sent incomplete window {present:?}"
@@ -417,6 +432,8 @@ fn incomplete_windows_never_reach_the_policy() {
             .receive
             .recv_timeout(LIMIT)
             .expect("next complete window");
+        let staged = rig.host.staged_for_mut(rig.owner).unwrap();
+        assert_eq!(staged.get(sibling.feed), Some(&sibling));
         assert!(next.sink.send(TransportEvent::Completed { usage: None }));
         drive(&mut rig.host, &rig.clock, |h| h.rounds().is_empty());
         rig.host.shutdown();

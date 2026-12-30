@@ -37,20 +37,39 @@ struct Args {
 }
 
 fn parse_args() -> Args {
-    let mut args = Args { scale: 1, load: 0 };
-    let mut it = std::env::args().skip(1);
-    while let Some(arg) = it.next() {
-        let value = it.next().and_then(|v| v.parse().ok());
-        match arg.as_str() {
-            "--scale" => args.scale = value.unwrap_or(1),
-            "--load" => args.load = value.unwrap_or(0),
-            other => {
-                eprintln!("unknown argument {other}");
-                std::process::exit(2);
-            }
+    match parse_args_from(std::env::args().skip(1)) {
+        Ok(args) => args,
+        Err(error) => {
+            eprintln!("{error}");
+            eprintln!("usage: bench_wait [--scale N] [--load N]");
+            std::process::exit(2);
         }
     }
-    args
+}
+
+fn parse_args_from(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
+    let mut args = Args { scale: 1, load: 0 };
+    while let Some(arg) = it.next() {
+        match arg.as_str() {
+            "--scale" => args.scale = value_arg(&mut it, "--scale")?,
+            "--load" => args.load = value_arg(&mut it, "--load")?,
+            other => return Err(format!("unknown argument {other}")),
+        }
+    }
+    if args.scale == 0 {
+        return Err("--scale must be positive".into());
+    }
+    let largest = SAMPLES.iter().copied().max().unwrap_or(1);
+    if args.scale > (usize::MAX - WARMUP) / largest {
+        return Err("--scale is too large".into());
+    }
+    Ok(args)
+}
+
+fn value_arg(it: &mut impl Iterator<Item = String>, name: &str) -> Result<usize, String> {
+    let raw = it.next().ok_or_else(|| format!("{name} needs a value"))?;
+    raw.parse::<usize>()
+        .map_err(|_| format!("{name} needs a non-negative integer, got {raw:?}"))
 }
 
 struct Stat {
@@ -312,4 +331,33 @@ fn main() {
         "machine busy {:.1} % over the measurement (whole system, other processes included)",
         percent(busy, total)
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(args: &[&str]) -> Result<(usize, usize), String> {
+        parse_args_from(args.iter().map(|arg| (*arg).to_owned()))
+            .map(|args| (args.scale, args.load))
+    }
+
+    #[test]
+    fn parses_defaults_and_explicit_values() {
+        assert_eq!(parse(&[]), Ok((1, 0)));
+        assert_eq!(parse(&["--scale", "4", "--load", "2"]), Ok((4, 2)));
+        assert_eq!(parse(&["--load", "0"]), Ok((1, 0)));
+    }
+
+    #[test]
+    fn rejects_missing_invalid_unknown_zero_and_overflowing_values() {
+        assert!(parse(&["--scale"]).is_err());
+        assert!(parse(&["--scale", "x"]).is_err());
+        assert!(parse(&["--scale", "--load", "2"]).is_err());
+        assert!(parse(&["--load", "-1"]).is_err());
+        assert!(parse(&["--bogus"]).is_err());
+        assert!(parse(&["--scale", "0"]).is_err());
+        let too_large = usize::MAX.to_string();
+        assert!(parse(&["--scale", &too_large]).is_err());
+    }
 }

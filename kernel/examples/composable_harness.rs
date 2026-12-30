@@ -9,14 +9,15 @@ use hyperreactor_kernel::{
     entries::Access,
     host::{
         Host, HostDeps,
-        config::{AdmissionConfig, HostConfig},
+        config::{AdmissionConfig, HostConfig, PlannedTrigger},
+        registration::{GroupRegistrationError as MountError, GroupSubscriptions},
         program::{Body, EntrySpec, ProgramCtx, ProgramError, ProgramSpec},
         testing::{
             RecordingDevice,
             perf::{self, Probe, ProbeClock},
         },
     },
-    obs::EventKind,
+    obs::{EventKind, voice::{FinalQueryProgress, final_query_progress}},
     programs::{Limits, Policy},
     transport::{CancelToken, EventSink, ModelRequest, ModelTransport, TransportEvent},
     triggers::{Event, RegisterError},
@@ -177,65 +178,55 @@ fn revoke(host: &mut Host, handle: Handle) -> bool {
         .revoke(None, handle, Rights::ALL, |_, _, _| true)
 }
 
-// Only handles acquired by this attempt, before any delivery or Host step.
-fn rollback_unstarted(host: &mut Host, acquired: &[Handle]) {
-    assert!(acquired.iter().all(|&h| {
-        host.kernel()
-            .state(h)
-            .is_some_and(|s| s.fires() == 0 && s.inflight() == 0)
-    }));
-    for &handle in acquired.iter().rev() {
-        assert!(revoke(host, handle));
-        // A retry can precede the Host step that drains the end events.
-        // Each release checks the owner, including its generation.
-        host.kernel_mut().unbind_voice(handle);
-        host.kernel_mut().withdraw_burst(handle);
+fn plan(
+    slot: usize,
+    ring: Ring,
+    rights: Rights,
+    config: Arc<TriggerConfig>,
+) -> PlannedTrigger {
+    PlannedTrigger {
+        index: slot,
+        slot,
+        id: format!("T{}", slot + 1),
+        ring,
+        rights,
+        config,
+        grants: vec![],
+        managed: false,
+        management: false,
+        execution: Default::default(),
+        clearance: 0,
+        content_classes: Default::default(),
     }
 }
 
-fn mount_reaction(host: &mut Host, now: u64) -> Result<(Handle, Handle), RegisterError> {
-    let relay = host.register(
-        2,
-        Ring::Supervisor,
-        Rights::FIRE | Rights::RUN | Rights::SIGNAL,
-        Arc::new(perf::external_program(17, "relay", REPLY_READY, None)),
-        now,
-    )?;
-    let owner = host
-        .register(
+fn mount_reaction(
+    host: &mut Host,
+    now: u64,
+    policy: GroupSubscriptions,
+) -> Result<(Handle, Handle), MountError> {
+    let plans = [
+        plan(
+            2,
+            Ring::Supervisor,
+            Rights::FIRE | Rights::RUN | Rights::SIGNAL,
+            Arc::new(perf::external_program(17, "relay", REPLY_READY, None)),
+        ),
+        plan(
             3,
             Ring::Reactor,
             Rights::FIRE | Rights::INFERENCE | Rights::HID,
             indicator(),
-            now,
-        )
-        .inspect_err(|_| rollback_unstarted(host, &[relay]))?;
-    Ok((relay, owner))
+        ),
+    ];
+    let handles = host.register_planned_group(&plans, policy, now)?;
+    Ok((handles[0], handles[1]))
 }
 
-#[derive(Debug, PartialEq, Eq)]
-enum MountError {
-    Subscribed(Handle),
-    Register(RegisterError),
-}
-
-// Application opt-in. Call mount_reaction directly for ordinary multicast.
-// Include paused peers and edits already accepted behind a live stream.
+// Check both live and accepted pending subscriptions at installation.
 // A later edit or install can still change this set.
 fn mount_unique(host: &mut Host, now: u64) -> Result<(Handle, Handle), MountError> {
-    let kernel = host.kernel();
-    for peer in host.live_handles() {
-        // Losing FIRE is permanent for this generation. A pause keeps it.
-        if !kernel.permits(peer, Rights::FIRE) {
-            continue;
-        }
-        if kernel.has_named_subscription(peer, SourceKind::External, REPLY_READY)
-            || kernel.has_named_subscription(peer, SourceKind::Signal, HIGHLIGHT)
-        {
-            return Err(MountError::Subscribed(peer));
-        }
-    }
-    mount_reaction(host, now).map_err(MountError::Register)
+    mount_reaction(host, now, GroupSubscriptions::RejectOverlap)
 }
 
 #[derive(PartialEq)]
@@ -334,7 +325,7 @@ fn run(mode: Mode, summary: Option<&'static str>) {
             .unwrap();
         assert_eq!(
             mount_unique(&mut host, clock.now_us()),
-            Err(MountError::Register(RegisterError::Occupied))
+            Err(MountError::Registration { index: 1, error: RegisterError::Occupied })
         );
         let ready = Event::ExternalChannel {
             channel: REPLY_READY.into(),
@@ -361,8 +352,8 @@ fn run(mode: Mode, summary: Option<&'static str>) {
         assert_ne!(owner, peer);
         assert!(host.allow_root(inbox, relay, "signal").is_err());
         assert_eq!(
-            mount_reaction(&mut host, clock.now_us()),
-            Err(RegisterError::Occupied)
+            mount_reaction(&mut host, clock.now_us(), GroupSubscriptions::Shared),
+            Err(MountError::Registration { index: 0, error: RegisterError::Occupied })
         );
         (relay, owner)
     });
@@ -370,6 +361,7 @@ fn run(mode: Mode, summary: Option<&'static str>) {
     let queries = if unload_layer { 3 } else { 2 };
     let overlap = mode == Mode::QueueDuringReply;
     let mut forwarded = 0;
+    let mut pending_final = None;
     for id in 1..=queries {
         if id == 3 {
             let (relay, owner) = mounted.unwrap();
@@ -389,16 +381,11 @@ fn run(mode: Mode, summary: Option<&'static str>) {
         };
         let round = if overlap && id == 2 {
             // The queued query starts automatically. Never submit it again.
-            host.bus()
-                .snapshot(0)
-                .iter()
-                .find(|e| {
-                    e.trigger == Some(inbox)
-                        && e.kind.as_str() == "voice.query"
-                        && e.data["utterance_id"] == id
-                })
-                .and_then(|e| e.round)
-                .unwrap()
+            let ack = pending_final.as_ref().unwrap();
+            match final_query_progress(ack, &host.bus().snapshot(0)) {
+                Some(FinalQueryProgress::Started(round) | FinalQueryProgress::Committed(round)) => round,
+                progress => panic!("queued final did not start: {progress:?}"),
+            }
         } else {
             let ack = host.voice_indication(query(id * 2), now);
             assert_eq!(ack.kind, VoiceAckKind::Accepted);
@@ -413,6 +400,11 @@ fn run(mode: Mode, summary: Option<&'static str>) {
                 assert_eq!(queued.kind, VoiceAckKind::Queued);
                 assert_eq!(queued.reason.as_deref(), Some("inflight_cap"));
                 assert!(queued.round.is_none());
+                assert_eq!(
+                    final_query_progress(&queued, &host.bus().snapshot(0)),
+                    Some(FinalQueryProgress::Finalized)
+                );
+                pending_final = Some(queued);
             }
             ack.round.unwrap()
         };
@@ -424,6 +416,12 @@ fn run(mode: Mode, summary: Option<&'static str>) {
                     && e.data["branch"] == true
             })
         });
+        if overlap && id == 2 {
+            assert_eq!(
+                final_query_progress(&pending_final.take().unwrap(), &host.bus().snapshot(0)),
+                Some(FinalQueryProgress::Committed(round))
+            );
+        }
         #[cfg(all(test, feature = "sqlite"))]
         if id == 1 && summary.is_some() {
             // Read the source commit of the derived CachePoint, not just
@@ -466,7 +464,7 @@ fn run(mode: Mode, summary: Option<&'static str>) {
                 if unload_layer {
                     assert_eq!(
                         mount_unique(&mut host, clock.now_us()),
-                        Err(MountError::Subscribed(relay))
+                        Err(MountError::LiveSubscriber { index: 0, owner: relay })
                     );
                     for handle in [relay, owner] {
                         assert_eq!(host.kernel().state(handle).unwrap().fires(), 1);
@@ -576,6 +574,48 @@ fn unload_both_reactions_while_drafting() {
 }
 
 #[test]
+fn overlapping_members_fail_before_registration_but_shared_groups_still_multicast() {
+    use hyperreactor_kernel::transport::testing::{ScriptedTransport, Step};
+
+    let mut cfg = HostConfig::default();
+    cfg.tools.enabled = false;
+    let now = 1_000_000;
+    let script = Arc::new(ScriptedTransport::repeating(vec![Step::Event(
+        TransportEvent::Completed { usage: None },
+    )]));
+    let mut deps = HostDeps::new(Arc::new(RecordingDevice::default()));
+    deps.clock = Arc::new(hyperreactor_kernel::host::ManualClock::new(now));
+    deps.model = Some(script.clone());
+    let mut host = Host::new(cfg, deps);
+    let rights = Rights::FIRE | Rights::INFERENCE;
+    for names in [["note", "*"], ["*", "note"], ["note", "note"]] {
+        let entries = [
+            plan(3, Ring::Reactor, rights, Arc::new(model(names[0], None))),
+            plan(1, Ring::Reactor, rights, Arc::new(model(names[1], None))),
+        ];
+        assert_eq!(
+            host.register_planned_group(&entries, GroupSubscriptions::RejectOverlap, now),
+            Err(MountError::GroupSubscriber { index: 1, earlier: 0 })
+        );
+        assert!(host.live_handles().is_empty());
+    }
+    let entries = [
+        plan(3, Ring::Reactor, rights, Arc::new(model("note", None))),
+        plan(1, Ring::Reactor, rights, Arc::new(model("note", None))),
+    ];
+    let members = host.register_planned_group(&entries, GroupSubscriptions::Shared, now).unwrap();
+    assert_eq!(members.iter().map(Handle::slot).collect::<Vec<_>>(), [3, 1]);
+    for h in members {
+        assert_eq!(host.kernel().state(h).unwrap().generation(), 1);
+        assert!(host.kernel().has_named_subscription(h, SourceKind::External, "note"));
+    }
+    assert!(host.rounds().is_empty());
+    assert_eq!(host.deliver(Event::ExternalChannel { channel: "note".into() }, now), 2);
+    assert_eq!(script.requests().len(), 2);
+    host.shutdown();
+}
+
+#[test]
 fn preflight_refuses_overlap_before_consuming_either_slot() {
     use SourceKind::{External, Signal};
     for (kind, name, call_only, paused, conflict) in [
@@ -620,7 +660,7 @@ fn preflight_refuses_overlap_before_consuming_either_slot() {
             let before = host.bus().stats().latest_seq;
             assert_eq!(
                 mount_unique(&mut host, now),
-                Err(MountError::Subscribed(peer))
+                Err(MountError::LiveSubscriber { index: usize::from(kind == Signal), owner: peer })
             );
             assert_eq!(host.bus().stats().latest_seq, before);
             assert_eq!(host.live_handles(), vec![peer]);
@@ -676,7 +716,7 @@ fn stopped_subscription_releases_the_name_while_its_reply_drains() {
     assert_eq!(host.kernel().event_ledger(peer).unwrap().pending, 1);
     assert_eq!(
         mount_unique(&mut host, clock.now_us()),
-        Err(MountError::Subscribed(peer))
+        Err(MountError::LiveSubscriber { index: 0, owner: peer })
     );
     assert!(host.kernel_mut().stop_firing(peer));
     let ledger = host.kernel().event_ledger(peer).unwrap();
@@ -765,7 +805,7 @@ fn preflight_checks_already_accepted_edits_before_the_draft_drains() {
             let before = host.bus().stats().latest_seq;
             assert_eq!(
                 mount_unique(&mut host, clock.now_us()),
-                Err(MountError::Subscribed(peer))
+                Err(MountError::LiveSubscriber { index: usize::from(kind == Signal), owner: peer })
             );
             assert_eq!(host.bus().stats().latest_seq, before);
             assert_eq!(host.live_handles(), vec![peer]);
@@ -826,26 +866,35 @@ fn retry_after_conflict(voice: bool) {
         }
     };
     let peer = register(&mut host, 2, budget("peer", !voice)).unwrap();
-    let first = register(&mut host, 0, Arc::new(model("first", None))).unwrap();
-    let input = register(&mut host, 1, budget("input", voice)).unwrap();
-    assert_eq!(owner(&host, voice), Some(input));
+    let plans = [
+        plan(0, Ring::Reactor, rights, Arc::new(model("first", None))),
+        plan(1, Ring::Reactor, rights, budget("input", voice)),
+        plan(2, Ring::Reactor, rights, Arc::new(model("last", None))),
+    ];
     assert_eq!(
-        register(&mut host, 2, Arc::new(model("last", None))),
-        Err(RegisterError::Occupied)
+        host.register_planned_group(&plans, GroupSubscriptions::RejectOverlap, now),
+        Err(MountError::Registration { index: 2, error: RegisterError::Occupied })
     );
-    rollback_unstarted(&mut host, &[first, input]);
     assert_eq!(host.live_handles(), vec![peer]);
+    assert_eq!(owner(&host, voice), None);
     assert_eq!(owner(&host, !voice), Some(peer));
 
     // Retry before any step. Delayed cleanup of the old generation must
     // leave both the new binding and the peer's independent budget intact.
-    let next = register(&mut host, 1, budget("input", voice)).unwrap();
-    assert_ne!(next, input);
+    let next = host.register_planned(&plans[1], now).unwrap();
+    host.step(now);
+    let input = host.bus().snapshot(0).iter()
+        .filter(|e| e.kind == EventKind::TriggerCreated)
+        .filter_map(|e| e.trigger)
+        .find(|h| h.slot() == next.slot() && *h != next)
+        .expect("the rolled-back input was registered before the third member failed");
     assert!(!host.kernel_mut().unbind_voice(input));
     assert!(!host.kernel_mut().withdraw_burst(input));
-    host.step(now);
     assert_eq!(owner(&host, voice), Some(next));
     assert_eq!(owner(&host, !voice), Some(peer));
+    assert!(!host.bus().snapshot(0).iter().any(|event| {
+        event.kind == EventKind::Other("budget.refused".into())
+    }));
     assert!(host.rounds().is_empty());
 }
 

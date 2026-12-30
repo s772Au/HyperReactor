@@ -3,6 +3,7 @@
 #[cfg(not(windows))]
 fn main() {
     eprintln!("desktop_window requires Windows");
+    std::process::exit(2);
 }
 
 #[cfg(windows)]
@@ -12,20 +13,39 @@ fn main() {
     let (device, node) = match args.as_slice() {
         [node] => (false, Path::new(node)),
         [flag, node] if flag == "--device" => (true, Path::new(node)),
-        _ => panic!("usage: desktop_window [--device] <absolute path to node.exe>"),
+        _ => {
+            eprintln!("usage: desktop_window [--device] <absolute path to node.exe>");
+            std::process::exit(2);
+        }
     };
     let local = |path: &Path| {
         path.is_absolute()
             && matches!(path.components().next(),
         Some(Component::Prefix(p)) if matches!(p.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_)))
     };
-    assert!(local(node), "expected a local absolute path");
-    let node = node.canonicalize().expect("resolve the configured runtime");
-    assert!(
-        local(&node)
-            && node.is_file()
-            && node.file_name().unwrap().eq_ignore_ascii_case("node.exe")
-    );
+    if !local(node) {
+        eprintln!("desktop_window: expected a local absolute path to node.exe");
+        std::process::exit(2);
+    }
+    let node = match node.canonicalize() {
+        Ok(node) => node,
+        Err(error) => {
+            eprintln!("desktop_window: cannot resolve {}: {error}", node.display());
+            std::process::exit(2);
+        }
+    };
+    if !(local(&node)
+        && node.is_file()
+        && node
+            .file_name()
+            .is_some_and(|name| name.eq_ignore_ascii_case("node.exe")))
+    {
+        eprintln!(
+            "desktop_window: expected a local absolute node.exe, got {}",
+            node.display()
+        );
+        std::process::exit(2);
+    }
     if device {
         fixture::serve(&node);
     } else {

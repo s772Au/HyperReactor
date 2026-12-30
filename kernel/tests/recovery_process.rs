@@ -342,6 +342,9 @@ fn real_child_mid_step_model_dispatch_crash_is_detected_from_write_ahead_and_not
     drop(host); let _=std::fs::remove_dir_all(&dir);
 }
 
+#[path = "recovery_process/support.rs"]
+mod support;
+pub use support::*;
 #[path = "recovery_process/device_dispatch.rs"]
 mod device_dispatch;
 #[path = "recovery_process/combined_winner_late.rs"]
@@ -512,3 +515,23 @@ mod combined_conflict_commit_uncertain_uncertain;
 mod combined_conflict_commit_rejected;
 #[path = "recovery_process/combined_conflict_commit_uncertain.rs"]
 mod combined_conflict_commit_uncertain;
+#[path = "recovery_process/combined_conflict_commit_two_late.rs"]
+mod combined_conflict_commit_two_late;
+#[path = "recovery_process/combined_conflict_commit_text_only.rs"]
+mod combined_conflict_commit_text_only;
+#[path = "recovery_process/combined_conflict_commit_two_late_uncertain_uncertain.rs"]
+mod combined_conflict_commit_two_late_uncertain_uncertain;
+#[path = "recovery_process/combined_conflict_commit_two_late_applied_applied.rs"]
+mod combined_conflict_commit_two_late_applied_applied;
+#[path = "recovery_process/combined_conflict_commit_two_late_applied_rejected.rs"]
+mod combined_conflict_commit_two_late_applied_rejected;
+#[path = "recovery_process/combined_conflict_commit_two_late_rejected_applied.rs"]
+mod combined_conflict_commit_two_late_rejected_applied;
+#[path = "recovery_process/combined_conflict_commit_two_late_rejected_rejected.rs"]
+mod combined_conflict_commit_two_late_rejected_rejected;
+#[path = "recovery_process/combined_conflict_commit_two_late_rejected_uncertain.rs"]
+mod combined_conflict_commit_two_late_rejected_uncertain;
+#[path = "recovery_process/combined_conflict_commit_two_late_uncertain_applied.rs"]
+mod combined_conflict_commit_two_late_uncertain_applied;
+#[path = "recovery_process/combined_conflict_commit_two_late_uncertain_rejected.rs"]
+mod combined_conflict_commit_two_late_uncertain_rejected;

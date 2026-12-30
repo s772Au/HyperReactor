@@ -6,6 +6,10 @@ A producer thread posts the revisions and redirect through the [voice mailbox](.
 
 A trusted fixture redirects only the older voice round. Its receiver rejects both the late text and completion events. The scorer reads the current model request and checks the final indication, utterance, sequence, text, original length and timestamp. The draft and current voice round commit independently. Even a high-scoring `stop` is just text. No prediction can call the gate, cancel work or use a device.
 
+The draft uses `Host::deliver_with_model_text`. It returns the usual start count and a receiver per model round started directly by that delivery. Match the Trigger handle and round ID, keep stepping the Host, and poll each receiver. Reading the latest assistant message from history can return an earlier answer when a new round has no text.
+
+Only a committed, text-only Functions answer of at most 64 KiB is eligible. Deltas followed by one matching completed message yield one answer. An explicit message opening requires a matching completion. Incomplete, conflicting or mixed outputs yield a typed error. A disconnect before a result leaves the round unconfirmed. Neither an error nor a disconnect authorizes a retry. Validate the answer against the task before using it.
+
 ## Replay with no weights
 
 From the repository root, with the usual Rust prerequisites available, run these checks.

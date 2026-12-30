@@ -16,24 +16,55 @@ use hyperreactor_kernel::{
 };
 use std::{sync::Arc, time::Instant};
 
+fn parse_args(mut args: impl Iterator<Item = String>) -> Result<(usize, u32), String> {
+    let count = match args.next() {
+        Some(value) => value
+            .parse::<usize>()
+            .map_err(|_| format!("trigger count must be an integer, got {value:?}"))?,
+        None => 1,
+    };
+    let size = match args.next() {
+        Some(value) => value
+            .parse::<u32>()
+            .map_err(|_| format!("history length must be an integer, got {value:?}"))?,
+        None => 0,
+    };
+    if !(1..=32).contains(&count) {
+        return Err("trigger count must be in 1..=32".into());
+    }
+    if size > 256 {
+        return Err("history length must be in 0..=256".into());
+    }
+    if let Some(extra) = args.next() {
+        return Err(format!("unexpected argument {extra:?}"));
+    }
+    Ok((count, size))
+}
+
+struct Cleanup(std::path::PathBuf);
+
+impl Drop for Cleanup {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 fn main() {
-    let mut args = std::env::args().skip(1);
-    let count = args
-        .next()
-        .unwrap_or_else(|| "1".into())
-        .parse::<usize>()
-        .expect("Trigger count");
-    let size = args
-        .next()
-        .unwrap_or_else(|| "0".into())
-        .parse::<u32>()
-        .expect("history length");
-    assert!(
-        (1..=32).contains(&count) && size <= 256 && args.next().is_none(),
-        "usage: durable_step [triggers 1..32] [history 0..256]"
-    );
-    let dir = std::env::temp_dir().join(format!("hr-durable-step-{}", std::process::id()));
-    std::fs::create_dir(&dir).unwrap();
+    let (count, size) = match parse_args(std::env::args().skip(1)) {
+        Ok(parsed) => parsed,
+        Err(error) => {
+            eprintln!("{error}");
+            eprintln!("usage: durable_step [triggers 1..32] [history 0..256]");
+            std::process::exit(2);
+        }
+    };
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!("hr-durable-step-{}-{nanos}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let _cleanup = Cleanup(dir.clone());
     let mut cfg = HostConfig::default();
     cfg.tools.enabled = false;
     cfg.concurrency.slots = 64;
@@ -115,5 +146,25 @@ fn main() {
     }
     assert!(device.acts().is_empty());
     drop(h);
-    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_args;
+
+    fn parse(args: &[&str]) -> Result<(usize, u32), String> {
+        parse_args(args.iter().map(|arg| (*arg).to_owned()))
+    }
+
+    #[test]
+    fn parses_defaults_bounds_and_rejects_bad_arguments() {
+        assert_eq!(parse(&[]), Ok((1, 0)));
+        assert_eq!(parse(&["32", "256"]), Ok((32, 256)));
+        assert!(parse(&["0"]).is_err());
+        assert!(parse(&["33"]).is_err());
+        assert!(parse(&["1", "257"]).is_err());
+        assert!(parse(&["x"]).is_err());
+        assert!(parse(&["1", "x"]).is_err());
+        assert!(parse(&["1", "2", "3"]).is_err());
+    }
 }

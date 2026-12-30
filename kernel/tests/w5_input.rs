@@ -2068,6 +2068,81 @@ fn audio_history_never_reaches_a_text_only_route_after_an_edit() {
 }
 
 #[test]
+fn targeted_audio_never_replaces_another_live_triggers_feed() {
+    use hyperreactor_kernel::{contract::ConfigVersion, media::audio::CapturedAudio, triggers::Event};
+
+    let transport = ManualTransport::default();
+    let router = ModelRouter::new(vec![ModelRoute::new(
+        provider_rule("local", "sound", &["high"], None),
+        ModelCapabilities::all(),
+        Arc::new(transport.clone()),
+    )]);
+    let (mut host, mut now) = bare_host(Arc::new(router));
+    let config = |channel| {
+        let mut c = external_route(channel, "local", "sound", Protocol::Functions);
+        c.input.blocks.push(serde_json::from_value(serde_json::json!({
+            "kind":"audio", "source":"program:17.filter", "params":{"min_media_items":1}
+        })).unwrap());
+        Arc::new(c)
+    };
+    let a = host.register(0, Ring::Reactor, Rights::ALL, config("draft"), now).unwrap();
+    let b = host.register(1, Ring::Reactor, Rights::ALL, config("listen"), now).unwrap();
+    let left = CapturedAudio::from_pcm16(16_000, 1, vec![3, -1, 4, -1]).unwrap();
+    let right = CapturedAudio::from_pcm16(16_000, 1, vec![5, -9, 2, -6]).unwrap();
+    let generation = host.scene().generation;
+    let block = host.stage_captured_audio_for(a, &left, 1, now).unwrap();
+    assert_eq!((block.feed, block.generation, block.prepared_us), (1, generation, now));
+    assert!(host.staged_for_mut(b).unwrap().get(1).is_none());
+    host.stage_captured_audio_for(b, &right, 1, now + 1).unwrap();
+
+    // An edit changes the staging scope even though the Handle is unchanged.
+    host.kernel_mut().replace_config(
+        a, config("revised"), ConfigVersion::new(2).unwrap(), now + 2,
+    ).unwrap();
+    assert!(host.staged_for_mut(a).unwrap().get(1).is_none());
+    host.stage_captured_audio_for(a, &left, 1, now + 3).unwrap();
+    assert_eq!(host.staged_for_mut(b).unwrap().get(1).unwrap().prepared_us, now + 1);
+
+    now += 4;
+    for (i, (channel, expected)) in [("listen", &right), ("revised", &left)].into_iter().enumerate() {
+        assert_eq!(host.deliver(Event::ExternalChannel { channel: channel.into() }, now), 1);
+        let sink = transport.sink(i);
+        let request = &transport.requests()[i];
+        let content = content_of(&serde_json::to_value(&request.input).unwrap());
+        let clips: Vec<_> = content.iter()
+            .filter(|part| part["type"] == "input_audio")
+            .map(|part| part["audio_url"].as_str().unwrap().to_owned())
+            .collect();
+        assert_eq!(clips, [expected.data_url()]);
+        assert!(sink.send(TransportEvent::Completed { usage: None }));
+        now = settle_bare(&mut host, now);
+    }
+    host.shutdown();
+}
+
+#[test]
+fn targeted_audio_does_not_follow_a_retired_handle_into_a_reused_slot() {
+    use hyperreactor_kernel::{media::audio::CapturedAudio, triggers::Event};
+
+    let transport = ManualTransport::default();
+    let (mut host, now) = bare_host(Arc::new(transport.clone()));
+    let mut config = route_config(Protocol::Functions);
+    config.limits.max_fires = Some(1);
+    let config = Arc::new(config);
+    let old = host.register(0, Ring::Reactor, Rights::ALL, config.clone(), now).unwrap();
+    let pcm = CapturedAudio::from_pcm16(16_000, 1, vec![1, -2]).unwrap();
+    assert_eq!(host.deliver(Event::ExternalChannel { channel: "go".into() }, now), 1);
+    assert!(transport.sink(0).send(TransportEvent::Completed { usage: None }));
+    let now = settle_bare(&mut host, now);
+    assert!(host.stage_captured_audio_for(old, &pcm, 1, now).is_none());
+    let current = host.register(0, Ring::Reactor, Rights::ALL, config, now).unwrap();
+    assert_ne!(old, current);
+    assert!(host.stage_captured_audio_for(old, &pcm, 1, now).is_none());
+    assert!(host.staged_for_mut(current).unwrap().get(1).is_none());
+    host.shutdown();
+}
+
+#[test]
 fn required_audio_is_not_satisfied_by_an_omission_note() {
     use hyperreactor_kernel::{media::audio::CapturedAudio, triggers::Event};
 
