@@ -3,7 +3,7 @@
 状态：只读审计交付；仅新增本文件，不修改生产代码、既有文档或开放 PR 占用的文件。
 
 - 分析起始基线：main = 1cdec06b876570e4f2e3e31ef3594b4859ad9a7b（2026-12-30 22:10 +08 核对；当时 44 个开放 PR）。本文所有行号均以此基线为准。
-- 交付分支 docs/phase2-module-boundaries 在交付前 fast-forward 到尾随的 origin/main：42158a9（#478 合并）→ 3a7eeb6（#482 合并）→ e64a8c7（#483 合并，2026-12-30 22:31 +08）。#482 合入了 host/mod.rs（+46/-3，净 +43 行）、host/llm.rs（+17/-5，净 +12 行）并新增 host/model_text.rs（+171 行；另改 round/示例/测试/RECOVERY），因此这两个文件在最新 main 上引用的行号会有位移；请优先按类型/函数名检索。#478、#483 只改 docs/RECOVERY.md 与 kernel/tests/recovery_process*.rs，不影响目标源码。
+- 交付分支 docs/phase2-module-boundaries 在交付前 fast-forward 到尾随的 origin/main：42158a9（#478 合并）→ 3a7eeb6（#482 合并）→ e64a8c7（#483 合并，2026-12-30 22:31 +08）。#482 合入了 host/mod.rs（+46/-3，净 +43 行）、host/llm.rs（+17/-5，净 +12 行）并新增 host/model_text.rs（+171 行；另改 round/示例/测试；`docs/RECOVERY.md` 仅由 #478/#483 修改），因此这两个文件在最新 main 上引用的行号会有位移；请优先按类型/函数名检索。#478、#483 只改 docs/RECOVERY.md 与 kernel/tests/recovery_process*.rs，不影响目标源码。
 - 方法与范围：文本级静态扫描（剥离注释/字符串后统计花括号深度与条目区间）、crate::/super:: 导入、代码路径引用（不计注释/字符串）、gh pr list/pr view 文件占用。未运行 cargo 构建或测试；未使用或修改任何开放 PR 分支。仓库当前只有 kernel/Cargo.toml 一个 crate 清单，没有 workspace 级 Cargo 多 crate。
 
 ## 0. 结论摘要
@@ -212,7 +212,7 @@
 - L476-699：EncodePool（L476-489 字段；impl L507-699）、ENCODE_THREADS_STARTED/JOINED 静态 AtomicUsize（L494-495）、encode_threads_started/joined、线程创建与回收；L711-981：编码键/几何与批量合并：ENCODER_VERSION、key_of_parts、ready_geometry、expected_ready_geometry、key_of（L774-797，pub）、ready_block、FormatOutcome、run_format、merge_outcomes（L921-981）。
 - L990-1027：READINESS 预算、TINY_ENCODE_UNITS、encode_work_is_tiny、due_reply_dependency/keys。
 - L1030-1134：PreRoll 结构体（40+ 字段，见下）。
-- L1136-3600：impl PreRoll：new/clear/gc/plan/plan_live_feed/poll/submit_settled_blocks/collect_finished/ensure_pool/prewarm_pool_for_pending_block/current_frames/submit/finish/note_live_region/store_watcher_frame/ingest/capture_failed/unknown_label/publish_latest*/take/deliver_live/invalidate/record_device_event/record_voice_activity/remember/normalize_voice_spans/interaction_fingerprint/interactions_for/next_wake_us/dropped/recorded_interactions 等。
+- L1136-1144：impl Default for PreRoll；L1146-3600：impl PreRoll：new/clear/gc/plan/plan_live_feed/poll/submit_settled_blocks/collect_finished/ensure_pool/prewarm_pool_for_pending_block/current_frames/submit/finish/note_live_region/store_watcher_frame/ingest/capture_failed/unknown_label/publish_latest*/take/deliver_live/invalidate/record_device_event/record_voice_activity/remember/normalize_voice_spans/interaction_fingerprint/interactions_for/next_wake_us/dropped/recorded_interactions 等。
 - L3602-3893：自由辅助：block_of、clean_interaction_text、bucket_of、host_reason、step_us、live_step、feed_geometry（pub(crate) L3677）、adapter_scale、media_feed（pub L3692）、snapshot_of（L3753）、capture_region（L3782）、matches_requested（L3805）、expected_of（L3812）、expected_of_rect（L3817）、round_half_up、to_i32、to_u32、snapped、is_reserved、origin_of、rect_of、physical。
 - L3895-4426：测试（3 个 mod）。
 
@@ -504,10 +504,10 @@
 
 ### 6.1 候选 A（已由 PR #486 实施，原首选；勿重复开 PR）：intents 的 action-wire 纯映射
 
-- **当前状态（复核时）**：PR #486（`refactor/intents-action-wire`）已于 22:31:22 开放并占用 `kernel/src/host/intents.rs`，新增 `kernel/src/host/intents/action_wire.rs`，保持 `host::intents::effect_of_action` 导出；本候选已实施，等待复核/合入。以下保留边界/验收记录，供复核 #486 与后续增量补纯函数表/错误文案 golden 测试使用。
+- **当前状态（复核时）**：PR #486（`refactor/intents-action-wire`）已于 22:31:22 开放并占用 `kernel/src/host/intents.rs`，新增 `kernel/src/host/intents/action_wire.rs`，保持 `host::intents::effect_of_action` 导出；本候选已实施，等待复核/合入。复核 #486（head dd62d4f）：2 文件 +318/-308；`intents.rs` +5/-308，新文件 `intents/action_wire.rs` +313；实际迁入 **11 个函数**（原候选 8 个 + `lifecycle_allows`、`lifecycle_allows_line`、`symbol_code`，新增 `use super::super::llm::ModelRound`），未新增任何 `#[test]`/`#[cfg(test)]`。以下保留原设计边界与验收记录，并标明实际实施差异，供后续增量补纯函数表/错误文案 golden 测试使用。
 
-- 已实施形态（#486）：在 kernel/src/host/intents.rs 内声明 mod action_wire;，新增 kernel/src/host/intents/action_wire.rs（host/intents.rs 是文件模块，Rust 2018 允许子模块位于 host/intents/ 目录；不需要改 host/mod.rs，从而避开 #397/#201/#196）。intents.rs 中 use action_wire::{...}，并以 pub use action_wire::effect_of_action; 保持 host::intents::effect_of_action 路径不变。
-- 迁移内容（8 个函数，254 行，按基线行号）：
+- 已实施形态（#486）：在 kernel/src/host/intents.rs 内声明 mod action_wire;，新增 kernel/src/host/intents/action_wire.rs（host/intents.rs 是文件模块，Rust 2018 允许子模块位于 host/intents/ 目录；不需要改 host/mod.rs，从而避开 #397/#201/#196）。intents.rs 实际声明 `mod action_wire; use action_wire::*; pub use action_wire::effect_of_action;`，保持 host::intents::effect_of_action 路径不变。
+- 原设计候选（8 个函数，254 行，按基线行号）；#486 实际迁入 11 个函数/302 行（额外包含 lifecycle_allows/lifecycle_allows_line/symbol_code）：
   - allowed_action L1188-1201（14 行；依赖 entries::Builtin::allowed_output）
   - action_wire L1205-1278（74 行；serde_json::json!；错误文案）
   - compact_text L1281-1294（14 行；Compact 协议 C/S 文本）
@@ -516,9 +516,9 @@
   - button_name L1330-1338（9 行；Button 名称）
   - effect_of_action L1341-1446（106 行；Action → Option<Effect>，保留 pub）
   - lifecycle_verb L1146-1162（17 行；静态生命周期动词解析，纯函数）
-- 不迁移（仍留在 intents.rs，因其依赖 ModelRound/Host）：lifecycle_allows/lifecycle_allows_line（L1164-1184，读 round.config.output.lifecycle）、symbol_code（L1297-1305，读 round.symbols）、action_wire 的调用上下文 effect_intent（L496-712）与所有 Host &mut 函数。
-- 依赖方向（单向无环）：action_wire → crate::entries::Builtin、crate::host::intent::{Effect, IntentTarget, Op}、crate::input::Button、crate::tools::Action、crate::host::device_bridge::key_name、serde_json。不依赖 Host、ModelRound、Kernel、Archive、时间、任何锁/线程。intents.rs → action_wire（仅此一个方向）；host/config.rs:2278、host/llm.rs:2670、host/mod.rs:2135 对 effect_of_action 的路径不变。
-- 影响面：kernel/src/host/intents.rs（减少约 254 行 + 改模块声明/导入/再导出，净变化小）+ 新文件约 300-350 行（含新测试）；不改 host/mod.rs、Cargo.toml、公开路径、序列化格式、事件或时钟。预计 1 个提交可完成，单个 PR 体量约 400-550 行 diff。
+- 实际迁移差异：#486 把 lifecycle_allows/lifecycle_allows_line（L1164-1184，读 round.config.output.lifecycle）与 symbol_code（L1297-1305，读 round.symbols）也迁入 `action_wire.rs`（顶层引入 `use super::super::llm::ModelRound`）；仍留在 intents.rs 的是 action_wire 的调用上下文 effect_intent（L496-712）与所有 Host &mut 函数。
+- 依赖方向（单向无环）：原 8 函数闭包仅依赖 crate::entries::Builtin、crate::host::intent::{Effect, IntentTarget, Op}、crate::input::Button、crate::tools::Action、crate::host::device_bridge::key_name、serde_json，不依赖 Host、ModelRound、Kernel、Archive、时间、锁/线程；#486 实际多迁入的 3 个函数只读 `llm::ModelRound`（`action_wire.rs` 顶层 `use super::super::llm::ModelRound;`），整体仍不依赖 Host/Kernel/Archive/锁/线程。intents.rs → action_wire（仅此一个方向）；host/config.rs:2278、host/llm.rs:2670、host/mod.rs:2135 对 effect_of_action 的路径不变。
+- 影响面（#486 实际）：2 文件 +318/-308 行（`intents.rs` +5/-308，新增 `intents/action_wire.rs` +313），保持公开路径、序列化格式、事件与时钟不变；不改 host/mod.rs、Cargo.toml、无持久化/迁移影响。
 - 公共 API/行为/序列化/计时风险：
   - action_wire 产出的 JSON 字段名/形状/数值（例如 {"click":{"x":..,"y":..}}）、错误字符串（“{} needs text”、“drag needs a source and a destination; this command carries one”、“{} cannot act on {:?}”、“scroll text is \"dx,dy\"”、“unknown key name {}”）会被 kernel 解析或经 llm::tools_error 回给模型，必须逐字保持不变（error string 也是协议可观察面）。
   - key_code 依赖 device_bridge::key_name 的当前输出格式；#276 标题含 stack-formatted key_name 且占用 device_bridge.rs/triggers.rs，合并后需复跑 action_wire 的 key 映射测试（新文件本身与 #276 无文本冲突）。
@@ -526,12 +526,12 @@
   - 无持久化/序列化落盘、无定时器、无优先级/线程变化；lifecycle_verb 仅字符串解析。
   - 可见性变化：原私有函数变成 action_wire 子模块的 pub(super)/pub(crate)；对外只保留 effect_of_action 的 pub 再导出（其余函数原本不被外部引用；grep 确认 action_wire/compact_text/scroll_of/button_name/allowed_action/key_code 仅 intents.rs 内部命中）。
   - 风险等级：低。回滚：单个 commit revert（恢复 intents.rs、删除新子模块文件），无状态/数据迁移。
-- 必须补的回归测试（新文件内，建议打表）：对全部 Action 变体断言 effect_of_action 的 Effect 值（含 None 分支 ButtonUp、DragObject(object<=0)）；对 Op×Target 的所有合法/非法组合断言 action_wire 的 JSON 与错误文案；compact_text 的 Click/Speak/拒绝；scroll_of 合法/缺逗号/非数字；key_code 往返与未知键；button_name 5 个按钮；lifecycle_verb 的 “+”“renew” 等到与 sleep/未列出的 None；allowed_action 在空列表、FillAt/Fill/ScrollAt/Scroll/DblClick 与普通 Op 的 allowed_output 分支。另跑现有行为回归：
+- 尚未完成的增量回归测试（#486 未新增任何 `#[test]`/`#[cfg(test)]`；以下为原建议，宜在后续小 PR 补充，不改搬运边界）：对全部 Action 变体断言 effect_of_action 的 Effect 值（含 None 分支 ButtonUp、DragObject(object<=0)）；对 Op×Target 的所有合法/非法组合断言 action_wire 的 JSON 与错误文案；compact_text 的 Click/Speak/拒绝；scroll_of 合法/缺逗号/非数字；key_code 往返与未知键；button_name 5 个按钮；lifecycle_verb 的 “+”“renew” 等到与 sleep/未列出的 None；allowed_action 在空列表、FillAt/Fill/ScrollAt/Scroll/DblClick 与普通 Op 的 allowed_output 分支。另跑现有行为回归：
   - cargo check --locked --manifest-path kernel/Cargo.toml --all-targets --all-features
-  - cargo test --offline --locked --manifest-path kernel/Cargo.toml --all-features --lib host::intents（含新子模块单测；若用 host::action_wire 命名需按实际模块路径）
+  - cargo test --offline --locked --manifest-path kernel/Cargo.toml --all-features --lib host::intents（#486 未新增测试，现有 5 个 intents 测试通过；后续补 golden 表）
   - cargo test --offline --locked --manifest-path kernel/Cargo.toml --all-features --test host_llm --test host_tools（覆盖 effect_of_action 的 llm 符号/工具路径；如测试目标名与本仓略有差异，先用 cargo test --list 核对）
   - 可选更广：npm test（docs/TESTING.md L9）与 --test host_program、--test host_bridge。
-- 为什么低耦合：闭包无 Host/ModelRound/Kernel；无锁/线程/计时；纯数据映射；所有外部调用点仅 1 个符号（effect_of_action），并保持路径再导出。唯一外部语义依赖是 key_name（#276）与 entries::allowed_output。
+- 为什么低耦合：原 8 函数闭包无 Host/ModelRound/Kernel；#486 实际含 3 个只读 `llm::ModelRound` 配置/符号的函数，整体仍无 Host/Kernel/锁/线程/计时；以数据映射为主；所有外部调用点仅 1 个符号（effect_of_action），并保持路径再导出。唯一外部语义依赖是 key_name（#276）与 entries::allowed_output。
 
 ### 6.2 候选 B（未占用→被 #484 占用，次选，等 #484 合并或协调）：preroll 纯几何/键/规格计算
 
