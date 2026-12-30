@@ -5,10 +5,9 @@
 //! read without leaving a trace.
 use hyperreactor_kernel::{
     Handle, Kernel, Rights, Ring, Turn,
-    admission::Limits,
     contract::{
         TriggerConfig,
-        config::{BlockKind, BlockSpec, ExternalSpec, Ring as ConfigRing, SourceKind},
+        config::Ring as ConfigRing,
         tg::{self, Anchor, ErrorCode, Exposure, TgCommand},
     },
     harness::{AnchorEvent, AnchorRefusal, AnchorTrim, Error, Harness, schema},
@@ -27,23 +26,15 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+#[path = "test_helpers/harness_fixtures.rs"]
+mod harness_fixtures;
+
+use harness_fixtures::{instance, kernel, turn_of};
+
 const VERBS: &[&str] = &[
     "read", "write", "new", "copy", "reincarnate", "pause", "resume", "stop", "delete",
 ];
 
-fn kernel() -> Kernel {
-    Kernel::with_limits(
-        12,
-        Limits {
-            base_rpm: 600,
-            hard_rpm: 600,
-            voice_rpm: 0,
-            concurrency: 8,
-            voice_slots: 0,
-        },
-    )
-    .expect("valid limits")
-}
 fn temp(tag: &str) -> PathBuf {
     // A directory of its own in the system temp area, removed when the test
     // ends: the archive is still open while the harness is dropped.
@@ -57,20 +48,6 @@ fn temp(tag: &str) -> PathBuf {
     ));
     std::fs::create_dir_all(&dir).expect("a directory for the archive");
     dir
-}
-fn instance(channel: &str, prompt: &str) -> TriggerConfig {
-    let mut c = TriggerConfig::default();
-    c.limits.expires_at_us = Some(3_600_000_000);
-    c.source.kind = SourceKind::External;
-    c.source.external = Some(ExternalSpec {
-        channel: channel.to_string(),
-    });
-    c.input.blocks = vec![BlockSpec {
-        kind: BlockKind::Text,
-        text: prompt.to_string(),
-        ..Default::default()
-    }];
-    c
 }
 /// A prefix that speaks Functions and carries the `tg` tool.
 fn point(items: Vec<Value>) -> Arc<CachePoint> {
@@ -137,19 +114,6 @@ fn install_program(k: &mut Kernel, id: u64) {
         )
         .is_some()
     );
-}
-/// One round of a contract instance on its own channel.
-fn turn_of(h: &mut Harness, who: Handle, channel: &str, now: u64) -> Turn {
-    h.kernel_mut()
-        .trigger(
-            who,
-            Event::ExternalChannel {
-                channel: channel.to_string(),
-            },
-            now,
-            || true,
-        )
-        .expect("the round starts")
 }
 /// The request a round sends: every item of its prefix, then the suffix.
 fn request(h: &Harness, t: &Turn, now: u64) -> Vec<Value> {
