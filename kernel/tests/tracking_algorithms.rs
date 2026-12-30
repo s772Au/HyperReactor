@@ -191,6 +191,157 @@ fn track_schema(tools: &[Value]) -> &Value {
     tools.iter().find(|tool| tool["name"] == "track").expect("track tool in the request catalog")
 }
 
+/// Score forecasts against later, independently captured observations. This
+/// fixture sends no input and never asks a model to identify the marker.
+#[cfg(feature = "browser-host")]
+#[test]
+#[ignore = "requires Node, playwright-core and an installed local browser"]
+fn browser_motion_forecasts_use_fresh_measurements() {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    use hyperreactor_kernel::{
+        adapter::{Device, StdioAdapter, StdioOptions},
+        host::{Clock, MonotonicClock},
+        tracking::Forecast,
+    };
+
+    let channel = std::env::var("HR_MOTION_CHANNEL").unwrap_or_else(|_| "chrome".into());
+    let page = include_bytes!("../../browser/motion-fixture.html");
+    let url = format!("data:text/html;base64,{}", STANDARD.encode(page));
+    let clock = Arc::new(MonotonicClock::new());
+    let mut cmd = std::process::Command::new("node");
+    cmd.current_dir(env!("CARGO_MANIFEST_DIR"))
+        .args([
+            "../browser/adapter.mjs",
+            "--headless",
+            "--channel",
+            &channel,
+        ])
+        .args([
+            "--url",
+            &url,
+            "--viewport",
+            "320x200",
+            "--device-scale-factor",
+            "2",
+        ]);
+    let device = Arc::new(
+        StdioAdapter::spawn_command(
+            &mut cmd,
+            StdioOptions {
+                hello_timeout: Duration::from_secs(30),
+                ..Default::default()
+            },
+            clock.now_us(),
+        )
+        .expect("start the browser adapter"),
+    );
+    let engine = device.caps().raw["engine"].clone();
+    assert_eq!(engine["channel"], channel);
+    let mut config = HostConfig::default();
+    config.tools.candidates = feed();
+    config.tools.vision = vision();
+    let mut deps = HostDeps::new(device.clone());
+    deps.clock = clock.clone();
+    let mut host = Host::new(config, deps);
+
+    // Do not assume a fixed screenshot cadence. Freeze predictions at 10 ms
+    // intervals now and match only a target within 5 ms of the next capture.
+    let mut forecasts = Vec::<(Forecast, Forecast)>::new();
+    let mut readers = None;
+    let mut ready_us = 0;
+    let (mut published, mut bound) = (0, 0);
+    let (mut pairs, mut moving, mut projected) = (0, 0, 0);
+    let mut errors = [0u64; 3];
+    let start = clock.now_us();
+    while clock.now_us() - start < 8_000_000 {
+        host.step(clock.now_us());
+        let stats = host.vision_stats();
+        if stats.published == published {
+            std::thread::sleep(Duration::from_millis(2));
+            continue;
+        }
+        published = stats.published;
+        if bound != stats.track_bound {
+            forecasts.clear();
+            readers = None;
+            bound = stats.track_bound;
+        }
+        if readers.is_none() {
+            let Some(fast) = host.vision_motion_sensor(GO, None) else {
+                continue;
+            };
+            let Some(smooth) = host.vision_motion_sensor(GO, None) else {
+                continue;
+            };
+            readers = Some((fast, smooth.smoothed()));
+        }
+        let (fast, smooth) = readers.as_mut().unwrap();
+        let captured = stats.last_frame_us.unwrap();
+        let next: Vec<_> = (1..=24)
+            .filter_map(|n| {
+                let target = captured + n * 10_000;
+                fast.forecast(&host, target)
+                    .zip(smooth.forecast(&host, target))
+            })
+            .collect();
+        let issued = clock.now_us();
+        if let Some((sample, _)) = next.first() {
+            assert_eq!(sample.captured_us, captured);
+            assert_eq!(sample.measured.1, 76);
+            assert!((44..=172).contains(&sample.measured.0));
+            // A screenshot may already be in flight. Do not score it if
+            // the earlier prediction was unavailable at capture time.
+            if let Some((f, g)) = forecasts
+                .iter()
+                .filter(|(f, _)| {
+                    ready_us < captured && ready_us < f.target_us && f.frame + 1 == sample.frame
+                })
+                .min_by_key(|(f, _)| f.target_us.abs_diff(captured))
+                .filter(|(f, _)| f.target_us.abs_diff(captured) <= 5_000)
+            {
+                assert_eq!(
+                    (f.frame, f.target_us, f.measured),
+                    (g.frame, g.target_us, g.measured)
+                );
+                pairs += 1;
+                moving += usize::from(sample.measured != f.measured);
+                projected += usize::from(f.predicted != f.measured);
+                for (error, guess) in errors
+                    .iter_mut()
+                    .zip([f.measured, f.predicted, g.predicted])
+                {
+                    *error += u64::from(sample.measured.0.abs_diff(guess.0));
+                }
+            }
+        }
+        forecasts = next;
+        ready_us = issued;
+    }
+    let viewport = host.scene().viewport.unwrap();
+    assert_eq!((viewport.w, viewport.h, viewport.dpr), (320, 200, 2.0));
+    println!(
+        "engine={engine} published={published} pairs={pairs} moving={moving} projected={projected} total_abs_css_px(hold,fast,smooth)={errors:?}"
+    );
+    let effects = host
+        .bus()
+        .snapshot(0)
+        .iter()
+        .filter(|e| {
+            matches!(
+                e.kind,
+                EventKind::EffectDispatched | EventKind::EffectApplied
+            )
+        })
+        .count();
+    host.shutdown();
+    device.shutdown();
+    assert_eq!(effects, 0);
+    assert!(
+        pairs >= 4 && moving > 0 && projected > 0,
+        "need observed and predicted motion"
+    );
+}
+
 #[test]
 fn vision_motion_samples_only_the_confirmed_view_without_dispatch_or_rebinding() {
     let mut world = TrackWorld::new(vec![], TrackingConfig::default(), &[]);
