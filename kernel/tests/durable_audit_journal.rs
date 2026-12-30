@@ -305,3 +305,98 @@ fn quarantine_reason_is_a_closed_projection_before_durable_append_and_readback()
     assert!(raw.contains("\"quarantine_reason\":\"unconfirmed\""));
     cleanup(&dir);
 }
+
+#[test]
+fn string_step_and_step_ticket_survive_durable_journal_restart_and_readback() {
+    // Follow-up for #438: macro step ids are safe-token strings, not only
+    // numbers. They must pass projection, durable append, full readback
+    // revalidation on restart, and keep the chain append-only.
+    let dir = unique("string-step");
+    let journal = dir.join("audit.journal.jsonl");
+    let host = boot(&dir, &journal, 65536, true, false);
+    host.bus().emit(
+        1300,
+        EventKind::EffectQueued,
+        None,
+        None,
+        json!({
+            "effect_id": 1,
+            "op": "click",
+            "origin": "macro_step",
+            "root_round": 3,
+            "parent_round": 4,
+            "invocation": 7,
+            "step": "click_ok",
+            "step_ticket": 42,
+            "stream": [2, 5],
+        }),
+    );
+    // An unsafe raw step string must be omitted before it can poison the
+    // journal; later strict readback/open would otherwise reject the file.
+    host.bus().emit(
+        1301,
+        EventKind::EffectQueued,
+        None,
+        None,
+        json!({
+            "effect_id": 2,
+            "op": "click",
+            "invocation": 7,
+            "step": "raw page text with spaces",
+            "step_ticket": 43,
+        }),
+    );
+    // Legacy numeric step records stay readable.
+    host.bus().emit(
+        1302,
+        EventKind::EffectQueued,
+        None,
+        Some(9),
+        json!({"effect_id": 3, "op": "click", "step": 7}),
+    );
+    let stats = host.audit_journal_stats().unwrap();
+    assert_eq!(stats.write_errors, 0);
+    assert_eq!(stats.dropped_capacity, 0);
+    assert_eq!(stats.appended, 3, "one durable record per emitted event: {stats:?}");
+    drop(host);
+
+    let first = read_audit_journal(&journal).expect("string step record passes first readback");
+    assert_eq!(first.entries.len(), 3);
+    let string_step = first.entries.iter().find(|e| e.record.at_us == 1300).expect("string step record");
+    assert_eq!(string_step.record.data["step"], json!("click_ok"));
+    assert_eq!(string_step.record.data["step_ticket"], json!(42));
+    assert_eq!(string_step.record.data["origin"], json!("macro_step"));
+    let unsafe_step = first.entries.iter().find(|e| e.record.at_us == 1301).expect("unsafe step record");
+    assert!(unsafe_step.record.data.get("step").is_none(), "unsafe raw step text must be omitted: {:?}", unsafe_step.record.data);
+    assert_eq!(unsafe_step.record.data["step_ticket"], json!(43));
+    let legacy = first.entries.iter().find(|e| e.record.at_us == 1302).expect("legacy numeric step record");
+    assert_eq!(legacy.record.data["step"], json!(7));
+    let raw = fs::read_to_string(&journal).unwrap();
+    assert!(!raw.contains("raw page text with spaces"), "unsafe step text never reaches disk: {raw}");
+    assert!(raw.contains("\"step\":\"click_ok\""));
+    let before = fs::read(&journal).unwrap();
+
+    // Real restart: Host::open revalidates every persisted record (including
+    // the string step) and then continues the same journal sequence/chain.
+    let restarted = boot(&dir, &journal, 65536, true, false);
+    restarted.bus().emit(
+        2300,
+        EventKind::EffectQueued,
+        None,
+        None,
+        json!({"effect_id": 4, "op": "click", "invocation": 8, "step": "second_ok", "step_ticket": 44}),
+    );
+    let stats2 = restarted.audit_journal_stats().unwrap();
+    assert_eq!(stats2.write_errors, 0);
+    assert_eq!(stats2.appended, 1);
+    assert_eq!(stats2.lines_on_disk, 4);
+    drop(restarted);
+    let second = read_audit_journal(&journal).expect("restarted string step journal remains readable");
+    assert_eq!(second.entries.len(), 4);
+    assert!(fs::read(&journal).unwrap().starts_with(&before), "append-only: old bytes untouched after restart");
+    let after = second.entries.iter().find(|e| e.record.at_us == 2300).expect("post-restart record");
+    assert_eq!(after.record.data["step"], json!("second_ok"));
+    assert_eq!(after.record.data["step_ticket"], json!(44));
+    assert_eq!(read_audit_journal_bounded(&journal, 65536).expect("bounded readback accepts string step").entries.len(), 4);
+    cleanup(&dir);
+}

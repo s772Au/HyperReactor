@@ -816,6 +816,7 @@ fn redact_removes_secret_patterns() {
         ),
         (concat!("stripe sk_live_", "51Nabcdefghijklmnopqrstuvwx"), concat!("sk_live_", "51Nabcdefghijklmnopqrstuvwx")),
         ("publishable pk_test_abcdefghijklmnop", "pk_test_abcdefghijklmnop"),
+        (concat!("webhook whsec_", "51Nabcdefghijklmnopqrstuvwx"), concat!("whsec_", "51Nabcdefghijklmnopqrstuvwx")),
         ("npm_abcdefghijklmnopqrstuvwxyz012345", "npm_abcdefghijklmnopqrstuvwxyz012345"),
         (concat!("glpat-", "abcdefghijklmnopqrst"), concat!("glpat-", "abcdefghijklmnopqrst")),
         ("hf_abcdefghijklmnopqrstuvwxyz", "hf_abcdefghijklmnopqrstuvwxyz"),
@@ -1438,6 +1439,12 @@ fn redacted_elements_requests_and_scenes_lose_url_credentials() {
     navigate.destination = Some(concat!("https://example.com/cb?token=", "abcdef123456").to_owned());
     let destination = navigate.redacted().destination.unwrap();
     assert!(!destination.contains("abcdef123456"), "{destination}");
+
+    // The planned scene URL is equally capable of carrying userinfo or a query credential.
+    let mut planned = request(EffectOp::Click);
+    planned.scene_url = Some("https://user:pw@example.com/app?token=abc123".to_owned());
+    let scene_url = planned.redacted().scene_url.unwrap();
+    assert_eq!(scene_url, "https://example.com/app?token=[REDACTED:url_param]");
 
     let mut scene = scene();
     scene.url = Some(
