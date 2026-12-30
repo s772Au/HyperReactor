@@ -9,7 +9,6 @@ use hyperreactor_kernel::{
 use serde_json::{json, Value};
 use std::{fs, path::{Path, PathBuf}, process::{Command, Output}, sync::Arc, time::SystemTime};
 const NOW: u64 = 1_000_000; const LATE: u64 = 99_000_000_000_000;
-const GENESIS: &str = "0000000000000000000000000000000000000000000000000000000000000000";
 const RAW_CANARIES: [&str; 7] = ["PHASE129-CANARY-RAW-REASON", "PHASE129-CANARY-RAW-ERROR", "PHASE129-CANARY-MODEL-BODY", "PHASE129-CANARY-API-KEY", "PHASE129-CANARY-NESTED", "PHASE129-CANARY-BEFORE", "PHASE129-CANARY-AFTER"];
 fn unique(tag: &str) -> PathBuf { let d = std::env::temp_dir().join(format!("hr-phase129-{tag}-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos())); let _ = fs::remove_dir_all(&d); fs::create_dir_all(&d).unwrap(); d }
 fn open_policy() -> Policy { let mut p = Policy::default(); for r in [Rule::TargetIdentity, Rule::HitTestMissing, Rule::HitTestFailed, Rule::UnidentifiedTarget] { p.set(r, Mode::Off); } p }
@@ -305,7 +304,7 @@ fn phase142_invalid_filters_and_conflicts_typed_pre_read_no_stdout_no_change_and
         let args: Vec<&str>=owned.iter().map(String::as_str).collect(); let out=run_raw(&args); assert_eq!(out.status.code(),Some(2),"invalid args exit2: {args:?} stderr={}",String::from_utf8_lossy(&out.stderr)); assert!(out.stdout.is_empty(),"invalid args no stdout: {args:?}");
         let stderr=String::from_utf8_lossy(&out.stderr); assert!(!stderr.contains(vs)&&!stderr.contains(vname),"typed CLI diagnostic must not echo journal path: {stderr}"); for canary in FILTER_CANARIES { assert!(!stderr.contains(canary),"typed diagnostic must not echo raw {canary}: {stderr}"); } assert!(!stderr.contains("bad kind")&&!stderr.contains("round aborted"),"invalid filter value must not be echoed: {stderr}");
         let e=json_body(&out.stderr); assert_eq!(e["valid"],json!(false)); assert_eq!(e["error"]["code"],json!("invalid_argument"),"{args:?} -> {e}"); assert!(e["error"]["message"].is_string());
-        let has_read=args.iter().any(|a| *a=="--audit-journal-read"||*a=="--audit-journal-kind"||*a=="--audit-journal-round"||*a=="--audit-journal-failures-only"); let has_check=args.iter().any(|a| *a=="--audit-journal-check");
+        let has_check = args.iter().any(|a| *a == "--audit-journal-check");
         if has_check && !args.iter().any(|a| *a=="--audit-journal-read") { assert!(stderr.starts_with("hr-host: audit-journal-check error "),"check-only plus filters keeps old check typed prefix: {args:?} {stderr}"); } else { assert!(stderr.starts_with("hr-host: audit-journal-read error "),"read/filter/mixed typed prefix: {args:?} {stderr}"); }
         assert_eq!(snapshot(&valid),before,"invalid args unchanged bytes/hash/len/mtime: {args:?}"); assert_eq!(entries(&dir),dir_before);
     }

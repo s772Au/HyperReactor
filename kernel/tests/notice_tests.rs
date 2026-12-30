@@ -3,7 +3,6 @@
 //! model transport and asserts the actual outgoing ModelRequest.
 use hyperreactor_kernel::{
     Handle, Rights, Ring,
-    adapter::ActOp,
     contract::{
         TriggerConfig,
         config::{
@@ -21,7 +20,7 @@ use hyperreactor_kernel::{
     prompt::Offer,
     security::{Mode, Policy, Rule},
     transport::{
-        CancelToken, ModelRequest, ModelTransport, TransportEvent,
+        ModelRequest, TransportEvent,
         testing::{ScriptedTransport, Step},
     },
     tools::Action,
@@ -61,9 +60,6 @@ fn tg_line(call_id: &str, cmd: &str) -> Step {
         name: "tg".to_owned(),
         arguments: json!({"cmd": cmd}).to_string(),
     })
-}
-fn compact_line(text: &str) -> Step {
-    Step::Event(TransportEvent::TextDelta(text.to_owned()))
 }
 
 fn model(protocol: Protocol) -> TriggerConfig {
@@ -201,7 +197,6 @@ fn request_wire(request: &ModelRequest) -> String {
         "stream": request.stream
     }).to_string()
 }
-fn words_in(text: &str, needle: &str) -> bool { text.contains(needle) }
 
 #[test]
 fn clock_notice_is_in_actual_functions_compact_and_symbols_requests() {

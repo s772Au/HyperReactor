@@ -1,7 +1,7 @@
 //! P08 configuration-level recovery tests: durable host open, checkpoint_now,
 //! fail-closed restart, pause/resume, revoked authority and macro retirement.
 use hyperreactor_kernel::{
-    Handle, Rights, Ring,
+    Rights, Ring,
     contract::{
         TriggerConfig,
         config::{ExternalSpec, ProgramRef, RenewMode, SourceKind, TargetKind, Ring as TriggerRing},
@@ -60,7 +60,9 @@ fn program_trigger(max_fires: u32) -> TriggerConfig {
     config.lifecycle.renew_mode = RenewMode::Auto;
     config
 }
-struct Rig { host: Host, counter: Arc<AtomicU64> }
+struct Rig {
+    host: Host,
+}
 fn host_at(config: HostConfig, registry: ProgramRegistry) -> Rig {
     let counter = Arc::new(AtomicU64::new(0));
     let _ = counter; // counter is provided by caller's registry closure
@@ -72,7 +74,7 @@ fn host_at(config: HostConfig, registry: ProgramRegistry) -> Rig {
     deps.programs = registry;
     deps.clock = clock;
     let host = Host::try_new(config, deps).expect("host start");
-    Rig { host, counter: Arc::new(AtomicU64::new(0)) }
+    Rig { host }
 }
 fn rig(dir: &Path, registry: ProgramRegistry) -> Rig { host_at(durable_config(dir), registry) }
 fn echo_macro(id: &str, version: u32) -> MacroDef {
@@ -177,7 +179,6 @@ fn corrupt_truncated_bad_checksum_unknown_schema_and_missing_archive_fail_closed
     let attempt = |text: &str| -> Result<Host, String> { write_checkpoint_text(&dir, text); let count = Arc::new(AtomicU64::new(0)); Host::try_new(durable_config(&dir), { let device = Arc::new(RecordingDevice::new(scene("https://example.com/recovery", 1, 1))); let mut deps = HostDeps::new(device); deps.output = Arc::new(RecordingOutput::new()); deps.programs = registry(count); deps.clock = Arc::new(ManualClock::new(NOW)); deps }) };
     assert!(attempt("").is_err(), "empty truncation must fail");
     assert!(attempt(&valid[..valid.len() / 2]).is_err(), "truncated JSON must fail");
-    let mut bad = valid.clone(); bad = bad.replace("\"revision\":1", "\"revision\":1 ");
     // Flip checksum hex while leaving JSON valid.
     let v: Value = serde_json::from_str(&valid).unwrap(); let mut v2 = v.clone(); let cs = v2["checksum"].as_str().unwrap().to_owned(); let changed = format!("{}x", &cs[..cs.len()-1]); v2["checksum"] = json!(changed); assert!(attempt(&serde_json::to_string(&v2).unwrap()).is_err(), "checksum mismatch must fail");
     let mut v3 = v.clone(); v3["payload"]["schema_version"] = json!(999); assert!(attempt(&serde_json::to_string(&v3).unwrap()).is_err(), "unknown schema must fail");

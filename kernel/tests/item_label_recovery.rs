@@ -298,7 +298,7 @@ fn r1_checkpoint_then_legal_remove_add_and_same_union_changes_restart_as_newer_r
     host.label_content(source, ContentClass::NONE, ContentClass::PRIVACY).unwrap(); assert_eq!(raw_revision(&arch), r0 + 7);
     assert_eq!(host.archive().node(source).unwrap().unwrap().content_classes, ContentClass::NONE);
     drop(host);
-    let (mut host, low) = boot(&dir, transport.clone());
+    let (host, low) = boot(&dir, transport.clone());
     let low_who = host.archive().principal_for(low, Ring::System).unwrap();
     assert_eq!(host.archive().node(source).unwrap().unwrap().content_classes, ContentClass::NONE);
     assert_eq!(raw_revision(&arch), r0 + 7, "restart itself never bumps metadata revision");

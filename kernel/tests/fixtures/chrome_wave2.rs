@@ -56,9 +56,9 @@ fn start_wave2(evidence: &Evidence, config: &Value, seconds: &str) -> Running {
         ("HRT_WAVE2_RUN_MODE", run_mode.as_str()),
         ("HRT_SELF_TEST_SECONDS", seconds),
     ];
-    let mut host = Running::start(evidence, &path, &["--panel-port", "0", "--self-test"], &env);
+    let host = Running::start(evidence, &path, &["--panel-port", "0", "--self-test"], &env);
     evidence.write_json("wave2-mode.json", &json!({"mode": run_mode, "hrt_test_headed_present": std::env::var_os("HRT_TEST_HEADED").is_some(), "headless_config": std::env::var_os("HRT_TEST_HEADED").is_none(), "self_test_seconds": seconds}));
-    // Keep the mutable host alive; caller waits on it.
+    // Keep the host alive; caller waits on it.
     host
 }
 
@@ -91,9 +91,6 @@ fn wire_captures_sent(w: &[Value]) -> Vec<Value> {
 }
 fn wire_capture_errors(w: &[Value]) -> Vec<Value> {
     wire_from_adapter(w).into_iter().filter(|m| m["type"] == "capture" && m.get("error").is_some()).map(|m| json!({"id": m["id"], "error": m["error"]})).collect()
-}
-fn wire_logs_by_dir(w: &[Value], dir: &str) -> Vec<Value> {
-    w.iter().filter(|e| e["dir"] == dir).cloned().collect()
 }
 
 fn user_content(req: &Value) -> Vec<Value> {

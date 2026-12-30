@@ -115,7 +115,6 @@ impl ManualTransport {
 struct World {
     host: Host,
     device: Arc<RecordingDevice>,
-    output: Arc<RecordingOutput>,
     transport: ManualTransport,
     clock: Arc<ManualClock>,
 }
@@ -142,7 +141,6 @@ impl World {
         Self {
             host,
             device,
-            output,
             transport,
             clock,
         }

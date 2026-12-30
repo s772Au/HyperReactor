@@ -1544,25 +1544,14 @@ fn tg_tool(request: &hyperreactor_kernel::transport::ModelRequest) -> serde_json
 #[test]
 fn w2_5_three_ring_menus_follow_exposure_and_current_handlers() {
     use hyperreactor_kernel::{
-        Ring as RtRing, Rights,
         contract::{
             config::{BlockKind, BlockSpec, ExternalSpec, SourceKind, TargetKind},
             tg::Exposure,
         },
-        host::{
-            Host, HostDeps, ManualClock,
-            config::HostConfig,
-            testing::{RecordingDevice, RecordingOutput},
-        },
-        obs::EventBus,
-        transport::{
-            TransportEvent,
-            testing::{ScriptedTransport, Step},
-        },
+        transport::TransportEvent,
         triggers::Event,
     };
     use serde_json::json;
-    use std::sync::Arc;
     use hyperreactor_kernel::contract::config::Ring as CRing;
     let (mut host, transport) = menu_host(&[], true);
     host.deliver(Event::External, NOW);

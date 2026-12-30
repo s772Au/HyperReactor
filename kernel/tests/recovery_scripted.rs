@@ -1,7 +1,20 @@
 //! P08 r2: real scripted-model dynamic tg new -> durable checkpoint -> new Host ->
 //! paused restore -> explicit resume -> new LLM round from restored prefix.
-use hyperreactor_kernel::{Rights, Ring, contract::Status, host::{Host, HostDeps, ManualClock, config::HostConfig, testing::{RecordingDevice, RecordingOutput}}, security::{Mode, Policy, Rule}, transport::{TransportEvent, testing::{ScriptedTransport, Step}}, triggers::Event};
-use serde_json::{Value, json};
+use hyperreactor_kernel::{
+    contract::Status,
+    host::{
+        Host, HostDeps, ManualClock,
+        config::HostConfig,
+        testing::{RecordingDevice, RecordingOutput},
+    },
+    security::{Mode, Policy, Rule},
+    transport::{
+        TransportEvent,
+        testing::{ScriptedTransport, Step},
+    },
+    triggers::Event,
+};
+use serde_json::json;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -96,7 +109,7 @@ fn scripted_tg_lifecycle_copy_set_pause_resume_extend_reincarnate_survives_resta
     let t2=rig.host.harness().resolve("T2").expect("new base created T2");
     for op in ["read","write","copy","pause","resume","reincarnate","renew","stop","delete","new"] { rig.host.allow_root(t1,t2,op).unwrap(); }
     rig.deliver("dyn"); assert!(rig.host.kernel().state(t2).unwrap().fires()>=1,"T2 ran one scripted model round");
-    let t2used=rig.host.kernel().state(t2).unwrap().fires();
+    let _t2used = rig.host.kernel().state(t2).unwrap().fires();
     let scripts_left=cmds.len()-1; let _=scripts_left;
     for (idx,cmd) in cmds.iter().enumerate().skip(1) {
         rig.deliver("op");
