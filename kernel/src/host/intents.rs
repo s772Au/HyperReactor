@@ -425,7 +425,11 @@ fn creates_self(line: &str, round: &ModelRound) -> bool {
     }
     match words.next() {
         Some("self") => true,
-        Some(name) => name == format!("T{}", round.source.slot() + 1),
+        Some(name) => name
+            .strip_prefix('T')
+            .filter(|digits| !digits.starts_with('0'))
+            .and_then(|digits| digits.parse::<usize>().ok())
+            == Some(round.source.slot() + 1),
         None => false,
     }
 }
@@ -611,18 +615,43 @@ fn effect_intent(
     };
     let outcome = match round.protocol {
         crate::inference::Protocol::Functions => {
-            let mut command = json!({"after": after, "action": wire});
-            if !effect.extra_resources.is_empty() {
-                command["extra_resources"] = json!(effect
-                    .extra_resources
-                    .iter()
-                    .map(|r| r.name())
-                    .collect::<Vec<_>>());
+            struct ResourceNames<'a>(&'a [super::intent::Resource]);
+
+            impl ResourceNames<'_> {
+                fn is_empty(&self) -> bool {
+                    self.0.is_empty()
+                }
             }
+
+            impl serde::Serialize for ResourceNames<'_> {
+                fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+                    use serde::ser::SerializeSeq;
+                    let mut seq = serializer.serialize_seq(Some(self.0.len()))?;
+                    for resource in self.0 {
+                        seq.serialize_element(resource.name())?;
+                    }
+                    seq.end()
+                }
+            }
+
+            #[derive(serde::Serialize)]
+            struct FunctionsCommand<'a> {
+                action: Value,
+                after: &'a [u32],
+                #[serde(skip_serializing_if = "ResourceNames::is_empty")]
+                extra_resources: ResourceNames<'a>,
+            }
+
+            let command_bytes = serde_json::to_vec(&FunctionsCommand {
+                action: wire,
+                after: &after,
+                extra_resources: ResourceNames(&effect.extra_resources),
+            })
+            .expect("serializing Functions command");
             host.kernel_mut().tool_chunk(
                 round.stream,
                 call_id,
-                command.to_string().as_bytes(),
+                &command_bytes,
                 true,
                 now,
             )
@@ -641,10 +670,11 @@ fn effect_intent(
             Ok(code) => {
                 round.kernel_seq += 1;
                 let seq = round.kernel_seq;
+                let mut utf8 = [0u8; 4];
                 host.kernel_mut().symbol_delta(
                     round.stream,
                     seq,
-                    &code.to_string(),
+                    code.encode_utf8(&mut utf8),
                     now,
                 )
             }
