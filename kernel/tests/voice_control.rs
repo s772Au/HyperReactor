@@ -1195,6 +1195,65 @@ fn mailbox_receipts_observe_individual_host_decisions_even_if_a_reader_left() {
 }
 
 #[test]
+fn queued_receipts_count_each_utterance_even_behind_another_pending_query() {
+    let mut booted = boot_doc(doc(
+        Some(json!({"enabled": true, "max_pending": 3, "max_utterance_bytes": 5})),
+        admission(10, 20, 1, 1),
+        vec![voice_trigger(json!({"rpm_class": "voice"}), ALL_RIGHTS, "reactor")],
+    ));
+    let gate = VoiceGate::local();
+    let control = booted.host.voice_control_handle();
+    let post = |ind| match control.submit_with_ack(ind).unwrap() {
+        VoiceSubmission::Receipt(rx) => rx,
+        other => panic!("missing receipt: {other:?}"),
+    };
+    let current = post(gate.query(1, 10, "busy", None, NOW).unwrap());
+    let head = post(gate.query(2, 20, "ab", None, NOW).unwrap().with_exact_queue_bounds());
+    let middle = post(gate.query_final(3, 30, "甲乙!", None, NOW).unwrap().with_exact_queue_bounds());
+    let tail = post(gate.query(4, 40, "12345", None, NOW).unwrap().with_exact_queue_bounds());
+    booted.host.step(NOW + 1);
+    assert_eq!(current.try_recv().unwrap().kind, VoiceAckKind::Accepted);
+    let queued = other_events(&booted.host, "voice.queued");
+    for (rx, id, len, stored, original, cut) in [
+        (middle, 30, 2, 3, 7, true),
+        (tail, 40, 3, 5, 5, false),
+        (head, 20, 1, 2, 2, false),
+    ] {
+        let ack = rx.try_recv().unwrap();
+        assert_eq!(ack.kind, VoiceAckKind::Queued);
+        assert_eq!((ack.utterance_id, ack.queue_len), (id, len));
+        assert_eq!((ack.text_bytes, ack.original_bytes, ack.truncated),
+                   (Some(stored), Some(original), cut));
+        let event = queued.iter().find(|e| e.data["seq"] == ack.seq).unwrap();
+        assert_eq!(event.data["utterance_id"], id);
+        assert_eq!(event.data["bytes"], stored);
+        assert_eq!(event.data["original_bytes"], original);
+        assert_eq!(event.data["truncated"], cut);
+        assert!(event.data.get("text").is_none());
+        assert!(!event.data.to_string().contains('甲'));
+    }
+    let finalized = other_events(&booted.host, "voice.query.finalized");
+    assert_eq!(finalized.len(), 1);
+    assert_eq!(finalized[0].data["bytes"], 3);
+    assert_eq!(finalized[0].data["original_bytes"], 7);
+    assert_eq!(finalized[0].data["truncated"], true);
+    let mut now = NOW + 1_000;
+    for (index, id, text) in [(1, 20, "ab"), (2, 30, "甲"), (3, 40, "12345")] {
+        booted.transport.complete(index - 1);
+        pump_until(&mut booted.host, &mut now, |_| booted.transport.len() > index);
+        let payload = booted.transport.payload(index);
+        let data = &payload["voice_query"];
+        assert_eq!(data["utterance_id"], id);
+        assert_eq!(data["text"], text);
+        assert_eq!(data["truncated"], id == 30);
+        assert_eq!(data["original_bytes"], if id == 30 { 7 } else { text.len() });
+    }
+    booted.transport.complete(3);
+    pump_until(&mut booted.host, &mut now, |h| h.rounds().is_empty());
+    assert_eq!(booted.transport.len(), 4);
+}
+
+#[test]
 fn full_voice_mailbox_cannot_prevent_stop_or_acknowledge_unread_queries() {
     use std::sync::mpsc::TryRecvError;
     let mut booted = boot_doc(doc(Some(voice_on()), admission(10, 20, 1, 2), vec![]));
