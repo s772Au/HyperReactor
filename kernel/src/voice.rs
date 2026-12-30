@@ -599,13 +599,21 @@ impl VoiceState {
     /// an expired utterance cannot be revived by a later partial and its late
     /// revisions keep their normal typed outcomes. No sequence is consumed.
     pub fn expire_pending(&mut self, now: u64) -> Vec<PendingVoice> {
+        self.expire_pending_keeping(now, None)
+    }
+
+    /// Same closed-deadline sweep, but keeps one pending utterance (the
+    /// target of a fresh revision that is about to refresh its own deadline).
+    /// Used by the Host before recipient sync so expired entries still get
+    /// their own `stale_event` accounting while a fresh update can survive.
+    pub(crate) fn expire_pending_keeping(&mut self, now: u64, keep_utterance_id: Option<u64>) -> Vec<PendingVoice> {
         let mut expired = Vec::new();
         let mut index = 0;
         while index < self.pending.len() {
-            if self.pending[index]
+            let closed = self.pending[index]
                 .valid_until_us
-                .is_some_and(|valid_until_us| now >= valid_until_us)
-            {
+                .is_some_and(|valid_until_us| now >= valid_until_us);
+            if closed && keep_utterance_id != Some(self.pending[index].utterance_id) {
                 if let Some(pending) = self.pending.remove(index) {
                     expired.push(pending);
                 }
@@ -895,5 +903,15 @@ mod tests {
         assert_eq!(state.expire_pending(200).len(), 1);
         assert_eq!(state.submit_query(5, 11, Some("late"), None, 201).unwrap_err(), VoiceError::UtteranceFinalized);
         assert_eq!(state.last_seq(), Some(4), "pending expiry does not advance sequence");
+
+        let mut keep = VoiceState::new(2, 64);
+        keep.submit_query_with_validity(1, 20, Some("keep target"), None, 0, Some(10)).unwrap();
+        keep.submit_query_with_validity(2, 21, Some("drop other"), None, 0, Some(10)).unwrap();
+        let expired = keep.expire_pending_keeping(10, Some(20));
+        assert_eq!(expired.iter().map(|pending| pending.utterance_id).collect::<Vec<_>>(), vec![21]);
+        assert!(keep.pending_of(20).is_some(), "the update target is kept for its refresh");
+        let expired = keep.expire_pending(10);
+        assert_eq!(expired.iter().map(|pending| pending.utterance_id).collect::<Vec<_>>(), vec![20]);
+        assert_eq!(keep.pending_len(), 0, "plain sweep still expires the kept target");
     }
 }

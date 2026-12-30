@@ -17,7 +17,8 @@ match q.kind() { VoiceKind::Query => {}, _ => unreachable!() }
 
 - `VoiceIndication` 的字段是私有的，只能经 `VoiceGate` 的 `query / query_final / redirect / stop` 构造；没有 `Deserialize`、`From<Value>` 或 JSON 解析入口。`query_final` 与 `query` 参数和校验相同（seq/utterance_id/非空文本/confidence/1 MiB硬限），但带私有 final 标记，只能通过 `VoiceIndication::is_final()` 读出；`query` 永远非final，Redirect/Stop 永不为final。final 是可信本地语音前端对“这是该 utterance 的最终修订”的显式声明，不是权限/模型指令，不自动检测语音结束或切分 utterance。模型回复、页面事件、设备回执、SQL 行、signal payload 都只是文本/JSON 数据，不能构造出 `VoiceKind::Stop`，也不能调用宿主或句柄的 Rust API。
 - `VoiceGate` 是给可信本地语音前端/嵌入者的 capability 对象，不是网络协议类型。只有把语音前端本身放在可信边界内，这个保证才成立；不要把页面或模型提供的字符串直接交给 Rust 调用方。
-- 每个指示带严格递增的正 `seq`（由本地 gate 赋号）。宿主对同一 Host 实例要求 `seq > last_seq`；重放、乱序、0 都返回 `Rejected{reason:"sequence_replay"|"invalid_sequence"}`，不触碰队列/轮次。被 payload 校验拒绝的 seq 也已消耗；`voice.enabled=false` 时完全不进入状态机。
+- 每个指示带严格递增的正 `seq`（由本地 gate 赋号）。宿主对同一 Host 实例要求 `seq > last_seq`；重放、乱序、0 都返回 `Rejected{reason:"sequence_replay"|"invalid_sequence"}`，不触碰队列/轮次。被 payload 校验拒绝的 seq 也已消耗（TTL 过期的 direct 输入是明确例外，见下条：不耗 seq）；`voice.enabled=false` 时完全不进入状态机。
+- 可选有效性：可信 gate 构造的 `VoiceIndication` 可用 `with_valid_until_us(valid_until_us)` 附加绝对 host-monotonic 微秒截止（`valid_until_us()` 读取；默认 `None` = 旧无 TTL 语义）。窗口半开：`now < valid_until_us` 有效，`now >= valid_until_us` 为 stale。`Host::voice_indication` 在 `voice.enabled` 后、`check_sequence` 前检查 direct 输入：过期 Query/Redirect/Stop 一律 `Rejected("stale_event")`，不耗 seq、不建/改队列、不派发请求、不 estop、不取消 Redirect 目标，只记 `voice.rejected{..., reason:"stale_event", kind:"rejected"}`。这是“TTL 先于 seq”的明确例外（过期输入不报 `sequence_replay`）；`None` 输入的既有 seq/payload 规则不变。跨线程 `VoiceControlHandle` 的 Stop 原子闩锁/`request_stop()` 不经过此检查（见 §5/§8）；邮箱里的 Query/Redirect 在宿主消费时检查。
 - `utterance_id` 为正整数，是语音请求的稳定身份；`Redirect.supersedes` 引用这些 `utterance_id`。
 - `confidence` 可选，给出时必须是有限 `0.0..=1.0`；只随 payload 作为数据，不授予任何权限。
 - `at_us` 是本地语音事件的时间戳，仅作为数据随 payload 下发，不改变宿主 `now`/调度时钟。
@@ -57,7 +58,8 @@ match q.kind() { VoiceKind::Query => {}, _ => unreachable!() }
 - 接收者自身的 `schedule.max_inflight` 已满时，即使还有全局语音槽，新的 Query 也会以 `inflight_cap` 排队。等待期间可以把片段更新到终稿，不重复计费。短暂暂停不会撤回已排队的输入。容量释放时重新核验，仍暂停则以 `owner_not_fireable` 拒绝。接收者换代或失去必要权限时停止等待。
 - 若上一 voice 轮次已离开流式阶段但仍在 `Draining`/`Committing`（例如等待设备回执或异步归档提交），下一个 pending Query 会等到该轮提交/结束后的下一步再启动（此时 ack 可为 `Queued{reason:"voice_commit_pending"}`），避免用陈旧分支基点启动后继轮次；这只是等待，不占新额度。
 - `max_pending` 只计算尚未被准入的 utterance。队列满后的新 utterance 返回 `Rejected("queue_full")`；重复 `utterance_id` 或 partial 修订不占新槽。
-- **排队期间换绑。** 宿主把已进入待发队列的转写绑定到当时接收 Trigger 的完整 `Handle`，包括代次。处理新 Query、修订或重试前，若语音通道已解绑或接收者改变，宿主为旧队列中的每条话语发出一次 `voice.rejected`，原因是 `voice_owner_changed`。事件不含转写正文。原有去重和终稿标记仍然有效，新接收者可以接收新话语。同一接收者的正常配置更新仍需通过派发时的权限检查。跨线程邮箱中尚未由宿主处理的输入在处理时确定接收者。
+- **排队期间换绑。** 宿主把已进入待发队列的转写绑定到当时接收 Trigger 的完整 `Handle`，包括代次。处理新 Query、修订或重试前，若语音通道已解绑或接收者改变，宿主为旧队列中的每条话语发出一次 `voice.rejected`，原因是 `voice_owner_changed`（按下一段先做 TTL sweep：已过期项记 `stale_event`/`expired`，剩余项才记 `voice_owner_changed`）。事件不含转写正文。原有去重和终稿标记仍然有效，新接收者可以接收新话语。同一接收者的正常配置更新仍需通过派发时的权限检查。跨线程邮箱中尚未由宿主处理的输入在处理时确定接收者。
+- **pending TTL（可选 `valid_until_us`）**：可信 `gate.query`/`query_final` 可带可选绝对截止，接受为 pending 时存入 `PendingVoice.valid_until_us`。pending 的每次合法修订（`Updated`/`Finalized`）按 last-revision-wins 写入新值：`Some` 刷新 deadline，`None` 清除（旧式 gate 调用=无 TTL）；恰好旧 deadline 的 fresh revision 在 sweep 前先刷新并继续存活。真正准入（`deliver_external_to`/`take_pending`）前，以及 direct Query 的新 utterance 入队前（先 sweep 再 `max_pending` 检查）与 `voice_service_pending`/`voice_service_front` 都按 `now >= valid_until_us` 半开判定：过期项被移除，不派发模型请求、不耗新 seq，发 `voice.rejected{seq, utterance_id, reason:"stale_event", kind:"expired"}`（不含 transcript）；过期槽可由新 Query 回收，后面的有效 pending 继续。过期不改 `known`/`finalized`/`last_seq`：过期 final 的 closure 保留，late final 仍按既有规则 `utterance_finalized` 且不派发；过期对象自身重放由 direct TTL 拒为 `stale_event`。`next_wake_us` 会 offer 最早的 pending deadline（已有过期项时即使 retry 被挡也 offer `now+1`）。direct `voice_query` 先 sweep 再处理换绑，因此过期 pending 记 `stale_event`/`expired` 而非被 `voice_owner_changed` 一并清掉；本次修订目标若仍 pending 会保留给更新刷新（若同时换绑，该剩余项再按 `voice_owner_changed` 拒绝）。行为与 prototype mirror 的 `valid_until_us` guard 对齐；`None`/`valid_until_us<=now` 的 direct 规则见 §1。
 - 等待按 FIFO；释放 voice 槽（`admission_release_epoch` 前进）或真实退款时刻到达后，宿主在下一步/下一次 drive 的服务点重试。等待中的 Query 不是普通调度事件，不消耗普通配额；同一 pending utterance 不会因重复轮询而变成多个轮次。
 - **partial / 合并**：同一 `utterance_id` 的后续**非final** Query 在它仍 pending（voice 槽/RPM 满而尚未准入）时只替换待发文本（用新 `seq`、可选更新 confidence、`at_us`），返回 `Updated`，**不再触发**第二个轮次；等到真正准入时使用最后一次文本。首个 Query 若立即获准，则它已成为真实轮次，之后的同 id 修订返回 `Duplicate`，不进入/修改已发出的请求，也不会重触发。
 - **显式 final（Phase142）**：`gate.query_final(seq, utterance_id, text, confidence, at_us)` 是唯一的 final 标记构造（`is_final()==true`），参数/校验与 query 相同，final revision 携最终待发文本/confidence。语义冻结如下：
@@ -101,7 +103,7 @@ match q.kind() { VoiceKind::Query => {}, _ => unreachable!() }
 
 `VoiceGate::stop(seq, utterance_id, reason: Option<&str>, at_us)`。`reason` 只是本地备注（≤256 字节），不改变 estop 原因码。
 
-- **不需要模型权限**：一旦 `voice.enabled=true`，Stop 分支在 sequence 校验后立即处理，不检查 voice owner 是否存在、Ring、channel、inference/fire/commit，不排队 admission，不等 LLM/程序/设备回执，不发送任何模型请求。仍要求单调序号，防止旧 Stop 重放。
+- **不需要模型权限**：一旦 `voice.enabled=true`，Stop 分支在 sequence 校验后立即处理，不检查 voice owner 是否存在、Ring、channel、inference/fire/commit，不排队 admission，不等 LLM/程序/设备回执，不发送任何模型请求。仍要求单调序号，防止旧 Stop 重放。direct `Host::voice_indication(Stop, now)` 若带过期 `valid_until_us`，在 sequence 校验前即按 §1 返回 `Rejected("stale_event")`，不 estop、不耗 seq；跨线程 Stop 闩锁/`request_stop()` 没有 host clock，不做 TTL 检查，仍是即时停机。
 - 直接 `Host::voice_indication(Stop, now)` 同步调用既有 estop 路径（原因码固定 `"voice_stop"`）。跨线程句柄的 Stop 先置原子闩锁；宿主在 `step`/`deliver`/`drive` 一开始先消费，模型中（llm start 的 refesh/assembly 前后）、预卷 plan/poll、runner、最终 `dispatch_effects` 前再检查同一原子标志；一旦置位立即 `estop_with_source("voice_stop", "voice")` 并跳过后续新工作/动作派发。结果：已在途的模型请求被取消；未派发动作在到达设备前被撤回；已经到达设备的动作仍遵循原有“至多一次/开始后 unknown”语义，不重放。
 - Stop 共用既有 `Host::estop`：清视图/候选/预卷/排队程序与待准入；`llm::cancel_all` / `macro_host::cancel_all` / `bridge.estop`；取消 runner、释放/撤回 held inputs、发设备 estop；每轮既有终态只结算一次。之后 Host 为持续 estopped，只结算余下回执；队列、映射和 pending voice payload 全部清除。
 - 持久模式下，进入 `Host::step` 时已经到达的 Stop 优先于预写。等待写盘期间到达的 Stop 会在新模型请求、程序启动和设备提交前再次检查。模型请求预写失败时，宿主归还尚未发送的 Turn 及其并发名额。
@@ -138,7 +140,7 @@ host.run(); // 被 wake，下一次 step 一开始消费 Stop 并 estop
 | `voice.query.updated` | pending **非final** partial 只替换文本（ack Updated） | seq, utterance_id, bytes, original_bytes, truncated, queue_len |
 | `voice.query.finalized` | final 成功关闭 utterance：pending final revision（ack Finalized）或 new final Accepted/Queued closure | seq, utterance_id, ack_kind(finalized/accepted/queued), bytes, original_bytes, truncated, queue_len |
 | `voice.query.duplicate` | 重复/迟到非final或 known 非pending 的 final 被忽略为 Duplicate（已 finalized 的 late revision 是 `voice.rejected`） | seq, utterance_id, queue_len |
-| `voice.rejected` | 启用状态下 malformed/负权限/队列满/estopped/已 finalized 的 late revision（reason=utterance_finalized）等 | seq(若有), utterance_id(若有), reason |
+| `voice.rejected` | 启用状态下 malformed/负权限/队列满/estopped/已 finalized 的 late revision（reason=utterance_finalized）/ TTL 过期 direct indication（reason=stale_event, kind=rejected）/ pending TTL 过期（reason=stale_event, kind=expired）等 | seq(若有), utterance_id(若有), reason, kind(rejected/expired) |
 | `voice.redirected` | 有效 Redirect 被处理（即使全 ignored） | seq, utterance_id, superseded, ignored, cancelled_rounds, reason=voice_redirect |
 | `voice.stopped` | voice 发起的第一次 Stop 已生效 | reason=voice_stop, detail(本地备注或 null) |
 | `EventKind::Estop` | 同上（既有事件） | reason=voice_stop, source=voice, media_inflight |
@@ -153,6 +155,8 @@ host.run(); // 被 wake，下一次 step 一开始消费 Stop 并 estop
 - transcript 仅作为模型输入数据；不负责检测模型层面的 prompt injection，也不会为语音内容扩权。
 - 去重历史有界；极久远且已淘汰的 utterance_id 不保证永久幂等。
 - `max_utterance_bytes` 只界定 transcript 文本本体；JSON 封装/转义和其余模型上下文的 token 预算仍按既有模型预算/assembler 规则。只有 `max_pending` 内的 voice Query 会占用队列；事件里不会出现 transcript 原文。
+- **可选 TTL 的边界**：`valid_until_us` 只是可信指示上的数据，不是权限；`None` 保留旧无 TTL 语义；`valid_until_us=0` 或小于 `now` 的 direct 输入为 `stale_event`。同 id 的 `None` 修订会按 last-revision-wins 清除已有 pending TTL（混合调用者需自行保持带 TTL 的修订；不是外部/模型可写入的路径）。deadline 仅存于内存 pending，不进入 `VoicePayload`/模型可见 JSON，不持久化（重启不恢复）。
+- **跨线程 Stop 闩锁不覆盖 TTL**：`VoiceControlHandle::submit(Stop)`/`request_stop()` 直接置位 `AtomicBool` 并在宿主服务点无条件 estop；句柄无 host clock，`valid_until_us` 在此路径被忽略（安全方向是继续停机）；只有 direct `Host::voice_indication`（含 #201 未来 Program 路径）和跨线程邮箱中的 Query/Redirect 受 TTL 检查。
 - `Host::voice_indication(Query)` 立即尝试启动一个真实 voice 轮次（与 `Host::deliver` 的 external event 一样）；它不自己调用完整 `drive` 来泵后续设备/程序，拥有者仍需按通常方式调用 `step/run`。
 - Stop 的原子闩锁是进程内协作式紧停：它不阻止可信本地代码直接调用与 voice 无关的模型 API；所有正式 `Host` 入口的长步骤检查点都由宿主状态机执行。
 
@@ -169,5 +173,7 @@ host.run(); // 被 wake，下一次 step 一开始消费 Stop 并 estop
 - Redirect 只取消点名活跃 voice 轮/待准入 utterance，其他 Trigger 正常提交，未知/重复/越界 id 仅 ignored，Cancelled 后代 late result 不复活；
 - 新 Host 不恢复 pending/known 状态。
 - Phase142 final closure：pending final revision 返回 Finalized、只替换一次并关闭、late nonfinal/late final 均 Rejected(utterance_finalized) 不改 pending 状态、释放槽后用 final text/confidence/seq/at_us 实际请求而非迟到修订；新 final 作为 Accepted+round 或 Queued+reason 都记录 closure 且 late 拒绝；final 到达已派发/已 Redirected 的 known id 是普通 Duplicate、无 retroactive closure、之后非final仍 Duplicate；`voice.query.finalized` 事件不含 transcript；finalized 随 known 淘汰。
+
+- 可选 `valid_until_us` TTL：direct `valid_until==now` 拒绝且不耗 seq、`valid_until-1` 只执行一次/到期重放 stale、过期 Stop/Redirect 不执行/不耗 seq；queued final 在 admission 前过期时不派发并让后续有效 pending 继续；过期槽由 direct Query 无 step 回收、恰好旧 deadline 的更新刷新后按新 deadline 过期、`next_wake_us` 精确 offer 最早 deadline 且不提前过期、换绑时过期项先记 `stale_event`/`expired` 再对其余项记 `voice_owner_changed`、无关 shared Trigger 继续工作。
 
 这里只覆盖控制面，未验证实际麦克风和语音识别。

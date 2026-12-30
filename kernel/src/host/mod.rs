@@ -4475,8 +4475,15 @@ impl Host {
     /// among them, the cached retry belonged to that stale attempt and is
     /// cleared so the next valid pending Query is considered immediately.
     fn voice_expire_pending(&mut self, now: u64) -> usize {
+        self.voice_expire_pending_keeping(now, None)
+    }
+
+    /// Same sweep, optionally keeping one pending utterance (the target of an
+    /// incoming fresh revision that will refresh its deadline). `keep` is only
+    /// honored for a pending utterance; its existence is checked by callers.
+    fn voice_expire_pending_keeping(&mut self, now: u64, keep_utterance_id: Option<u64>) -> usize {
         let front = self.voice_state.front_pending().map(|pending| pending.utterance_id);
-        let expired = self.voice_state.expire_pending(now);
+        let expired = self.voice_state.expire_pending_keeping(now, keep_utterance_id);
         if expired.is_empty() {
             return 0;
         }
@@ -4625,16 +4632,16 @@ impl Host {
         if self.estopped.is_some() {
             return self.voice_reject_ack(ind, now, "estopped");
         }
-        self.voice_sync_recipient(now);
         let utid = ind.utterance_id();
         let valid_until_us = ind.valid_until_us();
+        // Sweep closed pending work BEFORE recipient sync: a direct Query must
+        // not let voice_owner_changed erase an expired item's stale_event
+        // accounting. The pending target of this very revision is kept so the
+        // fresh update below can refresh its deadline before the post-sweep.
+        let keep = self.voice_state.pending_of(utid).is_some().then_some(utid);
+        let _ = self.voice_expire_pending_keeping(now, keep);
+        self.voice_sync_recipient(now);
         let pending_existed = self.voice_state.pending_of(utid).is_some();
-        // A new utterance may reclaim slots held by already-expired queued
-        // text before the max_pending check. An existing pending id is updated
-        // first so a fresh revision can refresh its deadline before the sweep.
-        if !pending_existed {
-            let _ = self.voice_expire_pending(now);
-        }
         let acceptance = if ind.is_final() {
             self.voice_state.submit_query_final_with_validity(
                 ind.seq(), utid, ind.text(), ind.confidence(), ind.at_us(), valid_until_us,

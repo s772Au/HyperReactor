@@ -1945,13 +1945,17 @@ fn expired_pending_slots_are_reclaimed_and_pending_updates_refresh_ttl() {
     let full = b.host.voice_indication(gate.query(3, 3, "full while live", None, NOW).unwrap(), NOW);
     assert_eq!(full.kind, VoiceAckKind::Rejected);
     assert_eq!(full.reason.as_deref(), Some("queue_full"));
-    // At the deadline the slot is reclaimed before the max_pending check.
-    b.host.step(NOW + 100);
-    let rejected = other_events(&b.host, "voice.rejected");
-    assert_eq!(rejected.iter().filter(|event| event.data["utterance_id"] == 2).count(), 1);
+    // At the deadline a direct Query (WITHOUT any prior host step) sweeps the
+    // expired slot before max_pending and before recipient sync.
     let reclaimed = b.host.voice_indication(gate.query(4, 4, "reclaims slot", None, NOW + 100).unwrap().with_valid_until_us(NOW + 200), NOW + 100);
-    assert_eq!(reclaimed.kind, VoiceAckKind::Queued, "expired slot is reclaimed: {reclaimed:?}");
+    assert_eq!(reclaimed.kind, VoiceAckKind::Queued, "expired slot is reclaimed by direct pre-sweep, not queue_full: {reclaimed:?}");
     assert_eq!(reclaimed.queue_len, 1);
+    let rejected = other_events(&b.host, "voice.rejected");
+    let expired_q2: Vec<_> = rejected.iter().filter(|event| event.data["utterance_id"] == 2).collect();
+    assert_eq!(expired_q2.len(), 1);
+    assert_eq!(expired_q2[0].data["reason"], "stale_event");
+    assert_eq!(expired_q2[0].data["kind"], "expired");
+    assert_eq!(expired_q2[0].data["seq"], 2);
     // An update at valid_until - 1 refreshes the stored deadline before sweeping.
     let refreshed = b.host.voice_indication(
         gate.query(5, 4, "refreshed before deadline", None, NOW + 199).unwrap().with_valid_until_us(NOW + 300),
@@ -2012,5 +2016,119 @@ fn expired_pending_voice_does_not_block_unrelated_trigger_work() {
     assert!(voice_payloads.iter().any(|payload| payload["voice_query"]["text"] == "busy voice"));
     assert!(!voice_payloads.iter().any(|payload| payload["voice_query"]["text"] == "expired queued"));
     assert!(!texts.iter().any(|text| text.contains("expired queued")));
+    b.host.shutdown();
+}
+
+
+#[test]
+fn pending_update_at_exact_old_deadline_refreshes_before_any_sweep() {
+    let gate = VoiceGate::local();
+    let mut b = boot_doc(doc(
+        Some(json!({"enabled": true, "max_pending": 1, "max_utterance_bytes": 64})),
+        admission(10, 20, 1, 1),
+        vec![voice_trigger(json!({"rpm_class": "voice"}), ALL_RIGHTS, "reactor")],
+    ));
+    assert_eq!(b.host.voice_indication(gate.query(1, 1, "occupier", None, NOW).unwrap(), NOW).kind, VoiceAckKind::Accepted);
+    let old = gate.query(2, 2, "old pending at deadline", None, NOW).unwrap().with_valid_until_us(NOW + 100);
+    assert_eq!(b.host.voice_indication(old, NOW).kind, VoiceAckKind::Queued);
+    // Exactly at the old deadline, a fresh revision of the SAME pending id is
+    // kept for update-before-sweep and refreshes its deadline.
+    let fresh = gate.query(3, 2, "refreshed at old deadline", None, NOW + 100).unwrap().with_valid_until_us(NOW + 200);
+    let refreshed = b.host.voice_indication(fresh, NOW + 100);
+    assert_eq!(refreshed.kind, VoiceAckKind::Updated, "{refreshed:?}");
+    assert_eq!(refreshed.queue_len, 1);
+    assert!(other_events(&b.host, "voice.rejected").is_empty(), "the update target was not expired at its old deadline");
+    b.host.step(NOW + 199);
+    assert!(other_events(&b.host, "voice.rejected").is_empty(), "the refreshed deadline is still live at valid_until - 1");
+    assert_eq!(b.transport.len(), 1);
+    b.host.step(NOW + 200);
+    let rejected = other_events(&b.host, "voice.rejected");
+    assert_eq!(rejected.len(), 1, "the refreshed item expires exactly at its new deadline: {rejected:?}");
+    assert_eq!(rejected[0].data["utterance_id"], 2);
+    assert_eq!(rejected[0].data["seq"], 3, "reports the refreshed pending seq");
+    assert_eq!(rejected[0].data["reason"], "stale_event");
+    assert_eq!(rejected[0].data["kind"], "expired");
+    assert_eq!(b.transport.len(), 1);
+    b.transport.complete(0);
+    let mut now = NOW + 201;
+    pump_quiet(&mut b.host, &mut now);
+    assert_eq!(b.transport.len(), 1, "the refreshed-then-expired utterance never dispatches");
+    b.host.shutdown();
+}
+
+#[test]
+fn next_wake_offers_exact_earliest_pending_deadline_without_early_expiry() {
+    let gate = VoiceGate::local();
+    let mut b = boot_doc(doc(
+        Some(json!({"enabled": true, "max_pending": 2, "max_utterance_bytes": 64})),
+        admission(10, 20, 1, 1),
+        vec![voice_trigger(json!({"rpm_class": "voice"}), ALL_RIGHTS, "reactor")],
+    ));
+    assert_eq!(b.host.voice_indication(gate.query(1, 1, "occupier", None, NOW).unwrap(), NOW).kind, VoiceAckKind::Accepted);
+    let early = gate.query(2, 2, "expires at 500", None, NOW).unwrap().with_valid_until_us(NOW + 500);
+    assert_eq!(b.host.voice_indication(early, NOW).kind, VoiceAckKind::Queued);
+    let late = gate.query(3, 3, "expires at 900", None, NOW).unwrap().with_valid_until_us(NOW + 900);
+    assert_eq!(b.host.voice_indication(late, NOW).kind, VoiceAckKind::Queued);
+    assert_eq!(b.host.next_wake_us(), Some(NOW + 500), "the earliest pending deadline is offered exactly");
+    b.host.step(NOW + 499);
+    assert!(other_events(&b.host, "voice.rejected").is_empty(), "no early expiry at valid_until - 1");
+    assert_eq!(b.transport.len(), 1);
+    b.host.step(NOW + 500);
+    let rejected = other_events(&b.host, "voice.rejected");
+    assert_eq!(rejected.len(), 1, "only the earliest item expired at NOW+500: {rejected:?}");
+    assert_eq!(rejected[0].data["utterance_id"], 2);
+    assert_eq!(rejected[0].data["seq"], 2);
+    assert_eq!(rejected[0].data["reason"], "stale_event");
+    assert_eq!(rejected[0].data["kind"], "expired");
+    assert_eq!(b.transport.len(), 1);
+    b.host.step(NOW + 900);
+    let rejected = other_events(&b.host, "voice.rejected");
+    assert_eq!(rejected.len(), 2, "the later item still expires at its own deadline: {rejected:?}");
+    assert_eq!(rejected[1].data["utterance_id"], 3);
+    assert_eq!(rejected[1].data["seq"], 3);
+    assert_eq!(rejected[1].data["reason"], "stale_event");
+    assert_eq!(rejected[1].data["kind"], "expired");
+    assert_eq!(b.transport.len(), 1);
+    b.host.shutdown();
+}
+
+#[test]
+fn expired_pending_is_swept_before_owner_change_on_direct_query() {
+    let mut b = two_voice_subscribers(10);
+    let gate = VoiceGate::local();
+    assert_eq!(b.host.voice_indication(gate.query(1, 1, "occupy the old owner", None, NOW).unwrap(), NOW).kind, VoiceAckKind::Accepted);
+    let expiring = gate.query_final(2, 2, "expired before rebind", None, NOW).unwrap().with_valid_until_us(NOW + 100);
+    assert_eq!(b.host.voice_indication(expiring, NOW).kind, VoiceAckKind::Queued);
+    let live = gate.query_final(3, 3, "live old owner", None, NOW + 1).unwrap();
+    assert_eq!(b.host.voice_indication(live, NOW + 1).kind, VoiceAckKind::Queued);
+    // Rebind the voice owner and immediately send a direct Query at the old
+    // deadline, without any intervening host step.
+    let next = b.handles[1];
+    b.host.kernel_mut().bind_voice(next).unwrap();
+    let fresh = gate.query_final(4, 4, "new owner speech", None, NOW + 100).unwrap();
+    let ack = b.host.voice_indication(fresh, NOW + 100);
+    assert_eq!(ack.kind, VoiceAckKind::Queued, "{ack:?}");
+    assert_eq!(ack.queue_len, 1);
+    let rejected = other_events(&b.host, "voice.rejected");
+    let order: Vec<(u64, &str, &str)> = rejected.iter().map(|event| (
+        event.data["utterance_id"].as_u64().unwrap(),
+        event.data["reason"].as_str().unwrap(),
+        event.data["kind"].as_str().unwrap(),
+    )).collect();
+    assert_eq!(order, vec![(2, "stale_event", "expired"), (3, "voice_owner_changed", "rejected")],
+        "direct-Query sweep reports expired before the remaining owner_changed item");
+    assert_eq!(b.transport.len(), 1);
+    // Release the old in-flight round: only the new owner's fresh speech starts.
+    b.transport.complete(0);
+    let mut now = NOW + 101;
+    pump_until(&mut b.host, &mut now, |_| b.transport.len() >= 2);
+    assert_eq!(b.transport.len(), 2);
+    assert_eq!(b.transport.payload(1)["voice_query"]["utterance_id"], 4);
+    assert_eq!(b.transport.payload(1)["voice_query"]["text"], "new owner speech");
+    for index in 0..b.transport.len() {
+        let payload = b.transport.payload(index);
+        assert_ne!(payload["voice_query"]["text"], "expired before rebind");
+        assert_ne!(payload["voice_query"]["text"], "live old owner");
+    }
     b.host.shutdown();
 }
