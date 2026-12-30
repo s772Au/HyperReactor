@@ -518,3 +518,5 @@ mod combined_conflict_commit_two_late;
 mod combined_conflict_commit_text_only;
 #[path = "recovery_process/combined_conflict_commit_two_late_uncertain_uncertain.rs"]
 mod combined_conflict_commit_two_late_uncertain_uncertain;
+#[path = "recovery_process/combined_conflict_commit_two_late_applied_applied.rs"]
+mod combined_conflict_commit_two_late_applied_applied;
