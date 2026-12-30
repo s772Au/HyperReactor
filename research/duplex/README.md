@@ -28,6 +28,30 @@ Expect 11 windows, five applied moves, one expired action and one interruption. 
 
 The example requires one current frame and one current audio clip via [`params.min_media_items`](../../docs/HOST-LLM.md#要求当轮提供足够的媒体). A single frame is a valid warm-up window whose expected decision is hold. The producer calls `PreparedInputs::remove(feed)` on its Trigger when a sample is missing. This withdraws the old staged sample while leaving unrelated feeds, pre-roll deliveries and assembled requests intact. Tests withhold each input separately and verify that the Host sends no request, records the shortfall and accepts the next complete window. A repeated reference to one frame cannot satisfy a two-frame minimum.
 
+## Check playback timing and per-round receipts
+
+Run the offline [playback example](../../kernel/examples/duplex_playback/main.rs) from the repository root.
+
+```sh
+cargo test --locked --manifest-path kernel/Cargo.toml --example duplex_playback
+cargo run --locked --manifest-path kernel/Cargo.toml --example duplex_playback
+```
+
+A producer receives aligned 40 ms blocks of speaker and microphone PCM (16 kHz, mono, signed 16-bit). It starts from the measured response to an isolated impulse and a quiet tail. The fixture supplies two exact reflections. The [tracker](../../kernel/examples/duplex_playback/align.rs) keeps a bounded playback history and can move the delay up to 128 samples (8 ms) either way. It sees only the current block and earlier samples. The judge compares raw, fixed-delay and tracked audio with the separate near source. In this noiseless example the tracked error stays below one PCM unit despite the delay jumps between blocks.
+
+The first sample timestamps the whole 320 ms window. Two windows send the expected WAVE to one Trigger and receive a scripted text reply on the corresponding round. Two consecutive silent windows withdraw that feed. A window over 800 ms old also fails before model dispatch. Expect five rounds, two requests and zero device actions. The example grants no device or voice-control authority.
+
+This is a timing and assembly check. A delay jump inside a block or beyond the search radius leaves residual audio even when the near source is silent. Exact silence is a fixture check. Residual energy cannot authorize speech interruption. Start over after a gap in either synchronized stream.
+
+For an optional per-block measurement on another CPU, compile the two source files `probe.rs` and `align.rs` together through the entry point below. Use the platform's executable suffix on Windows.
+
+```sh
+rustc --edition 2024 --test -O kernel/examples/duplex_playback/probe.rs -o playback-probe
+./playback-probe --include-ignored --nocapture --test-threads=1
+```
+
+Each of the three conditions warms up for 200 blocks, then measures 4,000 calls. The printed nanoseconds include history updates, delay search when needed and subtraction. Device capture, waiting for the next block, calibration, WAVE encoding, scheduling and inference are outside the timer.
+
 ## Train and compare locally
 
 Use an isolated Python 3.12 environment. The [reference packages](requirements.txt) are optional and installed separately. Select a PyTorch build appropriate for the machine. The tested Linux environment used PyTorch 2.9.1 (BSD-3-Clause), NumPy 2.2.6 (BSD with bundled third-party notices) and Pillow 12.1.1 (MIT-CMU). No weights, recordings or Python packages ship with HyperReactor.
