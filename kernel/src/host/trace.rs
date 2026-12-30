@@ -15,6 +15,7 @@ use super::{
     llm::ModelRound,
 };
 use crate::{Handle, Ring};
+use crate::signals::json_within_limit;
 use serde_json::{Map, Value, json};
 use std::collections::HashMap;
 use std::sync::PoisonError;
@@ -286,29 +287,6 @@ fn ok_envelope(op: &str, data: Value, truncated: bool, audit: &Value) -> Value {
         "truncated": truncated,
         "audit": audit,
     })
-}
-
-fn json_within_limit(value: &Value, limit: usize) -> bool {
-    struct LimitCounter {
-        written: usize,
-        limit: usize,
-    }
-    impl std::io::Write for LimitCounter {
-        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-            match self.written.checked_add(buf.len()) {
-                Some(total) if total <= self.limit => {
-                    self.written = total;
-                    Ok(buf.len())
-                }
-                _ => Err(std::io::Error::from(std::io::ErrorKind::WriteZero)),
-            }
-        }
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-    let mut counter = LimitCounter { written: 0, limit };
-    serde_json::to_writer(&mut counter, value).is_ok()
 }
 
 /// Serialize a list op and enforce the byte cap. If the envelope is too large,
