@@ -184,6 +184,12 @@ cargo run --release --locked --manifest-path kernel/Cargo.toml --example bench_g
   --config T2 --count 100 --warmup 0 --raw run.jsonl --summary run.summary.json --meta run.meta.json
 ```
 
+Use separate files for `--raw`, `--summary`, `--meta`, `--events` and
+`--stage-probe`. In `--summarize` mode, keep `--out` distinct from every
+input. The harness checks paths before sampling or writing and exits with
+status 2 on a collision. On Unix this includes existing hard links. Use
+separate output directories for concurrent runs.
+
 Run `--verify` in a separate process; it parses the body and checks the image
 URL order/count, so timed runs must not pass it. In v4 raw, timed runs carry
 `verify_required=false` and `verify_ok=null`; a verify run carries

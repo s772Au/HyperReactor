@@ -81,7 +81,7 @@ use std::{
     collections::{BTreeMap, HashMap},
     fs::File,
     io::{BufRead, BufReader, BufWriter, Read, Write},
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
         atomic::{AtomicU64, Ordering},
@@ -369,6 +369,63 @@ fn usage() -> &'static str {
      arms for token/action/aborted paths, never Provider measurements."
 }
 
+#[derive(PartialEq, Eq)]
+enum FileKey {
+    Path(PathBuf),
+    #[cfg(unix)]
+    Inode(u64, u64),
+}
+
+// Compare destinations before warmup or opening any output. An existing
+// Unix file can have multiple hard links. For a new file, resolve the
+// parent (including symlinks and "..") and keep the proposed name.
+fn file_key(path: &Path) -> std::io::Result<FileKey> {
+    use std::io::{Error, ErrorKind};
+    let mut path = std::path::absolute(path)?;
+    loop {
+        match path.metadata() {
+            Ok(meta) if meta.is_dir() => return Err(Error::from(ErrorKind::IsADirectory)),
+            #[cfg(unix)]
+            Ok(meta) => {
+                use std::os::unix::fs::MetadataExt;
+                return Ok(FileKey::Inode(meta.dev(), meta.ino()));
+            }
+            #[cfg(not(unix))]
+            Ok(_) => return path.canonicalize().map(FileKey::Path),
+            Err(error) if error.kind() == ErrorKind::NotFound => {
+                let parent = path.parent().ok_or(ErrorKind::InvalidInput)?;
+                // The last component can itself link to a new file.
+                if let Ok(target) = path.read_link() {
+                    path = parent.join(target);
+                    continue;
+                }
+                let name = path.file_name().ok_or(ErrorKind::InvalidInput)?;
+                return Ok(FileKey::Path(parent.canonicalize()?.join(name)));
+            }
+            Err(error) => return Err(error),
+        }
+    }
+}
+
+fn check_destinations(outputs: &[(&str, Option<&Path>)], inputs: &[PathBuf]) -> Result<(), String> {
+    let key = |path: &Path| file_key(path).map_err(|e| format!("cannot resolve {}: {e}", path.display()));
+    let mut seen = Vec::new();
+    for &(flag, path) in outputs {
+        let Some(path) = path else { continue };
+        let destination = key(path)?;
+        if let Some((other, _)) = seen.iter().find(|(_, previous)| *previous == destination) {
+            return Err(format!("{flag} and {other} must name different files"));
+        }
+        for input in inputs {
+            if key(input)? == destination {
+                return Err(format!("{flag} would overwrite raw input {}", input.display()));
+            }
+        }
+        seen.push((flag, destination));
+    }
+    Ok(())
+}
+
 fn parse_run(args: &[String]) -> Result<Options, String> {
     let mut config = None;
     let mut count = 100usize;
@@ -490,6 +547,16 @@ fn parse_run(args: &[String]) -> Result<Options, String> {
             ));
         }
     }
+    check_destinations(
+        &[
+            ("--raw", Some(&raw)),
+            ("--summary", summary.as_deref()),
+            ("--meta", meta.as_deref()),
+            ("--events", events.as_deref()),
+            ("--stage-probe", stage_probe.as_deref()),
+        ],
+        &[],
+    )?;
     Ok(Options {
         config,
         count,
@@ -3507,6 +3574,10 @@ fn main() {
             eprintln!("--summarize needs at least one raw JSONL file");
             std::process::exit(2);
         }
+        if let Err(error) = check_destinations(&[("--out", out.as_deref())], &files) {
+            eprintln!("{error}");
+            std::process::exit(2);
+        }
         match summarize_files(&files) {
             Ok(summary) => {
                 let text = serde_json::to_string_pretty(&summary)
@@ -4355,6 +4426,56 @@ mod harness_contract_tests {
         ));
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn output_files_are_distinct_before_sampling() {
+        let dir = temp_test_dir("destinations");
+        std::fs::create_dir(dir.join("nested")).unwrap();
+        let raw = dir.join("data");
+        let other = dir.join("nested/data");
+        let alias = dir.join("nested/../data");
+        let flags = ["--raw", "--summary", "--meta", "--events", "--stage-probe"];
+        for (i, first) in flags.iter().enumerate() {
+            for second in &flags[i + 1..] {
+                let mut args = vec!["--config".to_owned(), "T0".to_owned()];
+                if *first != "--raw" {
+                    args.extend(["--raw".to_owned(), other.to_str().unwrap().to_owned()]);
+                }
+                for (flag, path) in [(first, &raw), (second, &alias)] {
+                    args.extend([flag.to_string(), path.to_str().unwrap().to_owned()]);
+                }
+                let error = parse_run(&args).unwrap_err();
+                assert!(error.contains(*first) && error.contains(*second), "{error}");
+            }
+        }
+        check_destinations(&[("--raw", Some(&raw)), ("--summary", Some(&other))], &[]).unwrap();
+        assert!(!raw.exists() && !other.exists());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn output_aliases_cannot_replace_any_raw_input() {
+        use std::os::unix::fs::symlink;
+        let dir = temp_test_dir("links");
+        let first = dir.join("first");
+        let second = dir.join("second");
+        let link = dir.join("link");
+        let hard = dir.join("hard");
+        symlink("second", &link).unwrap();
+        let outputs = [("--raw", Some(second.as_path())), ("--meta", Some(link.as_path()))];
+        assert!(check_destinations(&outputs, &[]).is_err(), "alias of a future output");
+        std::fs::write(&first, "one").unwrap();
+        std::fs::write(&second, "two").unwrap();
+        std::fs::hard_link(&second, &hard).unwrap();
+        let inputs = [first, second];
+        for out in [&link, &hard, &inputs[1]] {
+            let error = check_destinations(&[("--out", Some(out))], &inputs).unwrap_err();
+            assert!(error.contains("--out would overwrite raw input"), "{error}");
+        }
+        assert_eq!(std::fs::read(&inputs[1]).unwrap(), b"two");
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     fn write_rows(path: &std::path::Path, rows: &[Sample]) {
