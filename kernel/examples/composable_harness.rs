@@ -16,7 +16,7 @@ use hyperreactor_kernel::{
             perf::{self, Probe, ProbeClock},
         },
     },
-    obs::EventKind,
+    obs::{EventKind, voice::{FinalQueryProgress, final_query_progress}},
     programs::{Limits, Policy},
     transport::{CancelToken, EventSink, ModelRequest, ModelTransport, TransportEvent},
     triggers::{Event, RegisterError},
@@ -370,6 +370,7 @@ fn run(mode: Mode, summary: Option<&'static str>) {
     let queries = if unload_layer { 3 } else { 2 };
     let overlap = mode == Mode::QueueDuringReply;
     let mut forwarded = 0;
+    let mut pending_final = None;
     for id in 1..=queries {
         if id == 3 {
             let (relay, owner) = mounted.unwrap();
@@ -389,16 +390,11 @@ fn run(mode: Mode, summary: Option<&'static str>) {
         };
         let round = if overlap && id == 2 {
             // The queued query starts automatically. Never submit it again.
-            host.bus()
-                .snapshot(0)
-                .iter()
-                .find(|e| {
-                    e.trigger == Some(inbox)
-                        && e.kind.as_str() == "voice.query"
-                        && e.data["utterance_id"] == id
-                })
-                .and_then(|e| e.round)
-                .unwrap()
+            let ack = pending_final.as_ref().unwrap();
+            match final_query_progress(ack, &host.bus().snapshot(0)) {
+                Some(FinalQueryProgress::Started(round) | FinalQueryProgress::Committed(round)) => round,
+                progress => panic!("queued final did not start: {progress:?}"),
+            }
         } else {
             let ack = host.voice_indication(query(id * 2), now);
             assert_eq!(ack.kind, VoiceAckKind::Accepted);
@@ -413,6 +409,11 @@ fn run(mode: Mode, summary: Option<&'static str>) {
                 assert_eq!(queued.kind, VoiceAckKind::Queued);
                 assert_eq!(queued.reason.as_deref(), Some("inflight_cap"));
                 assert!(queued.round.is_none());
+                assert_eq!(
+                    final_query_progress(&queued, &host.bus().snapshot(0)),
+                    Some(FinalQueryProgress::Finalized)
+                );
+                pending_final = Some(queued);
             }
             ack.round.unwrap()
         };
@@ -424,6 +425,12 @@ fn run(mode: Mode, summary: Option<&'static str>) {
                     && e.data["branch"] == true
             })
         });
+        if overlap && id == 2 {
+            assert_eq!(
+                final_query_progress(&pending_final.take().unwrap(), &host.bus().snapshot(0)),
+                Some(FinalQueryProgress::Committed(round))
+            );
+        }
         #[cfg(all(test, feature = "sqlite"))]
         if id == 1 && summary.is_some() {
             // Read the source commit of the derived CachePoint, not just

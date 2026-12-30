@@ -8,7 +8,7 @@ use hyperreactor_kernel::{
         config::HostConfig,
         testing::{RecordingDevice, RecordingOutput},
     },
-    obs::EventKind,
+    obs::{EventKind, voice::{FinalQueryProgress, final_query_progress}},
     transport::{CancelToken, EventSink, ModelRequest, ModelTransport, TransportEvent},
     triggers::Event,
     voice::{VoiceAckKind, VoiceGate, VoiceIndication},
@@ -229,6 +229,14 @@ fn replay(final_text: &str, score: impl FnOnce(&str) -> Option<Score>) -> Option
     assert!(rx.try_recv().is_err());
     let events = host.bus().snapshot(0);
     assert_eq!(
+        final_query_progress(&old, &events),
+        Some(FinalQueryProgress::Aborted(old.round.unwrap()))
+    );
+    let Some(FinalQueryProgress::Committed(current_round)) = final_query_progress(&closed, &events)
+    else {
+        panic!("final revision did not commit");
+    };
+    assert_eq!(
         events
             .iter()
             .filter(|e| e.kind == EventKind::RoundAborted && e.round == old.round)
@@ -240,6 +248,7 @@ fn replay(final_text: &str, score: impl FnOnce(&str) -> Option<Score>) -> Option
         .filter(|e| e.kind == EventKind::RoundCommitted)
         .collect::<Vec<_>>();
     assert_eq!(commits.len(), 2);
+    assert!(commits.iter().any(|e| e.round == Some(current_round)));
     assert_ne!(commits[0].trigger, commits[1].trigger);
     assert_ne!(commits[0].round, commits[1].round);
     assert!(commits.iter().all(|e| e.round != old.round));

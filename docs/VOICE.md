@@ -142,6 +142,19 @@ host.run(); // 被 wake，下一次 step 一开始消费 Stop 并 estop
 - 句柄是给可信本地 sidecar/embedder 的进程内 Rust API。页面的 JS、模型输出、signal 数据没有指向该句柄的调用路径；宿主也没有新增未经认证的 HTTP/回环语音端点。Phase127/131/132/133 的**显式 offline operator 模式** `hr-host voice-query`：本机操作者在 argv 中明文给出 bounded transcript，或用 `--transcript-file <path>` 从有界读取的本地明文文件输入，或用 literal `--transcript-file -` 从有界单次 stdin 输入（最多一个 stdin 源；stdin默认30000ms、可选 `--stdin-timeout-ms` 1..=600000 wall-clock读取预算，仅与 literal `-`一起合法否则usage exit2；worker内`stdin.lock().take(1,048,577)`读取经mpsc发送、调用线程`recv_timeout`；超时 typed `transcript_stdin_timeout` exit4唯一stdout error、zeroHost/zeroReq、无raw/path；helper仅在`hr-host` main返回exit4后随CLI进程退出由OS终止，不是协作取消/unlock OS read、不是daemon/嵌入清理，不覆盖config/gate/Host步骤；OS suspend/调度可延迟，不是严格实时/no-hang保证；避免 transcript 正文出现在 argv；普通文件仍是 at-rest 明文，stdin 避免 CLI 建/落盘文件但其上游 pipe producer/源文件/heredoc/父进程/OS内存/swap/日志/审计/终端日志不在CLI控制内；CLI 不做加密/匿名化/安全擦除，路径（含`-`）仍在 argv，受 OS 权限/审计/备份边界约束）；进程内真实 `VoiceGate::query`/`Host::voice_indication` 走正式 voice lane 到实际 in-process `ScriptedTransport` 并核验实际 `ModelRequest` 后才输出摘要（不是 ASR/mic/真实模型后端、不新增权利/通道/权限，详见 [VOICE-QUERY-CLI.md](VOICE-QUERY-CLI.md)）。**`hr-host` 正常常驻模式仍没有接入真实麦克风/ASR/sidecar**，没有真实后端向它投递数据；本任务不验证真实 ASR 识别质量、音频生命周期、噪声/置信度校准、网络回环认证或跨进程时延。
 - 重启语义：voice 队列、去重表、known ids、闩锁/邮箱均在 Host 内存中，不写归档/配置/磁盘，也不由 HostConfig 恢复；新 Host 从空队列/空已知 id 开始。旧的宿主停止不会阻止新 Host 按配置启动。
 
+### 核对终稿与实际轮次
+
+对同一 Host 的显式终稿，调用方可把原始 `VoiceAck` 和一次未过滤的事件快照传给 [`obs::voice::final_query_progress`](../kernel/src/obs/voice.rs)。[组合示例](../kernel/examples/composable_harness.rs)用它跟踪排队后自动启动的终稿。[双工示例](../kernel/examples/duplex_intent/main.rs)分别核对被改向的旧轮次和已提交的新轮次。
+
+```rust,ignore
+let events = host.bus().snapshot(0);
+let progress = hyperreactor_kernel::obs::voice::final_query_progress(&ack, &events);
+```
+
+查询先核对 `seq`、`utterance_id` 和终稿回执种类，再按实际轮次与 Trigger 匹配提交或中止事件。未派发的终稿可能仍只看到 `Finalized`，或已被撤回、拒绝、急停。已派发时可见 `Started(round)`、`Committed(round)` 或 `Aborted(round)`。请求组装可能在 `voice.query` 记录前就中止，因此即使回执为 `Accepted` 也要核对结局。单项设备动作仍要查对应的动作回执。
+
+仅使用同一运行实例的快照。非终稿、被拒绝的提交、丢失关键事件或序号有缺口时返回 `None`。证据不足时不能判定处理成功，也不能据此重放。该查询只读现有快照，不订阅事件，不改变轮次。
+
 ## 7. 事件与 ack 摘要（均不含 transcript 原文）
 
 | 事件 | 何时 | data 关键字段 |
