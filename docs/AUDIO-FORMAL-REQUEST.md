@@ -1,13 +1,13 @@
 # `hr-host audio-request`：显式 offline one-shot 本地 WAV → 正式 staged Host request（Phase125）
 
-`hr-host audio-request` 是一个**显式、一次性的 offline operator 模式**：真实读取操作者给定 WAV 的有界frame-aligned chunks，每块经 public `AudioFileStream`规范化后，调用普通可信嵌入入口 `Host::stage_captured_audio`，再经 `Host::deliver(Event::ExternalChannel)` 触发配置中明确命名的授权 Trigger，必须观察到真实 `ScriptedTransport` 收到含该块canonical PCM16 WAVE data URL的正式 `ModelRequest` 后才输出成功记录。它不是`audio-file`诊断，不是mic/硬件capture、ASR、播放pacing、全双工或通用常驻host。
+`hr-host audio-request` 按块读取操作者指定的本地 WAV 文件。`AudioFileStream` 规范化每块音频后，`Host::stage_captured_audio_for` 仅向 `--trigger` 指定的实例写入。`Host::deliver(Event::ExternalChannel)` 触发请求，只有 `ScriptedTransport` 收到含当前块 PCM16 WAVE 数据的正式 `ModelRequest` 才输出成功记录。整个过程离线运行，不访问麦克风、ASR 或外部模型。
 
 ## 命令
 ```text
 hr-host audio-request --config <host.json> --wav <local.wav> --trigger <T#> --channel <channel> [--feed N] [--max-chunk-bytes N]
 ```
 - `--config`、`--wav`、`--trigger`、`--channel`必填且各出现一次；`--help`打印一行usage exit0，缺参/未知arg/重复/非数字为exit2、stderr usage，不创建Host。
-- `--trigger`是配置核给的planned Trigger id（通常是`T1`等），必须存在、静态、external source、LLM target、配置的external channel**精确等于**`--channel`（不接受通配扩大），且是唯一匹配该channel的planned Trigger（含通配符订阅冲突检测）。
+- `--trigger` 指定已配置的静态外部模型 Trigger，例如 `T1`。它的频道必须精确等于 `--channel`，并且只能有这一个匹配者。事件频道 `*` 或其他实例的通配订阅可能触发多轮，命令在读取音频前以 `channel_not_exclusive` 拒绝。
 - `--feed`默认1，是所选Trigger的`input.blocks`中配置为`kind:"audio"`的块位置/recipe feed id。CLI不会创建或改写Trigger/输入块；不存在的块立即typed拒。
 - `--max-chunk-bytes`默认16384、库允许1..=65536且≥block_align；决定每块raw data读取上限并向下取整到whole frames，末块可更小。它不能提高固定caps。
 - `audio-file <path>`保持只decode diagnostic、完全独立；`audio-request`才创建真实Host请求，但不能把前者或嵌入API测试说成CLI请求。
@@ -23,8 +23,8 @@ hr-host audio-request --config <host.json> --wav <local.wav> --trigger <T#> --ch
 
 ## 每chunk：真实时间、正式stage、firing、实际请求证明
 1. `AudioFileStream::open`先验证真实本地WAV与固定caps：raw整文件≤16MiB、规范化PCM16总量≤16MiB、fmt≤4096、格式/帧对齐等。预先计算planned chunks；CLI额外硬限制**最多64次正式请求**，超过即`RequestLimit`、exit4、零Host请求。
-2. 创建真实`std::time::Instant`支持的`MonotonicClock`，`captured_us=clock.now_us()`在每块紧邻`Host::stage_captured_audio(&chunk, feed, captured_us)`调用前读取；`delivered_at_us=clock.now_us().max(captured_us)`用于`Host::deliver`。这些是**本operator动作经过的elapsed monotonic µs，用于普通可信staged block/captured字段**。它们不是麦克风/硬件capture时间、不是WAV文件时间、不是wall-clock、不是播放clock；没有sleep/pacing/underrun/full-duplex。`nominal_duration_us`只是frames/rate metadata。
-3. 仅当目标Handle仍是live且其current config version/scene generation scope中的`feed`确有本块canonical `PreparedSample::Audio([data_url])`才继续；`data_url`由官方`CapturedAudio`产生、strict base64 PCM16 WAVE。若target已因max_fires等retire/不可stage则typed `target_unavailable`、非零、不伪造请求。
+2. 每块在调用 `Host::stage_captured_audio_for(target_handle, &chunk, feed, captured_us)` 前读取 `captured_us=clock.now_us()`，投递时间取 `delivered_at_us=clock.now_us().max(captured_us)`。两者都是宿主单调时钟的微秒读数。`nominal_duration_us` 仅由帧数和采样率计算，音频文件不控制投递节奏。
+3. 写入按 Handle、配置版本和当前场景隔离。即使其他 Trigger 使用相同的 `feed` 编号，它们的暂存内容也保持原样。宿主核对本块的 `PreparedSample::Audio` 和规范化数据。目标已退役时返回 `target_unavailable`，若没有任何活跃实例则返回 `stage_refused`，均不会继续投递。
 4. `Host::deliver(Event::ExternalChannel{channel}, delivered_at_us)`必须返回exactly1 started turn（唯一明确target）；否则`delivery_refused`带retained admission reason，非零。正式内核/assembly/准入/Trigger库存/模型预算/request cache全走原Host路径，无旁路。
 5. 内置`OfflineRecordingTransport`包装既有`ScriptedTransport`，显式声明`ModelCapabilities::all()`（text/image/video/**audio**），每次只回一个`TransportEvent::Completed`，不产生tool call。它记录实际收到的`ModelRequest`（真实Host经过正式assembly后的请求），无HTTP/provider SDK/key/网络。CLI反复有界`host.step(clock.now_us())`直到真实transport请求数恰增1且rounds/llm_rounds结清；超时、没有请求、多个请求或route不匹配都是typed非零，绝不发success summary。
 6. 只有实际transport请求记录已被观察到，CLI才从该请求最后input item的content中抽取`type=="input_audio"`的`audio_url`，要求**恰1个且字符串完全等于chunk.data_url()**。然后才stdout `formal_request`记录；每条含的是摘要/长度，不含该URL/base64/raw样本。因此stdout成功行是实际正式请求的内部核验后ack，不是仅“已读文件”。
