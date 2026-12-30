@@ -514,3 +514,5 @@ mod combined_conflict_commit_rejected;
 mod combined_conflict_commit_uncertain;
 #[path = "recovery_process/combined_conflict_commit_two_late.rs"]
 mod combined_conflict_commit_two_late;
+#[path = "recovery_process/combined_conflict_commit_text_only.rs"]
+mod combined_conflict_commit_text_only;
