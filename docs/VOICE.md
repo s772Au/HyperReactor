@@ -125,6 +125,19 @@ host.run(); // 被 wake，下一次 step 一开始消费 Stop 并 estop
 ```
 
 - `VoiceControlHandle::submit / send` 接受 gate 构造的 `VoiceIndication`（含 query_final 的 Query）。`Stop` 永远只置原子闩锁并 wake（即使非 Stop 邮箱满也接受）；`Query（含 final marker）/ Redirect` 进一个容量 64 的 `Mutex<VecDeque>` 邮箱，满时返回 `VoiceSendError::MailboxFull`（调用线程可自行丢弃/重试），入队后 wake。只有持有 `&mut Host` 的拥有者线程才能消费邮箱、改变轮次。
+
+### 需要宿主处理回执时
+
+[双工示例](../kernel/examples/duplex_intent/main.rs)从另一个线程提交临时转写、定稿、迟到修订和改口。发送者用 `submit_with_ack` 区分以下结果。
+
+| 结果 | 调用方能确认的事实 |
+| --- | --- |
+| `Err(VoiceSendError::MailboxFull)` | 本次未入队。普通提交和带回执的提交共享 64 个位置。 |
+| `VoiceSubmission::Closed` | 急停、关闭或释放宿主后，邮箱已停止接收 Query 和 Redirect。 |
+| `VoiceSubmission::Receipt(rx)` | 消息已入邮箱。宿主处理后，`rx` 最多返回一次与该调用对应的 `VoiceAck`，包括拒绝理由、排队或重定向结果。回执不含转写正文。 |
+| `VoiceSubmission::StopLatched { fresh }` | Stop 已触发闩锁。只有此前没有待处理的 Stop 时 `fresh` 才为真。此结果不表示宿主已急停或设备已释放。 |
+
+宿主线程先驱动 `step` 或 `run`，再用 `try_recv` 查结果。其他线程可以限时等待。等待超时不会撤回请求。丢弃接收端不会阻塞宿主，也不会取消已提交的工作。急停或关闭能丢弃未读消息，此时接收端只会观察到断开。没有回执时不能推断成功或直接重放。收到 `Queued` 或 `Finalized` 后仍需分别观察实际调度、轮次结束和动作回执。旧的 `submit` 和 `send` 不报告关闭或处理结果。
 - `request_stop()/stop()`：设置闩锁并 wake，返回是否从 false 变为 true（幂等提示，不是“estop 已结算”确认）；`wake()` 仅唤醒宿主等待。
 - 句柄是给可信本地 sidecar/embedder 的进程内 Rust API。页面的 JS、模型输出、signal 数据没有指向该句柄的调用路径；宿主也没有新增未经认证的 HTTP/回环语音端点。Phase127/131/132/133 的**显式 offline operator 模式** `hr-host voice-query`：本机操作者在 argv 中明文给出 bounded transcript，或用 `--transcript-file <path>` 从有界读取的本地明文文件输入，或用 literal `--transcript-file -` 从有界单次 stdin 输入（最多一个 stdin 源；stdin默认30000ms、可选 `--stdin-timeout-ms` 1..=600000 wall-clock读取预算，仅与 literal `-`一起合法否则usage exit2；worker内`stdin.lock().take(1,048,577)`读取经mpsc发送、调用线程`recv_timeout`；超时 typed `transcript_stdin_timeout` exit4唯一stdout error、zeroHost/zeroReq、无raw/path；helper仅在`hr-host` main返回exit4后随CLI进程退出由OS终止，不是协作取消/unlock OS read、不是daemon/嵌入清理，不覆盖config/gate/Host步骤；OS suspend/调度可延迟，不是严格实时/no-hang保证；避免 transcript 正文出现在 argv；普通文件仍是 at-rest 明文，stdin 避免 CLI 建/落盘文件但其上游 pipe producer/源文件/heredoc/父进程/OS内存/swap/日志/审计/终端日志不在CLI控制内；CLI 不做加密/匿名化/安全擦除，路径（含`-`）仍在 argv，受 OS 权限/审计/备份边界约束）；进程内真实 `VoiceGate::query`/`Host::voice_indication` 走正式 voice lane 到实际 in-process `ScriptedTransport` 并核验实际 `ModelRequest` 后才输出摘要（不是 ASR/mic/真实模型后端、不新增权利/通道/权限，详见 [VOICE-QUERY-CLI.md](VOICE-QUERY-CLI.md)）。**`hr-host` 正常常驻模式仍没有接入真实麦克风/ASR/sidecar**，没有真实后端向它投递数据；本任务不验证真实 ASR 识别质量、音频生命周期、噪声/置信度校准、网络回环认证或跨进程时延。
 - 重启语义：voice 队列、去重表、known ids、闩锁/邮箱均在 Host 内存中，不写归档/配置/磁盘，也不由 HostConfig 恢复；新 Host 从空队列/空已知 id 开始。旧的宿主停止不会阻止新 Host 按配置启动。

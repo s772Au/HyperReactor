@@ -279,22 +279,57 @@ const VOICE_MAILBOX_CAPACITY: usize = 64;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VoiceSendError { MailboxFull }
 
+/// The result of posting a trusted indication with feedback. The Host never
+/// waits for a reader. A receipt describes processing at the voice gate, not
+/// a model completion or confirmation from a device.
+#[derive(Debug)]
+#[must_use]
+pub enum VoiceSubmission {
+    /// The Host is stopped, shut down or gone. Nothing was enqueued.
+    Closed,
+    /// Stop bypassed the mailbox. Only the latch transition is known here.
+    StopLatched { fresh: bool },
+    /// One response from Host::voice_indication. Disconnection without a
+    /// response means that processing was not confirmed. Do not blindly retry.
+    Receipt(std::sync::mpsc::Receiver<crate::voice::VoiceAck>),
+}
+
+struct VoiceMail {
+    indication: crate::voice::VoiceIndication,
+    reply: Option<std::sync::mpsc::SyncSender<crate::voice::VoiceAck>>,
+}
+
 pub(crate) struct VoiceControlShared {
     /// Highest-priority Stop latch. Set by any producer thread; the host swaps
     /// it to false and turns it into the one existing Host::estop.
     stop_latched: AtomicBool,
-    pending: Mutex<VecDeque<crate::voice::VoiceIndication>>,
+    pending: Mutex<Option<VecDeque<VoiceMail>>>,
     wake: StopHandle,
 }
-impl VoiceControlShared {
+
+/// Only the Host owns this endpoint. Close under the same lock as post,
+/// including when a producer is racing Host destruction. Producer clones
+/// must never keep an unread receipt alive after the consumer has gone.
+struct VoiceInbox {
+    shared: Arc<VoiceControlShared>,
+}
+impl VoiceInbox {
     fn new(wake: StopHandle) -> Self {
-        Self { stop_latched: AtomicBool::new(false), pending: Mutex::new(VecDeque::new()), wake }
+        Self { shared: Arc::new(VoiceControlShared {
+            stop_latched: AtomicBool::new(false),
+            pending: Mutex::new(Some(VecDeque::new())),
+            wake,
+        }) }
     }
-    fn clear(&self) {
-        self.stop_latched.store(false, Ordering::SeqCst);
-        if let Ok(mut pending) = self.pending.lock() {
-            pending.clear();
-        }
+    fn close(&self) {
+        let unread = self.shared.pending.lock().unwrap_or_else(PoisonError::into_inner).take();
+        // Release readers outside the mailbox lock.
+        drop(unread);
+    }
+}
+impl Drop for VoiceInbox {
+    fn drop(&mut self) {
+        self.close();
     }
 }
 
@@ -310,20 +345,44 @@ pub struct VoiceControlHandle {
 impl VoiceControlHandle {
     /// Submit a gate-constructed indication. Stop is an atomic latch (always
     /// accepted, even when the non-Stop mailbox is full); other kinds return
-    /// MailboxFull when the bounded queue is full.
+    /// MailboxFull when the bounded queue is full. This fire-and-forget API
+    /// reports neither closure nor admission. Use submit_with_ack for those.
     pub fn submit(&self, indication: crate::voice::VoiceIndication) -> Result<(), VoiceSendError> {
         if matches!(indication.kind(), crate::voice::VoiceKind::Stop { .. }) {
             self.request_stop();
             return Ok(());
         }
-        let mut pending = self.shared.pending.lock().unwrap_or_else(PoisonError::into_inner);
+        self.post(VoiceMail { indication, reply: None }).map(|_| ())
+    }
+
+    /// Post through the same bounded FIFO as submit. Only callers requesting
+    /// a receipt allocate a reply channel. Dropping a reader never withdraws
+    /// a submitted request. Use try_recv when driving the Host on this thread.
+    pub fn submit_with_ack(
+        &self,
+        indication: crate::voice::VoiceIndication,
+    ) -> Result<VoiceSubmission, VoiceSendError> {
+        if matches!(indication.kind(), crate::voice::VoiceKind::Stop { .. }) {
+            return Ok(VoiceSubmission::StopLatched { fresh: self.request_stop() });
+        }
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        if self.post(VoiceMail { indication, reply: Some(tx) })? {
+            Ok(VoiceSubmission::Receipt(rx))
+        } else {
+            Ok(VoiceSubmission::Closed)
+        }
+    }
+
+    fn post(&self, mail: VoiceMail) -> Result<bool, VoiceSendError> {
+        let mut mailbox = self.shared.pending.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(pending) = mailbox.as_mut() else { return Ok(false); };
         if pending.len() >= VOICE_MAILBOX_CAPACITY {
             return Err(VoiceSendError::MailboxFull);
         }
-        pending.push_back(indication);
-        drop(pending);
+        pending.push_back(mail);
+        drop(mailbox);
         self.shared.wake.wake();
-        Ok(())
+        Ok(true)
     }
 
     pub fn send(&self, indication: crate::voice::VoiceIndication) -> Result<(), VoiceSendError> {
@@ -861,6 +920,9 @@ struct AppliedBudget {
 }
 
 pub struct Host {
+    /// Keep first. Rust drops fields in declaration order. Unread receipts
+    /// must disconnect before dependencies can join any waiting producers.
+    voice_inbox: VoiceInbox,
     config: HostConfig,
     harness: Harness,
     /// The last effective budget declaration this host actually reconciled per
@@ -1067,8 +1129,6 @@ pub struct Host {
     voice_state: crate::voice::VoiceState,
     /// All pending transcripts belong to one generation of the voice owner.
     voice_queue_owner: Option<Handle>,
-    /// Cross-thread trusted local sidecar mailbox and atomic Stop latch.
-    voice_shared: Arc<VoiceControlShared>,
     /// Voice-origin rounds that an authenticated Redirect may still cancel.
     voice_rounds: HashMap<u64, RoundId>,
     /// Last admission retry bookkeeping for pending voice Queries.
@@ -1423,7 +1483,7 @@ impl Host {
             views: view::ViewStore::default(),
             voice_state: crate::voice::VoiceState::new(voice_max_pending, voice_max_utterance_bytes),
             voice_queue_owner: None,
-            voice_shared: Arc::new(VoiceControlShared::new(voice_wake)),
+            voice_inbox: VoiceInbox::new(voice_wake),
             voice_rounds: HashMap::new(),
             voice_retry: None,
             pending_voice_payload: None,
@@ -1898,7 +1958,7 @@ impl Host {
     /// Cross-thread handle for the trusted local voice gate/embedder. It does
     /// not borrow the Host; Stop latches atomically and wakes this host.
     pub fn voice_control_handle(&self) -> VoiceControlHandle {
-        VoiceControlHandle { shared: self.voice_shared.clone() }
+        VoiceControlHandle { shared: self.voice_inbox.shared.clone() }
     }
 
     pub fn is_estopped(&self) -> bool {
@@ -4022,7 +4082,7 @@ impl Host {
         };
         // Observe Stop again after write-ahead and inside each final check.
         // Only the Host consumes the latch, after bridge borrows are released.
-        let stop = self.config.voice.enabled.then_some(&self.voice_shared.stop_latched);
+        let stop = self.config.voice.enabled.then_some(&self.voice_inbox.shared.stop_latched);
         let sent = self.bridge.dispatch_interruptible(self.harness.kernel_mut(), now, &mut ctx, stop);
         if self.voice_stop_pending() {
             self.voice_stop_checkpoint(now);
@@ -4350,24 +4410,25 @@ impl Host {
         self.voice_rounds.clear();
         self.voice_retry = None;
         self.pending_voice_payload = None;
-        self.voice_shared.clear();
+        self.voice_inbox.shared.stop_latched.store(false, Ordering::SeqCst);
+        self.voice_inbox.close();
     }
 
     /// Consume the atomic Stop latch and apply the one existing Host::estop.
     /// Returns false when already estopped (still clears the pending queue).
     fn voice_latch_stop(&mut self, now: u64) -> bool {
         if !self.config.voice.enabled {
-            self.voice_shared.stop_latched.store(false, Ordering::SeqCst);
+            self.voice_inbox.shared.stop_latched.store(false, Ordering::SeqCst);
             return false;
         }
-        if !self.voice_shared.stop_latched.swap(false, Ordering::SeqCst) { return false; }
+        if !self.voice_inbox.shared.stop_latched.swap(false, Ordering::SeqCst) { return false; }
         self.voice_apply_stop(now, None);
         true
     }
 
     fn voice_apply_stop(&mut self, now: u64, detail: Option<&str>) -> bool {
         let already = self.estopped.is_some();
-        self.voice_shared.stop_latched.store(false, Ordering::SeqCst);
+        self.voice_inbox.shared.stop_latched.store(false, Ordering::SeqCst);
         self.voice_clear_state();
         if already { return false; }
         self.now = now;
@@ -4385,12 +4446,17 @@ impl Host {
             return true;
         }
         let indications: Vec<_> = {
-            let mut pending = self.voice_shared.pending.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut mailbox = self.voice_inbox.shared.pending.lock().unwrap_or_else(PoisonError::into_inner);
+            let Some(pending) = mailbox.as_mut() else { return false; };
             pending.drain(..).collect()
         };
-        for indication in indications {
+        for VoiceMail { indication, reply } in indications {
+            if self.voice_latch_stop(now) { return true; }
             if self.estopped.is_some() { break; }
-            let _ = self.voice_indication(indication, now);
+            let ack = self.voice_indication(indication, now);
+            if let Some(reply) = reply {
+                let _ = reply.try_send(ack);
+            }
         }
         false
     }
@@ -4787,7 +4853,7 @@ impl Host {
     /// first put a locally-held Turn back into its round so estop can abort it
     /// before the checkpoint consumes the Stop.
     pub(crate) fn voice_stop_pending(&self) -> bool {
-        self.config.voice.enabled && self.voice_shared.stop_latched.load(Ordering::SeqCst)
+        self.config.voice.enabled && self.voice_inbox.shared.stop_latched.load(Ordering::SeqCst)
     }
 
     fn voice_prune_rounds(&mut self) {
@@ -6152,6 +6218,7 @@ impl Host {
     /// cleanup once. Callers wanting to await a delayed device can keep
     /// stepping the stopped host before calling this terminal method.
     pub fn shutdown(&mut self) {
+        self.voice_inbox.close();
         let mut runners = std::mem::take(&mut self.runners);
         for runner in &mut runners {
             runner.shutdown(self);

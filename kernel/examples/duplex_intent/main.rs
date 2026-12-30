@@ -4,7 +4,7 @@ mod model;
 
 use hyperreactor_kernel::{
     host::{
-        Host, HostDeps, ManualClock,
+        Host, HostDeps, ManualClock, VoiceSubmission,
         config::HostConfig,
         testing::{RecordingDevice, RecordingOutput},
     },
@@ -156,27 +156,39 @@ fn replay(final_text: &str, score: impl FnOnce(&str) -> Option<Score>) -> Option
     // its slot. Only the final correction should reach the readout.
     let at = clock.advance(10_000);
     let partial = gate.query(2, 12, "Stop", None, at).unwrap();
-    let queued = host.voice_indication(partial.clone(), at);
-    assert_eq!(queued.kind, VoiceAckKind::Queued);
     let at = clock.advance(10_000);
     let latest = gate.query_final(3, 12, final_text, None, at).unwrap();
-    let closed = host.voice_indication(latest.clone(), at);
-    assert_eq!(closed.kind, VoiceAckKind::Finalized);
     let late = gate.query(4, 12, "An obsolete partial", None, at).unwrap();
-    assert_eq!(
-        host.voice_indication(late, at).reason.as_deref(),
-        Some("utterance_finalized")
-    );
-    assert!(rx.try_recv().is_err());
 
     // This decision comes from the fixture. No model output calls VoiceGate.
     let redirect = gate.redirect(5, 13, &[11], at).unwrap();
-    let ack = host.voice_indication(redirect, at);
+    let control = host.voice_control_handle();
+    let indications = [partial.clone(), latest.clone(), late, redirect];
+    let receipts = std::thread::spawn(move || {
+        indications.map(|ind| match control.submit_with_ack(ind).unwrap() {
+            VoiceSubmission::Receipt(rx) => rx,
+            _ => panic!("expected a voice receipt"),
+        })
+    })
+    .join()
+    .unwrap();
+    // A successful post alone says nothing about admission or cancellation.
+    for reply in &receipts {
+        assert!(matches!(reply.try_recv(), Err(mpsc::TryRecvError::Empty)));
+    }
+    assert!(rx.try_recv().is_err());
+    assert!(!previous.1.is_cancelled());
+    host.step(at);
+    let [queued, closed, refused, ack] = receipts.map(|reply| reply.try_recv().unwrap());
+    assert_eq!(queued.kind, VoiceAckKind::Queued);
+    assert_eq!(closed.kind, VoiceAckKind::Finalized);
+    assert_eq!(refused.kind, VoiceAckKind::Rejected);
+    assert_eq!(refused.reason.as_deref(), Some("utterance_finalized"));
     assert_eq!(ack.kind, VoiceAckKind::Redirected);
     assert_eq!(ack.superseded, [11]);
     assert!(previous.1.is_cancelled());
     // In this replay the redirected round has no outstanding effects.
-    // Its receiver is already gone, even before the next host step.
+    // Its receiver is already gone when we observe the redirect receipt.
     assert_eq!(previous.complete("stale"), [false, false]);
     let current = receive(&mut host, &rx, at);
     assert!(!draft.1.is_cancelled());

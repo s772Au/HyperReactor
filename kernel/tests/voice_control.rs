@@ -5,7 +5,7 @@
 use hyperreactor_kernel::{
     Handle, Rights,
     host::{
-        Host, HostDeps, ManualClock,
+        Host, HostDeps, ManualClock, VoiceSendError, VoiceSubmission,
         config::HostConfig,
         testing::{RecordingDevice, RecordingOutput},
     },
@@ -146,6 +146,8 @@ fn voice_on() -> Value {
     json!({"enabled": true})
 }
 
+type TestPause = (std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>);
+
 /// A transport the test drives by hand. Every request keeps its sink and its
 /// cancellation token so a test can complete or cancel it on its own thread.
 #[derive(Clone, Default)]
@@ -153,6 +155,8 @@ struct ManualTransport {
     requests: Arc<Mutex<Vec<ModelRequest>>>,
     sinks: Arc<Mutex<Vec<EventSink>>>,
     cancels: Arc<Mutex<Vec<CancelToken>>>,
+    // One artificial pause to let the trusted producer act during a drain.
+    pause: Arc<Mutex<Option<TestPause>>>,
 }
 
 impl ModelTransport for ManualTransport {
@@ -160,6 +164,10 @@ impl ModelTransport for ManualTransport {
         self.requests.lock().unwrap().push(request);
         self.cancels.lock().unwrap().push(cancel);
         self.sinks.lock().unwrap().push(sink);
+        if let Some((entered, resume)) = self.pause.lock().unwrap().take() {
+            entered.send(()).unwrap();
+            resume.recv_timeout(Duration::from_secs(5)).unwrap();
+        }
     }
 }
 
@@ -1148,6 +1156,201 @@ fn a_new_host_does_not_restore_pending_voice_work_or_dedupe_state() {
     assert_eq!(second.transport.len(), 1);
     assert_eq!(second.transport.payload(0)["voice_query"]["text"], "pending after restart");
     second.host.shutdown();
+}
+
+#[test]
+fn mailbox_receipts_observe_individual_host_decisions_even_if_a_reader_left() {
+    use std::sync::mpsc::TryRecvError;
+    let mut booted = boot_doc(doc(
+        Some(voice_on()),
+        admission(10, 20, 1, 2),
+        vec![voice_trigger(json!({"rpm_class": "voice"}), ALL_RIGHTS, "reactor")],
+    ));
+    let gate = VoiceGate::local();
+    let control = booted.host.voice_control_handle();
+    let post = |ind| match control.submit_with_ack(ind).unwrap() {
+        VoiceSubmission::Receipt(rx) => rx,
+        other => panic!("expected a receipt, got {other:?}"),
+    };
+    let first = post(gate.query(1, 11, "first", None, NOW).unwrap());
+    let duplicate = post(gate.query(1, 12, "not fresh", None, NOW).unwrap());
+    // The producer has no more interest in the answer. The accepted request
+    // must still take its place in the same FIFO.
+    drop(post(gate.query(2, 12, "partial", None, NOW).unwrap()));
+    let last = post(gate.query_final(3, 12, "revised", None, NOW).unwrap());
+    assert_eq!(first.try_recv(), Err(TryRecvError::Empty));
+    assert_eq!(booted.transport.len(), 0);
+    booted.host.step(NOW + 1);
+    // Reading back in reverse order must not exchange two callers' replies.
+    let ack = last.try_recv().unwrap();
+    assert_eq!((ack.seq, ack.utterance_id, ack.kind), (3, 12, VoiceAckKind::Finalized));
+    let ack = duplicate.try_recv().unwrap();
+    assert_eq!((ack.seq, ack.utterance_id, ack.kind), (1, 12, VoiceAckKind::Rejected));
+    let ack = first.try_recv().unwrap();
+    assert_eq!((ack.seq, ack.utterance_id, ack.kind), (1, 11, VoiceAckKind::Accepted));
+    assert!(ack.round.is_some());
+    assert_eq!(first.try_recv(), Err(TryRecvError::Disconnected));
+    assert_eq!(booted.transport.len(), 1);
+    booted.host.shutdown();
+}
+
+#[test]
+fn full_voice_mailbox_cannot_prevent_stop_or_acknowledge_unread_queries() {
+    use std::sync::mpsc::TryRecvError;
+    let mut booted = boot_doc(doc(Some(voice_on()), admission(10, 20, 1, 2), vec![]));
+    let control = booted.host.voice_control_handle();
+    let gate = VoiceGate::local();
+    let query = |i| gate.query(i, i, "waiting", None, NOW).unwrap();
+    let VoiceSubmission::Receipt(first) = control.submit_with_ack(query(1)).unwrap() else {
+        panic!("expected a receipt");
+    };
+    for seq in 2..=64 {
+        control.submit(query(seq)).unwrap();
+    }
+    assert!(matches!(control.submit_with_ack(query(65)), Err(VoiceSendError::MailboxFull)));
+    assert_eq!(control.send(query(65)), Err(VoiceSendError::MailboxFull));
+    for (seq, expected) in [(66, true), (67, false)] {
+        let stop = gate.stop(seq, seq, None, NOW).unwrap();
+        assert!(matches!(control.submit_with_ack(stop), Ok(VoiceSubmission::StopLatched { fresh }) if fresh == expected));
+    }
+    assert!(!booted.host.is_estopped());
+    booted.host.step(NOW + 1);
+    assert!(booted.host.is_estopped());
+    assert_eq!(count_kind(&booted.host, &EventKind::Estop), 1);
+    assert_eq!(first.try_recv(), Err(TryRecvError::Disconnected));
+    assert!(matches!(control.submit_with_ack(query(68)), Ok(VoiceSubmission::Closed)));
+    assert_eq!(booted.transport.len(), 0);
+    booted.host.shutdown();
+}
+
+#[test]
+fn disabled_voice_gives_a_real_refusal_and_terminal_hosts_release_unread_receipts() {
+    use std::sync::mpsc::TryRecvError;
+    for shutdown in [false, true] {
+        let mut booted = boot_doc(doc(None, admission(10, 20, 1, 2), vec![]));
+        let control = booted.host.voice_control_handle();
+        let gate = VoiceGate::local();
+        let query = |i| gate.query(i, i, "private", None, NOW).unwrap();
+        let VoiceSubmission::Receipt(first) = control.submit_with_ack(query(1)).unwrap() else {
+            panic!("expected a receipt");
+        };
+        booted.host.step(NOW + 1);
+        let ack = first.try_recv().unwrap();
+        assert_eq!(ack.kind, VoiceAckKind::Rejected);
+        assert_eq!(ack.reason.as_deref(), Some("voice_disabled"));
+        let VoiceSubmission::Receipt(pending) = control.submit_with_ack(query(2)).unwrap() else {
+            panic!("expected a receipt");
+        };
+        if shutdown {
+            booted.host.shutdown();
+        } else {
+            drop(booted.host);
+        }
+        assert_eq!(pending.try_recv(), Err(TryRecvError::Disconnected));
+        assert!(matches!(control.submit_with_ack(query(3)), Ok(VoiceSubmission::Closed)));
+    }
+}
+
+#[test]
+fn stop_during_a_mailbox_drain_disconnects_the_unread_tail() {
+    use std::sync::mpsc;
+    let mut booted = boot_doc(doc(
+        Some(voice_on()),
+        admission(10, 20, 1, 2),
+        vec![voice_trigger(json!({"rpm_class": "voice"}), ALL_RIGHTS, "reactor")],
+    ));
+    let gate = VoiceGate::local();
+    let control = booted.host.voice_control_handle();
+    let [first, second] = [1, 2].map(|seq| {
+        let query = gate.query_final(seq, seq, "one turn", None, NOW).unwrap();
+        let VoiceSubmission::Receipt(rx) = control.submit_with_ack(query).unwrap() else {
+            panic!("expected a receipt");
+        };
+        rx
+    });
+    let (entered, during) = mpsc::channel();
+    let (resume, ready) = mpsc::channel();
+    *booted.transport.pause.lock().unwrap() = Some((entered, ready));
+    let producer = thread::spawn(move || {
+        during.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(control.request_stop());
+        resume.send(()).unwrap();
+    });
+    booted.host.step(NOW + 1);
+    producer.join().unwrap();
+    assert_eq!(first.try_recv().unwrap().seq, 1);
+    assert_eq!(second.try_recv(), Err(mpsc::TryRecvError::Disconnected));
+    assert_eq!(booted.transport.len(), 1);
+    assert!(booted.transport.is_cancelled(0));
+    assert!(booted.host.is_estopped());
+    assert_eq!(count_kind(&booted.host, &EventKind::Estop), 1);
+    booted.host.shutdown();
+}
+
+#[test]
+fn unread_voice_receipts_disconnect_before_the_owned_model_is_dropped() {
+    use hyperreactor_kernel::voice::VoiceAck;
+    use std::sync::mpsc;
+    struct Model {
+        reply: Arc<Mutex<Option<mpsc::Receiver<VoiceAck>>>>,
+        observed: mpsc::Sender<bool>,
+    }
+    impl ModelTransport for Model {
+        fn stream_into(&self, _: ModelRequest, _: CancelToken, _: EventSink) {
+            panic!("the host was never stepped");
+        }
+    }
+    impl Drop for Model {
+        fn drop(&mut self) {
+            // A real transport might join a worker waiting for this reply.
+            // Probe without blocking so broken drop order fails promptly.
+            let rx = self.reply.lock().unwrap().take().unwrap();
+            let _ = self.observed.send(rx.try_recv() == Err(mpsc::TryRecvError::Disconnected));
+        }
+    }
+    let reply = Arc::new(Mutex::new(None));
+    let (observed, result) = mpsc::channel();
+    let mut deps = HostDeps::new(Arc::new(RecordingDevice::default()));
+    deps.model = Some(Arc::new(Model { reply: reply.clone(), observed }));
+    let cfg = parse_doc(doc(Some(voice_on()), admission(10, 20, 1, 2), vec![]));
+    let host = Host::new(cfg, deps);
+    let handle = host.voice_control_handle();
+    let q = VoiceGate::local().query(1, 1, "unread", None, NOW).unwrap();
+    let VoiceSubmission::Receipt(rx) = handle.submit_with_ack(q).unwrap() else {
+        panic!("expected a receipt");
+    };
+    *reply.lock().unwrap() = Some(rx);
+    drop(host);
+    assert!(result.try_recv().unwrap());
+}
+
+#[test]
+fn racing_voice_producers_cannot_keep_the_inbox_alive_after_shutdown() {
+    use std::sync::{Barrier, mpsc::TryRecvError};
+    let mut booted = boot_doc(doc(Some(voice_on()), admission(10, 20, 1, 2), vec![]));
+    let control = booted.host.voice_control_handle();
+    let barrier = Arc::new(Barrier::new(5));
+    let writers: Vec<_> = (1..=4).map(|seq| {
+        let start = barrier.clone();
+        let handle = control.clone();
+        thread::spawn(move || {
+            let query = VoiceGate::local().query_final(seq, seq, "queued", None, NOW).unwrap();
+            start.wait();
+            handle.submit_with_ack(query).unwrap()
+        })
+    }).collect();
+    barrier.wait();
+    booted.host.shutdown();
+    for writer in writers {
+        match writer.join().unwrap() {
+            VoiceSubmission::Closed => {}
+            VoiceSubmission::Receipt(rx) => assert_eq!(rx.try_recv(), Err(TryRecvError::Disconnected)),
+            VoiceSubmission::StopLatched { .. } => panic!("query must never latch stop"),
+        }
+    }
+    let after = VoiceGate::local().query(5, 5, "too late", None, NOW).unwrap();
+    assert!(matches!(control.submit_with_ack(after), Ok(VoiceSubmission::Closed)));
+    assert_eq!(booted.transport.len(), 0);
 }
 
 #[test]

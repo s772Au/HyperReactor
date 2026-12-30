@@ -2,6 +2,8 @@
 
 The [Rust example](../../../kernel/examples/duplex_intent/main.rs) replays a short voice transcript through the Host. A normal draft and an older voice round already occupy both slots. A partial “Stop” enters the queue. The final revision replaces it and closes the utterance. A late correction is rejected.
 
+A producer thread posts the revisions and redirect through the [voice mailbox](../../../docs/VOICE.md). The Host step returns one reply per submission, even for the rejected correction. Queue admission and closure of an utterance do not guarantee a committed round.
+
 A trusted fixture redirects only the older voice round. Its receiver rejects both the late text and completion events. The scorer reads the current model request and checks the final indication, utterance, sequence, text, original length and timestamp. The draft and current voice round commit independently. Even a high-scoring `stop` is just text. No prediction can call the gate, cancel work or use a device.
 
 ## Replay with no weights
