@@ -144,14 +144,16 @@ impl Task {
         if Revision::current(host, self.revision.parent) != Some(self.revision) {
             return Err("stale parent");
         }
-        let [Some(a), Some(b)] = reports else {
-            return Err("incomplete");
-        };
-        for (r, (_, method)) in [a, b].into_iter().zip(METHODS) {
-            if r.base != self.revision || r.method != method || r.checked != BUDGET {
+        for (report, (_, method)) in reports.into_iter().zip(METHODS) {
+            if report.is_some_and(|r| {
+                r.base != self.revision || r.method != method || r.checked != BUDGET
+            }) {
                 return Err("wrong attempt");
             }
         }
+        let [Some(a), Some(b)] = reports else {
+            return Err("incomplete");
+        };
         if a.first != b.first || a.common != b.common {
             return Err("conflict");
         }
@@ -226,6 +228,8 @@ enum Mode {
     Sequential,
     Parallel,
     Cancel,
+    CancelPublished,
+    FailPublished,
     Edit,
     Advance,
     Conflict,
@@ -233,8 +237,14 @@ enum Mode {
 
 // Gates put cancellation and edits between dispatch and completion without
 // relying on relative worker speeds. Only the application holds a release.
+enum AfterPublish {
+    Return,
+    Fail,
+    Hold(mpsc::Receiver<()>),
+}
+
 struct Attempt {
-    release: mpsc::Sender<()>,
+    release: mpsc::Sender<AfterPublish>,
     source: Arc<OnceLock<Handle>>,
     result: Arc<OnceLock<Option<Evidence>>>,
 }
@@ -255,13 +265,20 @@ fn attempt(
     let run: ProgramFn = Arc::new(move |ctx| {
         let task = parent.get().ok_or("no task")?;
         live.set(ctx.source()).map_err(|_| "duplicate start")?;
-        gate.lock()
+        let after = gate
+            .lock()
             .unwrap()
             .recv_timeout(TIMEOUT)
             .map_err(|_| "gate timeout")?;
         let choice = (!ctx.cancelled()).then(|| task.solve(method));
         outcome.set(choice).map_err(|_| "duplicate result")?;
-        Ok(())
+        match after {
+            AfterPublish::Return => Ok(()),
+            AfterPublish::Fail => Err("failed after publishing".into()),
+            AfterPublish::Hold(resume) => resume
+                .recv_timeout(TIMEOUT)
+                .map_err(|_| "settlement timeout".into()),
+        }
     });
     assert!(deps.programs.install(program(id as u64, rights, run)));
     Attempt {
@@ -269,6 +286,124 @@ fn attempt(
         source,
         result,
     }
+}
+
+fn release_attempts(
+    host: &mut Host,
+    clock: &ManualClock,
+    workers: [Handle; 2],
+    attempts: &[Attempt; 2],
+    mode: Mode,
+) {
+    let cancel = |host: &mut Host| {
+        assert!(
+            host.kernel_mut()
+                .revoke(None, workers[1], Rights::ALL, |_, _, _| true)
+        );
+    };
+    if mode == Mode::Cancel {
+        cancel(host);
+    }
+    if mode == Mode::CancelPublished {
+        let (resume, hold) = mpsc::channel();
+        attempts[1].release.send(AfterPublish::Hold(hold)).unwrap();
+        attempts[0].release.send(AfterPublish::Return).unwrap();
+        // The independent worker must settle even while the other is held
+        // between publishing its candidate and returning to the Host.
+        drive(host, clock, |h| {
+            attempts[1].result.get().is_some()
+                && h.bus()
+                    .snapshot(0)
+                    .iter()
+                    .any(|e| e.trigger == Some(workers[0]) && e.kind == EventKind::ProgramFinished)
+        });
+        cancel(host);
+        resume.send(()).unwrap();
+    } else {
+        let after = if mode == Mode::FailPublished {
+            AfterPublish::Fail
+        } else {
+            AfterPublish::Return
+        };
+        attempts[1].release.send(after).unwrap();
+        attempts[0].release.send(AfterPublish::Return).unwrap();
+    }
+}
+
+fn settled_reports(
+    host: &Host,
+    workers: [Handle; 2],
+    attempts: [Attempt; 2],
+    mode: Mode,
+) -> [Option<Evidence>; 2] {
+    let mut reports = attempts.map(|a| *a.result.get().unwrap());
+    assert!(
+        reports[0].is_some(),
+        "the first attempt must finish independently"
+    );
+    assert_eq!(reports[1].is_none(), mode == Mode::Cancel);
+    if matches!(mode, Mode::CancelPublished | Mode::FailPublished) {
+        // The answer even agrees with the independent worker.
+        let [Some(a), Some(b)] = reports else {
+            panic!("expected two candidates");
+        };
+        assert_eq!((a.common, a.first), (b.common, b.first));
+    }
+    // A value in shared memory alone cannot make the attempt successful.
+    let events = host.bus().snapshot(0);
+    let mut spans = [(0, 0); 2];
+    for (i, worker) in workers.into_iter().enumerate() {
+        let event = |kind| {
+            let mut matching = events
+                .iter()
+                .filter(|e| e.trigger == Some(worker) && e.kind == kind);
+            let one = matching.next().expect("missing worker receipt");
+            assert!(matching.next().is_none());
+            assert_eq!(one.data["program"], METHODS[i].0);
+            assert_eq!(one.data["function"], "run");
+            one
+        };
+        let start = event(EventKind::ProgramStarted);
+        let end = event(EventKind::ProgramFinished);
+        assert!(start.round.is_some() && start.round == end.round);
+        spans[i] = (start.seq, end.seq);
+        let settled = match (i, mode) {
+            (1, Mode::Cancel | Mode::CancelPublished) => "cancelled",
+            (1, Mode::FailPublished) => "failed",
+            _ => "finished",
+        };
+        assert_eq!(end.data["status"], settled);
+        let finished = end.data["status"] == "finished";
+        let terminal = if finished {
+            EventKind::RoundFinished
+        } else {
+            EventKind::RoundAborted
+        };
+        assert!(events.iter().any(|e| {
+            e.trigger == Some(worker)
+                && e.round == start.round
+                && e.kind == terminal
+                && start.seq < e.seq
+                && e.seq < end.seq
+        }));
+        if end.data["status"] == "cancelled" {
+            assert_eq!(end.data["confirmed"], true);
+        }
+        if !finished {
+            reports[i] = None;
+        }
+    }
+    let [(scan_start, scan_end), (mask_start, mask_end)] = spans;
+    assert!(scan_start < mask_start);
+    if mode == Mode::Sequential {
+        assert!(scan_end < mask_start);
+    } else {
+        assert!(mask_start < scan_end);
+        if mode == Mode::CancelPublished {
+            assert!(scan_end < mask_end);
+        }
+    }
+    reports
 }
 
 fn run(mode: Mode) -> Result<(Option<u8>, u8), &'static str> {
@@ -364,18 +499,12 @@ fn run_with_claim(mode: Mode, claim: Option<Claim>) -> Result<(Option<u8>, u8), 
         drive(&mut host, &clock, |_| attempt.source.get().is_some());
         assert_eq!(attempt.source.get(), Some(&workers[i]));
         if mode == Mode::Sequential {
-            attempt.release.send(()).unwrap();
+            attempt.release.send(AfterPublish::Return).unwrap();
             drive(&mut host, &clock, idle);
         }
     }
     if mode != Mode::Sequential {
         assert!(attempts.iter().all(|v| v.result.get().is_none()));
-        if mode == Mode::Cancel {
-            assert!(
-                host.kernel_mut()
-                    .revoke(None, workers[1], Rights::ALL, |_, _, _| true)
-            );
-        }
         if mode == Mode::Advance {
             // Leave the configuration intact but commit another parent turn.
             *relay.lock().unwrap() = Some(json!({"task":"Refresh calendars"}));
@@ -401,45 +530,22 @@ fn run_with_claim(mode: Mode, claim: Option<Claim>) -> Result<(Option<u8>, u8), 
                 )
                 .unwrap();
         }
-        for item in attempts.iter().rev() {
-            item.release.send(()).unwrap();
-        }
+        release_attempts(&mut host, &clock, workers, &attempts, mode);
         drive(&mut host, &clock, |h| {
             idle(h) && attempts.iter().all(|v| v.result.get().is_some())
         });
     }
-    let mut reports = attempts.map(|a| *a.result.get().unwrap());
-    assert!(
-        reports[0].is_some(),
-        "the first attempt must finish independently"
-    );
-    assert_eq!(reports[1].is_none(), mode == Mode::Cancel);
-    // A value in shared memory alone cannot make the attempt successful.
-    let events = host.bus().snapshot(0);
-    for (i, worker) in workers.into_iter().enumerate() {
-        let event = |kind| {
-            let mut matching = events
-                .iter()
-                .filter(|e| e.trigger == Some(worker) && e.kind == kind);
-            let one = matching.next().expect("missing worker receipt");
-            assert!(matching.next().is_none());
-            assert_eq!(one.data["program"], METHODS[i].0);
-            assert_eq!(one.data["function"], "run");
-            one
-        };
-        let start = event(EventKind::ProgramStarted);
-        let end = event(EventKind::ProgramFinished);
-        assert!(start.round.is_some() && start.round == end.round);
-        if reports[i].is_none() {
-            assert_eq!(end.data["status"], "cancelled");
-            assert_eq!(end.data["confirmed"], true);
-        } else {
-            assert_eq!(end.data["status"], "finished");
-        }
-    }
+    let mut reports = settled_reports(&host, workers, attempts, mode);
     if mode == Mode::Conflict {
         // A conflicting report picks a later, also free slot.
         reports[1].as_mut().unwrap().first = Some(5);
+    }
+    #[cfg(test)]
+    if reports[1].is_none() {
+        // A missing peer must not obscure a malformed surviving report.
+        let mut short = reports;
+        short[0].as_mut().unwrap().checked -= 1;
+        assert_eq!(task.review(&host, short, None), Err("wrong attempt"));
     }
     let reviewed = task.review(&host, reports, claim);
     if let Ok(selection) = &reviewed {
@@ -537,7 +643,7 @@ fn check_history(
 fn expected(mode: Mode) -> Result<(Option<u8>, u8), &'static str> {
     match mode {
         Mode::Sequential | Mode::Parallel => Ok((Some(3), 16)),
-        Mode::Cancel => Err("incomplete"),
+        Mode::Cancel | Mode::CancelPublished | Mode::FailPublished => Err("incomplete"),
         Mode::Advance | Mode::Edit => Err("stale parent"),
         Mode::Conflict => Err("conflict"),
     }
@@ -604,6 +710,14 @@ fn same_slot_and_total_budget() {
 #[test]
 fn cancel_one_attempt() {
     assert_eq!(run(Mode::Cancel), expected(Mode::Cancel));
+}
+#[test]
+fn cancelled_after_publishing_cannot_supply_a_vote() {
+    assert_eq!(run(Mode::CancelPublished), Err("incomplete"));
+}
+#[test]
+fn failed_after_publishing_cannot_supply_a_vote() {
+    assert_eq!(run(Mode::FailPublished), Err("incomplete"));
 }
 #[test]
 fn edit_invalidates_both_attempts() {
