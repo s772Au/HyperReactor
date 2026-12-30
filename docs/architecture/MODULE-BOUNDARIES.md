@@ -524,11 +524,11 @@
   - key_code 依赖 device_bridge::key_name 的当前输出格式；#276 标题含 stack-formatted key_name 且占用 device_bridge.rs/triggers.rs，合并后需复跑 action_wire 的 key 映射测试（新文件本身与 #276 无文本冲突）。
   - allowed_action 对 FillAt/Fill/ScrollAt/Scroll/DblClick 的特殊分支依赖 Builtin::allowed_output；保持分支顺序与空列表直接 true 的语义。
   - 无持久化/序列化落盘、无定时器、无优先级/线程变化；lifecycle_verb 仅字符串解析。
-  - 可见性变化：原私有函数变成 action_wire 子模块的 pub(super)/pub(crate)；对外只保留 effect_of_action 的 pub 再导出（其余函数原本不被外部引用；grep 确认 action_wire/compact_text/scroll_of/button_name/allowed_action/key_code 仅 intents.rs 内部命中）。
+  - 可见性变化：实际 10 个 helper 均为 action_wire 子模块的 `pub(super)`，仅 effect_of_action 保持 `pub`（经父模块再导出）（其余函数原本不被外部引用；grep 确认 action_wire/compact_text/scroll_of/button_name/allowed_action/key_code 仅 intents.rs 内部命中）。
   - 风险等级：低。回滚：单个 commit revert（恢复 intents.rs、删除新子模块文件），无状态/数据迁移。
 - 尚未完成的增量回归测试（#486 未新增任何 `#[test]`/`#[cfg(test)]`；以下为原建议，宜在后续小 PR 补充，不改搬运边界）：对全部 Action 变体断言 effect_of_action 的 Effect 值（含 None 分支 ButtonUp、DragObject(object<=0)）；对 Op×Target 的所有合法/非法组合断言 action_wire 的 JSON 与错误文案；compact_text 的 Click/Speak/拒绝；scroll_of 合法/缺逗号/非数字；key_code 往返与未知键；button_name 5 个按钮；lifecycle_verb 的 “+”“renew” 等到与 sleep/未列出的 None；allowed_action 在空列表、FillAt/Fill/ScrollAt/Scroll/DblClick 与普通 Op 的 allowed_output 分支。另跑现有行为回归：
   - cargo check --locked --manifest-path kernel/Cargo.toml --all-targets --all-features
-  - cargo test --offline --locked --manifest-path kernel/Cargo.toml --all-features --lib host::intents（#486 未新增测试，现有 5 个 intents 测试通过；后续补 golden 表）
+  - cargo test --offline --locked --manifest-path kernel/Cargo.toml --all-features --lib host::intents（#486 未新增测试；现有 5 个 intents 测试据 #486 正文/CI core SUCCESS 通过，本审计未运行 cargo；后续补 golden 表）
   - cargo test --offline --locked --manifest-path kernel/Cargo.toml --all-features --test host_llm --test host_tools（覆盖 effect_of_action 的 llm 符号/工具路径；如测试目标名与本仓略有差异，先用 cargo test --list 核对）
   - 可选更广：npm test（docs/TESTING.md L9）与 --test host_program、--test host_bridge。
 - 为什么低耦合：原 8 函数闭包无 Host/ModelRound/Kernel；#486 实际含 3 个只读 `llm::ModelRound` 配置/符号的函数，整体仍无 Host/Kernel/锁/线程/计时；以数据映射为主；所有外部调用点仅 1 个符号（effect_of_action），并保持路径再导出。唯一外部语义依赖是 key_name（#276）与 entries::allowed_output。
