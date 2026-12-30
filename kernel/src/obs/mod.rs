@@ -12,6 +12,7 @@ pub mod projection;
 pub mod report;
 pub mod run;
 pub mod sink;
+pub mod voice;
 
 pub use bus::{BusStats, DEFAULT_CAPACITY, EventBus, Subscription};
 pub use event::{EventKind, ObsEvent, TriggerRef};
