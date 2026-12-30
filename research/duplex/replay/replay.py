@@ -49,7 +49,7 @@ def validate(turn):
         text.encode("utf-8", "strict")
 
 
-def replay(turn):
+def replay(turn, *, latest_speech=False):
     validate(turn)
     frames = turn["frames"]
     heard = duration(turn["setup_us"], 1000)
@@ -57,10 +57,17 @@ def replay(turn):
     timeline = []
     for index, frame in enumerate(frames):
         capture = frame["end_sample"] * SAMPLE_NS
-        heard = max(heard, capture) + duration(frame["speech_us"], 1000)
+        speech = duration(frame["speech_us"], 1000)
         cost = duration(frame["advice_ns"], 1)
-        start = max(heard, free)
         deadline = None if frame["final"] else frames[index + 1]["end_sample"] * SAMPLE_NS
+        # A cumulative request can replace a waiting one, even on a tie.
+        # Neither worker is preempted. Only work that starts advances its clock.
+        decode = max(heard, capture)
+        if latest_speech and deadline is not None and decode >= deadline:
+            timeline.append(dict(capture_ns=capture, heard_ns=None, ready_ns=None, status="coalesced"))
+            continue
+        heard = decode + speech
+        start = max(heard, free)
         if deadline is not None and start >= deadline:
             ready = None
             status = "skipped"
@@ -85,7 +92,7 @@ def revision_pair(frames, timeline):
     return lines
 
 
-def render(source, finals, revision=None):
+def render(source, finals, revision=None, *, latest_speech=False):
     raw = source.read(LIMIT + 1)
     require(len(raw) <= LIMIT)
     try:
@@ -93,7 +100,7 @@ def render(source, finals, revision=None):
     except RecursionError as error:
         raise ValueError("invalid nesting") from error
     require(type(turns) is list and 1 <= len(turns) <= 8)
-    reports = [replay(turn) for turn in turns]
+    reports = [replay(turn, latest_speech=latest_speech) for turn in turns]
     if revision is not None:
         require(not finals and type(revision) is int and 1 <= revision <= len(turns))
         selected = revision - 1
@@ -105,6 +112,8 @@ def render(source, finals, revision=None):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument("--latest-speech", action="store_true",
+                        help="recognize only the latest waiting capture (independent cumulative audio)")
     output = parser.add_mutually_exclusive_group()
     output.add_argument("--finals", action="store_true", help="write only the final transcript array")
     output.add_argument("--revision-pair", type=int, action="append", metavar="TURN",
@@ -116,7 +125,7 @@ def main():
             parser.error("select exactly one turn from 1 to 8")
         revision = args.revision_pair[0]
     try:
-        result = render(sys.stdin.buffer, args.finals, revision)
+        result = render(sys.stdin.buffer, args.finals, revision, latest_speech=args.latest_speech)
     except (ValueError, OSError):
         print("invalid replay input", file=sys.stderr)
         return 2

@@ -29,6 +29,61 @@ def cli(data, *args):
 
 
 class ReplayTests(unittest.TestCase):
+    def test_latest_speech_keeps_in_flight_work_and_recomputes_start_times(self):
+        # Recognition finishes at 3 ms. The new capture wins the tie with
+        # the queued one, leaving time to score the actual last partial.
+        frames = [
+            frame(16, 2000), frame(32, 9000),
+            dict(frame(48, 1000, 100000), text="change"),
+            dict(frame(80, 500, 50000, True), text="change pace"),
+        ]
+        packet = json.dumps([dict(setup_us=0, frames=frames)]).encode()
+        self.assertEqual(run(*frames)["final_lag_ns"], 8550000)
+        result = cli(packet, "--latest-speech")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        report, = json.loads(result.stdout)
+        self.assertEqual(report["final_lag_ns"], 550000)
+        self.assertEqual([r["status"] for r in report["frames"]],
+                         ["skipped", "coalesced", "delivered", "delivered"])
+        self.assertEqual([r["heard_ns"] for r in report["frames"]], [3000000, None, 4000000, 5500000])
+        self.assertEqual([r["ready_ns"] for r in report["frames"]], [None, None, 4100000, 5550000])
+        self.assertNotIn(b"change", result.stdout)
+        self.assertEqual(cli(packet, "--revision-pair", "1").returncode, 2)
+        self.assertEqual(cli(packet, "--latest-speech", "--revision-pair", "1").stdout,
+                         b"change\nchange pace\n")
+
+    def test_latest_speech_setup_and_same_offset_close_keep_the_final(self):
+        frames = [frame(16, 1000), frame(32, 2000), frame(32, 300, 0, True)]
+        data = json.dumps([dict(setup_us=2000, frames=frames)]).encode()
+        report, = json.loads(cli(data, "--latest-speech").stdout)
+        self.assertEqual([r["status"] for r in report["frames"]],
+                         ["coalesced", "coalesced", "delivered"])
+        self.assertEqual(report["final_lag_ns"], 300000)
+        self.assertEqual(json.loads(cli(data, "--latest-speech", "--finals").stdout), ["ok"])
+        result = cli(data, "--latest-speech", "--revision-pair", "1")
+        self.assertEqual((result.returncode, result.stdout), (2, b""))
+
+    def test_latest_speech_does_not_release_a_busy_advice_worker(self):
+        frames = [frame(16, 0, 5500000), frame(32, 2500), frame(48, 1000),
+                  frame(64, 1000, 100000, True)]
+        data = json.dumps([dict(setup_us=0, frames=frames)]).encode()
+        report, = json.loads(cli(data, "--latest-speech").stdout)
+        self.assertEqual([r["status"] for r in report["frames"]],
+                         ["stale", "skipped", "coalesced", "delivered"])
+        self.assertEqual(report["frames"][-1]["heard_ns"], 5500000)
+        self.assertEqual(report["final_lag_ns"], 2600000)
+
+    def test_latest_speech_validates_even_an_unstarted_frame(self):
+        for key in ("speech_us", "advice_ns"):
+            packet = json.loads(SAMPLE)
+            frames = [frame(16), frame(16, final=True)]
+            frames[0][key] = -1
+            packet.append(dict(setup_us=0, frames=frames))
+            for flags in ([], ["--finals"], ["--revision-pair", "2"]):
+                result = cli(json.dumps(packet).encode(), "--latest-speech", *flags)
+                self.assertEqual((result.returncode, result.stdout), (2, b""))
+                self.assertEqual(result.stderr.strip(), b"invalid replay input")
+
     def test_fixture_and_ordered_pipe(self):
         report = cli(SAMPLE)
         self.assertEqual(report.returncode, 0, report.stderr)
