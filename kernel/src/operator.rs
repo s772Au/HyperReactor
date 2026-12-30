@@ -18,7 +18,7 @@
 use crate::host::Host;
 use crate::host::any_lifecycle::{AnyTaskDecision, AnyTaskOperator, AnyTaskRefusal};
 use crate::obs::EventKind;
-use crate::targets::{QuarantineReason, Resolution, TaskKey};
+use crate::targets::{Resolution, TaskKey};
 use crate::tracking::Identity;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -297,7 +297,7 @@ impl OperatorRuntime {
                             "member_namespace": member.id.namespace,
                             "member_object": member.id.object,
                             "member_generation": member.id.generation,
-                            "quarantine_reason": reason_name(member.reason),
+                            "quarantine_reason": member.reason.name(),
                             "since_us": member.since_us,
                         })
                     })
@@ -409,7 +409,7 @@ impl OperatorRuntime {
                             "member_namespace": member.namespace,
                             "member_object": member.object,
                             "member_generation": member.generation,
-                            "resolution": resolution_name(resolution),
+                            "resolution": resolution.name(),
                         }),
                     ),
                     _ => {
@@ -496,22 +496,6 @@ fn operator_host_allowed(host: &str, port: u16) -> bool {
         }
     } else {
         false
-    }
-}
-
-fn reason_name(reason: QuarantineReason) -> &'static str {
-    match reason {
-        QuarantineReason::Uncertain => "uncertain",
-        QuarantineReason::SuccessWithoutDeviceSuccess => "success_without_device_success",
-        QuarantineReason::NoDeviceReport => "no_device_report",
-        QuarantineReason::Unconfirmed => "unconfirmed",
-    }
-}
-
-fn resolution_name(resolution: Resolution) -> &'static str {
-    match resolution {
-        Resolution::Consumed => "consumed",
-        Resolution::Released => "released",
     }
 }
 
