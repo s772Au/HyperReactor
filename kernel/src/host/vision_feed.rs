@@ -8,7 +8,7 @@ use crate::{
     frames::Frame,
     host::{program::tools, tracking::TrackAlgorithmId},
     roi::Roi,
-    tracking::{ClickEvidence, Identity, IdentitySource, Policy as TrackPolicy, Tracker},
+    tracking::{ClickEvidence, Forecast, Identity, IdentitySource, MotionSensor, Policy as TrackPolicy, Tracker},
     vision::{Detection, Icon},
 };
 use serde_json::json;
@@ -70,6 +70,54 @@ pub struct VisionFeedStats {
     pub tracks_visible: usize,
     pub last_reject_code: Option<&'static str>,
     pub last_reject: Option<String>,
+}
+
+/// An independent filter over one published, configured CSS view track. The reader
+/// holds no frame and cannot advance the producer or select another binding.
+pub struct VisionMotionSensor {
+    name: String,
+    selection: Option<TrackAlgorithmId>,
+    issuer: super::ToolFeedIssuer,
+    sensor: MotionSensor,
+}
+
+impl VisionMotionSensor {
+    /// Start with fresh smoothing state instead of the default fast response.
+    pub fn smoothed(mut self) -> Self {
+        self.sensor = self.sensor.smoothed();
+        self
+    }
+
+    fn current(&self, host: &Host, now: u64) -> Option<()> {
+        if !host.config.tools.enabled || !host.config.tools.vision.enabled
+            || host.vision.published_by != Some(self.issuer)
+            || !host.accepts_tool_observation(tools::TRACK_SIGNAL, self.issuer, now)
+            || !host.scene.observed || !host.matches_vision_scene(host.scene.viewport?)
+        {
+            return None;
+        }
+        let published = match &self.selection {
+            Some(id) => host.tools.track_for_algorithm(&self.name, id)?,
+            None => host.tools.track(&self.name)?,
+        };
+        if !host.vision.active.iter().any(|active| active.name == self.name
+            && self.sensor.follows(&active.tracker, &published, self.issuer.handle))
+        {
+            return None;
+        }
+        let pool = host.tools.view_pool()?;
+        let view = pool.try_lock().ok()?;
+        self.sensor.confirms_view(&view.latest()?, host.kernel(), now)
+    }
+
+    /// Observe after each publication. The first sample primes this reader.
+    /// The absolute target uses the host's microsecond clock. Coordinates are
+    /// measured in CSS pixels, never scaled to physical device coordinates.
+    pub fn forecast(&mut self, host: &Host, target_us: u64) -> Option<Forecast> {
+        let now = host.now().max(host.clock.now_us());
+        self.current(host, now)?;
+        self.sensor.forecast(now, target_us)
+    }
 }
 
 #[derive(Debug)]
@@ -161,6 +209,7 @@ pub(crate) struct VisionFeed {
     templates: BTreeMap<String, TrackTemplate>,
     scene_key: Option<(u64, u64, u64, Option<String>, u32, u32, u64)>,
     last_frame_captured_us: u64,
+    published_by: Option<super::ToolFeedIssuer>,
     /// Recently abandoned capture tickets (bounded), so a late success or
     /// failure for one is observable as late_observation instead of leaking
     /// into the pre-roll capture path or disappearing silently.
@@ -191,6 +240,35 @@ impl Host {
     /// Accounting of the adapter-view producer.
     pub fn vision_stats(&self) -> &VisionFeedStats {
         self.vision.stats()
+    }
+
+    // Check the same key before a new producer turn and when reading between
+    // turns. Borrow the URL until a scene change actually needs a new key.
+    fn matches_vision_scene(&self, viewport: super::scene::Viewport) -> bool {
+        let Some((generation, epoch, revision, url, w, h, dpr)) = self.vision.scene_key.as_ref() else {
+            return false;
+        };
+        *generation == self.scene.generation && *epoch == self.scene.epoch
+            && *revision == self.scene.revision && url == &self.scene.url
+            && *w == viewport.w && *h == viewport.h && *dpr == viewport.dpr.to_bits()
+    }
+
+    /// Subscribe to an existing configured binding. None selects the current
+    /// primary. An explicit algorithm must already be bound at that version.
+    /// No capture, predictor construction, model request or action is issued.
+    pub fn vision_motion_sensor(&self, name: &str, algorithm: Option<&TrackAlgorithmId>) -> Option<VisionMotionSensor> {
+        let primary = if algorithm.is_none() { self.tools.track(name)?.algorithm() } else { None };
+        let chosen = algorithm.or(primary.as_ref())?;
+        let active = self.vision.active.iter().find(|a| a.name == name && &a.chosen == chosen
+            && a.tracker.reference().algorithm_is_live())?;
+        let reader = VisionMotionSensor {
+            name: name.to_owned(),
+            selection: algorithm.cloned(),
+            issuer: self.vision.published_by?,
+            sensor: active.tracker.motion_sensor(),
+        };
+        reader.current(self, self.now().max(self.clock.now_us()))?;
+        Some(reader)
     }
 
     /// Drop one outstanding capture without its reply: forget its bridge ticket
@@ -227,6 +305,7 @@ impl Host {
     /// out; new track calls fail closed until a new binding is produced.
     pub(crate) fn reset_vision(&mut self, now: u64, reason: &str) {
         self.abandon_vision_pending();
+        self.vision.published_by = None;
         self.unbind_configured_tracks();
         // Old frames/templates belong to the previous scene or view geometry;
         // a new binding must be built from a fresh frame, never an old one.
@@ -312,20 +391,19 @@ impl Host {
         if !self.scene.observed {
             return;
         }
-        let key = (
-            self.scene.generation,
-            self.scene.epoch,
-            self.scene.revision,
-            self.scene.url.clone(),
-            viewport.w,
-            viewport.h,
-            viewport.dpr.to_bits(),
-        );
-        if self.vision.scene_key.as_ref() != Some(&key) {
+        if !self.matches_vision_scene(viewport) {
             if self.vision.scene_key.is_some() {
                 self.reset_vision(now, "scene or revision changed");
             }
-            self.vision.scene_key = Some(key);
+            self.vision.scene_key = Some((
+                self.scene.generation,
+                self.scene.epoch,
+                self.scene.revision,
+                self.scene.url.clone(),
+                viewport.w,
+                viewport.h,
+                viewport.dpr.to_bits(),
+            ));
             self.vision.next_due_us = now;
         }
         let super::ToolFeedAccess::Refresh(issuer) = access else {
@@ -538,6 +616,7 @@ impl Host {
         };
         let publish_wait = publish_started.elapsed();
         self.vision.last_frame_captured_us = captured_us;
+        self.vision.published_by = Some(pending.issuer);
         self.vision.next_due_us = now.saturating_add(interval_us);
         self.vision.stats.published += 1;
         self.vision.stats.last_frame_us = Some(captured_us);
