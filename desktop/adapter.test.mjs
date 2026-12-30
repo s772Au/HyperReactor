@@ -262,3 +262,27 @@ test("stdio fences input by handshake, emits blur before the reply, and stops at
   assert.equal(replies[4].status, "applied");
   assert.deepEqual(replies[5].released, []);
 });
+
+test("owned-fixture rejects malformed envelopes without crashing before valid requests or detach", () => {
+  const sample = { ...measured, lastX: -65, lastY: 679 };
+  const input = [
+    null,
+    {},
+    "not-a-tuple",
+    [sample],
+    [sample, { type: "hello", id: 1, protocol }],
+    [null, { type: "scene", id: 2 }],
+  ].map(m => JSON.stringify(m)).join("\n") + "\n";
+  const script = fileURLToPath(new URL("adapter.mjs", import.meta.url));
+  const child = spawnSync(process.execPath, [script, "--owned-fixture"], {
+    input, encoding: "utf8", timeout: 10000, windowsHide: true,
+  });
+  assert.equal(child.status, 0, child.stderr);
+  const replies = child.stdout.trim().split("\n").map(line => JSON.parse(line));
+  const warnings = replies.filter(m => m.type === "log" && m.msg === "malformed fixture message");
+  assert.equal(warnings.length, 4);
+  const hello = replies.find(m => m.id === 1);
+  assert.deepEqual(hello.caps.ops, ["scene"]);
+  assert.equal(replies.some(m => m.type === "estop"), true);
+  assert.equal(replies.find(m => m.id === 2).error.code, "target_detached");
+});
