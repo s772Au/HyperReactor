@@ -301,20 +301,7 @@ pub fn compile_constrained(
     limits: &CompileLimits,
     cancelled: &std::sync::atomic::AtomicBool,
 ) -> Result<Artifact, CompileError> {
-    use win::Compiler;
-
-    let start = Instant::now();
-    let source = source.canonicalize()?;
-    let (staging, path) = prepare_staging(staging)?;
-    let job = crate::isolation::Job::new(Some(limits.memory_bytes), false)?;
-    let Compiler {
-        process,
-        stdout,
-        stderr,
-    } = win::spawn(language, &source, &path, &staging, &job)?;
-    supervise(
-        start, process, stdout, stderr, &staging, &path, limits, cancelled, &job,
-    )
+    win::compile_with(win::spawn, language, source, staging, limits, cancelled)
 }
 
 /// Compile source under a restricted token at low integrity. Blocking: call it
@@ -337,19 +324,13 @@ pub fn compile_confined(
     limits: &CompileLimits,
     cancelled: &std::sync::atomic::AtomicBool,
 ) -> Result<Artifact, CompileError> {
-    use win::Compiler;
-
-    let start = Instant::now();
-    let source = source.canonicalize()?;
-    let (staging, path) = prepare_staging(staging)?;
-    let job = crate::isolation::Job::new(Some(limits.memory_bytes), false)?;
-    let Compiler {
-        process,
-        stdout,
-        stderr,
-    } = win::spawn_confined(language, &source, &path, &staging, &job)?;
-    supervise(
-        start, process, stdout, stderr, &staging, &path, limits, cancelled, &job,
+    win::compile_with(
+        win::spawn_confined,
+        language,
+        source,
+        staging,
+        limits,
+        cancelled,
     )
 }
 
@@ -662,6 +643,14 @@ mod win {
         out
     }
 
+    /// Append one `KEY=value` environment entry, including its terminating NUL.
+    fn push_env(block: &mut Vec<u16>, key: &str, value: &OsStr) {
+        block.extend(key.encode_utf16());
+        block.push(b'=' as u16);
+        block.extend(value.encode_wide());
+        block.push(0);
+    }
+
     /// The parent's environment with the temporary directories moved into
     /// the staging directory, as a UTF-16 environment block.
     fn environment(temp: &Path) -> Vec<u16> {
@@ -679,16 +668,10 @@ mod win {
             {
                 continue;
             }
-            block.extend(key.encode_utf16());
-            block.push(b'=' as u16);
-            block.extend(value.encode_wide());
-            block.push(0);
+            push_env(&mut block, key, value.as_os_str());
         }
         for name in ["TEMP", "TMP", "TMPDIR"] {
-            block.extend(name.encode_utf16());
-            block.push(b'=' as u16);
-            block.extend(temp.as_os_str().encode_wide());
-            block.push(0);
+            push_env(&mut block, name, temp.as_os_str());
         }
         block.push(0);
         block
@@ -722,16 +705,10 @@ mod win {
             if !KEEP.iter().any(|name| key.eq_ignore_ascii_case(name)) {
                 continue;
             }
-            block.extend(key.encode_utf16());
-            block.push(b'=' as u16);
-            block.extend(value.encode_wide());
-            block.push(0);
+            push_env(&mut block, key, value.as_os_str());
         }
         for name in ["TEMP", "TMP", "TMPDIR"] {
-            block.extend(name.encode_utf16());
-            block.push(b'=' as u16);
-            block.extend(temp.as_os_str().encode_wide());
-            block.push(0);
+            push_env(&mut block, name, temp.as_os_str());
         }
         block.push(0);
         block
@@ -763,6 +740,29 @@ mod win {
         std::env::split_paths(&path)
             .map(|dir| dir.join(format!("{program}{}", std::env::consts::EXE_SUFFIX)))
             .find(|candidate| candidate.is_file())
+    }
+
+    /// Compile via `spawn`: canonicalize source, prepare staging and job, then supervise.
+    pub(super) fn compile_with(
+        spawn: fn(Language, &Path, &Path, &Path, &Job) -> Result<Compiler, CompileError>,
+        language: Language,
+        source: &Path,
+        staging: &Path,
+        limits: &super::CompileLimits,
+        cancelled: &std::sync::atomic::AtomicBool,
+    ) -> Result<super::Artifact, CompileError> {
+        let start = super::Instant::now();
+        let source = source.canonicalize()?;
+        let (staging, path) = super::prepare_staging(staging)?;
+        let job = Job::new(Some(limits.memory_bytes), false)?;
+        let Compiler {
+            process,
+            stdout,
+            stderr,
+        } = spawn(language, &source, &path, &staging, &job)?;
+        super::supervise(
+            start, process, stdout, stderr, &staging, &path, limits, cancelled, &job,
+        )
     }
 
     /// Create the compiler suspended, assign it to the job and only then let
