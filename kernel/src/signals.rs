@@ -195,10 +195,8 @@ impl Turn {
     }
 }
 
-/// The contract's limits on one JSON payload: at most 256 KiB serialized, at
-/// most 64 KiB per string, at most 16 levels of nesting. The outermost
-/// container is the first level, as in the grammar's own depth count.
-pub(crate) fn payload_within_limits(value: &Value) -> bool {
+/// Whether `value` serializes as JSON within `limit` bytes.
+pub(crate) fn json_within_limit(value: &Value, limit: usize) -> bool {
     struct LimitCounter {
         written: usize,
         limit: usize,
@@ -217,7 +215,14 @@ pub(crate) fn payload_within_limits(value: &Value) -> bool {
             Ok(())
         }
     }
+    let mut counter = LimitCounter { written: 0, limit };
+    serde_json::to_writer(&mut counter, value).is_ok()
+}
 
+/// The contract's limits on one JSON payload: at most 256 KiB serialized, at
+/// most 64 KiB per string, at most 16 levels of nesting. The outermost
+/// container is the first level, as in the grammar's own depth count.
+pub(crate) fn payload_within_limits(value: &Value) -> bool {
     fn walk(value: &Value, level: usize) -> bool {
         match value {
             Value::String(text) => text.len() <= crate::contract::validate::MAX_TEXT,
@@ -235,11 +240,7 @@ pub(crate) fn payload_within_limits(value: &Value) -> bool {
     if !walk(value, 1) {
         return false;
     }
-    let mut counter = LimitCounter {
-        written: 0,
-        limit: crate::contract::MAX_PATCH_BYTES,
-    };
-    serde_json::to_writer(&mut counter, value).is_ok()
+    json_within_limit(value, crate::contract::MAX_PATCH_BYTES)
 }
 
 /// Give a round the payload of a signal and the sender the kernel
