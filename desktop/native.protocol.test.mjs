@@ -686,6 +686,52 @@ test("move restore uses a dedicated helper channel for an outside-target previou
   assert.equal(encodeHelperCommand({ cmd: "input", action: "restore_move", epoch: 3, x: 10, y: 10 }), "input restore 3 10 10");
 });
 
+test("stale-generation helper replies do not roll back held or cursor state", async (t) => {
+  const h = createHarness();
+  t.after(() => h.cleanup());
+  await h.hello();
+  const held = await h.act({ op: "hold_key", epoch: 1, text: "Shift" });
+  assert.equal(held.status, "applied");
+  assert.deepEqual(h.adapter.inspect().held, { keys: ["Shift"], buttons: [] });
+  const oldCursor = clone(h.backend.cursor);
+  const oldState = clone(h.backend.state);
+  let releaseOldSample = null;
+  let sampleCalls = 0;
+  h.backend.override("sample", (cmd, backend) => {
+    sampleCalls += 1;
+    if (sampleCalls === 1) {
+      const staleReply = {
+        type: "reply", seq: 0, ok: true, generation: 1, state: oldState,
+        held: { keys: ["Shift"], buttons: [] }, cursor: oldCursor,
+      };
+      return new Promise((resolve) => { releaseOldSample = () => resolve(staleReply); });
+    }
+    return backend.replyOk({
+      generation: 2, state: { ...backend.state, foreground: false },
+      held: { keys: [], buttons: [] }, cursor: { x: 300, y: 400 },
+    });
+  });
+  const oldScenePromise = h.call({ type: "scene" });
+  await h.waitUntil(() => typeof releaseOldSample === "function");
+  h.backend.emit({
+    type: "state", generation: 2,
+    state: { ...h.backend.state, foreground: false },
+    released: ["key:Shift"], held: { keys: [], buttons: [] }, reason: "foreground",
+  });
+  await h.waitFor((m) => m.type === "event" && m.kind === "scene" && m.epoch === 2);
+  assert.deepEqual(h.adapter.inspect().held, { keys: [], buttons: [] });
+  const freshScene = await h.call({ type: "scene" });
+  assert.equal(freshScene.epoch, 2);
+  assert.deepEqual(h.adapter.inspect().cursor, { x: 300, y: 400 });
+  releaseOldSample();
+  const staleScene = await oldScenePromise;
+  assert.equal(staleScene.type, "scene");
+  assert.equal(staleScene.epoch, 2);
+  assert.deepEqual(h.adapter.inspect().held, { keys: [], buttons: [] }, "late old-generation reply must not restore stale held");
+  assert.deepEqual(h.adapter.inspect().cursor, { x: 300, y: 400 }, "late old-generation reply must not roll the cursor back");
+  h.backend.overrides.delete("sample");
+});
+
 test("press, key_down, key_up, hold_key, hold_button and selective release update held state", async (t) => {
   const h = createHarness();
   t.after(() => h.cleanup());

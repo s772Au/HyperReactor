@@ -261,6 +261,18 @@ export function createNativeAdapter({ backend, write, now = defaultNow, options 
   }
 
   // ------------------------------------------------------------- backend calls
+  function replyIsStale(reply) {
+    return !!(reply && Number.isSafeInteger(reply.generation) && reply.generation < epoch);
+  }
+  function syncReplyState(reply) {
+    // A reply captured in an older generation (for example a delayed sample
+    // reply arriving after a newer state event) must not roll back held/cursor.
+    if (!reply || replyIsStale(reply)) return;
+    if (reply.held) syncHeld(reply.held);
+    if (reply.cursor && isFiniteNumber(reply.cursor.x) && isFiniteNumber(reply.cursor.y)) {
+      cursor = { x: reply.cursor.x, y: reply.cursor.y };
+    }
+  }
   function rawCall(cmd, timeoutMs) {
     const limit = timeoutMs === undefined ? callTimeoutMs : timeoutMs;
     return new Promise((resolve, reject) => {
@@ -278,10 +290,7 @@ export function createNativeAdapter({ backend, write, now = defaultNow, options 
         if (settled) return;
         settled = true;
         clearTimeout(timer);
-        if (value && value.held) syncHeld(value.held);
-        if (value && value.cursor && isFiniteNumber(value.cursor.x) && isFiniteNumber(value.cursor.y)) {
-          cursor = { x: value.cursor.x, y: value.cursor.y };
-        }
+        syncReplyState(value);
         resolve(value);
       }, (error) => {
         if (settled) return;
@@ -429,8 +438,7 @@ export function createNativeAdapter({ backend, write, now = defaultNow, options 
         : "native helper failed during an input step: " + String(error && error.message ? error.message : error);
       throw new StepFailure("internal", detail, { ambiguous: true });
     }
-    if (reply && reply.held) syncHeld(reply.held);
-    if (reply && reply.cursor && isFiniteNumber(reply.cursor.x) && isFiniteNumber(reply.cursor.y)) cursor = { x: reply.cursor.x, y: reply.cursor.y };
+    syncReplyState(reply);
     if (!reply || typeof reply !== "object") throw new StepFailure("internal", "native helper returned no reply", { ambiguous: true });
     if (reply.ok === true) job.confirmedEffect = true;
     return reply;

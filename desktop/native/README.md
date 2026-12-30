@@ -343,17 +343,22 @@ The native test checks:
 * `move {at, restore:true}` with the previous pointer parked at the helper
   distractor outside the target rectangle: receipt `applied`, helper input log
   has exactly two moves (in-target main move + `restore:true` return move),
-  the cursor returns to the parked point, and a non-restore out-of-viewport
-  wire move is still rejected `out_of_viewport` without reaching the helper;
+  the receipt's restored coordinates equal the helper's restore request
+  recorded at act time and that point is outside the target (the earlier park
+  snapshot is only setup; external pointer drift is tolerated), and a
+  non-restore out-of-viewport wire move is still rejected `out_of_viewport`
+  without reaching the helper;
 * foreground loss (caused by the helper's own distractor window through the
   private trigger file) lifting held Shift and left button, refusing an act
   while background, and `focus` restoring the fixture;
 * focus loss and `estop` in the middle of a 19-step drag returning
   `uncertain` with step count and a truly released button, stopping further
   steps, latching estop and not replaying;
-* adapter `bye` exiting cleanly, the helper process disappearing, and the
-  helper's exit log confirming cursor restoration and previous-foreground
-  restoration (when the previous window is still usable).
+* adapter `bye` exiting cleanly, the helper process disappearing, and cleanup
+  asserting cursor restoration, `released=[]`, `failures=0`, helper pid
+  equality and that `foregroundRestored` is reported as a boolean. Foreground
+  restoration is best-effort: OS foreground-lock/activation policy may refuse
+  it, so it is recorded as an advisory log line and never asserted as true.
 
 ## Verified on this machine (2026-12-30)
 
@@ -364,14 +369,15 @@ Physical screen 2944 × 1840, helper `monitorCount = 1`, `systemDpi = 192`
 (200%), fixture window DPI 192 (dpr 2.0), physical client 880 × 520 ->
 CSS viewport 440 × 260.
 
-* `node --test desktop/native.protocol.test.mjs`: 24/24 passed (in-memory
+* `node --test desktop/native.protocol.test.mjs`: 25/25 passed (in-memory
   backend only; the original 19 cases + 4 deterministic in-flight
-  estop/bye/EOF/disconnect regression cases + 1 restore-channel/bounds case).
+  estop/bye/EOF/disconnect regression cases + 1 restore-channel/bounds case +
+  1 stale-generation reply case for held/cursor).
 * `HRT_TEST_NATIVE_DESKTOP=1 node --test desktop/native/native.test.mjs`
-  (exclusive idle desktop, after the tri-state and R2 fixes): 4/4 passed, all
-  mapping attempts=1 and no retry needed; test 2 now also exercises the
-  outside-target `move restore:true` path and test 1 verifies lock fail-fast
-  leaves no temp directory. Key output is kept in
+  (exclusive idle desktop, after the tri-state, R2 and R3 robustness fixes):
+  4/4 passed, all mapping attempts=1 and no retry needed; test 2 exercises the
+  outside-target `move restore:true` path using act-time helper records and
+  test 1 verifies lock fail-fast leaves no temp directory. Key output is kept in
   [`docs/checkpoints/2026-12-30-native-desktop.md`](../../docs/checkpoints/2026-12-30-native-desktop.md).
 * Independent review found a severe tri-state race (estop/bye while a helper
   input command was in flight reported `rejected` although the helper had
@@ -393,8 +399,18 @@ CSS viewport 440 × 260.
   fail-fast (fixed: temp dir is created only after the lock is acquired and
   start failures remove it), misleading `was released` wording after a first
   `sendinput_failed` press (fixed: detail says `was not pressed`), and stale
-  snapshot held rollback (fixed: older-generation snapshots no longer touch
-  held/cursor).
+  held rollback (fixed: both `rawCall`/`backendStep` replies and
+  `applySnapshot` snapshots with a generation older than the current epoch
+  are ignored and no longer touch held/cursor).
+* Independent review round 3 (R3) passed. It noted two environment-sensitive
+  native assertions (hard `foregroundRestored=true` despite best-effort
+  contract; exact parked-point equality although a concurrent pointer can
+  drift the act-time previous position) and the partial R4 fix. Final
+  robustness changes: cleanup foreground restoration is advisory only;
+  restore assertions compare the receipt's restored coordinates to the
+  helper restore request recorded at act time (outside the target);
+  `rawCall`/`backendStep` now also skip state sync from older-generation
+  replies; checkpoint typo fixed. Offline suite is 25/25.
 * `cargo check --locked --all-features --all-targets --manifest-path kernel/Cargo.toml`
   with the shared target directory: exit 0 (no Rust files changed by this
   work; pre-existing warnings only).
