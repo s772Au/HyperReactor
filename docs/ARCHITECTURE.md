@@ -27,7 +27,7 @@
 | `kernel/src/host/` | 宿主：调度驱动、轮次执行器（程序 / 模型）、协议解析、意图到效果的调度、可观测性、宿主配置 | T04、T05、T07 |
 | `kernel/src/transport/` | 模型传输：请求构造、SSE 解析、取消、连接复用 | T-M1 |
 | `kernel/src/adapter/` | 设备适配 trait、NDJSON 协议编解码、stdio 适配器 | T-A1 |
-| `kernel/src/media/` | 八种“视频转图像”编码、时间轴缓冲区与取样 | T-V1、T-V2 |
+| `kernel/src/media/` | 九种“视频转图像”编码、时间轴缓冲区与取样 | T-V1、T-V2 |
 | `kernel/src/testing.rs` | 测试设施：模拟时钟、脚本化模型、记录型设备、合成帧源 | 各任务按需扩充，冲突由集成任务裁决 |
 | `kernel/src/bin/hr-host.rs` | 宿主进程入口 | T07 |
 | `browser/adapter.mjs` | 浏览器设备适配器（Playwright） | T-A1 |
@@ -150,7 +150,7 @@ Rust → 适配器：
 | `cancel` | `{ids[]}` | `{cancelled[]}` |
 | `bye` | `{}` | `{}` |
 
-`act.op` ∈ `click`、`dblclick`、`fill`、`press`、`key_down`、`key_up`、`hold_key`、`hold_button`、`move`、`drag`、`scroll`、`hover`、`focus`、`virtual_click`。`hold_key` 的键名与 `hold_button` 的按钮名放在 `text`；`focus` 与 `virtual_click` 用 `window` 标识目标；`move` 与 `focus` 可带 `restore`（效果结束后恢复指针或焦点）。这组动作与内核的 11 个内置动作（`kernel/src/tools.rs` 的 `Action`）对应。适配器 → Rust 的主动消息：`event{kind: scene|dialog|console|user_input|navigation, ...}`、`estop{reason}`、`log{level, msg}`。
+`act.op` ∈ `click`、`dblclick`、`fill`、`press`、`key_down`、`key_up`、`hold_key`、`hold_button`、`move`、`drag`、`scroll`、`hover`、`focus`、`virtual_click`。`hold_key` 的键名与 `hold_button` 的按钮名放在 `text`；`focus` 与 `virtual_click` 用 `window` 标识目标；`move` 与 `focus` 可带 `restore`（效果结束后恢复指针或焦点）。这些操作由内核的 `Action`（`kernel/src/tools.rs`）映射而来。适配器 → Rust 的主动消息：`event{kind: scene|dialog|console|user_input|navigation, ...}`、`estop{reason}`、`log{level, msg}`。
 
 实现细则（由 T-A1 与 T-DRAG 确定，契约据此修订）：`act` 回执可带可选 `code`（机器可读的拒绝原因）；非 act 请求的失败用 `error{code,message}`；Rust → 适配器的 `estop` 无 id、单向；`scroll` 的位移写在 `text`（`"dx,dy"`）；`drag` 的起点是 `object_id` 或可选的 `from`（视口 CSS 像素，两者都给时以 `object_id` 为准），终点是 `at`；起点等于终点、缺起点或缺终点返回 `rejected`；拖动中途场景代次变化时松开按键并返回 `uncertain`（`code: epoch_mismatch`），因为物理状态已经改变；`candidates` 返回视口绝对坐标；`ttl_ms` 按排队等待计。`estop` 锁存到进程退出：宿主要恢复操作就重启适配器进程。三态语义：`rejected` 未触碰设备，`applied` 已完成，`uncertain` 可能已产生效果，宿主不得重放。
 

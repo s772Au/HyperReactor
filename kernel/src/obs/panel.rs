@@ -395,6 +395,15 @@ fn try_acquire(counter: &AtomicUsize, limit: usize) -> bool {
     false
 }
 
+/// Holds one charged connection slot and releases it on drop, including early
+/// errors before `route` (socket option or `try_clone` failure) and unwinds.
+struct ChargedSlot(Arc<AtomicUsize>);
+impl Drop for ChargedSlot {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
 /// Take a control slot, waiting for a release while the pool is briefly full.
 ///
 /// A connection keeps its slot until its response is written, so a client that
@@ -494,17 +503,18 @@ fn accept_loop(listener: TcpListener, context: Arc<Context>) {
 fn handle(
     stream: &mut TcpStream,
     context: &Context,
-    mut charged: Arc<AtomicUsize>,
+    charged: Arc<AtomicUsize>,
 ) -> std::io::Result<()> {
+    let mut charged = ChargedSlot(charged);
     let deadline = Instant::now() + context.connection_deadline;
     stream.set_read_timeout(Some(READ_TIMEOUT))?;
     stream.set_write_timeout(Some(WRITE_TIMEOUT))?;
     let mut reader = BufReader::new(stream.try_clone()?);
-    let outcome = route(stream, &mut reader, context, deadline, &mut charged);
+    let outcome = route(stream, &mut reader, context, deadline, &mut charged.0);
     // The slot covers request handling only. Release it before the trailing
     // drain, so an answered connection that lingers cannot keep a slot and
     // starve the next request or an emergency stop.
-    charged.fetch_sub(1, Ordering::Relaxed);
+    drop(charged);
     // Read what the client is still sending before closing, so an early
     // rejection is delivered instead of a connection reset. Keep the drain
     // within both the configured bounded budget and the connection's own
@@ -1106,4 +1116,18 @@ fn summary_json(summary: &Summary, raw: bool) -> Value {
         }
     }
     value
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn charged_connection_slot_is_released_when_the_guard_drops() {
+        let counter = Arc::new(AtomicUsize::new(1));
+        let slot = ChargedSlot(counter.clone());
+        assert_eq!(counter.load(Ordering::Relaxed), 1);
+        drop(slot);
+        assert_eq!(counter.load(Ordering::Relaxed), 0);
+    }
 }

@@ -819,14 +819,6 @@ impl Kernel {
         self.activate_staged_children(t, &point);
         Some(point)
     }
-    /// Host-only first half of a staged commit: create the branch point and
-    /// clear `collected`, but leave deferred children awaiting until the host
-    /// has accepted the point (for example after the archive accepted it).
-    #[allow(dead_code)]
-    pub(crate) fn commit_branch_deferred(&mut self, t: &mut Turn, delta: Vec<Value>) -> Option<Arc<CachePoint>> {
-        let shared = delta.into_iter().map(Arc::new).collect();
-        self.commit_branch_deferred_shared(t, shared)
-    }
     /// Commit with values that may be shared immutable history messages. The
     /// CachePoint only ever exposes `&Value`; archive serialization reads the
     /// same bytes and loaded points materialize independent Arcs on readback.
@@ -2447,7 +2439,7 @@ mod staged_commit_tests {
         for sleep in [false, true] {
             let (mut k, parent, _sequence, mut turn, old, _) = staged_fixture(sleep);
             let child = Handle { kernel: parent.kernel, slot: 1, generation: k.slots[1].generation };
-            let point = k.commit_branch_deferred(&mut turn, vec![json!({"role":"assistant","content":"unarchived"})]).expect("branch point");
+            let point = k.commit_branch_deferred_shared(&mut turn, vec![Arc::new(json!({"role":"assistant","content":"unarchived"}))]).expect("branch point");
             assert!(turn.staged, "staged remains true until host acceptance (sleep={sleep})");
             assert!(!turn.collected, "branch construction consumed the collected suffix (sleep={sleep})");
             let s = &k.slots[child.slot];
@@ -2474,7 +2466,7 @@ mod staged_commit_tests {
         for sleep in [false, true] {
             let (mut k, parent, _sequence, mut turn, old, _) = staged_fixture(sleep);
             let child = Handle { kernel: parent.kernel, slot: 1, generation: k.slots[1].generation };
-            let point = k.commit_branch_deferred(&mut turn, vec![json!({"role":"assistant","content":"accepted"})]).expect("branch point");
+            let point = k.commit_branch_deferred_shared(&mut turn, vec![Arc::new(json!({"role":"assistant","content":"accepted"}))]).expect("branch point");
             k.activate_staged_children(&mut turn, &point);
             assert!(!turn.staged, "accepted commit clears staged (sleep={sleep})");
             let s = &k.slots[child.slot];

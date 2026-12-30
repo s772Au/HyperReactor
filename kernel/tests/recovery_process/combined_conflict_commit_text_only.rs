@@ -10,40 +10,6 @@
 //! output, nothing is replayed, and a fresh delivery gets only winner prefix.
 use super::*;
 use hyperreactor_kernel::{checkpoint::DeviceOutcome, host::llm::ModelState, host::testing::ActScript, obs::EventKind};
-use std::sync::Mutex;
-
-#[derive(Default)]
-struct Streams(Mutex<Vec<EventSink>>);
-impl ModelTransport for Streams {
-    fn stream_into(&self, _: ModelRequest, _: CancelToken, sink: EventSink) {
-        self.0.lock().unwrap().push(sink);
-    }
-}
-
-fn until(h: &mut Host, now: u64, f: impl Fn(&Host) -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while !f(h) {
-        assert!(
-            Instant::now() < deadline,
-            "combined conflict worker timeout; events: {:?}",
-            h.bus().snapshot(0).iter().map(|e| (e.kind.to_string(), e.round)).collect::<Vec<_>>()
-        );
-        h.step(now);
-        std::thread::yield_now();
-    }
-}
-
-fn deliver_flow(h: &mut Host, now: u64) {
-    assert_eq!(h.deliver(Event::ExternalChannel { channel: "flow".into() }, now), 1);
-}
-
-fn click_tool(sink: &EventSink, id: &str) {
-    assert!(sink.send(TransportEvent::FunctionArgsDone {
-        call_id: id.into(),
-        name: "click".into(),
-        arguments: r#"{"x":11,"y":21}"#.into(),
-    }));
-}
 
 #[test]
 fn hard_kill_worker() {
@@ -69,7 +35,7 @@ fn hard_kill_worker() {
     until(&mut host, NOW + 21, |_| streams.0.lock().unwrap().len() == 2);
     let winner = streams.0.lock().unwrap()[1].clone();
     assert!(winner.send(TransportEvent::TextDelta("committed-winner".into())));
-    click_tool(&winner, "winner-click");
+    click_tool(&winner, "winner-click", 11, 21);
     assert!(winner.send(TransportEvent::Completed { usage: None }));
     until(&mut host, NOW + 22, |_| device.held_tickets().len() == 1);
     let winner_ticket = device.held_tickets()[0];
@@ -107,16 +73,6 @@ fn hard_kill_worker() {
     // Exit without Drop/final flush or receipt: real hard kill after a normal
     // end-of-step write-ahead checkpoint containing the contested state.
     std::process::exit(74);
-}
-
-fn wait_until(h: &mut Host, mut now: u64, f: impl Fn(&Host) -> bool, what: &str) {
-    let deadline = Instant::now() + Duration::from_secs(15);
-    while !f(h) {
-        assert!(Instant::now() < deadline, "timeout waiting for {what}; events={:?}", h.bus().snapshot(0).iter().map(|e| (e.kind.to_string(), e.round)).collect::<Vec<_>>());
-        h.step(now);
-        now = now.saturating_add(1_000);
-        std::thread::yield_now();
-    }
 }
 
 #[test]

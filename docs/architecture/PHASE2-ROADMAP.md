@@ -1,0 +1,165 @@
+# HyperReactor 第二阶段：架构路线图与首批改进清单
+
+状态：执行中（2026-12-30，Asia/Shanghai）
+
+> 本文件是第二阶段的执行路线，不是完成声明。它把“边界清晰、跨平台、可维护、可信任且真实效果可验证”拆成有依赖门控的小步交付。基线数字与安全事实分别见 `docs/architecture/BASELINE.md`（PR #489）、`docs/architecture/TRUST-BOUNDARIES.md`（PR #490）与 `docs/architecture/MODULE-BOUNDARIES.md`（PR #491）；三份文档尚在独立复核与合入流程中。
+
+## 0. 原则与边界
+
+- **先精确证据，再改结构**：记录完整 SHA、实际平台/工具链、feature 集与测试层级；既有失败单列，不伪装成新回归或新通过。
+- **小步、可逆、单一边界**：每次 PR 只处理一条边界，给出受影响模块、行为是否变化、基线 SHA、测试/性能证据、未验证项与回滚方式；禁止一次搬空 Host 或全仓格式化。
+- **兼容优先**：保持公开接口路径、配置格式、计时行为、错误语义、授权与恢复契约；纯移动/纯提取不改变序列化与错误文案。
+- **不夸大安全能力**：区分库能力、生产接线、测试实跑与未来目标；不为通过测试放松白名单、拒绝、取消或隔离限制；安全行为变化必须独立复核。
+- **证据分层**：合成单测、集成测试、真实 OS/浏览器、真实模型与真实端到端各有证明范围，不能互相替代。
+- **不以数量为验收**：PR/测试/功能数量、行数减少或 crate 数量都不是目标；验收看风险是否降低、边界是否清晰、成本是否可测、真实效果是否可复现。
+- **离线与授权**：常规验证离线；不调用付费接口、不使用真实秘密、不针对未经授权的外部目标。
+- **协作同步**：动工前重抓开放 PR 与近期活跃分支文件占用；不触碰他人文件；先记录/申请产品或安全决策，再改行为。
+
+## 1. 当前证据快照（截至 2026-12-30 22:40 +08）
+
+- **固定架构基线**：`42158a9acd06fde15db050d1594824922a991d4d`（#478，22:15 +08）。交付期间主线已推进到 `e64a8c7`（#483）；基线文档记录的是 42158a9，不追新。威胁模型与巨石审计的代码分析基线为 `1cdec06b876570e4f2e3e31ef3594b4859ad9a7b`，漂移与行号位移已在各自文档标注。
+- **规模面**：`kernel/src` 159 个 `.rs` / 160,635 原始行，其中非测试 147,077 行；`kernel/tests` 297 文件 / 226,401 行；45 个 `pub mod`、2,445 个 `pub fn`、0 条 `pub use` 聚合入口；168 个集成测试目标。
+- **构建面（Windows 11 ARM64，单次样本）**：clean `--all-features --all-targets` check 64.2s；touch `lib.rs` incremental 12.2s；no-op 0.61s；target dir 5,080.2 MiB。未测完整 all-targets 测试链接、release、Linux/Debian x86-64（待 Astra，Issue #481）与 Windows x64。
+- **CI 覆盖盲区**：仅 `windows-latest`；`npm test` + CI 单独测试并集只覆盖 34/168 集成目标（20.2%），134 个只编译不运行；45 处 `#[ignore]`；5 个浏览器 JS 测试未接入 npm/CI；无 clippy/fmt/rustdoc/覆盖率门槛；只跑 `--all-features`。
+- **既有 feature 失败（非新回归）**：`--no-default-features --all-targets`、sqlite-only all-targets、ureq-only all-targets 因集成测试假设缺失 feature 而失败；仅 no-default `--lib` 与 browser-host-only all-targets 实跑通过。`docs/CONFIG.md` 与 `docs/TESTING.md` 对 no-default 支持互相矛盾，需要决策 D-02。
+- **安全事实**：`classify_origin` 与 `EffectRequest/Element/SceneState::redacted` 在生产 host 路径无调用点；JSONL 与面板 `raw=1` 不过模式脱敏；AppContainer 仅用于已审阅 Trusted 源码，启动前 OS facts 终检存在，Untrusted 始终拒绝，真实 AppContainer 正向验收与 x64 矩阵未完成；审计 journal 哈希链未加密钥。`docs/SECURITY.md` 的相关表述属于目标，不得当作已接线不变量。
+- **结构事实**：12 个热点文件（基线 1cdec06）共 50,178 行；`host/mod.rs` 8,663 行 / 88 字段，同时承载调度、语音网关、设备泵、候选源与归档入口；`host/testing.rs` 5,457 行**无 `#[cfg(test)]` 门控**，其中 `pub mod perf` 4,707 行进入默认库，且生产 CLI（`audio_request_cli.rs`、`voice_query_cli.rs`、`bin/hr-host.rs`）直接使用 `RecordingDevice`，不能整体门控。
+- **已落地的首批可逆改进**：PR #479（`audit_index` 297 行测试移出生产模块，CI SUCCESS/CLEAN）与 PR #486（`host/intents.rs` 302 行纯 action-wire 映射抽到子模块，保持 `host::intents::effect_of_action` 导出，CI SUCCESS/CLEAN）。两者独立复核均 PASS；CI SUCCESS/CLEAN；待维护者/贡献者合入。
+- **占用快照（22:40 +08，仅列与第二阶段候选相关的主要热点文件，非全量）**：`host/mod.rs` 被 #397/#201/#196；`host/testing.rs` 被 #248；`history.rs` 被 #452/#444；`host/config.rs` 被 #417/#267；`host/preroll.rs` 被 #484；`host/assembly.rs` 被 #457；`host/llm.rs` 被 #297；`host/device_bridge.rs` 与 `host/triggers.rs` 被 #276；`host/macro_host.rs` 被 #196；`kernel/src/harness.rs` 被 #477（同时改 `operator.rs`）；`host/intents.rs` 被 #486（新增 `host/intents/action_wire.rs`）；`operator.rs` 还被 #485 修改。占用变化很快，动工前必须重新查询，不能把本快照当保证。
+
+## 2. 技术债分级与依赖
+
+分级：**P0** 安全边界/可信声明；**P1** 结构巨石与证据平台；**P2** 接口演进与长期维护。成本为相对估算（S/M/L），不是工期承诺。
+
+| 编号 | 等级 | 问题 | 影响 | 修复成本 | 依赖/门控 | 下一动作与验收 |
+|---|---|---|---|---|---|---|
+| P0-1 | P0 | 脱敏/来源分类声明超过生产接线：`classify_origin`、`.redacted()` 未接线；JSONL 与 panel `raw=1` 无模式脱敏 | 隐私与信任声明失真；敏感文本可能进入日志/面板 | M–L | 产品/安全决策 D-01；安全行为改动需独立复核 | 先以威胁模型 C/G checklist 记录；决定后单独 PR 接线或收紧声明，补敏感 canary 正反测试与拒绝/取消回归；不得静默改变 `raw=1`/JSONL 兼容语义 |
+| P0-2 | P0 | AppContainer 真实正向验收、Windows x64 矩阵与 FFI 对齐/句柄生命周期未证明 | 无法证明可信程序隔离在真实 OS 上成立；升级/架构差异风险 | M | 受控测试环境、Windows x64 资源；不得放松 Untrusted 拒绝 | 按 TRUST-BOUNDARIES §5/§6 逐项销账：真实 AppContainer 正例、失败不降级、OS facts 终检、FFI 对齐与 Drop 释放测试；明确 TrustedLowIntegrity 不是同用户隔离 |
+| P0-3 | P0 | 审计 journal/checkpoint/archive 完整性为未加密钥哈希，可被同用户有写权限者重算 | 同用户威胁模型理解偏差 | S（文档边界）/M（若改密钥机制） | 安全决策；不改变既有格式前先记录 | 在安全契约中明确边界与残余；若要加 HMAC/密钥管理，需独立 ADR、迁移与回滚方案 |
+| P1-1 | P1 | `host/testing.rs`（5,457 行）与 `perf`（4,707 行）进入默认生产构建；CLI 依赖 `RecordingDevice` | 编译/审查成本、测试代码与生产类型混合、公开面污染 | M | 被 #248 占用；纯移动可独立；feature 门控需 D-02 决策 | 先做纯移动 `testing/perf.rs` 保持所有路径（等 #248 合入后立即执行）；再单独设计 `perf` 门控与 CLI RecordingDevice 去留，禁止把 RecordingDevice 一并门控导致生产 CLI 失效 |
+| P1-2 | P1 | `host/mod.rs` 巨石（8,663 行/88 字段）：调度、语音控制面、设备泵、候选源、归档入口混合 | 单写者高冲突、难独立测试、修改联动 | L | 被 #397/#201/#196；#482 已新增 `host/model_text.rs` | 先等占用清零，再单 PR 抽 `DevicePump`（约 184 行，保持线程名/锁顺序/Drop 顺序，跑 `pump_order_stress`/`host_loop`/`host_bridge`/`change_watch`）；Voice 控制面先写 TTL/回执/Drop 顺序设计，再分批移类型与方法 |
+| P1-3 | P1 | 其他大文件边界未拆：`preroll.rs` 纯几何/键/规格（约 350 行）；`history.rs` row codec；`config.rs` 解析/校验；`assembly.rs`/`llm.rs`/`device_bridge.rs`/`harness.rs`/`triggers.rs` | 单文件复杂度、审查/回归成本 | S–M 每个边界 | preroll 被 #484；history #452/#444；config #417/#267；assembly #457；llm #297；device_bridge/triggers #276 | 每次只抽一个纯计算/协议边界，保留模块路径与错误/计时语义；preroll 等 #484 后做 geometry（`FrameGeometry`/`key_of`/`media_feed`/坐标取整，约 350 行），补 DPR/边界/未知编码表测试；禁止一次搬空 |
+| P1-4 | P1 | CI/feature 覆盖与平台盲区：只 Windows、34/168 集成目标、无 clippy/fmt、feature 组合 3 个失败、文档支持矩阵矛盾 | 回归漏检、跨平台不可信、支持边界不清 | S–M（工程/CI 配置）；feature 测试修复为中 | D-02 支持矩阵决策；CI 改动需与维护者协调；Astra 提供 Linux | 先产平台无关接口/测试契约与 feature 矩阵清单；与 Astra 协作 Debian x86-64 构建/测试数据（#481）；在 CI 增加低风险 job 前先修/门控错误的测试假设，强调只把“实际支持”写进文档与门禁 |
+| P1-5 | P1 | 缺少完整可复现的端到端证据与性能回归：真实 Chrome/provider/AppContainer 未在常规流程；无端到端成功率/恢复/取消/资源/成本基准 | “真实效果可验证”无法成立；优化可能只改善单项测试 | M–L | 自有隔离夹具、确定性模型；不调用付费接口/真实账号 | 建立少量本地确定性端到端基准（见 §5），先合成/集成层，再明确真实设备/供应商额外前提；按 SHA/环境/feature 分列证据；不把单测/compile-only 当端到端证据 |
+| P2-1 | P2 | 公开面大（2,445 pub fn）且无稳定/实验/内部边界与 API 兼容政策 | 下游依赖任意内部项、破坏性升级不可控 | S–M（文档/可见性/策略） | 决策 D-03；不能在本阶段直接大改可见性 | 以 BASELINE §4 初判为输入，先写稳定/实验/内部分类与弃用/迁移规则；只对明确内部且无外部调用的项做渐进 `pub(crate)`/feature 边界，每个 PR 单独评审 |
+| P2-2 | P2 | 传输层供应商特例 vs 能力/协议契约未定；Responses、Chat Completions、Messages 尚未形成共享能力/协议契约与一致性测试（在途 PR #267/#417 涉及 transport/config，设计时需核对） | 新增供应商重复逻辑、无法共享契约测试 | M–L | 设计先行；与真实网络验证分离 | 先定义 ModelTransport 能力/协议契约与共享一致性测试（SSE/帧上限、取消、超时、错误脱敏、不重试/保守失败）；再评估各协议适配；离线夹具测试，真实端到端另列额外前提 |
+| P2-3 | P2 | RSI/研究方向未区分已验证/未证明与预算/人工审查边界 | 研究输出可能被误当产品质量或安全证明 | S（边界文档） | 独立实验仓/隔离夹具；人工审查 | 明确研究实验不替代产品质量指标；每个实验记录预算、种子、环境、失败与人工审查；禁止联网付费/未经授权目标 |
+| P2-4 | P2 | 文档漂移：CONFIG/TESTING feature 矛盾、ARCHITECTURE 早期约定、生成契约与大型文档 | 使用者按错误支持边界操作；审查依据失真 | S 每个修正 | 部分文档被开放 PR 占用；需等空档或协调 | 只做证据充分的修正（如 #460 模式），不批量重写/格式化；BigDoc 增长用生成校验与章节所有权控制 |
+
+## 3. 分阶段执行计划（依赖门控）
+
+### 阶段 A：基线、威胁模型与首个可逆边界（进行中）
+- 完成三份分析文档并独立复核（#489/#490/#491）；问题按复核意见修正后再合入。
+- 首批重构：#479 测试代码隔离；#486 `intents/action_wire.rs` 纯计算提取。两者 CI 已通过，等待贡献者/维护者合理审查合入。
+- 独立复核报告（`REVIEW-phase2-*.md`）只记录仓库外；任何 FAIL 项修复后重跑对应验证。
+- 退出条件：三份文档无事实/隐私/链接阻塞项；首批重构无行为变化且有独立复核结论；产品/安全决策项已明确记录。
+
+### 阶段 B：低风险边界提取（按占用释放逐个执行）
+1. **候选 B — preroll geometry**：等 #484 合入且重抓占用；抽出约 350 行纯几何/键/规格函数到 `host/preroll/geometry.rs`，父模块保持所有 pub 路径（`BlockRequest`/`PreparedBlock`/`FrameGeometry`/`media_feed`/`key_of` 等）。保留线程池、编码池与 `PreRoll` 状态；补 DPR 0.5/1/1.25/1.5/2、NaN/无穷、边界取整、未知编码与所有窗口优先级测试；运行 `host_preroll` 以及 `media_sampling`/`w4_high_fps`/`verify_video`/`encoder_thread_counts` 并按耗时取舍。
+2. **testing/perf 纯移动**：等 #248 合入；把 `pub mod perf` 移到 `host/testing/perf.rs`，所有 pub 路径与行为不变；跑 `perf_host`、`perf_host_path`、`bench_host`、`scoped_desktop`、`host_loop` 等；随后另开设计 PR 处理 `perf` 门控与 CLI RecordingDevice（先决策 D-02，禁止一并门控生产路径）。
+3. **host/mod DevicePump**：等 #397/#201/#196 合并且占用清零；抽出 L555–738 约 184 行到 `host/device_pump.rs`，保持 `host::DevicePump` 路径、线程名 `hr-device-pump`、锁顺序（poll_lock→queue）、`kick` 空闲等待、`Drop` 顺序与线程 join；跑 `pump_order_stress`、`host_loop`、`host_bridge`、`change_watch`、`host_recovery`。
+4. **Voice 控制面设计先行**：在 #397 TTL/有效性变更合入后，写 `voice_control` 边界设计（回执 drop=未确认、容量与 Stop 绕过、邮箱满、poison 恢复、字段 Drop 顺序、锁顺序）；先只移类型/句柄（约 150–200 行或更小），Host 方法分批 PR，禁止与行为变更混合。
+5. **history/config/assembly/llm/device_bridge/harness/triggers**：仅在对应占用 PR 合并、且同一 PR 只抽一个无环纯边界时进入；每次重抓占用与 `main`，以符号而非旧行号定位。
+
+### 阶段 C：可复现多平台证据与工程可信度
+- **平台分开记录**：Windows 11 ARM64（已有实测）、Windows x64（未测）、Debian x86-64（Astra 负责，Issue #481 请求模板已给）。每份证据写精确 SHA、OS/CPU/内存、rustc/cargo/LLVM 版本、feature 集、命令与退出码；不合并或推断未测平台。
+- **CI 覆盖**：先补设计，不直接放宽门禁：feature 矩阵清单、测试对 feature 的假设修复、轻量跨平台 job（与 Astra 对接 Linux）、clippy/fmt 只对新增/修改集逐步启用；任何既有失败真实标注。
+- **Windows 构建/性能基线复测**：重构后按同一环境、单次命令与缓存状态复测 clean/incremental/no-op 与 target 体积，比较时说明方差与缓存；不以性能退步换重构收益。
+- **端到端基准**：见 §5；从本地确定性夹具开始，覆盖任务成功率、失败恢复、取消与资源回收、延迟、CPU/内存、token 成本六类指标。
+- **安全证据**：按威胁模型 C/G checklist 销账；先测试与文档、再行为变更；真实 AppContainer/Chrome/真实模型验证单独列出前提与授权。
+
+### 阶段 D：接口演进与 RSI 边界
+- 基于 BASELINE §4 与真实调用方清单，写稳定/实验/内部 API 分类与兼容/版本迁移/弃用规则；新增公共 API 需标明稳定级别与测试。
+- 传输层先定义能力与协议契约和共享测试（取消、超时、SSE 上限、错误脱敏、保守失败），再评估 Responses/Chat Completions/Messages 适配，不堆供应商特例。
+- RSI 研究边界独立记录：当前已验证什么、尚未证明什么、预算与人工审查要求；不替代产品质量指标，不调用付费接口。
+
+### 阶段 E：何时评估 Cargo workspace 多 crate
+只有全部满足才评审（不按时间）：(1) 若干纯边界落地并经发布周期无行为回退；(2) 拟拆边界源码无环（不含 Host、harness/history/triggers、llm/intents 闭包）；(3) API/配置/落盘/事件名冻结且有外部消费者清单；(4) 测试钩子已从生产 API 分离；(5) CI 可可靠运行拆分后的全部测试与示例。即使满足，也先试唯一纯计算小 crate，不先拆 Host/history/triggers/harness。
+
+## 4. 首批低风险 PR 清单
+
+| 顺序 | PR/分支 | 内容 | 基线 SHA | 行为变化 | 验证证据 | 回滚 | 状态 |
+|---|---|---|---|---|---|---|---|
+| 1 | #479 `refactor/audit-index-tests` | `audit_index.rs` 内联 297 行单测移出到 `audit_index/tests.rs` | 1cdec06 | 无（仅测试分离） | `audit_index` 7/7；`--lib` 383 passed/1 ignored；CI SUCCESS/CLEAN | revert 单提交 | 独立复核 PASS；CI SUCCESS/CLEAN；待合入 |
+| 2 | #486 `refactor/intents-action-wire` | `intents.rs` 302 行 action-wire/lifecycle 纯映射抽到 `intents/action_wire.rs`，保留 `effect_of_action` 路径 | 42158a9 | 无（纯移动，公开路径不变） | `host::intents` 5/5；`--lib` 383 passed/1 ignored；`host_bridge` 36/36；all-targets 与 no-default lib check exit 0；CI SUCCESS/CLEAN | revert 单提交 | 独立复核 PASS；CI SUCCESS/CLEAN；待合入 |
+| 3 | #489 `docs/phase2-baseline` | 基线 + 可复算脚本（已清理本地路径） | 42158a9 | 无 | 静态数字由脚本生成；Windows 实测；独立复核 PASS（2bb038a）；8fbf863 采纳非阻断小修，CI 运行中 | 删除新增文件 | 文档 PR |
+| 4 | #490 `docs/phase2-threat-model` | 信任边界/威胁模型与 ADR-0001；明确未接线与未验证项 | 1cdec06（注明漂移） | 无 | 实跑清单/未跑清单分列；独立复核 PASS（5f9d0c8）；CI SUCCESS/CLEAN | 删除新增文件 | 文档 PR |
+| 5 | #491 `docs/phase2-module-boundaries` | 五大巨石与相关文件边界审计及候选 | 1cdec06（父 e64a8c7） | 无 | 静态扫描+占用快照；独立复核 PASS（6ca5228）；1cef580 非阻断措辞，CI SUCCESS/CLEAN | 删除新增文件 | 文档 PR |
+| 6 | 条件执行 | preroll geometry 纯计算提取（候选 B） | 届时最新 main | 无（需保留全部 pub 路径/计时语义） | 等 #484 合并并重抓占用；DPR/边界/未知编码表测试 + host_preroll 等 | revert 单提交 | 阻塞 #484 |
+| 7 | 条件执行 | testing/perf 纯移动到 `host/testing/perf.rs` | 届时最新 main | 无（路径/行为不变） | 等 #248 合入；perf_host/perf_host_path/bench_host/scoped_desktop/host_loop | revert 单提交 | 阻塞 #248 |
+| 8 | 条件执行 | host/mod DevicePump 提取 | 届时最新 main | 无（线程/锁/Drop 顺序不变） | 等 #397/#201/#196 合入；pump_order_stress/host_loop/host_bridge/change_watch | revert 单提交 | 阻塞占用 PR |
+| 9 | 需决策后 | 脱敏/来源分类接线或声明修正 | 届时最新 main | 是（若接线，安全行为变化） | 独立安全复核 + 敏感 canary/拒绝/取消回归 | 设计回滚路径后单 PR | 等 D-01 |
+
+清单之外不无限寻找边缘 Bug：优先清空上表结构性风险与阻塞项，再评估下一批边界。
+
+## 5. 证据矩阵与端到端基准契约
+
+### 5.1 证据层级（不得互相替代）
+
+| 层级 | 例子 | 能证明 | 不能证明 | 当前状态 |
+|---|---|---|---|---|
+| 合成/单测 | serde/几何/脱敏/纯函数表测试 | 局部逻辑与边界 | 线程、OS、真实设备、完整流程 | 已有大量；新增纯边界必须补 |
+| 集成测试（Rust/Node） | host_bridge、contract_*、adapter-scene 等 | 模块组合与协议契约 | 真实 Chrome/OS 隔离/供应商 | 有，但 CI 只跑 34/168 集成目标 |
+| 真实 OS/设备 | Windows FFI、AppContainer、原生桌面/浏览器适配器 | OS 行为、权限与句柄生命周期 | 真实模型与完整端到端任务 | 部分测试存在；AppContainer 正向/Windows x64/真实 Chrome 未完成 |
+| 真实模型/供应商 | 操作者授权端点的在线调用 | 实际模型交互/协议兼容 | 不能替代离线确定性与安全检查 | 未纳入常规验证；需额外授权与隔离 |
+| 端到端 | 本地确定性夹具完成“输入→模型/决策→设备/工具→恢复/取消” | 任务成功率、失败恢复、取消/资源回收、延迟、成本 | 真实供应商/真实传感器差异 | 待建设可复现基准 |
+
+### 5.2 平台与 feature 分列
+
+| 平台 | 状态 | 记录要求 |
+|---|---|---|
+| Windows 11 ARM64 | 已实测基线（构建/feature/部分测试） | SHA、OS build、CPU/内存、rustc/cargo/LLVM、feature、命令、退出码、耗时与 target 大小 |
+| Windows x64 | 未测 | 单独记录，不得由 ARM64 结果推断 |
+| Debian x86-64 | 待 Astra 提供（Issue #481） | clean/incremental/no-op、feature 组合、代表性测试；按请求模板填写，不估填 |
+| macOS/Linux 其他 | 未测 | 明确不在当前支持/证据范围，除非单独验证 |
+
+### 5.3 少量完整可重复的端到端基准（先本地确定性）
+
+- **环境**：自有隔离夹具（合成事件、临时目录、本地 loopback/模拟设备或适配器）、确定性模型（固定输入输出、无网络/无付费）、固定种子与时钟/手动时钟；记录精确 SHA、OS、feature、工具链、命令。
+- **必需指标族**：
+  1. 任务成功率（固定任务集的成功/失败/拒绝分类，不以忽略失败抬高成功率）；
+  2. 失败恢复（不确定回执不重放、checkpoint/重启/恢复后状态一致）；
+  3. 取消与资源回收（取消延迟、线程/句柄/临时文件/队列回收、Drop/关闭顺序）；
+  4. 延迟（端到端与分阶段分位数，报告样本数与方差）；
+  5. CPU/内存（进程峰值、target/工作集等，注明测量方式与干扰）；
+  6. token 成本（固定模型输出/token 计数的确定性夹具；不调用付费接口）。
+- **输出**：保留原始 JSON/日志在仓库外或小型可提交结果摘要；每个基准有基线 SHA 与前后对比；失败/超时/环境阻塞真实记录，不删样本。
+- **真实设备/真实供应商**：单独列为扩展层，需要明确授权、隔离环境与预算；不能替代本地确定性层，也不能在常规 CI 运行。
+
+## 6. 接口演进、传输与 RSI 边界
+
+- **API 分层**：BASELINE §4 已给稳定候选/受控启用/内部但 pub 初判；正式策略需决策 D-03。建议先写 `docs/architecture/API-POLICY.md`（新文件，避免占用）记录稳定/实验/内部、semver/版本迁移、弃用周期、贡献者入口与兼容测试要求；再逐项收敛可见性。
+- **传输**：以能力/协议契约为边界，不按供应商堆 if 分支；先设计共享测试接口与离线一致性夹具，覆盖 Responses、Chat Completions、Messages 的流式/取消/超时/帧上限/错误脱敏/不重试语义；真实网络与付费接口验证另列，需授权。
+- **RSI/研究方向**：只记录已验证/未证明/预算/人工审查/失败结果；研究实验独立、可复现、不与产品质量指标混算，不成为绕过安全/授权/成本约束的理由。
+
+## 7. 需要产品或安全决策的事项（记录并申请方向，不阻塞可逆工作）
+
+| 编号 | 待决策问题 | 建议选项/影响 | 现状处理 |
+|---|---|---|---|
+| D-01 | 是否将模式脱敏/来源分类接入 JSONL、面板 `raw=1` 及其他模型/持久化路径？字段白名单、兼容性与 `raw=1` 语义如何定？ | (a) 保持现状并修正文档声明；(b) 接入白名单脱敏并补 canary/安全复核（可能改变日志/面板输出兼容）；(c) 分阶段先日志后面板 | 暂不改行为；威胁模型明确当前未接线；安全契约列为 P0-1 |
+| D-02 | 哪些 feature 组合是受支持的 alpha 配置？`CONFIG.md` 与 `TESTING.md` 矛盾如何统一？`perf` 是否独立 feature、CLI RecordingDevice 如何保留？ | 明确支持矩阵并补 CI/测试假设修复；或收窄文档并门控 | 暂不改默认/门禁；只记录既有失败与矩阵；等方向 |
+| D-03 | 公开 API 的稳定/实验/内部边界与兼容/弃用政策；是否承诺 semver？ | 写 API 政策，渐进收窄可见性 vs 保持现状 | 只做纯内部提取，不改公开路径/可见性承诺 |
+| D-04 | 真实 AppContainer/Chrome/Windows x64 验收的资源与标准；哪些真实环境验证进入定期流程？ | 受控环境人工/定期验收，常规 CI 只跑离线/合成层 | 不放松 Untrusted 拒绝/不降级；只记录未验证项 |
+| D-05 | Responses/Chat Completions/Messages 等传输适配的优先级与真实供应商边界 | 先共享契约测试，再按优先级实现离线适配；真实调用另行授权 | 不新增付费/真实网络测试；只做设计和测试接口 |
+
+> 以上决策已同步到协作 Issue [#493](https://github.com/s772Au/HyperReactor/issues/493) 申请明确方向；它们不阻塞路线图中的纯提取、测试隔离、基线/证据文档与本地确定性基准建设。任何影响授权、拒绝、脱敏、持久化或外部协议的行为变化必须等明确方向并做独立复核。
+
+## 8. 所有权、记录与回滚
+
+- **分支与占用**：每项使用独立分支与 worktree；动工前 `git fetch origin`、核对最新 `main`、`gh pr list` 的文件占用与近期活跃分支；不修改开放 PR 文件；任务/占用/交接记录在协作 Issue（如 #469、#481）与仓库外报告。
+- **PR 必填内容**：问题与证据、设计取舍、受影响模块、行为是否改变、基线 SHA、测试与性能证据、尚未验证事项、回滚方案、独立复核要求（安全/重构）。
+- **每次只改一条边界**：重构 PR 与行为变更 PR 分开；安全行为变化独立复核；不自行合并，保持 PR 开放等待贡献者/维护者审查（write 协作者可自合并，但本工作流不自合并）。
+- **回滚**：纯文档删除新增文件；纯移动/提取 revert 单提交恢复原文件、不迁移持久化状态；若未来涉及格式/协议变更，先写迁移与双读/回滚方案。
+
+## 9. 本轮下一步检查清单
+
+1. 收取并处理三份独立复核报告（基线/威胁/巨石）；修复问题并更新对应 PR。
+2. 等待 #489/#490/#491 CI；确认路径安全、链接与事实无阻塞。
+3. 持续重抓占用：#484 合并后立即评估 preroll geometry；#248 后评估 testing/perf 纯移动；#397/#201/#196 清空后评估 DevicePump。
+4. 与 Astra 同步 Issue #481：获取 Debian x86-64 clean/incremental 构建与测试数据，填入基线待提供表（不改写为已提供）。
+5. 启动本地确定性端到端基准设计与最小可执行夹具（不调用付费接口）；先覆盖取消/资源回收与恢复，再扩展指标。
+6. 为 D-01/D-02/D-03/D-04/D-05 收集调用方/兼容证据并在协作 Issue 中申请明确方向；未决期间只做可逆工作。
+
+---
+
+本路线图随证据更新；完成状态以每项 PR 的验证与复核记录为准，不以本文件或 PR 数量宣称目标完成。

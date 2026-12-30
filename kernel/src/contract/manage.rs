@@ -25,7 +25,7 @@ use super::perm::{
 use super::state::{StateParts, Status, TriggerState};
 use super::tg::{Anchor, ErrorCode, Exposure, StopScope, TgCommand, TgError, trigger_id};
 use super::validate::{Violation, validate};
-use super::version::{ConfigStore, ConfigVersion, EditError};
+use super::version::{ConfigStore, ConfigVersion, EditError, Snapshot};
 
 /// Most Trigger rows in a `list` receipt.
 pub const MAX_LIST_ROWS: usize = 16;
@@ -182,6 +182,26 @@ fn exists(world: &World<'_>, id: &str) -> Result<(), TgError> {
     } else {
         Err(not_found(format!("unknown Trigger {id}")))
     }
+}
+
+/// The operator and the target must exist, and the operator's Ring must
+/// manage the target's.
+fn require_ring_management(world: &World<'_>, operator: &str, target: &str) -> Result<(), TgError> {
+    let ring = |id: &str| world.host.ring(id).ok_or_else(|| not_found(format!("unknown Trigger {id}")));
+    let operator_ring = ring(operator)?;
+    let target_ring = ring(target)?;
+    if !may_manage(operator_ring, target_ring) {
+        return Err(err(ErrorCode::Ring, format!("Ring {operator_ring} may not manage Ring {target_ring}")));
+    }
+    Ok(())
+}
+
+/// The current time and the target's configuration snapshot, in that order.
+fn target_snapshot(world: &World<'_>, target: &str) -> Result<(u64, Snapshot), TgError> {
+    exists(world, target)?;
+    let now = world.now_us;
+    let store = world.configs.get(target).ok_or_else(|| not_found(format!("unknown Trigger {target}")))?;
+    Ok((now, store.snapshot()))
 }
 
 /// The first live `use` grant that lets the operator do this to the target.
@@ -699,6 +719,13 @@ fn named_leaves_under(
     Ok(())
 }
 
+/// The leaves a patch names against the target's configuration, or the defaults.
+fn named_leaves_for(world: &World<'_>, target: &str, rest: &Value) -> Result<Vec<FieldPath>, TgError> {
+    let fallback = TriggerConfig::default();
+    let base = world.configs.get(target).map_or(&fallback, |store| store.config().as_ref());
+    named_leaves(base, rest)
+}
+
 /// Take the optimistic concurrency condition out of a patch.
 fn split_version(patch: &Value) -> Result<(Option<ConfigVersion>, Value), TgError> {
     let Some(map) = patch.as_object() else {
@@ -715,6 +742,15 @@ fn split_version(patch: &Value) -> Result<(Option<ConfigVersion>, Value), TgErro
         Some(_) => return Err(invalid("\"v\" is a positive integer")),
     };
     Ok((expected, Value::Object(rest)))
+}
+
+/// Refuse a patch whose `"v"` does not match the target's version.
+fn check_expected(target: &str, expected: Option<ConfigVersion>, version: ConfigVersion) -> Result<(), TgError> {
+    if let Some(expected) = expected.filter(|expected| *expected != version) {
+        let message = format!("expected {expected}, {target} is at {version}");
+        return Err(err(ErrorCode::VersionConflict, message));
+    }
+    Ok(())
 }
 
 fn lifecycle_enabled() -> FieldPath {
@@ -742,12 +778,7 @@ fn edit(
     // Naming reads the base. An unknown target is named against the
     // defaults, so that a caller without a grant gets the same answer as
     // for a Trigger that exists.
-    let fallback = TriggerConfig::default();
-    let base = world
-        .configs
-        .get(target)
-        .map_or(&fallback, |store| store.config().as_ref());
-    let named = named_leaves(base, &rest)?;
+    let named = named_leaves_for(world, target, &rest)?;
     if extend {
         let limits = limits_path();
         if let Some(leaf) = named.iter().find(|leaf| !limits.covers(leaf)) {
@@ -763,14 +794,7 @@ fn edit(
         .configs
         .get_mut(target)
         .ok_or_else(|| not_found(format!("unknown Trigger {target}")))?;
-    if let Some(expected) = expected
-        && expected != store.version()
-    {
-        return Err(err(
-            ErrorCode::VersionConflict,
-            format!("expected {expected}, {target} is at {}", store.version()),
-        ));
-    }
+    check_expected(target, expected, store.version())?;
     let re_admit = extend
         || named
             .iter()
@@ -947,13 +971,7 @@ fn stop(
         return destroy(world, operator, target, false);
     }
     need(world, operator, target, &Right::whole(Verb::Stop))?;
-    exists(world, target)?;
-    let now = world.now_us;
-    let snapshot = world
-        .configs
-        .get(target)
-        .ok_or_else(|| not_found(format!("unknown Trigger {target}")))?
-        .snapshot();
+    let (now, snapshot) = target_snapshot(world, target)?;
     let event = ConfigEvent::revoked(&snapshot, now, actor(operator), Some("fire".to_string()));
     if let Some(state) = world.states.get_mut(target) {
         state.status = Status::Revoked;
@@ -978,13 +996,7 @@ fn destroy(
 ) -> Result<Outcome, TgError> {
     let verb = if delete { Verb::Delete } else { Verb::Stop };
     need(world, operator, target, &Right::whole(verb))?;
-    exists(world, target)?;
-    let now = world.now_us;
-    let snapshot = world
-        .configs
-        .get(target)
-        .ok_or_else(|| not_found(format!("unknown Trigger {target}")))?
-        .snapshot();
+    let (now, snapshot) = target_snapshot(world, target)?;
     let event = if delete {
         ConfigEvent::deleted(&snapshot, now, actor(operator), None)
     } else {
@@ -1032,27 +1044,8 @@ fn revoke_caps(
     for cap in caps {
         need(world, operator, target, &Right::whole(*cap))?;
     }
-    let operator_ring = world
-        .host
-        .ring(operator)
-        .ok_or_else(|| not_found(format!("unknown Trigger {operator}")))?;
-    let target_ring = world
-        .host
-        .ring(target)
-        .ok_or_else(|| not_found(format!("unknown Trigger {target}")))?;
-    if !may_manage(operator_ring, target_ring) {
-        return Err(err(
-            ErrorCode::Ring,
-            format!("Ring {operator_ring} may not manage Ring {target_ring}"),
-        ));
-    }
-    exists(world, target)?;
-    let now = world.now_us;
-    let snapshot = world
-        .configs
-        .get(target)
-        .ok_or_else(|| not_found(format!("unknown Trigger {target}")))?
-        .snapshot();
+    require_ring_management(world, operator, target)?;
+    let (now, snapshot) = target_snapshot(world, target)?;
     let names: Vec<&str> = caps.iter().map(|cap| cap.as_str()).collect();
     let event = ConfigEvent::revoked(&snapshot, now, actor(operator), Some(names.join(",")));
     let mut outcome = Outcome::receipt(
@@ -1109,12 +1102,7 @@ fn reincarnate(
     // Tn exists or not.
     need(world, operator, target, &Right::whole(Verb::Reincarnate))?;
     let (expected, rest) = split_version(patch)?;
-    let fallback = TriggerConfig::default();
-    let base = world
-        .configs
-        .get(target)
-        .map_or(&fallback, |store| store.config().as_ref());
-    let named = named_leaves(base, &rest)?;
+    let named = named_leaves_for(world, target, &rest)?;
     let identity = identity_fields();
     for leaf in &named {
         if identity.contains(leaf) {
@@ -1123,34 +1111,19 @@ fn reincarnate(
         need(world, operator, target, &Right::write(leaf.clone()))?;
     }
     exists(world, target)?;
+    require_ring_management(world, operator, target)?;
+    // The guard only decides; `may_create` below needs the caller's Ring.
     let operator_ring = world
         .host
         .ring(operator)
         .ok_or_else(|| not_found(format!("unknown Trigger {operator}")))?;
-    let target_ring = world
-        .host
-        .ring(target)
-        .ok_or_else(|| not_found(format!("unknown Trigger {target}")))?;
-    if !may_manage(operator_ring, target_ring) {
-        return Err(err(
-            ErrorCode::Ring,
-            format!("Ring {operator_ring} may not manage Ring {target_ring}"),
-        ));
-    }
 
     let now = world.now_us;
     let store = world
         .configs
         .get(target)
         .ok_or_else(|| not_found(format!("unknown Trigger {target}")))?;
-    if let Some(expected) = expected
-        && expected != store.version()
-    {
-        return Err(err(
-            ErrorCode::VersionConflict,
-            format!("expected {expected}, {target} is at {}", store.version()),
-        ));
-    }
+    check_expected(target, expected, store.version())?;
     let (mut config, _) =
         apply_patch(store.config(), &rest, PatchMode::Create).map_err(reject_error)?;
     if !may_create(operator_ring, config.identity.ring) {
@@ -1684,20 +1657,7 @@ fn revoke(
     if !may_manage_right(world, operator, target, right, level) {
         return Err(permission(format!("{operator} may not manage {target}")));
     }
-    let operator_ring = world
-        .host
-        .ring(operator)
-        .ok_or_else(|| not_found(format!("unknown Trigger {operator}")))?;
-    let target_ring = world
-        .host
-        .ring(target)
-        .ok_or_else(|| not_found(format!("unknown Trigger {target}")))?;
-    if !may_manage(operator_ring, target_ring) {
-        return Err(err(
-            ErrorCode::Ring,
-            format!("Ring {operator_ring} may not manage Ring {target_ring}"),
-        ));
-    }
+    require_ring_management(world, operator, target)?;
     exists(world, holder)?;
     exists(world, target)?;
     let theirs = Principal::trigger(holder);

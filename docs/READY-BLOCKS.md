@@ -41,7 +41,7 @@
 | `scene` | 帧所属的场景代际 |
 | `interaction` | `glyph` 图**可见时间窗内**交互事件的指纹（`interaction_fingerprint(events, last_frame_captured_us)`）；窗外旧/未来事件不参与。空可见集、其它格式或无事件 glyph 为 0；只写 `glyph` 的块用指纹，非 glyph 格式保持 0，因此不改变 raw/flow 等格式的命中率 |
 
-- **帧代**：`frame_generation(ids)`。单帧就是它的时间轴帧 id；多帧编码（flow、rank、slit、boxes 用 2 帧，rgb、trail 用 3 帧，grid 用 4 帧）把帧数与全部 id 混成一个 64 位值，所以只有帧集合完全相同才同代。
+- **帧代**：`frame_generation(ids)`。单帧就是它的时间轴帧 id；多帧编码把帧数与全部传入 id 按顺序混成一个 64 位值（各编码实际使用的帧数见 [ENCODINGS.md](ENCODINGS.md) 0.3：flow 用最后 2 帧，rgb 取首/中/末，trail 用最后 3 帧，grid 用 4 帧，rank 用最后 T 帧，slit、boxes 用全部帧），所以只有传入 `ids` 的帧集合与顺序完全相同才同代。
 - **几何**（`Geometry`）：`region`（物理像素区域，半开区间）、`origin_dev`、`scale`、`dpr`、`size`（图像像素尺寸）。五个字段都进键。`dpr` 用 `Dpr` 包装，只接受有限且大于 0 的值，按位比较，不因取整合并两次采集。存储只比较这些值，不从其中几个推另一个。
 - **键只在一个地方构造**：`ReadyKey` 的字段公开，没有构造函数。写入侧与查找侧各写一个字面量时，编译器只保证九个字段齐全，不保证取值来源一致；两边一旦不同，命中率就是零。宿主用同一个 `key_of`（第 7.1 节）构造各处的键。
 - **交互事件进键（W4.6/r2）**：`glyph` 编码读 `request.events`；宿主从预卷计划与设备 `user_input`／语音事件生成它们，并先按最后一帧 `captured_us` 与 `glyph.window_ms`（默认 1 s）筛出编码器可见的事件，再由 `interaction_generation(visible_events)` 混合 kind、at_us、坐标、文本与直到时刻（空可见集返回 0）。块的 `PreparedBlock.interaction` 就是编码任务烘入的同一指纹，查找用 `key_of(block, …)` 取它；不同叠加层不共享 URL，无事件 glyph 不复用有事件 URL，窗外旧事件也不会造成无谓 miss。`EncodeParams` 与 `detail` 仍不在键里（宿主传 `EncodeParams::default()`；改设备级 `capture_quality` 不换 `version`，且它已不决定 Trigger 采集图的编码质量）；Feed 的声明 `quality` 进 `ReadyKey.quality`，其配置修改走新 `version` 与 §7.5 的 `Invalidation::Version` 丢弃旧块。

@@ -1,6 +1,6 @@
 # 上下文归档宿主模块（T-RESTORE-B）
 
-`kernel/src/archive_host.rs` 是把 `history::Archive`（不可变检查点归档）、`history::Writer`（异步落盘）、`sql_source::SqlSource`（SQL 输入块文本）接到模型轮上的独立模块。它不持有 `Host` / `ModelRound` 的内部状态，只依赖 `history` / `sql_source` / `prompt` / `host::intent::EditOp` / `Harness` 的公开接口；`host/**` 的接入由宿主负责人完成，步骤见第 9 节（本次修订了同轮 `Edit` 的在途前缀、`Harness` 共享归档、`sql:` 块配置来源与接线顺序）。
+`kernel/src/archive_host.rs` 是把 `history::Archive`（不可变检查点归档）、`history::Writer`（异步落盘）、`sql_source::SqlSource`（SQL 输入块文本）接到模型轮上的独立模块。它不持有 `Host` / `ModelRound` 的内部状态，只依赖 `history` / `sql_source` / `prompt` / `host::intent::EditOp` / `Harness` 的公开接口；`host/**` 的接入已在现行 `kernel/src/host/mod.rs` 落地；第 9 节只保留 Edit / follow 生效顺序规范（§9.3、§9.5）：同轮 `Edit` 的在途前缀与提交后 follow 的前缀、归档头对应。
 
 模块受 `#[cfg(feature = "sqlite")]` 保护。宿主集成测试见 `kernel/tests/archive_host.rs`。写入进度还涉及 `history::Writer` 的队列票号和 `sql_source::SqlSource` 对每个队列的确认记录。
 
@@ -197,6 +197,8 @@ pub fn turn_prefix(turn: &Turn) -> Option<Arc<CachePoint>>
 - **清除级别同步**：`ArchiveHost` 的默认 clearance 为 0，`Harness::set_clearance(h, n)` 不会自动传给 `ArchiveHost`。宿主应提供统一 setter（例如 `Host::set_clearance(&mut self, h, n)`，同时调 `self.archive.set_clearance(h, n)` 与 `self.harness.set_clearance(h, n)`），不要只调一边。节点被 `Archive::label` 标了 clearance>0 后，`ArchiveHost` 的 `edit`/`sql_query`/`query` 会按 `ArchiveHost` 的 clearance 判权，`Harness` 的节点锚点按 `Harness` 的 clearance 判权；两边不一致时会出现“一边能编辑、一边 `tg new C<id>` 被拒”。
 - `Harness` 挂上同一归档后，`tg new C<id>` 的 ACL 走 `history` 的 `may_read`/分支规则，与 `ArchiveHost` 看到的节点与分支必须同源；若宿主把 `ArchiveHost` 换成另一份库，`Harness` 也必须同步换成同一份（`attach_harness` 重新调用）。
 - 若 `harness.rs` 不能改：本模块已提供 `attach_harness`/`open_connection`，不需要改 `harness.rs`；`Harness::set_archive` 与 `set_clearance` 已存在且公开。宿主侧只需在 `host/mod.rs` 调用它们并加统一 setter。
+- **初始前缀必须同一 Arc**：已接归档时，`Host::register` 必须先对同一个 `Arc<CachePoint>` 调用 `archive.save(Some(handle), &point)`，再用同一个 `point` 经现行 `bind_config_prompt_with_core(handle, point, Arc::new(allowed))` 绑定；值相等但不同的 Arc 会让首个 commit 把整段初始前缀重存为第二个根。保存失败不得留下订阅或额度绑定（`kernel/tests/trigger_wiring.rs::a_failed_live_mount_cannot_receive_input_or_take_the_reserved_lane`）。
+- **启动/注册失败不得静默跳过**：SQL Program 构造或注册失败发生在 `Host::try_new`（`kernel/src/host/mod.rs:1304–1323`；`attach_harness` 失败也在 `try_new` 返回错误，`Host::new` 随之失败）；`Host::register` 的前缀归档保存失败则在发布 Handle 前经 `register_config_with` 的 `prepare` 回调返回错误（见 `kernel/src/host/mod.rs` 的 `try_new` 与 `register`）。
 
 ## 7. 不变量与并发
 
@@ -225,111 +227,7 @@ pub fn turn_prefix(turn: &Turn) -> Option<Arc<CachePoint>>
 
 `Keep` / `Delete` / `Edit` 都是对当前检查点的整项编辑算子；只含 `Keep` 的意图把当前内容固定为新检查点。拒绝原因通过 `e.to_string()` 进入工具回执与 `intent.refused`，文本可区分：`not authorized`、`unknown archive node N`、`not wired: …`、`query failed: …`、`rejected: …`。
 
-## 9. 宿主接线指南（由宿主负责人改；本任务未改 `host/**`）
-
-### 9.0 必须按顺序完成的清单
-
-1. `host/config.rs` + `docs/CONFIG.md`：放行 `sql:<name>` 块并加入 SQL Program 定义来源（§9.2，**S2**；不做则 `query` 的 SQL 块路径不可达）。
-2. `host/mod.rs`：`Host` 增加 `archive: ArchiveHost`；启动时按配置建 `ArchiveHost`、注册 SQL Program、**`attach_harness` 挂同一归档**、建立 clearance 统一 setter（§9.1、§6 **S1**）。
-3. `host/mod.rs::Host::register`：用**同一个 `Arc<CachePoint>`** 先 `archive.save(Some(handle), &point)` 再 `bind_config_prompt(handle, point)`（§9.1）。
-4. `host/intents.rs::apply_turn`：`Edit`/`Sql` 分支；`Edit` 成功必须 `rebase_turn` + `retarget_prompt_from`（§9.3 **B1**）。
-5. `host/assembly.rs`：`text_block` 两个调用点传 `turn` 并接 `query`；`item_of` 补字符串 `content`（§9.4、§5 **D5** 硬前置）。
-6. `host/llm.rs::commit`：`commit_branch → archive.commit → follow 时 retarget_prompt`；下一轮组装前 `await_writes`；缓存键/失效落到编辑节点（§9.5 **B1/D9**）。
-7. 按 §11 加宿主级集成测试：同轮 `Edit → commit →` 下一轮前缀与归档头、`follow=false`、`tg new`（挂 Harness 后）、`sql:` 块走 `query`。
-
-### 9.1 `host/mod.rs`
-
-1. `Host` 增加字段 `archive: ArchiveHost`（没有归档时用 `ArchiveHost::unwired()`），提供 `archive() -> &ArchiveHost` / `archive_mut(&mut self) -> &mut ArchiveHost`（命名可随代码风格）。
-2. 启动（`Host::new`，约 450–470 行构造 `harness: Harness::new(kernel)` 之后）：
-   - 归档来源：`HostConfig` 目前没有归档路径字段；宿主可先固定 `ArchiveHost::open(path)`/`in_memory()`，或新增 `HostConfig` 字段（需同步 `FIELDS` 与 `docs/CONFIG.md` 字段表，见 §9.2 同样流程）；或由 `HostDeps` 注入。无论哪种，未配置时用 `ArchiveHost::unwired()`。
-   - 若 `HostConfig` 定义了 SQL Programs（§9.2），此时逐项 `Program::new(&draft.query)` → `with_bindings(draft.bindings)` → `nodes` 有值时 `over_nodes(nodes)` → `archive.register(&name, program)`；任何 `Reject` 都应作为启动配置错误（与其它配置校验同样处理），不要静默跳过。若选择 `HostDeps` 注入 `Vec<(String, sql_source::Program)>`，在 `HostDeps`（mod.rs 约 187–202 行）加字段并在 `Host::new` 里逐个 `register`。
-   - `let mut harness = Harness::new(kernel); archive.attach_harness(&mut harness)?;`（失败则启动失败）。这一步让 `tg new C<id>` / `context.anchor: "node:<id>"` 能查到同一个库；未挂归档时模型一旦编辑（`anchor_node` 被设置），后续 `tg new` 会因 `NoArchive` 被 `Denied`。内存归档必须走 `attach_harness`/`open_connection`，不能另开 `:memory:`。
-   - 清除级别：在 `Host` 上提供 `set_clearance(&mut self, h: Handle, n: u8)` 同时调 `self.archive.set_clearance(h, n)` 与 `self.harness.set_clearance(h, n)`；`Host` 初始配置里若给某些 Trigger 设了 clearance，也走同一个 setter。全仓目前生产代码没有 `Harness::set_clearance` 调用点，宿主接入 `tg`/权限时应把 setter 作为唯一入口。`set_principal` 仅当宿主需要覆盖句柄推导身份时调用（例如把某个系统 Trigger 设为 `Principal::host()`）。
-3. `Host::register`（约 748–764 行）——初始前缀的**同一个 Arc**：
-   当前代码：
-   ```rust
-   if assembly::is_model(&config)
-       && let Some(point) = assembly::prefix(&config)
-   {
-       self.harness.kernel_mut().bind_config_prompt(handle, point);
-   }
-   ```
-   改为先保存再绑定，保存与绑定必须是同一个 `Arc`：
-   ```rust
-   if assembly::is_model(&config)
-       && let Some(point) = assembly::prefix(&config)
-   {
-       // The archive stamps this exact Arc's `storage` with (key, node id).
-       // Binding a different equal-valued Arc would make the first commit
-       // re-save the whole initial prefix as a second root.
-       let _ = self.archive.save(Some(handle), &point);
-       self.harness.kernel_mut().bind_config_prompt(handle, point);
-   }
-   ```
-   `ArchiveHost::save` 失败（如未接归档时的 `NoArchive`）可以忽略还是映射成 `RegisterError` 由宿主决定；但**已接归档时必须成功**，否则该 handle 没有初始归档头，首个 `Edit` 会 `Rejected("no visible checkpoint is mapped to this round")`。`save` 的节点成为该 Trigger 的 `head`；首次 `commit` 的子节点 `parent` 指向它，不会重复保存。
-4. 下一轮组装前追平写入：在宿主的等待/驱动路径（不在内核调度回调里）对即将发射模型轮或即将组装的 Trigger 调用 `archive.await_writes(timeout)`（见 §9.5）。
-
-### 9.2 `host/config.rs` 与 `docs/CONFIG.md`：放行 `sql:` 块并给出 Program 定义来源（S2）
-
-现状：`host/config.rs:2031–2036` 对所有 `source.starts_with("sql:")` 报 `this host runs no SQL programs, so a `sql:` block has nothing to read`；`HostConfig` 没有 Program 定义字段，`HostDeps` 也没有 SQL Program 来源；回归测试 `input_blocks_must_name_programs_this_host_runs`（约 2279–2291 行）用 `("sql:daily", "runs no SQL programs")` 锁定该拒绝；`docs/CONFIG.md:160, 381` 也写着不支持。**不先改这里，`ArchiveHost::query` 的 SQL 块路径在真实宿主永远不可达**（只有 `IntentKind::Sql → sql_query` 能工作）。
-
-推荐改动（具体到字段）：
-
-1. `kernel/src/host/config.rs`：
-   - 新增配置类型（放在 `ProgramsConfig` 附近均可）：
-     ```rust
-     /// Named read-only SQL Programs for `input.blocks[].source = "sql:<name>"`.
-     #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-     #[serde(default, deny_unknown_fields)]
-     pub struct SqlProgramsConfig {
-         pub programs: BTreeMap<String, SqlProgramConfig>,
-     }
-
-     #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-     #[serde(default, deny_unknown_fields)]
-     pub struct SqlProgramConfig {
-         /// Query text passed to `sql_source::Program::new` (1..=8192 bytes).
-         pub query: String,
-         /// Text bindings for `?1`, `?2`, ... (at most 64).
-         pub bindings: Vec<String>,
-         /// Optional explicit node scope (`Program::over_nodes`, 1..=4096 nodes);
-         /// `None` is `NodeScope::Visible` (whatever the caller may read).
-         pub nodes: Option<Vec<i64>>,
-     }
-     ```
-   - `HostConfig`（约 62–87 行）加 `#[serde(default)] pub sql_programs: SqlProgramsConfig`（`deny_unknown_fields` 下 JSON 节名就是 `"sql_programs"`；若想叫 `"sql"` 可用 `#[serde(rename = "sql")]`，二选一并写进文档）。
-   - `FIELDS`（约 833 行起的字段表）补 `sql_programs`、`sql_programs.programs` 及每个子字段的 `FieldDoc`（`path`/`kind`/`default`/说明，按现有表的 `Kind` 选字符串/数组/对象等）；否则 `the_field_table_matches_the_document` 与 `the_field_table_is_sorted_and_unique` 会失败。
-   - 校验 `HostConfig::resolve`（约 2018–2037 行）把 `else if source.starts_with("sql:")` 的拒绝换成：
-     ```rust
-     } else if let Some(name) = source.strip_prefix("sql:") {
-         // Same naming rule as `SqlSource::register` (1..=124 bytes, [A-Za-z0-9_]).
-         if name.is_empty() || name.len() > 124 || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
-             errors.push(ConfigError::new(path, "expected `sql:<name>` with an ASCII identifier of at most 124 bytes"));
-         } else if let Some(draft) = sql_programs.programs.get(name) {
-             // Validate at resolve time by building the same Program the host will register.
-             match sql_source::Program::new(&draft.query)
-                 .and_then(|p| p.with_bindings(&draft.bindings.iter().map(String::as_str).collect::<Vec<_>>()))
-                 .and_then(|p| match &draft.nodes {
-                     Some(nodes) => p.over_nodes(nodes),
-                     None => Ok(p),
-                 }) {
-                 Ok(_) => {}
-                 Err(why) => errors.push(ConfigError::new(
-                     format!("{base}.input.blocks[{position}].source"),
-                     format!("sql program `{name}` is invalid: {why}"),
-                 )),
-             }
-         } else {
-             errors.push(ConfigError::new(path, format!("sql program `{name}` is not defined under sql_programs")));
-         }
-     }
-     ```
-     （`resolve` 里需要拿到已解析的 `host.sql_programs`；`HostConfig::resolve` 已解析各节，按现有 `section(...)` 方式取。）
-   - 回归测试：`input_blocks_must_name_programs_this_host_runs` 中把 `("sql:daily", "runs no SQL programs")` 换成
-     `("sql:daily", "not defined under sql_programs")` 并加一个带 `"sql_programs":{"programs":{"daily":{"query":"SELECT 1"}}}` 的正例、非法名字例（如 `sql:`、`sql:a-b`）、未定义名例；`docs/CONFIG.md` 的字段表 `<!-- fields:begin/end -->` 按 `FIELDS` 增补，并更新第 160 行“引用完整性”和第 381 行错误表（改为“`sql:<name>` 未在 `sql_programs` 定义 / Program 非法”）。
-2. `host/mod.rs::Host::new`：读取 `config.sql_programs.programs`，按上面 §9.1 的步骤构造并 `archive.register(name, program)`；顺序在注册任何 Trigger 之前。
-3. 备选（不想给 `HostConfig` 加字段时）：在 `HostDeps`（mod.rs 187–202 行）加 `pub sql_programs: Vec<(String, sql_source::Program)>`（或 `BTreeMap`）；`config.rs` 只校验 `sql:<name>` 的名字格式、不要求定义存在（缺失时运行时由 `SqlSource` 返回 `SqlText::NotWired("no SQL Program named <name> is registered")`）；`Host::new` 注册 `HostDeps.sql_programs`；`docs/CONFIG.md` 第 160/381 行同步。代价是拼写错误到运行时才报 NotWired 而不是配置错误，但能保留四态可观测。
-4. 若本轮只接 `IntentKind::Sql`（`sql_query`）而不接 SQL 块：在 `host/config.rs` 仍保持拒绝 `sql:` 的前提下，§9.3 的 `Sql` 意图分支和 §9.1 的 `attach_harness` 可先做；§9.4 的 `text_block` 改动可留到做 S2 时一起。不要在配置仍拒绝 `sql:` 时宣称 SQL 块四态已可达。
+## 9. Edit / follow 的生效顺序（已接线；保留规范）
 
 ### 9.3 `host/intents.rs::apply_turn`（B1 的修复步骤）
 
@@ -341,7 +239,7 @@ IntentKind::Edit(_) | IntentKind::Sql { .. } => {
 }
 ```
 
-替换为按以下顺序执行（伪代码按现有 API 写，`Host` 的访问器名按 §9.1）：
+替换为按以下顺序执行（伪代码按现有 API 写，`Host` 的访问器名以现行 `kernel/src/host/mod.rs` 为准）：
 
 ```rust
 IntentKind::Edit(ops) => {
@@ -395,27 +293,6 @@ IntentKind::Sql { query, args } => {
 - 轮次中止（`fail`/断流）：编辑已发布且 slot 已重定向，下一轮从 E 出发；在途 Turn 丢弃。若宿主希望“中止轮次的 Edit 回滚”，需要额外的归档回滚接口（`history` 没有提供）；当前语义是编辑即时生效。
 - `RoundRef::mapped(round.source, turn.ring())` 取的是 `ArchiveHost` 的映射头。编辑发生时它应等于本轮实际前缀对应的节点：`Host::register` 已 `save` 初始前缀；上一轮 `llm::commit` 已 `archive.commit`；`await_writes` 已追平。**`context.follow = false` 且上一轮提交后**头可能是上一轮的提交 C，而 slot 实际前缀是该轮编辑的 E（见 §9.5 表）；此时宿主应为本轮传显式节点 `RoundRef::trigger(round.source, turn.ring(), node_of_round_prefix)`（或按 §9.5 在 follow=false 提交后 `set_head` 对齐）。
 
-### 9.4 `host/assembly.rs`
-
-1. `text_block`（约 1013–1052 行）签名加 `turn: &Turn`（或把需要的 `turn` 向下传），两个调用点都要改：
-   - `assemble` 的 `resolve` 闭包（约 449–469 行，`Kind::Text => text_block(...)` 在 465 行；`turn` 在 419 行已是 `&Turn`——注意闭包内对 `turn` 的使用与 `kernel` 借用，按现有结构传即可）；
-   - `degraded_request`（约 659 行 `Kind::Text => text_block(host, config, turn.source(), *feed, now)`，该函数已有 `turn: &Turn` 参数）。
-2. `text_block` 的 `BlockKind::Sql` 分支（现 1049 行 `BlockKind::Sql | BlockKind::Program => String::new()`）改为：
-
-   ```rust
-   BlockKind::Sql => host
-       .archive()
-       .query(turn, SqlBlock::of(feed), Duration::ZERO)
-       .text(),
-   BlockKind::Program => String::new(), // program-feeds are wired elsewhere
-   ```
-
-   `SqlBlock::of(feed)` 会把 `sql` 块在 `input.blocks` 中的位置还原（带 signal offset 的 Feed 也能还原）。`PreparedInputs` 只承载 `Kind::Frames` 的预卷帧；SQL/收据/程序文本是 `Kind::Text`，由 `text_block` 同步产出。
-3. “未接入”的呈现：`Host.archive` 为 `unwired()` 时 `query` 返回 `[sql] not-wired: no archive is wired into this host`（可区分的未接入）。若想保留旧基线“未接归档时该块贡献空串”，在 `text_block` 先判 `host.archive().is_wired()`，未接才返回 `String::new()`；不要吞掉已接归档时的 `NotWired`/`Failed` 文本。
-4. 读己之写：`text_block` 在组装线程只用 `Duration::ZERO`；在组装前调用 `await_writes`（§9.5）。未追平时注入 `[sql] failed: not yet visible`，不会注入旧行。
-5. **`item_of` 硬前置**：按 §5 在 `item_of`（832–873 行）补字符串 `content` 分支；不补则整项 `Edit` 的替换文本不计 token。补后加一条走真实 `assemble` 的 `OverBudget` 宿主级断言（§11）。
-6. 预算报告：`assemble` 的 `history_shape(recipe)`（499 行）会沿新前缀 `CachePoint::parent()` 展开；`estimate` / `plan_compaction` 照常给出 `CompactionDeferred` / `OverBudget`；`ArchiveHost` 不截断前缀。
-
 ### 9.5 `host/llm.rs::commit`、追平与顺序
 
 `commit`（约 907–961 行）在 `let branch = host.kernel_mut().commit_branch(&mut turn, delta);`（921 行）之后：
@@ -453,10 +330,6 @@ if let Some(point) = branch.clone() {
   - `retarget_prompt_from` / `rebase_turn` 后若沿用旧 version 方案，必须在重定向处调用 `cache.invalidate(SegmentKind::History)`（或 `prune_to` 只保留当前链版本）；`cache` 的具体归属按 P1-F 的集成位置。
   - 旧前缀与旧缓存条目本身仍有效（不可变），只是不能服务给新分支；`outcome.prefix` 带 `(archive.key, outcome.node)` 存储标记，之后 `commit_branch` 的新点以它为父，`Archive::save` 只追加新点并挂到编辑节点下。
 
-### 9.6 事件与观测（可选）
-
-`ArchiveHost::drain_events()` 只记录成功编辑的 `ArchiveEvent::Edited { trigger, node, branch, source, actor, prefix_items }`，且只保留最近 256 条（`EVENT_LOG_CAPACITY`）；没有及时取走而被挤出的条数由 `dropped_events()` 累计上报，宿主可据此发现需要更勤地取事件。宿主当前没有自动 drain，故该上限保证常驻进程的编辑通知不会随轮数无界增长。被拒编辑没有 `ArchiveEvent`，由 `round.refuse` 走既有 `intent.refused`；`sql_query` 的四态通过工具回执/文本进入工具结果事件。`query` 的四态进入组装后的提示文本（见 §9.4）。
-
 ## 10. 已知限制与接口缺口
 
 未改 `history.rs`、`sql_source.rs`、`harness.rs`、`host/**`，只用了公开接口；以下是实现与接入中遇到的边界：
@@ -471,17 +344,6 @@ if let Some(point) = branch.clone() {
 8. **`sql_query` 的绑定值**只接受字符串、数字、布尔（按文本绑定传给 `Archive::select_as`）；`null`/对象/数组返回 `Rejected`。`select_as` 的绑定本身是 `&[&str]`。
 9. **事件范围**：`ArchiveHost` 只在成功编辑时记录 `ArchiveEvent::Edited`；异步提交事件未单列（提交失败通过 `commit` 返回值与 `await_writes` 报告）。
 10. **`Harness` 同步仍是宿主责任**：`attach_harness`/`open_connection` 只负责“同一库”；`set_clearance` 不会自动广播，宿主必须通过统一 setter 同时更新 `ArchiveHost` 与 `Harness`。`Harness::set_archive` 在宿主里是独占挂载；如果 `Harness` 内部要锁归档，注意不要与 `ArchiveHost` 的 `archive` 连接同时持有两次写事务（它们是不同连接，SQLite busy_timeout 5s）。
-11. **`sql:` 块配置尚未存在**：`host/config.rs` 当前拒绝 `sql:`，`HostConfig`/`HostDeps` 没有 Program 定义字段；§9.2 是宿主负责人必须先做的清单项，本任务未改。
-
-## 11. 宿主级验收测试清单（接线后必须补）
-
-本任务的测试证明模块与 `Kernel` 的在途 Turn/提交序列（模拟 `intents.rs` + `llm.rs` 的顺序）；`host/**` 接线后还要在宿主级补：
-
-1. **Edit 同轮生效（follow=true）**：模型一轮里发 `Edit{Keep(1), Edit(1,"rewritten")}` 后正常结束；断言本轮 `branch` 的 `parent` 是编辑节点 E（`Archive::node(commit).parent == Some(E)`），归档头是提交点 C，下一轮模型请求的 input 含 `rewritten` 与本轮输出（`ArchiveHost::turn_prefix(next)` 指向 C）。对应模块测试 `an_edit_rebases_the_in_flight_round_and_follow_true_advances_to_it`。
-2. **follow=false**：下一轮前缀是 E（不包含本轮增量）、归档头是 C；若宿主用 `RoundRef::mapped`，断言已 `set_head(E)` 或显式传节点。对应 `follow_false_keeps_the_edit_as_fork_base_while_the_head_is_the_last_commit`。
-3. **`tg new` / 节点锚点**：`attach_harness` 后模型（或 `Harness::tg`）用 `new C<E>`、`new self` 等走 `check_inherited` 的命令成功；未挂归档时（对照）为 `Denied`。clearance 同步：`label(root, clearance=5)` 后统一 `set_clearance(h,5)` 两边都放行。对应模块测试 `harness_shares_the_same_archive_including_in_memory`。
-4. **`sql:` 块**：配置定义 `sql_programs.programs.all` 后 `input.blocks[].source="sql:all"` 能通过 `HostConfig::resolve`，真实组装的提示里出现 `[sql] rows: …` / `[sql] empty` / `[sql] not-wired: …` / `[sql] failed: …` 的可区分文本；未定义 Program 或名字非法在配置校验即报错（或按备选方案在运行时 NotWired）。对应模块测试 `the_six_outcome_classes_are_distinguishable`、`a_round_reads_what_was_just_committed`、`an_unpersisted_commit_is_not_shown_and_waits_are_bounded`。
-5. **预算硬前置**：`item_of` 补字符串 `content` 后，真实 `assemble` 对 4000 字符 Edit 替换返回 `OverBudget`（`over_tokens > 0`），不是静默截断或 `fits`；对应 `the_budget_assertion_pins_the_required_string_content_item_rule`、`edits_change_the_prefix_length_and_over_budget_is_reported_not_truncated`。
 
 ## 12. 复现
 

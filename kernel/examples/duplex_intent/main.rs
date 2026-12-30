@@ -6,6 +6,7 @@ use hyperreactor_kernel::{
     host::{
         Host, HostDeps, ManualClock, VoiceSubmission,
         config::HostConfig,
+        registration::GroupSubscriptions,
         testing::{RecordingDevice, RecordingOutput},
     },
     obs::{EventKind, voice::{FinalQueryProgress, final_query_progress}},
@@ -116,7 +117,7 @@ fn receive(host: &mut Host, rx: &Receiver<Request>, now: u64) -> Request {
     }
 }
 
-fn replay(final_text: &str, score: impl FnOnce(&str) -> Option<Score>) -> Option<Score> {
+fn fixture() -> (Host, Arc<RecordingDevice>, Arc<ManualClock>, Receiver<Request>) {
     let device = Arc::new(RecordingDevice::default());
     let clock = Arc::new(ManualClock::new(START));
     let (tx, rx) = mpsc::sync_channel(3);
@@ -127,11 +128,27 @@ fn replay(final_text: &str, score: impl FnOnce(&str) -> Option<Score>) -> Option
     let cfg = config();
     let planned = cfg.resolve(START).unwrap().triggers;
     let mut host = Host::new(cfg, deps);
-    for t in planned {
-        host.register(t.slot, t.ring, t.rights, t.config, START)
-            .unwrap();
-    }
+    host.register_planned_group(&planned, GroupSubscriptions::RejectOverlap, START)
+        .expect("independent draft and voice channels");
     host.step(START);
+    (host, device, clock, rx)
+}
+
+fn finish_rounds(host: &mut Host, now: u64) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !host.rounds().is_empty() || !host.llm_rounds().is_empty() {
+        host.step(now);
+        assert!(Instant::now() < deadline, "rounds did not finish");
+        std::thread::yield_now();
+    }
+}
+
+fn replay(
+    partial_text: &str,
+    final_text: &str,
+    score: impl FnOnce(&str) -> Option<Score>,
+) -> Option<Score> {
+    let (mut host, device, clock, rx) = fixture();
     let (started, drafts) = host.deliver_with_model_text(
         Event::ExternalChannel {
             channel: "draft".into(),
@@ -156,7 +173,7 @@ fn replay(final_text: &str, score: impl FnOnce(&str) -> Option<Score>) -> Option
     // The first transcript arrives while the previous voice round occupies
     // its slot. Only the final correction should reach the readout.
     let at = clock.advance(10_000);
-    let partial = gate.query(2, 12, "Stop", None, at).unwrap().with_exact_queue_bounds();
+    let partial = gate.query(2, 12, partial_text, None, at).unwrap().with_exact_queue_bounds();
     let at = clock.advance(10_000);
     let latest = gate.query_final(3, 12, final_text, None, at).unwrap().with_exact_queue_bounds();
     let late = gate.query(4, 12, "An obsolete partial", None, at).unwrap();
@@ -182,7 +199,8 @@ fn replay(final_text: &str, score: impl FnOnce(&str) -> Option<Score>) -> Option
     host.step(at);
     let [queued, closed, refused, ack] = receipts.map(|reply| reply.try_recv().unwrap());
     assert_eq!(queued.kind, VoiceAckKind::Queued);
-    assert_eq!(queued.text_bytes, Some("Stop".len()));
+    assert_eq!(queued.text_bytes, Some(partial_text.len()));
+    assert_eq!(queued.original_bytes, Some(partial_text.len()));
     assert!(!queued.truncated);
     assert_eq!(closed.kind, VoiceAckKind::Finalized);
     assert_eq!(closed.text_bytes, Some(final_text.len()));
@@ -221,12 +239,7 @@ fn replay(final_text: &str, score: impl FnOnce(&str) -> Option<Score>) -> Option
     assert_eq!(current.complete(advice), [true, true]);
     assert_eq!(draft.complete("independent"), [true, true]);
 
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while !host.rounds().is_empty() || !host.llm_rounds().is_empty() {
-        host.step(at);
-        assert!(Instant::now() < deadline, "rounds did not finish");
-        std::thread::yield_now();
-    }
+    finish_rounds(&mut host, at);
     assert!(rx.try_recv().is_err());
     assert_eq!(draft_reply.result.try_recv().unwrap().as_deref(), Ok("independent"));
     let events = host.bus().snapshot(0);
@@ -264,42 +277,60 @@ fn replay(final_text: &str, score: impl FnOnce(&str) -> Option<Score>) -> Option
     result
 }
 
-fn input(reader: impl Read) -> Result<String, &'static str> {
+fn input<const N: usize>(reader: impl Read) -> Result<[String; N], &'static str> {
     let mut bytes = Vec::new();
-    // 128 Unicode scalar values, optional CRLF and one overflow byte.
+    // 128 Unicode scalar values and CRLF per line, plus one overflow byte.
+    let bound = N * (128 * 4 + 2);
     reader
-        .take(515)
+        .take((bound + 1) as u64)
         .read_to_end(&mut bytes)
         .map_err(|_| "read replay input")?;
-    let raw = std::str::from_utf8(&bytes).map_err(|_| "expected UTF-8")?;
-    let line = raw
-        .strip_suffix("\r\n")
-        .or_else(|| raw.strip_suffix('\n'))
-        .unwrap_or(raw);
-    if line.trim().is_empty()
-        || line.chars().count() > 128
-        || line
-            .chars()
-            .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
-    {
-        return Err("expected one nonempty line of at most 128 characters");
+    if bytes.len() > bound {
+        return Err("replay input too long");
     }
-    Ok(line.to_owned())
+    let raw = std::str::from_utf8(&bytes).map_err(|_| "expected UTF-8")?;
+    let mut lines = raw.lines();
+    let mut out = std::array::from_fn(|_| String::new());
+    for slot in &mut out {
+        let line = lines.next().ok_or("missing replay line")?;
+        if line.trim().is_empty()
+            || line.chars().count() > 128
+            || line
+                .chars()
+                .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
+        {
+            return Err("expected nonempty lines of at most 128 characters each");
+        }
+        *slot = line.to_owned();
+    }
+    if lines.next().is_some() {
+        return Err("extra replay line");
+    }
+    Ok(out)
 }
 
 fn main() -> Result<(), &'static str> {
+    const USAGE: &str = "usage: duplex_intent [WEIGHTS] [--stdin | --revisions]";
     let mut args = std::env::args_os().skip(1);
-    let net = args
-        .next()
-        .map(PathBuf::from)
-        .map(|p| Network::load(&p))
-        .transpose()?;
-    let message = match args.next() {
-        None => "Don't stop, keep explaining.".to_owned(),
-        Some(mode) if mode == "--stdin" && args.next().is_none() => input(io::stdin().lock())?,
-        _ => return Err("usage: duplex_intent [WEIGHTS [--stdin]]"),
+    let first = args.next();
+    let (weights, mode) = match first {
+        Some(flag) if flag == "--revisions" || flag == "--stdin" => (None, Some(flag)),
+        path => (path, args.next()),
     };
-    let result = replay(&message, |text| net.as_ref()?.score(text));
+    if args.next().is_some() {
+        return Err(USAGE);
+    }
+    let net = weights.map(PathBuf::from).map(|p| Network::load(&p)).transpose()?;
+    let [partial, message] = match mode {
+        None => ["Stop".to_owned(), "Don't stop, keep explaining.".to_owned()],
+        Some(m) if m == "--stdin" => {
+            let [message] = input(io::stdin().lock())?;
+            ["Stop".to_owned(), message]
+        }
+        Some(m) if m == "--revisions" => input(io::stdin().lock())?,
+        _ => return Err(USAGE),
+    };
+    let result = replay(&partial, &message, |text| net.as_ref()?.score(text));
     if let Some(s) = result {
         println!(
             "{}",
@@ -311,7 +342,7 @@ fn main() -> Result<(), &'static str> {
 
 #[test]
 fn the_final_turn_cannot_be_silently_cut_or_joined() {
-    assert_eq!(input("先别停。\r\n".as_bytes()).unwrap(), "先别停。");
+    assert_eq!(input::<1>("先别停。\r\n".as_bytes()).unwrap(), ["先别停。"]);
     for bad in [
         "\n".to_string(),
         "a\nb".into(),
@@ -322,15 +353,15 @@ fn the_final_turn_cannot_be_silently_cut_or_joined() {
         "说".repeat(129),
         "🗨".repeat(129),
     ] {
-        assert!(input(bad.as_bytes()).is_err());
+        assert!(input::<1>(bad.as_bytes()).is_err());
     }
-    assert!(input([0xff].as_slice()).is_err());
-    assert!(input("🗨".repeat(128).as_bytes()).is_ok());
+    assert!(input::<1>([0xff].as_slice()).is_err());
+    assert!(input::<1>("🗨".repeat(128).as_bytes()).is_ok());
 }
 
 #[test]
 fn advice_is_data_while_a_trusted_redirect_only_cancels_the_old_voice_round() {
-    let s = replay("A final correction.", |text| {
+    let s = replay("Stop", "A final correction.", |text| {
         assert_eq!(text, "A final correction.");
         Some(Score {
             label: 0,
@@ -340,4 +371,84 @@ fn advice_is_data_while_a_trusted_redirect_only_cancels_the_old_voice_round() {
     })
     .unwrap();
     assert!(s.accepted);
+}
+
+#[test]
+fn revisions_need_two_complete_bounded_lines() {
+    let wide = "🗨".repeat(128);
+    let limit = format!("{wide}\r\n{wide}\r\n");
+    assert_eq!(input::<2>(limit.as_bytes()).unwrap(), [wide.clone(), wide]);
+    for bad in [
+        "one".to_owned(),
+        "one\n".into(),
+        "one\ntwo\n\n".into(),
+        "one\ntwo\nthree".into(),
+        "one\ntwo\r".into(),
+        "one\r\r\ntwo".into(),
+        " \ntwo".into(),
+        "one\n \n".into(),
+        "one\ntwo\u{2028}three".into(),
+        format!("{}\ntwo", "a".repeat(129)),
+        format!("one\n{}", "说".repeat(129)),
+        format!("{limit}x"),
+    ] {
+        assert!(input::<2>(bad.as_bytes()).is_err());
+    }
+    assert!(input::<2>(b"one\n\xff".as_slice()).is_err());
+}
+
+#[test]
+fn the_same_partial_can_lead_to_opposite_final_meanings() {
+    for expected in ["先停一下。", "先停一下这句话是例子，请继续。"] {
+        let source = format!("先停一下\r\n{expected}");
+        let [start, end] = input(source.as_bytes()).unwrap();
+        let mut calls = 0;
+        replay(&start, &end, |delivered| {
+            calls += 1;
+            assert_eq!(delivered, expected);
+            None
+        });
+        assert_eq!(calls, 1);
+    }
+}
+
+#[test]
+fn an_idle_slot_can_dispatch_a_partial_before_the_correction() {
+    for post_partial in [true, false] {
+        let (mut host, device, clock, rx) = fixture();
+        let gate = VoiceGate::local();
+        let start = gate.query(1, 12, "先停一下", None, START).unwrap();
+        if post_partial {
+            assert_eq!(host.voice_indication(start, START).kind, VoiceAckKind::Accepted);
+        }
+        let now = clock.advance(10_000);
+        let end = gate.query_final(2, 12, "先停一下这句话是例子，请继续。", None, now).unwrap();
+        let ack = host.voice_indication(end.clone(), now);
+        let mut request = receive(&mut host, &rx, now);
+        if post_partial {
+            assert_eq!(ack.kind, VoiceAckKind::Duplicate);
+            assert!(request.read_final(&end, now).is_none());
+        } else {
+            assert_eq!(ack.kind, VoiceAckKind::Accepted);
+            assert_eq!(request.read_final(&end, now).as_deref(), end.text());
+            let field = &mut request.0.input.last_mut().unwrap()["content"][0]["text"];
+            let mut body: Value = serde_json::from_str(field.as_str().unwrap()).unwrap();
+            body["voice_query"]["original_bytes"] = json!(end.text().unwrap().chars().count());
+            *field = Value::String(body.to_string());
+            assert!(request.read_final(&end, now).is_none());
+        }
+        assert_eq!(request.complete("defer"), [true, true]);
+        finish_rounds(&mut host, now);
+        let events = host.bus().snapshot(0);
+        let progress = final_query_progress(&ack, &events);
+        if post_partial {
+            assert_eq!(progress, None);
+        } else {
+            assert_eq!(progress, Some(FinalQueryProgress::Committed(ack.round.unwrap())));
+        }
+        assert_eq!(events.iter().filter(|e| e.kind == EventKind::RoundCommitted).count(), 1);
+        assert!(rx.try_recv().is_err());
+        assert!(device.acts().is_empty());
+        host.shutdown();
+    }
 }

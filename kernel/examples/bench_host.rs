@@ -13,7 +13,8 @@
 //! Switches: `--samples N` (light metrics), `--long N` (M1, M2, M3, M4 and the
 //! host-asleep arm), `--heavy N`, `--repeats N`, `--stress N`,
 //! `--stage-repeats N`, `--saturate`, `--no-cross`, `--no-load`, `--only PREFIX`,
-//! `--smoke`, `--out PATH` (the complete output, also on disk).
+//! `--smoke`, `--out PATH` (the complete output, also on disk), `--raw PATH`
+//! (one JSON object per measured row, with every sample in order).
 use hyperreactor_kernel::host::testing::perf::{self, Options, Section};
 use std::fmt::Write as _;
 use std::time::Instant;
@@ -118,35 +119,54 @@ fn render_section(name: &str, section: &Section, out: &mut String) {
     }
 }
 
-fn main() {
+fn value_arg(args: &mut impl Iterator<Item = String>, name: &str) -> Result<String, String> {
+    args.next().ok_or_else(|| format!("{name} needs a value"))
+}
+
+fn number_arg(args: &mut impl Iterator<Item = String>, name: &str) -> Result<usize, String> {
+    let raw = value_arg(args, name)?;
+    raw.parse::<usize>()
+        .map_err(|_| format!("{name} needs a non-negative integer, got {raw:?}"))
+}
+
+fn parse_args_from(
+    mut args: impl Iterator<Item = String>,
+) -> Result<(Options, Option<String>, Option<String>), String> {
     let mut opts = Options::default();
     let mut out_path: Option<String> = None;
     let mut raw_path: Option<String> = None;
-    let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
-        let mut number = |name: &str| {
-            args.next()
-                .unwrap_or_else(|| panic!("{name} needs a number"))
-                .parse::<usize>()
-                .unwrap_or_else(|_| panic!("{name} needs a number"))
-        };
         match arg.as_str() {
-            "--samples" => opts.samples = number("--samples"),
-            "--long" => opts.long_samples = number("--long"),
-            "--heavy" => opts.heavy_samples = number("--heavy"),
-            "--repeats" => opts.repeats = number("--repeats"),
-            "--stress" => opts.stress_count = number("--stress"),
-            "--stage-repeats" => opts.stage_repeats = number("--stage-repeats"),
+            "--samples" => opts.samples = number_arg(&mut args, "--samples")?,
+            "--long" => opts.long_samples = number_arg(&mut args, "--long")?,
+            "--heavy" => opts.heavy_samples = number_arg(&mut args, "--heavy")?,
+            "--repeats" => opts.repeats = number_arg(&mut args, "--repeats")?,
+            "--stress" => opts.stress_count = number_arg(&mut args, "--stress")?,
+            "--stage-repeats" => {
+                opts.stage_repeats = number_arg(&mut args, "--stage-repeats")?
+            }
             "--saturate" => opts.saturate = true,
             "--no-cross" => opts.cross_process = false,
             "--no-load" => opts.load = false,
-            "--only" => opts.only = Some(args.next().expect("--only needs a prefix")),
-            "--out" => out_path = Some(args.next().expect("--out needs a path")),
-            "--raw" => raw_path = Some(args.next().expect("--raw needs a path")),
+            "--only" => opts.only = Some(value_arg(&mut args, "--only")?),
+            "--out" => out_path = Some(value_arg(&mut args, "--out")?),
+            "--raw" => raw_path = Some(value_arg(&mut args, "--raw")?),
             "--smoke" => opts = Options::smoke(),
-            other => panic!("unknown switch {other}"),
+            other => return Err(format!("unknown switch {other}")),
         }
     }
+    Ok((opts, out_path, raw_path))
+}
+
+fn main() {
+    let (opts, out_path, raw_path) = match parse_args_from(std::env::args().skip(1)) {
+        Ok(parsed) => parsed,
+        Err(error) => {
+            eprintln!("{error}");
+            eprintln!("usage: bench_host [--samples N] [--long N] [--heavy N] [--repeats N] [--stress N] [--stage-repeats N] [--saturate] [--no-cross] [--no-load] [--only PREFIX] [--out PATH] [--raw PATH] [--smoke]");
+            std::process::exit(2);
+        }
+    };
     let started = Instant::now();
     let sections = perf::run_all(&opts);
     let mut out = String::new();
@@ -170,7 +190,10 @@ fn main() {
     let _ = writeln!(out, "\n总用时 {:.1} s；{} 个 section", started.elapsed().as_secs_f64(), sections.len());
     print!("{out}");
     if let Some(path) = out_path {
-        std::fs::write(&path, &out).unwrap_or_else(|error| panic!("cannot write {path}: {error}"));
+        if let Err(error) = std::fs::write(&path, &out) {
+            eprintln!("cannot write {path}: {error}");
+            std::process::exit(1);
+        }
         println!("输出已写入 {path}");
     }
     if let Some(path) = raw_path {
@@ -191,7 +214,46 @@ fn main() {
                 raw.push('\n');
             }
         }
-        std::fs::write(&path, &raw).unwrap_or_else(|error| panic!("cannot write {path}: {error}"));
+        if let Err(error) = std::fs::write(&path, &raw) {
+            eprintln!("cannot write {path}: {error}");
+            std::process::exit(1);
+        }
         println!("原始样本已写入 {path}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(args: &[&str]) -> Result<(Options, Option<String>, Option<String>), String> {
+        parse_args_from(args.iter().map(|arg| (*arg).to_owned()))
+    }
+
+    #[test]
+    fn parses_switches_and_rejects_bad_values() {
+        let (opts, out, raw) = parse(&[
+            "--samples", "5", "--long", "0", "--heavy", "6", "--repeats", "2",
+            "--stress", "9", "--stage-repeats", "3", "--saturate", "--no-cross",
+            "--no-load", "--only", "M1", "--out", "out.md", "--raw", "raw.jsonl",
+        ])
+        .expect("valid switches parse");
+        assert_eq!(
+            (opts.samples, opts.long_samples, opts.heavy_samples, opts.repeats, opts.stress_count, opts.stage_repeats),
+            (5, 0, 6, 2, 9, 3)
+        );
+        assert!(opts.saturate && !opts.cross_process && !opts.load);
+        assert_eq!(opts.only.as_deref(), Some("M1"));
+        assert_eq!(out.as_deref(), Some("out.md"));
+        assert_eq!(raw.as_deref(), Some("raw.jsonl"));
+        let (smoke, _, _) = parse(&["--smoke"]).expect("smoke parses");
+        assert_eq!((smoke.samples, smoke.long_samples, smoke.heavy_samples), (40, 0, 6));
+        assert!(parse(&["--samples"]).is_err());
+        assert!(parse(&["--samples", "x"]).is_err());
+        assert!(parse(&["--samples", "--heavy", "6"]).is_err());
+        assert!(parse(&["--out"]).is_err());
+        assert!(parse(&["--raw"]).is_err());
+        assert!(parse(&["--only"]).is_err());
+        assert!(parse(&["--bogus"]).is_err());
     }
 }

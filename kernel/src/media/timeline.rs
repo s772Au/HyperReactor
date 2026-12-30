@@ -423,7 +423,9 @@ pub struct Timeline {
     bytes: usize,
     viewport: Option<Viewport>,
     scene: Option<u64>,
-    newest_us: Option<u64>,
+    /// Largest `(captured_us, sequence, id)` ever pushed; survives eviction/expiry
+    /// so a late older frame cannot take the scene back after the newest leaves.
+    newest_key: Option<(u64, u64, u64)>,
     pushed: u64,
     dropped: u64,
     evicted: u64,
@@ -439,7 +441,7 @@ impl Timeline {
             bytes: 0,
             viewport: None,
             scene: None,
-            newest_us: None,
+            newest_key: None,
             pushed: 0,
             dropped: 0,
             evicted: 0,
@@ -537,6 +539,16 @@ impl Timeline {
         if self.get(frame.id).is_some() {
             return self.reject(DropReason::DuplicateId);
         }
+        // Pinned frames cannot be evicted. A frame that does not fit beside
+        // them is refused before any unpinned frame is dropped for it.
+        let pinned_bytes = self
+            .slots
+            .iter()
+            .filter(|slot| slot.pins > 0)
+            .fold(0usize, |total, slot| total.saturating_add(slot.frame.pixels.len()));
+        if pinned_bytes.saturating_add(size) > self.capacity_bytes {
+            return self.reject(DropReason::AllPinned);
+        }
         let mut evicted = Vec::new();
         while self.bytes.saturating_add(size) > self.capacity_bytes {
             let Some(at) = self.slots.iter().position(|slot| slot.pins == 0) else {
@@ -547,11 +559,14 @@ impl Timeline {
             self.evicted += 1;
             evicted.push(slot.frame.id);
         }
-        if self.newest_us.is_none_or(|newest| frame.captured_us >= newest) {
-            self.newest_us = Some(frame.captured_us);
+        let key = (frame.captured_us, frame.sequence, frame.id);
+        if self.newest_key.as_ref().is_none_or(|newest| key > *newest) {
+            // Newest by the same (captured_us, sequence, id) order used for storage.
+            // Remember it even if this frame is later evicted or expired: scene()
+            // is the newest frame ever pushed, not the newest one still stored.
+            self.newest_key = Some(key);
             self.scene = Some(frame.scene);
         }
-        let key = (frame.captured_us, frame.sequence, frame.id);
         let at = self
             .slots
             .partition_point(|slot| (slot.frame.captured_us, slot.frame.sequence, slot.frame.id) <= key);

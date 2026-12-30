@@ -30,6 +30,7 @@ pub mod parser;
 pub mod preroll;
 pub mod program;
 pub mod recovery;
+pub mod registration;
 pub mod round;
 pub mod scene;
 pub mod testing;
@@ -2254,20 +2255,20 @@ impl Host {
             if !enabled {
                 // Resolution refuses every shape that cannot act on the switch.
                 // A hand-built plan that skipped it must not look successful.
-                self.rollback_registration(handle);
+                self.rollback_registrations(&[handle], now);
                 return Err(RegisterError::Prompt);
             }
         }
         if matches!(trigger.execution, config::ExecutionMode::MacroOnly | config::ExecutionMode::MacroSelector) {
             if !self.harness.kernel_mut().set_macro_only(handle, true) {
-                self.rollback_registration(handle);
+                self.rollback_registrations(&[handle], now);
                 return Err(RegisterError::Prompt);
             }
             if trigger.execution == config::ExecutionMode::MacroSelector {
                 if !self.harness.kernel().macro_selector(handle)
                     || !macro_host::refresh_selector(self, handle)
                 {
-                    self.rollback_registration(handle);
+                    self.rollback_registrations(&[handle], now);
                     return Err(RegisterError::Prompt);
                 }
             }
@@ -2275,12 +2276,21 @@ impl Host {
         Ok(handle)
     }
 
-    // Only for a handle just acquired here, before any dispatch or Host step.
+    // Only for handles just acquired here, before any dispatch or Host step.
     // A caller can retry immediately, before the queued terminal event drains.
-    fn rollback_registration(&mut self, handle: Handle) {
-        let revoked = self.harness.kernel_mut().revoke(None, handle, crate::Rights::ALL, |_, _, _| true);
-        debug_assert!(revoked);
-        self.release_budget(handle);
+    fn rollback_registrations(&mut self, handles: &[Handle], now: u64) {
+        if handles.is_empty() {
+            return;
+        }
+        for &handle in handles.iter().rev() {
+            let revoked = self.harness.kernel_mut().revoke(None, handle, crate::Rights::ALL, |_, _, _| true);
+            debug_assert!(revoked);
+            self.release_budget(handle);
+        }
+        // register() installed these before returning each handle. Reconcile
+        // once after the group leaves, preserving watchers shared with peers.
+        self.sync_guards(now);
+        self.sync_change_watch(now);
     }
 
     fn release_budget(&mut self, handle: Handle) {

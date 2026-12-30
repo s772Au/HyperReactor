@@ -1,6 +1,6 @@
 # A local intent suggestion while a Trigger is busy
 
-The [Rust example](../../../kernel/examples/duplex_intent/main.rs) replays a short voice transcript through the Host. A normal draft and an older voice round already occupy both slots. A partial “Stop” enters the queue. The final revision replaces it and closes the utterance. A late correction is rejected.
+The [Rust example](../../../kernel/examples/duplex_intent/main.rs) replays a short voice transcript through the Host. A normal draft and an older voice round already occupy both slots. A partial transcript (“Stop” by default) enters the queue. The final revision replaces it and closes the utterance. A late correction is rejected.
 
 A producer thread posts the revisions and redirect through the [voice mailbox](../../../docs/VOICE.md). The Host step returns one reply per submission, even for the rejected correction. Queue admission and closure of an utterance do not guarantee a committed round.
 
@@ -22,6 +22,19 @@ python -m unittest discover -s research/duplex/intent
 
 The JSON receipt should show `advice` equal to `defer`, two commits, cancelled utterance `[11]` and zero effects. The cancellation is the same with or without weights. The tests use synthetic inputs, a manual clock and recording dependencies. The Rust example needs no Python interpreter, microphone, API key or external service. The Python tests use the standard library.
 
+## Replay a correction
+
+Use `--revisions` with two UTF-8 lines followed by EOF. The first line is a partial transcript. The second is the entire final revision, including any words that remain from the first line. The final can also replace it completely. For example, run this from a shell with `printf`.
+
+```sh
+printf '%s\n' 'Wait, stop' 'Wait, stop was a quotation. Please continue.' |
+  cargo run --locked --manifest-path kernel/Cargo.toml --no-default-features --example duplex_intent -- --revisions
+```
+
+Use `--stdin` for a single final line with the default partial. Either mode accepts an optional weights file before the flag. Each line allows 1–128 Unicode scalar values, LF or CRLF, and an optional final line ending. Missing, blank, extra or oversized lines and control characters are rejected before starting the Host.
+
+**Only a pending query can be revised.** In this replay the older voice round keeps the partial in the queue. On an idle voice slot, an ordinary `query` may start immediately. A subsequent `query_final` with the same utterance ID then receives `Duplicate`. Producers that require a final transcript should keep partials local and submit only `query_final`. Check its receipt and [round outcome](../../../docs/VOICE.md) before treating the turn as complete. The idle-slot regression exercises both sequences.
+
 ## Train a small example
 
 [demo.tsv](demo.tsv) has 48 hand-written turns to test the file and inference path. Install the [optional packages](../requirements.txt) in a separate Python environment. The trainer defaults to CPU. Add `--device cuda:0` on a GPU machine. Use a new output filename for each experiment.
@@ -34,7 +47,7 @@ cargo run --locked --manifest-path kernel/Cargo.toml --example duplex_intent -- 
 echo "Wait, explain the diagram instead." | cargo run --locked --manifest-path kernel/Cargo.toml --example duplex_intent -- intent-mlp.bin --stdin
 ```
 
-The optional second JSON record gives the candidate and softmax score. The default threshold of 1 always defers, including when the softmax rounds to 1. The score needs independent calibration. With `--stdin`, pipe one UTF-8 turn followed by EOF. Only a trailing LF or CRLF is optional. Empty, multiline and overlong turns are rejected. A turn with no supported features abstains.
+The optional second JSON record gives the candidate and softmax score. The default threshold of 1 always defers, including when the softmax rounds to 1. The score needs independent calibration. A turn with no supported features abstains.
 
 A training row is a label, one tab and a complete turn of up to 128 Unicode scalar values. Use all four labels and avoid duplicates after normalization.
 

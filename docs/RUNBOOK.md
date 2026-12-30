@@ -94,7 +94,7 @@ cargo run --locked --offline --release --all-features --manifest-path kernel/Car
 | `macro.refused` + `round.aborted` | 宏未发布、版本错/已退役、无 live `use` grant、批准撤销、缺必填参数或目标 id 非规范十进制；先检查发布/授权（§2 步骤2）与 `macro.refused.reason`。 |
 | Program 目标配置报 `not installed by this host` / `no entry` | 目标 id 必须为 `18446744073709551615`（Kernel）、已启用工具程序 id，或 `programs.managed.id_base`；函数名必须是该程序入口。 |
 | Program 部署拒绝 `untrusted sources are never deployed` / 依赖/语言错误 | 仅部署审查过的可信单文件 Rust/C++；检查 `programs.managed.submissions[0]`。 |
-| `round.aborted reason:"deadline"` 或 in-flight 被隔离 | 托管程序超过 `programs.call_timeout_ms`（缺省 30 秒，配置正数时加 1 秒看门狗）；检查 worker 回复与阻塞。 |
+| `round.aborted reason:"deadline"` 或 in-flight 被隔离 | 托管轮次的宿主侧期限取 `programs.call_timeout_ms`（`0` 保留缺省 30 秒；正数时以该值为期限，到点由宿主取消并报 `round.aborted reason:"deadline"`）。部署器看门狗在 `0` 时保留默认 5 秒，正数时取该值加 1 秒作为兜底；默认 5 秒看门狗会先隔离无回复调用（`CallIsolated{reason:"TimedOut"}`）。部署器看门狗兜底与宿主取消不是同一层时限，排查时需分别检查 worker 回复与阻塞。 |
 | Kernel Program 回报 `rejected=1` 且 `dispatched=0` | 检查派发前的最终守卫和 `effect.rejected` 事件。到达设备桥前的否决不会产生设备票据。 |
 
 真实浏览器 P03 Estop 物理释放语义见 [OBSERVABILITY.md](OBSERVABILITY.md) 第 8 节；多轮 JSONL 与 manifest 见该文第 6 节。

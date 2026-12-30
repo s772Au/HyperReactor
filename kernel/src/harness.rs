@@ -18,7 +18,7 @@ use crate::{
         config::{self, BlockKind, BlockSpec, FeedSpec, FeedWindow, LatestWindow, SourceKind, TargetKind},
         manage::{self, BASE_SELF_RIGHTS, Bits, Effect, GrantChange, Host, World},
         perm::{Level, PermStore, Principal, Right, Rings, Seed, Verb, may_manage},
-        tg::{self, Anchor, ErrorCode, Exposure, TgCommand, TgError},
+        tg::{self, Anchor, ErrorCode, Exposure, StopScope, TgCommand, TgError},
     },
     inference::{Effort, Protocol},
     prompt::{Block, CachePoint, Kind},
@@ -2715,10 +2715,22 @@ impl Harness {
                 }
             }
         }
-        // A deleted instance leaves no route behind.
-        if let TgCommand::Delete { target } = command
-            && let Some(h) = handle_of(target, self.kernel.id)
-        {
+        // An instance that leaves service leaves no route behind: a deleted
+        // instance, `stop all`, a capability revocation that ends the instance,
+        // and the old generation of a reincarnate.
+        let gone = match command {
+            TgCommand::Delete { target }
+            | TgCommand::Stop {
+                target,
+                scope: StopScope::All,
+            }
+            | TgCommand::Reincarnate { target, .. } => handle_of(target, self.kernel.id),
+            TgCommand::RevokeCaps { target, .. } if is_stop_all => {
+                handle_of(target, self.kernel.id)
+            }
+            _ => None,
+        };
+        if let Some(h) = gone {
             self.prune_routes(h);
         }
         // Nothing was reported until here: a command that failed on the way

@@ -255,6 +255,34 @@ impl FramePool {
     pub fn dropped(&self) -> u64 {
         self.dropped
     }
+    /// Copy a decoded RGBA8 timeline frame into a BGRA slot in one pass.
+    /// Exact geometry is required. The capture timestamp is preserved and
+    /// the returned sequence is local to this pool. Callers must check the
+    /// source scene, sequence and freshness before extending a track.
+    pub fn try_publish_rgba(
+        &mut self,
+        frame: &crate::media::frame::StoredFrame,
+    ) -> io::Result<Option<u64>> {
+        if frame.encoded
+            || frame.geometry != self.bounds
+            || (frame.width, frame.height) != self.bounds.dimensions()
+            || frame.pixels.len() != self.len
+        {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        self.try_publish(frame.captured_us, |dst| {
+            for (out, &[r, g, b, a]) in dst
+                .as_chunks_mut::<4>()
+                .0
+                .iter_mut()
+                .zip(frame.pixels.as_chunks::<4>().0)
+            {
+                *out = [b, g, r, a];
+            }
+            Ok(())
+        })
+    }
+
     /// Fill every byte before returning Ok. A failed fill never changes latest.
     /// None means no spare slot. No callbacks, waits or allocations on saturation.
     /// An abandoned mapping is replaced with a fresh one, never recycled.
@@ -611,6 +639,52 @@ mod win {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn decoded_timeline_pixels_enter_the_pool_as_bgra_without_relabeling_the_capture() {
+        let bounds = Roi::new(-2, 3, 2, 1).unwrap();
+        let mut pool = FramePool::new(bounds, 2).unwrap();
+        let mut src = crate::media::frame::StoredFrame {
+            id: 12,
+            sequence: 41,
+            scene: 2,
+            captured_us: 700,
+            width: 2,
+            height: 1,
+            geometry: bounds,
+            encoded: false,
+            pixels: vec![11, 22, 33, 44, 55, 66, 77, 88],
+        };
+        assert_eq!(pool.try_publish_rgba(&src).unwrap(), Some(1));
+        let retained = pool.latest().unwrap();
+        assert_eq!(retained.bytes(), &[33, 22, 11, 44, 77, 66, 55, 88]);
+        assert_eq!(src.pixels, [11, 22, 33, 44, 55, 66, 77, 88]);
+        assert_eq!(retained.captured_us(), 700);
+        assert_eq!(retained.bounds(), bounds);
+
+        src.captured_us = 800;
+        use crate::media::frame::StoredFrame;
+        for invalid in [
+            StoredFrame { encoded: true, ..src.clone() },
+            StoredFrame { geometry: Roi::new(0, 3, 2, 1).unwrap(), ..src.clone() },
+            StoredFrame { width: 1, height: 2, ..src.clone() },
+            StoredFrame { pixels: vec![0; 7], ..src.clone() },
+            StoredFrame { pixels: vec![0; 9], ..src.clone() },
+        ] {
+            let err = pool.try_publish_rgba(&invalid).unwrap_err();
+            assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+        }
+        assert_eq!(pool.latest().unwrap().captured_us(), 700);
+        assert_eq!(pool.dropped(), 0);
+        src.pixels[0] = 99;
+        assert_eq!(pool.try_publish_rgba(&src).unwrap(), Some(2));
+        assert_eq!(pool.latest().unwrap().bytes()[2], 99);
+        assert_eq!(retained.bytes()[2], 11);
+        assert_eq!(pool.try_publish_rgba(&src).unwrap(), None);
+        assert_eq!(pool.dropped(), 1);
+        drop(retained);
+        assert_eq!(pool.try_publish_rgba(&src).unwrap(), Some(3));
+    }
 
     #[cfg(windows)]
     #[test]
