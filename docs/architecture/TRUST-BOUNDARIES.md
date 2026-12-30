@@ -4,7 +4,7 @@
 **状态**：Accepted（文档基线；无生产代码、既有文档或运行时行为变更）  
 **日期**：2026-12-30  
 **基线**：`1cdec06b876570e4f2e3e31ef3594b4859ad9a7b`（开工时 fetch 核对的 `origin/main`，与本文档同树；当时 44 个开放 PR）  
-**上游漂移**：写作/提交/复核期间 `origin/main` 前进：#478（`42158a9`，恢复回归 86→87）、#482（`3a7eeb6`，新增宿主原始模型文本回传路径 `Host::deliver_with_model_text`/`ModelTextReceipt`；仍是不可信模型输出、无授权能力；无模式脱敏；已纳入 §1.3、§3.4、T07）、#483（`e64a8c7`，恢复回归→88）、#487（`7707610`，恢复回归→89）、#488（`e1697f7`，host 正式音频请求只绑定所选 live Trigger 并拒绝通配；复核 diff 未新增 `redact`/`classify_origin` 调用）。复核时 `docs/RECOVERY.md` 为 89 个回归；本分支仍按实跑基线 `1cdec06b` 记录 V 证据，正文已标注对当前 main 的复核。
+**上游漂移**：写作/提交/复核期间 `origin/main` 前进：#478（`42158a9`，恢复回归 86→87）、#482（`3a7eeb6`，新增宿主原始模型文本回传路径 `Host::deliver_with_model_text`/`ModelTextReceipt`；仍是不可信模型输出、无授权能力；无模式脱敏；已纳入 §1.3、§3.4、T07）、#483（`e64a8c7`，恢复回归→88）、#487（`7707610`，恢复回归→89）、#488（`e1697f7`，host 正式音频请求只绑定所选 live Trigger 并拒绝通配；复核 diff 未新增 `redact`/`classify_origin` 调用）、#494（`172266b`，仅恢复测试与文档，回归→90）。复核时（#494 前）`docs/RECOVERY.md` 为 89 个回归，#494 后为 90 个；本分支仍按实跑基线 `1cdec06b` 记录 V 证据，正文已标注对当前 main 的复核。
 **范围**：仅新增本文件。未修改开放 PR 占用的任何文件，未创建 PR，未进行真实系统攻击测试。
 
 ## 阅读约定
@@ -129,7 +129,7 @@ Z0 源码 --- submit 校验（仅 Trusted）---> 编译器（Low IL 受限 token
 | I4 设备无关 | `adapter/mod.rs`、`host/device_bridge.rs`、`security/*` | `security` 70 passed（V）；`host_bridge` 36 passed（V）；Node `adapter-scene` + `desktop/adapter`（V，属 49 passed）；`browser/adapter.test.mjs` Playwright E2E（N） | 权限/时效/最终验证在内核与桥；适配器只执行并回执 |
 | I5 时间注入 | `Host::step(now)`、`wait.rs`、`checkpoint` 时钟 | `host_loop.rs`、`timing.rs`、`wait.rs`（R） | 内核线程不 sleep/阻塞；本轮未执行 |
 | I6 提交点复查 | `device_bridge.rs:1885-1931`（每效果重评、不缓存）；`tools/guarded.rs:299+`（最终守卫→适配器提交同一串行段） | **V**：`host_bridge` 的 `a_denied_or_unconfirmed_effect_never_reaches_the_device`、`a_stale_effect_and_a_vetoed_final_check_send_nothing`、`a_queued_effect_is_rechecked_against_the_changed_page_and_sends_nothing`、`a_queued_model_effect_cannot_migrate_to_a_redirected_scene`、`a_queued_model_effect_is_refused_when_the_page_mutated_under_it` 均随 36 passed；撤权/声明守卫/流中撤权在 `host_llm.rs`（R）和 `declared_guards.rs`（R） | 复查覆盖权限位、撤权、时效、场景、批准与最终守卫；回调后到真实动作之间不可原子化（见 §4 T02） |
-| I7 不可回滚 / 不确定不重放 | `device_bridge.rs` 效果回执/清理；`ADAPTER-PROTOCOL.md` §7；恢复路径 | **V**：`host_bridge` 的 `an_uncertain_receipt_is_never_replayed`、`a_closed_device_leaves_an_unanswered_effect_unknown`、`estop_cancels_what_has_not_started_and_releases_keys`、`an_adapter_estop_stops_the_host`、`the_stop_handle_is_the_third_estop_entry`；Node 场景测试覆盖 estop/取消/断流后不重放（V）；`recovery_process`（R，基线 RECOVERY.md 列 86 例；当前 main（#487 后）89 例）；`recovery_operator_contract` 3/4 + 1 环境阻塞；`recovery_hrhost`（R） | 物理动作不可回滚；不确定只报告一次；恢复默认暂停，不重放旧工作；不承诺分布式 exactly-once |
+| I7 不可回滚 / 不确定不重放 | `device_bridge.rs` 效果回执/清理；`ADAPTER-PROTOCOL.md` §7；恢复路径 | **V**：`host_bridge` 的 `an_uncertain_receipt_is_never_replayed`、`a_closed_device_leaves_an_unanswered_effect_unknown`、`estop_cancels_what_has_not_started_and_releases_keys`、`an_adapter_estop_stops_the_host`、`the_stop_handle_is_the_third_estop_entry`；Node 场景测试覆盖 estop/取消/断流后不重放（V）；`recovery_process`（R，基线 RECOVERY.md 列 86 例；复核时 main（#494 后）90 例）；`recovery_operator_contract` 3/4 + 1 环境阻塞；`recovery_hrhost`（R） | 物理动作不可回滚；不确定只报告一次；恢复默认暂停，不重放旧工作；不承诺分布式 exactly-once |
 
 ### 2.1 专项映射
 
@@ -182,7 +182,7 @@ Z0 源码 --- submit 校验（仅 Trusted）---> 编译器（Low IL 受限 token
 ### 3.5 本机回环面与同用户进程
 
 - 面板：只绑回环（`bind_addr`/`bind_with` 拒绝非回环）；`Host` 头必须 `127.0.0.1:<port>` 或 `localhost:<port>`；无鉴权；`POST /estop` 需 `X-HRt-Estop`（防跨源简单 POST，因浏览器预检无 CORS，且 `OPTIONS` 405）；但**任何本机进程**都可 `GET /summary?raw=1`、`GET /events?raw=1` 与带该头发 `POST /estop`。测试：`obs panel` 20 passed（V）；Node panel 测试（V）。
-- operator HTTP：默认关闭；显式 `--operator-port` + token 文件 + actor 才启用；peer 回环二次校验、Host、无 Origin、恰好一个 `X-HRT-Operator: 1`、Bearer（长度+逐字节常量时间）、封闭 JSON、≤32 headers/4096 bytes、请求行/头/体在自连接读取起的单一绝对 3 s deadline 内读完（超时 408）、待处理回复等待 5 s、写超时 3 s；Host 已 CAS 接手（HANDLED）后继续等待权威响应，不把 3 s 当连接总寿命、≤16 活跃连接/≤32 待处理、CAS 防迟到 Host poll 重复执行；token 不进 argv/事件/错误，退出时能力撤销+缓冲覆写（尽力而为）。测试：`any_operator_control` 12 passed（V，含真实 `hr-host --operator-harness --self-test` 进程、slow-drip 3 s、16 慢连接、CAS 超时）；`host_process` 相关（R）。**边界**：token 文件权限/轮换由部署者；本机任意能读 token 文件的进程可控制；无 TLS（仅回环）；worker 层直接拒绝不写 operator 审计；无独立 durable operator 账本。
+- operator HTTP：默认关闭；显式 `--operator-port` + token 文件 + actor 才启用；peer 回环二次校验、Host、无 Origin、恰好一个 `X-HRT-Operator: 1`、Bearer（长度+逐字节常量时间）、封闭 JSON、≤32 headers/4096 bytes、请求行/头/体在自连接读取起的单一绝对 3 s deadline 内读完（超时 408）、待处理回复等待 5 s、写超时 3 s；Host 已 CAS 接手（HANDLED）后继续等待权威响应，不把 3 s 当连接总寿命、≤16 活跃连接/≤32 待处理、CAS 防迟到 Host poll 重复执行；token 不进 argv/事件/错误，退出时能力撤销+缓冲覆写（尽力而为）。测试：`any_operator_control` 12 passed（V，含真实 `hr-host --operator-harness --self-test` 进程、slow-drip 读取 3 s、16 慢连接、CAS 超时）；`host_process` 相关（R）。≤32 headers/4096 bytes、写超时 3 s 与 HANDLED 后等待权威响应未在这些测试中覆盖（代码审查 R）。**边界**：token 文件权限/轮换由部署者；本机任意能读 token 文件的进程可控制；无 TLS（仅回环）；worker 层直接拒绝不写 operator 审计；无独立 durable operator 账本。
 - 面板/operator 的 DNS rebinding/跨源浏览器防护只解决“网页借用户会话调用回环”的问题，不解决同用户本地进程；也不解决操作系统内已被控制的进程。
 
 ### 3.6 未验证项与安全假设（完整清单）
@@ -193,7 +193,7 @@ Z0 源码 --- submit 校验（仅 Trusted）---> 编译器（Low IL 受限 token
 4. **AppContainer 生产正例**：非提升宿主正例、x64/x86/旧版 Windows、带内存/CPU 配额与 `Mitigations::NONE` 的 round-trip 未跑；`launch_facts` 仅证明纯谓词。`isolation_untrusted` 多项 ignored（文档披露）。
 5. **真实浏览器 E2E**：本工作树无 `node_modules/playwright-core`，`browser/adapter.test.mjs`、Chrome fixtures、`recovery_operator_contract` 的真实浏览器子进程未通过；Node 场景/面板/桌面 49 passed 只覆盖无浏览器/合成部分。
 6. **真实网络/Provider**：`TRANSPORT.md` §10 明言 ureq 仅编译/单测，没有真实请求；TLS 使用 native-tls，无证书固定/代理配置验证；SSE 事件表含“按文档推断”项；无重试/退避。
-7. **完整套件**：I1/I2/I5、managed_lifecycle、isolation_untrusted、recovery_process 89 例（当前 main；基线 86 例）、context_acl/archive_host/content_classes 等本轮未跑；其测试名存在但不构成本轮实测。
+7. **完整套件**：I1/I2/I5、managed_lifecycle、isolation_untrusted、recovery_process 90 例（复核时 main；基线 86 例）、context_acl/archive_host/content_classes 等本轮未跑；其测试名存在但不构成本轮实测。
 8. **OS/账户**：token 文件 ACL、部署根目录私有、`%TEMP%`/备份/交换/崩溃转储保护、防调试/内存读取、同用户进程与高权管理员均不在实现边界内；管理员/内核级攻击者不在任何威胁模型内。
 9. **时间**：墙钟/单调时钟与定时器依赖 OS；注入时钟信任由宿主负责；时钟倒退在准入侧 fail-closed，但物理/跨进程计时精度不是安全边界。
 10. **未实现的 D6**：真实 OS facts 采集→`SandboxObservation`/attestation、operator 审批控制面、持久撤销、并发槽/资源强制、取消在途、只读 artifact/固定工具链均未实现或未接线（`MANAGED.md` §11.3 B1–B5）。
@@ -305,7 +305,7 @@ Z0 源码 --- submit 校验（仅 Trusted）---> 编译器（Low IL 受限 token
 - [ ] **C09 审计 journal 脱敏、哈希链与 fail-closed 读回。** 证据：`cargo test --offline --test durable_audit_journal` 10 passed（V）；`audit_journal.rs:107-111,173`；`OBSERVABILITY.md`。状态：V（库）；CLI 进程测试 `audit_journal_cli`/`audit_journal_read_cli` R；journal 无认证/有写权限者可重算（残余，见 T03）。
 - [ ] **C10 溯源查询白名单/ACL 边界。** 证据：`cargo test --offline --test provenance_query` 7 passed（V）；raw canary 不进入 trace；`trace_trusted` 仅受信嵌入 API。状态：V（本轮）；Archive 元数据 ACL 的完整矩阵 R。
 - [ ] **C11 面板回环/默认视图/estop 协议。** 证据：`cargo test --offline --test obs panel` 20 passed（V，含 `panel_binds_loopback_only`、`panel_requires_a_loopback_host_header`、`panel_events_hide_raw_payloads_unless_asked`、`panel_estop_*`、慢滴/槽位）；Node `panel.test.mjs`（V）。状态：V；真实 Chrome 跨源攻击测试 N；同用户进程读取 raw/发 estop 不在防护范围（T06/T08）。
-- [ ] **C12 operator 控制面鉴权/期限/封闭协议/CAS/token 不泄漏。** 证据：`cargo test --offline --test any_operator_control -- --test-threads=1` 12 passed（V，含真实 `hr-host --operator-harness --self-test` 进程、坏凭据/Host/Origin/schema、slow-drip 读取 3 s、≤32 headers/4096 bytes、16 连接 503、回复等待 5 s/写 3 s、CAS 超时、Host 接手后等待权威响应、token 不泄漏）。状态：V；token 文件 ACL/轮换和同用户读文件 N/部署责任。
+- [ ] **C12 operator 控制面鉴权/期限/封闭协议/CAS/token 不泄漏。** 证据：`cargo test --offline --test any_operator_control -- --test-threads=1` 12 passed（V，含真实 `hr-host --operator-harness --self-test` 进程、坏凭据/Host/Origin/schema、slow-drip 读取 3 s、16 连接 503、CAS 超时、token 不泄漏）；≤32 headers/4096 bytes、写超时 3 s 与 HANDLED 后继续等待权威响应目前只有代码审查（`operator.rs:46-47,1153-1164,1190`），尚无测试覆盖，标 R。状态：V（测试覆盖部分）/R（未覆盖项）；token 文件 ACL/轮换和同用户读文件 N/部署责任。
 - [ ] **C13 不可信托管源码拒绝。** 证据：`cargo test --offline --test host_process untrusted`（`an_untrusted_managed_program_is_refused`，1 passed，V）；`managed_lifecycle::submission_is_validated_before_anything_is_written`（R/N）；`managed.rs` 先返回 `Reject::UntrustedSource` + （D6 `SandboxPolicy` 是未接线纯策略，F，不是当前拒绝证据）。状态：V（CLI/拒绝路径）；全量校验 R。
 - [ ] **C14 启动事实终检纯谓词（AppContainer/Low IL 正负例、SID/特权/组/mitigation/Job）。** 证据：`cargo test --offline --lib launch_facts` 25 passed（V）。状态：V（纯谓词）；真实 OS 采集/启动正例 N（见 C21）。
 - [ ] **C15 Node 场景/面板/合成桌面不变量。** 证据：`node --test browser/adapter-scene.test.mjs browser/panel.test.mjs desktop/adapter.test.mjs` 49 passed（V）。状态：V（无浏览器）；`browser/adapter.test.mjs` Playwright E2E N（环境缺 `playwright-core`）。
@@ -314,7 +314,7 @@ Z0 源码 --- submit 校验（仅 Trusted）---> 编译器（Low IL 受限 token
 
 - [ ] **C16 契约唯一/调度唯一/时间注入（I1/I2/I5）全量套件。** 证据：`contract_*`、`triggers`、`harness*`、`host_loop`、`timing`、`wait`（R）。状态：R；需在受控 Windows CI 实跑并记录基线。
 - [ ] **C17 帧龄/证据代次/场景失效在模型、程序、宏、委托全路径。** 证据：`candidate_source`、`host_llm` TTFa/age 用例、`host_preroll`、`host_program`（R，`TESTING.md` 列出）；`HOST.md` §5 证据门。状态：N/R；建议新增统一证据门端到端 canary（旧帧不能通过 Macro/LLM/roi relay 续命）。
-- [ ] **C18 恢复不重放与真实子进程硬杀回归（基线 86 例；当前 main（#487 后）89 例）。** 证据：`recovery_process` 系（R）；`recovery_hrhost`（R）；`recovery_operator_contract` 本轮 3/4（1 环境阻塞）；`recovery_integrated`/`recovery_p05_credentials`/`recovery_scripted`（R）。状态：N（本轮未跑完整）；必须有真实崩溃注入证据才可在 PR 声明。
+- [ ] **C18 恢复不重放与真实子进程硬杀回归（基线 86 例；复核时 main（#494 后）90 例）。** 证据：`recovery_process` 系（R）；`recovery_hrhost`（R）；`recovery_operator_contract` 本轮 3/4（1 环境阻塞）；`recovery_integrated`/`recovery_p05_credentials`/`recovery_scripted`（R）。状态：N（本轮未跑完整）；必须有真实崩溃注入证据才可在 PR 声明。
 - [ ] **C19 Archive ACL / content classes / item labels / SQL Principal 强制。** 证据：`context_acl`、`archive_host`、`content_classes`、`item_mixed_privacy`、`item_label_recovery`（R）；`CONTEXT-ACL.md`。状态：R；本轮未跑，不能宣称“数据隔离已验证”。
 - [ ] **C20 托管生命周期（编译约束、哈希、切换/回滚、崩溃、超时、配额、ROI、CALL1）。** 证据：`managed_lifecycle`、`host_program` 的 Windows worker 用例（R/N，`MANAGED.md` §9 列出 29+ 条）；本轮未跑真实 worker/编译器；依赖 rustc/clang++。状态：N。
 - [ ] **C21 真实 AppContainer 正向/负向验收与 x64/ARM64/OS 版本矩阵。** 证据：`isolation_untrusted` 的 `app_container_fact_check_accepts_a_real_token`（ignored，需非提升宿主）、`trusted_low_integrity_fact_check_accepts_prebuilt_binary` 等（R/N）；`MANAGED.md` §12.4 明言真实正例/负例尚未完成，提升管理员宿主实测被 fail-closed；本轮未跑。状态：N。**未销账前禁止宣称 AppContainer 运行隔离/不可信代码隔离完成。**
