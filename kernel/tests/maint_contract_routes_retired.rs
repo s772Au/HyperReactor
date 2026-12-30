@@ -12,15 +12,18 @@ use hyperreactor_kernel::{
         },
     },
     entries::{Access, Entry},
-    harness::{Harness, schema},
-    inference::Protocol,
+    harness::Harness,
     programs::{self, Policy},
-    prompt::{Block, CachePoint},
+    prompt::Block,
     timing::Window,
     triggers::{Event, Source, Target, Trigger},
 };
-use serde_json::json;
 use std::sync::Arc;
+
+#[path = "test_helpers/point.rs"]
+mod test_point;
+
+use test_point::point;
 
 const NOW: u64 = 10;
 
@@ -77,15 +80,6 @@ fn install_program(k: &mut Kernel, id: u64) {
         )
         .is_some()
     );
-}
-
-fn point(tag: &str) -> Arc<CachePoint> {
-    CachePoint::committed(
-        vec![json!({"role": "system", "content": tag})],
-        vec![schema()],
-        Protocol::Functions,
-    )
-    .expect("a committed prefix")
 }
 
 fn executor_trigger() -> Trigger {

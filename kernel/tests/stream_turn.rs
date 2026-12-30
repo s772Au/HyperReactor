@@ -10,15 +10,19 @@ use hyperreactor_kernel::{
         config::{BlockKind, BlockSpec, ExternalSpec, SourceKind},
     },
     entries::Builtin,
-    harness::{Harness, schema},
-    inference::Protocol,
-    prompt::{CachePoint, Offer},
+    harness::Harness,
+    prompt::Offer,
     timing::Window,
     tools::{Action, Error, Freshness, Job, Status, Stream},
     triggers::{Event, Source, Target, Trigger},
 };
 use serde_json::json;
 use std::sync::Arc;
+
+#[path = "test_helpers/point.rs"]
+mod test_point;
+
+use test_point::point;
 
 fn model() -> Trigger {
     Trigger {
@@ -78,14 +82,6 @@ fn kernel() -> Kernel {
         },
     )
     .expect("valid limits")
-}
-fn point(tag: &str) -> Arc<CachePoint> {
-    CachePoint::committed(
-        vec![json!({"role": "system", "content": tag})],
-        vec![schema()],
-        Protocol::Functions,
-    )
-    .expect("a committed prefix")
 }
 /// A contract model instance on its own channel, with a bound prompt.
 fn contract(k: &mut Kernel, slot: usize, ring: Ring, channel: &str) -> Handle {

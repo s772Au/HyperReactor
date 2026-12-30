@@ -6,23 +6,18 @@ use hyperreactor_kernel::{
         ConfigVersion, TriggerConfig,
         config::{BlockKind, BlockSpec, ConditionSpec, ExternalSpec, SignalSpec, SourceKind},
     },
-    harness::schema,
-    inference::Protocol,
-    prompt::{CachePoint, SIGNAL_FEED_ID_OFFSET},
+    prompt::SIGNAL_FEED_ID_OFFSET,
     timing::Window,
     triggers::{Event, RegisterError, Source, Target, Trigger},
 };
 use serde_json::{Value, json};
 use std::sync::Arc;
 
-fn point(tag: &str) -> Arc<CachePoint> {
-    CachePoint::committed(
-        vec![json!({"role": "system", "content": tag})],
-        vec![schema()],
-        Protocol::Functions,
-    )
-    .expect("a committed prefix")
-}
+#[path = "test_helpers/point.rs"]
+mod test_point;
+
+use test_point::point;
+
 fn text_block(text: &str) -> BlockSpec {
     BlockSpec {
         kind: BlockKind::Text,

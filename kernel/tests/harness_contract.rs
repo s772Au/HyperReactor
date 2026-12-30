@@ -25,6 +25,11 @@ use hyperreactor_kernel::{
 use serde_json::{Value, json};
 use std::sync::Arc;
 
+#[path = "test_helpers/point.rs"]
+mod test_point;
+
+use test_point::point;
+
 const VERBS: &[&str] = &[
     "read",
     "write",
@@ -113,14 +118,6 @@ fn instance(channel: &str, prompt: &str) -> TriggerConfig {
         ..Default::default()
     }];
     c
-}
-fn point(tag: &str) -> Arc<CachePoint> {
-    CachePoint::committed(
-        vec![json!({"role": "system", "content": tag})],
-        vec![schema()],
-        Protocol::Functions,
-    )
-    .expect("a committed prefix")
 }
 /// A periodic model child whose first slot is one period after creation.
 fn child_patch(text: &str, period_ms: u64) -> String {
