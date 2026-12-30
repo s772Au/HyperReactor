@@ -1835,3 +1835,47 @@ fn trigger_groups_and_labels_follow_edits_only_on_raw_panel_routes() {
     assert_eq!(edited["triggers"][0]["group"], Value::Null);
     assert_eq!(edited["triggers"][0]["labels"], json!(["private-new"]));
 }
+
+#[test]
+fn projection_preserves_macro_round_attribution_when_later_events_omit_it() {
+    let (t1, _) = handles();
+    let mut projection = Projection::new();
+    projection.apply(&ObsEvent {
+        seq: 1,
+        at_us: 100,
+        kind: EventKind::EffectQueued,
+        trigger: Some(t1),
+        round: None,
+        data: json!({
+            "effect_id": 1,
+            "op": "click",
+            "origin": "macro_step",
+            "root_round": 3,
+            "parent_round": 4,
+            "invocation": 7,
+            "step": "click_ok",
+        }),
+    });
+    projection.apply(&ObsEvent {
+        seq: 2,
+        at_us: 200,
+        kind: EventKind::EffectApplied,
+        trigger: Some(t1),
+        round: None,
+        data: json!({
+            "effect_id": 1,
+            "op": "click",
+            "invocation": 7,
+            "step": "click_ok",
+            "ticket": 12,
+        }),
+    });
+    let summary = projection.summary();
+    assert_eq!(summary.effects.len(), 1);
+    let effect = &summary.effects[0];
+    assert_eq!(effect.root_round, Some(3));
+    assert_eq!(effect.parent_round, Some(4));
+    assert_eq!(effect.invocation, Some(7));
+    assert_eq!(effect.ticket, Some(12));
+    assert_eq!(effect.status, "applied");
+}

@@ -855,8 +855,8 @@ impl Projection {
             view.origin = text(&event.data, "origin").or_else(|| Some(default_origin.to_owned()));
             view.derived = invocation.is_some()
                 || view.origin.as_deref() == Some("macro_step");
-            view.root_round = number(&event.data, "root_round").or(round);
-            view.parent_round = number(&event.data, "parent_round").or(round);
+            view.root_round = number(&event.data, "root_round").or(round).or(view.root_round);
+            view.parent_round = number(&event.data, "parent_round").or(round).or(view.parent_round);
             view.invocation = invocation.or(view.invocation);
             if let Some(step) = step {
                 view.step = Some(step);
