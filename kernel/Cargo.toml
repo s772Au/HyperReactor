@@ -44,6 +44,10 @@ name = "compare_context_policies"
 required-features = ["sqlite"]
 
 [[example]]
+name = "review_attempts"
+required-features = ["sqlite"]
+
+[[example]]
 name = "resident"
 required-features = ["ureq"]
 
