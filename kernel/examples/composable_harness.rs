@@ -853,6 +853,9 @@ fn retry_after_conflict(voice: bool) {
     host.step(now);
     assert_eq!(owner(&host, voice), Some(next));
     assert_eq!(owner(&host, !voice), Some(peer));
+    assert!(!host.bus().snapshot(0).iter().any(|event| {
+        event.kind == EventKind::Other("budget.refused".into())
+    }));
     assert!(host.rounds().is_empty());
 }
 
