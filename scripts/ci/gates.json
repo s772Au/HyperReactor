@@ -354,16 +354,11 @@
           ]
         },
         {
-          "id": "platform-storage",
+          "id": "platform-contracts",
           "run": [
-            "cargo",
-            "test",
-            "--locked",
-            "--all-features",
-            "--manifest-path",
-            "kernel/Cargo.toml",
-            "--test",
-            "platform_storage_contract"
+            "npm",
+            "run",
+            "test:platform"
           ],
           "kind": "cargo-test",
           "expect_tests": true,
@@ -372,7 +367,9 @@
             "rust",
             "sqlite",
             "paths",
-            "persistence"
+            "persistence",
+            "waiting",
+            "cancellation"
           ]
         },
         {
@@ -588,16 +585,11 @@
           ]
         },
         {
-          "id": "platform-storage",
+          "id": "platform-contracts",
           "run": [
-            "cargo",
-            "test",
-            "--locked",
-            "--all-features",
-            "--manifest-path",
-            "kernel/Cargo.toml",
-            "--test",
-            "platform_storage_contract"
+            "npm",
+            "run",
+            "test:platform"
           ],
           "kind": "cargo-test",
           "expect_tests": true,
@@ -606,7 +598,9 @@
             "rust",
             "sqlite",
             "paths",
-            "persistence"
+            "persistence",
+            "waiting",
+            "cancellation"
           ]
         },
         {

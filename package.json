@@ -5,7 +5,7 @@
   "scripts": {
     "demo": "cargo run --manifest-path kernel/Cargo.toml --locked --example tg_demo",
     "build": "cargo build --manifest-path kernel/Cargo.toml --release --locked --all-features --bin hr-host",
-    "test": "npm run test:host && npm run test:infra && npm run test:operator && npm run test:recovery && npm run test:adapter && npm run test:desktop",
+    "test": "npm run test:host && npm run test:infra && npm run test:operator && npm run test:recovery && npm run test:adapter && npm run test:platform && npm run test:desktop",
     "test:desktop": "node --test desktop/adapter.test.mjs && cargo run --manifest-path kernel/Cargo.toml --locked --all-features --example scoped_desktop",
     "test:host": "cargo test --manifest-path kernel/Cargo.toml --locked --all-features --lib --test kernel_contract --test host_llm --test encoder_thread_counts --test direct_macro --test host_loop --test host_program --test local_specialist --test fix_concurrent_model_rounds_r2 --test host_recovery --test recovery_process --test program_pending_recovery --test w3_stream --test w5_input --test transport --no-fail-fast -- --test-threads=2",
     "test:infra": "cargo test --manifest-path kernel/Cargo.toml --locked --all-features --test host_tools --test anymatching --test candidate_source --test capture_feed_blocks --test change_watch --test protocol_rebind --test boost_ttl --test contract_delta --test contract_registry --test harness_contract --test trigger_wiring --test admission --test correction_w2 --example composable_harness --example evaluate_program_routes --example compare_context_policies --example av_decision --test tracking_continuous --example motion_sensor --example duplex_intent --no-fail-fast -- --test-threads=2",
@@ -14,7 +14,8 @@
     "test:resident": "cargo test --manifest-path kernel/Cargo.toml --release --locked --all-features --test acceptance_strict -- --test-threads=1",
     "test:browser": "cargo test --manifest-path kernel/Cargo.toml --release --locked --all-features --test acceptance_strict -- --ignored --nocapture --test-threads=1",
     "test:ring2": "npm run test:browser -- ring2_first_symbol_precedes_stream_end",
-    "test:adapter": "cargo test --manifest-path kernel/Cargo.toml --locked --all-features --test adapter -- --test-threads=2"
+    "test:adapter": "cargo test --manifest-path kernel/Cargo.toml --locked --all-features --test adapter -- --test-threads=2",
+    "test:platform": "cargo test --manifest-path kernel/Cargo.toml --locked --all-features --test platform_storage_contract --test wait --test cancel_effect_terminal --no-fail-fast -- --test-threads=2"
   },
   "devDependencies": {
     "playwright-core": "^1.66.0"
