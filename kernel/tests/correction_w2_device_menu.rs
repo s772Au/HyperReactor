@@ -324,7 +324,6 @@ use hyperreactor_kernel::{
         entries::Builtin,
     };
     for ring in [Ring::System, Ring::Supervisor, Ring::Reactor] {
-        let cring = contract_ring(ring);
         // Authorized click and speak run; the unconfigured dblclick, macro and
         // archive edit/sql calls in the same stream are refused by parser/host
         // and never reach the device.

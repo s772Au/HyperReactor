@@ -200,11 +200,3 @@ impl Rig {
             .count()
     }
 }
-
-fn contract_ring(ring: Ring) -> hyperreactor_kernel::contract::config::Ring {
-    match ring {
-        Ring::System => hyperreactor_kernel::contract::config::Ring::System,
-        Ring::Supervisor => hyperreactor_kernel::contract::config::Ring::Supervisor,
-        Ring::Reactor => hyperreactor_kernel::contract::config::Ring::Reactor,
-    }
-}
