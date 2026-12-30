@@ -1821,7 +1821,8 @@ fn glyph(input: &Input<'_>, p: &GlyphParams, events: &[InteractionEvent]) -> Res
                 let x_end = if end >= now {
                     width as i64
                 } else {
-                    (u128::from(end - start) * width as u128).div_ceil(u128::from(window_us)) as i64
+                    (u128::from(end.saturating_sub(start)) * width as u128)
+                        .div_ceil(u128::from(window_us)) as i64
                 };
                 let x_end = x_end.clamp(x_start + 1, width as i64);
                 canvas.fill_rect(x_start, 0, x_end - x_start, VOICE_BAR, VOICE_ACTIVE);

@@ -10,9 +10,7 @@
 
 use super::Host;
 use crate::obs::EventKind;
-use crate::targets::{
-    Disposition, IdleRelease, LedgerStats, QuarantineReason, QuarantinedMember, Resolution, TaskKey,
-};
+use crate::targets::{Disposition, IdleRelease, LedgerStats, QuarantinedMember, Resolution, TaskKey};
 use serde_json::{Value, json};
 use std::sync::Arc;
 
@@ -97,22 +95,6 @@ fn audit_actor(actor: &str) -> bool {
                     b'_' | b'-' | b'.' | b':' | b'@' | b'/' | b'=' | b';' | b',' | b'[' | b']'
                 )
         })
-}
-
-fn reason_name(reason: QuarantineReason) -> &'static str {
-    match reason {
-        QuarantineReason::Uncertain => "uncertain",
-        QuarantineReason::SuccessWithoutDeviceSuccess => "success_without_device_success",
-        QuarantineReason::NoDeviceReport => "no_device_report",
-        QuarantineReason::Unconfirmed => "unconfirmed",
-    }
-}
-
-fn resolution_name(resolution: Resolution) -> &'static str {
-    match resolution {
-        Resolution::Consumed => "consumed",
-        Resolution::Released => "released",
-    }
 }
 
 impl Host {
@@ -323,8 +305,8 @@ impl Host {
             "member_namespace": member.namespace,
             "member_object": member.object,
             "member_generation": member.generation,
-            "resolution": resolution_name(resolution),
-            "quarantine_reason": reason_name(prior.reason),
+            "resolution": resolution.name(),
+            "quarantine_reason": prior.reason.name(),
             "since_us": prior.since_us,
         });
         self.bus.emit(
@@ -368,7 +350,7 @@ impl Host {
                 "member_namespace": member.id.namespace,
                 "member_object": member.id.object,
                 "member_generation": member.id.generation,
-                "quarantine_reason": reason_name(member.reason),
+                "quarantine_reason": member.reason.name(),
                 "since_us": member.since_us,
             });
             self.bus.emit(

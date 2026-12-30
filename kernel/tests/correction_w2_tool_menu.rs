@@ -1,8 +1,9 @@
 include!("support/w2_menu.rs");
 
 use hyperreactor_kernel::{
-    adapter::Candidate,
+    adapter::{ActOp, Candidate},
     contract::{
+        Status,
         config::{
             ProgramRef, RpmClass, SignalSpec, TargetConfig,
         },
@@ -21,6 +22,7 @@ use hyperreactor_kernel::{
     tracking::{Method, Policy as TrackPolicy, Tracker},
     vision::Icon,
 };
+use serde_json::json;
 use std::sync::{
     atomic::{AtomicUsize, Ordering},
 };

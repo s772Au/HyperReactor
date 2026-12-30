@@ -120,3 +120,36 @@ fn sql_visibility_and_non_destructive_edit() {
     assert_eq!(req["input"][2]["content"], "summary");
     assert!(!req.to_string().contains("reply-1"));
 }
+
+#[test]
+fn track_pair_with_far_scroll_offset_does_not_overflow_region_math() {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    const W: usize = 1280;
+    const H: usize = 25;
+    let mut raw = vec![0u8; W * H * 3];
+    let mut state = 0x1234_5678u32;
+    for byte in &mut raw {
+        state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        *byte = (state >> 24) as u8;
+    }
+    let mut jpeg = Vec::new();
+    jpeg_encoder::Encoder::new(&mut jpeg, 90)
+        .encode(&raw, W as u16, H as u16, jpeg_encoder::ColorType::Rgb)
+        .unwrap();
+    let image = STANDARD.encode(jpeg);
+    // clip x + w - 1 == i32::MAX: a valid Roi whose exclusive right edge is
+    // i32::MAX + 1. The 385px region around the verified center must not wrap.
+    let pair: visual::Pair = serde_json::from_value(json!({
+        "clip": [2_147_482_368i64, 0, W, H],
+        "center": [2_147_483_635i64, 12],
+        "previous": image.clone(),
+        "current": image,
+        "gap_us": 0,
+        "age_us": 0,
+        "method": "last_position"
+    }))
+    .unwrap();
+    let runtime = make(vec![]);
+    let owner = runtime.lanes[0].source;
+    assert!(pair.select(owner, 10_000, None).is_some());
+}

@@ -1,4 +1,3 @@
-#![cfg(feature = "sqlite")]
 //! W6-r2 small same-load archive microbenchmark (evidence tooling).
 //!
 //! Measures, for the same payload and sample count on this machine, the two
@@ -11,15 +10,19 @@
 //! This is a single non-interleaved run: use it as an order-of-magnitude check,
 //! not as a controlled before/after comparison. Run:
 //!   cargo run --offline --all-features --example w6_r2_bench -- [samples]
+#[cfg(feature = "sqlite")]
 use hyperreactor_kernel::{
     archive_host::{ArchiveHost, RoundRef},
     inference::Protocol,
     prompt::CachePoint,
     sql_source::SqlText,
 };
+#[cfg(feature = "sqlite")]
 use serde_json::json;
+#[cfg(feature = "sqlite")]
 use std::{sync::Arc, time::{Duration, Instant}};
 
+#[cfg(feature = "sqlite")]
 fn point(index: usize) -> Arc<CachePoint> {
     CachePoint::committed(
         vec![
@@ -32,14 +35,17 @@ fn point(index: usize) -> Arc<CachePoint> {
     .unwrap()
 }
 
+#[cfg(feature = "sqlite")]
 fn micros(d: Duration) -> f64 { d.as_secs_f64() * 1_000_000.0 }
 
+#[cfg(feature = "sqlite")]
 fn percentile(sorted: &[f64], p: usize) -> f64 {
     let index = ((sorted.len() * p) / 100).min(sorted.len().saturating_sub(1));
     sorted[index]
 }
 
-fn bench(label: &str, mut host: ArchiveHost, samples: usize) {
+#[cfg(feature = "sqlite")]
+fn bench(label: &str, host: ArchiveHost, samples: usize) {
     let location = host.location().expect("wired").to_owned();
     // Warm-up: the first commit also creates the payload/checkpoint for the root.
     host.commit(None, point(usize::MAX)).expect("warm-up commit");
@@ -100,8 +106,29 @@ fn bench(label: &str, mut host: ArchiveHost, samples: usize) {
     }
 }
 
+#[cfg(feature = "sqlite")]
+fn parse_samples(args: &[String]) -> Result<usize, String> {
+    match args {
+        [] => Ok(60),
+        [value] => match value.parse::<usize>() {
+            Ok(samples) if samples > 0 => Ok(samples),
+            _ => Err("samples must be a positive integer".into()),
+        },
+        _ => Err("expected at most one argument: [samples]".into()),
+    }
+}
+
+#[cfg(feature = "sqlite")]
 fn main() {
-    let samples: usize = std::env::args().nth(1).and_then(|value| value.parse().ok()).unwrap_or(60);
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let samples = match parse_samples(&args) {
+        Ok(samples) => samples,
+        Err(error) => {
+            eprintln!("{error}");
+            eprintln!("usage: w6_r2_bench [positive samples]");
+            std::process::exit(2);
+        }
+    };
     let ephemeral = ArchiveHost::ephemeral().expect("ephemeral archive");
     bench("ephemeral", ephemeral, samples);
     let durable = std::env::temp_dir().join(format!("hyperreact-w6-r2-bench-{}.sqlite", std::process::id()));
@@ -112,5 +139,26 @@ fn main() {
     bench("durable", host, samples);
     for suffix in ["", "-wal", "-shm", "-journal"] {
         let _ = std::fs::remove_file(format!("{}{suffix}", durable.display()));
+    }
+}
+
+#[cfg(not(feature = "sqlite"))]
+fn main() {
+    eprintln!("w6_r2_bench requires the sqlite feature (for example --all-features)");
+    std::process::exit(2);
+}
+
+#[cfg(all(test, feature = "sqlite"))]
+mod tests {
+    use super::parse_samples;
+
+    #[test]
+    fn samples_argument_defaults_and_validation() {
+        assert_eq!(parse_samples(&[]), Ok(60));
+        assert_eq!(parse_samples(&["7".into()]), Ok(7));
+        assert!(parse_samples(&["0".into()]).is_err());
+        assert!(parse_samples(&["-1".into()]).is_err());
+        assert!(parse_samples(&["x".into()]).is_err());
+        assert!(parse_samples(&["1".into(), "2".into()]).is_err());
     }
 }

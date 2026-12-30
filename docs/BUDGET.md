@@ -183,7 +183,7 @@ reserved_output = min(request.max_output.unwrap_or(default_output), max_output)
 
 ## 7. 已知误差
 
-- **文本启发式不是分词器。** 归档里的 DeepSeek 实测是 `kernel/benchmarks/deepseek-symbols.jsonl` 的 36 条正式记录（三种请求各 12 次，输入 token 恒为 77 / 90 / 88，请求体可由 `kernel/examples/symbol_probe.rs` 还原），另有 `deepseek-symbols-pilot.jsonl` 的 17 条预试记录（全部 `valid: false`，输入 343–357 token，请求体没有归档，无法复算）。把 `instructions` 算作文本、不计 `tool_choice=none` 的工具定义时：
+- **文本启发式不是分词器。** 归档里的 DeepSeek 实测是 `kernel/benchmarks/deepseek-symbols.jsonl` 的 36 条正式记录（三种请求各 12 次，输入 token 恒为 77 / 90 / 88；记录只保存 `kind`、`deltas`、`jobs_us`、`done_us`、`input_tokens`、`output_tokens`、`same_socket`、`valid` 八个字段，不含请求体；原先用于还原请求体的示例已不在仓库，无法复算），另有 `deepseek-symbols-pilot.jsonl` 的 17 条预试记录（全部 `valid: false`，输入 343–357 token，请求体没有归档，无法复算）。把 `instructions` 算作文本、不计 `tool_choice=none` 的工具定义时：
 
   | 样本 | 文本字节 | 估算 | 实测 | 偏差 |
   |---|---:|---:|---:|---:|
@@ -209,7 +209,7 @@ reserved_output = min(request.max_output.unwrap_or(default_output), max_output)
 
 ## 9. 测试
 
-`kernel/tests/budget.rs` 共 28 项：
+`kernel/tests/budget.rs` 共 29 项：
 
 - 文本、图片、工具、预留输出、分支成本的手算期望值。
 - 恰好等于上限与超出 1 的边界。

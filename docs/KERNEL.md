@@ -15,6 +15,22 @@
 
 运行中通过 `Host::register` 加载模型 Trigger 时，内核先检查槽位、权限和准入条件。若已接入归档，宿主在发布实例前保存初始前缀。保存失败返回 `RegisterError::Archive`，不占用槽位、订阅或保留通道，也不发出创建事件。修复归档后可在同一槽位重试。用 `cargo test --offline --locked --manifest-path kernel/Cargo.toml --features sqlite --test trigger_wiring -- a_failed_live_mount_` 验证长任务仍在输出时的加载失败、重试及两轮完成顺序。
 
+`Host::register_planned` 在普通注册后还会应用管理和宏策略。若这一步拒绝了嵌入方提供的计划，宿主当场撤回本次取得的实例，释放它占有的语音通道或临时额度。调用方可以在下一次 `step` 前重试。已经产生的创建和撤销事件仍可观察，旧实例的创建事件不会重新申请额度。其他实例的绑定和临时额度到期时间保持不变。
+
+### 成组装载
+
+[`Host::register_planned_group`](../kernel/src/host/registration.rs) 接收已准备好的 `PlannedTrigger` 切片，按传入顺序返回句柄。错误中的下标从零开始，指向这个切片。调用方负责先准备程序版本，整组注册成功后再按原计划发放授权。此调用不会自动发放根授权或启动程序。
+
+- `GroupSubscriptions::Shared` 保留原来的多播行为。
+- `GroupSubscriptions::RejectOverlap` 在占用任何槽位前检查同组及现有实例的外部通道、命名信号和条件。同类名称相同或一方为 `*` 时拒绝。检查包括暂停的订阅和已接受但等待生效的编辑，跳过仅按句柄调用的信号端点以及已失去发射权的实例。后续编辑和装载仍可改变订阅关系。
+- 任一成员注册失败时，宿主逆序撤回本次已取得的实例，保留无关任务。成员之间没有调度步骤。已分配的代号、生命周期事件和已保存的初始前缀不会回滚。
+
+要一次安装自包含的静态组合并应用配置里的 `root_grants`，可用 `Host::install_static_group(&plans, subscriptions, now)`。它先校验各成员是静态实例，配置名与槽位相符，授权两端也都在此次切片中。然后复用上述组注册，按配置顺序调用 `allow_root`。返回的句柄按传入顺序排列，即使槽位已经重用，也通过本次取得的句柄解析组内引用。
+
+任一授权失败时，先逆序撤回本次尝试的授权，再释放本组的注册和准入名额。错误指出声明授权的计划下标和该计划内的授权下标。上述生命周期和初始前缀记录仍保留。需要等待托管程序版本或跨组授权的调用方继续使用原分步流程。可运行 `cargo test --locked --manifest-path kernel/Cargo.toml --example duplex_intent` 检查失败后的语音名额回收和立即重装。
+
+[组合示例](../kernel/examples/composable_harness.rs)一起装载程序转发器和模型监听器。[意图示例](../kernel/examples/duplex_intent/main.rs)使用同一个接口装载长任务和语音入口。
+
 `Harness::ready` 先跑旧槽位，再跑 `Kernel::ready`，所以旧测试里 `pop()` 的顺序不变。`Harness::deadline` 两类槽位都算；契约槽位在 `awaiting`（暂存）时只报到期时间，不报下一时隙；被 `stop fire` 停掉发射的实例只报到期时间。
 
 ## 2. 管理语言：`Harness::tg`
@@ -289,6 +305,10 @@
 - `Harness` 挂上归档后，归档在 `Mutex` 里，`Harness::archive()` 返回守卫；持有守卫期间不要再调用 `Harness` 的其他入口。
 
 ## 9. 测试入口
+
+在仓库根目录运行 `cargo run --offline --locked --manifest-path kernel/Cargo.toml --no-default-features --features sqlite --example compare_context_policies -- --repeat`，可对照追加、整段摘要和局部编辑。默认四轮，`--repeat` 增加第二次更正后的第五轮。示例从编辑回执重读归档节点，再核对下一次实际请求。两次的输入大小分别见 `input_json_bytes` 和 `repeated_input_json_bytes`。这两个数字只计入序列化后的输入，脚本没有供应商的缓存用量回执。
+
+同一示例的测试还尝试只移除上一次编辑调用，留下它的回执。宿主必须拒绝这次编辑，下一次请求应保留先前提交的完整历史。运行 `cargo test --offline --locked --manifest-path kernel/Cargo.toml --no-default-features --features sqlite --example compare_context_policies` 可复核。
 
 `kernel/tests/harness_contract.rs`（tg 全命令、暴露顺序、三级权限、锚点、可读字段、事件、版本、两种 stop、失败注入矩阵、配方绑定、权限先于预检、命令锚点决定前缀）、`capability_revoke.rs`（模型侧能力撤权）、`signal_payload.rs`（信号负载与发送者）、`signal_input.rs`（信号负载作为输入块来源）、`actions_extended.rs` 与 `actions_targeted.rs`（动作集）、`stream_turn.rs`（流上取回与归还）、`caller_identity.rs`（调用者身份）、`contract_slots.rs`（契约槽位、续订模式、替换遗留）、`kernel_contract.rs`（注册与替换）、`contract_perm.rs`（权限存储与快照往返）。
 

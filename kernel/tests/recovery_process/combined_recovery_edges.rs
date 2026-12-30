@@ -11,50 +11,6 @@
 //!    attribution, excludes late text from the archive, and replays nothing.
 use super::*;
 use hyperreactor_kernel::{adapter::Ticket, checkpoint::DeviceOutcome, host::llm::ModelState, host::testing::ActScript, obs::EventKind, Handle};
-use std::sync::Mutex;
-
-#[derive(Default)]
-struct Streams(Mutex<Vec<EventSink>>);
-impl ModelTransport for Streams {
-    fn stream_into(&self, _: ModelRequest, _: CancelToken, sink: EventSink) {
-        self.0.lock().unwrap().push(sink);
-    }
-}
-
-fn until(h: &mut Host, now: u64, f: impl Fn(&Host) -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while !f(h) {
-        assert!(
-            Instant::now() < deadline,
-            "combined edges worker timeout; events: {:?}",
-            h.bus().snapshot(0).iter().map(|e| (e.kind.to_string(), e.round)).collect::<Vec<_>>()
-        );
-        h.step(now);
-        std::thread::yield_now();
-    }
-}
-
-fn deliver_flow(h: &mut Host, now: u64) {
-    assert_eq!(h.deliver(Event::ExternalChannel { channel: "flow".into() }, now), 1);
-}
-
-fn click_tool(sink: &EventSink, id: &str) {
-    assert!(sink.send(TransportEvent::FunctionArgsDone {
-        call_id: id.into(),
-        name: "click".into(),
-        arguments: r#"{"x":11,"y":21}"#.into(),
-    }));
-}
-
-fn wait_until(h: &mut Host, mut now: u64, f: impl Fn(&Host) -> bool, what: &str) {
-    let deadline = Instant::now() + Duration::from_secs(15);
-    while !f(h) {
-        assert!(Instant::now() < deadline, "timeout waiting for {what}; events={:?}", h.bus().snapshot(0).iter().map(|e| (e.kind.to_string(), e.round)).collect::<Vec<_>>());
-        h.step(now);
-        now = now.saturating_add(1_000);
-        std::thread::yield_now();
-    }
-}
 
 fn open_combined(dir: &Path, device: Arc<RecordingDevice>, streams: Arc<Streams>) -> (Host, Handle) {
     let mut host = open_point(dir, "combined", registry(), Some(streams), device);
@@ -79,7 +35,7 @@ fn start_late_and_winner(
     until(host, NOW + 21, |_| streams.0.lock().unwrap().len() == 2);
     let winner = streams.0.lock().unwrap()[1].clone();
     assert!(winner.send(TransportEvent::TextDelta("committed-winner".into())));
-    click_tool(&winner, "winner-click");
+    click_tool(&winner, "winner-click", 11, 21);
     assert!(winner.send(TransportEvent::Completed { usage: None }));
     until(host, NOW + 22, |_| device.held_tickets().len() == 1);
     let winner_ticket = device.held_tickets()[0];
@@ -91,43 +47,6 @@ fn start_late_and_winner(
     assert!(host.archive_mut().await_writes(Duration::from_secs(5)), "winner archive branch writes visible before kill");
     assert_eq!(device.acts().len(), 1, "winner's applied click is the only action so far");
     (late, winner_ticket)
-}
-
-fn spawn_child(worker: &str, env_key: &str, dir: &Path) {
-    let mut child = std::process::Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", worker, "--nocapture"])
-        .env(env_key, dir)
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::piped())
-        .spawn().expect("spawn combined edges child");
-    let deadline = Instant::now() + Duration::from_secs(30);
-    let status = loop {
-        if let Some(status) = child.try_wait().unwrap() { break status; }
-        if Instant::now() > deadline { let _ = child.kill(); let out = child.wait_with_output().unwrap(); panic!("combined edges worker timeout: {}", String::from_utf8_lossy(&out.stderr)); }
-        std::thread::sleep(Duration::from_millis(10));
-    };
-    if status.code() != Some(74) {
-        let out = child.wait_with_output().unwrap();
-        panic!("combined edges worker did not reach the hard-kill window: {status}: {}", String::from_utf8_lossy(&out.stderr));
-    }
-    assert!(dir.join("state.json.lock").exists(), "hard-killed child leaves its owner lock marker");
-}
-
-fn temp_dir(tag: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "hr-combined-{tag}-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
-    ));
-    std::fs::create_dir(&dir).unwrap();
-    dir
-}
-
-fn fresh_transport() -> Arc<ScriptedTransport> {
-    Arc::new(ScriptedTransport::new(vec![vec![
-        Step::Event(TransportEvent::FunctionArgsDone { call_id: "fresh-click".into(), name: "click".into(), arguments: r#"{"x":31,"y":41}"#.into() }),
-        Step::Event(TransportEvent::Completed { usage: None }),
-    ]]))
 }
 
 fn assert_two_raw_receipts(raw: &serde_json::Value) -> (serde_json::Value, serde_json::Value) {
@@ -145,14 +64,6 @@ fn assert_two_raw_receipts(raw: &serde_json::Value) -> (serde_json::Value, serde
     assert_eq!(raw_winner["id"]["session"], raw_late["id"]["session"], "same host lineage session");
     assert_ne!(raw_winner["id"], raw_late["id"], "action ids differ by stream/call despite same local effect id");
     (raw_winner, raw_late)
-}
-
-fn assert_receipt_attribution(rec: &hyperreactor_kernel::checkpoint::DeviceRecord, raw: &serde_json::Value) {
-    assert_eq!(json!(rec.id), raw["id"], "action_id unchanged by recovery");
-    assert_eq!(rec.ticket, raw["ticket"].as_u64());
-    assert_eq!(json!(rec.trigger), raw["trigger"], "trigger attribution preserved");
-    assert_eq!(rec.effect_id, 1);
-    assert_eq!(rec.invocation, None);
 }
 
 fn check_fresh_delivery(host: &mut Host, t1: Handle, transport: &Arc<ScriptedTransport>, device: &Arc<RecordingDevice>, old: &[hyperreactor_kernel::checkpoint::DeviceRecord], old_session: u64) {
@@ -188,7 +99,7 @@ fn after_abort_worker() {
     let streams = Arc::new(Streams::default());
     let (mut host, _t1) = open_combined(&dir, device.clone(), streams.clone());
     let (late, _winner_ticket) = start_late_and_winner(&mut host, &device, &streams);
-    click_tool(&late, "late-click");
+    click_tool(&late, "late-click", 11, 21);
     until(&mut host, NOW + 30, |h| h.pending_device_effects() == 1 && device.held_tickets().len() == 1);
     let late_ticket = device.held_tickets()[0];
     assert!(device.answer_held(late_ticket, ActScript::applied()), "answer late held click as applied");
@@ -224,7 +135,7 @@ fn completed_pending_worker() {
     let streams = Arc::new(Streams::default());
     let (mut host, _t1) = open_combined(&dir, device.clone(), streams.clone());
     let (late, winner_ticket) = start_late_and_winner(&mut host, &device, &streams);
-    click_tool(&late, "late-click");
+    click_tool(&late, "late-click", 11, 21);
     until(&mut host, NOW + 30, |h| h.pending_device_effects() == 1 && device.held_tickets().len() == 1);
     let late_ticket = device.held_tickets()[0];
     assert_ne!(winner_ticket, late_ticket, "winner and late clicks use distinct adapter tickets");
@@ -251,7 +162,7 @@ fn completed_pending_worker() {
 #[test]
 fn combined_winner_and_late_conflict_abort_hardkill_keeps_receipts_and_reports_no_pending_work() {
     let dir = temp_dir("after-abort");
-    spawn_child("combined_recovery_edges::after_abort_worker", "HR_COMBINED_AFTER_ABORT_DIR", &dir);
+    spawn_child("combined_recovery_edges::after_abort_worker", "HR_COMBINED_AFTER_ABORT_DIR", &dir, ChildExit::HardKillWindow);
     let raw: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(dir.join("state.json")).expect("read durable state")).unwrap();
     let (raw_winner, raw_late) = assert_two_raw_receipts(&raw);
     assert_eq!(raw_winner["outcome"], json!("applied"));
@@ -262,7 +173,7 @@ fn combined_winner_and_late_conflict_abort_hardkill_keeps_receipts_and_reports_n
     assert!(raw["payload"]["pending"]["device_effects"].as_array().expect("durable device_effects").is_empty(), "no pending device descriptor remains");
     assert!(raw["payload"]["pending"]["step_write_ahead"].is_null(), "normal end-of-step checkpoint has no step write-ahead marker");
 
-    let transport = fresh_transport();
+    let transport = fresh_transport(FreshTransport::ClickOnly);
     let device = Arc::new(RecordingDevice::default());
     let mut host = open_point(&dir, "combined", registry(), Some(transport.clone()), device.clone());
     let t1 = host.harness().resolve("T1").expect("stable restored Trigger label");
@@ -281,8 +192,8 @@ fn combined_winner_and_late_conflict_abort_hardkill_keeps_receipts_and_reports_n
     let late_rec = records.iter().find(|r| r.round == Some(1)).expect("late applied record round1").clone();
     assert_eq!(winner_rec.outcome, DeviceOutcome::Applied);
     assert_eq!(late_rec.outcome, DeviceOutcome::Applied, "aborted late receipt keeps Applied after restart");
-    assert_receipt_attribution(&winner_rec, &raw_winner);
-    assert_receipt_attribution(&late_rec, &raw_late);
+    assert_receipt_attribution(&winner_rec, &raw_winner, EffectIdCheck::FixedOne, InvocationCheck::MustBeNone, RoundCheck::Unchecked);
+    assert_receipt_attribution(&late_rec, &raw_late, EffectIdCheck::FixedOne, InvocationCheck::MustBeNone, RoundCheck::Unchecked);
     assert_eq!(winner_rec.trigger, report.restored_triggers[0]);
     let old_session = winner_rec.id.session;
     assert_eq!(late_rec.id.session, old_session);
@@ -309,7 +220,7 @@ fn combined_winner_and_late_conflict_abort_hardkill_keeps_receipts_and_reports_n
 #[test]
 fn combined_winner_applied_and_late_completed_with_pending_device_effect_hardkill_reports_uncertain_and_coarse_model_round_once() {
     let dir = temp_dir("completed-pending");
-    spawn_child("combined_recovery_edges::completed_pending_worker", "HR_COMBINED_COMPLETED_PENDING_DIR", &dir);
+    spawn_child("combined_recovery_edges::completed_pending_worker", "HR_COMBINED_COMPLETED_PENDING_DIR", &dir, ChildExit::HardKillWindow);
     let raw: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(dir.join("state.json")).expect("read durable state")).unwrap();
     let (raw_winner, raw_late) = assert_two_raw_receipts(&raw);
     assert_eq!(raw_winner["outcome"], json!("applied"));
@@ -332,7 +243,7 @@ fn combined_winner_applied_and_late_completed_with_pending_device_effect_hardkil
     assert_eq!(raw_effects[0]["epoch"], json!(1));
     assert!(raw_effects[0]["trigger"].is_object(), "pending device_effect carries trigger attribution: {raw_effects:?}");
 
-    let transport = fresh_transport();
+    let transport = fresh_transport(FreshTransport::ClickOnly);
     let device = Arc::new(RecordingDevice::default());
     let mut host = open_point(&dir, "combined", registry(), Some(transport.clone()), device.clone());
     let t1 = host.harness().resolve("T1").expect("stable restored Trigger label");
@@ -350,8 +261,8 @@ fn combined_winner_applied_and_late_completed_with_pending_device_effect_hardkil
     let late_rec = records.iter().find(|r| r.round == Some(1)).expect("late recovered record round1").clone();
     assert_eq!(winner_rec.outcome, DeviceOutcome::Applied);
     assert_eq!(late_rec.outcome, DeviceOutcome::Uncertain, "Pending late receipt becomes Uncertain after restart");
-    assert_receipt_attribution(&winner_rec, &raw_winner);
-    assert_receipt_attribution(&late_rec, &raw_late);
+    assert_receipt_attribution(&winner_rec, &raw_winner, EffectIdCheck::FixedOne, InvocationCheck::MustBeNone, RoundCheck::Unchecked);
+    assert_receipt_attribution(&late_rec, &raw_late, EffectIdCheck::FixedOne, InvocationCheck::MustBeNone, RoundCheck::Unchecked);
     assert_eq!(winner_rec.trigger, report.restored_triggers[0]);
     let old_session = winner_rec.id.session;
     assert_eq!(late_rec.id.session, old_session);

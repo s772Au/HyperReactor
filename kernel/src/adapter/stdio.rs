@@ -265,6 +265,15 @@ fn local_ns(epoch: Instant) -> u64 {
     epoch.elapsed().as_nanos().min(u128::from(u64::MAX)) as u64
 }
 
+/// A deadline for a caller-supplied timeout. `Instant` addition panics on
+/// overflow, so an implausibly large limit falls back to one hour, matching
+/// the cancel token's acknowledgement wait.
+fn deadline_after(limit: Duration) -> Instant {
+    let now = Instant::now();
+    now.checked_add(limit)
+        .unwrap_or_else(|| now + Duration::from_secs(3600))
+}
+
 enum Line {
     Ready,
     TooLong,
@@ -283,7 +292,9 @@ fn read_line(reader: &mut impl BufRead, limit: usize, buffer: &mut Vec<u8>) -> s
             Err(error) => return Err(error),
         };
         if available.is_empty() {
-            return Ok(if buffer.is_empty() && !overflow {
+            return Ok(if overflow {
+                Line::TooLong
+            } else if buffer.is_empty() {
                 Line::Eof
             } else {
                 Line::Ready
@@ -294,7 +305,9 @@ fn read_line(reader: &mut impl BufRead, limit: usize, buffer: &mut Vec<u8>) -> s
             None => (available, false),
         };
         if !overflow {
-            if buffer.len() + chunk.len() > limit {
+            // The newline terminates the line; it is not part of its length.
+            let content = if done { &chunk[..chunk.len() - 1] } else { chunk };
+            if buffer.len() + content.len() > limit {
                 overflow = true;
                 buffer.clear();
             } else {
@@ -625,7 +638,7 @@ fn reaper_loop(shared: &Shared, child: &Mutex<Child>) {
                 .unwrap_or_else(PoisonError::into_inner);
         }
     }
-    let deadline = Instant::now() + shared.options.shutdown_timeout;
+    let deadline = deadline_after(shared.options.shutdown_timeout);
     loop {
         {
             let mut child = child.lock().unwrap_or_else(PoisonError::into_inner);
@@ -767,7 +780,12 @@ impl StdioAdapter {
     /// until the device process is gone. Returns when nothing is left running.
     pub fn shutdown(&self) {
         self.shared.close("the adapter was shut down", true);
-        let deadline = Instant::now() + self.shared.options.shutdown_timeout + Duration::from_secs(5);
+        let limit = self
+            .shared
+            .options
+            .shutdown_timeout
+            .saturating_add(Duration::from_secs(5));
+        let deadline = deadline_after(limit);
         let mut state = self.shared.lock();
         while !state.reaped {
             let now = Instant::now();
@@ -894,14 +912,14 @@ fn handshake(
     let (first_before, first) = exchange(
         shared,
         epoch,
-        Instant::now() + shared.options.hello_timeout,
+        deadline_after(shared.options.hello_timeout),
     )?;
     // The adapter is running now. A second exchange measures the offset with
     // a round trip that is just the wire and two wake-ups, and that round trip
     // is what bounds the error of every mapped reading. A device that does
     // not answer a repeated `hello`, or that went away right after the first
     // one, keeps the first exchange's offset and its looser bound.
-    let clock = match exchange(shared, epoch, Instant::now() + SECOND_HELLO_TIMEOUT) {
+    let clock = match exchange(shared, epoch, deadline_after(SECOND_HELLO_TIMEOUT)) {
         Ok((before, reply)) => {
             ClockSync::from_reply(before, reply.local_after_ns, reply.clock_ns, now_us)
         }

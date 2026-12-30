@@ -2674,7 +2674,7 @@ mod lineage_tests {
         drop(Archive::open(&path).unwrap());
         assert_eq!(page_size(&name), 4096);
         // Host::open on an existing file never rewrites its page size, and the archive still writes normally.
-        let mut host = ArchiveHost::open(&path).unwrap();
+        let host = ArchiveHost::open(&path).unwrap();
         let point = CachePoint::committed(
             vec![serde_json::json!({"role":"assistant","content":"legacy-pages-ok"})],
             vec![], Protocol::Functions,
@@ -2690,7 +2690,7 @@ mod lineage_tests {
         let fresh = std::env::temp_dir().join(format!("hyperreact-phase19-pagesize-new-{}-{stamp}.sqlite", std::process::id()));
         let fresh_name = fresh.to_string_lossy().into_owned();
         {
-            let mut host = ArchiveHost::open(&fresh).unwrap();
+            let host = ArchiveHost::open(&fresh).unwrap();
             let point = CachePoint::committed(
                 vec![serde_json::json!({"role":"assistant","content":"new-pages-ok"})],
                 vec![], Protocol::Functions,

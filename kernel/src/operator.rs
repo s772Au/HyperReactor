@@ -18,7 +18,7 @@
 use crate::host::Host;
 use crate::host::any_lifecycle::{AnyTaskDecision, AnyTaskOperator, AnyTaskRefusal};
 use crate::obs::EventKind;
-use crate::targets::{QuarantineReason, Resolution, TaskKey};
+use crate::targets::{Resolution, TaskKey};
 use crate::tracking::Identity;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -297,7 +297,7 @@ impl OperatorRuntime {
                             "member_namespace": member.id.namespace,
                             "member_object": member.id.object,
                             "member_generation": member.id.generation,
-                            "quarantine_reason": reason_name(member.reason),
+                            "quarantine_reason": member.reason.name(),
                             "since_us": member.since_us,
                         })
                     })
@@ -409,7 +409,7 @@ impl OperatorRuntime {
                             "member_namespace": member.namespace,
                             "member_object": member.object,
                             "member_generation": member.generation,
-                            "resolution": resolution_name(resolution),
+                            "resolution": resolution.name(),
                         }),
                     ),
                     _ => {
@@ -496,22 +496,6 @@ fn operator_host_allowed(host: &str, port: u16) -> bool {
         }
     } else {
         false
-    }
-}
-
-fn reason_name(reason: QuarantineReason) -> &'static str {
-    match reason {
-        QuarantineReason::Uncertain => "uncertain",
-        QuarantineReason::SuccessWithoutDeviceSuccess => "success_without_device_success",
-        QuarantineReason::NoDeviceReport => "no_device_report",
-        QuarantineReason::Unconfirmed => "unconfirmed",
-    }
-}
-
-fn resolution_name(resolution: Resolution) -> &'static str {
-    match resolution {
-        Resolution::Consumed => "consumed",
-        Resolution::Released => "released",
     }
 }
 
@@ -1040,7 +1024,7 @@ fn serve_operator_connection(stream: TcpStream, shared: Arc<OperatorShared>) {
             }
             Ok(BoundedLine::Bytes(bytes)) => {
                 header_bytes += bytes.len();
-                if header_bytes > MAX_OPERATOR_HEADER_BYTES || headers.len() >= MAX_OPERATOR_HEADERS {
+                if header_bytes > MAX_OPERATOR_HEADER_BYTES {
                     let _ = write_json_response(&mut stream, 400, &json!({"ok": false, "error": "HeadersTooLarge"}));
                     return;
                 }
@@ -1057,6 +1041,13 @@ fn serve_operator_connection(stream: TcpStream, shared: Arc<OperatorShared>) {
                 let line = sensitive_line.0.trim_end_matches(['\r', '\n']);
                 if line.is_empty() {
                     break;
+                }
+                // The terminating blank line is not a header: count only real
+                // header lines so exactly MAX_OPERATOR_HEADERS headers fit and
+                // the next one is refused.
+                if headers.len() >= MAX_OPERATOR_HEADERS {
+                    let _ = write_json_response(&mut stream, 400, &json!({"ok": false, "error": "HeadersTooLarge"}));
+                    return;
                 }
                 let Some((name, value)) = line.split_once(':') else {
                     let _ = write_json_response(&mut stream, 400, &json!({"ok": false, "error": "BadRequest"}));

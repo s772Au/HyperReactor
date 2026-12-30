@@ -1260,19 +1260,7 @@ impl PreRoll {
                 if !keep && slot.rearm {
                     // The instant was waiting for a second capture that will
                     // not come: say so instead of dropping it silently.
-                    host.bus().emit(
-                        now,
-                        EventKind::FrameMissing,
-                        Some(slot.trigger),
-                        None,
-                        json!({
-                            "feed": slot.feed,
-                            "instant_us": slot.instant_us,
-                            "deadline_us": slot.deadline_us,
-                            "reason": "the late instant was not captured again",
-                            "remedy": "kept for the next round",
-                        }),
-                    );
+                    emit_late_frame_missing(host, now, slot);
                 }
                 keep
             })
@@ -1819,19 +1807,7 @@ impl PreRoll {
                 if !firing || !view {
                     slot.rearm = false;
                     slot.settled = true;
-                    host.bus().emit(
-                        now,
-                        EventKind::FrameMissing,
-                        Some(slot.trigger),
-                        None,
-                        json!({
-                            "feed": slot.feed,
-                            "instant_us": slot.instant_us,
-                            "deadline_us": slot.deadline_us,
-                            "reason": "the late instant was not captured again",
-                            "remedy": "kept for the next round",
-                        }),
-                    );
+                    emit_late_frame_missing(host, now, slot);
                 }
             }
         }
@@ -1864,6 +1840,10 @@ impl PreRoll {
                 slot.ticket = None;
                 slot.settled = true;
                 slot.failure = Some(CAPTURE_TIMEOUT);
+                // The host abandoned this capture request: forget its bridge
+                // ticket so it no longer keeps the device pump active. A late
+                // reply then finds no slot here and is ignored.
+                host.bridge.forget_capture_request(ticket);
                 timed_out.push((slot.trigger, slot.feed, slot.instant_us, slot.deadline_us, slot.live, ticket));
             }
         }
@@ -3597,6 +3577,22 @@ impl PreRoll {
     pub fn recorded_interactions(&self) -> usize {
         self.interactions.len()
     }
+}
+
+fn emit_late_frame_missing(host: &Host, now: u64, slot: &Slot) {
+    host.bus().emit(
+        now,
+        EventKind::FrameMissing,
+        Some(slot.trigger),
+        None,
+        json!({
+            "feed": slot.feed,
+            "instant_us": slot.instant_us,
+            "deadline_us": slot.deadline_us,
+            "reason": "the late instant was not captured again",
+            "remedy": "kept for the next round",
+        }),
+    );
 }
 
 fn block_of(slot: &Slot) -> BlockKey {

@@ -22,7 +22,9 @@ const ADAPTER: &str = include_str!("fixtures/w0/recording_adapter.mjs");
 const EXIT_OK: i32 = 0;
 const EXIT_ESTOP: i32 = 3;
 const PATIENCE: Duration = Duration::from_secs(90);
-const PANEL_FIELDS: [&str; 37] = [
+// Expected default panel projection whitelist. Keep in sync with
+// EVENT_DATA_FIELDS in kernel/src/obs/panel.rs when the projection changes.
+const PANEL_FIELDS: [&str; 46] = [
     "action",
     "actor",
     "branch",
@@ -42,21 +44,30 @@ const PANEL_FIELDS: [&str; 37] = [
     "function",
     "holder",
     "instance",
+    "invocation",
     "level",
     "next_due_us",
     "op",
+    "origin",
     "outcome",
+    "parent_round",
     "path",
     "program",
     "reason",
+    "root_round",
     "run_id",
+    "scope",
     "source",
     "status",
+    "step",
+    "step_ticket",
+    "stream",
     "target",
     "ticket",
     "to",
     "version",
     "verb",
+    "via",
     "wait_us",
     "waited_ms",
     "waited_us",

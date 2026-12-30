@@ -135,17 +135,62 @@ fn channel_event(channel: &str) -> Event {
 
 /// One model round of a scripted host: deliver the event and let it commit.
 fn run_round(host: &mut Host, channel: &str, now: &mut u64) {
+    run_round_paced(host, channel, now, Duration::from_micros(200));
+}
+
+/// A round whose commit uses durable staged publication. Its one-second
+/// logical archive-visibility window must span enough wall time for the
+/// archive writer under CPU contention; without a checkpoint the same edit is
+/// derived asynchronously and is allowed to fail closed after its 50 ms wait.
+fn run_round_durable(host: &mut Host, channel: &str, now: &mut u64) {
+    run_round_paced(host, channel, now, Duration::from_millis(5));
+}
+
+fn run_round_paced(host: &mut Host, channel: &str, now: &mut u64, pause: Duration) {
     let started = host.deliver(channel_event(channel), *now);
     assert_eq!(started, 1, "the event round started on {channel}");
     for _ in 0..4000 {
         host.step(*now);
         if host.rounds().is_empty() && host.llm_rounds().is_empty() {
+            // A round can be gone while its archive writer still owns the
+            // committed point. Let the writer settle before the next round.
+            assert!(
+                host.archive().await_writes(Duration::from_secs(10)),
+                "the archive writer did not settle after the round on {channel}"
+            );
             return;
         }
         *now += 1_000;
-        thread::sleep(Duration::from_micros(200));
+        thread::sleep(pause);
     }
     panic!("the round did not settle");
+}
+
+#[cfg(feature = "sqlite")]
+struct TriggerCheckpointDir(std::path::PathBuf);
+
+#[cfg(feature = "sqlite")]
+impl Drop for TriggerCheckpointDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Enable durable checkpoint publication for a test document and return the
+/// temporary directory guard. The round then finishes only after its archive
+/// point is stored, so a following context edit derives from a visible point.
+#[cfg(feature = "sqlite")]
+fn durable_trigger_checkpoint(doc: &mut Value, name: &str) -> TriggerCheckpointDir {
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let dir =
+        std::env::temp_dir().join(format!("hr-trigger-{name}-{}-{nonce}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create checkpoint test directory");
+    doc["archive"] = json!({"path": dir.join("history.sqlite"), "mode": "durable"});
+    doc["checkpoint"] = json!({"path": dir.join("state.json"), "mode": "durable"});
+    TriggerCheckpointDir(dir)
 }
 
 /// A transport whose streams stay open until the test completes them.
@@ -830,6 +875,67 @@ fn runtime_register_and_replace_refuse_a_second_owner_and_revocation_allows_rebi
 }
 
 #[test]
+fn refused_plan_releases_only_its_own_admission_before_a_retry() {
+    use hyperreactor_kernel::{host::config::ExecutionMode, triggers::RegisterError};
+
+    for failed in 0..2 {
+        let config = parse_doc(json!({
+            "model": model_section(),
+            "kernel": {"slots": 8, "admission": {
+                "base_rpm": 6, "hard_rpm": 8, "voice_rpm": 1,
+                "concurrency": 3, "voice_slots": 1
+            }},
+            "triggers": [
+                external_trigger("voice", json!({"rpm_class": "voice"})),
+                external_trigger("burst", json!({"rpm_class": "shared", "burst": 1, "burst_ttl_ms": 1000}))
+            ]
+        }));
+        let plans = config.resolve(NOW).unwrap().triggers;
+        let mut deps = HostDeps::new(Arc::new(RecordingDevice::default()));
+        deps.clock = Arc::new(ManualClock::new(NOW));
+        let mut host = Host::new(config, deps);
+        let peer = host.register_planned(&plans[1 - failed], NOW).unwrap();
+        let live_before = host.live_handles();
+        // These hand-built plans pass ordinary registration, then fail
+        // management, the macro tier or selector setup respectively.
+        for (ring, management, execution, protocol) in [
+            (Ring::Reactor, true, ExecutionMode::Normal, Protocol::Functions),
+            (Ring::Supervisor, false, ExecutionMode::MacroOnly, Protocol::Functions),
+            (Ring::Reactor, false, ExecutionMode::MacroSelector, Protocol::Compact),
+        ] {
+            let mut invalid = plans[failed].clone();
+            invalid.ring = ring;
+            invalid.management = management;
+            invalid.execution = execution;
+            Arc::make_mut(&mut invalid.config).inference.protocol = protocol;
+            assert_eq!(host.register_planned(&invalid, NOW), Err(RegisterError::Prompt));
+            assert_eq!(host.live_handles(), live_before);
+        }
+        let next = host.register_planned(&plans[failed], NOW).expect("retry without a Host step");
+        let (voice, burst) = if failed == 0 { (next, peer) } else { (peer, next) };
+        let check = |host: &Host| {
+            assert_eq!(host.kernel().voice_binding(), Some(voice));
+            assert_eq!(host.kernel().active_burst(), Some((burst, 1, NOW + 1_000_000)));
+        };
+        check(&host);
+        host.step(NOW);
+        check(&host);
+        let events = host.bus().snapshot(0);
+        assert!(!events.iter().any(|e| e.kind == EventKind::Other("budget.refused".into())));
+        let retired: Vec<_> = events.iter()
+            .filter(|e| e.kind == EventKind::TriggerCreated)
+            .filter_map(|e| e.trigger)
+            .filter(|h| h.slot() == next.slot() && *h != next)
+            .collect();
+        assert_eq!(retired.len(), 3);
+        for h in retired {
+            assert!(events.iter().any(|e| e.trigger == Some(h) && e.kind == EventKind::TriggerFinished));
+        }
+        host.shutdown();
+    }
+}
+
+#[test]
 fn voice_expiry_releases_the_lane_for_a_new_voice_owner() {
     let transport = Arc::new(ManualTransport::default());
     let mut trigger = external_trigger("voice", json!({"rpm_class": "voice"}));
@@ -1018,7 +1124,9 @@ fn rewind_after_a_successful_context_edit_records_the_new_origin() {
     task["context"] = json!({
         "follow": true, "rewind_after": 1, "edit": [{"Edit": [1, "replacement"]}]
     });
-    let doc = json!({"model": model_section(), "triggers": [task]});
+    let mut doc = json!({"model": model_section(), "triggers": [task]});
+    #[cfg(feature = "sqlite")]
+    let _checkpoint = durable_trigger_checkpoint(&mut doc, "rewind-edit");
     let (mut host, handles) = boot(doc, Arc::new(transport.clone()));
     let worker = handles[0];
     let node = rewind_root(&mut host, "original");
@@ -1026,13 +1134,13 @@ fn rewind_after_a_successful_context_edit_records_the_new_origin() {
     host.archive_mut().grant_read_branch_for(worker, node).unwrap();
     assert!(host.kernel_mut().retarget_prompt_from(worker, root, Some(node)));
     let mut now = NOW;
-    run_round(&mut host, "go", &mut now);
+    run_round_durable(&mut host, "go", &mut now);
     let edited = host.archive().head(Some(worker)).unwrap();
     assert_ne!(edited, node);
     let checkpoint = hyperreactor_kernel::checkpoint::export_kernel(host.kernel()).unwrap();
     let slot = checkpoint.slots.iter().find(|s| s.slot == worker.slot()).unwrap();
     assert_eq!(slot.recipe.as_ref().unwrap().anchor_node, Some(edited));
-    run_round(&mut host, "go", &mut now);
+    run_round_durable(&mut host, "go", &mut now);
     assert_eq!(transport.requests()[0].input[0]["content"], "original");
     assert_eq!(transport.requests()[1].input[0]["content"], "replacement");
     host.shutdown();
@@ -1049,14 +1157,16 @@ fn context_edit_applies_to_the_next_request_and_leaves_the_committed_branch_unch
     let transport = scripted();
     let mut trigger = external_trigger("go", json!({"rpm_class": "shared"}));
     trigger["context"] = json!({"follow": true, "edit": [{"Edit": [1, "summarised context"]}]});
-    let doc = json!({"model": model_section(), "triggers": [trigger]});
+    let mut doc = json!({"model": model_section(), "triggers": [trigger]});
+    #[cfg(feature = "sqlite")]
+    let _checkpoint = durable_trigger_checkpoint(&mut doc, "edit-applies");
     let (mut host, handles) = boot(doc, Arc::new(transport.clone()));
     let mut now = NOW;
-    run_round(&mut host, "go", &mut now);
+    run_round_durable(&mut host, "go", &mut now);
     now += 10_000;
-    run_round(&mut host, "go", &mut now);
+    run_round_durable(&mut host, "go", &mut now);
     now += 10_000;
-    run_round(&mut host, "go", &mut now);
+    run_round_durable(&mut host, "go", &mut now);
     let requests = transport.requests();
     assert_eq!(requests.len(), 3);
     assert_eq!(
@@ -1134,10 +1244,10 @@ fn edit_and_append_context_policies_diverge_on_the_next_request_while_the_earlie
         "follow": true,
         "edit": [{"Edit": [1, "summary of earlier context"]}]
     });
-    let (mut edit_host, edit_handles) = boot(
-        json!({"model": model_section(), "triggers": [edit_trigger]}),
-        Arc::new(edit_transport.clone()),
-    );
+    let mut edit_doc = json!({"model": model_section(), "triggers": [edit_trigger]});
+    #[cfg(feature = "sqlite")]
+    let _edit_checkpoint = durable_trigger_checkpoint(&mut edit_doc, "edit-append");
+    let (mut edit_host, edit_handles) = boot(edit_doc, Arc::new(edit_transport.clone()));
     let append_transport = three_rounds();
     let mut append_trigger = external_trigger("go", json!({"rpm_class": "shared"}));
     append_trigger["context"] = json!({"follow": true});
@@ -1148,7 +1258,7 @@ fn edit_and_append_context_policies_diverge_on_the_next_request_while_the_earlie
 
     let mut edit_now = NOW;
     let mut append_now = NOW;
-    run_round(&mut edit_host, "go", &mut edit_now);
+    run_round_durable(&mut edit_host, "go", &mut edit_now);
     edit_now += 10_000;
     #[cfg(feature = "sqlite")]
     let archived_first = {
@@ -1191,7 +1301,7 @@ fn edit_and_append_context_policies_diverge_on_the_next_request_while_the_earlie
     run_round(&mut append_host, "go", &mut append_now);
     append_now += 10_000;
     for _ in 0..2 {
-        run_round(&mut edit_host, "go", &mut edit_now);
+        run_round_durable(&mut edit_host, "go", &mut edit_now);
         edit_now += 10_000;
         run_round(&mut append_host, "go", &mut append_now);
         append_now += 10_000;
@@ -1771,10 +1881,12 @@ fn context_edit_preserves_tool_pairs_or_keeps_the_unedited_prefix() {
             ],
             vec![done],
         ]);
-        let doc = json!({"model": model_section(), "triggers": [trigger]});
+        let mut doc = json!({"model": model_section(), "triggers": [trigger]});
+        #[cfg(feature = "sqlite")]
+        let _checkpoint = durable_trigger_checkpoint(&mut doc, "edit-preserves");
         let (mut host, handles) = boot(doc, Arc::new(transport.clone()));
         let mut now = NOW;
-        run_round(&mut host, "go", &mut now);
+        run_round_durable(&mut host, "go", &mut now);
         let events = host.bus().snapshot(0);
         assert_eq!(
             events
@@ -1794,7 +1906,7 @@ fn context_edit_preserves_tool_pairs_or_keeps_the_unedited_prefix() {
         assert!(commit.data["cache_hit_tokens"].is_null());
         // Pin the suffix clock across policies regardless of worker timing.
         now = NOW + 5_000_000;
-        run_round(&mut host, "go", &mut now);
+        run_round_durable(&mut host, "go", &mut now);
         host.shutdown();
         let requests = transport.requests();
         assert_eq!(requests.len(), 2);

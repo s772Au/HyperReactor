@@ -72,7 +72,10 @@ impl UreqBackend {
             .timeout_recv_response(Some(provider.response_timeout))
             .timeout_recv_body(Some(provider.stream_timeout))
             .timeout_global(Some(
-                provider.connect_timeout + provider.response_timeout + provider.stream_timeout,
+                provider
+                    .connect_timeout
+                    .saturating_add(provider.response_timeout)
+                    .saturating_add(provider.stream_timeout),
             ))
             .max_idle_age(provider.idle_connection_age);
         if let Some(idle) = provider.idle_timeout {

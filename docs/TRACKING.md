@@ -169,7 +169,23 @@ pub trait Predictor: Send {
 - 至少需要同一段可见轨迹的连续两帧，采集时刻严格递增。同帧重复查询不重复更新。跳帧、遮挡、待确认、算法失效、读取过期等情况没有可用预判。中断后要重新积累，持续追踪还检查 `skip_us`。
 - 目标时刻必须晚于当前时刻。从最近采集算起的总提前量不得超过最近采样间隔的三倍、`max_gap_us` 和 `max_age_us` 中的最小值。按轴限制速度和相对实测中心的最大位移，预测中心出界时返回 `None`。测量值、预判和残差使用图像像素，速度用像素每秒。
 
+使用 `tools.vision.tracks` 的宿主可以直接读取已绑定的轨迹。以下示例假设配置名为 `go`，在首次绑定后创建读取器，保存在消费方。令 `now_us` 与宿主时钟同源，每次发布后读取一次。
+
+```rust
+let mut motion = host.vision_motion_sensor("go", None)?;
+// 后续每帧沿用同一个 motion，首帧建立基线。
+if let Some(fix) = motion.forecast(&host, now_us.saturating_add(10_000)) {
+    println!("measured {:?}, estimated {:?}", fix.measured, fix.predicted);
+}
+```
+
+`None` 选择当前主绑定。`Some(&algorithm_id)` 只读已存在的同名、同版本算法变体。读取器不会新建变体、请求截图、调用模型或发出设备动作。返回位置均为视口 CSS 像素，即使 DPR 为 2 也不放大坐标。可以在创建时调用 `.smoothed()`，各个消费者独立积累样本。
+
+每次读取都核对原绑定、采集者版本、场景、最新帧和当前候选的身份与实测中心。锁被占用、观察过期或证据不一致时返回 `None`。场景切换、撤销算法或同名重绑后，等新绑定可用再创建读取器。若仅因首帧预热而返回 `None`，要保留读取器才能积累第二个样本。可用 `cargo test --locked --manifest-path kernel/Cargo.toml --test tracking_algorithms vision_motion` 复现移动、反向修正和失效测试。
+
 在仓库根目录运行 [motion_sensor](../kernel/examples/motion_sensor/main.rs)。程序从 `latest_frame()` 读取受限的合成画面，跟踪预选标记，把预判通过 `motion` 信号交给另一个 Trigger。四帧里首帧预热、两帧产生消息、最后一帧已撤销 VIEW。示例核对发送者、程序完成和轮次回执，全程无设备动作。它只接受固定场景、几何和连续帧号，切换来源需要重新选择目标。
+
+媒体时间线的已解码 `StoredFrame` 使用 RGBA，跟踪池和 `Icon::bgra` 使用 BGRA。`FramePool::try_publish_rgba` 在写入空闲槽时交换红蓝通道，保留透明度和原始采集时刻。它要求区域原点、尺寸和像素长度都吻合，拒绝编码帧。返回的序号只属于本地池。调用方仍要先按源帧检查场景、序号和时效，避免漏帧被本地连续编号掩盖。
 
 ```sh
 cargo run --locked --manifest-path kernel/Cargo.toml --example motion_sensor

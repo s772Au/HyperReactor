@@ -12,15 +12,6 @@ use hyperreactor_kernel::{
     host::testing::ActScript,
     obs::EventKind,
 };
-use std::sync::Mutex;
-
-#[derive(Default)]
-struct Streams(Mutex<Vec<EventSink>>);
-impl ModelTransport for Streams {
-    fn stream_into(&self, _: ModelRequest, _: CancelToken, sink: EventSink) {
-        self.0.lock().unwrap().push(sink);
-    }
-}
 
 struct CutModel {
     device: Arc<RecordingDevice>,
@@ -41,55 +32,6 @@ impl Device for CutModel {
     fn cancel(&self, t: &[Ticket]) { self.device.cancel(t) }
     fn estop(&self, s: &str) { self.device.estop(s) }
     fn caps(&self) -> Caps { self.device.caps() }
-}
-
-fn until(h: &mut Host, now: u64, f: impl Fn(&Host) -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while !f(h) {
-        assert!(
-            Instant::now() < deadline,
-            "combined model-possible worker timeout; events: {:?}",
-            h.bus().snapshot(0).iter().map(|e| (e.kind.to_string(), e.round)).collect::<Vec<_>>()
-        );
-        h.step(now);
-        std::thread::yield_now();
-    }
-}
-
-fn wait_until(h: &mut Host, mut now: u64, f: impl Fn(&Host) -> bool, what: &str) {
-    let deadline = Instant::now() + Duration::from_secs(15);
-    while !f(h) {
-        assert!(
-            Instant::now() < deadline,
-            "timeout waiting for {what}; events={:?}",
-            h.bus().snapshot(0).iter().map(|e| (e.kind.to_string(), e.round)).collect::<Vec<_>>()
-        );
-        h.step(now);
-        now = now.saturating_add(1_000);
-        std::thread::yield_now();
-    }
-}
-
-fn deliver_flow(h: &mut Host, now: u64) {
-    assert_eq!(h.deliver(Event::ExternalChannel { channel: "flow".into() }, now), 1);
-}
-
-fn click_tool(sink: &EventSink, id: &str, x: u32, y: u32) {
-    assert!(sink.send(TransportEvent::FunctionArgsDone {
-        call_id: id.into(),
-        name: "click".into(),
-        arguments: format!(r#"{{"x":{x},"y":{y}}}"#),
-    }));
-}
-
-fn temp_dir(tag: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "hr-combined-{tag}-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
-    ));
-    std::fs::create_dir(&dir).unwrap();
-    dir
 }
 
 #[test]
@@ -138,47 +80,6 @@ fn model_possible_worker() {
     panic!("model dispatch did not exit inside send");
 }
 
-fn fresh_transport() -> Arc<ScriptedTransport> {
-    Arc::new(ScriptedTransport::new(vec![vec![
-        Step::Event(TransportEvent::FunctionArgsDone {
-            call_id: "fresh-click".into(),
-            name: "click".into(),
-            arguments: r#"{"x":31,"y":41}"#.into(),
-        }),
-        Step::Event(TransportEvent::Completed { usage: None }),
-    ]]))
-}
-
-fn spawn_child(worker: &str, env_key: &str, dir: &Path) {
-    let mut child = std::process::Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", worker, "--nocapture"])
-        .env(env_key, dir)
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .expect("spawn combined model-possible child");
-    let deadline = Instant::now() + Duration::from_secs(30);
-    let status = loop {
-        if let Some(status) = child.try_wait().unwrap() {
-            break status;
-        }
-        if Instant::now() > deadline {
-            let _ = child.kill();
-            let out = child.wait_with_output().unwrap();
-            panic!("combined model-possible worker timeout: {}", String::from_utf8_lossy(&out.stderr));
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    };
-    if status.code() != Some(73) {
-        let out = child.wait_with_output().unwrap();
-        panic!(
-            "combined model-possible worker did not exit inside the model send: {status}: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-    }
-    assert!(dir.join("state.json.lock").exists(), "hard-killed child leaves its owner lock marker");
-}
-
 fn assert_raw_receipts(raw: &serde_json::Value) -> (serde_json::Value, serde_json::Value) {
     let raw_records = raw["payload"]["pending"]["device_records"].as_array().expect("durable device_records").clone();
     assert_eq!(raw_records.len(), 2, "two durable receipts before recovery: {raw_records:?}");
@@ -215,23 +116,14 @@ fn assert_raw_receipts(raw: &serde_json::Value) -> (serde_json::Value, serde_jso
     (raw_winner, raw_late)
 }
 
-fn assert_receipt_attribution(rec: &hyperreactor_kernel::checkpoint::DeviceRecord, raw: &serde_json::Value) {
-    assert_eq!(json!(rec.id), raw["id"], "action_id unchanged by recovery");
-    assert_eq!(rec.ticket, raw["ticket"].as_u64());
-    assert_eq!(json!(rec.trigger), raw["trigger"], "trigger attribution preserved");
-    assert_eq!(rec.effect_id, 1);
-    assert_eq!(json!(rec.invocation), raw["invocation"], "invocation stays None");
-    assert_eq!(json!(rec.round), raw["round"], "round preserved");
-}
-
 #[test]
 fn combined_winner_applied_and_late_model_predispatch_hardkill_recovers_possible_without_replay() {
     let dir = temp_dir("model-possible");
-    spawn_child("combined_model_possible::model_possible_worker", "HR_COMBINED_MODEL_POSSIBLE_DIR", &dir);
+    spawn_child("combined_model_possible::model_possible_worker", "HR_COMBINED_MODEL_POSSIBLE_DIR", &dir, ChildExit::InsideModelSend);
     let raw: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(dir.join("state.json")).expect("read durable state")).unwrap();
     let (raw_winner, raw_late) = assert_raw_receipts(&raw);
 
-    let transport = fresh_transport();
+    let transport = fresh_transport(FreshTransport::ClickOnly);
     let device = Arc::new(RecordingDevice::default());
     let mut host = open_point(&dir, "combined-model-possible", registry(), Some(transport.clone()), device.clone());
     let t1 = host.harness().resolve("T1").expect("stable restored Trigger label");
@@ -264,8 +156,8 @@ fn combined_winner_applied_and_late_model_predispatch_hardkill_recovers_possible
     assert_eq!(winner_rec.outcome, DeviceOutcome::Applied);
     assert_eq!(late_rec.outcome, DeviceOutcome::Possible, "pre-dispatch late model record stays Possible after reopen");
     assert_eq!(late_rec.ticket, None, "Possible record never received a ticket");
-    assert_receipt_attribution(&winner_rec, &raw_winner);
-    assert_receipt_attribution(&late_rec, &raw_late);
+    assert_receipt_attribution(&winner_rec, &raw_winner, EffectIdCheck::FixedOne, InvocationCheck::RawStaysNone, RoundCheck::Raw);
+    assert_receipt_attribution(&late_rec, &raw_late, EffectIdCheck::FixedOne, InvocationCheck::RawStaysNone, RoundCheck::Raw);
     assert_eq!(winner_rec.trigger, hc_t1);
     assert_eq!(late_rec.trigger, hc_t1);
     let old_session = winner_rec.id.session;

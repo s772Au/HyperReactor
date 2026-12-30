@@ -17,6 +17,7 @@ use hyperreactor_kernel::{
         Clock, Host, HostDeps, MonotonicClock,
         config::{ArchiveMode, CheckpointMode, HostConfig, Resolved, ResolvedModel},
         device_bridge::NullOutput,
+        registration::{GroupRegistrationError, GroupSubscriptions, StaticGroupError},
         testing::RecordingDevice,
     },
     native::sha256,
@@ -28,7 +29,6 @@ use hyperreactor_kernel::{
     voice::{MAX_UTTERANCE_BYTES_HARD, VoiceAckKind, VoiceGate, truncate_utterance},
 };
 use serde_json::{Value, json};
-use std::collections::HashMap;
 use std::fs::File;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -178,7 +178,7 @@ fn read_transcript_file(path: &Path) -> Result<String, Failure> {
     if !metadata.is_file() {
         return Err(Failure::new("transcript_file_not_regular", NOT_REGULAR));
     }
-    let mut file = match File::open(path) {
+    let file = match File::open(path) {
         Ok(file) => file,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Err(Failure::new("transcript_file_not_found", NOT_FOUND)),
         Err(_) => return Err(Failure::new("transcript_file_open_failed", OPEN_FAILED)),
@@ -482,31 +482,28 @@ pub fn run(args: &[String]) -> i32 {
     };
     let mut processed = 0usize;
     let result = (|| -> Result<Value, Failure> {
-        let now = clock.now_us();
-        let mut handles = HashMap::new();
-        for trigger in &resolved.triggers {
-            if trigger.managed {
-                return Err(Failure::new("unsupported_managed_trigger", format!("Trigger {} is managed; offline voice-query supports static Triggers only", trigger.id)));
-            }
-            let handle = host.register_planned(trigger, now).map_err(|error| Failure::new("trigger_registration_refused", format!("{}: {error}", trigger.id)))?;
-            handles.insert(trigger.id.clone(), handle);
-        }
-        // Only the operator configuration root_grants are issued, after every
-        // named Trigger exists, exactly once. No new grant is synthesized here.
-        for trigger in &resolved.triggers {
-            for grant in &trigger.grants {
-                let Some(holder) = handles.get(&grant.holder) else { return Err(Failure::new("grant_refused", format!("configuration grant holder `{}` is not registered", grant.holder))); };
-                let Some(target_handle) = handles.get(&grant.target) else { return Err(Failure::new("grant_refused", format!("configuration grant target `{}` is not registered", grant.target))); };
-                host.allow_root(*holder, *target_handle, &grant.op).map_err(|error| Failure::new("grant_refused", format!("configured grant `{}` refused: {error}", grant.op)))?;
-            }
-        }
+        let plans = &resolved.triggers;
+        // Ordinary subscribers may share a channel. The reserved voice lane
+        // still has exactly one owner, identified by its live handle below.
+        let handles = host.install_static_group(plans, GroupSubscriptions::Shared, clock.now_us())
+            .map_err(|error| match error {
+                StaticGroupError::Managed { index } => Failure::new("unsupported_managed_trigger",
+                    format!("Trigger {} is managed; offline voice-query supports static Triggers only", plans[index].id)),
+                StaticGroupError::Registration(GroupRegistrationError::Registration { index, error }) => {
+                    Failure::new("trigger_registration_refused", format!("{}: {error}", plans[index].id))
+                }
+                StaticGroupError::Grant { reason, .. } => Failure::new("grant_refused", reason),
+                other => Failure::new("trigger_registration_refused", other.to_string()),
+            })?;
         let scene_deadline = Instant::now() + Duration::from_secs(5);
         while !host.scene().observed {
             if Instant::now() >= scene_deadline { return Err(Failure::new("scene_unobserved", "in-process recording device did not produce the startup scene within 5s; no request synthesized")); }
             host.step(clock.now_us());
             std::thread::sleep(Duration::from_millis(1));
         }
-        let owner_label = host.kernel().voice_binding().and_then(|owner| handles.iter().find(|(_, handle)| **handle == owner).map(|(id, _)| id.clone()));
+        let owner_label = host.kernel().voice_binding().and_then(|owner| {
+            handles.into_iter().zip(plans).find_map(|(handle, plan)| (handle == owner).then(|| plan.id.clone()))
+        });
         let mut accepted = 0usize;
         let mut duplicates = 0usize;
         for (index, (utterance_id, transcript)) in resolved_queries.iter().enumerate() {

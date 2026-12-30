@@ -12,54 +12,6 @@
 //! start new model and Program actions.
 use super::*;
 use hyperreactor_kernel::{Handle, checkpoint::DeviceOutcome, obs::EventKind};
-use std::sync::Mutex;
-
-#[derive(Default)]
-struct Streams(Mutex<Vec<EventSink>>);
-impl ModelTransport for Streams {
-    fn stream_into(&self, _: ModelRequest, _: CancelToken, sink: EventSink) {
-        self.0.lock().unwrap().push(sink);
-    }
-}
-
-fn until(h: &mut Host, now: u64, f: impl Fn(&Host) -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while !f(h) {
-        assert!(
-            Instant::now() < deadline,
-            "combined program-applied-applied-end worker timeout; events: {:?}",
-            h.bus().snapshot(0).iter().map(|e| (e.kind.to_string(), e.round)).collect::<Vec<_>>()
-        );
-        h.step(now);
-        std::thread::yield_now();
-    }
-}
-
-fn wait_until(h: &mut Host, mut now: u64, f: impl Fn(&Host) -> bool, what: &str) {
-    let deadline = Instant::now() + Duration::from_secs(15);
-    while !f(h) {
-        assert!(
-            Instant::now() < deadline,
-            "timeout waiting for {what}; events={:?}",
-            h.bus().snapshot(0).iter().map(|e| (e.kind.to_string(), e.round)).collect::<Vec<_>>()
-        );
-        h.step(now);
-        now = now.saturating_add(1_000);
-        std::thread::yield_now();
-    }
-}
-
-fn deliver_flow(h: &mut Host, now: u64) {
-    assert_eq!(h.deliver(Event::ExternalChannel { channel: "flow".into() }, now), 1);
-}
-
-fn click_tool(sink: &EventSink, id: &str) {
-    assert!(sink.send(TransportEvent::FunctionArgsDone {
-        call_id: id.into(),
-        name: "click".into(),
-        arguments: r#"{"x":11,"y":21}"#.into(),
-    }));
-}
 
 fn program_limits() -> Limits {
     Limits {
@@ -109,57 +61,6 @@ fn open_combined_program(dir: &Path, device: Arc<RecordingDevice>, streams: Arc<
     (host, t1, t2)
 }
 
-fn fresh_transport() -> Arc<ScriptedTransport> {
-    Arc::new(ScriptedTransport::new(vec![vec![
-        Step::Event(TransportEvent::FunctionArgsDone {
-            call_id: "fresh-click".into(),
-            name: "click".into(),
-            arguments: r#"{"x":31,"y":41}"#.into(),
-        }),
-        Step::Event(TransportEvent::Completed { usage: None }),
-    ]]))
-}
-
-fn spawn_child(worker: &str, env_key: &str, dir: &Path) {
-    let mut child = std::process::Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", worker, "--nocapture"])
-        .env(env_key, dir)
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .expect("spawn combined program-applied-applied-end child");
-    let deadline = Instant::now() + Duration::from_secs(30);
-    let status = loop {
-        if let Some(status) = child.try_wait().unwrap() {
-            break status;
-        }
-        if Instant::now() > deadline {
-            let _ = child.kill();
-            let out = child.wait_with_output().unwrap();
-            panic!("combined program-applied-applied-end worker timeout: {}", String::from_utf8_lossy(&out.stderr));
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    };
-    if status.code() != Some(74) {
-        let out = child.wait_with_output().unwrap();
-        panic!(
-            "combined program-applied-applied-end worker did not reach the hard-kill window: {status}: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-    }
-    assert!(dir.join("state.json.lock").exists(), "hard-killed child leaves its owner lock marker");
-}
-
-fn temp_dir(tag: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "hr-combined-{tag}-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
-    ));
-    std::fs::create_dir(&dir).unwrap();
-    dir
-}
-
 #[test]
 fn program_applied_applied_end_worker() {
     let Ok(dir) = std::env::var("HR_COMBINED_PROGRAM_APPLIED_APPLIED_END_DIR") else { return; };
@@ -178,7 +79,7 @@ fn program_applied_applied_end_worker() {
     until(&mut host, NOW + 11, |_| streams.0.lock().unwrap().len() == 1);
     let winner = streams.0.lock().unwrap()[0].clone();
     assert!(winner.send(TransportEvent::TextDelta("committed-winner".into())));
-    click_tool(&winner, "winner-click");
+    click_tool(&winner, "winner-click", 11, 21);
     assert!(winner.send(TransportEvent::Completed { usage: None }));
     until(&mut host, NOW + 12, |h| {
         h.bus().snapshot(0).iter().any(|e| e.kind == EventKind::RoundCommitted && e.round == Some(1))
@@ -260,23 +161,14 @@ fn assert_raw_receipts(raw: &serde_json::Value) -> (serde_json::Value, serde_jso
     (raw_winner, raw_program_1, raw_program_2)
 }
 
-fn assert_receipt_attribution(rec: &hyperreactor_kernel::checkpoint::DeviceRecord, raw: &serde_json::Value) {
-    assert_eq!(json!(rec.id), raw["id"], "action_id unchanged by recovery");
-    assert_eq!(rec.ticket, raw["ticket"].as_u64());
-    assert_eq!(json!(rec.trigger), raw["trigger"], "trigger attribution preserved");
-    assert_eq!(json!(rec.effect_id), raw["effect_id"], "effect id preserved");
-    assert_eq!(rec.invocation, None);
-    assert_eq!(json!(rec.round), raw["round"], "round preserved");
-}
-
 #[test]
 fn combined_winner_committed_and_late_applied_applied_program_end_hardkill_recovers_terminal_receipts_without_replay() {
     let dir = temp_dir("program-applied-applied-end");
-    spawn_child("combined_program_applied_applied_end::program_applied_applied_end_worker", "HR_COMBINED_PROGRAM_APPLIED_APPLIED_END_DIR", &dir);
+    spawn_child("combined_program_applied_applied_end::program_applied_applied_end_worker", "HR_COMBINED_PROGRAM_APPLIED_APPLIED_END_DIR", &dir, ChildExit::HardKillWindow);
     let raw: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(dir.join("state.json")).expect("read durable state")).unwrap();
     let (raw_winner, raw_program_1, raw_program_2) = assert_raw_receipts(&raw);
 
-    let transport = fresh_transport();
+    let transport = fresh_transport(FreshTransport::ClickOnly);
     let device = Arc::new(RecordingDevice::default());
     let mut host = open_point(&dir, "combined-program-applied-applied-end", two_click_registry(), Some(transport.clone()), device.clone());
     let t1 = host.harness().resolve("T1").expect("stable restored winner Trigger label");
@@ -306,9 +198,9 @@ fn combined_winner_committed_and_late_applied_applied_program_end_hardkill_recov
     assert_eq!(winner_rec.outcome, DeviceOutcome::Applied);
     assert_eq!(program_1.outcome, DeviceOutcome::Applied, "first Program Applied receipt stays Applied on reopen");
     assert_eq!(program_2.outcome, DeviceOutcome::Applied, "second Program Applied receipt stays Applied on reopen");
-    assert_receipt_attribution(&winner_rec, &raw_winner);
-    assert_receipt_attribution(&program_1, &raw_program_1);
-    assert_receipt_attribution(&program_2, &raw_program_2);
+    assert_receipt_attribution(&winner_rec, &raw_winner, EffectIdCheck::Raw, InvocationCheck::MustBeNone, RoundCheck::Raw);
+    assert_receipt_attribution(&program_1, &raw_program_1, EffectIdCheck::Raw, InvocationCheck::MustBeNone, RoundCheck::Raw);
+    assert_receipt_attribution(&program_2, &raw_program_2, EffectIdCheck::Raw, InvocationCheck::MustBeNone, RoundCheck::Raw);
     assert_eq!(winner_rec.trigger, hc_t1);
     assert_eq!(program_1.trigger, hc_t2);
     assert_eq!(program_2.trigger, hc_t2);

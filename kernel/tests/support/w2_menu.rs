@@ -1,9 +1,9 @@
 
 use hyperreactor_kernel::{
     Rights, Ring,
-    adapter::{ActOp, DeviceRequest},
+    adapter::DeviceRequest,
     contract::{
-        Status, TriggerConfig,
+        TriggerConfig,
         config::{BlockKind, BlockSpec, ExternalSpec, RenewMode, SourceKind, TargetKind},
     },
     host::{
@@ -19,7 +19,6 @@ use hyperreactor_kernel::{
     },
     triggers::Event,
 };
-use serde_json::json;
 use std::sync::Arc;
 use std::time::Duration;
 

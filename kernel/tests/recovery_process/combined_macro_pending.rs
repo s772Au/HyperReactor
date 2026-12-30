@@ -9,54 +9,6 @@
 //! model and macro clicks.
 use super::*;
 use hyperreactor_kernel::{Handle, checkpoint::DeviceOutcome, host::testing::ActScript, obs::EventKind};
-use std::sync::Mutex;
-
-#[derive(Default)]
-struct Streams(Mutex<Vec<EventSink>>);
-impl ModelTransport for Streams {
-    fn stream_into(&self, _: ModelRequest, _: CancelToken, sink: EventSink) {
-        self.0.lock().unwrap().push(sink);
-    }
-}
-
-fn until(h: &mut Host, now: u64, f: impl Fn(&Host) -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while !f(h) {
-        assert!(
-            Instant::now() < deadline,
-            "combined macro worker timeout; events: {:?}",
-            h.bus().snapshot(0).iter().map(|e| (e.kind.to_string(), e.round)).collect::<Vec<_>>()
-        );
-        h.step(now);
-        std::thread::yield_now();
-    }
-}
-
-fn wait_until(h: &mut Host, mut now: u64, f: impl Fn(&Host) -> bool, what: &str) {
-    let deadline = Instant::now() + Duration::from_secs(15);
-    while !f(h) {
-        assert!(
-            Instant::now() < deadline,
-            "timeout waiting for {what}; events={:?}",
-            h.bus().snapshot(0).iter().map(|e| (e.kind.to_string(), e.round)).collect::<Vec<_>>()
-        );
-        h.step(now);
-        now = now.saturating_add(1_000);
-        std::thread::yield_now();
-    }
-}
-
-fn deliver_flow(h: &mut Host, now: u64) {
-    assert_eq!(h.deliver(Event::ExternalChannel { channel: "flow".into() }, now), 1);
-}
-
-fn click_tool(sink: &EventSink, id: &str) {
-    assert!(sink.send(TransportEvent::FunctionArgsDone {
-        call_id: id.into(),
-        name: "click".into(),
-        arguments: r#"{"x":11,"y":21}"#.into(),
-    }));
-}
 
 fn macro_call(sink: &EventSink, id: &str) {
     assert!(sink.send(TransportEvent::FunctionArgsDone {
@@ -97,68 +49,6 @@ fn open_combined_macro(dir: &Path, device: Arc<RecordingDevice>, streams: Arc<St
     (host, t1, t2)
 }
 
-fn fresh_transport() -> Arc<ScriptedTransport> {
-    Arc::new(ScriptedTransport::new(vec![
-        vec![
-            Step::Event(TransportEvent::FunctionArgsDone {
-                call_id: "fresh-click".into(),
-                name: "click".into(),
-                arguments: r#"{"x":31,"y":41}"#.into(),
-            }),
-            Step::Event(TransportEvent::Completed { usage: None }),
-        ],
-        vec![
-            Step::Event(TransportEvent::FunctionArgsDone {
-                call_id: "fresh-macro".into(),
-                name: "macro".into(),
-                arguments: r#"{"id":"press","args":[]}"#.into(),
-            }),
-            Step::Event(TransportEvent::Completed { usage: None }),
-        ],
-        vec![Step::Event(TransportEvent::Completed { usage: None })],
-    ]))
-}
-
-fn spawn_child(worker: &str, env_key: &str, dir: &Path) {
-    let mut child = std::process::Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", worker, "--nocapture"])
-        .env(env_key, dir)
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .expect("spawn combined macro child");
-    let deadline = Instant::now() + Duration::from_secs(30);
-    let status = loop {
-        if let Some(status) = child.try_wait().unwrap() {
-            break status;
-        }
-        if Instant::now() > deadline {
-            let _ = child.kill();
-            let out = child.wait_with_output().unwrap();
-            panic!("combined macro worker timeout: {}", String::from_utf8_lossy(&out.stderr));
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    };
-    if status.code() != Some(74) {
-        let out = child.wait_with_output().unwrap();
-        panic!(
-            "combined macro worker did not reach the hard-kill window: {status}: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-    }
-    assert!(dir.join("state.json.lock").exists(), "hard-killed child leaves its owner lock marker");
-}
-
-fn temp_dir(tag: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "hr-combined-{tag}-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
-    ));
-    std::fs::create_dir(&dir).unwrap();
-    dir
-}
-
 #[test]
 fn macro_pending_worker() {
     let Ok(dir) = std::env::var("HR_COMBINED_MACRO_PENDING_DIR") else { return; };
@@ -173,7 +63,7 @@ fn macro_pending_worker() {
     until(&mut host, NOW + 11, |_| streams.0.lock().unwrap().len() == 1);
     let winner = streams.0.lock().unwrap()[0].clone();
     assert!(winner.send(TransportEvent::TextDelta("committed-winner".into())));
-    click_tool(&winner, "winner-click");
+    click_tool(&winner, "winner-click", 11, 21);
     assert!(winner.send(TransportEvent::Completed { usage: None }));
     until(&mut host, NOW + 12, |_| device.held_tickets().len() == 1);
     let winner_ticket = device.held_tickets()[0];
@@ -248,22 +138,14 @@ fn assert_raw_receipts(raw: &serde_json::Value) -> (serde_json::Value, serde_jso
     (raw_winner, raw_macro)
 }
 
-fn assert_receipt_attribution(rec: &hyperreactor_kernel::checkpoint::DeviceRecord, raw: &serde_json::Value) {
-    assert_eq!(json!(rec.id), raw["id"], "action_id unchanged by recovery");
-    assert_eq!(rec.ticket, raw["ticket"].as_u64());
-    assert_eq!(json!(rec.trigger), raw["trigger"], "trigger attribution preserved");
-    assert_eq!(rec.effect_id, 1);
-    assert_eq!(json!(rec.invocation), raw["invocation"], "macro invocation id preserved");
-}
-
 #[test]
 fn combined_winner_committed_and_late_macro_click_pending_hardkill_recovers_once_without_replay() {
     let dir = temp_dir("macro-pending");
-    spawn_child("combined_macro_pending::macro_pending_worker", "HR_COMBINED_MACRO_PENDING_DIR", &dir);
+    spawn_child("combined_macro_pending::macro_pending_worker", "HR_COMBINED_MACRO_PENDING_DIR", &dir, ChildExit::HardKillWindow);
     let raw: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(dir.join("state.json")).expect("read durable state")).unwrap();
     let (raw_winner, raw_macro) = assert_raw_receipts(&raw);
 
-    let transport = fresh_transport();
+    let transport = fresh_transport(FreshTransport::ClickThenMacroPress);
     let device = Arc::new(RecordingDevice::default());
     let mut host = open_point(&dir, "combined-macro", registry(), Some(transport.clone()), device.clone());
     let t1 = host.harness().resolve("T1").expect("stable restored winner Trigger label");
@@ -313,8 +195,8 @@ fn combined_winner_committed_and_late_macro_click_pending_hardkill_recovers_once
     let macro_rec = records.iter().find(|r| r.round == Some(2)).expect("macro record round2").clone();
     assert_eq!(winner_rec.outcome, DeviceOutcome::Applied);
     assert_eq!(macro_rec.outcome, DeviceOutcome::Uncertain, "pending macro receipt becomes Uncertain on reopen");
-    assert_receipt_attribution(&winner_rec, &raw_winner);
-    assert_receipt_attribution(&macro_rec, &raw_macro);
+    assert_receipt_attribution(&winner_rec, &raw_winner, EffectIdCheck::FixedOne, InvocationCheck::RawMacro, RoundCheck::Unchecked);
+    assert_receipt_attribution(&macro_rec, &raw_macro, EffectIdCheck::FixedOne, InvocationCheck::RawMacro, RoundCheck::Unchecked);
     assert_eq!(winner_rec.trigger, hc_t1);
     assert_eq!(macro_rec.trigger, hc_t2);
     assert_eq!(winner_rec.invocation, None);

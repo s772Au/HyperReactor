@@ -716,6 +716,17 @@ fn subscription_name(config: &TriggerConfig) -> Option<&str> {
     }
 }
 
+pub(crate) fn named_subscription(config: &TriggerConfig) -> Option<(SourceKind, &str)> {
+    if config.source.is_call_only() {
+        return None;
+    }
+    Some((config.source.kind, subscription_name(config)?))
+}
+
+pub(crate) fn subscribes_to(config: &TriggerConfig, kind: SourceKind, name: &str) -> bool {
+    named_subscription(config).is_some_and(|(k, sub)| k == kind && matches_name(sub, name))
+}
+
 impl Slot {
     /// A model changing to a program or macro gains RUN at installation,
     /// unless it has already been revoked for this generation. No other
@@ -1480,11 +1491,7 @@ impl Kernel {
     /// call-only signals. This neither admits work nor reserves the name.
     pub fn has_named_subscription(&self, h: Handle, kind: SourceKind, name: &str) -> bool {
         let Some(slot) = self.lookup(h) else { return false };
-        let matches = |config: &TriggerConfig| {
-            config.source.kind == kind
-                && !config.source.is_call_only()
-                && subscription_name(config).is_some_and(|sub| matches_name(sub, name))
-        };
+        let matches = |config: &TriggerConfig| subscribes_to(config, kind, name);
         slot.config.as_deref().is_some_and(matches)
             || slot.pending.as_ref().is_some_and(|(next, _)| matches(next))
     }

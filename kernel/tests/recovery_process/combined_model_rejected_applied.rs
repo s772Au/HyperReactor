@@ -8,64 +8,6 @@
 //! replays nothing on pause/resume, and a fresh delivery starts one new click.
 use super::*;
 use hyperreactor_kernel::{checkpoint::DeviceOutcome, host::testing::ActScript, obs::EventKind};
-use std::sync::Mutex;
-
-#[derive(Default)]
-struct Streams(Mutex<Vec<EventSink>>);
-impl ModelTransport for Streams {
-    fn stream_into(&self, _: ModelRequest, _: CancelToken, sink: EventSink) {
-        self.0.lock().unwrap().push(sink);
-    }
-}
-
-fn until(h: &mut Host, now: u64, f: impl Fn(&Host) -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while !f(h) {
-        assert!(
-            Instant::now() < deadline,
-            "combined model-rejected-applied worker timeout; events: {:?}",
-            h.bus().snapshot(0).iter().map(|e| (e.kind.to_string(), e.round)).collect::<Vec<_>>()
-        );
-        h.step(now);
-        std::thread::yield_now();
-    }
-}
-
-fn wait_until(h: &mut Host, mut now: u64, f: impl Fn(&Host) -> bool, what: &str) {
-    let deadline = Instant::now() + Duration::from_secs(15);
-    while !f(h) {
-        assert!(
-            Instant::now() < deadline,
-            "timeout waiting for {what}; events={:?}",
-            h.bus().snapshot(0).iter().map(|e| (e.kind.to_string(), e.round)).collect::<Vec<_>>()
-        );
-        h.step(now);
-        now = now.saturating_add(1_000);
-        std::thread::yield_now();
-    }
-}
-
-fn deliver_flow(h: &mut Host, now: u64) {
-    assert_eq!(h.deliver(Event::ExternalChannel { channel: "flow".into() }, now), 1);
-}
-
-fn click_tool(sink: &EventSink, id: &str, x: u32, y: u32) {
-    assert!(sink.send(TransportEvent::FunctionArgsDone {
-        call_id: id.into(),
-        name: "click".into(),
-        arguments: format!(r#"{{"x":{x},"y":{y}}}"#),
-    }));
-}
-
-fn temp_dir(tag: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "hr-combined-{tag}-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
-    ));
-    std::fs::create_dir(&dir).unwrap();
-    dir
-}
 
 #[test]
 fn model_rejected_applied_worker() {
@@ -152,60 +94,10 @@ fn model_rejected_applied_worker() {
     std::process::exit(74);
 }
 
-fn fresh_transport() -> Arc<ScriptedTransport> {
-    Arc::new(ScriptedTransport::new(vec![vec![
-        Step::Event(TransportEvent::FunctionArgsDone {
-            call_id: "fresh-click".into(),
-            name: "click".into(),
-            arguments: r#"{"x":31,"y":41}"#.into(),
-        }),
-        Step::Event(TransportEvent::Completed { usage: None }),
-    ]]))
-}
-
-fn spawn_child(worker: &str, env_key: &str, dir: &Path) {
-    let mut child = std::process::Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", worker, "--nocapture"])
-        .env(env_key, dir)
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .expect("spawn combined model-rejected-applied child");
-    let deadline = Instant::now() + Duration::from_secs(30);
-    let status = loop {
-        if let Some(status) = child.try_wait().unwrap() {
-            break status;
-        }
-        if Instant::now() > deadline {
-            let _ = child.kill();
-            let out = child.wait_with_output().unwrap();
-            panic!("combined model-rejected-applied worker timeout: {}", String::from_utf8_lossy(&out.stderr));
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    };
-    if status.code() != Some(74) {
-        let out = child.wait_with_output().unwrap();
-        panic!(
-            "combined model-rejected-applied worker did not reach the hard-kill window: {status}: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-    }
-    assert!(dir.join("state.json.lock").exists(), "hard-killed child leaves its owner lock marker");
-}
-
-fn assert_receipt_attribution(rec: &hyperreactor_kernel::checkpoint::DeviceRecord, raw: &serde_json::Value) {
-    assert_eq!(json!(rec.id), raw["id"], "action_id unchanged by recovery");
-    assert_eq!(rec.ticket, raw["ticket"].as_u64());
-    assert_eq!(json!(rec.trigger), raw["trigger"], "trigger attribution preserved");
-    assert_eq!(json!(rec.effect_id), raw["effect_id"], "effect id preserved");
-    assert_eq!(json!(rec.invocation), raw["invocation"], "invocation stays None");
-    assert_eq!(json!(rec.round), raw["round"], "round preserved");
-}
-
 #[test]
 fn combined_winner_applied_and_late_model_rejected_applied_hardkill_recovers_terminal_receipts_without_replay() {
     let dir = temp_dir("model-rejected-applied");
-    spawn_child("combined_model_rejected_applied::model_rejected_applied_worker", "HR_COMBINED_MODEL_REJECTED_APPLIED_DIR", &dir);
+    spawn_child("combined_model_rejected_applied::model_rejected_applied_worker", "HR_COMBINED_MODEL_REJECTED_APPLIED_DIR", &dir, ChildExit::HardKillWindow);
     let raw: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(dir.join("state.json")).expect("read durable state")).unwrap();
     let raw_records = raw["payload"]["pending"]["device_records"].as_array().expect("durable device_records").clone();
     assert_eq!(raw_records.len(), 3, "three durable receipts before recovery: {raw_records:?}");
@@ -238,7 +130,7 @@ fn combined_winner_applied_and_late_model_rejected_applied_hardkill_recovers_ter
     assert!(pending["device_effects"].as_array().expect("durable device_effects").is_empty(), "both late clicks are terminal, so no pending device_effect descriptor: {}", pending["device_effects"]);
     assert!(pending["step_write_ahead"].is_null(), "normal checkpoint has no step write-ahead marker");
 
-    let transport = fresh_transport();
+    let transport = fresh_transport(FreshTransport::ClickOnly);
     let device = Arc::new(RecordingDevice::default());
     let mut host = open_point(&dir, "combined-model-rejected-applied", registry(), Some(transport.clone()), device.clone());
     let t1 = host.harness().resolve("T1").expect("stable restored Trigger label");
@@ -269,9 +161,9 @@ fn combined_winner_applied_and_late_model_rejected_applied_hardkill_recovers_ter
     assert_eq!(winner_rec.outcome, DeviceOutcome::Applied);
     assert_eq!(late_1.outcome, DeviceOutcome::Rejected, "first late Rejected receipt stays Rejected on reopen");
     assert_eq!(late_2.outcome, DeviceOutcome::Applied, "second late Applied receipt stays Applied on reopen");
-    assert_receipt_attribution(&winner_rec, &raw_winner);
-    assert_receipt_attribution(&late_1, &raw_late_1);
-    assert_receipt_attribution(&late_2, &raw_late_2);
+    assert_receipt_attribution(&winner_rec, &raw_winner, EffectIdCheck::Raw, InvocationCheck::RawStaysNone, RoundCheck::Raw);
+    assert_receipt_attribution(&late_1, &raw_late_1, EffectIdCheck::Raw, InvocationCheck::RawStaysNone, RoundCheck::Raw);
+    assert_receipt_attribution(&late_2, &raw_late_2, EffectIdCheck::Raw, InvocationCheck::RawStaysNone, RoundCheck::Raw);
     assert_eq!(winner_rec.trigger, hc_t1);
     assert_eq!(late_1.trigger, hc_t1);
     assert_eq!(late_2.trigger, hc_t1);
