@@ -328,21 +328,31 @@ fn phase142_invalid_filters_and_conflicts_typed_pre_read_no_stdout_no_change_and
 }
 
 // ---------- Round144 PHASE144: exact read-only canonical trigger label filter ----------
-fn make_trigger_filter_host_journal(dir: &Path) -> PathBuf {
-    let journal = dir.join("triggers.journal.jsonl");
-    let base = config_text(dir, &journal, 65536);
+// Shared by the single-Host PHASE144 fixture and the second-kernel G-Integration-5 fixture.
+// Open a real Host writer with two planned triggers (slot 0 and slot 1) against
+// `journal`. The first caller creates the journal; a later caller appends to the
+// existing chain. Each Host gets its own process-local kernel id.
+fn open_two_trigger_writer(dir: &Path, journal: &Path, max_bytes: u64) -> Host {
+    let base = config_text(dir, journal, max_bytes);
     let mut doc: Value = serde_json::from_str(&base).unwrap();
     let mut second = doc["triggers"][0].clone();
     second["slot"] = json!(1);
     doc["triggers"].as_array_mut().unwrap().push(second);
     let text = doc.to_string();
-    let (mut config, resolved) = HostConfig::check(&text, NOW).expect("phase144 trigger fixture config");
+    let (mut config, resolved) = HostConfig::check(&text, NOW).expect("two-trigger fixture config");
     config.security.policy = open_policy();
     let planned = resolved.triggers;
-    let mut host = Host::try_new(config, deps()).expect("phase144 real Host writer with journal");
+    let mut host = Host::try_new(config, deps()).expect("real Host writer with journal");
     for trigger in &planned {
-        host.register_planned(trigger, NOW).expect("phase144 fixture register planned trigger");
+        host.register_planned(trigger, NOW)
+            .expect("fixture register planned trigger");
     }
+    host
+}
+
+// Emit the shared two-generation ten-record trigger pattern (`T1`, `T2`, then the
+// re-registered `T1.2`) starting at `first_at`, tagging record ids `{tag_prefix}-N`.
+fn emit_two_generation_trigger_pattern(host: &mut Host, first_at: u64, tag_prefix: &str) {
     let handles = host.live_handles();
     let h1 = handles.iter().copied().find(|h| h.slot() == 0).expect("slot0 T1 live");
     let h2 = handles.iter().copied().find(|h| h.slot() == 1).expect("slot1 T2 live");
@@ -355,20 +365,56 @@ fn make_trigger_filter_host_journal(dir: &Path) -> PathBuf {
     // 5 T2 custom/rNone/F,6 T1 aborted/r1/T,7 T2 custom/rNone/F,8 None started/r5/F.
     // Then retire T1 generation1 and re-register the same slot/config to get the real
     // second generation handle (T1.2); emit seq9 T1.2 aborted/r4/T, seq10 T1.2 finished/r4/F.
-    emit_filter_triggered(&host, 2000, Some(h1), "round.started", Some(1), false, "phase144-1");
-    emit_filter_triggered(&host, 2001, Some(h1), "round.aborted", Some(2), true, "phase144-2");
-    emit_filter_triggered(&host, 2002, Some(h1), "round.finished", Some(2), true, "phase144-3");
-    emit_filter_triggered(&host, 2003, None, "round.finished", Some(3), false, "phase144-4");
-    emit_filter_triggered(&host, 2004, Some(h2), "custom.note", None, false, "phase144-5");
-    emit_filter_triggered(&host, 2005, Some(h1), "round.aborted", Some(1), true, "phase144-6");
-    emit_filter_triggered(&host, 2006, Some(h2), "custom.note", None, false, "phase144-7");
-    emit_filter_triggered(&host, 2007, None, "round.started", Some(5), false, "phase144-8");
+    type GenerationEvent<'a> = (u64, Option<Handle>, &'a str, Option<u64>, bool);
+    let first_generation: &[GenerationEvent<'_>] = &[
+        (0, Some(h1), "round.started", Some(1), false),
+        (1, Some(h1), "round.aborted", Some(2), true),
+        (2, Some(h1), "round.finished", Some(2), true),
+        (3, None, "round.finished", Some(3), false),
+        (4, Some(h2), "custom.note", None, false),
+        (5, Some(h1), "round.aborted", Some(1), true),
+        (6, Some(h2), "custom.note", None, false),
+        (7, None, "round.started", Some(5), false),
+    ];
+    for &(offset, trigger, kind, round, failed) in first_generation {
+        emit_filter_triggered(
+            host,
+            first_at + offset,
+            trigger,
+            kind,
+            round,
+            failed,
+            &format!("{tag_prefix}-{}", offset + 1),
+        );
+    }
     let revoked = host.kernel_mut().revoke(None, h1, Rights::ALL, |_, _, _| true);
     assert!(revoked, "retire T1 generation1 for the second generation fixture");
     let t1_2 = host.register(h1.slot(), h1_ring, h1_rights, h1_config, NOW + 10_000).expect("re-register T1 generation2");
     assert_eq!(host.trigger_label(t1_2), "T1.2", "real second generation label");
-    emit_filter_triggered(&host, 2008, Some(t1_2), "round.aborted", Some(4), true, "phase144-9");
-    emit_filter_triggered(&host, 2009, Some(t1_2), "round.finished", Some(4), false, "phase144-10");
+    emit_filter_triggered(
+        host,
+        first_at + 8,
+        Some(t1_2),
+        "round.aborted",
+        Some(4),
+        true,
+        &format!("{tag_prefix}-9"),
+    );
+    emit_filter_triggered(
+        host,
+        first_at + 9,
+        Some(t1_2),
+        "round.finished",
+        Some(4),
+        false,
+        &format!("{tag_prefix}-10"),
+    );
+}
+
+fn make_trigger_filter_host_journal(dir: &Path) -> PathBuf {
+    let journal = dir.join("triggers.journal.jsonl");
+    let mut host = open_two_trigger_writer(dir, &journal, 65536);
+    emit_two_generation_trigger_pattern(&mut host, 2000, "phase144");
     let stats = host.audit_journal_stats().expect("journal opt-in active");
     assert_eq!(stats.write_errors, 0, "real Host writer stats: {stats:?}");
     assert_eq!(stats.appended, 10, "real Host writer appended exactly the 10 fixture records: {stats:?}");
@@ -562,40 +608,8 @@ fn numeric_trigger_of(entry: &Value) -> Option<(u64, u64, u64)> {
 // and append the same ten-record trigger pattern through the ordinary writer path.
 // The journal chain continues across both real writers; no journal bytes are forged here.
 fn append_second_kernel_trigger_session(dir: &Path, journal: &Path) {
-    let mut doc: Value = serde_json::from_str(&config_text(dir, journal, 262_144)).unwrap();
-    let mut second = doc["triggers"][0].clone();
-    second["slot"] = json!(1);
-    doc["triggers"].as_array_mut().unwrap().push(second);
-    let text = doc.to_string();
-    let (mut config, resolved) = HostConfig::check(&text, NOW).expect("G-Integration-5 second-session config");
-    config.security.policy = open_policy();
-    let planned = resolved.triggers;
-    let mut host = Host::try_new(config, deps()).expect("second real Host opens the existing valid journal for append");
-    for trigger in &planned {
-        host.register_planned(trigger, NOW).expect("second session registers its planned triggers");
-    }
-    let handles = host.live_handles();
-    let h1 = handles.iter().copied().find(|h| h.slot() == 0).expect("second kernel slot0 T1 live");
-    let h2 = handles.iter().copied().find(|h| h.slot() == 1).expect("second kernel slot1 T2 live");
-    assert_eq!(host.trigger_label(h1), "T1");
-    assert_eq!(host.trigger_label(h2), "T2");
-    let h1_config = host.kernel().config(h1).cloned().expect("second T1 config");
-    let h1_ring = host.kernel().ring(h1).expect("second T1 ring");
-    let h1_rights = host.kernel().rights(h1).expect("second T1 rights");
-    emit_filter_triggered(&host, 3000, Some(h1), "round.started", Some(1), false, "g5-b-1");
-    emit_filter_triggered(&host, 3001, Some(h1), "round.aborted", Some(2), true, "g5-b-2");
-    emit_filter_triggered(&host, 3002, Some(h1), "round.finished", Some(2), true, "g5-b-3");
-    emit_filter_triggered(&host, 3003, None, "round.finished", Some(3), false, "g5-b-4");
-    emit_filter_triggered(&host, 3004, Some(h2), "custom.note", None, false, "g5-b-5");
-    emit_filter_triggered(&host, 3005, Some(h1), "round.aborted", Some(1), true, "g5-b-6");
-    emit_filter_triggered(&host, 3006, Some(h2), "custom.note", None, false, "g5-b-7");
-    emit_filter_triggered(&host, 3007, None, "round.started", Some(5), false, "g5-b-8");
-    let revoked = host.kernel_mut().revoke(None, h1, Rights::ALL, |_, _, _| true);
-    assert!(revoked, "retire second-kernel T1 generation1 for the second generation fixture");
-    let t1_2 = host.register(h1.slot(), h1_ring, h1_rights, h1_config, NOW + 10_000).expect("second kernel re-register T1 generation2");
-    assert_eq!(host.trigger_label(t1_2), "T1.2");
-    emit_filter_triggered(&host, 3008, Some(t1_2), "round.aborted", Some(4), true, "g5-b-9");
-    emit_filter_triggered(&host, 3009, Some(t1_2), "round.finished", Some(4), false, "g5-b-10");
+    let mut host = open_two_trigger_writer(dir, journal, 262_144);
+    emit_two_generation_trigger_pattern(&mut host, 3000, "g5-b");
     let stats = host.audit_journal_stats().expect("second session journal opt-in active");
     assert_eq!(stats.write_errors, 0, "second real writer stats: {stats:?}");
     assert_eq!(stats.appended, 10, "second writer appended ten records: {stats:?}");
