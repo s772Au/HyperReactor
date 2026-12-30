@@ -324,7 +324,14 @@ pub fn compile_confined(
     limits: &CompileLimits,
     cancelled: &std::sync::atomic::AtomicBool,
 ) -> Result<Artifact, CompileError> {
-    win::compile_with(win::spawn_confined, language, source, staging, limits, cancelled)
+    win::compile_with(
+        win::spawn_confined,
+        language,
+        source,
+        staging,
+        limits,
+        cancelled,
+    )
 }
 
 /// Label a host-owned disposable managed build directory for the Low-IL
@@ -748,8 +755,14 @@ mod win {
         let source = source.canonicalize()?;
         let (staging, path) = super::prepare_staging(staging)?;
         let job = Job::new(Some(limits.memory_bytes), false)?;
-        let Compiler { process, stdout, stderr } = spawn(language, &source, &path, &staging, &job)?;
-        super::supervise(start, process, stdout, stderr, &staging, &path, limits, cancelled, &job)
+        let Compiler {
+            process,
+            stdout,
+            stderr,
+        } = spawn(language, &source, &path, &staging, &job)?;
+        super::supervise(
+            start, process, stdout, stderr, &staging, &path, limits, cancelled, &job,
+        )
     }
 
     /// Create the compiler suspended, assign it to the job and only then let
