@@ -2,7 +2,7 @@
 //!
 //! A winner round commits its archive branch and a terminal Applied device receipt while
 //! one or more earlier overlapping rounds stay open. Late rounds then receive terminal
-//! device receipts (Applied / Rejected / Uncertain, one or two clicks) and complete their
+//! device receipts (Applied / Rejected / Uncertain, one, two or three clicks) and complete their
 //! model streams. They sit in `Draining` (text-only) or `Committing` (with clicks) on the
 //! steps before the archive conflict refusal; the child is hard-killed (exit 74) inside that
 //! window. Reopening only durable files must keep every receipt's outcome and attribution,
@@ -10,7 +10,7 @@
 //! winner archive prefix without late output, replay nothing on resume, and give a fresh
 //! delivery only the winner prefix plus one new click.
 //!
-//! The 23 scenarios are data rows in `SCENARIOS`: late-round count (1, 2 or 3), per-round or
+//! The 24 scenarios are data rows in `SCENARIOS`: late-round count (1, 2 or 3), per-round or
 //! per-click terminal outcome combinations, the text-only window, open-point labels, worker
 //! env keys, temp-dir tags and the original parent test names. One generic worker runs the
 //! child window selected by its env key; every original parent test keeps its exact name and
@@ -134,6 +134,12 @@ const SCENARIOS: &[ConflictScenario] = &[
         test_name: "combined_winner_committed_late_completed_uncertain_uncertain_committing_hardkill_recovers_coarse_model_round_without_replay",
         env_key: "HR_COMBINED_CONFLICT_UNC_UNC_DIR", label: "combined-conflict-uncertain-uncertain", temp_tag: "conflict-unc-unc",
         late_rounds: 1, late_outcomes: &[ConflictOutcome::Uncertain, ConflictOutcome::Uncertain], text_only: false,
+    },
+    // Single late round with three clicks: the #517 terminal Applied/Uncertain/Rejected window.
+    ConflictScenario {
+        test_name: "combined_winner_committed_late_three_clicks_committing_hardkill_recovers_coarse_model_round_without_replay",
+        env_key: "HR_COMBINED_CONFLICT_THREE_CLICKS_DIR", label: "combined-conflict-three-clicks", temp_tag: "conflict-three-clicks",
+        late_rounds: 1, late_outcomes: &[ConflictOutcome::Applied, ConflictOutcome::Uncertain, ConflictOutcome::Rejected], text_only: false,
     },
     // Two late rounds, one click each: all nine terminal outcome combinations.
     ConflictScenario {
@@ -299,6 +305,7 @@ conflict_window_tests!(
     combined_winner_committed_late_completed_uncertain_applied_committing_hardkill_recovers_coarse_model_round_without_replay,
     combined_winner_committed_late_completed_uncertain_rejected_committing_hardkill_recovers_coarse_model_round_without_replay,
     combined_winner_committed_late_completed_uncertain_uncertain_committing_hardkill_recovers_coarse_model_round_without_replay,
+    combined_winner_committed_late_three_clicks_committing_hardkill_recovers_coarse_model_round_without_replay,
     combined_winner_committed_with_two_late_rounds_applied_uncertain_committing_hardkill_recovers_coarse_model_rounds_without_replay,
     combined_winner_committed_with_two_late_rounds_applied_applied_committing_hardkill_recovers_coarse_model_rounds_without_replay,
     combined_winner_committed_with_two_late_rounds_applied_rejected_committing_hardkill_recovers_coarse_model_rounds_without_replay,
@@ -371,16 +378,17 @@ fn run_worker(s: &ConflictScenario, dir: PathBuf) {
         let outcome = *outcome;
         let phrase = click_phrase(s, idx);
         let click_at = NOW + 30 + idx as u64 * 2;
-        let extra_same_round = s.late_rounds == 1 && late_click_count == 2;
+        let extra_same_round = s.late_rounds == 1 && late_click_count > 1;
         click_tool(&late_streams[click_stream_index(s, idx)], &click_id(s, idx), 11, 21);
         until(&mut host, click_at, |h| {
             h.pending_device_effects() == 1
                 && device.held_tickets().len() == 1
                 && (!extra_same_round || (
                     device.acts().len() == 2 + idx
-                        && (idx == 0
-                            || (h.device_receipts().count() == 3
-                                && h.device_receipts().any(|r| r.round == Some(1) && r.effect_id == 2 && r.outcome == DeviceOutcome::Pending)))
+                        && (idx == 0 || (
+                            h.device_receipts().count() == 2 + idx
+                                && h.device_receipts().any(|r| r.round == Some(1) && r.effect_id == idx as u64 + 1 && r.outcome == DeviceOutcome::Pending)
+                        ))
                 ))
         });
         let ticket = device.held_tickets()[0];
@@ -399,8 +407,7 @@ fn run_worker(s: &ConflictScenario, dir: PathBuf) {
                         && r.effect_id == expected_effect
                 })
                 && (!extra_same_round
-                    || idx == 0
-                    || (device.held_tickets().is_empty() && h.device_receipts().count() == 3))
+                    || (device.held_tickets().is_empty() && h.device_receipts().count() == idx + 2))
         });
     }
     for (idx, late) in late_streams.iter().enumerate() {
