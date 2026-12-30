@@ -95,3 +95,137 @@ fn atomic_restart_recovery_is_prebatch_committed_and_fresh_db_invalid_rolls_back
 
 /// First baseline command identical to the c-create stored in baseline (for atomic replay-inside-failing-batch).
 fn base_j_commands_first()->GoalCommandEnvelope{cmd("a-create",OP,0,Some(0),"CreateProposal",serde_json::to_value(def(OP,1,None)).unwrap())}
+
+#[test]
+fn atomic_single_object_command_roundtrips_and_rolls_back_with_typed_errors() {
+    let root = temp("single-object");
+    let db = root.join("goals.sqlite");
+    let file = root.join("single.json");
+    let create = cmd(
+        "s-create",
+        OP,
+        0,
+        Some(0),
+        "CreateProposal",
+        serde_json::to_value(def(OP, 1, None)).unwrap(),
+    );
+    fs::write(&file, serde_json::to_string(&create).unwrap()).unwrap();
+    let j = ok_json(&run_apply(&db, &file, true));
+    assert_eq!(j["atomic"], json!(true));
+    assert_eq!(j["valid"], json!(true));
+    assert_eq!(j["processed"].as_u64(), Some(1));
+    assert_eq!(j["results"].as_array().unwrap().len(), 1);
+    assert_eq!(j["results"][0]["result"]["status"], json!("proposed"));
+    let st = ok_json(&run_read(&db, "status"));
+    assert_eq!(st["states"][0]["goal_id"], json!(GOAL));
+    assert_eq!(st["states"][0]["revision"].as_u64(), Some(1));
+    assert_eq!(st["states"][0]["epoch"].as_u64(), Some(0));
+    assert_eq!(st["ledger"]["goals"].as_u64(), Some(1));
+    assert_eq!(st["ledger"]["commands"].as_u64(), Some(1));
+    assert_eq!(st["ledger"]["audit_events"].as_u64(), Some(1));
+    let before_replay = snap(&db);
+    let dir_before = entries(&root);
+    let replay = ok_json(&run_apply(&db, &file, true));
+    assert_eq!(
+        replay["results"], j["results"],
+        "single-object replay returns the stored result"
+    );
+    assert_eq!(
+        snap(&db),
+        before_replay,
+        "idempotent single-object atomic replay leaves DB bytes/hash/len/mtime unchanged"
+    );
+    assert_eq!(
+        entries(&root),
+        dir_before,
+        "idempotent single-object replay leaves no sidecars"
+    );
+    let bad = root.join("single-fail.json");
+    let stale = cmd(
+        "s-activate-stale",
+        OP,
+        99,
+        Some(0),
+        "Activate",
+        json!({"goal_id": GOAL, "version": 1}),
+    );
+    fs::write(&bad, serde_json::to_string(&stale).unwrap()).unwrap();
+    let out = run_apply(&db, &bad, true);
+    let e = err_json(&out);
+    assert_eq!(e["atomic"], json!(true));
+    assert_eq!(e["rolled_back"], json!(true));
+    assert_eq!(e["processed"].as_u64(), Some(0));
+    assert_eq!(e["failed_index"].as_u64(), Some(0));
+    assert_eq!(
+        e["error"]["code"],
+        json!("cas_conflict"),
+        "single-object atomic failure is typed: {e}"
+    );
+    assert_eq!(
+        snap(&db),
+        before_replay,
+        "failed single-object atomic batch rolls back and leaves DB bytes unchanged"
+    );
+    assert_eq!(ok_json(&run_read(&db, "verify"))["valid"], json!(true));
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn read_only_verify_and_status_refuse_wal_sidecar_as_ledger_busy_without_mutation() {
+    let (root, db, _base_file, base_j) = baseline("wal-sidecar");
+    assert_eq!(base_j["processed"].as_u64(), Some(3));
+    let base_snap = snap(&db);
+    let base_status = ok_json(&run_read(&db, "status"));
+    assert_eq!(base_status["states"][0]["status"], json!("paused"));
+    let wal = root.join("goals.sqlite-wal");
+    let sentinel = b"phase124-wal-sidecar-sentinel".to_vec();
+    fs::write(&wal, &sentinel).unwrap();
+    let expected_entries = vec!["goals.sqlite".to_owned(), "goals.sqlite-wal".to_owned()];
+    for sub in ["verify", "status"] {
+        let out = run_read(&db, sub);
+        let e = err_json(&out);
+        assert_eq!(e["error"]["code"], json!("ledger_busy"), "{sub}: {e}");
+        let text = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            !text.contains("goals.sqlite") && !text.contains("phase124-wal-sidecar-sentinel"),
+            "{sub}: sidecar refusal must not echo the path or sidecar bytes: {text}"
+        );
+        assert_eq!(
+            snap(&db),
+            base_snap,
+            "{sub}: read-only refusal leaves ledger bytes/hash/len/mtime unchanged"
+        );
+        assert_eq!(
+            fs::read(&wal).unwrap(),
+            sentinel,
+            "{sub}: sidecar bytes are untouched"
+        );
+        assert_eq!(
+            entries(&root),
+            expected_entries,
+            "{sub}: refusal creates no lock or extra sidecar files"
+        );
+    }
+    let filtered = run_goals(&[
+        "status".into(),
+        "--db".into(),
+        db.to_string_lossy().into_owned(),
+        "--operator".into(),
+        OP.into(),
+        "--goal".into(),
+        GOAL.into(),
+    ]);
+    assert_eq!(err_json(&filtered)["error"]["code"], json!("ledger_busy"));
+    fs::remove_file(&wal).unwrap();
+    assert_eq!(
+        ok_json(&run_read(&db, "status")),
+        base_status,
+        "removing the WAL sidecar restores the read-only result"
+    );
+    assert_eq!(
+        snap(&db),
+        base_snap,
+        "read-only recovery after sidecar removal still leaves bytes unchanged"
+    );
+    let _ = fs::remove_dir_all(&root);
+}
