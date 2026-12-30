@@ -23,7 +23,6 @@ use hyperreactor_kernel::{
         testing::{RecordingDevice, RecordingOutput},
     },
     obs::{EventBus, EventKind, ObsEvent},
-    security::{Mode, Policy, Rule},
     transport::{
         ModelRequest, TransportEvent,
         testing::{ScriptedTransport, Step},
@@ -34,20 +33,12 @@ use serde_json::json;
 use std::sync::Arc;
 use std::time::Duration;
 
-const NOW: u64 = 1_000_000;
+#[path = "test_helpers/policy.rs"]
+mod test_policy;
 
-fn open_policy() -> Policy {
-    let mut policy = Policy::default();
-    for rule in [
-        Rule::TargetIdentity,
-        Rule::HitTestMissing,
-        Rule::HitTestFailed,
-        Rule::UnidentifiedTarget,
-    ] {
-        policy.set(rule, Mode::Off);
-    }
-    policy
-}
+use test_policy::open_policy;
+
+const NOW: u64 = 1_000_000;
 
 struct Fixture {
     host: Host,

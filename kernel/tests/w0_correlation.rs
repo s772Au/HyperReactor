@@ -30,7 +30,6 @@ use hyperreactor_kernel::{
         testing::{ActScript, RecordingDevice, RecordingOutput},
     },
     obs::{EventBus, EventKind, ObsEvent},
-    security::{Mode, Policy, Rule},
     transport::{CancelToken, EventSink, ModelRequest, ModelTransport, TransportEvent},
     triggers::Event,
 };
@@ -42,20 +41,12 @@ use std::{
     time::{Duration, Instant},
 };
 
-const NOW: u64 = 1_000_000;
+#[path = "test_helpers/policy.rs"]
+mod test_policy;
 
-fn open_policy() -> Policy {
-    let mut policy = Policy::default();
-    for rule in [
-        Rule::TargetIdentity,
-        Rule::HitTestMissing,
-        Rule::HitTestFailed,
-        Rule::UnidentifiedTarget,
-    ] {
-        policy.set(rule, Mode::Off);
-    }
-    policy
-}
+use test_policy::open_policy;
+
+const NOW: u64 = 1_000_000;
 
 /// A model transport the test drives by hand. Each request is kept beside its
 /// sink so the test can find the sink by the text of the Trigger it serves.

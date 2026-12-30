@@ -29,7 +29,6 @@ use hyperreactor_kernel::{
         testing::{RecordingDevice, scene},
     },
     obs::{EventBus, EventKind, ObsEvent},
-    security::{Mode, Policy, Rule},
     transport::{
         CancelToken, EventSink, ModelCapabilities, ModelRequest, ModelTransport,
         testing::{ScriptedTransport, Step},
@@ -45,24 +44,16 @@ use std::{
     time::Duration,
 };
 
+#[path = "test_helpers/policy.rs"]
+mod test_policy;
+
+use test_policy::open_policy;
+
 const NOW: u64 = 1_000_000;
 const STEP_US: u64 = 2_000;
 const W: u32 = 160;
 const H: u32 = 120;
 const VIEW_FEED_ID: u32 = hyperreactor_kernel::prompt::VIEW_FEED_ID;
-
-fn open_policy() -> Policy {
-    let mut policy = Policy::default();
-    for rule in [
-        Rule::TargetIdentity,
-        Rule::HitTestMissing,
-        Rule::HitTestFailed,
-        Rule::UnidentifiedTarget,
-    ] {
-        policy.set(rule, Mode::Off);
-    }
-    policy
-}
 
 fn small_scene() -> adapter::SceneInfo {
     small_scene_at(1.0)

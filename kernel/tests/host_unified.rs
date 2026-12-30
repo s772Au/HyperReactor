@@ -20,7 +20,7 @@ use hyperreactor_kernel::{
         testing::{RecordingDevice, RecordingOutput, scene},
     },
     obs::{EventBus, EventKind, ObsEvent},
-    programs::{Limits, Policy},
+    programs::Policy,
     transport::{
         ModelTransport, TransportEvent,
         testing::{ScriptedTransport, Step},
@@ -30,19 +30,15 @@ use serde_json::{Value, json};
 use std::sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}};
 use std::time::{Duration, Instant};
 
+#[path = "test_helpers/limits.rs"]
+mod test_limits;
+
+use test_limits::limits;
+
 /// The program that sends the signal.
 const WAKER: u64 = 31;
 /// The program the model calls while its stream is open.
 const ANSWER: u64 = 32;
-
-fn limits() -> Limits {
-    Limits {
-        concurrency: 4.try_into().unwrap(),
-        pending_per_trigger: 8.try_into().unwrap(),
-        default: Policy::Ordered,
-        rights: Rights::ALL,
-    }
-}
 
 fn done() -> Step {
     Step::Event(TransportEvent::Completed { usage: None })

@@ -26,6 +26,15 @@ use std::sync::{
 };
 use std::time::{Duration, Instant};
 
+#[path = "test_helpers/limits.rs"]
+mod test_limits;
+
+#[path = "test_helpers/security_policy.rs"]
+mod test_security_policy;
+
+use test_limits::limits;
+use test_security_policy::open_policy;
+
 const NOW: u64 = 5_000_000;
 const MS: u64 = 1_000;
 /// Real-time ceiling for completion conditions that depend on worker, pump,
@@ -38,15 +47,6 @@ struct World {
     device: Arc<RecordingDevice>,
     clock: Arc<ManualClock>,
     gate: Arc<AtomicBool>,
-}
-
-fn limits() -> Limits {
-    Limits {
-        concurrency: 4.try_into().unwrap(),
-        pending_per_trigger: 8.try_into().unwrap(),
-        default: Policy::Ordered,
-        rights: Rights::ALL,
-    }
 }
 
 impl World {
@@ -636,7 +636,6 @@ use hyperreactor_kernel::host::Clock;
 use hyperreactor_kernel::host::config::AdmissionConfig;
 use hyperreactor_kernel::host::program::{ProgramFn, ProgramRunner};
 use hyperreactor_kernel::obs::ObsEvent;
-use hyperreactor_kernel::security::{Mode, Policy as SecurityPolicy, Rule};
 use hyperreactor_kernel::tools::Action;
 use hyperreactor_kernel::transport::ModelTransport;
 use hyperreactor_kernel::transport::testing::ScriptedTransport;
@@ -665,21 +664,6 @@ const WATCHDOG: Duration = Duration::from_secs(20);
 /// answer its last wake. Only a swallowed wake, which is never answered, runs
 /// into it.
 const PATIENCE: Duration = Duration::from_secs(30);
-
-/// A policy for a device that reports no element metadata: the element rules
-/// are off, so a plain coordinate click reaches the adapter.
-fn open_policy() -> SecurityPolicy {
-    let mut policy = SecurityPolicy::default();
-    for rule in [
-        Rule::TargetIdentity,
-        Rule::HitTestMissing,
-        Rule::HitTestFailed,
-        Rule::UnidentifiedTarget,
-    ] {
-        policy.set(rule, Mode::Off);
-    }
-    policy
-}
 
 fn concurrent() -> Access {
     Access::Concurrent(2.try_into().unwrap())

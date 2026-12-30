@@ -10,7 +10,6 @@ use hyperreactor_kernel::contract::config::{
 };
 use hyperreactor_kernel::contract::delta::{Reject, apply_delta};
 use hyperreactor_kernel::contract::event::{Actor, ConfigEventKind};
-use hyperreactor_kernel::contract::field::FieldPath;
 use hyperreactor_kernel::contract::manage::{
     BASE_SELF_RIGHTS, Bits, Effect, Host, MAX_HIDDEN_PATHS, MAX_LIST_ROWS, MAX_PERMS_ROWS,
     MAX_RIGHTS_PER_ROW, MAX_SHORT_LEN, Outcome, World, apply, named_leaves,
@@ -24,6 +23,11 @@ use hyperreactor_kernel::contract::tg::{
 };
 use hyperreactor_kernel::contract::version::ConfigStore;
 use serde_json::{Value, json};
+
+#[path = "test_helpers/path.rs"]
+mod test_path;
+
+use test_path::path;
 
 struct TestHost {
     rings: BTreeMap<String, Ring>,
@@ -60,10 +64,6 @@ impl Host for TestHost {
         self.next += 1;
         Some(id)
     }
-}
-
-fn path(text: &str) -> FieldPath {
-    FieldPath::parse(text).expect("path parses")
 }
 
 fn periodic_llm() -> TriggerConfig {

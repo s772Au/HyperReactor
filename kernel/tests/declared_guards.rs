@@ -26,7 +26,6 @@ use hyperreactor_kernel::{
     obs::{EventBus, EventKind, ObsEvent},
     programs::{Limits as ProgramLimits, Policy as ProgramPolicy},
     roi::Roi,
-    security::{Mode, Policy, Rule},
     tools::{Action, GuardVerdict, Status as CallStatus},
     tracking::{Method, Policy as TrackPolicy, Tracker},
     transport::{
@@ -43,6 +42,11 @@ use std::sync::{
     atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst},
 };
 use std::time::Duration;
+
+#[path = "test_helpers/policy.rs"]
+mod test_policy;
+
+use test_policy::open_policy;
 
 const NOW: u64 = 2_000_000;
 const ACTIONS: &[&str] = &[
@@ -66,19 +70,6 @@ const ACTIONS: &[&str] = &[
     "drag",
     "fill_at",
 ];
-
-fn open_policy() -> Policy {
-    let mut policy = Policy::default();
-    for rule in [
-        Rule::TargetIdentity,
-        Rule::HitTestMissing,
-        Rule::HitTestFailed,
-        Rule::UnidentifiedTarget,
-    ] {
-        policy.set(rule, Mode::Off);
-    }
-    policy
-}
 
 fn call(call_id: &str, name: &str, arguments: &str) -> Step {
     Step::Event(TransportEvent::FunctionArgsDone {

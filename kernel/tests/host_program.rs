@@ -20,7 +20,7 @@ use hyperreactor_kernel::{
         testing::{RecordingDevice, RecordingOutput, scene},
     },
     obs::EventKind,
-    programs::{Limits, Policy},
+    programs::Policy,
     tools::Action,
     triggers::{Event, RegisterError, TargetError},
 };
@@ -30,6 +30,11 @@ use std::sync::{
     atomic::{AtomicBool, AtomicU64, Ordering},
 };
 use std::time::{Duration, Instant};
+
+#[path = "test_helpers/limits.rs"]
+mod test_limits;
+
+use test_limits::limits;
 
 const NOW: u64 = 1_000_000;
 const MS: u64 = 1_000;
@@ -70,15 +75,6 @@ struct World {
     log: Arc<Mutex<Vec<Entry>>>,
     gate: Arc<AtomicBool>,
     peak: Arc<AtomicU64>,
-}
-
-fn limits() -> Limits {
-    Limits {
-        concurrency: 4.try_into().unwrap(),
-        pending_per_trigger: 8.try_into().unwrap(),
-        default: Policy::Ordered,
-        rights: Rights::ALL,
-    }
 }
 
 impl World {

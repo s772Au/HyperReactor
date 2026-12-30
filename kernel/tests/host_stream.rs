@@ -20,7 +20,7 @@ use hyperreactor_kernel::{
         testing::{RecordingDevice, RecordingOutput, scene},
     },
     obs::{EventBus, EventKind, ObsEvent},
-    programs::{Limits, Policy},
+    programs::Policy,
     transport::{
         CancelToken, EventSink, ModelRequest, ModelTransport, TransportEvent,
         testing::{ScriptedTransport, Step},
@@ -30,16 +30,12 @@ use serde_json::json;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-const POKER: u64 = 41;
+#[path = "test_helpers/limits.rs"]
+mod test_limits;
 
-fn limits() -> Limits {
-    Limits {
-        concurrency: 4.try_into().unwrap(),
-        pending_per_trigger: 8.try_into().unwrap(),
-        default: Policy::Ordered,
-        rights: Rights::ALL,
-    }
-}
+use test_limits::limits;
+
+const POKER: u64 = 41;
 
 fn done() -> Step {
     Step::Event(TransportEvent::Completed { usage: None })

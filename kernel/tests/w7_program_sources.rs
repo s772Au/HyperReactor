@@ -19,23 +19,19 @@ use hyperreactor_kernel::{
         program::{Body, EntrySpec, ProgramCtx, ProgramRegistry, ProgramSpec},
         testing::{RecordingDevice, scene},
     },
-    programs::{Limits, Policy},
+    programs::Policy,
     triggers::Event,
 };
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-const NOW: u64 = 1_000_000;
+#[path = "test_helpers/limits.rs"]
+mod test_limits;
 
-fn limits() -> Limits {
-    Limits {
-        concurrency: 4.try_into().unwrap(),
-        pending_per_trigger: 8.try_into().unwrap(),
-        default: Policy::Ordered,
-        rights: Rights::ALL,
-    }
-}
+use test_limits::limits;
+
+const NOW: u64 = 1_000_000;
 
 fn entry(name: &str, body: hyperreactor_kernel::host::program::ProgramFn) -> EntrySpec {
     EntrySpec {

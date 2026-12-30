@@ -10,6 +10,11 @@ use hyperreactor_kernel::contract::perm::{
     may_manage, ring_rank,
 };
 
+#[path = "test_helpers/path.rs"]
+mod test_path;
+
+use test_path::path;
+
 #[derive(Default)]
 struct Dir(BTreeMap<String, Ring>);
 
@@ -34,10 +39,6 @@ fn dir() -> Dir {
         ("T4", Ring::Reactor),
         ("T5", Ring::Reactor),
     ])
-}
-
-fn path(text: &str) -> FieldPath {
-    FieldPath::parse(text).expect("path parses")
 }
 
 fn t(id: &str) -> Principal {

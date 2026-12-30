@@ -3,7 +3,6 @@
 
 use hyperreactor_kernel::contract::config::Ring;
 use hyperreactor_kernel::contract::docgen::render;
-use hyperreactor_kernel::contract::field::FieldPath;
 use hyperreactor_kernel::contract::perm::{Level, Right, Verb};
 use hyperreactor_kernel::contract::tg::{
     Anchor, COMMANDS, ErrorCode, Exposure, MAX_LINE_LEN, MAX_MESSAGE_LEN, Op, StopScope, TgCommand,
@@ -11,14 +10,15 @@ use hyperreactor_kernel::contract::tg::{
 };
 use serde_json::json;
 
+#[path = "test_helpers/path.rs"]
+mod test_path;
+
+use test_path::path;
+
 const DOC_PATH: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../docs/CONTRACT.md");
 
 fn full() -> Exposure {
     Exposure::complete(Ring::System)
-}
-
-fn path(text: &str) -> FieldPath {
-    FieldPath::parse(text).expect("path parses")
 }
 
 fn parse_code(line: &str) -> ErrorCode {

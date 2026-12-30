@@ -38,7 +38,7 @@ use hyperreactor_kernel::{
         report::{LatencyReport, Stage},
     },
     prompt::Offer,
-    security::{Mode, Policy as SecurityPolicy, Rule},
+    security::Policy as SecurityPolicy,
     timing::ImageLoad,
     tools::{Action, Status as CallStatus},
     transport::{
@@ -52,6 +52,11 @@ use std::io::{Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpStream};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+
+#[path = "test_helpers/security_policy.rs"]
+mod test_security_policy;
+
+use test_security_policy::open_policy;
 
 const NOW: u64 = 1_000_000;
 const MS: u64 = 1_000;
@@ -70,21 +75,6 @@ fn base_config() -> HostConfig {
     config.tools.enabled = false;
     config.concurrency.slots = 16;
     config
-}
-
-/// The element rules are off: the recording device reports no element
-/// metadata, everything else keeps its default.
-fn open_policy() -> SecurityPolicy {
-    let mut policy = SecurityPolicy::default();
-    for rule in [
-        Rule::TargetIdentity,
-        Rule::HitTestMissing,
-        Rule::HitTestFailed,
-        Rule::UnidentifiedTarget,
-    ] {
-        policy.set(rule, Mode::Off);
-    }
-    policy
 }
 
 /// A model Trigger reached through one external channel.

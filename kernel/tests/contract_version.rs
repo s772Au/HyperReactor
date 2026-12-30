@@ -11,6 +11,11 @@ use serde_json::{Value, json};
 use std::collections::{BTreeSet, HashSet};
 use std::sync::Arc;
 
+#[path = "test_helpers/path.rs"]
+mod test_path;
+
+use test_path::path;
+
 fn periodic() -> TriggerConfig {
     let mut config = TriggerConfig::default();
     config.source.kind = SourceKind::Periodic;
@@ -22,10 +27,6 @@ fn periodic() -> TriggerConfig {
 
 fn store() -> ConfigStore {
     ConfigStore::create(periodic(), 1_000, Actor::Host).expect("valid").0
-}
-
-fn path(text: &str) -> FieldPath {
-    FieldPath::parse(text).expect("path parses")
 }
 
 #[test]

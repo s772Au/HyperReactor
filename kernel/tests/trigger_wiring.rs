@@ -24,7 +24,6 @@ use hyperreactor_kernel::{
     obs::EventKind,
     programs::{Limits as ProgramLimits, Policy as ProgramPolicy},
     prompt::CachePoint,
-    security::{Mode, Policy, Rule},
     transport::{
         CancelToken, EventSink, ModelRequest, ModelTransport, TransportEvent,
         testing::{ScriptedTransport, Step},
@@ -39,21 +38,13 @@ use std::{
     time::Duration,
 };
 
+#[path = "test_helpers/policy.rs"]
+mod test_policy;
+
+use test_policy::open_policy;
+
 const NOW: u64 = 10_000_000;
 const FAR: u64 = 9_000_000_000_000_000;
-
-fn open_policy() -> Policy {
-    let mut policy = Policy::default();
-    for rule in [
-        Rule::TargetIdentity,
-        Rule::HitTestMissing,
-        Rule::HitTestFailed,
-        Rule::UnidentifiedTarget,
-    ] {
-        policy.set(rule, Mode::Off);
-    }
-    policy
-}
 
 /// Give every test document a device page, as the host requires, then parse it.
 fn parse_doc(mut doc: Value) -> HostConfig {
