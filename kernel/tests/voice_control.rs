@@ -1758,3 +1758,259 @@ fn voice_queued_behind_pending_ack_zero_bounds_is_inherited_and_final_closure_ev
     assert_eq!(other_events(&booted.host, "voice.query.finalized").len(), 1);
     booted.host.shutdown();
 }
+
+
+// ---------------------------------------------------------------------------
+// Optional trusted validity (valid_until_us): half-open TTL at entry/admission
+// ---------------------------------------------------------------------------
+
+#[test]
+fn voice_ttl_rejects_stale_entry_before_sequence_and_honors_half_open_boundary() {
+    let gate = VoiceGate::local();
+    // valid_until == now is already stale: rejected, zero dispatch, zero seq use.
+    let mut expired_host = boot_doc(doc(
+        Some(voice_on()),
+        admission(10, 20, 1, 2),
+        vec![voice_trigger(json!({"rpm_class": "voice"}), ALL_RIGHTS, "reactor")],
+    ));
+    let stale = gate.query(1, 1, "stale query", None, NOW).unwrap().with_valid_until_us(NOW);
+    let ack = expired_host.host.voice_indication(stale, NOW);
+    assert_eq!(ack.kind, VoiceAckKind::Rejected);
+    assert_eq!(ack.reason.as_deref(), Some("stale_event"));
+    assert_eq!(ack.round, None);
+    assert_eq!(expired_host.transport.len(), 0);
+    let rejected = other_events(&expired_host.host, "voice.rejected");
+    assert_eq!(rejected.len(), 1);
+    assert_eq!(rejected[0].data["seq"], 1);
+    assert_eq!(rejected[0].data["utterance_id"], 1);
+    assert_eq!(rejected[0].data["reason"], "stale_event");
+    assert_eq!(rejected[0].data["kind"], "rejected");
+    // The stale entry consumed no sequence: the same seq is still usable once.
+    let fresh = gate.query(1, 1, "fresh same seq", None, NOW).unwrap();
+    let accepted = expired_host.host.voice_indication(fresh, NOW);
+    assert_eq!(accepted.kind, VoiceAckKind::Accepted, "{accepted:?}");
+    assert_eq!(expired_host.transport.len(), 1);
+    assert_eq!(expired_host.transport.payload(0)["voice_query"]["text"], "fresh same seq");
+    expired_host.host.shutdown();
+
+    // Half-open: at valid_until - 1 it starts once; at valid_until a replay is stale.
+    let mut boundary = boot_doc(doc(
+        Some(voice_on()),
+        admission(10, 20, 1, 2),
+        vec![voice_trigger(json!({"rpm_class": "voice"}), ALL_RIGHTS, "reactor")],
+    ));
+    let query = gate.query(1, 7, "boundary query", None, NOW).unwrap().with_valid_until_us(NOW + 1);
+    let accepted = boundary.host.voice_indication(query.clone(), NOW);
+    assert_eq!(accepted.kind, VoiceAckKind::Accepted, "valid at valid_until - 1: {accepted:?}");
+    assert_eq!(boundary.transport.len(), 1);
+    let replay = boundary.host.voice_indication(query, NOW + 1);
+    assert_eq!(replay.kind, VoiceAckKind::Rejected, "{replay:?}");
+    assert_eq!(replay.reason.as_deref(), Some("stale_event"), "TTL precedes sequence replay at the deadline");
+    assert_eq!(boundary.transport.len(), 1, "replay at valid_until executes nothing");
+    assert_eq!(other_events(&boundary.host, "voice.query").len(), 1);
+    boundary.host.shutdown();
+}
+
+#[test]
+fn voice_ttl_expired_stop_and_redirect_do_not_execute_or_consume_sequence() {
+    let gate = VoiceGate::local();
+    // Expired Stop: no estop, no cancellation, no seq consumption. A later Stop
+    // at valid_until - 1 runs exactly once; replay at valid_until is stale.
+    let mut b = boot_doc(doc(
+        Some(voice_on()),
+        admission(10, 20, 1, 2),
+        vec![voice_trigger(json!({"rpm_class": "voice"}), ALL_RIGHTS, "reactor")],
+    ));
+    let first = b.host.voice_indication(gate.query(1, 1, "active query", None, NOW).unwrap(), NOW);
+    assert_eq!(first.kind, VoiceAckKind::Accepted);
+    let stale_stop = gate.stop(2, 2, Some("stale stop"), NOW).unwrap().with_valid_until_us(NOW);
+    let rejected = b.host.voice_indication(stale_stop, NOW);
+    assert_eq!(rejected.kind, VoiceAckKind::Rejected);
+    assert_eq!(rejected.reason.as_deref(), Some("stale_event"));
+    assert!(!b.host.is_estopped(), "expired Stop must not estop the host");
+    assert!(!b.transport.is_cancelled(0), "expired Stop must not cancel active work");
+    assert_eq!(count_kind(&b.host, &EventKind::Estop), 0);
+    let same_seq = b.host.voice_indication(gate.query(2, 3, "seq 2 still free", None, NOW + 1).unwrap(), NOW + 1);
+    assert_eq!(same_seq.kind, VoiceAckKind::Queued, "expired Stop did not consume seq 2: {same_seq:?}");
+    let live_stop = gate.stop(3, 4, Some("live stop"), NOW + 1).unwrap().with_valid_until_us(NOW + 2);
+    let stopped = b.host.voice_indication(live_stop.clone(), NOW + 1);
+    assert_eq!(stopped.kind, VoiceAckKind::Stopped, "valid at valid_until - 1: {stopped:?}");
+    assert!(b.host.is_estopped());
+    assert_eq!(count_kind(&b.host, &EventKind::Estop), 1);
+    assert!(b.transport.is_cancelled(0));
+    let replay = b.host.voice_indication(live_stop, NOW + 2);
+    assert_eq!(replay.kind, VoiceAckKind::Rejected);
+    assert_eq!(replay.reason.as_deref(), Some("stale_event"));
+    assert_eq!(count_kind(&b.host, &EventKind::Estop), 1, "replay at valid_until never repeats estop");
+    b.host.shutdown();
+
+    // Expired Redirect: no cancellation, no redirected event, seq remains free.
+    let mut r = boot_doc(doc(
+        Some(voice_on()),
+        admission(10, 20, 1, 2),
+        vec![voice_trigger(json!({"rpm_class": "voice"}), ALL_RIGHTS, "reactor")],
+    ));
+    let target = r.host.voice_indication(gate.query(1, 1, "redirect target", None, NOW).unwrap(), NOW);
+    assert_eq!(target.kind, VoiceAckKind::Accepted);
+    let stale_redirect = gate.redirect(2, 2, &[1], NOW).unwrap().with_valid_until_us(NOW);
+    let rejected = r.host.voice_indication(stale_redirect, NOW);
+    assert_eq!(rejected.kind, VoiceAckKind::Rejected);
+    assert_eq!(rejected.reason.as_deref(), Some("stale_event"));
+    assert!(rejected.superseded.is_empty());
+    assert!(!r.transport.is_cancelled(0));
+    assert_eq!(other_events(&r.host, "voice.redirected").len(), 0);
+    let live_redirect = gate.redirect(2, 2, &[1], NOW).unwrap().with_valid_until_us(NOW + 1);
+    let redirected = r.host.voice_indication(live_redirect, NOW);
+    assert_eq!(redirected.kind, VoiceAckKind::Redirected, "seq 2 was not consumed: {redirected:?}");
+    assert_eq!(redirected.superseded, vec![1]);
+    assert!(r.transport.is_cancelled(0));
+    r.host.shutdown();
+}
+
+#[test]
+fn expired_pending_final_is_dropped_at_admission_and_later_valid_pending_continues() {
+    let gate = VoiceGate::local();
+    let mut b = boot_doc(doc(
+        Some(json!({"enabled": true, "max_pending": 2, "max_utterance_bytes": 64})),
+        admission(10, 20, 1, 1),
+        vec![voice_trigger(json!({"rpm_class": "voice"}), ALL_RIGHTS, "reactor")],
+    ));
+    let first = b.host.voice_indication(gate.query(1, 1, "occupier", None, NOW).unwrap(), NOW);
+    assert_eq!(first.kind, VoiceAckKind::Accepted);
+    let stale_final = gate.query_final(2, 2, "stale final", None, NOW).unwrap().with_valid_until_us(NOW + 10_000);
+    let queued = b.host.voice_indication(stale_final.clone(), NOW);
+    assert_eq!(queued.kind, VoiceAckKind::Queued, "{queued:?}");
+    assert_eq!(other_events(&b.host, "voice.query.finalized").len(), 1);
+    let fresh_final = gate.query_final(3, 3, "fresh final", None, NOW).unwrap().with_valid_until_us(NOW + 1_000_000);
+    let queued = b.host.voice_indication(fresh_final, NOW);
+    assert_eq!(queued.kind, VoiceAckKind::Queued, "{queued:?}");
+    assert_eq!(queued.queue_len, 2);
+    assert_eq!(b.transport.len(), 1);
+
+    // Admission time reaches the first queued final's deadline while the voice
+    // slot is still busy: it is dropped without a model request.
+    b.host.step(NOW + 10_000);
+    let rejected = other_events(&b.host, "voice.rejected");
+    assert_eq!(rejected.len(), 1, "only the expired final is rejected: {rejected:?}");
+    assert_eq!(rejected[0].data["utterance_id"], 2);
+    assert_eq!(rejected[0].data["seq"], 2);
+    assert_eq!(rejected[0].data["reason"], "stale_event");
+    assert_eq!(rejected[0].data["kind"], "expired");
+    assert!(!rejected[0].data.to_string().contains("stale final"));
+    assert_eq!(b.transport.len(), 1, "the stale final never dispatches");
+    assert_eq!(other_events(&b.host, "voice.query").len(), 1);
+
+    // Replaying the expired final at/after its deadline is stale, not fresh work.
+    let replay = b.host.voice_indication(stale_final, NOW + 10_000);
+    assert_eq!(replay.kind, VoiceAckKind::Rejected);
+    assert_eq!(replay.reason.as_deref(), Some("stale_event"));
+    assert_eq!(b.transport.len(), 1);
+    // A newer late final for the closed-and-expired utterance is typed rejected
+    // and still never dispatches.
+    let late = gate.query_final(4, 2, "late final after expiry", None, NOW + 10_000).unwrap();
+    let late_ack = b.host.voice_indication(late, NOW + 10_000);
+    assert_eq!(late_ack.kind, VoiceAckKind::Rejected);
+    assert_eq!(late_ack.reason.as_deref(), Some("utterance_finalized"));
+    assert_eq!(b.transport.len(), 1);
+
+    // Release the first round: the later still-valid pending final is admitted.
+    b.transport.complete(0);
+    let mut now = NOW + 10_001;
+    pump_until(&mut b.host, &mut now, |_| b.transport.len() >= 2);
+    assert_eq!(b.transport.len(), 2);
+    assert_eq!(b.transport.payload(1)["voice_query"]["utterance_id"], 3);
+    assert_eq!(b.transport.payload(1)["voice_query"]["text"], "fresh final");
+    for index in 0..b.transport.len() {
+        let payload = b.transport.payload(index);
+        assert_ne!(payload["voice_query"]["text"], "stale final");
+    }
+    assert_eq!(other_events(&b.host, "voice.query").len(), 2);
+    b.transport.complete(1);
+    pump_quiet(&mut b.host, &mut now);
+    b.host.shutdown();
+}
+
+#[test]
+fn expired_pending_slots_are_reclaimed_and_pending_updates_refresh_ttl() {
+    let gate = VoiceGate::local();
+    let mut b = boot_doc(doc(
+        Some(json!({"enabled": true, "max_pending": 1, "max_utterance_bytes": 64})),
+        admission(10, 20, 1, 1),
+        vec![voice_trigger(json!({"rpm_class": "voice"}), ALL_RIGHTS, "reactor")],
+    ));
+    assert_eq!(b.host.voice_indication(gate.query(1, 1, "occupier", None, NOW).unwrap(), NOW).kind, VoiceAckKind::Accepted);
+    let expiring = gate.query(2, 2, "expiring queued", None, NOW).unwrap().with_valid_until_us(NOW + 100);
+    assert_eq!(b.host.voice_indication(expiring, NOW).kind, VoiceAckKind::Queued);
+    // While the slot is still live, max_pending=1 rejects another utterance.
+    let full = b.host.voice_indication(gate.query(3, 3, "full while live", None, NOW).unwrap(), NOW);
+    assert_eq!(full.kind, VoiceAckKind::Rejected);
+    assert_eq!(full.reason.as_deref(), Some("queue_full"));
+    // At the deadline the slot is reclaimed before the max_pending check.
+    b.host.step(NOW + 100);
+    let rejected = other_events(&b.host, "voice.rejected");
+    assert_eq!(rejected.iter().filter(|event| event.data["utterance_id"] == 2).count(), 1);
+    let reclaimed = b.host.voice_indication(gate.query(4, 4, "reclaims slot", None, NOW + 100).unwrap().with_valid_until_us(NOW + 200), NOW + 100);
+    assert_eq!(reclaimed.kind, VoiceAckKind::Queued, "expired slot is reclaimed: {reclaimed:?}");
+    assert_eq!(reclaimed.queue_len, 1);
+    // An update at valid_until - 1 refreshes the stored deadline before sweeping.
+    let refreshed = b.host.voice_indication(
+        gate.query(5, 4, "refreshed before deadline", None, NOW + 199).unwrap().with_valid_until_us(NOW + 300),
+        NOW + 199,
+    );
+    assert_eq!(refreshed.kind, VoiceAckKind::Updated, "{refreshed:?}");
+    assert_eq!(refreshed.queue_len, 1);
+    // The old deadline (NOW+200) no longer expires the refreshed utterance.
+    b.host.step(NOW + 200);
+    let rejected = other_events(&b.host, "voice.rejected");
+    assert_eq!(rejected.iter().filter(|event| event.data["utterance_id"] == 4).count(), 0, "refresh moved TTL to NOW+300");
+    assert_eq!(b.transport.len(), 1);
+    // At the refreshed deadline it is dropped without a model request.
+    b.host.step(NOW + 300);
+    let rejected = other_events(&b.host, "voice.rejected");
+    let expired = rejected.iter().find(|event| event.data["utterance_id"] == 4).expect("refreshed item expires at its new deadline");
+    assert_eq!(expired.data["reason"], "stale_event");
+    assert_eq!(expired.data["kind"], "expired");
+    assert_eq!(expired.data["seq"], 5, "reported seq is the refreshed pending seq");
+    assert_eq!(b.transport.len(), 1);
+    b.transport.complete(0);
+    let mut now = NOW + 301;
+    pump_quiet(&mut b.host, &mut now);
+    assert_eq!(b.transport.len(), 1, "neither expired pending utterance dispatches");
+    b.host.shutdown();
+}
+
+#[test]
+fn expired_pending_voice_does_not_block_unrelated_trigger_work() {
+    let gate = VoiceGate::local();
+    let mut b = boot_doc(doc(
+        Some(voice_on()),
+        admission(10, 20, 1, 2),
+        vec![
+            trigger("other", json!({"rpm_class": "shared"}), NORMAL_RIGHTS, "reactor"),
+            voice_trigger(json!({"rpm_class": "voice"}), ALL_RIGHTS, "reactor"),
+        ],
+    ));
+    assert_eq!(b.host.voice_indication(gate.query(1, 1, "busy voice", None, NOW).unwrap(), NOW).kind, VoiceAckKind::Accepted);
+    let expiring = gate.query_final(2, 2, "expired queued", None, NOW).unwrap().with_valid_until_us(NOW + 1);
+    assert_eq!(b.host.voice_indication(expiring, NOW).kind, VoiceAckKind::Queued);
+    b.host.step(NOW + 1);
+    assert_eq!(other_events(&b.host, "voice.rejected").len(), 1);
+    assert_eq!(b.transport.len(), 1);
+    // The expired voice queue entry neither holds a normal slot nor stops the
+    // shared Trigger from starting its own work at the same admission point.
+    let delivered = b.host.deliver(Event::ExternalChannel { channel: "other".into() }, NOW + 1);
+    assert_eq!(delivered, 1, "unrelated shared Trigger still receives its event");
+    let mut now = NOW + 2;
+    pump_until(&mut b.host, &mut now, |_| b.transport.len() >= 2);
+    // The unrelated shared Trigger sends a plain prompt rather than a voice JSON
+    // payload, so inspect request text directly instead of ManualTransport::payload.
+    let texts: Vec<String> = b.transport.requests().iter().filter_map(|request| {
+        request.input.last().and_then(|item| item["content"][0]["text"].as_str()).map(str::to_owned)
+    }).collect();
+    let voice_payloads: Vec<Value> = texts.iter().filter_map(|text| serde_json::from_str::<Value>(text).ok())
+        .filter(|value| value["voice_query"].is_object()).collect();
+    assert!(voice_payloads.iter().any(|payload| payload["voice_query"]["text"] == "busy voice"));
+    assert!(!voice_payloads.iter().any(|payload| payload["voice_query"]["text"] == "expired queued"));
+    assert!(!texts.iter().any(|text| text.contains("expired queued")));
+    b.host.shutdown();
+}

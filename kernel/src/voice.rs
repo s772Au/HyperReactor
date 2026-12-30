@@ -112,6 +112,9 @@ pub struct VoiceIndication {
     /// Trusted-local explicit "this is the final revision of this utterance"
     /// marker. Only `VoiceGate::query_final` sets it; non-Query kinds are never final.
     final_: bool,
+    /// Optional absolute host-monotonic validity deadline. `None` is the
+    /// original no-TTL behavior for every existing caller.
+    valid_until_us: Option<u64>,
 }
 
 impl VoiceIndication {
@@ -125,6 +128,17 @@ impl VoiceIndication {
     /// this marker to close one pending utterance; it is data about the local
     /// speech front end's final revision, never a permission or model instruction.
     pub fn is_final(&self) -> bool { self.final_ }
+    /// Optional half-open validity deadline in host-monotonic microseconds:
+    /// the indication is live while `now < valid_until_us` and stale at
+    /// `now >= valid_until_us`. `None` keeps the original no-TTL behavior.
+    pub fn valid_until_us(&self) -> Option<u64> { self.valid_until_us }
+
+    /// Attach an optional validity deadline to an already trusted gate value.
+    /// This adds data only; it cannot grant a right or manufacture a kind.
+    pub fn with_valid_until_us(mut self, valid_until_us: u64) -> Self {
+        self.valid_until_us = Some(valid_until_us);
+        self
+    }
 }
 
 /// Capability object for the trusted local gate/embedder. There is no wire
@@ -194,6 +208,7 @@ impl VoiceGate {
             confidence,
             at_us,
             final_,
+            valid_until_us: None,
         })
     }
 
@@ -215,6 +230,7 @@ impl VoiceGate {
             confidence: None,
             at_us,
             final_: false,
+            valid_until_us: None,
         })
     }
 
@@ -241,6 +257,7 @@ impl VoiceGate {
             confidence: None,
             at_us,
             final_: false,
+            valid_until_us: None,
         })
     }
 }
@@ -318,6 +335,9 @@ pub struct PendingVoice {
     pub at_us: u64,
     pub original_bytes: usize,
     pub truncated: bool,
+    /// Optional half-open validity deadline carried from the trusted
+    /// indication. `None` means this pending utterance has no TTL.
+    pub valid_until_us: Option<u64>,
 }
 
 impl PendingVoice {
@@ -457,7 +477,23 @@ impl VoiceState {
         confidence: Option<f64>,
         at_us: u64,
     ) -> Result<QueryAcceptance, VoiceError> {
-        self.submit_query_with_final(seq, utterance_id, text, confidence, at_us, false)
+        self.submit_query_with_validity(seq, utterance_id, text, confidence, at_us, None)
+    }
+
+    /// Same as `submit_query`, plus an optional absolute validity deadline
+    /// stored on the pending utterance. A revision replaces the stored
+    /// deadline: `None` clears it and `Some` refreshes it (as in the prototype
+    /// mirror). Additive, so existing callers keep the no-TTL default.
+    pub fn submit_query_with_validity(
+        &mut self,
+        seq: u64,
+        utterance_id: u64,
+        text: Option<&str>,
+        confidence: Option<f64>,
+        at_us: u64,
+        valid_until_us: Option<u64>,
+    ) -> Result<QueryAcceptance, VoiceError> {
+        self.submit_query_with_final(seq, utterance_id, text, confidence, at_us, false, valid_until_us)
     }
 
     /// Submit a trusted-local explicit-final revision. For an existing pending
@@ -476,7 +512,21 @@ impl VoiceState {
         confidence: Option<f64>,
         at_us: u64,
     ) -> Result<QueryAcceptance, VoiceError> {
-        self.submit_query_with_final(seq, utterance_id, text, confidence, at_us, true)
+        self.submit_query_final_with_validity(seq, utterance_id, text, confidence, at_us, None)
+    }
+
+    /// Same as `submit_query_final`, plus optional half-open validity metadata
+    /// stored on (or refreshing) the pending utterance.
+    pub fn submit_query_final_with_validity(
+        &mut self,
+        seq: u64,
+        utterance_id: u64,
+        text: Option<&str>,
+        confidence: Option<f64>,
+        at_us: u64,
+        valid_until_us: Option<u64>,
+    ) -> Result<QueryAcceptance, VoiceError> {
+        self.submit_query_with_final(seq, utterance_id, text, confidence, at_us, true, valid_until_us)
     }
 
     fn submit_query_with_final(
@@ -487,6 +537,7 @@ impl VoiceState {
         confidence: Option<f64>,
         at_us: u64,
         is_final: bool,
+        valid_until_us: Option<u64>,
     ) -> Result<QueryAcceptance, VoiceError> {
         if utterance_id == 0 { return Err(VoiceError::InvalidUtterance); }
         // Final closure wins over pending/known handling: a late revision may
@@ -514,6 +565,7 @@ impl VoiceState {
                 self.pending[index].at_us = at_us;
                 self.pending[index].seq = seq;
             }
+            self.pending[index].valid_until_us = valid_until_us;
             if is_final { self.finalized.insert(utterance_id); }
             return Ok(QueryAcceptance::Updated { utterance_id });
         }
@@ -535,9 +587,40 @@ impl VoiceState {
             at_us,
             original_bytes,
             truncated,
+            valid_until_us,
         });
         self.remember(id);
         Ok(QueryAcceptance::New { utterance_id })
+    }
+
+    /// Remove pending utterances whose optional half-open validity has closed
+    /// at `now` (`now >= valid_until_us`). `None` entries never expire.
+    /// Removed entries are returned in queue order; `known`/`finalized` stay so
+    /// an expired utterance cannot be revived by a later partial and its late
+    /// revisions keep their normal typed outcomes. No sequence is consumed.
+    pub fn expire_pending(&mut self, now: u64) -> Vec<PendingVoice> {
+        let mut expired = Vec::new();
+        let mut index = 0;
+        while index < self.pending.len() {
+            if self.pending[index]
+                .valid_until_us
+                .is_some_and(|valid_until_us| now >= valid_until_us)
+            {
+                if let Some(pending) = self.pending.remove(index) {
+                    expired.push(pending);
+                }
+            } else {
+                index += 1;
+            }
+        }
+        expired
+    }
+
+    /// Earliest optional validity deadline among pending utterances. The Host
+    /// offers this as a wake so expiry is observed even when a quota retry is
+    /// later.
+    pub fn next_valid_until_us(&self) -> Option<u64> {
+        self.pending.iter().filter_map(|pending| pending.valid_until_us).min()
     }
 
     pub fn take_pending(&mut self, utterance_id: u64) -> Option<PendingVoice> {
@@ -774,5 +857,43 @@ mod tests {
         assert_eq!(state.submit_query(3, 30, Some("late after clear/stop"), None, 20).unwrap_err(), VoiceError::UtteranceFinalized);
         assert_eq!(state.submit_query_final(4, 30, Some("late final after clear/stop"), None, 30).unwrap_err(), VoiceError::UtteranceFinalized);
         assert!(state.is_finalized(30));
+    }
+
+    #[test]
+    fn optional_validity_is_half_open_refreshable_and_none_never_expires() {
+        let gate = VoiceGate::local();
+        assert_eq!(gate.query(1, 1, "legacy", None, 10).unwrap().valid_until_us(), None);
+        let timed = gate.query(1, 1, "timed", None, 10).unwrap().with_valid_until_us(20);
+        assert_eq!(timed.valid_until_us(), Some(20));
+        assert_eq!(timed.text(), Some("timed"));
+        assert_eq!(gate.query_final(1, 1, "legacy final", None, 10).unwrap().valid_until_us(), None);
+        assert_eq!(gate.redirect(1, 1, &[2], 10).unwrap().with_valid_until_us(30).valid_until_us(), Some(30));
+        assert_eq!(gate.stop(1, 1, None, 10).unwrap().with_valid_until_us(30).valid_until_us(), Some(30));
+
+        let mut state = VoiceState::new(2, 64);
+        state.check_sequence(1).unwrap();
+        assert_eq!(state.submit_query_with_validity(1, 10, Some("timed"), None, 10, Some(20)).unwrap(), QueryAcceptance::New { utterance_id: 10 });
+        assert_eq!(state.pending_of(10).unwrap().valid_until_us, Some(20));
+        assert!(state.expire_pending(19).is_empty(), "still live at valid_until - 1");
+        assert_eq!(state.expire_pending(20).len(), 1, "expired exactly at valid_until");
+        assert!(state.is_known(10) && state.pending_len() == 0);
+        assert_eq!(state.last_seq(), Some(1), "expiry consumes no sequence");
+        assert_eq!(state.next_valid_until_us(), None);
+
+        state.check_sequence(2).unwrap();
+        state.submit_query_with_validity(2, 11, Some("legacy"), None, 30, None).unwrap();
+        assert!(state.expire_pending(u64::MAX).is_empty(), "None keeps legacy no-TTL behavior");
+        state.check_sequence(3).unwrap();
+        state.submit_query_with_validity(3, 11, Some("refreshed"), None, 31, Some(100)).unwrap();
+        assert_eq!(state.pending_of(11).unwrap().valid_until_us, Some(100));
+        assert_eq!(state.next_valid_until_us(), Some(100));
+        state.check_sequence(4).unwrap();
+        state.submit_query_final_with_validity(4, 11, Some("closed"), None, 32, Some(200)).unwrap();
+        assert_eq!(state.pending_of(11).unwrap().valid_until_us, Some(200));
+        assert!(state.is_finalized(11));
+        assert_eq!(state.expire_pending(199).len(), 0);
+        assert_eq!(state.expire_pending(200).len(), 1);
+        assert_eq!(state.submit_query(5, 11, Some("late"), None, 201).unwrap_err(), VoiceError::UtteranceFinalized);
+        assert_eq!(state.last_seq(), Some(4), "pending expiry does not advance sequence");
     }
 }
