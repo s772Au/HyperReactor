@@ -39,13 +39,13 @@ class PlatformMatrixTests(unittest.TestCase):
             self.assertTrue(step.expect_tests)
             self.assertTrue({"rust", "ipc", "adapter"} <= set(step.features))
 
-    def test_shared_durable_storage_suite_runs_on_both_integration_platforms(self) -> None:
+    def test_shared_storage_wait_and_cancellation_suites_run_on_both_integration_platforms(self) -> None:
         for layer in ('integration-windows', 'integration-linux'):
-            step = self.step(layer, 'platform-storage')
-            self.assertEqual(step.run, ('cargo', 'test', '--locked', '--all-features', '--manifest-path', 'kernel/Cargo.toml', '--test', 'platform_storage_contract'))
+            step = self.step(layer, 'platform-contracts')
+            self.assertEqual(step.run, ('npm', 'run', 'test:platform'))
             self.assertEqual(step.kind, 'cargo-test')
             self.assertTrue(step.expect_tests)
-            self.assertTrue({'rust', 'sqlite', 'paths', 'persistence'} <= set(step.features))
+            self.assertTrue({'rust', 'sqlite', 'paths', 'persistence', 'waiting', 'cancellation'} <= set(step.features))
 
     def test_linux_extended_adopts_both_pr248_browser_gaps(self) -> None:
         launch = self.step("extended-linux", "adapter-launch")
