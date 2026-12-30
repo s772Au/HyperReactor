@@ -152,11 +152,20 @@ pub struct ChangeWatch {
     pending_events: VecDeque<PendingChange>,
     deferred_events: VecDeque<PendingChange>,
     capped_waiters: Vec<CappedWaiter>,
+    desired_scratch: Vec<(WatchKey, Handle, u64, ChangePolicy)>,
     stats: ChangeWatchStats,
 }
 impl Default for ChangeWatch {
     fn default() -> Self {
-        Self { watchers: Vec::new(), forgotten: VecDeque::new(), pending_events: VecDeque::new(), deferred_events: VecDeque::new(), capped_waiters: Vec::new(), stats: ChangeWatchStats::default() }
+        Self {
+            watchers: Vec::new(),
+            forgotten: VecDeque::new(),
+            pending_events: VecDeque::new(),
+            deferred_events: VecDeque::new(),
+            capped_waiters: Vec::new(),
+            desired_scratch: Vec::new(),
+            stats: ChangeWatchStats::default(),
+        }
     }
 }
 const RECENT_FORGOTTEN: usize = 64;
@@ -203,9 +212,13 @@ impl Host {
     /// revoked, stopped, paused, expired, exhausted or rewritten instances lose
     /// their detector and buffers at once; an empty watcher abandons its
     /// in-flight capture and is removed.
-    fn active_change_subscribers(&self, now: u64) -> Vec<(WatchKey, Handle, u64, ChangePolicy)> {
-        let mut desired = Vec::new();
-        if !self.change_enabled() { return desired; }
+    fn collect_active_change_subscribers(
+        &self,
+        now: u64,
+        desired: &mut Vec<(WatchKey, Handle, u64, ChangePolicy)>,
+    ) {
+        desired.clear();
+        if !self.change_enabled() { return; }
         let kernel = self.harness.kernel();
         for handle in self.live_handles() {
             let Some(config) = kernel.config(handle) else { continue; };
@@ -215,7 +228,6 @@ impl Host {
             let Some(feed) = config.capture.feeds.iter().find(|feed| feed.id == spec.feed) else { continue; };
             desired.push((WatchKey::of(feed), handle, version, policy_of(spec)));
         }
-        desired
     }
 
     pub(super) fn sync_change_watch(&mut self, now: u64) {
@@ -225,11 +237,14 @@ impl Host {
         {
             return;
         }
-        let desired = self.active_change_subscribers(now);
+        let mut desired = std::mem::take(&mut self.change_watch.desired_scratch);
+        self.collect_active_change_subscribers(now, &mut desired);
         if desired.is_empty()
             && self.change_watch.watchers.is_empty()
             && self.change_watch.capped_waiters.is_empty()
         {
+            desired.clear();
+            self.change_watch.desired_scratch = desired;
             return;
         }
         // Drop subscribers whose version/policy vanished or are no longer eligible.
@@ -269,7 +284,7 @@ impl Host {
                 })
             });
         }
-        for (key, handle, version, policy) in desired {
+        for (key, handle, version, policy) in desired.drain(..) {
             if let Some(watcher) = self.change_watch.watchers.iter_mut().find(|watcher| watcher.key == key) {
                 if !watcher.subscribers.iter().any(|sub| sub.trigger == handle) {
                     let mut detector = ChangeDetector::new(policy.clone());
@@ -315,6 +330,7 @@ impl Host {
                 self.change_watch.stats.watchers_capped += 1;
             }
         }
+        self.change_watch.desired_scratch = desired;
     }
 
     fn change_timeout(&mut self, ticket: Ticket, now: u64) {
@@ -492,14 +508,18 @@ impl Host {
             }
         }
         for (trigger, version, reason, bboxes, settled, forced) in emitted {
+            let bboxes_json: Vec<serde_json::Value> = bboxes
+                .iter()
+                .map(|b| json!({"x": b.x, "y": b.y, "width": b.width, "height": b.height}))
+                .collect();
             let event = Event::FrameChange {
                 feed: feed_id, frame_seq: frame.sequence, captured_us: frame.captured_us,
-                reason, bboxes: bboxes.clone(), settled, forced,
+                reason, bboxes, settled, forced,
             };
             self.bus.emit(now, EventKind::Other("frame.change".to_owned()), Some(trigger), None, json!({
                 "feed": feed_id, "frame_seq": frame.sequence, "captured_us": frame.captured_us,
                 "epoch": self.scene.epoch, "config_version": version, "reason": reason.as_str(), "settled": settled, "forced": forced,
-                "bboxes": bboxes.iter().map(|b| json!({"x": b.x, "y": b.y, "width": b.width, "height": b.height})).collect::<Vec<_>>(),
+                "bboxes": bboxes_json,
                 "algorithm": crate::change::ALGORITHM_NAME, "algorithm_version": crate::change::ALGORITHM_VERSION,
             }));
             self.change_watch.pending_events.push_back(PendingChange {
@@ -531,7 +551,7 @@ impl Host {
                 }
             }
             for (trigger, version, reason, bboxes, settled, forced) in emitted {
-                let event = Event::FrameChange { feed: feed_id, frame_seq: frame.sequence, captured_us: frame.captured_us, reason, bboxes: bboxes.clone(), settled, forced };
+                let event = Event::FrameChange { feed: feed_id, frame_seq: frame.sequence, captured_us: frame.captured_us, reason, bboxes, settled, forced };
                 self.bus.emit(now, EventKind::Other("frame.change".to_owned()), Some(trigger), None, json!({
                     "feed": feed_id, "frame_seq": frame.sequence, "captured_us": frame.captured_us,
                     "config_version": version, "reason": reason.as_str(), "settled": settled,
@@ -803,7 +823,8 @@ impl Host {
     /// existing watcher sample/timeout timers remain the only wakes. This uses
     /// the same active-subscriber and key/version/policy criteria as sync.
     fn change_reconcile_wake_needed(&self, now: u64) -> bool {
-        let desired = self.active_change_subscribers(now);
+        let mut desired = Vec::new();
+        self.collect_active_change_subscribers(now, &mut desired);
         if desired.is_empty() { return false; }
         let max_watchers = self.config.capture.change.max_watchers.max(1);
         // Watchers that survive the next sync's stale-subscriber pruning.

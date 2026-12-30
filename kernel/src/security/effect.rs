@@ -364,30 +364,48 @@ fn is_named_key(key: &str) -> bool {
     })
 }
 
-/// Parse `Ctrl+Shift+Delete`, `Enter` or typed text into a key spec.
-pub fn parse_key(text: &str) -> KeySpec {
+struct KeyParts<'a> {
+    ctrl: bool,
+    alt: bool,
+    shift: bool,
+    meta: bool,
+    key: &'a str,
+    typed: bool,
+}
+
+fn parse_key_parts(text: &str) -> KeyParts<'_> {
     if text.is_empty() {
-        return KeySpec::default();
+        return KeyParts {
+            ctrl: false,
+            alt: false,
+            shift: false,
+            meta: false,
+            key: "",
+            typed: false,
+        };
     }
     if let Some((mods, key)) = text.rsplit_once('+') {
-        let mut spec = KeySpec::default();
+        let mut ctrl = false;
+        let mut alt = false;
+        let mut shift = false;
+        let mut meta = false;
         let mut combo = true;
         for modifier in mods.split('+') {
             let trimmed = modifier.trim();
             if trimmed.eq_ignore_ascii_case("ctrl") || trimmed.eq_ignore_ascii_case("control") {
-                spec.ctrl = true;
+                ctrl = true;
             } else if trimmed.eq_ignore_ascii_case("alt") || trimmed.eq_ignore_ascii_case("option")
             {
-                spec.alt = true;
+                alt = true;
             } else if trimmed.eq_ignore_ascii_case("shift") {
-                spec.shift = true;
+                shift = true;
             } else if trimmed.eq_ignore_ascii_case("meta")
                 || trimmed.eq_ignore_ascii_case("cmd")
                 || trimmed.eq_ignore_ascii_case("command")
                 || trimmed.eq_ignore_ascii_case("win")
                 || trimmed.eq_ignore_ascii_case("super")
             {
-                spec.meta = true;
+                meta = true;
             } else {
                 // `+` and `C++` are typed text, not a combination.
                 combo = false;
@@ -395,14 +413,36 @@ pub fn parse_key(text: &str) -> KeySpec {
             }
         }
         if combo {
-            spec.key = key.to_owned();
-            return spec;
+            return KeyParts {
+                ctrl,
+                alt,
+                shift,
+                meta,
+                key,
+                typed: false,
+            };
         }
     }
-    KeySpec {
-        key: text.to_owned(),
+    KeyParts {
+        ctrl: false,
+        alt: false,
+        shift: false,
+        meta: false,
+        key: text,
         typed: !is_named_key(text),
-        ..KeySpec::default()
+    }
+}
+
+/// Parse `Ctrl+Shift+Delete`, `Enter` or typed text into a key spec.
+pub fn parse_key(text: &str) -> KeySpec {
+    let parts = parse_key_parts(text);
+    KeySpec {
+        ctrl: parts.ctrl,
+        alt: parts.alt,
+        shift: parts.shift,
+        meta: parts.meta,
+        key: parts.key.to_owned(),
+        typed: parts.typed,
     }
 }
 
@@ -479,12 +519,20 @@ impl EffectRequest {
             .map(parse_key)
     }
 
+    fn key_parts(&self) -> Option<KeyParts<'_>> {
+        self.op
+            .is_key()
+            .then_some(self.text.as_deref())
+            .flatten()
+            .map(parse_key_parts)
+    }
+
     /// True when the effect sends characters to the page: a fill, or typed
     /// text through a key op.
     pub fn writes_text(&self) -> bool {
         match self.op {
             EffectOp::Fill => self.text.is_some(),
-            op if op.is_key() => self.key().is_some_and(|k| k.typed),
+            op if op.is_key() => self.key_parts().is_some_and(|k| k.typed),
             _ => false,
         }
     }
@@ -493,11 +541,11 @@ impl EffectRequest {
     pub fn is_activation(&self) -> bool {
         match self.op {
             EffectOp::Click | EffectOp::DblClick => true,
-            op if op.is_key() => self.key().is_some_and(|k| {
-                matches!(
-                    k.key.to_ascii_lowercase().as_str(),
-                    "enter" | "numpadenter" | "space" | " "
-                )
+            op if op.is_key() => self.key_parts().is_some_and(|k| {
+                k.key.eq_ignore_ascii_case("enter")
+                    || k.key.eq_ignore_ascii_case("numpadenter")
+                    || k.key.eq_ignore_ascii_case("space")
+                    || k.key == " "
             }),
             _ => false,
         }
@@ -508,7 +556,7 @@ impl EffectRequest {
         match self.op {
             EffectOp::Navigate => self.destination.as_deref().or(self.text.as_deref()),
             EffectOp::Fill => self.text.as_deref(),
-            op if op.is_key() && self.key().is_some_and(|k| k.typed) => self.text.as_deref(),
+            op if op.is_key() && self.key_parts().is_some_and(|k| k.typed) => self.text.as_deref(),
             _ => None,
         }
     }
