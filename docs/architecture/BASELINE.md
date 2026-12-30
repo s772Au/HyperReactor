@@ -5,7 +5,7 @@
 ## 0. 基线与复算方式
 
 - **固定基线提交：`42158a9acd06fde15db050d1594824922a991d4d`**（完整 SHA）。提交时间 `2026-12-30T22:15:55+08:00`，标题 `Cover text-only late round at archive conflict commit (#478)`。
-- 工作树：`HyperReactor-aux/worktrees/public-phase2-baseline`，分支 `docs/phase2-baseline`。
+- 分支：`docs/phase2-baseline`（独立 worktree），固定基线提交 HEAD 见上。
 - 抓取记录：首次 `git fetch origin` 完成于 `2026-12-30 22:10:50 +08:00`，当时 origin/main=`1cdec06b876570e4f2e3e31ef3594b4859ad9a7b`；采集期间上游合入 #478（22:15:55），再次 fetch 完成于 `2026-12-30 22:17:52 +08:00`，origin/main=`42158a9…`，随后 `git merge --ff-only origin/main`，HEAD 与 origin/main 相同，`git rev-list --left-right --count origin/main...HEAD` 输出 `0 0`。采集结束时共享 ref 被其他工作树推进（观测到 `3a7eeb67f3574dd965e3d8443a6807ea2e1bea94`），本基线不再追新，所有数据均对应 HEAD `42158a9…`。
 - 路径占用核对（动工前与 fetch 后各一次，`gh pr list --state open --json files`）：开放 PR 由 44 个变为 46 个，均未占用 `docs/architecture/**` 或 `scripts/architecture_baseline.py`；`docs/ARCHITECTURE.md` 被开放 PR #460 占用，本交付未修改任何既有文档或生产代码。
 - 静态复算：在仓库根运行 `python scripts/architecture_baseline.py --out <path.json>`（Python 3.11+，仅标准库）。脚本对 HEAD 检出的文件计算统计，并只读调用 git；不依赖网络。动态复算命令见第 5、7 节。
@@ -465,7 +465,7 @@ features 表（Cargo.toml 原文）：`default = ["browser-host", "ureq"]`；`ur
 
 ## 5. Feature 组合矩阵与实跑结果
 
-统一环境：Windows 11 ARM64 本机，`CARGO_TARGET_DIR=D:\DSHD\workspace\HyperReact\HyperReactor-aux\targets\phase2-baseline`，`--locked --offline`，`--manifest-path kernel/Cargo.toml`，cargo/rustc 1.99.0。矩阵在 clean 全量 check 之后顺序共用同一 target dir（首次构建已缓存依赖）；clean 行单独从空 target dir 开始。表中耗时为 PowerShell Stopwatch 包住整个 cargo 命令的墙钟毫秒（含 Cargo 启动/日志开销；四舍五入）。
+统一环境：Windows 11 ARM64 本机，使用独立的 `CARGO_TARGET_DIR`（空目录起测，最终大小见第 7 节），`--locked --offline`，`--manifest-path kernel/Cargo.toml`，cargo/rustc 1.99.0。矩阵在 clean 全量 check 之后顺序共用同一 target dir（首次构建已缓存依赖）；clean 行单独从空 target dir 开始。表中耗时为 PowerShell Stopwatch 包住整个 cargo 命令的墙钟毫秒（含 Cargo 启动/日志开销；四舍五入）。
 
 | 组合 | 目标/命令要点 | 退出码 | 墙钟(ms) | 结果与归因 |
 |---|---|---:|---:|---|
@@ -516,8 +516,8 @@ features 表（Cargo.toml 原文）：`default = ["browser-host", "ureq"]`；`ur
 - OS：Microsoft Windows 11 专业版，Version 10.0.26300，**ARM64**（本机不是 x86-64；因此以下数字标注为 Windows 11 ARM64）。
 - CPU：Qualcomm Snapdragon X Elite X1E78100，12 核 / 12 逻辑处理器，标称 3,417 MHz。
 - 内存：总 33,102,576 KB（约 31.6 GiB），采样时空闲 12,934,532 KB（约 12.3 GiB）。
-- 磁盘：采样时 D: 空闲 157,084,155,904 字节（约 146.3 GiB；其他并行工作树会释放/占用，CI 与本机测量期间观察到空闲量波动）；C: 空闲约 82.6 GB。本基线专用 target dir 最终大小 **5,080.2 MiB（5,327,690,201 字节）**；结束时 D: 空闲 176,769,703,936 字节（约 164.6 GiB，受其他进程影响，非本任务独占）。
-- 工具链：cargo 1.99.0（5f94df478 2026-08-27）、rustc 1.99.0（b940084d7 2026-09-28，host `aarch64-pc-windows-gnullvm`，LLVM 23.1.3）、git 2.56.0.windows.1、node v24.20.0、npm 11.19.0、Python 3.13.15。CARGO_HOME=`C:\Users\13656\.cargo`。
+- 磁盘：测量卷采样时空闲 157,084,155,904 字节（约 146.3 GiB；其他并行工作树会释放/占用，观察期间空闲量有波动）；系统卷空闲约 82.6 GB。本基线专用 target dir 最终大小 **5,080.2 MiB（5,327,690,201 字节）**；结束时测量卷空闲 176,769,703,936 字节（约 164.6 GiB，受其他进程影响，非本任务独占）。
+- 工具链：cargo 1.99.0（5f94df478 2026-08-27）、rustc 1.99.0（b940084d7 2026-09-28，host `aarch64-pc-windows-gnullvm`，LLVM 23.1.3）、git 2.56.0.windows.1、node v24.20.0、npm 11.19.0、Python 3.13.15。Cargo 缓存为预置共享缓存（非随仓库提交）。
 - 依赖获取：measure 前执行 `cargo fetch --locked --manifest-path kernel/Cargo.toml`（4,043 ms，网络下载了本地缓存缺失的 crate，包括 macOS-only 的 core-foundation 0.10.1 等）；在此之前 `cargo metadata --locked --offline` 因缺 `core-foundation v0.10.1` 失败。之后所有测量命令均为 `--locked --offline`。这提示新环境需要先完整 fetch（或携带 vendored/共享缓存），仅 Windows 依赖缓存不足以跑 `--offline` metadata。
 
 ### 实测命令与结果（顺序执行，单 target dir，无并行 Cargo）
