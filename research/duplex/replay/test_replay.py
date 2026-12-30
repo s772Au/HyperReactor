@@ -46,6 +46,65 @@ class ReplayTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(json.loads(result.stdout), ["Read the last line.", "刚才几点？"])
 
+    def test_only_a_delivered_partial_can_be_paired_with_its_final(self):
+        result = cli(SAMPLE, "--revision-pair", "2")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "刚才\n刚才几点？\n".encode())
+        for args in (
+            ["--revision-pair", "1"],  # stale and skipped
+            ["--revision-pair", "0"],
+            ["--revision-pair", "3"],
+            ["--revision-pair", "2", "--finals"],
+            ["--revision-pair", "1", "--revision-pair", "2"],
+        ):
+            rejected = cli(SAMPLE, *args)
+            self.assertEqual(rejected.returncode, 2)
+            self.assertEqual(rejected.stdout, b"")
+
+    def test_adjacent_revisions_preserve_corrections_and_whitespace(self):
+        packet = [dict(setup_us=0, frames=[
+            dict(frame(16), text="Stop"),
+            dict(frame(32), text="  Don't stop"),
+            dict(frame(64, final=True), text="Don't stop. Continue. "),
+        ])]
+        result = cli(json.dumps(packet).encode(), "--revision-pair", "1")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, b"  Don't stop\nDon't stop. Continue. \n")
+
+    def test_a_missing_or_late_predecessor_cannot_resurrect_an_older_delivery(self):
+        old = frame(16)
+        final = frame(48, final=True)
+        for frames in (
+            [final], [old, frame(32, 1000), final],
+            [old, frame(32, 0, 1000000), final], [old, frame(48), final],
+        ):
+            with self.subTest(frames=frames), self.assertRaises(ValueError):
+                data = json.dumps([dict(setup_us=0, frames=frames)]).encode()
+                replay.render(io.BytesIO(data), False, 1)
+
+    def test_no_old_text_after_empty_or_unrepresentable_revision(self):
+        last = frame(48, final=True)
+        for text in ("", "  ", "改\n口", "A\0B", "A\rB", "A\u0085B", "A\u2028B", "A\u2029B", "a" * 129):
+            with self.subTest(text=text), self.assertRaises(ValueError):
+                turns = [dict(setup_us=0, frames=[frame(16), dict(frame(32), text=text), last])]
+                replay.render(io.BytesIO(json.dumps(turns).encode()), False, 1)
+        line = "𠮷" * 128
+        turns = [dict(setup_us=0, frames=[dict(frame(16), text=line), last])]
+        self.assertEqual(replay.render(io.BytesIO(json.dumps(turns).encode()), False, 1), [line, "ok"])
+        last["text"] = "two\nlines"
+        data = json.dumps(turns).encode()
+        self.assertEqual(replay.render(io.BytesIO(data), True), ["two\nlines"])
+        with self.assertRaises(ValueError):
+            replay.render(io.BytesIO(data), False, 1)
+
+    def test_a_bad_later_turn_aborts_the_selected_pair(self):
+        packet = json.loads(SAMPLE)[::-1]
+        packet[1]["frames"][-1]["final"] = False
+        result = cli(json.dumps(packet).encode(), "--revision-pair", "1")
+        self.assertEqual(result.returncode, 2)
+        self.assertEqual(result.stdout, b"")
+        self.assertNotIn("刚才".encode(), result.stderr)
+
     def test_export_flag_needs_the_full_spelling(self):
         result = cli(SAMPLE, "--fin")
         self.assertEqual(result.returncode, 2)
