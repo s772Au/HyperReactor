@@ -3,9 +3,12 @@
 //! `kernel/tests/contract_doc.rs` compares the file in the repository with
 //! this output byte for byte, and writes it when `HR_CONTRACT_DOC_WRITE` is set.
 
+use std::borrow::Cow;
+use std::fmt::Write as _;
+
 use super::config::Ring;
 use super::event::ConfigEventKind;
-use super::field::{ALIASES, FIELDS, FieldPath, FieldSpec, Source, aliases_covering};
+use super::field::{ALIASES, FIELDS, FieldPath, FieldSpec, aliases_covering};
 use super::manage::{
     BASE_SELF_RIGHTS, MAX_HIDDEN_PATHS, MAX_LIST_ROWS, MAX_PERMS_ROWS, MAX_RIGHTS_PER_ROW,
     MAX_SHORT_LEN,
@@ -14,34 +17,37 @@ use super::perm::{Level, Verb};
 use super::state::STATE_FIELDS;
 use super::tg::{COMMANDS, ErrorCode, Exposure};
 
-fn cell(text: &str) -> String {
-    text.replace('|', "\\|")
-}
-
-fn default_cell(spec: &FieldSpec) -> String {
-    if spec.default_note.is_empty() {
-        format!("`{}`", cell(spec.default))
+fn cell(text: &str) -> Cow<'_, str> {
+    if text.contains('|') {
+        Cow::Owned(text.replace('|', "\\|"))
     } else {
-        format!("`{}`（{}）", cell(spec.default), cell(spec.default_note))
+        Cow::Borrowed(text)
     }
 }
 
-fn verbs_cell(spec: &FieldSpec) -> String {
-    let mut verbs = vec!["read"];
+fn write_default_cell(out: &mut String, spec: &FieldSpec) {
+    if spec.default_note.is_empty() {
+        let _ = write!(out, "`{}`", cell(spec.default));
+    } else {
+        let _ = write!(out, "`{}`（{}）", cell(spec.default), cell(spec.default_note));
+    }
+}
+
+fn write_verbs_cell(out: &mut String, spec: &FieldSpec) {
+    out.push_str("read");
     if spec.verbs.write {
-        verbs.push("write");
+        out.push_str(", write");
     }
     let path = FieldPath::parse(spec.path).expect("registry path is canonical");
-    let aliases: Vec<&str> = aliases_covering(&path).map(|alias| alias.name).collect();
-    if aliases.is_empty() {
-        verbs.join(", ")
-    } else {
-        format!("{}；别名 {}", verbs.join(", "), aliases.join("、"))
+    let mut aliases = aliases_covering(&path);
+    if let Some(first) = aliases.next() {
+        out.push_str("；别名 ");
+        out.push_str(first.name);
+        for alias in aliases {
+            out.push('、');
+            out.push_str(alias.name);
+        }
     }
-}
-
-fn source_cell(source: &Source) -> String {
-    cell(&source.to_string())
 }
 
 const EVENT_MEANING: &[(ConfigEventKind, &str)] = &[
@@ -133,12 +139,13 @@ fn ring_name(ring: Ring) -> &'static str {
     }
 }
 
-fn base_rights() -> String {
-    BASE_SELF_RIGHTS
-        .iter()
-        .map(|verb| format!("`{}`", verb.as_str()))
-        .collect::<Vec<_>>()
-        .join("、")
+fn write_base_rights(out: &mut String) {
+    for (index, verb) in BASE_SELF_RIGHTS.iter().enumerate() {
+        if index > 0 {
+            out.push('、');
+        }
+        let _ = write!(out, "`{}`", verb.as_str());
+    }
 }
 
 /// The permission model and the `tg` grammar, sections 7 and 8.
@@ -155,13 +162,14 @@ fn render_permissions_and_tg(out: &mut String) {
          |---|---|---|---|\n",
     );
     for (level, meaning, issuer) in LEVEL_MEANING {
-        out.push_str(&format!(
-            "| `{}` | `{}right` | {} | {} |\n",
+        let _ = writeln!(
+            out,
+            "| `{}` | `{}right` | {} | {} |",
             level.as_str(),
             level.mark(),
             cell(meaning),
             cell(issuer),
-        ));
+        );
     }
     out.push_str(
         "\n\
@@ -174,13 +182,14 @@ fn render_permissions_and_tg(out: &mut String) {
          |---|---|---|---|\n",
     );
     for (verb, meaning) in VERB_MEANING {
-        out.push_str(&format!(
-            "| `{}` | {} | {} | {} |\n",
+        let _ = writeln!(
+            out,
+            "| `{}` | {} | {} | {} |",
             verb.as_str(),
             verb_kind(*verb),
             if verb.takes_path() { "可选" } else { "无" },
             cell(meaning),
-        ));
+        );
     }
     out.push_str(
         "\n\
@@ -213,7 +222,7 @@ fn render_permissions_and_tg(out: &mut String) {
          |---|---|\n",
     );
     for (syntax, meaning) in COMMANDS {
-        out.push_str(&format!("| `{}` | {} |\n", cell(syntax), cell(meaning)));
+        let _ = writeln!(out, "| `{}` | {} |", cell(syntax), cell(meaning));
     }
     out.push_str(
         "\n\
@@ -223,7 +232,7 @@ fn render_permissions_and_tg(out: &mut String) {
          `self` 还要 commit 权。新实例沿用锚点 Trigger 的 limits。\n\
          - 新实例默认 Ring 2，只有对自身的基础运行权：",
     );
-    out.push_str(&base_rights());
+    write_base_rights(out);
     out.push_str(
         "。创建者得到它对锚点（或被复制者）持有的 use 权，运行能力动词除外，不得到管理权；\
          这些镜像由宿主签发，但上游是它在锚点上的那项授权，不超过它，也随它失效。\
@@ -248,17 +257,22 @@ fn render_permissions_and_tg(out: &mut String) {
     for ring in [Ring::System, Ring::Supervisor, Ring::Reactor] {
         let default = Exposure::for_ring(ring);
         let complete = Exposure::complete(ring);
-        let opened = if complete.is_complete() {
-            format!("`{}`", complete.grammar())
+        if complete.is_complete() {
+            let _ = writeln!(
+                out,
+                "| {} | `{}` | `{}` |",
+                ring_name(ring),
+                default.grammar(),
+                complete.grammar(),
+            );
         } else {
-            "不开放".to_string()
-        };
-        out.push_str(&format!(
-            "| {} | `{}` | {} |\n",
-            ring_name(ring),
-            default.grammar(),
-            opened,
-        ));
+            let _ = writeln!(
+                out,
+                "| {} | `{}` | 不开放 |",
+                ring_name(ring),
+                default.grammar(),
+            );
+        }
     }
     out.push_str(
         "\n\
@@ -272,9 +286,10 @@ fn render_permissions_and_tg(out: &mut String) {
          |---|---|\n",
     );
     for (code, meaning) in ERROR_MEANING {
-        out.push_str(&format!("| `{}` | {} |\n", code.as_str(), cell(meaning)));
+        let _ = writeln!(out, "| `{}` | {} |", code.as_str(), cell(meaning));
     }
-    out.push_str(&format!(
+    let _ = write!(
+        out,
         "\n\
          ### 8.4 回执与效果\n\
          \n\
@@ -285,12 +300,12 @@ fn render_permissions_and_tg(out: &mut String) {
          不给总数；运行状态整块可见需要对该目标有任意 read 授权。\n\
          - 归约器不碰内核，只给出待执行的效果：撤哪些权限位、注册哪个子 Trigger、暂停、恢复、退役、续订、重新准入、\
          产生哪个新代际。\n",
-    ));
+    );
 }
 
 /// The whole document.
 pub fn render() -> String {
-    let mut out = String::new();
+    let mut out = String::with_capacity(24 * 1024);
     out.push_str(
         "# Trigger 契约字段表\n\
          \n\
@@ -303,27 +318,32 @@ pub fn render() -> String {
          ## 1. 字段表\n\
          \n",
     );
-    out.push_str(&format!(
+    let _ = write!(
+        out,
         "共 {} 个叶子字段。路径里的 `[*]` 表示数组的任意下标。\n\n",
         FIELDS.len()
-    ));
+    );
     out.push_str(
         "| 路径 | 类型 | 默认值 | 变更类别 | 预算影响 | 权限动词 | 说明 | 校验规则 | 来源 |\n\
          |---|---|---|---|---|---|---|---|---|\n",
     );
     for spec in FIELDS {
-        out.push_str(&format!(
-            "| `{}` | {} | {} | {} | {} | {} | {} | {} | {} |\n",
+        let _ = write!(
+            out,
+            "| `{}` | {} | ",
             spec.path,
             cell(&spec.ty.label()),
-            default_cell(spec),
-            spec.change,
-            spec.budget,
-            verbs_cell(spec),
+        );
+        write_default_cell(&mut out, spec);
+        let _ = write!(out, " | {} | {} | ", spec.change, spec.budget);
+        write_verbs_cell(&mut out, spec);
+        let _ = writeln!(
+            out,
+            " | {} | {} | {} |",
             cell(spec.doc),
             cell(spec.rule),
-            source_cell(&spec.source),
-        ));
+            spec.source,
+        );
     }
 
     out.push_str(
@@ -357,7 +377,7 @@ pub fn render() -> String {
          |---|---|---|\n",
     );
     for alias in ALIASES {
-        out.push_str(&format!("| `{}` | `{}` | write |\n", alias.name, alias.prefix));
+        let _ = writeln!(out, "| `{}` | `{}` | write |", alias.name, alias.prefix);
     }
 
     out.push_str(
@@ -384,7 +404,7 @@ pub fn render() -> String {
          |---|---|---|\n",
     );
     for (name, ty, meaning) in STATE_FIELDS {
-        out.push_str(&format!("| `{}` | {} | {} |\n", name, cell(ty), cell(meaning)));
+        let _ = writeln!(out, "| `{}` | {} | {} |", name, cell(ty), cell(meaning));
     }
 
     out.push_str(
@@ -396,7 +416,7 @@ pub fn render() -> String {
          |---|---|\n",
     );
     for (kind, meaning) in EVENT_MEANING {
-        out.push_str(&format!("| `{}` | {} |\n", kind.as_str(), cell(meaning)));
+        let _ = writeln!(out, "| `{}` | {} |", kind.as_str(), cell(meaning));
     }
     render_permissions_and_tg(&mut out);
     out

@@ -4,7 +4,7 @@
 use serde::{Deserialize, Serialize};
 use std::{
     cmp::Reverse,
-    collections::{BinaryHeap, HashMap, HashSet, hash_map::Entry},
+    collections::{BinaryHeap, HashMap, hash_map::Entry},
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -155,7 +155,7 @@ impl Graph<'_> {
 /// `now_us` comes from the host; nothing here reads a clock.
 pub fn plan_expiry(nodes: &[NodeMeta], policy: &ExpiryPolicy, now_us: u64) -> ExpiryPlan {
     // A duplicate id makes the slice ambiguous; the first entry wins.
-    let mut index: HashMap<u64, usize> = HashMap::new();
+    let mut index: HashMap<u64, usize> = HashMap::with_capacity(nodes.len());
     let mut unique: Vec<&NodeMeta> = Vec::with_capacity(nodes.len());
     for node in nodes {
         if let Entry::Vacant(slot) = index.entry(node.id) {
@@ -165,43 +165,53 @@ pub fn plan_expiry(nodes: &[NodeMeta], policy: &ExpiryPolicy, now_us: u64) -> Ex
     }
     let count = unique.len();
     let mut parent = vec![None; count];
-    let mut children: Vec<Vec<usize>> = vec![Vec::new(); count];
+    let mut live_children = vec![0usize; count];
     for (i, node) in unique.iter().enumerate() {
         if let Some(&p) = node.parent.and_then(|id| index.get(&id)) {
             parent[i] = Some(p);
-            children[p].push(i);
+            live_children[p] += 1;
         }
     }
 
     // A node is rooted when its parent chain ends at a node without a parent.
     // Everything else is in a cycle, below one, or its own parent.
-    let mut rooted = vec![false; count];
-    let mut queue: Vec<usize> = (0..count).filter(|&i| parent[i].is_none()).collect();
-    for &i in &queue {
-        rooted[i] = true;
-    }
-    let mut head = 0;
-    while head < queue.len() {
-        let i = queue[head];
-        head += 1;
-        for &child in &children[i] {
-            if !rooted[child] {
-                rooted[child] = true;
-                queue.push(child);
+    // State: 0 = unvisited, 1 = visiting, 2 = rooted, 3 = malformed.
+    let mut state = vec![0u8; count];
+    let mut path = Vec::new();
+    for i in 0..count {
+        if state[i] != 0 {
+            continue;
+        }
+        path.clear();
+        let mut cursor = Some(i);
+        let resolved = loop {
+            let Some(current) = cursor else {
+                break 2u8;
+            };
+            match state[current] {
+                0 => {
+                    state[current] = 1;
+                    path.push(current);
+                    cursor = parent[current];
+                }
+                1 | 3 => break 3u8,
+                other => break other,
             }
+        };
+        for &node in &path {
+            state[node] = resolved;
         }
     }
 
-    let mut protected: Vec<bool> = rooted.iter().map(|ok| !ok).collect();
+    let mut protected: Vec<bool> = state.iter().map(|&s| s != 2).collect();
     if policy.keep_pinned {
         for (i, node) in unique.iter().enumerate() {
             if !node.pinned {
                 continue;
             }
-            let mut seen = HashSet::new();
             let mut cursor = Some(i);
             while let Some(current) = cursor {
-                if !seen.insert(current) {
+                if protected[current] {
                     break;
                 }
                 protected[current] = true;
@@ -210,18 +220,19 @@ pub fn plan_expiry(nodes: &[NodeMeta], policy: &ExpiryPolicy, now_us: u64) -> Ex
         }
     }
 
+    let total = unique
+        .iter()
+        .fold(0u64, |acc, node| acc.saturating_add(node.bytes));
     let mut graph = Graph {
-        nodes: unique.clone(),
+        nodes: unique,
         index,
         parent,
         protected,
         evicted: vec![false; count],
-        live_children: children.iter().map(Vec::len).collect(),
+        live_children,
         aside: vec![false; count],
     };
-    let mut total = unique
-        .iter()
-        .fold(0u64, |acc, node| acc.saturating_add(node.bytes));
+    let mut total = total;
     let mut evict = Vec::new();
 
     if let Some(max_age_us) = policy.max_age_us {
@@ -254,17 +265,19 @@ pub fn plan_expiry(nodes: &[NodeMeta], policy: &ExpiryPolicy, now_us: u64) -> Ex
         );
     }
 
-    let mut pinned_retained: Vec<u64> = unique
+    let mut pinned_retained: Vec<u64> = graph
+        .nodes
         .iter()
         .enumerate()
         .filter(|(i, node)| node.pinned && !graph.evicted[*i])
         .map(|(_, node)| node.id)
         .collect();
     pinned_retained.sort_unstable();
-    let mut malformed: Vec<u64> = unique
+    let mut malformed: Vec<u64> = graph
+        .nodes
         .iter()
         .enumerate()
-        .filter(|(i, _)| !rooted[*i])
+        .filter(|(i, _)| state[*i] != 2)
         .map(|(_, node)| node.id)
         .collect();
     malformed.sort_unstable();
