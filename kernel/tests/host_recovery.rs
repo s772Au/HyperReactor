@@ -1250,3 +1250,52 @@ fn legacy_v1_checkpoint_without_device_records_restores_and_records_new_receipts
     drop(host);
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[cfg(all(unix, feature = "sqlite"))]
+#[test]
+fn readonly_inspection_keeps_literal_unix_archive_names() {
+    use hyperreactor_kernel::host::recovery::inspect_recovery_checkpoint;
+
+    let dir = temp_dir("archive-name");
+    // A backslash is a filename byte on Unix. The URI delimiters in the
+    // same name also need to reach SQLite as data.
+    let archive = dir.join(r"session\part #1?100%.sqlite");
+    let mut config = durable_config(&dir);
+    config.device.url = "about:blank".to_owned();
+    config.archive.path = Some(archive.to_str().unwrap().to_owned());
+    let mut host = open_durable_host(config.clone()).unwrap();
+    host.checkpoint_now().unwrap();
+    drop(host);
+    assert!(archive.is_file());
+    // Point the real CLI at the same file with a path relative to its
+    // working directory, without changing the test process's directory.
+    let mut relative = config.clone();
+    relative.archive.path = Some(archive.file_name().unwrap().to_str().unwrap().to_owned());
+    std::fs::write(dir.join("host.json"), serde_json::to_vec(&relative).unwrap()).unwrap();
+    let snapshot = || {
+        std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|entry| {
+                let entry = entry.unwrap();
+                (entry.file_name(), std::fs::read(entry.path()).unwrap())
+            })
+            .collect::<std::collections::BTreeMap<_, _>>()
+    };
+    let before = snapshot();
+    let check = inspect_recovery_checkpoint(&config, &[]);
+    let cli = std::process::Command::new(env!("CARGO_BIN_EXE_hr-host"))
+        .current_dir(&dir)
+        .args(["--config", "host.json", "--recovery-check"])
+        .output()
+        .unwrap();
+    let after = snapshot();
+    std::fs::remove_dir_all(dir).unwrap();
+    assert!(check.unwrap().unwrap().report.recovered);
+    assert!(cli.status.success(), "{}", String::from_utf8_lossy(&cli.stderr));
+    let output = std::str::from_utf8(&cli.stdout).unwrap();
+    let receipt: Value = serde_json::from_str(output.strip_prefix("hr-host: recovery ").unwrap()).unwrap();
+    assert_eq!(receipt["read_only"], true);
+    assert_eq!(receipt["report"]["recovered"], true);
+    assert_eq!(receipt["resumed"], 0);
+    assert!(after == before, "inspection must not write files or create sidecars");
+}

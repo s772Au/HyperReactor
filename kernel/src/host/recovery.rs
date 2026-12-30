@@ -1131,13 +1131,27 @@ fn inspect_archive_readonly(configured: Option<&str>, cp: &CheckpointPayload) ->
     // no sidecar creation, no locks and no writes. It reads the quiescent main
     // archive file only; a live/uncheckpointed WAL may therefore fail closed as
     // stale evidence instead of being touched by this diagnostic command.
+    // Only Windows treats backslashes as separators. Preserve a literal
+    // Unix backslash so the URI encoder below passes it through as %5C.
+    #[cfg(windows)]
     let raw_path = path.replace('\\', "/");
+    #[cfg(not(windows))]
+    let raw_path = path;
     let mut encoded = String::new();
     for byte in raw_path.bytes() {
         if byte.is_ascii_alphanumeric() || matches!(byte, b'/' | b':' | b'.' | b'_' | b'-' | b'~') { encoded.push(byte as char); }
         else { encoded.push_str(&format!("%{byte:02X}")); }
     }
-    let uri = if raw_path.starts_with('/') { format!("file://{encoded}?mode=ro&immutable=1") } else { format!("file:///{encoded}?mode=ro&immutable=1") };
+    let prefix = if raw_path.starts_with('/') {
+        "file://"
+    } else if cfg!(windows) {
+        "file:///"
+    } else {
+        // A third slash would root a relative archive at / instead of
+        // opening the file the writer used in the working directory.
+        "file:"
+    };
+    let uri = format!("{prefix}{encoded}?mode=ro&immutable=1");
     let db = rusqlite::Connection::open_with_flags(&uri, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_URI)
         .map_err(|e| format!("checkpoint archive mismatch: archive cannot be opened immutably: {e}"))?;
     db.busy_timeout(Duration::from_secs(1)).map_err(|e| format!("checkpoint archive mismatch: read-only archive busy timeout failed: {e}"))?;
