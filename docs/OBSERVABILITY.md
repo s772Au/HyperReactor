@@ -12,8 +12,7 @@
 | `kernel/src/obs/projection.rs` | 汇聚投影与汇总指标 |
 | `kernel/src/obs/sink.rs` | JSONL 落盘（后台线程、按大小轮转）与总线泵 |
 | `kernel/src/obs/panel.rs` | 只绑定回环的最小 HTTP/1.1 面板服务 |
-| `browser/panel.html`、`browser/dashboard.mjs` | 面板页面与纯函数投影、指标、渲染 |
-| `browser/open-panel.mjs` | 打开本机面板地址（不起服务、不启动自动化浏览器） |
+| `browser/panel.html` | 面板页面与内联脚本 `hrt-core`（纯函数投影、指标、渲染；由 `browser/panel.test.mjs` 测试） |
 
 ## 1. 事件模式
 
@@ -245,7 +244,7 @@ pub struct ObsEvent {
 - 面板只绑定回环，但**原始事件 `data` 可能含模型输出与页面文本**：默认响应只发送投影读取的结构化字段（`EVENT_DATA_FIELDS` 白名单，含 `actor`/`from` 等操作者字段，配置变更只留 `path`），`/summary` 默认去掉配置变更的 `before`/`after`；只有请求带 `raw=1` 才发送完整 `data` 与前后值。生产者契约要求 `data` 不放密钥。
 - **默认视图不显示配置变更的前后值**：审计 D15 要求的“配置变更前后”通过面板的「显示原始数据」开关（即 `raw=1`）查看；默认视图仍显示谁改的（操作者）与授权来源。
 
-面板前端每秒同时请求 `/summary` 与 `/events?since=<游标>`，把增量事件折进客户端投影后渲染 Trigger 表、轮次时间线、效果（含所属分支）、帧统计（含丢帧原因）、授权、配置变更、准入、程序队列、取消原因、紧急停止与时延分位。事件缓冲发生回卷（`dropped > 0`、投影有缺口或宿主序号领先）时改用宿主汇总渲染并提示。页面默认不显示原始事件与配置前后值；勾选「显示原始数据」后改为请求 `raw=1` 并重建客户端视图。页面不含任何外网资源，`browser/dashboard.mjs` 的核心文本与页面内联脚本逐字节一致（由测试保证）。
+面板前端每秒同时请求 `/summary` 与 `/events?since=<游标>`，把增量事件折进客户端投影后渲染 Trigger 表、轮次时间线、效果（含所属分支）、帧统计（含丢帧原因）、授权、配置变更、准入、程序队列、取消原因、紧急停止与时延分位。事件缓冲发生回卷（`dropped > 0`、投影有缺口或宿主序号领先）时改用宿主汇总渲染并提示。页面默认不显示原始事件与配置前后值；勾选「显示原始数据」后改为请求 `raw=1` 并重建客户端视图。页面不含任何外网资源，投影与渲染逻辑内联在 `browser/panel.html` 的 `<script id="hrt-core">` 中，由 `browser/panel.test.mjs` 直接加载校验。
 
 ## 8. 紧急停止语义
 

@@ -5,9 +5,8 @@
 //! programs, cancellations, emergency stops and the summary metrics.
 //!
 //! Definitions, field names and metric formulas are specified in
-//! `docs/OBSERVABILITY.md`; `browser/dashboard.mjs` mirrors them for the
-//! panel page, so both implementations are checked against the same
-//! hand-computed fixture.
+//! `docs/OBSERVABILITY.md`; the inline `hrt-core` script in
+//! `browser/panel.html` mirrors them for the panel page.
 
 use super::event::{EventKind, ObsEvent, TriggerRef};
 use serde::Serialize;

@@ -31,7 +31,7 @@
 | `kernel/src/testing.rs` | 测试设施：模拟时钟、脚本化模型、记录型设备、合成帧源 | 各任务按需扩充，冲突由集成任务裁决 |
 | `kernel/src/bin/hr-host.rs` | 宿主进程入口 | T07 |
 | `browser/adapter.mjs` | 浏览器设备适配器（Playwright） | T-A1 |
-| `browser/panel.html`、`dashboard.mjs`、`open-panel.mjs` | 观测面板 | T07 |
+| `browser/panel.html` | 观测面板（内联脚本 `hrt-core` 与 `browser/panel.test.mjs` 同源测试） | T07 |
 
 既有原语模块（`tools`、`programs`、`entries`、`signals`、`frames`、`roi`、`admission`、`prompt`、`history`、`timing`、`input`、`inference`、`executor`、`managed`、`native`、`isolation`、`vision`、`tracking`、`targets`）保留并复用。`kernel/src/browser/` 下的 `media.rs`、`visual.rs`、`worker.rs`、`tests.rs` 随旧宿主一起迁移或删除。
 
