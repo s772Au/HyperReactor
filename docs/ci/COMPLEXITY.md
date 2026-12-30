@@ -33,8 +33,27 @@ Both lints were verified on Rust/Cargo 1.99.0 (clippy 0.1.99) before the gate
 was written: the probe exited 0 and emitted 563 `too_many_lines` and 442
 `cognitive_complexity` diagnostics across all targets (1005 total). Real
 diagnostic messages confirmed the defaults: `(101/100)` and `(40/25)`. The gate
-passes exactly these flags after `--`; it does not override thresholds in
-`clippy.toml`, and it never adds `#[allow(...)]` to source.
+passes exactly these flags after `--` and pins the thresholds with a generated
+temporary `clippy.toml`:
+
+```toml
+too-many-lines-threshold = 100
+cognitive-complexity-threshold = 25
+```
+
+Clippy searches `CLIPPY_CONF_DIR` before `CARGO_MANIFEST_DIR` and the current
+directory. Every cargo invocation from the gate therefore runs with
+`CLIPPY_CONF_DIR` pointing at a private temporary directory containing that
+file (removed after cargo exits, including on failure). A repository-root or
+`kernel/clippy.toml`, an inherited `CLIPPY_CONF_DIR`, or a parent-directory
+`clippy.toml` cannot change the measured thresholds. Real clippy 0.1.99 probes
+confirmed both keys (for example a `(26/10)` diagnostic with threshold 10),
+that `CLIPPY_CONF_DIR` takes priority over a `clippy.toml` in the current
+directory, and that switching the directory re-lints warm caches. JSON reports
+and `--list` record the config source, env var, filename, keys, thresholds and
+the SHA-256 of the generated file. The gate never edits a repository
+`clippy.toml`, never overrides thresholds for other Clippy runs, and never adds
+`#[allow(...)]` to source.
 
 `clippy::too_many_arguments` and `clippy::type_complexity` are default
 `clippy::all` lints (33 and 33 diagnostics in the same probe). They are already
@@ -85,11 +104,29 @@ covered by the existing Clippy ratchet and are not duplicated in this baseline.
   never update the baseline. The zero guard exists because a silent lint
   invocation must not look like clean code; at least one positive in-scope
   count is required to pass or update.
+* **Per-lint zero guard.** The baseline's per-lint totals are derived from its
+  counts. If a lint has positive baseline debt but the current run emits zero
+  in-scope diagnostics for that lint, the gate exits 2 even when the other
+  measured lint produced positive diagnostics. This prevents a disabled,
+  renamed, suppressed or silently ineffective lint from being masked by the
+  other lint's non-zero total. A lint whose baseline total is already zero may
+  legitimately stay at zero; accepting a new zero for a previously positive
+  lint requires an explicit, reviewed `--update-baseline` (which records zero
+  for that lint while still requiring total > 0).
 * **Baseline manifest checks.** The loader rejects wrong schema, total/count
   mismatch, duplicate keys, non-integer or negative counts, non-positive total,
   keys outside `kernel/src/**`, unmeasured lints, unnormalised paths, and any
   present `scope`/`lints`/`thresholds` that disagree with this gate. Generated
   baselines record toolchain, `measured_sha`, scope, lints and thresholds.
+* **Update safety.** `--update-baseline` only rewrites the canonical
+  `scripts/ci/complexity-baseline.json`; the CLI rejects combining it with
+  `--baseline`, and the library API refuses any other path. If the default
+  baseline already exists it is validated with the full loader before cargo
+  runs or anything is written: corrupt JSON, wrong schema, bad counts or a
+  total/sum mismatch exit 2 and leave the old bytes untouched. The new baseline
+  is still written atomically (failure before replacement leaves the old file
+  in place and cleans temporary siblings) and is checked by the same loader, so
+  a subsequent normal gate run passes only when the recorded counts agree.
 
 ## 4. Commands and exit codes
 
@@ -110,11 +147,18 @@ The actual Clippy invocation is:
 cargo clippy --locked --all-features --all-targets --manifest-path kernel/Cargo.toml --message-format=json -- -W clippy::too_many_lines -W clippy::cognitive_complexity
 ```
 
+Before cargo starts, the gate creates a private temporary directory containing
+the generated `clippy.toml` above and runs cargo with `CLIPPY_CONF_DIR` pointing
+at it; the rest of the environment (including `CARGO_TARGET_DIR`) is inherited.
+`--baseline PATH` overrides the baseline for read-only checks only. It is
+rejected together with `--update-baseline` at the CLI (exit 2), and the library
+API likewise refuses to update any path except the canonical default.
+
 | Exit | Meaning |
 | --- | --- |
 | `0` | PASS: every key equals or is below the baseline (decreases are allowed), or `--update-baseline` wrote a valid baseline, or `--list` printed configuration |
 | `1` | At least one `(file, lint)` count is above the baseline; all increases are printed with `baseline -> current (+delta)` |
-| `2` | Tool/precondition/manifest/measurement error: missing cargo or rustc, cargo non-zero exit, invalid/duplicate JSON, unknown lint, zero in-scope diagnostics, missing/invalid baseline, write failure |
+| `2` | Tool/precondition/manifest/measurement error: missing cargo or rustc, cargo non-zero exit, invalid/duplicate JSON, unknown lint, zero in-scope diagnostics, per-lint zero diagnostics when the baseline records debt, missing/invalid baseline (including an invalid existing baseline before update), noncanonical update path, controlled Clippy config setup failure, write failure |
 
 `--capture` saves raw Clippy JSON for triage and `--json` saves the structured
 report; both are review artifacts under `artifacts/` and must not be committed.
@@ -140,6 +184,9 @@ Policy:
    changes are understood and accepted. Review every added, removed or changed
    key; record why in the PR/commit and mention the measured SHA and toolchain.
    A refresh is a separate, reviewable commit, not a side effect of an unrelated change.
+   It only touches the canonical baseline (never combine with `--baseline`),
+   validates an existing baseline first, and is the only way to record a
+   previously positive lint going to zero; explain that in the review.
 3. **Do not hand-edit totals.** The loader enforces `total == sum(counts)` and
    scope/lint consistency. A decrease may be recorded in a reviewed refresh, but
    the gate never auto-refreshes.
@@ -148,6 +195,9 @@ Policy:
    baseline is valid on Linux; measure each platform separately before wiring it.
 5. **Do not add allow attributes, lower thresholds, or narrow scope to make the
    gate pass.** Those need a documented policy decision, not a baseline edit.
+   The controlled `CLIPPY_CONF_DIR` config pins the thresholds even if a
+   repository `clippy.toml` is added later, so lowering thresholds there cannot
+   silence this ratchet; policy still discourages it for other Clippy runs.
 
 ## 6. Relation to the fmt/Clippy gates and why wiring is pending
 
@@ -181,19 +231,35 @@ changed by this work, so rollback cannot alter current CI behavior.
 
 ## 7. Verification and evidence
 
-* Independent unit tests: `scripts/ci/tests/test_complexity_gate.py` has 17
-  stdlib tests covering lint/scope filtering, span attribution, strict JSON,
-  unknown lint detection, baseline canonicalisation/validation, per-key ratchet
-  (equal PASS, any key increase FAIL, lower total cannot hide a new key),
-  decreases passing, cargo failure, zero diagnostics, invalid JSON, update
-  policy and CLI exit codes; all use fake cargo/rustc and never compile Rust.
+* Independent unit tests: `scripts/ci/tests/test_complexity_gate.py` has 27
+  stdlib tests (10 added by the hardening pass) covering lint/scope filtering,
+  span attribution, strict JSON, unknown lint detection, baseline
+  canonicalisation/validation, per-key ratchet (equal PASS, any key increase
+  FAIL, lower total cannot hide a new key), partial decreases passing, cargo
+  failure, zero diagnostics, invalid JSON, update policy and CLI exit codes.
+  Hardening regressions cover the controlled `clippy.toml` content/digest/env
+  override (including repo and inherited drift configs and temp cleanup), the
+  per-lint zero guard (both directions), zero-debt baseline acceptance and
+  explicit refresh to zero, corrupt existing-baseline refusal before cargo,
+  noncanonical update refusal, CLI `--update-baseline` + `--baseline` rejection,
+  read-only custom baseline compatibility, and atomic write failure preserving
+  the old baseline and cleaning temporary files. All use fake cargo/rustc and
+  never compile Rust.
 * Full suite: `PYTHONDONTWRITEBYTECODE=1 python -m unittest discover -s scripts/ci/tests -p 'test_*.py' -v`
-  -> 66 tests passed (49 pre-existing + 17 new) in about 70 s.
+  -> 76 tests passed (49 pre-existing + 27 complexity tests) in about 113 s on this shared machine.
 * Real Clippy on the shared target directory: probe exit 0 (64 s first run,
   about 106 s after a flags change, 1.6 s warm replay of all 1005 diagnostics);
   `--update-baseline` exit 0 in 4.1 s warm, writing 307 warnings / 76 keys with
   the measured SHA `de5b527`; the following gate run exit 0 in 1.2 s warm
   (`PASS - 307 warnings across 76 keys`).
+* Hardening run on worktree base `581bd074bef32edb48d1f0bfa76f0519783ad12e` (latest
+  `origin/main`, whose `kernel/src` matches the baseline commit): real gate exit
+  0, 307 warnings / 76 keys (264 `too_many_lines` / 59 keys, 43
+  `cognitive_complexity` / 17 keys), toolchain matches the recorded 1.99.0
+  baseline, report records the controlled `clippy.toml` digest
+  (`fada642e3ea6...`) and thresholds 100/25. The first run took 77.5 s on the
+  shared target; a warm contention-free timing was not re-established because
+  other agents were building in the same target.
 * An unknown-lint probe confirmed the fail-closed trigger: adding
   `-W clippy::definitely_not_a_real_lint` made cargo emit 218 `E0602` warnings
   with exit 0 and no stderr clue; the gate detects those JSON diagnostics.
