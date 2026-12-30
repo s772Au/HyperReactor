@@ -22,7 +22,7 @@ concurrency:
 jobs:
   windows-release:
     name: release (windows, complete)
-    runs-on: windows-latest
+    runs-on: windows-2025
     timeout-minutes: 120
     env:
       PYTHONUTF8: '1'
@@ -59,8 +59,8 @@ jobs:
 
   linux-core:
     name: release (linux, hosted fast + integration)
-    # Requires PR #248 before being enabled.
-    runs-on: ubuntu-latest
+    # Requires PR #248 before being enabled. Pin the x64 hosted image.
+    runs-on: ubuntu-24.04
     timeout-minutes: 90
     env:
       PYTHONUTF8: '1'
@@ -74,6 +74,10 @@ jobs:
           persist-credentials: false
       - name: Verify checked-out commit is the exact release candidate
         run: python -c "import os,subprocess; got=subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip(); want=os.environ['RELEASE_REF']; assert got==want, (got,want); print('release commit',got)"
+      - name: Install Linux build prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential pkg-config libssl-dev procps
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24

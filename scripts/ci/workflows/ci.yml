@@ -30,9 +30,14 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # Logical Windows/Linux x64 matrix: two explicit jobs preserve stable check
+  # names and run in parallel. Both execute the shared gates.json layers; the
+  # Linux-specific checks already adopted from PR #248 live in fast-linux /
+  # integration-linux. Do not apply #248's linux-ci-draft.patch on top of this
+  # replacement -- it targets the old single `core` job.
   windows:
     name: windows (fast + integration)
-    runs-on: windows-latest
+    runs-on: windows-2025
     timeout-minutes: 45
     env:
       PYTHONUTF8: '1'
@@ -67,9 +72,10 @@ jobs:
 
   linux:
     name: linux (fast + integration)
-    # Requires PR #248's Linux portability fixes to be merged first.
-    runs-on: ubuntu-latest
-    timeout-minutes: 50
+    # Requires PR #248's Linux portability fixes to be merged first. Pin the
+    # x64 image instead of letting ubuntu-latest drift between LTS releases.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
     env:
       PYTHONUTF8: '1'
       PYTHONDONTWRITEBYTECODE: '1'
@@ -78,19 +84,32 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+      - name: Install Linux build prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential pkg-config libssl-dev procps
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
           package-manager-cache: false
       - name: Install locked JavaScript dependencies
         run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Report Linux toolchain and prerequisites
+        run: |
+          rustc -vV
+          cargo -V
+          node -v
+          npm -v
+          python --version
+          pgrep --version
+          test -r /proc/self/status
       - name: Fast PR gate (Linux)
         run: python scripts/ci/run_gate.py --layer fast-linux --output-dir artifacts/ci
       - name: Full integration gate (Linux)
         run: python scripts/ci/run_gate.py --layer integration-linux --output-dir artifacts/ci
-      # A hosted runner has no real Chromium fixture here. Missing browser
-      # checks are not silently treated as passed: they live in extended.yml
-      # and release.yml and are labelled NOT TESTED when no runner provides one.
+      # The required PR layers stay browser-free. Real Chromium checks live in
+      # extended.yml and release.yml; a runner's browser presence is probed and
+      # never silently assumed (runner images can change).
       - name: Publish gate evidence
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
