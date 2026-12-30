@@ -17,6 +17,7 @@ use hyperreactor_kernel::media::encode::{
     BoxesLayout, EncodeParams, Encoding, SlitAxis, encode, synthetic,
 };
 use hyperreactor_kernel::media::frame::InteractionEvent;
+use std::ffi::OsString;
 use std::io::Write;
 use std::path::Path;
 use std::time::Instant;
@@ -102,10 +103,10 @@ fn event_kind(event: &InteractionEvent) -> &'static str {
 }
 
 fn dump(format: Encoding, out_dir: &Path, kind: &str, variant: Option<&str>) -> std::io::Result<()> {
-    std::fs::create_dir_all(out_dir)?;
+    let params = params(format, variant);
     let scene = scene(kind, WIDTH, HEIGHT, default_frames(format));
     let views = scene.views();
-    let request = scene.request(&views, format, params(format, variant));
+    let request = scene.request(&views, format, params);
     let image = match encode(&request) {
         Ok(image) => image,
         Err(error) => {
@@ -113,6 +114,7 @@ fn dump(format: Encoding, out_dir: &Path, kind: &str, variant: Option<&str>) -> 
             std::process::exit(1);
         }
     };
+    std::fs::create_dir_all(out_dir)?;
     for (k, frame) in scene.frames.iter().enumerate() {
         write_ppm(&out_dir.join(format!("in_{k:02}.ppm")), WIDTH, HEIGHT, frame)?;
     }
@@ -243,58 +245,107 @@ fn check_alpha() -> bool {
     ok
 }
 
+enum Command<'a> {
+    CheckAlpha,
+    Bench { iterations: usize, kind: Option<&'a str> },
+    Dump { format: Encoding, out_dir: &'a Path, kind: &'a str, variant: Option<&'a str> },
+}
+
+fn parse_args(args: &[OsString]) -> Result<Command<'_>, String> {
+    // The directory is a native path. Only the other arguments are text.
+    fn text(arg: &OsString) -> Result<&str, &'static str> {
+        arg.to_str().ok_or("expected a UTF-8 command or option")
+    }
+
+    match args {
+        [cmd] if cmd == "check-alpha" => Ok(Command::CheckAlpha),
+        [cmd, rest @ ..] if cmd == "bench" && rest.len() <= 2 => {
+            let iterations = match rest.first() {
+                None => 20,
+                Some(n) => text(n)?
+                    .parse::<usize>()
+                    .ok()
+                    .filter(|&n| n > 0)
+                    .ok_or("iterations must be a positive integer")?,
+            };
+            Ok(Command::Bench { iterations, kind: rest.get(1).map(text).transpose()? })
+        }
+        [name, dir, rest @ ..] if rest.len() <= 2 => {
+            let format = Encoding::parse(text(name)?).map_err(|error| error.to_string())?;
+            if dir.is_empty() {
+                return Err("empty output directory (use . for the current directory)".to_owned());
+            }
+            let kind = rest.first().map(text).transpose()?.unwrap_or_else(|| default_scene(format));
+            let variant = rest.get(1).map(text).transpose()?;
+            Ok(Command::Dump { format, out_dir: Path::new(dir), kind, variant })
+        }
+        _ => Err("invalid command or argument count".to_owned()),
+    }
+}
+
 fn main() {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    let result = match args.as_slice() {
-        [command] if command == "check-alpha" => {
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    let command = parse_args(&args).unwrap_or_else(|error| {
+        eprintln!("{error}");
+        usage()
+    });
+    match command {
+        Command::CheckAlpha => {
             if !check_alpha() {
                 std::process::exit(1);
             }
-            Ok(())
         }
-        [command] if command == "bench" => {
-            bench(20, None);
-            Ok(())
+        Command::Bench { iterations, kind } => bench(iterations, kind),
+        Command::Dump { format, out_dir, kind, variant } => {
+            if let Err(error) = dump(format, out_dir, kind, variant) {
+                eprintln!("io error: {error}");
+                std::process::exit(1);
+            }
         }
-        [command, iterations] if command == "bench" => match iterations.parse::<usize>() {
-            Ok(iterations) if iterations >= 1 => {
-                bench(iterations, None);
-                Ok(())
-            }
-            _ => usage(),
-        },
-        [command, iterations, kind] if command == "bench" => match iterations.parse::<usize>() {
-            Ok(iterations) if iterations >= 1 => {
-                bench(iterations, Some(kind));
-                Ok(())
-            }
-            _ => usage(),
-        },
-        [format, out_dir] => match Encoding::parse(format) {
-            Ok(format) => dump(format, Path::new(out_dir), default_scene(format), None),
-            Err(error) => {
-                eprintln!("{error}");
-                usage()
-            }
-        },
-        [format, out_dir, kind] => match Encoding::parse(format) {
-            Ok(format) => dump(format, Path::new(out_dir), kind, None),
-            Err(error) => {
-                eprintln!("{error}");
-                usage()
-            }
-        },
-        [format, out_dir, kind, variant] => match Encoding::parse(format) {
-            Ok(format) => dump(format, Path::new(out_dir), kind, Some(variant)),
-            Err(error) => {
-                eprintln!("{error}");
-                usage()
-            }
-        },
-        _ => usage(),
-    };
-    if let Err(error) = result {
-        eprintln!("io error: {error}");
-        std::process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn commands_keep_their_defaults_and_explicit_options() {
+        assert!(matches!(parse_args(&["check-alpha".into()]), Ok(Command::CheckAlpha)));
+        assert!(matches!(parse_args(&["bench".into()]), Ok(Command::Bench { iterations: 20, kind: None })));
+        assert!(matches!(
+            parse_args(&["bench".into(), "1".into(), "scroll".into()]),
+            Ok(Command::Bench { iterations: 1, kind: Some("scroll") })
+        ));
+        assert!(matches!(
+            parse_args(&["slit".into(), "out".into()]),
+            Ok(Command::Dump { format: Encoding::Slit, kind: "scroll16", variant: None, .. })
+        ));
+        assert!(matches!(
+            parse_args(&["boxes".into(), "out".into(), "pointer".into(), "ribbon".into()]),
+            Ok(Command::Dump { format: Encoding::Boxes, kind: "pointer", variant: Some("ribbon"), .. })
+        ));
+    }
+
+    #[test]
+    fn rejects_an_empty_destination_and_invalid_benchmark_counts() {
+        assert!(parse_args(&["raw".into(), "".into()]).is_err());
+        for value in ["0", "-1", "many"] {
+            assert!(parse_args(&["bench".into(), value.into()]).is_err());
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_the_output_path_accepts_non_utf8_bytes() {
+        use std::os::unix::ffi::OsStringExt;
+        let native = OsString::from_vec(b"dump-\xff".to_vec());
+        let args = ["raw".into(), native.clone(), "still".into()];
+        let Ok(Command::Dump { out_dir, .. }) = parse_args(&args) else { panic!("valid path") };
+        assert_eq!(out_dir.as_os_str(), native);
+        assert!(parse_args(&[native.clone(), "out".into()]).is_err());
+        assert!(parse_args(&["bench".into(), native.clone()]).is_err());
+        assert!(parse_args(&["raw".into(), "out".into(), native.clone()]).is_err());
+        assert!(parse_args(&["slit".into(), "out".into(), "motion".into(), native]).is_err());
     }
 }

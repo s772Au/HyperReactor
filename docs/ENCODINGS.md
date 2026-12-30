@@ -376,6 +376,7 @@ cargo run --offline --release --all-features --example encode_dump -- bench [ite
 cargo run --offline --release --all-features --example encode_dump -- check-alpha
 ```
 
+- `<out_dir>` 使用操作系统的原生路径，Linux 下可以包含非 UTF-8 字节。写入当前目录请显式传入 `.`。空路径、无效场景或不匹配的变体会以状态码 2 退出，不创建输出目录。
 - 写出 `in_NN.ppm`（输入帧，RGB）、`out.ppm`（输出，RGB）、`events.tsv`、`annotations.tsv`、`meta.txt`（含 `captured_us` 和参数）。PPM 不带 alpha，alpha 约定用 `check-alpha` 复核。
 - 默认素材：flow / rgb / rank / trail / grid 用 `motion`（8 帧，33 333 µs）；slit 用 `scroll16`（64 帧，62 500 µs，16 Hz）；raw / boxes / glyph 用 `pointer`（10 帧，100 000 µs）。输入 640×360。
 - `variant`：`boxes` 可选 `overlay` / `ribbon`，`slit` 可选 `yt` / `xt`。
