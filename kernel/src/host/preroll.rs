@@ -2163,6 +2163,9 @@ impl PreRoll {
             })
             .collect();
         let (frames, filled) = self.current_frames(&selection, Some(key.deadline_us), &mut missing);
+        // A budget cut leaves an empty sample and a missing entry for the
+        // same position. Count only filled positions alongside the misses.
+        let planned = filled + missing.len();
         // The block's geometry is the geometry its frames carry. One frame
         // without a device report makes the whole block unknown.
         let unknown_any = frames.iter().any(|frame| self.unknown.contains(&frame.id));
@@ -2196,10 +2199,6 @@ impl PreRoll {
         // The selected frames are named by their timeline ids, so a request
         // block can be traced back to the exact frames it was built from.
         let frame_ids: Vec<u64> = frames.iter().map(|frame| frame.id).collect();
-        // The theoretical positions are the hit positions plus the missing
-        // positions: a selection only lists a Sample for a position that got
-        // a frame, and reports every other position in `missing`.
-        let planned = selection.samples.len() + selection.missing.len();
         // A duplicate is a selected frame whose capture instant repeats an
         // earlier selected frame: a distinct id that is a duplicate sample of
         // the same moment. (The timeline never serves one id to two positions,
@@ -2213,7 +2212,7 @@ impl PreRoll {
                     .any(|earlier| earlier.captured_us == frame.captured_us)
             })
             .count();
-        let complete = missing.is_empty() && !selection.truncated && filled == planned;
+        let complete = missing.is_empty() && !selection.truncated;
         let frame_times_us = frames.iter().map(|frame| frame.captured_us).collect();
         let skipped_formats = Vec::new();
         let image_formats = Vec::new();
@@ -3071,13 +3070,13 @@ impl PreRoll {
             .copied()
             .or(Some(requested));
         let selection = self.timeline.select_at(&spec, anchor_us, now);
-        let planned = selection.samples.len() + selection.missing.len();
         let mut missing: Vec<(String, String)> = selection
             .missing
             .iter()
             .map(|entry| (format!("{:?}", entry.position), format!("{:?}", entry.reason)))
             .collect();
         let (frames, filled) = self.current_frames(&selection, None, &mut missing);
+        let planned = filled + missing.len();
         if frames.is_empty() {
             // The round's assembly reports the missing feed once (frame.missing
             // from the model start); do not emit a second event for the same
@@ -3094,7 +3093,7 @@ impl PreRoll {
                     .any(|earlier| earlier.captured_us == frame.captured_us)
             })
             .count();
-        let complete = missing.is_empty() && !selection.truncated && filled == planned;
+        let complete = missing.is_empty() && !selection.truncated;
         let truncated = selection.truncated;
         let unknown_any = frames.iter().any(|frame| self.unknown.contains(&frame.id));
         let first = frames.first().map(|frame| (frame.id, frame.geometry));

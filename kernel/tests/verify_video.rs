@@ -2432,6 +2432,16 @@ fn feed_max_frames_truncates_to_the_newest_frames_and_reports_budget() {
     assert_eq!(requests.len(), 1);
     let expected = block_urls(&block);
     assert_eq!(content_images(&requests[0]), expected, "the delivered image is from the kept frames");
+    let selected = fx.events(EventKind::FrameSelected);
+    assert_eq!(selected.len(), 1);
+    let assembled = fx.events(EventKind::RoundAssembled);
+    let media = &assembled[0].data["media"][0];
+    assert_eq!(media["missing"], 3, "{media}");
+    for report in [&selected[0].data, media] {
+        assert_eq!(report["filled"], 2, "{report}");
+        assert_eq!(report["planned"], 5, "each budget miss counts once: {report}");
+    }
+    assert_eq!((block.planned, block.filled), (5, 2));
     // The host reports that the prepared block is short of the window.
     let missing = fx.events(EventKind::FrameMissing);
     assert!(
@@ -2442,6 +2452,29 @@ fn feed_max_frames_truncates_to_the_newest_frames_and_reports_budget() {
         "the shortened block is reported with its truncation: {:?}",
         event_json(&missing)
     );
+    assert_eq!(fx.events(EventKind::RoundCommitted).len(), 1);
+}
+
+#[test]
+fn feed_max_bytes_counts_each_trimmed_live_slot_once() {
+    let due_ms = 11_000;
+    let mut fx = Fixture::new(DevPlan::default());
+    let mut feed = feed_latest(1, 3, 1_000, &["raw"]);
+    // Three fresh slots, but the stored RGBA bytes fit exactly two frames.
+    feed.max_bytes = 2 * u64::from(VIEW_W) * u64::from(VIEW_H) * 4;
+    fx.register(0, model_trigger_cfg(due_ms, Some(1_000), vec![feed]));
+    assert!(fx.fire_round(due_ms * MS, 300));
+    let requests = fx.transport.requests();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(content_images(&requests[0]).len(), 1);
+    let assembled = fx.events(EventKind::RoundAssembled);
+    let media = &assembled[0].data["media"][0];
+    assert_eq!(media["window"], "latest", "{media}");
+    assert_eq!(media["truncated"], true, "{media}");
+    assert_eq!(media["complete"], false, "{media}");
+    assert_eq!(media["filled"], 2, "{media}");
+    assert_eq!(media["missing"], 1, "{media}");
+    assert_eq!(media["planned"], 3, "{media}");
     assert_eq!(fx.events(EventKind::RoundCommitted).len(), 1);
 }
 
