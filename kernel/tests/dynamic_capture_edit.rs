@@ -1170,3 +1170,118 @@ fn visual_token_budget_tracks_detail_on_the_next_request() {
         );
     }
 }
+
+#[test]
+fn window_edits_select_new_frames_and_encode_the_next_request_at_feed_quality() {
+    // Move from pre-roll to continuous sampling and back. The last column
+    // holds nominal offsets in microseconds relative to each firing.
+    let edits: [(&str, &str, u8, &[i64]); 4] = [
+        (
+            r#"set T2 {"capture":{"feeds":[{"window":{"preroll_ms":null,"fps":null,"latest":{"count":2,"max_age_ms":100}},"quality":20}]}}"#,
+            "latest", 20, &[-10_000, 0],
+        ),
+        (
+            r#"set T2 {"capture":{"feeds":[{"window":{"latest":null,"at_ms":-160},"quality":100}]}}"#,
+            "at_ms", 100, &[-160_000],
+        ),
+        (
+            r#"set T2 {"capture":{"feeds":[{"window":{"at_ms":null,"range_ms":[-300,-100],"fps":10.0},"quality":45}]}}"#,
+            "range_ms", 45, &[-300_000, -200_000, -100_000],
+        ),
+        (
+            r#"set T2 {"capture":{"feeds":[{"window":{"range_ms":null,"preroll_ms":200,"fps":10.0},"quality":75}]}}"#,
+            "preroll_ms", 75, &[-200_000, -100_000, 0],
+        ),
+    ];
+    let mut scripts = vec![vec![done()]];
+    for (edit, ..) in edits {
+        scripts.extend([vec![tg_step(edit), done()], vec![done()]]);
+    }
+    let mut rig = Rig::new(&["raw"], scripts);
+    rig.advance_to(11_000 * MS);
+    rig.settle_target_round(1, "capture-trigger");
+    assert_window_event(&rig.target_assembled()[0], 3, 50_000, 150_000, 200_000);
+    let device_quality = rig.device.captures()[0].quality;
+
+    for (i, (edit, window, quality, targets)) in edits.into_iter().enumerate() {
+        rig.deliver("op");
+        rig.settle(2 * (i + 1));
+        assert!(rig.refusals().is_empty(), "{edit}: {:?}", rig.refusals());
+        assert_eq!(rig.target_version(), i as u64 + 2);
+        assert_eq!(rig.target_config()["capture"]["feeds"][0]["quality"], quality);
+        let due = (12_000 + i as u64 * PERIOD_MS) * MS;
+        rig.advance_to(due);
+        rig.settle_target_round(i + 2, "capture-trigger");
+        let events = rig.target_assembled();
+        let media = &events[i + 1].data["media"][0];
+        assert_eq!(media["window"], window, "{edit}");
+        assert_eq!(media["complete"], true, "{media}");
+        assert_eq!(media["planned"], targets.len(), "{media}");
+        assert_eq!(media["filled"], targets.len(), "{media}");
+        assert_eq!(media["anchor_us"], due, "{media}");
+        let offsets = media["frame_offsets_us"].as_array().unwrap();
+        assert_eq!(offsets.len(), targets.len());
+        // Live latest and point queries are sampled every 10 ms. Allow
+        // half of the 100 ms grid interval for the two 10 fps windows.
+        let tolerance = if matches!(window, "latest" | "at_ms") { 10_000 } else { 50_000 };
+        for (offset, target) in offsets.iter().zip(targets) {
+            let offset = offset.as_i64().unwrap();
+            assert!(offset <= 0 && (offset - target).abs() <= tolerance, "{media}");
+        }
+
+        // Raw delivers the newest selected frame. Check its actual JPEG
+        // even when the previous request had the same image dimensions.
+        let ids = media["frame_ids"].as_array().expect("selected frames");
+        assert_eq!(ids.len(), targets.len());
+        let id = ids.last().unwrap().as_u64().unwrap();
+        let frame = rig.host.preroll().timeline().frames().find(|f| f.id == id)
+            .expect("the selected frame is still retained");
+        assert_eq!(frame.captured_us, media["frame_times_us"][ids.len() - 1]);
+        let jpeg = hyperreactor_kernel::media::codec::encode_jpeg(
+            &frame.pixels, frame.width, frame.height, quality,
+        ).expect("the raw frame encodes at the edited quality");
+        let requests = rig.requests_for("capture-trigger");
+        let urls = assert_images(&requests[i + 1], &[(64, 48)], edit);
+        let expected = format!("data:image/jpeg;base64,{}", adapter::base64_encode(&jpeg));
+        assert!(urls[0] == expected, "{window}: expected frame {id} at quality {quality}");
+        assert!(rig.device.captures().iter().all(|r| r.quality == device_quality));
+    }
+}
+
+#[test]
+fn invalid_window_quality_and_limit_edits_leave_the_capture_unchanged() {
+    // The first edit leaves pre-roll active alongside at_ms. The next
+    // clears pre-roll but leaves fps on a latest window. Both must fail.
+    let edits = [
+        r#"set T2 {"capture":{"feeds":[{"window":{"at_ms":-100},"quality":20}]}}"#,
+        r#"set T2 {"capture":{"feeds":[{"window":{"preroll_ms":null,"latest":{"count":1,"max_age_ms":100}}}]}}"#,
+        r#"set T2 {"capture":{"feeds":[{"window":{"preroll_ms":null,"range_ms":[-100,-200]}}]}}"#,
+        r#"set T2 {"capture":{"feeds":[{"quality":19,"detail":"low"}]}}"#,
+        r#"set T2 {"capture":{"feeds":[{"quality":101}]}}"#,
+        r#"set T2 {"capture":{"feeds":[{"max_frames":0}]}}"#,
+        r#"set T2 {"capture":{"feeds":[{"max_bytes":0}]}}"#,
+        r#"set T2 {"capture":{"budget":{"max_bytes":0}}}"#,
+        r#"set T2 {"capture":{"budget":{"max_tokens":0}}}"#,
+    ];
+    let mut scripts: Vec<_> = edits.iter().map(|edit| vec![tg_step(edit), done()]).collect();
+    scripts.push(vec![done()]);
+    let mut rig = Rig::new(&["raw"], scripts);
+    let original = rig.target_config();
+    for (i, edit) in edits.iter().enumerate() {
+        rig.deliver("op");
+        rig.settle(i + 1);
+        let refusals = rig.refusals();
+        assert_eq!(refusals.len(), i + 1, "{edit}");
+        assert_eq!(refusals[i].data["op"], "tg");
+        assert!(
+            refusals[i].data["reason"].as_str().is_some_and(|r| r.ends_with("Invalid")),
+            "{edit}: {:?}", refusals[i].data
+        );
+        assert_eq!(rig.target_version(), 1, "{edit}");
+        assert_eq!(rig.target_config(), original, "{edit}");
+    }
+    rig.advance_to(11_000 * MS);
+    rig.settle_target_round(1, "capture-trigger");
+    assert_images(&rig.requests_for("capture-trigger")[0], &[(64, 48)], "unchanged");
+    assert_window_event(&rig.target_assembled()[0], 3, 50_000, 150_000, 200_000);
+}
