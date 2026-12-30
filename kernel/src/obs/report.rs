@@ -13,6 +13,7 @@
 
 use super::event::{EventKind, ObsEvent, TriggerRef};
 use super::projection::LatencyStats;
+use super::{number, percentile, text};
 use crate::{
     inference::{Effort, Protocol},
     security::Rule,
@@ -1554,17 +1555,6 @@ fn stats(samples: &mut [u64]) -> LatencyStats {
     }
 }
 
-/// Nearest-rank percentile with integer arithmetic, the formula of
-/// `docs/OBSERVABILITY.md` section 5: the `max(1, ceil(p% x n))`-th sample.
-fn percentile(sorted: &[u64], percent: u64) -> Option<u64> {
-    if sorted.is_empty() {
-        return None;
-    }
-    let count = sorted.len() as u128;
-    let rank = (u128::from(percent) * count).div_ceil(100).max(1) as usize;
-    sorted.get(rank.min(sorted.len()) - 1).copied()
-}
-
 /// `end − start` when both stages are known and the order holds. A pair in the
 /// wrong order is counted as a contradiction and yields `None`.
 fn span(start: Option<u64>, end: Option<u64>, contradictions: &mut u32) -> Option<u64> {
@@ -1580,21 +1570,6 @@ fn span(start: Option<u64>, end: Option<u64>, contradictions: &mut u32) -> Optio
 
 fn earliest(slot: &mut Option<u64>, at_us: u64) {
     *slot = Some(slot.map_or(at_us, |current| current.min(at_us)));
-}
-
-fn text(data: &Value, key: &str) -> Option<String> {
-    data.get(key).and_then(Value::as_str).map(str::to_owned)
-}
-
-fn number(data: &Value, key: &str) -> Option<u64> {
-    data.get(key).and_then(|value| {
-        value.as_u64().or_else(|| {
-            value
-                .as_f64()
-                .filter(|number| number.is_finite() && *number >= 0.0)
-                .map(|number| number as u64)
-        })
-    })
 }
 
 fn flag(data: &Value, key: &str) -> Option<bool> {
