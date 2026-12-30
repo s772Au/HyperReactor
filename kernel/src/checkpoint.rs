@@ -797,7 +797,20 @@ pub fn decode_envelope(bytes: &[u8]) -> Result<CheckpointEnvelope, CheckpointErr
         .map_err(|e| CheckpointError::Corrupt(format!("not valid JSON: {e}")))?;
     let obj = value.as_object().ok_or_else(|| CheckpointError::Corrupt("envelope is not an object".to_owned()))?;
     let payload_value = obj.get("payload").ok_or_else(|| CheckpointError::Corrupt("missing payload".to_owned()))?;
-    let version = payload_value.get("schema_version").and_then(Value::as_u64).unwrap_or(0) as u32;
+    // Missing schema_version is legacy v0. A present value that is not a
+    // non-negative integer, or does not fit u32, must fail closed instead of
+    // truncating (e.g. 2^32) into the v0 migration branch.
+    let version = match payload_value.get("schema_version") {
+        Some(value) => {
+            let raw = value
+                .as_u64()
+                .ok_or_else(|| CheckpointError::Corrupt("schema_version is not a non-negative integer".to_owned()))?;
+            u32::try_from(raw).map_err(|_| {
+                CheckpointError::Corrupt(format!("schema_version {raw} does not fit in u32"))
+            })?
+        }
+        None => 0,
+    };
     let checksum = obj.get("checksum").and_then(Value::as_str).ok_or_else(|| CheckpointError::Corrupt("missing checksum".to_owned()))?;
     match version {
         0 => {
