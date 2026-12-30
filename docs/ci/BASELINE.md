@@ -160,9 +160,9 @@ An independent WSL2 Ubuntu 22.04.5 run used verification tree `857c9d82` = PR #2
 
 ## 5. Clippy baseline refresh — 4215710 / Rust 1.99.0 (2026-12-31)
 
-Measured on 2026-12-31 (+08:00) in worktree `HyperReactor-aux/worktrees/public-clippy-refresh` on branch `convergence/clippy-baseline-refresh-r2` (tracking `origin/main`), clean at commit `421571060c91616b935e0c82bb0b42ff0ea915fb`. This main includes #567 (`aeeed7f`, removed `never_loop` and 3 example warnings) and #571 (`4215710`, restored macro-call-site attribution). No production or test code and no `.github/workflows` file was changed; the only functional tree change is `scripts/ci/clippy-baseline.json`.
+Measured on 2026-12-31 (+08:00) in a clean temporary worktree on branch `convergence/clippy-baseline-refresh-r2` (tracking `origin/main`) at commit `421571060c91616b935e0c82bb0b42ff0ea915fb`. This main includes #567 (`aeeed7f`, removed `never_loop` and 3 example warnings) and #571 (`4215710`, restored macro-call-site attribution). No production or test code and no `.github/workflows` file was changed; the only functional tree change is `scripts/ci/clippy-baseline.json`.
 
-Environment: Windows 11 Pro 10.0.26300 x64; rustc 1.99.0 (b940084d7 2026-09-28) (Rev2, Built by MSYS2 project); cargo 1.99.0 (5f94df478 2026-08-27) (Rev2, Built by MSYS2 project); Python 3.13.15; shared `CARGO_TARGET_DIR=D:\DSHD\workspace\HyperReact\HyperReactor-aux\targets\phase2-evidence`. Wall times below are local observations under shared-target contention, not clean-runner or hosted benchmarks.
+Environment: Windows 11 Pro 10.0.26300 x64; rustc 1.99.0 (b940084d7 2026-09-28) (Rev2, Built by MSYS2 project); cargo 1.99.0 (5f94df478 2026-08-27) (Rev2, Built by MSYS2 project); Python 3.13.15; a shared CARGO_TARGET_DIR outside the worktree. Wall times below are local observations under shared-target contention, not clean-runner or hosted benchmarks.
 
 The previous committed baseline (blob `78ed2afc54bb08dcb5940b133a51131dd91d4dbe`, measured on `6adc2b3c` with Rust 1.96.0: 685 warnings / 267 keys) is retained as history. The newly committed baseline is `4215710` / Rust 1.99.0: **705 warnings / 243 file+lint keys** (blob `d0974f820a1988cd06b4477f2048fa4237e8e857`).
 
