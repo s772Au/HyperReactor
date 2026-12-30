@@ -209,7 +209,7 @@ reserved_output = min(request.max_output.unwrap_or(default_output), max_output)
 
 ## 9. 测试
 
-`kernel/tests/budget.rs` 共 28 项：
+`kernel/tests/budget.rs` 共 29 项：
 
 - 文本、图片、工具、预留输出、分支成本的手算期望值。
 - 恰好等于上限与超出 1 的边界。
