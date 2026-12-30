@@ -342,6 +342,9 @@ fn real_child_mid_step_model_dispatch_crash_is_detected_from_write_ahead_and_not
     drop(host); let _=std::fs::remove_dir_all(&dir);
 }
 
+#[path = "recovery_process/support.rs"]
+mod support;
+pub use support::*;
 #[path = "recovery_process/device_dispatch.rs"]
 mod device_dispatch;
 #[path = "recovery_process/combined_winner_late.rs"]

@@ -9,64 +9,6 @@
 //! delivery starts one new click.
 use super::*;
 use hyperreactor_kernel::{checkpoint::DeviceOutcome, host::testing::ActScript, obs::EventKind};
-use std::sync::Mutex;
-
-#[derive(Default)]
-struct Streams(Mutex<Vec<EventSink>>);
-impl ModelTransport for Streams {
-    fn stream_into(&self, _: ModelRequest, _: CancelToken, sink: EventSink) {
-        self.0.lock().unwrap().push(sink);
-    }
-}
-
-fn until(h: &mut Host, now: u64, f: impl Fn(&Host) -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while !f(h) {
-        assert!(
-            Instant::now() < deadline,
-            "combined model-uncertain-applied worker timeout; events: {:?}",
-            h.bus().snapshot(0).iter().map(|e| (e.kind.to_string(), e.round)).collect::<Vec<_>>()
-        );
-        h.step(now);
-        std::thread::yield_now();
-    }
-}
-
-fn wait_until(h: &mut Host, mut now: u64, f: impl Fn(&Host) -> bool, what: &str) {
-    let deadline = Instant::now() + Duration::from_secs(15);
-    while !f(h) {
-        assert!(
-            Instant::now() < deadline,
-            "timeout waiting for {what}; events={:?}",
-            h.bus().snapshot(0).iter().map(|e| (e.kind.to_string(), e.round)).collect::<Vec<_>>()
-        );
-        h.step(now);
-        now = now.saturating_add(1_000);
-        std::thread::yield_now();
-    }
-}
-
-fn deliver_flow(h: &mut Host, now: u64) {
-    assert_eq!(h.deliver(Event::ExternalChannel { channel: "flow".into() }, now), 1);
-}
-
-fn click_tool(sink: &EventSink, id: &str, x: u32, y: u32) {
-    assert!(sink.send(TransportEvent::FunctionArgsDone {
-        call_id: id.into(),
-        name: "click".into(),
-        arguments: format!(r#"{{"x":{x},"y":{y}}}"#),
-    }));
-}
-
-fn temp_dir(tag: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "hr-combined-{tag}-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
-    ));
-    std::fs::create_dir(&dir).unwrap();
-    dir
-}
 
 #[test]
 fn model_uncertain_applied_worker() {
@@ -164,36 +106,6 @@ fn fresh_transport() -> Arc<ScriptedTransport> {
     ]]))
 }
 
-fn spawn_child(worker: &str, env_key: &str, dir: &Path) {
-    let mut child = std::process::Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", worker, "--nocapture"])
-        .env(env_key, dir)
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .expect("spawn combined model-uncertain-applied child");
-    let deadline = Instant::now() + Duration::from_secs(30);
-    let status = loop {
-        if let Some(status) = child.try_wait().unwrap() {
-            break status;
-        }
-        if Instant::now() > deadline {
-            let _ = child.kill();
-            let out = child.wait_with_output().unwrap();
-            panic!("combined model-uncertain-applied worker timeout: {}", String::from_utf8_lossy(&out.stderr));
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    };
-    if status.code() != Some(74) {
-        let out = child.wait_with_output().unwrap();
-        panic!(
-            "combined model-uncertain-applied worker did not reach the hard-kill window: {status}: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-    }
-    assert!(dir.join("state.json.lock").exists(), "hard-killed child leaves its owner lock marker");
-}
-
 fn assert_receipt_attribution(rec: &hyperreactor_kernel::checkpoint::DeviceRecord, raw: &serde_json::Value) {
     assert_eq!(json!(rec.id), raw["id"], "action_id unchanged by recovery");
     assert_eq!(rec.ticket, raw["ticket"].as_u64());
@@ -206,7 +118,7 @@ fn assert_receipt_attribution(rec: &hyperreactor_kernel::checkpoint::DeviceRecor
 #[test]
 fn combined_winner_applied_and_late_model_uncertain_applied_hardkill_recovers_terminal_receipts_without_replay() {
     let dir = temp_dir("model-uncertain-applied");
-    spawn_child("combined_model_uncertain_applied::model_uncertain_applied_worker", "HR_COMBINED_MODEL_UNCERTAIN_APPLIED_DIR", &dir);
+    spawn_child("combined_model_uncertain_applied::model_uncertain_applied_worker", "HR_COMBINED_MODEL_UNCERTAIN_APPLIED_DIR", &dir, ChildExit::HardKillWindow);
     let raw: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(dir.join("state.json")).expect("read durable state")).unwrap();
     let raw_records = raw["payload"]["pending"]["device_records"].as_array().expect("durable device_records").clone();
     assert_eq!(raw_records.len(), 3, "three durable receipts before recovery: {raw_records:?}");
