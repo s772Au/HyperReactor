@@ -19,7 +19,7 @@ All numbers are observations on a named commit/environment, not estimates. Raw l
 | Warm check after `kernel/src/lib.rs` mtime change | 13.10 s | Same target dir; not a full rebuild. |
 | Target directory after full local baseline | 7.75 GB | Sum of target-dir files after the suite. |
 | `cargo fmt --check` full repository | **fail**, 372 files / 12,217 diff hunks, 21.1 s | This is why a global fmt gate cannot be switched on immediately without a mass reformat; the new ratchet blocks only new debt. |
-| `cargo clippy --locked --all-features --all-targets` | **755 warnings**, 290 file+lint keys, 75.7 s warm | Baseline JSON recorded from clean 0a with Rust 1.96.0. Most common codes: needless_borrow 126, collapsible_if 80, len_zero 37, too_many_arguments 33, type_complexity 33. |
+| `cargo clippy --locked --all-features --all-targets` | **755 warnings**, 290 file+lint keys, 75.7 s warm | Initial fixed 0a baseline with Rust 1.96.0. After merging upstream `ee198249` the clean main baseline is **757 warnings / 294 keys** (upstream PRs added two warnings/four keys before this branch merged). The committed `scripts/ci/clippy-baseline.json` is that 757/294 clean-main snapshot; the branch's own delta versus it is zero. Most common 0a codes: needless_borrow 126, collapsible_if 80, len_zero 37, too_many_arguments 33, type_complexity 33. |
 
 ### Local full baseline sequence (under recorded shared-host load)
 
