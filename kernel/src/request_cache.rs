@@ -219,17 +219,39 @@ impl Segment {
         limits: &ModelLimits,
     ) -> Self {
         let mut buf: Vec<u8> = Vec::with_capacity(values.len().saturating_mul(64));
+        let mut estimate = match kind {
+            SegmentKind::Tools => Estimate {
+                units: values.len(),
+                ..Estimate::default()
+            },
+            SegmentKind::System | SegmentKind::History => {
+                estimate_of(kind, values, limits, 0)
+            }
+        };
+        let rule = &limits.text;
         for (index, value) in values.iter().enumerate() {
             if index > 0 {
                 buf.push(b',');
             }
+            let start = buf.len();
             serde_json::to_writer(&mut buf, value)
                 .expect("serializing a JSON value into memory cannot fail");
+            if kind == SegmentKind::Tools {
+                let wire = std::str::from_utf8(&buf[start..])
+                    .expect("serde_json outputs valid UTF-8");
+                let text = rule.text_tokens(wire);
+                estimate.text_tokens = estimate.text_tokens.saturating_add(text);
+                estimate.envelope_tokens = estimate.envelope_tokens.saturating_add(rule.per_tool);
+                estimate.tokens = estimate
+                    .tokens
+                    .saturating_add(rule.per_tool)
+                    .saturating_add(text);
+            }
         }
+        estimate.bytes = buf.len();
         let fragment: Arc<str> = Arc::from(
             String::from_utf8(buf).expect("serde_json writes well-formed UTF-8"),
         );
-        let estimate = estimate_of(kind, values, limits, fragment.len());
         Self {
             kind,
             version,
@@ -1147,8 +1169,8 @@ struct Selection<'c, C> {
     items: Vec<&'c C>,
     /// The included tool catalog.
     tools: Option<&'c C>,
-    /// One flag per entry of the caller's item slice.
-    included: Vec<bool>,
+    /// Index into `items` of the last segment shared with sibling rounds.
+    anchor: Option<usize>,
     excluded: Vec<Excluded>,
 }
 
@@ -1156,16 +1178,17 @@ fn select<'c, C: Candidate>(
     items: &'c [C],
     tools: Option<&'c C>,
     reader: u32,
+    anchor: Option<usize>,
 ) -> Selection<'c, C> {
     let mut selection = Selection {
         items: Vec::with_capacity(items.len()),
         tools: None,
-        included: Vec::with_capacity(items.len()),
+        anchor: None,
         excluded: Vec::new(),
     };
-    for candidate in items {
+    let mut included_up_to_anchor = 0usize;
+    for (index, candidate) in items.iter().enumerate() {
         if !candidate.kind().is_item() {
-            selection.included.push(false);
             selection.excluded.push(Excluded {
                 kind: candidate.kind(),
                 version: candidate.version(),
@@ -1174,17 +1197,19 @@ fn select<'c, C: Candidate>(
                 },
             });
         } else if !candidate.readers().allows(reader) {
-            selection.included.push(false);
             selection.excluded.push(Excluded {
                 kind: candidate.kind(),
                 version: candidate.version(),
                 reason: ExcludeReason::NotReadable { reader },
             });
         } else {
-            selection.included.push(true);
             selection.items.push(candidate);
+            if anchor.is_some_and(|a| index <= a) {
+                included_up_to_anchor += 1;
+            }
         }
     }
+    selection.anchor = anchor.and_then(|_| included_up_to_anchor.checked_sub(1));
     if let Some(candidate) = tools {
         if candidate.kind() != SegmentKind::Tools {
             selection.excluded.push(Excluded {
@@ -1205,18 +1230,6 @@ fn select<'c, C: Candidate>(
         }
     }
     selection
-}
-
-/// The anchor as the estimator sees it: an index into the included items.
-fn effective_anchor(anchor: Option<usize>, included: &[bool]) -> Option<usize> {
-    anchor.and_then(|anchor| {
-        let count = included
-            .iter()
-            .take(anchor.saturating_add(1))
-            .filter(|flag| **flag)
-            .count();
-        count.checked_sub(1)
-    })
 }
 
 /// The cost of the path, split at the anchor.
@@ -1693,11 +1706,15 @@ fn item_of(value: &Value) -> Item {
 
 /// The values behind a fragment: the fragment is a comma-joined array body.
 fn parse_fragment(fragment: &str) -> Vec<Value> {
+    use std::io::{Cursor, Read as _};
+
     if fragment.is_empty() {
         return Vec::new();
     }
-    let wrapped = format!("[{fragment}]");
-    serde_json::from_str(&wrapped).expect("a segment fragment is a comma-joined JSON array body")
+    let reader = Cursor::new(b"[")
+        .chain(Cursor::new(fragment.as_bytes()))
+        .chain(Cursor::new(b"]"));
+    serde_json::from_reader(reader).expect("a segment fragment is a comma-joined JSON array body")
 }
 
 /// Assemble one request from cached segments.
@@ -1710,7 +1727,7 @@ pub fn assemble(
     suffix: &[SuffixBlock<'_>],
 ) -> Result<AssembledRequest, AssemblyError> {
     let (limits, notes) = parts.limits.sanitized();
-    let selection = select(parts.items, parts.tools, parts.reader);
+    let selection = select(parts.items, parts.tools, parts.reader, parts.anchor);
     // A provider that does not carry tools receives none, and they cost it
     // nothing.
     let tools = if parts.send_tools {
@@ -1724,7 +1741,7 @@ pub fn assemble(
     if let Some(tools) = tools {
         check_limits(tools, &limits)?;
     }
-    let anchor = effective_anchor(parts.anchor, &selection.included);
+    let anchor = selection.anchor;
     let path = path_cost(&selection.items, anchor);
     let tool_estimate = tools.map_or(Estimate::default(), |tools| *tools.estimate());
     let reserved = limits.reserved_output(parts.max_output.map(u64::from));
@@ -1740,7 +1757,7 @@ pub fn assemble(
     let budget = summary(
         &limits,
         notes,
-        &path,
+        path,
         tool_estimate.tokens,
         tool_estimate.units,
         &suffix_cost,
@@ -1824,7 +1841,7 @@ fn check_limits(segment: &Arc<Segment>, limits: &ModelLimits) -> Result<(), Asse
 fn summary(
     limits: &ModelLimits,
     notes: Vec<String>,
-    path: &PathCost,
+    path: PathCost,
     tool_tokens: u64,
     tools: usize,
     suffix: &Cost,
@@ -1864,7 +1881,7 @@ fn summary(
         path_items: path.units,
         suffix_blocks: suffix.units,
         tools,
-        segments: path.segments.clone(),
+        segments: path.segments,
         notes,
     }
 }
@@ -1884,8 +1901,8 @@ pub struct FullEstimate {
 
 pub fn recompute_full(parts: &Parts<'_>, suffix: &[SuffixBlock<'_>]) -> FullEstimate {
     let (limits, _) = parts.limits.sanitized();
-    let selection = select(parts.items, parts.tools, parts.reader);
-    let anchor = effective_anchor(parts.anchor, &selection.included);
+    let selection = select(parts.items, parts.tools, parts.reader, parts.anchor);
+    let anchor = selection.anchor;
 
     let path: Vec<BudgetSegment> = selection
         .items
@@ -1949,8 +1966,8 @@ pub fn recompute_full(parts: &Parts<'_>, suffix: &[SuffixBlock<'_>]) -> FullEsti
 pub mod naive {
     use super::{
         AssembledRequest, AssemblyError, BudgetSummary, Candidate, DegradeRules, ExcludeReason,
-        Excluded, Frame, Parts, Readable, SegmentKind, SuffixBlock, effective_anchor, item_of,
-        plan_suffix, select, write_body,
+        Excluded, Frame, Parts, Readable, SegmentKind, SuffixBlock, item_of, plan_suffix, select,
+        write_body,
     };
     use crate::budget::{
         self, ModelLimits, RequestShape, SectionKind, Segment as BudgetSegment, ToolShape,
@@ -2047,8 +2064,8 @@ pub mod naive {
                 item_segments.push(*segment);
             }
         }
-        let selection = select(&item_segments, tool_segment.as_ref(), parts.reader);
-        let anchor = effective_anchor(parts.anchor, &selection.included);
+        let selection = select(&item_segments, tool_segment.as_ref(), parts.reader, parts.anchor);
+        let anchor = selection.anchor;
         let item_count = selection.items.len();
         let tools_segment = if parts.send_tools {
             selection.tools

@@ -709,7 +709,7 @@ fn parse_source(text: &str) -> Option<SourceRef> {
 
 fn block(
     block: &BlockSpec,
-    path: &str,
+    index: usize,
     feed_ids: &BTreeSet<u32>,
     source_kind: SourceKind,
     out: &mut Vec<Violation>,
@@ -717,24 +717,24 @@ fn block(
     let sourced = block.needs_source();
     if let Err(message) = block.min_media_items() {
         out.push(violation(
-            format!("{path}.params.min_media_items"),
+            format!("input.blocks[{index}].params.min_media_items"),
             "input.blocks.params.min_media_items",
             message,
         ));
     }
     match &block.source {
         None if sourced => out.push(violation(
-            format!("{path}.source"),
+            format!("input.blocks[{index}].source"),
             "input.blocks.source.required",
             "this block kind needs a feed or program source",
         )),
         Some(text) if !non_blank(text) => out.push(violation(
-            format!("{path}.source"),
+            format!("input.blocks[{index}].source"),
             "input.blocks.source.format",
             "must be non-empty without whitespace",
         )),
         Some(_) if !sourced => out.push(violation(
-            format!("{path}.source"),
+            format!("input.blocks[{index}].source"),
             "input.blocks.source.not_allowed",
             "this block kind is supplied by the harness or by the configuration",
         )),
@@ -746,10 +746,10 @@ fn block(
         && sourced
         && non_blank(text)
     {
-        let at = format!("{path}.source");
+        let source_path = || format!("input.blocks[{index}].source");
         match parse_source(text) {
             None => out.push(violation(
-                at,
+                source_path(),
                 "input.blocks.source.syntax",
                 "expected feed:<id>, program:<id>.<name>, sql:<name>, receipts or signal",
             )),
@@ -768,7 +768,7 @@ fn block(
                 );
                 if !kind_ok {
                     out.push(violation(
-                        at,
+                        source_path(),
                         "input.blocks.source.kind",
                         "this block kind does not take that kind of source",
                     ));
@@ -776,7 +776,7 @@ fn block(
                     && !matches!(source_kind, SourceKind::Signal | SourceKind::External)
                 {
                     out.push(violation(
-                        at,
+                        source_path(),
                         "input.blocks.source.signal_source",
                         "only a Trigger woken by a signal or an external event reads the signal payload",
                     ));
@@ -784,7 +784,7 @@ fn block(
                     && !u32::try_from(id).is_ok_and(|id| feed_ids.contains(&id))
                 {
                     out.push(violation(
-                        at,
+                        source_path(),
                         "input.blocks.source.missing_feed",
                         format!("capture.feeds has no feed with id {id}"),
                     ));
@@ -794,46 +794,70 @@ fn block(
     }
     if block.kind != BlockKind::Text && !block.text.is_empty() {
         out.push(violation(
-            format!("{path}.text"),
+            format!("input.blocks[{index}].text"),
             "input.blocks.text.text_only",
             "only a text block carries text",
         ));
     }
     if block.preroll_ms > 10_000 {
         out.push(violation(
-            format!("{path}.preroll_ms"),
+            format!("input.blocks[{index}].preroll_ms"),
             "input.blocks.preroll_ms.range",
             "at most 10000 ms",
         ));
     }
-    positive_u64(
-        &format!("{path}.max_age_ms"),
-        "input.blocks.max_age_ms.positive",
-        block.max_age_ms,
-        out,
-    );
+    if block.max_age_ms == Some(0) {
+        positive_u64(
+            &format!("input.blocks[{index}].max_age_ms"),
+            "input.blocks.max_age_ms.positive",
+            block.max_age_ms,
+            out,
+        );
+    }
     if !sourced {
         if block.preroll_ms > 0 {
             out.push(violation(
-                format!("{path}.preroll_ms"),
+                format!("input.blocks[{index}].preroll_ms"),
                 "input.blocks.preroll_ms.needs_source",
                 "only a sourced block can be prepared ahead of the trigger",
             ));
         }
         if block.sample_at != SampleAt::Latest {
             out.push(violation(
-                format!("{path}.sample_at"),
+                format!("input.blocks[{index}].sample_at"),
                 "input.blocks.sample_at.needs_source",
                 "only a sourced block declares a sampling time",
             ));
         }
         if block.max_age_ms.is_some() {
             out.push(violation(
-                format!("{path}.max_age_ms"),
+                format!("input.blocks[{index}].max_age_ms"),
                 "input.blocks.max_age_ms.needs_source",
                 "only a sourced block has an age",
             ));
         }
+    }
+}
+
+struct FeedRefs {
+    first: usize,
+    rest: Vec<usize>,
+}
+
+impl FeedRefs {
+    fn new(first: usize) -> Self {
+        Self {
+            first,
+            rest: Vec::new(),
+        }
+    }
+
+    fn push(&mut self, index: usize) {
+        self.rest.push(index);
+    }
+
+    fn positions(&self) -> impl Iterator<Item = usize> + '_ {
+        std::iter::once(self.first).chain(self.rest.iter().copied())
     }
 }
 
@@ -845,8 +869,7 @@ fn input(
 ) {
     let feed_ids: BTreeSet<u32> = capture.feeds.iter().map(|feed| feed.id).collect();
     for (i, spec) in input.blocks.iter().enumerate() {
-        let path = format!("input.blocks[{i}]");
-        block(spec, &path, &feed_ids, source_kind, out);
+        block(spec, i, &feed_ids, source_kind, out);
         // `sample_at` selects when a captured image/video feed is sampled.
         // Sourced blocks of the other kinds are produced or read from current
         // state at request time; the contract accepts the field there (an
@@ -866,7 +889,7 @@ fn input(
                 .and_then(|id| capture.feeds.iter().find(|feed| feed.id == id));
             if feed.is_some_and(|feed| feed.window.latest.is_some()) {
                 out.push(violation(
-                    format!("{path}.sample_at"),
+                    format!("input.blocks[{i}].sample_at"),
                     "input.blocks.sample_at.history_window",
                     "sample_at=history needs a historical capture window (range_ms, at_ms or preroll_ms); a latest window gives no history range",
                 ));
@@ -878,8 +901,7 @@ fn input(
     // values cannot both be honoured: refuse the ambiguity at configuration
     // time instead of silently letting the first declaration win. Blocks
     // that agree on the value, and disabled blocks, are fine.
-    let mut by_feed: std::collections::BTreeMap<u32, (SampleAt, Vec<usize>)> =
-        std::collections::BTreeMap::new();
+    let mut by_feed: std::collections::BTreeMap<u32, FeedRefs> = std::collections::BTreeMap::new();
     for (i, spec) in input.blocks.iter().enumerate() {
         if !spec.enabled || !matches!(spec.kind, BlockKind::Image | BlockKind::Video) {
             continue;
@@ -893,10 +915,13 @@ fn input(
         else {
             continue;
         };
-        by_feed.entry(id).or_insert((spec.sample_at, Vec::new())).1.push(i);
+        by_feed
+            .entry(id)
+            .and_modify(|refs| refs.push(i))
+            .or_insert_with(|| FeedRefs::new(i));
     }
-    for (id, (_, positions)) in &by_feed {
-        if positions.len() < 2 {
+    for (id, refs) in &by_feed {
+        if refs.rest.is_empty() {
             continue;
         }
         // One capture feed is bound to one modality per round. An enabled
@@ -904,10 +929,14 @@ fn input(
         // both be honoured by the one capture sample: refuse the ambiguity at
         // configuration time (all conflicting blocks are named). Several blocks
         // of the same kind may still share the feed.
-        let has_image = positions.iter().any(|&i| input.blocks[i].kind == BlockKind::Image);
-        let has_video = positions.iter().any(|&i| input.blocks[i].kind == BlockKind::Video);
+        let has_image = refs
+            .positions()
+            .any(|i| input.blocks[i].kind == BlockKind::Image);
+        let has_video = refs
+            .positions()
+            .any(|i| input.blocks[i].kind == BlockKind::Video);
         if has_image && has_video {
-            for &i in positions {
+            for i in refs.positions() {
                 out.push(violation(
                     format!("input.blocks[{i}].kind"),
                     "input.blocks.kind.conflict",
@@ -917,9 +946,13 @@ fn input(
                 ));
             }
         }
-        let first = input.blocks[positions[0]].sample_at;
-        if positions.iter().any(|&i| input.blocks[i].sample_at != first) {
-            for &i in positions {
+        let first = input.blocks[refs.first].sample_at;
+        if refs
+            .rest
+            .iter()
+            .any(|&i| input.blocks[i].sample_at != first)
+        {
+            for i in refs.positions() {
                 out.push(violation(
                     format!("input.blocks[{i}].sample_at"),
                     "input.blocks.sample_at.conflict",
@@ -936,10 +969,9 @@ fn input(
 fn capture(capture: &Capture, out: &mut Vec<Violation>) {
     let mut ids = BTreeSet::new();
     for (i, feed) in capture.feeds.iter().enumerate() {
-        let path = format!("capture.feeds[{i}]");
         if !ids.insert(feed.id) {
             out.push(violation(
-                format!("{path}.id"),
+                format!("capture.feeds[{i}].id"),
                 "capture.feeds.id.unique",
                 format!("duplicate feed id {}", feed.id),
             ));
@@ -947,7 +979,7 @@ fn capture(capture: &Capture, out: &mut Vec<Violation>) {
         if let Some(roi) = &feed.roi {
             if roi.w == 0 || roi.h == 0 {
                 out.push(violation(
-                    format!("{path}.roi"),
+                    format!("capture.feeds[{i}].roi"),
                     "capture.feeds.roi.size",
                     "width and height must be at least 1",
                 ));
@@ -955,7 +987,7 @@ fn capture(capture: &Capture, out: &mut Vec<Violation>) {
             for (axis, origin, size) in [("x", i64::from(roi.x), roi.w), ("y", i64::from(roi.y), roi.h)] {
                 if origin + i64::from(size.saturating_sub(1)) > i64::from(i32::MAX) {
                     out.push(violation(
-                        format!("{path}.roi.{axis}"),
+                        format!("capture.feeds[{i}].roi.{axis}"),
                         "capture.feeds.roi.overflow",
                         "the rectangle leaves the 32 bit pixel space",
                     ));
@@ -972,12 +1004,12 @@ fn capture(capture: &Capture, out: &mut Vec<Violation>) {
         match modes.iter().filter(|(_, on)| *on).count() {
             1 => {}
             0 => out.push(violation(
-                format!("{path}.window"),
+                format!("capture.feeds[{i}].window"),
                 "capture.feeds.window.mode",
                 "exactly one of latest, at_ms, range_ms and preroll_ms must be set",
             )),
             _ => out.push(violation(
-                format!("{path}.window"),
+                format!("capture.feeds[{i}].window"),
                 "capture.feeds.window.mode",
                 "latest, at_ms, range_ms and preroll_ms are mutually exclusive",
             )),
@@ -985,14 +1017,14 @@ fn capture(capture: &Capture, out: &mut Vec<Violation>) {
         if let Some(latest) = &window.latest {
             if !(1..=8).contains(&latest.count) {
                 out.push(violation(
-                    format!("{path}.window.latest.count"),
+                    format!("capture.feeds[{i}].window.latest.count"),
                     "capture.feeds.window.latest.count",
                     "between 1 and 8 frames",
                 ));
             }
             if latest.max_age_ms == 0 {
                 out.push(violation(
-                    format!("{path}.window.latest.max_age_ms"),
+                    format!("capture.feeds[{i}].window.latest.max_age_ms"),
                     "capture.feeds.window.latest.max_age_ms.positive",
                     "must be at least 1",
                 ));
@@ -1002,31 +1034,33 @@ fn capture(capture: &Capture, out: &mut Vec<Violation>) {
             && a >= b
         {
             out.push(violation(
-                format!("{path}.window.range_ms"),
+                format!("capture.feeds[{i}].window.range_ms"),
                 "capture.feeds.window.range_ms.order",
                 "the range needs a < b",
             ));
         }
-        positive_u64(
-            &format!("{path}.window.preroll_ms"),
-            "capture.feeds.window.preroll_ms.positive",
-            window.preroll_ms,
-            out,
-        );
+        if window.preroll_ms == Some(0) {
+            positive_u64(
+                &format!("capture.feeds[{i}].window.preroll_ms"),
+                "capture.feeds.window.preroll_ms.positive",
+                window.preroll_ms,
+                out,
+            );
+        }
         let sampled = window.range_ms.is_some() || window.preroll_ms.is_some();
         match window.fps {
             Some(fps) if !(0.1..=120.0).contains(&fps) => out.push(violation(
-                format!("{path}.window.fps"),
+                format!("capture.feeds[{i}].window.fps"),
                 "capture.feeds.window.fps.range",
                 "between 0.1 and 120",
             )),
             Some(_) if !sampled => out.push(violation(
-                format!("{path}.window.fps"),
+                format!("capture.feeds[{i}].window.fps"),
                 "capture.feeds.window.fps.mode",
                 "only range_ms and preroll_ms windows sample at a frame rate",
             )),
             None if sampled => out.push(violation(
-                format!("{path}.window.fps"),
+                format!("capture.feeds[{i}].window.fps"),
                 "capture.feeds.window.fps.mode",
                 "range_ms and preroll_ms windows need a frame rate",
             )),
@@ -1034,7 +1068,7 @@ fn capture(capture: &Capture, out: &mut Vec<Violation>) {
         }
         if feed.formats.is_empty() {
             out.push(violation(
-                format!("{path}.formats"),
+                format!("capture.feeds[{i}].formats"),
                 "capture.feeds.formats.non_empty",
                 "a feed needs at least one format",
             ));
@@ -1043,14 +1077,14 @@ fn capture(capture: &Capture, out: &mut Vec<Violation>) {
         for (j, format) in feed.formats.iter().enumerate() {
             if !ENCODINGS.contains(&format.as_str()) {
                 out.push(violation(
-                    format!("{path}.formats[{j}]"),
+                    format!("capture.feeds[{i}].formats[{j}]"),
                     "capture.feeds.formats.unknown",
                     format!("unknown encoding `{format}`"),
                 ));
             }
             if !seen.insert(format.as_str()) {
                 out.push(violation(
-                    format!("{path}.formats[{j}]"),
+                    format!("capture.feeds[{i}].formats[{j}]"),
                     "capture.feeds.formats.unique",
                     format!("duplicate encoding `{format}`"),
                 ));
@@ -1058,21 +1092,21 @@ fn capture(capture: &Capture, out: &mut Vec<Violation>) {
         }
         if !(20..=100).contains(&feed.quality) {
             out.push(violation(
-                format!("{path}.quality"),
+                format!("capture.feeds[{i}].quality"),
                 "capture.feeds.quality.range",
                 "between 20 and 100",
             ));
         }
         if feed.max_frames == 0 {
             out.push(violation(
-                format!("{path}.max_frames"),
+                format!("capture.feeds[{i}].max_frames"),
                 "capture.feeds.max_frames.positive",
                 "must be at least 1",
             ));
         }
         if feed.max_bytes == 0 {
             out.push(violation(
-                format!("{path}.max_bytes"),
+                format!("capture.feeds[{i}].max_bytes"),
                 "capture.feeds.max_bytes.positive",
                 "must be at least 1",
             ));
@@ -1199,7 +1233,7 @@ fn guard_params_ok(kind: super::config::GuardKind, params: &serde_json::Map<Stri
                 *key == *name
                     && match *expected {
                         "true" => value == &Value::Bool(true),
-                        text => value == &Value::String(text.to_string()),
+                        text => value.as_str() == Some(text),
                     }
             })
         }),
@@ -1225,19 +1259,18 @@ fn validity(validity: &Validity, out: &mut Vec<Violation>) {
         validity.max_age_ms,
         out,
     );
-    let mut seen: BTreeSet<(String, String, String)> = BTreeSet::new();
+    let mut seen: BTreeSet<(&'static str, &str, String)> = BTreeSet::new();
     for (i, guard) in validity.guards.iter().enumerate() {
-        let path = format!("validity.guards[{i}]");
         if !entry_ok(&guard.entry) {
             out.push(violation(
-                format!("{path}.entry"),
+                format!("validity.guards[{i}].entry"),
                 "validity.guards.entry",
                 "expected `*` or a Kernel Program action entry name",
             ));
         }
         if !guard_params_ok(guard.kind, &guard.params) {
             out.push(violation(
-                format!("{path}.params"),
+                format!("validity.guards[{i}].params"),
                 "validity.guards.params",
                 "builtin guards take foreground_window=\"unchanged\" or target_visible=true; a program guard takes program=\"<program>.<function>\"",
             ));
@@ -1247,20 +1280,20 @@ fn validity(validity: &Validity, out: &mut Vec<Violation>) {
             && program.len() > MAX_NAME
         {
             out.push(violation(
-                format!("{path}.params.program"),
+                format!("validity.guards[{i}].params.program"),
                 "name.too_long",
                 format!("at most {MAX_NAME} bytes"),
             ));
         }
         // Params are an ordered map, so their JSON text is a stable key.
         let key = (
-            guard.kind.as_str().to_string(),
-            guard.entry.clone(),
+            guard.kind.as_str(),
+            guard.entry.as_str(),
             serde_json::to_string(&guard.params).unwrap_or_default(),
         );
         if !seen.insert(key) {
             out.push(violation(
-                path,
+                format!("validity.guards[{i}]"),
                 "validity.guards.unique",
                 "duplicate guard",
             ));
@@ -1268,20 +1301,20 @@ fn validity(validity: &Validity, out: &mut Vec<Violation>) {
     }
 }
 
-fn json_leaves(prefix: &FieldPath, value: &Value, out: &mut Vec<(FieldPath, Value)>) {
+fn visit_json_leaves(prefix: &FieldPath, value: &Value, visit: &mut impl FnMut(&FieldPath, &Value)) {
     match classify(prefix) {
-        NodeKind::Leaf(_) => out.push((prefix.clone(), value.clone())),
+        NodeKind::Leaf(_) => visit(prefix, value),
         NodeKind::Struct => {
             if let Some(map) = value.as_object() {
                 for (key, child) in map {
-                    json_leaves(&prefix.join_name(key), child, out);
+                    visit_json_leaves(&prefix.join_name(key), child, visit);
                 }
             }
         }
         NodeKind::StructList => {
             if let Some(items) = value.as_array() {
                 for (i, item) in items.iter().enumerate() {
-                    json_leaves(&prefix.join_index(i as u64), item, out);
+                    visit_json_leaves(&prefix.join_index(i as u64), item, visit);
                 }
             }
         }
@@ -1313,41 +1346,39 @@ fn bounds(config: &TriggerConfig, out: &mut Vec<Violation>) {
         }
     }
     let value = config.to_value();
-    let mut leaves = Vec::new();
-    json_leaves(&FieldPath::root(), &value, &mut leaves);
-    for (path, leaf) in leaves {
-        let Some(spec) = lookup(&path) else {
-            continue;
+    visit_json_leaves(&FieldPath::root(), &value, &mut |path, leaf| {
+        let Some(spec) = lookup(path) else {
+            return;
         };
-        let text = path.to_string();
         match spec.ty {
             FieldType::Str | FieldType::Object => {
-                if any_string_longer_than(&leaf, MAX_TEXT) {
+                if any_string_longer_than(leaf, MAX_TEXT) {
                     out.push(violation(
-                        text,
+                        path.to_string(),
                         "string.too_long",
                         format!("at most {MAX_TEXT} bytes per string"),
                     ));
                 }
             }
             FieldType::Edits => {
-                if any_string_longer_than(&leaf, MAX_TEXT) {
+                if any_string_longer_than(leaf, MAX_TEXT) {
                     out.push(violation(
-                        text.clone(),
+                        path.to_string(),
                         "string.too_long",
                         format!("at most {MAX_TEXT} bytes per string"),
                     ));
                 }
-                if let Some(cap) = list_cap(&path)
-                    && leaf.as_array().is_some_and(|items| items.len() > cap)
+                if let Some(cap) = list_cap(path)
+                    && let Some(items) = leaf.as_array()
+                    && items.len() > cap
                 {
-                    out.push(array_too_long(&text, leaf.as_array().map_or(0, Vec::len), cap));
+                    out.push(array_too_long(&path.to_string(), items.len(), cap));
                 }
             }
             FieldType::Name => {
                 if leaf.as_str().is_some_and(|name| name.len() > MAX_NAME) {
                     out.push(violation(
-                        text,
+                        path.to_string(),
                         "name.too_long",
                         format!("at most {MAX_NAME} bytes"),
                     ));
@@ -1355,19 +1386,21 @@ fn bounds(config: &TriggerConfig, out: &mut Vec<Violation>) {
             }
             FieldType::NameList => {
                 let items = leaf.as_array().map(Vec::as_slice).unwrap_or(&[]);
-                if let Some(cap) = list_cap(&path)
+                if let Some(cap) = list_cap(path)
                     && items.len() > cap
                 {
                     out.push(violation(
-                        text.clone(),
+                        path.to_string(),
                         "array.too_long",
                         format!("at most {cap} items, got {}", items.len()),
                     ));
                 }
+                let mut prefix_text: Option<String> = None;
                 for (i, item) in items.iter().enumerate() {
                     if item.as_str().is_some_and(|name| name.len() > MAX_NAME) {
+                        let base = prefix_text.get_or_insert_with(|| path.to_string());
                         out.push(violation(
-                            format!("{text}[{i}]"),
+                            format!("{base}[{i}]"),
                             "name.too_long",
                             format!("at most {MAX_NAME} bytes"),
                         ));
@@ -1376,7 +1409,7 @@ fn bounds(config: &TriggerConfig, out: &mut Vec<Violation>) {
             }
             _ => {}
         }
-    }
+    });
 }
 
 /// Check a whole configuration. All violations are returned.
