@@ -119,7 +119,9 @@ fn goals_cli_supersedes_active_version_and_rejects_cas_idempotence_conflicts_wit
     let idem = root2.join("idem-conflict.json"); write_commands(&idem,&[cmd("r-create",OP,3,Some(2),"Pause",json!({"goal_id":GOAL,"version":1}))]);
     let o = run_apply(&db2,OP,&idem); assert_eq!(typed_error(&o),"command_id_conflict"); let s = ok_json(&run_read(&db2,OP,"status",&[])); assert_eq!(s["states"][0]["status"],json!("paused")); assert_eq!(s["ledger"]["commands"].as_u64(),Some(3)); assert_eq!(s["ledger"]["audit_events"].as_u64(),Some(3));
     let good = root2.join("good.json"); write_commands(&good,&[cmd("r-resume-good",OP,3,Some(2),"Resume",json!({"goal_id":GOAL,"version":1}))]); assert_eq!(ok_json(&run_apply(&db2,OP,&good))["processed"].as_u64(),Some(1)); let s=ok_json(&run_read(&db2,OP,"status",&[])); assert_eq!(s["states"][0]["status"],json!("active")); assert_eq!(s["states"][0]["revision"].as_u64(),Some(4)); assert_eq!(s["states"][0]["epoch"].as_u64(),Some(3));
-    let _=(root,root2);
+    for dir in [root, root2] {
+        fs::remove_dir_all(dir).expect("remove the goals CLI test ledger and command files");
+    }
 }
 
 #[test]
