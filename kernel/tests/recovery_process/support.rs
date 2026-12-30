@@ -6,6 +6,7 @@
 //! bodies stay in each scenario module.
 use super::*;
 use hyperreactor_kernel::{
+    adapter::{Caps, Device, DeviceMessage, DeviceRequest, Ticket},
     checkpoint::DeviceRecord,
     transport::{CancelToken, EventSink, ModelRequest, ModelTransport, TransportEvent},
 };
@@ -471,4 +472,35 @@ pub fn two_click_registry() -> ProgramRegistry {
         body: Body::Thread(body),
     }));
     registry
+}
+
+/// Device wrapper that exits the worker inside the `send` that reaches the
+/// `at`-th recorded action, before the Host receives a ticket.
+pub struct CutAt {
+    pub device: Arc<RecordingDevice>,
+    pub at: usize,
+}
+impl Device for CutAt {
+    fn send(&self, req: DeviceRequest, now: u64) -> Ticket {
+        let act = matches!(req, DeviceRequest::Act(_));
+        let ticket = self.device.send(req, now);
+        // The adapter accepted the request, but the bridge has neither the
+        // ticket nor a receipt. No checkpoint_after_step or Host drop runs.
+        if act && self.device.acts().len() == self.at {
+            std::process::exit(73);
+        }
+        ticket
+    }
+    fn poll(&self) -> Vec<DeviceMessage> {
+        self.device.poll()
+    }
+    fn cancel(&self, t: &[Ticket]) {
+        self.device.cancel(t)
+    }
+    fn estop(&self, s: &str) {
+        self.device.estop(s)
+    }
+    fn caps(&self) -> Caps {
+        self.device.caps()
+    }
 }

@@ -9,32 +9,8 @@
 //! fresh delivery starts one new click.
 use super::*;
 use hyperreactor_kernel::{
-    adapter::{Caps, Device, DeviceMessage, DeviceRequest, Ticket},
-    checkpoint::DeviceOutcome,
-    host::testing::ActScript,
-    obs::EventKind,
+    adapter::Device, checkpoint::DeviceOutcome, host::testing::ActScript, obs::EventKind,
 };
-
-struct CutModel {
-    device: Arc<RecordingDevice>,
-    at: usize,
-}
-impl Device for CutModel {
-    fn send(&self, req: DeviceRequest, now: u64) -> Ticket {
-        let act = matches!(req, DeviceRequest::Act(_));
-        let ticket = self.device.send(req, now);
-        // The adapter accepted the request, but the bridge has neither the
-        // ticket nor a receipt. No checkpoint_after_step or Host drop runs.
-        if act && self.device.acts().len() == self.at {
-            std::process::exit(73);
-        }
-        ticket
-    }
-    fn poll(&self) -> Vec<DeviceMessage> { self.device.poll() }
-    fn cancel(&self, t: &[Ticket]) { self.device.cancel(t) }
-    fn estop(&self, s: &str) { self.device.estop(s) }
-    fn caps(&self) -> Caps { self.device.caps() }
-}
 
 #[test]
 fn model_uncertain_possible_worker() {
@@ -42,7 +18,10 @@ fn model_uncertain_possible_worker() {
     let dir = PathBuf::from(dir);
     let observer = Arc::new(RecordingDevice::new(scene("https://example.com/combined", 1, 1)));
     observer.hold_acts(true);
-    let device: Arc<dyn Device + Send + Sync> = Arc::new(CutModel { device: observer.clone(), at: 3 });
+    let device: Arc<dyn Device + Send + Sync> = Arc::new(CutAt {
+        device: observer.clone(),
+        at: 3,
+    });
     let streams = Arc::new(Streams::default());
     let mut host = open_point(&dir, "combined-model-uncertain-possible", registry(), Some(streams.clone()), device);
     let mut cfg = llm_flow_trigger(&["click"], "observe");

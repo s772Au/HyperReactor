@@ -9,33 +9,8 @@
 //! new model and Program actions.
 use super::*;
 use hyperreactor_kernel::{
-    Handle,
-    adapter::{Caps, Device, DeviceMessage, DeviceRequest, Ticket},
-    checkpoint::DeviceOutcome,
-    host::testing::ActScript,
-    obs::EventKind,
+    Handle, adapter::Device, checkpoint::DeviceOutcome, host::testing::ActScript, obs::EventKind,
 };
-
-struct CutProgram {
-    device: Arc<RecordingDevice>,
-    at: usize,
-}
-impl Device for CutProgram {
-    fn send(&self, req: DeviceRequest, now: u64) -> Ticket {
-        let act = matches!(req, DeviceRequest::Act(_));
-        let ticket = self.device.send(req, now);
-        // The adapter accepted the request, but the bridge has neither the
-        // ticket nor a receipt. No checkpoint_after_step or Host drop runs.
-        if act && self.device.acts().len() == self.at {
-            std::process::exit(73);
-        }
-        ticket
-    }
-    fn poll(&self) -> Vec<DeviceMessage> { self.device.poll() }
-    fn cancel(&self, t: &[Ticket]) { self.device.cancel(t) }
-    fn estop(&self, s: &str) { self.device.estop(s) }
-    fn caps(&self) -> Caps { self.device.caps() }
-}
 
 fn open_combined_program(dir: &Path, device: Arc<dyn Device + Send + Sync>, streams: Arc<Streams>) -> (Host, Handle, Handle) {
     let mut host = open_point(dir, "combined-program-rejected-possible", two_click_registry(), Some(streams), device);
@@ -53,7 +28,10 @@ fn program_rejected_possible_worker() {
     let dir = PathBuf::from(dir);
     let observer = Arc::new(RecordingDevice::new(scene("https://example.com/combined", 1, 1)));
     observer.hold_acts(true);
-    let device: Arc<dyn Device + Send + Sync> = Arc::new(CutProgram { device: observer.clone(), at: 3 });
+    let device: Arc<dyn Device + Send + Sync> = Arc::new(CutAt {
+        device: observer.clone(),
+        at: 3,
+    });
     let streams = Arc::new(Streams::default());
     let (mut host, _t1, _t2) = open_combined_program(&dir, device, streams.clone());
 
