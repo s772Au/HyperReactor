@@ -1,0 +1,982 @@
+//! Phase 2 P1: minimal, offline, locally deterministic end-to-end evidence fixture.
+//!
+//! Every case drives the real `Host` with `ManualClock`, a real `RecordingDevice`, and
+//! either a test-driven manual transport (no thread; deterministic host steps) or the
+//! existing `ScriptedTransport` only to prove cancellation acknowledgement. Durable
+//! cases use the real checkpoint/archive files in an isolated temporary directory.
+//! No browser, provider, network socket, secret, or paid API is used. CPU and memory
+//! are deliberately reported as unverified: this test layer cannot attribute them.
+#![cfg(feature = "sqlite")]
+
+use hyperreactor_kernel::{
+    Rights, Ring,
+    adapter::ActOp,
+    contract::{
+        TriggerConfig,
+        config::{BlockKind, BlockSpec, ExternalSpec, Protocol, RenewMode, SourceKind, TargetKind},
+        state::Status,
+    },
+    host::{
+        Host, HostDeps, ManualClock,
+        config::{ArchiveMode, CheckpointMode, HostConfig},
+        testing::{RecordingDevice, RecordingOutput},
+    },
+    obs::{EventKind, ObsEvent},
+    security::{Mode, Policy, Rule},
+    transport::{
+        CancelToken, EventSink, ModelRequest, ModelTransport, TransportEvent,
+        testing::{ScriptedTransport, Step},
+    },
+    triggers::Event,
+};
+use serde_json::{Value, json};
+use std::{
+    path::{Path, PathBuf},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, AtomicUsize, Ordering},
+    },
+    time::{Duration, Instant},
+};
+
+const NOW: u64 = 5_000_000;
+const STEP_US: u64 = 1_000;
+const SEED: u64 = 0x2026_1230_5EED;
+const PRICE_INPUT_MICRO_USD_PER_TOKEN: u64 = 1;
+const PRICE_OUTPUT_MICRO_USD_PER_TOKEN: u64 = 3;
+const MAX_WAIT_STEPS: usize = 4_000;
+static NEXT_DIR: AtomicU64 = AtomicU64::new(1);
+
+fn temp_dir(label: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!(
+        "hr-phase2-evidence-{}-{}-{}",
+        std::process::id(),
+        label,
+        NEXT_DIR.fetch_add(1, Ordering::SeqCst)
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// Isolated temporary directory removed on every return or panic path.
+struct TempDir(PathBuf);
+impl TempDir {
+    fn new(label: &str) -> Self {
+        Self(temp_dir(label))
+    }
+    fn path(&self) -> &Path {
+        &self.0
+    }
+}
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn open_policy() -> Policy {
+    let mut policy = Policy::default();
+    for rule in [
+        Rule::TargetIdentity,
+        Rule::HitTestMissing,
+        Rule::HitTestFailed,
+        Rule::UnidentifiedTarget,
+    ] {
+        policy.set(rule, Mode::Off);
+    }
+    policy
+}
+
+/// Deterministic scripted model: fixed task text, offered click tool, protocol Functions.
+fn model_trigger(max_fires: u32) -> TriggerConfig {
+    let mut config = TriggerConfig::default();
+    config.source.kind = SourceKind::External;
+    config.source.external = Some(ExternalSpec {
+        channel: "bench".to_owned(),
+    });
+    config.target.kind = TargetKind::Llm;
+    config.inference.protocol = Protocol::Functions;
+    config.input.blocks = vec![BlockSpec {
+        kind: BlockKind::Text,
+        text: "phase2 deterministic task".to_owned(),
+        ..Default::default()
+    }];
+    config.input.tools.tail = vec!["click".to_owned()];
+    config.limits.max_fires = Some(max_fires);
+    config.limits.expires_at_us = Some(1_000_000_000);
+    config.lifecycle.renew_mode = RenewMode::Auto;
+    config
+}
+
+fn durable_config(dir: &Path) -> HostConfig {
+    let mut config = HostConfig::default();
+    config.tools.enabled = false;
+    config.security.policy = open_policy();
+    config.archive.mode = Some(ArchiveMode::Durable);
+    config.archive.path = Some(dir.join("archive.sqlite").to_string_lossy().into_owned());
+    config.checkpoint.mode = CheckpointMode::Durable;
+    config.checkpoint.path = Some(dir.join("state.json").to_string_lossy().into_owned());
+    config
+}
+
+fn fresh_config() -> HostConfig {
+    let mut config = HostConfig::default();
+    config.tools.enabled = false;
+    config.security.policy = open_policy();
+    config
+}
+
+/// A transport the test drives by hand. `stream_into` starts no thread and keeps the
+/// sink, so every event is in the host queue before the next `step`; this is the same
+/// deterministic pattern as `kernel/tests/host_llm.rs` (`ManualTransport`).
+#[derive(Clone, Default)]
+struct ManualTransport {
+    sinks: Arc<Mutex<Vec<EventSink>>>,
+}
+impl ModelTransport for ManualTransport {
+    fn stream_into(&self, _req: ModelRequest, _cancel: CancelToken, sink: EventSink) {
+        self.sinks.lock().unwrap().push(sink);
+    }
+}
+impl ManualTransport {
+    fn sink(&self, index: usize) -> EventSink {
+        self.sinks.lock().unwrap().get(index).cloned().expect("manual stream started")
+    }
+    fn streams(&self) -> usize {
+        self.sinks.lock().unwrap().len()
+    }
+}
+
+/// Wraps the existing `ScriptedTransport` only to observe `CancelToken` acknowledgement:
+/// the producer thread calls `acknowledge()` as its last action, so `in_flight` reaching
+/// zero is evidence that the scripted producer finished. No scripted thread logic is
+/// reimplemented here.
+#[derive(Clone)]
+struct ObservedTransport {
+    inner: ScriptedTransport,
+    in_flight: Arc<AtomicUsize>,
+}
+impl ObservedTransport {
+    fn new(scripts: Vec<Vec<Step>>) -> Self {
+        Self {
+            inner: ScriptedTransport::new(scripts),
+            in_flight: Arc::new(AtomicUsize::new(0)),
+        }
+    }
+    fn requests(&self) -> usize {
+        self.inner.requests().len()
+    }
+    fn in_flight(&self) -> usize {
+        self.in_flight.load(Ordering::SeqCst)
+    }
+}
+impl ModelTransport for ObservedTransport {
+    fn stream_into(&self, req: ModelRequest, cancel: CancelToken, sink: EventSink) {
+        let token = cancel.clone();
+        let in_flight = self.in_flight.clone();
+        in_flight.fetch_add(1, Ordering::SeqCst);
+        self.inner.stream_into(req, cancel, sink);
+        std::thread::spawn(move || {
+            let _ = token.wait_acknowledged(Duration::from_secs(10));
+            in_flight.fetch_sub(1, Ordering::SeqCst);
+        });
+    }
+    fn sends_tools(&self, provider: &str, model: &str) -> Option<bool> {
+        self.inner.sends_tools(provider, model)
+    }
+}
+
+fn fresh_host(device: Arc<RecordingDevice>, transport: ManualTransport) -> Host {
+    let mut deps = HostDeps::new(device);
+    deps.model = Some(Arc::new(transport));
+    deps.output = Arc::new(RecordingOutput::new());
+    deps.clock = Arc::new(ManualClock::new(NOW));
+    Host::new(fresh_config(), deps)
+}
+
+fn open_durable(dir: &Path, device: Arc<RecordingDevice>, transport: ManualTransport) -> Host {
+    let mut deps = HostDeps::new(device);
+    deps.model = Some(Arc::new(transport));
+    deps.output = Arc::new(RecordingOutput::new());
+    deps.clock = Arc::new(ManualClock::new(NOW));
+    Host::try_new(durable_config(dir), deps).expect("durable host opens")
+}
+
+fn events(host: &Host, kind: &EventKind) -> Vec<ObsEvent> {
+    host.bus()
+        .snapshot(0)
+        .into_iter()
+        .filter(|event| &event.kind == kind)
+        .collect()
+}
+
+fn other(name: &str) -> EventKind {
+    EventKind::Other(name.to_owned())
+}
+
+fn register_model(host: &mut Host, now: u64, max_fires: u32) -> hyperreactor_kernel::Handle {
+    host.register(
+        0,
+        Ring::Reactor,
+        Rights::ALL,
+        Arc::new(model_trigger(max_fires)),
+        now,
+    )
+    .expect("register deterministic model trigger")
+}
+
+/// Pre-fire setup only: the device pump answers the initial scene on its own thread.
+/// Steps used here are excluded from every reported metric.
+fn observe_scene(host: &mut Host, now: &mut u64) {
+    for _ in 0..MAX_WAIT_STEPS {
+        host.step(*now);
+        *now += STEP_US;
+        if host.scene().observed {
+            return;
+        }
+        std::thread::sleep(Duration::from_micros(200));
+    }
+    panic!("host did not observe the recording device scene");
+}
+
+/// Deliver one external event and step until the test-driven model stream starts.
+/// The stream is created synchronously inside `Host::step`, so the loop is deterministic.
+fn start_round(host: &mut Host, transport: &ManualTransport, now: &mut u64, steps: &mut u64) {
+    let started = host.deliver(
+        Event::ExternalChannel {
+            channel: "bench".to_owned(),
+        },
+        *now,
+    );
+    assert_eq!(started, 1, "one external delivery starts the Trigger");
+    for _ in 0..MAX_WAIT_STEPS {
+        host.step(*now);
+        *now += STEP_US;
+        *steps += 1;
+        if transport.streams() > 0 {
+            return;
+        }
+    }
+    panic!("the model round did not start a stream");
+}
+
+fn settle_steps(host: &mut Host, now: &mut u64, steps: &mut u64, wall_poll: bool) -> bool {
+    for _ in 0..MAX_WAIT_STEPS {
+        host.step(*now);
+        *now += STEP_US;
+        *steps += 1;
+        if host.rounds().is_empty() && host.llm_rounds().is_empty() {
+            return true;
+        }
+        if wall_poll {
+            std::thread::sleep(Duration::from_micros(200));
+        }
+    }
+    false
+}
+
+fn wait_until(
+    host: &mut Host,
+    now: &mut u64,
+    steps: &mut u64,
+    label: &str,
+    mut done: impl FnMut(&Host) -> bool,
+) {
+    for _ in 0..MAX_WAIT_STEPS {
+        host.step(*now);
+        *now += STEP_US;
+        *steps += 1;
+        if done(host) {
+            return;
+        }
+        std::thread::sleep(Duration::from_micros(200));
+    }
+    panic!("timed out waiting for {label}");
+}
+
+fn call_event(call_id: &str, name: &str, arguments: &str) -> TransportEvent {
+    TransportEvent::FunctionArgsDone {
+        call_id: call_id.to_owned(),
+        name: name.to_owned(),
+        arguments: arguments.to_owned(),
+    }
+}
+
+fn completed(usage: Option<Value>) -> TransportEvent {
+    TransportEvent::Completed { usage }
+}
+
+fn text_event(text: &str) -> TransportEvent {
+    TransportEvent::TextDelta(text.to_owned())
+}
+
+fn tokens_usage(input: u64, output: u64) -> Option<Value> {
+    Some(json!({ "input_tokens": input, "output_tokens": output }))
+}
+
+/// Fixed-seed deterministic generator. No entropy source and no wall clock reach it.
+fn next_seed(state: &mut u64) -> u64 {
+    *state = state
+        .wrapping_mul(6364136223846793005)
+        .wrapping_add(1442695040888963407);
+    *state >> 33
+}
+
+fn seeded_point_and_usage(seed: &mut u64) -> (u64, u64, u64, u64) {
+    let x = 1 + next_seed(seed) % 50;
+    let y = 1 + next_seed(seed) % 40;
+    let input = 64 + next_seed(seed) % 128;
+    let output = 8 + next_seed(seed) % 64;
+    (x, y, input, output)
+}
+
+fn committed_tokens(host: &Host) -> (u64, u64) {
+    let commits = events(host, &EventKind::RoundCommitted);
+    let mut input = 0;
+    let mut output = 0;
+    for event in &commits {
+        input += event.data["input_tokens"].as_u64().unwrap_or(0);
+        output += event.data["output_tokens"].as_u64().unwrap_or(0);
+    }
+    (input, output)
+}
+
+fn run_success_action(x: u64, y: u64, input_tokens: u64, output_tokens: u64) -> Value {
+    let device = Arc::new(RecordingDevice::default());
+    let transport = ManualTransport::default();
+    let mut host = fresh_host(device.clone(), transport.clone());
+    let mut now = NOW;
+    observe_scene(&mut host, &mut now);
+    let handle = register_model(&mut host, now, 1);
+    let mut steps = 0u64;
+    start_round(&mut host, &transport, &mut now, &mut steps);
+    let sink = transport.sink(0);
+    assert!(sink.send(call_event(
+        "c-success",
+        "click",
+        &json!({ "x": x, "y": y }).to_string()
+    )));
+    assert!(sink.send(completed(tokens_usage(input_tokens, output_tokens))));
+    assert!(
+        settle_steps(&mut host, &mut now, &mut steps, true),
+        "the action round settles"
+    );
+    let acts = device.acts();
+    assert_eq!(acts.len(), 1, "one click reaches the recording device");
+    assert_eq!(acts[0].op, ActOp::Click);
+    assert_eq!(
+        acts[0].at.map(|point| (point.x, point.y)),
+        Some((x as f64, y as f64))
+    );
+    let commits = events(&host, &EventKind::RoundCommitted);
+    assert_eq!(commits.len(), 1, "one committed branch");
+    assert_eq!(commits[0].data["input_tokens"], json!(input_tokens));
+    assert_eq!(commits[0].data["output_tokens"], json!(output_tokens));
+    assert_eq!(commits[0].data["cache_receipt"], json!(false));
+    assert_eq!(events(&host, &EventKind::EffectApplied).len(), 1);
+    assert_eq!(events(&host, &EventKind::RoundAborted).len(), 0);
+    assert_eq!(events(&host, &other("intent.refused")).len(), 0);
+    assert_eq!(
+        host.kernel().state(handle).unwrap().status(),
+        Status::Exhausted
+    );
+    json!({
+        "id": "success_action",
+        "classification": "success",
+        "input_tokens": input_tokens,
+        "output_tokens": output_tokens,
+        "cache_hit_tokens": Value::Null,
+        "effects_applied": 1,
+        "rounds_committed": 1,
+        "refusals": 0,
+        "click": [x, y]
+    })
+}
+
+fn run_refused_intent(input_tokens: u64, output_tokens: u64) -> Value {
+    let device = Arc::new(RecordingDevice::default());
+    let transport = ManualTransport::default();
+    let mut host = fresh_host(device.clone(), transport.clone());
+    let mut now = NOW;
+    observe_scene(&mut host, &mut now);
+    let _ = register_model(&mut host, now, 1);
+    let mut steps = 0u64;
+    start_round(&mut host, &transport, &mut now, &mut steps);
+    let sink = transport.sink(0);
+    // Ring 2 refuses every tg command except '+'; 'list' must be refused, not executed.
+    assert!(sink.send(call_event("c-refused", "tg", r#"{"cmd":"list"}"#)));
+    assert!(sink.send(completed(tokens_usage(input_tokens, output_tokens))));
+    assert!(settle_steps(&mut host, &mut now, &mut steps, false));
+    let refused = events(&host, &other("intent.refused"));
+    assert_eq!(refused.len(), 1, "Ring 2 refusal is classified, not executed");
+    assert_eq!(events(&host, &EventKind::RoundCommitted).len(), 1);
+    assert_eq!(events(&host, &EventKind::RoundAborted).len(), 0);
+    assert!(device.acts().is_empty());
+    let (input, output) = committed_tokens(&host);
+    assert_eq!((input, output), (input_tokens, output_tokens));
+    json!({
+        "id": "refused_intent",
+        "classification": "refused",
+        "input_tokens": input_tokens,
+        "output_tokens": output_tokens,
+        "cache_hit_tokens": Value::Null,
+        "effects_applied": 0,
+        "rounds_committed": 1,
+        "refusals": 1,
+        "refusal_op": refused[0].data["op"],
+        "refusal_reason": refused[0].data["reason"]
+    })
+}
+
+fn run_transport_failure() -> Value {
+    let device = Arc::new(RecordingDevice::default());
+    let transport = ManualTransport::default();
+    let mut host = fresh_host(device.clone(), transport.clone());
+    let mut now = NOW;
+    observe_scene(&mut host, &mut now);
+    let _ = register_model(&mut host, now, 1);
+    let mut steps = 0u64;
+    start_round(&mut host, &transport, &mut now, &mut steps);
+    let sink = transport.sink(0);
+    assert!(sink.send(TransportEvent::Failed {
+        error: "phase2 scripted transport failure".to_owned(),
+    }));
+    assert!(settle_steps(&mut host, &mut now, &mut steps, false));
+    let aborts = events(&host, &EventKind::RoundAborted);
+    assert_eq!(aborts.len(), 1, "a transport failure aborts the round once");
+    let reason = aborts[0].data["reason"].as_str().unwrap_or_default().to_owned();
+    assert!(
+        reason.contains("phase2 scripted transport failure"),
+        "transport failure reason is preserved: {reason}"
+    );
+    assert!(events(&host, &EventKind::RoundCommitted).is_empty());
+    assert!(events(&host, &EventKind::RoundFinished).is_empty());
+    assert!(device.acts().is_empty());
+    assert!(host.rounds().is_empty() && host.llm_rounds().is_empty());
+    json!({
+        "id": "transport_failure",
+        "classification": "failed",
+        "input_tokens": 0,
+        "output_tokens": 0,
+        "cache_hit_tokens": Value::Null,
+        "effects_applied": 0,
+        "rounds_committed": 0,
+        "refusals": 0,
+        "aborted_rounds": 1,
+        "abort_reason": reason
+    })
+}
+
+/// Text-only Functions round driven by synchronous events: no device receipt and no
+/// transport thread. The number of fixed 1 ms host steps and all ManualClock values
+/// are therefore deterministic and repeatable.
+fn run_deterministic_text_round(input_tokens: u64, output_tokens: u64) -> Value {
+    let device = Arc::new(RecordingDevice::default());
+    let transport = ManualTransport::default();
+    let mut host = fresh_host(device.clone(), transport.clone());
+    let mut now = NOW;
+    observe_scene(&mut host, &mut now);
+    let _ = register_model(&mut host, now, 1);
+    let mut steps = 0u64;
+    let deliver_at = now;
+    start_round(&mut host, &transport, &mut now, &mut steps);
+    let sink = transport.sink(0);
+    assert!(sink.send(text_event("phase2 deterministic reply")));
+    assert!(sink.send(completed(tokens_usage(input_tokens, output_tokens))));
+    assert!(settle_steps(&mut host, &mut now, &mut steps, false));
+    let commits = events(&host, &EventKind::RoundCommitted);
+    assert_eq!(commits.len(), 1);
+    assert_eq!(commits[0].data["input_tokens"], json!(input_tokens));
+    assert_eq!(commits[0].data["output_tokens"], json!(output_tokens));
+    assert!(device.acts().is_empty(), "text-only task dispatches no effect");
+    let timelines = events(&host, &other("round.timeline"));
+    assert_eq!(timelines.len(), 1, "one round.timeline event");
+    let timeline = &timelines[0].data;
+    let number = |field: &str| -> u64 {
+        timeline[field]
+            .as_u64()
+            .unwrap_or_else(|| panic!("round.timeline.{field} missing: {timeline}"))
+    };
+    let sent = number("sent_us");
+    let first_token = number("first_token_us");
+    let round_end = number("round_end_us");
+    let commit_at = commits[0].at_us;
+    assert!(
+        deliver_at <= sent && sent <= first_token && first_token <= round_end && round_end <= commit_at,
+        "timestamps are ordered: deliver={deliver_at} sent={sent} token={first_token} end={round_end} commit={commit_at}"
+    );
+    let virtual_elapsed = now - deliver_at;
+    json!({
+        "id": "success_text",
+        "classification": "success",
+        "input_tokens": input_tokens,
+        "output_tokens": output_tokens,
+        "cache_hit_tokens": Value::Null,
+        "effects_applied": 0,
+        "rounds_committed": 1,
+        "refusals": 0,
+        "latency": {
+            "steps": steps,
+            "virtual_elapsed_us": virtual_elapsed,
+            "deliver_to_sent_us": sent.saturating_sub(deliver_at),
+            "sent_to_first_token_us": first_token.saturating_sub(sent),
+            "sent_to_commit_us": commit_at.saturating_sub(sent),
+            "deliver_to_commit_us": commit_at.saturating_sub(deliver_at),
+            "sent_us": sent,
+            "first_token_us": first_token,
+            "round_end_us": round_end,
+            "commit_at_us": commit_at,
+            "opportunity_us": timeline["opportunity_us"],
+            "note": "round.timeline commit_start_us/commit_end_us are null without a device effect; commit time is the RoundCommitted event timestamp"
+        }
+    })
+}
+
+fn dir_files(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+/// Real checkpoint with an unacknowledged, held device effect; drop; reopen; verify the
+/// recovery classification is uncertain, nothing replays, and state matches the saved
+/// revision. Mirrors `host_recovery.rs` pending/uncertain semantics on a live round.
+fn scenario_recovery() -> Value {
+    let dir = TempDir::new("recovery");
+    let device1 = Arc::new(RecordingDevice::default());
+    device1.hold_acts(true);
+    let transport1 = ManualTransport::default();
+    let mut host1 = open_durable(dir.path(), device1.clone(), transport1.clone());
+    let mut now = NOW;
+    observe_scene(&mut host1, &mut now);
+    let h1 = host1
+        .register(
+            0,
+            Ring::Reactor,
+            Rights::ALL,
+            Arc::new(model_trigger(3)),
+            now,
+        )
+        .expect("register durable model trigger");
+    let mut steps = 0u64;
+    start_round(&mut host1, &transport1, &mut now, &mut steps);
+    let sink = transport1.sink(0);
+    assert!(sink.send(call_event("c-held", "click", r#"{"x":12,"y":18}"#)));
+    assert!(sink.send(completed(None)));
+    wait_until(
+        &mut host1,
+        &mut now,
+        &mut steps,
+        "held device effect",
+        |host| device1.held_tickets().len() == 1 && host.pending_device_effects() == 1,
+    );
+    assert!(
+        events(&host1, &EventKind::RoundCommitted).is_empty(),
+        "no receipt means no commit before the checkpoint"
+    );
+    let config_before = host1.kernel().config(h1).expect("trigger config").clone();
+    let fires_before = host1.kernel().state(h1).expect("trigger state").fires();
+    let archive_head_before = host1.archive().head(Some(h1));
+    let revision = host1
+        .checkpoint_now()
+        .expect("explicit checkpoint with a pending device effect");
+    assert!(revision >= 1);
+    drop(host1);
+
+    let device2 = Arc::new(RecordingDevice::default());
+    let transport2 = ManualTransport::default();
+    let mut host2 = open_durable(dir.path(), device2.clone(), transport2.clone());
+    let report = host2.recovery_report().expect("recovery report").clone();
+    assert!(report.recovered);
+    assert_eq!(report.revision, revision, "restored revision matches saved revision");
+    let uncertain_kinds: Vec<String> = report.uncertain.iter().map(|item| item.kind.clone()).collect();
+    assert!(
+        uncertain_kinds.iter().any(|kind| kind == "device_effect"),
+        "unacknowledged device effect must be classified uncertain: {uncertain_kinds:?}"
+    );
+    assert!(report.uncertain.iter().all(|item| item.kind == "device_effect" || item.kind == "device_request"), "unexpected uncertain kinds: {uncertain_kinds:?}");
+    assert_eq!(events(&host2, &EventKind::RoundCommitted).len(), 0);
+    assert_eq!(host2.rounds().len(), 0, "no old Round is restored");
+    assert_eq!(host2.llm_rounds().len(), 0, "no old model round is restored");
+    assert_eq!(host2.pending_device_effects(), 0, "old effects are never rehydrated");
+    assert_eq!(transport2.streams(), 0, "no model request is replayed on restart");
+    assert!(device2.acts().is_empty(), "no device effect is replayed on restart");
+    let h2 = h1;
+    assert!(host2.live_handles().iter().any(|handle| *handle == h2), "restored Handle kernel/slot/generation is stable");
+    assert_eq!(host2.kernel().state(h2).expect("restored state").status(), Status::Paused);
+    assert_eq!(host2.kernel().state(h2).expect("restored state").fires(), fires_before);
+    assert_eq!(*host2.kernel().config(h2).expect("restored config"), config_before);
+    assert!(host2.archive().await_writes(Duration::from_secs(2)));
+    assert_eq!(host2.archive().head(Some(h2)), archive_head_before, "archive head is unchanged by restart");
+    let requests_after_restart = transport2.streams();
+    let acts_after_restart = device2.acts().len();
+
+    // Explicit resume is the only path that allows new work; it starts a fresh round,
+    // never the interrupted one.
+    host2.resume_recovered(h2).expect("explicit resume");
+    let mut resumed_steps = 0u64;
+    start_round(&mut host2, &transport2, &mut now, &mut resumed_steps);
+    let sink2 = transport2.sink(0);
+    assert!(sink2.send(text_event("phase2 post-recovery round")));
+    assert!(sink2.send(completed(tokens_usage(33, 7))));
+    assert!(settle_steps(&mut host2, &mut now, &mut resumed_steps, false));
+    let commits2 = events(&host2, &EventKind::RoundCommitted);
+    assert_eq!(commits2.len(), 1, "a new explicit round commits after resume");
+    assert_eq!(commits2[0].data["input_tokens"], json!(33));
+    assert!(host2.archive().await_writes(Duration::from_secs(2)));
+    let archive_head_after = host2.archive().head(Some(h2));
+    assert!(archive_head_after.is_some(), "resumed round commits an archive node");
+    assert_ne!(archive_head_after, archive_head_before);
+    assert!(device2.acts().is_empty(), "text-only resumed round dispatches no device effect");
+    drop(host2);
+    json!({
+        "checkpoint_revision_positive": revision >= 1,
+        "checkpoint_revision_roundtrip_equal": true,
+        "recovered": report.recovered,
+        "uncertain_count": report.uncertain.len(),
+        "uncertain_kinds": uncertain_kinds,
+        "interrupted_count": report.interrupted.len(),
+        "abandoned_count": report.abandoned.len(),
+        "paused_triggers": report.paused_triggers.len(),
+        "restored_status": "paused",
+        "restored_fires": fires_before,
+        "requests_after_restart": requests_after_restart,
+        "device_acts_after_restart": acts_after_restart,
+        "rounds_after_restart": 0,
+        "llm_rounds_after_restart": 0,
+        "pending_device_effects_after_restart": 0,
+        "archive_head_before": archive_head_before,
+        "archive_head_after_resume": archive_head_after,
+        "config_equal_after_restart": true,
+        "explicit_resume_new_round_commits": 1
+    })
+}
+
+/// Durable host stopped via the cross-thread StopHandle while a model stream is open.
+/// Verifies no retry/new request, queue and payload ledger cleanup, no checkpoint temp
+/// file, and that the checkpoint/archive file lock is released by drop.
+fn scenario_cancel_and_durable_cleanup() -> Value {
+    let dir = TempDir::new("cancel");
+    let device = Arc::new(RecordingDevice::default());
+    let transport = ManualTransport::default();
+    let mut host = open_durable(dir.path(), device.clone(), transport.clone());
+    let mut now = NOW;
+    observe_scene(&mut host, &mut now);
+    let h = host
+        .register(
+            0,
+            Ring::Reactor,
+            Rights::ALL,
+            Arc::new(model_trigger(3)),
+            now,
+        )
+        .expect("register durable model trigger");
+    let mut steps = 0u64;
+    start_round(&mut host, &transport, &mut now, &mut steps);
+    let streams_before_stop = transport.streams();
+    let sink = transport.sink(0);
+    assert!(sink.send(text_event("partial before stop")));
+    host.step(now);
+    now += STEP_US;
+    steps += 1;
+    assert_eq!(host.llm_rounds().len(), 1, "round is still open before stop");
+    assert_eq!(transport.streams(), 1);
+    assert_eq!(events(&host, &EventKind::RoundCommitted).len(), 0);
+
+    host.stop_handle().stop();
+    let mut stopped = false;
+    for _ in 0..MAX_WAIT_STEPS {
+        host.step(now);
+        now += STEP_US;
+        steps += 1;
+        if host.is_estopped() && host.rounds().is_empty() && host.llm_rounds().is_empty() {
+            stopped = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_micros(200));
+    }
+    assert!(stopped, "the stop latch settles the host and its round");
+    let _ = steps;
+    assert!(host.is_estopped());
+    let estop_reason = host.estop_reason().unwrap_or_default().to_owned();
+    assert_eq!(estop_reason, "stop handle");
+    let aborted = events(&host, &EventKind::RoundAborted);
+    assert!(!aborted.is_empty(), "the open round is aborted, not silently dropped");
+    assert_eq!(events(&host, &EventKind::RoundCommitted).len(), 0);
+    assert_eq!(transport.streams(), streams_before_stop, "no model retry or new request after stop");
+    assert!(device.acts().is_empty(), "no device effect was dispatched for text only");
+    assert!(host.rounds().is_empty() && host.llm_rounds().is_empty());
+    assert_eq!(host.pending_device_effects(), 0);
+    let reserved_normal = host.normal_model_payload_reserved();
+    let reserved_total = host.accepted_payload_reserved();
+    assert_eq!(reserved_normal, 0, "accepted payload ledger is released on abort");
+    assert_eq!(reserved_total, 0);
+    let payload_snapshot = host.payload_budget_snapshot();
+    assert!(host.archive().await_writes(Duration::from_secs(2)), "archive writer flushes");
+    assert!(!dir.path().join("state.checkpoint.tmp").exists(), "checkpoint temporary file is renamed away");
+    let files_before_drop = dir_files(dir.path());
+    assert!(files_before_drop.iter().all(|name| !name.ends_with(".tmp")), "no temporary files remain: {files_before_drop:?}");
+    drop(host);
+    let files_after_drop = dir_files(dir.path());
+    assert!(files_after_drop.iter().all(|name| !name.ends_with(".tmp")), "no temporary files remain after drop: {files_after_drop:?}");
+    assert!(dir.path().join("state.json").exists(), "committed checkpoint survives");
+    // Opening the same durable paths proves the exclusive file lock was released on drop.
+    let reopen_device = Arc::new(RecordingDevice::default());
+    let reopen_transport = ManualTransport::default();
+    let host2 = open_durable(dir.path(), reopen_device, reopen_transport);
+    let restored = host2.recovery_report().expect("checkpoint reopens after stop");
+    let restored_recovered = restored.recovered;
+    let restored_paused = restored.paused_triggers.len();
+    assert!(restored_recovered);
+    assert!(
+        restored
+            .paused_triggers
+            .iter()
+            .any(|item| item.slot == h.slot())
+    );
+    assert!(host2.live_handles().iter().any(|handle| *handle == h), "restored Handle is stable after stop");
+    drop(host2);
+    json!({
+        "stop_reason": estop_reason,
+        "aborted_round_events": aborted.len(),
+        "delivered_rounds_before_stop": 1,
+        "transport_streams_before_stop": streams_before_stop,
+        "transport_streams_after_stop": streams_before_stop,
+        "device_acts": 0,
+        "rounds_after": 0,
+        "llm_rounds_after": 0,
+        "pending_device_effects": 0,
+        "normal_payload_reserved_bytes": reserved_normal,
+        "total_payload_reserved_bytes": reserved_total,
+        "payload_budget_snapshot": payload_snapshot,
+        "checkpoint_tmp_present": false,
+        "files_after_drop": files_after_drop,
+        "reopen_after_drop": true,
+        "paused_restored_triggers": restored_paused
+    })
+}
+
+/// Uses existing `ScriptedTransport` with `Step::Block`; the round is stopped through
+/// the same `StopHandle`, and the wrapped CancelToken acknowledgement must show the
+/// scripted producer finished. This is thread-completion evidence for the transport
+/// fixture only, not an OS thread or memory measurement.
+fn scenario_scripted_producer_stop_ack() -> Value {
+    let transport = ObservedTransport::new(vec![vec![
+        Step::Event(text_event("partial scripted stream")),
+        Step::Block,
+    ]]);
+    let device = Arc::new(RecordingDevice::default());
+    let mut deps = HostDeps::new(device);
+    deps.model = Some(Arc::new(transport.clone()));
+    deps.output = Arc::new(RecordingOutput::new());
+    deps.clock = Arc::new(ManualClock::new(NOW));
+    let mut host = Host::new(fresh_config(), deps);
+    let mut now = NOW;
+    observe_scene(&mut host, &mut now);
+    let _ = register_model(&mut host, now, 3);
+    let mut steps = 0u64;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let started = host.deliver(
+        Event::ExternalChannel {
+            channel: "bench".to_owned(),
+        },
+        now,
+    );
+    assert_eq!(started, 1);
+    let mut stream_started = false;
+    while Instant::now() < deadline {
+        host.step(now);
+        now += STEP_US;
+        steps += 1;
+        if transport.requests() == 1 && host.llm_rounds().len() == 1 && transport.in_flight() == 1 {
+            stream_started = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_micros(200));
+    }
+    assert!(stream_started, "scripted stream with a blocked producer is in flight");
+    assert_eq!(transport.in_flight(), 1);
+    host.stop_handle().stop();
+    let mut settled = false;
+    let settle_deadline = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < settle_deadline {
+        host.step(now);
+        now += STEP_US;
+        steps += 1;
+        if host.is_estopped() && host.rounds().is_empty() && host.llm_rounds().is_empty() {
+            settled = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_micros(200));
+    }
+    assert!(settled, "stop settles the scripted round");
+    let ack_deadline = Instant::now() + Duration::from_secs(10);
+    while transport.in_flight() != 0 && Instant::now() < ack_deadline {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let in_flight_after = transport.in_flight();
+    assert_eq!(in_flight_after, 0, "scripted producer acknowledged cancellation");
+    assert_eq!(transport.requests(), 1, "blocked script is cancelled, never retried");
+    assert_eq!(events(&host, &EventKind::RoundCommitted).len(), 0);
+    assert!(!events(&host, &EventKind::RoundAborted).is_empty());
+    let _ = steps;
+    json!({
+        "transport": "ScriptedTransport(Step::Block) wrapped for CancelToken acknowledgement",
+        "rounds_started": 1,
+        "transport_requests_before_stop": 1,
+        "transport_requests_after_stop": transport.requests(),
+        "scripted_producers_in_flight_before_stop": 1,
+        "scripted_producers_in_flight_after_stop": in_flight_after,
+        "cancellation_acknowledged": in_flight_after == 0,
+        "rounds_after_stop": 0,
+        "llm_rounds_after_stop": 0
+    })
+}
+
+#[test]
+fn phase2_local_e2e_benchmark_contract() {
+    let mut seed = SEED;
+    let (x, y, success_in, success_out) = seeded_point_and_usage(&mut seed);
+    let (_, _, refused_in, refused_out) = seeded_point_and_usage(&mut seed);
+    let (_, _, text_in, text_out) = seeded_point_and_usage(&mut seed);
+
+    let success_action = run_success_action(x, y, success_in, success_out);
+    let refused = run_refused_intent(refused_in, refused_out);
+    let failure = run_transport_failure();
+    let latency_runs: Vec<Value> = (0..3)
+        .map(|_| run_deterministic_text_round(text_in, text_out))
+        .collect();
+    assert_eq!(latency_runs[0], latency_runs[1], "fixed-step latency repeat 1 == 2");
+    assert_eq!(latency_runs[1], latency_runs[2], "fixed-step latency repeat 2 == 3");
+    let text_success = latency_runs[0].clone();
+    let latency = text_success["latency"].clone();
+    assert!(latency["steps"].as_u64().unwrap_or(0) > 0);
+    assert!(latency["virtual_elapsed_us"].as_u64().unwrap_or(0) > 0);
+
+    let recovery = scenario_recovery();
+    let cancellation = scenario_cancel_and_durable_cleanup();
+    let producer = scenario_scripted_producer_stop_ack();
+
+    let tasks = vec![
+        success_action.clone(),
+        refused.clone(),
+        failure.clone(),
+        json!({
+            "id": "success_text",
+            "classification": text_success["classification"],
+            "input_tokens": text_success["input_tokens"],
+            "output_tokens": text_success["output_tokens"],
+            "cache_hit_tokens": text_success["cache_hit_tokens"],
+            "effects_applied": text_success["effects_applied"],
+            "rounds_committed": text_success["rounds_committed"],
+            "refusals": text_success["refusals"]
+        }),
+    ];
+    let count = |class: &str| -> usize {
+        tasks
+            .iter()
+            .filter(|task| task["classification"] == class)
+            .count()
+    };
+    let successes = count("success");
+    let refusals = count("refused");
+    let failures = count("failed");
+    assert_eq!(tasks.len(), 4);
+    assert_eq!(successes, 2, "success_action + success_text");
+    assert_eq!(refusals, 1, "refused_intent");
+    assert_eq!(failures, 1, "transport_failure");
+    assert_eq!(successes + refusals + failures, tasks.len());
+    let input_total: u64 = tasks
+        .iter()
+        .map(|task| task["input_tokens"].as_u64().unwrap_or(0))
+        .sum();
+    let output_total: u64 = tasks
+        .iter()
+        .map(|task| task["output_tokens"].as_u64().unwrap_or(0))
+        .sum();
+    let cost_micro_usd = input_total
+        .saturating_mul(PRICE_INPUT_MICRO_USD_PER_TOKEN)
+        .saturating_add(output_total.saturating_mul(PRICE_OUTPUT_MICRO_USD_PER_TOKEN));
+    let input_expected = success_in + refused_in + text_in;
+    let output_expected = success_out + refused_out + text_out;
+    assert_eq!(input_total, input_expected, "committed input tokens match scripted receipts");
+    assert_eq!(output_total, output_expected, "committed output tokens match scripted receipts");
+
+    let summary = json!({
+        "schema": "phase2-local-e2e-v1",
+        "environment": {
+            "os": std::env::consts::OS,
+            "arch": std::env::consts::ARCH,
+            "profile": if cfg!(debug_assertions) { "debug" } else { "release" },
+            "feature_sqlite": cfg!(feature = "sqlite"),
+            "clock": "ManualClock: delivered events processed at deterministic 1000 us host-step cadence; no wall-clock latency asserted",
+            "network": "none: no socket/browser/provider path is exercised by this fixture",
+            "device": "RecordingDevice (synthetic scene and click receipts)",
+            "model": "ManualTransport events driven synchronously by the test (fresh scripted steps)"
+        },
+        "seed": SEED,
+        "tasks": {
+            "suite": "fixed deterministic classification suite, not a statistical success rate",
+            "total": tasks.len(),
+            "success": successes,
+            "refused": refusals,
+            "failed": failures,
+            "success_rate": successes as f64 / tasks.len() as f64,
+            "input_tokens": input_total,
+            "output_tokens": output_total,
+            "outcomes": tasks
+        },
+        "cost": {
+            "currency": "synthetic micro-USD",
+            "scope": "fixed task suite; scripted token receipts only, no real provider charge",
+            "input_micro_usd_per_token": PRICE_INPUT_MICRO_USD_PER_TOKEN,
+            "output_micro_usd_per_token": PRICE_OUTPUT_MICRO_USD_PER_TOKEN,
+            "task_suite_micro_usd": cost_micro_usd,
+            "note": "illustrative integer unit prices, not a provider tariff"
+        },
+        "latency": {
+            "definition": "text-only Functions round; synchronous test-driven transport; ManualClock 1000 us steps",
+            "repeats": latency_runs.len(),
+            "all_repeats_equal": true,
+            "metrics": latency,
+            "excluded": "device receipt/pump scheduling and wall-clock time are not included in this deterministic latency"
+        },
+        "recovery": recovery,
+        "cancellation": cancellation,
+        "producer_thread_ack": producer,
+        "cpu_memory": {
+            "status": "unverified",
+            "cpu": {
+                "status": "not_measured",
+                "reason": "integration-test process is shared with harness, device pump and archive threads; deterministic logical steps are not CPU time. A dedicated process-isolated benchmark or instrumentation is required."
+            },
+            "memory": {
+                "status": "not_measured",
+                "reason": "no per-Host RSS attribution exists at this test layer; allocator/process effects require a dedicated benchmark with process sampling (see bench_gperf's process sampler pattern) before reporting."
+            }
+        },
+        "limits": [
+            "synthetic RecordingDevice and test-driven model only; no browser, real OS isolation, real provider, network or paid call",
+            "fixed 4-task classification suite: failed and refused tasks stay in the denominator",
+            "CPU time, RSS and OS thread counts are not asserted; only queue/ledger/file-lock/transport-ack resource facts are checked",
+            "wall-clock latency and throughput are not measured by this test"
+        ]
+    });
+
+    let text = serde_json::to_string_pretty(&summary).expect("summary serializes");
+    println!("PHASE2_E2E_EVIDENCE_BEGIN\n{text}\nPHASE2_E2E_EVIDENCE_END");
+    if let Ok(path) = std::env::var("HRT_PHASE2_EVIDENCE_OUT") {
+        let path = path.trim();
+        if !path.is_empty() {
+            let path = PathBuf::from(path);
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent).expect("create evidence output directory");
+            }
+            std::fs::write(&path, format!("{text}\n")).expect("write evidence summary JSON");
+        }
+    }
+}

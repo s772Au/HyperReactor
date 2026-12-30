@@ -1,0 +1,188 @@
+{
+  "cancellation": {
+    "aborted_round_events": 1,
+    "checkpoint_tmp_present": false,
+    "delivered_rounds_before_stop": 1,
+    "device_acts": 0,
+    "files_after_drop": [
+      "archive.sqlite",
+      "state.checkpoint.prev",
+      "state.json"
+    ],
+    "llm_rounds_after": 0,
+    "normal_payload_reserved_bytes": 0,
+    "paused_restored_triggers": 1,
+    "payload_budget_snapshot": {
+      "macro": {
+        "limit": 12582912,
+        "reserved": 0
+      },
+      "normal": {
+        "limit": 12582912,
+        "reserved": 0
+      },
+      "total": {
+        "limit": 25165824,
+        "reserved": 0
+      }
+    },
+    "pending_device_effects": 0,
+    "reopen_after_drop": true,
+    "rounds_after": 0,
+    "stop_reason": "stop handle",
+    "total_payload_reserved_bytes": 0,
+    "transport_streams_after_stop": 1,
+    "transport_streams_before_stop": 1
+  },
+  "cost": {
+    "currency": "synthetic micro-USD",
+    "input_micro_usd_per_token": 1,
+    "note": "illustrative integer unit prices, not a provider tariff",
+    "output_micro_usd_per_token": 3,
+    "scope": "fixed task suite; scripted token receipts only, no real provider charge",
+    "task_suite_micro_usd": 786
+  },
+  "cpu_memory": {
+    "cpu": {
+      "reason": "integration-test process is shared with harness, device pump and archive threads; deterministic logical steps are not CPU time. A dedicated process-isolated benchmark or instrumentation is required.",
+      "status": "not_measured"
+    },
+    "memory": {
+      "reason": "no per-Host RSS attribution exists at this test layer; allocator/process effects require a dedicated benchmark with process sampling (see bench_gperf's process sampler pattern) before reporting.",
+      "status": "not_measured"
+    },
+    "status": "unverified"
+  },
+  "environment": {
+    "arch": "aarch64",
+    "clock": "ManualClock: delivered events processed at deterministic 1000 us host-step cadence; no wall-clock latency asserted",
+    "device": "RecordingDevice (synthetic scene and click receipts)",
+    "feature_sqlite": true,
+    "model": "ManualTransport events driven synchronously by the test (fresh scripted steps)",
+    "network": "none: no socket/browser/provider path is exercised by this fixture",
+    "os": "windows",
+    "profile": "debug"
+  },
+  "latency": {
+    "all_repeats_equal": true,
+    "definition": "text-only Functions round; synchronous test-driven transport; ManualClock 1000 us steps",
+    "excluded": "device receipt/pump scheduling and wall-clock time are not included in this deterministic latency",
+    "metrics": {
+      "commit_at_us": 5003000,
+      "deliver_to_commit_us": 1000,
+      "deliver_to_sent_us": 0,
+      "first_token_us": 5003000,
+      "note": "round.timeline commit_start_us/commit_end_us are null without a device effect; commit time is the RoundCommitted event timestamp",
+      "opportunity_us": 5002000,
+      "round_end_us": 5003000,
+      "sent_to_commit_us": 1000,
+      "sent_to_first_token_us": 1000,
+      "sent_us": 5002000,
+      "steps": 2,
+      "virtual_elapsed_us": 2000
+    },
+    "repeats": 3
+  },
+  "limits": [
+    "synthetic RecordingDevice and test-driven model only; no browser, real OS isolation, real provider, network or paid call",
+    "fixed 4-task classification suite: failed and refused tasks stay in the denominator",
+    "CPU time, RSS and OS thread counts are not asserted; only queue/ledger/file-lock/transport-ack resource facts are checked",
+    "wall-clock latency and throughput are not measured by this test"
+  ],
+  "producer_thread_ack": {
+    "cancellation_acknowledged": true,
+    "llm_rounds_after_stop": 0,
+    "rounds_after_stop": 0,
+    "rounds_started": 1,
+    "scripted_producers_in_flight_after_stop": 0,
+    "scripted_producers_in_flight_before_stop": 1,
+    "transport": "ScriptedTransport(Step::Block) wrapped for CancelToken acknowledgement",
+    "transport_requests_after_stop": 1,
+    "transport_requests_before_stop": 1
+  },
+  "recovery": {
+    "abandoned_count": 0,
+    "archive_head_after_resume": 2,
+    "archive_head_before": 1,
+    "checkpoint_revision_positive": true,
+    "checkpoint_revision_roundtrip_equal": true,
+    "config_equal_after_restart": true,
+    "device_acts_after_restart": 0,
+    "explicit_resume_new_round_commits": 1,
+    "interrupted_count": 1,
+    "llm_rounds_after_restart": 0,
+    "paused_triggers": 1,
+    "pending_device_effects_after_restart": 0,
+    "recovered": true,
+    "requests_after_restart": 0,
+    "restored_fires": 1,
+    "restored_status": "paused",
+    "rounds_after_restart": 0,
+    "uncertain_count": 1,
+    "uncertain_kinds": [
+      "device_effect"
+    ]
+  },
+  "schema": "phase2-local-e2e-v1",
+  "seed": 35347886005997,
+  "tasks": {
+    "failed": 1,
+    "input_tokens": 378,
+    "outcomes": [
+      {
+        "cache_hit_tokens": null,
+        "classification": "success",
+        "click": [
+          5,
+          17
+        ],
+        "effects_applied": 1,
+        "id": "success_action",
+        "input_tokens": 112,
+        "output_tokens": 42,
+        "refusals": 0,
+        "rounds_committed": 1
+      },
+      {
+        "cache_hit_tokens": null,
+        "classification": "refused",
+        "effects_applied": 0,
+        "id": "refused_intent",
+        "input_tokens": 175,
+        "output_tokens": 45,
+        "refusal_op": "tg",
+        "refusal_reason": "the management command was refused: Denied",
+        "refusals": 1,
+        "rounds_committed": 1
+      },
+      {
+        "abort_reason": "transport failed: phase2 scripted transport failure",
+        "aborted_rounds": 1,
+        "cache_hit_tokens": null,
+        "classification": "failed",
+        "effects_applied": 0,
+        "id": "transport_failure",
+        "input_tokens": 0,
+        "output_tokens": 0,
+        "refusals": 0,
+        "rounds_committed": 0
+      },
+      {
+        "cache_hit_tokens": null,
+        "classification": "success",
+        "effects_applied": 0,
+        "id": "success_text",
+        "input_tokens": 91,
+        "output_tokens": 49,
+        "refusals": 0,
+        "rounds_committed": 1
+      }
+    ],
+    "output_tokens": 136,
+    "refused": 1,
+    "success": 2,
+    "success_rate": 0.5,
+    "suite": "fixed deterministic classification suite, not a statistical success rate",
+    "total": 4
+  }
+}
