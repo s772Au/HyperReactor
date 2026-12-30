@@ -4,8 +4,9 @@
 //! the command line, from bounded local transcript files, or from stdin when
 //! `--transcript-file -` is given literally. This module constructs real `VoiceGate::query`
 //! indications and feeds them to the ordinary `Host::voice_indication` voice
-//! lane. It never reads a microphone, runs ASR/TTS, starts a device/model
-//! adapter, opens a network connection, or synthesizes an authorization.
+//! lane. With `--final`, each request also needs an explicit closure and a
+//! matching committed round. No microphone, ASR/TTS or device/model
+//! adapter is opened. No network or additional authorization is involved.
 //! A success record is printed only after the actual in-process
 //! `ScriptedTransport` received the formal `ModelRequest` and its route and
 //! appended `voice_query` payload matched the configured bounds exactly.
@@ -21,7 +22,7 @@ use hyperreactor_kernel::{
         testing::RecordingDevice,
     },
     native::sha256,
-    obs::EventBus,
+    obs::{EventBus, voice::{FinalQueryProgress, final_query_progress}},
     transport::{
         ModelTransport, ModelRequest, TransportEvent,
         testing::{ScriptedTransport, Step},
@@ -48,7 +49,7 @@ const MAX_STDIN_TIMEOUT_MS: u64 = 600_000;
 /// never be loaded into unbounded memory: files over the limit stop here and
 /// are refused before any Host or request exists.
 const TRANSCRIPT_FILE_READ_CAP: usize = MAX_UTTERANCE_BYTES_HARD + 1;
-const USAGE: &str = "usage: hr-host voice-query --config <host.json> (--transcript <text> | --transcript-file <path|->) --utterance-id <ID> [(--transcript <text> | --transcript-file <path|->) --utterance-id <ID> ...] [--confidence <0..1>] [--stdin-timeout-ms <1..=600000>]";
+const USAGE: &str = "usage: hr-host voice-query --config <host.json> (--transcript <text> | --transcript-file <path|->) --utterance-id <ID> [(--transcript <text> | --transcript-file <path|->) --utterance-id <ID> ...] [--confidence <0..1>] [--final] [--stdin-timeout-ms <1..=600000>]";
 
 #[derive(Debug)]
 enum TranscriptInput {
@@ -63,6 +64,7 @@ struct Options {
     config: PathBuf,
     queries: Vec<(u64, TranscriptInput)>,
     confidence: Option<f64>,
+    final_queries: bool,
     stdin_timeout_ms: u64,
 }
 #[derive(Debug)]
@@ -91,11 +93,16 @@ fn parse(args: &[String]) -> Result<Option<Options>, String> {
     let mut utterance_ids: Vec<u64> = Vec::new();
     let mut confidence: Option<f64> = None;
     let mut stdin_timeout_ms: Option<u64> = None;
+    let mut final_queries = false;
     let mut i = 0usize;
     while i < args.len() {
         let flag = args[i].as_str();
         match flag {
             "--help" | "-h" => return Ok(None),
+            "--final" => {
+                if final_queries { return Err("--final may be given once".to_owned()); }
+                final_queries = true;
+            }
             "--config" | "--transcript" | "--transcript-file" | "--utterance-id" | "--confidence" | "--stdin-timeout-ms" => {
                 i += 1;
                 let value = args.get(i).ok_or_else(|| format!("{flag} needs a value"))?;
@@ -155,6 +162,7 @@ fn parse(args: &[String]) -> Result<Option<Options>, String> {
         config,
         queries: sources.into_iter().zip(utterance_ids).map(|(source, id)| (id, source)).collect(),
         confidence,
+        final_queries,
         stdin_timeout_ms: stdin_timeout_ms.unwrap_or(DEFAULT_STDIN_TIMEOUT_MS),
     }))
 }
@@ -406,6 +414,18 @@ fn verify_voice_payload(payload: &Value, seq: u64, utterance_id: u64, expected_t
     Ok(())
 }
 
+// An empty round table and a transport request alone do not prove a commit.
+fn require_final_commit(index: usize, expected: u64, progress: Option<FinalQueryProgress>) -> Result<(), Failure> {
+    match progress {
+        Some(FinalQueryProgress::Committed(round)) if round == expected => Ok(()),
+        Some(FinalQueryProgress::Aborted(round)) if round == expected => {
+            Err(Failure::new("final_round_aborted", format!("final query {index} aborted")))
+        }
+        _ => Err(Failure::new("final_commit_unverified",
+            format!("missing matching closure and commit for final query {index}"))),
+    }
+}
+
 /// Run one bounded, explicit trusted-local-operator-transcript session.
 pub fn run(args: &[String]) -> i32 {
     let options = match parse(args) {
@@ -455,11 +475,19 @@ pub fn run(args: &[String]) -> i32 {
     // Validate every trusted-local gate construction before a Host exists.
     // Malformed operator input can therefore never be reported as a request.
     let gate = VoiceGate::local();
+    let gate_method = if options.final_queries { "query_final" } else { "query" };
+    let build_query = |seq, id, text: &str, at| {
+        if options.final_queries {
+            gate.query_final(seq, id, text, options.confidence, at)
+        } else {
+            gate.query(seq, id, text, options.confidence, at)
+        }
+    };
     for (index, (utterance_id, transcript)) in resolved_queries.iter().enumerate() {
         let seq = (index + 1) as u64;
-        if let Err(error) = gate.query(seq, *utterance_id, transcript.clone(), options.confidence, 0) {
+        if let Err(error) = build_query(seq, *utterance_id, transcript, 0) {
             return emit_failure(&mut out,
-                &Failure::new(error.code(), format!("VoiceGate::query rejected query {index} (seq {seq}, utterance {utterance_id}): {error}; no Host was constructed and no request was sent")),
+                &Failure::new(error.code(), format!("VoiceGate::{gate_method} rejected query {index} (seq {seq}, utterance {utterance_id}): {error}; no Host was constructed and no request was sent")),
                 options.queries.len(), 0, 0);
         }
     }
@@ -509,13 +537,15 @@ pub fn run(args: &[String]) -> i32 {
         for (index, (utterance_id, transcript)) in resolved_queries.iter().enumerate() {
             let seq = (index + 1) as u64;
             let at_us = clock.now_us();
-            let indication = gate.query(seq, *utterance_id, transcript.clone(), options.confidence, at_us).map_err(|error| Failure::new(error.code(), format!("VoiceGate::query rejected query {index}: {error}")))?;
+            let indication = build_query(seq, *utterance_id, transcript, at_us)
+                .map_err(|error| Failure::new(error.code(), format!("VoiceGate::{gate_method} rejected query {index}: {error}")))?;
             let before_requests = script.requests().len();
             let ack = host.voice_indication(indication, clock.now_us());
             processed = index + 1;
             match ack.kind {
                 VoiceAckKind::Accepted => {
-                    if ack.round.is_none() { return Err(Failure::new("voice_ack_mismatch", format!("accepted voice query {index} has no round; no request accepted"))); }
+                    let round = ack.round.ok_or_else(|| Failure::new("voice_ack_mismatch",
+                        format!("accepted voice query {index} has no round; no request accepted")))?;
                     let (expected_text, original_bytes, truncated) = truncate_utterance(transcript, max_utterance_bytes);
                     let request = wait_for_one_request(&mut host, &clock, &script, before_requests, index)?;
                     if request.provider != expected_provider || request.model != expected_model {
@@ -527,7 +557,7 @@ pub fn run(args: &[String]) -> i32 {
                         return Err(Failure::new("voice_ack_mismatch", format!("Host voice ack bounds differ from the verified request payload for query {index}")));
                     }
                     let owner = owner_label.clone().ok_or_else(|| Failure::new("voice_owner_missing", "accepted voice query has no live voice owner label"))?;
-                    let record = json!({
+                    let mut record = json!({
                         "schema": SCHEMA, "event": "voice_request", "mode": MODE, "offline_scripted": true, "diagnostic_only": false,
                         "query_index": index, "seq": seq, "utterance_id": utterance_id, "owner_trigger": owner, "channel": voice_channel,
                         "at_us": at_us, "round": ack.round, "ack_kind": "accepted", "ack_reason": ack.reason,
@@ -537,10 +567,16 @@ pub fn run(args: &[String]) -> i32 {
                         "provider": request.provider, "model": request.model, "request_voice_query_count": 1,
                         "request_transcript_verified": true, "route_verified": true,
                     });
+                    if options.final_queries {
+                        let progress = final_query_progress(&ack, &host.bus().snapshot(0));
+                        require_final_commit(index, round, progress)?;
+                        record["query_final"] = json!(true);
+                        record["round_status"] = json!("committed");
+                    }
                     emit(&mut out, &record).map_err(|error| Failure::new("output_io", format!("cannot write voice request record: {error}")))?;
                     accepted += 1;
                 }
-                VoiceAckKind::Duplicate => {
+                VoiceAckKind::Duplicate if !options.final_queries => {
                     let after = script.requests().len();
                     if after != before_requests {
                         return Err(Failure::new("unexpected_requests", format!("Duplicate voice query {index} produced {} unexpected transport request(s); no fake success", after - before_requests)));
@@ -572,7 +608,7 @@ pub fn run(args: &[String]) -> i32 {
             return Err(Failure::new("request_count_mismatch", format!("actual transport requests {}, host model requests {requests}, host model rounds {rounds}, accepted voice queries {accepted}; no fake success", script.requests().len())));
         }
         let owner = owner_label.ok_or_else(|| Failure::new("voice_owner_missing", "successful voice queries have no live voice owner label"))?;
-        Ok(json!({
+        let mut summary = json!({
             "schema": SCHEMA, "event": "summary", "mode": MODE, "offline_scripted": true, "diagnostic_only": false, "status": "ok",
             "voice_enabled": true, "voice_owner": owner, "channel": voice_channel,
             "queries": resolved_queries.len(), "accepted": accepted, "duplicates": duplicates, "rejected": 0,
@@ -582,7 +618,11 @@ pub fn run(args: &[String]) -> i32 {
             "clock": "std::time::Instant-backed MonotonicClock",
             "at_us_semantics": "elapsed microseconds at the trusted local operator voice_indication; not microphone/hardware capture, ASR timestamp, wall-clock or pacing",
             "asr_or_microphone": false, "transcript_printed": false,
-        }))
+        });
+        if options.final_queries {
+            summary["final_committed"] = json!(accepted);
+        }
+        Ok(summary)
     })();
     host.shutdown();
     match result {
@@ -597,5 +637,15 @@ pub fn run(args: &[String]) -> i32 {
             let requests = script.requests().len();
             emit_failure(&mut out, &failure, options.queries.len(), processed, requests)
         }
+    }
+}
+
+#[test]
+fn final_commit_requires_evidence_for_the_accepted_round() {
+    use FinalQueryProgress::{Aborted, Committed, Finalized, Started};
+    assert!(require_final_commit(0, 7, Some(Committed(7))).is_ok());
+    assert_eq!(require_final_commit(0, 7, Some(Aborted(7))).unwrap_err().kind, "final_round_aborted");
+    for evidence in [None, Some(Finalized), Some(Started(7)), Some(Committed(8)), Some(Aborted(8))] {
+        assert_eq!(require_final_commit(0, 7, evidence).unwrap_err().kind, "final_commit_unverified");
     }
 }

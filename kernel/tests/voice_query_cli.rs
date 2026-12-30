@@ -153,6 +153,8 @@ fn actual_hr_host_voice_query_sends_operator_transcript_through_formal_voice_lan
     let r = &records[0];
     assert_eq!(r["schema"], SCHEMA);
     assert_eq!(r["event"], "voice_request");
+    assert!(r.get("query_final").is_none() && r.get("round_status").is_none());
+    assert!(records[1].get("final_committed").is_none());
     assert_eq!(r["mode"], "offline_operator_one_shot");
     assert_eq!(r["offline_scripted"], true);
     assert_eq!(r["diagnostic_only"], false);
@@ -204,6 +206,79 @@ fn actual_hr_host_voice_query_sends_operator_transcript_through_formal_voice_lan
     assert!(s["at_us_semantics"].as_str().unwrap().contains("not microphone/hardware capture"));
     let raw = String::from_utf8(out.stdout).unwrap();
     assert!(!raw.contains("打开设置") && !raw.contains("quoted"), "CLI records/hashes summary must not echo the raw transcript: {raw}");
+}
+
+#[test]
+fn final_queries_report_each_verified_commit_in_order() {
+    let cfg = temp("final.json", &config("voice-in", true, 5, FULL_RIGHTS));
+    let out = run_with_stdin(&[
+        "voice-query", "--config", cfg.0.to_str().unwrap(), "--final",
+        "--transcript", "first", "--utterance-id", "12",
+        "--transcript-file", "-", "--utterance-id", "47", "--confidence", "0.75",
+    ], "现在继续".as_bytes());
+    assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
+    let records = rows(&out);
+    assert_eq!(records.len(), 3);
+    for (i, (id, expected)) in [(12, "first"), (47, "现")].into_iter().enumerate() {
+        let r = &records[i];
+        assert_eq!(r["event"], "voice_request");
+        assert_eq!(r["seq"], i + 1);
+        assert_eq!(r["utterance_id"], id);
+        assert_eq!(r["ack_kind"], "accepted");
+        assert_eq!(r["query_final"], true);
+        assert_eq!(r["round_status"], "committed");
+        assert!(r["round"].as_u64().is_some_and(|v| v > 0));
+        assert_eq!(r["request_text_sha256"], digest(expected.as_bytes()));
+        assert_eq!(r["truncated"], i == 1);
+        assert_eq!(r["confidence"], 0.75);
+    }
+    assert_ne!(records[0]["round"], records[1]["round"]);
+    assert_eq!(records[2]["event"], "summary");
+    assert_eq!(records[2]["requests"], 2);
+    assert_eq!(records[2]["final_committed"], 2);
+    assert!(!String::from_utf8_lossy(&out.stdout).contains("现在继续"));
+}
+
+#[test]
+fn final_rejects_a_late_revision_after_the_first_commit() {
+    let cfg = temp("closed.json", &config("voice-in", true, 8192, FULL_RIGHTS));
+    let out = run(&[
+        "voice-query", "--config", cfg.0.to_str().unwrap(),
+        "--transcript", "complete", "--utterance-id", "7",
+        "--transcript", "late private text", "--utterance-id", "7", "--final",
+    ]);
+    assert_eq!(out.status.code(), Some(4));
+    let records = rows(&out);
+    assert_eq!(records.len(), 2);
+    assert_eq!(records[0]["round_status"], "committed");
+    assert_eq!(records[1]["event"], "error");
+    assert_eq!(records[1]["kind"], "voice_rejected");
+    assert!(records[1]["typed"].as_str().unwrap().contains("utterance_finalized"));
+    assert_eq!(records[1]["queries_processed"], 2);
+    assert_eq!(records[1]["requests_emitted"], 1);
+    for stream in [&out.stdout, &out.stderr] {
+        assert!(!String::from_utf8_lossy(stream).contains("late private text"));
+    }
+}
+
+#[test]
+fn final_prevalidates_all_sources_and_cannot_be_repeated() {
+    let cfg = temp("preflight.json", &config("voice-in", true, 8192, FULL_RIGHTS));
+    let mut args = vec![
+        "voice-query", "--config", cfg.0.to_str().unwrap(), "--final",
+        "--transcript", "first", "--utterance-id", "1",
+        "--transcript", "  ", "--utterance-id", "2",
+    ];
+    let out = run(&args);
+    assert_eq!(out.status.code(), Some(4));
+    let records = rows(&out);
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0]["kind"], "empty_transcript");
+    assert_eq!(records[0]["requests_emitted"], 0);
+    args.push("--final");
+    let twice = run(&args);
+    assert_eq!(twice.status.code(), Some(2));
+    assert!(twice.stdout.is_empty());
 }
 
 #[test]
