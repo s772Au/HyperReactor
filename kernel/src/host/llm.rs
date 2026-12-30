@@ -48,7 +48,7 @@ use std::{
     },
 };
 
-/// Longest output text one round commits, in bytes.
+/// Per-round history budget for streamed text, independent of chunk size.
 const MAX_OUTPUT_TEXT: usize = 64 * 1024;
 
 /// Round125 normal (non-macro) LLM round upstream EventSink bounds. The
@@ -199,6 +199,8 @@ pub struct ModelRound {
     pub suffix: Option<assembly::CommitSuffix>,
     /// Output items of the branch, in provider order.
     pub output: Vec<Value>,
+    /// Prefix accounting for the host's synthesized assistant messages.
+    pub stream_text: StreamText,
     /// Calls enqueued in the current kernel stream.
     pub calls: Vec<CallRecord>,
     /// Last stable effect id handed out in this round. It never resets when
@@ -231,7 +233,7 @@ pub struct ModelRound {
     /// Explicit Functions wait to acknowledge when this barrier opens.
     pub wait_call_id: Option<String>,
     pub pending_calls: Vec<PendingCall>,
-    /// Free text the model produced, when the configuration allows it.
+    /// Retained free-text fragments, when the configuration allows them.
     pub text: Vec<String>,
     pub renew: bool,
     /// `view` tool attempts of this round (accepted or refused after the
@@ -401,33 +403,80 @@ impl ModelRound {
 
     /// Append model text to the branch as an assistant message.
     pub fn push_text(&mut self, text: &str) {
-        push_text_into(&mut self.output, text);
+        self.stream_text.push(&mut self.output, text);
+    }
+
+    pub(super) fn push_free_text(&mut self, text: &str) {
+        self.stream_text.push_free(&mut self.output, &mut self.text, text);
     }
 }
 
-/// Append model text to the branch as an assistant message.
-fn push_text_into(output: &mut Vec<Value>, text: &str) {
-    if text.is_empty() {
-        return;
+/// This accounts for fragments synthesized by the host. A provider's
+/// completed item has separate identity and must never be extended in place.
+#[derive(Default)]
+pub struct StreamText {
+    original: u64,
+    retained: usize,
+    last: Option<usize>,
+}
+
+impl StreamText {
+    /// Bytes received for synthesized assistant messages in this round.
+    pub fn original_bytes(&self) -> u64 {
+        self.original
     }
-    if let Some(Value::Object(item)) = output.last_mut()
-        && item.get("role").and_then(Value::as_str) == Some("assistant")
-        && let Some(content) = item.get_mut("content").and_then(Value::as_array_mut)
-        && let Some(first) = content.first_mut()
-        && let Some(existing) = first["text"].as_str().map(str::to_owned)
-    {
-        if existing.len() >= MAX_OUTPUT_TEXT {
-            return;
+
+    /// Bytes actually appended to those messages in this round.
+    pub fn retained_bytes(&self) -> usize {
+        self.retained
+    }
+
+    /// Whether a fragment no longer fit in the history budget.
+    pub fn truncated(&self) -> bool {
+        self.original > self.retained as u64
+    }
+
+    fn push_free(&mut self, output: &mut Vec<Value>, free: &mut Vec<String>, text: &str) {
+        let kept = self.push(output, text);
+        if !kept.is_empty() {
+            free.push(kept.to_owned());
         }
-        let mut joined = existing;
-        joined.push_str(text);
-        first["text"] = Value::String(joined);
-        return;
     }
-    output.push(json!({
-        "role": "assistant",
-        "content": [{"type": "output_text", "text": text}],
-    }));
+
+    fn push<'s>(&mut self, output: &mut Vec<Value>, text: &'s str) -> &'s str {
+        let cut = self.truncated();
+        self.original = self.original.saturating_add(text.len() as u64);
+        // Once a character doesn't fit, never fill the gap with a later
+        // fragment. The history must be a prefix of the original stream.
+        if cut || text.is_empty() {
+            return "";
+        }
+        let mut n = text.len().min(MAX_OUTPUT_TEXT - self.retained);
+        while !text.is_char_boundary(n) {
+            n -= 1;
+        }
+        if n == 0 {
+            return "";
+        }
+        self.retained += n;
+        let kept = &text[..n];
+        if let Some(i) = self.last
+            && i + 1 == output.len()
+            && let Some(Value::String(existing)) = output[i]
+                .get_mut("content")
+                .and_then(|parts| parts.get_mut(0))
+                .and_then(|p| p.get_mut("text"))
+        {
+            existing.push_str(kept);
+        } else {
+            self.last = Some(output.len());
+            output.push(json!({
+                "role": "assistant",
+                "content": [{"type": "output_text", "text": kept}],
+            }));
+        }
+        kept
+    }
 }
 
 /// Handle a budget-triggered fitting compaction plan: record/report it, and
@@ -1005,6 +1054,7 @@ fn start_at(host: &mut Host, id: RoundId, now: u64, compaction_depth: u8) {
         image_load,
         suffix: commit_suffix,
         output: Vec::new(),
+        stream_text: StreamText::default(),
         calls: Vec::new(),
         next_effect_id: 0,
         dispatched_effects: BTreeSet::new(),
@@ -1188,6 +1238,7 @@ fn pump_round(host: &mut Host, id: RoundId, now: u64) {
                     timeline,
                     text,
                     output,
+                    stream_text,
                     first_token,
                     stream,
                     protocol,
@@ -1201,6 +1252,7 @@ fn pump_round(host: &mut Host, id: RoundId, now: u64) {
                     timeline,
                     text,
                     output,
+                    stream_text,
                     first_token,
                     stream: *stream,
                     protocol: *protocol,
@@ -1459,6 +1511,7 @@ struct EventFields<'a> {
     timeline: &'a mut crate::timing::RoundTimeline,
     text: &'a mut Vec<String>,
     output: &'a mut Vec<Value>,
+    stream_text: &'a mut StreamText,
     first_token: &'a mut bool,
     stream: Stream,
     protocol: Protocol,
@@ -1533,12 +1586,11 @@ fn handle_event(
                 match fields.protocol {
                     Protocol::Functions => {
                         if free_text {
-                            fields.text.push(text.clone());
-                            push_text_into(fields.output, text);
+                            fields.stream_text.push_free(fields.output, fields.text, text);
                         }
                     }
                     _ => {
-                        push_text_into(fields.output, text);
+                        fields.stream_text.push(fields.output, text);
                     }
                 }
             }
@@ -2058,6 +2110,14 @@ fn finish_commit(
         "cache_receipt": cached_tokens.is_some(),
     });
     effect_ledger.attach_to(&mut committed_data);
+    let text = &round.stream_text;
+    if branch.is_some() && text.original_bytes() > 0 {
+        committed_data["stream_text"] = json!({
+            "original_bytes": text.original_bytes(),
+            "retained_bytes": text.retained_bytes(),
+            "truncated": text.truncated(),
+        });
+    }
     host.bus.emit(
         now,
         EventKind::RoundCommitted,
@@ -2471,7 +2531,7 @@ fn release_barriers(host: &mut Host, round: &mut ModelRound, now: u64) {
     round.control_result(wait, "settled");
     let held = std::mem::take(&mut round.held);
     for queued in held {
-        intents::apply_stream(host, round, queued, now);
+        intents::resume_stream(host, round, queued, now);
     }
 }
 
