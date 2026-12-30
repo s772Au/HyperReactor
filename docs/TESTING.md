@@ -122,6 +122,14 @@ cargo test --locked --all-features --manifest-path kernel/Cargo.toml --test trig
 
 Linux supports routing between registered programs. The Windows managed worker launcher and its isolation policy remain Windows-only. On Linux, `managed_lifecycle` checks artifact hashing without launching a worker.
 
+For a Linux job that already compiles all targets and runs `npm test`, run
+`bash scripts/verify-linux-portability.sh --fixtures-only` from the repository
+root. It checks routing, artifact hashing, frame and change-watch fixtures,
+local file URL encoding and shutdown of private process groups. It requires
+Node.js 24, `pgrep` (procps) and procfs. The checks use recording adapters
+and reject empty test selections. They do not install JavaScript packages
+or launch a browser. Omit the flag for the full portability check.
+
 On Windows the default suites build and launch reviewed worker fixtures in `host_program` and `managed_lifecycle`. The latter includes cutover with an in-flight call, the new entry grant and retry after a rejected switch. These tests require `rustc` on `PATH` and a writable temporary directory and deployment root. The host supplies the inheritable Low mandatory label on its fresh disposable staging and TrustedLowIntegrity version directories. See [MANAGED.md](MANAGED.md) for the scope and same-user race considerations.
 
 The compile timeout, resource limit, cancelled build, two watchdog, hang detection, CPU and output quota tests depend on scheduling or resource usage. Preserve a failure log and diagnose the cause under comparable load before drawing conclusions.

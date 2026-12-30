@@ -3,6 +3,9 @@
 #
 # One command from the repository root (or anywhere):
 #     bash scripts/verify-linux-portability.sh
+# For CI jobs which already compile all targets and run npm test:
+#     bash scripts/verify-linux-portability.sh --fixtures-only
+# This runs only the Linux fixtures (steps 2-7), with the same result checks.
 #
 # Needs: Linux x86_64, stable Rust, a C toolchain, pkg-config, libssl-dev
 # (bundled SQLite / native-tls), Node.js and npm, procps (pgrep) and a mounted
@@ -29,6 +32,15 @@
 # This script is the handoff for a clean Debian run; read its SKIPPED lines.
 
 set -euo pipefail
+
+fixtures_only=false
+if (( $# )); then
+  if [[ $# != 1 || $1 != --fixtures-only ]]; then
+    echo "usage: bash scripts/verify-linux-portability.sh [--fixtures-only]" >&2
+    exit 2
+  fi
+  fixtures_only=true
+fi
 
 # rustup installs cargo and rustc in ~/.cargo/bin, which non-login shells may not see.
 if [[ -d "$HOME/.cargo/bin" ]]; then
@@ -139,8 +151,8 @@ if [[ $(uname -s) != Linux ]]; then
 fi
 
 say "step 0: environment and prerequisites"
-git rev-parse --short=12 HEAD 2>/dev/null || true
-uname -sr
+git rev-parse HEAD 2>/dev/null || true
+uname -srm
 if [[ -r /etc/os-release ]]; then
   # shellcheck disable=SC1091
   . /etc/os-release
@@ -148,7 +160,11 @@ if [[ -r /etc/os-release ]]; then
 fi
 
 missing=()
-for tool in rustc cargo gcc node npm pgrep git; do
+tools=(rustc cargo gcc node pgrep git)
+if [[ $fixtures_only == false ]]; then
+  tools+=(npm)
+fi
+for tool in "${tools[@]}"; do
   command -v "$tool" >/dev/null 2>&1 || missing+=("$tool")
 done
 if (( ${#missing[@]} )); then
@@ -162,20 +178,24 @@ fi
 rustc -V
 cargo -V
 node -v
-npm -v
 pgrep --version | head -n 1
-if [[ -x /usr/bin/chromium ]]; then
-  echo "chromium: $(/usr/bin/chromium --version 2>/dev/null | head -n 1)"
-else
-  echo "chromium: /usr/bin/chromium is not executable; step 9 will be reported as skipped"
+if [[ $fixtures_only == false ]]; then
+  npm -v
+  if [[ -x /usr/bin/chromium ]]; then
+    echo "chromium: $(/usr/bin/chromium --version 2>/dev/null | head -n 1)"
+  else
+    echo "chromium: /usr/bin/chromium is not executable; step 9 will be reported as skipped"
+  fi
 fi
 
 if [[ $(node -e 'console.log(Number(process.versions.node.split(".")[0]))') -lt 24 ]]; then
   echo "WARN: Node.js 24 is the documented runtime; this host has $(node -v)." >&2
 fi
 
-say "step 1: cargo check, all features and all targets"
-cargo check --locked --manifest-path kernel/Cargo.toml --all-features --all-targets
+if [[ $fixtures_only == false ]]; then
+  say "step 1: cargo check, all features and all targets"
+  cargo check --locked --manifest-path kernel/Cargo.toml --all-features --all-targets
+fi
 
 say "step 2: program routing and cutover on Linux (contract_slots)"
 run_cargo_tests contract_slots 1 15 --test contract_slots
@@ -197,6 +217,11 @@ run_cargo_tests host-process-local-page-url 1 1 --test host_process -- --exact l
 
 say "step 7: W0 host/adapter shutdown in private Linux process groups"
 run_cargo_tests w0_process 1 8 --test w0_process -- --test-threads=1
+
+if [[ $fixtures_only == true ]]; then
+  say "Linux fixtures passed (steps 2-7 only). All-target, npm and browser checks were not run."
+  exit 0
+fi
 
 say "step 8: locked JavaScript dependencies and the default npm test suite"
 npm ci --ignore-scripts --no-audit --no-fund
