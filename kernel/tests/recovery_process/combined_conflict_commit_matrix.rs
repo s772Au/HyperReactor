@@ -385,10 +385,8 @@ fn run_worker(s: &ConflictScenario, dir: PathBuf) {
                 && device.held_tickets().len() == 1
                 && (!extra_same_round || (
                     device.acts().len() == 2 + idx
-                        && (idx == 0 || (
-                            h.device_receipts().count() == 2 + idx
-                                && h.device_receipts().any(|r| r.round == Some(1) && r.effect_id == idx as u64 + 1 && r.outcome == DeviceOutcome::Pending)
-                        ))
+                        && h.device_receipts().count() == 2 + idx
+                        && h.device_receipts().any(|r| r.round == Some(1) && r.effect_id == idx as u64 + 1 && r.outcome == DeviceOutcome::Pending)
                 ))
         });
         let ticket = device.held_tickets()[0];

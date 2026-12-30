@@ -157,7 +157,7 @@ cargo test --offline --locked --all-features --manifest-path kernel/Cargo.toml -
 - `uncertain` 包括派发前的保守记录（`device_request`）和等待设备回执的动作（`device_effect`）。候选可能因资源冲突、依赖或守卫未通过而未发出。重启不重放动作，已经发生的物理效果不能回滚。轮次归属与设备所有权分别记录，详见 [OBSERVABILITY.md](OBSERVABILITY.md)。
 - `interrupted`：在途模型/模型请求等被中断的工作；同样报告一次，不把旧模型请求重放。`pending.dispatches` 中仍有 live 粒度的描述符会覆盖对应的粗粒度描述符；恢复报告不是设备收据。
 
-**组合崩溃窗口（真实子进程硬杀）。** 两个重叠轮次（模型轮、Program 轮或宏调用）与真实设备动作并存时，恢复只读 durable 文件且不重放；九十七个回归分别核对（其中 archive-conflict commit 的 24 个组合场景由 `kernel/tests/recovery_process/combined_conflict_commit_matrix.rs` 的表驱动 runner 统一覆盖：数据表记录 late 轮数（1/2/3）、每击或每轮的 Applied/Rejected/Uncertain 终态、text-only 窗口、标签与 env key，并保留全部原父测试入口；下列 23 条均指向该家族文件）：
+**组合崩溃窗口（真实子进程硬杀）。** 两个重叠轮次（模型轮、Program 轮或宏调用）与真实设备动作并存时，恢复只读 durable 文件且不重放；九十七个回归分别核对（其中 archive-conflict commit 的 24 个组合场景由 `kernel/tests/recovery_process/combined_conflict_commit_matrix.rs` 的表驱动 runner 统一覆盖：数据表记录 late 轮数（1/2/3）、每击或每轮的 Applied/Rejected/Uncertain 终态、text-only 窗口、标签与 env key，并保留全部原父测试入口；下列 24 条均指向该家族文件）：
 
 - winner 的点击已 Applied 且归档分支已提交、迟到轮只有 Pending 设备票据：winner 前缀保留，迟到轮的 Pending 收据恢复为 `uncertain` 并保留原 `action_id`/票据/轮次/归属（`kernel/tests/recovery_process/combined_winner_late.rs`）。
 - winner 的点击已 Applied 且归档分支已提交、迟到轮也已 Applied 但模型流未结束且未 abort 时被硬杀：两条收据都保持 `Applied`，`uncertain` 为空，`interrupted` 仅报告一条迟到 `model_request`（`kernel/tests/recovery_process/combined_late_applied.rs`）。
