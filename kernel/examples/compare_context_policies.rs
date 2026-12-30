@@ -1,5 +1,7 @@
 //! Compare three history policies at the same correction in a scripted stream.
 //! Run with cargo run --offline --locked --example compare_context_policies.
+//! Append `-- --repeat` to correct the schedule again and measure the fifth
+//! request. Both byte counts cover serialized input, including tool receipts.
 use hyperreactor_kernel::{
     Rights, Ring,
     contract::config::Protocol,
@@ -25,6 +27,8 @@ const ORDER: &str = "Order R7";
 const DETAIL: &str = "Keep cartons upright. Use the east entrance.";
 const OLD: &str = "Tentative pickup at dock 2.";
 const NEW: &str = "Confirmed pickup at dock 5.";
+const FINAL: &str = "Final pickup at dock 8.";
+const PROMPT: &str = "Read the next update.";
 const TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -34,39 +38,51 @@ enum Policy {
     Selective,
 }
 
-fn scripts(policy: Policy, notes: usize) -> ScriptedTransport {
+#[derive(Clone, Copy, PartialEq)]
+enum Scenario {
+    Single,
+    Repeat,
+    LeaveResult,
+}
+
+fn scripts(policy: Policy, notes: usize, scenario: Scenario) -> ScriptedTransport {
     let reply = |text: &str| Step::Event(TransportEvent::TextDelta(text.into()));
     let done = || Step::Event(TransportEvent::Completed { usage: None });
-    let mut correction = vec![reply("Update received. ")];
-    // The edit acts on the four committed items from the first two rounds.
-    // Each replacement is a fixed, human-written summary of the same input.
-    let edit = match policy {
-        Policy::Append => None,
-        Policy::Summarize => {
-            Some(json!([{"Edit":[4,"Order R7. Discard the tentative schedule."]}]))
+    let correction = |id: &str, replace: usize, summary: &str, text: &str| {
+        let mut steps = vec![reply("Update received. ")];
+        let edit = match policy {
+            Policy::Append => None,
+            Policy::Summarize => Some(json!([{"Edit":[replace,format!("{ORDER}. {summary}")]}])),
+            Policy::Selective => Some(json!([{"Keep":2},{"Edit":[replace,summary]}])),
+        };
+        if let Some(ops) = edit {
+            steps.push(Step::Event(TransportEvent::FunctionArgsDone {
+                name: "edit".into(),
+                call_id: id.into(),
+                arguments: ops.to_string(),
+            }));
         }
-        Policy::Selective => {
-            Some(json!([{"Keep":2},{"Edit":[2,"Discard the tentative schedule."]}]))
-        }
+        steps.extend([reply(text), done()]);
+        steps
     };
-    if let Some(ops) = edit {
-        correction.push(Step::Event(TransportEvent::FunctionArgsDone {
-            name: "edit".into(),
-            call_id: "correct".into(),
-            arguments: ops.to_string(),
-        }));
-    }
-    correction.extend([reply(NEW), done()]);
     let mut schedule = OLD.to_owned();
     for n in 0..notes {
         schedule.push_str(&format!(" Scan {n}: awaiting dispatch."));
     }
-    ScriptedTransport::new(vec![
+    let mut rounds = vec![
         vec![reply(&format!("{ORDER}. {DETAIL}")), done()],
         vec![reply(&schedule), done()],
-        correction,
-        vec![reply("Received."), done()],
-    ])
+        correction("correct", if policy == Policy::Selective { 2 } else { 4 },
+            "Discard the tentative schedule.", NEW),
+    ];
+    if scenario != Scenario::Single {
+        // A summary and five newly committed items end in the edit result.
+        // Replacing only five of the six would strand that result.
+        let replace = if scenario == Scenario::Repeat { 6 } else { 5 };
+        rounds.push(correction("reschedule", replace, "Only the latest pickup applies.", FINAL));
+    }
+    rounds.push(vec![reply("Received."), done()]);
+    ScriptedTransport::new(rounds)
 }
 
 // Fix the timestamp seen in each request. The wall clock only bounds the
@@ -86,8 +102,21 @@ fn drive(host: &mut Host, clock: &ManualClock, done: impl Fn(&Host) -> bool) {
     }
 }
 
-fn run(policy: Policy, notes: usize) -> (Vec<ModelRequest>, Vec<Value>) {
-    let transport = Arc::new(scripts(policy, notes));
+fn edit_receipt(items: &[Value], id: &str) -> Value {
+    let mut tools = items.iter().filter(|item| item["type"].is_string());
+    let call = tools.next().unwrap();
+    let result = tools.next().unwrap();
+    assert!(tools.next().is_none());
+    assert_eq!(call["type"], "function_call");
+    assert_eq!(call["name"], "edit");
+    assert_eq!(call["call_id"], id);
+    assert_eq!(result["type"], "function_call_output");
+    assert_eq!(result["call_id"], call["call_id"]);
+    serde_json::from_str(result["output"].as_str().unwrap()).unwrap()
+}
+
+fn run(policy: Policy, notes: usize, scenario: Scenario) -> Vec<ModelRequest> {
+    let transport = Arc::new(scripts(policy, notes, scenario));
     let clock = Arc::new(ManualClock::new(1_000_000));
     let mut deps = HostDeps::new(Arc::new(RecordingDevice::default()));
     deps.clock = clock.clone();
@@ -104,7 +133,7 @@ fn run(policy: Policy, notes: usize) -> (Vec<ModelRequest>, Vec<Value>) {
         "script",
         vec![],
         1,
-        "Read the next update.",
+        PROMPT,
     );
     trigger.context.follow = true;
     trigger.input.tools.core = true;
@@ -115,7 +144,8 @@ fn run(policy: Policy, notes: usize) -> (Vec<ModelRequest>, Vec<Value>) {
         .register(0, Ring::System, rights, Arc::new(trigger), clock.now())
         .unwrap();
     let mut heads = Vec::new();
-    for round in 1..=4 {
+    let rounds = if scenario == Scenario::Single { 4 } else { 5 };
+    for round in 1..=rounds {
         clock.set(1_000_000 + round * 1_000_000);
         let event = Event::ExternalChannel {
             channel: "board".into(),
@@ -132,15 +162,25 @@ fn run(policy: Policy, notes: usize) -> (Vec<ModelRequest>, Vec<Value>) {
         .iter()
         .filter(|e| e.trigger == Some(handle) && e.kind == EventKind::RoundCommitted)
         .collect();
-    assert_eq!(commits.len(), 4);
+    assert_eq!(commits.len() as u64, rounds);
     for commit in commits {
         assert_eq!(commit.data["branch"], true);
         assert_eq!(commit.data["cache_receipt"], false);
         assert!(commit.data["cache_hit_tokens"].is_null());
     }
-    let mut requests = transport.requests();
-    assert_eq!(requests.len(), 4);
-    let next = requests.pop().unwrap().input;
+    let requests = transport.requests();
+    assert_eq!(requests.len() as u64, rounds);
+    check_corrections(&host, &heads, &requests, policy, scenario);
+    requests
+}
+
+fn check_corrections(
+    host: &Host,
+    heads: &[i64],
+    requests: &[ModelRequest],
+    policy: Policy,
+    scenario: Scenario,
+) {
     let before = &requests[2].input;
     // Re-open the earlier point after the correction. Its content must still
     // match the immutable prefix of the request that issued the edit.
@@ -148,24 +188,57 @@ fn run(policy: Policy, notes: usize) -> (Vec<ModelRequest>, Vec<Value>) {
     assert_eq!(before.len(), 5);
     assert!(original.items().eq(before[..4].iter()));
     assert!(in_messages(&before[3..4], OLD));
-    let updated = host.archive().prefix(heads[2]).unwrap();
-    assert!(updated.items().eq(next[..next.len() - 1].iter()));
-    if policy != Policy::Append {
-        let call = next
-            .iter()
-            .find(|item| item["type"] == "function_call")
-            .unwrap();
-        let result = next
-            .iter()
-            .find(|item| item["type"] == "function_call_output")
-            .unwrap();
-        assert_eq!(call["name"], "edit");
-        assert_eq!(call["call_id"], "correct");
-        assert_eq!(result["call_id"], call["call_id"]);
-        let receipt: Value = serde_json::from_str(result["output"].as_str().unwrap()).unwrap();
+    for i in 3..requests.len() {
+        let input = &requests[i].input;
+        let first = i == 3;
+        let (call_id, current, ms) = if first { ("correct", NEW, 5000) } else { ("reschedule", FINAL, 6000) };
+        let (tail, history) = input.split_last().unwrap();
+        assert!(host.archive().prefix(heads[i - 1]).unwrap().items().eq(history));
+        assert_eq!(tail, &json!({"role":"user","content":[
+            {"type":"input_text","text":PROMPT},
+            {"type":"input_text","text":format!("[HR_CLOCK] now_ms={ms}")}
+        ]}));
+        assert!(in_messages(history, current));
+        assert!(in_messages(history, ORDER));
+        assert_eq!(in_messages(history, DETAIL), policy != Policy::Summarize);
+        assert_eq!(in_messages(history, "dock 2"), policy == Policy::Append);
+        if first {
+            assert!(!in_messages(history, FINAL));
+        } else {
+            let retained = policy == Policy::Append || scenario == Scenario::LeaveResult;
+            assert_eq!(in_messages(history, "dock 5"), retained);
+        }
+        let previous = &requests[i - 1].input;
+        let previous = &previous[..previous.len() - 1];
+        if policy == Policy::Append {
+            assert!(history.starts_with(previous));
+            assert!(history.iter().all(|item| !item["type"].is_string()));
+            continue;
+        }
+        if !first && scenario == Scenario::LeaveResult {
+            assert!(history.starts_with(previous));
+            let receipt = edit_receipt(&history[previous.len()..], call_id);
+            assert!(receipt["error"].as_str().unwrap().contains("together"));
+            assert!(receipt.get("node").is_none());
+            assert!(receipt.get("moved").is_none());
+            continue;
+        }
+        let receipt = edit_receipt(history, call_id);
         assert_eq!(receipt["moved"], true);
+        let edited = host.archive().prefix(receipt["node"].as_i64().unwrap()).unwrap();
+        let count = if policy == Policy::Selective { 3 } else { 1 };
+        assert_eq!(receipt["prefix_items"], count);
+        assert!(edited.items().eq(&history[..count]));
+        assert_eq!(history.len(), count + 5);
+        assert_eq!(&history[..count - 1], &before[..count - 1]);
+        let suffix = if first {
+            "Discard the tentative schedule."
+        } else {
+            "Only the latest pickup applies."
+        };
+        let summary = if count == 1 { format!("Order R7. {suffix}") } else { suffix.to_owned() };
+        assert_eq!(history[count - 1], json!({"role":"user","content":summary}));
     }
-    (requests, next)
 }
 
 // Tool arguments may repeat an order number even when the actual summary
@@ -187,17 +260,20 @@ fn in_messages(input: &[Value], fact: &str) -> bool {
     })
 }
 
-fn compare(notes: usize) -> [usize; 3] {
+fn compare(notes: usize, scenario: Scenario) -> [usize; 3] {
     let mut baseline = None;
     [Policy::Append, Policy::Summarize, Policy::Selective].map(|policy| {
-        let (requests, next) = run(policy, notes);
-        assert_eq!(baseline.get_or_insert_with(|| requests.clone()), &requests);
-        let retained = requests[2].input.iter().take(4).zip(&next)
+        let requests = run(policy, notes, scenario);
+        assert_eq!(baseline.get_or_insert_with(|| requests[..3].to_vec()), &requests[..3]);
+        let next = &requests[3].input;
+        let repeated = requests.get(4).map(|r| {
+            format!(" repeated_input_json_bytes={}", serde_json::to_vec(&r.input).unwrap().len())
+        }).unwrap_or_default();
+        let retained = requests[2].input.iter().take(4).zip(next)
             .take_while(|(a, b)| a == b).count();
-        let bytes = serde_json::to_vec(&next).unwrap().len();
-        let detail = in_messages(&next, DETAIL);
-        let obsolete = in_messages(&next, OLD);
-        assert!(in_messages(&next, ORDER) && in_messages(&next, NEW));
+        let bytes = serde_json::to_vec(next).unwrap().len();
+        let detail = in_messages(next, DETAIL);
+        let obsolete = in_messages(next, OLD);
         assert_eq!(detail, policy != Policy::Summarize);
         assert_eq!(obsolete, policy == Policy::Append);
         assert_eq!(retained, match policy {
@@ -206,7 +282,7 @@ fn compare(notes: usize) -> [usize; 3] {
             Policy::Selective => 2,
         });
         println!(
-            "notes={notes} policy={policy:?} input_json_bytes={bytes} \
+            "notes={notes} policy={policy:?} input_json_bytes={bytes}{repeated} \
              unchanged_history_items={retained} detail={detail} obsolete={obsolete} cached_tokens=unknown"
         );
         bytes
@@ -214,9 +290,19 @@ fn compare(notes: usize) -> [usize; 3] {
 }
 
 fn main() {
+    let scenario = if std::env::args_os().skip(1).any(|v| v == "--repeat") {
+        Scenario::Repeat
+    } else {
+        Scenario::Single
+    };
     for notes in [0, 32] {
-        compare(notes);
+        compare(notes, scenario);
     }
+}
+
+#[test]
+fn a_second_edit_cannot_remove_just_the_call_of_an_earlier_pair() {
+    run(Policy::Selective, 0, Scenario::LeaveResult);
 }
 
 #[test]
@@ -231,9 +317,11 @@ fn mentioning_a_fact_in_an_edit_is_not_enough_to_retain_it() {
 
 #[test]
 fn the_same_selective_edit_has_overhead_and_can_remove_a_long_obsolete_tail() {
-    let [short, _, edited_short] = compare(0);
-    let [long, _, edited_long] = compare(32);
-    assert!(short < edited_short);
-    assert!(edited_long < long);
-    assert_eq!(edited_short, edited_long);
+    for scenario in [Scenario::Single, Scenario::Repeat] {
+        let [short, _, edited_short] = compare(0, scenario);
+        let [long, _, edited_long] = compare(32, scenario);
+        assert!(short < edited_short);
+        assert!(edited_long < long);
+        assert_eq!(edited_short, edited_long);
+    }
 }

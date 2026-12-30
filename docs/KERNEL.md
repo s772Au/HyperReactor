@@ -306,6 +306,10 @@
 
 ## 9. 测试入口
 
+在仓库根目录运行 `cargo run --offline --locked --manifest-path kernel/Cargo.toml --no-default-features --features sqlite --example compare_context_policies -- --repeat`，可对照追加、整段摘要和局部编辑。默认四轮，`--repeat` 增加第二次更正后的第五轮。示例从编辑回执重读归档节点，再核对下一次实际请求。两次的输入大小分别见 `input_json_bytes` 和 `repeated_input_json_bytes`。这两个数字只计入序列化后的输入，脚本没有供应商的缓存用量回执。
+
+同一示例的测试还尝试只移除上一次编辑调用，留下它的回执。宿主必须拒绝这次编辑，下一次请求应保留先前提交的完整历史。运行 `cargo test --offline --locked --manifest-path kernel/Cargo.toml --no-default-features --features sqlite --example compare_context_policies` 可复核。
+
 `kernel/tests/harness_contract.rs`（tg 全命令、暴露顺序、三级权限、锚点、可读字段、事件、版本、两种 stop、失败注入矩阵、配方绑定、权限先于预检、命令锚点决定前缀）、`capability_revoke.rs`（模型侧能力撤权）、`signal_payload.rs`（信号负载与发送者）、`signal_input.rs`（信号负载作为输入块来源）、`actions_extended.rs` 与 `actions_targeted.rs`（动作集）、`stream_turn.rs`（流上取回与归还）、`caller_identity.rs`（调用者身份）、`contract_slots.rs`（契约槽位、续订模式、替换遗留）、`kernel_contract.rs`（注册与替换）、`contract_perm.rs`（权限存储与快照往返）。
 
 `kernel/tests/anchor_nodes.rs`（历史节点锚点：获准节点的前缀逐条比对与归档分支关系、编辑节点、未获准 / 不存在 / 跨 Ring / 清除级别 / 限字段 / 无归档的拒绝且世界不变、按累计量裁剪与报告、`set context.anchor` 的 drain 语义、带前导零的写法与超范围检查点号的拒绝、`copy` 以节点为锚点、节点派生前缀经 `new Tn` / `copy Tn` / `reincarnate Tn` 换手时每种来源都要获准、宿主重装前缀后来源不丢、`reincarnate` 以节点为锚点、程序目标的节点锚点、`base` / `self` / `Tn` 不变、宿主根及其预算、语法入口）。
