@@ -2,7 +2,6 @@
 //! WAVE -> ordinary Host stage/deliver -> actual in-process recording transport request.
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use hyperreactor_kernel::{
-    checkpoint::hex_bytes,
     contract::{
         TriggerConfig,
         config::{
@@ -11,24 +10,21 @@ use hyperreactor_kernel::{
         },
     },
     host::config::{HostConfig, ModelConfig, ScriptModelConfig},
-    media::audio::{AUDIO_WAV_DATA_URL_PREFIX, KSDATAFORMAT_SUBTYPE_PCM, WAVE_FORMAT_EXTENSIBLE},
-    native::sha256,
+    media::audio::AUDIO_WAV_DATA_URL_PREFIX,
 };
 use serde_json::{Value, json};
 use std::{
     fs,
-    path::PathBuf,
     process::{Command, Output, Stdio},
-    sync::atomic::{AtomicU64, Ordering},
+    sync::atomic::Ordering,
 };
+
+#[path = "audio_harness/shared.rs"]
+mod shared;
+
+use shared::*;
+
 const SCHEMA: &str = "hyperreactor.kernel.audio-file-formal-request/1";
-static NEXT: AtomicU64 = AtomicU64::new(0);
-struct Temp(PathBuf);
-impl Drop for Temp {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(&self.0);
-    }
-}
 fn temp(name: &str, bytes: &[u8]) -> Temp {
     let path = std::env::temp_dir().join(format!(
         "hr-phase125-formal-{}-{}-{name}",
@@ -65,61 +61,6 @@ fn rows(out: &Output) -> Vec<Value> {
             serde_json::from_str(line).unwrap()
         })
         .collect()
-}
-fn chunk(id: &[u8; 4], payload: &[u8]) -> Vec<u8> {
-    let mut v = Vec::new();
-    v.extend_from_slice(id);
-    v.extend_from_slice(&(payload.len() as u32).to_le_bytes());
-    v.extend_from_slice(payload);
-    if payload.len() & 1 == 1 {
-        v.push(0);
-    }
-    v
-}
-fn riff(parts: &[Vec<u8>]) -> Vec<u8> {
-    let body: usize = parts.iter().map(Vec::len).sum();
-    let mut v = Vec::new();
-    v.extend_from_slice(b"RIFF");
-    v.extend_from_slice(&((4 + body) as u32).to_le_bytes());
-    v.extend_from_slice(b"WAVE");
-    for p in parts {
-        v.extend_from_slice(p);
-    }
-    v
-}
-fn pcm_fmt(tag: u16, channels: u16, rate: u32, bits: u16) -> Vec<u8> {
-    let align = channels * bits / 8;
-    let mut f = Vec::new();
-    f.extend_from_slice(&tag.to_le_bytes());
-    f.extend_from_slice(&channels.to_le_bytes());
-    f.extend_from_slice(&rate.to_le_bytes());
-    f.extend_from_slice(&(rate * u32::from(align)).to_le_bytes());
-    f.extend_from_slice(&align.to_le_bytes());
-    f.extend_from_slice(&bits.to_le_bytes());
-    f
-}
-fn pcm_bytes(samples: &[i16]) -> Vec<u8> {
-    samples.iter().flat_map(|s| s.to_le_bytes()).collect()
-}
-fn canonical_wav(rate: u32, channels: u16, pcm: &[u8]) -> Vec<u8> {
-    let mut v = Vec::new();
-    v.extend_from_slice(b"RIFF");
-    v.extend_from_slice(&(36 + pcm.len() as u32).to_le_bytes());
-    v.extend_from_slice(b"WAVEfmt ");
-    v.extend_from_slice(&16u32.to_le_bytes());
-    v.extend_from_slice(&1u16.to_le_bytes());
-    v.extend_from_slice(&channels.to_le_bytes());
-    v.extend_from_slice(&rate.to_le_bytes());
-    v.extend_from_slice(&(rate * u32::from(channels) * 2).to_le_bytes());
-    v.extend_from_slice(&(channels * 2).to_le_bytes());
-    v.extend_from_slice(&16u16.to_le_bytes());
-    v.extend_from_slice(b"data");
-    v.extend_from_slice(&(pcm.len() as u32).to_le_bytes());
-    v.extend_from_slice(pcm);
-    v
-}
-fn digest(bytes: &[u8]) -> String {
-    hex_bytes(&sha256(bytes))
 }
 /// Configuration is parsed by the real binary from this JSON; only public Host/contract types are used to build it.
 fn config(channel: &str, rights: &[&str]) -> Vec<u8> {
@@ -363,15 +304,6 @@ fn actual_hr_host_audio_request_stages_each_real_pcm16_chunk_and_emits_one_forma
     assert!(!text.contains("data:audio/wav"));
     assert!(!text.contains("base64,"));
     assert!(text.len() < 8000);
-}
-
-fn ext_pcm12_fmt(channels: u16, rate: u32) -> Vec<u8> {
-    let mut f = pcm_fmt(WAVE_FORMAT_EXTENSIBLE, channels, rate, 16);
-    f.extend_from_slice(&22u16.to_le_bytes());
-    f.extend_from_slice(&12u16.to_le_bytes());
-    f.extend_from_slice(&0u32.to_le_bytes());
-    f.extend_from_slice(&KSDATAFORMAT_SUBTYPE_PCM);
-    f
 }
 
 #[test]
