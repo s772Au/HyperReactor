@@ -2,6 +2,7 @@
 //! only measurements. Labels, splits and the adoption rule stay with the judge.
 //! Run with cargo run --offline --locked --no-default-features --example evaluate_program_routes.
 //! Append `-- --max-calls 33` to interrupt the second proposal and verify rollback.
+//! An invalid call limit returns `InvalidCallLimit` before any measurements.
 
 use hyperreactor_kernel::{
     Handle, Rights, Ring,
@@ -24,6 +25,7 @@ use hyperreactor_kernel::{
     triggers::{Event, ReplaceError, TargetError},
 };
 use serde_json::json;
+use std::ffi::OsString;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -474,20 +476,52 @@ fn evaluate(trial: &mut Trial, trials: [(Route, [Case; 4]); 2]) -> Result<(), Tr
     Ok(())
 }
 
-fn main() -> Result<(), TrialFailure> {
-    let args: Vec<_> = std::env::args().skip(1).collect();
-    let limit = match args.as_slice() {
-        [] => return evaluate(&mut Trial::new(), TRIALS),
+fn call_limit(args: &[OsString]) -> Result<Option<usize>, TrialFailure> {
+    match args {
+        [] => Ok(None),
         [flag, n] if flag == "--max-calls" => n
-            .parse::<usize>()
-            .map_err(|_| TrialFailure::InvalidCallLimit)?,
-        _ => return Err(TrialFailure::InvalidCallLimit),
+            .to_str()
+            .and_then(|s| s.parse().ok())
+            .map(Some)
+            .ok_or(TrialFailure::InvalidCallLimit),
+        _ => Err(TrialFailure::InvalidCallLimit),
+    }
+}
+
+fn main() -> Result<(), TrialFailure> {
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    let Some(limit) = call_limit(&args)? else {
+        return evaluate(&mut Trial::new(), TRIALS);
     };
     let mut trial = Trial::new();
     trial.calls_left = limit;
     let result = evaluate(&mut trial, TRIALS);
     eprintln!("measurements={} limit={limit}", limit - trial.calls_left);
     result
+}
+
+#[test]
+fn invalid_call_limits_are_distinct_from_an_exhausted_budget() {
+    let flag = OsString::from("--max-calls");
+    assert_eq!(call_limit(&[]), Ok(None));
+    assert_eq!(call_limit(&[flag.clone(), "0".into()]), Ok(Some(0)));
+    assert_eq!(call_limit(&[flag.clone(), "33".into()]), Ok(Some(33)));
+    let overflow = format!("{}0", usize::MAX);
+    for value in ["", "-1", &overflow] {
+        assert_eq!(
+            call_limit(&[flag.clone(), value.into()]),
+            Err(TrialFailure::InvalidCallLimit)
+        );
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStringExt;
+        let bad = OsString::from_vec(vec![b'3', 0xff]);
+        assert_eq!(
+            call_limit(&[flag, bad]),
+            Err(TrialFailure::InvalidCallLimit)
+        );
+    }
 }
 
 #[cfg(test)]
