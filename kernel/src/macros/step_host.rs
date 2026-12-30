@@ -362,7 +362,7 @@ impl<R: TargetResolver + ?Sized> TargetResolver for &mut R {
 /// handle whose generation is gone is refused by the kernel.
 #[derive(Clone, Debug, Default)]
 pub struct Directory {
-    functions: HashMap<(String, String), Handle>,
+    functions: HashMap<String, HashMap<String, Handle>>,
     routes: HashMap<String, Handle>,
 }
 
@@ -374,7 +374,9 @@ impl Directory {
     /// Bind a named function of a named program to the instance that runs it.
     pub fn bind_function(&mut self, program: &str, function: &str, handle: Handle) -> &mut Self {
         self.functions
-            .insert((program.to_string(), function.to_string()), handle);
+            .entry(program.to_string())
+            .or_default()
+            .insert(function.to_string(), handle);
         self
     }
 
@@ -387,7 +389,8 @@ impl Directory {
     /// The instance bound to a named function.
     pub fn find_function(&self, program: &str, function: &str) -> Option<Handle> {
         self.functions
-            .get(&(program.to_string(), function.to_string()))
+            .get(program)
+            .and_then(|functions| functions.get(function))
             .copied()
     }
 
@@ -662,6 +665,12 @@ impl<E: EffectSink, M: ModelStep, R: TargetResolver> StepExecutor<E, M, R> {
 
     /// Note when the scheduler started an invocation.
     fn observe(&mut self, runner: &MacroRunner, id: InvocationId) {
+        // The start time never changes once recorded, and every poll of an
+        // invocation with steps still in flight would otherwise clone its
+        // whole report again just to read the same field.
+        if self.started.contains_key(&id) {
+            return;
+        }
         if let Some(report) = runner.report(id) {
             self.started.insert(id, report.started_us);
         }
