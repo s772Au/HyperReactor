@@ -2,6 +2,7 @@
 //! Run with cargo run --offline --locked --example compare_context_policies.
 //! Append `-- --repeat` to correct the schedule again and measure the fifth
 //! request. Both byte counts cover serialized input, including tool receipts.
+//! Use `--input selective repeat` for just the fifth synthetic input as JSON.
 use hyperreactor_kernel::{
     Rights, Ring,
     contract::config::Protocol,
@@ -289,14 +290,97 @@ fn compare(notes: usize, scenario: Scenario) -> [usize; 3] {
     })
 }
 
-fn main() {
-    let scenario = if std::env::args_os().skip(1).any(|v| v == "--repeat") {
-        Scenario::Repeat
-    } else {
-        Scenario::Single
-    };
-    for notes in [0, 32] {
-        compare(notes, scenario);
+enum Command {
+    Compare(Scenario),
+    Input(Policy, Scenario, usize),
+}
+
+fn command(args: &[&str]) -> Option<Command> {
+    match args {
+        [] => Some(Command::Compare(Scenario::Single)),
+        ["--repeat"] => Some(Command::Compare(Scenario::Repeat)),
+        ["--input", policy, stage] => {
+            let policy = match *policy {
+                "append" => Policy::Append,
+                "summary" => Policy::Summarize,
+                "selective" => Policy::Selective,
+                _ => return None,
+            };
+            // The edit in request three first appears in request four.
+            let (scenario, index) = match *stage {
+                "before" => (Scenario::Single, 2),
+                "after" => (Scenario::Single, 3),
+                "repeat" => (Scenario::Repeat, 4),
+                _ => return None,
+            };
+            Some(Command::Input(policy, scenario, index))
+        }
+        _ => None,
+    }
+}
+
+// Give an independent reader exactly one input from the long fixture.
+// A later request, policy label or expected answer would spoil the comparison.
+fn input_json(policy: Policy, scenario: Scenario, index: usize) -> String {
+    let requests = run(policy, 32, scenario);
+    serde_json::to_string(&requests[index].input).unwrap()
+}
+
+fn main() -> std::process::ExitCode {
+    let raw: Vec<_> = std::env::args_os().skip(1).collect();
+    let args: Vec<_> = raw.iter().map(|s| s.to_str().unwrap_or_default()).collect();
+    match command(&args) {
+        Some(Command::Compare(scenario)) => {
+            for notes in [0, 32] {
+                compare(notes, scenario);
+            }
+        }
+        Some(Command::Input(policy, scenario, index)) => {
+            println!("{}", input_json(policy, scenario, index));
+        }
+        None => {
+            eprintln!(
+                "usage: compare_context_policies [--repeat | --input append|summary|selective before|after|repeat]"
+            );
+            return std::process::ExitCode::from(2);
+        }
+    }
+    std::process::ExitCode::SUCCESS
+}
+
+#[test]
+fn one_input_contains_only_the_requested_snapshot() {
+    for (name, expected) in [
+        ("append", Policy::Append),
+        ("summary", Policy::Summarize),
+        ("selective", Policy::Selective),
+    ] {
+        let requests = run(expected, 32, Scenario::Repeat);
+        for (stage, reference) in ["before", "after", "repeat"]
+            .into_iter()
+            .zip(&requests[2..])
+        {
+            let Some(Command::Input(policy, scenario, index)) = command(&["--input", name, stage])
+            else {
+                panic!("missing snapshot");
+            };
+            let line = input_json(policy, scenario, index);
+            assert_eq!(line, serde_json::to_string(&reference.input).unwrap());
+        }
+    }
+}
+
+#[test]
+fn ambiguous_requests_never_select_a_default_snapshot() {
+    for args in [
+        &["--input"][..],
+        &["--input", "append"],
+        &["--input", "other", "before"],
+        &["--input", "selective", "later"],
+        &["--input", "summary", "before", "--repeat"],
+        &["--repeat", "--repeat"],
+    ] {
+        assert!(command(args).is_none());
     }
 }
 
