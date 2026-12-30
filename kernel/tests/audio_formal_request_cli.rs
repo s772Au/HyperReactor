@@ -577,3 +577,292 @@ fn actual_hr_host_audio_request_refuses_missing_fire_right_nonzero_without_reque
     );
     assert!(last["typed"].as_str().unwrap().contains("needs `fire`"));
 }
+
+#[test]
+fn audio_request_usage_errors_exit_two_without_host_or_json() {
+    let usage = "usage: hr-host audio-request --config <host.json> --wav <local.wav> --trigger <T#> --channel <channel> [--feed N] [--max-chunk-bytes N]";
+    let base = [
+        "--config",
+        "missing.json",
+        "--wav",
+        "missing.wav",
+        "--trigger",
+        "T1",
+        "--channel",
+        "wav-in",
+    ];
+    let check = |args: &[&str], needle: &str| {
+        let out = run(args);
+        assert_eq!(out.status.code(), Some(2), "{args:?}");
+        assert!(
+            out.stdout.is_empty(),
+            "usage error must not emit JSON stdout: {args:?}"
+        );
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains(needle),
+            "{args:?}: missing {needle}: {stderr}"
+        );
+        assert!(stderr.contains(usage), "{args:?}: missing usage: {stderr}");
+        assert!(
+            !stderr.contains("cannot read host config"),
+            "{args:?} reached config I/O: {stderr}"
+        );
+    };
+    for help in ["--help", "-h"] {
+        let out = run(&["audio-request", help]);
+        assert_eq!(out.status.code(), Some(0), "{help}");
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), usage);
+        assert!(out.stderr.is_empty(), "{help}");
+    }
+    check(&["audio-request"], "--channel is required");
+    check(
+        &[
+            "audio-request",
+            "--wav",
+            "x.wav",
+            "--trigger",
+            "T1",
+            "--channel",
+            "c",
+        ],
+        "--config is required",
+    );
+    check(
+        &[
+            "audio-request",
+            "--config",
+            "x.json",
+            "--trigger",
+            "T1",
+            "--channel",
+            "c",
+        ],
+        "--wav is required",
+    );
+    check(
+        &[
+            "audio-request",
+            "--config",
+            "x.json",
+            "--wav",
+            "x.wav",
+            "--channel",
+            "c",
+        ],
+        "--trigger is required",
+    );
+    check(
+        &[
+            "audio-request",
+            "--config",
+            "x.json",
+            "--wav",
+            "x.wav",
+            "--trigger",
+            "T1",
+            "--channel",
+            "",
+        ],
+        "--channel must name a nonempty configured external channel",
+    );
+    check(
+        &["audio-request", "--bogus"],
+        "unknown audio-request argument `--bogus`",
+    );
+    check(&["audio-request", "--config"], "--config needs a value");
+    for (flag, value) in [
+        ("--config", "x.json"),
+        ("--wav", "x.wav"),
+        ("--trigger", "T1"),
+        ("--channel", "c"),
+    ] {
+        let mut args = vec!["audio-request"];
+        args.extend_from_slice(&base);
+        args.extend_from_slice(&[flag, value]);
+        check(&args, &format!("{flag} may be given once"));
+    }
+    for (flag, value, needle) in [
+        ("--feed", "abc", "`abc` is not an audio block index"),
+        ("--max-chunk-bytes", "nope", "`nope` is not a byte count"),
+    ] {
+        let mut args = vec!["audio-request"];
+        args.extend_from_slice(&base);
+        args.extend_from_slice(&[flag, value]);
+        check(&args, needle);
+    }
+    check(
+        &[
+            "audio-request",
+            "--config",
+            "x.json",
+            "--wav",
+            "x.wav",
+            "--trigger",
+            "T1",
+            "--channel",
+            "c",
+            "--feed",
+        ],
+        "--feed needs a value",
+    );
+}
+
+#[test]
+fn audio_request_refuses_documented_offline_config_and_target_edges_before_any_request() {
+    let rights = ["fire", "renew", "commit", "inference", "hid", "view"];
+    let base: Value = serde_json::from_slice(&config("wav-in", &rights)).unwrap();
+    let wav = temp(
+        "edge.wav",
+        &riff(&[
+            chunk(b"fmt ", &pcm_fmt(1, 1, 8_000, 16)),
+            chunk(b"data", &pcm_bytes(&[1, -2, 3, -4])),
+        ]),
+    );
+    let ok_cfg = temp("edge-ok.json", &config("wav-in", &rights));
+    let ok_cfg_text = ok_cfg.0.to_string_lossy().into_owned();
+    let wav_text = wav.0.to_string_lossy().into_owned();
+    let invoke = |cfg: &str, wav: &str, trigger: &str, channel: &str, feed: &str| {
+        run(&[
+            "audio-request",
+            "--config",
+            cfg,
+            "--wav",
+            wav,
+            "--trigger",
+            trigger,
+            "--channel",
+            channel,
+            "--feed",
+            feed,
+        ])
+    };
+    let assert_error = |out: &Output, kind: &str, needle: &str| {
+        assert_eq!(
+            out.status.code(),
+            Some(4),
+            "stdout={} stderr={}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let records = rows(out);
+        assert_eq!(records.len(), 1, "one typed error line: {records:?}");
+        let error = &records[0];
+        assert_eq!(error["schema"], SCHEMA);
+        assert_eq!(error["event"], "error");
+        assert_eq!(error["mode"], "offline_operator_one_shot");
+        assert_eq!(error["offline_scripted"], true);
+        assert_eq!(error["diagnostic_only"], false);
+        assert_eq!(error["kind"], kind, "{error}");
+        assert_eq!(error["chunks_emitted"], 0);
+        assert_eq!(error["requests_emitted"], 0);
+        let typed = error["typed"].as_str().unwrap();
+        assert!(typed.len() <= 384 + "...(truncated)".len());
+        assert!(
+            needle.is_empty() || typed.contains(needle),
+            "missing {needle:?}: {error}"
+        );
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(stderr.contains("hr-host: audio-request:"));
+        assert!(!stderr.contains("data:audio/wav"));
+    };
+    let mutate = |name: &str, change: &dyn Fn(&mut Value)| -> Temp {
+        let mut value = base.clone();
+        change(&mut value);
+        temp(name, &serde_json::to_vec(&value).unwrap())
+    };
+    let check_config = |name: &str, change: &dyn Fn(&mut Value), kind: &str, needle: &str| {
+        let cfg = mutate(name, change);
+        let out = invoke(cfg.0.to_str().unwrap(), &wav_text, "T1", "wav-in", "1");
+        assert_error(&out, kind, needle);
+    };
+    check_config(
+        "edge-clock.json",
+        &|value| value["clock"]["start_us"] = json!(1),
+        "unsupported_config",
+        "clock.start_us=0",
+    );
+    check_config(
+        "edge-archive.json",
+        &|value| value["archive"] = json!({"mode": "durable", "path": "offline-audio-edge.sqlite"}),
+        "unsupported_config",
+        "archive mode ephemeral",
+    );
+    check_config(
+        "edge-checkpoint.json",
+        &|value| {
+            value["checkpoint"] = json!({"mode": "durable", "path": "offline-audio-edge.ckpt"})
+        },
+        "config_invalid",
+        "requires archive.path with durable archive mode",
+    );
+    check_config(
+        "edge-managed.json",
+        &|value| {
+            value["programs"]["managed"] = json!({
+                "submissions": [{
+                    "source": "offline-audio-managed.rs",
+                    "language": "rust",
+                    "trust": "trusted"
+                }]
+            })
+        },
+        "unsupported_config",
+        "managed Programs are refused",
+    );
+    check_config(
+        "edge-voice.json",
+        &|value| value["voice"]["enabled"] = json!(true),
+        "unsupported_config",
+        "voice control plane must be disabled",
+    );
+    let out = invoke(&ok_cfg_text, &wav_text, "T9", "wav-in", "1");
+    assert_error(&out, "trigger_not_configured", "no planned Trigger");
+    let out = invoke(&ok_cfg_text, &wav_text, "T1", "other", "1");
+    assert_error(&out, "trigger_channel_mismatch", "not requested `other`");
+    for feed in ["0", "2"] {
+        let out = invoke(&ok_cfg_text, &wav_text, "T1", "wav-in", feed);
+        assert_error(&out, "feed_not_configured_audio", "--feed");
+    }
+    let missing = std::env::temp_dir().join(format!(
+        "hr-phase125-missing-wav-{}-{}.wav",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    let missing_text = missing.to_string_lossy().into_owned();
+    let out = invoke(&ok_cfg_text, &missing_text, "T1", "wav-in", "1");
+    assert_error(&out, "audio_io", "cannot inspect local WAVE metadata");
+    let bad_wav = temp("edge-bad.wav", b"RIFF-not-a-wave");
+    let out = invoke(
+        &ok_cfg_text,
+        bad_wav.0.to_str().unwrap(),
+        "T1",
+        "wav-in",
+        "1",
+    );
+    assert_error(&out, "audio_input", "");
+    let long_samples: Vec<i16> = (0..200).collect();
+    let long_wav = temp(
+        "edge-long.wav",
+        &riff(&[
+            chunk(b"fmt ", &pcm_fmt(1, 1, 8_000, 16)),
+            chunk(b"data", &pcm_bytes(&long_samples)),
+        ]),
+    );
+    let out = run(&[
+        "audio-request",
+        "--config",
+        &ok_cfg_text,
+        "--wav",
+        long_wav.0.to_str().unwrap(),
+        "--trigger",
+        "T1",
+        "--channel",
+        "wav-in",
+        "--feed",
+        "1",
+        "--max-chunk-bytes",
+        "4",
+    ]);
+    assert_error(&out, "request_limit", "RequestLimit");
+}
