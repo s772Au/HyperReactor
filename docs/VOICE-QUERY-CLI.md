@@ -2,6 +2,18 @@
 
 `hr-host voice-query` 是一个**显式、一次性的 offline operator 模式**：操作者明确给出可信本地 transcript（argv 内联文本、显式 `--transcript-file <path>` regular 文件，或 `--transcript-file -` 从 stdin 管道输入），CLI 在进程内通过 `VoiceGate::query` 或 `VoiceGate::query_final` 构造 `VoiceIndication`，再调用正式 `Host::voice_indication` 的 voice 通道。它不读取麦克风、不做 ASR/TTS、不启动设备适配器、不读取模型脚本、不访问 HTTP/网络，也不新增任何 Trigger 权限。只有实际内置 `ScriptedTransport` 收到正式 `ModelRequest`，且其 route 与末尾 `voice_query` payload 的 transcript/截断 bounds 逐字段核验通过后，才输出成功记录。
 
+## 运行示例
+
+在仓库根目录执行下面的命令。它使用[随附的配置](../kernel/examples/voice-query.json)，无需另建模型脚本。
+
+```sh
+cargo run --locked --manifest-path kernel/Cargo.toml --bin hr-host -- voice-query --config kernel/examples/voice-query.json --final --transcript "请继续。" --utterance-id 1 --transcript "刚才讲到哪里了？" --utterance-id 2
+```
+
+预期看到两条 `voice_request`，各有独立的 `round`，且 `round_status` 都是 `committed`。最后的 `summary` 应有 `requests=2` 和 `final_committed=2`。要测试转写器的输出，可以用单独的一对 `--transcript-file - --utterance-id 1` 替换示例中的两对输入，并在写完标准输入后关闭管道。
+
+这份配置只供 `voice-query` 使用。它只给一个 Reactor 授予 `fire`、`commit` 和 `inference`，每次运行最多触发八次。内置脚本只发完成事件，故示例显式使用 `renew_mode=auto`。改回默认的 `explicit` 后，沉默可能引发额外的确认轮次，命令会因收到多个请求而报 `unexpected_requests`。脚本路径和设备网址只用于配置校验。
+
 ## 1. 命令与参数
 ```text
 hr-host voice-query --config <host.json> (--transcript <text> | --transcript-file <path|->) --utterance-id <ID>

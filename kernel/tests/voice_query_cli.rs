@@ -209,6 +209,30 @@ fn actual_hr_host_voice_query_sends_operator_transcript_through_formal_voice_lan
 }
 
 #[test]
+fn bundled_voice_config_commits_the_full_offline_batch() {
+    let source = include_bytes!("../examples/voice-query.json");
+    let cfg = temp("example.json", source);
+    let mut args = vec!["voice-query", "--config", cfg.0.to_str().unwrap(), "--final"];
+    for id in ["1", "2", "3", "4", "5", "6", "7", "8"] {
+        args.extend(["--transcript", "请继续。", "--utterance-id", id]);
+    }
+    let out = run(&args);
+    assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
+    let records = rows(&out);
+    assert_eq!(records.len(), 9);
+    for (i, record) in records[..8].iter().enumerate() {
+        assert_eq!(record["event"], "voice_request");
+        assert_eq!(record["utterance_id"], i + 1);
+        assert_eq!(record["request_index"], i);
+        assert_eq!(record["round_status"], "committed");
+        assert_eq!(record["request_text_sha256"], digest("请继续。".as_bytes()));
+    }
+    assert_eq!(records[8]["event"], "summary");
+    assert_eq!(records[8]["final_committed"], 8);
+    assert_eq!(records[8]["host_model_requests"], 8);
+}
+
+#[test]
 fn final_queries_report_each_verified_commit_in_order() {
     let cfg = temp("final.json", &config("voice-in", true, 5, FULL_RIGHTS));
     let out = run_with_stdin(&[
