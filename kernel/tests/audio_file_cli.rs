@@ -428,3 +428,104 @@ fn audio_file_cli_reports_midstream_padding_error_after_bounded_prior_records_no
     assert!(!text.contains("summary"));
     assert!(text.len() < 1500);
 }
+
+#[test]
+fn audio_file_cli_rejects_documented_argument_and_chunk_bound_edges() {
+    let good = temp(
+        "arg-edge.wav",
+        &riff(&[
+            chunk(b"fmt ", &pcm_fmt(1, 2, 8_000, 16)),
+            chunk(b"data", &pcm_bytes(&[1, -2, 3, -4])),
+        ]),
+    );
+    let good_path = good.0.to_str().unwrap();
+    let check_usage = |args: &[&str], needle: &str| {
+        let out = run(args);
+        assert_eq!(out.status.code(), Some(2), "{args:?}");
+        assert!(
+            out.stdout.is_empty(),
+            "{args:?}: usage error must not emit JSON stdout"
+        );
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains(needle),
+            "{args:?}: missing {needle}: {stderr}"
+        );
+        assert!(
+            stderr.contains("usage: hr-host --config <path>")
+                && stderr.contains("hr-host audio-file <path> [--max-chunk-bytes N]"),
+            "{args:?}: missing usage: {stderr}"
+        );
+        assert!(
+            !stderr.contains("cannot read the configuration"),
+            "{args:?} reached config I/O: {stderr}"
+        );
+    };
+    check_usage(&["audio-file"], "audio-file needs a local WAV path");
+    check_usage(
+        &["audio-file", good_path, "--bogus"],
+        "unknown argument `--bogus` for audio-file",
+    );
+    check_usage(
+        &["audio-file", good_path, "--max-chunk-bytes"],
+        "--max-chunk-bytes needs a byte count",
+    );
+    for value in ["abc", "-1"] {
+        check_usage(
+            &["audio-file", good_path, "--max-chunk-bytes", value],
+            &format!("`{value}` is not a byte count"),
+        );
+    }
+    check_usage(
+        &[
+            "audio-file",
+            good_path,
+            "--max-chunk-bytes",
+            "8192",
+            "--max-chunk-bytes",
+            "8192",
+        ],
+        "--max-chunk-bytes may be given only once",
+    );
+    let check_error = |args: &[&str], kind: &str, needle: &str| {
+        let out = run(args);
+        let rows = records_error(&out);
+        assert_eq!(rows.len(), 1, "{args:?}: {rows:?}");
+        assert_eq!(rows[0]["schema"], SCHEMA);
+        assert_eq!(rows[0]["event"], "error");
+        assert_eq!(rows[0]["diagnostic_only"], true);
+        assert_eq!(rows[0]["kind"], kind, "{args:?}: {}", rows[0]);
+        assert_eq!(rows[0]["chunks_emitted"], 0);
+        assert_eq!(rows[0]["frames_emitted"], 0);
+        assert!(
+            rows[0]["typed"].as_str().unwrap().contains(needle),
+            "{args:?}: {}",
+            rows[0]
+        );
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(stderr.contains("hr-host: audio-file:"));
+        assert!(!stderr.contains("data:audio"));
+    };
+    check_error(
+        &["audio-file", good_path, "--max-chunk-bytes", "65537"],
+        "invalid_chunk_bytes",
+        "InvalidChunkBytes",
+    );
+    check_error(
+        &["audio-file", good_path, "--max-chunk-bytes", "2"],
+        "chunk_bound_below_frame",
+        "ChunkBoundBelowFrame",
+    );
+    let large_fmt = temp(
+        "large-fmt.wav",
+        &riff(&[
+            chunk(b"fmt ", &vec![0u8; 4097]),
+            chunk(b"data", &pcm_bytes(&[1, -2, 3, -4])),
+        ]),
+    );
+    check_error(
+        &["audio-file", large_fmt.0.to_str().unwrap()],
+        "format_chunk_too_large",
+        "FormatChunkTooLarge",
+    );
+}
