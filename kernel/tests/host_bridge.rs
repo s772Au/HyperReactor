@@ -574,6 +574,25 @@ fn every_adapter_operation_is_translated_and_acknowledged() {
 }
 
 #[test]
+fn fill_at_is_sent_as_a_coordinate_fill_without_an_object_id() {
+    let mut fixture = Fixture::new(open_policy());
+    let stream = fixture.stream(&[Action::FillAt {
+        x: 20,
+        y: 30,
+        text: "typed".into(),
+    }]);
+    assert_eq!(fixture.dispatch(NOW), 1, "FillAt reaches the device");
+    let acts = fixture.device.acts();
+    let act = acts.last().expect("one request");
+    assert_eq!(act.op, ActOp::Fill);
+    assert_eq!(act.at.map(|p| (p.x, p.y)), Some((20.0, 30.0)));
+    assert_eq!(act.object_id, None, "a coordinate fill carries no object id");
+    assert_eq!(act.text.as_deref(), Some("typed"));
+    fixture.poll(NOW);
+    assert_eq!(fixture.kernel.status(stream, 1), Some(Status::Success));
+}
+
+#[test]
 fn key_and_button_releases_take_the_names_the_adapter_expects() {
     let mut fixture = Fixture::new(open_policy());
     let mut texts = Vec::new();

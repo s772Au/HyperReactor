@@ -140,7 +140,7 @@ impl ActOp {
 ///   absent; when both are given the point must land on the object;
 /// - `drag` presses on `object_id` or `from` and releases at `at`; when both
 ///   origins are given, `object_id` is the origin and `from` is ignored;
-/// - `fill` needs `object_id` and `text`;
+/// - `fill` takes `text` and either `object_id` or `at`;
 /// - `press`, `key_down` and `key_up` take the key name in `text`;
 /// - `hold_key` presses the key named in `text` and keeps it down until
 ///   `key_up`, `release` or `estop`;
