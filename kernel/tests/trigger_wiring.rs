@@ -43,16 +43,13 @@ mod test_policy;
 
 use test_policy::open_policy;
 
+#[path = "test_helpers/probe_fixtures.rs"]
+mod probe_fixtures;
+
+use probe_fixtures::{grant_all_management, parse_doc, run_tg_probe};
+
 const NOW: u64 = 10_000_000;
 const FAR: u64 = 9_000_000_000_000_000;
-
-/// Give every test document a device page, as the host requires, then parse it.
-fn parse_doc(mut doc: Value) -> HostConfig {
-    if doc.get("device").is_none() {
-        doc["device"] = json!({"url": "page.html"});
-    }
-    HostConfig::from_json_str(&doc.to_string()).expect("the document parses")
-}
 
 /// The formal JSON document entry: parse, resolve, construct and register
 /// every planned Trigger.
@@ -2225,36 +2222,6 @@ fn sample_at_conflict_is_numeric_for_equivalent_feed_spellings() {
 // takes over the binding; tg new/copy and fresh registers still refuse a
 // second live owner.
 // ---------------------------------------------------------------------------
-const MANAGEMENT_VERBS: &[&str] = &["read", "write", "new", "copy", "reincarnate", "pause", "resume", "stop", "delete"];
-
-fn grant_all_management(host: &mut Host, who: Handle, target: Handle) {
-    for verb in MANAGEMENT_VERBS {
-        host.harness_mut()
-            .allow(who, target, verb)
-            .unwrap_or_else(|error| panic!("allow {verb}: {error:?}"));
-        host.harness_mut()
-            .allow(who, target, &format!("@@{verb}"))
-            .unwrap_or_else(|error| panic!("allow @@{verb}: {error:?}"));
-    }
-}
-
-fn run_tg_probe(host: &mut Host, actor: Handle, channel: &str, line: &str, now: u64) -> Result<Value, String> {
-    let mut turn = host
-        .harness_mut()
-        .kernel_mut()
-        .trigger(actor, Event::ExternalChannel { channel: channel.to_owned() }, now, || true)
-        .ok_or_else(|| "kernel trigger refused the probe actor round".to_owned())?;
-    let out = host.harness_mut().tg(&mut turn, line, now).map_err(|error| format!("{error:?}"));
-    let kernel = host.harness_mut().kernel_mut();
-    if let Ok(stream) = kernel.open_stream(turn, now) {
-        let _ = kernel.close_stream(stream, now);
-        if let Ok(Some(mut collected)) = kernel.collect_stream(stream, &mut hyperreactor_kernel::timing::Window::new(1)) {
-            kernel.commit_branch(&mut collected, vec![json!({"role": "assistant", "content": "done"})]);
-            kernel.fail(collected);
-        }
-    }
-    out
-}
 
 fn system_manager(mut admin: Value) -> Value {
     admin["ring"] = json!("system");

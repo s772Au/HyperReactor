@@ -42,18 +42,16 @@ mod test_policy;
 
 use test_policy::open_policy;
 
+#[path = "test_helpers/probe_fixtures.rs"]
+mod probe_fixtures;
+
+use probe_fixtures::{grant_all_management, parse_doc, run_tg_probe};
+
 const NOW: u64 = 10_000_000;
 const FAR: u64 = 9_000_000_000_000_000;
 const SECOND: u64 = 1_000_000;
 const TTL_MS: u64 = 30_000;
 const TTL_US: u64 = TTL_MS * 1_000;
-
-fn parse_doc(mut doc: Value) -> HostConfig {
-    if doc.get("device").is_none() {
-        doc["device"] = json!({"url": "page.html"});
-    }
-    HostConfig::from_json_str(&doc.to_string()).expect("the document parses")
-}
 
 fn model_section() -> Value {
     json!({"kind": "script", "path": "unused-script.json", "model": "scripted", "provider": "scripted"})
@@ -944,40 +942,6 @@ fn retarget_event_preserves_the_raise_until() {
     assert_eq!(host.kernel().active_burst(), Some((owner, 1, deadline)));
     assert_eq!(host.kernel().admission_charges(), (0, 0));
     host.shutdown();
-}
-
-const MANAGEMENT_VERBS: &[&str] = &["read", "write", "new", "copy", "reincarnate", "pause", "resume", "stop", "delete"];
-
-fn grant_all_management(host: &mut Host, who: Handle, target: Handle) {
-    for verb in MANAGEMENT_VERBS {
-        host.harness_mut()
-            .allow(who, target, verb)
-            .unwrap_or_else(|error| panic!("allow {verb}: {error:?}"));
-        host.harness_mut()
-            .allow(who, target, &format!("@@{verb}"))
-            .unwrap_or_else(|error| panic!("allow @@{verb}: {error:?}"));
-    }
-}
-
-/// Drive one real `tg` command through a synthetic harness turn, as in
-/// trigger_wiring.rs. The synthetic turn has no model stream and commits
-/// nothing.
-fn run_tg_probe(host: &mut Host, actor: Handle, channel: &str, line: &str, now: u64) -> Result<Value, String> {
-    let mut turn = host
-        .harness_mut()
-        .kernel_mut()
-        .trigger(actor, Event::ExternalChannel { channel: channel.to_owned() }, now, || true)
-        .ok_or_else(|| "kernel trigger refused the probe actor round".to_owned())?;
-    let out = host.harness_mut().tg(&mut turn, line, now).map_err(|error| format!("{error:?}"));
-    let kernel = host.harness_mut().kernel_mut();
-    if let Ok(stream) = kernel.open_stream(turn, now) {
-        let _ = kernel.close_stream(stream, now);
-        if let Ok(Some(mut collected)) = kernel.collect_stream(stream, &mut hyperreactor_kernel::timing::Window::new(1)) {
-            kernel.commit_branch(&mut collected, vec![json!({"role": "assistant", "content": "done"})]);
-            kernel.fail(collected);
-        }
-    }
-    out
 }
 
 /// Owner (slot 0, channel go) plus a system manager Trigger used to issue
