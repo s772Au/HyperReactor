@@ -3,15 +3,15 @@
 状态：只读审计交付；仅新增本文件，不修改生产代码、既有文档或开放 PR 占用的文件。
 
 - 分析起始基线：main = 1cdec06b876570e4f2e3e31ef3594b4859ad9a7b（2026-12-30 22:10 +08 核对；当时 44 个开放 PR）。本文所有行号均以此基线为准。
-- 交付分支 docs/phase2-module-boundaries 在交付前 fast-forward 到尾随的 origin/main：42158a9（#478 合并）→ 3a7eeb6（#482 合并）→ e64a8c7（#483 合并，2026-12-30 22:31 +08）。#482 合入了 host/mod.rs（+49 行）、host/llm.rs（+22 行）并新增 host/model_text.rs，因此这两个文件在最新 main 上引用的行号会有位移；请优先按类型/函数名检索。#478、#483 只改 docs/RECOVERY.md 与 kernel/tests/recovery_process*.rs，不影响目标源码。
+- 交付分支 docs/phase2-module-boundaries 在交付前 fast-forward 到尾随的 origin/main：42158a9（#478 合并）→ 3a7eeb6（#482 合并）→ e64a8c7（#483 合并，2026-12-30 22:31 +08）。#482 合入了 host/mod.rs（+46/-3，净 +43 行）、host/llm.rs（+17/-5，净 +12 行）并新增 host/model_text.rs（+171 行；另改 round/示例/测试/RECOVERY），因此这两个文件在最新 main 上引用的行号会有位移；请优先按类型/函数名检索。#478、#483 只改 docs/RECOVERY.md 与 kernel/tests/recovery_process*.rs，不影响目标源码。
 - 方法与范围：文本级静态扫描（剥离注释/字符串后统计花括号深度与条目区间）、crate::/super:: 导入、代码路径引用（不计注释/字符串）、gh pr list/pr view 文件占用。未运行 cargo 构建或测试；未使用或修改任何开放 PR 分支。仓库当前只有 kernel/Cargo.toml 一个 crate 清单，没有 workspace 级 Cargo 多 crate。
 
 ## 0. 结论摘要
 
-1. 12 个目标文件共 52,163 行（约 2.08 MB），其中 host/mod.rs 8,663 行、host/testing.rs 5,457 行、history.rs 4,970 行、host/config.rs 4,447 行、host/preroll.rs 4,426 行、host/macro_host.rs 4,016 行、host/assembly.rs 3,625 行、host/llm.rs 3,013 行、host/device_bridge.rs 2,583 行、host/intents.rs 1,760 行、harness.rs 3,361 行、triggers.rs 3,857 行。
+1. 12 个目标文件（基线 1cdec06）共 50,178 行（2,139,369 字节，约 2.04 MiB），其中 host/mod.rs 8,663 行、host/testing.rs 5,457 行、history.rs 4,970 行、host/config.rs 4,447 行、host/preroll.rs 4,426 行、host/macro_host.rs 4,016 行、host/assembly.rs 3,625 行、host/llm.rs 3,013 行、host/device_bridge.rs 2,583 行、host/intents.rs 1,760 行、harness.rs 3,361 行、triggers.rs 3,857 行。
 2. 最大的“生产代码/测试代码混合”点不是单元测试，而是 host/testing.rs：全文件无 #[cfg(test)] 门控，5,457 行全部进入正常库构建；其中 pub mod perf 占 4,707 行（L751-5457），是性能测量脚手架，并带一个 #[test]（L5128）。此外，生产 CLI 模块 audio_request_cli.rs（L20、L356）与 voice_query_cli.rs（L20、L471）无条件使用 host::testing::RecordingDevice，bin/hr-host.rs L35-38 无条件编译这两个模块并在 L3782、L3785 调用，所以“测试夹具”已经是默认二进制生产路径的依赖。
-3. host/mod.rs 是单一写者 Host（87 个字段，14 个 sqlite 条件字段；Host 的 impl 共 104 个 pub fn；文件中 104 处 cfg(feature = sqlite) 标注），并同时承载调度器、语音信箱/线程安全网关、设备泵线程、候选源、模型/宏/归档入口、配置事件与大量请求内联逻辑；其自身单元测试只有 279 行（3 个 cfg(test) mod，6 个 #[test]），复杂度几乎全在生产代码中。
-4. host/intents.rs 的 action-wire 纯映射（effect_of_action/action_wire/compact_text/scroll_of/key_code/button_name/allowed_action/lifecycle_verb，共 254 行）是当前唯一一个位于未占用文件、边界闭合、无状态、无持久化/计时影响、可立即由下一 PR 执行的提取候选。截至 22:30:56 的 48 个开放 PR 中没有 PR 改 kernel/src/host/intents.rs。
+3. host/mod.rs 是单一写者 Host（88 个字段，14 个 sqlite 条件字段；Host 的 impl 共 104 个 pub fn；文件中 104 处 cfg(feature = sqlite) 标注），并同时承载调度器、语音信箱/线程安全网关、设备泵线程、候选源、模型/宏/归档入口、配置事件与大量请求内联逻辑；其自身单元测试只有 279 行（3 个 cfg(test) mod，6 个 #[test]），复杂度几乎全在生产代码中。
+4. host/intents.rs 的 action-wire 纯映射（effect_of_action/action_wire/compact_text/scroll_of/key_code/button_name/allowed_action/lifecycle_verb，共 254 行）在 22:30:56 的审计快照中曾是唯一位于未占用文件、边界闭合、无状态、无持久化/计时影响的立即提取候选；该候选随后已由 PR #486（`refactor/intents-action-wire`，22:31:22 开放）实施：`kernel/src/host/intents.rs` 与新增 `kernel/src/host/intents/action_wire.rs` 现被 #486 占用，等待复核/合入，不要重复开 PR。
 5. host/preroll.rs 在 22:24 前未被占用，但 22:25 新开的 #484（refactor(preroll): extract repeated late FrameMissing report，仅 preroll.rs）随后占用了它；纯几何/键/规格计算候选（约 350 行）仍需等 #484 合并或与作者协调。host/mod.rs 前置拆分候选 DevicePump（L555-738，约 184 行）必须等 #397/#201/#196 合并；testing::perf 拆分必须等 #248。
 6. 存在多组模块级环：host/mod.rs ↔ host/config.rs、llm ↔ intents ↔ macro_host、host/mod.rs ↔ assembly/llm/preroll/device_bridge/harness、history ↔ harness ↔ triggers（history.rs L1474、3618、4145 调用 crate::harness::id；harness.rs L555 持有 Option<Mutex<history::Archive>>；harness.rs L25 导入 triggers；triggers.rs L1405 调用 crate::harness::id）等。因此当前不应把 Host、history、triggers 或 harness 直接拆成独立 Cargo crate；应先从单文件内的无环纯计算/协议/测试边界开始。
 
@@ -39,9 +39,10 @@
 | 22:30 | 最终占用快照（48 PR，见下）与 #484 文件确认 | 3a7eeb6 | 48 |
 | 22:31 | #483 合入（仅 docs/RECOVERY.md、tests/recovery_process*）并 ff 交付分支 | e64a8c7 | —（未再逐一重抓文件） |
 
-- 因 #482 合并，host/mod.rs 与 host/llm.rs 的占用从 4 个 PR 降为 3 个/2 个 PR；该合并同时改变了这两个目标文件的行号布局（mod.rs +49、llm.rs +22、新文件 host/model_text.rs +171），并新增了 host/model_text.rs 这一新的可提取边界（未在本轮深审，建议下一阶段补审）。
+- 因 #482 合并，host/mod.rs 与 host/llm.rs 的占用从 4 个 PR 降为 3 个/2 个 PR；该合并同时改变了这两个目标文件的行号布局（mod.rs +46/-3 净 +43、llm.rs +17/-5 净 +12、新文件 host/model_text.rs +171；行号位移非均匀），并新增了 host/model_text.rs 这一新的可提取边界（未在本轮深审，建议下一阶段补审）。
 - #484（22:25 新开，head d4348087，branch maint/preroll-small-dedup-20261230）只改 kernel/src/host/preroll.rs，正文说明 +18/-26 行、抽取 gc/poll 两处相同的 late FrameMissing 事件发射为私有 helper，事件语义不变。它不影响 intents.rs，但使 preroll.rs 候选 B 从“立即执行”转为“协调/等待”。
 - #485（22:26 新开，head 65f0b118）改 host/any_lifecycle.rs、operator.rs、targets.rs，不改目标文件，但说明小维护 PR 正在快速消耗/释放未占用文件，下一步 PR 动工前必须重新抓取占用。
+- 复核期间（22:31:22 起）新开 PR #486，直接实施候选 A：改 kernel/src/host/intents.rs 并新增 kernel/src/host/intents/action_wire.rs；此后 intents.rs 不再“未占用”，第 1 步由“立即执行”改为“等待 #486 复核/合入”。
 
 ### 2.3 目标文件占用矩阵（初始 44 PR → 22:30 的 48 PR 最终快照）
 
@@ -70,7 +71,7 @@
 
 ### 3.1 kernel/src/host/mod.rs（8,663 行，395,003 字节；占用 #397 #201 #196）
 
-事实：298 个 fn（含嵌套/方法，其中 104 个位于两个 impl Host 块内且为 pub）；154 个带可见性的 fn；87 个 Host 字段（14 个带 #[cfg(feature = sqlite)]）；全文 104 处 cfg(feature = sqlite)；3 个 cfg(test) mod（L8377-8469 pump_order_stress、L8475-8611 evidence_key_tests、L8615-8663 evidence_precompute_tests），共 279 行、6 个 #[test]、13 个测试 fn（含 helper）。状态 token 计数（原文出现次数）：Mutex 16、Arc< 27、OnceLock 5、thread:: 5、Atomic 19、mpsc 7、channel( 1、Weak< 1、JoinHandle 1。
+事实：298 个 fn（含嵌套/方法，其中 104 个位于两个 impl Host 块内且为 pub）；154 个带可见性的 fn；88 个 Host 字段（14 个带 #[cfg(feature = sqlite)]）；全文 104 处 cfg(feature = sqlite)；3 个 cfg(test) mod（L8377-8469 pump_order_stress、L8475-8611 evidence_key_tests、L8615-8663 evidence_precompute_tests），共 279 行、6 个 #[test]、13 个测试 fn（含 helper）。状态 token 计数（原文出现次数）：Mutex 16、Arc< 27、OnceLock 5、thread:: 5、Atomic 19、mpsc 7、channel( 1、Weak< 1、JoinHandle 1。
 
 职责清单（按行区间）：
 - L1-38：模块职责文档、28 个生产子模块声明（26 个 pub + 私有 guards、unique_json），覆盖调度、设备桥、预卷、程序/宏、归档、LLM、观测、语音/视图、testing 等。
@@ -83,7 +84,7 @@
 - L503-547：Deferred、HostDeps（device/output/model/bus/programs/runners/clock 七项，L515-531）。
 - L555-738：DevicePump 独立设备轮询线程（L557-574 字段；poll_device_into_queue L580-595；impl L597-732；Drop L734-738）。
 - L749-930：sqlite ArchiveAcl 条目、RewindCursor、候选源 CandidateFeedStats/CandidateSceneKey/ToolFeedIssuer/ToolFeedAccess/PendingCandidateRequest/CandidateFeed、SqlChangeWait、BudgetFields/AppliedBudget。
-- L931-1162：Host 结构体（87 字段），注释明确字段顺序承担 Drop 语义：voice_inbox 必须最先（L932-934）。
+- L931-1162：Host 结构体（88 字段），注释明确字段顺序承担 Drop 语义：voice_inbox 必须最先（L932-934）。
 - L1164-7123：impl Host 主体；L7184-8236：impl Host 第二部分。
   - L1165-1562 构造（new/try_new，包含设备泵启动 L1303-1314、语音信箱初始化等）。
   - L1568-2119 工具/访问器/绑定/工具流；L2121-2553 注册、预算与 renewal；L2557-3951 sqlite 归档、SQL registry、ACL、压缩授权与恢复（大量 cfg sqlite）；L3884-4252 轮次生命周期、poll_device、deliver、语音结算（L4319-4918）与 estop；L4920-5940 step/step_inner、准入、scheduler、drive；L5951-6273 next_wake_us/scheduler_deadline/wake/run/shutdown；L6278-7122 工具观测、场景变化、候选源、publish_program_candidates；L7184-8236 deliver_prepared、符号刷新、tick/event 通知、dispatch、队列/retry、config events。
@@ -103,7 +104,7 @@
 
 被调用面/逆向依赖（代码化匹配，223 个文件、2,135 处命中：kernel/src 45、kernel/tests 162、kernel/examples 16）：
 - 前列：tests/host_llm.rs 65、tests/verify_resident.rs 62、tests/host_loop.rs 47、src/host/llm.rs 43、tests/macros.rs 41、src/bin/hr-host.rs 40、tests/voice_control.rs 40、src/host/program.rs 38、tests/candidate_source.rs 37、tests/host_recovery.rs 35、tests/trigger_wiring.rs 33、tests/host_program.rs 32。
-- 这说明 Host 的公开面（154 个 pub 方法）被大量集成测试直接固化为契约；任何 Host 字段/方法移动都牵动 223 个文件。
+- 这说明 Host 的公开面（文件中 154 个带可见性 fn；两个 impl Host 块内 pub fn 为 104 个）被大量集成测试直接固化为契约；任何 Host 字段/方法移动都牵动 223 个文件。
 
 环与逆依赖关系：
 - host/mod.rs → config（L18 mod、L56 use config::HostConfig）且 config → host（config.rs L2623 crate::host::tracking、L3492 测试用 Host；config.rs L2278 调用 super::intents::effect_of_action，而 host/mod.rs L2135 也调用 intents::effect_of_action）。
@@ -170,7 +171,7 @@
 依赖：
 - 外部：rusqlite、serde、serde_json、std。crate 根：Handle、Kernel、Rights、State、Turn、checkpoint、content_class、harness、native、prompt、triggers；super::serialization_exact（测试）。
 - 逆向依赖（95 个文件、902 处命中：src 22、tests 69、examples 4）：archive_host.rs 88、tests/macros.rs 53、src/contract/perm.rs 52、src/host/mod.rs 48、src/harness.rs 40、tests/context_acl.rs 35、tests/w6_context.rs 31、src/sql_source.rs 29、src/macros/grant.rs 28、tests/recovery_macro_workflow.rs 27、tests/contract_manage.rs 25、tests/content_classes.rs 23。
-- 环：history ↔ harness（history.rs L1474、L3618、L4145 调 crate::harness::id；harness.rs L555 History.archive: Option<Mutex<history::Archive>>，L959-988 archive/archive_mut/set_archive）；history ↔ triggers（history.rs L3665、L4673 匹配 crate::triggers::Target::Program/Function；triggers.rs L606 的 RegisterError::Archive(String) 依赖 history::Error）；history → checkpoint/prompt/content_class；archive_host → history（88 处）。
+- 环：history ↔ harness（history.rs L1474、L3618、L4145 调 crate::harness::id；harness.rs L555 History.archive: Option<Mutex<history::Archive>>，L959-988 archive/archive_mut/set_archive）；history → triggers（history.rs L3665、L4673 匹配 crate::triggers::Target::Program/Function；triggers.rs 不引用 history，L606 的 RegisterError::Archive(String) 载荷是 String，由 host/mod.rs:2193 构造）；history → checkpoint/prompt/content_class；archive_host → history（88 处）。
 
 测试与测试钩子：2 个 cfg(test) mod 在文件末尾，通过 super 访问生产代码；Archive::limit_pages（L865-869）doc(hidden) pub 用于测试强制 SQLITE_FULL；encode_memo 测试依赖生产序列化函数 serialization_exact。没有线程/锁的单元测试；外部测试 69 个文件依赖其公共 API（context_acl、w6_context、macros 等）。
 
@@ -223,7 +224,7 @@
 - EncodeBatch（L441-446）：state Mutex<BatchState>、remaining AtomicUsize、results Sender<EncodeResult>。
 - 测试会验证线程数/合并顺序（review_r5_encoder_thread_accounting_tests、each_pool_has_general_workers_and_a_separate_tiny_lane）。
 
-依赖：外部 serde_json/std；crate 根 adapter、contract、host、media、prompt；super::StopHandle（L1104）、crate::host::scene::css_rect_of（L3813）、测试用 crate::host::config::HostConfig（L1139-1148）与 Viewport。逆向依赖（16 个文件、448 处命中：src 6、tests 9、examples 1）：tests/host_preroll.rs 157、tests/verify_video.rs 130、src/host/mod.rs 88、tests/verify_resident.rs 13、src/host/testing.rs 12、tests/w4_high_fps.rs 12、tests/verify_stream.rs 10、src/host/change_watch.rs 7、tests/media_sampling.rs 4、examples/w45_wall_clock.rs 4、tests/encoder_thread_counts.rs 3、src/host/config.rs 2、src/host/program.rs 2。
+依赖：外部 serde_json/std；crate 根 adapter、contract、host、media、prompt；super::StopHandle（L1104）、crate::host::scene::css_rect_of（L3813）、生产 crate::host::config::HostConfig（L1139 `Default`/L1148 `PreRoll::new`，非 cfg(test)）与测试用 `Viewport`（测试 mod L3904）。逆向依赖（16 个文件、448 处命中：src 6、tests 9、examples 1）：tests/host_preroll.rs 157、tests/verify_video.rs 130、src/host/mod.rs 88、tests/verify_resident.rs 13、src/host/testing.rs 12、tests/w4_high_fps.rs 12、tests/verify_stream.rs 10、src/host/change_watch.rs 7、tests/media_sampling.rs 4、examples/w45_wall_clock.rs 4、tests/encoder_thread_counts.rs 3、src/host/config.rs 2、src/host/program.rs 2。
 - 环：host/mod.rs ↔ preroll（Host.preroll L1005、Host 调 preroll 方法；preroll 用 super::StopHandle；host::change_watch 用 FrameGeometry）；preroll 与 testing/perf 的 12 处命中主要是 preroll_feed/PreRoll 等测试脚手架类型名（同名不同物，非依赖环）。
 - 测试：3 个 mod 覆盖 merge_outcomes（merge_outcomes_keeps_config_order_and_stops_at_first_fatal_format）、encode pool 双 lane、geometry/expected region（the_expected_region_follows_the_css_rectangle_the_host_sends）、snapshot 未知编码（a_feed_that_names_an_unknown_encoding_is_not_snapshotted，L3983）、交互指纹/语音 span 归一化/tiny 分类/encode 线程计数；tests/host_preroll.rs 直接导入 preroll::{BlockRequest, PreparedBlock, media_feed}（L20），说明这些 pub 名称必须保留。
 
@@ -253,7 +254,7 @@
 
 ### 3.7 kernel/src/host/llm.rs（3,013 行，132,970 字节；占用 #482（已合并） #297）
 
-事实（基线 1cdec06；#482 已在此文件增加 22 行并加入 host/model_text.rs）：75 个 fn；20 个带可见性的 fn；9 struct、2 enum、2 impl、44 顶层 fn、5 const、1 type（ParserSetup）；1 个 cfg(all(test, feature = sqlite)) mod errb_handoff_fault_tests（L2838-3013，176 行、2 个 #[test]、14 个测试 fn 含 helper）。状态 token 原文计数：Arc< 8、thread:: 2（均在测试 L2902/L3006）、Atomic 2、Barrier 2（Barrier 类型/字段）；外部 crate：serde_json、std。
+事实（基线 1cdec06；#482 对该文件 +17/-5、净 +12 行并新增 host/model_text.rs）：75 个 fn；20 个带可见性的 fn；9 struct、2 enum、2 impl、44 顶层 fn、5 const、1 type（ParserSetup）；1 个 cfg(all(test, feature = sqlite)) mod errb_handoff_fault_tests（L2838-3013，176 行、2 个 #[test]、14 个测试 fn 含 helper）。状态 token 原文计数：Arc< 8、thread:: 2（均在测试 L2902/L3006）、Atomic 2、Barrier 2（Barrier 类型/字段）；外部 crate：serde_json、std。
 
 职责清单：
 - L1-74：模型轮执行器文档与队列/负载预算常量（MAX_OUTPUT_TEXT、NORMAL_MODEL_EVENT_QUEUE_CAPACITY/MAX_EVENT_BYTES/MAX_BYTES、NORMAL_MODEL_GLOBAL_PAYLOAD_MAX_BYTES）。
@@ -307,7 +308,7 @@
 
 ### 3.9 kernel/src/host/intents.rs（1,760 行，69,296 字节；截至 22:30 未占用）
 
-事实：49 个 fn；7 个带可见性的 fn；2 struct、1 mod；1 个 cfg(test) mod tests（L1448-1760，312 行、5 个 #[test]、9 个测试 fn 含 helper）；状态 token：无 Mutex/RwLock/Arc/OnceLock/Atomic/thread（只有测试中 2 处 std::thread::sleep，L1615、L1743）；外部 crate serde_json/std；crate 根 Handle、Kernel、Rights、Turn、archive_host、entries、host、inference、obs、stream_drain、tools、transport、triggers；super device_bridge、intent、macro_host、round；显式 llm 导入 L22。
+事实：49 个 fn；7 个带可见性的 fn；2 struct、1 mod；1 个 cfg(test) mod tests（L1448-1760，313 行、5 个 #[test]、9 个测试 fn 含 helper）；状态 token：无 Mutex/RwLock/Arc/OnceLock/Atomic/thread（只有测试中 2 处 std::thread::sleep，L1615、L1743）；外部 crate serde_json/std；crate 根 Handle、Kernel、Rights、Turn、archive_host、entries、host、inference、obs、stream_drain、tools、transport、triggers；super device_bridge、intent、macro_host、round；显式 llm 导入 L22。
 
 职责清单：
 - L1-30：模块文档（意图→effect/管理/signal/reply；配置快照是硬边界）；imports。
@@ -388,7 +389,7 @@
 
 ### 3.12 kernel/src/triggers.rs（3,857 行，153,577 字节；占用 #276）
 
-事实：127 个 fn；91 个带可见性的 fn；9 enum、10 struct、14 impl、27 顶层 fn、1 const；无 cfg(test) mod，无 #[test]；状态 token 原文计数：Arc< 15（类型签名/共享配置），无 Mutex/RwLock/OnceLock/Atomic/thread/mpsc/channel 命中；外部 crate serde_json/std；crate 根 Carried、Decision、Outcome、QueuedConfigEvent、Ring、change、contract、entries、harness、programs、prompt、roi、signals、tools。
+事实：128 个 fn；91 个带可见性的 fn；9 enum、10 struct、14 impl、27 顶层 fn、1 const；无 cfg(test) mod，无 #[test]；状态 token 原文计数：Arc< 15（类型签名/共享配置），无 Mutex/RwLock/OnceLock/Atomic/thread/mpsc/channel 命中；外部 crate serde_json/std；crate 根 Carried、Decision、Outcome、QueuedConfigEvent、Ring、change、contract、entries、harness、programs、prompt、roi、signals、tools。
 
 职责清单：
 - L1-27：文档/导入；L28-70：Target、Source、Trigger、ScheduleState。
@@ -422,7 +423,7 @@
 状态与共享可变状态：全部为纯同步值/集合，由 Kernel 拥有。ConfigRuntime（L187-222）字段：base、tick、matched: Option<bool>、cooldown_until、last、owed: u32、owed_due: VecDeque<u64>、spent、opportunities、ticks_skipped、ticks_coalesced、ticks_admission_refused、pending_due、trailing_due、pending_offer、event_offered/admitted/merged/dropped；无 Mutex/OnceLock/Atomic/thread/通道，Arc< 15 仅签名/共享类型；无 OnceLock。Slot 等包含调度用的状态；事件/定时触发逻辑是纯状态机 + 明确时间注入（now 参数）。
 
 依赖/逆向：外部 serde_json/std；crate 根见上；逆向依赖（187 个文件、720 处命中：src 37、tests 135、examples 15）——所有目标文件中调用面最大：tests/macros.rs 52、tests/w5_input.rs 34、host/mod.rs 26、harness.rs 24、tests/kernel_contract.rs 23、tests/w3_stream.rs 21、tests/sql_program.rs 19、src/tools.rs 15、tests/direct_macro.rs 15、src/checkpoint.rs 14、src/host/macro_host.rs 14、tests/host_program.rs 12、tests/managed_lifecycle.rs 12。tests 目录有 135 个文件引用 triggers，说明其公开 API 是主要契约面，任何签名变化代价极高。
-- 环：triggers ↔ harness（triggers.rs L1405 调 crate::harness::id；harness.rs L25 导入 triggers::{Event, Source}，L218-232 映射错误）；triggers → history（RegisterError::Archive(String) L606，history.rs L3665/L4673 匹配 triggers::Target，形成类型层环）；triggers → change/signals/tools/entries/programs/roi/prompt/contract；host/mod.rs 与 llm/intents/macro_host 广泛使用 triggers；无文件内测试，全部靠外部集成测试。
+- 环：triggers ↔ harness（triggers.rs L1405 调 crate::harness::id；harness.rs L25 导入 triggers::{Event, Source}，L218-232 映射错误）；history → triggers（history.rs L3665/L4673 匹配 triggers::Target；triggers.rs 不引用 history，RegisterError::Archive(String) L606 的载荷是 String，不存在 triggers→history 直接依赖）；triggers → change/signals/tools/entries/programs/roi/prompt/contract；host/mod.rs 与 llm/intents/macro_host 广泛使用 triggers；无文件内测试，全部靠外部集成测试。
 - 候选评估：triggers 的纯调度 helper（diff、normalized、advance_periodic_*、due_of、jitter_us、scheduling_leaf、Slot 到期计算）是潜在纯计算边界，但该文件被 #276 占用，且公开 API 被 187 个文件牵引；不建议作为第 1 步。
 
 ## 4. 生产代码 vs 测试代码
@@ -439,12 +440,12 @@
 | host/assembly.rs | 3,625 | 1 个 cfg(test) mod + cfg(test) pub(crate) helper | 543（15.0%） | 14 | 15 | 41 | 全部（非测试部分） |
 | host/llm.rs | 3,013 | cfg(all(test, feature=sqlite)) 1 mod；PendingPublication cfg sqlite | 176（5.8%） | 2 | 14 | 20 | 全部（测试 mod 仅在 sqlite 测试构建） |
 | host/macro_host.rs | 4,016 | 1 个 cfg(test) mod | 40（1.0%） | 2 | 3 | 11 | 全部（非测试部分） |
-| host/intents.rs | 1,760 | 1 个 cfg(test) mod | 312（17.7%） | 5 | 9 | 7 | 全部（非测试部分） |
+| host/intents.rs | 1,760 | 1 个 cfg(test) mod | 313（17.8%） | 5 | 9 | 7 | 全部（非测试部分） |
 | host/device_bridge.rs | 2,583 | 无 | 0 | 0 | 0 | 58 | 全部 |
 | harness.rs | 3,361 | 无 | 0 | 0 | 0 | 36 | 全部（含 doc(hidden) 测试钩子） |
 | triggers.rs | 3,857 | 无 | 0 | 0 | 0 | 91 | 全部 |
 
-说明：带可见性 fn 数包含 pub、pub(crate)、pub(super)、pub(in ...)；测试 fn 数是 cfg(test) mod 内所有 fn（含 helper）；#[test] 数按源码中 #[test] 标记统计。项目级：kernel/src 有 159 个 .rs，kernel/tests 有 262 个 .rs 共 214,053 行，kernel/examples 有 42 个 .rs；kernel/Cargo.toml 没有 [dev-dependencies]、[[test]]、[[bench]] 声明；默认 features = browser-host + ureq，browser-host = sqlite + 图像依赖，因此默认构建和默认测试包含 sqlite 分支。docs/TESTING.md 的推荐命令使用 --all-features（L8 cargo check --locked --manifest-path kernel/Cargo.toml --all-targets --all-features，以及逐条 --test 命令）。
+说明：带可见性 fn 数包含 pub、pub(crate)、pub(super)、pub(in ...)；测试 fn 数是 cfg(test) mod 内所有 fn（含 helper）；#[test] 数按源码中 #[test] 标记统计。项目级：kernel/src 有 159 个 .rs，kernel/tests 有 262 个 .rs 共 224,555 行（含空行；非空行 214,053），kernel/examples 有 42 个 .rs；kernel/Cargo.toml 没有 [dev-dependencies]、[[test]]、[[bench]] 声明；默认 features = browser-host + ureq，browser-host = sqlite + 图像依赖，因此默认构建和默认测试包含 sqlite 分支。docs/TESTING.md 的推荐命令使用 --all-features（L8 cargo check --locked --manifest-path kernel/Cargo.toml --all-targets --all-features，以及逐条 --test 命令）。
 
 ### 4.2 生产构建中的测试辅助 API / 测试钩子清单
 
@@ -455,12 +456,12 @@
 - history.rs L865-869：#[doc(hidden)] pub fn Archive::limit_pages（测试强制 SQLITE_FULL）。
 - host/llm.rs L133-136 PendingPublication（cfg sqlite）；L2838 cfg(all(test, sqlite)) 测试 mod。
 - kernel/src/lib.rs L37 pub mod testing（根测试模块，含 MockClock/QueueSource 等，由 kernel/tests/* 与 examples/bench_drain 使用）；与本任务中的 host::testing 是不同模块，但同样说明测试设施位于普通库中。
-- 外部测试目录 kernel/tests/ 有 262 个文件、214,053 行；大量测试 helper/fixture 直接使用 lib 的 pub API（例如测试驱动 HostDeps::new(Arc::new(RecordingDevice::default()))、ScriptedTransport、perf::*、Harness::inject_fault、Archive::limit_pages）。
+- 外部测试目录 kernel/tests/ 有 262 个文件、224,555 行（含空行；非空行 214,053）；大量测试 helper/fixture 直接使用 lib 的 pub API（例如测试驱动 HostDeps::new(Arc::new(RecordingDevice::default()))、ScriptedTransport、perf::*、Harness::inject_fault、Archive::limit_pages）。
 
 ### 4.3 测试夹具与生产类型混合的最高影响点（按影响排序）
 
 1. host/testing.rs 的 pub mod perf（L751-5457，4,707 行）与 RecordingDevice（L115-584）：未门控进入默认库；perf 顶部直接 use Host、HostDeps、HostConfig、assembly、obs、transport、security 等生产类型；perf 自带线程/进程（Saturator、cross_process 启动浏览器适配器）和 #[test]（L5128）。影响：库构建时间/二进制体积、adapter 协议变动同时触碰 perf、测试脚手架被外部使用者当作稳定 API（tests/perf_host.rs、examples/bench_host.rs、examples/scoped_desktop.rs、bin/hr-host.rs 测试 L2866）。与此同时 RecordingDevice 被生产 operator CLI 使用，不能整体 cfg(test)。
-2. host/mod.rs 的 Host 状态/方法与其内部 279 行测试：Host 87 字段 + 104 pub 方法 + 104 处 cfg(sqlite) 与语音/设备泵/归档/模型/宏/候选源全部内联；其测试使用 host::testing 与 transport::testing，生产与测试依赖都压在 Host 公开 API 上。最佳拆分顺序应先外移已闭合的类型/线程（DevicePump、Voice 类型），而不是一次拆 Host。
+2. host/mod.rs 的 Host 状态/方法与其内部 279 行测试：Host 88 字段 + 104 pub 方法 + 104 处 cfg(sqlite) 与语音/设备泵/归档/模型/宏/候选源全部内联；其测试使用 host::testing 与 transport::testing，生产与测试依赖都压在 Host 公开 API 上。最佳拆分顺序应先外移已闭合的类型/线程（DevicePump、Voice 类型），而不是一次拆 Host。
 3. host/config.rs 的 945 行测试（21.2%）与生产 static FIELDS 文档表：config 同时定义 45 struct/12 enum 的 serde 形状、默认值、校验、计划解析和文档表；40 个 #[test] 在文件内，而 71 个外部测试文件依赖其字段。它适合“schema 类型/纯校验”后续分文件，但 serde 路径/别名/默认值/字段可见性风险高，且 #417/#267 占用。
 4. harness.rs 的 HarnessFault/inject_fault doc(hidden) 生产测试钩子：为集成测试保留在普通库，但也是公开 API（#[doc(hidden)] 仍可被外部使用）；任何 crate 拆分/可见性收缩都会破坏 38 个逆向依赖文件中的测试。
 5. history.rs 的 Archive::limit_pages 与 Writer/Archive 测试：2 个测试 mod 仅 4.4%，但其 69 个外部测试文件覆盖 ACL/内容标签/回放；limit_pages 是生产可见测试钩子。history 是 feature=sqlite 依赖的核心存储，需要保持 on-disk schema/迁移/撤销 sidecar 格式不变。
@@ -476,16 +477,16 @@
 | config → host / intents | config.rs L2278 super::intents::effect_of_action、L2623 crate::host::tracking、L20 super::notices::NoticeConfig |
 | host/mod.rs → llm | host/mod.rs L58 use llm::ModelRound、L1060 llm_rounds: Vec<ModelRound>；llm.rs L20-29 use Host/assembly/intents |
 | llm ↔ intents | llm.rs L25 intents::{self, Queued}、L1284 apply_stream、L1334 resume_effects、L1387/2458 apply_turn、L1773 give_back；intents.rs L22 llm::{self, Barrier, CallRecord, ModelRound, PendingCall, Sealed} |
-| llm ↔ macro_host | macro_host.rs L11 use super::llm::ModelRound；llm.rs L20-29 super::{..., intent, macro_host（经模块路径及结算）, round} |
+| llm ↔ macro_host | macro_host.rs L11 use super::llm::ModelRound；llm.rs L1103 `super::macro_host::has_pending_effects`、L2389 `super::macro_host::cancel_round`（L20-29 的 use 列表不含 macro_host） |
 | intents ↔ macro_host | intents.rs L1141-1143 macro_intent → super::macro_host::handle_intent；macro_host.rs L11 intents::Queued |
 | intents → device_bridge | intents.rs L1324 super::device_bridge::key_name |
 | macro_host → device_bridge | macro_host.rs L13 super::device_bridge::{MacroEffectOrigin, MacroEffectTerminal} |
 | host/mod.rs ↔ assembly | host/mod.rs L60、L1068 prepared、L1071 suffix_cache、L1077 budget_cache；assembly.rs L19 use super::{Host, ImageEvidenceKey, UsedImageEvidence, image_evidence_key, round::RoundState} |
-| host/mod.rs ↔ preroll | host/mod.rs L59 use preroll::PreRoll、L1005 preroll: PreRoll；preroll.rs L1104 wake: Option<super::StopHandle>、L1139/1148 HostConfig（测试） |
+| host/mod.rs ↔ preroll | host/mod.rs L59 use preroll::PreRoll、L1005 preroll: PreRoll；preroll.rs L1104 wake: Option<super::StopHandle>、L1139/1148 HostConfig（生产 Default/new） |
 | host/mod.rs ↔ device_bridge | host/mod.rs L57、L1004 bridge: DeviceBridge；device_bridge.rs L151 checkpoint、L163 super::recovery::hc、L506/513 super::round::RoundState、L1524 crate::host::round::Phase |
 | host/mod.rs ↔ harness | host/mod.rs L48 use harness::Harness、L936 harness: Harness、L1794/1798 harness()/harness_mut() |
 | history ↔ harness | harness.rs L555 archive: Option<Mutex<crate::history::Archive>>、L959-988 archive/archive_mut/set_archive；history.rs L1474、L3618、L4145 crate::harness::id |
-| history ↔ triggers | history.rs L3665、L4673 匹配 crate::triggers::Target::Program/Function；triggers.rs L606 RegisterError::Archive(String) |
+| history → triggers（单向，非环） | history.rs L3665、L4673 匹配 crate::triggers::Target::Program/Function；triggers.rs 不引用 history（L606 RegisterError::Archive(String) 为 String 载荷） |
 | triggers ↔ harness | triggers.rs L1405 crate::harness::id；harness.rs L25 triggers::{Event, Source}、L218-232 map_replace/map_register |
 | assembly → host/mod.rs / request_cache / prompt | assembly.rs L19 super::{Host, ...}、L2639 crate::request_cache::SuffixBlock、L35 crate::media::frame::Annotation；request_cache 测试反向引用 assembly |
 | llm → host/mod.rs / assembly / payload_budget | llm.rs L20-29、L1649、L2181、L2226；assembly::CommitSuffix 字段 L199；payload_budget 导入 L26 |
@@ -495,15 +496,17 @@
 ### 5.2 强连通分量（模块级环）
 
 - C1 = {host/mod.rs, host/config.rs, host/llm.rs, host/intents.rs, host/macro_host.rs, host/assembly.rs, host/preroll.rs, host/device_bridge.rs, host/harness.rs, host/program.rs, host/round.rs, host/view.rs, host/...}：Host 持有几乎所有子模块状态，子模块又通过 super::Host 读写 Host；Rust 同 crate 内允许这种环，但把它切 crate 会立即撞到双向依赖。
-- C2 = {harness, history, triggers}：Harness 持 History/Archive 锁；history 调 harness::id 并匹配 triggers::Target；triggers 调 harness::id 并产生 history::Error。
+- C2 = {harness, history, triggers}：Harness 持 History/Archive 锁；history 调 harness::id 并匹配 triggers::Target；triggers 调 harness::id；不存在 triggers→history 直接边（history→triggers 为单向）。
 - 另：config ↔ host（见上）；harness ↔ kernel（Kernel 字段/方法）与 checkpoint/budget 的类型层环。
 - 结论：可独立提取的边界必须先把闭包限制在“纯类型/纯函数/独立线程状态”内，不经过 Host、ModelRound、Kernel、Archive 的实例方法。候选 A、B、C 的 DevicePump 都满足或基本满足该条件（B 的 capture_region 只读 SceneState 纯值）。
 
 ## 6. 模块边界候选
 
-### 6.1 候选 A（立即执行，未占用文件，首选）：intents 的 action-wire 纯映射
+### 6.1 候选 A（已由 PR #486 实施，原首选；勿重复开 PR）：intents 的 action-wire 纯映射
 
-- 建议形态：在 kernel/src/host/intents.rs 内声明 mod action_wire;，新增 kernel/src/host/intents/action_wire.rs（host/intents.rs 是文件模块，Rust 2018 允许子模块位于 host/intents/ 目录；不需要改 host/mod.rs，从而避开 #397/#201/#196）。intents.rs 中 use action_wire::{...}，并以 pub use action_wire::effect_of_action; 保持 host::intents::effect_of_action 路径不变。
+- **当前状态（复核时）**：PR #486（`refactor/intents-action-wire`）已于 22:31:22 开放并占用 `kernel/src/host/intents.rs`，新增 `kernel/src/host/intents/action_wire.rs`，保持 `host::intents::effect_of_action` 导出；本候选已实施，等待复核/合入。以下保留边界/验收记录，供复核 #486 与后续增量补纯函数表/错误文案 golden 测试使用。
+
+- 已实施形态（#486）：在 kernel/src/host/intents.rs 内声明 mod action_wire;，新增 kernel/src/host/intents/action_wire.rs（host/intents.rs 是文件模块，Rust 2018 允许子模块位于 host/intents/ 目录；不需要改 host/mod.rs，从而避开 #397/#201/#196）。intents.rs 中 use action_wire::{...}，并以 pub use action_wire::effect_of_action; 保持 host::intents::effect_of_action 路径不变。
 - 迁移内容（8 个函数，254 行，按基线行号）：
   - allowed_action L1188-1201（14 行；依赖 entries::Builtin::allowed_output）
   - action_wire L1205-1278（74 行；serde_json::json!；错误文案）
@@ -545,7 +548,7 @@
 - 影响面：kernel/src/host/preroll.rs（约 -350 行 + 模块/再导出）+ 新文件约 400-450 行；不影响 host/mod.rs、Cargo.toml、序列化（ready 缓存键是内存态，不落盘；FeedSpec 仅内存）、线程调度（这一步不移动线程/池，但保留 step_us/live_step 函数的输出与键计算完全一致）。
 - 公共 API/行为/序列化/计时风险：
   - 坐标数学（round_half_up、snapped 的 ±1 像素容差、to_i32/to_u32 饱和边界、physical 的 CSS/Device scale 分支）是几何契约（docs/COORDINATES.md §2）；任何浮点/取整顺序变化会影响 capture ROI 与 ready 键命中。
-  - media_feed 的窗口优先级（latest > at_ms > range_ms > preroll_ms > 默认 Latest{count:1,max_age_ms:1000}）、未知编码返回 UnknownEncoding（绝不静默丢弃）、max_frames/max_bytes 仅 >0 才 Some——已有测试（preroll.rs L3983 等；tests/host_preroll.rs L940、L1543）。
+  - media_feed 的窗口优先级（latest > at_ms > range_ms > preroll_ms > 默认 Latest{count:1,max_age_ms:1000}）、未知编码返回 UnknownEncoding（绝不静默丢弃）、max_frames/max_bytes 仅 >0 才 Some——已有测试（preroll.rs L3980-3983 等；tests/host_preroll.rs L940、L1543）。
   - key_of 的 frame key 依赖 frame_generation(frames)、quality、format、scene/interaction（仅 glyph 用 interaction，L789-795）；改动会改变 ReadyStore 命中/预卷行为，但不会改变外部序列化。
   - step_us/live_step 影响 live 采样节奏与 readiness 预算计时（fps 非有限/<=0 → 1；缺省 LIVE_STEP_US）；移动后需与 tests/host_preroll、tests/w4_high_fps、tests/media_sampling、tests/verify_video、tests/encoder_thread_counts 对齐。
   - 回滚：单 commit revert；无持久化/格式迁移。
@@ -581,13 +584,13 @@ C-2 Voice 控制面前置设计（第二阶段，仍保留 Host 方法）
 
 ## 7. 分阶段路线（验收与回滚）
 
-第 1 步（现在即可开，可逆小 PR）：候选 A（action-wire 纯映射）。
-- 文件：kernel/src/host/intents.rs + 新 kernel/src/host/intents/action_wire.rs；不动 host/mod.rs/Cargo.toml/任何占用文件；动工前再 gh pr list 核对 intents.rs 仍未被占用；以当时 origin/main 为基线。
-- 验收：上述 A 的 cargo check --all-targets --all-features + lib/集成测试（host_llm、host_tools 等）；git diff 仅两文件、无行为/序列化/时钟变化；新模块测试覆盖所有 Action/Op 分支；至少 1 名未参与作者复核。
+第 1 步（已由 PR #486 实施；后续勿重复开 PR）：候选 A（action-wire 纯映射）。
+- 文件：kernel/src/host/intents.rs + 新 kernel/src/host/intents/action_wire.rs；由 PR #486（`refactor/intents-action-wire`）于 22:31:22 开放并占用，等待复核/合入，不要基于旧快照重复开 PR。
+- 验收：复核 #486 的 cargo check --all-targets --all-features + lib/集成测试（host_llm、host_tools 等）；git diff 仅两文件、无行为/序列化/时钟变化；如 #486 尚未覆盖所有 Action/Op 分支的纯函数表测试/错误文案 golden，在合入前或后续小 PR 增量补充（不改变本次搬运边界）。
 - 回滚：git revert 单提交；无数据/flag 残留。
 
 第 1b 步（紧随其后、小 PR，若 #484 已合并）：候选 B（preroll geometry 纯计算）。
-- 文件：kernel/src/host/preroll.rs + 新 kernel/src/host/preroll/geometry.rs；同样不动 host/mod.rs。若 #484 仍未合并，先不写 preroll.rs（可与 #484 作者协调 rebase 顺序或先做 A）。
+- 文件：kernel/src/host/preroll.rs + 新 kernel/src/host/preroll/geometry.rs；同样不动 host/mod.rs。若 #484 仍未合并，先不写 preroll.rs（可与 #484 作者协调 rebase 顺序或在 A 已由 #486 实施的情况下直接做 B）。
 - 验收：列出的 preroll 单元/集成测试 + 所有 pub 路径保持不变（FrameGeometry/key_of/media_feed/feed_geometry）；几何浮点/边界表测试；pump/线程池未移动；diff 仅两文件（若含测试新增）。
 - 回滚：单 commit revert。
 
@@ -602,21 +605,21 @@ C-2 Voice 控制面前置设计（第二阶段，仍保留 Host 方法）
 
 第 4 步（何时评估 workspace 多 crate）：
 - 触发条件（全部满足才评审，而非按时间）：(1) 候选 A/B 与至少两个 host 子边界已稳定落地并经一到两个发布周期，无行为回退；(2) 拟拆仓库的边界在源码层无环（尤其不能含 Host、harness/history/triggers、llm/intents 的闭环）；(3) 公共 API/落盘格式/配置 JSON/事件名冻结且有外部消费者清单；(4) 测试钩子已从生产 API 分离（doc(hidden) 测试钩子改为 feature-gated 或移到测试支持包）；(5) CI 能可靠运行拆 crate 后的全部测试与示例（目前 kernel/tests 262 个文件直接链接普通库、[dev-dependencies] 为空，是迁移的硬约束）。
-- 即使满足，首选也只是把“唯一的纯计算 crate”作为试验（例如 preroll geometry/action-wire，小、无状态、无 I/O），绝不要先拆 Host/history/triggers/harness；因为 Feature 统一（默认 features 经 browser-host 带入 sqlite 与图像依赖）、serde 版本/类型跨 crate 可见性、循环依赖与 87 字段 Host 的私有可见性会把简单重构变成公共 API 重新设计。
+- 即使满足，首选也只是把“唯一的纯计算 crate”作为试验（例如 preroll geometry/action-wire，小、无状态、无 I/O），绝不要先拆 Host/history/triggers/harness；因为 Feature 统一（默认 features 经 browser-host 带入 sqlite 与图像依赖）、serde 版本/类型跨 crate 可见性、循环依赖与 88 字段 Host 的私有可见性会把简单重构变成公共 API 重新设计。
 
 ## 8. 为什么不应先做 Cargo 多 crate / 一次搬空 Host
 
 1. 开放 PR 仍在高频触碰所有大文件：22:30 快照 host/mod.rs 3 个开放 PR（#397 #201 #196；#482 刚合并）、history.rs 2 个、config.rs 2 个、preroll.rs 1 个、testing.rs 1 个、harness.rs 1 个、llm.rs 1 个、assembly.rs 1 个、device_bridge.rs+triggers.rs 1 个、macro_host.rs 1 个；一次搬空会与几乎所有在途 PR 冲突，并破坏其他代理的交付分支。
 2. 模块级环（C1/C2）使 Cargo crate 边界无法直接落地：Host ↔ 子模块、harness/history/triggers 的互导需要先把接口重设计为纯类型/回调，否则 cargo 会报循环依赖或强迫大规模 trait 抽象与公共 API 变化。
-3. Host 是单写者核心（host/mod.rs L1-10 文档声明：scheduler driver、never blocks、单一写者），87 字段（14 个 sqlite 条件）、104 个 pub 方法、104 处 cfg sqlite，且有字段 Drop 顺序语义（L932-934）与大量锁/Drop/线程约束（DevicePump、voice_inbox、Writer、EncodePool）；一次搬迁无法用小 diff 证明等价，回归面覆盖 223 个逆向依赖文件。
-4. 测试依赖形态：kernel/tests 262 个 .rs、214,053 行直接链接普通库；无 [dev-dependencies]；测试钩子（doc(hidden)）与 perf 脚手架、RecordingDevice 都在普通库/生产 CLI；拆 crate 会改动公开可见性/feature 组合，可能破坏集成测试而需要重写大量测试导入。docs/TESTING.md 的 --all-features 矩阵也依赖单一清单。
+3. Host 是单写者核心（host/mod.rs L1-10 文档声明：scheduler driver、never blocks、单一写者），88 字段（14 个 sqlite 条件）、104 个 pub 方法、104 处 cfg sqlite，且有字段 Drop 顺序语义（L932-934）与大量锁/Drop/线程约束（DevicePump、voice_inbox、Writer、EncodePool）；一次搬迁无法用小 diff 证明等价，回归面覆盖 223 个逆向依赖文件。
+4. 测试依赖形态：kernel/tests 262 个 .rs、224,555 行（含空行；非空 214,053）直接链接普通库；无 [dev-dependencies]；测试钩子（doc(hidden)）与 perf 脚手架、RecordingDevice 都在普通库/生产 CLI；拆 crate 会改动公开可见性/feature 组合，可能破坏集成测试而需要重写大量测试导入。docs/TESTING.md 的 --all-features 矩阵也依赖单一清单。
 5. 收益有限：纯计算/协议边界（候选 A/B）留在同 crate 的文件/子模块内已能降低单文件复杂度、明确所有权、便于独立测试与后续移动；多 crate 带来的编译隔离/复用收益在引用方仅 kernel 自己时并不显著，成本（版本、发布、Feature 统一、public API 审批）更高。
 
 ## 9. 证据局限与复核清单
 
 - 未运行 cargo build/test；所有“进入正常构建”“未占用”等结论来自 kernel/Cargo.toml、lib.rs/host/mod.rs 模块声明、#[cfg] 属性与 gh pr view 文件列表的静态事实；实际编译可在下一 PR 中验证。
 - 行号以 1cdec06 基线为准；审计期间 main 已前进到 e64a8c7，其中 #482 改动 host/mod.rs、host/llm.rs 并新增 host/model_text.rs（行号位移见 §2.2）；实施前请以最新 main 重新定位符号。
-- 占用快照时效性极短：22:10 的 44 PR → 22:23 的 47 → 22:25/30 的 48；#484 已在 22:25 占用 preroll.rs；动工前必须重新执行 gh pr list/gh pr view（并检查分支 head 是否移动）再选候选。
+- 占用快照时效性极短：22:10 的 44 PR → 22:23 的 47 → 22:25/30 的 48；#484 已在 22:25 占用 preroll.rs，22:31:22 开放的 #486 已占用 intents.rs 并实施候选 A（复核时 53 个开放 PR）；动工前必须重新执行 gh pr list/gh pr view（并检查分支 head 是否移动）再选候选。
 - 逆向依赖计数是正则/代码剥离后的量级数据：通用词（Host、Clock、Trigger 等）可能包含同名类型/注释之外的非直接引用；具体调用点已在各节给出可核对的 file:line 样本。
-- 自动扫描输入保存在审核工作区的 _phase2_scan/summary.json、items_all.json、reverse_deps.json 以及 _phase2_prlist_raw.json、_phase2_prfiles_final.json、_phase2_prfiles_final2.json（均为审核临时数据，不属于仓库交付）。
+- 自动扫描的临时输入不属于仓库交付，未随 PR 提交；本文关键数字与行区间可用 `git show 1cdec06:<path>` 与静态扫描复核。复核发现的数字/口径问题已按独立复核意见修正（12 文件合计 50,178 行、Host 88 字段、tests 总行 224,555 等）。
 - 本文件不修改任何既有文档；docs/ARCHITECTURE.md 仍是上位架构概览，本文件只补充第二阶段模块边界审计证据与提取建议。
