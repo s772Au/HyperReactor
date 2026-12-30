@@ -991,11 +991,17 @@ fn helper_alive(marker: &std::path::Path) -> bool {
     let table = std::fs::read_dir("/proc").expect("the process table is readable");
     for entry in table.flatten() {
         let name = entry.file_name();
-        if !name.to_string_lossy().bytes().all(|byte| byte.is_ascii_digit()) {
+        if !name
+            .to_string_lossy()
+            .bytes()
+            .all(|byte| byte.is_ascii_digit())
+        {
             continue;
         }
         if let Ok(cmdline) = std::fs::read(entry.path().join("cmdline"))
-            && cmdline.split(|&byte| byte == 0).any(|arg| arg == path.as_bytes())
+            && cmdline
+                .split(|&byte| byte == 0)
+                .any(|arg| arg == path.as_bytes())
         {
             return true;
         }

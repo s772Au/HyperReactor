@@ -26,10 +26,10 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-#[cfg(windows)]
-mod windows;
 #[cfg(unix)]
 mod unix;
+#[cfg(windows)]
+mod windows;
 
 /// stderr lines kept for a failed start.
 const STDERR_TAIL: usize = 5;
@@ -1154,7 +1154,8 @@ mod tests {
         #[cfg(windows)]
         let (mut child, tree) = windows::DeviceTree::spawn(&mut command).expect("the fake adapter starts");
         #[cfg(unix)]
-        let (mut child, tree) = unix::DeviceTree::spawn(&mut command).expect("the fake adapter starts");
+        let (mut child, tree) =
+            unix::DeviceTree::spawn(&mut command).expect("the fake adapter starts");
         #[cfg(not(any(windows, unix)))]
         let mut child = command.spawn().expect("the fake adapter starts");
         let _stdin = child.stdin.take();
