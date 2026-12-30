@@ -243,9 +243,11 @@ pub fn signal(
 
 ## 12. 复现
 
-    cargo check --offline --all-features
-    cargo test --offline --all-features --test sql_program --test history --test context_acl
-    cargo test --offline --all-features --test sql_source
+在仓库根目录执行：
+
+    cargo check --offline --locked --all-features --manifest-path kernel/Cargo.toml
+    cargo test --offline --locked --all-features --manifest-path kernel/Cargo.toml --test sql_program --test history --test context_acl
+    cargo test --offline --locked --all-features --manifest-path kernel/Cargo.toml --test sql_source
 
 测试覆盖：注册权限与上限（每种拒绝都断言没有记录、编号未被消耗）；另一个内核的引用被拒绝；`min_version` 不足时不返回旧值；来源换代与 `rebind` 后版本重新计数；换代到下次调度点之间旧结果已过期；钉住的来源不跟随；新代际不可读时暂停、恢复读权后继续；来源读权被收回后停止摄入与读取、恢复后继续；Program 之间的隔离；窗口上限；归档确认前后的读己之写；积压合并与上限；步数与输出预算超限不泄漏部分结果；入库被拒不计入连续查询失败；一次失败保留旧结果并在下次提交后恢复；连续失败停用及原因；只有获权消费者收到变化信号且结果不变时不发；撤销。
 
@@ -437,4 +439,4 @@ for change in detector.poll(&subs, &reader, now) {
 ### 14.5 测试
 
 - `kernel/tests/sql_registry_host.rs`（需要 `sqlite`）：真实 `Host` + scripted model；覆盖 opt-in 前 no-op、Host owner、signal/both 与 signal-offset Feed 预检拒收且不耗 id、受限查询拒收、consumer/feed 复核（含 offset feed 读取 Denied）、失败轮不 observe、成功提交调度后读取、`min_version` 不返回旧值、`rebind` 清空旧源窗口、`revoke` 后 Unknown；以及：持外部 SQLite 写锁时已 observe 的提交保持 `pending`/旧 `revision`/旧 `runs`/旧文本，writer 可见但未到调度点时仍不推进，`estop` 与 `StopHandle.stop()` 后的多步 settle 不推进 `runs/revision/last_run_us/result`；writer 注入失败后 pending 不丢失、恢复后只应用一次；两个 pending 提交等到都可见后由一次 `run_due` 合并（`pending 0, revision 2, runs 1, [[2]]`）；`window=2` 三次提交的查询为 `count(*), min(id), max(id)` 加 `(SELECT count(DISTINCT cp) FROM items)`，结果依次 `[[1,1,1,1]] -> [[2,1,2,2]] -> [[2,2,3,2]]`，滚动淘汰最旧 checkpoint 并核对 items 只保留仍存 checkpoint 对应的 delta 行（未断言 delta 具体内容或 trigger_id 来源标注）；`TriggerRef::exact(source)` 被 `sql_register` 接受并正常读到 `[[1]]`，经 `Host::kernel_mut().revoke(None, source, Rights::ALL, ...)` 让 pinned generation 消失后，下一次调度点把 Program 置为 `SqlState::Disabled`（reason 含 gone、`sql_read` 返回 `SqlRead::Disabled`、`sql_rebind` 返回 `Reject::Disabled`）。
-- 可达性与限定：`Host::sql_register(source: TriggerRef)` 不检查 `follows()`，把公开的 `TriggerRef::exact`/`following` 原样交库；`Owner::Host` 恒可读，所以 `Suspended`/读权撤回在本 Host 表面当前不可触发（需非 Host owner ACL）。`TriggerRef::exact` 的 pinned generation 可由 `Host::kernel_mut().revoke` 结束，已由上面的 Host 测试覆盖 exact→Disabled；`following` 跨代际/空槽可达但本文件没有专门 Host 测试（由库测试 `sql_program` 覆盖）。`archive.commit` 握手/backpressure/冲突拒绝新轮的失败路径仍未在本文件注入验证（本轮只覆盖 writer 故障与恢复，以及失败 writer 上 `commit_ready().is_err()` 的显式拒绝）。既有库测 `sql_program/sql_source` 与 Host 静态 SQL 测（`w3_stream/w6_context`）仍需独立运行确认回归；本接线尚未编译/运行，待独立验证。
+- 可达性与限定：`Host::sql_register(source: TriggerRef)` 不检查 `follows()`，把公开的 `TriggerRef::exact`/`following` 原样交库；`Owner::Host` 恒可读，所以 `Suspended`/读权撤回在本 Host 表面当前不可触发（需非 Host owner ACL）。`TriggerRef::exact` 的 pinned generation 可由 `Host::kernel_mut().revoke` 结束，已由上面的 Host 测试覆盖 exact→Disabled；`following` 跨代际/空槽可达但本文件没有专门 Host 测试（由库测试 `sql_program` 覆盖）。`archive.commit` 握手/backpressure/冲突拒绝新轮的失败路径仍未在本文件注入验证（本轮只覆盖 writer 故障与恢复，以及失败 writer 上 `commit_ready().is_err()` 的显式拒绝）。既有库测 `sql_program/sql_source` 与 Host 静态 SQL 测（`w3_stream/w6_context`）仍需在合并前独立运行确认回归。
