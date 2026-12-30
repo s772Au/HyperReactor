@@ -180,16 +180,31 @@ impl ParsedUrl<'_> {
         Some(UrlOrigin { scheme, host, port })
     }
 
-    /// Scheme and authority as written, for rebuilding a resolved URL.
-    fn authority_prefix(&self) -> Option<String> {
+    /// True when `self` and `other` share scheme, normalized host and effective
+    /// port, or `None` when either URL has no host.
+    pub fn same_origin(&self, other: &ParsedUrl<'_>) -> Option<bool> {
+        let a_host = self.host?.trim_end_matches('.');
+        let b_host = other.host?.trim_end_matches('.');
+        let a_port = self.port.or_else(|| default_port(self.scheme)).unwrap_or(0);
+        let b_port = other.port.or_else(|| default_port(other.scheme)).unwrap_or(0);
+        Some(
+            self.scheme.eq_ignore_ascii_case(other.scheme)
+                && a_host.eq_ignore_ascii_case(b_host)
+                && a_port == b_port,
+        )
+    }
+
+    /// Write scheme and authority as written, for rebuilding a resolved URL.
+    fn write_authority_prefix(&self, out: &mut String) -> Option<()> {
         use std::fmt::Write;
         let host = self.host?;
-        let mut out = String::with_capacity(self.scheme.len() + 3 + host.len() + 6);
-        let _ = write!(out, "{}://{host}", self.scheme);
+        out.push_str(self.scheme);
+        out.push_str("://");
+        out.push_str(host);
         if let Some(port) = self.port {
             let _ = write!(out, ":{port}");
         }
-        Some(out)
+        Some(())
     }
 }
 
@@ -232,19 +247,30 @@ pub fn resolve(base: &ParsedUrl<'_>, href: &str) -> Option<String> {
     if href.is_empty() || base.opaque {
         return None;
     }
-    let prefix = base.authority_prefix()?;
+    let host = base.host?;
     // An absolute reference, or one with a scheme of its own, stands alone.
     if parse_url(href).is_ok() {
         return Some(href.to_owned());
     }
+    let prefix_cap = base.scheme.len() + 3 + host.len() + 6;
     if href.starts_with("//") {
-        return Some(format!("{}:{}", base.scheme, href));
+        let mut out = String::with_capacity(base.scheme.len() + 1 + href.len());
+        out.push_str(base.scheme);
+        out.push(':');
+        out.push_str(href);
+        return Some(out);
     }
     if href.starts_with('/') {
-        return Some(format!("{prefix}{href}"));
+        let mut out = String::with_capacity(prefix_cap + href.len());
+        base.write_authority_prefix(&mut out)?;
+        out.push_str(href);
+        return Some(out);
     }
     if href.starts_with('#') {
-        let mut out = format!("{prefix}{}", base.path);
+        let extra = base.path.len() + base.query.map_or(0, |q| 1 + q.len()) + href.len();
+        let mut out = String::with_capacity(prefix_cap + extra);
+        base.write_authority_prefix(&mut out)?;
+        out.push_str(base.path);
         if let Some(query) = base.query {
             out.push('?');
             out.push_str(query);
@@ -253,7 +279,11 @@ pub fn resolve(base: &ParsedUrl<'_>, href: &str) -> Option<String> {
         return Some(out);
     }
     if href.starts_with('?') {
-        return Some(format!("{prefix}{}{href}", base.path));
+        let mut out = String::with_capacity(prefix_cap + base.path.len() + href.len());
+        base.write_authority_prefix(&mut out)?;
+        out.push_str(base.path);
+        out.push_str(href);
+        return Some(out);
     }
     let directory = match base.path.rfind('/') {
         Some(i) => &base.path[..=i],
@@ -274,7 +304,15 @@ pub fn resolve(base: &ParsedUrl<'_>, href: &str) -> Option<String> {
         }
     }
     let trailing = path_part.ends_with('/') || path_part.ends_with("/.") || path_part.ends_with("/..");
-    let mut out = format!("{prefix}/{}", segments.join("/"));
+    let mut out = String::with_capacity(prefix_cap + 1 + directory.len() + href.len());
+    base.write_authority_prefix(&mut out)?;
+    out.push('/');
+    for (idx, seg) in segments.iter().enumerate() {
+        if idx > 0 {
+            out.push('/');
+        }
+        out.push_str(seg);
+    }
     if trailing && !out.ends_with('/') {
         out.push('/');
     }
