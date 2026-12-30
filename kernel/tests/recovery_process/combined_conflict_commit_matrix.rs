@@ -661,3 +661,54 @@ fn run_scenario(s: &ConflictScenario) {
     drop(host);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Guard the convergence decision (issue #513): archive-conflict windows are rows in this
+/// matrix, never new standalone files, and shared recovery helpers stay in support.rs.
+/// This test runs with the existing recovery_process target in CI (`npm test`), so a new
+/// per-combination file or duplicated local helper fails the normal test suite.
+#[test]
+fn recovery_matrix_guard_rejects_standalone_conflict_files_and_local_helpers() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/recovery_process");
+    let mut conflict_files: Vec<String> = std::fs::read_dir(&dir)
+        .expect("recovery_process directory must be readable")
+        .filter_map(Result::ok)
+        .filter(|entry| entry.path().is_file())
+        .filter_map(|entry| entry.file_name().into_string().ok())
+        .filter(|name| name.starts_with("combined_conflict_commit") && name.ends_with(".rs"))
+        .collect();
+    conflict_files.sort();
+    assert_eq!(
+        conflict_files,
+        vec!["combined_conflict_commit_matrix.rs".to_string()],
+        "archive-conflict scenarios must extend SCENARIOS in combined_conflict_commit_matrix.rs, not add standalone files (issue #513)"
+    );
+
+    // These two legacy files predate the shared support/matrix harness; PR #525/rebases track
+    // their migration. Every other recovery file must use support.rs or the matrix runner.
+    let legacy = ["device_dispatch.rs", "combined_macro_step_then_applied_open.rs"];
+    let helper_names = ["until", "wait_until", "deliver_flow", "click_tool", "temp_dir", "spawn_child"];
+    let mut duplicates = Vec::new();
+    for entry in std::fs::read_dir(&dir).expect("recovery_process directory must be readable").filter_map(Result::ok) {
+        let path = entry.path();
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else { continue; };
+        if !path.is_file() || !name.ends_with(".rs") || name == "support.rs" || legacy.contains(&name) {
+            continue;
+        }
+        let text = std::fs::read_to_string(&path).unwrap_or_default();
+        for (line_no, line) in text.lines().enumerate() {
+            let trimmed = line.trim_start();
+            if trimmed.starts_with("//") { continue; }
+            let Some(fn_pos) = trimmed.find("fn ") else { continue; };
+            let rest = trimmed[fn_pos + 3..].trim_start();
+            let name_end = rest.find(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).unwrap_or(rest.len());
+            let fname = &rest[..name_end];
+            if helper_names.contains(&fname) && rest[name_end..].starts_with('(') {
+                duplicates.push(format!("{name}:{}: {fname}", line_no + 1));
+            }
+        }
+    }
+    assert!(
+        duplicates.is_empty(),
+        "shared recovery helpers belong in support.rs; local copies found (issue #513): {duplicates:?}"
+    );
+}
