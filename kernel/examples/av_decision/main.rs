@@ -24,7 +24,9 @@ use hyperreactor_kernel::{
 use serde::Deserialize;
 use serde_json::json;
 use std::{
+    ffi::OsString,
     io::{self, BufRead, Read, Write},
+    process::ExitCode,
     sync::{Arc, mpsc},
     time::{Duration, Instant},
 };
@@ -375,12 +377,36 @@ fn check(external: bool) {
     );
 }
 
-fn main() {
-    match std::env::args().nth(1).as_deref() {
-        Some("--scripted") => check(false),
-        Some("--stdio") => check(true),
-        _ => panic!("expected --scripted or --stdio"),
+fn external_policy(mut argv: impl Iterator<Item = OsString>) -> Option<bool> {
+    // On Unix the launcher path need not be UTF-8. Decode only the mode.
+    match argv.nth(1)?.to_str()? {
+        "--scripted" => Some(false),
+        "--stdio" => Some(true),
+        _ => None,
     }
+}
+
+fn main() -> ExitCode {
+    let Some(external) = external_policy(std::env::args_os()) else {
+        eprintln!("usage: av_decision --scripted | --stdio");
+        return ExitCode::from(2);
+    };
+    check(external);
+    ExitCode::SUCCESS
+}
+
+#[cfg(unix)]
+#[test]
+fn mode_is_independent_of_the_launcher_bytes() {
+    use std::os::unix::ffi::OsStringExt;
+
+    let raw = OsString::from_vec(b"launcher-\xff".to_vec());
+    let mode = |arg| external_policy([raw.clone(), arg].into_iter());
+    assert_eq!(mode("--scripted".into()), Some(false));
+    assert_eq!(mode("--stdio".into()), Some(true));
+    assert_eq!(mode(raw.clone()), None);
+    assert_eq!(mode("--unknown".into()), None);
+    assert_eq!(external_policy([raw].into_iter()), None);
 }
 
 #[test]

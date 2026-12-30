@@ -22,6 +22,8 @@ cargo test --locked --manifest-path kernel/Cargo.toml --example av_decision
 cargo run --locked --manifest-path kernel/Cargo.toml --example av_decision -- --scripted
 ```
 
+Use `--scripted` for the built-in decisions or `--stdio` for a local policy over pipes. A missing or unrecognized mode prints usage to stderr and exits with status 2 before the judge starts.
+
 The [Rust judge](../../kernel/examples/av_decision/main.rs) builds its own cases. It stages one to six PNGs and a WAV on a specific Trigger, collects the media from the assembled `ModelRequest`, and turns an accepted decision into either no tool call or a single `move` on a recording device. Scripted mode supplies expected answers for lifecycle testing. A missing view grant must keep staged pictures out of the transport.
 
 Expect 11 windows, five applied moves, one expired action and one interruption. The remaining four windows require holding still. A late answer arrives just beyond 160 ms from the start of the audio, while the 250 ms frame window is still valid. A separate case stops the Host before accepting a pending answer. Verify device coordinates and receipts as well as action counts.
