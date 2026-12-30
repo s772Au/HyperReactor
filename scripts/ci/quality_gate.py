@@ -539,7 +539,7 @@ def run_fmt_gate(
 # clippy gate: pure diagnostic parsing, path normalisation, comparison
 # ---------------------------------------------------------------------------
 
-def _inside_repo(candidate: Path, root: Path) -> str | None:
+def _inside_repo(candidate: Path, root: Path, *, require_file: bool = False) -> str | None:
     try:
         resolved = candidate.resolve(strict=False)
     except (OSError, RuntimeError):
@@ -547,13 +547,20 @@ def _inside_repo(candidate: Path, root: Path) -> str | None:
     if resolved == root:
         return None
     try:
-        return resolved.relative_to(root).as_posix()
+        relative = resolved.relative_to(root).as_posix()
     except ValueError:
         return None
+    if require_file and not resolved.is_file():
+        return None
+    return relative
 
 
 def normalize_span_path(
-    file_name: object, repo_root: Path, manifest_path: object = None
+    file_name: object,
+    repo_root: Path,
+    manifest_path: object = None,
+    *,
+    require_existing_file: bool = False,
 ) -> str | None:
     """Map a rustc span path to a repo-relative POSIX path, or None if external.
 
@@ -567,6 +574,11 @@ def normalize_span_path(
           exists on disk;
       * a manifest outside the repository means a dependency/toolchain span, so
         relative names are ignored.
+    With require_existing_file (used for primary spans), a candidate is accepted
+    only when it is an existing file. Cargo can report a package-relative
+    sysroot path such as 'library/core/src/macros/mod.rs'; that must not become
+    an invented 'kernel/library/...' primary span before expansion call sites
+    have been considered. Call-site lookup keeps the default lenient mode.
     Absolute names are accepted exactly when they resolve inside the repository.
     Symlinks are resolved, and '..' cannot escape the repository.
     """
@@ -578,7 +590,7 @@ def normalize_span_path(
     root = Path(repo_root).resolve()
     candidate = Path(raw)
     if candidate.is_absolute():
-        return _inside_repo(candidate, root)
+        return _inside_repo(candidate, root, require_file=require_existing_file)
 
     relative_text = raw.replace("\\", "/")
     relative_path = Path(relative_text)
@@ -605,16 +617,16 @@ def normalize_span_path(
     if pkg_candidate is not None and pkg_prefix not in ("", "."):
         normalized = posixpath.normpath(relative_text)
         if normalized == pkg_prefix or normalized.startswith(pkg_prefix + "/"):
-            return _inside_repo(repo_candidate, root)
-        pkg_result = _inside_repo(pkg_candidate, root)
+            return _inside_repo(repo_candidate, root, require_file=require_existing_file)
+        pkg_result = _inside_repo(pkg_candidate, root, require_file=require_existing_file)
         if pkg_result is not None:
             if pkg_candidate.is_file():
                 return pkg_result
-            repo_result = _inside_repo(repo_candidate, root)
+            repo_result = _inside_repo(repo_candidate, root, require_file=require_existing_file)
             if repo_result is not None and repo_candidate.is_file():
                 return repo_result
             return pkg_result
-    return _inside_repo(repo_candidate, root)
+    return _inside_repo(repo_candidate, root, require_file=require_existing_file)
 
 
 def _primary_spans(message: dict[str, Any]) -> list[dict[str, Any]]:
@@ -632,6 +644,10 @@ def _macro_call_site_in_repo(span: dict[str, Any], root: Path, manifest_path: ob
     rendered diagnostic points at repository code. The expansion chain carries
     the invocation site, so use it only as a fallback attribution. def_site_span
     is deliberately not followed: that is macro definition code, not our debt.
+    A normalized call site that is not an existing file is kept only as a last
+    resort when the chain ends there. The chain is followed further first, and
+    a continued chain that stays external does not fall back to the invented
+    package-relative path.
     """
     if depth >= 32:  # defensive bound against malformed/cyclic JSON
         return None
@@ -643,6 +659,14 @@ def _macro_call_site_in_repo(span: dict[str, Any], root: Path, manifest_path: ob
         return None
     relative = normalize_span_path(site.get("file_name"), root, manifest_path)
     if relative is not None:
+        if (root / relative).is_file():
+            return relative
+        nested = _macro_call_site_in_repo(site, root, manifest_path, depth + 1)
+        if nested is not None:
+            return nested
+        site_expansion = site.get("expansion")
+        if isinstance(site_expansion, dict) and isinstance(site_expansion.get("span"), dict):
+            return None
         return relative
     return _macro_call_site_in_repo(site, root, manifest_path, depth + 1)
 
@@ -653,16 +677,19 @@ def resolve_primary_span_path(
     """Return (has_primary_span, repo-relative path or None) for one warning.
 
     A diagnostic is counted once. Primary spans are tried in order for one that
-    resolves inside the repository; only if none does, follow the primary spans
-    macro-expansion call sites. This keeps warnings caused by repo code inside
-    standard macros while still ignoring warnings wholly in dependencies.
+    resolves to an existing repository file; only if none does, follow the
+    primary spans' macro-expansion call sites. This keeps warnings caused by
+    repo code inside standard macros while still ignoring warnings wholly in
+    dependencies.
     """
     root = Path(repo_root).resolve()
     primaries = _primary_spans(message)
     if not primaries:
         return False, None
     for span in primaries:
-        relative = normalize_span_path(span.get("file_name"), root, manifest_path)
+        relative = normalize_span_path(
+            span.get("file_name"), root, manifest_path, require_existing_file=True
+        )
         if relative is not None:
             return True, relative
     for span in primaries:
@@ -689,8 +716,8 @@ def clippy_counts_from_json(raw_stdout: str, repo_root: Path) -> tuple[dict[str,
 
     The baseline unit is (file, lint code), never line number, so moving code
     inside the same file does not change the ratchet. Each warning contributes
-    once: the first primary span resolving inside the repository wins; if none
-    does, expansion call sites are followed to the in-repo macro invocation.
+    once: the first primary span naming an existing repository file wins; if
+    none does, expansion call sites are followed to the in-repo macro invocation.
     Without any primary span the warning is unattributed and skipped; paths
     wholly outside the repository (cargo registry, rustup toolchain, dependency
     packages) are skipped too.

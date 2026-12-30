@@ -558,6 +558,251 @@ class ClippyLogicTests(unittest.TestCase):
             "invalid_json_lines": 0,
         })
 
+    def test_nonexistent_package_relative_std_macro_primary_follows_call_site(self) -> None:
+        call_site_file = self.repo / "kernel" / "tests" / "host_program.rs"
+        call_site_file.parent.mkdir(parents=True, exist_ok=True)
+        call_site_file.write_bytes(b"// placeholder for macro invocation\n")
+        std_macro = "library\\core\\src\\macros\\mod.rs"
+
+        def span(file_name: str, primary: bool = True, expansion: dict | None = None) -> dict:
+            return {
+                "file_name": file_name, "is_primary": primary,
+                "line": 1, "column": 1, "expansion": expansion,
+            }
+
+        def expansion(site: dict, macro_name: str = "assert_eq!") -> dict:
+            return {
+                "macro_decl_name": macro_name,
+                "span": site,
+                "def_site_span": span(std_macro, primary=False),
+            }
+
+        call_site = span("tests\\host_program.rs", primary=False)
+        messages = [
+            # Rust 1.99 reports the std macro definition package-relative. No
+            # kernel/library/... file exists, so attribution must follow the
+            # expansion call site instead of inventing a pseudo primary path.
+            self.compiler_message(
+                std_macro, "clippy::cloned_ref_to_slice_refs",
+                spans=[span(std_macro, expansion=expansion(call_site))],
+            ),
+            self.compiler_message(
+                std_macro, "clippy::cloned_ref_to_slice_refs",
+                spans=[span(std_macro, expansion=expansion(call_site))],
+            ),
+            # A nested package-relative sysroot call site is not an existing
+            # file either; keep following the expansion chain to repo code.
+            self.compiler_message(
+                std_macro, "clippy::manual_strip",
+                spans=[span(std_macro, expansion=expansion(
+                    span(std_macro, primary=False, expansion=expansion(call_site)),
+                ))],
+            ),
+        ]
+        raw = "\n".join(json.dumps(item) for item in messages) + "\n"
+        counts, stats = qg.clippy_counts_from_json(raw, self.repo)
+        self.assertEqual(counts, {
+            "kernel/tests/host_program.rs|clippy::cloned_ref_to_slice_refs": 2,
+            "kernel/tests/host_program.rs|clippy::manual_strip": 1,
+        })
+        self.assertNotIn("kernel/library/core/src/macros/mod.rs|clippy::cloned_ref_to_slice_refs", counts)
+        self.assertEqual(stats, {
+            "warnings": 3,
+            "counted": 3,
+            "unattributed": 0,
+            "ignored_non_repo": 0,
+            "invalid_json_lines": 0,
+        })
+
+    def test_existing_repo_primary_still_wins_over_expansion_call_site(self) -> None:
+        call_site_file = self.repo / "kernel" / "tests" / "host_program.rs"
+        call_site_file.parent.mkdir(parents=True, exist_ok=True)
+        call_site_file.write_bytes(b"// placeholder for macro invocation\n")
+        kernel2 = self.repo / "kernel2" / "src" / "lib.rs"
+        kernel2.parent.mkdir(parents=True, exist_ok=True)
+        kernel2.write_bytes(b"// a repository file whose name starts with kernel\n")
+
+        def span(file_name: str, primary: bool = True, expansion: dict | None = None) -> dict:
+            return {
+                "file_name": file_name, "is_primary": primary,
+                "line": 1, "column": 1, "expansion": expansion,
+            }
+
+        def expansion(site: dict) -> dict:
+            return {
+                "macro_decl_name": "assert_eq!",
+                "span": site,
+                "def_site_span": span("library\\core\\src\\macros\\mod.rs", primary=False),
+            }
+
+        existing_abs = str(self.repo / "kernel" / "src" / "lib.rs")
+        messages = [
+            # An existing package-relative primary file wins even when its
+            # expansion call site points at another repository file.
+            self.compiler_message(
+                "tests\\host_program.rs", "clippy::needless_return",
+                spans=[span("tests\\host_program.rs", expansion=expansion(span("src/other.rs", primary=False)))],
+            ),
+            self.compiler_message(
+                "src/other.rs", "clippy::manual_strip",
+                spans=[span("src/other.rs", expansion=expansion(span("src/lib.rs", primary=False)))],
+            ),
+            self.compiler_message(
+                existing_abs, "clippy::collapsible_if",
+                spans=[span(existing_abs, expansion=expansion(span("src/other.rs", primary=False)))],
+            ),
+            # kernel2/ must not be mistaken for the kernel/ package prefix; the
+            # existing repo-root file is the primary attribution.
+            self.compiler_message(
+                "kernel2\\src\\lib.rs", "clippy::needless_late_init",
+                spans=[span("kernel2\\src\\lib.rs")],
+            ),
+            # When several primary spans exist, a real repo file wins over a
+            # package-relative sysroot candidate that does not exist.
+            self.compiler_message(
+                "library\\core\\src\\macros\\mod.rs", "clippy::redundant_clone",
+                spans=[span("library\\core\\src\\macros\\mod.rs"), span("src/lib.rs")],
+            ),
+        ]
+        raw = "\n".join(json.dumps(item) for item in messages) + "\n"
+        counts, stats = qg.clippy_counts_from_json(raw, self.repo)
+        self.assertEqual(counts, {
+            "kernel/tests/host_program.rs|clippy::needless_return": 1,
+            "kernel/src/other.rs|clippy::manual_strip": 1,
+            "kernel/src/lib.rs|clippy::collapsible_if": 1,
+            "kernel2/src/lib.rs|clippy::needless_late_init": 1,
+            "kernel/src/lib.rs|clippy::redundant_clone": 1,
+        })
+        self.assertEqual(stats, {
+            "warnings": 5,
+            "counted": 5,
+            "unattributed": 0,
+            "ignored_non_repo": 0,
+            "invalid_json_lines": 0,
+        })
+
+    def test_external_primary_without_repo_call_site_is_not_attributed(self) -> None:
+        def span(file_name: str, primary: bool = True, expansion: dict | None = None) -> dict:
+            return {
+                "file_name": file_name, "is_primary": primary,
+                "line": 1, "column": 1, "expansion": expansion,
+            }
+
+        dependency = str(self.outside)
+
+        def external_expansion() -> dict:
+            return {
+                "macro_decl_name": "assert_eq!",
+                "span": span(dependency, primary=False),
+                "def_site_span": span("library\\core\\src\\macros\\mod.rs", primary=False),
+            }
+
+        messages = [
+            # A package-relative sysroot primary with no expansion must not
+            # create the invented kernel/library/... key.
+            self.compiler_message("library\\core\\src\\macros\\mod.rs", "clippy::cloned_ref_to_slice_refs"),
+            # Its expansion call site is outside the repository: dependency debt.
+            self.compiler_message(
+                "library\\core\\src\\macros\\mod.rs", "clippy::needless_return",
+                spans=[span("library\\core\\src\\macros\\mod.rs", expansion=external_expansion())],
+            ),
+            # A relative sysroot call-site chain that leads only to an external
+            # file must not be attributed to an invented package path.
+            self.compiler_message(
+                "library\\core\\src\\macros\\mod.rs", "clippy::manual_strip",
+                spans=[span(
+                    "library\\core\\src\\macros\\mod.rs",
+                    expansion={
+                        "macro_decl_name": "assert_eq!",
+                        "span": {
+                            "file_name": "library\\core\\src\\macros\\mod.rs",
+                            "is_primary": False, "line": 1, "column": 1,
+                            "expansion": {
+                                "macro_decl_name": "outer_macro!",
+                                "span": span(dependency, primary=False),
+                            },
+                        },
+                        "def_site_span": span("library\\core\\src\\macros\\mod.rs", primary=False),
+                    },
+                )],
+            ),
+            # Absolute and relative paths outside the repo stay external.
+            self.compiler_message(dependency, "clippy::redundant_clone"),
+            self.compiler_message("../../.cargo/registry/src/pkg/lib.rs", "clippy::redundant_clone"),
+            self.compiler_message("../outside.rs", "clippy::redundant_clone"),
+            # A missing file that merely starts with the package prefix is not
+            # silently mapped into kernel/kernel2/...
+            self.compiler_message("kernel2/src/lib.rs", "clippy::redundant_clone"),
+        ]
+        raw = "\n".join(json.dumps(item) for item in messages) + "\n"
+        counts, stats = qg.clippy_counts_from_json(raw, self.repo)
+        self.assertEqual(counts, {})
+        self.assertEqual(stats, {
+            "warnings": 7,
+            "counted": 0,
+            "unattributed": 0,
+            "ignored_non_repo": 7,
+            "invalid_json_lines": 0,
+        })
+
+    def test_normalize_span_path_existing_file_and_prefix_boundary(self) -> None:
+        repo = self.repo
+        manifest = self.manifest
+        std_macro = "library\\core\\src\\macros\\mod.rs"
+        # A package-relative sysroot candidate that exists nowhere is not a
+        # valid primary span.
+        self.assertIsNone(
+            qg.normalize_span_path(std_macro, repo, manifest, require_existing_file=True)
+        )
+        # Once the candidate really exists in the package, it is a valid primary.
+        sysroot_in_repo = repo / "kernel" / "library" / "core" / "src" / "macros" / "mod.rs"
+        sysroot_in_repo.parent.mkdir(parents=True, exist_ok=True)
+        sysroot_in_repo.write_bytes(b"// real file in the package\n")
+        self.assertEqual(
+            qg.normalize_span_path(std_macro, repo, manifest, require_existing_file=True),
+            "kernel/library/core/src/macros/mod.rs",
+        )
+        # Windows/POSIX relative and absolute existing paths still resolve.
+        lib = repo / "kernel" / "src" / "lib.rs"
+        self.assertEqual(
+            qg.normalize_span_path("kernel/src/lib.rs", repo, manifest, require_existing_file=True),
+            "kernel/src/lib.rs",
+        )
+        self.assertEqual(
+            qg.normalize_span_path("src\\lib.rs", repo, manifest, require_existing_file=True),
+            "kernel/src/lib.rs",
+        )
+        self.assertEqual(
+            qg.normalize_span_path(str(lib), repo, manifest, require_existing_file=True),
+            "kernel/src/lib.rs",
+        )
+        self.assertEqual(
+            qg.normalize_span_path(lib.as_posix(), repo, manifest, require_existing_file=True),
+            "kernel/src/lib.rs",
+        )
+        # kernel2/ is a different directory: the existing repo file wins over
+        # the missing kernel/kernel2/... package candidate.
+        kernel2 = repo / "kernel2" / "src" / "lib.rs"
+        kernel2.parent.mkdir(parents=True, exist_ok=True)
+        kernel2.write_bytes(b"// different directory\n")
+        self.assertEqual(
+            qg.normalize_span_path("kernel2\\src\\lib.rs", repo, manifest, require_existing_file=True),
+            "kernel2/src/lib.rs",
+        )
+        # Out-of-repo paths remain rejected in strict primary mode.
+        self.assertIsNone(
+            qg.normalize_span_path(str(self.outside), repo, manifest, require_existing_file=True)
+        )
+        self.assertIsNone(
+            qg.normalize_span_path(
+                "../../.cargo/registry/src/pkg/lib.rs", repo, manifest, require_existing_file=True
+            )
+        )
+        # Missing package-relative files are rejected in strict primary mode.
+        self.assertIsNone(
+            qg.normalize_span_path("tests\\host_program.rs", repo, manifest, require_existing_file=True)
+        )
+
     def test_compare_is_per_key_even_when_total_drops(self) -> None:
         baseline = {
             "kernel/src/lib.rs|clippy::needless_return": 2,
