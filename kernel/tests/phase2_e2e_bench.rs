@@ -5,7 +5,7 @@
 //! existing `ScriptedTransport` only to prove cancellation acknowledgement. Durable
 //! cases use the real checkpoint/archive files in an isolated temporary directory.
 //! No browser, provider, network socket, secret, or paid API is used. CPU time and
-//! peak working set are sampled on Windows in isolated child invocations of this
+//! peak resident memory are sampled on Windows and Linux in isolated children of this
 //! binary (the parent suite is not the measured process): 3 independent child
 //! samples, each with an unmeasured warmup phase. Values are process-level
 //! descriptive samples, not per-Host attribution or a significance claim.
@@ -923,9 +923,7 @@ struct ProcSample {
     private_bytes: Option<u64>,
 }
 
-/// Process CPU and memory counters, following the Windows sampler in
-/// `kernel/examples/bench_gperf.rs`. Other platforms stay unmeasured and report
-/// null rather than inferring from a different OS.
+/// Process CPU and memory counters following the Windows sampler in bench_gperf.
 #[cfg(windows)]
 fn proc_sample() -> ProcSample {
     use std::ffi::c_void;
@@ -1002,7 +1000,13 @@ fn proc_sample() -> ProcSample {
     out
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+#[path = "fixtures/linux_proc.rs"]
+mod linux_proc;
+#[cfg(target_os = "linux")]
+use linux_proc::proc_sample;
+
+#[cfg(not(any(windows, target_os = "linux")))]
 fn proc_sample() -> ProcSample {
     ProcSample::default()
 }
@@ -1035,8 +1039,12 @@ fn isolated_child_report() -> Value {
         assert_eq!(outcome["classification"], "success");
     }
     let end = proc_sample();
+    child_sample_report(&start, &end)
+}
+
+fn child_sample_report(start: &ProcSample, end: &ProcSample) -> Value {
     let delta = |a: Option<u64>, b: Option<u64>| match (a, b) {
-        (Some(a), Some(b)) => Some(b.saturating_sub(a)),
+        (Some(a), Some(b)) => b.checked_sub(a),
         _ => None,
     };
     let user = delta(start.user_us, end.user_us);
@@ -1047,20 +1055,29 @@ fn isolated_child_report() -> Value {
     };
     let iterations = ISOLATED_ROUNDS_PER_SCENARIO * 2;
     let rounded_ms = |micros: Option<u64>| micros.map(|us| (us as f64) / 1000.0);
-    let measured = cfg!(windows) && total.is_some() && end.peak_rss_bytes.is_some();
+    let measured = total.is_some()
+        && end.peak_rss_bytes.is_some_and(|bytes| bytes > 0)
+        && end.rss_bytes.is_some_and(|bytes| bytes > 0);
+    #[cfg(target_os = "linux")]
+    let ticks_per_second = Some(rustix::param::clock_ticks_per_second());
+    #[cfg(not(target_os = "linux"))]
+    let ticks_per_second: Option<u64> = None;
     json!({
         "platform": std::env::consts::OS,
         "arch": std::env::consts::ARCH,
         "profile": if cfg!(debug_assertions) { "debug" } else { "release" },
         "sampler": if cfg!(windows) {
             "Windows GetProcessTimes (user/system CPU, 100 ns ticks) and psapi GetProcessMemoryInfo (working set, peak working set, private usage)"
+        } else if cfg!(target_os = "linux") {
+            "Linux /proc/self/stat utime and stime in clock ticks, /proc/self/status VmRSS and VmHWM in KiB"
         } else {
-            "unavailable: this fixture wires the Windows sampler only"
+            "unavailable on this platform"
         },
         "workload": "deterministic success_action + success_text rounds, each creating a fresh Host with RecordingDevice pump and ManualTransport",
         "warmup_iterations": ISOLATED_WARMUP_ROUNDS_PER_SCENARIO * 2,
         "iterations": iterations,
         "measured": measured,
+        "cpu_ticks_per_second": ticks_per_second,
         "cpu_user_us": user,
         "cpu_system_us": system,
         "cpu_total_us": total,
@@ -1103,24 +1120,29 @@ fn parse_isolated_child_output(output: &std::process::Output, sample_index: usiz
         .expect("isolated child prints the end marker");
     let report: Value = serde_json::from_str(stdout[start..start + length].trim())
         .expect("isolated child report is valid JSON");
+    assert_eq!(
+        report["iterations"],
+        json!(ISOLATED_ROUNDS_PER_SCENARIO * 2)
+    );
+    assert_eq!(
+        report["warmup_iterations"],
+        json!(ISOLATED_WARMUP_ROUNDS_PER_SCENARIO * 2)
+    );
     if cfg!(windows) {
         assert_eq!(
             report["measured"],
             json!(true),
             "Windows sampler must report live counters in sample {sample_index}: {report}"
         );
-        assert_eq!(
-            report["iterations"],
-            json!(ISOLATED_ROUNDS_PER_SCENARIO * 2)
-        );
-        assert_eq!(
-            report["warmup_iterations"],
-            json!(ISOLATED_WARMUP_ROUNDS_PER_SCENARIO * 2)
-        );
         assert!(
             report["cpu_total_ms"].as_f64().is_some_and(|ms| ms > 0.0),
             "isolated workload must consume measurable CPU in sample {sample_index}: {report}"
         );
+    }
+    if report["measured"]
+        .as_bool()
+        .expect("child measurement status")
+    {
         assert!(
             report["peak_rss_bytes"]
                 .as_u64()
@@ -1202,13 +1224,15 @@ fn measure_isolated_process() -> Value {
         "private_end_bytes": metric_summary(&metric_values(&samples, "private_end_bytes"))
     });
     let measured_iterations_total = samples.len() as u64 * ISOLATED_ROUNDS_PER_SCENARIO * 2;
+    assert_eq!(samples.len(), ISOLATED_SAMPLE_COUNT);
+    assert_eq!(
+        measured_iterations_total,
+        ISOLATED_SAMPLE_COUNT as u64 * ISOLATED_ROUNDS_PER_SCENARIO * 2
+    );
     if cfg!(windows) {
-        assert_eq!(samples.len(), ISOLATED_SAMPLE_COUNT);
-        assert_eq!(
-            measured_iterations_total,
-            ISOLATED_SAMPLE_COUNT as u64 * ISOLATED_ROUNDS_PER_SCENARIO * 2
-        );
         assert!(measured, "all Windows isolated samples must be measured");
+    }
+    if measured {
         for key in [
             "cpu_total_ms",
             "cpu_total_ms_per_iteration",
@@ -1217,6 +1241,10 @@ fn measure_isolated_process() -> Value {
             "private_end_bytes",
         ] {
             let metric = &summary[key];
+            if cfg!(target_os = "linux") && key == "private_end_bytes" {
+                assert_eq!(metric["count"], 0);
+                continue;
+            }
             assert_eq!(metric["count"], json!(ISOLATED_SAMPLE_COUNT), "{key} count");
             let min = metric["min"].as_f64().expect("metric min");
             let median = metric["median"].as_f64().expect("metric median");
@@ -1248,7 +1276,7 @@ fn cpu_memory_summary(isolated: &Value, measured: bool) -> Value {
         "warmup_iterations_per_sample": isolated["warmup_iterations_per_sample"],
         "measured_iterations_per_sample": isolated["measured_iterations_per_sample"],
         "measured_iterations_total": isolated["measured_iterations_total"],
-        "protocol": "3 sequential invocations of current_exe with --exact phase2_local_e2e_benchmark_contract --nocapture --test-threads=1 and HRT_PHASE2_ISOLATED_CHILD=1; each child runs 2 warmup success_action + 2 warmup success_text rounds before the start sample, then 6 measured success_action + 6 measured success_text rounds between GetProcessTimes samples, then GetProcessMemoryInfo",
+        "protocol": "3 sequential invocations of current_exe with --exact phase2_local_e2e_benchmark_contract --nocapture --test-threads=1 and HRT_PHASE2_ISOLATED_CHILD=1. Each child runs 2 warmup success_action + 2 warmup success_text rounds before the start sample, then 6 success_action + 6 success_text rounds between process samples.",
         "summary_definition": isolated["summary_definition"]
     });
     if !measured {
@@ -1259,11 +1287,11 @@ fn cpu_memory_summary(isolated: &Value, measured: bool) -> Value {
             "samples": isolated["samples"],
             "cpu": {
                 "status": "not_measured",
-                "reason": "the isolated child sampler is wired for Windows only in this fixture; non-Windows platforms report null counters and stay unverified"
+                "reason": "one or more children lack complete process counters on this platform"
             },
             "memory": {
                 "status": "not_measured",
-                "reason": "the isolated child sampler is wired for Windows only in this fixture; non-Windows platforms report null counters and stay unverified"
+                "reason": "one or more children lack complete process counters on this platform"
             },
             "isolated_child": first
         });
@@ -1271,7 +1299,7 @@ fn cpu_memory_summary(isolated: &Value, measured: bool) -> Value {
     json!({
         "status": "measured",
         "scope": "process-isolated child invocations of this test binary; each child runs only warmup and the measured deterministic workload, and the parent test suite is excluded",
-        "method": "re-exec current_exe 3 times with --exact phase2_local_e2e_benchmark_contract --nocapture --test-threads=1 and HRT_PHASE2_ISOLATED_CHILD=1; Windows GetProcessTimes + psapi GetProcessMemoryInfo, reusing the bench_gperf sampler pattern",
+        "method": first["sampler"],
         "workload": first["workload"],
         "iterations": first["iterations"],
         "sampling": sampling,
@@ -1294,14 +1322,18 @@ fn cpu_memory_summary(isolated: &Value, measured: bool) -> Value {
             "peak_rss_bytes": first["peak_rss_bytes"],
             "private_end_bytes": first["private_end_bytes"],
             "peak_rss_repeat_variation": isolated["summary"]["peak_rss_bytes"],
-            "note": "first sample memory values are shown for continuity; 3-sample min/median/max/mean/variance/stddev are in summary; working set, peak working set and private usage come from GetProcessMemoryInfo and include warmup, test-binary startup baseline and fixture allocations; not allocator-attributed per Host"
+            "note": if cfg!(target_os = "linux") {
+                "VmRSS and VmHWM are process-wide estimates. The peak includes startup and warmup. Private commit charge is unavailable and stays null."
+            } else {
+                "Working set, peak working set and private usage come from GetProcessMemoryInfo and include warmup, startup and fixture allocations."
+            }
         },
         "caveats": [
             "includes each child's device pump and archive threads and the test thread inside the measured process",
             "the profile named in environment.profile changes absolute numbers; this is not a performance claim or cross-platform result",
             "3 independent child samples with 4 unmeasured warmup rounds per child; variance/stddev are descriptive population statistics over 3 samples, not a confidence interval or significance test",
             "peak working set includes the warmup phase and the test-binary startup baseline; the CPU delta starts after warmup",
-            "Windows x64 and Linux require separate runs and Linux needs a /proc sampler"
+            "each OS and architecture requires a separate run. Linux CPU deltas have clock-tick resolution and can be zero"
         ],
         "isolated_child": first
     })
@@ -1429,7 +1461,7 @@ fn phase2_local_e2e_benchmark_contract() {
         "limits": [
             "synthetic RecordingDevice and test-driven model only; no browser, real OS isolation, real provider, network or paid call",
             "fixed 4-task classification suite: failed and refused tasks stay in the denominator",
-            "CPU time and peak working set are measured only on Windows in 3 independent isolated child invocations (each runs 4 unmeasured warmup rounds then 12 measured rounds; descriptive 3-sample min/median/max/mean/variance/stddev, includes device pump and archive threads, no per-Host attribution); OS thread counts are not measured; queue/ledger/file-lock/CancelToken-ack resource facts remain the asserted resource checks",
+            "CPU and peak resident memory require Windows or readable Linux procfs. Each of 3 children runs 4 warmup rounds then 12 workload rounds. Process counters include device pump and archive threads. No per-Host attribution or OS thread counts.",
             "scripted producer ack counts only a real wait_acknowledged==true within a 2 s window (< the 10 s Step::Block self-timeout); it is not an OS thread count",
             "wall-clock latencies and throughput are not measured by this test; wall-clock sleeps are bounded waits only and never enter reported virtual timestamps"
         ]

@@ -225,6 +225,7 @@ dependencies = [
  "jpeg-encoder",
  "png",
  "rusqlite",
+ "rustix",
  "serde",
  "serde_json",
  "ureq",
