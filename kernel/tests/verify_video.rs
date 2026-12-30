@@ -2389,6 +2389,7 @@ fn a_lost_capture_reply_starves_the_block_until_it_is_reported() {
     assert_eq!(fx.host.preroll().submitted(), 0, "no encode starts for a retired reader");
     assert!(fx.host.preroll().prepared().is_empty());
     fx.step();
+    assert_eq!(fx.host.bridge().outstanding(), 0, "the timed-out capture ticket is forgotten and keeps no device work outstanding");
     assert_eq!(fx.host.preroll().planned(), 0, "no slot stays pending after the timeout");
     let requests = fx.transport.requests();
     assert_eq!(requests.len(), 1, "the deadline round degraded to text");
