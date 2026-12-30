@@ -13,6 +13,7 @@ use super::{number, percentile, text};
 use serde::Serialize;
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::fmt::Write as _;
 
 /// Retention bounds of a projection. Counters are never bounded; the
 /// per-item views keep the most recent entries.
@@ -803,7 +804,7 @@ impl Projection {
         } else {
             None
         };
-        let step = text(&event.data, "step");
+        let step = event.data.get("step").and_then(Value::as_str);
         if round.is_none() && invocation.is_none() {
             // An effect event with neither a round nor macro attribution cannot
             // be merged with anything, so it gets its own entry.
@@ -814,7 +815,7 @@ impl Projection {
             (_, None, Some(invocation)) => EffectKey::Macro {
                 invocation,
                 id,
-                step: step.clone(),
+                step: step.map(str::to_owned),
             },
             _ => {
                 self.anon_effects += 1;
@@ -834,32 +835,51 @@ impl Projection {
             self.effects.insert(key.clone(), EffectView::default());
         }
         if let Some(view) = self.effects.get_mut(&key) {
-            view.key = match &key {
-                EffectKey::Id { round, id } => format!("{round}:{id}"),
-                EffectKey::Macro { invocation, id, step } => format!(
-                    "macro:{invocation}:{}:{}",
-                    id.map_or_else(|| "-".to_owned(), |id| id.to_string()),
-                    step.as_deref().unwrap_or("-"),
-                ),
-                EffectKey::Anon { ordinal } => format!("anon:{ordinal}"),
-            };
+            if view.key.is_empty() {
+                view.key = match &key {
+                    EffectKey::Id { round, id } => format!("{round}:{id}"),
+                    EffectKey::Macro { invocation, id, step } => {
+                        let mut rendered = format!("macro:{invocation}:");
+                        match id {
+                            Some(id) => {
+                                let _ = write!(rendered, "{id}");
+                            }
+                            None => rendered.push('-'),
+                        }
+                        rendered.push(':');
+                        rendered.push_str(step.as_deref().unwrap_or("-"));
+                        rendered
+                    }
+                    EffectKey::Anon { ordinal } => format!("anon:{ordinal}"),
+                };
+            }
             view.effect_id = id;
             view.round = round;
-            let default_origin = if invocation.is_some() {
-                "macro_step"
-            } else if round.is_some() {
-                "direct"
-            } else {
-                "unattributed"
-            };
-            view.origin = text(&event.data, "origin").or_else(|| Some(default_origin.to_owned()));
+            if let Some(origin) = text(&event.data, "origin") {
+                view.origin = Some(origin);
+            } else if view.origin.is_none() {
+                let default_origin = if invocation.is_some() {
+                    "macro_step"
+                } else if round.is_some() {
+                    "direct"
+                } else {
+                    "unattributed"
+                };
+                view.origin = Some(default_origin.to_owned());
+            }
             view.derived = invocation.is_some()
                 || view.origin.as_deref() == Some("macro_step");
             view.root_round = number(&event.data, "root_round").or(round).or(view.root_round);
             view.parent_round = number(&event.data, "parent_round").or(round).or(view.parent_round);
             view.invocation = invocation.or(view.invocation);
-            if let Some(step) = step {
-                view.step = Some(step);
+            if view.step.is_none()
+                && let Some(step) = step
+            {
+                view.step = Some(step.to_owned());
+            } else if let Some(step) = step
+                && view.step.as_deref() != Some(step)
+            {
+                view.step = Some(step.to_owned());
             }
             if let Some(ticket) = number(&event.data, "step_ticket") {
                 view.step_ticket = Some(ticket);
@@ -923,12 +943,17 @@ impl Projection {
     fn effect_applied(&mut self, event: &ObsEvent) {
         let key = self.effect_event(event);
         self.counts.effects_applied += 1;
-        let dispatched = self.effects.get(&key).and_then(|view| view.dispatched_us);
-        let op = self.effects.get(&key).and_then(|view| view.op.clone());
-        if let Some(view) = self.effects.get_mut(&key) {
-            view.status = "applied".to_string();
-            view.settled_us = Some(event.at_us);
-        }
+        let (dispatched, is_action) = match self.effects.get_mut(&key) {
+            Some(view) => {
+                view.status = "applied".to_string();
+                view.settled_us = Some(event.at_us);
+                (
+                    view.dispatched_us,
+                    view.op.as_deref().is_some_and(is_action_op),
+                )
+            }
+            None => (None, false),
+        };
         if let Some(dispatched) = dispatched {
             push_sample(
                 &mut self.device_commit_samples,
@@ -936,7 +961,7 @@ impl Projection {
                 self.config.max_samples,
             );
         }
-        if op.as_deref().is_some_and(is_action_op) {
+        if is_action {
             self.counts.actions += 1;
         }
     }
@@ -1029,13 +1054,16 @@ impl Projection {
     }
 
     fn feed(&mut self, data: &Value) -> &mut FeedCounters {
-        let name = text(data, "feed").unwrap_or_else(|| "default".to_string());
-        let name = if self.feeds.contains_key(&name) || self.feeds.len() < self.config.max_feeds {
-            name
+        let raw = data.get("feed").and_then(Value::as_str).unwrap_or("default");
+        let name = if self.feeds.contains_key(raw) || self.feeds.len() < self.config.max_feeds {
+            raw
         } else {
-            "other".to_string()
+            "other"
         };
-        self.feeds.entry(name).or_default()
+        if !self.feeds.contains_key(name) {
+            self.feeds.insert(name.to_owned(), FeedCounters::default());
+        }
+        self.feeds.get_mut(name).expect("feed entry just ensured")
     }
 
     fn frame_captured(&mut self, event: &ObsEvent) {
@@ -1071,18 +1099,26 @@ impl Projection {
     /// the oldest entry of the same identity that is still in the state they
     /// move out of, so concurrent entries of one function never merge.
     fn program_entry(&mut self, event: &ObsEvent, from: Option<&str>) -> String {
-        let program = text(&event.data, "program").unwrap_or_else(|| "?".to_string());
-        let function = text(&event.data, "function").unwrap_or_else(|| "?".to_string());
-        let instance = text(&event.data, "instance")
-            .or_else(|| number(&event.data, "instance").map(|value| value.to_string()));
-        let base = format!("{program}::{function}");
-        let identity = match &instance {
-            Some(instance) => format!("{base}#{instance}"),
-            None => match event.round {
-                Some(round) => format!("{base}@{round}"),
-                None => base,
-            },
+        let program = event.data.get("program").and_then(Value::as_str).unwrap_or("?");
+        let function = event.data.get("function").and_then(Value::as_str).unwrap_or("?");
+        let instance_str = event.data.get("instance").and_then(Value::as_str);
+        let instance_num = if instance_str.is_none() {
+            number(&event.data, "instance")
+        } else {
+            None
         };
+        let mut identity = String::with_capacity(program.len() + function.len() + 24);
+        identity.push_str(program);
+        identity.push_str("::");
+        identity.push_str(function);
+        if let Some(instance) = instance_str {
+            identity.push('#');
+            identity.push_str(instance);
+        } else if let Some(instance) = instance_num {
+            let _ = write!(identity, "#{instance}");
+        } else if let Some(round) = event.round {
+            let _ = write!(identity, "@{round}");
+        }
         let existing = from.and_then(|state| {
             let find = |wanted: Option<&str>| {
                 self.program_order.iter().find(|key| {
@@ -1100,6 +1136,9 @@ impl Projection {
                 format!("{identity}#{}", self.program_seq)
             }
         };
+        let instance = instance_str
+            .map(str::to_owned)
+            .or_else(|| instance_num.map(|value| value.to_string()));
         if !self.programs.contains_key(&key) {
             while self.programs.len() >= self.config.max_programs {
                 let Some(old) = self.program_order.pop_front() else {
@@ -1112,8 +1151,8 @@ impl Projection {
                 key.clone(),
                 ProgramView {
                     key: identity,
-                    program,
-                    function,
+                    program: program.to_owned(),
+                    function: function.to_owned(),
                     instance: instance.clone(),
                     ..ProgramView::default()
                 },

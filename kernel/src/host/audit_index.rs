@@ -13,7 +13,7 @@
 //! held across I/O. The host installs its observer only when
 //! audit.query_enabled is explicitly true.
 
-use crate::obs::{ObsEvent, TriggerRef};
+use crate::obs::{EventKind, ObsEvent, TriggerRef};
 use serde_json::{Map, Value, json};
 use std::collections::VecDeque;
 
@@ -242,17 +242,14 @@ fn project(event: &ObsEvent) -> AuditRecord {
                 continue;
             }
             if key == "changes" {
-                if let Some(paths) = config_paths(value) {
-                    safe.insert("paths".to_owned(), Value::Array(paths.into_iter().map(Value::String).collect()));
+                if let Some(paths) = config_paths_value(value) {
+                    safe.insert("paths".to_owned(), paths);
                 }
                 continue;
             }
             if key == "stream" || key == "frame_ids" || key == "child_rounds" {
-                if let Some(values) = number_array(value) {
-                    safe.insert(
-                        key.clone(),
-                        Value::Array(values.into_iter().map(|n| Value::Number(n.into())).collect()),
-                    );
+                if let Some(values) = number_array_value(value) {
+                    safe.insert(key.clone(), values);
                 }
                 continue;
             }
@@ -320,8 +317,9 @@ fn project(event: &ObsEvent) -> AuditRecord {
         trigger: event.trigger.map(TriggerRef::from_handle),
         round: event.round,
         data: Value::Object(safe),
-        failure: is_failure(event.kind.as_str(), raw_outcome, raw_status, &event.data),
-        config_change: event.kind.as_str() == "trigger.config_changed",
+        failure: is_failure(&event.kind, raw_outcome, raw_status, &event.data),
+        config_change: event.kind == EventKind::TriggerConfigChanged
+            || matches!(&event.kind, EventKind::Other(s) if s == "trigger.config_changed"),
     }
 }
 
@@ -449,15 +447,15 @@ fn sanitize_kind(kind: &str) -> String {
 }
 
 /// Keep only configured field paths; before/after values are never looked at.
-fn config_paths(value: &Value) -> Option<Vec<String>> {
+fn config_paths_value(value: &Value) -> Option<Value> {
     let items = value.as_array()?;
-    let mut paths = Vec::new();
+    let mut paths = Vec::with_capacity(items.len().min(64));
     for item in items.iter().take(64) {
         if let Some(path) = item.get("path").and_then(Value::as_str) {
-            paths.push(path_component_str(path).to_owned());
+            paths.push(Value::String(path_component_str(path).to_owned()));
         }
     }
-    Some(paths)
+    Some(Value::Array(paths))
 }
 
 fn path_component_str(path: &str) -> &str {
@@ -486,16 +484,16 @@ fn is_safe_token(text: &str, max: usize) -> bool {
         })
 }
 
-fn number_array(value: &Value) -> Option<Vec<u64>> {
+fn number_array_value(value: &Value) -> Option<Value> {
     let items = value.as_array()?;
     if items.len() > 64 {
         return None;
     }
     let mut out = Vec::with_capacity(items.len());
     for item in items {
-        out.push(item.as_u64()?);
+        out.push(Value::Number(item.as_u64()?.into()));
     }
-    Some(out)
+    Some(Value::Array(out))
 }
 
 /// Stable keyword -> closed category label table shared by projection and
@@ -653,41 +651,51 @@ pub fn outcome_category(raw: &str) -> String {
     outcome_category_str(raw).to_owned()
 }
 
-fn is_failure(kind: &str, outcome: Option<&str>, status: Option<&str>, raw: &Value) -> bool {
-    match kind {
-        "round.aborted"
-        | "effect.rejected"
-        | "effect.uncertain"
-        | "admission.denied"
-        | "program.cancelled"
-        | "estop"
-        | "input.release_failed"
-        | "macro.refused"
-        | "intent.refused"
-        | "tool.receipt_unsettled"
-        | "tool.quarantined"
-        | "context.edit.refused"
-        | "budget.refused"
-        | "operator.refused" => true,
-        "macro.finished" => {
-            raw.get("uncertain").and_then(Value::as_bool) == Some(true)
-                || outcome.is_some_and(|text| {
-                    text.starts_with("Failed")
-                        || text.starts_with("Cancelled")
-                        || text.starts_with("Aborted")
-                })
-        }
-        "program.finished" => status.is_some_and(|text| {
+fn is_failure(kind: &EventKind, outcome: Option<&str>, status: Option<&str>, raw: &Value) -> bool {
+    let failed_outcome = || {
+        outcome.is_some_and(|text| {
+            text.starts_with("Failed") || text.starts_with("Cancelled") || text.starts_with("Aborted")
+        })
+    };
+    let failed_status = || {
+        status.is_some_and(|text| {
             matches!(
                 text,
                 "failed" | "cancelled" | "Failed" | "Cancelled" | "ConditionFailed"
             )
-        }),
-        "round.finished" => outcome.is_some_and(|text| {
-            text.starts_with("Failed")
-                || text.starts_with("Cancelled")
-                || text.starts_with("Aborted")
-        }),
+        })
+    };
+    match kind {
+        EventKind::RoundAborted
+        | EventKind::EffectRejected
+        | EventKind::EffectUncertain
+        | EventKind::AdmissionDenied
+        | EventKind::ProgramCancelled
+        | EventKind::Estop => true,
+        EventKind::ProgramFinished => failed_status(),
+        EventKind::RoundFinished => failed_outcome(),
+        EventKind::Other(custom) => match custom.as_str() {
+            "round.aborted"
+            | "effect.rejected"
+            | "effect.uncertain"
+            | "admission.denied"
+            | "program.cancelled"
+            | "estop"
+            | "input.release_failed"
+            | "macro.refused"
+            | "intent.refused"
+            | "tool.receipt_unsettled"
+            | "tool.quarantined"
+            | "context.edit.refused"
+            | "budget.refused"
+            | "operator.refused" => true,
+            "macro.finished" => {
+                raw.get("uncertain").and_then(Value::as_bool) == Some(true) || failed_outcome()
+            }
+            "program.finished" => failed_status(),
+            "round.finished" => failed_outcome(),
+            _ => false,
+        },
         _ => false,
     }
 }
