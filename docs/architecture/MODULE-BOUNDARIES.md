@@ -623,3 +623,26 @@ C-2 Voice 控制面前置设计（第二阶段，仍保留 Host 方法）
 - 逆向依赖计数是正则/代码剥离后的量级数据：通用词（Host、Clock、Trigger 等）可能包含同名类型/注释之外的非直接引用；具体调用点已在各节给出可核对的 file:line 样本。
 - 自动扫描的临时输入不属于仓库交付，未随 PR 提交；本文关键数字与行区间可用 `git show 1cdec06:<path>` 与静态扫描复核。复核发现的数字/口径问题已按独立复核意见修正（12 文件合计 50,178 行、Host 88 字段、tests 总行 224,555 等）。
 - 本文件不修改任何既有文档；docs/ARCHITECTURE.md 仍是上位架构概览，本文件只补充第二阶段模块边界审计证据与提取建议。
+
+## 10. 补审：host/model_text.rs（2026-12-31 快照，main `4215710`）
+
+本节补充 §2.2 / §6.3 / §7 第 3c 步提出的“审计新出现的 `host/model_text.rs`”事项；前 9 节的 `1cdec06` 基线数字与占用快照保持不变，不重写历史结论。
+
+### 10.1 事实与引用（静态阅读）
+
+- `kernel/src/host/model_text.rs` 共 171 行（160 非空行），由 #482 拆出；`host/mod.rs:25` 为私有 `mod model_text;`，`host/mod.rs:26` 再导出 `pub use model_text::{ModelTextError, ModelTextReceipt};`，`kernel/src/lib.rs:18` 为 `pub mod host;`，因此这两个类型属于公开 API 面（稳定级别待 P2-1/D-03）。
+- 依赖面窄：`super::llm::{MAX_OUTPUT_TEXT, ModelRound}`、`super::round::RoundId`、`crate::{Handle, inference::Protocol, prompt::CachePoint}`、`serde_json::Value`、`std::sync::mpsc::{Receiver, SyncSender}`；文件内未检索到 `thread::`、`Arc<`、`Mutex`、`std::fs`、`std::net`、`sqlite` 或 `tokio` 引用。无显式锁、无文件/网络 I/O、无持久化、无权限判断。
+- 类型与逻辑：公开 `ModelTextReceipt { source, round, result }` 与 `ModelTextError::{NoBranch, NoText, Incomplete, NotPlainText, Ambiguous}`；内部 `Pending { sender, opening }` + `Opening::{None, Message(Option<String>), Conflict}` 只跟踪消息边界，`added()` 仅处理 `type=message` 的 `ItemAdded`，非法 id 或已有输出时置 `Conflict`；`committed()` 依次检查分支存在、`Protocol::Functions` 且 `next_effect_id == 0`、流文本未截断、非 `Conflict`、输出切片不下溢、逐项角色/refusal/status/内容类型与 `MAX_OUTPUT_TEXT` 预算、流式与完成消息一致性，最后要求非空白文本；`publish()` 用 `try_send` 发送一次，不阻塞 Host。
+- 接线路径：`Host::deliver_with_model_text`（`host/mod.rs:4312`）→ `deliver_inner` 为直接 `Target::Llm` 轮创建容量 1 的 `sync_channel`（`host/mod.rs:4373`）并调用 `dispatch_with_text`（`4374`）→ 构造 `ModelTextReceipt` 推入返回列表（`4375`）；`dispatch_with_text` 位于 `host/mod.rs:7718`，`text_reply` 参数在 `7723` 传入，`7775` 将 `Pending::new` 存入轮状态；`host/round.rs:259` 仅保存 `Option<Box<model_text::Pending>>`；轮完成时 `host/llm.rs:2174` 取出并 `publish`。调用方示例：`examples/duplex_playback/main.rs:121`、`examples/duplex_playback/latest.rs:117`（#569 新增）、`examples/duplex_intent/main.rs:156`。
+- 既有测试（`4215710`）：`kernel/tests/host_llm.rs` 的 5 个 `model_text_receipts_*` 测试（`6421`、`6456`、`6502`、`6524`、`6549`）与 `kernel/tests/notice_tests/handoff.rs:131` 的 `model_text_receipt_waits_for_publication_and_observes_revocation`；覆盖继承轮绑定、提交后才发布、`NoBranch`、中止/未提交不发布、仅直接轮有回执、交错完成不串线、流式/完成不一致/超预算/拒答/空白等表驱动场景。开放 PR #574（仅测试，尚未合入）另提议补充非法/缺失 opening id、非 `Functions` 协议、角色/refusal 等等价边界行，不计入本快照结论。
+
+### 10.2 边界评估
+
+- **结论**：`host/model_text.rs` 已是职责单一、依赖窄且无环的“轮内纯文本回执”边界，不属于 §6 的待提取候选，不需要再拆或移动；保持现状等待 API 政策（#555 草案）决定公开类型分类。
+- 单向依赖：`model_text` 只读取 `ModelRound`/`CachePoint`/`RoundId` 等数据并通过通道回传结果，不回写 Host 状态、不参与调度/归档/锁顺序；`Pending` 随轮持有，轮中止时未发布即被丢弃，接收端断开表示没有确认提交；分支缺失等提交前拒绝则发布对应错误后结束（既有测试覆盖）。
+- 风险提示：`ModelTextReceipt` 字段与 `ModelTextError` 枚举是公开 API，可见性/兼容政策未决，不应在边界审计 PR 中改动；`try_send` 容量固定为 1，丢弃接收端不会取消轮或改写归档。若未来要支持 `Compact`/`Symbols` 或工具输出回传，属于行为与兼容决策，需独立 PR、测试与独立复核，不是纯提取。
+
+### 10.3 占用与后续
+
+- 2026-12-31 核对：本文件未被开放 PR 占用；`kernel/src/host/model_text.rs` 未被占用；`kernel/tests/host_llm.rs` 由开放 PR #574（上述测试补充）占用；`host/round.rs` 由 #528 占用；`host/mod.rs` 仍由 #397/#201/#196 占用。占用变化快，动工时需重抓。
+- 后续：无需为该文件开生产代码改动；测试补充走既有 `host_llm.rs` 家族（见 #574）。本节为纯文档增量，回滚仅需删除本节；事实基于 main `4215710` 的静态阅读与检索，未运行测试/Clippy，行号仅对该提交有效，后续请按符号名定位。
