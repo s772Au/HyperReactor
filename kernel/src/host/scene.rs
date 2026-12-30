@@ -208,43 +208,67 @@ impl SceneState {
     /// The viewport as a physical-pixel rectangle, for `Timeline::set_viewport`.
     pub fn viewport_roi(&self) -> Option<Roi> {
         let viewport = self.viewport?;
-        let dpr = self.dpr();
-        let w = scale(viewport.w, dpr)?;
-        let h = scale(viewport.h, dpr)?;
-        Roi::new(0, 0, w, h)
+        physical_viewport((viewport.w, viewport.h), self.dpr())
     }
 
     /// A physical-pixel rectangle as the adapter's CSS-pixel `Rect`.
     pub fn css_rect(&self, roi: Roi) -> Option<adapter::Rect> {
-        let dpr = self.dpr();
-        if dpr < 1.0
-            && let Some(viewport) = self.viewport
-            && let Some(bounds) = self.viewport_roi()
-            && bounds.contains(roi)
-        {
-            // Several CSS edges may name one device edge. Use the reported
-            // far edge at the viewport boundary. In the interior invert both
-            // edges: rounding a length independently can add a device pixel.
-            let span = |start: i32, len: u32, physical: u32, css: u32| {
-                let end = u32::try_from(start).ok()?.checked_add(len)?;
-                let near = u32::try_from(unscale_i32(start, dpr)?).ok()?;
-                let far = if end == physical { css } else { unscale(end, dpr)? };
-                Some((i32::try_from(near).ok()?, far.checked_sub(near)?))
-            };
-            let (x, y) = roi.desktop(0, 0)?;
-            let (w, h) = roi.dimensions();
-            let (pw, ph) = bounds.dimensions();
-            let (x, width) = span(x, w, pw, viewport.w)?;
-            let (y, height) = span(y, h, ph, viewport.h)?;
-            return Some(adapter::Rect { x, y, width, height });
-        }
-        css_rect_of(roi, dpr)
+        css_rect_at(roi, self.dpr(), self.viewport.map(|v| (v.w, v.h)))
     }
 
     /// Whether an observation is recent enough to plan an effect against.
     pub fn fresh(&self, now_us: u64, max_age_us: u64) -> bool {
         self.observed && now_us.saturating_sub(self.observed_us) <= max_age_us
     }
+}
+
+fn physical_viewport((w, h): (u32, u32), dpr: f64) -> Option<Roi> {
+    Roi::new(0, 0, scale(w, dpr)?, scale(h, dpr)?)
+}
+
+/// Use the same viewport for capture and for reading back a captured frame.
+/// Do not clip a region which was outside the physical viewport to begin with.
+pub(crate) fn css_rect_at(
+    roi: Roi,
+    dpr: f64,
+    viewport: Option<(u32, u32)>,
+) -> Option<adapter::Rect> {
+    let Some(size) = viewport.filter(|_| dpr != 1.0) else {
+        return css_rect_of(roi, dpr);
+    };
+    let Some(bounds) = physical_viewport(size, dpr).filter(|b| b.contains(roi)) else {
+        return css_rect_of(roi, dpr);
+    };
+    let span = |start: i32, len: u32, physical: u32, css: u32| {
+        let near = u32::try_from(unscale_i32(start, dpr)?).ok()?;
+        let width = if dpr < 1.0 {
+            // Several CSS edges can name one device edge. Invert both edges
+            // and use the reported CSS boundary for the last physical pixel.
+            let end = u32::try_from(start).ok()?.checked_add(len)?;
+            let far = if end == physical {
+                css
+            } else {
+                unscale(end, dpr)?
+            };
+            far.checked_sub(near)?
+        } else {
+            // Independent rounding can push the far edge one CSS pixel past
+            // the viewport. Keep the rounded origin and only trim that excess.
+            unscale(len, dpr)?.min(css.checked_sub(near)?)
+        };
+        (width > 0).then_some((i32::try_from(near).ok()?, width))
+    };
+    let (x, y) = roi.desktop(0, 0)?;
+    let (w, h) = roi.dimensions();
+    let (pw, ph) = bounds.dimensions();
+    let (x, width) = span(x, w, pw, size.0)?;
+    let (y, height) = span(y, h, ph, size.1)?;
+    Some(adapter::Rect {
+        x,
+        y,
+        width,
+        height,
+    })
 }
 
 /// A physical-pixel rectangle as the adapter's CSS-pixel `Rect` at a device

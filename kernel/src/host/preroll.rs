@@ -862,8 +862,9 @@ pub struct PreRoll {
     frames: Arc<FrameStore>,
     timeline: Timeline,
     slots: Vec<Slot>,
-    /// Blocks whose encodes were submitted.
-    submitted: Vec<BlockKey>,
+    /// The first frame's CSS viewport at submission. The block can outlive
+    /// the source pixels and their timeline reports, even during encoding.
+    submitted: HashMap<BlockKey, Option<(u32, u32)>>,
     /// Blocks handed to the encoder whose result has not been collected yet.
     inflight: HashSet<BlockKey>,
     /// Submitted tiny jobs whose result has not been collected yet. The
@@ -985,7 +986,7 @@ impl PreRoll {
             frames,
             timeline: Timeline::new(config.preroll.capacity_bytes, config.preroll.retention_us),
             slots: Vec::new(),
-            submitted: Vec::new(),
+            submitted: HashMap::new(),
             inflight: HashSet::new(),
             tiny_inflight: HashSet::new(),
             reply_inflight: HashSet::new(),
@@ -1107,11 +1108,8 @@ impl PreRoll {
                     .is_some_and(|config| config.capture.feeds.iter().any(|feed| feed.id == key.feed));
             version_matches && feed_known
         });
-        let submitted = std::mem::take(&mut self.submitted);
-        self.submitted = submitted
-            .into_iter()
-            .filter(|key| key.deadline_us.saturating_add(retention) >= now)
-            .collect();
+        self.submitted
+            .retain(|key, _| key.deadline_us.saturating_add(retention) >= now);
         self.skipped
             .retain(|key| key.deadline_us.saturating_add(retention) >= now);
         let prepared = std::mem::take(&mut self.prepared);
@@ -1300,7 +1298,7 @@ impl PreRoll {
         let feed_id = feed.to_string();
         self.slots.retain(|slot| !(slot.trigger == trigger && slot.feed == feed));
         self.submitted
-            .retain(|key| !(key.trigger == trigger && key.feed == feed));
+            .retain(|key, _| !(key.trigger == trigger && key.feed == feed));
         self.skipped
             .retain(|key| !(key.trigger == trigger && key.feed == feed));
         self.unusable
@@ -1772,7 +1770,7 @@ impl PreRoll {
             }
             let key = block_of(slot);
             if !keys.contains(&key)
-                && !self.submitted.contains(&key)
+                && !self.submitted.contains_key(&key)
                 && !self.skipped.contains(&key)
             {
                 keys.push(key);
@@ -1838,7 +1836,12 @@ impl PreRoll {
         for slot in &self.slots {
             if slot.live { continue; }
             let key = block_of(slot);
-            if self.submitted.contains(&key) || self.skipped.contains(&key) || !self.specs.contains_key(&key) { continue; }
+            if self.submitted.contains_key(&key)
+                || self.skipped.contains(&key)
+                || !self.specs.contains_key(&key)
+            {
+                continue;
+            }
             let mut all_requested = true;
             let mut pending = false;
             for other in &self.slots {
@@ -2086,7 +2089,7 @@ impl PreRoll {
             prepared_us: now,
             snapshot: snapshot.clone(),
         };
-        self.submitted.push(key);
+        self.submitted.insert(key, report.map(|r| r.viewport));
         self.inflight.insert(key);
         // The pool is created by the first block that needs it, and kept for
         // the host's life (no thread exists while only planning/capturing).
@@ -2201,6 +2204,7 @@ impl PreRoll {
         let inside = match geometry {
             Some(region) => matches_requested(
                 snapshot.requested, dpr.unwrap_or(1.0), scale.unwrap_or(AdapterScale::Device), region,
+                self.submitted.get(&key).copied().flatten(),
             ),
             None => true,
         };
@@ -2780,6 +2784,7 @@ impl PreRoll {
                         || matches_requested(
                             Some(*expected), block.dpr.unwrap_or(1.0),
                             block.scale.unwrap_or(AdapterScale::Device), region,
+                            self.captured_viewport(&block),
                         ) => {}
                 Some(_) => {
                     self.prepared.remove(index);
@@ -2824,6 +2829,16 @@ impl PreRoll {
         }
         self.prepared.remove(index);
         Some(block)
+    }
+
+    fn captured_viewport(&self, block: &PreparedBlock) -> Option<(u32, u32)> {
+        let key = BlockKey {
+            trigger: block.trigger,
+            version: block.version,
+            deadline_us: block.deadline_us,
+            feed: block.feed_id.parse().ok()?,
+        };
+        self.submitted.get(&key).copied().flatten()
     }
 
     /// Sample the shared timeline for a round whose feed is not served by a

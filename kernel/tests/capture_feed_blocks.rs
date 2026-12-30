@@ -299,6 +299,10 @@ struct Fixture {
 }
 
 fn fixture(config: TriggerConfig, caps: ModelCapabilities) -> Fixture {
+    fixture_in(config, caps, small_scene())
+}
+
+fn fixture_in(config: TriggerConfig, caps: ModelCapabilities, info: adapter::SceneInfo) -> Fixture {
     let mut host_config = HostConfig::from_json_str(&document(&config))
         .expect("the formal HostConfig document parses");
     host_config.security.policy = open_policy();
@@ -315,7 +319,6 @@ fn fixture(config: TriggerConfig, caps: ModelCapabilities) -> Fixture {
     assert_eq!(planned.len(), 1, "one resolved trigger");
     let slot = planned[0].slot;
     let config = (*planned[0].config).clone();
-    let info = small_scene();
     let device = GeometryDevice::new(&info);
     let transport = ScriptedTransport::repeating(vec![Step::Event(TransportEvent::Completed {
         usage: None,
@@ -491,6 +494,98 @@ fn texts(request: &ModelRequest) -> Vec<String> {
 // ---------------------------------------------------------------------------
 // Acceptance tests
 // ---------------------------------------------------------------------------
+
+#[test]
+fn edge_capture_stays_in_the_viewport_and_reaches_the_model() {
+    use hyperreactor_kernel::contract::config::{Roi, Scale};
+
+    for scale in [Scale::Device, Scale::Css] {
+        let mut info = small_scene();
+        info.viewport.dpr = 2.0;
+        let mut view = feed(1);
+        view.scale = scale;
+        // The covered area ends at device pixel (128, 96). Rounding the
+        // origin and size separately would ask for (65, 49) in CSS pixels.
+        view.roi = Some(Roi {
+            x: 1,
+            y: 1,
+            w: 127,
+            h: 95,
+        });
+        let mut fx = fixture_in(
+            trigger_config(vec![text_block("look"), image_block(1)], vec![view]),
+            ModelCapabilities::all(),
+            info,
+        );
+        let prepared = fx.wait_prepared(DUE, 1, 1_000);
+        assert!(fx.device.captures() > 0);
+        for (_, request, _) in fx.device.inner.requests() {
+            if let DeviceRequest::Capture(capture) = request {
+                assert_eq!(
+                    capture.roi,
+                    Some(Rect {
+                        x: 1,
+                        y: 1,
+                        width: 63,
+                        height: 47
+                    })
+                );
+            }
+        }
+        assert!(prepared, "the edge capture must survive block preparation");
+        assert!(fx.fire_round(DUE, 1_500));
+        let requests = fx.requests();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(images(&requests[0]).len(), 1);
+        assert!(fx.events(EventKind::FrameMissing).is_empty());
+    }
+}
+
+#[test]
+fn prepared_edge_capture_outlives_the_original_frame_report() {
+    use hyperreactor_kernel::{contract::config, host::preroll::BlockRequest, roi::Roi};
+
+    let mut info = small_scene();
+    info.viewport.dpr = 2.0;
+    let mut view = feed(1);
+    view.scale = config::Scale::Device;
+    view.roi = Some(config::Roi {
+        x: 1,
+        y: 1,
+        w: 127,
+        h: 95,
+    });
+    let mut fx = fixture_in(
+        trigger_config(vec![image_block(1)], vec![view]),
+        ModelCapabilities::all(),
+        info,
+    );
+    assert!(fx.wait_prepared(DUE, 1, 1_000));
+    let mut pre = std::mem::take(fx.host.preroll_mut());
+    let block = &pre.prepared()[0];
+    let first = block.frames[0];
+    let request = BlockRequest {
+        trigger: block.trigger,
+        version: block.version,
+        deadline_us: DUE,
+        feed_id: block.feed_id.clone(),
+        geometry: Roi::new(1, 1, 127, 95),
+        allow_unknown_geometry: false,
+    };
+    // The first frame predates the deadline. Expire its pixels and report
+    // while the encoded block is still within its deadline-based retention.
+    assert!(pre.frame_geometry(first).is_some());
+    let now = DUE + pre.timeline().retention_us();
+    fx.clock.set(now);
+    pre.poll(&mut fx.host, now);
+    assert!(pre.frame_geometry(first).is_none());
+    assert_eq!(pre.prepared().len(), 1);
+    let taken = pre.take(fx.host.kernel(), &request, now, fx.host.bus());
+    assert!(
+        taken.is_some(),
+        "timeline eviction changed the prepared geometry"
+    );
+}
 
 #[test]
 fn explicit_image_block_reaches_real_capture_in_its_configured_position() {
