@@ -6,8 +6,10 @@
 //! returns a receipt for the model together with the effects the kernel
 //! still has to carry out.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::fmt::Write as _;
+use std::sync::{Arc, OnceLock};
 
 use serde_json::{Map, Value, json};
 
@@ -16,7 +18,7 @@ use super::delta::{FieldChange, PatchMode, Reject, apply_delta, apply_patch, lea
 use super::event::{Actor, ConfigEvent};
 use super::field::{
     BudgetImpact, FieldPath, FieldType, Index, NodeKind, Segment, classify, is_optional_node,
-    leaves_under, lookup,
+    leaf_paths_under, lookup,
 };
 use super::perm::{
     Denied, GrantId, GrantView, Level, PermStore, Principal, Right, Rings, Seed, Verb, may_create,
@@ -396,6 +398,16 @@ fn renew(world: &mut World<'_>, operator: &str, target: Option<&str>) -> Result<
     Ok(outcome)
 }
 
+fn group_read_right() -> &'static Right {
+    static RIGHT: OnceLock<Right> = OnceLock::new();
+    RIGHT.get_or_init(|| Right::read(FieldPath::parse("identity.group").expect("group field")))
+}
+
+fn labels_read_right() -> &'static Right {
+    static RIGHT: OnceLock<Right> = OnceLock::new();
+    RIGHT.get_or_init(|| Right::read(FieldPath::parse("identity.labels").expect("labels field")))
+}
+
 /// `list`: the issuing Trigger and every Trigger it holds a grant on, with
 /// its own rights and where each of them comes from. No grant is needed to
 /// see one's own permissions.
@@ -407,10 +419,11 @@ fn list(world: &World<'_>, operator: &str) -> Result<Outcome, TgError> {
             targets.push(target);
         }
     }
-    let group = Right::read(FieldPath::parse("identity.group").expect("group field"));
-    let tags = Right::read(FieldPath::parse("identity.labels").expect("labels field"));
+    let group = group_read_right();
+    let tags = labels_read_right();
     let mut rows = Vec::new();
     let mut short = Vec::new();
+    let mut labels = String::new();
     for id in targets.iter().take(MAX_LIST_ROWS) {
         let views = world.perms.list(&me, id);
         let shown = &views[..views.len().min(MAX_RIGHTS_PER_ROW)];
@@ -424,7 +437,13 @@ fn list(world: &World<'_>, operator: &str) -> Result<Outcome, TgError> {
                 })
             })
             .collect();
-        let labels: Vec<String> = shown.iter().map(right_label).collect();
+        labels.clear();
+        for (idx, view) in shown.iter().enumerate() {
+            if idx > 0 {
+                labels.push(',');
+            }
+            let _ = write!(&mut labels, "{}{}", view.level.mark(), view.right);
+        }
         let ring = world.host.ring(id).map(|ring| ring.as_str());
         let status = world
             .states
@@ -434,11 +453,11 @@ fn list(world: &World<'_>, operator: &str) -> Result<Outcome, TgError> {
         if let Some(store) = world.configs.get(id) {
             let identity = &store.config().identity;
             if let Some(name) = &identity.group
-                && world.perms.check(&me, id, &group).is_some()
+                && world.perms.check(&me, id, group).is_some()
             {
                 row["group"] = json!(name);
             }
-            if !identity.labels.is_empty() && world.perms.check(&me, id, &tags).is_some() {
+            if !identity.labels.is_empty() && world.perms.check(&me, id, tags).is_some() {
                 row["labels"] = json!(identity.labels);
             }
         }
@@ -447,7 +466,7 @@ fn list(world: &World<'_>, operator: &str) -> Result<Outcome, TgError> {
             row["more"] = json!(hidden);
         }
         rows.push(row);
-        short.push(format!("{id} {} {status} {}", ring.unwrap_or("?"), labels.join(",")));
+        short.push(format!("{id} {} {status} {labels}", ring.unwrap_or("?")));
     }
     let mut receipt = json!({"triggers": rows});
     let hidden = targets.len().saturating_sub(MAX_LIST_ROWS);
@@ -614,9 +633,8 @@ fn is_list(ty: FieldType) -> bool {
 /// Every registry leaf under a node, re-based on the node's own segments so
 /// that an element keeps its concrete index.
 fn registry_leaves(prefix: &FieldPath) -> Vec<FieldPath> {
-    leaves_under(prefix)
-        .map(|spec| {
-            let spec_path = FieldPath::parse(spec.path).expect("registry path is canonical");
+    leaf_paths_under(prefix)
+        .map(|(spec_path, _)| {
             let mut segments = prefix.segments().to_vec();
             segments.extend_from_slice(&spec_path.segments()[prefix.len()..]);
             FieldPath::from_segments(segments)
@@ -646,8 +664,10 @@ pub fn named_leaves(base: &TriggerConfig, patch: &Value) -> Result<Vec<FieldPath
     let original = base.to_value();
     let mut out = Vec::new();
     named_leaves_under(&original, &FieldPath::root(), patch, &mut out)?;
-    let mut seen = std::collections::HashSet::new();
-    out.retain(|leaf| seen.insert(leaf.to_string()));
+    if out.len() > 1 {
+        let mut seen = std::collections::HashSet::with_capacity(out.len());
+        out.retain(|leaf| seen.insert(leaf.clone()));
+    }
     Ok(out)
 }
 
@@ -727,21 +747,23 @@ fn named_leaves_for(world: &World<'_>, target: &str, rest: &Value) -> Result<Vec
 }
 
 /// Take the optimistic concurrency condition out of a patch.
-fn split_version(patch: &Value) -> Result<(Option<ConfigVersion>, Value), TgError> {
+fn split_version<'a>(patch: &'a Value) -> Result<(Option<ConfigVersion>, Cow<'a, Value>), TgError> {
     let Some(map) = patch.as_object() else {
         return Err(invalid("the patch must be a JSON object"));
     };
-    let mut rest = map.clone();
-    let expected = match rest.remove("v") {
-        None => None,
-        Some(Value::Number(number)) => number
+    let Some(raw_version) = map.get("v") else {
+        return Ok((None, Cow::Borrowed(patch)));
+    };
+    let expected = match raw_version {
+        Value::Number(number) => number
             .as_u64()
             .and_then(ConfigVersion::new)
-            .ok_or_else(|| invalid("\"v\" is a positive integer"))
-            .map(Some)?,
-        Some(_) => return Err(invalid("\"v\" is a positive integer")),
+            .ok_or_else(|| invalid("\"v\" is a positive integer"))?,
+        _ => return Err(invalid("\"v\" is a positive integer")),
     };
-    Ok((expected, Value::Object(rest)))
+    let mut rest = map.clone();
+    rest.remove("v");
+    Ok((Some(expected), Cow::Owned(Value::Object(rest))))
 }
 
 /// Refuse a patch whose `"v"` does not match the target's version.
@@ -753,12 +775,14 @@ fn check_expected(target: &str, expected: Option<ConfigVersion>, version: Config
     Ok(())
 }
 
-fn lifecycle_enabled() -> FieldPath {
-    FieldPath::parse("lifecycle.enabled").expect("registry path is canonical")
+fn lifecycle_enabled() -> &'static FieldPath {
+    static PATH: OnceLock<FieldPath> = OnceLock::new();
+    PATH.get_or_init(|| FieldPath::parse("lifecycle.enabled").expect("registry path is canonical"))
 }
 
-fn limits_path() -> FieldPath {
-    FieldPath::parse("limits").expect("registry path is canonical")
+fn limits_path() -> &'static FieldPath {
+    static PATH: OnceLock<FieldPath> = OnceLock::new();
+    PATH.get_or_init(|| FieldPath::parse("limits").expect("registry path is canonical"))
 }
 
 /// `set Tn {json}` and `extend Tn {json}`.
@@ -815,7 +839,7 @@ fn edit(
         effects.push(Effect::ReAdmit { target: target.to_string() });
     }
     let enabled = lifecycle_enabled();
-    if let Some(change) = event.changes.iter().find(|change| change.path == enabled) {
+    if let Some(change) = event.changes.iter().find(|change| &change.path == enabled) {
         match (&change.before, change.after.as_bool()) {
             (Some(Value::Bool(true)), Some(false)) => {
                 effects.push(Effect::Pause { target: target.to_string() });
@@ -855,13 +879,13 @@ fn set_group_enabled(
     world: &mut World<'_>, operator: &str, name: &str, enabled: bool,
 ) -> Result<Outcome, TgError> {
     let holder = Principal::trigger(operator);
-    let read = Right::read(FieldPath::parse("identity.group").expect("group field"));
+    let read = group_read_right();
     let ring = world.host.ring(operator).ok_or_else(|| permission("management denied"))?;
     let mut configs = BTreeMap::new();
     let mut states = BTreeMap::new();
     for (id, store) in world.configs.iter() {
         if store.config().identity.group.as_deref() != Some(name)
-            || world.perms.check(&holder, id, &read).is_none()
+            || world.perms.check(&holder, id, read).is_none()
         {
             continue;
         }
@@ -1069,9 +1093,12 @@ fn next_generation(old: &str) -> Option<String> {
 }
 
 /// The identity fields only `reincarnate` may give.
-fn identity_fields() -> [FieldPath; 3] {
-    ["identity.ring", "identity.owner", "identity.scope"]
-        .map(|path| FieldPath::parse(path).expect("registry path is canonical"))
+fn identity_fields() -> &'static [FieldPath; 3] {
+    static FIELDS: OnceLock<[FieldPath; 3]> = OnceLock::new();
+    FIELDS.get_or_init(|| {
+        ["identity.ring", "identity.owner", "identity.scope"]
+            .map(|path| FieldPath::parse(path).expect("registry path is canonical"))
+    })
 }
 
 /// `reincarnate Tn {json}`: a new generation of Tn; the old one retires.
