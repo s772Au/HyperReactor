@@ -307,7 +307,9 @@ pub fn assert_receipt_attribution(rec: &DeviceRecord, raw: &serde_json::Value, e
 /// The hard-kill model Trigger that invokes the shared Macro runner.
 pub fn macro_trigger() -> TriggerConfig {
     let mut c = llm_flow_trigger(&["macro"], "invoke macro");
-    c.source.external = Some(ExternalSpec { channel: "macro-go".into() });
+    c.source.external = Some(ExternalSpec {
+        channel: "macro-go".into(),
+    });
     c
 }
 
@@ -315,9 +317,15 @@ pub fn macro_trigger() -> TriggerConfig {
 pub fn click_program_trigger() -> TriggerConfig {
     let mut c = TriggerConfig::default();
     c.source.kind = SourceKind::External;
-    c.source.external = Some(ExternalSpec { channel: "go".into() });
+    c.source.external = Some(ExternalSpec {
+        channel: "go".into(),
+    });
     c.target.kind = TargetKind::Program;
-    c.target.program = Some(ProgramRef { id: 90, version: None, function: "run".into() });
+    c.target.program = Some(ProgramRef {
+        id: 90,
+        version: None,
+        function: "run".into(),
+    });
     c.limits.max_fires = Some(8);
     c.limits.expires_at_us = Some(NOW + 500_000_000);
     c.lifecycle.renew_mode = RenewMode::Auto;
@@ -340,7 +348,8 @@ pub fn press_twice_def() -> serde_json::Value {
     def["id"] = json!("press_twice");
     def["returns"] = json!("bool");
     def["required_rights"] = json!(["hid"]);
-    def["effects"] = json!({"actions":["click"],"resources":["hid"],"max_effects":2,"allow_high_risk":false});
+    def["effects"] =
+        json!({"actions":["click"],"resources":["hid"],"max_effects":2,"allow_high_risk":false});
     def["budget"]["max_effects"] = json!(2);
     def["steps"] = json!([
         {"id":"press1","after":[],"rights":["hid"],"body":{"kind":"effect","op":"click","args":{"x":11,"y":21},"resources":["hid"],"high_risk":false}},
@@ -356,7 +365,8 @@ pub fn press_wait_press_def() -> serde_json::Value {
     def["id"] = json!("press_wait_press");
     def["returns"] = json!("text");
     def["required_rights"] = json!(["hid", "inference"]);
-    def["effects"] = json!({"actions":["click"],"resources":["hid"],"max_effects":2,"allow_high_risk":false});
+    def["effects"] =
+        json!({"actions":["click"],"resources":["hid"],"max_effects":2,"allow_high_risk":false});
     def["budget"]["max_effects"] = json!(2);
     def["budget"]["max_steps"] = json!(6);
     def["steps"] = json!([
@@ -374,7 +384,8 @@ pub fn press_macro_def() -> serde_json::Value {
     def["id"] = json!("press");
     def["returns"] = json!("bool");
     def["required_rights"] = json!(["hid"]);
-    def["effects"] = json!({"actions":["click"],"resources":["hid"],"max_effects":1,"allow_high_risk":false});
+    def["effects"] =
+        json!({"actions":["click"],"resources":["hid"],"max_effects":1,"allow_high_risk":false});
     def["budget"]["max_effects"] = json!(1);
     def["steps"] = json!([
         {"id":"press","after":[],"rights":["hid"],"body":{"kind":"effect","op":"click","args":{"x":11,"y":21},"resources":["hid"],"high_risk":false}},
@@ -389,7 +400,8 @@ pub fn press_then_wait_def() -> serde_json::Value {
     def["id"] = json!("press_then_wait");
     def["returns"] = json!("text");
     def["required_rights"] = json!(["hid", "inference"]);
-    def["effects"] = json!({"actions":["click"],"resources":["hid"],"max_effects":1,"allow_high_risk":false});
+    def["effects"] =
+        json!({"actions":["click"],"resources":["hid"],"max_effects":1,"allow_high_risk":false});
     def["budget"]["max_effects"] = json!(1);
     def["steps"] = json!([
         {"id":"press","after":[],"rights":["hid"],"body":{"kind":"effect","op":"click","args":{"x":11,"y":21},"resources":["hid"],"high_risk":false}},
@@ -426,7 +438,8 @@ pub fn macro_call(sink: &EventSink, id: &str, macro_id: MacroCallId) {
 /// Registry for the single-click Program round at (31, 42).
 pub fn click_registry() -> ProgramRegistry {
     let body = Arc::new(|ctx: &mut ProgramCtx| -> Result<(), String> {
-        ctx.act(Action::Click { x: 31, y: 42 }).map_err(|error| format!("{error:?}"))?;
+        ctx.act(Action::Click { x: 31, y: 42 })
+            .map_err(|error| format!("{error:?}"))?;
         Ok(())
     });
     let mut registry = ProgramRegistry::new();
@@ -443,8 +456,10 @@ pub fn click_registry() -> ProgramRegistry {
 /// Registry for the two-click Program round at (31, 42) then (32, 43).
 pub fn two_click_registry() -> ProgramRegistry {
     let body = Arc::new(|ctx: &mut ProgramCtx| -> Result<(), String> {
-        ctx.act(Action::Click { x: 31, y: 42 }).map_err(|error| format!("{error:?}"))?;
-        ctx.act(Action::Click { x: 32, y: 43 }).map_err(|error| format!("{error:?}"))?;
+        ctx.act(Action::Click { x: 31, y: 42 })
+            .map_err(|error| format!("{error:?}"))?;
+        ctx.act(Action::Click { x: 32, y: 43 })
+            .map_err(|error| format!("{error:?}"))?;
         Ok(())
     });
     let mut registry = ProgramRegistry::new();
