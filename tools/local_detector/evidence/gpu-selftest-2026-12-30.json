@@ -1,0 +1,392 @@
+{
+  "type": "evidence",
+  "evidence": "local_detector_worker_self_test",
+  "protocol": 1,
+  "generated_at_utc": "2026-12-30T11:58:18Z",
+  "scope": "In-process handle_detect_request smoke after one model load on a procedural Pillow icon scene; checks pipeline, filtering, echoes and expiry; NOT UI accuracy, throughput, co-residency or a latency guarantee.",
+  "fixture": {
+    "description": "Procedural Pillow-drawn 640x480 icon scene: orange basketball, upright cyan-screen smartphone and red apple on a light wall/warm table; no photo, font, text or user capture.",
+    "width": 640,
+    "height": 480,
+    "rgba8_sha256": "ea7c0d15a406bcef37d9d1ffc6244852211f07b57d8fdeb440f5f6df6a601744",
+    "png_sha256": "eac22b6f90f3faeefbe29d217b50b7b206cac016524bf5478113e31e07750d96"
+  },
+  "environment": {
+    "os": "Windows-11-10.0.26200-SP0",
+    "python": "3.14.4",
+    "torch": "2.14.0.dev20260613+cu126",
+    "torchvision": "0.29.0.dev20260613+cu126",
+    "torchvision_dist_version": "0.27.0+cu126",
+    "cuda_runtime": "12.6",
+    "device_name": "NVIDIA GeForce RTX 4060 Laptop GPU"
+  },
+  "worker": {
+    "type": "ready",
+    "protocol": 1,
+    "engine": "ssdlite320_mobilenet_v3_large_coco_v1",
+    "engine_version": "0.29.0.dev20260613+cu126",
+    "engine_dist_version": "0.27.0+cu126",
+    "torch": "2.14.0.dev20260613+cu126",
+    "cuda": "12.6",
+    "python": "3.14.4",
+    "device": "cuda:0",
+    "device_name": "NVIDIA GeForce RTX 4060 Laptop GPU",
+    "model_filename": "ssdlite320_mobilenet_v3_large_coco-a79551df.pth",
+    "model_sha256": "a79551df90c79834bcd3bb3845ef9d966b5449a3a9b2833ae8404778ca5d65d2",
+    "weights_bytes": 14069355,
+    "model_license": "BSD-3-Clause",
+    "vram": {
+      "budget_mib": 512,
+      "allocated_mib": 13.34,
+      "reserved_mib": 80.0,
+      "peak_allocated_mib": 42.76,
+      "free_mib": 7008.0,
+      "total_mib": 8187.5,
+      "free_mib_before_load": 7106.0
+    },
+    "load_ms": 517.62,
+    "warmup": {
+      "runs": 1,
+      "width": 320,
+      "height": 320,
+      "ms": 1439.358
+    },
+    "classes_count": 80,
+    "min_confidence": 0.3,
+    "max_objects": 32,
+    "max_dim": 4096,
+    "max_frame_bytes": 25165824,
+    "network": "local_weights_only_downloads_disabled",
+    "cpu_fallback": false
+  },
+  "runs": [
+    {
+      "run": 0,
+      "request_id": "selftest-0",
+      "generation": 1,
+      "status": "ok",
+      "wall_ms": 73.431,
+      "echo_ok": true,
+      "completed_at_ms": 1798631898412,
+      "expires_at_ms": 1798631958334,
+      "width": 640,
+      "height": 480,
+      "objects": [
+        {
+          "label": "clock",
+          "label_id": 85,
+          "confidence": 0.5463,
+          "bbox": [
+            88.87,
+            125.36,
+            247.09,
+            286.96
+          ]
+        },
+        {
+          "label": "cell phone",
+          "label_id": 77,
+          "confidence": 0.356,
+          "bbox": [
+            272.88,
+            120.02,
+            383.29,
+            346.92
+          ]
+        }
+      ],
+      "object_count": 2,
+      "latency_ms": 65.44,
+      "memory": {
+        "budget_mib": 512,
+        "peak_allocated_mib": 32.09,
+        "allocated_mib": 16.87,
+        "reserved_mib": 80.0,
+        "free_mib": 7008.0
+      }
+    },
+    {
+      "run": 1,
+      "request_id": "selftest-1",
+      "generation": 2,
+      "status": "ok",
+      "wall_ms": 61.942,
+      "echo_ok": true,
+      "completed_at_ms": 1798631898479,
+      "expires_at_ms": 1798631958412,
+      "width": 640,
+      "height": 480,
+      "objects": [
+        {
+          "label": "clock",
+          "label_id": 85,
+          "confidence": 0.5463,
+          "bbox": [
+            88.87,
+            125.36,
+            247.09,
+            286.96
+          ]
+        },
+        {
+          "label": "cell phone",
+          "label_id": 77,
+          "confidence": 0.356,
+          "bbox": [
+            272.88,
+            120.02,
+            383.29,
+            346.92
+          ]
+        }
+      ],
+      "object_count": 2,
+      "latency_ms": 52.77,
+      "memory": {
+        "budget_mib": 512,
+        "peak_allocated_mib": 32.09,
+        "allocated_mib": 16.87,
+        "reserved_mib": 80.0,
+        "free_mib": 7008.0
+      }
+    },
+    {
+      "run": 2,
+      "request_id": "selftest-2",
+      "generation": 3,
+      "status": "ok",
+      "wall_ms": 58.247,
+      "echo_ok": true,
+      "completed_at_ms": 1798631898543,
+      "expires_at_ms": 1798631958479,
+      "width": 640,
+      "height": 480,
+      "objects": [
+        {
+          "label": "clock",
+          "label_id": 85,
+          "confidence": 0.5463,
+          "bbox": [
+            88.87,
+            125.36,
+            247.09,
+            286.96
+          ]
+        },
+        {
+          "label": "cell phone",
+          "label_id": 77,
+          "confidence": 0.356,
+          "bbox": [
+            272.88,
+            120.02,
+            383.29,
+            346.92
+          ]
+        }
+      ],
+      "object_count": 2,
+      "latency_ms": 47.94,
+      "memory": {
+        "budget_mib": 512,
+        "peak_allocated_mib": 32.09,
+        "allocated_mib": 16.87,
+        "reserved_mib": 80.0,
+        "free_mib": 7008.0
+      }
+    },
+    {
+      "run": 3,
+      "request_id": "selftest-3",
+      "generation": 4,
+      "status": "ok",
+      "wall_ms": 55.87,
+      "echo_ok": true,
+      "completed_at_ms": 1798631898604,
+      "expires_at_ms": 1798631958543,
+      "width": 640,
+      "height": 480,
+      "objects": [
+        {
+          "label": "clock",
+          "label_id": 85,
+          "confidence": 0.5463,
+          "bbox": [
+            88.87,
+            125.36,
+            247.09,
+            286.96
+          ]
+        },
+        {
+          "label": "cell phone",
+          "label_id": 77,
+          "confidence": 0.356,
+          "bbox": [
+            272.88,
+            120.02,
+            383.29,
+            346.92
+          ]
+        }
+      ],
+      "object_count": 2,
+      "latency_ms": 48.276,
+      "memory": {
+        "budget_mib": 512,
+        "peak_allocated_mib": 32.09,
+        "allocated_mib": 16.87,
+        "reserved_mib": 80.0,
+        "free_mib": 7008.0
+      }
+    },
+    {
+      "run": 4,
+      "request_id": "selftest-4",
+      "generation": 5,
+      "status": "ok",
+      "wall_ms": 55.423,
+      "echo_ok": true,
+      "completed_at_ms": 1798631898664,
+      "expires_at_ms": 1798631958604,
+      "width": 640,
+      "height": 480,
+      "objects": [
+        {
+          "label": "clock",
+          "label_id": 85,
+          "confidence": 0.5463,
+          "bbox": [
+            88.87,
+            125.36,
+            247.09,
+            286.96
+          ]
+        },
+        {
+          "label": "cell phone",
+          "label_id": 77,
+          "confidence": 0.356,
+          "bbox": [
+            272.88,
+            120.02,
+            383.29,
+            346.92
+          ]
+        }
+      ],
+      "object_count": 2,
+      "latency_ms": 46.891,
+      "memory": {
+        "budget_mib": 512,
+        "peak_allocated_mib": 32.09,
+        "allocated_mib": 16.87,
+        "reserved_mib": 80.0,
+        "free_mib": 7008.0
+      }
+    },
+    {
+      "run": 5,
+      "request_id": "selftest-5",
+      "generation": 6,
+      "status": "ok",
+      "wall_ms": 54.509,
+      "echo_ok": true,
+      "completed_at_ms": 1798631898723,
+      "expires_at_ms": 1798631958664,
+      "width": 640,
+      "height": 480,
+      "objects": [
+        {
+          "label": "clock",
+          "label_id": 85,
+          "confidence": 0.5463,
+          "bbox": [
+            88.87,
+            125.36,
+            247.09,
+            286.96
+          ]
+        },
+        {
+          "label": "cell phone",
+          "label_id": 77,
+          "confidence": 0.356,
+          "bbox": [
+            272.88,
+            120.02,
+            383.29,
+            346.92
+          ]
+        }
+      ],
+      "object_count": 2,
+      "latency_ms": 45.883,
+      "memory": {
+        "budget_mib": 512,
+        "peak_allocated_mib": 32.09,
+        "allocated_mib": 16.87,
+        "reserved_mib": 80.0,
+        "free_mib": 7008.0
+      }
+    }
+  ],
+  "summary": {
+    "runs_requested": 6,
+    "runs_completed": 6,
+    "ok_runs": 6,
+    "all_ok": true,
+    "all_echo_ok": true,
+    "object_counts": [
+      2,
+      2,
+      2,
+      2,
+      2,
+      2
+    ],
+    "labels_seen": [
+      "cell phone",
+      "clock"
+    ],
+    "cell_phone_detected_runs": 6,
+    "cell_phone_confidences": [
+      0.356,
+      0.356,
+      0.356,
+      0.356,
+      0.356,
+      0.356
+    ],
+    "warm_wall_ms_runs": [
+      61.942,
+      58.247,
+      55.87,
+      55.423,
+      54.509
+    ],
+    "warm_wall_ms": {
+      "count": 5,
+      "min": 54.509,
+      "p50": 55.87,
+      "p95": 61.942,
+      "max": 61.942
+    },
+    "warm_latency_ms_runs": [
+      52.77,
+      47.94,
+      48.276,
+      46.891,
+      45.883
+    ],
+    "warm_latency_ms": {
+      "count": 5,
+      "min": 45.883,
+      "p50": 47.94,
+      "p95": 52.77,
+      "max": 52.77
+    },
+    "max_peak_allocated_mib": 32.09,
+    "max_reserved_mib": 80.0
+  }
+}

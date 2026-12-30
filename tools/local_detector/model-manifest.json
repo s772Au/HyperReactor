@@ -1,0 +1,87 @@
+{
+  "schema_version": 1,
+  "engine": "ssdlite320_mobilenet_v3_large_coco_v1",
+  "protocol": 1,
+  "model": {
+    "torchvision_builder": "torchvision.models.detection.ssdlite320_mobilenet_v3_large",
+    "torchvision_weights_enum": "SSDLite320_MobileNet_V3_Large_Weights.COCO_V1",
+    "filename": "ssdlite320_mobilenet_v3_large_coco-a79551df.pth",
+    "source_url": "https://download.pytorch.org/models/ssdlite320_mobilenet_v3_large_coco-a79551df.pth",
+    "bytes": 14069355,
+    "sha256": "a79551df90c79834bcd3bb3845ef9d966b5449a3a9b2833ae8404778ca5d65d2",
+    "source_project": "torchvision (pytorch/vision)",
+    "license": "BSD-3-Clause",
+    "license_url": "https://github.com/pytorch/vision/blob/main/LICENSE",
+    "attribution": "See tools/local_detector/NOTICE; torchvision Copyright (c) Soumith Chintala 2016, BSD-3-Clause.",
+    "training_dataset": "COCO (weights trained by torchvision; no COCO images are downloaded, bundled or distributed by this prototype)",
+    "torchvision_meta_box_map_coco_val2017": 21.3,
+    "category_table": {
+      "slots": 91,
+      "background_slot_ids": [
+        0
+      ],
+      "placeholder_na_slot_ids": [
+        12,
+        26,
+        29,
+        30,
+        45,
+        66,
+        68,
+        69,
+        71,
+        83
+      ],
+      "valid_object_class_ids_count": 80,
+      "id_scheme": "original torchvision COCO 91-slot label ids; valid object ids are not a compact 0..79 range"
+    },
+    "runtime_note": "ready.engine_version is torchvision.__version__; engine_dist_version is importlib.metadata.version('torchvision'). The dev build measured here reports different values; both are recorded rather than normalized away."
+  },
+  "defaults": {
+    "vram_budget_mib": 512,
+    "min_confidence": 0.3,
+    "max_objects": 32,
+    "max_dim": 4096,
+    "max_frame_bytes": 25165824,
+    "warmup": "one forward on a solid 320x320 RGB(127,127,127) probe after load/before ready"
+  },
+  "offline_contract": {
+    "weights_argument": "--weights PATH pointing at a regular file; downloads are disabled",
+    "checks": "os.stat size == 14069355, then SHA-256 == pinned value, before importing torch or touching CUDA",
+    "builder_call": "ssdlite320_mobilenet_v3_large(weights=None, weights_backbone=None)",
+    "state_load": "torch.load(path, map_location='cpu', weights_only=True); load_state_dict(strict=True); eval(); requires_grad_(False); to(cuda:device_index)",
+    "device_check": "every parameter and buffer must be on the requested CUDA device; otherwise cpu_fallback_refused",
+    "worker_downloads": false,
+    "no_cpu_fallback": true
+  },
+  "prefetch": {
+    "operator_step": "Explicit external prefetch or manual placement outside the repository; the worker never fetches.",
+    "suggested_external_location": "<external-cache>/torch/hub/checkpoints/ssdlite320_mobilenet_v3_large_coco-a79551df.pth",
+    "verify_examples": [
+      "sha256sum <file>",
+      "Get-FileHash -Algorithm SHA256 <file>"
+    ],
+    "commit_policy": "No .pth weights, rendered PNG/RGBA fixtures, raw screenshots, model caches or raw frame payloads in git. Only sanitized JSON evidence is committed under tools/local_detector/evidence/."
+  },
+  "measured_environment": {
+    "os": "Windows 11 x86_64",
+    "python": "3.14.4",
+    "torch": "2.14.0.dev20260613+cu126",
+    "torchvision_runtime": "0.29.0.dev20260613+cu126",
+    "torchvision_dist": "0.27.0+cu126",
+    "cuda_runtime": "12.6",
+    "device_name": "NVIDIA GeForce RTX 4060 Laptop GPU",
+    "pillow": "12.2.0"
+  },
+  "procedural_fixture": {
+    "width": 640,
+    "height": 480,
+    "rgba8_sha256": "ea7c0d15a406bcef37d9d1ffc6244852211f07b57d8fdeb440f5f6df6a601744",
+    "png_sha256": "eac22b6f90f3faeefbe29d217b50b7b206cac016524bf5478113e31e07750d96",
+    "note": "Reconstructed in memory by tools/local_detector/make_fixture.py; PNG hash matches the external feasibility cache scene on Pillow 12.2.0. Not a UI screenshot or accuracy benchmark."
+  },
+  "evidence": [
+    "tools/local_detector/evidence/gpu-selftest-2026-12-30.json",
+    "tools/local_detector/evidence/gpu-protocol-smoke-2026-12-30.json"
+  ]
+}

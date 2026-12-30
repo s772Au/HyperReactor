@@ -1,0 +1,604 @@
+{
+  "type": "evidence",
+  "evidence": "local_detector_ssdlite320_gpu_protocol_smoke",
+  "schema_version": 1,
+  "protocol": 1,
+  "generated_at_utc": "2026-12-30T11:58:55Z",
+  "scope": "Optional real-GPU smoke of the Python JSONL detector worker on a procedural Pillow icon scene. Proves one child process ready + expired-before + sequential detects + typed startup refusals. NOT real UI accuracy, throughput, latency SLA, long-run stability or OCR/ASR co-residency.",
+  "fixture": {
+    "description": "Procedural Pillow-drawn 640x480 icon scene: orange basketball, upright cyan-screen smartphone and red apple on a light wall/warm table; no photo, font, text or user capture.",
+    "width": 640,
+    "height": 480,
+    "rgba8_sha256": "ea7c0d15a406bcef37d9d1ffc6244852211f07b57d8fdeb440f5f6df6a601744",
+    "png_sha256": "eac22b6f90f3faeefbe29d217b50b7b206cac016524bf5478113e31e07750d96"
+  },
+  "environment": {
+    "os": "Windows-11-10.0.26200-SP0",
+    "python": "3.14.4",
+    "torch": "2.14.0.dev20260613+cu126",
+    "torchvision": "0.29.0.dev20260613+cu126",
+    "torchvision_dist_version": "0.27.0+cu126",
+    "cuda_runtime": "12.6",
+    "device_name": "NVIDIA GeForce RTX 4060 Laptop GPU"
+  },
+  "collector_config": {
+    "runs": 6,
+    "vram_budget_mib": 512
+  },
+  "protocol_runs": {
+    "spawn_wall_ms": 5966.16,
+    "ready": {
+      "type": "ready",
+      "protocol": 1,
+      "engine": "ssdlite320_mobilenet_v3_large_coco_v1",
+      "engine_version": "0.29.0.dev20260613+cu126",
+      "engine_dist_version": "0.27.0+cu126",
+      "torch": "2.14.0.dev20260613+cu126",
+      "cuda": "12.6",
+      "python": "3.14.4",
+      "device": "cuda:0",
+      "device_name": "NVIDIA GeForce RTX 4060 Laptop GPU",
+      "model_filename": "ssdlite320_mobilenet_v3_large_coco-a79551df.pth",
+      "model_sha256": "a79551df90c79834bcd3bb3845ef9d966b5449a3a9b2833ae8404778ca5d65d2",
+      "weights_bytes": 14069355,
+      "model_license": "BSD-3-Clause",
+      "vram": {
+        "budget_mib": 512,
+        "allocated_mib": 13.34,
+        "reserved_mib": 80.0,
+        "peak_allocated_mib": 42.76,
+        "free_mib": 7008.0,
+        "total_mib": 8187.5,
+        "free_mib_before_load": 7106.0
+      },
+      "load_ms": 248.09,
+      "warmup": {
+        "runs": 1,
+        "width": 320,
+        "height": 320,
+        "ms": 469.548
+      },
+      "classes_count": 80,
+      "min_confidence": 0.3,
+      "max_objects": 32,
+      "max_dim": 4096,
+      "max_frame_bytes": 25165824,
+      "network": "local_weights_only_downloads_disabled",
+      "cpu_fallback": false
+    },
+    "expired_before_inference": {
+      "request_id": "gpu-evidence-expired",
+      "generation": 9001,
+      "status": "expired",
+      "reason": "expired_before_inference",
+      "expires_at_ms": 1798631905517,
+      "observed_at_ms": 1798631906531,
+      "echo_ok": true,
+      "has_objects": false,
+      "same_child_still_alive": true
+    },
+    "requests": [
+      {
+        "run": 0,
+        "request_id": "gpu-evidence-0",
+        "generation": 1,
+        "status": "ok",
+        "echo_ok": true,
+        "width": 640,
+        "height": 480,
+        "completed_at_ms": 1798631906602,
+        "expires_at_ms": 1798631966531,
+        "objects": [
+          {
+            "label": "clock",
+            "label_id": 85,
+            "confidence": 0.5463,
+            "bbox": [
+              88.87,
+              125.36,
+              247.09,
+              286.96
+            ]
+          },
+          {
+            "label": "cell phone",
+            "label_id": 77,
+            "confidence": 0.356,
+            "bbox": [
+              272.88,
+              120.02,
+              383.29,
+              346.92
+            ]
+          }
+        ],
+        "object_count": 2,
+        "latency_ms": 50.804,
+        "memory": {
+          "budget_mib": 512,
+          "peak_allocated_mib": 32.09,
+          "allocated_mib": 16.87,
+          "reserved_mib": 80.0,
+          "free_mib": 7008.0
+        },
+        "wall_ms": 71.06
+      },
+      {
+        "run": 1,
+        "request_id": "gpu-evidence-1",
+        "generation": 2,
+        "status": "ok",
+        "echo_ok": true,
+        "width": 640,
+        "height": 480,
+        "completed_at_ms": 1798631906679,
+        "expires_at_ms": 1798631966603,
+        "objects": [
+          {
+            "label": "clock",
+            "label_id": 85,
+            "confidence": 0.5463,
+            "bbox": [
+              88.87,
+              125.36,
+              247.09,
+              286.96
+            ]
+          },
+          {
+            "label": "cell phone",
+            "label_id": 77,
+            "confidence": 0.356,
+            "bbox": [
+              272.88,
+              120.02,
+              383.29,
+              346.92
+            ]
+          }
+        ],
+        "object_count": 2,
+        "latency_ms": 50.762,
+        "memory": {
+          "budget_mib": 512,
+          "peak_allocated_mib": 32.09,
+          "allocated_mib": 16.87,
+          "reserved_mib": 80.0,
+          "free_mib": 7008.0
+        },
+        "wall_ms": 76.86
+      },
+      {
+        "run": 2,
+        "request_id": "gpu-evidence-2",
+        "generation": 3,
+        "status": "ok",
+        "echo_ok": true,
+        "width": 640,
+        "height": 480,
+        "completed_at_ms": 1798631906772,
+        "expires_at_ms": 1798631966680,
+        "objects": [
+          {
+            "label": "clock",
+            "label_id": 85,
+            "confidence": 0.5463,
+            "bbox": [
+              88.87,
+              125.36,
+              247.09,
+              286.96
+            ]
+          },
+          {
+            "label": "cell phone",
+            "label_id": 77,
+            "confidence": 0.356,
+            "bbox": [
+              272.88,
+              120.02,
+              383.29,
+              346.92
+            ]
+          }
+        ],
+        "object_count": 2,
+        "latency_ms": 66.559,
+        "memory": {
+          "budget_mib": 512,
+          "peak_allocated_mib": 32.09,
+          "allocated_mib": 16.87,
+          "reserved_mib": 80.0,
+          "free_mib": 7008.0
+        },
+        "wall_ms": 91.9
+      },
+      {
+        "run": 3,
+        "request_id": "gpu-evidence-3",
+        "generation": 4,
+        "status": "ok",
+        "echo_ok": true,
+        "width": 640,
+        "height": 480,
+        "completed_at_ms": 1798631906858,
+        "expires_at_ms": 1798631966773,
+        "objects": [
+          {
+            "label": "clock",
+            "label_id": 85,
+            "confidence": 0.5463,
+            "bbox": [
+              88.87,
+              125.36,
+              247.09,
+              286.96
+            ]
+          },
+          {
+            "label": "cell phone",
+            "label_id": 77,
+            "confidence": 0.356,
+            "bbox": [
+              272.88,
+              120.02,
+              383.29,
+              346.92
+            ]
+          }
+        ],
+        "object_count": 2,
+        "latency_ms": 57.517,
+        "memory": {
+          "budget_mib": 512,
+          "peak_allocated_mib": 32.09,
+          "allocated_mib": 16.87,
+          "reserved_mib": 80.0,
+          "free_mib": 7008.0
+        },
+        "wall_ms": 85.0
+      },
+      {
+        "run": 4,
+        "request_id": "gpu-evidence-4",
+        "generation": 5,
+        "status": "ok",
+        "echo_ok": true,
+        "width": 640,
+        "height": 480,
+        "completed_at_ms": 1798631906939,
+        "expires_at_ms": 1798631966859,
+        "objects": [
+          {
+            "label": "clock",
+            "label_id": 85,
+            "confidence": 0.5463,
+            "bbox": [
+              88.87,
+              125.36,
+              247.09,
+              286.96
+            ]
+          },
+          {
+            "label": "cell phone",
+            "label_id": 77,
+            "confidence": 0.356,
+            "bbox": [
+              272.88,
+              120.02,
+              383.29,
+              346.92
+            ]
+          }
+        ],
+        "object_count": 2,
+        "latency_ms": 55.179,
+        "memory": {
+          "budget_mib": 512,
+          "peak_allocated_mib": 32.09,
+          "allocated_mib": 16.87,
+          "reserved_mib": 80.0,
+          "free_mib": 7008.0
+        },
+        "wall_ms": 80.56
+      },
+      {
+        "run": 5,
+        "request_id": "gpu-evidence-5",
+        "generation": 6,
+        "status": "ok",
+        "echo_ok": true,
+        "width": 640,
+        "height": 480,
+        "completed_at_ms": 1798631907045,
+        "expires_at_ms": 1798631966940,
+        "objects": [
+          {
+            "label": "clock",
+            "label_id": 85,
+            "confidence": 0.5463,
+            "bbox": [
+              88.87,
+              125.36,
+              247.09,
+              286.96
+            ]
+          },
+          {
+            "label": "cell phone",
+            "label_id": 77,
+            "confidence": 0.356,
+            "bbox": [
+              272.88,
+              120.02,
+              383.29,
+              346.92
+            ]
+          }
+        ],
+        "object_count": 2,
+        "latency_ms": 79.901,
+        "memory": {
+          "budget_mib": 512,
+          "peak_allocated_mib": 32.09,
+          "allocated_mib": 16.87,
+          "reserved_mib": 80.0,
+          "free_mib": 7008.0
+        },
+        "wall_ms": 105.07
+      }
+    ],
+    "shutdown_exit_code": 0,
+    "single_child_process_for_expired_and_all_runs": true,
+    "all_runs_ok": true,
+    "all_echo_ok": true
+  },
+  "summary": {
+    "runs": 6,
+    "all_runs_ok": true,
+    "object_counts": [
+      2,
+      2,
+      2,
+      2,
+      2,
+      2
+    ],
+    "labels_seen": [
+      "cell phone",
+      "clock"
+    ],
+    "cell_phone_detected_runs": 6,
+    "cell_phone_confidences": [
+      0.356,
+      0.356,
+      0.356,
+      0.356,
+      0.356,
+      0.356
+    ],
+    "cell_phone_iou_vs_procedural_phone_icon": [
+      0.9101,
+      0.9101,
+      0.9101,
+      0.9101,
+      0.9101,
+      0.9101
+    ],
+    "note_on_cell_phone": "These are detections on the procedural fixture only; the basketball is misclassified as clock at this runtime/threshold. Not UI accuracy.",
+    "wall_ms_including_pipe_and_parent_json": [
+      71.06,
+      76.86,
+      91.9,
+      85.0,
+      80.56,
+      105.07
+    ],
+    "wall_ms_stats": {
+      "count": 6,
+      "min": 71.06,
+      "p50": 80.56,
+      "p95": 105.07,
+      "max": 105.07
+    },
+    "warm_wall_ms_stats_excluding_first_request": {
+      "count": 5,
+      "min": 76.86,
+      "p50": 85.0,
+      "p95": 105.07,
+      "max": 105.07
+    },
+    "worker_latency_ms": [
+      50.804,
+      50.762,
+      66.559,
+      57.517,
+      55.179,
+      79.901
+    ],
+    "worker_latency_ms_stats": {
+      "count": 6,
+      "min": 50.762,
+      "p50": 55.179,
+      "p95": 79.901,
+      "max": 79.901
+    },
+    "warm_worker_latency_ms_stats_excluding_first_request": {
+      "count": 5,
+      "min": 50.762,
+      "p50": 57.517,
+      "p95": 79.901,
+      "max": 79.901
+    },
+    "max_peak_allocated_mib": 32.09,
+    "max_reserved_mib": 80.0,
+    "ready_vram": {
+      "budget_mib": 512,
+      "allocated_mib": 13.34,
+      "reserved_mib": 80.0,
+      "peak_allocated_mib": 42.76,
+      "free_mib": 7008.0,
+      "total_mib": 8187.5,
+      "free_mib_before_load": 7106.0
+    },
+    "load_ms": 248.09,
+    "warmup": {
+      "runs": 1,
+      "width": 320,
+      "height": 320,
+      "ms": 469.548
+    }
+  },
+  "refusals": [
+    {
+      "probe": "cuda_hidden",
+      "exit_code": 2,
+      "wall_ms": 2110.83,
+      "startup_error": {
+        "type": "startup_error",
+        "protocol": 1,
+        "code": "cuda_unavailable",
+        "message": "torch.cuda.is_available() is false; CPU detector inference is not permitted",
+        "details": {
+          "cpu_fallback": false
+        },
+        "cpu_fallback": false,
+        "retry_local": false
+      }
+    },
+    {
+      "probe": "budget_above_free_vram",
+      "exit_code": 3,
+      "wall_ms": 2524.93,
+      "startup_error": {
+        "type": "startup_error",
+        "protocol": 1,
+        "code": "vram_insufficient",
+        "message": "free VRAM 7106.0 MiB is below the declared budget 100000 MiB",
+        "details": {
+          "budget_mib": 100000,
+          "free_mib": 7106.0,
+          "total_mib": 8187.5
+        },
+        "cpu_fallback": false,
+        "retry_local": false
+      }
+    },
+    {
+      "probe": "tiny_allocator_budget_4mib",
+      "exit_code": 6,
+      "wall_ms": 6183.48,
+      "startup_error": {
+        "type": "startup_error",
+        "protocol": 1,
+        "code": "cuda_oom",
+        "message": "CUDA out of memory while moving the model to the device",
+        "details": {
+          "phase": "to_device",
+          "budget_mib": 4
+        },
+        "cpu_fallback": false,
+        "retry_local": false
+      }
+    },
+    {
+      "probe": "tiny_allocator_budget_8mib",
+      "exit_code": 6,
+      "wall_ms": 3589.23,
+      "startup_error": {
+        "type": "startup_error",
+        "protocol": 1,
+        "code": "cuda_oom",
+        "message": "CUDA out of memory while moving the model to the device",
+        "details": {
+          "phase": "to_device",
+          "budget_mib": 8
+        },
+        "cpu_fallback": false,
+        "retry_local": false
+      }
+    },
+    {
+      "probe": "tiny_allocator_budget_16mib",
+      "exit_code": 6,
+      "wall_ms": 9178.78,
+      "startup_error": {
+        "type": "startup_error",
+        "protocol": 1,
+        "code": "cuda_oom",
+        "message": "CUDA out of memory while moving the model to the device",
+        "details": {
+          "phase": "to_device",
+          "budget_mib": 16
+        },
+        "cpu_fallback": false,
+        "retry_local": false
+      }
+    },
+    {
+      "probe": "weights_missing",
+      "exit_code": 4,
+      "wall_ms": 114.35,
+      "startup_error": {
+        "type": "startup_error",
+        "protocol": 1,
+        "code": "model_missing",
+        "message": "pinned weights file is missing at the configured local path; downloads are disabled",
+        "details": {
+          "phase": "weights_check",
+          "expected_bytes": 14069355
+        },
+        "cpu_fallback": false,
+        "retry_local": false
+      }
+    },
+    {
+      "probe": "weights_truncated_1024_bytes",
+      "exit_code": 4,
+      "wall_ms": 103.71,
+      "startup_error": {
+        "type": "startup_error",
+        "protocol": 1,
+        "code": "model_checksum_mismatch",
+        "message": "weights file size is 1024 bytes, expected 14069355; refusing the file",
+        "details": {
+          "phase": "weights_check",
+          "expected_bytes": 14069355,
+          "actual_bytes": 1024,
+          "expected_sha256": "a79551df90c79834bcd3bb3845ef9d966b5449a3a9b2833ae8404778ca5d65d2",
+          "actual_sha256": null
+        },
+        "cpu_fallback": false,
+        "retry_local": false
+      }
+    },
+    {
+      "probe": "weights_tampered_same_size",
+      "exit_code": 4,
+      "wall_ms": 172.64,
+      "startup_error": {
+        "type": "startup_error",
+        "protocol": 1,
+        "code": "model_checksum_mismatch",
+        "message": "weights file SHA-256 does not match the pinned torchvision checkpoint; refusing the file",
+        "details": {
+          "phase": "weights_check",
+          "expected_bytes": 14069355,
+          "actual_bytes": 14069355,
+          "expected_sha256": "a79551df90c79834bcd3bb3845ef9d966b5449a3a9b2833ae8404778ca5d65d2",
+          "actual_sha256": "a1b9a221687f2dd0a6bc04dd44ec67f4f9338db5654125ed2890850cc5e240df"
+        },
+        "cpu_fallback": false,
+        "retry_local": false
+      }
+    }
+  ],
+  "privacy": {
+    "contains_raw_pixels_or_base64": false,
+    "contains_weight_bytes": false,
+    "contains_local_paths": false,
+    "weights_or_rendered_images_committed": false,
+    "note": "Collector checked raw frame base64/prefix, external weights parent path and temporary directory do not appear in the serialized evidence."
+  }
+}
