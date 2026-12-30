@@ -188,7 +188,10 @@ Use separate files for `--raw`, `--summary`, `--meta`, `--events` and
 `--stage-probe`. In `--summarize` mode, keep `--out` distinct from every
 input. The harness checks paths before sampling or writing and exits with
 status 2 on a collision. On Unix this includes existing hard links. Use
-separate output directories for concurrent runs.
+separate output directories for concurrent runs. On Unix, file arguments
+can contain non-UTF-8 bytes. JSON path labels and `argv` replace invalid
+sequences with `�` for display, so keep the original paths for reuse.
+Option names and text values such as `--run-id` still require UTF-8.
 
 Run `--verify` in a separate process; it parses the body and checks the image
 URL order/count, so timed runs must not pass it. In v4 raw, timed runs carry

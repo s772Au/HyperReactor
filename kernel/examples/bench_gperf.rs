@@ -79,6 +79,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, HashMap},
+    ffi::OsStr,
     fs::File,
     io::{BufRead, BufReader, BufWriter, Read, Write},
     path::{Path, PathBuf},
@@ -426,7 +427,7 @@ fn check_destinations(outputs: &[(&str, Option<&Path>)], inputs: &[PathBuf]) -> 
     Ok(())
 }
 
-fn parse_run(args: &[String]) -> Result<Options, String> {
+fn parse_run(args: &[impl AsRef<OsStr>]) -> Result<Options, String> {
     let mut config = None;
     let mut count = 100usize;
     let mut warmup = None;
@@ -446,12 +447,18 @@ fn parse_run(args: &[String]) -> Result<Options, String> {
     let mut backend_mode = BackendMode::Done;
     let mut i = 0;
     while i < args.len() {
-        let arg = args[i].as_str();
-        let take = |i: &mut usize, name: &str| -> Result<String, String> {
+        let arg = args[i].as_ref().to_str().ok_or("option name must be UTF-8")?;
+        let take_os = |i: &mut usize, name: &str| {
             *i += 1;
             args.get(*i)
-                .cloned()
+                .map(AsRef::as_ref)
                 .ok_or_else(|| format!("missing value for {name}"))
+        };
+        let take = |i: &mut usize, name: &str| {
+            take_os(i, name)?
+                .to_str()
+                .map(str::to_owned)
+                .ok_or_else(|| format!("{name} must be UTF-8"))
         };
         match arg {
             "--config" => config = Some(take(&mut i, arg)?),
@@ -473,10 +480,10 @@ fn parse_run(args: &[String]) -> Result<Options, String> {
             "--router" => router = true,
             "--verify" => verify = true,
             "--freeze-host-clock" => freeze_host_clock = true,
-            "--raw" => raw = Some(PathBuf::from(take(&mut i, arg)?)),
-            "--summary" => summary = Some(PathBuf::from(take(&mut i, arg)?)),
-            "--meta" => meta = Some(PathBuf::from(take(&mut i, arg)?)),
-            "--events" => events = Some(PathBuf::from(take(&mut i, arg)?)),
+            "--raw" => raw = Some(PathBuf::from(take_os(&mut i, arg)?)),
+            "--summary" => summary = Some(PathBuf::from(take_os(&mut i, arg)?)),
+            "--meta" => meta = Some(PathBuf::from(take_os(&mut i, arg)?)),
+            "--events" => events = Some(PathBuf::from(take_os(&mut i, arg)?)),
             "--observer-mode" => {
                 let value = take(&mut i, arg)?;
                 let mode = ObserverMode::parse(&value).ok_or_else(|| {
@@ -493,7 +500,7 @@ fn parse_run(args: &[String]) -> Result<Options, String> {
                 }
                 observer_mode = ObserverMode::Lean;
             }
-            "--stage-probe" => stage_probe = Some(PathBuf::from(take(&mut i, arg)?)),
+            "--stage-probe" => stage_probe = Some(PathBuf::from(take_os(&mut i, arg)?)),
             "--pair-arrival-offset-us" => {
                 pair_arrival_offset_us = Some(take(&mut i, arg)?.parse().map_err(|_| {
                     "--pair-arrival-offset-us must be a non-negative integer".to_owned()
@@ -3091,7 +3098,7 @@ fn run_pilot(opts: &Options) -> Result<i32, String> {
         verify: opts.verify,
         opens: Mutex::new(Vec::new()),
         fallback_scans: AtomicU64::new(0),
-        dump_dir: std::env::var("GPERF_DUMP_DIR").ok().map(PathBuf::from),
+        dump_dir: std::env::var_os("GPERF_DUMP_DIR").map(PathBuf::from),
         response: opts.backend_mode.sse(),
     });
 
@@ -3132,7 +3139,8 @@ fn run_pilot(opts: &Options) -> Result<i32, String> {
     let mut host_config = HostConfig::default();
     host_config.concurrency.slots = 4;
     host_config.tools.enabled = false;
-    let mut host = Host::new(host_config, deps);
+    let mut host = Host::try_new(host_config, deps)
+        .map_err(|error| format!("host startup failed: {error}"))?;
     let stop = host.stop_handle();
     let observer = Arc::new(Observer::new(probe.clone(), stop.clone(), observer_mode));
     let observer_callback = observer.clone();
@@ -3433,7 +3441,7 @@ fn run_pilot(opts: &Options) -> Result<i32, String> {
         "run_id": run_id,
         "config": config.label(),
         "created_at_unix_ms": created_at_unix_ms,
-        "argv": std::env::args().collect::<Vec<_>>(),
+        "argv": std::env::args_os().map(|arg| arg.to_string_lossy().into_owned()).collect::<Vec<_>>(),
         "count_requested": opts.count,
         "count_measured": measured_rows.iter().filter(|row| row.class == config.primary_class()).count(),
         "warmup_iterations": warmup,
@@ -3538,7 +3546,7 @@ fn run_pilot(opts: &Options) -> Result<i32, String> {
 }
 
 fn main() {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
     if args.is_empty()
         || (args.iter().any(|arg| arg == "--help" || arg == "-h")
             && !args.iter().any(|arg| arg == "--summarize"))
@@ -3551,8 +3559,8 @@ fn main() {
         let mut out = None;
         let mut i = 1;
         while i < args.len() {
-            match args[i].as_str() {
-                "--out" => {
+            match args[i].as_os_str() {
+                arg if arg == "--out" => {
                     i += 1;
                     match args.get(i) {
                         Some(path) => out = Some(PathBuf::from(path)),
@@ -3562,8 +3570,8 @@ fn main() {
                         }
                     }
                 }
-                other if other.starts_with("--") => {
-                    eprintln!("unknown summarize argument: {other}");
+                other if other.as_encoded_bytes().starts_with(b"--") => {
+                    eprintln!("unknown summarize argument: {}", other.to_string_lossy());
                     std::process::exit(2);
                 }
                 other => files.push(PathBuf::from(other)),
@@ -4438,12 +4446,12 @@ mod harness_contract_tests {
         let flags = ["--raw", "--summary", "--meta", "--events", "--stage-probe"];
         for (i, first) in flags.iter().enumerate() {
             for second in &flags[i + 1..] {
-                let mut args = vec!["--config".to_owned(), "T0".to_owned()];
+                let mut args = vec![OsStr::new("--config"), OsStr::new("T0")];
                 if *first != "--raw" {
-                    args.extend(["--raw".to_owned(), other.to_str().unwrap().to_owned()]);
+                    args.extend([OsStr::new("--raw"), other.as_os_str()]);
                 }
                 for (flag, path) in [(first, &raw), (second, &alias)] {
-                    args.extend([flag.to_string(), path.to_str().unwrap().to_owned()]);
+                    args.extend([OsStr::new(flag), path.as_os_str()]);
                 }
                 let error = parse_run(&args).unwrap_err();
                 assert!(error.contains(*first) && error.contains(*second), "{error}");
@@ -4452,6 +4460,42 @@ mod harness_contract_tests {
         check_destinations(&[("--raw", Some(&raw)), ("--summary", Some(&other))], &[]).unwrap();
         assert!(!raw.exists() && !other.exists());
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn native_paths_with_the_same_display_name_remain_distinct() {
+        use std::os::unix::ffi::OsStrExt;
+        let dir = temp_test_dir("native");
+        let flags = ["--raw", "--summary", "--meta", "--events", "--stage-probe"];
+        let paths = (0xf9..=0xfd)
+            .map(|byte| dir.join(OsStr::from_bytes(&[b'a', byte])))
+            .collect::<Vec<_>>();
+        assert_eq!(paths[0].to_string_lossy(), paths[1].to_string_lossy());
+        let mut args = vec![OsStr::new("--config"), OsStr::new("T0")];
+        for (flag, path) in flags.iter().zip(&paths) {
+            args.extend([OsStr::new(flag), path.as_os_str()]);
+        }
+        let opts = parse_run(&args).unwrap();
+        assert_eq!(opts.raw, paths[0]);
+        assert_eq!(opts.summary.as_ref(), Some(&paths[1]));
+        assert_eq!(opts.meta.as_ref(), Some(&paths[2]));
+        assert_eq!(opts.events.as_ref(), Some(&paths[3]));
+        assert_eq!(opts.stage_probe.as_ref(), Some(&paths[4]));
+        assert!(std::fs::read_dir(&dir).unwrap().next().is_none());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn native_paths_do_not_allow_invalid_text_options() {
+        use std::os::unix::ffi::OsStrExt;
+        let invalid = OsStr::from_bytes(b"invalid-\xff");
+        for name in ["--config", "--run-id", "--count", "--backend-mode"] {
+            let error = parse_run(&[OsStr::new(name), invalid]).unwrap_err();
+            assert!(error.contains(name) && error.contains("UTF-8"), "{error}");
+        }
+        assert!(parse_run(&[invalid]).unwrap_err().contains("UTF-8"));
     }
 
     #[cfg(unix)]
