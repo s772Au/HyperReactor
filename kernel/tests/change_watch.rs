@@ -3513,17 +3513,42 @@ fn same_key_multiple_subscribers_do_not_consume_a_second_watcher_slot_even_when_
     assert_eq!(states.iter().map(|s| s.as_ref().map(|x| x.1)).collect::<Vec<_>>(), vec![Some(1), Some(1)]);
 }
 
-fn reply_jpeg(pixels: &[u8], w: u32, h: u32) -> CaptureReply {
+fn encoded_jpeg(bytes: Vec<u8>, w: u32, h: u32) -> CaptureReply {
     CaptureReply {
         frame: Frame {
             w, h,
             format: "jpeg".to_owned(),
-            bytes: hyperreactor_kernel::media::codec::encode_jpeg(pixels, w, h, 100).expect("test JPEG encodes"),
+            bytes,
         },
         geometry: None, started_us: 0, finished_us: 0,
     }
 }
 
+#[cfg(feature = "browser-host")]
+fn reply_jpeg(pixels: &[u8], w: u32, h: u32) -> CaptureReply {
+    let bytes = hyperreactor_kernel::media::codec::encode_jpeg(pixels, w, h, 100).expect("test JPEG encodes");
+    encoded_jpeg(bytes, w, h)
+}
+
+#[cfg(not(feature = "browser-host"))]
+#[test]
+fn jpeg_watcher_rejects_a_valid_frame_when_the_codec_is_unavailable() {
+    use hyperreactor_kernel::media::codec::{CodecError, decode_jpeg};
+
+    let bytes = include_bytes!("fixtures/w9-frames/frame-64x48.jpg");
+    assert_eq!(decode_jpeg(bytes, 64, 48), Err(CodecError::Unsupported));
+    let mut world = World::new((0..20).map(|_| encoded_jpeg(bytes.to_vec(), 64, 48)).collect());
+    let _handle = world.register(config(1, 0, 600, 100, NoiseFilter::Off));
+    world.advance_ms(500);
+    world.steps(20);
+    let stats = world.host.change_watch_stats();
+    assert!(stats.rejected > 0);
+    assert_eq!(stats.last_reject, Some("watcher capture JPEG decode failed"));
+    assert_eq!(stats.frames, 0);
+    assert!(world.changes().is_empty() && world.transport.requests().is_empty());
+}
+
+#[cfg(feature = "browser-host")]
 #[test]
 fn jpeg_watcher_replies_decode_to_rgba_and_detect_real_changes_without_fake_rounds() {
     let base = canvas(); let button = paint(canvas(), 8, 8, 12, 12, [240, 20, 20, 255]);
@@ -3547,9 +3572,11 @@ fn jpeg_watcher_replies_decode_to_rgba_and_detect_real_changes_without_fake_roun
 
 #[test]
 fn jpeg_watcher_rejects_overbudget_wire_and_decoded_frames_without_decoding_or_emitting() {
-    let small = reply_jpeg(&[255, 0, 0, 255], 1, 1);
-    assert!(small.frame.bytes.len() > 16, "tiny JPEG wire bytes exceed the 16-byte budget");
-    let mut world = World::with_max_frame_bytes((0..20).map(|_| small.clone()).collect(), 16);
+    // At the exact decoded size only the encoded representation exceeds the budget.
+    let small = encoded_jpeg(include_bytes!("fixtures/w9-frames/frame-16x12.jpg").to_vec(), 16, 12);
+    let decoded = 16 * 12 * 4;
+    assert!(small.frame.bytes.len() > decoded);
+    let mut world = World::with_max_frame_bytes((0..20).map(|_| small.clone()).collect(), decoded);
     let _handle = world.register(config(1, 0, 600, 100, NoiseFilter::Off));
     world.advance_ms(500); world.steps(20);
     let stats = world.host.change_watch_stats().clone();
@@ -3559,12 +3586,18 @@ fn jpeg_watcher_rejects_overbudget_wire_and_decoded_frames_without_decoding_or_e
     assert!(world.host.bus().snapshot(0).into_iter().any(|e| {
         e.kind == EventKind::Other("change.frame_rejected".to_owned())
             && e.data["reason"] == "frame_too_large"
-            && e.data["encoded_bytes"].as_u64().is_some_and(|n| n > 16)
+            && e.data["encoded_bytes"].as_u64() == Some(small.frame.bytes.len() as u64)
     }), "audit reports the compressed wire byte count");
     assert!(world.changes().is_empty() && world.transport.requests().is_empty());
-    // Decoded RGBA byte budget still wins for a real 64x48 adapter JPEG.
-    let full = reply_jpeg(&canvas(), 64, 48);
-    let mut world = World::with_max_frame_bytes((0..20).map(|_| full.clone()).collect(), 16);
+    // Reverse the boundary so only the decoded pixels exceed the budget.
+    let full = encoded_jpeg(include_bytes!("fixtures/w9-frames/frame-64x48.jpg").to_vec(), 64, 48);
+    #[cfg(feature = "browser-host")]
+    for image in [&small.frame, &full.frame] {
+        hyperreactor_kernel::media::codec::decode_jpeg(&image.bytes, image.w, image.h).expect("valid JPEG fixture");
+    }
+    let encoded = full.frame.bytes.len();
+    assert!(encoded < 64 * 48 * 4);
+    let mut world = World::with_max_frame_bytes((0..20).map(|_| full.clone()).collect(), encoded);
     let _handle = world.register(config(1, 0, 600, 100, NoiseFilter::Off));
     world.advance_ms(500); world.steps(20);
     let stats = world.host.change_watch_stats().clone();
