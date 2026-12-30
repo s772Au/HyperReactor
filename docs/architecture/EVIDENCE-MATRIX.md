@@ -91,7 +91,7 @@ Feature 口径：测试文件顶部 `#![cfg(feature = "sqlite")]`，只在启用
 在仓库根目录（PowerShell；`CARGO_TARGET_DIR` 用本阶段约定的独立目录控制磁盘）：
 
 ```powershell
-$env:CARGO_TARGET_DIR = 'D:\DSHD\workspace\HyperReact\HyperReactor-aux\targets\phase2-evidence'
+$env:CARGO_TARGET_DIR = '<独立 target 目录>'  # 使用独立缓存目录，路径不入库
 $env:HRT_PHASE2_EVIDENCE_OUT = (Join-Path (Get-Location) 'docs/architecture/evidence/phase2-e2e-bench.json')
 cargo test --locked --offline --manifest-path kernel/Cargo.toml --all-features --test phase2_e2e_bench -- --nocapture --test-threads=1
 Remove-Item Env:HRT_PHASE2_EVIDENCE_OUT
