@@ -1,6 +1,6 @@
 # HyperReactor 第二阶段：架构路线图与首批改进清单
 
-状态：执行中（截至 2026-12-31，Asia/Shanghai；§1.1 同步到 `origin/main` `f979c3f`；§1.2 保留 2026-12-30 22:40 +08 历史快照）
+状态：执行中（截至 2026-12-31，Asia/Shanghai；§1.1 同步到 `origin/main` `de5b527`；§1.2 保留 2026-12-30 22:40 +08 历史快照）
 
 > 本文件是第二阶段的执行路线，不是完成声明。它把“边界清晰、跨平台、可维护、可信任且真实效果可验证”拆成有依赖门控的小步交付。基线数字与安全事实分别见 `docs/architecture/BASELINE.md`（PR #489）、`docs/architecture/TRUST-BOUNDARIES.md`（PR #490）与 `docs/architecture/MODULE-BOUNDARIES.md`（PR #491）；三份文档均已合入主线（详见 §1.1）。
 
@@ -17,15 +17,19 @@
 
 ## 1. 执行状态与证据快照
 
-### 1.1 当前执行状态（截至 `origin/main` `f979c3f97d1fecfbc20301ce0eac17485dde8ab3`，2026-12-31 +08）
+### 1.1 当前执行状态（截至 `origin/main` `de5b527fc882b25aa163bda8b6604f7a7c6768a2`，2026-12-31 +08）
 
-- **主线基线**：本次核对时 `origin/main` 已从历史快照的 `e64a8c7` 推进到 `f979c3f`（2026-12-31 03:55 +08，含 #534 测试告警与死 helper 清理）。上一版 §1.1 中“#548/#549/#502 未见于当前主线”的记录已过时：#502 已合入 `4a67035`（合成多轮 RSI 示例并更新 `ROADMAP.md` 与 checkpoint）、#549 已合入 `8f98a3a`（preroll 纯几何与 feed spec helper）、#548 已合入 `1c3b4c9`（恢复场景 builder helper 共享）；其后 #561（`7fcf699`）、#557（`5f03b3a`）、#566（`312bc69`）与 #534（`f979c3f`）也已合入。历史快照中的“待合入/阻塞”状态不代表当前；本同步只核对合入记录，未重跑这些 PR 的测试或示例。
+- **主线基线**：本次核对时 `origin/main` 已推进到 `de5b527`（2026-12-31 05:07:10 +08，含 #575 恢复测试 `CutAt` wrapper 共享；此前 #572 文档同步 `1d71f2d` 即上一轮本文件的同步更新）。较上一版 §1.1 的 `f979c3f`，其后合入：#565 native helper 去重（`ff569c3`）、#567 RSI 示例 `never_loop`/Clippy 告警清理（`aeeed7f`）、#569 请求模型回执前合并待回执音频（`08e01cd`）、#571 Clippy 宏告警 span 归属修复（`4215710`）、#573 离线 voice CLI 已提交最终 transcript 校验（`7a4a5fe`）、#575 恢复测试 `CutAt` wrapper 共享（`de5b527`，12 文件 +87/-293）、#577 Clippy 基线显式刷新（`cf894fa`）、#579 有界离线 voice query 配置（`3bdaa68`）、#580 共享测试 helper（`5ac6f6c`）、#583 取消清理测试（`8b32044`）。上一版已记录的 #502/#549/#548、#561/#557/#566/#534 等仍以合入记录为准；历史快照中的“待合入/阻塞”状态不代表当前。本同步只核对合入记录，未重跑这些 PR 的测试或示例。
 - **文档与治理已合入**：#489 基线（`85683ce`）、#490 信任边界（`0e0c42c`）、#491 巨石审计（`0c9a6ee`）、#492 本路线图（`598439e`）、#515 收敛/PR 粒度/仓库卫生规则（`cf61e67`，写入 `CONTRIBUTING.md` 与 PR 模板）、#500 并行思维研究文档（`569dff8`）。三份分析文档不再处于独立复核或待合入状态。
-- **首批与后续边界已合入**：#479 测试移出生产模块（`85c11b7`）、#486 `intents/action_wire.rs`（`8dd7aac`）、#484 重复 late `FrameMissing` 报告去重（`8d95e07`）、#511 parser 操作词汇单一来源（`6ae15ac`）、#542 parser JSON 命令前端子模块（`54264ad`）、#544 视频测试共享 harness（`ad535da`，`verify_video.rs`/`w4_high_fps.rs` 复用 `video_harness/shared.rs`，净 -777 行）、#549 preroll 纯几何与 feed spec helper 提取（`8f98a3a`，`host/preroll.rs` + 新 `host/preroll/geometry.rs`，2 文件 +778/-450）。#484 只做报告去重；preroll geometry 随后由 #549 单独提取。
+- **首批与后续边界已合入**：#479 测试移出生产模块（`85c11b7`）、#486 `intents/action_wire.rs`（`8dd7aac`）、#484 重复 late `FrameMissing` 报告去重（`8d95e07`）、#511 parser 操作词汇单一来源（`6ae15ac`）、#542 parser JSON 命令前端子模块（`54264ad`）、#544 视频测试共享 harness（`ad535da`，`verify_video.rs`/`w4_high_fps.rs` 复用 `video_harness/shared.rs`，净 -777 行）、#549 preroll 纯几何与 feed spec helper 提取（`8f98a3a`，`host/preroll.rs` + 新 `host/preroll/geometry.rs`，2 文件 +778/-450）。#484 只做报告去重；preroll geometry 随后由 #549 单独提取。本轮新增已合入边界：#565 native helper 去重（`ff569c3`，`kernel/src/native.rs` +43/-43；`compile_constrained`/`compile_confined` 签名保留，UTF-16 环境项过滤/顺序/最终双 NUL 不变；提交记录 `cargo test --lib native` 10 passed）。
+- **本轮其他已合入**：#567 RSI 示例 `never_loop` 与 Clippy 告警清理（`aeeed7f`）、#569 请求模型回执前合并待回执音频（`08e01cd`，`duplex_playback` 示例）、#573 离线 voice CLI 校验已提交最终 transcript（`7a4a5fe`）、#579 有界离线 voice query 配置并覆盖 8 个提交（`3bdaa68`）。
+- **本轮质量工具更新（#571/#577）**：#571 修复 `scripts/ci/quality_gate.py` 将 std 宏主 span 归属到不存在的 `kernel/library/...` 伪仓库路径的问题（`4215710`；`scripts/ci/tests` 49 tests OK，旧 45 + 4 新；`host_program.rs|cloned_ref_to_slice_refs` 回到仓库调用点）。#577 显式刷新 Clippy 基线（`cf894fa`）：旧 `685 warnings/267 keys @ Rust 1.96.0 @ 6adc2b3c` 保留为历史，新基线为 `705 warnings/243 keys @ Rust 1.99.0 @ 4215710`；较旧基线 +82 warnings/17 keys 全为 Rust 1.99 工具链在既存行上新触发的 lint（`chunks_exact_to_as_chunks` +78、`needless_late_init` +2、`question_mark` +2），-62 warnings/40 keys 为工具链不再产生的 `nonminimal_bool`（-17/10 keys）与已审阅测试清理（-45/30 keys），净 +20 warnings/-24 keys；`docs/ci/BASELINE.md` §5 记录 `4215710` 上复跑 Clippy gate exit 0 PASS（705/243，increases/decreases 空），本轮交付记录另称当前 main 复跑 gate PASS，本次未重跑。
+- **本轮测试 helper 与取消测试（#580/#583/#584）**：#580 将四组重复的 policy/limits/field-path helper 收敛到 `kernel/tests/test_helpers/`（`5ac6f6c`，31 文件 +197/-333，净 -136 行；不新增自动测试目标，测试体/断言不变）；其验证记录中 `verify_resident` 的 3 个 `hr_host_process::x1/x3/x4` 失败（`summary.drained=false`）在 clean main `4215710` 同样复现为 21 passed/3 failed，属既有环境失败、不是本次引入的回归；#583 取消清理测试（`8b32044`，`scoped_desktop` 合成拖拽程序返回前检查取消清理）；#584 已 CLOSED、被 #580 覆盖；#575 将 11 个 per-file `CutMacro`/`CutModel`/`CutProgram` wrapper 收敛为 `support::CutAt`（`de5b527`，12 文件 +87/-293，send/exit-73 窗口与各文件切点不变）。
 - **测试、证据与门禁已合入**：#498 本地确定性 E2E 夹具（`5d4e8a4`：`kernel/tests/phase2_e2e_bench.rs`、`docs/architecture/EVIDENCE-MATRIX.md` 与证据 JSON）；#476 未用警告清理（`466ff84`）；#519/#529/#525 恢复测试族表驱动化与共享 helper（`ee8bdce`/`fb56c34`/`56ae105`）；#536/#551 恢复静态卫生门禁收敛（`98fc874`/`5be09cd`）；#545 分层门禁与质量棘轮（`5fe1e98`：`scripts/ci/run_gate.py`、`quality_gate.py`、`gates.json` 共 6 层 40 步，含 fmt/clippy 棘轮与草稿 workflows）。据 `docs/ci/BASELINE.md`，#545 在本地 Windows 11 x64 上对 `6259a826` 测得 fast-windows 166 passed 与 integration-windows 1,986 passed/1 ignored（0 failed，合计 2,152 passed）；这是该实测树的本地记录，不是 GitHub-hosted 运行或当前 SHA 的通过声明。后续合入：#559 短时运动预测对照新浏览器采集的合成评分夹具（`7ed742f`，`browser/motion-fixture.html` 与 `tracking_algorithms.rs`）、#561 audio CLI 测试共享 harness（`7fcf699`）、#548 恢复场景 builder helper 共享（`1c3b4c9`，52 文件 +203/-1683）、#557 `verify_video` 警告清理（`5f03b3a`）、#566 `review_attempts` 已审阅本地尝试对照示例（`312bc69`，含 `kernel/Cargo.toml` 示例条目）、#534 测试警告/死 helper 清理（`f979c3f`，18 文件 +46/-53）。
-- **当前质量门禁限制**：`.github/workflows/ci.yml` 仍是旧单一 `windows-latest` `core` 作业；`scripts/ci/workflows/ci.yml`、`extended.yml`、`release.yml` 是未启用草稿（需维护者确认门禁/开销/ruleset，交付记录注明所用 OAuth token 无 `workflow` scope，不为此扩权）。据 `docs/ci/GATES.md` 在 2026-12-30T16:08Z 的核对，main 无 ruleset、无 required checks（本次未重新查询 GitHub 设置），不得称已启用阻塞 CI。`docs/ci/BASELINE.md` 的固定基线为旧 `0a0057311aa61c9f1e85b07cab210d910038b96a`（测量树 `6259a826`，merge base `6adc2b3c`，Clippy 棘轮基线 685 warnings/267 keys），已落后当前 main；GitHub-hosted 新工作流、真实 Debian/GitHub-hosted Linux 均未验证，Linux 层仍以 #248 合入为前提（#248 未见于当前主线），WSL2 上 #248 树在合入后的 `extended-linux` 也未宣称 PASS。
+- **当前质量门禁限制**：`.github/workflows/ci.yml` 仍是旧单一 `windows-latest` `core` 作业；`scripts/ci/workflows/` 的 ci/extended/release 以及 #578 的 x64 矩阵草案均为未启用草稿（#578 仍 OPEN/CONFLICTING、未合入；需维护者确认门禁/开销/ruleset，交付记录注明所用 OAuth token 无 `workflow` scope，不为此扩权）。complexity gate 仍为在途提案，尚未合入、未启用，不得写成已启用门禁。据 `docs/ci/GATES.md` 在 2026-12-30T16:08Z 的核对，main 无 ruleset、无 required checks（本次未重新查询 GitHub 设置），不得称已启用阻塞 CI。`docs/ci/BASELINE.md` 的配对测量基线仍固定为旧 `0a0057311aa61c9f1e85b07cab210d910038b96a`（测量树 `6259a826`，merge base `6adc2b3c`；是历史对比数据、不是当前 SHA），Clippy 棘轮基线则已由 #577 刷新为 `4215710`/Rust 1.99.0 的 705 warnings/243 keys（可实跑 PASS；旧 685/267@Rust 1.96 仅为历史）；GitHub-hosted 新工作流、真实 Debian/GitHub-hosted Linux 均未验证，Linux 层仍以 #248 合入为前提（#248 仍 OPEN、未合入；Linux 脚本期望值过期，等 owner 刷新），WSL2 上 #248 树在合入后的 `extended-linux` 也未宣称 PASS。
+- **在途/未合入（本轮核对）**：#248 仍 OPEN（Linux portability + CI draft；Linux 脚本期望值过期，等 owner 刷新）；#578（x64 共享契约门禁与 Windows/Linux 矩阵草稿）仍 OPEN/CONFLICTING、未合入；#584 已 CLOSED（未合入，被 #580 覆盖）；#552（进程 CPU/内存采样）、#555（API 策略草案）、#563（传输契约草案）、#568（feature 矩阵测量）、#570（RSI 边界草案）、#576（host model_text 审计）等仍 OPEN；#397/#201/#196 仍 OPEN；complexity gate 在途未合入。上述均不得写成已合入或已启用。
 - **恢复测试族**：archive-conflict commit 的 25 个组合场景已收敛到单一表驱动矩阵 `kernel/tests/recovery_process/combined_conflict_commit_matrix.rs`，共享 helper 与静态卫生门禁在现有 `recovery_process` 目标内运行（#519/#529/#525/#536/#551）；随后 #548（`1c3b4c9`）将恢复场景 builder helper 收敛到共享 support（52 文件 +203/-1683）；本次同步未重跑该测试族，不新增通过结论或测试计数声明。
-- **仍未决/未验证**：D-01–D-05 均未形成决策（见 §7 与 Issue #493），历史快照中的安全/产品边界不因本同步改变；未新增脱敏/来源分类生产接线证据，不把 `docs/SECURITY.md` 的目标写成已接线。真实 AppContainer 正向验收、真实 Chrome、Windows x64 隔离/FFI 验收、真实模型/供应商、CPU/内存与扩展平台矩阵仍未验收；Debian x86-64 仍待 Astra（Issue #481），Windows x64 仅有 #545 的本地分层测试记录，不能推断为 OS 隔离或跨平台证据。本次只修改本文件，未改生产/测试代码、CI 脚本、其他文档或 GitHub。
+- **仍未决/未验证**：D-01–D-05 均未形成决策（见 §7 与 Issue #493）；#555/#563/#568/#570/#576 等仅为在途文档草案，未形成决策。历史快照中的安全/产品边界不因本同步改变；未新增脱敏/来源分类生产接线证据，不把 `docs/SECURITY.md` 的目标写成已接线。真实 AppContainer 正向验收、真实 Chrome、Windows x64 隔离/FFI 验收、真实模型/供应商、CPU/内存与扩展平台矩阵仍未验收；Debian x86-64 仍待 Astra（Issue #481），Windows x64 仅有 #545 的本地分层测试记录与 #577 的 Rust 1.99 Clippy 复测记录，不能推断为 OS 隔离或跨平台证据。本次只修改本文件，未改生产/测试代码、CI 脚本、其他文档或 GitHub。
 
 ### 1.2 历史证据快照（截至 2026-12-30 22:40 +08；保留当时原文，不代表当前主线）
 
@@ -48,7 +52,7 @@
 | P0-1 | P0 | 脱敏/来源分类声明超过生产接线：`classify_origin`、`.redacted()` 未接线；JSONL 与 panel `raw=1` 无模式脱敏 | 隐私与信任声明失真；敏感文本可能进入日志/面板 | M–L | 产品/安全决策 D-01；安全行为改动需独立复核 | 先以威胁模型 C/G checklist 记录；决定后单独 PR 接线或收紧声明，补敏感 canary 正反测试与拒绝/取消回归；不得静默改变 `raw=1`/JSONL 兼容语义 |
 | P0-2 | P0 | AppContainer 真实正向验收、Windows x64 矩阵与 FFI 对齐/句柄生命周期未证明 | 无法证明可信程序隔离在真实 OS 上成立；升级/架构差异风险 | M | 受控测试环境、Windows x64 资源；不得放松 Untrusted 拒绝 | 按 TRUST-BOUNDARIES §5/§6 逐项销账：真实 AppContainer 正例、失败不降级、OS facts 终检、FFI 对齐与 Drop 释放测试；明确 TrustedLowIntegrity 不是同用户隔离 |
 | P0-3 | P0 | 审计 journal/checkpoint/archive 完整性为未加密钥哈希，可被同用户有写权限者重算 | 同用户威胁模型理解偏差 | S（文档边界）/M（若改密钥机制） | 安全决策；不改变既有格式前先记录 | 在安全契约中明确边界与残余；若要加 HMAC/密钥管理，需独立 ADR、迁移与回滚方案 |
-| P1-1 | P1 | `host/testing.rs`（5,457 行）与 `perf`（4,707 行）进入默认生产构建；CLI 依赖 `RecordingDevice` | 编译/审查成本、测试代码与生产类型混合、公开面污染 | M | 被 #248 占用；纯移动可独立；feature 门控需 D-02 决策 | 先做纯移动 `testing/perf.rs` 保持所有路径（等 #248 合入后立即执行）；再单独设计 `perf` 门控与 CLI RecordingDevice 去留，禁止把 RecordingDevice 一并门控导致生产 CLI 失效 |
+| P1-1 | P1 | `host/testing.rs`（5,457 行）与 `perf`（4,707 行）进入默认生产构建；CLI 依赖 `RecordingDevice` | 编译/审查成本、测试代码与生产类型混合、公开面污染 | M | #248 仍 OPEN（Linux 脚本期望值过期，等 owner 刷新；未合入）；纯移动可独立；feature 门控需 D-02 决策 | 先做纯移动 `testing/perf.rs` 保持所有路径（等 #248 合入后立即执行）；再单独设计 `perf` 门控与 CLI RecordingDevice 去留，禁止把 RecordingDevice 一并门控导致生产 CLI 失效 |
 | P1-2 | P1 | `host/mod.rs` 巨石（8,663 行/88 字段）：调度、语音控制面、设备泵、候选源、归档入口混合 | 单写者高冲突、难独立测试、修改联动 | L | 被 #397/#201/#196；#482 已新增 `host/model_text.rs` | 先等占用清零，再单 PR 抽 `DevicePump`（约 184 行，保持线程名/锁顺序/Drop 顺序，跑 `pump_order_stress`/`host_loop`/`host_bridge`/`change_watch`）；Voice 控制面先写 TTL/回执/Drop 顺序设计，再分批移类型与方法 |
 | P1-3 | P1 | 其他大文件边界未拆：`history.rs` row codec；`config.rs` 解析/校验；`assembly.rs`/`llm.rs`/`device_bridge.rs`/`harness.rs`/`triggers.rs` | 单文件复杂度、审查/回归成本 | S–M 每个边界 | preroll：#549 已合入（`8f98a3a`，纯几何与 feed spec 提取）；本次同步时开放 PR 快照：history #452、config #417/#267、llm #297、assembly #554、harness #527、device_bridge/triggers #276（#444/#457/#477 已合入；占用变动快，动工前须重抓） | 每次只抽一个纯计算/协议边界，保留模块路径与错误/计时语义；preroll 已完成提取，其余边界须先确认占用为零；禁止一次搬空 |
 | P1-4 | P1 | CI/feature 覆盖与平台盲区：旧 CI 仅 Windows、旧基线 34/168 集成目标；#545 已落地本地分层门禁与 fmt/clippy 棘轮但未启用为 GitHub 阻塞门禁；feature 组合 3 个失败、文档支持矩阵矛盾 | 回归漏检、跨平台不可信、支持边界不清 | S–M（工程/CI 配置）；feature 测试修复为中 | D-02 支持矩阵决策；CI 改动需与维护者协调；#248 未合入；Astra 提供 Linux | 用已落地的本地分层 runner/棘轮（#545）先量化平台无关契约与 feature 矩阵清单，并修/门控错误的 feature 测试假设；与 Astra 协作 Debian x86-64 构建/测试数据（#481）；#248 合入前不启用 Linux job，草稿 workflows 与本地工具不当作已启用阻塞 CI；只把“实际支持”写进文档与门禁 |
@@ -69,14 +73,14 @@
 ### 阶段 B：低风险边界提取（按占用释放逐个执行）
 已完成的首批之后边界：#511 parser 操作词汇单一来源、#542 parser JSON 命令前端子模块、#544 视频测试共享 harness（净 -777 行）、#549 preroll 纯几何与 feed spec 提取（`8f98a3a`）；均不在首批表内，细节见 §1.1。
 1. **候选 B — preroll geometry（已完成）**：#549 已合入（`8f98a3a`，`host/preroll.rs` 抽取纯几何/键/feed spec helper 到 `host/preroll/geometry.rs`，2 文件 +778/-450），父模块路径与 `PreRoll` 状态保留；如仍需补充 DPR/边界/未知编码表测试，另开单一边界 PR，不再重复提取。
-2. **testing/perf 纯移动**：#248 未见于当前主线提交记录（`docs/ci/README.md` 仍将其列为 Linux 作业前置），仍待合入；合入后把 `pub mod perf` 移到 `host/testing/perf.rs`，所有 pub 路径与行为不变；跑 `perf_host`、`perf_host_path`、`bench_host`、`scoped_desktop`、`host_loop` 等；随后另开设计 PR 处理 `perf` 门控与 CLI RecordingDevice（先决策 D-02，禁止一并门控生产路径）。
-3. **host/mod DevicePump**：#397/#201/#196 未见于当前主线提交记录，仍待占用清零（动工前重抓）；抽出 L555–738 约 184 行到 `host/device_pump.rs`，保持 `host::DevicePump` 路径、线程名 `hr-device-pump`、锁顺序（poll_lock→queue）、`kick` 空闲等待、`Drop` 顺序与线程 join；跑 `pump_order_stress`、`host_loop`、`host_bridge`、`change_watch`、`host_recovery`。
-4. **Voice 控制面设计先行**：在 #397 TTL/有效性变更合入后（#397 未见于当前主线提交记录），写 `voice_control` 边界设计（回执 drop=未确认、容量与 Stop 绕过、邮箱满、poison 恢复、字段 Drop 顺序、锁顺序）；先只移类型/句柄（约 150–200 行或更小），Host 方法分批 PR，禁止与行为变更混合。
+2. **testing/perf 纯移动**：#248 仍 OPEN（Linux portability + CI draft；Linux 脚本期望值过期，等 owner 刷新），未合入（`docs/ci/README.md` 仍将其列为 Linux 作业前置）；合入后把 `pub mod perf` 移到 `host/testing/perf.rs`，所有 pub 路径与行为不变；跑 `perf_host`、`perf_host_path`、`bench_host`、`scoped_desktop`、`host_loop` 等；随后另开设计 PR 处理 `perf` 门控与 CLI RecordingDevice（先决策 D-02，禁止一并门控生产路径）。
+3. **host/mod DevicePump**：#397/#201/#196 仍 OPEN（未合入；本轮核对），仍待占用清零（动工前重抓）；抽出 L555–738 约 184 行到 `host/device_pump.rs`，保持 `host::DevicePump` 路径、线程名 `hr-device-pump`、锁顺序（poll_lock→queue）、`kick` 空闲等待、`Drop` 顺序与线程 join；跑 `pump_order_stress`、`host_loop`、`host_bridge`、`change_watch`、`host_recovery`。
+4. **Voice 控制面设计先行**：在 #397 TTL/有效性变更合入后（#397 仍 OPEN，未合入），写 `voice_control` 边界设计（回执 drop=未确认、容量与 Stop 绕过、邮箱满、poison 恢复、字段 Drop 顺序、锁顺序）；先只移类型/句柄（约 150–200 行或更小），Host 方法分批 PR，禁止与行为变更混合。
 5. **history/config/assembly/llm/device_bridge/harness/triggers**：仅在对应占用 PR 合并、且同一 PR 只抽一个无环纯边界时进入；每次重抓占用与 `main`，以符号而非旧行号定位。
 
 ### 阶段 C：可复现多平台证据与工程可信度
 - **平台分开记录**：Windows 11 ARM64（#489/#490/#498 的构建/feature/E2E 证据）、Windows 11 x64（#545 记录的本地分层门禁测量 `6259a826`，非 GitHub-hosted）、Debian x86-64（仍待 Astra，Issue #481 请求模板已给）、Windows 其他架构/macOS/Linux 其他（未测）。每份证据写精确 SHA、OS/CPU/内存、rustc/cargo/LLVM 版本、feature 集、命令与退出码；不合并或推断未测平台。
-- **CI 覆盖**：本地分层门禁与 fmt/clippy 棘轮已由 #545 落地，但 GitHub Actions 仍是旧 Windows `core`，草稿 workflows 未启用、无 required checks（见 §1.1）；不得把草稿或本地工具当已启用阻塞 CI。下一步先补设计、不放宽门禁：feature 矩阵清单、测试对 feature 的假设修复、与 Astra 对接 Linux（#248 合入前不启用 Linux job）；任何既有失败真实标注。
+- **CI 覆盖**：本地分层门禁与 fmt/clippy 棘轮已由 #545 落地，Clippy 基线由 #577 刷新为 705/243（Rust 1.99.0，可实跑 PASS），#571 修复 span 归属；但 complexity gate 仍在途未合入，#578 x64 CI 草案 OPEN/CONFLICTING 未合入，GitHub Actions 仍是旧 Windows `core`，草稿 workflows 未启用、无 required checks（见 §1.1）；不得把草稿或本地工具当已启用阻塞 CI。下一步先补设计、不放宽门禁：feature 矩阵清单、测试对 feature 的假设修复、与 Astra 对接 Linux（#248 仍 OPEN、未合入，合入前不启用 Linux job）；任何既有失败真实标注（含 #580 已记录的 `verify_resident` 3 个 `hr_host_process` 环境失败，在 clean main 同现，不得算作新回归）。
 - **Windows 构建/性能基线复测**：重构后按同一环境、单次命令与缓存状态复测 clean/incremental/no-op 与 target 体积，比较时说明方差与缓存；不以性能退步换重构收益。
 - **端到端基准**：见 §5；#498 已交付本地确定性夹具（任务成功率、失败恢复、取消/资源回收、虚拟延迟、token 成本），CPU/内存未测，尚未接入 `npm test`/CI 执行；真实设备/供应商证据仍需额外前提。
 - **安全证据**：按威胁模型 C/G checklist 销账；先测试与文档、再行为变更；真实 AppContainer/Chrome/真实模型验证单独列出前提与授权。
@@ -99,11 +103,11 @@
 | 4 | #490 `docs/phase2-threat-model` | 信任边界/威胁模型与 ADR-0001；明确未接线与未验证项 | 1cdec06（注明漂移） | 无 | 实跑清单/未跑清单分列；独立复核 PASS（5f9d0c8）；CI SUCCESS/CLEAN | 删除新增文件 | 已完成：已合入（`0e0c42c`）；历史复核/CI 记录保留 |
 | 5 | #491 `docs/phase2-module-boundaries` | 五大巨石与相关文件边界审计及候选 | 1cdec06（父 e64a8c7） | 无 | 静态扫描+占用快照；独立复核 PASS（6ca5228）；1cef580 非阻断措辞，CI SUCCESS/CLEAN | 删除新增文件 | 已完成：已合入（`0c9a6ee`）；历史复核/CI 记录保留 |
 | 6 | 条件执行（已完成） | preroll geometry 纯计算提取（候选 B，由 #549 落地） | — | 无（保留全部 pub 路径/计时语义） | `8f98a3a`：`host/preroll.rs` + 新 `host/preroll/geometry.rs`，2 文件 +778/-450；其余边界用例按需另开 PR | revert 单提交 | 已完成：已合入（`8f98a3a`） |
-| 7 | 条件执行 | testing/perf 纯移动到 `host/testing/perf.rs` | 届时最新 main | 无（路径/行为不变） | 等 #248 合入；perf_host/perf_host_path/bench_host/scoped_desktop/host_loop | revert 单提交 | 仍阻塞 #248（未见于当前主线；`docs/ci/README.md` 列为 Linux 前置） |
-| 8 | 条件执行 | host/mod DevicePump 提取 | 届时最新 main | 无（线程/锁/Drop 顺序不变） | 等 #397/#201/#196 合入；pump_order_stress/host_loop/host_bridge/change_watch | revert 单提交 | 仍待占用清空（#397/#201/#196 未见于当前主线提交记录；动工前重抓） |
+| 7 | 条件执行 | testing/perf 纯移动到 `host/testing/perf.rs` | 届时最新 main | 无（路径/行为不变） | 等 #248 合入；perf_host/perf_host_path/bench_host/scoped_desktop/host_loop | revert 单提交 | 仍阻塞 #248（OPEN；Linux 脚本期望值过期，等 owner 刷新；未合入；`docs/ci/README.md` 列为 Linux 前置） |
+| 8 | 条件执行 | host/mod DevicePump 提取 | 届时最新 main | 无（线程/锁/Drop 顺序不变） | 等 #397/#201/#196 合入；pump_order_stress/host_loop/host_bridge/change_watch | revert 单提交 | 仍待占用清空（#397/#201/#196 仍 OPEN、未合入；动工前重抓） |
 | 9 | 需决策后 | 脱敏/来源分类接线或声明修正 | 届时最新 main | 是（若接线，安全行为变化） | 独立安全复核 + 敏感 canary/拒绝/取消回归 | 设计回滚路径后单 PR | 仍等 D-01（未决） |
 
-首批之后已合入的后续项（不在上表范围内）：#484 late `FrameMissing` 报告去重、#498 本地确定性 E2E 夹具、#500 并行思维研究文档、#502 合成多轮 RSI 示例、#511/#542 parser 边界、#515 治理规则、#519/#529/#525/#536/#548/#551 恢复测试族与静态门禁收敛、#544 视频测试共享 harness（净 -777 行）、#545 分层 CI 工具与棘轮、#476/#557/#534 warnings 清理、#549 preroll 几何提取、#559 运动评分夹具、#561 audio CLI harness、#566 review_attempts 示例，均见 §1.1；其中 #545 的 workflows 仍为未启用草稿。
+首批之后已合入的后续项（不在上表范围内）：#484 late `FrameMissing` 报告去重、#498 本地确定性 E2E 夹具、#500 并行思维研究文档、#502 合成多轮 RSI 示例、#511/#542 parser 边界、#515 治理规则、#519/#529/#525/#536/#548/#551 恢复测试族与静态门禁收敛、#544 视频测试共享 harness（净 -777 行）、#545 分层 CI 工具与棘轮、#476/#557/#534 warnings 清理、#549 preroll 几何提取、#559 运动评分夹具、#561 audio CLI harness、#566 review_attempts 示例，均见 §1.1；本轮新增 #565/#567/#569/#571/#573/#577/#579/#580/#583 已合入，#578 x64 CI 草案 OPEN/CONFLICTING 未合入、complexity gate 在途未合入，#584 已 CLOSED 被 #580 覆盖；其中 #545 的 workflows 仍为未启用草稿。
 
 清单之外不无限寻找边缘 Bug：优先清空上表结构性风险与阻塞项，再评估下一批边界。
 
@@ -161,7 +165,7 @@
 | D-04 | 真实 AppContainer/Chrome/Windows x64 验收的资源与标准；哪些真实环境验证进入定期流程？ | 受控环境人工/定期验收，常规 CI 只跑离线/合成层 | 不放松 Untrusted 拒绝/不降级；只记录未验证项 |
 | D-05 | Responses/Chat Completions/Messages 等传输适配的优先级与真实供应商边界 | 先共享契约测试，再按优先级实现离线适配；真实调用另行授权 | 不新增付费/真实网络测试；只做设计和测试接口 |
 
-截至当前 `origin/main`（`6ffb8e8`，2026-12-31），D-01–D-05 均仍未决；本次同步未发现这些方向的行为变更记录，也未解决任何安全/产品决策。
+截至当前 `origin/main`（`de5b527`，2026-12-31），D-01–D-05 均仍未决；#555/#563/#568/#570/#576 等在途文档草案未形成决策，本次同步未发现这些方向的行为变更记录，也未解决任何安全/产品决策。
 
 > 以上决策已同步到协作 Issue [#493](https://github.com/s772Au/HyperReactor/issues/493) 申请明确方向；它们不阻塞路线图中的纯提取、测试隔离、基线/证据文档与本地确定性基准建设。任何影响授权、拒绝、脱敏、持久化或外部协议的行为变化必须等明确方向并做独立复核。
 
@@ -176,11 +180,11 @@
 ## 9. 本轮下一步检查清单
 
 1. 三份分析文档与首批 #479/#486 已合入（见 §1.1），不再等待其复核或 CI；历史复核/验证记录保留。
-2. 重抓占用并评估下一批：preroll geometry 已由 #549 合入（`8f98a3a`），不再重复提取；#248 合入后评估 testing/perf 纯移动；#397/#201/#196 清空后评估 DevicePump。本轮同步核对 #548/#549/#502 均已合入（`1c3b4c9`/`8f98a3a`/`4a67035`，其中 #502 含 `ROADMAP.md` 更新）；本文件不修改 `ROADMAP.md`。
+2. 重抓占用并评估下一批：preroll geometry 已由 #549 合入（`8f98a3a`），不再重复提取；#248 仍 OPEN、未合入（Linux 脚本期望值过期，等 owner 刷新），合入后评估 testing/perf 纯移动；#397/#201/#196 仍 OPEN、未合入，清空后评估 DevicePump。上一轮同步已核对 #548/#549/#502 均已合入（`1c3b4c9`/`8f98a3a`/`4a67035`，其中 #502 含 `ROADMAP.md` 更新）；本文件不修改 `ROADMAP.md`。本轮在途：#578 x64 CI 草案 OPEN/CONFLICTING、#584 已 CLOSED 被 #580 覆盖、#552/#555/#563/#568/#570/#576 等仍 OPEN、complexity gate 尚未合入。
 3. 与 Astra 同步 Issue #481：Debian x86-64 clean/incremental 构建与测试数据仍待提供，填入基线待提供表（不改写为已提供）。
 4. 以 #498 本地确定性夹具为起点（不调用付费接口）：接入执行、扩展 CPU/内存与真实设备/供应商层均需单独 PR、授权与隔离；不把契约夹具当真实 E2E 证据。
 5. 为 D-01/D-02/D-03/D-04/D-05 收集调用方/兼容证据并在协作 Issue 中申请明确方向；当前均未决，未决期间只做可逆工作。
-6. 质量门禁：维护者确认门禁/开销/ruleset 后，由具备 `workflow` 权限者应用 `scripts/ci/workflows` 草稿，并先用真实 PR 观察一绿一红再改 required checks；#248 合入前不启用 Linux job。在此之前只称本地工具/草稿，不称阻塞 CI 已启用。
+6. 质量门禁：维护者确认门禁/开销/ruleset 后，由具备 `workflow` 权限者应用 `scripts/ci/workflows` 草稿（含 #578 的 x64 矩阵草案，其仍 OPEN/CONFLICTING、未合入），并先用真实 PR 观察一绿一红再改 required checks；#248 仍 OPEN、未合入，合入前不启用 Linux job。Clippy 棘轮基线已刷新为 705/243（Rust 1.99.0，可实跑 PASS），但 workflows 仍未启用、token 无 `workflow` scope；complexity gate 在途尚未合入，不得写成已启用门禁。在此之前只称本地工具/草稿，不称阻塞 CI 已启用。
 
 ---
 
