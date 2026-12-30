@@ -229,13 +229,19 @@ fn has_keyword(haystack: &str, keyword: &str) -> bool {
 }
 
 fn href_has_download_extension(href: &str) -> bool {
-    let path = href.split(['?', '#']).next().unwrap_or_default().to_ascii_lowercase();
-    DOWNLOAD_EXTENSIONS.iter().any(|ext| path.ends_with(ext))
+    let path = href.split(['?', '#']).next().unwrap_or_default().as_bytes();
+    DOWNLOAD_EXTENSIONS.iter().any(|ext| {
+        path.len() >= ext.len() && path[path.len() - ext.len()..].eq_ignore_ascii_case(ext.as_bytes())
+    })
 }
 
 /// True when activating `element` makes the browser fetch a file to disk.
 pub fn triggers_download(element: &Element) -> bool {
     element.download
+        || element
+            .href
+            .as_deref()
+            .is_some_and(href_has_download_extension)
         || KEYWORDS
             .iter()
             .find(|(category, _)| *category == RiskCategory::Download)
@@ -243,10 +249,6 @@ pub fn triggers_download(element: &Element) -> bool {
                 let text = element.searchable();
                 words.iter().any(|word| has_keyword(&text, word))
             })
-        || element
-            .href
-            .as_deref()
-            .is_some_and(href_has_download_extension)
 }
 
 /// The irreversible risk `element` carries, if any.
@@ -276,20 +278,22 @@ pub fn element_risk(element: &Element) -> Option<Risk> {
 }
 
 fn key_risk(key: &KeySpec, target: Option<&Element>) -> Risk {
-    let name = key.key.to_ascii_lowercase();
+    let name = key.key.as_str();
+    let is_del = name.eq_ignore_ascii_case("delete") || name.eq_ignore_ascii_case("del");
+    let is_wq = name.eq_ignore_ascii_case("w") || name.eq_ignore_ascii_case("q");
     let command = key.ctrl || key.meta;
-    let shortcut = (command && matches!(name.as_str(), "w" | "q"))
-        || (key.alt && name == "f4")
-        || (command && key.shift && matches!(name.as_str(), "delete" | "del" | "w" | "q"))
-        || (key.shift && matches!(name.as_str(), "delete" | "del"))
+    let shortcut = (command && is_wq)
+        || (key.alt && name.eq_ignore_ascii_case("f4"))
+        || (command && key.shift && (is_del || is_wq))
+        || (key.shift && is_del)
         // Focus moves to the address bar, where typing leaves the page.
-        || ((key.ctrl || key.alt) && name == "d")
-        || (key.ctrl && name == "l")
-        || name == "f6";
+        || ((key.ctrl || key.alt) && name.eq_ignore_ascii_case("d"))
+        || (key.ctrl && name.eq_ignore_ascii_case("l"))
+        || name.eq_ignore_ascii_case("f6");
     if shortcut {
         return Risk::irreversible(RiskCategory::Shortcut);
     }
-    if matches!(name.as_str(), "enter" | "numpadenter")
+    if (name.eq_ignore_ascii_case("enter") || name.eq_ignore_ascii_case("numpadenter"))
         && target.is_some_and(|element| element.in_form)
     {
         return Risk::irreversible(RiskCategory::FormSubmit);
