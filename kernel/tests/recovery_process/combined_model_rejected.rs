@@ -79,26 +79,6 @@ fn model_rejected_worker() {
     std::process::exit(74);
 }
 
-fn fresh_transport() -> Arc<ScriptedTransport> {
-    Arc::new(ScriptedTransport::new(vec![vec![
-        Step::Event(TransportEvent::FunctionArgsDone {
-            call_id: "fresh-click".into(),
-            name: "click".into(),
-            arguments: r#"{"x":31,"y":41}"#.into(),
-        }),
-        Step::Event(TransportEvent::Completed { usage: None }),
-    ]]))
-}
-
-fn assert_receipt_attribution(rec: &hyperreactor_kernel::checkpoint::DeviceRecord, raw: &serde_json::Value) {
-    assert_eq!(json!(rec.id), raw["id"], "action_id unchanged by recovery");
-    assert_eq!(rec.ticket, raw["ticket"].as_u64());
-    assert_eq!(json!(rec.trigger), raw["trigger"], "trigger attribution preserved");
-    assert_eq!(rec.effect_id, 1);
-    assert_eq!(json!(rec.invocation), raw["invocation"], "invocation stays None");
-    assert_eq!(json!(rec.round), raw["round"], "round preserved");
-}
-
 #[test]
 fn combined_winner_applied_and_late_model_rejected_click_hardkill_recovers_rejected_without_replay() {
     let dir = temp_dir("model-rejected");
@@ -130,7 +110,7 @@ fn combined_winner_applied_and_late_model_rejected_click_hardkill_recovers_rejec
     assert!(pending["device_effects"].as_array().expect("durable device_effects").is_empty(), "rejected click left no pending device_effect descriptor: {}", pending["device_effects"]);
     assert!(pending["step_write_ahead"].is_null(), "normal checkpoint has no step write-ahead marker");
 
-    let transport = fresh_transport();
+    let transport = fresh_transport(FreshTransport::ClickOnly);
     let device = Arc::new(RecordingDevice::default());
     let mut host = open_point(&dir, "combined-model-rejected", registry(), Some(transport.clone()), device.clone());
     let t1 = host.harness().resolve("T1").expect("stable restored Trigger label");
@@ -159,8 +139,8 @@ fn combined_winner_applied_and_late_model_rejected_click_hardkill_recovers_rejec
     let late_rec = records.iter().find(|r| r.round == Some(1)).expect("late record round1").clone();
     assert_eq!(winner_rec.outcome, DeviceOutcome::Applied);
     assert_eq!(late_rec.outcome, DeviceOutcome::Rejected, "late Rejected receipt stays Rejected on reopen");
-    assert_receipt_attribution(&winner_rec, &raw_winner);
-    assert_receipt_attribution(&late_rec, &raw_late);
+    assert_receipt_attribution(&winner_rec, &raw_winner, EffectIdCheck::FixedOne, InvocationCheck::RawStaysNone, RoundCheck::Raw);
+    assert_receipt_attribution(&late_rec, &raw_late, EffectIdCheck::FixedOne, InvocationCheck::RawStaysNone, RoundCheck::Raw);
     assert_eq!(winner_rec.trigger, hc_t1);
     assert_eq!(late_rec.trigger, hc_t1);
     let old_session = winner_rec.id.session;

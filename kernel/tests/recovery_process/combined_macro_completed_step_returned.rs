@@ -120,32 +120,6 @@ fn macro_completed_step_returned_worker() {
     std::process::exit(74);
 }
 
-fn fresh_transport() -> Arc<ScriptedTransport> {
-    Arc::new(ScriptedTransport::new(vec![
-        vec![
-            Step::Event(TransportEvent::FunctionArgsDone {
-                call_id: "fresh-click".into(),
-                name: "click".into(),
-                arguments: r#"{"x":31,"y":41}"#.into(),
-            }),
-            Step::Event(TransportEvent::Completed { usage: None }),
-        ],
-        vec![
-            Step::Event(TransportEvent::FunctionArgsDone {
-                call_id: "fresh-macro".into(),
-                name: "macro".into(),
-                arguments: r#"{"id":"press_then_wait","args":[]}"#.into(),
-            }),
-            Step::Event(TransportEvent::Completed { usage: None }),
-        ],
-        vec![
-            Step::Event(TransportEvent::TextDelta("fresh-macro-step".into())),
-            Step::Event(TransportEvent::Completed { usage: None }),
-        ],
-        vec![Step::Event(TransportEvent::Completed { usage: None })],
-    ]))
-}
-
 fn assert_raw_receipts(raw: &serde_json::Value) -> (serde_json::Value, serde_json::Value) {
     let raw_records = raw["payload"]["pending"]["device_records"].as_array().expect("durable device_records").clone();
     assert_eq!(raw_records.len(), 2, "two durable receipts before recovery: {raw_records:?}");
@@ -187,7 +161,7 @@ fn combined_winner_committed_and_late_macro_completed_step_returned_hardkill_rec
     let raw: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(dir.join("state.json")).expect("read durable state")).unwrap();
     let (raw_winner, raw_macro) = assert_raw_receipts(&raw);
 
-    let transport = fresh_transport();
+    let transport = fresh_transport(FreshTransport::ClickThenMacroPressThenWait);
     let device = Arc::new(RecordingDevice::default());
     let mut host = open_point(&dir, "combined-macro-completed-step-returned", registry(), Some(transport.clone()), device.clone());
     let t1 = host.harness().resolve("T1").expect("stable restored winner Trigger label");
