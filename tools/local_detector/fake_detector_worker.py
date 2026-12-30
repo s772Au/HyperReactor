@@ -21,6 +21,12 @@ Test-only hooks are off by default:
   --lifecycle-log PATH             append JSONL ready/detect events (one ready per child).
   --dump-env PATH                  write the sorted environment key names, then exit path continues.
   --oversize-bytes N               emit one unterminated over-limit stdout line, then sleep.
+  --ready-delay-ms N               sleep before announcing ready (startup timeout/cancel tests).
+  --hold-result-ms N               sleep after computing a valid ok result and before emitting it,
+                                   without rechecking expiry (deterministic delivery-time expiry).
+  --stderr-bytes N                 write N bytes of single-line stderr filler plus a tail marker
+                                   before ready (Rust bridge drain/bound tests).
+  --shutdown-marker PATH           atomically write pid/event when a shutdown message is read.
   --bad-ready KIND                 tamper ready: protocol, engine, engine_version, torch, cuda,
                                    device, device_name, budget, network, missing-vram, wrong-sha,
                                    weights-bytes, classes-count, max-objects, min-confidence,
@@ -32,7 +38,8 @@ Test-only hooks are off by default:
        extra_top_level, bad_confidence, nan_confidence, inf_confidence, negative_confidence,
        bbox_reversed, bbox_out_of_bounds, bbox_zero_area, bbox_wrong_length,
        unknown_label, placeholder_label, label_id_mismatch, case_label, object_extra_field,
-       too_many_objects, crash.
+       too_many_objects, confidence_tie, confidence_increasing, completed_after_expiry,
+       expired_with_objects, crash.
 """
 from __future__ import annotations
 
@@ -252,6 +259,26 @@ def tamper_result(response: dict, kind: str | None, args: argparse.Namespace) ->
     elif kind == "too_many_objects":
         count = max(int(args.max_objects), 1) + 1
         response["objects"] = [copy.deepcopy(objects[0]) for _ in range(count)]
+    elif kind == "confidence_tie":
+        if len(objects) < 2:
+            raise SystemExit("confidence_tie needs at least two objects; use default thresholds")
+        low = min(float(objects[0]["confidence"]), float(objects[1]["confidence"]))
+        objects[0]["confidence"] = low
+        objects[1]["confidence"] = low
+    elif kind == "confidence_increasing":
+        if len(objects) < 2:
+            raise SystemExit("confidence_increasing needs at least two objects; use default thresholds")
+        objects[0]["confidence"], objects[1]["confidence"] = objects[1]["confidence"], objects[0]["confidence"]
+    elif kind == "completed_after_expiry":
+        response["completed_at_ms"] = int(response.get("expires_at_ms", 0))
+    elif kind == "expired_with_objects":
+        response = {
+            "type": "result", "status": "expired",
+            "request_id": response["request_id"], "generation": response["generation"],
+            "expires_at_ms": response["expires_at_ms"], "reason": "expired_after_inference",
+            "observed_at_ms": max(now_ms(), int(response["expires_at_ms"])),
+            "objects": response["objects"],
+        }
     else:
         raise SystemExit("unknown --anomaly kind: " + kind)
     return response
@@ -279,6 +306,10 @@ def main() -> int:
     parser.add_argument("--start-marker", default=None)
     parser.add_argument("--dump-env", default=None)
     parser.add_argument("--oversize-bytes", type=int, default=0)
+    parser.add_argument("--ready-delay-ms", type=int, default=0)
+    parser.add_argument("--hold-result-ms", type=int, default=0)
+    parser.add_argument("--stderr-bytes", type=int, default=0)
+    parser.add_argument("--shutdown-marker", default=None)
     parser.add_argument("--anomaly", default=None)
     parser.add_argument("--anomaly-after", type=int, default=0)
     parser.add_argument("--bad-ready", default=None)
@@ -288,11 +319,18 @@ def main() -> int:
     # when the regular result happened to contain no object.
     args.override_width = 0
     args.override_height = 0
-    if args.vram_budget_mib < 1 or args.max_frame_bytes < 1 or args.max_objects < 1 or args.delay_ms < 0:
+    if (args.vram_budget_mib < 1 or args.max_frame_bytes < 1 or args.max_objects < 1
+            or args.delay_ms < 0 or args.ready_delay_ms < 0 or args.hold_result_ms < 0 or args.stderr_bytes < 0):
         emit({"type": "startup_error", "protocol": proto.PROTOCOL, "code": "bad_args",
               "message": "fake arguments must be positive (delay may be zero)", "details": {},
               "cpu_fallback": False, "retry_local": False})
         return 1
+    if args.stderr_bytes > 0:
+        # One deliberately huge line plus a marker: the Rust bridge must drain
+        # stderr without blocking the child while retaining only a bounded tail.
+        sys.stderr.write("stderr-flood-marker " + "y" * args.stderr_bytes + "\n")
+        sys.stderr.write("stderr-flood-tail\n")
+        sys.stderr.flush()
     if args.dump_env:
         with open(args.dump_env, "w", encoding="utf-8") as handle:
             json.dump(sorted(os.environ.keys()), handle)
@@ -304,6 +342,8 @@ def main() -> int:
         return int(args.startup_exit_code)
     ready = default_ready(args)
     tamper_ready(ready, args.bad_ready, args)
+    if args.ready_delay_ms > 0:
+        time.sleep(args.ready_delay_ms / 1000.0)
     append_lifecycle(args.lifecycle_log, "ready", engine_version=ready.get("engine_version"))
     emit(ready)
     if args.mode == "no-read":
@@ -329,6 +369,8 @@ def main() -> int:
             continue
         request_type = request.get("type")
         if request_type == "shutdown":
+            if args.shutdown_marker:
+                write_json_file(args.shutdown_marker, {"event": "shutdown", "pid": os.getpid()})
             break
         if request_type != "detect":
             emit({"type": "error", "protocol": proto.PROTOCOL, "code": "invalid_request", "message": "request type must be 'detect' or 'shutdown'"})
@@ -398,6 +440,11 @@ def main() -> int:
             continue
         if tampered.get("__crash__"):
             return 7
+        if args.hold_result_ms > 0 and tampered.get("status") == "ok":
+            # Testing hook only: completed_at_ms was captured before this sleep
+            # and is deliberately not rechecked, so the bridge observes a valid
+            # response arriving after its expires_at_ms.
+            time.sleep(args.hold_result_ms / 1000.0)
         emit(tampered)
     return 0
 

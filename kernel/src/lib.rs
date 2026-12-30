@@ -18,6 +18,7 @@ pub mod history;
 pub mod host;
 pub mod inference;
 pub mod input;
+pub mod local_detector;
 pub mod macros;
 pub mod media;
 pub mod native;

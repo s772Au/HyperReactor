@@ -1,6 +1,6 @@
-# 本地目标检测（第一阶段）：CUDA-only SSDLite320 Python JSONL worker
+# 本地目标检测：CUDA-only SSDLite320 Python worker（第一阶段）+ 独立 Rust 薄桥（第二阶段）
 
-**Status: additive phase-1 prototype. Python worker + deterministic fake + tests + optional real-GPU evidence + manifest/NOTICE. 未接 Host / Trigger / ProgramCtx / Rust 桥，未修改任何 OCR 代码或其它已有文件；未 push、未开 PR。**
+**Status: additive two-stage prototype on branch `dsh/local-detector-prototype`. 第一阶段（`c6d58eb1`）交付 Python worker + deterministic fake + tests + optional real-GPU evidence + manifest/NOTICE；第二阶段在本分支追加独立 Rust 薄桥 [local_detector.rs](../kernel/src/local_detector.rs) 与确定性/可选 GPU 测试（§9）。仍未接 Host / Trigger / ProgramCtx，未写 `detector.result` 信号，未做权限/场景 generation/上层取消集成；未修改任何 OCR 代码或其它生产默认；未 push、未开 PR。**
 
 本文件与 [tools/local_detector](../tools/local_detector/) 是独立实现，不是对 OCR worker/protocol 的改名复制：引擎是 torchvision SSDLite320，请求类型是 `detect`，结果是 `objects`（`label/label_id/confidence/bbox`），协议常量在 [detector_protocol.py](../tools/local_detector/detector_protocol.py) 并由真/假 worker 共用。目标受益者是希望在本机从变化帧获得有限、结构化“本地目标观察”而不把原始截图送到云端的用户；当前阶段只证明分析管线，不证明产品语义或真实 UI 精度。
 
@@ -19,12 +19,16 @@
 | [test_detector_core.py](../tools/local_detector/test_detector_core.py) | 确定性 stdlib 单元测试：协议校验、富余行边界、归一化/过滤、mock 时钟 expiry、manifest/证据审计。 |
 | [test_fake_detector_worker.py](../tools/local_detector/test_fake_detector_worker.py) | 确定性黑盒子进程测试：fake ready/多请求/恶意输入/过期/拒绝/echo poison/上限/隐私/生命周期。 |
 | [test_real_detector_gpu.py](../tools/local_detector/test_real_detector_gpu.py) | 默认 skip 的可选真实 GPU 测试 + Pillow 场景重建测试。 |
+| [local_detector.rs](../kernel/src/local_detector.rs) | 第二阶段独立 Rust 薄桥：单 worker 单在途 typed 传输、env 白名单、ready/response/object 校验、deadline/cancel kill+reap、脱敏 `signal_payload()`。 |
+| [local_detector_bridge.rs](../kernel/tests/local_detector_bridge.rs) | Rust 确定性黑盒（真 Python `fake_detector_worker.py`）：21 测；无 GPU/网络/权重。 |
+| [local_detector_env.rs](../kernel/tests/local_detector_env.rs) | 独立单测 target 的真实子进程环境 canary（`--dump-env`）。 |
+| [local_detector_gpu.rs](../kernel/tests/local_detector_gpu.rs) | 默认 `#[ignore]` 的真实 GPU 桥 smoke：1 spawn + 2 detect，仅外部 env 提供 pinned weights 时运行；不提交图/权重。 |
 | [evidence/gpu-selftest-2026-12-30.json](../tools/local_detector/evidence/gpu-selftest-2026-12-30.json) | `--self-test --runs 6` 的脱敏实测 JSON（进程内协议处理路径）。 |
 | [evidence/gpu-protocol-smoke-2026-12-30.json](../tools/local_detector/evidence/gpu-protocol-smoke-2026-12-30.json) | 真实子进程 JSONL 协议 + 8 个拒绝探针的脱敏实测 JSON。 |
 
-### 明确不做（本阶段）
+### 第一阶段明确不做（部分已由第二阶段补上）
 
-不做截图/编码采集、不做 Host 信号/授权、不写 `detector.result` 信号、不做 Rust 桥/取消 kill/reap/超时、不做 env 白名单（当前测试 harness 继承环境；未来桥接层必须按 `LOCAL-OCR.md` 的 allowlist 策略收窄）、不做 TTL 调度/常驻池/并发/批处理、不做第二模型（FRCNN 留作记录在案的备选）、不做 ONNX/CV2/Ultralytics/YOLO/AGPL、不做云端回退、不做 CPU 推理分支、不做框到点击坐标/DPI/窗口映射。唯一写入仓库的是新增的 `tools/local_detector/**` 与 `docs/LOCAL-DETECTOR.md`。
+第一阶段当时不做截图/编码采集、不做 Host 信号/授权、不写 `detector.result` 信号、不做 Rust 桥/取消 kill/reap/超时、不做 env 白名单、不做 TTL 调度/常驻池/并发/批处理、不做第二模型（FRCNN 留作记录在案的备选）、不做 ONNX/CV2/Ultralytics/YOLO/AGPL、不做云端回退、不做 CPU 推理分支、不做框到点击坐标/DPI/窗口映射。**第二阶段（§9）补上了独立 Rust 薄桥、env 白名单、有界 startup/request deadline、取消与 kill/reap、response/object poison 和脱敏 `signal_payload()` 形状；仍未接 Host/Trigger/ProgramCtx、未写信号、未做权限/场景 generation/上层取消集成、未做采集/TTL 池/并发/批处理/第二模型/云端回退/CPU 分支。** 第一阶段唯一写入仓库的是 `tools/local_detector/**` 与 `docs/LOCAL-DETECTOR.md`；第二阶段只追加 `kernel/src/local_detector.rs`、`kernel/tests/local_detector_*.rs`、`kernel/src/lib.rs` 一行 `pub mod local_detector;`、fake 的默认关闭测试钩子以及本文档。
 
 ## 2. 模型、许可与离线装载
 
@@ -132,8 +136,8 @@
 ```
 
 - 顶层 `request_id/generation/expires_at_ms` 必须原样回显；`completed_at_ms` 在推断和 endpoint 后墙钟取值，成功时必须 `completed_at_ms < expires_at_ms`。
-- `objects`：按 `confidence` 严格降序（同分按原始候选索引稳定打破），最多 `max_objects` 条；低阈值被过滤；`confidence >= min_confidence` 才保留（阈值是闭区间，0.0 也合法）。`confidence` 有限且 [0,1]，输出四舍五入 4 位小数；`bbox` 是 **`xyxy = [x1,y1,x2,y2]`**，原点在左上，单位是请求原图像素（不是 320×320 内部坐标），满足 `0 <= x1 < x2 <= width` 且 `0 <= y1 < y2 <= height`，四舍五入 2 位小数；允许 ±0.001 px 的浮点过冲夹到边界，真正越界/反序/零面积/四舍五入后坍缩一律拒绝。`label_id` 是上面 91 槽原始槽号；`label` 是该槽名。对象只含这四个键。
-- **过滤与拒绝的区别**：原始模型 300 条候选中，槽 0（`__background__`）与 10 个 `N/A` 占位槽直接丢弃（不输出、不报错）；有效类但低分被阈值丢弃；最终最多 `max_objects` 条。任何非占位候选若 `label_id` 越界/非整数、`confidence` NaN/Inf/越界、`bbox` 非有限/反序/零面积/越界，整个请求 typed refused `invalid_engine_output`（无 `objects`）。未知标签名不会从 worker 发出；未来 Rust 桥仍须对 `__background__`/`N/A`/大小写绕路等 poison 再校验。
+- `objects`：按 `confidence` **非递增**（并列/同分允许；同分按原始候选索引稳定打破，**不是**要求严格降序），最多 `max_objects` 条；低阈值被过滤；`confidence >= min_confidence` 才保留（阈值是闭区间，0.0 也合法）。`confidence` 有限且 [0,1]，输出四舍五入 4 位小数；`bbox` 是 **`xyxy = [x1,y1,x2,y2]`**，原点在左上，单位是请求原图像素（不是 320×320 内部坐标），满足 `0 <= x1 < x2 <= width` 且 `0 <= y1 < y2 <= height`，四舍五入 2 位小数；允许 ±0.001 px 的浮点过冲夹到边界，真正越界/反序/零面积/四舍五入后坍缩一律拒绝。`label_id` 是上面 91 槽原始槽号；`label` 是该槽名。对象只含这四个键。
+- **过滤与拒绝的区别**：原始模型 300 条候选中，槽 0（`__background__`）与 10 个 `N/A` 占位槽直接丢弃（不输出、不报错）；有效类但低分被阈值丢弃；最终最多 `max_objects` 条。任何非占位候选若 `label_id` 越界/非整数、`confidence` NaN/Inf/越界、`bbox` 非有限/反序/零面积/越界，整个请求 typed refused `invalid_engine_output`（无 `objects`）。未知标签名不会从 worker 发出；第二阶段 Rust 桥 [local_detector.rs](../kernel/src/local_detector.rs) 已对 `__background__`/`N/A`/大小写绕路、label↔label_id 不一致等 poison 再校验（§9）。
 - 成功结果还有数值 `latency_ms` 与 `memory`（budget/peak_allocated/allocated/reserved/free，单位 MiB，会先对 allocator 做预算检查）。它们只是 worker 诊断；未来 `detector.result` 信号应只取结构化对象、尺寸、generation/expiry。无像素、无 base64、无路径、无请求原文。
 - 实际默认阈值 0.30 下 SSDLite 的 300 条原始候选只余少量对象（本机合成图为 2 条）；全部 JSON `allow_nan=False` 写出。
 
@@ -159,7 +163,7 @@
 {"type":"error","protocol":1,"code":"invalid_request","message":"request_id must be 1..64 characters from [A-Za-z0-9_.:-]"}
 ```
 
-顶层错误 code 为 `invalid_json`、`invalid_request`、`line_too_large`。无 `request_id`/`objects`/`completed_at_ms`，进程继续读下一行。`shutdown` 优雅退出 0，后续行不再处理；EOF 也退出 0。同一进程可顺序服务任意多个 `detect`（单在途；协议不提供并发/取消；取消、timeout、kill、reap 属于下一步 Rust 传输层）。意外异常在服务和启动边界被捕获并转成 typed JSON，不打印 traceback；stdout 坏/断开时仅静默非零退出。
+顶层错误 code 为 `invalid_json`、`invalid_request`、`line_too_large`。无 `request_id`/`objects`/`completed_at_ms`，进程继续读下一行。`shutdown` 优雅退出 0，后续行不再处理；EOF 也退出 0。同一进程可顺序服务任意多个 `detect`（单在途；协议本身不提供并发/取消；取消、deadline、kill、reap 由第二阶段 Rust 桥在父进程实现，见 §9）。意外异常在服务和启动边界被捕获并转成 typed JSON，不打印 traceback；stdout 坏/断开时仅静默非零退出。
 
 ## 4. 确定性测试替身（fake）与默认测试
 
@@ -170,9 +174,10 @@ fake 只导入 stdlib 与共享 `detector_protocol`；不导入 torch/Pillow，�
 测试钩子（默认关闭；详细列表见 fake 文件头）：
 
 - `--mode ok|refuse|hang|no-read`、`--delay-ms`、`--refuse-code`、`--expire-after-inference`（确定性返回 after-inference expired，`observed_at_ms=max(now,expires)`，无 objects）、`--startup-refuse-code/--startup-exit-code`。
-- `--anomaly KIND` + `--anomaly-after N`：篡改结果，供未来 Rust 响应校验用。含 `invalid_json`、`unknown_status`、`wrong_request_id/generation/expires`、`wrong_dimensions`、`missing_objects/width/echo`、`wrong_type`、`extra_top_level`、`bad_confidence/negative_confidence/nan_confidence/inf_confidence`、`bbox_reversed/out_of_bounds/zero_area/wrong_length`、`unknown_label/placeholder_label/label_id_mismatch/case_label/object_extra_field`、`too_many_objects`、`crash`。
+- `--anomaly KIND` + `--anomaly-after N`：篡改结果，供 Rust 响应校验用。含 `invalid_json`、`unknown_status`、`wrong_request_id/generation/expires`、`wrong_dimensions`、`missing_objects/width/echo`、`wrong_type`、`extra_top_level`、`bad_confidence/negative_confidence/nan_confidence/inf_confidence`、`bbox_reversed/out_of_bounds/zero_area/wrong_length`、`unknown_label/placeholder_label/label_id_mismatch/case_label/object_extra_field`、`too_many_objects`、`crash`，以及第二阶段为 Rust 桥新增的 `confidence_tie`（前两条并列，必须接受）、`confidence_increasing`（前两条交换成递增，必须 poison）、`completed_after_expiry`（ok 但 `completed_at_ms == expires_at_ms`，必须 poison）、`expired_with_objects`（expired 却带 objects，必须 poison）。
 - `--bad-ready KIND`：篡改 ready（protocol、engine、engine_version、torch、cuda、device、device_name、budget、network、missing-vram、wrong-sha、weights-bytes、classes-count、max-objects、min-confidence、max-frame-bytes、missing-field、cpu-fallback）。
-- `--start-marker PATH`（在延迟/挂起前原子写 pid/request/generation/expiry）、`--lifecycle-log PATH`（append-only ready/detect 事件）、`--dump-env PATH`（写环境变量名排序列表）、`--oversize-bytes N`（写一个未终止超长行后 sleep）——后两项及 `--mode no-read`/`--oversize-bytes` 的钩子本身未在默认套件中单独实跑，留给下一步传输层测试。
+- `--start-marker PATH`（在延迟/挂起前原子写 pid/request/generation/expiry）、`--lifecycle-log PATH`（append-only ready/detect 事件）、`--dump-env PATH`（写环境变量名排序列表）、`--oversize-bytes N`（写一个未终止超长行后 sleep）。
+- 第二阶段新增（全部默认关闭、不改变默认行为）：`--ready-delay-ms N`（发出 ready 前 sleep；测启动 timeout/cancel）、`--hold-result-ms N`（算出合法 ok 结果后先 sleep 再发出且不重新检查 expiry；确定性制造 delivery-time expiry）、`--stderr-bytes N`（ready 前向 stderr 写一行 N 字节填充加尾标记；测排空与有界 tail）、`--shutdown-marker PATH`（读到 `shutdown` 时原子写 `{event:"shutdown",pid}`；测 Drop 发 shutdown）。`--dump-env`、`--mode no-read`、`--oversize-bytes` 及这些新钩子已由 §9 的 Rust 桥测试真实子进程覆盖；Python 默认 71 测仍不单独调用它们。
 
 ### 4.1 确定性命令与实测结果
 
@@ -182,7 +187,7 @@ fake 只导入 stdlib 与共享 `detector_protocol`；不导入 torch/Pillow，�
 python -m unittest discover -s tools/local_detector -p "test_*.py" -v
 ```
 
-实测：**`Ran 71 tests in 8.043s` / `OK (skipped=6)`，exit 0**。执行通过 65 个 = 纯 stdlib 64 个（core 42 + fake 22）+ Pillow 场景重建 1 个；跳过 6 个真实 GPU 测试（显式 skip 原因给出所需环境变量）。不需要权重、GPU、torch 或网络即可跑绿；Pillow 是该场景重建测试的可选依赖，没有 Pillow 时该 1 项也 skip 并标明。
+实测（第二阶段给 fake 加默认关闭钩子后重跑）：**`Ran 71 tests in 7.275s` / `OK (skipped=6)`，exit 0**；第一阶段原测为 `Ran 71 tests in 8.043s`，仍是同 71 个测试。执行通过 65 个 = 纯 stdlib 64 个（core 42 + fake 22）+ Pillow 场景重建 1 个；跳过 6 个真实 GPU 测试（显式 skip 原因给出所需环境变量）。不需要权重、GPU、torch 或网络即可跑绿；Pillow 是该场景重建测试的可选依赖，没有 Pillow 时该 1 项也 skip 并标明。
 
 覆盖清单：
 
@@ -233,7 +238,7 @@ python tools/local_detector/collect_gpu_evidence.py --weights "<external-cache>/
 
 脱敏证据 [gpu-protocol-smoke-2026-12-30.json](../tools/local_detector/evidence/gpu-protocol-smoke-2026-12-30.json)（15,938 B，SHA-256 `3eb6c9bce9e684ea25b795c2a8680e58289afaeab9d38b0b9e63a7cac544c6a8`；generated `2026-12-30T11:58:55Z`），exit 0；本次收集器外层墙钟 34.9 s（含 8 个拒绝探针的独立子进程）。它真正通过 stdin/stdout 管道 JSONL 调用真 worker：
 
-- ready + 过期 + 6 请求 + shutdown 全在**同一个 child 子进程**内顺序完成；collector 观测 `spawn_wall_ms=5966.16`（Popen→ready），ready `load_ms=248.09`、`warmup.ms=469.548`、budget 512、allocated 13.34 / reserved 80.0 / peak 42.76 MiB、free before 7106.0 / after 7008.0 / total 8187.5。
+- ready + 过期 + 6 请求 + shutdown 全在**同一个 child 子进程**内顺序完成；collector 观测 `spawn_wall_ms=5966.16`（即 Popen→ready 约 6.0 s 的单次观察；早期文稿曾写 5.1 s，已按 collector 证据更正），ready `load_ms=248.09`、`warmup.ms=469.548`、budget 512、allocated 13.34 / reserved 80.0 / peak 42.76 MiB、free before 7106.0 / after 7008.0 / total 8187.5。
 - 先发 `gpu-evidence-expired`（`expires=now-1000`）：`status:"expired"`、`reason:"expired_before_inference"`、echo 全等、无 `objects`/`completed_at_ms`，child 仍存活；随后 6 次 `gpu-evidence-0..5` 全 `ok`、echo 全匹配、`object_counts=[2,2,2,2,2,2]`、labels `["clock","cell phone"]`，`shutdown` exit 0。
 - 每请求外层 `wall_ms`（base64+JSON 编码、管道、worker、父端解码）`[71.060,76.860,91.900,85.000,80.560,105.070]`（p50 80.56 / max 105.07）；worker 自报 `latency_ms` `[50.804,50.762,66.559,57.517,55.179,79.901]`（p50 55.179 / max 79.901）。每轮 memory peak_allocated 32.09、reserved 80.0 MiB（budget 512）。注意 collector 的 `wall_ms` 包括父端发送整帧 base64（1.23 MB RGBA → ~1.64 MB base64）和 JSON，故高于 self-test 的进程内 `wall_ms`。
 - 合成图对象每轮相同：`clock 0.5463` bbox `[88.87,125.36,247.09,286.96]`（篮球被误当钟）；`cell phone 0.356` bbox `[272.88,120.02,383.29,346.92]`（记录到与程序化手机图标参考矩形 `[278,118,383,339]` 的 IoU 均为 0.9101）。**这仅说明管线/框映射在该合成图上工作，且该图已暴露误分类；不是真实 UI 精度，不能把框直接当点击目标。** 默认 0.30 下 300 条原始候选过滤后剩 2 条；没有把低分/占位/多余对象发出。
@@ -260,20 +265,20 @@ python tools/local_detector/collect_gpu_evidence.py --weights "<external-cache>/
 ## 6. 隐私、可信边界与不能声称的东西
 
 - 原始 RGBA 只在调用进程内存与本地 stdin 管道中；真实 worker 不写文件、不打开 socket、不调用下载器、不输出像素/base64/请求原文/路径/traceback。错误文本经边界/路径清洗。fake 的无 raw 测试覆盖 stdout、stderr、start marker、lifecycle log；真 GPU 证据也做了上述脱敏扫描。
-- **模型不是沙箱**：worker 与用户同权限，继承调用环境（除非未来 Rust 父进程收窄）；同用户可读文件、已安装 site-packages 和传入的 `--weights` 都是可信配置。只运行审阅过的 worker，不能当作运行不可信代码的隔离层。未来桥接层应按 `#256` / `LOCAL-OCR.md` 的 env allowlist（`SYSTEMROOT/PATH/TEMP/TORCH_HOME/CUDA_*` 等；不含 `PYTHONPATH/PYTHONSTARTUP`/API key canary）启动子进程，并实现总 deadline、取消、kill/reap；当前 harness 未做 env scrub，也未测取消/超时。
+- **模型不是沙箱**：worker 与用户同权限；同用户可读文件、已安装 site-packages 和传入的 `--weights` 都是可信配置。只运行审阅过的 worker，不能当作运行不可信代码的隔离层。第一阶段 harness 继承环境；**第二阶段 Rust 桥**在 `Command::env_clear()` 后只回填最小 runtime/CUDA/torch 白名单并固定 `PYTHONIOENCODING=utf-8`/`PYTHONUTF8=1`（见 §9.2），并以总 deadline、取消轮询、kill/reap 收窄传输边界；这只减少意外继承，不是 OS 沙箱或文件/网络隔离。
 - worker 的 `generation`/`expires_at_ms` 只是回显 token 与本地过期门；**不是授权或新鲜度权威**。未来 Host/ProgramCtx 需独立检查帧证据 age、scene generation、live permission、取消与 SIGNAL 消费方自身的 generation/expiry；未做跨进程/跨 round 绑定或单调消费者护栏。
 - 不自动云端回退；没有云请求/付费 API。worker 本地失败只返回 typed 拒绝，不发送图像或框给任何远端。
 - **非 UI 精度**：COCO 80 类对网页控件、小图标、中文、图表、遮挡/暗色 UI 的召回未知；本合成卡通图已把篮球误分成 `clock`、没有可靠识别苹果；`cell phone` 只是在该程序化图上的管线 smoke。不能以“没检出”证明不存在对象，也不能把 bbox 当屏幕坐标/DPI 映射或据此执行破坏性/高权限动作；第一版只是本地观察，不是 OCR 替代品或通用 UI 理解。
 
 ## 7. 已知限制与未测边界
 
-- **未接产品**：没有 `local_detector.rs`/Rust transport、没有 `detector.result`/`detector.failed` 信号、没有真实 Host/ProgramCtx/Trigger/RecordingDevice 测试；未改 `lib.rs` 或任何 OCR、ROADMAP、文档。衔接下一步应在 `#256` transport 决策后抽取共享传输并做薄 Rust 桥（单测对象 schema poison、env canary、deadline/cancel kill/reap、真实 Host 场景），不在本阶段复制 OCR 的 1,000+ 行桥接代码。
-- **未做取消/超时/重启**：worker 单在途且只按 stdin 顺序服务；无内部请求超时、无取消令牌、无 kill/reap、无 worker 池/空闲 TTL/预热复用/并发/批处理/自动重试。当前若每次 Program round 冷 spawn，需注意 Python/torch 导入数秒级冷启动会占掉短 TTL；实测 collector 一次 spawn→ready 5.1 s，开发期首次冷跑外层墙钟波动到 ~47 s，热请求仅几十 ms；不是 SLA。
-- **真实 GPU 覆盖范围**：仅一台 RTX 4060 Laptop 8GB、Windows 11、上述精确 torch/torchvision 构建、一个 worker、一个顺序调用者；只跑了 6 次短序列 + 自测，未证明长稳/显存不漂移/热节流/多 worker/并发/其它 GPU，也未测 OCR/ASR 共驻。
-- **真实 GPU 未直接触发**：`expired_after_inference`（只通过 mock 时钟单元测试丢弃 objects 与 fake `--expire-after-inference` 钩子验证；真实计时不稳定，不硬造）；`invalid_engine_output` 的实际 GPU 触发（纯归一化单测覆盖所有 poison；fake 钩子覆盖响应侧）；`vram_budget_exceeded` post-check exit 5 的真实触发（4/8/16 MiB 实测走 `cuda_oom` exit 6；未对 budget 边界系统扫描）；state_dict 校验通过后文件内容损坏（SHA 不符会先被拒绝，未构造同 SHA 的坏 state_dict）；推理中 OOM（collector 只有启动/搬设备 OOM）；非默认 `--min-confidence`/`--max-objects` 的真 GPU 组合（mock/fake 与归一化单测覆盖）；取消/超时（未实现）。
+- **未接产品（第二阶段后）**：已有独立 Rust 薄桥 [local_detector.rs](../kernel/src/local_detector.rs) 与确定性/可选 GPU 测试（§9），但没有 `detector.result`/`detector.failed` 信号发布、没有 Host/ProgramCtx/Trigger/RecordingDevice 接线、没有权限/场景 generation/上层取消集成；未改 OCR、ROADMAP 或生产默认。下一步才是把 `signal_payload()` 形状交给未来 Host operator，并在 commit 时独立重查权限与新鲜度。
+- **取消/超时/重启边界**：worker 自身仍只按 stdin 顺序服务，无内部请求超时/取消令牌；第二阶段桥在父进程实现 startup/request deadline、取消轮询、阻塞写/挂起读的 kill+reap，并在任何 Err 后 poison（无自动重试/重启）。没有 worker 池/空闲 TTL/并发/批处理/预热复用。冷启动参考：第一阶段 collector 一次 `spawn_wall_ms=5966.16`（约 6.0 s）；第二阶段 debug 桥 GPU smoke 两次单机观察：冷些的一次 `spawn_wall_ms=12674.843`（12.7 s），随后的热重跑 `5654.689`（5.65 s），均含 Python/torch 导入、装载与 warmup；开发期首次冷跑曾到 ~47 s；热请求仅几十 ms。默认 `startup_ms=60_000` 覆盖本次 12.7 s，但不是 SLA；冷启动更慢时应显式调大 `startup_ms`。
+- **真实 GPU 覆盖范围**：仅一台 RTX 4060 Laptop 8GB、Windows 11、上述精确 torch/torchvision 构建、一个 worker、一个顺序调用者；第一阶段只跑了 6 次短序列 + 自测；第二阶段桥 smoke 只跑 1 spawn + 2 detect（§9.7），未证明长稳/显存不漂移/热节流/多 worker/并发/其它 GPU，也未测 OCR/ASR 共驻。
+- **真实 GPU 未直接触发**：`expired_after_inference`（只通过 mock 时钟单元测试丢弃 objects 与 fake `--expire-after-inference` 钩子验证；真实计时不稳定，不硬造）；`invalid_engine_output` 的实际 GPU 触发（纯归一化单测覆盖所有 poison；fake 钩子覆盖响应侧）；`vram_budget_exceeded` post-check exit 5 的真实触发（4/8/16 MiB 实测走 `cuda_oom` exit 6；未对 budget 边界系统扫描）；state_dict 校验通过后文件内容损坏（SHA 不符会先被拒绝，未构造同 SHA 的坏 state_dict）；推理中 OOM（collector 只有启动/搬设备 OOM）；非默认 `--min-confidence`/`--max-objects` 的真 GPU 组合（mock/fake 与归一化单测覆盖）；取消/超时（第一阶段未实现；第二阶段用 fake 钩子/桥单测覆盖，真实 GPU smoke 只走成功两连请求，见 §9.7）。
 - **只支持范围**：仅 SSDLite320 MobileNetV3-Large COCO_V1；不选 FasterRCNN/ONNX/OpenCV DNN/其它模型；只接受 `rgba8` 紧致帧（alpha 丢弃），不接受 RGB/编码图/截图文件；默认 `max_frame_bytes` 24 MiB 意味着即使尺寸 ≤4096，超大帧（如 4096×4096 RGBA=64 MiB）需显式调大上限到 ≤67,108,864，且大帧未做真 GPU 性能测试。
 - **平台/依赖**：只在 Windows x86_64 实测；Linux/macOS 未测。场景重建的精确哈希只在 Pillow 12.2.0 固定；其它 Pillow 版本测试只验证确定性与尺寸。fake 是纯 stdlib，但真实 worker 依赖环境里的 Python 3.14.4 + torch/torchvision/Pillow/NVIDIA CUDA；没有新增硬依赖。
-- **fake 钩子未全测**：`--dump-env`、`--mode no-read`、`--oversize-bytes` 为下一步桥接测试保留，本轮未单独实跑；其余启动/echo/对象 poison/bad-ready/hang/生命周期钩子均有黑盒测试。
+- **fake 钩子覆盖**：第一阶段默认套件不单独调用 `--dump-env`/`--mode no-read`/`--oversize-bytes` 及第二阶段新增钩子；§9 的 Rust 桥测试已真实子进程覆盖 `--dump-env`（env canary target）、`--mode no-read`（stalled write timeout/cancel 与 Drop 有界）、`--oversize-bytes`（stdout 超长）、`--ready-delay-ms`、`--hold-result-ms`、`--stderr-bytes`、`--shutdown-marker` 及新增 anomaly。fake 默认行为未变（Python 71 测重跑 OK）。
 - **离线不是 OS 隔离**：权重路径/哈希检查与阻断 loader 的测试证明实现未触网；未做防火墙/断网系统级证明；torch/torchvision 其它间接网络行为未审计。
 - **时钟**：expiry 用墙钟 epoch ms，系统时钟回跳会延长窗口；Host 的证据 deadline 才是最终权威（未来接入时）。
 
@@ -300,8 +305,199 @@ python tools/local_detector/collect_gpu_evidence.py --weights "<external-cache>/
 
 # 5) 可选只看/另存程序化 fixture（只写外部目录；不要提交 PNG/RGBA）
 python tools/local_detector/make_fixture.py --out "<external-scratch>/detector-fixture"
+
+# 6) 第二阶段 Rust 桥确定性测试（无需 GPU/权重/网络；真实 Python fake 子进程）
+cargo test --offline --locked --manifest-path kernel/Cargo.toml --all-features --test local_detector_bridge
+cargo test --offline --locked --manifest-path kernel/Cargo.toml --all-features --test local_detector_env
+cargo test --offline --locked --manifest-path kernel/Cargo.toml --all-features --lib local_detector
+
+# 7) 第二阶段可选真实 GPU 桥 smoke（默认 #[ignore]；先设上面 HR_LOCAL_DETECTOR_WEIGHTS；输出放外部 scratch）
+$env:HR_LOCAL_DETECTOR_RUN_GPU_TESTS = "1"
+$env:HR_LOCAL_DETECTOR_WEIGHTS = "<external-cache>/torch/hub/checkpoints/ssdlite320_mobilenet_v3_large_coco-a79551df.pth"
+$env:HR_LOCAL_DETECTOR_BRIDGE_EVIDENCE_OUT = "<external-scratch>/detector-rust-bridge-gpu.json"
+cargo test --offline --locked --manifest-path kernel/Cargo.toml --all-features --test local_detector_gpu -- --ignored --test-threads=1 --nocapture
 ```
 
-本次实测：默认 `Ran 71 tests in 8.043s, OK (skipped=6)`；opt-in GPU `Ran 71 tests in 56.753s, OK`；自测 6/6、协议 6/6、8 拒绝探针全 typed。以上数字均为单次本机观察，不是 SLA/吞吐/精度/共驻证明。
+本次实测：第一阶段默认 `Ran 71 tests in 8.043s, OK (skipped=6)`（第二阶段加 fake 钩子后重跑 `Ran 71 tests in 7.275s, OK (skipped=6)`，仍是同 71 测）；第一阶段 opt-in GPU `Ran 71 tests in 56.753s, OK`；自测 6/6、协议 6/6、8 拒绝探针全 typed。第二阶段默认 `local_detector_bridge` **21 passed**（3.36s）；`local_detector_env` **1 passed**（0.12s）；`--lib local_detector` **5 passed**（0.00s，383 filtered out）；可选 `local_detector_gpu` **1 passed**（14.00s，详见 §9.7）。以上均为单次本机观察，不是 SLA/吞吐/精度/共驻证明。
 
-**下一步**：等 lead/#256 确定共享传输方案后，才新增薄 Rust `local_detector` 桥（复用共享 JSONL transport、env 白名单、严格 response/对象 schema 校验、deadline/取消 kill/reap、真实 Host/ProgramCtx 场景）及 `detector.result` 信号；本轮刻意不复制 OCR 桥，也不把 Python-only CLI 冒充最终原型。回滚：本分支是纯新增，`git revert` 该提交即移除 `tools/local_detector/**` 与 `docs/LOCAL-DETECTOR.md`，不影响已有文件/PR/worktree。
+**下一步（第二阶段后）**：独立 Rust 薄桥已在本地分支完成（§9），但刻意未接 Host/Trigger/ProgramCtx、未写 `detector.result` 信号、未做权限/场景 generation/上层取消；下一步是在真实 Host operator 场景接入 `DetectorWorker`，在 commit 时独立重查 live permission、帧证据 age、scene generation 与消费者自身 generation/expiry，并把 `signal_payload()` 作为唯一候选信号形状。回滚：第二阶段是独立新增模块 + `lib.rs` 一行 + fake 默认关闭钩子 + 文档，可单独 revert 第二阶段 commit 而不影响第一阶段或其它 worktree。
+
+## 9. 第二阶段：独立 Rust 薄桥（kernel/src/local_detector.rs）
+
+**Status: additive independent module. 不接 Host / Trigger / ProgramCtx，不写信号、不改生产默认、不改 OCR；仅在 kernel/src/lib.rs 增加一行 pub mod local_detector;，并给 fake 加默认关闭的测试钩子。** 模块只依赖 std + serde/serde_json（base64 编码器在模块内自实现，不启用额外 feature）。未复制 OCR 的 1,000+ 行桥接代码；只沿用本地 Python JSONL worker 的传输/生命周期模式并按探测器协议收紧。
+
+### 9.1 公开 API 与默认值
+
+~~~rust
+pub fn wall_clock_ms() -> u64;                      // epoch ms，半开 expiry: now >= expires 即过期
+
+pub struct DetectorConfig {
+    pub python: OsString,            // 默认 env HR_LOCAL_DETECTOR_PYTHON，否则 "python"
+    pub worker_script: PathBuf,      // DetectorConfig::new(worker_script, weights) 显式必填
+    pub weights: PathBuf,            // 显式必填；桥不读取/不下载/不猜测权重
+    pub device_index: u32,           // 默认 0，传给 --device-index 并核对 ready 的 cuda:n
+    pub vram_budget_mib: u64,        // 默认 512
+    pub min_confidence: f64,         // 默认 0.30
+    pub max_objects: usize,          // 默认 32（合法 1..=256）
+    pub max_frame_bytes: usize,      // 默认 24 MiB（合法 1..=67,108,864）
+    pub max_response_bytes: usize,   // 默认 1 MiB（响应行上限）
+    pub startup_ms: u64,             // 默认 60_000
+    pub request_ms: u64,             // 默认 30_000
+    pub extra_args: Vec<String>,     // 追加在标准参数后；测试替身用，真 worker 拒绝未知 flag
+}
+// builders: with_device_index / with_vram_budget_mib / with_min_confidence /
+// with_max_objects / with_max_frame_bytes / with_max_response_bytes /
+// with_timeouts_ms(startup_ms, request_ms) / with_extra_args / python_program
+
+pub struct DetectorFrame<'a> { pub width: u32, pub height: u32, pub rgba: &'a [u8] }
+pub struct DetectorRequest<'a> {
+    pub request_id: &'a str, pub generation: u64, pub expires_at_ms: u64,
+    pub frame: DetectorFrame<'a>,
+}
+pub struct DetectedObject { pub label: String, pub label_id: u32, pub confidence: f64, pub bbox: [f64; 4] }
+pub struct DetectorMemory { pub budget_mib: u64, pub peak_allocated_mib: f64, pub allocated_mib: f64,
+                            pub reserved_mib: f64, pub free_mib: f64 }
+
+pub enum DetectorOutcome {
+    Detected { request_id: String, generation: u64, expires_at_ms: u64,
+               width: u32, height: u32, objects: Vec<DetectedObject>,
+               completed_at_ms: u64, latency_ms: f64, memory: DetectorMemory },
+    Expired  { request_id: String, generation: u64, expires_at_ms: u64,
+               reason: String, observed_at_ms: Option<u64> },
+}
+impl DetectorOutcome {
+    pub fn objects(&self) -> Option<&[DetectedObject]>;
+    pub fn signal_payload(&self) -> Option<serde_json::Value>; // 仅 Detected 返回脱敏形状，见 §9.5
+}
+
+pub enum DetectorError {
+    InvalidRequest(String),                               // 本地请求/配置校验失败，未派发、不 poison
+    Cancelled,                                           // 预派发/写/读阶段观察到 cancel；已 kill+poison
+    Timeout { phase: &'static str, timeout_ms: u64 },    // phase: "startup" | "request_write" | "detect"
+    WorkerExited { code: Option<i32>, stderr_tail: String }, // EOF/崩溃/已 poison
+    InvalidWorkerResponse(String),                       // ready/echo/schema/数值/对象/超限 line 校验失败
+    StartupRefused { code: String, message: String, details: Value, exit_code: Option<i32> },
+    Refused { code: String, message: String },           // status:"refused"；桥仍 kill+poison
+    SpawnFailed(String),
+}
+impl DetectorError {
+    pub fn code(&self) -> &str;           // Refused/StartupRefused 返回引擎 code；其余见下
+    pub fn message(&self) -> String;
+    pub fn details(&self) -> Option<&Value>; // StartupRefused 的 details 对象
+    pub fn is_resource_refusal(&self) -> bool; // CUDA/VRAM 策略拒绝，不含自动 CPU 回退
+}
+~~~
+
+- 构造/启动：
+  - DetectorWorker::spawn(config: DetectorConfig, cancel: Option<&dyn Fn() -> bool>) -> Result<DetectorWorker, DetectorError>
+  - DetectorWorker::detect(&mut self, request: &DetectorRequest<'_>, cancel: Option<&dyn Fn() -> bool>) -> Result<DetectorOutcome, DetectorError>
+  - 诊断/配置：DetectorWorker::ready() -> &Value，DetectorWorker::config() -> &DetectorConfig。
+- 错误 code()：Refused/StartupRefused 返回原始引擎 code（如 cuda_oom、vram_insufficient、model_checksum_mismatch、invalid_engine_output）；其它返回 invalid_request / cancelled / worker_timeout / worker_exited / invalid_worker_response / spawn_failed。message() 有界；StartupRefused 的 message 最多保留 512 字符，Refused message 同样截到 512 字符。
+- 配置在 spawn 前本地校验（任一失败为 InvalidRequest，不启动子进程）：vram_budget_mib>0；min_confidence 有限且 [0,1]；max_objects 1..=256；max_frame_bytes 1..=67,108,864；max_response_bytes>0；startup_ms/request_ms>0；weights 非空。桥不检查 worker_script/weights 的实际存在/权限（由 worker 自己给 typed startup_error；fake 忽略 --weights）。
+- 传给 worker 的标准参数：python worker_script --weights weights --vram-budget-mib N --min-confidence X --max-objects N --max-frame-bytes N --device-index N，随后追加 extra_args。--min-confidence 用 Rust f64 的十进制往返表示；ready 回显必须与配置的 f64 完全相等。
+
+### 9.2 环境白名单、启动与 ready 校验
+
+**env 白名单（local_detector.rs 的 ALLOWED_ENV）**：spawn 前先 Command::env_clear()，只从父进程复制下列名字（ASCII 大小写不敏感；另允许 CUDA_PATH_V* 前缀），最后固定设置 PYTHONIOENCODING=utf-8、PYTHONUTF8=1（覆盖任何父值）：
+
+- runtime：SYSTEMROOT、WINDIR、PATH、PATHEXT、TEMP、TMP、USERPROFILE、HOMEDRIVE、HOMEPATH、HOME、APPDATA、LOCALAPPDATA、PROGRAMDATA、COMSPEC、OS、NUMBER_OF_PROCESSORS、PROCESSOR_ARCHITECTURE、LD_LIBRARY_PATH、DYLD_LIBRARY_PATH、LANG、LC_ALL、LC_CTYPE、TZ、XDG_CACHE_HOME。
+- GPU/CUDA/torch：CUDA_VISIBLE_DEVICES、CUDA_HOME、CUDA_PATH、CUDA_MODULE_LOADING、CUDA_CACHE_PATH、CUDA_CACHE_DISABLE、CUDA_DEVICE_ORDER、CUDA_LAUNCH_BLOCKING、CUDNN_HOME、CUDNN_PATH、NVIDIA_VISIBLE_DEVICES、NVIDIA_DRIVER_CAPABILITIES、TORCH_HOME、TORCH_EXTENSIONS_DIR、TORCH_CUDA_ARCH_LIST、PYTORCH_CUDA_ALLOC_CONF、PYTORCH_NO_CUDA_MEMORY_CACHING、HF_HUB_OFFLINE、TRANSFORMERS_OFFLINE。
+- 绝不继承：PYTHONPATH、PYTHONSTARTUP、PYTHONHOME、PYTHONUSERBASE、CARGO_*、RUSTUP_*、DEEPSEEK_API_KEY、OPENAI_API_KEY、HF_TOKEN、HTTP(S)_PROXY 等任何未列名变量。HR_LOCAL_DETECTOR_PYTHON 只用于父进程定位 python，不会进入 child env。白名单只减少意外继承，不是沙箱（§9.8）。
+
+**启动/ready（在 startup_ms deadline 内；cancel 每 ≤20 ms 轮询）**：
+
+- 边界 reader 读一行（受 max_response_bytes 约束）→ 严格 UTF-8 → serde_json → 必须 JSON object；type=="ready" 才继续校验，type=="startup_error" 走 typed 拒绝，其它 type/坏 JSON/非 UTF-8/超长 line 均为 InvalidWorkerResponse。
+- ready 必含 24 个字段（type、protocol、engine、engine_version、engine_dist_version、torch、cuda、python、device、device_name、model_filename、model_sha256、weights_bytes、model_license、vram、load_ms、warmup、classes_count、min_confidence、max_objects、max_dim、max_frame_bytes、network、cpu_fallback）。缺失任一 → InvalidWorkerResponse。
+- 校验项：
+  - protocol == 1；engine == ssdlite320_mobilenet_v3_large_coco_v1。
+  - engine_version、engine_dist_version 非空 ≤128 字符；python 非空 ≤64。
+  - torch、cuda 必须是非空、以 ASCII 数字开头、≤64 字符且只含 [A-Za-z0-9.+_-] 的数字版本串（真实 2.14.0.dev…+cu126 / 12.6 与 fake "0" 都合法；"not-a-version"、null、空串拒绝）。
+  - device 必须匹配 cuda 或 cuda:<digits>（cudafake:0、cuda:、cuda:abc、cpu 拒绝）；带显式索引时数字必须等于 config.device_index。device_name 非空 ≤256。
+  - model_filename 精确等于 pinned 文件名；model_sha256 必须为 64 位小写十六进制且等于固定 a795…65d2（不是仅格式检查）；weights_bytes == 14,069,355；model_license == BSD-3-Clause。
+  - classes_count == 80；max_dim == 4096；min_confidence == 配置值（有限）；max_objects == 配置值；max_frame_bytes == 配置值。
+  - network == local_weights_only_downloads_disabled；cpu_fallback 必须是布尔 false。
+  - load_ms 有限且 >=0。
+  - vram.budget_mib == 配置 budget；vram 的 allocated_mib、reserved_mib、peak_allocated_mib、free_mib、total_mib、free_mib_before_load 均须有限且 >=0；peak_allocated_mib 与 reserved_mib 必须 <= budget + 0.05 MiB。
+  - warmup.runs 为 >=1 整数，warmup.width == 320，warmup.height == 320，warmup.ms 有限且 >=0。
+  - ready 内的未知额外字段被忽略（向前兼容）；失败消息指出字段/原因。
+- startup_error：type=="startup_error"、protocol==1、code 为 1..=96 个 [A-Za-z0-9_.:-]、message 为字符串（保留截断至 512 字符）、details 为 object、cpu_fallback 与 retry_local 均为布尔 false；通过后轮询最多 500 ms 取子进程退出码，返回 Err(DetectorError::StartupRefused{code,message,details,exit_code})，spawn 随后的 abort 仍会 kill（若尚未退出）并 reap。格式不合法的 startup_error → InvalidWorkerResponse。
+- 启动期间 EOF/崩溃 → WorkerExited{code,stderr_tail}；超时 → Timeout{phase:"startup",timeout_ms:startup_ms}；cancel → Cancelled。**以上所有启动失败路径都 kill+wait（reap）子进程**；spawn 永不返回半活对象。
+- 测试覆盖：fake 的 18 种 --bad-ready 全部被拒（protocol/engine/engine_version/torch/cuda/device/device_name/budget/network/missing-vram/wrong-sha/weights-bytes/classes-count/max-objects/min-confidence/max-frame-bytes/missing-field/cpu-fallback），另验证 device_index 与 cuda:0 不一致被拒；fake startup refusal 的 cuda_unavailable/exit2、vram_insufficient/exit3、model_checksum_mismatch/exit4、custom/exit7 均保留 code/message/details/exit_code；--ready-delay-ms 验证 startup timeout(250ms)、startup cancel、预置 cancel；一个静默 sys.exit(9) 的子脚本验证缺失 ready 为 WorkerExited{code:Some(9)}。
+
+### 9.3 detect：请求校验、过期门、有界传输与 poison
+
+- 单在途：detect 需要 &mut self，同一 DetectorWorker 上严格顺序；成功 Detected 或正常 Expired 保持同一个 child，可继续请求（测试用 lifecycle log 的同一 PID/仅一次 ready 证明连续两请求同 child）。
+- 若 alive==false（任何先前的 Err/cancel/timeout/protocol 失败已 poison）：立即 Err(WorkerExited{code:None, stderr_tail:"worker is not running"})，不写 stdin、不重启、不自动重试。
+- 本地请求校验（顺序在 cancel/expiry/编码之前；失败为 InvalidRequest，不派发、不 poison，worker 之后仍可用）：request_id 1..=64 ASCII [A-Za-z0-9_.:-]；generation 0..=2^63-1；expires_at_ms 1..=2^63-1；width/height 1..=4096；rgba.len() == width*height*4；解码帧字节数 <= config.max_frame_bytes（64 位 checked 乘法）。测试覆盖空/空格/斜杠/问号/非 ASCII/65 字符 id、generation=u64::MAX、expires=0 或 u64::MAX、0 尺寸、4097 尺寸、RGBA 少/多 1 字节、小预算 1024 下 64×48 超预算；同样列表错误后同一 child 仍成功，且预算恰好 1024 的 16×16 帧被接受。
+- 预派发 cancel：abort（kill+wait、alive=false）→ Err(Cancelled)；测试确认 lifecycle 无 detect 事件、无新 ready、之后 detect 立即 WorkerExited。
+- **expiry 半开：now_ms() >= expires_at_ms 即过期。** 预派发 expiry 在 base64/JSON 编码与任何 stdin 写入之前返回 Ok(DetectorOutcome::Expired{request_id, generation, expires_at_ms 回显请求, reason:"expired_before_dispatch", observed_at_ms:Some(now)})，无 objects、无 signal_payload；**不 poison**，同一 child 随后 fresh 请求成功，lifecycle 仅记录 fresh 请求（过期请求从未编码/派发）。测试用 expires=捕获的 wall_clock_ms() 命中恰好/已到期边界。
+- 编码：type=detect、request_id、generation、expires_at_ms、image{format:"rgba8",width,height,data:标准带 padding base64}，只此 5 个顶层键/4 个 image 键；自实现 base64 经 RFC 向量单测（含 0..255 全字节）。未直接用可选 base64 crate（默认 feature 关闭也可编译本模块）。
+- 写：专用 writer thread + oneshot done channel，把整行（最大约 4/3×24 MiB ≈ 32 MiB 的 base64 + JSON）write_all+flush；主线程每 ≤20 ms 轮询 cancel 与共享 deadline（request_ms 覆盖写+读）。即使子进程从此不读 stdin、管道写满，写阶段也在 deadline/取消时返回 Timeout{phase:"request_write"} 或 Cancelled，不阻塞调用者（实测 1024×1024 帧 5.6 MB 行 + fake --mode no-read，request_ms=250 超时 / 150 ms 取消均 <2 s 回收）。
+- 读：专用 reader thread 用 BufReader::fill_buf 借阅字节，每行只在 max_response_bytes 内累积；无换行的超限行立即发 TooLong 事件并停止该线程，不继续增长缓冲；主线程收到即 InvalidWorkerResponse("… exceeds max_response_bytes N") 并 kill+poison，而不是等到 request 超时（测试 --oversize-bytes 5000 / cap 1024 在 <2 s 内拒绝）。容忍 CRLF、跳过空行；UTF-8 失败/JSON 失败 → InvalidWorkerResponse。EOF/崩溃 → WorkerExited{code,stderr_tail}。挂起响应在 request_ms 后 Timeout{phase:"detect"}，cancel 每 ≤20 ms 中断为 Cancelled（fake --mode hang 30 s sleep 下实测均 <2 s 回收并 poison）。
+- 任何在写/读尝试中的 Err（Cancelled、任一种 Timeout、WorkerExited、InvalidWorkerResponse、Refused、worker 顶层 error）→ abort()：drop writer sender、child.kill()、child.wait() reap、alive=false；之后该 handle 永远 WorkerExited，无自动重试/重启/替换 child。成功 Ok(Detected|Expired) 不 abort。
+- stderr：专用线程持续排空子进程 stderr（每次 4 KiB read；避免 noisy child 阻塞在全管道上），但只保留最后 20 个非空行、每行前 240 字符；其余丢弃，内存有界。仅在 WorkerExited.stderr_tail（以 " | " 连接）或 message 中用作诊断。测试 --stderr-bytes 200000：200 KB 单行洪泛 + 尾标记 + crash marker 下 spawn 仍成功、最终 stderr_tail 含截断 flood/tail/crash 标记且总长 ≤5000 字节、单行 y 数 ≤240；普通 crash 给出 code=Some(7) 与 fake-stderr-marker。
+- Drop：未 poison 时先经 writer 发 {"type":"shutdown"}\n，最多等 500 ms 写完成；若写完，再最多轮询 500 ms 等子进程退出；仍活着则 kill+wait；poison 时直接丢弃 writer；最后 join writer/reader/stderr 线程。测试 --shutdown-marker 在 drop 后文件出现 {event:"shutdown",pid}；--mode no-read 的子进程 Drop 在 3 s 内返回（实际约 500 ms grace 后 kill）。
+
+### 9.4 响应校验、结果与错误（严格/宽松边界）
+
+- 响应行解析：UTF-8 → serde_json → JSON object；type 必须为 "result"（post-ready 的 startup_error、顶层 error 或其它 type → InvalidWorkerResponse；worker 顶层 error 的 code/message 截断进错误消息）。随后所有 status 都先核对回显 request_id（字符串）、generation（整数）、expires_at_ms（整数）与请求完全一致；不一致/缺失/类型错即 InvalidWorkerResponse 并 poison。status 只接受 ok、expired、refused；其它/缺失 → InvalidWorkerResponse。
+- ok 响应：
+  - 顶层必须**恰好**含 11 个字段：type、status、request_id、generation、expires_at_ms、completed_at_ms、width、height、objects、latency_ms、memory。缺失/多余（如 extra_top_level 的 pixels）→ InvalidWorkerResponse。
+  - width/height 为整数且必须等于请求尺寸；completed_at_ms 为无符号整数；latency_ms 为有限 f64 且 >=0。
+  - memory 必须是 object，必含 budget_mib、peak_allocated_mib、allocated_mib、reserved_mib、free_mib：budget_mib==配置 budget；其余 4 个有限且 >=0；peak_allocated_mib/reserved_mib <= budget+0.05 MiB，否则 poison。memory 内额外诊断字段忽略。
+  - objects 必须是数组且 len <= config.max_objects（fake too_many_objects 的 33 条超 32 即拒）。0 条合法（空结果仍是 ok）。
+  - 每个对象必须**恰好**含 label、label_id、confidence、bbox 四个键（object_extra_field 的 pixels 拒绝）。label 非空且 ≤64 字符，必须与内置 91 槽 COCO 表中该 label_id 的规范名**逐字节相等**（不接受大小写变体，未知 label 或 label↔label_id 不一致拒绝）。label_id 为整数 0..=90 且不在占位槽 [0,12,26,29,30,45,66,68,69,71,83]（__background__/N/A 一律占位拒绝；不是只查名字）。
+  - confidence 必须为 JSON 数字转成的有限 f64 且在闭区间 [0,1]；NaN/Infinity 字面量由严格 serde_json 解析直接拒绝（invalid_json 路径），坏 JSON 同样是 invalid_worker_response。confidence 序列必须**非递增**（逐项 <= 前一项；**并列允许**，不是严格降序）；confidence_increasing（交换前两条）拒绝，confidence_tie（前两条同为 0.74）接受并可作为成功结果继续用同一 child。桥不重复强制 confidence>=min_confidence（阈值过滤是 worker 责任；避免对 4 位小数舍入/非默认阈值的边界过度约束）。
+  - bbox 必须恰为 4 个 JSON 数字且全部有限；严格满足 0 <= x1 < x2 <= width 且 0 <= y1 < y2 <= height（xyxy、左上原点、原图像素）。不做 epsilon 容差、不夹取：反序/零面积/负值/越界/3 个或 5 个坐标一律 InvalidWorkerResponse。与 Python protocol 的渐近定义一致：worker 已把 raws 夹到边界并按 2 位小数舍入后严格自检；桥校验的是最终 wire 值。
+  - 若 completed_at_ms >= request.expires_at_ms：协议要求成功必须严格 before expiry，这是坏的 ok envelope → InvalidWorkerResponse 并 poison（fake completed_after_expiry 测试）。校验完对象后才检查交付时间：若桥的 wall_clock_ms() >= expires_at_ms（响应合法但到得太晚），返回 Ok(Expired{reason:"expired_on_delivery", observed_at_ms:Some(now), echo})，**丢弃全部 objects**、signal_payload 为 None，**不 poison**，同一 child 的下一 fresh 请求成功（fake --hold-result-ms 1500 / expires=now+1200 确定性测试；第二请求同 PID）。任何对象 schema/数值问题即使对象迟到也先 poison（fail closed）。
+- expired 响应：顶层必须恰好含 type、status、request_id、generation、expires_at_ms、reason、observed_at_ms；reason 只允许 expired_before_inference 或 expired_after_inference；observed_at_ms 为整数且 >= expires_at_ms（半开观察一致性）；若带 objects/completed_at_ms/width 等任何额外字段 → InvalidWorkerResponse 并 poison（fake expired_with_objects 测试）。合格时返回 Ok(DetectorOutcome::Expired{...})，无 objects、signal_payload None；**不 poison**，同一 child 可继续（fake --expire-after-inference 连续两个请求均 Expired，lifecycle 同 PID 两次 detect）。
+- refused 响应：顶层必须恰好含 type、status、request_id、generation、expires_at_ms、code、message、cpu_fallback、retry_local（9 键）；code 1..=96 个安全字符；message 为字符串（截到 512）；cpu_fallback 与 retry_local 必须是布尔 false（若报 true → InvalidWorkerResponse，不信任 CPU 回退声明）。合格时返回 Err(DetectorError::Refused{code,message})，engine code/message 保留；**桥对所有 Refused 都 kill+poison**（即使 invalid_engine_output 在 worker 内本可继续服务）——fail closed、无自动重试；之后 detect 立即 WorkerExited。测试 --mode refuse 的 cuda_oom / vram_budget_exceeded（is_resource_refusal=true）与 invalid_engine_output / worker_internal（false），code()/message() 保留引擎 code。
+- 结果校验测试覆盖的 fake anomaly（全部必须 invalid_worker_response 并 poison，随后 WorkerExited）：malformed envelope 13 种 = invalid_json、unknown_status、wrong_request_id、wrong_generation、wrong_expires、wrong_dimensions、missing_objects、missing_width、missing_echo、wrong_type、extra_top_level、completed_after_expiry、expired_with_objects；对象/数值 15 种 = bad_confidence、nan_confidence、inf_confidence、negative_confidence、bbox_reversed、bbox_out_of_bounds、bbox_zero_area、bbox_wrong_length、unknown_label、placeholder_label、label_id_mismatch、case_label、object_extra_field、too_many_objects、confidence_increasing。正向 tie 与连续两请求见 §9.6。
+- 边界说明：响应 JSON 的重复键未额外拒绝（serde_json 取后值；桥只使用经过上述逐字段校验的值；请求由桥生成，无重复键）；top-level 与 objects 严格 exact-key，memory/vram/warmup 内未知诊断字段容忍；ready 未知额外字段容忍。worker 的顶层 error 文本不直接作为成功的任何字段。
+
+### 9.5 signal_payload()：仅供未来 Host operator 的脱敏形状
+
+- 仅 DetectorOutcome::Detected 返回 Some(Value)，Expired（包括过期后丢弃 objects）返回 None。形状固定为：
+
+~~~json
+{"kind":"detector.result","operator":"local_detector.ssdlite320",
+ "generation":12,"expires_at_ms":1798631271077,"width":640,"height":480,
+ "objects":[{"label":"cell phone","confidence":0.91,"bbox":[16.0,7.0,35.0,32.0]}]}
+~~~
+
+- 顶层恰好 kind/operator/generation/expires_at_ms/width/height/objects；每个对象恰好 label/confidence/bbox（**不含 label_id**）。不包含 pixels/base64/weights/path/request_id/completed_at_ms/latency_ms/memory/worker 版本或任何内部 timing/diagnostics；测试断言精确键集以及序列化串不含 warm-1/warm-2（request_id）、label_id、latency、memory、completed_at_ms、base64、pixels、weights、仓库路径片段。signal_payload 只是候选形状，本阶段不发布信号、不接 Host operator、不判断权限或场景 generation。
+
+### 9.6 确定性测试、命令与实测计数
+
+- 命令（worktree 根目录）：
+  - cargo test --offline --locked --manifest-path kernel/Cargo.toml --all-features --test local_detector_bridge → **21 passed; 0 failed; finished in 3.36s**（最终重跑 3.24s）（cargo test 默认并行测试线程安全；该 target 无进程级 env 改写）。
+  - cargo test --offline --locked --manifest-path kernel/Cargo.toml --all-features --test local_detector_env → **1 passed; 0 failed; finished in 0.12s**（独立单测 target，唯一测试内临时改 env 并在 spawn 返回后立即恢复）。
+  - cargo test --offline --locked --manifest-path kernel/Cargo.toml --all-features --lib local_detector → **5 passed; 0 failed; 383 filtered out**（base64 向量、wall clock、COCO 表 91/80 形状、cuda 设备解析、env 过滤纯函数）。
+  - 组合 --test local_detector_bridge --test local_detector_env 重跑通过；cargo check --all-features --tests 对 local_detector 模块/targets 无 warning/error（仓库既有的 7 个 lib warning 与 2 个 hr-host warning 是原有代码，未改）。
+- local_detector_bridge.rs 的 21 个测试（全部真实 python fake_detector_worker.py 子进程，无 torch/GPU/权重/网络；dummy weights 指向 tracked 的 model-manifest.json，fake 只接受并忽略）：
+  1) ready 配置回显/默认覆盖与 config()；2) 18 种 bad-ready + device_index 不一致拒绝（并依赖 abort 的 kill+wait）；3) 4 种 typed startup refusal 的引擎 code/message/details/exit_code 与 resource 分类；4) startup timeout、startup cancel、预置 cancel、静默退出无 ready 的 WorkerExited；5) 连续两请求同 child + 对象/回显/内存字段校验 + signal_payload 脱敏形状（同 PID/仅一次 ready/两个 detect 事件）；6) 阈值 0.5、max_objects=2 的转发与截断；7) confidence_tie 接受且同一 child 继续可用；8) 预派发半开 expiry 不派发且同一 child 继续成功；9) worker expired（--expire-after-inference 两次）无 objects、不 poison、同 PID；10) --hold-result-ms 的 delivery-time expiry 丢 objects 且同 child 下次成功；11) malformed envelope 13 种 poison；12) 对象/数值 15 种 poison；13) 4 种 refused code 的 typed Refused+poison；14) 预派发 cancel 不派发并 poison；15) crash：WorkerExited code=7 + stderr marker；16) stderr 200 KB 洪泛被排空且 tail ≤5000 B/单行截断；17) stalled stdin write（timeout 250ms phase request_write、cancel 150ms）+ hanging response（timeout 250ms phase detect、cancel 150ms）均回收并 poison；18) --oversize-bytes 5000 / cap 1024 在读取中立刻拒并 poison；19) 本地非法请求集（16 类）全部 InvalidRequest 不派发且同一 child 后成功 + 预算恰好等于 cap 的帧被接受；20) 13 种非法配置 spawn 前 InvalidRequest；21) Drop shutdown marker + --mode no-read 下 Drop 有界（<3 s）。
+- local_detector_env.rs 单个测试在真实子进程上通过 --dump-env 证明：PATH/SYSTEMROOT/TEMP/TMP、允许的 TORCH_HOME、CUDA_VISIBLE_DEVICES、CUDA_PATH_V12_6、PYTHONIOENCODING、PYTHONUTF8 存在且各自唯一；HR_LOCAL_DETECTOR_TEST_SECRET_CANARY、DEEPSEEK_API_KEY、OPENAI_API_KEY、HF_TOKEN、HTTP_PROXY、PYTHONPATH、PYTHONSTARTUP、PYTHONHOME、PYTHONUSERBASE、CARGO_*、RUSTUP_HOME 均不存在。
+- Python 默认套件在给 fake 加默认关闭钩子后重跑：**Ran 71 tests in 7.275s / OK (skipped=6)**；默认行为与计数未变。所有 Rust 默认测试不需要 GPU、网络、真实权重或 Pillow。
+- 未在默认套件跑全仓库所有 integration targets；只跑上述 detector-focused targets + lib 模块单测 + Python detector suite（改动仅 lib.rs 一行模块声明，未触碰其它模块）。
+
+### 9.7 可选真实 GPU 桥 smoke（#[ignore]，外部 env）
+
+- 命令见 §8 #7：需同时设置 HR_LOCAL_DETECTOR_RUN_GPU_TESTS=1 与 HR_LOCAL_DETECTOR_WEIGHTS=<外部 cache 的 pinned .pth>；可选 HR_LOCAL_DETECTOR_BRIDGE_EVIDENCE_OUT=<外部 scratch JSON>。未设/文件不存在时测试显式失败并给说明；默认 cargo test 不运行（#[ignore]）。
+- 测试内容：用 Pillow 的 make_fixture.py 把程序化 640×480 卡通图渲染到系统临时目录，读取 synthetic_detector_scene.rgba8 到内存后立刻删除目录；不改仓库图/权重。通过 DetectorWorker::spawn 一次真实 CUDA worker（tools/local_detector/detector_worker.py，vram_budget 512，startup_ms=180_000，request_ms=60_000），ready 经 §9.2 全部校验，然后在同一 child 上顺序 detect 两次（generation 1/2，expires now+120s），每次断言 Detected、echo、尺寸、completed<expires、对象/框/非递增 confidence、至少命中 cell phone、signal_payload 脱敏。证据 JSON 只写到外部 scratch，未提交（Python 的 evidence 审计固定只允许既有两份文件，故不新增文件）；输出不含像素/base64/路径/权重/request_id。
+- 本次实测（2026-12-30，Windows 11，RTX 4060 Laptop GPU 8GB，Python 3.14.4，torch 2.14.0.dev20260613+cu126，torchvision runtime 0.29.0.dev20260613+cu126 / dist 0.27.0+cu126，CUDA 12.6，debug build）：**1 passed; 0 failed; finished in 14.00s**。单次观察，不是 SLA：
+  - spawn_wall_ms=12674.843（bridge spawn→ready，包含 Python/torch 导入、装载、warmup；比第一阶段 collector 的 5966.16 ms 慢，冷热/环境波动大），load_ms=658.03，warmup.ms=1474.316；ready：device cuda:0，engine 与 sha 匹配 pinned，budget 512，vram allocated 13.34 / reserved 80.0 / peak 42.76 / free 7008.0 / total 8187.5 MiB。
+  - run0：labels ["clock" 0.5463 bbox [88.87,125.36,247.09,286.96], "cell phone" 0.356 bbox [272.88,120.02,383.29,346.92]]；latency_ms=54.838；bridge wall_ms=128.505（含 base64 编码、管道、解析）；object_count=2；memory allocated 16.87 / peak 32.09 / reserved 80.0 / free 7008.0。
+  - run1：同一图同一结果（labels 同上，clock 0.5463、cell phone 0.356）；latency_ms=39.201；wall_ms=135.899；object_count=2；completed_before_expiry=true；同一 child（spawn_count=1、runs_detected=2、respawn_between_requests=false）。
+  - 最终代码同命令二次重跑（缓存较热）：**1 passed; finished in 6.87s**；spawn_wall_ms=5654.689，load_ms=289.81，warmup.ms=617.358；wall_ms=[106.890,125.313]，latency_ms=[46.578,37.362]；仍是同一 child 2 连 detect、相同 2 个对象（clock 0.5463、cell phone 0.356），运行期显存/对象框一致（未另行打印完整第二次 JSON，仅在外部 scratch）。同一代码两次 spawn_wall_ms 5.65 s vs 12.67 s 说明启动数字冷热/环境波动大，不是 SLA。
+  - 该卡通图把篮球误判为 clock；仅证明真实 worker 经桥的 ready/schema/两连 detect/脱敏管线，不证明 UI 精度、吞吐、稳态显存或并发。真实 GPU 的取消/超时/delivery-expiry/poison 未实跑（由 fake 钩子与单测覆盖）；真实 GPU 仅成功路径两连请求。
+
+### 9.8 安全边界、仍未做与已知限制
+
+- **仍未接 Host/Trigger/ProgramCtx**：本阶段没有 Host operator、Trigger 配置、ProgramCtx 调用点、权限/授权、场景 generation 绑定、帧证据 age 权威检查、上层 cancel 注册、detector.result/detector.failed 信号发布或消费方；没有修改 kernel/src/host/mod.rs、triggers.rs 或生产默认。generation 与 expires_at_ms 只是回显 token 与本地半开过期门，**不是授权/新鲜度权威**；未来 Host/ProgramCtx 必须独立检查帧证据 age、scene generation、live permission、取消与消费者自身 generation/expiry。
+- **Python child 不是沙箱**：与调用用户同权限，可读该用户可读文件、site-packages 与显式 weights；worker_script/python/weights/extra_args 是可信配置，只运行审阅过的 worker。env 白名单、stdin/stdout 有界行、kill/reap 只缩小意外继承与资源滥用面；不做 OS 权限隔离、文件/网络隔离或防火墙。--weights 的 pinned SHA 校验由 worker 完成，桥只在 ready 核对 model_sha256/weights_bytes；桥自身从不打开权重文件（fake 测试的 dummy 路径不被读取）。
+- **无自动重试/重启/池**：任何 Err（包括 Refused、Timeout、Cancelled、InvalidWorkerResponse、WorkerExited）都 poison 同一个 handle；调用者需要显式创建新 worker。is_resource_refusal() 只把 CUDA/VRAM 策略/资源 code 分类，供上层自行决定是否走显式配置的回退；桥绝不静默 CPU 重试。没有空闲 TTL/常驻池/预热复用/并发/批处理；同一 DetectorWorker 串行，不能并发 detect（&mut self）。worker 本身无内部请求超时/取消令牌；超时/取消由父进程 kill 直接 child 完成，会丢失该次在途结果，不保证 GPU 侧清理时机。
+- **取消/超时回收**：abort 只 kill/reap 直接 child，不枚举/杀进程树或孙进程；worker 当前不派生子进程，但若替换为会派生子进程的 worker，孙进程可存活/持有管道，Drop 的线程 join 可能被拖住。测试只从调用耗时、lifecycle、marker 和后续 WorkerExited 观察回收，未用 OS 进程表断言特定 PID 已消失（实现调用 Child::kill + Child::wait）。
+- **协议严格度的已知取舍**：响应行重复键未额外拒绝（serde_json 后值生效；所有取用字段仍逐项校验）；请求由桥生成且无重复键。top-level ok/expired/refused 与 objects exact-key；ready 与 memory/vram/warmup 内额外诊断字段忽略以保留向前兼容。桥不重复校验 confidence>=min_confidence、不重复检查 objects 的 labels 精度/阈值；它强制有限 [0,1]、非递增、label↔id 表对应、严格框、数量上限与预算。允许 device 为无索引的 "cuda"（若有显式 :n 必须等于 device_index）；真实/fake worker 都发 cuda:n。
+- **平台/构建**：只在 Windows x86_64 实测（Rust 1.96.0 / cargo 1.96.0，debug）；Linux/macOS 未测，POSIX env 名与标准 API 理应可用但未验证。异步/多线程调用未测（类型系统禁止同一 worker 并发 &mut）；只验证单个 bridge worker。
+- **真实 GPU 范围**：§9.7 一次 debug 单机单 run；未测长稳、显存漂移、热节流、多 worker、并发、其他 GPU、OCR/ASR 共驻、真实 GPU 上 cancel/timeout/crash/refusal；延迟/启动数字不是保证。默认 startup_ms=60_000 覆盖本次 12.7 s，但冷启动曾见 ~47 s（第一阶段开发观察）；超时/过短可显式调大。
+- **时钟**：expiry 仍用墙钟 epoch ms；系统时钟回跳会延长窗口。过期只是本地新鲜度门，最终权威仍应是未来 Host 的证据 deadline/scene generation。
