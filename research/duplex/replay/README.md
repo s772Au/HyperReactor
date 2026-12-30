@@ -34,6 +34,23 @@ python3 "$d/replay.py" --finals < "$d/example.json" |
 
 Expect two committed requests, first 17 then 9, and `final_committed=2` in the summary. The [voice-query operator](../../../docs/VOICE-QUERY-CLI.md) independently checks the input and request receipts. Only the two strings reach its standard input. The simulated clock, partials and advice never enter the Host. A delivered score grants no permission to interrupt a Trigger.
 
+## Replay the last partial and its correction
+
+To exercise a pending voice request while an independent draft continues, select one turn by its 1-based position. The selected turn must end in a partial followed by a final. Both must have been delivered. Run the following from the repository root.
+
+```sh
+d=research/duplex/replay
+python3 "$d/replay.py" --revision-pair 2 < "$d/example.json" |
+  cargo run --offline --locked --no-default-features --manifest-path kernel/Cargo.toml \
+  --example duplex_intent -- --revisions
+```
+
+The pipe carries two raw UTF-8 lines, `刚才` and `刚才几点？`. Selecting turn 1 instead exits with status 2 and emits no text because the partial immediately before the final was skipped. Check the producer's exit code before using its output in a script. An earlier delivery cannot replace a late or missing correction.
+
+The [Rust replay](../intent/README.md) uses its own clock and a busy voice lane. The queued partial is replaced by the final. Expect two commits, the older utterance 11 cancelled by the fixture, zero device effects and `defer` without weights. This exercises Host routing and receipts. It does not reproduce the source timeline or measure the delay of a running assistant.
+
+Use either `--revision-pair TURN` or `--finals`. The former validates the entire batch and additionally requires that each selected line has 1 to 128 Unicode scalar values with at least one non-whitespace character. Control characters and U+2028 or U+2029 cannot be represented. The exporter never trims or shortens a line. Only the final pair is exported, even for turns with several earlier revisions.
+
 ## Supply a recording of your own
 
 Use [example.json](example.json) as a local fixture template. Keep private recordings out of the repository. The entire input is a single UTF-8 JSON array of 1 to 8 independent turns, at most 1 MiB including whitespace. Close stdin after the array. Unknown fields, duplicate keys and missing or ambiguous endings fail the entire batch before any output.

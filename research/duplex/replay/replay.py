@@ -72,7 +72,20 @@ def replay(turn):
     return dict(frames=timeline, final_lag_ns=free - capture)
 
 
-def render(source, finals):
+def revision_pair(frames, timeline):
+    # An earlier delivery cannot stand in for a lost correction. The
+    # two-line consumer has no field for missing or stale revisions.
+    require(len(frames) >= 2 and timeline[-2]["status"] == "delivered")
+    lines = [frame["text"] for frame in frames[-2:]]
+    for text in lines:
+        require(text.strip() and len(text) <= 128)
+        require(not any(
+            ord(c) < 32 or 127 <= ord(c) <= 159 or c in "\u2028\u2029" for c in text
+        ))
+    return lines
+
+
+def render(source, finals, revision=None):
     raw = source.read(LIMIT + 1)
     require(len(raw) <= LIMIT)
     try:
@@ -81,6 +94,10 @@ def render(source, finals):
         raise ValueError("invalid nesting") from error
     require(type(turns) is list and 1 <= len(turns) <= 8)
     reports = [replay(turn) for turn in turns]
+    if revision is not None:
+        require(not finals and type(revision) is int and 1 <= revision <= len(turns))
+        selected = revision - 1
+        return revision_pair(turns[selected]["frames"], reports[selected]["frames"])
     if finals:
         return [turn["frames"][-1]["text"] for turn in turns]
     return reports
@@ -88,14 +105,25 @@ def render(source, finals):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
-    parser.add_argument("--finals", action="store_true", help="write only the final transcript array")
+    output = parser.add_mutually_exclusive_group()
+    output.add_argument("--finals", action="store_true", help="write only the final transcript array")
+    output.add_argument("--revision-pair", type=int, action="append", metavar="TURN",
+                        help="write a delivered partial immediately preceding the final, then the final (1-based turn)")
     args = parser.parse_args()
+    revision = None
+    if args.revision_pair:
+        if len(args.revision_pair) != 1 or args.revision_pair[0] not in range(1, 9):
+            parser.error("select exactly one turn from 1 to 8")
+        revision = args.revision_pair[0]
     try:
-        result = render(sys.stdin.buffer, args.finals)
+        result = render(sys.stdin.buffer, args.finals, revision)
     except (ValueError, OSError):
         print("invalid replay input", file=sys.stderr)
         return 2
-    data = json.dumps(result, ensure_ascii=False, separators=(",", ":"))
+    if revision is None:
+        data = json.dumps(result, ensure_ascii=False, separators=(",", ":"))
+    else:
+        data = "\n".join(result)
     sys.stdout.buffer.write(data.encode("utf-8") + b"\n")
     return 0
 
