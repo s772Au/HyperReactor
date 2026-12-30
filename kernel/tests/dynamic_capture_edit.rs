@@ -862,8 +862,7 @@ fn in_flight_round_keeps_the_old_snapshot_and_the_next_round_uses_the_edit() {
     }
     assert_eq!(rig.requests_for("capture-trigger").len(), 1, "the old round is in flight");
     let old_request = rig.requests_for("capture-trigger")[0].clone();
-    let old_images = image_urls(&old_request);
-    assert_eq!(image_geometry(&old_images[0]), (64, 48), "the in-flight request used the old full-viewport ROI");
+    let old_images = assert_images(&old_request, &[(64, 48)], "in-flight full-viewport ROI");
     assert!(!rig.host.llm_rounds().is_empty(), "the target round still holds its stream");
     let ready_before_edit = rig.host.preroll().ready_stats();
     assert!(ready_before_edit.blocks >= 1, "the old version holds ready blocks: {ready_before_edit:?}");
@@ -1115,4 +1114,59 @@ fn budget_tightening_truncates_and_the_zero_lower_bound_is_refused() {
         assembled.last().unwrap().data["degraded"]
     );
     assert_eq!(rig.target_config()["capture"]["budget"]["max_images"], json!(1));
+}
+
+#[test]
+fn visual_token_budget_tracks_detail_on_the_next_request() {
+    // The default image rule charges ceil(area * 1024 / 1300²). A 64x48
+    // high-detail image uses the 544² minimum (180), low uses 512² (159).
+    // Keep the budget at 179 across the detail-only edit.
+    let edits = [
+        (r#"set T2 {"capture":{"budget":{"max_tokens":180}}}"#, 180, "high", true),
+        (r#"set T2 {"capture":{"budget":{"max_tokens":179}}}"#, 179, "high", false),
+        (r#"set T2 {"capture":{"feeds":[{"detail":"low"}]}}"#, 179, "low", true),
+        (r#"set T2 {"capture":{"budget":{"max_tokens":159}}}"#, 159, "low", true),
+        (r#"set T2 {"capture":{"budget":{"max_tokens":158}}}"#, 158, "low", false),
+    ];
+    let mut scripts = vec![vec![done()]];
+    for (edit, ..) in edits {
+        scripts.extend([vec![tg_step(edit), done()], vec![done()]]);
+    }
+    let mut rig = Rig::new(&["raw"], scripts);
+    rig.advance_to(11_000 * MS);
+    rig.settle_target_round(1, "capture-trigger");
+    assert_images(&rig.requests_for("capture-trigger")[0], &[(64, 48)], "baseline");
+
+    for (i, (edit, limit, detail, keep)) in edits.into_iter().enumerate() {
+        rig.deliver("op");
+        rig.settle(2 * (i + 1));
+        assert!(rig.refusals().is_empty(), "{edit}: {:?}", rig.refusals());
+        assert_eq!(rig.target_version(), i as u64 + 2);
+        let config = rig.target_config();
+        assert_eq!(config["capture"]["budget"]["max_tokens"], limit, "{edit}");
+        assert_eq!(config["capture"]["feeds"][0]["detail"], detail, "{edit}");
+
+        rig.advance_to((12_000 + i as u64 * PERIOD_MS) * MS);
+        rig.settle_target_round(i + 2, "capture-trigger");
+        let requests = rig.requests_for("capture-trigger");
+        assert_eq!(requests.len(), i + 2, "{edit}");
+        let request = &requests[i + 1];
+        let expected: &[(u32, u32)] = if keep { &[(64, 48)] } else { &[] };
+        assert_images(request, expected, edit);
+        if keep {
+            let parts = user_content(request);
+            let image = parts.iter().find(|p| p["type"] == "input_image").unwrap();
+            assert_eq!(image["detail"], detail, "{edit}");
+        }
+        let assembled = rig.target_assembled();
+        assert_eq!(assembled.len(), i + 2);
+        let event = &assembled[i + 1];
+        assert_window_event(event, 3, 50_000, 150_000, 200_000);
+        assert_eq!(
+            degraded("the capture budget dropped 1 oldest unpinned image(s)", event),
+            !keep,
+            "{edit}: {:?}",
+            event.data["degraded"]
+        );
+    }
 }

@@ -27,6 +27,11 @@ ureq = ["dep:ureq"]
 sqlite = ["dep:rusqlite"]
 browser-host = ["sqlite","dep:zune-jpeg","dep:base64","dep:jpeg-encoder","dep:png"]
 
+# These tests read JPEG dimensions from actual assembled capture requests.
+[[test]]
+name = "dynamic_capture_edit"
+required-features = ["browser-host"]
+
 [[bin]]
 name = "hr-host"
 path = "src/bin/hr-host.rs"
