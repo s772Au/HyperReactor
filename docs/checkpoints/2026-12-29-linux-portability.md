@@ -16,6 +16,8 @@
 
 **2026-12-30 第六次更新。** `origin/main` 前进到 `b2f00383`（新增 av_decision 示例/研究资料等），本分支合并为 `0f6745b5`；唯一冲突 `docs/TESTING.md` 已保留 main 新 `av_decision` infra 描述 + 分支精确 resident 行（11 process scenarios + 2 offline checks = 13 active）。随后 `2825802a` 只更新验证脚本 npm 预期（34行/1384 → 35行/1469，逐 suite 核对 +85 全部来自 main 新测试/新 example；共46条结果行1508 passed/1 ignored）。Node24 下 verify `SCRIPT_EXIT=0`；release resident 13/15 ignored、wave2 7、browser 15 全过。详见 §14。
 
+**2026-12-30 第七次更新。** `origin/main` 前进到 `38900760`（新增 motion_sensor/tracking_continuous、transport/w5/budget 等测试），本分支合并为 `b9664894`，唯一冲突 `docs/TESTING.md`：采用 main 新 motion_sensor infra 行 + 分支精确 resident 行。随后 `127680e5` 只刷新脚本预期（npm 35行/1469→37行/1517；逐 suite +48 = lib+2、recovery+12、transport+1、w5+7、av_decision+3、新 tracking_continuous 22、新 motion_sensor 1）。Node24 最终 verify SCRIPT_EXIT0：48 条结果 **1556 passed/0 failed/1 ignored**、npm37行1517、desktop12/12、launch2/2、adapterlinux60/60、host-process7/7；release resident 13/15 ignored、wave2 7、browser15 全过；详见 §15。
+
 ## 结论
 
 - **没有找到这五条分支的 PR 或 CI 证据。** `gh api repos/s772Au/HyperReactor/pulls?state=all&head=s772Au:<branch>` 五条均返回 `[]`；每个 head 的 `commits/<sha>/check-runs` 与 `actions/runs?head_sha=<sha>` 的 `total_count` 均为 0，`gh run list --branch <branch>` 也为空。当时的 `Core checks` 只由 push `main`、`pull_request` 和 `workflow_dispatch` 触发；只推分支不会产生运行。`main` `3ec81e0d` 自己的 push 运行成功（[run 52538518379](https://github.com/s772Au/HyperReactor/actions/runs/52538518379)），但它当时只有 `windows-latest`。
@@ -354,3 +356,13 @@ acceptance_strict 的 13 active + 15 ignored（`test:browser` 独立跑完 15 ig
 **release 套件（同 archive/Node24/CfT159/target）：** `npm run test:resident` exit0 **13 passed /0 failed/15 ignored**（77.64s）；`acceptance_wave2` release exit0 **7 passed**（25.65s）；`HRT_TEST_CHANNEL=system-chromium npm run test:browser` exit0 **15 passed /0 failed/13 filtered out**（159.68s）。计数与本轮之前相同；main 新 av_decision 未改 resident/wave2/browser 数量。
 
 **边界。** 最终 HEAD `2825802a` 只有文档/脚本注释/一行脚本预期与上轮代码差异；reviewer final-delta PASS 的 `55d7eb4d` 之后新增 main 自动合并与文档解决由 lead 直跑复验（没有另一个 reviewer 复核这次 b2f 合并）；WSL2 Ubuntu 22.04.5 + CfT159 + 临时 Node24 非 Debian/GHA；Edge/Google Chrome 普通通道、完整 Windows 浏览器套件、真实 Actions 仍未测；Windows 五组离线门禁在前一代码树 103 passed。
+
+## 15 · 合入 main 38900760 的最终复验
+
+**合并。** GitHub 再次报告 #248 CONFLICTING；fetch origin/main=`38900760`（相对上次 b2f 10 commits，含 motion_sensor、tracking_continuous、budget/transport/w5/av_decision 新测试及 recovery 场景）。merge-tree 唯一冲突 `docs/TESTING.md`：保留 main 新 `motion_sensor` infra 行与预期，再接分支 resident 精确行 `11 process scenarios plus 2 offline checks (13 active cases)`。`package.json` 等自动合并；merge commit `b9664894`。
+
+**验证。** 首跑 Node24 verify 被预期计数守卫停止：原预期 npm 35行/1469，实测 **37行/1517 passed / 0 failed / 1 ignored**（非失败）。逐 suite +48：lib 330→332（+2）、recovery_process157→169（+12）、transport83→84（+1）、w5_input23→30（+7）、av_decision2→5（+3）、新增 tracking_continuous 22、motion_sensor 1；总结果行 +2。只改脚本预期为 **37/1517**（commit `127680e5`，不改断言/timeout/tests）。
+
+二跑 **`SCRIPT_EXIT=0`**：48 条结果合计 **1556 passed / 0 failed / 1 ignored**；npm-test 37行 **1517 passed / 1 ignored**；desktop 12/12、launch2/2、adapterlinux60/60、host-process7/7；release `test:resident` exit0 **13 passed/15 ignored**、`acceptance_wave2` exit0 **7 passed**、`HRT_TEST_CHANNEL=system-chromium test:browser` exit0 **15 passed/13 filtered**（计数与上一 main 相同）。日志 `r4-linux-389-verify-pass.log`、`evidence/{resident,wave2,browser}.log`。
+
+**边界。** 最终 `127680e5` 只改脚本一行预期（代码树与 b9664894 相同），main 自动合入的 motion_sensor/tracking/budget 代码已由上述 verify/heavy 跑过；这次增量由 lead 直跑，没有另一独立 reviewer（评审停在先前 main 合并）；仍 WSL2 Ubuntu22.04.5+CfT159+临时Node24，非 Debian/GHA；完整 Windows 浏览器/Edge/Google Chrome 通道未重跑。
