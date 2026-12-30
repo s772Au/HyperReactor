@@ -132,15 +132,16 @@ fn replay(final_text: &str, score: impl FnOnce(&str) -> Option<Score>) -> Option
             .unwrap();
     }
     host.step(START);
-    assert_eq!(
-        host.deliver(
-            Event::ExternalChannel {
-                channel: "draft".into()
-            },
-            START
-        ),
-        1
+    let (started, drafts) = host.deliver_with_model_text(
+        Event::ExternalChannel {
+            channel: "draft".into(),
+        },
+        START,
     );
+    assert_eq!(started, 1);
+    let [draft_reply] = &drafts[..] else {
+        panic!("expected one draft round");
+    };
     let draft = receive(&mut host, &rx, START);
     let gate = VoiceGate::local();
     let old = host.voice_indication(
@@ -227,6 +228,7 @@ fn replay(final_text: &str, score: impl FnOnce(&str) -> Option<Score>) -> Option
         std::thread::yield_now();
     }
     assert!(rx.try_recv().is_err());
+    assert_eq!(draft_reply.result.try_recv().unwrap().as_deref(), Ok("independent"));
     let events = host.bus().snapshot(0);
     assert_eq!(
         final_query_progress(&old, &events),

@@ -22,6 +22,8 @@ pub mod intent;
 pub mod intents;
 pub mod llm;
 pub mod macro_host;
+mod model_text;
+pub use model_text::{ModelTextError, ModelTextReceipt};
 pub mod notices;
 pub mod payload_budget;
 pub mod parser;
@@ -4265,6 +4267,29 @@ impl Host {
     /// subscribe to it. The scheduler still decides whether a round starts;
     /// the host only routes the event and drives what follows.
     pub fn deliver(&mut self, event: impl Into<crate::triggers::Event>, now: u64) -> usize {
+        self.deliver_inner(event, now, None)
+    }
+
+    /// Deliver as in [`Self::deliver`] and subscribe to the committed plain text
+    /// of each model round started directly by this event. The count includes
+    /// all targets. Deferred work, children and other rounds driven here have
+    /// no receipt. Keep stepping the host while polling the receivers.
+    pub fn deliver_with_model_text(
+        &mut self,
+        event: impl Into<crate::triggers::Event>,
+        now: u64,
+    ) -> (usize, Vec<ModelTextReceipt>) {
+        let mut replies = Vec::new();
+        let started = self.deliver_inner(event, now, Some(&mut replies));
+        (started, replies)
+    }
+
+    fn deliver_inner(
+        &mut self,
+        event: impl Into<crate::triggers::Event>,
+        now: u64,
+        mut replies: Option<&mut Vec<ModelTextReceipt>>,
+    ) -> usize {
         self.now = now;
         // A direct Harness::tg grant/revoke since the last step is mirrored
         // before the first turn is dispatched (deliver/dispatch are public
@@ -4308,7 +4333,14 @@ impl Host {
         self.note_admission(now, refused_before, &started_handles, &refusals, releases);
         self.report_admission(now, refusals);
         for turn in turns {
-            self.dispatch_turn(turn, None, now);
+            if let Some(out) = replies.as_mut() && turn.target() == Target::Llm {
+                let source = turn.source();
+                let (sender, result) = std::sync::mpsc::sync_channel(1);
+                let round = self.dispatch_with_text(turn, None, now, Some(sender));
+                out.push(ModelTextReceipt { source, round, result });
+            } else {
+                self.dispatch_turn(turn, None, now);
+            }
         }
         self.drive(now);
         started
@@ -6053,7 +6085,7 @@ impl Host {
         // will wake the loop for it.
         for round in &self.llm_rounds {
             #[cfg(feature = "sqlite")]
-            if let Some(llm::PendingPublication { point, deadline }) = &round.pending_publication {
+            if let Some(llm::PendingPublication { point, deadline, .. }) = &round.pending_publication {
                 // Normally the writer wakes us. Check the stamp as well in
                 // case that wake raced with the end of the preceding step.
                 offer(if self.archive.node_of(point).is_some() {
@@ -7644,7 +7676,17 @@ impl Host {
         }
     }
 
-    pub(crate) fn dispatch_turn(&mut self, mut turn: Turn, deadline: Option<u64>, now: u64) -> RoundId {
+    pub(crate) fn dispatch_turn(&mut self, turn: Turn, deadline: Option<u64>, now: u64) -> RoundId {
+        self.dispatch_with_text(turn, deadline, now, None)
+    }
+
+    fn dispatch_with_text(
+        &mut self,
+        mut turn: Turn,
+        deadline: Option<u64>,
+        now: u64,
+        text_reply: Option<model_text::Sender>,
+    ) -> RoundId {
         turn.wake_on_reply(&self.stop.inner);
         macro_host::refresh_all(self, now);
         let source = turn.source();
@@ -7695,6 +7737,7 @@ impl Host {
         }
         if let Some(state) = self.rounds.get_mut(id) {
             state.deadline_us = deadline;
+            state.text_reply = text_reply.map(model_text::Pending::new);
         }
         if matches!(target, Target::Llm) {
             #[cfg(feature = "sqlite")]
