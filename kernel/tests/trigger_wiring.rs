@@ -140,6 +140,14 @@ fn run_round(host: &mut Host, channel: &str, now: &mut u64) {
     for _ in 0..4000 {
         host.step(*now);
         if host.rounds().is_empty() && host.llm_rounds().is_empty() {
+            // A round can be gone while its archive writer still owns the
+            // committed point.  `context.edit` is allowed to refuse when that
+            // point is not visible yet; let the writer settle before the next
+            // round instead of racing its bounded wait under host load.
+            assert!(
+                host.archive().await_writes(Duration::from_secs(10)),
+                "the archive writer did not settle after the round on {channel}"
+            );
             return;
         }
         *now += 1_000;

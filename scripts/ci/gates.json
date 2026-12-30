@@ -1,0 +1,880 @@
+{
+  "schema": "hyperreactor-ci-manifest-v1",
+  "layers": {
+    "fast-windows": {
+      "description": "Fast PR gate on Windows x64: debt ratchets, compile check, all public contracts and browser-free synthetic Node tests. No accounts, provider calls or real browser.",
+      "steps": [
+        {
+          "id": "quality-fmt",
+          "run": [
+            "python",
+            "scripts/ci/quality_gate.py",
+            "fmt",
+            "--base",
+            "origin/main"
+          ],
+          "kind": "tool",
+          "expect_tests": false,
+          "timeout_seconds": 240,
+          "features": [
+            "quality",
+            "rustfmt"
+          ]
+        },
+        {
+          "id": "quality-clippy",
+          "run": [
+            "python",
+            "scripts/ci/quality_gate.py",
+            "clippy"
+          ],
+          "kind": "tool",
+          "expect_tests": false,
+          "timeout_seconds": 900,
+          "features": [
+            "quality",
+            "clippy",
+            "rust"
+          ]
+        },
+        {
+          "id": "demo-five-branches",
+          "run": [
+            "cargo",
+            "run",
+            "--locked",
+            "--manifest-path",
+            "kernel/Cargo.toml",
+            "--example",
+            "tg_demo"
+          ],
+          "kind": "build",
+          "expect_tests": false,
+          "timeout_seconds": 600,
+          "features": [
+            "rust",
+            "demo"
+          ]
+        },
+        {
+          "id": "compile-all-targets",
+          "run": [
+            "cargo",
+            "check",
+            "--locked",
+            "--all-features",
+            "--all-targets",
+            "--manifest-path",
+            "kernel/Cargo.toml"
+          ],
+          "kind": "build",
+          "expect_tests": false,
+          "timeout_seconds": 900,
+          "features": [
+            "rust",
+            "compile"
+          ]
+        },
+        {
+          "id": "public-contracts",
+          "run": [
+            "cargo",
+            "test",
+            "--locked",
+            "--all-features",
+            "--manifest-path",
+            "kernel/Cargo.toml",
+            "--test",
+            "contract_doc",
+            "--test",
+            "contract_tg",
+            "--test",
+            "ring_autonomy",
+            "--test",
+            "regress_emission_time",
+            "--test",
+            "contract_compat",
+            "--test",
+            "contract_manage",
+            "--test",
+            "contract_perm",
+            "--test",
+            "contract_slots",
+            "--test",
+            "contract_version",
+            "--test",
+            "goal_contract",
+            "--test",
+            "docs_model_routes",
+            "--no-fail-fast",
+            "--",
+            "--test-threads=2"
+          ],
+          "kind": "cargo-test",
+          "expect_tests": true,
+          "timeout_seconds": 600,
+          "features": [
+            "rust",
+            "contract"
+          ]
+        },
+        {
+          "id": "node-synthetic",
+          "run": [
+            "node",
+            "--test",
+            "browser/adapter-scene.test.mjs",
+            "browser/adapter-capture.test.mjs",
+            "browser/panel.test.mjs"
+          ],
+          "kind": "node-test",
+          "expect_tests": true,
+          "timeout_seconds": 120,
+          "features": [
+            "node",
+            "browser-synthetic"
+          ]
+        }
+      ]
+    },
+    "fast-linux": {
+      "description": "Fast PR gate on Linux x64: formatting ratchet, compile check, all public contracts (including Linux contract_slots) and synthetic Node tests. Clippy ratchet is currently baselined on Windows only.",
+      "steps": [
+        {
+          "id": "quality-fmt",
+          "run": [
+            "python",
+            "scripts/ci/quality_gate.py",
+            "fmt",
+            "--base",
+            "origin/main"
+          ],
+          "kind": "tool",
+          "expect_tests": false,
+          "timeout_seconds": 240,
+          "features": [
+            "quality",
+            "rustfmt"
+          ]
+        },
+        {
+          "id": "demo-five-branches",
+          "run": [
+            "cargo",
+            "run",
+            "--locked",
+            "--manifest-path",
+            "kernel/Cargo.toml",
+            "--example",
+            "tg_demo"
+          ],
+          "kind": "build",
+          "expect_tests": false,
+          "timeout_seconds": 600,
+          "features": [
+            "rust",
+            "demo"
+          ]
+        },
+        {
+          "id": "compile-all-targets",
+          "run": [
+            "cargo",
+            "check",
+            "--locked",
+            "--all-features",
+            "--all-targets",
+            "--manifest-path",
+            "kernel/Cargo.toml"
+          ],
+          "kind": "build",
+          "expect_tests": false,
+          "timeout_seconds": 900,
+          "features": [
+            "rust",
+            "compile"
+          ]
+        },
+        {
+          "id": "public-contracts",
+          "run": [
+            "cargo",
+            "test",
+            "--locked",
+            "--all-features",
+            "--manifest-path",
+            "kernel/Cargo.toml",
+            "--test",
+            "contract_doc",
+            "--test",
+            "contract_tg",
+            "--test",
+            "ring_autonomy",
+            "--test",
+            "regress_emission_time",
+            "--test",
+            "contract_compat",
+            "--test",
+            "contract_manage",
+            "--test",
+            "contract_perm",
+            "--test",
+            "contract_slots",
+            "--test",
+            "contract_version",
+            "--test",
+            "goal_contract",
+            "--test",
+            "docs_model_routes",
+            "--no-fail-fast",
+            "--",
+            "--test-threads=2"
+          ],
+          "kind": "cargo-test",
+          "expect_tests": true,
+          "timeout_seconds": 600,
+          "features": [
+            "rust",
+            "contract"
+          ]
+        },
+        {
+          "id": "node-synthetic",
+          "run": [
+            "node",
+            "--test",
+            "browser/adapter-scene.test.mjs",
+            "browser/adapter-capture.test.mjs",
+            "browser/panel.test.mjs"
+          ],
+          "kind": "node-test",
+          "expect_tests": true,
+          "timeout_seconds": 120,
+          "features": [
+            "node",
+            "browser-synthetic"
+          ]
+        }
+      ]
+    },
+    "integration-windows": {
+      "description": "Full integration gate on Windows x64 (after fast-windows): existing core suites with the exact duplicate removed, plus previously unexecuted security, audit/privacy, host/media regressions and clean-tree check.",
+      "steps": [
+        {
+          "id": "core-host",
+          "run": [
+            "npm",
+            "run",
+            "test:host"
+          ],
+          "kind": "cargo-test",
+          "expect_tests": true,
+          "timeout_seconds": 1800,
+          "features": [
+            "rust",
+            "core",
+            "host"
+          ]
+        },
+        {
+          "id": "core-infra",
+          "run": [
+            "npm",
+            "run",
+            "test:infra"
+          ],
+          "kind": "cargo-test",
+          "expect_tests": true,
+          "timeout_seconds": 1200,
+          "features": [
+            "rust",
+            "core",
+            "infra"
+          ]
+        },
+        {
+          "id": "core-operator",
+          "run": [
+            "npm",
+            "run",
+            "test:operator"
+          ],
+          "kind": "cargo-test",
+          "expect_tests": true,
+          "timeout_seconds": 300,
+          "features": [
+            "rust",
+            "operator"
+          ]
+        },
+        {
+          "id": "core-recovery",
+          "run": [
+            "npm",
+            "run",
+            "test:recovery"
+          ],
+          "kind": "cargo-test",
+          "expect_tests": true,
+          "timeout_seconds": 300,
+          "features": [
+            "rust",
+            "recovery"
+          ]
+        },
+        {
+          "id": "core-desktop",
+          "run": [
+            "npm",
+            "run",
+            "test:desktop"
+          ],
+          "kind": "node-test",
+          "expect_tests": true,
+          "timeout_seconds": 300,
+          "features": [
+            "node",
+            "desktop"
+          ]
+        },
+        {
+          "id": "security-contracts",
+          "run": [
+            "cargo",
+            "test",
+            "--locked",
+            "--all-features",
+            "--manifest-path",
+            "kernel/Cargo.toml",
+            "--test",
+            "security",
+            "--test",
+            "declared_guards",
+            "--test",
+            "context_acl",
+            "--test",
+            "capability_revoke",
+            "--test",
+            "guards",
+            "--no-fail-fast",
+            "--",
+            "--test-threads=2"
+          ],
+          "kind": "cargo-test",
+          "expect_tests": true,
+          "timeout_seconds": 600,
+          "features": [
+            "rust",
+            "security",
+            "acl"
+          ]
+        },
+        {
+          "id": "audit-privacy",
+          "run": [
+            "cargo",
+            "test",
+            "--locked",
+            "--all-features",
+            "--manifest-path",
+            "kernel/Cargo.toml",
+            "--test",
+            "durable_audit_journal",
+            "--test",
+            "audit_effect_ledger",
+            "--test",
+            "privacy_operator_cli",
+            "--test",
+            "notice_tests",
+            "--test",
+            "content_classes",
+            "--test",
+            "nested_field_acl",
+            "--no-fail-fast",
+            "--",
+            "--test-threads=2"
+          ],
+          "kind": "cargo-test",
+          "expect_tests": true,
+          "timeout_seconds": 600,
+          "features": [
+            "rust",
+            "audit",
+            "privacy"
+          ]
+        },
+        {
+          "id": "host-media",
+          "run": [
+            "cargo",
+            "test",
+            "--locked",
+            "--all-features",
+            "--manifest-path",
+            "kernel/Cargo.toml",
+            "--test",
+            "host_preroll",
+            "--test",
+            "request_cache",
+            "--test",
+            "stream_drain",
+            "--test",
+            "host_bridge",
+            "--test",
+            "archive_host",
+            "--test",
+            "pinned_keyframe",
+            "--no-fail-fast",
+            "--",
+            "--test-threads=2"
+          ],
+          "kind": "cargo-test",
+          "expect_tests": true,
+          "timeout_seconds": 900,
+          "features": [
+            "rust",
+            "host",
+            "media"
+          ]
+        },
+        {
+          "id": "clean-tree",
+          "run": [
+            "git",
+            "diff",
+            "--exit-code"
+          ],
+          "kind": "tool",
+          "expect_tests": false,
+          "timeout_seconds": 60,
+          "features": [
+            "repo"
+          ]
+        }
+      ]
+    },
+    "integration-linux": {
+      "description": "Full integration gate on Linux x64 (after fast-linux; requires the Linux portability fixes from PR #248): core suites, the same security/audit/host-media regressions, and the Linux-specific checks from the #248 CI draft.",
+      "steps": [
+        {
+          "id": "core-host",
+          "run": [
+            "npm",
+            "run",
+            "test:host"
+          ],
+          "kind": "cargo-test",
+          "expect_tests": true,
+          "timeout_seconds": 1800,
+          "features": [
+            "rust",
+            "core",
+            "host"
+          ]
+        },
+        {
+          "id": "core-infra",
+          "run": [
+            "npm",
+            "run",
+            "test:infra"
+          ],
+          "kind": "cargo-test",
+          "expect_tests": true,
+          "timeout_seconds": 1200,
+          "features": [
+            "rust",
+            "core",
+            "infra"
+          ]
+        },
+        {
+          "id": "core-operator",
+          "run": [
+            "npm",
+            "run",
+            "test:operator"
+          ],
+          "kind": "cargo-test",
+          "expect_tests": true,
+          "timeout_seconds": 300,
+          "features": [
+            "rust",
+            "operator"
+          ]
+        },
+        {
+          "id": "core-recovery",
+          "run": [
+            "npm",
+            "run",
+            "test:recovery"
+          ],
+          "kind": "cargo-test",
+          "expect_tests": true,
+          "timeout_seconds": 300,
+          "features": [
+            "rust",
+            "recovery"
+          ]
+        },
+        {
+          "id": "core-desktop",
+          "run": [
+            "npm",
+            "run",
+            "test:desktop"
+          ],
+          "kind": "node-test",
+          "expect_tests": true,
+          "timeout_seconds": 300,
+          "features": [
+            "node",
+            "desktop"
+          ]
+        },
+        {
+          "id": "security-contracts",
+          "run": [
+            "cargo",
+            "test",
+            "--locked",
+            "--all-features",
+            "--manifest-path",
+            "kernel/Cargo.toml",
+            "--test",
+            "security",
+            "--test",
+            "declared_guards",
+            "--test",
+            "context_acl",
+            "--test",
+            "capability_revoke",
+            "--test",
+            "guards",
+            "--no-fail-fast",
+            "--",
+            "--test-threads=2"
+          ],
+          "kind": "cargo-test",
+          "expect_tests": true,
+          "timeout_seconds": 600,
+          "features": [
+            "rust",
+            "security",
+            "acl"
+          ]
+        },
+        {
+          "id": "audit-privacy",
+          "run": [
+            "cargo",
+            "test",
+            "--locked",
+            "--all-features",
+            "--manifest-path",
+            "kernel/Cargo.toml",
+            "--test",
+            "durable_audit_journal",
+            "--test",
+            "audit_effect_ledger",
+            "--test",
+            "privacy_operator_cli",
+            "--test",
+            "notice_tests",
+            "--test",
+            "content_classes",
+            "--test",
+            "nested_field_acl",
+            "--no-fail-fast",
+            "--",
+            "--test-threads=2"
+          ],
+          "kind": "cargo-test",
+          "expect_tests": true,
+          "timeout_seconds": 600,
+          "features": [
+            "rust",
+            "audit",
+            "privacy"
+          ]
+        },
+        {
+          "id": "host-media",
+          "run": [
+            "cargo",
+            "test",
+            "--locked",
+            "--all-features",
+            "--manifest-path",
+            "kernel/Cargo.toml",
+            "--test",
+            "host_preroll",
+            "--test",
+            "request_cache",
+            "--test",
+            "stream_drain",
+            "--test",
+            "host_bridge",
+            "--test",
+            "archive_host",
+            "--test",
+            "pinned_keyframe",
+            "--no-fail-fast",
+            "--",
+            "--test-threads=2"
+          ],
+          "kind": "cargo-test",
+          "expect_tests": true,
+          "timeout_seconds": 900,
+          "features": [
+            "rust",
+            "host",
+            "media"
+          ]
+        },
+        {
+          "id": "linux-managed-hash",
+          "run": [
+            "cargo",
+            "test",
+            "--locked",
+            "--all-features",
+            "--manifest-path",
+            "kernel/Cargo.toml",
+            "--test",
+            "managed_lifecycle"
+          ],
+          "kind": "cargo-test",
+          "expect_tests": true,
+          "timeout_seconds": 300,
+          "features": [
+            "linux",
+            "managed"
+          ]
+        },
+        {
+          "id": "linux-w7-frames",
+          "run": [
+            "cargo",
+            "test",
+            "--locked",
+            "--all-features",
+            "--manifest-path",
+            "kernel/Cargo.toml",
+            "--test",
+            "w7_program_frames"
+          ],
+          "kind": "cargo-test",
+          "expect_tests": true,
+          "timeout_seconds": 300,
+          "features": [
+            "linux",
+            "frames"
+          ]
+        },
+        {
+          "id": "linux-local-page-url",
+          "run": [
+            "cargo",
+            "test",
+            "--locked",
+            "--all-features",
+            "--manifest-path",
+            "kernel/Cargo.toml",
+            "--test",
+            "host_process",
+            "--",
+            "--exact",
+            "local_page_url_preserves_unix_file_names_at_the_adapter_boundary"
+          ],
+          "kind": "cargo-test",
+          "expect_tests": true,
+          "timeout_seconds": 300,
+          "features": [
+            "linux",
+            "adapter"
+          ]
+        },
+        {
+          "id": "linux-w0-shutdown",
+          "run": [
+            "cargo",
+            "test",
+            "--locked",
+            "--all-features",
+            "--manifest-path",
+            "kernel/Cargo.toml",
+            "--test",
+            "w0_process",
+            "--",
+            "--test-threads=1"
+          ],
+          "kind": "cargo-test",
+          "expect_tests": true,
+          "timeout_seconds": 600,
+          "features": [
+            "linux",
+            "process"
+          ]
+        },
+        {
+          "id": "clean-tree",
+          "run": [
+            "git",
+            "diff",
+            "--exit-code"
+          ],
+          "kind": "tool",
+          "expect_tests": false,
+          "timeout_seconds": 60,
+          "features": [
+            "repo"
+          ]
+        }
+      ]
+    },
+    "extended-windows": {
+      "description": "Extended verification on Windows x64 (scheduled/manual, not required for ordinary PRs): release resident, real Chrome Rust/JS fixtures and heavier offline-probed runtime regressions. No paid models or real accounts.",
+      "steps": [
+        {
+          "id": "resident-release",
+          "run": [
+            "npm",
+            "run",
+            "test:resident"
+          ],
+          "kind": "cargo-test",
+          "expect_tests": true,
+          "timeout_seconds": 2400,
+          "features": [
+            "rust",
+            "release",
+            "resident",
+            "process"
+          ]
+        },
+        {
+          "id": "browser-rust",
+          "run": [
+            "npm",
+            "run",
+            "test:browser"
+          ],
+          "kind": "cargo-test",
+          "expect_tests": true,
+          "timeout_seconds": 2400,
+          "features": [
+            "rust",
+            "release",
+            "browser"
+          ]
+        },
+        {
+          "id": "browser-js",
+          "run": [
+            "node",
+            "--test",
+            "browser/adapter.test.mjs",
+            "browser/adapter-viewport.test.mjs",
+            "browser/adapter-scene.test.mjs",
+            "browser/adapter-capture.test.mjs",
+            "browser/panel.test.mjs"
+          ],
+          "kind": "node-test",
+          "expect_tests": true,
+          "timeout_seconds": 900,
+          "features": [
+            "node",
+            "browser"
+          ]
+        },
+        {
+          "id": "runtime-heavy",
+          "run": [
+            "cargo",
+            "test",
+            "--locked",
+            "--all-features",
+            "--manifest-path",
+            "kernel/Cargo.toml",
+            "--test",
+            "verify_video",
+            "--test",
+            "macros",
+            "--test",
+            "obs",
+            "--test",
+            "verify_stream",
+            "--test",
+            "host_parser",
+            "--no-fail-fast",
+            "--",
+            "--test-threads=2"
+          ],
+          "kind": "cargo-test",
+          "expect_tests": true,
+          "timeout_seconds": 2400,
+          "features": [
+            "rust",
+            "runtime-heavy"
+          ]
+        }
+      ]
+    },
+    "extended-linux": {
+      "description": "Extended verification on Linux x64 with /usr/bin/chromium installed (Astra/WSL2 or self-hosted runner): release resident and real system-chromium fixtures via the PR #248 Linux entries. Hosted ubuntu-latest without a browser must not claim a pass.",
+      "steps": [
+        {
+          "id": "resident-release",
+          "run": [
+            "npm",
+            "run",
+            "test:resident"
+          ],
+          "kind": "cargo-test",
+          "expect_tests": true,
+          "timeout_seconds": 2400,
+          "features": [
+            "rust",
+            "release",
+            "resident",
+            "process"
+          ]
+        },
+        {
+          "id": "browser-rust",
+          "run": [
+            "bash",
+            "-lc",
+            "HRT_TEST_CHANNEL=system-chromium npm run test:browser"
+          ],
+          "kind": "cargo-test",
+          "expect_tests": true,
+          "timeout_seconds": 2400,
+          "features": [
+            "linux",
+            "release",
+            "browser"
+          ]
+        },
+        {
+          "id": "browser-js",
+          "run": [
+            "bash",
+            "-lc",
+            "npm run test:adapter:linux"
+          ],
+          "kind": "node-test",
+          "expect_tests": true,
+          "timeout_seconds": 900,
+          "features": [
+            "linux",
+            "node",
+            "browser"
+          ]
+        }
+      ]
+    }
+  }
+}
