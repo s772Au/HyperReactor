@@ -129,3 +129,106 @@ fn an_invalid_goal_command_id_is_refused_before_it_poisons_the_ledger() {
     drop(reopened);
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[test]
+fn corrupted_runtime_catch_up_debt_fails_closed_without_allocating() {
+    use hyperreactor_kernel::{
+        Kernel, Rights,
+        checkpoint::{
+            CheckpointError, KernelCheckpoint, RuntimeCheckpoint, SlotCheckpoint, export_kernel,
+            restore_kernel,
+        },
+        contract::{TriggerConfig, config::{Missed, RpmClass, SourceKind}},
+    };
+    fn catch_up_config() -> TriggerConfig {
+        let mut config = TriggerConfig::default();
+        config.source.kind = SourceKind::Periodic;
+        config.source.period_ms = Some(100);
+        config.source.first_ms = Some(100);
+        config.schedule.missed = Missed::CatchUp;
+        config.schedule.max_catch_up = Some(4);
+        config.limits.max_fires = Some(10);
+        config.limits.budget.rpm_class = RpmClass::Reserved;
+        config
+    }
+    fn checkpoint_for(config: &TriggerConfig, runtime: RuntimeCheckpoint, fires: u64) -> KernelCheckpoint {
+        let slot = SlotCheckpoint {
+            slot: 0,
+            generation: 1,
+            ring: "reactor".into(),
+            rights: Rights::ALL.bits(),
+            denied_entries: Vec::new(),
+            config: serde_json::to_value(config).unwrap(),
+            version: 1,
+            fires,
+            last_fire_us: None,
+            created_at_us: 0,
+            updated_at_us: 0,
+            paused: false,
+            pending_grace: false,
+            stopped: false,
+            naturally_ended: false,
+            run_revoked: false,
+            terminal: None,
+            terminal_at: 0,
+            runtime,
+            recipe: None,
+        };
+        KernelCheckpoint { kernel_id: 1, capacity: 1, sequence: 1, clock: 0, slots: vec![slot] }
+    }
+    let restore = |config: &TriggerConfig, runtime: RuntimeCheckpoint, fires: u64| {
+        let cp = checkpoint_for(config, runtime, fires);
+        let mut kernel = Kernel::new(1);
+        restore_kernel(&mut kernel, &cp)
+    };
+    let corrupt = |result: Result<Vec<_>, CheckpointError>, needle: &str| {
+        let error = result.expect_err("corrupt snapshot is refused");
+        assert!(matches!(error, CheckpointError::Corrupt(_)), "corrupt error: {error:?}");
+        assert!(error.to_string().contains(needle), "message names {needle}: {error}");
+    };
+
+    // The reported OOM shape: owed = u32::MAX with the legacy empty list.
+    // A non-catch_up schedule rejects it before any expansion.
+    let catch_up = catch_up_config();
+    let mut default_config = catch_up_config();
+    default_config.schedule.missed = Missed::Skip;
+    default_config.schedule.max_catch_up = None;
+    corrupt(
+        restore(&default_config, RuntimeCheckpoint { owed: u32::MAX, ..Default::default() }, 0),
+        "non-catch_up",
+    );
+    // CatchUp: the hard format ceiling rejects u32::MAX without allocation.
+    corrupt(
+        restore(&catch_up, RuntimeCheckpoint { owed: u32::MAX, ..Default::default() }, 0),
+        "format limit",
+    );
+    // Legacy empty owed_due list must stay within max_catch_up ...
+    corrupt(
+        restore(&catch_up, RuntimeCheckpoint { owed: 5, ..Default::default() }, 0),
+        "max_catch_up",
+    );
+    // ... and within max_fires - fires.
+    corrupt(
+        restore(&catch_up, RuntimeCheckpoint { owed: 6, ..Default::default() }, 5),
+        "remaining fires",
+    );
+    // Non-empty owed_due must agree with owed exactly.
+    corrupt(
+        restore(&catch_up, RuntimeCheckpoint { owed: 2, owed_due: vec![1], ..Default::default() }, 0),
+        "does not match",
+    );
+
+    // A valid legacy snapshot (within both bounds) still restores and its
+    // catch-up debt is rebuilt from base without rejection.
+    let valid_cp = checkpoint_for(
+        &catch_up,
+        RuntimeCheckpoint { base: 12_345, owed: 3, ..Default::default() },
+        0,
+    );
+    let mut restored = Kernel::new(1);
+    restore_kernel(&mut restored, &valid_cp).expect("valid legacy catch-up debt restores");
+    let exported = export_kernel(&restored).unwrap();
+    assert_eq!(exported.slots.len(), 1);
+    assert_eq!(exported.slots[0].runtime.owed, 3);
+    assert_eq!(exported.slots[0].runtime.owed_due, vec![12_345; 3]);
+}
