@@ -32,3 +32,53 @@ test("trigger filters use current metadata only in raw mode and escape it", () =
   assert.doesNotMatch(render("patrol", true), /T4\.2/);
   assert.match(render("new", true), /T4\.2/);
 });
+
+test("capability revocation preserves trigger running status", () => {
+  const trigger = { kernel: 1, slot: 0, generation: 1 };
+  const state = panel.project([
+    { kind: "trigger.created", seq: 1, at_us: 1, trigger, data: { status: "running" } },
+    { kind: "trigger.state_changed", seq: 2, at_us: 2, trigger, data: { to: "revoked", scope: "capabilities" } },
+  ]);
+  const sum = panel.summary(state, 0);
+  assert.equal(sum.triggers[0].status, "running");
+
+  panel.applyEvent(state, {
+    kind: "trigger.state_changed", seq: 3, at_us: 3, trigger, data: { to: "paused" },
+  });
+  assert.equal(panel.summary(state, 0).triggers[0].status, "paused");
+});
+
+test("macro-step effect events merge as derived without counting as unattributed", () => {
+  const trigger = { kernel: 1, slot: 0, generation: 1 };
+  const attribution = {
+    effect_id: 1,
+    op: "click",
+    origin: "macro_step",
+    root_round: 3,
+    parent_round: 4,
+    invocation: 7,
+    step: "click_ok",
+    step_ticket: 42,
+    stream: [2, 5],
+  };
+  const state = panel.project([
+    { kind: "round.started", seq: 1, at_us: 10, trigger, round: 4, data: { target: "llm" } },
+    { kind: "effect.queued", seq: 2, at_us: 20, trigger, round: null, data: attribution },
+    { kind: "effect.dispatched", seq: 3, at_us: 30, trigger, round: null, data: { ...attribution, ticket: 99 } },
+    { kind: "effect.applied", seq: 4, at_us: 40, trigger, round: null, data: { ...attribution, ticket: 99 } },
+  ]);
+  const sum = panel.summary(state, 0);
+  assert.equal(sum.counts.effects_without_round, 0);
+  assert.equal(sum.effects.length, 1);
+  assert.equal(sum.effects[0].key, "macro:7:1:click_ok");
+  assert.equal(sum.effects[0].derived, true);
+  assert.equal(sum.effects[0].origin, "macro_step");
+  assert.equal(sum.effects[0].step_ticket, 42);
+  assert.deepEqual(Array.from(sum.effects[0].stream), [2, 5]);
+  assert.equal(sum.effects[0].ticket, 99);
+  assert.equal(sum.effects[0].status, "applied");
+  assert.equal(sum.rounds[0].derived_effects, 1);
+  assert.equal(sum.rounds[0].direct_effects, 0);
+  assert.equal(sum.rounds[0].effects, 1);
+  assert.match(panel.renderEffects(sum), /派生/);
+});

@@ -807,7 +807,7 @@ function applyEvent(state, event) {
       if (!ref) break;
       const view = triggerView(state, ref, at);
       const status = text(data, "to");
-      if (status !== null) view.status = status;
+      if (data.scope !== "capabilities" && status !== null) view.status = status;
       const error = text(data, "error");
       if (error !== null) view.last_error = error;
       const due = number(data, "next_due_us");
