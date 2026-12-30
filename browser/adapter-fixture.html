@@ -47,6 +47,12 @@
     font: 12px ui-monospace, monospace;
     word-break: break-all;
   }
+  /* Keep the full key history in the DOM without moving the drag targets
+     as the log wraps at different system font widths. */
+  #keys-out {
+    height: 56px;
+    overflow: auto;
+  }
   /* Two controls at fixed viewport coordinates, for the coordinate tests. */
   .geo {
     position: absolute;

@@ -38,6 +38,10 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 const PATIENCE: Duration = Duration::from_secs(60);
 const KERNEL_PROGRAM: u64 = u64::MAX;
 
+#[cfg(target_os = "linux")]
+#[path = "fixtures/linux_group.rs"]
+mod linux_group;
+
 #[cfg(feature = "browser-host")]
 #[path = "fixtures/chrome.rs"]
 mod chrome;
@@ -437,6 +441,8 @@ struct Running {
 impl Running {
     fn start(evidence: &Evidence, config_path: &Path, extra: &[&str], env: &[(&str, &str)]) -> Self {
         let mut command = Command::new(host_bin());
+        #[cfg(target_os = "linux")]
+        linux_group::isolate(&mut command);
         // This fixture binds its own HTTP model on 127.0.0.1. Keep synthetic
         // requests on loopback even when the test runner uses a proxy.
         for key in ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"] {
@@ -558,6 +564,7 @@ fn post_estop(url: &str, reason: &str) -> (u16, String) {
 }
 
 /// Processes of the given names whose command line carries this case token.
+#[cfg(not(target_os = "linux"))]
 fn processes(marker: &str, names: &[&str]) -> Vec<(u32, String, String)> {
     #[cfg(not(windows))] { let _ = (marker, names); return Vec::new(); }
     #[cfg(windows)]
@@ -572,10 +579,15 @@ fn processes(marker: &str, names: &[&str]) -> Vec<(u32, String, String)> {
     }
 }
 
-fn leftover_processes(marker: &str) -> Vec<String> {
+fn leftover_processes(_host: &Running, _marker: &str) -> Vec<String> {
+    #[cfg(target_os = "linux")]
+    let host_pid = _host.child.lock().unwrap_or_else(PoisonError::into_inner).id();
     let deadline = Instant::now() + Duration::from_secs(20);
     loop {
-        let found: Vec<String> = processes(marker, &["node.exe", "hr-host.exe"]).into_iter().map(|(pid, name, _)| format!("{pid} {name}")).collect();
+        #[cfg(target_os = "linux")]
+        let found: Vec<String> = linux_group::members(host_pid).iter().map(u32::to_string).collect();
+        #[cfg(not(target_os = "linux"))]
+        let found: Vec<String> = processes(_marker, &["node.exe", "hr-host.exe"]).into_iter().map(|(pid, name, _)| format!("{pid} {name}")).collect();
         if found.is_empty() || Instant::now() >= deadline { return found; }
         thread::sleep(Duration::from_millis(100));
     }
@@ -1053,7 +1065,7 @@ fn w9_2_revocation_while_effect_waits_blocks_later_effect() {
         let requests = mock.requests();
         diagnostics(evidence, &finished, &events, &journal, &requests);
         assert_reconciled(evidence, &events);
-        let leftovers = leftover_processes(&marker);
+        let leftovers = leftover_processes(&host, &marker);
         evidence.write("processes.txt", &format!("leftover node/hr-host processes for {marker}: {leftovers:?}\n"));
         assert_eq!(finished.code, 0, "hr-host exits cleanly; stderr: {}", finished.stderr);
         let summary = finished.summary();
@@ -1130,7 +1142,7 @@ fn w9_2_scene_change_while_effect_waits_rejects_queued_effect() {
         let requests = mock.requests();
         diagnostics(evidence, &finished, &events, &journal, &requests);
         assert_reconciled(evidence, &events);
-        let leftovers = leftover_processes(&marker);
+        let leftovers = leftover_processes(&host, &marker);
         evidence.write("processes.txt", &format!("leftover node/hr-host processes for {marker}: {leftovers:?}\n"));
         assert_eq!(finished.code, 0, "hr-host exits cleanly; stderr: {}", finished.stderr);
         let summary = finished.summary();
@@ -1182,7 +1194,7 @@ fn w9_2_stream_disconnect_after_applied_action_does_not_replay() {
         let requests = mock.requests();
         diagnostics(evidence, &finished, &events, &journal, &requests);
         assert_reconciled(evidence, &events);
-        let leftovers = leftover_processes(&marker);
+        let leftovers = leftover_processes(&host, &marker);
         evidence.write("processes.txt", &format!("leftover node/hr-host processes for {marker}: {leftovers:?}\n"));
         assert_eq!(finished.code, 0, "hr-host ends gracefully after the broken stream; stderr: {}", finished.stderr);
         let summary = finished.summary();
@@ -1248,7 +1260,7 @@ fn w9_2_no_ack_without_deadline_is_stopped_by_panel_and_not_replayed() {
         let journal = read_jsonl(&journal_path);
         let requests = mock.requests();
         assert_reconciled(evidence, &events);
-        let leftovers = leftover_processes(&marker);
+        let leftovers = leftover_processes(&host, &marker);
         evidence.write("processes.txt", &format!("leftover node/hr-host processes for {marker}: {leftovers:?}\n"));
         finished.stdout.push_str("\n");
         diagnostics(evidence, &finished, &events, &journal, &requests);
@@ -1324,7 +1336,7 @@ fn w9_2_panel_estop_with_acknowledging_device_explains_inflight() {
         let journal = read_jsonl(&journal_path);
         let requests = mock.requests();
         assert_reconciled(evidence, &events);
-        let leftovers = leftover_processes(&marker);
+        let leftovers = leftover_processes(&host, &marker);
         evidence.write("processes.txt", &format!("leftover node/hr-host processes for {marker}: {leftovers:?}\n"));
         diagnostics(evidence, &finished, &events, &journal, &requests);
         assert_eq!(finished.code, 3, "the panel estop exits with code 3; stderr: {}", finished.stderr);

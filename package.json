@@ -13,7 +13,9 @@
     "test:recovery": "cargo test --manifest-path kernel/Cargo.toml --locked --all-features --test any_ledger_recovery -- --test-threads=1",
     "test:resident": "cargo test --manifest-path kernel/Cargo.toml --release --locked --all-features --test acceptance_strict -- --test-threads=1",
     "test:browser": "cargo test --manifest-path kernel/Cargo.toml --release --locked --all-features --test acceptance_strict -- --ignored --nocapture --test-threads=1",
-    "test:ring2": "npm run test:browser -- ring2_first_symbol_precedes_stream_end"
+    "test:ring2": "npm run test:browser -- ring2_first_symbol_precedes_stream_end",
+    "test:adapter:linux": "HRT_TEST_SYSTEM_CHROMIUM=1 node --test browser/adapter.test.mjs",
+    "test:host-process:linux": "HRT_TEST_SYSTEM_CHROMIUM=1 cargo test --manifest-path kernel/Cargo.toml --locked --all-features --test host_process --test recovery_operator_contract --no-fail-fast -- --test-threads=1 a_pure_program_configuration assembly_failures_leave configuration_errors_are_listed registered_model_routes_dispatch summary_reports_retained the_panel_serves_the_default_view real_self_test_process_summary"
   },
   "devDependencies": {
     "playwright-core": "^1.66.0"
