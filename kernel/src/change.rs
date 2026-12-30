@@ -467,7 +467,7 @@ mod tests {
         assert_eq!(d.observe(&b, 100_000, None), ChangeDecision::Pending);
         assert_eq!(d.observe(&a, 150_000, None), ChangeDecision::None, "back to A cancels pending");
         let mut t = 200_000;
-        for i in 0..20 { // periodic short flicker below settle, returning to A between peaks
+        for _ in 0..20 { // periodic short flicker below settle, returning to A between peaks
             t += 50_000; assert_eq!(d.observe(&b, t, None), ChangeDecision::Pending);
             t += 50_000; assert_eq!(d.observe(&a, t, None), ChangeDecision::None);
         }

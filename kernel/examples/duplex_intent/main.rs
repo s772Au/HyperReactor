@@ -117,7 +117,7 @@ fn receive(host: &mut Host, rx: &Receiver<Request>, now: u64) -> Request {
     }
 }
 
-fn fixture() -> (Host, Arc<RecordingDevice>, Arc<ManualClock>, Receiver<Request>) {
+fn prepare(cfg: HostConfig) -> (Host, Arc<RecordingDevice>, Arc<ManualClock>, Receiver<Request>) {
     let device = Arc::new(RecordingDevice::default());
     let clock = Arc::new(ManualClock::new(START));
     let (tx, rx) = mpsc::sync_channel(3);
@@ -125,10 +125,14 @@ fn fixture() -> (Host, Arc<RecordingDevice>, Arc<ManualClock>, Receiver<Request>
     deps.clock = clock.clone();
     deps.model = Some(Arc::new(Wire(tx)));
     deps.output = Arc::new(RecordingOutput::new());
+    (Host::new(cfg, deps), device, clock, rx)
+}
+
+fn fixture() -> (Host, Arc<RecordingDevice>, Arc<ManualClock>, Receiver<Request>) {
     let cfg = config();
     let planned = cfg.resolve(START).unwrap().triggers;
-    let mut host = Host::new(cfg, deps);
-    host.register_planned_group(&planned, GroupSubscriptions::RejectOverlap, START)
+    let (mut host, device, clock, rx) = prepare(cfg);
+    host.install_static_group(&planned, GroupSubscriptions::RejectOverlap, START)
         .expect("independent draft and voice channels");
     host.step(START);
     (host, device, clock, rx)
@@ -338,6 +342,85 @@ fn main() -> Result<(), &'static str> {
         );
     }
     Ok(())
+}
+
+#[test]
+fn static_voice_group_validates_its_own_members_before_taking_slots() {
+    use hyperreactor_kernel::host::registration::StaticGroupError;
+
+    let mut cfg = config();
+    cfg.triggers[0]["root_grants"] = json!([{"holder":"self","target":"T2","right":"get"}]);
+    let mut plans = cfg.resolve(START).unwrap().triggers;
+    let (mut host, device, _, rx) = prepare(cfg);
+    let before = host.live_handles();
+    let policy = GroupSubscriptions::RejectOverlap;
+    // A subset must not borrow a similarly named instance in the host.
+    let peer = host.register_planned(&plans[1], START).unwrap();
+    assert!(matches!(
+        host.install_static_group(&plans[..1], policy, START),
+        Err(StaticGroupError::Grant { index: 0, position: 0, .. })
+    ));
+    plans[1].managed = true;
+    assert_eq!(
+        host.install_static_group(&plans, policy, START),
+        Err(StaticGroupError::Managed { index: 1 })
+    );
+    plans[1].managed = false;
+    plans[1].id = plans[0].id.clone();
+    assert_eq!(
+        host.install_static_group(&plans, policy, START),
+        Err(StaticGroupError::InvalidId { index: 1 })
+    );
+    assert_eq!(host.kernel().voice_binding(), Some(peer));
+    assert_eq!(host.live_handles().len(), before.len() + 1);
+    assert!(rx.try_recv().is_err() && device.acts().is_empty());
+}
+
+#[test]
+fn a_refused_root_releases_the_voice_group_for_immediate_reuse() {
+    use hyperreactor_kernel::host::registration::StaticGroupError;
+
+    let mut cfg = config();
+    cfg.triggers[0]["root_grants"] = json!([
+        {"holder":"self","target":"T2","right":"get","level":"manage"},
+        {"holder":"T2","target":"self","right":"read"}
+    ]);
+    let mut plans = cfg.resolve(START).unwrap().triggers;
+    let (mut host, device, _, rx) = prepare(cfg);
+    let before = host.live_handles();
+    let policy = GroupSubscriptions::RejectOverlap;
+    let original = std::mem::replace(&mut plans[0].grants[1].op, "unknown".into());
+    assert!(matches!(
+        host.install_static_group(&plans, policy, START),
+        Err(StaticGroupError::Grant { index: 0, position: 1, .. })
+    ));
+    assert_eq!(host.live_handles(), before);
+    assert_eq!(host.kernel().voice_binding(), None);
+
+    // No Host step or budget cleanup by the caller. Configuration IDs still
+    // point to this install after a retry in reverse slice order.
+    plans[0].grants[1].op = original;
+    plans.reverse();
+    let handles = host.install_static_group(&plans, policy, START).unwrap();
+    let (voice, draft) = (handles[0], handles[1]);
+    assert_eq!(host.kernel().voice_binding(), Some(voice));
+    assert!(host.harness().has(draft, voice, "@get"));
+    assert!(host.harness().has(voice, draft, "read"));
+    assert!(!host.harness().has(voice, draft, "@read"));
+    host.step(START);
+    assert_eq!(host.kernel().voice_binding(), Some(voice));
+    assert!(host.harness().has(draft, voice, "@get"));
+    let created: Vec<_> = host.bus().snapshot(0).into_iter()
+        .filter(|event| event.kind == EventKind::TriggerCreated)
+        .filter_map(|event| event.trigger)
+        .filter(|h| h.slot() == voice.slot() || h.slot() == draft.slot())
+        .collect();
+    assert_eq!(created.len(), 4);
+    assert_eq!(&created[2..], &[voice, draft]);
+    assert_ne!(created[0], draft);
+    assert_ne!(created[1], voice);
+    assert!(!host.harness().has(created[0], created[1], "@get"), "refused group kept a grant");
+    assert!(rx.try_recv().is_err() && device.acts().is_empty());
 }
 
 #[test]
