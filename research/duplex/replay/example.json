@@ -1,0 +1,17 @@
+[
+  {
+    "setup_us": 500,
+    "frames": [
+      {"end_sample": 5120, "speech_us": 100000, "advice_ns": 220000000, "text": "read", "final": false},
+      {"end_sample": 10240, "speech_us": 105000, "advice_ns": 18000000, "text": "read back", "final": false},
+      {"end_sample": 10656, "speech_us": 120000, "advice_ns": 16000000, "text": "Read the last line.", "final": true}
+    ]
+  },
+  {
+    "setup_us": 0,
+    "frames": [
+      {"end_sample": 5120, "speech_us": 90000, "advice_ns": 20000000, "text": "刚才", "final": false},
+      {"end_sample": 10240, "speech_us": 80000, "advice_ns": 15000000, "text": "刚才几点？", "final": true}
+    ]
+  }
+]

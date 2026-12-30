@@ -1,0 +1,53 @@
+# When does a partial transcript expire?
+
+A speech recognizer emits a new hypothesis as audio arrives. A slower second worker scores each eligible hypothesis. To see whether a score is still useful, compare its completion time with the **next capture**, even if recognition of that capture is still in progress.
+
+This offline example uses Python 3.10+ and its standard library. You supply durations and transcripts. No model, device, sleep or running service is required. Run the following commands from the repository root in a POSIX shell.
+
+```sh
+d=research/duplex/replay
+python3 -B -m unittest discover -s "$d"
+python3 "$d/replay.py" < "$d/example.json"
+```
+
+The report contains only integer times in nanoseconds and status values. The first synthetic turn demonstrates all three outcomes.
+
+| Audio through | Speech ready | Advice ready | Status | Reason |
+| --- | --- | --- | --- | --- |
+| 320 ms | 420 ms | 640 ms | `stale` | The next capture wins the tie. |
+| 640 ms | 745 ms | — | `skipped` | The final 26 ms of audio arrived at 666 ms. |
+| 666 ms | 865 ms | 881 ms | `delivered` | The final result has no successor. |
+
+The first turn's `final_lag_ns` is 215,000,000. The second turn starts with both workers idle and ends 95 ms after its last capture.
+
+## Pass only final transcripts to the offline Host
+
+Use this option only for transcripts you intend to submit. It writes the actual text to stdout. The operator owns the ID mapping. Supply one distinct ID per turn in order.
+
+```sh
+d=research/duplex/replay
+python3 "$d/replay.py" --finals < "$d/example.json" |
+  cargo run --locked --manifest-path kernel/Cargo.toml --bin hr-host -- \
+  voice-query --config kernel/examples/voice-query.json --stdin-json \
+  --utterance-id 17 --utterance-id 9 --final
+```
+
+Expect two committed requests, first 17 then 9, and `final_committed=2` in the summary. The [voice-query operator](../../../docs/VOICE-QUERY-CLI.md) independently checks the input and request receipts. Only the two strings reach its standard input. The simulated clock, partials and advice never enter the Host. A delivered score grants no permission to interrupt a Trigger.
+
+## Supply a recording of your own
+
+Use [example.json](example.json) as a local fixture template. Keep private recordings out of the repository. The entire input is a single UTF-8 JSON array of 1 to 8 independent turns, at most 1 MiB including whitespace. Close stdin after the array. Unknown fields, duplicate keys and missing or ambiguous endings fail the entire batch before any output.
+
+Each turn has `setup_us` and 1 to 256 `frames`. Setup begins at time zero and can overlap the first capture. Each frame has the following fields.
+
+| Field | Meaning |
+| --- | --- |
+| `end_sample` | Cumulative 16 kHz sample count from 1 to 480,000. Each sample contributes exactly 62,500 ns. |
+| `speech_us` | Service time for this recognition step in microseconds. Include any final flush. |
+| `advice_ns` | Service time in nanoseconds if scoring this revision. Skipped work consumes zero time. |
+| `text` | Complete current transcript. A partial may be empty. A final must contain non-whitespace text. |
+| `final` | Boolean, true exactly on the last entry. Only this entry may repeat the preceding sample count. |
+
+Sample counts increase except for the closing marker above. All durations, including setup, are nonnegative integers bounded by 120 seconds each. Supply service times excluding queue waits. Keep durations fixed when comparing schedules, and remeasure if skipping a step changes later computation, such as cache reuse.
+
+The recognizer processes every frame serially from its `capture_ns`. Each `heard_ns` includes any wait for the previous recognition. Advice can start when both the transcript and the worker are available. If the next capture has already arrived, the worker skips the score and reports a null `ready_ns`. Otherwise the worker finishes even if the score becomes stale. The final lag includes both queues. Inter-turn backlog, wire time, Host dispatch and actual playback are outside this calculation.
