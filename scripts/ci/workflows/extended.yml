@@ -18,7 +18,7 @@ concurrency:
 jobs:
   extended-windows:
     name: extended (windows)
-    runs-on: windows-latest
+    runs-on: windows-2025
     timeout-minutes: 90
     env:
       PYTHONUTF8: '1'
@@ -45,7 +45,42 @@ jobs:
           if-no-files-found: warn
           retention-days: 30
 
-  # Linux extended verification (real Chromium) needs a runner with
-  # /usr/bin/chromium and the #248 entries. Hosted ubuntu-latest is not silently
-  # counted as passing it. Run extended-linux on an Astra/self-hosted runner and
-  # attach its summary, or add a labelled self-hosted job after such a runner exists.
+  extended-linux:
+    name: extended (linux, hosted Chromium)
+    # Non-blocking scheduled/manual job, enabled only after PR #248 merges.
+    # Pin x64 Ubuntu; its runner image currently provides /usr/bin/chromium.
+    # Probe it explicitly so a missing browser is an environment failure, never
+    # a silent pass. The self-hosted release job remains for fully controlled
+    # Debian/CfT evidence; a real-browser failure is kept for triage, not retried.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    env:
+      PYTHONUTF8: '1'
+      PYTHONDONTWRITEBYTECODE: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install Linux build prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential pkg-config libssl-dev procps
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Install locked JavaScript dependencies
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Probe system Chromium
+        run: test -x /usr/bin/chromium && /usr/bin/chromium --version
+      - name: Extended verification (Linux)
+        run: python scripts/ci/run_gate.py --layer extended-linux --output-dir artifacts/ci
+      - name: Publish evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: extended-linux-${{ github.sha }}-${{ github.run_attempt }}
+          path: artifacts/ci
+          if-no-files-found: warn
+          retention-days: 30
