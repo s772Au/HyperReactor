@@ -3946,39 +3946,7 @@ mod tests {
 }
 
 #[cfg(test)]
-mod review_r2_tiny_classification_tests {
-    use super::*;
-    fn stored(width: u32, height: u32) -> Arc<StoredFrame> {
-        Arc::new(StoredFrame { id: 1, width, height, pixels: Vec::new(), encoded: true, captured_us: 1, sequence: 1, scene: 1, geometry: Roi::new(0, 0, 1, 1).unwrap() })
-    }
-    #[test]
-    fn checked_tiny_classification_never_wraps_or_panics_on_extreme_pixels_or_formats() {
-        let normal: Vec<_> = (0..11).map(|_| stored(64, 48)).collect();
-        assert!(encode_work_is_tiny(&normal, 2), "64x48 x11 x raw+flow = 67584 is tiny");
-        assert!(encode_work_is_tiny(&normal, 3), "101376 tiny");
-        assert!(!encode_work_is_tiny(&normal, 4), "135168 above budget");
-        let huge = vec![stored(u32::MAX, u32::MAX), stored(u32::MAX, u32::MAX)];
-        assert!(!encode_work_is_tiny(&huge, 1), "checked pixel sum overflow is non-tiny, not wrapped");
-        assert!(!encode_work_is_tiny(&vec![stored(u32::MAX, 65_536)], usize::MAX), "checked format multiply overflow is non-tiny");
-        assert!(!encode_work_is_tiny(&vec![stored(u32::MAX, 65_536); 65_536], 2));
-    }
-}
+mod review_r2_tiny_classification_tests;
 
 #[cfg(test)]
-mod review_r5_encoder_thread_accounting_tests {
-    use super::*;
-    #[test]
-    fn each_pool_has_general_workers_and_a_separate_tiny_lane() {
-        // Global spawn/join deltas require an isolated test process. See
-        // tests/encoder_thread_counts.rs. Inspect this pool's own handles here.
-        for general in [1usize, 2] {
-            let joined = Arc::new(AtomicUsize::new(0));
-            let pool = EncodePool::with_counter(general, Arc::clone(&joined), None);
-            assert_eq!(pool.threads.len(), general, "configured general pool threads reported separately");
-            assert!(pool.tiny_thread.is_some(), "dedicated tiny lane is present");
-            assert_eq!(joined.load(Ordering::Relaxed), 0);
-            drop(pool);
-            assert_eq!(joined.load(Ordering::Relaxed), general);
-        }
-    }
-}
+mod review_r5_encoder_thread_accounting_tests;
