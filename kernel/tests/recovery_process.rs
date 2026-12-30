@@ -494,3 +494,5 @@ mod combined_macro_step_then_uncertain;
 mod combined_macro_step_then_rejected_open;
 #[path = "recovery_process/combined_macro_step_then_uncertain_open.rs"]
 mod combined_macro_step_then_uncertain_open;
+#[path = "recovery_process/combined_macro_step_then_applied_open.rs"]
+mod combined_macro_step_then_applied_open;
