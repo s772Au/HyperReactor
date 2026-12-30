@@ -192,6 +192,166 @@ fn track_schema(tools: &[Value]) -> &Value {
 }
 
 #[test]
+fn vision_motion_samples_only_the_confirmed_view_without_dispatch_or_rebinding() {
+    let mut world = TrackWorld::new(vec![], TrackingConfig::default(), &[]);
+    assert!(world.host.vision_motion_sensor(GO, None).is_none());
+    world.prime();
+    let primary = TrackAlgorithmId::new("last_position", 1);
+    let absent = TrackAlgorithmId::new("constant_velocity", 1);
+    let before = world.host.vision_stats().clone();
+    assert!(world.host.vision_motion_sensor("other", None).is_none());
+    assert!(world.host.vision_motion_sensor(GO, Some(&absent)).is_none());
+    let mut fast = world.host.vision_motion_sensor(GO, None).unwrap();
+    let mut smooth = world.host.vision_motion_sensor(GO, Some(&primary)).unwrap().smoothed();
+    assert!(fast.forecast(&world.host, world.clock_at() + 1_000).is_none());
+    assert_eq!(&before, world.host.vision_stats());
+    assert!(world.pump_until(|w| w.host.vision_stats().published > before.published));
+    let target = world.clock_at() + 1_000;
+    let after = world.host.vision_stats().clone();
+    let estimate = fast.forecast(&world.host, target).expect("two confirmed samples");
+    assert_eq!(estimate.measured, (100, 70), "the DPR 2 view stays in CSS pixels");
+    assert_eq!(estimate.predicted, estimate.measured);
+    assert_eq!(Some(estimate.captured_us), after.last_frame_us);
+    assert!(smooth.forecast(&world.host, target).is_none(), "independent first sample");
+    assert_eq!(fast.forecast(&world.host, target), Some(estimate));
+    assert!(fast.forecast(&world.host, world.clock_at()).is_none());
+    assert!(fast.forecast(&world.host, target + 1_000_000).is_none());
+    assert_eq!(&after, world.host.vision_stats());
+    assert!(world.transport.requests().is_empty());
+    assert_eq!((world.applied(), world.dispatched(), world.device.acts().len()), (0, 0, 0));
+    assert_eq!(world.vision_materialized_bound_events(), 0);
+
+    // The last Host step is unchanged. Wall-clock expiry still applies.
+    world.clock.advance(801_000);
+    assert!(world.host.vision_motion_sensor(GO, None).is_none());
+    assert!(fast.forecast(&world.host, world.clock_at() + 1_000).is_none());
+}
+
+#[test]
+fn vision_motion_corrects_a_moving_view_and_requires_current_candidate_evidence() {
+    use hyperreactor_kernel::targets::Scene;
+
+    let device = Arc::new(RecordingDevice::new(scene_at(1, 1, 2.0)));
+    let clock = Arc::new(ManualClock::new(NOW));
+    let mut deps = HostDeps::new(device.clone());
+    deps.clock = clock.clone();
+    let mut cfg = HostConfig::default();
+    cfg.tools.vision = vision();
+    cfg.tools.candidates.enabled = false;
+    let mut host = Host::new(cfg, deps);
+    let scene = Scene { namespace: 4, epoch: 1 };
+    let supply = |host: &mut Host, x, id| {
+        host.tools_mut().set_candidates(&[item(id, "Go", x - 20, 60, 40, 20, 1)], scene, clock.now(), 2.0);
+    };
+    let next = |host: &mut Host, x| {
+        let prior = host.vision_stats().published;
+        device.script_capture(tracking_frame(Some((x, 70)), 2.0));
+        for _ in 0..1_000 {
+            supply(host, x, 1);
+            host.step(clock.advance(1_000));
+            if host.vision_stats().published > prior {
+                return;
+            }
+            std::thread::sleep(Duration::from_micros(200));
+        }
+        panic!("missing configured observation: {:?}", host.vision_stats());
+    };
+    next(&mut host, 100);
+    let mut sensor = host.vision_motion_sensor(GO, None).expect("configured first frame");
+    assert!(sensor.forecast(&host, clock.now() + 10_000).is_none());
+    next(&mut host, 108);
+    let forward = sensor.forecast(&host, clock.now() + 10_000).expect("moving right");
+    assert_eq!(forward.measured, (108, 70));
+    assert!(forward.predicted.0 > 108);
+    next(&mut host, 104);
+    let target = clock.now() + 10_000;
+    let back = sensor.forecast(&host, target).expect("moving left");
+    assert_eq!(back.measured, (104, 70));
+    assert!(back.predicted.0 < 104 && back.residual_px.unwrap().0 < 0);
+    supply(&mut host, 104, 2);
+    assert!(sensor.forecast(&host, target).is_none(), "same center, different object");
+    supply(&mut host, 101, 1);
+    assert!(sensor.forecast(&host, target).is_none(), "new listing disagrees with the measured center");
+    supply(&mut host, 104, 1);
+    assert_eq!(sensor.forecast(&host, target), Some(back));
+    assert!(host.tools().publish_view(clock.now(), &vec![0; 200 * 150 * 4]));
+    assert!(sensor.forecast(&host, target).is_none(), "newer untracked image in the view pool");
+    assert!(host.vision_motion_sensor(GO, None).is_none());
+    assert!(device.acts().is_empty());
+}
+
+#[test]
+fn vision_motion_rechecks_publication_issuer_and_exact_binding_before_another_step() {
+    let mut world = TrackWorld::new(vec![], TrackingConfig::default(), &[]);
+    world.prime();
+    let mut reader = world.host.vision_motion_sensor(GO, None).unwrap();
+    assert!(reader.forecast(&world.host, world.clock_at() + 1_000).is_none());
+    let first = world.host.vision_stats().published;
+    assert!(world.pump_until(|w| w.host.vision_stats().published > first));
+    let target = world.clock_at() + 1_000;
+    assert!(reader.forecast(&world.host, target).is_some());
+    let pool = world.host.tools().view_pool().unwrap();
+    let busy = pool.lock().unwrap();
+    assert!(reader.forecast(&world.host, target).is_none());
+    drop(busy);
+    assert!(reader.forecast(&world.host, target).is_some());
+    assert!(world.host.set_tracking_algorithm_enabled("last_position", 1, false));
+    assert!(reader.forecast(&world.host, target).is_none());
+    assert!(world.host.set_tracking_algorithm_enabled("last_position", 1, true));
+    assert!(world.host.vision_motion_sensor(GO, None).is_none());
+    assert!(world.pump_until(|w| w.host.vision_motion_sensor(GO, None).is_some()));
+    let mut fresh = world.host.vision_motion_sensor(GO, None).unwrap();
+    assert!(fresh.forecast(&world.host, world.clock_at() + 1_000).is_none());
+    let second = world.host.vision_stats().published;
+    assert!(world.pump_until(|w| w.host.vision_stats().published > second));
+    let target = world.clock_at() + 1_000;
+    assert!(reader.forecast(&world.host, target).is_none());
+    assert!(fresh.forecast(&world.host, target).is_some());
+    let issuer = world.host.tool_handle("track").unwrap();
+    assert!(world.host.kernel_mut().revoke(None, issuer, Rights::VIEW, |_, _, _| true));
+    assert!(fresh.forecast(&world.host, target).is_none());
+    assert!(world.host.vision_motion_sensor(GO, None).is_none());
+    assert!(world.device.acts().is_empty());
+}
+
+#[test]
+fn vision_motion_pins_an_existing_variant_and_rejects_a_new_scene_before_pump() {
+    let scripts = vec![step_track(r#"{"name":"go","algorithm":"constant_velocity"}"#)];
+    let mut world = TrackWorld::new(scripts, TrackingConfig::default(), &[]);
+    let variant = TrackAlgorithmId::new("constant_velocity", 1);
+    world.prime();
+    assert!(world.host.vision_motion_sensor(GO, Some(&variant)).is_none());
+    world.fire_caller("caller");
+    assert!(world.pump_until(|w| w.applied() == 1 && w.host.rounds().is_empty()));
+    let mut primary = world.host.vision_motion_sensor(GO, None).unwrap();
+    let mut alt = world.host.vision_motion_sensor(GO, Some(&variant)).unwrap();
+    assert!(primary.forecast(&world.host, world.clock_at() + 1_000).is_none());
+    assert!(alt.forecast(&world.host, world.clock_at() + 1_000).is_none());
+    let before = world.host.vision_stats().published;
+    assert!(world.pump_until(|w| w.host.vision_stats().published > before));
+    let target = world.clock_at() + 1_000;
+    assert!(primary.forecast(&world.host, target).is_some());
+    assert!(alt.forecast(&world.host, target).is_some());
+    assert!(world.host.set_tracking_algorithm_enabled("constant_velocity", 1, false));
+    assert!(alt.forecast(&world.host, target).is_none());
+    assert!(primary.forecast(&world.host, target).is_some());
+    assert_eq!(world.vision_materialized_bound_events(), 1);
+    assert_eq!(world.device.acts().len(), 1, "only the scripted model turn dispatched");
+
+    let now = world.clock_at();
+    world.device.set_scene(scene_at(1, 2, 2.0));
+    world.host.bridge_mut().request_scene(now).unwrap();
+    for _ in 0..1_000 {
+        world.host.poll_device(now);
+        if world.host.scene().revision == 2 { break; }
+        std::thread::sleep(Duration::from_micros(200));
+    }
+    assert_eq!(world.host.scene().revision, 2);
+    assert!(primary.forecast(&world.host, target).is_none());
+    assert!(world.host.vision_motion_sensor(GO, None).is_none());
+}
+
+#[test]
 fn default_catalog_and_default_binding_still_use_only_the_two_legacy_methods() {
     let mut world = TrackWorld::new(vec![step_track(r#"{"name":"go"}"#), step_done()], TrackingConfig::default(), &[]);
     world.prime();

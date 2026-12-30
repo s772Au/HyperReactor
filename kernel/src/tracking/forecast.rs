@@ -74,6 +74,23 @@ impl MotionSensor {
         self
     }
 
+    // A name, target identity and algorithm version can all recur after a
+    // rebind. Only the original tracker owns this exact snapshot.
+    pub(crate) fn follows(&self, tracker: &super::Tracker, published: &TrackRef, owner: crate::Handle) -> bool {
+        self.source.owner == owner
+            && self.source.snapshot.ptr_eq(&tracker.reference.snapshot)
+            && self.source.snapshot.ptr_eq(&published.snapshot)
+    }
+
+    pub(crate) fn confirms_view(&self, frame: &crate::frames::Frame, kernel: &crate::Kernel, now: u64) -> Option<()> {
+        let hit = self.source.visible(now)?.last;
+        if hit.pool_id != frame.pool_id || hit.frame != frame.sequence() || hit.captured_us != frame.captured_us() {
+            return None;
+        }
+        (self.source.click_evidence.as_ref()?)(kernel, now, hit.center())?;
+        Some(())
+    }
+
     /// Ingest the visible fix and estimate a future center. Polling the same
     /// frame for multiple horizons never feeds a prediction back as a fix.
     /// A new stream, missing frame or non-increasing capture time needs a new
