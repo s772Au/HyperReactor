@@ -338,6 +338,44 @@
           ]
         },
         {
+          "id": "ipc-adapter",
+          "run": [
+            "npm",
+            "run",
+            "test:adapter"
+          ],
+          "kind": "cargo-test",
+          "expect_tests": true,
+          "timeout_seconds": 900,
+          "features": [
+            "rust",
+            "ipc",
+            "adapter"
+          ]
+        },
+        {
+          "id": "platform-storage",
+          "run": [
+            "cargo",
+            "test",
+            "--locked",
+            "--all-features",
+            "--manifest-path",
+            "kernel/Cargo.toml",
+            "--test",
+            "platform_storage_contract"
+          ],
+          "kind": "cargo-test",
+          "expect_tests": true,
+          "timeout_seconds": 600,
+          "features": [
+            "rust",
+            "sqlite",
+            "paths",
+            "persistence"
+          ]
+        },
+        {
           "id": "security-contracts",
           "run": [
             "cargo",
@@ -531,6 +569,44 @@
           "features": [
             "node",
             "desktop"
+          ]
+        },
+        {
+          "id": "ipc-adapter",
+          "run": [
+            "npm",
+            "run",
+            "test:adapter"
+          ],
+          "kind": "cargo-test",
+          "expect_tests": true,
+          "timeout_seconds": 900,
+          "features": [
+            "rust",
+            "ipc",
+            "adapter"
+          ]
+        },
+        {
+          "id": "platform-storage",
+          "run": [
+            "cargo",
+            "test",
+            "--locked",
+            "--all-features",
+            "--manifest-path",
+            "kernel/Cargo.toml",
+            "--test",
+            "platform_storage_contract"
+          ],
+          "kind": "cargo-test",
+          "expect_tests": true,
+          "timeout_seconds": 600,
+          "features": [
+            "rust",
+            "sqlite",
+            "paths",
+            "persistence"
           ]
         },
         {
@@ -874,6 +950,42 @@
             "linux",
             "node",
             "browser"
+          ]
+        },
+        {
+          "id": "adapter-launch",
+          "run": [
+            "env",
+            "HRT_TEST_SYSTEM_CHROMIUM=1",
+            "node",
+            "--test",
+            "browser/adapter-launch.test.mjs"
+          ],
+          "kind": "node-test",
+          "expect_tests": true,
+          "timeout_seconds": 300,
+          "features": [
+            "linux",
+            "node",
+            "browser",
+            "launch"
+          ]
+        },
+        {
+          "id": "host-process-linux",
+          "run": [
+            "npm",
+            "run",
+            "test:host-process:linux"
+          ],
+          "kind": "cargo-test",
+          "expect_tests": true,
+          "timeout_seconds": 1200,
+          "features": [
+            "linux",
+            "rust",
+            "browser",
+            "process"
           ]
         }
       ]
