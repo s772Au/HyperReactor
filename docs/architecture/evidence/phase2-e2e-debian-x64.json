@@ -1,0 +1,386 @@
+{
+  "cancellation": {
+    "aborted_round_events": 1,
+    "checkpoint_tmp_present": false,
+    "delivered_rounds_before_stop": 1,
+    "device_acts": 0,
+    "files_after_drop": [
+      "archive.sqlite",
+      "state.checkpoint.prev",
+      "state.json"
+    ],
+    "llm_rounds_after": 0,
+    "normal_payload_reserved_bytes": 0,
+    "paused_restored_triggers": 1,
+    "payload_budget_snapshot": {
+      "macro": {
+        "limit": 12582912,
+        "reserved": 0
+      },
+      "normal": {
+        "limit": 12582912,
+        "reserved": 0
+      },
+      "total": {
+        "limit": 25165824,
+        "reserved": 0
+      }
+    },
+    "pending_device_effects": 0,
+    "reopen_after_drop": true,
+    "rounds_after": 0,
+    "stop_reason": "stop handle",
+    "total_payload_reserved_bytes": 0,
+    "transport_streams_after_stop": 1,
+    "transport_streams_before_stop": 1
+  },
+  "cost": {
+    "currency": "synthetic micro-USD",
+    "input_micro_usd_per_token": 1,
+    "note": "illustrative integer unit prices, not a provider tariff",
+    "output_micro_usd_per_token": 3,
+    "scope": "fixed task suite; scripted token receipts only, no real provider charge",
+    "task_suite_micro_usd": 786
+  },
+  "cpu_memory": {
+    "caveats": [
+      "includes each child's device pump and archive threads and the test thread inside the measured process",
+      "the profile named in environment.profile changes absolute numbers; this is not a performance claim or cross-platform result",
+      "3 independent child samples with 4 unmeasured warmup rounds per child; variance/stddev are descriptive population statistics over 3 samples, not a confidence interval or significance test",
+      "peak working set includes the warmup phase and the test-binary startup baseline; the CPU delta starts after warmup",
+      "each OS and architecture requires a separate run. Linux CPU deltas have clock-tick resolution and can be zero"
+    ],
+    "cpu": {
+      "note": "user_ms/system_ms/total_ms are the first child sample for continuity; 3-sample min/median/max/mean/variance/stddev are in summary; CPU is a child-process delta sampled after test-binary startup and the unmeasured warmup phase; no per-Host attribution",
+      "per_iteration_repeat_variation": {
+        "count": 3,
+        "max": 14.166666666666666,
+        "mean": 13.888888888888888,
+        "median": 14.166666666666666,
+        "min": 13.333333333333334,
+        "stddev": 0.39283710065919253,
+        "variance": 0.15432098765432056
+      },
+      "repeat_variation": {
+        "count": 3,
+        "max": 170.0,
+        "mean": 166.66666666666666,
+        "median": 170.0,
+        "min": 160.0,
+        "stddev": 4.714045207910316,
+        "variance": 22.222222222222218
+      },
+      "status": "measured",
+      "system_ms": 10.0,
+      "total_ms": 170.0,
+      "total_ms_per_iteration": 14.166666666666666,
+      "user_ms": 160.0
+    },
+    "isolated_child": {
+      "arch": "x86_64",
+      "cpu_system_ms": 10.0,
+      "cpu_system_us": 10000,
+      "cpu_ticks_per_second": 100,
+      "cpu_total_ms": 170.0,
+      "cpu_total_ms_per_iteration": 14.166666666666666,
+      "cpu_total_us": 170000,
+      "cpu_user_ms": 160.0,
+      "cpu_user_us": 160000,
+      "iterations": 12,
+      "measured": true,
+      "note": "start sample is taken inside the child after test-binary startup and the unmeasured warmup phase, so CPU is the measured workload delta; peak working set includes the child's startup and warmup baseline; the parent test process and harness are excluded",
+      "peak_rss_bytes": 22740992,
+      "platform": "linux",
+      "private_end_bytes": null,
+      "profile": "debug",
+      "rss_end_bytes": 22740992,
+      "rss_start_bytes": 21987328,
+      "sampler": "Linux /proc/self/stat utime and stime in clock ticks, /proc/self/status VmRSS and VmHWM in KiB",
+      "warmup_iterations": 4,
+      "workload": "deterministic success_action + success_text rounds, each creating a fresh Host with RecordingDevice pump and ManualTransport"
+    },
+    "iterations": 12,
+    "memory": {
+      "note": "VmRSS and VmHWM are process-wide estimates. The peak includes startup and warmup. Private commit charge is unavailable and stays null.",
+      "peak_rss_bytes": 22740992,
+      "peak_rss_repeat_variation": {
+        "count": 3,
+        "max": 23011328.0,
+        "mean": 22827008.0,
+        "median": 22740992.0,
+        "min": 22728704.0,
+        "stddev": 130430.42982371867,
+        "variance": 17012097024.0
+      },
+      "private_end_bytes": null,
+      "rss_end_bytes": 22740992,
+      "rss_start_bytes": 21987328,
+      "status": "measured"
+    },
+    "method": "Linux /proc/self/stat utime and stime in clock ticks, /proc/self/status VmRSS and VmHWM in KiB",
+    "samples": [
+      {
+        "arch": "x86_64",
+        "cpu_system_ms": 10.0,
+        "cpu_system_us": 10000,
+        "cpu_ticks_per_second": 100,
+        "cpu_total_ms": 170.0,
+        "cpu_total_ms_per_iteration": 14.166666666666666,
+        "cpu_total_us": 170000,
+        "cpu_user_ms": 160.0,
+        "cpu_user_us": 160000,
+        "iterations": 12,
+        "measured": true,
+        "note": "start sample is taken inside the child after test-binary startup and the unmeasured warmup phase, so CPU is the measured workload delta; peak working set includes the child's startup and warmup baseline; the parent test process and harness are excluded",
+        "peak_rss_bytes": 22740992,
+        "platform": "linux",
+        "private_end_bytes": null,
+        "profile": "debug",
+        "rss_end_bytes": 22740992,
+        "rss_start_bytes": 21987328,
+        "sampler": "Linux /proc/self/stat utime and stime in clock ticks, /proc/self/status VmRSS and VmHWM in KiB",
+        "warmup_iterations": 4,
+        "workload": "deterministic success_action + success_text rounds, each creating a fresh Host with RecordingDevice pump and ManualTransport"
+      },
+      {
+        "arch": "x86_64",
+        "cpu_system_ms": 30.0,
+        "cpu_system_us": 30000,
+        "cpu_ticks_per_second": 100,
+        "cpu_total_ms": 160.0,
+        "cpu_total_ms_per_iteration": 13.333333333333334,
+        "cpu_total_us": 160000,
+        "cpu_user_ms": 130.0,
+        "cpu_user_us": 130000,
+        "iterations": 12,
+        "measured": true,
+        "note": "start sample is taken inside the child after test-binary startup and the unmeasured warmup phase, so CPU is the measured workload delta; peak working set includes the child's startup and warmup baseline; the parent test process and harness are excluded",
+        "peak_rss_bytes": 23011328,
+        "platform": "linux",
+        "private_end_bytes": null,
+        "profile": "debug",
+        "rss_end_bytes": 23011328,
+        "rss_start_bytes": 22827008,
+        "sampler": "Linux /proc/self/stat utime and stime in clock ticks, /proc/self/status VmRSS and VmHWM in KiB",
+        "warmup_iterations": 4,
+        "workload": "deterministic success_action + success_text rounds, each creating a fresh Host with RecordingDevice pump and ManualTransport"
+      },
+      {
+        "arch": "x86_64",
+        "cpu_system_ms": 30.0,
+        "cpu_system_us": 30000,
+        "cpu_ticks_per_second": 100,
+        "cpu_total_ms": 170.0,
+        "cpu_total_ms_per_iteration": 14.166666666666666,
+        "cpu_total_us": 170000,
+        "cpu_user_ms": 140.0,
+        "cpu_user_us": 140000,
+        "iterations": 12,
+        "measured": true,
+        "note": "start sample is taken inside the child after test-binary startup and the unmeasured warmup phase, so CPU is the measured workload delta; peak working set includes the child's startup and warmup baseline; the parent test process and harness are excluded",
+        "peak_rss_bytes": 22728704,
+        "platform": "linux",
+        "private_end_bytes": null,
+        "profile": "debug",
+        "rss_end_bytes": 21393408,
+        "rss_start_bytes": 23158784,
+        "sampler": "Linux /proc/self/stat utime and stime in clock ticks, /proc/self/status VmRSS and VmHWM in KiB",
+        "warmup_iterations": 4,
+        "workload": "deterministic success_action + success_text rounds, each creating a fresh Host with RecordingDevice pump and ManualTransport"
+      }
+    ],
+    "sampling": {
+      "measured_iterations_per_sample": 12,
+      "measured_iterations_total": 36,
+      "protocol": "3 sequential invocations of current_exe with --exact phase2_local_e2e_benchmark_contract --nocapture --test-threads=1 and HRT_PHASE2_ISOLATED_CHILD=1. Each child runs 2 warmup success_action + 2 warmup success_text rounds before the start sample, then 6 success_action + 6 success_text rounds between process samples.",
+      "sample_count": 3,
+      "summary_definition": "min/median/max/mean/variance/population stddev across independent child invocations; descriptive only, not a significance test",
+      "warmup_iterations_per_sample": 4
+    },
+    "scope": "process-isolated child invocations of this test binary; each child runs only warmup and the measured deterministic workload, and the parent test suite is excluded",
+    "status": "measured",
+    "summary": {
+      "cpu_total_ms": {
+        "count": 3,
+        "max": 170.0,
+        "mean": 166.66666666666666,
+        "median": 170.0,
+        "min": 160.0,
+        "stddev": 4.714045207910316,
+        "variance": 22.222222222222218
+      },
+      "cpu_total_ms_per_iteration": {
+        "count": 3,
+        "max": 14.166666666666666,
+        "mean": 13.888888888888888,
+        "median": 14.166666666666666,
+        "min": 13.333333333333334,
+        "stddev": 0.39283710065919253,
+        "variance": 0.15432098765432056
+      },
+      "peak_rss_bytes": {
+        "count": 3,
+        "max": 23011328.0,
+        "mean": 22827008.0,
+        "median": 22740992.0,
+        "min": 22728704.0,
+        "stddev": 130430.42982371867,
+        "variance": 17012097024.0
+      },
+      "private_end_bytes": {
+        "count": 0,
+        "status": "not_measured"
+      },
+      "rss_end_bytes": {
+        "count": 3,
+        "max": 23011328.0,
+        "mean": 22381909.333333332,
+        "median": 22740992.0,
+        "min": 21393408.0,
+        "stddev": 707635.2887023716,
+        "variance": 500747701816.8889
+      }
+    },
+    "workload": "deterministic success_action + success_text rounds, each creating a fresh Host with RecordingDevice pump and ManualTransport"
+  },
+  "environment": {
+    "arch": "x86_64",
+    "clock": "virtual clock: setup polls the synthetic scene at fixed NOW without advancing it; each measured Host::step advances the fixture's now by 1000 us manually (ManualClock itself does not auto-advance); measured timestamps are anchored at NOW; wall-clock sleeps only bound setup/thread/ack waits and never enter reported virtual timestamps",
+    "device": "RecordingDevice (synthetic scene and click receipts)",
+    "feature_sqlite": true,
+    "model": "ManualTransport events driven synchronously by the test (fresh scripted steps)",
+    "network": "none: no socket/browser/provider path is exercised by this fixture",
+    "os": "linux",
+    "profile": "debug"
+  },
+  "latency": {
+    "all_repeats_equal": true,
+    "anchor_us": 5000000,
+    "definition": "text-only Functions round; synchronous test-driven transport; setup at fixed NOW without advancing its clock; measured steps manually advance 1000 us each; all virtual timestamps anchored at NOW",
+    "excluded": "device receipt/pump scheduling and wall-clock time are not included in this deterministic latency",
+    "metrics": {
+      "anchor_us": 5000000,
+      "commit_at_us": 5001000,
+      "deliver_to_commit_us": 1000,
+      "deliver_to_sent_us": 0,
+      "first_token_us": 5001000,
+      "note": "setup polls the scene at fixed NOW without advancing it; round.timeline commit_start_us/commit_end_us are null without a device effect, so commit time is the RoundCommitted event timestamp",
+      "opportunity_us": 5000000,
+      "opportunity_us_note": "absolute virtual trigger-opportunity timestamp (not a duration); equals sent_us here",
+      "round_end_us": 5001000,
+      "sent_to_commit_us": 1000,
+      "sent_to_first_token_us": 1000,
+      "sent_us": 5000000,
+      "steps": 2,
+      "virtual_elapsed_us": 2000
+    },
+    "repeats": 3
+  },
+  "limits": [
+    "synthetic RecordingDevice and test-driven model only; no browser, real OS isolation, real provider, network or paid call",
+    "fixed 4-task classification suite: failed and refused tasks stay in the denominator",
+    "CPU and peak resident memory require Windows or readable Linux procfs. Each of 3 children runs 4 warmup rounds then 12 workload rounds. Process counters include device pump and archive threads. No per-Host attribution or OS thread counts.",
+    "scripted producer ack counts only a real wait_acknowledged==true within a 2 s window (< the 10 s Step::Block self-timeout); it is not an OS thread count",
+    "wall-clock latencies and throughput are not measured by this test; wall-clock sleeps are bounded waits only and never enter reported virtual timestamps"
+  ],
+  "producer_thread_ack": {
+    "abort_reason": "stop handle",
+    "ack_observation_timeouts": 0,
+    "ack_observed_count": 1,
+    "ack_observer_window_ms": 2000,
+    "cancellation_acknowledged": true,
+    "llm_rounds_after_stop": 0,
+    "rounds_after_stop": 0,
+    "rounds_started": 1,
+    "scripted_producers_in_flight_after_stop": 0,
+    "scripted_producers_in_flight_before_stop": 1,
+    "transport": "ScriptedTransport(Step::Block) wrapped to observe CancelToken acknowledgement",
+    "transport_requests_after_stop": 1,
+    "transport_requests_before_stop": 1
+  },
+  "recovery": {
+    "abandoned_count": 0,
+    "archive_head_after_resume": 2,
+    "archive_head_before": 1,
+    "checkpoint_revision_positive": true,
+    "checkpoint_revision_roundtrip_equal": true,
+    "config_equal_after_restart": true,
+    "device_acts_after_restart": 0,
+    "explicit_resume_new_round_commits": 1,
+    "interrupted_count": 1,
+    "llm_rounds_after_restart": 0,
+    "paused_triggers": 1,
+    "pending_device_effects_after_restart": 0,
+    "recovered": true,
+    "requests_after_restart": 0,
+    "restored_fires": 1,
+    "restored_status": "paused",
+    "rounds_after_restart": 0,
+    "uncertain_count": 1,
+    "uncertain_kinds": [
+      "device_effect"
+    ]
+  },
+  "schema": "phase2-local-e2e-v1",
+  "seed": 35347886005997,
+  "tasks": {
+    "failed": 1,
+    "input_tokens": 378,
+    "outcomes": [
+      {
+        "cache_hit_tokens": null,
+        "classification": "success",
+        "click": [
+          5,
+          17
+        ],
+        "effects_applied": 1,
+        "id": "success_action",
+        "input_tokens": 112,
+        "output_tokens": 42,
+        "refusals": 0,
+        "rounds_committed": 1
+      },
+      {
+        "cache_hit_tokens": null,
+        "classification": "refused",
+        "effects_applied": 0,
+        "id": "refused_intent",
+        "input_tokens": 175,
+        "output_tokens": 45,
+        "refusal_op": "tg",
+        "refusal_reason": "the management command was refused: Denied",
+        "refusals": 1,
+        "rounds_committed": 1
+      },
+      {
+        "abort_reason": "transport failed: phase2 scripted transport failure",
+        "aborted_rounds": 1,
+        "cache_hit_tokens": null,
+        "classification": "failed",
+        "effects_applied": 0,
+        "id": "transport_failure",
+        "input_tokens": 0,
+        "output_tokens": 0,
+        "refusals": 0,
+        "rounds_committed": 0
+      },
+      {
+        "cache_hit_tokens": null,
+        "classification": "success",
+        "effects_applied": 0,
+        "id": "success_text",
+        "input_tokens": 91,
+        "output_tokens": 49,
+        "refusals": 0,
+        "rounds_committed": 1
+      }
+    ],
+    "output_tokens": 136,
+    "refused": 1,
+    "success": 2,
+    "success_rate": 0.5,
+    "suite": "fixed deterministic classification suite, not a statistical success rate",
+    "total": 4
+  }
+}
