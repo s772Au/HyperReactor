@@ -696,6 +696,99 @@ fn operator_reply_timeout_cancels_pending_request_before_late_host_poll_changes_
 }
 
 #[test]
+fn operator_accepts_thirty_two_headers_and_refuses_the_next_or_an_oversized_set() {
+    let mut world = OperatorWorld::new();
+    let mut runtime =
+        OperatorRuntime::start(&mut world.host, "operator-a", TOKEN.as_bytes().to_vec(), 0)
+            .unwrap();
+    let addr = runtime.local_addr();
+    let host = format!("127.0.0.1:{}", addr.port());
+    let request = |extra: usize, pad: usize, body: &[u8]| -> Vec<u8> {
+        let mut text = format!(
+            "POST {OPERATOR_PATH} HTTP/1.1\r\nHost: {host}\r\nAuthorization: Bearer {TOKEN}\r\nX-HRT-Operator: 1\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n",
+            body.len()
+        );
+        for index in 0..extra {
+            text.push_str(&format!("X-Pad-{index}: {}\r\n", "a".repeat(pad)));
+        }
+        text.push_str("\r\n");
+        let mut raw = text.into_bytes();
+        raw.extend_from_slice(body);
+        raw
+    };
+    // Six fixed headers plus 26 extra form the documented limit of 32.
+    let accepted = send_raw(
+        &mut world.host,
+        &mut runtime,
+        &world.clock,
+        request(26, 0, br#"{"op":"list"}"#),
+    );
+    assert_eq!(accepted.status, 200, "{}", accepted.raw);
+    assert_eq!(
+        accepted.body,
+        json!({"ok": true, "operation": "list", "count": 0, "entries": []})
+    );
+    assert_eq!(events(&world.host, "operator.access").len(), 1);
+    // The 33rd header is refused by the worker before the Host handles it.
+    let refused = send_raw(
+        &mut world.host,
+        &mut runtime,
+        &world.clock,
+        request(27, 0, b""),
+    );
+    assert_eq!(refused.status, 400, "{}", refused.raw);
+    assert_eq!(
+        refused.body,
+        json!({"ok": false, "error": "HeadersTooLarge"})
+    );
+    assert!(refused.body.get("operation").is_none());
+    // Three modest headers stay under the per-line bound while their combined
+    // bytes exceed the 4096-byte aggregate header budget.
+    let oversized = send_raw(
+        &mut world.host,
+        &mut runtime,
+        &world.clock,
+        request(3, 1400, b""),
+    );
+    assert_eq!(oversized.status, 400, "{}", oversized.raw);
+    assert_eq!(
+        oversized.body,
+        json!({"ok": false, "error": "HeadersTooLarge"})
+    );
+    // A single header line above the per-line bound is refused the same way.
+    let long_line = send_raw(
+        &mut world.host,
+        &mut runtime,
+        &world.clock,
+        request(1, 4200, b""),
+    );
+    assert_eq!(long_line.status, 400, "{}", long_line.raw);
+    assert_eq!(
+        long_line.body,
+        json!({"ok": false, "error": "HeadersTooLarge"})
+    );
+    // The request line has its own 2048-byte bound and 414 response.
+    let long_target = format!("{}?{}", OPERATOR_PATH, "a".repeat(2100));
+    let long_line_request = format!(
+        "POST {long_target} HTTP/1.1\r\nHost: {host}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+    );
+    let long_request_line = send_raw(
+        &mut world.host,
+        &mut runtime,
+        &world.clock,
+        long_line_request.into_bytes(),
+    );
+    assert_eq!(long_request_line.status, 414, "{}", long_request_line.raw);
+    assert_eq!(
+        long_request_line.body,
+        json!({"ok": false, "error": "RequestLineTooLong"})
+    );
+    assert_eq!(events(&world.host, "operator.access").len(), 1);
+    assert!(events(&world.host, "operator.refused").is_empty());
+    runtime.shutdown(&mut world.host);
+}
+
+#[test]
 fn operator_framing_refusal_precedes_method_routing_and_worker_json_has_no_operation() {
     let mut world = OperatorWorld::new();
     let mut runtime = OperatorRuntime::start(&mut world.host, "operator-a", TOKEN.as_bytes().to_vec(), 0).unwrap();

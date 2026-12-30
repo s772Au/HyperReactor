@@ -1210,3 +1210,100 @@ fn write_operator_response(stream: &mut TcpStream, response: &OperatorResponse) 
     let _ = stream.shutdown(Shutdown::Write);
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{
+        io::{Read, Write},
+        net::{Ipv4Addr, TcpListener, TcpStream},
+        thread,
+    };
+
+    #[test]
+    fn timed_out_reply_relays_the_authoritative_response_after_the_host_claimed_it() {
+        let shared = Arc::new(OperatorShared {
+            pending: Mutex::new(VecDeque::new()),
+            stop: AtomicBool::new(false),
+            active: AtomicUsize::new(0),
+            wake: crate::host::StopHandle::new(),
+        });
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let addr = listener.local_addr().unwrap();
+        let worker_shared = shared.clone();
+        let worker = thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            serve_operator_connection(stream, worker_shared);
+        });
+        let mut client = TcpStream::connect(addr).unwrap();
+        client
+            .set_read_timeout(Some(Duration::from_millis(200)))
+            .unwrap();
+        let body = br#"{"op":"list"}"#;
+        let request = format!(
+            "POST {OPERATOR_PATH} HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            body.len()
+        );
+        client.write_all(request.as_bytes()).unwrap();
+        client.write_all(body).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let pending = loop {
+            if let Some(item) = shared.take_pending().into_iter().next() {
+                break item;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "worker did not submit a pending request"
+            );
+            thread::sleep(Duration::from_millis(5));
+        };
+        assert_eq!(
+            pending.state.compare_exchange(
+                OPERATOR_PENDING_WAITING,
+                OPERATOR_PENDING_HANDLED,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ),
+            Ok(OPERATOR_PENDING_WAITING)
+        );
+        // Leave the Host-owned reply outstanding past the worker's reply
+        // timeout. The worker must not answer 503 for already claimed work.
+        let started = Instant::now();
+        let mut byte = [0u8; 1];
+        loop {
+            match client.read(&mut byte) {
+                Ok(0) => panic!("worker closed the connection before the reply timeout"),
+                Ok(_) => panic!("worker answered before the reply timeout"),
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                    ) =>
+                {
+                    if started.elapsed() >= OPERATOR_REPLY_TIMEOUT + Duration::from_millis(300) {
+                        break;
+                    }
+                }
+                Err(error) => panic!("client read failed before timeout: {error}"),
+            }
+        }
+        assert!(started.elapsed() >= OPERATOR_REPLY_TIMEOUT + Duration::from_millis(300));
+        let response = OperatorResponse {
+            status: 200,
+            body: br#"{"ok":true,"operation":"list","count":0,"entries":[]}"#.to_vec(),
+        };
+        pending.reply.send(response).unwrap();
+        client
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+        let mut raw = Vec::new();
+        client.read_to_end(&mut raw).unwrap();
+        let text = String::from_utf8(raw).expect("HTTP response is UTF-8");
+        assert!(text.starts_with("HTTP/1.1 200 OK\r\n"), "{text}");
+        assert!(
+            text.ends_with(r#"{"ok":true,"operation":"list","count":0,"entries":[]}"#),
+            "{text}"
+        );
+        worker.join().unwrap();
+    }
+}
