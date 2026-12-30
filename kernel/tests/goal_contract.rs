@@ -105,3 +105,351 @@ fn active_with_evidence(tag:&str)->(PathBuf,PathBuf){let root=temp(tag);let path
  let root4=temp("tamper-cmd");let path4=root4.join("goals.sqlite");let mut l4=GoalLedger::open(&path4,"operator").unwrap();create(&mut l4,def("operator",1,None));drop(l4);let fake=cmd("c-forged","operator",1,Some(0),"Pause",json!({"goal_id":"goal:phase52-demo","version":1}));let rh=hash_value("goal.command_request.v1",&serde_json::to_value(&fake).unwrap()).unwrap();let rj=serde_json::to_string(&fake).unwrap();let c4=rusqlite::Connection::open(&path4).unwrap();c4.execute("INSERT INTO goal_commands(command_id,request_hash,result_json,actor,action,request_json) VALUES(?1,?2,?3,?4,?5,?6)",rusqlite::params!["c-forged",rh,"{\"result\":{\"forged\":true}}","operator","Pause",rj]).unwrap();drop(c4);let e=GoalLedger::open(&path4,"operator").err().expect("forged command must fail audit mapping");assert!(e.contains("does not map to exactly one audit event"),"{e}");
  for r in [root,root2,root3,root4]{let _=std::fs::remove_dir_all(r);}
 }
+
+fn accepted_ledger(tag: &str) -> (PathBuf, GoalLedger, String) {
+    let root = temp(tag);
+    let path = root.join("goals.sqlite");
+    let mut ledger = GoalLedger::open(&path, "operator").unwrap();
+    create(&mut ledger, def("operator", 1, None));
+    assert!(
+        ledger
+            .apply(
+                &cmd(
+                    "c-act",
+                    "operator",
+                    1,
+                    Some(0),
+                    "Activate",
+                    json!({"goal_id": "goal:phase52-demo", "version": 1}),
+                ),
+                NOW,
+            )
+            .is_ok()
+    );
+    for (id, byte) in [("ev-exact_ok", 'a'), ("ev-p95", 'b')] {
+        assert!(
+            ledger
+                .apply(
+                    &cmd(
+                        &format!("c-ev-{id}"),
+                        "operator",
+                        2,
+                        Some(1),
+                        "RecordOperatorEvidence",
+                        evidence_payload("goal:phase52-demo", 1, id, byte),
+                    ),
+                    NOW,
+                )
+                .is_ok()
+        );
+    }
+    let accepted = ledger
+        .apply(
+            &cmd(
+                "c-accept",
+                "operator",
+                2,
+                Some(1),
+                "Accept",
+                json!({
+                    "goal_id": "goal:phase52-demo",
+                    "version": 1,
+                    "report_id": "report-inv",
+                    "evidence_ids": ["ev-exact_ok", "ev-p95"],
+                    "results": base_results2()
+                }),
+            ),
+            NOW,
+        )
+        .unwrap();
+    let acc_id = accepted["result"]["acceptance_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let st = ledger.state("goal:phase52-demo", 1).unwrap().unwrap();
+    assert_eq!(
+        (st.status, st.revision, st.epoch, st.standing),
+        (GoalStatus::Achieved, 3, 2, true)
+    );
+    (root, ledger, acc_id)
+}
+
+#[test]
+fn frozen_invalidation_reasons_resume_allowlist_and_unknown_reason_are_failclosed() {
+    const GOAL_ID: &str = "goal:phase52-demo";
+    let (root, mut ledger, mut acc_id) = accepted_ledger("invalidation-allowlist");
+
+    // Unknown reasons are in the frozen-enum rejection path: no state/audit/acceptance mutation.
+    let before_unknown = ledger.state(GOAL_ID, 1).unwrap().unwrap();
+    let acceptance_before = ledger.acceptance(&acc_id).unwrap().unwrap();
+    let audit_before = ledger.audit_events().unwrap().len();
+    let err = ledger
+        .apply(
+            &cmd(
+                "c-inv-unknown",
+                "operator",
+                before_unknown.revision,
+                Some(before_unknown.epoch),
+                "InvalidateAcceptance",
+                json!({"goal_id": GOAL_ID, "version": 1, "reason": "not_in_frozen_enum"}),
+            ),
+            NOW,
+        )
+        .unwrap_err();
+    assert!(err.contains("unknown invalidation reason"), "{err}");
+    let after_unknown = ledger.state(GOAL_ID, 1).unwrap().unwrap();
+    assert_eq!(
+        (
+            after_unknown.status,
+            after_unknown.revision,
+            after_unknown.epoch,
+            after_unknown.standing
+        ),
+        (GoalStatus::Achieved, 3, 2, true)
+    );
+    assert_eq!(
+        after_unknown.accepted_acceptance_id.as_deref(),
+        Some(acc_id.as_str())
+    );
+    assert_eq!(ledger.audit_events().unwrap().len(), audit_before);
+    assert!(ledger.acceptance_is_valid(GOAL_ID, 1, &acc_id).unwrap());
+    assert!(ledger.invalidations(&acc_id).unwrap().is_empty());
+    assert_eq!(
+        ledger.acceptance(&acc_id).unwrap().unwrap(),
+        acceptance_before
+    );
+
+    for (index, reason) in [
+        "evidence_tampered",
+        "evidence_missing",
+        "operator_reconsideration",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let before = ledger.state(GOAL_ID, 1).unwrap().unwrap();
+        assert_eq!(
+            (before.status, before.standing),
+            (GoalStatus::Achieved, true)
+        );
+        let inv = ledger
+            .apply(
+                &cmd(
+                    &format!("c-inv-{reason}"),
+                    "operator",
+                    before.revision,
+                    Some(before.epoch),
+                    "InvalidateAcceptance",
+                    json!({"goal_id": GOAL_ID, "version": 1, "reason": reason}),
+                ),
+                NOW,
+            )
+            .unwrap();
+        assert_eq!(inv["result"]["reason"], reason);
+        let invalidated = ledger.state(GOAL_ID, 1).unwrap().unwrap();
+        assert_eq!(
+            (
+                invalidated.status,
+                invalidated.revision,
+                invalidated.epoch,
+                invalidated.standing
+            ),
+            (
+                GoalStatus::Paused,
+                before.revision + 1,
+                before.epoch + 1,
+                false
+            )
+        );
+        let expected_reason = format!("acceptance_invalidated:{reason}");
+        assert_eq!(
+            invalidated.status_reason.as_deref(),
+            Some(expected_reason.as_str())
+        );
+        assert!(!ledger.standing(GOAL_ID, 1).unwrap());
+        assert!(!ledger.acceptance_is_valid(GOAL_ID, 1, &acc_id).unwrap());
+        assert_eq!(ledger.invalidations(&acc_id).unwrap().len(), 1);
+        assert!(
+            ledger
+                .apply(
+                    &cmd(
+                        &format!("c-resume-{reason}"),
+                        "operator",
+                        invalidated.revision,
+                        Some(invalidated.epoch),
+                        "Resume",
+                        json!({"goal_id": GOAL_ID, "version": 1}),
+                    ),
+                    NOW,
+                )
+                .is_ok(),
+            "resume must be allowed after {reason}"
+        );
+        let resumed = ledger.state(GOAL_ID, 1).unwrap().unwrap();
+        assert_eq!(
+            (
+                resumed.status,
+                resumed.revision,
+                resumed.epoch,
+                resumed.standing
+            ),
+            (
+                GoalStatus::Active,
+                invalidated.revision + 1,
+                invalidated.epoch + 1,
+                false
+            )
+        );
+        let accepted = ledger
+            .apply(
+                &cmd(
+                    &format!("c-accept-{}", index + 2),
+                    "operator",
+                    resumed.revision,
+                    Some(resumed.epoch),
+                    "Accept",
+                    json!({
+                        "goal_id": GOAL_ID,
+                        "version": 1,
+                        "report_id": format!("report-inv-{}", index + 2),
+                        "evidence_ids": ["ev-exact_ok", "ev-p95"],
+                        "results": base_results2()
+                    }),
+                ),
+                NOW,
+            )
+            .unwrap();
+        acc_id = accepted["result"]["acceptance_id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let reaccepted = ledger.state(GOAL_ID, 1).unwrap().unwrap();
+        assert_eq!(
+            (reaccepted.status, reaccepted.standing),
+            (GoalStatus::Achieved, true)
+        );
+        assert!(ledger.acceptance_is_valid(GOAL_ID, 1, &acc_id).unwrap());
+    }
+
+    // Evaluator trust revoked cannot resume the same version; failed resume leaves state/audit intact.
+    let before = ledger.state(GOAL_ID, 1).unwrap().unwrap();
+    let inv = ledger
+        .apply(
+            &cmd(
+                "c-inv-evaluator_trust_revoked",
+                "operator",
+                before.revision,
+                Some(before.epoch),
+                "InvalidateAcceptance",
+                json!({
+                    "goal_id": GOAL_ID,
+                    "version": 1,
+                    "reason": "evaluator_trust_revoked"
+                }),
+            ),
+            NOW,
+        )
+        .unwrap();
+    assert_eq!(inv["result"]["reason"], "evaluator_trust_revoked");
+    let invalidated = ledger.state(GOAL_ID, 1).unwrap().unwrap();
+    assert_eq!(
+        (invalidated.status, invalidated.standing),
+        (GoalStatus::Paused, false)
+    );
+    let audit_before_resume = ledger.audit_events().unwrap().len();
+    let err = ledger
+        .apply(
+            &cmd(
+                "c-resume-evaluator_trust_revoked",
+                "operator",
+                invalidated.revision,
+                Some(invalidated.epoch),
+                "Resume",
+                json!({"goal_id": GOAL_ID, "version": 1}),
+            ),
+            NOW,
+        )
+        .unwrap_err();
+    assert!(err.contains("Resume refused"), "{err}");
+    let still = ledger.state(GOAL_ID, 1).unwrap().unwrap();
+    assert_eq!(
+        (
+            still.status,
+            still.revision,
+            still.epoch,
+            still.standing,
+            still.status_reason.as_deref()
+        ),
+        (
+            GoalStatus::Paused,
+            invalidated.revision,
+            invalidated.epoch,
+            false,
+            Some("acceptance_invalidated:evaluator_trust_revoked")
+        )
+    );
+    assert!(!ledger.acceptance_is_valid(GOAL_ID, 1, &acc_id).unwrap());
+    assert_eq!(ledger.invalidations(&acc_id).unwrap().len(), 1);
+    assert_eq!(ledger.audit_events().unwrap().len(), audit_before_resume);
+    drop(ledger);
+    let _ = std::fs::remove_dir_all(&root);
+
+    // Evidence-authority revocation is the other terminal same-version invalidation reason.
+    let (root2, mut ledger2, acc2) = accepted_ledger("invalidation-authority");
+    let before = ledger2.state(GOAL_ID, 1).unwrap().unwrap();
+    let inv = ledger2
+        .apply(
+            &cmd(
+                "c-inv-evidence_authority_revoked",
+                "operator",
+                before.revision,
+                Some(before.epoch),
+                "InvalidateAcceptance",
+                json!({
+                    "goal_id": GOAL_ID,
+                    "version": 1,
+                    "reason": "evidence_authority_revoked"
+                }),
+            ),
+            NOW,
+        )
+        .unwrap();
+    assert_eq!(inv["result"]["reason"], "evidence_authority_revoked");
+    let invalidated = ledger2.state(GOAL_ID, 1).unwrap().unwrap();
+    assert_eq!(
+        (
+            invalidated.status,
+            invalidated.status_reason.as_deref(),
+            invalidated.standing
+        ),
+        (
+            GoalStatus::Paused,
+            Some("acceptance_invalidated:evidence_authority_revoked"),
+            false
+        )
+    );
+    let audit_before_resume = ledger2.audit_events().unwrap().len();
+    let err = ledger2
+        .apply(
+            &cmd(
+                "c-resume-evidence_authority_revoked",
+                "operator",
+                invalidated.revision,
+                Some(invalidated.epoch),
+                "Resume",
+                json!({"goal_id": GOAL_ID, "version": 1}),
+            ),
+            NOW,
+        )
+        .unwrap_err();
+    assert!(err.contains("Resume refused"), "{err}");
+    assert_eq!(
+        ledger2.state(GOAL_ID, 1).unwrap().unwrap().status,
+        GoalStatus::Paused
+    );
+    assert!(!ledger2.acceptance_is_valid(GOAL_ID, 1, &acc2).unwrap());
+    assert_eq!(ledger2.invalidations(&acc2).unwrap().len(), 1);
+    assert_eq!(ledger2.audit_events().unwrap().len(), audit_before_resume);
+    drop(ledger2);
+    let _ = std::fs::remove_dir_all(&root2);
+}
