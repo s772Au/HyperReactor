@@ -209,6 +209,10 @@ fn actual_hr_host_voice_query_sends_operator_transcript_through_formal_voice_lan
 #[test]
 fn actual_hr_host_voice_query_dedupes_started_utterance_and_never_emits_or_rewrites_a_second_request() {
     let cfg = temp("duplicate.json", &config("voice-in", true, 8192, FULL_RIGHTS));
+    check_duplicate_owner(&cfg, "T1");
+}
+
+fn check_duplicate_owner(cfg: &Temp, owner: &str) {
     let first = "first operator transcript";
     let late = "late revision must not rewrite the started request";
     let out = run(&["voice-query", "--config", cfg.0.to_str().unwrap(), "--transcript", first, "--utterance-id", "7", "--transcript", late, "--utterance-id", "7"]);
@@ -217,6 +221,7 @@ fn actual_hr_host_voice_query_dedupes_started_utterance_and_never_emits_or_rewri
     let records = rows(&out);
     assert_eq!(records.len(), 3, "one actual request, one duplicate no-op, one summary: {records:?}");
     let r = &records[0];
+    assert_eq!(r["owner_trigger"], owner);
     assert_eq!(r["event"], "voice_request");
     assert_eq!(r["seq"], 1);
     assert_eq!(r["utterance_id"], 7);
@@ -225,6 +230,7 @@ fn actual_hr_host_voice_query_dedupes_started_utterance_and_never_emits_or_rewri
     assert_eq!(r["requests_so_far"], 1);
     assert_eq!(r["truncated"], false);
     let d = &records[1];
+    assert_eq!(d["owner_trigger"], owner);
     assert_eq!(d["event"], "duplicate");
     assert_eq!(d["query_index"], 1);
     assert_eq!(d["seq"], 2);
@@ -234,6 +240,7 @@ fn actual_hr_host_voice_query_dedupes_started_utterance_and_never_emits_or_rewri
     assert_eq!(d["requests_so_far"], 1);
     assert_eq!(d["request_index"], Value::Null);
     let s = &records[2];
+    assert_eq!(s["voice_owner"], owner);
     assert_eq!(s["event"], "summary");
     assert_eq!(s["status"], "ok");
     assert_eq!(s["queries"], 2);
@@ -245,6 +252,34 @@ fn actual_hr_host_voice_query_dedupes_started_utterance_and_never_emits_or_rewri
     assert_eq!(s["host_model_rounds"], 1);
     let raw = String::from_utf8(out.stdout).unwrap();
     assert!(!raw.contains(first) && !raw.contains(late), "neither transcript is echoed in output");
+}
+
+#[test]
+fn voice_query_reports_the_bound_member_between_two_shared_subscribers() {
+    let mut doc: Value = serde_json::from_slice(&config("voice-in", true, 8192, FULL_RIGHTS)).unwrap();
+    let mut peer = doc["triggers"][0].clone();
+    peer["source"]["external"]["channel"] = json!("background");
+    peer["limits"]["budget"]["rpm_class"] = json!("shared");
+    let mut owner = doc["triggers"][0].take();
+    owner["root_grants"] = json!([
+        {"holder":"T1", "target":"self", "right":"read"},
+        {"holder":"self", "target":"T3", "right":"get"}
+    ]);
+    doc["triggers"] = json!([peer, owner, peer]);
+    let cfg = temp("shared.json", &serde_json::to_vec(&doc).unwrap());
+    check_duplicate_owner(&cfg, "T2");
+
+    // A broken peer reference must fail before the operator input is read.
+    doc["triggers"][1]["root_grants"][1]["target"] = json!("T4");
+    let bad = temp("missing-peer.json", &serde_json::to_vec(&doc).unwrap());
+    let out = run(&["voice-query", "--config", bad.0.to_str().unwrap(),
+        "--transcript-file", "-", "--utterance-id", "7"]);
+    let records = rows(&out);
+    assert_eq!(out.status.code(), Some(4), "{records:?}");
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0]["kind"], "config_invalid");
+    assert_eq!(records[0]["queries_processed"], 0);
+    assert_eq!(records[0]["requests_emitted"], 0);
 }
 
 #[test]
