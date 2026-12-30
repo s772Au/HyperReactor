@@ -49,7 +49,7 @@ use std::{
 };
 
 /// Per-round history budget for streamed text, independent of chunk size.
-const MAX_OUTPUT_TEXT: usize = 64 * 1024;
+pub(super) const MAX_OUTPUT_TEXT: usize = 64 * 1024;
 
 /// Round125 normal (non-macro) LLM round upstream EventSink bounds. The
 /// nonblocking bounded queue holds at most this many transport events; each
@@ -132,6 +132,7 @@ pub struct PendingCall {
 #[cfg(feature = "sqlite")]
 pub struct PendingPublication {
     pub(super) point: Arc<crate::prompt::CachePoint>,
+    output_count: usize,
     pub(super) deadline: u64,
 }
 
@@ -1582,6 +1583,11 @@ fn handle_event(
                     json!({}),
                 );
             }
+            if let TransportEvent::ItemAdded(item) = &other
+                && let Some(reply) = host.round_mut(fields.id).and_then(|s| s.text_reply.as_mut())
+            {
+                reply.added(item, !fields.output.is_empty());
+            }
             if let TransportEvent::TextDelta(text) = &other {
                 match fields.protocol {
                     Protocol::Functions => {
@@ -1952,6 +1958,7 @@ fn commit(host: &mut Host, round: &mut ModelRound, now: u64) {
             delta.push(value);
         }
     }
+    let output_count = round.output.len();
     delta.extend(std::mem::take(&mut round.output).into_iter().map(Arc::new));
     #[cfg(feature = "sqlite")]
     if host.archive().is_wired()
@@ -1981,6 +1988,7 @@ fn commit(host: &mut Host, round: &mut ModelRound, now: u64) {
             }
             round.pending_publication = Some(PendingPublication {
                 point,
+                output_count,
                 deadline: now.saturating_add(super::ARCHIVE_WAIT_TIMEOUT_US),
             });
             publish_when_stored(host, round, follow, now);
@@ -1998,12 +2006,12 @@ fn commit(host: &mut Host, round: &mut ModelRound, now: u64) {
             return;
         }
     }
-    finish_commit(host, round, turn, branch, follow, now);
+    finish_commit(host, round, turn, branch, output_count, follow, now);
 }
 
 #[cfg(feature = "sqlite")]
 fn publish_when_stored(host: &mut Host, round: &mut ModelRound, follow: bool, now: u64) {
-    let Some(PendingPublication { point, deadline }) = &round.pending_publication else { return; };
+    let Some(PendingPublication { point, deadline, .. }) = &round.pending_publication else { return; };
     if !host.kernel().permits(round.source, crate::Rights::COMMIT) {
         abort(host, round, "commit revoked while waiting for archive", now);
         return;
@@ -2014,10 +2022,10 @@ fn publish_when_stored(host: &mut Host, round: &mut ModelRound, follow: bool, no
         }
         return;
     }
-    let PendingPublication { point, .. } = round.pending_publication.take().unwrap();
+    let PendingPublication { point, output_count, .. } = round.pending_publication.take().unwrap();
     let turn = round.turn.take().expect("pending publication retains its turn");
     host.archive().publish_commit(Some(round.source), point.clone());
-    finish_commit(host, round, turn, Some(point), follow, now);
+    finish_commit(host, round, turn, Some(point), output_count, follow, now);
 }
 
 fn finish_commit(
@@ -2025,6 +2033,7 @@ fn finish_commit(
     round: &mut ModelRound,
     mut turn: Turn,
     branch: Option<Arc<crate::prompt::CachePoint>>,
+    output_count: usize,
     follow: bool,
     now: u64,
 ) {
@@ -2161,6 +2170,9 @@ fn finish_commit(
         timeline_event,
     );
     if let Some(state) = host.round_mut(round.id) {
+        if let Some(reply) = state.text_reply.take() {
+            reply.publish(round, branch.as_deref(), output_count);
+        }
         state.turn = Some(turn);
         state.renew = decision == Decision::Renew;
         state.timeline = round.timeline;

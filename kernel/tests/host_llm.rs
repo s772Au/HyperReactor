@@ -16,7 +16,7 @@ use hyperreactor_kernel::{
     },
     entries::{Access, Builtin},
     host::{
-        Host, HostDeps, ManualClock,
+        Host, HostDeps, ManualClock, ModelTextError,
         assembly::{self, PreparedBlock, PreparedImage, PreparedSample, capture_feed_key},
         config::{AdmissionConfig, HostConfig},
         llm,
@@ -6415,6 +6415,169 @@ fn mixed_clean_and_tool_call_round_do_not_commit_clean_immediately() {
         llm::cancel_round(&mut fixture.host, id, "test cleanup", fixture.now);
     }
     fixture.settle();
+}
+
+#[test]
+fn model_text_receipts_remain_bound_to_their_own_follow_round() {
+    let mut f = Fixture::new(vec![
+        vec![text("first"), completed()],
+        vec![text("second"), completed()],
+        vec![completed()],
+        vec![text("discarded"), completed()],
+    ]);
+    let mut config = model(Protocol::Functions);
+    config.context.follow = true;
+    config.lifecycle.renew_mode = RenewMode::Auto;
+    let trigger = f.register(0, Ring::Reactor, config);
+    let mut pending = Vec::new();
+    for _ in 0..3 {
+        let (started, mut replies) = f.host.deliver_with_model_text(Event::External, f.now);
+        assert_eq!((started, replies.len()), (1, 1));
+        let reply = replies.pop().unwrap();
+        assert_eq!(reply.source, trigger);
+        f.settle();
+        assert_eq!(Some(reply.round.get()), f.events(&EventKind::RoundCommitted).last().unwrap().round);
+        pending.push(reply);
+    }
+    assert!(f.transport.requests()[2].input.iter().any(|i| i["role"] == "assistant"));
+    // Consume out of order after the head has moved. An empty output may
+    // commit the input suffix, but must never return a previous answer.
+    assert_eq!(pending[2].result.try_recv().unwrap(), Err(ModelTextError::NoText));
+    assert_ne!(pending[0].round, pending[1].round);
+    assert_eq!(pending[1].result.try_recv().unwrap().as_deref(), Ok("second"));
+    assert_eq!(pending[0].result.try_recv().unwrap().as_deref(), Ok("first"));
+    assert_eq!(pending[0].result.try_recv(), Err(std::sync::mpsc::TryRecvError::Disconnected));
+    drop(f.host.deliver_with_model_text(Event::External, f.now));
+    f.settle();
+    assert_eq!(f.events(&EventKind::RoundCommitted).len(), 4);
+}
+
+#[test]
+fn model_text_receipts_require_a_complete_unambiguous_answer() {
+    let message = |content, status: &str| Step::Event(TransportEvent::ItemDone(json!({
+        "item":{"type":"message","role":"assistant","content":content,"status":status}
+    })));
+    let done = || message(json!([
+        {"type":"output_text","text":"one"},
+        {"type":"output_text","text":" two"}
+    ]), "completed");
+    let start = |id: &str| Step::Event(TransportEvent::ItemAdded(json!({
+        "type":"message","role":"assistant","id":id,"content":[]
+    })));
+    let finish = || Step::Event(TransportEvent::ItemDone(json!({
+        "type":"message","role":"assistant","id":"A","content":"x"
+    })));
+    let over = "x".repeat(65_535) + "好";
+    for (mut script, expected) in [
+        (vec![text("one"), text(" two"), done()], Ok("one two")),
+        (vec![done()], Ok("one two")),
+        (vec![message(json!("  exact  "), "completed")], Ok("  exact  ")),
+        (vec![text("different"), done()], Err(ModelTextError::Ambiguous)),
+        (vec![finish(), start("B"), text("x")], Err(ModelTextError::Ambiguous)),
+        (vec![finish(), text("x")], Err(ModelTextError::Ambiguous)),
+        (vec![start("A"), text("x"), finish()], Ok("x")),
+        (vec![start("B"), text("x"), finish()], Err(ModelTextError::Ambiguous)),
+        (vec![start("B"), text("x")], Err(ModelTextError::Incomplete)),
+        (vec![start("B"), text("x"), start("A"), finish()], Err(ModelTextError::Ambiguous)),
+        (vec![done(), done()], Err(ModelTextError::Ambiguous)),
+        (vec![text("draft"), call("c1", "renew", "{}")], Err(ModelTextError::NotPlainText)),
+        (vec![text(&over)], Err(ModelTextError::Incomplete)),
+        (vec![message(json!(over), "completed")], Err(ModelTextError::Incomplete)),
+        (vec![message(json!("prefix"), "incomplete")], Err(ModelTextError::Incomplete)),
+        (vec![message(json!([{"type":"refusal","text":"no"}]), "completed")], Err(ModelTextError::NotPlainText)),
+        (vec![text("   ")], Err(ModelTextError::NoText)),
+    ] {
+        script.push(completed());
+        let mut f = Fixture::new(vec![script]);
+        let mut config = model(Protocol::Functions);
+        single_round(&mut config);
+        f.register(0, Ring::Reactor, config);
+        let (_, replies) = f.host.deliver_with_model_text(Event::External, f.now);
+        f.settle();
+        assert_eq!(replies[0].result.try_recv().unwrap().as_deref().map_err(|e| *e), expected);
+    }
+}
+
+#[test]
+fn model_text_receipts_never_publish_aborted_or_uncommitted_text() {
+    let mut f = Fixture::new(vec![vec![
+        text("partial"),
+        Step::Event(TransportEvent::Failed { error: "closed".to_owned() }),
+    ]]);
+    let mut config = model(Protocol::Functions);
+    single_round(&mut config);
+    f.register(0, Ring::Reactor, config.clone());
+    let (_, aborted) = f.host.deliver_with_model_text(Event::External, f.now);
+    f.settle();
+    assert_eq!(f.events(&EventKind::RoundAborted).len(), 1);
+    assert_eq!(aborted[0].result.try_recv(), Err(std::sync::mpsc::TryRecvError::Disconnected));
+
+    let mut f = Fixture::new(vec![vec![text("not committed"), completed()]]);
+    let rights = Rights::FIRE | Rights::INFERENCE;
+    f.host.register(0, Ring::Reactor, rights, Arc::new(config), f.now).unwrap();
+    let (_, blocked) = f.host.deliver_with_model_text(Event::External, f.now);
+    f.settle();
+    assert_eq!(blocked[0].result.try_recv().unwrap(), Err(ModelTextError::NoBranch));
+}
+
+#[test]
+fn model_text_receipts_only_cover_direct_model_starts() {
+    let transport = ManualTransport::default();
+    let mut f = manual_with_programs(
+        transport.clone(),
+        Arc::new(ManualClock::new(NOW)),
+        HostConfig::default(),
+        local_program_registry(Body::Thread(Arc::new(|_ctx: &mut ProgramCtx| Ok(())))),
+    );
+    f.register(0, Ring::Reactor, local_program_config());
+    let mut config = model(Protocol::Functions);
+    single_round(&mut config);
+    let trigger = f.register(1, Ring::Reactor, config);
+    let (started, replies) = f.host.deliver_with_model_text(Event::ExternalChannel { channel: "local".into() }, f.now);
+    assert_eq!((started, replies.len()), (2, 1));
+    assert_eq!(replies[0].source, trigger);
+    let sink = transport.sink(0);
+    assert!(sink.send(TransportEvent::TextDelta("about to finish".into())));
+    f.step();
+    assert_eq!(replies[0].result.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty));
+    assert!(sink.send(TransportEvent::Completed { usage: None }));
+    f.settle();
+    assert_eq!(replies[0].result.try_recv().unwrap().as_deref(), Ok("about to finish"));
+}
+
+#[test]
+fn model_text_receipts_do_not_follow_interleaved_completions() {
+    let transport = ManualTransport::default();
+    let mut f = manual_with_programs(
+        transport.clone(),
+        Arc::new(ManualClock::new(NOW)),
+        HostConfig::default(),
+        ProgramRegistry::new(),
+    );
+    let mut pending = vec![];
+    for (slot, channel) in ["left", "right"].into_iter().enumerate() {
+        let mut config = model(Protocol::Functions);
+        single_round(&mut config);
+        config.source.external = Some(ExternalSpec { channel: channel.into() });
+        let h = f.register(slot, Ring::Reactor, config);
+        let (_, mut replies) = f.host.deliver_with_model_text(
+            Event::ExternalChannel { channel: channel.into() }, f.now,
+        );
+        let reply = replies.pop().unwrap();
+        assert_eq!(reply.source, h);
+        pending.push((transport.sink(slot), reply));
+    }
+    for slot in [1, 0] {
+        let (sink, reply) = &pending[slot];
+        assert!(sink.send(TransportEvent::TextDelta(format!("result {slot}"))));
+        assert!(sink.send(TransportEvent::Completed { usage: None }));
+        assert!(f.until(|f| f.host.round(reply.round).is_none()));
+        assert_eq!(reply.result.try_recv().unwrap().unwrap(), format!("result {slot}"));
+        if slot == 1 {
+            assert_eq!(pending[0].1.result.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty));
+        }
+    }
+    f.settle();
 }
 
 #[test]
