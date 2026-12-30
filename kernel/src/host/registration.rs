@@ -3,6 +3,7 @@
 use super::{Host, config::PlannedTrigger};
 use crate::{
     Handle, Rights,
+    contract::TriggerConfig,
     triggers::{RegisterError, named_subscription, subscribes_to},
 };
 use std::{collections::HashMap, fmt};
@@ -80,6 +81,63 @@ impl std::error::Error for StaticGroupError {
 }
 
 impl Host {
+    /// Check that a shared group follows existing named subscribers and that
+    /// overlapping plans run in slice order. Higher schedule priority comes
+    /// first, then lower slot. A paused subscriber or an accepted edit that
+    /// is still draining counts with its own channel and priority.
+    ///
+    /// This compares subscription order only. It does not validate slot
+    /// availability, reserve names, or predict admission or completion. Call
+    /// this immediately before installing with [`GroupSubscriptions::Shared`].
+    pub fn check_group_dispatch_order(
+        &self,
+        plans: &[PlannedTrigger],
+    ) -> Result<(), GroupRegistrationError> {
+        self.check_group_subscriptions(plans, |plan, slot, peer| {
+            let priority = plan.config.schedule.priority;
+            let other = peer.schedule.priority;
+            priority > other || (priority == other && plan.slot < slot)
+        })
+    }
+
+    fn check_group_subscriptions(
+        &self,
+        plans: &[PlannedTrigger],
+        conflicts: impl Fn(&PlannedTrigger, usize, &TriggerConfig) -> bool,
+    ) -> Result<(), GroupRegistrationError> {
+        use GroupRegistrationError::*;
+        let kernel = self.kernel();
+        let live = self.live_handles();
+        for (index, plan) in plans.iter().enumerate() {
+            let Some((kind, name)) = named_subscription(&plan.config) else {
+                continue;
+            };
+            let conflict = |slot, peer: &TriggerConfig| {
+                subscribes_to(peer, kind, name) && conflicts(plan, slot, peer)
+            };
+            for &owner in &live {
+                if !kernel.permits(owner, Rights::FIRE) {
+                    continue;
+                }
+                let slot = &kernel.slots[owner.slot()];
+                // Match the priority to the configuration that owns the name.
+                // A parked edit can change either field, or both at once.
+                if slot.config.as_deref().is_some_and(|c| conflict(owner.slot(), c))
+                    || slot.pending.as_ref().is_some_and(|(c, _)| conflict(owner.slot(), c))
+                {
+                    return Err(LiveSubscriber { index, owner });
+                }
+            }
+            if let Some(earlier) = plans[..index]
+                .iter()
+                .position(|peer| conflict(peer.slot, &peer.config))
+            {
+                return Err(GroupSubscriber { index, earlier });
+            }
+        }
+        Ok(())
+    }
+
     /// Install a self-contained group from a resolved host configuration.
     /// Both ends of every root grant must belong to this call. Names refer
     /// to configuration IDs, including after a slot has been reused.
@@ -146,7 +204,8 @@ impl Host {
     /// No step or event delivery occurs between members. If a member fails,
     /// withdraw just this call's earlier registrations and their admission
     /// bindings. Slot generations, lifecycle records and any saved initial
-    /// prefixes remain observable. A named overlap fails before registration.
+    /// prefixes remain observable. With [`GroupSubscriptions::RejectOverlap`],
+    /// a named overlap fails before registration.
     ///
     /// The caller still owns program readiness and grants, as for
     /// [`Self::register_planned`]. Apply grants only after the group succeeds.
@@ -158,24 +217,7 @@ impl Host {
     ) -> Result<Vec<Handle>, GroupRegistrationError> {
         use GroupRegistrationError::*;
         if subscriptions == GroupSubscriptions::RejectOverlap {
-            let kernel = self.kernel();
-            let live = self.live_handles();
-            for (index, plan) in plans.iter().enumerate() {
-                let Some((kind, name)) = named_subscription(&plan.config) else {
-                    continue;
-                };
-                if let Some(&owner) = live.iter().find(|&&h| {
-                    kernel.permits(h, Rights::FIRE) && kernel.has_named_subscription(h, kind, name)
-                }) {
-                    return Err(LiveSubscriber { index, owner });
-                }
-                if let Some(earlier) = plans[..index]
-                    .iter()
-                    .position(|peer| subscribes_to(&peer.config, kind, name))
-                {
-                    return Err(GroupSubscriber { index, earlier });
-                }
-            }
+            self.check_group_subscriptions(plans, |_, _, _| true)?;
         }
 
         let mut handles = Vec::with_capacity(plans.len());
