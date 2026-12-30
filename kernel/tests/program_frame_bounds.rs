@@ -22,7 +22,7 @@ use hyperreactor_kernel::{
     },
     media::frame::StoredFrame,
     obs::EventKind,
-    programs::{Limits, Policy},
+    programs::Policy,
     roi::{Roi, RoiPlan},
     tools::Action,
     triggers::Event,
@@ -34,19 +34,15 @@ use std::sync::{
 };
 use std::time::{Duration, Instant};
 
+#[path = "test_helpers/limits.rs"]
+mod test_limits;
+
+use test_limits::limits;
+
 const NOW: u64 = 10_000_000;
 const MS: u64 = 1_000;
 const PROGRAM: u64 = 41;
 const WAIT_LIMIT: Duration = Duration::from_secs(20);
-
-fn limits() -> Limits {
-    Limits {
-        concurrency: 4.try_into().unwrap(),
-        pending_per_trigger: 8.try_into().unwrap(),
-        default: Policy::Ordered,
-        rights: Rights::ALL,
-    }
-}
 
 fn base_config() -> HostConfig {
     let mut config = HostConfig::default();

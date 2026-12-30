@@ -21,7 +21,6 @@ use hyperreactor_kernel::{
         testing::{RecordingDevice, RecordingOutput, scene},
     },
     obs::{EventKind, ObsEvent},
-    security::{Mode, Policy, Rule},
     transport::{
         CancelToken, EventSink, ModelCapabilities, ModelRequest, ModelTransport, TransportEvent,
         testing::{ScriptedTransport, Step},
@@ -37,6 +36,11 @@ use std::{
     thread,
     time::Duration,
 };
+
+#[path = "test_helpers/policy.rs"]
+mod test_policy;
+
+use test_policy::open_policy;
 
 const MS: u64 = 1_000;
 const NOW: u64 = 10_000 * MS;
@@ -216,19 +220,6 @@ impl ModelTransport for CappedTransport {
     fn capabilities(&self, _provider: &str, _model: &str) -> Option<ModelCapabilities> {
         Some(self.caps)
     }
-}
-
-fn open_policy() -> Policy {
-    let mut policy = Policy::default();
-    for rule in [
-        Rule::TargetIdentity,
-        Rule::HitTestMissing,
-        Rule::HitTestFailed,
-        Rule::UnidentifiedTarget,
-    ] {
-        policy.set(rule, Mode::Off);
-    }
-    policy
 }
 
 // ---------------------------------------------------------------------------

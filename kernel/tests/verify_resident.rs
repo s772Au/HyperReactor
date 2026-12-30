@@ -31,7 +31,7 @@ use hyperreactor_kernel::{
     },
     obs::{EventBus, EventKind, ObsEvent},
     programs::{Limits, Policy},
-    security::{Mode, Policy as SecurityPolicy, Rule},
+    security::Policy as SecurityPolicy,
     transport::{
         CancelToken, EventSink, ModelRequest, ModelTransport, TransportEvent,
         testing::{ScriptedTransport, Step},
@@ -47,6 +47,15 @@ use std::sync::{
 };
 use std::time::{Duration, Instant};
 
+#[path = "test_helpers/limits.rs"]
+mod test_limits;
+
+#[path = "test_helpers/security_policy.rs"]
+mod test_security_policy;
+
+use test_limits::limits;
+use test_security_policy::open_policy;
+
 const NOW: u64 = 10_000_000;
 const MS: u64 = 1_000;
 /// Generous wall-clock bound for a loop pass, event delivery or process exit
@@ -56,28 +65,6 @@ const BOUND: Duration = Duration::from_secs(15);
 // ---------------------------------------------------------------------------
 // shared fixtures
 // ---------------------------------------------------------------------------
-
-fn limits() -> Limits {
-    Limits {
-        concurrency: 4.try_into().unwrap(),
-        pending_per_trigger: 8.try_into().unwrap(),
-        default: Policy::Ordered,
-        rights: Rights::ALL,
-    }
-}
-
-fn open_policy() -> SecurityPolicy {
-    let mut policy = SecurityPolicy::default();
-    for rule in [
-        Rule::TargetIdentity,
-        Rule::HitTestMissing,
-        Rule::HitTestFailed,
-        Rule::UnidentifiedTarget,
-    ] {
-        policy.set(rule, Mode::Off);
-    }
-    policy
-}
 
 fn concurrent() -> Access {
     Access::Concurrent(2.try_into().unwrap())

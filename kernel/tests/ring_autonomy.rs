@@ -20,7 +20,6 @@ use hyperreactor_kernel::{
     },
     macros::Principal,
     obs::{EventBus, EventKind, ObsEvent},
-    security::{Mode, Policy, Rule},
     transport::{CancelToken, EventSink, ModelRequest, ModelTransport, TransportEvent, testing::{ScriptedTransport, Step}},
     triggers::Event,
 };
@@ -29,21 +28,13 @@ use std::collections::HashMap;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
+#[path = "test_helpers/policy.rs"]
+mod test_policy;
+
+use test_policy::open_policy;
+
 const NOW: u64 = 1_000_000;
 const LATE: u64 = 60_000_000_000;
-
-fn open_policy() -> Policy {
-    let mut policy = Policy::default();
-    for rule in [
-        Rule::TargetIdentity,
-        Rule::HitTestMissing,
-        Rule::HitTestFailed,
-        Rule::UnidentifiedTarget,
-    ] {
-        policy.set(rule, Mode::Off);
-    }
-    policy
-}
 
 fn answer(call_id: &str, name: &str, arguments: &str) -> Step {
     Step::Event(TransportEvent::FunctionArgsDone {

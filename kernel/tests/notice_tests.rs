@@ -18,7 +18,6 @@ use hyperreactor_kernel::{
     },
     obs::EventKind,
     prompt::Offer,
-    security::{Mode, Policy, Rule},
     transport::{
         ModelRequest, TransportEvent,
         testing::{ScriptedTransport, Step},
@@ -29,21 +28,13 @@ use hyperreactor_kernel::{
 use serde_json::{Value, json};
 use std::{sync::Arc, thread, time::Duration};
 
+#[path = "test_helpers/policy.rs"]
+mod test_policy;
+
+use test_policy::open_policy;
+
 const NOW: u64 = 1_000_000;
 const FAR: u64 = 9_000_000_000_000_000;
-
-fn open_policy() -> Policy {
-    let mut policy = Policy::default();
-    for rule in [
-        Rule::TargetIdentity,
-        Rule::HitTestMissing,
-        Rule::HitTestFailed,
-        Rule::UnidentifiedTarget,
-    ] {
-        policy.set(rule, Mode::Off);
-    }
-    policy
-}
 
 fn completed() -> Step { Step::Event(TransportEvent::Completed { usage: None }) }
 fn text(delta: &str) -> Step { Step::Event(TransportEvent::TextDelta(delta.to_owned())) }

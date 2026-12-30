@@ -10,12 +10,17 @@ use hyperreactor_kernel::contract::delta::{
     MAX_APPEND_AHEAD, MAX_CHANGED_LEAVES, MAX_PATCH_BYTES, PatchMode, Reject, apply_delta,
     apply_patch, leaves_of,
 };
-use hyperreactor_kernel::contract::field::{ChangeClass, FieldPath};
+use hyperreactor_kernel::contract::field::ChangeClass;
 use hyperreactor_kernel::contract::validate::{
     LIST_CAPS, MAX_NAME, MAX_TEXT, Violation, array_too_long, validate, validate_at,
 };
 use serde_json::{Value, json};
 use std::time::Instant;
+
+#[path = "test_helpers/path.rs"]
+mod test_path;
+
+use test_path::path;
 
 /// A valid 10 Hz model Trigger with thirty rounds.
 fn periodic() -> TriggerConfig {
@@ -58,10 +63,6 @@ fn voice() -> TriggerConfig {
     config.limits.max_fires = Some(100);
     config.limits.budget.rpm_class = RpmClass::Voice;
     config
-}
-
-fn path(text: &str) -> FieldPath {
-    FieldPath::parse(text).expect("path parses")
 }
 
 fn change<'a>(changes: &'a [hyperreactor_kernel::contract::FieldChange], p: &str) -> &'a hyperreactor_kernel::contract::FieldChange {

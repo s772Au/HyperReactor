@@ -27,7 +27,6 @@ use hyperreactor_kernel::{
     media::frame::StoredFrame,
     programs::{Limits, Policy as ProgramPolicy},
     roi::Roi,
-    security::{Mode, Policy as SecurityPolicy, Rule},
     transport::{
         testing::{ScriptedTransport, Step},
         TransportEvent,
@@ -42,6 +41,11 @@ use std::sync::{
 use std::path::PathBuf;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+#[path = "test_helpers/security_policy.rs"]
+mod test_security_policy;
+
+use test_security_policy::open_policy;
+
 const NOW: u64 = 1_000_000;
 const SIGNAL: &str = "local.ocr.result";
 const FRAME_X: usize = 32;
@@ -51,19 +55,6 @@ const ROI_H: u32 = 15;
 const SCALE: usize = 3;
 const CELL: usize = 3;
 const CELL_GAP: usize = 3;
-
-fn open_policy() -> SecurityPolicy {
-    let mut policy = SecurityPolicy::default();
-    for rule in [
-        Rule::TargetIdentity,
-        Rule::HitTestMissing,
-        Rule::HitTestFailed,
-        Rule::UnidentifiedTarget,
-    ] {
-        policy.set(rule, Mode::Off);
-    }
-    policy
-}
 
 fn program_limits() -> Limits {
     Limits {
