@@ -68,6 +68,8 @@ Versions and license expressions below come from Cargo metadata and the npm lock
 | [serde_derive](https://crates.io/crates/serde_derive/1.0.230) | 1.0.230 | MIT OR Apache-2.0 |
 | [serde_json](https://crates.io/crates/serde_json/1.0.157) | 1.0.157 | MIT OR Apache-2.0 |
 | [shlex](https://crates.io/crates/shlex/2.0.1) | 2.0.1 | MIT OR Apache-2.0 |
+| [signal-hook](https://crates.io/crates/signal-hook/0.4.7) | 0.4.7 | MIT OR Apache-2.0 |
+| [signal-hook-registry](https://crates.io/crates/signal-hook-registry/1.4.9) | 1.4.9 | MIT OR Apache-2.0 |
 | [simd-adler32](https://crates.io/crates/simd-adler32/0.3.10) | 0.3.10 | MIT |
 | [sirocco](https://crates.io/crates/sirocco/0.4.3) | 0.4.3 | MIT OR Apache-2.0 |
 | [smallvec](https://crates.io/crates/smallvec/1.16.6) | 1.16.6 | MIT OR Apache-2.0 |

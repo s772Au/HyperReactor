@@ -33,7 +33,14 @@ function handle(msg) {
     if (holdActMs > 0) { setTimeout(reply, holdActMs); return; }
     reply(); return;
   }
-  if (msg.type === "release") { write({ id: msg.id, type: "release", released: [...(msg.keys || []), ...(msg.buttons || [])] }); return; }
+  if (msg.type === "release") {
+    if (process.env.W0_DEVICE_REFUSE_RELEASE === "1") {
+      write({ id: msg.id, type: "release", error: { code: "release_refused", message: "fixture refusal" } });
+    } else {
+      write({ id: msg.id, type: "release", released: [...(msg.keys || []), ...(msg.buttons || [])] });
+    }
+    return;
+  }
   if (msg.type === "cancel") {
     if (noAckAct) { recordLine({ event: "cancel_unanswered", ids: msg.ids || [] }); return; }
     write({ id: msg.id, type: "cancel", cancelled: msg.ids || [] }); return;

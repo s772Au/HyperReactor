@@ -255,6 +255,10 @@ impl Running {
         }
         #[cfg(not(windows))]
         let _ = creation_flags;
+        Self::launch(&mut command)
+    }
+
+    fn launch(command: &mut Command) -> Self {
         let mut child = command.spawn().expect("the host process starts");
         let (tx, stdout) = channel();
         let out = child.stdout.take().expect("stdout is piped");
@@ -377,6 +381,10 @@ impl Drop for Running {
         self.kill_tree();
     }
 }
+
+#[cfg(target_os = "linux")]
+#[path = "fixtures/linux_interrupt.rs"]
+mod linux_interrupt;
 
 /// One HTTP/1.1 request to the loopback panel. Returns the status and body.
 fn http(url: &str, request: &str) -> (u16, String) {

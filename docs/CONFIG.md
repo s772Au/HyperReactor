@@ -36,6 +36,8 @@ hr-host voice-query --config <host.json> (--transcript <text> | --transcript-fil
 | `--panel-port N` | 覆盖 `panel.port`；`0` 表示由系统分配空闲端口（配置文件里的 `0` 表示禁用面板） |
 | `--self-test` | 所有配置的 Trigger 登记完成后运行固定 8 秒，然后按优雅停止路径退出并打印摘要；托管程序 120 秒内没有就绪按运行期失败退出。环境变量 `HRT_SELF_TEST_SECONDS` 只供测试调整这段时间。自测是诊断运行，**不产生可恢复 paused 快照**：durable 配置会在 checkpoint 旁写绑定字节/版本的 `.self-test.json` 非可续标记，摘要 `self_test` 的 `resumable:false` 和 guidance 引导用嵌入 `Host::checkpoint_now()`（见 RECOVERY.md §2.1）；`--recovery-check` 对标记拒绝，不把它当恢复点 |
 
+在 Linux 上，运行中的 `hr-host` 收到 `SIGINT`（例如在前台终端按 Ctrl-C）会请求优雅停止。宿主在终端前台启动设备时，会把适配器放入单独的进程组，让它能在 Ctrl-C 后继续应答 `release` 和 `bye`。没有控制终端的进程管理器可直接向宿主 PID 发送 `SIGINT`，向整组发信号可能同时终止设备。若设备拒绝最后一次释放，宿主仍可正常退出，但摘要中的 `drained` 为 `false`，`effects.release_failed` 记录失败次数。
+
 退出码：
 
 | 退出码 | 含义 |

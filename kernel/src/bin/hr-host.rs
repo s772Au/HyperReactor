@@ -458,6 +458,10 @@ impl Signals {
     }
 }
 
+#[cfg(target_os = "linux")]
+#[path = "hr-host/linux_interrupt.rs"]
+mod linux_interrupt;
+
 /// Console control events. Windows only; no dependency carries them.
 #[cfg(windows)]
 mod console {
@@ -3110,6 +3114,16 @@ fn run(args: Args) -> i32 {
         Err(errors) => return config_failure(&errors),
     };
     let clock = ProcessClock::new(config.clock.start_us);
+    let signals = Signals::new();
+    #[cfg(target_os = "linux")]
+    let _interrupt = if args.recovery_check {
+        None
+    } else {
+        match linux_interrupt::Listener::install(signals.clone(), &mut prepared.device) {
+            Ok(listener) => Some(listener),
+            Err(error) => return runtime_failure(&format!("cannot listen for Ctrl-C: {error}")),
+        }
+    };
 
     // Observers: one bus, a JSONL sink and the panel read the same events.
     let mut started = Started::default();
@@ -3133,7 +3147,6 @@ fn run(args: Args) -> i32 {
         started.sink = Some(sink);
     }
 
-    let signals = Signals::new();
     // In the file, port 0 disables the panel. On the command line, `--panel-port 0`
     // asks the system for a free port, which is what a test wants.
     let panel_port = match args.panel_port {
