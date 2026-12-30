@@ -17,36 +17,6 @@
 use super::*;
 use hyperreactor_kernel::{Handle, checkpoint::DeviceOutcome, host::testing::ActScript, obs::EventKind};
 
-fn macro_call(sink: &EventSink, id: &str) {
-    assert!(sink.send(TransportEvent::FunctionArgsDone {
-        call_id: id.into(),
-        name: "macro".into(),
-        arguments: r#"{"id":"press_wait_press","args":[]}"#.into(),
-    }));
-}
-
-fn press_wait_press_def() -> serde_json::Value {
-    let mut def = macro_model_def();
-    def["id"] = json!("press_wait_press");
-    def["returns"] = json!("text");
-    def["required_rights"] = json!(["hid", "inference"]);
-    def["effects"] = json!({"actions":["click"],"resources":["hid"],"max_effects":2,"allow_high_risk":false});
-    def["budget"]["max_effects"] = json!(2);
-    def["budget"]["max_steps"] = json!(6);
-    def["steps"] = json!([
-        {"id":"press1","after":[],"rights":["hid"],"body":{"kind":"effect","op":"click","args":{"x":11,"y":21},"resources":["hid"],"high_risk":false}},
-        {"id":"ask","after":["press1"],"rights":["inference"],"output":{"name":"answer","ty":"text"},"body":{"kind":"model","prompt":"wait for model","effort":"low","tools":[],"inputs":[]}},
-        {"id":"press2","after":["ask"],"rights":["hid"],"body":{"kind":"effect","op":"click","args":{"x":12,"y":22},"resources":["hid"],"high_risk":false}},
-        {"id":"done","after":["press2"],"rights":[],"body":{"kind":"return","value":{"$step":"ask"}}}
-    ]);
-    def
-}
-fn macro_trigger() -> TriggerConfig {
-    let mut c = llm_flow_trigger(&["macro"], "invoke macro");
-    c.source.external = Some(ExternalSpec { channel: "macro-go".into() });
-    c
-}
-
 fn open_combined_macro(dir: &Path, device: Arc<RecordingDevice>, streams: Arc<Streams>) -> (Host, Handle, Handle) {
     let mut host = open_point(dir, "combined-macro-step-then-pending", registry(), Some(streams), device);
     let t1 = host.register(0, Ring::Reactor, Rights::ALL, Arc::new(llm_flow_trigger(&["click"], "observe")), NOW).unwrap();
@@ -90,7 +60,7 @@ fn macro_step_then_pending_worker() {
     assert_eq!(host.deliver(Event::ExternalChannel { channel: "macro-go".into() }, NOW + 20), 1);
     until(&mut host, NOW + 21, |_| streams.0.lock().unwrap().len() == 2);
     let late = streams.0.lock().unwrap()[1].clone();
-    macro_call(&late, "late-macro");
+    macro_call(&late, "late-macro", MacroCallId::PressWaitPress);
     assert!(late.send(TransportEvent::Completed { usage: None }));
     until(&mut host, NOW + 22, |_| device.held_tickets().len() == 1 && device.acts().len() == 2);
     let first_ticket = device.held_tickets()[0];

@@ -37,34 +37,6 @@ impl Device for CutMacro {
     fn caps(&self) -> Caps { self.device.caps() }
 }
 
-fn macro_call(sink: &EventSink, id: &str) {
-    assert!(sink.send(TransportEvent::FunctionArgsDone {
-        call_id: id.into(),
-        name: "macro".into(),
-        arguments: r#"{"id":"press","args":[]}"#.into(),
-    }));
-}
-
-fn press_macro_def() -> serde_json::Value {
-    let mut def = macro_model_def();
-    def["id"] = json!("press");
-    def["returns"] = json!("bool");
-    def["required_rights"] = json!(["hid"]);
-    def["effects"] = json!({"actions":["click"],"resources":["hid"],"max_effects":1,"allow_high_risk":false});
-    def["budget"]["max_effects"] = json!(1);
-    def["steps"] = json!([
-        {"id":"press","after":[],"rights":["hid"],"body":{"kind":"effect","op":"click","args":{"x":11,"y":21},"resources":["hid"],"high_risk":false}},
-        {"id":"done","after":["press"],"rights":[],"body":{"kind":"return","value":true}}
-    ]);
-    def
-}
-
-fn macro_trigger() -> TriggerConfig {
-    let mut c = llm_flow_trigger(&["macro"], "invoke macro");
-    c.source.external = Some(ExternalSpec { channel: "macro-go".into() });
-    c
-}
-
 fn open_combined_macro(dir: &Path, device: Arc<dyn Device + Send + Sync>, streams: Arc<Streams>) -> (Host, Handle, Handle) {
     let mut host = open_point(dir, "combined-macro-possible", registry(), Some(streams), device);
     let t1 = host.register(0, Ring::Reactor, Rights::ALL, Arc::new(llm_flow_trigger(&["click"], "observe")), NOW).unwrap();
@@ -107,7 +79,7 @@ fn macro_possible_worker() {
     assert_eq!(host.deliver(Event::ExternalChannel { channel: "macro-go".into() }, NOW + 20), 1);
     until(&mut host, NOW + 21, |_| streams.0.lock().unwrap().len() == 2);
     let late = streams.0.lock().unwrap()[1].clone();
-    macro_call(&late, "late-macro");
+    macro_call(&late, "late-macro", MacroCallId::Press);
     for _ in 0..4000 {
         host.step(NOW + 22);
         std::thread::sleep(Duration::from_micros(500));

@@ -13,44 +13,6 @@
 use super::*;
 use hyperreactor_kernel::{Handle, checkpoint::DeviceOutcome, obs::EventKind};
 
-fn program_limits() -> Limits {
-    Limits {
-        concurrency: 2.try_into().unwrap(),
-        pending_per_trigger: 4.try_into().unwrap(),
-        default: Policy::Ordered,
-        rights: Rights::ALL,
-    }
-}
-
-fn two_click_registry() -> ProgramRegistry {
-    let body = Arc::new(|ctx: &mut ProgramCtx| -> Result<(), String> {
-        ctx.act(Action::Click { x: 31, y: 42 }).map_err(|error| format!("{error:?}"))?;
-        ctx.act(Action::Click { x: 32, y: 43 }).map_err(|error| format!("{error:?}"))?;
-        Ok(())
-    });
-    let mut registry = ProgramRegistry::new();
-    registry.install(ProgramSpec::new(90, program_limits()).entry(EntrySpec {
-        name: "run".into(),
-        access: Access::Concurrent(1.try_into().unwrap()),
-        default: Policy::Ordered,
-        rights: Rights::ALL,
-        body: Body::Thread(body),
-    }));
-    registry
-}
-
-fn click_program_trigger() -> TriggerConfig {
-    let mut c = TriggerConfig::default();
-    c.source.kind = SourceKind::External;
-    c.source.external = Some(ExternalSpec { channel: "go".into() });
-    c.target.kind = TargetKind::Program;
-    c.target.program = Some(ProgramRef { id: 90, version: None, function: "run".into() });
-    c.limits.max_fires = Some(8);
-    c.limits.expires_at_us = Some(NOW + 500_000_000);
-    c.lifecycle.renew_mode = RenewMode::Auto;
-    c
-}
-
 fn open_combined_program(dir: &Path, device: Arc<RecordingDevice>, streams: Arc<Streams>, registry: ProgramRegistry) -> (Host, Handle, Handle) {
     let mut host = open_point(dir, "combined-program-uncertain-uncertain-end", registry, Some(streams), device);
     let mut cfg = llm_flow_trigger(&["click"], "observe");
