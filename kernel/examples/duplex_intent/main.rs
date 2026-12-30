@@ -6,6 +6,7 @@ use hyperreactor_kernel::{
     host::{
         Host, HostDeps, ManualClock, VoiceSubmission,
         config::HostConfig,
+        registration::GroupSubscriptions,
         testing::{RecordingDevice, RecordingOutput},
     },
     obs::{EventKind, voice::{FinalQueryProgress, final_query_progress}},
@@ -127,10 +128,8 @@ fn replay(final_text: &str, score: impl FnOnce(&str) -> Option<Score>) -> Option
     let cfg = config();
     let planned = cfg.resolve(START).unwrap().triggers;
     let mut host = Host::new(cfg, deps);
-    for t in planned {
-        host.register(t.slot, t.ring, t.rights, t.config, START)
-            .unwrap();
-    }
+    host.register_planned_group(&planned, GroupSubscriptions::RejectOverlap, START)
+        .expect("independent draft and voice channels");
     host.step(START);
     let (started, drafts) = host.deliver_with_model_text(
         Event::ExternalChannel {

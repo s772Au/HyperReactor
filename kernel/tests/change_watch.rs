@@ -1268,6 +1268,61 @@ fn revoked_view_subscriber_is_not_woken_or_charged_by_the_other_emitter() {
 }
 
 #[test]
+fn failed_registration_group_releases_its_local_watcher_before_the_next_step() {
+    use hyperreactor_kernel::{
+        host::{config::PlannedTrigger, registration::{GroupRegistrationError, GroupSubscriptions}},
+        triggers::RegisterError,
+    };
+    let base = canvas();
+    let button = paint(canvas(), 8, 8, 12, 12, [240, 20, 20, 255]);
+    let replies = (0..6).map(|_| reply(&base)).chain((0..260).map(|_| reply(&button))).collect();
+    let mut world = World::new(replies);
+    let now = world.clock.now();
+    let before = world.host.change_watch_stats().clone();
+    let plans = [0, 1].map(|index| PlannedTrigger {
+        index,
+        slot: 0,
+        id: "T1".into(),
+        ring: Ring::Reactor,
+        rights: Rights::ALL,
+        config: Arc::new(config(1, 150, 600, 100, NoiseFilter::Standard)),
+        grants: vec![],
+        managed: false,
+        management: false,
+        execution: Default::default(),
+        clearance: 0,
+        content_classes: Default::default(),
+    });
+    assert_eq!(
+        world.host.register_planned_group(&plans, GroupSubscriptions::RejectOverlap, now),
+        Err(GroupRegistrationError::Registration { index: 1, error: RegisterError::Occupied })
+    );
+    let stats = world.host.change_watch_stats();
+    assert_eq!(stats.watchers_created, before.watchers_created + 1);
+    assert_eq!(stats.watchers_dropped, before.watchers_dropped + 1);
+    assert!(world.transport.requests().is_empty());
+
+    // This time the observer already belongs to another subscriber.
+    let peer = world.host.register(
+        1, Ring::Reactor, Rights::ALL, Arc::new(config(1, 0, 600, 100, NoiseFilter::Strict)), now,
+    ).unwrap();
+    let shared = world.host.change_watch_stats().clone();
+    assert_eq!(
+        world.host.register_planned_group(&plans, GroupSubscriptions::RejectOverlap, now),
+        Err(GroupRegistrationError::Registration { index: 1, error: RegisterError::Occupied })
+    );
+    let stats = world.host.change_watch_stats();
+    assert_eq!(stats.watchers_created, shared.watchers_created);
+    assert_eq!(stats.watchers_dropped, shared.watchers_dropped);
+    assert_eq!(stats.subscribers_added, shared.subscribers_added + 1);
+    world.advance_ms(1800);
+    world.steps(40);
+    assert_eq!(world.transport.requests().len(), 1);
+    assert_eq!(world.host.kernel().state(peer).unwrap().fires(), 1);
+    world.host.shutdown();
+}
+
+#[test]
 fn newly_registered_watcher_exposes_bounded_local_wake_before_any_next_step() {
     let base = canvas();
     let mut world = World::new((0..60).map(|_| reply(&base)).collect());
