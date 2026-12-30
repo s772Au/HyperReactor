@@ -445,7 +445,7 @@ fn full_chain_once_trigger_delivers_its_prepared_block() {
     let due = due_ms * MS;
     let mut fx = Fixture::new(DevPlan::default());
     let feed = feed_cfg(2, preroll_window(200, 10.0), &["raw"]);
-    let mut config = model_trigger_cfg(due_ms, None, vec![feed]);
+    let config = model_trigger_cfg(due_ms, None, vec![feed]);
     let handle = fx.register(0, config);
     assert_eq!(fx.host.kernel().next_due_us(handle), Some(due));
 
@@ -833,7 +833,7 @@ fn annotations_are_not_delivered_with_the_image_to_the_model() {
     assert!(fx.fire_round(due, 300), "the round ends");
     let requests = fx.transport.requests();
     assert_eq!(requests.len(), 1);
-    let content = last_user_content(&requests[0]);
+    let _content = last_user_content(&requests[0]);
     assert_eq!(content_images(&requests[0]).len(), 1);
     let texts = content_texts(&requests[0]);
     let delivered = texts.iter().any(|text| {
@@ -1064,7 +1064,7 @@ fn timeline_missing_reasons_distinguish_gap_not_yet_scene_change_and_retention()
 
     // Empty timeline: a future instant is NotYet before its deadline, NoFrame
     // once it has arrived and the current scene never had this geometry.
-    let mut empty = Timeline::new(1 << 20, 10_000_000);
+    let empty = Timeline::new(1 << 20, 10_000_000);
     let future = empty.select_prepared(&preroll, T_DUE, T_DUE - 40_000);
     assert!(future.frames.is_empty());
     // The two instants at or before `now` have arrived and the current scene
@@ -1157,7 +1157,7 @@ fn timeline_missing_reasons_distinguish_gap_not_yet_scene_change_and_retention()
     let expired = timeline_frame(9, now - 100_001, 1, roi);
     retained.push(expired);
     let at_old = timeline_feed(Window::AtMs { at_ms: -100 });
-    let result = retained.select_for_deadline(T_DUE, &at_old, now);
+    let _result = retained.select_for_deadline(T_DUE, &at_old, now);
     // The nearest frame to T-100 (now - 50 ms) is frame 2 at T-149_999:
     // (now - 50 ms) - (now - 149_999) = 99_999 us, and it is inside retention
     // (149_999 + 100_000 >= 50_000 relative to the same base). This is only
@@ -1495,7 +1495,7 @@ fn a_failed_capture_reply_never_settles_its_instant_and_starves_the_block() {
     let mut fx = Fixture::new(plan);
     let feed = feed_cfg(1, preroll_window(200, 10.0), &["raw"]);
     let config = model_trigger_cfg(due_ms, Some(1_000), vec![feed]);
-    let handle = fx.register(0, config);
+    let _handle = fx.register(0, config);
     fx.step_until(due + 20 * MS);
     let _ = fx.settle(200);
 
@@ -1936,7 +1936,7 @@ fn revoking_view_stops_capture_rejects_take_and_drops_the_ready_blocks() {
     let feed = feed_cfg(1, preroll_window(200, 10.0), &["raw"]);
     let config = model_trigger_cfg(due_ms, Some(1_000), vec![feed]);
     let handle = fx.register(0, config);
-    let block = fx.wait_block(due, 500).expect("a prepared block before the revoke");
+    let _block = fx.wait_block(due, 500).expect("a prepared block before the revoke");
     assert!(fx.clock.now() < due);
     assert!(fx.host.preroll().ready_stats().blocks >= 1);
     let captures_before = fx.dev.captures();
@@ -4276,7 +4276,7 @@ fn w46_events_older_than_the_glyph_window_are_not_baked_or_sent() {
 #[test]
 fn w46_interactions_do_not_cross_a_scene_change_and_new_scene_events_do() {
     let due_ms = 11_000;
-    let due = due_ms * MS;
+    let _due = due_ms * MS;
     let mut fx = Fixture::with_tune(DevPlan::default(), |config| {
         config.device.capture_quality = 80;
     });
