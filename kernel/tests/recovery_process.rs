@@ -574,9 +574,10 @@ fn recovery_family_static_gate() {
     );
 
     // New recovery modules must reuse support.rs instead of copying its helpers.
-    // The two legacy modules still carrying copies are tracked separately (#525).
-    let legacy_local_helpers = ["device_dispatch.rs", "combined_macro_step_then_applied_open.rs"];
-    let shared_helpers = ["until", "wait_until", "deliver_flow", "click_tool", "temp_dir", "spawn_child"];
+    // #525 removed local helper copies from the other families; device_dispatch.rs keeps its
+    // private until helper as an intentional exception.
+    let legacy_local_helpers = ["device_dispatch.rs"];
+    let shared_helpers = ["until", "wait_until", "deliver_flow", "click_tool", "temp_dir", "spawn_child", "fresh_transport", "assert_receipt_attribution"];
     for name in &files {
         if name == "support.rs" || legacy_local_helpers.contains(&name.as_str()) {
             continue;
