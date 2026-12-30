@@ -3,15 +3,19 @@ use hyperreactor_kernel::{
     Handle, Rights,
     host::{Host, HostDeps, ManualClock, audit_journal::{read_audit_journal_bounded, AuditJournalLine, HARD_MAX_BYTES}, config::HostConfig, testing::{RecordingDevice, RecordingOutput, scene}},
     obs::EventKind,
-    security::{Mode, Policy, Rule},
     transport::testing::ScriptedTransport,
 };
 use serde_json::{json, Value};
 use std::{fs, path::{Path, PathBuf}, process::{Command, Output}, sync::Arc, time::SystemTime};
+
+#[path = "test_helpers/policy.rs"]
+mod test_policy;
+
+use test_policy::open_policy;
+
 const NOW: u64 = 1_000_000; const LATE: u64 = 99_000_000_000_000;
 const RAW_CANARIES: [&str; 7] = ["PHASE129-CANARY-RAW-REASON", "PHASE129-CANARY-RAW-ERROR", "PHASE129-CANARY-MODEL-BODY", "PHASE129-CANARY-API-KEY", "PHASE129-CANARY-NESTED", "PHASE129-CANARY-BEFORE", "PHASE129-CANARY-AFTER"];
 fn unique(tag: &str) -> PathBuf { let d = std::env::temp_dir().join(format!("hr-phase129-{tag}-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos())); let _ = fs::remove_dir_all(&d); fs::create_dir_all(&d).unwrap(); d }
-fn open_policy() -> Policy { let mut p = Policy::default(); for r in [Rule::TargetIdentity, Rule::HitTestMissing, Rule::HitTestFailed, Rule::UnidentifiedTarget] { p.set(r, Mode::Off); } p }
 fn write_fixture_files(dir: &Path) -> String { fs::create_dir_all(dir.join("browser")).unwrap(); fs::write(dir.join("page.html"), "<html><body>phase129 audit journal read CLI</body></html>").unwrap(); fs::write(dir.join("browser/adapter.mjs"), "// phase129 read CLI tests never launch the adapter\n").unwrap(); let model = dir.join("model.json"); fs::write(&model, r#"{"scripts":[[{"type":"completed"}]]}"#).unwrap(); model.to_string_lossy().replace('\\', "/") }
 fn config_text(dir: &Path, journal: &Path, max_bytes: u64) -> String {
     let model = write_fixture_files(dir);

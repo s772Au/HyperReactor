@@ -9,7 +9,6 @@ use hyperreactor_kernel::{
     history::{Archive, ContentClass, Principal, Scope, Verb},
     host::{Host, HostDeps, ManualClock, config::HostConfig, testing::{RecordingDevice, RecordingOutput, scene}},
     prompt::CachePoint,
-    security::{Mode, Policy, Rule},
     sql_source::SqlText,
     transport::{CancelToken, EventSink, ModelRequest, ModelTransport, TransportEvent},
     triggers::Event,
@@ -17,8 +16,13 @@ use hyperreactor_kernel::{
 };
 use serde_json::json;
 use std::{path::Path, sync::{Arc, Mutex}};
+
+#[path = "test_helpers/policy.rs"]
+mod test_policy;
+
+use test_policy::open_policy;
+
 const NOW: u64 = 1_000_000; const LATE: u64 = 99_000_000_000_000;
-fn open_policy() -> Policy { let mut p = Policy::default(); for r in [Rule::TargetIdentity, Rule::HitTestMissing, Rule::HitTestFailed, Rule::UnidentifiedTarget] { p.set(r, Mode::Off); } p }
 fn config_text(dir: &Path) -> String {
     let model = dir.join("model.json"); std::fs::write(&model, r#"{"scripts":[[{"type":"completed"}]]}"#).unwrap();
     let arch = dir.join("archive.sqlite").to_string_lossy().replace('\\', "/");

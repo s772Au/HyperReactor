@@ -7,7 +7,6 @@ use hyperreactor_kernel::{
     field_acl::FieldAccess,
     history::{ContentClass, Verb},
     host::{Host, HostDeps, ManualClock, config::HostConfig, testing::{RecordingDevice, RecordingOutput, scene}},
-    security::{Mode, Policy, Rule},
     sql_source::SqlText,
     transport::{TransportEvent, testing::{ScriptedTransport, Step}},
     triggers::Event,
@@ -15,9 +14,14 @@ use hyperreactor_kernel::{
 use serde_json::json;
 use std::path::Path;
 use std::sync::Arc;
+
+#[path = "test_helpers/policy.rs"]
+mod test_policy;
+
+use test_policy::open_policy;
+
 const NOW:u64=1_000_000; const LATE:u64=99_000_000_000_000;
 const MASK:ContentClass=ContentClass(3);
-fn open_policy()->Policy{let mut p=Policy::default();for r in [Rule::TargetIdentity,Rule::HitTestMissing,Rule::HitTestFailed,Rule::UnidentifiedTarget]{p.set(r,Mode::Off);}p}
 fn config_text(dir:&Path)->String{
     let model=dir.join("model.json"); std::fs::write(&model,r#"{"scripts":[[{"type":"completed"}]]}"#).unwrap();
     let arch=dir.join("archive.sqlite").to_string_lossy().replace('\\', "/"); let cp=dir.join("state.json").to_string_lossy().replace('\\', "/"); let model=model.to_string_lossy().replace('\\', "/");

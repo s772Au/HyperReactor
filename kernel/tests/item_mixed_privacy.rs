@@ -8,13 +8,18 @@ use hyperreactor_kernel::{
     history::{Archive, ContentClass, Error as HistoryError, Op, Principal, Scope, Verb},
     host::{Host, HostDeps, ManualClock, config::HostConfig, testing::{RecordingDevice, RecordingOutput}},
     inference::Protocol, prompt::CachePoint,
-    security::{Mode, Policy, Rule},
     sql_source::SqlText,
     transport::{CancelToken, EventSink, ModelRequest, ModelTransport, TransportEvent},
     triggers::Event,
 };
 use serde_json::{Value, json};
 use std::{path::{Path, PathBuf}, sync::{Arc, Mutex}, time::{SystemTime, UNIX_EPOCH}};
+
+#[path = "test_helpers/policy.rs"]
+mod test_policy;
+
+use test_policy::open_policy;
+
 const NOW: u64 = 10_000_000;
 const FAR: u64 = 9_000_000_000_000_000;
 fn temp(tag: &str) -> PathBuf { std::env::temp_dir().join(format!("hyperreact-item-privacy-{tag}-{}-{}.sqlite", std::process::id(), SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos())) }
@@ -233,7 +238,6 @@ fn item_label_legacy_database_migrates_zero_and_keeps_old_behavior() {
 // ---------------------------------------------------------------------------
 // Formal HostConfig actual-request path.
 // ---------------------------------------------------------------------------
-fn open_policy() -> Policy { let mut p = Policy::default(); for r in [Rule::TargetIdentity, Rule::HitTestMissing, Rule::HitTestFailed, Rule::UnidentifiedTarget] { p.set(r, Mode::Off); } p }
 fn parse_doc(mut doc: Value) -> HostConfig { if doc.get("device").is_none() { doc["device"] = json!({"url":"page.html"}); } HostConfig::from_json_str(&doc.to_string()).expect("config parses") }
 fn model_section() -> Value { json!({"kind":"script","path":"unused.json","model":"scripted","provider":"scripted"}) }
 fn external_trigger(channel: &str) -> Value { json!({"source":{"kind":"external","external":{"channel":channel}},"target":{"kind":"llm"},"inference":{"protocol":"functions","effort":"none"},"input":{"blocks":[{"kind":"text","text":"look"}],"tools":{"core":true,"tail":[]}},"schedule":{"max_inflight":8},"limits":{"max_fires":10000,"expires_at_us":FAR,"budget":{"rpm_class":"shared"}},"lifecycle":{"renew_mode":"auto"},"ring":"system","clearance":0,"content_classes":[]}) }

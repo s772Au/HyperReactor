@@ -8,16 +8,20 @@ use hyperreactor_kernel::{
     contract::{TriggerConfig, config::{BlockKind, BlockSpec, ExternalSpec, FeedSpec, FeedWindow, LatestWindow, Protocol, RenewMode, SourceKind, TargetKind}},
     host::{Host, HostDeps, ManualClock, assembly::{PreparedBlock, PreparedImage, PreparedSample, capture_feed_key}, config::{ArchiveMode, CheckpointMode, HostConfig}, testing::{RecordingDevice, RecordingOutput, scene}},
     media::frame::Annotation,
-    security::{Mode, Policy, Rule},
     transport::{TransportEvent, testing::{ScriptedTransport, Step}},
     triggers::Event,
 };
 use serde_json::{Value, json};
 use std::{path::{Path, PathBuf}, sync::atomic::{AtomicU64, Ordering}, time::Duration};
+
+#[path = "test_helpers/policy.rs"]
+mod test_policy;
+
+use test_policy::open_policy;
+
 const NOW: u64 = 1_000_000;
 static NEXT: AtomicU64 = AtomicU64::new(1);
 fn dir(tag:&str)->PathBuf { let d=std::env::temp_dir().join(format!("hr-phase50-{tag}-{}-{}",std::process::id(),NEXT.fetch_add(1,Ordering::SeqCst))); let _=std::fs::remove_dir_all(&d); std::fs::create_dir_all(&d).unwrap(); d }
-fn open_policy()->Policy { let mut p=Policy::default(); for r in [Rule::TargetIdentity,Rule::HitTestMissing,Rule::HitTestFailed,Rule::UnidentifiedTarget] { p.set(r,Mode::Off); } p }
 fn feed()->FeedSpec { FeedSpec{id:0,window:FeedWindow{latest:Some(LatestWindow::default()),..Default::default()},..Default::default()} }
 fn trigger(channel:&str, rewind:Option<u64>)->TriggerConfig {
     let mut c=TriggerConfig::default(); c.source.kind=SourceKind::External; c.source.external=Some(ExternalSpec{channel:channel.to_owned()}); c.target.kind=TargetKind::Llm; c.inference.protocol=Protocol::Functions;

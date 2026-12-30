@@ -32,6 +32,11 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
+#[path = "test_helpers/policy.rs"]
+mod test_policy;
+
+use test_policy::open_policy;
+
 const NOW: u64 = 1_000_000;
 
 /// A transport that answers source rounds from a queue of terminal events and
@@ -315,20 +320,6 @@ impl World {
     fn refusals(&self) -> Vec<hyperreactor_kernel::obs::ObsEvent> {
         self.events(EventKind::Other("intent.refused".to_owned()))
     }
-}
-
-fn open_policy() -> hyperreactor_kernel::security::Policy {
-    use hyperreactor_kernel::security::{Mode, Policy, Rule};
-    let mut policy = Policy::default();
-    for rule in [
-        Rule::TargetIdentity,
-        Rule::HitTestMissing,
-        Rule::HitTestFailed,
-        Rule::UnidentifiedTarget,
-    ] {
-        policy.set(rule, Mode::Off);
-    }
-    policy
 }
 
 fn model_trigger(channel: &str, blocks: Vec<BlockSpec>) -> TriggerConfig {

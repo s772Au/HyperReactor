@@ -1,9 +1,27 @@
 //! r4 A: real hr-host binary recovery-check subprocess with static config and recovered dynamic Trigger.
-use hyperreactor_kernel::{Rights, Ring, history::ContentClass, contract::{TriggerConfig, config::{ExternalSpec, Protocol, SourceKind, TargetKind, BlockKind, BlockSpec}}, host::{Host, HostDeps, ManualClock, config::HostConfig, testing::{RecordingDevice, RecordingOutput, scene}}, security::{Mode, Policy, Rule}, transport::testing::ScriptedTransport};
+use hyperreactor_kernel::{
+    Rights, Ring,
+    contract::{
+        TriggerConfig,
+        config::{BlockKind, BlockSpec, ExternalSpec, Protocol, SourceKind, TargetKind},
+    },
+    history::ContentClass,
+    host::{
+        Host, HostDeps, ManualClock,
+        config::HostConfig,
+        testing::{RecordingDevice, RecordingOutput, scene},
+    },
+    transport::testing::ScriptedTransport,
+};
 use serde_json::{Value, json};
 use std::{path::Path, process::Command, sync::Arc};
+
+#[path = "test_helpers/policy.rs"]
+mod test_policy;
+
+use test_policy::open_policy;
+
 const NOW:u64=1_000_000; const LATE:u64=99_000_000_000_000;
-fn open_policy()->Policy{let mut p=Policy::default();for r in [Rule::TargetIdentity,Rule::HitTestMissing,Rule::HitTestFailed,Rule::UnidentifiedTarget]{p.set(r,Mode::Off);}p}
 fn write_model(dir:&Path)->String{let p=dir.join("model.json"); std::fs::write(&p, r#"{"scripts":[[{"type":"completed"}]]}"#).unwrap(); p.to_string_lossy().replace('\\',"/")}
 fn config_text(dir:&Path)->String{let _=std::fs::create_dir_all(dir.join("browser")); std::fs::write(dir.join("page.html"),"<html><body>probe</body></html>").unwrap(); std::fs::write(dir.join("browser/adapter.mjs"),"// recovery-check does not launch this adapter\n").unwrap(); let arch=dir.join("archive.sqlite").to_string_lossy().replace('\\',"/");let cp=dir.join("state.json").to_string_lossy().replace('\\',"/");let model=write_model(dir);
 json!({"device":{"url":"page.html"},"kernel":{"slots":12},"tools":{"enabled":false},"panel":{"port":0},"model":{"kind":"script","path":model},

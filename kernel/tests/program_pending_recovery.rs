@@ -2,18 +2,32 @@
 //! Durable archive/checkpoint are reopened by a fresh Host; old work is reported
 //! once and never reissued, and a later explicit delivery starts new work only.
 use hyperreactor_kernel::{
-    security::{Mode, Policy as SecurityPolicy, Rule}, tools::Action, Rights, Ring,
-    contract::{TriggerConfig, Status, config::{ExternalSpec, ProgramRef, RenewMode, SourceKind, TargetKind}},
+    Rights, Ring,
+    contract::{
+        Status, TriggerConfig,
+        config::{ExternalSpec, ProgramRef, RenewMode, SourceKind, TargetKind},
+    },
     entries::Access,
-    host::{Host, HostDeps, ManualClock, config::{HostConfig, ArchiveMode, CheckpointMode}, program::{Body, EntrySpec, ProgramCtx, ProgramRegistry, ProgramSpec}, testing::{RecordingDevice, RecordingOutput, scene}},
+    host::{
+        Host, HostDeps, ManualClock,
+        config::{ArchiveMode, CheckpointMode, HostConfig},
+        program::{Body, EntrySpec, ProgramCtx, ProgramRegistry, ProgramSpec},
+        testing::{RecordingDevice, RecordingOutput, scene},
+    },
     obs::EventKind,
     programs::{Limits, Policy},
+    tools::Action,
     triggers::Event,
 };
 use serde_json::json;
 use std::{path::{Path, PathBuf}, sync::Arc, time::{Duration, Instant}};
+
+#[path = "test_helpers/security_policy.rs"]
+mod test_security_policy;
+
+use test_security_policy::open_policy;
+
 const NOW: u64 = 7_000_000;
-fn open_policy() -> SecurityPolicy { let mut p = SecurityPolicy::default(); for r in [Rule::TargetIdentity, Rule::HitTestMissing, Rule::HitTestFailed, Rule::UnidentifiedTarget] { p.set(r, Mode::Off); } p }
 fn config(dir: &Path) -> HostConfig {
     let mut c = HostConfig::default(); c.tools.enabled = false; c.concurrency.slots = 8; c.security.policy = open_policy();
     c.archive.path = Some(dir.join("archive.sqlite").to_string_lossy().into_owned()); c.archive.mode = Some(ArchiveMode::Durable);

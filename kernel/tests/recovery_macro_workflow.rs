@@ -7,7 +7,6 @@ use hyperreactor_kernel::{
     contract::{TriggerConfig, Status, config::{BlockKind, BlockSpec, ExternalSpec, RenewMode, RpmClass, SourceKind, TargetKind, Protocol}},
     host::{Host, HostDeps, ManualClock, config::{HostConfig, ArchiveMode, CheckpointMode}, testing::{RecordingDevice, RecordingOutput, scene}},
     macros::Principal,
-    security::{Mode as SecurityMode, Policy as SecurityPolicy, Rule},
     transport::{TransportEvent, testing::{ScriptedTransport, Step}},
     triggers::Event,
 };
@@ -15,10 +14,15 @@ use serde_json::{Value,json};
 use std::sync::Arc;
 use std::time::Duration;
 use std::sync::atomic::{AtomicU64, Ordering};
+
+#[path = "test_helpers/security_policy.rs"]
+mod test_security_policy;
+
+use test_security_policy::open_policy;
+
 static BOOT:AtomicU64=AtomicU64::new(0);
 
 const NOW:u64=1_000_000; const LATE:u64=99_000_000_000_000; const MS:u64=1_000;
-fn open_policy()->SecurityPolicy{let mut p=SecurityPolicy::default();for r in [Rule::TargetIdentity,Rule::HitTestMissing,Rule::HitTestFailed,Rule::UnidentifiedTarget]{p.set(r,SecurityMode::Off);}p}
 fn config(dir:&std::path::Path)->HostConfig{
     let mut c=HostConfig::default(); c.tools.enabled=true; c.concurrency.slots=32;
     c.security.policy=open_policy();

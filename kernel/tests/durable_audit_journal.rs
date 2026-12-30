@@ -2,15 +2,19 @@
 use hyperreactor_kernel::{
  host::{Host, HostDeps, ManualClock, audit_journal::{read_audit_journal, read_audit_journal_bounded, AuditJournalLine, DurableAuditJournal, HARD_MAX_BYTES}, audit_index::AuditRecord, config::HostConfig, testing::{RecordingDevice, RecordingOutput, scene}},
  obs::{EventKind, TriggerRef},
- security::{Mode, Policy, Rule},
  transport::testing::ScriptedTransport,
 };
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::{fs, path::{Path,PathBuf}, sync::Arc};
+
+#[path = "test_helpers/policy.rs"]
+mod test_policy;
+
+use test_policy::open_policy;
+
 const NOW:u64=1_000_000; const LATE:u64=99_000_000_000_000;
 fn unique(tag:&str)->PathBuf{let d=std::env::temp_dir().join(format!("hr-phase51-{tag}-{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));let _=fs::remove_dir_all(&d);fs::create_dir_all(&d).unwrap();d}
-fn open_policy()->Policy{let mut p=Policy::default();for r in [Rule::TargetIdentity,Rule::HitTestMissing,Rule::HitTestFailed,Rule::UnidentifiedTarget]{p.set(r,Mode::Off);}p}
 fn write_fixture_files(dir:&Path)->String{fs::create_dir_all(dir.join("browser")).unwrap();fs::write(dir.join("page.html"),"<html><body>journal</body></html>").unwrap();fs::write(dir.join("browser/adapter.mjs"),"// durable audit journal tests do not launch the adapter\n").unwrap();let model=dir.join("model.json");fs::write(&model,r#"{"scripts":[[{"type":"completed"}]]}"#).unwrap();model.to_string_lossy().replace('\\',"/")}
 fn config_text(dir:&Path,journal:Option<&Path>,max_bytes:u64,fsync:bool,query_enabled:bool)->String{let model=write_fixture_files(dir);let mut audit=json!({"query_enabled":query_enabled,"capacity":64});if let Some(j)=journal{audit["journal"]=json!({"path":j.to_string_lossy(),"max_bytes":max_bytes,"fsync_each_record":fsync});}json!({"device":{"url":"page.html"},"kernel":{"slots":8},"tools":{"enabled":false},"panel":{"port":0},"model":{"kind":"script","path":model},"audit":audit,"recovery":{"on_restart":"pause"},"triggers":[{"slot":0,"ring":"system","owner":"host","clearance":0,"content_classes":[],"rights":["fire","renew","commit","inference","view","signal"],"source":{"kind":"external","external":{"channel":"op"}},"limits":{"max_fires":20,"expires_at_us":LATE},"target":{"kind":"llm"},"inference":{"protocol":"functions"},"input":{"blocks":[{"kind":"text","text":"durable journal input"}]},"lifecycle":{"renew_mode":"auto"}}]}).to_string()}
 fn deps()->HostDeps{let mut deps=HostDeps::new(Arc::new(RecordingDevice::new(scene("https://example.com/journal",1,1))));deps.output=Arc::new(RecordingOutput::new());deps.model=Some(Arc::new(ScriptedTransport::new(vec![])));deps.clock=Arc::new(ManualClock::new(NOW));deps}
