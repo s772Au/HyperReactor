@@ -1,8 +1,8 @@
 //! Explicit offline operator mode `hr-host voice-query` (Phase127).
 //!
 //! A trusted local operator supplies bounded transcript strings explicitly on
-//! the command line, from bounded local transcript files, or from stdin when
-//! `--transcript-file -` is given literally. This module constructs real `VoiceGate::query`
+//! the command line, from bounded local transcript files, or from stdin as
+//! literal text or a JSON array. This module constructs real `VoiceGate::query`
 //! indications and feeds them to the ordinary `Host::voice_indication` voice
 //! lane. With `--final`, each request also needs an explicit closure and a
 //! matching committed round. No microphone, ASR/TTS or device/model
@@ -49,7 +49,12 @@ const MAX_STDIN_TIMEOUT_MS: u64 = 600_000;
 /// never be loaded into unbounded memory: files over the limit stop here and
 /// are refused before any Host or request exists.
 const TRANSCRIPT_FILE_READ_CAP: usize = MAX_UTTERANCE_BYTES_HARD + 1;
-const USAGE: &str = "usage: hr-host voice-query --config <host.json> (--transcript <text> | --transcript-file <path|->) --utterance-id <ID> [(--transcript <text> | --transcript-file <path|->) --utterance-id <ID> ...] [--confidence <0..1>] [--final] [--stdin-timeout-ms <1..=600000>]";
+const USAGE: &str = concat!(
+    "usage: hr-host voice-query --config <host.json> ",
+    "((--transcript <text> | --transcript-file <path|->) --utterance-id <ID> ... ",
+    "| --stdin-json --utterance-id <ID> [--utterance-id <ID> ...]) ",
+    "[--confidence <0..1>] [--final] [--stdin-timeout-ms <1..=600000>]",
+);
 
 #[derive(Debug)]
 enum TranscriptInput {
@@ -60,9 +65,81 @@ enum TranscriptInput {
 }
 
 #[derive(Debug)]
+enum Queries {
+    Pairs(Vec<(u64, TranscriptInput)>),
+    StdinJson(Vec<u64>),
+}
+
+impl Queries {
+    fn len(&self) -> usize {
+        match self {
+            Self::Pairs(pairs) => pairs.len(),
+            Self::StdinJson(ids) => ids.len(),
+        }
+    }
+
+    fn resolve(&self, timeout_ms: u64) -> Result<Vec<(u64, String)>, Failure> {
+        match self {
+            Self::StdinJson(ids) => read_batch(ids, &read_transcript_stdin(timeout_ms)?),
+            Self::Pairs(pairs) => pairs
+                .iter()
+                .map(|(id, source)| {
+                    let text = match source {
+                        TranscriptInput::Inline(text) => text.clone(),
+                        TranscriptInput::File(path) => read_transcript_file(path)?,
+                        TranscriptInput::Stdin => read_transcript_stdin(timeout_ms)?,
+                    };
+                    Ok((*id, text))
+                })
+                .collect(),
+        }
+    }
+}
+
+// The operator supplies IDs separately. Allocate only for the declared
+// count and reject extra elements without collecting an arbitrary array.
+fn read_batch(ids: &[u64], input: &str) -> Result<Vec<(u64, String)>, Failure> {
+    use serde::de::{Error, SeqAccess, Visitor};
+
+    struct Batch<'a>(&'a [u64]);
+
+    impl<'de> Visitor<'de> for Batch<'_> {
+        type Value = Vec<(u64, String)>;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            write!(f, "an array of {} transcripts", self.0.len())
+        }
+
+        fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+            let mut rows = Vec::with_capacity(self.0.len());
+            for &id in self.0 {
+                let text = seq
+                    .next_element::<String>()?
+                    .ok_or_else(|| A::Error::invalid_length(rows.len(), &self))?;
+                rows.push((id, text));
+            }
+            if seq.next_element::<serde::de::IgnoredAny>()?.is_some() {
+                return Err(A::Error::custom("extra transcript"));
+            }
+            Ok(rows)
+        }
+    }
+
+    let mut decoder = serde_json::Deserializer::from_str(input);
+    serde::Deserializer::deserialize_seq(&mut decoder, Batch(ids))
+        .and_then(|rows| decoder.end().map(|()| rows))
+        .map_err(|_| {
+            Failure::new(
+                "invalid_transcript_batch",
+                "expected one JSON array with one string per utterance ID",
+            )
+        })
+}
+
+#[derive(Debug)]
 struct Options {
     config: PathBuf,
-    queries: Vec<(u64, TranscriptInput)>,
+    queries: Queries,
     confidence: Option<f64>,
     final_queries: bool,
     stdin_timeout_ms: u64,
@@ -94,11 +171,18 @@ fn parse(args: &[String]) -> Result<Option<Options>, String> {
     let mut confidence: Option<f64> = None;
     let mut stdin_timeout_ms: Option<u64> = None;
     let mut final_queries = false;
+    let mut stdin_json = false;
     let mut i = 0usize;
     while i < args.len() {
         let flag = args[i].as_str();
         match flag {
             "--help" | "-h" => return Ok(None),
+            "--stdin-json" => {
+                if stdin_json {
+                    return Err("--stdin-json may be given once".to_owned());
+                }
+                stdin_json = true;
+            }
             "--final" => {
                 if final_queries { return Err("--final may be given once".to_owned()); }
                 final_queries = true;
@@ -146,21 +230,29 @@ fn parse(args: &[String]) -> Result<Option<Options>, String> {
         i += 1;
     }
     let config = config.ok_or("--config is required")?;
-    if sources.is_empty() || utterance_ids.is_empty() {
-        return Err("--transcript or --transcript-file and --utterance-id are required".to_owned());
+    if utterance_ids.is_empty() || (!stdin_json && sources.is_empty()) {
+        return Err("a transcript source and --utterance-id are required".to_owned());
     }
-    if sources.len() != utterance_ids.len() {
-        return Err("each transcript source (--transcript or --transcript-file) needs exactly one matching --utterance-id, in occurrence order; inline and file inputs cannot share one pair".to_owned());
-    }
-    if sources.len() > MAX_QUERIES {
+    if utterance_ids.len() > MAX_QUERIES {
         return Err(format!("at most {MAX_QUERIES} ordered utterance pairs are accepted in one offline session"));
     }
-    if stdin_timeout_ms.is_some() && !sources.iter().any(|source| matches!(source, TranscriptInput::Stdin)) {
-        return Err("--stdin-timeout-ms is only valid together with a literal --transcript-file - stdin source".to_owned());
-    }
+    let queries = if stdin_json {
+        if !sources.is_empty() {
+            return Err("--stdin-json cannot be combined with --transcript or --transcript-file".to_owned());
+        }
+        Queries::StdinJson(utterance_ids)
+    } else {
+        if sources.len() != utterance_ids.len() {
+            return Err("each transcript source (--transcript or --transcript-file) needs exactly one matching --utterance-id, in occurrence order; inline and file inputs cannot share one pair".to_owned());
+        }
+        if stdin_timeout_ms.is_some() && !sources.iter().any(|source| matches!(source, TranscriptInput::Stdin)) {
+            return Err("--stdin-timeout-ms is only valid together with a literal --transcript-file - stdin source or --stdin-json".to_owned());
+        }
+        Queries::Pairs(utterance_ids.into_iter().zip(sources).collect())
+    };
     Ok(Some(Options {
         config,
-        queries: sources.into_iter().zip(utterance_ids).map(|(source, id)| (id, source)).collect(),
+        queries,
         confidence,
         final_queries,
         stdin_timeout_ms: stdin_timeout_ms.unwrap_or(DEFAULT_STDIN_TIMEOUT_MS),
@@ -450,24 +542,11 @@ pub fn run(args: &[String]) -> i32 {
     if let Err(failure) = offline_restrictions(&config, &resolved) {
         return emit_failure(&mut out, &failure, options.queries.len(), 0, 0);
     }
-    // Resolve inline and file-backed inputs in pair order before any Host exists.
-    // File errors are typed, bounded, path-free and raw-free; no transcript file
-    // content is ever placed in events, records or stderr on failure.
-    let mut resolved_queries: Vec<(u64, String)> = Vec::with_capacity(options.queries.len());
-    for (utterance_id, source) in &options.queries {
-        let transcript = match source {
-            TranscriptInput::Inline(text) => text.clone(),
-            TranscriptInput::File(path) => match read_transcript_file(path) {
-                Ok(text) => text,
-                Err(failure) => return emit_failure(&mut out, &failure, options.queries.len(), 0, 0),
-            },
-            TranscriptInput::Stdin => match read_transcript_stdin(options.stdin_timeout_ms) {
-                Ok(text) => text,
-                Err(failure) => return emit_failure(&mut out, &failure, options.queries.len(), 0, 0),
-            },
-        };
-        resolved_queries.push((*utterance_id, transcript));
-    }
+    // Framing and every transcript must pass before constructing a Host.
+    let resolved_queries = match options.queries.resolve(options.stdin_timeout_ms) {
+        Ok(queries) => queries,
+        Err(failure) => return emit_failure(&mut out, &failure, options.queries.len(), 0, 0),
+    };
     let expected_provider = resolved.model.as_ref().and_then(|model| match model { ResolvedModel::Script { provider, .. } => Some(provider.clone()), _ => None }).unwrap_or_default();
     let expected_model = resolved.model.as_ref().map(|model| model.model().to_owned()).unwrap_or_default();
     let voice_channel = config.voice.channel.clone();
