@@ -480,11 +480,50 @@ fn json_end(line: &str, start: usize) -> Result<usize, TgError> {
     Err(syntax("unterminated JSON object"))
 }
 
+struct TokenList<'a> {
+    items: [Option<Token<'a>>; MAX_TOKENS],
+    len: usize,
+}
+
+impl<'a> TokenList<'a> {
+    fn new() -> Self {
+        Self {
+            items: [const { None }; MAX_TOKENS],
+            len: 0,
+        }
+    }
+
+    fn push(&mut self, token: Token<'a>) -> Result<(), TgError> {
+        if self.len >= MAX_TOKENS {
+            return Err(syntax("too many tokens"));
+        }
+        self.items[self.len] = Some(token);
+        self.len += 1;
+        Ok(())
+    }
+
+    fn as_slice(&self) -> &[Option<Token<'a>>] {
+        &self.items[..self.len]
+    }
+
+    fn last(&self) -> Option<&Token<'a>> {
+        self.len.checked_sub(1).and_then(|idx| self.items[idx].as_ref())
+    }
+
+    fn pop(&mut self) -> Option<Token<'a>> {
+        if self.len == 0 {
+            return None;
+        }
+        self.len -= 1;
+        self.items[self.len].take()
+    }
+}
+
 /// Split a command line into whitespace separated tokens. The last token may
 /// be a JSON object; nothing but whitespace may follow it.
-fn lex(line: &str) -> Result<Vec<Token<'_>>, TgError> {
+fn lex(line: &str) -> Result<TokenList<'_>, TgError> {
     let bytes = line.as_bytes();
-    let mut tokens = Vec::with_capacity(MAX_TOKENS);
+    let mut tokens = TokenList::new();
     let mut i = 0;
     while i < bytes.len() {
         while i < bytes.len() && bytes[i].is_ascii_whitespace() {
@@ -503,7 +542,7 @@ fn lex(line: &str) -> Result<Vec<Token<'_>>, TgError> {
             if !value.is_object() {
                 return Err(syntax("the patch must be a JSON object"));
             }
-            tokens.push(Token::Json(value));
+            tokens.push(Token::Json(value))?;
             i = end;
         } else {
             let start = i;
@@ -513,21 +552,15 @@ fn lex(line: &str) -> Result<Vec<Token<'_>>, TgError> {
                 }
                 i += 1;
             }
-            tokens.push(Token::Word(&line[start..i]));
-        }
-        if tokens.len() > MAX_TOKENS {
-            return Err(syntax("too many tokens"));
+            tokens.push(Token::Word(&line[start..i]))?;
         }
     }
     Ok(tokens)
 }
 
-/// A canonical Trigger id: `T<n>` or `T<n>.<g>` with positive integers and
-/// no leading zeros.
-pub fn trigger_id(text: &str) -> Result<String, TgError> {
-    let bad = || syntax("expected a Trigger id such as T1 or T1.2");
+fn is_valid_trigger_id(text: &str) -> bool {
     let Some(rest) = text.strip_prefix('T') else {
-        return Err(bad());
+        return false;
     };
     let (number, generation) = match rest.split_once('.') {
         Some((number, generation)) => (number, Some(generation)),
@@ -539,10 +572,17 @@ pub fn trigger_id(text: &str) -> Result<String, TgError> {
             && digits.bytes().all(|b| b.is_ascii_digit())
             && digits.parse::<u64>().is_ok_and(|value| value > 0)
     };
-    if !canonical(number) || generation.is_some_and(|g| !canonical(g)) {
-        return Err(bad());
+    canonical(number) && generation.is_none_or(canonical)
+}
+
+/// A canonical Trigger id: `T<n>` or `T<n>.<g>` with positive integers and
+/// no leading zeros.
+pub fn trigger_id(text: &str) -> Result<String, TgError> {
+    if is_valid_trigger_id(text) {
+        Ok(text.to_string())
+    } else {
+        Err(syntax("expected a Trigger id such as T1 or T1.2"))
     }
-    Ok(text.to_string())
 }
 
 fn field_path(text: &str) -> Result<FieldPath, TgError> {
@@ -592,15 +632,15 @@ impl<'a> std::ops::Deref for WordArgs<'a> {
 }
 
 /// The words of a command line: every token must be a word.
-fn words<'a>(tokens: &[Token<'a>], usage: &str) -> Result<WordArgs<'a>, TgError> {
+fn words<'a>(tokens: &[Option<Token<'a>>], usage: &str) -> Result<WordArgs<'a>, TgError> {
     let mut items = [""; MAX_TOKENS];
     if tokens.len() > MAX_TOKENS {
         return Err(usage_error(usage));
     }
     for (idx, token) in tokens.iter().enumerate() {
-        match token {
-            Token::Word(word) => items[idx] = *word,
-            Token::Json(_) => return Err(usage_error(usage)),
+        match token.as_ref() {
+            Some(Token::Word(word)) => items[idx] = *word,
+            _ => return Err(usage_error(usage)),
         }
     }
     Ok(WordArgs {
@@ -613,7 +653,7 @@ fn usage_error(usage: &str) -> TgError {
     TgError::new(ErrorCode::Syntax, format!("usage: {usage}"))
 }
 
-fn exact<'a>(tokens: &[Token<'a>], count: usize, usage: &str) -> Result<WordArgs<'a>, TgError> {
+fn exact<'a>(tokens: &[Option<Token<'a>>], count: usize, usage: &str) -> Result<WordArgs<'a>, TgError> {
     let args = words(tokens, usage)?;
     if args.len() != count {
         return Err(usage_error(usage));
@@ -621,7 +661,7 @@ fn exact<'a>(tokens: &[Token<'a>], count: usize, usage: &str) -> Result<WordArgs
     Ok(args)
 }
 
-fn up_to<'a>(tokens: &[Token<'a>], most: usize, usage: &str) -> Result<WordArgs<'a>, TgError> {
+fn up_to<'a>(tokens: &[Option<Token<'a>>], most: usize, usage: &str) -> Result<WordArgs<'a>, TgError> {
     let args = words(tokens, usage)?;
     if args.len() > most {
         return Err(usage_error(usage));
@@ -630,7 +670,7 @@ fn up_to<'a>(tokens: &[Token<'a>], most: usize, usage: &str) -> Result<WordArgs<
 }
 
 fn between<'a>(
-    tokens: &[Token<'a>],
+    tokens: &[Option<Token<'a>>],
     least: usize,
     most: usize,
     usage: &str,
@@ -642,7 +682,7 @@ fn between<'a>(
     Ok(args)
 }
 
-fn has_json(tokens: &[Token<'_>], usage: &str) -> Result<bool, TgError> {
+fn has_json(tokens: &TokenList<'_>, usage: &str) -> Result<bool, TgError> {
     match tokens.last() {
         Some(Token::Json(_)) => Ok(true),
         Some(Token::Word(_)) => Ok(false),
@@ -650,7 +690,7 @@ fn has_json(tokens: &[Token<'_>], usage: &str) -> Result<bool, TgError> {
     }
 }
 
-fn pop_patch(tokens: &mut Vec<Token<'_>>, versioned: bool, usage: &str) -> Result<Value, TgError> {
+fn pop_patch(tokens: &mut TokenList<'_>, versioned: bool, usage: &str) -> Result<Value, TgError> {
     match tokens.pop() {
         Some(Token::Json(value)) => validate_patch(value, versioned),
         _ => Err(usage_error(usage)),
@@ -705,7 +745,7 @@ fn command_word(line: &str) -> Option<&str> {
 fn is_renewal(line: &str) -> bool {
     let line = line.trim();
     line.strip_suffix('+')
-        .is_some_and(|subject| subject.is_empty() || trigger_id(subject).is_ok())
+        .is_some_and(|subject| subject.is_empty() || is_valid_trigger_id(subject))
 }
 
 /// Parse one complete command line issued by a Trigger with this exposure.
@@ -717,6 +757,19 @@ fn is_renewal(line: &str) -> bool {
 /// tokenized, so a command the exposure forbids is also refused with
 /// [`ErrorCode::Ring`] however malformed the rest of the line is.
 pub fn parse(line: &str, exposure: Exposure) -> Result<TgCommand, TgError> {
+    if line.len() <= MAX_LINE_LEN {
+        let trimmed = line.trim();
+        if let Some(subject) = trimmed.strip_suffix('+') {
+            if subject.is_empty() {
+                return Ok(TgCommand::Renew { target: None });
+            }
+            if is_valid_trigger_id(subject) {
+                return Ok(TgCommand::Renew {
+                    target: Some(subject.to_owned()),
+                });
+            }
+        }
+    }
     if exposure.ring() == Ring::Reactor && (line.len() > MAX_LINE_LEN || !is_renewal(line)) {
         return Err(TgError::new(
             ErrorCode::Ring,
@@ -731,8 +784,9 @@ pub fn parse(line: &str, exposure: Exposure) -> Result<TgCommand, TgError> {
     }
     let head = command_word(line);
     let renewal = head.is_some_and(|word| word.ends_with('+'));
+    let parsed_head_op = if !renewal { head.and_then(Op::parse) } else { None };
     if !renewal {
-        match head.and_then(Op::parse) {
+        match parsed_head_op {
             Some(op) if !exposure.allows(op) => {
                 return Err(TgError::new(
                     ErrorCode::Ring,
@@ -750,45 +804,51 @@ pub fn parse(line: &str, exposure: Exposure) -> Result<TgCommand, TgError> {
     }
 
     let mut tokens = lex(line)?;
-    let Some((first, rest)) = tokens.split_first() else {
-        return Err(syntax("empty command"));
-    };
+    let (op, rest_len) = {
+        let slice = tokens.as_slice();
+        let Some((first_opt, rest)) = slice.split_first() else {
+            return Err(syntax("empty command"));
+        };
+        let Some(first) = first_opt.as_ref() else {
+            return Err(syntax("empty command"));
+        };
 
-    // `+` and `Tn+` are the short renewals.
-    if let Token::Word(word) = first
-        && word.ends_with('+')
-    {
-        if !rest.is_empty() {
-            return Err(syntax("nothing may follow a renewal"));
+        // `+` and `Tn+` are the short renewals.
+        if let Token::Word(word) = first
+            && word.ends_with('+')
+        {
+            if !rest.is_empty() {
+                return Err(syntax("nothing may follow a renewal"));
+            }
+            let subject = &word[..word.len() - 1];
+            return Ok(TgCommand::Renew {
+                target: if subject.is_empty() {
+                    None
+                } else {
+                    Some(trigger_id(subject)?)
+                },
+            });
         }
-        let subject = &word[..word.len() - 1];
-        return Ok(TgCommand::Renew {
-            target: if subject.is_empty() {
-                None
-            } else {
-                Some(trigger_id(subject)?)
-            },
-        });
-    }
 
-    let Token::Word(verb) = first else {
-        return Err(syntax("a command starts with a word"));
+        let Token::Word(verb) = first else {
+            return Err(syntax("a command starts with a word"));
+        };
+        let Some(op) = parsed_head_op.or_else(|| Op::parse(verb)) else {
+            return Err(TgError::new(
+                ErrorCode::UnknownCommand,
+                format!("unknown command `{verb}`"),
+            ));
+        };
+        (op, rest.len())
     };
-    let Some(op) = Op::parse(verb) else {
-        return Err(TgError::new(
-            ErrorCode::UnknownCommand,
-            format!("unknown command `{verb}`"),
-        ));
-    };
-
-    // `rest` is everything after the command word.
+    let word_rest = &tokens.as_slice()[1..1 + rest_len];
     match op {
         Op::List => {
-            exact(rest, 0, "list")?;
+            exact(word_rest, 0, "list")?;
             Ok(TgCommand::List)
         }
         Op::Get => {
-            let args = between(rest, 1, 2, "get Tn [path]")?;
+            let args = between(word_rest, 1, 2, "get Tn [path]")?;
             let path = match args.get(1) {
                 Some(path) => Some(field_path(path)?),
                 None => None,
@@ -800,10 +860,13 @@ pub fn parse(line: &str, exposure: Exposure) -> Result<TgCommand, TgError> {
             if !has_json(&tokens, usage)? {
                 return Err(usage_error(usage));
             }
-            let args = exact(&rest[..rest.len() - 1], 1, usage)?;
-            let anchor = match Anchor::parse(args[0]) {
-                Some(anchor @ (Anchor::Base | Anchor::SelfAnchor | Anchor::Trigger(_) | Anchor::Checkpoint(_))) => anchor,
-                _ => return Err(syntax("the anchor is base, self, Tn or C<id>")),
+            let anchor = {
+                let word_rest = &tokens.as_slice()[1..1 + rest_len - 1];
+                let args = exact(word_rest, 1, usage)?;
+                match Anchor::parse(args[0]) {
+                    Some(anchor @ (Anchor::Base | Anchor::SelfAnchor | Anchor::Trigger(_) | Anchor::Checkpoint(_))) => anchor,
+                    _ => return Err(syntax("the anchor is base, self, Tn or C<id>")),
+                }
             };
             let patch = pop_patch(&mut tokens, false, usage)?;
             Ok(TgCommand::New { anchor, patch })
@@ -811,9 +874,9 @@ pub fn parse(line: &str, exposure: Exposure) -> Result<TgCommand, TgError> {
         Op::Copy => {
             let usage = "copy Tn [{json}]";
             let with_json = has_json(&tokens, usage)?;
-            let head = &rest[..rest.len() - usize::from(with_json)];
             let target_id = {
-                let args = exact(head, 1, usage)?;
+                let word_rest = &tokens.as_slice()[1..1 + rest_len - usize::from(with_json)];
+                let args = exact(word_rest, 1, usage)?;
                 target(args[0])?
             };
             let patch = with_json
@@ -827,26 +890,27 @@ pub fn parse(line: &str, exposure: Exposure) -> Result<TgCommand, TgError> {
                 return Err(usage_error(usage));
             }
             let target_id = {
-                let args = exact(&rest[..rest.len() - 1], 1, usage)?;
+                let word_rest = &tokens.as_slice()[1..1 + rest_len - 1];
+                let args = exact(word_rest, 1, usage)?;
                 target(args[0])?
             };
             let patch = pop_patch(&mut tokens, true, usage)?;
             Ok(TgCommand::Set { target: target_id, patch })
         }
         Op::Pause => {
-            let args = exact(rest, 1, "pause Tn")?;
+            let args = exact(word_rest, 1, "pause Tn")?;
             Ok(TgCommand::Pause { target: lifecycle_target(args[0])? })
         }
         Op::Resume => {
-            let args = exact(rest, 1, "resume Tn")?;
+            let args = exact(word_rest, 1, "resume Tn")?;
             Ok(TgCommand::Resume { target: lifecycle_target(args[0])? })
         }
         Op::Delete => {
-            let args = exact(rest, 1, "delete Tn")?;
+            let args = exact(word_rest, 1, "delete Tn")?;
             Ok(TgCommand::Delete { target: target(args[0])? })
         }
         Op::Stop => {
-            let args = between(rest, 1, 2, "stop Tn [fire|all]")?;
+            let args = between(word_rest, 1, 2, "stop Tn [fire|all]")?;
             let scope = match args.get(1) {
                 Some(scope) => StopScope::parse(scope)
                     .ok_or_else(|| syntax("stop takes fire or all"))?,
@@ -857,9 +921,10 @@ pub fn parse(line: &str, exposure: Exposure) -> Result<TgCommand, TgError> {
         Op::Sleep => {
             let usage = "sleep <delay_ms> [json]";
             let with_json = has_json(&tokens, usage)?;
-            let words_end = rest.len() - usize::from(with_json);
+            let words_end = rest_len - usize::from(with_json);
             let delay_ms = {
-                let args = exact(&rest[..words_end], 1, usage)?;
+                let word_rest = &tokens.as_slice()[1..1 + words_end];
+                let args = exact(word_rest, 1, usage)?;
                 sleep_delay_ms(args[0])?
             };
             let patch = with_json
@@ -868,7 +933,7 @@ pub fn parse(line: &str, exposure: Exposure) -> Result<TgCommand, TgError> {
             Ok(TgCommand::Sleep { delay_ms, patch })
         }
         Op::Renew => {
-            let args = exact(rest, 1, "renew Tn")?;
+            let args = exact(word_rest, 1, "renew Tn")?;
             Ok(TgCommand::Renew { target: Some(target(args[0])?) })
         }
         Op::Extend => {
@@ -877,7 +942,8 @@ pub fn parse(line: &str, exposure: Exposure) -> Result<TgCommand, TgError> {
                 return Err(usage_error(usage));
             }
             let target_id = {
-                let args = exact(&rest[..rest.len() - 1], 1, usage)?;
+                let word_rest = &tokens.as_slice()[1..1 + rest_len - 1];
+                let args = exact(word_rest, 1, usage)?;
                 target(args[0])?
             };
             let patch = pop_patch(&mut tokens, true, usage)?;
@@ -890,7 +956,8 @@ pub fn parse(line: &str, exposure: Exposure) -> Result<TgCommand, TgError> {
                 return Err(usage_error(usage));
             }
             let target_id = {
-                let args = exact(&rest[..rest.len() - 1], 1, usage)?;
+                let word_rest = &tokens.as_slice()[1..1 + rest_len - 1];
+                let args = exact(word_rest, 1, usage)?;
                 target(args[0])?
             };
             let patch = pop_patch(&mut tokens, true, usage)?;
@@ -898,7 +965,7 @@ pub fn parse(line: &str, exposure: Exposure) -> Result<TgCommand, TgError> {
         }
         Op::Grant => {
             let usage = "grant <who> <Tn> <verb[:path]> [@|@@]";
-            let args = between(rest, 3, 4, usage)?;
+            let args = between(word_rest, 3, 4, usage)?;
             let level = match args.get(3) {
                 Some(&"@") => Level::Manage,
                 Some(&"@@") => Level::ManageManage,
@@ -911,7 +978,7 @@ pub fn parse(line: &str, exposure: Exposure) -> Result<TgCommand, TgError> {
             Ok(TgCommand::Grant { holder, target, right, level })
         }
         Op::Revoke => {
-            let args = words(rest, "revoke <who> <Tn> <verb[:path]> [@|@@] | revoke <Tn> <caps>")?;
+            let args = words(word_rest, "revoke <who> <Tn> <verb[:path]> [@|@@] | revoke <Tn> <caps>")?;
             if args.len() == 2 {
                 // The capability form: one target and a comma separated list.
                 let mut caps: Vec<Verb> = Vec::new();
@@ -933,7 +1000,7 @@ pub fn parse(line: &str, exposure: Exposure) -> Result<TgCommand, TgError> {
                 return Ok(TgCommand::RevokeCaps { target: target(args[0])?, caps });
             }
             let usage = "revoke <who> <Tn> <verb[:path]> [@|@@]";
-            let args = between(rest, 3, 4, usage)?;
+            let args = between(word_rest, 3, 4, usage)?;
             let level = match args.get(3) {
                 Some(&"@") => Level::Manage,
                 Some(&"@@") => Level::ManageManage,
@@ -946,7 +1013,7 @@ pub fn parse(line: &str, exposure: Exposure) -> Result<TgCommand, TgError> {
             Ok(TgCommand::Revoke { holder, target, right, level })
         }
         Op::Perms => {
-            let args = up_to(rest, 1, "perms [Tn]")?;
+            let args = up_to(word_rest, 1, "perms [Tn]")?;
             let target = match args.first() {
                 Some(id) => Some(target(id)?),
                 None => None,
