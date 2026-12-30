@@ -46,8 +46,8 @@ pub(crate) fn number(data: &Value, key: &str) -> Option<u64> {
 
 /// Nearest-rank percentile with integer arithmetic, the formula of
 /// `docs/OBSERVABILITY.md` section 5: the `max(1, ceil(p% x n))`-th sample.
-/// `div_ceil` avoids the extra `+ 99` step overflowing, and integer arithmetic
-/// keeps the Rust and JavaScript projections from disagreeing on rounding.
+/// Computed in `u128` with `div_ceil`; exact integer arithmetic keeps the Rust
+/// and JavaScript projections from disagreeing on rounding.
 pub(crate) fn percentile(sorted: &[u64], percent: u64) -> Option<u64> {
     if sorted.is_empty() {
         return None;
