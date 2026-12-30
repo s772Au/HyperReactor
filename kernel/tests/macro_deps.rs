@@ -8,8 +8,8 @@ use hyperreactor_kernel::{
     contract::{
         TriggerConfig,
         config::{
-            BlockKind, BlockSpec, ExternalSpec, ProgramRef, Protocol, RenewMode, RpmClass,
-            SignalSpec, SourceKind, TargetKind, Tools,
+            BlockKind, BlockSpec, ExternalSpec, Protocol, RenewMode, RpmClass, SourceKind,
+            TargetKind, Tools,
         },
     },
     entries::Access,
@@ -27,7 +27,7 @@ use hyperreactor_kernel::{
         EventKind, ObsEvent, Projection, Summary,
         report::{EffectStatus, LatencyReport},
     },
-    programs::{Limits as ProgramLimits, Policy as ProgramPolicy},
+    programs::Policy as ProgramPolicy,
     transport::{
         CancelToken, EventSink, ModelRequest, ModelTransport, TransportEvent,
     },
@@ -42,9 +42,13 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[path = "test_helpers/scripted_fixtures.rs"]
+mod scripted_fixtures;
+
 #[path = "test_helpers/security_policy.rs"]
 mod test_security_policy;
 
+use scripted_fixtures::{args_done, done, limits, program_trigger, symbols_config};
 use test_security_policy::open_policy;
 
 const NOW: u64 = 1_000_000;
@@ -72,48 +76,6 @@ fn model_trigger(channel: &str, protocol: Protocol, tail: Vec<&str>) -> TriggerC
     config.limits.expires_at_us = Some(3_600_000_000);
     config.limits.budget.rpm_class = RpmClass::Shared;
     config
-}
-
-fn program_trigger(program: u64, function: &str, call_only: bool) -> TriggerConfig {
-    let mut config = TriggerConfig::default();
-    config.source.kind = SourceKind::Signal;
-    config.source.signal = Some(SignalSpec {
-        name: "*".to_owned(),
-    });
-    if call_only {
-        config.source.call_only = Some(true);
-    }
-    config.target.kind = TargetKind::Program;
-    config.target.program = Some(ProgramRef {
-        id: program,
-        version: None,
-        function: function.to_owned(),
-    });
-    config.limits.max_fires = Some(1000);
-    config.limits.expires_at_us = Some(3_600_000_000);
-    config.lifecycle.renew_mode = RenewMode::Auto;
-    config
-}
-
-fn limits() -> ProgramLimits {
-    ProgramLimits {
-        concurrency: std::num::NonZeroUsize::MAX,
-        pending_per_trigger: std::num::NonZeroUsize::new(128).unwrap(),
-        default: ProgramPolicy::Ordered,
-        rights: Rights::ALL,
-    }
-}
-
-fn symbols_config(entries: Vec<(&str, &str, &str, Value)>) -> Vec<HCfgSymbol> {
-    entries
-        .into_iter()
-        .map(|(name, code, label, action)| HCfgSymbol {
-            name: name.to_owned(),
-            code: code.to_owned(),
-            label: label.to_owned(),
-            action,
-        })
-        .collect()
 }
 
 /// Program 41 `scan` replies (a program step waits for its reply); 42 `receive`
@@ -338,18 +300,6 @@ impl Rig {
 
     fn refused(&self) -> Vec<ObsEvent> {
         self.events("intent.refused")
-    }
-}
-
-fn done() -> TransportEvent {
-    TransportEvent::Completed { usage: None }
-}
-
-fn args_done(call_id: &str, name: &str, arguments: Value) -> TransportEvent {
-    TransportEvent::FunctionArgsDone {
-        call_id: call_id.to_owned(),
-        name: name.to_owned(),
-        arguments: arguments.to_string(),
     }
 }
 
