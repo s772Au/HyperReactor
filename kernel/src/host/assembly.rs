@@ -124,8 +124,17 @@ impl PreparedInputs {
     /// Install clones of one already-keyed entry (used by stage_for_live so
     /// multiple live handles share the same Arc sidecar without rehashing).
     pub(crate) fn install_prepared(&mut self, entry: &PreparedEntry) {
-        self.blocks.retain(|existing| existing.block.feed != entry.block.feed);
+        self.remove(entry.block.feed);
         self.blocks.push(entry.clone());
+    }
+
+    /// Withdraw one feed and its evidence keys from this store. Returns true
+    /// if it was present. Other stores, pre-roll deliveries and already
+    /// assembled requests keep their own inputs.
+    pub fn remove(&mut self, feed: u32) -> bool {
+        let before = self.blocks.len();
+        self.blocks.retain(|entry| entry.block.feed != feed);
+        self.blocks.len() != before
     }
 
     fn get_entry(&self, feed: u32) -> Option<&PreparedEntry> {
@@ -3452,6 +3461,11 @@ mod tests {
         let from_public = RoundInputs::new(&public_install, &empty, 1).get_shared(3).expect("public install entry");
         assert_eq!(from_public.key(0), from_a.key(0));
         assert!(!Arc::ptr_eq(&from_public.evidence, &from_a.evidence), "a separately installed block has its own sidecar");
+        assert!(handle_a.remove(3));
+        assert!(!handle_a.remove(3));
+        assert!(handle_a.evidence_keys_for_test(3).is_none());
+        assert_eq!(handle_b.get(3), Some(first.block.as_ref()));
+        assert!(Arc::ptr_eq(&handle_b.evidence_keys_for_test(3).unwrap(), &first.evidence));
     }
 
     #[test]
