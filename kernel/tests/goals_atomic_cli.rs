@@ -55,7 +55,7 @@ fn atomic_success_commits_full_lifecycle_and_idempotent_replay_or_mixed_replay_i
 
 #[test]
 fn atomic_mixed_success_then_failure_cas_invalid_definition_accept_and_id_conflict_roll_back_all_and_keep_db_bytes_counts_state_audit_identical(){
- let (root,db,base_file,base_j)=baseline("rollback");let base_snap=snap(&db);let base_dir=entries(&root);let base_status=ok_json(&run_read(&db,"status"));assert_eq!(base_status["states"][0]["status"],json!("paused"));assert_eq!(base_status["ledger"]["commands"].as_u64(),Some(3));assert_eq!(base_status["ledger"]["audit_events"].as_u64(),Some(3));
+ let (root,db,_base_file,_base_j)=baseline("rollback");let base_snap=snap(&db);let base_dir=entries(&root);let base_status=ok_json(&run_read(&db,"status"));assert_eq!(base_status["states"][0]["status"],json!("paused"));assert_eq!(base_status["ledger"]["commands"].as_u64(),Some(3));assert_eq!(base_status["ledger"]["audit_events"].as_u64(),Some(3));
  let cases:Vec<(&str,Vec<GoalCommandEnvelope>,usize,&str)>=vec![
   ("cas-after-resume",vec![cmd("r-resume",OP,3,Some(2),"Resume",json!({"goal_id":GOAL,"version":1})),cmd("r-pause-wrong-rev",OP,99,Some(3),"Pause",json!({"goal_id":GOAL,"version":1}))],1,"cas_conflict"),
   ("accept-wrong-threshold-after-successes",vec![cmd("r2-resume",OP,3,Some(2),"Resume",json!({"goal_id":GOAL,"version":1})),evidence("ev-exact_ok",'c',4,3),evidence("ev-p95",'d',4,3),accept("r2-accept","report-bad-atomic",120,4,3)],3,"acceptance_rejected"),

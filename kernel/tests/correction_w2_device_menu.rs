@@ -6,7 +6,7 @@ use hyperreactor_kernel::{
     Rights, Ring,
     adapter::{ActOp, DeviceRequest},
     contract::{
-        Status, TriggerConfig,
+        TriggerConfig,
         config::{BlockKind, BlockSpec, ExternalSpec, RenewMode, SourceKind, TargetKind},
     },
     host::{
@@ -202,14 +202,6 @@ impl Rig {
             .into_iter()
             .filter(|(_, request, _)| matches!(request, DeviceRequest::Capture(_)))
             .count()
-    }
-}
-
-fn contract_ring(ring: Ring) -> hyperreactor_kernel::contract::config::Ring {
-    match ring {
-        Ring::System => hyperreactor_kernel::contract::config::Ring::System,
-        Ring::Supervisor => hyperreactor_kernel::contract::config::Ring::Supervisor,
-        Ring::Reactor => hyperreactor_kernel::contract::config::Ring::Reactor,
     }
 }
 
@@ -522,7 +514,6 @@ use hyperreactor_kernel::{
         entries::Builtin,
     };
     for ring in [Ring::System, Ring::Supervisor, Ring::Reactor] {
-        let cring = contract_ring(ring);
         // Authorized click and speak run; the unconfigured dblclick, macro and
         // archive edit/sql calls in the same stream are refused by parser/host
         // and never reach the device.

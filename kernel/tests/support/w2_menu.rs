@@ -1,9 +1,9 @@
 
 use hyperreactor_kernel::{
     Rights, Ring,
-    adapter::{ActOp, DeviceRequest},
+    adapter::DeviceRequest,
     contract::{
-        Status, TriggerConfig,
+        TriggerConfig,
         config::{BlockKind, BlockSpec, ExternalSpec, RenewMode, SourceKind, TargetKind},
     },
     host::{
@@ -19,6 +19,11 @@ use hyperreactor_kernel::{
     },
     triggers::Event,
 };
+// ActOp, Status and json are used by correction_w2_tool_menu.rs via include!;
+// they are unused only when release_after_finish.rs includes this shared file.
+#[allow(unused_imports)]
+use hyperreactor_kernel::{adapter::ActOp, contract::Status};
+#[allow(unused_imports)]
 use serde_json::json;
 use std::sync::Arc;
 use std::time::Duration;
@@ -199,13 +204,5 @@ impl Rig {
             .into_iter()
             .filter(|(_, request, _)| matches!(request, DeviceRequest::Capture(_)))
             .count()
-    }
-}
-
-fn contract_ring(ring: Ring) -> hyperreactor_kernel::contract::config::Ring {
-    match ring {
-        Ring::System => hyperreactor_kernel::contract::config::Ring::System,
-        Ring::Supervisor => hyperreactor_kernel::contract::config::Ring::Supervisor,
-        Ring::Reactor => hyperreactor_kernel::contract::config::Ring::Reactor,
     }
 }

@@ -144,7 +144,7 @@ fn alternating_heavy_and_light_reuse_committed_rows_across_runs_and_reopen() {
 
 #[test]
 fn archive_host_alternating_commits_keep_rows_and_wal_visibility_intact() {
-    let mut host = ArchiveHost::ephemeral().unwrap();
+    let host = ArchiveHost::ephemeral().unwrap();
     let location = host.location().unwrap().to_owned();
     let inspect = rusqlite::Connection::open(&location).unwrap();
     let (heavy, light) = alternating_fixture();

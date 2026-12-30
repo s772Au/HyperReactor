@@ -16,8 +16,6 @@ fn config_text(dir:&Path,journal:Option<&Path>,max_bytes:u64,fsync:bool,query_en
 fn deps()->HostDeps{let mut deps=HostDeps::new(Arc::new(RecordingDevice::new(scene("https://example.com/journal",1,1))));deps.output=Arc::new(RecordingOutput::new());deps.model=Some(Arc::new(ScriptedTransport::new(vec![])));deps.clock=Arc::new(ManualClock::new(NOW));deps}
 fn boot(dir:&Path,journal:&Path,max:u64,fsync:bool,query:bool)->Host{let text=config_text(dir,Some(journal),max,fsync,query);let (mut config,_)=HostConfig::check(&text,NOW).expect("journal fixture config");config.security.policy=open_policy();Host::try_new(config,deps()).expect("Host with audit journal")}
 fn emit(host:&Host,at:u64,round:u64,tag:&str){host.bus().emit(at,EventKind::Other("round.aborted".to_owned()),None,Some(round),json!({"id":tag,"status":"failed","count":7,"reason":"PHASE51-CANARY-RAW-REASON-9f3b","error":"PHASE51-CANARY-RAW-ERROR-a8d2","content":"PHASE51-CANARY-RAW-MODEL-BODY-0c71","api_key":"AAAAAAAAAAAAAAAA","nested":{"token":"PHASE51-CANARY-NESTED"},"changes":[{"path":"audit.capacity","before":"PHASE51-CANARY-BEFORE","after":"PHASE51-CANARY-AFTER"}]}));}
-fn init_config_clean(text:&str)->String{let _=text;let v:Value=serde_json::from_str(text).unwrap();v.to_string()}
-fn full_text(entries:&[AuditJournalLine])->String{entries.iter().map(|e|serde_json::to_string(e).unwrap()).collect::<Vec<_>>().join("\n")}
 fn cleanup(dir:&Path){let _=fs::remove_dir_all(dir);}
 
 #[test]

@@ -2401,7 +2401,7 @@ fn a_successful_track_tool_never_emits_unsettled_any_receipt() {
         )
         .expect("icon"),
     );
-    let mut tracker = Tracker::start(
+    let tracker = Tracker::start(
         track_handle,
         icon,
         bounds,

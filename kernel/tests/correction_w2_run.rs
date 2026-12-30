@@ -7,7 +7,7 @@ use hyperreactor_kernel::{
     Kernel, Rights, Ring,
     contract::{
         Status, TriggerConfig,
-        config::{BlockKind, BlockSpec, ExternalSpec, ProgramRef, RpmClass, SourceKind, TargetKind},
+        config::{BlockKind, BlockSpec, ExternalSpec, RpmClass, SourceKind, TargetKind},
         perm::Verb,
     },
     entries::{Access, Builtin, Entry},

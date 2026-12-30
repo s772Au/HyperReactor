@@ -14,7 +14,6 @@ fn temp(tag:&str)->PathBuf { std::env::temp_dir().join(format!("hyperreactor-nes
 fn cleanup(p:&Path){ for s in ["","-wal","-shm"] { let _=std::fs::remove_file(format!("{}{s}",p.display())); } }
 fn who(id:&str,ring:Ring,clr:u8)->Principal { Principal::new(id,ring,clr).unwrap() }
 fn item(v:&Value)->Value { serde_json::from_str(v.as_str().unwrap()).unwrap() }
-fn body_text(v:&Value)->String { v.as_str().unwrap().to_owned() }
 const SECRET_CANARIES: [&str; 10] = ["ada@secret","bob@secret","HIDDEN_PREF_TOKEN","HIDDEN_ARRAY_NAME","HIDDEN_IN_ARRAY","ONLYHIDDEN_SECRET","HIDDEN_Z_VAL","HIDDEN_CASE_KEY","stable-public-content","visible-assistant-content"];
 fn nested_world(tag:&str)->(Archive,PathBuf,i64) {
     let path=temp(tag); let mut db=Archive::open(&path).unwrap();
