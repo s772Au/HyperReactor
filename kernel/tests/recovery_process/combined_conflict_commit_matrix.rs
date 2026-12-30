@@ -3,18 +3,21 @@
 //! A winner round commits its archive branch and a terminal Applied device receipt while
 //! one or more earlier overlapping rounds stay open. Late rounds then receive terminal
 //! device receipts (Applied / Rejected / Uncertain, one, two or three clicks) and complete their
-//! model streams. They sit in `Draining` (text-only) or `Committing` (with clicks) on the
-//! steps before the archive conflict refusal; the child is hard-killed (exit 74) inside that
-//! window. Reopening only durable files must keep every receipt's outcome and attribution,
-//! report coarse `model_round` interruptions without pending device descriptors, preserve the
-//! winner archive prefix without late output, replay nothing on resume, and give a fresh
-//! delivery only the winner prefix plus one new click.
+//! model streams; a late round can also be text-only without any click, either alone or
+//! alongside a click round. A single text-only late round sits in `Draining` on the step
+//! before the archive conflict refusal; click rounds (and mixed text-only/click rounds) sit
+//! in `Committing`. The child is hard-killed (exit 74) inside that window. Reopening only
+//! durable files must keep every receipt's outcome and attribution, report coarse
+//! `model_round` interruptions without pending device descriptors, preserve the winner
+//! archive prefix without late output, replay nothing on resume, and give a fresh delivery
+//! only the winner prefix plus one new click.
 //!
-//! The 24 scenarios are data rows in `SCENARIOS`: late-round count (1, 2 or 3), per-round or
-//! per-click terminal outcome combinations, the text-only window, open-point labels, worker
-//! env keys, temp-dir tags and the original parent test names. One generic worker runs the
-//! child window selected by its env key; every original parent test keeps its exact name and
-//! spawns a real child process through `spawn_child` (exit 74 + owner lock marker).
+//! The 25 scenarios are data rows in `SCENARIOS`: late-round count (1, 2 or 3), per-round or
+//! per-click terminal outcome combinations (including a `NoClick` text-only round mixed with
+//! a click round), the single-round text-only window, open-point labels, worker env keys,
+//! temp-dir tags and the original parent test names. One generic worker runs the child window
+//! selected by its env key; every original parent test keeps its exact name and spawns a real
+//! child process through `spawn_child` (exit 74 + owner lock marker).
 use super::*;
 use hyperreactor_kernel::{checkpoint::DeviceOutcome, host::llm::ModelState, host::testing::ActScript, obs::EventKind};
 
@@ -25,6 +28,8 @@ enum ConflictOutcome {
     Applied,
     Rejected,
     Uncertain,
+    /// Multi-round row entry marking a late round that completes text-only with no click.
+    NoClick,
 }
 
 impl ConflictOutcome {
@@ -33,6 +38,7 @@ impl ConflictOutcome {
             ConflictOutcome::Applied => "applied",
             ConflictOutcome::Rejected => "rejected",
             ConflictOutcome::Uncertain => "uncertain",
+            ConflictOutcome::NoClick => unreachable!("NoClick has no terminal outcome"),
         }
     }
 
@@ -41,6 +47,7 @@ impl ConflictOutcome {
             ConflictOutcome::Applied => "Applied",
             ConflictOutcome::Rejected => "Rejected",
             ConflictOutcome::Uncertain => "Uncertain",
+            ConflictOutcome::NoClick => unreachable!("NoClick has no terminal outcome"),
         }
     }
 
@@ -49,6 +56,7 @@ impl ConflictOutcome {
             ConflictOutcome::Applied => DeviceOutcome::Applied,
             ConflictOutcome::Rejected => DeviceOutcome::Rejected,
             ConflictOutcome::Uncertain => DeviceOutcome::Uncertain,
+            ConflictOutcome::NoClick => unreachable!("NoClick has no terminal outcome"),
         }
     }
 }
@@ -61,8 +69,9 @@ struct ConflictScenario {
     temp_tag: &'static str,
     /// Number of earlier overlapping model rounds (1, 2 or 3); the winner is round + 1.
     late_rounds: u8,
-    /// For one late round this is the list of clicks on that round; for multiple late
-    /// rounds it is one click per late round in round order. Text-only has no clicks.
+    /// For one late round this is the list of clicks on that round (empty for the
+    /// Draining text-only window); for multiple late rounds it has one entry per late
+    /// round in round order, where `NoClick` marks a text-only round without a click.
     late_outcomes: &'static [ConflictOutcome],
     text_only: bool,
 }
@@ -193,6 +202,12 @@ const SCENARIOS: &[ConflictScenario] = &[
         env_key: "HR_COMBINED_CONFLICT_THREE_LATE_DIR", label: "combined-conflict-three-late", temp_tag: "conflict-three-late",
         late_rounds: 3, late_outcomes: &[ConflictOutcome::Applied, ConflictOutcome::Uncertain, ConflictOutcome::Rejected], text_only: false,
     },
+    // Two late rounds where round 1 is text-only (no click) and round 2 has an Applied click.
+    ConflictScenario {
+        test_name: "combined_winner_committed_with_two_late_rounds_text_and_applied_committing_hardkill_recovers_coarse_model_rounds_without_replay",
+        env_key: "HR_COMBINED_CONFLICT_TWO_LATE_TEXT_APPLIED_DIR", label: "combined-conflict-two-late-text-applied", temp_tag: "conflict-two-late-text-applied",
+        late_rounds: 2, late_outcomes: &[ConflictOutcome::NoClick, ConflictOutcome::Applied], text_only: false,
+    },
 ];
 
 struct ExpectedReceipt {
@@ -252,6 +267,7 @@ fn act_script(outcome: ConflictOutcome, phrase: &str) -> ActScript {
         ConflictOutcome::Applied => ActScript::applied(),
         ConflictOutcome::Rejected => ActScript::rejected(&format!("device rejected the {phrase} click")),
         ConflictOutcome::Uncertain => ActScript::uncertain(&format!("device returned uncertain for the {phrase} click")),
+        ConflictOutcome::NoClick => unreachable!("NoClick has no device script"),
     }
 }
 
@@ -263,6 +279,9 @@ fn expected_receipts(s: &ConflictScenario) -> Vec<ExpectedReceipt> {
         outcome: ConflictOutcome::Applied,
     }];
     for (idx, outcome) in s.late_outcomes.iter().enumerate() {
+        if *outcome == ConflictOutcome::NoClick {
+            continue;
+        }
         receipts.push(ExpectedReceipt {
             label: late_label(s, idx),
             round: click_round(s, idx),
@@ -316,6 +335,7 @@ conflict_window_tests!(
     combined_winner_committed_with_two_late_rounds_uncertain_rejected_committing_hardkill_recovers_coarse_model_rounds_without_replay,
     combined_winner_committed_with_two_late_rounds_uncertain_uncertain_committing_hardkill_recovers_coarse_model_rounds_without_replay,
     combined_winner_committed_with_three_late_rounds_committing_hardkill_recovers_coarse_model_rounds_without_replay,
+    combined_winner_committed_with_two_late_rounds_text_and_applied_committing_hardkill_recovers_coarse_model_rounds_without_replay,
 );
 
 #[test]
@@ -372,10 +392,13 @@ fn run_worker(s: &ConflictScenario, dir: PathBuf) {
     // Late clicks receive their terminal device receipts; one late round with two
     // clicks reuses the same stream/round with effect ids 1 and 2, while multiple
     // late rounds use one stream per round and each round's own effect id 1.
-    let late_click_count = s.late_outcomes.len();
+    let late_click_count = s.late_outcomes.iter().filter(|o| **o != ConflictOutcome::NoClick).count();
     let mut tickets = vec![winner_ticket];
     for (idx, outcome) in s.late_outcomes.iter().enumerate() {
         let outcome = *outcome;
+        if outcome == ConflictOutcome::NoClick {
+            continue;
+        }
         let phrase = click_phrase(s, idx);
         let click_at = NOW + 30 + idx as u64 * 2;
         let extra_same_round = s.late_rounds == 1 && late_click_count > 1;
