@@ -1,5 +1,7 @@
 # Motion and sound through a Trigger
 
+For a short typed turn or a final transcript during another task, start with [local intent suggestions](intent/README.md). The motion and sound experiment below tests a separate audiovisual policy.
+
 Use a moving marker to check that the decision path actually needs both inputs. Each step has a 32 × 16 grayscale screen and 20 ms of 16 kHz mono PCM. A bright square moves horizontally. A dimmer one is a distractor. The first frame and a stationary marker require no action.
 
 | Cue | Rule for this step and later silent steps |
