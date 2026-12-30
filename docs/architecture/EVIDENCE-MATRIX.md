@@ -119,4 +119,4 @@ git diff --check
 
 ## 8. 回滚
 
-无生产代码/配置/接口变更。回滚初版夹具（#488）即 revert 其提交（`30f9fad` 测试/文档/JSON、`3a770a7` 本地路径清理与复核修复；squash 合入对应一次 revert）或删除三个文件（[`phase2_e2e_bench.rs`](../../kernel/tests/phase2_e2e_bench.rs)、[`phase2-e2e-bench.json`](evidence/phase2-e2e-bench.json)、本文件）；回滚 2026-12-31 的 CPU/内存增补即 revert 对应提交（隔离子进程采样代码、证据 JSON 的 `cpu_memory` 更新与本文件说明），不影响任务/延迟/恢复/取消/token 指标。证据 schema 仍为 `phase2-local-e2e-v1`：初版增补 `anchor_us`、ack 观察字段等并保持旧字段语义；本次把 `cpu_memory` 从 `unverified` 占位更新为 Windows 实测（非 Windows 保持 `unverified`），新增字段见 §4/§5，后续扩展指标应继续新增字段并保持旧版本可对比。
+无生产代码/配置/接口变更。回滚初版夹具（#498）即 revert 其提交（`30f9fad` 测试/文档/JSON、`3a770a7` 本地路径清理与复核修复；squash 合入对应一次 revert）或删除三个文件（[`phase2_e2e_bench.rs`](../../kernel/tests/phase2_e2e_bench.rs)、[`phase2-e2e-bench.json`](evidence/phase2-e2e-bench.json)、本文件）；回滚 2026-12-31 的 CPU/内存增补即 revert 对应提交（隔离子进程采样代码、证据 JSON 的 `cpu_memory` 更新与本文件说明），不影响任务/延迟/恢复/取消/token 指标。证据 schema 仍为 `phase2-local-e2e-v1`：初版增补 `anchor_us`、ack 观察字段等并保持旧字段语义；本次把 `cpu_memory` 从 `unverified` 占位更新为 Windows 实测（非 Windows 保持 `unverified`），新增字段见 §4/§5，后续扩展指标应继续新增字段并保持旧版本可对比。
