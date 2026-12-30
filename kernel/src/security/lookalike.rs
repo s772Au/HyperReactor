@@ -6,6 +6,7 @@
 //! punycode labels. It cannot tell `paypal.net` from a regional site of the
 //! same brand; an allowed list entry is the way to express that exception.
 use super::policy::normalize_host;
+use std::borrow::Cow;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LookalikeKind {
@@ -137,6 +138,32 @@ fn registrable_index(labels: &[&str]) -> usize {
     }
 }
 
+fn normalize_host_cow(host: &str) -> Cow<'_, str> {
+    if !host.ends_with('.') && !host.bytes().any(|b| b.is_ascii_uppercase()) {
+        Cow::Borrowed(host)
+    } else {
+        Cow::Owned(normalize_host(host))
+    }
+}
+
+fn needs_canonical(token: &str) -> bool {
+    let bytes = token.as_bytes();
+    bytes
+        .iter()
+        .any(|&b| matches!(b, b'0' | b'1' | b'i' | b'3' | b'4' | b'5' | b'6' | b'8'))
+        || bytes
+            .windows(2)
+            .any(|pair| matches!(pair, b"rn" | b"nn" | b"vv" | b"cl"))
+}
+
+fn canonical_cow(token: &str) -> Cow<'_, str> {
+    if needs_canonical(token) {
+        Cow::Owned(canonical(token))
+    } else {
+        Cow::Borrowed(token)
+    }
+}
+
 /// Fold the character substitutions phishing domains rely on, so that
 /// `paypa1`, `rnicrosoft` and `app1e` compare equal to the brands they imitate.
 fn canonical(token: &str) -> String {
@@ -172,10 +199,17 @@ fn canonical(token: &str) -> String {
     out
 }
 
+#[cfg(test)]
 fn edit_distance(a: &str, b: &str) -> usize {
+    let mut row = Vec::new();
+    edit_distance_with_row(a, b, &mut row)
+}
+
+fn edit_distance_with_row(a: &str, b: &str, row: &mut Vec<usize>) -> usize {
     let a = a.as_bytes();
     let b = b.as_bytes();
-    let mut row: Vec<usize> = (0..=b.len()).collect();
+    row.clear();
+    row.extend(0..=b.len());
     for (i, &x) in a.iter().enumerate() {
         let mut diag = row[0];
         row[0] = i + 1;
@@ -194,7 +228,7 @@ fn edit_distance(a: &str, b: &str) -> usize {
 /// domain or one of its subdomains is never a lookalike.
 #[must_use]
 pub fn lookalike(host: &str, protected: &[String]) -> Option<Lookalike> {
-    let host = normalize_host(host);
+    let host = normalize_host_cow(host);
     let labels: Vec<&str> = host.split('.').collect();
     if labels.iter().any(|label| label.starts_with("xn--")) {
         return Some(Lookalike {
@@ -207,17 +241,18 @@ pub fn lookalike(host: &str, protected: &[String]) -> Option<Lookalike> {
     }
     let registrable = registrable_index(&labels);
     // Fold every hyphen token once, not once per protected domain.
-    let mut tokens: Vec<(usize, &str, String)> = Vec::new();
+    let mut tokens: Vec<(usize, &str, Cow<'_, str>)> = Vec::new();
     for (index, label) in labels.iter().enumerate() {
         for token in label.split('-').filter(|t| !t.is_empty()) {
-            tokens.push((index, token, canonical(token)));
+            tokens.push((index, token, canonical_cow(token)));
         }
     }
+    let mut dp_row = Vec::new();
     for domain in protected {
-        let domain = normalize_host(domain);
+        let domain = normalize_host_cow(domain);
         if host == domain
             || host
-                .strip_suffix(domain.as_str())
+                .strip_suffix(domain.as_ref())
                 .is_some_and(|prefix| prefix.ends_with('.'))
         {
             continue;
@@ -225,7 +260,7 @@ pub fn lookalike(host: &str, protected: &[String]) -> Option<Lookalike> {
         let Some(brand) = domain.split('.').next().filter(|b| !b.is_empty()) else {
             continue;
         };
-        let folded_brand = canonical(brand);
+        let folded_brand = canonical_cow(brand);
         // Short brands have too many ordinary neighbours for a raw edit
         // distance: `phase` is one edit from `chase`. They are matched only
         // on the folded substitutions.
@@ -241,7 +276,7 @@ pub fn lookalike(host: &str, protected: &[String]) -> Option<Lookalike> {
             {
                 return Some(Lookalike {
                     kind: LookalikeKind::ConcatenatedWord,
-                    brand: domain,
+                    brand: domain.into_owned(),
                 });
             }
         }
@@ -250,7 +285,7 @@ pub fn lookalike(host: &str, protected: &[String]) -> Option<Lookalike> {
                 if *index != registrable {
                     return Some(Lookalike {
                         kind: LookalikeKind::BrandLabel,
-                        brand: domain,
+                        brand: domain.into_owned(),
                     });
                 }
                 let deceptive = labels[*index]
@@ -259,18 +294,18 @@ pub fn lookalike(host: &str, protected: &[String]) -> Option<Lookalike> {
                 if deceptive {
                     return Some(Lookalike {
                         kind: LookalikeKind::DeceptiveToken,
-                        brand: domain,
+                        brand: domain.into_owned(),
                     });
                 }
             } else {
-                let close = *folded == folded_brand
+                let close = folded.as_ref() == folded_brand.as_ref()
                     || (threshold > 0
                         && token.len().abs_diff(brand.len()) <= threshold
-                        && edit_distance(token, brand) <= threshold);
+                        && edit_distance_with_row(token, brand, &mut dp_row) <= threshold);
                 if close {
                     return Some(Lookalike {
                         kind: LookalikeKind::Confusable,
-                        brand: domain,
+                        brand: domain.into_owned(),
                     });
                 }
             }
@@ -288,12 +323,12 @@ pub fn brand_concat(host: &str, protected: &[String]) -> Option<Lookalike> {
     if protected.is_empty() {
         return None;
     }
-    let host = normalize_host(host);
+    let host = normalize_host_cow(host);
     for domain in protected {
-        let domain = normalize_host(domain);
+        let domain = normalize_host_cow(domain);
         if host == domain
             || host
-                .strip_suffix(domain.as_str())
+                .strip_suffix(domain.as_ref())
                 .is_some_and(|prefix| prefix.ends_with('.'))
         {
             continue;
@@ -307,7 +342,7 @@ pub fn brand_concat(host: &str, protected: &[String]) -> Option<Lookalike> {
             {
                 return Some(Lookalike {
                     kind: LookalikeKind::BrandSuffix,
-                    brand: domain,
+                    brand: domain.into_owned(),
                 });
             }
         }

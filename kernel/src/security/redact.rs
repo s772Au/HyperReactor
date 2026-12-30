@@ -98,7 +98,14 @@ pub fn contains_secret(text: &str) -> bool {
 
 #[must_use]
 pub fn contains_secret_with(text: &str, classes: &Redaction) -> bool {
-    matches!(redact_with(text, classes), Cow::Owned(_))
+    let mut at = 0;
+    while at < text.len() {
+        if match_at(text, at, classes).is_some() {
+            return true;
+        }
+        at += utf8_len(text.as_bytes()[at]);
+    }
+    false
 }
 
 /// Redact a value read from a field of the given kind. The value of a password
