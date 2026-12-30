@@ -353,6 +353,8 @@ mod combined_winner_late;
 mod combined_late_applied;
 #[path = "recovery_process/combined_conflict_commit_matrix.rs"]
 mod combined_conflict_commit_matrix;
+#[path = "recovery_process/combined_conflict_commit_two_late_text_applied.rs"]
+mod combined_conflict_commit_two_late_text_applied;
 #[path = "recovery_process/combined_recovery_edges.rs"]
 mod combined_recovery_edges;
 #[path = "recovery_process/combined_program_pending.rs"]
