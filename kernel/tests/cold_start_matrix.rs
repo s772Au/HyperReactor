@@ -24,6 +24,32 @@ fn row(case: Case) -> matrix::Row {
 }
 
 #[test]
+fn late_capture_requires_the_due_round_to_abort_for_missing_observation() {
+    use hyperreactor_kernel::{Kernel, Rights, obs::{EventKind, ObsEvent}};
+    use serde_json::json;
+
+    let handle = Kernel::new(1).register(0, Rights::FIRE).unwrap();
+    let mut start = ObsEvent::new(100, EventKind::RoundStarted);
+    start.trigger = Some(handle);
+    start.round = Some(7);
+    let mut abort = start.clone();
+    abort.kind = EventKind::RoundAborted;
+    abort.data = json!({"reason":"input assembly failed: NoObservation { feed: Some(1) }"});
+    let accepts = |events: &[ObsEvent]| matrix::due_observation_abort(events, handle, 100);
+    assert!(accepts(&[start.clone(), abort.clone()]));
+    assert!(!accepts(std::slice::from_ref(&start)));
+    assert!(!accepts(&[abort.clone(), start.clone()]));
+    assert!(!accepts(&[start.clone(), abort.clone(), abort.clone()]));
+    assert!(!accepts(&[start.clone(), ObsEvent { at_us: 101, ..abort.clone() }]));
+    assert!(!accepts(&[start.clone(), ObsEvent { round: Some(8), ..abort.clone() }]));
+    assert!(!accepts(&[start.clone(), ObsEvent { trigger: None, ..abort.clone() }]));
+    for reason in ["input assembly failed: OverBudget", "input assembly failed: NoObservationExtra"] {
+        abort.data = json!({"reason": reason});
+        assert!(!accepts(&[start.clone(), abort.clone()]));
+    }
+}
+
+#[test]
 fn every_case_reports_the_real_host_boundary() {
     for case in Case::ALL {
         let row = row(case);
@@ -121,6 +147,7 @@ fn every_case_reports_the_real_host_boundary() {
     assert_eq!(stopped.capture_start_us, Some(11_005_000));
     assert_eq!(stopped.trigger_fired_us, Some(11_000_000));
     assert_eq!(stopped.observations, 3, "no remedial capture was issued");
+    assert_eq!(stopped.abort_us, stopped.due_at);
     assert_eq!(stopped.rounds_aborted, 1);
     assert!(stopped.completed && stopped.aborted);
     assert_eq!(stopped.outcome, "late_capture_not_recaptured_trigger_stopped");

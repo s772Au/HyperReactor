@@ -1379,6 +1379,28 @@ fn run_cold_overdue(case: Case, class: Class, iteration: u64, run: u64) -> Row {
 
 
 
+// The remedial capture can succeed even when the due round failed for a
+// different reason. Check the round independently of the frame receipts.
+pub(crate) fn due_observation_abort(events: &[ObsEvent], handle: Handle, due: u64) -> bool {
+    let mut rounds = events.iter().filter(|e| {
+        matches!(e.kind, EventKind::RoundStarted | EventKind::RoundFinished | EventKind::RoundAborted)
+    });
+    let Some(start) = rounds.next() else { return false };
+    let Some(abort) = rounds.next() else { return false };
+    let Some(reason) = abort.data["reason"].as_str() else { return false };
+    let kind = reason.split_once(" {").map_or(reason, |(kind, _)| kind);
+    rounds.next().is_none()
+        && start.kind == EventKind::RoundStarted
+        && abort.kind == EventKind::RoundAborted
+        && start.trigger == Some(handle)
+        && abort.trigger == Some(handle)
+        && start.round.is_some()
+        && abort.round == start.round
+        && start.at_us == due
+        && abort.at_us == due
+        && kind == "input assembly failed: NoObservation"
+}
+
 fn run_preroll_capture(case: Case, class: Class, iteration: u64, run: u64) -> Row {
     let started = Instant::now();
     let mut row = Row::new(case, NOW, class, iteration, run);
@@ -1435,6 +1457,7 @@ fn run_preroll_capture(case: Case, class: Class, iteration: u64, run: u64) -> Ro
     let mut expected = due == due_expected && due == row.due_at.unwrap_or(u64::MAX) && late_held_before && stopped;
     expected &= row.capture_start_us == Some(due + 5 * MS);
     expected &= late_instant == Some(due);
+    expected &= due_observation_abort(&all_events, handle, due);
     if case == Case::CaptureStartedAfterDeadline {
         expected &= captures == 4;
         expected &= row.observations == 4;
