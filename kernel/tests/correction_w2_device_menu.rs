@@ -4,6 +4,9 @@
 //! no unconfigured action and calls outside the menu are refused.
 include!("support/w2_menu.rs");
 
+use hyperreactor_kernel::adapter::ActOp;
+use serde_json::json;
+
 // Device tests additionally expose `drag`; keep it local so the shared ALL_TAIL
 // (and the other consumers' model-visible tool sets) stay unchanged.
 const DEVICE_TAIL: &[&str] = &[

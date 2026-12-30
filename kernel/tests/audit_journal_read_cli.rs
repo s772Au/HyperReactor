@@ -365,7 +365,8 @@ fn emit_two_generation_trigger_pattern(host: &mut Host, first_at: u64, tag_prefi
     // 5 T2 custom/rNone/F,6 T1 aborted/r1/T,7 T2 custom/rNone/F,8 None started/r5/F.
     // Then retire T1 generation1 and re-register the same slot/config to get the real
     // second generation handle (T1.2); emit seq9 T1.2 aborted/r4/T, seq10 T1.2 finished/r4/F.
-    let first_generation: &[(u64, Option<Handle>, &str, Option<u64>, bool)] = &[
+    type GenerationEvent<'a> = (u64, Option<Handle>, &'a str, Option<u64>, bool);
+    let first_generation: &[GenerationEvent<'_>] = &[
         (0, Some(h1), "round.started", Some(1), false),
         (1, Some(h1), "round.aborted", Some(2), true),
         (2, Some(h1), "round.finished", Some(2), true),
