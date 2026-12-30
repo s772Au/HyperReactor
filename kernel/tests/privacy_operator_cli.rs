@@ -113,3 +113,279 @@ fn real_process_explicit_labels_projection_sanitized_show_and_durable_restart() 
     assert_ne!(Archive::open(&path).unwrap().digest().unwrap(), digest0, "valid explicit CLI operations did durably change label/projection evidence");
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn documented_cli_failures_are_typed_silent_and_leave_the_archive_unchanged() {
+    let dir = unique("privacy-edges");
+    let path = dir.join("archive.sqlite");
+    let path_text = path.to_string_lossy().into_owned();
+    let canary = "SECRET-CLI-CANARY-0741";
+    let node = {
+        let mut db = Archive::open(&path).unwrap();
+        let host = Principal::host();
+        let node = db
+            .save(&point(vec![json!({"role": "user", "content": canary})]))
+            .unwrap();
+        db.grant(&host, "low", Verb::Read, Scope::Node, node, None)
+            .unwrap();
+        node
+    };
+    let node_text = node.to_string();
+    let missing = dir.join("missing.sqlite").to_string_lossy().into_owned();
+    let empty = dir.join("empty.sqlite");
+    fs::write(&empty, []).unwrap();
+    let empty_text = empty.to_string_lossy().into_owned();
+    let digest0 = Archive::open(&path).unwrap().digest().unwrap();
+    let marker_canary = "MARKER-CLI-CANARY-9931";
+    let overlong_marker = format!("{marker_canary}{}", "x".repeat(1024));
+    let path_text = path_text.as_str();
+    let node_text = node_text.as_str();
+    let missing_text = missing.as_str();
+    let empty_text = empty_text.as_str();
+    let overlong = overlong_marker.as_str();
+    let assert_rejected = |arguments: &[String], code: &str, operation: &str| {
+        let out = run(arguments);
+        let body = fail(&out, code);
+        assert_eq!(body["operation"], json!(operation));
+        let visible = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(
+            !visible.contains(canary),
+            "error must not echo archive content: {visible}"
+        );
+        assert!(
+            !visible.contains(path_text)
+                && !visible.contains(missing_text)
+                && !visible.contains(empty_text),
+            "error must not echo an archive path: {visible}"
+        );
+        assert!(
+            !visible.contains(marker_canary),
+            "error must not echo marker text: {visible}"
+        );
+    };
+    assert_rejected(&args(&[]), "invalid_argument", "privacy");
+    assert_rejected(
+        &args(&["bogus", path_text, node_text]),
+        "invalid_argument",
+        "privacy",
+    );
+    for bad_node in ["0", "-1", "abc"] {
+        assert_rejected(
+            &args(&["label-node", path_text, bad_node, "--add", "security"]),
+            "invalid_argument",
+            "label-node",
+        );
+    }
+    for bad in [
+        vec!["label-node"],
+        vec!["label-node", path_text, node_text],
+        vec!["label-node", path_text, node_text, "--add", "none"],
+        vec![
+            "label-node",
+            path_text,
+            node_text,
+            "--add",
+            "security",
+            "--add",
+            "privacy",
+        ],
+        vec![
+            "label-node",
+            path_text,
+            node_text,
+            "--add",
+            "security",
+            "--bogus",
+        ],
+        vec![
+            "label-node",
+            path_text,
+            node_text,
+            "--add",
+            "security",
+            "--remove",
+        ],
+    ] {
+        assert_rejected(&args(&bad), "invalid_argument", "label-node");
+    }
+    for bad in [
+        vec!["label-item", path_text, node_text],
+        vec!["label-item", path_text, node_text, "-1", "--add", "privacy"],
+        vec![
+            "label-item",
+            path_text,
+            node_text,
+            "abc",
+            "--add",
+            "privacy",
+        ],
+        vec![
+            "label-item",
+            path_text,
+            node_text,
+            "0",
+            "--add",
+            "privacy",
+            "--add",
+            "health",
+        ],
+    ] {
+        assert_rejected(&args(&bad), "invalid_argument", "label-item");
+    }
+    for bad in [
+        vec!["project-visible", path_text, node_text, "--allowed", "none"],
+        vec![
+            "project-visible",
+            path_text,
+            node_text,
+            "--marker",
+            marker_canary,
+        ],
+        vec![
+            "project-visible",
+            path_text,
+            node_text,
+            "--allowed",
+            "none",
+            "--marker",
+            "",
+        ],
+        vec![
+            "project-visible",
+            path_text,
+            node_text,
+            "--allowed",
+            "none",
+            "--marker",
+            overlong,
+        ],
+        vec![
+            "project-visible",
+            path_text,
+            node_text,
+            "--allowed",
+            "none",
+            "--allowed",
+            "privacy",
+            "--marker",
+            marker_canary,
+        ],
+        vec![
+            "project-visible",
+            path_text,
+            node_text,
+            "--allowed",
+            "none",
+            "--marker",
+            marker_canary,
+            "--extra",
+            "x",
+        ],
+        vec![
+            "project-visible",
+            path_text,
+            node_text,
+            "--allowed",
+            "none",
+            "--marker",
+        ],
+        vec![
+            "project-visible",
+            path_text,
+            node_text,
+            "--allowed",
+            "pii_guess",
+            "--marker",
+            marker_canary,
+        ],
+    ] {
+        assert_rejected(&args(&bad), "invalid_argument", "project-visible");
+    }
+    for bad in [
+        vec!["show-projection", path_text, node_text],
+        vec![
+            "show-projection",
+            path_text,
+            node_text,
+            "--allowed",
+            "none",
+            "--allowed",
+            "privacy",
+        ],
+        vec![
+            "show-projection",
+            path_text,
+            node_text,
+            "--allowed",
+            "privacy",
+            "--raw",
+            "1",
+        ],
+        vec![
+            "show-projection",
+            path_text,
+            node_text,
+            "--allowed",
+            "pii_guess",
+        ],
+    ] {
+        assert_rejected(&args(&bad), "invalid_argument", "show-projection");
+    }
+    assert_rejected(
+        &args(&["label-node", missing_text, node_text, "--add", "security"]),
+        "archive_unavailable",
+        "label-node",
+    );
+    assert!(
+        !std::path::Path::new(missing_text).exists(),
+        "missing archive path must not be created"
+    );
+    assert_rejected(
+        &args(&["label-node", empty_text, node_text, "--add", "security"]),
+        "archive_unavailable",
+        "label-node",
+    );
+    assert_eq!(
+        fs::metadata(&empty).unwrap().len(),
+        0,
+        "empty archive target is never initialized"
+    );
+    for (bad, code) in [
+        (
+            vec!["label-node", path_text, "999999", "--add", "security"],
+            "node_not_found",
+        ),
+        (
+            vec!["label-item", path_text, "999999", "0", "--add", "security"],
+            "archive_error",
+        ),
+        (
+            vec![
+                "project-visible",
+                path_text,
+                "999999",
+                "--allowed",
+                "none",
+                "--marker",
+                marker_canary,
+            ],
+            "node_not_found",
+        ),
+        (
+            vec!["show-projection", path_text, "999999", "--allowed", "none"],
+            "node_not_found",
+        ),
+    ] {
+        assert_rejected(&args(&bad), code, bad[0]);
+    }
+    assert_eq!(
+        Archive::open(&path).unwrap().digest().unwrap(),
+        digest0,
+        "all rejected argument/lookup paths leave archive logical state untouched"
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
