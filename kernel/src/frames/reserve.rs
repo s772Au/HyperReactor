@@ -30,6 +30,7 @@ struct Ready {
     failures: AtomicUsize,
     // Refills the bounded queue refused. Retried on the next kernel call.
     owed: Mutex<Vec<usize>>,
+    owed_len: AtomicUsize,
 }
 /// All pages are pristine. Never recycle a mapping after handing it to a reader.
 pub struct RoiReserve {
@@ -127,9 +128,13 @@ impl RoiReserve {
         drop(pages);
         self.hits.fetch_add(1, Ordering::Relaxed);
         // At most one outstanding fill per inventory item, plus two disposals.
-        let mut owed = self.state.owed.lock().unwrap();
-        owed.push(len);
-        self.flush(&mut owed);
+        if self.state.owed_len.load(Ordering::SeqCst) > 0
+            || self.queue.try_send(Job::Fill(len)).is_err()
+        {
+            let mut owed = self.state.owed.lock().unwrap();
+            owed.push(len);
+            self.flush(&mut owed);
+        }
         Some(pixels)
     }
     /// A refused refill is counted and kept, so the inventory recovers on a later
@@ -141,6 +146,7 @@ impl RoiReserve {
                 true
             })
         });
+        self.state.owed_len.store(owed.len(), Ordering::SeqCst);
     }
     pub(super) fn retire(&self, old: Crops) {
         if !old.entries.is_empty()
@@ -155,8 +161,10 @@ impl RoiReserve {
         {
             self.state.retiring.fetch_sub(1, Ordering::Release);
         }
-        let mut owed = self.state.owed.lock().unwrap();
-        self.flush(&mut owed);
+        if self.state.owed_len.load(Ordering::SeqCst) > 0 {
+            let mut owed = self.state.owed.lock().unwrap();
+            self.flush(&mut owed);
+        }
     }
 }
 

@@ -368,7 +368,7 @@ impl StreamDrain {
                     hit = Some(Limit::Bytes);
                     break;
                 }
-                if self.elapsed(now) >= limits.max_time_us {
+                if limits.max_time_us != u64::MAX && self.elapsed(now) >= limits.max_time_us {
                     hit = Some(Limit::Time);
                     break;
                 }
