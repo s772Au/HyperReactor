@@ -24,11 +24,17 @@ use serde_json::json;
 use std::{
     path::Path,
     process::ExitCode,
-    sync::{Arc, OnceLock},
+    sync::{Arc, OnceLock, mpsc},
     time::Duration,
 };
 
-fn drag(ctx: &mut ProgramCtx) -> Result<(), String> {
+#[derive(Default)]
+struct Checkpoint {
+    resume: OnceLock<mpsc::Sender<()>>,
+    stopped: OnceLock<bool>,
+}
+
+fn drag(ctx: &mut ProgramCtx, checkpoint: Option<&Checkpoint>) -> Result<(), String> {
     // "click" is absent from hello.ops. A rejected request must stay local
     // and must not poison the following supported actions.
     if !matches!(ctx.act(Action::Click { x: 5, y: 5 }), Ok(Status::Failed)) {
@@ -53,9 +59,23 @@ fn drag(ctx: &mut ProgramCtx) -> Result<(), String> {
             restore: false,
         },
     ] {
+        let held = matches!(action, Action::HoldButton { .. });
         let status = ctx.act(action).map_err(|e| format!("{e:?}"))?;
         if status != Status::Success {
             return Err(format!("unexpected status: {status:?}"));
+        }
+        if held && let Some(point) = checkpoint {
+            // The button receipt has arrived. Keep the body alive until Host
+            // has sent cleanup, so a release only at normal return cannot pass.
+            let (resume, wait) = mpsc::channel();
+            point.resume.set(resume).unwrap();
+            wait.recv_timeout(Duration::from_secs(10))
+                .map_err(|e| e.to_string())?;
+            let stopped = ctx.cancelled();
+            point.stopped.set(stopped).unwrap();
+            if stopped {
+                return Ok(());
+            }
         }
     }
     // The round owns both inputs. Leave them to normal Host cleanup.
@@ -72,23 +92,38 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    run(false, timings);
-    run(true, timings);
+    run(Case::Finish, timings);
+    run(Case::Blur, timings);
+    if !timings {
+        run(Case::Revoke, false);
+    }
     ExitCode::SUCCESS
 }
 
-fn run(blur: bool, timings: bool) {
+#[derive(PartialEq)]
+enum Case {
+    Finish,
+    Blur,
+    Revoke,
+}
+
+fn run(case: Case, timings: bool) {
+    let blur = case == Case::Blur;
+    let revoke = case == Case::Revoke;
+    let checkpoint = revoke.then(|| Arc::new(Checkpoint::default()));
+    let worker = checkpoint.clone();
     let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../desktop/adapter.mjs");
     let mut argv = vec![script.into_os_string()];
     if blur {
         argv.push("--blur-on-drag".into());
     }
-    let probe = Probe::new(timings);
+    let probe = Probe::new(timings || revoke);
     let device = Arc::new(StdioAdapter::spawn("node", &argv, probe.now_us()).unwrap());
     assert_eq!(device.caps().device, "synthetic-desktop");
     let mut deps = HostDeps::new(device.clone());
     deps.clock = Arc::new(ProbeClock(probe.clone()));
-    let timed = timings.then(|| Arc::new(TimedDevice::wrap(probe.clone(), device.clone())));
+    let timed =
+        (timings || revoke).then(|| Arc::new(TimedDevice::wrap(probe.clone(), device.clone())));
     if let Some(timed) = &timed {
         deps.device = timed.clone();
     }
@@ -105,7 +140,7 @@ fn run(blur: bool, timings: bool) {
             access: Access::Exclusive,
             default: Policy::Ordered,
             rights,
-            body: Body::Thread(Arc::new(drag)),
+            body: Body::Thread(Arc::new(move |ctx| drag(ctx, worker.as_deref()))),
         }));
     let mut config = HostConfig::default();
     config.tools.enabled = false;
@@ -129,7 +164,8 @@ fn run(blur: bool, timings: bool) {
     trigger.limits.budget.rpm_class = RpmClass::Shared;
     trigger.limits.max_fires = Some(1);
     trigger.lifecycle.renew_mode = RenewMode::Once;
-    host.register(0, Ring::Reactor, rights, Arc::new(trigger), probe.now_us())
+    let owner = host
+        .register(0, Ring::Reactor, rights, Arc::new(trigger), probe.now_us())
         .unwrap();
 
     let limit = Duration::from_secs(10);
@@ -151,6 +187,26 @@ fn run(blur: bool, timings: bool) {
     };
     let start = probe.now_us();
     assert_eq!(host.deliver(event, start), 1);
+    if let Some(point) = &checkpoint {
+        assert!(perf::drive_until(&mut host, &probe, limit, |_| point
+            .resume
+            .get()
+            .is_some()));
+        let sends = timed.as_ref().unwrap().sends();
+        let sent_release = || sends.lock().unwrap().iter().any(|s| s.kind == "release");
+        assert!(!sent_release());
+        assert!(
+            host.kernel_mut()
+                .revoke(None, owner, Rights::RUN, |_, _, _| true)
+        );
+        assert!(!host.kernel().permits(owner, Rights::RUN));
+        host.step(probe.now_us());
+        assert!(
+            sent_release(),
+            "cleanup must start while the body is waiting"
+        );
+        point.resume.get().unwrap().send(()).unwrap();
+    }
     let mut idle = None;
     let complete = perf::drive_until(&mut host, &probe, limit, |h| {
         if h.programs_busy() || !h.rounds().is_empty() || h.bridge().outstanding() != 0 {
@@ -177,22 +233,27 @@ fn run(blur: bool, timings: bool) {
             .contains("unsupported")
     );
     assert!(refused[0].data.get("ticket").is_none());
+    let expected = if revoke { 5 } else { 6 };
     assert_eq!(
         events
             .iter()
             .filter(|e| e.kind == EventKind::EffectDispatched)
             .count(),
-        6
+        expected
     );
     let applied: Vec<_> = events
         .iter()
         .filter(|e| e.kind == EventKind::EffectApplied)
         .collect();
-    assert_eq!(applied.len(), 6, "{events:?}");
+    assert_eq!(applied.len(), expected, "{events:?}");
     assert_eq!(applied[0].data["reason"], "pointer=-993,123");
     assert_eq!(applied[1].data["op"], "hold_key");
     assert_eq!(applied[2].data["op"], "key_up");
-    assert_eq!(applied[5].data["reason"], "pointer=-894,175");
+    assert_eq!(applied[3].data["op"], "hold_key");
+    assert_eq!(applied[4].data["op"], "hold_button");
+    if !revoke {
+        assert_eq!(applied[5].data["reason"], "pointer=-894,175");
+    }
     let mut releases = events
         .iter()
         .filter(|e| e.kind.as_str() == "input.released");
@@ -215,29 +276,53 @@ fn run(blur: bool, timings: bool) {
     }
     assert!(cleanup.round.is_some() && applied.iter().all(|e| e.round == cleanup.round));
     assert_eq!(cleanup.round, refused[0].round);
-    assert!(
+    let count = |kind| {
         events
             .iter()
-            .any(|e| e.round == cleanup.round && e.kind == EventKind::RoundFinished)
-    );
-    if let Some(timed) = timed {
-        let sends = timed.sends();
+            .filter(|e| e.round == cleanup.round && e.kind == kind)
+            .count()
+    };
+    assert_eq!(count(EventKind::RoundFinished), usize::from(!revoke));
+    assert_eq!(count(EventKind::RoundAborted), usize::from(revoke));
+    if let Some(point) = checkpoint {
+        assert_eq!(point.stopped.get(), Some(&true));
+        assert_eq!(count(EventKind::ProgramCancelled), 1);
+        assert_eq!(count(EventKind::ProgramFinished), 1);
+        let finished = events
+            .iter()
+            .find(|e| e.round == cleanup.round && e.kind == EventKind::ProgramFinished)
+            .unwrap();
+        assert_eq!(finished.trigger, Some(owner));
+        assert_eq!(finished.data["status"], "cancelled");
+        assert_eq!(finished.data["confirmed"], true);
+    }
+    let release = timed.map(|device| {
+        let sends = device.sends();
         let sends = sends.lock().unwrap();
         let mut releases = sends.iter().filter(|s| s.kind == "release");
         let send = releases.next().expect("missing release request");
         assert!(releases.next().is_none());
         assert_eq!(cleanup.data["ticket"], send.ticket);
+        (send.at_us, send.ticket)
+    });
+    if timings {
+        let (sent, ticket) = release.unwrap();
         let reply = *reply.get().expect("missing release observation");
         let (idle, pending) = idle.unwrap();
-        assert!(start <= send.at_us && ordered(send.at_us, idle, pending, reply, drained));
+        assert!(start <= sent && ordered(sent, idle, pending, reply, drained));
         println!(
             "{}",
             json!({
-                "blur": blur, "round": cleanup.round, "release_ticket": send.ticket,
+                "blur": blur, "round": cleanup.round, "release_ticket": ticket,
                 "released": cleanup.data["released"], "release_pending_at_idle": pending,
-                "us": {"release_send": send.at_us-start, "first_idle": idle-start,
+                "us": {"release_send": sent-start, "first_idle": idle-start,
                        "release_reply": reply-start, "drained": drained-start},
             })
+        );
+    } else if revoke {
+        println!(
+            "synthetic desktop: cancelled after 5 applied, cleanup={}",
+            cleanup.data["released"]
         );
     } else {
         println!(

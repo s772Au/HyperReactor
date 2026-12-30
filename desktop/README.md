@@ -15,16 +15,23 @@ cargo run --offline --locked --all-features --manifest-path kernel/Cargo.toml --
 ```
 
 The [example](../kernel/examples/scoped_desktop.rs) runs a one-shot program
-Trigger twice, each time with a fresh device process. Host refuses an
+Trigger three times, each time with a fresh device process. Host refuses an
 unsupported click before dispatch. The same program then moves the pointer,
-presses and releases Delete, holds Shift and the left button, and moves again.
-The example checks the six applied receipts and verifies that the originating
+presses and releases Delete, and holds Shift and the left button. In the
+first two runs it moves again. The example checks that the originating
 round's cleanup never releases Delete a second time.
 
 | Device command | What releases the inputs | Subsequent Host cleanup receipt |
 | --- | --- | --- |
 | `node desktop/adapter.mjs` | The program round ends | `["key:Shift","button:left"]` |
 | `node desktop/adapter.mjs --blur-on-drag` | The synthetic window loses focus during the second move | `[]` |
+| `node desktop/adapter.mjs` with the program paused after the button receipt | Host revokes the Trigger's `RUN` right | `["key:Shift","button:left"]` |
+
+The last run waits for both holds to succeed. Host must send the release
+before the program resumes. The program then observes cancellation and
+returns without dispatching the second move. The example checks that the
+round aborted, the program confirmed cancellation, and exactly one release
+request matched the cleanup receipt by ticket.
 
 For a stdio launcher pass the Node executable and script path as separate
 arguments. Only this fixed example disables the Host's `UnidentifiedTarget`
@@ -33,7 +40,7 @@ DOM elements. Keep normal policy for other targets.
 
 ## Measure release confirmation
 
-Run the same cases with `--timings` to print one JSON line per device process.
+Run the first two cases with `--timings` to print one JSON line per device process.
 
 ```sh
 cargo run --offline --locked --all-features --manifest-path kernel/Cargo.toml --example scoped_desktop -- --timings
