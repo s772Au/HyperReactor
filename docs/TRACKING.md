@@ -171,6 +171,8 @@ pub trait Predictor: Send {
 
 在仓库根目录运行 [motion_sensor](../kernel/examples/motion_sensor/main.rs)。程序从 `latest_frame()` 读取受限的合成画面，跟踪预选标记，把预判通过 `motion` 信号交给另一个 Trigger。四帧里首帧预热、两帧产生消息、最后一帧已撤销 VIEW。示例核对发送者、程序完成和轮次回执，全程无设备动作。它只接受固定场景、几何和连续帧号，切换来源需要重新选择目标。
 
+媒体时间线的已解码 `StoredFrame` 使用 RGBA，跟踪池和 `Icon::bgra` 使用 BGRA。`FramePool::try_publish_rgba` 在写入空闲槽时交换红蓝通道，保留透明度和原始采集时刻。它要求区域原点、尺寸和像素长度都吻合，拒绝编码帧。返回的序号只属于本地池。调用方仍要先按源帧检查场景、序号和时效，避免漏帧被本地连续编号掩盖。
+
 ```sh
 cargo run --locked --manifest-path kernel/Cargo.toml --example motion_sensor
 cargo run --locked --manifest-path kernel/Cargo.toml --release --no-default-features --example motion_sensor -- --timing

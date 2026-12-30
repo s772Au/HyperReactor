@@ -14,7 +14,8 @@ pub const START: i32 = 24;
 const W: u32 = 112;
 const H: u32 = 16;
 const Y: i32 = 8;
-const COLOR: [u8; 4] = [97, 144, 228, 255];
+const MARKER_RGBA: [u8; 4] = [97, 144, 228, 255];
+const ICON_BGRA: [u8; 4] = [228, 144, 97, 255];
 
 fn region() -> Roi {
     Roi::new(0, 0, W, H).unwrap()
@@ -25,7 +26,7 @@ pub fn frame(sequence: u64, captured_us: u64, x: Option<i32>) -> StoredFrame {
     if let Some(x) = x {
         assert!((0..W as i32).contains(&x));
         let offset = 4 * (Y as usize * W as usize + x as usize);
-        pixels[offset..offset + 4].copy_from_slice(&COLOR);
+        pixels[offset..offset + 4].copy_from_slice(&MARKER_RGBA);
     }
     StoredFrame {
         id: sequence,
@@ -59,27 +60,18 @@ impl Selection {
         // The sample source numbers frames from 1. Never renumber a dropped,
         // stale or foreign frame into a consecutive pair in the local pool.
         if image.scene != 1
-            || image.geometry != region()
-            || image.encoded
-            || (image.width, image.height) != (W, H)
-            || image.pixels.len() != (W * H * 4) as usize
             || image.sequence != self.sequence.checked_add(1)?
             || now.checked_sub(image.captured_us)? > STEP
         {
             return None;
         }
-        self.pool
-            .try_publish(image.captured_us, |dst| {
-                dst.copy_from_slice(&image.pixels);
-                Ok(())
-            })
-            .ok()??;
+        self.pool.try_publish_rgba(image).ok()??;
         self.sequence = image.sequence;
         let current = self.pool.latest()?;
         if self.sequence == 1 {
             let tracker = Tracker::start(
                 owner,
-                Arc::new(Icon::bgra(1, 1, COLOR.to_vec(), 0)?),
+                Arc::new(Icon::bgra(1, 1, ICON_BGRA.to_vec(), 0)?),
                 region(),
                 &current,
                 (START, Y),
