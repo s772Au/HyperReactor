@@ -1,6 +1,6 @@
 # HyperReactor 架构基线（第二阶段）
 
-> 本文件是新增的架构基线，与仓库原有的 `docs/BASELINE.md`（公开快照说明）不是同一份文档。基线固定为下列提交；所有静态数字由 `scripts/architecture_baseline.py` 从该检出直接计算，动态数字来自本机实测命令。
+> 本文件是新增的架构基线，与仓库原有的 `docs/BASELINE.md`（公开快照说明）不是同一份文档。基线固定为下列提交；所有静态数字由 `scripts/architecture_baseline.py --rev 42158a9acd06fde15db050d1594824922a991d4d` 从固定提交的导出树计算，动态数字来自本机实测命令。
 
 ## 0. 基线与复算方式
 
@@ -8,7 +8,7 @@
 - 分支：`docs/phase2-baseline`（独立 worktree），固定基线提交 HEAD 见上。
 - 抓取记录：首次 `git fetch origin` 完成于 `2026-12-30 22:10:50 +08:00`，当时 origin/main=`1cdec06b876570e4f2e3e31ef3594b4859ad9a7b`；采集期间上游合入 #478（22:15:55），再次 fetch 完成于 `2026-12-30 22:17:52 +08:00`，origin/main=`42158a9…`，随后 `git merge --ff-only origin/main`，HEAD 与 origin/main 相同，`git rev-list --left-right --count origin/main...HEAD` 输出 `0 0`。采集结束时共享 ref 被其他工作树推进（观测到 `3a7eeb67f3574dd965e3d8443a6807ea2e1bea94`），本基线不再追新，所有数据均对应 HEAD `42158a9…`。
 - 路径占用核对（动工前与 fetch 后各一次，`gh pr list --state open --json files`）：开放 PR 由 44 个变为 46 个，均未占用 `docs/architecture/**` 或 `scripts/architecture_baseline.py`；`docs/ARCHITECTURE.md` 被开放 PR #460 占用，本交付未修改任何既有文档或生产代码。
-- 静态复算：在仓库根运行 `python scripts/architecture_baseline.py --out <path.json>`（Python 3.11+，仅标准库）。脚本对 HEAD 检出的文件计算统计，并只读调用 git；不依赖网络。动态复算命令见第 5、7 节。
+- 静态复算：在含本脚本的 PR 分支仓库根运行 `python scripts/architecture_baseline.py --rev 42158a9acd06fde15db050d1594824922a991d4d --out <path.json>`（Python 3.11+，仅标准库）。脚本用 `git archive` 导出固定提交到临时目录后统计，不依赖当前 worktree 的 `.git` 文件，也不在 JSON 记录绝对路径；不依赖网络。不带 `--rev` 时扫描当前检出（`--root` 或脚本所在仓库根），此时会包含本 PR 新增的文档与脚本，数值与基线表不同。动态复算命令见第 5、7 节。
 
 ### Cargo.lock / package-lock 关键版本
 
@@ -44,9 +44,9 @@
 | kernel/src（生产库+bin） | 159 | 6,470,192 | 160,635 |
 | kernel/tests（测试） | 297 | 10,351,936 | 226,401 |
 | research/ | 12 | 42,345 | 911 |
-| 仓库根文件 | 14 | 100,164 | 1,369 |
+| 仓库根文件 | 12 | 57,022 | 473 |
 
-说明：`docs/` 含 3 个非文本/二进制文件（图片）；`kernel/other` 为 `Cargo.toml`、`Cargo.lock`、`.gitignore`；根文件含 README、package*.json、ROADMAP、SECURITY 等。
+说明：上表按 `--rev 42158a9` 导出树计算；基线没有 `scripts/` 目录。当前 PR 分支/HEAD 另含本文件 `docs/architecture/BASELINE.md` 与 `scripts/architecture_baseline.py`，直接扫描当前检出会得到 docs 多 1 个文件、`scripts/` 独立桶（1 文件）、root 12 个文件（排除 `.git` 文件），不应与基线表混用。`docs/` 含 3 个非文本/二进制文件（图片）；`kernel/other` 为 `Cargo.toml`、`Cargo.lock`、`.gitignore`；根文件含 README、package*.json、ROADMAP、SECURITY 等。
 
 ### 顶层模块规模与公开项计数（按原始行降序；共 45 个）
 
@@ -108,7 +108,7 @@
 - 不计入：`lib.rs` 根作用域（根对模块的引用多为裸 `use module::…`，脚本只统计 crate/super 路径）、`bin/`（独立 crate，不属于库图）、`#[path]` 辅助文件、宏展开生成的代码、裸路径引用。`super::` 解析按文件模块路径与内联 `mod` 栈推断，未做宏展开；局部对 `super` 的调用若以宏拼接形式出现会漏计。
 - 结果：**153 条有向边**（45 个模块中 44 个至少有一条出边或入边，唯一无边模块是 `testing`；权重最大为 host→contract 100、host→checkpoint 58、host→prompt 57、host→history 46、host→inference 39、host→voice 39）。**21 对双向边**。**2 个强连通分量（大小>1）**：一个包含 **23 个模块**（archive_host, budget, checkpoint, contract, entries, frames, harness, history, host, inference, macros, managed, media, pool, programs, prompt, request_cache, signals, stream_drain, targets, timing, tools, triggers），另一个为 `{isolation, native}`（2 个）；其余 20 个模块为单点 SCC。也就是说 45 个模块中有 25 个处于相互可达的环内。
 
-### 强耦合子图（Mermaid；显示权重≥3 或属于双向对的 98 条边；完整 153 条边见附录 A/B）
+### 强耦合子图（Mermaid；显示权重≥3 或属于双向对的 98 条边；完整 153 条边见脚本 JSON 的 `dependencies.edges`；45 个模块中唯一无边模块 `testing` 未画，图中共 44 个节点）
 
 ```mermaid
 flowchart LR
@@ -303,7 +303,7 @@ flowchart LR
 
 features 表（Cargo.toml 原文）：`default = ["browser-host", "ureq"]`；`ureq = ["dep:ureq"]`；`sqlite = ["dep:rusqlite"]`；`browser-host = ["sqlite", "dep:zune-jpeg", "dep:base64", "dep:jpeg-encoder", "dep:png"]`。展开后：default → base64, jpeg-encoder, png, rusqlite, ureq, zune-jpeg；browser-host → base64, jpeg-encoder, png, rusqlite, zune-jpeg；sqlite → rusqlite；ureq → ureq。**在依赖集合意义上，default 与 --all-features 相同**（三个 feature 全部启用），区别只是 feature 名集合。
 
-源码中按行统计的 `#[cfg(...)]`（同一行多个 feature 会分别计数；含测试与非库文件）：`kernel/src` 共 493 个 cfg 属性行，其中 `test` 107、`windows` 91、`unix` 1；feature 出现次数为 sqlite **268**、browser-host **28**、ureq **6**。`kernel/tests` 共 217 个 cfg 属性行，windows **102**，feature 出现次数 sqlite **74**、browser-host **39**、ureq **1**。按模块看 sqlite 门控最集中于 `host`（200 处）、`resident`（10 处）等；browser-host 门控主要在 `host`（11）、`contract`（1）、`history`（1）；ureq 门控在 `transport`（3）。`#[cfg(feature=...)]` 位置统计见脚本 JSON 的 `features.cfg_feature_gates_by_feature`。
+源码中按行统计的 `#[cfg(...)]`（同一行多个 feature 会分别计数；含测试与非库文件）：`kernel/src` 共 493 个 cfg 属性行，其中 `test` 107、`windows` 91、`unix` 1；feature 出现次数为 sqlite **268**、browser-host **28**、ureq **6**。`kernel/tests` 共 217 个 cfg 属性行，windows **102**，feature 出现次数 sqlite **74**、browser-host **39**、ureq **1**。按模块看 sqlite 门控主要分布在 `host`（200）、`harness`（26）、`(root)`（16）、`prompt`（14）、`resident`（10）、`budget`（2）；browser-host 门控在 `host`（11）、`media`（10）、`adapter`（4）、`(root)`（1）、`contract`（1）、`history`（1）；ureq 门控在 `(root)`（3）与 `transport`（3）。`#[cfg(feature=...)]` 位置统计见脚本 JSON 的 `features.cfg_feature_gates_by_feature`。
 
 粗略外部 crate 路径引用（`ident::` 计数，去注释/字符串；derive 宏与只经宏使用的不计）：serde_json 447、serde 84、rusqlite 37、ureq 29、windows-sys 10、base64 8、zune-jpeg 4、foldhash 2、jpeg-encoder 2、png 2。其中 serde_json 引用 197 处在 host 模块、30 处在 contract；ureq 25/29 在 transport。
 
@@ -459,7 +459,7 @@ features 表（Cargo.toml 原文）：`default = ["browser-host", "ureq"]`；`ur
 
 ### 稳定 / 实验 / 内部边界初判（基于门控、文档与调用证据；待架构负责人确认）
 
-- **主契约/稳定候选**：`lib::Kernel`、`Ring`、`Handle`、`Turn`、`Rights`、`Decision`、`Outcome`；`host::Host`、`host::HostConfig`、`host::Clock`/`ManualClock`；`harness::Harness`；`contract::TriggerConfig`/`TriggerState`；`adapter::Device`；`transport::ModelTransport`/`ModelRequest`/`TransportEvent`；`obs::ObsEvent`/`Projection`。证据：都有专门文档（docs/HOST.md 556 行、docs/CONTRACT.md 325 行且由 contract_doc 生成校验、docs/ADAPTER-PROTOCOL.md、docs/TRANSPORT.md、docs/OBSERVABILITY.md、docs/KERNEL.md），并被 npm test/CI 直接执行的大目标（kernel_contract、host_llm、transport、contract_*、contract_doc、ring_autonomy）覆盖；配置类型带 serde `deny_unknown_fields`。这些类型的方法数也最多（Host 104 个 pub fn、Harness 30、Turn 11、TriggerState 13、Projection 12、Kernel 15）。
+- **主契约/稳定候选**：`lib::Kernel`、`Ring`、`Handle`、`Turn`、`Rights`、`Decision`、`Outcome`；`host::Host`、`host::HostConfig`、`host::Clock`/`ManualClock`；`harness::Harness`；`contract::TriggerConfig`/`TriggerState`；`adapter::Device`；`transport::ModelTransport`/`ModelRequest`/`TransportEvent`；`obs::ObsEvent`/`Projection`。证据：都有专门文档（docs/HOST.md 556 行、docs/CONTRACT.md 325 行且由 contract_doc 生成校验、docs/ADAPTER-PROTOCOL.md、docs/TRANSPORT.md、docs/OBSERVABILITY.md、docs/KERNEL.md），并被 npm test/CI 直接执行的大目标（kernel_contract、host_llm、transport、contract_delta、contract_registry、contract_doc、contract_tg、ring_autonomy）覆盖；配置类型带 serde `deny_unknown_fields`。这些类型的方法数也最多（Host 104 个 pub fn、Harness 30、Turn 11、TriggerState 13、Projection 12、Kernel 15）。
 - **受控启用/实验候选**：`operator`（lib.rs 注释明确 'Explicitly enabled, host-local AnyMatching operator control plane'，模块文档 'Trusted, explicitly enabled local AnyMatching operator control plane'，8 个 pub fn）；`executor`（模块文档 'Experimental Ring 2 selector'，3 个 pub fn）；`browser`（仅 feature=browser-host）、`history`/`sql_source`（仅 feature=sqlite）、`resident`（仅 feature=ureq）、`isolation`/`managed`（仅 cfg(windows)，涉及 Windows 隔离/部署）、`native`（受信程序后台构建，与 isolation 双向）；`managed` 与 `isolation` 合计 8,684 行且 gate 在平台。`voice` 标注为本地受信 voice indications（P03/G-08）。这些模块即使标为实验也全部是 `pub mod`；建议在边界文档中显式加 feature/平台说明与稳定级别。
 - **内部实现但被 pub 暴露**：`testing`（模块文档 'Test facilities shared by integration tests'，4 个 pub fn）、`host/testing.rs`（5,457 行，host 模块的测试/模拟设施）、以及 45 个 `pub mod` 下的 2,445 个 pub fn 中大量只供 crate 内调用的项（对照 523 个 pub(crate) 可见当前靠可见性无法区分边界）。`bin/hr-host.rs` 的 3 个 `#[path]` 辅助模块不属于库 API。仓库未发现独立的 semver/API 稳定性规范文件；本初判仅作为第二阶段切分边界的输入，不构成对外兼容承诺。
 
@@ -494,7 +494,7 @@ features 表（Cargo.toml 原文）：`default = ["browser-host", "ureq"]`；`ur
 `npm test` = `npm run test:host && test:infra && test:operator && test:recovery && test:desktop`（脚本静态解析）：
 
 - `test:host`：`cargo test --all-features --lib` + 14 个 `--test`（kernel_contract, host_llm, encoder_thread_counts, direct_macro, host_loop, host_program, local_specialist, fix_concurrent_model_rounds_r2, host_recovery, recovery_process, program_pending_recovery, w3_stream, w5_input, transport）。
-- `test:infra`：14 个 `--test`（host_tools, anymatching, candidate_source, capture_feed_blocks, change_watch, protocol_rebind, boost_ttl, contract_delta, contract_registry, harness_contract, trigger_wiring, admission, host_recovery, correction_w2）+ 6 个 `--example`（composable_harness, evaluate_program_routes, compare_context_policies, av_decision, motion_sensor, duplex_intent）。
+- `test:infra`：15 个 `--test`（host_tools, anymatching, candidate_source, capture_feed_blocks, change_watch, protocol_rebind, boost_ttl, contract_delta, contract_registry, harness_contract, trigger_wiring, admission, host_recovery, correction_w2, tracking_continuous）+ 6 个 `--example`（composable_harness, evaluate_program_routes, compare_context_policies, av_decision, motion_sensor, duplex_intent）。
 - `test:operator`：any_operator_control；`test:recovery`：any_ledger_recovery；`test:desktop`：`node --test desktop/adapter.test.mjs` + `cargo run --example scoped_desktop`。
 - 存在但**不在 npm test 链内**的脚本：`test:resident`、`test:browser`（release + acceptance_strict `--ignored`）、`test:ring2`（browser 子集）。
 
@@ -502,7 +502,7 @@ features 表（Cargo.toml 原文）：`default = ["browser-host", "ureq"]`；`ur
 
 已知排除/未运行或未覆盖：
 
-- **忽略测试**：kernel/tests 中 `#[ignore]` 共 **48** 处：`host_process.rs` 15、`isolation_untrusted.rs` 15、`fixtures/chrome_wave2.rs` 10、`fixtures/chrome.rs` 5、`managed_lifecycle.rs` 1、`programs.rs` 1、`w6_context.rs` 1；另 src 中 `host/assembly.rs` 1 处 Phase12 microbench。Chrome 相关理由为需要已安装 Chrome/Chromium 与 npm 依赖；CI 的 npm test 不传 `--ignored`，test:browser/ring2 也不在 CI 链中。
+- **忽略测试**：kernel/tests 中经去注释/字符串后的 `#[ignore]` 共 **45** 处：`host_process.rs` 14、`isolation_untrusted.rs` 14、`fixtures/chrome_wave2.rs` 10、`fixtures/chrome.rs` 5、`programs.rs` 1、`w6_context.rs` 1；另 src 中 `host/assembly.rs` 1 处 Phase12 microbench。脚本不再把 `//!` 文档注释中的字面 `#[ignore]` 当成属性。Chrome 相关理由为需要已安装 Chrome/Chromium 与 npm 依赖；CI 的 npm test 不传 `--ignored`，test:browser/ring2 也不在 CI 链中。
 - **浏览器测试**：browser/ 下 5 个 JS 测试文件（adapter-capture.test.mjs、adapter-scene.test.mjs、adapter-viewport.test.mjs、adapter.test.mjs、panel.test.mjs）未被 package.json 的任何脚本调用，npm test/CI 只跑 desktop/adapter.test.mjs；真实 Chrome 测试处于 ignore 且需 release+Chromium。
 - **平台**：CI 仅 windows-latest。kernel/tests 中 0 个 `#[cfg(unix)]`，11 个顶层测试目标含 102 处 cfg(windows) 属性；src 中仅 `bin/hr-host.rs:843` 1 处 `#[cfg(unix)]`，另有 11 个 src 文件含 cfg(windows)。没有 Linux/macOS 构建或测试 job；Linux/Debian x86-64 行为未被验证（见第 7 节待提供项）。
 - **feature 矩阵**：CI 只检查 `--all-features`（与 default 等价的依赖集），不跑 `--no-default-features`、sqlite-only、browser-host-only、ureq-only；本机实测显示其中 3 个 all-targets 组合失败（第 5 节）。
@@ -561,13 +561,13 @@ features 表（Cargo.toml 原文）：`default = ["browser-host", "ureq"]`；`ur
 
 1. **单 crate 巨石 + 强连通依赖**：45 个模块中 23 个同属一个 SCC，另有 `{isolation, native}` 小环；21 对双向边，`host` 与 prompt/inference/media/tools/managed/targets/signals/stream_drain 等双向。顶层模块不能独立演进/编译，修改常跨模块联动（本轮 46 个开放 PR 大量占用 host/mod、host/config、host/llm、host/assembly、host/testing、history、triggers 等文件即为例证），是第二阶段切分边界的首要对象。
 2. **超大文件**：`host/mod.rs` 8,663 行（非测试 8,381）、`host/testing.rs` 5,457、`history.rs` 4,970、`host/config.rs` 4,447、`host/preroll.rs` 4,426、`host/macro_host.rs` 4,016、`triggers.rs` 3,857、`bin/hr-host.rs` 3,848、`host/assembly.rs` 3,625、`harness.rs` 3,361、`managed.rs` 3,141；Top 30 文件合计非测试行 85,347 行（占 src 非测试 147,077 的 58.0%）。单文件规模推高编译/审查/合并冲突成本，也降低可独立测试性。
-3. **验证盲区大**：CI 只执行 34/168 个集成测试目标（20.2%），134 个目标在 CI 中只编译不运行（含 acceptance_strict/wave2、host_preroll、verify_video、w6_context、active_vision 等大目标）；48 个忽略测试（真实 Chrome/隔离 untrusted 等）与 5 个浏览器 JS 测试不在 npm test/CI；仅 Windows 平台（Linux 完全无 job，待 Astra 数据）；feature 组合矩阵只过 all-features；无 clippy/fmt/覆盖率门槛。
+3. **验证盲区大**：CI 只执行 34/168 个集成测试目标（20.2%），134 个目标在 CI 中只编译不运行（含 acceptance_strict/wave2、host_preroll、verify_video、w6_context、active_vision 等大目标）；45 个忽略测试（真实 Chrome/隔离 untrusted 等）与 5 个浏览器 JS 测试不在 npm test/CI；仅 Windows 平台（Linux 完全无 job，待 Astra 数据）；feature 组合矩阵只过 all-features；无 clippy/fmt/覆盖率门槛。
 4. **feature/平台门控与文档矛盾**：src 493 个 cfg 属性行（sqlite 268、browser-host 28、ureq 6、windows 91、test 107），tests 217 个（windows 102、sqlite 74、browser-host 39、ureq 1）；`managed`/`isolation` 仅 Windows。本机实测 no-default all-targets、sqlite-only all-targets、ureq-only all-targets 均因测试目标假设失败；同时 docs/CONFIG.md:3 宣称可用 `--no-default-features` 精简构建而 docs/TESTING.md:103 又将其排除在受支持 alpha 配置之外。这直接削弱“支持哪些组合”的可信度。
 5. **公开面缺乏可见性边界**：45 个 `pub mod`、2,445 个 `pub fn`、693 个 `pub struct`、298 个 `pub enum`、22 个 `pub trait`，lib.rs 无 `pub use` 聚合入口，`pub(crate)` 523 处与 pub 项混排；没有独立 API 稳定性政策。JS 适配器、测试与外部使用者可依赖任意公开项，边界收敛前难以判断破坏性变更。
 
 ### 中
 
-6. **特性/平台门控分散**：sqlite 门控在 host 200 处、tests 74 处；browser-host 在 host 11、contract 1、history 1、tests 39；ureq 在 transport 3、resident 10；Windows cfg 在 11 个 src 文件与 11 个测试目标。建议第二阶段集中 feature 定义与编译矩阵（CI 增列 no-default / sqlite / browser-host / ureq 的 lib/bin check，并修正测试的 feature 假设）。
+6. **特性/平台门控分散**：sqlite 门控在 host 200、harness 26、(root) 16、prompt 14、resident 10、budget 2 处，tests 74 处；browser-host 在 host 11、media 10、adapter 4、(root)/contract/history 各 1，tests 39；ureq 在 (root) 3、transport 3；Windows cfg 在 11 个 src 文件与 11 个测试目标。建议第二阶段集中 feature 定义与编译矩阵（CI 增列 no-default / sqlite / browser-host / ureq 的 lib/bin check，并修正测试的 feature 假设）。
 7. **构建与复现成本**：clean all-features all-targets check 64.2s（ARM64，依赖已缓存），incremental 12.2s，target 5.0 GiB；完整测试链接未测但 selected 5 个目标已需 91.9s。新环境必须先 `cargo fetch` 全部平台依赖（含 macOS core-foundation）才能 `--offline` metadata；CI 无 toolchain 锁定（只 `rustc -vV`）；本地 rustc 1.99.0/ARM64 与 Linux x86-64 的构建性能/行为未验证。
 8. **测试代码体积与重复**：kernel/tests 297 文件 226,401 行，3,062 个测试属性 + src 402 个；Top 测试文件 host_llm 9,250 行、w6_context 7,344、verify_video 5,812、host_program 4,788、macro_deps 3,817；95 个辅助 .rs 文件；`host_recovery` 在 npm test 中被重复执行。测试堆叠增加 CI 时限（35 min）与全量链接成本，也掩盖了未执行目标的真实覆盖。
 9. **文档/生成契约漂移风险**：docs 54 文件 1.92 MB（ARCHIVE-HOST 113 KB、HOST 138 KB 等），docs/CONTRACT.md 由 contract_doc 测试生成校验；但 docs/ARCHITECTURE.md 自述为早期约定（含旧模块名），docs/CONFIG.md 与 docs/TESTING.md 的 feature 支持说法互相矛盾；本文件是新架构基线，若不随代码更新会形成第二套漂移源。

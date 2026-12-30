@@ -5,19 +5,28 @@ Stdlib-only (Python 3.11+ for tomllib). Defaults to the repository that
 contains this script. Every metric is derived from files in the checkout;
 the only subprocess is read-only `git` metadata. Run:
 
-    python scripts/architecture_baseline.py --out /tmp/architecture-baseline.json
+    python scripts/architecture_baseline.py --rev 42158a9acd06fde15db050d1594824922a991d4d --out /tmp/architecture-baseline.json
 
-The JSON output is the raw evidence behind docs/architecture/BASELINE.md.
+Use --rev to evaluate a fixed git tree through `git archive` without depending
+on the current checkout or worktree metadata. Without --rev, metrics describe
+the selected checkout (--root or the repository containing this script).
+The JSON output is the raw evidence behind docs/architecture/BASELINE.md and
+omits absolute local paths.
 """
 
 from __future__ import annotations
 
 import argparse
+import atexit
+import io
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
+import tarfile
+import tempfile
 import tomllib
 from collections import Counter, defaultdict
 from datetime import datetime, timezone
@@ -388,25 +397,51 @@ def expand_features(features: dict, name: str):
     return sorted(set(result))
 
 
+def export_rev(repo: Path, rev: str) -> tuple[Path, str]:
+    resolved = git(repo, 'rev-parse', f'{rev}^{{commit}}')
+    if not resolved:
+        raise SystemExit(f'not a git object: {rev}')
+    p = subprocess.run(['git', 'archive', '--format=tar', resolved], cwd=repo, capture_output=True, timeout=120)
+    if p.returncode != 0:
+        raise SystemExit(f'git archive failed for {rev}')
+    tmp = Path(tempfile.mkdtemp(prefix='hr-arch-baseline-'))
+    with tarfile.open(fileobj=io.BytesIO(p.stdout), mode='r:') as tf:
+        try:
+            tf.extractall(tmp, filter='data')
+        except TypeError:  # Python < 3.12 has no extraction filter argument
+            tf.extractall(tmp)
+    return tmp, resolved
+
+
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument('--root', default=None)
+    ap.add_argument('--root', default=None, help='checkout or exported tree root (default: this repository)')
+    ap.add_argument('--rev', default=None, help='evaluate a git revision; requires git and exports through git archive')
     ap.add_argument('--out', default=None)
     args = ap.parse_args()
-    root = Path(args.root).resolve() if args.root else Path(__file__).resolve().parent.parent
+    repo_root = Path(__file__).resolve().parent.parent
+    repo_git = Path(args.root).resolve() if args.root else repo_root
+    temp_root = None
+    if args.rev:
+        temp_root, resolved_rev = export_rev(repo_git, args.rev)
+        atexit.register(shutil.rmtree, temp_root, ignore_errors=True)
+        root = temp_root
+    else:
+        resolved_rev = None
+        root = repo_git
     kernel = root / 'kernel'
     srcdir = kernel / 'src'
-    data = {'meta': {'generated_at': datetime.now().astimezone().isoformat(timespec='seconds'), 'root': str(root), 'python': sys.version.split()[0], 'note': 'All source metrics are computed from this checkout; comments/strings are stripped for reference scanning.'}}
+    data = {'meta': {'generated_at': datetime.now().astimezone().isoformat(timespec='seconds'), 'source': f'git archive {resolved_rev}' if resolved_rev else 'checkout', 'python': sys.version.split()[0], 'note': 'All source metrics are computed from the selected tree; comments/strings are stripped for reference scanning; absolute paths are not recorded.'}}
 
     # ---- git ----
     data['git'] = {
-        'commit': git(root, 'rev-parse', 'HEAD'),
-        'branch': git(root, 'rev-parse', '--abbrev-ref', 'HEAD'),
-        'origin_main': git(root, 'rev-parse', 'origin/main'),
-        'ahead_behind_origin_main': git(root, 'rev-list', '--left-right', '--count', 'origin/main...HEAD'),
-        'commit_date': git(root, 'log', '-1', '--format=%cI'),
-        'commit_subject': git(root, 'log', '-1', '--format=%s'),
-        'origin_main_date': git(root, 'log', '-1', '--format=%cI', 'origin/main'),
+        'commit': resolved_rev or git(repo_git, 'rev-parse', 'HEAD'),
+        'branch': 'detached' if resolved_rev else git(repo_git, 'rev-parse', '--abbrev-ref', 'HEAD'),
+        'origin_main': git(repo_git, 'rev-parse', 'origin/main'),
+        'ahead_behind_origin_main': None if resolved_rev else git(repo_git, 'rev-list', '--left-right', '--count', 'origin/main...HEAD'),
+        'commit_date': git(repo_git, 'log', '-1', '--format=%cI', resolved_rev or 'HEAD'),
+        'commit_subject': git(repo_git, 'log', '-1', '--format=%s', resolved_rev or 'HEAD'),
+        'origin_main_date': git(repo_git, 'log', '-1', '--format=%cI', 'origin/main'),
     }
 
     # ---- manifests ----
@@ -450,6 +485,8 @@ def main():
             if not p.is_file() or p.is_symlink():
                 continue
             rel = relposix(p, root)
+            if rel == '.git' or rel.startswith('.git/'):
+                continue
             ext = p.suffix.lower()
             b = p.stat().st_size
             nlines = None
@@ -482,6 +519,8 @@ def main():
             return '.github'
         if rel.startswith('kernel/'):
             return 'kernel/other'
+        if rel.startswith('scripts/'):
+            return 'scripts'
         return 'root'
     buckets = defaultdict(lambda: {'files': 0, 'bytes': 0, 'text_files': 0, 'lines': 0})
     for f in files:
@@ -491,7 +530,7 @@ def main():
         if f['lines'] is not None:
             b['text_files'] += 1
             b['lines'] += f['lines']
-    data['directories'] = {'buckets': dict(sorted(buckets.items())), 'tracked_text_note': 'Excludes .git, target, node_modules; binary/unknown extensions count bytes/files only.'}
+    data['directories'] = {'buckets': dict(sorted(buckets.items())), 'tracked_text_note': 'Excludes .git (directory or worktree file), target, node_modules; scripts/ has its own bucket when present; binary/unknown extensions count bytes/files only.'}
 
     # ---- source files ----
     src_files = {}
@@ -725,7 +764,8 @@ def main():
         tests_attr_total += a
         tests_cfgtest += c
         tlines = t['_text'].splitlines()
-        for idx, line in enumerate(tlines):
+        cleaned_lines = strip_rust(t['_text']).splitlines()
+        for idx, line in enumerate(cleaned_lines):
             im = ignore_re.search(line)
             if im:
                 fn_name = None
@@ -737,7 +777,8 @@ def main():
     ignored_src = []
     for rel, raw in src_files.items():
         tlines = raw.splitlines()
-        for idx, line in enumerate(tlines):
+        cleaned_lines = strip_rust(raw).splitlines()
+        for idx, line in enumerate(cleaned_lines):
             im = ignore_re.search(line)
             if im:
                 fn_name = None
