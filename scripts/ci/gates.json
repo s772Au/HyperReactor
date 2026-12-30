@@ -354,6 +354,29 @@
           ]
         },
         {
+          "id": "managed-lifecycle-windows",
+          "run": [
+            "cargo",
+            "test",
+            "--locked",
+            "--all-features",
+            "--manifest-path",
+            "kernel/Cargo.toml",
+            "--test",
+            "managed_lifecycle",
+            "--",
+            "--test-threads=2"
+          ],
+          "kind": "cargo-test",
+          "expect_tests": true,
+          "timeout_seconds": 900,
+          "features": [
+            "windows",
+            "process",
+            "managed"
+          ]
+        },
+        {
           "id": "platform-contracts",
           "run": [
             "npm",

@@ -47,6 +47,16 @@ class PlatformMatrixTests(unittest.TestCase):
             self.assertTrue(step.expect_tests)
             self.assertTrue({'rust', 'sqlite', 'paths', 'persistence', 'waiting', 'cancellation'} <= set(step.features))
 
+    def test_windows_only_managed_lifecycle_is_gated_on_windows(self) -> None:
+        step = self.step('integration-windows', 'managed-lifecycle-windows')
+        self.assertEqual(step.run, ('cargo', 'test', '--locked', '--all-features', '--manifest-path', 'kernel/Cargo.toml', '--test', 'managed_lifecycle', '--', '--test-threads=2'))
+        self.assertEqual(step.kind, 'cargo-test')
+        self.assertTrue(step.expect_tests)
+        self.assertTrue({'windows', 'process', 'managed'} <= set(step.features))
+        # Linux only runs the portable hash test of this Windows-only subsystem.
+        self.assertNotIn('managed-lifecycle-windows', {s.id for s in self.manifest.layers['integration-linux'].steps})
+        self.assertEqual(self.step('integration-linux', 'linux-managed-hash').run, ('cargo', 'test', '--locked', '--all-features', '--manifest-path', 'kernel/Cargo.toml', '--test', 'managed_lifecycle'))
+
     def test_linux_extended_adopts_both_pr248_browser_gaps(self) -> None:
         launch = self.step("extended-linux", "adapter-launch")
         self.assertEqual(launch.run, ("env", "HRT_TEST_SYSTEM_CHROMIUM=1", "node", "--test", "browser/adapter-launch.test.mjs"))
