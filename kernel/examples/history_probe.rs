@@ -16,7 +16,7 @@ fn main() {
             .unwrap()
             .as_nanos()
     ));
-    std::fs::create_dir(&dir).unwrap();
+    std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("test.db");
     let mut db = Archive::open(&path).unwrap();
     let root = CachePoint::committed(

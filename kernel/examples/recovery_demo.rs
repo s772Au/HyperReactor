@@ -26,13 +26,20 @@ fn open_policy() -> Policy {
     p
 }
 
+fn usage() -> ! {
+    eprintln!("usage: recovery_demo <state-dir>");
+    std::process::exit(2);
+}
+
 fn main() {
-    let arg = std::env::args().nth(1).unwrap_or_else(|| {
-        eprintln!("usage: recovery_demo <state-dir>");
-        std::process::exit(2);
-    });
-    let root = if PathBuf::from(&arg).is_absolute() {
-        PathBuf::from(&arg)
+    let mut args = std::env::args_os().skip(1);
+    let arg = args.next().unwrap_or_else(|| usage());
+    if args.next().is_some() {
+        usage();
+    }
+    let arg = PathBuf::from(arg);
+    let root = if arg.is_absolute() {
+        arg
     } else {
         std::env::current_dir().expect("current directory").join(&arg)
     };
@@ -100,6 +107,7 @@ fn main() {
     drop(host);
     println!("recovery_demo: checkpoint written by embedded Host API; no browser/model was launched.");
     println!("Next (real hr-host CLI; exit 0 prints an hr-host: recovery JSON line):");
-    println!("  cargo run --locked --offline --release --all-features --manifest-path kernel/Cargo.toml --bin hr-host -- --config {}/host.json --recovery-check", arg.trim_end_matches('/').trim_end_matches('\\'));
-    println!("  cargo run --locked --offline --release --all-features --manifest-path kernel/Cargo.toml --bin hr-host -- --config {}/host.json --recovery-check --recovery-resume", arg.trim_end_matches('/').trim_end_matches('\\'));
+    let config = root.join("host.json");
+    println!("  cargo run --locked --offline --release --all-features --manifest-path kernel/Cargo.toml --bin hr-host -- --config \"{}\" --recovery-check", config.display());
+    println!("  cargo run --locked --offline --release --all-features --manifest-path kernel/Cargo.toml --bin hr-host -- --config \"{}\" --recovery-check --recovery-resume", config.display());
 }

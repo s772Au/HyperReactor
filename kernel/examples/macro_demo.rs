@@ -104,7 +104,10 @@ fn main() {
         .grant(None, principal, "7", 1, Level::Use, now)
         .expect("grant live use to direct Trigger");
 
-    let delivered = host.deliver(Event::ExternalChannel { channel: "r2".into() }, now + 1);
+    // Deliver at the same instant the following steps use: the Host records
+    // the delivery time as its current clock, so stepping an earlier instant
+    // would move the host clock backwards and stall the macro round.
+    let delivered = host.deliver(Event::ExternalChannel { channel: "r2".into() }, now);
     assert_eq!(delivered, 1, "external channel delivered");
     let mut finished = false;
     for _ in 0..4000 {
