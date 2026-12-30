@@ -209,7 +209,7 @@ fn span() -> i64 {
 }
 
 fn spec_index(weight: u8, threshold: i32) -> Option<u64> {
-    if weight > WEIGHT_MAX || threshold < THRESHOLD_MIN || threshold > THRESHOLD_MAX {
+    if weight > WEIGHT_MAX || !(THRESHOLD_MIN..=THRESHOLD_MAX).contains(&threshold) {
         return None;
     }
     Some(weight as u64 * span() as u64 + (threshold - THRESHOLD_MIN) as u64)
@@ -1410,7 +1410,7 @@ fn execute_round(
     let mut candidate_cal_score: Option<Score> = None;
     let mut selected = false;
 
-    'round: loop {
+    'round: {
         // 1. The current champion is measured on calibration first.
         let champion_cal = match engine.score_arm(
             &before_spec,
@@ -1937,14 +1937,14 @@ fn execute_run_from(mut engine: Engine, dataset: &Dataset, options: &RunOptions)
     let rejected = rounds.len() as u32 - accepted;
     let mut consumed_slices = Vec::new();
     for record in &rounds {
-        if let Some(gate) = &record.gate {
-            if gate.consumed {
-                consumed_slices.push(ConsumedSlice {
-                    round: record.round,
-                    slice: gate.slice_index,
-                    case_ids: gate.case_ids.clone(),
-                });
-            }
+        if let Some(gate) = &record.gate
+            && gate.consumed
+        {
+            consumed_slices.push(ConsumedSlice {
+                round: record.round,
+                slice: gate.slice_index,
+                case_ids: gate.case_ids.clone(),
+            });
         }
     }
     let capacity = (options.gate_capacity as u32).min(dataset.gate_slices.len() as u32);
@@ -2844,15 +2844,10 @@ fn verify_report_with(
                 }
             }
         }
-        if record.decision != Decision::Accept
-            && record.decision != Decision::RollbackFailed
-            && record.decision != Decision::Unsettled
-        {
-            if record.decision == Decision::RejectCalibration && record.gate.is_some() {
-                return Err(format!(
-                    "{where_}: a calibration reject must not consume a gate slice"
-                ));
-            }
+        if record.decision == Decision::RejectCalibration && record.gate.is_some() {
+            return Err(format!(
+                "{where_}: a calibration reject must not consume a gate slice"
+            ));
         }
         if record.restore_confirmed == Some(true) && record.decision == Decision::RestoreUnconfirmed
         {
