@@ -492,7 +492,6 @@ fn reader_loop(shared: &Shared, stdout: ChildStdout, epoch: Instant, child: &Mut
 }
 
 fn writer_loop(shared: &Shared, mut stdin: ChildStdin) {
-    let mut line = Vec::new();
     loop {
         let outgoing = {
             let mut state = shared.lock();
@@ -530,18 +529,15 @@ fn writer_loop(shared: &Shared, mut stdin: ChildStdin) {
                 }
             };
             if let Some(id) = bye {
-                let encoded = protocol::encode_bye(id);
-                line.clear();
-                line.extend_from_slice(encoded.as_bytes());
-                line.push(b'\n');
-                let _ = stdin.write_all(&line);
+                let mut encoded = protocol::encode_bye(id);
+                encoded.push('\n');
+                let _ = stdin.write_all(encoded.as_bytes());
             }
             break;
         };
-        line.clear();
-        line.extend_from_slice(outgoing.line.as_bytes());
-        line.push(b'\n');
-        match stdin.write_all(&line) {
+        let mut line = outgoing.line;
+        line.push('\n');
+        match stdin.write_all(line.as_bytes()) {
             Ok(()) => {
                 if let Some(id) = outgoing.id {
                     let mut state = shared.lock();
@@ -923,22 +919,27 @@ fn teardown(shared: &Shared, child: &Mutex<Child>, threads: Vec<thread::JoinHand
 /// What the device said before it went away: its own estop reason and its
 /// last diagnostics.
 fn closed_error(shared: &Shared, reason: &str) -> SpawnError {
+    use fmt::Write as _;
     let state = shared.lock();
     let estop = state
         .priority
         .iter()
         .find_map(|message| match message {
-            DeviceMessage::Estop { reason } => Some(reason.clone()),
+            DeviceMessage::Estop { reason } => Some(reason.as_str()),
             _ => None,
         })
         .filter(|reason| !reason.is_empty());
     let mut detail = reason.to_owned();
     if let Some(estop) = estop {
-        detail.push_str(&format!("; the device reported an estop: {estop}"));
+        let _ = write!(detail, "; the device reported an estop: {estop}");
     }
-    if !state.stderr_tail.is_empty() {
-        let lines: Vec<&str> = state.stderr_tail.iter().map(String::as_str).collect();
-        detail.push_str(&format!("; stderr: {}", lines.join(" | ")));
+    let mut tail = state.stderr_tail.iter();
+    if let Some(first) = tail.next() {
+        let _ = write!(detail, "; stderr: {first}");
+        for line in tail {
+            detail.push_str(" | ");
+            detail.push_str(line);
+        }
     }
     SpawnError::Closed(detail)
 }
@@ -1070,6 +1071,7 @@ impl super::Device for StdioAdapter {
             return;
         }
         let mut forwarded = Vec::new();
+        let mut withdrew_queued = false;
         for ticket in tickets {
             let id = ticket.get();
             match state.pending.get(&id).map(|p| (p.stage, p.is_act)) {
@@ -1077,7 +1079,7 @@ impl super::Device for StdioAdapter {
                 // arrive after the cancel and run anyway.
                 Some((Stage::Queued, _)) => {
                     let pending = state.pending.remove(&id).expect("checked above");
-                    state.normal.retain(|outgoing| outgoing.id != Some(id));
+                    withdrew_queued = true;
                     state.inbox.push_back(DeviceMessage::Response(Response {
                         ticket: pending.ticket,
                         sent_us: pending.sent_us,
@@ -1093,6 +1095,13 @@ impl super::Device for StdioAdapter {
                 Some((_, true)) => forwarded.push(id),
                 Some((_, false)) | None => {}
             }
+        }
+        if withdrew_queued {
+            let state = &mut *state;
+            let pending = &state.pending;
+            state
+                .normal
+                .retain(|outgoing| outgoing.id.is_none_or(|id| pending.contains_key(&id)));
         }
         forwarded.sort_unstable();
         forwarded.dedup();

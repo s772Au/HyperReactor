@@ -106,8 +106,8 @@ const EVENT_DATA_FIELDS: [&str; 46] = [
     "target",
     "ticket",
     "to",
-    "version",
     "verb",
+    "version",
     "via",
     "wait_us",
     "waited_ms",
@@ -582,13 +582,17 @@ fn route(
     if method_part.is_empty() || target_part.is_empty() || !version_part.starts_with("HTTP/") {
         return respond(stream, 400, "text/plain; charset=utf-8", b"bad request", &[]);
     }
-    let method = method_part.to_owned();
+    let method = match method_part {
+        "GET" => HttpMethod::Get,
+        "POST" => HttpMethod::Post,
+        _ => HttpMethod::Other,
+    };
     let target = target_part.to_owned();
 
     // The accept loop charged a pool by peeking; the request line decides
     // which pool the connection really belongs to, so an emergency stop never
     // spends an ordinary slot and ordinary traffic never spends a control one.
-    let control = method == "POST" && target.split('?').next() == Some("/estop");
+    let control = method == HttpMethod::Post && target.split('?').next() == Some("/estop");
     let (wanted, limit) = if control {
         (&context.control_active, context.max_control_connections)
     } else {
@@ -608,7 +612,8 @@ fn route(
     }
 
     let mut host: Option<String> = None;
-    let mut content_length_header: Option<String> = None;
+    let mut saw_content_length = false;
+    let mut content_length: usize = 0;
     let mut expect_header: Option<bool> = None;
     let mut has_estop = false;
     let mut header_count = 0usize;
@@ -665,10 +670,9 @@ fn route(
                     let value = value.trim();
                     if host.is_none() && name.eq_ignore_ascii_case("host") {
                         host = Some(value.to_owned());
-                    } else if content_length_header.is_none()
-                        && name.eq_ignore_ascii_case("content-length")
-                    {
-                        content_length_header = Some(value.to_owned());
+                    } else if !saw_content_length && name.eq_ignore_ascii_case("content-length") {
+                        saw_content_length = true;
+                        content_length = value.parse::<usize>().unwrap_or(0);
                     } else if expect_header.is_none() && name.eq_ignore_ascii_case("expect") {
                         expect_header = Some(value.eq_ignore_ascii_case("100-continue"));
                     } else if name.eq_ignore_ascii_case("x-hrt-estop") {
@@ -708,10 +712,6 @@ fn route(
         return respond(stream, 404, "text/plain; charset=utf-8", b"not found", &[]);
     }
 
-    let content_length = content_length_header
-        .as_deref()
-        .and_then(|value| value.parse::<usize>().ok())
-        .unwrap_or(0);
     if content_length > MAX_BODY_BYTES {
         return respond(stream, 413, "text/plain; charset=utf-8", b"body too large", &[]);
     }
@@ -735,8 +735,8 @@ fn route(
 
     let raw = query_flag(query, "raw");
     match path {
-        "/" => match method.as_str() {
-            "GET" => respond(
+        "/" => match method {
+            HttpMethod::Get => respond(
                 stream,
                 200,
                 "text/html; charset=utf-8",
@@ -751,8 +751,8 @@ fn route(
                 &[("Allow", "GET")],
             ),
         },
-        "/summary" => match method.as_str() {
-            "GET" => {
+        "/summary" => match method {
+            HttpMethod::Get => {
                 let mut projection = context
                     .projection
                     .lock()
@@ -772,8 +772,8 @@ fn route(
                 &[("Allow", "GET")],
             ),
         },
-        "/events" => match method.as_str() {
-            "GET" => {
+        "/events" => match method {
+            HttpMethod::Get => {
                 let since = match query_value(query, "since") {
                     Some(value) if value.trim().is_empty() => 0,
                     Some(value) => match value.parse::<u64>() {
@@ -813,8 +813,8 @@ fn route(
                 &[("Allow", "GET")],
             ),
         },
-        "/estop" => match method.as_str() {
-            "POST" => {
+        "/estop" => match method {
+            HttpMethod::Post => {
                 // A custom header makes the request non-simple, so a page on
                 // another origin cannot fire the stop without a preflight
                 // this server never answers.
@@ -1022,8 +1022,8 @@ fn host_allowed(host: &str, port: u16) -> bool {
         Some((name, port_part)) => (name, Some(port_part)),
         None => (host, None),
     };
-    let name = name.trim_matches(['[', ']']).to_ascii_lowercase();
-    if name != "127.0.0.1" && name != "localhost" {
+    let name = name.trim_matches(['[', ']']);
+    if name != "127.0.0.1" && !name.eq_ignore_ascii_case("localhost") {
         return false;
     }
     match port_part {
@@ -1058,13 +1058,14 @@ fn sanitize_data(data: &Value) -> Value {
         return Value::Null;
     };
     let mut out = Map::new();
-    for field in EVENT_DATA_FIELDS {
-        if let Some(value) = map.get(field) {
-            if field == "changes" {
-                out.insert(field.to_string(), sanitize_changes(value));
+    for (field, value) in map {
+        if EVENT_DATA_FIELDS.binary_search(&field.as_str()).is_ok() {
+            let cleaned = if field == "changes" {
+                sanitize_changes(value)
             } else {
-                out.insert(field.to_string(), value.clone());
-            }
+                value.clone()
+            };
+            out.insert(field.clone(), cleaned);
         }
     }
     Value::Object(out)
@@ -1074,15 +1075,22 @@ fn sanitize_changes(value: &Value) -> Value {
     let Some(items) = value.as_array() else {
         return Value::Array(Vec::new());
     };
-    Value::Array(
-        items
-            .iter()
-            .filter_map(|item| {
-                let path = item.get("path")?.as_str()?;
-                Some(json!({ "path": path }))
-            })
-            .collect(),
-    )
+    let mut out = Vec::with_capacity(items.len());
+    for item in items {
+        if let Some(path) = item.get("path").and_then(Value::as_str) {
+            let mut obj = Map::new();
+            obj.insert("path".to_owned(), Value::String(path.to_owned()));
+            out.push(Value::Object(obj));
+        }
+    }
+    Value::Array(out)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum HttpMethod {
+    Get,
+    Post,
+    Other,
 }
 
 /// Summary on the wire. Without `raw`, config diffs lose their before and
@@ -1121,6 +1129,11 @@ fn summary_json(summary: &Summary, raw: bool) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn event_data_fields_is_sorted_for_binary_search() {
+        assert!(EVENT_DATA_FIELDS.windows(2).all(|w| w[0] < w[1]));
+    }
 
     #[test]
     fn charged_connection_slot_is_released_when_the_guard_drops() {
