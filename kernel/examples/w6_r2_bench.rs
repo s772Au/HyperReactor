@@ -45,7 +45,7 @@ fn percentile(sorted: &[f64], p: usize) -> f64 {
 }
 
 #[cfg(feature = "sqlite")]
-fn bench(label: &str, mut host: ArchiveHost, samples: usize) {
+fn bench(label: &str, host: ArchiveHost, samples: usize) {
     let location = host.location().expect("wired").to_owned();
     // Warm-up: the first commit also creates the payload/checkpoint for the root.
     host.commit(None, point(usize::MAX)).expect("warm-up commit");

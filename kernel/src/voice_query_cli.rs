@@ -178,7 +178,7 @@ fn read_transcript_file(path: &Path) -> Result<String, Failure> {
     if !metadata.is_file() {
         return Err(Failure::new("transcript_file_not_regular", NOT_REGULAR));
     }
-    let mut file = match File::open(path) {
+    let file = match File::open(path) {
         Ok(file) => file,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Err(Failure::new("transcript_file_not_found", NOT_FOUND)),
         Err(_) => return Err(Failure::new("transcript_file_open_failed", OPEN_FAILED)),
