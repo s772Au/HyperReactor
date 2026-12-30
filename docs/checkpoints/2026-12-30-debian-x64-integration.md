@@ -1,6 +1,11 @@
 # Debian x86-64 验证记录与 npm 适配补丁
 
-本次核对 [#248](https://github.com/s772Au/HyperReactor/pull/248) 和 [#578](https://github.com/s772Au/HyperReactor/pull/578) 的 Linux 用户态检查。[配套补丁](patches/pr248-578-npm.patch) 仅供同时采用下列 #248 内容与 #578 内核改动的整合树使用。它保留 #248 的两个 Linux 脚本命令，引入 #578 的 `test:adapter`、`test:platform` 和默认 npm 顺序，并按这组命令的完整日志校准计数。固定的 #248 单独使用原有预期。
+本次核对 [#248](https://github.com/s772Au/HyperReactor/pull/248) 和 [#578](https://github.com/s772Au/HyperReactor/pull/578) 的 Linux 用户态检查。请按下表的源码和 npm 命令选择一份补丁。两份补丁不能叠加。直接使用固定的 #248 分支时保留它原来的预期。
+
+| 源码 | 配套补丁 | 影响 |
+| --- | --- | --- |
+| `bcbe622` 加 #248 | [pr248-main-npm.patch](patches/pr248-main-npm.patch) | 只校准验证脚本的两行 npm 结果计数 |
+| `306fd53` 加 #248 和 #578 的内核改动 | [pr248-578-npm.patch](patches/pr248-578-npm.patch) | 保留两个 Linux 命令，引入 #578 的 `test:adapter`、`test:platform` 和执行顺序，校准该组合的计数 |
 
 ## 固定输入
 
@@ -9,21 +14,27 @@
 | #248 | `d5e6e007f66ada088136e8869dfd9d43893c8b8a` |
 | #578 | `b4a04b82d19d9fecf56a7011c2ec2f8b9b44b897` |
 | 较早的 main | `478ed3b6fb771e61a2c0752463d5e732f81cb9f7` |
+| 只加 #248 的 main | `bcbe62289d2de2efa1687a972b30c671c039442f` |
 | 整合检查的 main | `306fd5352e0d2e04deae7620bf1b54a588c74a7d` |
 | 验证日志的附加检查 | `ac6acc04d6f749a2eb2833ac8be4403f6f29dab8` |
 | 单独测试的 Linux 资源采样 | `e74f3d0bb244ce3a9b658dd8c570b0f8ce0afaa1` |
 
-#248 的完整差异可直接应用到这两个 main 提交。#578 的完整差异在两个基线上都无法直接应用到 `docs/ci/BASELINE.md`、`scripts/ci/README.md` 和 `scripts/ci/clippy-baseline.json`。先加入 #248 后，`package.json` 也有重叠。这里保留主线的 CI 配置和质量基线，只验证选定的源码和命令。以下组合均为本地临时 Git 树，没有合并提交。
+#248 的完整差异可直接应用到这三个 main 提交。#578 的完整差异在三个基线上都无法直接应用到 `docs/ci/BASELINE.md`、`scripts/ci/README.md` 和 `scripts/ci/clippy-baseline.json`。先加入 #248 后，`package.json` 也有重叠。这里保留主线的 CI 配置和质量基线，只验证选定的源码和命令。以下组合均为本地临时 Git 树，没有合并提交。
 
-## 三份独立的 npm 日志
+## 四份独立的 npm 日志
 
 | 运行时源码 | 结果行数 | Rust 通过 / 失败 / 忽略 | Node 通过 / 跳过 | npm ci / npm test 秒 |
 | --- | ---: | ---: | ---: | ---: |
 | #248 加日志检查，树 `88add39fa67b7bd12e3c938b39168269809ce5f4` | 38 | 1529 / 0 / 1 | 12 / 0 | 复用既有日志 |
 | `478ed3b` 加 #248，树 `24ebd2b4730336742c4df0a671a94a6b5a1f124f` | 37 | 1557 / 0 / 1 | 13 / 0 | 0.7352 / 207.7513 |
+| `bcbe622` 加 #248，树 `bc354d3e852e07e6cc209e3c0d0aeca777666965` | 37 | 1559 / 0 / 1 | 13 / 0 | 0.8257 / 214.3412 |
 | `306fd53` 加 #248、#578 的五个内核和测试文件、下述 npm 命令，树 `6f088d01f1971c3145d5e2c1a241122d2f2dc02e` | 41 | 1606 / 0 / 1 | 13 / 0 | 0.8182 / 238.1829 |
 
-三次均只有 `host::assembly::tests::phase12_microbench_materialize_owned_vs_shared` 忽略。#545 从 infra 移除了 host 中已经执行的 `host_recovery`。#607 给 `compare_context_policies` 新增了 2 个用例。最后一行按顺序通过 host 1081、infra 462、operator 12、recovery 4、adapter 21 和 platform 26 项，另有 13 项 Node 合成桌面测试和桌面演示。该行的 CPU 为用户态 252.08 秒、内核态 51.18 秒，最大单进程 RSS 为 1736.3 MiB，结束时目标目录为 1482.0 MiB。
+四次均只有 `host::assembly::tests::phase12_microbench_materialize_owned_vs_shared` 忽略。#545 从 infra 移除了 host 中已经执行的 `host_recovery`。#607 给 `compare_context_policies` 新增了 2 个用例。后两行分别通过 host 1081、infra 462、operator 12、recovery 4 项，另有 13 项 Node 合成桌面测试。桌面演示的三个场景均完成，取消场景释放了 Shift 和鼠标左键。
+
+`bcbe622` 加 #248 的 npm 测试使用用户态 262.09 秒、内核态 46.56 秒，最大单进程 RSS 为 1730.4 MiB，结束时目标目录为 1414.0 MiB。单独应用两行计数补丁得到树 `3b69f4978b176dc88b5b37f83a30dba8764540e5`。正反向应用均已检查。原校验器及 `ac6acc0` 的附加检查均接受第三行完整日志，拒绝其余三行的日志和一份在 infra 编译时中止的日志。
+
+最后一行额外通过 adapter 21 和 platform 26 项。该行的 CPU 为用户态 252.08 秒、内核态 51.18 秒，最大单进程 RSS 为 1736.3 MiB，结束时目标目录为 1482.0 MiB。
 
 将计数写入校验脚本后得到树 `19c1d577f0a6328b8bbb2a6ac8c6b755a120a37d`。它与最后一行实跑树仅相差校验脚本中的两行计数。补丁已验证正反向应用，`package.json` 与实跑文件逐字节相同。原校验器及 `ac6acc0` 的附加检查均接受最后一行日志，拒绝前两份日志及一份在 infra 编译时中止的日志。未把不同基线的日志拼接成测试结果。
 
@@ -38,23 +49,35 @@
 
 Debian 13，Linux 6.18.64，x86_64-unknown-linux-gnu，Rust 和 Cargo 1.101.0，GCC 14.2，Python 3.12.14，Node 24.22.3，npm 11.19.1。容器配额 4 CPU、16 GiB 内存，依赖已缓存，锁文件保持原样。每个冷启动使用新的空目标目录。命令耗时为单次单调时钟观测，CPU 和 RSS 来自 Linux `wait4`，目录占用由 `du -sk` 统计。没有足够样本估计分位数。
 
-以下步骤在包含上述 Git 对象的本地仓库中复现最后一组 npm 命令。把本文件所在分支的配套补丁保留在原工作树，在新的临时工作树内操作。只选取 #578 的 `kernel/` 差异，使用配套补丁解决两个 npm 清单的重叠。不要在单独的 #248 上改用这组计数。
+在包含上述 Git 对象和两份配套补丁的本地仓库中运行。以下步骤默认复现第三行的 npm 命令。如需复现第四行，在新的 Bash 会话先设 `scenario=matrix`。该选项只取 #578 的 `kernel/` 差异，配套补丁解决两个 npm 清单的重叠。
 
 ```bash
 set -euo pipefail
 root=$(git rev-parse --show-toplevel)
-base=306fd5352e0d2e04deae7620bf1b54a588c74a7d
 linux=d5e6e007f66ada088136e8869dfd9d43893c8b8a
 matrix=b4a04b82d19d9fecf56a7011c2ec2f8b9b44b897
+scenario=${scenario:-linux}
+case "$scenario" in
+  linux)
+    base=bcbe62289d2de2efa1687a972b30c671c039442f
+    patch="$root/docs/checkpoints/patches/pr248-main-npm.patch"
+    expected=3b69f4978b176dc88b5b37f83a30dba8764540e5 ;;
+  matrix)
+    base=306fd5352e0d2e04deae7620bf1b54a588c74a7d
+    patch="$root/docs/checkpoints/patches/pr248-578-npm.patch"
+    expected=19c1d577f0a6328b8bbb2a6ac8c6b755a120a37d ;;
+  *) echo "Choose linux or matrix" >&2; exit 2 ;;
+esac
 out=$(mktemp -d)
 git worktree add --detach "$out/src" "$base"
 cd "$out/src"
 git diff --binary "$base...$linux" | git apply --index
-git diff --binary "$base...$matrix" -- kernel/ | git apply --index
-patch="$root/docs/checkpoints/patches/pr248-578-npm.patch"
+if [[ $scenario == matrix ]]; then
+  git diff --binary "$base...$matrix" -- kernel/ | git apply --index
+fi
 git apply --check --index "$patch"
 git apply --index "$patch"
-test "$(git write-tree)" = 19c1d577f0a6328b8bbb2a6ac8c6b755a120a37d
+test "$(git write-tree)" = "$expected"
 export CARGO_NET_OFFLINE=true CARGO_INCREMENTAL=0 CARGO_BUILD_JOBS=2
 export CARGO_TARGET_DIR="$out/npm-target" CARGO_BUILD_BUILD_DIR="$out/npm-target"
 export npm_config_offline=true npm_config_fund=false npm_config_audit=false

@@ -1,0 +1,11 @@
+diff --git a/scripts/verify-linux-portability.sh b/scripts/verify-linux-portability.sh
+--- a/scripts/verify-linux-portability.sh
++++ b/scripts/verify-linux-portability.sh
+@@ -202,5 +202,5 @@
+ run_logged "npm-test" "$LOG_DIR/npm-test.log" npm test
+-check_cargo_result "npm-test" 38 1529 "$LOG_DIR/npm-test.log"
+-check_node_result "desktop-adapter" 12 12 "$LOG_DIR/npm-test.log"
++check_cargo_result "npm-test" 37 1559 "$LOG_DIR/npm-test.log"
++check_node_result "desktop-adapter" 13 13 "$LOG_DIR/npm-test.log"
+
+ if [[ -x /usr/bin/chromium ]]; then
