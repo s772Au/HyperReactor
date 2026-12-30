@@ -362,15 +362,22 @@ pub(super) fn matches_requested(
     dpr: f64,
     scale: AdapterScale,
     reported: Roi,
+    viewport: Option<(u32, u32)>,
 ) -> bool {
     requested.is_none()
-        || expected_of(requested, dpr, scale).is_some_and(|region| snapped(Some(region), reported))
+        || expected_of(requested, dpr, scale, viewport)
+            .is_some_and(|region| snapped(Some(region), reported))
 }
 
 /// The same, for a region a reader names after the fact: it is turned into the
 /// CSS rectangle the host would have sent at that ratio and scale.
-fn expected_of(requested: Option<Roi>, dpr: f64, scale: AdapterScale) -> Option<Roi> {
-    let rect = crate::host::scene::css_rect_of(requested?, dpr)?;
+fn expected_of(
+    requested: Option<Roi>,
+    dpr: f64,
+    scale: AdapterScale,
+    viewport: Option<(u32, u32)>,
+) -> Option<Roi> {
+    let rect = crate::host::scene::css_rect_at(requested?, dpr, viewport)?;
     expected_of_rect(rect, scale, dpr)
 }
 
@@ -494,7 +501,7 @@ mod tests {
         let region = Roi::new(0, 0, 362, 362).expect("a region");
         // dpr 1.5 at device scale: 362 device pixels are 241 CSS pixels, which
         // the device grid turns back into 362.
-        let expected = expected_of(Some(region), 1.5, AdapterScale::Device);
+        let expected = expected_of(Some(region), 1.5, AdapterScale::Device, None);
         assert_eq!(expected, Some(region));
         // One device pixel of snapping is the same region.
         assert!(snapped(
@@ -507,11 +514,70 @@ mod tests {
             Roi::new(0, 0, 358, 362).expect("a region")
         ));
         // At CSS scale one image pixel is `dpr` device pixels.
-        let css = expected_of(Some(region), 1.5, AdapterScale::Css);
+        let css = expected_of(Some(region), 1.5, AdapterScale::Css, None);
         assert_eq!(css, Some(region));
         // A region nobody asked for has no expectation.
-        assert_eq!(expected_of(None, 1.5, AdapterScale::Device), None);
+        assert_eq!(expected_of(None, 1.5, AdapterScale::Device, None), None);
         assert!(snapped(None, region));
+    }
+
+    #[test]
+    fn edge_captures_and_reads_use_the_same_viewport() {
+        use crate::host::scene::Viewport;
+
+        for (dpr, w, h, pw, ph) in [
+            (1.25, 62, 46, 78, 58),
+            (1.5, 63, 47, 95, 71),
+            (2.0, 64, 48, 128, 96),
+        ] {
+            let mut scene = SceneState::new();
+            scene.viewport = Some(Viewport { w, h, dpr });
+            let requested = Some(roi(1, 1, pw - 1, ph - 1));
+            let wire = rect(1, 1, w - 1, h - 1);
+            for scale in [AdapterScale::Device, AdapterScale::Css] {
+                let (sent, reported) = capture_region(requested, scale, &scene).unwrap();
+                assert_eq!(sent, Some(wire));
+                let viewport = Some((w, h));
+                assert!(matches_requested(requested, dpr, scale, reported, viewport));
+                let (x, y) = reported.desktop(0, 0).unwrap();
+                let (rw, rh) = reported.dimensions();
+                let near = roi(x, y, rw - 1, rh);
+                let other = roi(x, y, rw - 2, rh);
+                assert!(matches_requested(requested, dpr, scale, near, viewport));
+                assert!(!matches_requested(requested, dpr, scale, other, viewport));
+            }
+        }
+    }
+
+    #[test]
+    fn rounded_origin_on_the_far_edge_cannot_become_a_full_capture() {
+        use crate::host::scene::Viewport;
+
+        let mut scene = SceneState::new();
+        scene.viewport = Some(Viewport {
+            w: 64,
+            h: 48,
+            dpr: 2.0,
+        });
+        let full = roi(0, 0, 128, 96);
+        for requested in [roi(127, 0, 1, 96), roi(0, 95, 128, 1)] {
+            let scale = AdapterScale::Device;
+            assert_eq!(capture_region(Some(requested), scale, &scene), None);
+            assert!(!matches_requested(
+                Some(requested),
+                2.0,
+                scale,
+                full,
+                Some((64, 48))
+            ));
+        }
+        assert_eq!(
+            capture_region(None, AdapterScale::Device, &scene),
+            Some((None, full))
+        );
+        assert_eq!(scene.css_rect(roi(1, 1, 15, 15)), Some(rect(1, 1, 8, 8)));
+        // A region already crossing an edge must not be silently clipped.
+        assert_eq!(scene.css_rect(roi(1, 1, 129, 15)), Some(rect(1, 1, 65, 8)));
     }
 
     #[test]
@@ -575,7 +641,7 @@ mod tests {
                 None
             );
             assert_eq!(
-                expected_of(Some(roi(0, 0, 8, 8)), bad, AdapterScale::Device),
+                expected_of(Some(roi(0, 0, 8, 8)), bad, AdapterScale::Device, None),
                 None
             );
         }

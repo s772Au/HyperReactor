@@ -27,7 +27,7 @@ fn checked_tiny_classification_never_wraps_or_panics_on_extreme_pixels_or_format
         "checked pixel sum overflow is non-tiny, not wrapped"
     );
     assert!(
-        !encode_work_is_tiny(&vec![stored(u32::MAX, 65_536)], usize::MAX),
+        !encode_work_is_tiny(&[stored(u32::MAX, 65_536)], usize::MAX),
         "checked format multiply overflow is non-tiny"
     );
     assert!(!encode_work_is_tiny(
