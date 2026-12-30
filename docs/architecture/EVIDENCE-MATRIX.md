@@ -1,8 +1,8 @@
 # 第二阶段证据矩阵与本地确定性端到端基准
 
-状态：2026-12-30，P1“可复现证据与端到端基准”新增夹具与实测记录（含独立复核 B1/B2 修复）。
+状态：2026-12-30 初版（P1“可复现证据与端到端基准”，含独立复核 B1/B2 修复）；2026-12-31 增补 Windows 独立子进程 CPU/内存采样（见 §4/§5）。
 关联（均为独立复核中的开放 PR，不在本文件修改范围）：`docs/architecture/BASELINE.md`（#489）、`docs/architecture/TRUST-BOUNDARIES.md`（#490）、`docs/architecture/MODULE-BOUNDARIES.md`（#491）、`docs/architecture/PHASE2-ROADMAP.md`（#492）。
-运行基线：`origin/main` 的 `e1697f7`（#488）。本 PR 只新增测试夹具、证据 JSON 与本文件，不改生产代码。
+运行基线：初版夹具基于 `origin/main` 的 `e1697f7`（#488）；2026-12-31 增补 CPU/内存采样基于 `ad535da`（#544）。夹具与证据只涉及测试、文档与证据 JSON，不改生产代码。
 
 ## 1. 目的与范围
 
@@ -13,7 +13,7 @@
 3. 取消/停止后的队列、账本、临时文件、文件锁与脚本 producer 回收；
 4. 延迟：`ManualClock` + 固定 1 ms 步骤，避免墙钟抖动；
 5. token/成本：确定性脚本回执的 token 计数与声明式合成单价；
-6. CPU/内存：当前测试层不可归因，明确记录为**未验证/需专用 bench 或 instrumentation**，不填数字。
+6. CPU/内存：Windows 上由独立子进程调用采样进程 CPU 时间与工作集/峰值工作集（见 §4/§5）；非 Windows、Windows x64、多轮统计与逐 Host 归因仍未验证，不推断。
 
 该夹具是“真实 Host 内核 + 合成设备 + 测试驱动模型”的集成/本地端到端证据。它**不是**真实 OS 设备、真实浏览器、真实模型或真实供应商证据，也不能替代它们。
 
@@ -23,7 +23,7 @@
 |---|---|---|---|---|
 | 合成/单测 | serde、几何、脱敏、纯函数表测试 | 局部逻辑与边界 | 线程、OS、设备、完整流程 | 已有大量；新增纯边界必须补 |
 | 集成测试（Rust/Node） | `host_llm`、`host_recovery`、`host_bridge`、`cancel_effect_terminal`、`contract_*`、`adapter-scene` | 模块组合与协议契约 | 真实 Chrome、OS 隔离、真实供应商 | 已有；按 BASELINE #489，CI 执行覆盖为 34/168（168 为本 PR 新增前的基线口径，本 PR 后集成目标为 169）；本 PR 新目标**不接入** `npm test` 执行，CI 的 `all-targets` check 只编译、不运行它 |
-| 本地确定性端到端（本 PR） | [`phase2_e2e_bench.rs`](../../kernel/tests/phase2_e2e_bench.rs)；[实测 JSON](evidence/phase2-e2e-bench.json) | 真实 Host 的模型决策→设备回执/拒绝→提交、durable checkpoint 恢复、Stop 取消回收、脚本 token 与逻辑步骤延迟 | 真实模型/网络时延、真实传感器、CPU/内存、OS 线程数、断电/硬杀持久性 | Windows 11 ARM64 本次实跑通过；固定 4 任务分类套件 + 1 个恢复/取消/线程 ack 场景 |
+| 本地确定性端到端（初版 #488 + CPU/内存增补） | [`phase2_e2e_bench.rs`](../../kernel/tests/phase2_e2e_bench.rs)；[实测 JSON](evidence/phase2-e2e-bench.json) | 真实 Host 的模型决策→设备回执/拒绝→提交、durable checkpoint 恢复、Stop 取消回收、脚本 token 与逻辑步骤延迟、Windows 独立子进程的进程级 CPU/峰值工作集 | 真实模型/网络时延、真实传感器、逐 Host CPU/内存归因、OS 线程数、断电/硬杀持久性 | Windows 11 ARM64 本次实跑通过；固定 4 任务分类套件 + 1 个恢复/取消/线程 ack 场景 + 12 次隔离子进程 CPU/内存工作负载（仅 Windows） |
 | 真实 OS/设备 | Windows FFI、AppContainer、原生桌面、真实浏览器适配器 | OS 行为、权限与句柄生命周期 | 真实模型与完整端到端任务 | 部分测试存在；真实 AppContainer 正向验收、Windows x64 未完成（见 #490/#489） |
 | 真实模型/供应商 | 操作者授权的在线端点调用 | 实际模型交互与协议兼容 | 不能替代离线确定性与安全检查 | 未纳入常规验证；需额外授权、隔离与费用 |
 | 端到端（真实环境） | 真实浏览器 + 授权模型 + 真实权限全链路 | 全链路真实效果 | — | 当前无常态可复现证据，待建设 |
@@ -45,7 +45,7 @@ Feature 口径：测试文件顶部 `#![cfg(feature = "sqlite")]`，只在启用
 
 新增文件：
 
-- [`kernel/tests/phase2_e2e_bench.rs`](../../kernel/tests/phase2_e2e_bench.rs)：唯一 `#[test] phase2_local_e2e_benchmark_contract`，内部依次运行成功/拒绝/失败/延迟/恢复/取消/脚本 producer ack 场景并输出 JSON 摘要。
+- [`kernel/tests/phase2_e2e_bench.rs`](../../kernel/tests/phase2_e2e_bench.rs)：唯一 `#[test] phase2_local_e2e_benchmark_contract`，内部依次运行成功/拒绝/失败/延迟/恢复/取消/脚本 producer ack 场景并输出 JSON 摘要；设置 `HRT_PHASE2_ISOLATED_CHILD` 时同一二进制在子进程中只运行被测量工作负载并向 stdout 打印 JSON。
 - [`docs/architecture/evidence/phase2-e2e-bench.json`](evidence/phase2-e2e-bench.json)：由上述测试在设置 `HRT_PHASE2_EVIDENCE_OUT` 时写出的实测摘要（schema `phase2-local-e2e-v1`）。
 - 本文件。
 
@@ -57,6 +57,7 @@ Feature 口径：测试文件顶部 `#![cfg(feature = "sqlite")]`，只在启用
 - 手驱 `ManualTransport`（与 `host_llm.rs` 的 `ManualTransport` 同模式）：`stream_into` 不启动线程，测试在 `Host::step` 前同步 `sink.send`，因此模型事件顺序与步骤数完全确定。
 - durable `Host::try_new`、`checkpoint_now`、`recovery_report`、`resume_recovered`、`archive().await_writes`：复用 `host_recovery.rs` 的 checkpoint/暂停/恢复/不确定分类语义；隔离临时目录在退出/恐慌时自动删除。
 - 固定种子 `SEED = 0x2026_1230_5EED`（十进制 `35347886005997`）：无熵源、无墙钟；由 64 位 LCG 依次产生点击坐标（x∈[1,50]，y∈[1,40]）与三个场景的 token 计数（输入 64..191，输出 8..71）。
+- 隔离子进程 CPU/内存采样：父测试用 `current_exe --exact phase2_local_e2e_benchmark_contract --nocapture --test-threads=1` 并设置 `HRT_PHASE2_ISOLATED_CHILD=1` 启动子进程（清除 `HRT_PHASE2_EVIDENCE_OUT`，子进程不写仓库文件）；子进程只运行 6 次 `success_action` 与 6 次 `success_text`（固定种子、每次新建 Host/RecordingDevice 设备泵/ManualTransport，共 12 次），在负载前后采样进程计数器并打印 `PHASE2_E2E_ISOLATED_BEGIN/END` JSON。Windows 使用 `GetProcessTimes`（用户/内核 CPU，100 ns 计数换算微秒）与 `psapi!GetProcessMemoryInfo`（工作集、峰值工作集、私有字节），与 `bench_gperf` 同一采样模式；非 Windows 返回空计数器并保持 `unverified`。父测试在 Windows 上断言 `measured=true`、`iterations=12`、CPU 总量 > 0、峰值与结束工作集 > 0。
 
 场景脚本（均为固定步骤，无真实 provider/browser/网络/密钥）：
 
@@ -70,7 +71,7 @@ Feature 口径：测试文件顶部 `#![cfg(feature = "sqlite")]`，只在启用
 
 ## 5. 指标定义、本次实测与限制
 
-以下数值来自 2026-12-30 在 Windows 11 ARM64 上对基线 `e1697f7` + 本夹具提交的实跑（独立复核 B1/B2 修复后重生成）；完整原始值以 [evidence/phase2-e2e-bench.json](evidence/phase2-e2e-bench.json) 为准。
+以下数值来自 2026-12-30 在 Windows 11 ARM64 上对基线 `e1697f7` + 初版夹具的实跑（独立复核 B1/B2 修复后重生成）；CPU/内存行来自 2026-12-31 基于 `ad535da` 的采样增补重生成（其余指标字段保持原语义）。完整原始值以 [evidence/phase2-e2e-bench.json](evidence/phase2-e2e-bench.json) 为准。
 
 | 指标族 | 定义/口径 | 本次实测（Windows 11 ARM64，all-features，debug） | 限制/未覆盖 |
 |---|---|---|---|
@@ -82,9 +83,9 @@ Feature 口径：测试文件顶部 `#![cfg(feature = "sqlite")]`，只在启用
 | token 成本 | 只统计脚本 `Completed{usage}` 被 `round.committed` 采纳的输入/输出 token；合成整数单价（输入 1 micro-USD/token、输出 3 micro-USD/token），非供应商报价 | 任务套件 `input_tokens=378`，`output_tokens=136`，`cache_hit_tokens=null`（脚本未提供缓存回执）；合成成本 `378*1 + 136*3 = 786 micro-USD` | 无真实账单/重试/缓存折扣/流式截断成本；单价仅用于演示可复现整数算术，不代表任何供应商价格 |
 | 失败恢复 | durable checkpoint（`archive + checkpoint Durable`）；未回执设备效果 + 存活模型轮在显式 checkpoint 后 drop；同一路径重建 Host；恢复后不得重放 | checkpoint 修订号保存值与恢复值相等（断言 `report.revision == revision >= 1`；具体数值随设备泵步数变化，不写入 JSON、不作为指标）；`recovered=true`；`uncertain_count=1`（kind=`device_effect`）；`interrupted_count=1`（模型轮）；`paused_triggers=1`；恢复态 `paused`、`fires=1`、配置相等；重启后 `requests=0`、`device acts=0`、`rounds/llm_rounds=0`、`pending_device_effects=0`；archive head 重启前后同为 `1`；显式 resume 后新文本轮提交，head 推进到 `2` | 同进程内 drop/重建模拟重启；未覆盖 OS 断电/硬杀、磁盘 fsync 故障、旧轮重放攻击或跨进程并发；`archive.head` 在未提交前即为 `1` 是当前实现的观测值，重启前后保持一致才是指标重点 |
 | 取消与资源回收 | 跨线程 `StopHandle::stop()` 触发 `estop`；检查轮表/模型轮/设备待决/接收账本/请求数/临时文件/文件锁；另查脚本 producer 向 `CancelToken` 的确认 | stop reason=`stop handle`；`round.aborted`=1；transport streams 前后均=1（无重试/新请求）；设备动作=0；rounds/llm_rounds/pending=0；`normal reserved=0`、`total reserved=0`（limit `12582912/25165824` 字节）；`state.checkpoint.tmp` 不存在；drop 后目录仅 `archive.sqlite`、`state.checkpoint.prev`、`state.json`；同一路径重开成功且恢复 1 个 paused trigger；脚本 producer：`ack_observer_window_ms=2000`、真实 `ack_observed_count=1`、`ack_observation_timeouts=0`、in-flight `1→0`、请求数=1、`round.aborted` 原因=`stop handle`（非 stalled/transport failed） | 只覆盖单轮流式取消；未覆盖多轮并发/程序线程/设备在途回执取消（由 `cancel_effect_terminal` 等既有测试覆盖）；未测 OS 线程数、RSS、CPU；`in_flight` 表示尚未观察到 `CancelToken` ack 的脚本流，不是 OS 线程计数；producer ack 只证明该 fixture 的脚本生产者在 2 s 内通过 `wait_acknowledged==true` 确认了取消，不是通用泄漏检测 |
-| CPU/内存 | 明确未测量 | `cpu_memory.status="unverified"`；`cpu`/`memory` 均为 `not_measured`，无数字 | 测试进程与测试框架、设备泵、归档线程共享；无逐 Host 归因。需要进程隔离的专用 bench（参考 `kernel/examples/bench_gperf.rs` 的 Windows 进程时间/内存采样）或 instrumentation 后再报告 |
+| CPU/内存 | 独立子进程重执行同一测试二进制，仅运行被测量工作负载；CPU 为采样窗口内子进程增量（用户+内核），工作集/峰值工作集/私有字节取 `GetProcessMemoryInfo`；仅 Windows | `cpu_memory.status="measured"`；12 次（6 `success_action` + 6 `success_text`）debug profile：`cpu_user_ms=171.875`、`cpu_system_ms=140.625`、`cpu_total_ms=312.5`（约 `26.04 ms/次`）；工作集 `rss_start_bytes=16_879_616` → `rss_end_bytes=18_661_376`，`peak_rss_bytes=20_992_000`（约 20.0 MiB），`private_end_bytes=2_904_064` | 单次采样、无预热/重复/方差；峰值工作集包含子进程测试二进制启动基线、设备泵/归档/测试线程与夹具自身分配，不是逐 Host 归因；debug profile 绝对值不代表 release 性能；未测 OS 线程数、Windows x64 与 Linux；非 Windows 仍为 `unverified`（无 `/proc` 采样） |
 
-测试输出断言与 JSON 摘要一致：`3` 次延迟重复逐字段相等（含由固定 `NOW` 锚定的绝对时间戳）；`sent_us == deliver_at == NOW`；token 汇总等于三个已提交场景脚本回执之和；分类计数与 `outcomes` 列表一致；恢复场景精确断言 `uncertain=1`、`interrupted=1`、`abandoned=0`、`paused_triggers=1`；取消场景精确断言 `round.aborted=1`、重开后 `paused=1`；所有临时目录在 `TempDir::drop` 清理。
+测试输出断言与 JSON 摘要一致：`3` 次延迟重复逐字段相等（含由固定 `NOW` 锚定的绝对时间戳）；`sent_us == deliver_at == NOW`；token 汇总等于三个已提交场景脚本回执之和；分类计数与 `outcomes` 列表一致；恢复场景精确断言 `uncertain=1`、`interrupted=1`、`abandoned=0`、`paused_triggers=1`；取消场景精确断言 `round.aborted=1`、重开后 `paused=1`；所有临时目录在 `TempDir::drop` 清理；Windows 上隔离子进程断言 `measured=true`、`iterations=12`、CPU 总量 > 0、`peak_rss_bytes` 与 `rss_end_bytes` > 0（非 Windows 允许 `unverified`）。
 
 ## 6. 可重复运行命令
 
@@ -102,6 +103,7 @@ git diff --check
 说明：
 
 - `HRT_PHASE2_EVIDENCE_OUT` 为可选项；不设置时只打印带 `PHASE2_E2E_EVIDENCE_BEGIN/END` 标记的 JSON，不写仓库文件。
+- 隔离子进程由测试自身通过 `current_exe` 启动（同一 target 二进制），只向 stdout 打印 `PHASE2_E2E_ISOLATED_BEGIN/END` JSON；子进程环境清除 `HRT_PHASE2_EVIDENCE_OUT`，不会覆盖证据文件。
 - 首次在没有缓存的环境需要 `cargo fetch --locked --manifest-path kernel/Cargo.toml`；本次运行为 `--offline`，未联网调用任何 provider/浏览器。
 - 测试刻意不报告墙钟或吞吐；上面命令中的测试耗时仅是复现成本，不是延迟指标。线程/设备 ack 的墙钟有界等待（含 2 s ack 观察窗口）只用于等待与验证，不进入虚拟时间戳。
 - `npm test` 与 `.github/workflows/ci.yml` 的测试步骤不执行该目标；CI 的 `cargo check --all-features --all-targets` 会编译它（不运行）。把新目标接入 CI 执行是后续独立改动，本 PR 不宣称 CI 已执行它。
@@ -112,9 +114,9 @@ git diff --check
 - **真实 OS 隔离**：AppContainer/FFI/句柄生命周期需要 Windows x64 与 Windows 11 ARM64 分别验证；Untrusted 始终拒绝，真实 AppContainer 正向验收需受控环境与独立安全复核。
 - **真实模型/供应商**：需要操作者明确授权端点与预算（付费调用）、凭据只经环境/密钥存储注入且不入库、网络出口策略与速率限制、数据/隐私审查、失败/超时/重试边界评估。真实模型输出非确定，需声明样本量、环境与 P50/P95/P99，并保留失败样本；不得把本夹具的确定性数字当作真实模型指标。
 - **断电/硬杀持久性**：需要在真实文件系统上用外部进程 kill/power-cut 夹具验证 checkpoint 与 archive 的 fsync 语义；本夹具只做同进程 drop/重建。
-- **CPU/内存/线程**：需要进程隔离运行器、OS 级 CPU 时间与 RSS 采样（`bench_gperf` 的 Windows 采样是参考）、Linux `/proc` 对应采样、预热与多轮重复、基线扣除；并说明测试框架与设备泵线程是否计入。
+- **CPU/内存/线程**：Windows 11 ARM64 已实现独立子进程采样（单次、debug profile；见 §4/§5）；仍需 Linux `/proc` 对应采样、Windows x64 实跑、预热与多轮重复/方差、逐 Host 归因与 OS 线程数测量。当前峰值工作集包含子进程测试二进制启动基线及设备泵/归档/测试线程，CPU 为采样窗口内子进程增量。
 - **平台扩展**：Debian x86-64 需先满足 Issue #481 的 Rust/C 工具链与 cargo 缓存前提并按同命令复跑；Windows x64 未测，不得由 ARM64 推断。
 
 ## 8. 回滚
 
-无生产代码/配置/接口变更；回滚即 revert 本 PR 的全部提交（当前分支包含 `30f9fad` 测试/文档/JSON、`3a770a7` 本地路径清理与本轮复核修复提交；如按 squash 合入则对应一次 revert），或直接删除三个新增文件（[`phase2_e2e_bench.rs`](../../kernel/tests/phase2_e2e_bench.rs)、[`phase2-e2e-bench.json`](evidence/phase2-e2e-bench.json)、本文件）。证据 schema 以 `phase2-local-e2e-v1` 标识；本次仅增补字段（`anchor_us`、ack 观察字段等）并保持旧字段语义；后续扩展指标应继续新增字段并保持旧版本可对比。
+无生产代码/配置/接口变更。回滚初版夹具（#488）即 revert 其提交（`30f9fad` 测试/文档/JSON、`3a770a7` 本地路径清理与复核修复；squash 合入对应一次 revert）或删除三个文件（[`phase2_e2e_bench.rs`](../../kernel/tests/phase2_e2e_bench.rs)、[`phase2-e2e-bench.json`](evidence/phase2-e2e-bench.json)、本文件）；回滚 2026-12-31 的 CPU/内存增补即 revert 对应提交（隔离子进程采样代码、证据 JSON 的 `cpu_memory` 更新与本文件说明），不影响任务/延迟/恢复/取消/token 指标。证据 schema 仍为 `phase2-local-e2e-v1`：初版增补 `anchor_us`、ack 观察字段等并保持旧字段语义；本次把 `cpu_memory` 从 `unverified` 占位更新为 Windows 实测（非 Windows 保持 `unverified`），新增字段见 §4/§5，后续扩展指标应继续新增字段并保持旧版本可对比。

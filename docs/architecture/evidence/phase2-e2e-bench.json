@@ -43,15 +43,53 @@
     "task_suite_micro_usd": 786
   },
   "cpu_memory": {
+    "caveats": [
+      "includes the child's device pump and archive threads and the test thread inside the measured process",
+      "the profile named in environment.profile changes absolute numbers; this is not a performance claim or cross-platform result",
+      "single sample, no warmup/repeat/variance aggregation; Windows x64 and Linux require separate runs and Linux needs a /proc sampler"
+    ],
     "cpu": {
-      "reason": "integration-test process is shared with harness, device pump and archive threads; deterministic logical steps are not CPU time. A dedicated process-isolated benchmark or instrumentation is required.",
-      "status": "not_measured"
+      "note": "child-process CPU delta sampled after test-binary startup around the workload; one sample in environment.profile; no warmup, repetition statistics, variance or per-Host attribution",
+      "status": "measured",
+      "system_ms": 140.625,
+      "total_ms": 312.5,
+      "total_ms_per_iteration": 26.041666666666668,
+      "user_ms": 171.875
     },
+    "isolated_child": {
+      "arch": "aarch64",
+      "cpu_system_ms": 140.625,
+      "cpu_system_us": 140625,
+      "cpu_total_ms": 312.5,
+      "cpu_total_ms_per_iteration": 26.041666666666668,
+      "cpu_total_us": 312500,
+      "cpu_user_ms": 171.875,
+      "cpu_user_us": 171875,
+      "iterations": 12,
+      "measured": true,
+      "note": "sample starts inside the child after test-binary startup, so CPU is the workload delta; peak working set includes the child's startup baseline; the parent test process and harness are excluded",
+      "peak_rss_bytes": 20992000,
+      "platform": "windows",
+      "private_end_bytes": 2904064,
+      "profile": "debug",
+      "rss_end_bytes": 18661376,
+      "rss_start_bytes": 16879616,
+      "sampler": "Windows GetProcessTimes (user/system CPU, 100 ns ticks) and psapi GetProcessMemoryInfo (working set, peak working set, private usage)",
+      "workload": "deterministic success_action + success_text rounds, each creating a fresh Host with RecordingDevice pump and ManualTransport"
+    },
+    "iterations": 12,
     "memory": {
-      "reason": "no per-Host RSS attribution exists at this test layer; allocator/process effects require a dedicated benchmark with process sampling (see bench_gperf's process sampler pattern) before reporting.",
-      "status": "not_measured"
+      "note": "working set, peak working set and private usage of the child via GetProcessMemoryInfo; includes test-binary startup baseline and fixture allocations; not allocator-attributed per Host",
+      "peak_rss_bytes": 20992000,
+      "private_end_bytes": 2904064,
+      "rss_end_bytes": 18661376,
+      "rss_start_bytes": 16879616,
+      "status": "measured"
     },
-    "status": "unverified"
+    "method": "re-exec current_exe with --exact phase2_local_e2e_benchmark_contract --nocapture --test-threads=1 and HRT_PHASE2_ISOLATED_CHILD=1; Windows GetProcessTimes + psapi GetProcessMemoryInfo, reusing the bench_gperf sampler pattern",
+    "scope": "process-isolated child invocation of this test binary; the child runs only the measured deterministic workload and the parent test suite is excluded",
+    "status": "measured",
+    "workload": "deterministic success_action + success_text rounds, each creating a fresh Host with RecordingDevice pump and ManualTransport"
   },
   "environment": {
     "arch": "aarch64",
@@ -89,7 +127,7 @@
   "limits": [
     "synthetic RecordingDevice and test-driven model only; no browser, real OS isolation, real provider, network or paid call",
     "fixed 4-task classification suite: failed and refused tasks stay in the denominator",
-    "CPU time, RSS and OS thread counts are not asserted; only queue/ledger/file-lock/CancelToken-ack resource facts are checked",
+    "CPU time and peak working set are measured only on Windows in an isolated child invocation (single sample in this profile, includes device pump and archive threads, no repetition statistics or per-Host attribution); OS thread counts are not measured; queue/ledger/file-lock/CancelToken-ack resource facts remain the asserted resource checks",
     "scripted producer ack counts only a real wait_acknowledged==true within a 2 s window (< the 10 s Step::Block self-timeout); it is not an OS thread count",
     "wall-clock latencies and throughput are not measured by this test; wall-clock sleeps are bounded waits only and never enter reported virtual timestamps"
   ],

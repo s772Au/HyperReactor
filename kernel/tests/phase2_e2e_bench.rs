@@ -4,8 +4,10 @@
 //! either a test-driven manual transport (no thread; deterministic host steps) or the
 //! existing `ScriptedTransport` only to prove cancellation acknowledgement. Durable
 //! cases use the real checkpoint/archive files in an isolated temporary directory.
-//! No browser, provider, network socket, secret, or paid API is used. CPU and memory
-//! are deliberately reported as unverified: this test layer cannot attribute them.
+//! No browser, provider, network socket, secret, or paid API is used. CPU time and
+//! peak working set are sampled on Windows in an isolated child invocation of this
+//! binary (the parent suite is not the measured process); they are a single
+//! process-level sample, not per-Host attribution or a statistical benchmark.
 #![cfg(feature = "sqlite")]
 
 use hyperreactor_kernel::{
@@ -46,6 +48,8 @@ const SEED: u64 = 0x2026_1230_5EED;
 const PRICE_INPUT_MICRO_USD_PER_TOKEN: u64 = 1;
 const PRICE_OUTPUT_MICRO_USD_PER_TOKEN: u64 = 3;
 const MAX_WAIT_STEPS: usize = 4_000;
+const ISOLATED_CHILD_ENV: &str = "HRT_PHASE2_ISOLATED_CHILD";
+const ISOLATED_ROUNDS_PER_SCENARIO: u64 = 6;
 static NEXT_DIR: AtomicU64 = AtomicU64::new(1);
 
 fn temp_dir(label: &str) -> PathBuf {
@@ -905,8 +909,276 @@ fn scenario_scripted_producer_stop_ack() -> Value {
     })
 }
 
+// ---- isolated child-process CPU / memory sampling ----
+
+#[derive(Clone, Debug, Default)]
+struct ProcSample {
+    user_us: Option<u64>,
+    system_us: Option<u64>,
+    rss_bytes: Option<u64>,
+    peak_rss_bytes: Option<u64>,
+    private_bytes: Option<u64>,
+}
+
+/// Process CPU and memory counters, following the Windows sampler in
+/// `kernel/examples/bench_gperf.rs`. Other platforms stay unmeasured and report
+/// null rather than inferring from a different OS.
+#[cfg(windows)]
+fn proc_sample() -> ProcSample {
+    use std::ffi::c_void;
+    #[repr(C)]
+    struct FileTime {
+        low: u32,
+        high: u32,
+    }
+    #[repr(C)]
+    struct MemoryCountersEx {
+        cb: u32,
+        page_fault_count: u32,
+        peak_working_set_size: usize,
+        working_set_size: usize,
+        quota_peak_paged_pool_usage: usize,
+        quota_paged_pool_usage: usize,
+        quota_peak_non_paged_pool_usage: usize,
+        quota_non_paged_pool_usage: usize,
+        pagefile_usage: usize,
+        peak_pagefile_usage: usize,
+        private_usage: usize,
+    }
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetCurrentProcess() -> *mut c_void;
+        fn GetProcessTimes(
+            handle: *mut c_void,
+            creation: *mut FileTime,
+            exit: *mut FileTime,
+            kernel: *mut FileTime,
+            user: *mut FileTime,
+        ) -> i32;
+    }
+    #[link(name = "psapi")]
+    unsafe extern "system" {
+        fn GetProcessMemoryInfo(
+            handle: *mut c_void,
+            counters: *mut MemoryCountersEx,
+            cb: u32,
+        ) -> i32;
+    }
+    let mut out = ProcSample::default();
+    unsafe {
+        let handle = GetCurrentProcess();
+        let mut creation = FileTime { low: 0, high: 0 };
+        let mut exit = FileTime { low: 0, high: 0 };
+        let mut kernel = FileTime { low: 0, high: 0 };
+        let mut user = FileTime { low: 0, high: 0 };
+        if GetProcessTimes(handle, &mut creation, &mut exit, &mut kernel, &mut user) != 0 {
+            let micros = |time: &FileTime| ((time.high as u64) << 32 | time.low as u64) / 10;
+            out.system_us = Some(micros(&kernel));
+            out.user_us = Some(micros(&user));
+        }
+        let mut counters = MemoryCountersEx {
+            cb: 0,
+            page_fault_count: 0,
+            peak_working_set_size: 0,
+            working_set_size: 0,
+            quota_peak_paged_pool_usage: 0,
+            quota_paged_pool_usage: 0,
+            quota_peak_non_paged_pool_usage: 0,
+            quota_non_paged_pool_usage: 0,
+            pagefile_usage: 0,
+            peak_pagefile_usage: 0,
+            private_usage: 0,
+        };
+        counters.cb = std::mem::size_of::<MemoryCountersEx>() as u32;
+        if GetProcessMemoryInfo(handle, &mut counters, counters.cb) != 0 {
+            out.rss_bytes = Some(counters.working_set_size as u64);
+            out.peak_rss_bytes = Some(counters.peak_working_set_size as u64);
+            out.private_bytes = Some(counters.private_usage as u64);
+        }
+    }
+    out
+}
+
+#[cfg(not(windows))]
+fn proc_sample() -> ProcSample {
+    ProcSample::default()
+}
+
+fn isolated_child_report() -> Value {
+    let start = proc_sample();
+    let mut seed = SEED;
+    for _ in 0..ISOLATED_ROUNDS_PER_SCENARIO {
+        let (x, y, input, output) = seeded_point_and_usage(&mut seed);
+        let outcome = run_success_action(x, y, input, output);
+        assert_eq!(outcome["classification"], "success");
+    }
+    for _ in 0..ISOLATED_ROUNDS_PER_SCENARIO {
+        let (_, _, input, output) = seeded_point_and_usage(&mut seed);
+        let outcome = run_deterministic_text_round(input, output);
+        assert_eq!(outcome["classification"], "success");
+    }
+    let end = proc_sample();
+    let delta = |a: Option<u64>, b: Option<u64>| match (a, b) {
+        (Some(a), Some(b)) => Some(b.saturating_sub(a)),
+        _ => None,
+    };
+    let user = delta(start.user_us, end.user_us);
+    let system = delta(start.system_us, end.system_us);
+    let total = match (user, system) {
+        (Some(user), Some(system)) => Some(user.saturating_add(system)),
+        _ => None,
+    };
+    let iterations = ISOLATED_ROUNDS_PER_SCENARIO * 2;
+    let rounded_ms = |micros: Option<u64>| micros.map(|us| (us as f64) / 1000.0);
+    let measured = cfg!(windows) && total.is_some() && end.peak_rss_bytes.is_some();
+    json!({
+        "platform": std::env::consts::OS,
+        "arch": std::env::consts::ARCH,
+        "profile": if cfg!(debug_assertions) { "debug" } else { "release" },
+        "sampler": if cfg!(windows) {
+            "Windows GetProcessTimes (user/system CPU, 100 ns ticks) and psapi GetProcessMemoryInfo (working set, peak working set, private usage)"
+        } else {
+            "unavailable: this fixture wires the Windows sampler only"
+        },
+        "workload": "deterministic success_action + success_text rounds, each creating a fresh Host with RecordingDevice pump and ManualTransport",
+        "iterations": iterations,
+        "measured": measured,
+        "cpu_user_us": user,
+        "cpu_system_us": system,
+        "cpu_total_us": total,
+        "cpu_user_ms": rounded_ms(user),
+        "cpu_system_ms": rounded_ms(system),
+        "cpu_total_ms": rounded_ms(total),
+        "cpu_total_ms_per_iteration": total
+            .map(|us| (us as f64) / 1000.0 / iterations as f64),
+        "rss_start_bytes": start.rss_bytes,
+        "rss_end_bytes": end.rss_bytes,
+        "private_end_bytes": end.private_bytes,
+        "peak_rss_bytes": end.peak_rss_bytes,
+        "note": "sample starts inside the child after test-binary startup, so CPU is the workload delta; peak working set includes the child's startup baseline; the parent test process and harness are excluded"
+    })
+}
+
+fn run_isolated_child() {
+    let report = isolated_child_report();
+    let text = serde_json::to_string_pretty(&report).expect("isolated child report serializes");
+    println!("PHASE2_E2E_ISOLATED_BEGIN\n{text}\nPHASE2_E2E_ISOLATED_END");
+}
+
+fn measure_isolated_process() -> Value {
+    let exe = std::env::current_exe().expect("current phase2 test executable");
+    let output = std::process::Command::new(exe)
+        .args([
+            "--exact",
+            "phase2_local_e2e_benchmark_contract",
+            "--nocapture",
+            "--test-threads=1",
+        ])
+        .env(ISOLATED_CHILD_ENV, "1")
+        .env_remove("HRT_PHASE2_EVIDENCE_OUT")
+        .output()
+        .expect("spawn the isolated phase2 child process");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success(),
+        "the isolated phase2 child must succeed: status={}, stdout tail:\n{}\nstderr:\n{}",
+        output.status,
+        &stdout[stdout.len().saturating_sub(2000)..],
+        String::from_utf8_lossy(&output.stderr)
+    );
+    const BEGIN: &str = "PHASE2_E2E_ISOLATED_BEGIN";
+    const END: &str = "PHASE2_E2E_ISOLATED_END";
+    let start = stdout
+        .find(BEGIN)
+        .map(|at| at + BEGIN.len())
+        .expect("isolated child prints the begin marker");
+    let length = stdout[start..]
+        .find(END)
+        .expect("isolated child prints the end marker");
+    let report: Value = serde_json::from_str(stdout[start..start + length].trim())
+        .expect("isolated child report is valid JSON");
+    if cfg!(windows) {
+        assert_eq!(
+            report["measured"],
+            json!(true),
+            "Windows sampler must report live counters: {report}"
+        );
+        assert_eq!(
+            report["iterations"],
+            json!(ISOLATED_ROUNDS_PER_SCENARIO * 2)
+        );
+        assert!(
+            report["cpu_total_ms"].as_f64().is_some_and(|ms| ms > 0.0),
+            "isolated workload must consume measurable CPU: {report}"
+        );
+        assert!(
+            report["peak_rss_bytes"]
+                .as_u64()
+                .is_some_and(|bytes| bytes > 0),
+            "isolated process must report peak working set: {report}"
+        );
+        assert!(
+            report["rss_end_bytes"]
+                .as_u64()
+                .is_some_and(|bytes| bytes > 0),
+            "isolated process must report final working set: {report}"
+        );
+    }
+    report
+}
+
+fn cpu_memory_summary(isolated: &Value, measured: bool) -> Value {
+    if !measured {
+        return json!({
+            "status": "unverified",
+            "cpu": {
+                "status": "not_measured",
+                "reason": "the isolated child sampler is wired for Windows only in this fixture; non-Windows platforms report null counters and stay unverified"
+            },
+            "memory": {
+                "status": "not_measured",
+                "reason": "the isolated child sampler is wired for Windows only in this fixture; non-Windows platforms report null counters and stay unverified"
+            },
+            "isolated_child": isolated
+        });
+    }
+    json!({
+        "status": "measured",
+        "scope": "process-isolated child invocation of this test binary; the child runs only the measured deterministic workload and the parent test suite is excluded",
+        "method": "re-exec current_exe with --exact phase2_local_e2e_benchmark_contract --nocapture --test-threads=1 and HRT_PHASE2_ISOLATED_CHILD=1; Windows GetProcessTimes + psapi GetProcessMemoryInfo, reusing the bench_gperf sampler pattern",
+        "workload": isolated["workload"],
+        "iterations": isolated["iterations"],
+        "cpu": {
+            "status": "measured",
+            "user_ms": isolated["cpu_user_ms"],
+            "system_ms": isolated["cpu_system_ms"],
+            "total_ms": isolated["cpu_total_ms"],
+            "total_ms_per_iteration": isolated["cpu_total_ms_per_iteration"],
+            "note": "child-process CPU delta sampled after test-binary startup around the workload; one sample in environment.profile; no warmup, repetition statistics, variance or per-Host attribution"
+        },
+        "memory": {
+            "status": "measured",
+            "rss_start_bytes": isolated["rss_start_bytes"],
+            "rss_end_bytes": isolated["rss_end_bytes"],
+            "peak_rss_bytes": isolated["peak_rss_bytes"],
+            "private_end_bytes": isolated["private_end_bytes"],
+            "note": "working set, peak working set and private usage of the child via GetProcessMemoryInfo; includes test-binary startup baseline and fixture allocations; not allocator-attributed per Host"
+        },
+        "caveats": [
+            "includes the child's device pump and archive threads and the test thread inside the measured process",
+            "the profile named in environment.profile changes absolute numbers; this is not a performance claim or cross-platform result",
+            "single sample, no warmup/repeat/variance aggregation; Windows x64 and Linux require separate runs and Linux needs a /proc sampler"
+        ],
+        "isolated_child": isolated
+    })
+}
+
 #[test]
 fn phase2_local_e2e_benchmark_contract() {
+    if std::env::var_os(ISOLATED_CHILD_ENV).is_some() {
+        run_isolated_child();
+        return;
+    }
     let mut seed = SEED;
     let (x, y, success_in, success_out) = seeded_point_and_usage(&mut seed);
     let (_, _, refused_in, refused_out) = seeded_point_and_usage(&mut seed);
@@ -928,6 +1200,8 @@ fn phase2_local_e2e_benchmark_contract() {
     let recovery = scenario_recovery();
     let cancellation = scenario_cancel_and_durable_cleanup();
     let producer = scenario_scripted_producer_stop_ack();
+    let isolated = measure_isolated_process();
+    let isolated_measured = isolated["measured"].as_bool() == Some(true);
 
     let tasks = vec![
         success_action.clone(),
@@ -1017,21 +1291,11 @@ fn phase2_local_e2e_benchmark_contract() {
         "recovery": recovery,
         "cancellation": cancellation,
         "producer_thread_ack": producer,
-        "cpu_memory": {
-            "status": "unverified",
-            "cpu": {
-                "status": "not_measured",
-                "reason": "integration-test process is shared with harness, device pump and archive threads; deterministic logical steps are not CPU time. A dedicated process-isolated benchmark or instrumentation is required."
-            },
-            "memory": {
-                "status": "not_measured",
-                "reason": "no per-Host RSS attribution exists at this test layer; allocator/process effects require a dedicated benchmark with process sampling (see bench_gperf's process sampler pattern) before reporting."
-            }
-        },
+        "cpu_memory": cpu_memory_summary(&isolated, isolated_measured),
         "limits": [
             "synthetic RecordingDevice and test-driven model only; no browser, real OS isolation, real provider, network or paid call",
             "fixed 4-task classification suite: failed and refused tasks stay in the denominator",
-            "CPU time, RSS and OS thread counts are not asserted; only queue/ledger/file-lock/CancelToken-ack resource facts are checked",
+            "CPU time and peak working set are measured only on Windows in an isolated child invocation (single sample in this profile, includes device pump and archive threads, no repetition statistics or per-Host attribution); OS thread counts are not measured; queue/ledger/file-lock/CancelToken-ack resource facts remain the asserted resource checks",
             "scripted producer ack counts only a real wait_acknowledged==true within a 2 s window (< the 10 s Step::Block self-timeout); it is not an OS thread count",
             "wall-clock latencies and throughput are not measured by this test; wall-clock sleeps are bounded waits only and never enter reported virtual timestamps"
         ]
