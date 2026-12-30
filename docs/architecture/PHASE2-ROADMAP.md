@@ -20,7 +20,7 @@
 - **固定架构基线**：`42158a9acd06fde15db050d1594824922a991d4d`（#478，22:15 +08）。交付期间主线已推进到 `e64a8c7`（#483）；基线文档记录的是 42158a9，不追新。威胁模型与巨石审计的代码分析基线为 `1cdec06b876570e4f2e3e31ef3594b4859ad9a7b`，漂移与行号位移已在各自文档标注。
 - **规模面**：`kernel/src` 159 个 `.rs` / 160,635 原始行，其中非测试 147,077 行；`kernel/tests` 297 文件 / 226,401 行；45 个 `pub mod`、2,445 个 `pub fn`、0 条 `pub use` 聚合入口；168 个集成测试目标。
 - **构建面（Windows 11 ARM64，单次样本）**：clean `--all-features --all-targets` check 64.2s；touch `lib.rs` incremental 12.2s；no-op 0.61s；target dir 5,080.2 MiB。未测完整 all-targets 测试链接、release、Linux/Debian x86-64（待 Astra，Issue #481）与 Windows x64。
-- **CI 覆盖盲区**：仅 `windows-latest`；`npm test` + CI 单独测试并集只覆盖 34/168 集成目标（20.2%），134 个只编译不运行；48 处 `#[ignore]`；5 个浏览器 JS 测试未接入 npm/CI；无 clippy/fmt/rustdoc/覆盖率门槛；只跑 `--all-features`。
+- **CI 覆盖盲区**：仅 `windows-latest`；`npm test` + CI 单独测试并集只覆盖 34/168 集成目标（20.2%），134 个只编译不运行；45 处 `#[ignore]`；5 个浏览器 JS 测试未接入 npm/CI；无 clippy/fmt/rustdoc/覆盖率门槛；只跑 `--all-features`。
 - **既有 feature 失败（非新回归）**：`--no-default-features --all-targets`、sqlite-only all-targets、ureq-only all-targets 因集成测试假设缺失 feature 而失败；仅 no-default `--lib` 与 browser-host-only all-targets 实跑通过。`docs/CONFIG.md` 与 `docs/TESTING.md` 对 no-default 支持互相矛盾，需要决策 D-02。
 - **安全事实**：`classify_origin` 与 `EffectRequest/Element/SceneState::redacted` 在生产 host 路径无调用点；JSONL 与面板 `raw=1` 不过模式脱敏；AppContainer 仅用于已审阅 Trusted 源码，启动前 OS facts 终检存在，Untrusted 始终拒绝，真实 AppContainer 正向验收与 x64 矩阵未完成；审计 journal 哈希链未加密钥。`docs/SECURITY.md` 的相关表述属于目标，不得当作已接线不变量。
 - **结构事实**：12 个热点文件（基线 1cdec06）共 50,178 行；`host/mod.rs` 8,663 行 / 88 字段，同时承载调度、语音网关、设备泵、候选源与归档入口；`host/testing.rs` 5,457 行**无 `#[cfg(test)]` 门控**，其中 `pub mod perf` 4,707 行进入默认库，且生产 CLI（`audio_request_cli.rs`、`voice_query_cli.rs`、`bin/hr-host.rs`）直接使用 `RecordingDevice`，不能整体门控。
