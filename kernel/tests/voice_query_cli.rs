@@ -209,6 +209,117 @@ fn actual_hr_host_voice_query_sends_operator_transcript_through_formal_voice_lan
 }
 
 #[test]
+fn stdin_json_commits_eight_exact_ordered_finals_with_one_read() {
+    let cfg = temp("batch.json", include_bytes!("../examples/voice-query.json"));
+    let mut args = vec!["voice-query", "--config", cfg.0.to_str().unwrap(), "--stdin-json", "--final"];
+    let ids = ["9", "30", "2", "4", "51", "1", "7", "8"];
+    for id in ids {
+        args.extend(["--utterance-id", id]);
+    }
+    let texts = ids.map(|id| format!("private-batch-{id}\n请继续。 \"yes\" \\"));
+    let out = run_with_stdin(&args, &serde_json::to_vec(&texts).unwrap());
+    assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(out.stderr.is_empty());
+    assert!(!String::from_utf8_lossy(&out.stdout).contains("private-batch-"));
+    let records = rows(&out);
+    assert_eq!(records.len(), 9);
+    for (i, record) in records[..8].iter().enumerate() {
+        assert_eq!(record["event"], "voice_request");
+        assert_eq!(record["utterance_id"], ids[i].parse::<u64>().unwrap());
+        assert_eq!(record["request_index"], i);
+        assert_eq!(record["request_text_sha256"], digest(texts[i].as_bytes()));
+        assert_eq!(record["round_status"], "committed");
+    }
+    assert_eq!(records[8]["event"], "summary");
+    assert_eq!(records[8]["final_committed"], 8);
+    assert_eq!(records[8]["host_model_requests"], 8);
+}
+
+#[test]
+fn stdin_json_keeps_raw_stdin_literal_and_the_normal_duplicate_rule() {
+    let cfg = temp("literal.json", include_bytes!("../examples/voice-query.json"));
+    let input = br#"["one","two"]"#;
+    let raw = run_with_stdin(
+        &["voice-query", "--config", cfg.0.to_str().unwrap(), "--transcript-file", "-", "--utterance-id", "1"],
+        input,
+    );
+    assert_eq!(raw.status.code(), Some(0));
+    assert_eq!(rows(&raw)[0]["request_text_sha256"], digest(input));
+    let parsed = run_with_stdin(
+        &["voice-query", "--config", cfg.0.to_str().unwrap(), "--stdin-json",
+          "--utterance-id", "7", "--utterance-id", "7", "--stdin-timeout-ms", "5000"],
+        input,
+    );
+    assert_eq!(parsed.status.code(), Some(0));
+    let records = rows(&parsed);
+    assert_eq!(records[0]["request_text_sha256"], digest(b"one"));
+    assert_eq!(records[1]["event"], "duplicate");
+    assert_eq!(records[2]["host_model_requests"], 1);
+}
+
+#[test]
+fn stdin_json_validates_the_whole_batch_without_echo_or_partial_delivery() {
+    let cfg = temp("invalid-batch.json", include_bytes!("../examples/voice-query.json"));
+    let args = ["voice-query", "--config", cfg.0.to_str().unwrap(), "--stdin-json",
+                "--utterance-id", "1", "--utterance-id", "2", "--final"];
+    let bad = "invalid_transcript_batch";
+    let mut large = br#"["private-batch","last"]"#.to_vec();
+    large.resize(MAX_UTTERANCE_BYTES_HARD + 1, b' ');
+    for (input, kind) in [
+        ("[]".as_bytes(), bad),
+        (br#"["private-batch"]"#, bad),
+        (br#"["private-batch","two","three"]"#, bad),
+        (br#"["private-batch",false]"#, bad),
+        (br#"["private-batch",{"free":1}]"#, bad),
+        (br#"["private-batch","two"] []"#, bad),
+        (br#"["private-batch","unfinished"#, bad),
+        (br#"["private-batch","   "]"#, "empty_transcript"),
+        (&large[..], "transcript_too_large"),
+    ] {
+        let out = run_with_stdin(&args, input);
+        assert_eq!(out.status.code(), Some(4));
+        assert!(!String::from_utf8_lossy(&out.stdout).contains("private-batch"));
+        assert!(!String::from_utf8_lossy(&out.stderr).contains("private-batch"));
+        let records = rows(&out);
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0]["kind"], kind);
+        assert_eq!(records[0]["queries_planned"], 2);
+        assert_eq!(records[0]["queries_processed"], 0);
+        assert_eq!(records[0]["requests_emitted"], 0);
+    }
+}
+
+#[test]
+fn stdin_json_has_exclusive_framing_and_waits_for_eof_even_after_a_complete_array() {
+    let cfg = temp("framing.json", include_bytes!("../examples/voice-query.json"));
+    let mut args = vec!["voice-query", "--config", cfg.0.to_str().unwrap(), "--stdin-json"];
+    let mut too_many = vec![];
+    for _ in 0..9 {
+        too_many.extend(["--utterance-id", "1"]);
+    }
+    for extra in [
+        vec![], too_many, vec!["--utterance-id", "1", "--stdin-json"],
+        vec!["--utterance-id", "1", "--transcript", "raw"],
+        vec!["--utterance-id", "1", "--transcript-file", "-"],
+        vec!["--utterance-id", "1", "--transcript-file", "unused.txt"],
+    ] {
+        let mut invalid = args.clone();
+        invalid.extend(extra);
+        let out = run(&invalid);
+        assert_eq!(out.status.code(), Some(2));
+        assert!(out.stdout.is_empty());
+    }
+    args.extend(["--utterance-id", "1", "--stdin-timeout-ms", "100"]);
+    let (out, _) = run_with_open_stdin(&args, br#"["private-batch"]"#, Duration::from_secs(10));
+    assert_eq!(out.status.code(), Some(4));
+    let records = rows(&out);
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0]["kind"], "transcript_stdin_timeout");
+    assert_eq!(records[0]["requests_emitted"], 0);
+    assert!(!String::from_utf8_lossy(&out.stderr).contains("private-batch"));
+}
+
+#[test]
 fn bundled_voice_config_commits_the_full_offline_batch() {
     let source = include_bytes!("../examples/voice-query.json");
     let cfg = temp("example.json", source);
