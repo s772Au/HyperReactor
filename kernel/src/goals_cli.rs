@@ -2,7 +2,7 @@
 //! Explicit local SQLite path + explicit host-supplied operator identity only.
 //! No Host/config/model/network/effects/bindings/iterations/auto/evaluator.
 use hyperreactor_kernel::host::goals::{
-    ledger::{GoalLedgerInspection, inspect_goal_ledger_read_only, read_goal_states_read_only},
+    ledger::{inspect_goal_ledger_read_only, read_goal_states_read_only},
     GoalCommandEnvelope, GoalLedger, GoalStateRecord, GOAL_COMMAND,
 };
 use serde_json::{json, Value};
