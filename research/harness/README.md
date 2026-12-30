@@ -26,3 +26,15 @@ Each proposal runs twice, once sequentially and once with overlapping workers. B
 The scripted parent commits the two masks. The proposed answer stays with the reviewer. One worker scans slots in order and the other intersects the masks. The example checks their completion receipts, the parent's revision and both answers. Only a matching proposal produces a second parent request, carrying the reviewed selection. A rejection omits `first` from the report. A mismatch between schedules fails the run.
 
 This offline example does not call a provider or update a calendar. Without `--claim` it runs the original six scenarios, including cancellation, parent changes and conflicting evidence.
+
+## When a worker publishes before it returns
+
+A worker can put a correct candidate in memory and still fail to finish. Run the two additional cases with the following command.
+
+```sh
+cargo test --offline --locked --no-default-features --features sqlite --manifest-path kernel/Cargo.toml --example review_attempts after_publishing
+```
+
+Both workers agree on the same answer. In one case the second worker returns an error. In the other it waits until the first worker finishes, then loses its grant. The reviewer checks the program and round receipts, discards the failed or cancelled candidate, and checks the surviving report even though its peer is missing. Neither case sends a selection to the parent.
+
+The example also checks receipt order. The sequential run finishes the first program before starting the second. In the overlapping run both start before either finishes. The checks measure worker lifetimes. They make no claim about simultaneous CPU execution.
