@@ -20,6 +20,34 @@ The report contains only integer times in nanoseconds and status values. The fir
 
 The first turn's `final_lag_ns` is 215,000,000. The second turn starts with both workers idle and ends 95 ms after its last capture.
 
+## Compare a recognizer that keeps only the latest waiting capture
+
+If each recognition job can start from the complete audio so far, compare
+the default queue with a single replaceable waiting slot.
+
+```sh
+python3 "$d/replay.py" --latest-speech < "$d/example.json"
+```
+
+The fixture above has no recognition backlog, so both reports match. To
+create a backlog, set the first frame's `speech_us` to 400000 in a local
+copy. That job runs from 320 ms to 720 ms. Both remaining captures have
+arrived by then. The default queue processes both and reports a final lag
+of 295 ms. With `--latest-speech`, the final replaces the waiting partial
+and the lag drops to 190 ms.
+
+A capture that arrives exactly when a waiting job could start also wins.
+Replaced frames have status `coalesced` with null `heard_ns` and
+`ready_ns`. A `skipped` frame completed recognition but missed its chance
+to start scoring. Neither worker cancels work in progress. The final
+always runs, including a closing marker at the same sample as a partial.
+
+Use the default schedule for a streaming decoder that needs every chunk
+to update its state. This comparison assumes fixed per-capture costs and
+independent recognition requests. It changes only the offline replay.
+The final texts stay the same. With `--revision-pair`, the selected
+partial must have been delivered under the requested schedule.
+
 ## Pass only final transcripts to the offline Host
 
 Use this option only for transcripts you intend to submit. It writes the actual text to stdout. The operator owns the ID mapping. Supply one distinct ID per turn in order.
@@ -67,4 +95,4 @@ Each turn has `setup_us` and 1 to 256 `frames`. Setup begins at time zero and ca
 
 Sample counts increase except for the closing marker above. All durations, including setup, are nonnegative integers bounded by 120 seconds each. Supply service times excluding queue waits. Keep durations fixed when comparing schedules, and remeasure if skipping a step changes later computation, such as cache reuse.
 
-The recognizer processes every frame serially from its `capture_ns`. Each `heard_ns` includes any wait for the previous recognition. Advice can start when both the transcript and the worker are available. If the next capture has already arrived, the worker skips the score and reports a null `ready_ns`. Otherwise the worker finishes even if the score becomes stale. The final lag includes both queues. Inter-turn backlog, wire time, Host dispatch and actual playback are outside this calculation.
+By default the recognizer processes every frame serially from its `capture_ns`. Each `heard_ns` includes any wait for the previous recognition. Advice can start when both the transcript and the worker are available. If the next capture has already arrived, the worker skips the score and reports a null `ready_ns`. Otherwise the worker finishes even if the score becomes stale. The final lag includes both queues. Inter-turn backlog, wire time, Host dispatch and actual playback are outside this calculation.
