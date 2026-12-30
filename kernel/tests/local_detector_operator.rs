@@ -927,7 +927,13 @@ fn assert_detector_result_payload(payload: &Value, record: &DetectedRecord, emit
 
 /// detector.failed must be the bounded structured failure only: exact 8 keys,
 /// a printable 240-char message, no raw frame, path, weight or worker identity.
-fn assert_safe_failed_payload(payload: &Value, code: &str, generation: u64, expires_at_ms: u64) {
+fn assert_safe_failed_payload(
+    payload: &Value,
+    code: &str,
+    generation: u64,
+    expires_at_ms: u64,
+    request_id: &str,
+) {
     let keys: BTreeSet<&str> = payload
         .as_object()
         .expect("payload object")
@@ -968,6 +974,15 @@ fn assert_safe_failed_payload(payload: &Value, code: &str, generation: u64, expi
         "diagnostic message has no control chars: {message:?}"
     );
     let flat = payload.to_string().to_ascii_lowercase();
+    let expected_request_id = format!("detector-{generation}");
+    assert_eq!(
+        request_id, expected_request_id,
+        "the test passes the Program's actual worker request_id"
+    );
+    assert!(
+        !flat.contains(&request_id.to_ascii_lowercase()),
+        "detector.failed must not leak the worker request_id value {request_id:?}: {flat}"
+    );
     for forbidden in [
         "pixels",
         "base64",
@@ -1021,7 +1036,7 @@ fn detector_failed_payload_bounds_and_strips_diagnostic_text() {
     let mut message = String::from("local detector failed\n\r\tdiagnostic: ");
     message.push_str(&"x".repeat(400));
     let payload = failed_payload("worker_internal", &message, 42, 1_234);
-    assert_safe_failed_payload(&payload, "worker_internal", 42, 1_234);
+    assert_safe_failed_payload(&payload, "worker_internal", 42, 1_234, "detector-42");
     let text = payload["message"].as_str().unwrap();
     assert_eq!(
         text.chars().count(),
@@ -1304,8 +1319,35 @@ fn detector_result_from_a_superseded_scene_generation_is_refused() {
         trace.lock().unwrap().worker_ready.is_some(),
         "the worker completed its ready handshake before the scene moved"
     );
+    let frame_seq_before_move = {
+        let trace = trace.lock().unwrap();
+        assert_eq!(
+            trace.frames.len(),
+            1,
+            "one authorized frame read before the move"
+        );
+        trace.frames[0].sequence
+    };
     let old_generation = world.host.scene().generation;
     let old_epoch = world.host.scene().epoch;
+    let changes_before_move = world.changes();
+    assert_eq!(
+        changes_before_move.len(),
+        1,
+        "one change decision before the move"
+    );
+    assert_eq!(
+        changes_before_move[0]["frame_seq"].as_u64(),
+        Some(frame_seq_before_move)
+    );
+    assert_eq!(changes_before_move[0]["epoch"].as_u64(), Some(old_epoch));
+    let old_round = world
+        .host
+        .rounds()
+        .iter()
+        .find(|round| round.source == source)
+        .map(|round| round.id.get())
+        .expect("the detector round that read the pre-move frame is active");
     // While the detector is in flight, the device reports a new scene identity.
     world.device.push(DeviceMessage::Event(adapter::Event {
         kind: adapter::EventKind::Scene,
@@ -1315,6 +1357,11 @@ fn detector_result_from_a_superseded_scene_generation_is_refused() {
     }));
     world.wait_at_now(|w| w.host.scene().generation > old_generation);
     assert_eq!(world.host.scene().epoch, old_epoch + 1);
+    let scene_generation_after_move = world.host.scene().generation;
+    assert!(
+        scene_generation_after_move > old_generation,
+        "the scene generation moved while the detector was in flight: {old_generation} -> {scene_generation_after_move}"
+    );
     world.wait_at_now(|_| stage.load(Ordering::SeqCst) == 3);
     world.wait_at_now(|w| w.host.rounds().is_empty() && !w.host.programs_busy());
 
@@ -1324,6 +1371,20 @@ fn detector_result_from_a_superseded_scene_generation_is_refused() {
         1,
         "the old-generation result was computed but cannot commit"
     );
+    assert_eq!(trace.frames.len(), 1, "no fresh-generation frame was read");
+    assert_eq!(
+        trace.frames[0].sequence, frame_seq_before_move,
+        "the result came from the frame read before the scene moved"
+    );
+    assert_eq!(
+        trace.detected[0].generation, frame_seq_before_move,
+        "the refused attempt echoes the old frame generation, not the moved scene generation"
+    );
+    assert_eq!(
+        trace.detected[0].payload["generation"], frame_seq_before_move,
+        "the old-generation payload was the one refused at commit"
+    );
+    assert_eq!(world.host.scene().generation, scene_generation_after_move);
     assert_eq!(trace.signals, vec![("detector.result".to_owned(), 0)]);
     assert!(trace.signal_errors.is_empty());
     assert!(
@@ -1350,6 +1411,11 @@ fn detector_result_from_a_superseded_scene_generation_is_refused() {
         0
     );
     let refused = refused_events(&world, source);
+    assert_eq!(
+        refused.len(),
+        1,
+        "this source has exactly one refusal in total (not just one stale entry after filtering): {refused:?}"
+    );
     let stale: Vec<_> = refused
         .iter()
         .filter(|event| event.data["reason"] == json!("stale_frame_evidence"))
@@ -1357,7 +1423,13 @@ fn detector_result_from_a_superseded_scene_generation_is_refused() {
     assert_eq!(
         stale.len(),
         1,
-        "the old scene generation is refused at commit: {refused:?}"
+        "the only refusal for the old scene generation is stale_frame_evidence: {refused:?}"
+    );
+    assert_eq!(stale[0].trigger, Some(source));
+    assert_eq!(
+        stale[0].round,
+        Some(old_round),
+        "the refusal belongs to the round that read the pre-move frame (old scene generation)"
     );
     assert_eq!(stale[0].data["op"], "signal");
     assert!(stale[0].data["seq"].is_u64());
@@ -1554,7 +1626,13 @@ fn local_detector_ttl_expiry_discards_objects_and_emits_only_a_safe_failed_signa
         .1
         .clone()
         .expect("failed listener received a payload");
-    assert_safe_failed_payload(&payload, "expired", frame_seq, trace.issued_ms[0] + ttl_ms);
+    assert_safe_failed_payload(
+        &payload,
+        "expired",
+        frame_seq,
+        trace.issued_ms[0] + ttl_ms,
+        &format!("detector-{frame_seq}"),
+    );
     assert_eq!(payload["message"], "expired_on_delivery");
     assert_eq!(
         world
@@ -1646,6 +1724,7 @@ fn local_detector_worker_reported_expiry_emits_failed_without_result() {
         "expired",
         emitted_seq,
         trace.issued_ms[0] + DEFAULT_TTL_MS,
+        &format!("detector-{emitted_seq}"),
     );
     assert_eq!(payload["message"], "expired_after_inference");
     assert_eq!(
@@ -1739,7 +1818,13 @@ fn local_detector_refusal_emits_only_a_safe_failed_signal_without_cloud_or_retry
         .clone()
         .expect("failed listener received a payload");
     let expires = trace.issued_ms[0] + DEFAULT_TTL_MS;
-    assert_safe_failed_payload(&payload, "cuda_oom", emitted_seq, expires);
+    assert_safe_failed_payload(
+        &payload,
+        "cuda_oom",
+        emitted_seq,
+        expires,
+        &format!("detector-{emitted_seq}"),
+    );
     let expected_message: String = error
         .message()
         .chars()
@@ -1848,7 +1933,13 @@ fn local_detector_startup_refusal_emits_only_a_safe_failed_signal() {
         .clone()
         .expect("failed listener received a payload");
     let expires = trace.issued_ms[0] + DEFAULT_TTL_MS;
-    assert_safe_failed_payload(&payload, "cuda_unavailable", emitted_seq, expires);
+    assert_safe_failed_payload(
+        &payload,
+        "cuda_unavailable",
+        emitted_seq,
+        expires,
+        &format!("detector-{emitted_seq}"),
+    );
     let expected_message: String = error
         .message()
         .chars()
