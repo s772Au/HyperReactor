@@ -154,7 +154,7 @@ fn is_safe_number_bool_field(key: &str) -> bool {
             | "root_round"
             | "parent_round"
             | "invocation"
-            | "step"
+            | "step_ticket"
             | "effect_id"
             | "wait_us"
             | "waited_ms"
@@ -283,6 +283,16 @@ fn project(event: &ObsEvent) -> AuditRecord {
                 }
                 continue;
             }
+            if key == "step" {
+                if value.is_boolean() || value.is_u64() || value.is_i64() {
+                    safe.insert(key.clone(), value.clone());
+                } else if let Some(text) = value.as_str()
+                    && is_safe_token(text, 96)
+                {
+                    safe.insert(key.clone(), Value::String(text.to_owned()));
+                }
+                continue;
+            }
             if is_safe_number_bool_field(key) {
                 if value.is_boolean() || value.is_u64() || value.is_i64() {
                     safe.insert(key.clone(), value.clone());
@@ -383,6 +393,13 @@ pub(crate) fn validate_redacted_record(record: &AuditRecord) -> Result<(), Strin
                 let text = value.as_str().ok_or_else(|| bad("must be a sanitized path string"))?;
                 if path_component_str(text) != text {
                     return Err(bad("is not path_component-normalized (raw/out-of-charset or oversize path forbidden)"));
+                }
+            }
+            "step" => {
+                let valid_scalar = value.is_boolean() || value.is_i64() || value.is_u64();
+                let valid_token = value.as_str().is_some_and(|text| is_safe_token(text, 96));
+                if !valid_scalar && !valid_token {
+                    return Err(bad("must be a safe ASCII token, boolean or integer (raw/oversize/out-of-charset text, float, null or container forbidden)"));
                 }
             }
             _ if is_safe_number_bool_field(key) => {
@@ -772,6 +789,51 @@ mod tests {
             !text.contains(canary) && !text.contains("secret-step"),
             "{text}"
         );
+    }
+
+    #[test]
+    fn macro_step_keeps_safe_token_and_ticket_while_preserving_legacy_scalar() {
+        let valid = project(&event(
+            crate::obs::EventKind::EffectQueued,
+            json!({
+                "effect_id": 1,
+                "op": "click",
+                "origin": "macro_step",
+                "root_round": 3,
+                "parent_round": 4,
+                "invocation": 7,
+                "step": "click_ok",
+                "step_ticket": 42,
+                "stream": [2, 5],
+            }),
+        ));
+        assert_eq!(valid.data["step"], "click_ok");
+        assert_eq!(valid.data["step_ticket"], 42);
+        assert!(validate_redacted_record(&valid).is_ok());
+
+        let unsafe_step = project(&event(
+            crate::obs::EventKind::EffectQueued,
+            json!({
+                "effect_id": 2,
+                "op": "click",
+                "invocation": 7,
+                "step": "raw page text with spaces",
+                "step_ticket": 43,
+            }),
+        ));
+        assert!(unsafe_step.data.get("step").is_none());
+        assert_eq!(unsafe_step.data["step_ticket"], 43);
+        assert!(validate_redacted_record(&unsafe_step).is_ok());
+
+        let mut forged = valid.clone();
+        forged.data["step"] = json!("raw page text with spaces");
+        assert!(validate_redacted_record(&forged).is_err());
+        forged.data["step"] = json!(1.5);
+        assert!(validate_redacted_record(&forged).is_err());
+
+        let mut legacy = valid;
+        legacy.data["step"] = json!(3);
+        assert!(validate_redacted_record(&legacy).is_ok());
     }
 
     #[test]
