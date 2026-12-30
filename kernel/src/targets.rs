@@ -190,6 +190,15 @@ pub enum Resolution {
     Released,
 }
 
+impl Resolution {
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Resolution::Consumed => "consumed",
+            Resolution::Released => "released",
+        }
+    }
+}
+
 /// What a receipt or a quarantine resolution did.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Disposition {
@@ -213,6 +222,17 @@ pub enum QuarantineReason {
     NoDeviceReport,
     /// The device reported success and the host never decided.
     Unconfirmed,
+}
+
+impl QuarantineReason {
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            QuarantineReason::Uncertain => "uncertain",
+            QuarantineReason::SuccessWithoutDeviceSuccess => "success_without_device_success",
+            QuarantineReason::NoDeviceReport => "no_device_report",
+            QuarantineReason::Unconfirmed => "unconfirmed",
+        }
+    }
 }
 
 /// One quarantined member of a task key.
