@@ -437,11 +437,11 @@ def main():
     data['git'] = {
         'commit': resolved_rev or git(repo_git, 'rev-parse', 'HEAD'),
         'branch': 'detached' if resolved_rev else git(repo_git, 'rev-parse', '--abbrev-ref', 'HEAD'),
-        'origin_main': git(repo_git, 'rev-parse', 'origin/main'),
+        'origin_main': None if resolved_rev else git(repo_git, 'rev-parse', 'origin/main'),
         'ahead_behind_origin_main': None if resolved_rev else git(repo_git, 'rev-list', '--left-right', '--count', 'origin/main...HEAD'),
         'commit_date': git(repo_git, 'log', '-1', '--format=%cI', resolved_rev or 'HEAD'),
         'commit_subject': git(repo_git, 'log', '-1', '--format=%s', resolved_rev or 'HEAD'),
-        'origin_main_date': git(repo_git, 'log', '-1', '--format=%cI', 'origin/main'),
+        'origin_main_date': None if resolved_rev else git(repo_git, 'log', '-1', '--format=%cI', 'origin/main'),
     }
 
     # ---- manifests ----
@@ -773,7 +773,7 @@ def main():
                     fm = re.search(r'\bfn\s+([A-Za-z_][A-Za-z0-9_]*)', tlines[k])
                     if fm:
                         fn_name = fm.group(1); break
-                ignored.append({'path': t['path'], 'line': idx + 1, 'fn': fn_name, 'attr': im.group(0)})
+                ignored.append({'path': t['path'], 'line': idx + 1, 'fn': fn_name, 'attr': (ignore_re.search(tlines[idx]) or im).group(0)})
     ignored_src = []
     for rel, raw in src_files.items():
         tlines = raw.splitlines()
@@ -786,7 +786,7 @@ def main():
                     fm = re.search(r'\bfn\s+([A-Za-z_][A-Za-z0-9_]*)', tlines[k])
                     if fm:
                         fn_name = fm.group(1); break
-                ignored_src.append({'path': 'kernel/src/' + rel, 'line': idx + 1, 'fn': fn_name, 'attr': im.group(0)})
+                ignored_src.append({'path': 'kernel/src/' + rel, 'line': idx + 1, 'fn': fn_name, 'attr': (ignore_re.search(tlines[idx]) or im).group(0)})
     def cfg_summary_for(texts):
         agg = {'attr_count': 0, 'features': Counter(), 'categories': Counter()}
         for txt in texts:
