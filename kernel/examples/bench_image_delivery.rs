@@ -48,26 +48,109 @@ impl HttpBackend for Recorder {
     fn open(&self, req: &HttpRequest) -> Result<Box<dyn Read + 'static>, HttpFailure> {
         // Fixed fixture: the small "ping" request has no images, and even
         // one prepared image is much larger. No JSON parse on timed runs.
-        if req.body.len() < 100_000 && !self.expected.is_empty() {
+        let neighbor = req.body.len() < 100_000 && !self.expected.is_empty();
+        if neighbor {
             assert_eq!(self.t.light.swap(self.probe.now_us(), Relaxed), 0);
         } else {
             assert_eq!(self.t.open.swap(self.probe.now_us(), Relaxed), 0);
             self.t.bytes.store(req.body.len() as u64, Relaxed);
-            if self.verify {
-                let v: serde_json::Value = serde_json::from_str(&req.body).unwrap();
-                let content = v["input"].as_array().unwrap().last().unwrap()["content"]
-                    .as_array()
-                    .unwrap();
-                let urls = content.iter().filter_map(|p| p["image_url"].as_str());
-                assert!(urls.eq(self.expected.iter().map(|url| url.as_str())));
-                self.t.verified.fetch_add(1, Relaxed);
-            }
+        }
+        if self.verify {
+            let expected = if neighbor {
+                &[][..]
+            } else {
+                self.expected.as_slice()
+            };
+            verify_images(&req.body, expected);
+            self.t.verified.fetch_add(1, Relaxed);
         }
         let done=b"event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"usage\":{\"input_tokens\":12,\"output_tokens\":0}}}\n\n";
         Ok(Box::new(std::io::Cursor::new(done)))
     }
     fn interrupt(&self) {}
 }
+
+fn verify_images(body: &str, expected: &[String]) {
+    let request: serde_json::Value = serde_json::from_str(body).unwrap();
+    let input = request["input"].as_array().unwrap();
+    let current = input.last().unwrap()["content"].as_array().unwrap();
+    if expected.is_empty() {
+        // A text-only Trigger must have no images, including in earlier turns.
+        for item in input {
+            if let Some(parts) = item["content"].as_array() {
+                assert!(
+                    !parts
+                        .iter()
+                        .any(|p| p["type"] == "input_image" || p.get("image_url").is_some()),
+                    "unexpected image in text request"
+                );
+            }
+        }
+    } else {
+        let urls = current.iter().filter_map(|part| {
+            if part["type"] == "input_image" {
+                Some(part["image_url"].as_str().expect("image URL"))
+            } else {
+                assert!(part.get("image_url").is_none(), "untyped image URL");
+                None
+            }
+        });
+        assert!(
+            urls.eq(expected.iter().map(String::as_str)),
+            "image URLs differ from prepared order"
+        );
+    }
+}
+
+#[cfg(test)]
+fn record_neighbor(body: &str, verify: bool) -> u64 {
+    let mut recorder = Recorder {
+        probe: Probe::new(true),
+        t: Arc::new(Times::default()),
+        expected: Arc::new(vec!["main image".into()]),
+        verify,
+    };
+    let request = HttpRequest {
+        url: "record-only".into(),
+        authorization: String::new(),
+        accept: None,
+        body: body.into(),
+    };
+    recorder.open(&request).unwrap();
+    recorder.t.verified.load(Relaxed)
+}
+
+#[test]
+fn verification_counts_the_text_neighbor_and_timing_skips_parsing() {
+    let text = r#"{"input":[{"content":[{"type":"input_text","text":"ping"}]}]}"#;
+    assert_eq!(record_neighbor(text, true), 1);
+    assert_eq!(record_neighbor("unparsed", false), 0);
+}
+
+#[test]
+#[should_panic(expected = "unexpected image in text request")]
+fn verification_rejects_images_in_a_small_neighbor_request() {
+    record_neighbor(
+        r#"{"input":[
+            {"content":[{"type":"input_image","image_url":"unexpected"}]},
+            {"content":[{"type":"input_text","text":"ping"}]}
+        ]}"#,
+        true,
+    );
+}
+
+#[test]
+#[should_panic(expected = "image URLs differ from prepared order")]
+fn verification_rejects_reordered_main_images() {
+    verify_images(
+        r#"{"input":[{"content":[
+            {"type":"input_image","image_url":"second"},
+            {"type":"input_image","image_url":"first"}
+        ]}]}"#,
+        &["first".into(), "second".into()],
+    );
+}
+
 fn settle(h: &mut Host, p: &Probe, done: impl Fn(&Host) -> bool) {
     let deadline = Instant::now() + Duration::from_secs(15);
     let stop = h.stop_handle();
@@ -204,7 +287,7 @@ fn run(n: usize, images: usize, options: &Options) {
             "bad clock or missing dispatch: {start} {stream} {open} {end} {bytes},{light_us}"
         );
         if verify {
-            assert_eq!(t.verified.load(Relaxed), i as u64 + 1);
+            assert_eq!(t.verified.swap(0, Relaxed), 1 + u64::from(paired));
         }
         println!(
             "{images},{i},{},{},{},{bytes},{light_us}",

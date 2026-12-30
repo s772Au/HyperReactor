@@ -140,9 +140,14 @@ cargo run --release --locked --manifest-path kernel/Cargo.toml --example bench_i
 ```
 
 The first run checks the order and exact URLs of 0, 1 and 8 prepared JPEGs
-through the router. Drop `--router` to use HTTP directly. Run verification
-separately because parsing the body adds work. The second run records only
-the eight-image case. Each iteration settles before the next one starts.
+through the router. With `--verify --paired`, each 1- or 8-image iteration
+also checks that the neighboring text request contains no images, including
+in its history. The zero-image baseline sends one request per iteration.
+Keep the default features for this check. Without `browser-host`, frames
+of the same size use identical placeholder URLs, so their order cannot be
+verified. Drop `--router` to use HTTP directly. Run verification separately
+because parsing the bodies adds work. The second run records only the
+eight-image case. Each iteration settles before the next one starts.
 
 All times are microseconds from the first Trigger delivery. `deliver_us`
 ends when the host returns to its caller. `open_us` ends when the complete
