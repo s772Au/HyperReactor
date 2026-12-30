@@ -43,10 +43,14 @@ impl TriggerRef {
     /// Short human label: `T1` for the first generation of slot 0 and `T1.2`
     /// for its second generation.
     pub fn label(&self) -> String {
+        // `slot` is a serialized u64 and can arrive from a journal/JSONL
+        // record; saturate so a forged maximal slot cannot overflow a debug
+        // build while formatting the label.
+        let slot = self.slot.saturating_add(1);
         if self.generation <= 1 {
-            format!("T{}", self.slot + 1)
+            format!("T{slot}")
         } else {
-            format!("T{}.{}", self.slot + 1, self.generation)
+            format!("T{slot}.{}", self.generation)
         }
     }
 }
@@ -311,5 +315,18 @@ mod trigger_wire {
 
     pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Handle>, D::Error> {
         Ok(Option::<TriggerRef>::deserialize(deserializer)?.map(TriggerRef::to_handle))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::TriggerRef;
+
+    #[test]
+    fn label_saturates_instead_of_overflowing_on_a_forged_maximal_slot() {
+        let ordinary = TriggerRef { kernel: 0, slot: 0, generation: 1 };
+        assert_eq!(ordinary.label(), "T1");
+        let forged = TriggerRef { kernel: 0, slot: u64::MAX, generation: 2 };
+        assert_eq!(forged.label(), "T18446744073709551615.2");
     }
 }

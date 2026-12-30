@@ -574,7 +574,12 @@ impl EffectRequest {
                 .map(|destination| redact_url_with(destination, classes).into_owned()),
             epoch: self.epoch,
             revision: self.revision,
-            scene_url: self.scene_url.clone(),
+            // The planned scene URL can carry userinfo, query credentials or
+            // path tokens like the scene URL it came from; clean it too.
+            scene_url: self
+                .scene_url
+                .as_deref()
+                .map(|url| redact_url_with(url, classes).into_owned()),
             target: self.target.as_ref().map(|t| t.redacted_with(classes)),
             drop_target: self.drop_target.as_ref().map(|t| t.redacted_with(classes)),
             hit: self.hit,

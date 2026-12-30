@@ -631,6 +631,7 @@ fn who_can_receipt(
     {
         let mut bounded = bounded_items("who_can", "grants", items, true, &audit);
         bounded["data"]["node"] = json!(node);
+        bounded["data"]["verb"] = json!(verb.map(TraceVerb::name));
         bounded["data"]["scope"] = json!(if include_all { "all" } else { "self" });
         bounded
     } else {
