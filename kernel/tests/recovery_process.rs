@@ -537,3 +537,5 @@ mod combined_conflict_commit_two_late_uncertain_applied;
 mod combined_conflict_commit_two_late_uncertain_rejected;
 #[path = "recovery_process/combined_conflict_commit_three_late.rs"]
 mod combined_conflict_commit_three_late;
+#[path = "recovery_process/combined_conflict_commit_three_clicks.rs"]
+mod combined_conflict_commit_three_clicks;
