@@ -82,3 +82,78 @@ test("macro-step effect events merge as derived without counting as unattributed
   assert.equal(sum.rounds[0].effects, 1);
   assert.match(panel.renderEffects(sum), /派生/);
 });
+
+async function pollingPanel() {
+  const nodes = {};
+  const requests = [];
+  let tick;
+  runInNewContext(script, {
+    document: { getElementById: id => nodes[id] ??= { dataset: {}, value: "" } },
+    setInterval(fn) { tick = fn; },
+    fetch(url) {
+      const response = Promise.withResolvers();
+      requests.push({ url, ...response });
+      return response.promise;
+    },
+  });
+  function takePoll(done, since = 0) {
+    const [summary, batch] = requests.splice(0, 2);
+    assert.equal(summary.url, "/summary");
+    assert.equal(batch.url, `/events?since=${since}`);
+    return {
+      reply(history, dropped = 0) {
+        const host = panel.summary(panel.project(history), dropped);
+        const events = history.filter(event => event.seq > since);
+        summary.resolve({ ok: true, json: () => host });
+        batch.resolve({ ok: true, json: () => ({ since, latest: host.seq, dropped, events }) });
+        return done;
+      },
+      fail() {
+        summary.resolve({ ok: false });
+        batch.resolve({ ok: false });
+        return done;
+      },
+    };
+  }
+  // Finish the poll issued by boot() before triggering the timer and button.
+  takePoll().reply([]);
+  await new Promise(resolve => setImmediate(resolve));
+  return { nodes, timer: since => takePoll(tick(), since), manual: () => takePoll(nodes.refresh.onclick()) };
+}
+
+const click = { kind: "effect.applied", seq: 1, at_us: 10, round: 1, data: { effect_id: 1, op: "click" } };
+const end = { kind: "round.finished", seq: 2, at_us: 20, round: 1, data: {} };
+
+for (const order of ["oldest first", "newest first"]) {
+  test(`overlapping panel polls count each event once (${order})`, async () => {
+    const { nodes, timer, manual } = await pollingPanel();
+    const older = timer();
+    const newer = manual();
+    if (order === "newest first") {
+      await newer.reply([click, end]);
+      await older.reply([click]);
+    } else {
+      await older.reply([click]);
+      await newer.reply([click, end]);
+    }
+    assert.match(nodes.sub.textContent, /序号 2 .* 2 个事件/);
+    assert.match(nodes.metrics.innerHTML, /1 次成功提交/);
+    assert.deepEqual(nodes.events.innerHTML.match(/effect\.applied|round\.finished/g), ["effect.applied", "round.finished"]);
+    const next = { kind: "round.started", seq: 3, at_us: 30, round: 2, data: {} };
+    await timer(2).reply([click, end, next]);
+    assert.match(nodes.sub.textContent, /序号 3 .* 3 个事件/);
+  });
+}
+
+test("a superseded poll cannot roll back the host summary or connection status", async () => {
+  const { nodes, timer, manual } = await pollingPanel();
+  const slow = timer();
+  const failed = timer();
+  await manual().reply([end], 1);
+  await slow.reply([click]);
+  await failed.fail();
+  assert.match(nodes.sub.textContent, /序号 2 .*使用宿主汇总/);
+  assert.equal(nodes.state.dataset.kind, "ok");
+  await timer(2).fail();
+  assert.equal(nodes.state.dataset.kind, "bad");
+});
