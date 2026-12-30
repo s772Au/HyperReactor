@@ -1,0 +1,29 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Moving track marker</title>
+<style>
+  body { margin: 0; background: white; }
+  /* Integer CSS steps keep the icon crisp. Only the compositor moves it. */
+  @keyframes travel { to { transform: translateX(128px); } }
+  button {
+    position: absolute;
+    left: 24px;
+    top: 56px;
+    width: 40px;
+    height: 40px;
+    padding: 0;
+    border: 0;
+    background: white;
+    animation: travel 2.56s steps(32, end) 1.5s infinite alternate;
+  }
+  button::before {
+    content: "";
+    position: absolute;
+    left: 16px;
+    top: 16px;
+    width: 9px;
+    height: 9px;
+    background: black;
+  }
+</style>
+<button aria-label="Go"></button>
