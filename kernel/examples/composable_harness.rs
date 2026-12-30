@@ -219,6 +219,9 @@ fn mount_reaction(
             indicator(),
         ),
     ];
+    if policy == GroupSubscriptions::Shared {
+        host.check_group_dispatch_order(&plans)?;
+    }
     let handles = host.register_planned_group(&plans, policy, now)?;
     Ok((handles[0], handles[1]))
 }
@@ -573,20 +576,25 @@ fn unload_both_reactions_while_drafting() {
     run(Mode::UnloadLayer, None);
 }
 
-#[test]
-fn overlapping_members_fail_before_registration_but_shared_groups_still_multicast() {
+#[cfg(test)]
+fn multicast_host(now: u64) -> (Host, Arc<hyperreactor_kernel::transport::testing::ScriptedTransport>) {
     use hyperreactor_kernel::transport::testing::{ScriptedTransport, Step};
 
     let mut cfg = HostConfig::default();
     cfg.tools.enabled = false;
-    let now = 1_000_000;
     let script = Arc::new(ScriptedTransport::repeating(vec![Step::Event(
         TransportEvent::Completed { usage: None },
     )]));
     let mut deps = HostDeps::new(Arc::new(RecordingDevice::default()));
     deps.clock = Arc::new(hyperreactor_kernel::host::ManualClock::new(now));
     deps.model = Some(script.clone());
-    let mut host = Host::new(cfg, deps);
+    (Host::new(cfg, deps), script)
+}
+
+#[test]
+fn overlapping_members_fail_before_registration_but_shared_groups_still_multicast() {
+    let now = 1_000_000;
+    let (mut host, script) = multicast_host(now);
     let rights = Rights::FIRE | Rights::INFERENCE;
     for names in [["note", "*"], ["*", "note"], ["note", "note"]] {
         let entries = [
@@ -597,6 +605,11 @@ fn overlapping_members_fail_before_registration_but_shared_groups_still_multicas
             host.register_planned_group(&entries, GroupSubscriptions::RejectOverlap, now),
             Err(MountError::GroupSubscriber { index: 1, earlier: 0 })
         );
+        // A later entry with equal priority would jump ahead by slot.
+        assert_eq!(
+            host.check_group_dispatch_order(&entries),
+            Err(MountError::GroupSubscriber { index: 1, earlier: 0 })
+        );
         assert!(host.live_handles().is_empty());
     }
     let entries = [
@@ -605,13 +618,52 @@ fn overlapping_members_fail_before_registration_but_shared_groups_still_multicas
     ];
     let members = host.register_planned_group(&entries, GroupSubscriptions::Shared, now).unwrap();
     assert_eq!(members.iter().map(Handle::slot).collect::<Vec<_>>(), [3, 1]);
-    for h in members {
+    for &h in &members {
         assert_eq!(host.kernel().state(h).unwrap().generation(), 1);
         assert!(host.kernel().has_named_subscription(h, SourceKind::External, "note"));
     }
     assert!(host.rounds().is_empty());
     assert_eq!(host.deliver(Event::ExternalChannel { channel: "note".into() }, now), 2);
     assert_eq!(script.requests().len(), 2);
+    assert_eq!(fired(&host), [members[1], members[0]]);
+    host.shutdown();
+}
+
+#[cfg(test)]
+fn fired(host: &Host) -> Vec<Handle> {
+    host.bus()
+        .snapshot(0)
+        .into_iter()
+        .filter(|e| e.kind == EventKind::TriggerFired)
+        .filter_map(|e| e.trigger)
+        .collect()
+}
+
+#[test]
+fn a_shared_observer_can_follow_an_existing_listener_without_taking_its_place() {
+    let now = 1_000_000;
+    let (mut host, _) = multicast_host(now);
+    let listener = |slot, name: &str, priority| {
+        let mut config = model(name, None);
+        config.schedule.priority = priority;
+        plan(slot, Ring::Reactor, Rights::FIRE | Rights::INFERENCE, Arc::new(config))
+    };
+    let shared = GroupSubscriptions::Shared;
+    let owner = host.install_static_group(&[listener(3, "note", 2)], shared, now).unwrap()[0];
+    let seq = host.bus().stats().latest_seq;
+    for observer in [listener(4, "*", 3), listener(1, "note", 2)] {
+        assert_eq!(
+            host.check_group_dispatch_order(&[observer]),
+            Err(MountError::LiveSubscriber { index: 0, owner })
+        );
+    }
+    let layer = [listener(4, "note", 2), listener(1, "*", 1)];
+    host.check_group_dispatch_order(&layer).unwrap();
+    assert_eq!(host.bus().stats().latest_seq, seq);
+    assert_eq!(host.live_handles(), [owner]);
+    let observers = host.install_static_group(&layer, shared, now).unwrap();
+    assert_eq!(host.deliver(Event::ExternalChannel { channel: "note".into() }, now), 3);
+    assert_eq!(fired(&host), [owner, observers[0], observers[1]]);
     host.shutdown();
 }
 
@@ -770,6 +822,8 @@ fn preflight_checks_already_accepted_edits_before_the_draft_drains() {
         // Changing source kind parks the edit behind the current stream.
         let mut draft = model("draft", None);
         let mut next = model("peer", None);
+        draft.schedule.priority = 3;
+        next.schedule.priority = 1;
         let event = if kind == Signal {
             next.source = indicator().source.clone();
             next.source.signal.as_mut().unwrap().name = name.into();
@@ -801,7 +855,20 @@ fn preflight_checks_already_accepted_edits_before_the_draft_drains() {
             host.kernel().state(peer).unwrap().status(),
             Status::Draining
         );
+        // The new subscriber falls behind the current draft but ahead
+        // of the pending peer. Only a matching pending name can block it.
+        let mut observer = if kind == Signal {
+            (*indicator()).clone()
+        } else {
+            model(REPLY_READY, None)
+        };
+        observer.schedule.priority = 2;
+        let layer = [plan(2, Ring::Reactor, rights, Arc::new(observer))];
         if conflict {
+            assert_eq!(
+                host.check_group_dispatch_order(&layer),
+                Err(MountError::LiveSubscriber { index: 0, owner: peer })
+            );
             let before = host.bus().stats().latest_seq;
             assert_eq!(
                 mount_unique(&mut host, clock.now_us()),
@@ -814,6 +881,7 @@ fn preflight_checks_already_accepted_edits_before_the_draft_drains() {
                 .replace_config(peer, original.clone(), v2.next().unwrap(), clock.now_us())
                 .unwrap();
         }
+        host.check_group_dispatch_order(&layer).unwrap();
         let (relay, listener) = mount_unique(&mut host, clock.now_us()).unwrap();
         for handle in [relay, listener] {
             assert_eq!(host.kernel().state(handle).unwrap().generation(), 1);
