@@ -13,8 +13,6 @@ use hyperreactor_kernel::{
     harness::{AnchorEvent, AnchorRefusal, AnchorTrim, Error, Harness, schema},
     history::{Archive, Op, Principal, Scope, Verb},
     inference::Protocol,
-    programs,
-    entries::{Access, Entry},
     prompt::CachePoint,
     timing::Window,
     triggers::Event,
@@ -29,7 +27,11 @@ use std::{
 #[path = "test_helpers/harness_fixtures.rs"]
 mod harness_fixtures;
 
+#[path = "test_helpers/program_fixtures.rs"]
+mod program_fixtures;
+
 use harness_fixtures::{instance, kernel, turn_of};
+use program_fixtures::install_program;
 
 const VERBS: &[&str] = &[
     "read", "write", "new", "copy", "reincarnate", "pause", "resume", "stop", "delete",
@@ -90,30 +92,6 @@ fn child_patch_anchored(text: &str, anchor: &str) -> String {
 /// The trailing user message a round injects.
 fn suffix(text: &str) -> Value {
     json!({"role": "user", "content": [{"type": "input_text", "text": text}]})
-}
-/// A program with one concurrent entry, `predict`.
-fn install_program(k: &mut Kernel, id: u64) {
-    assert!(k.install_program(
-        id,
-        programs::Limits {
-            concurrency: 4.try_into().unwrap(),
-            pending_per_trigger: 8.try_into().unwrap(),
-            default: programs::Policy::Ordered,
-            rights: Rights::ALL,
-        }
-    ));
-    assert!(
-        k.export(
-            id,
-            "predict",
-            Entry {
-                access: Access::Concurrent(2.try_into().unwrap()),
-                default: programs::Policy::Ordered,
-                rights: Rights::ALL,
-            },
-        )
-        .is_some()
-    );
 }
 /// The request a round sends: every item of its prefix, then the suffix.
 fn request(h: &Harness, t: &Turn, now: u64) -> Vec<Value> {
