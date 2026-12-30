@@ -76,17 +76,6 @@ fn open_combined_program(dir: &Path, device: Arc<RecordingDevice>, streams: Arc<
     (host, t1, t2)
 }
 
-fn fresh_transport() -> Arc<ScriptedTransport> {
-    Arc::new(ScriptedTransport::new(vec![vec![
-        Step::Event(TransportEvent::FunctionArgsDone {
-            call_id: "fresh-click".into(),
-            name: "click".into(),
-            arguments: r#"{"x":31,"y":41}"#.into(),
-        }),
-        Step::Event(TransportEvent::Completed { usage: None }),
-    ]]))
-}
-
 #[test]
 fn program_applied_worker() {
     let Ok(dir) = std::env::var("HR_COMBINED_PROGRAM_APPLIED_DIR") else { return; };
@@ -163,14 +152,6 @@ fn assert_raw_receipts(raw: &serde_json::Value) -> (serde_json::Value, serde_jso
     (raw_winner, raw_program)
 }
 
-fn assert_receipt_attribution(rec: &hyperreactor_kernel::checkpoint::DeviceRecord, raw: &serde_json::Value) {
-    assert_eq!(json!(rec.id), raw["id"], "action_id unchanged by recovery");
-    assert_eq!(rec.ticket, raw["ticket"].as_u64());
-    assert_eq!(json!(rec.trigger), raw["trigger"], "trigger attribution preserved");
-    assert_eq!(rec.effect_id, 1);
-    assert_eq!(rec.invocation, None);
-}
-
 #[test]
 fn combined_winner_committed_and_late_program_click_applied_unfinished_hardkill_recovers_both_applied_without_replay() {
     let dir = temp_dir("program-applied");
@@ -178,7 +159,7 @@ fn combined_winner_committed_and_late_program_click_applied_unfinished_hardkill_
     let raw: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(dir.join("state.json")).expect("read durable state")).unwrap();
     let (raw_winner, raw_program) = assert_raw_receipts(&raw);
 
-    let transport = fresh_transport();
+    let transport = fresh_transport(FreshTransport::ClickOnly);
     let device = Arc::new(RecordingDevice::default());
     let mut host = open_point(&dir, "combined-program-applied", click_registry(), Some(transport.clone()), device.clone());
     let t1 = host.harness().resolve("T1").expect("stable restored winner Trigger label");
@@ -209,8 +190,8 @@ fn combined_winner_committed_and_late_program_click_applied_unfinished_hardkill_
     let program_rec = records.iter().find(|r| r.round == Some(2)).expect("Program record round2").clone();
     assert_eq!(winner_rec.outcome, DeviceOutcome::Applied);
     assert_eq!(program_rec.outcome, DeviceOutcome::Applied, "late Program Applied receipt stays Applied on reopen");
-    assert_receipt_attribution(&winner_rec, &raw_winner);
-    assert_receipt_attribution(&program_rec, &raw_program);
+    assert_receipt_attribution(&winner_rec, &raw_winner, EffectIdCheck::FixedOne, InvocationCheck::MustBeNone, RoundCheck::Unchecked);
+    assert_receipt_attribution(&program_rec, &raw_program, EffectIdCheck::FixedOne, InvocationCheck::MustBeNone, RoundCheck::Unchecked);
     assert_eq!(winner_rec.trigger, hc_t1);
     assert_eq!(program_rec.trigger, hc_t2);
     let old_session = winner_rec.id.session;

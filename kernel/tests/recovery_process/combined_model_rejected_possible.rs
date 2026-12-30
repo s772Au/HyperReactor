@@ -98,17 +98,6 @@ fn model_rejected_possible_worker() {
     panic!("model dispatch did not exit inside send");
 }
 
-fn fresh_transport() -> Arc<ScriptedTransport> {
-    Arc::new(ScriptedTransport::new(vec![vec![
-        Step::Event(TransportEvent::FunctionArgsDone {
-            call_id: "fresh-click".into(),
-            name: "click".into(),
-            arguments: r#"{"x":31,"y":41}"#.into(),
-        }),
-        Step::Event(TransportEvent::Completed { usage: None }),
-    ]]))
-}
-
 fn assert_raw_receipts(raw: &serde_json::Value) -> (serde_json::Value, serde_json::Value, serde_json::Value) {
     let raw_records = raw["payload"]["pending"]["device_records"].as_array().expect("durable device_records").clone();
     assert_eq!(raw_records.len(), 3, "three durable records before recovery: {raw_records:?}");
@@ -151,15 +140,6 @@ fn assert_raw_receipts(raw: &serde_json::Value) -> (serde_json::Value, serde_jso
     (raw_winner, raw_late_1, raw_late_2)
 }
 
-fn assert_receipt_attribution(rec: &hyperreactor_kernel::checkpoint::DeviceRecord, raw: &serde_json::Value) {
-    assert_eq!(json!(rec.id), raw["id"], "action_id unchanged by recovery");
-    assert_eq!(rec.ticket, raw["ticket"].as_u64());
-    assert_eq!(json!(rec.trigger), raw["trigger"], "trigger attribution preserved");
-    assert_eq!(json!(rec.effect_id), raw["effect_id"], "effect id preserved");
-    assert_eq!(json!(rec.invocation), raw["invocation"], "invocation stays None");
-    assert_eq!(json!(rec.round), raw["round"], "round preserved");
-}
-
 #[test]
 fn combined_winner_applied_and_late_model_rejected_possible_hardkill_recovers_rejected_possible_without_replay() {
     let dir = temp_dir("model-rejected-possible");
@@ -167,7 +147,7 @@ fn combined_winner_applied_and_late_model_rejected_possible_hardkill_recovers_re
     let raw: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(dir.join("state.json")).expect("read durable state")).unwrap();
     let (raw_winner, raw_late_1, raw_late_2) = assert_raw_receipts(&raw);
 
-    let transport = fresh_transport();
+    let transport = fresh_transport(FreshTransport::ClickOnly);
     let device = Arc::new(RecordingDevice::default());
     let mut host = open_point(&dir, "combined-model-rejected-possible", registry(), Some(transport.clone()), device.clone());
     let t1 = host.harness().resolve("T1").expect("stable restored Trigger label");
@@ -202,9 +182,9 @@ fn combined_winner_applied_and_late_model_rejected_possible_hardkill_recovers_re
     assert_eq!(late_1.outcome, DeviceOutcome::Rejected, "first late Rejected receipt stays Rejected on reopen");
     assert_eq!(late_2.outcome, DeviceOutcome::Possible, "second late pre-dispatch record stays Possible after reopen");
     assert_eq!(late_2.ticket, None, "Possible record never received a ticket");
-    assert_receipt_attribution(&winner_rec, &raw_winner);
-    assert_receipt_attribution(&late_1, &raw_late_1);
-    assert_receipt_attribution(&late_2, &raw_late_2);
+    assert_receipt_attribution(&winner_rec, &raw_winner, EffectIdCheck::Raw, InvocationCheck::RawStaysNone, RoundCheck::Raw);
+    assert_receipt_attribution(&late_1, &raw_late_1, EffectIdCheck::Raw, InvocationCheck::RawStaysNone, RoundCheck::Raw);
+    assert_receipt_attribution(&late_2, &raw_late_2, EffectIdCheck::Raw, InvocationCheck::RawStaysNone, RoundCheck::Raw);
     assert_eq!(winner_rec.trigger, hc_t1);
     assert_eq!(late_1.trigger, hc_t1);
     assert_eq!(late_2.trigger, hc_t1);

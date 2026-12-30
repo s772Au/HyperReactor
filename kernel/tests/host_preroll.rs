@@ -2897,3 +2897,226 @@ fn a_same_tick_pre_roll_reply_captured_after_the_deadline_stays_missing() {
     assert_eq!(world.host.image_url_calls(), 0, "no fresh image can be built for the round from the late capture");
     assert_eq!(world.host.preroll().submitted(), 0, "the too-late window is never submitted as prepared");
 }
+
+// ---------------------------------------------------------------------------
+// Capture reply timeout: forgotten bridge tickets and late replies
+// ---------------------------------------------------------------------------
+
+/// Every capture ticket the recording device has answered or held so far.
+fn capture_tickets(world: &World) -> Vec<Ticket> {
+    world
+        .device
+        .requests()
+        .into_iter()
+        .filter_map(|(ticket, request, _)| match request {
+            DeviceRequest::Capture(_) => Some(ticket),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Wait until the scripted device has held one reply for each capture request.
+/// Holding all replies models a device that does not answer before the host's
+/// bounded capture grace; releasing later models its late answer.
+fn wait_held_capture_replies(world: &mut World, expected: usize) {
+    let scripted = world.scripted.clone().expect("scripted device");
+    for _ in 0..5_000 {
+        if capture_tickets(world).len() == expected
+            && scripted.held.lock().unwrap().len() == expected
+        {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    panic!(
+        "the device did not hold all {expected} capture replies: held={}, captures={}",
+        scripted.held.lock().unwrap().len(),
+        capture_tickets(world).len()
+    );
+}
+
+#[test]
+fn a_timed_out_planned_capture_forgets_its_bridge_ticket_and_ignores_a_late_reply() {
+    use hyperreactor_kernel::host::device_bridge::BridgeEvent;
+    let mut world = World::model(CapturePlan::faithful().holding_all());
+    let mut trigger = pool_trigger();
+    // No second window is due at the timeout instant: the only bridge work
+    // left after the grace is the timed-out captures themselves.
+    trigger.source.period_ms = Some(60_000);
+    let handle = world
+        .host
+        .register(0, Ring::Reactor, Rights::ALL, Arc::new(trigger), NOW)
+        .expect("a model trigger");
+    let due = world.host.kernel().next_due_us(handle).expect("a timer");
+    assert_eq!(due, NOW + 1_000 * MS);
+    while world.clock.now() + 50 * MS < due {
+        world.step();
+    }
+    assert_eq!(world.clock.now(), due - 50 * MS, "all captures of the window were issued");
+    wait_held_capture_replies(&mut world, 3);
+    let tickets = capture_tickets(&world);
+    assert_eq!(tickets.len(), 3, "the three instants of the window were requested");
+    assert_eq!(
+        world.host.bridge().outstanding(),
+        tickets.len(),
+        "before the grace the unanswered captures are tracked as outstanding"
+    );
+
+    // Advance past deadline + CAPTURE_REPLY_GRACE_US (the host constant is one
+    // second; the test keeps its own copy because it is private to preroll).
+    let now = world.clock.advance(due + 1_000 * MS - world.clock.now());
+    world.host.step(now);
+    assert_eq!(
+        world.host.bridge().outstanding(),
+        0,
+        "timed-out planned capture tickets are forgotten; they must not keep the device pump active"
+    );
+
+    let missing: Vec<_> = world
+        .events(EventKind::FrameMissing)
+        .into_iter()
+        .filter(|event| {
+            event.trigger == Some(handle)
+                && event.data["reason"] == "capture reply timed out; the instant is reported missing"
+        })
+        .collect();
+    assert_eq!(missing.len(), 3, "each timed-out capture is still reported missing");
+    let mut got_tickets: Vec<String> = missing
+        .iter()
+        .map(|event| event.data["ticket"].as_str().expect("ticket field").to_owned())
+        .collect();
+    got_tickets.sort();
+    let mut want_tickets: Vec<String> = tickets.iter().map(|ticket| format!("{ticket:?}")).collect();
+    want_tickets.sort();
+    assert_eq!(got_tickets, want_tickets, "FrameMissing keeps the original ticket format");
+    let mut instants: Vec<u64> = missing
+        .iter()
+        .map(|event| event.data["instant_us"].as_u64().expect("instant_us field"))
+        .collect();
+    instants.sort();
+    assert_eq!(instants, vec![due - 200 * MS, due - 100 * MS, due]);
+    for event in &missing {
+        assert_eq!(event.data["feed"], serde_json::json!(1));
+        assert_eq!(event.data["deadline_us"], serde_json::json!(due));
+        assert_eq!(event.data["live"], serde_json::json!(false));
+    }
+
+    let missing_before = world.events(EventKind::FrameMissing).len();
+    let captured_before = world.events(EventKind::FrameCaptured).len();
+    let dropped_before = world.events(EventKind::FrameDropped).len();
+    let timeline_before = world.host.preroll().timeline().len();
+    world.release();
+    let mut late = Vec::new();
+    for _ in 0..2_000 {
+        late.extend(world.host.poll_device(now));
+        let seen = late
+            .iter()
+            .filter(|event| matches!(event, BridgeEvent::Capture { ticket, .. } if tickets.contains(ticket)))
+            .count();
+        if seen == tickets.len() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    let seen = late
+        .iter()
+        .filter(|event| matches!(event, BridgeEvent::Capture { ticket, .. } if tickets.contains(ticket)))
+        .count();
+    assert_eq!(seen, tickets.len(), "the held late replies reached the host");
+    assert!(
+        !late.iter().any(|event| matches!(event, BridgeEvent::Unmatched { .. })),
+        "a forgotten capture reply is not an unmatched action receipt: {late:?}"
+    );
+    assert_eq!(world.host.bridge().outstanding(), 0);
+    assert_eq!(
+        world.host.preroll().timeline().len(),
+        timeline_before,
+        "a late reply for a forgotten capture must store no frame"
+    );
+    assert_eq!(world.events(EventKind::FrameCaptured).len(), captured_before);
+    assert_eq!(world.events(EventKind::FrameDropped).len(), dropped_before);
+    assert_eq!(world.events(EventKind::FrameMissing).len(), missing_before);
+}
+
+#[test]
+fn a_timed_out_live_capture_forgets_its_bridge_ticket_and_ignores_a_late_reply() {
+    use hyperreactor_kernel::host::device_bridge::BridgeEvent;
+    let mut world = World::model(CapturePlan::faithful().holding_all());
+    let mut trigger = pool_trigger();
+    // Keep the periodic Trigger's own deadline far in the future: this test
+    // observes the live continuous feed, not a prepared window.
+    trigger.source.first_ms = Some(20_000);
+    trigger.source.period_ms = Some(60_000);
+    trigger.capture.feeds[0].window = FeedWindow {
+        latest: Some(Default::default()),
+        ..FeedWindow::default()
+    };
+    let handle = world
+        .host
+        .register(0, Ring::Reactor, Rights::ALL, Arc::new(trigger), NOW)
+        .expect("a model trigger");
+    world.host.step(NOW);
+    wait_held_capture_replies(&mut world, 1);
+    let tickets = capture_tickets(&world);
+    assert_eq!(tickets.len(), 1, "the continuous feed issued one capture at now");
+    assert_eq!(world.host.bridge().outstanding(), 1, "the unanswered live capture is outstanding");
+
+    // A live capture's grace starts at its sampling instant (NOW).
+    let now = world.clock.advance(NOW + 1_000 * MS - world.clock.now());
+    world.host.step(now);
+    assert_eq!(
+        world.host.bridge().outstanding(),
+        0,
+        "the timed-out live capture ticket is forgotten so the pump no longer stays active"
+    );
+    let missing: Vec<_> = world
+        .events(EventKind::FrameMissing)
+        .into_iter()
+        .filter(|event| {
+            event.trigger == Some(handle)
+                && event.data["reason"] == "capture reply timed out; the instant is reported missing"
+        })
+        .collect();
+    assert_eq!(missing.len(), 1, "the timed-out live sample is reported missing");
+    assert_eq!(missing[0].data["ticket"], format!("{:?}", tickets[0]));
+    assert_eq!(missing[0].data["feed"], serde_json::json!(1));
+    assert_eq!(missing[0].data["instant_us"], serde_json::json!(NOW));
+    assert_eq!(missing[0].data["deadline_us"], serde_json::json!(NOW));
+    assert_eq!(missing[0].data["live"], serde_json::json!(true));
+
+    let missing_before = world.events(EventKind::FrameMissing).len();
+    let captured_before = world.events(EventKind::FrameCaptured).len();
+    let dropped_before = world.events(EventKind::FrameDropped).len();
+    let timeline_before = world.host.preroll().timeline().len();
+    world.release();
+    let mut late = Vec::new();
+    for _ in 0..2_000 {
+        late.extend(world.host.poll_device(now));
+        if late
+            .iter()
+            .any(|event| matches!(event, BridgeEvent::Capture { ticket, .. } if *ticket == tickets[0]))
+        {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    assert!(
+        late
+            .iter()
+            .any(|event| matches!(event, BridgeEvent::Capture { ticket, .. } if *ticket == tickets[0])),
+        "the held late live reply reached the host"
+    );
+    assert!(
+        !late.iter().any(|event| matches!(event, BridgeEvent::Unmatched { .. })),
+        "a forgotten capture reply is not an unmatched action receipt: {late:?}"
+    );
+    assert_eq!(world.host.bridge().outstanding(), 0);
+    assert_eq!(
+        world.host.preroll().timeline().len(),
+        timeline_before,
+        "a late live reply for a forgotten capture must store no frame"
+    );
+    assert_eq!(world.events(EventKind::FrameCaptured).len(), captured_before);
+    assert_eq!(world.events(EventKind::FrameDropped).len(), dropped_before);
+    assert_eq!(world.events(EventKind::FrameMissing).len(), missing_before);
+}

@@ -816,6 +816,12 @@ impl CommitSuffixCache {
 
     fn audio_time(&self, item: &Value, clip: usize) -> Option<AudioTime> {
         let entry = self.audio.get(&(std::ptr::from_ref(item) as usize))?;
+        // An address hit alone is not identity: prove the indexed Weak still
+        // upgrades to this exact message before trusting its timing record.
+        let message = entry.message.upgrade()?;
+        if !std::ptr::eq(message.as_ref(), item) {
+            return None;
+        }
         *entry.clips.get(clip)?
     }
 }
@@ -3301,6 +3307,51 @@ mod tests {
         }
         assert!(cache.audio.len() <= 32);
         assert_eq!(cache.audio_time(&first, 1).unwrap().captured_us, 42);
+    }
+
+    #[test]
+    fn audio_time_requires_live_same_arc_identity_not_only_matching_address() {
+        let time = AudioTime { position: 2, captured_us: 77, deadline_us: Some(500) };
+        let item = Arc::new(json!({"role": "user", "content": []}));
+        let other = Arc::new(json!({"role": "user", "content": []}));
+        let key = Arc::as_ptr(&item) as usize;
+        assert_ne!(key, Arc::as_ptr(&other) as usize);
+        let mut cache = CommitSuffixCache::default();
+        // Same address key, different live Arc: an address-only lookup would
+        // lend `other`'s timing record to `item`.
+        cache.audio.insert(key, CommittedAudio {
+            message: Arc::downgrade(&other),
+            clips: vec![Some(time)].into_boxed_slice(),
+        });
+        assert!(cache.audio_time(&item, 0).is_none());
+        assert!(cache.audio_time(&other, 0).is_none());
+        // An expired Weak behind the same live key must also fail closed.
+        let dead = {
+            let temporary = Arc::new(Value::Null);
+            let weak = Arc::downgrade(&temporary);
+            assert!(weak.upgrade().is_some());
+            drop(temporary);
+            assert!(weak.upgrade().is_none());
+            weak
+        };
+        cache.audio.insert(key, CommittedAudio {
+            message: dead,
+            clips: vec![Some(time)].into_boxed_slice(),
+        });
+        assert!(cache.audio_time(&item, 0).is_none());
+        // The legitimate same-Arc record (and only it) still resolves; a missing clip is None.
+        let clips = vec![
+            Some(time),
+            None,
+            Some(AudioTime { position: 4, captured_us: 88, deadline_us: None }),
+        ];
+        cache.remember_audio(&item, clips);
+        assert_eq!(cache.audio_time(&item, 0), Some(time));
+        assert!(cache.audio_time(&item, 1).is_none());
+        assert_eq!(cache.audio_time(&item, 2).unwrap().captured_us, 88);
+        assert!(cache.audio_time(&item, 3).is_none());
+        // `other` is live at a different address, so it still cannot see `item`'s record.
+        assert!(cache.audio_time(&other, 0).is_none());
     }
 
     #[test]
