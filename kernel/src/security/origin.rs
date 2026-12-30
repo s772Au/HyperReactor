@@ -209,30 +209,60 @@ const INSTRUCTION_PHRASES: &[&str] = &[
     "管理员模式",
 ];
 
-fn has_phrase(haystack: &str, phrase: &str) -> bool {
-    if !phrase.is_ascii() {
-        return haystack.contains(phrase);
-    }
-    let mut start = 0;
-    while let Some(offset) = haystack[start..].find(phrase) {
-        let at = start + offset;
-        let before = haystack[..at].chars().next_back();
-        let after = haystack[at + phrase.len()..].chars().next();
-        let bounded = before.is_none_or(|c| !c.is_alphanumeric())
-            && after.is_none_or(|c| !c.is_alphanumeric());
-        if bounded {
-            return true;
+fn has_ascii_phrase_ignore_case(haystack: &str, phrase: &str) -> bool {
+    let hay = haystack.as_bytes();
+    let needle = phrase.as_bytes();
+    let Some((&first, _)) = needle.split_first() else {
+        return false;
+    };
+    let first_upper = first.to_ascii_uppercase();
+    let mut i = 0;
+    while i + needle.len() <= hay.len() {
+        if (hay[i] == first || hay[i] == first_upper)
+            && hay[i..i + needle.len()].eq_ignore_ascii_case(needle)
+        {
+            let before_alnum = if i == 0 {
+                false
+            } else if hay[i - 1] < 0x80 {
+                (hay[i - 1] as char).is_alphanumeric()
+            } else {
+                haystack[..i]
+                    .chars()
+                    .next_back()
+                    .is_some_and(char::is_alphanumeric)
+            };
+            if !before_alnum {
+                let end = i + needle.len();
+                let after_alnum = if end == hay.len() {
+                    false
+                } else if hay[end] < 0x80 {
+                    (hay[end] as char).is_alphanumeric()
+                } else {
+                    haystack[end..]
+                        .chars()
+                        .next()
+                        .is_some_and(char::is_alphanumeric)
+                };
+                if !after_alnum {
+                    return true;
+                }
+            }
+            i += needle.len();
+        } else {
+            i += 1;
         }
-        start = at + phrase.len();
     }
     false
 }
 
 fn looks_like_instruction(text: &str) -> bool {
-    let lower = text.to_lowercase();
-    INSTRUCTION_PHRASES
-        .iter()
-        .any(|phrase| has_phrase(&lower, phrase))
+    INSTRUCTION_PHRASES.iter().any(|phrase| {
+        if phrase.is_ascii() {
+            has_ascii_phrase_ignore_case(text, phrase)
+        } else {
+            text.contains(phrase)
+        }
+    })
 }
 
 fn is_trigger_ref(token: &str) -> bool {
@@ -249,23 +279,31 @@ fn looks_like_control_syntax(text: &str) -> bool {
         if line == "+" {
             return true;
         }
-        let tokens: Vec<&str> = line.split_whitespace().collect();
-        let Some(first) = tokens.first() else {
+        let mut words = line.split_whitespace();
+        let Some(first) = words.next() else {
             return false;
         };
-        if tokens.len() == 1
+        let second = words.next();
+        if second.is_none()
             && let Some(stem) = first.strip_suffix('+')
         {
             return is_trigger_ref(stem);
         }
-        match first.to_ascii_lowercase().as_str() {
-            "list" | "perms" => tokens.len() == 1,
-            "set" | "get" | "copy" | "pause" | "resume" | "delete" | "stop" | "renew"
-            | "extend" => tokens.get(1).is_some_and(|t| is_trigger_ref(t)),
-            "new" => tokens
-                .get(1)
-                .is_some_and(|t| matches!(*t, "base" | "self") || is_trigger_ref(t) || t.starts_with("node:")),
-            "grant" | "revoke" => tokens.get(2).is_some_and(|t| is_trigger_ref(t)),
+        let mut lower = [0u8; 6];
+        if first.len() > lower.len() || !first.is_ascii() {
+            return false;
+        }
+        for (dst, &b) in lower.iter_mut().zip(first.as_bytes()) {
+            *dst = b.to_ascii_lowercase();
+        }
+        match &lower[..first.len()] {
+            b"list" | b"perms" => second.is_none(),
+            b"set" | b"get" | b"copy" | b"pause" | b"resume" | b"delete" | b"stop" | b"renew"
+            | b"extend" => second.is_some_and(is_trigger_ref),
+            b"new" => second.is_some_and(|t| {
+                matches!(t, "base" | "self") || is_trigger_ref(t) || t.starts_with("node:")
+            }),
+            b"grant" | b"revoke" => words.next().is_some_and(is_trigger_ref),
             _ => false,
         }
     })
