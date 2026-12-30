@@ -51,6 +51,10 @@ required-features = ["sqlite"]
 name = "browser"
 required-features = ["browser-host"]
 
+[[example]]
+name = "av_decision"
+required-features = ["browser-host"]
+
 # Keep worktree build directories small: dependencies carry no debug info and
 # the kernel keeps line tables only, which is enough for backtraces.
 [profile.dev]

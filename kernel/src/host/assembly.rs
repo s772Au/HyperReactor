@@ -34,7 +34,7 @@ use crate::{
 };
 use crate::media::frame::Annotation;
 use serde_json::{Value, json};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 /// One image a feed prepared for a round.
@@ -436,6 +436,8 @@ pub enum AssemblyError {
     NoRecipe,
     /// A feed has no prepared block.
     MissingInput { feed: Option<u32> },
+    /// The final suffix falls short of a required feed's minimum.
+    MediaShortfall { block: usize, feed: u32, required: u32, available: u32 },
     /// The round's only observation source has no frame at all.
     NoObservation { feed: Option<u32> },
     /// An audio block; no encoder is wired.
@@ -522,7 +524,7 @@ pub struct CommitSuffix {
 #[derive(Debug, Clone)]
 enum CommitEntry {
     Text { text: String },
-    Audio { url: String },
+    Audio { url: String, time: Option<AudioTime> },
     PreparedImage { source: Arc<PreparedBlock>, image_index: usize, detail: Option<Detail>, note: Option<String>, pinned: bool },
     LiteralImage { url: String, note: Option<String> },
 }
@@ -534,7 +536,7 @@ impl CommitSuffix {
             match part {
                 SuffixPart::Text { text, .. } => entries.push(CommitEntry::Text { text: text.clone() }),
                 SuffixPart::Notice { .. } => {}
-                SuffixPart::Audio { url } => entries.push(CommitEntry::Audio { url: url.clone() }),
+                SuffixPart::Audio { url, time } => entries.push(CommitEntry::Audio { url: url.clone(), time: *time }),
                 SuffixPart::Image { url, annotations, origin, pinned, .. } => {
                     let note = annotation_text(annotations);
                     match origin {
@@ -559,7 +561,7 @@ impl CommitSuffix {
         for entry in &self.entries {
             match entry {
                 CommitEntry::Text { text } => content.push(json!({"type":"input_text","text":text})),
-                CommitEntry::Audio { url } => content.push(prompt::audio_part(url.clone())),
+                CommitEntry::Audio { url, .. } => content.push(prompt::audio_part(url.clone())),
                 CommitEntry::PreparedImage { source, image_index, detail, note, pinned } => {
                     let PreparedSample::Images(images) = &source.sample else {
                         return None;
@@ -601,7 +603,17 @@ impl CommitSuffix {
                 matches!(entry, CommitEntry::PreparedImage { .. } | CommitEntry::Text { .. })
             });
         if !cacheable {
-            return self.materialize().map(Arc::new);
+            let value = Arc::new(self.materialize()?);
+            // Audio messages are never shared by content. Bind the time of the
+            // surviving clips to this immutable message, without altering JSON.
+            let clips: Vec<_> = self.entries.iter().filter_map(|entry| match entry {
+                CommitEntry::Audio { time, .. } => Some(*time),
+                _ => None,
+            }).collect();
+            if !clips.is_empty() {
+                cache.remember_audio(&value, clips);
+            }
+            return Some(value);
         }
         let key: Vec<MatchedEntry> = self
             .entries
@@ -761,13 +773,42 @@ impl BudgetEstimateCache {
 /// source keys.
 /// If a PreparedBlock is replaced/dropped, its Weak fails validation and the
 /// cached Value is never reused for a different block; bounded eviction makes
-/// the extra retained memory at most MAX_ENTRIES messages per Host.
+/// the extra retained media at most MAX_ENTRIES messages per Host. The
+/// separate audio index holds only weak references and small timing records.
 #[derive(Debug, Default)]
 pub(crate) struct CommitSuffixCache {
     entries: Vec<CachedSuffix>,
+    // A weak identity keeps the allocation address unique without retaining
+    // any media. Two identical WAVs can belong to unrelated clocks or turns.
+    audio: HashMap<usize, CommittedAudio>,
+    sweep_audio_at: usize,
 }
+
+#[derive(Debug)]
+struct CommittedAudio {
+    message: Weak<Value>,
+    clips: Box<[Option<AudioTime>]>,
+}
+
 impl CommitSuffixCache {
     const MAX_ENTRIES: usize = 2;
+
+    fn remember_audio(&mut self, item: &Arc<Value>, clips: Vec<Option<AudioTime>>) {
+        // Amortize cleanup across inserts, including long live conversations.
+        if self.audio.len() >= self.sweep_audio_at.max(32) {
+            self.audio.retain(|_, entry| entry.message.strong_count() > 0);
+            self.sweep_audio_at = self.audio.len().saturating_mul(2);
+        }
+        self.audio.insert(Arc::as_ptr(item) as usize, CommittedAudio {
+            message: Arc::downgrade(item),
+            clips: clips.into_boxed_slice(),
+        });
+    }
+
+    fn audio_time(&self, item: &Value, clip: usize) -> Option<AudioTime> {
+        let entry = self.audio.get(&(std::ptr::from_ref(item) as usize))?;
+        *entry.clips.get(clip)?
+    }
 }
 #[derive(Debug)]
 struct CachedSuffix {
@@ -1532,6 +1573,7 @@ fn assemble_with<R>(
         // program output) go through exactly the same path as a complete
         // request.
         let mut resolved_origins: HashMap<usize, ImageOrigin> = HashMap::new();
+        let mut audio_times = VecDeque::new();
         let built = {
             let kernel = host.kernel();
             let config_ref = config.as_deref();
@@ -1645,7 +1687,7 @@ fn assemble_with<R>(
                     Kind::Audio => {
                         let block = prepared.get(feed.id);
                         let clips = block.and_then(|block| match &block.sample {
-                            PreparedSample::Audio(clips) if !clips.is_empty() => Some(clips.clone()),
+                            PreparedSample::Audio(clips) if !clips.is_empty() => Some(clips),
                             _ => None,
                         });
                         match (clips, block) {
@@ -1671,7 +1713,15 @@ fn assemble_with<R>(
                                     )))
                                 } else {
                                     observation = true;
-                                    Some(Sample::Audio(clips))
+                                    // The prompt builder emits one part per clip in feed order.
+                                    // Pair before trimming, even when two clips have identical bytes.
+                                    let time = AudioTime {
+                                        position: config_feed_id(feed.id) as usize,
+                                        captured_us: prepared_us,
+                                        deadline_us: max_age.map(|age| prepared_us.saturating_add(age)),
+                                    };
+                                    audio_times.extend(std::iter::repeat_n(time, clips.len()));
+                                    Some(Sample::Audio(clips.clone()))
                                 }
                             }
                             _ => {
@@ -1772,10 +1822,10 @@ fn assemble_with<R>(
             .iter()
             .rposition(|item| item["role"] == "user" && item["content"].is_array());
         let mut parts = suffix_index
-            .map(|index| suffix_parts(&mut input[index], &prepared, &mut resolved_origins))
+            .map(|index| suffix_parts(&mut input[index], &prepared, &mut resolved_origins, &mut audio_times))
             .unwrap_or_default();
         // Fail closed if a future prompt builder drops or clones a token.
-        if !resolved_origins.is_empty() {
+        if !resolved_origins.is_empty() || !audio_times.is_empty() {
             return Err(AssemblyError::WrongKind);
         }
         if view_active {
@@ -1906,6 +1956,9 @@ fn assemble_with<R>(
             .latency
             .key(&model, &provider, effort, protocol, image_load);
         if final_key.image_tier == key.image_tier || attempts >= 8 {
+            if let Some(config) = config.as_deref() {
+                require_media(config, &parts)?;
+            }
             // A retry rebuilds this suffix. Materialize only the final one.
             // Lazy history snapshot: capture only small text/metadata and cheap
             // Arc prepared-block origins. Materialization at commit clones own
@@ -1926,13 +1979,14 @@ fn assemble_with<R>(
                 host,
                 config.as_deref(),
                 round,
-                &prepared,
                 turn,
                 source,
                 now,
                 &parts,
                 &stale_signal_feeds,
-            );
+                capabilities.supports(InputModality::Audio),
+                &route,
+            )?;
             // Opt-in shadow validation: build the same final request through
             // request_cache and compare it with the authoritative request the
             // host still sends. This never replaces the request; see
@@ -2028,20 +2082,21 @@ fn assemble_with<R>(
 }
 
 /// Earliest hard age deadline of the observations this assembled request uses.
-/// Images are read from the final suffix parts, so budget trimming does not
-/// leave a dropped frame's age on the request. Positional evidence is checked
+/// Media are read from the final suffix parts, so negotiation and trimming
+/// cannot leave an omitted clip's age on the request. Positional evidence is checked
 /// with the same bounds assembly applied above; stale evidence is never included.
 fn evidence_bounds(
     host: &Host,
     config: Option<&TriggerConfig>,
     round: &RoundState,
-    prepared: &RoundInputs<'_>,
     turn: &crate::Turn,
     source: crate::Handle,
     now: u64,
     parts: &[SuffixPart],
     stale_signal_feeds: &HashSet<u32>,
-) -> (Option<u64>, Option<u64>, Vec<UsedImageEvidence>) {
+    accepts_audio: bool,
+    route: &str,
+) -> Result<(Option<u64>, Option<u64>, Vec<UsedImageEvidence>), AssemblyError> {
     let mut oldest: Option<u64> = None;
     let mut deadline: Option<u64> = None;
     let mut used_images = Vec::new();
@@ -2054,7 +2109,10 @@ fn evidence_bounds(
     // Fresh suffix frames are evidence too, and their provenance is remembered
     // for every later round whose history prefix carries the committed URL.
     for part in parts {
-        if let SuffixPart::Image { url, captured_us, origin: Some(origin), .. } = part {
+        if let SuffixPart::Audio { time: Some(time), .. } = part {
+            observe_at(time.captured_us, time.deadline_us);
+        }
+        if let SuffixPart::Image { captured_us, origin: Some(origin), .. } = part {
             let bound = config.and_then(|config| frame_evidence_max_age_us(config, round, origin.source.feed));
             let deadline_us = bound.map(|age| captured_us.saturating_add(age));
             observe_at(*captured_us, deadline_us);
@@ -2077,13 +2135,53 @@ fn evidence_bounds(
     // frame under a declared validity or frame-age policy cannot prove its age
     // and fails closed immediately.
     let history_bound = config.and_then(|config| history_frame_max_age_us(config, round));
-    let history_policy = history_bound.is_some()
-        || config.is_some_and(|config| config.validity.max_age_ms.is_some());
+    let validity = config.is_some_and(|config| config.validity.max_age_ms.is_some());
+    let history_policy = history_bound.is_some() || validity;
+    let mut unknown_audio_policy = None;
     if let Some(recipe) = turn.recipe.as_ref() {
         for item in recipe.point.items() {
             let Some(content) = item.get("content").and_then(Value::as_array) else { continue };
+            let mut clip = 0;
             for part in content {
-                if part.get("type").and_then(Value::as_str) != Some("input_image") {
+                let kind = part.get("type").and_then(Value::as_str);
+                if kind == Some("input_audio") {
+                    // History is copied intact. Replacing a committed clip with a
+                    // notice would silently change the selected conversation.
+                    if !accepts_audio {
+                        return Err(AssemblyError::UnsupportedModality {
+                            block: 0,
+                            modality: "audio",
+                            route: route.to_owned(),
+                            reason: "the selected history contains audio".to_owned(),
+                        });
+                    }
+                    if let Some(time) = host.suffix_cache.audio_time(item, clip) {
+                        // An edit may tighten a surviving clip's original slot.
+                        // A different (possibly trimmed) block has no say in its age.
+                        let current = config.and_then(|c| c.input.blocks.get(time.position))
+                            .filter(|spec| spec.enabled && spec.kind == BlockKind::Audio)
+                            .and_then(|spec| spec.max_age_ms)
+                            .map(|ms| time.captured_us.saturating_add(ms.saturating_mul(1_000)));
+                        let deadline = time.deadline_us.into_iter().chain(current).min();
+                        // The original turn may have allowed an unbounded clip.
+                        // Adding an age limit cannot make a future time valid.
+                        if time.captured_us > now && (deadline.is_some() || validity) {
+                            observe_at(0, Some(0));
+                        } else {
+                            observe_at(time.captured_us, deadline);
+                        }
+                    } else if *unknown_audio_policy.get_or_insert_with(|| validity || config.is_some_and(|c| {
+                        c.input.blocks.iter().any(|spec| {
+                            spec.enabled && spec.kind == BlockKind::Audio && spec.max_age_ms.is_some()
+                        })
+                    })) {
+                        // Imported or rebuilt messages have no trusted host clock.
+                        observe_at(0, Some(0));
+                    }
+                    clip += 1;
+                    continue;
+                }
+                if kind != Some("input_image") {
                     continue;
                 }
                 let Some(url) = part.get("image_url").and_then(|value| {
@@ -2103,7 +2201,7 @@ fn evidence_bounds(
         }
     }
     let Some(config) = config else {
-        return (oldest, deadline, used_images);
+        return Ok((oldest, deadline, used_images));
     };
     for (position, spec) in config.input.blocks.iter().enumerate() {
         if !spec.enabled {
@@ -2112,17 +2210,6 @@ fn evidence_bounds(
         let feed_id = block_feed_key(position, spec);
         let max_age = block_positional_max_age_us(config, feed_id);
         match spec.kind {
-            BlockKind::Audio => {
-                if let Some(block) = prepared.get(feed_id)
-                    && let PreparedSample::Audio(clips) = &block.sample
-                    && !clips.is_empty()
-                    && !max_age.is_some_and(|bound| {
-                        block.prepared_us > now || now.saturating_sub(block.prepared_us) > bound
-                    })
-                {
-                    observe_at(block.prepared_us, max_age.map(|age| block.prepared_us.saturating_add(age)));
-                }
-            }
             BlockKind::Receipts if spec.source.as_deref() != Some("signal") => {
                 for receipt in host.kernel().receipts(source, 0, now) {
                     let stale = max_age.is_some_and(|bound| {
@@ -2159,7 +2246,7 @@ fn evidence_bounds(
             _ => {}
         }
     }
-    (oldest, deadline, used_images)
+    Ok((oldest, deadline, used_images))
 }
 
 /// Conservation bound for a history image whose feeding block is not known
@@ -2332,7 +2419,15 @@ enum SuffixPart {
     },
     Audio {
         url: String,
+        time: Option<AudioTime>,
     },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct AudioTime {
+    position: usize,
+    captured_us: u64,
+    deadline_us: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -2380,7 +2475,7 @@ impl SuffixPart {
         match self {
             Self::Text { text, .. } | Self::Notice { text } => Part::Text(text.clone()),
             Self::Image { width, height, origin, .. } => Part::Image(image_shape(*width, *height, origin)),
-            Self::Audio { url } => Part::Text(url.clone()),
+            Self::Audio { url, .. } => Part::Text(url.clone()),
         }
     }
 
@@ -2413,9 +2508,52 @@ impl SuffixPart {
     }
 }
 
+/// Check the actual suffix after the final budget pass. Neither committed
+/// history nor an ephemeral view can replace input from a required source.
+fn require_media(config: &TriggerConfig, parts: &[SuffixPart]) -> Result<(), AssemblyError> {
+    for (block, spec) in config.input.blocks.iter().enumerate() {
+        if !spec.enabled {
+            continue;
+        }
+        let Some(required) = spec.min_media_items().map_err(|_| AssemblyError::WrongKind)? else {
+            continue;
+        };
+        let (feed, available) = if spec.kind == BlockKind::Audio {
+            let count = parts.iter().filter(|part| matches!(part,
+                SuffixPart::Audio { time: Some(time), url }
+                    if time.position == block && !url.trim().is_empty()
+            )).take(required as usize).count();
+            (block as u32, count)
+        } else {
+            let feed = capture_source_id(spec).ok_or(AssemblyError::WrongKind)?;
+            let key = capture_feed_key(feed);
+            // A repeated reference can render the same frame several times.
+            // Distinct slots count even when a stationary scene has identical pixels.
+            let mut seen = HashSet::new();
+            let count = parts.iter().filter(|part| matches!(part,
+                SuffixPart::Image { origin: Some(origin), ephemeral: false, .. }
+                    if origin.source.feed == key && !origin.as_ref().trim().is_empty()
+                        && (required == 1 || seen.insert(origin.image_index))
+            )).take(required as usize).count();
+            (feed, count)
+        };
+        if available < required as usize {
+            return Err(AssemblyError::MediaShortfall {
+                block, feed, required, available: available as u32,
+            });
+        }
+    }
+    Ok(())
+}
+
 /// Take the trailing message's content for budgeting. Only the local request
 /// is modified, never the committed prefix or the prepared frame store.
-fn suffix_parts(item: &mut Value, prepared: &RoundInputs<'_>, resolved_origins: &mut HashMap<usize, ImageOrigin>) -> Vec<SuffixPart> {
+fn suffix_parts(
+    item: &mut Value,
+    prepared: &RoundInputs<'_>,
+    resolved_origins: &mut HashMap<usize, ImageOrigin>,
+    audio_times: &mut VecDeque<AudioTime>,
+) -> Vec<SuffixPart> {
     // Only materialize the fallback literal-image lookup list if an
     // `"input_image"` fails `resolved_origins` lookup. Normal prepared-image
     // rounds take zero Arc clones here.
@@ -2439,6 +2577,7 @@ fn suffix_parts(item: &mut Value, prepared: &RoundInputs<'_>, resolved_origins: 
             }),
             "input_audio" => Some(SuffixPart::Audio {
                 url: take_string(&mut part, "audio_url")?,
+                time: audio_times.pop_front(),
             }),
             "input_image" => {
                 let url = take_string(&mut part, "image_url")?;
@@ -2535,7 +2674,7 @@ fn suffix_item(parts: Vec<SuffixPart>, slots: &mut ImageSlots, shared_images: bo
     for part in parts {
         match part {
             SuffixPart::Text { text, .. } | SuffixPart::Notice { text } => content.push(json!({"type":"input_text","text":text})),
-            SuffixPart::Audio { url } => content.push(prompt::audio_part(url)),
+            SuffixPart::Audio { url, .. } => content.push(prompt::audio_part(url)),
             SuffixPart::Image { url, annotations, origin, .. } => {
                 let detail = origin.as_ref().and_then(|o| o.detail);
                 if shared_images && url.is_empty() && let Some(origin) = origin {
@@ -2995,7 +3134,7 @@ mod tests {
             prompt::image_part("a".into()),
         ]);
         let mut body = Profile::default().request(Value::Array(vec![message]), vec![]);
-        let mut parts = suffix_parts(&mut body["input"][0], &view, &mut HashMap::new());
+        let mut parts = suffix_parts(&mut body["input"][0], &view, &mut HashMap::new(), &mut VecDeque::new());
         // Same URL, distinct hints. Only the second image gets a low budget.
         if let SuffixPart::Image { origin: Some(origin), .. } = &mut parts[1] {
             origin.detail = Some(Detail::Low);
@@ -3122,8 +3261,37 @@ mod tests {
         assert_eq!(third.as_ref(), &fresh);
     }
     #[test]
+    fn audio_history_keeps_positions_and_drops_dead_messages() {
+        let mut cache = CommitSuffixCache::default();
+        let record = |cache: &mut CommitSuffixCache, at| {
+            let clip = |position| SuffixPart::Audio {
+                url: "same".into(),
+                time: Some(AudioTime { position, captured_us: at, deadline_us: None }),
+            };
+            let parts = [clip(1), clip(3)];
+            CommitSuffix::from_parts(parts.iter(), None).unwrap().materialize_shared(cache).unwrap()
+        };
+        let first = record(&mut cache, 42);
+        let other = record(&mut cache, 52);
+        assert_eq!(first, other);
+        assert_eq!(cache.audio_time(&first, 0).unwrap().captured_us, 42);
+        assert_eq!(cache.audio_time(&other, 1).unwrap().captured_us, 52);
+        assert_eq!(cache.audio_time(&other, 1).unwrap().position, 3);
+        assert!(cache.audio_time(&other, 2).is_none());
+        assert!(cache.audio_time(&first.as_ref().clone(), 0).is_none());
+        let expired = Arc::downgrade(&other);
+        drop(other);
+        assert!(expired.upgrade().is_none());
+        for at in 0..100 {
+            drop(record(&mut cache, at));
+        }
+        assert!(cache.audio.len() <= 32);
+        assert_eq!(cache.audio_time(&first, 1).unwrap().captured_us, 42);
+    }
+
+    #[test]
     fn phase12_unshared_audio_fallback_is_fresh_but_equal() {
-        let parts = [SuffixPart::Audio { url: "sound".into() }];
+        let parts = [SuffixPart::Audio { url: "sound".into(), time: None }];
         let suffix = CommitSuffix::from_parts(parts.iter(), None).unwrap();
         let mut cache = CommitSuffixCache::default();
         let a = suffix.materialize_shared(&mut cache).unwrap();
@@ -3350,7 +3518,7 @@ mod tests {
             prompt::image_part(urls[2].to_owned()),
         ]);
         let mut body = Profile::default().request(Value::Array(vec![message]), vec![]);
-        let mut parts = suffix_parts(&mut body["input"][0], &view, &mut HashMap::new());
+        let mut parts = suffix_parts(&mut body["input"][0], &view, &mut HashMap::new(), &mut VecDeque::new());
         assert_eq!(parts.len(), 3);
         for (index, part) in parts.iter().enumerate() {
             let SuffixPart::Image { origin: Some(origin), .. } = part else { panic!("image origin missing") };

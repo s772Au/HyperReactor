@@ -105,6 +105,7 @@ pub enum VoiceKind {
 pub struct VoiceIndication {
     seq: u64,
     utterance_id: u64,
+    exact_queue_bounds: bool,
     kind: VoiceKind,
     text: Option<String>,
     confidence: Option<f64>,
@@ -118,6 +119,17 @@ pub struct VoiceIndication {
 }
 
 impl VoiceIndication {
+    /// Request the stored UTF-8 lengths and truncation flag even if this
+    /// Query queues behind an earlier utterance. The default in that case
+    /// is the legacy zero tuple. No impact on admission or the model input.
+    #[must_use]
+    pub fn with_exact_queue_bounds(mut self) -> Self {
+        self.exact_queue_bounds = matches!(self.kind, VoiceKind::Query);
+        self
+    }
+
+    pub(crate) fn exact_queue_bounds(&self) -> bool { self.exact_queue_bounds }
+
     pub fn seq(&self) -> u64 { self.seq }
     pub fn utterance_id(&self) -> u64 { self.utterance_id }
     pub fn kind(&self) -> &VoiceKind { &self.kind }
@@ -203,6 +215,7 @@ impl VoiceGate {
         Ok(VoiceIndication {
             seq,
             utterance_id,
+            exact_queue_bounds: false,
             kind: VoiceKind::Query,
             text: Some(text),
             confidence,
@@ -225,6 +238,7 @@ impl VoiceGate {
         Ok(VoiceIndication {
             seq,
             utterance_id,
+            exact_queue_bounds: false,
             kind: VoiceKind::Redirect { supersedes: supersedes.to_vec() },
             text: None,
             confidence: None,
@@ -252,6 +266,7 @@ impl VoiceGate {
         Ok(VoiceIndication {
             seq,
             utterance_id,
+            exact_queue_bounds: false,
             kind: VoiceKind::Stop { reason },
             text: None,
             confidence: None,
@@ -399,6 +414,7 @@ impl VoiceState {
     pub fn pending_len(&self) -> usize { self.pending.len() }
     pub fn pending(&self) -> impl Iterator<Item = &PendingVoice> { self.pending.iter() }
     pub fn front_pending(&self) -> Option<&PendingVoice> { self.pending.front() }
+    pub(crate) fn back_pending(&self) -> Option<&PendingVoice> { self.pending.back() }
     pub fn pending_of(&self, utterance_id: u64) -> Option<&PendingVoice> {
         self.pending.iter().find(|p| p.utterance_id == utterance_id)
     }

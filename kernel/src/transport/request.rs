@@ -86,6 +86,10 @@ impl ProviderConfig {
             models: Some(vec![
                 ModelRule::new("minimax-m4", &["low", "medium", "high", "xhigh", "max"]),
                 ModelRule::new("deepseek-v4.1-flash", &["none", "low", "high", "max"]),
+                ModelRule::new(
+                    "deepseek-v4.1-flash-eco-1214",
+                    &["none", "low", "medium", "high", "xhigh", "max"],
+                ),
             ]),
             connect_timeout: Duration::from_secs(8),
             response_timeout: Duration::from_secs(35),

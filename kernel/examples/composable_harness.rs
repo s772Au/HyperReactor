@@ -225,6 +225,10 @@ enum MountError {
 fn mount_unique(host: &mut Host, now: u64) -> Result<(Handle, Handle), MountError> {
     let kernel = host.kernel();
     for peer in host.live_handles() {
+        // Losing FIRE is permanent for this generation. A pause keeps it.
+        if !kernel.permits(peer, Rights::FIRE) {
+            continue;
+        }
         if kernel.has_named_subscription(peer, SourceKind::External, REPLY_READY)
             || kernel.has_named_subscription(peer, SourceKind::Signal, HIGHLIGHT)
         {
@@ -630,6 +634,75 @@ fn preflight_refuses_overlap_before_consuming_either_slot() {
     }
 }
 
+#[cfg(test)]
+fn preflight_host(
+    clock: Arc<Probe>,
+    script: Arc<Script>,
+    deliveries: Arc<Mutex<Vec<usize>>>,
+) -> Host {
+    let mut deps = HostDeps::new(Arc::new(RecordingDevice::default()));
+    deps.clock = Arc::new(ProbeClock(clock));
+    deps.model = Some(script);
+    assert!(deps.programs.install(coordinator(deliveries, None)));
+    let mut config = HostConfig::default();
+    config.tools.enabled = false;
+    Host::new(config, deps)
+}
+
+#[test]
+fn stopped_subscription_releases_the_name_while_its_reply_drains() {
+    let clock = Probe::new(true);
+    let script = Arc::new(Script::default());
+    let deliveries = Arc::new(Mutex::new(Vec::new()));
+    let mut host = preflight_host(clock.clone(), script.clone(), deliveries.clone());
+    let timeout = Duration::from_secs(5);
+    let until = |host: &mut Host, done: &dyn Fn(&Host) -> bool| {
+        assert!(perf::drive_until(host, &clock, timeout, done));
+    };
+    until(&mut host, &|h| h.scene().observed);
+
+    let mut old = model("draft", None);
+    old.source.external.as_mut().unwrap().channel = REPLY_READY.into();
+    let rights = Rights::FIRE | Rights::COMMIT | Rights::INFERENCE | Rights::RENEW;
+    let peer = host
+        .register(0, Ring::Reactor, rights, Arc::new(old), clock.now_us())
+        .unwrap();
+    let ready = || Event::ExternalChannel {
+        channel: REPLY_READY.into(),
+    };
+    assert_eq!(host.deliver(ready(), clock.now_us()), 1);
+    until(&mut host, &|_| script.draft.get().is_some());
+    assert_eq!(host.deliver(ready(), clock.now_us()), 0);
+    assert_eq!(host.kernel().event_ledger(peer).unwrap().pending, 1);
+    assert_eq!(
+        mount_unique(&mut host, clock.now_us()),
+        Err(MountError::Subscribed(peer))
+    );
+    assert!(host.kernel_mut().stop_firing(peer));
+    let ledger = host.kernel().event_ledger(peer).unwrap();
+    assert_eq!((ledger.pending, ledger.dropped), (0, 1));
+
+    let (relay, _) = mount_unique(&mut host, clock.now_us()).unwrap();
+    assert_eq!(host.deliver(ready(), clock.now_us()), 1);
+    until(&mut host, &|_| script.indicator.lock().unwrap().is_some());
+    for sink in [
+        script.indicator.lock().unwrap().take().unwrap(),
+        script.draft.get().unwrap().clone(),
+    ] {
+        assert!(sink.send(TransportEvent::Completed { usage: None }));
+    }
+    until(&mut host, &|h| h.rounds().is_empty() && !h.programs_busy());
+    assert_eq!(host.kernel().state(peer).unwrap().fires(), 1);
+    assert_eq!(host.kernel().state(relay).unwrap().fires(), 1);
+    assert_eq!(*deliveries.lock().unwrap(), [1]);
+    assert!(
+        host.bus()
+            .snapshot(0)
+            .iter()
+            .any(|e| e.trigger == Some(peer) && e.kind == EventKind::RoundCommitted)
+    );
+}
+
 #[test]
 fn preflight_checks_already_accepted_edits_before_the_draft_drains() {
     use SourceKind::{External, Signal};
@@ -647,13 +720,7 @@ fn preflight_checks_already_accepted_edits_before_the_draft_drains() {
         let clock = Probe::new(true);
         let script = Arc::new(Script::default());
         let deliveries = Arc::new(Mutex::new(Vec::new()));
-        let mut deps = HostDeps::new(Arc::new(RecordingDevice::default()));
-        deps.clock = Arc::new(ProbeClock(clock.clone()));
-        deps.model = Some(script.clone());
-        assert!(deps.programs.install(coordinator(deliveries.clone(), None)));
-        let mut config = HostConfig::default();
-        config.tools.enabled = false;
-        let mut host = Host::new(config, deps);
+        let mut host = preflight_host(clock.clone(), script.clone(), deliveries.clone());
         let timeout = Duration::from_secs(5);
         let until = |host: &mut Host, done: &dyn Fn(&Host) -> bool| {
             assert!(perf::drive_until(host, &clock, timeout, done));

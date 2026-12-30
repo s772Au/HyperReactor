@@ -8,19 +8,25 @@ use hyperreactor_kernel::{
     },
     entries::Access,
     host::{
-        Clock, Host, HostDeps, MonotonicClock,
+        Host, HostDeps,
         config::HostConfig,
         program::{Body, EntrySpec, ProgramCtx, ProgramSpec},
+        testing::perf::{self, Probe, ProbeClock, TimedDevice},
     },
     input::Button,
-    obs::EventKind,
+    obs::{EventKind, bus::EventObserver},
     programs::{Limits, Policy},
     security::{Mode, Rule},
     tools::{Action, Status},
     triggers::Event,
 };
 use serde_json::json;
-use std::{path::Path, sync::Arc, time::Duration};
+use std::{
+    path::Path,
+    process::ExitCode,
+    sync::{Arc, OnceLock},
+    time::Duration,
+};
 
 fn drag(ctx: &mut ProgramCtx) -> Result<(), String> {
     // "click" is absent from hello.ops. A rejected request must stay local
@@ -56,22 +62,36 @@ fn drag(ctx: &mut ProgramCtx) -> Result<(), String> {
     Ok(())
 }
 
-fn main() {
-    run(false);
-    run(true);
+fn main() -> ExitCode {
+    let mut args = std::env::args_os().skip(1);
+    let timings = match args.next() {
+        None => false,
+        Some(flag) if flag == "--timings" && args.next().is_none() => true,
+        _ => {
+            eprintln!("usage: scoped_desktop [--timings]");
+            return ExitCode::FAILURE;
+        }
+    };
+    run(false, timings);
+    run(true, timings);
+    ExitCode::SUCCESS
 }
 
-fn run(blur: bool) {
+fn run(blur: bool, timings: bool) {
     let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../desktop/adapter.mjs");
     let mut argv = vec![script.into_os_string()];
     if blur {
         argv.push("--blur-on-drag".into());
     }
-    let clock = Arc::new(MonotonicClock::new());
-    let device = Arc::new(StdioAdapter::spawn("node", &argv, clock.now_us()).unwrap());
+    let probe = Probe::new(timings);
+    let device = Arc::new(StdioAdapter::spawn("node", &argv, probe.now_us()).unwrap());
     assert_eq!(device.caps().device, "synthetic-desktop");
     let mut deps = HostDeps::new(device.clone());
-    deps.clock = clock.clone();
+    deps.clock = Arc::new(ProbeClock(probe.clone()));
+    let timed = timings.then(|| Arc::new(TimedDevice::wrap(probe.clone(), device.clone())));
+    if let Some(timed) = &timed {
+        deps.device = timed.clone();
+    }
     let rights = Rights::FIRE | Rights::RUN | Rights::HID | Rights::COMMIT;
     let limits = Limits {
         concurrency: 1.try_into().unwrap(),
@@ -109,35 +129,41 @@ fn run(blur: bool) {
     trigger.limits.budget.rpm_class = RpmClass::Shared;
     trigger.limits.max_fires = Some(1);
     trigger.lifecycle.renew_mode = RenewMode::Once;
-    host.register(0, Ring::Reactor, rights, Arc::new(trigger), clock.now_us())
+    host.register(0, Ring::Reactor, rights, Arc::new(trigger), probe.now_us())
         .unwrap();
 
-    let until = |host: &mut Host, ready: fn(&Host) -> bool| {
-        let deadline = clock.now_us() + 10_000_000;
-        while !ready(host) {
-            assert!(
-                clock.now_us() < deadline,
-                "timeout: {:?}",
-                host.bus().snapshot(0)
-            );
-            host.step(clock.now_us());
-            std::thread::sleep(Duration::from_millis(1));
-        }
-    };
-    until(&mut host, |h| h.scene().observed);
+    let limit = Duration::from_secs(10);
+    let ready = perf::drive_until(&mut host, &probe, limit, |h| h.scene().observed);
+    assert!(ready, "missing initial scene");
     assert!(host.scene().foreground);
+    let reply = Arc::new(OnceLock::new());
+    if timings {
+        let observed = reply.clone();
+        let probe = probe.clone();
+        host.bus().add_observer(EventObserver::new(move |event| {
+            if event.kind.as_str() == "input.released" {
+                observed.set(probe.now_us()).expect("duplicate release");
+            }
+        }));
+    }
     let event = Event::ExternalChannel {
         channel: "demo".into(),
     };
-    assert_eq!(host.deliver(event, clock.now_us()), 1);
-    until(&mut host, |h| {
-        !h.programs_busy()
-            && h.bus()
-                .snapshot(0)
-                .iter()
-                .any(|e| e.kind.as_str() == "input.released")
+    let start = probe.now_us();
+    assert_eq!(host.deliver(event, start), 1);
+    let mut idle = None;
+    let complete = perf::drive_until(&mut host, &probe, limit, |h| {
+        if h.programs_busy() || !h.rounds().is_empty() || h.bridge().outstanding() != 0 {
+            return false;
+        }
+        // Outstanding effects exclude the release, which has its own ticket.
+        let pending = h.bridge().pending_releases() != 0;
+        idle.get_or_insert_with(|| (probe.now_us(), pending));
+        !pending
     });
+    let drained = probe.now_us();
     let events = host.bus().snapshot(0);
+    assert!(complete, "timeout: {events:?}");
     let refused: Vec<_> = events
         .iter()
         .filter(|e| e.kind == EventKind::EffectRejected)
@@ -167,10 +193,15 @@ fn run(blur: bool) {
     assert_eq!(applied[1].data["op"], "hold_key");
     assert_eq!(applied[2].data["op"], "key_up");
     assert_eq!(applied[5].data["reason"], "pointer=-894,175");
-    let cleanup = events
+    let mut releases = events
         .iter()
-        .find(|e| e.kind.as_str() == "input.released")
-        .unwrap();
+        .filter(|e| e.kind.as_str() == "input.released");
+    let cleanup = releases.next().expect("missing release receipt");
+    assert!(releases.next().is_none());
+    assert_eq!(
+        cleanup.data["requested"],
+        json!({"keys":["Shift"],"buttons":["left"],"all":false})
+    );
     assert_eq!(host.scene().foreground, !blur);
     if blur {
         // The device released both on blur before Host's cleanup arrived.
@@ -189,10 +220,53 @@ fn run(blur: bool) {
             .iter()
             .any(|e| e.round == cleanup.round && e.kind == EventKind::RoundFinished)
     );
-    println!(
-        "synthetic desktop: blur={blur}, click refused locally, 6 applied, cleanup={}",
-        cleanup.data["released"]
-    );
+    if let Some(timed) = timed {
+        let sends = timed.sends();
+        let sends = sends.lock().unwrap();
+        let mut releases = sends.iter().filter(|s| s.kind == "release");
+        let send = releases.next().expect("missing release request");
+        assert!(releases.next().is_none());
+        assert_eq!(cleanup.data["ticket"], send.ticket);
+        let reply = *reply.get().expect("missing release observation");
+        let (idle, pending) = idle.unwrap();
+        assert!(start <= send.at_us && ordered(send.at_us, idle, pending, reply, drained));
+        println!(
+            "{}",
+            json!({
+                "blur": blur, "round": cleanup.round, "release_ticket": send.ticket,
+                "released": cleanup.data["released"], "release_pending_at_idle": pending,
+                "us": {"release_send": send.at_us-start, "first_idle": idle-start,
+                       "release_reply": reply-start, "drained": drained-start},
+            })
+        );
+    } else {
+        println!(
+            "synthetic desktop: blur={blur}, click refused locally, 6 applied, cleanup={}",
+            cleanup.data["released"]
+        );
+    }
     drop(host);
     device.shutdown();
+}
+
+fn ordered(send: u64, idle: u64, pending: bool, reply: u64, drained: u64) -> bool {
+    // Focus loss may release held inputs before the program returns.
+    if pending {
+        [send, idle, reply, drained].is_sorted()
+    } else {
+        [send, reply, idle, drained].is_sorted()
+    }
+}
+
+#[test]
+fn release_can_settle_before_or_after_first_idle() {
+    assert!(ordered(1, 2, true, 3, 4));
+    assert!(ordered(1, 3, false, 2, 4));
+    for pending in [true, false] {
+        assert!(ordered(1, 2, pending, 2, 2));
+        assert!(!ordered(2, 3, pending, 1, 4));
+        assert!(!ordered(1, 3, pending, 4, 2));
+    }
+    assert!(!ordered(1, 2, false, 3, 4));
+    assert!(!ordered(1, 3, true, 2, 4));
 }

@@ -827,6 +827,15 @@ fn a_report_and_a_history_of_different_shapes_do_not_plan() {
 }
 
 #[test]
+fn amr_eco_has_a_separate_output_reserve_ceiling() {
+    let eco = ModelLimits::preset("deepseek-v4.1-flash-eco-1214").unwrap();
+    assert_eq!(eco.name, "deepseek-v4.1-flash-eco-1214");
+    assert_eq!((eco.context, eco.max_output, eco.default_output), (1_000_000, 384_000, 2_048));
+    assert_eq!(ModelLimits::preset("deepseek-v4.1-flash").unwrap().max_output, 32_000);
+    assert!(ModelLimits::preset("deepseek-v4.1-flash-eco").is_none());
+}
+
+#[test]
 fn presets_serialize_and_accept_overrides() {
     assert_eq!(
         ModelLimits::preset("deepseek-flash"),

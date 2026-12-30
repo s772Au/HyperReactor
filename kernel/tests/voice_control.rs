@@ -5,7 +5,7 @@
 use hyperreactor_kernel::{
     Handle, Rights,
     host::{
-        Host, HostDeps, ManualClock,
+        Host, HostDeps, ManualClock, VoiceSendError, VoiceSubmission,
         config::HostConfig,
         testing::{RecordingDevice, RecordingOutput},
     },
@@ -146,6 +146,8 @@ fn voice_on() -> Value {
     json!({"enabled": true})
 }
 
+type TestPause = (std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>);
+
 /// A transport the test drives by hand. Every request keeps its sink and its
 /// cancellation token so a test can complete or cancel it on its own thread.
 #[derive(Clone, Default)]
@@ -153,6 +155,8 @@ struct ManualTransport {
     requests: Arc<Mutex<Vec<ModelRequest>>>,
     sinks: Arc<Mutex<Vec<EventSink>>>,
     cancels: Arc<Mutex<Vec<CancelToken>>>,
+    // One artificial pause to let the trusted producer act during a drain.
+    pause: Arc<Mutex<Option<TestPause>>>,
 }
 
 impl ModelTransport for ManualTransport {
@@ -160,6 +164,10 @@ impl ModelTransport for ManualTransport {
         self.requests.lock().unwrap().push(request);
         self.cancels.lock().unwrap().push(cancel);
         self.sinks.lock().unwrap().push(sink);
+        if let Some((entered, resume)) = self.pause.lock().unwrap().take() {
+            entered.send(()).unwrap();
+            resume.recv_timeout(Duration::from_secs(5)).unwrap();
+        }
     }
 }
 
@@ -1151,6 +1159,260 @@ fn a_new_host_does_not_restore_pending_voice_work_or_dedupe_state() {
 }
 
 #[test]
+fn mailbox_receipts_observe_individual_host_decisions_even_if_a_reader_left() {
+    use std::sync::mpsc::TryRecvError;
+    let mut booted = boot_doc(doc(
+        Some(voice_on()),
+        admission(10, 20, 1, 2),
+        vec![voice_trigger(json!({"rpm_class": "voice"}), ALL_RIGHTS, "reactor")],
+    ));
+    let gate = VoiceGate::local();
+    let control = booted.host.voice_control_handle();
+    let post = |ind| match control.submit_with_ack(ind).unwrap() {
+        VoiceSubmission::Receipt(rx) => rx,
+        other => panic!("expected a receipt, got {other:?}"),
+    };
+    let first = post(gate.query(1, 11, "first", None, NOW).unwrap());
+    let duplicate = post(gate.query(1, 12, "not fresh", None, NOW).unwrap());
+    // The producer has no more interest in the answer. The accepted request
+    // must still take its place in the same FIFO.
+    drop(post(gate.query(2, 12, "partial", None, NOW).unwrap()));
+    let last = post(gate.query_final(3, 12, "revised", None, NOW).unwrap());
+    assert_eq!(first.try_recv(), Err(TryRecvError::Empty));
+    assert_eq!(booted.transport.len(), 0);
+    booted.host.step(NOW + 1);
+    // Reading back in reverse order must not exchange two callers' replies.
+    let ack = last.try_recv().unwrap();
+    assert_eq!((ack.seq, ack.utterance_id, ack.kind), (3, 12, VoiceAckKind::Finalized));
+    let ack = duplicate.try_recv().unwrap();
+    assert_eq!((ack.seq, ack.utterance_id, ack.kind), (1, 12, VoiceAckKind::Rejected));
+    let ack = first.try_recv().unwrap();
+    assert_eq!((ack.seq, ack.utterance_id, ack.kind), (1, 11, VoiceAckKind::Accepted));
+    assert!(ack.round.is_some());
+    assert_eq!(first.try_recv(), Err(TryRecvError::Disconnected));
+    assert_eq!(booted.transport.len(), 1);
+    booted.host.shutdown();
+}
+
+#[test]
+fn queued_receipts_count_each_utterance_even_behind_another_pending_query() {
+    let mut booted = boot_doc(doc(
+        Some(json!({"enabled": true, "max_pending": 3, "max_utterance_bytes": 5})),
+        admission(10, 20, 1, 1),
+        vec![voice_trigger(json!({"rpm_class": "voice"}), ALL_RIGHTS, "reactor")],
+    ));
+    let gate = VoiceGate::local();
+    let control = booted.host.voice_control_handle();
+    let post = |ind| match control.submit_with_ack(ind).unwrap() {
+        VoiceSubmission::Receipt(rx) => rx,
+        other => panic!("missing receipt: {other:?}"),
+    };
+    let current = post(gate.query(1, 10, "busy", None, NOW).unwrap());
+    let head = post(gate.query(2, 20, "ab", None, NOW).unwrap().with_exact_queue_bounds());
+    let middle = post(gate.query_final(3, 30, "甲乙!", None, NOW).unwrap().with_exact_queue_bounds());
+    let tail = post(gate.query(4, 40, "12345", None, NOW).unwrap().with_exact_queue_bounds());
+    booted.host.step(NOW + 1);
+    assert_eq!(current.try_recv().unwrap().kind, VoiceAckKind::Accepted);
+    let queued = other_events(&booted.host, "voice.queued");
+    for (rx, id, len, stored, original, cut) in [
+        (middle, 30, 2, 3, 7, true),
+        (tail, 40, 3, 5, 5, false),
+        (head, 20, 1, 2, 2, false),
+    ] {
+        let ack = rx.try_recv().unwrap();
+        assert_eq!(ack.kind, VoiceAckKind::Queued);
+        assert_eq!((ack.utterance_id, ack.queue_len), (id, len));
+        assert_eq!((ack.text_bytes, ack.original_bytes, ack.truncated),
+                   (Some(stored), Some(original), cut));
+        let event = queued.iter().find(|e| e.data["seq"] == ack.seq).unwrap();
+        assert_eq!(event.data["utterance_id"], id);
+        assert_eq!(event.data["bytes"], stored);
+        assert_eq!(event.data["original_bytes"], original);
+        assert_eq!(event.data["truncated"], cut);
+        assert!(event.data.get("text").is_none());
+        assert!(!event.data.to_string().contains('甲'));
+    }
+    let finalized = other_events(&booted.host, "voice.query.finalized");
+    assert_eq!(finalized.len(), 1);
+    assert_eq!(finalized[0].data["bytes"], 3);
+    assert_eq!(finalized[0].data["original_bytes"], 7);
+    assert_eq!(finalized[0].data["truncated"], true);
+    let mut now = NOW + 1_000;
+    for (index, id, text) in [(1, 20, "ab"), (2, 30, "甲"), (3, 40, "12345")] {
+        booted.transport.complete(index - 1);
+        pump_until(&mut booted.host, &mut now, |_| booted.transport.len() > index);
+        let payload = booted.transport.payload(index);
+        let data = &payload["voice_query"];
+        assert_eq!(data["utterance_id"], id);
+        assert_eq!(data["text"], text);
+        assert_eq!(data["truncated"], id == 30);
+        assert_eq!(data["original_bytes"], if id == 30 { 7 } else { text.len() });
+    }
+    booted.transport.complete(3);
+    pump_until(&mut booted.host, &mut now, |h| h.rounds().is_empty());
+    assert_eq!(booted.transport.len(), 4);
+}
+
+#[test]
+fn full_voice_mailbox_cannot_prevent_stop_or_acknowledge_unread_queries() {
+    use std::sync::mpsc::TryRecvError;
+    let mut booted = boot_doc(doc(Some(voice_on()), admission(10, 20, 1, 2), vec![]));
+    let control = booted.host.voice_control_handle();
+    let gate = VoiceGate::local();
+    let query = |i| gate.query(i, i, "waiting", None, NOW).unwrap();
+    let VoiceSubmission::Receipt(first) = control.submit_with_ack(query(1)).unwrap() else {
+        panic!("expected a receipt");
+    };
+    for seq in 2..=64 {
+        control.submit(query(seq)).unwrap();
+    }
+    assert!(matches!(control.submit_with_ack(query(65)), Err(VoiceSendError::MailboxFull)));
+    assert_eq!(control.send(query(65)), Err(VoiceSendError::MailboxFull));
+    for (seq, expected) in [(66, true), (67, false)] {
+        let stop = gate.stop(seq, seq, None, NOW).unwrap();
+        assert!(matches!(control.submit_with_ack(stop), Ok(VoiceSubmission::StopLatched { fresh }) if fresh == expected));
+    }
+    assert!(!booted.host.is_estopped());
+    booted.host.step(NOW + 1);
+    assert!(booted.host.is_estopped());
+    assert_eq!(count_kind(&booted.host, &EventKind::Estop), 1);
+    assert_eq!(first.try_recv(), Err(TryRecvError::Disconnected));
+    assert!(matches!(control.submit_with_ack(query(68)), Ok(VoiceSubmission::Closed)));
+    assert_eq!(booted.transport.len(), 0);
+    booted.host.shutdown();
+}
+
+#[test]
+fn disabled_voice_gives_a_real_refusal_and_terminal_hosts_release_unread_receipts() {
+    use std::sync::mpsc::TryRecvError;
+    for shutdown in [false, true] {
+        let mut booted = boot_doc(doc(None, admission(10, 20, 1, 2), vec![]));
+        let control = booted.host.voice_control_handle();
+        let gate = VoiceGate::local();
+        let query = |i| gate.query(i, i, "private", None, NOW).unwrap();
+        let VoiceSubmission::Receipt(first) = control.submit_with_ack(query(1)).unwrap() else {
+            panic!("expected a receipt");
+        };
+        booted.host.step(NOW + 1);
+        let ack = first.try_recv().unwrap();
+        assert_eq!(ack.kind, VoiceAckKind::Rejected);
+        assert_eq!(ack.reason.as_deref(), Some("voice_disabled"));
+        let VoiceSubmission::Receipt(pending) = control.submit_with_ack(query(2)).unwrap() else {
+            panic!("expected a receipt");
+        };
+        if shutdown {
+            booted.host.shutdown();
+        } else {
+            drop(booted.host);
+        }
+        assert_eq!(pending.try_recv(), Err(TryRecvError::Disconnected));
+        assert!(matches!(control.submit_with_ack(query(3)), Ok(VoiceSubmission::Closed)));
+    }
+}
+
+#[test]
+fn stop_during_a_mailbox_drain_disconnects_the_unread_tail() {
+    use std::sync::mpsc;
+    let mut booted = boot_doc(doc(
+        Some(voice_on()),
+        admission(10, 20, 1, 2),
+        vec![voice_trigger(json!({"rpm_class": "voice"}), ALL_RIGHTS, "reactor")],
+    ));
+    let gate = VoiceGate::local();
+    let control = booted.host.voice_control_handle();
+    let [first, second] = [1, 2].map(|seq| {
+        let query = gate.query_final(seq, seq, "one turn", None, NOW).unwrap();
+        let VoiceSubmission::Receipt(rx) = control.submit_with_ack(query).unwrap() else {
+            panic!("expected a receipt");
+        };
+        rx
+    });
+    let (entered, during) = mpsc::channel();
+    let (resume, ready) = mpsc::channel();
+    *booted.transport.pause.lock().unwrap() = Some((entered, ready));
+    let producer = thread::spawn(move || {
+        during.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(control.request_stop());
+        resume.send(()).unwrap();
+    });
+    booted.host.step(NOW + 1);
+    producer.join().unwrap();
+    assert_eq!(first.try_recv().unwrap().seq, 1);
+    assert_eq!(second.try_recv(), Err(mpsc::TryRecvError::Disconnected));
+    assert_eq!(booted.transport.len(), 1);
+    assert!(booted.transport.is_cancelled(0));
+    assert!(booted.host.is_estopped());
+    assert_eq!(count_kind(&booted.host, &EventKind::Estop), 1);
+    booted.host.shutdown();
+}
+
+#[test]
+fn unread_voice_receipts_disconnect_before_the_owned_model_is_dropped() {
+    use hyperreactor_kernel::voice::VoiceAck;
+    use std::sync::mpsc;
+    struct Model {
+        reply: Arc<Mutex<Option<mpsc::Receiver<VoiceAck>>>>,
+        observed: mpsc::Sender<bool>,
+    }
+    impl ModelTransport for Model {
+        fn stream_into(&self, _: ModelRequest, _: CancelToken, _: EventSink) {
+            panic!("the host was never stepped");
+        }
+    }
+    impl Drop for Model {
+        fn drop(&mut self) {
+            // A real transport might join a worker waiting for this reply.
+            // Probe without blocking so broken drop order fails promptly.
+            let rx = self.reply.lock().unwrap().take().unwrap();
+            let _ = self.observed.send(rx.try_recv() == Err(mpsc::TryRecvError::Disconnected));
+        }
+    }
+    let reply = Arc::new(Mutex::new(None));
+    let (observed, result) = mpsc::channel();
+    let mut deps = HostDeps::new(Arc::new(RecordingDevice::default()));
+    deps.model = Some(Arc::new(Model { reply: reply.clone(), observed }));
+    let cfg = parse_doc(doc(Some(voice_on()), admission(10, 20, 1, 2), vec![]));
+    let host = Host::new(cfg, deps);
+    let handle = host.voice_control_handle();
+    let q = VoiceGate::local().query(1, 1, "unread", None, NOW).unwrap();
+    let VoiceSubmission::Receipt(rx) = handle.submit_with_ack(q).unwrap() else {
+        panic!("expected a receipt");
+    };
+    *reply.lock().unwrap() = Some(rx);
+    drop(host);
+    assert!(result.try_recv().unwrap());
+}
+
+#[test]
+fn racing_voice_producers_cannot_keep_the_inbox_alive_after_shutdown() {
+    use std::sync::{Barrier, mpsc::TryRecvError};
+    let mut booted = boot_doc(doc(Some(voice_on()), admission(10, 20, 1, 2), vec![]));
+    let control = booted.host.voice_control_handle();
+    let barrier = Arc::new(Barrier::new(5));
+    let writers: Vec<_> = (1..=4).map(|seq| {
+        let start = barrier.clone();
+        let handle = control.clone();
+        thread::spawn(move || {
+            let query = VoiceGate::local().query_final(seq, seq, "queued", None, NOW).unwrap();
+            start.wait();
+            handle.submit_with_ack(query).unwrap()
+        })
+    }).collect();
+    barrier.wait();
+    booted.host.shutdown();
+    for writer in writers {
+        match writer.join().unwrap() {
+            VoiceSubmission::Closed => {}
+            VoiceSubmission::Receipt(rx) => assert_eq!(rx.try_recv(), Err(TryRecvError::Disconnected)),
+            VoiceSubmission::StopLatched { .. } => panic!("query must never latch stop"),
+        }
+    }
+    let after = VoiceGate::local().query(5, 5, "too late", None, NOW).unwrap();
+    assert!(matches!(control.submit_with_ack(after), Ok(VoiceSubmission::Closed)));
+    assert_eq!(booted.transport.len(), 0);
+}
+
+#[test]
 fn cross_thread_mailbox_query_and_redirect_are_drained_at_host_steps() {
     let mut booted = boot_doc(doc(
         Some(voice_on()),
@@ -1600,6 +1862,117 @@ fn voice_redirect_of_finalized_pending_utterance_keeps_finalized_late_rejection(
     assert_eq!(booted.transport.len(), 1);
     assert_eq!(other_events(&booted.host, "voice.query.finalized").len(), 1, "redirect/late rejection emit no closure");
     booted.host.shutdown();
+}
+
+// Two pending slots give a 32-entry history. A long response can outlive
+// the history when a producer revises its plans many times.
+fn turn_over_voice_history(host: &mut Host, now: u64) {
+    let gate = VoiceGate::local();
+    for n in 0..34 {
+        let seq = 4 + 2 * n;
+        let id = 100 + n;
+        let next = gate.query(seq, id, "tentative", None, now).unwrap();
+        assert_eq!(host.voice_indication(next, now).kind, VoiceAckKind::Queued);
+        let drop_it = gate.redirect(seq + 1, 500 + n, &[id], now).unwrap();
+        assert_eq!(host.voice_indication(drop_it, now).superseded, [id]);
+    }
+}
+
+#[test]
+fn history_turnover_cannot_shadow_a_live_voice_round_or_steal_its_redirect() {
+    for (new_final, queued_final) in [(false, false), (true, false), (false, true)] {
+        let gate = VoiceGate::local();
+        let mut b = boot_doc(doc(
+            Some(json!({"enabled":true, "max_pending":2})),
+            admission(50, 100, 1, 1),
+            vec![voice_trigger(json!({"rpm_class":"voice"}), ALL_RIGHTS, "reactor")],
+        ));
+        let mut now = NOW;
+        if queued_final {
+            let busy = gate.query(1, 9, "busy", None, now).unwrap();
+            assert_eq!(b.host.voice_indication(busy, now).kind, VoiceAckKind::Accepted);
+        }
+        let first = if new_final {
+            gate.query_final(2, 10, "initial", None, now)
+        } else {
+            gate.query(2, 10, "initial", None, now)
+        }.unwrap();
+        let ack = b.host.voice_indication(first, now);
+        if queued_final {
+            assert_eq!(ack.kind, VoiceAckKind::Queued);
+            let last = gate.query_final(3, 10, "final revision", None, now).unwrap();
+            assert_eq!(b.host.voice_indication(last, now).kind, VoiceAckKind::Finalized);
+            b.transport.complete(0);
+            pump_until(&mut b.host, &mut now, |_| b.transport.len() == 2);
+        } else {
+            assert_eq!(ack.kind, VoiceAckKind::Accepted);
+        }
+        let index = b.transport.len() - 1;
+        assert_eq!(b.transport.payload(index)["voice_query"]["utterance_id"], 10);
+        turn_over_voice_history(&mut b.host, now);
+        for late in [
+            gate.query(80, 10, "late", None, now).unwrap(),
+            gate.query_final(81, 10, "late final", None, now).unwrap(),
+        ] {
+            let reply = b.host.voice_indication(late, now);
+            if new_final || queued_final {
+                assert_eq!(reply.kind, VoiceAckKind::Rejected);
+                assert_eq!(reply.reason.as_deref(), Some("utterance_finalized"));
+            } else {
+                assert_eq!(reply.kind, VoiceAckKind::Duplicate);
+            }
+        }
+        assert!(!b.transport.is_cancelled(index));
+        let redirect = gate.redirect(82, 900, &[10], now).unwrap();
+        assert_eq!(b.host.voice_indication(redirect, now).superseded, [10]);
+        assert!(b.transport.is_cancelled(index), "redirect must reach the original round");
+        pump_quiet(&mut b.host, &mut now);
+        assert_eq!(b.transport.len(), index + 1);
+        assert_eq!(other_events(&b.host, "voice.query.finalized").len(),
+                   usize::from(new_final || queued_final));
+        // The evicted id becomes reusable as soon as the original round is gone.
+        let reuse = gate.query(83, 10, "fresh", None, now).unwrap();
+        assert_eq!(b.host.voice_indication(reuse, now).kind, VoiceAckKind::Accepted);
+        assert_eq!(b.transport.len(), index + 2);
+        assert!(!b.transport.is_cancelled(index + 1));
+        b.host.shutdown();
+    }
+}
+
+#[test]
+fn redirect_retains_the_id_until_the_held_action_settles() {
+    let mut b = boot_doc(doc(
+        Some(json!({"enabled":true, "max_pending":2})),
+        admission(50, 100, 1, 1),
+        vec![voice_trigger(json!({"rpm_class":"voice"}), ALL_RIGHTS, "reactor")],
+    ));
+    b.device.hold_acts(true);
+    let gate = VoiceGate::local();
+    let first = gate.query_final(1, 10, "initial", None, NOW).unwrap();
+    let round = b.host.voice_indication(first, NOW).round.unwrap();
+    b.transport.function_call(0, "c1", "click", r#"{"x":10,"y":20}"#);
+    b.transport.complete(0);
+    let mut now = NOW + 1_000;
+    pump_until(&mut b.host, &mut now, |_| b.device.held() > 0);
+    turn_over_voice_history(&mut b.host, now);
+    let redirect = gate.redirect(80, 900, &[10], now).unwrap();
+    assert_eq!(b.host.voice_indication(redirect, now).superseded, [10]);
+    assert!(round_events(&b.host, EventKind::RoundAborted, round).is_empty());
+    // No intervening step. The device response has not been settled yet.
+    let repeated = gate.redirect(81, 901, &[10], now).unwrap();
+    assert_eq!(b.host.voice_indication(repeated, now).ignored, [10]);
+    let late = gate.query(82, 10, "late", None, now).unwrap();
+    let ack = b.host.voice_indication(late, now);
+    assert_eq!(ack.kind, VoiceAckKind::Rejected);
+    assert_eq!(ack.reason.as_deref(), Some("utterance_finalized"));
+    pump_until(&mut b.host, &mut now, |host| {
+        round_events(host, EventKind::RoundAborted, round).len() == 1
+    });
+    assert_eq!(b.device.acts().len(), 1);
+    assert_eq!(b.transport.len(), 1);
+    let reuse = gate.query(83, 10, "fresh", None, now).unwrap();
+    assert_eq!(b.host.voice_indication(reuse, now).kind, VoiceAckKind::Accepted);
+    b.host.shutdown();
 }
 
 #[test]

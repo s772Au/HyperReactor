@@ -552,6 +552,20 @@ impl Default for BlockSpec {
 }
 
 impl BlockSpec {
+    /// Opt-in floor on fresh media carried by the final request. Non-media
+    /// blocks keep their own parameter namespace.
+    pub(crate) fn min_media_items(&self) -> Result<Option<u32>, &'static str> {
+        if !matches!(self.kind, BlockKind::Image | BlockKind::Video | BlockKind::Audio) {
+            return Ok(None);
+        }
+        self.params.get("min_media_items").map(|value| {
+            value.as_u64()
+                .and_then(|n| u32::try_from(n).ok())
+                .filter(|&n| n > 0)
+                .ok_or("expected a positive 32-bit count of frames or audio clips")
+        }).transpose()
+    }
+
     /// Blocks whose data comes from a feed or a program.
     pub fn needs_source(&self) -> bool {
         !matches!(self.kind, BlockKind::Text | BlockKind::Timing | BlockKind::Tools)

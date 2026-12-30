@@ -52,7 +52,7 @@ HTTP 和路由发送前还会检查工具策略。若 `send_tools=false`，请�
 | 端点 | `https://api.deepseek.com/responses` | `https://amr-link.open-design.ai/v1/responses` |
 | 显式 `Accept` | 是 | 否（`amr.py` 用 requests 默认值） |
 | `tools` / `tool_choice` | 发送 | 不发送（`amr.py` 从不挂工具） |
-| 模型与 effort 白名单 | 无 | `minimax-m4`：low / medium / high / xhigh / max；`deepseek-v4.1-flash`：none / low / high / max |
+| 模型与 effort 白名单 | 无 | `minimax-m4` 支持 low / medium / high / xhigh / max，`deepseek-v4.1-flash` 支持 none / low / high / max，`deepseek-v4.1-flash-eco-1214` 支持 none / low / medium / high / xhigh / max |
 | `max_output_tokens` 上限 | 不设 | 不设（文档里的 32000 没有实测，`amr.py` 原样透传） |
 | 连接超时 | 8 s | 8 s |
 | 响应头超时 | 30 s | 35 s |
@@ -229,13 +229,13 @@ HTTP 和路由发送前还会检查工具策略。若 `send_tools=false`，请�
 
 ## 9. 测试与夹具
 
-`kernel/tests/transport.rs` 共 83 个测试（默认启用 `ureq`，关闭 `ureq` 后 82 个），全部离线。分类计数由 `documented_test_counts_match_the_test_file` 核对。
+`kernel/tests/transport.rs` 共 84 个测试（默认启用 `ureq`，关闭 `ureq` 后 83 个），全部离线。分类计数由 `documented_test_counts_match_the_test_file` 核对。
 
 | 分类 | 数量 |
 |---|---:|
 | SSE 解析与映射 | 28 |
 | 逐字节切分 | 4 |
-| 请求体 | 4 |
+| 请求体 | 5 |
 | lane 与复用 | 35 |
 | 取消 | 5 |
 | 脚本化传输 | 2 |

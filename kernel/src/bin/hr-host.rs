@@ -43,7 +43,7 @@ use hyperreactor_kernel::{
     host::{
         Clock, Host, HostDeps, StopHandle,
         config::{ConfigError, DeviceKind, HostConfig, KeySource, PlannedTrigger, Resolved, ResolvedModel},
-        device_bridge::NullOutput,
+        device_bridge::{BridgeStats, NullOutput},
         program::{ProgramRegistry, ProgramRunner},
     },
     obs::{
@@ -2241,6 +2241,8 @@ mod stop_receipts {
         assert!(matches!(result, Drain::Incomplete));
         assert_eq!(host.bridge().pending_releases(), 0);
         assert_eq!(host.bridge().stats().release_failed, 1);
+        let effects = super::effect_summary(host.bridge().stats(), host.bridge().pending());
+        assert_eq!(effects["release_failed"], 1);
     }
 
     #[test]
@@ -2826,6 +2828,139 @@ fn run_privacy_cli(_: &[String]) -> i32 {
     privacy_cli_error("privacy", "sqlite_unavailable", "privacy requires the sqlite feature")
 }
 
+fn effect_summary(bridge: BridgeStats, pending: usize) -> Value {
+    // Every dispatched effect is pending, applied, rejected or uncertain.
+    // Local outputs contribute to applied only. Cleanup has separate tickets.
+    let device_applied = u64::try_from(pending).ok()
+        .and_then(|n| bridge.dispatched.checked_sub(n))
+        .and_then(|n| n.checked_sub(bridge.rejected))
+        .and_then(|n| n.checked_sub(bridge.uncertain))
+        .filter(|&n| n <= bridge.applied);
+    json!({
+        "dispatched": bridge.dispatched,
+        "pending": pending,
+        "device_applied": device_applied,
+        "applied": bridge.applied,
+        "rejected": bridge.rejected,
+        "uncertain": bridge.uncertain,
+        "denied": bridge.denied,
+        "refused": bridge.refused,
+        "release_failed": bridge.release_failed,
+    })
+}
+
+#[test]
+fn effect_summary_does_not_infer_success_from_inconsistent_counts() {
+    let mut stats = BridgeStats {
+        dispatched: u64::MAX, rejected: u64::MAX - 2, uncertain: 1, ..Default::default()
+    };
+    assert_eq!(effect_summary(stats, 1)["device_applied"], 0);
+    assert!(effect_summary(stats, 0)["device_applied"].is_null()); // exceeds all applied effects
+    stats.rejected = u64::MAX;
+    assert!(effect_summary(stats, 0)["device_applied"].is_null()); // terminal counts would overflow
+}
+
+#[test]
+fn effect_summary_separates_local_output_and_device_confirmation_after_event_eviction() {
+    use hyperreactor_kernel::{
+        Ring, contract::config::Protocol, host::testing::{ActScript, RecordingDevice, perf},
+        triggers::Event,
+    };
+    let device = Arc::new(RecordingDevice::default().with_ops(&["move"]));
+    device.hold_acts(true);
+    let clock = perf::Probe::new(true);
+    let mut deps = HostDeps::new(device.clone());
+    deps.clock = Arc::new(perf::ProbeClock(clock.clone()));
+    let call = |name: &str, args: Value| Step::Event(TransportEvent::FunctionArgsDone {
+        call_id: name.into(), name: name.into(), arguments: args.to_string(),
+    });
+    deps.model = Some(Arc::new(ScriptedTransport::new(vec![vec![
+        call("display", json!({"text":"local"})),
+        call("move", json!({"x":1,"y":2})),
+        call("click", json!({"x":3,"y":4})),
+        Step::Event(TransportEvent::Completed { usage: None }),
+    ]])));
+    let mut config = HostConfig::default();
+    config.tools.enabled = false;
+    config.observability.bus_capacity = 1;
+    config.security.policy = perf::open_policy();
+    let mut host = Host::new(config, deps);
+    let wait = Duration::from_secs(5);
+    assert!(perf::drive_until(&mut host, &clock, wait, |h| h.scene().observed));
+    let mut trigger = perf::model_trigger(None, "*", Protocol::Functions, "offline", vec![], 1, "go");
+    trigger.input.tools.tail.extend(["move".into(), "display".into()]);
+    host.register(0, Ring::Reactor, Rights::ALL, Arc::new(trigger), clock.now_us()).unwrap();
+    assert_eq!(host.deliver(Event::External, clock.now_us()), 1);
+    assert!(perf::drive_until(&mut host, &clock, wait, |h| {
+        h.bridge().stats().applied == 1 && !device.held_tickets().is_empty()
+    }));
+    let summary = effect_summary(host.bridge().stats(), host.bridge().pending());
+    assert_eq!(summary["applied"], 1);
+    assert_eq!(summary["device_applied"], 0);
+    assert_eq!(summary["pending"], 1);
+    assert!(device.answer_held(device.held_tickets()[0], ActScript::applied()));
+    assert!(perf::drive_until(&mut host, &clock, wait, |h| h.rounds().is_empty()));
+    assert!(host.bus().stats().dropped > 0);
+    let done = effect_summary(host.bridge().stats(), host.bridge().pending());
+    assert_eq!(done["dispatched"], 1);
+    assert_eq!(done["applied"], 2);
+    assert_eq!(done["device_applied"], 1);
+    assert_eq!(done["pending"], 0);
+    assert_eq!(done["refused"], 1);
+    assert_eq!(done["rejected"], 0);
+}
+
+fn model_summary(kernel: &hyperreactor_kernel::Kernel, rounds: u64, requests: u64) -> Value {
+    let (charges, refused) = kernel.admission_charges();
+    json!({
+        "rounds": rounds,
+        "requests": requests,
+        "admission_charges": charges,
+        "admission_refused": refused,
+        "admission_inflight": kernel.admission_inflight(),
+    })
+}
+
+#[test]
+fn model_summary_distinguishes_held_slots_from_cumulative_refusals() {
+    use hyperreactor_kernel::{
+        Kernel, admission::Limits, triggers::{Event, Source, Target, Trigger},
+    };
+    assert_eq!(Kernel::new(1).admission_inflight(), 0);
+    let mut kernel = Kernel::with_limits(3, Limits {
+        base_rpm: 2, hard_rpm: 4, voice_rpm: 1, concurrency: 3, voice_slots: 1,
+    }).unwrap();
+    let [normal, burst, voice] = [0, 1, 2].map(|slot| {
+        kernel.register_trigger(slot, Rights::ALL, Trigger {
+            source: Source::External,
+            target: Target::Llm,
+            expires_us: u64::MAX,
+            max_fires: 10.try_into().unwrap(),
+            policy: None,
+        }).unwrap()
+    });
+    kernel.bind_voice(voice).unwrap();
+    kernel.grant_burst(burst, 2, 100).unwrap();
+    let [a, b, c] = [normal, burst, voice].map(|h| kernel.trigger(h, Event::External, 0, || true).unwrap());
+    // A macro request charges quota but shares its caller's concurrency slot.
+    let lease = kernel.try_acquire_model_lease(burst, 0).unwrap().unwrap();
+    assert!(kernel.trigger(voice, Event::External, 0, || true).is_none());
+    let report = model_summary(&kernel, 3, 4);
+    assert_eq!(report["admission_inflight"], 3);
+    assert_eq!(report["admission_refused"], 1);
+    assert_eq!(report["admission_charges"], 4);
+    assert_eq!(model_summary(&kernel, 3, 4), report);
+    assert!(kernel.release_model_lease(lease));
+    kernel.fail(b);
+    assert_eq!(model_summary(&kernel, 3, 4)["admission_inflight"], 2);
+    kernel.fail(a);
+    kernel.fail(c);
+    let drained = model_summary(&kernel, 3, 4);
+    assert_eq!(drained["admission_inflight"], 0);
+    assert_eq!(drained["admission_refused"], 1);
+    assert_eq!(drained["admission_charges"], 4);
+}
+
 fn run(args: Args) -> i32 {
     if args.recovery_receipts && (!args.recovery_check || args.recovery_resume) {
         return recovery_receipts_typed_error("--recovery-receipts requires --recovery-check without --recovery-resume; no config, checkpoint or archive was read");
@@ -2914,11 +3049,7 @@ fn run(args: Args) -> i32 {
     };
     // Validation runs on the host clock, offset included: an instance that is
     // already expired at `clock.start_us` is refused before anything starts.
-    let start_us = serde_json::from_str::<Value>(&text)
-        .ok()
-        .and_then(|value| value.get("clock")?.get("start_us")?.as_u64())
-        .unwrap_or(0);
-    let (mut config, resolved) = match HostConfig::check(&text, start_us.saturating_add(boot.now_us())) {
+    let (mut config, resolved) = match HostConfig::check_at_start(&text, boot.now_us()) {
         Ok(checked) => checked,
         Err(errors) => return config_failure(&errors),
     };
@@ -3422,10 +3553,7 @@ fn run(args: Args) -> i32 {
         .filter(|event| event.kind == EventKind::RoundAborted)
         .count();
     let (model_rounds, model_requests) = host.model_counters();
-    // The kernel's own admission counters are the measurement: a host that
-    // never started a model round reports no charge.
-    let (charges, inflight) = host.kernel().admission_charges();
-    let bridge = host.bridge().stats();
+    let effects = effect_summary(host.bridge().stats(), host.bridge().pending());
     let bus_stats = bus.stats();
     let panel_url = started.panel.as_ref().map(|panel| panel.url());
     let sink = started.sink.clone();
@@ -3469,19 +3597,8 @@ fn run(args: Args) -> i32 {
         "device": {
             "engine": device_engine,
         },
-        "model": {
-            "rounds": model_rounds,
-            "requests": model_requests,
-            "admission_charges": charges,
-            "admission_inflight": inflight,
-        },
-        "effects": {
-            "dispatched": bridge.dispatched,
-            "applied": bridge.applied,
-            "rejected": bridge.rejected,
-            "uncertain": bridge.uncertain,
-            "denied": bridge.denied,
-        },
+        "model": model_summary(host.kernel(), model_rounds, model_requests),
+        "effects": effects,
         "events": {
             "emitted": bus_stats.emitted,
             "dropped": bus_stats.dropped,

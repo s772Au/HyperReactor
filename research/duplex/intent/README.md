@@ -1,0 +1,50 @@
+# A local intent suggestion while a Trigger is busy
+
+The [Rust example](../../../kernel/examples/duplex_intent/main.rs) replays a short voice transcript through the Host. A normal draft and an older voice round already occupy both slots. A partial “Stop” enters the queue. The final revision replaces it and closes the utterance. A late correction is rejected.
+
+A producer thread posts the revisions and redirect through the [voice mailbox](../../../docs/VOICE.md). The Host step returns one reply per submission, even for the rejected correction. Queue admission and closure of an utterance do not guarantee a committed round.
+
+A trusted fixture redirects only the older voice round. Its receiver rejects both the late text and completion events. The scorer reads the current model request and checks the final indication, utterance, sequence, text, original length and timestamp. The draft and current voice round commit independently. Even a high-scoring `stop` is just text. No prediction can call the gate, cancel work or use a device.
+
+## Replay with no weights
+
+From the repository root, with the usual Rust prerequisites available, run these checks.
+
+```sh
+cargo test --locked --manifest-path kernel/Cargo.toml --no-default-features --example duplex_intent
+cargo run --locked --manifest-path kernel/Cargo.toml --no-default-features --example duplex_intent
+python -m unittest discover -s research/duplex/intent
+```
+
+The JSON receipt should show `advice` equal to `defer`, two commits, cancelled utterance `[11]` and zero effects. The cancellation is the same with or without weights. The tests use synthetic inputs, a manual clock and recording dependencies. The Rust example needs no Python interpreter, microphone, API key or external service. The Python tests use the standard library.
+
+## Train a small example
+
+[demo.tsv](demo.tsv) has 48 hand-written turns to test the file and inference path. Install the [optional packages](../requirements.txt) in a separate Python environment. The trainer defaults to CPU. Add `--device cuda:0` on a GPU machine. Use a new output filename for each experiment.
+
+```sh
+python -m pip install -r research/duplex/requirements.txt
+python research/duplex/intent/fit.py research/duplex/intent/demo.tsv intent-linear.bin
+python research/duplex/intent/fit.py research/duplex/intent/demo.tsv intent-mlp.bin --mlp
+cargo run --locked --manifest-path kernel/Cargo.toml --example duplex_intent -- intent-linear.bin
+echo "Wait, explain the diagram instead." | cargo run --locked --manifest-path kernel/Cargo.toml --example duplex_intent -- intent-mlp.bin --stdin
+```
+
+The optional second JSON record gives the candidate and softmax score. The default threshold of 1 always defers, including when the softmax rounds to 1. The score needs independent calibration. With `--stdin`, pipe one UTF-8 turn followed by EOF. Only a trailing LF or CRLF is optional. Empty, multiline and overlong turns are rejected. A turn with no supported features abstains.
+
+A training row is a label, one tab and a complete turn of up to 128 Unicode scalar values. Use all four labels and avoid duplicates after normalization.
+
+| Label | Meaning for the speaking assistant |
+| --- | --- |
+| `stop` | Stop or pause the current explanation without giving a replacement. |
+| `redirect` | Correct the task or give a new direction, including after a request to stop. |
+| `query` | Ask a question or request more information. |
+| `none` | Acknowledge, quote, encourage continuation or make an unrelated comment. |
+
+[fit.py](fit.py) and [model.rs](../../../kernel/examples/duplex_intent/model.rs) share hashed character 1–4 grams and ASCII word features for short English and Chinese turns. The binary stores a 24-byte `HRTI0001` header with width, hidden size, temperature and threshold, followed by little-endian float32 matrices in input-major order, each followed by its bias. The linear model is 262,184 bytes. The 64-unit ReLU model is 4,195,624 bytes. Both use 16,384 feature buckets. Hash collisions and lost punctuation can change the answer.
+
+## What to evaluate next
+
+Keep subjects, closely related paraphrases and speakers separate across training, development and evaluation. Select thresholds on development data. Count missed stops, false interruptions, wrong redirects and abstentions by language. Include quoted commands, negation, late ASR revisions and simultaneous speech. Measure recognition, queue time, inference and acknowledgement separately. The 100 ms freshness boundary in the replay uses a manual clock. This example does not measure audio latency or establish live duplex accuracy. The demo set only checks the wiring.
+
+To roll back the learned component, omit the weights. The application configuration and default voice handling are unchanged.

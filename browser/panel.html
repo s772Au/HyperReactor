@@ -807,7 +807,7 @@ function applyEvent(state, event) {
       if (!ref) break;
       const view = triggerView(state, ref, at);
       const status = text(data, "to");
-      if (status !== null) view.status = status;
+      if (data.scope !== "capabilities" && status !== null) view.status = status;
       const error = text(data, "error");
       if (error !== null) view.last_error = error;
       const due = number(data, "next_due_us");
@@ -1769,24 +1769,30 @@ function boot() {
   async function poll() {
     if (paused) return;
     const started = epoch;
+    const since = cursor;
     const summaryQuery = raw ? "?raw=1" : "";
     const eventsQuery = raw ? "&raw=1" : "";
+    let batch;
     try {
       const [summaryRes, eventsRes] = await Promise.all([
         fetch(`/summary${summaryQuery}`, { cache: "no-store" }),
-        fetch(`/events?since=${cursor}${eventsQuery}`, { cache: "no-store" }),
+        fetch(`/events?since=${since}${eventsQuery}`, { cache: "no-store" }),
       ]);
       if (!summaryRes.ok || !eventsRes.ok) {
         throw new Error("panel request failed");
       }
       const host = await summaryRes.json();
-      const batch = await eventsRes.json();
+      batch = await eventsRes.json();
       if (started !== epoch) return;
+      // A timer and a manual refresh can request the same suffix. Ignore a
+      // superseded snapshot, but keep any new tail in an overlapping one.
+      if (since < cursor && batch.latest <= cursor) return;
       const events = Array.isArray(batch.events) ? batch.events : [];
       if (events.length && events[0].seq > cursor + 1) {
         state.gaps += events[0].seq - cursor - 1;
       }
       for (const event of events) {
+        if (event.seq <= cursor) continue;
         applyEvent(state, event);
         recent.push(event);
       }
@@ -1798,6 +1804,7 @@ function boot() {
       render(host);
       setState("已连接", "ok");
     } catch (error) {
+      if (started !== epoch || (!batch && since < cursor)) return;
       setState("连接中断，正在重试", "bad");
     }
   }

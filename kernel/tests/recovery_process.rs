@@ -466,3 +466,47 @@ mod combined_macro_completed_applied_rejected;
 mod combined_macro_completed_rejected;
 #[path = "recovery_process/combined_macro_completed_returned.rs"]
 mod combined_macro_completed_returned;
+#[path = "recovery_process/combined_macro_completed_applied_uncertain.rs"]
+mod combined_macro_completed_applied_uncertain;
+#[path = "recovery_process/combined_macro_completed_uncertain.rs"]
+mod combined_macro_completed_uncertain;
+#[path = "recovery_process/combined_macro_completed_pending.rs"]
+mod combined_macro_completed_pending;
+#[path = "recovery_process/combined_macro_completed_step_returned.rs"]
+mod combined_macro_completed_step_returned;
+#[path = "recovery_process/combined_macro_step_pending.rs"]
+mod combined_macro_step_pending;
+#[path = "recovery_process/combined_macro_step_then_pending.rs"]
+mod combined_macro_step_then_pending;
+#[path = "recovery_process/combined_macro_step_applied_returned.rs"]
+mod combined_macro_step_applied_returned;
+#[path = "recovery_process/combined_macro_step_then_pending_open.rs"]
+mod combined_macro_step_then_pending_open;
+#[path = "recovery_process/combined_macro_step_then_rejected.rs"]
+mod combined_macro_step_then_rejected;
+#[path = "recovery_process/combined_conflict_commit_applied_rejected.rs"]
+mod combined_conflict_commit_applied_rejected;
+#[path = "recovery_process/combined_conflict_commit_applied_uncertain.rs"]
+mod combined_conflict_commit_applied_uncertain;
+#[path = "recovery_process/combined_macro_step_then_uncertain.rs"]
+mod combined_macro_step_then_uncertain;
+#[path = "recovery_process/combined_macro_step_then_rejected_open.rs"]
+mod combined_macro_step_then_rejected_open;
+#[path = "recovery_process/combined_macro_step_then_uncertain_open.rs"]
+mod combined_macro_step_then_uncertain_open;
+#[path = "recovery_process/combined_macro_step_then_applied_open.rs"]
+mod combined_macro_step_then_applied_open;
+#[path = "recovery_process/combined_conflict_commit_rejected_applied.rs"]
+mod combined_conflict_commit_rejected_applied;
+#[path = "recovery_process/combined_conflict_commit_rejected_rejected.rs"]
+mod combined_conflict_commit_rejected_rejected;
+#[path = "recovery_process/combined_conflict_commit_rejected_uncertain.rs"]
+mod combined_conflict_commit_rejected_uncertain;
+#[path = "recovery_process/combined_conflict_commit_uncertain_applied.rs"]
+mod combined_conflict_commit_uncertain_applied;
+#[path = "recovery_process/combined_conflict_commit_uncertain_rejected.rs"]
+mod combined_conflict_commit_uncertain_rejected;
+#[path = "recovery_process/combined_conflict_commit_uncertain_uncertain.rs"]
+mod combined_conflict_commit_uncertain_uncertain;
+#[path = "recovery_process/combined_conflict_commit_rejected.rs"]
+mod combined_conflict_commit_rejected;

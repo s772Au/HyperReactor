@@ -46,7 +46,13 @@ hr-host voice-query --config <host.json> (--transcript <text> | --transcript-fil
 | 3 | 紧急停止（Ctrl-Break、面板 `POST /estop`、设备自己紧停） |
 | 4 | 仅`audio-file`/`audio-request`/`voice-query`：前者格式/截断无效、raw/decoded超限、bound/output限额、midstream解码失败；`audio-request`配置/权限/限额/实际请求未发生或不匹配等typed拒；`voice-query` gate拒绝（empty/invalid/too-large）、transcript-file/stdin读取拒绝（缺失/非regular/无效UTF8/读错/有界超限等，typed不含路径/内容；多个stdin源是usage exit2）；stdin读取预算耗尽 typed `transcript_stdin_timeout` exit4唯一stdout error零Host零请求（`--stdin-timeout-ms` 非法/无stdin源是usage exit2）、Host voice拒绝（disabled/无权限/channel/empty_after_limit等）、实际Scripted ModelRequest未发生/route或transcript/bounds不符、计数不一致等typed拒。stdout JSON error+stderr，非零failclosed；成功必须有真实offline transport请求，非诊断成功 |
 
-宿主退出前在标准输出的最后一行打印一个 JSON 摘要：`outcome`、`exit_code`、`drained`（优雅停止时在途轮次是否全部结束）、`triggers`、`rounds`、`rounds_committed`、`rounds_aborted`、`effects`、`events`，`device`（`engine` 为适配器 `hello.caps.engine` 原样对象：`channel`、`product`、`version`；旧适配器或进程内诊断记录设备时为 `null`），以及 `model`。`rounds`、`rounds_committed`、`rounds_aborted` 是**同一份 retained 总线快照**的观测：分别计数仍被有界环形缓冲保留的 `round.started`、`round.committed`、`round.aborted` 事件数（`0` 是合法观测；新增两个字段是 additive，不改变既有键、日志、阈值或退出码）。它们**不是 durable 总数或面板投影计数**：`events.dropped` 统计因环满被淘汰的旧事件；若 `events.dropped > 0`，这些保留计数可能低估实际轮次（尤其是早期已终结的轮），应结合按 `host.started.run_id` 分组的 JSONL 或保留能力核对；只有未被淘汰的事件才被计数。`model.admission_charges` 与 `model.admission_inflight` 是内核准入自己的计数：没有模型轮次时两者都是 0，这是不发起模型请求的证据；`model.rounds` 与 `model.requests` 是宿主自己的计数。
+宿主退出前在标准输出的最后一行打印一个 JSON 摘要：`outcome`、`exit_code`、`drained`（优雅停止时在途轮次是否全部结束）、`triggers`、`rounds`、`rounds_committed`、`rounds_aborted`、`effects`、`events`，`device`（`engine` 为适配器 `hello.caps.engine` 原样对象：`channel`、`product`、`version`；旧适配器或进程内诊断记录设备时为 `null`），以及 `model`。`rounds`、`rounds_committed`、`rounds_aborted` 是**同一份 retained 总线快照**的观测：分别计数仍被有界环形缓冲保留的 `round.started`、`round.committed`、`round.aborted` 事件数（`0` 是合法观测；新增两个字段是 additive，不改变既有键、日志、阈值或退出码）。它们**不是 durable 总数或面板投影计数**：`events.dropped` 统计因环满被淘汰的旧事件；若 `events.dropped > 0`，这些保留计数可能低估实际轮次（尤其是早期已终结的轮），应结合按 `host.started.run_id` 分组的 JSONL 或保留能力核对；只有未被淘汰的事件才被计数。
+
+`model.rounds` 与 `model.requests` 来自宿主。`model.admission_charges` 记录累计准入记账次数（含宏内模型请求租约），`model.admission_refused` 记录累计拒绝次数。`model.admission_inflight` 只统计生成摘要时仍占用的普通、语音和突发并发槽。宏内请求沿用调用轮的槽位。旧版 `admission_inflight` 误报累计拒绝次数，可通过是否存在 `admission_refused` 区分。未启用准入限制时，这三个准入计数均为 0。
+
+`effects` 来自本次运行的设备桥，独立于事件日志保留量。`dispatched` 是已派发的效果数，由待回执 `pending`、设备确认成功 `device_applied`、明确拒绝 `rejected` 和结果不确定 `uncertain` 四项组成。`applied` 还包含本地显示等宿主输出。四项无法与派发数或成功总数核对时，`device_applied` 为 `null`。
+
+派发前，设备桥把策略拦截计入 `denied`，把设备不支持、队列已满等其他拒绝计入 `refused`。宿主自动松键等清理请求单独跟踪，`release_failed` 记录清理被拒或关闭时仍未确认的次数。
 
 装配失败不留残留：配置校验、设备启动、托管部署或 Trigger 登记任一步失败，宿主按创建的逆序关掉设备适配器、面板与事件落盘后退出。设备进程树（适配器及其浏览器）放在一个随宿主关闭而终止的作业对象里：适配器来不及关掉的进程，在宿主退出或被杀时一并结束。
 
@@ -90,7 +96,7 @@ hr-host voice-query --config <host.json> (--transcript <text> | --transcript-fil
 | `device.viewport` | string|null | `null` | 适配器请求的视口：`native` 或 `WxH`（两边为正整数）；`null` 表示适配器默认 1280x720 |
 | `device.device_scale_factor` | number|null | `null` | 设备像素比，指定时须为正的有限数。随附适配器在固定视口下默认使用 1，`native` 下须留为 `null` 并使用浏览器实际值 |
 | `device.capture_format` | string | `"jpeg"` | `capture` 请求的图像格式 |
-| `device.capture_quality` | uint | `90` | `capture` 请求的 JPEG 质量 |
+| `device.capture_quality` | uint | `90` | `capture` 请求的 JPEG 质量；浏览器设备要求 0–100，选择 PNG 时也校验此范围 |
 | `device.scene_max_age_us` | uint | `0` | 场景观测可用于规划效果的最长微秒数；0 表示总是用最近一次观测 |
 | `device.act_ttl_ms` | uint|null | `null` | `act` 请求在适配器里最多等待的毫秒数；缺省由设备决定 |
 | `device.max_pending` | uint | `256` | 宿主对设备保持的在途请求上限；超过上限的作业在到达设备前被拒 |

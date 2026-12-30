@@ -248,7 +248,7 @@ Preparing → Executing → Draining → Committing → Finished
 
 **没有运行器的程序**不会派发：内核在注册时就拒绝把 Trigger 绑到宿主跑不了的修订（`ProgramNotInstalled`），已入队的也会被排空并结束轮次。
 
-**所有入口都用真实准入。** 程序发的信号、程序调用、工具调用都把 `host.model_configured()` 作为准入闭包交给内核：没有配置模型时 LLM 目标不发射。零模型 RPM 用内核计数证明：`Kernel::admission_charges()` 返回 `(累计 charge 数, 在途数)`。
+**所有入口都用真实准入。** 程序发的信号、程序调用、工具调用都把 `host.model_configured()` 作为准入闭包交给内核：没有配置模型时 LLM 目标不发射。启用准入限制时，`Kernel::admission_charges()` 返回 `(累计记账次数, 累计拒绝次数)`，`Kernel::admission_inflight()` 返回当前占用的模型并发槽数。
 
 **接管轮次的运行器要清掉宿主的排队条目。** 运行器接管一个程序轮次（托管部署器从出队起拥有 `Turn`）时调用 `Host::forget_queued_round` 与 `Host::forget_exclusive_pending`，否则紧停会为每个历史托管轮次各发一条 `program.cancelled`。
 
@@ -486,7 +486,8 @@ host.register(slot, ring, rights, config, now) -> Result<Handle, RegisterError>;
 host.dispatch(turn, now) -> RoundId;      // 路由一个内核交给宿主的 Turn（例如调用的子轮）
 host.wake();                             // 传输事件 / 面板请求从别的线程唤醒宿主
 host.model_configured();
-host.kernel().admission_charges();       // (累计 charge 数, 被准入拒绝的次数) —— 零模型 RPM 的证据
+host.kernel().admission_charges();       // (累计记账次数, 累计拒绝次数)
+host.kernel().admission_inflight();      // 当前占用的模型并发槽数
 host.config();
 
 // 预卷

@@ -6157,6 +6157,58 @@ fn model_device_timeline_pairs_the_first_dispatch_with_its_own_late_receipt() {
 }
 
 #[test]
+fn committed_usage_keeps_prompt_and_completion_counts_with_their_cache_receipt() {
+    use hyperreactor_kernel::transport::{MapStatus, ResponseMapper, SseFrame};
+
+    let (mut fixture, transport) = manual_fixture();
+    let mut config = model(Protocol::Functions);
+    config.lifecycle.renew_mode = RenewMode::Auto;
+    fixture.register(0, Ring::Reactor, config);
+    let cases = [
+        (
+            json!({"prompt_tokens": 100, "completion_tokens": 3, "prompt_cache_hit_tokens": 80}),
+            json!([100, 3, 80]),
+        ),
+        (
+            json!({"input_tokens": 11, "output_tokens": 0, "prompt_tokens": 99,
+                   "completion_tokens": 9, "prompt_tokens_details": {"cached_tokens": 0}}),
+            json!([11, 0, 0]),
+        ),
+        (
+            json!({"prompt_tokens": -1, "completion_tokens": "3", "prompt_cache_hit_tokens": 8}),
+            json!([null, null, 8]),
+        ),
+        (
+            json!({"input_tokens": null, "prompt_tokens": 20, "prompt_cache_hit_tokens": 5}),
+            json!([null, null, 5]),
+        ),
+    ];
+    for (index, (usage, expected)) in cases.into_iter().enumerate() {
+        assert_eq!(fire(&mut fixture.host, fixture.now), 1);
+        let sink = transport.sink(index);
+        let frame = SseFrame {
+            event: "response.completed".into(),
+            data: json!({"response": {"status": "completed", "usage": usage}}).to_string(),
+            id: None,
+        };
+        let mut events = Vec::new();
+        assert_eq!(ResponseMapper::new().map(&frame, &mut events), MapStatus::Terminal);
+        assert!(sink.send(TransportEvent::TextDelta("ok".into())));
+        assert!(sink.send(events.pop().unwrap()));
+        fixture.host.step(fixture.now);
+        let commits = fixture.events(&EventKind::RoundCommitted);
+        assert_eq!(commits.len(), index + 1);
+        let data = &commits[index].data;
+        assert_eq!(data["cache_receipt"], true);
+        assert_eq!(
+            json!([data["input_tokens"], data["output_tokens"], data["cache_hit_tokens"]]),
+            expected
+        );
+        fixture.now += 1_000_000;
+    }
+}
+
+#[test]
 fn a_clean_round_drains_collects_and_commits_inside_one_step() {
     let (mut fixture, transport) = manual_fixture();
     let mut config = model(Protocol::Functions);
@@ -6366,6 +6418,190 @@ fn mixed_clean_and_tool_call_round_do_not_commit_clean_immediately() {
 }
 
 #[test]
+fn committed_stream_text_is_the_same_utf8_prefix_for_any_chunking() {
+    let prefix = "a".repeat(64 * 1024 - 1);
+    let all = format!("{prefix}好!");
+    for mut script in [
+        vec![text(&all)],
+        vec![text(&prefix), text("好"), text("!")],
+        vec![text(&prefix), text("好!")],
+    ] {
+        script.push(completed());
+        let mut fixture = Fixture::new(vec![script, vec![completed()]]);
+        let mut config = model(Protocol::Functions);
+        config.lifecycle.renew_mode = RenewMode::Auto;
+        config.context.follow = true;
+        fixture.register(0, Ring::Reactor, config);
+        for _ in 0..2 {
+            assert_eq!(fire(&mut fixture.host, fixture.now), 1);
+            fixture.settle();
+        }
+        let requests = fixture.transport.requests();
+        let saved = requests[1].input.iter().find(|item| item["role"] == "assistant")
+            .expect("an assistant turn in the next request")["content"][0]["text"].as_str().unwrap();
+        assert_eq!(saved.len(), prefix.len(), "history must stop before the first partial character");
+        assert!(saved == prefix);
+        let events = fixture.events(&EventKind::RoundCommitted);
+        let receipt = &events[0].data["stream_text"];
+        assert_eq!(receipt["original_bytes"], all.len());
+        assert_eq!(receipt["retained_bytes"], prefix.len());
+        assert_eq!(receipt["truncated"], true);
+    }
+}
+
+#[test]
+fn stream_text_budget_spans_tool_calls_without_hiding_their_receipts() {
+    let before = "b".repeat(64 * 1024 - 6);
+    for overflow in ["", "!"] {
+        let script = vec![
+            text(&before),
+            call("renew", "tg", r#"{"cmd":"+"}"#),
+            text("好好"),
+            text(overflow),
+            completed(),
+        ];
+        let mut fixture = Fixture::new(vec![script, vec![completed()]]);
+        let mut config = model(Protocol::Functions);
+        config.lifecycle.renew_mode = RenewMode::Auto;
+        config.context.follow = true;
+        fixture.register(0, Ring::Reactor, config);
+        for _ in 0..2 {
+            assert_eq!(fire(&mut fixture.host, fixture.now), 1);
+            fixture.settle();
+        }
+        let requests = fixture.transport.requests();
+        let items = &requests[1].input;
+        let msgs: Vec<_> = items.iter().filter(|item| item["role"] == "assistant")
+            .map(|item| item["content"][0]["text"].as_str().unwrap()).collect();
+        assert_eq!(msgs.len(), 2);
+        assert!(msgs[0] == before);
+        assert_eq!(msgs[1], "好好");
+        for kind in ["function_call", "function_call_output"] {
+            assert_eq!(items.iter().filter(|m| m["type"] == kind && m["call_id"] == "renew").count(), 1);
+        }
+        let events = fixture.events(&EventKind::RoundCommitted);
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[0].data["stream_text"], json!({
+            "original_bytes": 65_536 + overflow.len(),
+            "retained_bytes": 65_536,
+            "truncated": !overflow.is_empty()
+        }));
+        assert!(events[1].data.get("stream_text").is_none());
+    }
+}
+
+#[test]
+fn sealed_text_and_deltas_share_the_same_history_prefix() {
+    let prefix = "x".repeat(64 * 1024 - 2);
+    let script = vec![
+        text(&prefix),
+        call("write", "text", r#"{"text":"y好"}"#),
+        text("z"),
+        completed(),
+    ];
+    let mut fixture = Fixture::new(vec![script, vec![completed()]]);
+    let mut config = model(Protocol::Functions);
+    config.lifecycle.renew_mode = RenewMode::Auto;
+    config.context.follow = true;
+    fixture.register(0, Ring::Reactor, config);
+    for _ in 0..2 {
+        assert_eq!(fire(&mut fixture.host, fixture.now), 1);
+        fixture.settle();
+    }
+    let requests = fixture.transport.requests();
+    let messages: Vec<_> = requests[1].input.iter()
+        .filter(|m| m["role"] == "assistant")
+        .map(|m| m["content"][0]["text"].as_str().unwrap()).collect();
+    assert_eq!(messages.len(), 2);
+    assert!(messages[0] == prefix);
+    assert_eq!(messages[1], "y");
+    let events = fixture.events(&EventKind::RoundCommitted);
+    assert_eq!(events[0].data["stream_text"], json!({
+        "original_bytes": 65_539, "retained_bytes": 65_535, "truncated": true
+    }));
+}
+
+#[test]
+fn a_wait_cannot_let_later_deltas_take_an_earlier_text_calls_budget() {
+    let prefix = "w".repeat(64 * 1024 - 1);
+    let device = RecordingDevice::default();
+    device.hold_acts(true);
+    let mut fixture = Fixture::with_config(
+        vec![
+            vec![
+                text(&prefix),
+                call("action", "click", r#"{"x":1,"y":2}"#),
+                call("barrier", "wait", r#"{"ms":10}"#),
+                call("write", "text", r#"{"text":"好"}"#),
+                text("!"),
+                completed(),
+            ],
+            vec![completed()],
+        ],
+        HostConfig::default(),
+        device,
+    );
+    let mut config = model(Protocol::Functions);
+    config.lifecycle.renew_mode = RenewMode::Auto;
+    config.context.follow = true;
+    fixture.register(0, Ring::Reactor, config);
+    assert_eq!(fire(&mut fixture.host, fixture.now), 1);
+    assert!(fixture.until(|f| f.host.llm_rounds().iter().any(|round| {
+        round.held.iter().any(|q| q.call_id.as_deref() == Some("write"))
+            && round.timeline.round_end_us.is_some()
+    })));
+    assert!(fixture.host.llm_rounds()[0].output.iter().all(|item|
+        item["type"] != "function_call_output" || item["call_id"] != "write"
+    ));
+    fixture.device.hold_acts(false);
+    fixture.device.start_acts();
+    fixture.settle();
+    assert_eq!(fire(&mut fixture.host, fixture.now), 1);
+    fixture.settle();
+    let requests = fixture.transport.requests();
+    let items = &requests[1].input;
+    let kept: String = items.iter().filter(|m| m["role"] == "assistant")
+        .map(|m| m["content"][0]["text"].as_str().unwrap()).collect();
+    assert_eq!(kept.len(), prefix.len());
+    assert!(kept == prefix);
+    assert_eq!(items.iter().filter(|item|
+        item["type"] == "function_call_output" && item["call_id"] == "write"
+    ).count(), 1);
+    let events = fixture.events(&EventKind::RoundCommitted);
+    assert_eq!(events[0].data["stream_text"], json!({
+        "original_bytes": 65_539, "retained_bytes": 65_535, "truncated": true
+    }));
+}
+
+#[test]
+fn a_later_delta_never_mutates_a_providers_completed_message() {
+    let item = json!({
+        "type":"message", "role":"assistant", "id":"msg_fixed",
+        "content":[{"type":"output_text","text":"final","annotations":[]}]
+    });
+    let mut fixture = Fixture::new(vec![
+        vec![text("before"), Step::Event(TransportEvent::ItemDone(item.clone())), text("after"), completed()],
+        vec![completed()],
+    ]);
+    let mut config = model(Protocol::Functions);
+    config.lifecycle.renew_mode = RenewMode::Auto;
+    config.context.follow = true;
+    fixture.register(0, Ring::Reactor, config);
+    for _ in 0..2 {
+        assert_eq!(fire(&mut fixture.host, fixture.now), 1);
+        fixture.settle();
+    }
+    let requests = fixture.transport.requests();
+    let items = &requests[1].input;
+    let i = items.iter().position(|m| m["id"] == "msg_fixed").unwrap();
+    assert_eq!(items[i - 1]["content"][0]["text"], "before");
+    assert_eq!(items[i], item);
+    assert_eq!(items[i + 1]["content"][0]["text"], "after");
+    let events = fixture.events(&EventKind::RoundCommitted);
+    assert_eq!(events[0].data["stream_text"]["retained_bytes"], 11);
+}
+
+#[test]
 fn terminal_message_text_obeys_free_text_in_the_next_request_without_losing_calls() {
     use hyperreactor_kernel::transport::{MapStatus, ResponseMapper, SseFrame};
     for allowed in [false, true] {
@@ -6409,6 +6645,10 @@ fn terminal_message_text_obeys_free_text_in_the_next_request_without_losing_call
         assert_eq!(requests.len(), 2);
         let input = &requests[1].input;
         let history = serde_json::to_string(input).unwrap();
+        assert_eq!(
+            fixture.events(&EventKind::RoundCommitted)[0].data.get("stream_text").is_some(),
+            allowed
+        );
         for marker in [
             "stream marker",
             "mapped final marker",

@@ -31,6 +31,24 @@ arguments. Only this fixed example disables the Host's `UnidentifiedTarget`
 rule because `HoldButton` uses click policy and the synthetic surface has no
 DOM elements. Keep normal policy for other targets.
 
+## Measure release confirmation
+
+Run the same cases with `--timings` to print one JSON line per device process.
+
+```sh
+cargo run --offline --locked --all-features --manifest-path kernel/Cargo.toml --example scoped_desktop -- --timings
+```
+
+Each sample pairs one release request and receipt by ticket and checks the
+receipt against the program round. The `us` fields use one monotonic clock
+starting just before delivery, after scene startup. `release_send` marks entry
+to device send. `release_reply` marks the Host's `input.released` callback.
+`first_idle` is the first step with no busy program, open round or outstanding
+device work apart from cleanup. If `release_pending_at_idle` is true, the
+release still needs confirmation. On focus loss the empty receipt can arrive
+before idle. `drained` requires both idle and confirmation. These times include
+Host polling and observation overhead and exclude teardown.
+
 ## Boundaries
 
 - The window has ID 1 and a 640 × 400 CSS viewport at 1.5 device pixels per CSS

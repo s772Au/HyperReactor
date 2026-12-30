@@ -301,7 +301,7 @@ pub struct DeviceConfig {
     pub device_scale_factor: Option<f64>,
     /// Image format asked for in `capture` requests.
     pub capture_format: String,
-    /// JPEG quality asked for in `capture` requests.
+    /// JPEG quality in `capture` requests. The browser checks 0..=100 even for PNG.
     pub capture_quality: u8,
     /// How long a scene observation may be used to plan an effect. Zero means
     /// "always use the last observation"; the adapter still validates `epoch`.
@@ -1438,7 +1438,7 @@ pub static FIELDS: &[FieldDoc] = &[
     field("device.viewport", Kind::NullableString, "null", "适配器请求的视口：`native` 或 `WxH`（两边为正整数）；`null` 表示适配器默认 1280x720"),
     field("device.device_scale_factor", Kind::NullableNumber, "null", "设备像素比，指定时须为正的有限数。随附适配器在固定视口下默认使用 1，`native` 下须留为 `null` 并使用浏览器实际值"),
     field("device.capture_format", Kind::String, "\"jpeg\"", "`capture` 请求的图像格式"),
-    field("device.capture_quality", Kind::Uint, "90", "`capture` 请求的 JPEG 质量"),
+    field("device.capture_quality", Kind::Uint, "90", "`capture` 请求的 JPEG 质量；浏览器设备要求 0–100，选择 PNG 时也校验此范围"),
     field("device.scene_max_age_us", Kind::Uint, "0", "场景观测可用于规划效果的最长微秒数；0 表示总是用最近一次观测"),
     field("device.act_ttl_ms", Kind::NullableUint, "null", "`act` 请求在适配器里最多等待的毫秒数；缺省由设备决定"),
     field("device.max_pending", Kind::Uint, "256", "宿主对设备保持的在途请求上限；超过上限的作业在到达设备前被拒"),
@@ -1895,6 +1895,19 @@ impl HostConfig {
     /// reports the unknown fields, the type errors and the semantic problems
     /// together.
     pub fn check(text: &str, now_us: u64) -> Result<(Self, Resolved), Vec<ConfigError>> {
+        Self::check_with_clock(text, |_| now_us)
+    }
+
+    /// Validate a process startup using the document's `clock.start_us` plus
+    /// elapsed boot time. Callers with an absolute host time use [`Self::check`].
+    pub fn check_at_start(text: &str, elapsed_us: u64) -> Result<(Self, Resolved), Vec<ConfigError>> {
+        Self::check_with_clock(text, |clock| clock.start_us.saturating_add(elapsed_us))
+    }
+
+    fn check_with_clock(
+        text: &str,
+        now_us: impl FnOnce(&ClockConfig) -> u64,
+    ) -> Result<(Self, Resolved), Vec<ConfigError>> {
         let value = parse_config_document(text)?;
         let mut errors = Vec::new();
         let clean = check_shape(&value, "", &mut errors);
@@ -1902,7 +1915,7 @@ impl HostConfig {
             errors.sort_by(|a, b| a.path.cmp(&b.path));
             return Err(errors);
         };
-        match config.resolve(now_us) {
+        match config.resolve(now_us(&config.clock)) {
             Ok(resolved) if errors.is_empty() => Ok((config, resolved)),
             Ok(_) => {
                 errors.sort_by(|a, b| a.path.cmp(&b.path));
@@ -2316,6 +2329,12 @@ impl HostConfig {
         }
         if self.device.url.trim().is_empty() {
             errors.push(ConfigError::new("device.url", "the page the adapter opens must be named"));
+        }
+        if self.device.capture_quality > 100 {
+            errors.push(ConfigError::new(
+                "device.capture_quality",
+                "browser capture quality must be between 0 and 100",
+            ));
         }
         // An empty profile path would resolve to the configuration directory.
         // An empty channel would bypass the adapter's default channel.
@@ -3112,14 +3131,15 @@ impl HostConfig {
                                 ),
                             ));
                         }
-                        if let Some(max_output) = config.inference.max_output {
+                        // Check the amount the Trigger actually reserves, including a
+                        // route default when the Trigger does not set its own cap.
+                        if let Some(max_output) = config.inference.max_output.or_else(|| model.default_max_output()) {
                             if max_output > limits.max_output.min(u64::from(u32::MAX)) as u32 {
                                 errors.push(ConfigError::new(
                                     format!("{base}.inference.max_output"),
                                     format!("{max_output} exceeds the model limit {}", limits.max_output),
                                 ));
                             }
-                        } else if let Some(max_output) = model.default_max_output() {
                             config.inference.max_output = Some(max_output);
                         }
                         if config.inference.target_ttfa_ms.is_none()
@@ -3542,6 +3562,28 @@ mod tests {
     }
 
     #[test]
+    fn browser_capture_quality_matches_the_adapter_range() {
+        let mut config = parse("{}");
+        for format in ["jpeg", "png"] {
+            config.device.capture_format = format.into();
+            for quality in [0, 100] {
+                config.device.capture_quality = quality;
+                assert!(config.resolve(0).is_ok(), "{format} quality {quality}");
+            }
+            for quality in [101, 255] {
+                config.device.capture_quality = quality;
+                let errors = config.resolve(0).unwrap_err();
+                assert_eq!(errors.len(), 1, "{errors:?}");
+                assert_eq!(errors[0].path, "device.capture_quality");
+            }
+        }
+        let (stdio, _) = HostConfig::check(
+            r#"{"device":{"kind":"stdio","command":["custom"],"capture_quality":255}}"#, 0,
+        ).unwrap();
+        assert_eq!(stdio.device.capture_quality, 255);
+    }
+
+    #[test]
     fn device_viewport_and_scale_are_checked() {
         let config = parse(r#"{"device":{"viewport":"1024x768","device_scale_factor":1.5}}"#);
         assert_eq!(config.device.viewport.as_deref(), Some("1024x768"));
@@ -3671,6 +3713,37 @@ mod tests {
         let config = HostConfig::default();
         let text = serde_json::to_string(&config).unwrap();
         assert_eq!(HostConfig::from_json_str(&text).unwrap(), config);
+    }
+
+    #[test]
+    fn amr_eco_host_applies_the_selected_model_limit_to_the_effective_output() {
+        use serde_json::{Value, json};
+        let mut value = json!({
+            "device":{"url":"about:blank"},
+            "model": {
+                "kind":"http", "provider":"opendesign-amr", "model":"deepseek-v4.1-flash-eco-1214",
+                "key_env":"HRT_EXAMPLE_KEY", "effort":"max", "max_output":384000
+            },
+            "triggers":[{
+                "source":{"kind":"once","at_ms":0}, "limits":{"max_fires":1},
+                "target":{"kind":"llm"}, "inference":{"protocol":"functions"},
+                "input":{"blocks":[{"kind":"text","text":"review"}],"tools":{"core":false}}
+            }]
+        });
+        let resolve = |input: &Value| HostConfig::from_value(input.clone()).unwrap().resolve(0);
+        let resolved = resolve(&value).unwrap();
+        let inference = &resolved.triggers[0].config.inference;
+        assert_eq!(inference.max_output, Some(384_000));
+        assert_eq!(inference.effort.as_str(), "max");
+        value["model"]["max_output"] = json!(384_001);
+        assert!(resolve(&value).is_err());
+        value["triggers"][0]["inference"]["max_output"] = json!(384_000);
+        assert!(resolve(&value).is_ok(), "the trigger overrides its route default");
+        value["triggers"][0]["inference"]["max_output"] = json!(384_001);
+        assert!(resolve(&value).is_err());
+        value["triggers"][0]["inference"]["max_output"] = json!(4096);
+        value["budget"] = json!({"model":{"max_output":2048}});
+        assert!(resolve(&value).is_err(), "explicit host limits still win");
     }
 
     #[test]

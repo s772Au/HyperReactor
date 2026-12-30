@@ -626,13 +626,20 @@ impl Kernel {
             .as_mut()
             .is_some_and(|admission| admission.release_model_lease(lease))
     }
-    /// Model rounds the kernel charged against the admission budget so far,
-    /// and admission decisions that refused a model round. Program rounds are
-    /// never charged. A kernel without limits reports `(0, 0)`. Read-only.
+    /// Cumulative admission charges (including macro model leases) and
+    /// decisions that refused a model round. Program rounds are never
+    /// charged. A kernel without limits reports `(0, 0)`.
     pub fn admission_charges(&self) -> (u64, u64) {
         self.admission
             .as_ref()
             .map_or((0, 0), |a| (a.charged, a.refused))
+    }
+    /// Model rounds currently holding a concurrency slot. Macro model
+    /// leases share their caller's slot. A kernel without limits holds none.
+    pub fn admission_inflight(&self) -> usize {
+        self.admission.as_ref().map_or(0, |a| {
+            a.normal.active.len() + a.voice.active.len() + a.extra.active.len()
+        })
     }
     /// How many admissions have released a held lane so far. A change means
     /// a wait parked for want of a concurrency or voice slot may be admitted

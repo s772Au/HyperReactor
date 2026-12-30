@@ -112,7 +112,9 @@ reserved_output = min(request.max_output.unwrap_or(default_output), max_output)
 | `image.cap` | 1,024 | 1,024 |
 | `text` 系数 | 3.5 / 1.0 / 4 / 4 / 2 / 2 | 同左 |
 
-`ModelLimits::preset(name)` 接受 `deepseek`、`deepseek-flash`、`deepseek-v4.1-flash`、`minimax-m4`、`minimax_m4`、`m4`，大小写不敏感。
+`ModelLimits::preset(name)` 接受 `deepseek`、`deepseek-flash`、`deepseek-v4.1-flash`、`deepseek-v4.1-flash-eco-1214`、`minimax-m4`、`minimax_m4`、`m4`，大小写不敏感。
+
+`deepseek-v4.1-flash-eco-1214` 单独使用 1,000,000 的上下文预算和 384,000 的输出上限。默认仍预留 2,048，文本和图像暂用上表的 DeepSeek 估算规则。宿主优先使用 Trigger 的 `inference.max_output`，缺省时取所选路由的 `max_output`，两者都受实际预算限制。这里的数值是本地规划参数。短请求可以验证接口接受输出选项，不能据此推断长上下文和完整长输出的可用性。
 
 覆盖方式：
 

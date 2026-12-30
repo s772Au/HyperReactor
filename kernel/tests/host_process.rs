@@ -1334,6 +1334,34 @@ fn the_device_tree_dies_with_the_host() {
 }
 
 #[test]
+fn a_config_preamble_cannot_hide_the_start_offset_from_recovery_check() {
+    let dir = TempDir::new("clock-offset");
+    let mut trigger = capture_trigger();
+    trigger["limits"]["expires_at_us"] = json!(60_000_000);
+    for prefix in ["", "\u{feff}"] {
+        for (start_us, expected) in [(0, EXIT_OK), (90_000_000, EXIT_CONFIG)] {
+            let config = json!({
+                "clock": {"start_us": start_us},
+                "device": {"url": "示例.html"},
+                "triggers": [trigger]
+            });
+            let document = format!("{prefix}{config}");
+            // Embedded callers supply the full host time, including any offset.
+            assert!(HostConfig::check(&document, 0).is_ok());
+            // Elapsed startup time also counts and must not wrap the clock.
+            assert!(HostConfig::check_at_start(&document, u64::MAX - 60_000_000)
+                .is_err_and(|errors| errors.iter().any(|e| e.path == "triggers[0].limits.expires_at_us")));
+            let path = dir.write("配置.json", &document);
+            let result = Running::start(&path, &["--recovery-check"], &[]).wait();
+            assert_eq!(result.code, expected, "prefix={prefix:?}, start={start_us}: {}", result.stderr);
+            if expected == EXIT_CONFIG {
+                assert!(result.stderr.contains("triggers[0].limits.expires_at_us"), "{}", result.stderr);
+            }
+        }
+    }
+}
+
+#[test]
 fn the_start_offset_is_part_of_the_validation_clock() {
     let dir = TempDir::new("offset");
     let mut config = base_config(&dir);
@@ -1408,6 +1436,25 @@ fn capture_change_budgets_survive_all_config_loaders() {
     let mut expected = HostConfig::default().capture;
     expected.change.sample_ms = 200;
     assert_eq!(HostConfig::from_value(config).unwrap().capture, expected);
+}
+
+#[test]
+fn invalid_browser_capture_quality_prevents_startup() {
+    let dir = TempDir::new("browser-quality");
+    let adapter = dir.write("probe.mjs", r#"
+        import { writeFileSync } from "node:fs";
+        writeFileSync(new URL("./started", import.meta.url), "unexpected");
+    "#);
+    let mut config = base_config(&dir);
+    config["device"]["adapter"] = json!(text(&adapter));
+    config["device"]["capture_quality"] = json!(101);
+    let path = config_path(&dir, &config);
+    let finished = Running::start(&path, &["--self-test"], &[]).wait();
+    assert_eq!(finished.code, EXIT_CONFIG, "{}", finished.stderr);
+    assert!(finished.stderr.contains("device.capture_quality:"));
+    assert!(finished.stdout.is_empty());
+    assert!(!dir.path().join("started").exists());
+    assert!(!dir.path().join("obs").exists());
 }
 
 #[test]

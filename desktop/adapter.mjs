@@ -225,6 +225,10 @@ if (import.meta.main) {
       if (readOnly) {
         // The private pipe keeps the original request separate from the
         // fixture's observation. No request field can select an HWND.
+        if (!Array.isArray(message) || message.length !== 2) {
+          write({ type: "log", level: "warn", msg: "malformed fixture message" });
+          continue;
+        }
         const [sample, request] = message;
         if (!validSample(sample)) {
           device.observe(null);
@@ -234,7 +238,9 @@ if (import.meta.main) {
         device.observe(sample);
         const { dpr } = target.viewport;
         const last = target.position({ x: (sample.width - 1) / dpr, y: (sample.height - 1) / dpr });
-        if (last.x !== sample.lastX || last.y !== sample.lastY) throw new Error("pixel mapping mismatch");
+        if (last.code || last.x !== sample.lastX || last.y !== sample.lastY) {
+          throw new Error("pixel mapping mismatch");
+        }
         message = request;
       }
       device.receive(message);

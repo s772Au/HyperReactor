@@ -1582,6 +1582,84 @@ fn panel_events_hide_raw_payloads_unless_asked() {
 }
 
 #[test]
+fn panel_events_preserve_macro_attribution_and_capability_scope_without_raw() {
+    let (server, bus, _) = panel();
+    let addr = server.local_addr();
+    let (t1, _) = handles();
+    bus.emit(
+        10,
+        EventKind::EffectQueued,
+        Some(t1),
+        None,
+        json!({
+            "effect_id": 1,
+            "op": "click",
+            "origin": "macro_step",
+            "root_round": 3,
+            "parent_round": 4,
+            "invocation": 7,
+            "step": "click_ok",
+            "step_ticket": 42,
+            "stream": [2, 5],
+            "text": "private page text",
+        }),
+    );
+    bus.emit(
+        11,
+        EventKind::RoundStarted,
+        Some(t1),
+        Some(5),
+        json!({
+            "target": "program",
+            "origin": "macro_step",
+            "root_round": 3,
+            "parent_round": 4,
+            "invocation": 7,
+            "step": "run_helper",
+            "via": "program",
+        }),
+    );
+    bus.emit(
+        12,
+        EventKind::TriggerStateChanged,
+        Some(t1),
+        None,
+        json!({
+            "to": "revoked",
+            "scope": "capabilities",
+            "note": "private revocation note",
+        }),
+    );
+
+    let plain = request(addr, "GET", "/events", &[], None).expect("events");
+    assert_eq!(plain.status, 200);
+    assert!(!plain.body.contains("private page text"));
+    assert!(!plain.body.contains("private revocation note"));
+    let body = plain.json();
+    assert_eq!(body["raw"], json!(false));
+
+    let effect = &body["events"][0]["data"];
+    assert_eq!(effect["origin"], json!("macro_step"));
+    assert_eq!(effect["root_round"], json!(3));
+    assert_eq!(effect["parent_round"], json!(4));
+    assert_eq!(effect["invocation"], json!(7));
+    assert_eq!(effect["step"], json!("click_ok"));
+    assert_eq!(effect["step_ticket"], json!(42));
+    assert_eq!(effect["stream"], json!([2, 5]));
+    assert!(effect.get("text").is_none());
+
+    let sub_round = &body["events"][1]["data"];
+    assert_eq!(sub_round["origin"], json!("macro_step"));
+    assert_eq!(sub_round["via"], json!("program"));
+    assert_eq!(sub_round["step"], json!("run_helper"));
+
+    let state = &body["events"][2]["data"];
+    assert_eq!(state["to"], json!("revoked"));
+    assert_eq!(state["scope"], json!("capabilities"));
+    assert!(state.get("note").is_none());
+}
+
+#[test]
 fn panel_treats_an_empty_since_as_zero() {
     let (server, bus, _) = panel();
     let addr = server.local_addr();
@@ -1834,4 +1912,48 @@ fn trigger_groups_and_labels_follow_edits_only_on_raw_panel_routes() {
     let edited = request(addr, "GET", "/summary?raw=1", &[], None).unwrap().json();
     assert_eq!(edited["triggers"][0]["group"], Value::Null);
     assert_eq!(edited["triggers"][0]["labels"], json!(["private-new"]));
+}
+
+#[test]
+fn projection_preserves_macro_round_attribution_when_later_events_omit_it() {
+    let (t1, _) = handles();
+    let mut projection = Projection::new();
+    projection.apply(&ObsEvent {
+        seq: 1,
+        at_us: 100,
+        kind: EventKind::EffectQueued,
+        trigger: Some(t1),
+        round: None,
+        data: json!({
+            "effect_id": 1,
+            "op": "click",
+            "origin": "macro_step",
+            "root_round": 3,
+            "parent_round": 4,
+            "invocation": 7,
+            "step": "click_ok",
+        }),
+    });
+    projection.apply(&ObsEvent {
+        seq: 2,
+        at_us: 200,
+        kind: EventKind::EffectApplied,
+        trigger: Some(t1),
+        round: None,
+        data: json!({
+            "effect_id": 1,
+            "op": "click",
+            "invocation": 7,
+            "step": "click_ok",
+            "ticket": 12,
+        }),
+    });
+    let summary = projection.summary();
+    assert_eq!(summary.effects.len(), 1);
+    let effect = &summary.effects[0];
+    assert_eq!(effect.root_round, Some(3));
+    assert_eq!(effect.parent_round, Some(4));
+    assert_eq!(effect.invocation, Some(7));
+    assert_eq!(effect.ticket, Some(12));
+    assert_eq!(effect.status, "applied");
 }

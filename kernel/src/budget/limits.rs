@@ -221,6 +221,11 @@ impl ModelLimits {
     pub fn preset(name: &str) -> Option<Self> {
         match name.to_ascii_lowercase().as_str() {
             "deepseek" | "deepseek-flash" | "deepseek-v4.1-flash" => Some(Self::deepseek()),
+            "deepseek-v4.1-flash-eco-1214" => Some(Self {
+                name: "deepseek-v4.1-flash-eco-1214".into(),
+                max_output: 384_000,
+                ..Self::deepseek()
+            }),
             "minimax-m4" | "minimax_m4" | "m4" => Some(Self::minimax_m4()),
             _ => None,
         }

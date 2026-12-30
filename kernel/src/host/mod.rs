@@ -279,22 +279,57 @@ const VOICE_MAILBOX_CAPACITY: usize = 64;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VoiceSendError { MailboxFull }
 
+/// The result of posting a trusted indication with feedback. The Host never
+/// waits for a reader. A receipt describes processing at the voice gate, not
+/// a model completion or confirmation from a device.
+#[derive(Debug)]
+#[must_use]
+pub enum VoiceSubmission {
+    /// The Host is stopped, shut down or gone. Nothing was enqueued.
+    Closed,
+    /// Stop bypassed the mailbox. Only the latch transition is known here.
+    StopLatched { fresh: bool },
+    /// One response from Host::voice_indication. Disconnection without a
+    /// response means that processing was not confirmed. Do not blindly retry.
+    Receipt(std::sync::mpsc::Receiver<crate::voice::VoiceAck>),
+}
+
+struct VoiceMail {
+    indication: crate::voice::VoiceIndication,
+    reply: Option<std::sync::mpsc::SyncSender<crate::voice::VoiceAck>>,
+}
+
 pub(crate) struct VoiceControlShared {
     /// Highest-priority Stop latch. Set by any producer thread; the host swaps
     /// it to false and turns it into the one existing Host::estop.
     stop_latched: AtomicBool,
-    pending: Mutex<VecDeque<crate::voice::VoiceIndication>>,
+    pending: Mutex<Option<VecDeque<VoiceMail>>>,
     wake: StopHandle,
 }
-impl VoiceControlShared {
+
+/// Only the Host owns this endpoint. Close under the same lock as post,
+/// including when a producer is racing Host destruction. Producer clones
+/// must never keep an unread receipt alive after the consumer has gone.
+struct VoiceInbox {
+    shared: Arc<VoiceControlShared>,
+}
+impl VoiceInbox {
     fn new(wake: StopHandle) -> Self {
-        Self { stop_latched: AtomicBool::new(false), pending: Mutex::new(VecDeque::new()), wake }
+        Self { shared: Arc::new(VoiceControlShared {
+            stop_latched: AtomicBool::new(false),
+            pending: Mutex::new(Some(VecDeque::new())),
+            wake,
+        }) }
     }
-    fn clear(&self) {
-        self.stop_latched.store(false, Ordering::SeqCst);
-        if let Ok(mut pending) = self.pending.lock() {
-            pending.clear();
-        }
+    fn close(&self) {
+        let unread = self.shared.pending.lock().unwrap_or_else(PoisonError::into_inner).take();
+        // Release readers outside the mailbox lock.
+        drop(unread);
+    }
+}
+impl Drop for VoiceInbox {
+    fn drop(&mut self) {
+        self.close();
     }
 }
 
@@ -310,20 +345,44 @@ pub struct VoiceControlHandle {
 impl VoiceControlHandle {
     /// Submit a gate-constructed indication. Stop is an atomic latch (always
     /// accepted, even when the non-Stop mailbox is full); other kinds return
-    /// MailboxFull when the bounded queue is full.
+    /// MailboxFull when the bounded queue is full. This fire-and-forget API
+    /// reports neither closure nor admission. Use submit_with_ack for those.
     pub fn submit(&self, indication: crate::voice::VoiceIndication) -> Result<(), VoiceSendError> {
         if matches!(indication.kind(), crate::voice::VoiceKind::Stop { .. }) {
             self.request_stop();
             return Ok(());
         }
-        let mut pending = self.shared.pending.lock().unwrap_or_else(PoisonError::into_inner);
+        self.post(VoiceMail { indication, reply: None }).map(|_| ())
+    }
+
+    /// Post through the same bounded FIFO as submit. Only callers requesting
+    /// a receipt allocate a reply channel. Dropping a reader never withdraws
+    /// a submitted request. Use try_recv when driving the Host on this thread.
+    pub fn submit_with_ack(
+        &self,
+        indication: crate::voice::VoiceIndication,
+    ) -> Result<VoiceSubmission, VoiceSendError> {
+        if matches!(indication.kind(), crate::voice::VoiceKind::Stop { .. }) {
+            return Ok(VoiceSubmission::StopLatched { fresh: self.request_stop() });
+        }
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        if self.post(VoiceMail { indication, reply: Some(tx) })? {
+            Ok(VoiceSubmission::Receipt(rx))
+        } else {
+            Ok(VoiceSubmission::Closed)
+        }
+    }
+
+    fn post(&self, mail: VoiceMail) -> Result<bool, VoiceSendError> {
+        let mut mailbox = self.shared.pending.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(pending) = mailbox.as_mut() else { return Ok(false); };
         if pending.len() >= VOICE_MAILBOX_CAPACITY {
             return Err(VoiceSendError::MailboxFull);
         }
-        pending.push_back(indication);
-        drop(pending);
+        pending.push_back(mail);
+        drop(mailbox);
         self.shared.wake.wake();
-        Ok(())
+        Ok(true)
     }
 
     pub fn send(&self, indication: crate::voice::VoiceIndication) -> Result<(), VoiceSendError> {
@@ -350,6 +409,15 @@ impl VoiceControlHandle {
 enum VoiceRetry {
     RecipientBusy,
     Admission { release_epoch: u64, at: Option<u64>, reason: Refusal },
+}
+
+/// A live utterance can outlast the bounded replay history. Keep the
+/// closure bit beside the cancellable round, without retaining more text.
+#[derive(Clone, Copy)]
+struct ActiveVoice {
+    id: RoundId,
+    finalized: bool,
+    redirected: bool,
 }
 
 /// Outcome of trying the oldest pending voice Query.
@@ -861,6 +929,9 @@ struct AppliedBudget {
 }
 
 pub struct Host {
+    /// Keep first. Rust drops fields in declaration order. Unread receipts
+    /// must disconnect before dependencies can join any waiting producers.
+    voice_inbox: VoiceInbox,
     config: HostConfig,
     harness: Harness,
     /// The last effective budget declaration this host actually reconciled per
@@ -1067,10 +1138,8 @@ pub struct Host {
     voice_state: crate::voice::VoiceState,
     /// All pending transcripts belong to one generation of the voice owner.
     voice_queue_owner: Option<Handle>,
-    /// Cross-thread trusted local sidecar mailbox and atomic Stop latch.
-    voice_shared: Arc<VoiceControlShared>,
-    /// Voice-origin rounds that an authenticated Redirect may still cancel.
-    voice_rounds: HashMap<u64, RoundId>,
+    /// Voice-origin rounds, including cancellations awaiting settlement.
+    voice_rounds: HashMap<u64, ActiveVoice>,
     /// Last admission retry bookkeeping for pending voice Queries.
     voice_retry: Option<VoiceRetry>,
     /// Voice payload consumed by dispatch_turn for the next voice-origin round.
@@ -1423,7 +1492,7 @@ impl Host {
             views: view::ViewStore::default(),
             voice_state: crate::voice::VoiceState::new(voice_max_pending, voice_max_utterance_bytes),
             voice_queue_owner: None,
-            voice_shared: Arc::new(VoiceControlShared::new(voice_wake)),
+            voice_inbox: VoiceInbox::new(voice_wake),
             voice_rounds: HashMap::new(),
             voice_retry: None,
             pending_voice_payload: None,
@@ -1898,7 +1967,7 @@ impl Host {
     /// Cross-thread handle for the trusted local voice gate/embedder. It does
     /// not borrow the Host; Stop latches atomically and wakes this host.
     pub fn voice_control_handle(&self) -> VoiceControlHandle {
-        VoiceControlHandle { shared: self.voice_shared.clone() }
+        VoiceControlHandle { shared: self.voice_inbox.shared.clone() }
     }
 
     pub fn is_estopped(&self) -> bool {
@@ -4022,7 +4091,7 @@ impl Host {
         };
         // Observe Stop again after write-ahead and inside each final check.
         // Only the Host consumes the latch, after bridge borrows are released.
-        let stop = self.config.voice.enabled.then_some(&self.voice_shared.stop_latched);
+        let stop = self.config.voice.enabled.then_some(&self.voice_inbox.shared.stop_latched);
         let sent = self.bridge.dispatch_interruptible(self.harness.kernel_mut(), now, &mut ctx, stop);
         if self.voice_stop_pending() {
             self.voice_stop_checkpoint(now);
@@ -4312,6 +4381,10 @@ impl Host {
         }
         let id = ack.utterance_id;
         if !self.voice_state.mark_finalized(id) { return; }
+        // A new final can be dispatched before its acceptance is recorded.
+        if let Some(active) = self.voice_rounds.get_mut(&id) {
+            active.finalized = true;
+        }
         let from_pending = self.voice_state.pending_of(id).map(|p| (p.text.len(), p.original_bytes, p.truncated));
         let (bytes, original, truncated) = from_pending.unwrap_or((ack.text_bytes.unwrap_or(0), ack.original_bytes.unwrap_or(0), ack.truncated));
         let ack_kind = match ack.kind {
@@ -4350,24 +4423,25 @@ impl Host {
         self.voice_rounds.clear();
         self.voice_retry = None;
         self.pending_voice_payload = None;
-        self.voice_shared.clear();
+        self.voice_inbox.shared.stop_latched.store(false, Ordering::SeqCst);
+        self.voice_inbox.close();
     }
 
     /// Consume the atomic Stop latch and apply the one existing Host::estop.
     /// Returns false when already estopped (still clears the pending queue).
     fn voice_latch_stop(&mut self, now: u64) -> bool {
         if !self.config.voice.enabled {
-            self.voice_shared.stop_latched.store(false, Ordering::SeqCst);
+            self.voice_inbox.shared.stop_latched.store(false, Ordering::SeqCst);
             return false;
         }
-        if !self.voice_shared.stop_latched.swap(false, Ordering::SeqCst) { return false; }
+        if !self.voice_inbox.shared.stop_latched.swap(false, Ordering::SeqCst) { return false; }
         self.voice_apply_stop(now, None);
         true
     }
 
     fn voice_apply_stop(&mut self, now: u64, detail: Option<&str>) -> bool {
         let already = self.estopped.is_some();
-        self.voice_shared.stop_latched.store(false, Ordering::SeqCst);
+        self.voice_inbox.shared.stop_latched.store(false, Ordering::SeqCst);
         self.voice_clear_state();
         if already { return false; }
         self.now = now;
@@ -4385,12 +4459,17 @@ impl Host {
             return true;
         }
         let indications: Vec<_> = {
-            let mut pending = self.voice_shared.pending.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut mailbox = self.voice_inbox.shared.pending.lock().unwrap_or_else(PoisonError::into_inner);
+            let Some(pending) = mailbox.as_mut() else { return false; };
             pending.drain(..).collect()
         };
-        for indication in indications {
+        for VoiceMail { indication, reply } in indications {
+            if self.voice_latch_stop(now) { return true; }
             if self.estopped.is_some() { break; }
-            let _ = self.voice_indication(indication, now);
+            let ack = self.voice_indication(indication, now);
+            if let Some(reply) = reply {
+                let _ = reply.try_send(ack);
+            }
         }
         false
     }
@@ -4519,6 +4598,23 @@ impl Host {
         }
     }
 
+    /// Describe the utterance that is actually waiting, without its text.
+    fn report_voice_queued(
+        &self,
+        now: u64,
+        owner: Option<Handle>,
+        pending: &crate::voice::PendingVoice,
+        reason: &str,
+        bounds: (usize, usize, bool),
+    ) {
+        let (bytes, original, truncated) = bounds;
+        self.bus.emit(now, EventKind::Other("voice.queued".to_owned()), owner, None, json!({
+            "seq": pending.seq, "utterance_id": pending.utterance_id, "reason": reason,
+            "queue_len": self.voice_state.pending_len(), "channel": self.config.voice.channel,
+            "bytes": bytes, "original_bytes": original, "truncated": truncated,
+        }));
+    }
+
     /// Validate the unique reserved voice owner and try to start its oldest
     /// pending Query through the existing voice admission. Nothing is removed
     /// from the pending queue until an actual turn is emitted.
@@ -4572,10 +4668,8 @@ impl Host {
             } else {
                 return self.voice_reject_pending_all(now, "owner_not_fireable");
             };
-            self.bus.emit(now, EventKind::Other("voice.queued".to_owned()), Some(owner), None, json!({
-                "seq": front.seq, "utterance_id": front.utterance_id, "reason": code,
-                "queue_len": self.voice_state.pending_len(), "channel": self.config.voice.channel,
-            }));
+            self.report_voice_queued(now, Some(owner), &front, code,
+                (front.text.len(), front.original_bytes, front.truncated));
             return Some(VoiceAttempt::Queued { reason: code.to_owned() });
         }
         let Some(pending) = self.voice_state.take_pending(front.utterance_id) else { return None; };
@@ -4591,7 +4685,11 @@ impl Host {
                 return Some(VoiceAttempt::Rejected { reason: "estopped".to_owned() });
             }
             round = id.get();
-            self.voice_rounds.insert(pending.utterance_id, id);
+            self.voice_rounds.insert(pending.utterance_id, ActiveVoice {
+                id,
+                finalized: self.voice_state.is_finalized(pending.utterance_id),
+                redirected: false,
+            });
         }
         self.voice_retry = None;
         // Only the admitted Query arms a capture. A queued partial or a
@@ -4642,7 +4740,15 @@ impl Host {
         let _ = self.voice_expire_pending_keeping(now, keep);
         self.voice_sync_recipient(now);
         let pending_existed = self.voice_state.pending_of(utid).is_some();
-        let acceptance = if ind.is_final() {
+        // voice_indication pruned ended rounds. History turnover must never
+        // let a new pending entry hide the target of a later Redirect.
+        let acceptance = if let Some(active) = self.voice_rounds.get(&utid) {
+            if active.finalized {
+                Err(crate::voice::VoiceError::UtteranceFinalized)
+            } else {
+                Ok(QueryAcceptance::Duplicate { utterance_id: utid })
+            }
+        } else if ind.is_final() {
             self.voice_state.submit_query_final_with_validity(
                 ind.seq(), utid, ind.text(), ind.confidence(), ind.at_us(), valid_until_us,
             )
@@ -4687,40 +4793,35 @@ impl Host {
                 ack
             }
             Ok(QueryAcceptance::New { .. }) => {
-                let front = self.voice_state.front_pending().cloned();
-                let (bytes, original, truncated) = front.as_ref()
-                    .filter(|p| p.utterance_id == utid)
-                    .map_or((0, 0, false), |p| (p.text.len(), p.original_bytes, p.truncated));
-                if front.as_ref().is_none_or(|p| p.utterance_id != utid) {
-                    let reason = match self.voice_retry {
+                // New always appends exactly one item. Read the metadata
+                // before admission can remove it, without copying any text.
+                let pending = self.voice_state.back_pending().expect("new voice query was appended");
+                debug_assert_eq!(pending.utterance_id, utid);
+                let behind = self.voice_state.pending_len() > 1;
+                let bounds = if behind && !ind.exact_queue_bounds() {
+                    (0, 0, false) // Phase143 compatibility for the initial queued ack.
+                } else {
+                    (pending.text.len(), pending.original_bytes, pending.truncated)
+                };
+                let (bytes, original, truncated) = bounds;
+                let wait = if behind {
+                    Some(match self.voice_retry {
                         Some(VoiceRetry::Admission { reason, .. }) => Self::voice_refusal_code(reason),
                         Some(VoiceRetry::RecipientBusy) => "inflight_cap",
                         None => "waiting_admission",
-                    };
+                    })
+                } else if self.voice_commit_in_flight() {
+                    Some("voice_commit_pending")
+                } else {
+                    None
+                };
+                if let Some(reason) = wait {
                     let mut ack = Self::voice_ack(ind, VoiceAckKind::Queued).with_reason(reason);
                     ack.queue_len = self.voice_state.pending_len();
                     ack.text_bytes = Some(bytes);
                     ack.original_bytes = Some(original);
                     ack.truncated = truncated;
-                    self.bus.emit(now, EventKind::Other("voice.queued".to_owned()), None, None, json!({
-                        "seq": ind.seq(), "utterance_id": utid, "reason": reason,
-                        "queue_len": ack.queue_len, "bytes": bytes, "original_bytes": original,
-                        "truncated": truncated,
-                    }));
-                    self.voice_finalize_ack(ind, &ack, now);
-                    return ack;
-                }
-                if self.voice_commit_in_flight() {
-                    let mut ack = Self::voice_ack(ind, VoiceAckKind::Queued).with_reason("voice_commit_pending");
-                    ack.queue_len = self.voice_state.pending_len();
-                    ack.text_bytes = Some(bytes);
-                    ack.original_bytes = Some(original);
-                    ack.truncated = truncated;
-                    self.bus.emit(now, EventKind::Other("voice.queued".to_owned()), None, None, json!({
-                        "seq": ind.seq(), "utterance_id": utid, "reason": "voice_commit_pending",
-                        "queue_len": ack.queue_len, "bytes": bytes, "original_bytes": original,
-                        "truncated": truncated,
-                    }));
+                    self.report_voice_queued(now, None, pending, reason, bounds);
                     self.voice_finalize_ack(ind, &ack, now);
                     return ack;
                 }
@@ -4763,22 +4864,28 @@ impl Host {
         // Only voice-origin model rounds that have not ended are candidates.
         // Every other id (unknown, duplicate, other Trigger's round, finished
         // voice round, replayed redirect) is ignored without side effects.
-        self.voice_rounds.retain(|_, rid| self.rounds.get(*rid).is_some_and(|r| !r.ended()));
+        self.voice_prune_rounds();
         let mut superseded = removed.clone();
         let mut ignored = Vec::new();
         let mut cancelled_rounds = Vec::new();
         for id in &unique {
             if removed.contains(id) { continue; }
-            let Some(rid) = self.voice_rounds.get(id).copied() else { ignored.push(*id); continue; };
+            let Some(active) = self.voice_rounds.get_mut(id).filter(|v| !v.redirected) else {
+                ignored.push(*id);
+                continue;
+            };
+            let rid = active.id;
             let is_live_voice = self.rounds.get(rid).is_some_and(|r| !r.ended() && r.voice_payload.is_some());
             if !is_live_voice { ignored.push(*id); continue; }
+            // Cancellation may still have effects to settle. Consume Redirect
+            // once, but keep this id reserved until voice_prune_rounds sees an end.
+            active.redirected = true;
             let in_llm = self.llm_rounds.iter().any(|r| r.id == rid);
             if in_llm {
                 llm::cancel_round(self, rid, "voice_redirect", now);
             } else {
                 self.fail_round(rid, "voice_redirect", now);
             }
-            self.voice_rounds.remove(id);
             superseded.push(*id);
             cancelled_rounds.push(rid.get());
         }
@@ -4855,12 +4962,12 @@ impl Host {
     /// first put a locally-held Turn back into its round so estop can abort it
     /// before the checkpoint consumes the Stop.
     pub(crate) fn voice_stop_pending(&self) -> bool {
-        self.config.voice.enabled && self.voice_shared.stop_latched.load(Ordering::SeqCst)
+        self.config.voice.enabled && self.voice_inbox.shared.stop_latched.load(Ordering::SeqCst)
     }
 
     fn voice_prune_rounds(&mut self) {
         let rounds = &self.rounds;
-        self.voice_rounds.retain(|_, id| rounds.get(*id).is_some_and(|round| !round.ended()));
+        self.voice_rounds.retain(|_, active| rounds.get(active.id).is_some_and(|round| !round.ended()));
     }
 
     /// A voice-origin round that has left Streaming but not yet committed still
@@ -4868,8 +4975,8 @@ impl Host {
     /// one pass instead of assembling a new turn against a stale base while
     /// the previous voice answer is Draining/Committing.
     fn voice_commit_in_flight(&self) -> bool {
-        self.voice_rounds.values().any(|id| {
-            self.llm_rounds.iter().any(|round| round.id == *id
+        self.voice_rounds.values().filter(|active| !active.redirected).any(|active| {
+            self.llm_rounds.iter().any(|round| round.id == active.id
                 && matches!(round.state, llm::ModelState::Draining | llm::ModelState::Committing))
         })
     }
@@ -6231,6 +6338,7 @@ impl Host {
     /// cleanup once. Callers wanting to await a delayed device can keep
     /// stepping the stopped host before calling this terminal method.
     pub fn shutdown(&mut self) {
+        self.voice_inbox.close();
         let mut runners = std::mem::take(&mut self.runners);
         for runner in &mut runners {
             runner.shutdown(self);
