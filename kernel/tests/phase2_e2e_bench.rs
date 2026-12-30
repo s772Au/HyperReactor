@@ -1273,6 +1273,7 @@ fn cpu_memory_summary(isolated: &Value, measured: bool) -> Value {
         "scope": "process-isolated child invocations of this test binary; each child runs only warmup and the measured deterministic workload, and the parent test suite is excluded",
         "method": "re-exec current_exe 3 times with --exact phase2_local_e2e_benchmark_contract --nocapture --test-threads=1 and HRT_PHASE2_ISOLATED_CHILD=1; Windows GetProcessTimes + psapi GetProcessMemoryInfo, reusing the bench_gperf sampler pattern",
         "workload": first["workload"],
+        "iterations": first["iterations"],
         "sampling": sampling,
         "summary": isolated["summary"],
         "samples": isolated["samples"],

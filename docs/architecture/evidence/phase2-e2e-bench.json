@@ -98,6 +98,7 @@
       "warmup_iterations": 4,
       "workload": "deterministic success_action + success_text rounds, each creating a fresh Host with RecordingDevice pump and ManualTransport"
     },
+    "iterations": 12,
     "memory": {
       "note": "first sample memory values are shown for continuity; 3-sample min/median/max/mean/variance/stddev are in summary; working set, peak working set and private usage come from GetProcessMemoryInfo and include warmup, test-binary startup baseline and fixture allocations; not allocator-attributed per Host",
       "peak_rss_bytes": 20987904,

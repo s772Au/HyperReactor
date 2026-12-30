@@ -2,7 +2,7 @@
 
 状态：2026-12-30 初版（P1“可复现证据与端到端基准”，含独立复核 B1/B2 修复）；2026-12-31 增补 Windows 独立子进程 CPU/内存采样（#552），随后扩展为预热 4 轮 + 3 次独立子进程重复采样及离散度统计（见 §4/§5）。
 关联（均为独立复核中的开放 PR，不在本文件修改范围）：`docs/architecture/BASELINE.md`（#489）、`docs/architecture/TRUST-BOUNDARIES.md`（#490）、`docs/architecture/MODULE-BOUNDARIES.md`（#491）、`docs/architecture/PHASE2-ROADMAP.md`（#492）。
-运行基线：初版夹具基于 `origin/main` 的 `e1697f7`（#488）；2026-12-31 增补 CPU/内存采样基于 `ad535da`（#544），随后 #552（`7437f79`）合入主线；本次预热/多轮增补基于 `2a89fcf`（含 #595，2026-12-31）。夹具与证据只涉及测试、文档与证据 JSON，不改生产代码。
+运行基线：初版夹具基于 `origin/main` 的基线提交 `e1697f7`（#488 音频修复）；初版夹具 PR 为 #498；2026-12-31 增补 CPU/内存采样基于 `ad535da`（#544），随后 #552（`7437f79`）合入主线；本次预热/多轮增补基于 `2a89fcf`（含 #595，2026-12-31）。夹具与证据只涉及测试、文档与证据 JSON，不改生产代码。
 
 ## 1. 目的与范围
 
@@ -23,7 +23,7 @@
 |---|---|---|---|---|
 | 合成/单测 | serde、几何、脱敏、纯函数表测试 | 局部逻辑与边界 | 线程、OS、设备、完整流程 | 已有大量；新增纯边界必须补 |
 | 集成测试（Rust/Node） | `host_llm`、`host_recovery`、`host_bridge`、`cancel_effect_terminal`、`contract_*`、`adapter-scene` | 模块组合与协议契约 | 真实 Chrome、OS 隔离、真实供应商 | 已有；按 BASELINE #489，CI 执行覆盖为 34/168（168 为本 PR 新增前的基线口径，本 PR 后集成目标为 169）；本 PR 新目标**不接入** `npm test` 执行，CI 的 `all-targets` check 只编译、不运行它 |
-| 本地确定性端到端（初版 #488 + CPU/内存增补） | [`phase2_e2e_bench.rs`](../../kernel/tests/phase2_e2e_bench.rs)；[实测 JSON](evidence/phase2-e2e-bench.json) | 真实 Host 的模型决策→设备回执/拒绝→提交、durable checkpoint 恢复、Stop 取消回收、脚本 token 与逻辑步骤延迟、Windows 独立子进程 3 样本预热+重复采样的进程级 CPU/峰值工作集与离散度 | 真实模型/网络时延、真实传感器、逐 Host CPU/内存归因、OS 线程数、断电/硬杀持久性 | Windows 11 ARM64 本次实跑通过；固定 4 任务分类套件 + 1 个恢复/取消/线程 ack 场景 + 3 次独立隔离子进程（每次 4 轮预热 + 12 轮采样，共 36 轮，仅 Windows） |
+| 本地确定性端到端（初版 #498 + CPU/内存增补） | [`phase2_e2e_bench.rs`](../../kernel/tests/phase2_e2e_bench.rs)；[实测 JSON](evidence/phase2-e2e-bench.json) | 真实 Host 的模型决策→设备回执/拒绝→提交、durable checkpoint 恢复、Stop 取消回收、脚本 token 与逻辑步骤延迟、Windows 独立子进程 3 样本预热+重复采样的进程级 CPU/峰值工作集与离散度 | 真实模型/网络时延、真实传感器、逐 Host CPU/内存归因、OS 线程数、断电/硬杀持久性 | Windows 11 ARM64 本次实跑通过；固定 4 任务分类套件 + 1 个恢复/取消/线程 ack 场景 + 3 次独立隔离子进程（每次 4 轮预热 + 12 轮采样，共 36 轮，仅 Windows） |
 | 真实 OS/设备 | Windows FFI、AppContainer、原生桌面、真实浏览器适配器 | OS 行为、权限与句柄生命周期 | 真实模型与完整端到端任务 | 部分测试存在；真实 AppContainer 正向验收、Windows x64 未完成（见 #490/#489） |
 | 真实模型/供应商 | 操作者授权的在线端点调用 | 实际模型交互与协议兼容 | 不能替代离线确定性与安全检查 | 未纳入常规验证；需额外授权、隔离与费用 |
 | 端到端（真实环境） | 真实浏览器 + 授权模型 + 真实权限全链路 | 全链路真实效果 | — | 当前无常态可复现证据，待建设 |
@@ -119,4 +119,4 @@ git diff --check
 
 ## 8. 回滚
 
-无生产代码/配置/接口变更。回滚初版夹具（#498）即 revert 其提交（`30f9fad` 测试/文档/JSON、`3a770a7` 本地路径清理与复核修复；squash 合入对应一次 revert）或删除三个文件（[`phase2_e2e_bench.rs`](../../kernel/tests/phase2_e2e_bench.rs)、[`phase2-e2e-bench.json`](evidence/phase2-e2e-bench.json)、本文件）；回滚 2026-12-31 的 CPU/内存增补即 revert 对应提交（隔离子进程采样代码、证据 JSON 的 `cpu_memory` 更新与本文件说明），不影响任务/延迟/恢复/取消/token 指标。回滚本次预热/多轮增补即 revert 对应提交（测试、证据 JSON 与文档说明），不影响任务/延迟/恢复/取消/token 指标。证据 schema 仍为 `phase2-local-e2e-v1`：初版增补 `anchor_us`、ack 观察字段等并保持旧字段语义；#552 把 `cpu_memory` 从 `unverified` 占位更新为 Windows 实测（非 Windows 保持 `unverified`）；本次扩展为预热 4 轮 + 3 次独立子进程采样，旧 `cpu`/`memory` 字段仍保留第 1 个样本语义，新增 `sampling`/`summary`/`samples` 字段（旧字段见 §4/§5），后续扩展指标应继续新增字段并保持旧版本可对比。
+无生产代码/配置/接口变更。回滚初版夹具（#498）即 revert 其提交（`30f9fad` 测试/文档/JSON、`3a770a7` 本地路径清理与复核修复；squash 合入对应一次 revert）或删除三个文件（[`phase2_e2e_bench.rs`](../../kernel/tests/phase2_e2e_bench.rs)、[`phase2-e2e-bench.json`](evidence/phase2-e2e-bench.json)、本文件）；回滚 2026-12-31 的 CPU/内存增补即 revert 对应提交（隔离子进程采样代码、证据 JSON 的 `cpu_memory` 更新与本文件说明），不影响任务/延迟/恢复/取消/token 指标。回滚本次预热/多轮增补即 revert 对应提交（测试、证据 JSON 与文档说明），不影响任务/延迟/恢复/取消/token 指标。证据 schema 仍为 `phase2-local-e2e-v1`：初版增补 `anchor_us`、ack 观察字段等并保持旧字段语义；#552 把 `cpu_memory` 从 `unverified` 占位更新为 Windows 实测（非 Windows 保持 `unverified`）；本次扩展为预热 4 轮 + 3 次独立子进程采样，旧 `cpu`/`memory` 字段仍保留第 1 个样本语义，旧 `iterations` 也保留（12 次计量），新增 `sampling`/`summary`/`samples` 字段（旧字段见 §4/§5），后续扩展指标应继续新增字段并保持旧版本可对比。
