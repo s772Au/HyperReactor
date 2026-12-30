@@ -68,6 +68,78 @@ fn unique_temp_path(tag: &str) -> PathBuf {
     std::env::temp_dir().join(format!("{tag}-{}-{nanos}.json", std::process::id()))
 }
 
+/// Poll the fake's append-only lifecycle log until an event kind appears.
+fn wait_for_lifecycle_event(path: &Path, wanted: &str, timeout: Duration) -> Value {
+    let deadline = Instant::now() + timeout;
+    loop {
+        if let Some(event) = lifecycle_events(path)
+            .into_iter()
+            .find(|event| event["event"] == wanted)
+        {
+            return event;
+        }
+        if Instant::now() >= deadline {
+            panic!(
+                "lifecycle event {wanted:?} did not appear within {timeout:?}: {:?}",
+                lifecycle_events(path)
+            );
+        }
+        std::thread::sleep(Duration::from_millis(15));
+    }
+}
+
+/// Current-process working set (Windows). None on other platforms or if the
+/// query fails, so the flood test still asserts its behavioural invariants.
+#[cfg(windows)]
+fn working_set_bytes() -> Option<usize> {
+    use std::ffi::c_void;
+    #[repr(C)]
+    struct ProcessMemoryCounters {
+        cb: u32,
+        page_fault_count: u32,
+        peak_working_set_size: usize,
+        working_set_size: usize,
+        quota_peak_paged_pool_usage: usize,
+        quota_paged_pool_usage: usize,
+        quota_peak_non_paged_pool_usage: usize,
+        quota_non_paged_pool_usage: usize,
+        pagefile_usage: usize,
+        peak_pagefile_usage: usize,
+    }
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetCurrentProcess() -> *mut c_void;
+        fn K32GetProcessMemoryInfo(
+            process: *mut c_void,
+            counters: *mut ProcessMemoryCounters,
+            cb: u32,
+        ) -> i32;
+    }
+    let mut counters = ProcessMemoryCounters {
+        cb: std::mem::size_of::<ProcessMemoryCounters>() as u32,
+        page_fault_count: 0,
+        peak_working_set_size: 0,
+        working_set_size: 0,
+        quota_peak_paged_pool_usage: 0,
+        quota_paged_pool_usage: 0,
+        quota_peak_non_paged_pool_usage: 0,
+        quota_non_paged_pool_usage: 0,
+        pagefile_usage: 0,
+        peak_pagefile_usage: 0,
+    };
+    let ok = unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), &mut counters, counters.cb) };
+    if ok == 0 {
+        None
+    } else {
+        Some(counters.working_set_size)
+    }
+}
+
+#[cfg(not(windows))]
+fn working_set_bytes() -> Option<usize> {
+    None
+}
+
 fn lifecycle_events(path: &Path) -> Vec<Value> {
     let text = std::fs::read_to_string(path).unwrap_or_default();
     text.lines()
@@ -256,6 +328,7 @@ fn bridge_rejects_tampered_or_mismatched_ready_lines_and_reaps_the_child() {
         "max-frame-bytes",
         "missing-field",
         "cpu-fallback",
+        "bare-cuda",
     ] {
         let config = config_with_extra(&["--bad-ready", kind]);
         match DetectorWorker::spawn(config, None) {
@@ -1562,6 +1635,356 @@ fn invalid_bridge_configuration_is_rejected_before_any_child_spawns() {
                 assert!(!error.message().is_empty(), "{name}: message present");
             }
         }
+    }
+}
+
+#[test]
+fn spawn_rejects_ready_that_arrives_after_the_startup_deadline() {
+    // A correct bridge must never accept a ready line that arrives after its
+    // startup budget, even if recv_timeout wakes late and hands over the queued
+    // line. The fake waits on the shared wall clock until 5 ms past the budget
+    // (startup_ms starts before process creation in spawn()). The config is
+    // built first and the target is computed as late as possible with a 5 ms
+    // margin so scheduler preemption between taking the timestamp and entering
+    // spawn() cannot move the deadline past the target.
+    for _ in 0..3 {
+        let startup_ms = 400u64;
+        let mut config = config_with_extra(&["--ready-at-unix-ms", "0"]);
+        config.startup_ms = startup_ms;
+        let target = wall_clock_ms() + startup_ms + 5;
+        config.extra_args[1] = target.to_string();
+        let started = Instant::now();
+        let error = match DetectorWorker::spawn(config, None) {
+            Ok(_) => panic!("a ready line emitted after the startup deadline must be rejected"),
+            Err(error) => error,
+        };
+        let elapsed = started.elapsed();
+        match &error {
+            DetectorError::Timeout { phase, timeout_ms } => {
+                assert_eq!(*phase, "startup");
+                assert_eq!(*timeout_ms, startup_ms);
+            }
+            other => panic!("expected startup Timeout for late ready, got {other:?}"),
+        }
+        assert!(
+            elapsed >= Duration::from_millis(300),
+            "the startup budget was consumed before timing out, took {elapsed:?}"
+        );
+        assert!(
+            elapsed < Duration::from_secs(2),
+            "late-ready startup timeout must settle soon after the deadline, took {elapsed:?}"
+        );
+        assert_eq!(error.code(), "worker_timeout");
+    }
+}
+
+#[test]
+fn detect_rejects_a_valid_result_that_arrives_after_the_request_deadline() {
+    // --result-busy-ms makes the fake emit a structurally valid ok result at
+    // least 82 ms after it read the request. The request budget is 80 ms, so
+    // the line is always late by a small deterministic margin; the bridge must
+    // report Timeout{phase:"detect"} and poison the handle, never Detected.
+    for _ in 0..6 {
+        let mut config = config_with_extra(&["--result-busy-ms", "82"]);
+        config.request_ms = 80;
+        let mut worker =
+            DetectorWorker::spawn(config, None).expect("fake busy-result worker must start");
+        let pixels = small_pixels(16, 16, 20);
+        let req = request("late-result", 3, wall_clock_ms() + 60_000, &pixels, 16, 16);
+        let started = Instant::now();
+        let error = match worker.detect(&req, None) {
+            Ok(outcome) => panic!(
+                "a valid ok result emitted after the 80 ms deadline must not be accepted, got {outcome:?}"
+            ),
+            Err(error) => error,
+        };
+        let elapsed = started.elapsed();
+        match &error {
+            DetectorError::Timeout { phase, timeout_ms } => {
+                assert_eq!(
+                    *phase, "detect",
+                    "a late result line must be a response-wait timeout: {error:?}"
+                );
+                assert_eq!(*timeout_ms, 80);
+            }
+            other => panic!("expected detect Timeout for a late result, got {other:?}"),
+        }
+        assert!(
+            elapsed >= Duration::from_millis(60),
+            "the request budget was consumed before timing out, took {elapsed:?}"
+        );
+        assert!(
+            elapsed < Duration::from_secs(2),
+            "late-result timeout must settle soon after the deadline, took {elapsed:?}"
+        );
+        let again = worker
+            .detect(&req, None)
+            .expect_err("a late-result timeout must poison the worker");
+        assert_eq!(again.code(), "worker_exited");
+    }
+}
+
+#[test]
+fn cancel_that_flips_during_encoding_aborts_before_dispatch_and_poisons() {
+    let log = unique_temp_path("hr-local-detector-cancel-encoding");
+    let _ = std::fs::remove_file(&log);
+    let config = config_with_extra(&["--lifecycle-log", log.to_str().unwrap()]);
+    let mut worker =
+        DetectorWorker::spawn(config, None).expect("fake encoding-cancel worker must start");
+    let pid = assert_one_ready_and_detects(&lifecycle_events(&log), &[]);
+    let pixels = small_pixels(256, 256, 24);
+    let calls = Arc::new(AtomicUsize::new(0));
+    let counter = calls.clone();
+    // First call is the pre-dispatch cancel check (false, so encoding starts);
+    // the first poll inside base64 encoding sees true and aborts before the
+    // writer thread can ever receive a request line.
+    let probe = move || counter.fetch_add(1, Ordering::SeqCst) >= 1;
+    let req = request(
+        "cancel-during-encoding",
+        1,
+        wall_clock_ms() + 60_000,
+        &pixels,
+        256,
+        256,
+    );
+    let error = match worker.detect(&req, Some(&probe)) {
+        Ok(outcome) => panic!("cancel during encoding must abort, got {outcome:?}"),
+        Err(error) => error,
+    };
+    assert_eq!(error, DetectorError::Cancelled);
+    assert_eq!(error.code(), "cancelled");
+    assert!(
+        calls.load(Ordering::SeqCst) >= 2,
+        "cancel was observed by a poll inside the base64 encoder"
+    );
+    let again = worker
+        .detect(&req, None)
+        .expect_err("encoding cancel must poison the worker");
+    assert_eq!(again.code(), "worker_exited");
+    assert_eq!(
+        assert_one_ready_and_detects(&lifecycle_events(&log), &[]),
+        pid,
+        "the cancelled-in-encoding request was never dispatched"
+    );
+    drop(worker);
+    let _ = std::fs::remove_file(&log);
+}
+
+#[test]
+fn bridge_bounds_top_level_error_code_and_message_and_poisons() {
+    let config = config_with_extra(&["--anomaly", "top_level_error_big_code"]);
+    let mut worker = DetectorWorker::spawn(config, None).expect("fake big-error worker must start");
+    let pixels = small_pixels(64, 48, 23);
+    let req = request(
+        "big-error-code",
+        5,
+        wall_clock_ms() + 60_000,
+        &pixels,
+        64,
+        48,
+    );
+    let error = match worker.detect(&req, None) {
+        Ok(outcome) => panic!("a top-level error must not yield an outcome: {outcome:?}"),
+        Err(error) => error,
+    };
+    assert_eq!(error.code(), "invalid_worker_response");
+    assert!(matches!(error, DetectorError::InvalidWorkerResponse(_)));
+    let message = error.message();
+    assert!(
+        message.len() < 1024,
+        "the 200000-byte top-level error code must not be copied into Error::message(), got {} bytes",
+        message.len()
+    );
+    assert!(
+        message.contains("invalid_worker_error"),
+        "an invalid/oversized code is replaced by a fixed safe placeholder: {message:?}"
+    );
+    assert!(
+        !message.contains("AAAA"),
+        "oversized code bytes are not copied"
+    );
+    let again = worker
+        .detect(&req, None)
+        .expect_err("the error-poisoned worker must stay dead");
+    assert_eq!(again.code(), "worker_exited");
+}
+
+#[test]
+fn bounded_stdout_queue_stays_memory_bounded_during_a_valid_line_flood_and_poisons() {
+    let log = unique_temp_path("hr-local-detector-flood-idle");
+    let _ = std::fs::remove_file(&log);
+    // 250000 valid JSON lines of ~1.1 KiB each (~275 MB total), every line far
+    // below the default 1 MiB max_response_bytes. With an unbounded channel the
+    // bridge working set grew to hundreds of MiB; with the bounded sync_channel
+    // the reader blocks after one queued line + one pending line and the child
+    // is back-pressured by its stdout pipe.
+    let config = config_with_extra(&[
+        "--flood-lines",
+        "250000",
+        "--flood-line-pad-bytes",
+        "900",
+        "--lifecycle-log",
+        log.to_str().unwrap(),
+    ]);
+    let mut worker = DetectorWorker::spawn(config, None).expect("fake flood worker must start");
+    let after_spawn_working_set = working_set_bytes();
+    let pixels = small_pixels(32, 32, 21);
+    let first = request(
+        "flood-source",
+        21,
+        wall_clock_ms() + 60_000,
+        &pixels,
+        32,
+        32,
+    );
+    let first_outcome = worker
+        .detect(&first, None)
+        .expect("the normal response before the flood must still succeed");
+    assert!(matches!(first_outcome, DetectorOutcome::Detected { .. }));
+    let flood_event = wait_for_lifecycle_event(&log, "flood", Duration::from_secs(5));
+    assert_eq!(flood_event["lines"], 250000);
+    assert_eq!(flood_event["pad_bytes"], 900);
+    // Give an unbounded reader ample time to drain as much of the flood as it
+    // can; the bounded one is parked in SyncSender::send after ~2 lines.
+    std::thread::sleep(Duration::from_millis(800));
+    if let (Some(before), Some(during)) = (after_spawn_working_set, working_set_bytes()) {
+        let delta = during.saturating_sub(before);
+        eprintln!(
+            "flood working set evidence: after_spawn={before} bytes during={during} bytes delta={delta} bytes"
+        );
+        assert!(
+            delta < 96 * 1024 * 1024,
+            "a 250000-line valid-size flood must keep bridge memory bounded; working set grew {delta} bytes (before={before}, during={during})"
+        );
+    }
+    // One stale flood line (valid expired JSON echoing the first request) is
+    // queued; it must never satisfy a new request. The mismatch poisons/kills.
+    let second = request("after-flood", 22, wall_clock_ms() + 60_000, &pixels, 32, 32);
+    let error = match worker.detect(&second, None) {
+        Ok(outcome) => panic!("queued flood lines must not be accepted as a response: {outcome:?}"),
+        Err(error) => error,
+    };
+    assert_eq!(
+        error.code(),
+        "invalid_worker_response",
+        "stale flood line: {error:?}"
+    );
+    let again = worker
+        .detect(&second, None)
+        .expect_err("a flood-desynchronised worker must stay poisoned");
+    assert_eq!(again.code(), "worker_exited");
+    let drop_started = Instant::now();
+    drop(worker);
+    assert!(
+        drop_started.elapsed() < Duration::from_secs(3),
+        "Drop must not deadlock on a reader parked in a bounded send, took {:?}",
+        drop_started.elapsed()
+    );
+    let _ = std::fs::remove_file(&log);
+}
+
+#[test]
+fn timeout_and_cancel_reclaim_a_worker_whose_stdout_is_flooding() {
+    let big = vec![7u8; 1024 * 1024 * 4];
+    for cancel_instead_of_timeout in [false, true] {
+        let log = unique_temp_path("hr-local-detector-flood-reclaim");
+        let _ = std::fs::remove_file(&log);
+        let mut config = config_with_extra(&[
+            "--flood-lines",
+            "250000",
+            "--flood-line-pad-bytes",
+            "900",
+            "--lifecycle-log",
+            log.to_str().unwrap(),
+        ]);
+        config.request_ms = if cancel_instead_of_timeout {
+            10_000
+        } else {
+            250
+        };
+        let mut worker = DetectorWorker::spawn(config, None).expect("fake flood worker must start");
+        let pixels = small_pixels(16, 16, 22);
+        let first = request("flood-source", 1, wall_clock_ms() + 60_000, &pixels, 16, 16);
+        assert!(matches!(
+            worker.detect(&first, None),
+            Ok(DetectorOutcome::Detected { .. })
+        ));
+        wait_for_lifecycle_event(&log, "flood", Duration::from_secs(5));
+        std::thread::sleep(Duration::from_millis(150));
+        // The child is blocked writing its flooded stdout and the reader is
+        // parked in the bounded send, so a large second request line cannot be
+        // written/answered. Timeout or cancel must still settle and reclaim it.
+        let second_id = if cancel_instead_of_timeout {
+            "flood-cancel"
+        } else {
+            "flood-timeout"
+        };
+        let second = request(second_id, 2, wall_clock_ms() + 60_000, &big, 1024, 1024);
+        let started = Instant::now();
+        if cancel_instead_of_timeout {
+            let cancel_flag = Arc::new(AtomicUsize::new(0));
+            let setter = cancel_flag.clone();
+            let canceller = std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(150));
+                setter.store(1, Ordering::SeqCst);
+            });
+            let probe = || cancel_flag.load(Ordering::SeqCst) != 0;
+            let error = match worker.detect(&second, Some(&probe)) {
+                Ok(outcome) => panic!("flooding stalled worker must be cancellable: {outcome:?}"),
+                Err(error) => error,
+            };
+            let elapsed = started.elapsed();
+            canceller.join().unwrap();
+            assert_eq!(
+                error.code(),
+                "cancelled",
+                "cancel during stdout flood: {error:?}"
+            );
+            assert!(
+                elapsed >= Duration::from_millis(100),
+                "cancel was requested at 150 ms, took {elapsed:?}"
+            );
+            assert!(
+                elapsed < Duration::from_secs(2),
+                "cancel while stdout flood blocks the worker must settle quickly, took {elapsed:?}"
+            );
+        } else {
+            let error = match worker.detect(&second, None) {
+                Ok(outcome) => panic!("flooding stalled worker must time out: {outcome:?}"),
+                Err(error) => error,
+            };
+            let elapsed = started.elapsed();
+            match &error {
+                DetectorError::Timeout { phase, timeout_ms } => {
+                    assert_eq!(
+                        *phase, "request_write",
+                        "the child blocked on stdout flood cannot consume the large request: {error:?}"
+                    );
+                    assert_eq!(*timeout_ms, 250);
+                }
+                other => panic!("expected request_write Timeout during flood, got {other:?}"),
+            }
+            assert!(
+                elapsed >= Duration::from_millis(200),
+                "the request budget was consumed, took {elapsed:?}"
+            );
+            assert!(
+                elapsed < Duration::from_secs(2),
+                "timeout while stdout flood blocks the worker must settle quickly, took {elapsed:?}"
+            );
+        }
+        let again = worker
+            .detect(&second, None)
+            .expect_err("a flood-aborted worker must be poisoned");
+        assert_eq!(again.code(), "worker_exited");
+        let drop_started = Instant::now();
+        drop(worker);
+        assert!(
+            drop_started.elapsed() < Duration::from_secs(3),
+            "Drop after a flood abort must not deadlock on the reader/writer threads, took {:?}",
+            drop_started.elapsed()
+        );
+        let _ = std::fs::remove_file(&log);
     }
 }
 

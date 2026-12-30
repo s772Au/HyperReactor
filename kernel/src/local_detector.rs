@@ -78,10 +78,18 @@ const MAX_REQUEST_ID_LEN: usize = 64;
 const MAX_LABEL_CHARS: usize = 64;
 const MAX_ERROR_CODE_CHARS: usize = 96;
 const MAX_ERROR_MESSAGE_CHARS: usize = 512;
+const MESSAGE_DISPLAY_LIMIT: usize = 1024;
 const STDERR_TAIL_LINES: usize = 20;
 const STDERR_LINE_CHARS: usize = 240;
 const SHUTDOWN_GRACE_MS: u64 = 500;
 const BUDGET_EPS_MIB: f64 = 0.05;
+/// Capacity of the stdout reader -> detect event queue. One queued event plus
+/// at most one line the reader is blocked trying to enqueue bounds bridge
+/// memory to O(max_response_bytes) even against an endless valid-line flood.
+const READ_QUEUE_CAPACITY: usize = 1;
+/// Base64 encoder chunk count between cancellation polls (4096 chunks = 12 KiB
+/// of input), so a cancel request is observed during a large-frame encode.
+const ENCODING_CANCEL_STRIDE_CHUNKS: usize = 4096;
 
 /// Pinned torchvision COCO label table: 91 slots = 1 background + 80 object
 /// classes + 10 N/A padding slots. label_id is torchvision's original slot id.
@@ -261,18 +269,16 @@ where
     out
 }
 
-/// cuda or cuda:<digits>. A prefix such as cudafake:0, an empty index or a
-/// non-numeric index is not a CUDA device. Returns None for "cuda", and
-/// Some(index) when an explicit numeric index was reported.
-fn parse_cuda_device(device: &str) -> Option<Option<u32>> {
-    if device == "cuda" {
-        return Some(None);
-    }
+/// cuda:<digits> with an explicit numeric index. Bare "cuda", a prefix such
+/// as cudafake:0, an empty index or a non-numeric index is not an acceptable
+/// detector device: the bridge always passes --device-index and requires the
+/// worker to echo exactly that cuda:<index>.
+fn parse_cuda_device(device: &str) -> Option<u32> {
     let suffix = device.strip_prefix("cuda:")?;
     if suffix.is_empty() || !suffix.bytes().all(|byte| byte.is_ascii_digit()) {
         return None;
     }
-    suffix.parse::<u32>().ok().map(Some)
+    suffix.parse::<u32>().ok()
 }
 
 /// Wall-clock epoch milliseconds. expires_at_ms is half-open on this clock:
@@ -578,8 +584,11 @@ impl DetectorError {
         }
     }
 
+    /// Human-readable diagnostic, capped at 1024 characters regardless of
+    /// how much text the worker supplied. Structured fields (WorkerExited's
+    /// stderr_tail, StartupRefused's details, engine code) remain available.
     pub fn message(&self) -> String {
-        match self {
+        let text = match self {
             DetectorError::InvalidRequest(why)
             | DetectorError::InvalidWorkerResponse(why)
             | DetectorError::SpawnFailed(why) => why.clone(),
@@ -596,7 +605,8 @@ impl DetectorError {
             DetectorError::Refused { code, message } => {
                 format!("local detector worker refused the request ({code}): {message}")
             }
-        }
+        };
+        bounded_text(&text, MESSAGE_DISPLAY_LIMIT)
     }
 
     /// Typed startup_error "details" object, when this is a startup refusal.
@@ -644,13 +654,56 @@ struct WriteJob {
     done: Sender<std::io::Result<()>>,
 }
 
+/// Post-check shared by every successful wait/read/write/parse boundary: cancel
+/// wins, then a wall of `now >= deadline` is a hard timeout. It is called both
+/// before sleeping and after a wakeup that reported success, because
+/// recv_timeout() can return a queued message after its deadline when the
+/// thread wakes late. No late result may be accepted as success.
+fn check_wait_boundary(
+    deadline: Instant,
+    timeout_ms: u64,
+    phase: &'static str,
+    cancel: Option<&dyn Fn() -> bool>,
+) -> Result<(), DetectorError> {
+    if cancel.is_some_and(|probe| probe()) {
+        return Err(DetectorError::Cancelled);
+    }
+    if Instant::now() >= deadline {
+        return Err(DetectorError::Timeout { phase, timeout_ms });
+    }
+    Ok(())
+}
+
+/// Resolve one event just received from the bounded stdout queue after
+/// re-checking cancel and the shared deadline. A line (including a fully valid
+/// response) or an over-limit report that arrives at/after the deadline is a
+/// Timeout, never success; callers abort, kill and poison on every Err.
+fn resolve_read_event(
+    event: ReadEvent,
+    deadline: Instant,
+    timeout_ms: u64,
+    phase: &'static str,
+    cancel: Option<&dyn Fn() -> bool>,
+    max_response_bytes: usize,
+) -> Result<Vec<u8>, DetectorError> {
+    check_wait_boundary(deadline, timeout_ms, phase, cancel)?;
+    match event {
+        ReadEvent::Line(line) => Ok(line),
+        ReadEvent::TooLong { bytes } => Err(DetectorError::InvalidWorkerResponse(format!(
+            "worker response line of at least {bytes} bytes exceeds max_response_bytes {max_response_bytes}"
+        ))),
+    }
+}
+
 /// A running Python detector worker. One request is in flight at a time.
 /// Poisoned instances return WorkerExited forever and are never respawned.
 pub struct DetectorWorker {
     child: Child,
     writer: Option<Sender<WriteJob>>,
     writer_thread: Option<JoinHandle<()>>,
-    rx: Receiver<ReadEvent>,
+    /// Optional so abort()/Drop can drop the receiver before joining the
+    /// reader thread, unblocking a reader parked on the bounded channel send.
+    rx: Option<Receiver<ReadEvent>>,
     reader: Option<JoinHandle<()>>,
     stderr_tail: Arc<Mutex<Vec<String>>>,
     stderr_thread: Option<JoinHandle<()>>,
@@ -666,6 +719,9 @@ impl DetectorWorker {
         config: DetectorConfig,
         cancel: Option<&dyn Fn() -> bool>,
     ) -> Result<Self, DetectorError> {
+        // The startup budget covers the whole spawn -> validated ready wait,
+        // including process creation and Python/torch import time.
+        let startup_deadline = Instant::now() + Duration::from_millis(config.startup_ms);
         config.validate()?;
         if cancel.is_some_and(|probe| probe()) {
             return Err(DetectorError::Cancelled);
@@ -746,7 +802,13 @@ impl DetectorWorker {
             }
         });
         let max_response_bytes = config.max_response_bytes.max(1);
-        let (tx, rx) = mpsc::channel::<ReadEvent>();
+        // Bounded stdout queue: at most READ_QUEUE_CAPACITY parsed lines wait
+        // for detect(); once full, the reader blocks inside SyncSender::send
+        // with at most one additional bounded line, which back-pressures the
+        // child's stdout pipe instead of buffering an unbounded flood.
+        // abort()/Drop drop this Receiver before joining the reader so a reader
+        // parked in send() is released even when the queue is full.
+        let (tx, rx) = mpsc::sync_channel::<ReadEvent>(READ_QUEUE_CAPACITY);
         let reader = std::thread::spawn(move || {
             let mut reader = BufReader::new(stdout);
             loop {
@@ -826,7 +888,7 @@ impl DetectorWorker {
             child,
             writer: Some(write_tx),
             writer_thread: Some(writer_thread),
-            rx,
+            rx: Some(rx),
             reader: Some(reader),
             stderr_tail,
             stderr_thread: Some(stderr_thread),
@@ -834,7 +896,7 @@ impl DetectorWorker {
             config,
             alive: true,
         };
-        match worker.handshake(cancel) {
+        match worker.handshake(startup_deadline, cancel) {
             Ok(()) => Ok(worker),
             Err(error) => {
                 worker.abort();
@@ -852,8 +914,11 @@ impl DetectorWorker {
         &self.config
     }
 
-    fn handshake(&mut self, cancel: Option<&dyn Fn() -> bool>) -> Result<(), DetectorError> {
-        let deadline = Instant::now() + Duration::from_millis(self.config.startup_ms);
+    fn handshake(
+        &mut self,
+        deadline: Instant,
+        cancel: Option<&dyn Fn() -> bool>,
+    ) -> Result<(), DetectorError> {
         let timeout_ms = self.config.startup_ms;
         let line = self.recv_line(deadline, timeout_ms, "startup", cancel)?;
         let text = std::str::from_utf8(&line).map_err(|_| {
@@ -873,6 +938,10 @@ impl DetectorWorker {
             Some("ready") => {
                 validate_ready(&value, &self.config)?;
                 self.ready = value;
+                // The ready line passed the receive-time post-check, but ready
+                // validation itself must not push a success past the startup
+                // deadline either (startup and detect share the same boundary).
+                check_wait_boundary(deadline, timeout_ms, "startup", cancel)?;
                 Ok(())
             }
             Some("startup_error") => {
@@ -928,28 +997,41 @@ impl DetectorWorker {
         phase: &'static str,
         cancel: Option<&dyn Fn() -> bool>,
     ) -> Result<Vec<u8>, DetectorError> {
+        let max_response_bytes = self.config.max_response_bytes;
         loop {
-            if cancel.is_some_and(|probe| probe()) {
-                return Err(DetectorError::Cancelled);
-            }
+            check_wait_boundary(deadline, timeout_ms, phase, cancel)?;
             let now = Instant::now();
-            if now >= deadline {
-                return Err(DetectorError::Timeout { phase, timeout_ms });
-            }
             let slice = (deadline - now).min(Duration::from_millis(20));
-            match self.rx.recv_timeout(slice) {
-                Ok(ReadEvent::Line(line)) => return Ok(line),
-                Ok(ReadEvent::TooLong { bytes }) => {
-                    return Err(DetectorError::InvalidWorkerResponse(format!(
-                        "worker response line of at least {bytes} bytes exceeds max_response_bytes {}",
-                        self.config.max_response_bytes
-                    )));
+            let received = {
+                let Some(rx) = self.rx.as_ref() else {
+                    return Err(DetectorError::WorkerExited {
+                        code: None,
+                        stderr_tail: "worker response channel is closed".to_owned(),
+                    });
+                };
+                rx.recv_timeout(slice)
+            };
+            match received {
+                Ok(event) => {
+                    // recv_timeout() can return a queued event after the wait
+                    // deadline when this thread wakes late. Re-check cancel and
+                    // now >= deadline before a Line (or TooLong report) can
+                    // become a success value; startup and detect share this path.
+                    return resolve_read_event(
+                        event,
+                        deadline,
+                        timeout_ms,
+                        phase,
+                        cancel,
+                        max_response_bytes,
+                    );
                 }
                 Err(RecvTimeoutError::Timeout) => continue,
                 Err(RecvTimeoutError::Disconnected) => {
-                    // The reader thread only ends at EOF. Give a just-exited
-                    // child a short moment to expose its exit status and let
-                    // the stderr reader drain a final diagnostic.
+                    // The reader thread only ends at EOF (or after abort/Drop
+                    // dropped the receiver). Give a just-exited child a short
+                    // moment to expose its exit status and let the stderr
+                    // reader drain a final diagnostic.
                     let code = self.wait_for_exit_code(Duration::from_millis(100));
                     for _ in 0..20 {
                         if !self
@@ -984,7 +1066,10 @@ impl DetectorWorker {
         self.alive = false;
         // Dropping the sender ends the writer thread once its current pipe
         // write fails; killing the child closes the read end of that pipe.
+        // Dropping the receiver also releases a reader parked in the bounded
+        // channel send() while the queue was full (flood/backpressure path).
         self.writer.take();
+        self.rx.take();
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
@@ -1077,6 +1162,13 @@ impl DetectorWorker {
             });
         }
         let frame = request.frame;
+        let encoded = match base64_encode_cancellable(frame.rgba, cancel) {
+            Ok(encoded) => encoded,
+            Err(error) => {
+                self.abort();
+                return Err(error);
+            }
+        };
         let payload = json!({
             "type": "detect",
             "request_id": request.request_id,
@@ -1086,13 +1178,20 @@ impl DetectorWorker {
                 "format": "rgba8",
                 "width": frame.width,
                 "height": frame.height,
-                "data": base64_encode(frame.rgba),
+                "data": encoded,
             }
         });
         let mut line = serde_json::to_string(&payload).map_err(|error| {
             DetectorError::InvalidRequest(format!("cannot encode request: {error}"))
         })?;
         line.push('\n');
+        // A cancellation that flipped while the frame was being base64/JSON
+        // encoded must not dispatch: check once more before handing the line
+        // to the writer thread.
+        if cancel.is_some_and(|probe| probe()) {
+            self.abort();
+            return Err(DetectorError::Cancelled);
+        }
         // One request deadline covers both writing the (possibly 32 MiB) line
         // through the writer thread and waiting for the worker response.
         let deadline = Instant::now() + Duration::from_millis(self.config.request_ms);
@@ -1152,7 +1251,14 @@ impl DetectorWorker {
             }
             let slice = (deadline - now).min(Duration::from_millis(20));
             match done_rx.recv_timeout(slice) {
-                Ok(Ok(())) => return Ok(()),
+                Ok(Ok(())) => {
+                    // Successful-looking wakeups get the same post-check: a
+                    // write completion received at/after the shared deadline
+                    // (or after cancel flipped) is not permission to proceed
+                    // into the response wait.
+                    check_wait_boundary(deadline, self.config.request_ms, "request_write", cancel)?;
+                    return Ok(());
+                }
                 Ok(Err(error)) => {
                     return Err(DetectorError::WorkerExited {
                         code: None,
@@ -1197,22 +1303,40 @@ impl DetectorWorker {
                 "detect result line is not a JSON object".to_owned(),
             ));
         }
-        match value["type"].as_str() {
-            Some("result") => parse_result(&value, request, &self.config),
-            Some("startup_error") => Err(DetectorError::InvalidWorkerResponse(
-                "unexpected startup_error after the worker announced ready".to_owned(),
-            )),
-            Some("error") => {
-                let code = value["code"].as_str().unwrap_or("unknown_error");
-                let message = bounded_text(value["message"].as_str().unwrap_or(""), 200);
-                Err(DetectorError::InvalidWorkerResponse(format!(
-                    "worker rejected the bridge-generated request with top-level error {code}: {message}"
-                )))
+        // A parsable line that finished parsing at/after the shared deadline
+        // is late even before status interpretation: report the timeout, not
+        // a late success or late refusal.
+        check_wait_boundary(deadline, timeout_ms, "detect", cancel)?;
+        let outcome = match value["type"].as_str() {
+            Some("result") => parse_result(&value, request, &self.config)?,
+            Some("startup_error") => {
+                return Err(DetectorError::InvalidWorkerResponse(
+                    "unexpected startup_error after the worker announced ready".to_owned(),
+                ));
             }
-            other => Err(DetectorError::InvalidWorkerResponse(format!(
-                "unexpected worker message type {other:?}"
-            ))),
-        }
+            Some("error") => {
+                let raw_code = value["code"].as_str().unwrap_or("");
+                let code = if is_valid_code(raw_code) {
+                    raw_code
+                } else {
+                    "invalid_worker_error"
+                };
+                let message = bounded_text(value["message"].as_str().unwrap_or(""), 200);
+                return Err(DetectorError::InvalidWorkerResponse(format!(
+                    "worker rejected the bridge-generated request with top-level error {code}: {message}"
+                )));
+            }
+            other => {
+                return Err(DetectorError::InvalidWorkerResponse(format!(
+                    "unexpected worker message type {other:?}"
+                )));
+            }
+        };
+        // Parsing and validation happen after recv_line returned. Re-check the
+        // shared deadline (and cancel) after a parsable result so a wakeup at
+        // the deadline boundary can never become Ok(Detected|Expired).
+        check_wait_boundary(deadline, timeout_ms, "detect", cancel)?;
+        Ok(outcome)
     }
 }
 
@@ -1255,6 +1379,9 @@ impl Drop for DetectorWorker {
         } else {
             self.writer.take();
         }
+        // Dropping the receiver releases a reader blocked in SyncSender::send()
+        // on a full queue (flood backpressure), so joining it cannot deadlock.
+        self.rx.take();
         if let Some(writer) = self.writer_thread.take() {
             // The child is already reaped or asked to exit, so a blocked pipe
             // write now fails and this join is bounded by pipe teardown.
@@ -1421,10 +1548,10 @@ fn validate_ready(value: &Value, config: &DetectorConfig) -> Result<(), Detector
     match parse_cuda_device(device) {
         None => {
             return Err(bad_ready(format!(
-                "device {device:?} is not a CUDA device (cuda or cuda:<digits>)"
+                "device {device:?} is not an explicit CUDA device cuda:<digits>"
             )));
         }
-        Some(Some(index)) if index != config.device_index => {
+        Some(index) if index != config.device_index => {
             return Err(bad_ready(format!(
                 "device {device:?} does not match configured device_index {}",
                 config.device_index
@@ -1959,10 +2086,24 @@ fn parse_refused(value: &Value) -> Result<DetectorOutcome, DetectorError> {
     })
 }
 
+#[cfg(test)]
 fn base64_encode(data: &[u8]) -> String {
+    base64_encode_cancellable(data, None).expect("uncancellable base64 encoding cannot fail")
+}
+
+/// Standard padded base64, polling cancel every ENCODING_CANCEL_STRIDE_CHUNKS
+/// input chunks (12 KiB) so a large frame does not delay cancellation until
+/// after the whole request has been encoded and handed to the writer thread.
+fn base64_encode_cancellable(
+    data: &[u8],
+    cancel: Option<&dyn Fn() -> bool>,
+) -> Result<String, DetectorError> {
     const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
-    for chunk in data.chunks(3) {
+    for (index, chunk) in data.chunks(3).enumerate() {
+        if index % ENCODING_CANCEL_STRIDE_CHUNKS == 0 && cancel.is_some_and(|probe| probe()) {
+            return Err(DetectorError::Cancelled);
+        }
         let a = chunk[0];
         let b = if chunk.len() > 1 { chunk[1] } else { 0 };
         let c = if chunk.len() > 2 { chunk[2] } else { 0 };
@@ -1979,7 +2120,7 @@ fn base64_encode(data: &[u8]) -> String {
             out.push('=');
         }
     }
-    out
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -2034,16 +2175,121 @@ mod tests {
     }
 
     #[test]
-    fn cuda_device_requires_cuda_or_numeric_index() {
-        assert_eq!(parse_cuda_device("cuda"), Some(None));
-        assert_eq!(parse_cuda_device("cuda:0"), Some(Some(0)));
-        assert_eq!(parse_cuda_device("cuda:12"), Some(Some(12)));
+    fn cuda_device_requires_explicit_numeric_index() {
+        assert_eq!(parse_cuda_device("cuda"), None);
+        assert_eq!(parse_cuda_device("cuda:0"), Some(0));
+        assert_eq!(parse_cuda_device("cuda:12"), Some(12));
         assert_eq!(parse_cuda_device("cudafake:0"), None);
         assert_eq!(parse_cuda_device("cuda:"), None);
         assert_eq!(parse_cuda_device("cuda:abc"), None);
         assert_eq!(parse_cuda_device("cuda:-1"), None);
         assert_eq!(parse_cuda_device("cpu"), None);
         assert_eq!(parse_cuda_device(""), None);
+    }
+
+    #[test]
+    fn late_wakeup_line_is_a_timeout_not_success_for_startup_and_detect() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let max = 1024usize;
+        for phase in ["startup", "detect"] {
+            let past = Instant::now() - Duration::from_millis(1);
+            let err = resolve_read_event(
+                ReadEvent::Line(br#"{"type":"ready"}"#.to_vec()),
+                past,
+                10,
+                phase,
+                None,
+                max,
+            )
+            .expect_err("a line received after the deadline must not be accepted");
+            match err {
+                DetectorError::Timeout {
+                    phase: got_phase,
+                    timeout_ms,
+                } => {
+                    assert_eq!(got_phase, phase);
+                    assert_eq!(timeout_ms, 10);
+                }
+                other => panic!("expected Timeout for late {phase} line, got {other:?}"),
+            }
+            let err = resolve_read_event(
+                ReadEvent::TooLong { bytes: 5000 },
+                past,
+                10,
+                phase,
+                None,
+                max,
+            )
+            .expect_err("an over-limit report received after the deadline is also late");
+            assert!(
+                matches!(err, DetectorError::Timeout { phase: got_phase, .. } if got_phase == phase),
+                "late TooLong in {phase}: {err:?}"
+            );
+
+            let calls = AtomicUsize::new(0);
+            let cancel_on_first_poll = || calls.fetch_add(1, Ordering::SeqCst) == 0;
+            let err = resolve_read_event(
+                ReadEvent::Line(b"late but cancelled".to_vec()),
+                Instant::now() + Duration::from_secs(1),
+                10,
+                phase,
+                Some(&cancel_on_first_poll),
+                max,
+            )
+            .expect_err("cancel after receive must win");
+            assert_eq!(err, DetectorError::Cancelled);
+
+            let line = resolve_read_event(
+                ReadEvent::Line(b"fresh".to_vec()),
+                Instant::now() + Duration::from_secs(1),
+                10,
+                phase,
+                None,
+                max,
+            )
+            .expect("a fresh in-time line is accepted");
+            assert_eq!(line, b"fresh");
+            let err = resolve_read_event(
+                ReadEvent::TooLong { bytes: 5000 },
+                Instant::now() + Duration::from_secs(1),
+                10,
+                phase,
+                None,
+                max,
+            )
+            .expect_err("an in-time over-limit line is an invalid response");
+            assert!(
+                matches!(&err, DetectorError::InvalidWorkerResponse(message) if message.contains("exceeds max_response_bytes 1024")),
+                "in-time TooLong in {phase}: {err:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn base64_encoding_polls_cancel_during_large_frames() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let data = vec![0u8; 30_000]; // 10,000 chunks: polls at chunks 0, 4096, 8192
+        let calls = AtomicUsize::new(0);
+        let cancel_on_second_poll = || calls.fetch_add(1, Ordering::SeqCst) >= 1;
+        let err = base64_encode_cancellable(&data, Some(&cancel_on_second_poll))
+            .expect_err("a cancellation flipped during encoding must abort it");
+        assert_eq!(err, DetectorError::Cancelled);
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            2,
+            "encoding itself polls cancel, not only the pre/post checks"
+        );
+        let calls = AtomicUsize::new(0);
+        let never = || {
+            calls.fetch_add(1, Ordering::SeqCst);
+            false
+        };
+        let encoded = base64_encode_cancellable(&data, Some(&never)).expect("no cancel");
+        assert_eq!(encoded.len(), data.len().div_ceil(3) * 4);
+        assert!(
+            calls.load(Ordering::SeqCst) >= 3,
+            "polls at 0, 4096 and 8192"
+        );
     }
 
     #[test]

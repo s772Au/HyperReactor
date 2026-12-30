@@ -22,23 +22,34 @@ Test-only hooks are off by default:
   --dump-env PATH                  write the sorted environment key names, then exit path continues.
   --oversize-bytes N               emit one unterminated over-limit stdout line, then sleep.
   --ready-delay-ms N               sleep before announcing ready (startup timeout/cancel tests).
+  --ready-at-unix-ms EPOCH_MS      wait until the wall clock reaches EPOCH_MS before announcing
+                                   ready (precise startup-deadline boundary tests).
   --hold-result-ms N               sleep after computing a valid ok result and before emitting it,
                                    without rechecking expiry (deterministic delivery-time expiry).
   --stderr-bytes N                 write N bytes of single-line stderr filler plus a tail marker
                                    before ready (Rust bridge drain/bound tests).
   --shutdown-marker PATH           atomically write pid/event when a shutdown message is read.
+  --result-busy-ms FLOAT           busy-wait until FLOAT ms after a valid detect request was
+                                   received, then finish/emit a normal ok result. Precise
+                                   deadline-boundary tests (never sleeps coarse timers).
+  --flood-lines N                  after the first ok result, write N valid-sized extra stdout
+                                   lines (expired-result JSON padded with spaces) to test the
+                                   Rust bridge's bounded reader queue/backpressure.
+  --flood-line-pad-bytes N         leading JSON whitespace padding per flood line (default 0).
+  --flood-delay-ms N               sleep between the first ok result and the flood (default 0).
   --bad-ready KIND                 tamper ready: protocol, engine, engine_version, torch, cuda,
                                    device, device_name, budget, network, missing-vram, wrong-sha,
                                    weights-bytes, classes-count, max-objects, min-confidence,
-                                   max-frame-bytes, missing-field, cpu-fallback.
+                                   max-frame-bytes, missing-field, cpu-fallback, bare-cuda.
   --anomaly KIND                   tamper one result (applied from --anomaly-after N onward;
                                    default 0 = every eligible request):
-       invalid_json, unknown_status, wrong_request_id, wrong_generation, wrong_expires,
-       wrong_dimensions, missing_objects, missing_width, missing_echo, wrong_type,
-       extra_top_level, bad_confidence, nan_confidence, inf_confidence, negative_confidence,
-       bbox_reversed, bbox_out_of_bounds, bbox_zero_area, bbox_wrong_length,
-       unknown_label, placeholder_label, label_id_mismatch, case_label, object_extra_field,
-       too_many_objects, confidence_tie, confidence_increasing, completed_after_expiry,
+       invalid_json, top_level_error_big_code, unknown_status, wrong_request_id,
+       wrong_generation, wrong_expires, wrong_dimensions, missing_objects, missing_width,
+       missing_echo, wrong_type, extra_top_level, bad_confidence, nan_confidence,
+       inf_confidence, negative_confidence, bbox_reversed, bbox_out_of_bounds,
+       bbox_zero_area, bbox_wrong_length, unknown_label, placeholder_label,
+       label_id_mismatch, case_label, object_extra_field, too_many_objects,
+       confidence_tie, confidence_increasing, completed_after_expiry,
        expired_with_objects, crash.
 """
 from __future__ import annotations
@@ -177,6 +188,8 @@ def tamper_ready(ready: dict, kind: str | None, args: argparse.Namespace) -> Non
         ready.pop("device_name", None)
     elif kind == "cpu-fallback":
         ready["cpu_fallback"] = True
+    elif kind == "bare-cuda":
+        ready["device"] = "cuda"
     else:
         raise SystemExit("unknown --bad-ready kind: " + kind)
 
@@ -193,6 +206,10 @@ def tamper_result(response: dict, kind: str | None, args: argparse.Namespace) ->
         sys.stderr.write("fake-stderr-marker: detector fake crashed on purpose in a test\n")
         sys.stderr.flush()
         return {"__crash__": True}
+    if kind == "top_level_error_big_code":
+        # Huge but still below the default max_response_bytes: the bridge must
+        # bound both the code and message it copies into an error string.
+        return {"type": "error", "protocol": proto.PROTOCOL, "code": "A" * 200000, "message": "m" * 1000}
     if kind == "unknown_status":
         response["status"] = "maybe"
         return response
@@ -307,9 +324,14 @@ def main() -> int:
     parser.add_argument("--dump-env", default=None)
     parser.add_argument("--oversize-bytes", type=int, default=0)
     parser.add_argument("--ready-delay-ms", type=int, default=0)
+    parser.add_argument("--ready-at-unix-ms", type=int, default=0)
     parser.add_argument("--hold-result-ms", type=int, default=0)
     parser.add_argument("--stderr-bytes", type=int, default=0)
     parser.add_argument("--shutdown-marker", default=None)
+    parser.add_argument("--result-busy-ms", type=float, default=0.0)
+    parser.add_argument("--flood-lines", type=int, default=0)
+    parser.add_argument("--flood-line-pad-bytes", type=int, default=0)
+    parser.add_argument("--flood-delay-ms", type=int, default=0)
     parser.add_argument("--anomaly", default=None)
     parser.add_argument("--anomaly-after", type=int, default=0)
     parser.add_argument("--bad-ready", default=None)
@@ -320,7 +342,9 @@ def main() -> int:
     args.override_width = 0
     args.override_height = 0
     if (args.vram_budget_mib < 1 or args.max_frame_bytes < 1 or args.max_objects < 1
-            or args.delay_ms < 0 or args.ready_delay_ms < 0 or args.hold_result_ms < 0 or args.stderr_bytes < 0):
+            or args.delay_ms < 0 or args.ready_delay_ms < 0 or args.ready_at_unix_ms < 0 or args.hold_result_ms < 0 or args.stderr_bytes < 0
+            or args.result_busy_ms < 0 or args.flood_lines < 0 or args.flood_line_pad_bytes < 0
+            or args.flood_delay_ms < 0):
         emit({"type": "startup_error", "protocol": proto.PROTOCOL, "code": "bad_args",
               "message": "fake arguments must be positive (delay may be zero)", "details": {},
               "cpu_fallback": False, "retry_local": False})
@@ -342,6 +366,9 @@ def main() -> int:
         return int(args.startup_exit_code)
     ready = default_ready(args)
     tamper_ready(ready, args.bad_ready, args)
+    if args.ready_at_unix_ms > 0:
+        while int(time.time() * 1000) < args.ready_at_unix_ms:
+            time.sleep(0.001)
     if args.ready_delay_ms > 0:
         time.sleep(args.ready_delay_ms / 1000.0)
     append_lifecycle(args.lifecycle_log, "ready", engine_version=ready.get("engine_version"))
@@ -351,6 +378,7 @@ def main() -> int:
             time.sleep(30.0)
     max_line_bytes = proto.max_line_bytes(args.max_frame_bytes)
     processed_index = 0
+    flooded = False
     for line in proto.iter_bounded_lines(sys.stdin.buffer, max_line_bytes):
         if line is None:
             emit({"type": "error", "protocol": proto.PROTOCOL, "code": "line_too_large",
@@ -381,6 +409,7 @@ def main() -> int:
             emit({"type": "error", "protocol": proto.PROTOCOL, "code": "invalid_request", "message": str(exc)})
             continue
         started = now_ms()
+        received_ns = time.perf_counter_ns()
         if started >= header["expires_at_ms"]:
             emit(proto.expired_response(header, "expired_before_inference", started))
             continue
@@ -414,6 +443,12 @@ def main() -> int:
             time.sleep(30.0)
         elif args.delay_ms > 0:
             time.sleep(args.delay_ms / 1000.0)
+        if args.result_busy_ms > 0:
+            # Busy-wait from request receipt so the completion time is precise
+            # even on platforms with coarse sleep granularity.
+            target_ns = received_ns + int(args.result_busy_ms * 1_000_000.0)
+            while time.perf_counter_ns() < target_ns:
+                pass
         if args.expire_after_inference:
             observed = max(now_ms(), header["expires_at_ms"])
             emit(proto.expired_response(header, "expired_after_inference", observed))
@@ -446,6 +481,23 @@ def main() -> int:
             # response arriving after its expires_at_ms.
             time.sleep(args.hold_result_ms / 1000.0)
         emit(tampered)
+        if not flooded and args.flood_lines > 0 and tampered.get("status") == "ok":
+            flooded = True
+            if args.flood_delay_ms > 0:
+                time.sleep(args.flood_delay_ms / 1000.0)
+            append_lifecycle(args.lifecycle_log, "flood", lines=args.flood_lines,
+                             pad_bytes=args.flood_line_pad_bytes)
+            flood_payload = {
+                "type": "result", "status": "expired",
+                "request_id": tampered["request_id"], "generation": tampered["generation"],
+                "expires_at_ms": tampered["expires_at_ms"], "reason": "expired_after_inference",
+                "observed_at_ms": max(now_ms(), int(tampered["expires_at_ms"])),
+            }
+            flood_line = (" " * args.flood_line_pad_bytes
+                          + json.dumps(flood_payload, separators=(",", ":")) + "\n")
+            for _ in range(args.flood_lines):
+                sys.stdout.write(flood_line)
+            sys.stdout.flush()
     return 0
 
 
