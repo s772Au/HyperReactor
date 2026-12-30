@@ -102,12 +102,20 @@ fn schema_op(syntax: &str) -> Option<tg::Op> {
 /// this exposure carries. An exposure never grants a permission: every
 /// command is still checked against the grants and the Ring policy.
 pub fn schema_for(exposure: Exposure) -> Value {
-    let commands: Vec<String> = tg::COMMANDS
-        .iter()
-        .filter(|(syntax, _)| schema_op(syntax).is_none_or(|op| exposure.allows(op)))
-        .map(|(syntax, meaning)| format!("{syntax}: {meaning}"))
-        .collect();
-    json!({"type":"function","name":"tg","description":format!("One command. {} Commands: {}", exposure.grammar(), commands.join("; ")),"parameters":{"type":"object","properties":{"cmd":{"type":"string"}},"required":["cmd"],"additionalProperties":false}})
+    use std::fmt::Write as _;
+    let mut description = String::with_capacity(2048);
+    let _ = write!(&mut description, "One command. {} Commands: ", exposure.grammar());
+    let mut first = true;
+    for (syntax, meaning) in tg::COMMANDS {
+        if schema_op(syntax).is_none_or(|op| exposure.allows(op)) {
+            if !first {
+                description.push_str("; ");
+            }
+            first = false;
+            let _ = write!(&mut description, "{syntax}: {meaning}");
+        }
+    }
+    json!({"type":"function","name":"tg","description":description,"parameters":{"type":"object","properties":{"cmd":{"type":"string"}},"required":["cmd"],"additionalProperties":false}})
 }
 /// Optional native tool schema for a Functions prefix, generated from the tg grammar.
 pub fn schema() -> Value {
@@ -765,7 +773,21 @@ impl History {
                 .map(|(_, items)| {
                     items
                         .iter()
-                        .map(|item| item.to_string().len() as u64)
+                        .map(|item| {
+                            struct ByteCounter(u64);
+                            impl std::io::Write for ByteCounter {
+                                fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                                    self.0 += buf.len() as u64;
+                                    Ok(buf.len())
+                                }
+                                fn flush(&mut self) -> std::io::Result<()> {
+                                    Ok(())
+                                }
+                            }
+                            let mut counter = ByteCounter(0);
+                            let _ = serde_json::to_writer(&mut counter, item);
+                            counter.0
+                        })
                         .fold(0, u64::saturating_add)
                 })
                 .collect(),
@@ -2178,10 +2200,14 @@ impl Harness {
                     .get(target)
                     .map_or(&fallback, |store| store.config().as_ref());
                 for leaf in manage::named_leaves(base, &rest).map_err(map_error)? {
-                    if !matches!(
-                        leaf.to_string().as_str(),
-                        "identity.ring" | "identity.owner" | "identity.scope"
-                    ) {
+                    use crate::contract::field::Segment as FieldSegment;
+                    let is_identity = matches!(
+                        leaf.segments(),
+                        [FieldSegment::Name(root), FieldSegment::Name(field)]
+                            if root == "identity"
+                                && matches!(field.as_str(), "ring" | "owner" | "scope")
+                    );
+                    if !is_identity {
                         self.authorized(me, target, Right::write(leaf))?;
                     }
                 }
@@ -3012,8 +3038,14 @@ impl Harness {
             .unwrap_or_else(|| next.clone());
         let mut change = LegacyChange::default();
         for leaf in crate::triggers::diff(&old, &next) {
-            match leaf.path.to_string().as_str() {
-                "input.blocks[0].text" => {
+            use crate::contract::field::{Index as FieldIndex, Segment as FieldSegment};
+            match leaf.path.segments() {
+                [
+                    FieldSegment::Name(a),
+                    FieldSegment::Name(b),
+                    FieldSegment::Index(FieldIndex::At(0)),
+                    FieldSegment::Name(c),
+                ] if a == "input" && b == "blocks" && c == "text" => {
                     let text = leaf.after.as_str().ok_or(Invalid)?;
                     if !self
                         .kernel
@@ -3025,17 +3057,31 @@ impl Harness {
                     }
                     change.text = Some(text.to_string());
                 }
-                "source.period_ms" => {
+                [FieldSegment::Name(a), FieldSegment::Name(b)]
+                    if a == "source" && b == "period_ms" =>
+                {
                     let ms = leaf.after.as_u64().filter(|ms| *ms > 0).ok_or(Invalid)?;
                     change.period = Some(self.check_period(h, ms, now)?);
                 }
-                "inference.effort" => {
+                [FieldSegment::Name(a), FieldSegment::Name(b)]
+                    if a == "inference" && b == "effort" =>
+                {
                     let effort = leaf.after.as_str().ok_or(Invalid)?;
-                    change.effort = Some(
-                        serde_json::from_value::<Effort>(json!(effort)).map_err(|_| Invalid)?,
-                    );
+                    change.effort = Some(match effort {
+                        "none" => Effort::None,
+                        "low" => Effort::Low,
+                        "medium" => Effort::Medium,
+                        "high" => Effort::High,
+                        "xhigh" => Effort::Xhigh,
+                        "max" => Effort::Max,
+                        _ => return Err(Invalid),
+                    });
                 }
-                "lifecycle.enabled" => change.enabled = Some(leaf.after == Value::Bool(false)),
+                [FieldSegment::Name(a), FieldSegment::Name(b)]
+                    if a == "lifecycle" && b == "enabled" =>
+                {
+                    change.enabled = Some(leaf.after == Value::Bool(false))
+                }
                 _ => return Err(Invalid),
             }
         }

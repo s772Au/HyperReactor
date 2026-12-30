@@ -406,11 +406,12 @@ fn node_receipt(host: &Host, viewer: &Viewer, node: i64) -> Value {
     }) else {
         return not_authorized();
     };
-    let mut lineage = info.lineage.clone();
-    let truncated = lineage.len() > MAX_STRUCTURE_ITEMS;
-    if truncated {
-        lineage.truncate(MAX_STRUCTURE_ITEMS);
-    }
+    let truncated = info.lineage.len() > MAX_STRUCTURE_ITEMS;
+    let lineage = if truncated {
+        &info.lineage[..MAX_STRUCTURE_ITEMS]
+    } else {
+        info.lineage.as_slice()
+    };
     let data = json!({
         "id": info.id,
         "parent": info.parent,
@@ -424,10 +425,7 @@ fn node_receipt(host: &Host, viewer: &Viewer, node: i64) -> Value {
         "lineage": lineage,
     });
     let out = ok_envelope("node", data, truncated, &audit);
-    if serde_json::to_vec(&out)
-        .map(|bytes| bytes.len() > MAX_RESULT_BYTES)
-        .unwrap_or(true)
-    {
+    if !json_within_limit(&out, MAX_RESULT_BYTES) {
         reject("trace: result exceeds byte limit")
     } else {
         out
@@ -513,10 +511,7 @@ fn edits_receipt(host: &Host, viewer: &Viewer, node: i64) -> Value {
     }
     let data = json!({"node": node, "edits": edits});
     let out = ok_envelope("edits", data, truncated, &audit);
-    if serde_json::to_vec(&out)
-        .map(|bytes| bytes.len() > MAX_RESULT_BYTES)
-        .unwrap_or(true)
-    {
+    if !json_within_limit(&out, MAX_RESULT_BYTES) {
         reject("trace: result exceeds byte limit")
     } else {
         out
@@ -603,10 +598,7 @@ fn who_can_receipt(
         "grants": items,
     });
     let out = ok_envelope("who_can", data, truncated, &audit);
-    if serde_json::to_vec(&out)
-        .map(|bytes| bytes.len() > MAX_RESULT_BYTES)
-        .unwrap_or(true)
-    {
+    if !json_within_limit(&out, MAX_RESULT_BYTES) {
         let mut bounded = bounded_items("who_can", "grants", items, true, &audit);
         bounded["data"]["node"] = json!(node);
         bounded["data"]["verb"] = json!(verb.map(TraceVerb::name));
