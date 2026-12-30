@@ -2830,7 +2830,6 @@ fn estimate_cached(
     )
 }
 
-#[allow(dead_code)]
 fn estimate(
     path: &HistoryShape,
     parts: &[SuffixPart],
