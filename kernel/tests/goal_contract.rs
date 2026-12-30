@@ -83,7 +83,11 @@ fn create_dedupe_check(ledger:&GoalLedger)->bool{ledger.audit_events().unwrap().
  // Tamper while no ledger is open: triggers guard normal writes, but an adversary can drop them; hash revalidation must fail-closed.
  let conn=rusqlite::Connection::open(&path).unwrap();conn.execute_batch("DROP TRIGGER goals_goal_audit_no_UPDATE; UPDATE goal_audit SET event_json=replace(event_json,'CreateProposal','TamperedAction') WHERE seq=1;").unwrap();drop(conn);let reopened=GoalLedger::open(&path,"operator");assert!(reopened.is_err(),"tampered audit must fail closed before restart auto-pause");let e=format!("{:?}",reopened.err().unwrap());assert!(e.contains("audit")&&(e.contains("hash")||e.contains("checksum")),"{e}");assert!(!path.with_file_name("goals.sqlite.lock").exists(),"failed open releases process lock");
  // Separate DB: tampered definition JSON with valid DB/audit untouched is caught by definition hash validation.
- let root2=temp("tamper-def");let p2=root2.join("goals.sqlite");let mut l2=GoalLedger::open(&p2,"operator").unwrap();create(&mut l2,def("operator",1,None));drop(l2);let c2=rusqlite::Connection::open(&p2).unwrap();c2.execute_batch("DROP TRIGGER goals_goal_definitions_no_UPDATE; UPDATE goal_definitions SET definition_json=replace(definition_json,'operator attested offline goal','tampered objective text') WHERE version=1;").unwrap();drop(c2);assert!(GoalLedger::open(&p2,"operator").is_err(),"tampered immutable definition must fail closed");let _=(before,root);
+ let root2=temp("tamper-def");let p2=root2.join("goals.sqlite");let mut l2=GoalLedger::open(&p2,"operator").unwrap();create(&mut l2,def("operator",1,None));drop(l2);let c2=rusqlite::Connection::open(&p2).unwrap();c2.execute_batch("DROP TRIGGER goals_goal_definitions_no_UPDATE; UPDATE goal_definitions SET definition_json=replace(definition_json,'operator attested offline goal','tampered objective text') WHERE version=1;").unwrap();drop(c2);assert!(GoalLedger::open(&p2,"operator").is_err(),"tampered immutable definition must fail closed");
+    let _ = before;
+    for dir in [root, root2] {
+        std::fs::remove_dir_all(dir).expect("remove the test ledger directory");
+    }
 }
 
 

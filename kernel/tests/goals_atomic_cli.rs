@@ -81,7 +81,9 @@ fn atomic_mixed_success_then_failure_cas_invalid_definition_accept_and_id_confli
  // --atomic is explicitly apply-only and not duplicated; invalid args typed before any DB open.
  let v=run_goals(&["verify".into(),"--db".into(),db.to_string_lossy().into_owned(),"--operator".into(),OP.into(),"--atomic".into()]);let ev=err_json(&v);assert_eq!(ev["error"]["code"],json!("invalid_argument"));assert_eq!(snap(&db),base_snap);
  let dup=root.join("dup-atomic.json");write_commands(&dup,&[cmd("z1",OP,0,Some(0),"CreateProposal",serde_json::to_value(def(OP,1,None)).unwrap())]);let o=run_goals(&["apply".into(),"--db".into(),db.to_string_lossy().into_owned(),"--operator".into(),OP.into(),"--command-file".into(),dup.to_string_lossy().into_owned(),"--atomic".into(),"--atomic".into()]);let ev=err_json(&o);assert_eq!(ev["error"]["code"],json!("invalid_argument"));assert!(!String::from_utf8_lossy(&o.stderr).contains("goals.sqlite"));assert_eq!(snap(&db),base_snap);
- let _=(root,root2);
+    for dir in [root, root2] {
+        fs::remove_dir_all(dir).expect("remove the atomic goals CLI fixture");
+    }
 }
 #[test]
 fn atomic_restart_recovery_is_prebatch_committed_and_fresh_db_invalid_rolls_back_rows_but_keeps_empty_schema(){
@@ -90,7 +92,9 @@ fn atomic_restart_recovery_is_prebatch_committed_and_fresh_db_invalid_rolls_back
  let fail_file=root.join("fail-after-restart.json");write_commands(&fail_file,&[cmd("rb-resume-wrong",OP,3,Some(3),"Resume",json!({"goal_id":GOAL,"version":1}))]);let out=run_apply(&db,&fail_file,true);let e=err_json(&out);assert_eq!(e["atomic"],json!(true));assert_eq!(e["rolled_back"],json!(true));assert_eq!(e["processed"].as_u64(),Some(0));assert_eq!(e["failed_index"].as_u64(),Some(0));assert_eq!(e["error"]["code"],json!("cas_epoch_conflict"));let st=ok_json(&run_read(&db,"status"));assert_eq!(st["states"][0]["status"],json!("paused"));assert_eq!(st["states"][0]["status_reason"],json!("restart_recovery"));assert_eq!(st["states"][0]["revision"].as_u64(),Some(3));assert_eq!(st["states"][0]["epoch"].as_u64(),Some(2));assert_eq!(st["ledger"]["commands"].as_u64(),Some(2),"failed batch added no command");assert_eq!(st["ledger"]["audit_events"].as_u64(),Some(3),"only pre-batch RestartPause remains");assert_eq!(st["ledger"]["state_records"].as_u64(),Some(3));assert_eq!(ok_json(&run_read(&db,"verify"))["valid"],json!(true));
  // Brand-new path: schema initialization happens before the atomic transaction; invalid rows roll back completely but empty schema DB remains (documented pre-batch effect).
  let root2=temp("fresh-rollback");let db2=root2.join("goals.sqlite");assert!(!db2.exists());let bad=root2.join("bad-first.json");let mut d=def(OP,1,None);d.evaluation.acceptance_policy.auto_accept=true;d.definition_hash=goal_definition_hash(&d).unwrap();write_commands(&bad,&[cmd("rb-bad-create",OP,0,Some(0),"CreateProposal",serde_json::to_value(&d).unwrap())]);let e=err_json(&run_apply(&db2,&bad,true));assert_eq!(e["atomic"],json!(true));assert_eq!(e["rolled_back"],json!(true));assert_eq!(e["processed"].as_u64(),Some(0));assert_eq!(e["failed_index"].as_u64(),Some(0));assert_eq!(e["error"]["code"],json!("g1_recuse"));assert!(db2.exists(),"opening missing DB initialized empty schema before transaction");let st=ok_json(&run_read(&db2,"status"));assert_eq!(st["valid"],json!(true));assert_eq!(st["states"].as_array().unwrap().len(),0);for k in ["goals","versions","evidence_records","manifests","reports","acceptances","invalidations","state_records","commands","audit_events"]{assert_eq!(st["ledger"][k].as_u64(),Some(0),"fresh failed atomic batch leaves zero {k}");}
- let _=(root,root2);
+    for dir in [root, root2] {
+        fs::remove_dir_all(dir).expect("remove the atomic goals CLI fixture");
+    }
 }
 
 /// First baseline command identical to the c-create stored in baseline (for atomic replay-inside-failing-batch).
