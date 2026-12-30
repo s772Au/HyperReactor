@@ -24,8 +24,8 @@
 - **既有 feature 失败（非新回归）**：`--no-default-features --all-targets`、sqlite-only all-targets、ureq-only all-targets 因集成测试假设缺失 feature 而失败；仅 no-default `--lib` 与 browser-host-only all-targets 实跑通过。`docs/CONFIG.md` 与 `docs/TESTING.md` 对 no-default 支持互相矛盾，需要决策 D-02。
 - **安全事实**：`classify_origin` 与 `EffectRequest/Element/SceneState::redacted` 在生产 host 路径无调用点；JSONL 与面板 `raw=1` 不过模式脱敏；AppContainer 仅用于已审阅 Trusted 源码，启动前 OS facts 终检存在，Untrusted 始终拒绝，真实 AppContainer 正向验收与 x64 矩阵未完成；审计 journal 哈希链未加密钥。`docs/SECURITY.md` 的相关表述属于目标，不得当作已接线不变量。
 - **结构事实**：12 个热点文件（基线 1cdec06）共 50,178 行；`host/mod.rs` 8,663 行 / 88 字段，同时承载调度、语音网关、设备泵、候选源与归档入口；`host/testing.rs` 5,457 行**无 `#[cfg(test)]` 门控**，其中 `pub mod perf` 4,707 行进入默认库，且生产 CLI（`audio_request_cli.rs`、`voice_query_cli.rs`、`bin/hr-host.rs`）直接使用 `RecordingDevice`，不能整体门控。
-- **已落地的首批可逆改进**：PR #479（`audit_index` 297 行测试移出生产模块，CI SUCCESS/CLEAN）与 PR #486（`host/intents.rs` 302 行纯 action-wire 映射抽到子模块，保持 `host::intents::effect_of_action` 导出，CI SUCCESS/CLEAN）。两者均待独立复核/合入。
-- **占用快照**：`host/mod.rs` 被 #397/#201/#196；`host/testing.rs` 被 #248；`history.rs` 被 #452/#444；`host/config.rs` 被 #417/#267；`host/preroll.rs` 被 #484；`host/assembly.rs` 被 #457；`host/llm.rs` 被 #297；`host/device_bridge.rs` 与 `host/triggers.rs` 被 #276；`host/macro_host.rs` 被 #196；`host/harness.rs` 被 #477（同时改 `operator.rs`）。占用变化很快，动工前必须重新查询，不能把本快照当保证。
+- **已落地的首批可逆改进**：PR #479（`audit_index` 297 行测试移出生产模块，CI SUCCESS/CLEAN）与 PR #486（`host/intents.rs` 302 行纯 action-wire 映射抽到子模块，保持 `host::intents::effect_of_action` 导出，CI SUCCESS/CLEAN）。两者独立复核均 PASS；CI SUCCESS/CLEAN；待维护者/贡献者合入。
+- **占用快照（22:40 +08，仅列与第二阶段候选相关的主要热点文件，非全量）**：`host/mod.rs` 被 #397/#201/#196；`host/testing.rs` 被 #248；`history.rs` 被 #452/#444；`host/config.rs` 被 #417/#267；`host/preroll.rs` 被 #484；`host/assembly.rs` 被 #457；`host/llm.rs` 被 #297；`host/device_bridge.rs` 与 `host/triggers.rs` 被 #276；`host/macro_host.rs` 被 #196；`kernel/src/harness.rs` 被 #477（同时改 `operator.rs`）；`host/intents.rs` 被 #486（新增 `host/intents/action_wire.rs`）；`operator.rs` 还被 #485 修改。占用变化很快，动工前必须重新查询，不能把本快照当保证。
 
 ## 2. 技术债分级与依赖
 
@@ -37,12 +37,12 @@
 | P0-2 | P0 | AppContainer 真实正向验收、Windows x64 矩阵与 FFI 对齐/句柄生命周期未证明 | 无法证明可信程序隔离在真实 OS 上成立；升级/架构差异风险 | M | 受控测试环境、Windows x64 资源；不得放松 Untrusted 拒绝 | 按 TRUST-BOUNDARIES §5/§6 逐项销账：真实 AppContainer 正例、失败不降级、OS facts 终检、FFI 对齐与 Drop 释放测试；明确 TrustedLowIntegrity 不是同用户隔离 |
 | P0-3 | P0 | 审计 journal/checkpoint/archive 完整性为未加密钥哈希，可被同用户有写权限者重算 | 同用户威胁模型理解偏差 | S（文档边界）/M（若改密钥机制） | 安全决策；不改变既有格式前先记录 | 在安全契约中明确边界与残余；若要加 HMAC/密钥管理，需独立 ADR、迁移与回滚方案 |
 | P1-1 | P1 | `host/testing.rs`（5,457 行）与 `perf`（4,707 行）进入默认生产构建；CLI 依赖 `RecordingDevice` | 编译/审查成本、测试代码与生产类型混合、公开面污染 | M | 被 #248 占用；纯移动可独立；feature 门控需 D-02 决策 | 先做纯移动 `testing/perf.rs` 保持所有路径（等 #248 合入后立即执行）；再单独设计 `perf` 门控与 CLI RecordingDevice 去留，禁止把 RecordingDevice 一并门控导致生产 CLI 失效 |
-| P1-2 | P1 | `host/mod.rs` 巨石（8,663 行/87 字段）：调度、语音控制面、设备泵、候选源、归档入口混合 | 单写者高冲突、难独立测试、修改联动 | L | 被 #397/#201/#196；#482 已新增 `host/model_text.rs` | 先等占用清零，再单 PR 抽 `DevicePump`（约 184 行，保持线程名/锁顺序/Drop 顺序，跑 `pump_order_stress`/`host_loop`/`host_bridge`/`change_watch`）；Voice 控制面先写 TTL/回执/Drop 顺序设计，再分批移类型与方法 |
+| P1-2 | P1 | `host/mod.rs` 巨石（8,663 行/88 字段）：调度、语音控制面、设备泵、候选源、归档入口混合 | 单写者高冲突、难独立测试、修改联动 | L | 被 #397/#201/#196；#482 已新增 `host/model_text.rs` | 先等占用清零，再单 PR 抽 `DevicePump`（约 184 行，保持线程名/锁顺序/Drop 顺序，跑 `pump_order_stress`/`host_loop`/`host_bridge`/`change_watch`）；Voice 控制面先写 TTL/回执/Drop 顺序设计，再分批移类型与方法 |
 | P1-3 | P1 | 其他大文件边界未拆：`preroll.rs` 纯几何/键/规格（约 350 行）；`history.rs` row codec；`config.rs` 解析/校验；`assembly.rs`/`llm.rs`/`device_bridge.rs`/`harness.rs`/`triggers.rs` | 单文件复杂度、审查/回归成本 | S–M 每个边界 | preroll 被 #484；history #452/#444；config #417/#267；assembly #457；llm #297；device_bridge/triggers #276 | 每次只抽一个纯计算/协议边界，保留模块路径与错误/计时语义；preroll 等 #484 后做 geometry（`FrameGeometry`/`key_of`/`media_feed`/坐标取整，约 350 行），补 DPR/边界/未知编码表测试；禁止一次搬空 |
 | P1-4 | P1 | CI/feature 覆盖与平台盲区：只 Windows、34/168 集成目标、无 clippy/fmt、feature 组合 3 个失败、文档支持矩阵矛盾 | 回归漏检、跨平台不可信、支持边界不清 | S–M（工程/CI 配置）；feature 测试修复为中 | D-02 支持矩阵决策；CI 改动需与维护者协调；Astra 提供 Linux | 先产平台无关接口/测试契约与 feature 矩阵清单；与 Astra 协作 Debian x86-64 构建/测试数据（#481）；在 CI 增加低风险 job 前先修/门控错误的测试假设，强调只把“实际支持”写进文档与门禁 |
 | P1-5 | P1 | 缺少完整可复现的端到端证据与性能回归：真实 Chrome/provider/AppContainer 未在常规流程；无端到端成功率/恢复/取消/资源/成本基准 | “真实效果可验证”无法成立；优化可能只改善单项测试 | M–L | 自有隔离夹具、确定性模型；不调用付费接口/真实账号 | 建立少量本地确定性端到端基准（见 §5），先合成/集成层，再明确真实设备/供应商额外前提；按 SHA/环境/feature 分列证据；不把单测/compile-only 当端到端证据 |
 | P2-1 | P2 | 公开面大（2,445 pub fn）且无稳定/实验/内部边界与 API 兼容政策 | 下游依赖任意内部项、破坏性升级不可控 | S–M（文档/可见性/策略） | 决策 D-03；不能在本阶段直接大改可见性 | 以 BASELINE §4 初判为输入，先写稳定/实验/内部分类与弃用/迁移规则；只对明确内部且无外部调用的项做渐进 `pub(crate)`/feature 边界，每个 PR 单独评审 |
-| P2-2 | P2 | 传输层供应商特例 vs 能力/协议契约未定；Responses、Chat Completions、Messages 适配未设计 | 新增供应商重复逻辑、无法共享契约测试 | M–L | 设计先行；与真实网络验证分离 | 先定义 ModelTransport 能力/协议契约与共享一致性测试（SSE/帧上限、取消、超时、错误脱敏、不重试/保守失败）；再评估各协议适配；离线夹具测试，真实端到端另列额外前提 |
+| P2-2 | P2 | 传输层供应商特例 vs 能力/协议契约未定；Responses、Chat Completions、Messages 尚未形成共享能力/协议契约与一致性测试（在途 PR #267/#417 涉及 transport/config，设计时需核对） | 新增供应商重复逻辑、无法共享契约测试 | M–L | 设计先行；与真实网络验证分离 | 先定义 ModelTransport 能力/协议契约与共享一致性测试（SSE/帧上限、取消、超时、错误脱敏、不重试/保守失败）；再评估各协议适配；离线夹具测试，真实端到端另列额外前提 |
 | P2-3 | P2 | RSI/研究方向未区分已验证/未证明与预算/人工审查边界 | 研究输出可能被误当产品质量或安全证明 | S（边界文档） | 独立实验仓/隔离夹具；人工审查 | 明确研究实验不替代产品质量指标；每个实验记录预算、种子、环境、失败与人工审查；禁止联网付费/未经授权目标 |
 | P2-4 | P2 | 文档漂移：CONFIG/TESTING feature 矛盾、ARCHITECTURE 早期约定、生成契约与大型文档 | 使用者按错误支持边界操作；审查依据失真 | S 每个修正 | 部分文档被开放 PR 占用；需等空档或协调 | 只做证据充分的修正（如 #460 模式），不批量重写/格式化；BigDoc 增长用生成校验与章节所有权控制 |
 
@@ -80,11 +80,11 @@
 
 | 顺序 | PR/分支 | 内容 | 基线 SHA | 行为变化 | 验证证据 | 回滚 | 状态 |
 |---|---|---|---|---|---|---|---|
-| 1 | #479 `refactor/audit-index-tests` | `audit_index.rs` 内联 297 行单测移出到 `audit_index/tests.rs` | 1cdec06 | 无（仅测试分离） | `audit_index` 7/7；`--lib` 383 passed/1 ignored；CI SUCCESS/CLEAN | revert 单提交 | 待复核/合入 |
-| 2 | #486 `refactor/intents-action-wire` | `intents.rs` 302 行 action-wire/lifecycle 纯映射抽到 `intents/action_wire.rs`，保留 `effect_of_action` 路径 | 42158a9 | 无（纯移动，公开路径不变） | `host::intents` 5/5；`--lib` 383 passed/1 ignored；`host_bridge` 36/36；all-targets 与 no-default lib check exit 0；CI SUCCESS/CLEAN | revert 单提交 | 待复核/合入 |
-| 3 | #489 `docs/phase2-baseline` | 基线 + 可复算脚本（已清理本地路径） | 42158a9 | 无 | 静态数字由脚本生成；Windows 实测；CI 运行中；独立复核中 | 删除新增文件 | 文档 PR |
-| 4 | #490 `docs/phase2-threat-model` | 信任边界/威胁模型与 ADR-0001；明确未接线与未验证项 | 1cdec06（注明漂移） | 无 | 实跑清单/未跑清单分列；CI 运行中；独立复核中 | 删除新增文件 | 文档 PR |
-| 5 | #491 `docs/phase2-module-boundaries` | 五大巨石与相关文件边界审计及候选 | 1cdec06（父 e64a8c7） | 无 | 静态扫描+占用快照；CI 运行中；独立复核中 | 删除新增文件 | 文档 PR |
+| 1 | #479 `refactor/audit-index-tests` | `audit_index.rs` 内联 297 行单测移出到 `audit_index/tests.rs` | 1cdec06 | 无（仅测试分离） | `audit_index` 7/7；`--lib` 383 passed/1 ignored；CI SUCCESS/CLEAN | revert 单提交 | 独立复核 PASS；CI SUCCESS/CLEAN；待合入 |
+| 2 | #486 `refactor/intents-action-wire` | `intents.rs` 302 行 action-wire/lifecycle 纯映射抽到 `intents/action_wire.rs`，保留 `effect_of_action` 路径 | 42158a9 | 无（纯移动，公开路径不变） | `host::intents` 5/5；`--lib` 383 passed/1 ignored；`host_bridge` 36/36；all-targets 与 no-default lib check exit 0；CI SUCCESS/CLEAN | revert 单提交 | 独立复核 PASS；CI SUCCESS/CLEAN；待合入 |
+| 3 | #489 `docs/phase2-baseline` | 基线 + 可复算脚本（已清理本地路径） | 42158a9 | 无 | 静态数字由脚本生成；Windows 实测；独立复核 PASS（2bb038a）；8fbf863 采纳非阻断小修，CI 运行中 | 删除新增文件 | 文档 PR |
+| 4 | #490 `docs/phase2-threat-model` | 信任边界/威胁模型与 ADR-0001；明确未接线与未验证项 | 1cdec06（注明漂移） | 无 | 实跑清单/未跑清单分列；独立复核 PASS（5f9d0c8）；CI SUCCESS/CLEAN | 删除新增文件 | 文档 PR |
+| 5 | #491 `docs/phase2-module-boundaries` | 五大巨石与相关文件边界审计及候选 | 1cdec06（父 e64a8c7） | 无 | 静态扫描+占用快照；独立复核 PASS（6ca5228）；1cef580 非阻断措辞，CI SUCCESS/CLEAN | 删除新增文件 | 文档 PR |
 | 6 | 条件执行 | preroll geometry 纯计算提取（候选 B） | 届时最新 main | 无（需保留全部 pub 路径/计时语义） | 等 #484 合并并重抓占用；DPR/边界/未知编码表测试 + host_preroll 等 | revert 单提交 | 阻塞 #484 |
 | 7 | 条件执行 | testing/perf 纯移动到 `host/testing/perf.rs` | 届时最新 main | 无（路径/行为不变） | 等 #248 合入；perf_host/perf_host_path/bench_host/scoped_desktop/host_loop | revert 单提交 | 阻塞 #248 |
 | 8 | 条件执行 | host/mod DevicePump 提取 | 届时最新 main | 无（线程/锁/Drop 顺序不变） | 等 #397/#201/#196 合入；pump_order_stress/host_loop/host_bridge/change_watch | revert 单提交 | 阻塞占用 PR |
