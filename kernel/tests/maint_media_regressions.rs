@@ -118,3 +118,36 @@ fn glyph_voice_span_ending_before_the_window_start_clamps_without_underflow() {
         "x_start = floor((1_500_000 - 1_000_000) * 32 / 1_000_000)"
     );
 }
+#[test]
+fn evicted_or_expired_newest_frame_does_not_let_a_late_old_scene_take_over() {
+    // Capacity holds three 4x3 frames. A is pinned, B is the newest pushed
+    // frame (scene 2), C arrives late with an older timestamp and is two frames
+    // large, so B is evicted. scene() must remain 2 (newest ever pushed), not
+    // flip back to the older scene even though C lands at the tail.
+    let mut timeline = Timeline::new(3 * BYTES, 1_000_000);
+    assert_eq!(timeline.push(frame(1, BASE + 1000, 1, 1)), PushOutcome::Stored { evicted: vec![] });
+    assert!(timeline.pin(1));
+    assert_eq!(timeline.push(frame(2, BASE + 2000, 2, 2)), PushOutcome::Stored { evicted: vec![] });
+    assert_eq!(timeline.scene(), Some(2));
+    let late = StoredFrame {
+        width: 8,
+        height: 3,
+        pixels: vec![9; 2 * BYTES],
+        geometry: Roi::new(0, 0, 8, 3).expect("valid roi"),
+        ..frame(3, BASE + 1500, 3, 1)
+    };
+    assert_eq!(timeline.push(late), PushOutcome::Stored { evicted: vec![2] });
+    assert_eq!(timeline.scene(), Some(2), "evicting the newest frame must not revive an old scene");
+    let feed = FeedSpec::new("f", Scale::Device, Window::Latest { count: 2, max_age_ms: 1000 }).with_roi(area());
+    let selection = timeline.select(&feed, BASE + 2000);
+    assert_eq!(selection.scene, Some(2));
+    assert!(selection.frames.iter().all(|frame| frame.scene == 2), "old-scene pinned frames stay ineligible while the latest pushed scene is 2");
+
+    // Expire removes the remaining unpinned frame; a later old-scene frame still
+    // must not set the scene back.
+    let expired = timeline.expire(BASE + 10_000_000);
+    assert!(expired.contains(&3));
+    assert_eq!(timeline.scene(), Some(2));
+    assert_eq!(timeline.push(frame(4, BASE + 1200, 4, 1)), PushOutcome::Stored { evicted: vec![] });
+    assert_eq!(timeline.scene(), Some(2), "expiry must not let a late older frame take over");
+}

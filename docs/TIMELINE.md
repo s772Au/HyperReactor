@@ -202,7 +202,7 @@ observer.record(trigger, version, now, vec![block]);
 
 | 维度 | 规则 |
 |---|---|
-| 场景 | 当前场景是按 `(captured_us, sequence, id)` 排序最新的已推入帧的 `scene`（乱序推入、排序更早的帧不改变它；时间戳相同而 sequence 更小的迟到帧也算旧帧）。只有当前场景的帧可被选中；旧场景的帧留在缓冲里直到淘汰或过期 |
+| 场景 | 当前场景是按 `(captured_us, sequence, id)` 排序最新的**曾推入帧**的 `scene`（乱序推入、排序更早的帧不改变它；时间戳相同而 sequence 更小的迟到帧也算旧帧；最新帧后来被淘汰或过期也不回退，迟到旧帧不能夺回场景）。只有当前场景的帧可被选中；旧场景的帧留在缓冲里直到淘汰或过期 |
 | 几何 | 帧的 `geometry` 必须与 Feed 的 ROI 完全相等；`roi: null` 用声明的视口。不裁剪、不借用别的 ROI |
 | scale | `device`：像素尺寸等于几何尺寸。`css`：像素尺寸约等于几何尺寸 ÷ dpr（容差 1 个 CSS 像素），需要 `set_viewport` 提供 dpr。dpr 为 1 时两种 scale 的帧尺寸相同，无法区分，两者都能命中 |
 | Feed 之间 | 取样不修改时间轴。同一帧可被多个 Feed 同时引用；帧只存一份，每个 `Selection` 里也只计一次字节 |
@@ -232,8 +232,8 @@ pub struct Selection<'a> {
     pub actual_fps: Option<f64>,     // (n − 1) / (最后 − 最先)，单位 fps；不足两帧或跨度为 0 时为 None
     pub frames: Vec<&'a StoredFrame>, // 去重后的选中帧，时间从旧到新
     pub actual_times: Vec<u64>,      // 与 frames 一一对应的 captured_us
-    pub samples: Vec<Sample<'a>>,    // 每个命中位置一项（被预算截断的也在内，frame=None），从旧到新；缺失位置只在 missing
-    pub missing: Vec<Missing>,       // 缺帧位置，按位置顺序
+    pub samples: Vec<Sample<'a>>,    // 每个命中位置一项（被预算截断的也在内，frame=None），从旧到新；缺失位置不产生 Sample，只在 missing
+    pub missing: Vec<Missing>,       // 缺帧位置，按位置顺序；预算截断的位置也以 MissingReason::Budget 记录
     pub truncated: bool,
     pub bytes: usize,                // 去重后选中帧的存储字节数
 }

@@ -423,6 +423,9 @@ pub struct Timeline {
     bytes: usize,
     viewport: Option<Viewport>,
     scene: Option<u64>,
+    /// Largest `(captured_us, sequence, id)` ever pushed; survives eviction/expiry
+    /// so a late older frame cannot take the scene back after the newest leaves.
+    newest_key: Option<(u64, u64, u64)>,
     pushed: u64,
     dropped: u64,
     evicted: u64,
@@ -438,6 +441,7 @@ impl Timeline {
             bytes: 0,
             viewport: None,
             scene: None,
+            newest_key: None,
             pushed: 0,
             dropped: 0,
             evicted: 0,
@@ -556,13 +560,16 @@ impl Timeline {
             evicted.push(slot.frame.id);
         }
         let key = (frame.captured_us, frame.sequence, frame.id);
+        if self.newest_key.as_ref().is_none_or(|newest| key > *newest) {
+            // Newest by the same (captured_us, sequence, id) order used for storage.
+            // Remember it even if this frame is later evicted or expired: scene()
+            // is the newest frame ever pushed, not the newest one still stored.
+            self.newest_key = Some(key);
+            self.scene = Some(frame.scene);
+        }
         let at = self
             .slots
             .partition_point(|slot| (slot.frame.captured_us, slot.frame.sequence, slot.frame.id) <= key);
-        if at == self.slots.len() {
-            // Newest by the same (captured_us, sequence, id) order used for storage.
-            self.scene = Some(frame.scene);
-        }
         self.bytes += size;
         self.pushed += 1;
         self.slots.insert(at, Slot { frame, pins: 0 });
