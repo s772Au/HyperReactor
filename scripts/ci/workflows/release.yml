@@ -1,0 +1,133 @@
+# PROPOSED release validation workflow. Not installed in .github/workflows/.
+# Trigger only for an actual release candidate, with its full 40-character SHA.
+# Every job records the SHA; do not consider a release verified if any supported
+# platform job is missing, queued or explicitly NOT TESTED.
+name: Release validation
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_ref:
+        description: 'Full 40-character commit SHA of the release candidate'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ inputs.release_ref }}
+  cancel-in-progress: false
+
+jobs:
+  windows-release:
+    name: release (windows, complete)
+    runs-on: windows-latest
+    timeout-minutes: 120
+    env:
+      PYTHONUTF8: '1'
+      PYTHONDONTWRITEBYTECODE: '1'
+      RELEASE_REF: ${{ inputs.release_ref }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.release_ref }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify checked-out commit is the exact release candidate
+        run: python -c "import os,subprocess; got=subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip(); want=os.environ['RELEASE_REF']; assert got==want, (got,want); print('release commit',got)"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Install locked JavaScript dependencies
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Fast gate
+        run: python scripts/ci/run_gate.py --layer fast-windows --output-dir artifacts/ci
+      - name: Full integration gate
+        run: python scripts/ci/run_gate.py --layer integration-windows --output-dir artifacts/ci
+      - name: Extended verification (resident, real Chrome, heavier runtime)
+        run: python scripts/ci/run_gate.py --layer extended-windows --output-dir artifacts/ci
+      - name: Publish evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: release-windows-${{ inputs.release_ref }}
+          path: artifacts/ci
+          if-no-files-found: warn
+          retention-days: 90
+
+  linux-core:
+    name: release (linux, hosted fast + integration)
+    # Requires PR #248 before being enabled.
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      PYTHONUTF8: '1'
+      PYTHONDONTWRITEBYTECODE: '1'
+      RELEASE_REF: ${{ inputs.release_ref }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.release_ref }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify checked-out commit is the exact release candidate
+        run: python -c "import os,subprocess; got=subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip(); want=os.environ['RELEASE_REF']; assert got==want, (got,want); print('release commit',got)"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Install locked JavaScript dependencies
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Fast gate
+        run: python scripts/ci/run_gate.py --layer fast-linux --output-dir artifacts/ci
+      - name: Full integration gate
+        run: python scripts/ci/run_gate.py --layer integration-linux --output-dir artifacts/ci
+      - name: Publish evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: release-linux-core-${{ inputs.release_ref }}
+          path: artifacts/ci
+          if-no-files-found: warn
+          retention-days: 90
+
+  linux-complete:
+    name: release (linux, self-hosted with /usr/bin/chromium)
+    # Queues until a runner with these labels exists. That block is deliberate:
+    # Linux real-browser/resident coverage must not be silently labelled passed.
+    runs-on: [self-hosted, linux, x64, chromium]
+    timeout-minutes: 120
+    env:
+      PYTHONUTF8: '1'
+      PYTHONDONTWRITEBYTECODE: '1'
+      RELEASE_REF: ${{ inputs.release_ref }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.release_ref }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify checked-out commit is the exact release candidate
+        run: python -c "import os,subprocess; got=subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip(); want=os.environ['RELEASE_REF']; assert got==want, (got,want); print('release commit',got)"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Install locked JavaScript dependencies
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Fast gate
+        run: python scripts/ci/run_gate.py --layer fast-linux --output-dir artifacts/ci
+      - name: Full integration gate
+        run: python scripts/ci/run_gate.py --layer integration-linux --output-dir artifacts/ci
+      - name: Extended verification (release resident and real Chromium)
+        run: python scripts/ci/run_gate.py --layer extended-linux --output-dir artifacts/ci
+      - name: Publish evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: release-linux-complete-${{ inputs.release_ref }}
+          path: artifacts/ci
+          if-no-files-found: warn
+          retention-days: 90
