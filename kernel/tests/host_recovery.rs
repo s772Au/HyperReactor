@@ -60,7 +60,9 @@ fn program_trigger(max_fires: u32) -> TriggerConfig {
     config.lifecycle.renew_mode = RenewMode::Auto;
     config
 }
-struct Rig { host: Host }
+struct Rig {
+    host: Host,
+}
 fn host_at(config: HostConfig, registry: ProgramRegistry) -> Rig {
     let counter = Arc::new(AtomicU64::new(0));
     let _ = counter; // counter is provided by caller's registry closure

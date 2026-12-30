@@ -653,7 +653,7 @@ fn round143_v2_pending_checkpoint_recovery_end_to_end_host_restores_safely_failc
     env.checksum=hyperreactor_kernel::checkpoint::payload_checksum(&env.payload).unwrap();
     drop(rig); std::fs::write(dir.join("state.json"),serde_json::to_string(&env).unwrap()).unwrap();
     // ACTUAL Host::try_new recovery from sealed durable state.json with pending descriptors and typed v2 fingerprint; not a serde-only test.
-    let rig2=Rig::open(&dir,&[pub_trigger.clone()],vec![]);
+    let rig2 = Rig::open(&dir, &[pub_trigger.clone()], vec![]);
     let report=rig2.host.recovery_report().expect("Host recovery report present"); assert!(report.interrupted.iter().any(|i|i.id=="round:143"),"pending model descriptor reported as interrupted: {:?}",report.interrupted); assert!(report.uncertain.iter().any(|i|i.id=="pending:143"),"pending device descriptor reported uncertain: {:?}",report.uncertain);
     let t1b=rig2.host.harness().resolve("T1").unwrap(); let t3b=rig2.host.harness().resolve("T3").unwrap();
     assert!(!rig2.host.harness().has(t3b,t1b,"read"),"v2 restricted archive grant must NEVER preserve a full Harness read source");

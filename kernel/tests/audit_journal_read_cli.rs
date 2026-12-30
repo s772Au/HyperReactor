@@ -304,7 +304,7 @@ fn phase142_invalid_filters_and_conflicts_typed_pre_read_no_stdout_no_change_and
         let args: Vec<&str>=owned.iter().map(String::as_str).collect(); let out=run_raw(&args); assert_eq!(out.status.code(),Some(2),"invalid args exit2: {args:?} stderr={}",String::from_utf8_lossy(&out.stderr)); assert!(out.stdout.is_empty(),"invalid args no stdout: {args:?}");
         let stderr=String::from_utf8_lossy(&out.stderr); assert!(!stderr.contains(vs)&&!stderr.contains(vname),"typed CLI diagnostic must not echo journal path: {stderr}"); for canary in FILTER_CANARIES { assert!(!stderr.contains(canary),"typed diagnostic must not echo raw {canary}: {stderr}"); } assert!(!stderr.contains("bad kind")&&!stderr.contains("round aborted"),"invalid filter value must not be echoed: {stderr}");
         let e=json_body(&out.stderr); assert_eq!(e["valid"],json!(false)); assert_eq!(e["error"]["code"],json!("invalid_argument"),"{args:?} -> {e}"); assert!(e["error"]["message"].is_string());
-        let has_check=args.iter().any(|a| *a=="--audit-journal-check");
+        let has_check = args.iter().any(|a| *a == "--audit-journal-check");
         if has_check && !args.iter().any(|a| *a=="--audit-journal-read") { assert!(stderr.starts_with("hr-host: audit-journal-check error "),"check-only plus filters keeps old check typed prefix: {args:?} {stderr}"); } else { assert!(stderr.starts_with("hr-host: audit-journal-read error "),"read/filter/mixed typed prefix: {args:?} {stderr}"); }
         assert_eq!(snapshot(&valid),before,"invalid args unchanged bytes/hash/len/mtime: {args:?}"); assert_eq!(entries(&dir),dir_before);
     }
