@@ -3,24 +3,22 @@
 //! pre-barrier ordinary round; overlapping follow=true rounds whose base
 //! was moved by another commit fail closed stale without fusion or replay.
 //! Run with the public kernel tests (sqlite feature enabled via default).
+mod common;
+
+use common::open_policy;
+
 use hyperreactor_kernel::{
     Handle, Rights, Ring,
     archive_host::{EditOp as ArchiveEditOp, RoundRef},
     contract::{TriggerConfig, config::{BlockKind, BlockSpec, ExternalSpec, Protocol, RenewMode, RpmClass, SourceKind, TargetKind}},
     host::{Host, HostDeps, ManualClock, config::HostConfig, testing::{RecordingDevice, RecordingOutput}},
     obs::{EventBus, EventKind},
-    security::{Mode, Policy, Rule},
     transport::{CancelToken, EventSink, ModelRequest, ModelTransport, TransportEvent},
     triggers::Event,
 };
 use std::{sync::{Arc, Mutex}, time::{Duration, Instant}};
 
 const NOW: u64 = 1_000_000;
-fn open_policy() -> Policy {
-    let mut p = Policy::default();
-    for r in [Rule::TargetIdentity, Rule::HitTestMissing, Rule::HitTestFailed, Rule::UnidentifiedTarget] { p.set(r, Mode::Off); }
-    p
-}
 #[derive(Clone, Default)] struct ManualTransport {
     sinks: Arc<Mutex<Vec<EventSink>>>,
     requests: Arc<Mutex<Vec<Vec<serde_json::Value>>>>,

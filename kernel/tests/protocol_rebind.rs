@@ -5,6 +5,10 @@
 //! menu and parser. A different protocol is reachable only through a
 //! compatible replacement prefix (`copy`/`new` here; a brand new prefix is
 //! registered by the host).
+mod common;
+
+use common::open_policy;
+
 use hyperreactor_kernel::{
     Handle, Rights, Ring,
     adapter::ActOp,
@@ -23,7 +27,6 @@ use hyperreactor_kernel::{
         testing::{RecordingDevice, RecordingOutput},
     },
     obs::{EventBus, EventKind, ObsEvent},
-    security::{Mode, Policy, Rule},
     transport::{
         ModelRequest, TransportEvent,
         testing::{ScriptedTransport, Step},
@@ -35,19 +38,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 const NOW: u64 = 1_000_000;
-
-fn open_policy() -> Policy {
-    let mut policy = Policy::default();
-    for rule in [
-        Rule::TargetIdentity,
-        Rule::HitTestMissing,
-        Rule::HitTestFailed,
-        Rule::UnidentifiedTarget,
-    ] {
-        policy.set(rule, Mode::Off);
-    }
-    policy
-}
 
 struct Fixture {
     host: Host,

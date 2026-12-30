@@ -4,6 +4,10 @@
 //! a scripted model transport and records device requests. No case installs a
 //! kernel guard by hand: the Host installs `guard_bindings` into the guarded
 //! dispatch path on registration and before every device dispatch.
+mod common;
+
+use common::open_policy;
+
 use hyperreactor_kernel::{
     Handle, Rights, Ring,
     adapter::{
@@ -26,7 +30,6 @@ use hyperreactor_kernel::{
     obs::{EventBus, EventKind, ObsEvent},
     programs::{Limits as ProgramLimits, Policy as ProgramPolicy},
     roi::Roi,
-    security::{Mode, Policy, Rule},
     tools::{Action, GuardVerdict, Status as CallStatus},
     tracking::{Method, Policy as TrackPolicy, Tracker},
     transport::{
@@ -66,19 +69,6 @@ const ACTIONS: &[&str] = &[
     "drag",
     "fill_at",
 ];
-
-fn open_policy() -> Policy {
-    let mut policy = Policy::default();
-    for rule in [
-        Rule::TargetIdentity,
-        Rule::HitTestMissing,
-        Rule::HitTestFailed,
-        Rule::UnidentifiedTarget,
-    ] {
-        policy.set(rule, Mode::Off);
-    }
-    policy
-}
 
 fn call(call_id: &str, name: &str, arguments: &str) -> Step {
     Step::Event(TransportEvent::FunctionArgsDone {

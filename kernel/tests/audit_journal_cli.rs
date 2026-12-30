@@ -1,8 +1,11 @@
 //! PHASE53 real-process tests for hr-host read-only audit journal operator CLI.
+mod common;
+
+use common::open_policy;
+
 use hyperreactor_kernel::{
     host::{Host, HostDeps, ManualClock, audit_journal::{read_audit_journal_bounded, HARD_MAX_BYTES}, config::HostConfig, testing::{RecordingDevice, RecordingOutput, scene}},
     obs::EventKind,
-    security::{Mode, Policy, Rule},
     transport::testing::ScriptedTransport,
 };
 use serde_json::{json, Value};
@@ -16,7 +19,6 @@ fn unique(tag: &str) -> PathBuf {
     fs::create_dir_all(&d).unwrap();
     d
 }
-fn open_policy() -> Policy { let mut p = Policy::default(); for r in [Rule::TargetIdentity, Rule::HitTestMissing, Rule::HitTestFailed, Rule::UnidentifiedTarget] { p.set(r, Mode::Off); } p }
 fn write_fixture_files(dir: &Path) -> String {
     fs::create_dir_all(dir.join("browser")).unwrap();
     fs::write(dir.join("page.html"), "<html><body>phase53 audit journal cli</body></html>").unwrap();

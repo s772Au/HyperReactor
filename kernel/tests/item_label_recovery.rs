@@ -3,13 +3,16 @@
 //! labels, audits and the item_labeled marker. The durable archive DB is the
 //! P08 authority; checkpoint payload carries evidence only. Missing rows after
 //! restore must remain raw-node protected and item operations fail closed.
+mod common;
+
+use common::open_policy;
+
 use hyperreactor_kernel::{
     Ring,
     archive_host::RoundRef,
     history::{Archive, ContentClass, Principal, Scope, Verb},
     host::{Host, HostDeps, ManualClock, config::HostConfig, testing::{RecordingDevice, RecordingOutput, scene}},
     prompt::CachePoint,
-    security::{Mode, Policy, Rule},
     sql_source::SqlText,
     transport::{CancelToken, EventSink, ModelRequest, ModelTransport, TransportEvent},
     triggers::Event,
@@ -18,7 +21,6 @@ use hyperreactor_kernel::{
 use serde_json::json;
 use std::{path::Path, sync::{Arc, Mutex}};
 const NOW: u64 = 1_000_000; const LATE: u64 = 99_000_000_000_000;
-fn open_policy() -> Policy { let mut p = Policy::default(); for r in [Rule::TargetIdentity, Rule::HitTestMissing, Rule::HitTestFailed, Rule::UnidentifiedTarget] { p.set(r, Mode::Off); } p }
 fn config_text(dir: &Path) -> String {
     let model = dir.join("model.json"); std::fs::write(&model, r#"{"scripts":[[{"type":"completed"}]]}"#).unwrap();
     let arch = dir.join("archive.sqlite").to_string_lossy().replace('\\', "/");

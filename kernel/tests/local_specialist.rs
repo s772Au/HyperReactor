@@ -5,6 +5,10 @@
 //! input to the model, and that revoking VIEW/SIGNAL or cancelling the slow
 //! program withholds late results from the downstream Trigger and device.
 
+mod common;
+
+use common::open_policy;
+
 use hyperreactor_kernel::{
     Handle, Rights, Ring,
     adapter::ActOp,
@@ -27,7 +31,6 @@ use hyperreactor_kernel::{
     media::frame::StoredFrame,
     programs::{Limits, Policy as ProgramPolicy},
     roi::Roi,
-    security::{Mode, Policy as SecurityPolicy, Rule},
     transport::{
         testing::{ScriptedTransport, Step},
         TransportEvent,
@@ -51,19 +54,6 @@ const ROI_H: u32 = 15;
 const SCALE: usize = 3;
 const CELL: usize = 3;
 const CELL_GAP: usize = 3;
-
-fn open_policy() -> SecurityPolicy {
-    let mut policy = SecurityPolicy::default();
-    for rule in [
-        Rule::TargetIdentity,
-        Rule::HitTestMissing,
-        Rule::HitTestFailed,
-        Rule::UnidentifiedTarget,
-    ] {
-        policy.set(rule, Mode::Off);
-    }
-    policy
-}
 
 fn program_limits() -> Limits {
     Limits {

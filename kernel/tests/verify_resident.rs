@@ -10,6 +10,10 @@
 //!
 //! Case identifiers (`R-*`, `P-*`, `V-*`, `E-*`, `M-*`, `X-*`) match
 //! `docs/VERIFY-RESIDENT.md`.
+mod common;
+
+use common::open_policy;
+
 use hyperreactor_kernel::{
     Handle, Rights, Ring,
     adapter::{ActOp, ActRequest, DeviceMessage, DeviceRequest, Viewport},
@@ -31,7 +35,7 @@ use hyperreactor_kernel::{
     },
     obs::{EventBus, EventKind, ObsEvent},
     programs::{Limits, Policy},
-    security::{Mode, Policy as SecurityPolicy, Rule},
+    security::Policy as SecurityPolicy,
     transport::{
         CancelToken, EventSink, ModelRequest, ModelTransport, TransportEvent,
         testing::{ScriptedTransport, Step},
@@ -64,19 +68,6 @@ fn limits() -> Limits {
         default: Policy::Ordered,
         rights: Rights::ALL,
     }
-}
-
-fn open_policy() -> SecurityPolicy {
-    let mut policy = SecurityPolicy::default();
-    for rule in [
-        Rule::TargetIdentity,
-        Rule::HitTestMissing,
-        Rule::HitTestFailed,
-        Rule::UnidentifiedTarget,
-    ] {
-        policy.set(rule, Mode::Off);
-    }
-    policy
 }
 
 fn concurrent() -> Access {

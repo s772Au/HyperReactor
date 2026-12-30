@@ -1,11 +1,24 @@
 #![cfg(feature = "sqlite")]
 //! Phase49 integrated contract: immutable operator check validates the context
 //! item_labels checkpoint evidence with the same rules as explicit Host restore.
-use hyperreactor_kernel::{history::ContentClass, inference::Protocol, prompt::CachePoint, host::{Host, HostDeps, ManualClock, config::HostConfig, testing::{RecordingDevice, RecordingOutput, scene}}, security::{Mode, Policy, Rule}, transport::testing::ScriptedTransport};
+mod common;
+
+use common::open_policy;
+
+use hyperreactor_kernel::{
+    history::ContentClass,
+    host::{
+        Host, HostDeps, ManualClock,
+        config::HostConfig,
+        testing::{RecordingDevice, RecordingOutput, scene},
+    },
+    inference::Protocol,
+    prompt::CachePoint,
+    transport::testing::ScriptedTransport,
+};
 use serde_json::{json, Value};
 use std::{collections::BTreeMap, path::{Path,PathBuf}, process::{Command,Output}, sync::Arc, time::Duration};
 const NOW:u64=1_000_000; const LATE:u64=99_000_000_000_000;
-fn open_policy()->Policy{let mut p=Policy::default();for r in [Rule::TargetIdentity,Rule::HitTestMissing,Rule::HitTestFailed,Rule::UnidentifiedTarget]{p.set(r,Mode::Off);}p}
 fn write_model(dir:&Path)->String{let p=dir.join("model.json"); std::fs::write(&p, r#"{"scripts":[[{"type":"completed"}]]}"#).unwrap(); p.to_string_lossy().replace('\\',"/")}
 fn config_text(dir:&Path)->String{let _=std::fs::create_dir_all(dir.join("browser"));std::fs::write(dir.join("page.html"),"<html><body>integrated recovery fixture</body></html>").unwrap();std::fs::write(dir.join("browser/adapter.mjs"),"// recovery-check and test fixture do not launch this adapter\n").unwrap();let arch=dir.join("archive.sqlite").to_string_lossy().replace('\\',"/");let cp=dir.join("state.json").to_string_lossy().replace('\\',"/");let model=write_model(dir);
 json!({"device":{"url":"page.html"},"kernel":{"slots":12},"tools":{"enabled":false},"panel":{"port":0},"model":{"kind":"script","path":model},"archive":{"mode":"durable","path":arch},"checkpoint":{"mode":"durable","path":cp,"fsync":"FULL"},"recovery":{"on_restart":"pause"},

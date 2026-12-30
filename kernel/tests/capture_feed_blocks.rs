@@ -2,6 +2,10 @@
 //! capture -> ModelRequest. An explicit `image`/`video` block with
 //! `source=feed:<id>` binds that capture feed at its configured position, keeps
 //! its capability negotiation and max_age, and is never appended a second time.
+mod common;
+
+use common::open_policy;
+
 use hyperreactor_kernel::{
     Rights, Ring,
     adapter::{
@@ -21,7 +25,6 @@ use hyperreactor_kernel::{
         testing::{RecordingDevice, RecordingOutput, scene},
     },
     obs::{EventKind, ObsEvent},
-    security::{Mode, Policy, Rule},
     transport::{
         CancelToken, EventSink, ModelCapabilities, ModelRequest, ModelTransport, TransportEvent,
         testing::{ScriptedTransport, Step},
@@ -216,19 +219,6 @@ impl ModelTransport for CappedTransport {
     fn capabilities(&self, _provider: &str, _model: &str) -> Option<ModelCapabilities> {
         Some(self.caps)
     }
-}
-
-fn open_policy() -> Policy {
-    let mut policy = Policy::default();
-    for rule in [
-        Rule::TargetIdentity,
-        Rule::HitTestMissing,
-        Rule::HitTestFailed,
-        Rule::UnidentifiedTarget,
-    ] {
-        policy.set(rule, Mode::Off);
-    }
-    policy
 }
 
 // ---------------------------------------------------------------------------

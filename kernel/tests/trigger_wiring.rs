@@ -5,6 +5,10 @@
 //! `replace_config` for the layers below it). No field is set by test-only
 //! setters; the only test seam is the scripted model transport and the
 //! synthetic recording device.
+mod common;
+
+use common::open_policy;
+
 use hyperreactor_kernel::{
     Handle, Kernel, Rights, Ring,
     contract::{
@@ -24,7 +28,6 @@ use hyperreactor_kernel::{
     obs::EventKind,
     programs::{Limits as ProgramLimits, Policy as ProgramPolicy},
     prompt::CachePoint,
-    security::{Mode, Policy, Rule},
     transport::{
         CancelToken, EventSink, ModelRequest, ModelTransport, TransportEvent,
         testing::{ScriptedTransport, Step},
@@ -41,19 +44,6 @@ use std::{
 
 const NOW: u64 = 10_000_000;
 const FAR: u64 = 9_000_000_000_000_000;
-
-fn open_policy() -> Policy {
-    let mut policy = Policy::default();
-    for rule in [
-        Rule::TargetIdentity,
-        Rule::HitTestMissing,
-        Rule::HitTestFailed,
-        Rule::UnidentifiedTarget,
-    ] {
-        policy.set(rule, Mode::Off);
-    }
-    policy
-}
 
 /// Give every test document a device page, as the host requires, then parse it.
 fn parse_doc(mut doc: Value) -> HostConfig {

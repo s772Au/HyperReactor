@@ -1,6 +1,10 @@
 #![cfg(feature = "sqlite")]
 //! W6 host-level acceptance: model-entry Keep/Delete/Edit, SQL and Program
 //! text blocks, async write-then-read, change signals and shared archive.
+mod common;
+
+use common::open_policy;
+
 use hyperreactor_kernel::{
     Handle, Rights, Ring,
     archive_host::{ArchiveHost, RoundRef},
@@ -315,20 +319,6 @@ impl World {
     fn refusals(&self) -> Vec<hyperreactor_kernel::obs::ObsEvent> {
         self.events(EventKind::Other("intent.refused".to_owned()))
     }
-}
-
-fn open_policy() -> hyperreactor_kernel::security::Policy {
-    use hyperreactor_kernel::security::{Mode, Policy, Rule};
-    let mut policy = Policy::default();
-    for rule in [
-        Rule::TargetIdentity,
-        Rule::HitTestMissing,
-        Rule::HitTestFailed,
-        Rule::UnidentifiedTarget,
-    ] {
-        policy.set(rule, Mode::Off);
-    }
-    policy
 }
 
 fn model_trigger(channel: &str, blocks: Vec<BlockSpec>) -> TriggerConfig {

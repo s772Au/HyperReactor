@@ -1,6 +1,10 @@
 #![cfg(feature = "sqlite")]
 //! P05/G-14 first slice: semantic content-category labels, principal masks,
 //! inheritance, read enforcement and host-only sanitized projection.
+mod common;
+
+use common::open_policy;
+
 use hyperreactor_kernel::{
     Handle, Ring,
     archive_host::{EditOp as HostEditOp, Error as ArchiveError, RoundRef},
@@ -15,7 +19,6 @@ use hyperreactor_kernel::{
     },
     inference::Protocol,
     prompt::CachePoint,
-    security::{Mode, Policy, Rule},
     sql_source::{ChangeDetector, Program as SqlProgram, SqlSource, SqlText, Subscription},
     transport::{
         CancelToken, EventSink, ModelRequest, ModelTransport, TransportEvent,
@@ -258,13 +261,6 @@ fn history_legacy_database_gains_zero_content_classes_and_keeps_behavior() {
 // ---------------------------------------------------------------------------
 const VERBS: &[&str] = &["read", "write", "new", "copy", "reincarnate", "pause", "resume", "stop", "delete"];
 
-fn open_policy() -> Policy {
-    let mut policy = Policy::default();
-    for rule in [Rule::TargetIdentity, Rule::HitTestMissing, Rule::HitTestFailed, Rule::UnidentifiedTarget] {
-        policy.set(rule, Mode::Off);
-    }
-    policy
-}
 fn parse_doc(mut doc: Value) -> HostConfig {
     if doc.get("device").is_none() {
         doc["device"] = json!({"url": "page.html"});

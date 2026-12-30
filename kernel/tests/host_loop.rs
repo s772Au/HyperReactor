@@ -1,4 +1,8 @@
 //! T04 phase 2: the host loop, emergency stop and events.
+mod common;
+
+use common::open_policy;
+
 use hyperreactor_kernel::{
     Rights, Ring,
     adapter::{DeviceMessage, DeviceRequest},
@@ -636,7 +640,6 @@ use hyperreactor_kernel::host::Clock;
 use hyperreactor_kernel::host::config::AdmissionConfig;
 use hyperreactor_kernel::host::program::{ProgramFn, ProgramRunner};
 use hyperreactor_kernel::obs::ObsEvent;
-use hyperreactor_kernel::security::{Mode, Policy as SecurityPolicy, Rule};
 use hyperreactor_kernel::tools::Action;
 use hyperreactor_kernel::transport::ModelTransport;
 use hyperreactor_kernel::transport::testing::ScriptedTransport;
@@ -665,21 +668,6 @@ const WATCHDOG: Duration = Duration::from_secs(20);
 /// answer its last wake. Only a swallowed wake, which is never answered, runs
 /// into it.
 const PATIENCE: Duration = Duration::from_secs(30);
-
-/// A policy for a device that reports no element metadata: the element rules
-/// are off, so a plain coordinate click reaches the adapter.
-fn open_policy() -> SecurityPolicy {
-    let mut policy = SecurityPolicy::default();
-    for rule in [
-        Rule::TargetIdentity,
-        Rule::HitTestMissing,
-        Rule::HitTestFailed,
-        Rule::UnidentifiedTarget,
-    ] {
-        policy.set(rule, Mode::Off);
-    }
-    policy
-}
 
 fn concurrent() -> Access {
     Access::Concurrent(2.try_into().unwrap())

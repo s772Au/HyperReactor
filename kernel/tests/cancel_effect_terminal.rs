@@ -6,6 +6,10 @@
 //! queued behind another round's held click, so the target call is `Waiting`
 //! in the kernel and the device bridge has never seen it. These scenarios do
 //! not depend on the acceptance suite's harness or fixtures.
+mod common;
+
+use common::open_policy;
+
 use hyperreactor_kernel::{
     Handle, Rights, Ring,
     adapter::{ActOp, Device, Ticket},
@@ -25,7 +29,6 @@ use hyperreactor_kernel::{
         testing::{ActScript, RecordingDevice, RecordingOutput},
     },
     obs::{EventBus, EventKind, ObsEvent},
-    security::{Mode, Policy, Rule},
     transport::{CancelToken, EventSink, ModelRequest, ModelTransport, TransportEvent},
     triggers::Event,
 };
@@ -38,19 +41,6 @@ use std::{
 const NOW: u64 = 10_000_000;
 const MS: u64 = 1_000;
 const WAIT: Duration = Duration::from_secs(10);
-
-fn open_policy() -> Policy {
-    let mut policy = Policy::default();
-    for rule in [
-        Rule::TargetIdentity,
-        Rule::HitTestMissing,
-        Rule::HitTestFailed,
-        Rule::UnidentifiedTarget,
-    ] {
-        policy.set(rule, Mode::Off);
-    }
-    policy
-}
 
 fn click_model_config(channel: &str, text: &str) -> TriggerConfig {
     let mut config = TriggerConfig::default();

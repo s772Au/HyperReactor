@@ -15,6 +15,10 @@
 //!
 //! Run it with `--offline` and `W0_EVIDENCE_DIR=<dir>` to write the raw
 //! events, the device record and the reconciliation there.
+mod common;
+
+use common::open_policy;
+
 use hyperreactor_kernel::{
     Handle, Rights, Ring,
     adapter::{ActOp, ActRequest, DeviceRequest, Ticket},
@@ -30,7 +34,6 @@ use hyperreactor_kernel::{
         testing::{ActScript, RecordingDevice, RecordingOutput},
     },
     obs::{EventBus, EventKind, ObsEvent},
-    security::{Mode, Policy, Rule},
     transport::{CancelToken, EventSink, ModelRequest, ModelTransport, TransportEvent},
     triggers::Event,
 };
@@ -43,19 +46,6 @@ use std::{
 };
 
 const NOW: u64 = 1_000_000;
-
-fn open_policy() -> Policy {
-    let mut policy = Policy::default();
-    for rule in [
-        Rule::TargetIdentity,
-        Rule::HitTestMissing,
-        Rule::HitTestFailed,
-        Rule::UnidentifiedTarget,
-    ] {
-        policy.set(rule, Mode::Off);
-    }
-    policy
-}
 
 /// A model transport the test drives by hand. Each request is kept beside its
 /// sink so the test can find the sink by the text of the Trigger it serves.

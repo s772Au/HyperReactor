@@ -1,6 +1,10 @@
 //! P01/P02: model-visible clock, relative `tg sleep`, Grace reminder and
 //! aging self-check notices. Every case drives the real Host with a scripted
 //! model transport and asserts the actual outgoing ModelRequest.
+mod common;
+
+use common::open_policy;
+
 use hyperreactor_kernel::{
     Handle, Rights, Ring,
     contract::{
@@ -18,7 +22,6 @@ use hyperreactor_kernel::{
     },
     obs::EventKind,
     prompt::Offer,
-    security::{Mode, Policy, Rule},
     transport::{
         ModelRequest, TransportEvent,
         testing::{ScriptedTransport, Step},
@@ -31,19 +34,6 @@ use std::{sync::Arc, thread, time::Duration};
 
 const NOW: u64 = 1_000_000;
 const FAR: u64 = 9_000_000_000_000_000;
-
-fn open_policy() -> Policy {
-    let mut policy = Policy::default();
-    for rule in [
-        Rule::TargetIdentity,
-        Rule::HitTestMissing,
-        Rule::HitTestFailed,
-        Rule::UnidentifiedTarget,
-    ] {
-        policy.set(rule, Mode::Off);
-    }
-    policy
-}
 
 fn completed() -> Step { Step::Event(TransportEvent::Completed { usage: None }) }
 fn text(delta: &str) -> Step { Step::Event(TransportEvent::TextDelta(delta.to_owned())) }

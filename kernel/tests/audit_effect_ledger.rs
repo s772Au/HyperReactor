@@ -1,10 +1,33 @@
 //! Audit observability: committed/aborted model rounds carry their own effect ledger.
 #![cfg(feature = "sqlite")]
-use hyperreactor_kernel::{Rights, Ring, contract::{TriggerConfig, config::{BlockKind, BlockSpec, ExternalSpec, ProgramRef, Protocol, RenewMode, RpmClass, SourceKind, TargetKind}}, entries::Access, host::{Host, HostDeps, ManualClock, program::{Body, EntrySpec, ProgramCtx, ProgramRegistry, ProgramSpec}, testing::{RecordingDevice, RecordingOutput}}, obs::{EventBus, EventKind, Projection}, programs::{Limits, Policy as QueuePolicy}, security::{Mode, Policy, Rule}, tools::Action, transport::{CancelToken, EventSink, ModelRequest, ModelTransport, TransportEvent}, triggers::Event};
+mod common;
+
+use common::open_policy;
+
+use hyperreactor_kernel::{
+    Rights, Ring,
+    contract::{
+        TriggerConfig,
+        config::{
+            BlockKind, BlockSpec, ExternalSpec, ProgramRef, Protocol, RenewMode, RpmClass,
+            SourceKind, TargetKind,
+        },
+    },
+    entries::Access,
+    host::{
+        Host, HostDeps, ManualClock,
+        program::{Body, EntrySpec, ProgramCtx, ProgramRegistry, ProgramSpec},
+        testing::{RecordingDevice, RecordingOutput},
+    },
+    obs::{EventBus, EventKind, Projection},
+    programs::{Limits, Policy as QueuePolicy},
+    tools::Action,
+    transport::{CancelToken, EventSink, ModelRequest, ModelTransport, TransportEvent},
+    triggers::Event,
+};
 use serde_json::json;
 use std::{sync::{Arc, Mutex}, time::{Duration, Instant}};
 const NOW: u64 = 1_000_000;
-fn open_policy() -> Policy { let mut p = Policy::default(); for r in [Rule::TargetIdentity, Rule::HitTestMissing, Rule::HitTestFailed, Rule::UnidentifiedTarget] { p.set(r, Mode::Off); } p }
 #[derive(Clone, Default)] struct T { sinks: Arc<Mutex<Vec<EventSink>>> }
 impl ModelTransport for T { fn stream_into(&self, _r: ModelRequest, _c: CancelToken, sink: EventSink) { self.sinks.lock().unwrap().push(sink); } }
 impl T {

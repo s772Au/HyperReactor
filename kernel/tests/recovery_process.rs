@@ -1,14 +1,34 @@
 //! P08 real-subprocess durability test. A child Host writes a durable checkpoint
 //! and is TerminateProcess-killed; the parent reclaims the stale lock and opens
 //! the paused recovered Host from the same files.
+mod common;
+
+use common::open_policy;
+
 use hyperreactor_kernel::{
-    security::{Mode, Policy as SecurityPolicy, Rule}, tools::Action, transport::{CancelToken, EventSink, ModelRequest, ModelTransport, TransportEvent, testing::{ScriptedTransport, Step}},
-    contract::perm::Level, macros::{MacroDef, Principal},
     Rights, Ring,
-    contract::{TriggerConfig, config::{ExternalSpec, ProgramRef, RenewMode, SourceKind, TargetKind, Protocol, BlockKind, BlockSpec}},
+    contract::perm::Level,
+    contract::{
+        TriggerConfig,
+        config::{
+            BlockKind, BlockSpec, ExternalSpec, ProgramRef, Protocol, RenewMode, SourceKind,
+            TargetKind,
+        },
+    },
     entries::Access,
-    host::{Host, HostDeps, ManualClock, config::{HostConfig, ArchiveMode, CheckpointMode}, program::{Body, EntrySpec, ProgramCtx, ProgramRegistry, ProgramSpec}, testing::{RecordingDevice, RecordingOutput, scene}},
+    host::{
+        Host, HostDeps, ManualClock,
+        config::{ArchiveMode, CheckpointMode, HostConfig},
+        program::{Body, EntrySpec, ProgramCtx, ProgramRegistry, ProgramSpec},
+        testing::{RecordingDevice, RecordingOutput, scene},
+    },
+    macros::{MacroDef, Principal},
     programs::{Limits, Policy},
+    tools::Action,
+    transport::{
+        CancelToken, EventSink, ModelRequest, ModelTransport, TransportEvent,
+        testing::{ScriptedTransport, Step},
+    },
     triggers::Event,
 };
 use serde_json::json;
@@ -91,7 +111,6 @@ fn real_child_kill_reclaims_stale_lock_and_restarts_paused_from_last_complete_re
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-fn open_policy() -> SecurityPolicy { let mut p=SecurityPolicy::default(); for r in [Rule::TargetIdentity,Rule::HitTestMissing,Rule::HitTestFailed,Rule::UnidentifiedTarget] { p.set(r,Mode::Off); } p }
 fn effect_trigger() -> TriggerConfig {
     let mut c=TriggerConfig::default(); c.source.kind=SourceKind::External; c.source.external=Some(ExternalSpec{channel:"effect".into()});
     c.target.kind=TargetKind::Program; c.target.program=Some(ProgramRef{id:89,version:None,function:"run".into()});

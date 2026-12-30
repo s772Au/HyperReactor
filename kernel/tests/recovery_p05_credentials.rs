@@ -1,13 +1,16 @@
 #![cfg(feature = "sqlite")]
 //! P08 r8: P05 clearance/content classes survive checkpoint restore on both
 //! Harness and ArchiveHost; lowering/removing grants never resurrects access.
+mod common;
+
+use common::open_policy;
+
 use hyperreactor_kernel::{
     Ring,
     archive_host::RoundRef,
     field_acl::FieldAccess,
     history::{ContentClass, Verb},
     host::{Host, HostDeps, ManualClock, config::HostConfig, testing::{RecordingDevice, RecordingOutput, scene}},
-    security::{Mode, Policy, Rule},
     sql_source::SqlText,
     transport::{TransportEvent, testing::{ScriptedTransport, Step}},
     triggers::Event,
@@ -17,7 +20,6 @@ use std::path::Path;
 use std::sync::Arc;
 const NOW:u64=1_000_000; const LATE:u64=99_000_000_000_000;
 const MASK:ContentClass=ContentClass(3);
-fn open_policy()->Policy{let mut p=Policy::default();for r in [Rule::TargetIdentity,Rule::HitTestMissing,Rule::HitTestFailed,Rule::UnidentifiedTarget]{p.set(r,Mode::Off);}p}
 fn config_text(dir:&Path)->String{
     let model=dir.join("model.json"); std::fs::write(&model,r#"{"scripts":[[{"type":"completed"}]]}"#).unwrap();
     let arch=dir.join("archive.sqlite").to_string_lossy().replace('\\', "/"); let cp=dir.join("state.json").to_string_lossy().replace('\\', "/"); let model=model.to_string_lossy().replace('\\', "/");

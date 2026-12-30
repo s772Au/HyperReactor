@@ -1,5 +1,9 @@
 //! P08 r6: real scripted-model delegated tg grants/revokes and macro lifecycle
 //! workflows through formal model tool rounds and durable restart.
+mod common;
+
+use common::open_policy;
+
 use hyperreactor_kernel::{
     Handle, Rights, Ring,
     adapter::ActOp,
@@ -7,7 +11,6 @@ use hyperreactor_kernel::{
     contract::{TriggerConfig, Status, config::{BlockKind, BlockSpec, ExternalSpec, RenewMode, RpmClass, SourceKind, TargetKind, Protocol}},
     host::{Host, HostDeps, ManualClock, config::{HostConfig, ArchiveMode, CheckpointMode}, testing::{RecordingDevice, RecordingOutput, scene}},
     macros::Principal,
-    security::{Mode as SecurityMode, Policy as SecurityPolicy, Rule},
     transport::{TransportEvent, testing::{ScriptedTransport, Step}},
     triggers::Event,
 };
@@ -18,7 +21,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 static BOOT:AtomicU64=AtomicU64::new(0);
 
 const NOW:u64=1_000_000; const LATE:u64=99_000_000_000_000; const MS:u64=1_000;
-fn open_policy()->SecurityPolicy{let mut p=SecurityPolicy::default();for r in [Rule::TargetIdentity,Rule::HitTestMissing,Rule::HitTestFailed,Rule::UnidentifiedTarget]{p.set(r,SecurityMode::Off);}p}
 fn config(dir:&std::path::Path)->HostConfig{
     let mut c=HostConfig::default(); c.tools.enabled=true; c.concurrency.slots=32;
     c.security.policy=open_policy();

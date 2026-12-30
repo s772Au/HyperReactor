@@ -13,6 +13,10 @@
 //! `docs/VERIFY-STREAM.md`. An expectation that fails is a product finding
 //! kept as a failing assertion on purpose; see the defect table there.
 
+mod common;
+
+use common::open_policy;
+
 use hyperreactor_kernel::{
     Handle, Rights, Ring,
     adapter::{ActOp, DeviceRequest, Viewport},
@@ -38,7 +42,7 @@ use hyperreactor_kernel::{
         report::{LatencyReport, Stage},
     },
     prompt::Offer,
-    security::{Mode, Policy as SecurityPolicy, Rule},
+    security::Policy as SecurityPolicy,
     timing::ImageLoad,
     tools::{Action, Status as CallStatus},
     transport::{
@@ -70,21 +74,6 @@ fn base_config() -> HostConfig {
     config.tools.enabled = false;
     config.concurrency.slots = 16;
     config
-}
-
-/// The element rules are off: the recording device reports no element
-/// metadata, everything else keeps its default.
-fn open_policy() -> SecurityPolicy {
-    let mut policy = SecurityPolicy::default();
-    for rule in [
-        Rule::TargetIdentity,
-        Rule::HitTestMissing,
-        Rule::HitTestFailed,
-        Rule::UnidentifiedTarget,
-    ] {
-        policy.set(rule, Mode::Off);
-    }
-    policy
 }
 
 /// A model Trigger reached through one external channel.

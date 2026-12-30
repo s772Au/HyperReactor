@@ -10,6 +10,10 @@
 //! Only `browser-host` can put a JPEG in the request. Tests that require
 //! successful view delivery (including subsequent pure-view rounds) need
 //! that feature. Refusals, expiration and missing frames also run without it.
+mod common;
+
+use common::open_policy;
+
 #[cfg(feature = "browser-host")]
 use hyperreactor_kernel::host::assembly::{PreparedBlock, PreparedImage, PreparedSample, capture_feed_key};
 use hyperreactor_kernel::{
@@ -29,7 +33,6 @@ use hyperreactor_kernel::{
         testing::{RecordingDevice, scene},
     },
     obs::{EventBus, EventKind, ObsEvent},
-    security::{Mode, Policy, Rule},
     transport::{
         CancelToken, EventSink, ModelCapabilities, ModelRequest, ModelTransport,
         testing::{ScriptedTransport, Step},
@@ -50,19 +53,6 @@ const STEP_US: u64 = 2_000;
 const W: u32 = 160;
 const H: u32 = 120;
 const VIEW_FEED_ID: u32 = hyperreactor_kernel::prompt::VIEW_FEED_ID;
-
-fn open_policy() -> Policy {
-    let mut policy = Policy::default();
-    for rule in [
-        Rule::TargetIdentity,
-        Rule::HitTestMissing,
-        Rule::HitTestFailed,
-        Rule::UnidentifiedTarget,
-    ] {
-        policy.set(rule, Mode::Off);
-    }
-    policy
-}
 
 fn small_scene() -> adapter::SceneInfo {
     small_scene_at(1.0)

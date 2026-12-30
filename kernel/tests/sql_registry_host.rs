@@ -14,6 +14,10 @@
 //! withdrawal needs a non-Host owner ACL that phase 1's `Owner::Host` surface
 //! does not expose, so it is not reachable through these tests.
 
+mod common;
+
+use common::open_policy;
+
 use hyperreactor_kernel::{
     Handle, Rights, Ring,
     contract::{
@@ -27,7 +31,6 @@ use hyperreactor_kernel::{
         testing::RecordingDevice,
     },
     prompt::{Feed, Kind, SIGNAL_FEED_ID_OFFSET},
-    security::{Mode, Policy, Rule},
     transport::{
         TransportEvent,
         testing::{ScriptedTransport, Step},
@@ -40,19 +43,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 const NOW: u64 = 1_000_000;
-
-fn open_policy() -> Policy {
-    let mut policy = Policy::default();
-    for rule in [
-        Rule::TargetIdentity,
-        Rule::HitTestMissing,
-        Rule::HitTestFailed,
-        Rule::UnidentifiedTarget,
-    ] {
-        policy.set(rule, Mode::Off);
-    }
-    policy
-}
 
 fn model_trigger(channel: &str, blocks: Vec<BlockSpec>) -> TriggerConfig {
     let mut config = TriggerConfig::default();

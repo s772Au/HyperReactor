@@ -1,6 +1,10 @@
 //! W3 black-box acceptance: Ring 1 macro publication, Ring 2 symbol binding,
 //! macro steps, revocation, streaming seals, same-round parallelism and broken
 //! streams, all through a real Host with a scripted model and recording device.
+mod common;
+
+use common::open_policy;
+
 use hyperreactor_kernel::{
     Handle, Rights, Ring,
     contract::{
@@ -24,7 +28,6 @@ use hyperreactor_kernel::{
     obs::{EventKind, ObsEvent},
     entries::Access,
     programs::{Limits as ProgramLimits, Policy as ProgramPolicy},
-    security::{Mode, Policy as SecurityPolicy, Rule},
     transport::{
         CancelToken, EventSink, ModelRequest, ModelTransport, TransportEvent,
         testing::{ScriptedTransport, Step},
@@ -43,19 +46,6 @@ use std::{
 const NOW: u64 = 1_000_000;
 const MS: u64 = 1_000;
 const BOUND: Duration = Duration::from_secs(10);
-
-fn open_policy() -> SecurityPolicy {
-    let mut policy = SecurityPolicy::default();
-    for rule in [
-        Rule::TargetIdentity,
-        Rule::HitTestMissing,
-        Rule::HitTestFailed,
-        Rule::UnidentifiedTarget,
-    ] {
-        policy.set(rule, Mode::Off);
-    }
-    policy
-}
 
 fn model_trigger(channel: &str, protocol: Protocol, tail: Vec<&str>) -> TriggerConfig {
     let mut config = TriggerConfig::default();

@@ -17,6 +17,10 @@
 //!   refreshes voice idempotently but only records the restored budget as the
 //!   baseline (it neither creates nor re-arms a raise).
 
+mod common;
+
+use common::open_policy;
+
 use hyperreactor_kernel::{
     Handle,
     contract::{ConfigVersion, TriggerConfig, config::Effort},
@@ -26,7 +30,6 @@ use hyperreactor_kernel::{
         testing::{RecordingDevice, RecordingOutput},
     },
     obs::EventKind,
-    security::{Mode, Policy, Rule},
     transport::{CancelToken, EventSink, ModelRequest, ModelTransport, TransportEvent},
     triggers::Event,
 };
@@ -43,19 +46,6 @@ const FAR: u64 = 9_000_000_000_000_000;
 const SECOND: u64 = 1_000_000;
 const TTL_MS: u64 = 30_000;
 const TTL_US: u64 = TTL_MS * 1_000;
-
-fn open_policy() -> Policy {
-    let mut policy = Policy::default();
-    for rule in [
-        Rule::TargetIdentity,
-        Rule::HitTestMissing,
-        Rule::HitTestFailed,
-        Rule::UnidentifiedTarget,
-    ] {
-        policy.set(rule, Mode::Off);
-    }
-    policy
-}
 
 fn parse_doc(mut doc: Value) -> HostConfig {
     if doc.get("device").is_none() {

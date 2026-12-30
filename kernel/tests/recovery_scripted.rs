@@ -1,5 +1,9 @@
 //! P08 r2: real scripted-model dynamic tg new -> durable checkpoint -> new Host ->
 //! paused restore -> explicit resume -> new LLM round from restored prefix.
+mod common;
+
+use common::open_policy;
+
 use hyperreactor_kernel::{
     contract::Status,
     host::{
@@ -7,7 +11,6 @@ use hyperreactor_kernel::{
         config::HostConfig,
         testing::{RecordingDevice, RecordingOutput},
     },
-    security::{Mode, Policy, Rule},
     transport::{
         TransportEvent,
         testing::{ScriptedTransport, Step},
@@ -19,7 +22,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 const NOW: u64 = 1_000_000; const LATE: u64 = 99_000_000_000_000;
-fn open_policy() -> Policy { let mut p=Policy::default(); for r in [Rule::TargetIdentity,Rule::HitTestMissing,Rule::HitTestFailed,Rule::UnidentifiedTarget] { p.set(r,Mode::Off); } p }
 fn step_done() -> Step { Step::Event(TransportEvent::Completed { usage: None }) }
 fn tg(cmd: &str) -> Step { Step::Event(TransportEvent::FunctionArgsDone { call_id: "c0".into(), name: "tg".into(), arguments: json!({"cmd":cmd}).to_string() }) }
 fn text(t: &str) -> Step { Step::Event(TransportEvent::TextDelta(t.into())) }
