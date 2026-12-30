@@ -10,16 +10,20 @@ use hyperreactor_kernel::{
         perm::Verb,
     },
     entries::{Access, Builtin, Entry},
+    harness::{Error, Harness, HarnessEvent},
     programs,
-    harness::{Error, Harness, HarnessEvent, schema},
-    inference::Protocol,
-    prompt::{CachePoint, Offer},
+    prompt::Offer,
     timing::Window,
     tools::Status,
     triggers::Event,
 };
 use serde_json::{Value, json};
 use std::sync::Arc;
+
+#[path = "test_helpers/point.rs"]
+mod test_point;
+
+use test_point::point;
 
 const CAPS: &[Verb] = &[
     Verb::Hid,
@@ -91,14 +95,6 @@ fn instance(channel: &str) -> TriggerConfig {
         },
     ];
     c
-}
-fn point(tag: &str) -> Arc<CachePoint> {
-    CachePoint::committed(
-        vec![json!({"role": "system", "content": tag})],
-        vec![schema()],
-        Protocol::Functions,
-    )
-    .expect("a committed prefix")
 }
 
 /// An instance whose rounds run a program entry, not a model.

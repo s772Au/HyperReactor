@@ -15,7 +15,6 @@ use hyperreactor_kernel::{
     },
     inference::Protocol,
     prompt::CachePoint,
-    security::{Mode, Policy, Rule},
     sql_source::{ChangeDetector, Program as SqlProgram, SqlSource, SqlText, Subscription},
     transport::{
         CancelToken, EventSink, ModelRequest, ModelTransport, TransportEvent,
@@ -24,6 +23,11 @@ use hyperreactor_kernel::{
 };
 use serde_json::{Value, json};
 use std::{path::{Path, PathBuf}, sync::{Arc, Mutex}, time::{SystemTime, UNIX_EPOCH}};
+
+#[path = "test_helpers/policy.rs"]
+mod test_policy;
+
+use test_policy::open_policy;
 
 const NOW: u64 = 10_000_000;
 const FAR: u64 = 9_000_000_000_000_000;
@@ -258,13 +262,6 @@ fn history_legacy_database_gains_zero_content_classes_and_keeps_behavior() {
 // ---------------------------------------------------------------------------
 const VERBS: &[&str] = &["read", "write", "new", "copy", "reincarnate", "pause", "resume", "stop", "delete"];
 
-fn open_policy() -> Policy {
-    let mut policy = Policy::default();
-    for rule in [Rule::TargetIdentity, Rule::HitTestMissing, Rule::HitTestFailed, Rule::UnidentifiedTarget] {
-        policy.set(rule, Mode::Off);
-    }
-    policy
-}
 fn parse_doc(mut doc: Value) -> HostConfig {
     if doc.get("device").is_none() {
         doc["device"] = json!({"url": "page.html"});

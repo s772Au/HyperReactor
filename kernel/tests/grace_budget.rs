@@ -12,14 +12,17 @@ use hyperreactor_kernel::{
             SourceKind,
         },
     },
-    harness::{Error, Harness, schema},
-    inference::Protocol,
-    prompt::CachePoint,
+    harness::{Error, Harness},
     timing::Window,
     triggers::Event,
 };
 use serde_json::json;
 use std::sync::Arc;
+
+#[path = "test_helpers/point.rs"]
+mod test_point;
+
+use test_point::point;
 
 const MS: u64 = 1_000;
 const HOUR: u64 = 3_600_000_000;
@@ -346,15 +349,6 @@ fn model_instance(channel: &str, tag: &str) -> TriggerConfig {
         ..Default::default()
     }];
     c
-}
-
-fn point(tag: &str) -> Arc<CachePoint> {
-    CachePoint::committed(
-        vec![json!({"role": "system", "content": tag})],
-        vec![schema()],
-        Protocol::Functions,
-    )
-    .expect("a committed prefix")
 }
 
 /// Commit the issuing round, which resolves the `new self` child it staged.
