@@ -19,7 +19,7 @@ All numbers are observations on a named commit/environment, not estimates. Raw l
 | Warm check after `kernel/src/lib.rs` mtime change | 13.10 s | Same target dir; not a full rebuild. |
 | Target directory after full local baseline | 7.75 GB | Sum of target-dir files after the suite. |
 | `cargo fmt --check` full repository | **fail**, 372 files / 12,217 diff hunks, 21.1 s | This is why a global fmt gate cannot be switched on immediately without a mass reformat; the new ratchet blocks only new debt. |
-| `cargo clippy --locked --all-features --all-targets` | **755 warnings**, 290 file+lint keys, 75.7 s warm | Initial fixed 0a baseline with Rust 1.96.0. After merging upstream `ee198249` the clean main baseline is **757 warnings / 294 keys** (upstream PRs added two warnings/four keys before this branch merged). The committed `scripts/ci/clippy-baseline.json` is that 757/294 clean-main snapshot; the branch's own delta versus it is zero. Most common 0a codes: needless_borrow 126, collapsible_if 80, len_zero 37, too_many_arguments 33, type_complexity 33. |
+| `cargo clippy --locked --all-features --all-targets` | **755 warnings**, 290 file+lint keys, 75.7 s warm | Initial fixed 0a baseline with Rust 1.96.0. After merging upstream `ee198249` the clean-main baseline is **757 warnings / 294 keys**, reproduced on a fresh target during final validation; the committed `scripts/ci/clippy-baseline.json` is that clean-main snapshot. The final branch is **754 warnings / 292 keys**, three fewer than main: naming the audit helper's tuple type removed one `type_complexity`, and moving `Status`/`ActOp`/`serde_json::json` imports from the shared W2 fixture to the consumers that use them removed three `unused_imports` warnings while the old device-file warning disappeared. The first cold run caught a transient +2/-1 per-file shift before this cleanup; the baseline was not refreshed to hide it. Most common 0a codes: needless_borrow 126, collapsible_if 80, len_zero 37, too_many_arguments 33, type_complexity 33. |
 
 ### Local full baseline sequence (under recorded shared-host load)
 
@@ -40,7 +40,7 @@ Run from the clean baseline worktree with an isolated target directory. Other wo
 | `git diff --exit-code` | 0 | 0.36 | — | — | — |
 | **Sum of recorded steps** (includes both warm checks in the table above) | — | **748.37** | — | — | — |
 
-The two failures in `test:infra` were `trigger_wiring::context_edit_applies_to_the_next_request_and_leaves_the_committed_branch_unchanged` and `trigger_wiring::context_edit_preserves_tool_pairs_or_keeps_the_unedited_prefix`. They are real fail-closed behaviour under load: the test helper returned when live rounds were empty while the asynchronous archive writer still owned the newly committed point; `context.edit` then refused because the point was not visible yet (production's bounded 50 ms visibility wait). The assertion that the first history unit is the edit did not get weakened. The helper now waits for archive writes to settle (matching other archive tests); before-fix logs and after-fix repeats are preserved. One unselected probe, `w6_context::a_failed_archive_write_is_explicit_and_never_substitutes_an_old_value`, also missed its 500 ms wall-polling window under load and passed in isolation; it is not wired into a gate and remains a documented residual flake risk.
+The two failures in `test:infra` were `trigger_wiring::context_edit_applies_to_the_next_request_and_leaves_the_committed_branch_unchanged` and `trigger_wiring::context_edit_preserves_tool_pairs_or_keeps_the_unedited_prefix`. They are real fail-closed behaviour under load: the old test host ran without a checkpoint, so the commit finished while its archive point was still being written and `context.edit` could refuse after the production 50 ms visibility wait. The first repair only waited after each round; independent review reproduced the same-round race under 24 CPU workers (2/8 and 1/6 failures). The final test-only fix uses durable archive+checkpoint staged publication for the four tests that expect an accepted edit: `publish_when_stored` finishes the round only after the point is visible. A 5 ms per-iteration pacing lets the 1 s logical publication window cover ~5 s of wall time under contention. Assertions and production code were not changed. After the fix, 24-worker runs passed preserves 6/6, applies 6/6 and full `trigger_wiring --test-threads=2` 55/55 twice (lead run: 8/8, 6/6, 55/55 twice). The two tests expecting refusal deliberately keep the asynchronous path. One unselected probe, `w6_context::a_failed_archive_write_is_explicit_and_never_substitutes_an_old_value`, also missed its 500 ms wall-polling window under load and passed in isolation; it is not wired into a gate and remains a documented residual flake risk.
 
 ### CI history and feedback delay (200-run window, T0 2026-12-30 15:47Z)
 
@@ -91,12 +91,69 @@ Notes: `core-infra` dropped from 477 executed markers (475 pass + 2 failed under
 
 ## 3. Controlled final comparison
 
-**PENDING.** This section will be replaced with the actual fresh-target baseline-vs-improved table on the final committed tree after independent review. It is intentionally not claimed as complete in this snapshot.
+Measured back-to-back on the same Windows 11 host/toolchain (Rust/Cargo 1.96.0, Node 24.15.0, npm 11.12.1) with clean worktrees and a fresh, empty `CARGO_TARGET_DIR` for each run. Baseline is fixed commit `0a0057311aa61c9f1e85b07cab210d910038b96a` in the clean baseline worktree; improved is `0bee30637758adbc7dd405734f7d1b6e79eced6c` in this branch. Both summaries record `working_tree_dirty=false`. The host was shared with other worklines' Cargo/release jobs; a 10 s sampler (`evidence/final/load-samples.csv`) recorded:
+
+- baseline: 66 samples, median load **88%**, mean 79.7%, 63.6% of samples at >=80%, minimum free RAM 571 MB, maxima of 5 top-level Cargo processes / 35 rustc;
+- improved: 62 samples, median **83%**, mean 83.3%, 69.4% at >=80%, minimum free RAM 1,648 MB, maxima 3 Cargo / 22 rustc.
+
+The improved run did not get a quieter machine (its mean and share of >=80% samples were slightly higher). These are contended-host observations, not idle-runner or GitHub-hosted benchmarks. Raw summaries and logs: `evidence/final/baseline-cold/`, `evidence/final/improved-cold-final/`, `evidence/final/improved-warm-final/`.
+
+### Baseline: old procedure, fixed 0a, fresh target
+
+| Step | Wall s | Passed | Failed | Ignored |
+| --- | ---: | ---: | ---: | ---: |
+| npm ci | 16.08 | — | — | — |
+| five-branch example | 100.62 | — | — | — |
+| all-targets compile check | 127.38 | — | — | — |
+| warm no-op check | 2.78 | — | — | — |
+| touch `lib.rs` mtime (content unchanged) | 0.59 | — | — | — |
+| warm incremental check after touch | 20.15 | — | — | — |
+| contract/ring 4 targets | 41.65 | 42 | 0 | 0 |
+| `test:host` | 305.41 | 1,133 | 0 | 1 |
+| `test:infra` (including duplicate `host_recovery`) | 140.10 | 477 | 0 | 0 |
+| `test:operator` | 26.44 | 12 | 0 | 0 |
+| `test:recovery` | 7.86 | 4 | 0 | 0 |
+| `test:desktop` | 5.85 | 13 | 0 | 0 |
+| `git diff --exit-code` | 0.14 | — | — | — |
+| **Baseline total** | **796.40 (13m16s)** | **1,681** | **0** | **1** |
+
+Runner active time excluding the caller-run `npm ci` was 780.32 s. The previous preliminary baseline had two load-related failures; the controlled run confirms all 13 steps pass on the repaired suite while the old procedure still contains the exact duplicate markers (477 infra passed vs 449 after deduplication).
+
+### Improved: 0bee3063, fresh target for fast + integration
+
+`npm ci` ran outside the runner (same lockfile, existing cache/node_modules): **1.71 s**. The runner then executed `fast-windows` and, only after it passed, `integration-windows` in the same fresh target.
+
+| Fast step | Wall s | Count | | Integration step | Wall s | Count |
+| --- | ---: | --- | --- | --- | ---: | --- |
+| quality-fmt ratchet | 2.03 | pass | | core-host | 224.73 | 1,146 pass / 1 ignored |
+| quality-clippy ratchet | 95.91 | pass (754/292) | | core-infra (deduplicated) | 125.15 | 454 pass |
+| five-branch example | 62.04 | — | | core-operator | 26.31 | 12 pass |
+| all-targets compile check | 46.54 | — | | core-recovery | 7.65 | 4 pass |
+| 11 contract/doc/ring targets | 28.13 | 126 pass | | core-desktop | 6.35 | 13 pass |
+| 3 synthetic Node files | 0.50 | 40 pass | | security-contracts | 26.80 | 126 pass |
+| | | | | audit-privacy | 34.57 | 70 pass |
+| | | | | host-media | 47.83 | 178 pass |
+| | | | | clean-tree (`git diff --exit-code`) | 0.25 | pass |
+| **fast total** | **236.22 (3m56s)** | **166 pass / 0 failed / 0 ignored** | | **integration total** | **500.58 (8m21s)** | **2,003 pass / 0 failed / 1 ignored** |
+
+- **Full PR result:** 236.22 + 500.58 = **736.80 s runner active**, or **738.51 s (12m19s)** including `npm ci` 1.71 s. Baseline was 780.32 s runner active / 796.40 s including `npm ci` 16.08 s. Saving: **43.5 s (5.6%)** on runner active time, **57.9 s (7.3%)** end-to-end including the different npm-install warmth. It also executes **2,169 passing markers vs 1,681**, 0 failures and the same 1 ignored (`w6_context`), i.e. +488 more cases. Fourteen of those markers come from upstream main changes merged after 0a (core-host +13, audit-privacy +1); the rest are the layers' newly wired suites and deduplicated fixtures described above.
+- **Fast feedback:** cold fast layer **236.22 s (3m56s)**; on the warmed final target immediately afterwards, **16.14 s** with the same 166 passed (fmt 2.48, clippy 6.60, demo 0.70, check 1.27, contracts 3.19, synthetic Node 0.40). The warm state includes the cold fast+integration build; it is not a standalone cold checkout. Hosted cold PR time was not measured for the proposed workflow and may differ; the old hosted baseline was 561 s on a less-contended runner.
+- **Validation after measurement:** confirmation runs that changed only docs follow this code commit; executable files (`kernel/**`, `package*.json`, `scripts/**`, `docs` excluded) are identical to the measured 0bee3063 tree. The reviewer-facing summaries are kept outside git because they contain absolute host paths.
+
+### Linux verification (separate environment, reported honestly)
+
+An independent WSL2 Ubuntu 22.04.5 run used a verification tree `857c9d82` = PR #248 head `521315e2` merged with behavioral fix `c52e1a54` (the final branch adds only the test-import/type-alias cleanup `0bee3063`, not separately rerun there). Environment: 4 vCPU/7.8 GiB, Rust/Cargo 1.99.1 (not 1.96.0), Node 24.24.0, Python 3.10.12, `/usr/bin/chromium` pointing to Chrome for Testing 159.0.8154.112. Full report: outside-repo `reviews/astra-linux-report.md`.
+
+- Cold offline `cargo check --locked --all-features --all-targets`: 71.97 s; warm no-op 3.27 s; touch-lib incremental 20.96 s; target 744 MB -> 1.4 GB. `fast-linux` build/check/126 contracts/40 synthetic tests pass (demo 69.41 s, check 6.48 s, contracts 18.80 s, Node 0.69 s; 166 passed). Its fmt step saw 63 lines in #248's files because the verification tree's `origin/main` does not yet contain #248; on a simulated candidate main including #248 the same 3 files / 77 changed lines pass with zero debt. This is a pre-merge-base effect, not relaxed formatting.
+- Merged `integration-linux` on `857c9d82`: **13/13 steps pass, 1,961 passed / 0 failed / 1 ignored**, runner 454.23 s. Enabling `w0_process` exposed a real stale main test whitelist (37 fields vs 46 in `obs/panel.rs` after #437); synchronizing the test copy fixed it, Windows 7/7 and Linux 8/8 pass. Clean-tree passes.
+- `extended-linux` before merge on `521315e2`: 3/3 passed (88 passed / 15 ignored, 716 s runner): release-resident 13/15 ignored, browser-rust 15/15 with CfT, browser-js 60/60. After merge on `857c9d82` with the final manifest, `browser-rust` **failed two timing-sensitive fixtures** (13 passed / 2 failed: unidentified click missed the first frame; P03 stopped-key scene was not captured) under highly variable shared-host load; both failed tests passed again when rerun individually, browser-js alone passed 60/60, and captured evidence shows the title/frame races rather than an assertion change. c52 did not touch source, acceptance fixtures or Chrome code. **We do not claim post-merge extended-linux PASS**: the real-browser extension is timing-sensitive on shared WSL2 and belongs on a quiet self-hosted runner. No test was weakened or hidden.
+- Not verified here: real Debian or GitHub-hosted Linux, distro Chromium, Rust 1.96 Clippy on Linux, and `verify-linux-portability.sh` entries not in the runner manifest. `fast-linux` was not rerun after the merge; its code path is unchanged from the pre-merge passing run. These remain release evidence gaps, not converted into green claims.
 
 ## 4. Interpretation and residual limits
 
-- Faster feedback comes from failing fast, not from fewer required checks: the Windows job runs the fast layer first, then the heavy integration layer in the same target directory, so it avoids a second cold compile/test duplication. A successful warm full PR gate is about 6m53s here, and the fast layer alone is about 43 s once dependencies are built; cold time includes the unavoidable dependency/test compile and is measured separately.
+- Faster feedback comes from failing fast, not from fewer required checks: the Windows job runs the fast layer first, then the heavy integration layer in the same target directory, so it avoids a second cold compile/test duplication. In the final controlled run the cold fast layer was 236.22 s and the cold full PR gate 738.51 s end-to-end (12m19s) under comparable/higher host load than the old procedure's 796.40 s; the warm fast layer was 16.14 s. The earlier provisional 6m53s full warm figure was a different commit/target state and is not used as final evidence. Cold time includes unavoidable dependency/test compilation.
 - Coverage gains are concrete: 24 previously unexecuted Cargo integration targets (457 tests) join the Windows PR layers — 7 targets / 84 tests in `fast-windows` and 17 targets / 373 tests in `integration-windows` — and 40 browser-free Node tests join the fast layer. Linux integration adds the #248-specific checks only after its portability fixes; extended Windows adds release/browser/heavy tests. Remaining executable targets and 30 ignored cases without an npm entry are still listed in [TEST-INVENTORY.md](TEST-INVENTORY.md); this is not a claim of 100% test execution.
-- Enabling the new Linux `w0_process` step exposed a real stale test whitelist on main (37 expected fields vs 46 in `obs/panel.rs` after #437); the test copy was synchronized and passes locally on Windows, with Linux confirmation in the Astra report. This is exactly the kind of latent, never-executed coverage gap the inventory predicted.
-- The Clippy baseline is a snapshot with a specific Rust version; a newer toolchain can surface new lints and require a reviewed baseline refresh. Format ownership is line-based and conservative, not a substitute for periodic cleanup. Hosted GitHub runner timing may differ from this local x64 host and is not inferred from it.
+- Enabling the new Linux `w0_process` step exposed a real stale test whitelist on main (37 expected fields vs 46 in `obs/panel.rs` after #437); the test copy was synchronized and now passes Windows 7/7 and Linux 8/8. This is exactly the kind of latent, never-executed coverage gap the inventory predicted. The Linux PR layer remains staged on #248; it is not claimed live before that dependency merges.
+- The Clippy baseline is a snapshot with a specific Rust version; a newer toolchain can surface new lints and require a reviewed baseline refresh. Fresh-target Clippy caught a real +2/-1 per-file shift in early final validation; it was fixed in source (type alias + import ownership) rather than refreshing the baseline. Format ownership is line-based and conservative, not a substitute for periodic cleanup. Hosted GitHub runner timing may differ from this local x64 host and is not inferred from it.
+- Remaining test hazard: `w6_context::a_failed_archive_write_is_explicit_and_never_substitutes_an_old_value` is not in any gate and still has a wall-clock polling window that failed once under extreme load and passed isolated. The other known reproduction is fixed and stress-tested as described in §2/§3. Extended browser fixtures are also timing-sensitive on a loaded shared Linux host; a failed extended run stays a failure for triage, never an automatic retry.
 - No paid provider, real account, real capture or private credential is used by any layer or by this investigation.
