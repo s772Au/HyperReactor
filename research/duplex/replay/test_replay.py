@@ -1,0 +1,121 @@
+import io
+import json
+from pathlib import Path
+import subprocess
+import sys
+import unittest
+
+import replay
+
+
+HERE = Path(__file__).resolve().parent
+SAMPLE = (HERE / "example.json").read_bytes()
+
+
+def frame(end, speech=0, advice=0, final=False):
+    return dict(end_sample=end, speech_us=speech, advice_ns=advice, text="ok", final=final)
+
+
+def run(*frames, setup=0):
+    data = json.dumps([dict(setup_us=setup, frames=frames)]).encode()
+    return replay.render(io.BytesIO(data), False)[0]
+
+
+def cli(data, *args):
+    return subprocess.run(
+        [sys.executable, "-I", "-B", str(HERE / "replay.py"), *args],
+        input=data, capture_output=True, timeout=5,
+    )
+
+
+class ReplayTests(unittest.TestCase):
+    def test_fixture_and_ordered_pipe(self):
+        report = cli(SAMPLE)
+        self.assertEqual(report.returncode, 0, report.stderr)
+        first, second = json.loads(report.stdout)
+        for turn in (first, second):
+            self.assertEqual(set(turn), {"frames", "final_lag_ns"})
+            for item in turn["frames"]:
+                self.assertEqual(set(item), {"capture_ns", "heard_ns", "ready_ns", "status"})
+        self.assertEqual([r["status"] for r in first["frames"]], ["stale", "skipped", "delivered"])
+        self.assertEqual([r["heard_ns"] for r in first["frames"]], [420000000, 745000000, 865000000])
+        self.assertEqual(first["final_lag_ns"], 215000000)
+        self.assertEqual(second["final_lag_ns"], 95000000)
+        self.assertEqual(second, replay.render(io.BytesIO(json.dumps(json.loads(SAMPLE)[1:]).encode()), False)[0])
+        result = cli(SAMPLE, "--finals")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout), ["Read the last line.", "刚才几点？"])
+
+    def test_export_flag_needs_the_full_spelling(self):
+        result = cli(SAMPLE, "--fin")
+        self.assertEqual(result.returncode, 2)
+        self.assertEqual(result.stdout, b"")
+
+    def test_half_microsecond_boundary_including_exact_tie(self):
+        for duration in (61499, 61500, 61501):
+            a, b = run(frame(5120, 1, duration), frame(5121, 3, 5, True))["frames"]
+            self.assertEqual(b["capture_ns"], 320062500)
+            self.assertEqual(a["status"], "delivered" if duration == 61499 else "stale")
+            self.assertEqual(b["ready_ns"], 320065505)
+
+    def test_stale_in_flight_blocks_advice_but_not_speech(self):
+        result = run(frame(16, 0, 4000000), frame(32), frame(48, final=True), setup=1000)
+        a, b, c = result["frames"]
+        self.assertEqual(a["ready_ns"], 5000000)
+        self.assertIsNone(b["ready_ns"])
+        self.assertEqual(c["heard_ns"], 3000000)
+        self.assertEqual(c["ready_ns"], 5000000)
+
+    def test_setup_can_delay_decode_and_final_can_close_same_offset(self):
+        a, b = run(frame(16, 100), frame(16, 150, final=True), setup=1200)["frames"]
+        self.assertEqual(a["status"], "skipped")
+        self.assertEqual(b["ready_ns"], 1450000)
+
+    def test_bad_batch_emits_no_prefix_or_input_text(self):
+        packet = json.loads(SAMPLE)
+        packet[1]["frames"][-1]["final"] = False
+        for extra in ([], ["--finals"]):
+            result = cli(json.dumps(packet).encode(), *extra)
+            self.assertEqual(result.returncode, 2)
+            self.assertEqual(result.stdout, b"")
+            self.assertNotIn(b"read", result.stderr.lower())
+
+    def test_reject_ambiguous_timing_or_close(self):
+        end = frame(16, final=True)
+        for frames in (
+            [], [frame(16)], [end, end], [frame(16), frame(16), end],
+            [frame(17), end], [frame(0), end], [frame(480001, final=True)],
+            [dict(end, speech_us=True)], [dict(end, advice_ns=-1)], [dict(end, advice_ns=1.0)],
+            [dict(end, final=1)], [dict(end, text=" ")], [dict(end, other=True)],
+            [dict(end, text="\ud800")],
+        ):
+            with self.subTest(frames=frames), self.assertRaises(ValueError):
+                run(*frames)
+
+    def test_frame_bounds_and_empty_partial(self):
+        parts = [dict(frame(i), text="") for i in range(1, 256)]
+        last = frame(480000, 120000000, 120000000000, True)
+        self.assertEqual(len(run(*parts, last)["frames"]), 256)
+        with self.assertRaises(ValueError):
+            run(*parts, frame(256), last)
+        with self.assertRaises(ValueError):
+            run(dict(last, speech_us=120000001))
+        with self.assertRaises(ValueError):
+            run(dict(last, advice_ns=120000000001))
+
+    def test_whole_packet_bounds_and_strict_json(self):
+        turn = json.loads(SAMPLE)[0]
+        for blob in (
+            b"[]", b"\xff", b"[" * 4000, SAMPLE + b"[]", json.dumps([turn] * 9).encode(),
+            SAMPLE.replace(b'"setup_us": 0', b'"setup_us": 1, "setup_us": 0'),
+            SAMPLE.replace(b'"setup_us": 0', b'"setup_us": NaN'),
+            SAMPLE + b" " * (replay.LIMIT - len(SAMPLE) + 1),
+        ):
+            with self.assertRaises(ValueError):
+                replay.render(io.BytesIO(blob), True)
+        padded = SAMPLE.ljust(replay.LIMIT)
+        self.assertEqual(len(replay.render(io.BytesIO(padded), True)), 2)
+
+
+if __name__ == "__main__":
+    unittest.main()

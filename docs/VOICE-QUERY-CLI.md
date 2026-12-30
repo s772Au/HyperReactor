@@ -29,6 +29,10 @@ PowerShell 可将管道左侧替换为单引号包裹的 JSON 数组字符串。
 - 数量不符、类型错误、JSON 残缺或多出第二个值都会返回 `invalid_transcript_batch`，退出码为 4。构造 Host 前会检验整个输入及每条 Gate 参数。进入 Host 后各轮依次独立提交，后续失败不会撤销先前已提交的轮次。
 - 不传 `--final` 时仍执行原来的去重规则。若要把整个 JSON 文档当成一条文本，请使用 `--transcript-file -`。
 
+### 按转写时间检查哪些结果会迟到
+
+[双工回放样例](../research/duplex/replay/README.md)用合成片段演示识别与判决如何排队。默认输出只含时间和状态。显式选择 `--finals` 时，样例把每句话的终稿按输入顺序组成上面的数组。操作者仍须指定每条的 `--utterance-id` 和 `--final`。回放时间不进入 Host，部分转写和判决建议也不会发给它。
+
 ## 1. 命令与参数
 ```text
 hr-host voice-query --config <host.json> (--transcript <text> | --transcript-file <path|->) --utterance-id <ID>

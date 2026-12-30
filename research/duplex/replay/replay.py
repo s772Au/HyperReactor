@@ -1,0 +1,104 @@
+"""Simulate a serial recognizer and an independent advice worker at 16 kHz."""
+import argparse
+import json
+import sys
+
+
+LIMIT = 1 << 20
+SAMPLE_NS = 62_500
+MAX_SAMPLES = 30 * 16_000
+MAX_SERVICE_NS = 120 * 10**9
+
+
+def require(condition):
+    if not condition:
+        raise ValueError("invalid replay")
+
+
+def fields(value, names):
+    require(type(value) is dict and value.keys() == set(names.split()))
+
+
+def unique(pairs):
+    obj = dict(pairs)
+    require(len(obj) == len(pairs))
+    return obj
+
+
+def duration(value, scale):
+    require(type(value) is int and 0 <= value <= MAX_SERVICE_NS // scale)
+    return value * scale
+
+
+def validate(turn):
+    fields(turn, "setup_us frames")
+    frames = turn["frames"]
+    require(type(frames) is list and 1 <= len(frames) <= 256)
+    previous = 0
+    for index, frame in enumerate(frames):
+        fields(frame, "end_sample speech_us advice_ns text final")
+        last = index == len(frames) - 1
+        require(frame["final"] is last)
+        end = frame["end_sample"]
+        require(type(end) is int and 0 < end <= MAX_SAMPLES)
+        # A separate final marker may close a partial at the same offset.
+        require(end > previous or (last and end == previous))
+        previous = end
+        text = frame["text"]
+        require(type(text) is str and (not last or text.strip()))
+        text.encode("utf-8", "strict")
+
+
+def replay(turn):
+    validate(turn)
+    frames = turn["frames"]
+    heard = duration(turn["setup_us"], 1000)
+    free = 0
+    timeline = []
+    for index, frame in enumerate(frames):
+        capture = frame["end_sample"] * SAMPLE_NS
+        heard = max(heard, capture) + duration(frame["speech_us"], 1000)
+        cost = duration(frame["advice_ns"], 1)
+        start = max(heard, free)
+        deadline = None if frame["final"] else frames[index + 1]["end_sample"] * SAMPLE_NS
+        if deadline is not None and start >= deadline:
+            ready = None
+            status = "skipped"
+        else:
+            # A score already in flight still occupies the worker.
+            ready = free = start + cost
+            status = "stale" if deadline is not None and ready >= deadline else "delivered"
+        timeline.append(dict(capture_ns=capture, heard_ns=heard, ready_ns=ready, status=status))
+    return dict(frames=timeline, final_lag_ns=free - capture)
+
+
+def render(source, finals):
+    raw = source.read(LIMIT + 1)
+    require(len(raw) <= LIMIT)
+    try:
+        turns = json.loads(raw.decode("utf-8"), object_pairs_hook=unique)
+    except RecursionError as error:
+        raise ValueError("invalid nesting") from error
+    require(type(turns) is list and 1 <= len(turns) <= 8)
+    reports = [replay(turn) for turn in turns]
+    if finals:
+        return [turn["frames"][-1]["text"] for turn in turns]
+    return reports
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument("--finals", action="store_true", help="write only the final transcript array")
+    args = parser.parse_args()
+    try:
+        result = render(sys.stdin.buffer, args.finals)
+    except (ValueError, OSError):
+        print("invalid replay input", file=sys.stderr)
+        return 2
+    data = json.dumps(result, ensure_ascii=False, separators=(",", ":"))
+    sys.stdout.buffer.write(data.encode("utf-8") + b"\n")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
