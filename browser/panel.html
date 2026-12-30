@@ -1736,6 +1736,8 @@ function boot() {
   const options = () => ({ raw, filter: filter.value });
   let current = null;
   let epoch = 0;
+  let pollId = 0;
+  let lastSuccess = 0;
   filter.oninput = () => {
     if (current) el("triggers").innerHTML = renderTriggers(current, options());
   };
@@ -1768,6 +1770,7 @@ function boot() {
 
   async function poll() {
     if (paused) return;
+    const id = ++pollId;
     const started = epoch;
     const since = cursor;
     const summaryQuery = raw ? "?raw=1" : "";
@@ -1802,9 +1805,12 @@ function boot() {
       }
       if (typeof batch.dropped === "number") dropped = batch.dropped;
       render(host);
+      lastSuccess = Math.max(lastSuccess, id);
       setState("已连接", "ok");
     } catch (error) {
-      if (started !== epoch || (!batch && since < cursor)) return;
+      // A newer successful poll can confirm the connection without advancing
+      // the cursor. Only suppress stale failures, never a new event tail.
+      if (started !== epoch || (!batch && (since < cursor || id < lastSuccess))) return;
       setState("连接中断，正在重试", "bad");
     }
   }

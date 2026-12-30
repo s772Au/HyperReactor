@@ -118,7 +118,7 @@ async function pollingPanel() {
   // Finish the poll issued by boot() before triggering the timer and button.
   takePoll().reply([]);
   await new Promise(resolve => setImmediate(resolve));
-  return { nodes, timer: since => takePoll(tick(), since), manual: () => takePoll(nodes.refresh.onclick()) };
+  return { nodes, timer: since => takePoll(tick(), since), manual: since => takePoll(nodes.refresh.onclick(), since) };
 }
 
 const click = { kind: "effect.applied", seq: 1, at_us: 10, round: 1, data: { effect_id: 1, op: "click" } };
@@ -156,4 +156,30 @@ test("a superseded poll cannot roll back the host summary or connection status",
   assert.equal(nodes.state.dataset.kind, "ok");
   await timer(2).fail();
   assert.equal(nodes.state.dataset.kind, "bad");
+});
+
+test("a successful idle refresh supersedes older failures at the same cursor", async () => {
+  const { nodes, timer, manual } = await pollingPanel();
+  await timer().reply([click]);
+  const older = timer(1);
+  await manual(1).reply([click]);
+  await older.fail();
+  assert.equal(nodes.state.dataset.kind, "ok");
+  assert.match(nodes.sub.textContent, /序号 1 .* 1 个事件/);
+
+  // A newer failure still matters, even if an earlier request just succeeded.
+  const idle = timer(1);
+  const current = manual(1);
+  await idle.reply([click]);
+  await current.fail();
+  assert.equal(nodes.state.dataset.kind, "bad");
+});
+
+test("an older poll can still deliver the first event after an idle refresh", async () => {
+  const { nodes, timer, manual } = await pollingPanel();
+  const older = timer();
+  await manual().reply([]);
+  await older.reply([click]);
+  assert.match(nodes.sub.textContent, /序号 1 .* 1 个事件/);
+  assert.match(nodes.metrics.innerHTML, /1 次成功提交/);
 });
