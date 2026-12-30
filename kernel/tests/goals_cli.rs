@@ -148,3 +148,397 @@ fn goals_cli_missing_invalid_operator_recuse_invalid_command_and_corruption_fail
     for out_stderr in [&o.stderr] { let t=String::from_utf8_lossy(out_stderr); assert!(!t.contains("corrupt.sqlite")&&!t.contains("TamperedAction")); }
     let _ = fs::remove_dir_all(&root);
 }
+
+#[test]
+fn goals_cli_help_and_usage_errors_fail_typed_without_ledger_io() {
+    const USAGE: &str = "usage: hr-host goals <subcommand> --db <path> --operator <name> [options]\n  apply  --command-file <strict-json-goal-command-or-array> [--atomic] (default sequential/non-atomic; --atomic all-or-nothing batch)\n  verify (read-only full chain/state/command verification summary)\n  status [--goal <goal-id>] (read-only verification plus latest state metadata)";
+    let root = temp("usage-edges");
+    let db = root.join("nested/goals.sqlite");
+    let db_arg = db.to_string_lossy().into_owned();
+    let command_file = root.join("commands.json");
+    write_commands(
+        &command_file,
+        &[cmd(
+            "u-create",
+            OP,
+            0,
+            Some(0),
+            "CreateProposal",
+            serde_json::to_value(def(OP, 1, None)).unwrap(),
+        )],
+    );
+    let command_arg = command_file.to_string_lossy().into_owned();
+
+    // Documented help entry points print exact usage on stdout with exit0 and no ledger I/O.
+    let help_cases: &[&[&str]] = &[&["--help"], &["-h"], &["help"], &["verify", "--help"]];
+    for raw in help_cases {
+        let args: Vec<String> = raw.iter().map(|s| (*s).to_owned()).collect();
+        let out = run_goals(&args);
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "help args={args:?}; stderr={}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(
+            out.stderr.is_empty(),
+            "help stderr must be empty for {args:?}"
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout).trim_end(),
+            USAGE,
+            "help usage for {args:?}"
+        );
+    }
+    assert!(
+        !db.exists() && !db.parent().unwrap().exists(),
+        "help must not create ledger paths"
+    );
+
+    // Documented option/argument refusal edges: typed exit2, empty stdout, no value echo, no ledger I/O.
+    let op_129 = "o".repeat(129);
+    let bad_args: &[&[&str]] = &[
+        &["verify", "--db", db_arg.as_str()],
+        &["verify", "--operator", OP],
+        &["verify", "--db"],
+        &["verify", "--db", db_arg.as_str(), "--operator"],
+        &[
+            "verify",
+            "--db",
+            db_arg.as_str(),
+            "--operator",
+            OP,
+            "--db",
+            db_arg.as_str(),
+        ],
+        &[
+            "verify",
+            "--db",
+            db_arg.as_str(),
+            "--operator",
+            OP,
+            "--operator",
+            OP,
+        ],
+        &[
+            "verify",
+            "--db",
+            db_arg.as_str(),
+            "--operator",
+            OP,
+            "--bogus",
+        ],
+        &[
+            "status",
+            "--db",
+            db_arg.as_str(),
+            "--operator",
+            OP,
+            "--goal",
+        ],
+        &[
+            "status",
+            "--db",
+            db_arg.as_str(),
+            "--operator",
+            OP,
+            "--goal",
+            GOAL,
+            "--goal",
+            GOAL,
+        ],
+        &[
+            "status",
+            "--db",
+            db_arg.as_str(),
+            "--operator",
+            OP,
+            "--goal",
+            "   ",
+        ],
+        &[
+            "status",
+            "--db",
+            db_arg.as_str(),
+            "--operator",
+            OP,
+            "--command-file",
+            command_arg.as_str(),
+        ],
+        &["apply", "--db", db_arg.as_str(), "--operator", OP],
+        &[
+            "apply",
+            "--db",
+            db_arg.as_str(),
+            "--operator",
+            OP,
+            "--command-file",
+        ],
+        &[
+            "apply",
+            "--db",
+            db_arg.as_str(),
+            "--operator",
+            OP,
+            "--command-file",
+            command_arg.as_str(),
+            "--command-file",
+            command_arg.as_str(),
+        ],
+        &[
+            "apply",
+            "--db",
+            db_arg.as_str(),
+            "--operator",
+            OP,
+            "--command-file",
+            command_arg.as_str(),
+            "--goal",
+            GOAL,
+        ],
+        &[
+            "apply",
+            "--db",
+            db_arg.as_str(),
+            "--operator",
+            OP,
+            "--command-file",
+            command_arg.as_str(),
+            "--bogus",
+        ],
+        &["verify", "--db", "   ", "--operator", OP],
+        &["verify", "--db", db_arg.as_str(), "--operator", ""],
+        &[
+            "verify",
+            "--db",
+            db_arg.as_str(),
+            "--operator",
+            op_129.as_str(),
+        ],
+        &["verify", "--db", db_arg.as_str(), "--operator", "bad/op"],
+    ];
+    for raw in bad_args {
+        let args: Vec<String> = raw.iter().map(|s| (*s).to_owned()).collect();
+        let out = run_goals(&args);
+        assert_eq!(typed_error(&out), "invalid_argument", "args={args:?}");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            !stderr.contains("goals.sqlite")
+                && !stderr.contains(db_arg.as_str())
+                && !stderr.contains(command_arg.as_str())
+                && !stderr.contains(op_129.as_str())
+                && !stderr.contains("bad/op"),
+            "argument error must not echo values: {stderr}"
+        );
+    }
+    assert!(
+        !db.exists() && !db.parent().unwrap().exists(),
+        "invalid arguments must not create ledger paths"
+    );
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn goals_cli_command_envelope_structure_and_recuse_edges_fail_before_ledger_open() {
+    const CANARY: &str = "PHASE122-CMD-CANARY-DO-NOT-ECHO";
+    let root = temp("cmd-edges");
+    let db = root.join("nested/goals.sqlite");
+    let single = serde_json::to_string(&cmd(
+        "u-pause",
+        OP,
+        0,
+        Some(0),
+        "Pause",
+        json!({"goal_id": GOAL, "version": 1}),
+    ))
+    .unwrap();
+    let oversized = format!("[{}]", [single.as_str(); 65].join(","));
+    let cases: [(&str, String); 10] = [
+        ("empty-array", "[]".into()),
+        ("scalar-json", "42".into()),
+        ("string-json", format!("\"{CANARY}\"")),
+        ("oversized-array", oversized),
+        (
+            "missing-envelope-fields",
+            serde_json::to_string(&json!({
+                "record_type": "goal.command.v1",
+                "command_id": "u1",
+                "canary": CANARY
+            }))
+            .unwrap(),
+        ),
+        (
+            "wrong-record-type",
+            serde_json::to_string(&json!({
+                "record_type": "goal.command.v2",
+                "command_id": "u1",
+                "actor": OP,
+                "expected_revision": 0,
+                "action": "Pause",
+                "payload": {"goal_id": GOAL, "version": 1, "canary": CANARY}
+            }))
+            .unwrap(),
+        ),
+        (
+            "bad-command-id-empty",
+            serde_json::to_string(&cmd(
+                "",
+                OP,
+                0,
+                Some(0),
+                "Pause",
+                json!({"goal_id": GOAL, "version": 1}),
+            ))
+            .unwrap(),
+        ),
+        (
+            "bad-command-id-chars",
+            serde_json::to_string(&cmd(
+                "bad id",
+                OP,
+                0,
+                Some(0),
+                "Pause",
+                json!({"goal_id": GOAL, "version": 1}),
+            ))
+            .unwrap(),
+        ),
+        (
+            "bad-command-id-too-long",
+            serde_json::to_string(&cmd(
+                &"c".repeat(129),
+                OP,
+                0,
+                Some(0),
+                "Pause",
+                json!({"goal_id": GOAL, "version": 1}),
+            ))
+            .unwrap(),
+        ),
+        (
+            "unknown-action",
+            serde_json::to_string(&cmd(
+                "u-action",
+                OP,
+                0,
+                Some(0),
+                "Launch",
+                json!({"goal_id": GOAL, "version": 1, "canary": CANARY}),
+            ))
+            .unwrap(),
+        ),
+    ];
+    for (name, body) in &cases {
+        let path = root.join(format!("{name}.json"));
+        fs::write(&path, body).unwrap();
+        let out = run_apply(&db, OP, &path);
+        assert_eq!(typed_error(&out), "invalid_command_json", "case={name}");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        let path_text = path.to_string_lossy();
+        assert!(
+            !stderr.contains(CANARY)
+                && !stderr.contains("goals.sqlite")
+                && !stderr.contains(path_text.as_ref()),
+            "case={name} must not echo raw/path values: {stderr}"
+        );
+        assert!(
+            !db.exists(),
+            "case={name} must fail before opening/creating the ledger"
+        );
+    }
+
+    // All documented G2 recuse actions are typed g1_recuse before ledger open even after a valid command in the same batch.
+    for action in [
+        "Bind",
+        "Unbind",
+        "BeginIteration",
+        "EndIteration",
+        "RevokeAuthority",
+    ] {
+        let path = root.join(format!("recuse-{action}.json"));
+        write_commands(
+            &path,
+            &[
+                cmd(
+                    &format!("u-{action}-valid-first"),
+                    OP,
+                    0,
+                    Some(0),
+                    "Pause",
+                    json!({"goal_id": GOAL, "version": 1}),
+                ),
+                cmd(
+                    &format!("u-{action}-recuse"),
+                    OP,
+                    0,
+                    Some(0),
+                    action,
+                    json!({"goal_id": GOAL, "version": 1, "canary": CANARY}),
+                ),
+            ],
+        );
+        let out = run_apply(&db, OP, &path);
+        assert_eq!(typed_error(&out), "g1_recuse", "action={action}");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            !stderr.contains(CANARY) && !stderr.contains("goals.sqlite"),
+            "action={action} must not echo values: {stderr}"
+        );
+        assert!(
+            !db.exists(),
+            "action={action} must reject before opening/creating the ledger"
+        );
+    }
+
+    // A valid command followed by an invalid actor/action is rejected before opening the ledger.
+    let mixed = [
+        (
+            "bad-actor-later",
+            cmd(
+                "u-bad-actor",
+                "other-operator",
+                0,
+                Some(0),
+                "Pause",
+                json!({"goal_id": GOAL, "version": 1}),
+            ),
+            "operator_mismatch",
+        ),
+        (
+            "unknown-action-later",
+            cmd(
+                "u-bad-action",
+                OP,
+                0,
+                Some(0),
+                "Launch",
+                json!({"goal_id": GOAL, "version": 1}),
+            ),
+            "invalid_command_json",
+        ),
+    ];
+    for (name, bad, expected_code) in mixed {
+        let path = root.join(format!("{name}.json"));
+        write_commands(
+            &path,
+            &[
+                cmd(
+                    &format!("u-{name}-valid-first"),
+                    OP,
+                    0,
+                    Some(0),
+                    "Pause",
+                    json!({"goal_id": GOAL, "version": 1}),
+                ),
+                bad,
+            ],
+        );
+        let out = run_apply(&db, OP, &path);
+        assert_eq!(typed_error(&out), expected_code, "mixed={name}");
+        assert!(
+            !db.exists(),
+            "mixed={name} must reject before opening/creating the ledger"
+        );
+    }
+    let _ = fs::remove_dir_all(&root);
+}
