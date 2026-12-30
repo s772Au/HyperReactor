@@ -506,3 +506,5 @@ mod combined_conflict_commit_rejected_uncertain;
 mod combined_conflict_commit_uncertain_applied;
 #[path = "recovery_process/combined_conflict_commit_uncertain_rejected.rs"]
 mod combined_conflict_commit_uncertain_rejected;
+#[path = "recovery_process/combined_conflict_commit_uncertain_uncertain.rs"]
+mod combined_conflict_commit_uncertain_uncertain;
