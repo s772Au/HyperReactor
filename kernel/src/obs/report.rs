@@ -23,6 +23,7 @@ use serde::{Deserialize, Serialize, Serializer};
 use serde::de::value::{Error as DeValueError, StrDeserializer};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap};
+use std::fmt::Write as _;
 
 /// One stage of a round, in pipeline order.
 ///
@@ -301,6 +302,27 @@ fn effort_rank(effort: Effort) -> u8 {
     }
 }
 
+#[derive(Hash, PartialEq, Eq)]
+struct BucketRef<'a> {
+    provider: Option<&'a str>,
+    model: Option<&'a str>,
+    effort: Option<u8>,
+    protocol: Option<u8>,
+    image_tier: Option<ImageTier>,
+}
+
+impl<'a> BucketRef<'a> {
+    fn of(bucket: &'a Bucket) -> Self {
+        Self {
+            provider: bucket.provider.as_deref(),
+            model: bucket.model.as_deref(),
+            effort: bucket.effort.map(effort_rank),
+            protocol: bucket.protocol.map(protocol_rank),
+            image_tier: bucket.image_tier,
+        }
+    }
+}
+
 fn protocol_rank(protocol: Protocol) -> u8 {
     match protocol {
         Protocol::Functions => 0,
@@ -569,13 +591,13 @@ impl Default for LatencyReport {
 impl LatencyReport {
     /// Analyze one snapshot. The result does not depend on the order of
     /// `events`: they are read by host time, then by bus sequence.
-    pub fn from_events(events: &[ObsEvent]) -> Self {
+    pub fn from_events<'a>(events: &'a [ObsEvent]) -> Self {
         let mut rounds: HashMap<u64, RoundBuilder> = HashMap::new();
         let mut round_order: Vec<u64> = Vec::new();
         let mut unassigned_effects: Vec<EffectReport> = Vec::new();
         let mut effects_without_round = 0u64;
         let mut derived_builders: Vec<EffectBuilder> = Vec::new();
-        let mut derived_index: HashMap<(Option<u64>, Option<u64>, Option<String>), usize> =
+        let mut derived_index: HashMap<(Option<u64>, Option<u64>, Option<&'a str>), usize> =
             HashMap::new();
         let mut derived_effect_events = 0u64;
         let mut drops = DropTally::default();
@@ -585,7 +607,7 @@ impl LatencyReport {
         let mut first_at_us: Option<u64> = None;
         let mut last_at_us: Option<u64> = None;
 
-        let mut observe_event = |event: &ObsEvent| {
+        let mut observe_event = |event: &'a ObsEvent| {
             first_at_us = Some(first_at_us.map_or(event.at_us, |first| first.min(event.at_us)));
             last_at_us = Some(last_at_us.map_or(event.at_us, |last| last.max(event.at_us)));
             drops.observe(event);
@@ -611,10 +633,11 @@ impl LatencyReport {
                         // any future duplicates). Concurrent macros can share the
                         // same local effect_id without merging here.
                         derived_effect_events += 1;
+                        let step = event.data.get("step").and_then(Value::as_str);
                         let key = (
                             number(&event.data, "invocation"),
                             number(&event.data, "effect_id"),
-                            text(&event.data, "step"),
+                            step,
                         );
                         let position = *derived_index.entry(key).or_insert_with(|| {
                             derived_builders.push(EffectBuilder {
@@ -633,7 +656,7 @@ impl LatencyReport {
                             ..EffectBuilder::default()
                         };
                         apply_effect(&mut effect, event);
-                        unassigned_effects.push(effect.report(&mut 0));
+                        unassigned_effects.push(effect.into_report(&mut 0));
                     }
                 } else if event.kind == EventKind::AdmissionWait {
                     waits_without_round.0 += 1;
@@ -672,9 +695,9 @@ impl LatencyReport {
         let mut derived_by_parent: HashMap<u64, Vec<EffectReport>> = HashMap::new();
         let mut derived_contradictions: HashMap<u64, u32> = HashMap::new();
         let mut all_derived: Vec<EffectReport> = Vec::with_capacity(derived_builders.len());
-        for builder in &derived_builders {
+        for builder in derived_builders {
             let mut contradictions = 0u32;
-            let effect = builder.report(&mut contradictions);
+            let effect = builder.into_report(&mut contradictions);
             let parent = effect.parent_round.or(effect.root_round);
             if let Some(parent) = parent {
                 *derived_contradictions.entry(parent).or_default() += contradictions;
@@ -697,8 +720,6 @@ impl LatencyReport {
             list.sort_unstable();
         }
         let mut overall = Samples::default();
-        let mut bucket_index: HashMap<Bucket, usize> = HashMap::new();
-        let mut bucket_samples: Vec<(Bucket, u64, Samples)> = Vec::new();
         let mut wait_sources = WaitSourceCounts::default();
         let mut waited_us = WaitTotals::default();
         let mut coverage = [0u64; Stage::ALL.len()];
@@ -726,21 +747,27 @@ impl LatencyReport {
             wait_sources.add(report.wait.source);
             waited_us.add(&report.wait.waited);
             overall.add_round(&report);
-            let slot = *bucket_index.entry(report.bucket.clone()).or_insert_with(|| {
-                bucket_samples.push((report.bucket.clone(), 0, Samples::default()));
-                bucket_samples.len() - 1
-            });
-            let (_, count, samples) = &mut bucket_samples[slot];
-            *count += 1;
-            samples.add_round(&report);
             reports.push(report);
         }
         reports.sort_by_key(|report| (report.first_at_us, report.round));
 
+        let mut bucket_index: HashMap<BucketRef<'_>, usize> = HashMap::new();
+        let mut bucket_samples: Vec<(&Bucket, u64, Samples)> = Vec::new();
+        for report in &reports {
+            let key = BucketRef::of(&report.bucket);
+            let slot = *bucket_index.entry(key).or_insert_with(|| {
+                bucket_samples.push((&report.bucket, 0, Samples::default()));
+                bucket_samples.len() - 1
+            });
+            let (_, count, samples) = &mut bucket_samples[slot];
+            *count += 1;
+            samples.add_round(report);
+        }
+
         let mut buckets: Vec<BucketReport> = bucket_samples
             .into_iter()
             .map(|(bucket, rounds, samples)| BucketReport {
-                bucket,
+                bucket: bucket.clone(),
                 rounds,
                 stats: samples.finish(),
             })
@@ -1034,14 +1061,16 @@ impl RoundBuilder {
         let mut device_us: Option<u64> = None;
         let mut queued_to_settled_us = 0u64;
         let dispatched = self.first_dispatch.map(|slot| &self.effects[slot]);
+        let first_dispatched_queued_us = dispatched.and_then(|effect| effect.queued_us);
         stages.effect_dispatched_us = dispatched.and_then(|effect| effect.dispatched_us);
         // Effect order follows the first event for each id, not receipt order.
         // Resolve the final state first so a superseded outcome never counts.
         let acknowledged = self.effects.iter()
             .filter(|effect| effect.status == Some(EffectStatus::Applied) && effect.ack_key.is_some())
             .min_by_key(|effect| effect.ack_key);
+        let first_ack_dispatched_us = acknowledged.and_then(|effect| effect.dispatched_us);
         stages.device_ack_us = acknowledged.and_then(|effect| effect.settled_us);
-        for effect in &self.effects {
+        for effect in self.effects {
             if let Some(at) = effect.queued_us {
                 earliest(&mut stages.effect_queued_us, at);
             }
@@ -1055,7 +1084,7 @@ impl RoundBuilder {
             if let Some(wait) = span(effect.queued_us, effect.settled_us, &mut contradictions) {
                 queued_to_settled_us = queued_to_settled_us.saturating_add(wait);
             }
-            effects.push(effect.report(&mut contradictions));
+            effects.push(effect.into_report(&mut contradictions));
         }
 
         let durations = RoundDurations {
@@ -1079,12 +1108,12 @@ impl RoundBuilder {
             to_commit_us: span(stages.started_us, stages.committed_us, &mut contradictions),
             span_us: span(stages.started_us, stages.finished_us, &mut contradictions),
             first_effect_queue_us: span(
-                dispatched.and_then(|effect| effect.queued_us),
+                first_dispatched_queued_us,
                 stages.effect_dispatched_us,
                 &mut contradictions,
             ),
             first_device_commit_us: span(
-                acknowledged.and_then(|effect| effect.dispatched_us),
+                first_ack_dispatched_us,
                 stages.device_ack_us,
                 &mut contradictions,
             ),
@@ -1247,28 +1276,28 @@ struct EffectBuilder {
 }
 
 impl EffectBuilder {
-    fn report(&self, contradictions: &mut u32) -> EffectReport {
+    fn into_report(self, contradictions: &mut u32) -> EffectReport {
         let settle = span(self.dispatched_us, self.settled_us, contradictions);
         EffectReport {
             effect_id: self.effect_id,
-            op: self.op.clone(),
+            op: self.op,
             status: self.status,
             queued_us: self.queued_us,
             dispatched_us: self.dispatched_us,
             settled_us: self.settled_us,
-            reason: self.reason.clone(),
-            rule: self.rule.clone(),
+            reason: self.reason,
+            rule: self.rule,
             device_commit_us: (self.status == Some(EffectStatus::Applied))
                 .then_some(settle)
                 .flatten(),
             device_settle_us: settle,
-            origin: self.origin.clone(),
+            origin: self.origin,
             root_round: self.root_round,
             parent_round: self.parent_round,
             invocation: self.invocation,
-            step: self.step.clone(),
+            step: self.step,
             step_ticket: self.step_ticket,
-            stream: self.stream.clone(),
+            stream: self.stream,
             ticket: self.ticket,
         }
     }
@@ -1399,16 +1428,18 @@ struct DropTally {
     budget: u64,
     other: u64,
     reasons: BTreeMap<String, u64>,
+    reason_buf: String,
 }
 
 impl DropTally {
     fn observe(&mut self, event: &ObsEvent) {
         let data = &event.data;
         let count = number(data, "count").unwrap_or(1);
+        let reason_str = data.get("reason").and_then(Value::as_str);
         let class = match event.kind {
             EventKind::FrameMissing => DropClass::FrameMissing,
-            EventKind::FrameDropped => frame_drop_class(text(data, "reason").as_deref()),
-            EventKind::EffectRejected => effect_reject_class(data),
+            EventKind::FrameDropped => frame_drop_class(reason_str),
+            EventKind::EffectRejected => effect_reject_class(data, reason_str),
             EventKind::AdmissionDenied => DropClass::Budget,
             EventKind::EffectUncertain | EventKind::RoundAborted | EventKind::ProgramCancelled => {
                 DropClass::Other
@@ -1422,11 +1453,14 @@ impl DropTally {
             DropClass::Budget => self.budget = self.budget.saturating_add(count),
             DropClass::Other => self.other = self.other.saturating_add(count),
         }
-        let reason = text(data, "reason").unwrap_or_else(|| "(none)".to_owned());
-        *self
-            .reasons
-            .entry(format!("{} {reason}", event.kind))
-            .or_insert(0) += 1;
+        let reason = reason_str.unwrap_or("(none)");
+        self.reason_buf.clear();
+        let _ = write!(self.reason_buf, "{} {reason}", event.kind);
+        if let Some(tally) = self.reasons.get_mut(&self.reason_buf) {
+            *tally += 1;
+        } else {
+            self.reasons.insert(self.reason_buf.clone(), 1);
+        }
     }
 
     fn finish(self) -> DropSummary {
@@ -1444,10 +1478,12 @@ impl DropTally {
 /// The host writes `budget` for a frame dropped to satisfy a budget and
 /// `capacity` for a frame evicted by capacity pressure; both are budget.
 fn frame_drop_class(reason: Option<&str>) -> DropClass {
-    let reason = reason.unwrap_or_default().to_ascii_lowercase();
-    if reason.contains("budget") || reason.contains("capacity") {
+    let reason = reason.unwrap_or_default();
+    if contains_ascii_ignore_case(reason, b"budget")
+        || contains_ascii_ignore_case(reason, b"capacity")
+    {
         DropClass::Budget
-    } else if mentions_age(&reason) {
+    } else if mentions_age(reason) {
         DropClass::Stale
     } else {
         DropClass::Other
@@ -1456,7 +1492,7 @@ fn frame_drop_class(reason: Option<&str>) -> DropClass {
 
 /// A guard rule is read by name, so the class follows the rule and not the
 /// spelling of its id. Without a rule only the reason text is left.
-fn effect_reject_class(data: &Value) -> DropClass {
+fn effect_reject_class(data: &Value, reason_str: Option<&str>) -> DropClass {
     let rule = data
         .get("rule_name")
         .or_else(|| data.get("rule"))
@@ -1472,20 +1508,28 @@ fn effect_reject_class(data: &Value) -> DropClass {
             DropClass::GuardVeto
         };
     }
-    let reason = data
-        .get("reason")
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .to_ascii_lowercase();
-    if mentions_age(&reason) {
+    let reason = reason_str.unwrap_or_default();
+    if mentions_age(reason) {
         DropClass::Stale
     } else {
         DropClass::Other
     }
 }
 
+fn contains_ascii_ignore_case(haystack: &str, needle_lower: &[u8]) -> bool {
+    if needle_lower.is_empty() {
+        return true;
+    }
+    let bytes = haystack.as_bytes();
+    bytes
+        .windows(needle_lower.len())
+        .any(|window| window.eq_ignore_ascii_case(needle_lower))
+}
+
 fn mentions_age(reason: &str) -> bool {
-    reason.contains("stale") || reason.contains("too old") || reason.contains("expired")
+    contains_ascii_ignore_case(reason, b"stale")
+        || contains_ascii_ignore_case(reason, b"too old")
+        || contains_ascii_ignore_case(reason, b"expired")
 }
 
 #[derive(Default)]

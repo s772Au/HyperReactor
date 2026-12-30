@@ -411,25 +411,52 @@ impl RoundState {
             .map(|(_, _, effect_id)| *effect_id)
     }
 
+    fn write_attribution(&self, target: &mut serde_json::Map<String, serde_json::Value>) {
+        if !target.contains_key("origin") {
+            let origin = if self.macro_origin.is_some() {
+                "macro_step"
+            } else {
+                "direct"
+            };
+            target.insert("origin".to_owned(), serde_json::Value::String(origin.to_owned()));
+        }
+        if !target.contains_key("root_round") {
+            target.insert(
+                "root_round".to_owned(),
+                serde_json::json!(self.root_round.get()),
+            );
+        }
+        if !target.contains_key("parent_round") {
+            target.insert(
+                "parent_round".to_owned(),
+                serde_json::json!(self.parent_round.map(RoundId::get)),
+            );
+        }
+        if let Some(origin) = &self.macro_origin {
+            if !target.contains_key("invocation") {
+                target.insert("invocation".to_owned(), serde_json::json!(origin.invocation));
+            }
+            if !target.contains_key("step") {
+                target.insert(
+                    "step".to_owned(),
+                    serde_json::Value::String(origin.step.clone()),
+                );
+            }
+            if !target.contains_key("via") {
+                target.insert(
+                    "via".to_owned(),
+                    serde_json::Value::String(origin.kind.to_owned()),
+                );
+            }
+        }
+    }
+
     /// Attribution fields every round event may carry. A root round has
     /// `root_round == round`, `parent_round == null` and `origin == "direct"`;
     /// a macro child names its parent round, invocation and step.
     pub fn attribution_json(&self) -> serde_json::Value {
         let mut map = serde_json::Map::new();
-        map.insert(
-            "origin".to_owned(),
-            serde_json::json!(if self.macro_origin.is_some() { "macro_step" } else { "direct" }),
-        );
-        map.insert("root_round".to_owned(), serde_json::json!(self.root_round.get()));
-        map.insert(
-            "parent_round".to_owned(),
-            serde_json::json!(self.parent_round.map(RoundId::get)),
-        );
-        if let Some(origin) = &self.macro_origin {
-            map.insert("invocation".to_owned(), serde_json::json!(origin.invocation));
-            map.insert("step".to_owned(), serde_json::json!(origin.step));
-            map.insert("via".to_owned(), serde_json::json!(origin.kind));
-        }
+        self.write_attribution(&mut map);
         serde_json::Value::Object(map)
     }
 
@@ -439,11 +466,7 @@ impl RoundState {
         let Some(target) = data.as_object_mut() else {
             return;
         };
-        if let Some(attribution) = self.attribution_json().as_object() {
-            for (key, value) in attribution {
-                target.entry(key.clone()).or_insert_with(|| value.clone());
-            }
-        }
+        self.write_attribution(target);
     }
 
     /// Whether the round still has to be returned to the kernel by the host.
