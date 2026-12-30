@@ -14,7 +14,7 @@ use hyperreactor_kernel::{
     transport::testing::ScriptedTransport,
 };
 use serde_json::json;
-use std::{path::PathBuf, sync::Arc};
+use std::{ffi::OsString, path::PathBuf, sync::Arc};
 
 const NOW: u64 = 1_000_000;
 
@@ -26,25 +26,46 @@ fn open_policy() -> Policy {
     p
 }
 
-fn main() {
-    let arg = std::env::args().nth(1).unwrap_or_else(|| {
+fn state_dir(args: &[OsString]) -> Result<PathBuf, &'static str> {
+    let [dir] = args else { return Err("expected one state directory") };
+    if dir.is_empty() {
+        return Err("empty state directory");
+    }
+    // The host stores these paths in JSON. A lossy conversion could write
+    // the archive and checkpoint to a different directory on Unix.
+    let root = std::path::absolute(dir).map_err(|_| "cannot resolve the state directory")?;
+    if root.to_str().is_none() {
+        return Err("the absolute state directory must be UTF-8 for host.json");
+    }
+    Ok(root)
+}
+
+fn quote_path(path: &str) -> String {
+    // Single-quoted arguments for PowerShell on Windows and POSIX shells on Unix.
+    let escape = if cfg!(windows) { "''" } else { "'\\''" };
+    format!("'{}'", path.replace('\'', escape))
+}
+
+fn main() -> std::io::Result<()> {
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    let root = state_dir(&args).unwrap_or_else(|error| {
+        eprintln!("recovery_demo: {error}");
         eprintln!("usage: recovery_demo <state-dir>");
         std::process::exit(2);
     });
-    let root = if PathBuf::from(&arg).is_absolute() {
-        PathBuf::from(&arg)
-    } else {
-        std::env::current_dir().expect("current directory").join(&arg)
-    };
     if root.join("host.json").exists() {
         eprintln!("recovery_demo: {} already contains host.json; choose a fresh directory or remove it first", root.display());
         std::process::exit(2);
     }
-    std::fs::create_dir_all(root.join("browser")).expect("create state directory");
-    std::fs::write(root.join("page.html"), "<html><body>recovery demo</body></html>").expect("write page");
-    std::fs::write(root.join("browser/adapter.mjs"), "// recovery-check uses its deterministic recording device, not this adapter\n").expect("write adapter marker");
-    std::fs::write(root.join("model.json"), r#"{"scripts":[[{"type":"completed"}]]}"#).expect("write model script");
-    let path = |name: &str| root.join(name).to_string_lossy().replace('\\', "/");
+    std::fs::create_dir_all(root.join("browser"))?;
+    std::fs::write(root.join("page.html"), "<html><body>recovery demo</body></html>")?;
+    std::fs::write(root.join("browser/adapter.mjs"), "// recovery-check uses its deterministic recording device, not this adapter\n")?;
+    std::fs::write(root.join("model.json"), r#"{"scripts":[[{"type":"completed"}]]}"#)?;
+    let path = |name: &str| {
+        let file = root.join(name);
+        let text = file.to_str().expect("validated state directory and ASCII file name");
+        if cfg!(windows) { text.replace('\\', "/") } else { text.to_owned() }
+    };
     let host_json = json!({
         "device": {"url": "page.html"},
         "kernel": {"slots": 12},
@@ -72,7 +93,7 @@ fn main() {
         }]
     });
     let text = serde_json::to_string_pretty(&host_json).expect("serialize config");
-    std::fs::write(root.join("host.json"), &text).expect("write host.json");
+    std::fs::write(root.join("host.json"), &text)?;
 
     // Embedding path: config check -> Host::try_new -> register/restore planned
     // definitions -> explicit checkpoint_now(). No browser or provider is launched.
@@ -100,6 +121,30 @@ fn main() {
     drop(host);
     println!("recovery_demo: checkpoint written by embedded Host API; no browser/model was launched.");
     println!("Next (real hr-host CLI; exit 0 prints an hr-host: recovery JSON line):");
-    println!("  cargo run --locked --offline --release --all-features --manifest-path kernel/Cargo.toml --bin hr-host -- --config {}/host.json --recovery-check", arg.trim_end_matches('/').trim_end_matches('\\'));
-    println!("  cargo run --locked --offline --release --all-features --manifest-path kernel/Cargo.toml --bin hr-host -- --config {}/host.json --recovery-check --recovery-resume", arg.trim_end_matches('/').trim_end_matches('\\'));
+    let config = quote_path(&path("host.json"));
+    for suffix in ["", " --recovery-resume"] {
+        println!("  cargo run --locked --offline --release --all-features --manifest-path kernel/Cargo.toml --bin hr-host -- --config {config} --recovery-check{suffix}");
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn requires_a_single_nonempty_directory() {
+        assert!(state_dir(&[]).is_err());
+        assert!(state_dir(&["".into()]).is_err());
+        assert!(state_dir(&["one".into(), "two".into()]).is_err());
+        assert!(state_dir(&["a b".into()]).unwrap().ends_with("a b"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rejects_lossy_json_paths_and_quotes_literal_unix_names() {
+        use std::os::unix::ffi::OsStringExt;
+        assert!(state_dir(&[OsString::from_vec(b"state-\xff".to_vec())]).is_err());
+        assert_eq!(quote_path(r"a\b it's/host.json"), r"'a\b it'\''s/host.json'");
+    }
 }
