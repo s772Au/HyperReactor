@@ -18,6 +18,8 @@
 
 **2026-12-30 第七次更新。** `origin/main` 前进到 `38900760`（新增 motion_sensor/tracking_continuous、transport/w5/budget 等测试），本分支合并为 `b9664894`，唯一冲突 `docs/TESTING.md`：采用 main 新 motion_sensor infra 行 + 分支精确 resident 行。随后 `127680e5` 只刷新脚本预期（npm 35行/1469→37行/1517；逐 suite +48 = lib+2、recovery+12、transport+1、w5+7、av_decision+3、新 tracking_continuous 22、新 motion_sensor 1）。Node24 最终 verify SCRIPT_EXIT0：48 条结果 **1556 passed/0 failed/1 ignored**、npm37行1517、desktop12/12、launch2/2、adapterlinux60/60、host-process7/7；release resident 13/15 ignored、wave2 7、browser15 全过；详见 §15。
 
+**2026-12-30 第八次更新。** `origin/main` 前进到 `dd5610d1`（duplex_intent 等），本分支合并为 `7128295d`。`docs/TESTING.md` 再冲突；为停止上游每次改动 infra/resident 表行引起的反复冲突，本次**采用上游完全相同的 test:infra 与 resident 行**（不再自定义 resident 精确 count；Linux 三段说明仍在下方且保留），随后 `75051402` 只刷新脚本预期（npm37行/1517→38行/1529；recovery+6、新duplex_intent main+6、新example行+1）。Node24 最终 verify SCRIPT_EXIT0：49条结果 **1568 passed/0 failed/1 ignored**、npm38行1529、desktop12/12、launch2/2、adapterlinux60/60、host-process7/7；resident 13/15 ignored、wave2 7、browser15 全过；详见 §16。
+
 ## 结论
 
 - **没有找到这五条分支的 PR 或 CI 证据。** `gh api repos/s772Au/HyperReactor/pulls?state=all&head=s772Au:<branch>` 五条均返回 `[]`；每个 head 的 `commits/<sha>/check-runs` 与 `actions/runs?head_sha=<sha>` 的 `total_count` 均为 0，`gh run list --branch <branch>` 也为空。当时的 `Core checks` 只由 push `main`、`pull_request` 和 `workflow_dispatch` 触发；只推分支不会产生运行。`main` `3ec81e0d` 自己的 push 运行成功（[run 52538518379](https://github.com/s772Au/HyperReactor/actions/runs/52538518379)），但它当时只有 `windows-latest`。
@@ -366,3 +368,13 @@ acceptance_strict 的 13 active + 15 ignored（`test:browser` 独立跑完 15 ig
 二跑 **`SCRIPT_EXIT=0`**：48 条结果合计 **1556 passed / 0 failed / 1 ignored**；npm-test 37行 **1517 passed / 1 ignored**；desktop 12/12、launch2/2、adapterlinux60/60、host-process7/7；release `test:resident` exit0 **13 passed/15 ignored**、`acceptance_wave2` exit0 **7 passed**、`HRT_TEST_CHANNEL=system-chromium test:browser` exit0 **15 passed/13 filtered**（计数与上一 main 相同）。日志 `r4-linux-389-verify-pass.log`、`evidence/{resident,wave2,browser}.log`。
 
 **边界。** 最终 `127680e5` 只改脚本一行预期（代码树与 b9664894 相同），main 自动合入的 motion_sensor/tracking/budget 代码已由上述 verify/heavy 跑过；这次增量由 lead 直跑，没有另一独立 reviewer（评审停在先前 main 合并）；仍 WSL2 Ubuntu22.04.5+CfT159+临时Node24，非 Debian/GHA；完整 Windows 浏览器/Edge/Google Chrome 通道未重跑。
+
+## 16 · 合入 main dd5610d1 与消除 docs/TESTING 复发冲突
+
+**合并。** GitHub 再次显示 #248 CONFLICTING；`origin/main=dd5610d1`（相对38900760多个上游提交，新增 `duplex_intent` example/infra 与 recovery 等）。merge-tree 唯一冲突仍是 `docs/TESTING.md`。此前 `7128295d` 的本分支版本在 resident/test:infra 行加精确说明，但 main 每个 infra PR 都改邻接两行，导致反复冲突。本次采纳**上游原文**的两个冲突行（`test:infra` 新增 duplex_intent、`test:resident` 上游 “11 process scenarios plus offline checks”），不再自定义这两行；分支的 Linux 三段（adapter-launch/test:adapter:linux/test:host-process:linux）在下方自动合并保留。这样该 hunk 与 main 完全一致，后续 main 更新 infra 行不应再产生文本冲突。
+
+**计数刷新/验证。** 首跑 Node24 verify 被预期守卫停止：原预期 npm 37行/1517，实测 **38行/1529 passed / 0 failed / 1 ignored**（非失败）。逐suite +12：`recovery_process` 169→175（+6），新 example `duplex_intent/main.rs` 6、新增一条 result 行。只改脚本预期为 **38/1529**（commit `75051402`，不改断言/timeout/tests）。
+
+二跑 **`SCRIPT_EXIT=0`**：49 条结果合计 **1568 passed / 0 failed / 1 ignored**；npm 38行 **1529 passed / 1 ignored**；desktop 12/12、launch2/2、adapterlinux60/60、host-process7/7；release `test:resident` exit0 **13 passed /15 ignored**（77.92s）、`acceptance_wave2` exit0 **7 passed**（25.54s）、`HRT_TEST_CHANNEL=system-chromium test:browser` exit0 **15 passed /13 filtered**。日志 `r4-linux-dd56-verify-pass.log`、`evidence/{resident,wave2,browser}.log`。
+
+**边界。** 最终 HEAD `75051402`（代码与merge`7128295d`相同，仅脚本一行预期差异）；final reviewer PASS仅到先前55d7eb4d/main664c5622；之后 main 389/dd56 的自动合并与验证由 lead 直跑，没有另一独立 reviewer。仍 WSL2 Ubuntu22.04.5 + CfT159 + 临时 Node24，不是 Debian/GHA；Edge/默认 Google Chrome/完整 Windows 浏览器套件未测。对 residents 的精确描述（实测13 active=11 process+2 offline checks）仍保留在本报告 §13；`docs/TESTING.md` 采用上游简写以避免冲突。
