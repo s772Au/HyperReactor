@@ -14,7 +14,7 @@ pub const START: i32 = 24;
 const W: u32 = 112;
 const H: u32 = 16;
 const Y: i32 = 8;
-const MARKER_RGBA: [u8; 4] = [97, 144, 228, 255];
+pub(super) const MARKER_RGBA: [u8; 4] = [97, 144, 228, 255];
 const ICON_BGRA: [u8; 4] = [228, 144, 97, 255];
 
 fn region() -> Roi {
