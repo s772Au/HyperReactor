@@ -411,6 +411,15 @@ enum VoiceRetry {
     Admission { release_epoch: u64, at: Option<u64>, reason: Refusal },
 }
 
+/// A live utterance can outlast the bounded replay history. Keep the
+/// closure bit beside the cancellable round, without retaining more text.
+#[derive(Clone, Copy)]
+struct ActiveVoice {
+    id: RoundId,
+    finalized: bool,
+    redirected: bool,
+}
+
 /// Outcome of trying the oldest pending voice Query.
 enum VoiceAttempt {
     Started { round: u64 },
@@ -1129,8 +1138,8 @@ pub struct Host {
     voice_state: crate::voice::VoiceState,
     /// All pending transcripts belong to one generation of the voice owner.
     voice_queue_owner: Option<Handle>,
-    /// Voice-origin rounds that an authenticated Redirect may still cancel.
-    voice_rounds: HashMap<u64, RoundId>,
+    /// Voice-origin rounds, including cancellations awaiting settlement.
+    voice_rounds: HashMap<u64, ActiveVoice>,
     /// Last admission retry bookkeeping for pending voice Queries.
     voice_retry: Option<VoiceRetry>,
     /// Voice payload consumed by dispatch_turn for the next voice-origin round.
@@ -4372,6 +4381,10 @@ impl Host {
         }
         let id = ack.utterance_id;
         if !self.voice_state.mark_finalized(id) { return; }
+        // A new final can be dispatched before its acceptance is recorded.
+        if let Some(active) = self.voice_rounds.get_mut(&id) {
+            active.finalized = true;
+        }
         let from_pending = self.voice_state.pending_of(id).map(|p| (p.text.len(), p.original_bytes, p.truncated));
         let (bytes, original, truncated) = from_pending.unwrap_or((ack.text_bytes.unwrap_or(0), ack.original_bytes.unwrap_or(0), ack.truncated));
         let ack_kind = match ack.kind {
@@ -4636,7 +4649,11 @@ impl Host {
                 return Some(VoiceAttempt::Rejected { reason: "estopped".to_owned() });
             }
             round = id.get();
-            self.voice_rounds.insert(pending.utterance_id, id);
+            self.voice_rounds.insert(pending.utterance_id, ActiveVoice {
+                id,
+                finalized: self.voice_state.is_finalized(pending.utterance_id),
+                redirected: false,
+            });
         }
         self.voice_retry = None;
         // Only the admitted Query arms a capture. A queued partial or a
@@ -4675,7 +4692,15 @@ impl Host {
         }
         self.voice_sync_recipient(now);
         let utid = ind.utterance_id();
-        let acceptance = if ind.is_final() {
+        // voice_indication pruned ended rounds. History turnover must never
+        // let a new pending entry hide the target of a later Redirect.
+        let acceptance = if let Some(active) = self.voice_rounds.get(&utid) {
+            if active.finalized {
+                Err(crate::voice::VoiceError::UtteranceFinalized)
+            } else {
+                Ok(QueryAcceptance::Duplicate { utterance_id: utid })
+            }
+        } else if ind.is_final() {
             self.voice_state.submit_query_final(ind.seq(), utid, ind.text(), ind.confidence(), ind.at_us())
         } else {
             self.voice_state.submit_query(ind.seq(), utid, ind.text(), ind.confidence(), ind.at_us())
@@ -4781,22 +4806,28 @@ impl Host {
         // Only voice-origin model rounds that have not ended are candidates.
         // Every other id (unknown, duplicate, other Trigger's round, finished
         // voice round, replayed redirect) is ignored without side effects.
-        self.voice_rounds.retain(|_, rid| self.rounds.get(*rid).is_some_and(|r| !r.ended()));
+        self.voice_prune_rounds();
         let mut superseded = removed.clone();
         let mut ignored = Vec::new();
         let mut cancelled_rounds = Vec::new();
         for id in &unique {
             if removed.contains(id) { continue; }
-            let Some(rid) = self.voice_rounds.get(id).copied() else { ignored.push(*id); continue; };
+            let Some(active) = self.voice_rounds.get_mut(id).filter(|v| !v.redirected) else {
+                ignored.push(*id);
+                continue;
+            };
+            let rid = active.id;
             let is_live_voice = self.rounds.get(rid).is_some_and(|r| !r.ended() && r.voice_payload.is_some());
             if !is_live_voice { ignored.push(*id); continue; }
+            // Cancellation may still have effects to settle. Consume Redirect
+            // once, but keep this id reserved until voice_prune_rounds sees an end.
+            active.redirected = true;
             let in_llm = self.llm_rounds.iter().any(|r| r.id == rid);
             if in_llm {
                 llm::cancel_round(self, rid, "voice_redirect", now);
             } else {
                 self.fail_round(rid, "voice_redirect", now);
             }
-            self.voice_rounds.remove(id);
             superseded.push(*id);
             cancelled_rounds.push(rid.get());
         }
@@ -4868,7 +4899,7 @@ impl Host {
 
     fn voice_prune_rounds(&mut self) {
         let rounds = &self.rounds;
-        self.voice_rounds.retain(|_, id| rounds.get(*id).is_some_and(|round| !round.ended()));
+        self.voice_rounds.retain(|_, active| rounds.get(active.id).is_some_and(|round| !round.ended()));
     }
 
     /// A voice-origin round that has left Streaming but not yet committed still
@@ -4876,8 +4907,8 @@ impl Host {
     /// one pass instead of assembling a new turn against a stale base while
     /// the previous voice answer is Draining/Committing.
     fn voice_commit_in_flight(&self) -> bool {
-        self.voice_rounds.values().any(|id| {
-            self.llm_rounds.iter().any(|round| round.id == *id
+        self.voice_rounds.values().filter(|active| !active.redirected).any(|active| {
+            self.llm_rounds.iter().any(|round| round.id == active.id
                 && matches!(round.state, llm::ModelState::Draining | llm::ModelState::Committing))
         })
     }

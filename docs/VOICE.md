@@ -164,7 +164,7 @@ host.run(); // 被 wake，下一次 step 一开始消费 Stop 并 estop
 - **Redirect 不自动生成后续发言**；只取消指定 pending/活跃未提交 voice 请求。
 - 非final Partial 只有在 utterance 尚未准入时合并；已启动轮次的迟到非final修订是 Duplicate，不会修改已发请求。**显式 final 是可信本地语音前端/embedder 的显式 marker**（`query_final`/`is_final()`）：对 pending 修订返回 Finalized 并关闭该 id，对新建 utterance 保留 Accepted/Queued 并记录 closure，对已派发/已 Redirected/已淘汰的 id 不能回溯 finalize（Duplicate/淘汰后重新可用）；late revision 是 `Rejected("utterance_finalized")`，不修改 stored text/confidence/at_us/seq。final 不自动检测“说到一半”/句尾/自动切分，也不是 ASR、自动 Redirect 或模型层打断（本地 Stop 仍整机紧停）。
 - transcript 仅作为模型输入数据；不负责检测模型层面的 prompt injection，也不会为语音内容扩权。
-- 去重历史有界；极久远且已淘汰的 utterance_id 不保证永久幂等。
+- 去重历史有界。Host 单独保留在途轮次及其 final 状态。即使旧记录已被淘汰，同一 id 的迟到 Query 仍返回 Duplicate，已关闭的返回 `Rejected("utterance_finalized")`。Redirect 仍能取消原轮次。在等待已发动作回执期间，重复 Redirect 会被忽略，原 id 继续保留。轮次结束且该 id 已退出历史后，id 可以重新使用。
 - `max_utterance_bytes` 只界定 transcript 文本本体；JSON 封装/转义和其余模型上下文的 token 预算仍按既有模型预算/assembler 规则。只有 `max_pending` 内的 voice Query 会占用队列；事件里不会出现 transcript 原文。
 - `Host::voice_indication(Query)` 立即尝试启动一个真实 voice 轮次（与 `Host::deliver` 的 external event 一样）；它不自己调用完整 `drive` 来泵后续设备/程序，拥有者仍需按通常方式调用 `step/run`。
 - Stop 的原子闩锁是进程内协作式紧停：它不阻止可信本地代码直接调用与 voice 无关的模型 API；所有正式 `Host` 入口的长步骤检查点都由宿主状态机执行。
