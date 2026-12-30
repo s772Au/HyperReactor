@@ -1199,3 +1199,240 @@ fn actual_hr_host_voice_query_stdin_timeout_argument_validation_is_usage_exit2_w
         assert!(stderr.len() < 4096, "bounded usage refusal");
     }
 }
+
+#[test]
+fn voice_query_usage_errors_exit_two_before_config_or_stdin_and_help_prints_usage() {
+    let usage = concat!(
+        "usage: hr-host voice-query --config <host.json> ",
+        "((--transcript <text> | --transcript-file <path|->) --utterance-id <ID> ... ",
+        "| --stdin-json --utterance-id <ID> [--utterance-id <ID> ...]) ",
+        "[--confidence <0..1>] [--final] [--stdin-timeout-ms <1..=600000>]",
+    );
+    let check_out = |out: &Output, label: &str, needle: &str| {
+        assert_eq!(out.status.code(), Some(2), "{label}");
+        assert!(
+            out.stdout.is_empty(),
+            "{label}: usage refusal must not emit JSON stdout"
+        );
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains(needle),
+            "{label}: missing {needle}: {stderr}"
+        );
+        assert!(stderr.contains(usage), "{label}: missing usage: {stderr}");
+        assert!(
+            !stderr.contains("cannot read host config"),
+            "{label} reached config I/O: {stderr}"
+        );
+        assert!(
+            !stderr.contains("PHASE127-USAGE-CANARY"),
+            "{label} echoed transcript canary: {stderr}"
+        );
+        assert!(
+            !stderr.contains("voice_request") && !stderr.contains("summary"),
+            "{label}: {stderr}"
+        );
+        assert!(stderr.len() < 4096, "{label}: bounded usage refusal");
+    };
+    let check = |args: &[&str], needle: &str| {
+        let out = run(args);
+        check_out(&out, &format!("{args:?}"), needle);
+    };
+    for help in ["--help", "-h"] {
+        let out = run(&["voice-query", help]);
+        assert_eq!(out.status.code(), Some(0), "{help}");
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), usage, "{help}");
+        assert!(out.stderr.is_empty(), "{help}");
+    }
+    check(&["voice-query"], "--config is required");
+    check(&["voice-query", "--config"], "--config needs a value");
+    check(
+        &["voice-query", "--config", "missing.json", "--transcript"],
+        "--transcript needs a value",
+    );
+    check(
+        &[
+            "voice-query",
+            "--config",
+            "missing.json",
+            "--utterance-id",
+            "1",
+        ],
+        "a transcript source and --utterance-id are required",
+    );
+    check(
+        &[
+            "voice-query",
+            "--config",
+            "missing.json",
+            "--transcript",
+            "PHASE127-USAGE-CANARY",
+        ],
+        "a transcript source and --utterance-id are required",
+    );
+    check(
+        &[
+            "voice-query",
+            "--config",
+            "missing.json",
+            "--transcript",
+            "PHASE127-USAGE-CANARY",
+            "--utterance-id",
+            "1",
+            "--bogus",
+        ],
+        "unknown voice-query argument `--bogus`",
+    );
+    check(
+        &[
+            "voice-query",
+            "--config",
+            "missing.json",
+            "--config",
+            "other.json",
+            "--transcript",
+            "PHASE127-USAGE-CANARY",
+            "--utterance-id",
+            "1",
+        ],
+        "--config may be given once",
+    );
+    check(
+        &[
+            "voice-query",
+            "--config",
+            "missing.json",
+            "--stdin-json",
+            "--stdin-json",
+            "--utterance-id",
+            "1",
+        ],
+        "--stdin-json may be given once",
+    );
+    check(
+        &[
+            "voice-query",
+            "--config",
+            "missing.json",
+            "--transcript",
+            "PHASE127-USAGE-CANARY",
+            "--utterance-id",
+            "1",
+            "--final",
+            "--final",
+        ],
+        "--final may be given once",
+    );
+    check(
+        &[
+            "voice-query",
+            "--config",
+            "missing.json",
+            "--transcript",
+            "PHASE127-USAGE-CANARY",
+            "--utterance-id",
+            "1",
+            "--confidence",
+            "0.5",
+            "--confidence",
+            "0.5",
+        ],
+        "--confidence may be given once",
+    );
+    check(
+        &[
+            "voice-query",
+            "--config",
+            "missing.json",
+            "--transcript",
+            "PHASE127-USAGE-CANARY",
+            "--utterance-id",
+            "1",
+            "--confidence",
+            "abc",
+        ],
+        "`abc` is not a confidence number",
+    );
+    check(
+        &[
+            "voice-query",
+            "--config",
+            "missing.json",
+            "--transcript",
+            "PHASE127-USAGE-CANARY",
+            "--utterance-id",
+            "abc",
+        ],
+        "`abc` is not a positive utterance id",
+    );
+    check(
+        &[
+            "voice-query",
+            "--config",
+            "missing.json",
+            "--transcript-file",
+            "",
+            "--utterance-id",
+            "1",
+        ],
+        "--transcript-file needs a nonempty path or literal `-` for stdin",
+    );
+    check(
+        &[
+            "voice-query",
+            "--config",
+            "missing.json",
+            "--transcript",
+            "PHASE127-USAGE-CANARY",
+            "--utterance-id",
+            "1",
+            "--stdin-timeout-ms",
+            "abc",
+        ],
+        "must be an integer in 1..=600000",
+    );
+    check(
+        &[
+            "voice-query",
+            "--config",
+            "missing.json",
+            "--stdin-json",
+            "--transcript",
+            "PHASE127-USAGE-CANARY",
+            "--utterance-id",
+            "1",
+        ],
+        "--stdin-json cannot be combined with --transcript or --transcript-file",
+    );
+    check(
+        &[
+            "voice-query",
+            "--config",
+            "missing.json",
+            "--transcript",
+            "PHASE127-USAGE-CANARY",
+            "--transcript",
+            "PHASE127-USAGE-CANARY",
+            "--utterance-id",
+            "1",
+        ],
+        "needs exactly one matching --utterance-id",
+    );
+    let mut too_many = vec![
+        "voice-query".to_owned(),
+        "--config".to_owned(),
+        "missing.json".to_owned(),
+        "--stdin-json".to_owned(),
+    ];
+    for id in 1..=9 {
+        too_many.push("--utterance-id".to_owned());
+        too_many.push(id.to_string());
+    }
+    let refs: Vec<&str> = too_many.iter().map(String::as_str).collect();
+    let out = run(&refs);
+    check_out(
+        &out,
+        "too many utterance ids",
+        "at most 8 ordered utterance pairs",
+    );
+}
