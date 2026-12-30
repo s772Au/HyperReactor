@@ -2,6 +2,8 @@
 //! The caller alone drives this closed host. Only the reviewer can signal the
 //! parent. The score is slots examined, not elapsed time or model quality.
 //! Run with cargo run --offline --locked --example review_attempts.
+//! Append `-- --claim` to check one proposed slot from standard input.
+//! See research/harness/README.md for the bounded JSON interface.
 use hyperreactor_kernel::{
     Handle, Rights, Ring,
     contract::config::{BlockKind, BlockSpec, Protocol, SignalSpec, SourceKind},
@@ -30,6 +32,46 @@ const TIMEOUT: Duration = Duration::from_secs(10);
 const GOAL: &str = "First mutually free slot, counting from zero";
 const BUDGET: u8 = 8;
 const METHODS: [(usize, &str); 2] = [(2, "scan"), (3, "mask")];
+
+const CLAIM_BYTES: usize = 256;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Claim {
+    free: [u8; 2],
+    first: Option<u8>,
+}
+
+fn parse_claim(input: impl std::io::Read) -> Result<Claim, &'static str> {
+    use std::io::Read;
+
+    // Require an explicit null for "no common slot". A missing answer
+    // must not be interpreted as a proposal.
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Wire {
+        free: [u8; 2],
+        first: Value,
+    }
+    let mut bytes = Vec::new();
+    input
+        .take((CLAIM_BYTES + 1) as u64)
+        .read_to_end(&mut bytes)
+        .map_err(|_| "read failed")?;
+    if bytes.len() > CLAIM_BYTES || !bytes.trim_ascii_start().starts_with(b"{") {
+        return Err("expected one bounded object");
+    }
+    let Wire { free, first } = serde_json::from_slice(&bytes).map_err(|_| "invalid claim")?;
+    let first = if first.is_null() {
+        None
+    } else {
+        let slot = first
+            .as_u64()
+            .filter(|n| *n < u64::from(BUDGET))
+            .ok_or("invalid slot")?;
+        Some(slot as u8)
+    };
+    Ok(Claim { free, first })
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Revision {
@@ -93,7 +135,12 @@ impl Task {
         }
     }
 
-    fn review(self, host: &Host, reports: [Option<Evidence>; 2]) -> Result<Value, &'static str> {
+    fn review(
+        self,
+        host: &Host,
+        reports: [Option<Evidence>; 2],
+        claim: Option<Claim>,
+    ) -> Result<Value, &'static str> {
         if Revision::current(host, self.revision.parent) != Some(self.revision) {
             return Err("stale parent");
         }
@@ -111,6 +158,9 @@ impl Task {
         let expected = self.free[0] & self.free[1];
         if a.common != expected || a.first != (0..BUDGET).find(|i| expected & (1 << i) != 0) {
             return Err("invalid evidence");
+        }
+        if claim.is_some_and(|c| c.free != self.free || c.first != a.first) {
+            return Err("claim mismatch");
         }
         // Select a single reviewed result. Neither candidate supplies a
         // message, a tool call or a change to the parent's permissions.
@@ -222,8 +272,14 @@ fn attempt(
 }
 
 fn run(mode: Mode) -> Result<(Option<u8>, u8), &'static str> {
-    // The masks in the scripted first reply become the attempts' input.
-    let scripts = [json!([44, 56]).to_string(), "Reviewed".into()].map(|s| {
+    run_with_claim(mode, None)
+}
+
+fn run_with_claim(mode: Mode, claim: Option<Claim>) -> Result<(Option<u8>, u8), &'static str> {
+    // The proposed answer stays with the reviewer. Only the two masks
+    // enter the scripted reply that supplies the task to both workers.
+    let masks = claim.map_or([44, 56], |c| c.free);
+    let scripts = [json!(masks).to_string(), "Reviewed".into()].map(|s| {
         vec![
             Step::Event(TransportEvent::TextDelta(s)),
             Step::Event(TransportEvent::Completed { usage: None }),
@@ -385,7 +441,7 @@ fn run(mode: Mode) -> Result<(Option<u8>, u8), &'static str> {
         // A conflicting report picks a later, also free slot.
         reports[1].as_mut().unwrap().first = Some(5);
     }
-    let reviewed = task.review(&host, reports);
+    let reviewed = task.review(&host, reports, claim);
     if let Ok(selection) = &reviewed {
         *relay.lock().unwrap() = Some(selection.clone());
         fire(&mut host, &clock, "approve");
@@ -487,7 +543,44 @@ fn expected(mode: Mode) -> Result<(Option<u8>, u8), &'static str> {
     }
 }
 
-fn main() {
+fn compare_claim(claim: Claim) -> Result<Value, &'static str> {
+    let a = run_with_claim(Mode::Sequential, Some(claim));
+    let b = run_with_claim(Mode::Parallel, Some(claim));
+    if a != b {
+        return Err("schedules disagree");
+    }
+    let mut result = json!({"schedules": 2, "slots_per_schedule": 2 * BUDGET});
+    match a {
+        Ok((first, checked)) => {
+            assert_eq!(checked, 2 * BUDGET);
+            result["accepted"] = json!(true);
+            result["first"] = json!(first);
+        }
+        Err("claim mismatch") => result["accepted"] = json!(false),
+        Err(reason) => return Err(reason),
+    }
+    Ok(result)
+}
+
+fn main() -> std::process::ExitCode {
+    use std::process::ExitCode;
+    let mut args = std::env::args_os().skip(1);
+    if let Some(arg) = args.next() {
+        if arg != "--claim" || args.next().is_some() {
+            eprintln!("usage: review_attempts [--claim]");
+            return ExitCode::FAILURE;
+        }
+        return match parse_claim(std::io::stdin().lock()).and_then(compare_claim) {
+            Ok(report) => {
+                println!("{report}");
+                ExitCode::SUCCESS
+            }
+            Err(reason) => {
+                eprintln!("{reason}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     for mode in [
         Mode::Sequential,
         Mode::Parallel,
@@ -500,6 +593,7 @@ fn main() {
         println!("{mode:?} {result:?}");
         assert_eq!(result, expected(mode));
     }
+    ExitCode::SUCCESS
 }
 #[test]
 fn same_slot_and_total_budget() {
@@ -522,4 +616,60 @@ fn later_commit_invalidates_both_attempts() {
 #[test]
 fn conflict_needs_review() {
     assert_eq!(run(Mode::Conflict), expected(Mode::Conflict));
+}
+
+#[test]
+fn proposed_slot_is_checked_in_both_schedules() {
+    // Both calendars are free at 2 and 7. A later free slot is still wrong.
+    for (free, first, accepted) in [
+        ([132, 140], Some(2), true),
+        ([132, 140], Some(7), false),
+        ([132, 140], None, false),
+        ([128, 192], Some(7), true),
+        ([255, 1], Some(0), true),
+        ([5, 10], None, true),
+        ([5, 10], Some(1), false),
+    ] {
+        let result = compare_claim(Claim { free, first }).unwrap();
+        assert_eq!(result["accepted"], accepted);
+        assert_eq!(result["schedules"], 2);
+        assert_eq!(result["slots_per_schedule"], 16);
+        if accepted {
+            assert_eq!(result.get("first"), Some(&json!(first)));
+        } else {
+            assert!(result.get("first").is_none());
+        }
+    }
+}
+
+#[test]
+fn only_one_bounded_claim_with_an_explicit_answer_is_admitted() {
+    let mut full = br#"{"free":[0,255],"first":null}"#.to_vec();
+    full.resize(CLAIM_BYTES, b' ');
+    assert_eq!(
+        parse_claim(&full[..]).unwrap(),
+        Claim {
+            free: [0, 255],
+            first: None
+        }
+    );
+    full.push(b' ');
+    assert!(parse_claim(&full[..]).is_err());
+    for text in [
+        "",
+        r#"[[1,1],0]"#,
+        r#"{"free":[1,1]}"#,
+        r#"{"free":[1,1],"first":0,"first":1}"#,
+        r#"{"free":[1,1],"first":0,"selected":"scan"}"#,
+        r#"{"free":[1,1,1],"first":0}"#,
+        r#"{"free":[-1,255],"first":0}"#,
+        r#"{"free":[256,1],"first":0}"#,
+        r#"{"free":[1,1],"first":8}"#,
+        r#"{"free":[1,1],"first":"0"}"#,
+        r#"{"free":[1,1],"first":0.5}"#,
+        r#"{"free":[1,1],"first":false}"#,
+        r#"{"free":[1,1],"first":0} {}"#,
+    ] {
+        assert!(parse_claim(text.as_bytes()).is_err(), "{text}");
+    }
 }
