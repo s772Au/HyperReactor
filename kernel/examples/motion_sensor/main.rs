@@ -1,6 +1,7 @@
 //! Run a visual sensor and an independent signal consumer on a recording host.
 //! No external model, capture device, bridge service or desktop action is needed.
 mod compare;
+mod follow;
 mod sensor;
 
 use hyperreactor_kernel::{
@@ -16,6 +17,7 @@ use hyperreactor_kernel::{
         program::{Body, EntrySpec, ProgramFn, ProgramRegistry, ProgramSpec},
         testing::RecordingDevice,
     },
+    media::frame::StoredFrame,
     obs::EventKind,
     programs::{Limits, Policy},
     triggers::Event,
@@ -72,6 +74,71 @@ fn config(id: u64) -> Arc<TriggerConfig> {
     Arc::new(t)
 }
 
+fn open(registry: ProgramRegistry, clock: &Arc<ManualClock>) -> (Host, Arc<RecordingDevice>) {
+    let device = Arc::new(RecordingDevice::default());
+    let mut deps = HostDeps::new(device.clone());
+    deps.clock = clock.clone();
+    deps.programs = registry;
+    let mut options = HostConfig::default();
+    options.tools.enabled = false;
+    let mut host = Host::new(options, deps);
+    // A worker may request frame 1 before the first device-scene response.
+    // Bind this synthetic stream once, after that response has been processed.
+    let ready = Instant::now() + Duration::from_secs(5);
+    while !host.scene().observed {
+        host.step(clock.now());
+        assert!(Instant::now() < ready, "initial scene missing");
+        std::thread::yield_now();
+    }
+    assert_eq!(host.scene().epoch, 1);
+    (host, device)
+}
+
+fn publish(host: &mut Host, generation: u64, image: Arc<StoredFrame>) {
+    let now = image.captured_us;
+    host.frames().publish_in_scene(image, generation);
+    assert_eq!(
+        host.deliver(
+            Event::ExternalChannel {
+                channel: "frame".into()
+            },
+            now
+        ),
+        1
+    );
+    let until = Instant::now() + Duration::from_secs(5);
+    loop {
+        host.step(now);
+        if host.rounds().is_empty() {
+            break;
+        }
+        assert!(Instant::now() < until, "program did not settle");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+fn check_rounds(host: &Host, counts: [(Handle, usize); 2]) {
+    let events = host.bus().snapshot(0);
+    for (handle, expected) in counts {
+        let completed = events
+            .iter()
+            .filter(|e| e.trigger == Some(handle) && e.kind == EventKind::ProgramFinished)
+            .collect::<Vec<_>>();
+        assert_eq!(completed.len(), expected);
+        for event in completed {
+            assert_eq!(event.data["status"], "finished");
+            assert!(event.round.is_some());
+            assert!(
+                events
+                    .iter()
+                    .any(|close| close.kind == EventKind::RoundFinished
+                        && close.trigger == Some(handle)
+                        && close.round == event.round)
+            );
+        }
+    }
+}
+
 fn exercise(timing: bool) {
     let clock = Arc::new(ManualClock::new(1_000_000));
     let output = Arc::new(Mutex::new(Vec::<(Option<Handle>, Value)>::new()));
@@ -125,22 +192,7 @@ fn exercise(timing: bool) {
         }),
     ));
 
-    let device = Arc::new(RecordingDevice::default());
-    let mut deps = HostDeps::new(device.clone());
-    deps.clock = clock.clone();
-    deps.programs = registry;
-    let mut options = HostConfig::default();
-    options.tools.enabled = false;
-    let mut host = Host::new(options, deps);
-    // A worker may request frame 1 before the first device-scene response.
-    // Bind this synthetic stream once, after that response has been processed.
-    let ready = Instant::now() + Duration::from_secs(5);
-    while !host.scene().observed {
-        host.step(clock.now());
-        assert!(Instant::now() < ready, "initial scene missing");
-        std::thread::yield_now();
-    }
-    assert_eq!(host.scene().epoch, 1);
+    let (mut host, device) = open(registry, &clock);
     let generation = host.scene().generation;
     let watcher = host
         .register(0, Ring::Reactor, sensor_rights, config(1), clock.now())
@@ -167,25 +219,7 @@ fn exercise(timing: bool) {
                     .revoke(None, watcher, Rights::VIEW, |_, _, _| true)
             );
         }
-        host.frames().publish_in_scene(image, generation);
-        assert_eq!(
-            host.deliver(
-                Event::ExternalChannel {
-                    channel: "frame".into()
-                },
-                now
-            ),
-            1
-        );
-        let until = Instant::now() + Duration::from_secs(5);
-        loop {
-            host.step(now);
-            if host.rounds().is_empty() {
-                break;
-            }
-            assert!(Instant::now() < until, "program did not settle");
-            std::thread::sleep(Duration::from_millis(1));
-        }
+        publish(&mut host, generation, image);
         assert_eq!(
             output.lock().unwrap().len(),
             i.min(2),
@@ -206,25 +240,7 @@ fn exercise(timing: bool) {
     assert_eq!(second["measured"], json!([29, 8]));
     assert_eq!(second["residual_px"], json!([-1, 0]));
     assert_eq!(second["predicted"], json!([32, 8]));
-    let events = host.bus().snapshot(0);
-    for (handle, expected) in [(watcher, 4), (listener, 2)] {
-        let completed = events
-            .iter()
-            .filter(|e| e.trigger == Some(handle) && e.kind == EventKind::ProgramFinished)
-            .collect::<Vec<_>>();
-        assert_eq!(completed.len(), expected);
-        for event in completed {
-            assert_eq!(event.data["status"], "finished");
-            assert!(event.round.is_some());
-            assert!(
-                events
-                    .iter()
-                    .any(|close| close.kind == EventKind::RoundFinished
-                        && close.trigger == Some(handle)
-                        && close.round == event.round)
-            );
-        }
-    }
+    check_rounds(&host, [(watcher, 4), (listener, 2)]);
     assert!(device.acts().is_empty());
     println!("{first}\n{second}");
     drop(rows);
@@ -232,7 +248,16 @@ fn exercise(timing: bool) {
 }
 
 fn main() {
-    exercise(std::env::args_os().skip(1).any(|arg| arg == "--timing"));
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    match args.as_slice() {
+        [] => exercise(false),
+        [arg] if arg == "--timing" => exercise(true),
+        [arg] if arg == "--follow" => follow::compare(),
+        _ => {
+            eprintln!("usage: motion_sensor [--timing | --follow]");
+            std::process::exit(2);
+        }
+    }
 }
 
 #[test]
