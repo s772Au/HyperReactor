@@ -36,6 +36,10 @@ name = "history_probe"
 required-features = ["sqlite"]
 
 [[example]]
+name = "recovery_demo"
+required-features = ["sqlite"]
+
+[[example]]
 name = "compare_context_policies"
 required-features = ["sqlite"]
 

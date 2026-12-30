@@ -84,6 +84,8 @@ durable Host 唯一的动态 AnyMatching 账本把已消费、隔离和未决租
 
 `kernel/examples/recovery_demo.rs` 是不需要 Chrome、Node 或模型密钥的完整程序：它用公开 API `HostConfig::check`、`HostDeps`、`Host::try_new`、`register_planned`、`allow_root` 建立运行中的静态 Trigger，调用 `Host::checkpoint_now()` 得到 revision 1 的检查点后 `drop(host)`，并写出可供真实 `hr-host` 读取的 `host.json`。在仓库根选择一个新的状态目录（示例拒绝覆盖已有 `host.json`）：
 
+示例和恢复命令都需要 SQLite 归档。只验证这条路径时，下面三条命令中的 `--all-features` 均可替换为 `--no-default-features --features sqlite`。如果缺少 `sqlite`，Cargo 会在示例创建目录前提示所需功能。
+
 ```powershell
 cargo run --locked --offline --release --all-features --manifest-path kernel/Cargo.toml --example recovery_demo -- target/recovery-demo
 cargo run --locked --offline --release --all-features --manifest-path kernel/Cargo.toml --bin hr-host -- --config target/recovery-demo/host.json --recovery-check
