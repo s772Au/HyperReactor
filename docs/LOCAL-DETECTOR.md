@@ -1,6 +1,6 @@
-# 本地目标检测：CUDA-only SSDLite320 Python worker（第一阶段）+ 独立 Rust 薄桥（第二阶段）
+# 本地目标检测：CUDA-only SSDLite320 Python worker（第一阶段）+ 独立 Rust 薄桥（第二阶段）+ 真实 Host 测试内 operator 示例（第三阶段）
 
-**Status: additive two-stage prototype on branch `dsh/local-detector-prototype`. 第一阶段（`c6d58eb1`）交付 Python worker + deterministic fake + tests + optional real-GPU evidence + manifest/NOTICE；第二阶段在本分支追加独立 Rust 薄桥 [local_detector.rs](../kernel/src/local_detector.rs) 与确定性/可选 GPU 测试（§9）。仍未接 Host / Trigger / ProgramCtx，未写 `detector.result` 信号，未做权限/场景 generation/上层取消集成；未修改任何 OCR 代码或其它生产默认；未 push、未开 PR。**
+**Status: additive three-stage prototype on local branch `dsh/local-detector-prototype` (base `d159352a`, 本地后续 commit 未 push). 第一阶段（`c6d58eb1`）交付 Python worker + deterministic fake + tests + optional real-GPU evidence + manifest/NOTICE；第二阶段追加独立 Rust 薄桥 [local_detector.rs](../kernel/src/local_detector.rs) 与确定性/可选 GPU 测试（§9）；第三阶段只新增 [local_detector_operator.rs](../kernel/tests/local_detector_operator.rs) 的测试内真实 Host + Trigger + in-process Program 示例与 §10。生产代码仍未接 Host operator、未注册默认 Trigger、未默认启用、未写生产信号；示例 Program 只在测试 target 中；未修改任何 OCR/detector 生产源码或其它生产默认。**
 
 本文件与 [tools/local_detector](../tools/local_detector/) 是独立实现，不是对 OCR worker/protocol 的改名复制：引擎是 torchvision SSDLite320，请求类型是 `detect`，结果是 `objects`（`label/label_id/confidence/bbox`），协议常量在 [detector_protocol.py](../tools/local_detector/detector_protocol.py) 并由真/假 worker 共用。目标受益者是希望在本机从变化帧获得有限、结构化“本地目标观察”而不把原始截图送到云端的用户；当前阶段只证明分析管线，不证明产品语义或真实 UI 精度。
 
@@ -23,12 +23,13 @@
 | [local_detector_bridge.rs](../kernel/tests/local_detector_bridge.rs) | Rust 确定性黑盒（真 Python `fake_detector_worker.py`）：21 测；无 GPU/网络/权重。 |
 | [local_detector_env.rs](../kernel/tests/local_detector_env.rs) | 独立单测 target 的真实子进程环境 canary（`--dump-env`）。 |
 | [local_detector_gpu.rs](../kernel/tests/local_detector_gpu.rs) | 默认 `#[ignore]` 的真实 GPU 桥 smoke：1 spawn + 2 detect，仅外部 env 提供 pinned weights 时运行；不提交图/权重。 |
+| [local_detector_operator.rs](../kernel/tests/local_detector_operator.rs) | 第三阶段测试内真实 Host + Trigger + in-process Detector Program 示例（Body::Thread）：change_frame→DetectorWorker→detector.result / 脱敏 detector.failed / 权限·过期·scene generation·取消；11 个默认确定性测试 + 1 个 `#[ignore]` 真 GPU happy path；不改生产默认。 |
 | [evidence/gpu-selftest-2026-12-30.json](../tools/local_detector/evidence/gpu-selftest-2026-12-30.json) | `--self-test --runs 6` 的脱敏实测 JSON（进程内协议处理路径）。 |
 | [evidence/gpu-protocol-smoke-2026-12-30.json](../tools/local_detector/evidence/gpu-protocol-smoke-2026-12-30.json) | 真实子进程 JSONL 协议 + 8 个拒绝探针的脱敏实测 JSON。 |
 
 ### 第一阶段明确不做（部分已由第二阶段补上）
 
-第一阶段当时不做截图/编码采集、不做 Host 信号/授权、不写 `detector.result` 信号、不做 Rust 桥/取消 kill/reap/超时、不做 env 白名单、不做 TTL 调度/常驻池/并发/批处理、不做第二模型（FRCNN 留作记录在案的备选）、不做 ONNX/CV2/Ultralytics/YOLO/AGPL、不做云端回退、不做 CPU 推理分支、不做框到点击坐标/DPI/窗口映射。**第二阶段（§9）补上了独立 Rust 薄桥、env 白名单、有界 startup/request deadline、取消与 kill/reap、response/object poison 和脱敏 `signal_payload()` 形状；仍未接 Host/Trigger/ProgramCtx、未写信号、未做权限/场景 generation/上层取消集成、未做采集/TTL 池/并发/批处理/第二模型/云端回退/CPU 分支。** 第一阶段唯一写入仓库的是 `tools/local_detector/**` 与 `docs/LOCAL-DETECTOR.md`；第二阶段只追加 `kernel/src/local_detector.rs`、`kernel/tests/local_detector_*.rs`、`kernel/src/lib.rs` 一行 `pub mod local_detector;`、fake 的默认关闭测试钩子以及本文档。
+第一阶段当时不做截图/编码采集、不做 Host 信号/授权、不写 `detector.result` 信号、不做 Rust 桥/取消 kill/reap/超时、不做 env 白名单、不做 TTL 调度/常驻池/并发/批处理、不做第二模型（FRCNN 留作记录在案的备选）、不做 ONNX/CV2/Ultralytics/YOLO/AGPL、不做云端回退、不做 CPU 推理分支、不做框到点击坐标/DPI/窗口映射。**第二阶段（§9）补上了独立 Rust 薄桥、env 白名单、有界 startup/request deadline、取消与 kill/reap、response/object poison 和脱敏 `signal_payload()` 形状；仍未接 Host/Trigger/ProgramCtx、未写信号、未做权限/场景 generation/上层取消集成、未做采集/TTL 池/并发/批处理/第二模型/云端回退/CPU 分支。** 第一阶段唯一写入仓库的是 `tools/local_detector/**` 与 `docs/LOCAL-DETECTOR.md`；第二阶段只追加 `kernel/src/local_detector.rs`、`kernel/tests/local_detector_*.rs`、`kernel/src/lib.rs` 一行 `pub mod local_detector;`、fake 的默认关闭测试钩子以及本文档。**第三阶段（§10）只新增 `kernel/tests/local_detector_operator.rs` 并更新本文档：operator 是测试 target 内的 in-process Program 示例，不是生产注册/默认开启；未改 `kernel/src`、host/mod、triggers、OCR 或既有 detector 生产源码/用例逻辑。**
 
 ## 2. 模型、许可与离线装载
 
@@ -266,21 +267,21 @@ python tools/local_detector/collect_gpu_evidence.py --weights "<external-cache>/
 
 - 原始 RGBA 只在调用进程内存与本地 stdin 管道中；真实 worker 不写文件、不打开 socket、不调用下载器、不输出像素/base64/请求原文/路径/traceback。错误文本经边界/路径清洗。fake 的无 raw 测试覆盖 stdout、stderr、start marker、lifecycle log；真 GPU 证据也做了上述脱敏扫描。
 - **模型不是沙箱**：worker 与用户同权限；同用户可读文件、已安装 site-packages 和传入的 `--weights` 都是可信配置。只运行审阅过的 worker，不能当作运行不可信代码的隔离层。第一阶段 harness 继承环境；**第二阶段 Rust 桥**在 `Command::env_clear()` 后只回填最小 runtime/CUDA/torch 白名单并固定 `PYTHONIOENCODING=utf-8`/`PYTHONUTF8=1`（见 §9.2），并以总 deadline、取消轮询、kill/reap 收窄传输边界；这只减少意外继承，不是 OS 沙箱或文件/网络隔离。
-- worker 的 `generation`/`expires_at_ms` 只是回显 token 与本地过期门；**不是授权或新鲜度权威**。未来 Host/ProgramCtx 需独立检查帧证据 age、scene generation、live permission、取消与 SIGNAL 消费方自身的 generation/expiry；未做跨进程/跨 round 绑定或单调消费者护栏。
-- 不自动云端回退；没有云请求/付费 API。worker 本地失败只返回 typed 拒绝，不发送图像或框给任何远端。
+- worker 的 `generation`/`expires_at_ms` 只是回显 token 与本地过期门；**不是授权或新鲜度权威**。第三阶段（§10）的测试内 in-process Program 示例证明 Host 会在 commit 时独立检查帧证据 age、scene generation、live permission 与取消（`ctx.signal`/`ctx.cancellation`）；**生产 Host 仍未注册该 operator/默认启用**，也未做跨进程/跨 round 绑定或消费者侧单调 generation/expiry 护栏（测试 listener 只是接收者，不做独立过期判断）。
+- 不自动云端回退；没有云请求/付费 API。worker 本地失败只返回 typed 拒绝，不发送图像或框给任何远端。第三阶段测试演示 `detector.failed` 只唤醒显式配置的 LLM fallback Trigger（ScriptedTransport 记录 1 次请求；无 fallback 时 0 次），仍无生产云端回退代码或真实网络调用。
 - **非 UI 精度**：COCO 80 类对网页控件、小图标、中文、图表、遮挡/暗色 UI 的召回未知；本合成卡通图已把篮球误分成 `clock`、没有可靠识别苹果；`cell phone` 只是在该程序化图上的管线 smoke。不能以“没检出”证明不存在对象，也不能把 bbox 当屏幕坐标/DPI 映射或据此执行破坏性/高权限动作；第一版只是本地观察，不是 OCR 替代品或通用 UI 理解。
 
 ## 7. 已知限制与未测边界
 
-- **未接产品（第二阶段后）**：已有独立 Rust 薄桥 [local_detector.rs](../kernel/src/local_detector.rs) 与确定性/可选 GPU 测试（§9），但没有 `detector.result`/`detector.failed` 信号发布、没有 Host/ProgramCtx/Trigger/RecordingDevice 接线、没有权限/场景 generation/上层取消集成；未改 OCR、ROADMAP 或生产默认。下一步才是把 `signal_payload()` 形状交给未来 Host operator，并在 commit 时独立重查权限与新鲜度。
+- **未接生产（第三阶段后仍如此）**：已有独立 Rust 薄桥 [local_detector.rs](../kernel/src/local_detector.rs) 与确定性/可选 GPU 测试（§9），以及测试 target 内的真实 Host + Trigger + in-process Program 示例（§10）证明 `change_frame`→`DetectorWorker`→`ctx.signal` 调用链、权限/帧证据 age/scene generation/取消/结构化失败在真实 Host 下可运行。**仓库仍没有生产 operator 注册、默认启用、内置 Trigger/CLI 配置或生产 Host 接线**；§10 的 Program 只在 `kernel/tests/local_detector_operator.rs`；未改 OCR、ROADMAP 或生产默认。下一步是把该测试示例提升为经审阅的生产 operator 注册/默认策略，并补真实 GPU 负路径与消费者侧 generation/expiry 护栏；本阶段不替使用者默认开启。
 - **取消/超时/重启边界**：worker 自身仍只按 stdin 顺序服务，无内部请求超时/取消令牌；第二阶段桥在父进程实现 startup/request deadline、取消轮询、阻塞写/挂起读的 kill+reap，并在任何 Err 后 poison（无自动重试/重启）。没有 worker 池/空闲 TTL/并发/批处理/预热复用。冷启动参考：第一阶段 collector 一次 `spawn_wall_ms=5966.16`（约 6.0 s）；第二阶段 debug 桥 GPU smoke 多次单机观察：`spawn_wall_ms` 12674.843（12.7 s）、5654.689（5.65 s）、修复后重跑 10635.401（10.64 s），均含 Python/torch 导入、装载与 warmup；开发期首次冷跑曾到 ~47 s；热请求仅几十 ms。默认 `startup_ms=60_000` 覆盖本次 12.7 s，但不是 SLA；冷启动更慢时应显式调大 `startup_ms`。
-- **真实 GPU 覆盖范围**：仅一台 RTX 4060 Laptop 8GB、Windows 11、上述精确 torch/torchvision 构建、一个 worker、一个顺序调用者；第一阶段只跑了 6 次短序列 + 自测；第二阶段桥 smoke 只跑 1 spawn + 2 detect（§9.7），未证明长稳/显存不漂移/热节流/多 worker/并发/其它 GPU，也未测 OCR/ASR 共驻。
-- **真实 GPU 未直接触发**：`expired_after_inference`（只通过 mock 时钟单元测试丢弃 objects 与 fake `--expire-after-inference` 钩子验证；真实计时不稳定，不硬造）；`invalid_engine_output` 的实际 GPU 触发（纯归一化单测覆盖所有 poison；fake 钩子覆盖响应侧）；`vram_budget_exceeded` post-check exit 5 的真实触发（4/8/16 MiB 实测走 `cuda_oom` exit 6；未对 budget 边界系统扫描）；state_dict 校验通过后文件内容损坏（SHA 不符会先被拒绝，未构造同 SHA 的坏 state_dict）；推理中 OOM（collector 只有启动/搬设备 OOM）；非默认 `--min-confidence`/`--max-objects` 的真 GPU 组合（mock/fake 与归一化单测覆盖）；取消/超时（第一阶段未实现；第二阶段用 fake 钩子/桥单测覆盖，真实 GPU smoke 只走成功两连请求，见 §9.7）。
+- **真实 GPU 覆盖范围**：仅一台 RTX 4060 Laptop 8GB、Windows 11、上述精确 torch/torchvision 构建、一个 worker、一个顺序调用者；第一阶段只跑了 6 次短序列 + 自测；第二阶段桥 smoke 只跑 1 spawn + 2 detect（§9.7）；第三阶段 operator 真 GPU 仅再跑 1 次 Host→operator→listener 成功路径（§10.7）；未证明长稳/显存不漂移/热节流/多 worker/并发/其它 GPU，也未测 OCR/ASR 共驻。
+- **真实 GPU 未直接触发**：`expired_after_inference`（只通过 mock 时钟单元测试丢弃 objects 与 fake `--expire-after-inference` 钩子验证；真实计时不稳定，不硬造）；`invalid_engine_output` 的实际 GPU 触发（纯归一化单测覆盖所有 poison；fake 钩子覆盖响应侧）；`vram_budget_exceeded` post-check exit 5 的真实触发（4/8/16 MiB 实测走 `cuda_oom` exit 6；未对 budget 边界系统扫描）；state_dict 校验通过后文件内容损坏（SHA 不符会先被拒绝，未构造同 SHA 的坏 state_dict）；推理中 OOM（collector 只有启动/搬设备 OOM）；非默认 `--min-confidence`/`--max-objects` 的真 GPU 组合（mock/fake 与归一化单测覆盖）；取消/超时（第一阶段未实现；第二阶段用 fake 钩子/桥单测覆盖，真实 GPU smoke 只走成功两连请求，见 §9.7）。第三阶段 operator 的 GPU 也只跑成功路径；GPU 上的 TTL expiry/refusal/startup refusal/cancel/timeout/flood 均未重跑，由 fake/Host 确定性测试（§10）与既有 bridge fake 测试覆盖，不能外推为真实 GPU 负路径证据。
 - **只支持范围**：仅 SSDLite320 MobileNetV3-Large COCO_V1；不选 FasterRCNN/ONNX/OpenCV DNN/其它模型；只接受 `rgba8` 紧致帧（alpha 丢弃），不接受 RGB/编码图/截图文件；默认 `max_frame_bytes` 24 MiB 意味着即使尺寸 ≤4096，超大帧（如 4096×4096 RGBA=64 MiB）需显式调大上限到 ≤67,108,864，且大帧未做真 GPU 性能测试。
 - **平台/依赖**：只在 Windows x86_64 实测；Linux/macOS 未测。场景重建的精确哈希只在 Pillow 12.2.0 固定；其它 Pillow 版本测试只验证确定性与尺寸。fake 是纯 stdlib，但真实 worker 依赖环境里的 Python 3.14.4 + torch/torchvision/Pillow/NVIDIA CUDA；没有新增硬依赖。
 - **fake 钩子覆盖**：第一阶段默认套件不单独调用 `--dump-env`/`--mode no-read`/`--oversize-bytes` 及第二阶段新增钩子；§9 的 Rust 桥测试已真实子进程覆盖 `--dump-env`（env canary target）、`--mode no-read`（stalled write timeout/cancel 与 Drop 有界）、`--oversize-bytes`（stdout 超长）、`--ready-delay-ms`、`--hold-result-ms`、`--stderr-bytes`、`--shutdown-marker`、`--ready-at-unix-ms`、`--result-busy-ms`、`--flood-lines`/`--flood-line-pad-bytes`/`--flood-delay-ms` 及新增 anomaly/bad-ready。fake 默认行为未变（Python 71 测重跑 OK）。
 - **离线不是 OS 隔离**：权重路径/哈希检查与阻断 loader 的测试证明实现未触网；未做防火墙/断网系统级证明；torch/torchvision 其它间接网络行为未审计。
-- **时钟**：expiry 用墙钟 epoch ms，系统时钟回跳会延长窗口；Host 的证据 deadline 才是最终权威（未来接入时）。
+- **时钟**：本地 TTL expiry 用墙钟 epoch ms，系统时钟回跳会延长窗口；第三阶段测试证明 Host 的证据 deadline 与 scene generation 才是 commit 权威（§10），两套时钟独立：Host ManualClock 控制 age/generation，wall-clock 控制 worker/bridge TTL。生产接线仍待未来。
 
 ## 8. 复现命令汇总与下一步
 
@@ -316,11 +317,19 @@ $env:HR_LOCAL_DETECTOR_RUN_GPU_TESTS = "1"
 $env:HR_LOCAL_DETECTOR_WEIGHTS = "<external-cache>/torch/hub/checkpoints/ssdlite320_mobilenet_v3_large_coco-a79551df.pth"
 $env:HR_LOCAL_DETECTOR_BRIDGE_EVIDENCE_OUT = "<external-scratch>/detector-rust-bridge-gpu.json"
 cargo test --offline --locked --manifest-path kernel/Cargo.toml --all-features --test local_detector_gpu -- --ignored --test-threads=1 --nocapture
+
+# 8) 第三阶段真实 Host/Trigger 测试内 operator 示例：确定性套件（真实 Python fake；无 GPU/权重/网络）
+cargo test --offline --locked --manifest-path kernel/Cargo.toml --all-features --test local_detector_operator -- --test-threads=1 --nocapture
+
+# 9) 第三阶段可选真 GPU operator happy path（默认 #[ignore]；先设上面 HR_LOCAL_DETECTOR_WEIGHTS 与 HR_LOCAL_DETECTOR_RUN_GPU_TESTS=1）
+$env:HR_LOCAL_DETECTOR_RUN_GPU_TESTS = "1"
+$env:HR_LOCAL_DETECTOR_WEIGHTS = "<external-cache>/torch/hub/checkpoints/ssdlite320_mobilenet_v3_large_coco-a79551df.pth"
+cargo test --offline --locked --manifest-path kernel/Cargo.toml --all-features --test local_detector_operator -- --ignored --test-threads=1 --nocapture
 ```
 
-本次实测：第一阶段默认 `Ran 71 tests in 8.043s, OK (skipped=6)`（第二阶段加 fake 钩子后重跑 `Ran 71 tests in 7.275s / 8.764s, OK (skipped=6)`，仍是同 71 测）；第一阶段 opt-in GPU `Ran 71 tests in 56.753s, OK`；自测 6/6、协议 6/6、8 拒绝探针全 typed。第二阶段修复后默认 `local_detector_bridge` **27 passed**（3.43s）；`local_detector_env` **1 passed**（0.13s）；`--lib local_detector` **7 passed**（0.00s，383 filtered out）；可选 `local_detector_gpu` **1 passed**（修复后 12.03s；历史 14.00s/6.87s，详见 §9.7）。以上均为单次本机观察，不是 SLA/吞吐/精度/共驻证明。
+本次实测：第一阶段默认 `Ran 71 tests in 8.043s, OK (skipped=6)`（第二阶段加 fake 钩子后重跑 `Ran 71 tests in 7.275s / 8.764s, OK (skipped=6)`，仍是同 71 测）；第一阶段 opt-in GPU `Ran 71 tests in 56.753s, OK`；自测 6/6、协议 6/6、8 拒绝探针全 typed。第二阶段修复后默认 `local_detector_bridge` **27 passed**（3.43s）；`local_detector_env` **1 passed**（0.13s）；`--lib local_detector` **7 passed**（0.00s，383 filtered out）；可选 `local_detector_gpu` **1 passed**（修复后 12.03s；历史 14.00s/6.87s，详见 §9.7）。第三阶段 `local_detector_operator` 默认 **11 passed; 0 failed; 1 ignored**（多次重跑 5.47–7.98s，最近提交后实测 5.68s；取消测试 revoke RUN→worker 退出耗时 3.80–26.71 ms，最近 3.80 ms）；可选 `--ignored` 真 GPU **1 passed; 0 failed; 11 filtered out**（多次运行 14.23s / 12.99s / 7.07s，最近 rustfmt 后 7.07s；对象/延迟 summary 见 §10.7）。以上均为本机实测记录（多次运行波动见上），不是 SLA/吞吐/精度/共驻证明。
 
-**下一步（第二阶段后）**：独立 Rust 薄桥已在本地分支完成（§9），但刻意未接 Host/Trigger/ProgramCtx、未写 `detector.result` 信号、未做权限/场景 generation/上层取消；下一步是在真实 Host operator 场景接入 `DetectorWorker`，在 commit 时独立重查 live permission、帧证据 age、scene generation 与消费者自身 generation/expiry，并把 `signal_payload()` 作为唯一候选信号形状。回滚：第二阶段是独立新增模块 + `lib.rs` 一行 + fake 默认关闭钩子 + 文档，可单独 revert 第二阶段 commit 而不影响第一阶段或其它 worktree。
+**下一步（第三阶段后）**：第三阶段只在 `kernel/tests/local_detector_operator.rs` 内用真实 Host + Trigger + in-process Program 示例验证了 `change_frame`→`DetectorWorker`→`ctx.signal` 调用链与 commit 时的 live permission、帧证据 age、scene generation、上层取消（revoke RUN→`ctx.cancellation`）和脱敏失败信号（§10）。**仍未做**：生产 operator 注册/默认启用/内置 Trigger 或 CLI 开关、生产 Host 接线、消费者自身 generation/expiry 护栏、真实 GPU 上的 expiry/refusal/cancel/timeout/flood 负路径、本地结果到点击/坐标映射、跨进程/跨 round 绑定。回滚：第三阶段只加一个测试 target 和本文档 §10，可单独 revert 该 commit 而不影响前两阶段或其它 worktree；前两阶段也保持可单独 revert。
 
 ## 9. 第二阶段：独立 Rust 薄桥（kernel/src/local_detector.rs）
 
@@ -471,7 +480,7 @@ impl DetectorError {
  "objects":[{"label":"cell phone","confidence":0.91,"bbox":[16.0,7.0,35.0,32.0]}]}
 ~~~
 
-- 顶层恰好 kind/operator/generation/expires_at_ms/width/height/objects；每个对象恰好 label/confidence/bbox（**不含 label_id**）。不包含 pixels/base64/weights/path/request_id/completed_at_ms/latency_ms/memory/worker 版本或任何内部 timing/diagnostics；测试断言精确键集以及序列化串不含 warm-1/warm-2（request_id）、label_id、latency、memory、completed_at_ms、base64、pixels、weights、仓库路径片段。signal_payload 只是候选形状，本阶段不发布信号、不接 Host operator、不判断权限或场景 generation。
+- 顶层恰好 kind/operator/generation/expires_at_ms/width/height/objects；每个对象恰好 label/confidence/bbox（**不含 label_id**）。不包含 pixels/base64/weights/path/request_id/completed_at_ms/latency_ms/memory/worker 版本或任何内部 timing/diagnostics；测试断言精确键集以及序列化串不含 warm-1/warm-2（request_id）、label_id、latency、memory、completed_at_ms、base64、pixels、weights、仓库路径片段。signal_payload 只是候选形状，第二阶段不发布信号、不接 Host operator、不判断权限或场景 generation。**第三阶段（§10）在测试 target 的 in-process Program 示例中由 Host 真实 commit 此 payload 到 Signal listener；仍无生产 operator 注册/默认启用，payload 形状未变。**
 
 ### 9.6 确定性测试、命令与实测计数
 
@@ -501,7 +510,7 @@ impl DetectorError {
 
 ### 9.8 安全边界、仍未做与已知限制
 
-- **仍未接 Host/Trigger/ProgramCtx**：本阶段没有 Host operator、Trigger 配置、ProgramCtx 调用点、权限/授权、场景 generation 绑定、帧证据 age 权威检查、上层 cancel 注册、detector.result/detector.failed 信号发布或消费方；没有修改 kernel/src/host/mod.rs、triggers.rs 或生产默认。generation 与 expires_at_ms 只是回显 token 与本地半开过期门，**不是授权/新鲜度权威**；未来 Host/ProgramCtx 必须独立检查帧证据 age、scene generation、live permission、取消与消费者自身 generation/expiry。
+- **第二阶段结束时仍未接 Host/Trigger/ProgramCtx（第三阶段更新见 §10）**：本阶段没有 Host operator、Trigger 配置、ProgramCtx 调用点、权限/授权、场景 generation 绑定、帧证据 age 权威检查、上层 cancel 注册、detector.result/detector.failed 信号发布或消费方；没有修改 kernel/src/host/mod.rs、triggers.rs 或生产默认。generation 与 expires_at_ms 只是回显 token 与本地半开过期门，**不是授权/新鲜度权威**；未来 Host/ProgramCtx 必须独立检查帧证据 age、scene generation、live permission、取消与消费者自身 generation/expiry。**第三阶段更新（§10）**：只在新增的 `kernel/tests/local_detector_operator.rs` 中把 `DetectorWorker` 接入真实 Host/ProgramCtx/Trigger 作为测试示例，由 Host commit 时独立检查并拒绝过期/scene stale/撤销 SIGNAL 的出站 signal；仍没有生产 operator 注册、默认启用或 `kernel/src` 生产修改。generation 与 expires_at_ms 仍是回显 token 与本地半开过期门，不是授权/新鲜度权威。
 - **Python child 不是沙箱**：与调用用户同权限，可读该用户可读文件、site-packages 与显式 weights；worker_script/python/weights/extra_args 是可信配置，只运行审阅过的 worker。env 白名单、stdin/stdout 有界行、kill/reap 只缩小意外继承与资源滥用面；不做 OS 权限隔离、文件/网络隔离或防火墙。--weights 的 pinned SHA 校验由 worker 完成，桥只在 ready 核对 model_sha256/weights_bytes；桥自身从不打开权重文件（fake 测试的 dummy 路径不被读取）。
 - **无自动重试/重启/池**：任何 Err（包括 Refused、Timeout、Cancelled、InvalidWorkerResponse、WorkerExited）都 poison 同一个 handle；调用者需要显式创建新 worker。is_resource_refusal() 只把 CUDA/VRAM 策略/资源 code 分类，供上层自行决定是否走显式配置的回退；桥绝不静默 CPU 重试。没有空闲 TTL/常驻池/预热复用/并发/批处理；同一 DetectorWorker 串行，不能并发 detect（&mut self）。worker 本身无内部请求超时/取消令牌；超时/取消由父进程 kill 直接 child 完成，会丢失该次在途结果，不保证 GPU 侧清理时机。
 - **取消/超时回收（B2 修复后）**：abort 先 drop writer 与 rx（释放阻塞在 sync_channel::send 的 reader），再 kill/reap 直接 child；Drop 在 join 前也 drop rx。洪泛背压期间 reader 不会卡死 Drop；子进程被 stdout 洪泛阻塞时，timeout/cancel 仍按 request_write/deadline 结算（测试 27）。abort 仍只 kill/reap 直接 child，不枚举/杀进程树或孙进程；worker 当前不派生子进程，但若替换为会派生子进程的 worker，孙进程可存活/持有管道，Drop 的线程 join 可能被拖住。测试只从调用耗时、lifecycle、marker、working set 和后续 WorkerExited 观察回收，未用 OS 进程表断言特定 PID 已消失（实现调用 Child::kill + Child::wait）。
@@ -509,3 +518,115 @@ impl DetectorError {
 - **平台/构建**：只在 Windows x86_64 实测（Rust 1.96.0 / cargo 1.96.0，debug）；Linux/macOS 未测，POSIX env 名与标准 API 理应可用但未验证（包括 B2 的 sync_channel/Receiver-drop 语义在 Unix 上未实测）。异步/多线程调用未测（类型系统禁止同一 worker 并发 &mut）；只验证单个 bridge worker。
 - **真实 GPU 范围**：§9.7 为 debug 单机多次单 run（含修复后 12.03 s 重跑）；未测长稳、显存漂移、热节流、多 worker、并发、其他 GPU、OCR/ASR 共驻、真实 GPU 上 cancel/timeout/crash/refusal；延迟/启动数字不是保证。默认 startup_ms=60_000 覆盖历史 5.65–12.67 s 观察，但冷启动曾见 ~47 s（第一阶段开发观察）；超时/过短可显式调大。
 - **时钟**：expiry 仍用墙钟 epoch ms；系统时钟回跳会延长窗口。过期只是本地新鲜度门，最终权威仍应是未来 Host 的证据 deadline/scene generation。
+
+## 10. 第三阶段：真实 Host + Trigger 的 in-process operator 示例（仅测试 target）
+
+**Status: test-only example on local branch. 仅新增 [local_detector_operator.rs](../kernel/tests/local_detector_operator.rs) 与本文档本节；未改 `kernel/src/local_detector.rs`、`kernel/src/host/**`、`kernel/src/triggers.rs`、OCR 或生产默认，也未注册任何生产 operator、未默认启用。** 这是可运行集成测试与调用示例：示例 Program 体写在测试文件内，走仓库公开 Host API（`Host`/`HostDeps`/`ProgramRegistry`/`ProgramCtx`/`TriggerConfig`/`RecordingDevice`/`ManualClock`/`ScriptedTransport`），不新增生产入口。
+
+### 10.1 调用链、调用者与权限
+
+~~~text
+RecordingDevice 脚本帧(64x48 RGBA8) + ManualClock
+  → Host::step → change_watch (FrameChange Trigger, raw feed, max_age, Standard noise)
+  → Host 派发 in-process Program (Body::Thread; ProgramSpec id=0x0d01 entry "detect"; Rights::ALL)
+  → ctx.change_frame()   [Host gate: RUN|VIEW|CAPTURE; raw/Device feed; scene epoch/generation; max_age]
+  → Arc<StoredFrame>{width,height,pixels RGBA8,sequence,captured_us,encoded=false,scene}
+  → DetectorWorker::spawn(fake_config, Some(&cancel_probe))    // real Python fake child
+  → request_id="detector-<frame.sequence>"; generation=frame.sequence;
+    expires_at_ms=wall_clock_ms().saturating_add(ttl); frame=DetectorFrame{width,height,rgba:&frame.pixels}
+  → worker.detect(&request, Some(&cancel_probe))               // stage-2 bridge validation + half-open TTL
+  ├─ Ok(Detected{..}) → outcome.signal_payload() → ctx.signal("detector.result", payload)
+  │     → Host commit gate (frame evidence deadline / scene generation / live SIGNAL)
+  │     → Trigger{SourceKind::Signal{name:"detector.result"}} → listener Program 0x0d02 "listen"
+  ├─ Ok(Expired{reason,generation,expires_at_ms,..}) → ctx.signal("detector.failed", {code:"expired",message:reason,...})
+  └─ Err(error) → ctx.signal("detector.failed", {code:error.code(),message:error.message() 截断240无控制字符,...})
+        → Trigger{SourceKind::Signal{name:"detector.failed"}} → failed listener Program 0x0d03 "listen"
+取消：revoke RUN → ctx.cancellation().cancelled() → detect 的 cancel_probe → bridge kill/reap → Err(Cancelled) → 无 signal
+~~~
+
+- **调用者/身份**：唯一调用者是注册在 `FrameChange` Trigger 上的 in-process Program（`SourceKind::FrameChange`，普通 `Ring::Reactor`，`Rights::ALL`；无特权）。下游 listener 由 `SourceKind::Signal{name:...}` Trigger 启动，listener 的 `ctx.sender()` 等于 detector 源 Trigger 的 Handle（不是 Program id），`ctx.args()` 是 signal payload；happy path 测试断言 `received[0].0 == Some(source)`。
+- **权限**（测试用真实 Host/kernel 路径，不绕过）：
+  - `ProgramCtx::change_frame()` 走 Host `program_change_frame`（`kernel/src/host/change_watch.rs`），要求 live `RUN|VIEW|CAPTURE`、`feed.scale == Scale::Device`、`formats` 含 `"raw"`、帧 scene == `scene.epoch`、geometry/尺寸匹配、字节数不超限，并以 source config version/match stopped/expired 等检查；成功读取才绑定 round evidence。happy path 断言实际读到 64×48、`pixels_len==64*48*4`、`encoded==false`、`sequence==frame.change frame_seq`。
+  - `ctx.signal(name, payload)` 走 Host runner 的 `ProgramRequest::Signal` 与 `kernel.program_signal`：要求 `accepting` turn、live `RUN|SIGNAL`、`can_execute`、signal payload 大小限制；若该 round 已读帧，先过证据 gate（见 §10.2）。成功返回 `Ok(delivered)`，delivered 是启动的子轮数。
+  - **中途撤销 SIGNAL**：marker 证明 worker 在 detect 睡眠时，`kernel_mut().revoke(None, source, Rights::SIGNAL, |_,_,_| true)` 只移除 SIGNAL；测试断言 `SIGNAL==false`，`RUN/VIEW/CAPTURE==true`（读帧 gate 仍满足）。worker 正常返回 `Detected`，`ctx.signal("detector.result", payload)` 返回 `Ok(0)`（不是 Err）；listener 未启动、`kernel.state(listener).fires()==0`、failed listener 0；`refused_events`（`EventKind::Other("intent.refused")`）为空——该权限路径由 kernel `program_signal` 直接返回 0 个子轮，不产生 stale evidence 审计事件。
+  - **取消**：marker/ready 后 `kernel_mut().revoke(None, source, Rights::RUN, |_,_,_| true)` 触发 round cancellation token；示例 Program 把 `ctx.cancellation()` 的 `cancel_probe` 同时传给 `spawn` 与 `detect`。测试断言 stage 进入 detect（cancel_phase=="detect"）、`DetectorError::Cancelled`、无任何 signal、listener0、`ProgramCancelled` + `RoundAborted` 事件、marker PID 消失、撤销到退出 < 2 s（实测 3.80–26.71 ms，最近 3.80 ms，对比 fake 的 5 s sleep）。
+- **无额外设备动作**：测试断言 happy path/GPU `world.device.acts()` 为空；example 只做 observation 与 signal，不点击/不写设备。
+
+### 10.2 过期、场景 generation 与拒绝证据
+
+- **Host 证据权威（独立于本地 TTL）**：`change_frame` 成功后 Host 绑定 round evidence `captured_us`/deadline（`captured_us + min(latest.max_age_ms, validity.max_age_ms)*1000`）与 issuance generation。`ctx.signal` 进 Host 时先检查 `program_evidence_live`（deadline 半开：`now >= deadline` 即 stale；scene generation 必须等于 evidence generation，且 change sample 未移动）。拒绝时 `ctx.signal` 返回 `Ok(0)`，Host 发 `EventKind::Other("intent.refused")`，`trigger == Some(source)`，`data` 恰为 3 键 `{"seq":<call>,"op":"signal","reason":"stale_frame_evidence"}`（不含 name/payload）；不查找 subscriber、不启动子轮。
+- **Host 帧证据过期测试**：fake `--delay-ms 300 --start-marker`，trigger `LatestWindow.max_age_ms=300`；marker 后 `world.clock.advance(350*1000 us)` 并 `host.step`。worker 最终返回合法 `Detected`（trace.detected==1），但 `trace.signals==[("detector.result",0)]`，result/failed listener 均为空，`refused_events.len()==1` 且 data 3 键/`op=="signal"`/`reason=="stale_frame_evidence"`；无重试。
+- **Scene generation stale**：worker in-flight（marker + `--delay-ms 300`）时 `RecordingDevice.push(DeviceMessage::Event(adapter::Event{kind:Scene, epoch:Some(old_epoch+1), revision:Some(2), data:{...scene...}}))`；Host 步进后 `scene.generation > old_generation` 且 `epoch==old_epoch+1`。worker 的旧 generation `Detected` 仍被算出（trace.detected==1 / payload 有旧 generation），但 `ctx.signal` delivered 0、listener0、refused 恰 1 条 stale（op signal、data 3 键）。**generation 只用真实 Host scene/scene_generation 与 `frame.sequence` 关系判断，不靠测试内比较字符串。**
+- **本地 TTL 到期（worker 已算 ok 但交付晚）**：示例 Program 在读完帧后取 `wall_clock_ms()+ttl_ms`（测试 ttl=2000ms，Host max_age=10000ms 保持新鲜），fake `--hold-result-ms 2600` 在算出合法 ok 后睡 2.6 s 且不复查 expiry；bridge 在交付时观测 `now >= expires_at_ms`，按半开 TTL 丢弃 objects 并返回 `Ok(DetectorOutcome::Expired{reason:"expired_on_delivery", generation, expires_at_ms, observed_at_ms>=expires})`。Program 不发 detector.result，改发 `detector.failed{code:"expired",message:"expired_on_delivery",generation,expires_at_ms,...}`；failed listener 1 次、result listener0、transport0、`worker_spawns==1`/`detect_calls==1`/`change_watch.emits==1`（无重试）。
+- **worker 自报过期**：fake `--expire-after-inference` 快速返回 `expired_after_inference`，bridge 归一化为 Expired（无 objects）→ 同一检测器错误路径，`code:"expired"`，`message:"expired_after_inference"`，generation/expires 回显；不 poison 的语义在 bridge 测试覆盖，operator 测试只断言没有 result 信号且 failed 一次。
+- **两套时钟**：Host `ManualClock` 决定 frame evidence age/scene generation（测试推进 350 ms 令 Host stale）；`wall_clock_ms()` 决定 local TTL（测试 hold 2.6 s 令本地 Expired）。二者独立；测试没有把 Host stale 伪装成本地 failed。
+
+### 10.3 detector.failed 形状、错误映射与显式云 fallback
+
+- 失败/过期/拒绝只发这个精确 8 键 JSON（测试断言键集与类型，任何额外字段都会失败）：
+
+~~~json
+{"kind":"detector.failed","operator":"local_detector.ssdlite320","code":"cuda_oom",
+ "message":"local detector worker refused the request (cuda_oom): deterministic fake local detector refusal",
+ "generation":5,"expires_at_ms":1798631271077,"cpu_fallback":false,"fallback":"explicit_cloud_only"}
+~~~
+
+- `message` 取 `DetectorError::message()`（或 Expired 的 `reason`），过滤所有控制字符后最多 240 字符（helper 单测用 400+ 个 x 和多行文本证明截断到 240 且无 `\n\r\t`）；仅诊断文本，不含 raw 像素/base64/权重/path/request_id/objects。`generation`/`expires_at_ms` 是本次请求的 frame.sequence 与 TTL 到期时刻；`cpu_fallback:false` 与 `fallback:"explicit_cloud_only"` 是策略声明——不自动转 CPU、不隐式发云请求。
+- 映射（确定性测试断言）：
+  - 启动拒绝 `--startup-refuse-code cuda_unavailable`：`DetectorWorker::spawn` 返回 `Err(DetectorError::StartupRefused{code:"cuda_unavailable",..})`，`worker_ready==None`、`worker_spawns==1`、`detect_calls==0`、`errors==1`；`is_resource_refusal()==true`；failed 信号 1 次，`code:"cuda_unavailable"`，message 含 `refused to start`/`deterministic fake startup refusal`。
+  - 运行拒绝 `--mode refuse --refuse-code cuda_oom`：`DetectorError::Refused{code:"cuda_oom",..}`、`is_resource_refusal()==true`、detected/expired 为空、spawns==1/detect_calls==1；failed 信号 1 次，`code:"cuda_oom"`，message 与 `error.message()` 的 240/无控制字符规整结果一致。
+  - `Expired`：code `"expired"`，message 为 reason；见 §10.2。
+  - `Cancelled`：不发任何 signal（trace 只记录 cancelled/cancel_phase/errors=[Cancelled]），listener 0；不会伪造 failed 或 result。
+- **无隐式云调用**：全部默认测试均 `world.transport.requests().is_empty()`（包括成功/过期/拒绝/启动拒绝/取消），`ScriptedTransport` 只是挂载在 `HostDeps.model` 上但无 LLM Trigger 被触发（或没有 fallback）。**显式 fallback 测试**额外注册一个 `SourceKind::Signal{name:"detector.failed"}`、`TargetKind::Llm` 的 Trigger（目标只订阅 detector.failed），配 `ScriptedTransport::repeating(TextDelta+Completed)`：refusal 下 `detector.failed` delivered==1（仅该 fallback 订阅）、transport.requests().len()==1，请求文本含 `cuda_oom`、`Local detector failed`、`cpu_fallback`、`explicit_cloud_only`、`deterministic fake local detector refusal`，不含 `input_image`/`image_url`/`base64`/`iVBOR`/`rgba8`/`data:image`；fallback trigger fires==1、change emits==1（无重试）。没有 fallback 的 refusal 测试已证 0 次请求。该测试证明“显式配置才有外部调用、且只发结构化失败”，不是生产云回退实现或真实网络调用。
+
+### 10.4 测试替身、数据与隔离
+
+- **真实 Python fake**：`DetectorConfig::new(tools/local_detector/fake_detector_worker.py, tools/local_detector/model-manifest.json)` — fake 只接受并忽略 `--weights`，从不读权重、不 import torch、不触网/GPU；`python_program()` 遵循 `HR_LOCAL_DETECTOR_PYTHON` 否则 `python`；`with_vram_budget_mib(512)`、`with_timeouts_ms(15_000, 20_000)`，其余默认（min_confidence 0.30、max_objects 32）。各测试通过 `extra_args` 传不同测试钩子。无进程级 env 改写。
+- **Host 数据**：`RecordingDevice` 脚本化 4 张 baseline + 80 张 changed 的 64×48 RGBA8 原始帧（`Frame{format:"raw", bytes}`；`started_us=0` 使 Host 把 `captured_us` 取为当次 ManualClock `now`）；场景 viewport 64×48、`dpr=1.0`；`ManualClock::new(10_000_000)`；`change.sample_ms=50/timeout_ms=250/max_frame_bytes=8 MiB`；`HostDeps.model=Some(Arc::new(ScriptedTransport))`，若无显式 fallback 则无任何请求。
+- **fake 钩子使用明细**：默认 ok（happy）；`--delay-ms 300 --start-marker <temp>`（Host 过期、scene stale、SIGNAL revoke）；`--hold-result-ms 2600 --start-marker <temp>` + 本地 ttl 2000ms（delivery TTL 过期）；`--expire-after-inference`（worker 自报过期）；`--mode refuse --refuse-code cuda_oom`（运行拒绝；fallback 测试同）；`--startup-refuse-code cuda_unavailable`（启动拒绝）；`--delay-ms 5000 --start-marker <temp>`（取消）。
+- marker/lifecycle 只在 OS 临时目录（唯一 pid+nanos 文件），测试结束删除；不写仓库，不读用户截图，不提交图/权重/原始帧。fake 的固定 objects 只是确定性 fixture，不是模型输出，不据此声明精度。
+- `Detected` happy path 的固定期望（64×48、default 阈值）为 5 个 fake 对象：`cell phone` 0.91 bbox [16,7,35,32]、`laptop` 0.74 [3,4,28,24]、`person` 0.61 [32,2,60,45]、`cup` 0.42 [38,26,54,38]、`book` 0.33 [6,28,22,40]（`toothbrush` 0.17 被阈值过滤）。测试断言标签、confidence 非递增、bbox、`signal_payload()` 精确键集；这些是 fake fixture，**不是真实 SSDLite 精度或 UI 结论**。
+
+### 10.5 确定性测试清单（11 个默认 passed）
+
+1. `detector_failed_payload_bounds_and_strips_diagnostic_text`：helper 边界——长多行诊断控制字符去除、240 字符截断、精确 8 键安全形状（非 Host 集成，但覆盖失败 shape 契约）。
+2. `local_detector_change_triggers_in_process_program_and_result_reaches_signal_listener`：happy path；`FrameChange`→Program→`detector.result`→listener；断言 sender==source、payload==`Detected.signal_payload()`、generation==change `frame_seq`、`completed_at_ms < expires_at_ms`、64×48 RGBA8、ready 行（protocol 1 / engine / device cuda:0 / network local_weights_only_downloads_disabled / cpu_fallback false / budget 512）、objects 5 个 fake 标签与 bbox、无 `pixels/base64/path/request_id/label_id/timing` 等键或值、result listener fires==1、failed listener 0、device acts 空、transport requests 0。
+3. `slow_detector_result_is_refused_when_change_evidence_expires`：Host 帧证据过期的 stale 拒绝（§10.2）。
+4. `detector_result_from_a_superseded_scene_generation_is_refused`：worker in-flight 时 device Scene epoch+1 导致旧 generation 结果被 Host stale 拒绝（§10.2）。
+5. `revoking_signal_mid_flight_blocks_the_detector_result_at_commit`：in-flight 撤销 SIGNAL，仅 SIGNAL 移除，RUN/VIEW/CAPTURE 仍在；detect 完成但 delivered0/listener0，无 stale audit 事件（§10.1）。
+6. `local_detector_ttl_expiry_discards_objects_and_emits_only_a_safe_failed_signal`：本地 TTL delivery expiry（`--hold-result-ms 2600`），objects 丢弃、不发 result、只发安全 detector.failed（code expired / message expired_on_delivery），result listener0、failed listener1、transport0、spawn1/detect1/emits1。
+7. `local_detector_worker_reported_expiry_emits_failed_without_result`：fake `--expire-after-inference` → Expired expired_after_inference → 安全 failed，无 result、无 cloud。
+8. `local_detector_refusal_emits_only_a_safe_failed_signal_without_cloud_or_retry`：`--mode refuse --refuse-code cuda_oom` → Refused(cuda_oom) → 安全 failed，detected/expired 空、spawn1/detect1、emits1、transport0；message 与 error.message() 规整一致。
+9. `local_detector_startup_refusal_emits_only_a_safe_failed_signal`：`--startup-refuse-code cuda_unavailable` → StartupRefused(cuda_unavailable)，detect_calls==0、worker_ready None、安全 failed、transport0。
+10. `detector_failed_only_wakes_an_explicitly_configured_cloud_fallback`：无 fallback 的 refusal 测试外，显式配置的 LLM fallback 仅因 detector.failed 触发 1 次 ScriptedTransport 请求，prompt 只含脱敏失败字段；result listener 不启动（§10.3）。
+11. `revoking_run_mid_flight_cancels_ctx_and_kills_the_detector_worker_without_a_signal`：marker 证明 ready/在 detect 内，revoke RUN → cancellation → `DetectorError::Cancelled`、无任何 signal、listener0、ProgramCancelled+RoundAborted、marker PID 消失、撤销→退出 <2s（实测 3.80–26.71 ms，最近 3.80 ms，对比 5s fake sleep）、transport0。
+
+### 10.6 实测命令、计数与失败路径证据（本机单次/重跑）
+
+- 命令（worktree 根目录，Windows 11，Rust 1.96.0 debug，Python 3.14.4）：
+  `cargo test --offline --locked --manifest-path kernel/Cargo.toml --all-features --test local_detector_operator -- --test-threads=1 --nocapture`
+  实测：**11 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 5.47s–7.98s**（多次重跑；最近提交后一次 5.68s；首轮 10 passed 时 5.69s；新增 helper 单测后 11 passed 的观察为 5.47 / 5.64 / 5.64 / 5.60 / 7.98 / 5.68s，调度波动不是 SLA）。本 target 编译与 clippy 均无本文件 warning（lib/bin 既有 warning 与本 target 无关）。
+- `#[ignore]` 测试在默认 cargo test 中报告 ignored（1 个），不访问 GPU/权重。取消测试多次实测 `revoke RUN` 到 stage==3 为 26.7072 / 24.2928 / 8.5786 / 22.3105 / 3.7977 ms；每次 `pid_alive_after=Some(false)`（OS tasklist 检查）；`change_watch_stats.emits==1` 表明无自动重试。
+- 失败路径断言摘要（来自实际运行通过的测试，不是推测）：
+  - Host 帧证据过期 / scene stale：`trace.signals == [("detector.result", 0)]`、listener 空、`intent.refused` 恰 1 条且 data 3 键（op=signal、reason=stale_frame_evidence）；`trace.detected.len()==1`（worker 确实算了旧结果/有效结果，Host 拒绝 commit）。
+  - SIGNAL revoke：`SIGNAL=false`，`RUN/VIEW/CAPTURE=true`，`trace.signals == [("detector.result", 0)]`、listener/failed 空、refused_events 空；detect 正常返回 `Detected`（不是 worker 失败）。
+  - 本地 TTL：`trace.detected` 空、`trace.expired.len()==1`（reason=expired_on_delivery、observed>=expires）、`trace.signals == [("detector.failed", 1)]`、failed listener 收到 code=expired/message=expired_on_delivery 且安全 8 键、result listener0、transport 0。
+  - Refusal/startup refusal：`trace.errors.len()==1`、相应 typed code、result listener0、failed listener1、安全 8 键、transport0、失败一次后无重试（spawns/detect_calls/emits 断言）。
+- 这些断言只证明当前 fake/Host 合约路径；不代表真实模型精度、吞吐或生产 SLA。
+
+### 10.7 可选真实 GPU operator happy path（`#[ignore]`，实际多次单例试跑）
+
+- 需 `HR_LOCAL_DETECTOR_RUN_GPU_TESTS=1` 且 `HR_LOCAL_DETECTOR_WEIGHTS` 指向外部 cache 的 pinned checkpoint（本机 `<external-cache>/torch/hub/checkpoints/ssdlite320_mobilenet_v3_large_coco-a79551df.pth`，14,069,355 B，仅以环境变量传入；未复制/提交路径或权重到仓库）。无 env 时显式失败。
+- 命令：`cargo test --offline --locked --manifest-path kernel/Cargo.toml --all-features --test local_detector_operator -- --ignored --test-threads=1 --nocapture`；实测：首次运行（当时默认套件 10 测）**1 passed; 0 failed; 10 filtered out; finished in 14.23s**；加入 helper 单测后重跑 **1 passed; 0 failed; 11 filtered out; finished in 12.99s**；rustfmt 后最终重跑 **1 passed; 0 failed; 11 filtered out; finished in 7.07s**（debug，RTX 4060 Laptop 8GB，Windows 11，Python 3.14.4；时间包含真实 Python/torch/SSDLite 启动与 warmup，波动大，单次观察不是 SLA）。
+- 测试：Pillow 的 `tools/local_detector/make_fixture.py` 仅在系统临时目录渲染程序化 640×480 卡通图，读取 `synthetic_detector_scene.rgba8` 到内存后立刻删目录；未截屏、未提交图/权重。Host `RecordingDevice` 脚本 baseline（4）+ fixture（120）原始帧，场景 viewport 640×480；真实 `tools/local_detector/detector_worker.py` 由 `DetectorWorker::spawn` 启 `--vram-budget-mib 512`、`timeouts 180s/60s`、示例 TTL 120s，走完整 `FrameChange`→Host Program→`ctx.change_frame`→RealWorker.detect→`ctx.signal("detector.result")`→Signal listener。
+- 实测 summary：首次运行 `generation=5`（change frame_seq）、`objects=2`、labels `["clock","cell phone"]`、`latency_ms=59.564`、memory peak allocated 32.09 MiB、`stage_elapsed_ms=13828.5`；rustfmt 后最终重跑同为 `generation=5`/`objects=2`/labels `["clock","cell phone"]`，`latency_ms=52.729`、memory peak allocated 32.09 MiB、`stage_elapsed_ms=6759.7`。断言 ready engine/device cuda:0/model_sha256/classes 80/cpu_fallback false/budget 512、`completed_at_ms < expires_at_ms`、bbox 在 640×480 内/confidence 非递增/包含 cell phone、payload 精确脱敏键集与 listener 1 次、sender==source、failed listener 空、transport0、device acts 空。卡通图把篮球/手机类物体判成 `clock`/`cell phone` 只是管线 smoke，**不声称 UI 精度、真实截图召回、吞吐或延迟保证**。
+- **真实 GPU 负路径未跑**：GPU 上的 TTL expiry、worker expired、refusal/startup refusal、SIGNAL/RUN revoke、上层取消、timeout、flood、异常响应/poison、VRAM 拒绝均未在真实 GPU 重跑；它们只由默认 fake/Host operator 测试（§10.5）与既有 `local_detector_bridge` fake 测试覆盖。GPU 只证明 1 次成功路径的 Host→operator→listener；未证明长稳、显存不漂移、热节流、多 worker/并发/其它 GPU/OCR-ASR 共驻。
+
+### 10.8 仍未做、限制与 OCR 测试模式的关系
+
+- **仍未做生产化**：没有生产 operator 注册（`ProgramRegistry` 只在测试内构造）、没有默认启用的 Trigger/配置/CLI/开关、没有 `kernel/src` 生产变更、没有生产 `detector.result`/`detector.failed` 消费者、没有默认云回退或真实云调用；只在 `kernel/tests/local_detector_operator.rs` 中保留可运行示例与证据。真实 GPU 仅成功 1 例；负路径、稳定性和吞吐未验证。
+- **消费者侧护栏未做**：测试 listener 只记录 `ctx.sender()`/`ctx.args()`，不校验 payload.generation 是否等于当前 scene generation、不校验 expires_at_ms 是否仍然有效，也不据此驱动设备动作；生产消费者必须自行做 generation/expiry/场景判断。Host commit gate 是本测试的权威证据，不是消费者长期使用保证。
+- **本地 TTL 与 Host 时钟**：本地 TTL 是墙钟半开门，系统时钟回跳会延长窗口；Host `ManualClock` ages/generation 独立。测试没有模拟时钟回跳或跨 round 场景复用。
+- **不夸大精度/性能**：fake 的 5 个对象是固定 fixture；真 GPU 只 1 个程序化卡通场景，labels clock/cell phone，不是真实 UI 精度、召回率、延迟或吞吐证明；未做真实用户截图/私有数据读取，未提交任何图/权重。
+- **与 OCR 测试模式**：本测试采用与 `local-vision` worktree 的 `kernel/tests/local_ocr_operator.rs` 相同的公开 Host 测试模式（in-process `Body::Thread` Program、`ctx.change_frame()`、`ctx.cancellation()`、RecordingDevice 脚本帧、ManualClock、ScriptedTransport、listener Signal Trigger、revoke/expiry 检查），但 **detector 业务名/协议/types/signal 名/对象形状/失败 payload/断言数据均为独立 detector 实现**，未复制 OCR 文案与声明，未修改 OCR 工作树或源码；OCR 的 v1 测试仍是独立参考，本 test target 不依赖 OCR 文件。
+- **可回滚性**：第三阶段只新增一个测试 target、依赖现有公开 API 和 fake 默认关闭钩子、更新本文档；可单独 revert 本 commit，不影响第一/第二阶段或其它 worktree。
