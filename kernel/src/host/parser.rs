@@ -250,74 +250,11 @@ const MAX_PAYLOAD: usize = 2048;
 const MAX_PROGRAM: usize = 2048;
 const MAX_WAIT_MS: u64 = 3000;
 
-/// Accepted operation keys and the canonical operation each one names.
-const OP_KEYS: &[(&str, &str)] = &[
-    ("click", "click"),
-    ("dblclick", "dblclick"),
-    ("fill", "fill"),
-    ("press", "press"),
-    ("key_down", "key_down"),
-    ("key_up", "key_up"),
-    ("move", "move"),
-    ("drag", "drag"),
-    ("scroll", "scroll"),
-    ("hover", "hover"),
-    ("hold_key", "hold_key"),
-    ("hold_button", "hold_button"),
-    ("focus", "focus"),
-    ("virtual_click", "virtual_click"),
-    ("speak", "speak"),
-    ("display", "display"),
-    ("announce", "announce"),
-    ("capture", "capture"),
-    ("any", "any"),
-    ("track", "track"),
-    ("tg", "tg"),
-    ("macro", "macro"),
-    ("define", "define"),
-    ("signal", "signal"),
-    ("call", "call"),
-    ("reply", "reply"),
-    ("edit", "edit"),
-    ("sql", "sql"),
-    ("program", "program"),
-    ("text", "text"),
-    ("wait", "wait"),
-    ("end", "end"),
-    ("renew", "renew"),
-    // Browser aliases.
-    ("look", "capture"),
-    ("done", "end"),
-    ("memory", "text"),
-    ("run", "macro"),
-    ("emit", "signal"),
-];
-
-/// Operations a macro step may use: device effects, a signal, a program, a barrier.
-const STEP_OPS: &[&str] = &[
-    "click",
-    "dblclick",
-    "fill",
-    "press",
-    "key_down",
-    "key_up",
-    "move",
-    "drag",
-    "scroll",
-    "hover",
-    "hold_key",
-    "hold_button",
-    "focus",
-    "virtual_click",
-    "speak",
-    "display",
-    "announce",
-    "capture",
-    "any",
-    "track",
-    "signal",
-    "program",
-    "wait",
+/// Non-effect command words accepted in command position. Effect names come
+/// from `intent::Op::ALL` so the parser cannot drift from the intent enum.
+const COMMAND_OPS: &[&str] = &[
+    "tg", "macro", "define", "signal", "call", "reply", "edit", "sql",
+    "program", "text", "wait", "end", "renew",
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -509,10 +446,27 @@ impl Command {
 }
 
 fn canonical_op(key: &str) -> Option<&'static str> {
-    OP_KEYS
-        .iter()
-        .find(|(k, _)| *k == key)
-        .map(|(_, canonical)| *canonical)
+    if let Some(op) = op_kind(key) {
+        return Some(op.name());
+    }
+    if let Some(command) = COMMAND_OPS.iter().copied().find(|command| *command == key) {
+        return Some(command);
+    }
+    match key {
+        // Browser aliases; they canonicalize to the same operation names.
+        "look" => Some("capture"),
+        "done" => Some("end"),
+        "memory" => Some("text"),
+        "run" => Some("macro"),
+        "emit" => Some("signal"),
+        _ => None,
+    }
+}
+
+/// Operations a macro step may use: any effect in `Op` plus the barrier,
+/// signal and program commands.
+fn step_op(name: &str) -> bool {
+    op_kind(name).is_some() || matches!(name, "signal" | "program" | "wait")
 }
 
 /// Whether a legacy `define` step has a shape the command parser cannot
@@ -539,7 +493,7 @@ fn legacy_step_needs_host_refusal(value: &Value) -> bool {
             // parse_command handles that shape and its own errors stay as-is.
             "text" if object.contains_key("fill") => {}
             other => match canonical_op(other) {
-                Some(op) if STEP_OPS.contains(&op) => operations += 1,
+                Some(op) if step_op(op) => operations += 1,
                 _ => extra += 1,
             },
         }
@@ -1542,7 +1496,7 @@ fn parse_command(value: &Value, mode: Mode) -> Result<Command, ParseError> {
     } else {
         (canonical_op(key).ok_or(ParseError::Malformed)?, (*raw).clone())
     };
-    if mode == Mode::Step && !STEP_OPS.contains(&op) {
+    if mode == Mode::Step && !step_op(op) {
         return Err(ParseError::Unsupported("operation is not allowed in a macro step"));
     }
     if op == "reply" {
@@ -2352,5 +2306,36 @@ mod tests {
         assert!(step.is_ok());
         assert_eq!(step.intents().len(), 2);
         assert_eq!(parser.delta(2, b"c").error(), Some(&ParseError::Symbol));
+    }
+
+    #[test]
+    fn op_vocabulary_is_single_sourced_from_intent_ops() {
+        for op in Op::ALL {
+            let name = op.name();
+            assert_eq!(op_kind(name), Some(*op), "Op name must resolve: {name}");
+            assert_eq!(canonical_op(name), Some(name), "canonical_op must use Op::name: {name}");
+            assert!(step_op(name), "every Op is a macro step operation: {name}");
+        }
+        for command in COMMAND_OPS {
+            assert_eq!(canonical_op(command), Some(*command), "command word preserved: {command}");
+        }
+        for (alias, canonical) in [
+            ("look", "capture"),
+            ("done", "end"),
+            ("memory", "text"),
+            ("run", "macro"),
+            ("emit", "signal"),
+        ] {
+            assert_eq!(canonical_op(alias), Some(canonical), "browser alias preserved: {alias}");
+        }
+        for step in ["signal", "program", "wait"] {
+            assert!(step_op(step), "command allowed in macros: {step}");
+        }
+        for command_only in ["tg", "macro", "define", "call", "reply", "edit", "sql", "text", "end", "renew"] {
+            assert_eq!(canonical_op(command_only), Some(command_only));
+            assert!(!step_op(command_only), "command is not a macro step operation: {command_only}");
+        }
+        assert_eq!(canonical_op("TCG"), None);
+        assert_eq!(canonical_op("not-an-op"), None);
     }
 }
