@@ -22,6 +22,11 @@ git diff --check
 
 ## Output handling, resource bounds and exit codes
 
+On Unix, `--jsonl` and `--summary` preserve native filename bytes, including
+non-UTF-8 names. Two distinct names can look identical in a diagnostic.
+Invalid text in an option name or numeric count gives exit code 2 before
+any output is opened.
+
 Before any sample runs, both output paths are made absolute and lexically normalized (`.`, `..` collapsed), and compared case-insensitively on Windows; `--jsonl` and `--summary` resolving to the same target is rejected with exit code 2 and no output is touched. Each output's parent directory must already exist and be a directory, the target must not be a directory, and a unique sibling temp file (`.hrt-cold-start-<pid>-<n>.tmp`) is created in that parent as a writability preflight. Rows are written one at a time through a `BufWriter` to the JSONL temp file and dropped; the summary is aggregated incrementally (only small per-class count maps and metric-value vectors are kept) and then written to its temp file. Both temp files are flushed and `sync_all`ed before `rename` atomically replaces the targets. If preflight, write, sync or rename fails, the temp file is removed, an existing target is left untouched by that failed write, and no half-written target is left behind.
 
 Exit codes are explicit: `0` success; `2` invalid arguments, output path/conflict/preflight failure, or a request above the hard iteration cap (all before the matrix runs); `1` a row expectation failure or a runtime output write/sync/rename failure. The hard cap is 2000 iterations per case: 11 cases × 2000 = 22,000 rows maximum, about 20.3 MB of raw JSONL at the measured ~922 bytes/row, plus roughly 45 KB of summary; the streaming aggregator retains only the four per-class `u64` metric vectors (under ~1 MB at the cap). At the measured ~73–79 ms/row across the two 200-sample runs, a cap-sized run would still take roughly 27–29 minutes, so 10,000 samples per case (110,000 rows, far above the cap) is rejected rather than attempted.

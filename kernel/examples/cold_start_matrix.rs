@@ -41,7 +41,7 @@ use hyperreactor_kernel::{
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::{BTreeMap, HashMap};
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufWriter, Write};
 use std::path::{Component, Path, PathBuf};
@@ -269,23 +269,23 @@ pub fn usage() -> &'static str {
      transport). No sleep, browser, network or real model is used."
 }
 
-pub fn parse_args(args: &[String]) -> Result<Options, String> {
+pub fn parse_args(args: &[impl AsRef<OsStr>]) -> Result<Options, String> {
     let mut samples: Option<usize> = None;
     let mut warmup: Option<usize> = None;
     let mut jsonl: Option<PathBuf> = None;
     let mut summary: Option<PathBuf> = None;
     let mut i = 0usize;
     while i < args.len() {
-        let arg = args[i].as_str();
-        let mut take = |name: &str| -> Result<String, String> {
+        let arg = args[i].as_ref().to_str().ok_or("invalid option name")?;
+        let mut take = |name: &str| -> Result<&OsStr, String> {
             i += 1;
-            args.get(i).cloned().ok_or_else(|| format!("missing value for {name}"))
+            args.get(i).map(AsRef::as_ref).ok_or_else(|| format!("missing value for {name}"))
         };
         match arg {
             "--samples" => {
                 if samples.is_some() { return Err("duplicate --samples".into()); }
-                let text = take(arg)?;
-                let value: usize = text.parse().map_err(|_| "--samples must be an integer".to_owned())?;
+                let value: usize = take(arg)?.to_str().and_then(|s| s.parse().ok())
+                    .ok_or("--samples must be an integer")?;
                 if value == 0 { return Err("--samples must be at least 1".into()); }
                 if value > MAX_ITERATIONS_PER_CASE {
                     return Err(format!("--samples {value} exceeds the hard limit of {MAX_ITERATIONS_PER_CASE} measured samples per case ({MAX_TOTAL_ROWS} total rows)"));
@@ -294,8 +294,8 @@ pub fn parse_args(args: &[String]) -> Result<Options, String> {
             }
             "--warmup" => {
                 if warmup.is_some() { return Err("duplicate --warmup".into()); }
-                let text = take(arg)?;
-                let value: usize = text.parse().map_err(|_| "--warmup must be a non-negative integer".to_owned())?;
+                let value: usize = take(arg)?.to_str().and_then(|s| s.parse().ok())
+                    .ok_or("--warmup must be a non-negative integer")?;
                 if value > MAX_ITERATIONS_PER_CASE {
                     return Err(format!("--warmup {value} exceeds the hard limit of {MAX_ITERATIONS_PER_CASE} cold iterations per case ({MAX_TOTAL_ROWS} total rows)"));
                 }
@@ -1880,8 +1880,8 @@ fn runtime_error(message: String) -> CliError {
 /// summary temp file, and atomically rename both outputs. Row-expectation or
 /// runtime output failures return exit code 1; existing targets and temp-file
 /// cleanup are preserved by `PreparedOutput`.
-pub fn run_cli(args: &[String]) -> Result<(), CliError> {
-    if args.iter().any(|arg| arg == "--help" || arg == "-h") {
+pub fn run_cli(args: &[impl AsRef<OsStr>]) -> Result<(), CliError> {
+    if args.iter().any(|arg| arg.as_ref() == "--help" || arg.as_ref() == "-h") {
         println!("{}", usage());
         return Ok(());
     }
@@ -1953,7 +1953,7 @@ pub fn run_cli(args: &[String]) -> Result<(), CliError> {
 
 #[allow(dead_code)]
 fn main() {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
     if let Err(error) = run_cli(&args) {
         eprintln!("cold_start_matrix: {}", error.message);
         if error.code == 2 {

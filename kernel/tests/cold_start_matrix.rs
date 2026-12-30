@@ -12,6 +12,7 @@ use matrix::{
     Case, Class, MAX_ITERATIONS_PER_CASE, MAX_TOTAL_ROWS, Options, ROW_SCHEMA, SUMMARY_SCHEMA,
     nearest_rank, parse_args, prepare_outputs, quantiles, run_case, run_cli, summarize,
 };
+use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -404,17 +405,52 @@ fn temp_outputs(dir: &Path) -> Vec<String> {
         .collect()
 }
 
-fn cli_args(jsonl: Option<&Path>, summary: Option<&Path>) -> Vec<String> {
-    let mut out = args(&["--samples", "1", "--warmup", "0"]);
+fn cli_args(jsonl: Option<&Path>, summary: Option<&Path>) -> Vec<OsString> {
+    let mut out: Vec<_> = ["--samples", "1", "--warmup", "0"].map(OsString::from).into();
     if let Some(path) = jsonl {
         out.push("--jsonl".into());
-        out.push(path.to_string_lossy().into_owned());
+        out.push(path.as_os_str().to_owned());
     }
     if let Some(path) = summary {
         out.push("--summary".into());
-        out.push(path.to_string_lossy().into_owned());
+        out.push(path.as_os_str().to_owned());
     }
     out
+}
+
+#[cfg(unix)]
+#[test]
+fn native_output_names_remain_distinct_and_aliases_still_fail_before_writing() {
+    use std::os::unix::ffi::OsStrExt;
+
+    let dir = temp_dir("native-paths");
+    let name = std::ffi::OsStr::from_bytes(b"data-\xfe");
+    let rows = dir.join(name);
+    let summary = dir.join(std::ffi::OsStr::from_bytes(b"data-\xff"));
+    assert_eq!(rows.to_string_lossy(), summary.to_string_lossy());
+    fs::write(&rows, b"previous run").unwrap();
+    let alias = dir.join(".").join(name);
+    let err = run_cli(&cli_args(Some(&rows), Some(&alias))).unwrap_err();
+    assert_eq!(err.code, 2);
+    assert_eq!(fs::read(&rows).unwrap(), b"previous run");
+    run_cli(&cli_args(Some(&rows), Some(&summary))).unwrap();
+    assert_eq!(fs::read_to_string(&rows).unwrap().lines().count(), 11);
+    let report: serde_json::Value = serde_json::from_slice(&fs::read(&summary).unwrap()).unwrap();
+    assert_eq!(report["total_rows"], 11);
+    assert!(temp_outputs(&dir).is_empty());
+    cleanup(&dir);
+}
+
+#[cfg(unix)]
+#[test]
+fn non_text_options_and_counts_are_usage_errors() {
+    use std::os::unix::ffi::OsStringExt;
+
+    let bad = OsString::from_vec(vec![b'1', 0xff]);
+    for flag in ["--samples", "--warmup"] {
+        assert_eq!(run_cli(&[flag.into(), bad.clone()]).unwrap_err().code, 2);
+    }
+    assert_eq!(run_cli(&[bad]).unwrap_err().code, 2);
 }
 
 #[test]
