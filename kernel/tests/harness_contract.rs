@@ -7,9 +7,9 @@ use hyperreactor_kernel::{
     contract::{
         ConfigEventKind, ConfigVersion, Status, TriggerConfig,
         config::{
-            BlockKind, BlockSpec, Effort, ExternalSpec, FeedSpec, FeedWindow, GuardKind, GuardSpec,
-            LatestWindow, ProgramRef, Protocol as ConfigProtocol, RpmClass, SignalSpec, SourceKind,
-            TargetKind, Tools,
+            BlockKind, BlockSpec, Effort, FeedSpec, FeedWindow, GuardKind, GuardSpec, LatestWindow,
+            ProgramRef, Protocol as ConfigProtocol, RpmClass, SignalSpec, SourceKind, TargetKind,
+            Tools,
         },
         perm::Level,
     },
@@ -30,6 +30,11 @@ mod test_point;
 
 use test_point::point;
 
+#[path = "test_helpers/harness_fixtures.rs"]
+mod harness_fixtures;
+
+use harness_fixtures::{instance, kernel, turn_of};
+
 const VERBS: &[&str] = &[
     "read",
     "write",
@@ -42,19 +47,6 @@ const VERBS: &[&str] = &[
     "delete",
 ];
 
-fn kernel() -> Kernel {
-    Kernel::with_limits(
-        12,
-        Limits {
-            base_rpm: 600,
-            hard_rpm: 600,
-            voice_rpm: 0,
-            concurrency: 8,
-            voice_slots: 0,
-        },
-    )
-    .expect("valid limits")
-}
 /// Host roots on a target for the nine management verbs, at `use` and
 /// `manage_manage`.
 fn full(h: &mut Harness, who: Handle, target: Handle) {
@@ -62,19 +54,6 @@ fn full(h: &mut Harness, who: Handle, target: Handle) {
         h.allow(who, target, verb).unwrap();
         h.allow(who, target, &format!("@@{verb}")).unwrap();
     }
-}
-/// One round of a contract instance on its own channel.
-fn turn_of(h: &mut Harness, who: Handle, channel: &str, now: u64) -> Turn {
-    h.kernel_mut()
-        .trigger(
-            who,
-            Event::ExternalChannel {
-                channel: channel.to_string(),
-            },
-            now,
-            || true,
-        )
-        .expect("the round starts")
 }
 /// A program with one concurrent entry, `predict`.
 fn install_program(k: &mut Kernel, id: u64) {
@@ -104,20 +83,6 @@ fn install_program(k: &mut Kernel, id: u64) {
             .is_some()
         );
     }
-}
-fn instance(channel: &str, prompt: &str) -> TriggerConfig {
-    let mut c = TriggerConfig::default();
-    c.limits.expires_at_us = Some(3_600_000_000);
-    c.source.kind = SourceKind::External;
-    c.source.external = Some(ExternalSpec {
-        channel: channel.to_string(),
-    });
-    c.input.blocks = vec![BlockSpec {
-        kind: BlockKind::Text,
-        text: prompt.to_string(),
-        ..Default::default()
-    }];
-    c
 }
 /// A periodic model child whose first slot is one period after creation.
 fn child_patch(text: &str, period_ms: u64) -> String {
