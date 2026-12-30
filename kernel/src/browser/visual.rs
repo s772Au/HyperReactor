@@ -86,13 +86,17 @@ impl Pair {
         let patch = Roi::new(cx.checked_sub(12)?, cy.checked_sub(12)?, 25, 25)?;
         let pixels = first.rows(patch)?.flatten().copied().collect();
         let icon = std::sync::Arc::new(Icon::bgra(25, 25, pixels, 18)?);
-        let left = (cx - 192).max(x);
-        let top = (cy - 192).max(y);
+        // The bounds' exclusive right/bottom edge may sit at i32::MAX + 1
+        // (e.g. x + w - 1 == i32::MAX), so compute edges in i64 like Roi.
+        let left = i64::from(cx).saturating_sub(192).max(i64::from(x));
+        let top = i64::from(cy).saturating_sub(192).max(i64::from(y));
+        let right = (i64::from(cx) + 193).min(i64::from(x) + i64::from(w));
+        let bottom = (i64::from(cy) + 193).min(i64::from(y) + i64::from(h));
         let region = Roi::new(
-            left,
-            top,
-            ((cx + 193).min(x + w as i32) - left) as u32,
-            ((cy + 193).min(y + h as i32) - top) as u32,
+            left as i32,
+            top as i32,
+            (right - left) as u32,
+            (bottom - top) as u32,
         )?;
         let tracker = Tracker::start(
             owner,
