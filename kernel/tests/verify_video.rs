@@ -1936,7 +1936,9 @@ fn revoking_view_stops_capture_rejects_take_and_drops_the_ready_blocks() {
     let feed = feed_cfg(1, preroll_window(200, 10.0), &["raw"]);
     let config = model_trigger_cfg(due_ms, Some(1_000), vec![feed]);
     let handle = fx.register(0, config);
-    let _block = fx.wait_block(due, 500).expect("a prepared block before the revoke");
+    let _block = fx
+        .wait_block(due, 500)
+        .expect("a prepared block before the revoke");
     assert!(fx.clock.now() < due);
     assert!(fx.host.preroll().ready_stats().blocks >= 1);
     let captures_before = fx.dev.captures();
