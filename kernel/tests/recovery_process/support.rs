@@ -1,9 +1,9 @@
 //! Stateless harness shared by the recovery_process scenarios.
 //!
-//! Every item here is a pure function or a per-test value: there is no
+//! Every item here is pure data or a pure function: there is no
 //! process-wide mutable state, environment variable, lock, or fixed path.
-//! Scenario builders, raw-receipt assertions, and worker bodies stay in each
-//! scenario module.
+//! Stateless scenario builders live here; raw-receipt assertions and worker
+//! bodies stay in each scenario module.
 use super::*;
 use hyperreactor_kernel::{
     checkpoint::DeviceRecord,
@@ -302,4 +302,158 @@ pub fn assert_receipt_attribution(rec: &DeviceRecord, raw: &serde_json::Value, e
     if let RoundCheck::Raw = round {
         assert_eq!(json!(rec.round), raw["round"], "round preserved");
     }
+}
+
+/// The hard-kill model Trigger that invokes the shared Macro runner.
+pub fn macro_trigger() -> TriggerConfig {
+    let mut c = llm_flow_trigger(&["macro"], "invoke macro");
+    c.source.external = Some(ExternalSpec { channel: "macro-go".into() });
+    c
+}
+
+/// The click Program Trigger used by the Program recovery scenarios.
+pub fn click_program_trigger() -> TriggerConfig {
+    let mut c = TriggerConfig::default();
+    c.source.kind = SourceKind::External;
+    c.source.external = Some(ExternalSpec { channel: "go".into() });
+    c.target.kind = TargetKind::Program;
+    c.target.program = Some(ProgramRef { id: 90, version: None, function: "run".into() });
+    c.limits.max_fires = Some(8);
+    c.limits.expires_at_us = Some(NOW + 500_000_000);
+    c.lifecycle.renew_mode = RenewMode::Auto;
+    c
+}
+
+/// Limits shared by the click Program registry builders.
+pub fn program_limits() -> Limits {
+    Limits {
+        concurrency: 2.try_into().unwrap(),
+        pending_per_trigger: 4.try_into().unwrap(),
+        default: Policy::Ordered,
+        rights: Rights::ALL,
+    }
+}
+
+/// Definition of the press_twice macro: two clicks, then true.
+pub fn press_twice_def() -> serde_json::Value {
+    let mut def = macro_model_def();
+    def["id"] = json!("press_twice");
+    def["returns"] = json!("bool");
+    def["required_rights"] = json!(["hid"]);
+    def["effects"] = json!({"actions":["click"],"resources":["hid"],"max_effects":2,"allow_high_risk":false});
+    def["budget"]["max_effects"] = json!(2);
+    def["steps"] = json!([
+        {"id":"press1","after":[],"rights":["hid"],"body":{"kind":"effect","op":"click","args":{"x":11,"y":21},"resources":["hid"],"high_risk":false}},
+        {"id":"press2","after":["press1"],"rights":["hid"],"body":{"kind":"effect","op":"click","args":{"x":12,"y":22},"resources":["hid"],"high_risk":false}},
+        {"id":"done","after":["press2"],"rights":[],"body":{"kind":"return","value":true}}
+    ]);
+    def
+}
+
+/// Definition of the press_wait_press macro: click, model step, click.
+pub fn press_wait_press_def() -> serde_json::Value {
+    let mut def = macro_model_def();
+    def["id"] = json!("press_wait_press");
+    def["returns"] = json!("text");
+    def["required_rights"] = json!(["hid", "inference"]);
+    def["effects"] = json!({"actions":["click"],"resources":["hid"],"max_effects":2,"allow_high_risk":false});
+    def["budget"]["max_effects"] = json!(2);
+    def["budget"]["max_steps"] = json!(6);
+    def["steps"] = json!([
+        {"id":"press1","after":[],"rights":["hid"],"body":{"kind":"effect","op":"click","args":{"x":11,"y":21},"resources":["hid"],"high_risk":false}},
+        {"id":"ask","after":["press1"],"rights":["inference"],"output":{"name":"answer","ty":"text"},"body":{"kind":"model","prompt":"wait for model","effort":"low","tools":[],"inputs":[]}},
+        {"id":"press2","after":["ask"],"rights":["hid"],"body":{"kind":"effect","op":"click","args":{"x":12,"y":22},"resources":["hid"],"high_risk":false}},
+        {"id":"done","after":["press2"],"rights":[],"body":{"kind":"return","value":{"$step":"ask"}}}
+    ]);
+    def
+}
+
+/// Definition of the press macro: one click, then true.
+pub fn press_macro_def() -> serde_json::Value {
+    let mut def = macro_model_def();
+    def["id"] = json!("press");
+    def["returns"] = json!("bool");
+    def["required_rights"] = json!(["hid"]);
+    def["effects"] = json!({"actions":["click"],"resources":["hid"],"max_effects":1,"allow_high_risk":false});
+    def["budget"]["max_effects"] = json!(1);
+    def["steps"] = json!([
+        {"id":"press","after":[],"rights":["hid"],"body":{"kind":"effect","op":"click","args":{"x":11,"y":21},"resources":["hid"],"high_risk":false}},
+        {"id":"done","after":["press"],"rights":[],"body":{"kind":"return","value":true}}
+    ]);
+    def
+}
+
+/// Definition of the press_then_wait macro: click, then a waiting model step.
+pub fn press_then_wait_def() -> serde_json::Value {
+    let mut def = macro_model_def();
+    def["id"] = json!("press_then_wait");
+    def["returns"] = json!("text");
+    def["required_rights"] = json!(["hid", "inference"]);
+    def["effects"] = json!({"actions":["click"],"resources":["hid"],"max_effects":1,"allow_high_risk":false});
+    def["budget"]["max_effects"] = json!(1);
+    def["steps"] = json!([
+        {"id":"press","after":[],"rights":["hid"],"body":{"kind":"effect","op":"click","args":{"x":11,"y":21},"resources":["hid"],"high_risk":false}},
+        {"id":"ask","after":["press"],"rights":["inference"],"output":{"name":"answer","ty":"text"},"body":{"kind":"model","prompt":"wait for model","effort":"low","tools":[],"inputs":[]}},
+        {"id":"done","after":["ask"],"rights":[],"body":{"kind":"return","value":{"$step":"ask"}}}
+    ]);
+    def
+}
+
+/// The published macro a scripted macro_call asks the model to invoke.
+#[derive(Clone, Copy)]
+pub enum MacroCallId {
+    PressTwice,
+    PressWaitPress,
+    Press,
+    PressThenWait,
+}
+
+/// Send the FunctionArgsDone that invokes the selected published macro.
+pub fn macro_call(sink: &EventSink, id: &str, macro_id: MacroCallId) {
+    let arguments = match macro_id {
+        MacroCallId::PressTwice => r#"{"id":"press_twice","args":[]}"#,
+        MacroCallId::PressWaitPress => r#"{"id":"press_wait_press","args":[]}"#,
+        MacroCallId::Press => r#"{"id":"press","args":[]}"#,
+        MacroCallId::PressThenWait => r#"{"id":"press_then_wait","args":[]}"#,
+    };
+    assert!(sink.send(TransportEvent::FunctionArgsDone {
+        call_id: id.into(),
+        name: "macro".into(),
+        arguments: arguments.into(),
+    }));
+}
+
+/// Registry for the single-click Program round at (31, 42).
+pub fn click_registry() -> ProgramRegistry {
+    let body = Arc::new(|ctx: &mut ProgramCtx| -> Result<(), String> {
+        ctx.act(Action::Click { x: 31, y: 42 }).map_err(|error| format!("{error:?}"))?;
+        Ok(())
+    });
+    let mut registry = ProgramRegistry::new();
+    registry.install(ProgramSpec::new(90, program_limits()).entry(EntrySpec {
+        name: "run".into(),
+        access: Access::Concurrent(1.try_into().unwrap()),
+        default: Policy::Ordered,
+        rights: Rights::ALL,
+        body: Body::Thread(body),
+    }));
+    registry
+}
+
+/// Registry for the two-click Program round at (31, 42) then (32, 43).
+pub fn two_click_registry() -> ProgramRegistry {
+    let body = Arc::new(|ctx: &mut ProgramCtx| -> Result<(), String> {
+        ctx.act(Action::Click { x: 31, y: 42 }).map_err(|error| format!("{error:?}"))?;
+        ctx.act(Action::Click { x: 32, y: 43 }).map_err(|error| format!("{error:?}"))?;
+        Ok(())
+    });
+    let mut registry = ProgramRegistry::new();
+    registry.install(ProgramSpec::new(90, program_limits()).entry(EntrySpec {
+        name: "run".into(),
+        access: Access::Concurrent(1.try_into().unwrap()),
+        default: Policy::Ordered,
+        rights: Rights::ALL,
+        body: Body::Thread(body),
+    }));
+    registry
 }
