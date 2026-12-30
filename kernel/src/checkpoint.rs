@@ -18,6 +18,13 @@ use std::path::{Path, PathBuf};
 
 pub const SCHEMA_VERSION: u32 = 1;
 pub const MAX_CHECKPOINT_BYTES: u64 = 32 * 1024 * 1024;
+/// Hard format ceilings for restored catch-up debt. A valid snapshot cannot
+/// need more entries than these; the per-slot cap prevents a tiny corrupt
+/// snapshot (owed = u32::MAX with an empty legacy owed_due list) from
+/// expanding to a multi-gigabyte allocation during restore, and the total cap
+/// bounds many-slot files.
+const MAX_RESTORED_OWED_DUE: u64 = 65_536;
+const MAX_RESTORED_OWED_DUE_TOTAL: u64 = 1_000_000;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default)]
 #[serde(deny_unknown_fields)]
@@ -797,7 +804,20 @@ pub fn decode_envelope(bytes: &[u8]) -> Result<CheckpointEnvelope, CheckpointErr
         .map_err(|e| CheckpointError::Corrupt(format!("not valid JSON: {e}")))?;
     let obj = value.as_object().ok_or_else(|| CheckpointError::Corrupt("envelope is not an object".to_owned()))?;
     let payload_value = obj.get("payload").ok_or_else(|| CheckpointError::Corrupt("missing payload".to_owned()))?;
-    let version = payload_value.get("schema_version").and_then(Value::as_u64).unwrap_or(0) as u32;
+    // Missing schema_version is legacy v0. A present value that is not a
+    // non-negative integer, or does not fit u32, must fail closed instead of
+    // truncating (e.g. 2^32) into the v0 migration branch.
+    let version = match payload_value.get("schema_version") {
+        Some(value) => {
+            let raw = value
+                .as_u64()
+                .ok_or_else(|| CheckpointError::Corrupt("schema_version is not a non-negative integer".to_owned()))?;
+            u32::try_from(raw).map_err(|_| {
+                CheckpointError::Corrupt(format!("schema_version {raw} does not fit in u32"))
+            })?
+        }
+        None => 0,
+    };
     let checksum = obj.get("checksum").and_then(Value::as_str).ok_or_else(|| CheckpointError::Corrupt("missing checksum".to_owned()))?;
     match version {
         0 => {
@@ -1080,6 +1100,7 @@ pub(crate) fn restore_kernel_checked<T>(
         return Err(CheckpointError::Corrupt(format!("checkpoint kernel slot capacity {} does not match configured {}", cp.capacity, kernel.slots.len())));
     }
     let mut fresh = vec![crate::Slot::default(); cp.capacity];
+    let mut restored_owed_total = 0u64;
     for sc in &cp.slots {
         if sc.slot >= fresh.len() || fresh[sc.slot].generation != 0 { return Err(CheckpointError::Corrupt("invalid or duplicate checkpoint slot".to_owned())); }
         if sc.generation == 0 { return Err(CheckpointError::Corrupt("restored slot has zero generation".to_owned())); }
@@ -1098,6 +1119,57 @@ pub(crate) fn restore_kernel_checked<T>(
             None => None,
         };
         let needs_cancellation = config.target.kind != crate::contract::config::TargetKind::Llm;
+        // Validate catch-up debt before rebuilding anything: legacy snapshots
+        // can carry owed > 0 with an empty owed_due list, which is expanded
+        // below. Never trust a numeric count from the file without first
+        // checking it against the schedule, fire budget and hard format
+        // ceilings.
+        let catch_up = config.schedule.missed == crate::contract::config::Missed::CatchUp;
+        let owed = u64::from(sc.runtime.owed);
+        let owed_due_len = sc.runtime.owed_due.len() as u64;
+        if !catch_up {
+            if sc.runtime.owed != 0 || !sc.runtime.owed_due.is_empty() {
+                return Err(CheckpointError::Corrupt(format!(
+                    "trigger slot {} has catch-up debt for a non-catch_up schedule",
+                    sc.slot
+                )));
+            }
+        } else {
+            if owed > MAX_RESTORED_OWED_DUE || owed_due_len > MAX_RESTORED_OWED_DUE {
+                return Err(CheckpointError::Corrupt(format!(
+                    "trigger slot {} catch-up debt {owed} (owed_due {owed_due_len}) exceeds the format limit {MAX_RESTORED_OWED_DUE}",
+                    sc.slot
+                )));
+            }
+            if sc.runtime.owed_due.is_empty() {
+                if owed > 0 {
+                    let max_catch_up = u64::from(config.schedule.max_catch_up.unwrap_or(1));
+                    let remaining_fires = config
+                        .limits
+                        .max_fires
+                        .map(|n| u64::from(n).saturating_sub(sc.fires))
+                        .unwrap_or(u64::MAX);
+                    if owed > max_catch_up || owed > remaining_fires {
+                        return Err(CheckpointError::Corrupt(format!(
+                            "trigger slot {} legacy catch-up debt {owed} exceeds max_catch_up {max_catch_up} or remaining fires {remaining_fires}",
+                            sc.slot
+                        )));
+                    }
+                }
+            } else if owed_due_len != owed {
+                return Err(CheckpointError::Corrupt(format!(
+                    "trigger slot {} catch-up debt {owed} does not match {} owed_due entries",
+                    sc.slot,
+                    sc.runtime.owed_due.len()
+                )));
+            }
+            restored_owed_total = restored_owed_total.saturating_add(owed);
+            if restored_owed_total > MAX_RESTORED_OWED_DUE_TOTAL {
+                return Err(CheckpointError::Corrupt(format!(
+                    "restored catch-up debt total exceeds the format limit {MAX_RESTORED_OWED_DUE_TOTAL}"
+                )));
+            }
+        }
         let config = Arc::new(config);
         let slot = &mut fresh[sc.slot];
         restore_entry_denials(kernel, cp.kernel_id, slot, &sc.denied_entries)?;
