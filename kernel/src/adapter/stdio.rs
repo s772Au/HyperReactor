@@ -28,6 +28,8 @@ use std::time::{Duration, Instant};
 
 #[cfg(windows)]
 mod windows;
+#[cfg(unix)]
+mod unix;
 
 /// stderr lines kept for a failed start.
 const STDERR_TAIL: usize = 5;
@@ -178,6 +180,8 @@ struct Shared {
     options: StdioOptions,
     #[cfg(windows)]
     tree: windows::DeviceTree,
+    #[cfg(unix)]
+    tree: unix::DeviceTree,
 }
 
 impl Shared {
@@ -443,6 +447,7 @@ fn reader_loop(shared: &Shared, stdout: ChildStdout, epoch: Instant, child: &Mut
     }
     // The output can close a moment before the process is gone.
     let deadline = Instant::now() + Duration::from_millis(200);
+    #[cfg(not(unix))]
     loop {
         let status = child
             .lock()
@@ -459,6 +464,23 @@ fn reader_loop(shared: &Shared, stdout: ChildStdout, epoch: Instant, child: &Mut
             break;
         }
         thread::sleep(Duration::from_millis(5));
+    }
+    #[cfg(unix)]
+    {
+        // The device is reaped only after its process group was killed, so
+        // never reap it from here. Take the reason the cleanup published
+        // instead, giving it a moment to run.
+        let _ = child;
+        loop {
+            if let Some(reason) = shared.tree.ended() {
+                end = reason;
+                break;
+            }
+            if Instant::now() >= deadline {
+                break;
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
     }
     shared.close(&end, false);
 }
@@ -628,7 +650,21 @@ fn reaper_loop(shared: &Shared, child: &Mutex<Child>) {
     if shared.tree.wait_for_exit_or_close().is_err() {
         shared.close("waiting for the device to exit failed", false);
     }
-    #[cfg(not(windows))]
+    #[cfg(unix)]
+    {
+        // The watcher reports the device exit without reaping it; closing
+        // the session is the other way out. Waiting in short slices keeps
+        // both wake-ups prompt when the other side does not notify.
+        let mut state = shared.lock();
+        while state.closed.is_none() && shared.tree.ended().is_none() {
+            let (guard, _) = shared
+                .changed
+                .wait_timeout(state, Duration::from_millis(5))
+                .unwrap_or_else(PoisonError::into_inner);
+            state = guard;
+        }
+    }
+    #[cfg(all(not(windows), not(unix)))]
     {
         let mut state = shared.lock();
         while state.closed.is_none() {
@@ -639,6 +675,7 @@ fn reaper_loop(shared: &Shared, child: &Mutex<Child>) {
         }
     }
     let deadline = deadline_after(shared.options.shutdown_timeout);
+    #[cfg(not(unix))]
     loop {
         {
             let mut child = child.lock().unwrap_or_else(PoisonError::into_inner);
@@ -654,6 +691,16 @@ fn reaper_loop(shared: &Shared, child: &Mutex<Child>) {
             break;
         }
         thread::sleep(Duration::from_millis(5));
+    }
+    #[cfg(unix)]
+    {
+        // A device that exits on its own is cleaned up by the watcher. When
+        // the session closes first, give the device `shutdown_timeout` to
+        // exit; then kill what is left of its process group and reap it.
+        while shared.tree.ended().is_none() && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(5));
+        }
+        shared.tree.finish(child);
     }
     #[cfg(windows)]
     shared.tree.finish_helpers();
@@ -713,7 +760,9 @@ impl StdioAdapter {
             .stderr(Stdio::piped());
         #[cfg(windows)]
         let (mut child, tree) = windows::DeviceTree::spawn(command).map_err(SpawnError::Io)?;
-        #[cfg(not(windows))]
+        #[cfg(unix)]
+        let (mut child, tree) = unix::DeviceTree::spawn(command).map_err(SpawnError::Io)?;
+        #[cfg(not(any(windows, unix)))]
         let mut child = command.spawn().map_err(SpawnError::Io)?;
         let (Some(stdin), Some(stdout), Some(stderr)) =
             (child.stdin.take(), child.stdout.take(), child.stderr.take())
@@ -732,9 +781,20 @@ impl StdioAdapter {
             options,
             #[cfg(windows)]
             tree,
+            #[cfg(unix)]
+            tree,
         });
         let mut threads: Vec<thread::JoinHandle<()>> = Vec::new();
         let started = (|| {
+            #[cfg(unix)]
+            threads.push(spawn_thread("adapter-watch", {
+                let shared = Arc::clone(&shared);
+                let child = Arc::clone(&child);
+                move || {
+                    shared.tree.watch(&child);
+                    shared.changed.notify_all();
+                }
+            })?);
             threads.push(spawn_thread("adapter-writer", {
                 let shared = Arc::clone(&shared);
                 move || writer_loop(&shared, stdin)
@@ -824,6 +884,9 @@ impl StdioAdapter {
 /// every thread the start created.
 fn teardown(shared: &Shared, child: &Mutex<Child>, threads: Vec<thread::JoinHandle<()>>) {
     shared.close("the adapter did not start", false);
+    #[cfg(unix)]
+    shared.tree.finish(child);
+    #[cfg(not(unix))]
     {
         let mut child = child.lock().unwrap_or_else(PoisonError::into_inner);
         let _ = child.kill();
@@ -1090,7 +1153,9 @@ mod tests {
             .stderr(Stdio::piped());
         #[cfg(windows)]
         let (mut child, tree) = windows::DeviceTree::spawn(&mut command).expect("the fake adapter starts");
-        #[cfg(not(windows))]
+        #[cfg(unix)]
+        let (mut child, tree) = unix::DeviceTree::spawn(&mut command).expect("the fake adapter starts");
+        #[cfg(not(any(windows, unix)))]
         let mut child = command.spawn().expect("the fake adapter starts");
         let _stdin = child.stdin.take();
         let _stdout = child.stdout.take();
@@ -1102,6 +1167,8 @@ mod tests {
             clock: OnceLock::new(),
             options: StdioOptions::default(),
             #[cfg(windows)]
+            tree,
+            #[cfg(unix)]
             tree,
         });
         let finished = Arc::new(std::sync::atomic::AtomicBool::new(false));
