@@ -423,7 +423,6 @@ pub struct Timeline {
     bytes: usize,
     viewport: Option<Viewport>,
     scene: Option<u64>,
-    newest_us: Option<u64>,
     pushed: u64,
     dropped: u64,
     evicted: u64,
@@ -439,7 +438,6 @@ impl Timeline {
             bytes: 0,
             viewport: None,
             scene: None,
-            newest_us: None,
             pushed: 0,
             dropped: 0,
             evicted: 0,
@@ -537,6 +535,16 @@ impl Timeline {
         if self.get(frame.id).is_some() {
             return self.reject(DropReason::DuplicateId);
         }
+        // Pinned frames cannot be evicted. A frame that does not fit beside
+        // them is refused before any unpinned frame is dropped for it.
+        let pinned_bytes = self
+            .slots
+            .iter()
+            .filter(|slot| slot.pins > 0)
+            .fold(0usize, |total, slot| total.saturating_add(slot.frame.pixels.len()));
+        if pinned_bytes.saturating_add(size) > self.capacity_bytes {
+            return self.reject(DropReason::AllPinned);
+        }
         let mut evicted = Vec::new();
         while self.bytes.saturating_add(size) > self.capacity_bytes {
             let Some(at) = self.slots.iter().position(|slot| slot.pins == 0) else {
@@ -547,14 +555,14 @@ impl Timeline {
             self.evicted += 1;
             evicted.push(slot.frame.id);
         }
-        if self.newest_us.is_none_or(|newest| frame.captured_us >= newest) {
-            self.newest_us = Some(frame.captured_us);
-            self.scene = Some(frame.scene);
-        }
         let key = (frame.captured_us, frame.sequence, frame.id);
         let at = self
             .slots
             .partition_point(|slot| (slot.frame.captured_us, slot.frame.sequence, slot.frame.id) <= key);
+        if at == self.slots.len() {
+            // Newest by the same (captured_us, sequence, id) order used for storage.
+            self.scene = Some(frame.scene);
+        }
         self.bytes += size;
         self.pushed += 1;
         self.slots.insert(at, Slot { frame, pins: 0 });
