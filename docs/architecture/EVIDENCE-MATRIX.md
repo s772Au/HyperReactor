@@ -1,6 +1,6 @@
 # 第二阶段证据矩阵与本地确定性端到端基准
 
-状态：2026-12-30，P1“可复现证据与端到端基准”新增夹具与实测记录。
+状态：2026-12-30，P1“可复现证据与端到端基准”新增夹具与实测记录（含独立复核 B1/B2 修复）。
 关联（均为独立复核中的开放 PR，不在本文件修改范围）：`docs/architecture/BASELINE.md`（#489）、`docs/architecture/TRUST-BOUNDARIES.md`（#490）、`docs/architecture/MODULE-BOUNDARIES.md`（#491）、`docs/architecture/PHASE2-ROADMAP.md`（#492）。
 运行基线：`origin/main` 的 `e1697f7`（#488）。本 PR 只新增测试夹具、证据 JSON 与本文件，不改生产代码。
 
@@ -22,7 +22,7 @@
 | 层级 | 仓库中的代表 | 能证明 | 不能证明 | 当前覆盖/缺口 |
 |---|---|---|---|---|
 | 合成/单测 | serde、几何、脱敏、纯函数表测试 | 局部逻辑与边界 | 线程、OS、设备、完整流程 | 已有大量；新增纯边界必须补 |
-| 集成测试（Rust/Node） | `host_llm`、`host_recovery`、`host_bridge`、`cancel_effect_terminal`、`contract_*`、`adapter-scene` | 模块组合与协议契约 | 真实 Chrome、OS 隔离、真实供应商 | 已有；按 BASELINE #489，CI 只跑 34/168 个集成目标；本 PR 新目标**未接入** `npm test`/CI |
+| 集成测试（Rust/Node） | `host_llm`、`host_recovery`、`host_bridge`、`cancel_effect_terminal`、`contract_*`、`adapter-scene` | 模块组合与协议契约 | 真实 Chrome、OS 隔离、真实供应商 | 已有；按 BASELINE #489，CI 执行覆盖为 34/168（168 为本 PR 新增前的基线口径，本 PR 后集成目标为 169）；本 PR 新目标**不接入** `npm test` 执行，CI 的 `all-targets` check 只编译、不运行它 |
 | 本地确定性端到端（本 PR） | [`phase2_e2e_bench.rs`](../../kernel/tests/phase2_e2e_bench.rs)；[实测 JSON](evidence/phase2-e2e-bench.json) | 真实 Host 的模型决策→设备回执/拒绝→提交、durable checkpoint 恢复、Stop 取消回收、脚本 token 与逻辑步骤延迟 | 真实模型/网络时延、真实传感器、CPU/内存、OS 线程数、断电/硬杀持久性 | Windows 11 ARM64 本次实跑通过；固定 4 任务分类套件 + 1 个恢复/取消/线程 ack 场景 |
 | 真实 OS/设备 | Windows FFI、AppContainer、原生桌面、真实浏览器适配器 | OS 行为、权限与句柄生命周期 | 真实模型与完整端到端任务 | 部分测试存在；真实 AppContainer 正向验收、Windows x64 未完成（见 #490/#489） |
 | 真实模型/供应商 | 操作者授权的在线端点调用 | 实际模型交互与协议兼容 | 不能替代离线确定性与安全检查 | 未纳入常规验证；需额外授权、隔离与费用 |
@@ -51,9 +51,9 @@ Feature 口径：测试文件顶部 `#![cfg(feature = "sqlite")]`，只在启用
 
 复用的现有原语与测试模式：
 
-- `host::ManualClock`：`now` 每次 `Host::step` 后固定加 `1000 us`，测试自身不读墙钟做判定。
+- `host::ManualClock`：该类型本身不自动递增；本夹具在每次被测 `Host::step(now)` 后手动令 `now += 1000 us`。`observe_scene` 在固定 `NOW` 上同刻轮询、不推进 `now`；延迟/分类/token 指标只用虚拟时间，测试内的墙钟 `Instant`/`sleep` 仅用于有界等待设备泵、线程或 ack，不进入任何被报告/比较的虚拟时间戳。
 - `host::testing::RecordingDevice` / `RecordingOutput`：合成场景与点击/回执；`hold_acts(true)` 冻结一个未回执设备效果，用于真实 checkpoint 待决状态。
-- `transport::testing::ScriptedTransport` / `Step`：仅用于“取消后 producer 线程确认”一项；用 `CancelToken::wait_acknowledged` 包装观察，不复制脚本线程逻辑。
+- `transport::testing::ScriptedTransport` / `Step`：仅用于“取消后 producer 线程确认”一项；包装观察器记录 `CancelToken::wait_acknowledged(2 s)` 的真实返回值：只有返回 `true` 才计为已确认并递减 in-flight，超时计 `ack_observation_timeouts` 且不递减 in-flight（测试会失败）。2 s 观察窗口远短于 `Step::Block` 的 10 s 自超时，因此 stall 自超时不会被误当作取消 ack。不复制脚本线程逻辑。
 - 手驱 `ManualTransport`（与 `host_llm.rs` 的 `ManualTransport` 同模式）：`stream_into` 不启动线程，测试在 `Host::step` 前同步 `sink.send`，因此模型事件顺序与步骤数完全确定。
 - durable `Host::try_new`、`checkpoint_now`、`recovery_report`、`resume_recovered`、`archive().await_writes`：复用 `host_recovery.rs` 的 checkpoint/暂停/恢复/不确定分类语义；隔离临时目录在退出/恐慌时自动删除。
 - 固定种子 `SEED = 0x2026_1230_5EED`（十进制 `35347886005997`）：无熵源、无墙钟；由 64 位 LCG 依次产生点击坐标（x∈[1,50]，y∈[1,40]）与三个场景的 token 计数（输入 64..191，输出 8..71）。
@@ -63,14 +63,14 @@ Feature 口径：测试文件顶部 `#![cfg(feature = "sqlite")]`，只在启用
 1. `success_action`：Functions 协议下发 `click(x,y)` 与 `Completed{usage}`，经 RecordingDevice 回执后提交；断言 1 次点击、1 次 `effect.applied`、1 次 `round.committed`、0 次拒绝/中止。
 2. `refused_intent`：`Ring::Reactor` 下模型调用 `tg {"cmd":"list"}`；Ring 2 只接受 `+`，该意图记录 1 次 `intent.refused`、无设备动作，但该轮仍正常提交（与 `host_llm::ring_two_refuses_every_command_but_plus` 一致）。
 3. `transport_failure`：手驱 transport 发送 `TransportEvent::Failed`；记录 1 次 `round.aborted`、0 次提交、0 设备动作。
-4. `success_text`（确定性延迟）：仅文本 delta + `Completed{usage}`，无设备效果、无线程；重复 3 次，要求每次完整 JSON（步骤数、虚拟时间、token、时间线）逐字段相等。
+4. `success_text`（确定性延迟）：仅文本 delta + `Completed{usage}`，无设备效果、无线程；setup 在固定 `NOW` 同刻轮询且不推进 `now`，被测轮次起点恒为 `deliver_at == NOW`；重复 3 次，要求每次完整 JSON（步骤数、相对虚拟时间、以 `NOW` 锚定的绝对时间戳、token、时间线）逐字段相等。
 5. `recovery`：durable Host 中 `hold_acts(true)`，模型调用 click 后设备不回执，等待 `pending_device_effects()==1`，执行 `checkpoint_now()` 后 drop 并以同一文件路径重建 Host；检查 `recovery_report` 将设备效果归为 `uncertain`、无重放；随后 `resume_recovered` 并启动一个全新文本轮，验证提交推进 archive head。
 6. `cancellation`：durable Host 中手驱流发送一个未终结的文本 delta，调用跨线程 `StopHandle::stop()`；断言 stopping 后轮次/设备待决/账本清零、无新请求/重试、无 `.tmp` 文件、drop 后同一路径可重新打开且恢复为 paused。
-7. `producer_thread_ack`：`ScriptedTransport(vec![TextDelta, Step::Block])` + `StopHandle`；观察包装器在 `CancelToken` 确认后把 in-flight 计数减到 0，请求数保持 1。
+7. `producer_thread_ack`：`ScriptedTransport(vec![TextDelta, Step::Block])` + `StopHandle`；断言 `wait_acknowledged` 真实返回 `true` 恰好 1 次（`ack_observed_count=1`）、2 s 观察窗口超时 0 次（`ack_observation_timeouts=0`）、in-flight `1→0`、请求数保持 1；并断言 `round.aborted` 原因含 `stop handle` 且不含 `stalled`/`transport failed`，排除 10 s stall 自超时路径。JSON 的 `cancellation_acknowledged` 由真实 ack 布尔与取消终态共同推导，非常量。
 
 ## 5. 指标定义、本次实测与限制
 
-以下数值来自 2026-12-30 在 Windows 11 ARM64 上对基线 `e1697f7` + 本夹具提交的实跑；完整原始值以 [evidence/phase2-e2e-bench.json](evidence/phase2-e2e-bench.json) 为准。
+以下数值来自 2026-12-30 在 Windows 11 ARM64 上对基线 `e1697f7` + 本夹具提交的实跑（独立复核 B1/B2 修复后重生成）；完整原始值以 [evidence/phase2-e2e-bench.json](evidence/phase2-e2e-bench.json) 为准。
 
 | 指标族 | 定义/口径 | 本次实测（Windows 11 ARM64，all-features，debug） | 限制/未覆盖 |
 |---|---|---|---|
@@ -78,13 +78,13 @@ Feature 口径：测试文件顶部 `#![cfg(feature = "sqlite")]`，只在启用
 | 成功动作 | click 经 RecordingDevice 回执并 `effect.applied`；`round.committed` 携带脚本 usage | 1 次点击（种子坐标 `[5,17]`）、1 次 `effect.applied`、1 次提交、0 中止/拒绝；tokens `112/42` | 仅合成设备收发；不含真实浏览器定位、权限、渲染或用户可见效果 |
 | 拒绝意图 | Ring 2 拒绝管理命令，记录 `intent.refused`，不是静默忽略或执行 | 1 次 `intent.refused`（op=`tg`，reason=`the management command was refused: Denied`）、1 次提交、0 设备动作、tokens `175/45` | 只覆盖 Ring 2 非 `+` 一种典型拒绝；不覆盖所有越权/预算/时效拒绝矩阵 |
 | 传输失败 | `TransportEvent::Failed` 触发中止并保留原因 | 1 次 `round.aborted`（reason=`transport failed: phase2 scripted transport failure`）、0 提交、0 设备动作、tokens `0/0` | 不含真实网络超时、重连、HTTP 状态码/SSE 解析故障；失败重试策略另由既有 transport/uncertain 测试覆盖 |
-| 确定性延迟 | `ManualClock` 固定 `1000 us` 步进；仅文本轮；`steps` = 投递后 `Host::step` 次数至首次观察到空闲；`sent_us` 为 `round.timeline.sent_us`；提交时间取 `round.committed.at_us`；无墙钟断言 | 3 次重复完全相等：`steps=2`，`sent_us=5_002_000`，`first_token_us=5_003_000`，`round_end_us=5_003_000`，`commit_at_us=5_003_000`，`sent_to_first_token_us=1000`，`sent_to_commit_us=1000`，`deliver_to_commit_us=1000`，`virtual_elapsed_us=2000`（含循环在观察到空闲后的那一步） | 文本轮无设备回执；设备泵/回执调度与墙钟、真实模型/网络延迟明确排除；无 P50/P95/P99 或吞吐，不主张真实延迟 |
+| 确定性延迟 | setup 在固定 `NOW` 上同刻轮询观测场景，不推进 `now`；被测轮次每步手动推进 `1000 us`。仅文本轮；`steps` = 投递后 `Host::step` 次数至首次观察到空闲；`sent_us` 取 `round.timeline.sent_us`；提交时间取 `round.committed.at_us`；`opportunity_us` 是触发机会的绝对虚拟时刻（非耗时） | 3 次重复完整 JSON 相等：`steps=2`，`anchor_us=5_000_000`，`sent_us=5_000_000`，`first_token_us=5_001_000`，`round_end_us=5_001_000`，`commit_at_us=5_001_000`，`opportunity_us=5_000_000`，`sent_to_first_token_us=1000`，`sent_to_commit_us=1000`，`deliver_to_commit_us=1000`，`virtual_elapsed_us=2000`（含循环在观察到空闲后的那一步） | 文本轮无设备回执；设备泵/回执调度与墙钟、真实模型/网络延迟明确排除；绝对字段由固定 `NOW` 锚定，与 `observe_scene` 轮询/墙钟等待次数无关；无 P50/P95/P99 或吞吐，不主张真实延迟 |
 | token 成本 | 只统计脚本 `Completed{usage}` 被 `round.committed` 采纳的输入/输出 token；合成整数单价（输入 1 micro-USD/token、输出 3 micro-USD/token），非供应商报价 | 任务套件 `input_tokens=378`，`output_tokens=136`，`cache_hit_tokens=null`（脚本未提供缓存回执）；合成成本 `378*1 + 136*3 = 786 micro-USD` | 无真实账单/重试/缓存折扣/流式截断成本；单价仅用于演示可复现整数算术，不代表任何供应商价格 |
 | 失败恢复 | durable checkpoint（`archive + checkpoint Durable`）；未回执设备效果 + 存活模型轮在显式 checkpoint 后 drop；同一路径重建 Host；恢复后不得重放 | checkpoint 修订号保存值与恢复值相等（断言 `report.revision == revision >= 1`；具体数值随设备泵步数变化，不写入 JSON、不作为指标）；`recovered=true`；`uncertain_count=1`（kind=`device_effect`）；`interrupted_count=1`（模型轮）；`paused_triggers=1`；恢复态 `paused`、`fires=1`、配置相等；重启后 `requests=0`、`device acts=0`、`rounds/llm_rounds=0`、`pending_device_effects=0`；archive head 重启前后同为 `1`；显式 resume 后新文本轮提交，head 推进到 `2` | 同进程内 drop/重建模拟重启；未覆盖 OS 断电/硬杀、磁盘 fsync 故障、旧轮重放攻击或跨进程并发；`archive.head` 在未提交前即为 `1` 是当前实现的观测值，重启前后保持一致才是指标重点 |
-| 取消与资源回收 | 跨线程 `StopHandle::stop()` 触发 `estop`；检查轮表/模型轮/设备待决/接收账本/请求数/临时文件/文件锁；另查脚本 producer 向 `CancelToken` 的确认 | stop reason=`stop handle`；`round.aborted`=1；transport streams 前后均=1（无重试/新请求）；设备动作=0；rounds/llm_rounds/pending=0；`normal reserved=0`、`total reserved=0`（limit `12582912/25165824` 字节）；`state.checkpoint.tmp` 不存在；drop 后目录仅 `archive.sqlite`、`state.checkpoint.prev`、`state.json`；同一路径重开成功且恢复 1 个 paused trigger；脚本 producer in-flight `1→0`、请求数=1、ack 成功 | 只覆盖单轮流式取消；未覆盖多轮并发/程序线程/设备在途回执取消（由 `cancel_effect_terminal` 等既有测试覆盖）；未测 OS 线程数、RSS、CPU；producer ack 只证明该 fixture 的生产者按 `CancelToken` 契约退出，不是通用泄漏检测 |
+| 取消与资源回收 | 跨线程 `StopHandle::stop()` 触发 `estop`；检查轮表/模型轮/设备待决/接收账本/请求数/临时文件/文件锁；另查脚本 producer 向 `CancelToken` 的确认 | stop reason=`stop handle`；`round.aborted`=1；transport streams 前后均=1（无重试/新请求）；设备动作=0；rounds/llm_rounds/pending=0；`normal reserved=0`、`total reserved=0`（limit `12582912/25165824` 字节）；`state.checkpoint.tmp` 不存在；drop 后目录仅 `archive.sqlite`、`state.checkpoint.prev`、`state.json`；同一路径重开成功且恢复 1 个 paused trigger；脚本 producer：`ack_observer_window_ms=2000`、真实 `ack_observed_count=1`、`ack_observation_timeouts=0`、in-flight `1→0`、请求数=1、`round.aborted` 原因=`stop handle`（非 stalled/transport failed） | 只覆盖单轮流式取消；未覆盖多轮并发/程序线程/设备在途回执取消（由 `cancel_effect_terminal` 等既有测试覆盖）；未测 OS 线程数、RSS、CPU；`in_flight` 表示尚未观察到 `CancelToken` ack 的脚本流，不是 OS 线程计数；producer ack 只证明该 fixture 的脚本生产者在 2 s 内通过 `wait_acknowledged==true` 确认了取消，不是通用泄漏检测 |
 | CPU/内存 | 明确未测量 | `cpu_memory.status="unverified"`；`cpu`/`memory` 均为 `not_measured`，无数字 | 测试进程与测试框架、设备泵、归档线程共享；无逐 Host 归因。需要进程隔离的专用 bench（参考 `kernel/examples/bench_gperf.rs` 的 Windows 进程时间/内存采样）或 instrumentation 后再报告 |
 
-测试输出断言与 JSON 摘要一致：`3` 次延迟重复逐字段相等；token 汇总等于三个已提交场景脚本回执之和；分类计数与 `outcomes` 列表一致；所有临时目录在 `TempDir::drop` 清理。
+测试输出断言与 JSON 摘要一致：`3` 次延迟重复逐字段相等（含由固定 `NOW` 锚定的绝对时间戳）；`sent_us == deliver_at == NOW`；token 汇总等于三个已提交场景脚本回执之和；分类计数与 `outcomes` 列表一致；恢复场景精确断言 `uncertain=1`、`interrupted=1`、`abandoned=0`、`paused_triggers=1`；取消场景精确断言 `round.aborted=1`、重开后 `paused=1`；所有临时目录在 `TempDir::drop` 清理。
 
 ## 6. 可重复运行命令
 
@@ -103,8 +103,8 @@ git diff --check
 
 - `HRT_PHASE2_EVIDENCE_OUT` 为可选项；不设置时只打印带 `PHASE2_E2E_EVIDENCE_BEGIN/END` 标记的 JSON，不写仓库文件。
 - 首次在没有缓存的环境需要 `cargo fetch --locked --manifest-path kernel/Cargo.toml`；本次运行为 `--offline`，未联网调用任何 provider/浏览器。
-- 测试刻意不报告墙钟或吞吐；上面命令中的测试耗时仅是复现成本，不是延迟指标。
-- 该目标当前未被 `npm test`、`.github/workflows/ci.yml` 或其他脚本引用；把新目标接入 CI 是后续独立改动，本 PR 不宣称 CI 已执行它。
+- 测试刻意不报告墙钟或吞吐；上面命令中的测试耗时仅是复现成本，不是延迟指标。线程/设备 ack 的墙钟有界等待（含 2 s ack 观察窗口）只用于等待与验证，不进入虚拟时间戳。
+- `npm test` 与 `.github/workflows/ci.yml` 的测试步骤不执行该目标；CI 的 `cargo check --all-features --all-targets` 会编译它（不运行）。把新目标接入 CI 执行是后续独立改动，本 PR 不宣称 CI 已执行它。
 
 ## 7. 真实设备/真实供应商/后续基准的额外前提
 
@@ -117,4 +117,4 @@ git diff --check
 
 ## 8. 回滚
 
-无生产代码/配置/接口变更，回滚即删除本 PR 的三个新增文件（[`phase2_e2e_bench.rs`](../../kernel/tests/phase2_e2e_bench.rs)、[`phase2-e2e-bench.json`](evidence/phase2-e2e-bench.json)、本文件）并 revert 单一提交。证据 schema 以 `phase2-local-e2e-v1` 标识；后续扩展指标应增加字段并保持旧版本可对比，不静默改变既有字段含义。
+无生产代码/配置/接口变更；回滚即 revert 本 PR 的全部提交（当前分支包含 `30f9fad` 测试/文档/JSON、`3a770a7` 本地路径清理与本轮复核修复提交；如按 squash 合入则对应一次 revert），或直接删除三个新增文件（[`phase2_e2e_bench.rs`](../../kernel/tests/phase2_e2e_bench.rs)、[`phase2-e2e-bench.json`](evidence/phase2-e2e-bench.json)、本文件）。证据 schema 以 `phase2-local-e2e-v1` 标识；本次仅增补字段（`anchor_us`、ack 观察字段等）并保持旧字段语义；后续扩展指标应继续新增字段并保持旧版本可对比。

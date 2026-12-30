@@ -41,6 +41,7 @@ use std::{
 
 const NOW: u64 = 5_000_000;
 const STEP_US: u64 = 1_000;
+const ACK_WAIT_MS: u64 = 2_000;
 const SEED: u64 = 0x2026_1230_5EED;
 const PRICE_INPUT_MICRO_USD_PER_TOKEN: u64 = 1;
 const PRICE_OUTPUT_MICRO_USD_PER_TOKEN: u64 = 3;
@@ -148,20 +149,27 @@ impl ManualTransport {
     }
 }
 
-/// Wraps the existing `ScriptedTransport` only to observe `CancelToken` acknowledgement:
-/// the producer thread calls `acknowledge()` as its last action, so `in_flight` reaching
-/// zero is evidence that the scripted producer finished. No scripted thread logic is
-/// reimplemented here.
+/// Wraps the existing `ScriptedTransport` only to observe `CancelToken` acknowledgement.
+/// `in_flight` counts scripted streams whose acknowledgement has not yet been observed;
+/// it is decremented ONLY when `CancelToken::wait_acknowledged` returns `true` within the
+/// short `ACK_WAIT_MS` window (2 s, far below `ScriptedTransport`'s 10 s `Step::Block`
+/// self-timeout). A timeout increments `ack_timeouts` and leaves `in_flight` non-zero, so
+/// a stall self-timeout can never be mistaken for cancellation acknowledgement. No scripted
+/// thread logic is reimplemented here.
 #[derive(Clone)]
 struct ObservedTransport {
     inner: ScriptedTransport,
     in_flight: Arc<AtomicUsize>,
+    acked: Arc<AtomicUsize>,
+    ack_timeouts: Arc<AtomicUsize>,
 }
 impl ObservedTransport {
     fn new(scripts: Vec<Vec<Step>>) -> Self {
         Self {
             inner: ScriptedTransport::new(scripts),
             in_flight: Arc::new(AtomicUsize::new(0)),
+            acked: Arc::new(AtomicUsize::new(0)),
+            ack_timeouts: Arc::new(AtomicUsize::new(0)),
         }
     }
     fn requests(&self) -> usize {
@@ -170,16 +178,29 @@ impl ObservedTransport {
     fn in_flight(&self) -> usize {
         self.in_flight.load(Ordering::SeqCst)
     }
+    fn acked(&self) -> usize {
+        self.acked.load(Ordering::SeqCst)
+    }
+    fn ack_timeouts(&self) -> usize {
+        self.ack_timeouts.load(Ordering::SeqCst)
+    }
 }
 impl ModelTransport for ObservedTransport {
     fn stream_into(&self, req: ModelRequest, cancel: CancelToken, sink: EventSink) {
         let token = cancel.clone();
         let in_flight = self.in_flight.clone();
+        let acked = self.acked.clone();
+        let ack_timeouts = self.ack_timeouts.clone();
         in_flight.fetch_add(1, Ordering::SeqCst);
         self.inner.stream_into(req, cancel, sink);
         std::thread::spawn(move || {
-            let _ = token.wait_acknowledged(Duration::from_secs(10));
-            in_flight.fetch_sub(1, Ordering::SeqCst);
+            if token.wait_acknowledged(Duration::from_millis(ACK_WAIT_MS)) {
+                acked.fetch_add(1, Ordering::SeqCst);
+                in_flight.fetch_sub(1, Ordering::SeqCst);
+            } else {
+                // Do not decrement in_flight on timeout: tests must fail visibly.
+                ack_timeouts.fetch_add(1, Ordering::SeqCst);
+            }
         });
     }
     fn sends_tools(&self, provider: &str, model: &str) -> Option<bool> {
@@ -227,11 +248,14 @@ fn register_model(host: &mut Host, now: u64, max_fires: u32) -> hyperreactor_ker
 }
 
 /// Pre-fire setup only: the device pump answers the initial scene on its own thread.
-/// Steps used here are excluded from every reported metric.
-fn observe_scene(host: &mut Host, now: &mut u64) {
+/// `now` is deliberately NOT advanced and these iterations are NOT counted: repeated
+/// steps at the same fixed virtual instant let the host's same-instant direct poll drain
+/// the synthetic device. However many wall-clock polls setup needs (0..MAX_WAIT_STEPS),
+/// the virtual anchor of every later measured round stays at this fixed `now`; setup
+/// wall waits never enter any reported or compared virtual timestamp.
+fn observe_scene(host: &mut Host, now: u64) {
     for _ in 0..MAX_WAIT_STEPS {
-        host.step(*now);
-        *now += STEP_US;
+        host.step(now);
         if host.scene().observed {
             return;
         }
@@ -347,7 +371,7 @@ fn run_success_action(x: u64, y: u64, input_tokens: u64, output_tokens: u64) -> 
     let transport = ManualTransport::default();
     let mut host = fresh_host(device.clone(), transport.clone());
     let mut now = NOW;
-    observe_scene(&mut host, &mut now);
+    observe_scene(&mut host, now);
     let handle = register_model(&mut host, now, 1);
     let mut steps = 0u64;
     start_round(&mut host, &transport, &mut now, &mut steps);
@@ -399,7 +423,7 @@ fn run_refused_intent(input_tokens: u64, output_tokens: u64) -> Value {
     let transport = ManualTransport::default();
     let mut host = fresh_host(device.clone(), transport.clone());
     let mut now = NOW;
-    observe_scene(&mut host, &mut now);
+    observe_scene(&mut host, now);
     let _ = register_model(&mut host, now, 1);
     let mut steps = 0u64;
     start_round(&mut host, &transport, &mut now, &mut steps);
@@ -434,7 +458,7 @@ fn run_transport_failure() -> Value {
     let transport = ManualTransport::default();
     let mut host = fresh_host(device.clone(), transport.clone());
     let mut now = NOW;
-    observe_scene(&mut host, &mut now);
+    observe_scene(&mut host, now);
     let _ = register_model(&mut host, now, 1);
     let mut steps = 0u64;
     start_round(&mut host, &transport, &mut now, &mut steps);
@@ -469,17 +493,20 @@ fn run_transport_failure() -> Value {
 }
 
 /// Text-only Functions round driven by synchronous events: no device receipt and no
-/// transport thread. The number of fixed 1 ms host steps and all ManualClock values
-/// are therefore deterministic and repeatable.
+/// transport thread. Setup observes the scene at the fixed virtual instant `NOW` without
+/// advancing `now`, so the measured round always starts at `deliver_at == NOW`; the fixed
+/// 1 ms step cadence and every absolute/relative timestamp below are anchored to that
+/// constant, independent of how many wall-clock polls setup needed. Repeatable by design.
 fn run_deterministic_text_round(input_tokens: u64, output_tokens: u64) -> Value {
     let device = Arc::new(RecordingDevice::default());
     let transport = ManualTransport::default();
     let mut host = fresh_host(device.clone(), transport.clone());
     let mut now = NOW;
-    observe_scene(&mut host, &mut now);
+    observe_scene(&mut host, now);
     let _ = register_model(&mut host, now, 1);
     let mut steps = 0u64;
     let deliver_at = now;
+    assert_eq!(deliver_at, NOW, "setup must not advance the virtual anchor");
     start_round(&mut host, &transport, &mut now, &mut steps);
     let sink = transport.sink(0);
     assert!(sink.send(text_event("phase2 deterministic reply")));
@@ -502,6 +529,10 @@ fn run_deterministic_text_round(input_tokens: u64, output_tokens: u64) -> Value 
     let first_token = number("first_token_us");
     let round_end = number("round_end_us");
     let commit_at = commits[0].at_us;
+    assert_eq!(
+        sent, deliver_at,
+        "the measured request is sent at the fixed NOW anchor, independent of setup polling"
+    );
     assert!(
         deliver_at <= sent && sent <= first_token && first_token <= round_end && round_end <= commit_at,
         "timestamps are ordered: deliver={deliver_at} sent={sent} token={first_token} end={round_end} commit={commit_at}"
@@ -517,6 +548,7 @@ fn run_deterministic_text_round(input_tokens: u64, output_tokens: u64) -> Value 
         "rounds_committed": 1,
         "refusals": 0,
         "latency": {
+            "anchor_us": deliver_at,
             "steps": steps,
             "virtual_elapsed_us": virtual_elapsed,
             "deliver_to_sent_us": sent.saturating_sub(deliver_at),
@@ -528,7 +560,8 @@ fn run_deterministic_text_round(input_tokens: u64, output_tokens: u64) -> Value 
             "round_end_us": round_end,
             "commit_at_us": commit_at,
             "opportunity_us": timeline["opportunity_us"],
-            "note": "round.timeline commit_start_us/commit_end_us are null without a device effect; commit time is the RoundCommitted event timestamp"
+            "opportunity_us_note": "absolute virtual trigger-opportunity timestamp (not a duration); equals sent_us here",
+            "note": "setup polls the scene at fixed NOW without advancing it; round.timeline commit_start_us/commit_end_us are null without a device effect, so commit time is the RoundCommitted event timestamp"
         }
     })
 }
@@ -552,7 +585,7 @@ fn scenario_recovery() -> Value {
     let transport1 = ManualTransport::default();
     let mut host1 = open_durable(dir.path(), device1.clone(), transport1.clone());
     let mut now = NOW;
-    observe_scene(&mut host1, &mut now);
+    observe_scene(&mut host1, now);
     let h1 = host1
         .register(
             0,
@@ -599,6 +632,10 @@ fn scenario_recovery() -> Value {
         "unacknowledged device effect must be classified uncertain: {uncertain_kinds:?}"
     );
     assert!(report.uncertain.iter().all(|item| item.kind == "device_effect" || item.kind == "device_request"), "unexpected uncertain kinds: {uncertain_kinds:?}");
+    assert_eq!(report.uncertain.len(), 1, "exactly one pending device effect is uncertain");
+    assert_eq!(report.interrupted.len(), 1, "exactly one live model round is interrupted");
+    assert_eq!(report.abandoned.len(), 0, "no abandoned program/macro work in this fixture");
+    assert_eq!(report.paused_triggers.len(), 1, "the restored Trigger starts paused");
     assert_eq!(events(&host2, &EventKind::RoundCommitted).len(), 0);
     assert_eq!(host2.rounds().len(), 0, "no old Round is restored");
     assert_eq!(host2.llm_rounds().len(), 0, "no old model round is restored");
@@ -665,7 +702,7 @@ fn scenario_cancel_and_durable_cleanup() -> Value {
     let transport = ManualTransport::default();
     let mut host = open_durable(dir.path(), device.clone(), transport.clone());
     let mut now = NOW;
-    observe_scene(&mut host, &mut now);
+    observe_scene(&mut host, now);
     let h = host
         .register(
             0,
@@ -705,7 +742,7 @@ fn scenario_cancel_and_durable_cleanup() -> Value {
     let estop_reason = host.estop_reason().unwrap_or_default().to_owned();
     assert_eq!(estop_reason, "stop handle");
     let aborted = events(&host, &EventKind::RoundAborted);
-    assert!(!aborted.is_empty(), "the open round is aborted, not silently dropped");
+    assert_eq!(aborted.len(), 1, "the open round is aborted exactly once, not silently dropped");
     assert_eq!(events(&host, &EventKind::RoundCommitted).len(), 0);
     assert_eq!(transport.streams(), streams_before_stop, "no model retry or new request after stop");
     assert!(device.acts().is_empty(), "no device effect was dispatched for text only");
@@ -731,6 +768,7 @@ fn scenario_cancel_and_durable_cleanup() -> Value {
     let restored = host2.recovery_report().expect("checkpoint reopens after stop");
     let restored_recovered = restored.recovered;
     let restored_paused = restored.paused_triggers.len();
+    assert_eq!(restored_paused, 1, "exactly one paused Trigger is restored after stop");
     assert!(restored_recovered);
     assert!(
         restored
@@ -761,9 +799,13 @@ fn scenario_cancel_and_durable_cleanup() -> Value {
 }
 
 /// Uses existing `ScriptedTransport` with `Step::Block`; the round is stopped through
-/// the same `StopHandle`, and the wrapped CancelToken acknowledgement must show the
-/// scripted producer finished. This is thread-completion evidence for the transport
-/// fixture only, not an OS thread or memory measurement.
+/// the same `StopHandle`. The wrapper's observer records the REAL return value of
+/// `CancelToken::wait_acknowledged` in a short 2 s window (far below the 10 s
+/// `Step::Block` stall). Only `true` counts as acknowledgement and decrements `in_flight`;
+/// a timeout increments `ack_timeouts` and leaves `in_flight` non-zero so the test fails.
+/// The abort reason must be the StopHandle cancellation, not a transport failure or stall.
+/// This is thread-completion evidence for the scripted fixture only, not an OS thread
+/// count or memory measurement.
 fn scenario_scripted_producer_stop_ack() -> Value {
     let transport = ObservedTransport::new(vec![vec![
         Step::Event(text_event("partial scripted stream")),
@@ -776,7 +818,7 @@ fn scenario_scripted_producer_stop_ack() -> Value {
     deps.clock = Arc::new(ManualClock::new(NOW));
     let mut host = Host::new(fresh_config(), deps);
     let mut now = NOW;
-    observe_scene(&mut host, &mut now);
+    observe_scene(&mut host, now);
     let _ = register_model(&mut host, now, 3);
     let mut steps = 0u64;
     let deadline = Instant::now() + Duration::from_secs(10);
@@ -799,7 +841,10 @@ fn scenario_scripted_producer_stop_ack() -> Value {
         std::thread::sleep(Duration::from_micros(200));
     }
     assert!(stream_started, "scripted stream with a blocked producer is in flight");
-    assert_eq!(transport.in_flight(), 1);
+    let in_flight_before = transport.in_flight();
+    let requests_before_stop = transport.requests();
+    assert_eq!(in_flight_before, 1);
+    assert_eq!(requests_before_stop, 1);
     host.stop_handle().stop();
     let mut settled = false;
     let settle_deadline = Instant::now() + Duration::from_secs(10);
@@ -814,26 +859,49 @@ fn scenario_scripted_producer_stop_ack() -> Value {
         std::thread::sleep(Duration::from_micros(200));
     }
     assert!(settled, "stop settles the scripted round");
-    let ack_deadline = Instant::now() + Duration::from_secs(10);
-    while transport.in_flight() != 0 && Instant::now() < ack_deadline {
+    // Wait for the observer's real boolean result; the deadline is shorter than the
+    // scripted stall so a stall self-timeout can never satisfy this loop.
+    let ack_deadline = Instant::now() + Duration::from_secs(3);
+    while (transport.acked() == 0 || transport.in_flight() != 0) && Instant::now() < ack_deadline {
         std::thread::sleep(Duration::from_millis(1));
     }
+    let acked = transport.acked();
+    let ack_timeouts = transport.ack_timeouts();
     let in_flight_after = transport.in_flight();
-    assert_eq!(in_flight_after, 0, "scripted producer acknowledged cancellation");
+    assert_eq!(acked, 1, "CancelToken::wait_acknowledged returned true exactly once");
+    assert_eq!(ack_timeouts, 0, "the short ack observation window did not time out");
+    assert_eq!(in_flight_after, 0, "scripted producer acknowledged within the 2 s window");
     assert_eq!(transport.requests(), 1, "blocked script is cancelled, never retried");
     assert_eq!(events(&host, &EventKind::RoundCommitted).len(), 0);
-    assert!(!events(&host, &EventKind::RoundAborted).is_empty());
+    let aborts = events(&host, &EventKind::RoundAborted);
+    assert_eq!(aborts.len(), 1, "the blocked round is aborted exactly once");
+    let abort_reason = aborts[0].data["reason"].as_str().unwrap_or_default().to_owned();
+    assert!(
+        abort_reason.contains("stop handle"),
+        "abort must come from StopHandle, not a transport failure or stall: {abort_reason}"
+    );
+    assert!(
+        !abort_reason.contains("stalled") && !abort_reason.contains("transport failed"),
+        "the 10 s Step::Block self-timeout must not be mistaken for cancellation: {abort_reason}"
+    );
+    let cancellation_acknowledged =
+        acked == 1 && ack_timeouts == 0 && in_flight_after == 0 && abort_reason.contains("stop handle");
+    assert!(cancellation_acknowledged, "acknowledgement must be a real observed true");
     let _ = steps;
     json!({
-        "transport": "ScriptedTransport(Step::Block) wrapped for CancelToken acknowledgement",
+        "transport": "ScriptedTransport(Step::Block) wrapped to observe CancelToken acknowledgement",
+        "ack_observer_window_ms": ACK_WAIT_MS,
+        "ack_observed_count": acked,
+        "ack_observation_timeouts": ack_timeouts,
+        "cancellation_acknowledged": cancellation_acknowledged,
+        "abort_reason": abort_reason,
         "rounds_started": 1,
-        "transport_requests_before_stop": 1,
+        "transport_requests_before_stop": requests_before_stop,
         "transport_requests_after_stop": transport.requests(),
-        "scripted_producers_in_flight_before_stop": 1,
+        "scripted_producers_in_flight_before_stop": in_flight_before,
         "scripted_producers_in_flight_after_stop": in_flight_after,
-        "cancellation_acknowledged": in_flight_after == 0,
-        "rounds_after_stop": 0,
-        "llm_rounds_after_stop": 0
+        "rounds_after_stop": host.rounds().len(),
+        "llm_rounds_after_stop": host.llm_rounds().len()
     })
 }
 
@@ -913,7 +981,7 @@ fn phase2_local_e2e_benchmark_contract() {
             "arch": std::env::consts::ARCH,
             "profile": if cfg!(debug_assertions) { "debug" } else { "release" },
             "feature_sqlite": cfg!(feature = "sqlite"),
-            "clock": "ManualClock: delivered events processed at deterministic 1000 us host-step cadence; no wall-clock latency asserted",
+            "clock": "virtual clock: setup polls the synthetic scene at fixed NOW without advancing it; each measured Host::step advances the fixture's now by 1000 us manually (ManualClock itself does not auto-advance); measured timestamps are anchored at NOW; wall-clock sleeps only bound setup/thread/ack waits and never enter reported virtual timestamps",
             "network": "none: no socket/browser/provider path is exercised by this fixture",
             "device": "RecordingDevice (synthetic scene and click receipts)",
             "model": "ManualTransport events driven synchronously by the test (fresh scripted steps)"
@@ -939,7 +1007,8 @@ fn phase2_local_e2e_benchmark_contract() {
             "note": "illustrative integer unit prices, not a provider tariff"
         },
         "latency": {
-            "definition": "text-only Functions round; synchronous test-driven transport; ManualClock 1000 us steps",
+            "definition": "text-only Functions round; synchronous test-driven transport; setup at fixed NOW without advancing its clock; measured steps manually advance 1000 us each; all virtual timestamps anchored at NOW",
+            "anchor_us": NOW,
             "repeats": latency_runs.len(),
             "all_repeats_equal": true,
             "metrics": latency,
@@ -962,8 +1031,9 @@ fn phase2_local_e2e_benchmark_contract() {
         "limits": [
             "synthetic RecordingDevice and test-driven model only; no browser, real OS isolation, real provider, network or paid call",
             "fixed 4-task classification suite: failed and refused tasks stay in the denominator",
-            "CPU time, RSS and OS thread counts are not asserted; only queue/ledger/file-lock/transport-ack resource facts are checked",
-            "wall-clock latency and throughput are not measured by this test"
+            "CPU time, RSS and OS thread counts are not asserted; only queue/ledger/file-lock/CancelToken-ack resource facts are checked",
+            "scripted producer ack counts only a real wait_acknowledged==true within a 2 s window (< the 10 s Step::Block self-timeout); it is not an OS thread count",
+            "wall-clock latencies and throughput are not measured by this test; wall-clock sleeps are bounded waits only and never enter reported virtual timestamps"
         ]
     });
 
