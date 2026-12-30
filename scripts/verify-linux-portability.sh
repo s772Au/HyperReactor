@@ -16,12 +16,10 @@
 # runs the system-Chromium adapter suite and seven host-process checks. If it
 # is absent those checks are reported as skipped, never as passing.
 #
-# Every test command is guarded by its result counts: libtest summary lines and
-# passed figures must equal the expected values, and Node test summaries (TAP or spec) must report
-# their expected tests/pass counts with zero failed or skipped. A filter that
-# matches zero tests is a failure, not a pass. If a suite intentionally changes
-# size, review it and update the expected count; never widen a timeout or weaken
-# an assertion to make the guard pass.
+# Verify each libtest harness and the one opt-in npm benchmark by name.
+# Require one complete Node TAP or spec summary per suite. Review changes in
+# suite size before updating expected counts. Keep timeouts and assertions
+# intact. Test the checks offline with bash scripts/test-linux-counts.sh.
 #
 # The branch's evidence was gathered on WSL2 Ubuntu 22.04.5 (Node v24.24.0 via
 # /opt/node24; system default v22.23.1; browser leg with Chrome for Testing
@@ -43,49 +41,8 @@ say() { printf '\n== %s ==\n' "$*"; }
 LOG_DIR=$(mktemp -d "${TMPDIR:-/tmp}/hr-linux-verify.XXXXXX")
 trap 'rm -rf "$LOG_DIR"' EXIT
 
-# Run a command, keep its output for result-count checking, and fail on its exit code.
-run_logged() {
-  local label=$1
-  local log=$2
-  shift 2
-  local rc
-  set +e
-  "$@" 2>&1 | tee "$log"
-  rc=${PIPESTATUS[0]}
-  set -e
-  if (( rc != 0 )); then
-    echo "FAIL: [$label] exited with status $rc" >&2
-    exit "$rc"
-  fi
-}
-
-# Require the exact libtest summary (lines, passed, zero failed). A filter that
-# matches zero tests exits 0 with "0 passed", which must never count as a pass.
-check_cargo_result() {
-  local label=$1
-  local expected_lines=$2
-  local expected_passed=$3
-  local log=$4
-  local counts lines passed failed ignored
-  counts=$(awk '
-    /^test result: / {
-      lines++
-      for (i = 1; i <= NF; i++) {
-        if ($i == "passed;") passed += $(i - 1)
-        if ($i == "failed;") failed += $(i - 1)
-        if ($i == "ignored;") ignored += $(i - 1)
-      }
-    }
-    END { printf "%d %d %d %d", lines + 0, passed + 0, failed + 0, ignored + 0 }
-  ' "$log")
-  read -r lines passed failed ignored <<<"$counts"
-  if (( lines != expected_lines || passed != expected_passed || failed != 0 )); then
-    echo "FAIL: [$label] expected $expected_lines libtest result line(s) with $expected_passed passed and 0 failed; saw $lines line(s): $passed passed, $failed failed, $ignored ignored." >&2
-    echo "A zero-test filter or an unexpected suite size is a failure here. Review the tests; do not widen timeouts or weaken assertions to make this pass." >&2
-    exit 1
-  fi
-  echo "COUNT: [$label] $passed passed, $failed failed, $ignored ignored ($lines libtest result line(s))."
-}
+# shellcheck source=scripts/linux-test-counts.sh
+source "$ROOT/scripts/linux-test-counts.sh"
 
 run_cargo_tests() {
   local label=$1
@@ -95,32 +52,6 @@ run_cargo_tests() {
   local log="$LOG_DIR/cargo-$label.log"
   run_logged "$label" "$log" cargo test --locked --manifest-path kernel/Cargo.toml --all-features "$@"
   check_cargo_result "$label" "$expected_lines" "$expected_passed" "$log"
-}
-
-# Node's test runner prints either TAP ("# tests N", Node 22 / non-TTY) or the
-# spec reporter ("ℹ tests N", Node 24 default). Require every counted test to
-# pass and none to be skipped; an empty Node suite must not become a green step.
-check_node_result() {
-  local label=$1
-  local expected_tests=$2
-  local expected_passed=$3
-  local log=$4
-  local counts tests passed failed cancelled skipped todo
-  counts=$(awk '
-    ($1 == "#" || $1 == "ℹ") && $2 == "tests" && $3 ~ /^[0-9]+$/ { tests = $3 }
-    ($1 == "#" || $1 == "ℹ") && $2 == "pass" && $3 ~ /^[0-9]+$/ { passed = $3 }
-    ($1 == "#" || $1 == "ℹ") && $2 == "fail" && $3 ~ /^[0-9]+$/ { failed = $3 }
-    ($1 == "#" || $1 == "ℹ") && $2 == "cancelled" && $3 ~ /^[0-9]+$/ { cancelled = $3 }
-    ($1 == "#" || $1 == "ℹ") && $2 == "skipped" && $3 ~ /^[0-9]+$/ { skipped = $3 }
-    ($1 == "#" || $1 == "ℹ") && $2 == "todo" && $3 ~ /^[0-9]+$/ { todo = $3 }
-    END { printf "%d %d %d %d %d %d", tests + 0, passed + 0, failed + 0, cancelled + 0, skipped + 0, todo + 0 }
-  ' "$log")
-  read -r tests passed failed cancelled skipped todo <<<"$counts"
-  if (( tests != expected_tests || passed != expected_passed || failed != 0 || cancelled != 0 || skipped != 0 || todo != 0 )); then
-    echo "FAIL: [$label] expected tests=$expected_tests pass=$expected_passed with 0 failed/cancelled/skipped/todo; saw tests=$tests pass=$passed fail=$failed cancelled=$cancelled skipped=$skipped todo=$todo." >&2
-    exit 1
-  fi
-  echo "COUNT: [$label] $passed/$tests passed, 0 failed, 0 skipped."
 }
 
 run_node_tests() {
