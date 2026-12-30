@@ -4,7 +4,7 @@
 **状态**：Accepted（文档基线；无生产代码、既有文档或运行时行为变更）  
 **日期**：2026-12-30  
 **基线**：`1cdec06b876570e4f2e3e31ef3594b4859ad9a7b`（开工时 fetch 核对的 `origin/main`，与本文档同树；当时 44 个开放 PR）  
-**上游漂移**：写作期间 #478 合入，`origin/main` 前进到 `42158a9`（仅改 `docs/RECOVERY.md` 与 `recovery_process` 测试，基线回归数 86→87；与本新增目录不冲突）。本分支仍按指定基线 `1cdec06b` 提交。  
+**上游漂移**：写作/提交期间 `origin/main` 继续前进：#478（`42158a9`，`RECOVERY.md` 与 `recovery_process`，回归数 86→87）与 #482（`3a7eeb6`，host 模型文本回传路径：`host/llm.rs`、`host/mod.rs`、`host/round.rs`、`host/model_text.rs` 等；抽查未新增 `redact`/`classify_origin` 调用）。本分支仍按指定基线 `1cdec06b` 提交；合入前需复核这些提交对本文引用行号/模型文本路径的影响。  
 **范围**：仅新增本文件。未修改开放 PR 占用的任何文件，未创建 PR，未进行真实系统攻击测试。
 
 ## 阅读约定
