@@ -500,3 +500,5 @@ mod combined_macro_step_then_applied_open;
 mod combined_conflict_commit_rejected_applied;
 #[path = "recovery_process/combined_conflict_commit_rejected_rejected.rs"]
 mod combined_conflict_commit_rejected_rejected;
+#[path = "recovery_process/combined_conflict_commit_rejected_uncertain.rs"]
+mod combined_conflict_commit_rejected_uncertain;
