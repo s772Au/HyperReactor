@@ -43,6 +43,6 @@ For the full first run, see the [five-branch example](../README.md#run-your-firs
 | How does a device connect? | [设备协议](ADAPTER-PROTOCOL.md) · [坐标](COORDINATES.md) | [Chrome adapter](../browser/adapter.mjs) |
 | What persists? | [归档](ARCHIVE-HOST.md) · [恢复指南](RECOVERY.md) · [访问控制](CONTEXT-ACL.md) · [来源](PROVENANCE.md) | [Recovery tests](../kernel/tests/host_recovery.rs) |
 | What can I safely run? | [Operator safety](../SECURITY.md) · [策略](SECURITY.md) · [托管程序](MANAGED.md) | [Security tests](../kernel/tests/security.rs) |
-| What has been verified? | [Baseline](BASELINE.md) · [Testing](TESTING.md) · [Roadmap](../ROADMAP.md) | [Contribution guide](../CONTRIBUTING.md) |
+| What has been verified? | [Baseline](BASELINE.md) · [Testing](TESTING.md) · [CI governance](ci/README.md) · [Test inventory](ci/TEST-INVENTORY.md) · [Roadmap](../ROADMAP.md) | [Contribution guide](../CONTRIBUTING.md) |
 
 Older module notes include historical experiments, prior defaults and design comparisons. Use the checked-in tests and the generated field table for the selected revision. A historical benchmark cannot certify a new build.

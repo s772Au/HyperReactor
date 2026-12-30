@@ -49,13 +49,6 @@ fn start_late_and_winner(
     (late, winner_ticket)
 }
 
-fn fresh_transport() -> Arc<ScriptedTransport> {
-    Arc::new(ScriptedTransport::new(vec![vec![
-        Step::Event(TransportEvent::FunctionArgsDone { call_id: "fresh-click".into(), name: "click".into(), arguments: r#"{"x":31,"y":41}"#.into() }),
-        Step::Event(TransportEvent::Completed { usage: None }),
-    ]]))
-}
-
 fn assert_two_raw_receipts(raw: &serde_json::Value) -> (serde_json::Value, serde_json::Value) {
     let raw_records = raw["payload"]["pending"]["device_records"].as_array().expect("durable device_records").clone();
     assert_eq!(raw_records.len(), 2, "two durable receipts before recovery: {raw_records:?}");
@@ -71,14 +64,6 @@ fn assert_two_raw_receipts(raw: &serde_json::Value) -> (serde_json::Value, serde
     assert_eq!(raw_winner["id"]["session"], raw_late["id"]["session"], "same host lineage session");
     assert_ne!(raw_winner["id"], raw_late["id"], "action ids differ by stream/call despite same local effect id");
     (raw_winner, raw_late)
-}
-
-fn assert_receipt_attribution(rec: &hyperreactor_kernel::checkpoint::DeviceRecord, raw: &serde_json::Value) {
-    assert_eq!(json!(rec.id), raw["id"], "action_id unchanged by recovery");
-    assert_eq!(rec.ticket, raw["ticket"].as_u64());
-    assert_eq!(json!(rec.trigger), raw["trigger"], "trigger attribution preserved");
-    assert_eq!(rec.effect_id, 1);
-    assert_eq!(rec.invocation, None);
 }
 
 fn check_fresh_delivery(host: &mut Host, t1: Handle, transport: &Arc<ScriptedTransport>, device: &Arc<RecordingDevice>, old: &[hyperreactor_kernel::checkpoint::DeviceRecord], old_session: u64) {
@@ -188,7 +173,7 @@ fn combined_winner_and_late_conflict_abort_hardkill_keeps_receipts_and_reports_n
     assert!(raw["payload"]["pending"]["device_effects"].as_array().expect("durable device_effects").is_empty(), "no pending device descriptor remains");
     assert!(raw["payload"]["pending"]["step_write_ahead"].is_null(), "normal end-of-step checkpoint has no step write-ahead marker");
 
-    let transport = fresh_transport();
+    let transport = fresh_transport(FreshTransport::ClickOnly);
     let device = Arc::new(RecordingDevice::default());
     let mut host = open_point(&dir, "combined", registry(), Some(transport.clone()), device.clone());
     let t1 = host.harness().resolve("T1").expect("stable restored Trigger label");
@@ -207,8 +192,8 @@ fn combined_winner_and_late_conflict_abort_hardkill_keeps_receipts_and_reports_n
     let late_rec = records.iter().find(|r| r.round == Some(1)).expect("late applied record round1").clone();
     assert_eq!(winner_rec.outcome, DeviceOutcome::Applied);
     assert_eq!(late_rec.outcome, DeviceOutcome::Applied, "aborted late receipt keeps Applied after restart");
-    assert_receipt_attribution(&winner_rec, &raw_winner);
-    assert_receipt_attribution(&late_rec, &raw_late);
+    assert_receipt_attribution(&winner_rec, &raw_winner, EffectIdCheck::FixedOne, InvocationCheck::MustBeNone, RoundCheck::Unchecked);
+    assert_receipt_attribution(&late_rec, &raw_late, EffectIdCheck::FixedOne, InvocationCheck::MustBeNone, RoundCheck::Unchecked);
     assert_eq!(winner_rec.trigger, report.restored_triggers[0]);
     let old_session = winner_rec.id.session;
     assert_eq!(late_rec.id.session, old_session);
@@ -258,7 +243,7 @@ fn combined_winner_applied_and_late_completed_with_pending_device_effect_hardkil
     assert_eq!(raw_effects[0]["epoch"], json!(1));
     assert!(raw_effects[0]["trigger"].is_object(), "pending device_effect carries trigger attribution: {raw_effects:?}");
 
-    let transport = fresh_transport();
+    let transport = fresh_transport(FreshTransport::ClickOnly);
     let device = Arc::new(RecordingDevice::default());
     let mut host = open_point(&dir, "combined", registry(), Some(transport.clone()), device.clone());
     let t1 = host.harness().resolve("T1").expect("stable restored Trigger label");
@@ -276,8 +261,8 @@ fn combined_winner_applied_and_late_completed_with_pending_device_effect_hardkil
     let late_rec = records.iter().find(|r| r.round == Some(1)).expect("late recovered record round1").clone();
     assert_eq!(winner_rec.outcome, DeviceOutcome::Applied);
     assert_eq!(late_rec.outcome, DeviceOutcome::Uncertain, "Pending late receipt becomes Uncertain after restart");
-    assert_receipt_attribution(&winner_rec, &raw_winner);
-    assert_receipt_attribution(&late_rec, &raw_late);
+    assert_receipt_attribution(&winner_rec, &raw_winner, EffectIdCheck::FixedOne, InvocationCheck::MustBeNone, RoundCheck::Unchecked);
+    assert_receipt_attribution(&late_rec, &raw_late, EffectIdCheck::FixedOne, InvocationCheck::MustBeNone, RoundCheck::Unchecked);
     assert_eq!(winner_rec.trigger, report.restored_triggers[0]);
     let old_session = winner_rec.id.session;
     assert_eq!(late_rec.id.session, old_session);

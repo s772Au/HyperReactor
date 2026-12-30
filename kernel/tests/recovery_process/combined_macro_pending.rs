@@ -49,28 +49,6 @@ fn open_combined_macro(dir: &Path, device: Arc<RecordingDevice>, streams: Arc<St
     (host, t1, t2)
 }
 
-fn fresh_transport() -> Arc<ScriptedTransport> {
-    Arc::new(ScriptedTransport::new(vec![
-        vec![
-            Step::Event(TransportEvent::FunctionArgsDone {
-                call_id: "fresh-click".into(),
-                name: "click".into(),
-                arguments: r#"{"x":31,"y":41}"#.into(),
-            }),
-            Step::Event(TransportEvent::Completed { usage: None }),
-        ],
-        vec![
-            Step::Event(TransportEvent::FunctionArgsDone {
-                call_id: "fresh-macro".into(),
-                name: "macro".into(),
-                arguments: r#"{"id":"press","args":[]}"#.into(),
-            }),
-            Step::Event(TransportEvent::Completed { usage: None }),
-        ],
-        vec![Step::Event(TransportEvent::Completed { usage: None })],
-    ]))
-}
-
 #[test]
 fn macro_pending_worker() {
     let Ok(dir) = std::env::var("HR_COMBINED_MACRO_PENDING_DIR") else { return; };
@@ -167,7 +145,7 @@ fn combined_winner_committed_and_late_macro_click_pending_hardkill_recovers_once
     let raw: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(dir.join("state.json")).expect("read durable state")).unwrap();
     let (raw_winner, raw_macro) = assert_raw_receipts(&raw);
 
-    let transport = fresh_transport();
+    let transport = fresh_transport(FreshTransport::ClickThenMacroPress);
     let device = Arc::new(RecordingDevice::default());
     let mut host = open_point(&dir, "combined-macro", registry(), Some(transport.clone()), device.clone());
     let t1 = host.harness().resolve("T1").expect("stable restored winner Trigger label");

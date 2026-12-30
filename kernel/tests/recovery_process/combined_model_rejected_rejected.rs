@@ -94,26 +94,6 @@ fn model_rejected_rejected_worker() {
     std::process::exit(74);
 }
 
-fn fresh_transport() -> Arc<ScriptedTransport> {
-    Arc::new(ScriptedTransport::new(vec![vec![
-        Step::Event(TransportEvent::FunctionArgsDone {
-            call_id: "fresh-click".into(),
-            name: "click".into(),
-            arguments: r#"{"x":31,"y":41}"#.into(),
-        }),
-        Step::Event(TransportEvent::Completed { usage: None }),
-    ]]))
-}
-
-fn assert_receipt_attribution(rec: &hyperreactor_kernel::checkpoint::DeviceRecord, raw: &serde_json::Value) {
-    assert_eq!(json!(rec.id), raw["id"], "action_id unchanged by recovery");
-    assert_eq!(rec.ticket, raw["ticket"].as_u64());
-    assert_eq!(json!(rec.trigger), raw["trigger"], "trigger attribution preserved");
-    assert_eq!(json!(rec.effect_id), raw["effect_id"], "effect id preserved");
-    assert_eq!(json!(rec.invocation), raw["invocation"], "invocation stays None");
-    assert_eq!(json!(rec.round), raw["round"], "round preserved");
-}
-
 #[test]
 fn combined_winner_applied_and_late_model_rejected_rejected_hardkill_recovers_terminal_receipts_without_replay() {
     let dir = temp_dir("model-rejected-rejected");
@@ -150,7 +130,7 @@ fn combined_winner_applied_and_late_model_rejected_rejected_hardkill_recovers_te
     assert!(pending["device_effects"].as_array().expect("durable device_effects").is_empty(), "both late clicks are terminal, so no pending device_effect descriptor: {}", pending["device_effects"]);
     assert!(pending["step_write_ahead"].is_null(), "normal checkpoint has no step write-ahead marker");
 
-    let transport = fresh_transport();
+    let transport = fresh_transport(FreshTransport::ClickOnly);
     let device = Arc::new(RecordingDevice::default());
     let mut host = open_point(&dir, "combined-model-rejected-rejected", registry(), Some(transport.clone()), device.clone());
     let t1 = host.harness().resolve("T1").expect("stable restored Trigger label");
@@ -181,9 +161,9 @@ fn combined_winner_applied_and_late_model_rejected_rejected_hardkill_recovers_te
     assert_eq!(winner_rec.outcome, DeviceOutcome::Applied);
     assert_eq!(late_1.outcome, DeviceOutcome::Rejected, "first late Rejected receipt stays Rejected on reopen");
     assert_eq!(late_2.outcome, DeviceOutcome::Rejected, "second late Rejected receipt stays Rejected on reopen");
-    assert_receipt_attribution(&winner_rec, &raw_winner);
-    assert_receipt_attribution(&late_1, &raw_late_1);
-    assert_receipt_attribution(&late_2, &raw_late_2);
+    assert_receipt_attribution(&winner_rec, &raw_winner, EffectIdCheck::Raw, InvocationCheck::RawStaysNone, RoundCheck::Raw);
+    assert_receipt_attribution(&late_1, &raw_late_1, EffectIdCheck::Raw, InvocationCheck::RawStaysNone, RoundCheck::Raw);
+    assert_receipt_attribution(&late_2, &raw_late_2, EffectIdCheck::Raw, InvocationCheck::RawStaysNone, RoundCheck::Raw);
     assert_eq!(winner_rec.trigger, hc_t1);
     assert_eq!(late_1.trigger, hc_t1);
     assert_eq!(late_2.trigger, hc_t1);

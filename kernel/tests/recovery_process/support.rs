@@ -2,8 +2,8 @@
 //!
 //! Every item here is a pure function or a per-test value: there is no
 //! process-wide mutable state, environment variable, lock, or fixed path.
-//! Scenario builders, fresh transports, raw-receipt assertions, and worker
-//! bodies stay in each scenario module.
+//! Scenario builders, raw-receipt assertions, and worker bodies stay in each
+//! scenario module.
 use super::*;
 use hyperreactor_kernel::{
     checkpoint::DeviceRecord,
@@ -71,6 +71,124 @@ pub fn temp_dir(tag: &str) -> PathBuf {
     ));
     std::fs::create_dir(&dir).unwrap();
     dir
+}
+
+/// The fresh-delivery script a recovered Host must consume.
+///
+/// Every variant starts with the same click-only turn: a `fresh-click`
+/// FunctionArgsDone at `{"x":31,"y":41}`, then `Completed`. Later turns are
+/// listed explicitly so each scenario's script and its order stay visible.
+#[derive(Clone, Copy)]
+pub enum FreshTransport {
+    /// One click turn: `fresh-click`, then `Completed`.
+    ClickOnly,
+    /// A click turn, a `press_twice` macro turn, then one empty `Completed` turn.
+    ClickThenMacroPressTwice,
+    /// A click turn, a `press` macro turn, then one empty `Completed` turn.
+    ClickThenMacroPress,
+    /// A click turn, a `press_wait_press` macro turn with a
+    /// `fresh-macro-step` text delta, then one empty `Completed` turn.
+    ClickThenMacroPressWaitPress,
+    /// A click turn, a `press_then_wait` macro turn with a
+    /// `fresh-macro-step` text delta, then one empty `Completed` turn.
+    ClickThenMacroPressThenWait,
+}
+
+pub fn fresh_transport(script: FreshTransport) -> Arc<ScriptedTransport> {
+    match script {
+        FreshTransport::ClickOnly => Arc::new(ScriptedTransport::new(vec![vec![
+            Step::Event(TransportEvent::FunctionArgsDone {
+                call_id: "fresh-click".into(),
+                name: "click".into(),
+                arguments: r#"{"x":31,"y":41}"#.into(),
+            }),
+            Step::Event(TransportEvent::Completed { usage: None }),
+        ]])),
+        FreshTransport::ClickThenMacroPressTwice => Arc::new(ScriptedTransport::new(vec![
+            vec![
+                Step::Event(TransportEvent::FunctionArgsDone {
+                    call_id: "fresh-click".into(),
+                    name: "click".into(),
+                    arguments: r#"{"x":31,"y":41}"#.into(),
+                }),
+                Step::Event(TransportEvent::Completed { usage: None }),
+            ],
+            vec![
+                Step::Event(TransportEvent::FunctionArgsDone {
+                    call_id: "fresh-macro".into(),
+                    name: "macro".into(),
+                    arguments: r#"{"id":"press_twice","args":[]}"#.into(),
+                }),
+                Step::Event(TransportEvent::Completed { usage: None }),
+            ],
+            vec![Step::Event(TransportEvent::Completed { usage: None })],
+        ])),
+        FreshTransport::ClickThenMacroPress => Arc::new(ScriptedTransport::new(vec![
+            vec![
+                Step::Event(TransportEvent::FunctionArgsDone {
+                    call_id: "fresh-click".into(),
+                    name: "click".into(),
+                    arguments: r#"{"x":31,"y":41}"#.into(),
+                }),
+                Step::Event(TransportEvent::Completed { usage: None }),
+            ],
+            vec![
+                Step::Event(TransportEvent::FunctionArgsDone {
+                    call_id: "fresh-macro".into(),
+                    name: "macro".into(),
+                    arguments: r#"{"id":"press","args":[]}"#.into(),
+                }),
+                Step::Event(TransportEvent::Completed { usage: None }),
+            ],
+            vec![Step::Event(TransportEvent::Completed { usage: None })],
+        ])),
+        FreshTransport::ClickThenMacroPressWaitPress => Arc::new(ScriptedTransport::new(vec![
+            vec![
+                Step::Event(TransportEvent::FunctionArgsDone {
+                    call_id: "fresh-click".into(),
+                    name: "click".into(),
+                    arguments: r#"{"x":31,"y":41}"#.into(),
+                }),
+                Step::Event(TransportEvent::Completed { usage: None }),
+            ],
+            vec![
+                Step::Event(TransportEvent::FunctionArgsDone {
+                    call_id: "fresh-macro".into(),
+                    name: "macro".into(),
+                    arguments: r#"{"id":"press_wait_press","args":[]}"#.into(),
+                }),
+                Step::Event(TransportEvent::Completed { usage: None }),
+            ],
+            vec![
+                Step::Event(TransportEvent::TextDelta("fresh-macro-step".into())),
+                Step::Event(TransportEvent::Completed { usage: None }),
+            ],
+            vec![Step::Event(TransportEvent::Completed { usage: None })],
+        ])),
+        FreshTransport::ClickThenMacroPressThenWait => Arc::new(ScriptedTransport::new(vec![
+            vec![
+                Step::Event(TransportEvent::FunctionArgsDone {
+                    call_id: "fresh-click".into(),
+                    name: "click".into(),
+                    arguments: r#"{"x":31,"y":41}"#.into(),
+                }),
+                Step::Event(TransportEvent::Completed { usage: None }),
+            ],
+            vec![
+                Step::Event(TransportEvent::FunctionArgsDone {
+                    call_id: "fresh-macro".into(),
+                    name: "macro".into(),
+                    arguments: r#"{"id":"press_then_wait","args":[]}"#.into(),
+                }),
+                Step::Event(TransportEvent::Completed { usage: None }),
+            ],
+            vec![
+                Step::Event(TransportEvent::TextDelta("fresh-macro-step".into())),
+                Step::Event(TransportEvent::Completed { usage: None }),
+            ],
+            vec![Step::Event(TransportEvent::Completed { usage: None })],
+        ])),
+    }
 }
 
 /// How the worker subprocess is expected to end at the window under test.
@@ -148,9 +266,9 @@ pub enum EffectIdCheck {
 
 /// Which invocation-attribution assertion a recovered receipt must satisfy.
 ///
-/// `RawStaysNone` and `MustBeNone` are used by the other recovery families'
-/// existing local variants; they stay in this vocabulary so one shared
-/// assertion can express every attribution shape in the suite.
+/// `RawStaysNone` and `MustBeNone` cover the invocation shapes used by the
+/// model and Program scenarios; one shared assertion expresses every
+/// attribution shape in the suite.
 #[derive(Clone, Copy)]
 pub enum InvocationCheck {
     /// `json!(rec.invocation) == raw["invocation"]`, as a macro invocation.

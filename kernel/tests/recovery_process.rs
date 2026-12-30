@@ -351,8 +351,8 @@ mod device_dispatch;
 mod combined_winner_late;
 #[path = "recovery_process/combined_late_applied.rs"]
 mod combined_late_applied;
-#[path = "recovery_process/combined_conflict_commit.rs"]
-mod combined_conflict_commit;
+#[path = "recovery_process/combined_conflict_commit_matrix.rs"]
+mod combined_conflict_commit_matrix;
 #[path = "recovery_process/combined_recovery_edges.rs"]
 mod combined_recovery_edges;
 #[path = "recovery_process/combined_program_pending.rs"]
@@ -443,8 +443,6 @@ mod combined_model_uncertain_uncertain;
 mod combined_macro_twice_first_uncertain;
 #[path = "recovery_process/combined_macro_twice_first_rejected.rs"]
 mod combined_macro_twice_first_rejected;
-#[path = "recovery_process/combined_conflict_commit_applied_applied.rs"]
-mod combined_conflict_commit_applied_applied;
 #[path = "recovery_process/combined_macro_twice_first_pending.rs"]
 mod combined_macro_twice_first_pending;
 #[path = "recovery_process/combined_macro_twice_first_possible.rs"]
@@ -487,10 +485,6 @@ mod combined_macro_step_applied_returned;
 mod combined_macro_step_then_pending_open;
 #[path = "recovery_process/combined_macro_step_then_rejected.rs"]
 mod combined_macro_step_then_rejected;
-#[path = "recovery_process/combined_conflict_commit_applied_rejected.rs"]
-mod combined_conflict_commit_applied_rejected;
-#[path = "recovery_process/combined_conflict_commit_applied_uncertain.rs"]
-mod combined_conflict_commit_applied_uncertain;
 #[path = "recovery_process/combined_macro_step_then_uncertain.rs"]
 mod combined_macro_step_then_uncertain;
 #[path = "recovery_process/combined_macro_step_then_rejected_open.rs"]
@@ -499,45 +493,189 @@ mod combined_macro_step_then_rejected_open;
 mod combined_macro_step_then_uncertain_open;
 #[path = "recovery_process/combined_macro_step_then_applied_open.rs"]
 mod combined_macro_step_then_applied_open;
-#[path = "recovery_process/combined_conflict_commit_rejected_applied.rs"]
-mod combined_conflict_commit_rejected_applied;
-#[path = "recovery_process/combined_conflict_commit_rejected_rejected.rs"]
-mod combined_conflict_commit_rejected_rejected;
-#[path = "recovery_process/combined_conflict_commit_rejected_uncertain.rs"]
-mod combined_conflict_commit_rejected_uncertain;
-#[path = "recovery_process/combined_conflict_commit_uncertain_applied.rs"]
-mod combined_conflict_commit_uncertain_applied;
-#[path = "recovery_process/combined_conflict_commit_uncertain_rejected.rs"]
-mod combined_conflict_commit_uncertain_rejected;
-#[path = "recovery_process/combined_conflict_commit_uncertain_uncertain.rs"]
-mod combined_conflict_commit_uncertain_uncertain;
-#[path = "recovery_process/combined_conflict_commit_rejected.rs"]
-mod combined_conflict_commit_rejected;
-#[path = "recovery_process/combined_conflict_commit_uncertain.rs"]
-mod combined_conflict_commit_uncertain;
-#[path = "recovery_process/combined_conflict_commit_two_late.rs"]
-mod combined_conflict_commit_two_late;
-#[path = "recovery_process/combined_conflict_commit_text_only.rs"]
-mod combined_conflict_commit_text_only;
-#[path = "recovery_process/combined_conflict_commit_two_late_uncertain_uncertain.rs"]
-mod combined_conflict_commit_two_late_uncertain_uncertain;
-#[path = "recovery_process/combined_conflict_commit_two_late_applied_applied.rs"]
-mod combined_conflict_commit_two_late_applied_applied;
-#[path = "recovery_process/combined_conflict_commit_two_late_applied_rejected.rs"]
-mod combined_conflict_commit_two_late_applied_rejected;
-#[path = "recovery_process/combined_conflict_commit_two_late_rejected_applied.rs"]
-mod combined_conflict_commit_two_late_rejected_applied;
-#[path = "recovery_process/combined_conflict_commit_two_late_rejected_rejected.rs"]
-mod combined_conflict_commit_two_late_rejected_rejected;
-#[path = "recovery_process/combined_conflict_commit_two_late_rejected_uncertain.rs"]
-mod combined_conflict_commit_two_late_rejected_uncertain;
-#[path = "recovery_process/combined_conflict_commit_two_late_uncertain_applied.rs"]
-mod combined_conflict_commit_two_late_uncertain_applied;
-#[path = "recovery_process/combined_conflict_commit_two_late_uncertain_rejected.rs"]
-mod combined_conflict_commit_two_late_uncertain_rejected;
-#[path = "recovery_process/combined_conflict_commit_three_late.rs"]
-mod combined_conflict_commit_three_late;
-#[path = "recovery_process/combined_conflict_commit_three_clicks.rs"]
-mod combined_conflict_commit_three_clicks;
-#[path = "recovery_process/combined_conflict_commit_two_late_text_applied.rs"]
-mod combined_conflict_commit_two_late_text_applied;
+
+// Static hygiene gate for the table-driven recovery families (#513). New
+// archive-conflict commit scenarios must be rows in the single matrix file,
+// reuse the shared `support.rs` helpers, register one parent test per row and
+// keep the matching `docs/RECOVERY.md` entries. No production code is involved.
+fn recovery_gate_defines_fn(source: &str, name: &str) -> bool {
+    source.lines().any(|line| {
+        let code = line.split("//").next().unwrap_or("").trim_start();
+        let rest = [
+            "pub(crate) fn ",
+            "pub(super) fn ",
+            "pub fn ",
+            "async fn ",
+            "unsafe fn ",
+            "const fn ",
+            "fn ",
+        ]
+        .iter()
+        .find_map(|prefix| code.strip_prefix(prefix));
+        let Some(rest) = rest else { return false };
+        let Some(after) = rest.trim_start().strip_prefix(name) else { return false };
+        after.trim_start().starts_with('(')
+    })
+}
+
+fn recovery_gate_field(block: &str, field: &str) -> Vec<String> {
+    let needle = format!("{field}: \"");
+    block
+        .lines()
+        .filter_map(|line| {
+            let start = line.find(&needle)? + needle.len();
+            let rest = &line[start..];
+            let end = rest.find('"')?;
+            Some(rest[..end].to_string())
+        })
+        .collect()
+}
+
+fn recovery_gate_registered_tests(matrix: &str) -> Vec<String> {
+    let marker = "\nconflict_window_tests!(\n";
+    let start = matrix.find(marker).expect("conflict_window_tests! invocation") + marker.len();
+    let rest = &matrix[start..];
+    let end = rest.find("\n);").expect("conflict_window_tests! end");
+    rest[..end]
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with("//"))
+        .map(|line| line.trim_end_matches(',').trim().to_string())
+        .collect()
+}
+
+#[test]
+fn recovery_family_static_gate() {
+    use std::collections::BTreeSet;
+
+    let kernel = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let dir = kernel.join("tests/recovery_process");
+    let mut files: Vec<String> = std::fs::read_dir(&dir)
+        .expect("read recovery_process directory")
+        .map(|entry| {
+            entry
+                .expect("read recovery_process entry")
+                .file_name()
+                .to_string_lossy()
+                .into_owned()
+        })
+        .filter(|name| name.ends_with(".rs"))
+        .collect();
+    files.sort();
+    let conflict_files: Vec<&str> = files
+        .iter()
+        .filter(|name| name.starts_with("combined_conflict_commit") && name.ends_with(".rs"))
+        .map(String::as_str)
+        .collect();
+    assert_eq!(
+        conflict_files,
+        vec!["combined_conflict_commit_matrix.rs"],
+        "archive-conflict commit scenarios must stay in the single table-driven matrix file; do not add per-combination files"
+    );
+
+    // New recovery modules must reuse support.rs instead of copying its helpers.
+    // #525 removed local helper copies from the other families; device_dispatch.rs keeps its
+    // private until helper as an intentional exception.
+    let legacy_local_helpers = ["device_dispatch.rs"];
+    let shared_helpers = ["until", "wait_until", "deliver_flow", "click_tool", "temp_dir", "spawn_child", "fresh_transport", "assert_receipt_attribution"];
+    for name in &files {
+        if name == "support.rs" || legacy_local_helpers.contains(&name.as_str()) {
+            continue;
+        }
+        let source = std::fs::read_to_string(dir.join(name)).expect("read recovery_process module");
+        for helper in shared_helpers {
+            assert!(
+                !recovery_gate_defines_fn(&source, helper),
+                "{name} defines a local `fn {helper}`; reuse the shared helper from support.rs"
+            );
+        }
+    }
+
+    // Every scenario row needs a unique test_name/env_key and its parent test registration.
+    let matrix = std::fs::read_to_string(dir.join("combined_conflict_commit_matrix.rs"))
+        .expect("read conflict matrix source")
+        .replace("\r\n", "\n");
+    let table_start = matrix.find("const SCENARIOS:").expect("SCENARIOS table");
+    let rows_start = matrix[table_start..].find("&[").expect("SCENARIOS array start") + table_start + 2;
+    let rows_end = matrix[rows_start..].find("\n];").expect("SCENARIOS array end") + rows_start;
+    let table = &matrix[rows_start..rows_end];
+    let test_names = recovery_gate_field(table, "test_name");
+    let env_keys = recovery_gate_field(table, "env_key");
+    assert!(!test_names.is_empty(), "SCENARIOS table has no rows");
+    assert_eq!(env_keys.len(), test_names.len(), "each scenario row needs one env_key");
+    let mut seen_names = BTreeSet::new();
+    let mut seen_keys = BTreeSet::new();
+    for name in &test_names {
+        assert!(seen_names.insert(name.as_str()), "duplicate SCENARIOS test_name {name}");
+    }
+    for key in &env_keys {
+        assert!(seen_keys.insert(key.as_str()), "duplicate SCENARIOS env_key {key}");
+    }
+    let registered = recovery_gate_registered_tests(&matrix);
+    assert_eq!(
+        registered.len(),
+        test_names.len(),
+        "every SCENARIOS row needs one conflict_window_tests! registration: rows={} registered={}",
+        test_names.len(),
+        registered.len()
+    );
+    let registered_set: BTreeSet<&str> = registered.iter().map(String::as_str).collect();
+    assert_eq!(registered_set.len(), registered.len(), "duplicate conflict_window_tests! registration");
+    let expected_set: BTreeSet<&str> = test_names.iter().map(String::as_str).collect();
+    assert_eq!(registered_set, expected_set, "SCENARIOS rows and conflict_window_tests! entries differ");
+
+    // The top-level test target must wire only the family matrix module.
+    let root = std::fs::read_to_string(kernel.join("tests/recovery_process.rs")).expect("read recovery_process.rs");
+    let entries: Vec<&str> = root
+        .lines()
+        .map(str::trim)
+        .filter(|line| {
+            line.starts_with("#[path = \"recovery_process/combined_conflict_commit")
+                || line.starts_with("mod combined_conflict_commit")
+        })
+        .collect();
+    assert_eq!(
+        entries,
+        vec![
+            "#[path = \"recovery_process/combined_conflict_commit_matrix.rs\"]",
+            "mod combined_conflict_commit_matrix;",
+        ],
+        "recovery_process.rs must register only the conflict matrix module"
+    );
+
+    // docs/RECOVERY.md must keep one family reference per scenario row and no old file paths.
+    let docs = std::fs::read_to_string(kernel.join("../docs/RECOVERY.md"))
+        .expect("read docs/RECOVERY.md")
+        .replace("\r\n", "\n");
+    let prefix = "combined_conflict_commit_";
+    let mut matrix_refs = 0usize;
+    let mut rest = docs.as_str();
+    while let Some(pos) = rest.find(prefix) {
+        let tail = &rest[pos + prefix.len()..];
+        let end = tail
+            .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '.'))
+            .unwrap_or(tail.len());
+        let file = &tail[..end];
+        assert_eq!(
+            file, "matrix.rs",
+            "docs/RECOVERY.md references a per-combination conflict file: {prefix}{file}"
+        );
+        matrix_refs += 1;
+        rest = &tail[end..];
+    }
+    assert_eq!(
+        matrix_refs,
+        test_names.len() + 1,
+        "docs/RECOVERY.md must keep the family header plus one entry per matrix scenario"
+    );
+    assert!(
+        docs.contains(&format!("{} 个组合场景", test_names.len())),
+        "docs/RECOVERY.md must record the {} matrix scenarios",
+        test_names.len()
+    );
+    assert!(
+        docs.contains(&format!("下列 {} 条均指向该家族文件", test_names.len())),
+        "docs/RECOVERY.md must point all {} scenarios at the family file",
+        test_names.len()
+    );
+}

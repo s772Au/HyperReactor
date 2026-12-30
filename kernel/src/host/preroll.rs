@@ -1840,6 +1840,10 @@ impl PreRoll {
                 slot.ticket = None;
                 slot.settled = true;
                 slot.failure = Some(CAPTURE_TIMEOUT);
+                // The host abandoned this capture request: forget its bridge
+                // ticket so it no longer keeps the device pump active. A late
+                // reply then finds no slot here and is ignored.
+                host.bridge.forget_capture_request(ticket);
                 timed_out.push((slot.trigger, slot.feed, slot.instant_us, slot.deadline_us, slot.live, ticket));
             }
         }

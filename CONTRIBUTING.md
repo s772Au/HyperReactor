@@ -29,9 +29,9 @@ Read the [shared scenario](ROADMAP.md#one-scenario-for-contributors) and check o
 ## Before opening a pull request
 
 1. Describe what changes for a user and which behavior must stay unchanged. Link the relevant [design principle](docs/PHILOSOPHY.md) if the tradeoff spans modules.
-2. Run focused tests and `npm test`. Use [the testing guide](docs/TESTING.md) to choose process and browser checks. State which were run, which were skipped and why.
+2. Run focused tests and `npm test`. Use [the testing guide](docs/TESTING.md) to choose process and browser checks; use the [layered CI gates](docs/ci/README.md) (`python scripts/ci/run_gate.py --layer fast-windows`, then `integration-windows`) to see per-step counts, durations and failures without `&&` short-circuiting. State which were run, which were skipped and why.
 3. Show a counterexample or regression test. For timing work include clock source, workload, sample count, percentiles, failures and completed work per class. Separate cold and warm results.
-4. Check `git diff --check` and inspect the staged file list. Avoid repository-wide formatting in a focused patch. Regenerate the Trigger contract if you change the registry.
+4. Check `git diff --check` and inspect the staged file list. Avoid repository-wide formatting in a focused patch: the fmt ratchet only blocks new formatting debt on changed lines. Do not add new Clippy warnings; `scripts/ci/clippy-baseline.json` is explicit legacy debt and must not be refreshed just to pass. Regenerate the Trigger contract if you change the registry.
 5. Open a pull request explaining compatibility, residual risk and rollback. CI uses local fixtures and read-only repository access.
 
 By submitting a contribution, you agree that your contribution is licensed under the repository's [Apache-2.0 license](LICENSE). Only submit material you are authorized to contribute.
