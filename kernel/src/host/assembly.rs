@@ -2839,7 +2839,6 @@ fn estimate_cached(
     )
 }
 
-#[allow(dead_code)]
 fn estimate(
     path: &HistoryShape,
     parts: &[SuffixPart],
@@ -2948,8 +2947,10 @@ fn trim_images(
     measure(parts) <= limit
 }
 
-/// Cut the suffix until the request fits: images first, then the oldest
-/// blocks by cumulative cost. Returns how many blocks were dropped.
+/// Cut the suffix until the request fits: unpinned images first, then the
+/// oldest unpinned blocks by cumulative cost. Pinned blocks are never dropped
+/// by the budget: when no unpinned real block is left, degradation stops and
+/// the caller rejects the round. Returns how many blocks were dropped.
 fn degrade_suffix(
     host: &Host,
     recipe: &Recipe,
@@ -2970,15 +2971,19 @@ fn degrade_suffix(
             .count()
             > 1
     {
-        let index = parts
+        let candidate = parts
             .iter()
             .position(|part| !matches!(part, SuffixPart::Notice { .. }) && part.is_image() && !part.pinned())
             .or_else(|| {
                 parts.iter().position(|part| {
                     !matches!(part, SuffixPart::Notice { .. }) && !part.pinned()
                 })
-            })
-            .unwrap_or(0);
+            });
+        // Pinned blocks are never dropped by the budget. With no unpinned real
+        // candidate left, stop degrading and leave `report` over budget so the
+        // caller fails closed (CompactionRequired/OverBudget) instead of
+        // silently removing a pinned block.
+        let Some(index) = candidate else { break };
         parts.remove(index);
         *report = estimate_cached(host, recipe, parts, tools, max_output, limits);
     }
