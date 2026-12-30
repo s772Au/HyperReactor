@@ -32,10 +32,13 @@ def phases(workload):
         yield "unchanged", args, None
         yield "bin-comment", args, "kernel/src/bin/hr-host.rs"
         yield "lib-comment", args, "kernel/src/lib.rs"
-    elif workload in ("check", "lib"):
+    elif workload in ("check", "check-touch", "lib"):
         args = ["--lib"] if workload == "lib" else ["--all-targets", "--keep-going"]
         for name in ("clean", "unchanged"):
             yield name, args, None
+        if workload == "check-touch":
+            yield "lib-touch", args, "kernel/src/lib.rs"
+            yield "post-touch", args, None
     else:
         args = [item for test in TESTS for item in ("--test", test)]
         yield "compile-tests", [*args, "--no-run"], None
@@ -63,8 +66,12 @@ def measure(command, source, env):
 
 
 def profile(args, root):
-    incremental = args.incremental if args.incremental is not None else int(args.workload == "build")
+    incremental = args.incremental
+    if incremental is None:
+        incremental = int(args.workload in ("build", "check-touch"))
     subcommand = "test" if args.workload == "lib" else args.workload
+    if args.workload == "check-touch":
+        subcommand = "check"
     command = ["cargo", subcommand, "--offline", "--locked", "--all-features",
                "--manifest-path", "kernel/Cargo.toml", "--jobs", str(args.jobs), "--timings"]
     with tempfile.TemporaryDirectory(prefix="hr-build-") as scratch:
@@ -84,7 +91,9 @@ def profile(args, root):
         }
         timing = target / "cargo-timings" / "cargo-timing.html"
         for name, extra, edit in phases(args.workload):
-            if edit:
+            if name == "lib-touch":
+                os.utime(source / edit)
+            elif edit:
                 with (source / edit).open("r+b") as file:
                     file.seek(0, os.SEEK_END)
                     file.write(EDIT)
@@ -105,13 +114,15 @@ def profile(args, root):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("workload", choices=("build", "check", "lib", "test"),
-                        help="hr-host builds, all-target checks, cold/warm library tests, "
-                             "or separate compile and run costs for four integration suites")
+    parser.add_argument("workload", choices=("build", "check", "check-touch", "lib", "test"),
+                        help="hr-host builds, all-target checks, all-target checks before and "
+                             "after touching lib.rs, cold/warm library tests, or separate "
+                             "compile and run costs for four integration suites")
     parser.add_argument("--commit", default="HEAD", help="trusted local revision (default HEAD)")
     parser.add_argument("--jobs", type=int, default=2)
     parser.add_argument("--incremental", choices=(0, 1), type=int,
-                        help="Cargo incremental compilation (default 1 for build, 0 otherwise)")
+                        help="Cargo incremental compilation (default 1 for build and check-touch, "
+                             "0 otherwise)")
     parser.add_argument("--timings-dir", type=Path, help="new directory for Cargo HTML reports")
     args = parser.parse_args(argv)
     if sys.platform != "linux":

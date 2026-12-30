@@ -47,6 +47,39 @@ class LinuxBuildProfile(unittest.TestCase):
         self.assertEqual(touched, [[False, False], [False, False], [True, False], [True, True]])
         self.assertEqual(before, [(profile.ROOT / file).read_bytes() for file in edits])
 
+    def test_check_touch_changes_only_the_exported_library_timestamp(self):
+        library = Path("kernel/src/lib.rs")
+        original = profile.ROOT / library
+        content = original.read_bytes()
+        mtime = original.stat().st_mtime_ns
+        observed = []
+        copies = []
+
+        def capture(command, source, env):
+            self.assertEqual(command[:2], ["cargo", "check"])
+            self.assertIn("--all-targets", command)
+            self.assertEqual(env["CARGO_INCREMENTAL"], "1")
+            copy = source / library
+            self.assertNotEqual(copy, original)
+            copies.append(copy.read_bytes())
+            if not observed:
+                # Make the timestamp change deterministic even on coarse filesystems.
+                os.utime(copy, (1, 1))
+            observed.append(copy.stat().st_mtime_ns)
+            return {"exit_code": 0}
+
+        output = io.StringIO()
+        with patch.object(profile, "measure", capture), contextlib.redirect_stdout(output):
+            self.assertEqual(profile.main(["check-touch"]), 0)
+        phases = [json.loads(line)["phase"] for line in output.getvalue().splitlines()]
+        self.assertEqual(phases, ["clean", "unchanged", "lib-touch", "post-touch"])
+        self.assertEqual(observed[0], observed[1])
+        self.assertGreater(observed[2], observed[1])
+        self.assertEqual(observed[2], observed[3])
+        self.assertEqual(len(set(copies)), 1)
+        self.assertEqual(original.stat().st_mtime_ns, mtime)
+        self.assertEqual(original.read_bytes(), content)
+
     def test_first_failure_is_reported_and_stops_the_run(self):
         output = io.StringIO()
         with patch.object(profile, "measure", return_value={"exit_code": 101}) as invoke:
