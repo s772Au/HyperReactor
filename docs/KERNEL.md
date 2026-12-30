@@ -15,6 +15,8 @@
 
 运行中通过 `Host::register` 加载模型 Trigger 时，内核先检查槽位、权限和准入条件。若已接入归档，宿主在发布实例前保存初始前缀。保存失败返回 `RegisterError::Archive`，不占用槽位、订阅或保留通道，也不发出创建事件。修复归档后可在同一槽位重试。用 `cargo test --offline --locked --manifest-path kernel/Cargo.toml --features sqlite --test trigger_wiring -- a_failed_live_mount_` 验证长任务仍在输出时的加载失败、重试及两轮完成顺序。
 
+`Host::register_planned` 在普通注册后还会应用管理和宏策略。若这一步拒绝了嵌入方提供的计划，宿主当场撤回本次取得的实例，释放它占有的语音通道或临时额度。调用方可以在下一次 `step` 前重试。已经产生的创建和撤销事件仍可观察，旧实例的创建事件不会重新申请额度。其他实例的绑定和临时额度到期时间保持不变。
+
 `Harness::ready` 先跑旧槽位，再跑 `Kernel::ready`，所以旧测试里 `pop()` 的顺序不变。`Harness::deadline` 两类槽位都算；契约槽位在 `awaiting`（暂存）时只报到期时间，不报下一时隙；被 `stop fire` 停掉发射的实例只报到期时间。
 
 ## 2. 管理语言：`Harness::tg`

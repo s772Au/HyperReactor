@@ -2254,25 +2254,39 @@ impl Host {
             if !enabled {
                 // Resolution refuses every shape that cannot act on the switch.
                 // A hand-built plan that skipped it must not look successful.
-                self.harness.kernel_mut().revoke(None, handle, crate::Rights::ALL, |_, _, _| true);
+                self.rollback_registration(handle);
                 return Err(RegisterError::Prompt);
             }
         }
         if matches!(trigger.execution, config::ExecutionMode::MacroOnly | config::ExecutionMode::MacroSelector) {
             if !self.harness.kernel_mut().set_macro_only(handle, true) {
-                self.harness.kernel_mut().revoke(None, handle, crate::Rights::ALL, |_, _, _| true);
+                self.rollback_registration(handle);
                 return Err(RegisterError::Prompt);
             }
             if trigger.execution == config::ExecutionMode::MacroSelector {
                 if !self.harness.kernel().macro_selector(handle)
                     || !macro_host::refresh_selector(self, handle)
                 {
-                    self.harness.kernel_mut().revoke(None, handle, crate::Rights::ALL, |_, _, _| true);
+                    self.rollback_registration(handle);
                     return Err(RegisterError::Prompt);
                 }
             }
         }
         Ok(handle)
+    }
+
+    // Only for a handle just acquired here, before any dispatch or Host step.
+    // A caller can retry immediately, before the queued terminal event drains.
+    fn rollback_registration(&mut self, handle: Handle) {
+        let revoked = self.harness.kernel_mut().revoke(None, handle, crate::Rights::ALL, |_, _, _| true);
+        debug_assert!(revoked);
+        self.release_budget(handle);
+    }
+
+    fn release_budget(&mut self, handle: Handle) {
+        self.harness.kernel_mut().unbind_voice(handle);
+        self.harness.kernel_mut().withdraw_burst(handle);
+        self.budget_applied.remove(&handle);
     }
 
     fn budget_fields(config: &TriggerConfig) -> BudgetFields {
@@ -8149,12 +8163,12 @@ impl Host {
                     // effective configuration: bind its voice lane or raise.
                     // Use the Created snapshot itself: an edit queued behind it
                     // is applied by its own Edited event, not by this creation.
+                    // Keep the creation event observable, but never bind a
+                    // retired generation over the caller's immediate retry.
                     if let Some(handle) = handle
-                        && let Some(config) = event
-                            .after
-                            .clone()
-                            .or_else(|| self.harness.kernel().config(handle).cloned())
+                        && let Some(live) = self.harness.kernel().config(handle)
                     {
+                        let config = event.after.clone().unwrap_or_else(|| live.clone());
                         // Reincarnation publishes the new generation's Created
                         // event before the old generation's Deleted event. The
                         // old handle still recorded as voice/raise owner is
@@ -8256,9 +8270,7 @@ impl Host {
                         if let Some(handle) = handle {
                             // A finished instance keeps no voice lane and no
                             // temporary raise: both belong to the live generation.
-                            self.harness.kernel_mut().unbind_voice(handle);
-                            self.harness.kernel_mut().withdraw_burst(handle);
-                            self.budget_applied.remove(&handle);
+                            self.release_budget(handle);
                             if self.pending_model_bindings.get(&handle.slot) == Some(&handle) {
                                 self.pending_model_bindings.remove(&handle.slot);
                             }
