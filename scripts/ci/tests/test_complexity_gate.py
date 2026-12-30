@@ -32,7 +32,7 @@ SHA = "0123456789abcdef0123456789abcdef01234567"
 TOO_MANY_LINES = "clippy::too_many_lines"
 COGNITIVE = "clippy::cognitive_complexity"
 EXPECTED_COMPLEXITY_ARGS = [
-    "clippy", "--locked", "--all-features", "--all-targets",
+    "clippy", "--locked", "--all-features", "--lib", "--bins",
     "--manifest-path", "kernel/Cargo.toml", "--message-format=json",
     "--", "-W", "clippy::too_many_lines", "-W", "clippy::cognitive_complexity",
 ]
@@ -225,6 +225,20 @@ class ParsingTests(unittest.TestCase):
         })
         self.assertEqual(info["sha256"], hashlib.sha256(text.encode("utf-8")).hexdigest())
         self.assertNotIn("inherited_env_overridden", info)
+
+    def test_measured_targets_are_non_test_lib_and_bins_only(self) -> None:
+        self.assertEqual(cg.COMPLEXITY_TARGET_ARGS, ["--lib", "--bins"])
+        self.assertEqual(cg.COMPLEXITY_CLIPPY_ARGS, EXPECTED_COMPLEXITY_ARGS)
+        for required in (
+            "--locked", "--all-features", "--lib", "--bins",
+            "--manifest-path", "kernel/Cargo.toml", "--message-format=json",
+            "-W", TOO_MANY_LINES, "-W", COGNITIVE,
+        ):
+            self.assertIn(required, EXPECTED_COMPLEXITY_ARGS)
+        for forbidden in (
+            "--all-targets", "--tests", "--test", "--benches", "--examples", "--example",
+        ):
+            self.assertNotIn(forbidden, EXPECTED_COMPLEXITY_ARGS)
 
 
 class BaselineTests(unittest.TestCase):
@@ -630,6 +644,71 @@ class GateSubprocessTests(unittest.TestCase):
             self.run_gate(update_baseline=False)
         self.assertIn("not found", str(caught.exception))
 
+    def test_migration_from_all_targets_baseline_passes_then_explicit_reviewed_update(self) -> None:
+        # Legacy baseline shape: production diagnostics counted twice (normal
+        # target and test harness) plus a key that only contained test code.
+        old_counts = {
+            "kernel/src/lib.rs|clippy::too_many_lines": 4,
+            "kernel/src/lib.rs|clippy::cognitive_complexity": 2,
+            "kernel/src/host/deep.rs|clippy::cognitive_complexity": 2,
+        }
+        old_doc = cg.build_complexity_baseline(old_counts, RUSTC_V1, CARGO_V1, measured_sha=SHA)
+        old_bytes = (json.dumps(old_doc, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+        self.baseline.write_bytes(old_bytes)
+        # Production-only measurement emits each production diagnostic once and
+        # emits nothing for the test-only key.
+        raw = raw_lines(
+            self.warning_json("src/lib.rs", TOO_MANY_LINES),
+            self.warning_json("src/lib.rs", TOO_MANY_LINES),
+            self.warning_json("src/lib.rs", COGNITIVE),
+        )
+        self.write_state(raw)
+        checked = self.run_gate(update_baseline=False)
+        self.assertEqual(checked["exit_code"], 0)
+        self.assertTrue(checked["ok"])
+        self.assertEqual(checked["total"], 3)
+        self.assertEqual(checked["increases"], [])
+        decreased = {entry["key"]: entry for entry in checked["decreases"]}
+        self.assertEqual(set(decreased), set(old_counts))
+        self.assertEqual(decreased["kernel/src/lib.rs|clippy::too_many_lines"]["current"], 2)
+        self.assertEqual(decreased["kernel/src/lib.rs|clippy::cognitive_complexity"]["current"], 1)
+        self.assertEqual(decreased["kernel/src/host/deep.rs|clippy::cognitive_complexity"]["current"], 0)
+        self.assertEqual(self.baseline.read_bytes(), old_bytes, "check must not auto-refresh")
+
+        updated = self.run_gate(update_baseline=True)
+        self.assertTrue(updated["baseline_updated"])
+        refreshed = json.loads(self.baseline.read_text(encoding="utf-8"))
+        self.assertEqual(refreshed["counts"], {
+            "kernel/src/lib.rs|clippy::too_many_lines": 2,
+            "kernel/src/lib.rs|clippy::cognitive_complexity": 1,
+        })
+        self.assertEqual(refreshed["total"], 3)
+        self.assertEqual(refreshed["scope"], cg.SCOPE_DESCRIPTION)
+        self.assertEqual(refreshed["lints"], list(cg.LINT_CODES))
+        self.assertEqual(refreshed["thresholds"], cg.LINT_THRESHOLDS)
+        after = self.run_gate(update_baseline=False)
+        self.assertEqual(after["exit_code"], 0)
+        self.assertTrue(after["ok"])
+        self.assertEqual(after["decreases"], [])
+
+        # Migration must not weaken the per-key ratchet: a new production key
+        # still fails even when the total is below the updated baseline.
+        self.write_state(raw_lines(
+            self.warning_json("src/lib.rs", COGNITIVE),
+            self.warning_json("src/host/deep.rs", TOO_MANY_LINES),
+        ))
+        failed = self.run_gate(update_baseline=False)
+        self.assertEqual(failed["exit_code"], 1)
+        self.assertEqual(failed["total"], 2)
+        self.assertEqual(failed["increases"], [{
+            "key": "kernel/src/host/deep.rs|clippy::too_many_lines",
+            "path": "kernel/src/host/deep.rs",
+            "code": TOO_MANY_LINES,
+            "baseline": 0,
+            "current": 1,
+            "delta": 1,
+        }])
+
 
     def test_controlled_clippy_config_ignores_repository_and_inherited_drift(self) -> None:
         drift = "too-many-lines-threshold = 999\ncognitive-complexity-threshold = 999\n"
@@ -938,9 +1017,11 @@ class CliTests(unittest.TestCase):
         self.assertEqual(err, "")
         self.assertIn("complexity gate configuration", out)
         self.assertIn("scope: kernel/src/**", out)
+        self.assertIn("non-test production lib/bin source only", out)
         self.assertIn("clippy::too_many_lines: threshold 100 lines", out)
         self.assertIn("clippy::cognitive_complexity: threshold 25 cognitive score", out)
-        self.assertIn("command: cargo clippy --locked --all-features --all-targets", out)
+        self.assertIn("command: cargo clippy --locked --all-features --lib --bins", out)
+        self.assertNotIn("--all-targets", out)
         self.assertIn("baseline state: not loaded", out)
 
         self.baseline.parent.mkdir(parents=True, exist_ok=True)
@@ -987,6 +1068,8 @@ class CliTests(unittest.TestCase):
         flat_help = " ".join(out.getvalue().split())
         self.assertIn("CLIPPY_CONF_DIR", flat_help)
         self.assertIn("generated temporary clippy.toml", flat_help)
+        self.assertIn("--lib --bins", flat_help)
+        self.assertNotIn("--all-targets", flat_help)
         self.assertIn("--update-baseline refuses --baseline", flat_help)
         self.assertIn("cannot be combined with --baseline", flat_help)
         code, listing, err = self.run_main(["--list"])

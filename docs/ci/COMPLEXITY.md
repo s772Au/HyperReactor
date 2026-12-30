@@ -16,7 +16,9 @@ are already ratcheted through the existing Clippy baseline.
 
 This ratchet makes function-length and control-flow growth visible without
 asking an unrelated change to pay down legacy debt, and without adding noise
-from tests and examples. It supports the current engineering-convergence and
+from tests and examples: it measures only non-test production code compiled
+into the kernel library and binaries. Tests still get ordinary all-targets
+Clippy and formatting coverage, just not a complexity baseline. It supports the current engineering-convergence and
 GitHub-governance goal (keep reviewable changes small, make debt monotonic,
 and keep CI policy reviewable) with standard-library Python only. It deliberately
 does not reformat or refactor production Rust code, does not edit
@@ -30,8 +32,8 @@ does not reformat or refactor production Rust code, does not edit
 | `clippy::cognitive_complexity` | cognitive score above **25** | `-W clippy::cognitive_complexity` | allow-by-default, not in `clippy::all` |
 
 Both lints were verified on Rust/Cargo 1.99.0 (clippy 0.1.99) before the gate
-was written: the probe exited 0 and emitted 563 `too_many_lines` and 442
-`cognitive_complexity` diagnostics across all targets (1005 total). Real
+was written: the original all-targets probe exited 0 and emitted 563
+`too_many_lines` and 442 `cognitive_complexity` diagnostics (1005 total). Real
 diagnostic messages confirmed the defaults: `(101/100)` and `(40/25)`. The gate
 passes exactly these flags after `--` and pins the thresholds with a generated
 temporary `clippy.toml`:
@@ -61,22 +63,48 @@ covered by the existing Clippy ratchet and are not duplicated in this baseline.
 
 ## 3. Scope and blind spots
 
-* **Scope is `kernel/src/**` only**, matched after repository-relative path
-  normalisation. Diagnostics in `kernel/tests/**`, `kernel/examples/**`, other
-  packages and dependency/toolchain code are excluded. `#[cfg(test)]` modules
-  that physically live under `kernel/src/**` are counted: the scope is
-  path-based, and separating test items inside a production file would need
-  span-to-item analysis that is not inexpensive or robust. This is a known
-  boundary, not an accident.
-* **Measured baseline at clean `origin/main`**: in-scope production has 307
-  warnings across 76 keys (264 `too_many_lines` in 59 files, 43
-  `cognitive_complexity` in 17 files). Out of scope in the same run: 698
-  complexity warnings in tests/examples. The narrow scope keeps the baseline
-  small and reviewable; it does not claim that tests/examples are simple.
+* **Scope is non-test production code in `kernel/src/**`**, matched after
+  repository-relative path normalisation. The invocation builds only the normal
+  library and binary targets (`--lib --bins`, with `cfg(test)` unset), so
+  `#[cfg(test)]` inline tests, test module files, test harnesses, integration
+  tests, benches and examples emit no diagnostics for this measurement.
+  `kernel/tests/**`, `kernel/examples/**`, other packages and dependency/
+  toolchain code are also excluded by the path filter. Code compiled into the
+  normal lib/bin build is production for this ratchet even when tests are its
+  main callers. The exclusion is guaranteed by Cargo target selection, not by
+  span-to-item analysis. Test code remains protected by the ordinary
+  all-targets Clippy ratchet (baseline 705 warnings / 243 keys) and the fmt
+  gate, but is not part of the complexity baseline.
+* **Measured baseline at clean `origin/main` `3af6cef`**: in-scope production
+  has 147 warnings across 73 keys (127 `too_many_lines` in 58 keys, 20
+  `cognitive_complexity` in 15 keys). The same counts were measured at the
+  earlier clean bases `298ed43` and `478ed3b`. `#602` (merged at `478ed3b`)
+  and `#601` (merged at `3af6cef`, which only adds the test target
+  `kernel/tests/privacy_operator_cli.rs`) added no measured production key and
+  left the legacy command's in-scope counts at 307/76.
+* **Migration from the legacy 307/76 baseline (historical):** the original
+  baseline was measured with `--all-targets` on `de5b527`: 307 warnings / 76
+  keys (264 `too_many_lines` / 59 keys, 43 `cognitive_complexity` / 17 keys).
+  `--all-targets` compiled the lib and bin both normally and as test harnesses,
+  so every production lib/bin diagnostic appeared twice (147 duplicate copies
+  under the new scope), and 13 test-only inline diagnostics were counted
+  (`managed/sandbox.rs` 6, `targets.rs` 4, `signals.rs` 2, `host/program.rs`
+  1). Switching to `--lib --bins` removes exactly 160 warnings: 147 duplicate
+  production copies plus 13 test-only diagnostics. Three keys disappear
+  entirely (`signals.rs` both lints, `targets.rs|clippy::cognitive_complexity`;
+  all test-only), 73 keys remain with strictly lower counts, and no production
+  key increases or is newly added. The gate still records each production
+  diagnostic once; no production debt was hidden.
 * **Unit is `(repo-relative file, lint)`**, never line number. Moving code
   inside the same file does not change a key. Adding a new long function in a
   different file adds a key and fails even if another file improved; a lower
-  total can never hide a new key.
+  total can never hide a new key. Moving pure test modules/functions no longer
+  creates complexity keys because test targets are not compiled. Moving a
+  legacy production function to a new file or submodule still creates a new
+  key (for example the production function behind `checkpoint.rs`'s legacy
+  `too_many_lines` entry): that needs an explicit, reviewed baseline update.
+  Tracking warnings by function identity across file moves would be a possible
+  future improvement; it is not implemented.
 * **Legacy debt is recorded, not fixed.** The baseline is the current state of
   clean main; the gate only refuses growth. Paying debt down is welcome and
   passes automatically, but does not rewrite the baseline.
@@ -90,9 +118,10 @@ covered by the existing Clippy ratchet and are not duplicated in this baseline.
   lints unless justified; the gate does not parse attributes.
 * **Span attribution is shared with `quality_gate.py`**: primary in-repo spans
   win, macro expansion call sites are followed for warnings raised inside std
-  macros, and spans wholly in dependencies/toolchain are ignored. `--all-targets`
-  counts diagnostics as emitted per target; baseline and gate use the same
-  exact command, so the ratchet is consistent.
+  macros, and spans wholly in dependencies/toolchain are ignored. `--lib --bins`
+  emits each production lib/bin diagnostic once; the legacy `--all-targets`
+  command emitted lib/bin diagnostics again from the test-harness builds.
+  Baseline and gate use the same exact command, so the ratchet is consistent.
 * **Toolchain changes are reported, not silently accepted.** A different
   rustc/cargo prints a warning and still compares counts against the recorded
   baseline (same policy as the Clippy ratchet). Default thresholds or lint
@@ -144,8 +173,13 @@ python scripts/ci/complexity_gate.py --update-baseline
 The actual Clippy invocation is:
 
 ```sh
-cargo clippy --locked --all-features --all-targets --manifest-path kernel/Cargo.toml --message-format=json -- -W clippy::too_many_lines -W clippy::cognitive_complexity
+cargo clippy --locked --all-features --lib --bins --manifest-path kernel/Cargo.toml --message-format=json -- -W clippy::too_many_lines -W clippy::cognitive_complexity
 ```
+
+`--lib --bins` selects the normal non-test library and the `hr-host` binary; it
+does not pass `--tests`, `--examples`, `--benches` or `--all-targets`, so test
+harnesses and `#[cfg(test)]` code are not compiled. The path scope still keeps
+only `kernel/src/**`.
 
 Before cargo starts, the gate creates a private temporary directory containing
 the generated `clippy.toml` above and runs cargo with `CLIPPY_CONF_DIR` pointing
@@ -169,10 +203,10 @@ baseline summary (or that the baseline is missing/invalid).
 
 Current baseline ([`scripts/ci/complexity-baseline.json`](../../scripts/ci/complexity-baseline.json)):
 
-* schema `hyperreactor-complexity-baseline-v1`
-* generated on clean `origin/main` commit `de5b527fc882b25aa163bda8b6604f7a7c6768a2` (main advanced from the initially expected `5ac6f6c` to `8b320440` and then `de5b527` while this task ran; the final baseline was measured at `de5b527`, whose tree does not change `kernel/src` relative to `8b320440`)
+* schema `hyperreactor-complexity-baseline-v1` (unchanged)
+* generated on clean `origin/main` commit `3af6cefe4c828ad9abe8abe76f729446996df735` with `--update-baseline` after reviewing the migration (the legacy baseline was measured on `de5b527` with `--all-targets` and recorded 307 warnings / 76 keys; see section 3)
 * Rust/Cargo `1.99.0` (rustc `b940084d7`, cargo `5f94df478`; clippy `0.1.99`), Windows x64
-* `307` warnings across `76` keys: `clippy::too_many_lines` 264 warnings / 59 keys, `clippy::cognitive_complexity` 43 warnings / 17 keys
+* `147` warnings across `73` keys: `clippy::too_many_lines` 127 warnings / 58 keys, `clippy::cognitive_complexity` 20 warnings / 15 keys
 * sorted `counts`, `total`, `recorded_with`, `measured_sha`, `scope`, `lints`, `thresholds`
 
 Policy:
@@ -186,7 +220,10 @@ Policy:
    A refresh is a separate, reviewable commit, not a side effect of an unrelated change.
    It only touches the canonical baseline (never combine with `--baseline`),
    validates an existing baseline first, and is the only way to record a
-   previously positive lint going to zero; explain that in the review.
+   previously positive lint going to zero; explain that in the review. A pure
+   test move under `cfg(test)` no longer changes complexity keys and needs no
+   refresh; moving a legacy production function to a new file still adds a key
+   and requires explicit review.
 3. **Do not hand-edit totals.** The loader enforces `total == sum(counts)` and
    scope/lint consistency. A decrease may be recorded in a reviewed refresh, but
    the gate never auto-refreshes.
@@ -226,40 +263,56 @@ page from the CI docs. Add Linux only after measuring a clean Linux baseline
 with the Linux toolchain. Until then local runs are evidence, not an enforced check.
 
 **Rollback:** revert the commit (or delete the new gate, baseline, tests and
-doc). No production Rust, existing gate, baseline, manifest or workflow is
-changed by this work, so rollback cannot alter current CI behavior.
+doc). Reverting this commit restores the legacy `--all-targets` command and
+the 307/76 baseline. No production Rust, existing gate, Clippy baseline,
+manifest or workflow is changed, so rollback cannot alter current CI behavior.
 
 ## 7. Verification and evidence
 
-* Independent unit tests: `scripts/ci/tests/test_complexity_gate.py` has 27
-  stdlib tests (10 added by the hardening pass) covering lint/scope filtering,
-  span attribution, strict JSON, unknown lint detection, baseline
-  canonicalisation/validation, per-key ratchet (equal PASS, any key increase
-  FAIL, lower total cannot hide a new key), partial decreases passing, cargo
-  failure, zero diagnostics, invalid JSON, update policy and CLI exit codes.
-  Hardening regressions cover the controlled `clippy.toml` content/digest/env
-  override (including repo and inherited drift configs and temp cleanup), the
-  per-lint zero guard (both directions), zero-debt baseline acceptance and
-  explicit refresh to zero, corrupt existing-baseline refusal before cargo,
-  noncanonical update refusal, CLI `--update-baseline` + `--baseline` rejection,
-  read-only custom baseline compatibility, and atomic write failure preserving
-  the old baseline and cleaning temporary files. All use fake cargo/rustc and
-  never compile Rust.
+* Independent unit tests: `scripts/ci/tests/test_complexity_gate.py` has 29
+  stdlib tests (2 added for the production-scope change: measured-target
+  selection excludes test/example target flags, and migration from a legacy
+  all-targets baseline passes on decreases, writes only via explicit reviewed
+  `--update-baseline`, and still fails a new production key with a lower total).
+  Existing coverage includes lint/scope filtering, span attribution, strict
+  JSON, unknown lint detection, baseline canonicalisation/validation, per-key
+  ratchet (equal PASS, any key increase FAIL, lower total cannot hide a new
+  key), partial decreases passing, cargo failure, zero diagnostics, invalid
+  JSON, update policy and CLI exit codes. Regressions cover the controlled
+  `clippy.toml` content/digest/env override (including repo and inherited
+  drift configs and temp cleanup), the per-lint zero guard (both directions),
+  zero-debt baseline acceptance and explicit refresh to zero, corrupt
+  existing-baseline refusal before cargo, noncanonical update refusal, CLI
+  `--update-baseline` + `--baseline` rejection, read-only custom baseline
+  compatibility, and atomic write failure preserving the old baseline and
+  cleaning temporary files. All use fake cargo/rustc and never compile Rust.
 * Full suite: `PYTHONDONTWRITEBYTECODE=1 python -m unittest discover -s scripts/ci/tests -p 'test_*.py' -v`
-  -> 76 tests passed (49 pre-existing + 27 complexity tests) in about 113 s on this shared machine.
-* Real Clippy on the shared target directory: probe exit 0 (64 s first run,
-  about 106 s after a flags change, 1.6 s warm replay of all 1005 diagnostics);
-  `--update-baseline` exit 0 in 4.1 s warm, writing 307 warnings / 76 keys with
-  the measured SHA `de5b527`; the following gate run exit 0 in 1.2 s warm
-  (`PASS - 307 warnings across 76 keys`).
-* Hardening run on worktree base `581bd074bef32edb48d1f0bfa76f0519783ad12e` (latest
-  `origin/main`, whose `kernel/src` matches the baseline commit): real gate exit
-  0, 307 warnings / 76 keys (264 `too_many_lines` / 59 keys, 43
-  `cognitive_complexity` / 17 keys), toolchain matches the recorded 1.99.0
-  baseline, report records the controlled `clippy.toml` digest
-  (`fada642e3ea6...`) and thresholds 100/25. The first run took 77.5 s on the
-  shared target; a warm contention-free timing was not re-established because
-  other agents were building in the same target.
+  -> 78 tests passed (49 pre-existing + 29 complexity tests) in about 46.6 s on this shared machine.
+* Real Clippy at clean `origin/main` `3af6cef` on the shared target directory
+  with controlled `clippy.toml` (thresholds 100/25; digest `fada642e3ea6...`):
+  - legacy `--all-targets` command exit 0 in 20.1 s: 1709 warnings, 307 in-scope
+    complexity warnings across 76 keys (264/59 + 43/17, exactly equal to the
+    legacy baseline; 698 out-of-scope complexity warnings, 704 other lints).
+    Artifacts included the kernel lib and hr-host bin each twice
+    (`profile.test=false` and `profile.test=true`), plus 179 test and 35
+    example units. `#602` and `#601` added no measured production key; the
+    legacy command still passes the legacy 307/76 baseline.
+  - new `--lib --bins` command exit 0 in 5.5 s: 334 warnings total, 147
+    in-scope warnings across 73 keys (127/58 + 20/15), 0 out-of-scope
+    complexity warnings, 187 other lints. Artifacts were only the kernel lib and
+    hr-host bin, each once with `profile.test=false`; no test/example units and
+    no diagnostics in `*_tests.rs`/`tests.rs` test module files.
+  - diff at 3af6cef: 160 fewer warnings = 147 duplicate production copies + 13
+    test-only inline diagnostics (`managed/sandbox.rs` 6, `targets.rs` 4,
+    `signals.rs` 2, `host/program.rs` 1); 3 keys were test-only and disappear;
+    0 increases and 0 new production keys. The same counts were measured at
+    the earlier clean bases `298ed43` and `478ed3b`.
+* Explicit update and recheck: `python scripts/ci/complexity_gate.py
+  --update-baseline --capture ... --json ...` exit 0, writing 147 warnings / 73
+  keys with measured SHA `3af6cef`, recorded rustc/cargo 1.99.0; the following
+  normal gate run exit 0 (`PASS - 147 warnings across 73 keys`) with controlled
+  config digest `fada642e3ea6...`, thresholds 100/25, toolchain match and zero
+  decreases.
 * An unknown-lint probe confirmed the fail-closed trigger: adding
   `-W clippy::definitely_not_a_real_lint` made cargo emit 218 `E0602` warnings
   with exit 0 and no stderr clue; the gate detects those JSON diagnostics.

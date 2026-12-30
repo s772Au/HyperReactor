@@ -1,12 +1,16 @@
 #!/usr/bin/env python3
-"""Complexity anti-growth ratchet for HyperReactor production Rust code.
+"""Complexity anti-growth ratchet for non-test production Rust code.
 
-The gate runs one locked, all-features, all-targets Clippy pass from the
-repository root with two allow-by-default complexity lints explicitly enabled,
-and counts warnings. Only diagnostics whose primary span (or, through std
-macros, whose expansion call site) resolves inside kernel/src/** are in scope.
-Counts are keyed by repository-relative file and lint code, never by line
-number, and compared with scripts/ci/complexity-baseline.json.
+The gate runs one locked, all-features Clippy pass for the normal kernel
+library and binary targets (--lib --bins) from the repository root with two
+allow-by-default complexity lints explicitly enabled, and counts warnings.
+Building only the normal lib/bin targets leaves cfg(test) unset, so inline
+#[cfg(test)] tests, test module files, test harnesses, integration tests,
+benches and examples do not emit diagnostics for this measurement. Only
+diagnostics whose primary span (or, through std macros, whose expansion call
+site) resolves inside kernel/src/** are in scope. Counts are keyed by
+repository-relative file and lint code, never by line number, and compared with
+scripts/ci/complexity-baseline.json.
 
 Ratchet rules
 -------------
@@ -35,10 +39,15 @@ Ratchet rules
 
 Limits
 ------
-The scope filter is path-based: kernel/tests/** and kernel/examples/** are
-excluded, while #[cfg(test)] modules that live under kernel/src/** are counted
-because distinguishing them would require span-to-item analysis. Clippy lint
-attributes such as #[allow(clippy::too_many_lines)] can suppress a diagnostic
+The scope filter is path-based on top of production target selection:
+kernel/tests/** and kernel/examples/** are excluded. The invocation builds only
+the normal lib and bin targets without test cfg, so #[cfg(test)] items, test
+modules and test harnesses under kernel/src/** are not compiled and cannot
+contribute; this guarantee comes from Cargo target selection, not from
+span-to-item analysis. Code compiled into the normal lib/bin build is
+production for this ratchet even when tests are its main callers. Test targets
+remain covered by the ordinary all-targets Clippy gate, not by this baseline.
+Clippy lint attributes such as #[allow(clippy::too_many_lines)] can suppress a diagnostic
 and therefore show up as a decrease; reviewers must reject new allows for the
 measured lints. The thresholds (too-many-lines-threshold 100,
 cognitive-complexity-threshold 25) are the Clippy defaults and are not tuned
@@ -96,13 +105,20 @@ CLIPPY_CONFIG_KEYS = {
     "clippy::cognitive_complexity": "cognitive-complexity-threshold",
 }
 
+# Production-only target selection for the ratchet. --all-targets also builds
+# the library and binary test harnesses (enabling cfg(test) and reporting every
+# production lib/bin diagnostic a second time), plus integration tests, benches
+# and examples. --lib --bins builds the normal non-test library and binary
+# targets once each, which is the non-test production measurement.
+COMPLEXITY_TARGET_ARGS = ["--lib", "--bins"]
+
 # The exact invocation used for the ratchet. Lint names after "--" are passed
 # to Clippy/rustc; unknown names would otherwise only produce a warning.
 COMPLEXITY_CLIPPY_ARGS = [
     "clippy",
     "--locked",
     "--all-features",
-    "--all-targets",
+    *COMPLEXITY_TARGET_ARGS,
     "--manifest-path", "kernel/Cargo.toml",
     "--message-format=json",
     "--",
@@ -634,7 +650,8 @@ def render_complexity_report(report: dict[str, Any]) -> str:
 def render_listing(baseline_path: Path, baseline_display: str) -> str:
     lines = [
         "complexity gate configuration",
-        f"  scope: {SCOPE_DESCRIPTION} (production source only; kernel/tests/** and kernel/examples/** are excluded)",
+        f"  scope: {SCOPE_DESCRIPTION} (non-test production lib/bin source only; "
+        "#[cfg(test)] items, test harnesses, kernel/tests/** and kernel/examples/** are excluded)",
         "  lints:",
     ]
     for code, threshold, unit in MEASURED_LINTS:
@@ -683,9 +700,11 @@ def build_arg_parser() -> argparse.ArgumentParser:
             "2 = tool/precondition/measurement error."
         ),
         epilog=(
-            "The gate runs cargo clippy --locked --all-features --all-targets from the repo root with a "
+            "The gate runs cargo clippy --locked --all-features --lib --bins from the repo root with a "
             "generated temporary clippy.toml selected through CLIPPY_CONF_DIR, pinning the measured "
-            "thresholds. Counts are compared only with scripts/ci/complexity-baseline.json; --baseline "
+            "thresholds. --lib --bins builds only the normal non-test library and binary targets, so "
+            "#[cfg(test)] tests, test harnesses, tests, benches and examples emit no complexity "
+            "diagnostics. Counts are compared only with scripts/ci/complexity-baseline.json; --baseline "
             "overrides it for read-only checks only. Use --update-baseline only after reviewing every "
             "added or changed key; never refresh merely to get a green run. --update-baseline refuses "
             "--baseline, validates an existing baseline, and only rewrites the canonical path. Raw captures "
