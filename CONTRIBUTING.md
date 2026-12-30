@@ -35,3 +35,21 @@ Read the [shared scenario](ROADMAP.md#one-scenario-for-contributors) and check o
 5. Open a pull request explaining compatibility, residual risk and rollback. CI uses local fixtures and read-only repository access.
 
 By submitting a contribution, you agree that your contribution is licensed under the repository's [Apache-2.0 license](LICENSE). Only submit material you are authorized to contribute.
+
+## Convergence, PR granularity and repository hygiene (Phase 2)
+
+HyperReactor is converging from fast iteration toward smaller, clearly owned surfaces. Prefer deleting, merging or reusing an existing mechanism over adding another field, wrapper, compatibility branch or parallel test family. A change is judged by preserved behavior and reduced maintenance cost, not by the number of PRs or tests.
+
+- **One logical unit per PR.** Group changes that touch the same shared hot file, the same semantic boundary, a stacked dependency, a mechanical matrix batch, or one security/API decision. A single small PR is appropriate only for one logical change touching at most two non-hot files that can be reverted independently. Do not open a new branch/PR for each parameter combination or one-line copy of the same fix.
+
+- **Test families instead of per-case files.** When a mechanism is already covered by a family runner/table, extend the table and its fixtures; do not copy a helper or create a new top-level test file for each combination. Extract shared stateless fixtures only when call sites and invariants stay identical. Never drop assertions, lower coverage, widen `#[ignore]` or weaken a security/refusal contract to make a refactor pass. Record the before/after test selection and confirm the same meaningful scenarios still run.
+
+- **Check ownership before editing.** Run `gh pr list --state open --json number,files` and inspect active branches for every shared file (host/config, host/testing, history, host/mod, recovery_process, ROADMAP, docs/TESTING, etc.). Put the shared-file declaration, baseline SHA and stacked base PR in the PR body. Do not silently modify a file owned by an active PR; coordinate first.
+
+- **PR metadata and evidence.** Use `type/*` and `area/*` labels plus `phase2`, `auto/matrix` or `needs-decision` when applicable; add `Refs #…`/`Closes #…`, owner, baseline SHA, commands and results (including skips/initial failures), affected callers, compatibility, unverified items and rollback. The pull-request template lists the minimum. A security, authorization, persistence or externally visible protocol change requires independent review.
+
+- **Branch lifecycle.** Merged PR branches are deleted (repository `delete_branch_on_merge` is enabled). A branch without a PR should become a draft PR within 24 hours or carry an owner, purpose and expiry; failed automated branches are reclaimed within 24 hours. Automatic matrix windows are batched into one PR or appended to the table-driven family; each window is registered with branch, PR, status, merge SHA and helper status (tracking issue: recovery test-family convergence).
+
+- **Formatting and linting are incremental.** Format Rust changes with `rustfmt` and keep formatting in a separate commit from behavior changes; do not run a repository-wide reformat in a functional PR. New Rust files must be rustfmt-clean. The existing tree still has legacy formatting and warnings, so Clippy adoption is incremental: do not add new warnings in touched code (`cargo clippy --locked --offline --all-features --all-targets`), run focused tests and `git diff --check`, and never hide an existing failure. A blocking CI gate is introduced only after the open backlog is cleared and the baseline is recorded.
+
+- **Guard against complexity growth.** A new module, public helper, family runner or dependency must remove or replace an existing duplicate/parallel path, or state why the extra code lowers overall maintenance cost. Report before/after file size, duplicate helper count, test selection, build/test time and coverage in the PR. Keep the repository roadmap, Issues and actual `main` state consistent as part of the same logical cleanup.
