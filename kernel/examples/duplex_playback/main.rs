@@ -1,5 +1,7 @@
 //! Synthetic playback subtraction through a real, advisory-only Trigger.
 //! No sound device, remote provider or voice-control command is involved.
+//! Append "--latest" to drive a slow model with cumulative audio.
+mod latest;
 mod probe;
 
 use hyperreactor_kernel::{
@@ -30,8 +32,8 @@ const FEED: u32 = 0;
 const MAX_AGE_MS: u64 = 800;
 const CHANNEL: &str = "residual";
 
-struct Sink(ScriptedTransport);
-impl ModelTransport for Sink {
+struct Sink<T>(T);
+impl<T: ModelTransport> ModelTransport for Sink<T> {
     fn capabilities(&self, _: &str, _: &str) -> Option<ModelCapabilities> {
         Some(ModelCapabilities {
             audio: true,
@@ -71,6 +73,10 @@ fn trigger() -> TriggerConfig {
 }
 
 fn main() {
+    if std::env::args_os().skip(1).any(|v| v == "--latest") {
+        latest::run();
+        return;
+    }
     let clock = Arc::new(ManualClock::new(1_000_000));
     let device = Arc::new(RecordingDevice::default());
     let log = ScriptedTransport::repeating(vec![
