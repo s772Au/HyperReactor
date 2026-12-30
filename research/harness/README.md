@@ -1,0 +1,28 @@
+# Check an external scheduling proposal
+
+The [review_attempts example](../../kernel/examples/review_attempts.rs) lets a person or a model propose the earliest shared time slot. Two local program Triggers check the same pair of calendars. A reviewer decides whether the parent should receive a result.
+
+From the repository root with the locked dependencies available locally, run the following command.
+
+```sh
+printf '%s\n' '{"free":[12,20],"first":2}' | cargo run --quiet --offline --locked --no-default-features --features sqlite --manifest-path kernel/Cargo.toml --example review_attempts -- --claim
+```
+
+In PowerShell, replace the `printf` command before the pipe with the single-quoted JSON string. The example reads one JSON object from standard input, up to 256 bytes including whitespace. Close the stream after the object.
+
+- `free` contains exactly two integers from 0 through 255. A set bit means the person is free. Slot 0 is the least significant bit.
+- `first` is the proposed earliest common slot from 0 through 7. Use an explicit `null` if there is no shared slot.
+- Extra fields, missing answers and malformed input fail before the Host starts. A valid proposal produces one JSON line. Check `accepted` even when the process exits successfully.
+
+| Input | Accepted | Reason |
+| --- | --- | --- |
+| `{"free":[12,20],"first":2}` | Yes | Bit 2 is the only shared bit. |
+| `{"free":[12,28],"first":3}` | No | Both are free at slot 3, but slot 2 is earlier. |
+| `{"free":[1,2],"first":null}` | Yes | The calendars do not overlap. |
+| `{"free":[1,2]}` | Invalid | The proposer omitted the answer. |
+
+Each proposal runs twice, once sequentially and once with overlapping workers. Both schedules cover the same 16 slots of work, eight per method. This is a logical budget. It does not measure processor time, tokens or a speedup.
+
+The scripted parent commits the two masks. The proposed answer stays with the reviewer. One worker scans slots in order and the other intersects the masks. The example checks their completion receipts, the parent's revision and both answers. Only a matching proposal produces a second parent request, carrying the reviewed selection. A rejection omits `first` from the report. A mismatch between schedules fails the run.
+
+This offline example does not call a provider or update a calendar. Without `--claim` it runs the original six scenarios, including cancellation, parent changes and conflicting evidence.
