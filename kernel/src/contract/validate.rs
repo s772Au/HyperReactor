@@ -715,6 +715,13 @@ fn block(
     out: &mut Vec<Violation>,
 ) {
     let sourced = block.needs_source();
+    if let Err(message) = block.min_media_items() {
+        out.push(violation(
+            format!("{path}.params.min_media_items"),
+            "input.blocks.params.min_media_items",
+            message,
+        ));
+    }
     match &block.source {
         None if sourced => out.push(violation(
             format!("{path}.source"),

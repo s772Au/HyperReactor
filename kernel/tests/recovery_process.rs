@@ -480,3 +480,15 @@ mod combined_macro_step_pending;
 mod combined_macro_step_then_pending;
 #[path = "recovery_process/combined_macro_step_applied_returned.rs"]
 mod combined_macro_step_applied_returned;
+#[path = "recovery_process/combined_macro_step_then_pending_open.rs"]
+mod combined_macro_step_then_pending_open;
+#[path = "recovery_process/combined_macro_step_then_rejected.rs"]
+mod combined_macro_step_then_rejected;
+#[path = "recovery_process/combined_conflict_commit_applied_rejected.rs"]
+mod combined_conflict_commit_applied_rejected;
+#[path = "recovery_process/combined_conflict_commit_applied_uncertain.rs"]
+mod combined_conflict_commit_applied_uncertain;
+#[path = "recovery_process/combined_macro_step_then_uncertain.rs"]
+mod combined_macro_step_then_uncertain;
+#[path = "recovery_process/combined_macro_step_then_rejected_open.rs"]
+mod combined_macro_step_then_rejected_open;

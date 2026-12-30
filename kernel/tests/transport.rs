@@ -1104,6 +1104,30 @@ fn request_body_carries_the_documented_fields() {
 }
 
 #[test]
+fn amr_eco_keeps_its_version_effort_and_response_shape() {
+    let gateway = ProviderConfig::opendesign_amr();
+    let mut request = full_request_for(&gateway.name);
+    request.model = "deepseek-v4.1-flash-eco-1214".into();
+    request.max_output = Some(384_000);
+    for effort in ["none", "low", "medium", "high", "xhigh", "max"] {
+        request.effort = Some(effort.into());
+        let body = build_body(&gateway, &request).unwrap();
+        assert_eq!(body["model"], request.model);
+        assert_eq!(body["reasoning"]["effort"], effort);
+        assert_eq!(body["max_output_tokens"], 384_000);
+        assert_eq!(body["stream"], true);
+        assert!(body.get("tools").is_none() && body.get("tool_choice").is_none());
+    }
+    request.effort = Some("other".into());
+    assert!(matches!(build_body(&gateway, &request), Err(TransportError::EffortNotAllowed { .. })));
+    request.effort = Some("medium".into());
+    request.model = "deepseek-v4.1-flash".into();
+    assert!(matches!(build_body(&gateway, &request), Err(TransportError::EffortNotAllowed { .. })));
+    request.model = "deepseek-v4.1-flash-eco-1215".into();
+    assert!(matches!(build_body(&gateway, &request), Err(TransportError::ModelNotAllowed { .. })));
+}
+
+#[test]
 fn provider_differences_are_configuration() {
     let mut gateway = ProviderConfig::opendesign_amr();
     gateway.endpoint = "gateway-endpoint".into();

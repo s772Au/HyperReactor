@@ -84,6 +84,8 @@ Preparing（组装）→ Executing（传输流）→ Draining（效果排空）�
 - **输入时效 `input.blocks[*].max_age_ms`（帧及 Round118 非帧来源）**：在组装请求时对启用的 `image`/`video` 帧 Feed 生效，普通预卷/即时交付的帧与可信 staged 帧同样检查：任一帧 `captured_us > now` 或 `now - captured_us > max_age_ms*1000`，该帧 Feed 即按缺帧处理（文本块仍在时写 `[host] feed N: no frame in the requested window` 并发送其余内容；唯一观察过期则 `NoObservation`，不发请求）。一个 capture Feed 被多个启用的 `image`/`video` 块以 `feed:<id>` 引用时取其中最小的 `max_age_ms`（最严格者）；关闭的块不声明约束。
 - **音频（`audio`）**：`PreparedSample::Audio` 没有逐 clip 时间戳；使用既有 `PreparedBlock.prepared_us`（`Host::stage_captured_audio` 把调用者传入的 `captured_us` 写在这里）作捕获/暂存年龄。只有启用的 `audio` 块声明 `max_age_ms` 时执行 `prepared_us > now`（future）或 `now - prepared_us > max_age*1000`（stale）拒绝；边界等号新鲜，缺省/0 的清单时间在声明上限下为过期。被拒音频变成 `Sample::Missing`（`no audio in the requested window (prepared_us is from the future or older than max_age_ms)`），不计 observation；其它观察仍在则只替换该块，音频是唯一观察则 `NoObservation` 无请求。**残余信任边界**：`prepared_us` 是可信嵌入者提供的 host monotonic 暂存/捕获时间，D6 式外部测量证明不在本切片，不将它升格为独立硬件捕获时间。无 `max_age_ms` 保持旧行为。
 - 本轮新增音频只在实际进入模型请求时约束动作期限。路由不支持音频而保留的文字提示、因预算裁掉的片段都不占用期限。相同内容可来自不同采样时刻，保留片段沿用各自所属块的 `prepared_us` 与 `max_age_ms`。用 `cargo test --manifest-path kernel/Cargo.toml --locked --all-features --test w5_input -- audio_deadline_` 可复测两种路径。
+- 已提交的音频随所选 `CachePoint` 进入下一轮。同一个 Host 按不可变消息及片段次序保留捕获时间和原期限，原位置仍为启用的音频块时还要取当前限制与原期限中较早者。放宽或删除配置不能延长旧片段的有效期。时间信息仅存于当前 Host，独立导入、复制或重新加载的消息即使波形相同也没有可验证的原时间。启用音频时效或轮次有效期约束时，来源不明或时间晚于当前时刻的历史片段不能为需要新鲜证据的动作提供依据。
+- 若所选历史含音频而新路由只接收文本，Host 在发送前返回 `UnsupportedModality`，保留原历史。可切回支持音频的路由，或显式选择不带旧音频的上下文。运行 `cargo test --manifest-path kernel/Cargo.toml --locked --all-features --lib --test w5_input -- audio_history_ audio_deadline_` 可复测。
 - **程序结果（`program`）**：只对正式 `Host::record_program_text`/`finish_program_text` 实际缓存结果（Ready/Empty/Failed，含 producer-stopped tombstone）的既有 `ProgramOutput.updated_us` 做年龄检查；它是宿主单调时钟在最近文本 chunk/终态更新时记录的时间，代表结果内容/状态最近更新，不等同程序开始计算时间、也不持久化。声明 `max_age_ms` 时 `updated_us > now` 或 `now - updated_us > max_age*1000` → `Sample::Missing` 并写 `[host] feed N: no program result within max_age_ms (result update time is stale or from the future); cached text is not sent`，不发送旧缓存文本也不计 observation；只有该块则 `NoObservation`。**静态定义/诊断不作年龄对象**：已安装但从未调用（`empty`）、`not-wired`、未授权/无读权限诊断没有结果时间证据也不含旧输出，不因 `max_age_ms` 被判过期；定义/程序注册表本身不是采样结果。已注册 producer stopped 等实际缓存终态仍按 updated_us 处理。
 - **回执（`receipts`）**：每条 `tools::Receipt.at_us` 是内核既有行动回执时间。启用块有 `max_age_ms` 时仅渲染 `at_us <= now` 且 `now - at_us <= max_age*1000` 的回执；stale/future 条目一律不发送。混合时只发新鲜条目并附 `[host] feed N: omitted K receipt(s) outside max_age_ms`；实际存在回执但全部被过滤时返回 missing 诊断 `[host] feed N: no action receipt within max_age_ms (stale or from the future); no receipt is sent`，不计 observation，若它唯一则 `NoObservation`。原本就没有回执的静态空历史仍为空，不当作过期。无上限保持全部旧回执（旧行为）。
 - **信号负载（`signal`）**：signal-sourced `program`/`receipts`/`sql` 块实际渲染的是触发该轮的 signal/call payload（prompt builder 直接注入，不当程序/SQL查询执行）。payload 自身没带原始创建时间，但 `Turn.fired_us` 是内核已有 host monotonic 轮次发射/交付时间；对每个启用的 signal-sourced 块声明 `max_age_ms` 时，`fired_us > now` 或 `now - fired_us > max_age*1000` 则整条 payload 被 guarded prompt builder 替换为 `[host] feed N: signal payload omitted (round delivery time is from the future or older than max_age_ms)`，不注入任何旧 payload 文本且不计 observation；只有它时 `NoObservation`。**残余**：年龄从轮次 fired_us 起算，不证明 payload 最初被创建的时间；若 payload 在入队/转发前已长期滞留，本切片不会追溯原始创建时间（无此字段，不伪造）。无上限/新鲜路径不变，静态定义或无 payload 不老化。
@@ -117,6 +119,21 @@ p50/p95 TTFT=a/bms TTFA=c/dms response=e/fms scope=[provider/model/effort=…/fu
 - `ModelTransport::capabilities` 未声明时沿用旧能力（`ModelCapabilities::legacy()`：文本/图像/预卷视频帧支持，音频拒绝）；`HttpTransport` 本身与脚本化测试替身不内置能力字段。正式配置文件可在 `model_routes[].capabilities` 为附加路由声明 `{text,image,video,audio}`（缺省 true/true/true/false；主模型路由固定用 legacy 能力）；`hr-host` 的 `prepare_models` 在这些路由进入 `ModelRouter` 时把声明传给 `ModelRoute.capabilities`。路由声明的能力**只约束媒体块**（图像/视频/音频）；文本形状 Feed（回执/SQL/程序输出/过滤文本）跳过该扫描并由顶部的文本能力统一检查，绝不会被改写成 omitted 或触发 reject。声明不检查供应商真实协议，详见“已知限制”。
   - 支持：帧与视频编码帧作为 `input_image` 发送，视频块前加一条 `[host] video block N: k pre-rolled frame(s)` 说明；音频片段作为 `{"type":"input_audio","audio_url":…}` 发送。
   - 不支持：默认在该块位置写 `[host] block N: <modality> is not supported by route provider/model; omitted` 并记入 `round.assembled.degraded`（`Degradation::UnsupportedModality`）。块配置 `params.on_unsupported = "reject"` 时直接以 `AssemblyError::UnsupportedModality` 在发请求前拒绝。若整轮没有任何可用观察（仅剩不支持的内容），同样以 `UnsupportedModality` 失败，绝不把缺失内容当成功。
+
+### 要求当轮提供足够的媒体
+
+需要画面和声音共同决策时，在启用的 `image`、`video` 或 `audio` 块上设置 `params.min_media_items`。例如，以下两个输入块要求来自采集源 11 的至少两帧画面，以及本轮第 1 号块的至少一段声音。采集源和音频生产者需另行配置。
+
+```json
+[
+  {"kind":"video","source":"feed:11","params":{"min_media_items":2}},
+  {"kind":"audio","source":"program:17.cue","max_age_ms":160,"params":{"min_media_items":1}}
+]
+```
+
+该值为正的 32 位无符号整数。省略时保留原有降级行为。宿主在模型能力、有效期和预算处理后核对当轮实际保留的内容。重复引用一个采集源时，同一个帧槽只计一次。静止画面的两个独立采样仍算两帧。声音按块位置分别计数，每段音频计一项。历史、临时视图和缺失提示不能补足数量。
+
+最终检查发现不足时，宿主发出 `FrameMissing`，记录 `block`（从零开始）、`feed`、`required`、`available` 和缺口 `count`，然后中止该轮。不会请求模型。整轮无观察、权限不足、明确拒绝不支持的模态等情况仍可能在更早的检查中结束。此选项只约束输入数量。需要限制采样年龄时同时设置有效期，需要识别静音或配对音画时由输入生产者或专用程序检查。
 
 ### 预算
 

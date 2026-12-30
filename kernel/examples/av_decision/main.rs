@@ -102,11 +102,13 @@ fn trigger() -> TriggerConfig {
         BlockSpec {
             kind: BlockKind::Video,
             source: Some("feed:11".into()),
+            params: [("min_media_items".into(), json!(1))].into_iter().collect(),
             ..Default::default()
         },
         BlockSpec {
             kind: BlockKind::Audio,
             source: Some("program:17.cue".into()),
+            params: [("min_media_items".into(), json!(1))].into_iter().collect(),
             max_age_ms: Some(AUDIO_AGE_MS),
             ..Default::default()
         },
@@ -180,6 +182,10 @@ fn base_rights() -> Rights {
 
 impl Rig {
     fn new(rights: Rights) -> Self {
+        Self::with_trigger(rights, trigger())
+    }
+
+    fn with_trigger(rights: Rights, config: TriggerConfig) -> Self {
         let clock = Arc::new(ManualClock::new(1_000_000));
         let device = Arc::new(RecordingDevice::default());
         let (send, receive) = mpsc::sync_channel(1);
@@ -189,7 +195,7 @@ impl Rig {
         let mut host = Host::new(HostConfig::default(), deps);
         drive(&mut host, &clock, |h| h.scene().observed);
         let owner = host
-            .register(0, Ring::Reactor, rights, Arc::new(trigger()), clock.now())
+            .register(0, Ring::Reactor, rights, Arc::new(config), clock.now())
             .unwrap();
         Self {
             host,
@@ -201,13 +207,23 @@ impl Rig {
     }
 
     fn fire(&mut self, samples: &[(i32, u32)]) -> u64 {
+        self.fire_with(samples, [true, true])
+    }
+
+    fn fire_with(&mut self, samples: &[(i32, u32)], present: [bool; 2]) -> u64 {
         let start = self.clock.now() + 1_000_000;
         let now = start + samples.len() as u64 * sensor::STEP_US;
         self.clock.set(now);
         let generation = self.host.scene().generation;
         let staged = self.host.staged_for_mut(self.owner).unwrap();
-        for block in sensor::window(samples, generation, start) {
-            staged.install(block);
+        staged.clear();
+        for (block, include) in sensor::window(samples, generation, start)
+            .into_iter()
+            .zip(present)
+        {
+            if include {
+                staged.install(block);
+            }
         }
         assert_eq!(
             self.host.deliver(
@@ -370,6 +386,92 @@ fn main() {
 #[test]
 fn synthetic_windows_respect_deadlines_and_interruption() {
     check(false);
+}
+
+#[test]
+fn incomplete_windows_never_reach_the_policy() {
+    for (present, block) in [([true, false], 1), ([false, true], 0)] {
+        let mut rig = Rig::new(base_rights() | Rights::VIEW);
+        rig.fire_with(&[(15, 500), (17, 0)], present);
+        assert!(
+            rig.receive.try_recv().is_err(),
+            "sent incomplete window {present:?}"
+        );
+        drive(&mut rig.host, &rig.clock, |h| h.rounds().is_empty());
+        assert!(rig.receive.try_recv().is_err());
+        assert!(rig.device.acts().is_empty());
+        let events = rig.host.bus().snapshot(0);
+        assert!(
+            events.iter().any(|event| {
+                event.kind == EventKind::FrameMissing
+                    && event.data["block"] == block
+                    && event.data["required"] == 1
+                    && event.data["available"] == 0
+            }),
+            "missing diagnostic for block {block}"
+        );
+        assert!(events.iter().any(|e| e.kind == EventKind::RoundAborted));
+        // This refusal is local to one round. A complete window can still proceed.
+        rig.fire(&[(15, 500), (17, 0)]);
+        let next = rig
+            .receive
+            .recv_timeout(LIMIT)
+            .expect("next complete window");
+        assert!(next.sink.send(TransportEvent::Completed { usage: None }));
+        drive(&mut rig.host, &rig.clock, |h| h.rounds().is_empty());
+        rig.host.shutdown();
+    }
+}
+
+#[test]
+fn repeated_video_references_cannot_inflate_a_frame_minimum() {
+    let mut config = trigger();
+    let mut second = config.input.blocks[0].clone();
+    second.params.insert("min_media_items".into(), json!(2));
+    config.input.blocks.push(second);
+    let mut rig = Rig::with_trigger(base_rights() | Rights::VIEW, config);
+    rig.fire(&[(15, 500)]);
+    assert!(rig.receive.try_recv().is_err());
+    assert!(rig.host.bus().snapshot(0).iter().any(|event| {
+        event.kind == EventKind::FrameMissing
+            && event.data["feed"] == 11
+            && event.data["block"] == 2
+            && event.data["required"] == 2
+            && event.data["available"] == 1
+    }));
+    rig.fire(&[(15, 500), (15, 0)]);
+    let request = rig.receive.recv_timeout(LIMIT).expect("two frame slots");
+    assert!(request.sink.send(TransportEvent::Completed { usage: None }));
+    drive(&mut rig.host, &rig.clock, |h| h.rounds().is_empty());
+    assert!(rig.device.acts().is_empty());
+    rig.host.shutdown();
+}
+
+#[test]
+fn invalid_media_minima_are_configuration_errors() {
+    use hyperreactor_kernel::contract::validate;
+    for block in [0, 1] {
+        for value in [
+            json!(0),
+            json!(-1),
+            json!(4294967296_u64),
+            json!("1"),
+            json!(1.5),
+            json!(true),
+            json!(null),
+        ] {
+            let mut config = trigger();
+            config.input.blocks[block]
+                .params
+                .insert("min_media_items".into(), value);
+            let errors = validate(&config).unwrap_err();
+            assert!(
+                errors
+                    .iter()
+                    .any(|e| e.path == format!("input.blocks[{block}].params.min_media_items"))
+            );
+        }
+    }
 }
 
 #[test]

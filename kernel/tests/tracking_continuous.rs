@@ -202,17 +202,22 @@ fn sudden_stop_is_held_back_then_confirmed() {
         assert_eq!(t.velocity_px_s(), Some((300, 0)));
     }
     // The target stops: one observation contradicts the fit.
+    let mut motion = t.motion_sensor();
+    assert_eq!(motion.forecast(30_000, 40_000), None);
     assert_eq!(t.observe(&show(&mut p, 40, &[(13, 1)])), State::Occluded);
+    assert_eq!(motion.forecast(40_000, 50_000), None);
     assert_eq!(t.pending().map(|d| d.center()), Some((13, 1)));
     assert_eq!(t.velocity_px_s(), Some((300, 0)));
     assert_eq!(t.position(), (13, 1));
     assert_eq!(t.reference().position(40_000), None);
     // A second observation at the new place confirms the maneuver.
     assert_eq!(t.observe(&show(&mut p, 50, &[(13, 1)])), State::Visible);
+    assert_eq!(motion.forecast(50_000, 60_000), None);
     assert_eq!(t.pending(), None);
     assert_eq!(t.velocity_px_s(), Some((0, 0)));
     assert_eq!(t.trajectory().len(), 2);
     assert_eq!(t.observe(&show(&mut p, 60, &[(13, 1)])), State::Visible);
+    assert_eq!(motion.forecast(60_000, 70_000).unwrap().predicted, (13, 1));
     assert_eq!(t.velocity_px_s(), Some((0, 0)));
     assert_eq!(t.reference().position(60_000), Some((13, 1)));
 }
@@ -399,6 +404,149 @@ fn indistinguishable_swap_is_ambiguous_not_a_silent_switch() {
     assert_eq!(a.observe(&later), State::Ambiguous);
     assert_eq!(b.observe(&later), State::Ambiguous);
     assert_eq!(a.reference().position(40_000), None);
+}
+
+#[test]
+fn forecasts_use_capture_time_and_never_turn_predictions_into_fixes() {
+    let (_, h) = setup();
+    let mut p = pool();
+    let mut t = tracker(h, &show(&mut p, 0, &[(4, 4)]), (4, 4), None);
+    let mut motion = t.motion_sensor();
+    assert_eq!(motion.forecast(0, 10_000), None);
+    let observed = show(&mut p, 10, &[(7, 5)]);
+    assert_eq!(t.observe(&observed), State::Visible);
+    // Five milliseconds of the horizon elapsed before we sampled the sensor.
+    let future = motion.forecast(15_000, 20_000).unwrap();
+    assert_eq!(future.frame, observed.sequence());
+    assert_eq!(future.measured, (7, 5));
+    assert_eq!(future.captured_us, 10_000);
+    assert_eq!(future.target_us, 20_000);
+    assert_eq!(future.predicted, (10, 6));
+    assert_eq!(future.residual_px, None);
+    assert_eq!(motion.forecast(15_000, 20_000), Some(future));
+    assert_eq!(motion.forecast(15_000, 15_000), None);
+    assert_eq!(motion.forecast(15_000, 25_001), None);
+    assert_eq!(motion.forecast(15_000, 25_000).unwrap().target_us, 25_000);
+    assert_eq!(t.position(), (7, 5));
+    assert_eq!(t.reference().position(20_000), Some((7, 5)));
+    assert_eq!(t.trajectory().len(), 2);
+
+    // A position one pixel short changes the next forecast. The filter uses
+    // confirmed frame times, never the number or timing of forecast queries.
+    assert_eq!(t.observe(&show(&mut p, 20, &[(9, 6)])), State::Visible);
+    let next = motion.forecast(20_000, 30_000).unwrap();
+    assert_eq!(next.residual_px, Some((-1, 0)));
+    assert_eq!(next.velocity_px_s, (250, 100));
+    assert_eq!(next.predicted, (12, 7));
+    assert_eq!(t.position(), next.measured);
+    assert_eq!(t.trajectory().len(), 3);
+    assert_eq!(motion.forecast(35_001, 36_000), None);
+    drop(t);
+    assert_eq!(motion.forecast(36_000, 37_000), None);
+}
+
+#[test]
+fn optional_smoothing_corrects_the_predicted_position_and_velocity_per_reader() {
+    let (_, h) = setup();
+    let mut p = pool();
+    let mut t = tracker(h, &show(&mut p, 0, &[(4, 8)]), (4, 8), None);
+    let mut fast = t.motion_sensor();
+    let mut smooth = t.motion_sensor().smoothed();
+    for reader in [&mut fast, &mut smooth] {
+        assert_eq!(reader.forecast(0, 10_000), None);
+    }
+    assert_eq!(t.observe(&show(&mut p, 10, &[(7, 5)])), State::Visible);
+    for reader in [&mut fast, &mut smooth] {
+        let first = reader.forecast(10_000, 20_000).unwrap();
+        assert_eq!(first.predicted, (10, 2));
+        assert_eq!(first.residual_px, None);
+    }
+    assert_eq!(t.observe(&show(&mut p, 20, &[(8, 4)])), State::Visible);
+    let quick = fast.forecast(20_000, 30_000).unwrap();
+    let filtered = smooth.forecast(20_000, 30_000).unwrap();
+    assert_eq!(quick.predicted, (10, 2));
+    assert_eq!(filtered.predicted, (11, 1));
+    assert_eq!(filtered.velocity_px_s, (250, -250));
+    assert_eq!(filtered.residual_px, Some((-2, 2)));
+    assert_eq!(filtered.measured, quick.measured);
+    assert_eq!(t.position(), (8, 4));
+    assert_eq!(smooth.forecast(20_001, 30_000), Some(filtered));
+    // At the next capture, compare against the previous *filtered* projection.
+    assert_eq!(t.observe(&show(&mut p, 30, &[(10, 2)])), State::Visible);
+    let next = smooth.forecast(30_000, 35_000).unwrap();
+    assert_eq!(next.residual_px, Some((-1, 1)));
+    assert_eq!(next.velocity_px_s, (225, -225));
+    assert_eq!(next.predicted, (11, 1));
+    assert_eq!(smooth.forecast(30_000, 45_000), None);
+    assert_eq!(t.observe(&show(&mut p, 30, &[(10, 2)])), State::Visible);
+    assert_eq!(smooth.forecast(30_000, 35_000), None);
+}
+
+#[test]
+fn a_shorter_capture_interval_changes_feedback_and_bounds_the_smoothed_lead() {
+    let (_, h) = setup();
+    let mut p = pool();
+    let cfg = ContinuousPolicy { outlier_px: 6, ..policy() };
+    let mut t = start(h, &show(&mut p, 0, &[(4, 2)]), (4, 2), cfg, None);
+    let mut reader = t.motion_sensor().smoothed();
+    assert_eq!(reader.forecast(0, 10_000), None);
+    assert_eq!(t.observe(&show(&mut p, 10, &[(10, 2)])), State::Visible);
+    assert_eq!(reader.forecast(10_000, 15_000).unwrap().predicted, (13, 2));
+    assert_eq!(t.observe(&show(&mut p, 15, &[(7, 2)])), State::Visible);
+    let soon = reader.forecast(15_000, 15_001).unwrap();
+    assert_eq!(soon.residual_px, Some((-6, 0)));
+    assert_eq!(soon.velocity_px_s, (300, 0));
+    // The filtered center is 8.5, but only one pixel is reachable in 1 us.
+    assert_eq!(soon.predicted, (8, 2));
+    assert_eq!(reader.forecast(15_000, 20_000).unwrap().predicted, (10, 2));
+}
+
+#[test]
+fn forecasts_reset_on_reversal_and_expire_even_if_the_tracker_lives() {
+    let (_, h) = setup();
+    let mut p = pool();
+    let mut t = tracker(h, &show(&mut p, 0, &[(15, 4)]), (15, 4), None);
+    let mut motion = t.motion_sensor();
+    assert_eq!(motion.forecast(0, 1_000), None);
+    assert_eq!(t.observe(&show(&mut p, 2, &[(16, 4)])), State::Visible);
+    assert_eq!(motion.forecast(2_000, 8_000).unwrap().predicted, (19, 4));
+    assert_eq!(motion.forecast(2_000, 8_001), None);
+    assert_eq!(t.observe(&show(&mut p, 4, &[(15, 4)])), State::Visible);
+    let corrected = motion.forecast(4_000, 6_000).unwrap();
+    assert_eq!(corrected.residual_px, Some((-2, 0)));
+    assert_eq!(corrected.predicted, (14, 4));
+    assert_eq!(motion.forecast(3_999, 6_000), None);
+    assert_eq!(t.observe(&show(&mut p, 6, &[(15, 4)])), State::Visible);
+    assert_eq!(motion.forecast(6_000, 8_000).unwrap().predicted, (15, 4));
+    drop(t);
+    assert_eq!(motion.forecast(6_001, 8_000), None);
+}
+
+#[test]
+fn forecasts_require_an_unbroken_pair_and_stay_inside_the_granted_region() {
+    let (_, h) = setup();
+    let mut p = pool();
+    let mut t = tracker(h, &show(&mut p, 0, &[(35, 2)]), (35, 2), None);
+    let mut motion = t.motion_sensor();
+    assert_eq!(motion.forecast(0, 10_000), None);
+    assert_eq!(t.observe(&show(&mut p, 10, &[(38, 2)])), State::Visible);
+    assert_eq!(motion.forecast(10_000, 20_000), None);
+    assert_eq!(motion.forecast(10_000, 13_000).unwrap().predicted, (39, 2));
+    drop(show(&mut p, 13, &[(38, 2)]));
+    assert_eq!(t.observe(&show(&mut p, 16, &[(38, 2)])), State::Visible);
+    assert_eq!(motion.forecast(16_000, 21_000), None);
+    assert_eq!(t.observe(&show(&mut p, 16, &[(38, 2)])), State::Visible);
+    assert_eq!(motion.forecast(16_000, 21_000), None);
+    assert_eq!(t.observe(&show(&mut p, 36, &[(37, 2)])), State::Visible);
+    assert_eq!(motion.forecast(36_000, 41_000), None);
+    assert_eq!(t.observe(&show(&mut p, 46, &[(36, 2)])), State::Visible);
+    let resumed = motion.forecast(46_000, 51_000).unwrap();
+    assert_eq!(resumed.predicted, (35, 2));
+    assert_eq!(resumed.residual_px, None);
+    assert_eq!(t.observe(&show(&mut p, 56, &[])), State::Occluded);
+    assert_eq!(motion.forecast(56_000, 61_000), None);
+    assert_eq!(t.observe(&show(&mut p, 96, &[])), State::Lost);
+    assert_eq!(motion.forecast(96_000, 101_000), None);
 }
 
 #[test]

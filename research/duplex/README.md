@@ -13,7 +13,7 @@ The marker may turn while the sound is silent. The learned policy estimates hori
 
 ## Start with the Host
 
-Run from the repository root with the existing Rust dependencies. The two tests are also in `npm run test:infra`.
+Run from the repository root with the existing Rust dependencies. The example tests also run in `npm run test:infra`.
 
 ```sh
 cargo test --locked --manifest-path kernel/Cargo.toml --example av_decision
@@ -23,6 +23,8 @@ cargo run --locked --manifest-path kernel/Cargo.toml --example av_decision -- --
 The [Rust judge](../../kernel/examples/av_decision/main.rs) builds its own cases. It stages one to six PNGs and a WAV on a specific Trigger, collects the media from the assembled `ModelRequest`, and turns an accepted decision into either no tool call or a single `move` on a recording device. Scripted mode supplies expected answers for lifecycle testing. A missing view grant must keep staged pictures out of the transport.
 
 Expect 11 windows, five applied moves, one expired action and one interruption. The remaining four windows require holding still. A late answer arrives just beyond 160 ms from the start of the audio, while the 250 ms frame window is still valid. A separate case stops the Host before accepting a pending answer. Verify device coordinates and receipts as well as action counts.
+
+The example requires one current frame and one current audio clip via [`params.min_media_items`](../../docs/HOST-LLM.md#要求当轮提供足够的媒体). A single frame is a valid warm-up window whose expected decision is hold. Tests withhold each input separately and verify that the Host sends no request, records the shortfall and accepts the next complete window. A repeated reference to one frame cannot satisfy a two-frame minimum.
 
 ## Train and compare locally
 

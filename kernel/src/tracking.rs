@@ -8,6 +8,9 @@ use crate::{
 };
 use std::sync::{Arc, Mutex, Weak, atomic::{AtomicBool, Ordering}};
 
+mod forecast;
+pub use forecast::{Forecast, MotionSensor};
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum State {
     Visible,
@@ -352,6 +355,11 @@ impl Tracker {
     }
     pub fn reference(&self) -> TrackRef {
         self.reference.clone()
+    }
+    /// An independent, read-only motion sensor bound to this target.
+    pub fn motion_sensor(&self) -> MotionSensor {
+        MotionSensor::new(self.reference(), self.region, self.policy.speed_px_s,
+            self.policy.max_gap_us, self.policy.max_gap_us)
     }
     /// Host-producer controlled write of the algorithm chosen for this
     /// tracker and its live registry token. Unlike mutating a clone returned
@@ -790,6 +798,11 @@ pub mod continuous {
         }
         pub fn reference(&self) -> TrackRef {
             self.reference.clone()
+        }
+        /// The sensor also resets when a sample interval exceeds the skip threshold.
+        pub fn motion_sensor(&self) -> super::MotionSensor {
+            super::MotionSensor::new(self.reference(), self.region, self.policy.speed_px_s,
+                self.policy.skip_us, self.policy.max_gap_us)
         }
         pub fn state(&self) -> State {
             self.snapshot.lock().unwrap().state

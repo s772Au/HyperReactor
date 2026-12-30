@@ -705,7 +705,22 @@ fn start_at(host: &mut Host, id: RoundId, now: u64, compaction_depth: u8) {
                 }
                 _ => None,
             };
-            if feed.is_some() || matches!(error, AssemblyError::NoObservation { .. }) {
+            if let AssemblyError::MediaShortfall { block, feed, required, available } = &error {
+                host.bus.emit(
+                    now,
+                    EventKind::FrameMissing,
+                    Some(source),
+                    Some(id.get()),
+                    json!({
+                        "feed": feed,
+                        "block": block,
+                        "count": required - available,
+                        "required": required,
+                        "available": available,
+                        "reason": "insufficient media in final input",
+                    }),
+                );
+            } else if feed.is_some() || matches!(error, AssemblyError::NoObservation { .. }) {
                 host.bus.emit(
                     now,
                     EventKind::FrameMissing,

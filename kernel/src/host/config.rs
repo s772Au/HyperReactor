@@ -3131,14 +3131,15 @@ impl HostConfig {
                                 ),
                             ));
                         }
-                        if let Some(max_output) = config.inference.max_output {
+                        // Check the amount the Trigger actually reserves, including a
+                        // route default when the Trigger does not set its own cap.
+                        if let Some(max_output) = config.inference.max_output.or_else(|| model.default_max_output()) {
                             if max_output > limits.max_output.min(u64::from(u32::MAX)) as u32 {
                                 errors.push(ConfigError::new(
                                     format!("{base}.inference.max_output"),
                                     format!("{max_output} exceeds the model limit {}", limits.max_output),
                                 ));
                             }
-                        } else if let Some(max_output) = model.default_max_output() {
                             config.inference.max_output = Some(max_output);
                         }
                         if config.inference.target_ttfa_ms.is_none()
@@ -3712,6 +3713,37 @@ mod tests {
         let config = HostConfig::default();
         let text = serde_json::to_string(&config).unwrap();
         assert_eq!(HostConfig::from_json_str(&text).unwrap(), config);
+    }
+
+    #[test]
+    fn amr_eco_host_applies_the_selected_model_limit_to_the_effective_output() {
+        use serde_json::{Value, json};
+        let mut value = json!({
+            "device":{"url":"about:blank"},
+            "model": {
+                "kind":"http", "provider":"opendesign-amr", "model":"deepseek-v4.1-flash-eco-1214",
+                "key_env":"HRT_EXAMPLE_KEY", "effort":"max", "max_output":384000
+            },
+            "triggers":[{
+                "source":{"kind":"once","at_ms":0}, "limits":{"max_fires":1},
+                "target":{"kind":"llm"}, "inference":{"protocol":"functions"},
+                "input":{"blocks":[{"kind":"text","text":"review"}],"tools":{"core":false}}
+            }]
+        });
+        let resolve = |input: &Value| HostConfig::from_value(input.clone()).unwrap().resolve(0);
+        let resolved = resolve(&value).unwrap();
+        let inference = &resolved.triggers[0].config.inference;
+        assert_eq!(inference.max_output, Some(384_000));
+        assert_eq!(inference.effort.as_str(), "max");
+        value["model"]["max_output"] = json!(384_001);
+        assert!(resolve(&value).is_err());
+        value["triggers"][0]["inference"]["max_output"] = json!(384_000);
+        assert!(resolve(&value).is_ok(), "the trigger overrides its route default");
+        value["triggers"][0]["inference"]["max_output"] = json!(384_001);
+        assert!(resolve(&value).is_err());
+        value["triggers"][0]["inference"]["max_output"] = json!(4096);
+        value["budget"] = json!({"model":{"max_output":2048}});
+        assert!(resolve(&value).is_err(), "explicit host limits still win");
     }
 
     #[test]
