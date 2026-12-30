@@ -25,7 +25,7 @@
 - **安全事实**：`classify_origin` 与 `EffectRequest/Element/SceneState::redacted` 在生产 host 路径无调用点；JSONL 与面板 `raw=1` 不过模式脱敏；AppContainer 仅用于已审阅 Trusted 源码，启动前 OS facts 终检存在，Untrusted 始终拒绝，真实 AppContainer 正向验收与 x64 矩阵未完成；审计 journal 哈希链未加密钥。`docs/SECURITY.md` 的相关表述属于目标，不得当作已接线不变量。
 - **结构事实**：12 个热点文件共 52,163 行；`host/mod.rs` 8,663 行 / 87 字段，同时承载调度、语音网关、设备泵、候选源与归档入口；`host/testing.rs` 5,457 行**无 `#[cfg(test)]` 门控**，其中 `pub mod perf` 4,707 行进入默认库，且生产 CLI（`audio_request_cli.rs`、`voice_query_cli.rs`、`bin/hr-host.rs`）直接使用 `RecordingDevice`，不能整体门控。
 - **已落地的首批可逆改进**：PR #479（`audit_index` 297 行测试移出生产模块，CI SUCCESS/CLEAN）与 PR #486（`host/intents.rs` 302 行纯 action-wire 映射抽到子模块，保持 `host::intents::effect_of_action` 导出，CI SUCCESS/CLEAN）。两者均待独立复核/合入。
-- **占用快照**：`host/mod.rs` 被 #397/#201/#196；`host/testing.rs` 被 #248；`history.rs` 被 #452/#444；`host/config.rs` 被 #417/#267；`host/preroll.rs` 被 #484；`host/assembly.rs` 被 #457；`host/llm.rs` 被 #297；`host/device_bridge.rs` 与 `host/triggers.rs` 被 #276；`host/macro_host.rs` 被 #196。占用变化很快，动工前必须重新查询，不能把本快照当保证。
+- **占用快照**：`host/mod.rs` 被 #397/#201/#196；`host/testing.rs` 被 #248；`history.rs` 被 #452/#444；`host/config.rs` 被 #417/#267；`host/preroll.rs` 被 #484；`host/assembly.rs` 被 #457；`host/llm.rs` 被 #297；`host/device_bridge.rs` 与 `host/triggers.rs` 被 #276；`host/macro_host.rs` 被 #196；`host/harness.rs` 被 #477（同时改 `operator.rs`）。占用变化很快，动工前必须重新查询，不能把本快照当保证。
 
 ## 2. 技术债分级与依赖
 
