@@ -26,7 +26,7 @@ The [Rust judge](../../kernel/examples/av_decision/main.rs) builds its own cases
 
 Expect 11 windows, five applied moves, one expired action and one interruption. The remaining four windows require holding still. A late answer arrives just beyond 160 ms from the start of the audio, while the 250 ms frame window is still valid. A separate case stops the Host before accepting a pending answer. Verify device coordinates and receipts as well as action counts.
 
-The example requires one current frame and one current audio clip via [`params.min_media_items`](../../docs/HOST-LLM.md#要求当轮提供足够的媒体). A single frame is a valid warm-up window whose expected decision is hold. Tests withhold each input separately and verify that the Host sends no request, records the shortfall and accepts the next complete window. A repeated reference to one frame cannot satisfy a two-frame minimum.
+The example requires one current frame and one current audio clip via [`params.min_media_items`](../../docs/HOST-LLM.md#要求当轮提供足够的媒体). A single frame is a valid warm-up window whose expected decision is hold. The producer calls `PreparedInputs::remove(feed)` on its Trigger when a sample is missing. This withdraws the old staged sample while leaving unrelated feeds, pre-roll deliveries and assembled requests intact. Tests withhold each input separately and verify that the Host sends no request, records the shortfall and accepts the next complete window. A repeated reference to one frame cannot satisfy a two-frame minimum.
 
 ## Train and compare locally
 
