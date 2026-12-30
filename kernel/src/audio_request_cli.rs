@@ -17,6 +17,7 @@ use hyperreactor_kernel::{
         assembly::PreparedSample,
         config::{ArchiveMode, CheckpointMode, HostConfig, ResolvedModel},
         device_bridge::NullOutput,
+        registration::{GroupRegistrationError, GroupSubscriptions, StaticGroupError},
         testing::RecordingDevice,
     },
     media::audio_stream::{
@@ -31,7 +32,6 @@ use hyperreactor_kernel::{
     triggers::Event,
 };
 use serde_json::{Value, json};
-use std::collections::HashMap;
 use std::io::Write;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -294,12 +294,13 @@ pub fn run(args: &[String]) -> i32 {
         .as_ref()
         .map(|model| model.model().to_owned())
         .unwrap_or_default();
-    let target = match resolved
+    let (target_position, target) = match resolved
         .triggers
         .iter()
-        .find(|trigger| trigger.id == options.trigger)
+        .enumerate()
+        .find(|(_, trigger)| trigger.id == options.trigger)
     {
-        Some(target) => target.clone(),
+        Some((position, target)) => (position, target.clone()),
         None => {
             return emit_failure(
                 &mut out,
@@ -377,55 +378,23 @@ pub fn run(args: &[String]) -> i32 {
     };
     let result = (|| -> Result<Value, Failure> {
         let now = clock.now_us();
-        let mut handles = HashMap::new();
-        for trigger in &resolved.triggers {
-            if trigger.managed {
-                return Err(Failure::new(
+        let plans = &resolved.triggers;
+        let handles = host
+            .install_static_group(plans, GroupSubscriptions::Shared, now)
+            .map_err(|error| match error {
+                StaticGroupError::Managed { index } => Failure::new(
                     "unsupported_managed_trigger",
                     format!(
                         "Trigger {} is managed; offline audio-request supports static Triggers only",
-                        trigger.id
+                        plans[index].id
                     ),
-                ));
-            }
-            let handle = host.register_planned(trigger, now).map_err(|error| {
-                Failure::new(
-                    "trigger_registration_refused",
-                    format!("{}: {error}", trigger.id),
-                )
+                ),
+                StaticGroupError::Registration(GroupRegistrationError::Registration { index, error }) => {
+                    Failure::new("trigger_registration_refused", format!("{}: {error}", plans[index].id))
+                }
+                StaticGroupError::Grant { reason, .. } => Failure::new("grant_refused", reason),
+                other => Failure::new("trigger_registration_refused", other.to_string()),
             })?;
-            handles.insert(trigger.id.clone(), handle);
-        }
-        // Only the operator configuration root_grants are issued, after every named Trigger exists, exactly once. No new grant is synthesized here.
-        for trigger in &resolved.triggers {
-            for grant in &trigger.grants {
-                let Some(holder) = handles.get(&grant.holder) else {
-                    return Err(Failure::new(
-                        "grant_refused",
-                        format!(
-                            "configuration grant holder `{}` is not registered",
-                            grant.holder
-                        ),
-                    ));
-                };
-                let Some(target_handle) = handles.get(&grant.target) else {
-                    return Err(Failure::new(
-                        "grant_refused",
-                        format!(
-                            "configuration grant target `{}` is not registered",
-                            grant.target
-                        ),
-                    ));
-                };
-                host.allow_root(*holder, *target_handle, &grant.op)
-                    .map_err(|error| {
-                        Failure::new(
-                            "grant_refused",
-                            format!("configured grant `{}` refused: {error}", grant.op),
-                        )
-                    })?;
-            }
-        }
         let scene_deadline = Instant::now() + Duration::from_secs(5);
         while !host.scene().observed {
             if Instant::now() >= scene_deadline {
@@ -435,7 +404,7 @@ pub fn run(args: &[String]) -> i32 {
             std::thread::sleep(Duration::from_millis(1));
         }
         let target_label = target.id.clone();
-        let target_handle = *handles.get(&target_label).ok_or_else(|| {
+        let target_handle = *handles.get(target_position).ok_or_else(|| {
             Failure::new("trigger_not_live", "target Handle missing after registration")
         })?;
         let mut total_canonical_bytes = 0usize;

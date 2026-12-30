@@ -25,6 +25,10 @@
 - `GroupSubscriptions::RejectOverlap` 在占用任何槽位前检查同组及现有实例的外部通道、命名信号和条件。同类名称相同或一方为 `*` 时拒绝。检查包括暂停的订阅和已接受但等待生效的编辑，跳过仅按句柄调用的信号端点以及已失去发射权的实例。后续编辑和装载仍可改变订阅关系。
 - 任一成员注册失败时，宿主逆序撤回本次已取得的实例，保留无关任务。成员之间没有调度步骤。已分配的代号、生命周期事件和已保存的初始前缀不会回滚。
 
+要一次安装自包含的静态组合并应用配置里的 `root_grants`，可用 `Host::install_static_group(&plans, subscriptions, now)`。它先校验各成员是静态实例，配置名与槽位相符，授权两端也都在此次切片中。然后复用上述组注册，按配置顺序调用 `allow_root`。返回的句柄按传入顺序排列，即使槽位已经重用，也通过本次取得的句柄解析组内引用。
+
+任一授权失败时，先逆序撤回本次尝试的授权，再释放本组的注册和准入名额。错误指出声明授权的计划下标和该计划内的授权下标。上述生命周期和初始前缀记录仍保留。需要等待托管程序版本或跨组授权的调用方继续使用原分步流程。可运行 `cargo test --locked --manifest-path kernel/Cargo.toml --example duplex_intent` 检查失败后的语音名额回收和立即重装。
+
 [组合示例](../kernel/examples/composable_harness.rs)一起装载程序转发器和模型监听器。[意图示例](../kernel/examples/duplex_intent/main.rs)使用同一个接口装载长任务和语音入口。
 
 `Harness::ready` 先跑旧槽位，再跑 `Kernel::ready`，所以旧测试里 `pop()` 的顺序不变。`Harness::deadline` 两类槽位都算；契约槽位在 `awaiting`（暂存）时只报到期时间，不报下一时隙；被 `stop fire` 停掉发射的实例只报到期时间。
