@@ -83,6 +83,25 @@ class GateError(Exception):
     """A tool or precondition failure (exit code 2), not a debt finding."""
 
 
+class _DuplicateJSONKeyError(ValueError):
+    """Raised by the strict JSON loader when an object repeats a key."""
+
+    def __init__(self, key: str):
+        self.key = key
+        super().__init__(f"duplicate JSON object key {key!r}")
+
+
+def _object_pairs_without_duplicates(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    """json object_pairs_hook: reject duplicate keys instead of last-wins."""
+
+    result: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in result:
+            raise _DuplicateJSONKeyError(key)
+        result[key] = value
+    return result
+
+
 # ---------------------------------------------------------------------------
 # Small shared helpers
 # ---------------------------------------------------------------------------
@@ -765,7 +784,12 @@ def load_clippy_baseline(path: Path) -> dict[str, Any]:
     except OSError as exc:
         raise GateError(f"cannot read clippy baseline {path}: {exc}") from exc
     try:
-        data = json.loads(raw.decode("utf-8-sig"))
+        data = json.loads(
+            raw.decode("utf-8-sig"),
+            object_pairs_hook=_object_pairs_without_duplicates,
+        )
+    except _DuplicateJSONKeyError as exc:
+        raise GateError(f"invalid clippy baseline {path}: duplicate JSON object key {exc.key!r}") from exc
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise GateError(f"invalid JSON in clippy baseline {path}: {exc}") from exc
     if not isinstance(data, dict):

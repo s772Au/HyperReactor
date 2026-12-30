@@ -27,8 +27,8 @@ prints the layers and their steps (it also executes nothing).
 Manifest schema: hyperreactor-ci-manifest-v1
 -------------------------------------------
 
-The manifest is strict JSON; unknown keys are rejected so typos do not silently
-change a gate.  Shape:
+The manifest is strict JSON; duplicate object keys and unknown keys are rejected
+so typos cannot silently drop or overwrite a gate.  Shape:
 
     {
       "schema": "hyperreactor-ci-manifest-v1",
@@ -116,9 +116,15 @@ Steps run sequentially.  The process is started with stdin connected to the
 null device, stdout+stderr redirected (raw bytes) to
 <output-dir>/logs/<layer>/<step>.log, and a monotonic timer.  Missing commands
 or other launch failures are "environment_error" (exit code null), not test
-failures.  On timeout the whole process tree is terminated: taskkill /T /F
-(plus CREATE_NEW_PROCESS_GROUP) on Windows; a new session and killpg(SIGKILL)
-on POSIX.  status is timed_out.  Non-zero exits are failed.  A failed
+failures.  On Windows each step is created suspended inside a Job Object
+with JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, assigned to that job before its main
+thread is resumed (so fast children cannot escape the job), and the job handle
+is closed after both timeout and normal completion.  Closing it kills all
+remaining descendants, including grandchildren whose intermediate parent has
+already exited.  If creating or assigning the job fails, timeout falls back to
+taskkill /T /F plus a direct kill (best effort; that fallback may miss an
+already-orphaned grandchild).  On POSIX timeout keeps start_new_session plus
+killpg(SIGKILL).  status is timed_out.  Non-zero exits are failed.  A failed
 (non-allow_failure) step stops later steps unless --keep-going is set.  There
 are no automatic retries.  Failure output identifies the step, exit code,
 status, log path and a bounded last error clue; the full log stays in the file.
@@ -138,8 +144,9 @@ Top-level fields:
   totals{passed,failed,ignored,steps}, features, git{sha,branch,dirty}.
 
 Git metadata is snapshotted before any step runs (or output is created), so
-dirty means dirty at the start of the gate.  SHA/branch/dirty are null if git
-metadata cannot be read.  Toolchain entries are first lines of "<tool>
+dirty means dirty at the start of the gate.  branch is the current symbolic
+branch, or null on a detached HEAD (as well as when git metadata cannot be
+read); sha and dirty are still recorded when readable.  Toolchain entries are first lines of "<tool>
 --version" output, or null when absent/failing; missing tools never fail a run
 unless a step actually uses one.
 
@@ -188,6 +195,15 @@ TOOLCHAIN_TOOLS = ("rustc", "cargo", "node", "npm")
 STATUSES = ("passed", "failed", "timed_out", "environment_error")
 _SEVERITY = {"passed": 0, "failed": 1, "timed_out": 2, "environment_error": 3}
 
+# Windows process-containment constants (Win32 API values, not Python flags).
+_WINDOWS_CREATE_SUSPENDED = 0x00000004
+_WINDOWS_JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x00002000
+_WINDOWS_JOB_OBJECT_EXTENDED_LIMIT_INFORMATION = 9
+_WINDOWS_PROCESS_SET_QUOTA = 0x0100
+_WINDOWS_PROCESS_TERMINATE = 0x0001
+_WINDOWS_THREAD_SUSPEND_RESUME = 0x0002
+_WINDOWS_TH32CS_SNAPTHREAD = 0x00000004
+
 _SAFE_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 _ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 _LIBTEST_RESULT_RE = re.compile(
@@ -218,6 +234,25 @@ class ManifestError(ValueError):
 
 class CliError(ValueError):
     """A command-line selection (layer/steps) is invalid."""
+
+
+class _DuplicateJSONKeyError(ValueError):
+    """Raised by the strict JSON loader when an object repeats a key."""
+
+    def __init__(self, key: str):
+        self.key = key
+        super().__init__(f"duplicate JSON object key {key!r}")
+
+
+def _object_pairs_without_duplicates(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    """json object_pairs_hook: reject duplicate keys instead of last-wins."""
+
+    result: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in result:
+            raise _DuplicateJSONKeyError(key)
+        result[key] = value
+    return result
 
 
 @dataclass(frozen=True)
@@ -566,7 +601,9 @@ def load_manifest(path: Path, repo_root: Path) -> Manifest:
     except OSError as exc:
         raise ManifestError(f"cannot read manifest {path}: {exc}") from exc
     try:
-        data = json.loads(raw_text)
+        data = json.loads(raw_text, object_pairs_hook=_object_pairs_without_duplicates)
+    except _DuplicateJSONKeyError as exc:
+        raise ManifestError(f"{path}: duplicate JSON object key {exc.key!r}") from exc
     except json.JSONDecodeError as exc:
         raise ManifestError(f"invalid JSON in manifest {path}: {exc}") from exc
     if not isinstance(data, dict):
@@ -684,7 +721,9 @@ def collect_git_info(repo_root: Path) -> dict[str, Any]:
         cp = _run_git(repo_root, ["rev-parse", "--abbrev-ref", "HEAD"])
         if cp is not None and cp.returncode == 0:
             text = _decode(cp.stdout).strip()
-            branch = text or None
+            # Older fallback path: rev-parse says literally "HEAD" for a
+            # detached HEAD; that is not a branch name, so record null.
+            branch = None if text in ("", "HEAD") else text
 
     cp = _run_git(repo_root, ["status", "--porcelain=v1", "--untracked-files=normal"])
     if cp is not None and cp.returncode == 0:
@@ -743,8 +782,207 @@ def _launch_executable(argv0: str) -> str | None:
     return shutil.which(argv0)
 
 
+if os.name == "nt":
+    import ctypes as _ctypes
+
+    class _WindowsJobBasicLimitInformation(_ctypes.Structure):
+        _fields_ = [
+            ("PerProcessUserTimeLimit", _ctypes.c_int64),
+            ("PerJobUserTimeLimit", _ctypes.c_int64),
+            ("LimitFlags", _ctypes.c_uint32),
+            ("MinimumWorkingSetSize", _ctypes.c_size_t),
+            ("MaximumWorkingSetSize", _ctypes.c_size_t),
+            ("ActiveProcessLimit", _ctypes.c_uint32),
+            ("Affinity", _ctypes.c_size_t),
+            ("PriorityClass", _ctypes.c_uint32),
+            ("SchedulingClass", _ctypes.c_uint32),
+        ]
+
+    class _WindowsJobIOCounters(_ctypes.Structure):
+        _fields_ = [
+            ("ReadOperationCount", _ctypes.c_uint64),
+            ("WriteOperationCount", _ctypes.c_uint64),
+            ("OtherOperationCount", _ctypes.c_uint64),
+            ("ReadTransferCount", _ctypes.c_uint64),
+            ("WriteTransferCount", _ctypes.c_uint64),
+            ("OtherTransferCount", _ctypes.c_uint64),
+        ]
+
+    class _WindowsJobExtendedLimitInformation(_ctypes.Structure):
+        _fields_ = [
+            ("BasicLimitInformation", _WindowsJobBasicLimitInformation),
+            ("IoInfo", _WindowsJobIOCounters),
+            ("ProcessMemoryLimit", _ctypes.c_size_t),
+            ("JobMemoryLimit", _ctypes.c_size_t),
+            ("PeakProcessMemoryUsed", _ctypes.c_size_t),
+            ("PeakJobMemoryUsed", _ctypes.c_size_t),
+        ]
+
+    class _WindowsThreadEntry32(_ctypes.Structure):
+        _fields_ = [
+            ("dwSize", _ctypes.c_uint32),
+            ("cntUsage", _ctypes.c_uint32),
+            ("th32ThreadID", _ctypes.c_uint32),
+            ("th32OwnerProcessID", _ctypes.c_uint32),
+            ("tpBasePri", _ctypes.c_int32),
+            ("tpDeltaPri", _ctypes.c_int32),
+            ("dwFlags", _ctypes.c_uint32),
+        ]
+
+    _WINDOWS_KERNEL32: Any = None
+
+    def _windows_kernel32() -> Any:
+        """Load and prototype the kernel32 entry points used by the job runner."""
+
+        global _WINDOWS_KERNEL32
+        if _WINDOWS_KERNEL32 is not None:
+            return _WINDOWS_KERNEL32
+        k = _ctypes.WinDLL("kernel32", use_last_error=True)
+        k.CreateJobObjectW.argtypes = [_ctypes.c_void_p, _ctypes.c_wchar_p]
+        k.CreateJobObjectW.restype = _ctypes.c_void_p
+        k.SetInformationJobObject.argtypes = [
+            _ctypes.c_void_p,
+            _ctypes.c_int,
+            _ctypes.c_void_p,
+            _ctypes.c_uint32,
+        ]
+        k.SetInformationJobObject.restype = _ctypes.c_int
+        k.AssignProcessToJobObject.argtypes = [_ctypes.c_void_p, _ctypes.c_void_p]
+        k.AssignProcessToJobObject.restype = _ctypes.c_int
+        k.TerminateJobObject.argtypes = [_ctypes.c_void_p, _ctypes.c_uint32]
+        k.TerminateJobObject.restype = _ctypes.c_int
+        k.OpenProcess.argtypes = [_ctypes.c_uint32, _ctypes.c_int, _ctypes.c_uint32]
+        k.OpenProcess.restype = _ctypes.c_void_p
+        k.CloseHandle.argtypes = [_ctypes.c_void_p]
+        k.CloseHandle.restype = _ctypes.c_int
+        k.CreateToolhelp32Snapshot.argtypes = [_ctypes.c_uint32, _ctypes.c_uint32]
+        k.CreateToolhelp32Snapshot.restype = _ctypes.c_void_p
+        k.Thread32First.argtypes = [_ctypes.c_void_p, _ctypes.POINTER(_WindowsThreadEntry32)]
+        k.Thread32First.restype = _ctypes.c_int
+        k.Thread32Next.argtypes = [_ctypes.c_void_p, _ctypes.POINTER(_WindowsThreadEntry32)]
+        k.Thread32Next.restype = _ctypes.c_int
+        k.OpenThread.argtypes = [_ctypes.c_uint32, _ctypes.c_int, _ctypes.c_uint32]
+        k.OpenThread.restype = _ctypes.c_void_p
+        k.ResumeThread.argtypes = [_ctypes.c_void_p]
+        k.ResumeThread.restype = _ctypes.c_uint32
+        _WINDOWS_KERNEL32 = k
+        return k
+
+    class _WindowsJob:
+        """One anonymous Job Object with KILL_ON_JOB_CLOSE for one step."""
+
+        def __init__(self, handle: Any):
+            self._handle = handle
+            self.attached = False
+
+        def assign(self, pid: int) -> bool:
+            if not self._handle:
+                return False
+            k = _windows_kernel32()
+            # AssignProcessToJobObject requires SET_QUOTA and TERMINATE access.
+            hproc = k.OpenProcess(
+                _WINDOWS_PROCESS_SET_QUOTA | _WINDOWS_PROCESS_TERMINATE, False, pid
+            )
+            if not hproc:
+                return False
+            try:
+                ok = bool(k.AssignProcessToJobObject(self._handle, hproc))
+            finally:
+                k.CloseHandle(hproc)
+            self.attached = ok
+            return ok
+
+        def terminate(self, exit_code: int = 1) -> bool:
+            if not self._handle or not self.attached:
+                return False
+            return bool(_windows_kernel32().TerminateJobObject(self._handle, exit_code))
+
+        def close(self) -> None:
+            handle = self._handle
+            if handle is None:
+                return
+            self._handle = None
+            try:
+                _windows_kernel32().CloseHandle(handle)
+            except Exception:
+                pass
+
+    def _create_windows_job() -> _WindowsJob | None:
+        """Create an anonymous kill-on-close job; None disables containment."""
+
+        handle: Any = None
+        try:
+            k = _windows_kernel32()
+            handle = k.CreateJobObjectW(None, None)
+            if not handle:
+                return None
+            info = _WindowsJobExtendedLimitInformation()
+            info.BasicLimitInformation.LimitFlags = _WINDOWS_JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+            ok = k.SetInformationJobObject(
+                handle,
+                _WINDOWS_JOB_OBJECT_EXTENDED_LIMIT_INFORMATION,
+                _ctypes.cast(_ctypes.byref(info), _ctypes.c_void_p),
+                _ctypes.sizeof(info),
+            )
+            if not ok:
+                return None
+            job = _WindowsJob(handle)
+            handle = None  # ownership moves to the job wrapper
+            return job
+        except Exception:
+            return None
+        finally:
+            if handle:
+                try:
+                    _windows_kernel32().CloseHandle(handle)
+                except Exception:
+                    pass
+
+    def _resume_suspended_process(pid: int) -> bool:
+        """Resume the initial thread of a process started with CREATE_SUSPENDED.
+
+        The thread handle created by CPython Popen is not exposed, so enumerate
+        the process's threads via the documented Toolhelp API and call
+        ResumeThread on each.  A freshly created suspended process has only its
+        initial thread.
+        """
+
+        snapshot: Any = None
+        try:
+            k = _windows_kernel32()
+            snapshot = k.CreateToolhelp32Snapshot(_WINDOWS_TH32CS_SNAPTHREAD, 0)
+            invalid_handle = _ctypes.c_void_p(-1).value
+            if not snapshot or snapshot == invalid_handle:
+                return False
+            try:
+                entry = _WindowsThreadEntry32()
+                entry.dwSize = _ctypes.sizeof(entry)
+                ok = k.Thread32First(snapshot, _ctypes.byref(entry))
+                resumed = 0
+                while ok:
+                    if entry.th32OwnerProcessID == pid:
+                        thread = k.OpenThread(
+                            _WINDOWS_THREAD_SUSPEND_RESUME, False, entry.th32ThreadID
+                        )
+                        if thread:
+                            try:
+                                result = k.ResumeThread(thread)
+                            finally:
+                                k.CloseHandle(thread)
+                            if result == 0xFFFFFFFF:
+                                return False
+                            resumed += 1
+                    entry.dwSize = _ctypes.sizeof(entry)
+                    ok = k.Thread32Next(snapshot, _ctypes.byref(entry))
+                return resumed > 0
+            finally:
+                k.CloseHandle(snapshot)
+        except Exception:
+            return False
+
+
 def _terminate_process_tree(proc: subprocess.Popen[Any]) -> None:
-    """Best-effort termination of the complete process tree for *proc*."""
+    """Best-effort fallback termination when the Windows job is unavailable."""
 
     if os.name == "nt":
         taskkill = shutil.which("taskkill")
@@ -803,45 +1041,61 @@ def execute_step(
     timed_out = False
     launch_hint: str | None = None
     proc: subprocess.Popen[Any] | None = None
+    job: Any = None
 
     popen_kwargs: dict[str, Any] = {}
     if os.name == "nt":
-        popen_kwargs["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+        popen_kwargs["creationflags"] = (
+            getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0) | _WINDOWS_CREATE_SUSPENDED
+        )
     else:
         popen_kwargs["start_new_session"] = True
 
     try:
         log_path.parent.mkdir(parents=True, exist_ok=True)
-        with open(log_path, "wb") as log_handle:
+        if os.name == "nt":
             try:
-                executable = _launch_executable(argv[0])
-                if executable is not None:
-                    popen_kwargs["executable"] = executable
-                proc = subprocess.Popen(
-                    argv,
-                    cwd=str(step.cwd),
-                    stdin=subprocess.DEVNULL,
-                    stdout=log_handle,
-                    stderr=subprocess.STDOUT,
-                    **popen_kwargs,
-                )
-            except FileNotFoundError:
-                if not step.cwd.is_dir():
-                    launch_hint = f"working directory not found: {step.cwd_text}"
-                else:
-                    launch_hint = f"command not found: {argv[0]}"
-            except OSError as exc:
-                launch_hint = f"could not launch {argv[0]}: {type(exc).__name__}: {exc}"
-
-            if proc is not None:
+                job = _create_windows_job()
+            except Exception:
+                job = None
+        try:
+            with open(log_path, "wb") as log_handle:
                 try:
-                    proc.wait(timeout=timeout)
-                except subprocess.TimeoutExpired:
-                    timed_out = True
-                    _terminate_process_tree(proc)
+                    executable = _launch_executable(argv[0])
+                    if executable is not None:
+                        popen_kwargs["executable"] = executable
+                    proc = subprocess.Popen(
+                        argv,
+                        cwd=str(step.cwd),
+                        stdin=subprocess.DEVNULL,
+                        stdout=log_handle,
+                        stderr=subprocess.STDOUT,
+                        **popen_kwargs,
+                    )
+                except FileNotFoundError:
+                    if not step.cwd.is_dir():
+                        launch_hint = f"working directory not found: {step.cwd_text}"
+                    else:
+                        launch_hint = f"command not found: {argv[0]}"
+                except OSError as exc:
+                    launch_hint = f"could not launch {argv[0]}: {type(exc).__name__}: {exc}"
+
+                if proc is not None and os.name == "nt":
+                    # Popen was asked for CREATE_SUSPENDED.  Assign to the job
+                    # before the initial thread can resume, so every child it
+                    # might create is already inside the job.
+                    if job is not None:
+                        try:
+                            job.assign(proc.pid)
+                        except Exception:
+                            pass
+                    resumed = False
                     try:
-                        proc.wait(timeout=10.0)
-                    except subprocess.TimeoutExpired:
+                        resumed = _resume_suspended_process(proc.pid)
+                    except Exception:
+                        resumed = False
+                    if not resumed:
+                        launch_hint = f"could not resume newly created process for {argv[0]}"
                         try:
                             proc.kill()
                         except OSError:
@@ -850,6 +1104,44 @@ def execute_step(
                             proc.wait(timeout=10.0)
                         except subprocess.TimeoutExpired:
                             pass
+
+                if proc is not None and launch_hint is None:
+                    try:
+                        proc.wait(timeout=timeout)
+                    except subprocess.TimeoutExpired:
+                        timed_out = True
+                        terminated_via_job = False
+                        if job is not None and job.attached:
+                            try:
+                                terminated_via_job = job.terminate(1)
+                            except Exception:
+                                terminated_via_job = False
+                        if not terminated_via_job:
+                            _terminate_process_tree(proc)
+                        try:
+                            proc.wait(timeout=10.0)
+                        except subprocess.TimeoutExpired:
+                            try:
+                                proc.kill()
+                            except OSError:
+                                pass
+                            try:
+                                proc.wait(timeout=10.0)
+                            except subprocess.TimeoutExpired:
+                                pass
+        finally:
+            # Closing the last Job handle triggers KILL_ON_JOB_CLOSE.  This
+            # also cleans up descendants left behind after a normal exit.
+            if job is not None:
+                try:
+                    job.close()
+                except Exception:
+                    pass
+            if proc is not None and proc.poll() is None:
+                try:
+                    proc.kill()
+                except OSError:
+                    pass
     except OSError as exc:
         launch_hint = f"could not create or access log for {step.id}: {type(exc).__name__}: {exc}"
 
@@ -966,7 +1258,7 @@ def build_summary_markdown(
     lines.append(f"- **Finished (UTC):** {_md_code(summary.get('finished_at', ''))}")
     lines.append(f"- **Duration (s):** {float(summary.get('duration_s', 0.0)):.3f}")
     commit_text = summary.get('repo_commit_sha') if summary.get('repo_commit_sha') is not None else 'unavailable'
-    branch_text = summary.get('branch') if summary.get('branch') is not None else 'unavailable'
+    branch_text = summary.get('branch') if summary.get('branch') is not None else 'detached HEAD or unavailable'
     lines.append(f"- **Commit:** {_md_code(commit_text)}")
     lines.append(f"- **Branch:** {_md_code(branch_text)}")
     dirty = summary.get("working_tree_dirty")

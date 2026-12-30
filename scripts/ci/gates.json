@@ -823,7 +823,7 @@
       ]
     },
     "extended-linux": {
-      "description": "Extended verification on Linux x64 with /usr/bin/chromium installed (Astra/WSL2 or self-hosted runner): release resident and real system-chromium fixtures via the PR #248 Linux entries. Hosted ubuntu-latest without a browser must not claim a pass.",
+      "description": "Extended verification on Linux x64 with /usr/bin/chromium installed (Astra WSL2 verification environment or a self-hosted runner; not Debian/hosted ubuntu-latest): release resident and real system-chromium fixtures via the PR #248 Linux entries. Hosted ubuntu-latest without a browser must not claim a pass.",
       "steps": [
         {
           "id": "resident-release",
@@ -845,9 +845,11 @@
         {
           "id": "browser-rust",
           "run": [
-            "bash",
-            "-lc",
-            "HRT_TEST_CHANNEL=system-chromium npm run test:browser"
+            "env",
+            "HRT_TEST_CHANNEL=system-chromium",
+            "npm",
+            "run",
+            "test:browser"
           ],
           "kind": "cargo-test",
           "expect_tests": true,
@@ -861,9 +863,9 @@
         {
           "id": "browser-js",
           "run": [
-            "bash",
-            "-lc",
-            "npm run test:adapter:linux"
+            "npm",
+            "run",
+            "test:adapter:linux"
           ],
           "kind": "node-test",
           "expect_tests": true,

@@ -645,6 +645,35 @@ class ClippyLogicTests(unittest.TestCase):
             qg.load_clippy_baseline(raw)
 
 
+    def test_load_clippy_baseline_rejects_duplicate_keys_and_nonfinite_numbers(self) -> None:
+        path = self.tmp / "duplicate-baseline.json"
+        # Last-wins would keep total=2 and the second count=2, so this is the
+        # exact fail-open duplicate shape the strict hook must reject.
+        path.write_text(
+            '{"schema":"hyperreactor-clippy-baseline-v1",'
+            '"recorded_with":{"rustc":"rustc 1","cargo":"cargo 1"},'
+            '"total":2,"counts":{"a|clippy::x":1,"a|clippy::x":2}}',
+            encoding="utf-8",
+        )
+        with self.assertRaises(qg.GateError) as caught:
+            qg.load_clippy_baseline(path)
+        message = str(caught.exception)
+        self.assertIn("duplicate JSON object key", message)
+        self.assertIn("'a|clippy::x'", message)
+
+        prefix = (
+            '{"schema":"hyperreactor-clippy-baseline-v1",'
+            '"recorded_with":{"rustc":"rustc 1","cargo":"cargo 1"},'
+            '"counts":{},"total":'
+        )
+        nonfinite = self.tmp / "nonfinite-baseline.json"
+        for literal in ("NaN", "Infinity", "-Infinity"):
+            with self.subTest(literal=literal):
+                nonfinite.write_text(prefix + literal + "}", encoding="utf-8")
+                with self.assertRaises(qg.GateError):
+                    qg.load_clippy_baseline(nonfinite)
+
+
 FAKE_RUSTC_SOURCE = "\n".join([
     "from pathlib import Path",
     "import sys",

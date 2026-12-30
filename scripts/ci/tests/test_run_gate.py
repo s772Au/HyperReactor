@@ -911,6 +911,199 @@ class GateRunnerCliTests(unittest.TestCase):
         self.assertEqual(summary["totals"], {"passed": 3, "failed": 0, "ignored": 0, "steps": 2})
         self.assertEqual(summary["features"], ["alpha", "gamma", "shared"])
 
+    def test_duplicate_json_keys_are_rejected_for_layers_and_step_run(self) -> None:
+        step_one = '{"id":"probe","run":["python","-c","print(1)"],"kind":"tool","expect_tests":false}'
+        layers_first = '{"description":"first","steps":[' + step_one + ']}'
+        cases = [
+            (
+                "duplicate top-level layers key",
+                '{"schema":"SCHEMA","layers":{},"layers":{}}',
+                "layers",
+            ),
+            (
+                "duplicate layer name",
+                '{"schema":"SCHEMA","layers":{"unit":'
+                + layers_first
+                + ',"unit":'
+                + layers_first.replace("first", "second")
+                + "}}",
+                "unit",
+            ),
+            (
+                "duplicate layer steps key",
+                '{"schema":"SCHEMA","layers":{"unit":{"description":"d","steps":['
+                + step_one
+                + '],"steps":['
+                + step_one
+                + "]}}}",
+                "steps",
+            ),
+            (
+                "duplicate step run key",
+                '{"schema":"SCHEMA","layers":{"unit":{"description":"d","steps":['
+                '{"id":"probe","run":["python","-c","print(1)"],"run":["python","-c","print(2)"],'
+                '"kind":"tool","expect_tests":false}]}}}',
+                "run",
+            ),
+        ]
+        duplicate_path = self.repo.root / "scripts" / "ci" / "duplicate.json"
+        duplicate_path.parent.mkdir(parents=True, exist_ok=True)
+        last_raw = ""
+        for label, raw, duplicate_key in cases:
+            with self.subTest(label=label):
+                duplicate_path.write_text(raw.replace("SCHEMA", run_gate.MANIFEST_SCHEMA), encoding="utf-8")
+                with self.assertRaises(run_gate.ManifestError) as caught:
+                    run_gate.load_manifest(duplicate_path, self.repo.root)
+                message = str(caught.exception)
+                self.assertIn("duplicate JSON object key", message)
+                self.assertIn(repr(duplicate_key), message)
+                last_raw = raw
+        duplicate_path.write_text(last_raw.replace("SCHEMA", run_gate.MANIFEST_SCHEMA), encoding="utf-8")
+        cp = self.repo.run_cli("--manifest", "scripts/ci/duplicate.json", "--layer", "unit")
+        self.assertEqual(cp.returncode, 2, cp.stdout + "\n" + cp.stderr)
+        self.assertIn("manifest error", cp.stderr)
+        self.assertIn("duplicate JSON object key 'run'", cp.stderr)
+        self.assertFalse((self.repo.root / "artifacts").exists())
+
+    def test_nonfinite_timeout_values_remain_rejected(self) -> None:
+        prefix = (
+            '{"schema":"SCHEMA","layers":{"unit":{"description":"d","steps":'
+            '[{"id":"probe","run":["python","-c","pass"],"kind":"tool",'
+            '"expect_tests":false,"timeout_seconds":'
+        )
+        path = self.repo.root / "scripts" / "ci" / "nonfinite.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        for literal in ("NaN", "Infinity", "-Infinity"):
+            with self.subTest(literal=literal):
+                path.write_text(
+                    (prefix + literal + "}]}}}").replace("SCHEMA", run_gate.MANIFEST_SCHEMA),
+                    encoding="utf-8",
+                )
+                with self.assertRaisesRegex(run_gate.ManifestError, "positive finite number"):
+                    run_gate.load_manifest(path, self.repo.root)
+
+    def test_detached_head_records_null_branch_in_summary_and_markdown(self) -> None:
+        layers = {
+            "unit": {
+                "description": "Detached metadata",
+                "steps": [
+                    {
+                        "id": "noop",
+                        "run": _py("print('noop')"),
+                        "kind": "tool",
+                        "expect_tests": False,
+                    }
+                ],
+            }
+        }
+        self.repo.write_manifest(layers)
+        self.repo.git("checkout", "--quiet", "--detach", "HEAD")
+        sha = self.repo.git("rev-parse", "HEAD")
+        info = run_gate.collect_git_info(self.repo.root)
+        self.assertEqual(info, {"sha": sha, "branch": None, "dirty": False})
+
+        cp = self.repo.run_cli("--layer", "unit")
+        self.assertEqual(cp.returncode, 0, cp.stdout + "\n" + cp.stderr)
+        summary, json_path = self._read_summary()
+        self.assertEqual(summary["repo_commit_sha"], sha)
+        self.assertIsNone(summary["branch"])
+        self.assertEqual(summary["git"], {"sha": sha, "branch": None, "dirty": False})
+        markdown = json_path.with_name("unit-summary.md").read_text(encoding="utf-8")
+        self.assertIn("**Branch:**", markdown)
+        self.assertIn("detached HEAD or unavailable", markdown)
+        self.assertNotIn("**Branch:** " + chr(96) + "HEAD" + chr(96), markdown)
+
+    def test_timeout_kills_orphaned_grandchild_after_intermediate_parent_exits(self) -> None:
+        # parent stays alive; child starts a grandchild and exits immediately.
+        # At timeout taskkill /T cannot see the grandchild via live parent
+        # links.  The Windows job (or POSIX process group) must still kill it.
+        scratch = self.repo.root / ".gate-tree-probe"
+        scratch.mkdir()
+        child_done = scratch / "child-exited.txt"
+        survivor = scratch / "grandchild-survived.txt"
+        grand_code = (
+            "import time; "
+            "time.sleep(1.8); "
+            f"open({str(survivor)!r}, 'w', encoding='utf-8').write('grandchild survived')"
+        )
+        child_code = (
+            "import subprocess, sys; "
+            "subprocess.Popen("
+            f"[sys.executable, '-c', {grand_code!r}], "
+            "stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL); "
+            f"open({str(child_done)!r}, 'w', encoding='utf-8').write('child exited'); "
+            "raise SystemExit(0)"
+        )
+        parent_code = (
+            "import subprocess, sys, time; "
+            "subprocess.Popen("
+            f"[sys.executable, '-c', {child_code!r}], "
+            "stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL); "
+            "print('parent waiting; child exits immediately leaving a grandchild', flush=True); "
+            "time.sleep(30)"
+        )
+        log_path = scratch / "timeout.log"
+        step = run_gate.Step(
+            id="hang-orphan",
+            run=(sys.executable, "-c", parent_code),
+            cwd=scratch,
+            cwd_text=".gate-tree-probe",
+            features=(),
+            kind="tool",
+            expect_tests=False,
+            timeout_seconds=1.0,
+        )
+        started = time.monotonic()
+        record = run_gate.execute_step(
+            step, log_path=log_path, log_display=".gate-tree-probe/timeout.log"
+        )
+        elapsed = time.monotonic() - started
+        self.assertEqual(record["status"], "timed_out", record)
+        self.assertLess(elapsed, 15.0)
+
+        deadline = time.monotonic() + 1.0
+        while not child_done.exists() and time.monotonic() < deadline:
+            time.sleep(0.02)
+        self.assertTrue(child_done.exists(), "intermediate parent never exited before timeout")
+        self.assertIn("parent waiting", log_path.read_text(encoding="utf-8", errors="replace"))
+
+        # If the grandchild were left alive it would write its marker at 1.8 s.
+        time.sleep(2.0)
+        self.assertFalse(survivor.exists(), "orphaned grandchild survived the step timeout")
+
+    @unittest.skipUnless(os.name == "nt", "Windows kill-on-close job cleanup")
+    def test_normal_completion_closes_windows_job_and_cleans_residual_child(self) -> None:
+        scratch = self.repo.root / ".gate-normal-probe"
+        scratch.mkdir()
+        survivor = scratch / "residual-child-survived.txt"
+        child_code = (
+            "import time; "
+            "time.sleep(1.0); "
+            f"open({str(survivor)!r}, 'w', encoding='utf-8').write('residual child survived')"
+        )
+        parent_code = (
+            "import subprocess, sys; "
+            f"subprocess.Popen([sys.executable, '-c', {child_code!r}], "
+            "stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL); "
+            "print('parent done; child is still sleeping', flush=True)"
+        )
+        log_path = scratch / "normal.log"
+        step = run_gate.Step(
+            id="leave-child",
+            run=(sys.executable, "-c", parent_code),
+            cwd=scratch,
+            cwd_text=".gate-normal-probe",
+            features=(),
+            kind="tool",
+            expect_tests=False,
+            timeout_seconds=5.0,
+        )
+        record = run_gate.execute_step(step, log_path=log_path, log_display=".gate-normal-probe/normal.log")
+        self.assertEqual(record["status"], "passed", record)
+        self.assertEqual(record["exit_code"], 0)
+        time.sleep(1.4)
+        self.assertFalse(survivor.exists(), "normal step completion did not clean up its residual child")
+
     def test_invalid_arguments_and_manifest_exit_2_without_summary(self) -> None:
         layers = {
             "unit": {

@@ -38,7 +38,7 @@ Run from the clean baseline worktree with an isolated target directory. Other wo
 | `test:recovery` | 0 | 23.89 | 4 | 0 | 0 |
 | `test:desktop` | 0 | 9.66 | 13 | 0 | 0 |
 | `git diff --exit-code` | 0 | 0.36 | — | — | — |
-| **Sum of recorded steps** | — | **748.37** | — | — | — |
+| **Sum of recorded steps** (includes both warm checks in the table above) | — | **748.37** | — | — | — |
 
 The two failures in `test:infra` were `trigger_wiring::context_edit_applies_to_the_next_request_and_leaves_the_committed_branch_unchanged` and `trigger_wiring::context_edit_preserves_tool_pairs_or_keeps_the_unedited_prefix`. They are real fail-closed behaviour under load: the test helper returned when live rounds were empty while the asynchronous archive writer still owned the newly committed point; `context.edit` then refused because the point was not visible yet (production's bounded 50 ms visibility wait). The assertion that the first history unit is the edit did not get weakened. The helper now waits for archive writes to settle (matching other archive tests); before-fix logs and after-fix repeats are preserved. One unselected probe, `w6_context::a_failed_archive_write_is_explicit_and_never_substitutes_an_old_value`, also missed its 500 ms wall-polling window under load and passed in isolation; it is not wired into a gate and remains a documented residual flake risk.
 
@@ -60,7 +60,9 @@ Raw anonymized run/job/step table: `evidence/history-runs.json`; full methods an
 
 The history distinguishes environment/fork-run failures (zero jobs) from real test failures and cancellations. It cannot prove that a cancelled run would have passed or failed; no blind retry is added.
 
-## 2. Improved gates (warm Windows x64, same host, after other Cargo load stopped)
+## 2. Provisional warm observation (pre-merge, not final evidence)
+
+> **Status: provisional, superseded by the controlled run in §3.** These warm runs happened during implementation: the fast summary was captured before the checkpoint commit (`repo_commit_sha` 0a005731, dirty tree), the integration summary at `032ec64c`, and the final branch later merged upstream `ee198249`. They therefore must not be cited as one-commit final evidence. They are retained only to show the reason for the final re-measurement below.
 
 The Fast and full integration layers are complementary. Warm means the shared target directory already held compiled dependencies from the preceding baseline/check runs; timing is wall time reported by `run_gate.py`, including per-step compile/link and test execution, not a synthetic benchmark. Raw summaries: `evidence/improved/fast-windows-warm/` and `.../integration-windows-warm/`.
 
@@ -89,11 +91,12 @@ Notes: `core-infra` dropped from 477 executed markers (475 pass + 2 failed under
 
 ## 3. Controlled final comparison
 
-Filled in after the final committed tree and independent review: see the table appended at the end of this file (cold fresh target baseline vs improved, same host and no concurrent Cargo load).
+**PENDING.** This section will be replaced with the actual fresh-target baseline-vs-improved table on the final committed tree after independent review. It is intentionally not claimed as complete in this snapshot.
 
 ## 4. Interpretation and residual limits
 
 - Faster feedback comes from failing fast, not from fewer required checks: the Windows job runs the fast layer first, then the heavy integration layer in the same target directory, so it avoids a second cold compile/test duplication. A successful warm full PR gate is about 6m53s here, and the fast layer alone is about 43 s once dependencies are built; cold time includes the unavoidable dependency/test compile and is measured separately.
-- Coverage gains are concrete: 24 previously unexecuted Cargo integration targets (457 tests) join the Windows integration layer, and 40 browser-free Node tests join the fast layer. Linux integration adds the #248-specific checks only after its portability fixes; extended Windows adds release/browser/heavy tests. Remaining executable targets and 30 ignored cases without an npm entry are still listed in [TEST-INVENTORY.md](TEST-INVENTORY.md); this is not a claim of 100% test execution.
+- Coverage gains are concrete: 24 previously unexecuted Cargo integration targets (457 tests) join the Windows PR layers — 7 targets / 84 tests in `fast-windows` and 17 targets / 373 tests in `integration-windows` — and 40 browser-free Node tests join the fast layer. Linux integration adds the #248-specific checks only after its portability fixes; extended Windows adds release/browser/heavy tests. Remaining executable targets and 30 ignored cases without an npm entry are still listed in [TEST-INVENTORY.md](TEST-INVENTORY.md); this is not a claim of 100% test execution.
+- Enabling the new Linux `w0_process` step exposed a real stale test whitelist on main (37 expected fields vs 46 in `obs/panel.rs` after #437); the test copy was synchronized and passes locally on Windows, with Linux confirmation in the Astra report. This is exactly the kind of latent, never-executed coverage gap the inventory predicted.
 - The Clippy baseline is a snapshot with a specific Rust version; a newer toolchain can surface new lints and require a reviewed baseline refresh. Format ownership is line-based and conservative, not a substitute for periodic cleanup. Hosted GitHub runner timing may differ from this local x64 host and is not inferred from it.
 - No paid provider, real account, real capture or private credential is used by any layer or by this investigation.

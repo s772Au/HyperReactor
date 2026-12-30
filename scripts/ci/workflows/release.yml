@@ -52,7 +52,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: release-windows-${{ inputs.release_ref }}
+          name: release-windows-${{ inputs.release_ref }}-${{ github.run_attempt }}
           path: artifacts/ci
           if-no-files-found: warn
           retention-days: 90
@@ -88,7 +88,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: release-linux-core-${{ inputs.release_ref }}
+          name: release-linux-core-${{ inputs.release_ref }}-${{ github.run_attempt }}
           path: artifacts/ci
           if-no-files-found: warn
           retention-days: 90
@@ -127,7 +127,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: release-linux-complete-${{ inputs.release_ref }}
+          name: release-linux-complete-${{ inputs.release_ref }}-${{ github.run_attempt }}
           path: artifacts/ci
           if-no-files-found: warn
           retention-days: 90
