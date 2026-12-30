@@ -155,9 +155,9 @@ fn replay(final_text: &str, score: impl FnOnce(&str) -> Option<Score>) -> Option
     // The first transcript arrives while the previous voice round occupies
     // its slot. Only the final correction should reach the readout.
     let at = clock.advance(10_000);
-    let partial = gate.query(2, 12, "Stop", None, at).unwrap();
+    let partial = gate.query(2, 12, "Stop", None, at).unwrap().with_exact_queue_bounds();
     let at = clock.advance(10_000);
-    let latest = gate.query_final(3, 12, final_text, None, at).unwrap();
+    let latest = gate.query_final(3, 12, final_text, None, at).unwrap().with_exact_queue_bounds();
     let late = gate.query(4, 12, "An obsolete partial", None, at).unwrap();
 
     // This decision comes from the fixture. No model output calls VoiceGate.
@@ -181,7 +181,12 @@ fn replay(final_text: &str, score: impl FnOnce(&str) -> Option<Score>) -> Option
     host.step(at);
     let [queued, closed, refused, ack] = receipts.map(|reply| reply.try_recv().unwrap());
     assert_eq!(queued.kind, VoiceAckKind::Queued);
+    assert_eq!(queued.text_bytes, Some("Stop".len()));
+    assert!(!queued.truncated);
     assert_eq!(closed.kind, VoiceAckKind::Finalized);
+    assert_eq!(closed.text_bytes, Some(final_text.len()));
+    assert_eq!(closed.original_bytes, Some(final_text.len()));
+    assert!(!closed.truncated);
     assert_eq!(refused.kind, VoiceAckKind::Rejected);
     assert_eq!(refused.reason.as_deref(), Some("utterance_finalized"));
     assert_eq!(ack.kind, VoiceAckKind::Redirected);

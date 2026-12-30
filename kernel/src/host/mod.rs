@@ -4553,6 +4553,23 @@ impl Host {
         }
     }
 
+    /// Describe the utterance that is actually waiting, without its text.
+    fn report_voice_queued(
+        &self,
+        now: u64,
+        owner: Option<Handle>,
+        pending: &crate::voice::PendingVoice,
+        reason: &str,
+        bounds: (usize, usize, bool),
+    ) {
+        let (bytes, original, truncated) = bounds;
+        self.bus.emit(now, EventKind::Other("voice.queued".to_owned()), owner, None, json!({
+            "seq": pending.seq, "utterance_id": pending.utterance_id, "reason": reason,
+            "queue_len": self.voice_state.pending_len(), "channel": self.config.voice.channel,
+            "bytes": bytes, "original_bytes": original, "truncated": truncated,
+        }));
+    }
+
     /// Validate the unique reserved voice owner and try to start its oldest
     /// pending Query through the existing voice admission. Nothing is removed
     /// from the pending queue until an actual turn is emitted.
@@ -4602,10 +4619,8 @@ impl Host {
             } else {
                 return self.voice_reject_pending_all(now, "owner_not_fireable");
             };
-            self.bus.emit(now, EventKind::Other("voice.queued".to_owned()), Some(owner), None, json!({
-                "seq": front.seq, "utterance_id": front.utterance_id, "reason": code,
-                "queue_len": self.voice_state.pending_len(), "channel": self.config.voice.channel,
-            }));
+            self.report_voice_queued(now, Some(owner), &front, code,
+                (front.text.len(), front.original_bytes, front.truncated));
             return Some(VoiceAttempt::Queued { reason: code.to_owned() });
         }
         let Some(pending) = self.voice_state.take_pending(front.utterance_id) else { return None; };
@@ -4695,40 +4710,35 @@ impl Host {
                 ack
             }
             Ok(QueryAcceptance::New { .. }) => {
-                let front = self.voice_state.front_pending().cloned();
-                let (bytes, original, truncated) = front.as_ref()
-                    .filter(|p| p.utterance_id == utid)
-                    .map_or((0, 0, false), |p| (p.text.len(), p.original_bytes, p.truncated));
-                if front.as_ref().is_none_or(|p| p.utterance_id != utid) {
-                    let reason = match self.voice_retry {
+                // New always appends exactly one item. Read the metadata
+                // before admission can remove it, without copying any text.
+                let pending = self.voice_state.back_pending().expect("new voice query was appended");
+                debug_assert_eq!(pending.utterance_id, utid);
+                let behind = self.voice_state.pending_len() > 1;
+                let bounds = if behind && !ind.exact_queue_bounds() {
+                    (0, 0, false) // Phase143 compatibility for the initial queued ack.
+                } else {
+                    (pending.text.len(), pending.original_bytes, pending.truncated)
+                };
+                let (bytes, original, truncated) = bounds;
+                let wait = if behind {
+                    Some(match self.voice_retry {
                         Some(VoiceRetry::Admission { reason, .. }) => Self::voice_refusal_code(reason),
                         Some(VoiceRetry::RecipientBusy) => "inflight_cap",
                         None => "waiting_admission",
-                    };
+                    })
+                } else if self.voice_commit_in_flight() {
+                    Some("voice_commit_pending")
+                } else {
+                    None
+                };
+                if let Some(reason) = wait {
                     let mut ack = Self::voice_ack(ind, VoiceAckKind::Queued).with_reason(reason);
                     ack.queue_len = self.voice_state.pending_len();
                     ack.text_bytes = Some(bytes);
                     ack.original_bytes = Some(original);
                     ack.truncated = truncated;
-                    self.bus.emit(now, EventKind::Other("voice.queued".to_owned()), None, None, json!({
-                        "seq": ind.seq(), "utterance_id": utid, "reason": reason,
-                        "queue_len": ack.queue_len, "bytes": bytes, "original_bytes": original,
-                        "truncated": truncated,
-                    }));
-                    self.voice_finalize_ack(ind, &ack, now);
-                    return ack;
-                }
-                if self.voice_commit_in_flight() {
-                    let mut ack = Self::voice_ack(ind, VoiceAckKind::Queued).with_reason("voice_commit_pending");
-                    ack.queue_len = self.voice_state.pending_len();
-                    ack.text_bytes = Some(bytes);
-                    ack.original_bytes = Some(original);
-                    ack.truncated = truncated;
-                    self.bus.emit(now, EventKind::Other("voice.queued".to_owned()), None, None, json!({
-                        "seq": ind.seq(), "utterance_id": utid, "reason": "voice_commit_pending",
-                        "queue_len": ack.queue_len, "bytes": bytes, "original_bytes": original,
-                        "truncated": truncated,
-                    }));
+                    self.report_voice_queued(now, None, pending, reason, bounds);
                     self.voice_finalize_ack(ind, &ack, now);
                     return ack;
                 }
