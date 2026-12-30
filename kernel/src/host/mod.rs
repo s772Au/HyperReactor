@@ -2040,29 +2040,40 @@ impl Host {
     /// slot reuse, a configuration edit or a retired Trigger therefore never
     /// reads blocks staged for an earlier scope. Returns None for a stale handle.
     pub fn staged_for_mut(&mut self, handle: Handle) -> Option<&mut assembly::PreparedInputs> {
-        if !self.live_handles().contains(&handle) {
-            return None;
-        }
-        let version = self.harness.kernel().state(handle)?.version().get();
+        let kernel = self.harness.kernel();
+        // Check the exact live incarnation without enumerating unrelated
+        // slots. A terminal state alone can outlive the configured instance.
+        kernel.config(handle)?;
+        let version = kernel.state(handle)?.version().get();
         Some(self.staged.entry((handle, version)).or_default())
     }
 
-    /// Stage copies of one block for every currently live configured instance,
-    /// each under its own Handle and current configuration version. This is
-    /// the explicit trusted embedding/test helper for a multi-instance host;
-    /// it grants no cross-instance lookup and does not widen any rights or ROI.
-    /// Stage one real decoded audio capture for every currently live configured
-    /// instance, using the host's current scene generation. This is the only
-    /// convenience entry added for file-backed PCM; it delegates to the same
-    /// scoped `stage_for_live` path as other staged inputs and grants no new
-    /// rights. `feed` is the audio block index/recipe feed id, `captured_us` is
-    /// the host monotonic instant the embedder read the capture. The file
-    /// producer is not a microphone/ASR/full-duplex producer.
+    /// Stage decoded audio for one configured Trigger in the current scene.
+    /// Return the installed block, or `None` if the Handle is no longer live.
+    /// The trusted embedder supplies the recipe feed and capture time on the
+    /// host monotonic clock. The request still applies its normal input checks.
+    pub fn stage_captured_audio_for(
+        &mut self,
+        handle: Handle,
+        audio: &crate::media::audio::CapturedAudio,
+        feed: u32,
+        captured_us: u64,
+    ) -> Option<&assembly::PreparedBlock> {
+        let generation = self.scene().generation;
+        let inputs = self.staged_for_mut(handle)?;
+        inputs.install(audio.prepared_block(feed, generation, captured_us));
+        inputs.get(feed)
+    }
+
+    /// Broadcast decoded audio to every currently live configured instance.
+    /// Use [`Self::stage_captured_audio_for`] for a single recipient.
     pub fn stage_captured_audio(&mut self, audio: &crate::media::audio::CapturedAudio, feed: u32, captured_us: u64) -> usize {
         let generation = self.scene().generation;
         self.stage_for_live(audio.prepared_block(feed, generation, captured_us))
     }
 
+    /// Stage a block for every live configured instance under its own Handle
+    /// and current configuration version. Grants no new rights or wider ROI.
     pub fn stage_for_live(&mut self, block: assembly::PreparedBlock) -> usize {
         let handles = self.live_handles();
         if handles.is_empty() {
