@@ -57,8 +57,8 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 mod geometry;
-pub use geometry::{BlockRequest, FrameGeometry, UnknownEncoding, key_of, media_feed};
 pub(crate) use geometry::feed_geometry;
+pub use geometry::{BlockRequest, FrameGeometry, UnknownEncoding, key_of, media_feed};
 use geometry::{
     adapter_scale, capture_region, expected_ready_geometry, is_reserved, key_of_parts, live_step,
     matches_requested, physical, ready_geometry, rect_of, snapped, snapshot_of, step_us,
