@@ -1864,6 +1864,117 @@ fn voice_redirect_of_finalized_pending_utterance_keeps_finalized_late_rejection(
     booted.host.shutdown();
 }
 
+// Two pending slots give a 32-entry history. A long response can outlive
+// the history when a producer revises its plans many times.
+fn turn_over_voice_history(host: &mut Host, now: u64) {
+    let gate = VoiceGate::local();
+    for n in 0..34 {
+        let seq = 4 + 2 * n;
+        let id = 100 + n;
+        let next = gate.query(seq, id, "tentative", None, now).unwrap();
+        assert_eq!(host.voice_indication(next, now).kind, VoiceAckKind::Queued);
+        let drop_it = gate.redirect(seq + 1, 500 + n, &[id], now).unwrap();
+        assert_eq!(host.voice_indication(drop_it, now).superseded, [id]);
+    }
+}
+
+#[test]
+fn history_turnover_cannot_shadow_a_live_voice_round_or_steal_its_redirect() {
+    for (new_final, queued_final) in [(false, false), (true, false), (false, true)] {
+        let gate = VoiceGate::local();
+        let mut b = boot_doc(doc(
+            Some(json!({"enabled":true, "max_pending":2})),
+            admission(50, 100, 1, 1),
+            vec![voice_trigger(json!({"rpm_class":"voice"}), ALL_RIGHTS, "reactor")],
+        ));
+        let mut now = NOW;
+        if queued_final {
+            let busy = gate.query(1, 9, "busy", None, now).unwrap();
+            assert_eq!(b.host.voice_indication(busy, now).kind, VoiceAckKind::Accepted);
+        }
+        let first = if new_final {
+            gate.query_final(2, 10, "initial", None, now)
+        } else {
+            gate.query(2, 10, "initial", None, now)
+        }.unwrap();
+        let ack = b.host.voice_indication(first, now);
+        if queued_final {
+            assert_eq!(ack.kind, VoiceAckKind::Queued);
+            let last = gate.query_final(3, 10, "final revision", None, now).unwrap();
+            assert_eq!(b.host.voice_indication(last, now).kind, VoiceAckKind::Finalized);
+            b.transport.complete(0);
+            pump_until(&mut b.host, &mut now, |_| b.transport.len() == 2);
+        } else {
+            assert_eq!(ack.kind, VoiceAckKind::Accepted);
+        }
+        let index = b.transport.len() - 1;
+        assert_eq!(b.transport.payload(index)["voice_query"]["utterance_id"], 10);
+        turn_over_voice_history(&mut b.host, now);
+        for late in [
+            gate.query(80, 10, "late", None, now).unwrap(),
+            gate.query_final(81, 10, "late final", None, now).unwrap(),
+        ] {
+            let reply = b.host.voice_indication(late, now);
+            if new_final || queued_final {
+                assert_eq!(reply.kind, VoiceAckKind::Rejected);
+                assert_eq!(reply.reason.as_deref(), Some("utterance_finalized"));
+            } else {
+                assert_eq!(reply.kind, VoiceAckKind::Duplicate);
+            }
+        }
+        assert!(!b.transport.is_cancelled(index));
+        let redirect = gate.redirect(82, 900, &[10], now).unwrap();
+        assert_eq!(b.host.voice_indication(redirect, now).superseded, [10]);
+        assert!(b.transport.is_cancelled(index), "redirect must reach the original round");
+        pump_quiet(&mut b.host, &mut now);
+        assert_eq!(b.transport.len(), index + 1);
+        assert_eq!(other_events(&b.host, "voice.query.finalized").len(),
+                   usize::from(new_final || queued_final));
+        // The evicted id becomes reusable as soon as the original round is gone.
+        let reuse = gate.query(83, 10, "fresh", None, now).unwrap();
+        assert_eq!(b.host.voice_indication(reuse, now).kind, VoiceAckKind::Accepted);
+        assert_eq!(b.transport.len(), index + 2);
+        assert!(!b.transport.is_cancelled(index + 1));
+        b.host.shutdown();
+    }
+}
+
+#[test]
+fn redirect_retains_the_id_until_the_held_action_settles() {
+    let mut b = boot_doc(doc(
+        Some(json!({"enabled":true, "max_pending":2})),
+        admission(50, 100, 1, 1),
+        vec![voice_trigger(json!({"rpm_class":"voice"}), ALL_RIGHTS, "reactor")],
+    ));
+    b.device.hold_acts(true);
+    let gate = VoiceGate::local();
+    let first = gate.query_final(1, 10, "initial", None, NOW).unwrap();
+    let round = b.host.voice_indication(first, NOW).round.unwrap();
+    b.transport.function_call(0, "c1", "click", r#"{"x":10,"y":20}"#);
+    b.transport.complete(0);
+    let mut now = NOW + 1_000;
+    pump_until(&mut b.host, &mut now, |_| b.device.held() > 0);
+    turn_over_voice_history(&mut b.host, now);
+    let redirect = gate.redirect(80, 900, &[10], now).unwrap();
+    assert_eq!(b.host.voice_indication(redirect, now).superseded, [10]);
+    assert!(round_events(&b.host, EventKind::RoundAborted, round).is_empty());
+    // No intervening step. The device response has not been settled yet.
+    let repeated = gate.redirect(81, 901, &[10], now).unwrap();
+    assert_eq!(b.host.voice_indication(repeated, now).ignored, [10]);
+    let late = gate.query(82, 10, "late", None, now).unwrap();
+    let ack = b.host.voice_indication(late, now);
+    assert_eq!(ack.kind, VoiceAckKind::Rejected);
+    assert_eq!(ack.reason.as_deref(), Some("utterance_finalized"));
+    pump_until(&mut b.host, &mut now, |host| {
+        round_events(host, EventKind::RoundAborted, round).len() == 1
+    });
+    assert_eq!(b.device.acts().len(), 1);
+    assert_eq!(b.transport.len(), 1);
+    let reuse = gate.query(83, 10, "fresh", None, now).unwrap();
+    assert_eq!(b.host.voice_indication(reuse, now).kind, VoiceAckKind::Accepted);
+    b.host.shutdown();
+}
+
 #[test]
 fn voice_final_host_known_history_eviction_boundary_changes_late_rejection_at_exact_limit() {
     let mut booted = boot_doc(doc(
