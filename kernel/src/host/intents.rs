@@ -36,8 +36,23 @@ pub struct Queued {
     pub call_id: Option<String>,
 }
 
-/// Handle one intent while the kernel stream is open.
+/// Record a newly sealed intent in stream order, then try to execute it.
 pub fn apply_stream(host: &mut Host, round: &mut ModelRound, queued: Queued, now: u64) {
+    // A later delta may arrive before a wait releases this call. Account
+    // for the tentative history now, just like the provider's function_call.
+    // Do not dispatch, acknowledge or commit it ahead of the barrier.
+    if let IntentKind::Text(text) = &queued.intent.kind
+        && !selector_only(round)
+        && accepts_text(round)
+    {
+        round.push_free_text(text);
+    }
+    resume_stream(host, round, queued, now);
+}
+
+/// Replaying a held tail (possibly through another wait) must not record
+/// its text twice.
+pub(super) fn resume_stream(host: &mut Host, round: &mut ModelRound, queued: Queued, now: u64) {
     if round.barrier.is_some() {
         round.held.push(queued);
         return;
@@ -227,6 +242,18 @@ fn archive_sql(
     round.refuse(queued, "no context archive is wired into this host");
 }
 
+fn accepts_text(round: &ModelRound) -> bool {
+    round.config.as_ref().is_none_or(|c| c.output.free_text)
+}
+
+fn selector_only(round: &ModelRound) -> bool {
+    round
+        .caller_twin
+        .recipe
+        .as_ref()
+        .is_some_and(|recipe| recipe.macro_only && recipe.protocol() == crate::inference::Protocol::Functions)
+}
+
 fn dispatch(host: &mut Host, round: &mut ModelRound, queued: Queued, now: u64) {
     // A formal `macro_selector` round has exactly one offered tool: `run`.
     // Its immutable recipe flag (not the editable model config) is
@@ -235,16 +262,11 @@ fn dispatch(host: &mut Host, round: &mut ModelRound, queued: Queued, now: u64) {
     // archive edit/sql, management, signal, trace or a direct effect can
     // inspect grants or touch state. These forged intents still receive an
     // explicit receipt and intent.refused, never a silent lifecycle commit.
-    let selector_only = round
-        .caller_twin
-        .recipe
-        .as_ref()
-        .is_some_and(|recipe| recipe.macro_only && recipe.protocol() == crate::inference::Protocol::Functions);
     // `Completed` also seals the harmless protocol end marker without a tool
     // call id. That lifecycle marker stays acceptable; a forged `end` tool call
     // has a call id and is refused like every other non-run tool.
     let protocol_end = queued.call_id.is_none() && matches!(&queued.intent.kind, IntentKind::End);
-    if selector_only
+    if selector_only(round)
         && !protocol_end
         && !(matches!(&queued.intent.kind, IntentKind::Macro { .. })
             && queued.call_id.as_deref().is_some_and(|id| round.parser.is_selector_run(id)))
@@ -269,12 +291,7 @@ fn dispatch(host: &mut Host, round: &mut ModelRound, queued: Queued, now: u64) {
         }
         IntentKind::Text(_) => {
             round.sealed.insert(queued.intent.seq, Sealed::Other);
-            if round.config.as_ref().is_none_or(|c| c.output.free_text) {
-                let IntentKind::Text(text) = queued.intent.kind else {
-                    unreachable!("matched Text above");
-                };
-                round.push_text(&text);
-                round.text.push(text);
+            if accepts_text(round) {
                 round.control_result(queued.call_id, "accepted");
             } else {
                 round.refuse(&queued, "free text is not allowed in this round");
