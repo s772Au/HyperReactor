@@ -1,4 +1,14 @@
 #[cfg(windows)]
+struct Cleanup(std::path::PathBuf);
+
+#[cfg(windows)]
+impl Drop for Cleanup {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+#[cfg(windows)]
 fn main() -> std::io::Result<()> {
     use hyperreactor_kernel::{
         Decision, Kernel, Rights, entries::*, managed::*, native::Language, programs::*,
@@ -17,13 +27,12 @@ fn main() -> std::io::Result<()> {
         default: Policy::Ordered,
         rights,
     };
-    let dir = std::path::Path::new("target").join(format!(
-        "entry-{}",
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!("hr-entry-{}-{nanos}", std::process::id()));
+    let _cleanup = Cleanup(dir.clone());
     let source = include_str!("workers/entries.rs").to_owned();
     let prepared = prepare_trusted(
         Submission {
@@ -103,5 +112,9 @@ fn main() -> std::io::Result<()> {
     k.finish(b, Decision::Renew);
     Ok(())
 }
+
 #[cfg(not(windows))]
-fn main() {}
+fn main() {
+    eprintln!("entry_probe requires Windows");
+    std::process::exit(2);
+}
