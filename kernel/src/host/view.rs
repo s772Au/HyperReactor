@@ -261,7 +261,7 @@ fn parse_roi(value: &Value, viewport: Option<crate::roi::Roi>) -> Result<ConfigR
     Ok(ConfigRoi { x, y, w: w as u32, h: h as u32 })
 }
 
-fn parse_window(value: &Value, mode: ViewMode, view: &View) -> Result<(FeedWindow, String), String> {
+fn parse_window(value: &Value, mode: ViewMode, view: &View) -> Result<FeedWindow, String> {
     let m = value.as_object().ok_or_else(|| "window must be an object with kind".to_owned())?;
     let kind = m
         .get("kind")
@@ -291,21 +291,17 @@ fn parse_window(value: &Value, mode: ViewMode, view: &View) -> Result<(FeedWindo
             if max_age_ms == 0 || max_age_ms > max_ms {
                 return Err(format!("window.max_age_ms must be between 1 and {max_ms} (view.max_window_ms)"));
             }
-            let window = FeedWindow {
+            Ok(FeedWindow {
                 latest: Some(LatestWindow { count: count as u32, max_age_ms }),
                 ..FeedWindow::default()
-            };
-            let label = window_label(&window);
-            Ok((window, label))
+            })
         }
         "at" => {
             let at_ms = signed(m, "at_ms", "window")?;
             if at_ms > 0 || -i128::from(at_ms) > i128::from(max_ms) {
                 return Err(format!("window.at_ms must be an offset in [-{max_ms}, 0] ms from the next round anchor"));
             }
-            let window = FeedWindow { at_ms: Some(at_ms), ..FeedWindow::default() };
-            let label = window_label(&window);
-            Ok((window, label))
+            Ok(FeedWindow { at_ms: Some(at_ms), ..FeedWindow::default() })
         }
         "range" => {
             let range = m
@@ -324,9 +320,7 @@ fn parse_window(value: &Value, mode: ViewMode, view: &View) -> Result<(FeedWindo
             let fps = fps_of(m, view)?;
             let planned = planned_from_span(b - a, fps);
             check_planned(mode, planned)?;
-            let window = FeedWindow { range_ms: Some([a, b]), fps: Some(fps), ..FeedWindow::default() };
-            let label = window_label(&window);
-            Ok((window, label))
+            Ok(FeedWindow { range_ms: Some([a, b]), fps: Some(fps), ..FeedWindow::default() })
         }
         "preroll" => {
             let preroll_ms = integer(m, "preroll_ms", "window")?;
@@ -336,13 +330,11 @@ fn parse_window(value: &Value, mode: ViewMode, view: &View) -> Result<(FeedWindo
             let fps = fps_of(m, view)?;
             let planned = planned_from_span(preroll_ms as i64, fps);
             check_planned(mode, planned)?;
-            let window = FeedWindow {
+            Ok(FeedWindow {
                 preroll_ms: Some(preroll_ms),
                 fps: Some(fps),
                 ..FeedWindow::default()
-            };
-            let label = window_label(&window);
-            Ok((window, label))
+            })
         }
         _ => unreachable!("kinds are matched above"),
     }
@@ -397,7 +389,7 @@ pub fn parse_view_request(
         (false, None) => None,
     };
     let window_value = m.get("window").ok_or_else(|| "window is required".to_owned())?;
-    let (window, _label) = parse_window(window_value, mode, policy)?;
+    let window = parse_window(window_value, mode, policy)?;
     let ttl_ms = match m.get("ttl_ms") {
         Some(value) => {
             let ttl = value.as_u64().ok_or_else(|| "ttl_ms must be a positive integer".to_owned())?;
@@ -479,12 +471,15 @@ impl Host {
         None
     }
 
-    fn decay_view(&mut self, source: Handle, armed: Option<ArmedView>, mode: &str, reason: &str, now: u64) {
-        let mut data = json!({"reason": reason, "mode": mode});
-        if let Some(armed) = &armed {
-            data = armed.event_json(armed.remaining_turns);
-            data["reason"] = json!(reason);
-        }
+    fn decay_view(&mut self, source: Handle, armed: Option<&ArmedView>, mode: &str, reason: &str, now: u64) {
+        let data = match armed {
+            Some(armed) => {
+                let mut data = armed.event_json(armed.remaining_turns);
+                data["reason"] = json!(reason);
+                data
+            }
+            None => json!({"reason": reason, "mode": mode}),
+        };
         self.bus.emit(now, EventKind::Other("view.decayed".to_owned()), Some(source), None, data);
     }
 
@@ -512,7 +507,7 @@ impl Host {
                 && let Some(armed) = self.views.pending.remove(&handle)
             {
                 let mode = armed.spec.mode.name();
-                self.decay_view(handle, Some(armed), mode, reason, now);
+                self.decay_view(handle, Some(&armed), mode, reason, now);
             }
         }
     }
@@ -527,37 +522,44 @@ impl Host {
         if let Some(reason) = invalid {
             let armed = self.views.pending.remove(&source)?;
             let mode = armed.spec.mode.name();
-            self.decay_view(source, Some(armed), mode, reason, now);
+            self.decay_view(source, Some(&armed), mode, reason, now);
             return None;
         }
         let remaining = self.views.pending.get(&source)?.remaining_turns.saturating_sub(1);
-        let mut armed = if remaining == 0 {
-            self.views.pending.remove(&source)?
-        } else {
-            let pending = self.views.pending.get_mut(&source)?;
-            pending.remaining_turns = remaining;
-            pending.clone()
-        };
-        let mut served_event = armed.event_json(remaining);
-        served_event["round"] = json!(round.get());
-        self.bus.emit(now, EventKind::Other("view.served".to_owned()), Some(source), Some(round.get()), served_event);
-        let mode = armed.spec.mode.name();
-        let out = RoundView {
-            token: armed.token,
-            version: armed.version,
-            armed_at_us: armed.armed_at_us,
-            expires_at_us: armed.expires_at_us,
-            spec: armed.spec.clone(),
-        };
         if remaining == 0 {
+            let mut armed = self.views.pending.remove(&source)?;
+            let mut served_event = armed.event_json(0);
+            served_event["round"] = json!(round.get());
+            self.bus.emit(now, EventKind::Other("view.served".to_owned()), Some(source), Some(round.get()), served_event);
             // The reservation is spent after serving this one round; say so
             // in the audit stream exactly as for any other decay. The decay
             // snapshot is the spent reservation: remaining_turns is 0 exactly
             // like the served event that preceded it.
             armed.remaining_turns = 0;
-            self.decay_view(source, Some(armed), mode, "turn budget spent", now);
+            let mode = armed.spec.mode.name();
+            self.decay_view(source, Some(&armed), mode, "turn budget spent", now);
+            Some(RoundView {
+                token: armed.token,
+                version: armed.version,
+                armed_at_us: armed.armed_at_us,
+                expires_at_us: armed.expires_at_us,
+                spec: armed.spec,
+            })
+        } else {
+            let pending = self.views.pending.get_mut(&source)?;
+            pending.remaining_turns = remaining;
+            let mut served_event = pending.event_json(remaining);
+            served_event["round"] = json!(round.get());
+            let out = RoundView {
+                token: pending.token,
+                version: pending.version,
+                armed_at_us: pending.armed_at_us,
+                expires_at_us: pending.expires_at_us,
+                spec: pending.spec.clone(),
+            };
+            self.bus.emit(now, EventKind::Other("view.served".to_owned()), Some(source), Some(round.get()), served_event);
+            Some(out)
         }
-        Some(out)
     }
 
     /// Record a committed round against the pure-observation streak.
@@ -583,7 +585,7 @@ impl Host {
         let pending: Vec<(Handle, ArmedView)> = self.views.pending.drain().collect();
         for (handle, armed) in pending {
             let mode = armed.spec.mode.name();
-            self.decay_view(handle, Some(armed), mode, reason, now);
+            self.decay_view(handle, Some(&armed), mode, reason, now);
         }
     }
 
@@ -685,10 +687,10 @@ impl Host {
         };
         let mut receipt = armed.event_json(armed.remaining_turns);
         receipt["armed"] = json!(true);
-        self.views.pending.insert(round.source, armed.clone());
-        round.view_accepted = round.view_accepted.saturating_add(1);
         let mut event = armed.event_json(armed.remaining_turns);
         event["round"] = json!(round.id.get());
+        self.views.pending.insert(round.source, armed);
+        round.view_accepted = round.view_accepted.saturating_add(1);
         self.bus.emit(now, EventKind::Other("view.armed".to_owned()), Some(round.source), Some(round.id.get()), event);
         round.tool_result(queued, receipt);
     }

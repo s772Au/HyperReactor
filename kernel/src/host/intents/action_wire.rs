@@ -73,7 +73,7 @@ pub(super) fn action_wire(effect: &Effect) -> Result<Value, String> {
     let text = || {
         effect
             .text
-            .clone()
+            .as_deref()
             .ok_or_else(|| format!("{} needs text", effect.op.name()))
     };
     let point = |x: i32, y: i32| json!({"x": x, "y": y});
@@ -91,23 +91,23 @@ pub(super) fn action_wire(effect: &Effect) -> Result<Value, String> {
         (Op::Fill, IntentTarget::Object { id }) => {
             json!({"fill_object": {"object": id, "text": text()?}})
         }
-        (Op::Press, _) => json!({"press": {"code": key_code(&text()?)?}}),
-        (Op::KeyDown | Op::HoldKey, _) => json!({"hold_key": {"code": key_code(&text()?)?}}),
-        (Op::KeyUp, _) => json!({"key_up": {"code": key_code(&text()?)?}}),
+        (Op::Press, _) => json!({"press": {"code": key_code(text()?)?}}),
+        (Op::KeyDown | Op::HoldKey, _) => json!({"hold_key": {"code": key_code(text()?)?}}),
+        (Op::KeyUp, _) => json!({"key_up": {"code": key_code(text()?)?}}),
         (Op::HoldButton, _) => json!({"hold_button": {"button": text()?}}),
         (Op::Move, IntentTarget::Point { x, y }) => {
             json!({"move": {"x": x, "y": y, "restore": effect.restore}})
         }
         (Op::Scroll, IntentTarget::Object { id }) => {
-            let (dx, dy) = scroll_of(&text()?)?;
+            let (dx, dy) = scroll_of(text()?)?;
             json!({"scroll_object": {"object": id, "dx": dx, "dy": dy}})
         }
         (Op::Scroll, IntentTarget::Point { x, y }) => {
-            let (dx, dy) = scroll_of(&text()?)?;
+            let (dx, dy) = scroll_of(text()?)?;
             json!({"scroll_at": {"x": x, "y": y, "dx": dx, "dy": dy}})
         }
         (Op::Scroll, _) => {
-            let (dx, dy) = scroll_of(&text()?)?;
+            let (dx, dy) = scroll_of(text()?)?;
             json!({"scroll": {"dx": dx, "dy": dy}})
         }
         (Op::Hover, IntentTarget::Point { x, y }) => json!({"hover": point(*x, *y)}),
@@ -162,11 +162,10 @@ pub(super) fn compact_text(effect: &Effect) -> Result<String, String> {
 
 /// The symbol bound to a sealed effect.
 pub(super) fn symbol_code(round: &ModelRound, effect: &Effect) -> Result<char, String> {
-    let wanted = IntentKind::Effect(effect.clone());
     round
         .symbols
         .iter()
-        .find(|(_, kind)| *kind == wanted)
+        .find(|(_, kind)| matches!(kind, IntentKind::Effect(bound) if bound == effect))
         .map(|(code, _)| *code)
         .ok_or_else(|| "no symbol is bound to this effect".to_owned())
 }
