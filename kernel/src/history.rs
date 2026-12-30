@@ -306,6 +306,20 @@ fn decode_grant(r: GrantRow) -> Result<Grant> {
     })
 }
 
+fn grant_row_from(r: &rusqlite::Row<'_>) -> rusqlite::Result<GrantRow> {
+    Ok((
+        r.get(0)?,
+        r.get(1)?,
+        r.get(2)?,
+        r.get(3)?,
+        r.get(4)?,
+        r.get(5)?,
+        r.get(6)?,
+        r.get(7)?,
+        r.get(8)?,
+    ))
+}
+
 /// Host-injected wall clock in microseconds since the Unix epoch (invariant
 /// I5). It stamps the edit index and the grants, never the scheduler.
 pub type Clock = Arc<dyn Fn() -> i64 + Send + Sync>;
@@ -895,19 +909,7 @@ impl Archive {
             .query_row(
                 "SELECT id,holder,verb,scope,node,fields,issuer,derived_from,at FROM grants WHERE id=?1",
                 [id],
-                |r| -> rusqlite::Result<GrantRow> {
-                    Ok((
-                        r.get(0)?,
-                        r.get(1)?,
-                        r.get(2)?,
-                        r.get(3)?,
-                        r.get(4)?,
-                        r.get(5)?,
-                        r.get(6)?,
-                        r.get(7)?,
-                        r.get(8)?,
-                    ))
-                },
+                grant_row_from,
             )
             .optional()?)
     }
@@ -1086,9 +1088,7 @@ impl Archive {
              SELECT g.id,g.holder,g.verb,g.scope,g.node,g.fields,g.issuer,g.derived_from,g.at
              FROM grants g JOIN gone ON g.id=gone.id ORDER BY g.id",
         )?;
-        let rows = stmt.query_map([grant_id], |r| -> rusqlite::Result<GrantRow> {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?))
-        })?;
+        let rows = stmt.query_map([grant_id], grant_row_from)?;
         rows.collect::<rusqlite::Result<Vec<_>>>().map_err(Into::into)
     }
 
@@ -1198,9 +1198,7 @@ impl Archive {
              FROM grants g JOIN gone ON g.id=gone.id ORDER BY g.id",
         )?;
         let closure: Vec<GrantRow> = stmt
-            .query_map([grant_id], |r| -> rusqlite::Result<GrantRow> {
-                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?))
-            })?
+            .query_map([grant_id], grant_row_from)?
             .collect::<rusqlite::Result<_>>()?;
         drop(stmt);
         let Some(root_row) = closure.iter().find(|row| row.0 == grant_id).cloned() else {
@@ -1854,19 +1852,7 @@ impl Archive {
         let mut rows = stmt
             .query_map(
                 params![who.id, verb.name(), node, branch],
-                |r| -> rusqlite::Result<GrantRow> {
-                    Ok((
-                        r.get(0)?,
-                        r.get(1)?,
-                        r.get(2)?,
-                        r.get(3)?,
-                        r.get(4)?,
-                        r.get(5)?,
-                        r.get(6)?,
-                        r.get(7)?,
-                        r.get(8)?,
-                    ))
-                },
+                grant_row_from,
             )?;
         while let Some(row) = rows.next() {
             let grant = decode_grant(row?)?;
@@ -1897,19 +1883,7 @@ impl Archive {
              WHERE holder=?1 AND verb='write' AND scope='branch' AND node=?2",
         )?;
         let mut rows = stmt
-            .query_map(params![who.id, branch], |r| -> rusqlite::Result<GrantRow> {
-                Ok((
-                    r.get(0)?,
-                    r.get(1)?,
-                    r.get(2)?,
-                    r.get(3)?,
-                    r.get(4)?,
-                    r.get(5)?,
-                    r.get(6)?,
-                    r.get(7)?,
-                    r.get(8)?,
-                ))
-            })?;
+            .query_map(params![who.id, branch], grant_row_from)?;
         while let Some(row) = rows.next() {
             let grant = decode_grant(row?)?;
             if !pending.contains(&grant.id) {
@@ -2261,19 +2235,7 @@ impl Archive {
             "SELECT id,holder,verb,scope,node,fields,issuer,derived_from,at FROM grants WHERE holder=?1 ORDER BY id",
         )?;
         let rows = stmt
-            .query_map([holder], |r| -> rusqlite::Result<GrantRow> {
-                Ok((
-                    r.get(0)?,
-                    r.get(1)?,
-                    r.get(2)?,
-                    r.get(3)?,
-                    r.get(4)?,
-                    r.get(5)?,
-                    r.get(6)?,
-                    r.get(7)?,
-                    r.get(8)?,
-                ))
-            })?
+            .query_map([holder], grant_row_from)?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         rows.into_iter().map(decode_grant).collect()
     }
@@ -2291,19 +2253,7 @@ impl Archive {
             "SELECT id,holder,verb,scope,node,fields,issuer,derived_from,at FROM grants ORDER BY id",
         )?;
         let rows = stmt
-            .query_map([], |r| -> rusqlite::Result<GrantRow> {
-                Ok((
-                    r.get(0)?,
-                    r.get(1)?,
-                    r.get(2)?,
-                    r.get(3)?,
-                    r.get(4)?,
-                    r.get(5)?,
-                    r.get(6)?,
-                    r.get(7)?,
-                    r.get(8)?,
-                ))
-            })?
+            .query_map([], grant_row_from)?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         let live: Vec<Grant> = rows.into_iter().map(decode_grant).collect::<Result<Vec<_>>>()?;
         Ok(live.into_iter().filter(|grant| !revoked.contains(&grant.id)).collect())
