@@ -18,7 +18,7 @@ use hyperreactor_kernel::{
     Handle, Rights, Ring,
     contract::{
         TriggerConfig,
-        config::{BlockKind, BlockSpec, ExternalSpec, Protocol, RenewMode, SourceKind, TargetKind},
+        config::{BlockKind, BlockSpec},
     },
     history::{Consumer, Owner, Reject, SqlId, SqlRead, SqlState, TriggerRef},
     host::{
@@ -43,33 +43,12 @@ mod test_policy;
 
 use test_policy::open_policy;
 
+#[path = "test_helpers/sql_model_fixtures.rs"]
+mod sql_model_fixtures;
+
+use sql_model_fixtures::{model_trigger, text_trigger};
+
 const NOW: u64 = 1_000_000;
-
-fn model_trigger(channel: &str, blocks: Vec<BlockSpec>) -> TriggerConfig {
-    let mut config = TriggerConfig::default();
-    config.source.kind = SourceKind::External;
-    config.source.external = Some(ExternalSpec {
-        channel: channel.to_owned(),
-    });
-    config.target.kind = TargetKind::Llm;
-    config.inference.protocol = Protocol::Functions;
-    config.input.blocks = blocks;
-    config.limits.max_fires = Some(100);
-    config.limits.expires_at_us = Some(1_000_000_000);
-    config.lifecycle.renew_mode = RenewMode::Auto;
-    config
-}
-
-fn text_trigger(channel: &str) -> TriggerConfig {
-    model_trigger(
-        channel,
-        vec![BlockSpec {
-            kind: BlockKind::Text,
-            text: "look".to_owned(),
-            ..Default::default()
-        }],
-    )
-}
 
 /// A model Trigger whose single `sql` block gives it one real text Feed. Its
 /// static program is never fired; the Feed is only the authorized channel for
