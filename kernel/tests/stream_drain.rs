@@ -8,13 +8,16 @@ use hyperreactor_kernel::{
     host::{
         intent::{Intent, IntentKind, Op, Target},
         parser::{Event as ParseEvent, ParseError, Parser},
+        payload_budget::{
+            HostAcceptedPayloadBudget, PayloadBudgetRefusal, PayloadBudgetScope, PayloadPool,
+        },
     },
     inference::Protocol,
     stream_drain::{
         ChannelSource, DrainLimits, Limit, Sealed, Signal, Source, StreamDrain, event_bytes,
         testing::{ManualClock, QueueSource},
     },
-    transport::TransportEvent,
+    transport::{EventSink, TransportEvent},
 };
 use serde_json::json;
 use std::sync::{
@@ -1288,4 +1291,410 @@ fn event_bytes_counts_the_payload() {
         + "none".len();
     assert_eq!(event_bytes(&TransportEvent::ItemDone(item.clone())), expected);
     assert_eq!(event_bytes(&TransportEvent::ItemAdded(item)), expected);
+}
+
+// ---------------------------------------------------------------------------
+// Bounded payload accounting and the Host accepted-payload budget
+// ---------------------------------------------------------------------------
+
+#[test]
+fn a_bounded_channel_source_releases_queued_payload_bytes_as_events_are_taken() {
+    let (sink, rx, backlog, _closed) = EventSink::new_bounded(|| {}, 8, 1024, 4096);
+    let overflow = sink.overflowed();
+    let queued = sink.queued_bytes();
+    let item = json!({"a": 1});
+    let item_bytes = serde_json::to_string(&item).expect("item serializes").len() as u64;
+    assert_eq!(item_bytes, 7, "serialized JSON payload bytes");
+    for event in [
+        text("abcd"),
+        TransportEvent::ItemDone(item),
+        TransportEvent::Completed { usage: None },
+        text("ef"),
+    ] {
+        assert!(sink.send(event), "the bounded queue accepts a small event");
+    }
+    assert_eq!(backlog.load(Ordering::SeqCst), 4);
+    assert_eq!(queued.load(Ordering::SeqCst), 4 + 7 + 2);
+
+    let mut source = ChannelSource::with_bounded_accounting(
+        rx,
+        backlog.clone(),
+        overflow.clone(),
+        queued.clone(),
+    );
+    let wakes = Wakes::default();
+    let mut drain = still_drain(&wakes);
+    let mut seen = Vec::new();
+    let first = drain.drain(
+        &mut source,
+        |_, event| {
+            seen.push(event);
+            Signal::Continue
+        },
+        DrainLimits::new(2, usize::MAX, u64::MAX),
+        0,
+    );
+    assert_eq!(first.events, 2);
+    assert_eq!(first.backlog, 2);
+    assert_eq!(first.truncated_by, Some(Limit::Events));
+    assert!(!first.closed && !first.overflowed);
+    assert_eq!(
+        queued.load(Ordering::SeqCst),
+        2,
+        "taken events released 4 + 7 bytes"
+    );
+    assert_eq!(backlog.load(Ordering::SeqCst), 2);
+    assert_eq!(
+        seen,
+        vec![text("abcd"), TransportEvent::ItemDone(json!({"a": 1}))]
+    );
+
+    overflow.store(true, Ordering::SeqCst);
+    let rest = drain.drain(
+        &mut source,
+        |_, event| {
+            seen.push(event);
+            Signal::Continue
+        },
+        DrainLimits::UNLIMITED,
+        0,
+    );
+    assert_eq!(rest.events, 2);
+    assert_eq!(rest.backlog, 0);
+    assert!(rest.overflowed, "the producer's overflow flag is reported");
+    assert!(!rest.closed);
+    assert_eq!(queued.load(Ordering::SeqCst), 0);
+    assert_eq!(backlog.load(Ordering::SeqCst), 0);
+    assert_eq!(seen.len(), 4);
+    assert_eq!(seen[2], TransportEvent::Completed { usage: None });
+    assert_eq!(seen[3], text("ef"));
+
+    drop(sink);
+    let closed = drain.drain(
+        &mut source,
+        |_, _| Signal::Continue,
+        DrainLimits::UNLIMITED,
+        0,
+    );
+    assert_eq!(closed.events, 0);
+    assert!(closed.closed);
+    assert!(closed.overflowed);
+    assert_eq!(wakes.count(), 1);
+}
+
+#[test]
+fn a_global_payload_budget_charges_only_taken_events_and_releases_once() {
+    let budget = Arc::new(HostAcceptedPayloadBudget::with_limits(100, 100, 100));
+    let (sink, rx, backlog, _closed) = EventSink::new_bounded(|| {}, 8, 1024, 4096);
+    let overflow = sink.overflowed();
+    let queued = sink.queued_bytes();
+    assert!(sink.send(text("hello")));
+    assert!(sink.send(text("world!")));
+    assert_eq!(queued.load(Ordering::SeqCst), 11);
+
+    let mut source = ChannelSource::with_global_payload_budget(
+        rx,
+        backlog.clone(),
+        overflow.clone(),
+        queued.clone(),
+        budget.clone(),
+    );
+    let wakes = Wakes::default();
+    let mut drain = still_drain(&wakes);
+    let mut seen = Vec::new();
+    let first = drain.drain(
+        &mut source,
+        |_, event| {
+            seen.push(event);
+            Signal::Continue
+        },
+        DrainLimits::new(1, usize::MAX, u64::MAX),
+        0,
+    );
+    assert_eq!(first.events, 1);
+    assert_eq!(first.truncated_by, Some(Limit::Events));
+    assert!(!first.budget_exceeded && first.budget_refusal.is_none());
+    assert_eq!(source.budget_reserved(), 5);
+    assert_eq!(
+        (
+            budget.reserved_normal(),
+            budget.reserved_macro(),
+            budget.reserved_total()
+        ),
+        (5, 0, 5)
+    );
+    assert_eq!(queued.load(Ordering::SeqCst), 6);
+
+    let second = drain.drain(
+        &mut source,
+        |_, event| {
+            seen.push(event);
+            Signal::Continue
+        },
+        DrainLimits::UNLIMITED,
+        0,
+    );
+    assert_eq!(second.events, 1);
+    assert!(!second.closed);
+    assert!(!second.budget_exceeded && second.budget_refusal.is_none());
+    assert_eq!(seen, vec![text("hello"), text("world!")]);
+    assert_eq!(source.budget_reserved(), 11);
+    assert_eq!(
+        (
+            budget.reserved_normal(),
+            budget.reserved_macro(),
+            budget.reserved_total()
+        ),
+        (11, 0, 11)
+    );
+    assert_eq!(queued.load(Ordering::SeqCst), 0);
+
+    let taken = source.take_budget_reserved();
+    assert_eq!(taken, 11);
+    assert_eq!(
+        source.budget_reserved(),
+        0,
+        "taking clears the source's own reservation"
+    );
+    assert_eq!(source.take_budget_reserved(), 0);
+    assert_eq!(
+        budget.reserved_total(),
+        11,
+        "taking does not release the Host ledger by itself"
+    );
+    budget.release(PayloadPool::Normal, taken);
+    assert_eq!((budget.reserved_normal(), budget.reserved_total()), (0, 0));
+    assert!(budget.is_idle());
+    budget.release(PayloadPool::Normal, 0);
+    assert!(budget.is_idle());
+}
+
+#[test]
+fn a_global_payload_budget_refuses_the_event_that_crosses_the_pool_limit_without_charging_it() {
+    let budget = Arc::new(HostAcceptedPayloadBudget::with_limits(5, 100, 100));
+    let (sink, rx, backlog, _closed) = EventSink::new_bounded(|| {}, 8, 1024, 4096);
+    let overflow = sink.overflowed();
+    let queued = sink.queued_bytes();
+    for event in [text("abc"), text("def"), text("ghi")] {
+        assert!(sink.send(event));
+    }
+    let mut source = ChannelSource::with_global_payload_budget(
+        rx,
+        backlog.clone(),
+        overflow.clone(),
+        queued.clone(),
+        budget.clone(),
+    );
+    let wakes = Wakes::default();
+    let mut drain = still_drain(&wakes);
+    let mut seen = Vec::new();
+    let refused = drain.drain(
+        &mut source,
+        |_, event| {
+            seen.push(event);
+            Signal::Continue
+        },
+        DrainLimits::UNLIMITED,
+        0,
+    );
+    assert_eq!(
+        refused.events, 1,
+        "only the event before the refused one was delivered"
+    );
+    assert!(refused.closed);
+    assert!(refused.budget_exceeded);
+    assert_eq!(
+        refused.budget_refusal,
+        Some(PayloadBudgetRefusal {
+            scope: PayloadBudgetScope::NormalPool,
+            limit_bytes: 5
+        })
+    );
+    assert_eq!(seen, vec![text("abc")]);
+    assert_eq!(
+        source.budget_reserved(),
+        3,
+        "the refused event was not charged"
+    );
+    assert_eq!(
+        (
+            budget.reserved_normal(),
+            budget.reserved_macro(),
+            budget.reserved_total()
+        ),
+        (3, 0, 3)
+    );
+    assert_eq!(wakes.count(), 1);
+    assert_eq!(
+        backlog.load(Ordering::SeqCst),
+        1,
+        "events behind the refusal stay queued"
+    );
+
+    let again = drain.drain(
+        &mut source,
+        |_, event| {
+            seen.push(event);
+            Signal::Continue
+        },
+        DrainLimits::UNLIMITED,
+        0,
+    );
+    assert_eq!(
+        again.events, 0,
+        "a closed drain does not deliver another event"
+    );
+    assert!(again.closed && again.budget_exceeded);
+    assert_eq!(again.budget_refusal, refused.budget_refusal);
+    assert_eq!(seen.len(), 1);
+    assert_eq!(wakes.count(), 1, "the close wake happens once");
+    assert_eq!(
+        queued.load(Ordering::SeqCst),
+        3,
+        "the refused event left the queue; the third still counts"
+    );
+
+    budget.release(PayloadPool::Normal, source.take_budget_reserved());
+    assert!(budget.is_idle());
+
+    let (sink, rx, backlog, _closed) = EventSink::new_bounded(|| {}, 8, 1024, 4096);
+    let overflow = sink.overflowed();
+    let queued = sink.queued_bytes();
+    assert!(sink.send(text("12345")));
+    let mut fresh =
+        ChannelSource::with_global_payload_budget(rx, backlog, overflow, queued, budget.clone());
+    let mut fresh_drain = still_drain(&wakes);
+    let accepted = fresh_drain.drain(
+        &mut fresh,
+        |_, _| Signal::Continue,
+        DrainLimits::UNLIMITED,
+        0,
+    );
+    assert_eq!(
+        accepted.events, 1,
+        "the released bytes are available to a later stream"
+    );
+    assert_eq!(fresh.budget_reserved(), 5);
+    assert_eq!(budget.reserved_normal(), 5);
+    budget.release(PayloadPool::Normal, fresh.take_budget_reserved());
+    assert!(budget.is_idle());
+}
+
+#[test]
+fn a_global_payload_budget_names_the_host_total_and_accepts_exact_and_zero_byte_events() {
+    let budget = Arc::new(HostAcceptedPayloadBudget::with_limits(100, 100, 7));
+    assert_eq!(budget.try_charge(PayloadPool::Macro, 3), Ok(()));
+    let (sink, rx, backlog, _closed) = EventSink::new_bounded(|| {}, 8, 1024, 4096);
+    let overflow = sink.overflowed();
+    let queued = sink.queued_bytes();
+    for event in [
+        text("ab"),
+        TransportEvent::Completed { usage: None },
+        text("cd"),
+        text("ef"),
+        text("g"),
+    ] {
+        assert!(sink.send(event));
+    }
+    let mut source = ChannelSource::with_global_payload_budget(
+        rx,
+        backlog.clone(),
+        overflow.clone(),
+        queued.clone(),
+        budget.clone(),
+    );
+    let wakes = Wakes::default();
+    let mut drain = still_drain(&wakes);
+    let mut seen = Vec::new();
+    let refused = drain.drain(
+        &mut source,
+        |_, event| {
+            seen.push(event);
+            Signal::Continue
+        },
+        DrainLimits::UNLIMITED,
+        0,
+    );
+    assert_eq!(refused.events, 3);
+    assert!(refused.closed);
+    assert!(refused.budget_exceeded);
+    assert_eq!(
+        refused.budget_refusal,
+        Some(PayloadBudgetRefusal {
+            scope: PayloadBudgetScope::HostTotal,
+            limit_bytes: 7
+        })
+    );
+    assert_eq!(
+        seen,
+        vec![
+            text("ab"),
+            TransportEvent::Completed { usage: None },
+            text("cd")
+        ],
+        "the exact boundary and the zero-byte event are delivered"
+    );
+    assert_eq!(source.budget_reserved(), 4);
+    assert_eq!(
+        (
+            budget.reserved_normal(),
+            budget.reserved_macro(),
+            budget.reserved_total()
+        ),
+        (4, 3, 7)
+    );
+    assert_eq!(backlog.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        queued.load(Ordering::SeqCst),
+        1,
+        "only the final unexamined event keeps its queued bytes"
+    );
+
+    budget.release(PayloadPool::Normal, source.take_budget_reserved());
+    assert_eq!(
+        (
+            budget.reserved_normal(),
+            budget.reserved_macro(),
+            budget.reserved_total()
+        ),
+        (0, 3, 3)
+    );
+    budget.release(PayloadPool::Macro, 3);
+    assert!(budget.is_idle());
+}
+
+#[test]
+fn a_zero_payload_budget_refuses_the_first_positive_event_without_delivering_it() {
+    let budget = Arc::new(HostAcceptedPayloadBudget::with_limits(0, 0, 0));
+    let (sink, rx, backlog, _closed) = EventSink::new_bounded(|| {}, 8, 1024, 4096);
+    let overflow = sink.overflowed();
+    let queued = sink.queued_bytes();
+    assert!(sink.send(text("x")));
+    let mut source =
+        ChannelSource::with_global_payload_budget(rx, backlog, overflow, queued, budget.clone());
+    let wakes = Wakes::default();
+    let mut drain = still_drain(&wakes);
+    let mut delivered = 0;
+    let batch = drain.drain(
+        &mut source,
+        |_, _| {
+            delivered += 1;
+            Signal::Continue
+        },
+        DrainLimits::UNLIMITED,
+        0,
+    );
+    assert_eq!(batch.events, 0);
+    assert_eq!(delivered, 0);
+    assert!(batch.closed && batch.budget_exceeded);
+    assert_eq!(
+        batch.budget_refusal,
+        Some(PayloadBudgetRefusal {
+            scope: PayloadBudgetScope::NormalPool,
+            limit_bytes: 0
+        })
+    );
+    assert_eq!(source.budget_reserved(), 0);
+    assert!(budget.is_idle());
+    assert_eq!(wakes.count(), 1);
 }
