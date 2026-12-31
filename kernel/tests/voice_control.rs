@@ -2583,3 +2583,85 @@ fn expired_pending_is_swept_before_owner_change_on_direct_query() {
     b.host.shutdown();
 }
 
+#[test]
+fn voice_config_validation_pins_channel_pending_and_utterance_boundaries() {
+    let check = |voice: Option<Value>| {
+        HostConfig::check(&doc(voice, admission(0, 4, 0, 2), vec![]).to_string(), NOW)
+    };
+    let (off, _) = check(None).expect("omitting voice keeps the defaults");
+    assert!(!off.voice.enabled);
+    assert_eq!(off.voice.channel, "voice");
+    assert_eq!(
+        (off.voice.max_pending, off.voice.max_utterance_bytes),
+        (8, 8192)
+    );
+
+    let (upper, _) = check(Some(json!({
+        "enabled": true,
+        "channel": "é".repeat(64),
+        "max_pending": 1024,
+        "max_utterance_bytes": 1_048_576,
+    })))
+    .expect("inclusive upper bounds are accepted");
+    assert!(upper.voice.enabled);
+    assert_eq!(upper.voice.channel.len(), 128);
+    assert_eq!(upper.voice.max_pending, 1024);
+    assert_eq!(upper.voice.max_utterance_bytes, 1_048_576);
+
+    let (lower, _) = check(Some(json!({
+        "channel": "v",
+        "max_pending": 1,
+        "max_utterance_bytes": 1,
+    })))
+    .expect("inclusive lower bounds are accepted");
+    assert_eq!(lower.voice.channel, "v");
+    assert_eq!(lower.voice.max_pending, 1);
+    assert_eq!(lower.voice.max_utterance_bytes, 1);
+
+    for (voice, path, message) in [
+        (
+            json!({"channel": ""}),
+            "voice.channel",
+            "the voice channel must be 1..=128 non-blank bytes",
+        ),
+        (
+            json!({"channel": "   "}),
+            "voice.channel",
+            "the voice channel must be 1..=128 non-blank bytes",
+        ),
+        (
+            json!({"channel": "v".repeat(129)}),
+            "voice.channel",
+            "the voice channel must be 1..=128 non-blank bytes",
+        ),
+        (
+            json!({"max_pending": 0}),
+            "voice.max_pending",
+            "voice.max_pending must be 1..=1024, got 0",
+        ),
+        (
+            json!({"max_pending": 1025}),
+            "voice.max_pending",
+            "voice.max_pending must be 1..=1024, got 1025",
+        ),
+        (
+            json!({"max_utterance_bytes": 0}),
+            "voice.max_utterance_bytes",
+            "voice.max_utterance_bytes must be 1..=1048576, got 0",
+        ),
+        (
+            json!({"max_utterance_bytes": 1_048_577}),
+            "voice.max_utterance_bytes",
+            "voice.max_utterance_bytes must be 1..=1048576, got 1048577",
+        ),
+    ] {
+        let errors = check(Some(voice.clone())).expect_err("out-of-range voice policy is rejected");
+        assert_eq!(
+            errors.len(),
+            1,
+            "only the voice field fails for {voice}: {errors:?}"
+        );
+        assert_eq!(errors[0].path, path, "{voice}");
+        assert_eq!(errors[0].message, message, "{voice}");
+    }
+}
