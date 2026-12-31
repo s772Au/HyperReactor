@@ -308,4 +308,3 @@ released=[]、failures=0、cursorRestored=true、helper pid 退出与 foreground
 
 回退：本交付不改既有行为；移除 `desktop/native/**`、`desktop/native.protocol.test.mjs`
 与本检查点即可回到基线，原合成桌面与隐藏窗口观察器不受影响。
-
