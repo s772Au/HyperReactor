@@ -2,7 +2,10 @@
 
 use super::llm::{MAX_OUTPUT_TEXT, ModelRound};
 use super::round::RoundId;
-use crate::{Handle, inference::Protocol, prompt::CachePoint};
+use super::{Host, assembly::PreparedBlock, macro_host};
+use crate::{
+    Handle, contract::config::RpmClass, inference::Protocol, prompt::CachePoint, triggers::Target,
+};
 use serde_json::Value;
 use std::sync::mpsc::{Receiver, SyncSender};
 
@@ -55,7 +58,77 @@ impl Pending {
     }
 }
 
-/// A single direct model round from [`super::Host::deliver_with_model_text`].
+impl Host {
+    /// Offer one prepared block to a specific external model subscription.
+    /// Unlike [`Self::deliver_with_model_text`], this does not broadcast or
+    /// retain a refused event for later dispatch. The caller owns retries.
+    ///
+    /// Pass the configuration version observed when collecting the block.
+    /// After applying pending edits, the Host checks the incarnation, version,
+    /// scene and channel. Only an admitted turn installs the block, with the
+    /// same lifetime and recipe checks as [`Self::staged_for_mut`]. Staging
+    /// belongs to that subscription version, not exclusively to the round.
+    /// Serialize offers when a feed must remain stable until its reply.
+    ///
+    /// `None` means no direct round started for this offer. A receipt identifies
+    /// the start, not successful assembly, model execution or publication.
+    pub fn try_deliver_prepared_model_text(
+        &mut self,
+        target: Handle,
+        version: u64,
+        channel: &str,
+        block: PreparedBlock,
+        now: u64,
+    ) -> Option<ModelTextReceipt> {
+        self.now = now;
+        #[cfg(feature = "sqlite")]
+        self.sync_archive_acl();
+        if self.is_estopped() {
+            return None;
+        }
+        self.prepare_admission(now);
+        let model = self.model_configured();
+        if self.is_estopped()
+            || !model
+            || self.kernel().config_version(target) != Some(version)
+            || self.kernel().target(target) != Some(Target::Llm)
+            || block.generation != self.scene().generation
+            || block.prepared_us > now
+        {
+            return None;
+        }
+        let voice = self.kernel().config(target)?.limits.budget.rpm_class == RpmClass::Voice;
+        macro_host::refresh_all(self, now);
+        // The directed kernel path performs normal admission without a
+        // retained broadcast. Other subscribers get no offer or refusal.
+        let kernel = self.harness.kernel_mut();
+        let result = kernel.deliver_external_to(target, channel, None, now, |_| model);
+        let refusals = kernel.take_admission_notices();
+        self.drain_event_notices();
+        if !refusals.is_empty() {
+            self.report_admission(now, refusals);
+        }
+        let turn = result.ok()?.pop()?;
+        if voice {
+            self.note_voice_activity(now, None);
+        }
+        self.staged
+            .entry((target, version))
+            .or_default()
+            .install(block);
+        let (sender, result) = std::sync::mpsc::sync_channel(1);
+        let round = self.dispatch_with_text(turn, None, now, Some(sender));
+        self.drive(now);
+        Some(ModelTextReceipt {
+            source: target,
+            round,
+            result,
+        })
+    }
+}
+
+/// A single direct model round from [`Host::deliver_with_model_text`] or
+/// [`Host::try_deliver_prepared_model_text`].
 /// Poll with `result.try_recv()` while driving the host. Disconnection before
 /// a result means no confirmed commit (for example, an abort or dropped host).
 /// Dropping this receiver does not cancel work or change the archive.
