@@ -297,4 +297,3 @@ mod tests {
         assert_eq!(access.project_json(r#"{"other":1}"#).unwrap(), None);
     }
 }
-
