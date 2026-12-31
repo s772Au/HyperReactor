@@ -257,10 +257,16 @@ lints that the default Clippy pass does not see.
   dropped. The JSON capture/report CLI options remain optional local review
   output under `artifacts/ci/` (gitignored); the gate step itself writes the
   runner's ordinary per-step log/summary.
-* The upstream default baseline and thresholds were not changed. With
-  Rust/Cargo 1.99.0 on clean main `48639bea` plus this branch the gate passes
-  **147 warnings / 73 keys** (same counts as baseline), including the new
-  `kernel/src/adapter/stdio/unix.rs` production module.
+* Thresholds, scope and lint configuration were not changed. With Rust/Cargo
+  1.99.0 on clean main `48639bea` plus this branch the gate passed **147
+  warnings / 73 keys**. After merging upstream `ef7c5b48`, clean main measured
+  **149 warnings / 73 keys**: two existing keys each rose by one
+  `too_many_lines` (`kernel/src/host/macro_host.rs`, `kernel/src/host/mod.rs`),
+  with no new keys and no branch contribution. The baseline was explicitly
+  refreshed to 149/73 from that clean-main measurement (see `BASELINE.md` §6);
+  this is an upstream-debt acceptance for maintainer review, not a hidden
+  allowance. The new `kernel/src/adapter/stdio/unix.rs` module still emits no
+  complexity diagnostic.
 * **`fast-linux` does not run it yet:** Linux needs its own clean baseline on
   the Linux toolchain before enabling; no cross-OS assumption is made. The
   branch's Linux WSL verification runs `ci-unit-tests` but not complexity.
