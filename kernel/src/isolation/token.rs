@@ -1,15 +1,16 @@
 use std::{
     io,
-    mem::size_of,
+    mem::{align_of, size_of},
     os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
-    ptr::{null, null_mut},
+    ptr::{null, null_mut, read_unaligned},
 };
 use windows_sys::Win32::{
     Foundation::{HANDLE, LUID},
     Security::{
         GetSidSubAuthority, GetTokenInformation, LookupPrivilegeNameW, PSID, SE_PRIVILEGE_ENABLED,
         TOKEN_INFORMATION_CLASS, TOKEN_QUERY, TokenAppContainerSid, TokenCapabilities,
-        TokenElevation, TokenGroups, TokenIntegrityLevel, TokenIsAppContainer, TokenPrivileges,
+        SID_AND_ATTRIBUTES, TokenElevation, TokenGroups, TokenIntegrityLevel, TokenIsAppContainer,
+        TokenPrivileges,
     },
     System::Threading::{GetCurrentProcess, OpenProcessToken},
 };
@@ -72,27 +73,41 @@ fn token_groups(
     class: TOKEN_INFORMATION_CLASS,
 ) -> io::Result<(Vec<String>, Vec<String>)> {
     let buf = token_bytes(token, class)?;
-    if buf.len() < 8 {
+    if buf.len() < size_of::<u32>() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "short TOKEN_GROUPS buffer",
         ));
     }
     let count = u32::from_le_bytes(buf[0..4].try_into().unwrap()) as usize;
-    // TOKEN_GROUPS is { DWORD GroupCount; SID_AND_ATTRIBUTES Groups[] } and
-    // the array starts at the alignment of a pointer.
-    let mut off = 8usize;
+    // TOKEN_GROUPS is { DWORD GroupCount; SID_AND_ATTRIBUTES Groups[] }.
+    // The first entry is aligned for a pointer, and SID_AND_ATTRIBUTES has a
+    // different size on x86 and x64. The bytes came from a Vec<u8>, so the
+    // pointer member must be read as unaligned even when its offset is native.
+    let (first, stride) = token_groups_layout();
+    let needed = first
+        .checked_add(count.checked_mul(stride).ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidData, "TOKEN_GROUPS count overflows")
+        })?)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "TOKEN_GROUPS size overflows"))?;
+    if needed > buf.len() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "truncated TOKEN_GROUPS buffer",
+        ));
+    }
+    let mut off = first;
     let mut enabled = Vec::with_capacity(count);
     let mut inactive = Vec::new();
     for _ in 0..count {
-        if off + 16 > buf.len() {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "truncated TOKEN_GROUPS buffer",
-            ));
-        }
-        let sid = usize::from_le_bytes(buf[off..off + 8].try_into().unwrap()) as PSID;
-        let attributes = u32::from_le_bytes(buf[off + 8..off + 12].try_into().unwrap());
+        let sid = read_sid_ptr(&buf, off).ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidData, "truncated TOKEN_GROUPS SID")
+        })?;
+        let attributes = u32::from_le_bytes(
+            buf[off + size_of::<PSID>()..off + size_of::<PSID>() + size_of::<u32>()]
+                .try_into()
+                .unwrap(),
+        );
         // A truncated group list or an unformattable SID must fail closed: a
         // skipped group could hide an enabled capability.
         let text = sid_string(sid).ok_or_else(|| {
@@ -104,7 +119,7 @@ fn token_groups(
         } else {
             inactive.push(text);
         }
-        off += 16;
+        off += stride;
     }
     Ok((enabled, inactive))
 }
@@ -174,28 +189,36 @@ fn token_privileges(token: HANDLE) -> io::Result<Vec<PrivilegeFact>> {
 /// Every entry is retained; an empty-capability token must return none.
 fn token_capabilities(token: HANDLE) -> io::Result<Vec<String>> {
     let buf = token_bytes(token, TokenCapabilities)?;
-    if buf.len() < 8 {
+    if buf.len() < size_of::<u32>() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "short TokenCapabilities buffer",
         ));
     }
     let count = u32::from_le_bytes(buf[0..4].try_into().unwrap()) as usize;
-    let mut off = 8usize;
+    let (first, stride) = token_groups_layout();
+    let needed = first
+        .checked_add(count.checked_mul(stride).ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidData, "TokenCapabilities count overflows")
+        })?)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "TokenCapabilities size overflows"))?;
+    if needed > buf.len() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "truncated TokenCapabilities buffer",
+        ));
+    }
+    let mut off = first;
     let mut out = Vec::with_capacity(count);
     for _ in 0..count {
-        if off + 16 > buf.len() {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "truncated TokenCapabilities buffer",
-            ));
-        }
-        let sid = usize::from_le_bytes(buf[off..off + 8].try_into().unwrap()) as PSID;
+        let sid = read_sid_ptr(&buf, off).ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidData, "truncated TokenCapabilities SID")
+        })?;
         let text = sid_string(sid).ok_or_else(|| {
             io::Error::other("TokenCapabilities contains a SID that could not be formatted")
         })?;
         out.push(text);
-        off += 16;
+        off += stride;
     }
     Ok(out)
 }
@@ -211,7 +234,9 @@ pub(super) fn token_facts(token: HANDLE) -> io::Result<TokenFacts> {
                     "short TokenIntegrityLevel buffer",
                 ));
             }
-            let sid = *(buf.as_ptr() as *const PSID);
+            let sid = read_sid_ptr(&buf, 0).ok_or_else(|| {
+                io::Error::new(io::ErrorKind::InvalidData, "short TokenIntegrityLevel SID")
+            })?;
             if sid.is_null() {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
@@ -230,7 +255,9 @@ pub(super) fn token_facts(token: HANDLE) -> io::Result<TokenFacts> {
         let app_container = u32::from_le_bytes(container[0..4].try_into().unwrap()) == 1;
         let app_container_sid = match token_bytes(token, TokenAppContainerSid) {
             Ok(buf) if buf.len() >= size_of::<PSID>() => {
-                let sid = *(buf.as_ptr() as *const PSID);
+                let sid = read_sid_ptr(&buf, 0).ok_or_else(|| {
+                    io::Error::new(io::ErrorKind::InvalidData, "short TokenAppContainerSid SID")
+                })?;
                 sid_string(sid)
             }
             Ok(_) => None,
@@ -268,6 +295,30 @@ pub(super) fn token_facts(token: HANDLE) -> io::Result<TokenFacts> {
     }
 }
 
+/// Native layout of the flexible `SID_AND_ATTRIBUTES` array in TOKEN_GROUPS.
+/// The `Vec<u8>` returned by GetTokenInformation is not aligned for a raw
+/// structure, so callers pair this with [`read_sid_ptr`].
+fn token_groups_layout() -> (usize, usize) {
+    token_groups_layout_for(align_of::<PSID>(), size_of::<SID_AND_ATTRIBUTES>())
+}
+
+fn token_groups_layout_for(alignment: usize, stride: usize) -> (usize, usize) {
+    let first = (size_of::<u32>() + alignment - 1) / alignment * alignment;
+    (first, stride)
+}
+
+/// Read a native pointer from a byte buffer without assuming Vec alignment.
+fn read_sid_ptr(buf: &[u8], offset: usize) -> Option<PSID> {
+    let end = offset.checked_add(size_of::<PSID>())?;
+    if end > buf.len() {
+        return None;
+    }
+    // SAFETY: the bounds check covers one complete PSID-sized pointer. The
+    // source is intentionally read unaligned because Vec<u8> has byte
+    // alignment only. The pointer is validated by sid_string at each caller.
+    Some(unsafe { read_unaligned(buf.as_ptr().add(offset).cast::<PSID>()) })
+}
+
 /// The primary token of this process, for hosts that report their own state.
 pub fn current_token_facts() -> io::Result<TokenFacts> {
     let mut raw = null_mut();
@@ -276,5 +327,42 @@ pub fn current_token_facts() -> io::Result<TokenFacts> {
         ok(OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut raw))?;
         let token = OwnedHandle::from_raw_handle(raw);
         token_facts(token.as_raw_handle())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn token_group_layout_matches_native_pointer_width() {
+        let (first, stride) = token_groups_layout();
+        match size_of::<PSID>() {
+            4 => assert_eq!((first, stride), (4, 8)),
+            8 => assert_eq!((first, stride), (8, 16)),
+            width => panic!("unexpected PSID width {width}"),
+        }
+    }
+
+    #[test]
+    fn token_group_layout_covers_x86_and_x64_examples() {
+        assert_eq!(token_groups_layout_for(4, 8), (4, 8));
+        assert_eq!(token_groups_layout_for(8, 16), (8, 16));
+    }
+
+    #[test]
+    fn sid_pointer_reader_accepts_unaligned_native_pointer() {
+        let mut marker = 0u8;
+        let address = (&mut marker as *mut u8) as usize;
+        let mut bytes = vec![0u8; size_of::<PSID>() + 1];
+        bytes[1..].copy_from_slice(&address.to_ne_bytes());
+        let sid = read_sid_ptr(&bytes, 1).expect("complete unaligned pointer");
+        assert_eq!(sid as usize, address);
+    }
+
+    #[test]
+    fn sid_pointer_reader_rejects_truncated_pointer() {
+        let bytes = vec![0u8; size_of::<PSID>() - 1];
+        assert!(read_sid_ptr(&bytes, 0).is_none());
     }
 }
