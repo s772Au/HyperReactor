@@ -1,6 +1,6 @@
 # Roadmap
 
-[中文方向与验收](docs/checkpoints/2026-12-29-trigger-directions.md) · [Design principles](docs/PHILOSOPHY.md) · [Testing guide](docs/TESTING.md)
+[中文方向与验收](docs/checkpoints/2026-12-29-trigger-directions.md) · [协作接续与资源计划](docs/checkpoints/2026-12-31-collaboration-plan.md) · [Design principles](docs/PHILOSOPHY.md) · [Testing guide](docs/TESTING.md)
 
 **Give each Trigger the same lifecycle across sensors, models and devices.** A user should be able to choose a browser, replace a remote vision call with a local detector or install a long-running agent without giving up cancellation, permissions or receipts. This is an early alpha. The [public baseline](docs/BASELINE.md) describes the initial release. The checks below distinguish existing paths from proposed work.
 
@@ -10,11 +10,23 @@ Run a watcher on changing frames alongside an ordered task. Let the watcher use 
 
 Start with the [watcher regression](kernel/tests/change_watch.rs). Reuse its expectations as devices and models change. First exercise new inputs and actions in isolated fixtures. Independent isolation checks are still required before running untrusted code.
 
+## Current handoff · 2026-12-31
+
+The near-term order is deliberate. First make typed and timestamped speech interruption, revision, cancellation and receipts correct. In parallel, keep the configurable browser and desktop device contracts usable. Then connect dynamic audio/image inputs and local specialist operators through the same Trigger lifecycle. SuperAgent, SkyDive-style real-time layers, SICE/CachePoint and RSI stay composable research modules until installation, conflict, rollback and stale-result behavior have executable checks.
+
+| Owner | Public boundary | Acceptance gate |
+| --- | --- | --- |
+| ARM64 mainline | Host, Trigger editing and scheduling, browser/desktop contracts, program frame reads, voice receivers, receipts and cross-platform contracts | A stale or unauthorized suggestion cannot create an effect. Cancellation, emergency stop, release and cleanup have explicit receipts. |
+| DSH and Linux collaborators | Provider image/audio adapters, dynamic media measurements, ASR/TTS and local specialist operators, x86 Linux compatibility | Every endpoint declares supported input and refusal behavior. Results carry source, timestamp and revision through the Host before any downstream Trigger can consume them. |
+| Shared research | Small text/audio intent models first, then optional video/audio duplex models and simulated embodied sensors | Compare deterministic algorithms, frozen-feature heads and larger models on held-out data. Report abstentions, false interruptions, missed stops, latency and resource cost. A model suggestion never grants permission. |
+
+The latest public verification records real Chrome and Edge adapter runs at 67 passed, 0 failed and 0 skipped each, the controlled Firefox adapter at 30 passed, 0 failed and 0 skipped, 15 local `acceptance_strict` browser fixtures, and 4 `recovery_operator_contract` cases. These checks cover the stated fixtures only. Provider calls, real AppContainer workers, crash recovery, human overlap and the full platform matrix remain open.
+
 ## Build the interfaces first
 
 | Area | What can be exercised now | Next contribution and acceptance check |
 | --- | --- | --- |
-| Browser | Choose `device.channel`, `device.viewport` and `device.device_scale_factor` in the [host configuration](docs/CONFIG.md). The [Ring 2 check](docs/TESTING.md) reports the requested channel and the product and version that launched. Chrome and Edge both use the Chromium adapter. | Bring a second engine through the same fixture. Report unsupported operations before dispatch. Compare scene invalidation, coordinates and action receipts across implementations. |
+| Browser | Choose `device.channel`, `device.viewport` and `device.device_scale_factor` in the [host configuration](docs/CONFIG.md). The [Ring 2 check](docs/TESTING.md) reports the requested channel and the product and version that launched. Chrome and Edge use the Chromium adapter. The controlled Firefox adapter accepts `device.channel=firefox`, has an explicit `npm run test:firefox` suite, and keeps its source allowlist and main-world limitations explicit. | Connect the Firefox adapter to a configured Host URL with explicit source policy fields, report unsupported operations before dispatch, and compare scene invalidation, coordinates and action receipts across all three engines. |
 | Desktop | The [stdio device](desktop/README.md) exercises pointer and keyboard actions, refusals and releases in memory. A separate [Windows check](kernel/examples/desktop_window.rs) observes a hidden window it owns. | Verify native input separately. Test focus changes, display scaling, interrupted drags and emergency release in a controlled window. Check that held input cannot spill into a new window. |
 | Screen and image APIs | [Active vision](docs/ACTIVE-VISION.md) can change the next request. There are [nine image encodings](docs/ENCODINGS.md), a capture budget and [model routes](docs/TRANSPORT.md). | Vary the frame window, rate, region, encoding and image count at runtime. Check the actual payload and its cost after an edit, including the case where a route can only accept text. Keep provider-specific encoding behind the transport interface. |
 | Audio and video | A [local WAV exercise](docs/AUDIO-FORMAL-REQUEST.md) stages audio into a scripted request. [Voice tests](kernel/tests/voice_control.rs) check queued transcripts when the recipient changes. Temporal images represent motion for image-capable models. | Deliver timestamped streaming speech recognition and adaptive image sequences first. Test interruption, partial transcripts, stale frames, consent and bounded queues. Track native audio and video support per endpoint. |
@@ -42,3 +54,5 @@ Keep the keyless example, cold browser start, nonzero host clocks, slow capture 
 Compare light and heavy tasks on matched arrivals, including sustained load. Report completed and rejected work by class, longest wait, frame age, cancellation, CPU, memory, P50/P95/P99/P99.9, maxima and failures. Use 10,000 observations per configuration, five runs and a longer stability run before making a performance claim. Record the clock and the start and end events for each interval.
 
 [Starter tasks](CONTRIBUTING.md#starter-tasks) · [Small offline checks](docs/checkpoints/2026-12-29-trigger-directions.md#离线复核)
+
+

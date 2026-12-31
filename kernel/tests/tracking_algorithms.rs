@@ -409,6 +409,13 @@ fn vision_motion_corrects_a_moving_view_and_requires_current_candidate_evidence(
     };
     next(&mut host, 100);
     let mut sensor = host.vision_motion_sensor(GO, None).expect("configured first frame");
+    let mut sparse = host.vision_motion_sensor(GO, None).unwrap();
+    assert!(
+        sparse
+            .forecast_latest_pair(&host, clock.now() + 10_000)
+            .is_none()
+    );
+    assert!(sparse.forecast(&host, clock.now() + 10_000).is_none());
     assert!(sensor.forecast(&host, clock.now() + 10_000).is_none());
     next(&mut host, 108);
     let forward = sensor.forecast(&host, clock.now() + 10_000).expect("moving right");
@@ -419,14 +426,30 @@ fn vision_motion_corrects_a_moving_view_and_requires_current_candidate_evidence(
     let back = sensor.forecast(&host, target).expect("moving left");
     assert_eq!(back.measured, (104, 70));
     assert!(back.predicted.0 < 104 && back.residual_px.unwrap().0 < 0);
+    // Sparse missed the turn at 108. The last two captures still show a
+    // reversal, while using the last two polls would suggest motion right.
+    let late = host.vision_motion_sensor(GO, None).unwrap().smoothed();
+    let before = host.vision_stats().clone();
+    let pair = late.forecast_latest_pair(&host, target).unwrap();
+    assert_eq!(pair.measured, back.measured);
+    assert_eq!(pair.predicted, back.predicted);
+    assert_eq!(pair.residual_px, None);
+    assert_eq!(sparse.forecast_latest_pair(&host, target), Some(pair));
+    assert!(
+        sparse.forecast(&host, target).is_none(),
+        "no filter warm-up from one-shot reads"
+    );
+    assert_eq!(host.vision_stats(), &before);
     supply(&mut host, 104, 2);
     assert!(sensor.forecast(&host, target).is_none(), "same center, different object");
+    assert!(late.forecast_latest_pair(&host, target).is_none());
     supply(&mut host, 101, 1);
     assert!(sensor.forecast(&host, target).is_none(), "new listing disagrees with the measured center");
     supply(&mut host, 104, 1);
     assert_eq!(sensor.forecast(&host, target), Some(back));
     assert!(host.tools().publish_view(clock.now(), &vec![0; 200 * 150 * 4]));
     assert!(sensor.forecast(&host, target).is_none(), "newer untracked image in the view pool");
+    assert!(late.forecast_latest_pair(&host, target).is_none());
     assert!(host.vision_motion_sensor(GO, None).is_none());
     assert!(device.acts().is_empty());
 }
@@ -444,6 +467,7 @@ fn vision_motion_rechecks_publication_issuer_and_exact_binding_before_another_st
     let pool = world.host.tools().view_pool().unwrap();
     let busy = pool.lock().unwrap();
     assert!(reader.forecast(&world.host, target).is_none());
+    assert!(reader.forecast_latest_pair(&world.host, target).is_none());
     drop(busy);
     assert!(reader.forecast(&world.host, target).is_some());
     assert!(world.host.set_tracking_algorithm_enabled("last_position", 1, false));
@@ -458,9 +482,12 @@ fn vision_motion_rechecks_publication_issuer_and_exact_binding_before_another_st
     let target = world.clock_at() + 1_000;
     assert!(reader.forecast(&world.host, target).is_none());
     assert!(fresh.forecast(&world.host, target).is_some());
+    assert!(reader.forecast_latest_pair(&world.host, target).is_none());
+    assert!(fresh.forecast_latest_pair(&world.host, target).is_some());
     let issuer = world.host.tool_handle("track").unwrap();
     assert!(world.host.kernel_mut().revoke(None, issuer, Rights::VIEW, |_, _, _| true));
     assert!(fresh.forecast(&world.host, target).is_none());
+    assert!(fresh.forecast_latest_pair(&world.host, target).is_none());
     assert!(world.host.vision_motion_sensor(GO, None).is_none());
     assert!(world.device.acts().is_empty());
 }

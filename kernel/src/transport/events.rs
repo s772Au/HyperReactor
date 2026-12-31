@@ -354,7 +354,11 @@ impl ResponseMapper {
         let index = data.get("output_index").and_then(Value::as_u64);
         let key = match (call_id, item_id, index) {
             (Some(call_id), _, _) => format!("call:{call_id}"),
-            (None, Some(item_id), _) => format!("item:{item_id}"),
+            (None, Some(item_id), _) => self
+                .by_item
+                .get(item_id)
+                .cloned()
+                .unwrap_or_else(|| format!("item:{item_id}")),
             (None, None, Some(index)) => format!("idx:{index}"),
             (None, None, None) => return None,
         };
@@ -459,4 +463,44 @@ fn failure_message(data: &Value, fallback: &str) -> String {
         .find_map(Value::as_str)
         .unwrap_or(fallback);
     sanitize(text, MAX_MESSAGE_CHARS)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn item_added_without_call_id_preserves_existing_item_call_binding() {
+        let mut mapper = ResponseMapper::new();
+        let mut out = Vec::new();
+        for data in [
+            r#"{"type":"response.function_call_arguments.delta","item_id":"fc_keep","call_id":"call_42","delta":"{"}"#,
+            r#"{"type":"response.output_item.added","item":{"type":"function_call","id":"fc_keep","name":"tg"}}"#,
+            r#"{"type":"response.function_call_arguments.delta","item_id":"fc_keep","delta":"}"}"#,
+            r#"{"type":"response.function_call_arguments.done","item_id":"fc_keep","arguments":"{}"}"#,
+        ] {
+            let frame = SseFrame {
+                event: "message".to_owned(),
+                data: data.to_owned(),
+                id: None,
+            };
+            assert_eq!(mapper.map(&frame, &mut out), MapStatus::Event);
+        }
+        assert_eq!(mapper.unresolved(), 0);
+        assert_eq!(
+            out[2],
+            TransportEvent::FunctionArgsDelta {
+                call_id: "call_42".to_owned(),
+                delta: "}".to_owned(),
+            }
+        );
+        assert_eq!(
+            out[3],
+            TransportEvent::FunctionArgsDone {
+                call_id: "call_42".to_owned(),
+                name: "tg".to_owned(),
+                arguments: "{}".to_owned(),
+            }
+        );
+    }
 }

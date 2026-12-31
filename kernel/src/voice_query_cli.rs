@@ -10,6 +10,7 @@
 //! A success record is printed only after the actual in-process
 //! `ScriptedTransport` received the formal `ModelRequest` and its route and
 //! appended `voice_query` payload matched the configured bounds exactly.
+use crate::bounded_audio_diagnostic_text as bounded;
 use hyperreactor_kernel::{
     Rights,
     checkpoint::hex_bytes,
@@ -40,7 +41,6 @@ const SCHEMA: &str = "hyperreactor.kernel.voice-query/1";
 const MODE: &str = "offline_operator_one_shot";
 const EXIT_USAGE: i32 = 2;
 const EXIT_FORMAL_FAILURE: i32 = 4;
-const MAX_ERROR_TEXT: usize = 384;
 const MAX_QUERIES: usize = 8;
 const SETTLE_TIMEOUT: Duration = Duration::from_secs(5);
 const DEFAULT_STDIN_TIMEOUT_MS: u64 = 30_000;
@@ -153,12 +153,6 @@ impl Failure {
     fn new(kind: &'static str, typed: impl Into<String>) -> Self {
         Self { kind, typed: bounded(typed.into()) }
     }
-}
-fn bounded(text: String) -> String {
-    if text.len() <= MAX_ERROR_TEXT { return text; }
-    let mut end = MAX_ERROR_TEXT;
-    while !text.is_char_boundary(end) { end -= 1; }
-    format!("{}...(truncated)", &text[..end])
 }
 fn emit(out: &mut impl Write, value: &Value) -> Result<(), std::io::Error> {
     writeln!(out, "{}", serde_json::to_string(value).map_err(std::io::Error::other)?)?;

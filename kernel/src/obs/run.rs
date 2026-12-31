@@ -12,6 +12,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 static NEXT_RUN: AtomicU64 = AtomicU64::new(1);
+static NEXT_TEMP: AtomicU64 = AtomicU64::new(1);
 
 /// Largest accepted run id, in bytes.
 pub const MAX_RUN_ID: usize = 128;
@@ -154,10 +155,15 @@ pub fn manifest_path(jsonl: &Path) -> PathBuf {
 pub fn write_manifest(path: &Path, manifest: &RunManifest) -> std::io::Result<()> {
     let text = serde_json::to_string_pretty(manifest)
         .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
+    let pid = std::process::id();
+    let seq = NEXT_TEMP.fetch_add(1, Ordering::Relaxed);
     let mut temporary = path.as_os_str().to_os_string();
-    temporary.push(".tmp");
+    temporary.push(format!(".{pid}.{seq}.tmp"));
     let temporary = PathBuf::from(temporary);
-    std::fs::write(&temporary, format!("{text}\n"))?;
+    if let Err(error) = std::fs::write(&temporary, format!("{text}\n")) {
+        let _ = std::fs::remove_file(&temporary);
+        return Err(error);
+    }
     match std::fs::rename(&temporary, path) {
         Ok(()) => Ok(()),
         Err(error) => {
@@ -241,6 +247,62 @@ mod tests {
         let mut leftover = path.as_os_str().to_os_string();
         leftover.push(".tmp");
         assert!(!Path::new(&leftover).exists());
+        let leftovers: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|entry| entry.file_name().to_string_lossy().ends_with(".tmp"))
+            .collect();
+        assert!(leftovers.is_empty(), "leftover temp files: {leftovers:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn concurrent_manifest_writes_leave_valid_json_and_no_temp_files() {
+        let dir = std::env::temp_dir().join(format!(
+            "hrt-run-manifest-concurrent-{}-{}",
+            std::process::id(),
+            NEXT_TEMP.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("events.jsonl.manifest.json");
+        let handles: Vec<_> = (0..8u64)
+            .map(|worker| {
+                let path = path.clone();
+                std::thread::spawn(move || {
+                    for iter in 0..10u64 {
+                        let manifest = RunManifest::new(
+                            format!("run-w{worker}-{iter}"),
+                            worker * 100 + iter,
+                            Path::new("c"),
+                            "c",
+                            vec![],
+                        );
+                        if let Err(error) = write_manifest(&path, &manifest) {
+                            // Windows can transiently deny rename while another writer
+                            // replaces the same destination; missing temp file means a race.
+                            assert_ne!(
+                                error.kind(),
+                                std::io::ErrorKind::NotFound,
+                                "temp file collided across writers: {error}"
+                            );
+                        }
+                    }
+                })
+            })
+            .collect();
+        for handle in handles {
+            handle.join().unwrap();
+        }
+        let back: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert!(back["run_id"].as_str().is_some_and(|id| id.starts_with("run-w")));
+        let leftovers: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|entry| entry.file_name().to_string_lossy().ends_with(".tmp"))
+            .collect();
+        assert!(leftovers.is_empty(), "leftover temp files: {leftovers:?}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

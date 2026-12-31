@@ -10,7 +10,8 @@ Run these commands from the repository root. Use a recent Rust toolchain, a C/C+
 | `npm run test:infra` | Part of `npm test`. Runs the `composable_harness`, `evaluate_program_routes`, `compare_context_policies`, [`av_decision`](../research/duplex/README.md), [`motion_sensor`](TRACKING.md) and [`duplex_intent`](../research/duplex/intent/README.md) example tests with the infrastructure suites | Check reaction remounts, program rollback, model inputs after context edits, expired or interrupted audiovisual decisions, motion forecasts after VIEW revocation and final transcript replacement during a busy draft |
 | `npm run test:resident` | Release host processes with local model and device fixtures | 11 process scenarios plus offline checks. Cases that launch a browser are marked ignored |
 | `npm run test:ring2` | One streaming action on the local page in the selected browser | Check the `BROWSER` line for channel, product and version, then `panel_applied_before_completion=true` |
-| `npm run test:browser` | Ignored browser cases in the selected channel | Check pixel-only canvas changes, physical edge mapping and active vision |
+| `npm run test:browser` | Ignored Chromium browser cases in the selected channel | Check pixel-only canvas changes, physical edge mapping and active vision |
+| `npm run test:firefox` | Controlled Playwright Firefox adapter E2E | Check Firefox actions, source allowlist, redirects, frames, captures, estop and profile cleanup |
 
 Install the browser you want to test. Chrome is the default. Both Chrome and Microsoft Edge exercise the Chromium adapter. The checks use an isolated test page. Some cases send keyboard or pointer input to the browser fixture. Keep the default headless mode during other work. Do not pass private paths or real API keys.
 
@@ -26,7 +27,7 @@ For `test:ring2`, a nonempty `HRT_TEST_CHANNEL` overrides `device.channel` in
 [the fixture](../browser/check-reaction.json). With no override, the test
 checks the configured channel, defaulting to Chrome when absent or null.
 
-The adapter's `hello.caps.engine` reports the requested channel and the product and version of the engine that actually launched. Run `node --test browser/adapter-scene.test.mjs browser/adapter-capture.test.mjs` for synthetic checks without starting a browser. Run the Node browser suites directly when changing `browser/adapter.mjs`. The default `npm test` runs the [synthetic desktop](../desktop/README.md) separately.
+The adapter's `hello.caps.engine` reports the requested channel and the product and version of the engine that actually launched. Run `node --test browser/adapter-scene.test.mjs browser/adapter-capture.test.mjs` for synthetic checks without starting a browser. Run the Node browser suites directly when changing `browser/adapter.mjs`. The explicit `npm run test:firefox` entry runs the controlled Firefox suite. It requires the Playwright Firefox browser cache. If the shell sets an HTTP proxy, exclude loopback fixtures with `NO_PROXY=127.0.0.1,localhost` and `no_proxy=127.0.0.1,localhost`; the suite never contacts an external site. The default `npm test` runs the [synthetic desktop](../desktop/README.md) separately.
 
 Set `HRT_TEST_VIEWPORT=1024x768` and `HRT_TEST_DEVICE_SCALE_FACTOR=1.5` to request a fixed viewport and display scale. The defaults are 1280x720 and factor 1. The saved `config.json` records the requested values. In PowerShell, try `$env:HRT_TEST_DEVICE_SCALE_FACTOR='1.5'; npm run test:browser -- receipt_and_next_frame_agree`.
 
@@ -436,3 +437,4 @@ Compare 1 and 32 Triggers with empty and full history on the same local volume.
 Alternate build order across repetitions, keeping storage outliers. Report
 medians and tails separately. This measures synchronous checkpoint overhead.
 Model latency, action dispatch and real power loss require separate tests.
+

@@ -10,8 +10,10 @@ use hyperreactor_kernel::{
     host::{
         Host, HostDeps,
         config::{AdmissionConfig, HostConfig, PlannedTrigger},
-        registration::{GroupRegistrationError as MountError, GroupSubscriptions},
         program::{Body, EntrySpec, ProgramCtx, ProgramError, ProgramSpec},
+        registration::{
+            GroupRegistrationError as MountError, GroupRetirementError, GroupSubscriptions,
+        },
         testing::{
             RecordingDevice,
             perf::{self, Probe, ProbeClock},
@@ -44,6 +46,7 @@ struct Script {
     indicator: Mutex<Option<EventSink>>,
     summary: Option<&'static str>,
     first_item: OnceLock<Value>,
+    queued: Option<OnceLock<(Value, EventSink)>>,
 }
 
 impl ModelTransport for Script {
@@ -94,6 +97,14 @@ impl ModelTransport for Script {
                         assert_eq!(&request.input[2], fixed);
                         assert!(!input.contains(EXCHANGE[0].0));
                     }
+                }
+                if id == 2
+                    && let Some(queued) = &self.queued
+                {
+                    // Keep the second request open while the application handles
+                    // the first commit and optionally unloads its listener.
+                    assert!(queued.set((json!(request.input), sink)).is_ok());
+                    return;
                 }
                 assert!(sink.send(TransportEvent::TextDelta(answer.into())));
                 assert!(sink.send(TransportEvent::Completed { usage: None }));
@@ -239,18 +250,24 @@ enum Mode {
     DraftOnly,
     UnloadListener,
     QueueDuringReply,
+    InspectQueued { listener: bool },
     UnloadLayer,
     DetachedRelay,
 }
 
-fn run(mode: Mode, summary: Option<&'static str>) {
-    let layered = mode != Mode::DraftOnly;
+fn run(mode: Mode, summary: Option<&'static str>) -> Value {
+    let inspect = matches!(mode, Mode::InspectQueued { .. });
+    let layered = !matches!(
+        mode,
+        Mode::DraftOnly | Mode::InspectQueued { listener: false }
+    );
     let detached = mode == Mode::DetachedRelay;
     let unload_layer = detached || mode == Mode::UnloadLayer;
     let (resume, wait) = mpsc::channel();
     let (refused, results) = mpsc::channel();
     let script = Arc::new(Script {
         summary,
+        queued: inspect.then(OnceLock::new),
         ..Default::default()
     });
     let deliveries = Arc::new(Mutex::new(Vec::new()));
@@ -371,7 +388,7 @@ fn run(mode: Mode, summary: Option<&'static str>) {
     });
     let gate = VoiceGate::local();
     let queries = if unload_layer { 3 } else { 2 };
-    let overlap = mode == Mode::QueueDuringReply;
+    let overlap = mode == Mode::QueueDuringReply || inspect;
     let mut forwarded = 0;
     let mut pending_final = None;
     for id in 1..=queries {
@@ -495,14 +512,22 @@ fn run(mode: Mode, summary: Option<&'static str>) {
                     .find(|r| r.source == owner)
                     .unwrap()
                     .id;
-                assert!(revoke(&mut host, owner));
                 let hold = detached && id == 1;
                 if unload_layer {
-                    assert!(revoke(&mut host, relay));
+                    host.retire_group(&[relay, owner]).unwrap();
+                    for member in [relay, owner] {
+                        assert!(!host.kernel().permits(member, Rights::FIRE));
+                    }
                     if hold {
                         // Revocation stops delivery immediately. An active
                         // generation still occupies its slot until it drains.
                         assert!(host.programs_busy());
+                        assert!(host.live_handles().contains(&relay));
+                        assert_eq!(
+                            host.retire_group(&[relay, draft]),
+                            Err(GroupRetirementError::Inactive { index: 0 })
+                        );
+                        assert!(host.kernel().permits(draft, Rights::FIRE));
                         assert_eq!(
                             mount_unique(&mut host, clock.now_us()),
                             Err(MountError::Registration {
@@ -513,6 +538,8 @@ fn run(mode: Mode, summary: Option<&'static str>) {
                     } else {
                         resume.send(()).unwrap();
                     }
+                } else {
+                    host.retire_group(&[owner]).unwrap();
                 }
                 until(&mut host, &|h| {
                     !h.programs_busy()
@@ -542,6 +569,17 @@ fn run(mode: Mode, summary: Option<&'static str>) {
         }
         if overlap && id == 1 {
             // The listener is gone before we route the second commit.
+            if let Some(queued) = &script.queued {
+                until(&mut host, &|_| queued.get().is_some());
+                let ack = pending_final.as_ref().unwrap();
+                assert!(matches!(
+                    final_query_progress(ack, &host.bus().snapshot(0)),
+                    Some(FinalQueryProgress::Started(_))
+                ));
+                let (_, sink) = queued.get().unwrap();
+                assert!(sink.send(TransportEvent::TextDelta(EXCHANGE[1].1.into())));
+                assert!(sink.send(TransportEvent::Completed { usage: None }));
+            }
             until(&mut host, &|h| {
                 h.kernel().state(inbox).unwrap().fires() == 2 && h.llm_rounds().len() == 1
             });
@@ -582,21 +620,93 @@ fn run(mode: Mode, summary: Option<&'static str>) {
         .filter(|e| e.kind == EventKind::RoundCommitted && e.trigger == Some(inbox))
         .count();
     assert_eq!(replies, queries as usize);
+    host.shutdown();
+    if let Some(queued) = &script.queued {
+        return queued.get().unwrap().0.clone();
+    }
     println!(
         "layered={layered} replies={replies} deliveries={:?} draft=committed",
         deliveries.lock().unwrap()
     );
-    host.shutdown();
+    Value::Null
 }
 
-fn main() {
+fn queued_input(listener: bool, edit: bool) -> Value {
+    run(
+        Mode::InspectQueued { listener },
+        edit.then_some("The draft is in progress."),
+    )
+}
+
+fn main() -> Result<(), &'static str> {
+    const USAGE: &str = "usage: composable_harness [--queued-input plain|listener follow|edit]";
+    let mut args = std::env::args_os().skip(1);
+    match args.next() {
+        None => {
+            run(Mode::DraftOnly, None);
+            run(Mode::UnloadListener, None);
+        }
+        Some(flag) if flag == "--queued-input" => {
+            let listener = match args.next().as_deref().and_then(|v| v.to_str()) {
+                Some("plain") => false,
+                Some("listener") => true,
+                _ => return Err(USAGE),
+            };
+            let edit = match args.next().as_deref().and_then(|v| v.to_str()) {
+                Some("follow") => false,
+                Some("edit") => true,
+                _ => return Err(USAGE),
+            };
+            if args.next().is_some() {
+                return Err(USAGE);
+            }
+            println!("{}", queued_input(listener, edit));
+        }
+        _ => return Err(USAGE),
+    }
+    Ok(())
+}
+
+#[test]
+fn draft_with_and_without_reactions() {
     run(Mode::DraftOnly, None);
     run(Mode::UnloadListener, None);
 }
 
 #[test]
-fn draft_with_and_without_reactions() {
-    main();
+fn queued_final_follows_the_selected_history_with_or_without_the_listener() {
+    fn comparable(mut input: Value) -> Value {
+        // Compare the two real requests except for their independent clocks.
+        // Keep the original array intact in the command-line report.
+        let last = input.as_array_mut().unwrap().last_mut().unwrap();
+        let parts = last["content"].as_array_mut().unwrap();
+        assert_eq!(parts.len(), 2);
+        let mut voice: Value = serde_json::from_str(parts[0]["text"].as_str().unwrap()).unwrap();
+        let query = &mut voice["voice_query"];
+        assert_eq!(query["seq"], 4);
+        assert_eq!(query["utterance_id"], 2);
+        assert_eq!(query["text"], EXCHANGE[1].0);
+        assert!(query["at_us"].is_u64());
+        query["at_us"] = Value::Null;
+        parts[0]["text"] = voice;
+        let ms = parts[1]["text"]
+            .as_str()
+            .unwrap()
+            .strip_prefix("[HR_CLOCK] now_ms=")
+            .unwrap();
+        assert!(ms.parse::<u64>().is_ok());
+        parts[1]["text"] = Value::Null;
+        input
+    }
+    for edit in [false, true] {
+        let plain = queued_input(false, edit);
+        let layered = queued_input(true, edit);
+        let text = plain.to_string();
+        assert!(text.contains(EXCHANGE[1].0));
+        assert_eq!(text.contains(EXCHANGE[0].1), !edit);
+        assert_eq!(text.contains("The draft is in progress."), edit);
+        assert_eq!(comparable(plain), comparable(layered));
+    }
 }
 
 #[test]
@@ -632,6 +742,96 @@ fn multicast_host(now: u64) -> (Host, Arc<hyperreactor_kernel::transport::testin
     deps.clock = Arc::new(hyperreactor_kernel::host::ManualClock::new(now));
     deps.model = Some(script.clone());
     (Host::new(cfg, deps), script)
+}
+
+#[test]
+fn a_retirement_with_one_stale_member_leaves_the_whole_live_layer_intact() {
+    use hyperreactor_kernel::host::registration::GroupRetirementError::{Duplicate, Inactive};
+    let now = 1_000_000;
+    let (mut host, script) = multicast_host(now);
+    let listener = |slot| {
+        plan(
+            slot,
+            Ring::Reactor,
+            Rights::FIRE | Rights::INFERENCE,
+            Arc::new(model("note", None)),
+        )
+    };
+    let plans = [listener(3), listener(1)];
+    let install = |host: &mut Host, entries: &[PlannedTrigger]| {
+        host.install_static_group(entries, GroupSubscriptions::Shared, now)
+            .unwrap()
+    };
+    let original = install(&mut host, &plans);
+    let stale = original[0];
+    let other = original[1];
+    assert!(revoke(&mut host, stale));
+    let new = install(&mut host, &plans[..1])[0];
+    assert_eq!(new.slot(), stale.slot());
+    assert_ne!(new, stale);
+
+    let before = host.bus().stats().latest_seq;
+    host.retire_group(&[]).unwrap();
+    assert_eq!(host.retire_group(&original), Err(Inactive { index: 0 }));
+    assert_eq!(
+        host.retire_group(&[other, stale]),
+        Err(Inactive { index: 1 })
+    );
+    assert_eq!(
+        host.retire_group(&[new, other, new]),
+        Err(Duplicate {
+            index: 2,
+            earlier: 0
+        })
+    );
+    assert_eq!(host.bus().stats().latest_seq, before);
+    assert!(host.kernel().permits(other, Rights::FIRE));
+    assert!(host.kernel().permits(new, Rights::FIRE));
+    assert_eq!(
+        host.deliver(
+            Event::ExternalChannel {
+                channel: "note".into()
+            },
+            now
+        ),
+        2
+    );
+    assert_eq!(script.requests().len(), 2);
+    host.shutdown();
+}
+
+#[test]
+fn retirement_checks_host_identity_and_includes_paused_members() {
+    let now = 1_000_000;
+    let (mut host, _) = multicast_host(now);
+    let (mut peer, _) = multicast_host(now);
+    let rights = Rights::FIRE | Rights::INFERENCE;
+    let mut paused = model("standby", None);
+    paused.lifecycle.enabled = false;
+    let plans = [
+        plan(1, Ring::Reactor, rights, Arc::new(paused)),
+        plan(2, Ring::Reactor, rights, Arc::new(model("active", None))),
+    ];
+    let install = |h: &mut Host| {
+        h.install_static_group(&plans, GroupSubscriptions::RejectOverlap, now)
+            .unwrap()
+    };
+    let ours = install(&mut host);
+    let theirs = install(&mut peer);
+    assert_eq!(ours[0].slot(), theirs[0].slot());
+    assert_eq!(
+        host.retire_group(&[theirs[0], ours[1]]),
+        Err(GroupRetirementError::Inactive { index: 0 })
+    );
+    assert_eq!(host.live_handles(), ours);
+    host.retire_group(&ours).unwrap();
+    assert!(host.live_handles().is_empty());
+    assert_eq!(peer.live_handles(), theirs);
+    let next = install(&mut host);
+    assert!(ours.iter().zip(&next).all(|(a, b)| a != b));
+    assert_eq!(host.live_handles(), next);
+    host.shutdown();
+    peer.shutdown();
 }
 
 #[test]

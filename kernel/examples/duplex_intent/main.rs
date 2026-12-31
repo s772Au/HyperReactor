@@ -18,7 +18,7 @@ use model::{LABELS, Network, Score};
 use serde_json::{Value, json};
 use std::{
     io::{self, Read},
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
         Arc,
         mpsc::{self, Receiver, SyncSender},
@@ -28,6 +28,7 @@ use std::{
 
 const START: u64 = 1_000_000;
 const AGE: u64 = 100_000;
+const MAX_EVAL_BYTES: u64 = 8 * 1024 * 1024;
 
 struct Request(ModelRequest, CancelToken, EventSink);
 struct Wire(SyncSender<Request>);
@@ -281,6 +282,85 @@ fn replay(
     result
 }
 
+/// Scores a `label<TAB>text` file with the loaded model and reports decision
+/// counts without running a Host. Only accepted predictions count as decisions;
+/// threshold defer and turns with no supported features are abstentions
+/// (`unsupported_turns` is their subset). The confusion matrix has true rows in
+/// `LABELS` order and prediction columns `stop, redirect, query, none, abstain`.
+/// `missed_stops` are true `stop` turns answered with another accepted label;
+/// `false_interruptions` are non-`stop` turns answered `stop`; `missed_redirects`
+/// and `wrong_redirects` are the two redirect error directions. This measures the
+/// supplied rows only, not accuracy on other data.
+fn evaluate(net: &Network, source: &str) -> Result<Value, &'static str> {
+    let mut confusion = [[0u32; 5]; 4];
+    let mut turns = 0u32;
+    let mut unsupported = 0u32;
+    for line in source.lines() {
+        if line.is_empty() {
+            return Err("empty evaluation row");
+        }
+        let (label, text) = line
+            .split_once('\t')
+            .ok_or("evaluation row needs label<TAB>text")?;
+        let true_label = LABELS
+            .iter()
+            .position(|candidate| *candidate == label)
+            .ok_or("unknown evaluation label")?;
+        let characters = text.chars().count();
+        if !(1..=128).contains(&characters)
+            || text.chars().any(|character| {
+                character.is_control() || ('\u{80}'..='\u{9f}').contains(&character)
+            })
+        {
+            return Err("evaluation text must be 1-128 control-free characters");
+        }
+        let prediction = match net.score(text) {
+            Some(score) if score.accepted => score.label,
+            Some(_) => 4,
+            None => {
+                unsupported += 1;
+                4
+            }
+        };
+        confusion[true_label][prediction] += 1;
+        turns += 1;
+    }
+    if turns == 0 {
+        return Err("evaluation needs at least one row");
+    }
+    let missed_stops = confusion[0][1..4].iter().sum::<u32>();
+    let false_interruptions = confusion[1..4].iter().map(|row| row[0]).sum::<u32>();
+    let missed_redirects = confusion[1][0] + confusion[1][2] + confusion[1][3];
+    let wrong_redirects = confusion[0][1] + confusion[2][1] + confusion[3][1];
+    let abstentions = confusion.iter().map(|row| row[4]).sum::<u32>();
+    let correct = (0..4).map(|label| confusion[label][label]).sum::<u32>();
+    Ok(json!({
+        "labels": LABELS,
+        "predictions": ["stop", "redirect", "query", "none", "abstain"],
+        "turns": turns,
+        "confusion": confusion,
+        "correct": correct,
+        "missed_stops": missed_stops,
+        "false_interruptions": false_interruptions,
+        "missed_redirects": missed_redirects,
+        "wrong_redirects": wrong_redirects,
+        "abstentions": abstentions,
+        "unsupported_turns": unsupported,
+    }))
+}
+
+fn read_eval(path: &Path) -> Result<String, &'static str> {
+    let file = std::fs::File::open(path).map_err(|_| "open evaluation file")?;
+    let mut bytes = Vec::new();
+    file.take(MAX_EVAL_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| "read evaluation file")?;
+    if bytes.len() as u64 > MAX_EVAL_BYTES {
+        return Err("evaluation file too large");
+    }
+    String::from_utf8(bytes).map_err(|_| "expected UTF-8 evaluation file")
+}
+
 fn input<const N: usize>(reader: impl Read) -> Result<[String; N], &'static str> {
     let mut bytes = Vec::new();
     // 128 Unicode scalar values and CRLF per line, plus one overflow byte.
@@ -314,17 +394,32 @@ fn input<const N: usize>(reader: impl Read) -> Result<[String; N], &'static str>
 }
 
 fn main() -> Result<(), &'static str> {
-    const USAGE: &str = "usage: duplex_intent [WEIGHTS] [--stdin | --revisions]";
+    const USAGE: &str = "usage: duplex_intent [WEIGHTS] [--stdin | --revisions]\n       duplex_intent WEIGHTS --evaluate FILE";
     let mut args = std::env::args_os().skip(1);
     let first = args.next();
     let (weights, mode) = match first {
-        Some(flag) if flag == "--revisions" || flag == "--stdin" => (None, Some(flag)),
+        Some(flag) if flag == "--revisions" || flag == "--stdin" || flag == "--evaluate" => {
+            (None, Some(flag))
+        }
         path => (path, args.next()),
+    };
+    let evaluate_path = match &mode {
+        Some(flag) if flag.to_str() == Some("--evaluate") => Some(args.next().ok_or(USAGE)?),
+        _ => None,
     };
     if args.next().is_some() {
         return Err(USAGE);
     }
-    let net = weights.map(PathBuf::from).map(|p| Network::load(&p)).transpose()?;
+    let net = weights
+        .map(PathBuf::from)
+        .map(|p| Network::load(&p))
+        .transpose()?;
+    if let Some(path) = evaluate_path {
+        let net = net.as_ref().ok_or("evaluation requires weights")?;
+        let source = read_eval(Path::new(&path))?;
+        println!("{}", evaluate(net, &source)?);
+        return Ok(());
+    }
     let [partial, message] = match mode {
         None => ["Stop".to_owned(), "Don't stop, keep explaining.".to_owned()],
         Some(m) if m == "--stdin" => {
@@ -493,6 +588,116 @@ fn the_same_partial_can_lead_to_opposite_final_meanings() {
         });
         assert_eq!(calls, 1);
     }
+}
+
+#[test]
+fn evaluation_counts_directions_and_abstentions_without_running_the_host() {
+    const WIDTH: usize = 16_384;
+    const HEADER: usize = 24;
+    let weights = |label: usize, threshold: f32| -> Network {
+        let n = (WIDTH + 1) * 4;
+        let mut bytes = b"HRTI0001".to_vec();
+        bytes.extend((WIDTH as u32).to_le_bytes());
+        bytes.extend(0u32.to_le_bytes());
+        bytes.extend(1f32.to_le_bytes());
+        bytes.extend(threshold.to_le_bytes());
+        bytes.resize(HEADER + 4 * n, 0);
+        let at = HEADER + 4 * (WIDTH * 4 + label);
+        bytes[at..at + 4].copy_from_slice(&20f32.to_le_bytes());
+        Network::parse(&bytes).expect("valid synthetic linear weights")
+    };
+
+    let query = weights(2, 0.5);
+    let report = evaluate(
+        &query,
+        "stop\tpause\nredirect\tswitch\nquery\twhat\nnone\tok\n",
+    )
+    .unwrap();
+    assert_eq!(report["turns"], json!(4));
+    assert_eq!(report["correct"], json!(1));
+    assert_eq!(report["missed_stops"], json!(1));
+    assert_eq!(report["missed_redirects"], json!(1));
+    assert_eq!(report["wrong_redirects"], json!(0));
+    assert_eq!(report["false_interruptions"], json!(0));
+    assert_eq!(report["abstentions"], json!(0));
+    assert_eq!(report["unsupported_turns"], json!(0));
+    assert_eq!(
+        report["confusion"],
+        json!([
+            [0, 0, 1, 0, 0],
+            [0, 0, 1, 0, 0],
+            [0, 0, 1, 0, 0],
+            [0, 0, 1, 0, 0]
+        ])
+    );
+
+    let stop = weights(0, 0.5);
+    let report = evaluate(&stop, "stop\tpause\nquery\tstop now\nnone\t…\n").unwrap();
+    assert_eq!(report["correct"], json!(1));
+    assert_eq!(report["false_interruptions"], json!(1));
+    assert_eq!(report["abstentions"], json!(1));
+    assert_eq!(report["unsupported_turns"], json!(1));
+    assert_eq!(
+        report["confusion"],
+        json!([
+            [1, 0, 0, 0, 0],
+            [0, 0, 0, 0, 0],
+            [1, 0, 0, 0, 0],
+            [0, 0, 0, 0, 1]
+        ])
+    );
+
+    let redirect = weights(1, 0.5);
+    let report = evaluate(&redirect, "query\texplain\nnone\tyes\n").unwrap();
+    assert_eq!(report["wrong_redirects"], json!(2));
+    assert_eq!(report["missed_stops"], json!(0));
+
+    let default_threshold = weights(0, 1.0);
+    let report = evaluate(&default_threshold, "stop\tpause\n").unwrap();
+    assert_eq!(report["correct"], json!(0));
+    assert_eq!(report["missed_stops"], json!(0));
+    assert_eq!(report["abstentions"], json!(1));
+}
+
+#[test]
+fn evaluation_rejects_malformed_rows_and_reads_bounded_files() {
+    let net = {
+        const WIDTH: usize = 16_384;
+        const HEADER: usize = 24;
+        let n = (WIDTH + 1) * 4;
+        let mut bytes = b"HRTI0001".to_vec();
+        bytes.extend((WIDTH as u32).to_le_bytes());
+        bytes.extend(0u32.to_le_bytes());
+        bytes.extend(1f32.to_le_bytes());
+        bytes.extend(1f32.to_le_bytes());
+        bytes.resize(HEADER + 4 * n, 0);
+        Network::parse(&bytes).unwrap()
+    };
+    for bad in [
+        "",
+        "stop\n",
+        "\tpause\n",
+        "stop\t\n",
+        "unknown\tpause\n",
+        "stop\tpause\textra\n",
+        "stop\tpause\rx\n",
+        "stop\tbad\u{0000}text\n",
+    ] {
+        assert!(evaluate(&net, bad).is_err(), "must reject {bad:?}");
+    }
+    let long = format!("query\t{}\n", "a".repeat(129));
+    assert!(evaluate(&net, &long).is_err());
+    let punctuation = evaluate(&net, "query\t?!\n").unwrap();
+    assert_eq!(punctuation["abstentions"], json!(1));
+    assert_eq!(punctuation["unsupported_turns"], json!(1));
+
+    let path =
+        std::env::temp_dir().join(format!("hr-duplex-intent-eval-{}.tsv", std::process::id()));
+    std::fs::write(&path, "stop\tpause\nquery\tstop now\n").unwrap();
+    let source = read_eval(&path).unwrap();
+    let _ = std::fs::remove_file(&path);
+    assert_eq!(source.lines().count(), 2);
+    assert!(read_eval(Path::new("missing-duplex-intent-eval.tsv")).is_err());
 }
 
 #[test]

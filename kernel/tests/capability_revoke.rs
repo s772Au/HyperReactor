@@ -9,9 +9,8 @@ use hyperreactor_kernel::{
         config::{BlockKind, BlockSpec, ExternalSpec, ProgramRef, SourceKind, TargetKind},
         perm::Verb,
     },
-    entries::{Access, Builtin, Entry},
+    entries::Builtin,
     harness::{Error, Harness, HarnessEvent},
-    programs,
     prompt::Offer,
     timing::Window,
     tools::Status,
@@ -23,6 +22,10 @@ use std::sync::Arc;
 #[path = "test_helpers/point.rs"]
 mod test_point;
 
+#[path = "test_helpers/program_fixtures.rs"]
+mod program_fixtures;
+
+use program_fixtures::install_program;
 use test_point::point;
 
 const CAPS: &[Verb] = &[
@@ -108,30 +111,6 @@ fn program_instance(channel: &str) -> TriggerConfig {
     });
     c
 }
-fn install_program(k: &mut Kernel, id: u64) {
-    assert!(k.install_program(
-        id,
-        programs::Limits {
-            concurrency: 4.try_into().unwrap(),
-            pending_per_trigger: 8.try_into().unwrap(),
-            default: programs::Policy::Ordered,
-            rights: Rights::ALL,
-        }
-    ));
-    assert!(
-        k.export(
-            id,
-            "predict",
-            Entry {
-                access: Access::Concurrent(2.try_into().unwrap()),
-                default: programs::Policy::Ordered,
-                rights: Rights::ALL,
-            },
-        )
-        .is_some()
-    );
-}
-
 /// Three contract model instances, one per Ring, and one program instance,
 /// each with every kernel bit and a prompt that offers a direct click.
 struct World {

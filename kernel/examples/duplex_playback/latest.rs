@@ -1,6 +1,6 @@
-//! Application-side backpressure for one short utterance on a dedicated
-//! channel. Admission is decided before firing. Deferred host events have
-//! no direct model-text receipt, so a busy sender only updates a local tail.
+//! Application-side backpressure for one short utterance. The Host targets
+//! one subscription even on a shared channel. A busy sender only updates a
+//! local tail, and a refused offer never becomes a deferred broadcast.
 use super::*;
 use hyperreactor_kernel::{Handle, contract::Status, host::ModelTextReceipt};
 use std::sync::mpsc::{self, Receiver, SyncSender};
@@ -111,19 +111,10 @@ impl Utterance {
                 return Err("future samples");
             }
             let block = audio.prepared_block(FEED, self.scene, self.start);
-            host.staged_for_mut(self.owner)
-                .ok_or("retired")?
-                .install(block);
-            let (fired, mut tickets) = host.deliver_with_model_text(
-                Event::ExternalChannel {
-                    channel: CHANNEL.into(),
-                },
-                now,
-            );
-            if fired != 1 || tickets.len() != 1 || tickets[0].source != self.owner {
-                return Err("missing direct receipt");
-            }
-            self.active = Some((prefix, tickets.pop().unwrap()));
+            let receipt = host
+                .try_deliver_prepared_model_text(self.owner, self.version, CHANNEL, block, now)
+                .ok_or("missing direct receipt")?;
+            self.active = Some((prefix, receipt));
         }
         Ok(ready)
     }
@@ -155,13 +146,17 @@ struct Rig {
 
 impl Rig {
     fn new() -> Self {
+        Self::with_config(HostConfig::default())
+    }
+
+    fn with_config(config: HostConfig) -> Self {
         let clock = Arc::new(ManualClock::new(1_000_000));
         let device = Arc::new(RecordingDevice::default());
         let (tx, wire) = mpsc::sync_channel(1);
         let mut deps = HostDeps::new(device.clone());
         deps.clock = clock.clone();
         deps.model = Some(Arc::new(Sink(Gate(tx))));
-        let mut host = Host::new(HostConfig::default(), deps);
+        let mut host = Host::new(config, deps);
         let until = Instant::now() + Duration::from_secs(5);
         while !host.scene().observed {
             host.step(clock.now());
@@ -297,6 +292,131 @@ pub(super) fn run() {
 #[test]
 fn final_outranks_even_a_partial_at_the_same_offset() {
     run();
+}
+
+#[test]
+fn a_shared_channel_does_not_fan_out_an_utterance() {
+    for channel in [CHANNEL, "*"] {
+        let mut r = Rig::new();
+        let mut other = trigger();
+        other.source.external.as_mut().unwrap().channel = channel.into();
+        let peer = r
+            .host
+            .register(
+                1,
+                Ring::Reactor,
+                Rights::FIRE | Rights::INFERENCE | Rights::COMMIT,
+                Arc::new(other),
+                r.clock.now(),
+            )
+            .unwrap();
+        let samples = probe::replay(true);
+        r.clock.advance(320_000);
+        r.turn.append(&samples, true).unwrap();
+        let outcome = r.poll();
+        assert_eq!(r.host.kernel().state(peer).unwrap().fires(), 0);
+        assert_eq!(outcome, Ok(None));
+        r.respond(&samples, Some("complete"));
+        assert_eq!(
+            r.poll(),
+            Ok(Some(Outcome::Answer(
+                Prefix {
+                    end: samples.len(),
+                    final_chunk: true,
+                },
+                "complete".into()
+            )))
+        );
+        assert_eq!(r.host.kernel().state(peer).unwrap().fires(), 0);
+        r.finish(1);
+    }
+}
+
+#[test]
+fn a_busy_offer_neither_replaces_the_feed_nor_leaves_a_retry() {
+    let mut r = Rig::new();
+    let samples = probe::replay(true);
+    let first = &samples[..1280];
+    r.clock.advance(80_000);
+    r.turn.append(first, false).unwrap();
+    assert_eq!(r.poll(), Ok(None));
+    let owner = r.turn.owner;
+    let staged = |samples| {
+        CapturedAudio::from_f32(RATE, 1, samples)
+            .unwrap()
+            .prepared_block(FEED, r.turn.scene, r.turn.start)
+    };
+    r.clock.advance(240_000);
+    assert!(
+        r.host
+            .try_deliver_prepared_model_text(
+                owner,
+                r.turn.version,
+                CHANNEL,
+                staged(&samples),
+                r.clock.now(),
+            )
+            .is_none()
+    );
+    assert!(!r.host.kernel().has_pending_event(owner));
+    assert_eq!(
+        r.host.staged_for_mut(owner).unwrap().get(FEED),
+        Some(&staged(first))
+    );
+    r.respond(first, Some("partial"));
+    r.host.step(r.clock.now());
+    assert_eq!(r.host.kernel().state(owner).unwrap().fires(), 1);
+    r.finish(1);
+}
+
+#[test]
+fn a_waiting_stop_preempts_the_direct_offer_before_staging() {
+    let mut cfg = HostConfig::default();
+    cfg.voice.enabled = true;
+    let mut r = Rig::with_config(cfg);
+    let owner = r.turn.owner;
+    r.clock.advance(320_000);
+    r.turn.append(&probe::replay(true), true).unwrap();
+    assert!(r.host.voice_control_handle().request_stop());
+    assert!(!r.host.is_estopped());
+    assert_eq!(r.poll(), Err("missing direct receipt"));
+    assert!(r.host.is_estopped());
+    assert_eq!(r.host.model_counters(), (0, 0));
+    assert!(
+        r.host
+            .staged_for_mut(owner)
+            .is_none_or(|inputs| inputs.get(FEED).is_none())
+    );
+    assert!(r.wire.try_recv().is_err());
+    r.host.shutdown();
+}
+
+#[test]
+fn a_stale_or_misdirected_offer_cannot_install_a_block() {
+    let mut r = Rig::new();
+    r.clock.advance(320_000);
+    let now = r.clock.now();
+    let owner = r.turn.owner;
+    let version = r.turn.version;
+    let scene = r.turn.scene;
+    let audio = CapturedAudio::from_f32(RATE, 1, &probe::replay(true)).unwrap();
+    for (expected, channel, generation, at) in [
+        (version + 1, CHANNEL, scene, r.turn.start),
+        (version, "not-subscribed", scene, r.turn.start),
+        (version, CHANNEL, scene + 1, r.turn.start),
+        (version, CHANNEL, scene, now + 1),
+    ] {
+        let block = audio.prepared_block(FEED, generation, at);
+        assert!(
+            r.host
+                .try_deliver_prepared_model_text(owner, expected, channel, block, now)
+                .is_none()
+        );
+        assert!(r.host.staged_for_mut(owner).unwrap().get(FEED).is_none());
+        assert!(!r.host.kernel().has_pending_event(owner));
+        assert_eq!(r.host.kernel().state(owner).unwrap().fires(), 0);
+    }
+    r.finish(0);
 }
 
 #[test]

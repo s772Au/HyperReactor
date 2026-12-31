@@ -1,0 +1,4 @@
+stop	none	Please stop talking.	Actually I changed my mind.	The next sentence is only a quote.	Keep going as before.
+query	redirect	How tall is the tower?	Forget that question.	I am quoting someone else's words now.	Explain this more slowly.
+none	query	继续讲下去。	不对，改成回答这个问题。	下面这句只是例子。	那条河有多长？
+redirect	stop	请你用更简单的话说。	算了，我改主意了。	下一句只是引述别人的原话。	现在就停下来。

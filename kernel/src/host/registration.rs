@@ -50,6 +50,28 @@ impl std::error::Error for GroupRegistrationError {
     }
 }
 
+/// Positions in the supplied handle slice, counted from zero.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GroupRetirementError {
+    Inactive { index: usize },
+    Duplicate { index: usize, earlier: usize },
+}
+
+impl fmt::Display for GroupRetirementError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Inactive { index } => {
+                write!(f, "group member {index} is not a live configured instance")
+            }
+            Self::Duplicate { index, earlier } => {
+                write!(f, "group member {index} repeats member {earlier}")
+            }
+        }
+    }
+}
+
+impl std::error::Error for GroupRetirementError {}
+
 /// A static install reports positions in the supplied slice, including the
 /// grant's position within its declaring plan.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -81,6 +103,43 @@ impl std::error::Error for StaticGroupError {
 }
 
 impl Host {
+    /// Retire an application-owned layer by its exact installation handles.
+    ///
+    /// Trusted host only. The caller chooses the members. A stale, foreign,
+    /// repeated or already terminal instance rejects the list before the first
+    /// change. An empty list succeeds. Paused instances are eligible.
+    ///
+    /// Revokes all rights in reverse slice order without a Host step between
+    /// members. Workers can observe cancellation individually. Continue stepping
+    /// the Host for normal drain, receipts and resource release. Success does not
+    /// guarantee that a slot is reusable yet.
+    pub fn retire_group(&mut self, handles: &[Handle]) -> Result<(), GroupRetirementError> {
+        let kernel = self.kernel();
+        let mut seen = HashMap::new();
+        for (index, &h) in handles.iter().enumerate() {
+            if kernel
+                .lookup(h)
+                .is_none_or(|slot| slot.config.is_none() || slot.terminal.is_some())
+                || !kernel.can_revoke(None, h, Rights::ALL, |_, _, _| true)
+            {
+                return Err(GroupRetirementError::Inactive { index });
+            }
+            if let Some(earlier) = seen.insert(h, index) {
+                return Err(GroupRetirementError::Duplicate { index, earlier });
+            }
+        }
+
+        // The checked generations occupy distinct slots. Retiring one cannot
+        // change another's generation or release its slot.
+        for &h in handles.iter().rev() {
+            let revoked = self
+                .kernel_mut()
+                .revoke(None, h, Rights::ALL, |_, _, _| true);
+            debug_assert!(revoked);
+        }
+        Ok(())
+    }
+
     /// Check that a shared group follows existing named subscribers and that
     /// overlapping plans run in slice order. Higher schedule priority comes
     /// first, then lower slot. A paused subscriber or an accepted edit that

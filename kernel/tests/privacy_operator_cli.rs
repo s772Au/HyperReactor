@@ -389,3 +389,216 @@ fn documented_cli_failures_are_typed_silent_and_leave_the_archive_unchanged() {
     );
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn privacy_cli_lowering_keeps_item_lower_bound_and_projection_refuses_protected_or_unpaired() {
+    let dir = unique("privacy-lowering-refusals");
+    let path = dir.join("archive.sqlite");
+    let path_text = path.to_string_lossy().into_owned();
+    let canary = "SECRET-LOWERING-CANARY-5512";
+    let marker = "MARKER-LOWERING-CANARY-7719";
+    let (mixed, sensitive_system, broken_pair) = {
+        let mut db = Archive::open(&path).unwrap();
+        let host = Principal::host();
+        let mixed = db.save(&mixed_point("PUBLIC-LOWERING", canary)).unwrap();
+        db.grant(&host, "low", Verb::Read, Scope::Node, mixed, None)
+            .unwrap();
+        let system = db
+            .save(&point(vec![
+                json!({"role": "system", "content": "SYSTEM-PROTECTED-CANARY"}),
+                json!({"role": "user", "content": canary}),
+            ]))
+            .unwrap();
+        let pair = db
+            .save(&point(vec![
+                json!({"type": "function_call", "call_id": "one", "name": "demo"}),
+                json!({"type": "function_call_output", "call_id": "one", "output": "OUTPUT-CANARY-8834"}),
+            ]))
+            .unwrap();
+        (mixed, system, pair)
+    };
+    let mixed_text = mixed.to_string();
+    let system_text = sensitive_system.to_string();
+    let pair_text = broken_pair.to_string();
+
+    // 1. --add and --remove naming the same category: remove wins and the durable audit records both masks.
+    let out = run(&args(&[
+        "label-node",
+        &path_text,
+        &mixed_text,
+        "--add",
+        "security",
+        "--remove",
+        "security",
+    ]));
+    let body = success(&out, "label-node");
+    assert_eq!(body["before"], json!([]));
+    assert_eq!(body["added"], json!(["security"]));
+    assert_eq!(body["removed"], json!(["security"]));
+    assert_eq!(body["after"], json!([]));
+    {
+        let db = Archive::open(&path).unwrap();
+        let audits = db.content_label_audit().unwrap();
+        let last = audits
+            .iter()
+            .rev()
+            .find(|a| a.node == mixed && a.kind == "label")
+            .expect("label-node wrote a durable audit row");
+        assert_eq!(last.after, ContentClass::NONE);
+        assert_eq!(last.actor, "host");
+    }
+
+    // 2. An explicit item label raises the node union; node removal cannot lower below it.
+    let out = run(&args(&[
+        "label-item",
+        &path_text,
+        &mixed_text,
+        "2",
+        "--add",
+        "privacy",
+    ]));
+    let body = success(&out, "label-item");
+    assert_eq!(body["before"], json!([]));
+    assert_eq!(body["after"], json!(["privacy"]));
+    let out = run(&args(&[
+        "label-node",
+        &path_text,
+        &mixed_text,
+        "--remove",
+        "privacy",
+    ]));
+    let body = success(&out, "label-node");
+    assert_eq!(body["before"], json!(["privacy"]));
+    assert_eq!(body["removed"], json!(["privacy"]));
+    assert_eq!(body["after"], json!(["privacy"]));
+    {
+        let db = Archive::open(&path).unwrap();
+        assert_eq!(
+            db.item_content_labels(mixed).unwrap()[2],
+            (2, ContentClass::PRIVACY)
+        );
+        let audits = db.content_label_audit().unwrap();
+        let last = audits
+            .iter()
+            .rev()
+            .find(|a| a.node == mixed && a.kind == "label")
+            .unwrap();
+        assert_eq!(last.after, ContentClass::PRIVACY);
+    }
+    // Clearing the item label does not lower the node either; the next explicit node removal does.
+    let out = run(&args(&[
+        "label-item",
+        &path_text,
+        &mixed_text,
+        "2",
+        "--remove",
+        "privacy",
+    ]));
+    let body = success(&out, "label-item");
+    assert_eq!(body["before"], json!(["privacy"]));
+    assert_eq!(body["removed"], json!(["privacy"]));
+    assert_eq!(body["after"], json!([]));
+    {
+        let db = Archive::open(&path).unwrap();
+        assert_eq!(
+            db.node(mixed).unwrap().unwrap().content_classes,
+            ContentClass::PRIVACY
+        );
+    }
+    let out = run(&args(&[
+        "label-node",
+        &path_text,
+        &mixed_text,
+        "--remove",
+        "privacy",
+    ]));
+    let body = success(&out, "label-node");
+    assert_eq!(body["after"], json!([]));
+
+    // 3. A sensitive system item is Protected when --allowed does not cover its label.
+    let out = run(&args(&[
+        "label-item",
+        &path_text,
+        &system_text,
+        "0",
+        "--add",
+        "security",
+    ]));
+    let body = success(&out, "label-item");
+    assert_eq!(body["after"], json!(["security"]));
+    let digest_before = Archive::open(&path).unwrap().digest().unwrap();
+    let out = run(&args(&[
+        "project-visible",
+        &path_text,
+        &system_text,
+        "--allowed",
+        "none",
+        "--marker",
+        marker,
+    ]));
+    let err = fail(&out, "protected");
+    assert_eq!(err["operation"], json!("project-visible"));
+    let visible = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    for forbidden in [
+        canary,
+        "SYSTEM-PROTECTED-CANARY",
+        marker,
+        path_text.as_str(),
+    ] {
+        assert!(
+            !visible.contains(forbidden),
+            "protected refusal must not echo content, marker or path: {visible}"
+        );
+    }
+
+    assert_eq!(
+        Archive::open(&path).unwrap().digest().unwrap(),
+        digest_before,
+        "protected refusal leaves no projection node or audit behind"
+    );
+
+    // 4. A labeled tool pair whose output is redacted while its call is kept fails closed as Unpaired.
+    let out = run(&args(&[
+        "label-item",
+        &path_text,
+        &pair_text,
+        "1",
+        "--add",
+        "security",
+    ]));
+    let body = success(&out, "label-item");
+    assert_eq!(body["after"], json!(["security"]));
+    let digest_before_unpaired = Archive::open(&path).unwrap().digest().unwrap();
+    let out = run(&args(&[
+        "project-visible",
+        &path_text,
+        &pair_text,
+        "--allowed",
+        "none",
+        "--marker",
+        marker,
+    ]));
+    let err = fail(&out, "unpaired");
+    assert_eq!(err["operation"], json!("project-visible"));
+    let visible = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    for forbidden in [canary, "OUTPUT-CANARY-8834", marker, path_text.as_str()] {
+        assert!(
+            !visible.contains(forbidden),
+            "unpaired refusal must not echo content, marker or path: {visible}"
+        );
+    }
+    assert_eq!(
+        Archive::open(&path).unwrap().digest().unwrap(),
+        digest_before_unpaired,
+        "unpaired refusal leaves no projection node or audit behind"
+    );
+    let _ = fs::remove_dir_all(&dir);
+}

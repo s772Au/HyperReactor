@@ -153,7 +153,7 @@ Preparing → Executing → Draining → Committing → Finished
 
 **不在适配器协议里的效果。** `speak`、`display`、`announce` 走宿主的 `OutputSink`；`capture` 变成一次 `capture` 请求；`button_up` 变成一次 `release` 请求。三者都在提交点做同样的安全评估。
 
-**缺目标的请求不发。** 协议要求 `fill` 与 `hover` 指明对象、`scroll` 指明点或对象。内核的坐标形式（`Type`、`Hover{x,y}`、`Scroll{dx,dy}`）没有这些目标，桥**拒绝**并给出明确原因（`effect.rejected` 的 `reason`），作业按失败收尾，不发半截请求。`FillObject` / `ScrollObject` / `HoverObject` 是精确形式；坐标 `Drag` 自 T-DRAG 起带 `from` + `at`，`FillAt` / `ScrollAt`（T03c）带坐标目标，三者都完整发出。
+**缺目标的请求不发。** 协议要求 `fill` 指明对象或坐标，`hover` 指明对象，`scroll` 指明点或对象。内核的坐标形式（`Type`、`Hover{x,y}`、`Scroll{dx,dy}`）没有这些目标，桥**拒绝**并给出明确原因（`effect.rejected` 的 `reason`），作业按失败收尾，不发半截请求。`FillObject` / `ScrollObject` / `HoverObject` 是精确形式；坐标 `Drag` 自 T-DRAG 起带 `from` + `at`，`FillAt` / `ScrollAt`（T03c）带坐标目标，三者都完整发出。`FillAt{x,y,text}` 译成 `act fill` 的 `at`（不带 `object_id`）；适配器在该点取最上层命中的真实 DOM 元素，按对象目标同一套可见/阻挡/可填写/命中检查校验后再填入，拒绝码见 `docs/ADAPTER-PROTOCOL.md`。`fill` 预检还拒绝原生只读（`readOnly === true`，不含 `aria-readonly`/`contenteditable`）的可填文本控件，以及按 Chrome 的 `aria-disabled` 生效规则禁用的文本控件（从自身到祖先第一个非空声明只转小写、不裁剪空白，仅精确 `false` 启用并可覆盖更高的 `true`，其它值禁用；空串/裸属性视为未声明，继续继承）。两类都是 `blocked_target`，不等待 Playwright 超时。该限制只属于 `fill`，`click` 等其它动作对这类控件仍按原规则可操作。
 
 **安全审批的覆盖范围。** `security::EffectRequest::digest()` 覆盖 `op`、`at`、`from`、`object_id`、`button`、`hold_ms`、`count`、`text`、`destination`、`target`、`drop_target`。坐标拖动把起点放进 `from`、终点放进 `at`，所以只改终点也会改变批准所绑定的摘要（`a_drag_approval_binds_to_the_whole_action`）。对象拖动没有起点坐标，只有 `object_id` + 终点 `at`。
 

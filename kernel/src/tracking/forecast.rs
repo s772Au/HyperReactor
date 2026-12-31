@@ -2,7 +2,7 @@
 //! The sensor can only read the current binding. It cannot confirm a detection,
 //! extend an evidence deadline or supply a device target.
 
-use super::{Snapshot, TrackRef};
+use super::{Detection, Snapshot, TrackRef, Tracker};
 use crate::roi::Roi;
 
 /// An advisory projection from one confirmed observation. All positions are
@@ -26,6 +26,25 @@ struct Estimate {
     y: Axis,
     residual: Option<(i64, i64)>,
     interval_us: u64,
+}
+
+impl Tracker {
+    /// Project from the last two confirmed captures of this tracker, even if
+    /// the caller did not poll at capture time. Both fixes must still be fresh.
+    /// This one-shot estimate has no filter history or prior residual.
+    pub fn forecast_latest_pair(&self, now_us: u64, target_us: u64) -> Option<Forecast> {
+        let old = self.previous?;
+        if target_us <= now_us || now_us.checked_sub(old.captured_us)? > self.reference.age {
+            return None;
+        }
+        let current = self.reference.visible(now_us)?;
+        // observe saves the preceding confirmed detection on association.
+        // After occlusion or a skipped capture it cannot pass update's
+        // consecutive-frame check until two new fixes have been confirmed.
+        let pair = self.motion_sensor();
+        let estimate = pair.update(old, current.last)?;
+        pair.project(current, target_us, estimate)
+    }
 }
 
 /// Sample after each confirmed frame. All filter state belongs to this reader.
@@ -110,10 +129,46 @@ impl MotionSensor {
             .last
             .is_none_or(|old| old.last.frame != current.last.frame || old.epoch != current.epoch)
         {
-            self.estimate = self.last.and_then(|old| self.update(old, current));
+            self.estimate = self
+                .last
+                .filter(|old| old.epoch == current.epoch)
+                .and_then(|old| self.update(old.last, current.last));
             self.last = Some(current);
         }
-        let estimate = self.estimate?;
+        self.project(current, target_us, self.estimate?)
+    }
+
+    /// Resolve a previously sampled estimate for the very next capture.
+    ///
+    /// Call [`Self::forecast`] on each confirmed fix. Before feeding the next
+    /// frame to the tracker, pass only its sequence and capture timestamp.
+    /// The capture must follow that poll, and the same fix must still be
+    /// visible at processing time. Gaps above a continuous track's skip
+    /// threshold are rejected. A delayed poll never extends the horizon.
+    /// The caller checks that the frame belongs to the same stream and
+    /// scene. This reads no pixels, advances no filter and grants no access.
+    pub fn forecast_for_capture(
+        &self,
+        now_us: u64,
+        sequence: u64,
+        captured_us: u64,
+    ) -> Option<Forecast> {
+        let prior = self.last?;
+        if captured_us <= self.last_read_us
+            || captured_us > now_us
+            || sequence != prior.last.frame.checked_add(1)?
+            || captured_us.checked_sub(prior.last.captured_us)? > self.max_interval_us
+        {
+            return None;
+        }
+        let visible = self.source.visible(now_us)?;
+        if visible.epoch != prior.epoch || visible.last != prior.last {
+            return None;
+        }
+        self.project(prior, captured_us, self.estimate?)
+    }
+
+    fn project(&self, current: Snapshot, target_us: u64, estimate: Estimate) -> Option<Forecast> {
         let dt = target_us.checked_sub(current.last.captured_us)?;
         if dt > self.max_horizon_us || dt > estimate.interval_us.saturating_mul(3) {
             return None;
@@ -135,18 +190,17 @@ impl MotionSensor {
         })
     }
 
-    fn update(&self, old: Snapshot, new: Snapshot) -> Option<Estimate> {
-        let dt = new.last.captured_us.checked_sub(old.last.captured_us)?;
-        if old.epoch != new.epoch
-            || old.last.pool_id != new.last.pool_id
-            || old.last.frame.checked_add(1) != Some(new.last.frame)
+    fn update(&self, old: Detection, new: Detection) -> Option<Estimate> {
+        let dt = new.captured_us.checked_sub(old.captured_us)?;
+        if old.pool_id != new.pool_id
+            || old.frame.checked_add(1) != Some(new.frame)
             || dt == 0
             || dt > self.max_interval_us
         {
             return None;
         }
-        let (x0, y0) = old.last.center();
-        let (x, y) = new.last.center();
+        let (x0, y0) = old.center();
+        let (x, y) = new.center();
         let residual = if let Some(prior) = self.estimate {
             Some((
                 i64::try_from(i128::from(x) - prior.x.project(x0, dt, self.speed_px_s)).ok()?,

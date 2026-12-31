@@ -56,7 +56,31 @@ Choose one policy and one stage after `--input`. The policy is `append` for appe
 | `before` | Third | The original plan before the first correction arrives |
 | `after` | Fourth | The change made during the previous response |
 | `repeat` | Fifth | The replacement schedule following a second change |
+| `receipts` (selective only) | Fifth | The same change with both edit calls and their results preserved |
+
+Compare `--input selective repeat` with `--input selective receipts`. The first four requests match. In the fourth request the previous edit call and its result surround an assistant message with the superseded pickup location. The `receipts` variant keeps the first six history items, deletes that one message and retains the suffix. The next input should contain two complete call and result pairs, the handling instructions and only the final pickup location. Keeping the earlier receipt costs additional input bytes. The item counts apply to this fixture.
 
 For an independent comparison, give a reader only one array at a time. Ask for the most recent pickup location, the order identifier, the required handling and the entrance. Allow a missing answer. Check the facts in user and assistant messages separately from the pairing of the edit call and its result. In particular, an argument mentioning a fact cannot establish that the edited history preserved it.
 
 The no-argument and `--repeat` reports still compare all three policies for short and long histories. They print aggregate measurements. Unknown or combined options return a usage error before starting a run.
+
+# Inspect a queued question while a draft streams
+
+The [composition example](../../kernel/examples/composable_harness.rs) accepts a second, final question while the inbox is still answering the first one. The Host queues it and starts the next round automatically. The example keeps that request open while the application routes the first reply. A separate draft continues streaming throughout.
+
+From the repository root, run the following command to print the input array that reached the second inbox round.
+
+```sh
+cargo run --quiet --offline --locked --no-default-features --manifest-path kernel/Cargo.toml --example composable_harness -- --queued-input listener edit
+```
+
+Change one argument at a time to compare the four combinations.
+
+| Argument | Choices | What to check |
+| --- | --- | --- |
+| Reaction | `plain` or `listener` | The listener uses a local program and a model to indicate the first reply, then unloads. Both modes deliver the same question and history. Each run has its own voice timestamp and Host clock. |
+| History | `follow` or `edit` | Item 2 contains the first answer “Still drafting.” under `follow`. With `edit` it contains the replacement “The draft is in progress.” |
+
+Count items from 1. In all four runs, items 1 and 3 carry the fixed input. Item 4 includes “Can I send another note?” in the voice event. The example checks that the queued round starts and commits once, then prints its captured input after the draft commits. The timestamps stay in the output.
+
+The model responses are scripted. A recording device receives the simulated Shift key event. The example makes no provider calls and sends no input to a real device. With no arguments it still prints the two original summaries.

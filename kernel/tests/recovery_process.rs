@@ -133,6 +133,7 @@ fn llm_flow_trigger(tools_tail: &[&str], text: &str) -> TriggerConfig {
     let mut c=TriggerConfig::default(); c.source.kind=SourceKind::External; c.source.external=Some(ExternalSpec{channel:"flow".into()}); c.target.kind=TargetKind::Llm; c.inference.protocol=Protocol::Functions; c.input.blocks=vec![BlockSpec{kind:BlockKind::Text,text:text.into(),..Default::default()}]; c.input.tools.tail=tools_tail.iter().map(|s| s.to_string()).collect(); c.limits.max_fires=Some(8); c.limits.expires_at_us=Some(NOW+500_000_000); c.lifecycle.renew_mode=RenewMode::Auto; c
 }
 fn open_point(dir: &Path, point: &str, programs: ProgramRegistry, model: Option<Arc<dyn ModelTransport + Send + Sync>>, device: Arc<dyn hyperreactor_kernel::adapter::Device>) -> Host {
+    let _ = point;
     let mut deps=HostDeps::new(device); deps.output=Arc::new(RecordingOutput::new()); deps.programs=programs; deps.clock=Arc::new(ManualClock::new(NOW)); deps.model=model; Host::try_new(config(dir),deps).expect("open point Host")
 }
 
