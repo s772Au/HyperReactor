@@ -1,15 +1,21 @@
 # 可认领任务
 
+更新时间：2026-12-31 20:42 UTC
 状态值使用 `available`、`claimed`、`blocked`、`review`、`done`。认领前必须先更新 `CLAIMS.md`。
 
 | ID | 优先级 | 目标 | 独占文件或目录 | 验收 | 状态 |
 |---|---|---|---|---|---|
-| infra-cache-bounds | P1 | 为 AssemblyCache 增加条目数、字节数和 LRU 上限 | `kernel/src/request_cache.rs`, `kernel/tests/request_cache.rs`, `docs/REQUEST-ASSEMBLY.md` | `cargo test --offline --locked --manifest-path kernel/Cargo.toml --all-features --test request_cache`，检查驻留字节不超过上限 | review |
+| infra-cache-bounds | P1 | 为 AssemblyCache 增加条目数、字节数和 LRU 上限 | `kernel/src/request_cache.rs`, `kernel/tests/request_cache.rs`, `docs/REQUEST-ASSEMBLY.md` | `cargo test --offline --locked --manifest-path kernel/Cargo.toml --all-features --test request_cache` | done（#786） |
 | firefox-host-job | P1 | 修复或明确拒绝 Firefox 在 Windows Job 中的正式 Host 路径 | `browser/firefox-adapter.mjs`, Host 启动相关文件 | Issue #717 的 hello 到 bye、进程清理、Chromium 回归 | blocked |
-| appcontainer-acl-contract | P1 | 为 ACL grant/drop 选择可证明的生命周期契约 | `kernel/src/isolation.rs`, Windows 集成测试和安全文档 | Issue #738 选定契约后做正向和失败清理回归 | blocked |
-| recovery-attribution | P1 | 补 round、effect、receipt 的审计关联和组合恢复场景 | `kernel/src/checkpoint.rs`, recovery tests/docs | Issue #10 的合并冲突、迟到 abort、reload、无重放证据 | available |
+| appcontainer-acl-contract | P1 | 为 ACL grant/drop 选择可证明的生命周期契约 | `kernel/src/isolation.rs`, Windows 集成测试和安全文档 | Issue #738 先完成契约选择，再做正向和失败清理回归 | blocked |
+| recovery-attribution | P1 | 补 round、effect、receipt 的审计关联和组合恢复场景 | `kernel/src/checkpoint.rs`, recovery tests/docs | Issue #10 的迟到 abort、reload、无重放证据场景 | available |
 | debian-baseline | P2 | 记录当前 main 的 Debian x86-64 构建和测试基线 | Issue #481、公开证据文件 | 环境、SHA、命令、时间、失败原因齐全 | blocked |
-| gpu-fastpath-baseline | P2 | 维护文字/音频规则 fast path 的公开基线和停止条件 | Issue #727、PR #748/#755、公开实验产物 | 提交、版本、种子、夹具、指标、停止条件和恢复命令齐全 | done |
-| public-coordination-refresh | P2 | 合并后刷新主线、任务和 PR 基线 | `docs/coordination/` | 每次合并后更新时间、SHA、状态和释放认领 | review |
+| gpu-fastpath-baseline | P2 | 维护文字/音频规则 fast path 的公开基线和停止条件 | Issue #727、公开实验产物 | 提交、版本、种子、夹具、指标、停止条件齐全 | done（规则基线） |
+| public-coordination-refresh | P2 | 合并后刷新主线、任务和 PR 基线 | `docs/coordination/` | 同一变更同步 CURRENT、TASKS、CLAIMS、MERGE_QUEUE | review |
 
-Firefox、AppContainer、真实供应商和真实 ASR 需要特定环境或决策时，任务保持 `blocked`，不要用合成结果替代证据。
+历史性能 PR 已合入的行为不要重复认领。Firefox、AppContainer、真实供应商和真实 ASR 需要特定环境或产品决策时保持 `blocked`，不要用合成结果替代证据。
+
+
+| governance-legacy-cleanup | P2 | 隔离旧 TypeScript 原型并收窄默认入口 | G 工作组未提交工作树 | 独立分支、迁移回归、默认/legacy 测试和审计均通过 | claimed |
+| model-specialists-local-wave | P2 | 记录模型训练结果与晋级边界 | 本地接续目录，不写入公共仓库权重 | 公开结果摘要、数据许可、失败对照和无副作用契约齐全 | review |
+| harness-a1-promotion | P1 | 让 Harness 的模型提案可被独立验收 | H 工作组未提交工作树、`docs/tasks/`、`tools/` | A1 提案带基线哈希、限定路径、动作上限，独立回放通过后才可升级 | review |
