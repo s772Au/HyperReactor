@@ -321,8 +321,22 @@ fn array(m: &Map<String, Value>, key: &str) -> Result<Vec<Value>, ParseError> {
     }
 }
 
+struct CountingWriter(usize);
+
+impl std::io::Write for CountingWriter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0 = self.0.saturating_add(buf.len());
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
 fn encoded_len(v: &Value) -> usize {
-    serde_json::to_vec(v).map_or(usize::MAX, |b| b.len())
+    let mut counter = CountingWriter(0);
+    serde_json::to_writer(&mut counter, v).map_or(usize::MAX, |()| counter.0)
 }
 
 fn object_id(v: &Value) -> Result<u64, ParseError> {
@@ -376,8 +390,8 @@ fn native_action(raw: &Value) -> Result<(&'static str, Value), ParseError> {
             _ => return Err(ParseError::Malformed),
         },
         Value::Object(m) => {
-            let entries = m.iter().collect::<Vec<_>>();
-            let [(name, params)] = entries.as_slice() else {
+            let mut entries = m.iter();
+            let (Some((name, params)), None) = (entries.next(), entries.next()) else {
                 return Err(ParseError::Malformed);
             };
             let canonical = match name.as_str() {
@@ -461,7 +475,7 @@ fn scalar_alias(op: &str, raw: &Value) -> Result<Value, ParseError> {
 
 /// Turn the operation value and any flat sibling parameters into the
 /// canonical parameter object of `op`.
-fn normalize(op: &str, raw: Value, flat: &Map<String, Value>) -> Result<Value, ParseError> {
+fn normalize(op: &str, raw: Value, flat: &[(&str, &Value)]) -> Result<Value, ParseError> {
     if flat.is_empty() {
         return match raw {
             Value::Object(_) => Ok(raw),
@@ -481,7 +495,7 @@ fn normalize(op: &str, raw: Value, flat: &Map<String, Value>) -> Result<Value, P
         "signal" => &["message"],
         _ => return Err(ParseError::Malformed),
     };
-    if flat.keys().any(|k| !allowed.contains(&k.as_str())) {
+    if flat.iter().any(|(k, _)| !allowed.contains(k)) {
         return Err(ParseError::Malformed);
     }
     let mut params = Map::new();
@@ -501,11 +515,11 @@ fn normalize(op: &str, raw: Value, flat: &Map<String, Value>) -> Result<Value, P
     if let Some(key) = primary {
         params.insert(key.into(), raw);
     }
-    for (k, v) in flat {
+    for &(k, v) in flat {
         let key = if op == "signal" && k == "message" {
             "payload"
         } else {
-            k.as_str()
+            k
         };
         params.insert(key.into(), v.clone());
     }
@@ -1108,8 +1122,8 @@ fn parse_canonical(
             let mut out = Vec::with_capacity(ops.len());
             for item in ops {
                 let m = object(item)?;
-                let entries = m.iter().collect::<Vec<_>>();
-                let [(key, value)] = entries.as_slice() else {
+                let mut entries = m.iter();
+                let (Some((key, value)), None) = (entries.next(), entries.next()) else {
                     return Err(ParseError::Malformed);
                 };
                 out.push(match key.as_str() {
@@ -1216,36 +1230,49 @@ fn parse_command(value: &Value, mode: Mode) -> Result<Command, ParseError> {
             "after and resources are not valid in a macro step",
         ));
     }
-    let mut ops: Vec<(&str, &Value)> = Vec::new();
-    let mut flat = Map::new();
+    let mut first_op: Option<(&str, &Value)> = None;
+    let mut second_op: Option<(&str, &Value)> = None;
+    let mut text_value: Option<&Value> = None;
+    let mut too_many_ops = false;
+    let mut flat: Vec<(&str, &Value)> = Vec::new();
     for (key, value) in obj {
-        match key.as_str() {
-            "after" | "resources" => {}
-            "action" => ops.push(("action", value)),
+        let op_key = match key.as_str() {
+            "after" | "resources" => continue,
+            "action" => "action",
             // Both an operation of its own and the flat parameter of `fill`.
             "text" => {
-                ops.push(("text", value));
-                flat.insert("text".to_owned(), value.clone());
+                text_value = Some(value);
+                "text"
             }
-            other if canonical_op(other).is_some() => ops.push((other, value)),
-            _ => {
-                flat.insert(key.clone(), value.clone());
+            other if canonical_op(other).is_some() => other,
+            other => {
+                flat.push((other, value));
+                continue;
             }
+        };
+        if first_op.is_none() {
+            first_op = Some((op_key, value));
+        } else if second_op.is_none() {
+            second_op = Some((op_key, value));
+        } else {
+            too_many_ops = true;
         }
     }
-    let found: Option<(&str, &Value)> = if let [(key, raw)] = ops.as_slice() {
-        flat.remove("text");
-        Some((*key, *raw))
-    } else if ops.len() == 2
-        && ops.iter().any(|(k, _)| *k == "fill")
-        && ops.iter().any(|(k, _)| *k == "text")
-    {
-        // The browser's flat fill, whatever order the keys arrive in.
-        ops.iter()
-            .find(|(k, _)| *k == "fill")
-            .map(|(_, raw)| ("fill", *raw))
-    } else {
+    let found: Option<(&str, &Value)> = if too_many_ops {
         None
+    } else {
+        match (first_op, second_op) {
+            (Some((key, raw)), None) => Some((key, raw)),
+            (Some(("fill", raw)), Some(("text", _)))
+            | (Some(("text", _)), Some(("fill", raw))) => {
+                // The browser's flat fill, whatever order the keys arrive in.
+                if let Some(tv) = text_value {
+                    flat.push(("text", tv));
+                }
+                Some(("fill", raw))
+            }
+            _ => None,
+        }
     };
     let Some((key, raw)) = found else {
         return Err(ParseError::Malformed);
@@ -1313,16 +1340,17 @@ pub(super) fn command_for_tool(name: &str, value: Value) -> Result<Command, Pars
     // run the same canonical validation. The legacy raw-array function
     // arguments and the explicit `{"edit":[...]}` command wrapper remain
     // unchanged; extra keys and malformed `ops` are not normalized here.
+    let mut value = value;
     if name == "edit" {
         if value.is_array() {
             return parse_canonical("edit", value, None, None);
         }
-        if let Some(ops) = value
-            .as_object()
-            .filter(|object| object.len() == 1)
-            .and_then(|object| object.get("ops"))
+        if let Value::Object(ref mut map) = value
+            && map.len() == 1
+            && map.contains_key("ops")
+            && let Some(ops) = map.remove("ops")
         {
-            return parse_canonical("edit", ops.clone(), None, None);
+            return parse_canonical("edit", ops, None, None);
         }
     }
     let obj = object(&value)?;
@@ -1335,20 +1363,29 @@ pub(super) fn command_for_tool(name: &str, value: Value) -> Result<Command, Pars
         return Ok(command);
     }
     let named = canonical_op(name);
-    let has_action = obj.contains_key("action");
-    let op_keys: Vec<&str> = obj
-        .keys()
-        .map(String::as_str)
-        .filter(|k| canonical_op(k).is_some())
-        .collect();
+    let mut has_action = false;
+    let mut has_any_op = false;
+    let mut has_explicit_op = false;
+    let mut only_text_op = true;
+    for key in obj.keys().map(String::as_str) {
+        if key == "action" {
+            has_action = true;
+        } else if canonical_op(key).is_some() {
+            has_any_op = true;
+            if key != "text" {
+                only_text_op = false;
+                if !(name == "program" && key == "program") {
+                    has_explicit_op = true;
+                }
+            }
+        }
+    }
     // The `program` tool's own schema has a parameter named like the operation
     // (`{"program":"17"}`). That key is the parameter, not an explicit
     // command wrapper.
     let explicit = has_action
-        || op_keys
-            .iter()
-            .any(|k| *k != "text" && !(name == "program" && *k == "program"))
-        || (named.is_none() && op_keys == ["text"]);
+        || has_explicit_op
+        || (named.is_none() && has_any_op && only_text_op);
     if explicit {
         let command = parse_command(&value, Mode::Command)?;
         if let Some(named) = named
@@ -1359,7 +1396,7 @@ pub(super) fn command_for_tool(name: &str, value: Value) -> Result<Command, Pars
         return Ok(command);
     }
     // Ring 2 selector rounds expose one tool, `run`, whose only parameter is `op`.
-    if name == "run" && !has_action && op_keys.is_empty() {
+    if name == "run" && !has_action && !has_any_op {
         let id = match obj.len() {
             1 => obj
                 .get("op")
@@ -1386,25 +1423,23 @@ pub(super) fn command_for_tool(name: &str, value: Value) -> Result<Command, Pars
             .map(|text| Command::Text(text.to_owned()))
             .ok_or(ParseError::Malformed);
     }
-    if named.is_none() {
+    let Some(canon) = named else {
         return Err(if name.is_empty() {
             ParseError::Malformed
         } else {
             ParseError::Unsupported("unknown tool name")
         });
-    }
-    let mut params = obj.clone();
-    let after = params.remove("after");
-    let resources = params.remove("resources");
-    let mut command = Map::new();
-    command.insert(name.to_owned(), Value::Object(params));
-    if let Some(a) = after {
-        command.insert("after".into(), a);
-    }
-    if let Some(r) = resources {
-        command.insert("resources".into(), r);
-    }
-    parse_command(&Value::Object(command), Mode::Command)
+    };
+    let Value::Object(mut params) = value else {
+        return Err(ParseError::Malformed);
+    };
+    let after = params.remove("after").as_ref().map(parse_after).transpose()?;
+    let resources = params
+        .remove("resources")
+        .as_ref()
+        .map(parse_resources)
+        .transpose()?;
+    parse_canonical(canon, Value::Object(params), after, resources)
 }
 
 #[cfg(test)]

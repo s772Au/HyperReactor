@@ -627,6 +627,10 @@ impl CommitSuffix {
             }
             return Some(value);
         }
+        if let Some(hit) = cache.entries.iter().find(|entry| entry.matches_entries(&self.entries)) {
+            return Some(Arc::clone(&hit.value));
+        }
+        let value = Arc::new(self.materialize()?);
         let key: Vec<MatchedEntry> = self
             .entries
             .iter()
@@ -642,10 +646,6 @@ impl CommitSuffix {
                 _ => None,
             })
             .collect();
-        if let Some(hit) = cache.entries.iter().find(|entry| entry.key_matches(&key)) {
-            return Some(Arc::clone(&hit.value));
-        }
-        let value = Arc::new(self.materialize()?);
         if cache.entries.len() >= CommitSuffixCache::MAX_ENTRIES {
             cache.entries.remove(0);
         }
@@ -845,30 +845,27 @@ enum MatchedEntry {
     },
 }
 impl MatchedEntry {
-    fn same(&self, other: &Self) -> bool {
-        match (self, other) {
-            (Self::Text { text: a }, Self::Text { text: b }) => a == b,
+    fn matches_entry(&self, entry: &CommitEntry) -> bool {
+        match (self, entry) {
+            (Self::Text { text: a }, CommitEntry::Text { text: b }) => a == b,
             (
                 Self::Image { source: a, image_index: ai, detail: ad, note: an, pinned: ap },
-                Self::Image { source: b, image_index: bi, detail: bd, note: bn, pinned: bp },
+                CommitEntry::PreparedImage { source: b, image_index: bi, detail: bd, note: bn, pinned: bp },
             ) => {
                 ai == bi
                     && ad == bd
                     && an == bn
                     && ap == bp
-                    && match (a.upgrade(), b.upgrade()) {
-                        (Some(x), Some(y)) => Arc::ptr_eq(&x, &y),
-                        _ => false,
-                    }
+                    && a.upgrade().is_some_and(|x| Arc::ptr_eq(&x, b))
             }
             _ => false,
         }
     }
 }
 impl CachedSuffix {
-    fn key_matches(&self, current: &[MatchedEntry]) -> bool {
+    fn matches_entries(&self, current: &[CommitEntry]) -> bool {
         self.key.len() == current.len()
-            && self.key.iter().zip(current).all(|(a, b)| a.same(b))
+            && self.key.iter().zip(current).all(|(a, b)| a.matches_entry(b))
     }
 }
 
