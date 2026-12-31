@@ -1,0 +1,79 @@
+{
+  "schema": "hyperreactor.specialists-followup/1",
+  "date": "2026-12-31",
+  "tracks": {
+    "target_recognition": [
+      {
+        "seed": 31,
+        "center_mae_normalized": 0.03960668295621872,
+        "center_p95_normalized": 0.0829227939248085,
+        "presence_precision": 1.0,
+        "presence_recall": 1.0,
+        "checkpoint_sha256": "e51985b2d432e797fe372b8053a35615ad56330010ecd070341953bdd7e9f9ba",
+        "resource": "gpuhub-b/gpu1"
+      },
+      {
+        "seed": 41,
+        "center_mae_normalized": 0.03536402806639671,
+        "center_p95_normalized": 0.08320531249046326,
+        "presence_precision": 1.0,
+        "presence_recall": 1.0,
+        "checkpoint_sha256": "41036659bdf33e2bfabb793a858162661aa82e7b35a2e3c2f7bf02fe3272b887",
+        "resource": "gpuhub-a/gpu0"
+      }
+    ],
+    "motion_prediction": [
+      {
+        "seed": 37,
+        "model_mae_px": 0.7628161907196045,
+        "model_p95_px": 1.6585428714752197,
+        "constant_velocity_mae_px": 2.0767745971679688,
+        "constant_velocity_p95_px": 7.344185829162598,
+        "checkpoint_sha256": "e8a769cb0f2ccfdb6c262f015e98012aa6a0261bd39a469ce8a906b5d87cf47b",
+        "resource": "gpuhub-b/gpu1"
+      },
+      {
+        "seed": 43,
+        "model_mae_px": 0.7798503041267395,
+        "model_p95_px": 1.710705041885376,
+        "constant_velocity_mae_px": 2.170219898223877,
+        "constant_velocity_p95_px": 7.753194332122803,
+        "checkpoint_sha256": "77ac1ca3e9fc5827d080109f738e06c5e10bf6ea21982fb90afde6d81a3d5bd5",
+        "resource": "gpuhub-b/gpu0"
+      }
+    ]
+  },
+  "environment": {
+    "resources": {
+      "gpuhub-a": {
+        "gpu_model": "RTX 4090D",
+        "gpu_count": 2,
+        "cpu_threads": 32,
+        "ram_gib": 119,
+        "aggregate_vram_gib": 46
+      },
+      "gpuhub-b": {
+        "gpu_model": "RTX 4090D",
+        "gpu_count": 2,
+        "cpu_threads": 32,
+        "ram_gib": 119,
+        "aggregate_vram_gib": 46
+      }
+    },
+    "remote_temp_cleaned": true
+  },
+  "limitations": [
+    "synthetic bright-square target scenes and synthetic constant-acceleration tracks",
+    "target coordinates are read-only observations",
+    "motion forecasts remain advisory and require fresh observations"
+  ],
+  "queue": {
+    "revision": 223,
+    "digest": "d056a9e5e8c3a81a6efd88b65ea81c81e37e715e481c958017a0c44c0489f2a1",
+    "leases": 0,
+    "audit_count": 243,
+    "audit_first_seq": 1,
+    "audit_last_seq": 243
+  }
+}
+

@@ -1,0 +1,113 @@
+{
+  "schema": "hyperreactor.minds14-audio-followup/1",
+  "date": "2026-12-31",
+  "dataset": "PolyAI/minds14 zh-CN local parquet",
+  "data_sha256": "cea0246e1a54afe5a3ab9d9542baa53c7cb45fc8f4e28e7872ebafefb25ba99d",
+  "label_policy": {
+    "classes": [
+      0,
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11,
+      12,
+      13
+    ],
+    "mapping": "preserve original 14 MINDs14 intent labels",
+    "hyperreactor_mapping": null
+  },
+  "seeds": [
+    {
+      "seed": 45,
+      "accuracy": 0.7128712871287128,
+      "macro_f1": 0.7153720658917474,
+      "p95_ms_head_only_after_frozen_encoder": 0.184028,
+      "train_seconds": 14.63233770057559,
+      "checkpoint_sha256": "438ca37c70322f00a222ffc3d98bbadd82647b44630b9bfaae19ff66a3d491d9",
+      "data_sha256": "cea0246e1a54afe5a3ab9d9542baa53c7cb45fc8f4e28e7872ebafefb25ba99d"
+    },
+    {
+      "seed": 46,
+      "accuracy": 0.7227722772277227,
+      "macro_f1": 0.7246248634406529,
+      "p95_ms_head_only_after_frozen_encoder": 0.188939,
+      "train_seconds": 14.85110623203218,
+      "checkpoint_sha256": "564c62d81095cdd404643ac8f31525bfe5312bfcb2ecf74815170fc5b3728119",
+      "data_sha256": "cea0246e1a54afe5a3ab9d9542baa53c7cb45fc8f4e28e7872ebafefb25ba99d"
+    }
+  ],
+  "summary": {
+    "accuracy": {
+      "mean": 0.7178217821782178,
+      "sample_stddev": 0.007001057239470774,
+      "min": 0.7128712871287128,
+      "max": 0.7227722772277227
+    },
+    "macro_f1": {
+      "mean": 0.7199984646662001,
+      "sample_stddev": 0.006542715891777353,
+      "min": 0.7153720658917474,
+      "max": 0.7246248634406529
+    },
+    "p95_ms_head_only_after_frozen_encoder": {
+      "mean": 0.1864835,
+      "sample_stddev": 0.003472601402407134,
+      "min": 0.184028,
+      "max": 0.188939
+    },
+    "train_seconds": {
+      "mean": 14.741721966303885,
+      "sample_stddev": 0.15469271210317712,
+      "min": 14.63233770057559,
+      "max": 14.85110623203218
+    }
+  },
+  "resource_assignments": {
+    "seed45": "gpuhub-a/gpu0",
+    "seed46": "gpuhub-b/gpu0"
+  },
+  "command": "minds14_audio_head.py --model whisper-small --parquet minds14-zh-CN.parquet --device cuda:0 --epochs 100 --batch 8 --mlp",
+  "decision": "retain as real-speech generic banking-intent specialist evidence only; do not promote to HyperReactor stop/redirect/query/none labels",
+  "limitations": [
+    "two independent random split seeds on the same 502-row single-language banking dataset",
+    "licensed public 8 kHz mu-law subset with frozen Whisper-small encoder and trained MLP head",
+    "original 14 labels are preserved and no HyperReactor four-label mapping is claimed",
+    "no microphone/live ASR, partial or revised transcripts, overlap, interruption, echo, or device-effect evidence"
+  ],
+  "environment": {
+    "resources": {
+      "gpuhub-a": {
+        "gpu_model": "RTX 4090D",
+        "gpu_count": 2,
+        "cpu_threads": 32,
+        "ram_gib": 119,
+        "aggregate_vram_gib": 46
+      },
+      "gpuhub-b": {
+        "gpu_model": "RTX 4090D",
+        "gpu_count": 2,
+        "cpu_threads": 32,
+        "ram_gib": 119,
+        "aggregate_vram_gib": 46
+      }
+    },
+    "base_model": "openai/whisper-small",
+    "remote_temp_cleaned": true
+  },
+  "queue": {
+    "revision": 223,
+    "digest": "d056a9e5e8c3a81a6efd88b65ea81c81e37e715e481c958017a0c44c0489f2a1",
+    "leases": 0,
+    "audit_count": 243,
+    "audit_first_seq": 1,
+    "audit_last_seq": 243
+  }
+}
+
