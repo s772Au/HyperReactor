@@ -482,8 +482,7 @@ fn sensitive_key(key: &str) -> Option<&'static str> {
             || key.contains("secret") => SECRET,
         key if key.contains("token")
             || key.contains("authorization")
-            || key.contains("sessionid")
-            || key.contains("auth") => TOKEN,
+            || key.contains("sessionid") => TOKEN,
         key if key.contains("cookie") => COOKIE,
         key if key.contains("securitycode") || key.contains("cvv") || key.contains("cvc") => {
             SECURITY_CODE
