@@ -1,7 +1,7 @@
 # 当前主线
 
-更新时间：2026-12-31 20:42 UTC
-核验基线：`origin/main` `a8d7865be272cd52bc2241d291b8638fd5a0e05c`
+更新时间：2026-12-31 21:00 UTC
+核验基线：`origin/main` `1a19abbdc2720afb3d4ce35707978400d8440db6`
 
 ## 已核验完成
 
@@ -9,6 +9,7 @@
 - Unix adapter lifecycle #779、Linux adapter CI #785、AssemblyCache 上限 #786、kernel/contract/host/trigger 性能增量 #780–#782、#784、#787 已合入当前 main。
 - 治理入口 #790、operator 重复鉴权头回放测试 #792、provenance 回放测试 #793，以及 #789/#795 的安全改动已在其他协作线合入。当前主线经过本地合并后回归：adapter 21、obs 48、obs_report 22、request_cache 27、transport 85 全部通过，`cargo check --all-features --all-targets` 通过。
 - AssemblyCache 当前有条目数、驻留字节数和 LRU 限制。默认值及显式 `CacheLimits` 均由 `request_cache` 测试覆盖。
+- kernel 精简 #799 已合入，移除了未读取的 `InProcRunner.frames` 状态，将 `ImageSlots::push` 限定为测试接口，并为 SQLite 专用集成测试补齐 `required-features`。默认和 `--no-default-features` 的 all-targets 检查均通过。
 
 ## 工作组交接状态
 
@@ -31,6 +32,7 @@
 ## 开放 PR 处理原则
 
 - #795 与 #789 的凭据脱敏和 URL 边界安全改动已由其他协作线合入。原 #788 已由 #795 在当前主线重放并合入。本工程线未参与这些安全改动的实现或评估。
+- #799 的工作代码精简与 feature 矩阵修复已合入当前 main，相关认领已释放。
 - 其余历史 `dsh/`、`feat/` 和旧 `codex-infra/` PR 先按 `MERGE_QUEUE.md` 重查 owner、调用方、当前 main 基线和独立测试，再决定重放、替代或关闭。开放状态不代表可合入。
 
 ## 下一次复核点
