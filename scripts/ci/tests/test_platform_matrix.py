@@ -61,12 +61,14 @@ class PlatformMatrixTests(unittest.TestCase):
         complexity = self.step('fast-windows', 'quality-complexity')
         self.assertEqual(complexity.run, ('python', 'scripts/ci/complexity_gate.py'))
         self.assertEqual(complexity.kind, 'tool')
+        self.assertFalse(complexity.expect_tests)
         # Linux complexity needs its own clean baseline; it is not assumed equal to Windows.
         self.assertNotIn('quality-complexity', {s.id for s in self.manifest.layers['fast-linux'].steps})
         for layer in ('fast-windows', 'fast-linux'):
             unit = self.step(layer, 'ci-unit-tests')
             self.assertEqual(unit.run, ('python', '-m', 'unittest', 'discover', '-s', 'scripts/ci/tests', '-p', 'test_*.py'))
             self.assertEqual(unit.kind, 'tool')
+            self.assertFalse(unit.expect_tests)
 
     def test_linux_extended_adopts_both_pr248_browser_gaps(self) -> None:
         launch = self.step("extended-linux", "adapter-launch")
