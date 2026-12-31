@@ -1255,7 +1255,7 @@ mod tests {
                 Instant::now() < deadline,
                 "worker did not submit a pending request"
             );
-            thread::sleep(Duration::from_millis(5));
+            thread::yield_now();
         };
         assert_eq!(
             pending.state.compare_exchange(
