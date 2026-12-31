@@ -974,3 +974,221 @@ fn program_stage_audio_respects_stop_latch_stopped_readers_and_stale_evidence() 
         "stale stage_audio must emit intent.refused"
     );
 }
+
+#[derive(Default)]
+struct SpyRunnerState {
+    polled: u32,
+    cancelled: Vec<String>,
+}
+
+struct SpyRunner {
+    id: u64,
+    state: Arc<Mutex<SpyRunnerState>>,
+    on_poll: Option<Box<dyn FnMut(&mut Host, u64) + Send>>,
+}
+
+impl hyperreactor_kernel::host::program::ProgramRunner for SpyRunner {
+    fn programs(&self) -> Vec<u64> {
+        vec![self.id]
+    }
+
+    fn poll(&mut self, host: &mut Host, now: u64) {
+        self.state.lock().unwrap().polled += 1;
+        if let Some(f) = self.on_poll.as_mut() {
+            f(host, now);
+        }
+    }
+
+    fn cancel_all(&mut self, _host: &mut Host, reason: &str) {
+        self.state.lock().unwrap().cancelled.push(reason.to_owned());
+    }
+
+    fn busy(&self) -> bool {
+        false
+    }
+
+    fn shutdown(&mut self, _host: &mut Host) {}
+}
+
+#[test]
+fn host_drive_voice_stop_during_runner_loop_cancels_all_runners_and_skips_later_poll() {
+    // Path A: voice_stop latch arrives during runner 1's poll -> checkpoint fires before runner 2.
+    let s1 = Arc::new(Mutex::new(SpyRunnerState::default()));
+    let s2 = Arc::new(Mutex::new(SpyRunnerState::default()));
+    let mut config = HostConfig::from_json_str(
+        &json!({
+            "model": {"kind": "script", "path": "unused.json", "model": "audio-model", "provider": "audio-local"},
+            "kernel": {"slots": 8, "admission": {"base_rpm": 60, "hard_rpm": 120, "voice_rpm": 30, "concurrency": 8, "voice_slots": 2}},
+            "voice": {"enabled": true, "channel": "voice-in"},
+            "tools": {"enabled": false}
+        })
+        .to_string(),
+    )
+    .expect("valid HostConfig");
+    config.tools.enabled = false;
+    let mut deps = HostDeps::new(Arc::new(RecordingDevice::new(scene("https://example.com/a", 1, 1))));
+    let clock = Arc::new(ManualClock::new(NOW));
+    deps.clock = clock.clone();
+    deps.runners.push(Box::new(SpyRunner {
+        id: 901,
+        state: s1.clone(),
+        on_poll: Some(Box::new(|host, _now| {
+            assert!(host.voice_control_handle().request_stop());
+        })),
+    }));
+    deps.runners.push(Box::new(SpyRunner {
+        id: 902,
+        state: s2.clone(),
+        on_poll: None,
+    }));
+    let mut host = Host::new(config, deps);
+    host.step(clock.advance(1_000));
+    assert!(host.is_estopped(), "voice stop latch must estop host");
+    assert_eq!(s1.lock().unwrap().polled, 1, "runner 1 ran once");
+    assert_eq!(s2.lock().unwrap().polled, 0, "runner 2 must not be polled after voice stop");
+    assert_eq!(s1.lock().unwrap().cancelled, vec!["voice_stop".to_owned()]);
+    assert_eq!(s2.lock().unwrap().cancelled, vec!["voice_stop".to_owned()]);
+
+    // Path B: runner 1 triggers estop directly inside poll (matching ProgramCtx::voice_indication(Stop)).
+    let t1 = Arc::new(Mutex::new(SpyRunnerState::default()));
+    let t2 = Arc::new(Mutex::new(SpyRunnerState::default()));
+    let mut config2 = HostConfig::from_json_str(
+        &json!({
+            "model": {"kind": "script", "path": "unused.json", "model": "audio-model", "provider": "audio-local"},
+            "kernel": {"slots": 8, "admission": {"base_rpm": 60, "hard_rpm": 120, "voice_rpm": 30, "concurrency": 8, "voice_slots": 2}},
+            "voice": {"enabled": true, "channel": "voice-in"},
+            "tools": {"enabled": false}
+        })
+        .to_string(),
+    )
+    .expect("valid HostConfig");
+    config2.tools.enabled = false;
+    let mut deps2 = HostDeps::new(Arc::new(RecordingDevice::new(scene("https://example.com/b", 1, 1))));
+    let clock2 = Arc::new(ManualClock::new(NOW));
+    deps2.clock = clock2.clone();
+    deps2.runners.push(Box::new(SpyRunner {
+        id: 903,
+        state: t1.clone(),
+        on_poll: Some(Box::new(|host, _now| {
+            host.estop("voice_stop");
+        })),
+    }));
+    deps2.runners.push(Box::new(SpyRunner {
+        id: 904,
+        state: t2.clone(),
+        on_poll: None,
+    }));
+    let mut host2 = Host::new(config2, deps2);
+    host2.step(clock2.advance(1_000));
+    assert!(host2.is_estopped());
+    assert_eq!(t1.lock().unwrap().polled, 1, "runner 1 ran once");
+    assert_eq!(t2.lock().unwrap().polled, 0, "runner 2 must not be polled after estop inside runner 1");
+    assert_eq!(t1.lock().unwrap().cancelled, vec!["voice_stop".to_owned()]);
+    assert_eq!(t2.lock().unwrap().cancelled, vec!["voice_stop".to_owned()]);
+}
+
+#[test]
+fn voice_stop_pending_refuses_non_stop_indication_and_candidate_publish() {
+    use hyperreactor_kernel::host::program::{VisionObservation, VisionSpace};
+    use std::sync::mpsc;
+
+    let (ready_tx, ready_rx) = mpsc::channel();
+    let (go_tx, go_rx) = mpsc::channel();
+    let go_rx = Mutex::new(go_rx);
+    let out = Arc::new(Mutex::new(None));
+    let log = out.clone();
+
+    let mut registry = ProgramRegistry::new();
+    registry.install(
+        ProgramSpec::new(
+            36,
+            Limits {
+                concurrency: 1.try_into().unwrap(),
+                pending_per_trigger: 2.try_into().unwrap(),
+                default: Policy::Ordered,
+                rights: Rights::ALL,
+            },
+        )
+        .entry(EntrySpec {
+            name: "guard".to_owned(),
+            access: Access::Concurrent(1.try_into().unwrap()),
+            default: Policy::Ordered,
+            rights: Rights::ALL,
+            body: Body::Thread(Arc::new(move |ctx: &mut ProgramCtx| {
+                let _ = ready_tx.send(());
+                go_rx
+                    .lock()
+                    .unwrap()
+                    .recv_timeout(std::time::Duration::from_secs(5))
+                    .expect("host latches stop and resumes guard");
+                let gate = VoiceGate::local();
+                let q = ctx.voice_indication(gate.query(1, 1, "blocked", Some(0.9), NOW + 100).unwrap());
+                let pub_res = ctx.publish_candidates(VisionObservation {
+                    captured_us: NOW + 100,
+                    scene: 1,
+                    roi: None,
+                    space: VisionSpace::Css,
+                    items: Vec::new(),
+                });
+                *log.lock().unwrap() = Some((q, pub_res));
+                Ok(())
+            })),
+        }),
+    );
+
+    let mut config = HostConfig::from_json_str(
+        &json!({
+            "model": {"kind": "script", "path": "unused.json", "model": "audio-model", "provider": "audio-local"},
+            "kernel": {"slots": 8, "admission": {"base_rpm": 60, "hard_rpm": 120, "voice_rpm": 30, "concurrency": 8, "voice_slots": 2}},
+            "voice": {"enabled": true, "channel": "voice-in"},
+            "tools": {"enabled": true}
+        })
+        .to_string(),
+    )
+    .expect("valid HostConfig");
+    config.tools.enabled = true;
+    let mut deps = HostDeps::new(Arc::new(RecordingDevice::new(scene("https://example.com/v", 1, 1))));
+    deps.programs = registry;
+    let clock = Arc::new(ManualClock::new(NOW));
+    deps.clock = clock.clone();
+    let mut host = Host::new(config, deps);
+    host.step(clock.advance(1_000));
+    let _t = register_program_trigger(&mut host, 0, 36, "guard", "guard-in", Rights::ALL);
+    host.deliver(
+        Event::ExternalChannel {
+            channel: "guard-in".to_owned(),
+        },
+        clock.advance(1_000),
+    );
+    let mut started = false;
+    for _ in 0..400 {
+        host.step(clock.advance(1_000));
+        if ready_rx.try_recv().is_ok() {
+            started = true;
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    assert!(started);
+    // Latch stop cross-thread without letting Host::step consume it yet.
+    assert!(host.voice_control_handle().request_stop());
+    go_tx.send(()).unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let (q_res, pub_res) = loop {
+        host.step(clock.advance(1_000));
+        if let Some(v) = out.lock().unwrap().take() {
+            break v;
+        }
+        assert!(std::time::Instant::now() < deadline, "guard did not finish after stop latch");
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    };
+    assert!(host.is_estopped());
+    assert!(
+        matches!(q_res, Err(ProgramError::Refused(_)) | Err(ProgramError::Cancelled)),
+        "pending voice_stop must refuse non-Stop indication: {q_res:?}"
+    );
+    assert!(
+        matches!(pub_res, Err(ProgramError::Refused(_)) | Err(ProgramError::Cancelled)),
+        "pending voice_stop must refuse candidate publish: {pub_res:?}"
+    );
+}

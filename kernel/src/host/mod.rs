@@ -5152,11 +5152,13 @@ impl Host {
         if turn.source() != source || !self.harness.kernel().permits(source, crate::Rights::SIGNAL) {
             return refuse(&self.bus, "the program Trigger lacks signal");
         }
-        if !matches!(indication.kind(), crate::voice::VoiceKind::Stop { .. })
-            && turn.has_frame_evidence()
-            && !self.program_evidence_live(round, turn, now)
-        {
-            return refuse(&self.bus, program::STALE_FRAME_EVIDENCE);
+        if !matches!(indication.kind(), crate::voice::VoiceKind::Stop { .. }) {
+            if self.voice_stop_pending() {
+                return refuse(&self.bus, "the host is stopped");
+            }
+            if turn.has_frame_evidence() && !self.program_evidence_live(round, turn, now) {
+                return refuse(&self.bus, program::STALE_FRAME_EVIDENCE);
+            }
         }
         Ok(self.voice_indication(indication, now))
     }
@@ -6135,18 +6137,37 @@ impl Host {
         let queue_epoch = self.kernel().program_queue_epoch;
         if !stopped_now {
             macro_host::pump(self, now);
-            let mut runners = std::mem::take(&mut self.runners);
-            for runner in &mut runners {
-                if self.voice_stop_checkpoint(now) {
-                    settle_only = true;
-                    stopped_now = true;
-                    self.preroll.clear();
-                }
-                if !stopped_now {
+            let was_estopped = self.estopped.is_some();
+            if self.voice_stop_checkpoint(now) {
+                settle_only = true;
+                stopped_now = true;
+                self.preroll.clear();
+            } else {
+                let mut runners = std::mem::take(&mut self.runners);
+                for runner in &mut runners {
+                    if self.voice_stop_checkpoint(now) {
+                        settle_only = true;
+                        stopped_now = true;
+                        self.preroll.clear();
+                        break;
+                    }
                     runner.poll(self, now);
+                    if !was_estopped && self.estopped.is_some() {
+                        settle_only = true;
+                        stopped_now = true;
+                        self.preroll.clear();
+                        break;
+                    }
                 }
+                if !was_estopped {
+                    if let Some(reason) = self.estopped.clone() {
+                        for runner in &mut runners {
+                            runner.cancel_all(self, &reason);
+                        }
+                    }
+                }
+                self.runners = runners;
             }
-            self.runners = runners;
             if !stopped_now {
                 macro_host::pump(self, now);
                 if self.voice_stop_checkpoint(now) {
@@ -7223,7 +7244,7 @@ impl Host {
         if turn.source() != source || !self.harness.kernel().permits(source, crate::Rights::VIEW) {
             return fail(self, "unauthorized", "the vision program Trigger lacks view".to_owned());
         }
-        if self.is_estopped() || self.bridge.is_closed() {
+        if self.is_estopped() || self.voice_stop_pending() || self.bridge.is_closed() {
             return fail(
                 self,
                 "device_unavailable",
