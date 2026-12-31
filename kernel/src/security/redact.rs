@@ -269,41 +269,33 @@ fn looks_random(text: &str) -> bool {
         || (!separator && digit && (upper || lower) && len >= 24 && distinct >= 10)
 }
 
-fn compact_key<'a>(input: &str, buf: &'a mut [u8; 24], strip_dot: bool) -> Option<&'a str> {
-    let mut len = 0usize;
+const MAX_COMPACT_KEY_BYTES: usize = 256;
+
+fn compact_key(input: &str, strip_dot: bool) -> Option<String> {
+    let mut compact = String::with_capacity(input.len().min(MAX_COMPACT_KEY_BYTES));
     for ch in input.chars() {
         if matches!(ch, '_' | '-' | ' ') || (strip_dot && ch == '.') {
             continue;
         }
-        if ch.is_ascii() {
-            if len >= buf.len() {
+        for lc in ch.to_lowercase() {
+            let need = lc.len_utf8();
+            if compact.len() + need > MAX_COMPACT_KEY_BYTES {
                 return None;
             }
-            buf[len] = (ch as u8).to_ascii_lowercase();
-            len += 1;
-        } else {
-            for lc in ch.to_lowercase() {
-                let need = lc.len_utf8();
-                if len + need > buf.len() {
-                    return None;
-                }
-                lc.encode_utf8(&mut buf[len..]);
-                len += need;
-            }
+            compact.push(lc);
         }
     }
-    std::str::from_utf8(&buf[..len]).ok()
+    Some(compact)
 }
 
 /// Query and fragment parameter names that carry a credential.
 fn is_credential_param(name: &str) -> bool {
     let decoded = percent_decode(name);
-    let mut buf = [0u8; 24];
-    let Some(compact) = compact_key(&decoded, &mut buf, true) else {
+    let Some(compact) = compact_key(&decoded, true) else {
         return false;
     };
     matches!(
-        compact,
+        compact.as_str(),
         "key"
             | "apikey"
             | "token"
@@ -350,6 +342,20 @@ fn is_credential_param(name: &str) -> bool {
             | "令牌"
             | "卡号"
     )
+        || [
+            "apikey",
+            "accesskey",
+            "privatekey",
+            "clientsecret",
+            "appsecret",
+            "accesstoken",
+            "refreshtoken",
+            "sessiontoken",
+            "authorization",
+            "credential",
+        ]
+        .iter()
+        .any(|marker| compact.contains(marker))
 }
 
 /// Decode a bounded number of `%XX` layers, so that a doubly escaped name
@@ -450,9 +456,8 @@ fn is_password_marker(marker: &str) -> bool {
 
 /// The placeholder for a JSON key that names a secret, whatever its value is.
 fn sensitive_key(key: &str) -> Option<&'static str> {
-    let mut buf = [0u8; 24];
-    let compact = compact_key(key.trim(), &mut buf, false)?;
-    let placeholder = match compact {
+    let compact = compact_key(key.trim(), false)?;
+    let placeholder = match compact.as_str() {
         "password" | "passwd" | "pwd" | "密码" | "口令" | "登录密码" => PASSWORD,
         "secret" | "clientsecret" | "appsecret" | "credential" | "credentials" => SECRET,
         "token" | "accesstoken" | "refreshtoken" | "idtoken" | "authtoken" | "sessiontoken"
@@ -465,6 +470,27 @@ fn sensitive_key(key: &str) -> Option<&'static str> {
         "cvv" | "cvc" | "cvv2" | "cvc2" | "securitycode" | "安全码" => SECURITY_CODE,
         "cardnumber" | "cardno" | "bankcard" | "pan" | "卡号" | "银行卡号" => CARD,
         "idcard" | "身份证" | "身份证号" => ID_CARD,
+        key if key.contains("password") || key.contains("passwd") || key.contains("pwd") => PASSWORD,
+        key if key.contains("secretkey")
+            || key.contains("apikey")
+            || key.contains("accesskey")
+            || key.contains("privatekey")
+            || key.contains("appkey") => API_KEY,
+        key if key.contains("clientsecret")
+            || key.contains("appsecret")
+            || key.contains("credential")
+            || key.contains("secret") => SECRET,
+        key if key.contains("token")
+            || key.contains("authorization")
+            || key.contains("sessionid")
+            || key.contains("auth") => TOKEN,
+        key if key.contains("cookie") => COOKIE,
+        key if key.contains("securitycode") || key.contains("cvv") || key.contains("cvc") => {
+            SECURITY_CODE
+        }
+        key if key.contains("cardnumber") || key.contains("cardno") || key.contains("bankcard") => {
+            CARD
+        }
         _ => return None,
     };
     Some(placeholder)
