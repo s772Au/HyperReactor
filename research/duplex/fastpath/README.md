@@ -14,6 +14,29 @@ Run the rule-only contract without third-party packages.
 python research/duplex/fastpath/run.py --no-model --device cpu --out-dir runs/ring2-fastpath/rule
 ```
 
+The default text/voice replay is the checked-in
+`research/duplex/fastpath/fixtures/basic.json` manifest. It uses schema
+`hyperreactor.ring2.fastpath.fixture/1`. Every event has a positive monotonic
+`seq`, bounded text, an `audio` marker, and an `at_ms` timestamp. Receipt and
+interruption expectations are part of the manifest. The loader rejects unknown
+keys, duplicate JSON keys, non-monotonic events, invalid types, and files over
+1 MiB before a report is produced. To reproduce an approved fixture, pass it
+explicitly and compare the emitted `gate_sha256`.
+
+```sh
+python research/duplex/fastpath/run.py --no-model --fixture path/to/fixture.json \
+  --out-dir runs/ring2-fastpath/fixture-name
+```
+
+The fixture is an input and assertion contract. It does not grant a Trigger
+right, invoke `VoiceGate`, or authorize a device effect. `utterance_id`, `seq`,
+and `final` correspond to the trusted voice indication identity and revision
+semantics. `audio` identifies the synthetic capture condition used by the
+runner. A production integration must separately prove the bridge from a
+trusted Program through `stage_audio` and `voice_indication` into one formal
+Host model request. The fixture validator deliberately cannot stand in for
+that proof.
+
 Run the optional tiny model on one GPU. Use a new output directory for every seed or machine.
 
 ```sh
@@ -22,7 +45,7 @@ python research/duplex/fastpath/run.py \
   --out-dir runs/ring2-fastpath/seed20261231
 ```
 
-The output contains the exact command, Python/PyTorch/CUDA environment, seed, fixture data, held-out and all-row metrics, p50/p95/p99 classifier latency, gate receipt correctness, queue replay status, checkpoint SHA-256 and a `determinism_digest`. The digest intentionally excludes host timing and environment fields, so identical fixtures and predictions can be compared across ARM64, x86 and GPUHub.
+The output contains the exact command, Python/PyTorch/CUDA environment, seed, fixture data and SHA-256, held-out and all-row metrics, p50/p95/p99 classifier latency, gate receipt correctness, queue replay status, checkpoint SHA-256 and a `determinism_digest`. The source path is retained for provenance and excluded from the digest along with host timing and environment fields, so identical fixtures and predictions can be compared across ARM64, x86 and GPUHub.
 
 The public fixture is synthetic. Its numbers are pipeline evidence only. In particular, this runner does not measure microphone capture, ASR transcription quality, echo cancellation, model-provider latency or a real Host session. A larger model or training run is blocked until a real or explicitly approved replay fixture exists and a candidate improves interruption/correction errors under the rule-path latency budget.
 
