@@ -1251,3 +1251,115 @@ fn legacy_v1_checkpoint_without_device_records_restores_and_records_new_receipts
     drop(host);
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn checkpoint_and_recovery_config_validation_matches_the_documented_contract() {
+    use hyperreactor_kernel::host::config::{CheckpointFsync, ConfigError};
+
+    let errors_for = |text: &str| match HostConfig::check(text, NOW) {
+        Ok(_) => panic!("the configuration must be refused: {text}"),
+        Err(errors) => errors,
+    };
+
+    // Defaults are off/pause with FULL fsync and no checkpoint path.
+    let (defaults, _) = HostConfig::check(r#"{"device":{"url":"about:blank"}}"#, NOW)
+        .expect("an omitted checkpoint section uses the documented defaults");
+    assert_eq!(defaults.checkpoint.mode, CheckpointMode::Off);
+    assert_eq!(defaults.checkpoint.path, None);
+    assert_eq!(defaults.checkpoint.fsync, CheckpointFsync::Full);
+    assert_eq!(defaults.recovery.on_restart, RecoveryRestartMode::Pause);
+    assert_eq!(defaults.checkpoint_startup_path().unwrap(), None);
+
+    // An explicit off mode is accepted and ignores a leftover path without I/O.
+    let (off, _) = HostConfig::check(
+        r#"{"device":{"url":"about:blank"},"checkpoint":{"mode":"off","fsync":"FULL","path":"data/unused.json"},"recovery":{"on_restart":"pause"}}"#,
+        NOW,
+    )
+    .expect("checkpoint.mode=off accepts explicit defaults");
+    assert_eq!(off.checkpoint.mode, CheckpointMode::Off);
+    assert_eq!(off.checkpoint_startup_path().unwrap(), None);
+
+    // resume_rebased is parsed but refused rather than treated as pause.
+    let errors = errors_for(
+        r#"{"device":{"url":"about:blank"},"recovery":{"on_restart":"resume_rebased"}}"#,
+    );
+    assert_eq!(
+        errors,
+        [ConfigError::new(
+            "recovery.on_restart",
+            "recovery.on_restart=resume_rebased is not implemented in checkpoint schema v1; use pause"
+        )]
+    );
+
+    // durable requires a non-blank checkpoint.path.
+    for checkpoint in [
+        json!({"mode": "durable"}),
+        json!({"mode": "durable", "path": "   "}),
+    ] {
+        let doc = json!({"device": {"url": "about:blank"}, "checkpoint": checkpoint});
+        let errors = errors_for(&doc.to_string());
+        assert_eq!(
+            errors,
+            [ConfigError::new(
+                "checkpoint.path",
+                "checkpoint.path is required when checkpoint.mode=durable"
+            )],
+            "checkpoint={checkpoint}"
+        );
+    }
+
+    // durable also requires a durable archive path that survives with it.
+    let errors = errors_for(
+        r#"{"device":{"url":"about:blank"},"checkpoint":{"mode":"durable","path":"data/state.json"}}"#,
+    );
+    assert_eq!(
+        errors,
+        [ConfigError::new(
+            "checkpoint.mode",
+            "checkpoint.mode=durable requires archive.path with durable archive mode so committed context nodes survive with the checkpoint"
+        )]
+    );
+    let errors = errors_for(
+        r#"{"device":{"url":"about:blank"},"archive":{"path":"data/archive.sqlite","mode":"ephemeral"},"checkpoint":{"mode":"durable","path":"data/state.json"}}"#,
+    );
+    assert_eq!(
+        errors,
+        [
+            ConfigError::new(
+                "archive.mode",
+                "`ephemeral` cannot be combined with archive.path; remove archive.path or use `durable`"
+            ),
+            ConfigError::new(
+                "checkpoint.mode",
+                "checkpoint.mode=durable requires archive.path with durable archive mode so committed context nodes survive with the checkpoint"
+            ),
+        ]
+    );
+
+    // The checkpoint and archive must not share one file.
+    let errors = errors_for(
+        r#"{"device":{"url":"about:blank"},"archive":{"path":"data/state.json"},"checkpoint":{"mode":"durable","path":"data/state.json"}}"#,
+    );
+    assert_eq!(
+        errors,
+        [ConfigError::new(
+            "checkpoint.path",
+            "checkpoint.path must not be the archive.path file"
+        )]
+    );
+
+    // A durable archive and a distinct checkpoint path pass and resolve to the
+    // trimmed checkpoint path for startup.
+    let (durable, _) = HostConfig::check(
+        r#"{"device":{"url":"about:blank"},"archive":{"path":"data/archive.sqlite","mode":"durable"},"checkpoint":{"mode":"durable","path":"data/state.json","fsync":"FULL"},"recovery":{"on_restart":"pause"}}"#,
+        NOW,
+    )
+    .expect("the documented durable combination is accepted");
+    assert_eq!(durable.checkpoint.mode, CheckpointMode::Durable);
+    assert_eq!(durable.checkpoint.fsync, CheckpointFsync::Full);
+    assert_eq!(durable.recovery.on_restart, RecoveryRestartMode::Pause);
+    assert_eq!(
+        durable.checkpoint_startup_path().unwrap(),
+        Some(PathBuf::from("data/state.json"))
+    );
+}
