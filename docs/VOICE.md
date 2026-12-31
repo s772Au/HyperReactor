@@ -146,6 +146,12 @@ host.run(); // 被 wake，下一次 step 一开始消费 Stop 并 estop
 
 ### 核对终稿与实际轮次
 
+### 受信程序桥接
+
+本地 ASR 或音频滤波器若作为受信的进程内 Program 运行，可通过 `ProgramCtx::voice_indication` 把 `VoiceGate` 构造的 Query、QueryFinal、Redirect 或 Stop 交给同一个 `Host`。调用方必须持有该 Program Trigger 的 `signal` 权限，Host 仍负责 `voice.enabled`、TTL、序号、owner、准入、取消和 estop。桥接使用私有的一次性回执通道，不扩展公开的 `ProgramResponse` 枚举。取消或超时的 Program 轮次会拒绝尚未处理的桥接请求。
+
+`ProgramCtx::stage_audio` 只接受非零且不晚于宿主时钟的 `captured_us`。Host 仅把规范 PCM16 块放进声明了完全相同 `program:<id>.<function>` 来源和 feed 的启用 Audio block，并要求接收 Trigger 对生产者拥有 Harness `read` 权限。场景代次或程序证据过期时拒绝，音频的后续时效仍由正式组装器检查。该接口是本地进程内接缝，不等于已经接入真实麦克风、ASR 后端或跨进程端点。
+
 对同一 Host 的显式终稿，调用方可把原始 `VoiceAck` 和一次未过滤的事件快照传给 [`obs::voice::final_query_progress`](../kernel/src/obs/voice.rs)。[组合示例](../kernel/examples/composable_harness.rs)用它跟踪排队后自动启动的终稿。[双工示例](../kernel/examples/duplex_intent/main.rs)分别核对被改向的旧轮次和已提交的新轮次。
 
 ```rust,ignore
@@ -182,7 +188,7 @@ let progress = hyperreactor_kernel::obs::voice::final_query_progress(&ack, &even
 - 去重历史有界。Host 单独保留在途轮次及其 final 状态。即使旧记录已被淘汰，同一 id 的迟到 Query 仍返回 Duplicate，已关闭的返回 `Rejected("utterance_finalized")`。Redirect 仍能取消原轮次。在等待已发动作回执期间，重复 Redirect 会被忽略，原 id 继续保留。轮次结束且该 id 已退出历史后，id 可以重新使用。
 - `max_utterance_bytes` 只界定 transcript 文本本体；JSON 封装/转义和其余模型上下文的 token 预算仍按既有模型预算/assembler 规则。只有 `max_pending` 内的 voice Query 会占用队列；事件里不会出现 transcript 原文。
 - **可选 TTL 的边界**：`valid_until_us` 只是可信指示上的数据，不是权限；`None` 保留旧无 TTL 语义；`valid_until_us=0` 或小于 `now` 的 direct 输入为 `stale_event`。同 id 的 `None` 修订会按 last-revision-wins 清除已有 pending TTL（混合调用者需自行保持带 TTL 的修订；不是外部/模型可写入的路径）。deadline 仅存于内存 pending，不进入 `VoicePayload`/模型可见 JSON，不持久化（重启不恢复）。
-- **跨线程 Stop 闩锁不覆盖 TTL**：`VoiceControlHandle::submit(Stop)`/`request_stop()` 直接置位 `AtomicBool` 并在宿主服务点无条件 estop；句柄无 host clock，`valid_until_us` 在此路径被忽略（安全方向是继续停机）；只有 direct `Host::voice_indication`（含 #201 未来 Program 路径）和跨线程邮箱中的 Query/Redirect 受 TTL 检查。
+- **跨线程 Stop 闩锁不覆盖 TTL**：`VoiceControlHandle::submit(Stop)`/`request_stop()` 直接置位 `AtomicBool` 并在宿主服务点无条件 estop；句柄无 host clock，`valid_until_us` 在此路径被忽略（安全方向是继续停机）；只有 direct `Host::voice_indication`（包括受信 `ProgramCtx::voice_indication`）和跨线程邮箱中的 Query/Redirect 受 TTL 检查。
 - `Host::voice_indication(Query)` 立即尝试启动一个真实 voice 轮次（与 `Host::deliver` 的 external event 一样）；它不自己调用完整 `drive` 来泵后续设备/程序，拥有者仍需按通常方式调用 `step/run`。
 - Stop 的原子闩锁是进程内协作式紧停：它不阻止可信本地代码直接调用与 voice 无关的模型 API；所有正式 `Host` 入口的长步骤检查点都由宿主状态机执行。
 
@@ -198,6 +204,7 @@ let progress = hyperreactor_kernel::obs::voice::final_query_progress(&ack, &even
 - held device act 被释放/取消而不重放，设备只收到一次 voice estop；
 - Redirect 只取消点名活跃 voice 轮/待准入 utterance，其他 Trigger 正常提交，未知/重复/越界 id 仅 ignored，Cancelled 后代 late result 不复活；
 - 新 Host 不恢复 pending/known 状态。
+- `kernel/tests/program_audio_voice.rs` 覆盖受信 Program 的音频来源/feed/ACL/时间戳门禁、正式模型音频请求、Voice Query/Stop 和缺少 `signal` 的拒绝路径。
 - Phase142 final closure：pending final revision 返回 Finalized、只替换一次并关闭、late nonfinal/late final 均 Rejected(utterance_finalized) 不改 pending 状态、释放槽后用 final text/confidence/seq/at_us 实际请求而非迟到修订；新 final 作为 Accepted+round 或 Queued+reason 都记录 closure 且 late 拒绝；final 到达已派发/已 Redirected 的 known id 是普通 Duplicate、无 retroactive closure、之后非final仍 Duplicate；`voice.query.finalized` 事件不含 transcript；finalized 随 known 淘汰。
 
 - 可选 `valid_until_us` TTL：direct `valid_until==now` 拒绝且不耗 seq、`valid_until-1` 只执行一次/到期重放 stale、过期 Stop/Redirect 不执行/不耗 seq；queued final 在 admission 前过期时不派发并让后续有效 pending 继续；过期槽由 direct Query 无 step 回收、恰好旧 deadline 的更新刷新后按新 deadline 过期、`next_wake_us` 精确 offer 最早 deadline 且不提前过期、换绑时过期项先记 `stale_event`/`expired` 再对其余项记 `voice_owner_changed`、无关 shared Trigger 继续工作。
