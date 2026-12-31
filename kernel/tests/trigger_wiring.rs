@@ -3397,3 +3397,85 @@ fn program_trigger_status_reports_running_and_fires_the_kernel_entry() {
         RpmClass::Shared,
     );
 }
+
+#[test]
+fn estop_discards_a_pending_broadcast_offer_with_an_estopped_receipt() {
+    let transport = Arc::new(ManualTransport::default());
+    let mut trigger = external_trigger("go", Value::Null);
+    trigger["schedule"]["max_inflight"] = json!(1);
+    let doc = json!({
+        "model": model_section(),
+        "kernel": {"slots": 4, "admission": {"base_rpm": 6, "hard_rpm": 8, "concurrency": 4}},
+        "triggers": [trigger]
+    });
+    let (mut host, handles) = boot(doc, transport.clone());
+    let h = handles[0];
+    let mut now = NOW + 10;
+    assert_eq!(host.deliver(channel_event("go"), now), 1);
+    pump(&mut host, &mut now, |_| transport.streams() == 1);
+    let pending_at = now + 1_000;
+    assert_eq!(host.deliver(channel_event("go"), pending_at), 0);
+    let ledger = host.kernel().event_ledger(h).expect("event ledger");
+    assert_eq!(
+        (
+            ledger.offered,
+            ledger.admitted,
+            ledger.merged,
+            ledger.dropped,
+            ledger.pending
+        ),
+        (2, 1, 0, 0, 1)
+    );
+    assert_eq!(ledger.pending_since_us, Some(pending_at));
+    assert_eq!(ledger.pending_superseded, 0);
+    assert!(host.kernel().has_pending_event(h));
+    host.estop("test estop");
+    let ledger = host.kernel().event_ledger(h).expect("event ledger");
+    assert_eq!(
+        (
+            ledger.offered,
+            ledger.admitted,
+            ledger.merged,
+            ledger.dropped,
+            ledger.pending
+        ),
+        (2, 1, 0, 1, 0)
+    );
+    assert_eq!(ledger.pending_since_us, None);
+    assert_eq!(ledger.pending_superseded, 0);
+    assert!(!host.kernel().has_pending_event(h));
+    let receipts = host
+        .bus()
+        .snapshot(0)
+        .into_iter()
+        .filter(|event| event.kind == EventKind::Other("trigger.event".to_owned()))
+        .collect::<Vec<_>>();
+    assert_eq!(receipts.len(), 1);
+    let receipt = &receipts[0];
+    assert_eq!(receipt.trigger, Some(h));
+    assert_eq!(receipt.at_us, pending_at);
+    assert_eq!(receipt.data["outcome"], json!("dropped"));
+    assert_eq!(receipt.data["reason"], json!("estopped"));
+    assert_eq!(receipt.data["source"], json!("external"));
+    assert_eq!(receipt.data["name"], json!("go"));
+    assert_eq!(receipt.data["opportunity_us"], json!(pending_at));
+    assert_eq!(receipt.data["waited_us"], json!(0));
+    assert_eq!(receipt.data["attempts"], json!(0));
+    assert_eq!(receipt.data["merged"], json!(0));
+    assert!(receipt.data["merged_into"].is_null());
+    // Once estopped, another delivery is refused before the kernel and leaves
+    // the balanced ledger and single drop receipt unchanged.
+    assert_eq!(host.deliver(channel_event("go"), pending_at + 50), 0);
+    assert_eq!(
+        host.kernel().event_ledger(h).expect("event ledger").offered,
+        2
+    );
+    let receipts = host
+        .bus()
+        .snapshot(0)
+        .into_iter()
+        .filter(|event| event.kind == EventKind::Other("trigger.event".to_owned()))
+        .count();
+    assert_eq!(receipts, 1);
+    host.shutdown();
+}
