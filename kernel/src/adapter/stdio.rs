@@ -659,9 +659,10 @@ fn reaper_loop(shared: &Shared, child: &Mutex<Child>) {
     #[cfg(unix)]
     {
         // The watcher reports the device exit without reaping it; closing
-        // the session is the other way out. Both paths notify `changed`
-        // while holding its mutex, so no wake-up can fall between the check
-        // and the wait.
+        // the session is the other way out. `close` sets `closed` under the
+        // state mutex and notifies after unlocking; the watcher publishes
+        // `ended` then notifies while holding the state mutex. Waiters recheck
+        // both predicates under the mutex, so no wake-up falls between them.
         let mut state = shared.lock();
         while state.closed.is_none() && shared.tree.ended().is_none() {
             state = shared

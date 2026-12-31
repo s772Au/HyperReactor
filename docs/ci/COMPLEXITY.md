@@ -286,7 +286,9 @@ from this branch's manifest. Deleting the gate/baseline/tests/doc restores no
 production Rust change; existing fmt/Clippy baselines are unchanged. No
 workflow is active, so rollback cannot alter current GitHub CI behavior.
 
-## 7. Verification and evidence
+## 7. Verification and evidence — original gate validation at `3af6cef` (pre-#578 wiring)
+
+This section preserves the historical measurements taken while the gate was being introduced on `3af6cef`, before it was wired into `fast-windows`. Current post-wiring counts and evidence are in §6 and `X64-MATRIX.md` §3.4.
 
 * Independent unit tests: `scripts/ci/tests/test_complexity_gate.py` has 29
   stdlib tests (2 added for the production-scope change: measured-target
@@ -335,5 +337,4 @@ workflow is active, so rollback cannot alter current GitHub CI behavior.
 * An unknown-lint probe confirmed the fail-closed trigger: adding
   `-W clippy::definitely_not_a_real_lint` made cargo emit 218 `E0602` warnings
   with exit 0 and no stderr clue; the gate detects those JSON diagnostics.
-* Not verified here: Linux/macOS runs, hosted GitHub Actions, cold-target timing
-  after wiring, or behaviour after #578 changes. These remain follow-up work.
+* Not verified in that original gate validation: Linux/macOS runs, hosted GitHub Actions, or cold-target timing after wiring. Post-#578 Windows evidence is now recorded in §6 and `X64-MATRIX.md` §3.4 (final merged fast-windows 8/8; Python gate suite emits `Ran 86 tests`, OK; refreshed complexity baseline 149 warnings/73 keys after ef7c upstream drift). Linux/macOS and hosted runs remain follow-up work; Linux does not run this ratchet.
