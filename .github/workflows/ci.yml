@@ -38,3 +38,14 @@ jobs:
         run: npm test
       - name: Check tracked files for unexpected edits
         run: git diff --exit-code
+  unix-adapter:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Prime locked Rust dependencies
+        run: cargo fetch --locked --manifest-path kernel/Cargo.toml
+      - name: Run the Unix adapter lifecycle suite
+        run: cargo test --locked --offline --manifest-path kernel/Cargo.toml --test adapter -- --test-threads=1
