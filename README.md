@@ -1,6 +1,6 @@
 # HyperReactor
 
-[简体中文](README.zh-CN.md) · [Why this design](docs/PHILOSOPHY.md) · [Documentation](docs/README.md) · [Roadmap](ROADMAP.md) · [Contribute](CONTRIBUTING.md)
+[简体中文](README.zh-CN.md) · [Why this design](docs/PHILOSOPHY.md) · [Documentation](docs/README.md) · [Project governance](docs/GOVERNANCE.md) · [Roadmap](ROADMAP.md) · [Contribute](CONTRIBUTING.md)
 
 **A Rust runtime for agents that keep observing and acting while a model is still thinking.** HyperReactor runs as a standalone agent harness. Coordination with external agents is a research direction, not yet integrated. Early alpha · Windows-first · Apache-2.0
 
