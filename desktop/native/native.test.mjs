@@ -933,4 +933,3 @@ test("opt-in native: drag focus loss and estop return uncertain, report steps an
   assert.equal(exitLog.pid, initAgain.pid);
   assertExitCleanup(exitLog, "drag");
 });
-
