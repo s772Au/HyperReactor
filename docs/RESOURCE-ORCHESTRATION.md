@@ -29,7 +29,7 @@ cannot be admitted until an independent adapter reports `ready`.
 ## Tasks and leases
 
 Tasks carry a purpose, priority from 0 through 100, required capacity, queue
-time, optional deadline, optional lease expiry, and a resumable context. The
+time, optional deadline, optional lease expiry, and a resumable context. An admitted task materializes opaque `run_id`, `profile_id`, and `observation_id` identifiers when they are absent. These identifiers are unique within a plan and let a local adapter allocate separate browser profiles and observation directories without placing private paths in the public ledger. The
 queue order is deterministic. Higher priority wins, then earlier queue time,
 then task ID. `admit` performs a copy-on-write admission check and records the
 allocation and lease. GPU indices are exclusive within one resource. GPU VRAM,
