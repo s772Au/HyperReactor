@@ -772,13 +772,12 @@ impl PermStore {
     /// Every grant in which the Trigger is the holder or the target, with
     /// everything issued under those grants. Used when an instance is deleted.
     pub fn revoke_all_for(&mut self, trigger: &str) -> Vec<GrantId> {
-        let holder = Principal::Trigger(trigger.to_string());
         let mut doomed: Vec<GrantId> = Vec::new();
         for grant in &self.grants {
             if !grant.is_live() {
                 continue;
             }
-            let direct = grant.holder == holder || grant.target == trigger;
+            let direct = grant.holder.as_trigger() == Some(trigger) || grant.target == trigger;
             let dependent = grant.upstream.is_some_and(|parent| doomed.contains(&parent));
             if direct || dependent {
                 doomed.push(grant.id);
@@ -893,13 +892,21 @@ impl PermStore {
         target: &str,
         all_paths: &[FieldPath],
     ) -> Vec<FieldPath> {
+        let mut read_prefixes: Vec<&FieldPath> = Vec::new();
+        for grant in self.live(holder, target) {
+            if grant.level == Level::Use && grant.right.verb == Verb::Read {
+                match &grant.right.path {
+                    None => return all_paths.to_vec(),
+                    Some(prefix) => read_prefixes.push(prefix),
+                }
+            }
+        }
+        if read_prefixes.is_empty() {
+            return Vec::new();
+        }
         all_paths
             .iter()
-            .filter(|path| {
-                self.live(holder, target).any(|grant| {
-                    grant.level == Level::Use && grant.right.covers_parts(Verb::Read, Some(*path))
-                })
-            })
+            .filter(|path| read_prefixes.iter().any(|prefix| prefix.covers(path)))
             .cloned()
             .collect()
     }
@@ -1004,10 +1011,11 @@ impl PermStore {
     }
 
     /// The grant and every live grant issued under it. Grants follow their
-    /// upstream in issue order, so one forward pass finds the closure.
+    /// upstream in issue order, so one forward pass from `id` finds the closure.
     fn closure_of(&self, id: GrantId) -> Vec<GrantId> {
         let mut doomed = vec![id];
-        for grant in &self.grants {
+        let start = self.index.get(&id).map_or(0, |&pos| pos + 1);
+        for grant in &self.grants[start..] {
             if grant.is_live()
                 && grant.upstream.is_some_and(|parent| doomed.contains(&parent))
                 && !doomed.contains(&grant.id)
