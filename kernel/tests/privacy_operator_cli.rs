@@ -602,3 +602,251 @@ fn privacy_cli_lowering_keeps_item_lower_bound_and_projection_refuses_protected_
     );
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn privacy_marker_and_compound_allowed_enforce_documented_boundaries() {
+    let dir = unique("privacy-marker-boundary");
+    let path = dir.join("archive.sqlite");
+    let path_text = path.to_string_lossy().into_owned();
+    let source = {
+        let mut db = Archive::open(&path).unwrap();
+        let host = Principal::host();
+        let source = db
+            .save(&point(vec![
+                json!({"role": "user", "content": "SECURITY-ITEM-3101"}),
+                json!({"role": "user", "content": "PRIVACY-ITEM-3102"}),
+                json!({"role": "user", "content": "HEALTH-ITEM-3103"}),
+                json!({"role": "user", "content": "PUBLIC-ITEM-3104"}),
+            ]))
+            .unwrap();
+        db.grant(&host, "low", Verb::Read, Scope::Node, source, None)
+            .unwrap();
+        source
+    };
+    let source_text = source.to_string();
+    for (pos, category) in ["security", "privacy", "health"].into_iter().enumerate() {
+        let out = run(&args(&[
+            "label-item",
+            &path_text,
+            &source_text,
+            &pos.to_string(),
+            "--add",
+            category,
+        ]));
+        let body = success(&out, "label-item");
+        assert_eq!(body["after"], json!([category]));
+    }
+    {
+        let db = Archive::open(&path).unwrap();
+        assert_eq!(
+            db.item_content_labels(source).unwrap(),
+            vec![
+                (0, ContentClass::SECURITY),
+                (1, ContentClass::PRIVACY),
+                (2, ContentClass::HEALTH),
+                (3, ContentClass::NONE),
+            ]
+        );
+        assert_eq!(
+            db.node(source).unwrap().unwrap().content_classes,
+            ContentClass::SECURITY | ContentClass::PRIVACY | ContentClass::HEALTH
+        );
+    }
+
+    // The explicit marker is bounded in UTF-8 bytes: just over 1024 ASCII
+    // bytes and a 1026-byte multibyte value are rejected without mutation.
+    let over_ascii = "a".repeat(1024) + "b";
+    assert_eq!(over_ascii.len(), 1025);
+    let over_multibyte = "é".repeat(513);
+    assert_eq!(over_multibyte.len(), 1026);
+    let digest_before = Archive::open(&path).unwrap().digest().unwrap();
+    for over in [&over_ascii, &over_multibyte] {
+        let out = run(&args(&[
+            "project-visible",
+            &path_text,
+            &source_text,
+            "--allowed",
+            "security,privacy",
+            "--marker",
+            over,
+        ]));
+        let err = fail(&out, "invalid_argument");
+        assert_eq!(err["operation"], json!("project-visible"));
+        let visible = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(
+            !visible.contains(over.as_str()) && !visible.contains("é"),
+            "rejected marker must not be echoed: {visible}"
+        );
+    }
+    assert_eq!(
+        Archive::open(&path).unwrap().digest().unwrap(),
+        digest_before,
+        "over-limit markers are rejected before any archive mutation"
+    );
+
+    // Exactly 1024 UTF-8 bytes is accepted; compound --allowed keeps only
+    // items whose labels are covered and redacts the rest with the marker.
+    let marker_exact = format!("MARKER-EXACT-{}", "m".repeat(1024 - "MARKER-EXACT-".len()));
+    assert_eq!(marker_exact.len(), 1024);
+    let out = run(&args(&[
+        "project-visible",
+        &path_text,
+        &source_text,
+        "--allowed",
+        "security,privacy",
+        "--marker",
+        &marker_exact,
+    ]));
+    let body = success(&out, "project-visible");
+    let projection = body["projection"].as_i64().expect("projection id");
+    assert_eq!(body["source"], json!(source));
+    assert_eq!(body["allowed"], json!(["security", "privacy"]));
+    assert_eq!(
+        body["source_content_classes"],
+        json!(["security", "privacy", "health"])
+    );
+    assert_eq!(
+        body["projection_content_classes"],
+        json!(["security", "privacy"])
+    );
+    assert_eq!(body["projection_clearance"], json!(0));
+    assert!(body["projection_parent"].is_null());
+    let raw = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    for forbidden in [
+        "SECURITY-ITEM-3101",
+        "PRIVACY-ITEM-3102",
+        "HEALTH-ITEM-3103",
+        "PUBLIC-ITEM-3104",
+        marker_exact.as_str(),
+        path_text.as_str(),
+    ] {
+        assert!(
+            !raw.contains(forbidden),
+            "project-visible summary must not echo content, marker or path {forbidden}: {raw}"
+        );
+    }
+
+    let out = run(&args(&[
+        "show-projection",
+        &path_text,
+        &projection.to_string(),
+        "--allowed",
+        "security,privacy",
+    ]));
+    let shown = success(&out, "show-projection");
+    assert_eq!(shown["node"], json!(projection));
+    assert_eq!(shown["allowed"], json!(["security", "privacy"]));
+    assert_eq!(shown["content_classes"], json!(["security", "privacy"]));
+    let items = shown["items"].as_array().expect("shown items");
+    assert_eq!(items.len(), 4);
+    assert_eq!(
+        items[0],
+        json!({"role": "user", "content": "SECURITY-ITEM-3101"})
+    );
+    assert_eq!(
+        items[1],
+        json!({"role": "user", "content": "PRIVACY-ITEM-3102"})
+    );
+    assert_eq!(items[2], json!({"role": "user", "content": marker_exact}));
+    assert_eq!(
+        items[3],
+        json!({"role": "user", "content": "PUBLIC-ITEM-3104"})
+    );
+    let shown_text = serde_json::to_string(items).unwrap();
+    assert!(
+        !shown_text.contains("HEALTH-ITEM-3103"),
+        "uncovered health item is redacted: {shown_text}"
+    );
+
+    // A narrower policy cannot read the private projection; a wider one can.
+    let digest_before_narrow = Archive::open(&path).unwrap().digest().unwrap();
+    let out = run(&args(&[
+        "show-projection",
+        &path_text,
+        &projection.to_string(),
+        "--allowed",
+        "security",
+    ]));
+    let err = fail(&out, "class_not_allowed");
+    assert_eq!(err["operation"], json!("show-projection"));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    for forbidden in [
+        "SECURITY-ITEM-3101",
+        "PRIVACY-ITEM-3102",
+        "PUBLIC-ITEM-3104",
+        marker_exact.as_str(),
+    ] {
+        assert!(
+            !stderr.contains(forbidden),
+            "class_not_allowed refusal must not leak content: {stderr}"
+        );
+    }
+    assert_eq!(
+        Archive::open(&path).unwrap().digest().unwrap(),
+        digest_before_narrow
+    );
+    let out = run(&args(&[
+        "show-projection",
+        &path_text,
+        &projection.to_string(),
+        "--allowed",
+        "security,privacy,health",
+    ]));
+    let wider = success(&out, "show-projection");
+    assert_eq!(wider["allowed"], json!(["security", "privacy", "health"]));
+    assert_eq!(wider["items"], shown["items"]);
+
+    // A multibyte marker of exactly 1024 bytes (512 two-byte chars) is also accepted.
+    let marker_multibyte = "é".repeat(512);
+    assert_eq!(marker_multibyte.len(), 1024);
+    let out = run(&args(&[
+        "project-visible",
+        &path_text,
+        &source_text,
+        "--allowed",
+        "none",
+        "--marker",
+        &marker_multibyte,
+    ]));
+    let body = success(&out, "project-visible");
+    let projection_none = body["projection"].as_i64().expect("none projection id");
+    assert_eq!(body["allowed"], json!([]));
+    assert_eq!(body["projection_content_classes"], json!([]));
+    assert_eq!(body["projection_clearance"], json!(0));
+    let out = run(&args(&[
+        "show-projection",
+        &path_text,
+        &projection_none.to_string(),
+        "--allowed",
+        "none",
+    ]));
+    let shown = success(&out, "show-projection");
+    assert_eq!(shown["content_classes"], json!([]));
+    let items = shown["items"].as_array().expect("shown none items");
+    assert_eq!(items.len(), 4);
+    assert_eq!(
+        items[0],
+        json!({"role": "user", "content": marker_multibyte})
+    );
+    assert_eq!(
+        items[1],
+        json!({"role": "user", "content": marker_multibyte})
+    );
+    assert_eq!(
+        items[2],
+        json!({"role": "user", "content": marker_multibyte})
+    );
+    assert_eq!(
+        items[3],
+        json!({"role": "user", "content": "PUBLIC-ITEM-3104"})
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
