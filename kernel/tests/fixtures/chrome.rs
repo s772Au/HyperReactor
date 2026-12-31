@@ -5,7 +5,8 @@ use super::*;
 
 // HRT_TEST_CHANNEL=msedge, HRT_TEST_VIEWPORT=WxH|native and
 // HRT_TEST_DEVICE_SCALE_FACTOR=<n> run the same cases with another installed
-// channel, viewport or display scaling instead of the defaults.\nfn requested_channel(config: &Value) -> &str {
+// channel, viewport or display scaling instead of the defaults.
+fn requested_channel(config: &Value) -> &str {
     config["device"]["channel"].as_str().unwrap_or("chrome")
 }
 
