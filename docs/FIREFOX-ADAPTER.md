@@ -7,7 +7,7 @@
 - Playwright Firefox 没有公开 Chromium CDP `hr-isolated` isolated world 的等价 API。本适配器的场景读取、MutationObserver、焦点/可见性/输入信号、`candidates` 与 `eval` 都运行在页面**主世界**（main world）。受控页面脚本与适配器共享全局对象；页面 JS 可以读取辅助函数、伪造 `__hrSignal` 绑定信号，也可以通过重定义 DOM getter 影响 `__hrReadScene` 的读数。这不是安全边界。
 - 因此它只适用于：操作者编写并信任其全部脚本、没有外部资源引用的本地 fixture / allowlist 页面（本仓库的 `browser/firefox-fixture.html` 是基线）。**不要对生产环境中的不可信网页、第三方站点或用户内容使用本适配器。**需要任意不可信网页的隔离保证时，请使用 Chromium 适配器的 CDP isolated world 路径。
 - 适配器默认 fail-closed：没有显式 `--url` 不启动；`--allow-root` 之外的 `file://` 和 `--allow-origin` 之外的 `http(s)` 在启动前被拒绝（退出码 2，stdout 不输出协议）；运行中越界的处置、可检测时机与例外见第 3 节（并非所有通道都能预先阻止或报告）。
-- 本适配器不修改 `browser/adapter.mjs`、`package.json`、Cargo 或 Host 侧；它沿用 `package.json` 已有的 `playwright-core` devDependency，是可单独 spawn 的协议子进程。**它未接入默认 Host 配置、`npm test`、Cargo 或 CI**，使用时必须显式启用（见第 10/11 节）；不支持 `--channel`；没有 Chromium 式浏览器进程树强杀兜底。
+- 本适配器不修改 `browser/adapter.mjs`、Cargo 或 Host 侧；它沿用 `package.json` 已有的 `playwright-core` devDependency，是可单独 spawn 的协议子进程。它提供显式的 `npm run test:firefox` 复验入口，但**未接入默认 Host 配置、`npm test`、Cargo 或 CI**，使用时必须显式启用（见第 10/11 节）；不支持 `--channel`；没有 Chromium 式浏览器进程树强杀兜底。
 
 ## 2 运行
 
@@ -24,7 +24,7 @@ node browser/firefox-adapter.mjs --url http://127.0.0.1:8080/fixture.html \
   --allow-origin http://127.0.0.1:8080 --headless
 
 # 真实 Firefox 测试（headless；不访问外网，只用 127.0.0.1 临时端口）
-node --test browser/firefox-adapter.test.mjs
+npm run test:firefox
 ```
 
 测试硬依赖已安装的 Playwright Firefox（`npx playwright install firefox`，或复用已有的 Playwright 浏览器缓存 / `PLAYWRIGHT_BROWSERS_PATH`）。缺少浏览器时 `firefox.launch` 会在 `before` 钩子里报 `Executable doesn't exist …`，整轮测试**失败**而不是跳过（测试文件没有 skip/todo 守卫）。适配器自身没有 `--channel` 参数（严格解析会以退出码 2 拒绝未知参数），引擎固定为 Playwright Firefox。
@@ -173,3 +173,4 @@ Firefox 截图由 Playwright Firefox 的裁剪实现决定。本机实测（Fire
 - 必须保持不变的行为：协议线格式与错误码、epoch/revision 语义、act 三态与不重放、estop 锁存与释放、release/cancel 语义、现有 Chromium 适配器与 Host 构建。全部由新增文件实现；未修改 `browser/adapter.mjs`、`browser/adapter-fixture.html`、`package.json`、`docs/TESTING.md`、`docs/ADAPTER-PROTOCOL.md` 或其它开放 PR 文件。
 - 回滚：删除新增的 5 个文件（`browser/firefox-adapter.mjs`、`browser/firefox-adapter.test.mjs`、`browser/firefox-fixture.html`、`docs/FIREFOX-ADAPTER.md`、`docs/checkpoints/2026-12-30-firefox-adapter.md`）即完全回退；无 lockfile/Cargo 改动。
 - 取舍与剩余风险：用“白名单 + 越界即 estop/关闭 + 文档化残留”替代 Chromium 的隔离世界完整性；在主世界读取与输入语义下，任意不可信页面都可能绕过读数校验——这是明确不支持的使用场景，而不是待修 bug。
+
