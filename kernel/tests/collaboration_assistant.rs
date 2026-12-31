@@ -143,6 +143,9 @@ fn fixture_declares_three_keyless_routes_and_read_only_triggers() {
             .iter()
             .all(|provider| provider.get("key").is_none())
     );
+    assert!(providers.iter().all(|provider| {
+        provider["base_url"] == "https://amr-link.open-design.ai/v1/responses"
+    }));
     let triggers = fixture["triggers"].as_array().expect("triggers");
     assert_eq!(triggers.len(), 3);
     for trigger in triggers {

@@ -3,19 +3,19 @@
   "providers": [
     {
       "name": "opendesign-amr-go-1",
-      "base_url": "https://amr-link.open-design.ai/v1",
+      "base_url": "https://amr-link.open-design.ai/v1/responses",
       "model": "deepseek-v4.1-flash-eco-1214",
       "key_env": "HRT_DEEPSEEK_GO_1"
     },
     {
       "name": "opendesign-amr-go-2",
-      "base_url": "https://amr-link.open-design.ai/v1",
+      "base_url": "https://amr-link.open-design.ai/v1/responses",
       "model": "deepseek-v4.1-flash-eco-1214",
       "key_env": "HRT_DEEPSEEK_GO_2"
     },
     {
       "name": "opendesign-amr-pro",
-      "base_url": "https://amr-link.open-design.ai/v1",
+      "base_url": "https://amr-link.open-design.ai/v1/responses",
       "model": "deepseek-v4.1-flash-eco-1214",
       "key_env": "HRT_DEEPSEEK_PRO"
     }
