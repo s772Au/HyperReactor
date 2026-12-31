@@ -1,0 +1,59 @@
+{
+  "schema": "hyperreactor.trigger.fusion-adapter-tests/1",
+  "model_revision": "fusion@5f9ca8bf6c040fea+fusion@dabf0f2d911d5354",
+  "cases": [
+    {
+      "schema": "hyperreactor.trigger.model-advice/1",
+      "status": "suggestion",
+      "source": "fusion",
+      "intent": "query",
+      "confidence": 0.91,
+      "model_revision": "fusion@5f9ca8bf6c040fea+fusion@dabf0f2d911d5354",
+      "input_revision": "r1",
+      "utterance_id": 101,
+      "observed_at_us": 990000,
+      "execution_authorized": false,
+      "reason": "candidate"
+    },
+    {
+      "schema": "hyperreactor.trigger.model-advice/1",
+      "status": "abstain",
+      "source": "fusion",
+      "intent": "stop",
+      "confidence": 0.98,
+      "model_revision": "fusion@5f9ca8bf6c040fea+fusion@dabf0f2d911d5354",
+      "input_revision": "r1",
+      "utterance_id": 102,
+      "observed_at_us": 990000,
+      "execution_authorized": false,
+      "reason": "text and audio candidates conflict"
+    },
+    {
+      "schema": "hyperreactor.trigger.model-advice/1",
+      "status": "defer",
+      "source": "fusion",
+      "intent": "redirect",
+      "confidence": 0.9,
+      "model_revision": "fusion@5f9ca8bf6c040fea+fusion@dabf0f2d911d5354",
+      "input_revision": "r1",
+      "utterance_id": 103,
+      "observed_at_us": 990000,
+      "execution_authorized": false,
+      "reason": "partial transcript is not a final input"
+    },
+    {
+      "schema": "hyperreactor.trigger.model-advice/1",
+      "status": "abstain",
+      "source": "fusion",
+      "intent": "stop",
+      "confidence": 0.96,
+      "model_revision": "fusion@5f9ca8bf6c040fea+fusion@dabf0f2d911d5354",
+      "input_revision": "r0",
+      "utterance_id": 104,
+      "observed_at_us": 990000,
+      "execution_authorized": false,
+      "reason": "input revision is stale"
+    }
+  ],
+  "all_effect_free": true
+}

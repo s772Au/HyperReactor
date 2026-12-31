@@ -1,0 +1,30 @@
+# 本地模型适配接续点（2026-12-31）
+
+这份检查点记录双卡 GPUHUB 训练波与 HyperReactor Trigger 接线的公开边界。它不包含访问凭据、原始音频、私有轨迹或模型权重。
+
+远端主线接续时以 `docs/DESIGN-COMPASS.md`、`docs/RESOURCE-ORCHESTRATION.md`、`docs/checkpoints/2026-12-31-collaboration-plan.md` 和 `ROADMAP.md` 为设计与资源边界。本文只补充本次模型适配的增量，不复述或替代这些主线文档。
+
+## 目标与设计要求
+
+- 文字和语音全双工先验收打断、改口、部分转写、并行进度和停止回执。
+- 文本、语音、融合、目标识别和运动预测都以 Trigger 建议或观测形式进入 Host。模型输出不能改变权限、直接调用设备、绕过新鲜度、撤销、急停或回执校验。
+- 目标识别只返回只读坐标与存在性观测。运动网络只返回可撤销的预测。下一帧或下一条观测到达后必须重新校正。
+- Ring2 适配器输出 `hyperreactor.trigger.model-advice/1`。部分输入、冲突、旧版本、过期观测和低置信度分别产生 `defer` 或 `abstain`，所有记录的 `execution_authorized` 都为 `false`。
+- 训练与部署需要提交 SHA、数据摘要、配置、GPU 资源、种子、P50/P95/P99、失败和拒答计数。公开树只保留代码、夹具、哈希和脱敏指标。
+
+## 已完成的本地波次
+
+`research/duplex/hyperreactor/` 收录可复核的源代码、`training_plan.json`、`coverage.json` 和 Host/Voice 集成摘要。GPUHUB-A 与 GPUHUB-B 各探测到两张 RTX 4090D、32 个 CPU 线程和约 119 GiB RAM。队列结束时没有活动租约，审计序列 1–215 连续。
+
+- 冻结 Whisper-small 与多语 DistilBERT 的文本、语音和配对融合头
+- MINDs14 zh-CN 的通用语音、文本和跨模态 specialist
+- `stop`、`redirect`、`query`、`none` 四标签 HyperReactor 夹具融合头
+- 只读目标识别与常加速度运动预测
+- 24,576 个合成双模态前缀决策的因果策略回放
+- Host `host_llm` 164/164、Voice Control 53/53，以及无设备副作用的正式 Host 夹具自测
+
+## 证据解释与待证条件
+
+四标签夹具的 100% 结果只证明架构和标签路径，音频是受控音调/噪声代理，文字来自 48 行手写夹具。MINDs14 是通用银行意图任务，不是 HyperReactor 的停止、改口或查询标签。目标和运动结果来自合成场景。它们不能证明麦克风、ASR、说话人重叠、回声、真实轨迹、全双工延迟或真人打断质量。
+
+晋级前需要独立编写的多语种、多说话人、部分与修订转写、重叠/回声、真实目标轨迹和 Host 回执回放。任何模型分数都不能替代可信 Stop 路径，也不能放宽资源、权限或停止条件。

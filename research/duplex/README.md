@@ -92,3 +92,7 @@ The reference run used seed 17 with both flags. Independently generated artifact
 | `policy.pt` | `4dee219ba0f7fa14948f9c038afd3d6dc4567abe58ebca3a553d1117b1cdc516` |
 
 This is a short-window causal task. It tests cue memory within each window. It cannot establish speech recognition quality, continuous full-duplex operation, performance on real screens or the value of a larger model. Use separate trials for each.
+
+## HyperReactor local model adaptation
+
+The GPUHUB training wave and the effect-free Trigger bridge live in [`hyperreactor/`](hyperreactor/). It contains the text, speech, paired-fusion, target-observation and motion-forecast source, a checked-in four-label fixture, sanitized metrics and the adapter contract. The collected weights remain in the local training workspace.

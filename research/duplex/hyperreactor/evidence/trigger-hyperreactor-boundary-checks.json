@@ -1,0 +1,36 @@
+{
+  "schema": "hyperreactor.trigger.boundary-integration-evidence/1",
+  "result": "pass",
+  "checks": [
+    {
+      "test": "w79_page_text_cannot_grant_a_tool_or_authorize_a_click",
+      "passed": 1,
+      "failed": 0,
+      "scope": "untrusted text cannot grant tool or authorize a click"
+    },
+    {
+      "test": "the_voice_reservation_is_not_taken_by_normal_traffic",
+      "passed": 1,
+      "failed": 0,
+      "scope": "reserved voice lane remains isolated from normal traffic"
+    },
+    {
+      "test": "the_documented_examples_are_valid",
+      "passed": 1,
+      "failed": 0,
+      "scope": "documented HostConfig examples parse and validate"
+    },
+    {
+      "test": "the_documented_example_runs",
+      "passed": 1,
+      "failed": 0,
+      "scope": "documented scripted Host process starts and exits cleanly"
+    }
+  ],
+  "command_family": "cargo test --manifest-path HyperReactor/kernel/Cargo.toml --locked --offline --all-features",
+  "working_temp_override": "TransferKit-local/model-training-20261231/tmp-host-test",
+  "limitations": [
+    "no live microphone or ASR backend",
+    "main HyperReactor worktree was not modified by this evidence run"
+  ]
+}

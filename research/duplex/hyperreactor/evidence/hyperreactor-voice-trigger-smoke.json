@@ -1,0 +1,18 @@
+{
+  "schema": "hyperreactor.trigger.host-smoke-evidence/1",
+  "config": "artifacts/hyperreactor-voice-trigger-fixture.json",
+  "command": "hr-host --config artifacts/hyperreactor-voice-trigger-fixture.json --self-test --headless",
+  "exit_code": 0,
+  "outcome": "stopped",
+  "triggers": 1,
+  "model_requests": 0,
+  "model_rounds": 0,
+  "device_effects_applied": 0,
+  "device_effects_dispatched": 0,
+  "log_sha256": "1558c09dc47d18e925daa87fa21f435b096b88653db9d88762b3e02f9844f299",
+  "limitations": [
+    "scripted transport self-test does not inject a VoiceGate indication",
+    "no microphone or ASR backend",
+    "no device action is intentionally enabled"
+  ]
+}
