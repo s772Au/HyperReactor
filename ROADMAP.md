@@ -10,6 +10,18 @@ Run a watcher on changing frames alongside an ordered task. Let the watcher use 
 
 Start with the [watcher regression](kernel/tests/change_watch.rs). Reuse its expectations as devices and models change. First exercise new inputs and actions in isolated fixtures. Independent isolation checks are still required before running untrusted code.
 
+## Current handoff · 2026-12-31
+
+The near-term order is deliberate. First make typed and timestamped speech interruption, revision, cancellation and receipts correct. In parallel, keep the configurable browser and desktop device contracts usable. Then connect dynamic audio/image inputs and local specialist operators through the same Trigger lifecycle. SuperAgent, SkyDive-style real-time layers, SICE/CachePoint and RSI stay composable research modules until installation, conflict, rollback and stale-result behavior have executable checks.
+
+| Owner | Public boundary | Acceptance gate |
+| --- | --- | --- |
+| ARM64 mainline | Host, Trigger editing and scheduling, browser/desktop contracts, program frame reads, voice receivers, receipts and cross-platform contracts | A stale or unauthorized suggestion cannot create an effect. Cancellation, emergency stop, release and cleanup have explicit receipts. |
+| DSH and Linux collaborators | Provider image/audio adapters, dynamic media measurements, ASR/TTS and local specialist operators, x86 Linux compatibility | Every endpoint declares supported input and refusal behavior. Results carry source, timestamp and revision through the Host before any downstream Trigger can consume them. |
+| Shared research | Small text/audio intent models first, then optional video/audio duplex models and simulated embodied sensors | Compare deterministic algorithms, frozen-feature heads and larger models on held-out data. Report abstentions, false interruptions, missed stops, latency and resource cost. A model suggestion never grants permission. |
+
+The latest public verification records real Chrome and Edge adapter runs at 67 passed, 0 failed and 0 skipped each, 15 local `acceptance_strict` browser fixtures, and 4 `recovery_operator_contract` cases. These checks cover the stated fixtures only. Provider calls, real AppContainer workers, crash recovery, human overlap and the full platform matrix remain open.
+
 ## Build the interfaces first
 
 | Area | What can be exercised now | Next contribution and acceptance check |
@@ -42,3 +54,4 @@ Keep the keyless example, cold browser start, nonzero host clocks, slow capture 
 Compare light and heavy tasks on matched arrivals, including sustained load. Report completed and rejected work by class, longest wait, frame age, cancellation, CPU, memory, P50/P95/P99/P99.9, maxima and failures. Use 10,000 observations per configuration, five runs and a longer stability run before making a performance claim. Record the clock and the start and end events for each interval.
 
 [Starter tasks](CONTRIBUTING.md#starter-tasks) · [Small offline checks](docs/checkpoints/2026-12-29-trigger-directions.md#离线复核)
+
