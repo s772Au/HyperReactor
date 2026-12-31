@@ -2,6 +2,18 @@
 
 `hr-host audio-request` 按块读取操作者指定的本地 WAV 文件。`AudioFileStream` 规范化每块音频后，`Host::stage_captured_audio_for` 仅向 `--trigger` 指定的实例写入。`Host::deliver(Event::ExternalChannel)` 触发请求，只有 `ScriptedTransport` 收到含当前块 PCM16 WAVE 数据的正式 `ModelRequest` 才输出成功记录。整个过程离线运行，不访问麦克风、ASR 或外部模型。
 
+## 同频道的累计音频
+
+嵌入应用可以使用 [`Host::try_deliver_prepared_model_text`](../kernel/src/host/model_text.rs)，将准备好的音频块交给指定的外部模型 Trigger。它只向目标申请一次准入，同名和通配订阅者不会因为这次投递而启动。原有的广播接口和下文 `audio-request` 对频道独占的检查保持不变。
+
+记录采集时的实例句柄、配置版本、场景代次和时间。Host 在应用待处理的配置变更后检查这些信息和频道。未启动时返回 `None`，本次输入不会覆盖原有块，也不会排队重试。成功启动时返回的回执属于这一轮，仍需推进 Host 并检查回执结果。块按实例和版本暂存，后续轮次可能复用它。需要保持音频稳定时，让同一实例一次只处理一轮。
+
+[累计输入示例](../kernel/examples/duplex_playback/latest.rs) 在模型忙时只保留最新的待发位置。即使没有新增采样，终稿也会替换同位置的中间稿。在仓库根目录运行以下命令可以查看回放结果。
+
+```sh
+cargo run --locked --offline --no-default-features --manifest-path kernel/Cargo.toml --example duplex_playback -- --latest
+```
+
 ## 命令
 ```text
 hr-host audio-request --config <host.json> --wav <local.wav> --trigger <T#> --channel <channel> [--feed N] [--max-chunk-bytes N]
