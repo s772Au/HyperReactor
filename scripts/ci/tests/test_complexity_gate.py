@@ -13,7 +13,6 @@ import json
 import os
 import sys
 import tempfile
-import tomllib
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -22,6 +21,10 @@ TESTS_DIR = Path(__file__).resolve().parent
 CI_DIR = TESTS_DIR.parent
 if str(CI_DIR) not in sys.path:
     sys.path.insert(0, str(CI_DIR))
+try:
+    import tomllib
+except ModuleNotFoundError as error:  # Python 3.10 on the WSL Ubuntu 22.04 host
+    raise unittest.SkipTest("complexity gate tests require Python 3.11+ (tomllib)") from error
 import complexity_gate as cg  # noqa: E402
 import quality_gate as qg  # noqa: E402
 
