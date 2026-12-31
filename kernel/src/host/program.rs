@@ -2656,6 +2656,7 @@ impl ProgramRunner for InProcRunner {
         self.settle_host(host, now);
         // Effects the device bridge collected.
         for (stream, status, device) in host.bridge_mut().take_program_receipts() {
+            host.settle_tool_stream(stream, status, now);
             for running in &mut self.running {
                 if let Some(at) = running.effects.iter().position(|(_, s)| *s == stream) {
                     let (call, _) = running.effects.remove(at);
@@ -3176,3 +3177,4 @@ fn encoded_crop_timeout_does_not_poison_the_next_fresh_frame() {
     release.send(()).unwrap();
     host.shutdown();
 }
+

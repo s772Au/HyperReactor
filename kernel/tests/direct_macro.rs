@@ -3467,3 +3467,560 @@ fn inherited_macro_output_cleanup_after_scene_move_is_not_refused() {
         rig.host.shutdown();
     }
 }
+
+#[test]
+fn direct_macro_set_candidate_resolves_where_param_and_skips_missing() {
+    use hyperreactor_kernel::adapter::Candidate;
+    use hyperreactor_kernel::host::program::tools::{CandidateObservation, CandidateOrigin};
+
+    let scripts = vec![
+        vec![
+            answer("m1", "macro", r#"{"id":"90","args":[{"label":"Pay"}]}"#),
+            done(),
+        ],
+        vec![
+            answer("m2", "macro", r#"{"id":"90","args":[{"label":"Missing"}]}"#),
+            done(),
+        ],
+    ];
+    let config = host_config(vec![publisher(0, "reactor", "r2")]);
+    let mut rig = Rig::start(&config, scripts);
+    let h = rig.handle("T1");
+
+    let def = macro_def(
+        "90",
+        1,
+        json!([{"name": "filter", "ty": "map", "required": true}]),
+        "bool",
+        json!([
+            {
+                "id": "act",
+                "after": [],
+                "rights": ["hid"],
+                "body": {
+                    "kind": "effect",
+                    "op": "click",
+                    "target": {"$set": {"kind": "button", "where": {"$param": "filter"}}},
+                    "args": {},
+                    "resources": ["hid"],
+                    "high_risk": false
+                }
+            },
+            {"id": "ret", "after": [], "rights": [], "body": {"kind": "return", "value": {"$step.ok": "act"}}}
+        ]),
+        json!(["hid"]),
+        click_effects(),
+    );
+    publish(&mut rig, &def, &[h]);
+
+    let scene_state = rig.host.scene().clone();
+    let viewport = scene_state.viewport.expect("observed viewport");
+    rig.host
+        .tools_mut()
+        .publish_candidates(&CandidateObservation {
+            items: vec![
+                Candidate {
+                    object_id: 41,
+                    kind: "button".to_owned(),
+                    label: "Cancel".to_owned(),
+                    x: 10,
+                    y: 10,
+                    w: 40,
+                    h: 20,
+                    selected: false,
+                    generation: scene_state.epoch,
+                },
+                Candidate {
+                    object_id: 42,
+                    kind: "button".to_owned(),
+                    label: "Pay Now".to_owned(),
+                    x: 80,
+                    y: 20,
+                    w: 50,
+                    h: 24,
+                    selected: false,
+                    generation: scene_state.epoch,
+                },
+            ],
+            namespace: 1,
+            epoch: scene_state.epoch,
+            revision: scene_state.revision,
+            captured_us: rig.now,
+            dpr: scene_state.dpr(),
+            viewport: hyperreactor_kernel::adapter::Viewport {
+                w: viewport.w,
+                h: viewport.h,
+                dpr: viewport.dpr,
+            },
+            roi: None,
+            request: 1,
+            generation: scene_state.generation,
+            issuer: Some(h),
+            required: Rights::VIEW | Rights::HID,
+            origin: CandidateOrigin::AdapterDom,
+        })
+        .expect("publish candidates");
+
+    rig.deliver("r2");
+    rig.wait_for_macro_finished(1);
+    assert_eq!(rig.acts().len(), 1);
+    assert_eq!(rig.acts()[0].op, ActOp::Click);
+    assert_eq!(rig.acts()[0].object_id, Some(42));
+    let finished = rig.events("macro.finished");
+    assert_eq!(finished.len(), 1);
+    assert_eq!(finished[0].data["kind"], "returned");
+    assert_eq!(finished[0].data["value"], true);
+    assert_eq!(finished[0].data["derived_effect_ledger"]["applied"], 1);
+
+    // Unmatched filter skips cleanly without emitting any device action.
+    rig.deliver("r2");
+    rig.wait_for_macro_finished(2);
+    assert_eq!(rig.acts().len(), 1, "unmatched $set must not emit a click");
+    let finished = rig.events("macro.finished");
+    assert_eq!(finished.len(), 2);
+    assert_eq!(finished[1].data["kind"], "returned");
+    assert_eq!(finished[1].data["value"], false);
+    assert_eq!(finished[1].data["steps"][0]["status"], "Skipped(NoTarget)");
+    rig.host.shutdown();
+}
+
+#[test]
+fn direct_macro_set_enforces_view_authority_freshness_and_issuer() {
+    use hyperreactor_kernel::adapter::Candidate;
+    use hyperreactor_kernel::host::program::tools::{CandidateObservation, CandidateOrigin};
+
+    let trig_no_view = direct_trigger(
+        Some(0),
+        91,
+        Some(1),
+        "no_view",
+        "auto",
+        10,
+        json!(["fire", "renew", "commit", "run", "hid"]),
+    );
+    let trig_ok = direct_trigger(Some(1), 91, Some(1), "ok", "auto", 10, all_rights());
+    let mut cfg: Value = serde_json::from_str(&host_config(vec![trig_no_view, trig_ok])).unwrap();
+    cfg["device"]["scene_max_age_us"] = json!(10_000_000);
+    let mut rig = Rig::start_without_model(&cfg.to_string());
+    let h_no_view = rig.handle("T1");
+    let h_ok = rig.handle("T2");
+
+    let def = macro_def(
+        "91",
+        1,
+        json!([]),
+        "bool",
+        json!([
+            {
+                "id": "act",
+                "after": [],
+                "rights": ["hid"],
+                "body": {
+                    "kind": "effect",
+                    "op": "click",
+                    "target": {"$set": {"kind": "button"}},
+                    "args": {},
+                    "resources": ["hid"],
+                    "high_risk": false
+                }
+            },
+            {"id": "ret", "after": ["act"], "rights": [], "body": {"kind": "return", "value": true}}
+        ]),
+        json!(["hid"]),
+        click_effects(),
+    );
+    publish(&mut rig, &def, &[h_no_view, h_ok]);
+
+    let scene_state = rig.host.scene().clone();
+    let viewport = scene_state.viewport.expect("observed viewport");
+    rig.host
+        .tools_mut()
+        .publish_candidates(&CandidateObservation {
+            items: vec![Candidate {
+                object_id: 7,
+                kind: "button".to_owned(),
+                label: "Go".to_owned(),
+                x: 15,
+                y: 15,
+                w: 30,
+                h: 20,
+                selected: false,
+                generation: scene_state.epoch,
+            }],
+            namespace: 1,
+            epoch: scene_state.epoch,
+            revision: scene_state.revision,
+            captured_us: rig.now,
+            dpr: scene_state.dpr(),
+            viewport: hyperreactor_kernel::adapter::Viewport {
+                w: viewport.w,
+                h: viewport.h,
+                dpr: viewport.dpr,
+            },
+            roi: None,
+            request: 1,
+            generation: scene_state.generation,
+            issuer: Some(h_ok),
+            required: Rights::VIEW | Rights::HID,
+            origin: CandidateOrigin::AdapterDom,
+        })
+        .expect("publish candidates");
+
+    // 1. Trigger without VIEW right is refused fail-closed.
+    rig.deliver("no_view");
+    assert!(rig.acts().is_empty());
+    let finished = rig.events("macro.finished");
+    assert_eq!(finished[0].data["kind"], "failed");
+
+    // 2. Advance past candidate_max_age_us (2s default) while scene stays live (<10s): stale snapshot skips act (`Unreachable` return).
+    rig.now += 2_500_000;
+    rig.deliver("ok");
+    assert!(rig.acts().is_empty());
+    let finished = rig.events("macro.finished");
+    assert_eq!(finished[1].data["kind"], "failed");
+    assert_eq!(finished[1].data["steps"][0]["status"], "Skipped(NoTarget)");
+
+    // 3. Re-publish fresh candidates with unprivileged issuer -> rejected fail-closed.
+    rig.host
+        .tools_mut()
+        .publish_candidates(&CandidateObservation {
+            items: vec![Candidate {
+                object_id: 8,
+                kind: "button".to_owned(),
+                label: "Go".to_owned(),
+                x: 15,
+                y: 15,
+                w: 30,
+                h: 20,
+                selected: false,
+                generation: scene_state.epoch,
+            }],
+            namespace: 1,
+            epoch: scene_state.epoch,
+            revision: scene_state.revision,
+            captured_us: rig.now,
+            dpr: scene_state.dpr(),
+            viewport: hyperreactor_kernel::adapter::Viewport {
+                w: viewport.w,
+                h: viewport.h,
+                dpr: viewport.dpr,
+            },
+            roi: None,
+            request: 2,
+            generation: scene_state.generation,
+            issuer: Some(h_no_view),
+            required: Rights::VIEW | Rights::HID,
+            origin: CandidateOrigin::AdapterDom,
+        })
+        .expect("publish candidates with unprivileged issuer");
+    rig.deliver("ok");
+    assert!(rig.acts().is_empty());
+    let finished = rig.events("macro.finished");
+    assert_eq!(finished[2].data["kind"], "failed");
+    rig.host.shutdown();
+}
+
+#[test]
+fn direct_macro_set_task_deduplicates_and_quarantines_via_target_set() {
+    use hyperreactor_kernel::adapter::Candidate;
+    use hyperreactor_kernel::host::program::tools::{CandidateObservation, CandidateOrigin};
+    use hyperreactor_kernel::targets::TaskKey;
+
+    let t1 = direct_trigger(Some(0), 92, Some(1), "go", "auto", 10, all_rights());
+    let config = host_config(vec![t1]);
+    let mut rig = Rig::start_without_model(&config);
+    let handle = rig.handle("T1");
+
+    let def = macro_def(
+        "92",
+        1,
+        json!([]),
+        "bool",
+        json!([
+            {
+                "id": "act",
+                "after": [],
+                "rights": ["hid"],
+                "body": {
+                    "kind": "effect",
+                    "op": "click",
+                    "target": {"$set": {"kind": "button", "task": "claim_all"}},
+                    "args": {},
+                    "resources": ["hid"],
+                    "high_risk": false
+                }
+            },
+            {"id": "ret", "after": [], "rights": [], "body": {"kind": "return", "value": {"$step.ok": "act"}}}
+        ]),
+        json!(["hid"]),
+        click_effects(),
+    );
+    publish(&mut rig, &def, &[handle]);
+
+    let scene_state = rig.host.scene().clone();
+    let viewport = scene_state.viewport.expect("observed viewport");
+    rig.host
+        .tools_mut()
+        .publish_candidates(&CandidateObservation {
+            items: vec![
+                Candidate {
+                    object_id: 10,
+                    kind: "button".to_owned(),
+                    label: "Claim".to_owned(),
+                    x: 10,
+                    y: 10,
+                    w: 40,
+                    h: 20,
+                    selected: false,
+                    generation: scene_state.epoch,
+                },
+                Candidate {
+                    object_id: 11,
+                    kind: "button".to_owned(),
+                    label: "Claim".to_owned(),
+                    x: 70,
+                    y: 10,
+                    w: 40,
+                    h: 20,
+                    selected: false,
+                    generation: scene_state.epoch,
+                },
+            ],
+            namespace: 1,
+            epoch: scene_state.epoch,
+            revision: scene_state.revision,
+            captured_us: rig.now,
+            dpr: scene_state.dpr(),
+            viewport: hyperreactor_kernel::adapter::Viewport {
+                w: viewport.w,
+                h: viewport.h,
+                dpr: viewport.dpr,
+            },
+            roi: None,
+            request: 1,
+            generation: scene_state.generation,
+            issuer: Some(handle),
+            required: Rights::VIEW | Rights::HID,
+            origin: CandidateOrigin::AdapterDom,
+        })
+        .expect("publish candidates");
+
+    // 1. First invocation consumes object 10.
+    rig.deliver("go");
+    assert_eq!(rig.acts().len(), 1);
+    assert_eq!(rig.acts()[0].object_id, Some(10));
+
+    // 2. Second invocation on same scene clicks object 11, not 10; leave outcome uncertain -> quarantined!
+    rig.device.script([ActScript::uncertain("ambiguous")]);
+    rig.deliver("go");
+    assert_eq!(rig.acts().len(), 2);
+    assert_eq!(rig.acts()[1].object_id, Some(11));
+
+    let region = rig.host.scene().viewport_roi().expect("viewport roi");
+    let max_age = rig.host.candidate_max_age_us();
+    let set = rig.host.tools_mut().shared_any_set(region, max_age);
+    let task_key = TaskKey {
+        scope: 0,
+        id: hyperreactor_kernel::host::program::tools::task_hash("claim_all"),
+    };
+    let stats = set.ledger_stats(task_key);
+    assert_eq!(stats.consumed, 1);
+    assert_eq!(stats.quarantined, 1);
+
+    // 3. Third invocation skips cleanly: object 10 is consumed and object 11 is quarantined.
+    rig.deliver("go");
+    assert_eq!(rig.acts().len(), 2, "must not retry consumed or quarantined member");
+    let finished = rig.events("macro.finished");
+    assert_eq!(finished.len(), 3);
+    assert_eq!(finished[2].data["kind"], "returned");
+    assert_eq!(finished[2].data["value"], false);
+    assert_eq!(finished[2].data["steps"][0]["status"], "Skipped(NoTarget)");
+    rig.host.shutdown();
+}
+
+#[test]
+fn direct_macro_set_track_and_drag_object_work_end_to_end() {
+    use hyperreactor_kernel::adapter::Candidate;
+    use hyperreactor_kernel::host::program::tools::{CandidateObservation, CandidateOrigin};
+    use hyperreactor_kernel::roi::Roi;
+    use hyperreactor_kernel::tracking::{Method, Policy as TrackPolicy, Tracker};
+    use hyperreactor_kernel::vision::Icon;
+
+    let scripts = vec![
+        vec![
+            answer("m1", "macro", r#"{"id":"93","args":[{"track":"t1"}]}"#),
+            done(),
+        ],
+        vec![
+            answer(
+                "m2",
+                "macro",
+                r#"{"id":"93","args":[{"track":"t1","algorithm":"bogus"}]}"#,
+            ),
+            done(),
+        ],
+    ];
+    let t_drag = direct_trigger(Some(1), 94, None, "drg", "auto", 10, all_rights());
+    let config = host_config(vec![publisher(0, "reactor", "r2"), t_drag]);
+    let mut rig = Rig::start(&config, scripts);
+    let h_track = rig.handle("T1");
+    let h_drag = rig.handle("T2");
+
+    let track_def = macro_def(
+        "93",
+        1,
+        json!([{"name": "alg", "ty": "map", "required": true}]),
+        "bool",
+        json!([
+            {
+                "id": "act",
+                "after": [],
+                "rights": ["hid"],
+                "body": {
+                    "kind": "effect",
+                    "op": "click",
+                    "target": {"$set": {"$param": "alg"}},
+                    "args": {},
+                    "resources": ["hid"],
+                    "high_risk": false
+                }
+            },
+            {"id": "ret", "after": ["act"], "rights": [], "body": {"kind": "return", "value": true}}
+        ]),
+        json!(["hid"]),
+        click_effects(),
+    );
+    let drag_def = macro_def(
+        "94",
+        1,
+        json!([]),
+        "bool",
+        json!([
+            {
+                "id": "act",
+                "after": [],
+                "rights": ["hid"],
+                "body": {
+                    "kind": "effect",
+                    "op": "drag",
+                    "target": {"$set": {"kind": "card", "label": "Ace"}},
+                    "args": {"to": [300, 400]},
+                    "resources": ["hid"],
+                    "high_risk": false
+                }
+            },
+            {"id": "ret", "after": ["act"], "rights": [], "body": {"kind": "return", "value": true}}
+        ]),
+        json!(["hid"]),
+        json!({"actions": ["drag"], "resources": ["hid"], "max_effects": 1, "allow_high_risk": false}),
+    );
+    publish(&mut rig, &track_def, &[h_track]);
+    publish(&mut rig, &drag_def, &[h_drag]);
+
+    // Setup view pool + tracker at (12, 12).
+    let bounds = Roi::new(0, 0, 32, 32).unwrap();
+    let pool = rig.host.tools_mut().view(bounds).expect("view pool");
+    let mut pixels = vec![0u8; 32 * 32 * 4];
+    for y in 8..16 {
+        for x in 8..16 {
+            let off = (y * 32 + x) * 4;
+            pixels[off..off + 4].copy_from_slice(&[255, 0, 0, 255]);
+        }
+    }
+    pool.lock()
+        .unwrap()
+        .try_publish(rig.now, |dst| {
+            dst.copy_from_slice(&pixels);
+            Ok(())
+        })
+        .expect("publish view frame");
+    let frame = pool.lock().unwrap().latest().expect("latest frame");
+    let icon = Arc::new(
+        Icon::bgra(8, 8, vec![255, 0, 0, 255].repeat(64), 8).expect("icon"),
+    );
+    let tracker = Tracker::start(
+        h_track,
+        icon,
+        bounds,
+        &frame,
+        (12, 12),
+        TrackPolicy {
+            speed_px_s: 1_000,
+            max_gap_us: 1_000_000,
+            max_age_us: 1_000_000,
+            max_error_px: 2,
+        },
+        Method::LastPosition,
+        None,
+    )
+    .expect("tracker starts");
+    rig.host.tools_mut().bind_track("t1", tracker.reference());
+
+    // 1. Track hit clicks (12, 12).
+    rig.deliver("r2");
+    rig.wait_for_macro_finished(1);
+    assert_eq!(rig.acts().len(), 1);
+    assert_eq!(rig.acts()[0].op, ActOp::Click);
+    assert_eq!(rig.acts()[0].at.map(|p| (p.x, p.y)), Some((12.0, 12.0)));
+
+    // 2. Unknown explicit tracking algorithm rejects fail-closed.
+    rig.deliver("r2");
+    rig.wait_for_macro_finished(2);
+    assert_eq!(rig.acts().len(), 1);
+    let finished = rig.events("macro.finished");
+    assert_eq!(finished[1].data["kind"], "failed");
+
+    // 3. DragObject from $set candidate.
+    let scene_state = rig.host.scene().clone();
+    let viewport = scene_state.viewport.expect("observed viewport");
+    rig.host
+        .tools_mut()
+        .publish_candidates(&CandidateObservation {
+            items: vec![Candidate {
+                object_id: 55,
+                kind: "card".to_owned(),
+                label: "Ace of Spades".to_owned(),
+                x: 20,
+                y: 30,
+                w: 40,
+                h: 60,
+                selected: false,
+                generation: scene_state.epoch,
+            }],
+            namespace: 1,
+            epoch: scene_state.epoch,
+            revision: scene_state.revision,
+            captured_us: rig.now,
+            dpr: scene_state.dpr(),
+            viewport: hyperreactor_kernel::adapter::Viewport {
+                w: viewport.w,
+                h: viewport.h,
+                dpr: viewport.dpr,
+            },
+            roi: None,
+            request: 1,
+            generation: scene_state.generation,
+            issuer: Some(h_drag),
+            required: Rights::VIEW | Rights::HID,
+            origin: CandidateOrigin::AdapterDom,
+        })
+        .expect("publish card candidate");
+    rig.deliver("drg");
+    assert_eq!(rig.acts().len(), 2);
+    assert_eq!(rig.acts()[1].op, ActOp::Drag);
+    assert_eq!(rig.acts()[1].object_id, Some(55));
+    assert_eq!(rig.acts()[1].at.map(|p| (p.x, p.y)), Some((300.0, 400.0)));
+    // A drag carrying TargetSet metadata must fail closed until drag has a
+    // reservation-aware ledger path. It must not silently drop task/scope and
+    // run as an ordinary, repeatable DragObject effect.
+    let mut drag_task_def = drag_def.clone();
+    drag_task_def["version"] = json!(2);
+    drag_task_def["steps"][0]["body"]["target"]["$set"]["task"] = json!("drag-task");
+    publish(&mut rig, &drag_task_def, &[h_drag]);
+    rig.deliver("drg");
+    assert_eq!(rig.acts().len(), 2);
+    let finished = rig.events("macro.finished");
+    assert_eq!(finished.last().unwrap().data["kind"], "failed");
+    rig.host.shutdown();
+}
+
