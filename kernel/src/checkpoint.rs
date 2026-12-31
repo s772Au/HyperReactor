@@ -1067,25 +1067,48 @@ pub fn resume_restored_trigger(kernel: &mut crate::Kernel, h: crate::Handle) -> 
 #[cfg(windows)]
 pub(crate) fn process_alive(pid: u32) -> Option<bool> {
     use windows_sys::Win32::Foundation::{
-        CloseHandle, ERROR_INVALID_PARAMETER, GetLastError, STILL_ACTIVE,
+        CloseHandle, ERROR_INVALID_PARAMETER, GetLastError, WAIT_FAILED, WAIT_OBJECT_0,
+        WAIT_TIMEOUT,
     };
     use windows_sys::Win32::System::Threading::{
-        GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+        OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, WaitForSingleObject,
     };
     // SAFETY: plain Win32 query calls; the handle is closed on every path that
-    // opened one and the out-pointer is a valid local.
+    // opened one. Waiting with a zero timeout observes the process object's
+    // signaled state directly, so a process that deliberately exits with the
+    // conventional STILL_ACTIVE value (259) is still classified as dead.
     unsafe {
-        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        let handle = OpenProcess(
+            PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE,
+            0,
+            pid,
+        );
         if handle.is_null() {
             return Some(GetLastError() != ERROR_INVALID_PARAMETER);
         }
-        let mut code = 0u32;
-        let ok = GetExitCodeProcess(handle, &mut code);
+        let state = WaitForSingleObject(handle, 0);
         CloseHandle(handle);
-        if ok == 0 {
-            return None;
+        match state {
+            WAIT_OBJECT_0 => Some(false),
+            WAIT_TIMEOUT => Some(true),
+            WAIT_FAILED => None,
+            _ => None,
         }
-        Some(code == STILL_ACTIVE as u32)
+    }
+}
+
+#[cfg(all(test, windows))]
+mod process_alive_tests {
+    use super::process_alive;
+
+    #[test]
+    fn current_process_is_alive() {
+        assert_eq!(process_alive(std::process::id()), Some(true));
+    }
+
+    #[test]
+    fn an_invalid_pid_is_dead() {
+        assert_eq!(process_alive(u32::MAX), Some(false));
     }
 }
 
