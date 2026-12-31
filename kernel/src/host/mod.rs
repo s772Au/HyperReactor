@@ -1745,7 +1745,24 @@ impl Host {
             .rounds
             .by_stream(stream)
             .and_then(|id| self.rounds.get(id))
-            .is_some_and(|round| round.ledger.uncertain > 0);
+            .is_some_and(|round| round.ledger.uncertain > 0)
+            || matches!(
+                self.bridge.macro_effect_terminal(stream),
+                Some(device_bridge::MacroEffectTerminal::Uncertain(_))
+            );
+        self.settle_tool_stream_with_uncertain(stream, status, uncertain, now);
+    }
+
+    pub(crate) fn settle_tool_stream_with_uncertain(
+        &mut self,
+        stream: Stream,
+        status: crate::tools::Status,
+        uncertain: bool,
+        now: u64,
+    ) {
+        if !self.tools.has_pending_any(stream) {
+            return;
+        }
         let settlement = self.tools.settle_any(stream, status, uncertain, now);
         // A receipt may have just queued a quarantine transition (unknown
         // outcome, success without a device success report) or observed expiry.
@@ -8822,4 +8839,5 @@ mod evidence_precompute_tests {
         assert_eq!(keys_a2.as_ref(), &[image_evidence_key(url)][..]);
     }
 }
+
 
