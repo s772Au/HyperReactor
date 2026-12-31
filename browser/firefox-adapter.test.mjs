@@ -128,7 +128,7 @@ const rejected = (reply, code) => {
 
 class Adapter {
   static async start(extra = [], url = FIXTURE, { allowRoot = true } = {}) {
-    const args = [ADAPTER, "--url", url, "--headless", ...(allowRoot ? ["--allow-root", BROWSER_DIR] : []), ...extra];
+    const args = [ADAPTER, "--url", url, "--headless", "--channel", "firefox", ...(allowRoot ? ["--allow-root", BROWSER_DIR] : []), ...extra];
     const child = spawn(process.execPath, args, { stdio: ["pipe", "pipe", "pipe"] });
     const adapter = new Adapter(child);
     try {
@@ -1245,6 +1245,7 @@ test("startup refuses missing/blank URLs, disallowed file/http sources and bad o
     { args: ["--headless", "--url", "http://127.0.0.1:9/"], stderr: /not in --allow-origin/ },
     { args: ["--headless", "--url", FIXTURE, "--viewport", "native"], stderr: /viewport/ },
     { args: ["--headless", "--url", FIXTURE, "--allow-root", BROWSER_DIR, "--allow-origin", "http://127.0.0.1:9/x"], stderr: /allow-origin/ },
+    { args: ["--headless", "--url", FIXTURE, "--channel", "chromium"], stderr: /must be firefox/ },
     { args: ["--headless", "--headed", "--url", FIXTURE, "--allow-root", BROWSER_DIR], stderr: /cannot be combined/ },
     { args: ["--headless", "--url", pathToFileURL(join(BROWSER_DIR, "..", "package.json")).href], stderr: /outside every --allow-root/ },
   ];
@@ -1506,3 +1507,4 @@ test("a subframe inside the allowed origin loads and the main document stays dri
   assert.equal(Number(await a.text("#click-out")), clickBefore + 1);
   assert.equal(a.messages.some((m) => m.type === "estop"), false);
 });
+
