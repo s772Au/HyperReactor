@@ -4782,3 +4782,271 @@ fn main() {
     runner.borrow_mut().shutdown(&mut host);
     let _ = std::fs::remove_dir_all(root);
 }
+
+#[test]
+fn trusted_programs_and_managed_deployment_validation_matches_the_documented_contract() {
+    use hyperreactor_kernel::host::config::ConfigError;
+
+    let (config, _) = HostConfig::check(r#"{"device":{"url":"about:blank"}}"#, 0)
+        .unwrap_or_else(|errors| panic!("default programs: {errors:?}"));
+    assert!(config.programs.trusted.is_empty());
+    assert!(config.programs.managed.is_none());
+    assert_eq!(config.programs.pool_long_workers, 64);
+
+    let (config, _) = HostConfig::check(
+        r#"{"device":{"url":"about:blank"},"programs":{"trusted":["kernel","any_click","track_click"]}}"#,
+        0,
+    )
+    .unwrap_or_else(|errors| panic!("tool programs with tools enabled: {errors:?}"));
+    assert_eq!(
+        config.programs.trusted,
+        ["kernel", "any_click", "track_click"]
+    );
+
+    let (config, _) = HostConfig::check(
+        r#"{"device":{"url":"about:blank"},"programs":{"managed":{"runtime":"app_container","roi_protocol":true,"roi_tiles":true,"roi_relay":true,"max_workers":2,"submissions":[{"source":"src/main.rs","language":"rust","trust":"trusted"},{"source":"src/other.cpp","language":"cpp","trust":"trusted"}]}}}"#,
+        0,
+    )
+    .unwrap_or_else(|errors| panic!("managed deployment: {errors:?}"));
+    let managed = config
+        .programs
+        .managed
+        .as_ref()
+        .unwrap_or_else(|| panic!("programs.managed must parse"));
+    assert_eq!(managed.runtime, "app_container");
+    assert!(managed.roi_protocol);
+    assert!(managed.roi_tiles);
+    assert!(managed.roi_relay);
+    assert_eq!(managed.max_workers, 2);
+    assert_eq!(managed.root, "target/managed");
+    assert_eq!(managed.id_base, 1 << 32);
+    assert_eq!(managed.submissions.len(), 2);
+    assert_eq!(managed.submissions[0].language, "rust");
+    assert_eq!(managed.submissions[1].language, "cpp");
+
+    let rejected = |text: &str| match HostConfig::check(text, 0) {
+        Ok(_) => panic!("configuration should be refused: {text}"),
+        Err(errors) => errors,
+    };
+
+    assert_eq!(
+        rejected(r#"{"device":{"url":"about:blank"},"programs":{"trusted":["nope"]}}"#),
+        vec![ConfigError::new(
+            "programs.trusted[0]",
+            "unknown in-process program `nope`; this host provides kernel, any_click, track_click"
+        )]
+    );
+    assert_eq!(
+        rejected(
+            r#"{"device":{"url":"about:blank"},"tools":{"enabled":false},"programs":{"trusted":["any_click","track_click","kernel"]}}"#
+        ),
+        vec![
+            ConfigError::new(
+                "programs.trusted[0]",
+                "`any_click` is a tool program and needs `tools.enabled`: true"
+            ),
+            ConfigError::new(
+                "programs.trusted[1]",
+                "`track_click` is a tool program and needs `tools.enabled`: true"
+            ),
+        ]
+    );
+    assert_eq!(
+        rejected(
+            r#"{"device":{"url":"about:blank"},"programs":{"managed":{"runtime":"wasm","submissions":[{"source":"src/main.rs","language":"rust","trust":"trusted"}]}}}"#
+        ),
+        vec![ConfigError::new(
+            "programs.managed.runtime",
+            "unknown runtime `wasm`; use `app_container` or `trusted_low_integrity`"
+        )]
+    );
+    assert_eq!(
+        rejected(
+            r#"{"device":{"url":"about:blank"},"programs":{"managed":{"roi_tiles":true,"roi_relay":true,"submissions":[{"source":"src/main.rs","language":"rust","trust":"trusted"}]}}}"#
+        ),
+        vec![ConfigError::new(
+            "programs.managed.roi_protocol",
+            "roi_tiles and roi_relay require roi_protocol"
+        )]
+    );
+    assert_eq!(
+        rejected(r#"{"device":{"url":"about:blank"},"programs":{"managed":{}}}"#),
+        vec![ConfigError::new(
+            "programs.managed.submissions",
+            "no source to deploy: list at least one managed program"
+        )]
+    );
+    assert_eq!(
+        rejected(
+            r#"{"device":{"url":"about:blank"},"programs":{"managed":{"max_workers":1,"submissions":[{"source":"a.rs","language":"rust","trust":"trusted"},{"source":"b.cpp","language":"cpp","trust":"trusted"}]}}}"#
+        ),
+        vec![ConfigError::new(
+            "programs.managed.submissions",
+            "submission count exceeds programs.managed.max_workers"
+        )]
+    );
+    assert_eq!(
+        rejected(
+            r#"{"device":{"url":"about:blank"},"programs":{"managed":{"roi_inputs":["T1"],"submissions":[{"source":"src/main.rs","language":"rust","trust":"trusted"}]}}}"#
+        ),
+        vec![ConfigError::new(
+            "programs.managed.roi_inputs[0]",
+            "requires roi_protocol and a Managed Trigger with VIEW and one explicit latest ROI"
+        )]
+    );
+    assert_eq!(
+        rejected(
+            r#"{"device":{"url":"about:blank"},"programs":{"managed":{"relay_grants":[{"from":"A","to":"B"}],"submissions":[{"source":"src/main.rs","language":"rust","trust":"trusted"}]}}}"#
+        ),
+        vec![ConfigError::new(
+            "programs.managed.relay_grants[0]",
+            "requires roi_relay, a Managed sender with SIGNAL and DELEGATE_FRAME and a distinct callable Managed signal target"
+        )]
+    );
+}
+
+#[test]
+fn managed_submission_entries_and_revision_validation_matches_the_documented_contract() {
+    use hyperreactor_kernel::host::config::ConfigError;
+
+    let (config, _) = HostConfig::check(
+        r#"{"device":{"url":"about:blank"},"programs":{"managed":{"submissions":[{"source":"src/main.rs","language":"rust","trust":"trusted","entries":[{"name":"look","rights":["fire","run"],"concurrency":1},{"name":"click_","rights":["fire","run","hid"],"exclusive":true}]}]}}}"#,
+        0,
+    )
+    .unwrap_or_else(|errors| panic!("managed entries: {errors:?}"));
+    let managed = config
+        .programs
+        .managed
+        .as_ref()
+        .unwrap_or_else(|| panic!("programs.managed must parse"));
+    let entries = managed.submissions[0]
+        .entries
+        .as_ref()
+        .unwrap_or_else(|| panic!("submission entries must parse"));
+    assert_eq!(entries.len(), 2);
+    assert_eq!(entries[0].name, "look");
+    assert_eq!(entries[0].rights, ["fire", "run"]);
+    assert!(!entries[0].exclusive);
+    assert_eq!(entries[0].concurrency, 1);
+    assert_eq!(entries[1].name, "click_");
+    assert!(entries[1].exclusive);
+    assert_eq!(entries[1].concurrency, 0);
+
+    let rejected = |text: &str| match HostConfig::check(text, 0) {
+        Ok(_) => panic!("configuration should be refused: {text}"),
+        Err(errors) => errors,
+    };
+
+    for id_base in ["0", "18446744073709551615"] {
+        assert_eq!(
+            rejected(&format!(
+                r#"{{"device":{{"url":"about:blank"}},"programs":{{"managed":{{"id_base":{id_base},"submissions":[{{"source":"src/main.rs","language":"rust","trust":"trusted"}}]}}}}}}"#
+            )),
+            vec![ConfigError::new(
+                "programs.managed.id_base",
+                format!("revision {id_base} collides with a reserved in-process program id")
+            )],
+            "id_base {id_base}"
+        );
+    }
+    assert_eq!(
+        rejected(
+            r#"{"device":{"url":"about:blank"},"programs":{"managed":{"submissions":[{"source":"src/main.rs","language":"rust","trust":"untrusted"}]}}}"#
+        ),
+        vec![ConfigError::new(
+            "programs.managed.submissions[0].trust",
+            "untrusted sources are never deployed: the compiler is not sandboxed, only host-reviewed sources are accepted"
+        )]
+    );
+    assert_eq!(
+        rejected(
+            r#"{"device":{"url":"about:blank"},"programs":{"managed":{"submissions":[{"source":"src/main.rs","language":"go","trust":"trusted"}]}}}"#
+        ),
+        vec![ConfigError::new(
+            "programs.managed.submissions[0].language",
+            "unsupported language `go`; use `rust` or `cpp`"
+        )]
+    );
+    assert_eq!(
+        rejected(
+            r#"{"device":{"url":"about:blank"},"programs":{"managed":{"submissions":[{"source":"  ","language":"rust","trust":"trusted"}]}}}"#
+        ),
+        vec![ConfigError::new(
+            "programs.managed.submissions[0].source",
+            "the source file must be named"
+        )]
+    );
+    assert_eq!(
+        rejected(
+            r#"{"device":{"url":"about:blank"},"programs":{"managed":{"submissions":[{"entries":[],"source":" ","language":"go","trust":"untrusted"}]}}}"#
+        ),
+        vec![
+            ConfigError::new(
+                "programs.managed.submissions[0].entries",
+                "entry list cannot be empty"
+            ),
+            ConfigError::new(
+                "programs.managed.submissions[0].language",
+                "unsupported language `go`; use `rust` or `cpp`"
+            ),
+            ConfigError::new(
+                "programs.managed.submissions[0].source",
+                "the source file must be named"
+            ),
+            ConfigError::new(
+                "programs.managed.submissions[0].trust",
+                "untrusted sources are never deployed: the compiler is not sandboxed, only host-reviewed sources are accepted"
+            ),
+        ]
+    );
+    assert_eq!(
+        rejected(
+            r#"{"device":{"url":"about:blank"},"programs":{"managed":{"submissions":[{"source":"a.rs","language":"rust","trust":"trusted","entries":[{"name":"bad name","rights":["fire","run"],"concurrency":1}]}]}}}"#
+        ),
+        vec![ConfigError::new(
+            "programs.managed.submissions[0].entries[0]",
+            "invalid managed entry name"
+        )]
+    );
+    assert_eq!(
+        rejected(
+            r#"{"device":{"url":"about:blank"},"programs":{"managed":{"submissions":[{"source":"a.rs","language":"rust","trust":"trusted","entries":[{"name":"tap","rights":["fire","run"],"concurrency":1},{"name":"tap","rights":["fire","run"],"concurrency":1}]}]}}}"#
+        ),
+        vec![ConfigError::new(
+            "programs.managed.submissions[0].entries[1].name",
+            "duplicate entry"
+        )]
+    );
+    for entry in [
+        r#"{"name":"tap","rights":["fire","run"]}"#,
+        r#"{"name":"tap","rights":["fire","run"],"exclusive":true,"concurrency":1}"#,
+        r#"{"name":"tap","rights":["fire","run"],"concurrency":5}"#,
+    ] {
+        assert_eq!(
+            rejected(&format!(
+                r#"{{"device":{{"url":"about:blank"}},"programs":{{"managed":{{"submissions":[{{"source":"a.rs","language":"rust","trust":"trusted","entries":[{entry}]}}]}}}}}}"#
+            )),
+            vec![ConfigError::new(
+                "programs.managed.submissions[0].entries[0]",
+                "use exclusive=true or concurrency between 1 and 4"
+            )],
+            "entry {entry}"
+        );
+    }
+    for (rights, why) in [
+        (r#"["fire","run","fly"]"#, "unknown managed entry right"),
+        (r#"["fire","fire","run"]"#, "duplicate managed entry right"),
+        (r#"["fire"]"#, "managed entries require fire and run"),
+    ] {
+        assert_eq!(
+            rejected(&format!(
+                r#"{{"device":{{"url":"about:blank"}},"programs":{{"managed":{{"submissions":[{{"source":"a.rs","language":"rust","trust":"trusted","entries":[{{"name":"tap","rights":{rights},"concurrency":1}}]}}]}}}}}}"#
+            )),
+            vec![ConfigError::new(
+                "programs.managed.submissions[0].entries[0]",
+                why
+            )],
+            "rights {rights}"
+        );
+    }
+}
