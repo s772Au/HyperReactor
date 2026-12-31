@@ -1,6 +1,6 @@
 # Roadmap
 
-[中文方向与验收](docs/checkpoints/2026-12-29-trigger-directions.md) · [协作接续与资源计划](docs/checkpoints/2026-12-31-collaboration-plan.md) · [Design principles](docs/PHILOSOPHY.md) · [Testing guide](docs/TESTING.md)
+[中文方向与验收](docs/checkpoints/2026-12-29-trigger-directions.md) · [协作接续与资源计划](docs/checkpoints/2026-12-31-collaboration-plan.md) · [Agent collaboration](docs/AGENT-COLLABORATION.md) · [Design principles](docs/PHILOSOPHY.md) · [Testing guide](docs/TESTING.md)
 
 **Give each Trigger the same lifecycle across sensors, models and devices.** A user should be able to choose a browser, replace a remote vision call with a local detector or install a long-running agent without giving up cancellation, permissions or receipts. This is an early alpha. The [public baseline](docs/BASELINE.md) describes the initial release. The checks below distinguish existing paths from proposed work.
 
@@ -56,3 +56,4 @@ Keep the keyless example, cold browser start, nonzero host clocks, slow capture 
 Compare light and heavy tasks on matched arrivals, including sustained load. Report completed and rejected work by class, longest wait, frame age, cancellation, CPU, memory, P50/P95/P99/P99.9, maxima and failures. Use 10,000 observations per configuration, five runs and a longer stability run before making a performance claim. Record the clock and the start and end events for each interval.
 
 [Starter tasks](CONTRIBUTING.md#starter-tasks) · [Small offline checks](docs/checkpoints/2026-12-29-trigger-directions.md#离线复核)
+
