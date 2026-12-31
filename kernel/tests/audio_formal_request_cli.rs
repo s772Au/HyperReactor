@@ -1207,3 +1207,227 @@ fn check_token_budget(direct: bool) {
     assert!(stderr.contains("OverBudget"));
     assert!(!stderr.contains(AUDIO_WAV_DATA_URL_PREFIX));
 }
+
+/// The offline audio bridge accepts the documented maximum of 64 real chunks
+/// and refuses a 65th planned chunk before any Host request is fabricated.
+#[test]
+fn audio_request_allows_exactly_64_chunks_and_rejects_65_before_any_request() {
+    let rights = ["fire", "renew", "commit", "inference", "hid", "view"];
+    let cfg = temp("chunk-cap.json", &config("wav-in", &rights));
+    let cfg_text = cfg.0.to_str().unwrap();
+
+    let samples64: Vec<i16> = (0..64).collect();
+    let wav64 = temp(
+        "64-chunks.wav",
+        &riff(&[
+            chunk(b"fmt ", &pcm_fmt(1, 1, 8_000, 16)),
+            chunk(b"data", &pcm_bytes(&samples64)),
+        ]),
+    );
+    let out = run(&[
+        "audio-request",
+        "--config",
+        cfg_text,
+        "--wav",
+        wav64.0.to_str().unwrap(),
+        "--trigger",
+        "T1",
+        "--channel",
+        "wav-in",
+        "--feed",
+        "1",
+        "--max-chunk-bytes",
+        "2",
+    ]);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stdout: {} stderr: {}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(out.stderr.is_empty());
+    let records = rows(&out);
+    assert_eq!(
+        records.len(),
+        65,
+        "64 formal requests plus one success summary"
+    );
+    for (index, record) in records[..64].iter().enumerate() {
+        assert_eq!(record["event"], "formal_request", "row {index}");
+        assert_eq!(record["chunk_index"], index as u64);
+        assert_eq!(record["first_frame"], index as u64);
+        assert_eq!(record["frames"], 1);
+        assert_eq!(record["request_index"], index as u64);
+        assert_eq!(record["requests_so_far"], (index + 1) as u64);
+    }
+    let summary = &records[64];
+    assert_eq!(summary["event"], "summary");
+    assert_eq!(summary["status"], "ok");
+    assert_eq!(summary["chunks"], 64);
+    assert_eq!(summary["requests"], 64);
+    assert_eq!(summary["host_model_requests"], 64);
+    assert_eq!(summary["host_model_rounds"], 64);
+    assert_eq!(summary["max_chunks"], 64);
+    assert_eq!(summary["frames"], 64);
+    assert_eq!(summary["total_frames"], 64);
+    assert_eq!(summary["chunk_bytes_bound"], 2);
+    assert_eq!(summary["max_frames_per_chunk"], 1);
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert!(!text.contains(AUDIO_WAV_DATA_URL_PREFIX));
+    assert!(!text.contains("base64,"));
+
+    let samples65: Vec<i16> = (0..65).collect();
+    let wav65 = temp(
+        "65-chunks.wav",
+        &riff(&[
+            chunk(b"fmt ", &pcm_fmt(1, 1, 8_000, 16)),
+            chunk(b"data", &pcm_bytes(&samples65)),
+        ]),
+    );
+    let out = run(&[
+        "audio-request",
+        "--config",
+        cfg_text,
+        "--wav",
+        wav65.0.to_str().unwrap(),
+        "--trigger",
+        "T1",
+        "--channel",
+        "wav-in",
+        "--feed",
+        "1",
+        "--max-chunk-bytes",
+        "2",
+    ]);
+    assert_eq!(
+        out.status.code(),
+        Some(4),
+        "stdout: {} stderr: {}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let records = rows(&out);
+    assert_eq!(records.len(), 1, "one typed preflight error, zero requests");
+    let error = &records[0];
+    assert_eq!(error["schema"], SCHEMA);
+    assert_eq!(error["event"], "error");
+    assert_eq!(error["kind"], "request_limit");
+    assert_eq!(error["chunks_emitted"], 0);
+    assert_eq!(error["requests_emitted"], 0);
+    let typed = error["typed"].as_str().unwrap();
+    assert!(
+        typed.contains("RequestLimit { planned_chunks: 65, limit: 64, max_chunk_bytes: 2 }"),
+        "{typed}"
+    );
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert!(!text.contains("\"event\":\"formal_request\""));
+    assert!(!text.contains("\"event\":\"summary\""));
+    assert!(!text.contains(AUDIO_WAV_DATA_URL_PREFIX));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("hr-host: audio-request:"));
+}
+
+/// The CLI chunk bound follows the documented default 16384, inclusive
+/// 1..=65536 range and frame-alignment minimum before Host startup.
+#[test]
+fn audio_request_chunk_bound_defaults_and_rejects_out_of_range_or_below_frame_bounds() {
+    let rights = ["fire", "renew", "commit", "inference", "hid", "view"];
+    let cfg = temp("chunk-bounds.json", &config("wav-in", &rights));
+    let cfg_text = cfg.0.to_str().unwrap();
+    let samples: Vec<i16> = (0..4).collect();
+    let wav = temp(
+        "chunk-bounds.wav",
+        &riff(&[
+            chunk(b"fmt ", &pcm_fmt(1, 1, 8_000, 16)),
+            chunk(b"data", &pcm_bytes(&samples)),
+        ]),
+    );
+    let wav_text = wav.0.to_str().unwrap();
+    let invoke = |bound: Option<&str>| {
+        let mut args = vec![
+            "audio-request",
+            "--config",
+            cfg_text,
+            "--wav",
+            wav_text,
+            "--trigger",
+            "T1",
+            "--channel",
+            "wav-in",
+            "--feed",
+            "1",
+        ];
+        if let Some(bound) = bound {
+            args.extend_from_slice(&["--max-chunk-bytes", bound]);
+        }
+        run(&args)
+    };
+
+    // Omitting the flag uses the documented 16384-byte default.
+    let out = invoke(None);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stdout: {} stderr: {}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(out.stderr.is_empty());
+    let records = rows(&out);
+    assert_eq!(records.len(), 2);
+    let summary = &records[1];
+    assert_eq!(summary["event"], "summary");
+    assert_eq!(summary["chunks"], 1);
+    assert_eq!(summary["requests"], 1);
+    assert_eq!(summary["frames"], 4);
+    assert_eq!(summary["chunk_bytes_bound"], 16_384);
+    assert_eq!(summary["max_frames_per_chunk"], 8_192);
+
+    // The inclusive upper bound is accepted.
+    let out = invoke(Some("65536"));
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stdout: {} stderr: {}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let records = rows(&out);
+    assert_eq!(records.len(), 2);
+    let summary = &records[1];
+    assert_eq!(summary["event"], "summary");
+    assert_eq!(summary["chunk_bytes_bound"], 65_536);
+    assert_eq!(summary["max_frames_per_chunk"], 32_768);
+
+    for (bound, expected) in [
+        ("0", "InvalidChunkBytes { requested: 0, max: 65536 }"),
+        (
+            "65537",
+            "InvalidChunkBytes { requested: 65537, max: 65536 }",
+        ),
+        ("1", "ChunkBoundBelowFrame { requested: 1, frame_bytes: 2 }"),
+    ] {
+        let out = invoke(Some(bound));
+        assert_eq!(
+            out.status.code(),
+            Some(4),
+            "bound {bound}: stdout: {} stderr: {}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let records = rows(&out);
+        assert_eq!(records.len(), 1, "bound {bound}");
+        let error = &records[0];
+        assert_eq!(error["event"], "error");
+        assert_eq!(error["kind"], "audio_input");
+        assert_eq!(error["chunks_emitted"], 0);
+        assert_eq!(error["requests_emitted"], 0);
+        assert!(
+            error["typed"].as_str().unwrap().contains(expected),
+            "bound {bound}: {error}"
+        );
+        let text = String::from_utf8(out.stdout).unwrap();
+        assert!(!text.contains("\"event\":\"formal_request\""));
+        assert!(!text.contains("\"event\":\"summary\""));
+    }
+}
