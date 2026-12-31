@@ -398,3 +398,65 @@ fn string_step_and_step_ticket_survive_durable_journal_restart_and_readback() {
     assert_eq!(read_audit_journal_bounded(&journal, 65536).expect("bounded readback accepts string step").entries.len(), 4);
     cleanup(&dir);
 }
+
+#[test]
+fn audit_capacity_and_journal_max_bytes_bounds_match_the_configuration_contract() {
+    let dir = unique("audit-config-bounds");
+    let journal = dir.join("audit.journal.jsonl");
+    let text = config_text(&dir, Some(&journal), 65536, false, false);
+    let base: Value = serde_json::from_str(&text).unwrap();
+
+    let mut defaults = base.clone();
+    defaults.as_object_mut().unwrap().remove("audit");
+    let (config, _) = HostConfig::check(&defaults.to_string(), NOW).expect("audit defaults");
+    assert_eq!(config.audit.capacity, 4096);
+    assert_eq!(config.audit.journal.max_bytes, 8 * 1024 * 1024);
+    assert_eq!(config.audit.journal.path, None);
+    assert!(!config.audit.query_enabled);
+
+    for capacity in [1usize, 65_536] {
+        let mut value = base.clone();
+        value["audit"]["capacity"] = json!(capacity);
+        let (config, _) = HostConfig::check(&value.to_string(), NOW)
+            .unwrap_or_else(|errors| panic!("capacity {capacity} should be accepted: {errors:?}"));
+        assert_eq!(config.audit.capacity, capacity);
+    }
+    for capacity in [0usize, 65_537] {
+        let mut value = base.clone();
+        value["audit"]["capacity"] = json!(capacity);
+        let errors = match HostConfig::check(&value.to_string(), NOW) {
+            Ok(_) => panic!("capacity {capacity} should be rejected"),
+            Err(errors) => errors,
+        };
+        assert_eq!(errors.len(), 1, "capacity {capacity}: {errors:?}");
+        assert_eq!(errors[0].path, "audit.capacity");
+        assert_eq!(
+            errors[0].message,
+            "audit.capacity must be between 1 and 65536 records"
+        );
+    }
+
+    for max_bytes in [1024u64, 8 * 1024 * 1024, 64 * 1024 * 1024] {
+        let mut value = base.clone();
+        value["audit"]["journal"]["max_bytes"] = json!(max_bytes);
+        let (config, _) = HostConfig::check(&value.to_string(), NOW).unwrap_or_else(|errors| {
+            panic!("max_bytes {max_bytes} should be accepted: {errors:?}")
+        });
+        assert_eq!(config.audit.journal.max_bytes, max_bytes);
+    }
+    for max_bytes in [1023u64, 64 * 1024 * 1024 + 1] {
+        let mut value = base.clone();
+        value["audit"]["journal"]["max_bytes"] = json!(max_bytes);
+        let errors = match HostConfig::check(&value.to_string(), NOW) {
+            Ok(_) => panic!("max_bytes {max_bytes} should be rejected"),
+            Err(errors) => errors,
+        };
+        assert_eq!(errors.len(), 1, "max_bytes {max_bytes}: {errors:?}");
+        assert_eq!(errors[0].path, "audit.journal.max_bytes");
+        assert_eq!(
+            errors[0].message,
+            "audit.journal.max_bytes must be between 1024 and 67108864 bytes"
+        );
+    }
+    cleanup(&dir);
+}
