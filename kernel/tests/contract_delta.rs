@@ -2757,3 +2757,418 @@ fn validate_at_checks_the_expiry() {
         }])
     );
 }
+
+#[test]
+fn frame_change_source_rules() {
+    let frame_change = || {
+        with(periodic(), |c| {
+            c.source.kind = SourceKind::FrameChange;
+            c.source.period_ms = None;
+            c.source.frame_change = Some(hyperreactor_kernel::contract::config::FrameChangeSpec {
+                feed: 2,
+                ..Default::default()
+            });
+            c.capture.feeds.push(FeedSpec {
+                id: 2,
+                window: latest(2, 1000),
+                ..Default::default()
+            });
+            c.limits.budget.rpm_class = RpmClass::Shared;
+        })
+    };
+    assert_eq!(validate(&frame_change()), Ok(()));
+
+    expect_rule(
+        &with(frame_change(), |c| c.source.frame_change = None),
+        "source.frame_change.required",
+        "source.frame_change",
+    );
+    expect_rule(
+        &with(frame_change(), |c| {
+            c.source.frame_change.as_mut().expect("frame change").feed = 0;
+        }),
+        "source.frame_change.feed.positive",
+        "source.frame_change.feed",
+    );
+    for settle in [0, 5_000] {
+        let config = with(frame_change(), |c| {
+            c.source
+                .frame_change
+                .as_mut()
+                .expect("frame change")
+                .settle_ms = settle;
+        });
+        assert_eq!(validate(&config), Ok(()), "{settle}");
+    }
+    expect_rule(
+        &with(frame_change(), |c| {
+            c.source
+                .frame_change
+                .as_mut()
+                .expect("frame change")
+                .settle_ms = 5_001;
+        }),
+        "source.frame_change.settle_ms.range",
+        "source.frame_change.settle_ms",
+    );
+    for wait in [1, 10_000] {
+        let config = with(frame_change(), |c| {
+            c.source
+                .frame_change
+                .as_mut()
+                .expect("frame change")
+                .max_wait_ms = wait;
+        });
+        assert_eq!(validate(&config), Ok(()), "{wait}");
+    }
+    for wait in [0, 10_001] {
+        let config = with(frame_change(), |c| {
+            c.source
+                .frame_change
+                .as_mut()
+                .expect("frame change")
+                .max_wait_ms = wait;
+        });
+        expect_rule(
+            &config,
+            "source.frame_change.max_wait_ms.range",
+            "source.frame_change.max_wait_ms",
+        );
+    }
+    for cooldown in [0, 60_000] {
+        let config = with(frame_change(), |c| {
+            c.source
+                .frame_change
+                .as_mut()
+                .expect("frame change")
+                .cooldown_ms = cooldown;
+        });
+        assert_eq!(validate(&config), Ok(()), "{cooldown}");
+    }
+    expect_rule(
+        &with(frame_change(), |c| {
+            c.source
+                .frame_change
+                .as_mut()
+                .expect("frame change")
+                .cooldown_ms = 60_001;
+        }),
+        "source.frame_change.cooldown_ms.range",
+        "source.frame_change.cooldown_ms",
+    );
+    expect_rule(
+        &with(frame_change(), |c| {
+            c.source.frame_change.as_mut().expect("frame change").feed = 99;
+        }),
+        "source.frame_change.feed.missing",
+        "source.frame_change.feed",
+    );
+    expect_rule(
+        &with(frame_change(), |c| {
+            c.target.kind = TargetKind::Macro;
+            c.target.r#macro = Some(MacroRef {
+                id: 7,
+                version: Some(2),
+            });
+        }),
+        "source.frame_change.target_kind",
+        "source.frame_change",
+    );
+    // An llm or program target can execute a change-driven Trigger.
+    let program_target = with(frame_change(), |c| {
+        c.target.kind = TargetKind::Program;
+        c.target.program = Some(ProgramRef {
+            id: 17,
+            version: None,
+            function: "predict".into(),
+        });
+        c.target.policy = Policy::Ordered;
+    });
+    assert_eq!(validate(&program_target), Ok(()));
+}
+
+#[test]
+fn view_rules() {
+    let view = |edit: &dyn Fn(&mut hyperreactor_kernel::contract::config::View)| {
+        with(periodic(), |c| {
+            c.view.enabled = true;
+            edit(&mut c.view);
+        })
+    };
+    assert_eq!(validate(&view(&|_| {})), Ok(()));
+    assert_eq!(
+        validate(&view(&|v| {
+            v.modes = vec!["wide".into(), "burst_grid".into()];
+            v.max_fps = 0.1;
+            v.max_window_ms = 1;
+            v.max_ttl_ms = 1;
+            v.max_ttl_turns = 1;
+            v.max_pure_rounds = 1;
+        })),
+        Ok(())
+    );
+    assert_eq!(
+        validate(&view(&|v| {
+            v.max_fps = 120.0;
+            v.max_window_ms = 10_000;
+            v.max_ttl_ms = 60_000;
+            v.max_ttl_turns = 8;
+            v.max_pure_rounds = 8;
+        })),
+        Ok(())
+    );
+
+    expect_rule(
+        &view(&|v| v.modes = vec!["bogus".into()]),
+        "view.modes.known",
+        "view.modes[0]",
+    );
+    expect_rule(
+        &view(&|v| v.modes = vec!["wide".into(), "wide".into()]),
+        "view.modes.unique",
+        "view.modes[1]",
+    );
+    expect_rule(
+        &view(&|v| {
+            v.modes = vec![
+                "wide".into(),
+                "roi".into(),
+                "flow".into(),
+                "burst_rgb".into(),
+                "burst_grid".into(),
+                "wide".into(),
+            ];
+        }),
+        "view.modes.too_many",
+        "view.modes",
+    );
+    for bad in [0.0, 120.1, f64::NAN, f64::INFINITY] {
+        expect_rule(
+            &view(&|v| v.max_fps = bad),
+            "view.max_fps.range",
+            "view.max_fps",
+        );
+    }
+    for bad in [0, 10_001] {
+        expect_rule(
+            &view(&|v| v.max_window_ms = bad),
+            "view.max_window_ms.range",
+            "view.max_window_ms",
+        );
+    }
+    for bad in [0, 60_001] {
+        expect_rule(
+            &view(&|v| v.max_ttl_ms = bad),
+            "view.max_ttl_ms.range",
+            "view.max_ttl_ms",
+        );
+    }
+    for bad in [0, 9] {
+        expect_rule(
+            &view(&|v| v.max_ttl_turns = bad),
+            "view.max_ttl_turns.range",
+            "view.max_ttl_turns",
+        );
+        expect_rule(
+            &view(&|v| v.max_pure_rounds = bad),
+            "view.max_pure_rounds.range",
+            "view.max_pure_rounds",
+        );
+    }
+}
+
+#[test]
+fn input_block_age_media_and_sample_at_rules() {
+    let feed = |window: FeedWindow| {
+        with(periodic(), |c| {
+            c.capture.feeds.push(FeedSpec {
+                id: 2,
+                window,
+                ..Default::default()
+            });
+        })
+    };
+    let image = |window: FeedWindow, sample_at: SampleAt, enabled: bool| {
+        with(feed(window), |c| {
+            c.input.blocks.push(BlockSpec {
+                kind: BlockKind::Image,
+                source: Some("feed:2".into()),
+                sample_at,
+                enabled,
+                ..Default::default()
+            });
+        })
+    };
+    let historical = || FeedWindow {
+        range_ms: Some([-500, 0]),
+        fps: Some(10.0),
+        ..Default::default()
+    };
+    assert_eq!(
+        validate(&image(historical(), SampleAt::History, true)),
+        Ok(())
+    );
+    assert_eq!(
+        validate(&image(historical(), SampleAt::Latest, true)),
+        Ok(())
+    );
+
+    expect_rule(
+        &with(periodic(), |c| {
+            c.input.blocks.push(BlockSpec {
+                kind: BlockKind::Program,
+                source: Some("program:17.filter".into()),
+                max_age_ms: Some(0),
+                ..Default::default()
+            });
+        }),
+        "input.blocks.max_age_ms.positive",
+        "input.blocks[0].max_age_ms",
+    );
+    for bad in [json!(0), json!("two"), json!(-1), json!(1.5)] {
+        let block = with(feed(latest(2, 1000)), |c| {
+            c.input.blocks.push(BlockSpec {
+                kind: BlockKind::Image,
+                source: Some("feed:2".into()),
+                params: serde_json::from_value(json!({ "min_media_items": bad })).expect("object"),
+                ..Default::default()
+            });
+        });
+        expect_rule(
+            &block,
+            "input.blocks.params.min_media_items",
+            "input.blocks[0].params.min_media_items",
+        );
+    }
+    assert_eq!(
+        validate(&with(feed(latest(2, 1000)), |c| {
+            c.input.blocks.push(BlockSpec {
+                kind: BlockKind::Image,
+                source: Some("feed:2".into()),
+                params: serde_json::from_value(json!({ "min_media_items": 1 })).expect("object"),
+                ..Default::default()
+            });
+        })),
+        Ok(())
+    );
+
+    expect_rule(
+        &image(latest(2, 1000), SampleAt::History, true),
+        "input.blocks.sample_at.history_window",
+        "input.blocks[0].sample_at",
+    );
+    let conflict = with(feed(historical()), |c| {
+        for sample_at in [SampleAt::Latest, SampleAt::History] {
+            c.input.blocks.push(BlockSpec {
+                kind: BlockKind::Image,
+                source: Some("feed:2".into()),
+                sample_at,
+                ..Default::default()
+            });
+        }
+    });
+    expect_rule(
+        &conflict,
+        "input.blocks.sample_at.conflict",
+        "input.blocks[0].sample_at",
+    );
+    expect_rule(
+        &conflict,
+        "input.blocks.sample_at.conflict",
+        "input.blocks[1].sample_at",
+    );
+    let agreeing = with(feed(historical()), |c| {
+        for _ in 0..2 {
+            c.input.blocks.push(BlockSpec {
+                kind: BlockKind::Image,
+                source: Some("feed:2".into()),
+                sample_at: SampleAt::History,
+                ..Default::default()
+            });
+        }
+    });
+    assert_eq!(validate(&agreeing), Ok(()));
+    let disabled = with(feed(historical()), |c| {
+        c.input.blocks.push(BlockSpec {
+            kind: BlockKind::Image,
+            source: Some("feed:2".into()),
+            sample_at: SampleAt::Latest,
+            ..Default::default()
+        });
+        c.input.blocks.push(BlockSpec {
+            kind: BlockKind::Image,
+            source: Some("feed:2".into()),
+            sample_at: SampleAt::History,
+            enabled: false,
+            ..Default::default()
+        });
+    });
+    assert_eq!(validate(&disabled), Ok(()));
+}
+
+#[test]
+fn external_channel_and_output_macro_rules() {
+    for bad in ["", "two words", "tab\tchannel"] {
+        expect_rule(
+            &with(voice(), |c| {
+                c.source.external.as_mut().expect("external").channel = bad.into();
+            }),
+            "source.external.channel.format",
+            "source.external.channel",
+        );
+    }
+    assert_eq!(
+        validate(&with(voice(), |c| {
+            c.source.external.as_mut().expect("external").channel = "mic:1".into();
+        })),
+        Ok(())
+    );
+
+    expect_rule(
+        &with(periodic(), |c| {
+            c.output.macros = vec!["macro_ok".into(), "two words".into()];
+        }),
+        "output.macros.format",
+        "output.macros[1]",
+    );
+    expect_rule(
+        &with(periodic(), |c| {
+            c.output.macros = vec!["dup".into(), "dup".into()];
+        }),
+        "output.macros.format",
+        "output.macros[1]",
+    );
+    assert_eq!(
+        validate(&with(periodic(), |c| {
+            c.output.macros = vec!["macro_a".into(), "macro_b".into()];
+        })),
+        Ok(())
+    );
+}
+
+#[test]
+fn feed_max_bytes_rule() {
+    expect_rule(
+        &with(periodic(), |c| {
+            c.capture.feeds.push(FeedSpec {
+                id: 2,
+                window: latest(2, 1000),
+                max_bytes: 0,
+                ..Default::default()
+            });
+        }),
+        "capture.feeds.max_bytes.positive",
+        "capture.feeds[0].max_bytes",
+    );
+    assert_eq!(
+        validate(&with(periodic(), |c| {
+            c.capture.feeds.push(FeedSpec {
+                id: 2,
+                window: latest(2, 1000),
+                max_bytes: 1,
+                ..Default::default()
+            });
+        })),
+        Ok(())
+    );
+}
