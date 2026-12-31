@@ -1693,3 +1693,99 @@ fn the_budget_assertion_pins_the_required_string_content_item_rule() {
         wired.total_tokens
     );
 }
+
+#[test]
+fn model_sql_query_enforces_the_documented_query_and_binding_limits() {
+    let mut w = World::new("sql-limits", vec![]);
+    let root = w.commit_point(point(vec![system("stable"), user("hello")]));
+    let host_round = RoundRef::host(root);
+
+    let empty = w.host.sql_query(&host_round, "", &[]).unwrap_err();
+    assert!(
+        matches!(&empty, HostError::Rejected(reason) if reason.contains("empty")),
+        "{empty:?}"
+    );
+    assert!(empty.to_string().starts_with("rejected: "), "{empty}");
+
+    let prefix = "SELECT 1 -- ";
+    let max_query = format!("{prefix}{}", "x".repeat(8192 - prefix.len()));
+    assert_eq!(max_query.len(), 8192);
+    let max_ok = w
+        .host
+        .sql_query(&host_round, &max_query, &[])
+        .expect("an 8192-byte query is within the inclusive limit");
+    assert!(
+        matches!(
+            max_ok,
+            SqlText::Rows {
+                truncated: false,
+                ..
+            }
+        ),
+        "{max_ok:?}"
+    );
+
+    let too_long = format!("{max_query}x");
+    assert_eq!(too_long.len(), 8193);
+    let oversized = w.host.sql_query(&host_round, &too_long, &[]).unwrap_err();
+    assert!(
+        matches!(&oversized, HostError::Rejected(reason) if reason.contains("8192")),
+        "{oversized:?}"
+    );
+    assert!(
+        oversized.to_string().starts_with("rejected: "),
+        "{oversized}"
+    );
+
+    let placeholders: Vec<String> = (1..=64).map(|index| format!("?{index}")).collect();
+    let sixty_four_query = format!(
+        "SELECT count(*) FROM items WHERE cp IN ({})",
+        placeholders.join(", ")
+    );
+    let args_64: Vec<Value> = (1..=64).map(|index| json!(index)).collect();
+    let ok64 = w
+        .host
+        .sql_query(&host_round, &sixty_four_query, &args_64)
+        .expect("64 bindings are within the inclusive limit");
+    assert!(
+        matches!(
+            ok64,
+            SqlText::Rows {
+                truncated: false,
+                ..
+            }
+        ),
+        "{ok64:?}"
+    );
+    assert!(
+        ok64.text().starts_with("[sql] rows: 1"),
+        "one aggregate row: {ok64:?}"
+    );
+
+    let mut args_65 = args_64.clone();
+    args_65.push(json!("extra"));
+    let too_many = w
+        .host
+        .sql_query(&host_round, &sixty_four_query, &args_65)
+        .unwrap_err();
+    assert!(
+        matches!(&too_many, HostError::Rejected(reason) if reason.contains("64")),
+        "{too_many:?}"
+    );
+    assert!(too_many.to_string().starts_with("rejected: "), "{too_many}");
+
+    for bad in [json!(null), json!([1]), json!({"x": 1})] {
+        let rejected = w
+            .host
+            .sql_query(&host_round, "SELECT 1", std::slice::from_ref(&bad))
+            .unwrap_err();
+        assert!(
+            matches!(
+                &rejected,
+                HostError::Rejected(reason) if reason.contains("strings, numbers or booleans")
+            ),
+            "{bad}: {rejected:?}"
+        );
+    }
+    w.close();
+}
