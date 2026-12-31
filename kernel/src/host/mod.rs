@@ -6087,6 +6087,20 @@ impl Host {
         }
     }
 
+    /// Check the bounded cold-start exclusion list without scanning every
+    /// excluded handle for every slot. `cold_start_periodic_handles` emits
+    /// one current-generation handle per slot in ascending slot order. Keep a
+    /// short-list linear path for the common case and use the sorted slot
+    /// index once the list reaches the D5-sized fan-out.
+    fn is_skipped_handle(skipped: &[Handle], handle: Handle) -> bool {
+        if skipped.len() <= 8 {
+            return skipped.iter().any(|candidate| *candidate == handle);
+        }
+        skipped
+            .binary_search_by_key(&handle.slot(), |candidate| candidate.slot())
+            .is_ok_and(|index| skipped[index] == handle)
+    }
+
     /// Whether an item is due and can start at `now`, other than the ones the
     /// admission refused. `step` loops until this is false.
     /// Whether an item is due and can start at now. Handles held by the
@@ -6104,7 +6118,7 @@ impl Host {
         let release_epoch = kernel.admission_release_epoch();
         for (index, slot) in kernel.slots.iter().enumerate() {
             let handle = Handle { kernel: kernel.id, slot: index, generation: slot.generation };
-            if skipped.contains(&handle) { continue; }
+            if Self::is_skipped_handle(skipped, handle) { continue; }
             if self.startable_now(slot, handle, now)
                 && !self
                     .deferred
@@ -6132,7 +6146,7 @@ impl Host {
                 slot: index,
                 generation: slot.generation,
             };
-            if skipped.contains(&handle) {
+            if Self::is_skipped_handle(skipped, handle) {
                 continue;
             }
             if self.startable_now(slot, handle, now)
@@ -8829,6 +8843,33 @@ fn tool_trigger_config(program: u64, function: &str) -> TriggerConfig {
     // A tool Trigger serves for the life of the host.
     config.limits.expires_at_us = Some(u64::MAX);
     config
+}
+
+
+#[cfg(test)]
+mod skipped_handle_tests {
+    use super::*;
+
+    fn handle(slot: usize) -> Handle {
+        Handle { kernel: 7, slot, generation: 3 }
+    }
+
+    #[test]
+    fn large_sorted_exclusion_lists_use_slot_lookup_without_cross_generation_matches() {
+        let skipped: Vec<_> = (0..256).map(handle).collect();
+        assert!(Host::is_skipped_handle(&skipped, handle(128)));
+        assert!(Host::is_skipped_handle(&skipped, handle(255)));
+        assert!(!Host::is_skipped_handle(&skipped, handle(256)));
+        assert!(!Host::is_skipped_handle(&skipped, Handle { generation: 4, ..handle(128) }));
+    }
+
+    #[test]
+    fn short_exclusion_lists_keep_exact_handle_semantics() {
+        let skipped = [handle(2), handle(5), handle(9)];
+        assert!(Host::is_skipped_handle(&skipped, handle(5)));
+        assert!(!Host::is_skipped_handle(&skipped, Handle { generation: 4, ..handle(5) }));
+        assert!(!Host::is_skipped_handle(&skipped, handle(6)));
+    }
 }
 
 
