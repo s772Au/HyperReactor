@@ -120,6 +120,171 @@
   #drag-source {
     user-select: none;
   }
+  /* Fixed places for coordinate fill, right of the grid and clear of the
+     drag and geometry fixtures. Each spans x 740..890; centres are at (815, top + h/2). */
+  .fill-at {
+    position: absolute;
+    box-sizing: border-box;
+    left: 740px;
+    width: 150px;
+    margin: 0;
+  }
+  #fill-at-field {
+    top: 220px;
+    height: 40px;
+  }
+  #fill-at-area {
+    top: 280px;
+    height: 50px;
+  }
+  #fill-at-disabled {
+    top: 350px;
+    height: 40px;
+  }
+  #fill-at-covered {
+    top: 410px;
+    height: 40px;
+  }
+  #fill-at-cover {
+    position: absolute;
+    box-sizing: border-box;
+    left: 740px;
+    top: 410px;
+    width: 150px;
+    height: 40px;
+    background: #153e3a;
+  }
+  #fill-at-link {
+    top: 470px;
+    height: 40px;
+  }
+  #fill-at-faded {
+    top: 530px;
+    height: 40px;
+    opacity: 0;
+  }
+  /* Fixed places for the readonly / aria-disabled fill fixtures, clear of
+     the grid and of the coordinate-fill, geometry and drag fixtures.
+     Each spans x 900..1020; input centres are (960, top + 20). */
+  .fill-ro {
+    position: absolute;
+    box-sizing: border-box;
+    left: 900px;
+    width: 120px;
+    margin: 0;
+    padding: 10px 14px;
+    font: inherit;
+    border: 1px solid #879d98;
+    border-radius: 8px;
+    background: #def3ec;
+    color: inherit;
+  }
+  #fill-ro-readonly {
+    top: 60px;
+    height: 40px;
+  }
+  #fill-ro-area {
+    top: 108px;
+    height: 46px;
+    padding: 8px 10px;
+  }
+  #fill-ro-aria {
+    top: 164px;
+    height: 40px;
+  }
+  #fill-ro-aria-ancestor {
+    top: 212px;
+    height: 46px;
+    padding: 0;
+    border: 0;
+    background: none;
+  }
+  #fill-ro-aria-ancestor textarea {
+    display: block;
+    box-sizing: border-box;
+    width: 100%;
+    height: 100%;
+    margin: 0;
+    padding: 8px 10px;
+    font: inherit;
+    border: 1px solid #879d98;
+    border-radius: 8px;
+    background: #def3ec;
+    color: inherit;
+  }
+  #fill-ro-enabled {
+    top: 266px;
+    height: 40px;
+  }
+  #fill-ro-click-out {
+    position: absolute;
+    left: 900px;
+    top: 316px;
+    margin: 0;
+  }
+  /* Lower fill fixtures: the nearest aria-disabled declaration decides; its
+     raw value is lowercased without trimming and only exact false enables.
+     Right-side slots stay clear of the main grid, which grows as outputs fill. */
+  .fill-ro-wrap {
+    height: 40px;
+    padding: 0;
+    border: 0;
+    background: none;
+  }
+  .fill-ro-wrap > input,
+  .fill-ro-wrap > .fill-ro-wrap {
+    display: block;
+    box-sizing: border-box;
+    width: 100%;
+    height: 100%;
+    margin: 0;
+  }
+  .fill-ro-wrap input {
+    padding: 10px 14px;
+    font: inherit;
+    border: 1px solid #879d98;
+    border-radius: 8px;
+    background: #def3ec;
+    color: inherit;
+  }
+  #fill-ro-aria-override {
+    left: 740px;
+    top: 628px;
+    width: 140px;
+  }
+  #fill-ro-aria-middle {
+    left: 900px;
+    top: 628px;
+    width: 140px;
+  }
+  #fill-ro-aria-upper {
+    left: 1060px;
+    top: 628px;
+    width: 140px;
+    height: 40px;
+  }
+  #fill-ro-aria-mixed {
+    left: 740px;
+    top: 676px;
+    width: 140px;
+  }
+  #fill-ro-aria-invalid {
+    left: 900px;
+    top: 676px;
+    width: 140px;
+  }
+  .fill-ro-token {
+    width: 150px;
+    height: 40px;
+  }
+  #fill-ro-aria-space-false { left: 1060px; top: 20px; }
+  #fill-ro-aria-maybe { left: 1060px; top: 68px; }
+  #fill-ro-aria-empty { left: 1060px; top: 116px; }
+  #fill-ro-aria-false-upper { left: 740px; top: 20px; }
+  #fill-ro-aria-ancestor-upper { left: 740px; top: 68px; width: 150px; }
+  #fill-ro-aria-zero { left: 900px; top: 342px; width: 120px; }
+  #fill-ro-aria-blank { left: 900px; top: 560px; width: 120px; }
+  #fill-ro-aria-empty-inherited { left: 1060px; top: 676px; width: 140px; }
 </style>
 <h1>Adapter fixture</h1>
 <main>
@@ -161,6 +326,50 @@
 <button id="far" class="geo" type="button">Far</button>
 <button id="shift-far" class="geo" type="button">Shift</button>
 <output id="drag-out" class="geo-out">{"events":[],"over":0}</output>
+<input id="fill-at-field" class="fill-at" type="text" placeholder="Fill at field" />
+<textarea id="fill-at-area" class="fill-at" placeholder="Fill at area"></textarea>
+<input id="fill-at-disabled" class="fill-at" type="text" disabled placeholder="Fill at disabled" />
+<input id="fill-at-covered" class="fill-at" type="text" placeholder="Fill at covered" />
+<div id="fill-at-cover" aria-hidden="true"></div>
+<a id="fill-at-link" class="fill-at" href="#fill-at-link"><input id="fill-at-link-input" type="text" placeholder="Fill at link" style="width: 100%; height: 100%; box-sizing: border-box; font: inherit" /></a>
+<input id="fill-at-faded" class="fill-at" type="text" placeholder="Fill at faded" />
+<input id="fill-ro-readonly" class="fill-ro" type="text" readonly placeholder="Readonly input" value="seeded readonly" />
+<textarea id="fill-ro-area" class="fill-ro" readonly placeholder="Readonly area" aria-label="Readonly area"></textarea>
+<input id="fill-ro-aria" class="fill-ro" type="text" aria-disabled="true" placeholder="Aria disabled" value="seeded aria" />
+<div id="fill-ro-aria-ancestor" class="fill-ro" aria-disabled="true">
+  <textarea id="fill-ro-aria-inherited" placeholder="Aria inherited" aria-label="Aria inherited"></textarea>
+</div>
+<input id="fill-ro-enabled" class="fill-ro" type="text" aria-disabled="false" placeholder="Aria enabled" value="seeded enabled" />
+<output id="fill-ro-click-out">0</output>
+<div id="fill-ro-aria-override" class="fill-ro fill-ro-wrap" aria-disabled="true">
+  <input id="fill-ro-aria-overridden" type="text" aria-disabled="false" placeholder="Aria overridden" aria-label="Aria overridden" value="seeded overridden" />
+</div>
+<div id="fill-ro-aria-middle" class="fill-ro fill-ro-wrap" aria-disabled="TRUE">
+  <div id="fill-ro-aria-middle-false" class="fill-ro-wrap" aria-disabled="FALSE">
+    <input id="fill-ro-aria-middle-input" type="text" placeholder="Aria middle" aria-label="Aria middle" value="seeded middle" />
+  </div>
+</div>
+<input id="fill-ro-aria-upper" class="fill-ro" type="text" aria-disabled="TRUE" placeholder="Aria upper" aria-label="Aria upper" value="seeded upper" />
+<div id="fill-ro-aria-mixed" class="fill-ro fill-ro-wrap" aria-disabled=" True ">
+  <input id="fill-ro-aria-mixed-input" type="text" placeholder="Aria mixed" aria-label="Aria mixed" value="seeded mixed" />
+</div>
+<div id="fill-ro-aria-invalid" class="fill-ro fill-ro-wrap" aria-disabled="true">
+  <div id="fill-ro-aria-invalid-mid" class="fill-ro-wrap" aria-disabled="maybe">
+    <input id="fill-ro-aria-invalid-input" type="text" placeholder="Aria invalid" aria-label="Aria invalid" value="seeded invalid" />
+  </div>
+</div>
+<input id="fill-ro-aria-space-false" class="fill-ro fill-ro-token" type="text" aria-disabled=" FALSE " placeholder="Aria space false" aria-label="Aria space false" value="seeded space false" />
+<input id="fill-ro-aria-maybe" class="fill-ro fill-ro-token" type="text" aria-disabled="maybe" placeholder="Aria maybe" aria-label="Aria maybe" value="seeded maybe" />
+<input id="fill-ro-aria-empty" class="fill-ro fill-ro-token" type="text" aria-disabled="" placeholder="Aria empty" aria-label="Aria empty" value="seeded empty" />
+<input id="fill-ro-aria-false-upper" class="fill-ro fill-ro-token" type="text" aria-disabled="FALSE" placeholder="Aria false upper" aria-label="Aria false upper" value="seeded false upper" />
+<div id="fill-ro-aria-ancestor-upper" class="fill-ro fill-ro-wrap" aria-disabled=" TRUE ">
+  <input id="fill-ro-aria-ancestor-upper-input" type="text" placeholder="Aria ancestor upper" aria-label="Aria ancestor upper" value="seeded ancestor upper" />
+</div>
+<input id="fill-ro-aria-zero" class="fill-ro fill-ro-token" type="text" aria-disabled="0" placeholder="Aria zero" aria-label="Aria zero" value="seeded zero" />
+<input id="fill-ro-aria-blank" class="fill-ro fill-ro-token" type="text" aria-disabled="   " placeholder="Aria blank" aria-label="Aria blank" value="seeded blank" />
+<div id="fill-ro-aria-empty-inherited" class="fill-ro fill-ro-wrap" aria-disabled="true">
+  <input id="fill-ro-aria-empty-inherited-input" type="text" aria-disabled="" placeholder="Aria empty inherited" aria-label="Aria empty inherited" value="seeded empty inherited" />
+</div>
 <script>
   // Every observable lives in the DOM, so tests read it back with `eval`.
   const $ = (id) => document.getElementById(id);
@@ -224,6 +433,9 @@
   window.addEventListener(
     "keydown",
     (event) => {
+      // The coordinate clear probe reads this field without a page-side key
+      // log, so its own Delete can be checked for scene/revision effects.
+      if (event.target?.id === "fill-at-field") return;
       keys.push(["keydown", event.key, Math.round(performance.now()), event.shiftKey]);
       show("keys-out", keys);
     },
@@ -232,6 +444,7 @@
   window.addEventListener(
     "keyup",
     (event) => {
+      if (event.target?.id === "fill-at-field") return;
       keys.push(["keyup", event.key, Math.round(performance.now()), event.shiftKey]);
       show("keys-out", keys);
       // Lets an adapter test observe that a held key really came up during
@@ -309,4 +522,13 @@
       scrollTop: $("scroll-area").scrollTop,
     });
   });
+  // Textareas with a value but no text child: candidates use their placeholder.
+  $("fill-ro-area").value = "seeded readonly area";
+  $("fill-ro-aria-inherited").value = "seeded inherited area";
+  // Readonly and aria-disabled stop fill only; a click must still be observed.
+  for (const id of ["fill-ro-readonly", "fill-ro-aria", "fill-ro-enabled"]) {
+    $(id).addEventListener("click", () => {
+      show("fill-ro-click-out", Number($("fill-ro-click-out").textContent) + 1);
+    });
+  }
 </script>
