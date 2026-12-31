@@ -318,6 +318,8 @@ pub struct CacheStats {
     pub collisions: u64,
     /// Entries dropped by an explicit invalidation.
     pub invalidations: u64,
+    /// Entries dropped automatically to stay within [`CacheLimits`].
+    pub evictions: u64,
     /// Requests assembled through [`AssemblyCache::assemble`].
     pub assemblies: u64,
     /// Bytes written into request buffers by those assemblies.
@@ -326,14 +328,39 @@ pub struct CacheStats {
     pub suffix_bytes: u64,
 }
 
+/// Bounds for the in-process segment cache.
+///
+/// The cache is an optimization and may evict any segment. A caller that
+/// needs an entry to survive must retain the returned `Arc<Segment>` itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CacheLimits {
+    /// Maximum number of distinct `(kind, version, readers)` entries.
+    pub max_entries: usize,
+    /// Maximum serialized bytes retained by the cache.
+    pub max_bytes: usize,
+}
+
+impl Default for CacheLimits {
+    fn default() -> Self {
+        Self {
+            max_entries: 4096,
+            max_bytes: 256 * 1024 * 1024,
+        }
+    }
+}
+
 /// The version table of immutable segments.
 ///
 /// The cache owns no request state: it maps a [`SegmentKey`] to the `Arc` that
 /// holds the serialized bytes and the estimate. A host keeps one cache per
 /// process (or per model) and shares it behind a mutex.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct AssemblyCache {
     entries: HashMap<SegmentKey, Arc<Segment>>,
+    access: HashMap<SegmentKey, u64>,
+    limits: CacheLimits,
+    resident_bytes: usize,
+    access_tick: u64,
     raw_limits: Option<ModelLimits>,
     sanitized: ModelLimits,
     epoch: u64,
@@ -343,7 +370,22 @@ pub struct AssemblyCache {
 impl AssemblyCache {
     /// An empty cache.
     pub fn new() -> Self {
-        Self::default()
+        Self::with_limits(CacheLimits::default())
+    }
+
+    /// An empty cache with explicit memory and entry bounds.
+    pub fn with_limits(limits: CacheLimits) -> Self {
+        Self {
+            entries: HashMap::new(),
+            access: HashMap::new(),
+            limits,
+            resident_bytes: 0,
+            access_tick: 0,
+            raw_limits: None,
+            sanitized: ModelLimits::default(),
+            epoch: 0,
+            stats: CacheStats::default(),
+        }
     }
 
     /// The segment of this key, built from `values` when it is not cached yet.
@@ -370,12 +412,14 @@ impl AssemblyCache {
         match self.entries.get(&key) {
             Some(existing) if existing.epoch == epoch => {
                 self.stats.hits += 1;
-                existing.clone()
+                let result = existing.clone();
+                self.touch(key);
+                result
             }
             Some(existing) => {
                 let rebuilt = existing.reestimate(&self.sanitized, epoch);
                 self.stats.reestimates += 1;
-                self.entries.insert(key, rebuilt.clone());
+                self.insert(key, rebuilt.clone());
                 rebuilt
             }
             None => {
@@ -384,7 +428,7 @@ impl AssemblyCache {
                         .with_epoch(epoch),
                 );
                 self.stats.builds += 1;
-                self.entries.insert(key, built.clone());
+                self.insert(key, built.clone());
                 built
             }
         }
@@ -431,7 +475,9 @@ impl AssemblyCache {
             if fresh.fragment().as_ref() == existing.fragment().as_ref() {
                 if existing.epoch == epoch {
                     self.stats.hits += 1;
-                    return existing.clone();
+                    let result = existing.clone();
+                    self.touch(key);
+                    return result;
                 }
             } else {
                 self.stats.collisions += 1;
@@ -441,14 +487,22 @@ impl AssemblyCache {
             Segment::build(kind, version, readers, values, &self.sanitized).with_epoch(epoch),
         );
         self.stats.builds += 1;
-        self.entries.insert(key, built.clone());
+        self.insert(key, built.clone());
         built
     }
 
     /// Drop every entry of one kind. Returns how many entries went.
     pub fn invalidate(&mut self, kind: SegmentKind) -> usize {
         let before = self.entries.len();
-        self.entries.retain(|key, _| key.kind != kind);
+        let removed: Vec<_> = self
+            .entries
+            .keys()
+            .copied()
+            .filter(|key| key.kind == kind)
+            .collect();
+        for key in removed {
+            self.remove(key);
+        }
         let dropped = before - self.entries.len();
         self.stats.invalidations += dropped as u64;
         dropped
@@ -458,8 +512,15 @@ impl AssemblyCache {
     /// holds a checkpoint chain keeps exactly the versions of that chain.
     pub fn prune_to(&mut self, kind: SegmentKind, versions: &[u64]) -> usize {
         let before = self.entries.len();
-        self.entries
-            .retain(|key, _| key.kind != kind || versions.contains(&key.version));
+        let removed: Vec<_> = self
+            .entries
+            .keys()
+            .copied()
+            .filter(|key| key.kind == kind && !versions.contains(&key.version))
+            .collect();
+        for key in removed {
+            self.remove(key);
+        }
         let dropped = before - self.entries.len();
         self.stats.invalidations += dropped as u64;
         dropped
@@ -469,6 +530,8 @@ impl AssemblyCache {
     pub fn clear(&mut self) {
         let dropped = self.entries.len();
         self.entries.clear();
+        self.access.clear();
+        self.resident_bytes = 0;
         self.stats.invalidations += dropped as u64;
     }
 
@@ -482,7 +545,7 @@ impl AssemblyCache {
     /// the lifetime of checkpoint versions and should use [`Self::prune_to`]
     /// or [`Self::clear`] at its lifecycle boundaries.
     pub fn resident_bytes(&self) -> usize {
-        self.entries.values().map(|segment| segment.byte_len()).sum()
+        self.resident_bytes
     }
 
     pub fn is_empty(&self) -> bool {
@@ -491,6 +554,53 @@ impl AssemblyCache {
 
     pub fn stats(&self) -> CacheStats {
         self.stats
+    }
+
+    pub fn limits(&self) -> CacheLimits {
+        self.limits
+    }
+
+    fn touch(&mut self, key: SegmentKey) {
+        self.access_tick = self.access_tick.wrapping_add(1);
+        self.access.insert(key, self.access_tick);
+    }
+
+    fn remove(&mut self, key: SegmentKey) -> Option<Arc<Segment>> {
+        let removed = self.entries.remove(&key);
+        self.access.remove(&key);
+        if let Some(segment) = &removed {
+            self.resident_bytes = self.resident_bytes.saturating_sub(segment.byte_len());
+        }
+        removed
+    }
+
+    fn insert(&mut self, key: SegmentKey, segment: Arc<Segment>) {
+        self.remove(key);
+        if self.limits.max_entries == 0 || self.limits.max_bytes == 0 {
+            return;
+        }
+        self.resident_bytes = self.resident_bytes.saturating_add(segment.byte_len());
+        self.entries.insert(key, segment);
+        self.touch(key);
+        self.evict_to_limits();
+    }
+
+    fn evict_to_limits(&mut self) {
+        while self.entries.len() > self.limits.max_entries
+            || self.resident_bytes > self.limits.max_bytes
+        {
+            let Some(oldest) = self
+                .access
+                .iter()
+                .min_by_key(|(_, tick)| **tick)
+                .map(|(key, _)| *key)
+            else {
+                break;
+            };
+            if self.remove(oldest).is_some() {
+                self.stats.evictions += 1;
+            }
+        }
     }
 
     /// Assemble one request from cached segments and count what it cost.

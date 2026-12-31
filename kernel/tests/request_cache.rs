@@ -9,6 +9,7 @@ use hyperreactor_kernel::{
     budget::{Detail, ImageShape, ModelLimits},
     request_cache::{
         AssembledRequest, AssemblyCache, AssemblyError, AssemblyJob, AssemblyQueue, BudgetSummary,
+        CacheLimits,
         Degradation, DegradeRules, ExcludeReason, Excluded, Lane, OwnedBlock, Parts, QueueConfig,
         QueueError, Readable, Segment, SegmentKind, SuffixBlock, assemble,
         naive::{NaiveParts, NaiveSegment, assemble_naive},
@@ -403,6 +404,38 @@ fn resident_bytes_follow_explicit_pruning_and_clear() {
     cache.clear();
     assert_eq!(cache.resident_bytes(), 0);
     assert!(cache.is_empty());
+}
+
+#[test]
+fn assembly_cache_evicts_least_recently_used_entries_under_bounds() {
+    let fixture = Fixture::new(32 * 1024, 1, 0);
+    let mut cache = AssemblyCache::with_limits(CacheLimits {
+        max_entries: 2,
+        max_bytes: usize::MAX,
+    });
+    let history = fixture.history[0].clone();
+    cache.segment(SegmentKind::History, 1, fixture.scope, &history, &fixture.limits);
+    cache.segment(SegmentKind::History, 2, fixture.scope, &history, &fixture.limits);
+    // Reusing an entry updates its recency, so version 2 is oldest.
+    cache.segment(SegmentKind::History, 1, fixture.scope, &history, &fixture.limits);
+    cache.segment(SegmentKind::History, 3, fixture.scope, &history, &fixture.limits);
+    assert!(cache.get(SegmentKind::History, 1, fixture.scope).is_some());
+    assert!(cache.get(SegmentKind::History, 2, fixture.scope).is_none());
+    assert!(cache.get(SegmentKind::History, 3, fixture.scope).is_some());
+    assert_eq!(cache.stats().evictions, 1);
+
+    let first = cache
+        .get(SegmentKind::History, 1, fixture.scope)
+        .expect("version 1 remains");
+    let mut bytes = AssemblyCache::with_limits(CacheLimits {
+        max_entries: 8,
+        max_bytes: first.byte_len() + 1,
+    });
+    bytes.segment(SegmentKind::History, 1, fixture.scope, &history, &fixture.limits);
+    bytes.segment(SegmentKind::History, 2, fixture.scope, &history, &fixture.limits);
+    assert!(bytes.resident_bytes() <= first.byte_len() + 1);
+    assert!(bytes.len() <= 1);
+    assert!(bytes.stats().evictions >= 1);
 }
 
 #[test]
