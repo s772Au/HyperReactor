@@ -41,7 +41,7 @@
 
 ## 实跑命令与结果
 
-环境：Windows；在 `kernel/` 目录运行 cargo 命令，并将 `CARGO_TARGET_DIR` 指向仓库外的独立构建目录（不写入公共文档）。当前提交基于 `origin/main` 合并基 `e63a99fe6e8c8fa876cd2c2fa9d56af35987c184`。
+环境：Windows；在 `kernel/` 目录运行 cargo 命令，并将 `CARGO_TARGET_DIR` 指向仓库外的独立构建目录（不写入公共文档）。当前提交基于 `origin/main` 合并基 `0dfb4efb67aa68c8b838e668a9fa0d33797060b0`。
 
 - `cargo test --locked --offline --all-features --manifest-path kernel/Cargo.toml --test dynamic_capture_edit -- --test-threads=1`：修复后连续运行 3 次，均 `4 passed; 0 failed; 0 ignored`，`finished in` 分别为 15.23s、15.50s、15.45s，退出码均 0。
 - `cargo check --locked --all-features --all-targets`（在 `kernel` 目录运行）：退出码 0，`Finished dev profile`（仅有既有未使用导入/可变警告，无错误）。
