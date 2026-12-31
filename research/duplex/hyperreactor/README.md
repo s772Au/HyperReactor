@@ -57,6 +57,18 @@ python research/duplex/hyperreactor/target_recognition.py \
   --device cuda:0 --seed 31 --steps 1000 --out /tmp/hr-target.json
 python research/duplex/hyperreactor/motion_predictor.py \
   --device cuda:0 --seed 37 --steps 1400 --out /tmp/hr-motion.json
+
+python research/duplex/hyperreactor/speech_commands_split.py \
+  --source /path/to/speech-validation.parquet \
+  --train-out /tmp/speech-trigger-train.parquet \
+  --validation-out /tmp/speech-trigger-validation.parquet \
+  --labels 0,1,2,3,4,5,6,7,8,9 --holdout-mod 0
+python research/duplex/hyperreactor/speech_commands_head.py \
+  --model /path/to/whisper-small \
+  --train-parquet /tmp/speech-trigger-train.parquet \
+  --validation-parquet /tmp/speech-trigger-validation.parquet \
+  --device cuda:0 --seed 61 --epochs 25 --batch 16 --max-per-class 500 \
+  --labels 0,1,2,3,4,5,6,7,8,9 --out /tmp/hr-speech-trigger/result.json
 ```
 
 ## Promotion boundary
