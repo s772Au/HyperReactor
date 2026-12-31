@@ -690,3 +690,242 @@ fn handoff_read_checks_leave_host_supplied_roots_usable_after_an_archive_stamp()
 fn handoff_read_checks_preserve_the_static_actors_own_follow_history_across_restart() {
     check_host_root(true);
 }
+
+fn two_hop_handoff(
+    host_config: HostConfig,
+    anchored: bool,
+    child_limits: &str,
+) -> (Rig, Handle, Handle, Handle, Option<i64>, u64) {
+    let child = format!(
+        r#"new self {{"identity":{{"ring":"system"}},"source":{{"kind":"external","external":{{"channel":"child"}}}},"input":{{"blocks":[{{"kind":"text","text":"CHILD_START"}}]}},"limits":{child_limits},"lifecycle":{{"renew_mode":"auto"}}}}"#
+    );
+    let grandchild = r#"new self {"identity":{"ring":"system"},"source":{"kind":"external","external":{"channel":"grandchild"}},"input":{"blocks":[{"kind":"text","text":"GRANDCHILD_START"}]},"lifecycle":{"renew_mode":"auto"}}"#;
+    let mut scripts = Vec::new();
+    if anchored {
+        scripts.push(vec![text("BASE_MARK"), completed()]);
+    }
+    scripts.push(vec![
+        tg_line("create", &child),
+        text("HANDOFF_MARK"),
+        completed(),
+    ]);
+    scripts.push(vec![
+        tg_line("delegate", grandchild),
+        text("CHILD_MARK"),
+        completed(),
+    ]);
+    let mut rig = Rig::new_with_config(scripts, NOW, host_config);
+    let mut config = model(Protocol::Functions);
+    config.lifecycle.renew_mode = RenewMode::Auto;
+    config.source.external = Some(ExternalSpec {
+        channel: "parent".into(),
+    });
+    let parent = rig.register(0, Ring::System, config);
+    let base = anchored.then(|| {
+        assert_eq!(rig.host.deliver(event("parent"), NOW), 1);
+        rig.settle_at(NOW);
+        let node = wait_head(&mut rig.host, parent, NOW);
+        let point = rig.host.archive().prefix(node).unwrap();
+        assert!(
+            rig.host
+                .kernel_mut()
+                .retarget_prompt_from(parent, point, Some(node))
+        );
+        node
+    });
+    let now = NOW + 100_000;
+    assert_eq!(rig.host.deliver(event("parent"), now), 1);
+    rig.settle_at(now);
+    let child_handle = rig
+        .host
+        .harness()
+        .resolve("T2")
+        .expect("parent committed the child");
+    assert!(
+        rig.host.harness().resolve("T3").is_err(),
+        "grandchild exists before the child commits"
+    );
+    let child_now = now + 100_000;
+    assert_eq!(rig.host.deliver(event("child"), child_now), 1);
+    rig.settle_at(child_now);
+    let grandchild_handle = rig
+        .host
+        .harness()
+        .resolve("T3")
+        .expect("child committed the grandchild");
+    (
+        rig,
+        parent,
+        child_handle,
+        grandchild_handle,
+        base,
+        child_now,
+    )
+}
+
+#[test]
+fn durable_handoff_chain_inherits_bounds_and_preserves_exact_prefix_across_restart() {
+    for anchored in [false, true] {
+        let dir = Durable::new();
+        let (mut rig, parent, child, grandchild, base, now) = two_hop_handoff(
+            dir.config(),
+            anchored,
+            r#"{"max_fires":1,"expires_at_us":900000000}"#,
+        );
+        let requests = rig.transport.requests();
+        assert_eq!(requests.len(), if anchored { 3 } else { 2 });
+        let child_request = request_text(requests.last().unwrap());
+        assert!(child_request.contains("CHILD_START") && child_request.contains("HANDOFF_MARK"));
+        assert_eq!(child_request.contains("BASE_MARK"), anchored);
+        assert_eq!(
+            rig.host.kernel().state(child).unwrap().status(),
+            Status::Exhausted,
+            "child delegation consumed its single bounded fire"
+        );
+        let grandchild_config = rig.host.kernel().config(grandchild).unwrap();
+        assert_eq!(grandchild_config.limits.max_fires, Some(1));
+        assert_eq!(grandchild_config.limits.expires_at_us, Some(900000000));
+        let parent_head = rig.host.archive().head(Some(parent)).unwrap();
+        let child_head = rig.host.archive().head(Some(child)).unwrap();
+        assert_ne!(parent_head, child_head);
+        rig.host.checkpoint_now().unwrap();
+        let saved = dir.snapshot();
+        let recipe = &saved["payload"]["kernel"]["slots"][grandchild.slot()]["recipe"];
+        assert_eq!(recipe["prefix_node"], json!(child_head));
+        assert_eq!(
+            recipe["anchor_node"],
+            saved["payload"]["kernel"]["slots"][child.slot()]["recipe"]["anchor_node"]
+        );
+        assert_eq!(recipe["anchor_node"], json!(base));
+        drop(rig);
+        let now = now + 100_000;
+        let mut rig = Rig::new_with_config(
+            vec![vec![text("GRANDCHILD_MARK"), completed()]],
+            now,
+            dir.config(),
+        );
+        assert_eq!(
+            rig.host.kernel().state(grandchild).unwrap().status(),
+            Status::Paused
+        );
+        assert_eq!(rig.host.deliver(event("grandchild"), now), 0);
+        assert!(rig.transport.requests().is_empty());
+        rig.host.resume_recovered(grandchild).unwrap();
+        assert_eq!(rig.host.deliver(event("grandchild"), now), 1);
+        rig.settle_at(now);
+        let requests = rig.transport.requests();
+        assert_eq!(requests.len(), 1);
+        let input = request_text(&requests[0]);
+        for marker in [
+            "HANDOFF_MARK",
+            "CHILD_START",
+            "CHILD_MARK",
+            "GRANDCHILD_START",
+        ] {
+            assert_eq!(
+                input.lines().filter(|line| *line == marker).count(),
+                1,
+                "{marker} appears once in the grandchild request: {input}"
+            );
+        }
+        assert_eq!(input.lines().any(|line| line == "BASE_MARK"), anchored);
+        let state = rig.host.kernel().state(grandchild).unwrap();
+        assert_eq!(state.fires(), 1);
+        assert_eq!(state.status(), Status::Exhausted);
+        let later = now + 100_000;
+        assert_eq!(rig.host.deliver(event("grandchild"), later), 0);
+        rig.host.step(later);
+        assert_eq!(
+            rig.transport.requests().len(),
+            1,
+            "an exhausted delegated agent cannot replay or create more work"
+        );
+    }
+}
+
+#[test]
+fn handoff_chain_read_revocation_blocks_the_grandchild_across_restart() {
+    for anchored in [false, true] {
+        let dir = Durable::new();
+        let (mut rig, parent, child, grandchild, _, now) = two_hop_handoff(
+            dir.config(),
+            anchored,
+            r#"{"max_fires":2,"expires_at_us":900000000}"#,
+        );
+        let parent_head = rig.host.archive().head(Some(parent)).unwrap();
+        let child_head = rig.host.archive().head(Some(child)).unwrap();
+        rig.host.checkpoint_now().unwrap();
+        let revoked = rig.host.archive_mut().revoke_reads_for(grandchild);
+        assert!(
+            revoked > 0,
+            "the grandchild inherited reads need withdrawal"
+        );
+        drop(rig);
+        let now = now + 100_000;
+        let mut rig = Rig::new_with_config(
+            vec![vec![text("unexpected"), completed()]],
+            now,
+            dir.config(),
+        );
+        rig.host.resume_recovered(grandchild).unwrap();
+        rig.host.step(now);
+        let ring = rig.host.kernel().ring(grandchild).unwrap();
+        let who = rig.host.archive().principal_for(grandchild, ring).unwrap();
+        for node in [parent_head, child_head] {
+            assert!(matches!(
+                rig.host.archive().prefix_for(&who, node),
+                Err(hyperreactor_kernel::archive_host::Error::NotAuthorized)
+            ));
+        }
+        let before = rig.transport.requests().len();
+        assert_eq!(rig.host.deliver(event("grandchild"), now), 1);
+        rig.settle_at(now);
+        assert_eq!(
+            rig.transport.requests().len(),
+            before,
+            "revoked delegation sent"
+        );
+        let aborted = rig.events(&EventKind::RoundAborted);
+        assert_eq!(aborted.len(), 1);
+        assert_eq!(aborted[0].trigger, Some(grandchild));
+        assert!(
+            aborted[0].data["reason"]
+                .as_str()
+                .unwrap()
+                .contains("history prefix is not authorized")
+        );
+    }
+}
+
+#[test]
+fn expired_handoff_chain_child_never_fires_or_replays_after_restart() {
+    let dir = Durable::new();
+    let (mut rig, _, _, grandchild, _, now) = two_hop_handoff(
+        dir.config(),
+        false,
+        r#"{"max_fires":1,"expires_at_us":1500000}"#,
+    );
+    assert!(
+        now < 1_500_000,
+        "the delegation completed before its bound expired"
+    );
+    rig.host.checkpoint_now().unwrap();
+    drop(rig);
+    let after_expiry = 2_000_000;
+    let mut rig = Rig::new_with_config(
+        vec![vec![text("unexpected"), completed()]],
+        after_expiry,
+        dir.config(),
+    );
+    rig.host.step(after_expiry);
+    assert_eq!(
+        rig.host.kernel().state(grandchild).unwrap().status(),
+        Status::Expired
+    );
+    assert_eq!(rig.host.deliver(event("grandchild"), after_expiry), 0);
+    rig.settle_at(after_expiry);
+    assert!(
+        rig.transport.requests().is_empty(),
+        "expired delegated agent sent a request"
+    );
+}
