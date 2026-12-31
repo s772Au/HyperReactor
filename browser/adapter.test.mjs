@@ -1,23 +1,49 @@
 // End-to-end tests of browser/adapter.mjs against a local fixture page in
 // headless Chrome. Set HRT_TEST_CHANNEL=msedge to run the same page and cases
-// against Microsoft Edge instead. Nothing here touches the network, and every
-// adapter process this file starts is stopped again.
+// against Microsoft Edge instead. Pages are local files or loopback fixtures.
+// Every adapter process this file starts is stopped again.
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
+import { once } from "node:events";
+import { readFileSync } from "node:fs";
+import { createServer } from "node:http";
 import { createInterface } from "node:readline";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 
 const ADAPTER = fileURLToPath(new URL("./adapter.mjs", import.meta.url));
-const FIXTURE = pathToFileURL(fileURLToPath(new URL("./adapter-fixture.html", import.meta.url))).href;
-const RELOAD_FIXTURE = pathToFileURL(fileURLToPath(new URL("./safety-reload.html", import.meta.url))).href;
-const MUTATOR_FIXTURE = pathToFileURL(fileURLToPath(new URL("./safety-mutator.html", import.meta.url))).href;
+// Some Linux installations restrict file: navigation. Serve just the three
+// fixed test documents on an ephemeral loopback port in this test mode.
+async function serveFixtures() {
+  const pages = new Map();
+  for (const name of ["adapter-fixture.html", "safety-reload.html", "safety-mutator.html"]) {
+    pages.set(`/${name}`, readFileSync(new URL(name, import.meta.url)));
+  }
+  const server = createServer((req, res) => {
+    const page = pages.get(req.url);
+    if (req.method !== "GET" || !page) return res.writeHead(404).end();
+    res.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" });
+    res.end(page);
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  return server;
+}
+
+const server = process.env.HRT_TEST_SYSTEM_CHROMIUM === "1" ? await serveFixtures() : null;
+const base = server ? `http://127.0.0.1:${server.address().port}/` : import.meta.url;
+const FIXTURE = new URL("./adapter-fixture.html", base).href;
+const RELOAD_FIXTURE = new URL("./safety-reload.html", base).href;
+const MUTATOR_FIXTURE = new URL("./safety-mutator.html", base).href;
 const PROTOCOL = "hyperreactor-adapter/1";
 const PATIENCE_MS = 30_000;
 // Chrome is the default engine; HRT_TEST_CHANNEL=msedge runs the same cases
 // against Microsoft Edge.
 const CHANNEL = process.env.HRT_TEST_CHANNEL || "";
 const BROWSER_IMAGE = CHANNEL.startsWith("msedge") ? "msedge.exe" : "chrome.exe";
+// The opt-in Linux system-Chromium mode owns the channel; otherwise the
+// optional HRT_TEST_CHANNEL selects Edge. Chrome is the default.
+const EXPECTED_CHANNEL = server ? "system-chromium" : CHANNEL || "chrome";
 const OPS = [
   "click",
   "dblclick",
@@ -104,7 +130,7 @@ function adapterArgs(url, extra = []) {
     "--url",
     url,
     "--headless",
-    ...(CHANNEL ? ["--channel", CHANNEL] : []),
+    ...(server ? ["--channel", "system-chromium"] : CHANNEL ? ["--channel", CHANNEL] : []),
     ...extra,
   ];
 }
@@ -131,9 +157,17 @@ class Adapter {
     this.pending = new Map();
     this.messages = [];
     this.stderr = "";
-    this.exited = new Promise((resolve) =>
-      child.once("exit", (code, signal) => resolve({ code, signal })),
-    );
+    // The close event follows the last stdout/stderr bytes, including a
+    // startup estop or the final reply to bye.
+    this.exited = new Promise((resolve) => {
+      child.once("close", (code, signal) => {
+        const reason = this.messages.find((msg) => msg.type === "estop")?.reason ?? this.stderr.trim();
+        this.exitError = new Error(`adapter exited (${signal ?? code}) ${reason}`.trim());
+        for (const pending of this.pending.values()) pending.reject(this.exitError);
+        this.pending.clear();
+        resolve({ code, signal });
+      });
+    });
     child.stderr.on("data", (chunk) => {
       this.stderr += chunk;
     });
@@ -153,7 +187,7 @@ class Adapter {
       const pending = this.pending.get(msg.id);
       if (pending) {
         this.pending.delete(msg.id);
-        pending(msg);
+        pending.resolve(msg);
       } else {
         this.messages.push(msg);
       }
@@ -175,7 +209,10 @@ class Adapter {
   reserve() {
     const id = this.nextId++;
     const reply = withTimeout(
-      new Promise((resolve) => this.pending.set(id, resolve)),
+      new Promise((resolve, reject) => {
+        if (this.exitError) reject(this.exitError);
+        else this.pending.set(id, { resolve, reject });
+      }),
       `request ${id}`,
     ).then((msg) => {
       checkReceipt(msg);
@@ -255,6 +292,7 @@ class Adapter {
         for (;;) {
           const found = this.messages.find(predicate);
           if (found) return found;
+          if (this.exitError) throw this.exitError;
           await new Promise((resolve) => setTimeout(resolve, 10));
         }
       })(),
@@ -293,7 +331,11 @@ before(async () => {
 });
 
 after(async (t) => {
-  await adapter?.stop();
+  try {
+    await adapter?.stop();
+  } finally {
+    server?.close();
+  }
   const started = Date.now();
   await waitForBrowserToLeave();
   t.diagnostic(
@@ -306,11 +348,11 @@ test("hello reports capabilities and the adapter clock", async () => {
   assert.equal(reply.type, "hello");
   assert.equal(reply.caps.device, "browser");
   assert.ok(reply.caps.engine, "hello reports the engine it launched");
-  assert.equal(reply.caps.engine.channel, CHANNEL || "chrome");
+  assert.equal(reply.caps.engine.channel, EXPECTED_CHANNEL);
   assert.match(reply.caps.engine.product, /^[A-Za-z]+\/\d/);
   assert.match(reply.caps.engine.version, /^\d+\./);
-  if (CHANNEL === "msedge") assert.match(reply.caps.engine.product, /^Edg\//);
-  if (!CHANNEL) assert.match(reply.caps.engine.product, /^Chrome\//);
+  if (EXPECTED_CHANNEL === "msedge") assert.match(reply.caps.engine.product, /^Edg\//);
+  if (EXPECTED_CHANNEL === "chrome") assert.match(reply.caps.engine.product, /^Chrome\//);
   assert.deepEqual([...reply.caps.ops].sort(), [...OPS].sort());
   assert.deepEqual(reply.caps.formats, ["jpeg", "png"]);
   assert.deepEqual(reply.caps.scales, ["css", "device"]);
@@ -629,6 +671,23 @@ test("act move positions the pointer and restore puts it back", async () => {
     Math.abs(pointer.x - target.x) <= 1 && Math.abs(pointer.y - target.y) <= 1,
     `pointer at ${pointer.x},${pointer.y}`,
   );
+});
+
+test("key history stays readable without pushing drag targets out of view", async (t) => {
+  const device = await Adapter.start();
+  t.after(() => device.stop());
+  const viewport = (await device.scene()).viewport;
+  const before = await device.evalValue("#drag-source, #drop-target", ["rect"]);
+  for (let i = 0; i < 10; i++) {
+    applied(await device.actAt({ op: "press", text: "a" }));
+  }
+  const keys = await device.json("#keys-out");
+  assert.equal(keys.length, 20);
+  assert.deepEqual(keys.at(-1).slice(0, 2), ["keyup", "a"]);
+  const after = await device.evalValue("#drag-source, #drop-target", ["rect"]);
+  assert.equal(after.length, 2);
+  assert.deepEqual(after, before);
+  for (const { rect } of after) assert.ok(rect.y >= 0 && rect.y + rect.h <= viewport.h);
 });
 
 test("act drag carries the pointer from the object to the destination", async () => {
@@ -1278,10 +1337,17 @@ test("estop rejects queued acts, interrupts the running one and releases held in
   }
 });
 
+test("a startup exit rejects hello with the adapter diagnostic", async () => {
+  await assert.rejects(Adapter.start(["--viewport", "invalid"]), /--viewport must look like/);
+});
+
 test("a failed start reports an estop with the reason", async () => {
+  // A 404 is still a successful navigation. Use a non-listening port to
+  // reproduce a navigation failure in loopback mode.
+  const missing = server ? "http://127.0.0.1:0/" : new URL("./no-such-page.html", import.meta.url).href;
   const child = spawn(
     process.execPath,
-    adapterArgs(new URL("./no-such-page.html", import.meta.url).href),
+    adapterArgs(missing),
     { stdio: ["pipe", "pipe", "pipe"] },
   );
   const messages = [];

@@ -10,12 +10,14 @@
 
 mod base64;
 mod clock;
+mod file_url;
 mod geometry;
 mod protocol;
 mod stdio;
 
 pub use clock::ClockSync;
 pub use base64::encode as base64_encode;
+pub use file_url::local_file_url;
 pub use geometry::{GeometryError, ImageGeometry};
 pub use protocol::{
     ActOp, ActReply, ActRequest, ActStatus, Candidate, CandidateReply, CandidateScene, Caps,

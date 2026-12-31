@@ -159,6 +159,17 @@ impl World {
         }
     }
     fn advance_ms(&mut self, ms: u64) { self.steps((ms / 10) as usize); }
+    // Admission tests use immediate scripted frames. Keep the simulated
+    // sample cadence independent of when the device thread gets CPU time.
+    fn advance_with_frames(&mut self, ms: u64) {
+        for _ in 0..ms / 10 {
+            self.steps(1);
+            self.wait_at_now(|w| {
+                let stats = w.host.change_watch_stats();
+                stats.requests == stats.replies
+            });
+        }
+    }
     // A device reply and a program completion arrive on worker threads.
     // Do not spend the simulated capture timeout waiting for a thread slice.
     fn wait_at_now(&mut self, observed: impl Fn(&Self) -> bool) {
@@ -652,7 +663,7 @@ fn saturated_shared_watcher_keeps_the_waiting_peer_ahead_of_newer_changes() {
     high.schedule.priority = 255;
     let low = world.register(low);
     let high = world.host.register(1, Ring::Reactor, Rights::ALL, Arc::new(high), NOW).unwrap();
-    world.advance_ms(4_000);
+    world.advance_with_frames(4_000);
     let starts: Vec<_> = world.host.bus().snapshot(0).iter()
         .filter(|e| e.kind == EventKind::RoundStarted).filter_map(|e| e.trigger).collect();
     assert!(starts.len() >= 4, "{starts:?}");
@@ -674,7 +685,7 @@ fn a_waiting_change_coalesces_without_recharging_and_rechecks_burst_or_revoke() 
         }
         let mut world = World::build_with_config(replies, None, None, 8, 8 * 1024 * 1024, cfg);
         let h = world.register(config(1, 0, 600, 0, NoiseFilter::Standard));
-        world.advance_ms(1_100);
+        world.advance_with_frames(1_100);
         let starts = world.host.bus().snapshot(0);
         let first = starts.iter().find(|e| e.kind == EventKind::RoundStarted).unwrap().at_us;
         assert_eq!(world.changes().len(), 3, "{mode}");

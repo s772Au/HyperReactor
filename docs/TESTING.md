@@ -14,6 +14,14 @@ Run these commands from the repository root. Use a recent Rust toolchain, a C/C+
 
 Install the browser you want to test. Chrome is the default. Both Chrome and Microsoft Edge exercise the Chromium adapter. The checks use an isolated test page. Some cases send keyboard or pointer input to the browser fixture. Keep the default headless mode during other work. Do not pass private paths or real API keys.
 
+On Linux, `node --test browser/adapter-launch.test.mjs` checks startup and shutdown with `--channel system-chromium` for both temporary and persistent profiles. These checks skip when `/usr/bin/chromium` is absent. The host accepts the same channel in `device.channel`.
+
+Run `npm run test:adapter:linux` for the headless adapter suite with `/usr/bin/chromium`. It serves three fixed HTML fixtures on an ephemeral IPv4 loopback port so it also works where file navigation is restricted. The default `node --test browser/adapter.test.mjs` still uses Chrome and local files. The loopback option applies only to adapter tests. The separate host tests exercise action policy on their original file pages.
+
+Run `npm run test:host-process:linux` for seven real `hr-host` process checks with the same Chromium installation. These cases use `about:blank` for a real browser session and viewport, including a device capture. They check startup, configuration errors, model routing, shutdown, panel control and self-test records. The command sets `HRT_TEST_SYSTEM_CHROMIUM=1` only for this run. Host checks that need document content, navigation or clicks keep their original Chrome fixtures.
+
+In a container, use an init process that reaps orphaned browser helpers (for example, `docker run --init`).
+
 Set `HRT_TEST_CHANNEL=msedge` to run the same page and cases against the installed Microsoft Edge instead of the default Chrome channel (in PowerShell, set `$env:HRT_TEST_CHANNEL='msedge'` first):
 
 ```sh
@@ -104,11 +112,29 @@ After dependencies have been fetched, add `--offline` to Cargo commands. The def
 
 For a broader check use `cargo test --manifest-path kernel/Cargo.toml --locked --release --all-features --tests --no-fail-fast -- --test-threads=1`. Review the test set first. Some integration tests start subprocesses, manage local worker jobs, open loopback sockets or use an installed browser. Platform-specific tests and intentionally ignored cases require separate attention.
 
+### Linux and Windows
+
+On Ubuntu, install `build-essential`, `pkg-config` and `libssl-dev` alongside stable Rust and Node.js 24. Run the core checks above from the repository root. To exercise program cutover, including pending configuration changes and in-flight turns, run
+
+```sh
+cargo test --locked --all-features --manifest-path kernel/Cargo.toml --test trigger_wiring --test contract_slots
+```
+
+Linux supports routing between registered programs. The Windows managed worker launcher and its isolation policy remain Windows-only. On Linux, `managed_lifecycle` checks artifact hashing without launching a worker.
+
 On Windows the default suites build and launch reviewed worker fixtures in `host_program` and `managed_lifecycle`. The latter includes cutover with an in-flight call, the new entry grant and retry after a rejected switch. These tests require `rustc` on `PATH` and a writable temporary directory and deployment root. The host supplies the inheritable Low mandatory label on its fresh disposable staging and TrustedLowIntegrity version directories. See [MANAGED.md](MANAGED.md) for the scope and same-user race considerations.
 
 The compile timeout, resource limit, cancelled build, two watchdog, hang detection, CPU and output quota tests depend on scheduling or resource usage. Preserve a failure log and diagnose the cause under comparable load before drawing conclusions.
 
 The default test run skips the Chrome fixtures. Use the browser command above for the current Chrome suite. Other suites with ignored cases include `host_process`, `isolation_untrusted`, `programs` and `w6_context`. Check each suite's prerequisites before using `--include-ignored`.
+
+### Host and adapter shutdown
+
+Run `cargo test --locked --manifest-path kernel/Cargo.toml --test w0_process -- --test-threads=1` with Node.js on `PATH`. The recording adapter is a local fixture. On Linux, install `pgrep` from procps and mount procfs. Each test starts its host in a private process group so the check can detect a surviving adapter even after its parent exits. The test also verifies that the panel port refuses connections and can be bound again. Windows uses the existing PowerShell process snapshot.
+
+The five shutdown checks in `npm run test:resident` also use `pgrep` on Linux. Each checks the entire group of the host it started. Other concurrent test runs have their own groups.
+
+In `host_process`, Playwright starts the browser in a separate group. The Linux shutdown checks use `pgrep` to find PIDs matching the fixture's unique directory, then check the executable names in procfs. This covers Node and Chrome or Chromium processes that name the directory, including a detached browser with its own profile. The diagnostics include only the PID and device type.
 
 ## Regenerate the contract
 

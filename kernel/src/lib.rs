@@ -26,6 +26,7 @@ pub mod obs;
 pub mod operator;
 pub mod pool;
 pub mod programs;
+mod routing;
 pub mod prompt;
 pub mod request_cache;
 pub mod roi;

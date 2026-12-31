@@ -39,7 +39,7 @@ mod voice_query_cli;
 
 use hyperreactor_kernel::{
     Handle, Rights,
-    adapter::{StdioAdapter, StdioOptions},
+    adapter::{StdioAdapter, StdioOptions, local_file_url},
     host::{
         Clock, Host, HostDeps, StopHandle,
         config::{ConfigError, DeviceKind, HostConfig, KeySource, PlannedTrigger, Resolved, ResolvedModel},
@@ -631,16 +631,7 @@ fn page_url(base: &Path, url: &str) -> Result<String, String> {
     if !path.is_file() {
         return Err(format!("`{}` is not a file", path.display()));
     }
-    let text = path.to_string_lossy().replace('\\', "/");
-    let text = text.strip_prefix("//?/").unwrap_or(&text);
-    let mut out = String::from("file:///");
-    for byte in text.bytes() {
-        match byte {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' | b'/' | b':' => out.push(byte as char),
-            other => out.push_str(&format!("%{other:02X}")),
-        }
-    }
-    Ok(out)
+    local_file_url(&path).map_err(|error| format!("cannot resolve `{}`: {error}", path.display()))
 }
 
 /// Read the key from the source the configuration names. The value never

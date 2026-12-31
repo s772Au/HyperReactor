@@ -12,25 +12,34 @@
 //! fixtures do not cover (a version marker, a crashing worker, slow and
 //! oversized replies, a spinning worker, a failing build) use the small
 //! trusted sources defined below.
+#[cfg(windows)]
 use hyperreactor_kernel::{
     Decision, Handle, Kernel, Rights, Turn,
     managed::*,
-    native::{Language, Sha256, hex, sha256, sha256_file},
+    native::Language,
     programs::{Invocation, Limits, Policy},
     signals::{Poll, Reply},
     triggers::{Event, Source, Target, Trigger},
 };
+#[cfg(windows)]
 use serde_json::{Value, json};
+use hyperreactor_kernel::native::{Sha256, hex, sha256, sha256_file};
+#[cfg(windows)]
+use std::time::Instant;
 use std::{
     path::{Path, PathBuf},
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
+#[cfg(windows)]
 const THRESHOLD: &str = include_str!("../examples/workers/threshold.rs");
+#[cfg(windows)]
 const THRESHOLD_CPP: &str = include_str!("../examples/workers/threshold.cpp");
+#[cfg(windows)]
 const NONCOOPERATIVE: &str = include_str!("../examples/workers/noncooperative.rs");
 
 /// Same protocol as `threshold.rs` with a version marker in every reply.
+#[cfg(windows)]
 const V2: &str = r#"
 use std::io::{self,BufRead,Write};
 fn main(){
@@ -46,6 +55,7 @@ fn main(){
 "#;
 
 /// Exits with code 3 when it receives the event 666.
+#[cfg(windows)]
 const CRASH: &str = r#"
 use std::io::{self,BufRead,Write};
 fn main(){
@@ -61,6 +71,7 @@ fn main(){
 "#;
 
 /// Sleeps for as many milliseconds as the event number, then replies in order.
+#[cfg(windows)]
 const SLOW: &str = r#"
 use std::io::{self,BufRead,Write};
 use std::time::Duration;
@@ -78,6 +89,7 @@ fn main(){
 "#;
 
 /// Replies to event 1 with a 4096-byte line.
+#[cfg(windows)]
 const TALKATIVE: &str = r#"
 use std::io::{self,BufRead,Write};
 fn main(){
@@ -93,6 +105,7 @@ fn main(){
 "#;
 
 /// Never replies to event 1: it spins instead.
+#[cfg(windows)]
 const SPIN: &str = r#"
 use std::io::{self,BufRead,Write};
 fn main(){
@@ -108,6 +121,7 @@ fn main(){
 "#;
 
 /// Tries to reserve 64 MiB for event 1 and reports whether the job allowed it.
+#[cfg(windows)]
 const HUNGRY: &str = r#"
 use std::io::{self,BufRead,Write};
 fn main(){
@@ -125,9 +139,11 @@ fn main(){
 }
 "#;
 
+#[cfg(windows)]
 const BROKEN: &str = "fn main() { let _: u32 = \"not a number\"; }\n";
 
 /// A valid program that takes several seconds to optimise.
+#[cfg(windows)]
 fn slow_source() -> String {
     let mut source = String::from("fn main(){}\n");
     for i in 0..3000 {
@@ -140,9 +156,12 @@ fn slow_source() -> String {
     source
 }
 
+#[cfg(windows)]
 const BUILD: Duration = Duration::from_secs(120);
+#[cfg(windows)]
 const CALL: Duration = Duration::from_secs(30);
 
+#[cfg(windows)]
 fn limits(cap: usize) -> Limits {
     Limits {
         concurrency: cap.try_into().unwrap(),
@@ -162,6 +181,7 @@ fn root(name: &str) -> PathBuf {
         .join(format!("{name}-{}-{nanos}", std::process::id()))
 }
 
+#[cfg(windows)]
 fn deployer(dir: &Path, policy: DeployPolicy) -> Deployer {
     Deployer::new(dir, limits(4), Runtime::TrustedLowIntegrity, 10_000)
         .unwrap()
@@ -180,6 +200,7 @@ fn cleanup(dir: &Path) {
     }
 }
 
+#[cfg(windows)]
 struct Rig {
     d: Deployer,
     k: Kernel,
@@ -188,6 +209,7 @@ struct Rig {
     ordered: bool,
 }
 
+#[cfg(windows)]
 impl Rig {
     fn new(dir: &Path, policy: DeployPolicy) -> Self {
         Self::with_ceiling(dir, policy, limits(4))
@@ -356,6 +378,7 @@ impl Rig {
     }
 }
 
+#[cfg(windows)]
 impl Drop for Rig {
     fn drop(&mut self) {
         self.d.shutdown(&mut self.k);
@@ -400,6 +423,7 @@ fn sha256_matches_known_vectors() {
     cleanup(&dir);
 }
 
+#[cfg(windows)]
 #[test]
 fn submission_is_validated_before_anything_is_written() {
     let dir = root("reject");
@@ -2135,6 +2159,7 @@ fn main() {
     cleanup(&dir);
 }
 
+#[cfg(windows)]
 #[test]
 fn failed_build_and_retirement_leave_foreign_directories_intact() {
     let dir = root("occupied");
@@ -2245,6 +2270,7 @@ fn ready_reports_staging_cleanup_failure_while_successful() {
     cleanup(&dir);
 }
 
+#[cfg(windows)]
 #[test]
 fn tagged_worker_routes_out_of_order_and_rejects_duplicate_replies() {
     use hyperreactor_kernel::entries::{Access, Entry};

@@ -1906,17 +1906,21 @@ function handle(msg) {
 let pollTimer = null;
 
 async function main() {
+  // Playwright's "chromium" channel selects its own downloaded browser.
+  // Opt in to the distribution binary explicitly, for either profile mode.
+  const launch = process.platform === "linux" && channel === "system-chromium"
+    ? { executablePath: "/usr/bin/chromium", headless }
+    : { channel, headless };
   if (options["user-data-dir"]) {
     context = await chromium.launchPersistentContext(options["user-data-dir"], {
-      channel,
-      headless,
+      ...launch,
       viewport,
       deviceScaleFactor,
     });
     browser = context.browser();
     page = context.pages()[0] ?? (await context.newPage());
   } else {
-    browser = await chromium.launch({ channel, headless });
+    browser = await chromium.launch(launch);
     context = await browser.newContext({ viewport, deviceScaleFactor });
     page = await context.newPage();
   }

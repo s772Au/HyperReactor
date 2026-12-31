@@ -18,6 +18,10 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+#[cfg(target_os = "linux")]
+#[path = "fixtures/linux_group.rs"]
+mod linux_group;
+
 const ADAPTER: &str = include_str!("fixtures/w0/recording_adapter.mjs");
 const EXIT_OK: i32 = 0;
 const EXIT_ESTOP: i32 = 3;
@@ -249,6 +253,8 @@ struct Running {
 impl Running {
     fn start(config: &Path, extra: &[&str], env: &[(&str, &str)]) -> Self {
         let mut command = Command::new(host_bin());
+        #[cfg(target_os = "linux")]
+        linux_group::isolate(&mut command);
         command
             .arg("--config")
             .arg(config)
@@ -437,12 +443,8 @@ fn post_estop(url: &str, header: Option<&str>, reason: &str) -> (u16, String) {
 }
 
 #[cfg(windows)]
-fn processes(marker: &str, names: &[&str]) -> Vec<(u32, String, String)> {
-    let filter = names
-        .iter()
-        .map(|name| format!("Name='{name}'"))
-        .collect::<Vec<_>>()
-        .join(" OR ");
+fn node_processes(_host_pid: u32, marker: &str) -> Vec<(u32, String, String)> {
+    let filter = "Name='node.exe'";
     let script = format!(
         "Get-CimInstance Win32_Process -Filter \"{filter}\" | Where-Object {{ $_.CommandLine -like '*{marker}*' }} | ForEach-Object {{ \"$($_.ProcessId)\t$($_.Name)\t$($_.CommandLine)\" }}"
     );
@@ -468,15 +470,27 @@ fn processes(marker: &str, names: &[&str]) -> Vec<(u32, String, String)> {
         .collect()
 }
 
-#[cfg(not(windows))]
-fn processes(_marker: &str, _names: &[&str]) -> Vec<(u32, String, String)> {
+#[cfg(target_os = "linux")]
+fn node_processes(host_pid: u32, marker: &str) -> Vec<(u32, String, String)> {
+    linux_snapshot(host_pid)
+        .into_iter()
+        .filter(|p| p.name.contains("node") && p.command_line.contains(marker))
+        .map(|p| (p.pid, p.name, p.command_line))
+        .collect()
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
+fn node_processes(_host_pid: u32, _marker: &str) -> Vec<(u32, String, String)> {
     Vec::new()
 }
 
-fn leftover_processes(marker: &str) -> Vec<String> {
+fn leftover_processes(host_pid: u32, _marker: &str) -> Vec<String> {
     let deadline = Instant::now() + Duration::from_secs(30);
     loop {
-        let found: Vec<String> = processes(marker, &["node.exe"])
+        #[cfg(target_os = "linux")]
+        let found: Vec<String> = linux_group::members(host_pid).iter().map(u32::to_string).collect();
+        #[cfg(not(target_os = "linux"))]
+        let found: Vec<String> = node_processes(host_pid, _marker)
             .into_iter()
             .map(|(pid, name, _)| format!("{pid} {name}"))
             .collect();
@@ -986,7 +1000,7 @@ fn w0_3_panel_view_raw_events_and_device_record_agree_and_panel_stop_leaves_noth
     );
 
     // Process tree before the stop: the adapter is running under the host.
-    let before = processes(&dir.marker(), &["node.exe"]);
+    let before = node_processes(host.pid(), &dir.marker());
     assert!(
         !before.is_empty(),
         "the recording adapter is a running child process"
@@ -1077,7 +1091,7 @@ fn w0_3_panel_view_raw_events_and_device_record_agree_and_panel_stop_leaves_noth
     );
 
     // No host child remains and the panel port is free.
-    let leftovers = leftover_processes(&dir.marker());
+    let leftovers = leftover_processes(host.pid(), &dir.marker());
     assert!(leftovers.is_empty(), "processes left behind: {leftovers:?}");
     assert_port_free(&url);
     assert!(!raw_seqs.is_empty());
@@ -1134,7 +1148,7 @@ fn w0_3_panel_view_raw_events_and_device_record_agree_and_panel_stop_leaves_noth
             &out,
             "processes-after-stop.txt",
             &format!(
-                "leftover node.exe with marker: {:?}\npanel port free: true\n",
+                "leftover fixture processes: {:?}\npanel port free: true\n",
                 leftovers
             ),
         );
@@ -1374,7 +1388,7 @@ fn w0_3b_panel_estop_with_unacknowledged_effect_settles_round_and_effect_once() 
         "nothing was replayed after the stop"
     );
 
-    let leftovers = leftover_processes(&dir.marker());
+    let leftovers = leftover_processes(host.pid(), &dir.marker());
     assert!(leftovers.is_empty(), "processes left behind: {leftovers:?}");
     assert_port_free(&url);
 
@@ -1638,7 +1652,7 @@ fn w0_3c_process_revocation_while_click_waits_leaves_no_queued_orphan_effect() {
     assert_eq!(final_count("effect.rejected"), 1);
     assert_eq!(final_count("round.finished"), 1);
     assert_eq!(final_count("round.aborted"), 0);
-    let leftovers = leftover_processes(&dir.marker());
+    let leftovers = leftover_processes(host.pid(), &dir.marker());
     assert!(leftovers.is_empty(), "processes left behind: {leftovers:?}");
     assert_port_free(&url);
 
@@ -1732,7 +1746,7 @@ fn w0_3d_refused_configuration_prints_no_run_line_on_stdout() {
         !dir.path().join("device-record.jsonl").exists(),
         "no adapter process ran"
     );
-    let leftovers = leftover_processes(&dir.marker());
+    let leftovers = leftover_processes(host.pid(), &dir.marker());
     assert!(leftovers.is_empty(), "processes left behind: {leftovers:?}");
     if let Some(root) = evidence_root() {
         let out = root.join("w0_3d");
@@ -1749,10 +1763,9 @@ fn w0_3d_refused_configuration_prints_no_run_line_on_stdout() {
 }
 
 
-/// W0-final helpers: a full OS process table read by an external PowerShell
-/// (not by the host under test), descendant closure and termination checks.
+/// OS snapshots independent of the host under test.
 #[cfg(windows)]
-fn os_process_table() -> Value {
+fn os_process_table(_host_pid: u32) -> Value {
     let script = "Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,Name,CommandLine | ConvertTo-Json -Compress -Depth 2";
     let output = Command::new("powershell")
         .args(["-NoProfile", "-NonInteractive", "-Command", script])
@@ -1773,8 +1786,97 @@ fn os_process_table() -> Value {
     }
 }
 
-#[cfg(not(windows))]
-fn os_process_table() -> Value {
+#[cfg(target_os = "linux")]
+struct LinuxProcess {
+    pid: u32,
+    parent: u32,
+    name: String,
+    command_line: String,
+}
+
+#[cfg(target_os = "linux")]
+fn linux_member(host_pid: u32, pid: u32) -> std::io::Result<Option<LinuxProcess>> {
+    let dir = PathBuf::from(format!("/proc/{pid}"));
+    let status = std::fs::read_to_string(dir.join("status"))?;
+    let field = |key: &str| {
+        status.lines().find_map(|s| s.strip_prefix(key)).expect("process status field").trim()
+    };
+    let group = field("NSpgid:").split_whitespace().next().unwrap().parse::<u32>().unwrap();
+    if group != host_pid {
+        return Ok(None); // the PID left our group between the two reads
+    }
+    // Node 24 can set the task name to MainThread. Use the executable,
+    // retaining an exited but unreaped child in the snapshot as well.
+    let name = match std::fs::read_link(dir.join("exe")) {
+        Ok(exe) => exe.file_name().unwrap().to_string_lossy().into_owned(),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => field("Name:").to_owned(),
+        Err(error) => return Err(error),
+    };
+    let args = std::fs::read(dir.join("cmdline"))?;
+    Ok(Some(LinuxProcess {
+        pid,
+        parent: field("PPid:").parse().unwrap(),
+        name,
+        command_line: String::from_utf8_lossy(&args).trim_end_matches('\0').replace('\0', " "),
+    }))
+}
+
+#[cfg(target_os = "linux")]
+fn linux_snapshot(host_pid: u32) -> Vec<LinuxProcess> {
+    let mut members = Vec::new();
+    for pid in linux_group::members(host_pid) {
+        match linux_member(host_pid, pid) {
+            Ok(Some(process)) => members.push(process),
+            Ok(None) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {} // exited during snapshot
+            Err(error) => panic!("reading fixture process {pid}: {error}"),
+        }
+    }
+    members
+}
+
+#[cfg(target_os = "linux")]
+fn os_process_table(host_pid: u32) -> Value {
+    Value::Array(
+        linux_snapshot(host_pid)
+            .into_iter()
+            .map(|p| json!({
+                "ProcessId": p.pid, "ParentProcessId": p.parent, "Name": p.name, "CommandLine": p.command_line,
+            }))
+            .collect(),
+    )
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn linux_snapshot_tracks_a_surviving_group_member_without_counting_a_parallel_run() {
+    use std::os::unix::process::CommandExt;
+
+    // Keep all three children ours to reap. Waiting closes the stdin pipe,
+    // so they exit without a timer, a signal or an orphaned process.
+    let spawn = |group| {
+        Command::new("node")
+            .args(["-e", "process.stdin.resume()", "w0-group-fixture"])
+            .stdin(Stdio::piped())
+            .process_group(group)
+            .spawn()
+            .expect("start the Node process group fixture")
+    };
+    let mut leader = spawn(0);
+    let mut member = spawn(i32::try_from(leader.id()).expect("Linux process group id"));
+    let mut parallel = spawn(0);
+    assert!(leader.wait().unwrap().success());
+    let survivors = node_processes(leader.id(), "w0-group-fixture");
+    assert!(member.wait().unwrap().success());
+    let stopped = linux_group::members(leader.id());
+    assert!(parallel.wait().unwrap().success());
+    assert_eq!(survivors.len(), 1, "only the member of the original group remains");
+    assert_eq!(survivors[0].0, member.id());
+    assert!(stopped.is_empty());
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
+fn os_process_table(_host_pid: u32) -> Value {
     json!([])
 }
 
@@ -2100,7 +2202,7 @@ fn w0_3e_default_panel_hides_every_nonwhitelisted_field_and_raw_values() {
     assert_eq!(status, 200);
     let finished = host.wait();
     assert_eq!(finished.code, EXIT_ESTOP, "stderr: {}", finished.stderr);
-    let leftovers = leftover_processes(&dir.marker());
+    let leftovers = leftover_processes(host.pid(), &dir.marker());
     assert!(leftovers.is_empty(), "processes left behind: {leftovers:?}");
     assert_port_free(&url);
 
@@ -2164,7 +2266,7 @@ fn w0_3e_default_panel_hides_every_nonwhitelisted_field_and_raw_values() {
 /// W0-final W0.3f (audit HRt-Review-2234 W0.3): after the panel stop the host,
 /// every process in its descendant tree (including the real Node recording
 /// adapter it spawned) and the listening panel socket are gone. The evidence
-/// is an external PowerShell Win32_Process snapshot and a real TCP attempt,
+/// is an external OS process snapshot and a real TCP attempt,
 /// not the host's own accounting.
 #[test]
 fn w0_3f_exit_refuses_panel_port_and_leaves_no_host_or_adapter_process() {
@@ -2218,9 +2320,8 @@ fn w0_3f_exit_refuses_panel_port_and_leaves_no_host_or_adapter_process() {
     assert!(rounds_before >= 1, "the host ran a round before the stop");
     assert!(host.is_running(), "the host is resident before the stop");
 
-    // External snapshot: the host, its whole descendant tree and every
-    // process whose command line carries this run's private marker.
-    let before_table = os_process_table();
+    // Take an external snapshot of the host and recording adapter.
+    let before_table = os_process_table(host.pid());
     let before_marker = os_processes_with_marker(&before_table, &marker);
     let before_tree = os_descendants(&before_table, host_pid);
     let host_row = before_marker
@@ -2252,7 +2353,7 @@ fn w0_3f_exit_refuses_panel_port_and_leaves_no_host_or_adapter_process() {
         .collect();
     assert!(
         !adapter_processes.is_empty(),
-        "the real recording adapter (node.exe, recording_adapter.mjs) is a descendant of hr-host; tree={before_tree:#?}"
+        "the real Node recording adapter is a descendant of hr-host; tree={before_tree:#?}"
     );
     let adapter = adapter_processes[0].clone();
     assert_eq!(
@@ -2273,23 +2374,18 @@ fn w0_3f_exit_refuses_panel_port_and_leaves_no_host_or_adapter_process() {
     // The host has exited. Poll the OS briefly: none of the recorded identities
     // may still exist, and no process may still carry the run marker.
     let deadline = Instant::now() + Duration::from_secs(20);
-    let mut after_table = json!([]);
-    let mut after_marker: Vec<Value> = Vec::new();
-    let mut after_tree: Vec<Value> = Vec::new();
-    let mut still_alive: Vec<Value> = Vec::new();
-    loop {
-        after_table = os_process_table();
-        after_marker = os_processes_with_marker(&after_table, &marker);
-        after_tree = os_descendants(&after_table, host_pid);
-        still_alive = os_still_alive(&after_table, &observed);
-        if after_marker.is_empty() && after_tree.is_empty() && still_alive.is_empty() {
-            break;
-        }
-        if Instant::now() >= deadline {
-            break;
+    let (after_table, after_marker, after_tree, still_alive) = loop {
+        let table = os_process_table(host.pid());
+        let marked = os_processes_with_marker(&table, &marker);
+        let descendants = os_descendants(&table, host_pid);
+        let live = os_still_alive(&table, &observed);
+        let group_empty = !cfg!(target_os = "linux") || table.as_array().unwrap().is_empty();
+        let done = group_empty && marked.is_empty() && descendants.is_empty() && live.is_empty();
+        if done || Instant::now() >= deadline {
+            break (table, marked, descendants, live);
         }
         std::thread::sleep(Duration::from_millis(200));
-    }
+    };
     assert!(
         after_marker.is_empty(),
         "processes with the run marker after exit: {after_marker:#?}"
@@ -2302,6 +2398,8 @@ fn w0_3f_exit_refuses_panel_port_and_leaves_no_host_or_adapter_process() {
         still_alive.is_empty(),
         "recorded host/adapter/descendant identities still alive: {still_alive:#?}"
     );
+    #[cfg(target_os = "linux")]
+    assert!(after_table.as_array().unwrap().is_empty(), "fixture group still live: {after_table}");
     let adapter_after: Vec<Value> = after_table
         .as_array()
         .map(|items| {
@@ -2398,7 +2496,11 @@ fn w0_3f_exit_refuses_panel_port_and_leaves_no_host_or_adapter_process() {
             "exit_code": finished.code,
             "estop_device_received": true,
             "no_act_after_estop": true,
-            "external_observer": "PowerShell Get-CimInstance Win32_Process + TcpStream::connect_timeout + TcpListener::bind",
+            "external_observer": if cfg!(target_os = "linux") {
+                "pgrep process group + procfs + TcpStream::connect_timeout + TcpListener::bind"
+            } else {
+                "PowerShell Get-CimInstance Win32_Process + TcpStream::connect_timeout + TcpListener::bind"
+            },
         });
         save(
             &out,

@@ -14,6 +14,7 @@
 - **每一节都可省略。** 省略即取默认值，不是“关闭”。唯一的“关闭”写法是显式的：`"model": null`、`"panel": {"port": 0}`。
 - **未知字段一律拒绝。** 配置文件里没有的字段名不会被悄悄忽略。
 - **相对路径以配置文件所在目录为基准**，不是以当前工作目录为基准。适用于 `device.adapter`、`device.url`（不带协议时）、`device.user_data_dir`、`model.path`、`model.key_file`、`obs.dir`、`obs.jsonl`、`programs.managed.root` 与托管源码。
+- `device.url` 填本地文件路径时，直接写原始文件名。宿主会把空格、`#`、`%`、`?` 等转义为文件 URL。Linux 上反斜杠是文件名的一部分，会转为 `%5C`。已有的 `file:` URL 按原样传给适配器。
 - **Trigger 的宿主字段由宿主给出。** Ring、权限位、owner、锚点写在 Trigger 条目上；契约树里的 `identity.ring`、`identity.owner`、`context.anchor` 也可以给出，两处同时给出且不一致时报错。
 - **校验不只报第一条。** 未知字段、类型错误、契约违规、引用不存在的程序或锚点、缺少密钥来源会一起列出，每条一行：`hr-host: config error: <路径>: <说明>`，按路径排序。
 - **`kernel` 与 `obs` 是段名。** T04 阶段的旧名 `concurrency`、`observability` 仍然接受；两个名字同时出现时报错。

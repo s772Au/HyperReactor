@@ -5093,12 +5093,6 @@ pub mod perf {
 
     // ---- the real adapter boundary ----------------------------------------
 
-    fn file_url(path: &std::path::Path) -> String {
-        let text = path.to_string_lossy().replace('\\', "/");
-        let text = text.strip_prefix("//?/").unwrap_or(&text);
-        format!("file:///{text}")
-    }
-
     fn browser_channel<'a>(args: &mut Vec<String>, channel: Option<&'a std::ffi::OsStr>) -> Option<&'a str> {
         let Some(channel) = channel.filter(|s| !s.is_empty()) else {
             // Keep the default invocation compatible with older adapters.
@@ -5176,7 +5170,13 @@ pub mod perf {
             return section;
         }
         let probe = Probe::new(true);
-        let url = file_url(&fixture);
+        let url = match crate::adapter::local_file_url(&fixture) {
+            Ok(url) => url,
+            Err(error) => {
+                section.untested("跨进程边界", format!("无法解析页面路径 {error}"));
+                return section;
+            }
+        };
         let mut args = vec![
             adapter.to_string_lossy().into_owned(),
             "--url".to_owned(),

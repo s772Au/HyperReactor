@@ -93,7 +93,22 @@ fn probe_once(view: bool, feeds: Vec<FeedSpec>, requested: Roi) -> Probe {
     let clock = Arc::new(ManualClock::new(NOW));
     deps.clock = clock.clone();
     let mut host = Host::new(config, deps);
-    host.frames().publish(Arc::new(source_frame()));
+    // A program can run before the device's first scene reply. In that case
+    // even a reader with VIEW must reject an epoch-1 frame. Share the step
+    // budget with the probe and keep its manual clock fixed until ready.
+    let mut steps = 0..500;
+    for _ in steps.by_ref() {
+        host.step(NOW);
+        if host.scene().observed {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    assert!(host.scene().observed, "the device reported its initial scene");
+    let frame = Arc::new(source_frame());
+    assert_eq!(host.scene().epoch, frame.scene);
+    let generation = host.scene().generation;
+    host.frames().publish_in_scene(frame.clone(), generation);
 
     let mut trigger = TriggerConfig::default();
     trigger.source.kind = SourceKind::External;
@@ -124,12 +139,12 @@ fn probe_once(view: bool, feeds: Vec<FeedSpec>, requested: Roi) -> Probe {
         },
         NOW + 1,
     );
-    for _ in 0..500 {
+    for _ in steps {
         // W4's continuous pre-roll also feeds the host FrameStore from the
         // synthetic device. Keep this ProgramCtx/frame-authority fixture
         // deterministic: the known synthetic 128x96 frame is latest at every
         // host step, independent of which capture thread published last.
-        host.frames().publish(Arc::new(source_frame()));
+        host.frames().publish_in_scene(frame.clone(), generation);
         let now = clock.advance(1_000);
         host.step(now);
         if !log.lock().unwrap().is_empty() {
