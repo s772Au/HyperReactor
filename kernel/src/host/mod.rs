@@ -455,6 +455,7 @@ const ARCHIVE_RECOVERY_INTERVAL_US: u64 = 100_000;
 /// target's branch. A field-qualified grant (`read:<path>` / `get:<path>`) is
 /// deliberately excluded: it stays only in the Harness and never widens into
 /// a whole-branch archive Read exposing every field and node.
+#[cfg(feature = "sqlite")]
 fn root_read_op(op: &str) -> bool {
     let op = op.trim().trim_start_matches('@');
     // A field-qualified `read:<path>` or `get:<path>` stays a field grant in
@@ -9016,5 +9017,6 @@ mod evidence_precompute_tests {
         assert_eq!(keys_a2.as_ref(), &[image_evidence_key(url)][..]);
     }
 }
+
 
 
