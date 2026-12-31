@@ -1173,3 +1173,252 @@ fn selected_audit_is_emitted_only_after_the_tracked_stream_starts_not_on_stale_r
     assert_eq!(rejected[0].data["track"], json!(GO));
     assert!(primary.algorithm_is_live(), "the algorithm token itself remains live; only the stale target snapshot failed");
 }
+
+#[test]
+fn tracking_config_validation_pins_exact_paths_messages_and_ordering() {
+    use hyperreactor_kernel::host::config::ConfigError;
+
+    let resolve = |tracking: TrackingConfig| match HostConfig::check(
+        &json!({"device": {"url": "about:blank"}, "tracking": tracking}).to_string(),
+        0,
+    ) {
+        Ok((config, _)) => Ok(config),
+        Err(errors) => Err(errors),
+    };
+    let accepted = |tracking: TrackingConfig| match resolve(tracking) {
+        Ok(config) => config,
+        Err(errors) => panic!("tracking config should be accepted: {errors:?}"),
+    };
+    let errors = |tracking: TrackingConfig| match resolve(tracking) {
+        Ok(_) => panic!("tracking config should be refused"),
+        Err(errors) => errors,
+    };
+
+    for document in [
+        r#"{"device":{"url":"about:blank"}}"#,
+        r#"{"device":{"url":"about:blank"},"tracking":{}}"#,
+    ] {
+        let config = match HostConfig::check(document, 0) {
+            Ok((config, _)) => config,
+            Err(errors) => panic!("default tracking config should be accepted: {errors:?}"),
+        };
+        assert_eq!(config.tracking, TrackingConfig::default(), "{document}");
+    }
+
+    let minimal = TrackingConfig {
+        algorithms: vec![builtin("last_position")],
+        default_algorithm: TrackingAlgorithmRefConfig {
+            name: "last_position".to_owned(),
+            version: 1,
+        },
+    };
+    assert_eq!(accepted(minimal.clone()).tracking, minimal);
+
+    let longest = "b".repeat(64);
+    let mut disabled = trusted("disabled_v1", 1);
+    disabled.enabled = false;
+    let tracking = tracking_default_with(vec![
+        trusted(&longest, 1),
+        trusted("_a-B9", 1),
+        trusted("last_position", 2),
+        trusted("max_version", u32::MAX),
+        disabled,
+    ]);
+    assert_eq!(accepted(tracking.clone()).tracking, tracking);
+
+    let too_long = "a".repeat(65);
+    for name in [
+        "",
+        "bad name",
+        "9leading",
+        "-dash",
+        "with/slash",
+        "é",
+        too_long.as_str(),
+    ] {
+        assert_eq!(
+            errors(tracking_default_with(vec![trusted(name, 1)])),
+            [ConfigError::new(
+                "tracking.algorithms[2].name",
+                "a tracking algorithm name must be a non-empty safe identifier (ASCII letters/digits/_/-, starting with a letter or _, at most 64 characters)"
+            )],
+            "{name:?}"
+        );
+    }
+    assert_eq!(
+        errors(tracking_default_with(vec![trusted("kalman_v1", 0)])),
+        [ConfigError::new(
+            "tracking.algorithms[2].version",
+            "an algorithm version must be a positive integer"
+        )]
+    );
+    let kind_message = "kind=builtin is only valid for last_position and constant_velocity version 1; other algorithms need kind=trusted_rust and a host-registered factory";
+    assert_eq!(
+        errors(tracking_default_with(vec![builtin("kalman_v1")])),
+        [ConfigError::new("tracking.algorithms[2]", kind_message)]
+    );
+    let mut builtin_v2 = builtin("last_position");
+    builtin_v2.version = 2;
+    assert_eq!(
+        errors(tracking_default_with(vec![builtin_v2])),
+        [ConfigError::new("tracking.algorithms[2]", kind_message)]
+    );
+    for reserved in ["last_position", "constant_velocity"] {
+        let mut algorithms = vec![builtin("last_position"), builtin("constant_velocity")];
+        algorithms.retain(|entry| entry.name != reserved);
+        algorithms.push(trusted(reserved, 1));
+        let tracking = TrackingConfig {
+            algorithms,
+            default_algorithm: TrackingAlgorithmRefConfig::default(),
+        };
+        assert_eq!(
+            errors(tracking),
+            [ConfigError::new(
+                "tracking.algorithms[1]",
+                "last_position@1 and constant_velocity@1 are reserved builtin ids and must be declared kind=builtin, never trusted_rust; higher versions of those names may be trusted_rust"
+            )],
+            "{reserved}"
+        );
+    }
+    assert_eq!(
+        errors(tracking_default_with(vec![
+            trusted("kalman_v1", 1),
+            trusted("kalman_v1", 1)
+        ])),
+        [ConfigError::new(
+            "tracking.algorithms[3]",
+            "duplicate tracking algorithm (name=kalman_v1, version=1); (name,version) must be unique"
+        )]
+    );
+    assert_eq!(
+        errors(tracking_default_with(vec![builtin("last_position")])),
+        [ConfigError::new(
+            "tracking.algorithms[2]",
+            "duplicate tracking algorithm (name=last_position, version=1); (name,version) must be unique"
+        )]
+    );
+
+    let default_message =
+        "the default tracking algorithm must name a safe identifier and a positive version";
+    for name in ["", "bad name", "9leading", too_long.as_str()] {
+        let tracking = TrackingConfig {
+            default_algorithm: TrackingAlgorithmRefConfig {
+                name: name.to_owned(),
+                version: 1,
+            },
+            ..TrackingConfig::default()
+        };
+        assert_eq!(
+            errors(tracking),
+            [ConfigError::new("tracking.default", default_message)],
+            "{name:?}"
+        );
+    }
+    let zero_default = TrackingConfig {
+        default_algorithm: TrackingAlgorithmRefConfig {
+            name: "last_position".to_owned(),
+            version: 0,
+        },
+        ..TrackingConfig::default()
+    };
+    assert_eq!(
+        errors(zero_default),
+        [ConfigError::new("tracking.default", default_message)]
+    );
+    for (name, version) in [("missing", 1), ("last_position", 2), ("Last_Position", 1)] {
+        let tracking = TrackingConfig {
+            default_algorithm: TrackingAlgorithmRefConfig {
+                name: name.to_owned(),
+                version,
+            },
+            ..TrackingConfig::default()
+        };
+        assert_eq!(
+            errors(tracking),
+            [ConfigError::new(
+                "tracking.default",
+                format!(
+                    "default tracking algorithm {name}@{version} is unknown (not declared in tracking.algorithms)"
+                )
+            )],
+            "{name}@{version}"
+        );
+    }
+    let mut disabled_default = TrackingConfig::default();
+    disabled_default.algorithms[0].enabled = false;
+    assert_eq!(
+        errors(disabled_default),
+        [ConfigError::new(
+            "tracking.default",
+            "default tracking algorithm last_position@1 is disabled"
+        )]
+    );
+    let mut trusted_disabled = tracking_default_with(vec![trusted("kalman_v1", 1)]);
+    trusted_disabled.algorithms[2].enabled = false;
+    trusted_disabled.default_algorithm = TrackingAlgorithmRefConfig {
+        name: "kalman_v1".to_owned(),
+        version: 1,
+    };
+    assert_eq!(
+        errors(trusted_disabled),
+        [ConfigError::new(
+            "tracking.default",
+            "default tracking algorithm kalman_v1@1 is disabled"
+        )]
+    );
+    let empty = TrackingConfig {
+        algorithms: Vec::new(),
+        default_algorithm: TrackingAlgorithmRefConfig::default(),
+    };
+    assert_eq!(
+        errors(empty),
+        [ConfigError::new(
+            "tracking.default",
+            "default tracking algorithm last_position@1 is unknown (not declared in tracking.algorithms)"
+        )]
+    );
+
+    let tracking = TrackingConfig {
+        algorithms: vec![
+            builtin("last_position"),
+            builtin("constant_velocity"),
+            TrackingAlgorithmConfig {
+                name: "9bad".to_owned(),
+                version: 0,
+                kind: TrackingAlgorithmKind::Builtin,
+                enabled: true,
+            },
+            trusted("last_position", 1),
+        ],
+        default_algorithm: TrackingAlgorithmRefConfig {
+            name: "last_position".to_owned(),
+            version: 2,
+        },
+    };
+    assert_eq!(
+        errors(tracking),
+        [
+            ConfigError::new("tracking.algorithms[2]", kind_message),
+            ConfigError::new(
+                "tracking.algorithms[2].name",
+                "a tracking algorithm name must be a non-empty safe identifier (ASCII letters/digits/_/-, starting with a letter or _, at most 64 characters)"
+            ),
+            ConfigError::new(
+                "tracking.algorithms[2].version",
+                "an algorithm version must be a positive integer"
+            ),
+            ConfigError::new(
+                "tracking.algorithms[3]",
+                "last_position@1 and constant_velocity@1 are reserved builtin ids and must be declared kind=builtin, never trusted_rust; higher versions of those names may be trusted_rust"
+            ),
+            ConfigError::new(
+                "tracking.algorithms[3]",
+                "duplicate tracking algorithm (name=last_position, version=1); (name,version) must be unique"
+            ),
+            ConfigError::new(
+                "tracking.default",
+                "default tracking algorithm last_position@2 is unknown (not declared in tracking.algorithms)"
+            ),
+        ]
+    );
+}
