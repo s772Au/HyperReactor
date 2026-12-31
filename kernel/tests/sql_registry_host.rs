@@ -26,6 +26,7 @@ use hyperreactor_kernel::{
         config::{HostConfig, SqlProgramConfig},
         testing::RecordingDevice,
     },
+    obs::EventKind,
     prompt::{Feed, Kind, SIGNAL_FEED_ID_OFFSET},
     transport::{
         TransportEvent,
@@ -1372,6 +1373,150 @@ fn host_sql_commit_backpressure_and_stale_conflict_never_observe_uncommitted_rou
         1,
         "conflict detection did not trigger a new model round"
     );
+    drop(world);
+    cleanup_db(&db);
+}
+
+#[test]
+fn host_sql_failed_writer_refuses_a_new_round_submit_then_recovers_the_accepted_point_once() {
+    let db = temp_db("writer-fail-refuse");
+    let mut config = HostConfig::default();
+    config.archive.path = Some(db.to_string_lossy().into_owned());
+    let mut world = World::with_config(
+        config,
+        ScriptedTransport::repeating(successful_script("alpha")),
+    );
+    let source = world.register(0, text_trigger("source"));
+    let reader = world.register(1, sql_reader_trigger("reader"));
+    let feed = first_feed(&world.host, reader);
+    let id = world
+        .host
+        .sql_register(
+            TriggerRef::following(source),
+            "SELECT count(*) FROM checkpoints",
+            4,
+            0,
+            &[Consumer::text(TriggerRef::following(reader), feed.id)],
+        )
+        .expect("register failed-writer new-round reader");
+    assert_eq!(read_ready_text(&world.host, id, reader, feed), "[[0]]");
+    assert!(
+        wait_writer_ready_without_step(&world.host),
+        "initial archive work settles before the fault is installed"
+    );
+    let fault = rusqlite::Connection::open(&db).expect("open fault connection");
+    fault
+        .execute_batch(
+            "CREATE TRIGGER fail_insert BEFORE INSERT ON checkpoints BEGIN \
+             SELECT RAISE(ABORT, 'injected write failure'); END;",
+        )
+        .expect("install the failing checkpoint trigger");
+
+    world.deliver("source");
+    assert!(
+        world.wait_rounds_done(),
+        "the first committing round finishes"
+    );
+    assert!(
+        world.wait_writer_failed(),
+        "the injected fault stops the archive writer"
+    );
+    assert_eq!(world.transport.requests().len(), 1);
+    assert_eq!(world.host.archive().pending_points(), 1);
+    let head_before = world.host.archive().head(Some(source));
+    let failed = world
+        .host
+        .sql_status(id)
+        .expect("status after writer failure");
+    assert_eq!((failed.pending, failed.runs, failed.revision), (1, 0, 0));
+    assert!(world.host.archive().commit_ready().is_err());
+
+    // Refresh the Host's 100ms archive-recovery interval before the refused round:
+    // otherwise a still-installed fault lets automatic recovery race the second
+    // commit preflight and nondeterministically commit the second point.
+    world.step(1_000);
+    assert!(
+        world.wait_writer_failed(),
+        "the still-installed fault stops the automatically restarted writer and refreshes the recovery interval"
+    );
+
+    world.deliver("source");
+    assert!(
+        world.wait_rounds_done(),
+        "the refused round settles without committing"
+    );
+    let aborts: Vec<String> = world
+        .host
+        .bus()
+        .snapshot(0)
+        .into_iter()
+        .filter(|event| event.kind == EventKind::RoundAborted)
+        .filter_map(|event| {
+            event
+                .data
+                .get("reason")
+                .and_then(|value| value.as_str())
+                .map(str::to_owned)
+        })
+        .collect();
+    assert_eq!(aborts.len(), 1, "only the refused round aborts: {aborts:?}");
+    assert!(
+        aborts[0].contains("archive commit failed"),
+        "the abort names the failed writer preflight: {aborts:?}"
+    );
+    assert_eq!(
+        world.transport.requests().len(),
+        2,
+        "the model request was sent before the commit preflight refused it"
+    );
+    assert_eq!(
+        world.host.archive().pending_points(),
+        1,
+        "the refused round enqueues no second point"
+    );
+    assert_eq!(
+        world.host.archive().head(Some(source)),
+        head_before,
+        "the refused round does not move the head"
+    );
+    let refused = world
+        .host
+        .sql_status(id)
+        .expect("status after refused submit");
+    assert_eq!((refused.pending, refused.runs, refused.revision), (1, 0, 0));
+    assert_eq!(refused.last_run_us, None);
+    assert_eq!(read_ready_text(&world.host, id, reader, feed), "[[0]]");
+    assert!(world.host.archive().commit_ready().is_err());
+
+    fault
+        .execute_batch("DROP TRIGGER fail_insert;")
+        .expect("clear the injected fault");
+    assert!(
+        world.host.archive_mut().recover_writer(),
+        "the failed writer restarts on a fresh connection"
+    );
+    assert!(!world.host.archive().writer_failed());
+    world.settle();
+    let healed = world.host.sql_status(id).expect("status after recovery");
+    assert_eq!(healed.pending, 0);
+    assert_eq!(
+        healed.revision, 1,
+        "only the first accepted point is applied exactly once"
+    );
+    assert!(healed.runs >= 1);
+    assert_eq!(
+        read_ready_text(&world.host, id, reader, feed),
+        "[[1]]",
+        "the recovered visible commit is read, never a lost old result"
+    );
+    assert!(world.host.archive().writer_restarts() >= 1);
+    assert_eq!(world.host.archive().pending_points(), 0);
+    assert_ne!(
+        world.host.archive().head(Some(source)),
+        head_before,
+        "recovery publishes the accepted point's head"
+    );
+    drop(fault);
     drop(world);
     cleanup_db(&db);
 }
