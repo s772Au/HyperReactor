@@ -13,6 +13,13 @@
 //! which keeps its pid, and with it the group id, reserved. `waitid(WNOWAIT)`
 //! reports the device exit without reaping it, so the same rule holds when
 //! the device exits on its own.
+//!
+//! This is lifecycle containment, not a sandbox: helpers that deliberately
+//! call `setsid()` or leave the group with `setpgid()` are outside this
+//! `SIGKILL`. It also assumes the embedding process leaves `SIGCHLD` at its
+//! default disposition and no other code reaps this `Child`; an external
+//! reaper or `SIG_IGN`/`SA_NOCLDWAIT` could release the pid before `finish`
+//! runs. The crate's host adapter owns its child and meets those conditions.
 
 use std::io;
 use std::process::{Child, Command};
@@ -225,7 +232,10 @@ impl DeviceTree {
     /// SIGKILL always goes out before the reaping. `ended` is `None` only
     /// while the device has not been reaped, and a live or zombie child
     /// keeps its pid, which is the group id, from being handed to another
-    /// process. The group therefore cannot be somebody else's.
+    /// process. The group therefore cannot be somebody else's. This assumes
+    /// nobody else reaps the `Child` and the process did not install SIGCHLD
+    /// `SIG_IGN`/`SA_NOCLDWAIT`; with an external reaper, ECHILD would no
+    /// longer imply that the pid (and group id) is still reserved.
     pub(super) fn finish(&self, child: &Mutex<Child>) {
         let mut ended = self.ended.lock().unwrap_or_else(PoisonError::into_inner);
         if ended.is_some() {

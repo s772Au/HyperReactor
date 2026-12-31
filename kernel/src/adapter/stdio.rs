@@ -471,15 +471,21 @@ fn reader_loop(shared: &Shared, stdout: ChildStdout, epoch: Instant, child: &Mut
         // never reap it from here. Take the reason the cleanup published
         // instead, giving it a moment to run.
         let _ = child;
+        let mut state = shared.lock();
         loop {
             if let Some(reason) = shared.tree.ended() {
                 end = reason;
                 break;
             }
-            if Instant::now() >= deadline {
+            let now = Instant::now();
+            if now >= deadline {
                 break;
             }
-            thread::sleep(Duration::from_millis(5));
+            let (guard, _) = shared
+                .changed
+                .wait_timeout(state, deadline - now)
+                .unwrap_or_else(PoisonError::into_inner);
+            state = guard;
         }
     }
     shared.close(&end, false);
@@ -653,15 +659,15 @@ fn reaper_loop(shared: &Shared, child: &Mutex<Child>) {
     #[cfg(unix)]
     {
         // The watcher reports the device exit without reaping it; closing
-        // the session is the other way out. Waiting in short slices keeps
-        // both wake-ups prompt when the other side does not notify.
+        // the session is the other way out. Both paths notify `changed`
+        // while holding its mutex, so no wake-up can fall between the check
+        // and the wait.
         let mut state = shared.lock();
         while state.closed.is_none() && shared.tree.ended().is_none() {
-            let (guard, _) = shared
+            state = shared
                 .changed
-                .wait_timeout(state, Duration::from_millis(5))
+                .wait(state)
                 .unwrap_or_else(PoisonError::into_inner);
-            state = guard;
         }
     }
     #[cfg(all(not(windows), not(unix)))]
@@ -697,9 +703,19 @@ fn reaper_loop(shared: &Shared, child: &Mutex<Child>) {
         // A device that exits on its own is cleaned up by the watcher. When
         // the session closes first, give the device `shutdown_timeout` to
         // exit; then kill what is left of its process group and reap it.
-        while shared.tree.ended().is_none() && Instant::now() < deadline {
-            thread::sleep(Duration::from_millis(5));
+        let mut state = shared.lock();
+        while shared.tree.ended().is_none() {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                break;
+            }
+            let (guard, _) = shared
+                .changed
+                .wait_timeout(state, remaining)
+                .unwrap_or_else(PoisonError::into_inner);
+            state = guard;
         }
+        drop(state);
         shared.tree.finish(child);
     }
     #[cfg(windows)]
@@ -792,6 +808,10 @@ impl StdioAdapter {
                 let child = Arc::clone(&child);
                 move || {
                     shared.tree.watch(&child);
+                    // Publish after the watcher set `ended`; taking the
+                    // state mutex closes the check-then-wait race with the
+                    // reaper and reader.
+                    let _state = shared.lock();
                     shared.changed.notify_all();
                 }
             })?);
