@@ -28,6 +28,10 @@ metrics, so a checkout never silently downloads or executes a model.
 - `trigger_adapter_contract.py` and `trigger_model_adapter.py` expose the
   effect-free `hyperreactor.trigger.model-advice/1` envelope. A suggestion is
   never an authorization.
+- `paired_duplex_replay.py` feeds one paired audio/transcript event stream to
+  rule, ASR-to-text, direct-audio and fusion adapters. It exercises revisions,
+  interruption candidates, overlap, echo and stale input while preserving
+  receipt order and effect-free execution.
 
 `training_plan.json` describes the resource slots and seeds. `coverage.json`
 contains the collected metrics and checkpoint hashes. The `evidence/` directory
@@ -40,6 +44,7 @@ The adapter checks use only the Python standard library.
 ```sh
 python -m unittest discover -s research/duplex/hyperreactor -p 'test_*.py'
 python research/duplex/hyperreactor/trigger_adapter_contract.py
+python research/duplex/hyperreactor/paired_duplex_replay.py
 ```
 
 The neural training scripts need the optional research environment, a suitable
