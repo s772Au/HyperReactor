@@ -152,9 +152,11 @@ fn restore_with_tools(
         if !config.tools.enabled || config.concurrency.slots < 3 {
             return Ok(bindings);
         }
+        let expected_builtins = super::builtin_tool_slots(config);
         for (name, entry) in &cp.host.builtin_tools {
-            let Some((_, program, slot)) = super::builtin_tool_slots(config).into_iter()
-                .find(|(key, _, _)| *key == name) else {
+            let Some(&(_, program, slot)) = expected_builtins
+                .iter()
+                .find(|&&(key, _, _)| key == name) else {
                 return Err(Corrupt("unknown built-in tool binding in checkpoint".to_owned()));
             };
             let expected = Handle { kernel: cp.kernel.kernel_id, slot, generation: 1 };
@@ -204,9 +206,37 @@ fn pending_descriptors_forced(host: &Host, forced: Option<&PendingItem>) -> Pend
     if let Some(item) = forced {
         if !active.iter().any(|old| old.id == item.id && old.kind == item.kind) { active.push(item.clone()); }
     }
-    let covered_models: Vec<u64> = active.iter().filter(|i| i.kind == "model_request" || i.kind == "macro_model_step").filter_map(|i| i.round).collect();
-    let covered_programs: Vec<u64> = active.iter().filter(|i| i.kind == "program_request").filter_map(|i| i.round).collect();
-    let covered_macro_epochs: Vec<u64> = active.iter().filter(|i| i.kind == "macro_model_step" || i.kind == "macro_invocation").filter_map(|i| i.epoch).collect();
+    let mut covered_models = std::collections::HashSet::new();
+    let mut covered_programs = std::collections::HashSet::new();
+    let mut covered_macro_epochs = std::collections::HashSet::new();
+    for item in &active {
+        match item.kind.as_str() {
+            "model_request" => {
+                if let Some(round) = item.round {
+                    covered_models.insert(round);
+                }
+            }
+            "program_request" => {
+                if let Some(round) = item.round {
+                    covered_programs.insert(round);
+                }
+            }
+            "macro_model_step" => {
+                if let Some(round) = item.round {
+                    covered_models.insert(round);
+                }
+                if let Some(epoch) = item.epoch {
+                    covered_macro_epochs.insert(epoch);
+                }
+            }
+            "macro_invocation" => {
+                if let Some(epoch) = item.epoch {
+                    covered_macro_epochs.insert(epoch);
+                }
+            }
+            _ => {}
+        }
+    }
     for round in host.rounds.iter() {
         let id = round.id.get();
         if round.kind == RoundKind::Model && covered_models.contains(&id) { continue; }
@@ -262,10 +292,8 @@ fn pending_descriptors_forced(host: &Host, forced: Option<&PendingItem>) -> Pend
 fn archive_ref(host: &Host) -> Result<ArchiveRef, String> {
     let path = host.config.archive.path.as_deref().map(str::trim).filter(|p| !p.is_empty()).map(str::to_owned);
     let present = path.as_deref().is_some_and(|p| Path::new(p).exists());
-    #[cfg(feature = "sqlite")]
-    let (mut head_count, mut heads) = (0u64, Vec::new());
-    #[cfg(not(feature = "sqlite"))]
-    let (head_count, heads) = (0u64, Vec::new());
+    let mut head_count = 0u64;
+    let mut heads = Vec::new();
     #[cfg(feature = "sqlite")]
     let mut item_labels = None;
     #[cfg(feature = "sqlite")]
@@ -371,16 +399,20 @@ fn assemble_payload(
     let permissions = host.harness.checkpoint_permissions();
     let registry = host.macro_runner.registry().checkpoint_export(saved_at_us)?;
     let grants = host.macro_runner.grants().checkpoint_export();
-    let mut macro_bindings = Vec::new();
+    let mut macro_bindings = Vec::with_capacity(host.macro_bindings.len());
     for (h, list) in &host.macro_bindings {
         macro_bindings.push(crate::checkpoint::HostMacroBindingCheckpoint { handle: hc(*h), bindings: list.iter().map(|b| MacroBindingCheckpoint { code: b.code, id: b.id.clone(), version: b.version, label: b.label.clone() }).collect() });
     }
-    let mut caller_scopes = Vec::new();
+    let mut caller_scopes = Vec::with_capacity(host.caller_scopes.len());
     for (h, scope) in &host.caller_scopes {
         caller_scopes.push(crate::checkpoint::HostCallerScopeCheckpoint { handle: hc(*h), scope: serde_json::to_value(scope).map_err(|e| e.to_string())? });
     }
     #[cfg(feature = "sqlite")]
-    let (mut archive_acl, mut archive_owned, mut archive_grants) = (Vec::new(), Vec::new(), Vec::new());
+    let (mut archive_acl, mut archive_owned, mut archive_grants) = (
+        Vec::with_capacity(host.archive_acl.len()),
+        Vec::with_capacity(host.archive_owned.len()),
+        Vec::with_capacity(host.archive_grants.len()),
+    );
     #[cfg(not(feature = "sqlite"))]
     let (archive_acl, archive_owned, archive_grants) = (Vec::new(), Vec::new(), Vec::new());
     #[cfg(feature = "sqlite")]
