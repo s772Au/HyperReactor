@@ -2050,7 +2050,7 @@
       ]
     },
     "experiment_launch_commit": "40425f77748d30195478c9d69e456e3aeac40745",
-    "review_head_commit": "b27576d09e858b6d91c7557a68ad605e3b3da521",
+    "review_head_commit": "a6f20deb5a48a5c3e967ba0ddc86fc9d7d7b5666",
     "provenance_note": "remote_main_commit is retained as the experiment launch commit for backward compatibility; review_head_commit is the current main at provenance review."
   },
   "queue": {
