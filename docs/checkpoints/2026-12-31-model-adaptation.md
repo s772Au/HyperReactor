@@ -14,7 +14,7 @@
 
 ## 已完成的本地波次
 
-`research/duplex/hyperreactor/` 收录可复核的源代码、`training_plan.json`、`coverage.json` 和 Host/Voice 集成摘要。GPUHUB-A 与 GPUHUB-B 各探测到两张 RTX 4090D、32 个 CPU 线程和约 119 GiB RAM。队列结束时没有活动租约，审计序列 1–243 连续，目标/运动和真实语音复核结束时没有活动租约。
+`research/duplex/hyperreactor/` 收录可复核的源代码、`training_plan.json`、`coverage.json` 和 Host/Voice 集成摘要。GPUHUB-A 与 GPUHUB-B 各探测到两张 RTX 4090D、32 个 CPU 线程和约 119 GiB RAM。队列结束时没有活动租约，审计序列 1–249 连续，目标、运动、真实语音和文字复核结束时没有活动租约。
 
 - 冻结 Whisper-small 与多语 DistilBERT 的文本、语音和配对融合头
 - MINDs14 zh-CN 的通用语音、文本和跨模态 specialist
@@ -37,10 +37,19 @@ GPUHUB-A 和 GPUHUB-B 又各完成一组 MINDs14 zh-CN 真实短语音频 seed45
 
 本轮结束时队列 revision 为 223，digest 为 `d056a9e5e8c3a81a6efd88b65ea81c81e37e715e481c958017a0c44c0489f2a1`，活动租约为 0，审计序列为 1–243，两台 GPUHUB 临时目录已清理并验证为空。
 
+## 文字复核与全双工压力回放
+
+GPUHUB-A 与 GPUHUB-B 又完成 MINDs14 zh-CN 文字 specialist seed45/46。原始 14 类标签被保留，accuracy 均值为 0.930693，样本标准差为 0.028004，macro-F1 均值为 0.927329，样本标准差为 0.031633，head-only P95 均值为 0.117762 ms。它仍是通用银行意图文字证据，不能证明 HyperReactor 四标签决策模型。脱敏记录见 `research/duplex/hyperreactor/evidence/minds14-text-followup-seeds45-46.json`。
+
+现有 effect-free fusion adapter 做了 7 个确定性 partial、revision、conflict、interrupt 和 threshold 回放。结果为 `defer=1`、`abstain=4`、`suggestion=2`，所有结果 `execution_authorized=false`，且没有自动执行调用。当前最终 stop 只产生建议，可信 Host 仍负责 Stop、取消、新鲜度和回执。完整记录见 `research/duplex/hyperreactor/evidence/trigger-adapter-stress-replay-20261231.json`。这不是麦克风、ASR、并发或设备效果测试。
+
+本轮结束时队列 revision 为 229，digest 为 `19882ad8a39c70108da76cb6d810f5ee9d1e920f7a416ed21a8d773bb74499ea`，活动租约为 0，审计序列为 1–249，两台 GPUHUB 临时目录已清理并验证为空。
+
 ## 证据解释与待证条件
 
 四标签夹具的 100% 结果只证明架构和标签路径，音频是受控音调/噪声代理，文字来自 48 行手写夹具。MINDs14 是通用银行意图任务，不是 HyperReactor 的停止、改口或查询标签。目标和运动结果来自合成场景。它们不能证明麦克风、ASR、说话人重叠、回声、真实轨迹、全双工延迟或真人打断质量。
 
 晋级前需要独立编写的多语种、多说话人、部分与修订转写、重叠/回声、真实目标轨迹和 Host 回执回放。任何模型分数都不能替代可信 Stop 路径，也不能放宽资源、权限或停止条件。
+
 
 
