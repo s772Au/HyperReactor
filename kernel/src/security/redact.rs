@@ -352,8 +352,23 @@ fn is_credential_param(name: &str) -> bool {
     )
 }
 
-/// Decode `%XX` escapes, so that `access%5Ftoken` is read as `access_token`.
+/// Decode a bounded number of `%XX` layers, so that a doubly escaped name
+/// such as `access%255Ftoken` is read as `access_token` too. The bound keeps a
+/// hostile parameter name from causing unbounded work while still covering
+/// the nested escaping produced by common URL serializers.
 fn percent_decode(text: &str) -> Cow<'_, str> {
+    let mut current: Cow<'_, str> = Cow::Borrowed(text);
+    for _ in 0..4 {
+        let decoded = percent_decode_once(current.as_ref());
+        if decoded.as_ref() == current.as_ref() {
+            return current;
+        }
+        current = Cow::Owned(decoded.into_owned());
+    }
+    current
+}
+
+fn percent_decode_once(text: &str) -> Cow<'_, str> {
     let bytes = text.as_bytes();
     if !bytes.contains(&b'%') {
         return Cow::Borrowed(text);
@@ -566,7 +581,11 @@ fn match_at(text: &str, at: usize, classes: &Redaction) -> Option<Found> {
 
 fn match_pem(rest: &str) -> Option<Found> {
     const BEGIN: &[u8] = b"-----BEGIN ";
-    if !rest.as_bytes().starts_with(BEGIN) {
+    if !rest
+        .as_bytes()
+        .get(..BEGIN.len())
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(BEGIN))
+    {
         return None;
     }
     let header_end = find_ci(&rest.as_bytes()[BEGIN.len()..], b"-----")? + BEGIN.len() + 5;
@@ -1105,6 +1124,22 @@ mod tests {
             redact_url("https://example.com/orders/17"),
             Cow::Borrowed(_)
         ));
+    }
+
+    #[test]
+    fn url_credentials_decode_nested_percent_escapes() {
+        assert_eq!(
+            redact_url("https://example.com/cb?access%255Ftoken=secret123"),
+            "https://example.com/cb?access%255Ftoken=[REDACTED:url_param]"
+        );
+    }
+
+    #[test]
+    fn pem_redaction_accepts_case_variants_of_armour_markers() {
+        let text = "-----begin rsa private key-----\nsecret\n-----end rsa private key-----";
+        let redacted = redact(text);
+        assert!(!redacted.contains("secret"));
+        assert!(redacted.contains("[REDACTED:private_key]"));
     }
 
     #[test]
