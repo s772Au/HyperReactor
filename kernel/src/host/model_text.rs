@@ -97,6 +97,20 @@ impl Host {
         {
             return None;
         }
+        // A direct prepared offer enters the same assembly path as an ordinary
+        // round, so it must honor the target block's declared age bound before
+        // admission. Without this check, an embedder could pay for a round
+        // using a stale audio block even though normal assembly would reject it.
+        if self
+            .kernel()
+            .config(target)
+            .and_then(|config| super::assembly::block_positional_max_age_us(config, block.feed))
+            .is_some_and(|max_age_us| {
+                now.saturating_sub(block.prepared_us) > max_age_us || block.prepared_us > now
+            })
+        {
+            return None;
+        }
         let voice = self.kernel().config(target)?.limits.budget.rpm_class == RpmClass::Voice;
         macro_host::refresh_all(self, now);
         // The directed kernel path performs normal admission without a
