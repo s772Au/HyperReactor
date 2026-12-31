@@ -254,6 +254,12 @@ fn parallel_read_only_roles_and_approval_gate_are_audited() {
             .iter()
             .any(|event| event.trigger == Some(summary) && event.kind == EventKind::RoundStarted)
     );
+    let oversized = serde_json::json!({"report": "x".repeat(256 * 1024)});
+    assert!(
+        host.deliver_signal_with_payload("collab.approved", oversized, clock.now())
+            .is_err(),
+        "approval payloads over the kernel limit are rejected before dispatch"
+    );
 
     assert_eq!(
         host.deliver_signal_with_payload(
