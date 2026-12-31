@@ -1597,3 +1597,98 @@ fn in_flight_reservations_count_toward_quarantine_and_pin_their_key() {
     assert_eq!(set.ledger_stats(TASK).consumed, 0);
     assert_eq!(set.ledger_stats(OTHER).consumed, 1);
 }
+
+#[test]
+fn grant_filters_restrict_selection_with_the_observation_version_and_share_the_ledger() {
+    let (mut k, [a, _]) = fixture();
+    let page = Page::default();
+    let set = dynamic_set(&page, limits());
+    page.show(1, 0, vec![member(1, 4), member(2, 9), hidden(3, 14)]);
+
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let recorded = calls.clone();
+    let filtered = set.grant_where(a, move |candidate, version| {
+        recorded
+            .lock()
+            .unwrap()
+            .push((candidate.id.object, version));
+        candidate.id.object == 2
+    });
+    let turn = k.trigger(a, Event::External, 0, || panic!()).unwrap();
+    let first = k
+        .program_any_click_dynamic(turn, &filtered, TASK, 0, |_, _| true)
+        .unwrap();
+    let (at, _, status) = dispatch(&mut k, 0, Submission::Complete);
+    assert_eq!(
+        (at, status),
+        (Some((9, 1)), Status::Success),
+        "the filter skips member 1 and chooses member 2"
+    );
+    assert_eq!(
+        set.receipt(first, Receipt::Success, 0),
+        Disposition::Consumed
+    );
+    assert_eq!(collect(&mut k, first), Status::Success);
+
+    let seen = calls.lock().unwrap().clone();
+    assert!(
+        seen.contains(&(1, 1)) && seen.contains(&(2, 1)),
+        "visible candidates are filtered at version 1: {seen:?}"
+    );
+    assert_eq!(
+        seen.last(),
+        Some(&(2, 1)),
+        "submit rechecks the admitted member at the latest version: {seen:?}"
+    );
+    assert!(
+        seen.iter()
+            .all(|&(object, version)| object != 3 && version == 1),
+        "hidden members are not offered: {seen:?}"
+    );
+
+    // A plain grant on the same set and task key shares one ledger: the
+    // filtered grant consumed member 2, so the next round takes member 1.
+    let second = queue(&mut k, a, &set, TASK, 0);
+    let (at, _, status) = dispatch(&mut k, 0, Submission::Complete);
+    assert_eq!((at, status), (Some((4, 1)), Status::Success));
+    assert_eq!(
+        set.receipt(second, Receipt::Success, 0),
+        Disposition::Consumed
+    );
+    assert_eq!(collect(&mut k, second), Status::Success);
+    assert_eq!(set.ledger_stats(TASK).consumed, 2);
+    assert_eq!(
+        set.snapshot().unwrap().members,
+        vec![member(1, 4), member(2, 9), hidden(3, 14)]
+    );
+}
+
+#[test]
+fn grant_filters_are_rechecked_against_the_freshest_observation_before_submit() {
+    let (mut k, [a, _]) = fixture();
+    let page = Page::default();
+    let set = dynamic_set(&page, limits());
+    page.show(1, 0, vec![member(1, 4), member(2, 9)]);
+    let grant = set.grant_where(a, |candidate, version| {
+        version == 1 && candidate.id.object == 2
+    });
+    let turn = k.trigger(a, Event::External, 0, || panic!()).unwrap();
+    let fresh_page = page.clone();
+    let stream = k
+        .program_any_click_dynamic(turn, &grant, TASK, 0, move |candidate, version| {
+            assert_eq!(
+                (candidate.id.object, version),
+                (2, 1),
+                "check sees the reservation observation"
+            );
+            // The same member stays visible in place, but a newer observation
+            // arrives before submit. The version-1 selector must not survive it.
+            fresh_page.show(2, 1, vec![member(1, 4), member(2, 9)]);
+            true
+        })
+        .unwrap();
+    let (at, _, status) = dispatch(&mut k, 1, Submission::Complete);
+    assert_eq!((at, status), (None, Status::ConditionFailed));
+    assert_eq!(collect(&mut k, stream), Status::ConditionFailed);
+    assert_eq!(set.snapshot().unwrap().version, 2);
+}
