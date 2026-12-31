@@ -1,6 +1,6 @@
 # 公开实验记录
 
-更新时间：2026-12-31 23:04 UTC
+更新时间：2026-12-31 23:29 UTC
 这里只登记可公开复现的元数据。私有权重、密钥、原始音频和设备登录信息不进入仓库。
 
 ## GPUHub text-audio fast path
@@ -34,7 +34,7 @@
 
 ## Trigger origin/recovery hot-path replay · #818
 
-- 基线：`b27576d09e858b6d91c7557a68ad605e3b3da521`
+- 基线：`b9032edac485a5e3deacd7dd800be5249ebaad3c`
 - 变更：缓存 built-in slot、用集合索引 pending coverage、预分配 checkpoint 容器，并避免 ASCII 指令匹配的整串 lowercase 分配。
 - 证据：origin 9/9、host recovery 29/29、program pending recovery 2/2、all-targets check、`git diff --check`，GitHub Actions run 53044474869 的 core 与 unix-adapter 均成功。
 - 边界：该项只优化现有规则路径，没有扩大 Trigger 权限、设备动作或真实 ASR 结论。
@@ -65,3 +65,17 @@
 - #839 records the GPUHub rule-versus-model fastpath comparison.
 - #840 adds same-fixture fastpath coverage to the public research summary.
 - 研究产物不包含私有权重、密钥、原始音频或设备登录信息。
+
+
+## Current-main follow-ups · #844, #846 and #847
+
+- #844 records model-wave provenance with public hashes and no private training artifacts.
+- #846 replays indexed broadcast candidate preallocation on current main. The obsolete #843 candidate is closed as superseded.
+- #847 records a paired full-duplex adapter replay as public metadata only.
+- 三项均没有扩大 Trigger 权限、设备动作或真实 ASR 结论。
+
+
+## Current-main follow-up · #848
+
+- #848 records a bounded Speech-MASSIVE loader smoke with public provenance only.
+- The smoke does not place raw audio, credentials or private model artifacts in the repository and does not change Trigger permissions.

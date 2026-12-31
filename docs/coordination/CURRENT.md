@@ -1,7 +1,7 @@
 # 当前主线
 
-更新时间：2026-12-31 23:04 UTC
-核验基线：`origin/main` `b27576d09e858b6d91c7557a68ad605e3b3da521`
+更新时间：2026-12-31 23:29 UTC
+核验基线：`origin/main` `b9032edac485a5e3deacd7dd800be5249ebaad3c`
 
 ## 已核验完成
 
@@ -51,7 +51,8 @@
 3. 合并后在同一变更中刷新本目录和本地断点，避免历史 SHA 继续作为当前事实。
 ## 本次接续（2026-12-31）
 
-- #829 cold-start exclusion 索引、#832 stdio replay 与 #833 macros/obs replay 已在当前 main 合入，core、trigger-regression、unix-adapter 均全绿。
-- #843 是从 #838 重放的单文件 Trigger 广播预分配候选，等待 CI，不代表已合入。
+- #829 cold-start exclusion 索引、#832 stdio replay、#833 macros/obs replay 与 #846 当前主线重放已在当前 main 合入，core、trigger-regression、unix-adapter 均全绿。
+- #843 已被 #846 当前主线重放取代并关闭，保留其候选关系和 #846 的 CI 证据。
 - #839 和 #840 只补充公开 duplex 研究证据，未改变运行时权限或设备行为。
+- #844 补充模型波次来源记录，#847 补充 paired full-duplex adapter replay，#848 补充有界 Speech-MASSIVE loader smoke，均只写入公开可复现元数据。
 - Dragonrange 无外部模型长测已验证 5 次失败路径可停止、3 个独立 profile 可并发且停止后无 Host 残留，15 秒单进程 WS/handles/threads 稳定。原始日志和配置只保留在机器本地。
