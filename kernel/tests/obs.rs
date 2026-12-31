@@ -2016,3 +2016,83 @@ fn projection_preserves_macro_round_attribution_when_later_events_omit_it() {
     assert_eq!(effect.ticket, Some(12));
     assert_eq!(effect.status, "applied");
 }
+
+#[test]
+fn observability_config_defaults_bounds_and_conflicts_match_the_documented_contract() {
+    use hyperreactor_kernel::host::config::{ConfigError, HostConfig, MIN_ROTATE_BYTES};
+
+    let check_obs = |obs: Value| {
+        HostConfig::check(
+            &json!({"device": {"url": "about:blank"}, "obs": obs}).to_string(),
+            0,
+        )
+    };
+    let (defaults, _) = HostConfig::check(r#"{"device":{"url":"about:blank"}}"#, 0)
+        .expect("an omitted obs section uses documented defaults");
+    let obs = &defaults.observability;
+    assert_eq!(obs.bus_capacity, 4096);
+    assert_eq!(obs.dir, None);
+    assert_eq!(obs.file, "events.jsonl");
+    assert_eq!(obs.jsonl, None);
+    assert_eq!(obs.rotate_bytes, 8 * 1024 * 1024);
+    assert_eq!(obs.max_backups, 4);
+    assert_eq!(obs.latency_samples, 64);
+
+    // jsonl and dir are mutually exclusive, while either one alone is accepted.
+    let (by_dir, _) = check_obs(json!({"dir": "events"})).expect("dir alone");
+    assert_eq!(by_dir.observability.dir.as_deref(), Some("events"));
+    assert_eq!(by_dir.observability.jsonl, None);
+    let (by_file, _) = check_obs(json!({"jsonl": "events/all.jsonl"})).expect("jsonl alone");
+    assert_eq!(
+        by_file.observability.jsonl.as_deref(),
+        Some("events/all.jsonl")
+    );
+    assert_eq!(by_file.observability.dir, None);
+    let errors = match check_obs(json!({"dir": "events", "jsonl": "events/all.jsonl"})) {
+        Ok(_) => panic!("jsonl together with dir must be rejected"),
+        Err(errors) => errors,
+    };
+    assert_eq!(
+        errors,
+        [ConfigError::new(
+            "obs.jsonl",
+            "give either `jsonl` or `dir`, not both"
+        )]
+    );
+
+    // The rotation minimum is the exported 4096-byte boundary, inclusive.
+    assert_eq!(MIN_ROTATE_BYTES, 4096);
+    let (at_minimum, _) =
+        check_obs(json!({"rotate_bytes": MIN_ROTATE_BYTES})).expect("4096 bytes accepted");
+    assert_eq!(at_minimum.observability.rotate_bytes, 4096);
+    let errors = match check_obs(json!({"rotate_bytes": MIN_ROTATE_BYTES - 1})) {
+        Ok(_) => panic!("4095 bytes must be rejected"),
+        Err(errors) => errors,
+    };
+    assert_eq!(
+        errors,
+        [ConfigError::new(
+            "obs.rotate_bytes",
+            "the rotation size must be at least 4096 bytes"
+        )]
+    );
+
+    // obs.file is one plain file name inside obs.dir.
+    let (named, _) = check_obs(json!({"dir": "events", "file": "custom.jsonl"}))
+        .expect("a plain file name is accepted");
+    assert_eq!(named.observability.file, "custom.jsonl");
+    for bad in ["", ".", "..", "a/b", "a\\b", "a:b"] {
+        let errors = match check_obs(json!({"file": bad})) {
+            Ok(_) => panic!("{bad:?} must be rejected as an obs.file name"),
+            Err(errors) => errors,
+        };
+        assert_eq!(
+            errors,
+            [ConfigError::new(
+                "obs.file",
+                "the file name must be a plain name inside `obs.dir`"
+            )],
+            "obs.file={bad:?}"
+        );
+    }
+}
