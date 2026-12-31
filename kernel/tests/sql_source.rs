@@ -1538,3 +1538,97 @@ fn the_subscription_polled_longest_ago_is_forgotten_at_the_limit() {
     assert_eq!(detector.tracked(), 2);
     w.close();
 }
+
+#[test]
+fn program_source_and_text_limit_boundaries_match_the_documented_values() {
+    // Program::new accepts queries of 1..=8192 bytes.
+    assert_eq!(
+        Program::new(&"q".repeat(8192)).map(|p| p.query().len()),
+        Ok(8192)
+    );
+    assert_eq!(Program::new(&"q".repeat(8193)), Err(Reject::Query));
+
+    // with_bindings accepts up to 64 text bindings in order.
+    let bindings: Vec<String> = (0..64).map(|i| format!("b{i}")).collect();
+    let refs: Vec<&str> = bindings.iter().map(String::as_str).collect();
+    let program = Program::new(LATEST).unwrap().with_bindings(&refs).unwrap();
+    assert_eq!(program.bindings(), bindings.as_slice());
+    assert_eq!(
+        Program::new(LATEST).unwrap().with_bindings(&["x"; 65]),
+        Err(Reject::Bindings)
+    );
+
+    // over_nodes accepts 1..=4096 nodes and rejects none or too many.
+    assert_eq!(
+        Program::new(LATEST).unwrap().over_nodes(&[]),
+        Err(Reject::Nodes)
+    );
+    let nodes: Vec<i64> = (1..=4096).collect();
+    let pinned = Program::new(LATEST).unwrap().over_nodes(&nodes).unwrap();
+    assert_eq!(
+        pinned.scope(),
+        &hyperreactor_kernel::sql_source::NodeScope::Nodes(nodes.clone())
+    );
+    let too_many: Vec<i64> = (1..=4097).collect();
+    assert_eq!(
+        Program::new(LATEST).unwrap().over_nodes(&too_many),
+        Err(Reject::Nodes)
+    );
+
+    // Registration accepts names of 1..=124 ASCII identifier bytes and never overwrites.
+    let mut sql = SqlSource::new(|_| None);
+    for bad in ["", "has space", "a-b", "a:b", "a.b", "a/b", "é"] {
+        assert_eq!(
+            sql.register(bad, Program::new(LATEST).unwrap()),
+            Err(Reject::Name),
+            "{bad}"
+        );
+    }
+    assert_eq!(sql.names().count(), 0, "rejected names are not recorded");
+    let max_name = format!("_{}", "a".repeat(123));
+    assert_eq!(max_name.len(), 124);
+    let original = Program::new(LATEST).unwrap();
+    assert_eq!(sql.register(&max_name, original.clone()), Ok(()));
+    assert_eq!(
+        sql.register(&max_name, Program::new("SELECT 1").unwrap()),
+        Err(Reject::Duplicate)
+    );
+    assert_eq!(
+        sql.program(&max_name),
+        Some(&original),
+        "a duplicate name never overwrites the registered Program"
+    );
+    assert_eq!(sql.names().collect::<Vec<_>>(), vec![max_name.as_str()]);
+    assert_eq!(
+        sql.register(&"a".repeat(125), Program::new(LATEST).unwrap()),
+        Err(Reject::Name)
+    );
+    assert_eq!(sql.names().collect::<Vec<_>>(), vec![max_name.as_str()]);
+
+    // TextLimits defaults are 64 rows / 4096 bytes; wait defaults to 50 ms and caps at 3600 s.
+    assert_eq!(
+        TextLimits::default(),
+        TextLimits {
+            max_rows: 64,
+            max_bytes: 4096
+        }
+    );
+    assert_eq!(sql.limits(), TextLimits::default());
+    assert_eq!(
+        sql.max_wait(),
+        hyperreactor_kernel::sql_source::DEFAULT_MAX_WAIT
+    );
+    assert_eq!(
+        hyperreactor_kernel::sql_source::DEFAULT_MAX_WAIT,
+        Duration::from_millis(50)
+    );
+    assert_eq!(
+        hyperreactor_kernel::sql_source::MAX_WAIT,
+        Duration::from_secs(3600)
+    );
+    let short = SqlSource::with_options(|_| None, TextLimits::default(), Duration::from_millis(25));
+    assert_eq!(short.max_wait(), Duration::from_millis(25));
+    let capped =
+        SqlSource::with_options(|_| None, TextLimits::default(), Duration::from_secs(7200));
+    assert_eq!(capped.max_wait(), hyperreactor_kernel::sql_source::MAX_WAIT);
+}
