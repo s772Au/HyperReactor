@@ -13,6 +13,9 @@ metrics, so a checkout never silently downloads or executes a model.
 - `minds14_audio_head.py`, `minds14_text_head.py` and `minds14_fusion_head.py`
   train reusable speech, text and paired specialists on a local licensed
   MINDs14 zh-CN parquet file.
+- `speech_commands_head.py` trains a frozen Whisper-small keyword specialist
+  on a speaker-disjoint Google Speech Commands subset. Source labels stay
+  unchanged and the result remains advisory.
 - `hyperreactor_fixture_fusion.py` trains the four HyperReactor labels
   `stop`, `redirect`, `query` and `none` on the checked-in fixture. Audio is a
   controlled tone/noise proxy and is an architecture smoke only.

@@ -1,0 +1,122 @@
+{
+  "schema": "hyperreactor.speech-commands-v0.02.followup/1",
+  "dataset": "Google Speech Commands v0.02",
+  "license": "CC-BY-4.0",
+  "source_url": "https://huggingface.co/datasets/google/speech_commands",
+  "seeds": [
+    53,
+    54,
+    55,
+    56
+  ],
+  "tasks": [
+    "hr-speech-commands-head-seed53-20261231",
+    "hr-speech-commands-head-seed54-20261231",
+    "hr-speech-commands-head-seed55-20261231",
+    "hr-speech-commands-head-seed56-20261231"
+  ],
+  "labels": [
+    3,
+    18,
+    20,
+    21,
+    22,
+    23,
+    30
+  ],
+  "class_names": {
+    "3": "down",
+    "18": "eight",
+    "20": "bed",
+    "21": "bird",
+    "22": "cat",
+    "23": "dog",
+    "30": "backward"
+  },
+  "train_rows_used": 4900,
+  "validation_rows_used": 1648,
+  "speaker_overlap_count_each": [
+    0,
+    0,
+    0,
+    0
+  ],
+  "train_data_sha256": "3104193b88158e7f507ecedd249283b1bfacd23bc84fde2d424df86bb9ca6279",
+  "validation_data_sha256": "06683ef0761319a415ee516939c64b9b7a20be0b6bb17ce8d2b6e36abe373a46",
+  "data_sha256": "4506ad4c34b4161dcf18832d0f2934fd641f5a6a0614845dc4156e4d6d884079",
+  "accuracy": {
+    "mean": 0.9736043689320388,
+    "sample_stddev": 0.004892146691928744,
+    "min": 0.966626213592233,
+    "max": 0.9775485436893204,
+    "per_seed": {
+      "53": 0.9739077669902912,
+      "54": 0.966626213592233,
+      "55": 0.9763349514563107,
+      "56": 0.9775485436893204
+    }
+  },
+  "macro_f1": {
+    "mean": 0.9705543829925826,
+    "sample_stddev": 0.0058138212944796736,
+    "min": 0.9620760033923822,
+    "max": 0.9751758444665732,
+    "per_seed": {
+      "53": 0.9718816687796595,
+      "54": 0.9620760033923822,
+      "55": 0.9730840153317152,
+      "56": 0.9751758444665732
+    }
+  },
+  "p95_ms_head_only_after_frozen_encoder": {
+    "mean": 0.098325,
+    "max": 0.12106,
+    "per_seed": {
+      "53": 0.077747,
+      "54": 0.077434,
+      "55": 0.12106,
+      "56": 0.117059
+    }
+  },
+  "train_seconds": {
+    "mean": 102.82403277873527,
+    "per_seed": {
+      "53": 99.58574799261987,
+      "54": 103.5564949659165,
+      "55": 104.91377409920096,
+      "56": 103.24011405720375
+    }
+  },
+  "checkpoint_sha256": {
+    "53": "ecb9cf0977bcb868e17409b085ef49731ad2b058b0675791de66aaaf17fd6000",
+    "54": "73da5533818f6eeac4891f091fd01ad6d2fa529791a284281962c09097a916fa",
+    "55": "d1135c0e79d3b5a9299b5c726b3ce07f7cd76fdad7b55ab9b60fa8538ec3de9c",
+    "56": "c318723ad6d910b6731658ad070fbe38f38b33af3b5e7653f4ee436aec894ca6"
+  },
+  "log_sha256": {
+    "53": "54560f6d5ed01d56f449be6f1b8bc04556215dcbc3110eee3e7192cbc10cc7e0",
+    "54": "356bd519b20f433139c18e205bd3b84a2c35d6497be44de2d42ba71e64d92c51",
+    "55": "9694c264ce2ad6d168c5724ec485304fd027b46c54cd9fad0035f86f6a43b23f",
+    "56": "616eed8b46424f94f8531aad27a21945cae430bdba9b7f454af9ffc3e77bf3ec"
+  },
+  "queue": {
+    "revision": 241,
+    "digest": "5cbfe98b4ed8f54ef0ddc35119668510088a0986ec852e763a015dda18064364",
+    "leases": 0,
+    "audit_last_seq": 269
+  },
+  "gpu_assignments": {
+    "53": "gpuhub-a/gpu0",
+    "54": "gpuhub-b/gpu0",
+    "55": "gpuhub-a/gpu1",
+    "56": "gpuhub-b/gpu1"
+  },
+  "boundary": "Real English short-word audio. Original source labels retained. This is a generic advisory specialist and does not map labels to HyperReactor stop, redirect, query or none. Model output cannot grant execution authority.",
+  "limitations": [
+    "keyword spotting is not conversational SLU",
+    "head-only latency excludes Whisper encoder and audio capture",
+    "no live ASR, overlap, echo, interruption or device-effect measurement",
+    "public report omits raw audio and checkpoint weights"
+  ]
+}
+
