@@ -102,6 +102,7 @@ impl ImageSlots {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn push(
         &mut self,
         part: usize,

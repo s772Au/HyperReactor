@@ -1262,7 +1262,6 @@ impl Host {
         let mut runners: Vec<Box<dyn ProgramRunner>> = Vec::new();
         runners.push(Box::new(InProcRunner::new(
             &registry,
-            frames.clone(),
             config.programs.pool_long_workers,
         )));
         runners.extend(deps.runners);

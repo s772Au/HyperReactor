@@ -1576,7 +1576,6 @@ pub struct InProcRunner {
     /// The body of a Kernel Program round: the host itself runs one builtin.
     kernel_body: HostFn,
     delegated_crops: DelegatedCrops,
-    frames: Arc<FrameStore>,
     /// The resident pool the thread bodies run on. `None` when the pool could
     /// not be started: every invocation then fails with that reason.
     pool: Option<Pool>,
@@ -1598,7 +1597,7 @@ impl InProcRunner {
     /// `long_workers` long threads. The pool is built here, with its short
     /// worker, so that cost is paid before the first invocation; a long thread
     /// is started when an invocation needs one and stays afterwards.
-    pub fn new(registry: &ProgramRegistry, frames: Arc<FrameStore>, long_workers: usize) -> Self {
+    pub fn new(registry: &ProgramRegistry, long_workers: usize) -> Self {
         let config = PoolConfig {
             short_workers: 1,
             short_queue: 1,
@@ -1612,7 +1611,6 @@ impl InProcRunner {
             host_running: Vec::new(),
             kernel_body: kernel_body(),
             delegated_crops: DelegatedCrops::default(),
-            frames,
             pool,
         }
     }
@@ -3101,7 +3099,7 @@ fn encoded_crop_rechecks_authority_age_and_publication_after_worker_wait() {
 
         // Occupy the resident short worker before dispatch. The invocation
         // must queue its decode and leave the host free to apply changes.
-        let runner = InProcRunner::new(&host.programs, host.frames.clone(), 1);
+        let runner = InProcRunner::new(&host.programs, 1);
         let (started, active) = channel();
         let (release, blocked) = channel::<()>();
         runner.pool.as_ref().unwrap().submit_short(move |_| {
@@ -3241,7 +3239,7 @@ fn encoded_crop_timeout_does_not_poison_the_next_fresh_frame() {
     });
     host.frames.publish_in_scene(first, host.scene.generation);
 
-    let runner = InProcRunner::new(&host.programs, host.frames.clone(), 1);
+    let runner = InProcRunner::new(&host.programs, 1);
     let (started, active) = channel();
     let (release, blocked) = channel::<()>();
     runner.pool.as_ref().unwrap().submit_short(move |_| {

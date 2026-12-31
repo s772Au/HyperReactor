@@ -932,6 +932,7 @@ fn decode_view_bgra(bytes: &[u8], width: u32, height: u32) -> Option<Vec<u8>> {
 
 #[cfg(test)]
 mod decode_tests {
+    #[cfg(feature = "browser-host")]
     use super::decode_view_bgra;
 
     #[cfg(feature = "browser-host")]
