@@ -104,6 +104,29 @@ class ResourceSchedulerTests(unittest.TestCase):
         with self.assertRaises(scheduler.PlanError):
             scheduler.admit(running, "two", 11, lease_us=100)
 
+    def test_admission_materializes_isolated_runtime_ids(self):
+        plan = plan_with_tasks(task("one"), task("two", resource_id="gpuhub-b"))
+        first = scheduler.admit(plan, "one", 10, lease_us=100)
+        second = scheduler.admit(first, "two", 11, lease_us=100)
+        runtime_one = second["tasks"][0]["context"]["runtime"]
+        runtime_two = second["tasks"][1]["context"]["runtime"]
+        self.assertTrue(runtime_one["profile_id"].startswith("profile-one-"))
+        self.assertTrue(runtime_one["observation_id"].startswith("obs-one-"))
+        self.assertNotEqual(runtime_one["profile_id"], runtime_two["profile_id"])
+        for value in runtime_one.values():
+            self.assertNotIn("/", value)
+            self.assertNotIn("\\\\", value)
+
+    def test_runtime_context_rejects_private_path_values(self):
+        plan = plan_with_tasks(task("one"))
+        plan["tasks"][0]["context"]["runtime"] = {
+            "run_id": "run-one",
+            "profile_id": "C:/private/profile",
+            "observation_id": "obs-one",
+        }
+        with self.assertRaises(scheduler.PlanError):
+            scheduler.validate_plan(plan)
+
     def test_release_finishes_and_allows_next_task_to_admit(self):
         plan = plan_with_tasks(task("one"), task("two", priority=1))
         running = scheduler.admit(plan, "one", 10, lease_us=100)

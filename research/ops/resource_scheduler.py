@@ -60,6 +60,21 @@ def _optional_sha(value: Any, label: str) -> str | None:
     return value.lower()
 
 
+def _identifier(value: Any, label: str, *, max_bytes: int = 160) -> str:
+    value = _string(value, label, max_bytes=max_bytes)
+    if value.lower() != value or value[0] not in "abcdefghijklmnopqrstuvwxyz0123456789":
+        raise PlanError(f"invalid {label}")
+    if any(char not in "abcdefghijklmnopqrstuvwxyz0123456789-._" for char in value):
+        raise PlanError(f"invalid {label}")
+    return value
+
+
+def _validate_runtime(runtime: Any) -> None:
+    _keys(runtime, {"run_id", "profile_id", "observation_id"}, "task.context.runtime")
+    for key in ("run_id", "profile_id", "observation_id"):
+        _identifier(runtime[key], f"task.context.runtime.{key}")
+
+
 def _validate_capacity(capacity: Any, kind: str) -> None:
     _keys(capacity, {"cpu_threads", "ram_gib", "gpu_count", "gpu_vram_gib", "subscription_concurrency"}, "capacity")
     for key in ("cpu_threads", "ram_gib", "gpu_count", "gpu_vram_gib", "subscription_concurrency"):
@@ -127,10 +142,14 @@ def _validate_task(task: Any) -> None:
         if value is not None:
             _nonnegative_int(value, f"task.{key}")
     context = task["context"]
-    _keys(context, {"resume_ref", "owner_label", "notes"}, "task.context")
+    base_context_keys = {"resume_ref", "owner_label", "notes"}
+    if set(context) not in (base_context_keys, base_context_keys | {"runtime"}):
+        raise PlanError("invalid task.context keys")
     _string(context["resume_ref"], "task.context.resume_ref", max_bytes=256)
     _string(context["owner_label"], "task.context.owner_label", max_bytes=128)
     _string(context["notes"], "task.context.notes", max_bytes=1024)
+    if "runtime" in context:
+        _validate_runtime(context["runtime"])
     checkpoint = task["checkpoint"]
     if checkpoint is not None:
         _keys(checkpoint, {"label", "sha256", "saved_at_us"}, "task.checkpoint")
@@ -173,11 +192,18 @@ def validate_plan(plan: Any) -> dict[str, Any]:
             raise PlanError("duplicate resource id")
         resource_ids.add(resource["id"])
     task_ids: set[str] = set()
+    runtime_ids: set[str] = set()
     for task in tasks:
         _validate_task(task)
         if task["id"] in task_ids:
             raise PlanError("duplicate task id")
         task_ids.add(task["id"])
+        runtime = task["context"].get("runtime")
+        if runtime is not None:
+            for key in ("run_id", "profile_id", "observation_id"):
+                if runtime[key] in runtime_ids:
+                    raise PlanError("duplicate task runtime id")
+                runtime_ids.add(runtime[key])
         if task["required"]["resource_id"] not in resource_ids:
             raise PlanError("task requirement references unknown resource")
         allocation = task["allocation"]
@@ -262,6 +288,14 @@ def admit(plan: Any, task_id: str, now_us: int, *, lease_us: int) -> dict[str, A
     active = _active_allocations(result, resource["id"])
     if not _fits(resource, task["required"], active):
         raise PlanError("resource capacity is occupied")
+    if "runtime" not in task["context"]:
+        base = task["id"][:48]
+        stamp = str(now_us)
+        task["context"]["runtime"] = {
+            "run_id": f"run-{base}-{stamp}",
+            "profile_id": f"profile-{base}-{stamp}",
+            "observation_id": f"obs-{base}-{stamp}",
+        }
     task["allocation"] = copy.deepcopy(task["required"])
     task["state"] = "running"
     task["lease_expires_at_us"] = now_us + lease_us
