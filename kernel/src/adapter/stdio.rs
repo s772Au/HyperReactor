@@ -492,6 +492,10 @@ fn reader_loop(shared: &Shared, stdout: ChildStdout, epoch: Instant, child: &Mut
 }
 
 fn writer_loop(shared: &Shared, mut stdin: ChildStdin) {
+    // Reuse one framing buffer for the writer's lifetime. Requests are already
+    // encoded as owned strings, so only the newline framing needs to be added
+    // for each write.
+    let mut line = Vec::new();
     loop {
         let outgoing = {
             let mut state = shared.lock();
@@ -529,15 +533,18 @@ fn writer_loop(shared: &Shared, mut stdin: ChildStdin) {
                 }
             };
             if let Some(id) = bye {
-                let mut encoded = protocol::encode_bye(id);
-                encoded.push('\n');
-                let _ = stdin.write_all(encoded.as_bytes());
+                let encoded = protocol::encode_bye(id);
+                line.clear();
+                line.extend_from_slice(encoded.as_bytes());
+                line.push(b'\n');
+                let _ = stdin.write_all(&line);
             }
             break;
         };
-        let mut line = outgoing.line;
-        line.push('\n');
-        match stdin.write_all(line.as_bytes()) {
+        line.clear();
+        line.extend_from_slice(outgoing.line.as_bytes());
+        line.push(b'\n');
+        match stdin.write_all(&line) {
             Ok(()) => {
                 if let Some(id) = outgoing.id {
                     let mut state = shared.lock();
@@ -1071,7 +1078,6 @@ impl super::Device for StdioAdapter {
             return;
         }
         let mut forwarded = Vec::new();
-        let mut withdrew_queued = false;
         for ticket in tickets {
             let id = ticket.get();
             match state.pending.get(&id).map(|p| (p.stage, p.is_act)) {
@@ -1079,7 +1085,7 @@ impl super::Device for StdioAdapter {
                 // arrive after the cancel and run anyway.
                 Some((Stage::Queued, _)) => {
                     let pending = state.pending.remove(&id).expect("checked above");
-                    withdrew_queued = true;
+                    state.normal.retain(|outgoing| outgoing.id != Some(id));
                     state.inbox.push_back(DeviceMessage::Response(Response {
                         ticket: pending.ticket,
                         sent_us: pending.sent_us,
@@ -1095,13 +1101,6 @@ impl super::Device for StdioAdapter {
                 Some((_, true)) => forwarded.push(id),
                 Some((_, false)) | None => {}
             }
-        }
-        if withdrew_queued {
-            let state = &mut *state;
-            let pending = &state.pending;
-            state
-                .normal
-                .retain(|outgoing| outgoing.id.is_none_or(|id| pending.contains_key(&id)));
         }
         forwarded.sort_unstable();
         forwarded.dedup();
