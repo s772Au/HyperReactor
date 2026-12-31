@@ -38,8 +38,8 @@
         "train_rows": 2304,
         "dev_rows": 576,
         "data_sha256": "a92e3c666329d4b7973c26ba9dea551613691950f6ad912d554d68bfeeb3c97c",
-        "accuracy": 1.0,
-        "abstain_rate_at_0.80": 0.0,
+        "accuracy": 1,
+        "abstain_rate_at_0.80": 0,
         "confusion": [
           [
             144,
@@ -1793,7 +1793,7 @@
           "rows": 1440,
           "train_rows": 1152,
           "dev_rows": 288,
-          "accuracy": 1.0,
+          "accuracy": 1,
           "confusion": [
             [
               72,
@@ -1842,7 +1842,7 @@
           "rows": 1440,
           "train_rows": 1152,
           "dev_rows": 288,
-          "accuracy": 1.0,
+          "accuracy": 1,
           "confusion": [
             [
               72,
@@ -1897,8 +1897,8 @@
         "eval_samples": 2048,
         "center_mae_normalized": 0.03960668295621872,
         "center_p95_normalized": 0.0829227939248085,
-        "presence_precision": 1.0,
-        "presence_recall": 1.0,
+        "presence_precision": 1,
+        "presence_recall": 1,
         "device": "cuda:0",
         "train_seconds": 17.7197244069539,
         "warning": "synthetic bright-square/distractor scenes only; coordinates are observations and never device commands",
@@ -1911,8 +1911,8 @@
       "followup_seed41": {
         "center_mae_normalized": 0.03536402806639671,
         "center_p95_normalized": 0.08320531249046326,
-        "presence_precision": 1.0,
-        "presence_recall": 1.0,
+        "presence_precision": 1,
+        "presence_recall": 1,
         "checkpoint_sha256": "41036659bdf33e2bfabb793a858162661aa82e7b35a2e3c2f7bf02fe3272b887",
         "resource": "gpuhub-a/gpu0",
         "warning": "synthetic bright-square scenes only"
@@ -1953,6 +1953,55 @@
         "resource": "gpuhub-b/gpu0",
         "warning": "synthetic tracks only; advisory forecast"
       }
+    },
+    {
+      "name": "Google Speech Commands keyword specialist",
+      "artifacts": [
+        "speech_commands_head.py",
+        "evidence/speech-commands-followup-seeds53-56.json",
+        "evidence/SPEECH-COMMANDS-FOLLOWUP-20261231.md",
+        "evidence/speech-commands-trigger-negative-seeds57-60.json",
+        "evidence/SPEECH-COMMANDS-TRIGGER-NEGATIVE-20261231.md",
+        "evidence/speech-commands-trigger-split-seeds61-64.json",
+        "evidence/SPEECH-COMMANDS-TRIGGER-SPLIT-FOLLOWUP-20261231.md"
+      ],
+      "metrics": {
+        "dataset": "Google Speech Commands v0.02",
+        "license": "CC-BY-4.0",
+        "keyword_followup_seeds53_56": {
+          "accuracy_mean": 0.9736043689320388,
+          "macro_f1_mean": 0.9705543829925826,
+          "p95_ms_head_only_mean": 0.098325,
+          "data_sha256": "4506ad4c34b4161dcf18832d0f2934fd641f5a6a0614845dc4156e4d6d884079"
+        },
+        "trigger_negative_seeds57_60": {
+          "status": "failed_non_improving",
+          "accuracy": 0.10180934377531731,
+          "macro_f1": 0.018480392156862743,
+          "reason": "bounded train shard contained only label down among the ten requested labels"
+        },
+        "trigger_split_followup_seeds61_64": {
+          "accuracy_mean": 0.9739413680781759,
+          "accuracy_sample_stddev": 0.008720075138007067,
+          "macro_f1_mean": 0.9740274840004471,
+          "macro_f1_sample_stddev": 0.008612988864513192,
+          "p95_ms_head_only_mean": 0.1195085,
+          "data_sha256": "fe3315a7588b03330c8546d0f7e1a9b6972a5e5ea767da823ced3aba68cf92b8",
+          "speaker_overlap_each": [
+            0,
+            0,
+            0,
+            0
+          ]
+        }
+      },
+      "status": "trained_and_replayed",
+      "limitations": [
+        "keyword spotting, not conversational SLU",
+        "derived split uses the complete public validation shard after the bounded train-shard failure",
+        "head-only latency excludes Whisper encoder and capture",
+        "advisory only and cannot grant execution authority"
+      ]
     }
   ],
   "integration": {
@@ -1965,13 +2014,13 @@
     "all_effect_free": true,
     "host_llm_passed_tests": 164,
     "voice_control_passed_tests": 53,
-    "remote_main_commit": "13a43eaf3780a7d89c84c5c43f6bb41b5cfff739"
+    "remote_main_commit": "2d3b3c7422d37c0dc2a8e73489441e6579839cbf"
   },
   "queue": {
-    "revision": 229,
-    "digest": "19882ad8a39c70108da76cb6d810f5ee9d1e920f7a416ed21a8d773bb74499ea",
+    "revision": 265,
+    "digest": "be61de97e0d5bc4192dbf25ad5129cdfc1b3857a8a30ac9811fcf072281bd4d3",
     "leases": 0,
-    "audit_last_seq": 249
+    "audit_last_seq": 305
   },
   "environment": "environment.json",
   "stress_replay": {
@@ -1990,5 +2039,3 @@
     ]
   }
 }
-
-
