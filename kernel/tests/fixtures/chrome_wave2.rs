@@ -19,22 +19,7 @@ fn chrome_device(config: &mut Value, page: &str) {
     config["device"]["adapter"] = json!(text(&assets.join("tee-adapter.mjs")));
     config["device"]["url"] = json!(text(&assets.join(page)));
     config["device"]["headless"] = json!(std::env::var_os("HRT_TEST_HEADED").is_none());
-    if let Ok(channel) = std::env::var("HRT_TEST_CHANNEL") {
-        if !channel.is_empty() {
-            config["device"]["channel"] = json!(channel);
-        }
-    }
-    if let Ok(viewport) = std::env::var("HRT_TEST_VIEWPORT") {
-        if !viewport.is_empty() {
-            config["device"]["viewport"] = json!(viewport);
-        }
-    }
-    if let Ok(raw) = std::env::var("HRT_TEST_DEVICE_SCALE_FACTOR") {
-        if !raw.is_empty() {
-            let scale: f64 = raw.parse().expect("positive device scale factor");
-            config["device"]["device_scale_factor"] = json!(scale);
-        }
-    }
+    super::apply_test_device_overrides(config);
     config["device"]["wake_poll_us"] = json!(500);
     config["device"]["idle_poll_us"] = json!(250);
     // Existing real-Chrome tests use this exact minimal file: test-only exception:
