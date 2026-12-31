@@ -2142,7 +2142,9 @@ mod catalog_tests;
 // --- P08 checkpoint helpers: controlled Recipe export/import (no raw chat in host state) ---
 fn checkpoint_protocol(p: Protocol) -> &'static str { match p { Protocol::Functions => "functions", Protocol::Compact => "compact", Protocol::Symbols => "symbols" } }
 fn checkpoint_tg_grammar(g: TgGrammar) -> &'static str { match g { TgGrammar::Full => "full", TgGrammar::RingDefault => "ring_default", TgGrammar::RenewOnly => "renew_only" } }
+#[cfg(feature = "sqlite")]
 fn parse_checkpoint_protocol(s: &str) -> Option<Protocol> { match s { "functions" => Some(Protocol::Functions), "compact" => Some(Protocol::Compact), "symbols" => Some(Protocol::Symbols), _ => None } }
+#[cfg(feature = "sqlite")]
 fn parse_checkpoint_tg_grammar(s: &str) -> Option<TgGrammar> { match s { "full" => Some(TgGrammar::Full), "ring_default" => Some(TgGrammar::RingDefault), "renew_only" => Some(TgGrammar::RenewOnly), _ => None } }
 impl Recipe {
     pub(crate) fn checkpoint_export(&self, stored: Option<i64>) -> crate::checkpoint::RecipeCheckpoint {
@@ -2169,6 +2171,7 @@ impl Recipe {
         }
     }
 }
+#[cfg(feature = "sqlite")]
 impl Kernel {
     pub(crate) fn restore_recipe_checkpoint(&mut self, h: Handle, point: Arc<CachePoint>, cp: &crate::checkpoint::RecipeCheckpoint) -> Result<(), String> {
         let Some(protocol) = parse_checkpoint_protocol(&cp.protocol) else { return Err("unknown recipe protocol".to_owned()); };
@@ -2193,6 +2196,7 @@ impl Kernel {
     }
 }
 
+#[cfg(feature = "sqlite")]
 pub(crate) fn checkpoint_fresh_point(cp: &crate::checkpoint::RecipeCheckpoint) -> Result<Arc<CachePoint>, String> {
     let items = cp.fresh_items.clone().ok_or_else(|| "checkpoint recipe has neither anchor node nor fresh prefix".to_owned())?;
     let core = cp.fresh_core.clone().ok_or_else(|| "checkpoint recipe lacks fresh core catalog".to_owned())?;

@@ -262,8 +262,10 @@ fn pending_descriptors_forced(host: &Host, forced: Option<&PendingItem>) -> Pend
 fn archive_ref(host: &Host) -> Result<ArchiveRef, String> {
     let path = host.config.archive.path.as_deref().map(str::trim).filter(|p| !p.is_empty()).map(str::to_owned);
     let present = path.as_deref().is_some_and(|p| Path::new(p).exists());
-    let mut head_count = 0u64;
-    let mut heads = Vec::new();
+    #[cfg(feature = "sqlite")]
+    let (mut head_count, mut heads) = (0u64, Vec::new());
+    #[cfg(not(feature = "sqlite"))]
+    let (head_count, heads) = (0u64, Vec::new());
     #[cfg(feature = "sqlite")]
     let mut item_labels = None;
     #[cfg(feature = "sqlite")]
@@ -377,9 +379,10 @@ fn assemble_payload(
     for (h, scope) in &host.caller_scopes {
         caller_scopes.push(crate::checkpoint::HostCallerScopeCheckpoint { handle: hc(*h), scope: serde_json::to_value(scope).map_err(|e| e.to_string())? });
     }
-    let mut archive_acl = Vec::new();
-    let mut archive_owned = Vec::new();
-    let mut archive_grants = Vec::new();
+    #[cfg(feature = "sqlite")]
+    let (mut archive_acl, mut archive_owned, mut archive_grants) = (Vec::new(), Vec::new(), Vec::new());
+    #[cfg(not(feature = "sqlite"))]
+    let (archive_acl, archive_owned, archive_grants) = (Vec::new(), Vec::new(), Vec::new());
     #[cfg(feature = "sqlite")]
     for entry in &host.archive_acl {
         let (kind, source_read) = match entry.source {
