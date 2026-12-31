@@ -11,7 +11,8 @@ use hyperreactor_kernel::{
     contract::{
         TriggerConfig,
         config::{
-            BlockKind, BlockSpec, FeedSpec, FeedWindow, Protocol, RpmClass, SourceKind, TargetKind,
+            BlockKind, BlockSpec, Detail, FeedSpec, FeedWindow, LatestWindow, Protocol, RpmClass,
+            SourceKind, TargetKind,
         },
         validate::validate,
     },
@@ -940,5 +941,420 @@ fn explicit_capture_feed_honours_block_max_age_for_fresh_and_stale_frames() {
             .any(|event| event.data["feed"] == json!(1)),
         "the stale capture is reported as feed 1 missing: {:?}",
         fx.events(EventKind::FrameMissing)
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Window, per-feed budget, quality/detail and token-budget boundaries
+// ---------------------------------------------------------------------------
+
+fn media_report(fx: &Fixture) -> Value {
+    fx.events(EventKind::RoundAssembled)
+        .last()
+        .and_then(|event| event.data["media"].as_array())
+        .and_then(|media| media.first())
+        .cloned()
+        .expect("one round.assembled media report")
+}
+
+fn frame_offsets(report: &Value) -> Vec<i64> {
+    report["frame_offsets_us"]
+        .as_array()
+        .expect("frame_offsets_us array")
+        .iter()
+        .map(|value| value.as_i64().expect("signed offset"))
+        .collect()
+}
+
+#[test]
+fn feed_max_frames_and_max_bytes_truncate_the_selected_window_and_report_the_budget() {
+    // Zero is not a wildcard for either per-feed limit: validation refuses it.
+    let mut zero = feed(1);
+    zero.max_bytes = 0;
+    let violations = validate(&trigger_config(
+        vec![text_block("look"), image_block(1)],
+        vec![zero],
+    ))
+    .expect_err("max_bytes=0 is refused by contract validation");
+    assert!(
+        violations.iter().any(|violation| {
+            violation.rule == "capture.feeds.max_bytes.positive"
+                && violation.path == "capture.feeds[0].max_bytes"
+        }),
+        "the violation names the byte bound: {violations:?}"
+    );
+
+    // 200ms at 10fps plans three instants. max_frames=1 keeps the newest one
+    // and reports the two dropped oldest instants as budget truncation.
+    let mut by_frames = feed(1);
+    by_frames.max_frames = 1;
+    let mut fx = fixture(
+        trigger_config(vec![text_block("look"), image_block(1)], vec![by_frames]),
+        ModelCapabilities::all(),
+    );
+    assert!(
+        fx.wait_prepared(DUE, 1, 1_000),
+        "the frame-limited capture prepared a block"
+    );
+    assert!(fx.fire_round(DUE, 1_500), "the frame-limited round settles");
+    let requests = fx.requests();
+    assert_eq!(requests.len(), 1, "one model request");
+    assert_eq!(
+        summaries(&requests[0]),
+        vec!["look".to_owned(), "<image>".to_owned()],
+        "the image block stays at its configured position"
+    );
+    let report = media_report(&fx);
+    assert_eq!(report["feed"], json!(1));
+    assert_eq!(report["window"], json!("preroll_ms"));
+    assert_eq!(
+        report["filled"],
+        json!(1),
+        "one newest instant was kept: {report}"
+    );
+    assert_eq!(report["unique"], json!(1), "{report}");
+    assert_eq!(
+        report["missing"],
+        json!(2),
+        "two oldest instants were dropped: {report}"
+    );
+    assert_eq!(report["truncated"], json!(true), "{report}");
+    assert_eq!(report["complete"], json!(false), "{report}");
+    let kept = frame_offsets(&report);
+    assert_eq!(kept.len(), 1, "{report}");
+    assert!(
+        (-90_000..=-10_000).contains(&kept[0]),
+        "the kept frame is the newest instant, half a period early: {kept:?}"
+    );
+    let selected = fx.events(EventKind::FrameSelected);
+    assert!(
+        selected.iter().any(|event| {
+            event.data["feed"] == json!("1")
+                && event.data["filled"] == json!(1)
+                && event.data["truncated"] == json!(true)
+        }),
+        "the selection itself reports truncation: {selected:?}"
+    );
+    assert!(
+        fx.events(EventKind::FrameMissing).iter().any(|event| {
+            event.data["feed"] == json!(1)
+                && event.data["count"] == json!(2)
+                && event.data["truncated"] == json!(true)
+        }),
+        "the delivered block reports the budget truncation: {:?}",
+        fx.events(EventKind::FrameMissing)
+    );
+
+    // A frame limit equal to the planned window keeps every instant complete.
+    let mut exact = feed(1);
+    exact.max_frames = 3;
+    let mut fx = fixture(
+        trigger_config(vec![text_block("look"), image_block(1)], vec![exact]),
+        ModelCapabilities::all(),
+    );
+    assert!(fx.wait_prepared(DUE, 1, 1_000));
+    assert!(fx.fire_round(DUE, 1_500));
+    let report = media_report(&fx);
+    assert_eq!(report["planned"], json!(3));
+    assert_eq!(report["filled"], json!(3));
+    assert_eq!(report["unique"], json!(3));
+    assert_eq!(report["missing"], json!(0));
+    assert_eq!(report["truncated"], json!(false));
+    assert_eq!(report["complete"], json!(true), "{report}");
+    let kept = frame_offsets(&report);
+    assert_eq!(kept.len(), 3, "{report}");
+    for pair in kept.windows(2) {
+        let gap = (pair[1] - pair[0]).unsigned_abs();
+        assert!(
+            (60_000..=140_000).contains(&gap),
+            "consecutive instants are about 100ms apart: {kept:?}"
+        );
+    }
+    assert!(
+        fx.events(EventKind::FrameMissing).is_empty(),
+        "an exact window reports nothing missing"
+    );
+
+    // max_bytes counts stored pixel bytes: each 64x48 RGBA frame is 12288
+    // bytes, so 2 * 12288 keeps the two newest frames and drops the oldest.
+    let mut by_bytes = feed(1);
+    by_bytes.max_bytes = 2 * 64 * 48 * 4;
+    let mut fx = fixture(
+        trigger_config(vec![text_block("look"), image_block(1)], vec![by_bytes]),
+        ModelCapabilities::all(),
+    );
+    assert!(fx.wait_prepared(DUE, 1, 1_000));
+    assert!(fx.fire_round(DUE, 1_500));
+    let requests = fx.requests();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(
+        images(&requests[0]).len(),
+        1,
+        "the prepared block still delivers one image"
+    );
+    let report = media_report(&fx);
+    assert_eq!(
+        report["filled"],
+        json!(2),
+        "two newest frames fit the limit: {report}"
+    );
+    assert_eq!(report["unique"], json!(2), "{report}");
+    assert_eq!(report["missing"], json!(1), "{report}");
+    assert_eq!(report["truncated"], json!(true), "{report}");
+    assert_eq!(report["complete"], json!(false), "{report}");
+    let kept = frame_offsets(&report);
+    assert_eq!(kept.len(), 2, "{report}");
+    let gap = (kept[1] - kept[0]).unsigned_abs();
+    assert!(
+        (60_000..=140_000).contains(&gap),
+        "the two kept frames are consecutive instants: {kept:?}"
+    );
+    assert!(
+        (-90_000..=-10_000).contains(&kept[1]),
+        "the newest frame is kept: {kept:?}"
+    );
+}
+
+#[test]
+fn feed_quality_and_detail_reach_the_prepared_block_and_the_request() {
+    let mut low = feed(1);
+    low.quality = 20;
+    low.detail = Detail::Low;
+    let mut fx = fixture(
+        trigger_config(vec![text_block("look"), image_block(1)], vec![low]),
+        ModelCapabilities::all(),
+    );
+    assert!(
+        fx.wait_prepared(DUE, 1, 1_000),
+        "the low-detail feed prepared"
+    );
+    let quality = fx
+        .host
+        .preroll()
+        .prepared()
+        .iter()
+        .find(|block| block.deadline_us == DUE)
+        .map(|block| block.quality);
+    assert_eq!(
+        quality,
+        Some(20),
+        "the declared feed quality reaches the prepared snapshot"
+    );
+    assert!(fx.fire_round(DUE, 1_500), "the low-detail round settles");
+    let requests = fx.requests();
+    assert_eq!(requests.len(), 1);
+    let image = stable_content(&requests[0])
+        .into_iter()
+        .find(|part| part["type"] == "input_image")
+        .expect("the request carries the captured image");
+    assert_eq!(
+        image["detail"],
+        json!("low"),
+        "the declared feed detail reaches the request image: {image}"
+    );
+
+    // The default feed keeps quality 90 and exposes detail high.
+    let mut fx = fixture(
+        trigger_config(vec![text_block("look"), image_block(1)], vec![feed(1)]),
+        ModelCapabilities::all(),
+    );
+    assert!(fx.wait_prepared(DUE, 1, 1_000));
+    let quality = fx
+        .host
+        .preroll()
+        .prepared()
+        .iter()
+        .find(|block| block.deadline_us == DUE)
+        .map(|block| block.quality);
+    assert_eq!(quality, Some(90), "the default feed quality is 90");
+    assert!(fx.fire_round(DUE, 1_500));
+    let requests = fx.requests();
+    assert_eq!(requests.len(), 1);
+    let image = stable_content(&requests[0])
+        .into_iter()
+        .find(|part| part["type"] == "input_image")
+        .expect("the default request carries the captured image");
+    assert_eq!(
+        image["detail"],
+        json!("high"),
+        "the default feed detail is high: {image}"
+    );
+}
+
+#[test]
+fn latest_window_samples_the_live_timeline_into_the_next_request() {
+    let mut live = feed(1);
+    live.window = FeedWindow {
+        latest: Some(LatestWindow {
+            count: 2,
+            max_age_ms: 600,
+        }),
+        ..FeedWindow::default()
+    };
+    let mut fx = fixture(
+        trigger_config(vec![text_block("look"), image_block(1)], vec![live]),
+        ModelCapabilities::all(),
+    );
+    assert!(fx.fire_round(DUE, 1_500), "the latest-window round settles");
+    let requests = fx.requests();
+    assert_eq!(requests.len(), 1, "one model request");
+    assert_eq!(
+        summaries(&requests[0]),
+        vec!["look".to_owned(), "<image>".to_owned()],
+        "the live latest sample stays at the configured block position"
+    );
+    assert_eq!(images(&requests[0]).len(), 1);
+    let report = media_report(&fx);
+    assert_eq!(report["feed"], json!(1));
+    assert_eq!(report["window"], json!("latest"));
+    assert_eq!(
+        report["planned"],
+        json!(2),
+        "latest count=2 asks for two slots: {report}"
+    );
+    assert_eq!(report["filled"], json!(2), "{report}");
+    assert_eq!(report["unique"], json!(2), "{report}");
+    assert_eq!(report["missing"], json!(0), "{report}");
+    assert_eq!(report["truncated"], json!(false), "{report}");
+    assert_eq!(report["complete"], json!(true), "{report}");
+    let offsets = frame_offsets(&report);
+    assert_eq!(offsets.len(), 2, "{report}");
+    let gap = (offsets[1] - offsets[0]).unsigned_abs();
+    assert!(
+        (5_000..=25_000).contains(&gap),
+        "latest samples about 10ms apart on the 100Hz live stream: {offsets:?}"
+    );
+    assert!(
+        (-30_000..=0).contains(&offsets[1]),
+        "the newest live frame was captured at or just before the round: {offsets:?}"
+    );
+    let selected = fx.events(EventKind::FrameSelected);
+    assert!(
+        selected.iter().any(|event| {
+            event.data["feed"] == json!("1")
+                && event.data["planned"] == json!(2)
+                && event.data["filled"] == json!(2)
+                && event.data["complete"] == json!(true)
+                && event.data["truncated"] == json!(false)
+                && event.data["host_encoded"] == json!(true)
+        }),
+        "the live host encode reports a complete latest sample: {selected:?}"
+    );
+    assert!(
+        fx.events(EventKind::FrameMissing).is_empty(),
+        "a fully sampled latest window reports nothing missing"
+    );
+}
+
+#[test]
+fn range_window_live_sampling_delivers_the_configured_grid() {
+    let mut live = feed(1);
+    live.window = FeedWindow {
+        range_ms: Some([-500, -100]),
+        fps: Some(10.0),
+        ..FeedWindow::default()
+    };
+    let mut fx = fixture(
+        trigger_config(vec![text_block("look"), image_block(1)], vec![live]),
+        ModelCapabilities::all(),
+    );
+    assert!(fx.fire_round(DUE, 1_500), "the range-window round settles");
+    let requests = fx.requests();
+    assert_eq!(requests.len(), 1, "one model request");
+    assert_eq!(
+        summaries(&requests[0]),
+        vec!["look".to_owned(), "<image>".to_owned()],
+        "the range sample stays at the configured block position"
+    );
+    assert_eq!(images(&requests[0]).len(), 1);
+    let report = media_report(&fx);
+    assert_eq!(report["feed"], json!(1));
+    assert_eq!(report["window"], json!("range_ms"));
+    assert_eq!(
+        report["planned"],
+        json!(5),
+        "500ms at 10fps ending at -100ms: {report}"
+    );
+    assert_eq!(report["filled"], json!(5), "{report}");
+    assert_eq!(report["unique"], json!(5), "{report}");
+    assert_eq!(report["missing"], json!(0), "{report}");
+    assert_eq!(report["truncated"], json!(false), "{report}");
+    assert_eq!(report["complete"], json!(true), "{report}");
+    let offsets = frame_offsets(&report);
+    assert_eq!(offsets.len(), 5, "{report}");
+    for pair in offsets.windows(2) {
+        let gap = (pair[1] - pair[0]).unsigned_abs();
+        assert!(
+            (60_000..=140_000).contains(&gap),
+            "grid instants are about 100ms apart: {offsets:?}"
+        );
+    }
+    assert!(
+        (-540_000..=-460_000).contains(&offsets[0]),
+        "the oldest sample is about 500ms before the anchor: {offsets:?}"
+    );
+    assert!(
+        (-140_000..=-60_000).contains(&offsets[4]),
+        "the newest sample is about 100ms before the anchor: {offsets:?}"
+    );
+}
+
+#[test]
+fn capture_budget_max_tokens_drops_images_and_reports_the_degradation() {
+    let mut tight = trigger_config(vec![text_block("look"), image_block(1)], vec![feed(1)]);
+    tight.capture.budget.max_tokens = Some(1);
+    let mut fx = fixture(tight, ModelCapabilities::all());
+    assert!(fx.wait_prepared(DUE, 1, 1_000));
+    assert!(fx.fire_round(DUE, 1_500), "the token-limited round settles");
+    let requests = fx.requests();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(
+        summaries(&requests[0]),
+        vec!["look".to_owned()],
+        "one visual token cannot pay for the image: {:?}",
+        stable_content(&requests[0])
+    );
+    assert!(images(&requests[0]).is_empty());
+    let assembled = fx.events(EventKind::RoundAssembled);
+    let event = assembled.last().expect("the round emitted round.assembled");
+    let reasons = event.data["degraded"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    assert!(
+        reasons.iter().any(|reason| reason.as_str()
+            == Some("the capture budget dropped 1 oldest unpinned image(s)")),
+        "the visual token bound is reported as an image budget drop: {reasons:?}"
+    );
+    let report = media_report(&fx);
+    assert_eq!(
+        report["complete"],
+        json!(true),
+        "the prepared capture itself is complete before the image budget: {report}"
+    );
+    assert_eq!(report["unique"], json!(3));
+
+    // A generous token bound keeps the same image.
+    let mut loose = trigger_config(vec![text_block("look"), image_block(1)], vec![feed(1)]);
+    loose.capture.budget.max_tokens = Some(u32::MAX);
+    let mut fx = fixture(loose, ModelCapabilities::all());
+    assert!(fx.wait_prepared(DUE, 1, 1_000));
+    assert!(fx.fire_round(DUE, 1_500));
+    let requests = fx.requests();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(
+        summaries(&requests[0]),
+        vec!["look".to_owned(), "<image>".to_owned()],
+        "the generous token bound keeps the image"
+    );
+    let assembled = fx.events(EventKind::RoundAssembled);
+    let event = assembled.last().expect("the round emitted round.assembled");
+    let degraded = event.data["degraded"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    assert!(
+        degraded.is_empty(),
+        "the generous bound degrades nothing: {degraded:?}"
     );
 }
