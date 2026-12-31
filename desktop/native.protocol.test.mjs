@@ -194,7 +194,7 @@ class MemoryBackend {
           width = Math.round((roi.x + roi.width) * dpr) - originDevX;
           height = Math.round((roi.y + roi.height) * dpr) - originDevY;
         } else {
-          width = roi.width; height = roi.height; originDevX = Math.round(roi.x * dpr); originDevY = Math.round(roi.y * dpr);
+          width = roi.width; height = roi.height; originDevX = roi.x; originDevY = roi.y;
         }
         const bytes = Buffer.from("memory-frame|" + cmd.format + "|" + width + "x" + height).toString("base64");
         return this.replyOk({ width, height, originDevX, originDevY, scale: cmd.scale, dpr, bytesB64: bytes, nonUniform: true });
@@ -1277,7 +1277,7 @@ test("capture validates the request, returns frame geometry and discards changin
   assert.equal(css.frame.format, "jpeg");
   assert.deepEqual(css.geometry, {
     roi: { x: 10, y: 10, width: 100, height: 60 },
-    origin_dev: { x: 20, y: 20 }, scale: "css", dpr: 2, width: 100, height: 60,
+    origin_dev: { x: 10, y: 10 }, scale: "css", dpr: 2, width: 100, height: 60,
     viewport: { w: 500, h: 300 },
   });
   const cssCall = h.backend.calls.filter((c) => c.cmd === "capture").at(-1);
@@ -1756,3 +1756,4 @@ test("tri-state boundary: explicit pre-injection refusal is rejected, but unknow
     assert.equal(inputCallCount(h.backend, "move"), 1, "no automatic replay of the refused step");
   }
 });
+
