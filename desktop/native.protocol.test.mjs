@@ -1756,4 +1756,3 @@ test("tri-state boundary: explicit pre-injection refusal is rejected, but unknow
     assert.equal(inputCallCount(h.backend, "move"), 1, "no automatic replay of the refused step");
   }
 });
-
