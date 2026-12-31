@@ -969,11 +969,86 @@ fn a_device_that_never_answers_hello_is_gone_when_spawn_returns() {
     let _ = std::fs::remove_file(&heartbeat);
 }
 
-#[test]
+/// Whether a helper that was given `marker` is gone. On Windows the helper
+/// holds the marker without sharing it, so opening it again only succeeds
+/// after the helper is gone. On Unix no process carries the marker path in
+/// its command line anymore.
 #[cfg(windows)]
-fn descendants_started_before_hello_leave_with_the_device() {
-    use std::fs::{self, OpenOptions};
+fn helper_released(marker: &std::path::Path) -> bool {
     use std::os::windows::fs::OpenOptionsExt;
+    std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(marker)
+        .is_ok()
+}
+
+/// Linux: look for the marker path as an argument in the process table.
+/// Zombies have an empty command line and do not match.
+#[cfg(target_os = "linux")]
+fn helper_alive(marker: &std::path::Path) -> bool {
+    let path = marker.to_string_lossy();
+    let table = std::fs::read_dir("/proc").expect("the process table is readable");
+    for entry in table.flatten() {
+        let name = entry.file_name();
+        if !name
+            .to_string_lossy()
+            .bytes()
+            .all(|byte| byte.is_ascii_digit())
+        {
+            continue;
+        }
+        if let Ok(cmdline) = std::fs::read(entry.path().join("cmdline"))
+            && cmdline
+                .split(|&byte| byte == 0)
+                .any(|arg| arg == path.as_bytes())
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// Other Unix (macOS): `pgrep -f` matches the full command line of every
+/// process. Exit 0 means one still carries the marker path; exit 1 (no
+/// match) means it is released. Any other status, or a missing `pgrep`, is
+/// a failed observation and must not read as released.
+#[cfg(all(unix, not(target_os = "linux")))]
+fn helper_alive(marker: &std::path::Path) -> bool {
+    let path = marker.to_string_lossy();
+    let mut pattern = String::with_capacity(path.len() + 8);
+    for ch in path.chars() {
+        if matches!(
+            ch,
+            '.' | '^' | '$' | '*' | '+' | '?' | '(' | ')' | '[' | ']' | '{' | '}' | '|' | '\\'
+        ) {
+            pattern.push('\\');
+        }
+        pattern.push(ch);
+    }
+    let status = std::process::Command::new("pgrep")
+        .arg("-f")
+        .arg(&pattern)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .expect("pgrep is available on this Unix");
+    match status.code() {
+        Some(0) => true,
+        Some(1) => false,
+        _ => panic!("pgrep could not check the helper process: {status:?}"),
+    }
+}
+
+#[cfg(unix)]
+fn helper_released(marker: &std::path::Path) -> bool {
+    !helper_alive(marker)
+}
+
+#[cfg(any(windows, unix))]
+#[test]
+fn descendants_started_before_hello_leave_with_the_device() {
+    use std::fs;
     // The helper keeps the marker and both output pipes open. It never reads
     // the adapter's stdin, so closing that pipe cannot make this test pass.
     let peer = Harness::start(&[]);
@@ -985,13 +1060,15 @@ fn descendants_started_before_hello_leave_with_the_device() {
         ));
         let mut args = vec![fixture(), "--linger-file".into(), marker.to_string_lossy().into_owned()];
         if mode == "fail" { args.push("--fail-start".into()); }
-        let opened = || OpenOptions::new().read(true).share_mode(0).open(&marker).is_ok();
         let result = StdioAdapter::spawn(node(), &args, 0);
         if mode == "fail" {
             assert!(matches!(result, Err(SpawnError::Closed(_))), "{result:?}");
         } else {
             let adapter = result.unwrap();
-            assert!(marker.is_file() && !opened(), "helper did not retain the marker");
+            assert!(
+                marker.is_file() && !helper_released(&marker),
+                "helper did not retain the marker"
+            );
             if mode == "exit" {
                 // The reader must drain the last response before publishing
                 // Closed, without requiring an explicit shutdown from us.
@@ -1017,10 +1094,10 @@ fn descendants_started_before_hello_leave_with_the_device() {
             adapter.shutdown();
         }
         let deadline = Instant::now() + Duration::from_secs(2);
-        while !opened() && Instant::now() < deadline {
+        while !helper_released(&marker) && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(10));
         }
-        let released = opened();
+        let released = helper_released(&marker);
         let contents = fs::read_to_string(&marker).unwrap();
         let _ = fs::remove_file(&marker);
         assert!(released, "helper still owns its marker after device exit, mode={mode}");
@@ -1031,6 +1108,102 @@ fn descendants_started_before_hello_leave_with_the_device() {
         assert!(matches!(response(&seen, scene).body, ResponseBody::Scene(_)));
     }
     peer.adapter.shutdown();
+}
+
+#[cfg(any(windows, unix))]
+#[test]
+fn shutdown_timeout_kills_the_device_group_and_its_helpers() {
+    use std::fs;
+    // A device that ignores the goodbye stays alive with its pipes and its
+    // helper. Only shutdown_timeout ends it, and that must take the helper
+    // with it.
+    let marker = std::env::temp_dir().join(format!(
+        "hr-echo-stall-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let options = StdioOptions {
+        shutdown_timeout: Duration::from_millis(300),
+        ..StdioOptions::default()
+    };
+    let args = vec![
+        fixture(),
+        "--linger-file".into(),
+        marker.to_string_lossy().into_owned(),
+        "--ignore-bye".into(),
+    ];
+    let adapter =
+        StdioAdapter::spawn_with(node(), &args, options, 0).expect("the fake adapter starts");
+    assert!(
+        marker.is_file() && !helper_released(&marker),
+        "helper did not retain the marker"
+    );
+    let started = Instant::now();
+    adapter.shutdown();
+    let waited = started.elapsed();
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while !helper_released(&marker) && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let released = helper_released(&marker);
+    let contents = fs::read_to_string(&marker).unwrap();
+    let _ = fs::remove_file(&marker);
+    assert!(
+        waited >= Duration::from_millis(250),
+        "shutdown did not wait for the device: {waited:?}"
+    );
+    assert!(released, "helper survived the shutdown timeout");
+    assert_eq!(contents, "ready", "helper survived until its own timer");
+    assert!(adapter.is_closed());
+}
+
+#[cfg(any(windows, unix))]
+#[test]
+fn a_hello_timeout_takes_the_device_group_and_its_helpers_with_it() {
+    use std::fs;
+    // The device starts a helper and then never answers hello. The failed
+    // start must not leave the helper, which holds the pipes, behind.
+    let marker = std::env::temp_dir().join(format!(
+        "hr-echo-hello-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let options = StdioOptions {
+        hello_timeout: Duration::from_millis(400),
+        ..StdioOptions::default()
+    };
+    let args = vec![
+        fixture(),
+        "--linger-file".into(),
+        marker.to_string_lossy().into_owned(),
+        "--ignore-hello".into(),
+    ];
+    let started = Instant::now();
+    let result = StdioAdapter::spawn_with(node(), &args, options, 0);
+    assert!(
+        matches!(result, Err(SpawnError::HelloTimeout(_))),
+        "{result:?}"
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(10),
+        "spawn waited {:?}",
+        started.elapsed()
+    );
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while !helper_released(&marker) && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let released = helper_released(&marker);
+    let contents = fs::read_to_string(&marker).unwrap();
+    let _ = fs::remove_file(&marker);
+    assert!(released, "helper survived the hello timeout");
+    assert_eq!(contents, "ready", "helper survived until its own timer");
 }
 
 #[test]

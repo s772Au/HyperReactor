@@ -14,6 +14,7 @@
 //   --exit-after-ms N   with --stall-after: exit with code 7 after N ms
 //   --ignore-hello      read hello and never answer it
 //   --refuse-hello      exit with code 3 when hello arrives
+//   --ignore-bye        read bye and stay alive (the transport must time out)
 //   --heartbeat <path>  rewrite this file every 20 ms while the process lives
 //   --fail-start        report an estop, write one stderr line, exit with 1
 //   --linger-file PATH  start a helper holding PATH and both output pipes before hello
@@ -31,6 +32,7 @@ const { values } = parseArgs({
     "exit-after-ms": { type: "string" },
     "ignore-hello": { type: "boolean" },
     "refuse-hello": { type: "boolean" },
+    "ignore-bye": { type: "boolean" },
     heartbeat: { type: "string" },
     "fail-start": { type: "boolean" },
     "linger-file": { type: "string" },
@@ -52,8 +54,11 @@ if (values["linger-file"]) {
   const helper = fork(new URL(import.meta.url), ["--hold-file", values["linger-file"]], {
     stdio: ["ignore", "inherit", "inherit", "ipc"],
     // Model a helper with its own lifetime. The adapter itself must not
-    // clean it up for us when it exits.
-    detached: true,
+    // clean it up for us when it exits. On Unix it has to stay in the
+    // adapter's process group, which is what the transport kills as a
+    // whole; on Windows the Job Object owns it regardless of the flag, so
+    // keep the detached flag there only.
+    detached: process.platform === "win32",
     windowsHide: true,
   });
   await once(helper, "message");
@@ -338,6 +343,12 @@ async function handle(line) {
       return cancel(id, msg);
     case "bye":
       log("info", "bye");
+      if (values["ignore-bye"]) {
+        // A device that does not honour the goodbye. Only the transport's
+        // shutdown timeout ends it, and it must take the helper with it.
+        setTimeout(() => process.exit(9), 60_000);
+        return;
+      }
       return process.stdout.write(JSON.stringify({ id, type: "bye" }) + "\n", () => process.exit(0));
     default:
       return write({
