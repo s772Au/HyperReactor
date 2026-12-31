@@ -4,12 +4,13 @@ use crate::{
     harness::Harness,
     prompt::CachePoint,
     timing::Window,
+    transport::{SseLimits, SseParser},
     triggers::{Event, Target},
 };
 use serde_json::{Value, json};
 use std::{
     collections::HashMap,
-    io::{BufRead, BufReader, Read},
+    io::Read,
     sync::{
         Arc, Mutex,
         mpsc::{self, RecvTimeoutError, SyncSender},
@@ -41,56 +42,59 @@ impl Control {
 type Tx = SyncSender<Message>;
 /// Bounded reads, one JSON payload per Responses SSE event.
 fn stream(reader: impl Read, n: u64, tx: &Tx) -> Result<Vec<Value>, String> {
+    const MAX_RESPONSE_BYTES: usize = 4_194_304;
     let mut first = false;
     let mut output = None;
-    let mut input = BufReader::new(reader.take(4_194_305));
-    let mut line = String::new();
-    let mut bytes = 0;
-    loop {
-        line.clear();
-        let size = input.read_line(&mut line).map_err(|_| "read failed")?;
-        bytes += size;
-        if bytes > 4_194_304 {
-            return Err("response too large".into());
-        }
+    let mut input = reader.take((MAX_RESPONSE_BYTES + 1) as u64);
+    let mut parser = SseParser::with_limits(SseLimits {
+        max_line_bytes: 1 << 20,
+        max_data_bytes: MAX_RESPONSE_BYTES,
+    });
+    let mut buf = [0u8; 8192];
+    let mut bytes = 0usize;
+    'read: loop {
+        let size = input.read(&mut buf).map_err(|_| "read failed")?;
         if size == 0 {
             break;
         }
-        let Some(data) = line.strip_prefix("data:") else {
-            continue;
-        };
-        let data = data.trim();
-        if data == "[DONE]" {
-            break;
+        bytes += size;
+        if bytes > MAX_RESPONSE_BYTES {
+            return Err("response too large".into());
         }
-        let mut ev: Value = serde_json::from_str(data).map_err(|_| "invalid event")?;
-        let tag = ev["type"].as_str().ok_or("missing event type")?;
-        if !first
-            && (tag.ends_with(".delta")
-                || tag == "response.output_item.added" && ev["item"]["name"].is_string()
-                || tag == "response.output_item.done")
-        {
-            first = true;
-            tx.send(Message::First(n)).map_err(|_| "shutdown")?;
-        }
-        match tag {
-            "response.output_item.done" if ev["item"]["type"] == "function_call" => {
-                tx.send(Message::Call(n, ev["item"].take()))
-                    .map_err(|_| "shutdown")?;
+        parser.feed(&buf[..size]).map_err(|_| "invalid event")?;
+        while let Some(frame) = parser.next_frame() {
+            if frame.data == "[DONE]" {
+                break 'read;
             }
-            "response.completed" => {
-                if output.is_some() {
-                    return Err("duplicate completion".into());
+            let mut ev: Value = serde_json::from_str(&frame.data).map_err(|_| "invalid event")?;
+            let tag = ev["type"].as_str().ok_or("missing event type")?;
+            if !first
+                && (tag.ends_with(".delta")
+                    || tag == "response.output_item.added" && ev["item"]["name"].is_string()
+                    || tag == "response.output_item.done")
+            {
+                first = true;
+                tx.send(Message::First(n)).map_err(|_| "shutdown")?;
+            }
+            match tag {
+                "response.output_item.done" if ev["item"]["type"] == "function_call" => {
+                    tx.send(Message::Call(n, ev["item"].take()))
+                        .map_err(|_| "shutdown")?;
                 }
-                let Value::Array(items) = ev["response"]["output"].take() else {
-                    return Err("missing output".into());
-                };
-                output = Some(items);
+                "response.completed" => {
+                    if output.is_some() {
+                        return Err("duplicate completion".into());
+                    }
+                    let Value::Array(items) = ev["response"]["output"].take() else {
+                        return Err("missing output".into());
+                    };
+                    output = Some(items);
+                }
+                "response.incomplete" | "response.failed" | "error" => {
+                    return Err("provider failure".into());
+                }
+                _ => {}
             }
-            "response.incomplete" | "response.failed" | "error" => {
-                return Err("provider failure".into());
-            }
-            _ => {}
         }
     }
     output.ok_or_else(|| "incomplete stream".into())
@@ -559,6 +563,21 @@ mod tests {
     }
     fn event(cmd: &str) -> Value {
         json!({"type":"function_call","call_id":"one","name":"tg","arguments":json!({"cmd":cmd}).to_string()})
+    }
+    #[test]
+    fn stream_uses_sse_framing_for_bom_crlf_and_multiline_data() {
+        let wire = concat!(
+            "\u{feff}data: {\"type\":\"response.completed\",\r\n",
+            "data: \"response\":{\r\n",
+            "data: \"output\":[\r\n",
+            "data: ]}}\r\n",
+            "\r\n",
+            "data: [DONE]\r\n",
+            "\r\n",
+        );
+        let (tx, _rx) = mpsc::sync_channel(2);
+        let output = stream(wire.as_bytes(), 1, &tx).expect("valid SSE response");
+        assert!(output.is_empty());
     }
     #[cfg(feature = "sqlite")]
     #[test]
