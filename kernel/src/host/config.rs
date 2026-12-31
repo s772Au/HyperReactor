@@ -280,7 +280,8 @@ pub struct DeviceConfig {
     /// Trusted executable path followed by individual arguments. No shell.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub command: Vec<String>,
-    /// Node.js executable that runs the adapter script.
+    /// Node.js executable that runs the adapter script. A bare name uses PATH,
+    /// while an explicit relative path is resolved by the host against config.
     pub node: String,
     /// Adapter script. A relative path resolves against the config file.
     pub adapter: String,

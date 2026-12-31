@@ -13,7 +13,7 @@
 - **宿主配置文件使用 UTF-8。** 文件开头可以有一个字节顺序标记（BOM），字符串中的同一字符会原样保留。
 - **每一节都可省略。** 省略即取默认值，不是“关闭”。唯一的“关闭”写法是显式的：`"model": null`、`"panel": {"port": 0}`。
 - **未知字段一律拒绝。** 配置文件里没有的字段名不会被悄悄忽略。
-- **相对路径以配置文件所在目录为基准**，不是以当前工作目录为基准。适用于 `device.adapter`、`device.url`（不带协议时）、`device.user_data_dir`、`device.allow_roots`、`model.path`、`model.key_file`、`obs.dir`、`obs.jsonl`、`programs.managed.root` 与托管源码。
+- **相对路径以配置文件所在目录为基准**，不是以当前工作目录为基准。适用于 `device.adapter`、`device.url`（不带协议时）、显式带路径的 `device.node`、`device.user_data_dir`、`device.allow_roots`、`model.path`、`model.key_file`、`obs.dir`、`obs.jsonl`、`programs.managed.root` 与托管源码。`device.node` 使用裸名称（例如 `node`）时保留操作系统的 PATH 查找。
 - **Trigger 的宿主字段由宿主给出。** Ring、权限位、owner、锚点写在 Trigger 条目上；契约树里的 `identity.ring`、`identity.owner`、`context.anchor` 也可以给出，两处同时给出且不一致时报错。
 - **校验不只报第一条。** 未知字段、类型错误、契约违规、引用不存在的程序或锚点、缺少密钥来源会一起列出，每条一行：`hr-host: config error: <路径>: <说明>`，按路径排序。
 - **`kernel` 与 `obs` 是段名。** T04 阶段的旧名 `concurrency`、`observability` 仍然接受；两个名字同时出现时报错。
@@ -58,6 +58,8 @@ hr-host voice-query --config <host.json> (--transcript <text> | --transcript-fil
 
 ### 选择设备启动方式
 
+浏览器、合成桌面、原生 Windows 桌面与自定义 stdio 设备的能力边界见[浏览器与桌面能力矩阵](BROWSER-DESKTOP-CAPABILITY-MATRIX.md)。该矩阵是适配器入口、支持能力和明确拒绝路径的索引。
+
 省略 `device.kind` 时沿用 `browser`。例如，将 `device.channel` 设为 `msedge` 可让随附的 Chromium 浏览器适配器请求该通道。要使用受控 Firefox 适配器，请同时把 `device.adapter` 指向 `browser/firefox-adapter.mjs`，把 `device.channel` 设为 `firefox`，并按 [Firefox 适配器说明](FIREFOX-ADAPTER.md) 设置 `device.allow_roots` 或 `device.allow_origins` 的来源边界。宿主会把这些字段逐项传为 `--allow-root`、`--allow-origin`，适配器必须明确支持这些参数。其他浏览器引擎也需要相应的适配器。
 
 随附适配器在 `device.viewport` 为 `native` 时使用浏览器实际的视口和缩放比例。请省略 `device.device_scale_factor` 或设为 `null`。若要指定倍率，请使用固定视口（例如 `1024x768`）或默认视口。自定义适配器仍会收到显式配置的两个参数。
@@ -87,7 +89,7 @@ hr-host voice-query --config <host.json> (--transcript <text> | --transcript-fil
 | `kernel.admission.voice_slots` | uint | `0` | 语音预留并发槽 |
 | `device.kind` | string | `"browser"` | 设备启动方式，`browser` 或 `stdio` |
 | `device.command` | string[] | `[]` | `stdio` 必填，首项为受信设备可执行文件路径，其余各项为独立参数 |
-| `device.node` | string | `"node"` | 运行适配器脚本的 Node.js 可执行文件 |
+| `device.node` | string | `"node"` | 运行适配器脚本的 Node.js 可执行文件；裸名称按 PATH 查找，显式相对/绝对路径按配置文件目录解析 |
 | `device.adapter` | string | `"browser/adapter.mjs"` | 适配器脚本路径；相对路径以配置文件所在目录为基准 |
 | `device.url` | string | `""` | 适配器打开的页面；不带协议时视为本地文件（以配置文件所在目录为基准） |
 | `device.headless` | bool | `true` | 无窗口运行浏览器 |

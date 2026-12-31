@@ -605,6 +605,23 @@ fn resolve(base: &Path, path: &str) -> PathBuf {
     if path.is_absolute() { path.to_path_buf() } else { base.join(path) }
 }
 
+/// Resolve a browser runtime path without turning the ordinary `node` command
+/// into a config-directory lookup. A bare executable name deliberately keeps
+/// normal PATH resolution, while an explicit relative or absolute path is
+/// anchored just like the adapter and page paths.
+fn resolve_browser_node(base: &Path, node: &str) -> PathBuf {
+    let path = Path::new(node);
+    if path.is_absolute()
+        || path
+            .parent()
+            .is_some_and(|parent| !parent.as_os_str().is_empty())
+    {
+        resolve(base, node)
+    } else {
+        path.to_path_buf()
+    }
+}
+
 /// A path without the `\\?\` prefix `canonicalize` adds on Windows. Child
 /// programs such as Node.js do not accept that prefix on their command line.
 fn plain_path(path: &Path) -> PathBuf {
@@ -829,7 +846,8 @@ fn browser_command(config: &HostConfig, base: &Path, errors: &mut Vec<ConfigErro
         adapter_args.push(scale.to_string());
     }
 
-    let mut command = Command::new(&config.device.node);
+    let node = resolve_browser_node(base, &config.device.node);
+    let mut command = Command::new(node);
     command.args(adapter_args);
     command
 }
@@ -2047,6 +2065,44 @@ mod managed_host {
                 args.windows(2).any(|pair| pair[0] == "--device-scale-factor" && pair[1] == "2"),
                 "{args:?}"
             );
+        }
+
+        #[test]
+        fn prepare_resolves_explicit_browser_node_paths_but_preserves_path_lookup() {
+            use crate::prepare;
+            use hyperreactor_kernel::host::config::HostConfig;
+            use serde_json::json;
+            use std::path::Path;
+
+            let adapter = concat!(env!("CARGO_MANIFEST_DIR"), "/../browser/adapter.mjs");
+            let config = HostConfig::from_json_str(
+                &json!({
+                    "device": {
+                        "node": "runtime/node.exe",
+                        "adapter": adapter,
+                        "url": adapter
+                    }
+                })
+                .to_string(),
+            )
+            .expect("browser config parses");
+            let resolved = config.resolve(0).expect("browser config resolves");
+            let prepared = prepare(&config, &resolved, Path::new("config-root"))
+                .expect("browser command prepares");
+            assert_eq!(
+                prepared.device.get_program(),
+                Path::new("config-root/runtime/node.exe")
+            );
+
+            let config = HostConfig::from_json_str(
+                &json!({"device": {"adapter": adapter, "url": adapter, "node": "node"}})
+                    .to_string(),
+            )
+            .expect("bare node config parses");
+            let resolved = config.resolve(0).expect("bare node config resolves");
+            let prepared = prepare(&config, &resolved, Path::new("config-root"))
+                .expect("bare node command prepares");
+            assert_eq!(prepared.device.get_program(), Path::new("node"));
         }
     }
 }
