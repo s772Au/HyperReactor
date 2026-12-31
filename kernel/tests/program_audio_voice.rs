@@ -467,6 +467,95 @@ fn program_voice_indication_drives_voice_rounds_and_requires_signal() {
     assert!(!host2.is_estopped());
 }
 
+#[test]
+fn program_audio_and_final_voice_share_one_formal_model_request() {
+    let result = Arc::new(Mutex::new(None));
+    let log = result.clone();
+    let mut registry = ProgramRegistry::new();
+    registry.install(
+        ProgramSpec::new(
+            40,
+            Limits {
+                concurrency: 1.try_into().unwrap(),
+                pending_per_trigger: 2.try_into().unwrap(),
+                default: Policy::Ordered,
+                rights: Rights::ALL,
+            },
+        )
+        .entry(EntrySpec {
+            name: "filter".to_owned(),
+            access: Access::Concurrent(1.try_into().unwrap()),
+            default: Policy::Ordered,
+            rights: Rights::ALL,
+            body: Body::Thread(Arc::new(move |ctx: &mut ProgramCtx| {
+                let staged = ctx.stage_audio(sample_audio(), 1, NOW + 500);
+                let gate = VoiceGate::local();
+                let voice = gate
+                    .query_final(1, 400, "打开设置", Some(0.95), NOW + 600)
+                    .unwrap();
+                let ack = ctx.voice_indication(voice);
+                *log.lock().unwrap() = Some((staged, ack));
+                Ok(())
+            })),
+        }),
+    );
+
+    let (mut host, clock, transport) = make_host(true, registry);
+    host.step(clock.advance(1_000));
+
+    let mut voice_cfg = audio_llm_config("voice-in", "program:40.filter");
+    voice_cfg.limits.budget.rpm_class =
+        hyperreactor_kernel::contract::config::RpmClass::Voice;
+    let voice = host
+        .register(0, Ring::Reactor, Rights::ALL, Arc::new(voice_cfg), NOW)
+        .expect("voice/audio trigger registers");
+    let producer = register_program_trigger(&mut host, 1, 40, "filter", "audio-prod", Rights::ALL);
+    host.allow_root(voice, producer, "read")
+        .expect("voice trigger can read the program audio feed");
+    host.deliver(
+        Event::ExternalChannel {
+            channel: "audio-prod".to_owned(),
+        },
+        clock.advance(1_000),
+    );
+
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while result.lock().unwrap().is_none() || host.rounds().len() != 0 {
+        host.step(clock.advance(1_000));
+        assert!(std::time::Instant::now() < until, "cross-modal program did not settle");
+        std::thread::yield_now();
+    }
+    let (staged, ack) = result.lock().unwrap().take().expect("program completed");
+    assert_eq!(staged, Ok(1), "audio must reach the voice trigger before Query");
+    let ack = ack.expect("voice indication must return an authoritative ack");
+    assert_eq!(ack.kind, VoiceAckKind::Accepted);
+    assert!(!host.is_estopped());
+
+    let requests = transport.requests.lock().unwrap();
+    assert_eq!(requests.len(), 1, "one voice Query produces one model request");
+    let content: Vec<_> = requests[0]
+        .input
+        .iter()
+        .flat_map(|item| item["content"].as_array().into_iter().flatten())
+        .collect();
+    let audio_urls: Vec<_> = content
+        .iter()
+        .filter(|part| part["type"] == "input_audio")
+        .filter_map(|part| part["audio_url"].as_str())
+        .collect();
+    let expected_url = sample_audio().data_url();
+    assert_eq!(audio_urls, [expected_url.as_str()], "request retained staged audio");
+    let voice_payload = content
+        .iter()
+        .filter(|part| part["type"] == "input_text")
+        .filter_map(|part| part["text"].as_str())
+        .find_map(|text| serde_json::from_str::<serde_json::Value>(text).ok())
+        .expect("voice query data item is present");
+    assert_eq!(voice_payload["voice_query"]["text"], "打开设置");
+    assert_eq!(voice_payload["voice_query"]["utterance_id"], 400);
+    host.shutdown();
+}
+
 fn fresh_frame(captured_us: u64, scene_epoch: u64) -> hyperreactor_kernel::media::frame::StoredFrame {
     let (width, height) = (32u32, 32u32);
     hyperreactor_kernel::media::frame::StoredFrame {
