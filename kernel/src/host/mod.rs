@@ -4316,7 +4316,7 @@ impl Host {
         let events = self
             .bridge
             .poll_messages(self.harness.kernel_mut(), now, &mut ctx, messages);
-        let mut follow_up = Vec::new();
+        let mut follow_up = Vec::with_capacity(events.len());
         for event in &events {
             match event {
                 BridgeEvent::Scene(info) => {
@@ -5138,8 +5138,8 @@ impl Host {
         if supersedes.is_empty() {
             return self.voice_reject_ack(ind, now, "empty_supersedes");
         }
-        let mut unique = Vec::new();
-        let mut seen = HashSet::new();
+        let mut unique = Vec::with_capacity(supersedes.len());
+        let mut seen = HashSet::with_capacity(supersedes.len());
         for id in supersedes {
             if seen.insert(*id) { unique.push(*id); }
         }
@@ -5150,8 +5150,8 @@ impl Host {
         // voice round, replayed redirect) is ignored without side effects.
         self.voice_prune_rounds();
         let mut superseded = removed.clone();
-        let mut ignored = Vec::new();
-        let mut cancelled_rounds = Vec::new();
+        let mut ignored = Vec::with_capacity(unique.len());
+        let mut cancelled_rounds = Vec::with_capacity(unique.len());
         for id in &unique {
             if removed.contains(id) { continue; }
             let Some(active) = self.voice_rounds.get_mut(id).filter(|v| !v.redirected) else {
@@ -5620,8 +5620,8 @@ impl Host {
             // instant at which it may be tried: the scheduler would only
             // refuse it once more, and a due instant it keeps offering is a
             // due instant it keeps refusing.
-            let mut sources = Vec::new();
             let deferred = &self.deferred;
+            let mut sources = Vec::new();
             if let Ok(turns) = self.harness.ready_skipping(
                 now,
                 |handle| {
@@ -5634,6 +5634,7 @@ impl Host {
             ) {
                 self.drain_tick_events();
                 self.drain_event_notices();
+                sources.reserve(turns.len());
                 pass = self.dispatch_batch(turns, now, |host, turn| {
                     sources.push(turn.source());
                     let deadline = host.due.get(&turn.source()).copied();
