@@ -1,34 +1,36 @@
 # 当前主线
 
-更新时间：2026-12-31 19:42 UTC
-核验基线：`origin/main` `19690fe1e5862337fbbb63fde194850d83573c3c`
+更新时间：2026-12-31 20:40 UTC
+核验基线：`origin/main` `b7d1ef951d84a33428b8c69142c4bf58f7a8c790`
 
 ## 已核验完成
 
-- 语音桥接 S1/S2 已由 PR #712 合入。`program_voice_indication` 和 `stage_program_audio` 都有帧证据、停止锁存、停止订阅者和 `intent.refused` 门禁。
-- Win32 Token 布局 S3 已由 `dd206f2e` 覆盖未对齐读取、x86/x64 布局、截断和溢出。
-- JPEG 尺寸和 RGBA 输出上限 S7 已由 `a0d21105` 覆盖，边长上限为 8192，输出上限为 64 MiB。
-- 审批撤销 S5 已取消已准入的高风险宏 token，并有持久化和工作流回归。
-- SSE 的 pending、BOM、多行 data 和数据上限边界，以及 Win32 `STILL_ACTIVE` 判定，当前主线已有对应实现和测试。
-- #470、#712 和 Unix adapter lifecycle #779 已合入。它们不能再次作为开放缺口处理。
+- Token 解析、审批撤销、JPEG 上限、SSE 边界、Win32 `STILL_ACTIVE` 和语音桥接证据门禁已有实现与回归。
+- Unix adapter lifecycle #779、Linux adapter CI #785、AssemblyCache 上限 #786、kernel/contract/host/trigger 性能增量 #780–#782、#784、#787 已合入当前 main。
+- 治理入口 #790、operator 重复鉴权头回放测试 #792、provenance 回放测试 #793 和 URL 边界改动 #789 已在其他协作线合入。当前主线经过本地合并后回归：adapter 21、obs 48、obs_report 22、request_cache 27、transport 85 全部通过，`cargo check --all-features --all-targets` 通过。
+- AssemblyCache 当前有条目数、驻留字节数和 LRU 限制。默认值及显式 `CacheLimits` 均由 `request_cache` 测试覆盖。
 
 ## 当前未闭合
 
 | 项目 | 状态 | 证据或下一步 |
 |---|---|---|
-| 请求缓存长跑内存上限 | PR #786 待 CI/复核 | `AssemblyCache` 已有条目数、字节数、LRU 和回归，合入后刷新此行 |
-| Firefox Host → Windows Job | typed refusal 已交付，E2E 仍阻断 | PR #759 在 Host spawn 前返回 `capability_unavailable: firefox_host_job`，保留 Job teardown。正式 Host→Firefox 全链路仍待真实验收 |
-| AppContainer ACL 生命周期 | 需要设计后处理 | Issue #738。必须先确定只允许宿主拥有的临时目录，或按唯一 SID 记录并撤销，不能盲目恢复整个 DACL |
-| 审计归因和恢复组合 | 未闭合 | Issue #10。需要 effects、round、receipt 的可追溯关联及 pending/uncertain 进程退出回归 |
-| Debian x86-64 基线 | 未提供 | Issue #481。只做公开环境和构建测试记录，不调用付费供应商 |
-| Phase 2 决策 | 等产品或安全取舍 | Issue #493 的 D-01 到 D-05 未自动替用户决定 |
-| GPUHub 文字/音频 fast path | 规则基线与失败模型 A/B 已记录 | Issue #727 的公开评论和 PR #748/#755 记录双槽位、固定种子、夹具、延迟、回执/打断/改口和停止条件。小模型未改善，未晋级，不宣称真实 ASR |
-| 性能 PR #780–#782、#784、#787 | CI/独立复核进行中 | #780 已重放到 `19690fe1`，其余旧 base 需重放后才能合入 |
-| 真实麦克风、实时 ASR、真人重叠、跨进程 sidecar | 未验证 | 不把离线 RIFF/WAVE 和合成回放写成真实验收 |
-| 真实供应商、真实 AppContainer 正向验收、x64 部署 | 未验证或受资源阻断 | 没有授权和可复现环境时保持 `NOT TESTED` 或 `BLOCKED` |
+| Firefox Host → Windows Job | blocked | typed refusal 已交付，真实 Host→Firefox hello 到 bye、进程清理仍需可复现 Windows 环境 |
+| AppContainer ACL 生命周期 | blocked | Issue #738 仍需先确定临时目录所有权与撤销契约，不能用猜测恢复整个 DACL |
+| 审计归因和组合恢复 | available | Issue #10，需要 effects、round、receipt 关联及 pending/uncertain 进程退出回归 |
+| Debian x86-64 基线 | blocked | Issue #481，等待公开可复现环境和构建记录 |
+| Phase 2 决策 | blocked | Issue #493 的产品取舍不由协作者代替决定 |
+| GPUHub 文字/音频 fast path | done（规则基线） | Issue #727 的规则与失败模型记录可复现；未把结果宣称为真实 ASR 或已晋级模型 |
+| 真实麦克风、实时 ASR、真人重叠、跨进程 sidecar | not tested | 只接受真实设备和可复现授权环境的证据 |
+| 真实供应商、AppContainer 正向路径、x64 部署 | not tested/blocked | 没有可复现环境时保持该状态 |
+
+## 开放 PR 处理原则
+
+- #788 仍是凭据脱敏安全 PR，本工程线按用户当前范围暂不触碰。#789 已由其他协作线合入，本工程线未参与实现或安全评估。
+- 其余历史 `dsh/`、`feat/` 和旧 `codex-infra/` PR 先按 `MERGE_QUEUE.md` 重查 owner、调用方、当前 main 基线和独立测试，再决定重放、替代或关闭。开放状态不代表可合入。
 
 ## 下一次复核点
 
-1. 用 `git fetch origin --prune` 更新基线并检查 #717、#738、#10、#481、#493、#727。
-2. 对本协作区的每个代码任务执行 `git diff --check`、定向测试和独立复核。
-3. 只有在 PR 基线为当前 `main`、CI 通过、共享文件边界清楚时才进入 `MERGE_QUEUE.md` 的候选区。
+1. `git fetch origin --prune` 后核对当前 main、开放 PR、工作树和真实调用方。
+2. 新代码任务先认领文件边界，再跑定向测试、`git diff --check`、敏感信息扫描和独立复核。
+3. 合并后在同一变更中刷新本目录和本地断点，避免历史 SHA 继续作为当前事实。
+
