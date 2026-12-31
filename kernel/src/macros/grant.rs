@@ -304,14 +304,23 @@ impl GrantStore {
         if doomed.is_empty() {
             return doomed;
         }
-        for grant in &self.grants {
-            if grant.is_live()
-                && grant.upstream.is_some_and(|parent| doomed.contains(&parent))
-                && !doomed.contains(&grant.id)
-            {
-                grant.token.cancel();
-                doomed.push(grant.id);
+        // Checkpoint restore validates that every upstream exists, but it
+        // intentionally does not require records to be in issue order. Walk
+        // the discovered closure until it stops growing so a descendant that
+        // appears before its parent is still revoked. The normal issue-order
+        // path completes in one pass, while restored or legacy orderings get
+        // the same closure semantics as `revoke`.
+        let mut cursor = 0;
+        while cursor < doomed.len() {
+            let parent = doomed[cursor];
+            for grant in &self.grants {
+                if grant.is_live() && grant.upstream == Some(parent) && !doomed.contains(&grant.id)
+                {
+                    grant.token.cancel();
+                    doomed.push(grant.id);
+                }
             }
+            cursor += 1;
         }
         doomed
     }
@@ -519,5 +528,99 @@ mod tests {
         assert!(revoked.contains(&root_use) && revoked.contains(&child));
         assert_eq!(store.live_of(Principal::Trigger(h1)).count(), 0);
         assert_eq!(store.live_of(Principal::Trigger(h2)).count(), 0);
+    }
+
+    #[test]
+    fn revoke_holder_walks_descendants_when_checkpoint_grants_are_out_of_order() {
+        let mut registry = Registry::new();
+        let def = MacroDef {
+            id: "m".to_owned(),
+            version: 1,
+            name: "m".to_owned(),
+            description: String::new(),
+            owner: "host".to_owned(),
+            ring: Ring::Supervisor,
+            params: Vec::new(),
+            returns: ValueType::Text,
+            required_rights: RightsSpec::default(),
+            steps: vec![Step {
+                id: "s".to_owned(),
+                after: Vec::new(),
+                output: None,
+                rights: RightsSpec::default(),
+                body: StepBody::Return(ReturnStep {
+                    value: ValueTemplate::new(serde_json::json!("ok")),
+                }),
+            }],
+            effects: EffectScope::default(),
+            data_scope: DataScope::default(),
+            lifetime: MacroLifetime::default(),
+            budget: MacroBudget {
+                max_steps: 4,
+                ..MacroBudget::default()
+            },
+        };
+        registry.publish(None, def, 1).unwrap();
+
+        let h1 = Handle {
+            kernel: 1,
+            slot: 0,
+            generation: 1,
+        };
+        let h2 = Handle {
+            kernel: 1,
+            slot: 1,
+            generation: 1,
+        };
+        let h3 = Handle {
+            kernel: 1,
+            slot: 2,
+            generation: 1,
+        };
+        let mut store = GrantStore::new();
+        let root = store
+            .grant(
+                Grantor::host(),
+                Principal::Trigger(h1),
+                "m",
+                1,
+                Level::ManageManage,
+                &registry,
+                2,
+            )
+            .unwrap();
+        let child = store
+            .grant(
+                Grantor::trigger(h1, Ring::Supervisor),
+                Principal::Trigger(h2),
+                "m",
+                1,
+                Level::Manage,
+                &registry,
+                3,
+            )
+            .unwrap();
+        let grandchild = store
+            .grant(
+                Grantor::trigger(h2, Ring::Supervisor),
+                Principal::Trigger(h3),
+                "m",
+                1,
+                Level::Use,
+                &registry,
+                4,
+            )
+            .unwrap();
+
+        let mut checkpoint = store.checkpoint_export();
+        checkpoint.grants.reverse();
+        let mut restored = GrantStore::new();
+        restored.restore_checkpoint(&checkpoint).unwrap();
+
+        let revoked = restored.revoke_holder(Principal::Trigger(h1));
+        assert!(revoked.contains(&root));
+        assert!(revoked.contains(&child));
+        assert!(revoked.contains(&grandchild));
+        assert!(!restored.get(grandchild).unwrap().is_live());
     }
 }
