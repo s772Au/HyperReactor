@@ -9492,3 +9492,83 @@ fn inherited_generation_llm_raw_click_after_scene_move_is_refused_before_queue()
     fixture.now = clock;
     cancel_all_manual_rounds(&mut fixture);
 }
+
+#[cfg(feature = "sqlite")]
+#[test]
+fn a_whole_item_string_content_history_edit_is_over_budget_at_the_real_host_assembly() {
+    use hyperreactor_kernel::{
+        budget::ModelLimits,
+        history::{
+            Archive,
+            Op::{Edit, Keep},
+            Principal,
+        },
+        inference::Protocol as WireProtocol,
+        prompt::CachePoint as ArchivePoint,
+    };
+    let mut archive = Archive::open(":memory:").expect("in-memory archive");
+    let original = ArchivePoint::committed(
+        vec![
+            json!({"role": "system", "content": "stable policy"}),
+            json!({"role": "user", "content": [{"type": "input_text", "text": "original body"}]}),
+        ],
+        Vec::new(),
+        WireProtocol::Functions,
+    )
+    .expect("the original point commits");
+    let id = archive
+        .save(&original)
+        .expect("the original point is saved");
+    let big = "x".repeat(4000);
+    let edited = archive
+        .edit_as(
+            &Principal::host(),
+            id,
+            None,
+            &[Keep(1), Edit(1, big.clone())],
+        )
+        .expect("the whole-item edit publishes");
+    let point = archive.load(edited).expect("the edited point loads");
+    assert_eq!(
+        point.items().nth(1).expect("the edited item")["content"],
+        json!(big),
+        "history::edit_as produces the string-content item"
+    );
+
+    let mut host_config = HostConfig::default();
+    host_config.budget.model = Some(ModelLimits {
+        name: "string-content-over-budget".to_owned(),
+        context: 500,
+        max_output: 24,
+        default_output: 24,
+        ..Default::default()
+    });
+    let mut fixture = Fixture::repeating_with_config(vec![completed()], host_config);
+    let mut config = model(Protocol::Functions);
+    config.input.blocks = vec![BlockSpec {
+        kind: BlockKind::Text,
+        text: "go".to_owned(),
+        ..Default::default()
+    }];
+    config.input.tools.core = false;
+    config.input.tools.tail.clear();
+    let handle = fixture.register(0, Ring::Reactor, config);
+    assert!(fixture.host.kernel_mut().retarget_prompt(handle, point));
+    assert_eq!(fire(&mut fixture.host, fixture.now), 1);
+    fixture.settle();
+    assert!(
+        fixture.transport.requests().is_empty(),
+        "the over-budget string-content history must not reach the provider"
+    );
+    let aborted = fixture.events(&EventKind::RoundAborted);
+    assert_eq!(
+        aborted.len(),
+        1,
+        "the round aborts before the request: {aborted:?}"
+    );
+    let reason = aborted[0].data["reason"].as_str().unwrap_or_default();
+    assert!(
+        reason.contains("OverBudget"),
+        "the real assemble must count the string content and report OverBudget: {reason}"
+    );
+}
