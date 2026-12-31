@@ -1,6 +1,6 @@
 # Roadmap
 
-[中文方向与验收](docs/checkpoints/2026-12-29-trigger-directions.md) · [Design principles](docs/PHILOSOPHY.md) · [Testing guide](docs/TESTING.md)
+[中文方向与验收](docs/checkpoints/2026-12-29-trigger-directions.md) · [协作接续与资源计划](docs/checkpoints/2026-12-31-collaboration-plan.md) · [Design principles](docs/PHILOSOPHY.md) · [Testing guide](docs/TESTING.md)
 
 **Give each Trigger the same lifecycle across sensors, models and devices.** A user should be able to choose a browser, replace a remote vision call with a local detector or install a long-running agent without giving up cancellation, permissions or receipts. This is an early alpha. The [public baseline](docs/BASELINE.md) describes the initial release. The checks below distinguish existing paths from proposed work.
 
