@@ -174,6 +174,138 @@ fn audio_request_routes_to_the_second_trigger_with_the_same_feed_number() {
     assert_eq!(records[0]["event"], "formal_request");
     assert_eq!(records[1]["event"], "formal_request");
     assert_eq!(records[2]["host_model_requests"], 2);
+    assert!(records.iter().all(|r| r.get("delivery").is_none()));
+}
+
+fn shared_requests(trigger: &str, channel: &str, fires: u32, flags: &[&str]) -> Output {
+    let file = riff(&[
+        chunk(b"fmt ", &pcm_fmt(1, 1, 16_000, 16)),
+        chunk(b"data", &pcm_bytes(&[7, -4, 2, -1])),
+    ]);
+    let wav = temp("shared.wav", &file);
+    let rights = ["fire", "renew", "commit", "inference", "hid", "view"];
+    // Same route, same feed number. Only the middle subscription has the
+    // requested allowance, so a misrouted second chunk cannot pass unnoticed.
+    let mut cfg: Value = serde_json::from_slice(&config_limits("speech", &rights, 1)).unwrap();
+    let target: Value = serde_json::from_slice(&config_limits("speech", &rights, fires)).unwrap();
+    let any: Value = serde_json::from_slice(&config_limits("*", &rights, 1)).unwrap();
+    let triggers = cfg["triggers"].as_array_mut().unwrap();
+    triggers.push(target["triggers"][0].clone());
+    triggers.push(any["triggers"][0].clone());
+    let cfg = temp("shared.json", &serde_json::to_vec(&cfg).unwrap());
+    let mut args = vec![
+        "audio-request",
+        "--config",
+        cfg.0.to_str().unwrap(),
+        "--wav",
+        wav.0.to_str().unwrap(),
+        "--trigger",
+        trigger,
+        "--channel",
+        channel,
+        "--max-chunk-bytes",
+        "4",
+    ];
+    args.extend_from_slice(flags);
+    run(&args)
+}
+
+#[test]
+fn direct_audio_request_only_delivers_to_the_selected_shared_subscription() {
+    let out = shared_requests("T2", "speech", 2, &["--direct"]);
+    assert!(out.status.success(), "{out:?}");
+    let records = rows(&out);
+    assert_eq!(records.len(), 3);
+    for r in &records {
+        assert_eq!(r["schema"], SCHEMA);
+        assert_eq!(r["target_trigger"], "T2");
+        assert_eq!(r["delivery"], "direct");
+        assert_eq!(r["channel"], "speech");
+    }
+    for (i, r) in records[..2].iter().enumerate() {
+        assert_eq!(r["event"], "formal_request");
+        assert_eq!(r["request_index"], i);
+        assert_eq!(r["audio_input_count"], 1);
+        assert!(r["round"].is_u64());
+    }
+    assert_ne!(records[0]["round"], records[1]["round"]);
+    assert_ne!(
+        records[0]["pcm_s16le_sha256"],
+        records[1]["pcm_s16le_sha256"]
+    );
+    assert_eq!(records[2]["event"], "summary");
+    assert_eq!(records[2]["requests"], 2);
+    assert_eq!(records[2]["host_model_requests"], 2);
+    assert_eq!(records[2]["host_model_rounds"], 2);
+}
+
+#[test]
+fn unrelated_startup_requests_are_never_counted_as_audio_chunks() {
+    let file = riff(&[
+        chunk(b"fmt ", &pcm_fmt(1, 1, 16_000, 16)),
+        chunk(b"data", &pcm_bytes(&[7, -4, 2, -1])),
+    ]);
+    let wav = temp("startup.wav", &file);
+    let rights = ["fire", "renew", "commit", "inference", "hid", "view"];
+    let mut cfg: Value = serde_json::from_slice(&config_limits("speech", &rights, 1)).unwrap();
+    let mut timer = cfg["triggers"][0].clone();
+    timer["source"] = json!({"kind": "once", "at_ms": 0});
+    timer["input"]["blocks"] = json!([{"kind": "text", "text": "startup"}]);
+    cfg["triggers"].as_array_mut().unwrap().push(timer);
+    let cfg = temp("startup.json", &serde_json::to_vec(&cfg).unwrap());
+    for direct in [false, true] {
+        let mut args = vec![
+            "audio-request",
+            "--config",
+            cfg.0.to_str().unwrap(),
+            "--wav",
+            wav.0.to_str().unwrap(),
+            "--trigger",
+            "T1",
+            "--channel",
+            "speech",
+        ];
+        if direct {
+            args.push("--direct");
+        }
+        let out = run(&args);
+        assert_eq!(out.status.code(), Some(4), "{out:?}");
+        let records = rows(&out);
+        assert_eq!(records.len(), 1, "{records:?}");
+        assert_eq!(records[0]["kind"], "unexpected_requests", "{records:?}");
+        assert!(records[0]["requests_emitted"].as_u64().unwrap() > 0);
+        assert_eq!(records[0]["chunks_emitted"], 0, "{records:?}");
+    }
+}
+
+#[test]
+fn direct_audio_request_does_not_retry_on_a_peer_after_retirement() {
+    let out = shared_requests("T2", "speech", 1, &["--direct"]);
+    assert_eq!(out.status.code(), Some(4), "{out:?}");
+    let records = rows(&out);
+    assert_eq!(records.len(), 2);
+    assert_eq!(records[0]["event"], "formal_request");
+    assert_eq!(records[1]["event"], "error");
+    assert_eq!(records[1]["kind"], "target_unavailable");
+    assert_eq!(records[1]["requests_emitted"], 1);
+    assert_eq!(records[1]["chunks_emitted"], 1);
+}
+
+#[test]
+fn direct_audio_request_still_requires_an_exact_named_channel() {
+    for (target, channel, flags, kind) in [
+        ("T2", "speech", &[][..], "channel_not_exclusive"),
+        ("T3", "*", &["--direct"], "channel_not_exclusive"),
+        ("T3", "speech", &["--direct"], "trigger_channel_mismatch"),
+        ("T2", "other", &["--direct"], "trigger_channel_mismatch"),
+    ] {
+        let out = shared_requests(target, channel, 2, flags);
+        assert_eq!(out.status.code(), Some(4), "{out:?}");
+        let records = rows(&out);
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0]["kind"], kind);
+        assert_eq!(records[0]["requests_emitted"], 0);
+    }
 }
 
 #[test]
@@ -580,7 +712,7 @@ fn actual_hr_host_audio_request_refuses_missing_fire_right_nonzero_without_reque
 
 #[test]
 fn audio_request_usage_errors_exit_two_without_host_or_json() {
-    let usage = "usage: hr-host audio-request --config <host.json> --wav <local.wav> --trigger <T#> --channel <channel> [--feed N] [--max-chunk-bytes N]";
+    let usage = "usage: hr-host audio-request --config <host.json> --wav <local.wav> --trigger <T#> --channel <channel> [--feed N] [--max-chunk-bytes N] [--direct]";
     let base = [
         "--config",
         "missing.json",
@@ -671,6 +803,14 @@ fn audio_request_usage_errors_exit_two_without_host_or_json() {
         "unknown audio-request argument `--bogus`",
     );
     check(&["audio-request", "--config"], "--config needs a value");
+    check(
+        &["audio-request", "--direct", "--direct"],
+        "--direct may be given once",
+    );
+    check(
+        &["audio-request", "--direct", "true"],
+        "unknown audio-request argument `true`",
+    );
     for (flag, value) in [
         ("--config", "x.json"),
         ("--wav", "x.wav"),
@@ -710,6 +850,11 @@ fn audio_request_usage_errors_exit_two_without_host_or_json() {
 
 #[test]
 fn audio_request_refuses_documented_offline_config_and_target_edges_before_any_request() {
+    check_offline_edges(false);
+    check_offline_edges(true);
+}
+
+fn check_offline_edges(direct: bool) {
     let rights = ["fire", "renew", "commit", "inference", "hid", "view"];
     let base: Value = serde_json::from_slice(&config("wav-in", &rights)).unwrap();
     let wav = temp(
@@ -723,7 +868,7 @@ fn audio_request_refuses_documented_offline_config_and_target_edges_before_any_r
     let ok_cfg_text = ok_cfg.0.to_string_lossy().into_owned();
     let wav_text = wav.0.to_string_lossy().into_owned();
     let invoke = |cfg: &str, wav: &str, trigger: &str, channel: &str, feed: &str| {
-        run(&[
+        let mut args = vec![
             "audio-request",
             "--config",
             cfg,
@@ -735,7 +880,11 @@ fn audio_request_refuses_documented_offline_config_and_target_edges_before_any_r
             channel,
             "--feed",
             feed,
-        ])
+        ];
+        if direct {
+            args.push("--direct");
+        }
+        run(&args)
     };
     let assert_error = |out: &Output, kind: &str, needle: &str| {
         assert_eq!(
@@ -782,11 +931,16 @@ fn audio_request_refuses_documented_offline_config_and_target_edges_before_any_r
         "unsupported_config",
         "clock.start_us=0",
     );
+    let (archive_error, reason) = if cfg!(feature = "sqlite") {
+        ("unsupported_config", "archive mode ephemeral")
+    } else {
+        ("config_invalid", "no SQL archive support")
+    };
     check_config(
         "edge-archive.json",
         &|value| value["archive"] = json!({"mode": "durable", "path": "offline-audio-edge.sqlite"}),
-        "unsupported_config",
-        "archive mode ephemeral",
+        archive_error,
+        reason,
     );
     check_config(
         "edge-checkpoint.json",
@@ -849,7 +1003,7 @@ fn audio_request_refuses_documented_offline_config_and_target_edges_before_any_r
             chunk(b"data", &pcm_bytes(&long_samples)),
         ]),
     );
-    let out = run(&[
+    let mut args = vec![
         "audio-request",
         "--config",
         &ok_cfg_text,
@@ -863,12 +1017,20 @@ fn audio_request_refuses_documented_offline_config_and_target_edges_before_any_r
         "1",
         "--max-chunk-bytes",
         "4",
-    ]);
-    assert_error(&out, "request_limit", "RequestLimit");
+    ];
+    if direct {
+        args.push("--direct");
+    }
+    assert_error(&run(&args), "request_limit", "RequestLimit");
 }
 
 #[test]
 fn actual_hr_host_audio_request_surfaces_rpm_admission_refusal_on_the_next_chunk() {
+    check_rpm(false);
+    check_rpm(true);
+}
+
+fn check_rpm(direct: bool) {
     let samples: Vec<i16> = vec![
         0, 1, -1, 100, -100, 32767, -32768, 1234, -2345, 30000, -30000, 7, -7, 42,
     ];
@@ -891,7 +1053,7 @@ fn actual_hr_host_audio_request_surfaces_rpm_admission_refusal_on_the_next_chunk
         "rpm-admission.json",
         &serde_json::to_vec(&cfg_value).unwrap(),
     );
-    let out = run(&[
+    let mut args = vec![
         "audio-request",
         "--config",
         cfg.0.to_str().unwrap(),
@@ -905,7 +1067,11 @@ fn actual_hr_host_audio_request_surfaces_rpm_admission_refusal_on_the_next_chunk
         "1",
         "--max-chunk-bytes",
         "8",
-    ]);
+    ];
+    if direct {
+        args.push("--direct");
+    }
+    let out = run(&args);
     assert_eq!(
         out.status.code(),
         Some(4),
@@ -934,7 +1100,12 @@ fn actual_hr_host_audio_request_surfaces_rpm_admission_refusal_on_the_next_chunk
     assert_eq!(err["requests_emitted"], 1);
     assert_eq!(err["diagnostic_only"], false);
     let typed = err["typed"].as_str().unwrap();
-    assert!(typed.contains("Host::deliver started 0 turns"), "{err}");
+    let expected = if direct {
+        "direct delivery to T1 refused"
+    } else {
+        "Host::deliver started 0 turns"
+    };
+    assert!(typed.contains(expected), "{err}");
     assert!(typed.contains("per-minute quota spent"), "{err}");
     assert!(!text.contains("\"event\":\"summary\""));
     assert!(!text.contains(AUDIO_WAV_DATA_URL_PREFIX));
@@ -952,6 +1123,11 @@ fn actual_hr_host_audio_request_surfaces_rpm_admission_refusal_on_the_next_chunk
 
 #[test]
 fn actual_hr_host_audio_request_surfaces_token_budget_refusal_without_fabricating_a_request() {
+    check_token_budget(false);
+    check_token_budget(true);
+}
+
+fn check_token_budget(direct: bool) {
     let samples: Vec<i16> = vec![
         0, 1, -1, 100, -100, 32767, -32768, 1234, -2345, 30000, -30000, 7, -7, 42,
     ];
@@ -975,7 +1151,7 @@ fn actual_hr_host_audio_request_surfaces_token_budget_refusal_without_fabricatin
         "token-budget.json",
         &serde_json::to_vec(&cfg_value).unwrap(),
     );
-    let out = run(&[
+    let mut args = vec![
         "audio-request",
         "--config",
         cfg.0.to_str().unwrap(),
@@ -989,7 +1165,11 @@ fn actual_hr_host_audio_request_surfaces_token_budget_refusal_without_fabricatin
         "1",
         "--max-chunk-bytes",
         "8",
-    ]);
+    ];
+    if direct {
+        args.push("--direct");
+    }
+    let out = run(&args);
     assert_eq!(
         out.status.code(),
         Some(4),

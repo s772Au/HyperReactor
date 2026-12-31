@@ -1,10 +1,16 @@
 # `hr-host audio-request`：显式 offline one-shot 本地 WAV → 正式 staged Host request（Phase125）
 
-`hr-host audio-request` 按块读取操作者指定的本地 WAV 文件。`AudioFileStream` 规范化每块音频后，`Host::stage_captured_audio_for` 仅向 `--trigger` 指定的实例写入。`Host::deliver(Event::ExternalChannel)` 触发请求，只有 `ScriptedTransport` 收到含当前块 PCM16 WAVE 数据的正式 `ModelRequest` 才输出成功记录。整个过程离线运行，不访问麦克风、ASR 或外部模型。
+`hr-host audio-request` 按块读取指定的本地 WAV 文件。默认要求目标独占频道。多个 Trigger 共用同一频道时，可以用 `--direct` 单独验证其中一个模型。两种模式都要等到 `ScriptedTransport` 收到含当前块 PCM16 WAVE 数据的正式 `ModelRequest` 才输出成功记录。整个过程离线运行，不访问麦克风、ASR 或外部模型。
+
+例如，`T1` 和 `T2` 同时订阅 `speech`，`T3` 订阅 `*`。若 `T2` 的第 1 号输入块是音频，可以用下面的命令逐块验证 `T2`。省略 `--direct` 时，同一配置会在读取音频前收到 `channel_not_exclusive`。
+
+```sh
+hr-host audio-request --config host.json --wav sample.wav --trigger T2 --channel speech --feed 1 --direct
+```
 
 ## 同频道的累计音频
 
-嵌入应用可以使用 [`Host::try_deliver_prepared_model_text`](../kernel/src/host/model_text.rs)，将准备好的音频块交给指定的外部模型 Trigger。它只向目标申请一次准入，同名和通配订阅者不会因为这次投递而启动。原有的广播接口和下文 `audio-request` 对频道独占的检查保持不变。
+嵌入应用可以使用 [`Host::try_deliver_prepared_model_text`](../kernel/src/host/model_text.rs)，将准备好的音频块交给指定的外部模型 Trigger。它只向目标申请一次准入，同名和通配订阅者不会因为这次投递而启动。`--direct` 使用同一接口，但每次只发送当前文件块。累计音频的合并仍由调用方负责。
 
 记录采集时的实例句柄、配置版本、场景代次和时间。Host 在应用待处理的配置变更后检查这些信息和频道。未启动时返回 `None`，本次输入不会覆盖原有块，也不会排队重试。成功启动时返回的回执属于这一轮，仍需推进 Host 并检查回执结果。块按实例和版本暂存，后续轮次可能复用它。需要保持音频稳定时，让同一实例一次只处理一轮。
 
@@ -16,10 +22,11 @@ cargo run --locked --offline --no-default-features --manifest-path kernel/Cargo.
 
 ## 命令
 ```text
-hr-host audio-request --config <host.json> --wav <local.wav> --trigger <T#> --channel <channel> [--feed N] [--max-chunk-bytes N]
+hr-host audio-request --config <host.json> --wav <local.wav> --trigger <T#> --channel <channel> [--feed N] [--max-chunk-bytes N] [--direct]
 ```
 - `--config`、`--wav`、`--trigger`、`--channel`必填且各出现一次；`--help`打印一行usage exit0，缺参/未知arg/重复/非数字为exit2、stderr usage，不创建Host。
-- `--trigger` 指定已配置的静态外部模型 Trigger，例如 `T1`。它的频道必须精确等于 `--channel`，并且只能有这一个匹配者。事件频道 `*` 或其他实例的通配订阅可能触发多轮，命令在读取音频前以 `channel_not_exclusive` 拒绝。
+- `--trigger` 指定已配置的静态外部模型 Trigger。目标订阅必须精确等于 `--channel`，两种模式都拒绝事件频道 `*`，也不能选通配订阅者来接收具名频道。
+- `--direct` 无参数，只能出现一次。它允许其他实例订阅同一频道或通配频道。未获准入、额度耗尽或目标退役时，命令停止，不会重试、改投其他实例或回退到广播。
 - `--feed`默认1，是所选Trigger的`input.blocks`中配置为`kind:"audio"`的块位置/recipe feed id。CLI不会创建或改写Trigger/输入块；不存在的块立即typed拒。
 - `--max-chunk-bytes`默认16384、库允许1..=65536且≥block_align；决定每块raw data读取上限并向下取整到whole frames，末块可更小。它不能提高固定caps。
 - `audio-file <path>`保持只decode diagnostic、完全独立；`audio-request`才创建真实Host请求，但不能把前者或嵌入API测试说成CLI请求。
@@ -35,14 +42,16 @@ hr-host audio-request --config <host.json> --wav <local.wav> --trigger <T#> --ch
 
 ## 每chunk：真实时间、正式stage、firing、实际请求证明
 1. `AudioFileStream::open`先验证真实本地WAV与固定caps：raw整文件≤16MiB、规范化PCM16总量≤16MiB、fmt≤4096、格式/帧对齐等。预先计算planned chunks；CLI额外硬限制**最多64次正式请求**，超过即`RequestLimit`、exit4、零Host请求。
-2. 每块在调用 `Host::stage_captured_audio_for(target_handle, &chunk, feed, captured_us)` 前读取 `captured_us=clock.now_us()`，投递时间取 `delivered_at_us=clock.now_us().max(captured_us)`。两者都是宿主单调时钟的微秒读数。`nominal_duration_us` 仅由帧数和采样率计算，音频文件不控制投递节奏。
+2. 每块在准备输入前读取 `captured_us=clock.now_us()`，投递时间取 `delivered_at_us=clock.now_us().max(captured_us)`。两者都是宿主单调时钟的微秒读数。`nominal_duration_us` 仅由帧数和采样率计算，音频文件不控制投递节奏。
 3. 写入按 Handle、配置版本和当前场景隔离。即使其他 Trigger 使用相同的 `feed` 编号，它们的暂存内容也保持原样。宿主核对本块的 `PreparedSample::Audio` 和规范化数据。目标已退役时返回 `target_unavailable`，若没有任何活跃实例则返回 `stage_refused`，均不会继续投递。
-4. `Host::deliver(Event::ExternalChannel{channel}, delivered_at_us)`必须返回exactly1 started turn（唯一明确target）；否则`delivery_refused`带retained admission reason，非零。正式内核/assembly/准入/Trigger库存/模型预算/request cache全走原Host路径，无旁路。
+4. 默认使用 `Host::stage_captured_audio_for` 暂存，再由 `Host::deliver` 启动唯一一轮。`--direct` 将句柄、配置版本、具名频道与准备好的块一起交给 Host，准入后才安装输入。两条路径都执行正式的权限、额度、请求组装与缓存检查。
 5. 内置`OfflineRecordingTransport`包装既有`ScriptedTransport`，显式声明`ModelCapabilities::all()`（text/image/video/**audio**），每次只回一个`TransportEvent::Completed`，不产生tool call。它记录实际收到的`ModelRequest`（真实Host经过正式assembly后的请求），无HTTP/provider SDK/key/网络。CLI反复有界`host.step(clock.now_us())`直到真实transport请求数恰增1且rounds/llm_rounds结清；超时、没有请求、多个请求或route不匹配都是typed非零，绝不发success summary。
 6. 只有实际transport请求记录已被观察到，CLI才从该请求最后input item的content中抽取`type=="input_audio"`的`audio_url`，要求**恰1个且字符串完全等于chunk.data_url()**。然后才stdout `formal_request`记录；每条含的是摘要/长度，不含该URL/base64/raw样本。因此stdout成功行是实际正式请求的内部核验后ack，不是仅“已读文件”。
-7. 失败时stdout已成功输出的`formal_request`行不撤回；错误行`chunks_emitted`/`requests_emitted`只计实际已记录的transport请求，不把失败前刚读出的raw chunk算formal成功。中途失败没有success summary，exit4。
+7. 失败时保留已输出的 `formal_request` 行，退出码为 4，没有成功汇总。错误行的 `chunks_emitted` 只计已核验并输出的音频块，`requests_emitted` 统计传输层实际收到的全部请求。例如启动时另一个定时 Trigger 先发出文本请求，命令会报告 `unexpected_requests`，此时可能已有一次请求，成功的音频块仍为零。选择定向投递不会暂停其他定时任务。
 
 ## stdout JSON Lines契约：schema `hyperreactor.kernel.audio-file-formal-request/1`
+
+仅 `--direct` 的 `formal_request` 和 `summary` 增加 `"delivery":"direct"`。`formal_request` 还带有本次 Host 内的轮次编号 `round`。命令核对回执是否来自选定实例，并要求该轮已提交。内置脚本仅返回完成事件，没有文本也能确认提交。若回执未能确认，命令返回 `unconfirmed_round`，不为该块输出成功行。
 ### formal_request（每真实正式transport请求恰一条）
 ```json
 {"schema":"hyperreactor.kernel.audio-file-formal-request/1","event":"formal_request","mode":"offline_operator_one_shot","offline_scripted":true,"diagnostic_only":false,"target_trigger":"T1","channel":"wav-in","feed":1,"chunk_index":0,"first_frame":0,"frames":2,"sample_rate":44100,"channels":2,"captured_us":12345,"delivered_at_us":12400,"nominal_duration_us":45,"request_index":0,"requests_so_far":1,"provider":"offline-audio","model":"scripted-audio","audio_input_count":1,"request_audio_url_bytes":396,"request_audio_url_sha256":"…","canonical_wav_bytes":52,"canonical_wav_sha256":"…","pcm_s16le_bytes":8,"pcm_s16le_sha256":"…"}
