@@ -10,8 +10,8 @@ use hyperreactor_kernel::change::NoiseFilter;
 use hyperreactor_kernel::contract::delta::leaves_of;
 use hyperreactor_kernel::contract::field::{
     ALIASES, BudgetImpact, ChangeClass, FIELDS, FieldPath, FieldType, Index, NodeKind,
-    OPTIONAL_NODES, Segment, aliases_covering, classify, covers, default_value, is_optional_node,
-    lookup, resolve_alias, spec,
+    OPTIONAL_NODES, Segment, aliases_covering, classify, covers, default_node, default_value,
+    is_optional_node, leaves_under, lookup, resolve_alias, spec,
 };
 use hyperreactor_kernel::contract::validate::validate;
 use serde_json::{Value, json};
@@ -390,34 +390,44 @@ fn enum_values_round_trip_through_serde() {
     check_enum::<Detail>(Detail::VALUES);
     check_enum::<GuardKind>(GuardKind::VALUES);
     check_enum::<RenewMode>(RenewMode::VALUES);
+    check_enum::<NoiseFilter>(NoiseFilter::VALUES);
 
-    // The registry borrows exactly these slices.
+    // The registry borrows each of these slices exactly once.
+    let known: [&'static [&'static str]; 18] = [
+        Ring::VALUES,
+        Scope::VALUES,
+        SourceKind::VALUES,
+        Edge::VALUES,
+        Missed::VALUES,
+        RpmClass::VALUES,
+        TargetKind::VALUES,
+        Policy::VALUES,
+        Effort::VALUES,
+        Protocol::VALUES,
+        ToolSearch::VALUES,
+        BlockKind::VALUES,
+        SampleAt::VALUES,
+        Scale::VALUES,
+        Detail::VALUES,
+        GuardKind::VALUES,
+        RenewMode::VALUES,
+        NoiseFilter::VALUES,
+    ];
+    let mut counts = [0usize; 18];
     for spec in FIELDS {
         if let FieldType::Enum(values) = spec.ty {
-            let listed = [
-                Ring::VALUES,
-                Scope::VALUES,
-                SourceKind::VALUES,
-                Edge::VALUES,
-                Missed::VALUES,
-                RpmClass::VALUES,
-                TargetKind::VALUES,
-                Policy::VALUES,
-                Effort::VALUES,
-                Protocol::VALUES,
-                ToolSearch::VALUES,
-                BlockKind::VALUES,
-                SampleAt::VALUES,
-                Scale::VALUES,
-                Detail::VALUES,
-                GuardKind::VALUES,
-                RenewMode::VALUES,
-                NoiseFilter::VALUES,
-            ]
-            .into_iter()
-            .any(|known| known == values);
-            assert!(listed, "{} lists an unknown enum", spec.path);
+            let index = known
+                .iter()
+                .position(|slice| *slice == values)
+                .unwrap_or_else(|| panic!("{} lists an unknown enum", spec.path));
+            counts[index] += 1;
         }
+    }
+    for (slice, count) in known.into_iter().zip(counts) {
+        assert_eq!(
+            count, 1,
+            "enum slice {slice:?} must be registered exactly once"
+        );
     }
 }
 
@@ -599,7 +609,17 @@ fn nodes_are_classified_by_the_registry() {
     assert_eq!(classify(&p("nope")), NodeKind::Unknown);
     assert_eq!(classify(&FieldPath::root()), NodeKind::Struct);
     assert_eq!(spec("limits.budget.burst").map(|s| s.path), Some("limits.budget.burst"));
+    assert_eq!(
+        spec("input.blocks[3].text").map(|s| s.path),
+        Some("input.blocks[*].text")
+    );
+    assert_eq!(
+        spec("capture.feeds[*].formats").map(|s| s.path),
+        Some("capture.feeds[*].formats")
+    );
     assert!(spec("limits.budget.nope").is_none());
+    assert!(spec("not a path").is_none());
+    assert!(spec("").is_none());
 }
 
 #[test]
@@ -662,4 +682,365 @@ fn the_all_defaults_tree_is_internally_consistent() {
     }
     // A default configuration is a skeleton: it does not validate.
     assert!(validate(&TriggerConfig::default()).is_err());
+}
+
+#[test]
+fn path_parse_boundaries_follow_the_limits() {
+    let depth_ok = vec!["a"; FieldPath::MAX_DEPTH].join(".");
+    let parsed = FieldPath::parse(&depth_ok).expect("maximum depth parses");
+    assert_eq!(parsed.len(), FieldPath::MAX_DEPTH);
+    let depth_bad = vec!["a"; FieldPath::MAX_DEPTH + 1].join(".");
+    assert_eq!(
+        FieldPath::parse(&depth_bad)
+            .expect_err("too deep")
+            .to_string(),
+        "field path is too deep"
+    );
+
+    let longest = "a".repeat(FieldPath::MAX_LEN);
+    let parsed = FieldPath::parse(&longest).expect("maximum length parses");
+    assert_eq!(parsed.len(), 1);
+    assert_eq!(parsed.segments()[0], Segment::Name(longest));
+    let too_long = "a".repeat(FieldPath::MAX_LEN + 1);
+    assert_eq!(
+        FieldPath::parse(&too_long)
+            .expect_err("too long")
+            .to_string(),
+        "field path is too long"
+    );
+
+    let max_index = format!("input.blocks[{}]", u64::MAX);
+    assert_eq!(
+        FieldPath::parse(&max_index)
+            .expect("max index parses")
+            .to_string(),
+        max_index
+    );
+    for bad in [
+        "input.blocks[18446744073709551616]",
+        "input.blocks[ ]",
+        "input.blocks[+]",
+    ] {
+        assert!(FieldPath::parse(bad).is_err(), "`{bad}` must not parse");
+    }
+    assert_eq!(
+        FieldPath::parse("capture.feeds[ 0042 ].formats")
+            .expect("parses")
+            .to_string(),
+        "capture.feeds[42].formats"
+    );
+}
+
+#[test]
+fn field_type_labels_and_shape_checks() {
+    assert_eq!(FieldType::Str.label(), "string");
+    assert_eq!(FieldType::Name.label(), "name");
+    assert_eq!(FieldType::Enum(&["a", "b"]).label(), "enum(a|b)");
+    assert_eq!(FieldType::Uint.label(), "uint");
+    assert_eq!(FieldType::Int.label(), "int");
+    assert_eq!(FieldType::Bool.label(), "bool");
+    assert_eq!(FieldType::Float.label(), "float");
+    assert_eq!(FieldType::NameList.label(), "name[]");
+    assert_eq!(FieldType::IntPair.label(), "int[2]");
+    assert_eq!(FieldType::Object.label(), "object");
+    assert_eq!(FieldType::Edits.label(), "edit[]");
+
+    for ty in [FieldType::Str, FieldType::Name] {
+        assert!(ty.accepts(&json!("source.period_ms")));
+        assert!(ty.accepts(&json!("")));
+        assert!(!ty.accepts(&json!(1)));
+        assert!(!ty.accepts(&json!(null)));
+        assert!(!ty.accepts(&json!(["text"])));
+    }
+
+    const CHOICES: &[&str] = &["off", "standard", "strict"];
+    let choice = FieldType::Enum(CHOICES);
+    assert!(choice.accepts(&json!("standard")));
+    assert!(!choice.accepts(&json!("bogus")));
+    assert!(!choice.accepts(&json!(1)));
+    assert!(!choice.accepts(&json!(null)));
+
+    assert!(FieldType::Uint.accepts(&json!(0)));
+    assert!(FieldType::Uint.accepts(&json!(u64::MAX)));
+    assert!(!FieldType::Uint.accepts(&json!(-1)));
+    assert!(!FieldType::Uint.accepts(&json!(1.5)));
+    assert!(!FieldType::Uint.accepts(&json!("1")));
+
+    assert!(FieldType::Int.accepts(&json!(i64::MIN)));
+    assert!(FieldType::Int.accepts(&json!(i64::MAX)));
+    assert!(!FieldType::Int.accepts(&json!(u64::MAX)));
+    assert!(!FieldType::Int.accepts(&json!(-1.5)));
+    assert!(!FieldType::Int.accepts(&json!("-1")));
+
+    assert!(FieldType::Bool.accepts(&json!(true)));
+    assert!(FieldType::Bool.accepts(&json!(false)));
+    assert!(!FieldType::Bool.accepts(&json!(1)));
+    assert!(!FieldType::Bool.accepts(&json!("true")));
+
+    assert!(FieldType::Float.accepts(&json!(0.5)));
+    assert!(FieldType::Float.accepts(&json!(-2.5)));
+    assert!(FieldType::Float.accepts(&json!(5)));
+    assert!(!FieldType::Float.accepts(&json!("0.5")));
+    assert!(!FieldType::Float.accepts(&json!(null)));
+    assert!(!FieldType::Float.accepts(&json!(true)));
+
+    assert!(FieldType::NameList.accepts(&json!([])));
+    assert!(FieldType::NameList.accepts(&json!(["raw", "grid"])));
+    assert!(!FieldType::NameList.accepts(&json!([1])));
+    assert!(!FieldType::NameList.accepts(&json!("raw")));
+    assert!(!FieldType::NameList.accepts(&json!({})));
+
+    assert!(FieldType::IntPair.accepts(&json!([1, 2])));
+    assert!(FieldType::IntPair.accepts(&json!([-3, 0])));
+    assert!(!FieldType::IntPair.accepts(&json!([1])));
+    assert!(!FieldType::IntPair.accepts(&json!([1, 2, 3])));
+    assert!(!FieldType::IntPair.accepts(&json!([1, "2"])));
+    assert!(!FieldType::IntPair.accepts(&json!([u64::MAX, 0])));
+
+    assert!(FieldType::Object.accepts(&json!({})));
+    assert!(FieldType::Object.accepts(&json!({"foreground_window": "unchanged"})));
+    assert!(!FieldType::Object.accepts(&json!([])));
+    assert!(!FieldType::Object.accepts(&json!(null)));
+
+    assert!(FieldType::Edits.accepts(&json!([])));
+    assert!(FieldType::Edits.accepts(&json!([
+        {"Keep": 1},
+        {"Delete": 2},
+        {"Edit": [4, "已核验，等待确认"]}
+    ])));
+    assert!(!FieldType::Edits.accepts(&json!({"Keep": 1})));
+    assert!(!FieldType::Edits.accepts(&json!([{"Keep": 1}, {"Nope": 2}])));
+    assert!(!FieldType::Edits.accepts(&json!([{"Delete": "two"}])));
+    assert!(!FieldType::Edits.accepts(&json!([{"Edit": [4]}])));
+    assert!(!FieldType::Edits.accepts(&json!([{"Edit": [4, 5]}])));
+}
+
+#[test]
+fn path_join_parent_and_match_helpers() {
+    let p = |s: &str| FieldPath::parse(s).expect("parses");
+    let root = FieldPath::root();
+    assert!(root.is_empty());
+    assert_eq!(root.len(), 0);
+    assert_eq!(root.to_string(), "");
+    assert_eq!(root.parent(), None);
+    assert_eq!(root.join_name("source"), p("source"));
+
+    let blocks = p("input.blocks");
+    let concrete = blocks.join_index(3);
+    assert_eq!(concrete.to_string(), "input.blocks[3]");
+    assert_eq!(concrete.parent(), Some(blocks.clone()));
+    let wildcard = blocks.join_any();
+    assert_eq!(wildcard.to_string(), "input.blocks[*]");
+    let leaf = wildcard.join_name("text");
+    assert_eq!(leaf.to_string(), "input.blocks[*].text");
+    assert_eq!(leaf.parent(), Some(wildcard.clone()));
+    assert_eq!(leaf.wildcard(), leaf);
+
+    assert_eq!(
+        p("input.blocks[2].text").parent(),
+        Some(p("input.blocks[2]"))
+    );
+    assert_eq!(p("input.blocks[2]").parent(), Some(p("input.blocks")));
+    assert_eq!(p("input.blocks").parent(), Some(p("input")));
+    assert_eq!(p("input").parent(), Some(FieldPath::root()));
+    assert_eq!(FieldPath::root().parent(), None);
+
+    let parsed = p("capture.feeds[7].formats");
+    assert_eq!(FieldPath::from_segments(parsed.segments().to_vec()), parsed);
+    assert_eq!(blocks.join_index(0).len(), 3);
+
+    assert!(p("input.blocks[*].text").matches(&p("input.blocks[3].text")));
+    assert!(p("input.blocks[3].text").matches(&p("input.blocks[*].text")));
+    assert!(p("capture.feeds[*].formats").matches(&p("capture.feeds[*].formats")));
+    assert!(!p("capture.feeds[0].formats").matches(&p("capture.feeds[1].formats")));
+    assert!(!p("input.blocks[3].text").matches(&p("input.blocks[3].source")));
+    assert!(!p("input.blocks[3].text").matches(&p("input.blocks[3]")));
+    assert!(!p("input.blocks[3]").matches(&p("input.blocks[3].text")));
+    assert!(!FieldPath::root().matches(&p("source")));
+    assert!(FieldPath::root().matches(&FieldPath::root()));
+    let index_as_name = FieldPath::from_segments(vec![
+        Segment::Name("input".into()),
+        Segment::Name("blocks".into()),
+        Segment::Name("3".into()),
+    ]);
+    assert!(!p("input.blocks[3]").matches(&index_as_name));
+    assert!(!index_as_name.matches(&p("input.blocks[3]")));
+
+    assert!(p("input.blocks").compatible_prefix(&p("input.blocks[3].text")));
+    assert!(p("input.blocks[3]").compatible_prefix(&p("input.blocks[*].text")));
+    assert!(p("input.blocks[3]").compatible_prefix(&p("input.blocks[3]")));
+    assert!(!p("input.blocks[3]").compatible_prefix(&p("input.blocks[4]")));
+    assert!(!p("source.period_ms").compatible_prefix(&p("source")));
+    assert!(!p("source").compatible_prefix(&p("target")));
+    assert!(!index_as_name.compatible_prefix(&p("input.blocks[3]")));
+
+    // `covers` is a permission test: a concrete prefix does not cover `[*]`.
+    assert!(p("input.blocks[*]").covers(&p("input.blocks[3].text")));
+    assert!(!p("input.blocks[3]").covers(&p("input.blocks[*].text")));
+    assert!(!p("input.blocks[3].text").covers(&p("input.blocks[*].text")));
+    assert!(p("input.blocks[3].text").compatible_prefix(&p("input.blocks[*].text")));
+}
+
+#[test]
+fn path_get_and_get_mut_follow_concrete_paths_only() {
+    let p = |s: &str| FieldPath::parse(s).expect("parses");
+    let mut tree = json!({
+        "input": {"blocks": [{"text": "first"}, {"text": "second"}]},
+        "limits": {"budget": {"rpm_class": "shared", "burst": null}}
+    });
+    assert_eq!(FieldPath::root().get(&tree), Some(&tree));
+    assert_eq!(p("input.blocks[1].text").get(&tree), Some(&json!("second")));
+    assert_eq!(
+        p("input.blocks").get(&tree),
+        Some(&json!([{"text": "first"}, {"text": "second"}]))
+    );
+    assert_eq!(
+        p("limits.budget.rpm_class").get(&tree),
+        Some(&json!("shared"))
+    );
+    assert_eq!(p("limits.budget.burst").get(&tree), Some(&Value::Null));
+    assert_eq!(p("limits.budget.nope").get(&tree), None);
+    assert_eq!(p("input.blocks[2].text").get(&tree), None);
+    assert_eq!(p("input.blocks[0].missing").get(&tree), None);
+    assert_eq!(p("limits.budget.rpm_class.deep").get(&tree), None);
+    assert_eq!(p("input.blocks[*].text").get(&tree), None);
+    assert_eq!(
+        p("input.blocks[18446744073709551615].text").get(&tree),
+        None
+    );
+
+    let slot = p("input.blocks[1].text")
+        .get_mut(&mut tree)
+        .expect("leaf exists");
+    *slot = json!("edited");
+    assert_eq!(p("input.blocks[1].text").get(&tree), Some(&json!("edited")));
+    assert_eq!(p("input.blocks[0].text").get(&tree), Some(&json!("first")));
+
+    let budget = p("limits.budget")
+        .get_mut(&mut tree)
+        .expect("object exists");
+    *budget = json!({"rpm_class": "reserved"});
+    assert_eq!(
+        p("limits.budget").get(&tree),
+        Some(&json!({"rpm_class": "reserved"}))
+    );
+    assert!(p("input.blocks[*].text").get_mut(&mut tree).is_none());
+    assert!(p("input.blocks[9].text").get_mut(&mut tree).is_none());
+    assert!(p("input.blocks[0].missing").get_mut(&mut tree).is_none());
+    assert!(p("input.missing").get_mut(&mut tree).is_none());
+}
+
+#[test]
+fn leaves_under_and_default_node_follow_registry_structure() {
+    let p = |s: &str| FieldPath::parse(s).expect("parses");
+    let all: Vec<&str> = leaves_under(&FieldPath::root()).map(|s| s.path).collect();
+    let registry: Vec<&str> = FIELDS.iter().map(|s| s.path).collect();
+    assert_eq!(all, registry);
+
+    let condition: Vec<&str> = leaves_under(&p("source.condition"))
+        .map(|s| s.path)
+        .collect();
+    assert_eq!(
+        condition,
+        [
+            "source.condition.ref",
+            "source.condition.edge",
+            "source.condition.cooldown_ms"
+        ]
+    );
+
+    let feed_wild: Vec<&str> = leaves_under(&p("capture.feeds[*]"))
+        .map(|s| s.path)
+        .collect();
+    let feed_concrete: Vec<&str> = leaves_under(&p("capture.feeds[4]"))
+        .map(|s| s.path)
+        .collect();
+    assert_eq!(feed_wild, feed_concrete);
+    assert_eq!(feed_wild.len(), 17);
+    assert!(feed_wild.contains(&"capture.feeds[*].formats"));
+    assert!(feed_wild.contains(&"capture.feeds[*].window.latest.count"));
+
+    assert_eq!(
+        leaves_under(&p("source.period_ms"))
+            .map(|s| s.path)
+            .collect::<Vec<_>>(),
+        ["source.period_ms"]
+    );
+    assert_eq!(leaves_under(&p("source.nope")).count(), 0);
+    assert_eq!(leaves_under(&p("source.period_ms.deeper")).count(), 0);
+
+    assert_eq!(
+        default_node(&p("limits.budget")),
+        Some(json!({
+            "rpm_class": "shared",
+            "burst": null,
+            "burst_ttl_ms": null
+        }))
+    );
+    assert_eq!(
+        default_node(&p("context.rewind_gate")),
+        Some(json!({"tokens": null, "bytes": null, "turns": null}))
+    );
+    assert_eq!(
+        default_node(&p("source.condition")),
+        Some(json!({"ref": "", "edge": "rising", "cooldown_ms": 0}))
+    );
+    assert_eq!(
+        default_node(&p("source")),
+        Some(json!({
+            "kind": "once",
+            "at_ms": null,
+            "first_ms": null,
+            "period_ms": null,
+            "jitter_ms": null,
+            "call_only": null
+        }))
+    );
+    assert_eq!(
+        default_node(&p("target")),
+        Some(json!({
+            "kind": "llm",
+            "policy": "inherit",
+            "exclusive_instance": false
+        }))
+    );
+    let block = json!({
+        "kind": "text",
+        "text": "",
+        "source": null,
+        "params": {},
+        "preroll_ms": 0,
+        "sample_at": "latest",
+        "max_age_ms": null,
+        "enabled": true
+    });
+    assert_eq!(default_node(&p("input.blocks[0]")), Some(block.clone()));
+    assert_eq!(default_node(&p("input.blocks[*]")), Some(block));
+    assert_eq!(
+        default_node(&p("capture.feeds[0].window.latest")),
+        Some(json!({"count": 2, "max_age_ms": 1000}))
+    );
+    assert_eq!(
+        default_node(&p("capture.feeds[*]")),
+        Some(json!({
+            "id": 0,
+            "scale": "device",
+            "window": {
+                "at_ms": null,
+                "range_ms": null,
+                "fps": null,
+                "preroll_ms": null
+            },
+            "formats": ["raw"],
+            "quality": 90,
+            "detail": "high",
+            "max_frames": 64,
+            "max_bytes": 201326592
+        }))
+    );
+    assert_eq!(default_node(&FieldPath::root()), None);
+    assert_eq!(default_node(&p("input")), None);
+    assert_eq!(default_node(&p("capture")), None);
+    assert_eq!(default_node(&p("limits.budget.rpm_class")), None);
+    assert_eq!(default_node(&p("limits.budget.nope")), None);
 }
