@@ -172,7 +172,7 @@ impl SseParser {
     /// True when a frame was started but not yet terminated. Such a frame is
     /// discarded when the source ends.
     pub fn has_pending(&self) -> bool {
-        !self.line.is_empty() || !self.data.is_empty()
+        !self.line.is_empty() || !self.data.is_empty() || !self.event.is_empty()
     }
 
     pub fn stats(&self) -> SseStats {
@@ -352,5 +352,20 @@ mod tests {
             parser.feed(b"0123456789\n"),
             Err(SseError::LineTooLong { limit: 8 })
         ));
+    }
+
+    #[test]
+    fn event_only_frame_is_pending_until_the_empty_line_dispatches_it() {
+        let mut parser = SseParser::new();
+        parser.feed(b"event: delta\n").unwrap();
+        assert!(parser.has_pending());
+        assert!(parser.next_frame().is_none());
+
+        parser.feed(b"\n").unwrap();
+        assert!(!parser.has_pending());
+        assert!(
+            parser.next_frame().is_none(),
+            "an event-only frame has no data payload"
+        );
     }
 }
