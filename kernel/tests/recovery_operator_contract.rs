@@ -1,5 +1,5 @@
 //! Phase49 round117: real process contracts for read-only recovery-check and self-test artifact truth.
-use hyperreactor_kernel::{history::ContentClass, contract::{TriggerConfig, config::{ExternalSpec, Protocol, SourceKind, TargetKind, BlockKind, BlockSpec}}, host::{Host, HostDeps, ManualClock, config::HostConfig, testing::{RecordingDevice, RecordingOutput, scene}}, security::{Mode, Policy, Rule}, transport::testing::ScriptedTransport};
+use hyperreactor_kernel::{host::{Host, HostDeps, ManualClock, config::HostConfig, testing::{RecordingDevice, RecordingOutput, scene}}, security::{Mode, Policy, Rule}, transport::testing::ScriptedTransport};
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, path::{Path,PathBuf}, process::{Command,Output}, sync::Arc};
 const NOW:u64=1_000_000; const LATE:u64=99_000_000_000_000;
@@ -19,7 +19,6 @@ fn fixture(tag:&str)->Fixture{let dir=unique(tag);let text=config_text(&dir);let
 fn snapshot(dir:&Path)->BTreeMap<String,Vec<u8>>{fn walk(base:&Path,dir:&Path,out:&mut BTreeMap<String,Vec<u8>>){for e in std::fs::read_dir(dir).unwrap_or_else(|e|panic!("read {}: {e}",dir.display())){let e=e.unwrap();let p=e.path();if e.file_type().unwrap().is_dir(){walk(base,&p,out)}else{out.insert(p.strip_prefix(base).unwrap().to_string_lossy().replace('\\',"/"),std::fs::read(&p).unwrap());}}}let mut out=BTreeMap::new();walk(dir,dir,&mut out);out}
 fn run(config:&Path,args:&[&str])->Output{Command::new(env!("CARGO_BIN_EXE_hr-host")).arg("--config").arg(config).args(args).output().expect("spawn real hr-host")}
 fn parse_out(out:&Output)->Value{assert!(out.status.success(),"probe exit {:?}\nstdout: {}\nstderr: {}",out.status,String::from_utf8_lossy(&out.stdout),String::from_utf8_lossy(&out.stderr));String::from_utf8_lossy(&out.stdout).lines().find_map(|l|l.strip_prefix("hr-host: recovery ")).map(|s|serde_json::from_str(s).expect("probe JSON")).expect("recovery probe line")}
-fn revise(dir:&Path)->u64{let raw=std::fs::read(dir.join("state.json")).unwrap();hyperreactor_kernel::checkpoint::decode_envelope(&raw).unwrap().payload.revision}
 fn cleanup(dir:&Path){let _=std::fs::remove_dir_all(dir);}
 
 #[test]
