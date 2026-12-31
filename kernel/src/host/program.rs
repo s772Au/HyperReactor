@@ -1373,7 +1373,7 @@ impl Host {
 /// Stable Program-response reason when a tainted invocation tries to emit a
 /// Call or Signal after its frame evidence (or scene provenance) is no longer
 /// live. The audit event carries this and the op, never call arguments/payload.
-const STALE_FRAME_EVIDENCE: &str = "stale_frame_evidence";
+pub(super) const STALE_FRAME_EVIDENCE: &str = "stale_frame_evidence";
 
 /// Effective age limit for an ordinary latest-frame read. Declared latest
 /// windows and the Trigger validity can only tighten the contract default:
@@ -2148,7 +2148,7 @@ impl InProcRunner {
                 } else {
                     match running.turn.as_ref() {
                         Some(turn) if host.kernel().can_execute(turn) => {
-                            host.program_voice_indication(running.source, turn, indication, now)
+                            host.program_voice_indication(running.source, running.round, turn, indication, now)
                         }
                         _ => Err("the round cannot execute".to_owned()),
                     }

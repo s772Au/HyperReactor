@@ -204,7 +204,7 @@ let progress = hyperreactor_kernel::obs::voice::final_query_progress(&ack, &even
 - held device act 被释放/取消而不重放，设备只收到一次 voice estop；
 - Redirect 只取消点名活跃 voice 轮/待准入 utterance，其他 Trigger 正常提交，未知/重复/越界 id 仅 ignored，Cancelled 后代 late result 不复活；
 - 新 Host 不恢复 pending/known 状态。
-- `kernel/tests/program_audio_voice.rs` 覆盖受信 Program 的音频来源/feed/ACL/时间戳门禁、正式模型音频请求、Voice Query/Stop 和缺少 `signal` 的拒绝路径。
+- `kernel/tests/program_audio_voice.rs` 覆盖受信 Program 的音频来源/feed/ACL/时间戳门禁、正式模型音频请求、Voice Query/Stop、缺少 `signal` 的拒绝路径、帧证据过期/场景切换后对非 `Stop` 语音指示（`Query`/`QueryFinal`/`Redirect`）的 `stale_frame_evidence` 拒绝（不耗 seq、不泄原文、保留 fail-safe `Stop`），以及 `stage_audio` 对 `voice_stop` 闩锁与已停止订阅者的隔离。
 - Phase142 final closure：pending final revision 返回 Finalized、只替换一次并关闭、late nonfinal/late final 均 Rejected(utterance_finalized) 不改 pending 状态、释放槽后用 final text/confidence/seq/at_us 实际请求而非迟到修订；新 final 作为 Accepted+round 或 Queued+reason 都记录 closure 且 late 拒绝；final 到达已派发/已 Redirected 的 known id 是普通 Duplicate、无 retroactive closure、之后非final仍 Duplicate；`voice.query.finalized` 事件不含 transcript；finalized 随 known 淘汰。
 
 - 可选 `valid_until_us` TTL：direct `valid_until==now` 拒绝且不耗 seq、`valid_until-1` 只执行一次/到期重放 stale、过期 Stop/Redirect 不执行/不耗 seq；queued final 在 admission 前过期时不派发并让后续有效 pending 继续；过期槽由 direct Query 无 step 回收、恰好旧 deadline 的更新刷新后按新 deadline 过期、`next_wake_us` 精确 offer 最早 deadline 且不提前过期、换绑时过期项先记 `stale_event`/`expired` 再对其余项记 `voice_owner_changed`、无关 shared Trigger 继续工作。
