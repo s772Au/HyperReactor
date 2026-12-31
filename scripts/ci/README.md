@@ -1,6 +1,6 @@
 # CI tooling
 
-Run commands from the repository root with Python 3 (standard library only), Rust 1.96 or later (edition 2024 / rustfmt) and Node 24. Outputs go under `artifacts/ci/`, which is already gitignored; never commit raw captures or logs.
+Run commands from the repository root with Python 3 (standard library only; the full CI tool suite, including `tomllib`-based complexity tests, needs Python 3.11+, while Python 3.10 skips that module), Rust 1.96 or later (edition 2024 / rustfmt; the Clippy/complexity baselines were measured with Rust 1.99.0) and Node 24. Outputs go under `artifacts/ci/`, which is already gitignored; never commit raw captures or logs.
 
 ## Layered gate runner
 
@@ -11,9 +11,19 @@ python scripts/ci/run_gate.py --layer integration-windows --output-dir artifacts
 # Linux host after the PR #248 portability fixes:
 python scripts/ci/run_gate.py --layer fast-linux --output-dir artifacts/ci
 python scripts/ci/run_gate.py --layer integration-linux --output-dir artifacts/ci
-# Expensive scheduled/release checks:
+# Expensive scheduled/release checks (Linux requires #248 + /usr/bin/chromium):
 python scripts/ci/run_gate.py --layer extended-windows --output-dir artifacts/ci
+python scripts/ci/run_gate.py --layer extended-linux --output-dir artifacts/ci
 ```
+
+Shared x64 contract entry points (same suite on Windows and Linux):
+
+```sh
+npm run test:adapter     # 21 fake Node adapter IPC/order/cancel/stream/cleanup tests
+npm run test:platform    # durable storage reopen + wait/notify + cancellation suites
+```
+
+`extended-linux` also adopts PR #248's `adapter-launch` and `test:host-process:linux` commands. On a verification tree whose `origin/main` does not yet contain #248, `fast-linux`'s quality-fmt reports those unmerged files as pre-merge-base debt; run the other fast steps explicitly and do not treat that attribution as a pass of the whole layer. `integration-linux` is independent of that fmt limitation.
 
 `scripts/ci/gates.json` (`hyperreactor-ci-manifest-v1`) is the layer source of truth. A step has an argv array (never a shell string), `kind` (`cargo-test`, `node-test`, `build` or `tool`), `expect_tests`, optional `features`, `timeout_seconds` and `cwd`. `python` as argv[0] is replaced by the running interpreter so the same manifest works on Windows and POSIX. `--dry-run`, `--steps id,id`, `--keep-going` and `--step-timeout` are available for diagnosis. No automatic retry exists anywhere.
 
@@ -29,10 +39,14 @@ python scripts/ci/quality_gate.py fmt --all          # full-repository state, fo
 python scripts/ci/quality_gate.py clippy --capture artifacts/ci/clippy.jsonl --json artifacts/ci/clippy-report.json
 # Only after reviewing the new warnings and stating why they are accepted:
 python scripts/ci/quality_gate.py clippy --update-baseline
+python scripts/ci/complexity_gate.py --json artifacts/ci/complexity-report.json
+# Always review added/changed keys before updating the complexity baseline:
+python scripts/ci/complexity_gate.py --update-baseline
 ```
 
 - **fmt** compares `merge-base(base, HEAD)` to the working tree. For each modified/new `.rs` file it runs rustfmt in `--emit stdout` mode and intersects the lines rustfmt would change with the lines added/modified by the diff. Existing unformatted lines in a legacy file are reported as pre-existing debt but not reformatted wholesale; a new file is checked in full. A pure insertion is conservatively attributed to adjacent original lines. The ratchet is a heuristic for line ownership, not a claim that legacy files are formatted. Initial full-repository debt is large (see `docs/ci/BASELINE.md`), so fixing it is a deliberate series of patches, not this gate's side effect.
-- **clippy** runs `cargo clippy --locked --all-features --all-targets --message-format=json`, counts warnings by repository-relative primary span (following macro expansion sites) and diagnostic code, and fails if any file+lint count exceeds `scripts/ci/clippy-baseline.json`. The committed baseline was explicitly refreshed on clean main `4215710` with Rust 1.99.0 (705 warnings / 243 keys; all increases were Rust 1.99 lints on pre-existing code, reviewed in `docs/ci/BASELINE.md` §5). History: the previous snapshot was clean main `6adc2b3c` with Rust 1.96.0 (685 warnings / 267 keys, after upstream warning cleanup and recovery-fixture consolidation); clean `ee198249` was 757/294, and the initial fixed-commit `0a005731` snapshot was 755/290 before upstream merges — see `docs/ci/BASELINE.md`. A different current rustc prints a warning but still compares counts, and an explicit `--update-baseline` is required to accept any increase. Do not refresh the baseline merely to get a green run; review the new diagnostics and fix or explain them.
+- **clippy** runs `cargo clippy --locked --all-features --all-targets --message-format=json`, counts warnings by repository-relative primary span (following macro expansion sites) and diagnostic code, and fails if any file+lint count exceeds `scripts/ci/clippy-baseline.json`. The committed baseline was explicitly refreshed on clean main `4215710` with Rust 1.99.0 (705 warnings / 243 keys; all increases were Rust 1.99 lints on pre-existing code, reviewed in `docs/ci/BASELINE.md` §5). The rebased supplemental branch on main `48639bea` measures **704 warnings / 242 keys** with Rust/Cargo 1.99.0 (one pre-existing `useless_vec` gone, no key above baseline); it did not refresh the baseline. History: clean `aeeed7fa` was 641/238 on Rust 1.96.0, `ad535da1` was 681/265, `6adc2b3c` was 685/267, `ee198249` was 757/294, and the initial fixed-commit `0a005731` snapshot was 755/290 — see `docs/ci/BASELINE.md`. A different current rustc prints a warning but still compares counts, and an explicit `--update-baseline` is required to accept any increase. Do not refresh the baseline merely to get a green run; review the new diagnostics and fix or explain them.
+- **complexity** (`scripts/ci/complexity_gate.py`, [COMPLEXITY.md](../../docs/ci/COMPLEXITY.md)) measures production-only `clippy::too_many_lines` and `clippy::cognitive_complexity` in `kernel/src/**` against `scripts/ci/complexity-baseline.json`. It is now a `quality-complexity` tool step of **fast-windows** only; Linux needs its own clean baseline before it can be wired there. The baseline/tool are unchanged; with Rust/Cargo 1.99.0 this branch passes **147 warnings / 73 keys**, matching the baseline.
 - Missing tools return exit 2; malformed rustfmt output or cargo failure does not update the baseline. Unit tests use temp git repos/fake compilers and never need network/model credentials.
 
 ## Tests
@@ -40,7 +54,7 @@ python scripts/ci/quality_gate.py clippy --update-baseline
 ```sh
 PYTHONDONTWRITEBYTECODE=1 python -m unittest discover -s scripts/ci/tests -p 'test_*.py' -v
 ```
-These stdlib tests cover count parsing (TAP/spec/libtest), zero-test failure, timeout process-tree termination, environment errors, summary metadata, fmt ownership cases and Clippy count/ratchet behavior.
+These stdlib tests cover count parsing (TAP/spec/libtest), zero-test failure, timeout process-tree termination, environment errors, summary metadata, fmt ownership cases, Clippy count/ratchet behavior, complexity accounting, and the platform matrix. `test_platform_matrix.py` additionally locks the Windows/Linux layer manifest, the shared IPC/storage steps, the new fast-layer tool steps and pinned x64 workflow-draft prerequisites. The whole suite is a `ci-unit-tests` tool step in **both** `fast-windows` and `fast-linux`, so gate assertions are self-enforcing rather than only documented. On the latest-main branch the suite is **85 tests OK**.
 
 ## Applying workflow drafts
 
@@ -53,4 +67,4 @@ Files in `scripts/ci/workflows/` are reviewable proposals; they are not active G
 
 ## Current evidence boundaries
 
-Local Windows measurements use Rust 1.96 or 1.99 (the Clippy baseline refresh was measured with Rust/Cargo 1.99.0) and Node 24 on Windows 11 x64; hosted GitHub runners may use a different stable Rust and are recorded separately by their summaries. WSL2 Ubuntu is not Debian or a hosted GitHub runner. Linux real-browser checks require an installed `/usr/bin/chromium` and are never inferred from browser-free jobs.
+Local Windows measurements use Rust 1.96 or 1.99 (the Clippy baseline refresh and latest supplemental validation use Rust/Cargo 1.99.0) and Node 24 on Windows 11 x64; hosted GitHub runners may use a different stable Rust and are recorded separately by their summaries. WSL2 Ubuntu is not Debian or a hosted GitHub runner. Linux real-browser checks require an installed `/usr/bin/chromium` and are never inferred from browser-free jobs. The workflow drafts in `scripts/ci/workflows/` are inactive and have never run on GitHub-hosted runners; local layer results are not hosted matrix passes.

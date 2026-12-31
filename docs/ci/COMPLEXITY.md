@@ -1,8 +1,10 @@
 # Complexity anti-growth ratchet
 
-> Status: proposed ratchet, measured and tested locally but **not yet wired** into
-> `scripts/ci/gates.json` or any workflow. See section 6. This document does not
-> modify the existing fmt/Clippy gates or their baselines.
+> Status: measured, tested and **wired into the local `fast-windows` layer** as tool
+> step `quality-complexity`. It is **not yet in `fast-linux`** (the Linux baseline
+> is not established) and is **not active in any GitHub workflow** (the workflow
+> drafts themselves remain inactive). See section 6. This document does not modify
+> the existing fmt/Clippy gates or their baselines.
 
 ## 1. Motivation
 
@@ -236,7 +238,7 @@ Policy:
    repository `clippy.toml` is added later, so lowering thresholds there cannot
    silence this ratchet; policy still discourages it for other Clippy runs.
 
-## 6. Relation to the fmt/Clippy gates and why wiring is pending
+## 6. Relation to the fmt/Clippy gates and wiring status
 
 `scripts/ci/complexity_gate.py` imports helpers from `quality_gate.py` (strict
 JSON duplicate-key detection, span attribution, counting, atomic writes) without
@@ -245,27 +247,38 @@ unchanged. Complexity is a third, independent ratchet: it uses per-key counts
 with the same debt-only-decreases model, but measures two allow-by-default
 lints that the default Clippy pass does not see.
 
-It is intentionally **not yet in `scripts/ci/gates.json` or workflows**:
+**Wiring now present in PR #578's rebased branch:**
 
-* PR #578 currently owns `scripts/ci/README.md`, `docs/ci/BASELINE.md`,
-  `docs/ci/GATES.md`, `scripts/ci/gates.json`, `scripts/ci/workflows/*` and
-  `package.json`; editing those here would create avoidable conflicts.
-* Changing `.github/workflows/**` needs workflow scope/maintainer confirmation
-  and the current token must not be widened; no workflow file was touched.
-* A new required check changes CI policy/cost and needs maintainer review; this
-  branch only provides the tested, reviewable tool, baseline, tests and docs.
+* `scripts/ci/gates.json` runs `python scripts/ci/complexity_gate.py` as
+  `quality-complexity`, a `tool` step immediately after `quality-clippy` in
+  **`fast-windows`**. `test_platform_matrix.py` asserts that placement and
+  pins its scope; the Python suite itself is now also the `ci-unit-tests` tool
+  step in both fast layers, so these manifest assertions cannot be silently
+  dropped. The JSON capture/report CLI options remain optional local review
+  output under `artifacts/ci/` (gitignored); the gate step itself writes the
+  runner's ordinary per-step log/summary.
+* The upstream default baseline and thresholds were not changed. With
+  Rust/Cargo 1.99.0 on clean main `48639bea` plus this branch the gate passes
+  **147 warnings / 73 keys** (same counts as baseline), including the new
+  `kernel/src/adapter/stdio/unix.rs` production module.
+* **`fast-linux` does not run it yet:** Linux needs its own clean baseline on
+  the Linux toolchain before enabling; no cross-OS assumption is made. The
+  branch's Linux WSL verification runs `ci-unit-tests` but not complexity.
+* **No workflow was changed and nothing is active on GitHub.** Proposals under
+  `scripts/ci/workflows/` remain inactive because the token has no `workflow`
+  scope and applying them needs maintainer review. A local manifest step is
+  not a hosted required check.
 
-Suggested follow-up after #578 lands: add a `tool` step to the Windows fast
-layer (for example `python scripts/ci/complexity_gate.py --capture
-artifacts/ci/complexity.jsonl --json artifacts/ci/complexity-report.json`)
-after the existing Clippy step, keep the JSONL out of git, and reference this
-page from the CI docs. Add Linux only after measuring a clean Linux baseline
-with the Linux toolchain. Until then local runs are evidence, not an enforced check.
+Remaining follow-up: measure and review a clean Linux complexity baseline,
+wire the step into `fast-linux` only after that, then have a maintainer apply
+the workflow drafts. Until then local Windows runs enforce complexity only when
+the `fast-windows` layer is actually executed by a developer or a workflow.
 
-**Rollback:** revert the commit (or delete the new gate, baseline, tests and
-doc). Reverting this commit restores the legacy `--all-targets` command and
-the 307/76 baseline. No production Rust, existing gate, Clippy baseline,
-manifest or workflow is changed, so rollback cannot alter current CI behavior.
+**Rollback:** for the original complexity tool revert its commits; for the
+wiring remove the `quality-complexity` step (and its matrix-test assertion)
+from this branch's manifest. Deleting the gate/baseline/tests/doc restores no
+production Rust change; existing fmt/Clippy baselines are unchanged. No
+workflow is active, so rollback cannot alter current GitHub CI behavior.
 
 ## 7. Verification and evidence
 

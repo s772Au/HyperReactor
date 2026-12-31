@@ -1,0 +1,86 @@
+diff --git a/kernel/tests/w0_process.rs b/kernel/tests/w0_process.rs
+index a1fb771a..c8c9b07d 100644
+--- a/kernel/tests/w0_process.rs
++++ b/kernel/tests/w0_process.rs
+@@ -1790,6 +1790,7 @@ fn os_process_table(_host_pid: u32) -> Value {
+ struct LinuxProcess {
+     pid: u32,
+     parent: u32,
++    group: u32,
+     name: String,
+     command_line: String,
+ }
+@@ -1802,9 +1803,7 @@ fn linux_member(host_pid: u32, pid: u32) -> std::io::Result<Option<LinuxProcess>
+         status.lines().find_map(|s| s.strip_prefix(key)).expect("process status field").trim()
+     };
+     let group = field("NSpgid:").split_whitespace().next().unwrap().parse::<u32>().unwrap();
+-    if group != host_pid {
+-        return Ok(None); // the PID left our group between the two reads
+-    }
++    let _ = host_pid; // membership is resolved against the whole table below
+     // Node 24 can set the task name to MainThread. Use the executable,
+     // retaining an exited but unreaped child in the snapshot as well.
+     let name = match std::fs::read_link(dir.join("exe")) {
+@@ -1816,6 +1815,7 @@ fn linux_member(host_pid: u32, pid: u32) -> std::io::Result<Option<LinuxProcess>
+     Ok(Some(LinuxProcess {
+         pid,
+         parent: field("PPid:").parse().unwrap(),
++        group,
+         name,
+         command_line: String::from_utf8_lossy(&args).trim_end_matches('\0').replace('\0', " "),
+     }))
+@@ -1823,16 +1823,50 @@ fn linux_member(host_pid: u32, pid: u32) -> std::io::Result<Option<LinuxProcess>
+
+ #[cfg(target_os = "linux")]
+ fn linux_snapshot(host_pid: u32) -> Vec<LinuxProcess> {
+-    let mut members = Vec::new();
+-    for pid in linux_group::members(host_pid) {
++    // The device now leads its own process group (adapter/stdio/unix.rs), so
++    // members of the host's group alone no longer describe its process tree.
++    // Seed with the host and its same-group members (which covers an already
++    // reaped leader in the group-membership test), then follow PPid through
++    // the whole /proc table. A parallel run with another group and parent is
++    // still excluded.
++    let mut table: BTreeMap<u32, LinuxProcess> = BTreeMap::new();
++    let mut reachable: BTreeSet<u32> = BTreeSet::new();
++    reachable.insert(host_pid);
++    let entries = std::fs::read_dir("/proc").expect("the procfs table is readable");
++    for entry in entries.flatten() {
++        let name = entry.file_name();
++        let Some(pid) = name.to_str().and_then(|s| s.parse::<u32>().ok()) else {
++            continue;
++        };
+         match linux_member(host_pid, pid) {
+-            Ok(Some(process)) => members.push(process),
++            Ok(Some(process)) => {
++                if process.group == host_pid || process.pid == host_pid {
++                    reachable.insert(pid);
++                }
++                table.insert(pid, process);
++            }
+             Ok(None) => {}
+             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {} // exited during snapshot
++            Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {} // another user's child
+             Err(error) => panic!("reading fixture process {pid}: {error}"),
+         }
+     }
+-    members
++    loop {
++        let mut grew = false;
++        for process in table.values() {
++            if !reachable.contains(&process.pid) && reachable.contains(&process.parent) {
++                reachable.insert(process.pid);
++                grew = true;
++            }
++        }
++        if !grew {
++            break;
++        }
++    }
++    table
++        .into_values()
++        .filter(|process| reachable.contains(&process.pid))
++        .collect()
+ }
+
+ #[cfg(target_os = "linux")]
