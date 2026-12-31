@@ -300,6 +300,21 @@ def environment(device: str, seed: int, argv: list[str]) -> dict[str, Any]:
     return result
 
 
+def deterministic_payload(result: dict[str, Any]) -> dict[str, Any]:
+    """Select result fields that should match across hosts."""
+    payload: dict[str, Any] = {
+        "schema": result["schema"],
+        "fixture": result["fixture"],
+        "audio": result["audio"],
+        "gate": result["gate"],
+        "replay": result["replay"],
+        "rule_metrics": result["rule"]["metrics"],
+    }
+    if "model" in result and "metrics" in result["model"]:
+        payload["model_metrics"] = result["model"]["metrics"]
+    return payload
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--device", default="cpu")
@@ -343,20 +358,8 @@ def main(argv: list[str] | None = None) -> int:
         except ImportError:
             result["model"] = {"skipped": "torch unavailable"}
     # Exclude host timing, Python/torch versions and checkpoint paths from the
-    # replay digest. Those fields are expected to differ across machines. The
-    # digest covers only fixture semantics and predictions that should be
-    # identical for a fixed seed and source tree.
-    deterministic = {
-        "schema": result["schema"],
-        "fixture": result["fixture"],
-        "audio": result["audio"],
-        "gate": result["gate"],
-        "replay": result["replay"],
-        "rule_metrics": result["rule"]["metrics"],
-    }
-    if "model" in result and "metrics" in result["model"]:
-        deterministic["model_metrics"] = result["model"]["metrics"]
-    result["determinism_digest"] = digest(deterministic)
+    # replay digest. Those fields are expected to differ across machines.
+    result["determinism_digest"] = digest(deterministic_payload(result))
     if args.out_dir:
         args.out_dir.mkdir(parents=True, exist_ok=True)
         output = args.out_dir / "result.json"

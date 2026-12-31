@@ -36,10 +36,22 @@ class FastPathContracts(unittest.TestCase):
         self.assertTrue(set(train).isdisjoint(test))
 
     def test_replay_digest_ignores_host_timing_fields(self):
-        a = {"schema": run.SCHEMA, "fixture": run.GATE_FIXTURES, "audio": {"silence": run.audio_features("silence")}, "gate": run.simulate_gate(), "replay": [], "rule_metrics": {"accuracy": 1}}
-        b = dict(a, environment={"host": "different"}, latency={"p95_ns": 1})
-        self.assertEqual(run.digest(a), run.digest(a))
-        self.assertNotEqual(run.digest(a), run.digest(b))
+        a = {
+            "schema": run.SCHEMA,
+            "fixture": run.GATE_FIXTURES,
+            "audio": {"silence": run.audio_features("silence")},
+            "gate": run.simulate_gate(),
+            "replay": [],
+            "rule": {"metrics": {"accuracy": 1}},
+            "environment": {"host": "a"},
+            "timing": {"p95_ns": 1},
+        }
+        b = dict(a, environment={"host": "different"}, timing={"p95_ns": 999})
+        self.assertEqual(run.deterministic_payload(a), run.deterministic_payload(b))
+        self.assertEqual(
+            run.digest(run.deterministic_payload(a)),
+            run.digest(run.deterministic_payload(b)),
+        )
 
 
 if __name__ == "__main__":
