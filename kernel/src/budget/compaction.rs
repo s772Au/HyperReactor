@@ -228,11 +228,33 @@ impl Default for CompactionPolicy {
     }
 }
 
+fn render_into(out: &mut String, template: &str, segment: u64, items: usize, tokens: u64) {
+    use std::fmt::Write as _;
+    let mut rest = template;
+    while let Some(pos) = rest.find('{') {
+        out.push_str(&rest[..pos]);
+        let tail = &rest[pos..];
+        if let Some(after) = tail.strip_prefix("{segment}") {
+            let _ = write!(out, "{segment}");
+            rest = after;
+        } else if let Some(after) = tail.strip_prefix("{n}") {
+            let _ = write!(out, "{items}");
+            rest = after;
+        } else if let Some(after) = tail.strip_prefix("{tokens}") {
+            let _ = write!(out, "{tokens}");
+            rest = after;
+        } else {
+            out.push('{');
+            rest = &tail[1..];
+        }
+    }
+    out.push_str(rest);
+}
+
 fn render(template: &str, segment: u64, items: usize, tokens: u64) -> String {
-    template
-        .replace("{segment}", &segment.to_string())
-        .replace("{n}", &items.to_string())
-        .replace("{tokens}", &tokens.to_string())
+    let mut out = String::with_capacity(template.len() + 24);
+    render_into(&mut out, template, segment, items, tokens);
+    out
 }
 
 /// One unit of the history as the planner currently sees it.
@@ -345,11 +367,11 @@ struct Change {
 
 /// Positions of the units that share a call id. A tool unit without a call id
 /// is in no group and is therefore never removable.
-fn pair_groups(units: &[Unit]) -> HashMap<String, Vec<usize>> {
-    let mut groups: HashMap<String, Vec<usize>> = HashMap::new();
+fn pair_groups(units: &[Unit]) -> HashMap<&str, Vec<usize>> {
+    let mut groups: HashMap<&str, Vec<usize>> = HashMap::new();
     for (index, unit) in units.iter().enumerate() {
-        if unit.is_tool() && let Some(id) = &unit.call_id {
-            groups.entry(id.clone()).or_default().push(index);
+        if unit.is_tool() && let Some(id) = unit.call_id.as_deref() {
+            groups.entry(id).or_default().push(index);
         }
     }
     groups
@@ -523,17 +545,17 @@ fn drop_images(
         let action = if unit.images == unit.parts {
             Action::Delete
         } else {
-            let marker = render(
+            let mut text = unit.text.clone();
+            if !text.is_empty() {
+                text.push('\n');
+            }
+            render_into(
+                &mut text,
                 &policy.image_marker,
                 unit.segment_id,
                 unit.images,
                 unit.image_tokens,
             );
-            let mut text = unit.text.clone();
-            if !text.is_empty() {
-                text.push('\n');
-            }
-            text.push_str(&marker);
             Action::Edit(text)
         };
         let gain = unit.tokens.saturating_sub(action.replacement(&rule));
@@ -648,6 +670,8 @@ fn edit_segments(
         }
     }
     let mut changes = Vec::new();
+    let mut positions = Vec::new();
+    let mut ok = vec![false; units.len()];
     let mut freed = 0u64;
     for segment in order {
         if total.saturating_sub(freed) <= limit {
@@ -660,10 +684,9 @@ fn edit_segments(
         if segment_tokens <= policy.segment_limit {
             continue;
         }
-        let positions: Vec<usize> = (0..recent)
-            .filter(|&index| units[index].segment == segment)
-            .collect();
-        let mut ok = vec![false; units.len()];
+        positions.clear();
+        positions.extend((0..recent).filter(|&index| units[index].segment == segment));
+        ok.fill(false);
         for &index in &positions {
             let unit = &units[index];
             if !unit.is_tool() && unit.compactable() && unit.spares_images(protect_images) {
