@@ -7,7 +7,7 @@
 - Playwright Firefox 没有公开 Chromium CDP `hr-isolated` isolated world 的等价 API。本适配器的场景读取、MutationObserver、焦点/可见性/输入信号、`candidates` 与 `eval` 都运行在页面**主世界**（main world）。受控页面脚本与适配器共享全局对象；页面 JS 可以读取辅助函数、伪造 `__hrSignal` 绑定信号，也可以通过重定义 DOM getter 影响 `__hrReadScene` 的读数。这不是安全边界。
 - 因此它只适用于：操作者编写并信任其全部脚本、没有外部资源引用的本地 fixture / allowlist 页面（本仓库的 `browser/firefox-fixture.html` 是基线）。**不要对生产环境中的不可信网页、第三方站点或用户内容使用本适配器。**需要任意不可信网页的隔离保证时，请使用 Chromium 适配器的 CDP isolated world 路径。
 - 适配器默认 fail-closed：没有显式 `--url` 不启动；`--allow-root` 之外的 `file://` 和 `--allow-origin` 之外的 `http(s)` 在启动前被拒绝（退出码 2，stdout 不输出协议）；运行中越界的处置、可检测时机与例外见第 3 节（并非所有通道都能预先阻止或报告）。
-- 本适配器不修改 `browser/adapter.mjs`、Cargo 或 Host 侧；它沿用 `package.json` 已有的 `playwright-core` devDependency，是可单独 spawn 的协议子进程。它提供显式的 `npm run test:firefox` 复验入口，但**未接入默认 Host 配置、`npm test`、Cargo 或 CI**，使用时必须显式启用（见第 10/11 节）；支持宿主传入的 `--channel firefox`，其它通道值会在启动前拒绝；没有 Chromium 式浏览器进程树强杀兜底。
+- 本适配器沿用 `package.json` 已有的 `playwright-core` devDependency，是可单独 spawn 的协议子进程。它提供显式的 `npm run test:firefox` 复验入口，仍未接入默认 `npm test`、Cargo 或 CI，使用时必须显式启用（见第 10/11 节）。Host 现在会把 `device.channel`、`device.allow_roots` 和 `device.allow_origins` 传给浏览器适配器，但真实 `hr-host`→Firefox 的 Windows Job 集成仍单独验收。支持宿主传入的 `--channel firefox`，其它通道值会在启动前拒绝；没有 Chromium 式浏览器进程树强杀兜底。
 
 ## 2 运行
 
@@ -157,6 +157,8 @@ Firefox 截图由 Playwright Firefox 的裁剪实现决定。本机实测（Fire
 
 ## 10 未测项与限制
 
+- **Host 进程集成（残余）**：Windows ARM64、Node v24.20.0、Playwright Firefox 162.0 下，直接以同一 `--url`、`--channel firefox`、`--allow-root` 参数启动本适配器可以完成 `hello/bye`。将它交给 `hr-host` 的 Windows Job 后，Firefox 在启动阶段退出 `0xC0000005`，Host 报 `browserContext ... closed`；把 `TEMP`/`TMP` 指向可写隔离目录后仍可复现。Chromium 适配器在同一 Host Job 中能启动。该边界尚未定位到安全、可移植的修复，因此不能把 Firefox 标为 Host 端到端已通过；需要后续在不放宽 Job 回收语义的前提下验证 Firefox 子进程兼容性。
+
 - 有头模式（`--headed`，真实窗口焦点/遮挡/OS 输入）、`--user-data-dir` 持久 profile 分支、非 Windows 平台。
 - 运行期焦点/可见性/视口/DPR 变化（原因见第 4 节）；失焦中断 drag 的代码路径与 epoch 校验同在，但 headless 无法让 `hasFocus` 变 false，未实测。
 - `user_input` 的外部真实用户输入正路径（headless 无法注入受信任 OS 输入）；只验证了适配器自身输入被 own 计数吞掉（含 fill 的 Delete）。
@@ -165,7 +167,7 @@ Firefox 截图由 Playwright Firefox 的裁剪实现决定。本机实测（Fire
 - 符号链接/联接逃逸只在**启动**校验有测试（Windows junction + 非 ENOENT/ENOTDIR 的 realpath 错误）；运行期导航到链接目标、以及 allow-root 内链接指向根内文件的成功路径未单独测试。
 - `file://` 越界子资源、重定向跳转与 WebSocket 握手的网络前置阻止、WebRTC/Service Worker/Worker 等非 route 通道、WebSocket 允许路径（本适配器一律拒绝）。
 - JPEG 像素内容（仅头/尺寸/格式）、`caret:"hide"` 的视觉验证（接受参数并截图成功）、高 DPR 非 1/1.5/2 的适配器级测试（探针覆盖 1.1/1.25/2.33）、HTML5 原生拖放（本适配器只验证 pointer 事件；Chromium 测试另有原生 drag/drop）、复杂键盘布局/输入法/多按钮组合。
-- 集成/健壮性：**未接入默认 Host 配置、`npm test`、Cargo 或 CI**（`package.json`/workflow 未改）；使用时必须显式启用并传 `--url`（按需 `--allow-root`/`--allow-origin`）；**不支持 `--channel`**。没有 Chromium 式的浏览器进程树枚举 + 强杀兜底：`shutdown` 在 `browser.close()` 5 s 未返回后直接退出，依赖 Playwright/Node 退出或 Host 的 Windows Job 回收（绿跑无残留，但该兜底路径未单测）。Host 侧选择第二引擎的接线由后续任务完成。
+- 集成/健壮性：Host 已能传递 `device.channel`、`device.allow_roots`、`device.allow_origins`，但上面的 Windows Job→Firefox 启动崩溃仍未解决；因此仍须显式启用并传 `--url`（按需 `--allow-root`/`--allow-origin`），并把 Host 集成视为未验收。`npm test`、Cargo 和 CI 未纳入 Firefox 套件。没有 Chromium 式的浏览器进程树枚举 + 强杀兜底：`shutdown` 在 `browser.close()` 5 s 未返回后直接退出，依赖 Playwright/Node 退出或 Host 的 Windows Job 回收（绿跑无残留，但该兜底路径未单测）。
 - 缺 Firefox 时的测试行为：测试没有 skip/todo 守卫，`firefox.launch` 在 `before` 钩子报错（整轮失败）；需先 `npx playwright install firefox` 或准备 Playwright 浏览器缓存。
 
 ## 11 对现有行为的影响与回滚
@@ -174,4 +176,5 @@ Firefox 截图由 Playwright Firefox 的裁剪实现决定。本机实测（Fire
 - 必须保持不变的行为：协议线格式与错误码、epoch/revision 语义、act 三态与不重放、estop 锁存与释放、release/cancel 语义、现有 Chromium 适配器与 Host 构建。Firefox 适配器仍是独立协议子进程；本次只增加 `--channel firefox` 的显式兼容和测试入口，不改变默认 `npm test` 或 Host 默认浏览器路径。
 - 回滚：删除新增的 5 个文件（`browser/firefox-adapter.mjs`、`browser/firefox-adapter.test.mjs`、`browser/firefox-fixture.html`、`docs/FIREFOX-ADAPTER.md`、`docs/checkpoints/2026-12-30-firefox-adapter.md`）即完全回退；无 lockfile/Cargo 改动。
 - 取舍与剩余风险：用“白名单 + 越界即 estop/关闭 + 文档化残留”替代 Chromium 的隔离世界完整性；在主世界读取与输入语义下，任意不可信页面都可能绕过读数校验——这是明确不支持的使用场景，而不是待修 bug。
+
 
