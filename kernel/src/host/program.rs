@@ -3057,3 +3057,122 @@ fn encoded_crop_rechecks_authority_age_and_publication_after_worker_wait() {
         host.shutdown();
     }
 }
+
+#[cfg(all(test, feature = "browser-host"))]
+#[test]
+fn encoded_crop_timeout_does_not_poison_the_next_fresh_frame() {
+    use crate::{
+        Ring,
+        contract::{TriggerConfig, config::{ExternalSpec, Policy as QueuePolicy, ProgramRef,
+            RenewMode, SourceKind, TargetKind}},
+        host::{HostDeps, ManualClock, config::HostConfig, testing::RecordingDevice},
+        triggers::Event,
+    };
+    use std::sync::Mutex;
+
+    let start = 20_000_000;
+    let clock = Arc::new(ManualClock::new(start));
+    let results = Arc::new(Mutex::new(Vec::<(Option<StoredFrame>, Option<StoredFrame>)>::new()));
+    let body_results = results.clone();
+    let (timed_out, timed_out_rx) = channel();
+    let (continue_read, continue_rx) = channel();
+    let continue_rx = Arc::new(Mutex::new(continue_rx));
+    let body_continue = continue_rx.clone();
+    let mut deps = HostDeps::new(Arc::new(RecordingDevice::default()));
+    deps.clock = clock.clone();
+    deps.programs.install(
+        ProgramSpec::new(
+            41,
+            Limits {
+                concurrency: 1.try_into().unwrap(),
+                pending_per_trigger: 2.try_into().unwrap(),
+                default: Policy::Ordered,
+                rights: Rights::ALL,
+            },
+        )
+        .entry(EntrySpec {
+            name: "read".into(),
+            access: Access::Concurrent(1.try_into().unwrap()),
+            default: Policy::Ordered,
+            rights: Rights::ALL,
+            body: Body::Thread(Arc::new(move |ctx: &mut ProgramCtx| {
+                let inside = Roi::new(1, 2, 8, 9).unwrap();
+                let first = ctx.frame_roi(inside);
+                timed_out.send(first.is_none()).unwrap();
+                body_continue.lock().unwrap().recv_timeout(Duration::from_secs(5)).unwrap();
+                let second = ctx.frame_roi(inside);
+                body_results.lock().unwrap().push((first, second));
+                ctx.reply(json!({"ok": true}));
+                Ok(())
+            })),
+        }),
+    );
+    let mut config = HostConfig::default();
+    config.programs.call_timeout_ms = 250;
+    let mut host = Host::new(config, deps);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let step = |host: &mut Host| {
+        assert!(Instant::now() < deadline, "host stalled during frame timeout recovery");
+        host.step(clock.now());
+        std::thread::yield_now();
+    };
+    while !host.scene.observed {
+        step(&mut host);
+    }
+
+    let area = Roi::new(0, 0, 32, 32).unwrap();
+    let inside = Roi::new(1, 2, 8, 9).unwrap();
+    let jpeg = crate::media::codec::encode_jpeg(&[70; 32 * 32 * 4], 32, 32, 80).unwrap();
+    let mut trigger = TriggerConfig::default();
+    trigger.source.kind = SourceKind::External;
+    trigger.source.external = Some(ExternalSpec { channel: "probe".into() });
+    trigger.target.kind = TargetKind::Program;
+    trigger.target.program = Some(ProgramRef { id: 41, version: None, function: "read".into() });
+    trigger.target.policy = QueuePolicy::Ordered;
+    trigger.lifecycle.renew_mode = RenewMode::Auto;
+    trigger.limits.expires_at_us = Some(u64::MAX / 2);
+    let reader = host.register(0, Ring::Reactor, Rights::ALL, Arc::new(trigger), start).unwrap();
+    let first = Arc::new(StoredFrame {
+        id: 1, width: 32, height: 32, encoded: true, pixels: jpeg.clone(),
+        captured_us: start, sequence: 1, scene: host.scene.epoch, geometry: area,
+    });
+    host.frames.publish_in_scene(first, host.scene.generation);
+
+    let runner = InProcRunner::new(&host.programs, host.frames.clone(), 1);
+    let (started, active) = channel();
+    let (release, blocked) = channel::<()>();
+    runner.pool.as_ref().unwrap().submit_short(move |_| {
+        started.send(()).unwrap();
+        let _ = blocked.recv_timeout(Duration::from_secs(10));
+    }, PoolToken::new()).unwrap();
+    active.recv_timeout(Duration::from_secs(5)).unwrap();
+    host.runners[0] = Box::new(runner);
+
+    assert_eq!(host.deliver(Event::ExternalChannel { channel: "probe".into() }, start), 1);
+    while host.program_pool_metrics().unwrap().short_queued == 0 {
+        step(&mut host);
+    }
+    assert!(timed_out_rx.recv_timeout(Duration::from_secs(5)).unwrap());
+    step(&mut host);
+    let now = start + 1_000;
+    clock.set(now);
+    // Keep the recovery assertion independent of codec cold-start time. The
+    // first read exercises the queued encoded crop, while the fresh publication
+    // proves a timed-out read does not poison a subsequent direct read.
+    let fresh = Arc::new(StoredFrame {
+        id: 2, width: 32, height: 32, encoded: false, pixels: vec![70; 32 * 32 * 4],
+        captured_us: now, sequence: 2, scene: host.scene.epoch, geometry: area,
+    });
+    host.frames.publish_in_scene(fresh, host.scene.generation);
+    continue_read.send(()).unwrap();
+    while results.lock().unwrap().is_empty() {
+        step(&mut host);
+    }
+    let results = results.lock().unwrap();
+    assert!(results[0].0.is_none());
+    assert_eq!(results[0].1.as_ref().map(|frame| (frame.sequence, frame.geometry)),
+        Some((2, inside)));
+    assert!(host.kernel().permits(reader, Rights::VIEW));
+    release.send(()).unwrap();
+    host.shutdown();
+}
