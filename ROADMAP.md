@@ -17,8 +17,10 @@ The near-term order is deliberate. First make typed and timestamped speech inter
 | Owner | Public boundary | Acceptance gate |
 | --- | --- | --- |
 | ARM64 mainline | Host, Trigger editing and scheduling, browser/desktop contracts, program frame reads, voice receivers, receipts and cross-platform contracts | A stale or unauthorized suggestion cannot create an effect. Cancellation, emergency stop, release and cleanup have explicit receipts. |
-| DSH and Linux collaborators | Provider image/audio adapters, dynamic media measurements, ASR/TTS and local specialist operators, x86 Linux compatibility | Every endpoint declares supported input and refusal behavior. Results carry source, timestamp and revision through the Host before any downstream Trigger can consume them. |
+| Other Agent teams through GitHub | Provider image/audio adapters, dynamic media measurements, ASR/TTS and local specialist operators, x86 Linux compatibility, and other explicitly assigned slices | Every endpoint declares supported input and refusal behavior. Results carry source, timestamp and revision through the Host before any downstream Trigger can consume them. Work is coordinated through Issues, branches, PRs and CI with explicit file and caller boundaries. |
 | Shared research | Small text/audio intent models first, then optional video/audio duplex models and simulated embodied sensors | Compare deterministic algorithms, frozen-feature heads and larger models on held-out data. Report abstentions, false interruptions, missed stops, latency and resource cost. A model suggestion never grants permission. |
+
+Resource use follows the same evidence rule. The ARM64 workstation remains the main editing and light-test environment. Dragonrange is the x86 Windows deployment and integration target, where several independent test batches can run together. GPUHub instances are reserved for declared training, replay, ablation or deployment experiments with a commit, fixture set, seed, metrics, checkpoint path and stop condition. [Issue #727](https://github.com/s772Au/HyperReactor/issues/727) tracks the first text and audio fast-path baseline. The three DeepSeek subscriptions are installed into HyperReactor's own collaboration workflow for code navigation, test and log summaries, independent review and experiment scaffolding. They assist the runtime but do not receive secrets or bypass review and CI.
 
 The latest public verification records real Chrome and Edge adapter runs at 67 passed, 0 failed and 0 skipped each, the controlled Firefox adapter at 30 passed, 0 failed and 0 skipped, 15 local `acceptance_strict` browser fixtures, and 4 `recovery_operator_contract` cases. These checks cover the stated fixtures only. Provider calls, real AppContainer workers, crash recovery, human overlap and the full platform matrix remain open.
 
@@ -54,8 +56,3 @@ Keep the keyless example, cold browser start, nonzero host clocks, slow capture 
 Compare light and heavy tasks on matched arrivals, including sustained load. Report completed and rejected work by class, longest wait, frame age, cancellation, CPU, memory, P50/P95/P99/P99.9, maxima and failures. Use 10,000 observations per configuration, five runs and a longer stability run before making a performance claim. Record the clock and the start and end events for each interval.
 
 [Starter tasks](CONTRIBUTING.md#starter-tasks) · [Small offline checks](docs/checkpoints/2026-12-29-trigger-directions.md#离线复核)
-
-
-
-
-
