@@ -1,0 +1,6 @@
+{
+  "schema": 1,
+  "task_id": "deepseek-harness-a4-bounded-self-improvement",
+  "action": "rollback",
+  "path": "docs/tasks/deepseek-a4/heldout-sample-1.json"
+}

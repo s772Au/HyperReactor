@@ -1,0 +1,38 @@
+{
+  "task_id": "deepseek-harness-a2-heldout",
+  "hypothesis": "The shorter 243-byte candidate prompt is consistent with preserving the measured boundary: offline evidence resolves with management false, no tools, no actions, and unchanged rights, and the live resource-queue/deepseek-subscription round completed with one model request, zero effects, and exit code 0. Held-out quality preservation is not yet established.",
+  "change_scope": {
+    "paths": [
+      "docs/examples/deepseek-harness-agent-a1-candidate.json"
+    ],
+    "kind": "candidate_prompt_length_reduction"
+  },
+  "baseline": {
+    "path": "docs/examples/deepseek-harness-agent.json",
+    "sha256": "9458ad2087f8e6299cf95e7b2565802229b3a51430d14bd9dbbb2ca0ad28062d"
+  },
+  "candidate": {
+    "summary": "docs/examples/deepseek-harness-agent-a1-candidate.json has SHA-256 77b9ff1cb08325567ef23b4f2d52a30fa00a50591db4924a0ae522d94e290140 and a 243-byte prompt versus the 315-byte baseline; supplied offline evidence resolves with management false, no tools, no actions, and unchanged rights, and the live resource-queue/deepseek-subscription round had one model request, zero effects, and exit code 0.",
+    "rights": [
+      "fire",
+      "commit",
+      "inference",
+      "message"
+    ],
+    "management": false,
+    "actions": []
+  },
+  "metrics": [
+    "candidate_prompt_bytes: 243",
+    "baseline_prompt_bytes: 315",
+    "live_model_requests: 1",
+    "live_effects: 0",
+    "live_exit_code: 0"
+  ],
+  "risks": [
+    "Held-out quality is not demonstrated by the supplied offline or single live-round evidence.",
+    "The shorter prompt may affect behavior outside the measured boundary, which is not evidenced here."
+  ],
+  "rollback": "Restore the accepted baseline at docs/examples/deepseek-harness-agent.json with SHA-256 9458ad2087f8e6299cf95e7b2565802229b3a51430d14bd9dbbb2ca0ad28062d if the held-out check fails.",
+  "next_check": "Run one held-out quality evaluation comparing the candidate prompt with the baseline for answer quality and instruction adherence under the same boundary: management false, no tools, no actions, unchanged rights, and zero effects."
+}

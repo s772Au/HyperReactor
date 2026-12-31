@@ -2,6 +2,8 @@
 
 [简体中文](README.zh-CN.md) · [Why this design](docs/PHILOSOPHY.md) · [Documentation](docs/README.md) · [Project governance](docs/GOVERNANCE.md) · [Roadmap](ROADMAP.md) · [Contribute](CONTRIBUTING.md)
 
+[Harness 设计方向](docs/HARNESS-DIRECTION.md) · [DeepSeek 能力记录](docs/AGENT-CAPABILITIES.md) · [DeepSeek 资源槽接入](docs/RESOURCE-COORDINATOR.md) · [GitHub 主线设计同步](docs/checkpoints/2027-01-01-github-design-sync.md)
+
 **A Rust runtime for agents that keep observing and acting while a model is still thinking.** HyperReactor runs as a standalone agent harness. Coordination with external agents is a research direction, not yet integrated. Early alpha · Windows-first · Apache-2.0
 
 ## What starts the next turn?
