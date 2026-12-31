@@ -4036,3 +4036,125 @@ fn direct_macro_set_track_and_drag_object_work_end_to_end() {
     rig.host.shutdown();
 }
 
+#[test]
+fn direct_macro_set_task_fails_closed_for_non_click_effects() {
+    use hyperreactor_kernel::adapter::Candidate;
+    use hyperreactor_kernel::host::program::tools::{CandidateObservation, CandidateOrigin};
+
+    let t_act = direct_trigger(Some(0), 95, None, "act", "auto", 10, all_rights());
+    let config = host_config(vec![t_act]);
+    let mut rig = Rig::start_without_model(&config);
+    let h_act = rig.handle("T1");
+    let scene_state = rig.host.scene().clone();
+    let viewport = scene_state.viewport.expect("observed viewport");
+    rig.host
+        .tools_mut()
+        .publish_candidates(&CandidateObservation {
+            items: vec![Candidate {
+                object_id: 77,
+                kind: "button".to_owned(),
+                label: "Submit".to_owned(),
+                x: 10,
+                y: 20,
+                w: 40,
+                h: 24,
+                selected: false,
+                generation: scene_state.epoch,
+            }],
+            namespace: 1,
+            epoch: scene_state.epoch,
+            revision: scene_state.revision,
+            captured_us: rig.now,
+            dpr: scene_state.dpr(),
+            viewport: hyperreactor_kernel::adapter::Viewport {
+                w: viewport.w,
+                h: viewport.h,
+                dpr: viewport.dpr,
+            },
+            roi: None,
+            request: 1,
+            generation: scene_state.generation,
+            issuer: Some(h_act),
+            required: Rights::VIEW | Rights::HID,
+            origin: CandidateOrigin::AdapterDom,
+        })
+        .expect("publish candidate");
+
+    let cases = [
+        ("dblclick", json!({}), 1u32),
+        ("fill", json!({"text": "hello"}), 2u32),
+        ("hover", json!({}), 3u32),
+        ("scroll", json!({"dx": 0, "dy": 120}), 4u32),
+        ("drag", json!({"to": [300, 400]}), 5u32),
+    ];
+    for (op, args, version) in cases {
+        let def = macro_def(
+            "95",
+            version,
+            json!([]),
+            "bool",
+            json!([
+                {
+                    "id": "act",
+                    "after": [],
+                    "rights": ["hid"],
+                    "body": {
+                        "kind": "effect",
+                        "op": op,
+                        "target": {"$set": {"kind": "button", "task": format!("task-{op}")}},
+                        "args": args,
+                        "resources": ["hid"],
+                        "high_risk": false
+                    }
+                },
+                {"id": "ret", "after": ["act"], "rights": [], "body": {"kind": "return", "value": true}}
+            ]),
+            json!(["hid"]),
+            json!({"actions": [op], "resources": ["hid"], "max_effects": 1, "allow_high_risk": false}),
+        );
+        publish(&mut rig, &def, &[h_act]);
+        rig.deliver("act");
+        rig.wait_for_macro_finished(version as usize);
+        assert_eq!(rig.acts().len(), 0, "{op} with $set.task must not emit an effect");
+        let finished = rig.events("macro.finished");
+        assert_eq!(
+            finished.last().unwrap().data["kind"],
+            "failed",
+            "{op} with $set.task must fail closed"
+        );
+    }
+
+    // Coordinate drag carrying $set.task must also fail closed when target is an object from $set.
+    let coord_drag = macro_def(
+        "95",
+        6,
+        json!([]),
+        "bool",
+        json!([
+            {
+                "id": "act",
+                "after": [],
+                "rights": ["hid"],
+                "body": {
+                    "kind": "effect",
+                    "op": "drag",
+                    "target": {"$set": {"kind": "button", "task": "task-coord-drag"}},
+                    "args": {"x": 15, "y": 25, "to": [200, 200]},
+                    "resources": ["hid"],
+                    "high_risk": false
+                }
+            },
+            {"id": "ret", "after": ["act"], "rights": [], "body": {"kind": "return", "value": true}}
+        ]),
+        json!(["hid"]),
+        json!({"actions": ["drag"], "resources": ["hid"], "max_effects": 1, "allow_high_risk": false}),
+    );
+    publish(&mut rig, &coord_drag, &[h_act]);
+    rig.deliver("act");
+    rig.wait_for_macro_finished(6);
+    assert_eq!(rig.acts().len(), 0, "coordinate drag with $set.task must not emit an effect");
+    let finished = rig.events("macro.finished");
+    assert_eq!(finished.last().unwrap().data["kind"], "failed");
+    rig.host.shutdown();
+}
+
