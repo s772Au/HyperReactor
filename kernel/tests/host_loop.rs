@@ -623,6 +623,97 @@ fn a_model_trigger_without_a_model_never_charges_admission() {
     );
 }
 
+#[test]
+fn an_unavailable_model_drops_a_fresh_broadcast_with_one_trigger_event_receipt() {
+    let mut world = World::new();
+    let mut config = TriggerConfig::default();
+    config.source.kind = SourceKind::External;
+    config.source.external = Some(ExternalSpec {
+        channel: "go".to_owned(),
+    });
+    config.target.kind = TargetKind::Llm;
+    config.limits.expires_at_us = Some(u64::MAX / 2);
+    let h = world
+        .host
+        .register(0, Ring::Reactor, Rights::ALL, Arc::new(config), NOW)
+        .unwrap();
+    let at = NOW + 10;
+    let started = world.host.deliver(
+        Event::ExternalChannel {
+            channel: "go".to_owned(),
+        },
+        at,
+    );
+    assert_eq!(started, 0, "no model round can start without a model");
+    let ledger = world.host.kernel().event_ledger(h).expect("event ledger");
+    assert_eq!(
+        (
+            ledger.offered,
+            ledger.admitted,
+            ledger.merged,
+            ledger.dropped,
+            ledger.pending
+        ),
+        (1, 0, 0, 1, 0)
+    );
+    assert_eq!(ledger.pending_since_us, None);
+    assert_eq!(ledger.pending_superseded, 0);
+    let receipts = world.events(EventKind::Other("trigger.event".to_owned()));
+    assert_eq!(receipts.len(), 1);
+    let receipt = &receipts[0];
+    assert_eq!(receipt.trigger, Some(h));
+    assert_eq!(receipt.at_us, at);
+    assert_eq!(receipt.data["outcome"], serde_json::json!("dropped"));
+    assert_eq!(
+        receipt.data["reason"],
+        serde_json::json!("host_unavailable")
+    );
+    assert_eq!(receipt.data["source"], serde_json::json!("external"));
+    assert_eq!(receipt.data["name"], serde_json::json!("go"));
+    assert_eq!(receipt.data["opportunity_us"], serde_json::json!(at));
+    assert_eq!(receipt.data["waited_us"], serde_json::json!(0));
+    assert_eq!(receipt.data["attempts"], serde_json::json!(1));
+    assert_eq!(receipt.data["merged"], serde_json::json!(0));
+    assert!(receipt.data["merged_into"].is_null());
+    assert_eq!(world.host.model_counters(), (0, 0));
+    assert_eq!(world.host.kernel().admission_charges(), (0, 0));
+    assert!(
+        world
+            .events(EventKind::Other("trigger.tick".to_owned()))
+            .is_empty()
+    );
+    // A later fresh broadcast is a new terminal opportunity, never a retained
+    // pending offer that could be retried after a model appears.
+    let later = at + 50;
+    assert_eq!(
+        world.host.deliver(
+            Event::ExternalChannel {
+                channel: "go".to_owned(),
+            },
+            later,
+        ),
+        0
+    );
+    let ledger = world.host.kernel().event_ledger(h).expect("event ledger");
+    assert_eq!(
+        (
+            ledger.offered,
+            ledger.admitted,
+            ledger.dropped,
+            ledger.pending
+        ),
+        (2, 0, 2, 0)
+    );
+    let receipts = world.events(EventKind::Other("trigger.event".to_owned()));
+    assert_eq!(receipts.len(), 2);
+    assert_eq!(
+        receipts[1].data["reason"],
+        serde_json::json!("host_unavailable")
+    );
+    assert_eq!(receipts[1].data["opportunity_us"], serde_json::json!(later));
+    assert!(!world.host.kernel().has_pending_event(h));
+}
+
 // ---------------------------------------------------------------------------
 // T04-LOOP: wakes and deadlines of the resident loop.
 //
