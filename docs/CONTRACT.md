@@ -42,7 +42,7 @@
 | `limits.expires_at_us` | uint | `null`（可省略；须与 max_fires 至少给一个） | hot | none | read, write | 绝对到期时刻；暂停期间继续计时 | 给出时 ≥ 1（绝对单调微秒）；与 max_fires 至少给一个 | 助手提议 DESIGN.md:54 |
 | `limits.budget.rpm_class` | enum(shared\|reserved\|voice) | `"shared"` | drain | re_admit | read, write | 模型额度池：周期预留、共享剩余、语音独立预留 | 模型 + 周期必须 reserved；模型 + 其他来源必须 shared；程序与宏目标必须 shared；voice 要求模型 + external | 用户原话 U050 L3441 |
 | `limits.budget.burst` | uint | `null` | drain | re_admit | read, write | 临时提额（额外 RPM） | 给出时 ≥ 1；仅模型目标；rpm_class=voice 时必须为 null | 用户原话 U050 L3441 |
-| `limits.budget.burst_ttl_ms` | uint | `null` | drain | re_admit | read, write | 临时提额的期限（毫秒），到期收回 | 给出时 ≥ 1；burst 为 null 时必须为 null；burst 的约束同样适用 | 实现需要：U050 L3441 临时提额绑定 Trigger、额度、TTL，内核 grant_burst(h, extra, until_us) 带到期时刻（kernel/src/admission.rs:230） |
+| `limits.budget.burst_ttl_ms` | uint | `null` | drain | re_admit | read, write | 临时提额的期限（毫秒），到期收回 | 给出时 ≥ 1；burst 为 null 时必须为 null；burst 的约束同样适用 | 实现需要：U050 L3441 临时提额绑定 Trigger、额度、TTL，内核 grant_burst(h, extra, until_us) 带到期时刻（kernel/src/admission/kernel.rs:223） |
 | `target.kind` | enum(llm\|program\|macro) | `"llm"` | drain | re_admit | read, write；别名 tg | 一轮执行什么；改动在在途轮次排空后生效 | 取值 llm \| program \| macro | 用户原话 U020 L839 |
 | `target.program.id` | uint | `0` | drain | none | read, write；别名 tg | 程序（编译版本）标识，由可信宿主映射 | kind=program 时对象必填且 ≥ 1（u64::MAX 为内核程序）；其他类型该对象必须为 null | 助手提议 DESIGN.md:122 |
 | `target.program.version` | uint | `null`（null 表示宿主当前版本） | drain | none | read, write；别名 tg | 固定版本；热切换由宿主执行 | 给出时 ≥ 1 | 助手提议 A045 L1359 |
