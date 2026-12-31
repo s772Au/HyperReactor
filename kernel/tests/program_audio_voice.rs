@@ -466,4 +466,3 @@ fn program_voice_indication_drives_voice_rounds_and_requires_signal() {
     assert!(matches!(s_res, Err(ProgramError::Refused(_))));
     assert!(!host2.is_estopped());
 }
-
