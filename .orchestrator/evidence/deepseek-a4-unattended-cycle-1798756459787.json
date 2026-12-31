@@ -1,0 +1,27 @@
+{
+  "schema": 1,
+  "task_id": "deepseek-harness-a4-bounded-self-improvement",
+  "steps": [
+    {
+      "action": "rollback_existing",
+      "result": "not_needed"
+    },
+    {
+      "action": "deepseek",
+      "result": "captured",
+      "evidence": "D:\\DSHD\\workspace\\HyperReact\\HyperReactor\\.orchestrator\\evidence\\deepseek-harness-1798756459451.json",
+      "proposal": "D:\\DSHD\\workspace\\HyperReact\\HyperReactor\\.orchestrator\\evidence\\deepseek-proposal-1798756459455.json",
+      "max_output_tokens": 4096
+    },
+    {
+      "action": "evaluate",
+      "result": "ok"
+    },
+    {
+      "action": "apply",
+      "result": "append_only_create",
+      "path": "docs/tasks/deepseek-a4/heldout-sample-1.json"
+    }
+  ],
+  "ok": true
+}

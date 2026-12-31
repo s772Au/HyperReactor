@@ -1,0 +1,42 @@
+{
+  "schema": 1,
+  "task_id": "deepseek-harness-a4-hardening",
+  "maturity": "mvp",
+  "status": "in_progress",
+  "candidates": {
+    "docs/tasks/deepseek-a4/heldout-sample-2.json": {
+      "successful_cycles": 1,
+      "required_cycles": 5
+    },
+    "docs/tasks/deepseek-a4/heldout-sample-3.json": {
+      "successful_cycles": 0,
+      "required_cycles": 5
+    }
+  },
+  "successful_cycle_receipts": [
+    ".orchestrator/evidence/deepseek-a4-hardening-cycle-1798759907192-success.json"
+  ],
+  "retained_failure_receipts": [
+    ".orchestrator/evidence/deepseek-a4-hardening-cycle-1798759593757.json",
+    ".orchestrator/evidence/deepseek-a4-hardening-cycle-1798760030532.json",
+    ".orchestrator/evidence/deepseek-a4-hardening-cycle-1798760063390.json",
+    ".orchestrator/evidence/deepseek-a4-hardening-cycle-1798760097098.json",
+    ".orchestrator/evidence/deepseek-a4-hardening-cycle-1798760419415.json",
+    ".orchestrator/evidence/deepseek-a4-hardening-cycle-1798760506745.json"
+  ],
+  "failure_classes": [
+    "empty_model_text",
+    "missing_candidate_input",
+    "baseline_mismatch",
+    "fixed_boundary_mismatch"
+  ],
+  "gate": {
+    "min_cycles_total": 10,
+    "min_cycles_per_candidate": 5,
+    "require_failure_receipt": true,
+    "require_rollback_reapply": true,
+    "require_distinct_candidate_digests": true
+  },
+  "decision": "Keep A4 at MVP and do not promote while the hardening gate is incomplete."
+}
+

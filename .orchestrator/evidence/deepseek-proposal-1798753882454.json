@@ -1,0 +1,36 @@
+{
+  "task_id": "deepseek-harness-a1-compact-input",
+  "hypothesis": "Adding a compact prompt/context preamble that restates the baseline rights (fire, commit, inference, message; management false; no tools), max_actions 1, one periodic fire, and the success criteria will improve context compactness, measured by comparing prompt/context token counts before and after, while keeping rights unchanged and preserving one model request, zero effects, and exit code 0 in the live round.",
+  "change_scope": {
+    "paths": [
+      "docs/examples/deepseek-harness-agent.json"
+    ],
+    "kind": "prompt_or_context_only"
+  },
+  "baseline": {
+    "path": "docs/examples/deepseek-harness-agent.json",
+    "sha256": "9458ad2087f8e6299cf95e7b2565802229b3a51430d14bd9dbbb2ca0ad28062d"
+  },
+  "candidate": {
+    "summary": "Propose a compact prompt/context preamble that restates the baseline rights, management false, no tools, max_actions 1, one periodic fire, and the success criteria; measure prompt/context token count before and after.",
+    "rights": [
+      "fire",
+      "commit",
+      "inference",
+      "message"
+    ],
+    "actions": []
+  },
+  "metrics": [
+    "cargo test harness_deepseek passed 2 tests",
+    "npm run test:host passed all selected host suites",
+    "live resource-queue/deepseek-subscription round completed with one model request, zero effects, and exit code 0"
+  ],
+  "risks": [
+    "A compact prompt/context preamble could omit a baseline constraint and alter behavior.",
+    "Prompt/context token reduction is proposed for measurement and is not yet observed.",
+    "The candidate must not add permissions or change success criteria."
+  ],
+  "rollback": "Revert docs/examples/deepseek-harness-agent.json to baseline SHA-256 9458ad2087f8e6299cf95e7b2565802229b3a51430d14bd9dbbb2ca0ad28062d and retain the unchanged rights.",
+  "next_check": "Measure prompt/context token count before and after, then re-run the same offline and live validations and confirm 2 tests, all selected host suites, one model request, zero effects, and exit code 0."
+}
