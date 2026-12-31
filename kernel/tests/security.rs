@@ -973,12 +973,12 @@ fn redaction_does_not_skip_long_secret_keys() {
     let mut value = json!({
         "client_secret_production": "client-secret-value",
         "access_token_for_worker_v2": "worker-token-value",
-        "ordinary_description_for_production": "keep this text"
+        "ordinary_description_for_production": "keep this text",\n        "author": "keep the author"
     });
     redact_value(&mut value);
     assert_eq!(value["client_secret_production"], json!(SECRET));
     assert_eq!(value["access_token_for_worker_v2"], json!(TOKEN));
-    assert_eq!(value["ordinary_description_for_production"], json!("keep this text"));
+    assert_eq!(value["ordinary_description_for_production"], json!("keep this text"));\n    assert_eq!(value["author"], json!("keep the author"));
 
     let redacted = redact_url(
         "https://example.com/cb?client_secret_production=client-secret-value&ok=1",
