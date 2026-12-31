@@ -3021,3 +3021,65 @@ fn group_pause_and_resume_use_visible_members_and_require_individual_grants() {
     assert_eq!(w.tg(root, "pause group:invisible"), Err(Error::Denied));
     assert!(w.tg(root, "delete group:watch").is_err());
 }
+
+#[test]
+fn group_receipts_report_live_member_counts_and_repeats_do_not_bump_versions() {
+    let mut w = World::new();
+    let (root, sup, leaf, peer) = (w.root, w.sup, w.leaf, w.peer);
+    for (target, name) in [(sup, "T2"), (leaf, "T3"), (peer, "T4")] {
+        w.h.allow(root, target, "write:identity.group").unwrap();
+        assert_eq!(
+            w.tg(
+                root,
+                &format!("set {name} {}", json!({"identity": {"group": "watch"}}))
+            ),
+            Ok(json!(true))
+        );
+    }
+    for target in [sup, leaf] {
+        w.h.allow(root, target, "read:identity.group").unwrap();
+        w.h.allow(root, target, "pause").unwrap();
+    }
+    w.h.allow(root, sup, "stop").unwrap();
+    // A revoked member still carries the group name and read grant, but the
+    // group command skips terminated instances. The unreadable peer is skipped
+    // by visibility, so only the live readable leaf is matched.
+    assert_eq!(w.tg(root, "stop T2 fire").unwrap(), json!(true));
+    assert_eq!(w.h.kernel().state(sup).unwrap().status(), Status::Revoked);
+    let version = |who: &World, target| who.h.kernel().state(target).unwrap().version().get();
+    let enabled = |who: &World, target| who.h.kernel().config(target).unwrap().lifecycle.enabled;
+    let sup_version = version(&w, sup);
+    let leaf_version = version(&w, leaf);
+    let peer_version = version(&w, peer);
+
+    assert_eq!(
+        w.tg(root, "pause group:watch").unwrap(),
+        json!({"ok": true, "members": 1, "changed": 1})
+    );
+    assert_eq!(version(&w, leaf), leaf_version + 1);
+    assert!(!enabled(&w, leaf));
+    assert_eq!(version(&w, sup), sup_version);
+    assert!(enabled(&w, sup));
+    assert_eq!(version(&w, peer), peer_version);
+    assert!(enabled(&w, peer));
+    // Repeating an already-applied group command reports zero changed members
+    // and leaves every member's version untouched.
+    assert_eq!(
+        w.tg(root, "pause group:watch").unwrap(),
+        json!({"ok": true, "members": 1, "changed": 0})
+    );
+    assert_eq!(version(&w, leaf), leaf_version + 1);
+    assert_eq!(
+        w.tg(root, "resume group:watch").unwrap(),
+        json!({"ok": true, "members": 1, "changed": 1})
+    );
+    assert_eq!(version(&w, leaf), leaf_version + 2);
+    assert!(enabled(&w, leaf));
+    assert_eq!(
+        w.tg(root, "resume group:watch").unwrap(),
+        json!({"ok": true, "members": 1, "changed": 0})
+    );
+    assert_eq!(version(&w, leaf), leaf_version + 2);
+    assert_eq!(version(&w, sup), sup_version);
+    assert_eq!(version(&w, peer), peer_version);
+}
