@@ -253,12 +253,15 @@ fn parallel_read_only_roles_and_approval_gate_are_audited() {
     );
 
     assert_eq!(
-        host.deliver(
-            Event::Signal {
-                name: "collab.approved".into()
-            },
-            clock.now()
-        ),
+        host.deliver_signal_with_payload(
+            "collab.approved",
+            serde_json::json!({
+                "approval_id": "approval-42",
+                "reports": ["navigation#1", "test-plan#1"],
+            }),
+            clock.now(),
+        )
+        .expect("bounded approval payload is accepted"),
         1
     );
     pump(&mut host, &clock, |host| {
@@ -270,6 +273,16 @@ fn parallel_read_only_roles_and_approval_gate_are_audited() {
         requests
             .iter()
             .any(|request| request.provider == "opendesign-amr-pro")
+    );
+    let summary_request = requests
+        .iter()
+        .find(|request| request.provider == "opendesign-amr-pro")
+        .expect("approval starts the summary route");
+    let summary_input = serde_json::to_string(&summary_request.input)
+        .expect("summary request input is serializable");
+    assert!(
+        summary_input.contains("approval-42") && summary_input.contains("navigation#1"),
+        "approval payload must reach the signal-sourced summary block: {summary_input}"
     );
     let events = host.bus().snapshot(0);
     assert!(

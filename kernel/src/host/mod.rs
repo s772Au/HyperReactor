@@ -4413,7 +4413,8 @@ impl Host {
     /// subscribe to it. The scheduler still decides whether a round starts;
     /// the host only routes the event and drives what follows.
     pub fn deliver(&mut self, event: impl Into<crate::triggers::Event>, now: u64) -> usize {
-        self.deliver_inner(event, now, None)
+        self.deliver_inner(event, now, None, None)
+            .unwrap_or_default()
     }
 
     /// Deliver as in [`Self::deliver`] and subscribe to the committed plain text
@@ -4426,8 +4427,30 @@ impl Host {
         now: u64,
     ) -> (usize, Vec<ModelTextReceipt>) {
         let mut replies = Vec::new();
-        let started = self.deliver_inner(event, now, Some(&mut replies));
+        let started = self
+            .deliver_inner(event, now, Some(&mut replies), None)
+            .unwrap_or_default();
         (started, replies)
+    }
+
+    /// Deliver a trusted, bounded signal payload to every matching Trigger.
+    ///
+    /// This is the embedding boundary for local coordinators such as an
+    /// approval gate. The payload is checked by the same kernel limit used by
+    /// Program and model signal paths. It carries report metadata only and
+    /// does not grant a Trigger any additional rights.
+    pub fn deliver_signal_with_payload(
+        &mut self,
+        name: impl Into<String>,
+        payload: serde_json::Value,
+        now: u64,
+    ) -> Result<usize, crate::tools::Error> {
+        self.deliver_inner(
+            crate::triggers::Event::Signal { name: name.into() },
+            now,
+            None,
+            Some(payload),
+        )
     }
 
     fn deliver_inner(
@@ -4435,7 +4458,8 @@ impl Host {
         event: impl Into<crate::triggers::Event>,
         now: u64,
         mut replies: Option<&mut Vec<ModelTextReceipt>>,
-    ) -> usize {
+        payload: Option<serde_json::Value>,
+    ) -> Result<usize, crate::tools::Error> {
         self.now = now;
         // A direct Harness::tg grant/revoke since the last step is mirrored
         // before the first turn is dispatched (deliver/dispatch are public
@@ -4443,13 +4467,13 @@ impl Host {
         #[cfg(feature = "sqlite")]
         self.sync_archive_acl();
         if self.estopped.is_some() {
-            return 0;
+            return Ok(0);
         }
         // A trusted local Stop in the cross-thread mailbox preempts every new
         // delivery/turn before any model or program work starts here.
         self.prepare_admission(now);
         if self.estopped.is_some() {
-            return 0;
+            return Ok(0);
         }
         // A direct deliver may be the first call after a grant or approval was
         // withdrawn; refresh the symbol menus before the kernel snapshots a
@@ -4469,7 +4493,10 @@ impl Host {
             let kernel = self.harness.kernel();
             (kernel.admission_charges().1, kernel.admission_release_epoch())
         };
-        let turns = self.harness.kernel_mut().deliver(event, now, |_handle| model);
+        let turns = self
+            .harness
+            .kernel_mut()
+            .deliver_with(event, payload, now, |_handle| model)?;
         let refusals = self.harness.kernel_mut().take_admission_notices();
         self.drain_event_notices();
         let started = turns.len();
@@ -4489,7 +4516,7 @@ impl Host {
             }
         }
         self.drive(now);
-        started
+        Ok(started)
     }
 
     /// Whether this event is delivered to a live Trigger on the voice lane:
