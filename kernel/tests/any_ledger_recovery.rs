@@ -1368,3 +1368,315 @@ fn operator_in_flight_gates_cover_sealed_scene_reservations_of_recovered_fences(
     runtime.shutdown(&mut world.host);
     world.cleanup();
 }
+
+// ---------------------------------------------------------------------------
+// Recovery fence capacity rules through the public TargetSet API: recovered
+// consumed fences are never recycled by ordinary consumption, ordinary entries
+// are recycled first at consumed_limit, and a key whose consumed set is
+// entirely recovered fences at capacity fails closed with no device start
+// until an explicit operator confirm/release frees it. Explicit
+// resolve_quarantine(Consumed) may recycle the oldest recovered entry to keep
+// the bounded ledger within capacity, and the resolved consumed entry stays
+// recovered.
+// ---------------------------------------------------------------------------
+
+mod recovered_fence_capacity {
+    use super::*;
+    use hyperreactor_kernel::{
+        Decision, Kernel,
+        roi::Roi,
+        targets::{Disposition, LedgerLimits, Member, Observation, Receipt, TargetSet},
+        tools::{Action, Status, Stream, Submission},
+        tracking::Identity,
+        triggers::{Source, Target, Trigger},
+    };
+
+    const TASK: TaskKey = TaskKey { scope: 7, id: 41 };
+
+    fn identity(object: u64) -> Identity {
+        Identity {
+            namespace: 1,
+            object,
+            generation: 1,
+        }
+    }
+
+    fn member(object: u64) -> Member {
+        Member {
+            id: identity(object),
+            bounds: Roi::new(object as i32, 1, 1, 1).unwrap(),
+            visible: true,
+        }
+    }
+
+    fn tight_limits() -> LedgerLimits {
+        LedgerLimits {
+            lease_ttl_us: 100,
+            task_ttl_us: 10_000,
+            consumed_limit: 2,
+            quarantine_limit: 2,
+            task_limit: 1,
+        }
+    }
+
+    fn page(objects: &[u64]) -> impl Fn(u64) -> Option<Observation> + Send + Sync + 'static {
+        let observation = Observation {
+            scene: Scene {
+                namespace: 1,
+                epoch: 1,
+            },
+            version: 1,
+            captured_us: 0,
+            members: objects.iter().copied().map(member).collect(),
+        };
+        move |_| Some(observation.clone())
+    }
+
+    fn restored_set(
+        objects: &[u64],
+        consumed: &[u64],
+        quarantined: &[(u64, AnyFenceReasonCheckpoint, u64)],
+    ) -> TargetSet {
+        let set = TargetSet::with_source(
+            Roi::new(0, 0, 100, 100).unwrap(),
+            1_000_000,
+            page(objects),
+            tight_limits(),
+        )
+        .expect("positive limits create a dynamic set");
+        let snapshot = AnyFenceCheckpoint {
+            version: ANY_FENCE_CHECKPOINT_VERSION,
+            captured_us: 0,
+            tasks: vec![AnyFenceTaskCheckpoint {
+                task: [TASK.scope, TASK.id],
+                consumed: consumed.iter().map(|object| [1, *object, 1]).collect(),
+                quarantined: quarantined
+                    .iter()
+                    .map(|(object, reason, since_us)| AnyFenceQuarantineCheckpoint {
+                        member: [1, *object, 1],
+                        reason: *reason,
+                        since_us: *since_us,
+                    })
+                    .collect(),
+                last_active_us: 0,
+            }],
+            pending: Vec::new(),
+        };
+        set.checkpoint_restore(&snapshot)
+            .expect("a fresh dynamic set accepts a valid fence snapshot");
+        set
+    }
+
+    fn fixture() -> (Kernel, Handle) {
+        let mut kernel = Kernel::new(1);
+        let handle = kernel
+            .register_trigger(
+                0,
+                Rights::ALL,
+                Trigger {
+                    target: Target::Program(90),
+                    source: Source::External,
+                    expires_us: u64::MAX,
+                    max_fires: 100.try_into().unwrap(),
+                    policy: None,
+                },
+            )
+            .unwrap();
+        (kernel, handle)
+    }
+
+    fn queue(kernel: &mut Kernel, handle: Handle, set: &TargetSet, now: u64) -> Stream {
+        let turn = kernel
+            .trigger(handle, Event::External, now, || panic!())
+            .unwrap();
+        kernel
+            .program_any_click_dynamic(turn, &set.grant(handle), TASK, now, |_, _| true)
+            .unwrap()
+    }
+
+    fn dispatch(kernel: &mut Kernel, now: u64, reply: Submission) -> (Option<(i32, i32)>, Status) {
+        let mut at = None;
+        let (_, status) = kernel
+            .dispatch_next(
+                || now,
+                |_, job, _| {
+                    if let Action::Click { x, y } = &job.action {
+                        at = Some((*x, *y));
+                    }
+                    reply
+                },
+            )
+            .unwrap()
+            .expect("a queued round");
+        (at, status)
+    }
+
+    fn collect(kernel: &mut Kernel, stream: Stream) -> Status {
+        kernel.collect_program(stream, Decision::Renew).unwrap().0
+    }
+
+    #[test]
+    fn recovered_consumed_fence_survives_ordinary_consumption_at_capacity() {
+        let set = restored_set(&[1, 2, 3], &[1], &[]);
+        let (mut kernel, handle) = fixture();
+
+        // The recovered member 1 is blocked: the first ordinary receipt consumes member 2.
+        let first = queue(&mut kernel, handle, &set, 0);
+        let (at, status) = dispatch(&mut kernel, 0, Submission::Complete);
+        assert_eq!((at, status), (Some((2, 1)), Status::Success));
+        assert_eq!(
+            set.receipt(first, Receipt::Success, 0),
+            Disposition::Consumed
+        );
+        assert_eq!(collect(&mut kernel, first), Status::Success);
+        assert_eq!(
+            set.ledger_stats(TASK).consumed,
+            2,
+            "one recovered plus one ordinary entry"
+        );
+
+        // At consumed_limit=2 the ordinary entry is recycled first: member 3 is selected.
+        let second = queue(&mut kernel, handle, &set, 1);
+        let (at, status) = dispatch(&mut kernel, 1, Submission::Complete);
+        assert_eq!((at, status), (Some((3, 1)), Status::Success));
+        assert_eq!(
+            set.receipt(second, Receipt::Success, 1),
+            Disposition::Consumed
+        );
+        assert_eq!(collect(&mut kernel, second), Status::Success);
+        assert_eq!(
+            set.ledger_stats(TASK).consumed,
+            2,
+            "consumed capacity stays bounded"
+        );
+
+        // The oldest ordinary entry (member 2) was recycled and is selectable again;
+        // recovered member 1 was never dropped by ordinary capacity pressure.
+        let third = queue(&mut kernel, handle, &set, 2);
+        let (at, status) = dispatch(&mut kernel, 2, Submission::Complete);
+        assert_eq!((at, status), (Some((2, 1)), Status::Success));
+        assert_eq!(
+            set.receipt(third, Receipt::Success, 2),
+            Disposition::Consumed
+        );
+        assert_eq!(collect(&mut kernel, third), Status::Success);
+        let stats = set.ledger_stats(TASK);
+        assert_eq!((stats.consumed, stats.quarantined, stats.held), (2, 0, 0));
+    }
+
+    #[test]
+    fn full_recovered_consumed_fence_blocks_reservations_until_operator_disposition() {
+        let set = restored_set(&[1, 2, 3], &[1, 2], &[]);
+        let (mut kernel, handle) = fixture();
+
+        // Idle TTL never removes recovered fences and offers no TTL wake.
+        let swept = set.sweep(20_000);
+        assert_eq!(
+            (swept.released, swept.quarantined, swept.stale, swept.tasks),
+            (0, 0, 0, 0),
+            "recovered consumed fences do not idle-expire"
+        );
+        let stats = set.ledger_stats(TASK);
+        assert_eq!((stats.consumed, stats.quarantined, stats.held), (2, 0, 0));
+        assert_eq!(set.next_deadline_us(20_000), None);
+
+        // Every consumed entry is a recovered fence at consumed_limit: a queued
+        // round is refused at dispatch without ever starting the device action.
+        let blocked = queue(&mut kernel, handle, &set, 20_000);
+        let (at, status) = dispatch(&mut kernel, 20_000, Submission::Complete);
+        assert_eq!((at, status), (None, Status::ConditionFailed));
+        assert_eq!(collect(&mut kernel, blocked), Status::ConditionFailed);
+        let stats = set.ledger_stats(TASK);
+        assert_eq!((stats.consumed, stats.quarantined, stats.held), (2, 0, 0));
+
+        // Explicit operator confirm clears the fence and admits new work.
+        assert!(set.confirm_task(TASK, 20_020));
+        let cleared = set.ledger_stats(TASK);
+        assert_eq!(
+            (cleared.consumed, cleared.quarantined, cleared.held),
+            (0, 0, 0)
+        );
+        let confirmed = queue(&mut kernel, handle, &set, 20_020);
+        let (at, status) = dispatch(&mut kernel, 20_020, Submission::Complete);
+        assert_eq!((at, status), (Some((1, 1)), Status::Success));
+        assert_eq!(
+            set.receipt(confirmed, Receipt::Success, 20_020),
+            Disposition::Consumed
+        );
+        assert_eq!(collect(&mut kernel, confirmed), Status::Success);
+        assert_eq!(set.ledger_stats(TASK).consumed, 1);
+
+        // Explicit operator release is the other way out of the fail-closed state.
+        let released_set = restored_set(&[1, 2, 3], &[1, 2], &[]);
+        let (mut other_kernel, other_handle) = fixture();
+        assert!(released_set.release_task(TASK, 20_010));
+        let cleared = released_set.ledger_stats(TASK);
+        assert_eq!(
+            (cleared.consumed, cleared.quarantined, cleared.held),
+            (0, 0, 0)
+        );
+        let released = queue(&mut other_kernel, other_handle, &released_set, 20_010);
+        let (at, status) = dispatch(&mut other_kernel, 20_010, Submission::Complete);
+        assert_eq!((at, status), (Some((1, 1)), Status::Success));
+        assert_eq!(
+            released_set.receipt(released, Receipt::Success, 20_010),
+            Disposition::Consumed
+        );
+        assert_eq!(collect(&mut other_kernel, released), Status::Success);
+        assert_eq!(released_set.ledger_stats(TASK).consumed, 1);
+    }
+
+    #[test]
+    fn resolved_quarantine_consumed_recycles_oldest_recovered_entry_within_capacity() {
+        let set = restored_set(
+            &[1, 2, 3],
+            &[1, 2],
+            &[(3, AnyFenceReasonCheckpoint::Uncertain, 500)],
+        );
+        let (mut kernel, handle) = fixture();
+        assert_eq!(set.ledger_stats(TASK).quarantined, 1);
+
+        // Resolving the recovered quarantine as Consumed needs room in the full
+        // consumed set: only the oldest recovered consumed entry (member 1) is
+        // recycled, and the resolved member 3 joins as a recovered fence.
+        assert_eq!(
+            set.resolve_quarantine(TASK, identity(3), Resolution::Consumed, 20_000),
+            Disposition::Consumed
+        );
+        let stats = set.ledger_stats(TASK);
+        assert_eq!((stats.consumed, stats.quarantined, stats.held), (2, 0, 0));
+        let exported = set
+            .checkpoint_export(20_000)
+            .expect("bounded recovered ledger exports")
+            .expect("the ledger still carries fences");
+        assert_eq!(exported.tasks.len(), 1);
+        assert_eq!(exported.tasks[0].consumed, vec![[1, 2, 1], [1, 3, 1]]);
+        assert!(exported.tasks[0].quarantined.is_empty());
+
+        // The resolved entry stays a recovered fence across idle sweep and the
+        // key remains fail-closed while every consumed slot is recovered.
+        let swept = set.sweep(60_000);
+        assert_eq!(
+            (swept.released, swept.quarantined, swept.stale, swept.tasks),
+            (0, 0, 0, 0)
+        );
+        assert_eq!(set.ledger_stats(TASK).consumed, 2);
+        assert_eq!(set.next_deadline_us(60_000), None);
+        let blocked = queue(&mut kernel, handle, &set, 60_000);
+        let (at, status) = dispatch(&mut kernel, 60_000, Submission::Complete);
+        assert_eq!((at, status), (None, Status::ConditionFailed));
+        assert_eq!(collect(&mut kernel, blocked), Status::ConditionFailed);
+
+        // Only an explicit confirm clears the all-recovered consumed set.
+        assert!(set.confirm_task(TASK, 60_001));
+        let confirmed = queue(&mut kernel, handle, &set, 60_001);
+        let (at, status) = dispatch(&mut kernel, 60_001, Submission::Complete);
+        assert_eq!((at, status), (Some((1, 1)), Status::Success));
+        assert_eq!(
+            set.receipt(confirmed, Receipt::Success, 60_001),
+            Disposition::Consumed
+        );
+        assert_eq!(collect(&mut kernel, confirmed), Status::Success);
+        assert_eq!(set.ledger_stats(TASK).consumed, 1);
+    }
+}
