@@ -14,7 +14,7 @@
 
 ## 已完成的本地波次
 
-`research/duplex/hyperreactor/` 收录可复核的源代码、`training_plan.json`、`coverage.json` 和 Host/Voice 集成摘要。GPUHUB-A 与 GPUHUB-B 各探测到两张 RTX 4090D、32 个 CPU 线程和约 119 GiB RAM。队列结束时没有活动租约，审计序列 1–215 连续。
+`research/duplex/hyperreactor/` 收录可复核的源代码、`training_plan.json`、`coverage.json` 和 Host/Voice 集成摘要。GPUHUB-A 与 GPUHUB-B 各探测到两张 RTX 4090D、32 个 CPU 线程和约 119 GiB RAM。队列结束时没有活动租约，审计序列 1–231 连续，后续三种子复核结束时没有活动租约。
 
 - 冻结 Whisper-small 与多语 DistilBERT 的文本、语音和配对融合头
 - MINDs14 zh-CN 的通用语音、文本和跨模态 specialist
@@ -23,8 +23,15 @@
 - 24,576 个合成双模态前缀决策的因果策略回放
 - Host `host_llm` 164/164、Voice Control 53/53，以及无设备副作用的正式 Host 夹具自测
 
+## 三种子跨模态复核
+
+GPUHUB-A 的 GPU0 运行 seed45，GPUHUB-B 的 GPU0 和 GPU1 并行运行 seed46 与 seed47。三次运行使用同一份 502 行 MINDs14 zh-CN 配对数据，数据摘要为 `cea0246e1a54afe5a3ab9d9542baa53c7cb45fc8f4e28e7872ebafefb25ba99d`。accuracy 的均值为 0.940594，样本标准差为 0.026196，范围为 0.910891–0.960396。macro-F1 的均值为 0.939703，样本标准差为 0.032869，范围为 0.901803–0.960391。三次运行的 head-only P95 均值为 0.146156 ms。
+
+完整的脱敏结构化记录见 `research/duplex/hyperreactor/evidence/minds14-fusion-followup-seeds45-47.json`，复核说明见 `research/duplex/hyperreactor/evidence/MINDS14-FUSION-FOLLOWUP-20261231.md`。seed 之间的差异足以说明随机划分方差，最高单次结果不能作为晋级依据。该模型仍是通用银行意图 specialist，不是 HyperReactor 的停止、改口、查询或无意图标签。
+
 ## 证据解释与待证条件
 
 四标签夹具的 100% 结果只证明架构和标签路径，音频是受控音调/噪声代理，文字来自 48 行手写夹具。MINDs14 是通用银行意图任务，不是 HyperReactor 的停止、改口或查询标签。目标和运动结果来自合成场景。它们不能证明麦克风、ASR、说话人重叠、回声、真实轨迹、全双工延迟或真人打断质量。
 
 晋级前需要独立编写的多语种、多说话人、部分与修订转写、重叠/回声、真实目标轨迹和 Host 回执回放。任何模型分数都不能替代可信 Stop 路径，也不能放宽资源、权限或停止条件。
+
