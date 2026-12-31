@@ -180,3 +180,33 @@ fn unmatched_size_falls_back_and_spares_are_bounded() {
     assert_eq!(f.bytes(), &[9; 4]);
     assert_eq!(reserve.hits(), 0);
 }
+
+#[test]
+fn plan_accepts_sixteen_regions_and_rejects_empty_or_seventeen() {
+    use hyperreactor_kernel::roi::RoiPlan;
+    assert!(RoiPlan::new(&[]).is_none());
+    let disjoint: Vec<_> = (0..16).map(|i| rect(i * 2, 0, 2, 1)).collect();
+    let plan = RoiPlan::new(&disjoint).unwrap();
+    assert!(!plan.split());
+    assert_eq!(plan.inventory(), disjoint);
+    for &region in &disjoint {
+        assert_eq!(
+            plan.parts(region).unwrap().collect::<Vec<_>>(),
+            vec![region]
+        );
+    }
+    let shared = rect(-4, 7, 9, 3);
+    let identical = [shared; 16];
+    let plan = RoiPlan::new(&identical).unwrap();
+    assert!(plan.split());
+    assert_eq!(plan.inventory(), vec![shared]);
+    for &region in &identical {
+        assert_eq!(
+            plan.parts(region).unwrap().collect::<Vec<_>>(),
+            vec![shared]
+        );
+    }
+    assert!(plan.parts(rect(0, 0, 1, 1)).is_none());
+    let seventeen: Vec<_> = (0..17).map(|i| rect(i * 2, 0, 2, 1)).collect();
+    assert!(RoiPlan::new(&seventeen).is_none());
+}
