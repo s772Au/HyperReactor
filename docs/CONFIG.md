@@ -60,7 +60,7 @@ hr-host voice-query --config <host.json> (--transcript <text> | --transcript-fil
 
 浏览器、合成桌面、原生 Windows 桌面与自定义 stdio 设备的能力边界见[浏览器与桌面能力矩阵](BROWSER-DESKTOP-CAPABILITY-MATRIX.md)。该矩阵是适配器入口、支持能力和明确拒绝路径的索引。
 
-省略 `device.kind` 时沿用 `browser`。例如，将 `device.channel` 设为 `msedge` 可让随附的 Chromium 浏览器适配器请求该通道。要使用受控 Firefox 适配器，请同时把 `device.adapter` 指向 `browser/firefox-adapter.mjs`，把 `device.channel` 设为 `firefox`，并按 [Firefox 适配器说明](FIREFOX-ADAPTER.md) 设置 `device.allow_roots` 或 `device.allow_origins` 的来源边界。宿主会把这些字段逐项传为 `--allow-root`、`--allow-origin`，适配器必须明确支持这些参数。其他浏览器引擎也需要相应的适配器。
+省略 `device.kind` 时沿用 `browser`。例如，将 `device.channel` 设为 `msedge` 可让随附的 Chromium 浏览器适配器请求该通道。要使用受控 Firefox 适配器，请同时把 `device.adapter` 指向 `browser/firefox-adapter.mjs`，把 `device.channel` 设为 `firefox`，并按 [Firefox 适配器说明](FIREFOX-ADAPTER.md) 设置 `device.allow_roots` 或 `device.allow_origins` 的来源边界。宿主会把这些字段逐项传为 `--allow-root`、`--allow-origin`，适配器必须明确支持这些参数。Windows `hr-host` 在 Firefox Host Job 兼容性完成前会在派发前返回 `capability_unavailable: firefox_host_job`，不会启动适配器。其他浏览器引擎也需要相应的适配器。
 
 随附适配器在 `device.viewport` 为 `native` 时使用浏览器实际的视口和缩放比例。请省略 `device.device_scale_factor` 或设为 `null`。若要指定倍率，请使用固定视口（例如 `1024x768`）或默认视口。自定义适配器仍会收到显式配置的两个参数。
 
