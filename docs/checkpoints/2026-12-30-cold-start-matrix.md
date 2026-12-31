@@ -2,7 +2,7 @@
 
 [基准文档](../COLD-START-MATRIX.md) · [测试入口](../TESTING.md#cold-start-matrix) · [路线图](../../ROADMAP.md#portability-and-performance) · [贡献者入门](../../CONTRIBUTING.md#starter-tasks)
 
-本次为 ROADMAP “Characterize cold start” 和贡献者 starter task 增加一个可离线实跑的统一矩阵。最终 rebase 后父提交为 `b2f00383b1b43d2fa104d2a74256437286d9805d`，分支 `bench/cold-start-matrix-20261230`，只新增四个文件，不修改既有测试、生产源码、Cargo 配置或任何开放 PR 文件。
+本次为 ROADMAP “Characterize cold start” 和贡献者 starter task 增加一个可离线实跑的统一矩阵。最终 rebase 后父提交为 `d0b2d817ec88a46e7d5c14c46aef8779685d8161`，分支 `codex-infra/cold-start-matrix-r24`，只新增四个文件，不修改既有测试、生产源码、Cargo 配置或任何开放 PR 文件。
 
 ## 交付内容
 
