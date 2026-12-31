@@ -1281,3 +1281,116 @@ fn hr_host_binary_operator_startup_refuses_invalid_actor_or_bound_port_before_an
     drop(held);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn operator_requires_exactly_one_host_operator_and_authorization_header_and_accepts_localhost() {
+    let mut world = OperatorWorld::new();
+    let mut runtime =
+        OperatorRuntime::start(&mut world.host, "operator-a", TOKEN.as_bytes().to_vec(), 0)
+            .unwrap();
+    let port = runtime.local_addr().port();
+    let host = format!("127.0.0.1:{port}");
+    let wrong_port = if port == 1 { 2 } else { port - 1 };
+    let wrong_host = format!("127.0.0.1:{wrong_port}");
+    let body = r#"{"op":"list"}"#;
+    let content_length = body.len();
+    let framing = "Connection: close\r\nContent-Type: application/json\r\n";
+
+    let refused_before = events(&world.host, "operator.refused").len();
+    let acts_before = world.device.acts().len();
+    let raw_cases: Vec<(Vec<u8>, u16, &str)> = vec![
+        (
+            format!(
+                "POST {OPERATOR_PATH} HTTP/1.1\r\nAuthorization: Bearer {TOKEN}\r\nX-HRT-Operator: 1\r\n{framing}Content-Length: {content_length}\r\n\r\n{body}"
+            )
+            .into_bytes(),
+            400,
+            "InvalidHost",
+        ),
+        (
+            format!(
+                "POST {OPERATOR_PATH} HTTP/1.1\r\nHost: {host}\r\nHost: {host}\r\nAuthorization: Bearer {TOKEN}\r\nX-HRT-Operator: 1\r\n{framing}Content-Length: {content_length}\r\n\r\n{body}"
+            )
+            .into_bytes(),
+            400,
+            "InvalidHost",
+        ),
+        (
+            format!(
+                "POST {OPERATOR_PATH} HTTP/1.1\r\nHost: {host}\r\nAuthorization: Bearer {TOKEN}\r\nX-HRT-Operator: 1\r\nX-HRT-Operator: 1\r\n{framing}Content-Length: {content_length}\r\n\r\n{body}"
+            )
+            .into_bytes(),
+            403,
+            "ForbiddenOperatorHeader",
+        ),
+        (
+            format!(
+                "POST {OPERATOR_PATH} HTTP/1.1\r\nHost: {host}\r\nAuthorization: Bearer {TOKEN}\r\nAuthorization: Bearer {TOKEN}\r\nX-HRT-Operator: 1\r\n{framing}Content-Length: {content_length}\r\n\r\n{body}"
+            )
+            .into_bytes(),
+            401,
+            "Unauthorized",
+        ),
+        (
+            format!(
+                "POST {OPERATOR_PATH} HTTP/1.1\r\nHost: {wrong_host}\r\nAuthorization: Bearer {TOKEN}\r\nX-HRT-Operator: 1\r\n{framing}Content-Length: {content_length}\r\n\r\n{body}"
+            )
+            .into_bytes(),
+            403,
+            "ForbiddenHost",
+        ),
+    ];
+    for (index, (raw, status, error)) in raw_cases.into_iter().enumerate() {
+        let reply = send_raw(&mut world.host, &mut runtime, &world.clock, raw);
+        assert_eq!(reply.status, status, "case {index}: {}", reply.raw);
+        assert_eq!(
+            reply.body,
+            json!({"ok": false, "error": error, "operation": "unknown"}),
+            "case {index}: {}",
+            reply.raw
+        );
+        assert!(
+            !reply.raw.contains(TOKEN),
+            "case {index}: response leaked the token: {}",
+            reply.raw
+        );
+    }
+    assert!(events(&world.host, "operator.access").is_empty());
+    assert_eq!(
+        events(&world.host, "operator.refused").len(),
+        refused_before + 5
+    );
+    assert_eq!(world.device.acts().len(), acts_before);
+
+    let raw = format!(
+        "POST {OPERATOR_PATH} HTTP/1.1\r\nHost: localhost:{port}\r\nAuthorization: Bearer {TOKEN}\r\nX-HRT-Operator: 1\r\n{framing}Content-Length: {content_length}\r\n\r\n{body}"
+    )
+    .into_bytes();
+    let reply = send_raw(&mut world.host, &mut runtime, &world.clock, raw);
+    assert_eq!(reply.status, 200, "{}", reply.raw);
+    assert_eq!(
+        reply.body,
+        json!({"ok": true, "operation": "list", "count": 0, "entries": []})
+    );
+    assert!(
+        !reply.raw.contains(TOKEN),
+        "response leaked the token: {}",
+        reply.raw
+    );
+    let access = events(&world.host, "operator.access");
+    assert_eq!(access.len(), 1);
+    assert_eq!(access[0]["operation"], json!("list"));
+    let audit_text = world
+        .host
+        .bus()
+        .snapshot(0)
+        .iter()
+        .map(|event| event.data.to_string())
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert!(
+        !audit_text.contains(TOKEN),
+        "access audit leaked the token: {audit_text}"
+    );
+    runtime.shutdown(&mut world.host);
+}
