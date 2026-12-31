@@ -476,6 +476,15 @@ impl AssemblyCache {
         self.entries.len()
     }
 
+    /// The serialized fragment bytes currently retained by the cache.
+    ///
+    /// This is an observability value, not an eviction policy. The host owns
+    /// the lifetime of checkpoint versions and should use [`Self::prune_to`]
+    /// or [`Self::clear`] at its lifecycle boundaries.
+    pub fn resident_bytes(&self) -> usize {
+        self.entries.values().map(|segment| segment.byte_len()).sum()
+    }
+
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }
