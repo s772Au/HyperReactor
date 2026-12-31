@@ -16,6 +16,9 @@ metrics, so a checkout never silently downloads or executes a model.
 - `speech_commands_head.py` trains a frozen Whisper-small keyword specialist
   on a speaker-disjoint Google Speech Commands subset. Source labels stay
   unchanged and the result remains advisory.
+- `speech_massive_audio_head.py` runs a bounded Speech-MASSIVE loader smoke with
+  explicit 48 kHz to 16 kHz resampling. It preserves source intents and keeps
+  the CC-BY-NC-SA dataset research-only.
 - `speech_commands_split.py` creates a deterministic speaker-disjoint split
   when a bounded source shard needs a documented holdout.
 - `hyperreactor_fixture_fusion.py` trains the four HyperReactor labels
