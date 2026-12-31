@@ -21,6 +21,12 @@
 | macros-obs-current-main-replay | P2 | 在最新主线重放宏步骤和 observability 优化 | `kernel/src/macros/step_host.rs`, `kernel/src/obs/sink.rs` | core、trigger-regression、unix-adapter CI | done（#833） |
 | duplex-gpuhub-evidence | P2 | 记录 GPUHub 规则与模型 fastpath 的公开对照 | `research/duplex/hyperreactor/` | 证据文件、覆盖率摘要、无私密工件 | done（#839） |
 | research-fastpath-coverage | P2 | 补 same-fixture fastpath 覆盖摘要 | `research/duplex/hyperreactor/coverage.json` | 公开 JSON/Markdown 证据可复现 | done（#840） |
+| model-wave-provenance | P2 | 记录模型波次来源与数据许可元数据 | `research/duplex/hyperreactor/` | provenance 文档、公开哈希、无私密工件 | done（#844） |
+| trigger-broadcast-current-replay | P2 | 在当前主线重放 indexed broadcast 预分配 | `kernel/src/trigger/mod.rs` | Trigger regression、core、当前 main CI | done（#846） |
+| paired-duplex-adapter-replay | P2 | 记录 paired full-duplex adapter 回放元数据 | `research/duplex/hyperreactor/` | 公开证据、无模型权限或设备动作扩展 | done（#847） |
+| speech-massive-loader-smoke | P2 | 记录有界 Speech-MASSIVE loader smoke | `research/duplex/hyperreactor/` | bounded loader、公开哈希、无原始音频入库 | done（#848） |
+| trigger-host-fanout-replay | P2 | 收窄 host fanout 结果缓冲增长 | `kernel/src/trigger/mod.rs` | Trigger regression、core、Unix adapter CI | done（#853） |
+| resource-runtime-identities | P1 | 为资源租约绑定隔离 runtime identity | `scheduler/`, `docs/` | focused scheduler tests、拒绝路径和独立复核 | review（#856） |
 | firefox-host-job | P1 | 修复或明确拒绝 Firefox 在 Windows Job 中的正式 Host 路径 | `browser/firefox-adapter.mjs`, Host 启动相关文件 | Issue #717 的 hello 到 bye、进程清理、Chromium 回归 | blocked |
 | appcontainer-acl-contract | P1 | 为 ACL grant/drop 选择可证明的生命周期契约 | `kernel/src/isolation.rs`, Windows 集成测试和安全文档 | Issue #738 先完成契约选择，再做正向和失败清理回归 | blocked |
 | recovery-attribution | P1 | 补 round、effect、receipt 的审计关联和组合恢复场景 | `kernel/src/checkpoint.rs`, recovery tests/docs | Issue #10 的迟到 abort、reload、无重放证据场景 | available |
