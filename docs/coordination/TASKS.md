@@ -16,6 +16,11 @@
 | trigger-contract-hotpath-replay | P2 | 重放 Trigger 解析与权限扫描低分配优化 | `kernel/src/contract/tg.rs`, `kernel/src/contract/perm.rs` | contract_perm 18、contract_tg 11、all-targets、CI | done（#823） |
 | macros-obs-hotpath-replay | P2 | 重放宏步骤轮询与观测 sink 所有权优化 | `kernel/src/macros/step_host.rs`, `kernel/src/obs/sink.rs` | macro_steps 34、obs 48、direct_macro 48、all-targets、CI | done（#824） |
 | release-verification-matrix | P2 | 明确默认 PR 门禁与扩展发布验证边界 | `docs/RELEASE-MATRIX.md`, `docs/TESTING.md` | 脚本、Rust 测试目标和 CI 引用审计 | done（#825） |
+| trigger-cold-start-index | P2 | 收窄 cold-start exclusion 的重复扫描 | `kernel/src/trigger/candidate_source.rs` | skipped-handle 与 candidate-source 定向测试、当前 main CI | done（#829） |
+| stdio-cancellation-replay | P2 | 重放 stdio 取消和 framing 热路径 | `kernel/src/adapter/stdio.rs` | adapter lifecycle、trigger regression、当前 main CI | done（#832） |
+| macros-obs-current-main-replay | P2 | 在最新主线重放宏步骤和 observability 优化 | `kernel/src/macros/step_host.rs`, `kernel/src/obs/sink.rs` | core、trigger-regression、unix-adapter CI | done（#833） |
+| duplex-gpuhub-evidence | P2 | 记录 GPUHub 规则与模型 fastpath 的公开对照 | `research/duplex/hyperreactor/` | 证据文件、覆盖率摘要、无私密工件 | done（#839） |
+| research-fastpath-coverage | P2 | 补 same-fixture fastpath 覆盖摘要 | `research/duplex/hyperreactor/coverage.json` | 公开 JSON/Markdown 证据可复现 | done（#840） |
 | firefox-host-job | P1 | 修复或明确拒绝 Firefox 在 Windows Job 中的正式 Host 路径 | `browser/firefox-adapter.mjs`, Host 启动相关文件 | Issue #717 的 hello 到 bye、进程清理、Chromium 回归 | blocked |
 | appcontainer-acl-contract | P1 | 为 ACL grant/drop 选择可证明的生命周期契约 | `kernel/src/isolation.rs`, Windows 集成测试和安全文档 | Issue #738 先完成契约选择，再做正向和失败清理回归 | blocked |
 | recovery-attribution | P1 | 补 round、effect、receipt 的审计关联和组合恢复场景 | `kernel/src/checkpoint.rs`, recovery tests/docs | Issue #10 的迟到 abort、reload、无重放证据场景 | available |

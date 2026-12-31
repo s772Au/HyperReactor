@@ -51,6 +51,7 @@
 3. 合并后在同一变更中刷新本目录和本地断点，避免历史 SHA 继续作为当前事实。
 ## 本次接续（2026-12-31）
 
-- #832 stdio replay 与 #833 macros/obs replay 已在 core、trigger-regression、unix-adapter 全绿后合入当前 main。
+- #829 cold-start exclusion 索引、#832 stdio replay 与 #833 macros/obs replay 已在当前 main 合入，core、trigger-regression、unix-adapter 均全绿。
 - #843 是从 #838 重放的单文件 Trigger 广播预分配候选，等待 CI，不代表已合入。
+- #839 和 #840 只补充公开 duplex 研究证据，未改变运行时权限或设备行为。
 - Dragonrange 无外部模型长测已验证 5 次失败路径可停止、3 个独立 profile 可并发且停止后无 Host 残留，15 秒单进程 WS/handles/threads 稳定。原始日志和配置只保留在机器本地。

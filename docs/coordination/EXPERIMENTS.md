@@ -51,3 +51,17 @@
 - 仅使用本地失败端点，不含真实密钥和外部请求。5 次独立超时停止均只留下 host.started，无伪造 effect 回执。
 - 3 个独立 profile 并发 Host 在 5 秒采样约 16 MB WS、115 handles、15 threads，停止后全部退出。单进程 15 秒内数值稳定。
 - 每个资源槽必须使用独立 profile、观测目录和 run-id。该记录不替代真实供应商多轮兼容性验证。
+
+
+## Current-main follow-ups · #829, #832 and #833
+
+- #829 cold-start exclusion indexing preserves short-list semantics and exact handle generations while reducing repeated scans.
+- #832 stdio replay covers cancellation and framing behavior on current main.
+- #833 replays macro polling and observability sink ownership after the current-main changes.
+- 三项均只优化现有路径，未扩大 Trigger 权限、设备动作或真实 ASR 结论。
+
+## Public duplex evidence · #839 and #840
+
+- #839 records the GPUHub rule-versus-model fastpath comparison.
+- #840 adds same-fixture fastpath coverage to the public research summary.
+- 研究产物不包含私有权重、密钥、原始音频或设备登录信息。
