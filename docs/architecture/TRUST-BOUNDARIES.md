@@ -34,6 +34,7 @@
 | `cargo test --offline --test host_bridge` | 36 passed, 0 failed |
 | `cargo test --offline --test host_process untrusted` | 1 passed, 41 filtered out |
 | `node --test browser/adapter-scene.test.mjs browser/panel.test.mjs desktop/adapter.test.mjs` | 49 passed, 0 failed |
+| `npm run test:desktop`（Rust 示例的 TEMP/TMP 指向隔离可写目录） | Node desktop adapter 14 passed, 0 failed；`scoped_desktop` 三个场景成功，覆盖 blur、取消和 held input cleanup |
 | `node --test browser/adapter.test.mjs`（Chrome 155.0.8059.40） | 67 passed, 0 failed, 0 skipped |
 | `HRT_TEST_CHANNEL=msedge node --test browser/adapter.test.mjs`（Edge 159.0.4402.78） | 67 passed, 0 failed, 0 skipped |
 | `NO_PROXY=127.0.0.1,localhost node --test browser/firefox-adapter.test.mjs`（Firefox 162.0） | 30 passed, 0 failed, 0 skipped |
@@ -356,6 +357,7 @@ Z0 源码 --- submit 校验（仅 Trusted）---> 编译器（Low IL 受限 token
 - 架构不变量：`docs/ARCHITECTURE.md` §1、`AGENTS.md`、`docs/TESTING.md`
 
 本文不替代独立安全评审或渗透测试；它是第二阶段文档基线，以及后续 PR 的逐项销账清单。
+
 
 
 
