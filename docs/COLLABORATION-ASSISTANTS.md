@@ -28,6 +28,18 @@ cannot start until an operator or a reviewed local coordinator emits the
 `collab.approved` signal. A signal payload is treated as report metadata and
 does not grant execution rights.
 
+## Pure report validation
+
+The follow-up fixture `kernel/tests/fixtures/collaboration-validator.json`
+describes a pure Program Trigger for `collab.report.submitted`. Its
+`collab.validate` entry accepts only a bounded `{run_id, role, report_ref,
+text}` object, rejects duplicate `run_id` values, and emits a normalized
+`collab.report.validated` signal. It has no device, filesystem, or network
+effect. Validation never starts the summary model. An operator still sends
+`collab.approved` after reviewing the validated report. The regression
+`collaboration_validator` covers normalization, duplicate and length refusal,
+approval gating, audit receipts, and zero device effects.
+
 ## Cancellation, failure, and audit
 
 The host owns cancellation. An operator stop or `Host::estop` cancels all
