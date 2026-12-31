@@ -2689,3 +2689,254 @@ fn malformed_definitions_never_panic() {
     assert!(published > 0, "the generator must produce acceptable definitions");
     let _ = author_handle;
 }
+
+#[test]
+fn definition_validation_pins_identity_and_name_byte_limits() {
+    use hyperreactor_kernel::macros::def::{
+        MAX_DESCRIPTION_LEN, MAX_ID_LEN, MAX_LABEL_LEN, MAX_NAME_LEN,
+    };
+
+    assert_eq!(MAX_ID_LEN, 64);
+    assert_eq!(MAX_NAME_LEN, 64);
+    assert_eq!(MAX_LABEL_LEN, 48);
+    assert_eq!(MAX_DESCRIPTION_LEN, 1024);
+
+    let base = || definition("limit", 1, vec![ret("done", json!("ok"), &[])]);
+    let accepts = |def: MacroDef| {
+        let mut runner = MacroRunner::new();
+        runner.publish(None, def, 0).is_ok()
+    };
+
+    // Macro id: 64 bytes accepted, 65 bytes refused.
+    let mut id = base();
+    id.id = "a".repeat(MAX_ID_LEN);
+    assert!(accepts(id));
+    let too_long = "a".repeat(MAX_ID_LEN + 1);
+    let mut id = base();
+    id.id = too_long.clone();
+    assert_eq!(invalid(id), Invalid::BadId(too_long));
+
+    // Display name and owner label count UTF-8 bytes, not characters.
+    let mut name = base();
+    name.name = "é".repeat(MAX_NAME_LEN / 2);
+    assert!(accepts(name));
+    let too_long = format!("{}a", "é".repeat(MAX_NAME_LEN / 2));
+    let mut name = base();
+    name.name = too_long.clone();
+    assert_eq!(invalid(name), Invalid::BadName(too_long));
+
+    let mut owner = base();
+    owner.owner = "o".repeat(MAX_NAME_LEN);
+    assert!(accepts(owner));
+    let too_long = "o".repeat(MAX_NAME_LEN + 1);
+    let mut owner = base();
+    owner.owner = too_long.clone();
+    assert_eq!(invalid(owner), Invalid::BadOwner(too_long));
+
+    // Description: 1024 UTF-8 bytes accepted, 1025 refused.
+    let mut description = base();
+    description.description = "é".repeat(MAX_DESCRIPTION_LEN / 2);
+    assert!(accepts(description));
+    let mut description = base();
+    description.description = format!("{}a", "é".repeat(MAX_DESCRIPTION_LEN / 2));
+    assert_eq!(invalid(description), Invalid::BadDescription);
+
+    // Parameter and step ids: 48 bytes accepted, 49 refused.
+    let name = "p".repeat(MAX_LABEL_LEN);
+    let mut params = base();
+    params.params = vec![param(&name, ValueType::Int, false)];
+    assert!(accepts(params));
+    let too_long = "p".repeat(MAX_LABEL_LEN + 1);
+    let mut params = base();
+    params.params = vec![param(&too_long, ValueType::Int, false)];
+    assert_eq!(invalid(params), Invalid::BadParamName(too_long));
+
+    let name = "s".repeat(MAX_LABEL_LEN);
+    let steps = definition("limit", 1, vec![ret(&name, json!("ok"), &[])]);
+    assert!(accepts(steps));
+    let too_long = "s".repeat(MAX_LABEL_LEN + 1);
+    let steps = definition("limit", 1, vec![ret(&too_long, json!("ok"), &[])]);
+    assert_eq!(invalid(steps), Invalid::BadStepId(too_long));
+
+    let mut zero_version = base();
+    zero_version.version = 0;
+    assert_eq!(invalid(zero_version), Invalid::ZeroVersion);
+}
+
+#[test]
+fn definition_validation_pins_count_budget_scope_and_lifetime_limits() {
+    use hyperreactor_kernel::macros::def::{
+        MAX_COUNTER, MAX_INVOCATIONS, MAX_PARAMS, MAX_STEPS, MAX_WALL_MS,
+    };
+
+    assert_eq!(MAX_PARAMS, 16);
+    assert_eq!(MAX_STEPS, 64);
+    assert_eq!(MAX_COUNTER, 64);
+    assert_eq!(MAX_WALL_MS, 600_000);
+    assert_eq!(MAX_INVOCATIONS, 1_000_000_000);
+
+    let base = || definition("limit", 1, vec![ret("done", json!("ok"), &[])]);
+    let accepts = |def: MacroDef| {
+        let mut runner = MacroRunner::new();
+        runner.publish(None, def, 0).is_ok()
+    };
+
+    // Parameter count: 16 accepted, 17 refused.
+    let mut params = base();
+    params.params = (0..MAX_PARAMS)
+        .map(|index| param(&format!("p{index}"), ValueType::Int, false))
+        .collect();
+    assert!(accepts(params));
+    let mut params = base();
+    params.params = (0..=MAX_PARAMS)
+        .map(|index| param(&format!("p{index}"), ValueType::Int, false))
+        .collect();
+    assert_eq!(
+        invalid(params),
+        Invalid::TooManyParams {
+            count: MAX_PARAMS + 1,
+            max: MAX_PARAMS
+        }
+    );
+
+    // Step count: 64 accepted, 65 refused.
+    let mut list: Vec<Step> = (0..MAX_STEPS - 1)
+        .map(|index| signal(&format!("s{index}"), json!("orders"), &[]))
+        .collect();
+    list.push(ret("done", json!("ok"), &[]));
+    let mut steps = definition("limit", 1, list);
+    steps.budget.max_steps = MAX_STEPS as u32;
+    assert!(accepts(steps));
+
+    let mut list: Vec<Step> = (0..MAX_STEPS)
+        .map(|index| signal(&format!("s{index}"), json!("orders"), &[]))
+        .collect();
+    list.push(ret("done", json!("ok"), &[]));
+    let mut steps = definition("limit", 1, list);
+    steps.budget.max_steps = MAX_STEPS as u32;
+    assert_eq!(
+        invalid(steps),
+        Invalid::TooManySteps {
+            count: MAX_STEPS + 1,
+            max: MAX_STEPS
+        }
+    );
+
+    // Budget fields: the documented maxima are inclusive.
+    let mut budget = base();
+    budget.budget = MacroBudget {
+        max_model_rounds: MAX_COUNTER,
+        max_program_calls: MAX_COUNTER,
+        max_effects: MAX_COUNTER,
+        max_wall_ms: MAX_WALL_MS,
+        max_steps: MAX_STEPS as u32,
+    };
+    assert!(accepts(budget));
+    let mut steps = base();
+    steps.budget.max_steps = 1;
+    assert!(accepts(steps));
+    let mut wall = base();
+    wall.budget.max_wall_ms = 1;
+    assert!(accepts(wall));
+
+    let mut budget = base();
+    budget.budget.max_steps = MAX_STEPS as u32 + 1;
+    assert_eq!(invalid(budget), Invalid::BadBudget { field: "max_steps" });
+    let mut budget = base();
+    budget.budget.max_effects = MAX_COUNTER + 1;
+    assert_eq!(
+        invalid(budget),
+        Invalid::BadBudget {
+            field: "max_effects"
+        }
+    );
+    let mut budget = base();
+    budget.budget.max_program_calls = MAX_COUNTER + 1;
+    assert_eq!(
+        invalid(budget),
+        Invalid::BadBudget {
+            field: "max_program_calls"
+        }
+    );
+    let mut budget = base();
+    budget.budget.max_model_rounds = MAX_COUNTER + 1;
+    assert_eq!(
+        invalid(budget),
+        Invalid::BadBudget {
+            field: "max_model_rounds"
+        }
+    );
+    let mut budget = base();
+    budget.budget.max_wall_ms = 0;
+    assert_eq!(
+        invalid(budget),
+        Invalid::BadBudget {
+            field: "max_wall_ms"
+        }
+    );
+    let mut budget = base();
+    budget.budget.max_wall_ms = MAX_WALL_MS + 1;
+    assert_eq!(
+        invalid(budget),
+        Invalid::BadBudget {
+            field: "max_wall_ms"
+        }
+    );
+
+    // Effect scope counter and data-scope byte bound.
+    let mut scope = base();
+    scope.effects.max_effects = MAX_COUNTER;
+    assert!(accepts(scope));
+    let mut scope = base();
+    scope.effects.max_effects = MAX_COUNTER + 1;
+    assert_eq!(
+        invalid(scope),
+        Invalid::BadScope {
+            detail: format!("max_effects exceeds {MAX_COUNTER}")
+        }
+    );
+
+    let mut data = base();
+    data.data_scope.max_bytes = Some(1);
+    assert!(accepts(data));
+    let mut data = base();
+    data.data_scope.max_bytes = Some(0);
+    assert_eq!(
+        invalid(data),
+        Invalid::BadDataScope {
+            detail: "max_bytes must be greater than zero".to_string()
+        }
+    );
+
+    // Lifetime: zero is refused, as is one invocation over the documented cap.
+    let mut lifetime = base();
+    lifetime.lifetime = MacroLifetime {
+        ttl_ms: Some(1),
+        max_invocations: Some(MAX_INVOCATIONS),
+    };
+    assert!(accepts(lifetime));
+    let mut lifetime = base();
+    lifetime.lifetime.ttl_ms = Some(0);
+    assert_eq!(
+        invalid(lifetime),
+        Invalid::BadLifetime {
+            detail: "ttl_ms must be greater than zero".to_string()
+        }
+    );
+    let mut lifetime = base();
+    lifetime.lifetime.max_invocations = Some(0);
+    assert_eq!(
+        invalid(lifetime),
+        Invalid::BadLifetime {
+            detail: "max_invocations must be greater than zero".to_string()
+        }
+    );
+    let mut lifetime = base();
+    lifetime.lifetime.max_invocations = Some(MAX_INVOCATIONS + 1);
+    assert_eq!(
+        invalid(lifetime),
+        Invalid::BadLifetime {
+            detail: format!("max_invocations exceeds {MAX_INVOCATIONS}")
+        }
+    );
+}
