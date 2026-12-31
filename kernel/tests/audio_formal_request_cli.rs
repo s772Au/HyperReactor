@@ -866,3 +866,86 @@ fn audio_request_refuses_documented_offline_config_and_target_edges_before_any_r
     ]);
     assert_error(&out, "request_limit", "RequestLimit");
 }
+
+#[test]
+fn actual_hr_host_audio_request_surfaces_rpm_admission_refusal_on_the_next_chunk() {
+    let samples: Vec<i16> = vec![
+        0, 1, -1, 100, -100, 32767, -32768, 1234, -2345, 30000, -30000, 7, -7, 42,
+    ];
+    let file = riff(&[
+        chunk(b"fmt ", &pcm_fmt(1, 2, 44_100, 16)),
+        chunk(b"data", &pcm_bytes(&samples)),
+    ]);
+    let wav = temp("rpm-admission.wav", &file);
+    let rights = ["fire", "renew", "commit", "inference", "hid", "view"];
+    let mut cfg_value: Value =
+        serde_json::from_slice(&config_limits("wav-in", &rights, 10)).unwrap();
+    cfg_value["concurrency"]["admission"] = json!({
+        "base_rpm": 1,
+        "hard_rpm": 1,
+        "voice_rpm": 0,
+        "concurrency": 4,
+        "voice_slots": 0,
+    });
+    let cfg = temp(
+        "rpm-admission.json",
+        &serde_json::to_vec(&cfg_value).unwrap(),
+    );
+    let out = run(&[
+        "audio-request",
+        "--config",
+        cfg.0.to_str().unwrap(),
+        "--wav",
+        wav.0.to_str().unwrap(),
+        "--trigger",
+        "T1",
+        "--channel",
+        "wav-in",
+        "--feed",
+        "1",
+        "--max-chunk-bytes",
+        "8",
+    ]);
+    assert_eq!(
+        out.status.code(),
+        Some(4),
+        "stdout: {} stderr: {}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let text = String::from_utf8(out.stdout).unwrap();
+    let records: Vec<Value> = text
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(
+        records.len(),
+        2,
+        "one real request then the RPM admission refusal, no summary"
+    );
+    assert_eq!(records[0]["event"], "formal_request");
+    assert_eq!(records[0]["chunk_index"], 0);
+    assert_eq!(records[0]["request_index"], 0);
+    assert_eq!(records[0]["requests_so_far"], 1);
+    let err = &records[1];
+    assert_eq!(err["event"], "error");
+    assert_eq!(err["kind"], "delivery_refused");
+    assert_eq!(err["chunks_emitted"], 1);
+    assert_eq!(err["requests_emitted"], 1);
+    assert_eq!(err["diagnostic_only"], false);
+    let typed = err["typed"].as_str().unwrap();
+    assert!(typed.contains("Host::deliver started 0 turns"), "{err}");
+    assert!(typed.contains("per-minute quota spent"), "{err}");
+    assert!(!text.contains("\"event\":\"summary\""));
+    assert!(!text.contains(AUDIO_WAV_DATA_URL_PREFIX));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("hr-host: audio-request:"));
+    assert!(!stderr.contains(AUDIO_WAV_DATA_URL_PREFIX));
+    assert_eq!(
+        records
+            .iter()
+            .filter(|r| r["event"] == "formal_request")
+            .count(),
+        1
+    );
+}
