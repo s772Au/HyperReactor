@@ -125,6 +125,7 @@ impl Host {
             limit => limit.min(CANDIDATE_SNAPSHOT_MAX_AGE_US),
         };
         {
+            let kernel = self.harness.kernel();
             let mut live = self.guard_runtime.lock();
             live.scene = scene;
             live.candidates = candidates;
@@ -133,15 +134,21 @@ impl Host {
             live.windows.retain(|h, _| handles.contains(h));
             live.bindings.retain(|h, _| handles.contains(h));
             for h in &handles {
-                let specs = self.harness.kernel().guard_bindings(*h).to_vec();
-                let changed =
-                    live.bindings.get(h).map(|old| old.as_slice()) != Some(specs.as_slice());
-                if changed {
-                    live.bindings.insert(*h, specs.clone());
-                    // A different declaration list starts a new unchanged-
-                    // window baseline. Pause/resume and unrelated edits keep
-                    // the original baseline because their guard list is equal.
-                    live.windows.remove(h);
+                let specs = kernel.guard_bindings(*h);
+                match live.bindings.get_mut(h) {
+                    Some(existing) if existing.as_slice() == specs => {}
+                    Some(existing) => {
+                        existing.clear();
+                        existing.extend_from_slice(specs);
+                        // A different declaration list starts a new unchanged-
+                        // window baseline. Pause/resume and unrelated edits keep
+                        // the original baseline because their guard list is equal.
+                        live.windows.remove(h);
+                    }
+                    None => {
+                        live.bindings.insert(*h, specs.to_vec());
+                        live.windows.remove(h);
+                    }
                 }
                 let wants_window = specs.iter().any(|(_, spec)| {
                     spec.kind == GuardKind::Builtin
@@ -167,12 +174,11 @@ impl Host {
             if self.harness.kernel().declared_guards_current(h) {
                 continue;
             }
-            let bindings = self.harness.kernel().guard_bindings(h).to_vec();
             let Some(rights) = self.harness.kernel().rights(h) else {
                 continue;
             };
             let groups = build_groups(
-                &bindings,
+                self.harness.kernel().guard_bindings(h),
                 &self.programs,
                 rights,
                 self.guard_runtime.clone(),
@@ -259,18 +265,16 @@ fn build_groups(
 fn plan_guard(spec: &GuardSpec, programs: &ProgramRegistry, rights: Rights) -> PlannedGuard {
     match spec.kind {
         GuardKind::Builtin => {
-            let mut labels = Vec::new();
-            if spec.params.contains_key("foreground_window") {
-                labels.push("foreground_window=unchanged");
+            let label = match (
+                spec.params.contains_key("foreground_window"),
+                spec.params.contains_key("target_visible"),
+            ) {
+                (true, true) => "builtin guard foreground_window=unchanged+target_visible=true",
+                (true, false) => "builtin guard foreground_window=unchanged",
+                (false, true) => "builtin guard target_visible=true",
+                (false, false) => "builtin guard (invalid parameters)",
             }
-            if spec.params.contains_key("target_visible") {
-                labels.push("target_visible=true");
-            }
-            let label = if labels.is_empty() {
-                "builtin guard (invalid parameters)".to_owned()
-            } else {
-                format!("builtin guard {}", labels.join("+"))
-            };
+            .to_owned();
             PlannedGuard {
                 label,
                 kind: GuardKindPlan::Builtin(spec.clone()),

@@ -539,25 +539,27 @@ impl Timeline {
         if self.get(frame.id).is_some() {
             return self.reject(DropReason::DuplicateId);
         }
-        // Pinned frames cannot be evicted. A frame that does not fit beside
-        // them is refused before any unpinned frame is dropped for it.
-        let pinned_bytes = self
-            .slots
-            .iter()
-            .filter(|slot| slot.pins > 0)
-            .fold(0usize, |total, slot| total.saturating_add(slot.frame.pixels.len()));
-        if pinned_bytes.saturating_add(size) > self.capacity_bytes {
-            return self.reject(DropReason::AllPinned);
-        }
+        // Pinned frames cannot be evicted. Only check pinned bytes when the
+        // new frame would exceed remaining capacity and trigger eviction.
         let mut evicted = Vec::new();
-        while self.bytes.saturating_add(size) > self.capacity_bytes {
-            let Some(at) = self.slots.iter().position(|slot| slot.pins == 0) else {
+        if self.bytes.saturating_add(size) > self.capacity_bytes {
+            let pinned_bytes = self
+                .slots
+                .iter()
+                .filter(|slot| slot.pins > 0)
+                .fold(0usize, |total, slot| total.saturating_add(slot.frame.pixels.len()));
+            if pinned_bytes.saturating_add(size) > self.capacity_bytes {
                 return self.reject(DropReason::AllPinned);
-            };
-            let slot = self.slots.remove(at).expect("index from position");
-            self.bytes -= slot.frame.pixels.len();
-            self.evicted += 1;
-            evicted.push(slot.frame.id);
+            }
+            while self.bytes.saturating_add(size) > self.capacity_bytes {
+                let Some(at) = self.slots.iter().position(|slot| slot.pins == 0) else {
+                    return self.reject(DropReason::AllPinned);
+                };
+                let slot = self.slots.remove(at).expect("index from position");
+                self.bytes -= slot.frame.pixels.len();
+                self.evicted += 1;
+                evicted.push(slot.frame.id);
+            }
         }
         let key = (frame.captured_us, frame.sequence, frame.id);
         if self.newest_key.as_ref().is_none_or(|newest| key > *newest) {
@@ -567,9 +569,14 @@ impl Timeline {
             self.newest_key = Some(key);
             self.scene = Some(frame.scene);
         }
-        let at = self
-            .slots
-            .partition_point(|slot| (slot.frame.captured_us, slot.frame.sequence, slot.frame.id) <= key);
+        let at = if self.slots.back().is_none_or(|last| {
+            (last.frame.captured_us, last.frame.sequence, last.frame.id) <= key
+        }) {
+            self.slots.len()
+        } else {
+            self.slots
+                .partition_point(|slot| (slot.frame.captured_us, slot.frame.sequence, slot.frame.id) <= key)
+        };
         self.bytes += size;
         self.pushed += 1;
         self.slots.insert(at, Slot { frame, pins: 0 });
@@ -833,7 +840,7 @@ impl Timeline {
         let mut foreign_kept = Vec::new();
         let mut out_of_retention = false;
         let mut had_foreign = false;
-        if let Some(geometry) = geometry {
+        if !unresolved && let Some(geometry) = geometry {
             let upper = self
                 .slots
                 .partition_point(|slot| slot.frame.captured_us <= bound_us);
@@ -1182,8 +1189,14 @@ fn settle<'a>(feed: &FeedSpec, mut out: Selection<'a>, mut samples: Vec<Sample<'
     }
     out.missing.sort_by_key(|missing| missing.position.ordinal());
 
-    out.bytes = frames.iter().map(|f| f.pixels.len()).sum();
-    out.actual_times = frames.iter().map(|f| f.captured_us).collect();
+    let mut total_bytes = 0usize;
+    let mut actual_times = Vec::with_capacity(frames.len());
+    for frame in &frames {
+        total_bytes += frame.pixels.len();
+        actual_times.push(frame.captured_us);
+    }
+    out.bytes = total_bytes;
+    out.actual_times = actual_times;
     out.actual_fps = match (frames.first(), frames.last()) {
         (Some(first), Some(last)) if frames.len() >= 2 && last.captured_us > first.captured_us => {
             let span = (last.captured_us - first.captured_us) as f64;
