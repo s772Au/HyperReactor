@@ -38,6 +38,27 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 const PATIENCE: Duration = Duration::from_secs(60);
 const KERNEL_PROGRAM: u64 = u64::MAX;
 
+fn apply_test_channel(config: &mut Value, channel: Option<&str>) {
+    if let Some(channel) = channel.filter(|s| !s.is_empty()) {
+        config["device"]["channel"] = json!(channel);
+    }
+}
+
+fn apply_test_device_overrides(config: &mut Value) {
+    apply_test_channel(config, std::env::var("HRT_TEST_CHANNEL").ok().as_deref());
+    if let Ok(viewport) = std::env::var("HRT_TEST_VIEWPORT") {
+        if !viewport.is_empty() {
+            config["device"]["viewport"] = json!(viewport);
+        }
+    }
+    if let Ok(raw) = std::env::var("HRT_TEST_DEVICE_SCALE_FACTOR") {
+        if !raw.is_empty() {
+            let scale: f64 = raw.parse().expect("positive device scale factor");
+            config["device"]["device_scale_factor"] = json!(scale);
+        }
+    }
+}
+
 #[cfg(feature = "browser-host")]
 #[path = "fixtures/chrome.rs"]
 mod chrome;
