@@ -44,6 +44,7 @@ struct Script {
     indicator: Mutex<Option<EventSink>>,
     summary: Option<&'static str>,
     first_item: OnceLock<Value>,
+    queued: Option<OnceLock<(Value, EventSink)>>,
 }
 
 impl ModelTransport for Script {
@@ -94,6 +95,14 @@ impl ModelTransport for Script {
                         assert_eq!(&request.input[2], fixed);
                         assert!(!input.contains(EXCHANGE[0].0));
                     }
+                }
+                if id == 2
+                    && let Some(queued) = &self.queued
+                {
+                    // Keep the second request open while the application handles
+                    // the first commit and optionally unloads its listener.
+                    assert!(queued.set((json!(request.input), sink)).is_ok());
+                    return;
                 }
                 assert!(sink.send(TransportEvent::TextDelta(answer.into())));
                 assert!(sink.send(TransportEvent::Completed { usage: None }));
@@ -239,18 +248,24 @@ enum Mode {
     DraftOnly,
     UnloadListener,
     QueueDuringReply,
+    InspectQueued { listener: bool },
     UnloadLayer,
     DetachedRelay,
 }
 
-fn run(mode: Mode, summary: Option<&'static str>) {
-    let layered = mode != Mode::DraftOnly;
+fn run(mode: Mode, summary: Option<&'static str>) -> Value {
+    let inspect = matches!(mode, Mode::InspectQueued { .. });
+    let layered = !matches!(
+        mode,
+        Mode::DraftOnly | Mode::InspectQueued { listener: false }
+    );
     let detached = mode == Mode::DetachedRelay;
     let unload_layer = detached || mode == Mode::UnloadLayer;
     let (resume, wait) = mpsc::channel();
     let (refused, results) = mpsc::channel();
     let script = Arc::new(Script {
         summary,
+        queued: inspect.then(OnceLock::new),
         ..Default::default()
     });
     let deliveries = Arc::new(Mutex::new(Vec::new()));
@@ -371,7 +386,7 @@ fn run(mode: Mode, summary: Option<&'static str>) {
     });
     let gate = VoiceGate::local();
     let queries = if unload_layer { 3 } else { 2 };
-    let overlap = mode == Mode::QueueDuringReply;
+    let overlap = mode == Mode::QueueDuringReply || inspect;
     let mut forwarded = 0;
     let mut pending_final = None;
     for id in 1..=queries {
@@ -542,6 +557,17 @@ fn run(mode: Mode, summary: Option<&'static str>) {
         }
         if overlap && id == 1 {
             // The listener is gone before we route the second commit.
+            if let Some(queued) = &script.queued {
+                until(&mut host, &|_| queued.get().is_some());
+                let ack = pending_final.as_ref().unwrap();
+                assert!(matches!(
+                    final_query_progress(ack, &host.bus().snapshot(0)),
+                    Some(FinalQueryProgress::Started(_))
+                ));
+                let (_, sink) = queued.get().unwrap();
+                assert!(sink.send(TransportEvent::TextDelta(EXCHANGE[1].1.into())));
+                assert!(sink.send(TransportEvent::Completed { usage: None }));
+            }
             until(&mut host, &|h| {
                 h.kernel().state(inbox).unwrap().fires() == 2 && h.llm_rounds().len() == 1
             });
@@ -582,21 +608,93 @@ fn run(mode: Mode, summary: Option<&'static str>) {
         .filter(|e| e.kind == EventKind::RoundCommitted && e.trigger == Some(inbox))
         .count();
     assert_eq!(replies, queries as usize);
+    host.shutdown();
+    if let Some(queued) = &script.queued {
+        return queued.get().unwrap().0.clone();
+    }
     println!(
         "layered={layered} replies={replies} deliveries={:?} draft=committed",
         deliveries.lock().unwrap()
     );
-    host.shutdown();
+    Value::Null
 }
 
-fn main() {
+fn queued_input(listener: bool, edit: bool) -> Value {
+    run(
+        Mode::InspectQueued { listener },
+        edit.then_some("The draft is in progress."),
+    )
+}
+
+fn main() -> Result<(), &'static str> {
+    const USAGE: &str = "usage: composable_harness [--queued-input plain|listener follow|edit]";
+    let mut args = std::env::args_os().skip(1);
+    match args.next() {
+        None => {
+            run(Mode::DraftOnly, None);
+            run(Mode::UnloadListener, None);
+        }
+        Some(flag) if flag == "--queued-input" => {
+            let listener = match args.next().as_deref().and_then(|v| v.to_str()) {
+                Some("plain") => false,
+                Some("listener") => true,
+                _ => return Err(USAGE),
+            };
+            let edit = match args.next().as_deref().and_then(|v| v.to_str()) {
+                Some("follow") => false,
+                Some("edit") => true,
+                _ => return Err(USAGE),
+            };
+            if args.next().is_some() {
+                return Err(USAGE);
+            }
+            println!("{}", queued_input(listener, edit));
+        }
+        _ => return Err(USAGE),
+    }
+    Ok(())
+}
+
+#[test]
+fn draft_with_and_without_reactions() {
     run(Mode::DraftOnly, None);
     run(Mode::UnloadListener, None);
 }
 
 #[test]
-fn draft_with_and_without_reactions() {
-    main();
+fn queued_final_follows_the_selected_history_with_or_without_the_listener() {
+    fn comparable(mut input: Value) -> Value {
+        // Compare the two real requests except for their independent clocks.
+        // Keep the original array intact in the command-line report.
+        let last = input.as_array_mut().unwrap().last_mut().unwrap();
+        let parts = last["content"].as_array_mut().unwrap();
+        assert_eq!(parts.len(), 2);
+        let mut voice: Value = serde_json::from_str(parts[0]["text"].as_str().unwrap()).unwrap();
+        let query = &mut voice["voice_query"];
+        assert_eq!(query["seq"], 4);
+        assert_eq!(query["utterance_id"], 2);
+        assert_eq!(query["text"], EXCHANGE[1].0);
+        assert!(query["at_us"].is_u64());
+        query["at_us"] = Value::Null;
+        parts[0]["text"] = voice;
+        let ms = parts[1]["text"]
+            .as_str()
+            .unwrap()
+            .strip_prefix("[HR_CLOCK] now_ms=")
+            .unwrap();
+        assert!(ms.parse::<u64>().is_ok());
+        parts[1]["text"] = Value::Null;
+        input
+    }
+    for edit in [false, true] {
+        let plain = queued_input(false, edit);
+        let layered = queued_input(true, edit);
+        let text = plain.to_string();
+        assert!(text.contains(EXCHANGE[1].0));
+        assert_eq!(text.contains(EXCHANGE[0].1), !edit);
+        assert_eq!(text.contains("The draft is in progress."), edit);
+        assert_eq!(comparable(plain), comparable(layered));
+    }
 }
 
 #[test]

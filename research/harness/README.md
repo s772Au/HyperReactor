@@ -63,3 +63,24 @@ Compare `--input selective repeat` with `--input selective receipts`. The first 
 For an independent comparison, give a reader only one array at a time. Ask for the most recent pickup location, the order identifier, the required handling and the entrance. Allow a missing answer. Check the facts in user and assistant messages separately from the pairing of the edit call and its result. In particular, an argument mentioning a fact cannot establish that the edited history preserved it.
 
 The no-argument and `--repeat` reports still compare all three policies for short and long histories. They print aggregate measurements. Unknown or combined options return a usage error before starting a run.
+
+# Inspect a queued question while a draft streams
+
+The [composition example](../../kernel/examples/composable_harness.rs) accepts a second, final question while the inbox is still answering the first one. The Host queues it and starts the next round automatically. The example keeps that request open while the application routes the first reply. A separate draft continues streaming throughout.
+
+From the repository root, run the following command to print the input array that reached the second inbox round.
+
+```sh
+cargo run --quiet --offline --locked --no-default-features --manifest-path kernel/Cargo.toml --example composable_harness -- --queued-input listener edit
+```
+
+Change one argument at a time to compare the four combinations.
+
+| Argument | Choices | What to check |
+| --- | --- | --- |
+| Reaction | `plain` or `listener` | The listener uses a local program and a model to indicate the first reply, then unloads. Both modes deliver the same question and history. Each run has its own voice timestamp and Host clock. |
+| History | `follow` or `edit` | Item 2 contains the first answer “Still drafting.” under `follow`. With `edit` it contains the replacement “The draft is in progress.” |
+
+Count items from 1. In all four runs, items 1 and 3 carry the fixed input. Item 4 includes “Can I send another note?” in the voice event. The example checks that the queued round starts and commits once, then prints its captured input after the draft commits. The timestamps stay in the output.
+
+The model responses are scripted. A recording device receives the simulated Shift key event. The example makes no provider calls and sends no input to a real device. With no arguments it still prints the two original summaries.
