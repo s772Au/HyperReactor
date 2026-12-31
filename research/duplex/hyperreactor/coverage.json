@@ -1200,7 +1200,9 @@
       "name": "MINDs14 paired fusion",
       "artifacts": [
         "artifacts/hr-minds14-fusion-head-v1-20261231/result.pt",
-        "artifacts/hr-minds14-fusion-head-v1-seed44-20261231/result.pt"
+        "artifacts/hr-minds14-fusion-head-v1-seed44-20261231/result.pt",
+        "evidence/minds14-fusion-followup-seeds45-47.json",
+        "evidence/MINDS14-FUSION-FOLLOWUP-20261231.md"
       ],
       "metrics": {
         "seed43": {
@@ -1725,7 +1727,25 @@
       "status": "trained_and_replayed",
       "limitations": [
         "ground-truth transcription, generic banking labels"
-      ]
+      ],
+      "followup_seeds45_47": {
+        "accuracy_mean": 0.9405940594059405,
+        "accuracy_sample_stddev": 0.026195557535292936,
+        "accuracy_range": [
+          0.9108910891089109,
+          0.9603960396039604
+        ],
+        "macro_f1_mean": 0.9397032141638222,
+        "macro_f1_sample_stddev": 0.032868662903338626,
+        "macro_f1_range": [
+          0.9018028056357575,
+          0.9603907370824664
+        ],
+        "p95_ms_head_only_after_frozen_encoders_mean": 0.146156,
+        "p95_ms_head_only_after_frozen_encoders_max": 0.184781,
+        "data_sha256": "cea0246e1a54afe5a3ab9d9542baa53c7cb45fc8f4e28e7872ebafefb25ba99d",
+        "warning": "three independent seeds on generic MINDs14 banking intents; not HyperReactor stop/redirect evidence"
+      }
     },
     {
       "name": "HyperReactor four-label paired fusion",
@@ -1899,13 +1919,14 @@
     "all_effect_free": true,
     "host_llm_passed_tests": 164,
     "voice_control_passed_tests": 53,
-    "remote_main_commit": "7d5a7f219ebb157afd4247352b3ac74101173beb"
+    "remote_main_commit": "c05cceff4e3e83f1cb71735705c91ce3bc23d152"
   },
   "queue": {
-    "revision": 202,
-    "digest": "9f7be447c4577b089108dd42dfae279217baa61d9986bce0e3d9f273d1c15826",
+    "revision": 211,
+    "digest": "fb07e9037f3a798b57a4c6c92d897ba77793d00f97f57233913cb18c3edcbca7",
     "leases": 0,
-    "audit_last_seq": 221
+    "audit_last_seq": 231
   },
   "environment": "environment.json"
 }
+
