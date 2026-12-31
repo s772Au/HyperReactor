@@ -7,8 +7,9 @@ use hyperreactor_kernel::{
     security::{
         Button, Classification, Dialog, DialogKind, EffectOp, EffectRequest, Element, ElementKind,
         HitTest, HostPattern, Mode, Navigation, Origin, PASSWORD, Point, Policy, RiskLevel, Role,
-        Rule, SceneState, Scope, SecurityContext, Trust, Verdict, Viewport, classify_origin,
-        classify_risk, evaluate, findings, redact, redact_field, redact_url, redact_value,
+        Rule, SECRET, SceneState, Scope, SecurityContext, TOKEN, Trust, Verdict, Viewport,
+        classify_origin, classify_risk, evaluate, findings, redact, redact_field, redact_url,
+        redact_value,
     },
 };
 use serde_json::json;
@@ -965,6 +966,29 @@ fn redact_value_walks_nested_json() {
     assert_eq!(value["count"], json!(3));
     assert_eq!(value["login"]["label"], json!("Password"));
     assert_eq!(value["user"]["profile"]["notes"][1]["password"], json!(PASSWORD));
+}
+
+#[test]
+fn redaction_does_not_skip_long_secret_keys() {
+    let mut value = json!({
+        "client_secret_production": "client-secret-value",
+        "access_token_for_worker_v2": "worker-token-value",
+        "ordinary_description_for_production": "keep this text",
+        "author": "keep the author",
+        "author_name": "keep the author name"
+    });
+    redact_value(&mut value);
+    assert_eq!(value["client_secret_production"], json!(SECRET));
+    assert_eq!(value["access_token_for_worker_v2"], json!(TOKEN));
+    assert_eq!(value["ordinary_description_for_production"], json!("keep this text"));
+    assert_eq!(value["author"], json!("keep the author"));
+    assert_eq!(value["author_name"], json!("keep the author name"));
+
+    let redacted = redact_url(
+        "https://example.com/cb?client_secret_production=client-secret-value&ok=1",
+    );
+    assert!(!redacted.contains("client-secret-value"));
+    assert!(redacted.contains("ok=1"));
 }
 
 // ----------------------------------------------------------------- policy
