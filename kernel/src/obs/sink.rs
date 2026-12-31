@@ -261,9 +261,28 @@ impl Writer {
     }
 }
 
+fn push_backup_suffix(buf: &mut std::ffi::OsString, mut index: usize) {
+    let mut tmp = [0u8; 24];
+    let mut pos = tmp.len();
+    if index == 0 {
+        pos -= 1;
+        tmp[pos] = b'0';
+    } else {
+        while index > 0 {
+            pos -= 1;
+            tmp[pos] = b'0' + (index % 10) as u8;
+            index /= 10;
+        }
+    }
+    pos -= 1;
+    tmp[pos] = b'.';
+    let suffix = std::str::from_utf8(&tmp[pos..]).expect("ASCII backup suffix");
+    buf.push(suffix);
+}
+
 fn backup_path(path: &Path, index: usize) -> PathBuf {
     let mut name = path.as_os_str().to_os_string();
-    name.push(format!(".{index}"));
+    push_backup_suffix(&mut name, index);
     PathBuf::from(name)
 }
 
@@ -322,7 +341,17 @@ impl JsonlSink {
     /// Queue one event. Returns `false` when the event was dropped (queue
     /// full or sink closed); never blocks the caller.
     pub fn write(&self, event: &ObsEvent) -> bool {
-        match self.tx.try_send(Msg::Event(event.clone())) {
+        self.send_event(event.clone())
+    }
+
+    /// Queue one owned event without cloning it. Returns `false` when the
+    /// event was dropped (queue full or sink closed); never blocks the caller.
+    pub(crate) fn write_owned(&self, event: ObsEvent) -> bool {
+        self.send_event(event)
+    }
+
+    fn send_event(&self, event: ObsEvent) -> bool {
+        match self.tx.try_send(Msg::Event(event)) {
             Ok(()) => true,
             Err(TrySendError::Full(_)) | Err(TrySendError::Disconnected(_)) => {
                 self.counters.dropped.fetch_add(1, Ordering::Relaxed);
@@ -402,12 +431,12 @@ impl SinkPump {
                         // `next_timeout` advances the cursor, so the event it
                         // returns must be written, never dropped.
                         if let Some(event) = subscription.next_timeout(Duration::from_millis(50)) {
-                            writer.write(&event);
+                            writer.write_owned(event);
                         }
                         continue;
                     }
-                    for event in &batch {
-                        writer.write(event);
+                    for event in batch {
+                        writer.write_owned(event);
                     }
                 }
             })
@@ -435,7 +464,7 @@ impl SinkPump {
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         for event in subscription.poll() {
-            self.sink.write(&event);
+            self.sink.write_owned(event);
         }
     }
 }
