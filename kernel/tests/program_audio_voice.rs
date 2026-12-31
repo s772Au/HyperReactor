@@ -466,3 +466,511 @@ fn program_voice_indication_drives_voice_rounds_and_requires_signal() {
     assert!(matches!(s_res, Err(ProgramError::Refused(_))));
     assert!(!host2.is_estopped());
 }
+
+fn fresh_frame(captured_us: u64, scene_epoch: u64) -> hyperreactor_kernel::media::frame::StoredFrame {
+    let (width, height) = (32u32, 32u32);
+    hyperreactor_kernel::media::frame::StoredFrame {
+        id: 1,
+        width,
+        height,
+        pixels: vec![128u8; width as usize * height as usize * 4],
+        encoded: false,
+        captured_us,
+        sequence: 1,
+        scene: scene_epoch,
+        geometry: hyperreactor_kernel::roi::Roi::new(0, 0, width, height).unwrap(),
+    }
+}
+
+fn voice_llm_config(channel: &str) -> TriggerConfig {
+    let mut cfg = TriggerConfig::default();
+    cfg.source.kind = SourceKind::External;
+    cfg.source.external = Some(ExternalSpec {
+        channel: channel.to_owned(),
+    });
+    cfg.target.kind = TargetKind::Llm;
+    cfg.lifecycle.renew_mode = RenewMode::Auto;
+    cfg.limits.expires_at_us = Some(u64::MAX / 2);
+    cfg.limits.budget.rpm_class = hyperreactor_kernel::contract::config::RpmClass::Voice;
+    cfg
+}
+
+#[test]
+fn program_voice_indication_blocks_stale_scene_without_consuming_seq_and_keeps_stop_failsafe() {
+    use std::sync::mpsc;
+
+    let (read_tx, read_rx) = mpsc::channel();
+    let (resume_tx, resume_rx) = mpsc::channel();
+    let resume_rx = Mutex::new(resume_rx);
+    let results = Arc::new(Mutex::new(None));
+    let log = results.clone();
+
+    let mut registry = ProgramRegistry::new();
+    registry.install(
+        ProgramSpec::new(
+            31,
+            Limits {
+                concurrency: 1.try_into().unwrap(),
+                pending_per_trigger: 2.try_into().unwrap(),
+                default: Policy::Ordered,
+                rights: Rights::ALL,
+            },
+        )
+        .entry(EntrySpec {
+            name: "asr".to_owned(),
+            access: Access::Concurrent(1.try_into().unwrap()),
+            default: Policy::Ordered,
+            rights: Rights::ALL,
+            body: Body::Thread(Arc::new(move |ctx: &mut ProgramCtx| {
+                // Taint this round by reading a live frame from scene epoch 1.
+                assert!(ctx.latest_frame().is_some(), "program reads initial frame");
+                let _ = read_tx.send(());
+                resume_rx
+                    .lock()
+                    .unwrap()
+                    .recv_timeout(std::time::Duration::from_secs(5))
+                    .expect("host advances scene and resumes program");
+
+                let gate = VoiceGate::local();
+                let q = ctx.voice_indication(
+                    gate.query(1, 200, "SECRET_STALE_QUERY", Some(0.9), NOW + 2_000)
+                        .unwrap(),
+                );
+                let qf = ctx.voice_indication(
+                    gate.query_final(1, 201, "SECRET_STALE_FINAL", Some(0.9), NOW + 2_100)
+                        .unwrap(),
+                );
+                let redir = ctx.voice_indication(
+                    gate.redirect(1, 202, &[999], NOW + 2_200).unwrap(),
+                );
+                let stop = ctx.voice_indication(
+                    gate.stop(1, 203, Some("emergency_after_scene_move"), NOW + 2_300)
+                        .unwrap(),
+                );
+                *log.lock().unwrap() = Some((q, qf, redir, stop));
+                Ok(())
+            })),
+        }),
+    );
+
+    let transport = Arc::new(CapturingAudioTransport::default());
+    let mut config = HostConfig::from_json_str(
+        &json!({
+            "model": {"kind": "script", "path": "unused.json", "model": "audio-model", "provider": "audio-local"},
+            "kernel": {"slots": 16, "admission": {"base_rpm": 60, "hard_rpm": 120, "voice_rpm": 30, "concurrency": 16, "voice_slots": 4}},
+            "voice": {"enabled": true, "channel": "voice-in"},
+            "tools": {"enabled": false}
+        })
+        .to_string(),
+    )
+    .expect("valid HostConfig");
+    config.tools.enabled = false;
+    let device = Arc::new(RecordingDevice::new(scene("https://example.com/scene-1", 1, 1)));
+    let mut deps = HostDeps::new(device.clone());
+    deps.programs = registry;
+    deps.model = Some(transport.clone() as Arc<dyn ModelTransport + Send + Sync>);
+    let clock = Arc::new(ManualClock::new(NOW));
+    deps.clock = clock.clone();
+    let mut host = Host::new(config, deps);
+    host.step(clock.advance(1_000));
+    host.frames().publish(Arc::new(fresh_frame(NOW + 1_000, 1)));
+
+    let _voice = host
+        .register(0, Ring::Reactor, Rights::ALL, Arc::new(voice_llm_config("voice-in")), NOW)
+        .expect("voice trigger registers");
+    let _asr = register_program_trigger(&mut host, 1, 31, "asr", "asr-in", Rights::ALL);
+    host.deliver(
+        Event::ExternalChannel {
+            channel: "asr-in".to_owned(),
+        },
+        clock.advance(1_000),
+    );
+
+    // Wait until the program has read the scene-1 frame, then move to scene 2.
+    let mut seen_read = false;
+    for _ in 0..400 {
+        host.step(clock.advance(1_000));
+        if read_rx.try_recv().is_ok() {
+            seen_read = true;
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    assert!(seen_read, "program read frame before scene change");
+    device.set_scene(scene("https://example.com/scene-2", 2, 1));
+    device.push(hyperreactor_kernel::adapter::DeviceMessage::Event(
+        hyperreactor_kernel::adapter::Event {
+            kind: hyperreactor_kernel::adapter::EventKind::Scene,
+            epoch: Some(2),
+            revision: Some(1),
+            data: json!({
+                "type": "event",
+                "kind": "scene",
+                "epoch": 2,
+                "revision": 1,
+                "url": "https://example.com/scene-2",
+                "title": "Scene 2",
+                "foreground": true,
+                "visible": true,
+                "viewport": {"w": 800, "h": 600, "dpr": 1.0}
+            }),
+        },
+    ));
+    for _ in 0..100 {
+        host.step(clock.advance(1_000));
+        if host.scene().epoch == 2 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    assert_eq!(host.scene().epoch, 2);
+
+    // Before releasing the program, confirm direct seq 1 is still free.
+    resume_tx.send(()).unwrap();
+    let (q, qf, redir, stop) = {
+        let mut out = None;
+        for _ in 0..400 {
+            host.step(clock.advance(1_000));
+            if let Some(v) = results.lock().unwrap().take() {
+                out = Some(v);
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        out.expect("ASR program completed")
+    };
+    assert_eq!(q, Err(ProgramError::Refused("stale_frame_evidence".to_owned())));
+    assert_eq!(qf, Err(ProgramError::Refused("stale_frame_evidence".to_owned())));
+    assert_eq!(redir, Err(ProgramError::Refused("stale_frame_evidence".to_owned())));
+    let stop_ack = stop.expect("fail-safe Stop still succeeds on stale frame evidence");
+    assert_eq!(stop_ack.kind, VoiceAckKind::Stopped);
+    assert!(host.is_estopped());
+    assert!(transport.requests.lock().unwrap().is_empty(), "stale voice query never reaches model");
+
+    let events = host.bus().snapshot(0);
+    let refusals: Vec<_> = events
+        .iter()
+        .filter(|e| {
+            e.kind == EventKind::Other("intent.refused".to_owned())
+                && e.data["op"] == json!("voice_indication")
+                && e.data["reason"] == json!("stale_frame_evidence")
+        })
+        .collect();
+    assert_eq!(refusals.len(), 3, "Query, QueryFinal, and Redirect each emit intent.refused");
+    let bus_dump = serde_json::to_string(&events).unwrap();
+    assert!(!bus_dump.contains("SECRET_STALE_QUERY"));
+    assert!(!bus_dump.contains("SECRET_STALE_FINAL"));
+}
+
+#[test]
+fn program_voice_indication_expired_frame_evidence_does_not_consume_seq() {
+    use std::sync::mpsc;
+
+    let (read_tx, read_rx) = mpsc::channel();
+    let (resume_tx, resume_rx) = mpsc::channel();
+    let resume_rx = Mutex::new(resume_rx);
+    let result = Arc::new(Mutex::new(None));
+    let log = result.clone();
+
+    let mut registry = ProgramRegistry::new();
+    registry.install(
+        ProgramSpec::new(
+            32,
+            Limits {
+                concurrency: 1.try_into().unwrap(),
+                pending_per_trigger: 2.try_into().unwrap(),
+                default: Policy::Ordered,
+                rights: Rights::ALL,
+            },
+        )
+        .entry(EntrySpec {
+            name: "asr".to_owned(),
+            access: Access::Concurrent(1.try_into().unwrap()),
+            default: Policy::Ordered,
+            rights: Rights::ALL,
+            body: Body::Thread(Arc::new(move |ctx: &mut ProgramCtx| {
+                assert!(ctx.latest_frame().is_some());
+                let _ = read_tx.send(());
+                resume_rx
+                    .lock()
+                    .unwrap()
+                    .recv_timeout(std::time::Duration::from_secs(5))
+                    .expect("host expires frame evidence and resumes program");
+                let gate = VoiceGate::local();
+                let res = ctx.voice_indication(
+                    gate.query(1, 300, "expired frame query", Some(0.8), NOW + 2_000_000)
+                        .unwrap(),
+                );
+                *log.lock().unwrap() = Some(res);
+                Ok(())
+            })),
+        }),
+    );
+
+    let (mut host, clock, transport) = make_host(true, registry);
+    host.step(clock.advance(1_000));
+    host.frames().publish(Arc::new(fresh_frame(NOW + 1_000, 1)));
+    let _voice = host
+        .register(0, Ring::Reactor, Rights::ALL, Arc::new(voice_llm_config("voice-in")), NOW)
+        .unwrap();
+    let _asr = register_program_trigger(&mut host, 1, 32, "asr", "asr-in", Rights::ALL);
+    host.deliver(
+        Event::ExternalChannel {
+            channel: "asr-in".to_owned(),
+        },
+        clock.advance(1_000),
+    );
+    let mut seen_read = false;
+    for _ in 0..400 {
+        host.step(clock.advance(1_000));
+        if read_rx.try_recv().is_ok() {
+            seen_read = true;
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    assert!(seen_read);
+    // Advance past the default 1000ms latest-frame evidence window.
+    host.step(clock.advance(2_000_000));
+    resume_tx.send(()).unwrap();
+    let res = {
+        let mut out = None;
+        for _ in 0..400 {
+            host.step(clock.advance(1_000));
+            if let Some(v) = result.lock().unwrap().take() {
+                out = Some(v);
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        out.expect("ASR program completed")
+    };
+    assert_eq!(res, Err(ProgramError::Refused("stale_frame_evidence".to_owned())));
+    assert!(transport.requests.lock().unwrap().is_empty());
+
+    // Confirm seq 1 was never consumed by the refused call.
+    let gate = VoiceGate::local();
+    let fresh_ack = host.voice_indication(
+        gate.query(1, 301, "fresh query", Some(0.95), clock.advance(1_000))
+            .unwrap(),
+        clock.advance(0),
+    );
+    assert_eq!(fresh_ack.kind, VoiceAckKind::Accepted, "seq 1 remains usable after refusal");
+}
+
+#[test]
+fn program_stage_audio_respects_stop_latch_stopped_readers_and_stale_evidence() {
+    use std::sync::mpsc;
+
+    // 1. Stopped subscriber is excluded while live authorized subscriber still receives audio.
+    let stage_out = Arc::new(Mutex::new(None));
+    let log = stage_out.clone();
+    let mut registry = ProgramRegistry::new();
+    registry.install(
+        ProgramSpec::new(
+            33,
+            Limits {
+                concurrency: 1.try_into().unwrap(),
+                pending_per_trigger: 2.try_into().unwrap(),
+                default: Policy::Ordered,
+                rights: Rights::ALL,
+            },
+        )
+        .entry(EntrySpec {
+            name: "filter".to_owned(),
+            access: Access::Concurrent(1.try_into().unwrap()),
+            default: Policy::Ordered,
+            rights: Rights::ALL,
+            body: Body::Thread(Arc::new(move |ctx: &mut ProgramCtx| {
+                *log.lock().unwrap() = Some(ctx.stage_audio(sample_audio(), 1, NOW + 500));
+                Ok(())
+            })),
+        }),
+    );
+    let (mut host, clock, _) = make_host(true, registry);
+    host.step(clock.advance(1_000));
+    let producer = register_program_trigger(&mut host, 0, 33, "filter", "audio-prod", Rights::ALL);
+    let live_sub = host
+        .register(1, Ring::Reactor, Rights::ALL, Arc::new(audio_llm_config("sub-live", "program:33.filter")), NOW)
+        .unwrap();
+    let stopped_sub = host
+        .register(2, Ring::Reactor, Rights::ALL, Arc::new(audio_llm_config("sub-stopped", "program:33.filter")), NOW)
+        .unwrap();
+    host.allow_root(live_sub, producer, "read").unwrap();
+    host.allow_root(stopped_sub, producer, "read").unwrap();
+    host.retire_group(&[stopped_sub]).unwrap();
+
+    host.deliver(Event::ExternalChannel { channel: "audio-prod".to_owned() }, clock.advance(1_000));
+    let res = {
+        let mut out = None;
+        for _ in 0..400 {
+            host.step(clock.advance(1_000));
+            if let Some(v) = stage_out.lock().unwrap().take() {
+                out = Some(v);
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        out.expect("filter ran")
+    };
+    assert_eq!(res, Ok(1), "stopped subscriber must not receive fresh staged audio");
+    assert!(host.staged_for_mut(live_sub).unwrap().get(1).is_some());
+    assert!(host.staged_for_mut(stopped_sub).is_none_or(|s| s.get(1).is_none()));
+
+    // 2. Pending voice_stop latch refuses stage_audio even before Host::step consumes it.
+    let (ready_tx, ready_rx) = mpsc::channel();
+    let (go_tx, go_rx) = mpsc::channel();
+    let go_rx = Mutex::new(go_rx);
+    let latch_out = Arc::new(Mutex::new(None));
+    let latch_log = latch_out.clone();
+    let mut reg2 = ProgramRegistry::new();
+    reg2.install(
+        ProgramSpec::new(
+            34,
+            Limits {
+                concurrency: 1.try_into().unwrap(),
+                pending_per_trigger: 2.try_into().unwrap(),
+                default: Policy::Ordered,
+                rights: Rights::ALL,
+            },
+        )
+        .entry(EntrySpec {
+            name: "filter".to_owned(),
+            access: Access::Concurrent(1.try_into().unwrap()),
+            default: Policy::Ordered,
+            rights: Rights::ALL,
+            body: Body::Thread(Arc::new(move |ctx: &mut ProgramCtx| {
+                let _ = ready_tx.send(());
+                go_rx
+                    .lock()
+                    .unwrap()
+                    .recv_timeout(std::time::Duration::from_secs(5))
+                    .expect("host latches stop and resumes filter");
+                *latch_log.lock().unwrap() = Some(ctx.stage_audio(sample_audio(), 1, NOW + 500));
+                Ok(())
+            })),
+        }),
+    );
+    let (mut host2, clock2, _) = make_host(true, reg2);
+    host2.step(clock2.advance(1_000));
+    let prod2 = register_program_trigger(&mut host2, 0, 34, "filter", "audio-prod2", Rights::ALL);
+    let sub2 = host2
+        .register(1, Ring::Reactor, Rights::ALL, Arc::new(audio_llm_config("sub2", "program:34.filter")), NOW)
+        .unwrap();
+    host2.allow_root(sub2, prod2, "read").unwrap();
+    host2.deliver(Event::ExternalChannel { channel: "audio-prod2".to_owned() }, clock2.advance(1_000));
+    let mut started = false;
+    for _ in 0..400 {
+        host2.step(clock2.advance(1_000));
+        if ready_rx.try_recv().is_ok() {
+            started = true;
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    assert!(started);
+    // Latch stop cross-thread without consuming it on the Host yet.
+    assert!(host2.voice_control_handle().request_stop());
+    go_tx.send(()).unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let latch_res = loop {
+        host2.step(clock2.advance(1_000));
+        if let Some(v) = latch_out.lock().unwrap().take() {
+            break v;
+        }
+        assert!(std::time::Instant::now() < deadline, "filter did not complete after stop latch");
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    };
+    assert!(
+        matches!(latch_res, Err(ProgramError::Refused(_)) | Err(ProgramError::Cancelled)),
+        "stop latch must block stage_audio: {latch_res:?}"
+    );
+    assert!(host2.staged_for_mut(sub2).unwrap().get(1).is_none());
+    assert!(
+        !host2
+            .bus()
+            .snapshot(0)
+            .iter()
+            .any(|e| e.kind == EventKind::Other("program.audio_staged".to_owned()))
+    );
+
+    // 3. Stale frame evidence refuses stage_audio with intent.refused(stale_frame_evidence).
+    let (ev_ready_tx, ev_ready_rx) = mpsc::channel();
+    let (ev_go_tx, ev_go_rx) = mpsc::channel();
+    let ev_go_rx = Mutex::new(ev_go_rx);
+    let ev_out = Arc::new(Mutex::new(None));
+    let ev_log = ev_out.clone();
+    let mut reg3 = ProgramRegistry::new();
+    reg3.install(
+        ProgramSpec::new(
+            35,
+            Limits {
+                concurrency: 1.try_into().unwrap(),
+                pending_per_trigger: 2.try_into().unwrap(),
+                default: Policy::Ordered,
+                rights: Rights::ALL,
+            },
+        )
+        .entry(EntrySpec {
+            name: "filter".to_owned(),
+            access: Access::Concurrent(1.try_into().unwrap()),
+            default: Policy::Ordered,
+            rights: Rights::ALL,
+            body: Body::Thread(Arc::new(move |ctx: &mut ProgramCtx| {
+                assert!(ctx.latest_frame().is_some());
+                let _ = ev_ready_tx.send(());
+                ev_go_rx
+                    .lock()
+                    .unwrap()
+                    .recv_timeout(std::time::Duration::from_secs(5))
+                    .expect("host expires frame evidence and resumes filter");
+                *ev_log.lock().unwrap() = Some(ctx.stage_audio(sample_audio(), 1, NOW + 500));
+                Ok(())
+            })),
+        }),
+    );
+    let (mut host3, clock3, _) = make_host(true, reg3);
+    host3.step(clock3.advance(1_000));
+    host3.frames().publish(Arc::new(fresh_frame(NOW + 1_000, 1)));
+    let prod3 = register_program_trigger(&mut host3, 0, 35, "filter", "audio-prod3", Rights::ALL);
+    let sub3 = host3
+        .register(1, Ring::Reactor, Rights::ALL, Arc::new(audio_llm_config("sub3", "program:35.filter")), NOW)
+        .unwrap();
+    host3.allow_root(sub3, prod3, "read").unwrap();
+    host3.deliver(Event::ExternalChannel { channel: "audio-prod3".to_owned() }, clock3.advance(1_000));
+    let mut read3 = false;
+    for _ in 0..400 {
+        host3.step(clock3.advance(1_000));
+        if ev_ready_rx.try_recv().is_ok() {
+            read3 = true;
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    assert!(read3);
+    host3.step(clock3.advance(2_000_000));
+    ev_go_tx.send(()).unwrap();
+    let deadline3 = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let ev_res = loop {
+        host3.step(clock3.advance(1_000));
+        if let Some(v) = ev_out.lock().unwrap().take() {
+            break v;
+        }
+        assert!(std::time::Instant::now() < deadline3, "filter3 did not finish");
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    };
+    assert_eq!(ev_res, Err(ProgramError::Refused("stale_frame_evidence".to_owned())));
+    assert!(host3.staged_for_mut(sub3).unwrap().get(1).is_none());
+    assert!(
+        host3
+            .bus()
+            .snapshot(0)
+            .iter()
+            .any(|e| {
+                e.kind == EventKind::Other("intent.refused".to_owned())
+                    && e.data["op"] == json!("stage_audio")
+                    && e.data["reason"] == json!("stale_frame_evidence")
+            }),
+        "stale stage_audio must emit intent.refused"
+    );
+}

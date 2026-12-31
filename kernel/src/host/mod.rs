@@ -3498,17 +3498,27 @@ impl Host {
         now: u64,
     ) -> Result<usize, String> {
         use crate::contract::config::BlockKind;
+        let refuse = |bus: &EventBus, reason: &'static str| -> Result<usize, String> {
+            bus.emit(
+                now,
+                EventKind::Other("intent.refused".to_owned()),
+                Some(producer),
+                Some(round.get()),
+                json!({"op": "stage_audio", "reason": reason}),
+            );
+            Err(reason.to_owned())
+        };
         if turn.source() != producer || !self.harness.kernel().permits(producer, crate::Rights::SIGNAL) {
-            return Err("the program Trigger lacks signal".to_owned());
+            return refuse(&self.bus, "the program Trigger lacks signal");
         }
-        if self.is_estopped() {
-            return Err("the host is stopped".to_owned());
+        if self.is_estopped() || self.voice_stop_pending() {
+            return refuse(&self.bus, "the host is stopped");
         }
         if captured_us == 0 || captured_us > now {
-            return Err("audio capture time must be non-zero and not in the future".to_owned());
+            return refuse(&self.bus, "audio capture time must be non-zero and not in the future");
         }
         if turn.has_frame_evidence() && !self.program_evidence_live(round, turn, now) {
-            return Err("the program's frame evidence expired or its scene moved".to_owned());
+            return refuse(&self.bus, program::STALE_FRAME_EVIDENCE);
         }
         let expected_source = format!("program:{program_id}.{function}");
         let targets: Vec<Handle> = self
@@ -3521,6 +3531,9 @@ impl Host {
                 let Some(slot) = self.harness.kernel().lookup(reader) else {
                     return false;
                 };
+                if slot.stopped || slot.terminal.is_some() {
+                    return false;
+                }
                 let Some(config) = slot.config.as_deref() else {
                     return false;
                 };
@@ -5113,16 +5126,37 @@ impl Host {
     }
 
     /// Submit a trusted in-process Program's gate-constructed voice indication.
-    /// Requires live `Rights::SIGNAL` on the emitting Trigger.
+    /// Requires live `Rights::SIGNAL` on the emitting Trigger. Non-Stop
+    /// indications (`Query`, `QueryFinal`, `Redirect`) from a frame-tainted turn
+    /// are refused once that frame evidence expires or its scene moves, without
+    /// consuming a sequence number or mutating voice state; `Stop` stays
+    /// fail-safe as long as `Rights::SIGNAL` holds.
     pub(crate) fn program_voice_indication(
         &mut self,
         source: Handle,
+        round: RoundId,
         turn: &Turn,
         indication: crate::voice::VoiceIndication,
         now: u64,
     ) -> Result<crate::voice::VoiceAck, String> {
+        let refuse = |bus: &EventBus, reason: &'static str| -> Result<crate::voice::VoiceAck, String> {
+            bus.emit(
+                now,
+                EventKind::Other("intent.refused".to_owned()),
+                Some(source),
+                Some(round.get()),
+                json!({"op": "voice_indication", "reason": reason}),
+            );
+            Err(reason.to_owned())
+        };
         if turn.source() != source || !self.harness.kernel().permits(source, crate::Rights::SIGNAL) {
-            return Err("the program Trigger lacks signal".to_owned());
+            return refuse(&self.bus, "the program Trigger lacks signal");
+        }
+        if !matches!(indication.kind(), crate::voice::VoiceKind::Stop { .. })
+            && turn.has_frame_evidence()
+            && !self.program_evidence_live(round, turn, now)
+        {
+            return refuse(&self.bus, program::STALE_FRAME_EVIDENCE);
         }
         Ok(self.voice_indication(indication, now))
     }
