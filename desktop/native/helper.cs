@@ -1100,7 +1100,7 @@ public static class Helper {
             }
             bytes = EncodeBitmap(resized, format, quality);
           }
-          outW = roiW; outH = roiH; outOriginX = devX; outOriginY = devY;
+          outW = roiW; outH = roiH; outOriginX = roiX; outOriginY = roiY;
         } else {
           bytes = EncodeBitmap(source, format, quality);
           outW = devW; outH = devH; outOriginX = devX; outOriginY = devY;
@@ -1354,3 +1354,4 @@ public static class Helper {
   }
 }
 }
+
