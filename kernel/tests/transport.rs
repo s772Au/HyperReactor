@@ -911,6 +911,29 @@ fn stream_size_and_drain_limits_are_enforced() {
 }
 
 #[test]
+fn post_terminal_drain_does_not_reuse_the_stream_size_limit() {
+    let mut stream = b"data: {\"type\":\"response.completed\"}\n\n".to_vec();
+    stream.extend(std::iter::repeat_n(b'#', 128));
+    let options = PumpOptions {
+        max_stream_bytes: 64,
+        drain_limit: 128,
+        read_chunk: 64,
+        ..PumpOptions::default()
+    };
+    let (tx, rx) = mpsc::channel();
+    let report = pump(&mut &stream[..], &CancelToken::new(), &options, |event| {
+        tx.send(event).is_ok()
+    });
+    drop(tx);
+    assert_eq!(rx.into_iter().collect::<Vec<_>>(), [TransportEvent::Completed { usage: None }]);
+    assert_eq!(report.end, StreamEnd::Completed);
+    assert!(report.eof, "the completed body was fully drained");
+    // The first read also carried 27 post-terminal bytes before the pump
+    // observed the terminal frame, so `drained` counts the remaining 101.
+    assert_eq!(report.drained, 101);
+}
+
+#[test]
 fn read_errors_and_timeouts_end_the_stream() {
     struct Failing(Option<io::ErrorKind>, bool);
     impl Read for Failing {

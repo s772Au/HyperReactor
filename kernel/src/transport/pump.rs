@@ -13,7 +13,11 @@ use std::io::{ErrorKind, Read};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PumpOptions {
-    /// Total bytes accepted from the source.
+    /// Maximum bytes accepted before a terminal event is observed.
+    ///
+    /// Bytes read during the bounded post-terminal drain are governed by
+    /// [`Self::drain_limit`] instead, so keep-alive bytes do not make an
+    /// otherwise completed response look oversized.
     pub max_stream_bytes: u64,
     /// Bytes discarded after the terminal event before the pump gives up on
     /// reaching the end of the body.
@@ -143,7 +147,7 @@ pub fn pump<R: Read>(
         bytes += read as u64;
         if let Some(end) = &terminal {
             drained += read as u64;
-            if drained > options.drain_limit || bytes > options.max_stream_bytes {
+            if drained > options.drain_limit {
                 break end.clone();
             }
             continue;
