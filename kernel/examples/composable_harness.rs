@@ -25,7 +25,7 @@ use hyperreactor_kernel::{
 };
 use serde_json::{Value, json};
 use std::{
-    sync::{Arc, Mutex, OnceLock},
+    sync::{Arc, Mutex, OnceLock, mpsc},
     time::Duration,
 };
 
@@ -111,10 +111,12 @@ impl ModelTransport for Script {
     }
 }
 
-fn coordinator(
-    deliveries: Arc<Mutex<Vec<usize>>>,
-    late_refused: Option<Arc<Mutex<Vec<bool>>>>,
-) -> ProgramSpec {
+struct LateSignal {
+    resume: Mutex<mpsc::Receiver<()>>,
+    refused: mpsc::Sender<bool>,
+}
+
+fn coordinator(deliveries: Arc<Mutex<Vec<usize>>>, late: Option<LateSignal>) -> ProgramSpec {
     let limits = Limits {
         concurrency: 1.try_into().unwrap(),
         pending_per_trigger: 1.try_into().unwrap(),
@@ -135,20 +137,20 @@ fn coordinator(
                 .signal(HIGHLIGHT, Value::Null)
                 .map_err(|e| format!("{e:?}"))?;
             deliveries.lock().unwrap().push(count);
-            if let Some(refused) = &late_refused {
-                // Keep this invocation live through the listener's first action.
-                let deadline = std::time::Instant::now() + Duration::from_secs(5);
-                while !ctx.cancelled() {
-                    if std::time::Instant::now() >= deadline {
-                        return Err("relay was never cancelled".into());
-                    }
-                    std::thread::yield_now();
-                }
-                let late = ctx.signal(HIGHLIGHT, Value::Null);
-                refused
+            if let Some(probe) = &late {
+                // The application chooses exactly when this invocation retries.
+                probe
+                    .resume
                     .lock()
                     .unwrap()
-                    .push(late == Err(ProgramError::Cancelled));
+                    .recv_timeout(Duration::from_secs(5))
+                    .map_err(|e| format!("relay was never released: {e}"))?;
+                let cancelled = ctx.cancelled();
+                let result = ctx.signal(HIGHLIGHT, Value::Null);
+                probe
+                    .refused
+                    .send(cancelled && result == Err(ProgramError::Cancelled))
+                    .map_err(|e| e.to_string())?;
             }
             Ok(())
         })),
@@ -238,12 +240,15 @@ enum Mode {
     UnloadListener,
     QueueDuringReply,
     UnloadLayer,
+    DetachedRelay,
 }
 
 fn run(mode: Mode, summary: Option<&'static str>) {
     let layered = mode != Mode::DraftOnly;
-    let unload_layer = mode == Mode::UnloadLayer;
-    let late_refused = unload_layer.then(|| Arc::new(Mutex::new(Vec::new())));
+    let detached = mode == Mode::DetachedRelay;
+    let unload_layer = detached || mode == Mode::UnloadLayer;
+    let (resume, wait) = mpsc::channel();
+    let (refused, results) = mpsc::channel();
     let script = Arc::new(Script {
         summary,
         ..Default::default()
@@ -255,9 +260,13 @@ fn run(mode: Mode, summary: Option<&'static str>) {
     deps.clock = Arc::new(ProbeClock(clock.clone()));
     deps.model = Some(script.clone());
     if layered {
+        let probe = unload_layer.then(|| LateSignal {
+            resume: Mutex::new(wait),
+            refused,
+        });
         assert!(
             deps.programs
-                .install(coordinator(deliveries.clone(), late_refused.clone()))
+                .install(coordinator(deliveries.clone(), probe))
         );
     }
     let mut config = HostConfig::default();
@@ -370,8 +379,16 @@ fn run(mode: Mode, summary: Option<&'static str>) {
             let (relay, owner) = mounted.unwrap();
             let (new_relay, new_owner) = mount_unique(&mut host, clock.now_us()).unwrap();
             for (old, new) in [(owner, new_owner), (relay, new_relay)] {
+                assert_eq!(old.slot(), new.slot());
+                assert_ne!(old, new);
                 assert!(!revoke(&mut host, old));
                 assert!(host.kernel().permits(new, Rights::FIRE));
+            }
+            if detached {
+                // The old thread outlived its terminal receipt. Let it attempt
+                // a second signal with the new listener already subscribed.
+                resume.send(()).unwrap();
+                assert!(results.recv_timeout(Duration::from_secs(5)).unwrap());
             }
             let stale = script.indicator.lock().unwrap().take().unwrap();
             assert!(!stale.send(TransportEvent::Completed { usage: None }));
@@ -445,8 +462,7 @@ fn run(mode: Mode, summary: Option<&'static str>) {
         };
         let active = mounted.filter(|_| id != 2 || !unload_layer);
         if id == 3 {
-            // The old completion and the notification sent during the gap
-            // must not start either of the replacement Triggers.
+            // Neither a late signal nor an old completion may start a replacement.
             let (relay, owner) = active.unwrap();
             for handle in [relay, owner] {
                 assert_eq!(host.kernel().state(handle).unwrap().fires(), 0);
@@ -480,8 +496,23 @@ fn run(mode: Mode, summary: Option<&'static str>) {
                     .unwrap()
                     .id;
                 assert!(revoke(&mut host, owner));
+                let hold = detached && id == 1;
                 if unload_layer {
                     assert!(revoke(&mut host, relay));
+                    if hold {
+                        // Revocation stops delivery immediately. An active
+                        // generation still occupies its slot until it drains.
+                        assert!(host.programs_busy());
+                        assert_eq!(
+                            mount_unique(&mut host, clock.now_us()),
+                            Err(MountError::Registration {
+                                index: 0,
+                                error: RegisterError::Occupied
+                            })
+                        );
+                    } else {
+                        resume.send(()).unwrap();
+                    }
                 }
                 until(&mut host, &|h| {
                     !h.programs_busy()
@@ -500,8 +531,12 @@ fn run(mode: Mode, summary: Option<&'static str>) {
                     });
                     let end = ends.next().unwrap();
                     assert_eq!(end.data["status"], "cancelled");
-                    assert_eq!(end.data["confirmed"], true);
+                    assert_eq!(end.data["confirmed"], !hold);
+                    assert_eq!(end.data["detached"], hold);
                     assert!(ends.next().is_none());
+                    if !hold {
+                        assert!(results.try_recv().unwrap());
+                    }
                 }
             }
         }
@@ -519,23 +554,26 @@ fn run(mode: Mode, summary: Option<&'static str>) {
         device.acts().len(),
         usize::from(layered) + usize::from(unload_layer)
     );
-    if let Some(refused) = late_refused {
-        assert_eq!(*refused.lock().unwrap(), [true, true]);
-        assert_eq!(*deliveries.lock().unwrap(), [1, 1]);
-    } else if layered {
-        assert_eq!(*deliveries.lock().unwrap(), [1, 0]);
-        let finished = host
-            .bus()
-            .snapshot(0)
-            .into_iter()
-            .filter(|e| e.kind == EventKind::ProgramFinished && e.data["status"] == "finished")
-            .count();
-        assert_eq!(finished, 2);
-    }
     let sink = script.draft.get().unwrap();
     assert!(sink.send(TransportEvent::TextDelta(" and chapter two.".into())));
     assert!(sink.send(TransportEvent::Completed { usage: None }));
     until(&mut host, &|h| h.rounds().is_empty());
+    if layered {
+        assert_eq!(*deliveries.lock().unwrap(), [1, usize::from(unload_layer)]);
+        // Returning after detachment must not add a second terminal receipt.
+        let events = host.bus().snapshot(0);
+        let finished: Vec<_> = events
+            .iter()
+            .filter(|e| e.kind == EventKind::ProgramFinished)
+            .map(|e| e.data["status"].as_str())
+            .collect();
+        let status = if unload_layer {
+            "cancelled"
+        } else {
+            "finished"
+        };
+        assert_eq!(finished, [Some(status); 2]);
+    }
     assert!(seen(&host, draft, EventKind::RoundCommitted));
     let replies = host
         .bus()
@@ -574,6 +612,11 @@ fn queued_input_follows_the_first_reply_and_routes_after_listener_unload() {
 #[test]
 fn unload_both_reactions_while_drafting() {
     run(Mode::UnloadLayer, None);
+}
+
+#[test]
+fn replace_both_reactions_before_the_old_program_retries_its_signal() {
+    run(Mode::DetachedRelay, None);
 }
 
 #[cfg(test)]
