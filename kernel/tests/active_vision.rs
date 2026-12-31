@@ -1597,3 +1597,411 @@ fn view_field_defaults_and_bounds_round_trip_through_the_config_contract() {
         );
     }
 }
+
+// ---------------------------------------------------------------------------
+// Documented ACTIVE-VISION.md numeric bounds and per-round call limit.
+// ---------------------------------------------------------------------------
+#[test]
+fn view_request_parser_pins_documented_geometry_window_fps_and_ttl_boundaries() {
+    use hyperreactor_kernel::contract::config::{
+        Roi as ConfigRoi, VIEW_MAX_FPS_LIMIT, VIEW_MAX_PURE_ROUNDS_LIMIT, VIEW_MAX_TTL_MS_LIMIT,
+        VIEW_MAX_TTL_TURNS_LIMIT, VIEW_MAX_WINDOW_MS_LIMIT,
+    };
+    use hyperreactor_kernel::host::view::{
+        MAX_VIEW_CALLS_PER_ROUND, MAX_VIEW_FRAMES, MAX_VIEW_ROI_SIDE, ViewMode, parse_view_request,
+    };
+    use hyperreactor_kernel::roi::Roi;
+
+    assert_eq!(MAX_VIEW_CALLS_PER_ROUND, 4);
+    assert_eq!(MAX_VIEW_ROI_SIDE, 8192);
+    assert_eq!(MAX_VIEW_FRAMES, 64);
+    assert_eq!(VIEW_MAX_FPS_LIMIT, 120.0);
+    assert_eq!(VIEW_MAX_WINDOW_MS_LIMIT, 10_000);
+    assert_eq!(VIEW_MAX_TTL_MS_LIMIT, 60_000);
+    assert_eq!(VIEW_MAX_TTL_TURNS_LIMIT, 8);
+    assert_eq!(VIEW_MAX_PURE_ROUNDS_LIMIT, 8);
+
+    let mut config = TriggerConfig::default();
+    config.view.enabled = true;
+    let parse = |config: &TriggerConfig, viewport: Option<Roi>, raw: Value| {
+        parse_view_request(&raw, config, viewport, 80)
+    };
+    let large = Some(Roi::new(0, 0, 10_000, 10_000).unwrap());
+
+    let latest = parse(
+        &config,
+        large,
+        json!({"mode":"wide","window":{"kind":"latest","count":8,"max_age_ms":2000}}),
+    )
+    .expect("latest count=8 and max_age_ms=2000 are inclusive");
+    assert_eq!(latest.mode, ViewMode::Wide);
+    assert_eq!(latest.ttl_ms, 5000, "default ttl_ms is view.max_ttl_ms");
+    assert_eq!(latest.ttl_turns, 1, "default ttl_turns is one round");
+    assert_eq!(
+        latest.feed.window.latest,
+        Some(LatestWindow {
+            count: 8,
+            max_age_ms: 2000,
+        })
+    );
+    assert_eq!(latest.feed.max_frames, 64);
+    assert_eq!(latest.format(), "raw");
+
+    for (raw, needle) in [
+        (
+            json!({"mode":"wide","window":{"kind":"latest","count":0,"max_age_ms":200}}),
+            "window.count must be between 1 and 8",
+        ),
+        (
+            json!({"mode":"wide","window":{"kind":"latest","count":9,"max_age_ms":200}}),
+            "window.count must be between 1 and 8",
+        ),
+        (
+            json!({"mode":"wide","window":{"kind":"latest","count":1,"max_age_ms":0}}),
+            "window.max_age_ms must be between 1 and 2000",
+        ),
+        (
+            json!({"mode":"wide","window":{"kind":"latest","count":1,"max_age_ms":2001}}),
+            "window.max_age_ms must be between 1 and 2000",
+        ),
+        (
+            json!({"mode":"wide","window":{"kind":"latest","count":1,"max_age_ms":200,"fps":10}}),
+            "window.fps is not valid for a `latest` window",
+        ),
+    ] {
+        let error = parse(&config, large, raw.clone()).expect_err("must be refused");
+        assert!(error.contains(needle), "{raw}: {error}");
+    }
+
+    let roi = parse(
+        &config,
+        large,
+        json!({"mode":"roi","roi":{"x":0,"y":0,"w":8192,"h":8192},"window":{"kind":"latest","count":1,"max_age_ms":200}}),
+    )
+    .expect("ROI side 8192 is inclusive");
+    assert_eq!(
+        roi.feed.roi,
+        Some(ConfigRoi {
+            x: 0,
+            y: 0,
+            w: 8192,
+            h: 8192,
+        })
+    );
+    let small = Some(Roi::new(0, 0, 160, 120).unwrap());
+    for (viewport, raw, needle) in [
+        (
+            large,
+            json!({"mode":"roi","roi":{"x":0,"y":0,"w":8193,"h":1},"window":{"kind":"latest","count":1,"max_age_ms":200}}),
+            "roi.w and roi.h must be between 1 and 8192",
+        ),
+        (
+            large,
+            json!({"mode":"roi","roi":{"x":0,"y":0,"w":1,"h":0},"window":{"kind":"latest","count":1,"max_age_ms":200}}),
+            "roi.w and roi.h must be between 1 and 8192",
+        ),
+        (
+            large,
+            json!({"mode":"roi","roi":{"x":-1,"y":0,"w":1,"h":1},"window":{"kind":"latest","count":1,"max_age_ms":200}}),
+            "roi.x and roi.y must not be negative",
+        ),
+        (
+            large,
+            json!({"mode":"roi","roi":{"x":0,"y":0,"w":1,"h":1,"z":0},"window":{"kind":"latest","count":1,"max_age_ms":200}}),
+            "unknown roi field `z`",
+        ),
+        (
+            None,
+            json!({"mode":"roi","roi":{"x":0,"y":0,"w":1,"h":1},"window":{"kind":"latest","count":1,"max_age_ms":200}}),
+            "the scene viewport has not been observed yet; roi cannot be bounded",
+        ),
+        (
+            small,
+            json!({"mode":"roi","roi":{"x":100,"y":0,"w":61,"h":1},"window":{"kind":"latest","count":1,"max_age_ms":200}}),
+            "outside the observed physical viewport 160x120",
+        ),
+    ] {
+        let error = parse(&config, viewport, raw.clone()).expect_err("must be refused");
+        assert!(error.contains(needle), "{raw}: {error}");
+    }
+
+    let at = parse(
+        &config,
+        large,
+        json!({"mode":"wide","window":{"kind":"at","at_ms":-2000}}),
+    )
+    .expect("at_ms -2000 is inclusive");
+    assert_eq!(at.feed.window.at_ms, Some(-2000));
+    let at_now = parse(
+        &config,
+        large,
+        json!({"mode":"wide","window":{"kind":"at","at_ms":0}}),
+    )
+    .expect("at_ms 0 is inclusive");
+    assert_eq!(at_now.feed.window.at_ms, Some(0));
+    for at_ms in [1, -2001] {
+        let error = parse(
+            &config,
+            large,
+            json!({"mode":"wide","window":{"kind":"at","at_ms":at_ms}}),
+        )
+        .unwrap_err();
+        assert!(
+            error.contains(
+                "window.at_ms must be an offset in [-2000, 0] ms from the next round anchor"
+            ),
+            "{at_ms}: {error}"
+        );
+    }
+
+    let slow = parse(
+        &config,
+        large,
+        json!({"mode":"wide","window":{"kind":"range","range_ms":[-1000,0],"fps":0.1}}),
+    )
+    .expect("0.1 fps is inclusive");
+    assert_eq!(slow.feed.window.fps, Some(0.1));
+    let fast = parse(
+        &config,
+        large,
+        json!({"mode":"wide","window":{"kind":"range","range_ms":[-2000,0],"fps":30}}),
+    )
+    .expect("30 fps and the 2000 ms span are inclusive");
+    assert_eq!(fast.feed.window.range_ms, Some([-2000, 0]));
+    assert_eq!(fast.feed.window.fps, Some(30.0));
+    for (raw, needle) in [
+        (
+            json!({"mode":"wide","window":{"kind":"range","range_ms":[-1000,0],"fps":0.09}}),
+            "window.fps must be between 0.1 and 30 (view.max_fps)",
+        ),
+        (
+            json!({"mode":"wide","window":{"kind":"range","range_ms":[-1000,0],"fps":30.01}}),
+            "window.fps must be between 0.1 and 30 (view.max_fps)",
+        ),
+        (
+            json!({"mode":"wide","window":{"kind":"range","range_ms":[-100,-100],"fps":10}}),
+            "window.range_ms needs a < b",
+        ),
+        (
+            json!({"mode":"wide","window":{"kind":"range","range_ms":[0,100],"fps":10}}),
+            "window.range_ms must end at or before the next round anchor and span at most 2000 ms",
+        ),
+        (
+            json!({"mode":"wide","window":{"kind":"range","range_ms":[-2001,0],"fps":10}}),
+            "window.range_ms must end at or before the next round anchor and span at most 2000 ms",
+        ),
+        (
+            json!({"mode":"wide","window":{"kind":"range","range_ms":[-100],"fps":10}}),
+            "window.range_ms must be a two-integer array [a, b]",
+        ),
+    ] {
+        let error = parse(&config, large, raw.clone()).expect_err("must be refused");
+        assert!(error.contains(needle), "{raw}: {error}");
+    }
+
+    let flow = parse(
+        &config,
+        large,
+        json!({"mode":"flow","window":{"kind":"range","range_ms":[-50,0],"fps":10}}),
+    )
+    .unwrap_err();
+    assert!(
+        flow.contains(
+            "mode `flow` (flow) needs at least 2 frames in its window; the window yields 1"
+        ),
+        "{flow}"
+    );
+    let rgb = parse(
+        &config,
+        large,
+        json!({"mode":"burst_rgb","window":{"kind":"range","range_ms":[-150,0],"fps":10}}),
+    )
+    .unwrap_err();
+    assert!(
+        rgb.contains(
+            "mode `burst_rgb` (rgb) needs at least 3 frames in its window; the window yields 2"
+        ),
+        "{rgb}"
+    );
+
+    let preroll = parse(
+        &config,
+        large,
+        json!({"mode":"wide","window":{"kind":"preroll","preroll_ms":2000,"fps":10}}),
+    )
+    .expect("preroll_ms 2000 is inclusive");
+    assert_eq!(preroll.feed.window.preroll_ms, Some(2000));
+    for (raw, needle) in [
+        (
+            json!({"mode":"wide","window":{"kind":"preroll","preroll_ms":0,"fps":10}}),
+            "window.preroll_ms must be between 1 and 2000 (view.max_window_ms)",
+        ),
+        (
+            json!({"mode":"wide","window":{"kind":"preroll","preroll_ms":2001,"fps":10}}),
+            "window.preroll_ms must be between 1 and 2000 (view.max_window_ms)",
+        ),
+        (
+            json!({"mode":"wide","window":{"kind":"preroll","preroll_ms":100}}),
+            "window.fps is required for range and preroll windows",
+        ),
+    ] {
+        let error = parse(&config, large, raw.clone()).expect_err("must be refused");
+        assert!(error.contains(needle), "{raw}: {error}");
+    }
+
+    let mut wide_policy = config.clone();
+    wide_policy.view.max_window_ms = VIEW_MAX_WINDOW_MS_LIMIT;
+    wide_policy.view.max_fps = VIEW_MAX_FPS_LIMIT;
+    let sixty_four = parse(
+        &wide_policy,
+        large,
+        json!({"mode":"wide","window":{"kind":"range","range_ms":[-3938,0],"fps":16}}),
+    )
+    .expect("64 planned frames are inclusive");
+    assert_eq!(sixty_four.feed.window.range_ms, Some([-3938, 0]));
+    let over_frames = parse(
+        &wide_policy,
+        large,
+        json!({"mode":"wide","window":{"kind":"range","range_ms":[-4000,0],"fps":16}}),
+    )
+    .unwrap_err();
+    assert_eq!(
+        over_frames,
+        "the window asks for 65 frames; at most 64 are allowed for one view"
+    );
+    let max_fps = parse(
+        &wide_policy,
+        large,
+        json!({"mode":"wide","window":{"kind":"range","range_ms":[-500,0],"fps":120}}),
+    )
+    .expect("120 fps is inclusive");
+    assert_eq!(max_fps.feed.window.fps, Some(120.0));
+    let over_fps = parse(
+        &wide_policy,
+        large,
+        json!({"mode":"wide","window":{"kind":"range","range_ms":[-500,0],"fps":120.001}}),
+    )
+    .unwrap_err();
+    assert!(
+        over_fps.contains("window.fps must be between 0.1 and 120 (view.max_fps)"),
+        "{over_fps}"
+    );
+    let max_window = parse(
+        &wide_policy,
+        large,
+        json!({"mode":"wide","window":{"kind":"latest","count":1,"max_age_ms":10000}}),
+    )
+    .expect("max_age_ms 10000 is inclusive");
+    assert_eq!(
+        max_window.feed.window.latest,
+        Some(LatestWindow {
+            count: 1,
+            max_age_ms: 10_000,
+        })
+    );
+    let over_window = parse(
+        &wide_policy,
+        large,
+        json!({"mode":"wide","window":{"kind":"latest","count":1,"max_age_ms":10001}}),
+    )
+    .unwrap_err();
+    assert!(
+        over_window.contains("window.max_age_ms must be between 1 and 10000 (view.max_window_ms)"),
+        "{over_window}"
+    );
+    let max_preroll = parse(
+        &wide_policy,
+        large,
+        json!({"mode":"wide","window":{"kind":"preroll","preroll_ms":10000,"fps":0.1}}),
+    )
+    .expect("preroll_ms 10000 is inclusive");
+    assert_eq!(max_preroll.feed.window.preroll_ms, Some(10_000));
+
+    let ttl = parse(
+        &config,
+        large,
+        json!({"mode":"wide","window":{"kind":"latest","count":1,"max_age_ms":500},"ttl_ms":1,"ttl_turns":2}),
+    )
+    .expect("ttl_ms 1 and ttl_turns 2 are inclusive");
+    assert_eq!((ttl.ttl_ms, ttl.ttl_turns), (1, 2));
+    let ttl_max = parse(
+        &config,
+        large,
+        json!({"mode":"wide","window":{"kind":"latest","count":1,"max_age_ms":500},"ttl_ms":5000}),
+    )
+    .expect("ttl_ms 5000 is inclusive");
+    assert_eq!((ttl_max.ttl_ms, ttl_max.ttl_turns), (5000, 1));
+    for (raw, needle) in [
+        (
+            json!({"mode":"wide","window":{"kind":"latest","count":1,"max_age_ms":500},"ttl_ms":0}),
+            "ttl_ms must be between 1 and 5000 (view.max_ttl_ms)",
+        ),
+        (
+            json!({"mode":"wide","window":{"kind":"latest","count":1,"max_age_ms":500},"ttl_ms":5001}),
+            "ttl_ms must be between 1 and 5000 (view.max_ttl_ms)",
+        ),
+        (
+            json!({"mode":"wide","window":{"kind":"latest","count":1,"max_age_ms":500},"ttl_turns":0}),
+            "ttl_turns must be between 1 and 2 (view.max_ttl_turns)",
+        ),
+        (
+            json!({"mode":"wide","window":{"kind":"latest","count":1,"max_age_ms":500},"ttl_turns":3}),
+            "ttl_turns must be between 1 and 2 (view.max_ttl_turns)",
+        ),
+    ] {
+        let error = parse(&config, large, raw.clone()).expect_err("must be refused");
+        assert!(error.contains(needle), "{raw}: {error}");
+    }
+
+    let mut bounds = TriggerConfig::default();
+    bounds.view.modes = vec![
+        "wide".to_owned(),
+        "roi".to_owned(),
+        "flow".to_owned(),
+        "burst_rgb".to_owned(),
+        "burst_grid".to_owned(),
+    ];
+    bounds.view.max_fps = VIEW_MAX_FPS_LIMIT;
+    bounds.view.max_window_ms = VIEW_MAX_WINDOW_MS_LIMIT;
+    bounds.view.max_ttl_ms = VIEW_MAX_TTL_MS_LIMIT;
+    bounds.view.max_ttl_turns = VIEW_MAX_TTL_TURNS_LIMIT;
+    bounds.view.max_pure_rounds = VIEW_MAX_PURE_ROUNDS_LIMIT;
+    let violations = hyperreactor_kernel::contract::validate::validate(&bounds)
+        .err()
+        .unwrap_or_default();
+    assert!(
+        !violations.iter().any(|v| v.path.starts_with("view.")),
+        "documented view maximums validate: {violations:?}"
+    );
+}
+
+#[test]
+fn a_round_refuses_a_fifth_view_call_after_four_attempts() {
+    let args = r#"{"mode":"wide","window":{"kind":"latest","count":1,"max_age_ms":500}}"#;
+    let mut steps = Vec::new();
+    for index in 0..5 {
+        steps.push(call(&format!("v{index}"), "view", args));
+    }
+    steps.push(text("done"));
+    steps.push(completed());
+    let mut fixture = Fixture::new(vec![steps]);
+    let due = first_due_ms(&fixture);
+    fixture.register(Ring::Reactor, periodic_config(due, 1_000, true));
+    fixture.rounds(1);
+    let armed = fixture.named("view.armed");
+    assert_eq!(
+        armed.len(),
+        4,
+        "four accepted view calls arm reservations: {armed:?}"
+    );
+    let refused = fixture.named("intent.refused");
+    assert_eq!(refused.len(), 1, "the fifth call is refused: {refused:?}");
+    assert_eq!(refused[0].data["op"], json!("view"));
+    assert!(
+        refused[0].data["reason"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("view call limit reached: at most 4 view calls per round"),
+        "{refused:?}"
+    );
+}
