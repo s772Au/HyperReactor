@@ -29,6 +29,7 @@
 //!
 //! Owned by task T-RESTORE-A. See `docs/MACROS.md`, section "宿主接线".
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::fmt::Debug;
 use std::sync::{Arc, Mutex, TryLockError};
@@ -123,7 +124,8 @@ impl Authority for KernelCell<'_> {
 /// holds when either side asks for it, and the byte ceiling is the smaller of
 /// the two.
 pub fn intersect_scope(declared: &DataScope, caller: &DataScope) -> DataScope {
-    let mut denied_origins: Vec<String> = Vec::new();
+    let mut denied_origins: Vec<String> =
+        Vec::with_capacity(declared.denied_origins.len() + caller.denied_origins.len());
     for origin in declared
         .denied_origins
         .iter()
@@ -678,10 +680,10 @@ impl<E: EffectSink, M: ModelStep, R: TargetResolver> StepExecutor<E, M, R> {
 
     /// What a step may act under: the macro's scope, intersected with the
     /// calling round's own scope when the host declared one.
-    fn effective_scope(&self, declared: &DataScope) -> DataScope {
+    fn effective_scope<'a>(&self, declared: &'a DataScope) -> Cow<'a, DataScope> {
         match &self.caller_scope {
-            Some(caller) => intersect_scope(declared, caller),
-            None => declared.clone(),
+            Some(caller) => Cow::Owned(intersect_scope(declared, caller)),
+            None => Cow::Borrowed(declared),
         }
     }
 }
@@ -731,10 +733,16 @@ impl<'k, E: EffectSink, M: ModelStep, R: TargetResolver> KernelStepHost<'k, '_, 
     pub fn poll(&mut self, runner: &mut MacroRunner, now: u64) -> Progress {
         self.at(now);
         let mut total = Progress::default();
-        let mut results: Vec<(InvocationId, StepTicket, Result<Value, StepError>)> = Vec::new();
 
         // A cancelled invocation takes the rounds it started with it.
-        self.cancel_rounds();
+        if !self.parts.calls_in_flight.is_empty() || !self.parts.outbound.is_empty() {
+            self.cancel_rounds();
+        }
+        if self.parts.effects_in_flight.is_empty() && self.parts.calls_in_flight.is_empty() {
+            return total;
+        }
+
+        let mut results: Vec<(InvocationId, StepTicket, Result<Value, StepError>)> = Vec::new();
 
         let mut idx = 0;
         while idx < self.parts.effects_in_flight.len() {
@@ -773,34 +781,42 @@ impl<'k, E: EffectSink, M: ModelStep, R: TargetResolver> KernelStepHost<'k, '_, 
             }
         }
 
-        let mut idx = 0;
-        while idx < self.parts.calls_in_flight.len() {
-            let invocation = self.parts.calls_in_flight[idx].invocation;
-            self.parts.observe(runner, invocation);
-            let caller = &self.parts.caller;
-            let answer = self
-                .cell
-                .read(|kernel| self.parts.calls_in_flight[idx].inner.poll(kernel, caller));
-            match answer {
-                // A kernel that is lent out has not answered: wait for it.
-                Ok(Poll::Pending) | Err(Lent) => {
-                    idx += 1;
-                }
-                Ok(Poll::Returned(value)) => {
-                    let in_flight = self.parts.calls_in_flight.remove(idx);
-                    results.push((in_flight.invocation, in_flight.ticket, Ok(value)));
-                }
-                Ok(Poll::Cancelled) => {
-                    let in_flight = self.parts.calls_in_flight.remove(idx);
-                    results.push((
-                        in_flight.invocation,
-                        in_flight.ticket,
-                        Err(StepError::Uncertain {
-                            detail: "the call was cancelled before it answered".to_string(),
-                        }),
-                    ));
-                }
+        if !self.parts.calls_in_flight.is_empty() {
+            for idx in 0..self.parts.calls_in_flight.len() {
+                let invocation = self.parts.calls_in_flight[idx].invocation;
+                self.parts.observe(runner, invocation);
             }
+            let StepExecutor {
+                caller,
+                calls_in_flight,
+                ..
+            } = &mut *self.parts;
+            // Acquire the kernel cell once across every in-flight call instead
+            // of locking per call; `Err(Lent)` leaves them pending for the next poll.
+            let _ = self.cell.read(|kernel| {
+                let mut idx = 0;
+                while idx < calls_in_flight.len() {
+                    match calls_in_flight[idx].inner.poll(kernel, caller) {
+                        Poll::Pending => {
+                            idx += 1;
+                        }
+                        Poll::Returned(value) => {
+                            let in_flight = calls_in_flight.remove(idx);
+                            results.push((in_flight.invocation, in_flight.ticket, Ok(value)));
+                        }
+                        Poll::Cancelled => {
+                            let in_flight = calls_in_flight.remove(idx);
+                            results.push((
+                                in_flight.invocation,
+                                in_flight.ticket,
+                                Err(StepError::Uncertain {
+                                    detail: "the call was cancelled before it answered".to_string(),
+                                }),
+                            ));
+                        }
+                    }
+                }
+            });
         }
 
         for (invocation, ticket, result) in results {
@@ -863,10 +879,15 @@ impl<'k, E: EffectSink, M: ModelStep, R: TargetResolver> KernelStepHost<'k, '_, 
         }
         let caller = self.parts.caller.source();
         let live = self.cell.read(|kernel| {
-            (
-                kernel.permits(caller, Rights::default()),
-                kernel.permits(caller, rights),
-            )
+            let alive = kernel.permits(caller, Rights::default());
+            let allowed = if !alive {
+                false
+            } else if rights == Rights::default() {
+                true
+            } else {
+                kernel.permits(caller, rights)
+            };
+            (alive, allowed)
         });
         let (alive, allowed) = live.map_err(|_| StepError::Rejected {
             detail: Lent.to_string(),
