@@ -9,6 +9,7 @@
 //! is printed. No model network, device adapter process, browser, mic, ASR, pacing
 //! or ambient model/loop is started. This is still local-file -> formal model
 //! request, not an offline diagnostic and not an ASR/transcript service.
+use crate::bounded_audio_diagnostic_text as bounded;
 use hyperreactor_kernel::{
     checkpoint::hex_bytes,
     contract::config::{BlockKind, SourceKind, TargetKind},
@@ -42,7 +43,6 @@ const EXIT_USAGE: i32 = 2;
 const EXIT_FORMAL_FAILURE: i32 = 4;
 /// One invocation is a bounded operator diagnostic-to-request bridge, not a batch/daemon.
 const MAX_FORMAL_CHUNKS: u64 = 64;
-const MAX_ERROR_TEXT: usize = 384;
 const USAGE: &str = "usage: hr-host audio-request --config <host.json> --wav <local.wav> --trigger <T#> --channel <channel> [--feed N] [--max-chunk-bytes N]";
 
 #[derive(Debug)]
@@ -66,16 +66,6 @@ impl Failure {
             typed: bounded(typed.into()),
         }
     }
-}
-fn bounded(text: String) -> String {
-    if text.len() <= MAX_ERROR_TEXT {
-        return text;
-    }
-    let mut end = MAX_ERROR_TEXT;
-    while !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    format!("{}...(truncated)", &text[..end])
 }
 fn emit(out: &mut impl Write, value: &Value) -> Result<(), std::io::Error> {
     writeln!(
