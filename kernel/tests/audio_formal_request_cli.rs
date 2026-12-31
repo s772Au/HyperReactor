@@ -949,3 +949,81 @@ fn actual_hr_host_audio_request_surfaces_rpm_admission_refusal_on_the_next_chunk
         1
     );
 }
+
+#[test]
+fn actual_hr_host_audio_request_surfaces_token_budget_refusal_without_fabricating_a_request() {
+    let samples: Vec<i16> = vec![
+        0, 1, -1, 100, -100, 32767, -32768, 1234, -2345, 30000, -30000, 7, -7, 42,
+    ];
+    let file = riff(&[
+        chunk(b"fmt ", &pcm_fmt(1, 2, 44_100, 16)),
+        chunk(b"data", &pcm_bytes(&samples)),
+    ]);
+    let wav = temp("token-budget.wav", &file);
+    let rights = ["fire", "renew", "commit", "inference", "hid", "view"];
+    let mut cfg_value: Value =
+        serde_json::from_slice(&config_limits("wav-in", &rights, 10)).unwrap();
+    cfg_value["budget"] = json!({
+        "model": {
+            "name": "tiny-audio-cli-budget",
+            "context": 8,
+            "max_output": 4,
+            "default_output": 4,
+        }
+    });
+    let cfg = temp(
+        "token-budget.json",
+        &serde_json::to_vec(&cfg_value).unwrap(),
+    );
+    let out = run(&[
+        "audio-request",
+        "--config",
+        cfg.0.to_str().unwrap(),
+        "--wav",
+        wav.0.to_str().unwrap(),
+        "--trigger",
+        "T1",
+        "--channel",
+        "wav-in",
+        "--feed",
+        "1",
+        "--max-chunk-bytes",
+        "8",
+    ]);
+    assert_eq!(
+        out.status.code(),
+        Some(4),
+        "stdout: {} stderr: {}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let text = String::from_utf8(out.stdout).unwrap();
+    let records: Vec<Value> = text
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(
+        records.len(),
+        1,
+        "a token budget refusal emits one typed error, no formal request and no summary"
+    );
+    let err = &records[0];
+    assert_eq!(err["event"], "error");
+    assert_eq!(err["kind"], "request_not_emitted");
+    assert_eq!(err["chunks_emitted"], 0);
+    assert_eq!(err["requests_emitted"], 0);
+    assert_eq!(err["diagnostic_only"], false);
+    let typed = err["typed"].as_str().unwrap();
+    assert!(
+        typed.contains("round ended without a transport dispatch"),
+        "{err}"
+    );
+    assert!(typed.contains("OverBudget"), "{err}");
+    assert!(!text.contains("\"event\":\"formal_request\""));
+    assert!(!text.contains("\"event\":\"summary\""));
+    assert!(!text.contains(AUDIO_WAV_DATA_URL_PREFIX));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("hr-host: audio-request:"));
+    assert!(stderr.contains("OverBudget"));
+    assert!(!stderr.contains(AUDIO_WAV_DATA_URL_PREFIX));
+}
