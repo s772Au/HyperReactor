@@ -3,14 +3,15 @@
 use super::*;
 use crate::{
     isolation::Stop,
-    managed::{Runtime as Isolation, Submission, prepare_trusted},
+    managed::{prepare_trusted, Runtime as Isolation, Submission},
     native::Language,
     signals::Reply,
 };
 use std::{
     io::Read,
     path::PathBuf,
-    sync::mpsc::{Receiver, SyncSender, TryRecvError, sync_channel},
+    sync::mpsc::{sync_channel, Receiver, SyncSender, TryRecvError},
+    thread::{self, JoinHandle},
     time::{Duration, SystemTime},
 };
 
@@ -18,15 +19,38 @@ const REVISION: u64 = 101;
 pub(super) struct Service {
     endpoint: Handle,
     stop: Stop,
-    tx: SyncSender<String>,
-    rx: Receiver<String>,
+    tx: Option<SyncSender<String>>,
+    rx: Option<Receiver<String>>,
+    io_thread: Option<JoinHandle<()>>,
+    work_dir: PathBuf,
     waiting: HashMap<u64, Reply>,
     running: Option<(Turn, Instant)>,
     failed: bool,
 }
 impl Drop for Service {
     fn drop(&mut self) {
-        self.stop.request()
+        // Stop the child before touching its build directory. Closing the
+        // sender lets the managed I/O thread leave a blocked recv, and joining
+        // it releases the worker's pipe/file handles before cleanup.
+        self.stop.request();
+        self.tx.take();
+        self.rx.take();
+        if let Some(thread) = self.io_thread.take() {
+            let _ = thread.join();
+        }
+        let _ = std::fs::remove_dir_all(&self.work_dir);
+    }
+}
+
+struct WorkDirCleanup {
+    path: PathBuf,
+    keep: bool,
+}
+impl Drop for WorkDirCleanup {
+    fn drop(&mut self) {
+        if !self.keep {
+            let _ = std::fs::remove_dir_all(&self.path);
+        }
     }
 }
 impl Service {
@@ -56,6 +80,10 @@ impl Service {
             .ok()?
             .as_nanos();
         let work = std::env::temp_dir().join(format!("hrt-{}-{nonce}", std::process::id()));
+        let mut cleanup = WorkDirCleanup {
+            path: work.clone(),
+            keep: false,
+        };
         // Readiness is a cold-start barrier, outside the event loop.
         let prepared = prepare_trusted(sub, limits, Isolation::AppContainer, &work)
             .ok()?
@@ -91,7 +119,7 @@ impl Service {
         }
         let (tx, requests) = sync_channel::<String>(1);
         let (answers, rx) = sync_channel(1);
-        std::thread::Builder::new()
+        let io_thread = thread::Builder::new()
             .name("managed-io".into())
             .spawn(move || {
                 let mut reader = io::BufReader::new(&mut worker.output);
@@ -117,11 +145,14 @@ impl Service {
                 }
             })
             .ok()?;
+        cleanup.keep = true;
         Some(Self {
             endpoint,
             stop,
-            tx,
-            rx,
+            tx: Some(tx),
+            rx: Some(rx),
+            io_thread: Some(io_thread),
+            work_dir: work,
             waiting: HashMap::new(),
             running: None,
             failed: false,
@@ -159,7 +190,11 @@ impl Service {
             return;
         }
         if let Some((mut t, since)) = self.running.take() {
-            match self.rx.try_recv() {
+            match self
+                .rx
+                .as_ref()
+                .map_or(Err(TryRecvError::Disconnected), Receiver::try_recv)
+            {
                 Ok(line) if k.can_execute(&t) => {
                     k.reply(&mut t, json!(line));
                     k.finish(t, Decision::Renew);
@@ -181,8 +216,8 @@ impl Service {
             let t = item.turn;
             if self
                 .tx
-                .try_send(t.arguments().unwrap().to_string())
-                .is_err()
+                .as_ref()
+                .is_none_or(|tx| tx.try_send(t.arguments().unwrap().to_string()).is_err())
             {
                 k.fail(t);
                 self.shutdown(k);
