@@ -195,3 +195,237 @@ fn model_slot_returns_on_stream_end_only_once() {
     assert!(k.local_signal(l, Action::Click { x: 1, y: 1 }, 2).is_ok());
     k.fail(b);
 }
+
+#[test]
+fn kernel_slot_and_admission_configuration_validation_matches_the_documented_contract() {
+    use hyperreactor_kernel::host::config::{AdmissionConfig, ConfigError, HostConfig};
+
+    let (config, _) = HostConfig::check(r#"{"device":{"url":"about:blank"}}"#, 0)
+        .unwrap_or_else(|errors| panic!("default configuration: {errors:?}"));
+    assert_eq!(config.concurrency.slots, 16);
+    assert_eq!(config.concurrency.admission, None);
+    assert_eq!(config.concurrency.receipt_limit, 1024);
+
+    let (config, _) = HostConfig::check(
+        r#"{"device":{"url":"about:blank"},"kernel":{"admission":null}}"#,
+        0,
+    )
+    .unwrap_or_else(|errors| panic!("null admission: {errors:?}"));
+    assert_eq!(config.concurrency.admission, None);
+
+    let (config, _) = HostConfig::check(
+        r#"{"device":{"url":"about:blank"},"kernel":{"admission":{}}}"#,
+        0,
+    )
+    .unwrap_or_else(|errors| panic!("default admission: {errors:?}"));
+    assert_eq!(
+        config.concurrency.admission,
+        Some(AdmissionConfig {
+            base_rpm: 60,
+            hard_rpm: 90,
+            voice_rpm: 0,
+            concurrency: 4,
+            voice_slots: 0,
+        })
+    );
+
+    // Each documented endpoint is inclusive: one slot, equal base/hard RPM,
+    // equal voice/base RPM, and equal voice slots/concurrency are all allowed.
+    let (config, _) = HostConfig::check(
+        r#"{"device":{"url":"about:blank"},"kernel":{"slots":1,"admission":{"base_rpm":1,"hard_rpm":1,"voice_rpm":1,"concurrency":1,"voice_slots":1}},"tools":{"enabled":false}}"#,
+        0,
+    )
+    .unwrap_or_else(|errors| panic!("minimum bounds: {errors:?}"));
+    assert_eq!(config.concurrency.slots, 1);
+    assert_eq!(
+        config.concurrency.admission,
+        Some(AdmissionConfig {
+            base_rpm: 1,
+            hard_rpm: 1,
+            voice_rpm: 1,
+            concurrency: 1,
+            voice_slots: 1,
+        })
+    );
+
+    let (config, _) = HostConfig::check(
+        r#"{"device":{"url":"about:blank"},"kernel":{"slots":1024}}"#,
+        0,
+    )
+    .unwrap_or_else(|errors| panic!("maximum slots: {errors:?}"));
+    assert_eq!(config.concurrency.slots, 1024);
+
+    let rejected = |text: &str| match HostConfig::check(text, 0) {
+        Ok(_) => panic!("configuration should be refused: {text}"),
+        Err(errors) => errors,
+    };
+
+    assert_eq!(
+        rejected(
+            r#"{"device":{"url":"about:blank"},"kernel":{"slots":0},"tools":{"enabled":false}}"#
+        ),
+        vec![ConfigError::new(
+            "kernel.slots",
+            "the slot count must be between 1 and 1024, got 0"
+        )]
+    );
+    assert_eq!(
+        rejected(r#"{"device":{"url":"about:blank"},"kernel":{"slots":1025}}"#),
+        vec![ConfigError::new(
+            "kernel.slots",
+            "the slot count must be between 1 and 1024, got 1025"
+        )]
+    );
+    assert_eq!(
+        rejected(r#"{"device":{"url":"about:blank"},"kernel":{"admission":{"base_rpm":0}}}"#),
+        vec![ConfigError::new(
+            "kernel.admission.base_rpm",
+            "must be at least 1"
+        )]
+    );
+    assert_eq!(
+        rejected(
+            r#"{"device":{"url":"about:blank"},"kernel":{"admission":{"base_rpm":10,"hard_rpm":5}}}"#
+        ),
+        vec![ConfigError::new(
+            "kernel.admission.hard_rpm",
+            "hard_rpm 5 is below base_rpm 10"
+        )]
+    );
+    assert_eq!(
+        rejected(
+            r#"{"device":{"url":"about:blank"},"kernel":{"admission":{"base_rpm":10,"voice_rpm":11,"voice_slots":1}}}"#
+        ),
+        vec![ConfigError::new(
+            "kernel.admission.voice_rpm",
+            "voice_rpm 11 exceeds base_rpm 10"
+        )]
+    );
+    assert_eq!(
+        rejected(r#"{"device":{"url":"about:blank"},"kernel":{"admission":{"concurrency":0}}}"#),
+        vec![ConfigError::new(
+            "kernel.admission.concurrency",
+            "must be at least 1"
+        )]
+    );
+    assert_eq!(
+        rejected(
+            r#"{"device":{"url":"about:blank"},"kernel":{"admission":{"concurrency":2,"voice_rpm":1,"voice_slots":3}}}"#
+        ),
+        vec![ConfigError::new(
+            "kernel.admission.voice_slots",
+            "voice_slots 3 exceeds concurrency 2"
+        )]
+    );
+    let half_reserved = vec![ConfigError::new(
+        "kernel.admission.voice_slots",
+        "the voice reservation needs both voice_rpm and voice_slots, or neither",
+    )];
+    assert_eq!(
+        rejected(r#"{"device":{"url":"about:blank"},"kernel":{"admission":{"voice_rpm":1}}}"#),
+        half_reserved
+    );
+    assert_eq!(
+        rejected(r#"{"device":{"url":"about:blank"},"kernel":{"admission":{"voice_slots":1}}}"#),
+        half_reserved
+    );
+
+    // Independent violations are all reported in one pass, ordered by path.
+    assert_eq!(
+        rejected(
+            r#"{"device":{"url":"about:blank"},"kernel":{"admission":{"base_rpm":0,"hard_rpm":0,"voice_rpm":1,"concurrency":0,"voice_slots":1}}}"#
+        ),
+        vec![
+            ConfigError::new("kernel.admission.base_rpm", "must be at least 1"),
+            ConfigError::new("kernel.admission.concurrency", "must be at least 1"),
+            ConfigError::new(
+                "kernel.admission.voice_rpm",
+                "voice_rpm 1 exceeds base_rpm 0"
+            ),
+            ConfigError::new(
+                "kernel.admission.voice_slots",
+                "voice_slots 1 exceeds concurrency 0"
+            ),
+        ]
+    );
+}
+
+#[test]
+fn kernel_with_limits_refuses_the_admission_bounds_the_host_refuses() {
+    let baseline = Limits {
+        base_rpm: 60,
+        hard_rpm: 90,
+        voice_rpm: 0,
+        concurrency: 4,
+        voice_slots: 0,
+    };
+    assert!(Kernel::with_limits(1, baseline).is_some());
+
+    let tight = Limits {
+        base_rpm: 1,
+        hard_rpm: 1,
+        voice_rpm: 1,
+        concurrency: 1,
+        voice_slots: 1,
+    };
+    assert!(Kernel::with_limits(1, tight).is_some());
+
+    for (case, limits) in [
+        (
+            "base_rpm=0",
+            Limits {
+                base_rpm: 0,
+                ..baseline
+            },
+        ),
+        (
+            "hard_rpm below base_rpm",
+            Limits {
+                hard_rpm: 59,
+                ..baseline
+            },
+        ),
+        (
+            "voice_rpm above base_rpm",
+            Limits {
+                voice_rpm: 61,
+                voice_slots: 1,
+                ..baseline
+            },
+        ),
+        (
+            "concurrency=0",
+            Limits {
+                concurrency: 0,
+                ..baseline
+            },
+        ),
+        (
+            "voice_slots above concurrency",
+            Limits {
+                voice_rpm: 10,
+                voice_slots: 5,
+                ..baseline
+            },
+        ),
+        (
+            "voice_rpm without voice_slots",
+            Limits {
+                voice_rpm: 10,
+                ..baseline
+            },
+        ),
+        (
+            "voice_slots without voice_rpm",
+            Limits {
+                voice_slots: 1,
+                ..baseline
+            },
+        ),
+    ] {
+        assert!(
+            Kernel::with_limits(1, limits).is_none(),
+            "{case} must be refused"
+        );
+    }
+}
