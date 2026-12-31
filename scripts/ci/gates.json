@@ -48,7 +48,8 @@
           "features": [
             "rust",
             "complexity"
-          ]
+          ],
+          "expect_tests": false
         },
         {
           "id": "ci-unit-tests",
@@ -67,7 +68,8 @@
           "features": [
             "python",
             "ci-tools"
-          ]
+          ],
+          "expect_tests": false
         },
         {
           "id": "demo-five-branches",
@@ -206,7 +208,8 @@
           "features": [
             "python",
             "ci-tools"
-          ]
+          ],
+          "expect_tests": false
         },
         {
           "id": "demo-five-branches",
