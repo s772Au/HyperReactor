@@ -170,7 +170,7 @@ const INIT_SCRIPT = "(" + firefoxInitScript.toString() + ")();";
 
 function usage(message) {
   process.stderr.write(
-    `firefox-adapter: ${message}\nusage: node firefox-adapter.mjs --url <url> [--headless|--headed]\n` +
+    `firefox-adapter: ${message}\nusage: node firefox-adapter.mjs --url <url> [--headless|--headed] [--channel firefox]\n` +
       "       [--allow-root <dir>]... [--allow-origin <http(s) origin>]...\n" +
       "       [--user-data-dir <dir>] [--viewport <WxH>] [--device-scale-factor <n>]\n",
   );
@@ -183,6 +183,7 @@ try {
     args: process.argv.slice(2),
     options: {
       url: { type: "string" },
+      channel: { type: "string" },
       headless: { type: "boolean" },
       headed: { type: "boolean" },
       "user-data-dir": { type: "string" },
@@ -199,9 +200,10 @@ try {
 }
 if (options.headless && options.headed) usage("--headless and --headed cannot be combined");
 if (typeof options.url !== "string" || /^\p{White_Space}*$/u.test(options.url)) usage("--url is required and must not be blank");
-for (const name of ["user-data-dir"]) {
+for (const name of ["user-data-dir", "channel"]) {
   if (options[name] !== undefined && /^\p{White_Space}*$/u.test(options[name])) usage(`--${name} must not be blank`);
 }
+if (options.channel !== undefined && options.channel !== "firefox") usage("--channel must be firefox for the Firefox adapter");
 const headless = options.headless === true;
 const deviceScaleFactor = Number(options["device-scale-factor"] ?? 1);
 if (!Number.isFinite(deviceScaleFactor) || deviceScaleFactor <= 0) {
@@ -2094,4 +2096,5 @@ main().catch((error) => {
   writeEstopOnce(reason);
   shutdown(1);
 });
+
 
