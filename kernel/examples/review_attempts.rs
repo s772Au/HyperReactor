@@ -769,6 +769,13 @@ fn only_one_bounded_claim_with_an_explicit_answer_is_admitted() {
     );
     full.push(b' ');
     assert!(parse_claim(&full[..]).is_err());
+    assert_eq!(
+        parse_claim(br#"{"free":[128,192],"first":7}"#.as_slice()).unwrap(),
+        Claim {
+            free: [128, 192],
+            first: Some(7),
+        }
+    );
     for text in [
         "",
         r#"[[1,1],0]"#,
