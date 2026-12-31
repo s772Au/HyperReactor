@@ -63,6 +63,50 @@ required-features = ["browser-host"]
 name = "av_decision"
 required-features = ["browser-host"]
 
+[[test]]
+name = "recovery_operator_contract"
+required-features = ["sqlite"]
+
+[[test]]
+name = "goal_contract"
+required-features = ["sqlite"]
+
+[[test]]
+name = "goals_cli"
+required-features = ["sqlite"]
+
+[[test]]
+name = "recovery_macro_workflow"
+required-features = ["sqlite"]
+
+[[test]]
+name = "w3_stream"
+required-features = ["sqlite"]
+
+[[test]]
+name = "trigger_wiring"
+required-features = ["sqlite"]
+
+[[test]]
+name = "recovery_hrhost"
+required-features = ["sqlite"]
+
+[[test]]
+name = "recovery_process"
+required-features = ["sqlite"]
+
+[[test]]
+name = "provenance_query"
+required-features = ["sqlite"]
+
+[[test]]
+name = "recovery_scripted"
+required-features = ["sqlite"]
+
+[[test]]
+name = "fix_concurrent_model_rounds_r2"
+required-features = ["sqlite"]
+
 # Keep worktree build directories small: dependencies carry no debug info and
 # the kernel keeps line tables only, which is enough for backtraces.
 [profile.dev]
