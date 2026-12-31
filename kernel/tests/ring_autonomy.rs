@@ -1987,6 +1987,200 @@ fn ring2_macro_selector_reincarnate_protocol_rewrite_is_invalid_and_fail_closed(
     assert!(rig.events("macro.invoked").is_empty());
 }
 
+/// The locked selector recipe carries at most 64 version-pinned ops. A 64-op
+/// allowlist (the documented and schema-enforced maximum) is advertised
+/// verbatim in the single `run` tool, while a 65-op allowlist is refused at
+/// configuration validation before any menu can exist.
+#[test]
+fn ring2_macro_selector_menu_advertises_all_64_allowlisted_ops_and_config_caps_allowlist() {
+    let ids: Vec<String> = (0..64).map(|i| format!("m{i:02}")).collect();
+    let mut config: Value = serde_json::from_str(&selector_case()).unwrap();
+    config["triggers"][1]["output"]["macros"] = json!(ids);
+    let mut events: Vec<Step> = ids
+        .iter()
+        .enumerate()
+        .map(|(i, id)| {
+            answer(
+                &format!("p{i}"),
+                "define",
+                &selector_define(id, i as u32, 40, json!(["T2"])).to_string(),
+            )
+        })
+        .collect();
+    events.push(done());
+    let scripts = vec![events, vec![done()]];
+    let mut rig = Rig::start(&with_policy_grants(config.clone()), scripts);
+    let t2 = rig.handle("T2");
+    assert!(rig.host.kernel().macro_selector(t2));
+    rig.deliver("r1");
+    assert_eq!(
+        rig.events("macro.published").len(),
+        64,
+        "Ring 1 published every allowlisted macro: {:?}",
+        rig.refused()
+    );
+    assert!(
+        rig.refused().is_empty(),
+        "publishing is clean: {:?}",
+        rig.refused()
+    );
+    rig.deliver("r2");
+    let requests = rig.transport.requests();
+    assert_eq!(requests.len(), 2, "Ring 1 plus one selector round");
+    let selector_request = &requests[1];
+    let expected: Vec<String> = ids.iter().map(|id| format!("{id}@1")).collect();
+    assert_eq!(
+        tool_names(selector_request),
+        vec!["run".to_owned()],
+        "the capped selector still offers its one run tool"
+    );
+    let tools = selector_request.tools.as_deref().expect("a tool catalog");
+    assert_eq!(tools.len(), 1);
+    assert_eq!(
+        tools[0]["parameters"]["properties"]["op"]["enum"],
+        json!(expected),
+        "all 64 version-pinned ops are advertised in allowlist order"
+    );
+    assert!(
+        !suffix_text(selector_request).contains("tg"),
+        "no tg grammar is advertised"
+    );
+    assert!(
+        rig.acts().is_empty(),
+        "no macro ran in this quiet selector round"
+    );
+    assert!(
+        rig.events("macro.invoked").is_empty(),
+        "no selector call was issued"
+    );
+
+    // The 65th allowlist entry is rejected by the shared contract validator,
+    // matching the selector recipe's own 64-op cap.
+    let mut too_many = config;
+    let mut ids65 = ids;
+    ids65.push("m64".to_owned());
+    too_many["triggers"][1]["output"]["macros"] = json!(ids65);
+    let errors = HostConfig::check(&with_policy_grants(too_many), NOW)
+        .expect_err("65 allowlist entries exceed the documented cap");
+    let text = format!("{errors:?}");
+    assert!(
+        text.contains("triggers[1].output.macros") && text.contains("at most 64 items, got 65"),
+        "the 65-item allowlist is refused at output.macros: {text}"
+    );
+}
+
+/// Direct checks of the public selector route setter: only a locked Ring 2
+/// Functions macro_only recipe may take ops; the 64-op cap, non-empty/UTF-8
+/// byte-length/control-character/duplicate validation, and ineligible recipe
+/// shapes all fail closed.
+#[test]
+fn ring2_macro_selector_ops_validation_rejects_malformed_and_ineligible_recipes() {
+    let config: Value = serde_json::from_str(&selector_case()).unwrap();
+    let mut rig = Rig::start(&with_policy_grants(config), Vec::new());
+    let t1 = rig.handle("T1");
+    let t2 = rig.handle("T2");
+    assert!(rig.host.kernel().macro_selector(t2));
+
+    let ops64: Vec<String> = (0..64).map(|i| format!("op-{i:02}@1")).collect();
+    let mut ops65 = ops64.clone();
+    ops65.push("op-64@1".to_owned());
+    let op256 = "a".repeat(256);
+    let op257 = "a".repeat(257);
+    let multibyte256 = format!("{}ab", "é".repeat(127));
+    let multibyte257 = format!("{}abc", "é".repeat(127));
+    {
+        let k = rig.host.kernel_mut();
+        assert!(
+            !k.set_macro_selector_ops(t1, &["op@1".to_owned()]),
+            "a Supervisor handle cannot take selector ops"
+        );
+        assert!(
+            k.set_macro_selector_ops(t2, &ops64),
+            "64 unique ops are accepted"
+        );
+        assert!(
+            !k.set_macro_selector_ops(t2, &ops65),
+            "65 ops exceed the documented cap"
+        );
+        assert!(
+            k.set_macro_selector_ops(t2, &[]),
+            "the empty fail-closed menu is always valid"
+        );
+        assert!(
+            !k.set_macro_selector_ops(t2, &["".to_owned()]),
+            "an empty op is refused"
+        );
+        assert!(
+            k.set_macro_selector_ops(t2, &[op256]),
+            "an op of exactly 256 bytes is accepted"
+        );
+        assert!(
+            !k.set_macro_selector_ops(t2, &[op257]),
+            "an op over 256 bytes is refused"
+        );
+        assert!(
+            k.set_macro_selector_ops(t2, &[multibyte256]),
+            "256 UTF-8 bytes of multibyte text is accepted"
+        );
+        assert!(
+            !k.set_macro_selector_ops(t2, &[multibyte257]),
+            "257 UTF-8 bytes of multibyte text is refused"
+        );
+        assert!(
+            !k.set_macro_selector_ops(t2, &["op\nnext@1".to_owned()]),
+            "an op with a control character is refused"
+        );
+        assert!(
+            !k.set_macro_selector_ops(t2, &["op\u{7f}@1".to_owned()]),
+            "a DEL control character is refused"
+        );
+        assert!(
+            !k.set_macro_selector_ops(t2, &["dup@1".to_owned(), "dup@1".to_owned()]),
+            "duplicate ops are refused"
+        );
+        assert!(
+            !k.set_macro_selector_ops(t2, &["ok@1".to_owned(), "ok@1".to_owned()]),
+            "a duplicate later in the list is refused"
+        );
+        assert!(
+            k.set_macro_selector_ops(t2, &["b@1".to_owned(), "a@1".to_owned()]),
+            "any valid order is accepted"
+        );
+    }
+    // Turning off the host-locked pure-macro policy makes the recipe ineligible.
+    assert!(rig.host.kernel_mut().set_macro_only(t2, false));
+    assert!(!rig.host.kernel().macro_selector(t2));
+    assert!(
+        !rig.host
+            .kernel_mut()
+            .set_macro_selector_ops(t2, &["a@1".to_owned()]),
+        "an unlocked recipe cannot take selector ops"
+    );
+    assert!(rig.host.kernel_mut().set_macro_only(t2, true));
+    assert!(rig.host.kernel().macro_selector(t2));
+    assert!(
+        rig.host
+            .kernel_mut()
+            .set_macro_selector_ops(t2, &["a@1".to_owned()]),
+        "relocking restores eligibility"
+    );
+
+    // A Symbols-protocol macro_only recipe is locked to the Symbols tier and
+    // must never accept selector ops (nor become a Functions selector).
+    let pure_config: Value = serde_json::from_str(&pure_macro_case()).unwrap();
+    let mut symbols = Rig::start(&with_policy_grants(pure_config), Vec::new());
+    let symbols_t2 = symbols.handle("T2");
+    assert!(symbols.host.kernel().macro_only(symbols_t2));
+    assert!(!symbols.host.kernel().macro_selector(symbols_t2));
+    assert!(
+        !symbols
+            .host
+            .kernel_mut()
+            .set_macro_selector_ops(symbols_t2, &["a@1".to_owned()]),
+        "a Symbols macro_only recipe cannot take selector ops"
+    );
+}
+
 /// Test-local transport with a real worker-thread hold/gate. Normal requests
 /// deliver their events like a script; the gated request blocks its worker on
 /// a condition variable until the test opens the gate (only after the Host has
