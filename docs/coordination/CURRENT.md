@@ -1,6 +1,7 @@
 # 当前主线
 
-更新时间：2026-12-31 19:32 UTC`n核验基线：`origin/main` `19690fe1e5862337fbbb63fde194850d83573c3c`
+更新时间：2026-12-31 19:42 UTC
+核验基线：`origin/main` `19690fe1e5862337fbbb63fde194850d83573c3c`
 
 ## 已核验完成
 
@@ -16,12 +17,12 @@
 | 项目 | 状态 | 证据或下一步 |
 |---|---|---|
 | 请求缓存长跑内存上限 | PR #786 待 CI/复核 | `AssemblyCache` 已有条目数、字节数、LRU 和回归，合入后刷新此行 |
-| Firefox Host → Windows Job | 阻断 | Issue #717。需要正式 Host 路径的 hello、scene、capture、safe act、release、bye 和进程清理证据 |
+| Firefox Host → Windows Job | typed refusal 已交付，E2E 仍阻断 | PR #759 在 Host spawn 前返回 `capability_unavailable: firefox_host_job`，保留 Job teardown。正式 Host→Firefox 全链路仍待真实验收 |
 | AppContainer ACL 生命周期 | 需要设计后处理 | Issue #738。必须先确定只允许宿主拥有的临时目录，或按唯一 SID 记录并撤销，不能盲目恢复整个 DACL |
 | 审计归因和恢复组合 | 未闭合 | Issue #10。需要 effects、round、receipt 的可追溯关联及 pending/uncertain 进程退出回归 |
 | Debian x86-64 基线 | 未提供 | Issue #481。只做公开环境和构建测试记录，不调用付费供应商 |
 | Phase 2 决策 | 等产品或安全取舍 | Issue #493 的 D-01 到 D-05 未自动替用户决定 |
-| GPUHub 文字/音频 fast path | 实验未完成 | Issue #727。只允许公开夹具、提交、版本、种子、指标和停止条件 |
+| GPUHub 文字/音频 fast path | 规则基线与失败模型 A/B 已记录 | Issue #727 的公开评论和 PR #748/#755 记录双槽位、固定种子、夹具、延迟、回执/打断/改口和停止条件。小模型未改善，未晋级，不宣称真实 ASR |
 | 性能 PR #780–#782、#784、#787 | CI/独立复核进行中 | #780 已重放到 `19690fe1`，其余旧 base 需重放后才能合入 |
 | 真实麦克风、实时 ASR、真人重叠、跨进程 sidecar | 未验证 | 不把离线 RIFF/WAVE 和合成回放写成真实验收 |
 | 真实供应商、真实 AppContainer 正向验收、x64 部署 | 未验证或受资源阻断 | 没有授权和可复现环境时保持 `NOT TESTED` 或 `BLOCKED` |
