@@ -2014,7 +2014,41 @@
     "all_effect_free": true,
     "host_llm_passed_tests": 164,
     "voice_control_passed_tests": 53,
-    "remote_main_commit": "2d3b3c7422d37c0dc2a8e73489441e6579839cbf"
+    "remote_main_commit": "40425f77748d30195478c9d69e456e3aeac40745",
+    "fastpath_rule_vs_tiny_model": {
+      "artifact": "evidence/fastpath-model-vs-rule-gpuhub-20261231.json",
+      "resource": "gpuhub-a/gpu0",
+      "fixture_sha256": "46ca5c03d814ba57a82dc17d4edb47d01a8b42e8b1d779c02523fe8d1af9b28e",
+      "heldout_rows": 12,
+      "rule": {
+        "accuracy": 0.8333333333333334,
+        "missed_stops": 1,
+        "false_interruptions": 0,
+        "missed_redirects": 0,
+        "wrong_redirects": 0,
+        "p95_us": 2.803
+      },
+      "tiny_text_head": {
+        "accuracy": 0.25,
+        "missed_stops": 1,
+        "false_interruptions": 5,
+        "missed_redirects": 2,
+        "wrong_redirects": 1,
+        "p95_ms": 0.138888
+      },
+      "gate": {
+        "receipt_order_correct": true,
+        "interruption_correct": true,
+        "correction_correct": true
+      },
+      "status": "negative_control",
+      "limitations": [
+        "synthetic transcript/audio fixture",
+        "no live ASR or microphone",
+        "head latency excludes capture, queue and Host acknowledgement",
+        "model cannot authorize effects"
+      ]
+    }
   },
   "queue": {
     "revision": 265,
