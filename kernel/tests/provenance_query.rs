@@ -1314,3 +1314,67 @@ fn audit_config_parses_from_the_documented_json_section() {
         "{unknown:?}"
     );
 }
+
+#[test]
+fn trace_node_lineage_is_truncated_to_the_oldest_sixty_four_entries() {
+    const ROUNDS: usize = 66;
+    let mut rig = Rig::new(true, 4096);
+    let controller = rig.register(0, Ring::System, "probe");
+    let target = rig.register(1, Ring::Reactor, "target");
+    let mut heads = Vec::with_capacity(ROUNDS);
+    for round in 0..ROUNDS {
+        rig.transport
+            .push(vec![text(&format!("lineage round {round}")), completed()]);
+        rig.fire("target");
+        rig.await_archive();
+        heads.push(rig.head(target));
+    }
+    assert!(heads.windows(2).all(|pair| pair[0] < pair[1]));
+    let newest = *heads.last().expect("the last committed head");
+    let denied = rig.fire_trace(
+        controller,
+        "probe",
+        "lineage_denied",
+        json!({"op": "node", "node": newest}),
+    );
+    assert_eq!(denied["state"], "NotAuthorized", "{denied}");
+    rig.host
+        .allow_root(controller, target, "read")
+        .expect("the target lineage becomes readable");
+    let first = rig.fire_trace(
+        controller,
+        "probe",
+        "lineage_first",
+        json!({"op": "node", "node": heads[0]}),
+    );
+    assert_eq!(first["state"], "Ok", "{first}");
+    assert_eq!(first["truncated"], false, "{first}");
+    let mut expected = first["data"]["lineage"]
+        .as_array()
+        .expect("first lineage array")
+        .iter()
+        .filter_map(Value::as_i64)
+        .collect::<Vec<_>>();
+    assert_eq!(expected.last(), Some(&heads[0]), "{first}");
+    expected.extend_from_slice(&heads[1..]);
+    assert!(
+        expected.len() > 64,
+        "the committed chain exceeds the documented cap: {expected:?}"
+    );
+    let node = rig.fire_trace(
+        controller,
+        "probe",
+        "lineage_capped",
+        json!({"op": "node", "node": newest}),
+    );
+    assert_eq!(node["state"], "Ok", "{node}");
+    assert_eq!(node["truncated"], true, "{node}");
+    let lineage = node["data"]["lineage"].as_array().expect("lineage array");
+    assert_eq!(lineage.len(), 64, "{node}");
+    assert_eq!(
+        lineage.iter().filter_map(Value::as_i64).collect::<Vec<_>>(),
+        expected[..64].to_vec(),
+        "root-first lineage keeps the oldest 64 nodes and drops only the tail"
+    );
+    assert!(!lineage.iter().any(|id| id == &json!(newest)));
+}
