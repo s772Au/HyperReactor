@@ -1,6 +1,6 @@
 # 公开实验记录
 
-更新时间：2026-12-31 22:08 UTC
+更新时间：2026-12-31 23:04 UTC
 这里只登记可公开复现的元数据。私有权重、密钥、原始音频和设备登录信息不进入仓库。
 
 ## GPUHub text-audio fast path
@@ -34,7 +34,20 @@
 
 ## Trigger origin/recovery hot-path replay · #818
 
-- 基线：`13a43eaf3780a7d89c84c5c43f6bb41b5cfff739`
+- 基线：`b27576d09e858b6d91c7557a68ad605e3b3da521`
 - 变更：缓存 built-in slot、用集合索引 pending coverage、预分配 checkpoint 容器，并避免 ASCII 指令匹配的整串 lowercase 分配。
 - 证据：origin 9/9、host recovery 29/29、program pending recovery 2/2、all-targets check、`git diff --check`，GitHub Actions run 53044474869 的 core 与 unix-adapter 均成功。
 - 边界：该项只优化现有规则路径，没有扩大 Trigger 权限、设备动作或真实 ASR 结论。
+
+
+## Current-main hot-path replays · #823 and #824
+
+- #823 contract parsing and permission scans: contract_perm 18/18, contract_tg 11/11, all-targets and CI run 53049340752 passed.
+- #824 macro step polling and owned observability sinks: macro_steps 34/34, obs 48/48, direct_macro 48/48 with isolated TEMP, all-targets and CI run 53050358189 passed core, trigger-regression and unix-adapter.
+- 两项均保持现有协议、权限规则和拒绝语义，没有引入依赖、凭据或真实设备结论。
+
+## Dragonrange host lifecycle smoke · 2026-12-31
+
+- 仅使用本地失败端点，不含真实密钥和外部请求。5 次独立超时停止均只留下 host.started，无伪造 effect 回执。
+- 3 个独立 profile 并发 Host 在 5 秒采样约 16 MB WS、115 handles、15 threads，停止后全部退出。单进程 15 秒内数值稳定。
+- 每个资源槽必须使用独立 profile、观测目录和 run-id。该记录不替代真实供应商多轮兼容性验证。
