@@ -18,7 +18,7 @@ use hyperreactor_kernel::{
     },
     host::{
         Host, HostDeps, ManualClock,
-        config::HostConfig,
+        config::{HostConfig, SymbolConfig},
         llm,
         testing::{RecordingDevice, RecordingOutput},
     },
@@ -49,8 +49,13 @@ struct Fixture {
 
 impl Fixture {
     fn new(scripts: Vec<Vec<Step>>) -> Self {
+        Self::with_symbols(scripts, Vec::new())
+    }
+
+    fn with_symbols(scripts: Vec<Vec<Step>>, symbols: Vec<SymbolConfig>) -> Self {
         let mut config = HostConfig::default();
         config.security.policy = open_policy();
+        config.symbols = symbols;
         let device = Arc::new(RecordingDevice::default());
         let output = Arc::new(RecordingOutput::new());
         let transport = ScriptedTransport::new(scripts);
@@ -179,6 +184,38 @@ fn model(protocol: ConfigProtocol, channel: &str, prompt: &str, max_fires: u32) 
     config
 }
 
+/// The one static symbol the Symbols fixtures bind: `x` clicks (7, 8).
+fn symbol_click() -> SymbolConfig {
+    SymbolConfig {
+        name: "sym_click".to_owned(),
+        code: "x".to_owned(),
+        label: "click 7,8".to_owned(),
+        action: json!({"click": {"x": 7, "y": 8}}),
+    }
+}
+
+/// An external Symbols model instance selecting the static `sym_click` symbol.
+fn symbols_model(channel: &str, prompt: &str, max_fires: u32) -> TriggerConfig {
+    let mut config = TriggerConfig::default();
+    config.source.kind = SourceKind::External;
+    config.source.external = Some(ExternalSpec {
+        channel: channel.to_owned(),
+    });
+    config.target.kind = TargetKind::Llm;
+    config.inference.protocol = ConfigProtocol::Symbols;
+    config.input.blocks = vec![BlockSpec {
+        kind: BlockKind::Text,
+        text: prompt.to_owned(),
+        ..Default::default()
+    }];
+    config.input.tools.core = false;
+    config.input.tools.tail = vec!["sym_click".to_owned()];
+    config.limits.max_fires = Some(max_fires);
+    config.limits.expires_at_us = Some(1_000_000_000);
+    config.lifecycle.renew_mode = RenewMode::Auto;
+    config
+}
+
 fn tool_names(request: &ModelRequest) -> Vec<String> {
     request
         .tools
@@ -246,6 +283,43 @@ fn assert_compact_request(request: &ModelRequest, prompt: &str) {
     assert!(menu.contains(prompt), "the Compact suffix text is present: {menu}");
     assert!(menu.contains("Actions: [C, S]"), "the Compact menu uses C and S: {menu}");
     assert!(!menu.contains("Actions: [click"), "the Functions click menu must not remain: {menu}");
+}
+
+fn assert_symbols_request(request: &ModelRequest, prompt: &str) {
+    let instructions = request
+        .instructions
+        .as_deref()
+        .expect("Symbols carries instructions");
+    assert!(
+        instructions.contains("Output only listed single-character actions, concatenated."),
+        "the Symbols instructions reach the real request: {instructions}"
+    );
+    assert!(
+        instructions.contains("No spaces or commentary."),
+        "the request uses the Symbols protocol profile: {instructions}"
+    );
+    assert!(
+        request.tools.as_ref().is_none_or(Vec::is_empty),
+        "Symbols carries no function catalog: {:?}",
+        request.tools
+    );
+    let menu = menu(request);
+    assert!(
+        menu.contains(prompt),
+        "the Symbols suffix text is present: {menu}"
+    );
+    assert!(
+        menu.contains("Actions: [x=click 7,8]"),
+        "the Symbols menu lists the bound character: {menu}"
+    );
+    assert!(
+        !menu.contains("Actions: [click"),
+        "the Functions click menu must not remain: {menu}"
+    );
+    assert!(
+        !menu.contains("Actions: [C"),
+        "the Compact C/S menu must not appear: {menu}"
+    );
 }
 
 /// A click with the given coordinates reached the recording device.
@@ -543,4 +617,476 @@ fn an_inflight_functions_round_keeps_its_old_recipe_after_a_refused_protocol_set
     assert_eq!(stable_menu(next_request), stable_menu(&first_request), "old and next menus both stay Functions");
     assert!(clicked(&f, 30.0, 40.0), "the next Functions click is accepted");
     assert_eq!(f.host.kernel().config(functions_target).unwrap().to_value(), before_config.to_value());
+}
+
+#[test]
+fn bound_symbols_protocol_sets_are_refused_without_partial_state() {
+    let scripts = vec![
+        // T2 baseline Symbols round.
+        vec![text("x"), completed()],
+        // T1 operator with write:inference.protocol: Symbols -> Functions is refused.
+        vec![
+            call(
+                "o0",
+                "tg",
+                &json!({"cmd": r#"set T2 {"inference":{"protocol":"functions"}}"#}).to_string(),
+            ),
+            completed(),
+        ],
+        // T1 operator: Symbols -> Compact is refused too.
+        vec![
+            call(
+                "o1",
+                "tg",
+                &json!({"cmd": r#"set T2 {"inference":{"protocol":"compact"}}"#}).to_string(),
+            ),
+            completed(),
+        ],
+        // T2 next real round after the refused sets: the old Symbols recipe.
+        vec![text("x"), completed()],
+    ];
+    let mut f = Fixture::with_symbols(scripts, vec![symbol_click()]);
+    let op = f.register(
+        0,
+        Ring::System,
+        model(ConfigProtocol::Functions, "op", "operator prompt", 20),
+    );
+    let symbols_target = f.register(
+        1,
+        Ring::Reactor,
+        symbols_model("symbols-target", "symbols target prompt", 5),
+    );
+    f.host
+        .harness_mut()
+        .allow(op, symbols_target, "write:inference.protocol")
+        .unwrap();
+
+    assert_eq!(f.deliver("symbols-target"), 1);
+    f.settle();
+    let before_request = f
+        .transport
+        .requests()
+        .last()
+        .expect("baseline Symbols request")
+        .clone();
+    assert_symbols_request(&before_request, "symbols target prompt");
+    assert!(
+        clicked(&f, 7.0, 8.0),
+        "the baseline scripted Symbols click reached the device"
+    );
+    let before_config = f
+        .host
+        .kernel()
+        .config(symbols_target)
+        .expect("T2 config")
+        .clone();
+    let before_version = f
+        .host
+        .kernel()
+        .config_version(symbols_target)
+        .expect("T2 version");
+    let before_state = f.host.kernel().state(symbols_target).expect("T2 state");
+    let acts_before = f.acts().len();
+
+    assert_eq!(f.deliver("op"), 1);
+    f.settle();
+    assert_eq!(f.deliver("op"), 1);
+    f.settle();
+    assert_eq!(
+        f.refused_tg().len(),
+        2,
+        "the bound Symbols edits are refused: {:?}",
+        f.refused()
+    );
+    for event in f.refused_tg() {
+        let reason = refusal_reason(&event);
+        assert!(
+            reason.contains("management command was refused") && reason.contains("Invalid"),
+            "{reason}"
+        );
+    }
+    assert_eq!(
+        f.host.kernel().config(symbols_target).unwrap().to_value(),
+        before_config.to_value()
+    );
+    assert_eq!(
+        f.host
+            .kernel()
+            .config(symbols_target)
+            .unwrap()
+            .inference
+            .protocol,
+        ConfigProtocol::Symbols
+    );
+    assert_eq!(
+        f.host.kernel().config_version(symbols_target),
+        Some(before_version)
+    );
+    assert_eq!(f.host.kernel().state(symbols_target).unwrap(), before_state);
+
+    // The kernel's own typed refusal for a direct replacement attempt.
+    let mut next = (**f.host.kernel().config(symbols_target).unwrap()).clone();
+    next.inference.protocol = ConfigProtocol::Functions;
+    let typed = f.host.kernel_mut().replace_config(
+        symbols_target,
+        Arc::new(next),
+        ConfigVersion::new(before_version + 1).unwrap(),
+        f.now,
+    );
+    assert_eq!(
+        typed,
+        Err(ReplaceError::NotEditable {
+            path: "inference.protocol".into(),
+            class: ChangeClass::Immutable,
+        }),
+        "the typed kernel error names the path and class"
+    );
+    let events_after_refusals = f.host.harness_mut().drain_events();
+    assert!(
+        !events_after_refusals.iter().any(|event| matches!(event, hyperreactor_kernel::harness::HarnessEvent::Config(c) if c.kind == hyperreactor_kernel::contract::ConfigEventKind::Edited)),
+        "a refused edit emits no edited event: {events_after_refusals:?}"
+    );
+
+    // The next real T2 request is built from the same Symbols recipe.
+    assert_eq!(f.deliver("symbols-target"), 1);
+    f.settle();
+    let after_request = f
+        .transport
+        .requests()
+        .last()
+        .expect("next Symbols request")
+        .clone();
+    assert_symbols_request(&after_request, "symbols target prompt");
+    assert_eq!(after_request.instructions, before_request.instructions);
+    assert_eq!(after_request.tools, before_request.tools);
+    assert_eq!(
+        stable_menu(&after_request),
+        stable_menu(&before_request),
+        "the menu suffix is unchanged"
+    );
+    assert_eq!(
+        f.acts().len(),
+        acts_before + 1,
+        "the scripted Symbols click is accepted after the refusals"
+    );
+    assert_eq!(
+        f.host.kernel().config(symbols_target).unwrap().to_value(),
+        before_config.to_value()
+    );
+}
+
+#[test]
+fn copying_a_symbols_instance_to_another_protocol_without_a_compatible_prefix_is_refused() {
+    let to_compact = r#"copy T2 {"inference":{"protocol":"compact"},"source":{"kind":"external","external":{"channel":"copied-compact"}}}"#;
+    let to_functions = r#"copy T2 {"inference":{"protocol":"functions"},"source":{"kind":"external","external":{"channel":"copied-functions"}}}"#;
+    let scripts = vec![
+        vec![
+            call("c0", "tg", &json!({"cmd": to_compact}).to_string()),
+            completed(),
+        ],
+        vec![
+            call("c1", "tg", &json!({"cmd": to_functions}).to_string()),
+            completed(),
+        ],
+    ];
+    let mut f = Fixture::with_symbols(scripts, vec![symbol_click()]);
+    let op = f.register(
+        0,
+        Ring::System,
+        model(ConfigProtocol::Functions, "op", "operator prompt", 5),
+    );
+    let symbols = f.register(
+        1,
+        Ring::Reactor,
+        symbols_model("symbols-seed", "symbols seed prompt", 5),
+    );
+    for right in ["read", "new", "copy"] {
+        f.host.allow_root(op, symbols, right).unwrap();
+    }
+    let before = f.host.kernel().config(symbols).unwrap().clone();
+    let version = f.host.kernel().config_version(symbols).unwrap();
+    let state = f.host.kernel().state(symbols).unwrap();
+    let before_live = f.host.kernel().live_instances();
+    let t3_before = f.host.harness().resolve("T3").is_ok();
+
+    for i in 0..2 {
+        assert_eq!(f.deliver("op"), 1);
+        f.settle();
+        assert_eq!(
+            f.refused_tg().len(),
+            i + 1,
+            "copy cannot bind the old Symbols prefix to another protocol: {:?}",
+            f.refused()
+        );
+        let reason = refusal_reason(&f.refused_tg()[i]);
+        assert!(
+            reason.contains("management command was refused") && reason.contains("Invalid"),
+            "{reason}"
+        );
+    }
+    assert_eq!(
+        f.host.kernel().config(symbols).unwrap().to_value(),
+        before.to_value()
+    );
+    assert_eq!(f.host.kernel().config_version(symbols), Some(version));
+    assert_eq!(f.host.kernel().state(symbols).unwrap(), state);
+    assert_eq!(
+        f.host.kernel().live_instances(),
+        before_live,
+        "the refused copy creates no child slot"
+    );
+    assert_eq!(
+        f.host.harness().resolve("T3").is_ok(),
+        t3_before,
+        "the refused copy creates no T3 instance"
+    );
+}
+
+#[test]
+fn an_existing_symbols_trigger_copies_a_compatible_symbols_prefix_and_the_next_request_is_symbols()
+{
+    let line = r#"copy T2 {"source":{"kind":"external","external":{"channel":"copied-symbols"}},"limits":{"max_fires":1,"expires_at_us":1000000000}}"#;
+    let scripts = vec![
+        vec![
+            call("c0", "tg", &json!({"cmd": line}).to_string()),
+            completed(),
+        ],
+        vec![text("x"), completed()],
+    ];
+    let mut f = Fixture::with_symbols(scripts, vec![symbol_click()]);
+    let op = f.register(
+        0,
+        Ring::System,
+        model(ConfigProtocol::Functions, "op", "operator prompt", 5),
+    );
+    let seed = f.register(
+        1,
+        Ring::Reactor,
+        symbols_model("symbols-seed", "symbols seed prompt", 5),
+    );
+    for right in ["read", "new", "copy"] {
+        f.host.allow_root(op, seed, right).unwrap();
+    }
+    assert_eq!(f.deliver("op"), 1);
+    f.settle();
+    assert!(
+        f.refused_tg().is_empty(),
+        "the authorized copy of the Symbols seed succeeds: {:?}",
+        f.refused()
+    );
+    let copied = f
+        .host
+        .harness()
+        .resolve("T3")
+        .expect("copy creates the next free slot T3");
+    assert_ne!(copied, seed);
+    assert_eq!(f.host.kernel().ring(copied), Some(Ring::Reactor));
+    let copied_config = f.host.kernel().config(copied).unwrap().clone();
+    assert_eq!(copied_config.inference.protocol, ConfigProtocol::Symbols);
+    assert_eq!(
+        copied_config
+            .source
+            .external
+            .as_ref()
+            .expect("external source")
+            .channel,
+        "copied-symbols"
+    );
+    assert!(!f.host.kernel().macro_only(copied));
+
+    // The copied instance's next real ModelRequest is Symbols end to end.
+    assert_eq!(f.deliver("copied-symbols"), 1);
+    f.settle();
+    let requests = f.transport.requests();
+    assert_eq!(
+        requests.len(),
+        2,
+        "the operator's copy round and the copied Symbols round"
+    );
+    let copied_request = &requests[1];
+    let instructions = copied_request
+        .instructions
+        .as_deref()
+        .expect("the copied Symbols request carries instructions");
+    assert!(
+        instructions.contains("Output only listed single-character actions, concatenated."),
+        "the copied request uses Symbols instructions: {instructions}"
+    );
+    assert!(
+        copied_request.tools.as_ref().is_none_or(Vec::is_empty),
+        "the copied Symbols request carries no tool catalog: {:?}",
+        copied_request.tools
+    );
+    let copied_menu = menu(copied_request);
+    assert!(
+        copied_menu.contains("symbols seed prompt"),
+        "the copied suffix text is present: {copied_menu}"
+    );
+    // A copy inherits the configuration but not capability grants (HID),
+    // so the Symbols menu filters the click symbol out and stays empty.
+    assert!(
+        copied_menu.contains("Actions: []"),
+        "no HID grant is inherited, so the click symbol stays unoffered: {copied_menu}"
+    );
+    assert!(
+        !copied_menu.contains("x=click"),
+        "the click symbol must not be advertised without HID: {copied_menu}"
+    );
+    assert!(
+        f.acts().is_empty(),
+        "without HID the scripted Symbols x reaches no device action"
+    );
+    assert!(
+        !f.events(&EventKind::RoundCommitted).is_empty(),
+        "the operator's copy round commits"
+    );
+    assert!(
+        f.host.kernel().config(copied).is_none(),
+        "the copied instance had max_fires=1 and ended after its one Symbols round"
+    );
+}
+
+#[test]
+fn an_inflight_symbols_round_keeps_its_old_recipe_after_a_refused_protocol_set() {
+    let scripts = vec![
+        // T2's old Symbols round stays open (Block waits for cancellation).
+        vec![Step::Block],
+        // T1 operator issues the protocol edit while T2 is in flight.
+        vec![
+            call(
+                "o1",
+                "tg",
+                &json!({"cmd": r#"set T2 {"inference":{"protocol":"functions"}}"#}).to_string(),
+            ),
+            completed(),
+        ],
+        // T2's next real round after the old round drains.
+        vec![text("x"), completed()],
+    ];
+    let mut f = Fixture::with_symbols(scripts, vec![symbol_click()]);
+    let op = f.register(
+        0,
+        Ring::System,
+        model(ConfigProtocol::Functions, "op", "operator prompt", 20),
+    );
+    let symbols_target = f.register(
+        1,
+        Ring::Reactor,
+        symbols_model("symbols-target", "symbols target prompt", 5),
+    );
+    f.host
+        .harness_mut()
+        .allow(op, symbols_target, "write:inference.protocol")
+        .unwrap();
+
+    assert_eq!(f.deliver("symbols-target"), 1);
+    assert!(
+        f.until(|f| f.transport.requests().len() == 1 && f.host.llm_rounds().len() == 1),
+        "the old Symbols round is in flight"
+    );
+    let before_config = f.host.kernel().config(symbols_target).unwrap().clone();
+    let before_version = f.host.kernel().config_version(symbols_target).unwrap();
+    let before_state = f.host.kernel().state(symbols_target).unwrap();
+    assert_eq!(before_state.inflight(), 1);
+    let first_request = f.transport.requests()[0].clone();
+    assert_symbols_request(&first_request, "symbols target prompt");
+    assert!(
+        f.events(&EventKind::RoundFinished).is_empty(),
+        "the old round has not finished"
+    );
+
+    // The authorized edit is refused while the old Symbols round is in flight.
+    assert_eq!(f.deliver("op"), 1);
+    assert!(
+        f.until(|f| f
+            .events(&EventKind::RoundFinished)
+            .iter()
+            .any(|event| event.trigger == Some(op))),
+        "the operator round finished"
+    );
+    assert_eq!(
+        f.refused_tg().len(),
+        1,
+        "the in-flight Symbols protocol set is refused: {:?}",
+        f.refused()
+    );
+    let reason = refusal_reason(&f.refused_tg()[0]);
+    assert!(
+        reason.contains("management command was refused") && reason.contains("Invalid"),
+        "{reason}"
+    );
+    assert_eq!(
+        f.host.kernel().config(symbols_target).unwrap().to_value(),
+        before_config.to_value()
+    );
+    assert_eq!(
+        f.host.kernel().config_version(symbols_target),
+        Some(before_version)
+    );
+    assert_eq!(
+        f.host.kernel().state(symbols_target).unwrap(),
+        before_state,
+        "the in-flight state is untouched"
+    );
+    assert_eq!(
+        f.transport.requests().len(),
+        2,
+        "no new target round was started while the old one is in flight"
+    );
+    assert_eq!(
+        f.host.llm_rounds().len(),
+        1,
+        "the old target round is still the one in flight"
+    );
+
+    // The old Symbols round closes on its old recipe; no parked edit appears.
+    let id = f.host.llm_rounds()[0].id;
+    llm::cancel_round(
+        &mut f.host,
+        id,
+        "the test is done with the old round",
+        f.now,
+    );
+    f.settle();
+    assert_eq!(
+        f.host.kernel().config(symbols_target).unwrap().to_value(),
+        before_config.to_value()
+    );
+    assert_eq!(
+        f.host.kernel().config_version(symbols_target),
+        Some(before_version)
+    );
+    assert_eq!(
+        f.host
+            .kernel()
+            .config(symbols_target)
+            .unwrap()
+            .inference
+            .protocol,
+        ConfigProtocol::Symbols
+    );
+
+    // After the drain the next real round is still the old Symbols protocol/recipe.
+    assert_eq!(f.deliver("symbols-target"), 1);
+    f.settle();
+    let requests = f.transport.requests();
+    assert_eq!(
+        requests.len(),
+        3,
+        "old Symbols request, operator command, next target request"
+    );
+    let next_request = &requests[2];
+    assert_symbols_request(next_request, "symbols target prompt");
+    assert_eq!(next_request.instructions, first_request.instructions);
+    assert_eq!(next_request.tools, first_request.tools);
+    assert_eq!(
+        stable_menu(next_request),
+        stable_menu(&first_request),
+        "old and next menus both stay Symbols"
+    );
+    assert!(clicked(&f, 7.0, 8.0), "the next Symbols click is accepted");
+    assert_eq!(
+        f.host.kernel().config(symbols_target).unwrap().to_value(),
+        before_config.to_value()
+    );
 }
