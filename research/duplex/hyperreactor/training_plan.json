@@ -1,0 +1,28 @@
+{
+  "schema": "hyperreactor.model-training-plan/1",
+  "wave": "2026-12-31-local-gpuhub",
+  "resources": [
+    {"id": "gpuhub-a", "role": "text, paired fusion and duplex policy", "gpu_slots": 2},
+    {"id": "gpuhub-b", "role": "audio, MINDs14 specialists, target and motion", "gpu_slots": 2}
+  ],
+  "base_models": [
+    {"id": "openai/whisper-small", "use": "frozen speech representation"},
+    {"id": "distilbert/distilbert-base-multilingual-cased", "use": "frozen multilingual text representation"}
+  ],
+  "jobs": [
+    {"id": "hr-duplex-policy-20261231", "kind": "causal audiovisual policy", "seeds": [17]},
+    {"id": "hr-text-intent-20261231", "kind": "synthetic text encoder head", "seeds": [17]},
+    {"id": "hr-audio-intent-20261231", "kind": "controlled audio encoder head", "seeds": [23]},
+    {"id": "hr-minds14-audio-head-v3", "kind": "licensed speech specialist", "seeds": [43, 44]},
+    {"id": "hr-minds14-text-head-v1", "kind": "licensed text specialist", "seeds": [43, 44]},
+    {"id": "hr-minds14-fusion-head-v1", "kind": "licensed paired fusion specialist", "seeds": [43, 44]},
+    {"id": "hr-hyperreactor-fixture-fusion-v1", "kind": "four-label Trigger architecture smoke", "seeds": [61, 62]},
+    {"id": "hr-specialists-v2-20261231", "kind": "read-only target and advisory motion specialists", "seeds": [31, 37]}
+  ],
+  "safety": {
+    "model_outputs_are_effect_free": true,
+    "target_coordinates_are_observations_only": true,
+    "motion_forecasts_are_advisory": true,
+    "host_must_recheck_rights_freshness_revision_cancellation_and_receipts": true
+  }
+}

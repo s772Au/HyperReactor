@@ -1,0 +1,78 @@
+# HyperReactor local model adaptation
+
+This directory records the 2026-12-31 GPUHUB training wave and keeps the small
+model adapters that can be reviewed with the rest of the duplex research. The
+trained checkpoints remain in the local `TransferKit-local/model-training-20261231`
+workspace. This public tree contains source, fixtures, hashes and summarized
+metrics, so a checkout never silently downloads or executes a model.
+
+## What is included
+
+- `text_intent_transformer.py` and `audio_intent_head.py` train frozen
+  multilingual DistilBERT and Whisper-small encoders with small intent heads.
+- `minds14_audio_head.py`, `minds14_text_head.py` and `minds14_fusion_head.py`
+  train reusable speech, text and paired specialists on a local licensed
+  MINDs14 zh-CN parquet file.
+- `hyperreactor_fixture_fusion.py` trains the four HyperReactor labels
+  `stop`, `redirect`, `query` and `none` on the checked-in fixture. Audio is a
+  controlled tone/noise proxy and is an architecture smoke only.
+- `target_recognition.py` returns read-only target observations. It never emits
+  a device coordinate or an effect.
+- `motion_predictor.py` returns an advisory forecast. The Host still owns
+  freshness, rights, cancellation and receipts.
+- `trigger_adapter_contract.py` and `trigger_model_adapter.py` expose the
+  effect-free `hyperreactor.trigger.model-advice/1` envelope. A suggestion is
+  never an authorization.
+
+`training_plan.json` describes the resource slots and seeds. `coverage.json`
+contains the collected metrics and checkpoint hashes. The `evidence/` directory
+contains compact integration summaries from the Host suites.
+
+## Re-run the local checks
+
+The adapter checks use only the Python standard library.
+
+```sh
+python -m unittest discover -s research/duplex/hyperreactor -p 'test_*.py'
+python research/duplex/hyperreactor/trigger_adapter_contract.py
+```
+
+The neural training scripts need the optional research environment, a suitable
+PyTorch build, `transformers`, and the local model cache. Example commands are
+shown below. They write weights outside the repository.
+
+```sh
+python research/duplex/hyperreactor/hyperreactor_fixture_fusion.py \
+  --audio-model /path/to/whisper-small \
+  --text-model /path/to/distilbert-multilingual \
+  --seed-file research/duplex/hyperreactor/demo.tsv \
+  --device cuda:0 --seed 61 --repeats 30 --epochs 60 --batch 16 \
+  --out /tmp/hr-fixture-fusion/result.json
+python research/duplex/hyperreactor/target_recognition.py \
+  --device cuda:0 --seed 31 --steps 1000 --out /tmp/hr-target.json
+python research/duplex/hyperreactor/motion_predictor.py \
+  --device cuda:0 --seed 37 --steps 1400 --out /tmp/hr-motion.json
+```
+
+## Promotion boundary
+
+The results are advisory. The fixture fusion scores do not establish speech
+recognition, microphone capture, echo handling, interruption quality or
+full-duplex latency. MINDs14 is a generic banking-intent benchmark and does not
+supply HyperReactor stop/redirect labels. Real multilingual, multi-speaker and
+revision-heavy evaluation is required before promotion. The trusted Host voice
+Stop path and the existing Trigger rights checks remain authoritative.
+
+## Relationship to the existing mainline
+
+This package is an incremental research adapter. It does not create a second
+production Trigger path. The repository already contains the fast-path runner
+and intent/AV replay work tracked by Issue #727 and PRs #748, #435, #411 and
+#556, plus the public resource ledger in PR #757. This directory adds the
+GPUHUB checkpointed heads, a four-label fixture bridge and machine-readable
+evidence that can be reviewed against those existing paths.
+
+`environment.json` records Python, PyTorch, CUDA, driver, GPU, command, queue,
+stop and recovery metadata. The causal policy and motion baselines are included
+there. A geometry or optical-flow baseline for real target trajectories is still
+missing and remains a promotion requirement.
