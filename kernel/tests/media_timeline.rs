@@ -1807,6 +1807,79 @@ fn encoded_frames_are_decoded_for_a_selection() {
     assert_eq!(codec::encode_jpeg(&[0; 10], 4, 3, 90), Err(CodecError::InvalidPixels));
 }
 
+#[cfg(feature = "browser-host")]
+#[test]
+fn decode_shape_caps_are_inclusive_before_header_dimension_checks() {
+    let (width, height) = (16u32, 16u32);
+    let pixels = vec![128u8; (width * height * 4) as usize];
+    let jpeg = codec::encode_jpeg(&pixels, width, height, 90).expect("encode");
+
+    // docs/ENCODINGS.md bounds a frame edge to 8192 pixels and the RGBA8
+    // output to 64 MiB. A declaration exactly on either cap passes the shape
+    // guard and is refused only after the real header disagrees; this proves
+    // the checks use inclusive bounds and do not allocate the declared size.
+    for declared in [(8192, 2048), (2048, 8192), (8192, 1), (1, 8192)] {
+        assert_eq!(
+            codec::decode_jpeg(&jpeg, declared.0, declared.1),
+            Err(CodecError::Dimensions {
+                declared,
+                decoded: (width, height),
+            }),
+            "JPEG declared {declared:?} is within the documented caps"
+        );
+    }
+    for (declared_width, declared_height) in [
+        (8193, 1),
+        (1, 8193),
+        (8192, 2049),
+        (2049, 8192),
+        (0, 1),
+        (1, 0),
+        (0, 0),
+    ] {
+        assert_eq!(
+            codec::decode_jpeg(&jpeg, declared_width, declared_height),
+            Err(CodecError::InvalidPixels),
+            "JPEG declared {declared_width}x{declared_height} is outside the documented caps"
+        );
+    }
+
+    // The PNG path uses the same caps before reading its header.
+    let mut frame = encoded_png(
+        png::ColorType::Rgba,
+        &[10, 20, 30, 255, 40, 50, 60, 0],
+        false,
+    );
+    for (declared_width, declared_height) in [(8192, 2048), (2048, 8192), (8192, 1), (1, 8192)] {
+        frame.width = declared_width;
+        frame.height = declared_height;
+        assert_eq!(
+            codec::rgba8(&frame),
+            Err(CodecError::Dimensions {
+                declared: (declared_width, declared_height),
+                decoded: (2, 1),
+            }),
+            "PNG declared {declared_width}x{declared_height} is within the documented caps"
+        );
+    }
+    for (declared_width, declared_height) in [
+        (8193, 1),
+        (1, 8193),
+        (8192, 2049),
+        (2049, 8192),
+        (0, 1),
+        (1, 0),
+    ] {
+        frame.width = declared_width;
+        frame.height = declared_height;
+        assert_eq!(
+            codec::rgba8(&frame),
+            Err(CodecError::InvalidPixels),
+            "PNG declared {declared_width}x{declared_height} is outside the documented caps"
+        );
+    }
+}
+
 // ------------------------------------------------- prepared sampling (P1-F)
 
 #[test]
