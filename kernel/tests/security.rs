@@ -1464,6 +1464,33 @@ fn punycode_hosts_are_denied_unless_explicitly_allowed_and_unicode_patterns_are_
     );
 }
 
+#[test]
+fn url_parser_rejects_unicode_space_and_zero_width_format_characters() {
+    for url in [
+        "https://example.com/with\u{00a0}space",
+        "https://example.com/with\u{200b}space",
+        "https://example.com/with\u{feff}space",
+    ] {
+        assert!(
+            hyperreactor_kernel::security::parse_url(url).is_err(),
+            "accepted ambiguous whitespace in {url:?}"
+        );
+    }
+}
+
+#[test]
+fn lookalike_registrable_label_handles_common_regional_suffixes() {
+    for url in [
+        "https://secure-paypal.gov.uk/",
+        "https://login-paypal.ac.uk/",
+        "https://secure-paypal.co.th/",
+    ] {
+        let mut scene = scene();
+        scene.url = Some(url.to_owned());
+        denied_by(&planned_on(&scene), &scene, Rule::UrlLookalike);
+    }
+}
+
 // ------------------------------------------------------- URL credentials
 
 #[test]

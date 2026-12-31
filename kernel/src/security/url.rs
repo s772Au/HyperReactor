@@ -69,7 +69,11 @@ pub fn parse_url(url: &str) -> Result<ParsedUrl<'_>, UrlError> {
     if url.is_empty() {
         return Err(UrlError::Empty);
     }
-    if url.chars().any(|c| c.is_control() || c == ' ') {
+    if url.chars().any(|c| {
+        c.is_control()
+            || c.is_whitespace()
+            || matches!(c, '\u{200b}' | '\u{200c}' | '\u{200d}' | '\u{feff}')
+    }) {
         return Err(UrlError::ControlCharacter);
     }
     let colon = url.find(':').ok_or(UrlError::NoScheme)?;

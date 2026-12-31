@@ -43,11 +43,17 @@ const SECOND_LEVEL_SUFFIXES: &[&str] = &[
     "gov.cn",
     "edu.cn",
     "ac.cn",
+    "org.au",
+    "net.au",
+    "id.au",
     "com.hk",
     "com.tw",
     "com.au",
     "co.uk",
     "org.uk",
+    "gov.uk",
+    "ac.uk",
+    "sch.uk",
     "co.jp",
     "ne.jp",
     "co.kr",
@@ -69,6 +75,10 @@ const SECOND_LEVEL_SUFFIXES: &[&str] = &[
     "com.vn",
     "co.id",
     "com.ph",
+    "co.th",
+    "or.th",
+    "go.th",
+    "ac.th",
 ];
 
 const DECEPTIVE_WORDS: &[&str] = &[
