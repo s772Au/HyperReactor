@@ -1,7 +1,7 @@
 # 当前主线
 
-更新时间：2026-12-31 23:04 UTC
-核验基线：`origin/main` `b27576d09e858b6d91c7557a68ad605e3b3da521`
+更新时间：2026-12-31 23:20 UTC
+核验基线：`origin/main` `a30edc0c095fe36afd16038fd8ee4e67cb080c80`
 
 ## 已核验完成
 
@@ -52,6 +52,6 @@
 ## 本次接续（2026-12-31）
 
 - #829 cold-start exclusion 索引、#832 stdio replay 与 #833 macros/obs replay 已在当前 main 合入，core、trigger-regression、unix-adapter 均全绿。
-- #843 是从 #838 重放的单文件 Trigger 广播预分配候选，等待 CI，不代表已合入。
+- #843 从 #838 重放的单文件 Trigger 广播预分配已在 CI 全绿后合入当前 main。
 - #839 和 #840 只补充公开 duplex 研究证据，未改变运行时权限或设备行为。
 - Dragonrange 无外部模型长测已验证 5 次失败路径可停止、3 个独立 profile 可并发且停止后无 Host 残留，15 秒单进程 WS/handles/threads 稳定。原始日志和配置只保留在机器本地。
