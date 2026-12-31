@@ -12,4 +12,3 @@
 | recovery-attribution | 未认领 | `a8d7865b` | `kernel/src/checkpoint.rs` 和 recovery tests/docs | `docs/coordination/` | 认领前先写调用方与反例 |
 
 旧 PR 的 head 分支不自动获得当前文件认领。任何任务在修改共享热点前都要更新本表。
-
