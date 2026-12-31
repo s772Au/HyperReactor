@@ -8,8 +8,8 @@
 //! opened and is never sent to another route or to a default account.
 
 use super::{
-    CancelToken, EventSink, ModelRequest, ModelTransport, ProviderConfig, TransportEvent,
-    request::dispatch_body,
+    CancelToken, EventSink, ModelCapacity, ModelRequest, ModelTransport, ProviderConfig,
+    TransportEvent, request::dispatch_body,
 };
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -136,6 +136,8 @@ impl std::fmt::Debug for ModelRoute {
 /// Routes requests by `(provider, model)` to that endpoint's transport.
 pub struct ModelRouter {
     routes: Vec<ModelRoute>,
+    // Empty on the default path. Otherwise indexed in the same order as routes.
+    capacities: Vec<Vec<ModelCapacity>>,
 }
 
 impl std::fmt::Debug for ModelRouter {
@@ -148,7 +150,19 @@ impl std::fmt::Debug for ModelRouter {
 
 impl ModelRouter {
     pub fn new(routes: Vec<ModelRoute>) -> Self {
-        Self { routes }
+        Self {
+            routes,
+            capacities: Vec::new(),
+        }
+    }
+
+    /// Opt in to shared, non-blocking capacity checks. Every pool on a
+    /// matching route must have room. Cloning a pool shares it across models,
+    /// routers and Hosts in this process. An empty list leaves a route free.
+    /// Transports must keep a producer handle for the lifetime of the work.
+    pub fn with_capacities(entries: Vec<(ModelRoute, Vec<ModelCapacity>)>) -> Self {
+        let (routes, capacities) = entries.into_iter().unzip();
+        Self { routes, capacities }
     }
 
     pub fn routes(&self) -> &[ModelRoute] {
@@ -156,7 +170,17 @@ impl ModelRouter {
     }
 
     pub fn route(&self, provider: &str, model: &str) -> Option<&ModelRoute> {
-        self.routes.iter().find(|route| route.serves(provider, model))
+        self.select(provider, model).map(|(route, _)| route)
+    }
+
+    fn select(&self, provider: &str, model: &str) -> Option<(&ModelRoute, &[ModelCapacity])> {
+        let (index, route) = self
+            .routes
+            .iter()
+            .enumerate()
+            .find(|(_, route)| route.serves(provider, model))?;
+        let capacities = self.capacities.get(index).map_or(&[][..], Vec::as_slice);
+        Some((route, capacities))
     }
 
     pub fn capabilities(&self, provider: &str, model: &str) -> Option<ModelCapabilities> {
@@ -169,9 +193,27 @@ impl ModelTransport for ModelRouter {
         self.stream_dispatch(req.into(), cancel, sink);
     }
 
-    fn stream_dispatch(&self, dispatch: super::DispatchRequest, cancel: CancelToken, sink: EventSink) {
+    fn reserve_dispatch(&self, dispatch: &mut super::DispatchRequest) -> Result<(), String> {
         let req = &dispatch.request;
-        let Some(route) = self.route(&req.provider, &req.model) else {
+        let (route, capacities) = self.select(&req.provider, &req.model).ok_or_else(|| {
+            format!(
+                "no model route for provider `{}` model `{}`",
+                req.provider, req.model
+            )
+        })?;
+        dispatch.reserve(capacities, |request| {
+            route.transport.reserve_dispatch(request)
+        })
+    }
+
+    fn stream_dispatch(
+        &self,
+        mut dispatch: super::DispatchRequest,
+        cancel: CancelToken,
+        mut sink: EventSink,
+    ) {
+        let req = &dispatch.request;
+        let Some((route, capacities)) = self.select(&req.provider, &req.model) else {
             let _ = sink.send(TransportEvent::Failed {
                 error: format!(
                     "no model route for provider `{}` model `{}`",
@@ -185,6 +227,13 @@ impl ModelTransport for ModelRouter {
             let _ = sink.send(TransportEvent::Failed {
                 error: error.to_string(),
             });
+            cancel.acknowledge();
+            return;
+        }
+        // Direct streams bypass Host preflight. A prepared stream already
+        // holds the same permits and is never charged a second time.
+        if let Err(error) = sink.accept_reservations(&mut dispatch, capacities) {
+            let _ = sink.send(TransportEvent::Failed { error });
             cancel.acknowledge();
             return;
         }

@@ -17,6 +17,8 @@
 //! * `ureq_backend` — the ureq implementation of the backend (feature `ureq`).
 //! * [`testing`] — scripted transport for end-to-end tests.
 
+mod capacity;
+pub use capacity::ModelCapacity;
 mod dispatch;
 #[doc(hidden)]
 pub use dispatch::DispatchRequest;
@@ -198,6 +200,14 @@ pub trait ModelTransport {
         self.check_request(req.materialize())
     }
 
+    /// Reserve optional capacity on the single-use request. Called after
+    /// validation and before durable dispatch. No producer is exposed yet.
+    /// No I/O, waiting or sending. Default transports have no shared limit.
+    #[doc(hidden)]
+    fn reserve_dispatch(&self, _req: &mut DispatchRequest) -> Result<(), String> {
+        Ok(())
+    }
+
     /// Backwards-compatible dispatch for transports expecting owned JSON.
     #[doc(hidden)]
     fn stream_dispatch(&self, req: DispatchRequest, cancel: CancelToken, sink: EventSink) {
@@ -251,6 +261,8 @@ pub trait ModelTransport {
 /// is woken and drains the accepted prefix to a closed-without-terminal typed
 /// failure — never a silent truncation into Completed success.
 pub struct EventSink {
+    // Drop the producer's reservations before the final closure wake.
+    reservations: capacity::Reservations,
     inner: Arc<SinkInner>,
 }
 
@@ -310,11 +322,20 @@ impl EventSink {
         let (tx, rx) = channel();
         let backlog = Arc::new(AtomicUsize::new(0));
         let closed = Arc::new(AtomicBool::new(false));
-        let sink = Self { inner: Arc::new(SinkInner {
-            tx: Mutex::new(Some(SinkSender::Unbounded(tx))), backlog: backlog.clone(), closed: closed.clone(),
-            overflow: Arc::new(AtomicBool::new(false)), queued_bytes: Arc::new(AtomicU64::new(0)),
-            bounded: false, max_event_bytes: 0, max_queued_bytes: 0, wake: Box::new(wake),
-        }) };
+        let sink = Self {
+            reservations: Default::default(),
+            inner: Arc::new(SinkInner {
+                tx: Mutex::new(Some(SinkSender::Unbounded(tx))),
+                backlog: backlog.clone(),
+                closed: closed.clone(),
+                overflow: Arc::new(AtomicBool::new(false)),
+                queued_bytes: Arc::new(AtomicU64::new(0)),
+                bounded: false,
+                max_event_bytes: 0,
+                max_queued_bytes: 0,
+                wake: Box::new(wake),
+            }),
+        };
         (sink, rx, backlog, closed)
     }
 
@@ -329,12 +350,22 @@ impl EventSink {
         max_queued_bytes: u64,
     ) -> (Self, Receiver<TransportEvent>, Arc<AtomicUsize>, Arc<AtomicBool>) {
         let (tx, rx) = sync_channel(event_capacity.max(1));
-        let backlog = Arc::new(AtomicUsize::new(0)); let closed = Arc::new(AtomicBool::new(false));
-        let sink = Self { inner: Arc::new(SinkInner {
-            tx: Mutex::new(Some(SinkSender::Bounded(tx))), backlog: backlog.clone(), closed: closed.clone(),
-            overflow: Arc::new(AtomicBool::new(false)), queued_bytes: Arc::new(AtomicU64::new(0)),
-            bounded: true, max_event_bytes, max_queued_bytes, wake: Box::new(wake),
-        }) };
+        let backlog = Arc::new(AtomicUsize::new(0));
+        let closed = Arc::new(AtomicBool::new(false));
+        let sink = Self {
+            reservations: Default::default(),
+            inner: Arc::new(SinkInner {
+                tx: Mutex::new(Some(SinkSender::Bounded(tx))),
+                backlog: backlog.clone(),
+                closed: closed.clone(),
+                overflow: Arc::new(AtomicBool::new(false)),
+                queued_bytes: Arc::new(AtomicU64::new(0)),
+                bounded: true,
+                max_event_bytes,
+                max_queued_bytes,
+                wake: Box::new(wake),
+            }),
+        };
         (sink, rx, backlog, closed)
     }
 
@@ -397,7 +428,12 @@ impl EventSink {
 }
 
 impl Clone for EventSink {
-    fn clone(&self) -> Self { Self { inner: self.inner.clone() } }
+    fn clone(&self) -> Self {
+        Self {
+            reservations: self.reservations.clone(),
+            inner: self.inner.clone(),
+        }
+    }
 }
 
 impl Drop for SinkInner {

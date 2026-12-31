@@ -504,6 +504,12 @@ pub fn ArchiveHost::grant(&mut self, issuer: &Principal, holder: &str, verb: Ver
 - 未新增自动摘要/自动脱敏器；只具备显式编辑/投影与继承。
 
 
+## Live grant reconciliation
+
+For four or more holders, a Host reconciles its current ledger in a single SQLite read transaction, looking up at most 128 distinct holders per statement. It checks failed revocations and the sidecar journal at both ends of the read. A concurrent database commit detected through `data_version`, a journal failure or a query error discards the entire batch. The Host then retries each holder independently, where a failed read supplies no authority. Smaller ledgers continue to use individual reads.
+
+The snapshot lives only for that pass. It cannot authorize a later read, commit, restore or deletion. Each entry still needs its grant id, holder, verb, scope, branch, fingerprint and live source. The existing revocation path rechecks the row before reclaiming it. See the `history::grant_batch` tests for concurrent writes, row reuse and failure cases.
+
 ## Checkpoint boundary (P08)
 
 The context archive is the durable history authority; a schema-v1 checkpoint stores archive evidence (configured path, presence, durable visible version, per-slot head counts), prompt recipe anchor node ids / definition-only fresh prefixes, the archive ACL attribution ledger, and host-only P05 identity credentials. Recovery never rolls the archive back, deletes nodes, rewrites commits, or reissues an old effect ticket. It refuses startup if the archive path/presence/visible-version evidence is mismatched or older.

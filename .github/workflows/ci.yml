@@ -49,3 +49,16 @@ jobs:
         run: cargo fetch --locked --manifest-path kernel/Cargo.toml
       - name: Run the Unix adapter lifecycle suite
         run: cargo test --locked --offline --manifest-path kernel/Cargo.toml --test adapter -- --test-threads=1
+
+  trigger-regression:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Run Trigger stop, capacity and wiring regressions
+        run: >-
+          cargo test --locked --all-features --manifest-path kernel/Cargo.toml
+          --test trigger_stop --test model_capacity --test trigger_wiring
+          --test host_llm --test voice_control -- --test-threads=1

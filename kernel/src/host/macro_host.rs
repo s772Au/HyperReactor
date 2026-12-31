@@ -1984,7 +1984,7 @@ fn admit_pending_model(
     }
     // Includes retries from a shared quota wait and the first attempt
     // after durable write-ahead. Leave cancellation to the outer Host.
-    if host.voice_stop_pending() || model.launch.is_none() || host.model.is_none() {
+    if host.stop_requested() || model.launch.is_none() || host.model.is_none() {
         return false;
     }
     if model.lease.is_none() {
@@ -2012,6 +2012,10 @@ fn admit_pending_model(
     );
     let queued_bytes = sink.queued_bytes();
     let overflowed = sink.overflowed();
+    if host.stop_requested() {
+        model.launch = Some(launch);
+        return false;
+    }
     transport.stream_into(launch.http, cancel.clone(), sink);
     host.macro_model_requests = host.macro_model_requests.saturating_add(1);
     host.bus.emit(
@@ -2696,10 +2700,7 @@ pub fn pump(host: &mut Host, now: u64) {
             } = invocation;
             let direct = queued.is_none();
             if let Some(queued) = &queued
-                && let Some(round) = host
-                    .llm_rounds
-                    .iter_mut()
-                    .find(|round| round.id == caller_round)
+                && let Some(round) = host.llm_rounds.get_mut_by_id(caller_round)
             {
                 round.pending_macros.remove(&queued.intent.seq);
                 match &outcome {

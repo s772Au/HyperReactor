@@ -10,7 +10,7 @@
 use super::event::{EventKind, ObsEvent};
 use crate::Handle;
 use serde_json::Value;
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::fmt;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -36,10 +36,22 @@ pub struct BusStats {
 #[derive(Debug)]
 struct State {
     ring: VecDeque<ObsEvent>,
+    // One marker per round with at least one effect still inside the ring.
+    last_effect: HashMap<u64, u64>,
     capacity: usize,
     latest: u64,
     emitted: u64,
     dropped: u64,
+}
+
+fn effect_round(event: &ObsEvent) -> Option<u64> {
+    let round = event.round?;
+    match event.kind.as_str() {
+        "effect.dispatched" | "effect.applied" | "effect.rejected" | "effect.uncertain" => {
+            Some(round)
+        }
+        _ => None,
+    }
 }
 
 impl State {
@@ -55,8 +67,16 @@ impl State {
 
     fn push(&mut self, event: ObsEvent) {
         if self.ring.len() >= self.capacity {
-            self.ring.pop_front();
+            if let Some(old) = self.ring.pop_front()
+                && let Some(round) = effect_round(&old)
+                && self.last_effect.get(&round) == Some(&old.seq)
+            {
+                self.last_effect.remove(&round);
+            }
             self.dropped += 1;
+        }
+        if let Some(round) = effect_round(&event) {
+            self.last_effect.insert(round, event.seq);
         }
         self.ring.push_back(event);
     }
@@ -138,6 +158,7 @@ impl EventBus {
             inner: Arc::new(Inner {
                 state: Mutex::new(State {
                     ring: VecDeque::with_capacity(capacity.min(1024)),
+                    last_effect: HashMap::new(),
                     capacity: capacity.max(1),
                     latest: 0,
                     emitted: 0,
@@ -214,6 +235,33 @@ impl EventBus {
     /// Retained events with `seq > since_seq`, in ascending order.
     pub fn snapshot(&self, since_seq: u64) -> Vec<ObsEvent> {
         self.snapshot_with_stats(since_seq).0
+    }
+
+    /// Advance a round's cursor across unrelated observations without copying
+    /// their payloads. A newer empty selection still tells the caller to
+    /// consult its bridge ledger in case another event evicted the effect.
+    pub(crate) fn round_effects_since(
+        &self,
+        round: u64,
+        cursor: u64,
+    ) -> Option<(u64, Vec<ObsEvent>)> {
+        let state = self.inner.lock();
+        if cursor >= state.latest {
+            return None;
+        }
+        let effects = match state.last_effect.get(&round) {
+            Some(&last) if last > cursor => {
+                let range = state.index_after(cursor)..state.index_after(last);
+                state
+                    .ring
+                    .range(range)
+                    .filter(|event| effect_round(event) == Some(round))
+                    .cloned()
+                    .collect()
+            }
+            _ => Vec::new(),
+        };
+        Some((state.latest, effects))
     }
 
     /// Capture the cursor and eviction count with the exact events delivered.
@@ -337,6 +385,53 @@ impl Subscription {
 #[cfg(test)]
 mod snapshot_tests {
     use super::*;
+
+    #[test]
+    fn round_effects_match_snapshot_filtering_including_lag_eviction_and_future_cursors() {
+        for capacity in [1, 3, 17] {
+            let bus = EventBus::new(capacity);
+            for n in 1..=80 {
+                let kind = match n % 7 {
+                    0 => EventKind::EffectDispatched,
+                    1 => EventKind::EffectRejected,
+                    2 => EventKind::EffectUncertain,
+                    3 => EventKind::EffectApplied,
+                    4 => EventKind::Other("effect.applied".into()),
+                    _ => EventKind::FrameCaptured,
+                };
+                bus.emit(n, kind, None, (n % 5 != 0).then_some(n % 4), Value::from(n));
+                for cursor in [0, n / 2, n - 1, n, u64::MAX] {
+                    let all = bus.snapshot(cursor);
+                    for round in 0..5 {
+                        let expected = all.last().map(|last| {
+                            (
+                                last.seq,
+                                all.iter()
+                                    .filter(|event| {
+                                        event.round == Some(round)
+                                            && matches!(
+                                                event.kind.as_str(),
+                                                "effect.dispatched"
+                                                    | "effect.applied"
+                                                    | "effect.rejected"
+                                                    | "effect.uncertain"
+                                            )
+                                    })
+                                    .cloned()
+                                    .collect(),
+                            )
+                        });
+                        assert_eq!(bus.round_effects_since(round, cursor), expected);
+                    }
+                }
+                assert!(bus.inner.lock().last_effect.len() <= capacity);
+            }
+            for n in 0..capacity as u64 {
+                bus.emit(n, EventKind::FrameCaptured, None, Some(n), Value::Null);
+            }
+            assert!(bus.inner.lock().last_effect.is_empty());
+        }
+    }
 
     #[test]
     fn panel_cursor_cannot_skip_an_event_published_during_serialization() {

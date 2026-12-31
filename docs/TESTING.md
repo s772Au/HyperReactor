@@ -16,6 +16,24 @@ Run these commands from the repository root. Use a recent Rust toolchain, a C/C+
 | `npm run test:browser` | Ignored Chromium browser cases in the selected channel | Check pixel-only canvas changes, physical edge mapping and active vision |
 | `npm run test:firefox` | Controlled Playwright Firefox adapter E2E | Check Firefox actions, source allowlist, redirects, frames, captures, estop and profile cleanup |
 
+## Trigger regression lane
+
+The pull-request workflow runs the focused Trigger lane on Windows. Run the same
+checks locally when changing admission, stop handling, subscription lookup or
+model capacity.
+
+```powershell
+cargo test --locked --all-features --manifest-path kernel/Cargo.toml `
+  --test trigger_stop --test model_capacity --test trigger_wiring `
+  --test host_llm --test voice_control -- --test-threads=1
+```
+
+`trigger_stop` covers the 128-item timer stop and broadcast cancellation paths.
+`model_capacity` covers shared model and device quotas. `trigger_wiring` keeps
+mount, rewind and archive handoff behavior under regression coverage. Keep the
+single-threaded setting because these tests use deterministic local fixtures and
+share temporary archive state.
+
 Install the browser you want to test. Chrome is the default. Both Chrome and Microsoft Edge exercise the Chromium adapter. The checks use an isolated test page. Some cases send keyboard or pointer input to the browser fixture. Keep the default headless mode during other work. Do not pass private paths or real API keys.
 
 Set `HRT_TEST_CHANNEL=msedge` to run the same page and cases against the installed Microsoft Edge instead of the default Chrome channel (in PowerShell, set `$env:HRT_TEST_CHANNEL='msedge'` first):

@@ -266,7 +266,10 @@ impl TriggerConfig {
 
     /// Value of one leaf addressed by a concrete path.
     pub fn leaf(&self, path: &FieldPath) -> Option<Value> {
-        path.get(&self.to_value()).cloned()
+        match path.segments().first() {
+            Some(Segment::Name(name)) => path.get(&self.project(|part| part == name)).cloned(),
+            _ => path.get(&self.to_value()).cloned(),
+        }
     }
 
     /// `schedule.max_inflight` or the default of `docs/ARCHITECTURE.md` section 5:

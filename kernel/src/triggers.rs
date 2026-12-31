@@ -4,6 +4,9 @@
 //! `ScheduleState`; a contract-configured instance keeps an `Arc<TriggerConfig>`
 //! plus [`ConfigRuntime`] and is scheduled by the rules of
 //! `docs/ARCHITECTURE.md` section 5.
+pub(crate) mod plan;
+pub(crate) mod subscriptions;
+
 use crate::{
     Handle, Kernel, Rights, Slot, State, Turn,
     admission::Attempt,
@@ -482,12 +485,7 @@ fn drop_fresh_event_slot(
         attempts: 0,
         last_reason: reason,
         version: slot.version.get(),
-        deadline_us: slot
-            .config
-            .as_ref()
-            .and_then(|c| c.limits.expires_at_us)
-            .unwrap_or(now.saturating_add(EVENT_PENDING_MAX_US))
-            .min(now.saturating_add(EVENT_PENDING_MAX_US)),
+        deadline_us: slot.event_deadline(now),
         superseded: 0,
     };
     record_dropped_offer(slot, h, now, &offer, reason, notices);
@@ -818,20 +816,25 @@ fn arm(config: &TriggerConfig, now: u64, runtime: &mut ConfigRuntime) {
 
 /// Next timer deadline including jitter.
 pub(crate) fn due_of(index: usize, slot: &Slot, config: &TriggerConfig) -> u64 {
-    tick_due(index, slot.generation, config, slot.runtime.base, slot.runtime.tick)
+    tick_due(
+        index,
+        slot.generation,
+        jitter_span(&config.source),
+        slot.runtime.base,
+        slot.runtime.tick,
+    )
+}
+
+fn jitter_span(source: &crate::contract::config::SourceConfig) -> u64 {
+    match source.kind {
+        SourceKind::Periodic => ms(source.jitter_ms.unwrap_or(0)),
+        _ => 0,
+    }
 }
 
 /// Due instant of the timer tick numbered `tick` from `base`.
-fn tick_due(index: usize, generation: u64, config: &TriggerConfig, base: u64, tick: u64) -> u64 {
-    match config.source.kind {
-        SourceKind::Periodic => base.saturating_add(jitter_us(
-            index,
-            generation,
-            tick,
-            ms(config.source.jitter_ms.unwrap_or(0)),
-        )),
-        _ => base,
-    }
+fn tick_due(index: usize, generation: u64, span: u64, base: u64, tick: u64) -> u64 {
+    base.saturating_add(jitter_us(index, generation, tick, span))
 }
 
 /// Due instant of a later tick `offset` periods after `base`/`tick`.
@@ -840,7 +843,7 @@ fn due_after(index: usize, generation: u64, config: &TriggerConfig, base: u64, t
     tick_due(
         index,
         generation,
-        config,
+        jitter_span(&config.source),
         base.saturating_add(period.saturating_mul(offset)),
         tick.saturating_add(offset),
     )
@@ -1050,25 +1053,21 @@ pub(super) fn halted(slot: &Slot) -> bool {
     slot.paused
         || slot.awaiting.is_some()
         || slot.pending.is_some()
-        || slot.config.as_ref().is_some_and(|c| !c.lifecycle.enabled)
+        || slot.dispatch.is_some_and(|p| !p.lifetime.enabled)
 }
 
 /// The instance has no round left to start.
 pub(super) fn exhausted(slot: &Slot) -> bool {
     slot.runtime.spent
         || slot
-            .config
-            .as_ref()
-            .is_some_and(|c| c.limits.max_fires.is_some_and(|n| slot.fires >= u64::from(n)))
+            .dispatch
+            .and_then(|p| p.lifetime.max_fires)
+            .is_some_and(|n| slot.fires >= u64::from(n))
 }
 
 /// `lifecycle.renew_mode = once`: the instance ends after the round it started.
 pub(super) fn single_round(slot: &Slot) -> bool {
-    slot.fires >= 1
-        && slot
-            .config
-            .as_ref()
-            .is_some_and(|c| c.lifecycle.renew_mode == RenewMode::Once)
+    slot.fires >= 1 && slot.dispatch.is_some_and(|p| p.lifetime.once)
 }
 
 /// A pending confirmation is free, but it cannot outlive the right to
@@ -1079,7 +1078,7 @@ pub(super) fn grace_schedulable(slot: &Slot) -> bool {
         && !halted(slot)
         && !exhausted(slot)
         && !single_round(slot)
-        && slot.config.as_ref().is_some_and(|c| (slot.active as u32) < c.effective_max_inflight())
+        && slot.dispatch.is_some_and(|p| !p.capped(slot.active))
 }
 
 /// Whether a changed leaf belongs to the section that decides when rounds start.
@@ -1101,13 +1100,14 @@ fn scheduling_leaf(path: &FieldPath) -> bool {
 
 /// Every leaf whose value differs, in document order of the new tree.
 pub(crate) fn diff(before: &TriggerConfig, after: &TriggerConfig) -> Vec<FieldChange> {
-    let old: BTreeMap<String, (FieldPath, Value)> = leaves_of(&before.to_value())
+    let (previous, current) = before.changed_components(after);
+    let old: BTreeMap<String, (FieldPath, Value)> = leaves_of(&previous)
         .into_iter()
         .map(|(path, value)| (path.to_string(), (path, value)))
         .collect();
     let mut changes = Vec::new();
     let mut kept = Vec::new();
-    for (path, value) in leaves_of(&after.to_value()) {
+    for (path, value) in leaves_of(&current) {
         let previous = old.get(&path.to_string()).map(|(_, v)| v);
         if previous != Some(&value) {
             changes.push(FieldChange {
@@ -1384,7 +1384,7 @@ impl Kernel {
             slot,
             generation: self.slots[slot].generation,
         });
-        if let Some(reason) = self.budget_refusal(config, replacing_handle, now) {
+        if let Some(reason) = self.budget_refusal(config.budget_request(), replacing_handle, now) {
             return Err(RegisterError::Budget(reason));
         }
         if let Some(a) = &mut self.admission {
@@ -1419,11 +1419,10 @@ impl Kernel {
         if config.target.kind != TargetKind::Llm {
             s.cancellation = Some(Default::default());
         }
-        s.version = ConfigVersion::FIRST;
         s.created_at_us = now;
         s.updated_at_us = now;
         arm(&config, now, &mut s.runtime);
-        s.config = Some(config.clone());
+        self.publish_config(index, config, ConfigVersion::FIRST);
         self.rebind(index);
         h
     }
@@ -1740,7 +1739,7 @@ impl Kernel {
         // Voice binding and the temporary raise are host-side effects of these
         // budget fields. A replacement that asks for something the configured
         // admission cannot grant is refused before it is parked or committed.
-        if let Some(reason) = self.budget_refusal(&next, Some(h), now) {
+        if let Some(reason) = self.budget_refusal(next.budget_request(), Some(h), now) {
             return Err(ReplaceError::Budget(reason));
         }
         if re_admit
@@ -1889,7 +1888,8 @@ impl Kernel {
         self.expire(now);
         let mut due: Vec<(u8, u64, usize)> = Vec::new();
         for (slot, s) in self.slots.iter().enumerate() {
-            if s.state == State::Vacant || s.config.is_none() {
+            let Some(plan) = s.dispatch else { continue };
+            if s.state == State::Vacant {
                 continue;
             }
             let h = Handle {
@@ -1900,22 +1900,21 @@ impl Kernel {
             if skip(h) {
                 continue;
             }
-            let priority = s.config.as_ref().map_or(0, |c| c.schedule.priority);
+            let priority = plan.priority;
             if s.stopped {
                 continue;
             }
             if s.runtime.pending_offer.is_some() {
                 // A pending broadcast offer waits for its own in-flight ceiling
                 // to clear; do not spin on it every pass while capped.
-                if let Some(config) = &s.config
-                    && (s.active as u32) < config.effective_max_inflight()
+                if !plan.capped(s.active)
                     && let Some(at) = s.runtime.pending_offer.as_ref().map(|p| p.opportunity_us)
                 {
                     due.push((priority, at, slot));
                 }
             } else if s.state == State::PendingGrace || s.runtime.owed > 0 {
                 due.push((priority, now, slot));
-            } else if let Some(at) = self.next_due_us(h)
+            } else if let Some(at) = s.scheduled_us(slot)
                 && at <= now
             {
                 due.push((priority, at, slot));
@@ -1982,11 +1981,15 @@ impl Kernel {
         // visible dropped/expired receipt before `end` retires the instance.
         self.settle_pending_events(now);
         let targets = match &event {
-            Event::ConditionNamed { name, .. } => self.subscribers(SourceKind::Condition, |s| matches_name(s, name)),
-            Event::Condition(_) => self.subscribers(SourceKind::Condition, matches_unnamed),
+            Event::ConditionNamed { name, .. } => {
+                self.subscribers(SourceKind::Condition, Some(name))
+            }
+            Event::Condition(_) => self.subscribers(SourceKind::Condition, None),
             Event::Signal { name } => self.signal_subscribers(name),
-            Event::ExternalChannel { channel } => self.subscribers(SourceKind::External, |s| matches_name(s, channel)),
-            Event::External => self.subscribers(SourceKind::External, matches_unnamed),
+            Event::ExternalChannel { channel } => {
+                self.subscribers(SourceKind::External, Some(channel))
+            }
+            Event::External => self.subscribers(SourceKind::External, None),
             // FrameChange is a local watcher decision, not a broadcast address:
             // numeric feed ids live in each Trigger's own capture.feeds namespace.
             // Only the Host's directed deliver_frame_change_to(target, ...) may
@@ -2162,42 +2165,7 @@ impl Kernel {
 
     /// Due time is an absolute timestamp. A late host skips missed slots.
     pub fn next_due_us(&self, h: Handle) -> Option<u64> {
-        let slot = self.lookup(h)?;
-        if slot.stopped {
-            return None;
-        }
-        if let Some(config) = &slot.config {
-            if !matches!(config.source.kind, SourceKind::Once | SourceKind::Periodic) {
-                return None;
-            }
-            // Pending catch-up debt or a coalesced trailing tick is the next
-            // opportunity the scheduler must serve, even while the nominal
-            // base has already moved past it.
-            let due = slot
-                .runtime
-                .owed_due
-                .front()
-                .copied()
-                .or(slot.runtime.trailing_due)
-                .unwrap_or_else(|| due_of(h.slot, slot, config));
-            return (!halted(slot)
-                && slot.state == State::Running
-                && !exhausted(slot)
-                && !single_round(slot)
-                && !config.limits.expires_at_us.is_some_and(|e| due >= e))
-            .then_some(due);
-        }
-        let p = slot.schedule?;
-        (!slot.paused
-            && slot.awaiting.is_none()
-            && slot.state == State::Running
-            && p.remaining > 0
-            && p.due < p.config.expires_us
-            && matches!(
-                p.config.source,
-                Source::Once { .. } | Source::Periodic { .. }
-            ))
-        .then_some(p.due)
+        self.lookup(h)?.scheduled_us(h.slot)
     }
 
     /// Accounted periodic opportunities of one contract-configured instance.
@@ -2250,12 +2218,7 @@ impl Kernel {
             if s.state == State::Vacant {
                 continue;
             }
-            let expired = match (&s.config, &s.schedule) {
-                (Some(c), _) => c.limits.expires_at_us.is_some_and(|e| now >= e),
-                (None, Some(p)) => now >= p.config.expires_us,
-                (None, None) => false,
-            };
-            if expired {
+            if s.expiry_us().is_some_and(|expiry| now >= expiry) {
                 self.end(slot, Status::Expired, now, true);
             }
         }
@@ -2788,10 +2751,13 @@ impl Kernel {
 
     /// The legacy target a configuration resolves to right now.
     pub(crate) fn target_of(&self, config: &TriggerConfig) -> Option<Target> {
-        match config.target.kind {
-            TargetKind::Llm => Some(Target::Llm),
-            TargetKind::Program => {
-                let p = config.target.program.as_ref()?;
+        self.resolve_executor(config.target.executor()?)
+    }
+
+    fn resolve_executor(&self, executor: plan::Executor<'_>) -> Option<Target> {
+        match executor {
+            plan::Executor::Model => Some(Target::Llm),
+            plan::Executor::Program(p) => {
                 // A pinned version must still be the installed revision's
                 // version at fire time: a host that bumped it in place does
                 // not let a stale pin start another round.
@@ -2803,10 +2769,10 @@ impl Kernel {
                 }
                 self.resolve(p.id, &p.function)
             }
-            TargetKind::Macro => {
-                let m = config.target.r#macro.as_ref()?;
-                Some(Target::Macro { id: m.id, version: m.version })
-            }
+            plan::Executor::Macro(m) => Some(Target::Macro {
+                id: m.id,
+                version: m.version,
+            }),
         }
     }
 
@@ -2814,11 +2780,10 @@ impl Kernel {
     /// neither legacy nor contract-configured counts as expired.
     pub(crate) fn expired_at(&self, h: Handle, now: u64) -> bool {
         match self.lookup(h) {
-            Some(s) => match (&s.config, &s.schedule) {
-                (Some(c), _) => c.limits.expires_at_us.is_some_and(|e| now >= e),
-                (None, Some(p)) => now >= p.config.expires_us,
-                (None, None) => true,
-            },
+            Some(s) if s.dispatch.is_some() || s.schedule.is_some() => {
+                s.expiry_us().is_some_and(|expiry| now >= expiry)
+            }
+            Some(_) => true,
             None => true,
         }
     }
@@ -2950,43 +2915,8 @@ impl Kernel {
         }
     }
 
-    /// Live contract instances of one source kind whose subscribed name passes
-    /// the test, in `schedule.priority` order.
-    fn subscribers(&self, kind: SourceKind, subscribed: impl Fn(&str) -> bool) -> Vec<Handle> {
-        let mut rows: Vec<(u8, usize, u64)> = self
-            .slots
-            .iter()
-            .enumerate()
-            .filter_map(|(slot, s)| {
-                let c = s.config.as_ref()?;
-                if s.state == State::Vacant || c.source.kind != kind {
-                    return None;
-                }
-                let name = subscription_name(c)?;
-                subscribed(name).then(|| (c.schedule.priority, slot, s.generation))
-            })
-            .collect();
-        rows.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
-        rows.into_iter()
-            .map(|(_, slot, generation)| Handle {
-                kernel: self.id,
-                slot,
-                generation,
-            })
-            .collect()
-    }
-
-    /// The contract instances a named signal reaches: the subscribers of the
-    /// name, without the endpoints that take handle-addressed calls only.
     fn signal_subscribers(&self, name: &str) -> Vec<Handle> {
-        self.subscribers(SourceKind::Signal, |s| matches_name(s, name))
-            .into_iter()
-            .filter(|h| {
-                !self
-                    .lookup(*h)
-                    .is_some_and(|s| s.config.as_ref().is_some_and(|c| c.source.is_call_only()))
-            })
-            .collect()
+        self.subscribers(SourceKind::Signal, Some(name))
     }
 
     /// Take an instance out of service and record why.
@@ -3090,9 +3020,8 @@ impl Kernel {
                 }
             }
         }
-        s.config = Some(next);
-        s.version = version;
         s.updated_at_us = now;
+        self.publish_config(slot, next, version);
         if emit {
             self.record_config_event(event);
         }
@@ -3218,9 +3147,11 @@ impl Kernel {
             }
             return None;
         }
-        let config = self.lookup(h)?.config.clone()?;
+        let slot = self.lookup(h)?;
+        let config = slot.config.clone()?;
+        let plan = slot.dispatch?;
         self.clock = self.clock.max(now);
-        if config.limits.expires_at_us.is_some_and(|e| now >= e) {
+        if plan.lifetime.expires_at_us.is_some_and(|e| now >= e) {
             if fresh_broadcast {
                 drop_fresh_event_slot(&mut self.slots[h.slot], h, now, &event, "expired", &mut self.event_notices);
             }
@@ -3264,15 +3195,14 @@ impl Kernel {
         // one-shot `Event::Grace` after silence is free; a source event on a
         // `config.lifecycle.grace` confirmation instance is a charged round.
         let silent_grace = event == Event::Grace;
-        let confirmation = silent_grace || config.lifecycle.grace;
+        let confirmation = silent_grace || plan.lifetime.grace;
         let charged = !silent_grace;
         // Reaching the in-flight ceiling stops emission unless the Trigger's
         // selected missed policy accounts for the tick. A follow=true model
         // Trigger additionally waits for its one leader: a second same-base
         // sibling would only be stale-aborted at commit.
-        let capped = s.active as u32 >= config.effective_max_inflight();
-        let follows = config.target.kind == TargetKind::Llm && config.context.follow;
-        let follow_blocked = follows && s.active > 0;
+        let capped = plan.capped(s.active);
+        let follow_blocked = plan.waits_for_prefix(s.active);
         let mut opportunity_us = now;
         let mut periodic_fresh = false;
         let mut periodic_owed = false;
@@ -3426,11 +3356,7 @@ impl Kernel {
             }
             if capped {
                 if retain {
-                    let deadline_us = config
-                        .limits
-                        .expires_at_us
-                        .unwrap_or(u64::MAX)
-                        .min(now.saturating_add(EVENT_PENDING_MAX_US));
+                    let deadline_us = s.event_deadline(now);
                     s.runtime.pending_offer = Some(PendingOffer {
                         event: event.clone(),
                         payload: payload.cloned(),
@@ -3463,11 +3389,7 @@ impl Kernel {
                             let reason = a.last_refusal(h).map_or("admission_refused", |r| r.reason());
                             if retain {
                                 let s = &mut self.slots[h.slot];
-                                let deadline_us = config
-                                    .limits
-                                    .expires_at_us
-                                    .unwrap_or(u64::MAX)
-                                    .min(now.saturating_add(EVENT_PENDING_MAX_US));
+                                let deadline_us = s.event_deadline(now);
                                 s.runtime.pending_offer = Some(PendingOffer {
                                     event: event.clone(),
                                     payload: payload.cloned(),
@@ -3504,11 +3426,7 @@ impl Kernel {
                 if event_source.is_some() {
                     if retain {
                         let s = &mut self.slots[h.slot];
-                        let deadline_us = config
-                            .limits
-                            .expires_at_us
-                            .unwrap_or(u64::MAX)
-                            .min(now.saturating_add(EVENT_PENDING_MAX_US));
+                        let deadline_us = s.event_deadline(now);
                         s.runtime.pending_offer = Some(PendingOffer {
                             event: event.clone(),
                             payload: payload.cloned(),
@@ -3589,11 +3507,7 @@ impl Kernel {
                 // (never a silent conservation hole).
                 if retain && event_source.is_some() {
                     let slot = &mut self.slots[h.slot];
-                    let deadline_us = config
-                        .limits
-                        .expires_at_us
-                        .unwrap_or(u64::MAX)
-                        .min(now.saturating_add(EVENT_PENDING_MAX_US));
+                    let deadline_us = slot.event_deadline(now);
                     let offer = PendingOffer {
                         event: event.clone(),
                         payload: None,
@@ -3639,13 +3553,15 @@ impl Kernel {
         now: u64,
         admit_llm: impl FnOnce() -> bool,
     ) -> Option<Turn> {
-        let config = self.lookup(h)?.config.clone()?;
-        let pending = self.slots[h.slot].runtime.pending_offer.clone()?;
+        let slot = self.lookup(h)?;
+        let config = slot.config.clone()?;
+        let plan = slot.dispatch?;
+        let pending = slot.runtime.pending_offer.clone()?;
         if pending.version != self.slots[h.slot].version.get() {
             self.discard_pending_offer(h.slot, now, "config_changed");
             return None;
         }
-        if config.limits.expires_at_us.is_some_and(|e| now >= e) {
+        if plan.lifetime.expires_at_us.is_some_and(|e| now >= e) {
             self.discard_pending_offer(h.slot, now, "expired");
             return None;
         }
@@ -3684,7 +3600,7 @@ impl Kernel {
             self.discard_pending_offer(h.slot, now, "revoked");
             return None;
         }
-        if active as u32 >= config.effective_max_inflight() {
+        if plan.capped(active) {
             return None;
         }
         if matches!(
@@ -3725,7 +3641,7 @@ impl Kernel {
                 return None;
             }
         }
-        let confirmation = config.lifecycle.grace;
+        let confirmation = plan.lifetime.grace;
         let Some(mut turn) = self.start(h, confirmation, now, pending.opportunity_us) else {
             self.discard_pending_offer(h.slot, now, "start_failed");
             return None;
@@ -3765,7 +3681,7 @@ impl Kernel {
                 let Some(p) = &s.runtime.pending_offer else {
                     continue;
                 };
-                let expires = s.config.as_ref().and_then(|c| c.limits.expires_at_us);
+                let expires = s.expiry_us();
                 (p.deadline_us, expires.is_some_and(|e| now >= e))
             };
             if expired {
@@ -3821,16 +3737,16 @@ impl Kernel {
 
     pub fn pending_event_startable(&self, h: Handle, now: u64) -> bool {
         let Some(s) = self.lookup(h) else { return false };
-        let Some(config) = s.config.as_ref() else { return false };
+        let Some(plan) = s.dispatch else { return false };
         let Some(p) = s.runtime.pending_offer.as_ref() else { return false };
         s.state == State::Running
             && !halted(s)
             && !exhausted(s)
             && !single_round(s)
-            && (s.active as u32) < config.effective_max_inflight()
+            && !plan.capped(s.active)
             && p.opportunity_us <= now
             && now <= p.deadline_us
-            && config.limits.expires_at_us.is_none_or(|e| now < e)
+            && plan.lifetime.expires_at_us.is_none_or(|e| now < e)
     }
 
     /// Earliest pending deadline for the next deterministic wake (or None).

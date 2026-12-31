@@ -661,7 +661,7 @@ fn first_absent_ancestor(original: &Value, path: &FieldPath) -> Option<FieldPath
 /// before a patch is evaluated, so an unauthorized caller learns nothing
 /// about the configuration.
 pub fn named_leaves(base: &TriggerConfig, patch: &Value) -> Result<Vec<FieldPath>, TgError> {
-    let original = base.to_value();
+    let original = base.patch_base(patch);
     let mut out = Vec::new();
     named_leaves_under(&original, &FieldPath::root(), patch, &mut out)?;
     if out.len() > 1 {

@@ -7,6 +7,7 @@
 //! storage and the `tg` grammar belong to T02.
 
 pub mod compat;
+mod components;
 pub mod config;
 pub mod delta;
 pub mod docgen;

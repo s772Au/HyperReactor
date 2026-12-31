@@ -19,6 +19,7 @@ use std::{
 pub struct DispatchRequest {
     pub(crate) request: ModelRequest,
     pub(super) images: ImageSlots,
+    pub(super) reservations: super::capacity::Reservations,
 }
 
 /// A prepared image URL that certifies an immutable owning block for
@@ -149,7 +150,11 @@ impl ImageSlots {
 
 impl DispatchRequest {
     pub(crate) fn new(request: ModelRequest, images: ImageSlots) -> Self {
-        Self { request, images }
+        Self {
+            request,
+            images,
+            reservations: Default::default(),
+        }
     }
 
     pub(super) fn materialize(&mut self) -> &ModelRequest {

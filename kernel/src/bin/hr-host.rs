@@ -401,11 +401,9 @@ struct SignalState {
 
 /// Stop requests from outside the host loop: the console and the panel.
 ///
-/// A request sets a flag and wakes the host's stop handle. The loop reads the
-/// flags and steps the host under the same lock a request takes, so a step
-/// never runs after a request was made. An emergency stop asks the handle for
-/// a stop, which the loop cannot miss; a graceful stop only wakes it, so the
-/// loop bounds its sleep and notices a wake that raced with the wait.
+/// The lock orders step admission and requests, never the step itself.
+/// Emergency requests interrupt an admitted step through the Host handle.
+/// Graceful shutdown lets that step finish before draining existing work.
 struct Signals {
     state: Mutex<SignalState>,
     stop: OnceLock<StopHandle>,
@@ -437,20 +435,26 @@ impl Signals {
         if state.estop.is_none() {
             state.estop = Some(reason.into());
         }
-        if let Some(stop) = self.stop.get() {
-            stop.stop();
+        if let (Some(stop), Some(reason)) = (self.stop.get(), state.estop.as_deref()) {
+            stop.stop_with_reason(reason);
         }
     }
 
-    /// One host step, unless a request is pending. Returns the request and
-    /// clears it.
-    fn step(&self, host: &mut Host, now: u64) -> Option<SignalState> {
+    fn take_request(&self) -> Option<SignalState> {
         let mut state = self.lock();
-        if state.graceful || state.estop.is_some() {
-            return Some(std::mem::take(&mut *state));
+        (state.graceful || state.estop.is_some()).then(|| std::mem::take(&mut *state))
+    }
+
+    fn step(&self, host: &mut Host, now: u64) -> Option<SignalState> {
+        if let Some(request) = self.take_request() {
+            return Some(request);
         }
         host.step(now);
-        None
+        // Do not let a racing graceful request hide a terminal cause.
+        if host.is_estopped() {
+            return None;
+        }
+        self.take_request()
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, SignalState> {
@@ -2346,6 +2350,79 @@ mod stop_receipts {
         fn cancel(&self, tickets: &[Ticket]) { self.inner.cancel(tickets); }
         fn estop(&self, reason: &str) { self.inner.estop(reason); }
         fn caps(&self) -> Caps { self.inner.caps() }
+    }
+
+    #[test]
+    fn panel_can_interrupt_an_admitted_step_and_keep_its_reason() {
+        use hyperreactor_kernel::{
+            Rights, Ring,
+            contract::{
+                TriggerConfig,
+                config::{ExternalSpec, SourceKind, TargetKind},
+            },
+            host::ManualClock,
+            obs::bus::EventObserver,
+        };
+        let mut deps = HostDeps::new(Arc::new(RecordingDevice::default()));
+        deps.clock = Arc::new(ManualClock::new(1_000));
+        let mut cfg = HostConfig::default();
+        cfg.tools.enabled = false;
+        let mut host = Host::new(cfg, deps);
+        let signals = Signals::new();
+        signals.attach(host.stop_handle());
+        let mut t = TriggerConfig::default();
+        t.source.kind = SourceKind::External;
+        t.source.external = Some(ExternalSpec {
+            channel: "fixture".into(),
+        });
+        t.target.kind = TargetKind::Llm;
+        t.limits.expires_at_us = Some(10_000);
+        host.register(0, Ring::Reactor, Rights::ALL, Arc::new(t), 1_000)
+            .unwrap();
+        let panel = signals.clone();
+        host.bus().add_observer(EventObserver::new(move |e| {
+            // try_lock keeps this test finite even if the old lock returns.
+            if e.kind == EventKind::TriggerFinished && panel.state.try_lock().is_ok() {
+                panel.estop("panel: interrupted");
+                panel.estop("second");
+            }
+        }));
+        signals.step(&mut host, 10_001);
+        assert!(host.stop_handle().is_stopped());
+        assert_eq!(host.estop_reason(), Some("panel: interrupted"));
+        assert_eq!(
+            host.bus()
+                .snapshot(0)
+                .iter()
+                .filter(|e| e.kind == EventKind::Estop)
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn graceful_requests_skip_the_next_step_without_latching_an_emergency() {
+        let mut host = Host::new(
+            HostConfig::default(),
+            HostDeps::new(Arc::new(RecordingDevice::default())),
+        );
+        let signals = Signals::new();
+        signals.attach(host.stop_handle());
+        signals.graceful();
+        let pending = signals.step(&mut host, 1).unwrap();
+        assert!(pending.graceful && pending.estop.is_none());
+        assert!(!host.stop_handle().is_stopped());
+        assert!(signals.step(&mut host, 2).is_none());
+        signals.graceful();
+        signals.estop("panel: stop");
+        assert_eq!(
+            signals.step(&mut host, 3).unwrap().estop.as_deref(),
+            Some("panel: stop")
+        );
+        assert!(
+            !host.is_estopped(),
+            "a pre-step request belongs to the caller"
+        );
     }
 
     #[test]

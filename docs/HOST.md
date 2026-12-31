@@ -17,6 +17,8 @@
 | `host/testing.rs` | `RecordingDevice`、`RecordingOutput`、合成帧源 |
 | `host/llm.rs`、`host/intents.rs`、`host/assembly.rs` | T05 的模块占位 |
 
+执行组件的生效边界、批内急停、共享模型额度和多设备用法见[Trigger 的执行组件和并发边界](TRIGGER-EXECUTION.md)。
+
 ## 1. 线程模型与不变量
 
 - **单一写入者。** `Host` 独占 `Harness`（内含 `Kernel`）。只有宿主线程调用内核；适配器、程序、传输层都不碰内核。
@@ -31,7 +33,7 @@
 
 **宿主拥有自己的唤醒句柄。** `Host::stop_handle()` 返回可克隆的 `StopHandle`；设备泵、程序线程、传输与面板都唤醒这同一个句柄。`Host::run()` 不接受外部句柄参数——传入外部句柄会让泵与宿主脱钩。调用方通过 `stop_handle().stop()` 停止循环、通过 `.wake()` 唤醒它。
 
-`StopHandle` 是 `DeadlineWait` 的薄封装：`generation()` / `wake()` / `stop()` / `is_stopped()` 逐个转发，`wait(timeout, seen)` 仍返回 `()`（`WaitOutcome` 不出现在宿主的公开 API 里）。所有克隆共享一个代号、一套内核句柄，最后一个克隆销毁时关闭。宿主只有一个等待线程，所以 `DeadlineWait` 关于“多等待者共用一个实例”的限制不适用。
+`StopHandle` 用 `DeadlineWait` 管理唤醒和停机，克隆之间还共享首次请求的停机原因。`wait(timeout, seen)` 仍返回 `()`（`WaitOutcome` 不出现在宿主的公开 API 里）。所有克隆共享一个代号、一套内核句柄，最后一个克隆销毁时关闭。宿主只有一个等待线程，所以 `DeadlineWait` 关于“多等待者共用一个实例”的限制不适用。
 
 ## 2. 宿主循环
 
@@ -47,7 +49,7 @@ pub fn estop(&mut self, reason: &str)       // 紧急停止
 
 1. **收设备消息**：把适配器回执交给设备桥结算，把 `scene` 与 `event` 折进 `SceneState`，把适配器主动发来的 `estop` 转成宿主紧停。
 2. **调度**：`Harness::ready(now, admit)` 产生本步到期的 `Turn`。`admit` 只在配置了模型传输时放行模型轮；没有模型时不发射模型轮，也不计入准入。
-3. **分发**：每个 `Turn` 进轮次表，按目标类型分叉（见第 3 节）。
+3. **分发**逐项交接 `Turn`，由轮次表按目标类型分叉。批中急停的剩余项直接归还内核，见第 9 节。
 4. **排空内核事件**：`Kernel::drain_events` 的配置事件转成 `trigger.created` / `trigger.config_changed` / `trigger.state_changed` / `trigger.finished`。
 5. **结算**：Kernel Program 轮的单次调用终结后 `collect_result`；没有运行器的程序队列被排空并失败。
 6. **派发效果**：设备桥 `dispatch_next` 直到没有就绪作业。
@@ -420,13 +422,18 @@ r3 细节：被超时/场景/reset 放弃的 vision capture 票据会在有界�
 
 ## 9. 紧急停止
 
-三路入口都落到 `Host::estop`：
+以下入口共用 Host 的一次性急停和收尾逻辑。
 
 | 入口 | 路径 |
 |---|---|
-| 面板 `POST /estop` | 面板服务的 `EstopHandler` 调 `host.estop(reason)`（T07 接线） |
+| 面板 `POST /estop` 与控制台紧急请求 | `Signals` 记录首个原因，通过 `StopHandle::stop_with_reason` 唤醒正在步进的 Host |
 | 适配器 `estop` | `BridgeEvent::Estop` → `host.estop(reason)` |
-| 宿主停止句柄 | `StopHandle::stop()` → `step` / `run` 发现后 `host.estop("stop handle")` |
+| 宿主停止句柄 | `StopHandle::stop()` 的默认原因是 `stop handle`，无需开启语音 |
+| 受信语音 Stop | 启用语音时，独立标志保留 `voice_stop` 和来源 |
+
+控制台和面板只在登记请求与准许下一步时持锁。已获准的一步可继续运行到下个检查点。优雅停止让本步完成，紧急停止在批内分派、送出模型请求、启动程序和设备最终检查等位置生效。受理请求、Host 发出 `estop`、设备确认释放是不同时间点。进入外部调用后的动作仍须按回执结算。
+
+定时与广播批次按每一项交出所有权。被急停截断的尾项通过内核正常失败路径归还名额，保留已经发生的准入、RPM 和生命周期记账。每个未分派项记 `trigger.dispatch_cancelled`，没有轮次、模型回执或虚构的设备结果。`step`、`deliver` 和 `deliver_with_model_text` 返回进入分派的数量，已开始但被打断的轮次计入其中，未提交的文本通道断开。一次性实例耗尽时仍可产生 `trigger.finished`，它表示实例结束。直接 `dispatch` 在终态收到调用方持有的 Turn 时返回已中止的轮次 ID，不发出新的 `trigger.fired`。
 
 紧停后：不再发射新轮次；轮次表里仍持有 `Turn` 的轮次全部 `fail_round`（取消令牌已置位）；设备桥撤回未开始的 act、发 `estop`、释放按键；程序运行器与独占实例由它们自己的取消路径收尾；已发生的动作不重放。`estop` 事件带原因与来源。
 

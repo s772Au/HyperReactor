@@ -2,7 +2,7 @@
 
 本文对应 `docs/ARCHITECTURE.md` 第 8 节。实现位置：`kernel/src/transport/`；测试：`kernel/tests/transport.rs`；夹具：`kernel/tests/fixtures/sse/`；离线回放示例：`kernel/examples/transport_replay.rs`。
 
-传输层只做四件事：构造请求、解析 SSE、把 Responses 事件映射成 `TransportEvent`、按请求取消并在同一主机上复用连接。协议解析成意图（Functions / Compact / Symbols → 动作）在 `host/`，不在本层。测试不发起任何网络请求。
+传输层负责构造请求、解析 SSE、把 Responses 事件映射成 `TransportEvent`、按请求取消并在同一主机上复用连接。嵌入式调用方还可通过 `ModelRouter::with_capacities` 设置[不同路由共用的模型与加速器上限](TRIGGER-EXECUTION.md#三种独立的限额)。协议解析成意图（Functions / Compact / Symbols → 动作）在 `host/`，不在本层。测试不发起任何网络请求。
 
 ## 1. 类型
 
