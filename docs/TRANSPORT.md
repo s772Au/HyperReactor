@@ -229,11 +229,11 @@ HTTP 和路由发送前还会检查工具策略。若 `send_tools=false`，请�
 
 ## 9. 测试与夹具
 
-`kernel/tests/transport.rs` 共 84 个测试（默认启用 `ureq`，关闭 `ureq` 后 83 个），全部离线。分类计数由 `documented_test_counts_match_the_test_file` 核对。
+`kernel/tests/transport.rs` 共 85 个测试（默认启用 `ureq`，关闭 `ureq` 后 84 个），全部离线。分类计数由 `documented_test_counts_match_the_test_file` 核对。
 
 | 分类 | 数量 |
 |---|---:|
-| SSE 解析与映射 | 28 |
+| SSE 解析与映射 | 29 |
 | 逐字节切分 | 4 |
 | 请求体 | 5 |
 | lane 与复用 | 35 |
