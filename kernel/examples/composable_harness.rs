@@ -10,8 +10,10 @@ use hyperreactor_kernel::{
     host::{
         Host, HostDeps,
         config::{AdmissionConfig, HostConfig, PlannedTrigger},
-        registration::{GroupRegistrationError as MountError, GroupSubscriptions},
         program::{Body, EntrySpec, ProgramCtx, ProgramError, ProgramSpec},
+        registration::{
+            GroupRegistrationError as MountError, GroupRetirementError, GroupSubscriptions,
+        },
         testing::{
             RecordingDevice,
             perf::{self, Probe, ProbeClock},
@@ -510,14 +512,22 @@ fn run(mode: Mode, summary: Option<&'static str>) -> Value {
                     .find(|r| r.source == owner)
                     .unwrap()
                     .id;
-                assert!(revoke(&mut host, owner));
                 let hold = detached && id == 1;
                 if unload_layer {
-                    assert!(revoke(&mut host, relay));
+                    host.retire_group(&[relay, owner]).unwrap();
+                    for member in [relay, owner] {
+                        assert!(!host.kernel().permits(member, Rights::FIRE));
+                    }
                     if hold {
                         // Revocation stops delivery immediately. An active
                         // generation still occupies its slot until it drains.
                         assert!(host.programs_busy());
+                        assert!(host.live_handles().contains(&relay));
+                        assert_eq!(
+                            host.retire_group(&[relay, draft]),
+                            Err(GroupRetirementError::Inactive { index: 0 })
+                        );
+                        assert!(host.kernel().permits(draft, Rights::FIRE));
                         assert_eq!(
                             mount_unique(&mut host, clock.now_us()),
                             Err(MountError::Registration {
@@ -528,6 +538,8 @@ fn run(mode: Mode, summary: Option<&'static str>) -> Value {
                     } else {
                         resume.send(()).unwrap();
                     }
+                } else {
+                    host.retire_group(&[owner]).unwrap();
                 }
                 until(&mut host, &|h| {
                     !h.programs_busy()
@@ -730,6 +742,96 @@ fn multicast_host(now: u64) -> (Host, Arc<hyperreactor_kernel::transport::testin
     deps.clock = Arc::new(hyperreactor_kernel::host::ManualClock::new(now));
     deps.model = Some(script.clone());
     (Host::new(cfg, deps), script)
+}
+
+#[test]
+fn a_retirement_with_one_stale_member_leaves_the_whole_live_layer_intact() {
+    use hyperreactor_kernel::host::registration::GroupRetirementError::{Duplicate, Inactive};
+    let now = 1_000_000;
+    let (mut host, script) = multicast_host(now);
+    let listener = |slot| {
+        plan(
+            slot,
+            Ring::Reactor,
+            Rights::FIRE | Rights::INFERENCE,
+            Arc::new(model("note", None)),
+        )
+    };
+    let plans = [listener(3), listener(1)];
+    let install = |host: &mut Host, entries: &[PlannedTrigger]| {
+        host.install_static_group(entries, GroupSubscriptions::Shared, now)
+            .unwrap()
+    };
+    let original = install(&mut host, &plans);
+    let stale = original[0];
+    let other = original[1];
+    assert!(revoke(&mut host, stale));
+    let new = install(&mut host, &plans[..1])[0];
+    assert_eq!(new.slot(), stale.slot());
+    assert_ne!(new, stale);
+
+    let before = host.bus().stats().latest_seq;
+    host.retire_group(&[]).unwrap();
+    assert_eq!(host.retire_group(&original), Err(Inactive { index: 0 }));
+    assert_eq!(
+        host.retire_group(&[other, stale]),
+        Err(Inactive { index: 1 })
+    );
+    assert_eq!(
+        host.retire_group(&[new, other, new]),
+        Err(Duplicate {
+            index: 2,
+            earlier: 0
+        })
+    );
+    assert_eq!(host.bus().stats().latest_seq, before);
+    assert!(host.kernel().permits(other, Rights::FIRE));
+    assert!(host.kernel().permits(new, Rights::FIRE));
+    assert_eq!(
+        host.deliver(
+            Event::ExternalChannel {
+                channel: "note".into()
+            },
+            now
+        ),
+        2
+    );
+    assert_eq!(script.requests().len(), 2);
+    host.shutdown();
+}
+
+#[test]
+fn retirement_checks_host_identity_and_includes_paused_members() {
+    let now = 1_000_000;
+    let (mut host, _) = multicast_host(now);
+    let (mut peer, _) = multicast_host(now);
+    let rights = Rights::FIRE | Rights::INFERENCE;
+    let mut paused = model("standby", None);
+    paused.lifecycle.enabled = false;
+    let plans = [
+        plan(1, Ring::Reactor, rights, Arc::new(paused)),
+        plan(2, Ring::Reactor, rights, Arc::new(model("active", None))),
+    ];
+    let install = |h: &mut Host| {
+        h.install_static_group(&plans, GroupSubscriptions::RejectOverlap, now)
+            .unwrap()
+    };
+    let ours = install(&mut host);
+    let theirs = install(&mut peer);
+    assert_eq!(ours[0].slot(), theirs[0].slot());
+    assert_eq!(
+        host.retire_group(&[theirs[0], ours[1]]),
+        Err(GroupRetirementError::Inactive { index: 0 })
+    );
+    assert_eq!(host.live_handles(), ours);
+    host.retire_group(&ours).unwrap();
+    assert!(host.live_handles().is_empty());
+    assert_eq!(peer.live_handles(), theirs);
+    let next = install(&mut host);
+    assert!(ours.iter().zip(&next).all(|(a, b)| a != b));
+    assert_eq!(host.live_handles(), next);
+    host.shutdown();
+    peer.shutdown();
 }
 
 #[test]
