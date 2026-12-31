@@ -194,7 +194,7 @@ class MemoryBackend {
           width = Math.round((roi.x + roi.width) * dpr) - originDevX;
           height = Math.round((roi.y + roi.height) * dpr) - originDevY;
         } else {
-          width = roi.width; height = roi.height; originDevX = roi.x; originDevY = roi.y;
+          width = roi.width; height = roi.height; originDevX = Math.round(roi.x * dpr); originDevY = Math.round(roi.y * dpr);
         }
         const bytes = Buffer.from("memory-frame|" + cmd.format + "|" + width + "x" + height).toString("base64");
         return this.replyOk({ width, height, originDevX, originDevY, scale: cmd.scale, dpr, bytesB64: bytes, nonUniform: true });
