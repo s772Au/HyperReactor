@@ -181,6 +181,8 @@ if let Some(fix) = motion.forecast(&host, now_us.saturating_add(10_000)) {
 
 `None` 选择当前主绑定。`Some(&algorithm_id)` 只读已存在的同名、同版本算法变体。读取器不会新建变体、请求截图、调用模型或发出设备动作。返回位置均为视口 CSS 像素，即使 DPR 为 2 也不放大坐标。可以在创建时调用 `.smoothed()`，各个消费者独立积累样本。
 
+如果消费者刚订阅或漏读了发布，可以调用 `motion.forecast_latest_pair(&host, target_us)`。它用跟踪器最近两次连续且仍在有效期内的实测中心计算速度。例如，目标依次出现在 x=100、108、104，漏读中间一帧的消费者仍能从 108 到 104 看出目标已向左移动。直接持有 `Tracker` 的程序也可以调用 `tracker.forecast_latest_pair(now_us, target_us)`。这次查询不读取或更新平滑历史，`residual_px` 为空。若跟踪器自身漏帧或目标曾被遮挡，需要等它重新确认连续两帧。
+
 每次读取都核对原绑定、采集者版本、场景、最新帧和当前候选的身份与实测中心。锁被占用、观察过期或证据不一致时返回 `None`。场景切换、撤销算法或同名重绑后，等新绑定可用再创建读取器。若仅因首帧预热而返回 `None`，要保留读取器才能积累第二个样本。可用 `cargo test --locked --manifest-path kernel/Cargo.toml --test tracking_algorithms vision_motion` 复现移动、反向修正和失效测试。
 
 在仓库根目录运行 [motion_sensor](../kernel/examples/motion_sensor/main.rs)。程序从 `latest_frame()` 读取受限的合成画面，跟踪预选标记，把预判通过 `motion` 信号交给另一个 Trigger。四帧里首帧预热、两帧产生消息、最后一帧已撤销 VIEW。示例核对发送者、程序完成和轮次回执，全程无设备动作。它只接受固定场景、几何和连续帧号，切换来源需要重新选择目标。

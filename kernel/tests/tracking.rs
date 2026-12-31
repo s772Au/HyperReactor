@@ -101,6 +101,47 @@ fn crossing_and_merge_cannot_be_overridden_by_custom_prediction() {
     }
 }
 #[test]
+fn latest_pair_distinguishes_missed_reads_from_missing_measurements() {
+    let (_, h) = setup();
+    let mut p = pool();
+    let mut t = start(
+        h,
+        &show(&mut p, 0, &[4]),
+        Some(Arc::new(|_, _| Some(id(1)))),
+    );
+    assert!(t.forecast_latest_pair(0, 5_000).is_none());
+    assert_eq!(t.observe(&show(&mut p, 10, &[6])), State::Visible);
+    let first = t.forecast_latest_pair(15_000, 20_000).unwrap();
+    assert_eq!(first.measured, (6, 1));
+    assert_eq!(first.predicted, (8, 1));
+    assert_eq!(first.residual_px, None);
+    // The latest fix is still visible when the earlier one expires.
+    assert_eq!(t.reference().position(15_001), Some((6, 1)));
+    assert!(t.forecast_latest_pair(15_001, 20_000).is_none());
+
+    assert_eq!(t.observe(&show(&mut p, 16, &[])), State::Occluded);
+    assert!(t.forecast_latest_pair(16_000, 19_000).is_none());
+    assert_eq!(t.observe(&show(&mut p, 20, &[7])), State::Visible);
+    assert!(t.forecast_latest_pair(20_000, 24_000).is_none());
+    assert_eq!(t.observe(&show(&mut p, 25, &[6])), State::Visible);
+    assert_eq!(
+        t.forecast_latest_pair(25_000, 30_000).unwrap().predicted,
+        (5, 1)
+    );
+
+    drop(show(&mut p, 27, &[7]));
+    assert_eq!(t.observe(&show(&mut p, 30, &[7])), State::Visible);
+    assert!(t.forecast_latest_pair(30_000, 35_000).is_none());
+    assert_eq!(t.observe(&show(&mut p, 35, &[8])), State::Visible);
+    assert!(t.forecast_latest_pair(35_000, 35_000).is_none());
+    assert!(t.forecast_latest_pair(35_000, 50_001).is_none());
+    assert_eq!(
+        t.forecast_latest_pair(35_000, 40_000).unwrap().predicted,
+        (9, 1)
+    );
+}
+
+#[test]
 fn no_visual_rebind_after_occlusion_or_skipped_frame() {
     let (_, h) = setup();
     let mut p = pool();
