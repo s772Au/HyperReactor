@@ -8,6 +8,9 @@ use std::borrow::Cow;
 
 use crate::media::frame::{FrameView, StoredFrame};
 
+/// Maximum decoded RGBA allocation accepted by the image codecs.
+const MAX_DECODE_BYTES: usize = 64 * 1024 * 1024;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CodecError {
     /// No stored frame with the requested id.
@@ -57,13 +60,12 @@ pub(crate) fn has_png_signature(bytes: &[u8]) -> bool {
 fn decode_png(frame: &StoredFrame, expected: usize) -> Result<Vec<u8>, CodecError> {
     use png::{BitDepth, ColorType, Decoder, Limits, Transformations};
 
-    const MAX_BYTES: usize = 64 * 1024 * 1024;
-    if expected > MAX_BYTES || frame.width.max(frame.height) > super::encode::MAX_DIMENSION {
+    if expected > MAX_DECODE_BYTES || frame.width.max(frame.height) > super::encode::MAX_DIMENSION {
         return Err(CodecError::InvalidPixels);
     }
     let error = |e: png::DecodingError| CodecError::Decode(e.to_string());
     let input = std::io::Cursor::new(&frame.pixels);
-    let mut decoder = Decoder::new_with_limits(input, Limits { bytes: MAX_BYTES });
+    let mut decoder = Decoder::new_with_limits(input, Limits { bytes: MAX_DECODE_BYTES });
     decoder.set_ignore_text_chunk(true);
     decoder.set_ignore_iccp_chunk(true);
     decoder.set_transformations(Transformations::normalize_to_color8() | Transformations::ALPHA);
@@ -110,7 +112,15 @@ pub fn decode_jpeg(bytes: &[u8], width: u32, height: u32) -> Result<Vec<u8>, Cod
         zune_core::{bytestream::ZCursor, colorspace::ColorSpace, options::DecoderOptions},
     };
 
-    let expected = rgba_len(width, height).filter(|len| *len > 0).ok_or(CodecError::InvalidPixels)?;
+    // Reject the declared output shape before zune parses scanlines or allocates
+    // its decoded buffer. `rgba_len` only checks arithmetic overflow, so it is
+    // not itself a memory-safety budget.
+    if width.max(height) > super::encode::MAX_DIMENSION {
+        return Err(CodecError::InvalidPixels);
+    }
+    let expected = rgba_len(width, height)
+        .filter(|len| *len > 0 && *len <= MAX_DECODE_BYTES)
+        .ok_or(CodecError::InvalidPixels)?;
     let options = DecoderOptions::default().jpeg_set_out_colorspace(ColorSpace::RGBA);
     let mut decoder = JpegDecoder::new_with_options(ZCursor::new(bytes), options);
     decoder.decode_headers().map_err(|e| CodecError::Decode(e.to_string()))?;

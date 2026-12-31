@@ -1731,6 +1731,21 @@ fn encoded_frames_are_decoded_for_a_selection() {
         .flat_map(|y| (0..width).flat_map(move |x| [x as u8 * 16, y as u8 * 16, ((x + y) * 8) as u8, 255]))
         .collect();
     let jpeg = codec::encode_jpeg(&original, width, height, 95).expect("encode");
+    // The decoder must reject an oversized declared output before entering the
+    // JPEG scanline path. These inputs intentionally reuse a tiny valid JPEG so
+    // the test cannot allocate the claimed image or depend on malformed bytes.
+    for (declared_width, declared_height) in [
+        (8193, 1),
+        (1, 8193),
+        (8192, 2049),
+        (u32::MAX, u32::MAX),
+    ] {
+        assert_eq!(
+            codec::decode_jpeg(&jpeg, declared_width, declared_height),
+            Err(CodecError::InvalidPixels),
+            "oversized JPEG declaration {declared_width}x{declared_height} must be rejected before decode"
+        );
+    }
     let encoded = StoredFrame {
         id: 1,
         width,
