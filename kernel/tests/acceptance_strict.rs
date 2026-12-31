@@ -59,8 +59,7 @@ fn apply_test_device_overrides(config: &mut Value) {
     }
 }
 
-
-#[cfg(feature = "browser-host")]
+#[cfg(feature = "browser-host")
 #[path = "fixtures/chrome.rs"]
 mod chrome;
 #[cfg(feature = "browser-host")]
