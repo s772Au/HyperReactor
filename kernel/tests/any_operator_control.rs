@@ -940,3 +940,344 @@ fn hr_host_binary_operator_harness_serves_authorized_round_and_closes_without_le
     assert!(TcpStream::connect_timeout(&addr, Duration::from_millis(250)).is_err(), "shutdown closed the operator listener before process exit");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn hr_host_binary_rejects_duplicate_mixed_and_bad_token_operator_opt_in() {
+    let dir = std::env::temp_dir().join(format!(
+        "hrt-operator-refusal-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos(),
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let missing_config = dir.join("missing-host.json").to_string_lossy().into_owned();
+    let missing_token = dir.join("missing.token").to_string_lossy().into_owned();
+    let missing_journal = dir
+        .join("missing-journal.jsonl")
+        .to_string_lossy()
+        .into_owned();
+    let parse_cases: Vec<(Vec<&str>, &str)> = vec![
+        (
+            vec!["--operator-port", "0", "--operator-port", "1"],
+            "--operator-port may be given only once",
+        ),
+        (
+            vec![
+                "--operator-token-file",
+                "a.token",
+                "--operator-token-file",
+                "b.token",
+            ],
+            "--operator-token-file may be given only once",
+        ),
+        (
+            vec!["--operator-actor", "first", "--operator-actor", "second"],
+            "--operator-actor may be given only once",
+        ),
+        (
+            vec!["--config", missing_config.as_str(), "--operator-port"],
+            "--operator-port needs a port",
+        ),
+        (
+            vec!["--operator-token-file"],
+            "--operator-token-file needs a path",
+        ),
+        (
+            vec!["--operator-actor"],
+            "--operator-actor needs an actor label",
+        ),
+        (
+            vec!["--operator-port", "65536"],
+            "`65536` is not an operator port",
+        ),
+        (
+            vec!["--operator-port", "http"],
+            "`http` is not an operator port",
+        ),
+    ];
+    for (arguments, expected) in parse_cases {
+        let output = Command::new(env!("CARGO_BIN_EXE_hr-host"))
+            .args(&arguments)
+            .output()
+            .expect("spawn real hr-host for operator argument validation");
+        assert_eq!(
+            output.status.code(),
+            Some(2),
+            "malformed operator options are a typed config error: {arguments:?}"
+        );
+        assert!(
+            output.stdout.is_empty(),
+            "argument refusal announces no run/endpoint: {arguments:?}"
+        );
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(
+            stderr.lines().next(),
+            Some(format!("hr-host: {expected}").as_str()),
+            "expected typed parse error for {arguments:?}: {stderr}"
+        );
+        assert!(
+            stderr.contains("usage: hr-host --config <path>"),
+            "parse refusal prints usage: {stderr}"
+        );
+    }
+    for mode in ["--recovery-check", "--recovery-resume"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_hr-host"))
+            .arg("--config")
+            .arg(&missing_config)
+            .args(["--operator-port", "0", "--operator-token-file"])
+            .arg(&missing_token)
+            .args(["--operator-actor", "operator-a", mode])
+            .output()
+            .expect("spawn real hr-host for operator mode mixing");
+        assert_eq!(
+            output.status.code(),
+            Some(2),
+            "{mode} mixed with operator options is a typed config error"
+        );
+        assert!(
+            output.stdout.is_empty(),
+            "mode mixing announces no run/endpoint"
+        );
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(
+            stderr.trim_end(),
+            "hr-host: operator config error: the live operator endpoint cannot be combined with recovery-check or recovery-resume",
+            "{mode} must be refused before reading config/token: {stderr}"
+        );
+        assert!(
+            !stderr.contains(&missing_token),
+            "mode error never echoes the token path"
+        );
+    }
+    let read_only_cases = [
+        (
+            "--audit-journal-read",
+            "hr-host: audit-journal-read error ",
+            "--audit-journal-read is read-only and cannot be combined with Host/config/recovery/self-test/check options",
+        ),
+        (
+            "--audit-journal-check",
+            "hr-host: audit-journal-check error ",
+            "--audit-journal-check summary is read-only and cannot be combined with Host/config/recovery/self-test/read pagination/filter options",
+        ),
+    ];
+    for (flag, prefix, message) in read_only_cases {
+        let output = Command::new(env!("CARGO_BIN_EXE_hr-host"))
+            .arg("--config")
+            .arg(&missing_config)
+            .args(["--operator-port", "0", "--operator-token-file"])
+            .arg(&missing_token)
+            .args(["--operator-actor", "operator-a"])
+            .arg(flag)
+            .arg(&missing_journal)
+            .output()
+            .expect("spawn real hr-host for read-only mode mixing");
+        assert_eq!(
+            output.status.code(),
+            Some(2),
+            "{flag} mixed with operator options is a typed config error"
+        );
+        assert!(
+            output.stdout.is_empty(),
+            "read-only mode mixing announces no run/endpoint"
+        );
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let trimmed = stderr.trim_end();
+        let body = trimmed
+            .strip_prefix(prefix)
+            .unwrap_or_else(|| panic!("expected {prefix} for {flag}: {stderr}"));
+        let error: Value = serde_json::from_str(body).expect("typed read-only error JSON");
+        assert_eq!(
+            error,
+            json!({
+                "read_only": true,
+                "valid": false,
+                "error": {"code": "invalid_argument", "message": message}
+            }),
+            "{flag} must be refused before reading config/token/journal"
+        );
+        assert!(
+            !stderr.contains(&missing_journal),
+            "read-only refusal never echoes the journal path"
+        );
+        assert!(
+            !stderr.contains(&missing_token),
+            "read-only refusal never echoes the token path"
+        );
+    }
+    let config_path = dir.join("host.json");
+    std::fs::write(&config_path, harness_config(&dir)).unwrap();
+    for (name, content, expected) in [
+        (
+            "missing.token",
+            None,
+            "the operator token file cannot be opened",
+        ),
+        (
+            "oversized.token",
+            Some("a".repeat(1025)),
+            "the operator token must be a regular file no larger than 1024 bytes",
+        ),
+        (
+            "long.token",
+            Some("a".repeat(513)),
+            "operator token must be a bounded high-entropy printable ASCII secret",
+        ),
+        (
+            "invalid-character.token",
+            Some(format!("{TOKEN}!")),
+            "operator token must be a bounded high-entropy printable ASCII secret",
+        ),
+    ] {
+        let token_path = dir.join(name);
+        if let Some(content) = content {
+            std::fs::write(&token_path, content).unwrap();
+        }
+        let output = Command::new(env!("CARGO_BIN_EXE_hr-host"))
+            .arg("--config")
+            .arg(&config_path)
+            .args(["--operator-port", "0", "--operator-token-file"])
+            .arg(&token_path)
+            .args(["--operator-actor", "harness-operator"])
+            .output()
+            .expect("spawn real hr-host for operator token validation");
+        assert_eq!(
+            output.status.code(),
+            Some(2),
+            "{name} is refused as a typed config error before startup"
+        );
+        assert!(
+            output.stdout.is_empty(),
+            "{name} refusal announces no run/endpoint"
+        );
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(
+            stderr.trim_end(),
+            format!("hr-host: operator config error: {expected}"),
+            "{name} must report only the fixed typed error"
+        );
+        assert!(
+            !stderr.contains(TOKEN),
+            "{name} refusal never echoes token contents"
+        );
+        let token_path_text = token_path.to_string_lossy().into_owned();
+        assert!(
+            !stderr.contains(&token_path_text),
+            "{name} refusal never echoes the token path"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn hr_host_binary_operator_startup_refuses_invalid_actor_or_bound_port_before_announcing_run() {
+    let dir = std::env::temp_dir().join(format!(
+        "hrt-operator-startup-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos(),
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let config_path = dir.join("host.json");
+    std::fs::write(&config_path, harness_config(&dir)).unwrap();
+    let token_path = dir.join("operator.token");
+    std::fs::write(&token_path, format!("{TOKEN}\n")).unwrap();
+    let invalid_actor = Command::new(env!("CARGO_BIN_EXE_hr-host"))
+        .arg("--config")
+        .arg(&config_path)
+        .args(["--operator-port", "0", "--operator-token-file"])
+        .arg(&token_path)
+        .args([
+            "--operator-actor",
+            "not a valid actor",
+            "--operator-harness",
+            "--self-test",
+        ])
+        .env("HRT_SELF_TEST_SECONDS", "1")
+        .output()
+        .expect("spawn real hr-host with an invalid operator actor");
+    assert_eq!(
+        invalid_actor.status.code(),
+        Some(2),
+        "an invalid actor is a configuration error before the live loop"
+    );
+    let stdout = String::from_utf8_lossy(&invalid_actor.stdout);
+    assert!(
+        !stdout.contains("hr-host: run "),
+        "invalid actor fails before announcing the run: {stdout}"
+    );
+    assert!(
+        !stdout.contains("hr-host: operator "),
+        "invalid actor announces no operator endpoint: {stdout}"
+    );
+    assert!(
+        !stdout.contains(TOKEN),
+        "invalid actor stdout never contains the token"
+    );
+    let stderr = String::from_utf8_lossy(&invalid_actor.stderr);
+    assert_eq!(
+        stderr.trim_end(),
+        "hr-host: operator startup failed: operator actor is not a bounded ASCII audit token",
+        "invalid actor must fail with the fixed startup error"
+    );
+    assert!(
+        !stderr.contains(TOKEN),
+        "invalid actor stderr never contains the token"
+    );
+    let held = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let held_port = held.local_addr().unwrap().port().to_string();
+    let bound_port = Command::new(env!("CARGO_BIN_EXE_hr-host"))
+        .arg("--config")
+        .arg(&config_path)
+        .arg("--operator-port")
+        .arg(&held_port)
+        .arg("--operator-token-file")
+        .arg(&token_path)
+        .args([
+            "--operator-actor",
+            "harness-operator",
+            "--operator-harness",
+            "--self-test",
+        ])
+        .env("HRT_SELF_TEST_SECONDS", "1")
+        .output()
+        .expect("spawn real hr-host on an occupied operator port");
+    assert_eq!(
+        bound_port.status.code(),
+        Some(1),
+        "a bind failure is a runtime startup error before the live loop"
+    );
+    let stdout = String::from_utf8_lossy(&bound_port.stdout);
+    assert!(
+        !stdout.contains("hr-host: run "),
+        "bind failure happens before announcing the run: {stdout}"
+    );
+    assert!(
+        !stdout.contains("hr-host: operator "),
+        "bind failure announces no operator endpoint: {stdout}"
+    );
+    assert!(
+        !stdout.contains(TOKEN),
+        "bind failure stdout never contains the token"
+    );
+    let stderr = String::from_utf8_lossy(&bound_port.stderr);
+    let stderr = stderr.trim_end();
+    assert!(
+        stderr.starts_with(
+            "hr-host: operator startup failed: cannot bind the loopback operator endpoint: "
+        ),
+        "bind failure must report the fixed startup error: {stderr}"
+    );
+    assert!(
+        !stderr.contains(TOKEN),
+        "bind failure stderr never contains the token"
+    );
+    drop(held);
+    let _ = std::fs::remove_dir_all(&dir);
+}
