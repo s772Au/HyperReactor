@@ -3625,3 +3625,336 @@ fn any_direct_scene_injection_expiry_does_not_announce_quarantine_discarded_by_s
     );
     world.host.kernel_mut().fail(turn);
 }
+
+#[test]
+fn tool_slots_and_enabled_flags_match_the_documented_contract() {
+    use hyperreactor_kernel::host::config::{ConfigError, HostConfig};
+
+    let errors_for = |text: &str| match HostConfig::check(text, 0) {
+        Ok(_) => panic!("the configuration must be refused: {text}"),
+        Err(errors) => errors,
+    };
+
+    // Omitted tools and kernel sections keep the documented defaults: the
+    // two tool Triggers are enabled and take the last two of 16 slots.
+    let (defaults, _) = HostConfig::check(r#"{"device":{"url":"about:blank"}}"#, 0)
+        .expect("an omitted tools section uses the documented defaults");
+    assert!(defaults.tools.enabled);
+    assert_eq!(defaults.tools.any_slot, None);
+    assert_eq!(defaults.tools.track_slot, None);
+    assert_eq!(defaults.concurrency.slots, 16);
+    assert_eq!(defaults.tool_slots(), Some((14, 15)));
+
+    // Explicit tool slots are accepted when distinct and inside the kernel.
+    let (explicit, _) = HostConfig::check(
+        r#"{"device":{"url":"about:blank"},"kernel":{"slots":4},"tools":{"any_slot":0,"track_slot":3}}"#,
+        0,
+    )
+    .expect("distinct in-range tool slots are accepted");
+    assert_eq!(explicit.tool_slots(), Some((0, 3)));
+
+    // Three slots are the minimum for the two tool Triggers plus one caller.
+    let (three, _) = HostConfig::check(
+        r#"{"device":{"url":"about:blank"},"kernel":{"slots":3}}"#,
+        0,
+    )
+    .expect("three slots with tools enabled are accepted");
+    assert_eq!(three.tool_slots(), Some((1, 2)));
+
+    // Disabling tools removes the need for their slots.
+    let (disabled, _) = HostConfig::check(
+        r#"{"device":{"url":"about:blank"},"kernel":{"slots":2},"tools":{"enabled":false}}"#,
+        0,
+    )
+    .expect("two slots are accepted when tools are disabled");
+    assert_eq!(disabled.tool_slots(), None);
+
+    // With tools enabled, fewer than three slots are refused with the exact
+    // configuration error.
+    let errors = errors_for(r#"{"device":{"url":"about:blank"},"kernel":{"slots":2}}"#);
+    assert_eq!(
+        errors,
+        [ConfigError::new(
+            "tools.enabled",
+            "the two tool Triggers need at least 3 slots, the kernel has 2"
+        )]
+    );
+
+    // Each explicit tool slot must be inside the kernel slot count.
+    let errors = errors_for(
+        r#"{"device":{"url":"about:blank"},"kernel":{"slots":4},"tools":{"any_slot":4}}"#,
+    );
+    assert_eq!(
+        errors,
+        [ConfigError::new(
+            "tools.any_slot",
+            "slot 4 is outside the 4 slots"
+        )]
+    );
+    let errors = errors_for(
+        r#"{"device":{"url":"about:blank"},"kernel":{"slots":4},"tools":{"track_slot":4}}"#,
+    );
+    assert_eq!(
+        errors,
+        [ConfigError::new(
+            "tools.track_slot",
+            "slot 4 is outside the 4 slots"
+        )]
+    );
+
+    // The two tool Triggers cannot share one slot.
+    let errors =
+        errors_for(r#"{"device":{"url":"about:blank"},"tools":{"any_slot":1,"track_slot":1}}"#);
+    assert_eq!(
+        errors,
+        [ConfigError::new(
+            "tools.track_slot",
+            "both tool Triggers ask for slot 1"
+        )]
+    );
+
+    // The reserved slots belong to the tool Triggers while tools are enabled.
+    // The kernel Program `capture` entry needs only the view right.
+    let capture = r#"{
+        "source": {"kind": "once", "at_ms": 0},
+        "limits": {"max_fires": 1},
+        "target": {"kind": "program", "program": {"id": 18446744073709551615, "function": "capture"}},
+        "rights": ["fire", "renew", "commit", "run", "view"]
+    }"#;
+    let capture = capture.trim_start_matches('{').trim_end_matches('}');
+    let reserved = format!(
+        r#"{{"device":{{"url":"about:blank"}},"kernel":{{"slots":4}},"triggers":[{{"slot":2,{capture}}}]}}"#
+    );
+    let errors = errors_for(&reserved);
+    assert_eq!(
+        errors,
+        [ConfigError::new(
+            "triggers[0].slot",
+            "slot 2 is taken by a tool Trigger"
+        )]
+    );
+    // With tools disabled the same slot belongs to the ordinary Trigger pool.
+    let freed = format!(
+        r#"{{"device":{{"url":"about:blank"}},"kernel":{{"slots":4}},"tools":{{"enabled":false}},"triggers":[{{"slot":2,{capture}}}]}}"#
+    );
+    let (_, resolved) =
+        HostConfig::check(&freed, 0).expect("slot 2 is free when the tool Triggers are disabled");
+    assert_eq!(resolved.triggers[0].slot, 2);
+}
+
+#[test]
+fn tool_feed_and_vision_configuration_validation_matches_the_documented_contract() {
+    use hyperreactor_kernel::host::config::{ConfigError, HostConfig};
+
+    let check_tools = |tools: serde_json::Value| {
+        HostConfig::check(
+            &json!({"device": {"url": "about:blank"}, "tools": tools}).to_string(),
+            0,
+        )
+    };
+    let errors_for = |tools: serde_json::Value| {
+        let text = tools.to_string();
+        match check_tools(tools) {
+            Ok(_) => panic!("tools configuration must be refused: {text}"),
+            Err(errors) => errors,
+        }
+    };
+
+    // Omitted feed and vision sections keep the documented defaults.
+    let (defaults, _) = HostConfig::check(r#"{"device":{"url":"about:blank"}}"#, 0)
+        .expect("an omitted tools section uses the documented defaults");
+    let candidates = defaults.tools.candidates;
+    assert!(!candidates.enabled);
+    assert_eq!(candidates.refresh_ms, 250);
+    assert_eq!(candidates.max_age_ms, 2_000);
+    assert_eq!(candidates.timeout_ms, 1_000);
+    assert_eq!(candidates.roi, None);
+    let vision = &defaults.tools.vision;
+    assert!(!vision.enabled);
+    assert_eq!(vision.refresh_ms, 100);
+    assert_eq!(vision.timeout_ms, 1_000);
+    assert_eq!(vision.max_age_ms, 800);
+    assert_eq!(vision.roi, None);
+    assert!(vision.tracks.is_empty());
+
+    // Both production feeds need the tool Triggers they authorize.
+    let errors = errors_for(json!({"enabled": false, "candidates": {"enabled": true}}));
+    assert_eq!(
+        errors,
+        [ConfigError::new(
+            "tools.candidates.enabled",
+            "the candidate feed needs tools.enabled: the tool Triggers authorize it"
+        )]
+    );
+    let errors = errors_for(json!({"enabled": false, "vision": {"enabled": true}}));
+    assert_eq!(
+        errors,
+        [ConfigError::new(
+            "tools.vision.enabled",
+            "the adapter view producer needs tools.enabled: the track tool Trigger authorizes it"
+        )]
+    );
+
+    // Candidate feed timing bounds: the timeout must exceed the refresh.
+    let errors = errors_for(json!({"candidates": {"enabled": true, "refresh_ms": 0}}));
+    assert_eq!(
+        errors,
+        [ConfigError::new(
+            "tools.candidates.refresh_ms",
+            "the refresh interval must be at least 1 ms"
+        )]
+    );
+    let errors = errors_for(json!({"candidates": {"enabled": true, "max_age_ms": 0}}));
+    assert_eq!(
+        errors,
+        [ConfigError::new(
+            "tools.candidates.max_age_ms",
+            "a candidate snapshot must have a positive maximum age"
+        )]
+    );
+    for timeout_ms in [0u64, 250] {
+        let errors = errors_for(json!({
+            "candidates": {"enabled": true, "refresh_ms": 250, "timeout_ms": timeout_ms}
+        }));
+        assert_eq!(
+            errors,
+            [ConfigError::new(
+                "tools.candidates.timeout_ms",
+                "the request timeout must be greater than the refresh interval"
+            )],
+            "timeout_ms={timeout_ms}"
+        );
+    }
+    let (candidate_ok, _) = check_tools(json!({
+        "candidates": {
+            "enabled": true,
+            "refresh_ms": 250,
+            "max_age_ms": 500,
+            "timeout_ms": 251
+        }
+    }))
+    .expect("251 ms exceeds the 250 ms refresh");
+    assert_eq!(candidate_ok.tools.candidates.timeout_ms, 251);
+    assert_eq!(candidate_ok.tools.candidates.max_age_ms, 500);
+
+    // Vision timing checks report one tools.vision error.
+    for vision in [
+        json!({"enabled": true, "refresh_ms": 0}),
+        json!({"enabled": true, "max_age_ms": 0}),
+        json!({"enabled": true, "refresh_ms": 100, "timeout_ms": 100}),
+    ] {
+        let errors = errors_for(json!({"vision": vision}));
+        assert_eq!(
+            errors,
+            [ConfigError::new(
+                "tools.vision",
+                "refresh_ms and max_age_ms must be positive and timeout_ms greater than refresh_ms"
+            )],
+            "vision={vision}"
+        );
+    }
+
+    // A track needs a unique non-blank name without control characters, a
+    // candidate label and an odd icon patch in 5..=63; its speed and error
+    // bound must be positive and its gap at least vision.max_age_ms.
+    let (track_defaults, _) = check_tools(json!({
+        "vision": {"enabled": true, "tracks": [{"name": "go", "label": "Go"}]}
+    }))
+    .expect("a minimal track is accepted and uses the documented defaults");
+    let track = &track_defaults.tools.vision.tracks[0];
+    assert_eq!(track.icon_px, 21);
+    assert_eq!(track.speed_px_s, 1_200);
+    assert_eq!(track.max_gap_us, 1_000_000);
+    assert_eq!(track.max_error_px, 48);
+
+    let name_rule =
+        "a track needs a non-blank, unique name without control characters and at most 8192 bytes";
+    for name in ["", "   ", "bad\u{1}name"] {
+        let errors = errors_for(json!({
+            "vision": {"enabled": true, "tracks": [{"name": name, "label": "Go"}]}
+        }));
+        assert_eq!(
+            errors,
+            [ConfigError::new("tools.vision.tracks[0]", name_rule)],
+            "name={name:?}"
+        );
+    }
+    let long_name = "a".repeat(8193);
+    let errors = errors_for(json!({
+        "vision": {"enabled": true, "tracks": [{"name": long_name, "label": "Go"}]}
+    }));
+    assert_eq!(
+        errors,
+        [ConfigError::new("tools.vision.tracks[0]", name_rule)]
+    );
+    let (max_name, _) = check_tools(json!({
+        "vision": {"enabled": true, "tracks": [{"name": "a".repeat(8192), "label": "Go"}]}
+    }))
+    .expect("an 8192-byte track name is at the inclusive limit");
+    assert_eq!(max_name.tools.vision.tracks[0].name.len(), 8192);
+    let errors = errors_for(json!({
+        "vision": {
+            "enabled": true,
+            "tracks": [
+                {"name": "go", "label": "Go"},
+                {"name": "go", "label": "Go"}
+            ]
+        }
+    }));
+    assert_eq!(
+        errors,
+        [ConfigError::new("tools.vision.tracks[1]", name_rule)]
+    );
+    let errors = errors_for(json!({
+        "vision": {"enabled": true, "tracks": [{"name": "go", "label": ""}]}
+    }));
+    assert_eq!(
+        errors,
+        [ConfigError::new(
+            "tools.vision.tracks[0]",
+            "a track needs a candidate label"
+        )]
+    );
+    for icon_px in [3u32, 20, 65] {
+        let errors = errors_for(json!({
+            "vision": {"enabled": true, "tracks": [{"name": "go", "label": "Go", "icon_px": icon_px}]}
+        }));
+        assert_eq!(
+            errors,
+            [ConfigError::new(
+                "tools.vision.tracks[0]",
+                "icon_px must be odd and in 5..=63"
+            )],
+            "icon_px={icon_px}"
+        );
+    }
+    for icon_px in [5u32, 63] {
+        let (_, _) = check_tools(json!({
+            "vision": {"enabled": true, "tracks": [{"name": "go", "label": "Go", "icon_px": icon_px}]}
+        }))
+        .unwrap_or_else(|errors| panic!("icon_px={icon_px} should be accepted: {errors:?}"));
+    }
+    let motion_rule =
+        "speed_px_s and max_error_px must be positive and max_gap_us at least max_age_ms";
+    for track in [
+        json!({"name": "go", "label": "Go", "speed_px_s": 0}),
+        json!({"name": "go", "label": "Go", "max_error_px": 0}),
+        json!({"name": "go", "label": "Go", "max_gap_us": 799_999}),
+    ] {
+        let errors = errors_for(json!({
+            "vision": {"enabled": true, "tracks": [track]}
+        }));
+        assert_eq!(
+            errors,
+            [ConfigError::new("tools.vision.tracks[0]", motion_rule)],
+            "track={track}"
+        );
+    }
+    let (_, _) = check_tools(json!({
+        "vision": {
+            "enabled": true,
+            "tracks": [{"name": "go", "label": "Go", "max_gap_us": 800_000}]
+        }
+    }))
+    .expect("max_gap_us equal to vision.max_age_ms in microseconds is accepted");
+}
