@@ -42,3 +42,39 @@ fn a_trigger_keeps_its_own_emission_time() {
     assert_eq!(t.fired_us(), 500);
     assert_eq!(k.finish(t, Decision::Renew), Outcome::Continued);
 }
+#[test]
+fn a_late_periodic_tick_keeps_the_scheduled_due_as_opportunity() {
+    use hyperreactor_kernel::triggers::{Event, Source, Target, Trigger};
+    let mut k = Kernel::new(1);
+    let first_us = 5_000;
+    let late_host_us = 8_000;
+    let h = k
+        .register_trigger(
+            0,
+            Rights::ALL,
+            Trigger {
+                target: Target::Llm,
+                source: Source::Periodic {
+                    first_us,
+                    period_us: 1_000_000.try_into().unwrap(),
+                },
+                policy: None,
+                expires_us: 100_000,
+                max_fires: 4.try_into().unwrap(),
+            },
+        )
+        .unwrap();
+    k.expire(late_host_us);
+    let t = k.trigger(h, Event::Timer, late_host_us, || true).unwrap();
+    assert_eq!(
+        t.fired_us(),
+        late_host_us,
+        "emission carries the actual host time"
+    );
+    assert_eq!(
+        t.opportunity_us(),
+        first_us,
+        "validity anchor stays on the scheduled due"
+    );
+    assert_eq!(k.finish(t, Decision::Renew), Outcome::Continued);
+}
