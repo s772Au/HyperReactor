@@ -1483,24 +1483,47 @@ impl PreRoll {
                     },
                 };
                 let geometry = snapshot.requested;
-                let step = step_us(*fps);
+                let step = step_us(*fps).max(1);
                 // A capture is requested early enough for the device to start
                 // sampling at the instant, and never so early that the frame
                 // would fall out of the half period the kernel accepts.
                 let lead_us = self.config.lead_us.min(step / 2);
                 let span = i128::from(*preroll_ms) * 1000;
-                let mut instant = i128::from(deadline);
-                let start = i128::from(deadline) - span;
-                while instant >= start {
-                    let at = u64::try_from(instant).unwrap_or(0);
-                    let known = self.slots.iter().any(|slot| {
+                let start = (i128::from(deadline) - span).max(0);
+                let count = ((i128::from(deadline) - start) / i128::from(step)) + 1;
+                if count > timeline::MAX_INSTANTS as i128 {
+                    if self.unusable.insert(key) {
+                        host.bus().emit(
+                            now,
+                            EventKind::FrameMissing,
+                            Some(handle),
+                            None,
+                            json!({
+                                "feed": feed.id,
+                                "reason": format!(
+                                    "preroll window requests {count} instants (limit {})",
+                                    timeline::MAX_INSTANTS
+                                ),
+                            }),
+                        );
+                    }
+                    continue;
+                }
+                let existing: HashSet<u64> = self
+                    .slots
+                    .iter()
+                    .filter(|slot| {
                         slot.trigger == handle
                             && slot.version == version
                             && slot.deadline_us == deadline
                             && slot.feed == feed.id
-                            && slot.instant_us == at
-                    });
-                    if !known {
+                    })
+                    .map(|slot| slot.instant_us)
+                    .collect();
+                let mut instant = i128::from(deadline);
+                while instant >= start {
+                    let at = u64::try_from(instant).unwrap_or(0);
+                    if !existing.contains(&at) {
                         self.slots.push(Slot {
                             trigger: handle,
                             version,
@@ -3957,6 +3980,105 @@ mod tests {
         assert!(result.ready.is_empty(), "no JPEG URL without the browser codec");
         assert_eq!(result.frames, vec![1, 2]);
         assert!(result.encoded_on == "hr-encode-0" || result.encoded_on == "hr-encode-1", "merged on a pool worker: {}", result.encoded_on);
+    }
+
+    #[test]
+    fn plan_bounds_preroll_window_and_clamps_negative_start() {
+        use crate::{
+            Ring,
+            contract::{
+                TriggerConfig,
+                config::{FeedSpec, FeedWindow, RenewMode, SourceKind, TargetKind},
+            },
+            host::{
+                HostDeps,
+                config::HostConfig,
+                testing::{RecordingDevice, scene},
+            },
+        };
+
+        let make_host = |preroll_ms: u64, fps: f64, period_ms: u64| {
+            let mut host = Host::new(
+                HostConfig::default(),
+                HostDeps::new(Arc::new(RecordingDevice::new(scene(
+                    "https://example.com",
+                    1,
+                    1,
+                )))),
+            );
+            // Observe the initial scene viewport before registering the periodic trigger.
+            for _ in 0..10 {
+                host.step(100_000);
+                if host.scene().viewport_roi().is_some() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            assert!(host.scene().viewport_roi().is_some(), "scene viewport observed");
+            let mut cfg = TriggerConfig::default();
+            cfg.source.kind = SourceKind::Periodic;
+            cfg.source.period_ms = Some(period_ms);
+            cfg.target.kind = TargetKind::Llm;
+            cfg.lifecycle.renew_mode = RenewMode::Auto;
+            cfg.limits.expires_at_us = Some(u64::MAX / 2);
+            cfg.limits.budget.rpm_class = crate::contract::config::RpmClass::Reserved;
+            cfg.capture.feeds = vec![FeedSpec {
+                id: 1,
+                window: FeedWindow {
+                    preroll_ms: Some(preroll_ms),
+                    fps: Some(fps),
+                    ..FeedWindow::default()
+                },
+                formats: vec!["raw".to_owned()],
+                ..FeedSpec::default()
+            }];
+            let handle = host
+                .register(0, Ring::Reactor, Rights::ALL, Arc::new(cfg), 100_000)
+                .expect("periodic trigger registers");
+            assert!(host.kernel().next_due_us(handle).is_some(), "periodic trigger has deadline");
+            (host, handle)
+        };
+
+        // 1. Huge preroll_ms (u64::MAX) with large deadline fails fast, allocates 0 slots,
+        // and emits FrameMissing exactly once across repeated plan() calls.
+        let (host_huge, _h1) = make_host(u64::MAX, 120.0, 100_000_000);
+        let mut preroll_huge = PreRoll::new(HostConfig::default(), Arc::new(FrameStore::new()), None);
+        preroll_huge.plan(&host_huge, 100_000);
+        preroll_huge.plan(&host_huge, 100_000);
+        assert!(preroll_huge.slots.is_empty(), "oversized preroll must allocate no slots");
+        let missing_huge = host_huge
+            .bus()
+            .snapshot(0)
+            .into_iter()
+            .filter(|e| e.kind == EventKind::FrameMissing)
+            .count();
+        assert_eq!(missing_huge, 1, "oversized preroll emits FrameMissing once");
+
+        // 2. One-hour preroll at 120 fps (432,001 instants > MAX_INSTANTS) is rejected cleanly.
+        let (host_hour, _h2) = make_host(3_600_000, 120.0, 10_000_000);
+        let mut preroll_hour = PreRoll::new(HostConfig::default(), Arc::new(FrameStore::new()), None);
+        preroll_hour.plan(&host_hour, 100_000);
+        preroll_hour.plan(&host_hour, 100_000);
+        assert!(preroll_hour.slots.is_empty());
+        let missing_hour = host_hour
+            .bus()
+            .snapshot(0)
+            .into_iter()
+            .filter(|e| e.kind == EventKind::FrameMissing)
+            .count();
+        assert_eq!(missing_hour, 1);
+
+        // 3. Negative start clamps cleanly to 0 and repeated planning stays deduplicated.
+        let (host_clamp, _h3) = make_host(500, 10.0, 100);
+        let mut preroll_clamp = PreRoll::new(HostConfig::default(), Arc::new(FrameStore::new()), None);
+        preroll_clamp.plan(&host_clamp, 100_000);
+        let count_once = preroll_clamp.slots.len();
+        preroll_clamp.plan(&host_clamp, 100_000);
+        assert_eq!(preroll_clamp.slots.len(), count_once, "repeated plan() must not duplicate slots");
+        // deadline = 200_000 us, step = 100_000 us, clamped start = 0 -> [200_000, 100_000, 0]
+        let mut instants: Vec<u64> = preroll_clamp.slots.iter().map(|s| s.instant_us).collect();
+        instants.sort_unstable();
+        assert_eq!(instants, vec![0, 100_000, 200_000]);
     }
 }
 
