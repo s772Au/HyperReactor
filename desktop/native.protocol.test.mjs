@@ -1277,7 +1277,7 @@ test("capture validates the request, returns frame geometry and discards changin
   assert.equal(css.frame.format, "jpeg");
   assert.deepEqual(css.geometry, {
     roi: { x: 10, y: 10, width: 100, height: 60 },
-    origin_dev: { x: 10, y: 10 }, scale: "css", dpr: 2, width: 100, height: 60,
+    origin_dev: { x: 20, y: 20 }, scale: "css", dpr: 2, width: 100, height: 60,
     viewport: { w: 500, h: 300 },
   });
   const cssCall = h.backend.calls.filter((c) => c.cmd === "capture").at(-1);
