@@ -2202,3 +2202,53 @@ fn text_width_follows_the_documented_advance() {
     assert_eq!(text_width("[1]", 1), 17);
     assert_eq!(text_width("[12]", 1), 23);
 }
+
+#[test]
+fn frame_edges_accept_the_documented_8192_maximum_and_reject_zero_or_8193() {
+    let wide = vec![7u8; 8192 * 4];
+    let tall = vec![7u8; 8192 * 4];
+    for (width, height, pixels) in [(8192, 1, &wide), (1, 8192, &tall)] {
+        let frames = [FrameView {
+            width,
+            height,
+            pixels,
+            captured_us: 0,
+            sequence: 0,
+        }];
+        let image = encode(&EncodeRequest {
+            frames: &frames,
+            format: Encoding::Raw,
+            params: EncodeParams::default(),
+            events: &[],
+        })
+        .unwrap();
+        assert_eq!((image.width, image.height), (width, height));
+        assert_eq!(image.pixels.as_slice(), pixels.as_slice());
+    }
+    let over_wide = vec![0u8; 8193 * 4];
+    let over_tall = vec![0u8; 8193 * 4];
+    let zero_high = Vec::new();
+    for (width, height, pixels) in [
+        (8193, 1, &over_wide),
+        (1, 8193, &over_tall),
+        (8, 0, &zero_high),
+    ] {
+        let frames = [FrameView {
+            width,
+            height,
+            pixels,
+            captured_us: 0,
+            sequence: 0,
+        }];
+        let result = encode(&EncodeRequest {
+            frames: &frames,
+            format: Encoding::Raw,
+            params: EncodeParams::default(),
+            events: &[],
+        });
+        assert!(
+            matches!(result, Err(EncodeError::InvalidFrame { index: 0, .. })),
+            "{width}x{height} must be rejected: {result:?}"
+        );
+    }
+}
