@@ -1,5 +1,7 @@
 # Reproducible local checks
 
+> Release verification is split into the default PR gate and an explicit extended matrix. See [RELEASE-MATRIX.md](RELEASE-MATRIX.md) for suites that are intentionally not run by `npm test`.
+
 Run these commands from the repository root. Use a recent Rust toolchain, a C/C++ compiler for bundled SQLite, a writable temporary directory and Node.js 24. Use `npm ci` for the locked adapter dependency. The first build needs network access to the package registries. No model key is required.
 
 | Command | Scope | Expected signal |
