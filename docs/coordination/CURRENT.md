@@ -1,7 +1,7 @@
 # 当前主线
 
-更新时间：2026-12-31 22:08 UTC
-核验基线：`origin/main` `13a43eaf3780a7d89c84c5c43f6bb41b5cfff739`
+更新时间：2026-12-31 22:53 UTC
+核验基线：`origin/main` `62860d9c9c4ea15774e2ec7fa4afcb7dcd9f70a7`
 
 ## 已核验完成
 
@@ -16,10 +16,13 @@
 - warning 收窄 #807 已合入，SQLite-only recovery helpers 与 browser-host decode budget 已限定在对应 feature。no-default 与 all-features 的库测试分别为 384 passed / 1 ignored 和 420 passed / 1 ignored，剩余仅 `host/mod.rs:1322` 的既有 `unused_mut`。
 - 触发器性能重放 #806 已合入，risk、budget compaction 的关键路径改为借用与复用缓冲，risk 2 项、budget 30 项、security 78 项定向测试和 all-targets check 均通过。
 - 触发器来源与恢复覆盖优化 #818 已合入，基于当前 main 重放 #810 的独立候选，origin 9、host recovery 29、program pending recovery 2 项定向测试，全目标检查和 GitHub Actions run 53044474869 均通过。
+- contract 热路径重放 #823 已合入，`contract_perm` 18、`contract_tg` 11、all-targets 与 CI run 53049340752 均通过。
+- macros/obs 热路径重放 #824 已合入，`macro_steps` 34、`obs` 48、`direct_macro` 48、all-targets 与 CI run 53050358189 的 core、trigger-regression、unix-adapter 均通过。
+- 发布验证矩阵 #825 已合入，明确默认 PR 门禁、扩展发布检查和 Firefox Host → Windows Job 的阻断边界。
 
 ## 工作组交接状态
 
-- **G 项目治理与精简**：治理入口 #790 已合入。当前工作组还有根目录旧 TypeScript 原型迁移、默认测试脚本收窄和少量低风险 Rust 清理。#801、#802、#804、#807、#806 与 #818 已落主线，#810/#811 已作为过时重复候选关闭。剩余 warning 只保留一处既有 mut，未把大文件结构拆分误报为完成。
+- **G 项目治理与精简**：治理入口 #790 已合入。当前工作组还有根目录旧 TypeScript 原型迁移、默认测试脚本收窄和少量低风险 Rust 清理。#801、#802、#804、#807、#806、#818、#823、#824 与 #825 已落主线，#810/#811、#814/#817/#822 已作为过时重复候选关闭。剩余 warning 只保留一处既有 mut，未把大文件结构拆分误报为完成。
 - **M 模型与神经网络**：本地训练波次已完成双机四卡并行和失败对照。文本/音频意图头、目标识别、运动预测和双工策略都保持无副作用。结果只写入本地接续目录，尚未把权重或私有原始数据放入公共仓库，也未接入 Trigger 权限或设备动作。
 - **H Harness 与 RSI**：A0 已验证一次受控 DeepSeek 请求，模型请求 1 次、设备动作 0、权限变化 0。A1 任务、提案捕获和独立验收器已就绪，当前能力仍是 A0，不能把一次模型输出当作独立负责或递归改进能力。
 ## 当前未闭合
@@ -38,7 +41,7 @@
 ## 开放 PR 处理原则
 
 - #795 与 #789 的凭据脱敏和 URL 边界安全改动已由其他协作线合入。原 #788 已由 #795 在当前主线重放并合入。本工程线未参与这些安全改动的实现或评估。
-- #799 的工作代码精简与 feature 矩阵修复已合入当前 main，相关认领已释放。#801 的归档 ACL 修复、#802 的测试清理、#804/#807 的 feature cfg 清理、#806 的触发器性能重放和 #818 的来源/恢复路径优化也已合入，相关认领释放。#810/#811 为同一旧候选的重复副本，已关闭并保留取代关系。
+- #799 的工作代码精简与 feature 矩阵修复已合入当前 main，相关认领已释放。#801 的归档 ACL 修复、#802 的测试清理、#804/#807 的 feature cfg 清理、#806 的触发器性能重放、#818 的来源/恢复路径优化、#823 的 contract 优化和 #824 的 macros/obs 优化也已合入，相关认领释放。#810/#811、#814/#817/#822 为过时或重复候选，已关闭并保留取代关系。
 - 其余历史 `dsh/`、`feat/` 和旧 `codex-infra/` PR 先按 `MERGE_QUEUE.md` 重查 owner、调用方、当前 main 基线和独立测试，再决定重放、替代或关闭。开放状态不代表可合入。
 
 ## 下一次复核点

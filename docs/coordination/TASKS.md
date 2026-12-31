@@ -1,6 +1,6 @@
 # 可认领任务
 
-更新时间：2026-12-31 22:08 UTC
+更新时间：2026-12-31 22:53 UTC
 状态值使用 `available`、`claimed`、`blocked`、`review`、`done`。认领前必须先更新 `CLAIMS.md`。
 
 | ID | 优先级 | 目标 | 独占文件或目录 | 验收 | 状态 |
@@ -13,6 +13,9 @@
 | feature-warning-cleanup | P1 | 收窄 recovery 与 browser-host 的剩余 feature-specific warning | `kernel/src/host/recovery.rs`, `kernel/src/media/codec.rs`, `kernel/src/prompt.rs` | no-default/all-features check、384/420 库测试 | done（#807） |
 | trigger-hotpath-borrowing | P2 | 重放 risk 与 budget compaction 的借用/缓冲复用优化 | `kernel/src/security/risk.rs`, `kernel/src/budget/compaction.rs` | risk/budget/security 定向测试、all-targets check | done（#806） |
 | trigger-origin-recovery-replay | P2 | 重放来源分类与恢复覆盖的低分配热路径优化 | `kernel/src/security/origin.rs`, `kernel/src/host/recovery.rs` | origin 9、host recovery 29、program pending recovery 2、all-targets、CI | done（#818） |
+| trigger-contract-hotpath-replay | P2 | 重放 Trigger 解析与权限扫描低分配优化 | `kernel/src/contract/tg.rs`, `kernel/src/contract/perm.rs` | contract_perm 18、contract_tg 11、all-targets、CI | done（#823） |
+| macros-obs-hotpath-replay | P2 | 重放宏步骤轮询与观测 sink 所有权优化 | `kernel/src/macros/step_host.rs`, `kernel/src/obs/sink.rs` | macro_steps 34、obs 48、direct_macro 48、all-targets、CI | done（#824） |
+| release-verification-matrix | P2 | 明确默认 PR 门禁与扩展发布验证边界 | `docs/RELEASE-MATRIX.md`, `docs/TESTING.md` | 脚本、Rust 测试目标和 CI 引用审计 | done（#825） |
 | firefox-host-job | P1 | 修复或明确拒绝 Firefox 在 Windows Job 中的正式 Host 路径 | `browser/firefox-adapter.mjs`, Host 启动相关文件 | Issue #717 的 hello 到 bye、进程清理、Chromium 回归 | blocked |
 | appcontainer-acl-contract | P1 | 为 ACL grant/drop 选择可证明的生命周期契约 | `kernel/src/isolation.rs`, Windows 集成测试和安全文档 | Issue #738 先完成契约选择，再做正向和失败清理回归 | blocked |
 | recovery-attribution | P1 | 补 round、effect、receipt 的审计关联和组合恢复场景 | `kernel/src/checkpoint.rs`, recovery tests/docs | Issue #10 的迟到 abort、reload、无重放证据场景 | available |

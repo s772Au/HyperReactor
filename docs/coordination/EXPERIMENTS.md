@@ -1,6 +1,6 @@
 # 公开实验记录
 
-更新时间：2026-12-31 22:08 UTC
+更新时间：2026-12-31 22:53 UTC
 这里只登记可公开复现的元数据。私有权重、密钥、原始音频和设备登录信息不进入仓库。
 
 ## GPUHub text-audio fast path
@@ -38,3 +38,10 @@
 - 变更：缓存 built-in slot、用集合索引 pending coverage、预分配 checkpoint 容器，并避免 ASCII 指令匹配的整串 lowercase 分配。
 - 证据：origin 9/9、host recovery 29/29、program pending recovery 2/2、all-targets check、`git diff --check`，GitHub Actions run 53044474869 的 core 与 unix-adapter 均成功。
 - 边界：该项只优化现有规则路径，没有扩大 Trigger 权限、设备动作或真实 ASR 结论。
+
+
+## Current-main hot-path replays · #823 and #824
+
+- #823 contract parsing and permission scans: contract_perm 18/18, contract_tg 11/11, all-targets and CI run 53049340752 passed.
+- #824 macro step polling and owned observability sinks: macro_steps 34/34, obs 48/48, direct_macro 48/48 with isolated TEMP, all-targets and CI run 53050358189 passed core, trigger-regression and unix-adapter.
+- 两项均保持现有协议、权限规则和拒绝语义，没有引入依赖、凭据或真实设备结论。
