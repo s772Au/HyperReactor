@@ -683,7 +683,9 @@
       "name": "MINDs14 text specialist",
       "artifacts": [
         "artifacts/hr-minds14-text-head-v1-20261231/result.pt",
-        "artifacts/hr-minds14-text-head-v1-seed44-20261231/result.pt"
+        "artifacts/hr-minds14-text-head-v1-seed44-20261231/result.pt",
+        "evidence/minds14-text-followup-seeds45-46.json",
+        "evidence/MINDS14-TEXT-FOLLOWUP-20261231.md"
       ],
       "metrics": {
         "seed43": {
@@ -1206,7 +1208,17 @@
       "status": "trained_and_replayed",
       "limitations": [
         "generic banking labels"
-      ]
+      ],
+      "followup_seeds45_46": {
+        "accuracy_mean": 0.9306930693069306,
+        "accuracy_sample_stddev": 0.028004228957883015,
+        "macro_f1_mean": 0.9273288271878497,
+        "macro_f1_sample_stddev": 0.03163327443796936,
+        "p95_ms_head_only_after_frozen_encoder_mean": 0.117762,
+        "data_sha256": "cea0246e1a54afe5a3ab9d9542baa53c7cb45fc8f4e28e7872ebafefb25ba99d",
+        "label_policy": "preserve original 14 MINDs14 labels, no HyperReactor mapping",
+        "warning": "generic single-language banking task"
+      }
     },
     {
       "name": "MINDs14 paired fusion",
@@ -1953,14 +1965,30 @@
     "all_effect_free": true,
     "host_llm_passed_tests": 164,
     "voice_control_passed_tests": 53,
-    "remote_main_commit": "ede821767b511478f56f0220c1a4ae74bd4bf489"
+    "remote_main_commit": "13a43eaf3780a7d89c84c5c43f6bb41b5cfff739"
   },
   "queue": {
-    "revision": 223,
-    "digest": "d056a9e5e8c3a81a6efd88b65ea81c81e37e715e481c958017a0c44c0489f2a1",
+    "revision": 229,
+    "digest": "19882ad8a39c70108da76cb6d810f5ee9d1e920f7a416ed21a8d773bb74499ea",
     "leases": 0,
-    "audit_last_seq": 243
+    "audit_last_seq": 249
   },
-  "environment": "environment.json"
+  "environment": "environment.json",
+  "stress_replay": {
+    "artifact": "evidence/trigger-adapter-stress-replay-20261231.json",
+    "summary": {
+      "case_count": 7,
+      "defer": 1,
+      "abstain": 4,
+      "suggestion": 2,
+      "all_effect_free": true,
+      "auto_execution_invoked": false
+    },
+    "limitations": [
+      "deterministic contract replay, not microphone or ASR traffic",
+      "no wall-clock contention, network loss, or device-effect path"
+    ]
+  }
 }
+
 
