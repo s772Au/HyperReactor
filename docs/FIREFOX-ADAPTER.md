@@ -7,13 +7,13 @@
 - Playwright Firefox 没有公开 Chromium CDP `hr-isolated` isolated world 的等价 API。本适配器的场景读取、MutationObserver、焦点/可见性/输入信号、`candidates` 与 `eval` 都运行在页面**主世界**（main world）。受控页面脚本与适配器共享全局对象；页面 JS 可以读取辅助函数、伪造 `__hrSignal` 绑定信号，也可以通过重定义 DOM getter 影响 `__hrReadScene` 的读数。这不是安全边界。
 - 因此它只适用于：操作者编写并信任其全部脚本、没有外部资源引用的本地 fixture / allowlist 页面（本仓库的 `browser/firefox-fixture.html` 是基线）。**不要对生产环境中的不可信网页、第三方站点或用户内容使用本适配器。**需要任意不可信网页的隔离保证时，请使用 Chromium 适配器的 CDP isolated world 路径。
 - 适配器默认 fail-closed：没有显式 `--url` 不启动；`--allow-root` 之外的 `file://` 和 `--allow-origin` 之外的 `http(s)` 在启动前被拒绝（退出码 2，stdout 不输出协议）；运行中越界的处置、可检测时机与例外见第 3 节（并非所有通道都能预先阻止或报告）。
-- 本适配器不修改 `browser/adapter.mjs`、Cargo 或 Host 侧；它沿用 `package.json` 已有的 `playwright-core` devDependency，是可单独 spawn 的协议子进程。它提供显式的 `npm run test:firefox` 复验入口，但**未接入默认 Host 配置、`npm test`、Cargo 或 CI**，使用时必须显式启用（见第 10/11 节）；不支持 `--channel`；没有 Chromium 式浏览器进程树强杀兜底。
+- 本适配器不修改 `browser/adapter.mjs`、Cargo 或 Host 侧；它沿用 `package.json` 已有的 `playwright-core` devDependency，是可单独 spawn 的协议子进程。它提供显式的 `npm run test:firefox` 复验入口，但**未接入默认 Host 配置、`npm test`、Cargo 或 CI**，使用时必须显式启用（见第 10/11 节）；支持宿主传入的 `--channel firefox`，其它通道值会在启动前拒绝；没有 Chromium 式浏览器进程树强杀兜底。
 
 ## 2 运行
 
 ```sh
 # 受控 fixture（默认 allow-root 就是适配器所在目录 browser/，可不写 --allow-root）
-node browser/firefox-adapter.mjs --url file:///<worktree>/browser/firefox-fixture.html --headless
+node browser/firefox-adapter.mjs --url file:///<worktree>/browser/firefox-fixture.html --headless --channel firefox
 
 # 显式 allow-root；省略 --headless 则是有头模式（本交付未在 CI 实测有头）
 node browser/firefox-adapter.mjs --url file:///<worktree>/browser/firefox-fixture.html \
@@ -34,6 +34,7 @@ npm run test:firefox
 | 参数 | 语义 |
 |---|---|
 | `--url <url>` | 必填且非空；必须是 `file://`（位于 allow-root 内）或 `http(s)://`（origin 在 allow-origin 内）。其它 scheme 或 allowlist 外 → stderr 说明 + 退出码 2，不启动浏览器。 |
+| `--channel firefox` | 可选的宿主浏览器通道标识。Firefox 适配器只接受 `firefox`，其它值或空白值在启动前拒绝。省略时按 Firefox 适配器本身运行。这样 `hr-host` 可直接把 `device.channel` 传给第二引擎。 |
 | `--allow-root <dir>` | 可重复；必须存在且是目录（realpath 后）。省略时只允许本适配器所在目录（仓库 `browser/`，即同仓库 fixture），不会回退到 `/` 或工作目录。显式给出时**替换**默认值，不叠加。 |
 | `--allow-origin <origin>` | 可重复；必须是 `http://host[:port]` 或 `https://host[:port]` 形式的 origin（URL 解析后不得有用户名、密码、路径、查询或片段）。按 `URL.origin` 精确匹配（默认端口归一化）。 |
 | `--headless` / `--headed` | 互斥；默认有头（与 Chromium 适配器一致），测试固定传 `--headless`。`--headed` 只是显式声明有头。 |
@@ -170,7 +171,7 @@ Firefox 截图由 Playwright Firefox 的裁剪实现决定。本机实测（Fire
 ## 11 对现有行为的影响与回滚
 
 - 受益方：需要在受信任 fixture/allowlist 页面上使用第二浏览器引擎（Firefox）做适配器协议验证的操作者与测试。
-- 必须保持不变的行为：协议线格式与错误码、epoch/revision 语义、act 三态与不重放、estop 锁存与释放、release/cancel 语义、现有 Chromium 适配器与 Host 构建。全部由新增文件实现；未修改 `browser/adapter.mjs`、`browser/adapter-fixture.html`、`package.json`、`docs/TESTING.md`、`docs/ADAPTER-PROTOCOL.md` 或其它开放 PR 文件。
+- 必须保持不变的行为：协议线格式与错误码、epoch/revision 语义、act 三态与不重放、estop 锁存与释放、release/cancel 语义、现有 Chromium 适配器与 Host 构建。Firefox 适配器仍是独立协议子进程；本次只增加 `--channel firefox` 的显式兼容和测试入口，不改变默认 `npm test` 或 Host 默认浏览器路径。
 - 回滚：删除新增的 5 个文件（`browser/firefox-adapter.mjs`、`browser/firefox-adapter.test.mjs`、`browser/firefox-fixture.html`、`docs/FIREFOX-ADAPTER.md`、`docs/checkpoints/2026-12-30-firefox-adapter.md`）即完全回退；无 lockfile/Cargo 改动。
 - 取舍与剩余风险：用“白名单 + 越界即 estop/关闭 + 文档化残留”替代 Chromium 的隔离世界完整性；在主世界读取与输入语义下，任意不可信页面都可能绕过读数校验——这是明确不支持的使用场景，而不是待修 bug。
 
