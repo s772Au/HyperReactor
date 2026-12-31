@@ -340,21 +340,35 @@ pub const ALIASES: &[Alias] = &[
     Alias { name: "fresh", prefix: "validity" },
 ];
 
+fn parsed_aliases() -> &'static [(FieldPath, &'static Alias)] {
+    static PARSED: OnceLock<Vec<(FieldPath, &'static Alias)>> = OnceLock::new();
+    PARSED.get_or_init(|| {
+        ALIASES
+            .iter()
+            .map(|alias| {
+                (
+                    FieldPath::parse(alias.prefix).expect("alias prefix is canonical"),
+                    alias,
+                )
+            })
+            .collect()
+    })
+}
+
 /// Resolve a short name to its path prefix.
 pub fn resolve_alias(name: &str) -> Option<FieldPath> {
-    ALIASES
+    parsed_aliases()
         .iter()
-        .find(|alias| alias.name == name)
-        .map(|alias| FieldPath::parse(alias.prefix).expect("alias prefix is canonical"))
+        .find(|(_, alias)| alias.name == name)
+        .map(|(prefix, _)| prefix.clone())
 }
 
 /// Aliases whose prefix covers the leaf path.
 pub fn aliases_covering(path: &FieldPath) -> impl Iterator<Item = &'static Alias> {
-    ALIASES.iter().filter(move |alias| {
-        FieldPath::parse(alias.prefix)
-            .expect("alias prefix is canonical")
-            .covers(path)
-    })
+    parsed_aliases()
+        .iter()
+        .filter(move |(prefix, _)| prefix.covers(path))
+        .map(|(_, alias)| *alias)
 }
 
 /// JSON shape of a leaf value.
@@ -415,7 +429,7 @@ impl FieldType {
             Self::Object => value.is_object(),
             Self::Edits => value.as_array().is_some_and(|items| {
                 items.iter().all(|item| {
-                    serde_json::from_value::<super::config::EditOp>(item.clone()).is_ok()
+                    <super::config::EditOp as serde::Deserialize>::deserialize(item).is_ok()
                 })
             }),
         }
@@ -563,13 +577,32 @@ pub const OPTIONAL_NODES: &[&str] = &[
     "capture.feeds[*].window.latest",
 ];
 
+fn parsed_optional_nodes() -> &'static [FieldPath] {
+    static PARSED: OnceLock<Vec<FieldPath>> = OnceLock::new();
+    PARSED.get_or_init(|| {
+        OPTIONAL_NODES
+            .iter()
+            .map(|node| FieldPath::parse(node).expect("optional node path is canonical"))
+            .collect()
+    })
+}
+
+fn optional_segments_match(prefix: &[Segment]) -> bool {
+    parsed_optional_nodes().iter().any(|node| {
+        node.0.len() == prefix.len()
+            && node
+                .0
+                .iter()
+                .zip(prefix)
+                .all(|(a, b)| segments_match(a, b))
+    })
+}
+
 /// Whether a node path is one of [`OPTIONAL_NODES`].
 pub fn is_optional_node(path: &FieldPath) -> bool {
-    OPTIONAL_NODES.iter().any(|node| {
-        FieldPath::parse(node)
-            .expect("optional node path is canonical")
-            .matches(path)
-    })
+    parsed_optional_nodes()
+        .iter()
+        .any(|node| node.matches(path))
 }
 
 const fn user(u: u16, line: u32) -> Source {
@@ -996,6 +1029,16 @@ pub fn leaves_under(prefix: &FieldPath) -> impl Iterator<Item = &'static FieldSp
         .map(|(_, spec)| *spec)
 }
 
+/// Pre-parsed leaf path and specification pairs under a path prefix.
+pub(crate) fn leaf_paths_under(
+    prefix: &FieldPath,
+) -> impl Iterator<Item = (&'static FieldPath, &'static FieldSpec)> {
+    parsed()
+        .iter()
+        .filter(move |(spec_path, _)| prefix.compatible_prefix(spec_path))
+        .map(|(spec_path, spec)| (spec_path, *spec))
+}
+
 /// The registry default of a leaf as JSON.
 pub fn default_value(spec: &FieldSpec) -> Value {
     serde_json::from_str(spec.default).expect("registry default is JSON")
@@ -1018,8 +1061,8 @@ pub fn default_node(path: &FieldPath) -> Option<Value> {
             let Segment::Name(name) = segment else {
                 return None;
             };
-            let prefix = FieldPath::from_segments(spec_path.segments()[..path.len() + depth + 1].to_vec());
-            if is_optional_node(&prefix) {
+            let prefix_len = path.len() + depth + 1;
+            if optional_segments_match(&spec_path.segments()[..prefix_len]) {
                 nested_optional = true;
                 break;
             }
