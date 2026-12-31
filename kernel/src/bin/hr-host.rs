@@ -806,6 +806,17 @@ fn browser_command(config: &HostConfig, base: &Path, errors: &mut Vec<ConfigErro
             format!("`{}` is not a file", adapter.display()),
         ));
     }
+    if cfg!(windows)
+        && adapter
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.eq_ignore_ascii_case("firefox-adapter.mjs"))
+    {
+        errors.push(ConfigError::new(
+            "device.adapter",
+            "capability_unavailable: firefox_host_job; the Firefox adapter is refused before spawn until Windows Host Job compatibility is verified",
+        ));
+    }
     let url = match page_url(base, &config.device.url) {
         Ok(url) => Some(url),
         Err(why) => {
@@ -2103,6 +2114,41 @@ mod managed_host {
             let prepared = prepare(&config, &resolved, Path::new("config-root"))
                 .expect("bare node command prepares");
             assert_eq!(prepared.device.get_program(), Path::new("node"));
+        }
+
+        #[cfg(windows)]
+        #[test]
+        fn prepare_refuses_firefox_host_job_before_spawning_the_adapter() {
+            use crate::prepare;
+            use hyperreactor_kernel::host::config::HostConfig;
+            use serde_json::json;
+            use std::path::Path;
+
+            let adapter = concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../browser/firefox-adapter.mjs"
+            );
+            let config = HostConfig::from_json_str(
+                &json!({
+                    "device": {"adapter": adapter, "url": adapter, "channel": "firefox"}
+                })
+                .to_string(),
+            )
+            .expect("Firefox browser config parses");
+            let resolved = config.resolve(0).expect("Firefox browser config resolves");
+            let errors = match prepare(&config, &resolved, Path::new("config-root")) {
+                Ok(_) => panic!("Firefox Host Job must fail before spawning the adapter"),
+                Err(errors) => errors,
+            };
+            assert!(
+                errors.iter().any(|error| {
+                    error.path == "device.adapter"
+                        && error
+                            .message
+                            .starts_with("capability_unavailable: firefox_host_job")
+                }),
+                "{errors:?}"
+            );
         }
     }
 }
