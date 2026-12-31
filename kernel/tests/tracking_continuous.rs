@@ -407,6 +407,73 @@ fn indistinguishable_swap_is_ambiguous_not_a_silent_switch() {
 }
 
 #[test]
+fn an_arriving_frame_can_select_a_horizon_but_cannot_update_the_prediction() {
+    let (_, h) = setup();
+    let mut p = pool();
+    let mut t = tracker(h, &show(&mut p, 0, &[(4, 4)]), (4, 4), None);
+    let mut reader = t.motion_sensor();
+    assert_eq!(reader.forecast(0, 10_000), None);
+    let second = show(&mut p, 10, &[(8, 4)]);
+    assert_eq!(t.observe(&second), State::Visible);
+    let nominal = reader.forecast(11_000, 20_000).unwrap();
+    assert_eq!(nominal.predicted, (12, 4));
+    let next = second.sequence() + 1;
+    // The third capture is early. At processing time the old estimate
+    // would be two pixels further right than it was at capture time.
+    let hit = reader.forecast_for_capture(20_000, next, 15_000).unwrap();
+    assert_eq!(hit.predicted, (10, 4));
+    assert_eq!(hit.measured, (8, 4));
+    assert_eq!(hit.frame, second.sequence());
+    assert_eq!(hit.target_us, 15_000);
+    assert_eq!(
+        reader.forecast_for_capture(20_000, next, 20_000),
+        Some(nominal)
+    );
+    assert_eq!(reader.forecast_for_capture(20_000, next, 11_000), None);
+    assert_eq!(reader.forecast_for_capture(20_000, next, 20_001), None);
+    assert_eq!(reader.forecast_for_capture(20_000, next + 1, 15_000), None);
+    assert_eq!(reader.forecast_for_capture(20_000, next - 1, 15_000), None);
+    assert_eq!(t.position(), (8, 4));
+    assert_eq!(t.trajectory().len(), 2);
+
+    // Even an identical center on a newer frame invalidates the old fix.
+    assert_eq!(t.observe(&show(&mut p, 15, &[(8, 4)])), State::Visible);
+    assert_eq!(reader.forecast_for_capture(20_000, next, 15_000), None);
+    assert_eq!(reader.forecast_for_capture(20_000, next + 1, 20_000), None);
+    let revised = reader.forecast(20_000, 25_000).unwrap();
+    assert_eq!(revised.residual_px, Some((-2, 0)));
+    assert_eq!(revised.predicted, (8, 4));
+    drop(t);
+    assert_eq!(reader.forecast_for_capture(25_000, next + 1, 25_000), None);
+}
+
+#[test]
+fn capture_estimates_respect_skip_intervals_and_processing_age_separately() {
+    let (_, h) = setup();
+    let mut p = pool();
+    let cfg = ContinuousPolicy {
+        skip_us: 11_000,
+        ..policy()
+    };
+    let mut t = start(h, &show(&mut p, 0, &[(4, 2)]), (4, 2), cfg, None);
+    let mut reader = t.motion_sensor().smoothed();
+    assert_eq!(reader.forecast(0, 10_000), None);
+    let second = show(&mut p, 10, &[(6, 2)]);
+    assert_eq!(t.observe(&second), State::Visible);
+    let next = second.sequence() + 1;
+    let boundary = reader.forecast(10_000, 21_000).unwrap();
+    // Both times are within the ordinary forecasting horizon. Only the
+    // first would still be consecutive according to this tracker's policy.
+    assert!(reader.forecast(10_000, 21_001).is_some());
+    assert_eq!(
+        reader.forecast_for_capture(25_000, next, 21_000),
+        Some(boundary)
+    );
+    assert_eq!(reader.forecast_for_capture(25_000, next, 21_001), None);
+    assert_eq!(reader.forecast_for_capture(25_001, next, 21_000), None);
+}
+
+#[test]
 fn forecasts_use_capture_time_and_never_turn_predictions_into_fixes() {
     let (_, h) = setup();
     let mut p = pool();
@@ -471,6 +538,10 @@ fn optional_smoothing_corrects_the_predicted_position_and_velocity_per_reader() 
     assert_eq!(filtered.measured, quick.measured);
     assert_eq!(t.position(), (8, 4));
     assert_eq!(smooth.forecast(20_001, 30_000), Some(filtered));
+    assert_eq!(
+        smooth.forecast_for_capture(31_000, filtered.frame + 1, 30_000),
+        Some(filtered)
+    );
     // At the next capture, compare against the previous *filtered* projection.
     assert_eq!(t.observe(&show(&mut p, 30, &[(10, 2)])), State::Visible);
     let next = smooth.forecast(30_000, 35_000).unwrap();
