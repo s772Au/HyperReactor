@@ -15,7 +15,10 @@
     "test:resident": "cargo test --manifest-path kernel/Cargo.toml --release --locked --all-features --test acceptance_strict -- --test-threads=1",
     "test:browser": "cargo test --manifest-path kernel/Cargo.toml --release --locked --all-features --test acceptance_strict -- --ignored --nocapture --test-threads=1",
     "test:firefox": "node --test browser/firefox-adapter.test.mjs",
-    "test:ring2": "npm run test:browser -- ring2_first_symbol_precedes_stream_end"
+    "test:ring2": "npm run test:browser -- ring2_first_symbol_precedes_stream_end",
+    "check:rust": "cargo check --locked --manifest-path kernel/Cargo.toml --all-targets --all-features",
+    "repo:audit": "node tools/repo-audit.mjs",
+    "check": "npm run check:rust && npm run repo:audit -- --fail-on-debt"
   },
   "devDependencies": {
     "playwright-core": "^1.66.0"

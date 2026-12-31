@@ -1,6 +1,6 @@
 # Where to start · 从哪里读起
 
-**[从一段视频到一个能改写自身工作方式的 Agent](DESIGN-COMPASS.md)** · **[What should an agent do while it waits for itself?](PHILOSOPHY.md)**
+**[从一段视频到一个能改写自身工作方式的 Agent](DESIGN-COMPASS.md)** · **[What should an agent do while it waits for itself?](PHILOSOPHY.md)** · [项目治理](GOVERNANCE.md)
 
 [开发方向与离线验收](checkpoints/2026-12-29-trigger-directions.md) · [Roadmap and shared scenario](../ROADMAP.md)
 
