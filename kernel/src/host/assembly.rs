@@ -389,7 +389,10 @@ fn block_frame_max_age_us(config: &crate::contract::TriggerConfig, recipe_feed_i
 /// `max_age_ms` of one enabled positional input block (audio/program/receipts/
 /// SQL/static). Signal feeds carry the signal bit; positional identity masks it.
 /// Disabled blocks declare nothing, like frame feeds.
-fn block_positional_max_age_us(config: &crate::contract::TriggerConfig, recipe_feed_id: u32) -> Option<u64> {
+pub(super) fn block_positional_max_age_us(
+    config: &crate::contract::TriggerConfig,
+    recipe_feed_id: u32,
+) -> Option<u64> {
     let id = config_feed_id(recipe_feed_id) as usize;
     config.input.blocks.get(id)
         .filter(|spec| spec.enabled)
