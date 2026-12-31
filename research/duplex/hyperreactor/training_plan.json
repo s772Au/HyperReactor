@@ -152,7 +152,20 @@
         "stop",
         "go"
       ],
-      "stop_condition": "advisory only, preserve source labels, no execution authority"
+      "stop_condition": "advisory only, preserve source labels, no execution authority",
+      "experiment_launch_commit": "40425f77748d30195478c9d69e456e3aeac40745",
+      "review_head_commit": "b27576d09e858b6d91c7557a68ad605e3b3da521"
+    },
+    {
+      "id": "hr-fastpath-model-vs-rule-20261231",
+      "kind": "same-fixture rule versus tiny text-head negative control",
+      "seeds": [
+        20261231
+      ],
+      "source": "GPUHub-A deterministic Ring2 fixture, 36 train rows and 12 held-out rows",
+      "stop_condition": "negative control only, preserve rule fast path, no model promotion or execution authority",
+      "experiment_launch_commit": "40425f77748d30195478c9d69e456e3aeac40745",
+      "review_head_commit": "b27576d09e858b6d91c7557a68ad605e3b3da521"
     }
   ],
   "safety": {
@@ -165,5 +178,10 @@
     "split_rule": "sha256(speaker_id) prefix modulo 5, holdout-mod 0",
     "guard": "speech_commands_head.py refuses missing selected labels in either shard",
     "artifacts": "evidence/SPEECH-COMMANDS-TRIGGER-SPLIT-FOLLOWUP-20261231.md and evidence/SPEECH-COMMANDS-TRIGGER-NEGATIVE-20261231.md"
+  },
+  "provenance": {
+    "experiment_launch_commit": "40425f77748d30195478c9d69e456e3aeac40745",
+    "review_head_commit": "b27576d09e858b6d91c7557a68ad605e3b3da521",
+    "note": "Training metrics keep their original launch provenance. Review head records the current main without changing result values."
   }
 }
