@@ -453,3 +453,188 @@ fn frozen_invalidation_reasons_resume_allowlist_and_unknown_reason_are_failclose
     drop(ledger2);
     let _ = std::fs::remove_dir_all(&root2);
 }
+#[test]
+fn abandon_enforces_cas_terminal_state_and_supersession_boundaries() {
+    const GOAL_ID: &str = "goal:phase52-demo";
+    let root = temp("abandon-terminal");
+    let path = root.join("goals.sqlite");
+    let mut ledger = GoalLedger::open(&path, "operator").unwrap();
+    create(&mut ledger, def("operator", 1, None));
+    assert!(
+        ledger
+            .apply(
+                &cmd(
+                    "c-activate",
+                    "operator",
+                    1,
+                    Some(0),
+                    "Activate",
+                    json!({"goal_id": GOAL_ID, "version": 1}),
+                ),
+                NOW,
+            )
+            .is_ok()
+    );
+    let active = ledger.state(GOAL_ID, 1).unwrap().unwrap();
+    assert_eq!(
+        (active.status, active.revision, active.epoch),
+        (GoalStatus::Active, 2, 1)
+    );
+    let audit_before = ledger.audit_events().unwrap().len();
+
+    // Abandon enforces both CAS fields and leaves state/audit untouched on refusal.
+    let stale_revision = ledger
+        .apply(
+            &cmd(
+                "c-abandon-stale-revision",
+                "operator",
+                1,
+                Some(1),
+                "Abandon",
+                json!({"goal_id": GOAL_ID, "version": 1}),
+            ),
+            NOW,
+        )
+        .unwrap_err();
+    assert!(stale_revision.contains("CAS conflict"), "{stale_revision}");
+    let wrong_epoch = ledger
+        .apply(
+            &cmd(
+                "c-abandon-wrong-epoch",
+                "operator",
+                2,
+                Some(0),
+                "Abandon",
+                json!({"goal_id": GOAL_ID, "version": 1}),
+            ),
+            NOW,
+        )
+        .unwrap_err();
+    assert!(wrong_epoch.contains("CAS epoch conflict"), "{wrong_epoch}");
+    assert_eq!(ledger.audit_events().unwrap().len(), audit_before);
+    assert_eq!(ledger.state(GOAL_ID, 1).unwrap().unwrap(), active);
+
+    // A valid Abandon allocates a fresh goal-monotonic epoch and becomes terminal.
+    let abandon = ledger
+        .apply(
+            &cmd(
+                "c-abandon",
+                "operator",
+                2,
+                Some(1),
+                "Abandon",
+                json!({"goal_id": GOAL_ID, "version": 1}),
+            ),
+            NOW,
+        )
+        .unwrap();
+    assert_eq!(abandon["result"]["goal_id"], GOAL_ID);
+    assert_eq!(abandon["result"]["version"], 1);
+    let abandoned = ledger.state(GOAL_ID, 1).unwrap().unwrap();
+    assert_eq!(
+        (
+            abandoned.status,
+            abandoned.revision,
+            abandoned.epoch,
+            abandoned.standing
+        ),
+        (GoalStatus::Abandoned, 3, 2, false)
+    );
+    assert_eq!(abandoned.status_reason.as_deref(), Some("operator_abandon"));
+    let audit = ledger.audit_events().unwrap();
+    assert_eq!(audit.len(), audit_before + 1);
+    assert_eq!(audit.last().unwrap().action, "Abandon");
+    assert_eq!(audit.last().unwrap().actor, "operator");
+
+    // Terminal constraints: no later lifecycle command may leave abandoned.
+    for (command_id, action) in [
+        ("c-activate-abandoned", "Activate"),
+        ("c-pause-abandoned", "Pause"),
+        ("c-resume-abandoned", "Resume"),
+        ("c-abandon-again", "Abandon"),
+    ] {
+        let err = ledger
+            .apply(
+                &cmd(
+                    command_id,
+                    "operator",
+                    3,
+                    Some(2),
+                    action,
+                    json!({"goal_id": GOAL_ID, "version": 1}),
+                ),
+                NOW,
+            )
+            .unwrap_err();
+        assert!(err.contains("abandoned"), "{action}: {err}");
+    }
+    assert_eq!(ledger.state(GOAL_ID, 1).unwrap().unwrap(), abandoned);
+    assert_eq!(ledger.audit_events().unwrap().len(), audit_before + 1);
+
+    // A newer version may activate, but it must not rewrite the abandoned history.
+    let create_v2 = ledger
+        .apply(
+            &cmd(
+                "c-create-v2",
+                "operator",
+                3,
+                Some(2),
+                "CreateProposal",
+                serde_json::to_value(def("operator", 2, Some(1))).unwrap(),
+            ),
+            NOW,
+        )
+        .unwrap();
+    assert_eq!(create_v2["result"]["epoch"], 3);
+    assert!(
+        ledger
+            .apply(
+                &cmd(
+                    "c-activate-v2",
+                    "operator",
+                    1,
+                    Some(3),
+                    "Activate",
+                    json!({"goal_id": GOAL_ID, "version": 2}),
+                ),
+                NOW,
+            )
+            .is_ok()
+    );
+    assert_eq!(
+        ledger.state(GOAL_ID, 1).unwrap().unwrap().status,
+        GoalStatus::Abandoned
+    );
+    let v2 = ledger.state(GOAL_ID, 2).unwrap().unwrap();
+    assert_eq!(
+        (v2.status, v2.revision, v2.epoch),
+        (GoalStatus::Active, 2, 4)
+    );
+    drop(ledger);
+    let _ = std::fs::remove_dir_all(&root);
+
+    // Achieved is terminal for Abandon as well; standing and acceptance stay valid.
+    let (root2, mut ledger2, acc_id) = accepted_ledger("abandon-achieved");
+    let before = ledger2.state(GOAL_ID, 1).unwrap().unwrap();
+    let audit_before = ledger2.audit_events().unwrap().len();
+    let err = ledger2
+        .apply(
+            &cmd(
+                "c-abandon-achieved",
+                "operator",
+                before.revision,
+                Some(before.epoch),
+                "Abandon",
+                json!({"goal_id": GOAL_ID, "version": 1}),
+            ),
+            NOW,
+        )
+        .unwrap_err();
+    assert!(err.contains("Abandon not allowed from achieved"), "{err}");
+    assert_eq!(ledger2.state(GOAL_ID, 1).unwrap().unwrap(), before);
+    assert!(ledger2.standing(GOAL_ID, 1).unwrap());
+    assert!(ledger2.acceptance_is_valid(GOAL_ID, 1, &acc_id).unwrap());
+    assert_eq!(ledger2.audit_events().unwrap().len(), audit_before);
+    drop(ledger2);
+    let _ = std::fs::remove_dir_all(&root2);
+}
