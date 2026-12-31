@@ -25,7 +25,6 @@ use hyperreactor_kernel::{
         testing::{RecordingDevice, RecordingOutput},
     },
     obs::{EventKind, ObsEvent},
-    security::{Mode, Policy, Rule},
     transport::{
         CancelToken, EventSink, ModelRequest, ModelTransport, TransportEvent,
         testing::{ScriptedTransport, Step},
@@ -41,6 +40,11 @@ use std::{
     },
     time::{Duration, Instant},
 };
+
+#[path = "test_helpers/policy.rs"]
+mod test_policy;
+
+use test_policy::open_policy;
 
 const NOW: u64 = 5_000_000;
 const STEP_US: u64 = 1_000;
@@ -81,19 +85,6 @@ impl Drop for TempDir {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
     }
-}
-
-fn open_policy() -> Policy {
-    let mut policy = Policy::default();
-    for rule in [
-        Rule::TargetIdentity,
-        Rule::HitTestMissing,
-        Rule::HitTestFailed,
-        Rule::UnidentifiedTarget,
-    ] {
-        policy.set(rule, Mode::Off);
-    }
-    policy
 }
 
 /// Deterministic scripted model: fixed task text, offered click tool, protocol Functions.
