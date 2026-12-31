@@ -94,7 +94,19 @@ fn positive_cases() -> Vec<(&'static str, TgCommand)> {
             },
         ),
         ("pause T2", TgCommand::Pause { target: "T2".into() }),
+        (
+            "pause group:watch",
+            TgCommand::Pause {
+                target: "group:watch".into(),
+            },
+        ),
         ("resume T2", TgCommand::Resume { target: "T2".into() }),
+        (
+            "resume group:watch",
+            TgCommand::Resume {
+                target: "group:watch".into(),
+            },
+        ),
         ("delete T2", TgCommand::Delete { target: "T2".into() }),
         ("stop T2", TgCommand::Stop { target: "T2".into(), scope: StopScope::Fire }),
         ("stop T2 fire", TgCommand::Stop { target: "T2".into(), scope: StopScope::Fire }),
@@ -569,4 +581,95 @@ fn sleep_delay_is_strict_decimal_in_range_and_exposure_gated() {
     assert!(Exposure::complete(Ring::Supervisor).grammar().contains("sleep"));
     assert_eq!(Exposure::for_ring(Ring::Reactor).grammar(), "+");
     assert!(!Exposure::complete(Ring::Reactor).allows(Op::Sleep));
+}
+
+#[test]
+fn pause_and_resume_accept_group_targets_with_bounded_names() {
+    for (line, expected) in [
+        (
+            "pause group:watch",
+            TgCommand::Pause {
+                target: "group:watch".into(),
+            },
+        ),
+        (
+            "resume group:watch",
+            TgCommand::Resume {
+                target: "group:watch".into(),
+            },
+        ),
+        (
+            "  pause   group:工作台-A_1  ",
+            TgCommand::Pause {
+                target: "group:工作台-A_1".into(),
+            },
+        ),
+    ] {
+        assert_eq!(parse(line, full()).expect(line), expected, "{line}");
+    }
+
+    // The group name is bounded by 128 UTF-8 bytes, not by character count.
+    let longest = "g".repeat(128);
+    assert_eq!(
+        parse(&format!("pause group:{longest}"), full()).unwrap(),
+        TgCommand::Pause {
+            target: format!("group:{longest}"),
+        }
+    );
+    let utf8_128 = "é".repeat(64);
+    assert_eq!(
+        parse(&format!("resume group:{utf8_128}"), full()).unwrap(),
+        TgCommand::Resume {
+            target: format!("group:{utf8_128}"),
+        }
+    );
+    let too_long = "g".repeat(129);
+    let utf8_130 = "é".repeat(65);
+    for line in [
+        "pause group:".to_owned(),
+        "resume group:".to_owned(),
+        "pause group".to_owned(),
+        "pause groupwatch".to_owned(),
+        "pause group:a b".to_owned(),
+        "resume group:a\tb".to_owned(),
+        format!("pause group:{too_long}"),
+        format!("resume group:{utf8_130}"),
+        "pause group:bad\u{7f}name".to_owned(),
+        "resume group:bad\u{0}name".to_owned(),
+        "pause group:watch extra".to_owned(),
+    ] {
+        assert_eq!(parse_code(&line), ErrorCode::Syntax, "{line:?}");
+    }
+
+    // Only pause/resume take a group target; every other command still requires Tn.
+    for line in [
+        "delete group:watch",
+        "stop group:watch",
+        "get group:watch",
+        "renew group:watch",
+        "set group:watch {\"inference\":{\"effort\":\"low\"}}",
+        "extend group:watch {\"limits\":{\"max_fires\":5}}",
+        "grant T2 group:watch text",
+        "revoke T2 group:watch text",
+    ] {
+        assert_eq!(parse_code(line), ErrorCode::Syntax, "{line}");
+    }
+
+    // Ring exposure still decides before syntax: Ring 2 only renews, while the
+    // default Ring 1 grammar already exposes pause/resume for group targets.
+    let reactor = Exposure::for_ring(Ring::Reactor);
+    assert_eq!(
+        parse("pause group:watch", reactor).unwrap_err().code(),
+        ErrorCode::Ring
+    );
+    assert_eq!(
+        parse("resume group:", reactor).unwrap_err().code(),
+        ErrorCode::Ring
+    );
+    assert_eq!(
+        parse("pause group:watch", Exposure::for_ring(Ring::Supervisor)).unwrap(),
+        TgCommand::Pause {
+            target: "group:watch".into(),
+        }
+    );
 }
