@@ -1,18 +1,20 @@
 # 可认领任务
 
-更新时间：2026-12-31 21:00 UTC
+更新时间：2026-12-31 21:17 UTC
 状态值使用 `available`、`claimed`、`blocked`、`review`、`done`。认领前必须先更新 `CLAIMS.md`。
 
 | ID | 优先级 | 目标 | 独占文件或目录 | 验收 | 状态 |
 |---|---|---|---|---|---|
 | infra-cache-bounds | P1 | 为 AssemblyCache 增加条目数、字节数和 LRU 上限 | `kernel/src/request_cache.rs`, `kernel/tests/request_cache.rs`, `docs/REQUEST-ASSEMBLY.md` | `cargo test --offline --locked --manifest-path kernel/Cargo.toml --all-features --test request_cache` | done（#786） |
 | kernel-warning-and-feature-gates | P1 | 清理未读取 runner 状态并声明 feature-specific 测试边界 | `kernel/Cargo.toml`, `kernel/src/host/`, `kernel/src/transport/` | 默认与 `--no-default-features` all-targets 检查、定向单测 | done（#799） |
+| archive-acl-closure | P1 | 覆盖归档编辑分支的递归 ACL 闭包并保持非 Host 拒绝语义 | `kernel/src/history.rs`, `kernel/tests/context_acl.rs`, `docs/ARCHIVE-HOST.md`, `docs/CONTEXT-ACL.md` | `context_acl` 23 项回归、all-targets 检查、diff 检查 | done（#801） |
+| recovery-test-warning-cleanup | P2 | 删除恢复合约测试中的未使用导入和未调用 helper | `kernel/tests/recovery_operator_contract.rs` | 定向 check、diff 检查 | done（#802） |
 | firefox-host-job | P1 | 修复或明确拒绝 Firefox 在 Windows Job 中的正式 Host 路径 | `browser/firefox-adapter.mjs`, Host 启动相关文件 | Issue #717 的 hello 到 bye、进程清理、Chromium 回归 | blocked |
 | appcontainer-acl-contract | P1 | 为 ACL grant/drop 选择可证明的生命周期契约 | `kernel/src/isolation.rs`, Windows 集成测试和安全文档 | Issue #738 先完成契约选择，再做正向和失败清理回归 | blocked |
 | recovery-attribution | P1 | 补 round、effect、receipt 的审计关联和组合恢复场景 | `kernel/src/checkpoint.rs`, recovery tests/docs | Issue #10 的迟到 abort、reload、无重放证据场景 | available |
 | debian-baseline | P2 | 记录当前 main 的 Debian x86-64 构建和测试基线 | Issue #481、公开证据文件 | 环境、SHA、命令、时间、失败原因齐全 | blocked |
 | gpu-fastpath-baseline | P2 | 维护文字/音频规则 fast path 的公开基线和停止条件 | Issue #727、公开实验产物 | 提交、版本、种子、夹具、指标、停止条件齐全 | done（规则基线） |
-| public-coordination-refresh | P2 | 合并后刷新主线、任务和 PR 基线 | `docs/coordination/` | 同一变更同步 CURRENT、TASKS、CLAIMS、MERGE_QUEUE | review |
+| public-coordination-refresh | P2 | 合并后刷新主线、任务和 PR 基线 | `docs/coordination/` | 同一变更同步 CURRENT、TASKS、CLAIMS、MERGE_QUEUE | done（本次刷新） |
 
 历史性能 PR 已合入的行为不要重复认领。Firefox、AppContainer、真实供应商和真实 ASR 需要特定环境或产品决策时保持 `blocked`，不要用合成结果替代证据。
 
