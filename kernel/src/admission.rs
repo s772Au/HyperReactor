@@ -27,7 +27,7 @@ struct Pool {
 }
 impl Pool {
     fn expire(&mut self, now: u64) {
-        while self.starts.front().is_some_and(|&t| now - t >= MINUTE) {
+        while self.starts.front().is_some_and(|&t| now.saturating_sub(t) >= MINUTE) {
             self.starts.pop_front();
         }
     }
@@ -142,7 +142,7 @@ fn periodic(slots: &[Slot]) -> impl Iterator<Item = Load> + '_ {
             if c.source.kind != SourceKind::Periodic || c.target.kind != TargetKind::Llm {
                 return None;
             }
-            let period_us = c.source.period_ms?.checked_mul(1000)?;
+            let period_us = c.source.period_ms.filter(|&ms| ms > 0)?.checked_mul(1000)?;
             let left = c.limits.max_fires.map_or(u32::MAX, |n| {
                 n.saturating_sub(u32::try_from(s.fires).unwrap_or(u32::MAX))
             });
@@ -287,6 +287,9 @@ impl Admission {
         let Some(period_ms) = cfg.source.period_ms else {
             return true;
         };
+        if period_ms == 0 {
+            return false;
+        }
         self.fits_load(
             slots,
             Load {
@@ -830,5 +833,45 @@ mod tests {
         adm.normal.starts.push_back(20);
         assert!(adm.project(&[], 1, None, None));
         assert!(!adm.project(&[], 2, None, None));
+    }
+
+    #[test]
+    fn fits_config_refuses_zero_period_without_panicking() {
+        let adm = Admission {
+            limits: Limits {
+                base_rpm: 3,
+                hard_rpm: 5,
+                voice_rpm: 0,
+                concurrency: 2,
+                voice_slots: 0,
+            },
+            now: 0,
+            normal: Pool::default(),
+            voice: Pool::default(),
+            extra: Pool::default(),
+            voice_source: None,
+            boost: None,
+            leases: Vec::new(),
+            next_lease: 0,
+            charged: 0,
+            releases: 0,
+            refused: 0,
+            refusals: VecDeque::new(),
+        };
+        let mut cfg = TriggerConfig::default();
+        cfg.source.kind = SourceKind::Periodic;
+        cfg.source.period_ms = Some(0);
+        cfg.target.kind = TargetKind::Llm;
+        assert!(!adm.fits_config(&[], &cfg, None, 0));
+    }
+
+    #[test]
+    fn pool_expire_ignores_clock_behind_recorded_start() {
+        let mut pool = Pool::default();
+        pool.starts.push_back(100);
+        pool.expire(50);
+        assert_eq!(pool.starts.len(), 1);
+        pool.expire(100 + MINUTE);
+        assert!(pool.starts.is_empty());
     }
 }
