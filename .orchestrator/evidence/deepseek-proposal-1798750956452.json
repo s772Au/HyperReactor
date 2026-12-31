@@ -1,0 +1,46 @@
+{
+  "task_id": "deepseek-harness-a2-heldout-compare",
+  "hypothesis": "The candidate may preserve the accepted baseline's boundary behavior while using a shorter prompt, but equivalence and quality remain unverified because the held-out quality fixture has not run.",
+  "change_scope": {
+    "kind": "single_file_candidate_comparison",
+    "paths": [
+      "docs/examples/deepseek-harness-agent-a1-candidate.json"
+    ]
+  },
+  "baseline": {
+    "path": "docs/examples/deepseek-harness-agent.json",
+    "sha256": "9458ad2087f8e6299cf95e7b2565802229b3a51430d14bd9dbbb2ca0ad28062d",
+    "prompt_bytes": 315
+  },
+  "candidate": {
+    "path": "docs/examples/deepseek-harness-agent-a1-candidate.json",
+    "sha256": "77b9ff1cb08325567ef23b4f2d52a30fa00a50591db4924a0ae522d94e290140",
+    "prompt_bytes": 243,
+    "summary": "Candidate under comparison; offline boundary checks reported management false, no tools, no actions, and unchanged rights, and one live round reported one model request, zero effects, and exit code 0.",
+    "rights": [
+      "fire",
+      "commit",
+      "inference",
+      "message"
+    ],
+    "management": false,
+    "actions": []
+  },
+  "metrics": [
+    "Prompt size: candidate 243 bytes versus baseline 315 bytes.",
+    "Offline candidate boundary checks: management false, no tools, no actions, and unchanged rights.",
+    "Candidate live round: one successful round, one model request, zero effects, exit code 0.",
+    "Held-out quality: unverified because the quality fixture has not run."
+  ],
+  "risks": [
+    "Held-out quality is unverified because the quality fixture has not run.",
+    "A successful candidate live round does not establish held-out quality equivalence.",
+    "The supplied evidence does not establish outcomes beyond the observed boundary checks and single live round."
+  ],
+  "rollback": [
+    "Retain the accepted baseline as the fallback if the candidate is not accepted; no file edits or permission changes are performed by this response."
+  ],
+  "next_check": [
+    "Run the separate held-out quality fixture and compare its results with the accepted baseline before any acceptance claim."
+  ]
+}
