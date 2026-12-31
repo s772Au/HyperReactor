@@ -2003,6 +2003,8 @@ mod managed_host {
             };
             let args = prepared(json!({}));
             assert!(!args.iter().any(|arg| arg == "--viewport" || arg == "--device-scale-factor"), "{args:?}");
+            let args = prepared(json!({"channel": "firefox"}));
+            assert!(args.windows(2).any(|pair| pair[0] == "--channel" && pair[1] == "firefox"), "{args:?}");
             let args = prepared(json!({"viewport": "1024x768", "device_scale_factor": 1.5}));
             assert!(
                 args.windows(2).any(|pair| pair[0] == "--viewport" && pair[1] == "1024x768"),
@@ -3837,3 +3839,4 @@ fn main() -> ExitCode {
     }
     ExitCode::from(run(args) as u8)
 }
+

@@ -326,8 +326,15 @@ impl Kernel {
         let any = self.tools.get(ticket.0)?.any.take();
         let lease = any.as_ref().and_then(|r| r.reserve(reserved));
         if let Some(l) = &lease {
-            let (x, y) = l.candidate.center();
-            job.action = Action::Click { x, y };
+            job.action = match job.action {
+                Action::ClickObject { .. } => Action::ClickObject {
+                    object: l.candidate.id.object,
+                },
+                _ => {
+                    let (x, y) = l.candidate.center();
+                    Action::Click { x, y }
+                }
+            };
         }
         let hit = track.as_ref().and_then(|t| t.resolve(reserved));
         if let Some(d) = hit {
@@ -509,3 +516,4 @@ impl Kernel {
         Ok(Some((ticket, status)))
     }
 }
+

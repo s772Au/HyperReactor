@@ -2446,9 +2446,12 @@ pub fn pump(host: &mut Host, now: u64) {
             match host.kernel_mut().collect_local(pending.stream) {
                 Ok(status) => {
                     let terminal = host.bridge().macro_effect_terminal(pending.stream).cloned();
-                    if host.bridge_mut().take_local_uncertain(pending.stream) {
+                    let took_uncertain = host.bridge_mut().take_local_uncertain(pending.stream);
+                    if took_uncertain {
                         host.macro_invocations[index].uncertain = true;
                     }
+                    let effect_uncertain =
+                        took_uncertain || matches!(terminal, Some(MacroEffectTerminal::Uncertain(_)));
                     let had_terminal = terminal.is_some();
                     let op = pending.op.clone();
                     let result = if status == Status::Success {
@@ -2514,11 +2517,13 @@ pub fn pump(host: &mut Host, now: u64) {
                         };
                         host.bridge_mut().note_macro_terminal(pending.stream, audit_terminal);
                     }
+                    host.settle_tool_stream_with_uncertain(pending.stream, status, effect_uncertain, now);
                     terminal_effects.push((pending, result));
                 }
                 Err(ToolsError::Busy) => keep_effects.push(pending),
                 Err(error) => {
                     let _ = host.bridge_mut().take_local_uncertain(pending.stream);
+                    host.settle_tool_stream_with_uncertain(pending.stream, Status::Failed, true, now);
                     // Collection failed without a device terminal: the effect
                     // is unknown for this invocation's audit totals, never a
                     // definite rejection. Existing real terminals are kept.
@@ -3190,13 +3195,68 @@ impl StepHost for MacroStepHost<'_> {
         let action = action_of(&request.op, request.target.as_ref(), &request.args).map_err(|detail| {
             StepError::Rejected { detail }
         })?;
-        let stream = self
-            .host
-            .kernel_mut()
-            .macro_step_effect(&self.caller, action, self.now, Some(self.invocation))
-            .map_err(|error| StepError::Rejected {
-                detail: format!("the kernel refused the effect: {error:?}"),
-            })?;
+        let any_spec = any_set_spec(request.target.as_ref());
+        if matches!(action, Action::DragObject { .. }) && any_spec.is_some() {
+            return Err(StepError::Rejected {
+                detail: "dynamic `$set.task`/`$set.scope` is unsupported for drag; omit task and scope or use click".to_owned(),
+            });
+        }
+        let stream = if matches!(action, Action::ClickObject { .. })
+            && let Some(any_spec) = any_spec
+        {
+            let region = self
+                .host
+                .scene()
+                .viewport_roi()
+                .unwrap_or_else(crate::targets::unrestricted_region);
+            let max_age = self.host.candidate_max_age_us();
+            let set = self.host.tools_mut().any_set(region, max_age);
+            let candidates = self.host.tools().candidate_cell();
+            let selector = any_spec.selector.clone();
+            let labels = any_spec.labels.clone();
+            let check_candidates = candidates.clone();
+            let check_selector = selector.clone();
+            let check_labels = labels.clone();
+            let grant = set.grant_where(self.caller_source, move |candidate, version| {
+                snapshot_matches_set(&candidates, &selector, &labels, candidate, version)
+            });
+            let key = crate::targets::TaskKey {
+                scope: any_spec.scope,
+                id: super::program::tools::task_hash(&any_spec.task),
+            };
+            let stream = self
+                .host
+                .kernel_mut()
+                .macro_step_any_effect(
+                    &self.caller,
+                    action,
+                    &grant,
+                    key,
+                    self.now,
+                    Some(self.invocation),
+                    move |candidate, version| {
+                        snapshot_matches_set(
+                            &check_candidates,
+                            &check_selector,
+                            &check_labels,
+                            candidate,
+                            version,
+                        )
+                    },
+                )
+                .map_err(|error| StepError::Rejected {
+                    detail: format!("the kernel refused the dynamic effect: {error:?}"),
+                })?;
+            self.host.tools_mut().track_any(stream, set, key);
+            stream
+        } else {
+            self.host
+                .kernel_mut()
+                .macro_step_effect(&self.caller, action, self.now, Some(self.invocation))
+                .map_err(|error| StepError::Rejected {
+                    detail: format!("the kernel refused the effect: {error:?}"),
+                })?
+        };
         // The bridge records an uncertain terminal receipt against this exact
         // kernel stream; only this invocation can consume that marker.
         self.host.bridge_mut().watch_local_uncertain(stream);
@@ -3684,10 +3744,416 @@ impl StepHost for MacroStepHost<'_> {
         }
         self.record_ticket(&request.step, request.ticket);
         self.ensure_live(request.rights)?;
+        if let Value::Object(map) = &request.query
+            && map.len() == 1
+            && let Some(inner) = map.get("$set")
+        {
+            return self.resolve_set_target(inner);
+        }
         let target = resolve_query(&request.query).ok_or_else(|| StepError::Failed {
             detail: "the target query did not resolve to a point or object".to_owned(),
         })?;
         Ok(Some(ResolvedTarget { value: target }))
+    }
+}
+
+struct AnySetSpec {
+    task: String,
+    scope: u64,
+    selector: super::program::tools::Selector,
+    labels: Option<Vec<String>>,
+}
+
+struct ParsedCandidateSet {
+    selector: super::program::tools::Selector,
+    selector_json: Value,
+    labels: Option<Vec<String>>,
+    task: Option<(String, u64)>,
+}
+
+fn any_set_spec(target: Option<&ResolvedTarget>) -> Option<AnySetSpec> {
+    let value = &target?.value;
+    let task = value.get("$set_task")?.as_str()?.to_owned();
+    let scope = value.get("$set_scope").and_then(Value::as_u64).unwrap_or(0);
+    let selector = super::program::tools::Selector::parse(value.get("$set_selector")).ok()?;
+    let labels = match value.get("$set_labels") {
+        Some(Value::Array(items)) => items
+            .iter()
+            .map(|item| item.as_str().map(str::to_owned))
+            .collect::<Option<Vec<_>>>(),
+        _ => None,
+    };
+    Some(AnySetSpec { task, scope, selector, labels })
+}
+
+fn snapshot_matches_set(
+    candidates: &Arc<std::sync::Mutex<Option<super::program::tools::CandidateSnapshot>>>,
+    selector: &super::program::tools::Selector,
+    labels: &Option<Vec<String>>,
+    candidate: crate::targets::Candidate,
+    version: u64,
+) -> bool {
+    if !super::program::tools::snapshot_accepts(candidates, selector, candidate, version) {
+        return false;
+    }
+    let Some(wanted_labels) = labels.as_ref() else {
+        return true;
+    };
+    let guard = candidates
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let Some(snapshot) = guard.as_ref() else {
+        return false;
+    };
+    snapshot
+        .items
+        .iter()
+        .find(|item| item.object_id == candidate.id.object && item.generation == candidate.id.generation)
+        .is_some_and(|item| wanted_labels.iter().any(|label| item.label.contains(label)))
+}
+
+fn set_string_field(value: &Value, name: &str) -> Result<String, StepError> {
+    value
+        .as_str()
+        .filter(|text| !text.is_empty())
+        .map(str::to_owned)
+        .ok_or_else(|| StepError::Rejected {
+            detail: format!("`$set.{name}` must be a non-empty string"),
+        })
+}
+
+fn set_ids_field(value: &Value) -> Result<Vec<u64>, StepError> {
+    let items = value.as_array().ok_or_else(|| StepError::Rejected {
+        detail: "`$set.ids` must be an array of positive integers".to_owned(),
+    })?;
+    if items.is_empty() {
+        return Err(StepError::Rejected {
+            detail: "`$set.ids` must not be empty".to_owned(),
+        });
+    }
+    let mut out = Vec::with_capacity(items.len());
+    for item in items {
+        let id = item.as_u64().filter(|id| *id > 0).ok_or_else(|| StepError::Rejected {
+            detail: "`$set.ids` must hold positive integers".to_owned(),
+        })?;
+        if out.contains(&id) {
+            return Err(StepError::Rejected {
+                detail: format!("`$set.ids` repeats object {id}"),
+            });
+        }
+        out.push(id);
+    }
+    Ok(out)
+}
+
+fn merge_opt<T: PartialEq>(slot: &mut Option<T>, next: T, field: &str) -> Result<(), StepError> {
+    if let Some(existing) = slot.as_ref()
+        && existing != &next
+    {
+        return Err(StepError::Rejected {
+            detail: format!("conflicting `$set.{field}` filters"),
+        });
+    }
+    *slot = Some(next);
+    Ok(())
+}
+
+fn parse_candidate_set(set_map: &Map<String, Value>) -> Result<ParsedCandidateSet, StepError> {
+    if set_map.is_empty() {
+        return Err(StepError::Rejected {
+            detail: "`$set` query must not be empty".to_owned(),
+        });
+    }
+    let mut kind: Option<String> = None;
+    let mut label: Option<String> = None;
+    let mut labels: Option<Vec<String>> = None;
+    let mut ids: Option<Vec<u64>> = None;
+    let mut task: Option<String> = None;
+    let mut scope: Option<u64> = None;
+    let mut all = false;
+    let mut apply_entry = |key: &str, value: &Value| -> Result<(), StepError> {
+        match key {
+            "kind" => merge_opt(&mut kind, set_string_field(value, "kind")?, "kind"),
+            "label" => merge_opt(&mut label, set_string_field(value, "label")?, "label"),
+            "ids" => merge_opt(&mut ids, set_ids_field(value)?, "ids"),
+            "task" => merge_opt(&mut task, set_string_field(value, "task")?, "task"),
+            "scope" => {
+                let n = value.as_u64().ok_or_else(|| StepError::Rejected {
+                    detail: "`$set.scope` must be an unsigned integer".to_owned(),
+                })?;
+                merge_opt(&mut scope, n, "scope")
+            }
+            other => Err(StepError::Rejected {
+                detail: format!("unsupported `$set` field `{other}`"),
+            }),
+        }
+    };
+    for (key, value) in set_map {
+        match key.as_str() {
+            "all" => {
+                if value.as_bool() != Some(true) {
+                    return Err(StepError::Rejected {
+                        detail: "`$set.all` must be true".to_owned(),
+                    });
+                }
+                all = true;
+            }
+            "where" => match value {
+                Value::Object(where_map) => {
+                    if where_map.is_empty() {
+                        return Err(StepError::Rejected {
+                            detail: "`$set.where` must not be empty".to_owned(),
+                        });
+                    }
+                    for (wk, wv) in where_map {
+                        apply_entry(wk, wv)?;
+                    }
+                }
+                Value::Array(items) => {
+                    if items.is_empty() {
+                        return Err(StepError::Rejected {
+                            detail: "`$set.where` label list must not be empty".to_owned(),
+                        });
+                    }
+                    let mut parsed = Vec::with_capacity(items.len());
+                    for item in items {
+                        parsed.push(set_string_field(item, "where[]")?);
+                    }
+                    merge_opt(&mut labels, parsed, "where")?;
+                }
+                _ => {
+                    return Err(StepError::Rejected {
+                        detail: "`$set.where` must be a filter object or label array".to_owned(),
+                    });
+                }
+            },
+            other => apply_entry(other, value)?,
+        }
+    }
+    if scope.is_some() && task.is_none() {
+        return Err(StepError::Rejected {
+            detail: "`$set.scope` requires `$set.task`".to_owned(),
+        });
+    }
+    if !all && kind.is_none() && label.is_none() && labels.is_none() && ids.is_none() && task.is_none() {
+        return Err(StepError::Rejected {
+            detail: "`$set` query must specify a filter or `all: true`".to_owned(),
+        });
+    }
+    let mut selector_map = Map::new();
+    if let Some(ref ids_val) = ids {
+        selector_map.insert("ids".to_owned(), json!(ids_val));
+    }
+    if let Some(ref kind_val) = kind {
+        selector_map.insert("kind".to_owned(), json!(kind_val));
+    }
+    if let Some(ref label_val) = label {
+        selector_map.insert("label".to_owned(), json!(label_val));
+    }
+    let selector = super::program::tools::Selector::from_parts(ids, kind, label).map_err(|detail| {
+        StepError::Rejected {
+            detail: format!("invalid `$set` selector: {detail}"),
+        }
+    })?;
+    let selector_json = if selector_map.is_empty() {
+        Value::Null
+    } else {
+        Value::Object(selector_map)
+    };
+    let task = task.map(|name| (name, scope.unwrap_or(0)));
+    Ok(ParsedCandidateSet { selector, selector_json, labels, task })
+}
+
+impl MacroStepHost<'_> {
+    fn resolve_set_target(&mut self, inner: &Value) -> Result<Option<ResolvedTarget>, StepError> {
+        if !self
+            .host
+            .kernel()
+            .permits(self.caller_source, Rights::VIEW | Rights::HID)
+        {
+            return Err(StepError::Rejected {
+                detail: "dynamic `$set` target resolution requires view and hid rights".to_owned(),
+            });
+        }
+        if self.caller.has_frame_evidence()
+            && !self.host.turn_frame_evidence_live(&self.caller, self.now)
+        {
+            return Err(StepError::Rejected {
+                detail: "stale_frame_evidence: the inherited frame evidence is no longer live"
+                    .to_owned(),
+            });
+        }
+        let Some(set_map) = inner.as_object() else {
+            return Err(StepError::Rejected {
+                detail: "`$set` query must be a JSON object".to_owned(),
+            });
+        };
+        if set_map.is_empty() {
+            return Err(StepError::Rejected {
+                detail: "`$set` query must not be empty".to_owned(),
+            });
+        }
+        if set_map.contains_key("track") {
+            return self.resolve_set_track(set_map);
+        }
+        self.resolve_set_candidates(set_map)
+    }
+
+    fn resolve_set_track(
+        &mut self,
+        set_map: &Map<String, Value>,
+    ) -> Result<Option<ResolvedTarget>, StepError> {
+        for key in set_map.keys() {
+            if !matches!(key.as_str(), "track" | "algorithm" | "version") {
+                return Err(StepError::Rejected {
+                    detail: format!("unsupported `$set` track field `{key}`"),
+                });
+            }
+        }
+        let name = set_string_field(&set_map["track"], "track")?;
+        let algorithm_arg = match set_map.get("algorithm") {
+            None => None,
+            Some(value) => Some(set_string_field(value, "algorithm")?),
+        };
+        let version_arg = match set_map.get("version") {
+            None => None,
+            Some(value) => {
+                let version = value
+                    .as_u64()
+                    .and_then(|n| u32::try_from(n).ok())
+                    .filter(|n| *n >= 1)
+                    .ok_or_else(|| StepError::Rejected {
+                        detail: "`$set.version` must be a positive 32-bit integer".to_owned(),
+                    })?;
+                if algorithm_arg.is_none() {
+                    return Err(StepError::Rejected {
+                        detail: "`$set.version` requires `$set.algorithm`".to_owned(),
+                    });
+                }
+                Some(version)
+            }
+        };
+        let resolved = match algorithm_arg.as_deref() {
+            Some(algorithm) => self.host.tracking.resolve(algorithm, version_arg).map_err(|error| {
+                StepError::Rejected {
+                    detail: format!("tracking algorithm `{algorithm}` is not usable: {error}"),
+                }
+            })?,
+            None => self.host.tracking.default_resolved().map_err(|error| StepError::Rejected {
+                detail: format!("the default tracking algorithm is not usable: {error}"),
+            })?,
+        };
+        let chosen = resolved.id.clone();
+        let track = if let Some(existing) = self.host.tools().track_for_algorithm(&name, &chosen) {
+            existing
+        } else if chosen == self.host.tracking.default_id {
+            match self.host.tools().legacy_track(&name) {
+                Some(legacy) => legacy,
+                None => match self.host.materialize_track_binding(&name, &chosen, self.now) {
+                    Ok((track, _)) => track,
+                    Err(_) => return Ok(None),
+                },
+            }
+        } else {
+            match self.host.materialize_track_binding(&name, &chosen, self.now) {
+                Ok((track, _)) => track,
+                Err(_) => return Ok(None),
+            }
+        };
+        if !track.algorithm_is_live() {
+            return Err(StepError::Rejected {
+                detail: format!(
+                    "the selected algorithm {}@{} is no longer live for `{name}`",
+                    chosen.name, chosen.version
+                ),
+            });
+        }
+        let Some(view) = self.host.tools().view_pool() else {
+            return Ok(None);
+        };
+        let latest = move || {
+            let pool = view
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            pool.latest()
+        };
+        let Some(bound) = track.bind(self.caller_source, self.now, latest) else {
+            return Ok(None);
+        };
+        let Some(hit) = bound.resolve(self.now) else {
+            return Ok(None);
+        };
+        Ok(Some(ResolvedTarget {
+            value: json!({"kind": "point", "x": hit.physical.0, "y": hit.physical.1}),
+        }))
+    }
+
+    fn resolve_set_candidates(
+        &self,
+        set_map: &Map<String, Value>,
+    ) -> Result<Option<ResolvedTarget>, StepError> {
+        let parsed = parse_candidate_set(set_map)?;
+        let Some(snapshot) = self.host.tools().candidates() else {
+            return Ok(None);
+        };
+        if let Some(issuer) = snapshot.issuer
+            && !self.host.kernel().permits(issuer, snapshot.required)
+        {
+            return Err(StepError::Rejected {
+                detail: "the candidate observation issuer lacks view or hid".to_owned(),
+            });
+        }
+        let max_age = self.host.candidate_max_age_us();
+        if snapshot.generation != self.host.scene().generation
+            || snapshot.scene.epoch != self.host.scene().epoch
+            || snapshot.captured_us > self.now
+            || self.now.saturating_sub(snapshot.captured_us) > max_age
+        {
+            return Ok(None);
+        }
+        let region = self.host.scene().viewport_roi();
+        let any_set = self.host.tools().any_lifecycle_set();
+        let task_key = parsed.task.as_ref().map(|(task, scope)| crate::targets::TaskKey {
+            scope: *scope,
+            id: super::program::tools::task_hash(task),
+        });
+        let chosen = snapshot.members.iter().find_map(|member| {
+            if !member.visible || region.is_some_and(|roi| !roi.contains(member.bounds)) {
+                return None;
+            }
+            if let (Some(set), Some(key)) = (&any_set, task_key)
+                && set.is_blocked(key, member.id)
+            {
+                return None;
+            }
+            let item = snapshot.items.iter().find(|item| {
+                item.object_id == member.id.object && item.generation == member.id.generation
+            })?;
+            if !parsed.selector.matches(item) {
+                return None;
+            }
+            if let Some(wanted_labels) = parsed.labels.as_ref()
+                && !wanted_labels.iter().any(|label| item.label.contains(label))
+            {
+                return None;
+            }
+            Some(item.object_id)
+        });
+        let Some(object_id) = chosen else {
+            return Ok(None);
+        };
+        let mut value = json!({"kind": "object", "id": object_id});
+        if let Some((task, scope)) = parsed.task {
+            value["$set_task"] = json!(task);
+            value["$set_scope"] = json!(scope);
+            if !parsed.selector_json.is_null() {
+                value["$set_selector"] = parsed.selector_json;
+            }
+            if let Some(labels) = parsed.labels {
+                value["$set_labels"] = json!(labels);
+            }
+        }
+        Ok(Some(ResolvedTarget { value }))
     }
 }
 
@@ -3927,16 +4393,7 @@ fn action_of(op: &str, target: Option<&ResolvedTarget>, args: &Value) -> Result<
         "drag" => {
             let from = args.get("from").and_then(Value::as_array);
             let to = args.get("to").and_then(Value::as_array);
-            let (from_x, from_y) = match (int_field(args, "from_x"), int_field(args, "from_y")) {
-                (Some(x), Some(y)) => (x, y),
-                _ => {
-                    let from = from.ok_or_else(|| "drag needs a source".to_owned())?;
-                    (
-                        from.first().and_then(Value::as_i64).ok_or_else(|| "drag from x".to_owned())?,
-                        from.get(1).and_then(Value::as_i64).ok_or_else(|| "drag from y".to_owned())?,
-                    )
-                }
-            };
+            let cvt = |n: i64, what: &str| i32::try_from(n).map_err(|_| format!("drag {what} out of range"));
             let (to_x, to_y) = match (int_field(args, "to_x"), int_field(args, "to_y")) {
                 (Some(x), Some(y)) => (x, y),
                 _ => match to {
@@ -3950,7 +4407,28 @@ fn action_of(op: &str, target: Option<&ResolvedTarget>, args: &Value) -> Result<
                     }
                 },
             };
-            let cvt = |n: i64, what: &str| i32::try_from(n).map_err(|_| format!("drag {what} out of range"));
+            if from.is_none()
+                && int_field(args, "from_x").is_none()
+                && int_field(args, "from_y").is_none()
+                && let Some(object) = object_of(target, args)
+                && (target.is_some() || args.get("id").is_some() || args.get("object").is_some())
+            {
+                return Ok(Action::DragObject {
+                    object,
+                    to_x: cvt(to_x, "to_x")?,
+                    to_y: cvt(to_y, "to_y")?,
+                });
+            }
+            let (from_x, from_y) = match (int_field(args, "from_x"), int_field(args, "from_y")) {
+                (Some(x), Some(y)) => (x, y),
+                _ => {
+                    let from = from.ok_or_else(|| "drag needs a source".to_owned())?;
+                    (
+                        from.first().and_then(Value::as_i64).ok_or_else(|| "drag from x".to_owned())?,
+                        from.get(1).and_then(Value::as_i64).ok_or_else(|| "drag from y".to_owned())?,
+                    )
+                }
+            };
             Ok(Action::Drag {
                 from_x: cvt(from_x, "from_x")?,
                 from_y: cvt(from_y, "from_y")?,
@@ -4014,3 +4492,4 @@ mod signal_receipt_tests {
         assert_eq!(receipt["refused"], serde_json::json!(1));
     }
 }
+

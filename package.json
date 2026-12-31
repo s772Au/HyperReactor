@@ -13,6 +13,7 @@
     "test:recovery": "cargo test --manifest-path kernel/Cargo.toml --locked --all-features --test any_ledger_recovery -- --test-threads=1",
     "test:resident": "cargo test --manifest-path kernel/Cargo.toml --release --locked --all-features --test acceptance_strict -- --test-threads=1",
     "test:browser": "cargo test --manifest-path kernel/Cargo.toml --release --locked --all-features --test acceptance_strict -- --ignored --nocapture --test-threads=1",
+    "test:firefox": "node --test browser/firefox-adapter.test.mjs",
     "test:ring2": "npm run test:browser -- ring2_first_symbol_precedes_stream_end",
     "test:adapter": "cargo test --manifest-path kernel/Cargo.toml --locked --all-features --test adapter -- --test-threads=2",
     "test:platform": "cargo test --manifest-path kernel/Cargo.toml --locked --all-features --test platform_storage_contract --test wait --test cancel_effect_terminal --no-fail-fast -- --test-threads=2",

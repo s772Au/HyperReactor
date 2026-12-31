@@ -552,6 +552,375 @@ test("act fill replaces the value of a field", async () => {
   assert.equal(notFillable.code, "not_fillable");
 });
 
+test("coordinate fill targets the text control at the point without an object id", async () => {
+  // Fixed fixture coordinates, not the origin: the text input and textarea
+  // sit at known viewport CSS points (815, 240) and (815, 305).
+  const pointerBefore = await adapter.json("#pointer-out");
+  const fieldReply = applied(
+    await adapter.actAt({ op: "fill", at: { x: 815, y: 240 }, text: "typed at a point" }),
+  );
+  assert.equal(fieldReply.code, undefined);
+  assert.equal((await adapter.evalValue("#fill-at-field", ["value"]))[0].value, "typed at a point");
+  applied(await adapter.actAt({ op: "fill", at: { x: 815, y: 305 }, text: "area at a point" }));
+  assert.equal((await adapter.evalValue("#fill-at-area", ["value"]))[0].value, "area at a point");
+  // Filling by coordinate does not move the pointer.
+  const pointerAfter = await adapter.json("#pointer-out");
+  assert.equal(pointerAfter.moves, pointerBefore.moves);
+  assert.deepEqual([pointerAfter.x, pointerAfter.y], [pointerBefore.x, pointerBefore.y]);
+  // The object form keeps its existing behavior alongside the coordinate form.
+  const item = await adapter.object("Type here");
+  applied(await adapter.actAt({ op: "fill", object_id: item.object_id, text: "object form" }));
+  assert.equal((await adapter.evalValue("#field", ["value"]))[0].value, "object form");
+});
+
+test("coordinate fill refuses non-fillable, blocked, hidden, covered and out-of-viewport points", async () => {
+  const values = async () =>
+    Promise.all([
+      adapter.evalValue("#fill-at-covered", ["value"]),
+      adapter.evalValue("#fill-at-link-input", ["value"]),
+      adapter.evalValue("#fill-at-faded", ["value"]),
+      adapter.evalValue("#fill-at-disabled", ["value"]),
+      adapter.evalValue("#fill-at-field", ["value"]),
+    ]).then((rows) => rows.map(([row]) => row.value));
+  const before = await values();
+  const pointerBefore = await adapter.json("#pointer-out");
+  const keysBefore = (await adapter.json("#keys-out")).length;
+  const inputsBefore = adapter.messages.filter((msg) => msg.kind === "user_input").length;
+  const cases = [
+    [{ x: 940, y: 420 }, "not_fillable"], // a button, not a text control
+    [{ x: 815, y: 370 }, "blocked_target"], // disabled input
+    [{ x: 815, y: 490 }, "blocked_target"], // input inside a link
+    [{ x: 815, y: 550 }, "target_hidden"], // opacity: 0 input
+    [{ x: 815, y: 430 }, "occluded"], // input under the cover
+    [{ x: 1280, y: 40 }, "out_of_viewport"],
+  ];
+  for (const [at, code] of cases) {
+    const reply = await adapter.actAt({ op: "fill", at, text: "must not appear" });
+    assert.equal(reply.status, "rejected", `${JSON.stringify(at)} should be rejected`);
+    assert.equal(reply.code, code, `${JSON.stringify(at)}: ${reply.detail}`);
+  }
+  const malformed = [
+    { op: "fill", at: { x: "815", y: 240 }, text: "x" },
+    { op: "fill", at: { x: 815 }, text: "x" },
+    { op: "fill", at: { x: 815, y: 240 }, text: 5 },
+  ];
+  for (const fields of malformed) {
+    const reply = await adapter.actAt(fields);
+    assert.equal(reply.status, "rejected", JSON.stringify(fields));
+    assert.equal(reply.code, "invalid_request", JSON.stringify(fields));
+  }
+  assert.deepEqual(await values(), before, "a rejected coordinate fill must not change any value");
+  const pointerAfter = await adapter.json("#pointer-out");
+  assert.equal(pointerAfter.moves, pointerBefore.moves, "a rejected fill must not move the pointer");
+  assert.equal((await adapter.json("#keys-out")).length, keysBefore, "a rejected fill must not press keys");
+  assert.equal(
+    adapter.messages.filter((msg) => msg.kind === "user_input").length,
+    inputsBefore,
+    "a rejected fill must not report user input",
+  );
+});
+
+test("coordinate clear suppresses its own Delete and leaves the scene revision alone", async () => {
+  // A fresh page keeps earlier tests' pending DOM mutations out of the
+  // scene revision this case measures.
+  const device = await Adapter.start();
+  try {
+    const at = { x: 815, y: 240 };
+    applied(await device.actAt({ op: "fill", at, text: "to be cleared" }));
+    assert.equal((await device.evalValue("#fill-at-field", ["value"]))[0].value, "to be cleared");
+    const before = await device.scene();
+    const inputsBefore = device.messages.filter((msg) => msg.kind === "user_input").length;
+    applied(await device.actAt({ op: "fill", at, text: "" }));
+    assert.equal((await device.evalValue("#fill-at-field", ["value"]))[0].value, "");
+    // Wait past the 50 ms mutation debounce: nothing in the page changed, and
+    // the Delete Playwright used to clear is not reported as user input.
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    const after = await device.scene();
+    assert.equal(after.epoch, before.epoch);
+    assert.equal(after.revision, before.revision, "a coordinate clear must not dirty the scene");
+    assert.equal(
+      device.messages.filter((msg) => msg.kind === "user_input").length,
+      inputsBefore,
+      "the clear's own Delete must not be reported",
+    );
+  } finally {
+    await device.stop();
+  }
+});
+
+test("coordinate fill obeys epoch, revision, ttl and estop before typing", async () => {
+  const at = { x: 815, y: 240 };
+  const current = await adapter.scene();
+  const keysBefore = (await adapter.json("#keys-out")).length;
+  const valueBefore = (await adapter.evalValue("#fill-at-field", ["value"]))[0].value;
+  const oldEpoch = await adapter.request("act", {
+    op: "fill", at, text: "stale epoch", epoch: current.epoch - 1, ttl_ms: 10_000,
+  });
+  assert.equal(oldEpoch.status, "rejected");
+  assert.equal(oldEpoch.code, "epoch_mismatch");
+  const oldRevision = await adapter.request("act", {
+    op: "fill", at, text: "stale revision",
+    epoch: current.epoch, revision: Math.max(0, current.revision - 1), ttl_ms: 10_000,
+  });
+  assert.equal(oldRevision.status, "rejected");
+  assert.equal(oldRevision.code, "revision_mismatch");
+  assert.equal(
+    (await adapter.evalValue("#fill-at-field", ["value"]))[0].value,
+    valueBefore,
+    "a stale fill must not type",
+  );
+  assert.equal((await adapter.json("#keys-out")).length, keysBefore);
+
+  const device = await Adapter.start();
+  try {
+    const epoch = await device.epoch();
+    // A coordinate fill waits in the same serial act queue and can expire.
+    const blocker = device.open("act", { op: "press", text: "a", hold_ms: 400, epoch, ttl_ms: 60_000 });
+    const impatient = device.open("act", { op: "fill", at, text: "too late", epoch, ttl_ms: 50 });
+    const [first, second] = await Promise.all([blocker.reply, impatient.reply]);
+    applied(first);
+    assert.equal(second.status, "rejected");
+    assert.equal(second.code, "expired");
+    assert.equal((await device.evalValue("#fill-at-field", ["value"]))[0].value, "");
+    // An estop rejects a queued coordinate fill before it types.
+    const keys = (await device.json("#keys-out")).length;
+    const running = device.open("act", { op: "press", text: "b", hold_ms: 3000, epoch, ttl_ms: 60_000 });
+    const queuedFill = device.open("act", { op: "fill", at, text: "must not type", epoch, ttl_ms: 60_000 });
+    await device.until(async () => (await device.json("#keys-out")).length > keys, "the long press to start");
+    device.write(JSON.stringify({ type: "estop", reason: "queued fill stop" }));
+    const [runningReply, fillReply] = await Promise.all([running.reply, queuedFill.reply]);
+    assert.equal(runningReply.status, "uncertain");
+    assert.equal(runningReply.code, "estop");
+    assert.equal(fillReply.status, "rejected");
+    assert.equal(fillReply.code, "estop");
+    assert.equal((await device.evalValue("#fill-at-field", ["value"]))[0].value, "");
+    // The stop latches: later coordinate fills are rejected too.
+    const stopped = await device.actAt({ op: "fill", at, text: "after stop" });
+    assert.equal(stopped.status, "rejected");
+    assert.equal(stopped.code, "estop");
+    assert.equal((await device.evalValue("#fill-at-field", ["value"]))[0].value, "");
+  } finally {
+    await device.stop();
+  }
+});
+
+test("fill rejects readonly and aria-disabled text controls before touching the device", async () => {
+  const device = await Adapter.start();
+  try {
+    const targets = [
+      { label: "Readonly input", selector: "#fill-ro-readonly", at: { x: 960, y: 80 }, detail: "fill target is readonly" },
+      { label: "Readonly area", selector: "#fill-ro-area", at: { x: 960, y: 131 }, detail: "fill target is readonly" },
+      { label: "Aria disabled", selector: "#fill-ro-aria", at: { x: 960, y: 184 }, detail: "fill target is aria-disabled" },
+      { label: "Aria inherited", selector: "#fill-ro-aria-inherited", at: { x: 960, y: 235 }, detail: "fill target is aria-disabled" },
+    ];
+    const values = () =>
+      Promise.all(targets.map(({ selector }) => device.evalValue(selector, ["value"]))).then((rows) =>
+        rows.map(([row]) => row.value),
+      );
+    const before = await values();
+    assert.deepEqual(before, [
+      "seeded readonly",
+      "seeded readonly area",
+      "seeded aria",
+      "seeded inherited area",
+    ]);
+    const pointerBefore = await device.json("#pointer-out");
+    const keysBefore = (await device.json("#keys-out")).length;
+    const inputsBefore = device.messages.filter((msg) => msg.kind === "user_input").length;
+    const objects = new Map();
+    for (const target of targets) objects.set(target.selector, await device.object(target.label));
+    for (const target of targets) {
+      // A rejected clear (empty text) must not fall into Playwright's delete path either.
+      for (const text of ["must not appear", ""]) {
+        const requests = [
+          { op: "fill", object_id: objects.get(target.selector).object_id, text },
+          { op: "fill", at: target.at, text },
+        ];
+        for (const fields of requests) {
+          const reply = await device.actAt(fields);
+          const label = target.selector + " " + JSON.stringify(fields);
+          assert.equal(reply.status, "rejected", label + ": " + JSON.stringify(reply));
+          assert.equal(reply.code, "blocked_target", label + ": " + reply.detail);
+          assert.equal(reply.detail, target.detail, label);
+        }
+      }
+    }
+    assert.deepEqual(await values(), before, "a rejected readonly or aria-disabled fill must not change any value");
+    const pointerAfter = await device.json("#pointer-out");
+    assert.equal(pointerAfter.moves, pointerBefore.moves, "a rejected fill must not move the pointer");
+    assert.deepEqual(pointerAfter.buttons, pointerBefore.buttons, "a rejected fill must not press a button");
+    assert.equal((await device.json("#keys-out")).length, keysBefore, "a rejected fill must not press a key");
+    assert.equal(
+      device.messages.filter((msg) => msg.kind === "user_input").length,
+      inputsBefore,
+      "a rejected fill must not report user input",
+    );
+  } finally {
+    await device.stop();
+  }
+});
+
+test("aria-disabled=false and other text controls stay fillable by object and coordinate", async () => {
+  const device = await Adapter.start();
+  try {
+    const enabled = await device.object("Aria enabled");
+    applied(await device.actAt({ op: "fill", object_id: enabled.object_id, text: "object enabled" }));
+    assert.equal((await device.evalValue("#fill-ro-enabled", ["value"]))[0].value, "object enabled");
+    applied(await device.actAt({ op: "fill", at: { x: 960, y: 286 }, text: "coordinate enabled" }));
+    assert.equal((await device.evalValue("#fill-ro-enabled", ["value"]))[0].value, "coordinate enabled");
+    applied(await device.actAt({ op: "fill", object_id: enabled.object_id, text: "" }));
+    assert.equal((await device.evalValue("#fill-ro-enabled", ["value"]))[0].value, "");
+    applied(await device.actAt({ op: "fill", at: { x: 960, y: 286 }, text: "again at a point" }));
+    assert.equal((await device.evalValue("#fill-ro-enabled", ["value"]))[0].value, "again at a point");
+    applied(await device.actAt({ op: "fill", at: { x: 960, y: 286 }, text: "" }));
+    assert.equal((await device.evalValue("#fill-ro-enabled", ["value"]))[0].value, "");
+    // Normal controls keep their previous success on both paths.
+    const field = await device.object("Type here");
+    applied(await device.actAt({ op: "fill", object_id: field.object_id, text: "normal object" }));
+    assert.equal((await device.evalValue("#field", ["value"]))[0].value, "normal object");
+    const area = await device.object("Fill at area");
+    applied(await device.actAt({ op: "fill", object_id: area.object_id, text: "normal object area" }));
+    assert.equal((await device.evalValue("#fill-at-area", ["value"]))[0].value, "normal object area");
+    applied(await device.actAt({ op: "fill", at: { x: 815, y: 240 }, text: "normal coordinate" }));
+    assert.equal((await device.evalValue("#fill-at-field", ["value"]))[0].value, "normal coordinate");
+    applied(await device.actAt({ op: "fill", at: { x: 815, y: 305 }, text: "normal area at a point" }));
+    assert.equal((await device.evalValue("#fill-at-area", ["value"]))[0].value, "normal area at a point");
+  } finally {
+    await device.stop();
+  }
+});
+
+test("readonly and aria-disabled controls remain clickable; only fill is refused", async () => {
+  const device = await Adapter.start();
+  try {
+    const count = async () => Number(await device.text("#fill-ro-click-out"));
+    const readonlyInput = await device.object("Readonly input");
+    applied(await device.actAt({ op: "click", object_id: readonlyInput.object_id }));
+    assert.equal(await count(), 1, "a readonly input still receives an object click");
+    applied(await device.actAt({ op: "click", at: { x: 960, y: 80 } }));
+    assert.equal(await count(), 2, "a readonly input still receives a coordinate click");
+    const pointer = await device.json("#pointer-out");
+    assert.deepEqual(
+      pointer.buttons.slice(-4).map(([type, id]) => [type, id]),
+      [
+        ["pointerdown", "fill-ro-readonly"],
+        ["pointerup", "fill-ro-readonly"],
+        ["pointerdown", "fill-ro-readonly"],
+        ["pointerup", "fill-ro-readonly"],
+      ],
+    );
+    const ariaInput = await device.object("Aria disabled");
+    applied(await device.actAt({ op: "click", object_id: ariaInput.object_id }));
+    assert.equal(await count(), 3, "aria-disabled does not block an object click");
+    applied(await device.actAt({ op: "click", at: { x: 960, y: 184 } }));
+    assert.equal(await count(), 4, "aria-disabled does not block a coordinate click");
+    const enabledInput = await device.object("Aria enabled");
+    applied(await device.actAt({ op: "click", object_id: enabledInput.object_id }));
+    assert.equal(await count(), 5, "aria-disabled=false does not block an object click");
+    applied(await device.actAt({ op: "click", at: { x: 960, y: 286 } }));
+    assert.equal(await count(), 6, "aria-disabled=false does not block a coordinate click");
+    // The fill precheck still stands after those clicks.
+    const refused = await device.actAt({ op: "fill", object_id: readonlyInput.object_id, text: "still readonly" });
+    assert.equal(refused.status, "rejected");
+    assert.equal(refused.code, "blocked_target");
+    assert.equal(refused.detail, "fill target is readonly");
+    assert.equal((await device.evalValue("#fill-ro-readonly", ["value"]))[0].value, "seeded readonly");
+  } finally {
+    await device.stop();
+  }
+});
+
+
+test("an exact aria-disabled=false or FALSE overrides a true ancestor, and false/empty bodies stay fillable", async () => {
+  const device = await Adapter.start();
+  try {
+    // #fill-ro-aria-overridden is aria-disabled="false" on the input inside a
+    // true ancestor. #fill-ro-aria-middle-input is inside aria-disabled="TRUE"
+    // then an exact uppercase FALSE. Both must fill and clear in both forms,
+    // like standalone aria-disabled="FALSE" and an empty (unspecified) value.
+    const targets = [
+      { label: "Aria overridden", selector: "#fill-ro-aria-overridden", seeded: "seeded overridden" },
+      { label: "Aria middle", selector: "#fill-ro-aria-middle-input", seeded: "seeded middle" },
+      { label: "Aria false upper", selector: "#fill-ro-aria-false-upper", seeded: "seeded false upper" },
+      { label: "Aria empty", selector: "#fill-ro-aria-empty", seeded: "seeded empty" },
+    ];
+    for (const target of targets) {
+      const value = async () => (await device.evalValue(target.selector, ["value"]))[0].value;
+      assert.equal(await value(), target.seeded);
+      const item = await device.object(target.label);
+      const at = await device.center(target.selector);
+      applied(await device.actAt({ op: "fill", object_id: item.object_id, text: "object allowed" }));
+      assert.equal(await value(), "object allowed", target.label + " object fill");
+      applied(await device.actAt({ op: "fill", object_id: item.object_id, text: "" }));
+      assert.equal(await value(), "", target.label + " object clear");
+      applied(await device.actAt({ op: "fill", at, text: "coordinate allowed" }));
+      assert.equal(await value(), "coordinate allowed", target.label + " coordinate fill");
+      applied(await device.actAt({ op: "fill", at, text: "" }));
+      assert.equal(await value(), "", target.label + " coordinate clear");
+    }
+  } finally {
+    await device.stop();
+  }
+});
+
+test("fill rejects every non-exact-false aria-disabled declaration, including case and whitespace variants", async () => {
+  const device = await Adapter.start();
+  try {
+    // Chrome AX rule: the nearest non-empty aria-disabled declaration decides.
+    // Its raw value is lowercased without trimming; only exactly "false"
+    // enables. "TRUE", " True ", " TRUE " (inherited), " FALSE ", "maybe", "0"
+    // and whitespace-only values are disabled. An empty/bare attribute is
+    // treated as absent, so it inherits a true ancestor and is disabled there.
+    const targets = [
+      { label: "Aria upper", selector: "#fill-ro-aria-upper", seeded: "seeded upper" },
+      { label: "Aria mixed", selector: "#fill-ro-aria-mixed-input", seeded: "seeded mixed" },
+      { label: "Aria inherited", selector: "#fill-ro-aria-inherited", seeded: "seeded inherited area" },
+      { label: "Aria invalid", selector: "#fill-ro-aria-invalid-input", seeded: "seeded invalid" },
+      { label: "Aria space false", selector: "#fill-ro-aria-space-false", seeded: "seeded space false" },
+      { label: "Aria maybe", selector: "#fill-ro-aria-maybe", seeded: "seeded maybe" },
+      { label: "Aria ancestor upper", selector: "#fill-ro-aria-ancestor-upper-input", seeded: "seeded ancestor upper" },
+      { label: "Aria zero", selector: "#fill-ro-aria-zero", seeded: "seeded zero" },
+      { label: "Aria blank", selector: "#fill-ro-aria-blank", seeded: "seeded blank" },
+      { label: "Aria empty inherited", selector: "#fill-ro-aria-empty-inherited-input", seeded: "seeded empty inherited" },
+    ];
+    const value = async (selector) => (await device.evalValue(selector, ["value"]))[0].value;
+    const before = await Promise.all(targets.map((target) => value(target.selector)));
+    assert.deepEqual(before, targets.map((target) => target.seeded));
+    const pointerBefore = await device.json("#pointer-out");
+    const keysBefore = (await device.json("#keys-out")).length;
+    const inputsBefore = device.messages.filter((msg) => msg.kind === "user_input").length;
+    for (const target of targets) {
+      const item = await device.object(target.label);
+      const at = await device.center(target.selector);
+      for (const text of ["must not appear", ""]) {
+        const requests = [
+          { op: "fill", object_id: item.object_id, text },
+          { op: "fill", at, text },
+        ];
+        for (const fields of requests) {
+          const reply = await device.actAt(fields);
+          const label = target.selector + " " + JSON.stringify(fields);
+          assert.equal(reply.status, "rejected", label + ": " + JSON.stringify(reply));
+          assert.equal(reply.code, "blocked_target", label + ": " + reply.detail);
+          assert.equal(reply.detail, "fill target is aria-disabled", label);
+        }
+      }
+    }
+    assert.deepEqual(await Promise.all(targets.map((target) => value(target.selector))), before);
+    const pointerAfter = await device.json("#pointer-out");
+    assert.equal(pointerAfter.moves, pointerBefore.moves, "a rejected fill must not move the pointer");
+    assert.deepEqual(pointerAfter.buttons, pointerBefore.buttons, "a rejected fill must not press a button");
+    assert.equal((await device.json("#keys-out")).length, keysBefore, "a rejected fill must not press a key");
+    assert.equal(
+      device.messages.filter((msg) => msg.kind === "user_input").length,
+      inputsBefore,
+      "a rejected fill must not report user input",
+    );
+  } finally {
+    await device.stop();
+  }
+});
+
 test("act press holds the key for hold_ms", async () => {
   const before = (await adapter.json("#keys-out")).length;
   applied(await adapter.actAt({ op: "press", text: "a", hold_ms: 80 }));

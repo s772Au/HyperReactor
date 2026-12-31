@@ -244,7 +244,7 @@ Functions 读取原始参数字节时逐层检查对象。同一对象内的键�
 | 事项 | 冲突 | 采用 | 证据 |
 |---|---|---|---|
 | `after` 的含义 | 内核原生形状引用调用 ID（`tools.rs:842-850`），浏览器形状引用从 1 起的命令序号（`run.mjs:641-643`） | 统一引用意图 `seq`（封口顺序）。`DESIGN.md:60-62` 的示例里 ID 与封口顺序一致 | 任务简报“公共规则” |
-| `fill` 与 `type` | 浏览器 `fill` 必须带对象编号，文本不超过 128 字节且不含控制字符（`run.mjs:222-228`）；内核 `type` 无目标、无限制（`tools.rs:69-71`） | 目标可选；解析器不限制文本，设备侧限制由执行器与适配器在提交前校验 | `docs/ARCHITECTURE.md` 第 7 节 |
+| `fill` 与 `type` | 浏览器旧 `fill` 必须带对象编号，文本不超过 128 字节且不含控制字符（`run.mjs:222-228`）；内核 `type` 无目标、无限制（`tools.rs:69-71`） | 目标可选；解析器不限制文本，设备侧限制由执行器与适配器在提交前校验。适配器 `fill` 同时接受 `object_id` 与坐标 `at`（绑定该点最上层命中的文本控件，见 `docs/ADAPTER-PROTOCOL.md`） | `docs/ARCHITECTURE.md` 第 7 节 |
 | `tg` 的 `afterMs` | 浏览器允许 `+` 带 0–60000 的延迟续订（`run.mjs:611-618,491,772`）；tg 语言没有延迟续订 | 拒绝（`Malformed`） | `docs/ARCHITECTURE.md` 第 4 节 |
 | 原生 `hold_key`、`hold_button`、`focus`、`virtual_click`、`move.restore` | 初版判为 `Unsupported`；Lead 修订契约后，适配器 `act.op` 与 `act` 请求已有对应项 | 接受 `hold_button`、`focus`、`virtual_click`、`move.restore`：新增四个 `Op`，`Effect` 增加 `window`、`restore`；按钮名放进 `text`。`hold_key` 见下一行 | Lead 的 T05a 修订请求；`tools.rs:43-85` |
 | `hold_key` 的键码 | 十进制字符串会被浏览器适配器静默误读（Playwright 把 `"3"` 解释为数字键 3）；内核 `Key(u8)` 是不透明键码，没有统一映射表（`input.rs:20-25`） | 只接受键名（`text` 或 `key`），原样保留；数值 `code` 返回 `Unsupported`，不转成字符串 | Lead 的第二次修订 |

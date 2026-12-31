@@ -238,6 +238,14 @@ test("estop is one-way, releases held inputs, stays latched across hello and foc
   assert.equal(send("scene").foreground, true);
 });
 
+test("unknown request types keep the warning and return a correlated error", () => {
+  const { send, messages } = session();
+  const before = messages.length;
+  const reply = send("future_request", { payload: "ignored" });
+  assert.deepEqual(reply.error, { code: "unknown_type", message: "unknown_type" });
+  assert.deepEqual(messages.slice(before).map(message => message.type), ["log", "future_request"]);
+});
+
 test("stdio fences input by handshake, emits blur before the reply, and stops at bye", () => {
   const hold = { type: "act", op: "hold_button", epoch: 1, text: "left" };
   const input = [

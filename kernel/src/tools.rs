@@ -867,6 +867,31 @@ impl Kernel {
         self.submit_local(stream, action, Vec::new(), now);
         Ok(stream)
     }
+
+    /// Submit a macro effect backed by a dynamic `AnyMatching` reservation so
+    /// commit-point validation and task deduplication follow `TargetSet`.
+    pub(crate) fn macro_step_any_effect(
+        &mut self,
+        owner: &Turn,
+        action: Action,
+        grant: &crate::targets::AnyMatching,
+        task: crate::targets::TaskKey,
+        now: u64,
+        invocation: Option<crate::macros::InvocationId>,
+        check: impl Fn(crate::targets::Candidate, u64) -> bool + Send + Sync + 'static,
+    ) -> Result<Stream, Error> {
+        let Some(scoped) = grant.scoped(task) else {
+            return Err(Error::Invalid);
+        };
+        let Some(request) = scoped.request(owner.source, check) else {
+            return Err(Error::Invalid);
+        };
+        let stream = self.macro_step_effect(owner, action, now, invocation)?;
+        let round = self.tools.get(stream)?;
+        round.any = Some(Box::new(request));
+        scoped.bind(stream);
+        Ok(stream)
+    }
     /// No target is selected until the pointer is reserved. The trusted
     /// adapter must verify that this candidate and observation are current.
     pub fn program_any_click(
@@ -1942,3 +1967,4 @@ impl Kernel {
         Ok(Some(r.turn))
     }
 }
+

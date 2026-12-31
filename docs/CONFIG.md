@@ -59,7 +59,7 @@ hr-host voice-query --config <host.json> (--transcript <text> | --transcript-fil
 
 ### 选择设备启动方式
 
-省略 `device.kind` 时沿用 `browser`。例如，将 `device.channel` 设为 `msedge` 可让随附的浏览器适配器请求该通道。适配器使用 Chromium 的 CDP，其他浏览器引擎需要相应的适配器。
+省略 `device.kind` 时沿用 `browser`。例如，将 `device.channel` 设为 `msedge` 可让随附的 Chromium 浏览器适配器请求该通道。要使用受控 Firefox 适配器，请同时把 `device.adapter` 指向 `browser/firefox-adapter.mjs`，把 `device.channel` 设为 `firefox`，并按 [Firefox 适配器说明](FIREFOX-ADAPTER.md) 配置 `--allow-root` 或 `--allow-origin` 的来源边界。宿主会把非空 `device.channel` 作为 `--channel` 逐项传给适配器，适配器必须明确支持该参数。其他浏览器引擎也需要相应的适配器。
 
 随附适配器在 `device.viewport` 为 `native` 时使用浏览器实际的视口和缩放比例。请省略 `device.device_scale_factor` 或设为 `null`。若要指定倍率，请使用固定视口（例如 `1024x768`）或默认视口。自定义适配器仍会收到显式配置的两个参数。
 
@@ -572,3 +572,4 @@ cargo run --locked --manifest-path kernel/Cargo.toml --bin hr-host -- --config l
 
 
 > 持久 checkpoint、配置约束、实际重启与 `--recovery-check`/`--recovery-resume` 走查见 [恢复指南](RECOVERY.md)。
+

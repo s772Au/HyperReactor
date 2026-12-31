@@ -152,6 +152,10 @@ impl SceneState {
                         viewport.get("h").and_then(|v| v.as_u64()).and_then(|v| u32::try_from(v).ok()),
                         viewport.get("dpr").and_then(|v| v.as_f64()),
                     )
+                    && w > 0
+                    && h > 0
+                    && dpr.is_finite()
+                    && dpr > 0.0
                 {
                     let viewport = Viewport { w, h, dpr };
                     if self.viewport != Some(viewport) {
@@ -551,5 +555,29 @@ mod tests {
         // An unusable ratio has no CSS rectangle.
         assert_eq!(css_rect_of(Roi::new(0, 0, 10, 10).expect("a region"), 0.0), None);
         assert_eq!(css_rect_of(Roi::new(0, 0, 10, 10).expect("a region"), f64::NAN), None);
+    }
+
+    #[test]
+    fn scene_event_ignores_empty_viewport_and_non_positive_dpr() {
+        let mut scene = SceneState::new();
+        scene.observe(&info(1, 1), 10);
+        let original = scene.clone();
+        for viewport in [
+            serde_json::json!({"w": 0, "h": 600, "dpr": 1.0}),
+            serde_json::json!({"w": 800, "h": 0, "dpr": 1.0}),
+            serde_json::json!({"w": 800, "h": 600, "dpr": 0.0}),
+            serde_json::json!({"w": 800, "h": 600, "dpr": -1.5}),
+        ] {
+            let event = adapter::Event {
+                kind: adapter::EventKind::Scene,
+                epoch: Some(1),
+                revision: Some(2),
+                data: serde_json::json!({"viewport": viewport}),
+            };
+            assert!(!scene.observe_event(&event, 20), "{viewport}");
+            assert_eq!(scene.viewport, original.viewport, "{viewport}");
+            assert_eq!(scene.generation, original.generation, "{viewport}");
+            assert_eq!(scene.dpr(), original.dpr(), "{viewport}");
+        }
     }
 }

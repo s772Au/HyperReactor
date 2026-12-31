@@ -1168,6 +1168,111 @@ async function stopWatchingClear(watch) {
   return stamp;
 }
 
+// A coordinate fill has no object id to bind the target to. The topmost
+// hit element at the point becomes a real DOM handle and is validated with
+// the same checks as an object target; that exact handle is what gets filled
+// (and what watchClear observes when the text is empty). Nothing is filled
+// unless the element on top is a visible, enabled, unblocked text control.
+async function fillTargetAt(point) {
+  let handle;
+  try {
+    handle = await page.evaluateHandle(
+      ([x, y]) => document.elementFromPoint(x, y),
+      [point.x, point.y],
+    );
+  } catch (error) {
+    refuse("target_detached", "the target at the point is no longer on the page");
+  }
+  const element = handle.asElement();
+  if (!element) {
+    discard(handle);
+    refuse("not_fillable", "no text input or textarea at the point");
+  }
+  let info;
+  try {
+    info = await element.evaluate(
+      (e, [x, y]) => {
+        const stack = document.elementsFromPoint(x, y);
+        const top = stack[0] ?? null;
+        // Chrome's aria-disabled rule: the nearest element (self first) with a
+        // non-empty value decides; the raw value is lowercased without trimming
+        // and only exactly "false" enables. Every other value (true, whitespace,
+        // zero or an invalid token) is disabled. An empty/bare attribute is
+        // treated as no declaration and inheritance continues upward.
+        let ariaDisabled = false;
+        for (let node = e; node; node = node.parentElement) {
+          const raw = node.getAttribute("aria-disabled");
+          if (raw === null || raw === "") continue;
+          ariaDisabled = raw.toLowerCase() !== "false";
+          break;
+        }
+        return {
+          connected: e.isConnected,
+          visible: e.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }),
+          hit: !!top && (e === top || e.contains(top)),
+          blocked:
+            !!e.closest("a,iframe,form[action],[disabled]") ||
+            e.matches(":disabled") ||
+            /^reset$/i.test(e.innerText?.trim() ?? ""),
+          fillable: e.matches("input[type=text],input:not([type]),textarea"),
+          // A text control hidden below the topmost hit is an occluded
+          // target; anything else at the point is simply not fillable.
+          coveredFillable: stack
+            .slice(1)
+            .some(other => other.matches("input[type=text],input:not([type]),textarea")),
+          // Fill-only preflight: a readonly control or an effectively
+          // aria-disabled control is known to refuse the text; report that
+          // before Playwright waits for a fillable field.
+          readonly: e.readOnly === true,
+          ariaDisabled,
+          inside: x >= 0 && x < innerWidth && y >= 0 && y < innerHeight,
+        };
+      },
+      [point.x, point.y],
+    );
+  } catch (error) {
+    discard(element);
+    refuse("target_detached", "the element at the point is no longer on the page");
+  }
+  if (!info.connected) {
+    discard(element);
+    refuse("target_detached", "the element at the point left the page");
+  }
+  if (!info.visible) {
+    discard(element);
+    refuse("target_hidden", "the element at the point is not visible");
+  }
+  if (info.blocked) {
+    discard(element);
+    refuse("blocked_target", "the element at the point must not be acted on");
+  }
+  if (!info.inside) {
+    discard(element);
+    refuse("out_of_viewport", "the point is outside the viewport");
+  }
+  if (!info.hit) {
+    discard(element);
+    refuse("occluded", "another element covers the point");
+  }
+  if (!info.fillable) {
+    discard(element);
+    if (info.coveredFillable) refuse("occluded", "another element covers the text input at the point");
+    refuse("not_fillable", "fill needs a text input or textarea");
+  }
+  if (info.readonly) {
+    discard(element);
+    refuse("blocked_target", "fill target is readonly");
+  }
+  if (info.ariaDisabled) {
+    discard(element);
+    refuse("blocked_target", "fill target is aria-disabled");
+  }
+  // The handle belongs to this act only, unlike listed object handles.
+  // discard() defers disposal until no act is running.
+  discard(element);
+  return element;
+}
+
 // Resolves and validates the target of an act without touching the device.
 async function planAct(msg) {
   const op = msg.op;
@@ -1205,7 +1310,9 @@ async function planAct(msg) {
   }
   if (op === "fill" && typeof msg.text !== "string") refuse("invalid_request", "fill needs text");
   const own = ownEvents(op, count);
-  const needsElement = ["fill", "drag", "hover"].includes(op);
+  // `fill` may target `at` instead of an object; `drag` and `hover` still
+  // need an object_id (a coordinate drag uses `from`).
+  const needsElement = ["drag", "hover"].includes(op);
   // `from` is the origin of a coordinate drag, and only `drag` reads it.
   // Its type is checked whenever it is there, also when `object_id` is the
   // origin; its value then counts for nothing.
@@ -1232,6 +1339,15 @@ async function planAct(msg) {
           const px = x ?? cx;
           const py = y ?? cy;
           const top = document.elementFromPoint(px, py);
+          // Same Chrome rule as fillTargetAt: nearest non-empty declaration,
+          // raw value lowercased without trimming; only exact "false" enables.
+          let ariaDisabled = false;
+          for (let node = e; node; node = node.parentElement) {
+            const raw = node.getAttribute("aria-disabled");
+            if (raw === null || raw === "") continue;
+            ariaDisabled = raw.toLowerCase() !== "false";
+            break;
+          }
           return {
             connected: e.isConnected,
             visible: e.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }),
@@ -1240,6 +1356,8 @@ async function planAct(msg) {
               !!e.closest("a,iframe,form[action],[disabled]") ||
               /^reset$/i.test(e.innerText?.trim() ?? ""),
             fillable: e.matches("input[type=text],input:not([type]),textarea"),
+            readonly: e.readOnly === true,
+            ariaDisabled,
             inside: px >= 0 && px < innerWidth && py >= 0 && py < innerHeight,
             px,
             py,
@@ -1263,6 +1381,10 @@ async function planAct(msg) {
     }
     if (!info.hit) refuse("occluded", "another element covers the point");
     if (op === "fill" && !info.fillable) refuse("not_fillable", "fill needs a text input or textarea");
+    // Readonly and aria-disabled only stop fill: the same control can still
+    // be clicked, dragged or reached by the pointer like any other element.
+    if (op === "fill" && info.readonly) refuse("blocked_target", "fill target is readonly");
+    if (op === "fill" && info.ariaDisabled) refuse("blocked_target", "fill target is aria-disabled");
     point = { x: info.px, y: info.py };
   } else if (USES_TARGET.includes(op)) {
     if (op === "drag") {
@@ -1273,6 +1395,9 @@ async function planAct(msg) {
       if (msg.at === undefined || msg.at === null) refuse("invalid_request", `${op} needs at or object_id`);
       point = pointOf(msg.at);
     }
+  }
+  if (op === "fill" && !element) {
+    element = await fillTargetAt(point);
   }
   const plan = {
     op,

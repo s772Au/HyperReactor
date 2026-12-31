@@ -88,7 +88,7 @@ impl VisionMotionSensor {
         self
     }
 
-    fn current(&self, host: &Host, now: u64) -> Option<()> {
+    fn current<'a>(&self, host: &'a Host, now: u64) -> Option<&'a Tracker> {
         if !host.config.tools.enabled || !host.config.tools.vision.enabled
             || host.vision.published_by != Some(self.issuer)
             || !host.accepts_tool_observation(tools::TRACK_SIGNAL, self.issuer, now)
@@ -100,14 +100,27 @@ impl VisionMotionSensor {
             Some(id) => host.tools.track_for_algorithm(&self.name, id)?,
             None => host.tools.track(&self.name)?,
         };
-        if !host.vision.active.iter().any(|active| active.name == self.name
-            && self.sensor.follows(&active.tracker, &published, self.issuer.handle))
-        {
-            return None;
-        }
+        let active = host.vision.active.iter().find(|active| {
+            active.name == self.name
+                && self
+                    .sensor
+                    .follows(&active.tracker, &published, self.issuer.handle)
+        })?;
         let pool = host.tools.view_pool()?;
         let view = pool.try_lock().ok()?;
-        self.sensor.confirms_view(&view.latest()?, host.kernel(), now)
+        self.sensor
+            .confirms_view(&view.latest()?, host.kernel(), now)?;
+        Some(&active.tracker)
+    }
+
+    /// Read the producer's two latest consecutive, fresh measurements. This
+    /// works on late subscription and after missed polls. It neither uses nor
+    /// advances this reader's smoothing state. Same CSS coordinates and clock
+    /// as `forecast`; no capture, dispatch or device action.
+    pub fn forecast_latest_pair(&self, host: &Host, target_us: u64) -> Option<Forecast> {
+        let now = host.now().max(host.clock.now_us());
+        self.current(host, now)?
+            .forecast_latest_pair(now, target_us)
     }
 
     /// Observe after each publication. The first sample primes this reader.

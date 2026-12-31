@@ -198,7 +198,9 @@ export function adapter(target, write, { blurOnDrag = false, readOnly = false } 
         target.release();
         return reply({});
       case "capture": case "candidates": case "eval": return fail("unsupported_op");
-      default: write({ type: "log", level: "warn", msg: "unknown request type" });
+      default:
+        write({ type: "log", level: "warn", msg: "unknown request type" });
+        return fail("unknown_type");
     }
   }
   return { receive, focus, observe };

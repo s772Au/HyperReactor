@@ -163,6 +163,21 @@ fn active_content_schemes_are_denied() {
 }
 
 #[test]
+fn allowing_the_file_scheme_still_rejects_a_hostless_local_path() {
+    // Default policy denies file:; even an optimistic allowed_schemes entry
+    // leaves file:///C:/... without a host, so it stays malformed.
+    let mut scene = scene();
+    scene.url = Some("file:///C:/Users/Public/notes.txt".to_owned());
+    denied_by(&planned_on(&scene), &scene, Rule::UrlScheme);
+    let mut policy = Policy::default();
+    policy.allowed_schemes.push("file".to_owned());
+    assert_eq!(
+        denied(&planned_on(&scene), &scene, &context(), &policy),
+        Rule::UrlMalformed
+    );
+}
+
+#[test]
 fn userinfo_disguise_is_denied() {
     // The text before `@` is a user name, not the host.
     for url in [
@@ -218,6 +233,51 @@ fn host_lists_are_enforced() {
     let mut request = button(1, "Next");
     request.scene_url = scene.url.clone();
     allowed(&request, &scene, &context());
+}
+
+#[test]
+fn a_non_empty_host_allowlist_rejects_other_hosts_and_normalizes_entries() {
+    // The positive case uses the policy that actually carries the list.
+    let policy = Policy {
+        allowed_hosts: vec![".example.com".parse::<HostPattern>().unwrap()],
+        ..Policy::default()
+    };
+    let mut listed = scene();
+    listed.url = Some("https://www.example.com/app".to_owned());
+    assert_eq!(
+        verdict(&planned_on(&listed), &listed, &context(), &policy),
+        Verdict::Allow
+    );
+    // Uppercase and a trailing root dot are normalised before matching.
+    listed.url = Some("https://WWW.Example.COM./app".to_owned());
+    assert_eq!(
+        verdict(&planned_on(&listed), &listed, &context(), &policy),
+        Verdict::Allow
+    );
+    // `.example.com` matches subdomains only, and exact entries do not expand.
+    for (entry, url) in [
+        (".example.com", "https://example.com/app"),
+        ("example.com", "https://www.example.com/app"),
+    ] {
+        let policy = Policy {
+            allowed_hosts: vec![entry.parse::<HostPattern>().unwrap()],
+            ..Policy::default()
+        };
+        let mut blocked = scene();
+        blocked.url = Some(url.to_owned());
+        assert_eq!(
+            denied(&planned_on(&blocked), &blocked, &context(), &policy),
+            Rule::UrlHostNotAllowed,
+            "{entry} should not admit {url}"
+        );
+    }
+    // An empty policy allowlist is open, not "deny every host".
+    let mut open = scene();
+    open.url = Some("https://unlisted.test/app".to_owned());
+    assert_eq!(
+        verdict(&planned_on(&open), &open, &context(), &Policy::default()),
+        Verdict::Allow
+    );
 }
 
 #[test]
@@ -844,6 +904,19 @@ fn redact_leaves_ordinary_text_alone() {
 }
 
 #[test]
+fn redaction_does_not_recognize_unpatterned_personal_text() {
+    // Detection is pattern based: names, addresses, email and phone numbers
+    // are not secret shapes, so callers must not treat redact as PII removal.
+    for text in [
+        "Alice Example lives at 12 Sample Street",
+        "email alice@example.invalid or phone +1 202 555 0143",
+        "订单备注：明天下午送到北门",
+    ] {
+        assert_eq!(redact(text), text, "{text}");
+    }
+}
+
+#[test]
 fn password_values_never_survive() {
     // Whatever a password field holds is replaced as a whole.
     assert_eq!(redact_field(ElementKind::PasswordInput, "correct horse"), PASSWORD);
@@ -1359,6 +1432,38 @@ fn word_first_concatenation_is_denied_and_brand_first_needs_confirmation() {
     );
 }
 
+#[test]
+fn punycode_hosts_are_denied_unless_explicitly_allowed_and_unicode_patterns_are_rejected() {
+    // A literal non-ASCII hostname is malformed to the strict parser, not decoded.
+    let mut unicode = scene();
+    unicode.url = Some("https://例え.jp/".to_owned());
+    denied_by(&planned_on(&unicode), &unicode, Rule::UrlMalformed);
+    // Host list entries are ASCII only; punycode labels are matched as written.
+    assert!("例え.jp".parse::<HostPattern>().is_err());
+    // Uppercase and a trailing dot still identify a punycode lookalike.
+    for url in ["https://XN--P1AI/app", "https://xn--p1ai./app"] {
+        let mut imitated = scene();
+        imitated.url = Some(url.to_owned());
+        denied_by(&planned_on(&imitated), &imitated, Rule::UrlLookalike);
+    }
+    // An explicit allowlist entry is the documented exception.
+    let mut allowed_scene = scene();
+    allowed_scene.url = Some("https://xn--p1ai./app".to_owned());
+    let policy = Policy {
+        allowed_hosts: vec!["xn--p1ai".parse::<HostPattern>().unwrap()],
+        ..Policy::default()
+    };
+    assert_eq!(
+        verdict(
+            &planned_on(&allowed_scene),
+            &allowed_scene,
+            &context(),
+            &policy
+        ),
+        Verdict::Allow
+    );
+}
+
 // ------------------------------------------------------- URL credentials
 
 #[test]
@@ -1412,6 +1517,40 @@ fn redacted_urls_lose_their_credentials() {
     // Stable under a second pass.
     let once = redact_url(concat!("https://example.com/cb?access_token=", sample_jwt!()));
     assert_eq!(redact_url(&once), once);
+}
+
+#[test]
+fn url_redaction_marks_token_shaped_values_and_keeps_ordinary_text() {
+    // Ordinary slugs and short parameters stay untouched.
+    for url in [
+        "https://example.com/2024-05-01-report-final-v2",
+        "https://example.com/how-to-do-x-2024",
+        "https://example.com/orders/17?time=12:30&sort=date",
+        "https://example.com/search?q=short123",
+    ] {
+        assert_eq!(redact_url(url), url, "{url}");
+    }
+    // Long machine-shaped values are replaced in paths and query values.
+    for (url, expected) in [
+        (
+            "https://example.com/r/0123456789abcdef0123456789abcdef",
+            "https://example.com/r/[REDACTED:url_token]",
+        ),
+        (
+            "https://example.com/d/550e8400-e29b-41d4-a716-446655440000",
+            "https://example.com/d/[REDACTED:url_token]",
+        ),
+        (
+            "https://example.com/search?q=AbCdEfGhIjKlMnOpQrStUvWxYz012345",
+            "https://example.com/search?q=[REDACTED:url_token]",
+        ),
+        (
+            "https://example.com/Report2024FinalVersionForNorth",
+            "https://example.com/[REDACTED:url_token]",
+        ),
+    ] {
+        assert_eq!(redact_url(url), expected, "{url}");
+    }
 }
 
 #[test]

@@ -1745,7 +1745,24 @@ impl Host {
             .rounds
             .by_stream(stream)
             .and_then(|id| self.rounds.get(id))
-            .is_some_and(|round| round.ledger.uncertain > 0);
+            .is_some_and(|round| round.ledger.uncertain > 0)
+            || matches!(
+                self.bridge.macro_effect_terminal(stream),
+                Some(device_bridge::MacroEffectTerminal::Uncertain(_))
+            );
+        self.settle_tool_stream_with_uncertain(stream, status, uncertain, now);
+    }
+
+    pub(crate) fn settle_tool_stream_with_uncertain(
+        &mut self,
+        stream: Stream,
+        status: crate::tools::Status,
+        uncertain: bool,
+        now: u64,
+    ) {
+        if !self.tools.has_pending_any(stream) {
+            return;
+        }
         let settlement = self.tools.settle_any(stream, status, uncertain, now);
         // A receipt may have just queued a quarantine transition (unknown
         // outcome, success without a device success report) or observed expiry.
@@ -3464,6 +3481,87 @@ impl Host {
             .map(|entry| entry.updated_us)
     }
 
+    /// Stage one decoded canonical audio chunk from an in-process Program
+    /// (`program:<id>.<function>`) only into live Trigger scopes that declare
+    /// an enabled `BlockKind::Audio` input at `feed` naming this exact source
+    /// and hold Harness `read` permission on `producer`.
+    pub(crate) fn stage_program_audio(
+        &mut self,
+        producer: Handle,
+        program_id: u64,
+        function: &str,
+        round: RoundId,
+        turn: &Turn,
+        audio: &crate::media::audio::CapturedAudio,
+        feed: u32,
+        captured_us: u64,
+        now: u64,
+    ) -> Result<usize, String> {
+        use crate::contract::config::BlockKind;
+        if turn.source() != producer || !self.harness.kernel().permits(producer, crate::Rights::SIGNAL) {
+            return Err("the program Trigger lacks signal".to_owned());
+        }
+        if self.is_estopped() {
+            return Err("the host is stopped".to_owned());
+        }
+        if captured_us == 0 || captured_us > now {
+            return Err("audio capture time must be non-zero and not in the future".to_owned());
+        }
+        if turn.has_frame_evidence() && !self.program_evidence_live(round, turn, now) {
+            return Err("the program's frame evidence expired or its scene moved".to_owned());
+        }
+        let expected_source = format!("program:{program_id}.{function}");
+        let targets: Vec<Handle> = self
+            .live_handles()
+            .into_iter()
+            .filter(|&reader| {
+                if reader != producer && !self.harness.has(reader, producer, "read") {
+                    return false;
+                }
+                let Some(slot) = self.harness.kernel().lookup(reader) else {
+                    return false;
+                };
+                let Some(config) = slot.config.as_deref() else {
+                    return false;
+                };
+                config.input.blocks.iter().enumerate().any(|(position, spec)| {
+                    spec.enabled
+                        && spec.kind == BlockKind::Audio
+                        && assembly::block_feed_key(position, spec) == feed
+                        && spec.source.as_deref() == Some(expected_source.as_str())
+                })
+            })
+            .collect();
+        let staged = if targets.is_empty() {
+            0
+        } else {
+            let generation = self.scene().generation;
+            let prepared = assembly::PreparedEntry::new(audio.prepared_block(feed, generation, captured_us));
+            let mut count = 0usize;
+            for reader in targets {
+                if let Some(inputs) = self.staged_for_mut(reader) {
+                    inputs.install_prepared(&prepared);
+                    count += 1;
+                }
+            }
+            count
+        };
+        self.bus.emit(
+            now,
+            EventKind::Other("program.audio_staged".to_owned()),
+            Some(producer),
+            Some(round.get()),
+            json!({
+                "program": program_id,
+                "function": function,
+                "feed": feed,
+                "captured_us": captured_us,
+                "staged": staged,
+            }),
+        );
+        Ok(staged)
+    }
+
     /// Carry still-legitimate archive authority onto a branch a restored target
     /// opens later. A branch-scope SQL grant only covers its own lineage, so a
     /// new branch root is unreachable by the old row. This extends the row only
@@ -4615,6 +4713,38 @@ impl Host {
         Some(VoiceAttempt::Rejected { reason: code.to_owned() })
     }
 
+    /// Drop pending Queries whose optional TTL has closed at `now`, without
+    /// dispatching them. Emits one transcript-free `voice.rejected` event with
+    /// reason `stale_event` and kind `expired` per item. If the queue head was
+    /// among them, the cached retry belonged to that stale attempt and is
+    /// cleared so the next valid pending Query is considered immediately.
+    fn voice_expire_pending(&mut self, now: u64) -> usize {
+        self.voice_expire_pending_keeping(now, None)
+    }
+
+    /// Same sweep, optionally keeping one pending utterance (the target of an
+    /// incoming fresh revision that will refresh its deadline). `keep` is only
+    /// honored for a pending utterance; its existence is checked by callers.
+    fn voice_expire_pending_keeping(&mut self, now: u64, keep_utterance_id: Option<u64>) -> usize {
+        let front = self.voice_state.front_pending().map(|pending| pending.utterance_id);
+        let expired = self.voice_state.expire_pending_keeping(now, keep_utterance_id);
+        if expired.is_empty() {
+            return 0;
+        }
+        if front.is_some_and(|id| expired.iter().any(|pending| pending.utterance_id == id))
+            || self.voice_state.pending_len() == 0
+        {
+            self.voice_retry = None;
+        }
+        for pending in &expired {
+            self.bus.emit(now, EventKind::Other("voice.rejected".to_owned()), None, None, json!({
+                "seq": pending.seq, "utterance_id": pending.utterance_id,
+                "reason": "stale_event", "kind": "expired",
+            }));
+        }
+        expired.len()
+    }
+
     /// Apply edits before a direct Query, a revision or a queued retry. A new
     /// owner may receive fresh speech on the same channel, but cannot inherit
     /// transcripts accepted for the old one. Preserve dedupe and finality.
@@ -4659,6 +4789,10 @@ impl Host {
             self.voice_retry = None;
             return None;
         }
+        // Admission-time TTL recheck. An expired head is dropped without
+        // touching seq, admission or the model; a later valid pending item can
+        // still be considered by this same attempt.
+        let _ = self.voice_expire_pending(now);
         let front = self.voice_state.front_pending().cloned()?;
         let owner = match self.voice_owner_check() {
             Ok(owner) => owner,
@@ -4738,6 +4872,10 @@ impl Host {
     }
 
     fn voice_service_pending(&mut self, now: u64) {
+        // Pending TTL is an admission-time gate, not only a submit-time check:
+        // expired items are dropped before any retry/owner/admission test, and
+        // cannot consume quota or block the next valid pending utterance.
+        let _ = self.voice_expire_pending(now);
         if self.voice_state.pending_len() == 0 {
             self.voice_retry = None;
             return;
@@ -4757,8 +4895,22 @@ impl Host {
         if self.estopped.is_some() {
             return self.voice_reject_ack(ind, now, "estopped");
         }
-        self.voice_sync_recipient(now);
         let utid = ind.utterance_id();
+        let valid_until_us = ind.valid_until_us();
+        // Sweep closed pending work BEFORE recipient sync: a direct Query must
+        // not let voice_owner_changed erase an expired item's stale_event
+        // accounting. The pending target of this very revision is kept so the
+        // fresh update below can refresh its deadline before the post-sweep.
+        let keep = self.voice_state.pending_of(utid).is_some().then_some(utid);
+        let _ = self.voice_expire_pending_keeping(now, keep);
+        self.voice_sync_recipient(now);
+        let pending_existed = self.voice_state.pending_of(utid).is_some();
+        // A new utterance may reclaim slots held by already-expired queued
+        // text before the max_pending check. An existing pending id is updated
+        // first so a fresh revision can refresh its deadline before the sweep.
+        if !pending_existed {
+            let _ = self.voice_expire_pending(now);
+        }
         // voice_indication pruned ended rounds. History turnover must never
         // let a new pending entry hide the target of a later Redirect.
         let acceptance = if let Some(active) = self.voice_rounds.get(&utid) {
@@ -4768,10 +4920,20 @@ impl Host {
                 Ok(QueryAcceptance::Duplicate { utterance_id: utid })
             }
         } else if ind.is_final() {
-            self.voice_state.submit_query_final(ind.seq(), utid, ind.text(), ind.confidence(), ind.at_us())
+            self.voice_state.submit_query_final_with_validity(
+                ind.seq(), utid, ind.text(), ind.confidence(), ind.at_us(), valid_until_us,
+            )
         } else {
-            self.voice_state.submit_query(ind.seq(), utid, ind.text(), ind.confidence(), ind.at_us())
+            self.voice_state.submit_query_with_validity(
+                ind.seq(), utid, ind.text(), ind.confidence(), ind.at_us(), valid_until_us,
+            )
         };
+        if pending_existed {
+            // The revision's own validity was checked before sequence
+            // consumption; it now refreshes that pending item before other
+            // closed deadlines are swept at this same now.
+            let _ = self.voice_expire_pending(now);
+        }
         match acceptance {
             Err(error) => self.voice_reject_ack(ind, now, error.code()),
             Ok(QueryAcceptance::Duplicate { .. }) => {
@@ -4922,6 +5084,16 @@ impl Host {
         if !self.config.voice.enabled {
             return Self::voice_ack(&indication, VoiceAckKind::Rejected).with_reason("voice_disabled");
         }
+        // An already-stale trusted indication is rejected before it can consume
+        // its sequence number, touch pending state or stop/redirect any work.
+        // Validity is half-open: live while now < valid_until_us, stale at now >=
+        // valid_until_us. None keeps the original no-TTL behavior.
+        if indication
+            .valid_until_us()
+            .is_some_and(|valid_until_us| now >= valid_until_us)
+        {
+            return self.voice_reject_ack(&indication, now, "stale_event");
+        }
         if let Err(error) = self.voice_state.check_sequence(indication.seq()) {
             return self.voice_reject_ack(&indication, now, error.code());
         }
@@ -4938,6 +5110,21 @@ impl Host {
             VoiceKind::Query => self.voice_query(&indication, now),
             VoiceKind::Redirect { supersedes } => self.voice_redirect(&indication, now, &supersedes),
         }
+    }
+
+    /// Submit a trusted in-process Program's gate-constructed voice indication.
+    /// Requires live `Rights::SIGNAL` on the emitting Trigger.
+    pub(crate) fn program_voice_indication(
+        &mut self,
+        source: Handle,
+        turn: &Turn,
+        indication: crate::voice::VoiceIndication,
+        now: u64,
+    ) -> Result<crate::voice::VoiceAck, String> {
+        if turn.source() != source || !self.harness.kernel().permits(source, crate::Rights::SIGNAL) {
+            return Err("the program Trigger lacks signal".to_owned());
+        }
+        Ok(self.voice_indication(indication, now))
     }
 
     /// Stop retains priority. A queued edit must affect the very next
@@ -6092,13 +6279,24 @@ impl Host {
             offer(*at);
         }
         if self.voice_state.pending_len() > 0 && !self.is_estopped() {
-            if self.voice_retry_allowed(now) {
+            let expired_pending = self.voice_state.pending().any(|pending| {
+                pending.valid_until_us.is_some_and(|valid_until_us| now >= valid_until_us)
+            });
+            // Expired pending text is dropped at the next pass without an
+            // admission attempt; do not let a later quota retry delay it.
+            if expired_pending || self.voice_retry_allowed(now) {
                 offer(now.saturating_add(1));
             } else if let Some(VoiceRetry::Admission { at, reason, .. }) = self.voice_retry {
                 if let Some(at) = at { offer(at); }
                 if reason == Refusal::Clock {
                     offer(self.harness.kernel().admission_clock_floor_us());
                 }
+            }
+            // Wake exactly when the earliest still-live pending deadline closes.
+            if let Some(at) = self.voice_state.next_valid_until_us()
+                && at > now
+            {
+                offer(at);
             }
         }
         let release_epoch = self.harness.kernel().admission_release_epoch();
@@ -8737,3 +8935,5 @@ mod evidence_precompute_tests {
         assert_eq!(keys_a2.as_ref(), &[image_evidence_key(url)][..]);
     }
 }
+
+

@@ -35,6 +35,26 @@ Use `--stdin` for a single final line with the default partial. Either mode acce
 
 **Only a pending query can be revised.** In this replay the older voice round keeps the partial in the queue. On an idle voice slot, an ordinary `query` may start immediately. A subsequent `query_final` with the same utterance ID then receives `Duplicate`. Producers that require a final transcript should keep partials local and submit only `query_final`. Check its receipt and [round outcome](../../../docs/VOICE.md) before treating the turn as complete. The idle-slot regression exercises both sequences.
 
+## Evaluate labelled turns
+
+With calibrated weights (`--threshold` below 1 during training), score a labelled file without running a Host, replay, microphone or API key:
+
+```sh
+cargo run --locked --manifest-path kernel/Cargo.toml --no-default-features --example duplex_intent -- intent-linear.bin --evaluate turns.tsv
+```
+
+Each non-empty line is `label<TAB>text` with `label` in `stop`, `redirect`, `query`, `none` and 1–128 control-free Unicode scalar values. The file must be UTF-8, at most 8 MiB, contain at least one row and have no blank lines, unknown labels, extra tabs or empty text; malformed rows are rejected, not skipped. The command prints one JSON object:
+
+- `turns`, `labels` and `predictions` (the five columns are `stop`, `redirect`, `query`, `none`, `abstain`);
+- `confusion`: true-label rows in `labels` order by prediction columns;
+- `correct`: accepted predictions equal to the true label;
+- `missed_stops`: true `stop` turns answered with another accepted label;
+- `false_interruptions`: true non-`stop` turns answered `stop`;
+- `missed_redirects` and `wrong_redirects`: the two redirect error directions;
+- `abstentions`: threshold defer or no supported features; `unsupported_turns` is the no-feature subset.
+
+Abstentions are counted separately from missed and false decisions. The default threshold of 1 makes every turn abstain; choose and report a threshold on separate development data before comparing. `demo.tsv` only exercises the file and wiring; its counts are not accuracy evidence. The command makes no model or Host requests and does not measure audio latency.
+
 ## Train a small example
 
 [demo.tsv](demo.tsv) has 48 hand-written turns to test the file and inference path. Install the [optional packages](../requirements.txt) in a separate Python environment. The trainer defaults to CPU. Add `--device cuda:0` on a GPU machine. Use a new output filename for each experiment.

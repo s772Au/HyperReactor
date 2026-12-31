@@ -9,7 +9,7 @@ use hyperreactor_kernel::{
         program::{ProgramCtx, ProgramRegistry},
     },
     roi::Roi,
-    tracking::Forecast,
+    tracking::{Forecast, MotionSensor},
 };
 use serde_json::json;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -35,19 +35,30 @@ fn inspect(ctx: &mut ProgramCtx, endpoints: &Endpoints) -> Result<(), String> {
     Ok(())
 }
 
-// Only a prior observation can select a window. A late, missing or
-// differently numbered frame cannot substitute for the one it targeted.
+#[derive(Clone, Copy)]
+enum Aim {
+    Hold,
+    Nominal,
+    Capture,
+}
+
+#[derive(Clone, Copy)]
+enum Stream {
+    Strict,
+    Jitter,
+}
+
+// Only the previous estimate and timing metadata choose a crop. Pinning
+// checks the live grant again and must return the exact expected frame.
 fn sample(
     ctx: &mut ProgramCtx,
     to: Handle,
-    plan: Forecast,
-    ahead: bool,
-    now: u64,
+    center: (i32, i32),
+    id: u64,
+    sequence: u64,
+    captured_us: u64,
 ) -> Result<Option<(u64, bool)>, String> {
-    if now != plan.target_us {
-        return Ok(None);
-    }
-    let (x, y) = if ahead { plan.predicted } else { plan.measured };
+    let (x, y) = center;
     let roi = Roi::new(x - 1, y - 1, 3, 3).ok_or("invalid crop")?;
     let Some(pin) = ctx.pin_frame(Some(roi)) else {
         return Ok(None);
@@ -55,8 +66,9 @@ fn sample(
     let image = pin.frame();
     if image.geometry != roi
         || image.scene != 1
-        || image.captured_us != now
-        || plan.frame.checked_add(1) != Some(image.sequence)
+        || image.id != id
+        || image.captured_us != captured_us
+        || image.sequence != sequence
     {
         return Ok(None);
     }
@@ -71,7 +83,7 @@ fn sample(
     Ok(Some(result))
 }
 
-fn run(ahead: bool, revoke: bool) -> Vec<(u64, bool)> {
+fn run(stream: Stream, aim: Aim, revoke: bool) -> Vec<(u64, bool)> {
     let clock = Arc::new(ManualClock::new(1_000_000));
     let endpoints: Endpoints = Arc::default();
     let log = Arc::new(Mutex::new(Vec::new()));
@@ -79,29 +91,53 @@ fn run(ahead: bool, revoke: bool) -> Vec<(u64, bool)> {
     let base = Rights::FIRE | Rights::RUN | Rights::COMMIT | Rights::RENEW;
     let view = base | Rights::VIEW | Rights::SIGNAL | Rights::DELEGATE_FRAME;
     let (route, timer, received) = (endpoints.clone(), clock.clone(), log.clone());
-    let state = Mutex::new((Selection::new(), None, None));
+    let state = Mutex::new((Selection::new(), None::<MotionSensor>, None::<Forecast>));
     registry.install(program(
         1,
         view,
         Arc::new(move |ctx| {
             let now = timer.now();
             let to = route.get().ok_or("missing specialist")?.1;
-            let plan = state.lock().unwrap().2.take();
-            if let Some(plan) = plan
-                && let Some(hit) = sample(ctx, to, plan, ahead, now)?
-            {
-                received.lock().unwrap().push(hit);
-            }
-            // Ingest this frame only after scoring the previous plan.
             let Some(image) = ctx.latest_frame() else {
                 return Ok(());
             };
+            let center = {
+                let mut state = state.lock().unwrap();
+                let (_, sensor, plan) = &mut *state;
+                plan.take().and_then(|nominal| {
+                    if image.scene != 1
+                        || (matches!(stream, Stream::Strict)
+                            && (image.captured_us != now || nominal.target_us != now))
+                    {
+                        return None;
+                    }
+                    // Use the same eligible frames in all three arms.
+                    let aligned = sensor.as_ref()?.forecast_for_capture(
+                        now,
+                        image.sequence,
+                        image.captured_us,
+                    )?;
+                    Some(match aim {
+                        Aim::Hold => nominal.measured,
+                        Aim::Nominal => nominal.predicted,
+                        Aim::Capture => aligned.predicted,
+                    })
+                })
+            };
+            if let Some(center) = center
+                && let Some(hit) =
+                    sample(ctx, to, center, image.id, image.sequence, image.captured_us)?
+            {
+                received.lock().unwrap().push(hit);
+            }
+            // Ingest the pixels only after scoring. Never hold the state
+            // lock across a call to the specialist.
             let mut state = state.lock().unwrap();
             let (selection, reader, next) = &mut *state;
             if let Some(track) = selection.observe(ctx.source(), &image, now) {
                 *next = reader
                     .get_or_insert_with(|| track.motion_sensor())
-                    .forecast(now, now + STEP);
+                    .forecast(now, image.captured_us + STEP);
             }
             Ok(())
         }),
@@ -124,20 +160,49 @@ fn run(ahead: bool, revoke: bool) -> Vec<(u64, bool)> {
     let entry = host.kernel().resolve(2, "run").unwrap();
     assert!(host.kernel_mut().set_call_grant(watcher, entry, true));
 
-    // Stop on 5, reverse on 8, arrive late on 10 and disappear on 11.
-    let offsets = [0, 3, 6, 9, 9, 6, 3, 6, 9, 12, 15, 18];
-    let count = if revoke { 3 } else { offsets.len() };
-    for (i, dx) in offsets.into_iter().take(count).enumerate() {
+    // Tuples are capture interval, processing delay, and measured offset.
+    let samples: &[(u64, u64, Option<i32>)] = match stream {
+        Stream::Strict => &[
+            (STEP, 0, Some(0)),
+            (STEP, 0, Some(3)),
+            (STEP, 0, Some(6)),
+            (STEP, 0, Some(9)),
+            (STEP, 0, Some(9)),
+            (STEP, 0, Some(6)),
+            (STEP, 0, Some(3)),
+            (STEP, 0, Some(6)),
+            (STEP, 0, Some(9)),
+            (STEP + 1, 0, Some(12)),
+            (STEP, 0, None),
+            (STEP, 0, Some(18)),
+        ],
+        Stream::Jitter => &[
+            (STEP, 0, Some(0)),
+            (STEP, 1_000, Some(3)),
+            (2 * STEP, 6_000, Some(9)),
+            (STEP, 3_000, Some(9)),
+            (STEP, 2_000, Some(6)),
+            (2 * STEP, 4_000, Some(0)),
+            (STEP, 5_000, Some(-3)),
+            (STEP + 1, 6_000, Some(-6)),
+            (STEP, 1_000, None),
+            (STEP, 3_000, Some(-12)),
+        ],
+    };
+    let mut captured_us = clock.now();
+    let count = if revoke { 3 } else { samples.len() };
+    for (i, &(interval, delay, dx)) in samples.iter().take(count).enumerate() {
         let seq = i as u64 + 1;
-        let now = clock.advance(STEP + u64::from(seq == 10));
+        captured_us += interval;
+        let now = clock.advance(captured_us + delay - clock.now());
         if revoke && seq == 3 {
             assert!(
                 host.kernel_mut()
                     .revoke(None, watcher, Rights::VIEW, |_, _, _| true)
             );
         }
-        let x = (seq != 11).then_some(START + dx);
-        publish(&mut host, generation, Arc::new(frame(seq, now, x)));
+        let image = frame(seq, captured_us, dx.map(|d| START + d));
+        publish(&mut host, generation, Arc::new(image), now);
     }
     let rows = log.lock().unwrap().clone();
     check_rounds(&host, [(watcher, count), (specialist, rows.len())]);
@@ -154,8 +219,8 @@ pub fn compare() {
             .filter_map(|(id, found)| found.then_some(id))
             .collect::<Vec<_>>()
     };
-    let held = hits(run(false, false));
-    let ahead = hits(run(true, false));
+    let held = hits(run(Stream::Strict, Aim::Hold, false));
+    let ahead = hits(run(Stream::Strict, Aim::Nominal, false));
     assert_eq!(held, [5]);
     assert_eq!(ahead, [3, 4, 7, 9]);
     println!(
@@ -167,6 +232,35 @@ pub fn compare() {
     );
 }
 
+pub fn jitter() {
+    let frames = [3, 4, 5, 6, 7, 8, 9];
+    let hits = |aim| {
+        let rows = run(Stream::Jitter, aim, false);
+        assert!(rows.iter().map(|row| row.0).eq(frames), "{rows:?}");
+        rows.into_iter()
+            .filter_map(|(id, found)| found.then_some(id))
+            .collect::<Vec<_>>()
+    };
+    let held = hits(Aim::Hold);
+    let nominal = hits(Aim::Nominal);
+    let aligned = hits(Aim::Capture);
+    assert_eq!(held, [4]);
+    assert_eq!(nominal, [7, 8]);
+    assert_eq!(aligned, [3, 6, 7, 8]);
+    println!(
+        "{}",
+        json!({
+            "pixels_per_crop": 9, "frames": frames,
+            "held_hits": held, "nominal_hits": nominal, "capture_hits": aligned
+        })
+    );
+}
+
+#[test]
+fn changing_capture_intervals_are_separate_from_processing_delay() {
+    jitter();
+}
+
 #[test]
 fn the_specialist_counts_hits_using_only_the_delegated_crop() {
     compare();
@@ -174,5 +268,6 @@ fn the_specialist_counts_hits_using_only_the_delegated_crop() {
 
 #[test]
 fn a_forecast_never_replaces_the_view_grant() {
-    assert!(run(true, true).is_empty());
+    assert!(run(Stream::Strict, Aim::Nominal, true).is_empty());
+    assert!(run(Stream::Jitter, Aim::Capture, true).is_empty());
 }

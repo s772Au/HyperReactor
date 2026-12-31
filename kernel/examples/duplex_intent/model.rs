@@ -34,7 +34,7 @@ impl Network {
         Self::parse(&bytes).ok_or("invalid intent weights")
     }
 
-    fn parse(bytes: &[u8]) -> Option<Self> {
+    pub(super) fn parse(bytes: &[u8]) -> Option<Self> {
         let header = bytes.get(..HEADER)?;
         if &header[..8] != b"HRTI0001" {
             return None;

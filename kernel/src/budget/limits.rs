@@ -263,6 +263,9 @@ impl ModelLimits {
         if out.context == 0 {
             notes.push("context is zero; nothing can fit".to_owned());
         }
+        if out.max_output == 0 {
+            notes.push("max_output is zero; reserved output is zero".to_owned());
+        }
         (out, notes)
     }
 
@@ -301,5 +304,24 @@ fn merge(base: &mut Value, over: &Value) {
             }
         }
         (base, over) => *base = over.clone(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sanitized_reports_zero_max_output() {
+        let mut model = ModelLimits::deepseek();
+        model.max_output = 0;
+        assert!(model.validate().is_err());
+        let (clean, notes) = model.sanitized();
+        assert_eq!(clean.max_output, 0);
+        assert_eq!(clean.reserved_output(Some(128)), 0);
+        assert!(
+            notes.iter().any(|note| note.contains("max_output")),
+            "expected max_output note, got {notes:?}"
+        );
     }
 }

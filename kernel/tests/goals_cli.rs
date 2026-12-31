@@ -542,3 +542,65 @@ fn goals_cli_command_envelope_structure_and_recuse_edges_fail_before_ledger_open
     }
     let _ = fs::remove_dir_all(&root);
 }
+
+#[test]
+fn goals_cli_refuses_apply_while_another_writer_holds_the_path_lock_without_mutating() {
+    let root = temp("lock-busy");
+    let db = root.join("goals.sqlite");
+    let db_text = db.to_string_lossy().into_owned();
+    let create_path = root.join("create.json");
+    write_commands(
+        &create_path,
+        &[cmd(
+            "l-create",
+            OP,
+            0,
+            Some(0),
+            "CreateProposal",
+            serde_json::to_value(def(OP, 1, None)).unwrap(),
+        )],
+    );
+    assert_eq!(
+        ok_json(&run_apply(&db, OP, &create_path))["processed"].as_u64(),
+        Some(1)
+    );
+    let next_path = root.join("activate.json");
+    write_commands(
+        &next_path,
+        &[cmd(
+            "l-activate",
+            OP,
+            1,
+            Some(0),
+            "Activate",
+            json!({"goal_id": GOAL, "version": 1}),
+        )],
+    );
+
+    let hold = GoalLedger::open(&db, OP).expect("another writer holds the per-path lock");
+    let held = snap(&db);
+    let out = run_apply(&db, OP, &next_path);
+    assert_eq!(typed_error(&out), "ledger_busy");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("goal ledger is already owned by another writer or could not be locked"),
+        "{stderr}"
+    );
+    assert!(
+        !stderr.contains(&db_text) && !stderr.contains("goals.sqlite"),
+        "lock refusal must not echo the database or lock path: {stderr}"
+    );
+    assert_eq!(snap(&db), held, "lock refusal must not change the ledger");
+    drop(hold);
+
+    let applied = ok_json(&run_apply(&db, OP, &next_path));
+    assert_eq!(applied["processed"].as_u64(), Some(1));
+    assert_eq!(applied["results"][0]["result"]["goal_id"], json!(GOAL));
+    let after = ok_json(&run_read(&db, OP, "status", &[]));
+    assert_eq!(after["states"][0]["status"], json!("active"));
+    assert_eq!(after["states"][0]["revision"].as_u64(), Some(2));
+    assert_eq!(after["states"][0]["epoch"].as_u64(), Some(1));
+    assert_eq!(after["ledger"]["commands"].as_u64(), Some(2));
+    assert_eq!(after["ledger"]["audit_events"].as_u64(), Some(2));
+    let _ = fs::remove_dir_all(&root);
+}

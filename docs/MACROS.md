@@ -276,6 +276,7 @@ pub trait StepHost {
 
 - 每个请求带 `invocation`、`ticket`、`step`、该步骤的有效权限位、取消令牌（效果、程序、模型请求还带 `data_scope`）。
 - `resolve_target` 的 `query` 是代入 `$param` / `$step` 之后的模板，`{"$set": ...}` 节点原样保留，由宿主解析成动态集合。
+- 正式宿主 `MacroStepHost` 在解析 `{"$set": ...}` 时要求调用方持有 `view` 与 `hid` 权限且帧证据仍有效：支持从当前有效 `CandidateSnapshot` 按 `kind` / `label` / `ids` / `where` / `all` 解析为对象目标。点击效果可选 `task` / `scope`，由 `TargetSet` 提供去重、租约与隔离账本。拖拽效果暂不接受 `task` / `scope`，宿主会显式拒绝该组合。也支持按 `track` / `algorithm` / `version` 从实时跟踪绑定解析为物理坐标点；无匹配或观测过期时返回 `Ok(None)`（`Skipped(NoTarget)`）。
 - `Submission::Done(value)` 表示当场完成；`Submission::Accepted` 表示宿主接手，之后用 `settle` 报告结果。
 - `StepError`：`Unsupported`、`ModelUnavailable`、`Rejected`、`Failed`、`Uncertain`。不确定的步骤不重放（不变量 I7）。
 
@@ -485,3 +486,4 @@ Trigger 的正式配置可以直接把一轮调度交给一个已发布的宏：
 
 
 - **跨轮归因（T8）**：`macro.invoked`/`macro.step`/`macro.model.request`/`macro.finished` 在 `data` 带 `origin:"macro"`、`root_round`、`parent_round`、`invocation`；`macro.step` 的 `entries[]` 与 `macro.finished.steps[]` 给出步骤 `step_ticket`、效果 `stream:[kernel,sequence]`、程序/信号 `child_round`/`child_rounds` 与终态 `status`。每个宏效果在 `macro_host::effect` 里分配调用内局部 `effect_id`：每次调用持有独立单调计数器，从 1 起、每接受一个效果加 1，单次调用内即使前一效果已终结也不复用/不回退（顺序两个效果步骤得到 `[1,2]`）；新调用/重试是新 `invocation`，从 1 重新开始，并发宏之间也可同为 1 但因 `invocation`/`stream` 不同绝不串账。效果同时以 `(invocation, effect_id, step)` 和唯一内核 `stream` 记账；`device_bridge` 在派发前登记 `MacroEffectOrigin`，queued/dispatched/applied/rejected/uncertain 全部带 `round:null` 与同一组归属字段、设备 `ticket`。`DeviceBridge` 还保留实际设备终态（Applied/Rejected/Uncertain），因此宏步骤遇到不确定结果报告 `StepError::Uncertain` 而不是被脱敏成拒绝；终态事件在失败/迟到路径仍只结算一次。程序或信号步骤产生的子轮在 `round.started`、`round.finished`/`aborted` 带 `origin:"macro_step"`、`root_round`、`parent_round`、`invocation`、`step`、`via`。`macro.finished` 分开给 `started_us`、`outcome_us`、`device_end_us`（无设备效果时 `null`）、`finished_us`（排空后事件时刻）与 `drained`；父轮没有直属动作时 `first_action_us`/回执保持空，不拿宏效果代填。模型步骤的 `macro.model.request` 另带 `deadline_us`（绝对期限），`macro.step`/`macro.finished.steps[]` 的模型条目在收到 provider `Completed{usage}` 时带 `usage` 原始对象。`Projection`/`browser/panel.html`/`LatencyReport` 区分直属与派生效果：派生只计入直接父轮 `derived_effects`，`effects_without_round` 只保留真正未归属事件；`Report.derived_effect_events`、`Report.derived_effects` 与父轮 `derived_effects` 对齐，`overall.device_commit` 对每个应用效果只取样一次。字段与口径详见 `docs/OBSERVABILITY.md` 2.1/4/5。
+

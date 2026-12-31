@@ -356,6 +356,28 @@ impl Selector {
         Ok(selector)
     }
 
+    pub(in crate::host) fn from_parts(
+        ids: Option<Vec<u64>>,
+        kind: Option<String>,
+        label: Option<String>,
+    ) -> Result<Self, String> {
+        let mut map = serde_json::Map::new();
+        if let Some(ids) = ids {
+            map.insert("ids".to_owned(), json!(ids));
+        }
+        if let Some(kind) = kind {
+            map.insert("kind".to_owned(), json!(kind));
+        }
+        if let Some(label) = label {
+            map.insert("label".to_owned(), json!(label));
+        }
+        if map.is_empty() {
+            Self::parse(None)
+        } else {
+            Self::parse(Some(&Value::Object(map)))
+        }
+    }
+
     pub fn is_unrestricted(&self) -> bool {
         self.ids.is_none() && self.kind.is_none() && self.label.is_none()
     }
@@ -1181,7 +1203,7 @@ pub fn any_body() -> HostFn {
 /// The metadata and member visibility of one candidate observation version.
 /// A selector match requires both the member and its metadata to be from the
 /// exact version the ledger chose (or is about to validate).
-fn snapshot_accepts(
+pub(in crate::host) fn snapshot_accepts(
     candidates: &Arc<Mutex<Option<CandidateSnapshot>>>,
     selector: &Selector,
     candidate: Candidate,
@@ -1436,3 +1458,4 @@ mod tests {
         assert!(matches!(err, CandidateReject::Malformed(_)));
     }
 }
+

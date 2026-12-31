@@ -377,6 +377,65 @@ fn jsonl_lines_are_objects_with_seq_at_us_and_kind() {
 }
 
 #[test]
+fn jsonl_persists_sensitive_event_payloads_without_pattern_redaction() {
+    // G3 boundary: JSONL is a raw sensitive data surface (see
+    // docs/architecture/TRUST-BOUNDARIES.md). The sink serializes the payload
+    // as emitted; callers must emit already-redacted data if they need it.
+    // Updating this characterization test belongs to the D-01 decision.
+    let dir = temp_dir("raw-canary");
+    let path = dir.join("events.jsonl");
+    let sink = JsonlSink::open(&path, JsonlSinkConfig::default()).expect("open sink");
+    let event = ObsEvent {
+        seq: 9,
+        at_us: 1_500_000,
+        kind: EventKind::RoundAborted,
+        trigger: None,
+        round: Some(2),
+        data: json!({
+            "api_key": "sk-abcdefghijklmnopqrstuvwx",
+            "password": "hunter2",
+            "page_text": "SYNTHETIC-PAGE-TEXT-CANARY",
+            "model_body": "SYNTHETIC-MODEL-BODY-CANARY",
+            "changes": [{
+                "path": "input.blocks[0].text",
+                "before": "SYNTHETIC-BEFORE-CANARY",
+                "after": "SYNTHETIC-AFTER-CANARY",
+            }],
+        }),
+    };
+    assert!(sink.write(&event));
+    sink.close();
+
+    let raw = std::fs::read_to_string(&path).expect("read jsonl");
+    for canary in [
+        "sk-abcdefghijklmnopqrstuvwx",
+        "hunter2",
+        "SYNTHETIC-PAGE-TEXT-CANARY",
+        "SYNTHETIC-MODEL-BODY-CANARY",
+        "SYNTHETIC-BEFORE-CANARY",
+        "SYNTHETIC-AFTER-CANARY",
+    ] {
+        assert!(
+            raw.contains(canary),
+            "JSONL serializes the emitted payload unchanged: {canary} missing"
+        );
+    }
+    let line: Value = serde_json::from_str(raw.trim()).expect("json line");
+    assert_eq!(line["seq"], json!(9));
+    assert_eq!(line["kind"], json!("round.aborted"));
+    assert_eq!(
+        line["data"]["api_key"],
+        json!("sk-abcdefghijklmnopqrstuvwx")
+    );
+    assert_eq!(line["data"]["password"], json!("hunter2"));
+    assert_eq!(
+        line["data"]["changes"][0]["before"],
+        json!("SYNTHETIC-BEFORE-CANARY")
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn jsonl_rotates_when_the_file_exceeds_the_configured_size() {
     let dir = temp_dir("rotate");
     let path = dir.join("events.jsonl");
