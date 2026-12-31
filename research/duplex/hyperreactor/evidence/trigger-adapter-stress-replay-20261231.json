@@ -1,0 +1,169 @@
+{
+  "schema": "hyperreactor.trigger.adapter-stress-replay/1",
+  "date": "2026-12-31",
+  "model_revision": "fusion@stress-replay",
+  "clock": {
+    "now_us": 1000000,
+    "observed_age_us": 10000
+  },
+  "cases": [
+    {
+      "id": "partial_redirect",
+      "kind": "partial",
+      "expected_status": "defer",
+      "output": {
+        "schema": "hyperreactor.trigger.model-advice/1",
+        "status": "defer",
+        "source": "fusion",
+        "intent": "redirect",
+        "confidence": 0.9,
+        "model_revision": "fusion@stress-replay",
+        "input_revision": "r1",
+        "utterance_id": 201,
+        "observed_at_us": 990000,
+        "execution_authorized": false,
+        "reason": "partial transcript is not a final input"
+      },
+      "auto_execution_invoked": false
+    },
+    {
+      "id": "stale_revision_stop",
+      "kind": "revision",
+      "expected_status": "abstain",
+      "output": {
+        "schema": "hyperreactor.trigger.model-advice/1",
+        "status": "abstain",
+        "source": "fusion",
+        "intent": "stop",
+        "confidence": 0.96,
+        "model_revision": "fusion@stress-replay",
+        "input_revision": "r1",
+        "utterance_id": 202,
+        "observed_at_us": 990000,
+        "execution_authorized": false,
+        "reason": "input revision is stale"
+      },
+      "auto_execution_invoked": false
+    },
+    {
+      "id": "current_revision_query",
+      "kind": "revision",
+      "expected_status": "suggestion",
+      "output": {
+        "schema": "hyperreactor.trigger.model-advice/1",
+        "status": "suggestion",
+        "source": "fusion",
+        "intent": "query",
+        "confidence": 0.91,
+        "model_revision": "fusion@stress-replay",
+        "input_revision": "r2",
+        "utterance_id": 202,
+        "observed_at_us": 990000,
+        "execution_authorized": false,
+        "reason": "candidate"
+      },
+      "auto_execution_invoked": false
+    },
+    {
+      "id": "audio_text_conflict",
+      "kind": "conflict",
+      "expected_status": "abstain",
+      "output": {
+        "schema": "hyperreactor.trigger.model-advice/1",
+        "status": "abstain",
+        "source": "fusion",
+        "intent": "stop",
+        "confidence": 0.98,
+        "model_revision": "fusion@stress-replay",
+        "input_revision": "r2",
+        "utterance_id": 203,
+        "observed_at_us": 990000,
+        "execution_authorized": false,
+        "reason": "text and audio candidates conflict"
+      },
+      "auto_execution_invoked": false
+    },
+    {
+      "id": "interrupt_stop_candidate",
+      "kind": "interrupt",
+      "expected_status": "suggestion",
+      "output": {
+        "schema": "hyperreactor.trigger.model-advice/1",
+        "status": "suggestion",
+        "source": "fusion",
+        "intent": "stop",
+        "confidence": 0.97,
+        "model_revision": "fusion@stress-replay",
+        "input_revision": "r2",
+        "utterance_id": 204,
+        "observed_at_us": 990000,
+        "execution_authorized": false,
+        "reason": "candidate"
+      },
+      "auto_execution_invoked": false
+    },
+    {
+      "id": "interrupt_stop_stale",
+      "kind": "interrupt_revision",
+      "expected_status": "abstain",
+      "output": {
+        "schema": "hyperreactor.trigger.model-advice/1",
+        "status": "abstain",
+        "source": "fusion",
+        "intent": "stop",
+        "confidence": 0.97,
+        "model_revision": "fusion@stress-replay",
+        "input_revision": "r1",
+        "utterance_id": 204,
+        "observed_at_us": 990000,
+        "execution_authorized": false,
+        "reason": "input revision is stale"
+      },
+      "auto_execution_invoked": false
+    },
+    {
+      "id": "low_confidence_redirect",
+      "kind": "threshold",
+      "expected_status": "abstain",
+      "output": {
+        "schema": "hyperreactor.trigger.model-advice/1",
+        "status": "abstain",
+        "source": "fusion",
+        "intent": "redirect",
+        "confidence": 0.6,
+        "model_revision": "fusion@stress-replay",
+        "input_revision": "r2",
+        "utterance_id": 205,
+        "observed_at_us": 990000,
+        "execution_authorized": false,
+        "reason": "confidence below advisory threshold"
+      },
+      "auto_execution_invoked": false
+    }
+  ],
+  "summary": {
+    "case_count": 7,
+    "status_counts": {
+      "defer": 1,
+      "abstain": 4,
+      "suggestion": 2
+    },
+    "all_effect_free": true,
+    "auto_execution_invoked": false
+  },
+  "interpretation": [
+    "partial final=false inputs defer",
+    "stale revision inputs abstain before any suggestion",
+    "audio/text disagreement abstains",
+    "a current final stop is only an advisory suggestion and does not execute interruption",
+    "stale stop after a revision abstains",
+    "low confidence abstains"
+  ],
+  "limitations": [
+    "deterministic contract replay, not microphone or ASR traffic",
+    "single-threaded cases without wall-clock contention or network loss",
+    "trusted Host Stop and cancellation receipts were not invoked",
+    "no model weights or automatic device path are connected"
+  ]
+}
+

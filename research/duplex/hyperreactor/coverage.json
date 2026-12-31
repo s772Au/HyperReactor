@@ -138,7 +138,9 @@
       "name": "MINDs14 speech specialist",
       "artifacts": [
         "artifacts/hr-minds14-audio-head-v3-20261231/result.pt",
-        "artifacts/hr-minds14-audio-head-v3-seed44-20261231/result.pt"
+        "artifacts/hr-minds14-audio-head-v3-seed44-20261231/result.pt",
+        "evidence/minds14-audio-followup-seeds45-46.json",
+        "evidence/MINDS14-AUDIO-FOLLOWUP-20261231.md"
       ],
       "metrics": {
         "seed43": {
@@ -665,13 +667,25 @@
       "status": "trained_and_replayed",
       "limitations": [
         "generic banking labels"
-      ]
+      ],
+      "followup_seeds45_46": {
+        "accuracy_mean": 0.7178217821782178,
+        "accuracy_sample_stddev": 0.007001057239470774,
+        "macro_f1_mean": 0.7199984646662001,
+        "macro_f1_sample_stddev": 0.006542715891777353,
+        "p95_ms_head_only_after_frozen_encoder_mean": 0.1864835,
+        "data_sha256": "cea0246e1a54afe5a3ab9d9542baa53c7cb45fc8f4e28e7872ebafefb25ba99d",
+        "label_policy": "preserve original 14 MINDs14 labels, no HyperReactor mapping",
+        "warning": "real public speech but generic single-language banking task"
+      }
     },
     {
       "name": "MINDs14 text specialist",
       "artifacts": [
         "artifacts/hr-minds14-text-head-v1-20261231/result.pt",
-        "artifacts/hr-minds14-text-head-v1-seed44-20261231/result.pt"
+        "artifacts/hr-minds14-text-head-v1-seed44-20261231/result.pt",
+        "evidence/minds14-text-followup-seeds45-46.json",
+        "evidence/MINDS14-TEXT-FOLLOWUP-20261231.md"
       ],
       "metrics": {
         "seed43": {
@@ -1194,13 +1208,25 @@
       "status": "trained_and_replayed",
       "limitations": [
         "generic banking labels"
-      ]
+      ],
+      "followup_seeds45_46": {
+        "accuracy_mean": 0.9306930693069306,
+        "accuracy_sample_stddev": 0.028004228957883015,
+        "macro_f1_mean": 0.9273288271878497,
+        "macro_f1_sample_stddev": 0.03163327443796936,
+        "p95_ms_head_only_after_frozen_encoder_mean": 0.117762,
+        "data_sha256": "cea0246e1a54afe5a3ab9d9542baa53c7cb45fc8f4e28e7872ebafefb25ba99d",
+        "label_policy": "preserve original 14 MINDs14 labels, no HyperReactor mapping",
+        "warning": "generic single-language banking task"
+      }
     },
     {
       "name": "MINDs14 paired fusion",
       "artifacts": [
         "artifacts/hr-minds14-fusion-head-v1-20261231/result.pt",
-        "artifacts/hr-minds14-fusion-head-v1-seed44-20261231/result.pt"
+        "artifacts/hr-minds14-fusion-head-v1-seed44-20261231/result.pt",
+        "evidence/minds14-fusion-followup-seeds45-47.json",
+        "evidence/MINDS14-FUSION-FOLLOWUP-20261231.md"
       ],
       "metrics": {
         "seed43": {
@@ -1725,7 +1751,25 @@
       "status": "trained_and_replayed",
       "limitations": [
         "ground-truth transcription, generic banking labels"
-      ]
+      ],
+      "followup_seeds45_47": {
+        "accuracy_mean": 0.9405940594059405,
+        "accuracy_sample_stddev": 0.026195557535292936,
+        "accuracy_range": [
+          0.9108910891089109,
+          0.9603960396039604
+        ],
+        "macro_f1_mean": 0.9397032141638222,
+        "macro_f1_sample_stddev": 0.032868662903338626,
+        "macro_f1_range": [
+          0.9018028056357575,
+          0.9603907370824664
+        ],
+        "p95_ms_head_only_after_frozen_encoders_mean": 0.146156,
+        "p95_ms_head_only_after_frozen_encoders_max": 0.184781,
+        "data_sha256": "cea0246e1a54afe5a3ab9d9542baa53c7cb45fc8f4e28e7872ebafefb25ba99d",
+        "warning": "three independent seeds on generic MINDs14 banking intents; not HyperReactor stop/redirect evidence"
+      }
     },
     {
       "name": "HyperReactor four-label paired fusion",
@@ -1842,7 +1886,9 @@
       "name": "target recognition v2",
       "artifacts": [
         "artifacts/hr-specialists-v2-20261231/target.pt",
-        "artifacts/hr-specialists-v2-20261231/target.json"
+        "artifacts/hr-specialists-v2-20261231/target.json",
+        "evidence/specialists-followup-seeds31-41-37-43.json",
+        "evidence/SPECIALISTS-FOLLOWUP-20261231.md"
       ],
       "metrics": {
         "schema": "hyperreactor.target-recognizer.synthetic/1",
@@ -1861,13 +1907,24 @@
       "status": "trained_and_replayed",
       "limitations": [
         "synthetic bright-square scenes, read-only coordinates"
-      ]
+      ],
+      "followup_seed41": {
+        "center_mae_normalized": 0.03536402806639671,
+        "center_p95_normalized": 0.08320531249046326,
+        "presence_precision": 1.0,
+        "presence_recall": 1.0,
+        "checkpoint_sha256": "41036659bdf33e2bfabb793a858162661aa82e7b35a2e3c2f7bf02fe3272b887",
+        "resource": "gpuhub-a/gpu0",
+        "warning": "synthetic bright-square scenes only"
+      }
     },
     {
       "name": "motion prediction v2",
       "artifacts": [
         "artifacts/hr-specialists-v2-20261231/motion.pt",
-        "artifacts/hr-specialists-v2-20261231/motion.json"
+        "artifacts/hr-specialists-v2-20261231/motion.json",
+        "evidence/specialists-followup-seeds31-41-37-43.json",
+        "evidence/SPECIALISTS-FOLLOWUP-20261231.md"
       ],
       "metrics": {
         "schema": "hyperreactor.motion-predictor.synthetic/2",
@@ -1886,7 +1943,16 @@
       "status": "trained_and_replayed",
       "limitations": [
         "synthetic tracks, advisory forecast"
-      ]
+      ],
+      "followup_seed43": {
+        "model_mae_px": 0.7798503041267395,
+        "model_p95_px": 1.710705041885376,
+        "constant_velocity_mae_px": 2.170219898223877,
+        "constant_velocity_p95_px": 7.753194332122803,
+        "checkpoint_sha256": "77ac1ca3e9fc5827d080109f738e06c5e10bf6ea21982fb90afde6d81a3d5bd5",
+        "resource": "gpuhub-b/gpu0",
+        "warning": "synthetic tracks only; advisory forecast"
+      }
     }
   ],
   "integration": {
@@ -1899,13 +1965,30 @@
     "all_effect_free": true,
     "host_llm_passed_tests": 164,
     "voice_control_passed_tests": 53,
-    "remote_main_commit": "7d5a7f219ebb157afd4247352b3ac74101173beb"
+    "remote_main_commit": "13a43eaf3780a7d89c84c5c43f6bb41b5cfff739"
   },
   "queue": {
-    "revision": 202,
-    "digest": "9f7be447c4577b089108dd42dfae279217baa61d9986bce0e3d9f273d1c15826",
+    "revision": 229,
+    "digest": "19882ad8a39c70108da76cb6d810f5ee9d1e920f7a416ed21a8d773bb74499ea",
     "leases": 0,
-    "audit_last_seq": 221
+    "audit_last_seq": 249
   },
-  "environment": "environment.json"
+  "environment": "environment.json",
+  "stress_replay": {
+    "artifact": "evidence/trigger-adapter-stress-replay-20261231.json",
+    "summary": {
+      "case_count": 7,
+      "defer": 1,
+      "abstain": 4,
+      "suggestion": 2,
+      "all_effect_free": true,
+      "auto_execution_invoked": false
+    },
+    "limitations": [
+      "deterministic contract replay, not microphone or ASR traffic",
+      "no wall-clock contention, network loss, or device-effect path"
+    ]
+  }
 }
+
+

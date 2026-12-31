@@ -1,6 +1,6 @@
 # 公开实验记录
 
-更新时间：2026-12-31 21:40 UTC
+更新时间：2026-12-31 22:08 UTC
 这里只登记可公开复现的元数据。私有权重、密钥、原始音频和设备登录信息不进入仓库。
 
 ## GPUHub text-audio fast path
@@ -30,3 +30,11 @@
 - A0 已有一次受控 DeepSeek 设计回合。模型请求 1 次，设备动作 0，权限变化 0，Host 退出码 0。
 - A1 任务限制为提案文本、固定基线哈希、限定路径和零动作。提案捕获和独立验收器已通过离线样例，但当前台账仍保持 A0，等待独立回放和可审计的模型提案证据。
 - 真实供应商调用、Harness 输出和模型训练结果都不能扩大 Trigger 权限或替代 Host 的取消、回执和紧急停止路径。
+
+
+## Trigger origin/recovery hot-path replay · #818
+
+- 基线：`13a43eaf3780a7d89c84c5c43f6bb41b5cfff739`
+- 变更：缓存 built-in slot、用集合索引 pending coverage、预分配 checkpoint 容器，并避免 ASCII 指令匹配的整串 lowercase 分配。
+- 证据：origin 9/9、host recovery 29/29、program pending recovery 2/2、all-targets check、`git diff --check`，GitHub Actions run 53044474869 的 core 与 unix-adapter 均成功。
+- 边界：该项只优化现有规则路径，没有扩大 Trigger 权限、设备动作或真实 ASR 结论。
