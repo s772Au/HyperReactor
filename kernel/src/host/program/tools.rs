@@ -1000,7 +1000,7 @@ impl ToolState {
         }
         let receipt = match status {
             Status::Success => targets::Receipt::Success,
-            Status::Failed if uncertain => targets::Receipt::Uncertain,
+            _ if uncertain => targets::Receipt::Uncertain,
             Status::Cancelled
             | Status::Denied
             | Status::Stale
@@ -1456,6 +1456,139 @@ mod tests {
             })
             .unwrap_err();
         assert!(matches!(err, CandidateReject::Malformed(_)));
+    }
+
+    #[test]
+    fn settle_any_quarantines_uncertain_non_success_statuses_and_releases_certain_failures() {
+        use crate::{
+            Kernel, Ring,
+            contract::{
+                TriggerConfig,
+                config::{ExternalSpec, RenewMode, SourceKind, TargetKind},
+            },
+            triggers::Event,
+        };
+
+        let mut cfg = TriggerConfig::default();
+        cfg.source.kind = SourceKind::External;
+        cfg.source.external = Some(ExternalSpec {
+            channel: "ch".to_owned(),
+        });
+        cfg.target.kind = TargetKind::Llm;
+        cfg.lifecycle.renew_mode = RenewMode::Auto;
+        cfg.limits.expires_at_us = Some(u64::MAX / 2);
+        cfg.limits.max_fires = Some(100);
+        cfg.schedule.max_inflight = Some(4);
+        let cfg = std::sync::Arc::new(cfg);
+
+        let make_stream = |kernel: &mut Kernel, now: u64| -> Stream {
+            let turns = kernel.deliver(
+                Event::ExternalChannel {
+                    channel: "ch".to_owned(),
+                },
+                now,
+                |_| true,
+            );
+            let turn = turns.into_iter().next().expect("turn available");
+            kernel.open_stream(turn, now).expect("stream opens")
+        };
+
+        let cases = [
+            (Status::Failed, true, Disposition::Quarantined, Some(targets::QuarantineReason::Uncertain)),
+            (Status::Cancelled, true, Disposition::Quarantined, Some(targets::QuarantineReason::Uncertain)),
+            (Status::Denied, true, Disposition::Quarantined, Some(targets::QuarantineReason::Uncertain)),
+            (Status::Stale, true, Disposition::Quarantined, Some(targets::QuarantineReason::Uncertain)),
+            (Status::Cancelled, false, Disposition::Released, None),
+            (Status::Denied, false, Disposition::Released, None),
+            (Status::Stale, false, Disposition::Released, None),
+            (Status::Failed, false, Disposition::Released, None),
+        ];
+
+        for (idx, (status, uncertain, want_disp, want_reason)) in cases.into_iter().enumerate() {
+            let now = 10_000 + (idx as u64) * 100;
+            let mut kernel = Kernel::new(1);
+            let handle = kernel
+                .register_config(0, Ring::Reactor, Rights::ALL, cfg.clone(), 1_000)
+                .unwrap();
+            let mut state = ToolState::new();
+            state
+                .publish_candidates(&CandidateObservation {
+                    items: vec![adapter::Candidate {
+                        object_id: 42,
+                        kind: "button".into(),
+                        label: "pay".into(),
+                        x: 0,
+                        y: 0,
+                        w: 10,
+                        h: 10,
+                        selected: false,
+                        generation: 1,
+                    }],
+                    namespace: 1,
+                    epoch: 1,
+                    revision: 1,
+                    captured_us: now,
+                    dpr: 1.0,
+                    viewport: adapter::Viewport { w: 100, h: 100, dpr: 1.0 },
+                    roi: None,
+                    request: 1,
+                    generation: 1,
+                    issuer: None,
+                    required: Rights::VIEW | Rights::HID,
+                    origin: CandidateOrigin::Injected,
+                })
+                .expect("publish candidates");
+
+            let set = state.any_set(Roi::new(0, 0, 100, 100).unwrap(), 1_000_000);
+            let task = TaskKey {
+                scope: 1,
+                id: task_hash(&format!("case-{idx}")),
+            };
+            let stream = make_stream(&mut kernel, now);
+            let grant = set.grant_where(handle, |_, _| true).scoped(task).unwrap();
+            grant.bind(stream);
+            let lease = grant
+                .request(handle, |_, _| true)
+                .unwrap()
+                .reserve(now)
+                .expect("reserve member 42");
+            assert_eq!(lease.candidate.id.object, 42);
+            state.track_any(stream, set.clone(), task);
+
+            let got = state.settle_any(stream, status, uncertain, now + 1);
+            assert_eq!(got, Some(want_disp), "status={status:?} uncertain={uncertain}");
+            let quarantined = set.quarantined(task);
+            match want_reason {
+                Some(reason) => {
+                    assert_eq!(quarantined.len(), 1);
+                    assert_eq!(quarantined[0].id.object, 42);
+                    assert_eq!(quarantined[0].reason, reason);
+                    // Must not be re-selected while quarantined.
+                    let s2 = make_stream(&mut kernel, now + 2);
+                    let g2 = set.grant_where(handle, |_, _| true).scoped(task).unwrap();
+                    g2.bind(s2);
+                    assert!(g2.request(handle, |_, _| true).unwrap().reserve(now + 2).is_none());
+                    let _ = kernel.abort_stream(s2, now + 2);
+                }
+                None => {
+                    assert!(quarantined.is_empty());
+                    // Certain failure releases member 42 for the next attempt.
+                    let s2 = make_stream(&mut kernel, now + 2);
+                    let g2 = set.grant_where(handle, |_, _| true).scoped(task).unwrap();
+                    g2.bind(s2);
+                    let next = g2
+                        .request(handle, |_, _| true)
+                        .unwrap()
+                        .reserve(now + 2)
+                        .expect("released member 42");
+                    assert_eq!(next.candidate.id.object, 42);
+                    std::mem::forget(next);
+                    let _ = kernel.abort_stream(s2, now + 2);
+                }
+            }
+            std::mem::forget(lease);
+            let _ = kernel.abort_stream(stream, now + 3);
+        }
     }
 }
 
