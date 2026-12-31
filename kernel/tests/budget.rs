@@ -836,6 +836,51 @@ fn amr_eco_has_a_separate_output_reserve_ceiling() {
 }
 
 #[test]
+fn preset_name_aliases_are_case_insensitive_and_canonicalize() {
+    let deepseek = ModelLimits::deepseek();
+    for alias in [
+        "deepseek",
+        "deepseek-flash",
+        "deepseek-v4.1-flash",
+        "DeepSeek",
+        "DEEPSEEK-FLASH",
+        "DeepSeek-V4.1-Flash",
+    ] {
+        let limits = ModelLimits::preset(alias).unwrap_or_else(|| panic!("alias {alias:?}"));
+        assert_eq!(limits, deepseek, "alias {alias:?}");
+        assert_eq!(
+            limits.name, "deepseek-flash",
+            "canonical name for {alias:?}"
+        );
+    }
+    let minimax = ModelLimits::minimax_m4();
+    for alias in [
+        "minimax-m4",
+        "minimax_m4",
+        "m4",
+        "MiniMax-M4",
+        "MINIMAX_M4",
+        "M4",
+    ] {
+        let limits = ModelLimits::preset(alias).unwrap_or_else(|| panic!("alias {alias:?}"));
+        assert_eq!(limits, minimax, "alias {alias:?}");
+        assert_eq!(limits.name, "minimax-m4", "canonical name for {alias:?}");
+    }
+    let eco = ModelLimits::preset("DEEPSEEK-V4.1-FLASH-ECO-1214")
+        .expect("documented eco alias is case-insensitive");
+    assert_eq!(eco.name, "deepseek-v4.1-flash-eco-1214");
+    assert_eq!(
+        (eco.context, eco.max_output, eco.default_output),
+        (1_000_000, 384_000, 2_048)
+    );
+    for unknown in ["", "gpt", "deepseek-v4.1-flash-eco", "m40", "minimax-m4.1"] {
+        assert!(
+            ModelLimits::preset(unknown).is_none(),
+            "unknown preset {unknown:?}"
+        );
+    }
+}
+#[test]
 fn presets_serialize_and_accept_overrides() {
     assert_eq!(
         ModelLimits::preset("deepseek-flash"),
