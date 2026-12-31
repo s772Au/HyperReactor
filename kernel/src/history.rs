@@ -242,8 +242,11 @@ impl Verb {
     }
 }
 
-/// `Node` covers exactly one checkpoint. `Branch` covers every checkpoint of
-/// the branch the node belongs to: its lineage plus the edits filed into it.
+/// `Node` covers exactly one checkpoint. `Branch` covers every checkpoint
+/// reached from the stored branch root by `parent` children and `edited_into`
+/// edits, recursively (the `cover` closure); a node may be covered by several
+/// branch grants, for example its lineage root and the root of an enclosing
+/// edit branch.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Scope {
     Node,
@@ -1817,13 +1820,19 @@ impl Archive {
     fn branch_of(&self, id: i64) -> Result<i64> {
         Ok(self.locate(id)?.0)
     }
-    /// Most permissive grant of `verb` covering `node` inside `branch`.
+    /// Most permissive grant of `verb` covering `node`: a `node` grant on that
+    /// exact node, or a `branch` grant stored at any branch root whose coverage
+    /// includes it. The recursive `up` walk is the reverse of `cover`'s
+    /// downward closure: from `node` through its `parent` chain and every
+    /// `edited_into` branch an edit on that chain was filed into. `locate`/
+    /// `branch_of` keep their documented single-branch answer; a node may be
+    /// covered by several branch grants (for example the root R and the edit
+    /// branch root E for a child C of E). `clearance` is the node's own.
     fn find_at(
         &self,
         who: &Principal,
         verb: Verb,
         node: i64,
-        branch: i64,
         clearance: i64,
     ) -> Result<Option<Grant>> {
         if i64::from(who.clearance) < clearance {
@@ -1845,13 +1854,17 @@ impl Archive {
         // node is still considered below, so an unrelated source survives.
         let pending = self.pending_reads.ids();
         let mut stmt = self.db.prepare_cached(
-            "SELECT id,holder,verb,scope,node,fields,issuer,derived_from,at FROM grants
-             WHERE holder=?1 AND verb=?2 AND (node=?3 OR (scope='branch' AND node=?4))
+            "WITH RECURSIVE up(id) AS (
+               SELECT ?4 UNION
+               SELECT c.parent FROM up u JOIN checkpoints c ON c.id=u.id WHERE c.parent IS NOT NULL UNION
+               SELECT c.edited_into FROM up u JOIN checkpoints c ON c.id=u.id WHERE c.edited_into IS NOT NULL)
+             SELECT id,holder,verb,scope,node,fields,issuer,derived_from,at FROM grants
+             WHERE holder=?1 AND verb=?2 AND (node=?3 OR (scope='branch' AND node IN (SELECT id FROM up)))
              ORDER BY fields IS NULL DESC, id",
         )?;
         let mut rows = stmt
             .query_map(
-                params![who.id, verb.name(), node, branch],
+                params![who.id, verb.name(), node, node],
                 grant_row_from,
             )?;
         while let Some(row) = rows.next() {
@@ -1862,6 +1875,22 @@ impl Archive {
         }
         Ok(None)
     }
+    /// `write` authorizes the branch an edit is actually filed into, which is
+    /// `branch_of(target)` (see `publish`: `into.unwrap_or(id)` is resolved
+    /// through `branch_of` and stored as `edited_into`). Resolve that canonical
+    /// branch root first, then match Write branch grants at every root whose
+    /// coverage reaches it (the `up` walk from `branch`, the same set
+    /// `cover(who, Verb::Write)` uses for the published node's branch).
+    ///
+    /// Checking the target node's own coverage instead would be unsound for an
+    /// edit node E: E is covered by its edit-branch root E, but an edit filed
+    /// into E is published under `branch_of(E)` (its `edited_into` ancestor),
+    /// where an E-root Write grant does not reach. `into=Some(C)` (with
+    /// `branch_of(C)=E`) is covered by both the E-root and the R-root Write
+    /// grants because `up(E)` includes R; `into=Some(E)` (with
+    /// `branch_of(E)=R`) is covered only by a Write grant reaching R because
+    /// `up(R)` excludes E. Clearance and content classes remain those of the
+    /// target node.
     fn find_write(&self, who: &Principal, target: i64) -> Result<Option<Grant>> {
         let (branch, clearance) = self.locate(target)?;
         if i64::from(who.clearance) < clearance {
@@ -1879,8 +1908,13 @@ impl Archive {
         }
         let pending = self.pending_reads.ids();
         let mut stmt = self.db.prepare_cached(
-            "SELECT id,holder,verb,scope,node,fields,issuer,derived_from,at FROM grants
-             WHERE holder=?1 AND verb='write' AND scope='branch' AND node=?2",
+            "WITH RECURSIVE up(id) AS (
+               SELECT ?2 UNION
+               SELECT c.parent FROM up u JOIN checkpoints c ON c.id=u.id WHERE c.parent IS NOT NULL UNION
+               SELECT c.edited_into FROM up u JOIN checkpoints c ON c.id=u.id WHERE c.edited_into IS NOT NULL)
+             SELECT id,holder,verb,scope,node,fields,issuer,derived_from,at FROM grants
+             WHERE holder=?1 AND verb='write' AND scope='branch' AND node IN (SELECT id FROM up)
+             ORDER BY id",
         )?;
         let mut rows = stmt
             .query_map(params![who.id, branch], grant_row_from)?;
@@ -1898,32 +1932,43 @@ impl Archive {
     /// lineage it was derived from. A cross-branch edit also needs write
     /// access to the target branch. Ring never takes part.
     fn authorize(&self, who: &Principal, id: i64, into: Option<i64>) -> Result<Authority> {
-        let (_, edited_from, _, _) = self.node_row(id)?;
-        if let Some(t) = into {
-            self.node_row(t)?;
-        }
         if who.is_host() {
+            self.node_row(id)?;
+            if let Some(t) = into {
+                self.node_row(t)?;
+            }
             return Ok(Authority {
                 edit: None,
                 read: None,
                 write: None,
             });
         }
-        let (own_branch, own_clearance) = self.locate(id)?;
+        // A missing source or target is answered exactly like an existing node
+        // the caller has no rights to (Denied), never a distinct Invalid error
+        // that would let an unauthorized caller probe node existence.
+        let (_, edited_from, _, own_clearance) = match self.node_row(id) {
+            Ok(row) => row,
+            Err(Error::Invalid) => return Err(Error::Denied),
+            Err(error) => return Err(error),
+        };
+        if let Some(t) = into {
+            match self.node_row(t) {
+                Ok(_) => {}
+                Err(Error::Invalid) => return Err(Error::Denied),
+                Err(error) => return Err(error),
+            }
+        }
         let edit = self
-            .find_at(who, Verb::Edit, id, own_branch, own_clearance)?
+            .find_at(who, Verb::Edit, id, own_clearance)?
             .ok_or(Error::Denied)?;
         let mut chains = vec![self.lineage(id)?];
         if let Some(s) = edited_from {
             chains.push(self.lineage(s)?);
         }
         let mut read = None;
-        for (i, chain) in chains.iter().enumerate() {
-            let branch = if i == 0 { own_branch } else { chain[0].0 };
+        for chain in &chains {
             for &(n, clearance) in chain {
-                let g = self
-                    .find_at(who, Verb::Read, n, branch, clearance)?
-                    .ok_or(Error::Denied)?;
+                let g = self.find_at(who, Verb::Read, n, clearance)?.ok_or(Error::Denied)?;
                 // A field-restricted reader could otherwise republish the
                 // hidden fields through an edit of its own.
                 if g.fields.is_some() {
@@ -2878,7 +2923,13 @@ impl Archive {
             self.node_row(id)?;
             return Ok(true);
         }
-        let (branch, clearance) = self.locate(id)?;
+        // Missing and existing-but-unauthorized both answer false for a
+        // non-host caller: the error type does not reveal node existence.
+        let (_, clearance) = match self.locate(id) {
+            Ok(found) => found,
+            Err(Error::Invalid) => return Ok(false),
+            Err(error) => return Err(error),
+        };
         if i64::from(who.clearance) < clearance {
             return Ok(false);
         }
@@ -2893,7 +2944,7 @@ impl Archive {
             }
         }
         Ok(self
-            .find_at(who, Verb::Read, id, branch, clearance)?
+            .find_at(who, Verb::Read, id, clearance)?
             .is_some_and(|grant| grant.fields.is_none()))
     }
 

@@ -62,11 +62,12 @@
 
 ### 1.5 判定
 
-- 覆盖：`node` 授权覆盖该节点；`branch` 授权覆盖分支根的全部后代节点，以及 `edited_into` 指向该分支的编辑节点。
+- 覆盖：`node` 授权只覆盖该节点；`branch` 授权覆盖所存分支根自身、沿 `parent` 的全部后代，以及 `edited_into` 指向覆盖内任一节点的编辑节点，并继续沿这些编辑节点向下传递（即 `cover` 的递归边：`parent` 子节点 + `edited_into` 指向覆盖内节点的编辑）。一个节点可被多个 branch 授权同时覆盖：例如 R 的 branch 授权覆盖 R→编辑节点 E（`edited_into=R`）→普通子节点 C（`parent=E`）→C 的后代，而 `branch_of(C)=E` 的 E 根 branch 授权也覆盖 E、C 及后代（`branch_of(E)=R`，所以 `grant(Scope::Branch, E)` 仍归一为 R；合法登记 E 根 branch 授权的入口是 `branch_of(C)=E` 的 C 等节点，存下的 `node=E`）。`authorized`、`select_as`、`may_read`、`load_for`、`edit_as`/`edit_field_as` 的 read/edit 全部按同一覆盖集合取授权并集；`into=Some(t)` 的 `write` 则按实际落点分支 `branch_of(t)` 的覆盖根判定（见 §2），不是按“覆盖 `t` 本身”的集合判定；`branch_of` 仍是规范分支标识，不因多个覆盖而改变。
 - 清除级别：调用者 `clearance` 小于节点 `clearance` 时，授权不生效。
 - 内容类别（P05/G-14）：节点 `content_classes` 位掩码必须是调用者 `allowed_classes` 的子集（`node_bits & !caller_bits == 0`）；否则即使有 `read`/`edit` 授权也不可见/不可编辑。清除级别与内容类别是 AND，两者同时满足才生效。
-- 字段可见性：多条 `read` 授权同时覆盖一个节点时取并集；其中任意一条不限字段，则全部字段可见。
+- 字段可见性：多条 `read` 授权同时覆盖一个节点时取并集；其中任意一条不限字段，则全部字段可见。节点级 `read`/`edit` 授权（含编辑发布时派生给创作者的 node 级授权）只覆盖该节点本身，不自动扩展到它的子节点或后代。
 - 有效权限是授权的并集，没有隐含的拒绝规则；没有授权即无权。
+- 缺失节点与存在但无权节点对非宿主统一拒绝：`may_read` 返回 `Ok(false)`；`load_for`、`edit_as`、`edit_field_as` 返回 `Error::Denied`（不会因节点不存在返回不同错误而泄露存在性）。宿主仍保留原来的 `Invalid`/`UnknownNode` 契约。
 
 ## 2. 算子权限矩阵
 
@@ -81,7 +82,7 @@
 | 入口 | 需要的授权 |
 |---|---|
 | `edit_as(who, id, None, ops)`、`edit_field_as(who, id, None, …)` | `edit`（该节点）+ 不限字段的 `read`（来源链全部节点） |
-| 同上，`into = Some(t)` | 另加 `write`（`t` 所在分支） |
+| 同上，`into = Some(t)` | 另加 `write`：按实际落点分支 `branch_of(t)` 的覆盖根匹配（先 `locate(t)` 取规范分支 `branch`，再对 `branch` 求 `parent`/`edited_into` 的向上覆盖根 `up(branch)`；`up` 包含该分支的祖先 root）。write 并非“任意覆盖 `t` 的 branch 根”都能放行：`branch_of(E)=R`，所以 `into=Some(E)` 只由覆盖 R 的 Write grant（如 R 根）放行，E 根 Write 不放行（`up(R)` 不含 E）；`branch_of(C)=E`，所以 `into=Some(C)` 可由 E 根或 R 根 Write 放行（`up(E)={E,R,…}`）。见 §1.5。 |
 | `select_as(who, …)` | `read`（节点），项按字段可见性过滤 |
 | `edit`、`edit_field`、`select`、`save`、`load`、`grant`、`revoke_grant`、`label` | 宿主，无 |
 
@@ -145,7 +146,7 @@
 
 ## 6. 兼容与迁移
 
-- 现有入口签名、返回和错误语义不变；`Error` 新增 `Denied`、`Unavailable`。
+- 现有入口签名与返回类型不变；`Error` 新增 `Denied`、`Unavailable`。错误语义除以下归一化外保持不变：非宿主对缺失节点的 `may_read` 返回 `Ok(false)`，`load_for`、`edit_as`、`edit_field_as` 返回 `Error::Denied`（与存在但无权节点一致，不泄漏存在性，见 §1.5）；宿主仍保留原有 `Invalid`/`UnknownNode` 契约。
 - 旧库在 `Archive::open` 时自动补 `creator`、`clearance`、`edited_into` 三列并建立索引；旧行的 `creator` 为 NULL、`clearance` 为 0、旧编辑节点的 `edited_into` 为 NULL（自成分支）。
 - 不新增依赖。
 - 新增内部表 `grant_revocations`（由 `Archive::open` 自动 `CREATE TABLE IF NOT EXISTS`，旧库自动补 `root INTEGER NOT NULL DEFAULT 1`）：记录宿主撤销 grant 的持久意图与行指纹（root + 递归 `derived_from` 闭包行）；另有数据库旁侧车日志 `<archive.path>.revocations`（原子写 + fsync，主库被写锁占用时也能先持久意图；读侧在读取/解析/key 比较前强制原始文件 `metadata.len() ≤ 4MiB` 并以 `take(4MiB+1)` 封顶读取，保留 `entries ≤ 4096` 校验；超限/损坏同 key 文件令 `ArchiveHost::open` 与裸 `authorized/select_as` fail-closed，上限内异库 key 忽略），由 `ArchiveHost::open`/`Host::try_new` 加载并 fail-closed，主库可用时回收整闭包并清理两处意图。R1b 双存储故障边界：侧车写失败且主库事务无法开始/提交时无任何持久 intent，只返回 Err + 当前进程内存阻断，不承诺跨崩溃（详见 docs/ARCHIVE-HOST.md §13.3）。它们不属于模型可查询的受限 SQL 面（`select_as` 只暴露 `checkpoints`/`items`/`edit_index`/`grants`）；公开 `revoke_grant` 与 `ArchiveHost::revoke_grant_id(s)`/`revoke_reads_for` 均使用这一持久路径。
@@ -155,7 +156,7 @@
     cargo check --offline --all-features
     cargo test --offline --all-features --test context_acl --test history
 
-测试覆盖：十一种越权或受保护的编辑均不产生节点、索引行和内容变化；跨分支编辑的两种权限组合；同一 SQL 在三种授权下的行数差异；Ring 0 无授权读不到 Ring 1 私有节点；三次编辑后按节点、操作者、时间范围查询索引；异步写入后立即可读、关闭重开后仍可读；旧库迁移。
+测试覆盖：十一种越权或受保护的编辑均不产生节点、索引行和内容变化；跨分支编辑的两种权限组合；同一 SQL 在三种授权下的行数差异；Ring 0 无授权读不到 Ring 1 私有节点；三次编辑后按节点、操作者、时间范围查询索引；异步写入后立即可读、关闭重开后仍可读；旧库迁移。编辑分支多覆盖回归：`branch_grant_on_the_original_root_covers_children_of_an_edit_branch` 及同批新增用例覆盖 R 根/E 根 branch 授权并集与连续编辑（含重开）、node 授权边界、跨分支 `into` 的落点分支 write（含 `into=Some(E)` 的 E-root 拒绝 / R-root 放行）、clearance/content_classes/限字段门槛、撤销与 pending、缺失/无权不泄露存在性。
 
 ## 8. 边界
 
