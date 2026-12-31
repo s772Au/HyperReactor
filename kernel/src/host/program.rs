@@ -113,11 +113,22 @@ pub enum ProgramRequest {
 }
 
 // Keep the public ProgramRequest enum compatible with exhaustive matches.
-// A change sample and vision candidate publications are available only on this in-process channel.
+// A change sample, vision candidate publications and media/voice bridges are
+// available only on this in-process channel.
 enum WorkerRequest {
     Program(ProgramRequest),
     ChangeFrame { call: u64 },
     PublishCandidates { call: u64, observation: VisionObservation },
+    StageAudio {
+        audio: crate::media::audio::CapturedAudio,
+        feed: u32,
+        captured_us: u64,
+        reply: Sender<Result<usize, String>>,
+    },
+    VoiceIndication {
+        indication: crate::voice::VoiceIndication,
+        reply: Sender<Result<crate::voice::VoiceAck, String>>,
+    },
 }
 
 /// Coordinate space carried by [`VisionCandidate`] detections.
@@ -664,6 +675,39 @@ impl ProgramCtx {
         }
     }
 
+    /// Stage a decoded canonical PCM16 audio chunk for live Triggers whose
+    /// `input.blocks` declare an enabled `BlockKind::Audio` feed at `feed`
+    /// naming this `program:<id>.<function>` source and holding Harness read
+    /// permission on this producer. Returns the number of Trigger scopes updated.
+    pub fn stage_audio(
+        &mut self,
+        audio: crate::media::audio::CapturedAudio,
+        feed: u32,
+        captured_us: u64,
+    ) -> Result<usize, ProgramError> {
+        let (reply, rx) = channel();
+        self.send_worker(WorkerRequest::StageAudio { audio, feed, captured_us, reply })?;
+        match self.wait_bridge(rx)? {
+            Ok(staged) => Ok(staged),
+            Err(reason) => Err(ProgramError::Refused(reason)),
+        }
+    }
+
+    /// Submit a gate-constructed voice indication (`Query`, `QueryFinal`,
+    /// `Redirect`, or `Stop`) directly into `Host::voice_indication` and
+    /// receive the host's authoritative [`VoiceAck`]. Requires live `Rights::SIGNAL`.
+    pub fn voice_indication(
+        &mut self,
+        indication: crate::voice::VoiceIndication,
+    ) -> Result<crate::voice::VoiceAck, ProgramError> {
+        let (reply, rx) = channel();
+        self.send_worker(WorkerRequest::VoiceIndication { indication, reply })?;
+        match self.wait_bridge(rx)? {
+            Ok(ack) => Ok(ack),
+            Err(reason) => Err(ProgramError::Refused(reason)),
+        }
+    }
+
     /// Submit one effect and return its ticket. The round stays in flight,
     /// sharing its configured output limit across all accepted effects.
     pub fn submit(&mut self, action: Action) -> Result<Ticket, ProgramError> {
@@ -797,6 +841,28 @@ impl ProgramCtx {
         mut take: impl FnMut(ProgramResponse) -> Option<T>,
     ) -> Result<T, ProgramError> {
         self.wait_for_response(call, |(response, _)| take(response))
+    }
+
+    fn wait_bridge<T>(
+        &self,
+        rx: Receiver<Result<T, String>>,
+    ) -> Result<Result<T, String>, ProgramError> {
+        let deadline = Instant::now() + self.timeout;
+        loop {
+            if self.cancel.cancelled() {
+                return Err(ProgramError::Cancelled);
+            }
+            let now = Instant::now();
+            if now >= deadline {
+                return Err(ProgramError::Timeout);
+            }
+            let remaining = (deadline - now).min(Duration::from_millis(10));
+            match rx.recv_timeout(remaining) {
+                Ok(result) => return Ok(result),
+                Err(RecvTimeoutError::Timeout) => continue,
+                Err(RecvTimeoutError::Disconnected) => return Err(ProgramError::Closed),
+            }
+        }
     }
 
     fn wait_for_response<T>(
@@ -2054,6 +2120,42 @@ impl InProcRunner {
                     .send(ProgramResponse::PublishCandidates { call, result });
                 return;
             }
+            WorkerRequest::StageAudio { audio, feed, captured_us, reply } => {
+                let result = if !accepting {
+                    Err("the program round is cancelled".to_owned())
+                } else {
+                    match running.turn.as_ref() {
+                        Some(turn) if host.kernel().can_execute(turn) => host.stage_program_audio(
+                            running.source,
+                            running.program,
+                            &running.function,
+                            running.round,
+                            turn,
+                            &audio,
+                            feed,
+                            captured_us,
+                            now,
+                        ),
+                        _ => Err("the round cannot execute".to_owned()),
+                    }
+                };
+                let _ = reply.send(result);
+                return;
+            }
+            WorkerRequest::VoiceIndication { indication, reply } => {
+                let result = if !accepting {
+                    Err("the program round is cancelled".to_owned())
+                } else {
+                    match running.turn.as_ref() {
+                        Some(turn) if host.kernel().can_execute(turn) => {
+                            host.program_voice_indication(running.source, turn, indication, now)
+                        }
+                        _ => Err("the round cannot execute".to_owned()),
+                    }
+                };
+                let _ = reply.send(result);
+                return;
+            }
         };
         // Reading a frame taints every outbound side effect of this Program
         // turn. Frame-carrying requests already had their own gate below; plain
@@ -3177,4 +3279,5 @@ fn encoded_crop_timeout_does_not_poison_the_next_fresh_frame() {
     release.send(()).unwrap();
     host.shutdown();
 }
+
 
