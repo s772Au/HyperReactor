@@ -112,6 +112,12 @@ pub struct RequestCacheShadowStats {
     pub suffix_bytes: u64,
     /// Segment entries currently held across all model caches.
     pub entries: usize,
+    /// Serialized fragment bytes currently held across all model caches.
+    ///
+    /// This reports residency for the opt-in shadow validator. It does not
+    /// impose eviction because the host must retain every live checkpoint
+    /// needed by its active recipes.
+    pub resident_bytes: usize,
     /// Model caches currently held.
     pub caches: usize,
     /// Why the most recent round was ineligible.
@@ -536,6 +542,9 @@ impl RequestCacheShadow {
             stats.copied_bytes = stats.copied_bytes.saturating_add(inner.copied_bytes);
             stats.suffix_bytes = stats.suffix_bytes.saturating_add(inner.suffix_bytes);
             stats.entries = stats.entries.saturating_add(cache.cache.len());
+            stats.resident_bytes = stats
+                .resident_bytes
+                .saturating_add(cache.cache.resident_bytes());
         }
         stats.caches = state.caches.len();
         stats

@@ -387,6 +387,25 @@ fn a_new_version_invalidates_only_its_own_segment() {
 }
 
 #[test]
+fn resident_bytes_follow_explicit_pruning_and_clear() {
+    let fixture = Fixture::new(32 * 1024, 1, 140_000);
+    let mut cache = AssemblyCache::new();
+    let history = fixture.history[0].clone();
+    let tools = fixture.tools.clone();
+    let first = cache.segment(SegmentKind::History, 10, fixture.scope, &history, &fixture.limits);
+    let second = cache.segment(SegmentKind::History, 11, fixture.scope, &history, &fixture.limits);
+    let catalog = cache.segment(SegmentKind::Tools, 1, fixture.scope, &tools, &fixture.limits);
+    let expected = first.byte_len() + second.byte_len() + catalog.byte_len();
+    assert_eq!(cache.resident_bytes(), expected);
+
+    assert_eq!(cache.prune_to(SegmentKind::History, &[11]), 1);
+    assert_eq!(cache.resident_bytes(), second.byte_len() + catalog.byte_len());
+    cache.clear();
+    assert_eq!(cache.resident_bytes(), 0);
+    assert!(cache.is_empty());
+}
+
+#[test]
 fn a_model_change_reestimates_without_reserializing() {
     let fixture = Fixture::new(32 * 1024, 0, 0);
     let mut cache = AssemblyCache::new();
