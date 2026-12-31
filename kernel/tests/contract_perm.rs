@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 
+use hyperreactor_kernel::checkpoint::PermCheckpoint;
 use hyperreactor_kernel::contract::config::Ring;
 use hyperreactor_kernel::contract::field::{ALIASES, FieldPath};
 use hyperreactor_kernel::contract::perm::{
@@ -773,4 +774,199 @@ fn a_snapshot_puts_back_every_grant_id_and_flag() {
         .grant(host(), t("T4"), "T5", read, Level::Use, 5, &dir)
         .expect("host root");
     assert_eq!(again.get(), extra.get());
+}
+
+#[test]
+fn a_permission_checkpoint_round_trips_tombstones_ceilings_and_next_id() {
+    let dir = dir();
+    let mut store = PermStore::new();
+    let write = Right::write(path("source.period_ms"));
+    let root = store
+        .grant(
+            host(),
+            t("T1"),
+            "T3",
+            write.clone(),
+            Level::Manage,
+            10,
+            &dir,
+        )
+        .expect("host root");
+    let kept_one = store
+        .grant(t("T1"), t("T2"), "T3", write.clone(), Level::Use, 11, &dir)
+        .expect("first use");
+    let kept_two = store
+        .grant(t("T1"), t("T4"), "T3", write.clone(), Level::Use, 12, &dir)
+        .expect("second use");
+    let revoked = store
+        .grant(t("T1"), t("T5"), "T3", write.clone(), Level::Use, 13, &dir)
+        .expect("third use");
+    assert_eq!(store.revoke(&t("T1"), revoked), Ok(vec![revoked]));
+    store.set_ceiling(t("T2"), "T3", write.clone(), Some(Level::Use));
+    let saved = store.checkpoint_export();
+    assert_eq!(saved.grants.len(), 4, "revoked grant stays as a tombstone");
+    assert_eq!(saved.ceilings.len(), 1);
+    assert_eq!(root.get(), 1, "ids start at one");
+
+    let mut fresh = PermStore::new();
+    fresh.restore_checkpoint(&saved).expect("valid checkpoint");
+    assert_eq!(fresh.checkpoint_export(), saved);
+    assert_eq!(fresh.check(&t("T2"), "T3", &write), Some(kept_one));
+    assert_eq!(fresh.check(&t("T4"), "T3", &write), Some(kept_two));
+    assert_eq!(fresh.check(&t("T5"), "T3", &write), None);
+    assert!(!fresh.is_live(revoked), "a revoked tombstone stays revoked");
+    assert_eq!(fresh.ceiling(&t("T2"), "T3", &write), Some(Level::Use));
+    let next = fresh
+        .grant(
+            host(),
+            t("T4"),
+            "T3",
+            Right::whole(Verb::Read),
+            Level::Use,
+            14,
+            &dir,
+        )
+        .expect("next grant");
+    assert_eq!(next.get(), saved.next_id + 1);
+
+    // A successful restore replaces the whole graph, not only what it names.
+    let stray = fresh
+        .grant(
+            host(),
+            t("T4"),
+            "T3",
+            Right::whole(Verb::Stop),
+            Level::Use,
+            15,
+            &dir,
+        )
+        .expect("stray");
+    fresh.restore_checkpoint(&saved).expect("replace");
+    assert_eq!(fresh.checkpoint_export(), saved);
+    assert!(!fresh.is_live(stray));
+}
+
+#[test]
+fn malformed_permission_checkpoints_are_refused_without_partial_restore() {
+    let dir = dir();
+    let mut store = PermStore::new();
+    let write = Right::write(path("source.period_ms"));
+    let root = store
+        .grant(
+            host(),
+            t("T1"),
+            "T3",
+            write.clone(),
+            Level::Manage,
+            10,
+            &dir,
+        )
+        .expect("host root");
+    let child = store
+        .grant(t("T1"), t("T2"), "T3", write.clone(), Level::Use, 11, &dir)
+        .expect("derived use");
+    store.set_ceiling(t("T2"), "T3", write.clone(), Some(Level::Use));
+    let valid = store.checkpoint_export();
+    assert_eq!(valid.grants.len(), 2);
+    assert_eq!(valid.ceilings.len(), 1);
+
+    let mut cases: Vec<(&'static str, PermCheckpoint, &'static str)> = Vec::new();
+    let push = |cases: &mut Vec<(&'static str, PermCheckpoint, &'static str)>,
+                name: &'static str,
+                expected: &'static str,
+                edit: &dyn Fn(&mut PermCheckpoint)| {
+        let mut bad = valid.clone();
+        edit(&mut bad);
+        cases.push((name, bad, expected));
+    };
+    push(
+        &mut cases,
+        "unknown grant holder",
+        "unknown checkpoint principal X",
+        &|cp| cp.grants[0].holder = "X".into(),
+    );
+    push(
+        &mut cases,
+        "unknown grant issuer",
+        "unknown checkpoint principal X",
+        &|cp| cp.grants[0].issuer = "X".into(),
+    );
+    push(
+        &mut cases,
+        "invalid grant right",
+        "invalid grant right",
+        &|cp| {
+            cp.grants[0].right = serde_json::json!({"verb": "bogus"});
+        },
+    );
+    push(
+        &mut cases,
+        "unknown grant level",
+        "unknown grant level owner",
+        &|cp| cp.grants[0].level = "owner".into(),
+    );
+    push(
+        &mut cases,
+        "grant id zero",
+        "checkpoint grant id 0",
+        &|cp| {
+            cp.grants[0].id = 0;
+        },
+    );
+    push(
+        &mut cases,
+        "duplicate grant id",
+        "duplicate checkpoint grant id",
+        &|cp| cp.grants[1].id = cp.grants[0].id,
+    );
+    push(
+        &mut cases,
+        "missing upstream",
+        "checkpoint grant references missing upstream",
+        &|cp| cp.grants[0].upstream = Some(999),
+    );
+    push(
+        &mut cases,
+        "invalid ceiling right",
+        "invalid ceiling right",
+        &|cp| cp.ceilings[0].right = serde_json::json!({"verb": "bogus"}),
+    );
+    push(
+        &mut cases,
+        "unknown ceiling level",
+        "unknown ceiling level owner",
+        &|cp| cp.ceilings[0].level = "owner".into(),
+    );
+    push(
+        &mut cases,
+        "unknown ceiling holder",
+        "unknown checkpoint principal X",
+        &|cp| cp.ceilings[0].holder = "X".into(),
+    );
+    push(
+        &mut cases,
+        "next id behind grants",
+        "checkpoint next grant id is behind existing grants",
+        &|cp| {
+            let max = cp.grants.iter().map(|g| g.id).max().expect("grants");
+            cp.next_id = max - 1;
+        },
+    );
+
+    for (name, bad, expected) in cases {
+        let before = store.checkpoint_export();
+        let err = store.restore_checkpoint(&bad).expect_err(name);
+        assert!(
+            err.contains(expected),
+            "{name}: expected {expected}, got {err}"
+        );
+        assert_eq!(
+            store.checkpoint_export(),
+            before,
+            "{name}: refused restore left a partial change"
+        );
+        assert_eq!(store.check(&t("T2"), "T3", &write), Some(child), "{name}");
+        assert!(store.is_live(child), "{name}");
+        assert_eq!(store.view(root).expect("root view").upstream, Vec::new());
+    }
 }
