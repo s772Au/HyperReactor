@@ -1,0 +1,130 @@
+{
+  "schema": "hyperreactor.speech-commands-trigger-split-followup/1",
+  "dataset": "Google Speech Commands v0.02",
+  "license": "CC-BY-4.0",
+  "source_url": "https://huggingface.co/datasets/google/speech_commands",
+  "source_split": "derived speaker-disjoint split from the complete public validation shard",
+  "seeds": [
+    61,
+    62,
+    63,
+    64
+  ],
+  "tasks": [
+    "hr-speech-commands-trigger-split-seed61-20261231",
+    "hr-speech-commands-trigger-split-seed62-20261231",
+    "hr-speech-commands-trigger-split-seed63-20261231",
+    "hr-speech-commands-trigger-split-seed64-20261231"
+  ],
+  "labels": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9
+  ],
+  "class_names": {
+    "0": "yes",
+    "1": "no",
+    "2": "up",
+    "3": "down",
+    "4": "left",
+    "5": "right",
+    "6": "on",
+    "7": "off",
+    "8": "stop",
+    "9": "go"
+  },
+  "train_rows_used": 3089,
+  "validation_rows_used": 614,
+  "speaker_overlap_count_each": [
+    0,
+    0,
+    0,
+    0
+  ],
+  "train_data_sha256": "9393ac11a3b04b0405b3271d0403568ce92e7dd0ee4d4459b8046b95261f86bf",
+  "validation_data_sha256": "cf05afd51d68ebbafd4b7e23d3d980eecd7a90649b0a6b196582a85117c2c760",
+  "data_sha256": "fe3315a7588b03330c8546d0f7e1a9b6972a5e5ea767da823ced3aba68cf92b8",
+  "accuracy": {
+    "mean": 0.9739413680781759,
+    "sample_stddev": 0.008720075138007067,
+    "min": 0.9609120521172638,
+    "max": 0.9788273615635179,
+    "per_seed": {
+      "61": 0.9788273615635179,
+      "62": 0.9788273615635179,
+      "63": 0.9609120521172638,
+      "64": 0.9771986970684039
+    }
+  },
+  "macro_f1": {
+    "mean": 0.9740274840004471,
+    "sample_stddev": 0.008612988864513192,
+    "min": 0.9611532359480804,
+    "max": 0.9788766393036361,
+    "per_seed": {
+      "61": 0.9788766393036361,
+      "62": 0.978777968263994,
+      "63": 0.9611532359480804,
+      "64": 0.9773020924860779
+    }
+  },
+  "p95_ms_head_only_after_frozen_encoder": {
+    "mean": 0.1195085,
+    "max": 0.164909,
+    "per_seed": {
+      "61": 0.080778,
+      "62": 0.084504,
+      "63": 0.147843,
+      "64": 0.164909
+    }
+  },
+  "train_seconds": {
+    "mean": 69.28954989858903,
+    "per_seed": {
+      "61": 67.52985637262464,
+      "62": 63.99968217802234,
+      "63": 72.45766545273364,
+      "64": 73.17099559097551
+    }
+  },
+  "checkpoint_sha256": {
+    "61": "999e65918a9bccfda97ebf883648022da7f0e211a8d79c2012b768b69f9e1e0f",
+    "62": "2551267f5c5761024da898e984957adce412716e560d503bb577e8226f318137",
+    "63": "bb47ff209d84f9b462c9318f08494a7c6862179097008aeacc894ed6492fc303",
+    "64": "c002f38563e6ecb789ef88234a234199d2ff9ef22065d29c540da3fdbac3ed67"
+  },
+  "log_sha256": {
+    "61": "29fa29f3b7c91dd52a7a67b72303c317362505f61f9122bb5288703168900d80",
+    "62": "4df77016982d02abddb2f814cd73325d958ac3944f1e6129017c1eafc0cc3d6c0",
+    "63": "0769d728298f59be6faa7ccae0013a74d20ede88c3b15c29fd2598d5e14242918",
+    "64": "fdc5d1348e274ec9ac3b897cbdc486217f9fb122d0ab3d8ffd734882fe325a4a1"
+  },
+  "queue": {
+    "revision": 265,
+    "digest": "be61de97e0d5bc4192dbf25ad5129cdfc1b3857a8a30ac9811fcf072281bd4d3",
+    "leases": 0,
+    "audit_last_seq": 305
+  },
+  "gpu_assignments": {
+    "61": "gpuhub-a/gpu0",
+    "62": "gpuhub-b/gpu0",
+    "63": "gpuhub-a/gpu1",
+    "64": "gpuhub-b/gpu1"
+  },
+  "boundary": "Real English short-word audio from ten conventional command labels. Original labels retained. This is a generic advisory specialist and does not map labels to HyperReactor stop, redirect, query or none. Model output cannot grant execution authority.",
+  "limitations": [
+    "derived split uses the public validation shard because the pre-staged train subset lacked the ten requested labels",
+    "keyword spotting is not conversational SLU",
+    "head-only latency excludes Whisper encoder and audio capture",
+    "no live ASR, overlap, echo, interruption or device-effect measurement",
+    "public report omits raw audio and checkpoint weights"
+  ]
+}
+
