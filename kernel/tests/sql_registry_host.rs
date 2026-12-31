@@ -1452,6 +1452,15 @@ fn host_sql_failed_writer_refuses_a_new_round_submit_then_recovers_the_accepted_
     assert_eq!((failed.pending, failed.runs, failed.revision), (1, 0, 0));
     assert!(world.host.archive().commit_ready().is_err());
 
+    // Refresh the Host's 100ms archive-recovery interval before the refused round:
+    // otherwise a still-installed fault lets automatic recovery race the second
+    // commit preflight and nondeterministically commit the second point.
+    world.step(1_000);
+    assert!(
+        world.wait_writer_failed(),
+        "the still-installed fault stops the automatically restarted writer and refreshes the recovery interval"
+    );
+
     world.deliver("source");
     assert!(
         world.wait_rounds_done(),
