@@ -79,7 +79,19 @@ impl Kernel {
         let Some(groups) = self.subscriptions.names.get(&kind) else {
             return Vec::new();
         };
-        let mut rows = Vec::new();
+        // The index owns one bucket per effective name. Reserve the candidate
+        // count before validating generations and live configurations so large
+        // broadcasts do not repeatedly grow the result buffer.
+        let capacity = if name == Some("*") {
+            groups.values().map(HashSet::len).sum()
+        } else {
+            [name.unwrap_or(""), "*"]
+                .into_iter()
+                .filter_map(|label| groups.get(label))
+                .map(HashSet::len)
+                .sum()
+        };
+        let mut rows = Vec::with_capacity(capacity);
         let mut collect = |handles: &HashSet<Handle>| {
             for &h in handles {
                 let Some(slot) = self.lookup(h) else { continue };
