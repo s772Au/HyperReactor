@@ -1,5 +1,10 @@
 # A local intent suggestion while a Trigger is busy
 
+The executable Ring2 adapter boundary is documented in
+[`docs/RING2-INTENT-SUGGESTION.md`](../../../docs/RING2-INTENT-SUGGESTION.md).
+That contract adds bounded final-transcript input, provenance, explicit
+abstention, and stale-revision refusal around the advisory path below.
+
 The [Rust example](../../../kernel/examples/duplex_intent/main.rs) replays a short voice transcript through the Host. A normal draft and an older voice round already occupy both slots. A partial transcript (“Stop” by default) enters the queue. The final revision replaces it and closes the utterance. A late correction is rejected.
 
 A producer thread posts the revisions and redirect through the [voice mailbox](../../../docs/VOICE.md). The Host step returns one reply per submission, even for the rejected correction. Queue admission and closure of an utterance do not guarantee a committed round.
