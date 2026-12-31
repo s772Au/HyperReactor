@@ -635,13 +635,14 @@ fn degraded(reason: &str, assembled: &ObsEvent) -> bool {
 /// its frame_offsets_us are the real device-reported capture timestamps.
 fn assert_window_event(
     event: &ObsEvent,
+    window: &str,
     planned: usize,
     min_gap_us: u64,
     max_gap_us: u64,
     span_us: u64,
 ) {
     let media = &event.data["media"][0];
-    assert_eq!(media["window"], json!("preroll_ms"), "media window: {media}");
+    assert_eq!(media["window"], json!(window), "media window: {media}");
     assert_eq!(media["planned"], json!(planned), "media planned: {media}");
     assert_eq!(media["filled"], json!(planned), "media filled: {media}");
     assert_eq!(media["missing"], json!(0), "media missing: {media}");
@@ -698,7 +699,7 @@ fn combined_capture_edit_changes_the_next_request_and_invalidates_ready_blocks()
     // about 100ms apart.
     let assembled = rig.target_assembled();
     assert_eq!(assembled.len(), 1, "one RoundAssembled event after the first round");
-    assert_window_event(&assembled[0], 3, 50_000, 150_000, 200_000);
+    assert_window_event(&assembled[0], "preroll_ms", 3, 50_000, 150_000, 200_000);
     let ready_before = rig.host.preroll().ready_stats();
     assert!(ready_before.blocks >= 1, "the old version prepared a ready block: {ready_before:?}");
     assert!(
@@ -750,7 +751,7 @@ fn combined_capture_edit_changes_the_next_request_and_invalidates_ready_blocks()
     // 300ms at 20fps = 7 instants about 50ms apart, spanning about 300ms.
     let assembled = rig.target_assembled();
     assert_eq!(assembled.len(), 2, "one RoundAssembled event per target round");
-    assert_window_event(&assembled[1], 7, 25_000, 90_000, 300_000);
+    assert_window_event(&assembled[1], "preroll_ms", 7, 25_000, 90_000, 300_000);
     let ready_final = rig.host.preroll().ready_stats();
     assert!(
         ready_final.blocks >= 2,
@@ -821,7 +822,7 @@ fn combined_capture_edit_changes_the_next_request_and_invalidates_ready_blocks()
     assert_images(third, &[(32, 24), (32, 24)], "after the fps-only edit");
     let assembled = rig.target_assembled();
     assert_eq!(assembled.len(), 3, "one RoundAssembled event per target round");
-    assert_window_event(&assembled[2], 4, 50_000, 160_000, 300_000);
+    assert_window_event(&assembled[2], "preroll_ms", 4, 50_000, 160_000, 300_000);
     assert!(
         assembled
             .iter()
@@ -1115,4 +1116,612 @@ fn budget_tightening_truncates_and_the_zero_lower_bound_is_refused() {
         assembled.last().unwrap().data["degraded"]
     );
     assert_eq!(rig.target_config()["capture"]["budget"]["max_images"], json!(1));
+}
+
+// ---------------------------------------------------------------------------
+// 5. Switching the capture window mode through `tg set`: latest and range
+//    windows reach the next round, and invalid window edits are refused
+//    atomically without changing the effective version or configuration.
+// ---------------------------------------------------------------------------
+#[test]
+fn window_mode_edits_reach_the_next_round_and_invalid_windows_are_refused() {
+    let refused_conflict =
+        r#"set T2 {"capture":{"feeds":[{"window":{"latest":{"count":0,"max_age_ms":0}}}]}}"#;
+    let to_latest = r#"set T2 {"capture":{"feeds":[{"window":{"latest":{"count":2,"max_age_ms":500},"preroll_ms":null,"fps":null}}]}}"#;
+    let refused_missing_fps =
+        r#"set T2 {"capture":{"feeds":[{"window":{"range_ms":[-400,-100]}}]}}"#;
+    let to_range = r#"set T2 {"capture":{"feeds":[{"window":{"latest":null,"range_ms":[-400,-100],"fps":10.0}}]}}"#;
+    let refused_bad_range = r#"set T2 {"capture":{"feeds":[{"window":{"range_ms":[0,-100]}}]}}"#;
+    let mut rig = Rig::new(
+        &["raw"],
+        vec![
+            vec![done()],
+            vec![tg_step(refused_conflict), done()],
+            vec![tg_step(to_latest), done()],
+            vec![done()],
+            vec![tg_step(refused_missing_fps), done()],
+            vec![tg_step(to_range), done()],
+            vec![done()],
+            vec![tg_step(refused_bad_range), done()],
+            vec![done()],
+        ],
+    );
+    rig.advance_to(11_000 * MS);
+    rig.settle_target_round(1, "capture-trigger");
+    assert_images(
+        &rig.requests_for("capture-trigger")[0],
+        &[(64, 48)],
+        "initial preroll window",
+    );
+    let assembled = rig.target_assembled();
+    assert_eq!(
+        assembled.len(),
+        1,
+        "one RoundAssembled event after the first round"
+    );
+    assert_window_event(&assembled[0], "preroll_ms", 3, 50_000, 150_000, 200_000);
+    let initial = rig.target_config();
+    assert_eq!(rig.target_version(), 1);
+
+    // A patch that adds latest while preroll_ms/fps are still set breaks the
+    // single-window rule and the count/max_age lower bounds; the whole edit is
+    // refused and the effective configuration stays at version 1.
+    rig.deliver("op");
+    rig.settle(2);
+    assert_eq!(
+        rig.refusals().len(),
+        1,
+        "conflicting latest window refused: {:?}",
+        rig.refusals().last()
+    );
+    assert_eq!(
+        rig.target_config(),
+        initial,
+        "the refused window edit changes nothing"
+    );
+    assert_eq!(rig.target_version(), 1);
+
+    // Clear the preroll mode and its fps in the same patch: latest with two
+    // fresh frames becomes version 2.
+    rig.deliver("op");
+    rig.settle(3);
+    assert_eq!(
+        rig.refusals().len(),
+        1,
+        "the latest window edit is accepted: {:?}",
+        rig.refusals().last()
+    );
+    assert_eq!(
+        rig.target_version(),
+        2,
+        "the latest window edit installed version 2"
+    );
+    assert!(
+        rig.config_changed_versions().contains(&2),
+        "TriggerConfigChanged reports version 2: {:?}",
+        rig.config_changed_versions()
+    );
+    let feeds = &rig.target_config()["capture"]["feeds"];
+    assert_eq!(
+        feeds[0]["window"]["latest"],
+        json!({"count": 2, "max_age_ms": 500})
+    );
+    assert!(
+        feeds[0]["window"]["preroll_ms"].is_null(),
+        "preroll_ms was cleared"
+    );
+    assert!(
+        feeds[0]["window"]["fps"].is_null(),
+        "fps was cleared for the latest window"
+    );
+
+    rig.advance_to(12_000 * MS);
+    rig.settle_target_round(2, "capture-trigger");
+    assert_images(
+        &rig.requests_for("capture-trigger")[1],
+        &[(64, 48)],
+        "latest window",
+    );
+    let assembled = rig.target_assembled();
+    assert_eq!(
+        assembled.len(),
+        2,
+        "one RoundAssembled event per target round"
+    );
+    let media = &assembled[1].data["media"][0];
+    assert_eq!(media["window"], json!("latest"), "media window: {media}");
+    assert_eq!(media["planned"], json!(2), "media planned: {media}");
+    assert_eq!(media["filled"], json!(2), "media filled: {media}");
+    assert_eq!(media["unique"], json!(2), "media unique: {media}");
+    assert_eq!(media["missing"], json!(0), "media missing: {media}");
+    assert_eq!(media["complete"], json!(true), "media complete: {media}");
+    assert_eq!(media["truncated"], json!(false), "media truncated: {media}");
+    let offsets: Vec<i64> = media["frame_offsets_us"]
+        .as_array()
+        .expect("frame_offsets_us array")
+        .iter()
+        .map(|value| value.as_i64().expect("signed offset"))
+        .collect();
+    assert_eq!(offsets.len(), 2, "two latest frame offsets: {media}");
+    assert!(
+        offsets.windows(2).all(|pair| pair[0] <= pair[1]),
+        "latest frames are ordered oldest to newest: {media}"
+    );
+    assert!(
+        offsets.iter().all(|offset| (-500_000..=0).contains(offset)),
+        "latest frames are fresh within max_age_ms and not after the anchor: {media}"
+    );
+
+    // A range_ms patch that leaves latest set and omits fps is refused for the
+    // same mode/fps rules; version 2 stays effective.
+    let before_range = rig.target_config();
+    rig.deliver("op");
+    rig.settle(5);
+    assert_eq!(
+        rig.refusals().len(),
+        2,
+        "range without clearing latest refused: {:?}",
+        rig.refusals().last()
+    );
+    assert_eq!(
+        rig.target_config(),
+        before_range,
+        "the refused range edit changes nothing"
+    );
+    assert_eq!(rig.target_version(), 2);
+
+    // Clearing latest and giving range_ms with fps becomes version 3.
+    rig.deliver("op");
+    rig.settle(6);
+    assert_eq!(
+        rig.refusals().len(),
+        2,
+        "the range window edit is accepted: {:?}",
+        rig.refusals().last()
+    );
+    assert_eq!(
+        rig.target_version(),
+        3,
+        "the range window edit installed version 3"
+    );
+    assert!(
+        rig.config_changed_versions().contains(&3),
+        "TriggerConfigChanged reports version 3: {:?}",
+        rig.config_changed_versions()
+    );
+    let feeds = &rig.target_config()["capture"]["feeds"];
+    assert_eq!(feeds[0]["window"]["range_ms"], json!([-400, -100]));
+    assert_eq!(feeds[0]["window"]["fps"], json!(10.0));
+    assert!(
+        feeds[0]["window"]["latest"].is_null(),
+        "latest was cleared for the range window"
+    );
+
+    rig.advance_to(13_000 * MS);
+    rig.settle_target_round(3, "capture-trigger");
+    assert_images(
+        &rig.requests_for("capture-trigger")[2],
+        &[(64, 48)],
+        "range window",
+    );
+    let assembled = rig.target_assembled();
+    assert_eq!(
+        assembled.len(),
+        3,
+        "one RoundAssembled event per target round"
+    );
+    assert_window_event(&assembled[2], "range_ms", 4, 50_000, 160_000, 300_000);
+
+    // A range whose start is not before its end is refused; the effective
+    // window stays the same and the next round keeps the range evidence.
+    let before_bad_range = rig.target_config();
+    rig.deliver("op");
+    rig.settle(8);
+    assert_eq!(
+        rig.refusals().len(),
+        3,
+        "an unordered range is refused: {:?}",
+        rig.refusals().last()
+    );
+    assert_eq!(
+        rig.target_config(),
+        before_bad_range,
+        "the refused range order changes nothing"
+    );
+    assert_eq!(rig.target_version(), 3);
+    rig.advance_to(14_000 * MS);
+    rig.settle_target_round(4, "capture-trigger");
+    assert_images(
+        &rig.requests_for("capture-trigger")[3],
+        &[(64, 48)],
+        "after the refused range edit",
+    );
+    let assembled = rig.target_assembled();
+    assert_eq!(
+        assembled.len(),
+        4,
+        "one RoundAssembled event per target round"
+    );
+    assert_window_event(&assembled[3], "range_ms", 4, 50_000, 160_000, 300_000);
+    assert_eq!(
+        rig.refusals().len(),
+        3,
+        "no unexpected refusal was recorded"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// 6. Feed-level detail/quality/max_frames/max_bytes edits: detail and JPEG
+//    quality shape the next request, max_frames truncates to the newest frame
+//    and skips flow, max_bytes=1 leaves the feed missing; invalid zero bounds
+//    and out-of-range quality are refused atomically.
+// ---------------------------------------------------------------------------
+#[test]
+fn feed_detail_quality_and_caps_edits_shape_the_next_round() {
+    let quality_detail = r#"set T2 {"capture":{"feeds":[{"quality":30,"detail":"low"}]}}"#;
+    let max_frames_one = r#"set T2 {"capture":{"feeds":[{"max_frames":1}]}}"#;
+    let max_bytes_one = r#"set T2 {"capture":{"feeds":[{"max_bytes":1}]}}"#;
+    let zero_feeds =
+        r#"set T2 {"capture":{"feeds":[{"quality":19,"max_frames":0,"max_bytes":0}]}}"#;
+    let quality_high = r#"set T2 {"capture":{"feeds":[{"quality":101}]}}"#;
+    let mut rig = Rig::new(
+        &["raw", "flow"],
+        vec![
+            vec![done()],
+            vec![tg_step(quality_detail), done()],
+            vec![done()],
+            vec![tg_step(max_frames_one), done()],
+            vec![done()],
+            vec![tg_step(max_bytes_one), done()],
+            vec![done()],
+            vec![tg_step(zero_feeds), done()],
+            vec![tg_step(quality_high), done()],
+            vec![done()],
+        ],
+    );
+    rig.advance_to(11_000 * MS);
+    rig.settle_target_round(1, "capture-trigger");
+    let first = &rig.requests_for("capture-trigger")[0];
+    let first_urls = assert_images(first, &[(64, 48), (64, 48)], "initial feed default");
+    let details: Vec<_> = user_content(first)
+        .into_iter()
+        .filter(|part| part["type"] == "input_image")
+        .map(|part| part["detail"].clone())
+        .collect();
+    assert_eq!(
+        details,
+        vec![json!("high"), json!("high")],
+        "the default feed detail is high"
+    );
+    assert_eq!(rig.target_version(), 1);
+    let assembled = rig.target_assembled();
+    let media = &assembled[0].data["media"][0];
+    assert_eq!(
+        media["window"],
+        json!("preroll_ms"),
+        "media window: {media}"
+    );
+    assert_eq!(media["unique"], json!(3), "media unique: {media}");
+    assert_eq!(media["truncated"], json!(false), "media truncated: {media}");
+
+    // Lower quality (90 -> 30) and detail high -> low: the next request carries
+    // low detail hints and smaller JPEG payloads for both formats.
+    rig.deliver("op");
+    rig.settle(2);
+    assert!(
+        rig.refusals().is_empty(),
+        "quality=30/detail=low accepted: {:?}",
+        rig.refusals()
+    );
+    assert_eq!(rig.target_version(), 2);
+    assert_eq!(
+        rig.target_config()["capture"]["feeds"][0]["quality"],
+        json!(30)
+    );
+    assert_eq!(
+        rig.target_config()["capture"]["feeds"][0]["detail"],
+        json!("low")
+    );
+    rig.advance_to(12_000 * MS);
+    rig.settle_target_round(2, "capture-trigger");
+    let second = &rig.requests_for("capture-trigger")[1];
+    let second_urls = assert_images(second, &[(64, 48), (64, 48)], "after quality/detail edit");
+    let details: Vec<_> = user_content(second)
+        .into_iter()
+        .filter(|part| part["type"] == "input_image")
+        .map(|part| part["detail"].clone())
+        .collect();
+    assert_eq!(
+        details,
+        vec![json!("low"), json!("low")],
+        "the edited detail reaches the request"
+    );
+    assert!(
+        second_urls
+            .iter()
+            .zip(&first_urls)
+            .all(|(new, old)| new.len() < old.len()),
+        "quality=30 encodes smaller JPEG URLs than the quality=90 default: old={:?} new={:?}",
+        first_urls.iter().map(String::len).collect::<Vec<_>>(),
+        second_urls.iter().map(String::len).collect::<Vec<_>>()
+    );
+
+    // max_frames=1 keeps only the newest frame of the 200ms@10fps window. The
+    // round.assembled report shows the truncation, the flow format is skipped
+    // with TooFewFrames, and the request still carries the raw image.
+    rig.deliver("op");
+    rig.settle(4);
+    assert!(
+        rig.refusals().is_empty(),
+        "max_frames=1 accepted: {:?}",
+        rig.refusals()
+    );
+    assert_eq!(rig.target_version(), 3);
+    assert_eq!(
+        rig.target_config()["capture"]["feeds"][0]["max_frames"],
+        json!(1)
+    );
+    rig.advance_to(13_000 * MS);
+    rig.settle_target_round(3, "capture-trigger");
+    assert_images(
+        &rig.requests_for("capture-trigger")[2],
+        &[(64, 48)],
+        "after max_frames=1",
+    );
+    let assembled = rig.target_assembled();
+    let media = &assembled[2].data["media"][0];
+    assert_eq!(
+        media["window"],
+        json!("preroll_ms"),
+        "media window: {media}"
+    );
+    assert_eq!(media["unique"], json!(1), "media unique: {media}");
+    assert_eq!(media["filled"], json!(1), "media filled: {media}");
+    assert_eq!(media["truncated"], json!(true), "media truncated: {media}");
+    assert_eq!(media["complete"], json!(false), "media complete: {media}");
+    let skipped = media["skipped_formats"]
+        .as_array()
+        .expect("skipped_formats array");
+    assert_eq!(skipped.len(), 1, "only flow is skipped: {media}");
+    assert_eq!(
+        skipped[0][0],
+        json!("flow"),
+        "the skipped format is flow: {media}"
+    );
+    assert!(
+        skipped[0][1]
+            .as_str()
+            .is_some_and(|reason| reason.contains("TooFewFrames")),
+        "the flow skip names TooFewFrames: {media}"
+    );
+    let dropped_flow: Vec<_> = rig
+        .events(EventKind::FrameDropped)
+        .into_iter()
+        .filter(|event| event.trigger == Some(rig.target) && event.data["format"] == "flow")
+        .collect();
+    assert_eq!(
+        dropped_flow.len(),
+        1,
+        "one flow frame.dropped event: {dropped_flow:?}"
+    );
+    assert!(
+        dropped_flow[0].data["reason"]
+            .as_str()
+            .is_some_and(|reason| reason.contains("TooFewFrames")),
+        "frame.dropped names TooFewFrames: {:?}",
+        dropped_flow[0].data
+    );
+
+    // max_bytes=1 leaves no frame in the feed's window: the request carries no
+    // image, the missing feed is named in the observation text and reported by
+    // round.assembled, while the round still completes.
+    rig.deliver("op");
+    rig.settle(6);
+    assert!(
+        rig.refusals().is_empty(),
+        "max_bytes=1 accepted: {:?}",
+        rig.refusals()
+    );
+    assert_eq!(rig.target_version(), 4);
+    assert_eq!(
+        rig.target_config()["capture"]["feeds"][0]["max_bytes"],
+        json!(1)
+    );
+    rig.advance_to(14_000 * MS);
+    rig.settle_target_round(4, "capture-trigger");
+    let fourth = &rig.requests_for("capture-trigger")[3];
+    assert_images(fourth, &[], "after max_bytes=1");
+    assert!(
+        request_text(fourth).contains("[host] feed 1: no frame in the requested window"),
+        "the missing feed is named in the request text: {:?}",
+        request_text(fourth)
+    );
+    let assembled = rig.target_assembled();
+    let media = &assembled[3].data["media"][0];
+    assert_eq!(
+        media["window"],
+        json!("preroll_ms"),
+        "media window: {media}"
+    );
+    assert_eq!(media["planned"], json!(3), "media planned: {media}");
+    assert_eq!(media["filled"], json!(0), "media filled: {media}");
+    assert_eq!(media["unique"], json!(0), "media unique: {media}");
+    assert_eq!(media["missing"], json!(3), "media missing: {media}");
+    assert_eq!(media["complete"], json!(false), "media complete: {media}");
+    assert_eq!(
+        media["frame_offsets_us"],
+        json!([]),
+        "media frame_offsets_us: {media}"
+    );
+    assert_eq!(
+        assembled[3].data["missing_feeds"],
+        json!([1]),
+        "missing_feeds: {:?}",
+        assembled[3].data
+    );
+    let effective = rig.target_config();
+
+    // Zero max_frames/max_bytes and quality=19 are all below the documented
+    // bounds; the whole patch is refused and version/config stay at version 4.
+    rig.deliver("op");
+    rig.settle(8);
+    assert_eq!(
+        rig.refusals().len(),
+        1,
+        "zero feed bounds and quality=19 refused: {:?}",
+        rig.refusals().last()
+    );
+    assert_eq!(
+        rig.target_config(),
+        effective,
+        "the refused feed patch changes nothing"
+    );
+    assert_eq!(
+        rig.target_version(),
+        4,
+        "the refused feed patch increments no version"
+    );
+
+    // quality=101 is above the 20..=100 range and is refused on its own.
+    rig.deliver("op");
+    rig.settle(9);
+    assert_eq!(
+        rig.refusals().len(),
+        2,
+        "quality=101 refused: {:?}",
+        rig.refusals().last()
+    );
+    assert_eq!(
+        rig.target_config(),
+        effective,
+        "the refused quality change edits nothing"
+    );
+    assert_eq!(rig.target_version(), 4);
+
+    // The next round still has no image and the same missing-feed report.
+    rig.advance_to(15_000 * MS);
+    rig.settle_target_round(5, "capture-trigger");
+    let fifth = &rig.requests_for("capture-trigger")[4];
+    assert_images(fifth, &[], "after the refused feed edits");
+    assert!(
+        request_text(fifth).contains("[host] feed 1: no frame in the requested window"),
+        "the refused edits leave the missing feed unchanged: {:?}",
+        request_text(fifth)
+    );
+    let assembled = rig.target_assembled();
+    let media = &assembled[4].data["media"][0];
+    assert_eq!(media["planned"], json!(3), "media planned: {media}");
+    assert_eq!(media["filled"], json!(0), "media filled: {media}");
+    assert_eq!(media["missing"], json!(3), "media missing: {media}");
+    assert_eq!(
+        assembled[4].data["missing_feeds"],
+        json!([1]),
+        "missing_feeds: {:?}",
+        assembled[4].data
+    );
+}
+
+// ---------------------------------------------------------------------------
+// 7. capture.budget.max_tokens: a one-token visual budget drops both unpinned
+//    images on the next round with the documented degradation, while
+//    max_tokens=0 is refused by the lower-bound validation and changes nothing.
+// ---------------------------------------------------------------------------
+#[test]
+fn visual_token_budget_edit_drops_images_and_zero_is_refused() {
+    let token_one = r#"set T2 {"capture":{"budget":{"max_tokens":1}}}"#;
+    let token_zero = r#"set T2 {"capture":{"budget":{"max_tokens":0}}}"#;
+    let mut rig = Rig::new(
+        &["raw", "flow"],
+        vec![
+            vec![done()],
+            vec![tg_step(token_one), done()],
+            vec![done()],
+            vec![tg_step(token_zero), done()],
+            vec![done()],
+        ],
+    );
+    rig.advance_to(11_000 * MS);
+    rig.settle_target_round(1, "capture-trigger");
+    assert_images(
+        &rig.requests_for("capture-trigger")[0],
+        &[(64, 48), (64, 48)],
+        "unbounded visual budget",
+    );
+    assert_eq!(rig.target_version(), 1);
+    assert!(rig.target_config()["capture"]["budget"]["max_tokens"].is_null());
+
+    // max_tokens=1 is below the visual cost of one 64x48 high-detail image, so
+    // both images are dropped as oldest unpinned images.
+    rig.deliver("op");
+    rig.settle(2);
+    assert!(
+        rig.refusals().is_empty(),
+        "max_tokens=1 is accepted: {:?}",
+        rig.refusals()
+    );
+    assert_eq!(rig.target_version(), 2);
+    assert_eq!(
+        rig.target_config()["capture"]["budget"]["max_tokens"],
+        json!(1)
+    );
+    rig.advance_to(12_000 * MS);
+    rig.settle_target_round(2, "capture-trigger");
+    assert_images(&rig.requests_for("capture-trigger")[1], &[], "max_tokens=1");
+    let assembled = rig.target_assembled();
+    assert!(
+        degraded(
+            "the capture budget dropped 2 oldest unpinned image(s)",
+            &assembled[1]
+        ),
+        "the visual budget drop is reported on round.assembled: {:?}",
+        assembled[1].data["degraded"]
+    );
+    let media = &assembled[1].data["media"][0];
+    assert_eq!(media["planned"], json!(3), "media planned: {media}");
+    assert_eq!(media["filled"], json!(3), "media filled: {media}");
+    assert_eq!(media["unique"], json!(3), "media unique: {media}");
+    assert_eq!(
+        assembled[1].data["missing_feeds"],
+        json!([]),
+        "missing_feeds: {:?}",
+        assembled[1].data
+    );
+    let effective = rig.target_config();
+
+    // max_tokens=0 violates the >= 1 lower bound; the edit is refused and the
+    // following round keeps the same one-token budget behavior.
+    rig.deliver("op");
+    rig.settle(4);
+    assert_eq!(
+        rig.refusals().len(),
+        1,
+        "max_tokens=0 is refused: {:?}",
+        rig.refusals().last()
+    );
+    assert_eq!(
+        rig.target_config(),
+        effective,
+        "the zero visual budget changes nothing"
+    );
+    assert_eq!(rig.target_version(), 2);
+    rig.advance_to(13_000 * MS);
+    rig.settle_target_round(3, "capture-trigger");
+    assert_images(
+        &rig.requests_for("capture-trigger")[2],
+        &[],
+        "after the max_tokens=0 refusal",
+    );
+    let assembled = rig.target_assembled();
+    assert!(
+        degraded(
+            "the capture budget dropped 2 oldest unpinned image(s)",
+            &assembled[2]
+        ),
+        "the refused zero visual budget keeps the effective drop: {:?}",
+        assembled[2].data["degraded"]
+    );
+    assert_eq!(
+        rig.target_config()["capture"]["budget"]["max_tokens"],
+        json!(1)
+    );
 }
