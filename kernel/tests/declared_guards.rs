@@ -1646,3 +1646,172 @@ fn tool_trigger_guards_and_delegating_caller_guards_are_both_mandatory() {
         }
     }
 }
+
+#[test]
+fn both_builtin_conditions_in_one_guard_must_both_hold() {
+    let state = GuardPrograms::new();
+    let mut rig = Rig::new(
+        vec![click_script(), click_at(900, 20), click_script()],
+        programs(&state),
+    );
+    let mut config = model_config();
+    config.validity.guards = vec![builtin_guard(
+        "click",
+        json!({ "foreground_window": "unchanged", "target_visible": true }),
+    )];
+    rig.register(config);
+    rig.fire_and_settle();
+    assert_eq!(rig.acts().len(), 1, "both builtin conditions hold");
+
+    // The foreground window is unchanged, but the target is offscreen.
+    rig.fire_and_settle();
+    rig.check_denied(1, "outside the visible viewport");
+
+    // The target is visible again, but the foreground window moved epochs.
+    rig.device.push(DeviceMessage::Event(AdapterEvent {
+        kind: AdapterEventKind::Scene,
+        epoch: Some(2),
+        revision: Some(2),
+        data: json!({ "foreground": true, "visible": true }),
+    }));
+    assert!(rig.until(|rig| rig.host.scene().epoch == 2));
+    rig.fire_and_settle();
+    rig.check_denied(1, "foreground window changed");
+}
+
+#[test]
+fn unrelated_hot_edits_keep_the_foreground_baseline_and_guard_changes_rebuild_it() {
+    let state = GuardPrograms::new();
+    let mut rig = Rig::new(
+        vec![click_script(), click_script(), click_script()],
+        programs(&state),
+    );
+    let mut config = model_config();
+    config.validity.guards = vec![builtin_guard(
+        "click",
+        json!({ "foreground_window": "unchanged" }),
+    )];
+    let handle = rig.register(config);
+    rig.fire_and_settle();
+    assert_eq!(
+        rig.acts().len(),
+        1,
+        "the initial window matches the baseline"
+    );
+
+    rig.device.push(DeviceMessage::Event(AdapterEvent {
+        kind: AdapterEventKind::Scene,
+        epoch: Some(2),
+        revision: Some(2),
+        data: json!({ "foreground": true, "visible": true }),
+    }));
+    assert!(rig.until(|rig| rig.host.scene().epoch == 2));
+
+    // An unrelated hot edit leaves the declared guard list equal, so the
+    // baseline stays on the original window and the moved epoch is refused.
+    let current = rig.host.kernel().config(handle).expect("config").clone();
+    let mut hot = (*current).clone();
+    hot.limits.max_fires = Some(120);
+    rig.host
+        .kernel_mut()
+        .replace_config(
+            handle,
+            Arc::new(hot),
+            ConfigVersion::new(2).unwrap(),
+            rig.now,
+        )
+        .expect("hot edit");
+    rig.now += 1_000;
+    rig.host.step(rig.now);
+    rig.fire_and_settle();
+    rig.check_denied(1, "foreground window changed");
+
+    // Changing the declaration itself rebuilds the baseline on the current
+    // window, so the same action is allowed again.
+    let current = rig.host.kernel().config(handle).expect("config").clone();
+    let mut changed = (*current).clone();
+    changed.validity.guards = vec![builtin_guard(
+        "*",
+        json!({ "foreground_window": "unchanged" }),
+    )];
+    rig.host
+        .kernel_mut()
+        .replace_config(
+            handle,
+            Arc::new(changed),
+            ConfigVersion::new(3).unwrap(),
+            rig.now,
+        )
+        .expect("guard declaration change");
+    rig.now += 1_000;
+    rig.host.step(rig.now);
+    rig.fire_and_settle();
+    assert_eq!(rig.acts().len(), 2, "the rebuilt baseline allows the click");
+}
+
+#[test]
+fn pause_and_resume_keep_the_foreground_baseline_across_a_window_change() {
+    let state = GuardPrograms::new();
+    let mut rig = Rig::new(vec![click_script(), click_script()], programs(&state));
+    let mut config = model_config();
+    config.validity.guards = vec![builtin_guard(
+        "click",
+        json!({ "foreground_window": "unchanged" }),
+    )];
+    let handle = rig.register(config);
+    rig.fire_and_settle();
+    assert_eq!(
+        rig.acts().len(),
+        1,
+        "the initial window matches the baseline"
+    );
+
+    let current = rig.host.kernel().config(handle).expect("config").clone();
+    let mut paused = (*current).clone();
+    paused.lifecycle.enabled = false;
+    rig.host
+        .kernel_mut()
+        .replace_config(
+            handle,
+            Arc::new(paused),
+            ConfigVersion::new(2).unwrap(),
+            rig.now,
+        )
+        .expect("pause");
+    rig.now += 1_000;
+    rig.host.step(rig.now);
+    assert_eq!(
+        rig.host
+            .kernel()
+            .state(handle)
+            .expect("state")
+            .status()
+            .as_str(),
+        "paused"
+    );
+
+    rig.device.push(DeviceMessage::Event(AdapterEvent {
+        kind: AdapterEventKind::Scene,
+        epoch: Some(2),
+        revision: Some(2),
+        data: json!({ "foreground": true, "visible": true }),
+    }));
+    assert!(rig.until(|rig| rig.host.scene().epoch == 2));
+
+    let current = rig.host.kernel().config(handle).expect("config").clone();
+    let mut resumed = (*current).clone();
+    resumed.lifecycle.enabled = true;
+    rig.host
+        .kernel_mut()
+        .replace_config(
+            handle,
+            Arc::new(resumed),
+            ConfigVersion::new(3).unwrap(),
+            rig.now,
+        )
+        .expect("resume");
+    rig.now += 1_000;
+    rig.host.step(rig.now);
+    rig.fire_and_settle();
+    rig.check_denied(1, "foreground window changed");
+}
