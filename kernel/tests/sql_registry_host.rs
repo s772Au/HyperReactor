@@ -7,10 +7,10 @@
 //! contracts are deliberately still unimplemented and fail closed.
 //!
 //! `Host::sql_register` takes any `TriggerRef` and does not inspect `follows()`:
-//! `TriggerRef::exact` is public and accepted, and a pinned generation can be
-//! retired through `Host::kernel_mut().revoke` to reach the Disabled state
-//! (covered below). A following source's cross-generation/empty-slot behaviour
-//! is library-covered but not separately exercised here. `Suspended`/read-right
+//! `TriggerRef::exact` is public and accepted: a pinned generation retired
+//! through `Host::kernel_mut().revoke` disables the Program at the next
+//! scheduling point, while a following source waits through an empty slot and
+//! rebases on the next generation (both covered below). `Suspended`/read-right
 //! withdrawal needs a non-Host owner ACL that phase 1's `Owner::Host` surface
 //! does not expose, so it is not reachable through these tests.
 
@@ -1035,4 +1035,125 @@ fn host_sql_exact_source_generation_disappears_into_disabled() {
         world.host.sql_status(id).expect("still recorded").state,
         SqlState::Disabled
     );
+}
+
+#[test]
+fn host_sql_following_source_waits_through_vacancy_and_rebases_on_new_generation() {
+    let mut world = World::new(ScriptedTransport::repeating(successful_script("alpha")));
+    let source = world.register(0, text_trigger("source"));
+    let reader = world.register(1, sql_reader_trigger("reader"));
+    let feed = first_feed(&world.host, reader);
+    let consumers = [Consumer::text(TriggerRef::following(reader), feed.id)];
+    let id = world
+        .host
+        .sql_register(
+            TriggerRef::following(source),
+            "SELECT count(*) FROM checkpoints",
+            8,
+            0,
+            &consumers,
+        )
+        .expect("register following reader");
+    let initial = world.host.sql_status(id).expect("initial status");
+    assert_eq!(initial.source, TriggerRef::following(source));
+    assert!(initial.source.follows());
+    assert_eq!(initial.state, SqlState::Active);
+    assert_eq!((initial.generation, initial.revision), (1, 0));
+    assert_eq!(
+        initial.version.map(|v| (v.generation, v.revision)),
+        Some((initial.generation, 0))
+    );
+    assert_eq!(read_ready_text(&world.host, id, reader, feed), "[[0]]");
+
+    world.deliver("source");
+    world.settle();
+    world.deliver("source");
+    world.settle();
+    let old = world.host.sql_status(id).expect("old generation status");
+    assert_eq!(
+        (old.generation, old.revision, old.pending),
+        (initial.generation, 2, 0)
+    );
+    assert_eq!(read_ready_text(&world.host, id, reader, feed), "[[2]]");
+
+    // Retire the followed generation. Before the next scheduling point the
+    // published result is already stale, and read reports the documented
+    // floor (`max(min_version, 1)`) instead of serving the old generation.
+    assert!(
+        world
+            .host
+            .kernel_mut()
+            .revoke(None, source, Rights::ALL, |_, _, _| true)
+    );
+    assert_eq!(
+        world.host.sql_read(id, reader, feed),
+        SqlRead::VersionInsufficient { have: 0, need: 1 }
+    );
+
+    // An empty slot leaves a following Program Active and waiting; unlike an
+    // exact Program it is not disabled, and its old result stays stale.
+    world.settle();
+    let vacant = world
+        .host
+        .sql_status(id)
+        .expect("status while source slot is vacant");
+    assert_eq!(vacant.state, SqlState::Active);
+    assert_eq!(vacant.disabled_reason, None);
+    assert_eq!(
+        (vacant.generation, vacant.revision, vacant.pending),
+        (initial.generation, 2, 0)
+    );
+    assert_eq!(
+        world.host.sql_read(id, reader, feed),
+        SqlRead::VersionInsufficient { have: 0, need: 1 }
+    );
+
+    // A new generation occupies the same slot; until the next scheduling point
+    // the result of the previous generation is still stale.
+    let next = world.register(0, text_trigger("source"));
+    assert_eq!(next.slot(), source.slot());
+    assert_ne!(next, source);
+    assert_eq!(
+        world.host.sql_read(id, reader, feed),
+        SqlRead::VersionInsufficient { have: 0, need: 1 }
+    );
+
+    // The scheduling point clears the old window, restarts revisions, and
+    // publishes the new generation's empty-window baseline.
+    world.settle();
+    let rebased = world.host.sql_status(id).expect("rebased status");
+    assert_eq!(rebased.state, SqlState::Active);
+    assert_eq!(rebased.generation, initial.generation + 1);
+    assert_eq!(rebased.revision, 0);
+    assert_eq!(rebased.pending, 0);
+    assert_eq!(
+        rebased.version.map(|v| (v.generation, v.revision)),
+        Some((rebased.generation, 0))
+    );
+    match world.host.sql_read(id, reader, feed) {
+        SqlRead::Ready { text, version } => {
+            assert_eq!(text, "[[0]]", "old generation rows are never served");
+            assert_eq!(version.generation, rebased.generation);
+            assert_eq!(version.revision, 0);
+        }
+        other => panic!("expected new-generation baseline, got {other:?}"),
+    }
+
+    // Only commits of the new generation enter the restarted window.
+    world.deliver("source");
+    world.settle();
+    let first = world
+        .host
+        .sql_status(id)
+        .expect("new generation first commit");
+    assert_eq!(first.generation, rebased.generation);
+    assert_eq!(first.revision, 1);
+    match world.host.sql_read(id, reader, feed) {
+        SqlRead::Ready { text, version } => {
+            assert_eq!(text, "[[1]]");
+            assert_eq!(version.generation, rebased.generation);
+            assert_eq!(version.revision, 1);
+        }
+        other => panic!("expected first new-generation result, got {other:?}"),
+    }
 }
