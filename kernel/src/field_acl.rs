@@ -3,7 +3,9 @@
 //! New host-only dotted path grants are stored as a tagged canonical v2 object
 //! in the existing grants.fields TEXT (no DDL). Decoding is strict/fail-closed.
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
-use serde_json::{Map, Value};
+use serde_json::Value;
+#[cfg(feature = "sqlite")]
+use serde_json::Map;
 use std::collections::BTreeMap;
 
 pub const FIELD_PATHS_FORMAT: &str = "hyperreactor.field-paths/2";
@@ -22,10 +24,12 @@ impl TrieNode {
             if rest.is_empty() { child.terminal = true; } else { child.insert(rest); }
         }
     }
+    #[cfg(feature = "sqlite")]
     fn merge(&mut self, other: &TrieNode) {
         if other.terminal { self.terminal = true; }
         for (k, v) in &other.children { self.children.entry(k.clone()).or_default().merge(v); }
     }
+    #[cfg(feature = "sqlite")]
     fn project(&self, value: Value) -> Option<Value> {
         if self.terminal {
             return Some(value);
@@ -55,6 +59,7 @@ impl TrieNode {
         }
         if out.is_empty() { None } else { Some(Value::Object(out)) }
     }
+    #[cfg(feature = "sqlite")]
     fn collect_paths(&self, prefix: &mut Vec<String>, out: &mut Vec<Vec<String>>) {
         if self.terminal { out.push(prefix.clone()); return; }
         for (k, child) in &self.children {
@@ -66,7 +71,12 @@ impl TrieNode {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum RawAccess { Legacy(Vec<String>), V2(Vec<Vec<String>>), Union }
+enum RawAccess {
+    Legacy(Vec<String>),
+    V2(Vec<Vec<String>>),
+    #[cfg(feature = "sqlite")]
+    Union,
+}
 
 /// Opaque typed read-only field restriction. `Some(FieldAccess)` always means
 /// restricted (never full); legacy v1 top-level key grants and v2 nested paths
@@ -83,6 +93,7 @@ impl Serialize for FieldAccess {
         match &self.raw {
             RawAccess::Legacy(keys) => keys.serialize(serializer),
             RawAccess::V2(paths) => StoredV2Out { format: FIELD_PATHS_FORMAT, paths }.serialize(serializer),
+            #[cfg(feature = "sqlite")]
             RawAccess::Union => {
                 let mut paths = Vec::new(); let mut prefix = Vec::new();
                 self.trie.collect_paths(&mut prefix, &mut paths);
@@ -120,6 +131,7 @@ impl FieldAccess {
     /// Host-only dotted grammar parser for new nested grants. Dots separate
     /// literal object keys unless escaped; only \. and \\ are escapes.
     /// Exact Unicode, no normalization/casefold/wildcards/array indexing.
+    #[cfg(feature = "sqlite")]
     pub(crate) fn from_host_paths(paths: &[&str]) -> Result<Self, ()> {
         if paths.is_empty() || paths.len() > MAX_FIELD_PATHS { return Err(()); }
         let mut parsed = Vec::with_capacity(paths.len());
@@ -165,10 +177,12 @@ impl FieldAccess {
     }
     /// Canonical raw grants.fields TEXT for a new grant (legacy array bytes
     /// exactly as before; v2 fixed-order compact JSON).
+    #[cfg(feature = "sqlite")]
     pub(crate) fn encode_stored(&self) -> String {
         match &self.raw {
             RawAccess::Legacy(keys) => serde_json::to_string(keys).expect("legacy field keys serialize"),
             RawAccess::V2(paths) => encode_v2(paths),
+            #[cfg(feature = "sqlite")]
             RawAccess::Union => {
                 // Merged coverage tries are internal and not persisted. If ever
                 // requested, derive canonical v2 paths from the trie.
@@ -178,9 +192,11 @@ impl FieldAccess {
             }
         }
     }
+    #[cfg(feature = "sqlite")]
     pub(crate) fn union_with(&mut self, other: &FieldAccess) {
         self.trie.merge(&other.trie); self.raw = RawAccess::Union;
     }
+    #[cfg(feature = "sqlite")]
     pub(crate) fn project_json(&self, body: &str) -> Result<Option<String>, serde_json::Error> {
         let value: Value = serde_json::from_str(body)?;
         Ok(self.trie.project(value).map(|projected| projected.to_string()))
@@ -237,6 +253,7 @@ fn canonicalize_paths(mut paths: Vec<Vec<String>>) -> Vec<Vec<String>> {
 /// Parse one host dotted path. Raw bound is enforced before parsing; decoded
 /// segment budget is enforced before trie/canonical storage. Unescaped '.' is
 /// separator; '\\.' and '\\\\' are the only escapes. All other chars literal.
+#[cfg(feature = "sqlite")]
 fn parse_dotted_path(raw: &str) -> Result<Vec<String>, ()> {
     if raw.is_empty() || raw.len() > MAX_RAW_DOTTED_BYTES { return Err(()); }
     let mut segments: Vec<String> = Vec::new();
@@ -266,7 +283,7 @@ fn parse_dotted_path(raw: &str) -> Result<Vec<String>, ()> {
     Ok(segments)
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "sqlite"))]
 mod tests {
     use super::*;
 

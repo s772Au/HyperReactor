@@ -35,21 +35,24 @@ pub const DEFAULT_LIMIT: usize = 20;
 /// Maximum serialized tool result bytes (including the audit stats envelope).
 pub const MAX_RESULT_BYTES: usize = 64 * 1024;
 /// Maximum lineage ids / summarized edit operations in one item.
+#[cfg(feature = "sqlite")]
 const MAX_STRUCTURE_ITEMS: usize = 64;
 
 #[derive(Debug)]
 struct Viewer {
     trusted: bool,
     caller: Option<Handle>,
+    #[cfg(feature = "sqlite")]
     ring: Ring,
 }
 
 impl Viewer {
-    fn model(caller: Handle, ring: Ring) -> Self {
+    fn model(caller: Handle, _ring: Ring) -> Self {
         Self {
             trusted: false,
             caller: Some(caller),
-            ring,
+            #[cfg(feature = "sqlite")]
+            ring: _ring,
         }
     }
 
@@ -57,6 +60,7 @@ impl Viewer {
         Self {
             trusted: true,
             caller: None,
+            #[cfg(feature = "sqlite")]
             ring: Ring::System,
         }
     }
@@ -79,6 +83,7 @@ impl TraceVerb {
         }
     }
 
+    #[cfg(feature = "sqlite")]
     fn name(self) -> &'static str {
         match self {
             Self::Read => "read",
@@ -134,6 +139,7 @@ fn reject(message: &'static str) -> Value {
     json!({"state": "Rejected", "error": message})
 }
 
+#[cfg(feature = "sqlite")]
 fn not_authorized() -> Value {
     json!({"state": "NotAuthorized", "error": "not authorized"})
 }
@@ -336,6 +342,7 @@ fn record_json(record: &AuditRecord) -> Value {
     })
 }
 
+#[cfg(feature = "sqlite")]
 fn safe_meta(text: &str, max: usize) -> Option<String> {
     if text.is_empty() || text.len() > max {
         return None;
@@ -351,6 +358,7 @@ fn safe_meta(text: &str, max: usize) -> Option<String> {
         .then(|| text.to_owned())
 }
 
+#[cfg(feature = "sqlite")]
 fn ring_name(ring: Ring) -> &'static str {
     match ring {
         Ring::System => "system",
@@ -617,6 +625,7 @@ fn who_can_receipt(
     }
 }
 
+#[cfg(feature = "sqlite")]
 fn audit_json(host: &Host) -> Value {
     host.audit_index
         .as_ref()
