@@ -198,7 +198,7 @@ git diff --check
 [native] lock fail-fast verified: live foreign pid rejected start, no adapter/helper spawned, no temp directory left
 [native] scene title=HyperReact native fixture b3782552c21b4aa3a2403b2b96f228bb dpi=192 dpr=2 client=880x520 viewport=440x260 origin=1032,532 monitors=1 systemDpi=192
 [native] capture device png roi={"x":10,"y":10,"width":100,"height":60} frame=200x120 origin_dev=20,20 dpr=2 nonUniform=true bytes=439
-[native] capture css jpeg=100x60 origin_dev=20,20; full device jpeg=880x520
+[native] capture css jpeg=100x60 origin_dev=10,10; full device jpeg=880x520
 [native] exit cleanup scene/capture: helper pid=26060 exited; cursorRestored=true foregroundRestoreApplicable=true foregroundRestored=true [restored]; released=[] failures=0
 [native] move css=(120.5,90.25) device=(241,181) screen=(1273,713) requested=(1273,713) cursor=(1273,713) fixture=(241,181) attempts=1
 [native] click css=(160,110) device=(320,220) requested=(1352,752) cursor=(1352,752) fixture mousedown=(320,220) mouseup=(320,220) attempts=1

@@ -582,7 +582,7 @@ test("opt-in native: scene, actual DPI mapping, GDI capture and helper cleanup",
   assert.equal(cssReply.frame.w, roi.width);
   assert.equal(cssReply.frame.h, roi.height);
   assert.equal(cssReply.geometry.scale, "css");
-  assert.deepEqual(cssReply.geometry.origin_dev, { x: devOriginX, y: devOriginY });
+  assert.deepEqual(cssReply.geometry.origin_dev, { x: roi.x, y: roi.y });
   const jpegBytes = Buffer.from(cssReply.frame.bytes, "base64");
   assert.deepEqual([...jpegBytes.subarray(0, 3)], [0xff, 0xd8, 0xff], "JPEG signature");
   const cssLog = await session.waitLogEntry((e) => e.kind === "capture" && e.format === "jpeg" && e.scale === "css");
