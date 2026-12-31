@@ -15,3 +15,7 @@
 
 历史性能 PR 已合入的行为不要重复认领。Firefox、AppContainer、真实供应商和真实 ASR 需要特定环境或产品决策时保持 `blocked`，不要用合成结果替代证据。
 
+
+| governance-legacy-cleanup | P2 | 隔离旧 TypeScript 原型并收窄默认入口 | G 工作组未提交工作树 | 独立分支、迁移回归、默认/legacy 测试和审计均通过 | claimed |
+| model-specialists-local-wave | P2 | 记录模型训练结果与晋级边界 | 本地接续目录，不写入公共仓库权重 | 公开结果摘要、数据许可、失败对照和无副作用契约齐全 | review |
+| harness-a1-promotion | P1 | 让 Harness 的模型提案可被独立验收 | H 工作组未提交工作树、`docs/tasks/`、`tools/` | A1 提案带基线哈希、限定路径、动作上限，独立回放通过后才可升级 | review |
