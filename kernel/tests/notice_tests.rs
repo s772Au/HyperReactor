@@ -674,6 +674,99 @@ fn used_pct_threshold_is_independent_and_auto_advice_says_no_renewal_is_needed()
     }
 }
 
+#[test]
+fn configured_fire_remaining_and_ttl_thresholds_change_host_round_notices() {
+    // Raising `aging_fire_used_pct` to 100 disables only the percentage arm;
+    // the configured remaining=1 arm must stay silent until the last round.
+    let mut remaining_policy = HostConfig::default();
+    remaining_policy.notices.aging_fire_remaining = 1;
+    remaining_policy.notices.aging_fire_used_pct = 100;
+    remaining_policy.notices.aging_ttl_ms = 0;
+    let mut rig = Rig::new_with_config(renewing_rounds(5), NOW, remaining_policy);
+    rig.register(
+        0,
+        Ring::Reactor,
+        periodic(RenewMode::Explicit, Some(5), Some(FAR)),
+    );
+    for round in 0..5u64 {
+        let now = NOW + round * 1_000_000;
+        tick(&mut rig, now);
+        assert_eq!(
+            rig.transport.requests().len() as u64,
+            round + 1,
+            "round {} fires",
+            round + 1
+        );
+        let text = request_text(&rig.transport.requests()[round as usize]);
+        if round < 4 {
+            assert!(
+                !text.contains("[TG_AGING]"),
+                "configured remaining=1 stays silent at round {}: {text}",
+                round + 1
+            );
+        } else {
+            assert_eq!(
+                text.matches("[TG_AGING]").count(),
+                1,
+                "one aging line at round 5: {text}"
+            );
+            assert!(
+                text.contains("fires=4/5 remaining=1"),
+                "remaining=1 threshold fires at round 5: {text}"
+            );
+            assert!(
+                text.contains("ttl_ms="),
+                "far expiry renders a real TTL: {text}"
+            );
+        }
+    }
+
+    // A 500ms threshold replaces the default 3000ms one: 2500ms left at round 3
+    // is silent, and the inclusive 500ms boundary warns on round 5.
+    let mut ttl_policy = HostConfig::default();
+    ttl_policy.notices.aging_fire_remaining = 0;
+    ttl_policy.notices.aging_fire_used_pct = 100;
+    ttl_policy.notices.aging_ttl_ms = 500;
+    let mut rig = Rig::new_with_config(renewing_rounds(5), NOW, ttl_policy);
+    rig.register(
+        0,
+        Ring::Reactor,
+        periodic(RenewMode::Explicit, Some(100), Some(NOW + 4_500_000)),
+    );
+    for round in 0..5u64 {
+        let now = NOW + round * 1_000_000;
+        tick(&mut rig, now);
+        assert_eq!(
+            rig.transport.requests().len() as u64,
+            round + 1,
+            "round {} fires",
+            round + 1
+        );
+        let text = request_text(&rig.transport.requests()[round as usize]);
+        if round < 4 {
+            assert!(
+                !text.contains("[TG_AGING]"),
+                "ttl >500ms stays silent at round {}: {text}",
+                round + 1
+            );
+        } else {
+            assert_eq!(
+                text.matches("[TG_AGING]").count(),
+                1,
+                "one aging line at round 5: {text}"
+            );
+            assert!(
+                text.contains("ttl_ms=500"),
+                "inclusive 500ms threshold: {text}"
+            );
+            assert!(
+                text.contains("fires=4/100 remaining=96"),
+                "ttl-only warning carries fire counts: {text}"
+            );
+        }
+    }
+}
+
 fn periodic_json(ring: &str, mode: &str, max_fires: u32, root_grants: Vec<Value>) -> Value {
     json!({
         "slot": 0,
