@@ -3280,4 +3280,3 @@ fn encoded_crop_timeout_does_not_poison_the_next_fresh_frame() {
     host.shutdown();
 }
 
-
