@@ -6467,6 +6467,16 @@ fn model_text_receipts_require_a_complete_unambiguous_answer() {
     let finish = || Step::Event(TransportEvent::ItemDone(json!({
         "type":"message","role":"assistant","id":"A","content":"x"
     })));
+    let opened = |id: serde_json::Value| {
+        Step::Event(TransportEvent::ItemAdded(json!({
+            "type":"message","role":"assistant","id":id,"content":[]
+        })))
+    };
+    let finish_item = |item: serde_json::Value| {
+        Step::Event(TransportEvent::ItemDone(json!({
+            "item": item
+        })))
+    };
     let over = "x".repeat(65_535) + "好";
     for (mut script, expected) in [
         (vec![text("one"), text(" two"), done()], Ok("one two")),
@@ -6486,6 +6496,60 @@ fn model_text_receipts_require_a_complete_unambiguous_answer() {
         (vec![message(json!("prefix"), "incomplete")], Err(ModelTextError::Incomplete)),
         (vec![message(json!([{"type":"refusal","text":"no"}]), "completed")], Err(ModelTextError::NotPlainText)),
         (vec![text("   ")], Err(ModelTextError::NoText)),
+        (
+            vec![opened(json!("")), text("x"), finish()],
+            Err(ModelTextError::Ambiguous),
+        ),
+        (
+            vec![opened(json!("a".repeat(65_536))), text("x"), finish()],
+            Err(ModelTextError::Ambiguous),
+        ),
+        (
+            vec![opened(json!(7)), text("x"), finish()],
+            Err(ModelTextError::Ambiguous),
+        ),
+        (
+            vec![opened(json!(null)), text("x"), finish()],
+            Err(ModelTextError::Ambiguous),
+        ),
+        (
+            vec![
+                Step::Event(TransportEvent::ItemAdded(json!({
+                    "type":"message","role":"assistant","content":[]
+                }))),
+                text("x"),
+                finish(),
+            ],
+            Ok("x"),
+        ),
+        (
+            vec![
+                start("A"),
+                text("x"),
+                finish_item(json!({"type":"message","role":"assistant","content":"x"})),
+            ],
+            Err(ModelTextError::Ambiguous),
+        ),
+        (
+            vec![message(json!([{"type":"output_text"}]), "completed")],
+            Err(ModelTextError::NotPlainText),
+        ),
+        (
+            vec![message(json!(null), "completed")],
+            Err(ModelTextError::NotPlainText),
+        ),
+        (
+            vec![finish_item(
+                json!({"type":"message","role":"user","content":"x"}),
+            )],
+            Err(ModelTextError::NotPlainText),
+        ),
+        (
+            vec![finish_item(json!({
+                "type":"message","role":"assistant","refusal":"no","content":"x"
+            }))],
+            Err(ModelTextError::NotPlainText),
+        ),
     ] {
         script.push(completed());
         let mut f = Fixture::new(vec![script]);
@@ -6495,6 +6559,34 @@ fn model_text_receipts_require_a_complete_unambiguous_answer() {
         let (_, replies) = f.host.deliver_with_model_text(Event::External, f.now);
         f.settle();
         assert_eq!(replies[0].result.try_recv().unwrap().as_deref().map_err(|e| *e), expected);
+    }
+}
+
+#[test]
+fn model_text_receipts_reject_non_functions_protocols() {
+    for protocol in [Protocol::Compact, Protocol::Symbols] {
+        let mut f = Fixture::new(vec![vec![completed()]]);
+        let mut config = model(protocol);
+        single_round(&mut config);
+        if protocol == Protocol::Symbols {
+            config.input.tools.tail = vec!["symbols".into()];
+            f.host.kernel_mut().define_tool(
+                "symbols",
+                Offer::Symbol {
+                    code: 'a',
+                    action: Action::Click { x: 5, y: 6 },
+                    label: "click".into(),
+                },
+            );
+        }
+        f.register(0, Ring::Reactor, config);
+        let (started, replies) = f.host.deliver_with_model_text(Event::External, f.now);
+        assert_eq!((started, replies.len()), (1, 1));
+        f.settle();
+        assert_eq!(
+            replies[0].result.try_recv().unwrap(),
+            Err(ModelTextError::NotPlainText)
+        );
     }
 }
 
