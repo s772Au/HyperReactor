@@ -812,6 +812,14 @@ fn browser_command(config: &HostConfig, base: &Path, errors: &mut Vec<ConfigErro
         adapter_args.push("--channel".to_owned());
         adapter_args.push(channel.clone());
     }
+    for root in &config.device.allow_roots {
+        adapter_args.push("--allow-root".to_owned());
+        adapter_args.push(resolve(base, root).to_string_lossy().into_owned());
+    }
+    for origin in &config.device.allow_origins {
+        adapter_args.push("--allow-origin".to_owned());
+        adapter_args.push(origin.clone());
+    }
     if let Some(viewport) = &config.device.viewport {
         adapter_args.push("--viewport".to_owned());
         adapter_args.push(viewport.clone());
@@ -2014,6 +2022,9 @@ mod managed_host {
             assert!(!args.iter().any(|arg| arg == "--viewport" || arg == "--device-scale-factor"), "{args:?}");
             let args = prepared(json!({"channel": "firefox"}));
             assert!(args.windows(2).any(|pair| pair[0] == "--channel" && pair[1] == "firefox"), "{args:?}");
+            let args = prepared(json!({"allow_roots": ["browser"], "allow_origins": ["http://127.0.0.1:8080"]}));
+            assert!(args.windows(2).any(|pair| pair[0] == "--allow-root" && pair[1].to_string_lossy().ends_with("browser")), "{args:?}");
+            assert!(args.windows(2).any(|pair| pair[0] == "--allow-origin" && pair[1] == "http://127.0.0.1:8080"), "{args:?}");
             let args = prepared(json!({"viewport": "1024x768", "device_scale_factor": 1.5}));
             assert!(
                 args.windows(2).any(|pair| pair[0] == "--viewport" && pair[1] == "1024x768"),
@@ -3848,4 +3859,5 @@ fn main() -> ExitCode {
     }
     ExitCode::from(run(args) as u8)
 }
+
 
