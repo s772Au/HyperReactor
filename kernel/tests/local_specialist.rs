@@ -47,6 +47,7 @@ mod test_security_policy;
 use test_security_policy::open_policy;
 
 const NOW: u64 = 1_000_000;
+const LATEST_MAX_AGE_MS: u64 = 60_000;
 const SIGNAL: &str = "local.ocr.result";
 const FRAME_X: usize = 32;
 const FRAME_Y: usize = 24;
@@ -296,7 +297,10 @@ fn build_rig(hold: bool, scripts: Vec<Vec<Step>>, durable: bool) -> Rig {
         id: 5,
         roi: Some(ConfigRoi { x: FRAME_X as i32, y: FRAME_Y as i32, w: ROI_W, h: ROI_H }),
         window: FeedWindow {
-            latest: Some(LatestWindow { count: 1, max_age_ms: 60_000 }),
+            latest: Some(LatestWindow {
+                count: 1,
+                max_age_ms: LATEST_MAX_AGE_MS,
+            }),
             ..FeedWindow::default()
         },
         ..FeedSpec::default()
@@ -529,5 +533,58 @@ fn revoking_view_right_makes_the_specialist_report_no_frame_without_a_model_or_d
     assert!(rig.transport.requests().is_empty(), "no downstream model request started");
     assert!(rig.device.acts().is_empty(), "no device action happened");
     assert_eq!(rig.host.kernel().state(rig.judge).expect("judge state").fires(), 0);
+    assert_eq!(rig.host.model_counters(), (0, 0));
+}
+
+#[test]
+fn a_frame_at_its_exact_age_limit_is_refused_before_the_downstream_trigger_or_device() {
+    let mut rig = build_rig(false, Vec::new(), false);
+    // docs/HOST.md §5: the latest-frame freshness window is half-open,
+    // [captured_us, captured_us + max_age_ms), so the exact limit is refused.
+    let limit = rig.frame.captured_us + LATEST_MAX_AGE_MS * 1_000;
+    let current = rig.clock.now();
+    assert!(
+        current < limit,
+        "scene observation at {current} must stay inside the frame window ending at {limit}"
+    );
+    assert_eq!(rig.clock.advance(limit - current), limit);
+    assert_eq!(
+        rig.deliver_scan(),
+        1,
+        "the scan delivery starts the specialist round"
+    );
+    let trace = rig.trace.clone();
+    rig.pump_until(
+        "specialist recorded a refused frame at its age limit",
+        move |_| {
+            trace
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|entry| entry["stage"] == "no_frame")
+        },
+    );
+    rig.settle("specialist with a frame at its age limit settled");
+    assert!(
+        rig.trace_stage("read").is_none(),
+        "no frame was read at the exact age limit"
+    );
+    assert!(
+        rig.trace_stage("signal").is_none(),
+        "no result was fabricated or emitted"
+    );
+    assert!(
+        rig.transport.requests().is_empty(),
+        "no downstream model request started"
+    );
+    assert!(rig.device.acts().is_empty(), "no device action happened");
+    assert_eq!(
+        rig.host
+            .kernel()
+            .state(rig.judge)
+            .expect("judge state")
+            .fires(),
+        0
+    );
     assert_eq!(rig.host.model_counters(), (0, 0));
 }
