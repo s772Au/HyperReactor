@@ -94,8 +94,8 @@ fn open(registry: ProgramRegistry, clock: &Arc<ManualClock>) -> (Host, Arc<Recor
     (host, device)
 }
 
-fn publish(host: &mut Host, generation: u64, image: Arc<StoredFrame>) {
-    let now = image.captured_us;
+fn publish(host: &mut Host, generation: u64, image: Arc<StoredFrame>, now: u64) {
+    assert!(image.captured_us <= now);
     host.frames().publish_in_scene(image, generation);
     assert_eq!(
         host.deliver(
@@ -219,7 +219,7 @@ fn exercise(timing: bool) {
                     .revoke(None, watcher, Rights::VIEW, |_, _, _| true)
             );
         }
-        publish(&mut host, generation, image);
+        publish(&mut host, generation, image, now);
         assert_eq!(
             output.lock().unwrap().len(),
             i.min(2),
@@ -253,8 +253,9 @@ fn main() {
         [] => exercise(false),
         [arg] if arg == "--timing" => exercise(true),
         [arg] if arg == "--follow" => follow::compare(),
+        [arg] if arg == "--jitter" => follow::jitter(),
         _ => {
-            eprintln!("usage: motion_sensor [--timing | --follow]");
+            eprintln!("usage: motion_sensor [--timing | --follow | --jitter]");
             std::process::exit(2);
         }
     }

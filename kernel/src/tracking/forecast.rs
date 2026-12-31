@@ -138,6 +138,36 @@ impl MotionSensor {
         self.project(current, target_us, self.estimate?)
     }
 
+    /// Resolve a previously sampled estimate for the very next capture.
+    ///
+    /// Call [`Self::forecast`] on each confirmed fix. Before feeding the next
+    /// frame to the tracker, pass only its sequence and capture timestamp.
+    /// The capture must follow that poll, and the same fix must still be
+    /// visible at processing time. Gaps above a continuous track's skip
+    /// threshold are rejected. A delayed poll never extends the horizon.
+    /// The caller checks that the frame belongs to the same stream and
+    /// scene. This reads no pixels, advances no filter and grants no access.
+    pub fn forecast_for_capture(
+        &self,
+        now_us: u64,
+        sequence: u64,
+        captured_us: u64,
+    ) -> Option<Forecast> {
+        let prior = self.last?;
+        if captured_us <= self.last_read_us
+            || captured_us > now_us
+            || sequence != prior.last.frame.checked_add(1)?
+            || captured_us.checked_sub(prior.last.captured_us)? > self.max_interval_us
+        {
+            return None;
+        }
+        let visible = self.source.visible(now_us)?;
+        if visible.epoch != prior.epoch || visible.last != prior.last {
+            return None;
+        }
+        self.project(prior, captured_us, self.estimate?)
+    }
+
     fn project(&self, current: Snapshot, target_us: u64, estimate: Estimate) -> Option<Forecast> {
         let dt = target_us.checked_sub(current.last.captured_us)?;
         if dt > self.max_horizon_us || dt > estimate.interval_us.saturating_mul(3) {
