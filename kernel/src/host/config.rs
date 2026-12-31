@@ -293,6 +293,14 @@ pub struct DeviceConfig {
     pub user_data_dir: Option<String>,
     /// Browser channel the adapter launches (`chrome`, `msedge`, ...).
     pub channel: Option<String>,
+    /// Additional source roots passed to adapters that implement a file URL
+    /// allowlist, such as the controlled Firefox adapter.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub allow_roots: Vec<String>,
+    /// Additional HTTP(S) origins passed to adapters that implement an origin
+    /// allowlist, such as the controlled Firefox adapter.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub allow_origins: Vec<String>,
     /// Viewport the adapter asks the browser for: `WxH` with positive sides or
     /// `native`. `None` leaves the adapter default (1280x720).
     pub viewport: Option<String>,
@@ -333,6 +341,8 @@ impl Default for DeviceConfig {
             headless: true,
             user_data_dir: None,
             channel: None,
+            allow_roots: Vec::new(),
+            allow_origins: Vec::new(),
             viewport: None,
             device_scale_factor: None,
             capture_format: "jpeg".to_owned(),
@@ -1435,6 +1445,8 @@ pub static FIELDS: &[FieldDoc] = &[
     field("device.headless", Kind::Bool, "true", "无窗口运行浏览器"),
     field("device.user_data_dir", Kind::NullableString, "null", "持久化浏览器配置目录，省略或设为 `null` 使用临时目录，拒绝空白值和 NUL"),
     field("device.channel", Kind::NullableString, "null", "浏览器通道（`chrome`、`msedge` 等），省略或设为 `null` 使用适配器默认值，拒绝空白值和 NUL"),
+    field("device.allow_roots", Kind::StringArray, "[]", "传给支持 file URL 白名单的浏览器适配器的允许根目录；路径按配置文件目录解析，空项和 NUL 被拒绝"),
+    field("device.allow_origins", Kind::StringArray, "[]", "传给支持 HTTP(S) 来源白名单的浏览器适配器的精确 origin；空项和 NUL 被拒绝"),
     field("device.viewport", Kind::NullableString, "null", "适配器请求的视口：`native` 或 `WxH`（两边为正整数）；`null` 表示适配器默认 1280x720"),
     field("device.device_scale_factor", Kind::NullableNumber, "null", "设备像素比，指定时须为正的有限数。随附适配器在固定视口下默认使用 1，`native` 下须留为 `null` 并使用浏览器实际值"),
     field("device.capture_format", Kind::String, "\"jpeg\"", "`capture` 请求的图像格式"),
@@ -2309,6 +2321,8 @@ impl HostConfig {
                 ("device.headless", !device.headless),
                 ("device.user_data_dir", device.user_data_dir.is_some()),
                 ("device.channel", device.channel.is_some()),
+                ("device.allow_roots", !device.allow_roots.is_empty()),
+                ("device.allow_origins", !device.allow_origins.is_empty()),
                 ("device.viewport", device.viewport.is_some()),
                 ("device.device_scale_factor", device.device_scale_factor.is_some()),
             ] {
@@ -2344,6 +2358,16 @@ impl HostConfig {
         ] {
             if value.as_deref().is_some_and(|s| s.trim().is_empty() || s.contains('\0')) {
                 errors.push(ConfigError::new(field, "omit this option or supply a nonblank value without null characters"));
+            }
+        }
+        for (field, values) in [
+            ("device.allow_roots", &self.device.allow_roots),
+            ("device.allow_origins", &self.device.allow_origins),
+        ] {
+            for value in values {
+                if value.trim().is_empty() || value.contains('\0') {
+                    errors.push(ConfigError::new(field, "each entry must be nonblank and contain no null characters"));
+                }
             }
         }
         if let Some(viewport) = &self.device.viewport {
@@ -3537,22 +3561,34 @@ mod tests {
     }
 
     #[test]
-    fn browser_profile_and_channel_must_be_named_if_set() {
+    fn browser_profile_channel_and_source_policy_must_be_named_if_set() {
         let defaults = parse("{}").device;
-        let nulls = parse(r#"{"device":{"user_data_dir":null,"channel":null}}"#);
+        let nulls = parse(r#"{"device":{"user_data_dir":null,"channel":null,"allow_roots":[],"allow_origins":[]}}"#);
         assert!(nulls.resolve(0).is_ok());
         assert_eq!(nulls.device, defaults);
         assert!(defaults.user_data_dir.is_none() && defaults.channel.is_none());
 
-        let named = parse(r#"{"device":{"user_data_dir":"profiles/site A","channel":"custom-channel"}}"#);
+        let named = parse(r#"{"device":{"user_data_dir":"profiles/site A","channel":"custom-channel","allow_roots":["browser"],"allow_origins":["http://127.0.0.1:8080"]}}"#);
         assert!(named.resolve(0).is_ok());
         assert_eq!(named.device.user_data_dir.as_deref(), Some("profiles/site A"));
         assert_eq!(named.device.channel.as_deref(), Some("custom-channel"));
+        assert_eq!(named.device.allow_roots, ["browser"]);
+        assert_eq!(named.device.allow_origins, ["http://127.0.0.1:8080"]);
 
         for field in ["user_data_dir", "channel"] {
             for invalid in ["", " \t", "a\0b"] {
                 let mut config = serde_json::json!({"device":{"url":"about:blank"}});
                 config["device"][field] = invalid.into();
+                let errors = HostConfig::check(&config.to_string(), 0).err()
+                    .unwrap_or_else(|| panic!("accepted device.{field}={invalid:?}"));
+                assert_eq!(errors.len(), 1, "{errors:?}");
+                assert_eq!(errors[0].path, format!("device.{field}"));
+            }
+        }
+        for field in ["allow_roots", "allow_origins"] {
+            for invalid in ["", " \t", "a\0b"] {
+                let mut config = serde_json::json!({"device":{"url":"about:blank"}});
+                config["device"][field] = serde_json::json!([invalid]);
                 let errors = HostConfig::check(&config.to_string(), 0).err()
                     .unwrap_or_else(|| panic!("accepted device.{field}={invalid:?}"));
                 assert_eq!(errors.len(), 1, "{errors:?}");
@@ -3701,6 +3737,8 @@ mod tests {
             (json!({"kind":"stdio","command":["device"],"node":"other"}), "device.node"),
             (json!({"kind":"stdio","command":["device"],"adapter":"other"}), "device.adapter"),
             (json!({"kind":"stdio","command":["device"],"user_data_dir":"dir"}), "device.user_data_dir"),
+            (json!({"kind":"stdio","command":["device"],"allow_roots":["browser"]}), "device.allow_roots"),
+            (json!({"kind":"stdio","command":["device"],"allow_origins":["http://127.0.0.1"]}), "device.allow_origins"),
             (json!({"url":"page","command":["device"]}), "device.command"),
         ] {
             let errors = HostConfig::check(&json!({"device":device}).to_string(), 0).unwrap_err();
@@ -4445,3 +4483,4 @@ impl HostConfig {
         }
     }
 }
+
