@@ -1101,6 +1101,106 @@ fn condition_edges_and_cooldown() {
 }
 
 #[test]
+fn both_edge_supersedes_its_pending_offer_and_admits_the_latest_edge() {
+    let mut k = Kernel::new(4);
+    let mut config = condition("lane:both", Edge::Both, 0);
+    config.schedule.max_inflight = Some(1);
+    config.limits.max_fires = Some(10);
+    let h = reg(&mut k, 0, config);
+    let sample = |value| Event::ConditionNamed {
+        name: "lane:both".to_string(),
+        value,
+    };
+    let t0 = 10 * MS;
+    // Prime the observed state at false: Both does not fire on its first sample.
+    assert!(
+        k.deliver_with(sample(false), None, t0, |_| true)
+            .unwrap()
+            .is_empty()
+    );
+    // The first false -> true edge starts and holds the single in-flight slot.
+    let first = k
+        .deliver_with(sample(true), None, t0 + 10, |_| true)
+        .unwrap();
+    assert_eq!(first.len(), 1);
+    let first = first.into_iter().next().unwrap();
+    // While capped, the true -> false edge becomes the one pending offer.
+    assert!(
+        k.deliver_with(sample(false), None, t0 + 100, |_| panic!(
+            "capped must not admit"
+        ))
+        .unwrap()
+        .is_empty()
+    );
+    let ledger = k.event_ledger(h).unwrap();
+    assert_eq!(
+        (
+            ledger.offered,
+            ledger.admitted,
+            ledger.merged,
+            ledger.dropped,
+            ledger.pending
+        ),
+        (2, 1, 0, 0, 1)
+    );
+    assert_eq!(ledger.pending_since_us, Some(t0 + 100));
+    // A fresh opposite edge while still capped supersedes the old pending offer
+    // instead of reverting it: Both edges are valid opportunities.
+    assert!(
+        k.deliver_with(sample(true), None, t0 + 200, |_| panic!(
+            "capped must not admit"
+        ))
+        .unwrap()
+        .is_empty()
+    );
+    let ledger = k.event_ledger(h).unwrap();
+    assert_eq!(
+        (
+            ledger.offered,
+            ledger.admitted,
+            ledger.merged,
+            ledger.dropped,
+            ledger.pending
+        ),
+        (3, 1, 1, 0, 1)
+    );
+    assert_eq!(ledger.pending_since_us, Some(t0 + 200));
+    assert_eq!(ledger.pending_superseded, 1);
+    let notices = k.take_event_notices();
+    assert_eq!(notices.len(), 1);
+    assert_eq!(notices[0].outcome, "merged");
+    assert_eq!(notices[0].reason, None);
+    assert_eq!(notices[0].source, "condition");
+    assert_eq!(notices[0].name.as_deref(), Some("lane:both"));
+    assert_eq!(notices[0].opportunity_us, t0 + 100);
+    assert_eq!(notices[0].merged_into, Some(t0 + 200));
+    assert_eq!(notices[0].waited_us, 100);
+    k.fail(first);
+    let released = t0 + 300;
+    let turns = k.ready(released, |_| true);
+    assert_eq!(turns.len(), 1);
+    let second = turns.into_iter().next().unwrap();
+    assert_eq!(second.opportunity_us(), t0 + 200);
+    assert_eq!(second.fired_us(), released);
+    assert_eq!(k.state(h).unwrap().fires(), 2);
+    let ledger = k.event_ledger(h).unwrap();
+    assert_eq!(
+        (
+            ledger.offered,
+            ledger.admitted,
+            ledger.merged,
+            ledger.dropped,
+            ledger.pending
+        ),
+        (3, 2, 1, 0, 0)
+    );
+    assert_eq!(ledger.pending_since_us, None);
+    assert_eq!(ledger.pending_superseded, 0);
+    k.fail(second);
+    assert!(k.ready(released + 1, |_| true).is_empty());
+}
+
+#[test]
 fn signals_and_external_events_match_names_and_wildcards() {
     let mut k = Kernel::new(8);
     let tick = reg(&mut k, 0, signal("tick"));
