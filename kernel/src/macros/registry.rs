@@ -124,10 +124,13 @@ impl Registry {
             // Removing the approver withdraws the approval it lent to every
             // high-risk version it published. Re-adding the approver later
             // does not silently revive those immutable versions; a fresh
-            // version needs a fresh approval.
+            // version needs a fresh approval. The shared cancellation token
+            // is withdrawn too, so invocations already admitted under the
+            // old approval drain as cancelled instead of continuing to run.
             for entry in &mut self.entries {
                 if entry.plan.high_risk && entry.publisher == principal {
                     entry.approval_revoked = true;
+                    entry.token.cancel();
                 }
             }
         }

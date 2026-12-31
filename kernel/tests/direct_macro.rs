@@ -19,7 +19,7 @@ use hyperreactor_kernel::{
         program::{Body, EntrySpec, ProgramCtx, ProgramRegistry, ProgramSpec},
         testing::{ActScript, RecordingDevice, RecordingOutput, scene},
     },
-    macros::{CancelReason, InvocationId, MacroDef, Outcome as MacroOutcome, Principal},
+    macros::{Cancel, CancelReason, InvocationId, MacroDef, Outcome as MacroOutcome, Principal},
     obs::{EventKind, ObsEvent},
     programs::{Limits as ProgramLimits, Policy as ProgramPolicy},
     security::{Mode as SecurityMode, Policy as SecurityPolicy, Rule},
@@ -1607,6 +1607,16 @@ fn direct_macro_high_risk_requires_live_approval_and_refuses_or_cancels_after_wi
     let mut rig = Rig::start(&config, scripts);
     let t1 = rig.handle("T1");
     let t2 = rig.handle("T2");
+    // Keep unrelated entries in the registry so approval withdrawal proves it
+    // only cancels high-risk versions published by the withdrawn approver.
+    publish(&mut rig, &click_def("host-safe", 1, 1, 2), &[]);
+    let host_high: MacroDef = serde_json::from_value(high_risk_def("host-high", 1)).unwrap();
+    rig.host
+        .macro_runner_mut()
+        .publish_approved(host_high, rig.now)
+        .expect("host high-risk publication is trusted");
+    let host_safe_token = rig.host.macro_runner().get("host-safe", 1).unwrap().token();
+    let host_high_token = rig.host.macro_runner().get("host-high", 1).unwrap().token();
     assert!(rig.host.macro_runner_mut().set_approver(Principal::Trigger(t1), true));
     rig.deliver("r0");
     let published = rig.events("macro.published");
@@ -1625,6 +1635,8 @@ fn direct_macro_high_risk_requires_live_approval_and_refuses_or_cancels_after_wi
     // Withdraw approval: new direct starts are refused explicitly, never executed.
     assert!(rig.host.macro_runner_mut().set_approver(Principal::Trigger(t1), false));
     assert!(rig.host.macro_runner().get("31", 1).unwrap().is_approval_revoked());
+    assert!(!Cancel::cancelled(&host_safe_token), "low-risk entries from another publisher stay live");
+    assert!(!Cancel::cancelled(&host_high_token), "high-risk entries from another publisher stay live");
     rig.deliver("r2");
     assert_eq!(rig.acts().len(), 1, "revoked approval executes nothing");
     let refused = rig.events("macro.refused");
