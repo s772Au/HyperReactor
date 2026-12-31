@@ -1,6 +1,6 @@
 # 可认领任务
 
-更新时间：2026-12-31 21:27 UTC
+更新时间：2026-12-31 21:40 UTC
 状态值使用 `available`、`claimed`、`blocked`、`review`、`done`。认领前必须先更新 `CLAIMS.md`。
 
 | ID | 优先级 | 目标 | 独占文件或目录 | 验收 | 状态 |
@@ -10,6 +10,8 @@
 | archive-acl-closure | P1 | 覆盖归档编辑分支的递归 ACL 闭包并保持非 Host 拒绝语义 | `kernel/src/history.rs`, `kernel/tests/context_acl.rs`, `docs/ARCHIVE-HOST.md`, `docs/CONTEXT-ACL.md` | `context_acl` 23 项回归、all-targets 检查、diff 检查 | done（#801） |
 | recovery-test-warning-cleanup | P2 | 删除恢复合约测试中的未使用导入和未调用 helper | `kernel/tests/recovery_operator_contract.rs` | 定向 check、diff 检查 | done（#802） |
 | feature-cfg-cleanup | P1 | 收窄 SQLite 专用 field、archive 和 trace helper 的 feature 边界 | `kernel/src/field_acl.rs`, `kernel/src/host/mod.rs`, `kernel/src/host/trace.rs` | no-default/ureq/browser-host/all-features all-targets 检查、定向单测 | done（#804） |
+| feature-warning-cleanup | P1 | 收窄 recovery 与 browser-host 的剩余 feature-specific warning | `kernel/src/host/recovery.rs`, `kernel/src/media/codec.rs`, `kernel/src/prompt.rs` | no-default/all-features check、384/420 库测试 | done（#807） |
+| trigger-hotpath-borrowing | P2 | 重放 risk 与 budget compaction 的借用/缓冲复用优化 | `kernel/src/security/risk.rs`, `kernel/src/budget/compaction.rs` | risk/budget/security 定向测试、all-targets check | done（#806） |
 | firefox-host-job | P1 | 修复或明确拒绝 Firefox 在 Windows Job 中的正式 Host 路径 | `browser/firefox-adapter.mjs`, Host 启动相关文件 | Issue #717 的 hello 到 bye、进程清理、Chromium 回归 | blocked |
 | appcontainer-acl-contract | P1 | 为 ACL grant/drop 选择可证明的生命周期契约 | `kernel/src/isolation.rs`, Windows 集成测试和安全文档 | Issue #738 先完成契约选择，再做正向和失败清理回归 | blocked |
 | recovery-attribution | P1 | 补 round、effect、receipt 的审计关联和组合恢复场景 | `kernel/src/checkpoint.rs`, recovery tests/docs | Issue #10 的迟到 abort、reload、无重放证据场景 | available |
