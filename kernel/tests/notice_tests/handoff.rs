@@ -342,6 +342,159 @@ fn a_fresh_parent_hands_off_without_copying_the_conversation_into_state() {
     drop(rig);
 }
 
+const LEAF_EXPIRY: u64 = 9_000_000;
+
+// Both handoffs use the same model-facing command. Only the coordinator
+// chooses whether the intermediate Trigger can act as a supervisor.
+fn relay_step(call: &str, ring: &str, channel: &str, task: &str, fires: u32, expiry: u64) -> Step {
+    let patch = json!({
+        "identity": {"ring": ring},
+        "source": {"kind": "external", "external": {"channel": channel}},
+        "input": {"blocks": [{"kind": "text", "text": task}]},
+        "limits": {"max_fires": fires, "expires_at_us": expiry},
+        "lifecycle": {"renew_mode": "auto"}
+    });
+    tg_line(call, &format!("new self {patch}"))
+}
+
+fn relay_worker(dir: &Durable, role: &str) -> (Rig, Handle, Handle) {
+    let create = relay_step("create", role, "child", "CHILD_START", 3, 12_000_000);
+    let mut rig = Rig::new_with_config(
+        vec![vec![create, text("HANDOFF_MARK"), completed()]],
+        NOW,
+        dir.config(),
+    );
+    let mut config = model(Protocol::Functions);
+    config.source.external = Some(ExternalSpec {
+        channel: "parent".into(),
+    });
+    config.lifecycle.renew_mode = RenewMode::Auto;
+    let parent = rig.register(0, Ring::System, config);
+    assert_eq!(rig.host.deliver(event("parent"), NOW), 1);
+    rig.settle_at(NOW);
+    let worker = rig.host.harness().resolve("T2").unwrap();
+    rig.host.checkpoint_now().unwrap();
+    drop(rig);
+
+    let now = NOW + 200_000;
+    let delegate = relay_step("delegate", "reactor", "leaf", "LEAF_TASK", 2, LEAF_EXPIRY);
+    let mut rig = Rig::new_with_config(
+        vec![vec![delegate, text("WORKER_RESULT"), completed()]],
+        now,
+        dir.config(),
+    );
+    rig.host.resume_recovered(worker).unwrap();
+    assert_eq!(rig.host.deliver(event("child"), now), 1);
+    rig.settle_at(now);
+    (rig, parent, worker)
+}
+
+fn committed_relay(dir: &Durable) -> (Handle, Handle) {
+    let (mut rig, parent, worker) = relay_worker(dir, "supervisor");
+    assert_eq!(rig.host.kernel().ring(worker), Some(Ring::Supervisor));
+    let head = wait_head(&mut rig.host, worker, NOW + 200_000);
+    let leaf = rig.host.harness().resolve("T3").unwrap();
+    assert_eq!(rig.host.kernel().ring(leaf), Some(Ring::Reactor));
+    rig.host.checkpoint_now().unwrap();
+    let saved = dir.snapshot();
+    assert_eq!(
+        saved["payload"]["kernel"]["slots"][leaf.slot()]["recipe"]["prefix_node"],
+        head
+    );
+    assert!(!saved.to_string().contains("WORKER_RESULT"));
+    (parent, leaf)
+}
+
+#[test]
+fn a_recovered_worker_delegates_a_bounded_leaf_with_both_receipts() {
+    let dir = Durable::new();
+    let (parent, leaf) = committed_relay(&dir);
+    // Neither ancestor needs to be resumed to use the committed prefix.
+    let now = NOW + 300_000;
+    let mut rig = Rig::new_with_config(
+        vec![vec![text("FIRST_RESULT"), completed()]],
+        now,
+        dir.config(),
+    );
+    assert_eq!(rig.host.deliver(event("leaf"), now), 0);
+    rig.host.resume_recovered(leaf).unwrap();
+    assert_eq!(rig.host.deliver(event("leaf"), now), 1);
+    rig.settle_at(now);
+    let requests = rig.transport.requests();
+    assert_eq!(requests.len(), 1);
+    let sent = &requests[0];
+    let body = request_text(sent);
+    for marker in ["HANDOFF_MARK", "CHILD_START", "WORKER_RESULT", "LEAF_TASK"] {
+        assert_eq!(body.matches(marker).count(), 1, "{marker}");
+    }
+    for (call, target) in [("create", "T2"), ("delegate", "T3")] {
+        let paired: Vec<_> = sent
+            .input
+            .iter()
+            .filter(|item| item["call_id"] == call)
+            .collect();
+        assert_eq!(paired.len(), 2, "{call}");
+        assert_eq!(paired[0]["type"], "function_call");
+        assert_eq!(paired[1]["type"], "function_call_output");
+        let receipt: Value = serde_json::from_str(paired[1]["output"].as_str().unwrap()).unwrap();
+        assert_eq!(receipt, target);
+    }
+    assert_eq!(
+        rig.host.kernel().state(leaf).unwrap().remaining_fires(),
+        Some(1)
+    );
+    rig.host.checkpoint_now().unwrap();
+    drop(rig);
+
+    let now = now + 100_000;
+    let mut rig = Rig::new_with_config(
+        vec![
+            vec![text("LAST_RESULT"), completed()],
+            vec![text("COORDINATOR"), completed()],
+        ],
+        now,
+        dir.config(),
+    );
+    rig.host.resume_recovered(leaf).unwrap();
+    assert_eq!(
+        rig.host.kernel().state(leaf).unwrap().remaining_fires(),
+        Some(1)
+    );
+    assert_eq!(rig.host.deliver(event("leaf"), now), 1);
+    rig.settle_at(now);
+    assert_eq!(rig.host.deliver(event("leaf"), now + 100_000), 0);
+    rig.host.resume_recovered(parent).unwrap();
+    assert_eq!(rig.host.deliver(event("parent"), now + 200_000), 1);
+    rig.settle_at(now + 200_000);
+    let requests = rig.transport.requests();
+    assert_eq!(requests.len(), 2);
+    assert!(request_text(&requests[0]).contains("LEAF_TASK"));
+    let coordinator = request_text(&requests[1]);
+    assert!(coordinator.contains("look at the screen"));
+    assert!(!coordinator.contains("LEAF_TASK"));
+    assert!(!coordinator.contains("WORKER_RESULT"));
+    assert!(!coordinator.contains("FIRST_RESULT"));
+}
+
+#[test]
+fn a_recovered_reactor_cannot_delegate_a_second_handoff() {
+    let dir = Durable::new();
+    let (mut rig, _, worker) = relay_worker(&dir, "reactor");
+    assert_eq!(rig.host.kernel().ring(worker), Some(Ring::Reactor));
+    let now = NOW + 200_000;
+    let head = wait_head(&mut rig.host, worker, now);
+    let point = rig.host.archive().prefix(head).unwrap();
+    let refusal = point
+        .items()
+        .find(|item| item["type"] == "function_call_output" && item["call_id"] == "delegate")
+        .unwrap();
+    let value: Value = serde_json::from_str(refusal["output"].as_str().unwrap()).unwrap();
+    assert!(value["error"].as_str().unwrap().contains("Denied"));
+    assert!(rig.host.harness().resolve("T3").is_err());
+    assert_eq!(rig.host.deliver(event("leaf"), now + 100_000), 0);
+    assert_eq!(rig.transport.requests().len(), 1);
+}
+
 #[test]
 fn a_sleep_child_recovers_the_parent_receipt_and_its_original_deadline() {
     let dir = Durable::new();
