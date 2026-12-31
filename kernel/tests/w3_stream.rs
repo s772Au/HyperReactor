@@ -3385,3 +3385,144 @@ fn w3_r4b_deferred_sql_round_retry_uses_the_live_macro_grant_menu() {
     }
     let _ = std::fs::remove_dir(&base);
 }
+
+#[test]
+fn symbol_config_validation_pins_name_code_label_and_action_bounds() {
+    use hyperreactor_kernel::host::config::ConfigError;
+
+    let check_symbols = |symbols: serde_json::Value| {
+        HostConfig::check(
+            &json!({"device": {"url": "about:blank"}, "symbols": symbols}).to_string(),
+            0,
+        )
+    };
+    let errors_for = |symbols: serde_json::Value| {
+        let text = symbols.to_string();
+        match check_symbols(symbols) {
+            Ok(_) => panic!("symbols configuration must be refused: {text}"),
+            Err(errors) => errors,
+        }
+    };
+    let click = json!({"click": {"x": 15, "y": 25}});
+
+    // An omitted symbols section is an empty catalog.
+    let (defaults, _) = HostConfig::check(r#"{"device":{"url":"about:blank"}}"#, 0)
+        .expect("an omitted symbols section uses the documented default");
+    assert!(defaults.symbols.is_empty());
+
+    // Inclusive bounds: a 128-byte name, a digit code, a 64-byte UTF-8 label
+    // and an optional omitted label are all accepted.
+    let (valid, _) = check_symbols(json!([
+        {"name": "tap", "code": "t", "action": click.clone()},
+        {"name": "a".repeat(128), "code": "0", "label": "é".repeat(32), "action": {"click": {"x": 1, "y": 2}}}
+    ]))
+    .expect("documented symbol fields are accepted at inclusive bounds");
+    assert_eq!(valid.symbols.len(), 2);
+    assert_eq!(valid.symbols[0].name, "tap");
+    assert_eq!(valid.symbols[0].code, "t");
+    assert_eq!(valid.symbols[0].label, "");
+    assert_eq!(valid.symbols[0].action, click);
+    assert_eq!(valid.symbols[1].name.len(), 128);
+    assert_eq!(valid.symbols[1].label.len(), 64);
+
+    // A symbol name must be 1–128 bytes without whitespace.
+    let name_rule = "a symbol name must be 1–128 bytes without whitespace";
+    for name in [
+        String::new(),
+        " ".to_owned(),
+        "a b".to_owned(),
+        "tab\tname".to_owned(),
+        "a".repeat(129),
+    ] {
+        let errors = errors_for(json!([{
+            "name": name,
+            "code": "x",
+            "action": click.clone()
+        }]));
+        assert_eq!(
+            errors,
+            [ConfigError::new("symbols[0].name", name_rule)],
+            "name={name:?}"
+        );
+    }
+    let errors = errors_for(json!([
+        {"name": "tap", "code": "a", "action": click.clone()},
+        {"name": "tap", "code": "b", "action": click.clone()}
+    ]));
+    assert_eq!(
+        errors,
+        [ConfigError::new(
+            "symbols[1].name",
+            "symbol name `tap` is declared more than once"
+        )]
+    );
+
+    // A symbol code is exactly one ASCII letter or digit.
+    let code_rule = "a symbol code must be one ASCII letter or digit";
+    for code in ["", "AB", "é", "_", "!", "a1"] {
+        let errors = errors_for(json!([{
+            "name": "tap",
+            "code": code,
+            "action": click.clone()
+        }]));
+        assert_eq!(
+            errors,
+            [ConfigError::new("symbols[0].code", code_rule)],
+            "code={code:?}"
+        );
+    }
+    for code in ["a", "Z", "0", "9"] {
+        check_symbols(json!([{
+            "name": "tap",
+            "code": code,
+            "action": click.clone()
+        }]))
+        .unwrap_or_else(|errors| panic!("code={code:?} should be accepted: {errors:?}"));
+    }
+
+    // A label is at most 64 bytes without control characters.
+    let label_rule = "a symbol label is at most 64 bytes without control characters";
+    for label in ["a".repeat(65), "é".repeat(33), "ok\u{1}bad".to_owned()] {
+        let errors = errors_for(json!([{
+            "name": "tap",
+            "code": "x",
+            "label": label,
+            "action": click.clone()
+        }]));
+        assert_eq!(
+            errors,
+            [ConfigError::new("symbols[0].label", label_rule)],
+            "label={label:?}"
+        );
+    }
+
+    // The action must deserialize as a kernel action with a host effect.
+    let action_rule =
+        "the action must be a kernel action object such as {\"click\":{\"x\":1,\"y\":2}}";
+    for symbol in [
+        json!({"name": "tap", "code": "x"}),
+        json!({"name": "tap", "code": "x", "action": {}}),
+        json!({"name": "tap", "code": "x", "action": {"not_an_action": {}}}),
+        json!({"name": "tap", "code": "x", "action": "click"}),
+    ] {
+        let errors = errors_for(json!([symbol]));
+        assert_eq!(
+            errors,
+            [ConfigError::new("symbols[0].action", action_rule)],
+            "symbol={symbol}"
+        );
+    }
+    let errors = errors_for(json!([{
+        "name": "release",
+        "code": "d",
+        "label": "release button",
+        "action": {"button_up": {"button": "left"}}
+    }]));
+    assert_eq!(
+        errors,
+        [ConfigError::new(
+            "symbols[0].action",
+            "the action has no host effect mapping (check the target and action kind)"
+        )]
+    );
+}
