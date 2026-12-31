@@ -65,3 +65,10 @@
 - #839 records the GPUHub rule-versus-model fastpath comparison.
 - #840 adds same-fixture fastpath coverage to the public research summary.
 - 研究产物不包含私有权重、密钥、原始音频或设备登录信息。
+
+
+## Resource lease identities · #856
+
+- Public task context optionally carries opaque `run_id`, `profile_id`, and `observation_id` values.
+- Admission materializes unique identifiers when absent and rejects path-like or duplicate IDs.
+- Local adapters map these identifiers to private browser profiles and observation directories. No private paths or credentials enter the ledger.
