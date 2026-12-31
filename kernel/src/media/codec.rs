@@ -9,6 +9,7 @@ use std::borrow::Cow;
 use crate::media::frame::{FrameView, StoredFrame};
 
 /// Maximum decoded RGBA allocation accepted by the image codecs.
+#[cfg(feature = "browser-host")]
 const MAX_DECODE_BYTES: usize = 64 * 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
