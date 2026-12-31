@@ -529,3 +529,97 @@ fn audio_file_cli_rejects_documented_argument_and_chunk_bound_edges() {
         "FormatChunkTooLarge",
     );
 }
+
+#[test]
+fn audio_file_cli_pins_default_and_inclusive_chunk_and_record_boundaries() {
+    let samples = [1i16, -2, 3, -4];
+    let stereo = temp(
+        "boundaries-stereo.wav",
+        &riff(&[
+            chunk(b"fmt ", &pcm_fmt(1, 2, 8_000, 16)),
+            chunk(b"data", &pcm_bytes(&samples)),
+        ]),
+    );
+    let path = stereo.0.to_str().unwrap();
+    let file_len = fs::metadata(&stereo.0).unwrap().len();
+
+    // Omitting --max-chunk-bytes uses the documented 16 KiB default.
+    let out = run(&["audio-file", path]);
+    let rows = records(&out);
+    assert_eq!(rows.len(), 2);
+    assert_chunk_record(&rows[0], 0, 0, 8_000, 2, &samples);
+    assert_summary(
+        &rows[1], 1, 2, 8_000, 2, 16_384, 4_096, file_len, 8, file_len, &samples,
+    );
+
+    // 65536 is the inclusive chunk bound maximum.
+    let out = run(&["audio-file", path, "--max-chunk-bytes", "65536"]);
+    let rows = records(&out);
+    assert_eq!(rows.len(), 2);
+    assert_summary(
+        &rows[1], 1, 2, 8_000, 2, 65_536, 16_384, file_len, 8, file_len, &samples,
+    );
+
+    // A bound equal to block_align keeps one whole stereo frame per chunk.
+    let out = run(&["audio-file", path, "--max-chunk-bytes", "4"]);
+    let rows = records(&out);
+    assert_eq!(rows.len(), 3);
+    assert_chunk_record(&rows[0], 0, 0, 8_000, 2, &samples[..2]);
+    assert_chunk_record(&rows[1], 1, 1, 8_000, 2, &samples[2..]);
+    assert_summary(
+        &rows[2], 2, 2, 8_000, 2, 4, 1, file_len, 8, file_len, &samples,
+    );
+
+    // The hard output cap allows exactly 4096 chunk records plus one summary.
+    let mono = |frames: usize| {
+        riff(&[
+            chunk(b"fmt ", &pcm_fmt(1, 1, 8_000, 8)),
+            chunk(b"data", &vec![128u8; frames]),
+        ])
+    };
+    let max = temp("boundaries-4096-chunks.wav", &mono(4096));
+    let out = run(&[
+        "audio-file",
+        max.0.to_str().unwrap(),
+        "--max-chunk-bytes",
+        "1",
+    ]);
+    let rows = records(&out);
+    assert_eq!(rows.len(), 4097);
+    assert_eq!(rows[0]["event"], "chunk");
+    assert_eq!(rows[0]["index"], 0);
+    assert_eq!(rows[0]["frames"], 1);
+    assert_eq!(rows[2047]["event"], "chunk");
+    assert_eq!(rows[2047]["index"], 2047);
+    assert_eq!(rows[4095]["event"], "chunk");
+    assert_eq!(rows[4095]["index"], 4095);
+    assert_eq!(rows[4095]["first_frame"], 4095);
+    let summary = &rows[4096];
+    assert_eq!(summary["event"], "summary");
+    assert_eq!(summary["chunks"], 4096);
+    assert_eq!(summary["frames"], 4096);
+    assert_eq!(summary["chunk_bytes_bound"], 1);
+    assert_eq!(summary["max_frames_per_chunk"], 1);
+    assert_eq!(summary["end"], "eof");
+    assert!(out.stderr.is_empty());
+
+    // One more planned chunk is refused before any chunk record is emitted.
+    let over = temp("boundaries-4097-chunks.wav", &mono(4097));
+    let out = run(&[
+        "audio-file",
+        over.0.to_str().unwrap(),
+        "--max-chunk-bytes",
+        "1",
+    ]);
+    let rows = records_error(&out);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["kind"], "output_limit");
+    assert_eq!(rows[0]["chunks_emitted"], 0);
+    assert_eq!(rows[0]["frames_emitted"], 0);
+    assert!(
+        rows[0]["typed"]
+            .as_str()
+            .unwrap()
+            .contains("planned_chunks: 4097")
+    );
+}
