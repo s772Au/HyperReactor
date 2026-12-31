@@ -3481,6 +3481,87 @@ impl Host {
             .map(|entry| entry.updated_us)
     }
 
+    /// Stage one decoded canonical audio chunk from an in-process Program
+    /// (`program:<id>.<function>`) only into live Trigger scopes that declare
+    /// an enabled `BlockKind::Audio` input at `feed` naming this exact source
+    /// and hold Harness `read` permission on `producer`.
+    pub(crate) fn stage_program_audio(
+        &mut self,
+        producer: Handle,
+        program_id: u64,
+        function: &str,
+        round: RoundId,
+        turn: &Turn,
+        audio: &crate::media::audio::CapturedAudio,
+        feed: u32,
+        captured_us: u64,
+        now: u64,
+    ) -> Result<usize, String> {
+        use crate::contract::config::BlockKind;
+        if turn.source() != producer || !self.harness.kernel().permits(producer, crate::Rights::SIGNAL) {
+            return Err("the program Trigger lacks signal".to_owned());
+        }
+        if self.is_estopped() {
+            return Err("the host is stopped".to_owned());
+        }
+        if captured_us == 0 || captured_us > now {
+            return Err("audio capture time must be non-zero and not in the future".to_owned());
+        }
+        if turn.has_frame_evidence() && !self.program_evidence_live(round, turn, now) {
+            return Err("the program's frame evidence expired or its scene moved".to_owned());
+        }
+        let expected_source = format!("program:{program_id}.{function}");
+        let targets: Vec<Handle> = self
+            .live_handles()
+            .into_iter()
+            .filter(|&reader| {
+                if reader != producer && !self.harness.has(reader, producer, "read") {
+                    return false;
+                }
+                let Some(slot) = self.harness.kernel().lookup(reader) else {
+                    return false;
+                };
+                let Some(config) = slot.config.as_deref() else {
+                    return false;
+                };
+                config.input.blocks.iter().enumerate().any(|(position, spec)| {
+                    spec.enabled
+                        && spec.kind == BlockKind::Audio
+                        && assembly::block_feed_key(position, spec) == feed
+                        && spec.source.as_deref() == Some(expected_source.as_str())
+                })
+            })
+            .collect();
+        let staged = if targets.is_empty() {
+            0
+        } else {
+            let generation = self.scene().generation;
+            let prepared = assembly::PreparedEntry::new(audio.prepared_block(feed, generation, captured_us));
+            let mut count = 0usize;
+            for reader in targets {
+                if let Some(inputs) = self.staged_for_mut(reader) {
+                    inputs.install_prepared(&prepared);
+                    count += 1;
+                }
+            }
+            count
+        };
+        self.bus.emit(
+            now,
+            EventKind::Other("program.audio_staged".to_owned()),
+            Some(producer),
+            Some(round.get()),
+            json!({
+                "program": program_id,
+                "function": function,
+                "feed": feed,
+                "captured_us": captured_us,
+                "staged": staged,
+            }),
+        );
+        Ok(staged)
+    }
+
     /// Carry still-legitimate archive authority onto a branch a restored target
     /// opens later. A branch-scope SQL grant only covers its own lineage, so a
     /// new branch root is unreachable by the old row. This extends the row only
@@ -5029,6 +5110,21 @@ impl Host {
             VoiceKind::Query => self.voice_query(&indication, now),
             VoiceKind::Redirect { supersedes } => self.voice_redirect(&indication, now, &supersedes),
         }
+    }
+
+    /// Submit a trusted in-process Program's gate-constructed voice indication.
+    /// Requires live `Rights::SIGNAL` on the emitting Trigger.
+    pub(crate) fn program_voice_indication(
+        &mut self,
+        source: Handle,
+        turn: &Turn,
+        indication: crate::voice::VoiceIndication,
+        now: u64,
+    ) -> Result<crate::voice::VoiceAck, String> {
+        if turn.source() != source || !self.harness.kernel().permits(source, crate::Rights::SIGNAL) {
+            return Err("the program Trigger lacks signal".to_owned());
+        }
+        Ok(self.voice_indication(indication, now))
     }
 
     /// Stop retains priority. A queued edit must affect the very next
@@ -8839,5 +8935,6 @@ mod evidence_precompute_tests {
         assert_eq!(keys_a2.as_ref(), &[image_evidence_key(url)][..]);
     }
 }
+
 
 
