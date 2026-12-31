@@ -1072,3 +1072,58 @@ fn reviewed_plugins_can_withhold_evidence_but_not_loosen_identity() {
         Status::ConditionFailed
     );
 }
+
+#[test]
+fn policy_validation_pins_speed_window_skip_and_trajectory_limits() {
+    let (_, h) = setup();
+    let mut p = pool();
+    let frame = show(&mut p, 0, &[(4, 1)]);
+    let accept = |policy: ContinuousPolicy| {
+        let icon = icon();
+        ContinuousTracker::start(
+            h,
+            icon.clone(),
+            area(),
+            &frame,
+            (4, 1),
+            policy,
+            IconDetector::new(icon),
+            Method::LastPosition,
+            None,
+        )
+        .is_some()
+    };
+    assert!(!accept(ContinuousPolicy {
+        speed_px_s: 0,
+        ..policy()
+    }));
+    assert!(!accept(ContinuousPolicy {
+        max_gap_us: 0,
+        skip_us: 0,
+        ..policy()
+    }));
+    assert!(!accept(ContinuousPolicy {
+        max_gap_us: 40_001,
+        skip_us: 40_001,
+        ..policy()
+    }));
+    assert!(!accept(ContinuousPolicy {
+        max_gap_us: 3_600_000_001,
+        ..policy()
+    }));
+    assert!(!accept(ContinuousPolicy {
+        trajectory_len: 65,
+        ..policy()
+    }));
+    assert!(accept(ContinuousPolicy {
+        trajectory_len: 2,
+        ..policy()
+    }));
+    assert!(accept(ContinuousPolicy {
+        speed_px_s: 1,
+        max_gap_us: 3_600_000_000,
+        skip_us: 3_599_999_999,
+        trajectory_len: 64,
+        ..policy()
+    }));
+}
