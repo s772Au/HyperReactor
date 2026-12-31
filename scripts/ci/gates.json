@@ -38,6 +38,38 @@
           ]
         },
         {
+          "id": "quality-complexity",
+          "run": [
+            "python",
+            "scripts/ci/complexity_gate.py"
+          ],
+          "kind": "tool",
+          "timeout_seconds": 600,
+          "features": [
+            "rust",
+            "complexity"
+          ]
+        },
+        {
+          "id": "ci-unit-tests",
+          "run": [
+            "python",
+            "-m",
+            "unittest",
+            "discover",
+            "-s",
+            "scripts/ci/tests",
+            "-p",
+            "test_*.py"
+          ],
+          "kind": "tool",
+          "timeout_seconds": 600,
+          "features": [
+            "python",
+            "ci-tools"
+          ]
+        },
+        {
           "id": "demo-five-branches",
           "run": [
             "cargo",
@@ -155,6 +187,25 @@
           "features": [
             "quality",
             "rustfmt"
+          ]
+        },
+        {
+          "id": "ci-unit-tests",
+          "run": [
+            "python",
+            "-m",
+            "unittest",
+            "discover",
+            "-s",
+            "scripts/ci/tests",
+            "-p",
+            "test_*.py"
+          ],
+          "kind": "tool",
+          "timeout_seconds": 600,
+          "features": [
+            "python",
+            "ci-tools"
           ]
         },
         {

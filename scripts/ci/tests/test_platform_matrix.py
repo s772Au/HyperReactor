@@ -57,6 +57,17 @@ class PlatformMatrixTests(unittest.TestCase):
         self.assertNotIn('managed-lifecycle-windows', {s.id for s in self.manifest.layers['integration-linux'].steps})
         self.assertEqual(self.step('integration-linux', 'linux-managed-hash').run, ('cargo', 'test', '--locked', '--all-features', '--manifest-path', 'kernel/Cargo.toml', '--test', 'managed_lifecycle'))
 
+    def test_complexity_ratchet_and_ci_tool_tests_are_enforced_in_fast_layers(self) -> None:
+        complexity = self.step('fast-windows', 'quality-complexity')
+        self.assertEqual(complexity.run, ('python', 'scripts/ci/complexity_gate.py'))
+        self.assertEqual(complexity.kind, 'tool')
+        # Linux complexity needs its own clean baseline; it is not assumed equal to Windows.
+        self.assertNotIn('quality-complexity', {s.id for s in self.manifest.layers['fast-linux'].steps})
+        for layer in ('fast-windows', 'fast-linux'):
+            unit = self.step(layer, 'ci-unit-tests')
+            self.assertEqual(unit.run, ('python', '-m', 'unittest', 'discover', '-s', 'scripts/ci/tests', '-p', 'test_*.py'))
+            self.assertEqual(unit.kind, 'tool')
+
     def test_linux_extended_adopts_both_pr248_browser_gaps(self) -> None:
         launch = self.step("extended-linux", "adapter-launch")
         self.assertEqual(launch.run, ("env", "HRT_TEST_SYSTEM_CHROMIUM=1", "node", "--test", "browser/adapter-launch.test.mjs"))
