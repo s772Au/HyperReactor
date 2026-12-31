@@ -197,7 +197,7 @@ Z0 源码 --- submit 校验（仅 Trusted）---> 编译器（Low IL 受限 token
 2. **页面脚本不能完全消除遥测对抗**：isolated world/原生引用捕获只防已知 DOM/revision 伪造；页面仍可影响标题/焦点/可见性真实状态或通过浏览器漏洞逃逸。
 3. **操作者配置/策略可信**：可用 S00/S01/S20–S23 off 或空 `allowed_hosts` 放宽边界；本地 fixture 的关闭规则只适合合成页面（`browser/check-reaction.json`、`CONFIG.md` 示例）。
 4. **AppContainer 生产正例**：非提升宿主正例、x64/x86/旧版 Windows、带内存/CPU 配额与 `Mitigations::NONE` 的 round-trip 未跑；`launch_facts` 仅证明纯谓词。`isolation_untrusted` 多项 ignored（文档披露）。
-5. **真实浏览器 E2E**：本轮在 Windows ARM64、Node v24.20.0、Playwright 1.66.0 下，以真实 Chrome 155.0.8059.40、Microsoft Edge 159.0.4402.78 和 Firefox 162.0 运行适配器测试，Chrome/Edge 各 67 passed/0 failed/0 skipped，Firefox 30 passed/0 failed/0 skipped，且测试结束后浏览器进程清理通过。`acceptance_strict` 的 15 个真实 Chrome fixture 已通过；`recovery_process`/`recovery_hrhost` 的崩溃恢复仍未跑。
+5. **真实浏览器 E2E**：本轮在 Windows ARM64、Node v24.20.0、Playwright 1.66.0 下，以真实 Chrome 155.0.8059.40、Microsoft Edge 159.0.4402.78 和 Firefox 162.0 运行适配器测试，Chrome/Edge 各 67 passed/0 failed/0 skipped，Firefox 30 passed/0 failed/0 skipped，且测试结束后浏览器进程清理通过。`acceptance_strict` 的 15 个真实 Chrome fixture 已通过；Firefox 适配器直接协议 smoke 可通过，但交给 `hr-host` 的 Windows Job 后启动阶段仍复现 `0xC0000005`，所以 Firefox Host 端到端尚未计入通过证据；`recovery_process`/`recovery_hrhost` 的崩溃恢复仍未跑。
 6. **真实网络/Provider**：`TRANSPORT.md` §10 明言 ureq 仅编译/单测，没有真实请求；TLS 使用 native-tls，无证书固定/代理配置验证；SSE 事件表含“按文档推断”项；无重试/退避。
 7. **完整套件**：I1/I2/I5、managed_lifecycle、isolation_untrusted、recovery_process 90 例（复核时 main；基线 86 例）、context_acl/archive_host/content_classes 等本轮未跑；其测试名存在但不构成本轮实测。
 8. **OS/账户**：token 文件 ACL、部署根目录私有、`%TEMP%`/备份/交换/崩溃转储保护、防调试/内存读取、同用户进程与高权管理员均不在实现边界内；管理员/内核级攻击者不在任何威胁模型内。
@@ -356,6 +356,7 @@ Z0 源码 --- submit 校验（仅 Trusted）---> 编译器（Low IL 受限 token
 - 架构不变量：`docs/ARCHITECTURE.md` §1、`AGENTS.md`、`docs/TESTING.md`
 
 本文不替代独立安全评审或渗透测试；它是第二阶段文档基线，以及后续 PR 的逐项销账清单。
+
 
 
 
