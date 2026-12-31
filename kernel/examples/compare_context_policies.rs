@@ -3,6 +3,7 @@
 //! Append `-- --repeat` to correct the schedule again and measure the fifth
 //! request. Both byte counts cover serialized input, including tool receipts.
 //! Use `--input selective repeat` for just the fifth synthetic input as JSON.
+//! Use `--input selective receipts` to preserve the earlier edit and its result.
 use hyperreactor_kernel::{
     Rights, Ring,
     contract::config::Protocol,
@@ -44,6 +45,7 @@ enum Scenario {
     Single,
     Repeat,
     LeaveResult,
+    KeepReceipt,
 }
 
 fn scripts(policy: Policy, notes: usize, scenario: Scenario) -> ScriptedTransport {
@@ -54,6 +56,11 @@ fn scripts(policy: Policy, notes: usize, scenario: Scenario) -> ScriptedTranspor
         let edit = match policy {
             Policy::Append => None,
             Policy::Summarize => Some(json!([{"Edit":[replace,format!("{ORDER}. {summary}")]}])),
+            Policy::Selective if scenario == Scenario::KeepReceipt && id == "reschedule" => {
+                // The obsolete assistant message sits between the previous
+                // call and its result. An unspecified suffix stays in place.
+                Some(json!([{"Keep":6},{"Delete":1}]))
+            }
             Policy::Selective => Some(json!([{"Keep":2},{"Edit":[replace,summary]}])),
         };
         if let Some(ops) = edit {
@@ -79,7 +86,11 @@ fn scripts(policy: Policy, notes: usize, scenario: Scenario) -> ScriptedTranspor
     if scenario != Scenario::Single {
         // A summary and five newly committed items end in the edit result.
         // Replacing only five of the six would strand that result.
-        let replace = if scenario == Scenario::Repeat { 6 } else { 5 };
+        let replace = if scenario == Scenario::LeaveResult {
+            5
+        } else {
+            6
+        };
         rounds.push(correction("reschedule", replace, "Only the latest pickup applies.", FINAL));
     }
     rounds.push(vec![reply("Received."), done()]);
@@ -224,13 +235,30 @@ fn check_corrections(
             assert!(receipt.get("moved").is_none());
             continue;
         }
-        let receipt = edit_receipt(history, call_id);
+        let retain_pair = !first && scenario == Scenario::KeepReceipt;
+        let (receipt, count) = if retain_pair {
+            assert_eq!(previous.len(), 8);
+            assert!(in_messages(&previous[6..7], NEW));
+            let (kept, added) = history.split_at(7);
+            assert_eq!(&kept[..6], &previous[..6]);
+            assert_eq!(kept[6], previous[7]);
+            assert_eq!(
+                edit_receipt(kept, "correct"),
+                edit_receipt(previous, "correct")
+            );
+            (edit_receipt(added, call_id), kept.len())
+        } else {
+            let count = if policy == Policy::Selective { 3 } else { 1 };
+            (edit_receipt(history, call_id), count)
+        };
         assert_eq!(receipt["moved"], true);
         let edited = host.archive().prefix(receipt["node"].as_i64().unwrap()).unwrap();
-        let count = if policy == Policy::Selective { 3 } else { 1 };
         assert_eq!(receipt["prefix_items"], count);
         assert!(edited.items().eq(&history[..count]));
         assert_eq!(history.len(), count + 5);
+        if retain_pair {
+            continue;
+        }
         assert_eq!(&history[..count - 1], &before[..count - 1]);
         let suffix = if first {
             "Discard the tentative schedule."
@@ -311,6 +339,7 @@ fn command(args: &[&str]) -> Option<Command> {
                 "before" => (Scenario::Single, 2),
                 "after" => (Scenario::Single, 3),
                 "repeat" => (Scenario::Repeat, 4),
+                "receipts" if policy == Policy::Selective => (Scenario::KeepReceipt, 4),
                 _ => return None,
             };
             Some(Command::Input(policy, scenario, index))
@@ -340,7 +369,7 @@ fn main() -> std::process::ExitCode {
         }
         None => {
             eprintln!(
-                "usage: compare_context_policies [--repeat | --input append|summary|selective before|after|repeat]"
+                "usage: compare_context_policies [--repeat | --input append|summary|selective before|after|repeat | --input selective receipts]"
             );
             return std::process::ExitCode::from(2);
         }
@@ -377,6 +406,8 @@ fn ambiguous_requests_never_select_a_default_snapshot() {
         &["--input", "append"],
         &["--input", "other", "before"],
         &["--input", "selective", "later"],
+        &["--input", "append", "receipts"],
+        &["--input", "summary", "receipts"],
         &["--input", "summary", "before", "--repeat"],
         &["--repeat", "--repeat"],
     ] {
@@ -387,6 +418,24 @@ fn ambiguous_requests_never_select_a_default_snapshot() {
 #[test]
 fn a_second_edit_cannot_remove_just_the_call_of_an_earlier_pair() {
     run(Policy::Selective, 0, Scenario::LeaveResult);
+}
+
+#[test]
+fn remove_the_superseded_message_between_a_call_and_its_result() {
+    let Some(Command::Input(policy, scenario, index)) =
+        command(&["--input", "selective", "receipts"])
+    else {
+        panic!("missing receipt comparison");
+    };
+    for notes in [0, 32] {
+        let kept = run(policy, notes, scenario);
+        let replaced = run(policy, notes, Scenario::Repeat);
+        assert_eq!(&kept[..4], &replaced[..4]);
+        let next = &kept[index].input;
+        assert_eq!(next.len(), 13);
+        let bytes = |input: &[Value]| serde_json::to_vec(input).unwrap().len();
+        assert!(bytes(next) > bytes(&replaced[4].input));
+    }
 }
 
 #[test]
