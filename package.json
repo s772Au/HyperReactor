@@ -13,6 +13,7 @@
     "test:recovery": "cargo test --manifest-path kernel/Cargo.toml --locked --all-features --test any_ledger_recovery -- --test-threads=1",
     "test:resident": "cargo test --manifest-path kernel/Cargo.toml --release --locked --all-features --test acceptance_strict -- --test-threads=1",
     "test:browser": "cargo test --manifest-path kernel/Cargo.toml --release --locked --all-features --test acceptance_strict -- --ignored --nocapture --test-threads=1",
+    "test:firefox": "node --test browser/firefox-adapter.test.mjs",
     "test:ring2": "npm run test:browser -- ring2_first_symbol_precedes_stream_end"
   },
   "devDependencies": {
@@ -20,3 +21,4 @@
   },
   "license": "Apache-2.0"
 }
+
