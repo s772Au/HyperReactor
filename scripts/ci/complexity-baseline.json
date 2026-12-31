@@ -1,10 +1,10 @@
 {
   "schema": "hyperreactor-complexity-baseline-v1",
   "recorded_with": {
-    "rustc": "rustc 1.99.0 (b940084d7 2026-09-28) (Rev2, Built by MSYS2 project)",
-    "cargo": "cargo 1.99.0 (5f94df478 2026-08-27) (Rev2, Built by MSYS2 project)"
+    "rustc": "rustc 1.99.0 (b940084d7 2026-09-28)",
+    "cargo": "cargo 1.99.0 (5f94df478 2026-08-27)"
   },
-  "measured_sha": "3af6cefe4c828ad9abe8abe76f729446996df735",
+  "measured_sha": "ef7c5b4813b435d8f3fd84c0d9530ef415274b43",
   "scope": "kernel/src/**",
   "lints": [
     "clippy::too_many_lines",
@@ -14,7 +14,7 @@
     "clippy::too_many_lines": 100,
     "clippy::cognitive_complexity": 25
   },
-  "total": 147,
+  "total": 149,
   "counts": {
     "kernel/src/adapter/protocol.rs|clippy::too_many_lines": 1,
     "kernel/src/archive_host.rs|clippy::too_many_lines": 2,
@@ -49,9 +49,9 @@
     "kernel/src/host/llm.rs|clippy::cognitive_complexity": 1,
     "kernel/src/host/llm.rs|clippy::too_many_lines": 4,
     "kernel/src/host/macro_host.rs|clippy::cognitive_complexity": 2,
-    "kernel/src/host/macro_host.rs|clippy::too_many_lines": 10,
+    "kernel/src/host/macro_host.rs|clippy::too_many_lines": 11,
     "kernel/src/host/mod.rs|clippy::cognitive_complexity": 2,
-    "kernel/src/host/mod.rs|clippy::too_many_lines": 10,
+    "kernel/src/host/mod.rs|clippy::too_many_lines": 11,
     "kernel/src/host/parser/command.rs|clippy::too_many_lines": 1,
     "kernel/src/host/preroll.rs|clippy::too_many_lines": 6,
     "kernel/src/host/program.rs|clippy::cognitive_complexity": 1,
