@@ -4,7 +4,7 @@ use crate::{
         TriggerConfig,
         config::{RpmClass, SourceKind, TargetKind},
     },
-    triggers::{Source, Trigger},
+    triggers::{Source, Trigger, plan::BudgetRequest},
 };
 use std::collections::VecDeque;
 
@@ -522,11 +522,11 @@ impl Admission {
     /// expired raise owns no lane, so a new owner may bind after its TTL.
     pub(crate) fn budget_refusal(
         &self,
-        config: &TriggerConfig,
+        request: BudgetRequest<'_>,
         h: Option<Handle>,
         now: u64,
     ) -> Option<&'static str> {
-        let budget = &config.limits.budget;
+        let budget = request.budget;
         let voice = budget.rpm_class == RpmClass::Voice;
         if !voice && budget.burst.is_none() {
             return None;
@@ -537,7 +537,7 @@ impl Admission {
                     "rpm_class=voice needs kernel.admission.voice_slots and voice_rpm above zero",
                 );
             }
-            if config.target.kind != TargetKind::Llm || config.source.kind != SourceKind::External {
+            if !request.external_model {
                 return Some("rpm_class=voice needs a model target with an external source");
             }
             if let Some(owner) = self.voice_source
@@ -570,6 +570,7 @@ impl Admission {
         None
     }
 }
+
 
 mod kernel;
 

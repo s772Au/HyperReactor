@@ -2438,7 +2438,7 @@ mod hr_host_process {
     const MANAGED: u64 = 1 << 32;
     const PATIENCE: Duration = Duration::from_secs(180);
 
-    /// A probe adapter: it answers `hello` and fails every other request. No
+    /// A probe adapter acknowledges hello, release and shutdown. No
     /// browser is started, so these cases need no `node_modules`.
     const PROBE_ADAPTER: &str = r#"import { writeFileSync } from "node:fs";
 const write = (object) => process.stdout.write(JSON.stringify(object) + "\n");
@@ -2454,6 +2454,8 @@ process.stdin.on("data", (chunk) => {
     try { msg = JSON.parse(line); } catch { continue; }
     if (msg.type === "hello") {
       write({ id: msg.id, type: "hello", caps: { device: "probe", version: "1", ops: [], formats: [], scales: [], events: [] }, clock_ns: Number(process.hrtime.bigint()) });
+    } else if (msg.type === "release") {
+      write({ id: msg.id, type: "release", released: [] });
     } else if (msg.type === "bye") {
       write({ id: msg.id, type: "bye" });
       process.exit(0);
@@ -2954,6 +2956,7 @@ fn main(){
         assert_eq!(finished.code, 0, "stderr: {}", finished.stderr);
         let summary = finished.summary();
         assert_eq!(summary["outcome"], json!("stopped"));
+        assert_eq!(summary["effects"]["release_failed"], json!(0));
         assert_eq!(
             summary["drained"],
             json!(true),
@@ -3178,6 +3181,7 @@ fn main(){
         assert_eq!(finished.code, 0, "stderr: {}", finished.stderr);
         let summary = finished.summary();
         assert_eq!(summary["outcome"], json!("stopped"));
+        assert_eq!(summary["effects"]["release_failed"], json!(0));
         assert_eq!(summary["drained"], json!(true));
         assert!(
             started.elapsed() < Duration::from_secs(30),
@@ -3231,6 +3235,7 @@ fn main(){
         assert_eq!(finished.code, 0, "stderr: {}", finished.stderr);
         let summary = finished.summary();
         assert_eq!(summary["outcome"], json!("stopped"));
+        assert_eq!(summary["effects"]["release_failed"], json!(0));
         assert_eq!(summary["drained"], json!(true));
         let events = jsonl(&dir.path().join("obs/events.jsonl"));
         let started_ids = rounds_started(&events);

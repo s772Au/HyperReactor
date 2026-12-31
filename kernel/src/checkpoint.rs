@@ -967,8 +967,12 @@ pub(crate) fn restore_kernel_checked<T>(
         let slot = &mut fresh[sc.slot];
         restore_entry_denials(kernel, cp.kernel_id, slot, &sc.denied_entries)?;
         slot.generation = sc.generation; slot.ring = ring; slot.rights = Rights::from_bits(sc.rights);
-        slot.config = Some(config); slot.version = version; slot.fires = sc.fires; slot.last_fire_us = sc.last_fire_us;
-        slot.created_at_us = sc.created_at_us; slot.updated_at_us = sc.updated_at_us; slot.run_revoked = sc.run_revoked;
+        slot.activate_config(config, version);
+        slot.fires = sc.fires;
+        slot.last_fire_us = sc.last_fire_us;
+        slot.created_at_us = sc.created_at_us;
+        slot.updated_at_us = sc.updated_at_us;
+        slot.run_revoked = sc.run_revoked;
         slot.stopped = sc.stopped;
         slot.paused = terminal.is_none() && !sc.naturally_ended;
         slot.terminal = terminal; slot.terminal_at = sc.terminal_at;
@@ -1000,6 +1004,7 @@ pub(crate) fn restore_kernel_checked<T>(
     kernel.sequence = cp.sequence;
     kernel.clock = cp.clock;
     kernel.slots = fresh;
+    kernel.subscriptions = Default::default();
     kernel.events.clear();
     kernel.event_notices.clear();
     kernel.inflight.clear();
@@ -1008,6 +1013,7 @@ pub(crate) fn restore_kernel_checked<T>(
         // No permit crosses a restart. A last fire interrupted before its
         // completion must release the generation just as a returned turn does.
         kernel.settle_fire_limit(sc.slot, cp.clock);
+        kernel.index_subscription(sc.slot);
         kernel.rebind(sc.slot);
         handles.push(HandleCheckpoint { kernel: cp.kernel_id, slot: sc.slot, generation: sc.generation });
         if let Some(pending) = &sc.runtime.pending_event {
@@ -1055,7 +1061,7 @@ pub fn resume_restored_trigger(kernel: &mut crate::Kernel, h: crate::Handle) -> 
     if !config.lifecycle.enabled {
         let mut next = (*config).clone();
         next.lifecycle.enabled = true;
-        slot.config = Some(Arc::new(next));
+        slot.activate_config(Arc::new(next), slot.version);
         // A resumed instance is a resource-usage change, not a new definition:
         // keep the restored configuration version and runtime counters.
     }

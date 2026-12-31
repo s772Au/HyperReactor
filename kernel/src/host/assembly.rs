@@ -1301,11 +1301,7 @@ pub fn install_action_tools(kernel: &mut crate::Kernel) {
 
 /// The kernel protocol of a configuration.
 pub fn protocol_of(config: &TriggerConfig) -> Protocol {
-    match config.inference.protocol {
-        crate::contract::config::Protocol::Functions => Protocol::Functions,
-        crate::contract::config::Protocol::Compact => Protocol::Compact,
-        crate::contract::config::Protocol::Symbols => Protocol::Symbols,
-    }
+    crate::triggers::plan::profile(&config.inference).protocol
 }
 
 /// The immutable prefix of a model instance that has no history yet.

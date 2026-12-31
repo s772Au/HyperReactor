@@ -1917,9 +1917,14 @@ impl InProcRunner {
         // The runner owns the invocation during write-ahead. Return its
         // permit without launching a worker. The outer host drive consumes
         // the latch once the runner is back in the runner table.
-        if host.voice_stop_pending() {
+        if host.stop_requested() {
             host.kernel_mut().fail(invocation.turn);
-            host.abort_round_without_turn(round, crate::voice::VOICE_STOP_REASON, now);
+            let reason = host
+                .estop_reason()
+                .or_else(|| host.stop.reason.get().map(String::as_str))
+                .unwrap_or(crate::voice::VOICE_STOP_REASON)
+                .to_owned();
+            host.abort_round_without_turn(round, &reason, now);
             return;
         }
         let spec = match spec {

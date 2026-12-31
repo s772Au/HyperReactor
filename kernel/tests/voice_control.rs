@@ -950,15 +950,24 @@ fn cross_thread_voice_stop_wakes_run_preempts_new_requests_and_settles_once() {
 
 #[test]
 fn voice_stop_during_final_hit_test_prevents_the_click() {
+    stop_during_final_hit_test(true);
+}
+
+#[test]
+fn host_stop_during_final_hit_test_prevents_the_click() {
+    stop_during_final_hit_test(false);
+}
+
+fn stop_during_final_hit_test(voice: bool) {
     use hyperreactor_kernel::{
-        host::{VoiceControlHandle, device_bridge::HitTestHook},
+        host::device_bridge::HitTestHook,
         security::{EffectRequest, HitTest, SceneState},
     };
 
-    struct StopDuringCheck(VoiceControlHandle);
+    struct StopDuringCheck(Box<dyn Fn() + Send + Sync>);
     impl HitTestHook for StopDuringCheck {
         fn hit_test(&self, _: &EffectRequest, _: &SceneState) -> Option<HitTest> {
-            self.0.request_stop();
+            (self.0)();
             None
         }
     }
@@ -969,7 +978,15 @@ fn voice_stop_during_final_hit_test_prevents_the_click() {
         vec![voice_trigger(json!({"rpm_class": "voice"}), ALL_RIGHTS, "reactor")],
     ));
     let control = booted.host.voice_control_handle();
-    booted.host.bridge_mut().install_hit_test(Arc::new(StopDuringCheck(control)));
+    let stop = booted.host.stop_handle();
+    let hook = StopDuringCheck(Box::new(move || {
+        if voice {
+            control.request_stop();
+        } else {
+            stop.stop_with_reason("panel");
+        }
+    }));
+    booted.host.bridge_mut().install_hit_test(Arc::new(hook));
     let gate = VoiceGate::local();
     let ack = booted.host.voice_indication(gate.query(1, 1, "click it", None, NOW).unwrap(), NOW);
     assert_eq!(ack.kind, VoiceAckKind::Accepted);
@@ -978,8 +995,9 @@ fn voice_stop_during_final_hit_test_prevents_the_click() {
     booted.transport.complete(0);
     let mut now = NOW + 1_000;
     pump_until(&mut booted.host, &mut now, |h| h.is_estopped());
-    assert_eq!(booted.host.estop_reason(), Some("voice_stop"));
-    assert_eq!(wait_device_estop(&booted.device), vec!["voice_stop"]);
+    let expected = if voice { "voice_stop" } else { "panel" };
+    assert_eq!(booted.host.estop_reason(), Some(expected));
+    assert_eq!(wait_device_estop(&booted.device), vec![expected]);
     assert!(booted.device.acts().is_empty(), "Stop was latched before Device::send");
     assert!(round_events(&booted.host, EventKind::EffectDispatched, round).is_empty());
     assert_eq!(round_events(&booted.host, EventKind::EffectRejected, round).len(), 1);

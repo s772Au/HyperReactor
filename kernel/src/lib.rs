@@ -333,6 +333,8 @@ struct Slot {
     /// Effective configuration of a contract-configured instance. Legacy slots
     /// keep `schedule` instead and never carry a configuration.
     config: Option<Arc<TriggerConfig>>,
+    /// Compiled from the effective snapshot, never the parked candidate.
+    dispatch: Option<triggers::plan::DispatchPlan>,
     /// Replacement waiting for the in-flight rounds of this slot to drain.
     pending: Option<(Arc<TriggerConfig>, ConfigVersion)>,
     /// RUN was revoked in this generation, even while a model target did not
@@ -479,6 +481,7 @@ pub struct Kernel {
     admission: Option<admission::Admission>,
     id: u64,
     slots: Vec<Slot>,
+    subscriptions: triggers::subscriptions::Subscriptions,
     tools: tools::Tools,
     programs: std::collections::HashMap<u64, programs::Program>,
     /// Host wake hint for new work or a permit returned to a waiting program.
@@ -521,6 +524,7 @@ impl Kernel {
             programs: Default::default(),
             program_queue_epoch: 0,
             slots: vec![Slot::default(); capacity],
+            subscriptions: Default::default(),
             sequence: 0,
             clock: 0,
             events: VecDeque::new(),
@@ -549,7 +553,14 @@ impl Kernel {
         }
         self.settle();
         let s = &mut self.slots[index];
-        s.generation = s.generation.checked_add(1)?;
+        let generation = s.generation.checked_add(1)?;
+        let old = Handle {
+            kernel: self.id,
+            slot: index,
+            generation: s.generation,
+        };
+        self.subscriptions.replace(old, s.config.as_deref(), None);
+        s.generation = generation;
         s.paused = false;
         s.stopped = false;
         s.awaiting = None;
@@ -564,6 +575,7 @@ impl Kernel {
         s.recipe = None;
         s.schedule = None;
         s.config = None;
+        s.dispatch = None;
         s.pending = None;
         s.run_revoked = false;
         s.fully_revoked = false;

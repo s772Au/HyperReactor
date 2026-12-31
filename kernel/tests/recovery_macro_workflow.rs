@@ -81,6 +81,22 @@ impl Rig{
     }
     fn deliver_start(&mut self,channel:&str)->usize{let n=self.host.deliver(Event::ExternalChannel{channel:channel.into()},self.now);self.now+=MS;n}
     fn fire(&mut self,channel:&str){let n=self.deliver_start(channel);assert_eq!(n,1,"one round on {channel}");self.settle();}
+    // A restored recipe retains its exact prefix. When the test needs a new
+    // branch, select fresh input without changing the head or ACL by hand.
+    fn fire_new_branch(&mut self, target: Handle) {
+        let before = self.host.archive().head(Some(target)).unwrap();
+        let config = self.host.kernel().config(target).unwrap();
+        let prefix =
+            hyperreactor_kernel::host::assembly::prefix_for_host(config, &self.host).unwrap();
+        assert!(self.host.kernel_mut().retarget_prompt(target, prefix));
+        assert_eq!(self.host.archive().head(Some(target)), Some(before));
+        self.fire("op");
+        let after = self.host.archive().head(Some(target)).unwrap();
+        assert_ne!(
+            after, before,
+            "only the real model commit moves the archive head"
+        );
+    }
     fn events(&self,name:&str)->Vec<hyperreactor_kernel::obs::ObsEvent>{self.host.bus().snapshot(0).into_iter().filter(|e|e.kind==hyperreactor_kernel::obs::EventKind::Other(name.into())).collect()}
     fn refused(&self)->Vec<hyperreactor_kernel::obs::ObsEvent>{self.events("intent.refused")}
     fn pub_count(&self)->usize{self.events("macro.published").len()}
@@ -220,6 +236,36 @@ fn scripted_model_macro_lifecycle_approval_withdrawal_retire_revoke_survive_rest
     drop(rig3); let _=std::fs::remove_dir_all(&dir);
 }
 
+#[test]
+fn plain_resume_without_retarget_retains_the_parent_chain() {
+    let dir = std::env::temp_dir().join(format!("hr-resume-prefix-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let trigger = (Ring::System, model_trigger("op", "continue restored input"));
+    let mut rig = Rig::open(&dir, &[trigger], vec![text_script("before-checkpoint")]);
+    rig.fire("op");
+    let target = rig.host.harness().resolve("T1").unwrap();
+    let before = rig.host.archive().head(Some(target)).unwrap();
+    let root = rig.host.archive().branch_root(before).unwrap();
+    rig.host.checkpoint_now().unwrap();
+    drop(rig);
+
+    let mut rig = Rig::open(&dir, &[], vec![text_script("after-checkpoint")]);
+    let restored = rig.host.harness().resolve("T1").unwrap();
+    assert_eq!(rig.host.archive().head(Some(restored)), Some(before));
+    rig.host.resume_recovered(restored).unwrap();
+    rig.fire("op");
+    let after = rig.host.archive().head(Some(restored)).unwrap();
+    assert_ne!(after, before);
+    assert_eq!(rig.host.archive().branch_root(after).unwrap(), root);
+    let prefix = rig.host.archive().prefix(after).unwrap();
+    for marker in ["before-checkpoint", "after-checkpoint"] {
+        assert!(prefix.items().any(|item| item.to_string().contains(marker)));
+    }
+    drop(rig);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 fn archive_reader_can_read(rig:&Rig, reader:Handle, node:i64)->bool{archive_reader_with_ring_can_read(rig,reader,Ring::Reactor,node)}
 fn archive_reader_with_ring_can_read(rig:&Rig, reader:Handle, ring:Ring, node:i64)->bool{
     if !rig.host.archive().reaches(reader,ring,node,hyperreactor_kernel::history::Verb::Read).unwrap_or(false){return false;}
@@ -251,14 +297,16 @@ fn scripted_model_tg_delegated_archive_read_follows_new_branches_and_revoke_is_n
     let mut envelope:hyperreactor_kernel::checkpoint::CheckpointEnvelope=serde_json::from_str(&raw).unwrap();
     let mut stripped=0; for entry in &mut envelope.payload.host.archive_acl { if entry.branch.take().is_some(){stripped+=1;} } assert!(stripped>=4,"r7 checkpoint had branch metadata to strip: {stripped}");
     envelope.checksum=hyperreactor_kernel::checkpoint::payload_checksum(&envelope.payload).unwrap(); std::fs::write(dir.join("state.json"),serde_json::to_string(&envelope).unwrap()).unwrap();
-    // Open #1. T1 explicitly resumes its old target branch and commits a brand-new branch root through a real scripted model round.
+    // Open #1. T1 resumes, selects fresh input and commits a new root in a scripted round.
     let mut rig2=Rig::open(&dir,&[pub_trigger.clone()],vec![text_script("target commits new branch after restore")]);
     let t1b=rig2.host.harness().resolve("T1").unwrap(); let t3b=rig2.host.harness().resolve("T3").unwrap(); let t2b=rig2.host.harness().resolve("T2").unwrap();
     assert_eq!(rig2.host.kernel().state(t3b).unwrap().status(),Status::Paused);
     assert!(archive_reader_can_read(&rig2,t3b,h0),"delegated read still live on restored old branch before target commit");
-    rig2.host.resume_recovered(t1b).unwrap(); rig2.fire("op");
+    rig2.host.resume_recovered(t1b).unwrap();
+    rig2.fire_new_branch(t1b);
     let h1=rig2.host.archive().head(Some(t1b)).expect("T1 new branch head"); let b1=rig2.host.archive().branch_root(h1).unwrap();
-    assert_ne!(h1,h0,"new target round committed a new node"); assert_ne!(b1,b0,"recovery commit opened a new branch root");
+    assert_ne!(h1, h0, "new target round committed a new node");
+    assert_ne!(b1, b0, "retargeted round opened a new branch root");
     assert!(rig2.host.harness().has(t3b,t1b,"read") && rig2.host.harness().has(t2b,t1b,"read"),"granular lineage carry keeps the live Harness read sources");
     assert!(archive_reader_can_read(&rig2,t3b,h1),"delegated T3 reaches target new branch through real archive ACL/SQL read");
     assert!(archive_reader_can_read(&rig2,t2b,h1),"reciprocal delegated T2 reaches target new branch");
@@ -274,7 +322,8 @@ fn scripted_model_tg_delegated_archive_read_follows_new_branches_and_revoke_is_n
     let t1c=rig3.host.harness().resolve("T1").unwrap(); let t3c=rig3.host.harness().resolve("T3").unwrap(); let t2c=rig3.host.harness().resolve("T2").unwrap();
     assert_eq!(rig3.host.archive().head(Some(t1c)),Some(h1),"saved new branch head restored");
     assert!(archive_reader_can_read(&rig3,t3c,h1),"delegated read survives the second restart"); assert!(archive_reader_can_read(&rig3,t2c,h1));
-    rig3.host.resume_recovered(t1c).unwrap(); rig3.fire("op");
+    rig3.host.resume_recovered(t1c).unwrap();
+    rig3.fire_new_branch(t1c);
     let h2=rig3.host.archive().head(Some(t1c)).expect("second carried target head"); let b2=rig3.host.archive().branch_root(h2).unwrap(); assert_ne!(b2,b1,"target opens a further branch root");
     assert!(archive_reader_can_read(&rig3,t3c,h2),"delegated T3 reaches second carried branch"); assert!(archive_reader_can_read(&rig3,t2c,h2));
     assert!(rig3.host.checkpoint_now().is_ok()); drop(rig3);
@@ -286,7 +335,14 @@ fn scripted_model_tg_delegated_archive_read_follows_new_branches_and_revoke_is_n
     assert!(!rig4.host.harness().has(t3d,t1d,"read"),"real tg revoke withdrew T3 Harness read source");
     assert!(!archive_reader_can_read(&rig4,t3d,h2),"revoked T3 is denied on the previously carried branch immediately");
     assert!(!rig4.host.archive().reaches(t3d,Ring::Reactor,h2,hyperreactor_kernel::history::Verb::Read).unwrap(),"archive authority for revoked T3 removed");
-    rig4.fire("op"); let h3=rig4.host.archive().head(Some(t1d)).expect("target head after revoke and another branch"); let b3=rig4.host.archive().branch_root(h3).unwrap(); assert_ne!(b3,b2,"target opened another branch post-revoke");
+    rig4.fire_new_branch(t1d);
+    let h3 = rig4
+        .host
+        .archive()
+        .head(Some(t1d))
+        .expect("target head after revoke and another branch");
+    let b3 = rig4.host.archive().branch_root(h3).unwrap();
+    assert_ne!(b3, b2, "target opened another branch post-revoke");
     assert!(!archive_reader_can_read(&rig4,t3d,h3),"revoked T3 is not reissued on a post-revoke new target branch");
     assert!(archive_reader_can_read(&rig4,t2d,h3),"unrelated delegated T2 still reaches target new branch post-revoke");
     assert!(rig4.host.checkpoint_now().is_ok()); drop(rig4);
@@ -296,7 +352,11 @@ fn scripted_model_tg_delegated_archive_read_follows_new_branches_and_revoke_is_n
     assert!(!rig5.host.harness().has(t3e,t1e,"read"),"T3 revoked read is still absent after restart");
     assert!(!archive_reader_can_read(&rig5,t3e,h3),"revoked T3 still denied after restart on saved carried branch");
     assert!(rig5.host.harness().has(t2e,t1e,"read") && archive_reader_can_read(&rig5,t2e,h3),"unrelated T2 survives restart");
-    rig5.host.resume_recovered(t1e).unwrap(); rig5.fire("op"); let h4=rig5.host.archive().head(Some(t1e)).unwrap(); let b4=rig5.host.archive().branch_root(h4).unwrap(); assert_ne!(b4,b3);
+    rig5.host.resume_recovered(t1e).unwrap();
+    rig5.fire_new_branch(t1e);
+    let h4 = rig5.host.archive().head(Some(t1e)).unwrap();
+    let b4 = rig5.host.archive().branch_root(h4).unwrap();
+    assert_ne!(b4, b3);
     assert!(!archive_reader_can_read(&rig5,t3e,h4),"revoked T3 is not resurrected by another target branch after restart");
     assert!(archive_reader_can_read(&rig5,t2e,h4),"unrelated T2 carried to newest branch after restart");
     assert!(rig5.host.checkpoint_now().is_ok()); drop(rig5); let _=std::fs::remove_dir_all(&dir);
@@ -319,10 +379,14 @@ fn scripted_model_tg_delegated_archive_read_old_generation_is_not_carried_or_rev
     assert!(!archive_reader_can_read(&rig,t2old,h0),"retired old generation loses its delegated read");
     assert!(!rig.host.harness().has(t2old,t1,"read"),"old generation Harness read source revoked with retirement");
     assert!(rig.host.checkpoint_now().is_ok()); let orev=rig.host.checkpoint_revision(); drop(rig);
-    // Restart makes T1 open a brand-new branch root; T2.2/old T2 must not inherit or receive a carried read.
+    // T1 starts a new branch after restart. Neither generation of T2 may inherit its read.
     let mut rig2=Rig::open(&dir,&[pub_trigger.clone()],vec![text_script("target commits new branch after old-gen restart")]);
     let t1b=rig2.host.harness().resolve("T1").unwrap(); let t2nb=rig2.host.harness().resolve("T2.2").expect("T2.2 survives restart");
-    rig2.host.resume_recovered(t1b).unwrap(); rig2.fire("op"); let h1=rig2.host.archive().head(Some(t1b)).unwrap(); let b1=rig2.host.archive().branch_root(h1).unwrap(); assert_ne!(b1,b0,"restored target opened a new branch root");
+    rig2.host.resume_recovered(t1b).unwrap();
+    rig2.fire_new_branch(t1b);
+    let h1 = rig2.host.archive().head(Some(t1b)).unwrap();
+    let b1 = rig2.host.archive().branch_root(h1).unwrap();
+    assert_ne!(b1, b0, "restored target opened a new branch root");
     assert!(!rig2.host.harness().has(t2nb,t1b,"read"),"T2.2 has no inherited read after restart");
     assert!(!archive_reader_can_read(&rig2,t2nb,h1),"T2.2 denied on target new branch");
     assert!(!rig2.host.archive().reaches(t2old,Ring::Reactor,h1,hyperreactor_kernel::history::Verb::Read).unwrap(),"old generation is not carried onto target new branch");
@@ -331,7 +395,11 @@ fn scripted_model_tg_delegated_archive_read_old_generation_is_not_carried_or_rev
     // Another restart and another new branch: still denied, no revival of old generation.
     let mut rig3=Rig::open(&dir,&[pub_trigger],vec![text_script("target commits again after old-gen second restart")]);
     let t1c=rig3.host.harness().resolve("T1").unwrap(); let t2nc=rig3.host.harness().resolve("T2.2").unwrap();
-    rig3.host.resume_recovered(t1c).unwrap(); rig3.fire("op"); let h2=rig3.host.archive().head(Some(t1c)).unwrap(); let b2=rig3.host.archive().branch_root(h2).unwrap(); assert_ne!(b2,b1);
+    rig3.host.resume_recovered(t1c).unwrap();
+    rig3.fire_new_branch(t1c);
+    let h2 = rig3.host.archive().head(Some(t1c)).unwrap();
+    let b2 = rig3.host.archive().branch_root(h2).unwrap();
+    assert_ne!(b2, b1);
     assert!(!archive_reader_can_read(&rig3,t2nc,h2),"T2.2 denied after second restart and newest branch");
     assert!(!rig3.host.archive().reaches(t2old,Ring::Reactor,h2,hyperreactor_kernel::history::Verb::Read).unwrap(),"old generation not resurrected on newest branch");
     drop(rig3); let _=std::fs::remove_dir_all(&dir);
@@ -352,15 +420,25 @@ fn scripted_model_tg_delegated_archive_read_expired_reader_is_not_carried_or_rev
     assert!(rig.host.harness().resolve("T2").is_err(),"expired terminal handle is not in service");
     assert!(!archive_reader_can_read(&rig,t2,h0),"expired reader archive rows are revoked on reconciliation, not just skipped on new branches");
     assert!(rig.host.checkpoint_now().is_ok()); drop(rig);
-    // Only a restart makes the restored target commit a brand-new branch root.
+    // Explicitly start a new branch after restart to exercise the expired grant.
     let mut rig2=Rig::open(&dir,&[pub_trigger.clone()],vec![text_script("target commits new branch after expired-reader restart")]);
-    let t1b=rig2.host.harness().resolve("T1").unwrap(); rig2.host.resume_recovered(t1b).unwrap(); rig2.fire("op"); let h1=rig2.host.archive().head(Some(t1b)).unwrap(); let b1=rig2.host.archive().branch_root(h1).unwrap(); assert_ne!(b1,b0,"restored target opened a new branch root");
+    let t1b = rig2.host.harness().resolve("T1").unwrap();
+    rig2.host.resume_recovered(t1b).unwrap();
+    rig2.fire_new_branch(t1b);
+    let h1 = rig2.host.archive().head(Some(t1b)).unwrap();
+    let b1 = rig2.host.archive().branch_root(h1).unwrap();
+    assert_ne!(b1, b0, "restored target opened a new branch root");
     assert!(!archive_reader_can_read(&rig2,t2,h1),"expired reader is not extended to target new branch");
     assert!(!rig2.host.archive().reaches(t2,Ring::Reactor,h1,hyperreactor_kernel::history::Verb::Read).unwrap(),"expired principal cannot reach the new target branch");
     assert!(rig2.host.checkpoint_now().is_ok()); drop(rig2);
     // Another restart/new branch: expired reader stays denied and is never revived.
     let mut rig3=Rig::open(&dir,&[pub_trigger],vec![text_script("target commits again after expired-reader second restart")]);
-    let t1c=rig3.host.harness().resolve("T1").unwrap(); rig3.host.resume_recovered(t1c).unwrap(); rig3.fire("op"); let h2=rig3.host.archive().head(Some(t1c)).unwrap(); let b2=rig3.host.archive().branch_root(h2).unwrap(); assert_ne!(b2,b1);
+    let t1c = rig3.host.harness().resolve("T1").unwrap();
+    rig3.host.resume_recovered(t1c).unwrap();
+    rig3.fire_new_branch(t1c);
+    let h2 = rig3.host.archive().head(Some(t1c)).unwrap();
+    let b2 = rig3.host.archive().branch_root(h2).unwrap();
+    assert_ne!(b2, b1);
     assert!(!archive_reader_can_read(&rig3,t2,h2),"expired reader not resurrected on newest branch after restart");
     assert!(!rig3.host.archive().reaches(t2,Ring::Reactor,h2,hyperreactor_kernel::history::Verb::Read).unwrap());
     assert!(rig3.host.archive().prefix(h2).is_ok(),"new target prefix still materializes");
@@ -392,7 +470,11 @@ fn old_snapshot_revoked_field_restricted_successor_reusing_grant_id_is_not_widen
     assert!(!archive_reader_can_read(&rig2,t3r,h0),"old branch is only field-restricted after restore, not full read");
     let ring=Ring::Reactor; let p=rig2.host.archive().principal_for(t3r,ring).unwrap(); let conn=rig2.host.archive().open_connection().unwrap(); assert!(!conn.may_read(&p,h0).unwrap(),"restricted successor must not be treated as full may_read"); assert!(conn.authorized(&p,HV::Read).unwrap().contains(&h0),"field-restricted projection still reaches its allowed branch");
     let rows:Vec<_>=conn.all_live_grants().unwrap().into_iter().filter(|g|g.holder=="T3"&&g.verb==HV::Read&&g.scope==HS::Branch).map(|g|(g.id,g.node,g.fields)).collect(); assert_eq!(rows.len(),1); assert_eq!(rows[0].0,old_id); assert_eq!(rows[0].2,Some(FieldAccess::from_legacy(vec!["role".to_string()]))); drop(conn);
-    rig2.host.resume_recovered(t1r).unwrap(); rig2.fire("op"); let h1=rig2.host.archive().head(Some(t1r)).unwrap(); let b1=rig2.host.archive().branch_root(h1).unwrap(); assert_ne!(b1,b0,"restored target opened a new branch root");
+    rig2.host.resume_recovered(t1r).unwrap();
+    rig2.fire_new_branch(t1r);
+    let h1 = rig2.host.archive().head(Some(t1r)).unwrap();
+    let b1 = rig2.host.archive().branch_root(h1).unwrap();
+    assert_ne!(b1, b0, "restored target opened a new branch root");
     assert!(!rig2.host.harness().has(t3r,t1r,"read"),"revoked Harness read stays absent after target new branch");
     let conn=rig2.host.archive().open_connection().unwrap(); let rows:Vec<_>=conn.all_live_grants().unwrap().into_iter().filter(|g|g.holder=="T3"&&g.verb==HV::Read&&g.scope==HS::Branch).map(|g|(g.id,g.node,g.fields)).collect(); drop(conn);
     assert!(rows.iter().all(|(_,node,fields)|*node!=h1 || fields.is_some()),"lineage carry must not create a whole-field Read on new branch from field-restricted successor: {rows:?}");
@@ -430,7 +512,11 @@ fn scripted_model_tg_delegated_archive_read_carries_p05_credentials_and_lowering
     let p3=rig2.host.archive().principal_for(t3b,Ring::Reactor).unwrap(); assert_eq!((p3.clearance(),p3.allowed_classes()),(2,full),"dynamic high credential restored on Archive side");
     let maps=rig2.host.harness().checkpoint_export().unwrap(); assert_eq!(maps.clearance.get("T1"),Some(&2)); assert_eq!(maps.classes.as_ref().unwrap().get("T1"),Some(&full)); assert_eq!(maps.clearance.get("T2"),Some(&1)); assert_eq!(maps.classes.as_ref().unwrap().get("T2"),Some(&privacy));
     assert!(archive_reader_can_read(&rig2,t3b,h0),"restored high T3 still reads old P05 branch"); assert!(!archive_reader_can_read(&rig2,t2b,h0),"lower T2 still denied old P05 branch");
-    rig2.host.resume_recovered(t1b).unwrap(); rig2.fire("op"); let h1=rig2.host.archive().head(Some(t1b)).unwrap(); let b1=rig2.host.archive().branch_root(h1).unwrap(); assert_ne!(b1,b0,"restored T1 opened new branch");
+    rig2.host.resume_recovered(t1b).unwrap();
+    rig2.fire_new_branch(t1b);
+    let h1 = rig2.host.archive().head(Some(t1b)).unwrap();
+    let b1 = rig2.host.archive().branch_root(h1).unwrap();
+    assert_ne!(b1, b0, "restored T1 opened new branch");
     rig2.host.label_content(h1,full,ContentClass::NONE).unwrap(); rig2.host.archive_mut().label(h1,None,Some(2)).unwrap();
     assert!(archive_reader_can_read(&rig2,t3b,h1),"delegated read carries to new P05 branch under restored high credentials"); assert!(!archive_reader_can_read(&rig2,t2b,h1),"T2 remains denied by lower clearance/classes");
     assert!(archive_reader_with_ring_can_read(&rig2,t1b,Ring::System,h1) && rig2.host.archive().reaches(t1b,Ring::System,h1,Verb::Edit).unwrap(),"own-branch carry restores target T1 read/edit on P05 branch");
@@ -441,7 +527,15 @@ fn scripted_model_tg_delegated_archive_read_carries_p05_credentials_and_lowering
     let mut rig3=Rig::open(&dir,&[pub_trigger.clone()],vec![text_script("target P05 branch after class-removal restart")]);
     let t1c=rig3.host.harness().resolve("T1").unwrap(); let t3c=rig3.host.harness().resolve("T3").unwrap(); let p3=rig3.host.archive().principal_for(t3c,Ring::Reactor).unwrap(); assert_eq!(p3.allowed_classes(),privacy,"removed class stays removed after restart");
     assert!(!archive_reader_can_read(&rig3,t3c,h1),"T3 remains denied old high branch after class-removal restart"); assert!(archive_reader_with_ring_can_read(&rig3,t1c,Ring::System,h1),"T1 high credential unaffected");
-    rig3.host.resume_recovered(t1c).unwrap(); rig3.fire("op"); let h2=rig3.host.archive().head(Some(t1c)).unwrap(); let b2=rig3.host.archive().branch_root(h2).unwrap(); assert_ne!(b2,b1); rig3.host.label_content(h2,full,ContentClass::NONE).unwrap(); rig3.host.archive_mut().label(h2,None,Some(2)).unwrap();
+    rig3.host.resume_recovered(t1c).unwrap();
+    rig3.fire_new_branch(t1c);
+    let h2 = rig3.host.archive().head(Some(t1c)).unwrap();
+    let b2 = rig3.host.archive().branch_root(h2).unwrap();
+    assert_ne!(b2, b1);
+    rig3.host
+        .label_content(h2, full, ContentClass::NONE)
+        .unwrap();
+    rig3.host.archive_mut().label(h2, None, Some(2)).unwrap();
     assert!(!archive_reader_can_read(&rig3,t3c,h2),"class-removed T3 does not get whole read carried to new high branch");
     let conn=rig3.host.archive().open_connection().unwrap(); assert!(conn.all_live_grants().unwrap().iter().all(|g|!(g.holder=="T3" && g.verb==Verb::Read && g.node==h2)),"no whole T3 Read row carried for lowered classes"); drop(conn);
     rig3.host.set_content_classes(t3c,full); rig3.host.set_clearance(t3c,1); let p3low=rig3.host.archive().principal_for(t3c,Ring::Reactor).unwrap(); assert_eq!((p3low.clearance(),p3low.allowed_classes()),(1,full));
@@ -449,7 +543,15 @@ fn scripted_model_tg_delegated_archive_read_carries_p05_credentials_and_lowering
     assert!(rig3.host.checkpoint_now().is_ok()); drop(rig3);
     let mut rig4=Rig::open(&dir,&[pub_trigger],vec![text_script("target P05 branch after clearance-lowering restart")]);
     let t1d=rig4.host.harness().resolve("T1").unwrap(); let t3d=rig4.host.harness().resolve("T3").unwrap(); let p3=rig4.host.archive().principal_for(t3d,Ring::Reactor).unwrap(); assert_eq!((p3.clearance(),p3.allowed_classes()),(1,full),"lowered clearance persists after restart");
-    rig4.host.resume_recovered(t1d).unwrap(); rig4.fire("op"); let h3=rig4.host.archive().head(Some(t1d)).unwrap(); let b3=rig4.host.archive().branch_root(h3).unwrap(); assert_ne!(b3,b2); rig4.host.label_content(h3,full,ContentClass::NONE).unwrap(); rig4.host.archive_mut().label(h3,None,Some(2)).unwrap();
+    rig4.host.resume_recovered(t1d).unwrap();
+    rig4.fire_new_branch(t1d);
+    let h3 = rig4.host.archive().head(Some(t1d)).unwrap();
+    let b3 = rig4.host.archive().branch_root(h3).unwrap();
+    assert_ne!(b3, b2);
+    rig4.host
+        .label_content(h3, full, ContentClass::NONE)
+        .unwrap();
+    rig4.host.archive_mut().label(h3, None, Some(2)).unwrap();
     assert!(!archive_reader_can_read(&rig4,t3d,h3),"lowered-clearance T3 cannot read new high branch and gets no usable carry");
     let conn=rig4.host.archive().open_connection().unwrap(); assert!(conn.all_live_grants().unwrap().iter().all(|g|!(g.holder=="T3" && g.verb==Verb::Read && g.node==h3)),"lowered-clearance T3 gets no whole Read row on newest branch"); drop(conn);
     assert!(archive_reader_with_ring_can_read(&rig4,t1d,Ring::System,h3),"T1 own high credential remains across repeated recovery branches");
@@ -519,7 +621,11 @@ fn pre_r8_legacy_id_reused_by_restricted_successor_is_not_deleted_or_carried(){
     assert!(!archive_reader_can_read(&rig2,t3r,h0),"legacy old whole-branch authority is denied");
     let p=rig2.host.archive().principal_for(t3r,Ring::Reactor).unwrap(); let conn=rig2.host.archive().open_connection().unwrap(); assert!(!conn.may_read(&p,h0).unwrap()); assert!(conn.authorized(&p,HV::Read).unwrap().contains(&h0),"restricted field projection remains independently valid"); drop(conn);
     rig2.host.withdraw_root(t3r,t1r,"read"); let conn=rig2.host.archive().open_connection().unwrap(); let rows:Vec<_>=conn.all_live_grants().unwrap().into_iter().filter(|g|g.holder=="T3"&&g.verb==HV::Read&&g.scope==HS::Branch).map(|g|(g.id,g.fields)).collect(); drop(conn); assert_eq!(rows,vec![(new_id,Some(FieldAccess::from_legacy(vec!["role".to_string()])))],"real withdraw of old Harness read does not delete independently granted restricted successor");
-    rig2.host.resume_recovered(t1r).unwrap(); rig2.fire("op"); let h1=rig2.host.archive().head(Some(t1r)).unwrap(); let b1=rig2.host.archive().branch_root(h1).unwrap(); assert_ne!(b1,b0);
+    rig2.host.resume_recovered(t1r).unwrap();
+    rig2.fire_new_branch(t1r);
+    let h1 = rig2.host.archive().head(Some(t1r)).unwrap();
+    let b1 = rig2.host.archive().branch_root(h1).unwrap();
+    assert_ne!(b1, b0);
     let conn=rig2.host.archive().open_connection().unwrap(); let rows:Vec<_>=conn.all_live_grants().unwrap().into_iter().filter(|g|g.holder=="T3"&&g.verb==HV::Read&&g.scope==HS::Branch).map(|g|(g.id,g.node,g.fields)).collect(); drop(conn);
     assert_eq!(rows,vec![(new_id,b0,Some(FieldAccess::from_legacy(vec!["role".to_string()])))],"legacy id reuse causes neither successor deletion nor whole-field carry to new branch: {rows:?}"); assert!(!archive_reader_can_read(&rig2,t3r,h1),"no whole read on new branch");
     assert!(rig2.host.checkpoint_now().is_ok()); drop(rig2);
@@ -600,7 +706,11 @@ fn tampered_fingerprint_with_reused_restricted_successor_is_not_deleted_or_carri
     assert!(!archive_reader_can_read(&rig2,t3r,h0),"tampered old whole-branch authority denied");
     let p=rig2.host.archive().principal_for(t3r,Ring::Reactor).unwrap(); let conn=rig2.host.archive().open_connection().unwrap(); assert!(!conn.may_read(&p,h0).unwrap()); assert!(conn.authorized(&p,HV::Read).unwrap().contains(&h0),"restricted projection remains independently valid"); drop(conn);
     rig2.host.withdraw_root(t3r,t1r,"read"); let conn=rig2.host.archive().open_connection().unwrap(); let rows:Vec<_>=conn.all_live_grants().unwrap().into_iter().filter(|g|g.holder=="T3"&&g.verb==HV::Read&&g.scope==HS::Branch).map(|g|(g.id,g.fields)).collect(); drop(conn); assert_eq!(rows,vec![(new_id,Some(FieldAccess::from_legacy(vec!["role".to_string()])))],"real withdraw leaves restricted successor untouched");
-    rig2.host.resume_recovered(t1r).unwrap(); rig2.fire("op"); let h1=rig2.host.archive().head(Some(t1r)).unwrap(); let b1=rig2.host.archive().branch_root(h1).unwrap(); assert_ne!(b1,b0);
+    rig2.host.resume_recovered(t1r).unwrap();
+    rig2.fire_new_branch(t1r);
+    let h1 = rig2.host.archive().head(Some(t1r)).unwrap();
+    let b1 = rig2.host.archive().branch_root(h1).unwrap();
+    assert_ne!(b1, b0);
     let conn=rig2.host.archive().open_connection().unwrap(); let rows:Vec<_>=conn.all_live_grants().unwrap().into_iter().filter(|g|g.holder=="T3"&&g.verb==HV::Read&&g.scope==HS::Branch).map(|g|(g.id,g.node,g.fields)).collect(); drop(conn); assert_eq!(rows,vec![(new_id,b0,Some(FieldAccess::from_legacy(vec!["role".to_string()])))],"no whole carry/widening from tampered legacy id after new branch"); assert!(!archive_reader_can_read(&rig2,t3r,h1));
     assert!(rig2.host.checkpoint_now().is_ok()); drop(rig2);
     let rig3=Rig::open(&dir,&[],vec![]); let t1s=rig3.host.harness().resolve("T1").unwrap(); let t3s=rig3.host.harness().resolve("T3").unwrap(); assert!(!rig3.host.harness().has(t3s,t1s,"read")); assert!(!archive_reader_can_read(&rig3,t3s,h1));

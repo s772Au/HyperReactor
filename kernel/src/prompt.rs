@@ -991,7 +991,7 @@ impl Kernel {
             .config
             .clone()
             .expect("a contract-configured slot");
-        let blocks = self.blocks_of(&config);
+        let blocks = self.blocks_of(config.recipe_inputs());
         let core_allowed = self.core_filter.clone();
         let offered_actions = menu_actions(&blocks, &config.output.actions);
         let slot = &mut self.slots[h.slot];
@@ -1060,7 +1060,7 @@ impl Kernel {
             tg_grammar: TgGrammar::RenewOnly,
             tg_base: TgGrammar::RenewOnly,
             point: point.clone(),
-            blocks: self.blocks_of(config),
+            blocks: self.blocks_of(config.recipe_inputs()),
             search_enabled: false,
             core_tools: config.input.tools.core,
             core_allowed: None,
@@ -1275,7 +1275,7 @@ impl Kernel {
     /// the tail tools. An enabled image/video block is bound to the capture feed
     /// its `feed:<id>` source names (capture key); a positional block feed keeps
     /// the position of its block.
-    pub(crate) fn blocks_of(&self, config: &crate::contract::TriggerConfig) -> Vec<Block> {
+    fn blocks_of(&self, config: crate::triggers::plan::RecipeInputs<'_>) -> Vec<Block> {
         use crate::contract::config::BlockKind;
         let capture_of = |spec: &crate::contract::config::BlockSpec| {
             if !matches!(spec.kind, BlockKind::Image | BlockKind::Video) {
@@ -1431,48 +1431,22 @@ impl Kernel {
     /// prompt is already bound, its suffix. In-flight rounds keep the recipe
     /// they were emitted with.
     pub(crate) fn rebind(&mut self, index: usize) {
-        use crate::contract::config::{Effort, GuardSpec, Protocol as ConfigProtocol};
         let Some(config) = self.slots[index].config.clone() else {
             return;
         };
-        let blocks = self.blocks_of(&config);
-        let offered_actions = menu_actions(&blocks, &config.output.actions);
+        let inputs = config.recipe_inputs();
+        let effects = config.effect_policy();
         let s = &mut self.slots[index];
-        s.inference = crate::inference::Profile {
-            effort: match config.inference.effort {
-                Effort::None => crate::inference::Effort::None,
-                Effort::Low => crate::inference::Effort::Low,
-                Effort::Medium => crate::inference::Effort::Medium,
-                Effort::High => crate::inference::Effort::High,
-                Effort::Xhigh => crate::inference::Effort::Xhigh,
-                Effort::Max => crate::inference::Effort::Max,
-            },
-            protocol: match config.inference.protocol {
-                ConfigProtocol::Functions => Protocol::Functions,
-                ConfigProtocol::Compact => Protocol::Compact,
-                ConfigProtocol::Symbols => Protocol::Symbols,
-            },
-            target_ms: config
-                .inference
-                .target_ttfa_ms
-                .and_then(std::num::NonZeroU32::new),
-        };
-        s.freshness = crate::tools::Freshness {
-            max_age_us: config
-                .validity
-                .max_age_ms
-                .and_then(|ms| std::num::NonZeroU64::new(ms.saturating_mul(1000))),
-            skip_after_newer_success: config.validity.skip_after_newer_success,
-        };
-        let mut specs: Vec<(Builtin, GuardSpec)> = Vec::new();
-        for guard in &config.validity.guards {
-            for method in Builtin::ALL {
-                if guard.entry == "*" || guard.entry == method.name() {
-                    specs.push((*method, guard.clone()));
-                }
-            }
+        s.inference = crate::triggers::plan::profile(&config.inference);
+        effects.bind(s);
+        // Programs without a bound prompt need guards and freshness only.
+        // Building their blocks used to copy text and resolve unused tools.
+        if s.recipe.is_none() {
+            return;
         }
-        s.guard_specs = specs;
+        let blocks = self.blocks_of(inputs);
+        let offered_actions = menu_actions(&blocks, &effects.output.actions);
+        let s = &mut self.slots[index];
         // `inference.tool_search` is hot: the policy of a recipe that already
         // exists follows the new configuration on the next round. A turn in
         // flight keeps the recipe snapshot it was emitted with.
@@ -1510,14 +1484,14 @@ impl Kernel {
                 recipe.tg_base = TgGrammar::RenewOnly;
             } else {
                 recipe.blocks = blocks;
-                recipe.core_tools = config.input.tools.core;
+                recipe.core_tools = inputs.input.tools.core;
                 recipe.menu_actions = offered_actions;
                 recipe.search_enabled = search_enabled;
             }
             // A prefix parked for this anchor takes effect with the
             // configuration it was resolved for, and with no other one.
             if let Some((text, point, node)) = recipe.pending_anchor.take()
-                && text == config.context.anchor
+                && text == inputs.context.anchor
             {
                 recipe.point = point;
                 recipe.anchor_node = Some(node);
@@ -2180,7 +2154,7 @@ impl Kernel {
         let Some(tg_base) = parse_checkpoint_tg_grammar(&cp.tg_base) else { return Err("unknown tg base grammar".to_owned()); };
         let Some(slot) = self.slots.get_mut(h.slot).filter(|s| s.generation == h.generation) else { return Err("restored recipe has no matching slot".to_owned()); };
         let Some(config) = slot.config.clone() else { return Err("restored recipe has no configuration".to_owned()); };
-        let blocks = self.blocks_of(&config);
+        let blocks = self.blocks_of(config.recipe_inputs());
         let routes: Vec<(String, Handle)> = cp.routes.iter().map(|(name, hc)| (name.clone(), Handle { kernel: hc.kernel, slot: hc.slot, generation: hc.generation })).collect();
         let recipe = Recipe {
             routes, advanced_tg: cp.advanced_tg, macro_only: cp.macro_only, tg_grammar, tg_base, search_enabled: cp.search_enabled,

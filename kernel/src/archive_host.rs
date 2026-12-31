@@ -667,6 +667,15 @@ impl ArchiveHost {
         let grants = archive.live_grants_of(holder).ok()?;
         grants.into_iter().find(|g| g.id == id && g.verb == verb && g.scope == history::Scope::Branch)
     }
+    /// Only the current ledger pass can use this read set. On contention,
+    /// broken rows or journal failure, let each holder retry independently.
+    pub(crate) fn reconciliation_rows(
+        &self,
+        holders: Vec<&str>,
+    ) -> Option<HashMap<String, Vec<history::Grant>>> {
+        self.archive.as_ref()?.reconciliation_rows(holders).ok()
+    }
+
     /// Fresh, ordered by grant primary key. A failed read supplies no
     /// authority. Used only within a single reconciliation pass.
     pub(crate) fn live_holder_rows(&self, holder: &str) -> Vec<history::Grant> {

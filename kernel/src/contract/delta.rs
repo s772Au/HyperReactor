@@ -473,7 +473,15 @@ pub fn apply_patch(
     patch: &Value,
     mode: PatchMode,
 ) -> Result<(TriggerConfig, Vec<FieldChange>), Reject> {
-    let original = base.to_value();
+    apply_components(base, patch, mode, base.patch_base(patch))
+}
+
+fn apply_components(
+    base: &TriggerConfig,
+    patch: &Value,
+    mode: PatchMode,
+    original: Value,
+) -> Result<(TriggerConfig, Vec<FieldChange>), Reject> {
     let mut root = original.clone();
     let mut found = Found::default();
     // The cheap structural bounds come first: a list cap is known without
@@ -651,7 +659,7 @@ pub fn apply_patch(
     if !changes.iter().any(FieldChange::changed) && mode == PatchMode::Edit {
         return Err(Reject::NoChange);
     }
-    let config = TriggerConfig::from_value(&root).map_err(|e| Reject::Malformed {
+    let config = base.with_components(&root).map_err(|e| Reject::Malformed {
         detail: e.to_string(),
     })?;
     validate(&config).map_err(Reject::Invalid)?;
@@ -679,6 +687,60 @@ fn record(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn component_patch_matches_full_document_for_edits_and_rejections() {
+        use serde_json::json;
+        let base = TriggerConfig::from_value(&json!({
+            "source":{"kind":"external","external":{"channel":"jobs"}},
+            "limits":{"expires_at_us":3_600_000_000_u64},
+            "input":{"blocks":[{"kind":"text","text":"keep me"},{"kind":"text","text":"second"}]},
+            "schedule":{"priority":9},
+            "context":{"follow":false},
+            "identity":{"labels":["retain"]}
+        }))
+        .unwrap();
+        validate(&base).unwrap();
+        let original = base.to_value();
+        for (path, _) in leaves_of(&original) {
+            assert_eq!(base.leaf(&path), path.get(&original).cloned(), "{path}");
+        }
+        let priority = json!({"schedule":{"priority":17}});
+        let (next, changes) = apply_delta(&base, &priority).unwrap();
+        assert_eq!(
+            base.patch_base(&priority),
+            json!({"schedule":base.schedule})
+        );
+        assert_eq!(changes, crate::triggers::diff(&base, &next));
+        assert_eq!(base.input, next.input);
+        assert_eq!(base.context, next.context);
+        for patch in [
+            priority,
+            json!({"schedule":{"priority":9}}),
+            json!({"schedule":{"priority":256}}),
+            json!({"schedule":{"priority":null}}),
+            json!({"schedule":{"max_inflight":0}}),
+            json!({"source":{"kind":"periodic","external":null,"period_ms":100}}),
+            json!({"source":{"signal":{"name":"ready"}}}),
+            json!({"limits":{"expires_at_us":null}}),
+            json!({"input":{"blocks":[{},{"text":"edited"},{"kind":"text","text":"append"}]}}),
+            json!({"input":{"blocks":{"$remove":[0]}},"schedule":{"priority":4}}),
+            json!({"input":{"blocks":{"$remove":[9]}}}),
+            json!({"identity":{"labels":{"$remove":[0]}}}),
+            json!({"identity":{"id":"T7"}}),
+            json!({"output":{"max_actions":3},"validity":{"max_age_ms":150}}),
+            json!({"inference":{"protocol":"functions"},"context":{"follow":true}}),
+            json!({"unknown":3}),
+            json!({}),
+            json!([]),
+        ] {
+            for mode in [PatchMode::Edit, PatchMode::Create] {
+                let full = apply_components(&base, &patch, mode, original.clone());
+                assert_eq!(apply_patch(&base, &patch, mode), full, "{mode:?} {patch}");
+            }
+        }
+        assert_eq!(base.to_value(), original);
+    }
 
     #[test]
     fn the_leaf_cap_guards_the_operation_list() {

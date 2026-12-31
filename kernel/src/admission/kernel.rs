@@ -2,10 +2,9 @@ use super::{Admission, Limits, Pool, Refusal, RefusalNotice, RefusalRecord};
 use crate::{
     Handle, Kernel, Target,
     contract::{
-        TriggerConfig,
         config::{RpmClass, SourceKind, TargetKind},
     },
-    triggers::Source,
+    triggers::{Source, plan::BudgetRequest},
 };
 use std::collections::VecDeque;
 
@@ -204,14 +203,14 @@ impl Kernel {
     /// replacement; `now` is the instant a burst lifetime is measured from.
     pub(crate) fn budget_refusal(
         &self,
-        config: &TriggerConfig,
+        request: BudgetRequest<'_>,
         h: Option<Handle>,
         now: u64,
     ) -> Option<&'static str> {
-        let budget = &config.limits.budget;
+        let budget = request.budget;
         let wants = budget.rpm_class == RpmClass::Voice || budget.burst.is_some();
         match &self.admission {
-            Some(a) => a.budget_refusal(config, h, now),
+            Some(a) => a.budget_refusal(request, h, now),
             None if wants => Some(
                 "limits.budget needs kernel.admission: this host has no model quota to raise or reserve",
             ),

@@ -254,6 +254,12 @@ fn selector_only(round: &ModelRound) -> bool {
 }
 
 fn dispatch(host: &mut Host, round: &mut ModelRound, queued: Queued, now: u64) {
+    // A held tail or dependent effect can re-enter here without another
+    // transport event. Leave already applied or deferred management alone.
+    if host.stop_requested() {
+        round.refuse(&queued, "estopped before intent dispatch");
+        return;
+    }
     // A formal `macro_selector` round has exactly one offered tool: `run`.
     // Its immutable recipe flag (not the editable model config) is
     // authoritative, matching macro_host::invoke's selector snapshot guard.

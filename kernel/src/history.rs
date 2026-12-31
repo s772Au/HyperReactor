@@ -1,5 +1,7 @@
 //! Immutable checkpoint archive. Use off the scheduler thread. The host owns
 //! authorization; only expose scoped SELECT to untrusted readers.
+mod grant_batch;
+
 use crate::{Ring, field_acl::FieldAccess, prompt::CachePoint};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
