@@ -22,7 +22,7 @@ class Pair:
     quotation: str
 
 
-def cases(data):
+def cases(data, *, link_last=False):
     if not data or len(data) > MAX_BYTES:
         raise ValueError("expected 1 to 65536 bytes of UTF-8 pairs")
     lines = data.decode("utf-8").replace("\r\n", "\n").removesuffix("\n").split("\n")
@@ -41,13 +41,18 @@ def cases(data):
             raise ValueError(f"row {i} needs two different intent labels")
         if not all(map(normalize, (a, replace, quote, b))) or normalize(a) == normalize(b):
             raise ValueError(f"row {i} needs two distinct requests and two spoken links")
-        change, keep = (f"{a} {link} {b}" for link in (replace, quote))
+        if link_last:
+            partial = f"{a} {b}"
+            change, keep = (f"{partial} {link}" for link in (replace, quote))
+        else:
+            partial = a
+            change, keep = (f"{a} {link} {b}" for link in (replace, quote))
         for text in (change, keep):
             key = normalize(text)
             if len(text) > MAX_CHARS or not key or key in seen:
                 raise ValueError(f"row {i} has a long, unsupported or duplicate final turn")
             seen.add(key)
-        result.append(Pair(first, second, a, change, keep))
+        result.append(Pair(first, second, partial, change, keep))
     return result
 
 
@@ -119,10 +124,14 @@ def main():
     args.add_argument("host", type=Path, help="path to your built duplex_intent executable")
     args.add_argument("suite", type=Path, help="UTF-8 pairs TSV")
     args.add_argument("--weights", type=Path)
+    args.add_argument(
+        "--link-last", action="store_true",
+        help="queue both requests and append the spoken link only in the final transcript",
+    )
     ns = args.parse_args()
     try:
         with ns.suite.open("rb") as f:
-            pairs = cases(f.read(MAX_BYTES + 1))
+            pairs = cases(f.read(MAX_BYTES + 1), link_last=ns.link_last)
         host = ns.host.resolve(strict=True)
         weights = ns.weights.resolve(strict=True) if ns.weights else None
         counts = evaluate(pairs, lambda a, b: replay(host, weights, a, b))

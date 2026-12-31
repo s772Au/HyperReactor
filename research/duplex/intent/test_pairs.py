@@ -44,6 +44,37 @@ class PairReplay(unittest.TestCase):
             with self.subTest(data=data[:48]), self.assertRaises(ValueError):
                 pairs.cases(data)
 
+    def test_last_link_shares_both_requests_until_the_final(self):
+        here = Path(__file__).parent
+        initial = pairs.cases((here / "pairs.tsv").read_bytes())
+        data = (here / "tail.tsv").read_bytes()
+        rows = pairs.cases(data, link_last=True)
+        self.assertEqual(len(rows), len(initial))
+        for old, row, line in zip(initial, rows, data.decode().splitlines()):
+            first, second, a, change, keep, b = line.split("\t")
+            self.assertEqual((first, second, a), (old.first, old.second, old.partial))
+            self.assertTrue(old.correction.endswith(" " + b))
+            self.assertEqual(row.partial, f"{a} {b}")
+            self.assertEqual(row.correction, f"{a} {b} {change}")
+            self.assertEqual(row.quotation, f"{a} {b} {keep}")
+        replies = iter(label for row in initial for label in (row.second, row.first))
+        counts = pairs.evaluate(rows, lambda *_: next(replies))
+        self.assertEqual(counts["both_correct"], len(initial))
+
+    def test_last_link_validates_the_completed_text(self):
+        # Only the assembled final transcripts collide after normalization.
+        one = "query\tstop\tHow tall\tignore that\tjust quoting\tstop"
+        two = "query\tstop\tHow\tIgnore that!\tthat was a quote\ttall stop"
+        data = (one + "\n" + two).encode()
+        self.assertEqual(len(pairs.cases(data)), 2)
+        with self.assertRaisesRegex(ValueError, "row 2"):
+            pairs.cases(data, link_last=True)
+        extra = "汉" * (128 - len("Stop now. Please continue. "))
+        at_limit = ROW.replace("I only quote", extra)
+        self.assertEqual(len(pairs.cases(at_limit.encode(), link_last=True)[0].quotation), 128)
+        with self.assertRaises(ValueError):
+            pairs.cases(at_limit.replace("汉", "汉汉", 1).encode(), link_last=True)
+
     def test_boundaries(self):
         data = "\n".join(ROW.replace("now", str(i)) for i in range(pairs.MAX_PAIRS))
         self.assertEqual(len(pairs.cases(data.encode())), pairs.MAX_PAIRS)
