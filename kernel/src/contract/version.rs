@@ -165,8 +165,7 @@ impl ConfigStore {
                 path: String::new(),
             }));
         };
-        let mut rest = map.clone();
-        let expected = match rest.remove("v") {
+        let expected = match map.get("v") {
             None => None,
             Some(Value::Number(n)) => Some(
                 n.as_u64()
@@ -193,10 +192,22 @@ impl ConfigStore {
                 actual: self.version,
             });
         }
+        let next_patch = if expected.is_some() {
+            let mut stripped = serde_json::Map::with_capacity(map.len().saturating_sub(1));
+            for (k, v) in map {
+                if k != "v" {
+                    stripped.insert(k.clone(), v.clone());
+                }
+            }
+            std::borrow::Cow::Owned(Value::Object(stripped))
+        } else {
+            std::borrow::Cow::Borrowed(patch)
+        };
         let (config, changes) =
-            apply_delta(&self.config, &Value::Object(rest)).map_err(EditError::Rejected)?;
+            apply_delta(&self.config, &next_patch).map_err(EditError::Rejected)?;
+        let next_version = self.version.next().ok_or(EditError::Overflow)?;
         let before = self.snapshot();
-        self.version = self.version.next().ok_or(EditError::Overflow)?;
+        self.version = next_version;
         self.config = Arc::new(config);
         self.at_us = at_us;
         self.by = by;
