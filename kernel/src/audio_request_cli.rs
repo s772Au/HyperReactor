@@ -1,10 +1,9 @@
 //! Explicit offline one-shot `hr-host audio-request` operator mode (Phase125).
 //!
-//! This is the narrow actual formal path: a local real WAV is read in bounded
-//! frame-aligned chunks, each chunk is installed through the ordinary trusted
-//! `Host::stage_captured_audio_for` (one scoped PreparedBlock, canonical PCM16 WAVE
-//! data URL), then an explicitly named configured external-channel Trigger is
-//! fired through `Host::deliver`. The request must really reach an in-process
+//! Read a local WAV in bounded, frame-aligned chunks. By default, stage
+//! canonical PCM16 audio for one exclusive subscriber and fire the channel.
+//! With `--direct`, offer the prepared block only to the selected model
+//! subscription, even on a shared channel. The request must reach an in-process
 //! recording scripted transport (Completed, no tool call) before a success record
 //! is printed. No model network, device adapter process, browser, mic, ASR, pacing
 //! or ambient model/loop is started. This is still local-file -> formal model
@@ -43,7 +42,7 @@ const EXIT_USAGE: i32 = 2;
 const EXIT_FORMAL_FAILURE: i32 = 4;
 /// One invocation is a bounded operator diagnostic-to-request bridge, not a batch/daemon.
 const MAX_FORMAL_CHUNKS: u64 = 64;
-const USAGE: &str = "usage: hr-host audio-request --config <host.json> --wav <local.wav> --trigger <T#> --channel <channel> [--feed N] [--max-chunk-bytes N]";
+const USAGE: &str = "usage: hr-host audio-request --config <host.json> --wav <local.wav> --trigger <T#> --channel <channel> [--feed N] [--max-chunk-bytes N] [--direct]";
 
 #[derive(Debug)]
 struct Options {
@@ -53,6 +52,7 @@ struct Options {
     channel: String,
     feed: u32,
     max_chunk_bytes: usize,
+    direct: bool,
 }
 #[derive(Debug)]
 struct Failure {
@@ -82,11 +82,14 @@ fn parse(args: &[String]) -> Result<Option<Options>, String> {
     let mut channel = None;
     let mut feed = None;
     let mut bound = None;
+    let mut direct = false;
     let mut i = 0usize;
     while i < args.len() {
         let flag = args[i].as_str();
         match flag {
             "--help" | "-h" => return Ok(None),
+            "--direct" if direct => return Err("--direct may be given once".to_owned()),
+            "--direct" => direct = true,
             "--config" | "--wav" | "--trigger" | "--channel" | "--feed" | "--max-chunk-bytes" => {
                 i += 1;
                 let value = args.get(i).ok_or_else(|| format!("{flag} needs a value"))?;
@@ -153,6 +156,7 @@ fn parse(args: &[String]) -> Result<Option<Options>, String> {
         channel,
         feed: feed.unwrap_or(1),
         max_chunk_bytes: bound.unwrap_or(DEFAULT_AUDIO_STREAM_CHUNK_BYTES),
+        direct,
     }))
 }
 fn emit_failure(out: &mut impl Write, failure: &Failure, chunks: usize, requests: usize) -> i32 {
@@ -366,6 +370,7 @@ pub fn run(args: &[String]) -> i32 {
         Ok(host) => host,
         Err(why) => return emit_failure(&mut out, &Failure::new("host_startup", why), 0, 0),
     };
+    let mut confirmed_chunks = 0;
     let result = (|| -> Result<Value, Failure> {
         let now = clock.now_us();
         let plans = &resolved.triggers;
@@ -412,7 +417,19 @@ pub fn run(args: &[String]) -> i32 {
             };
             // Real host monotonic reading captured once per chunk, immediately before the ordinary staging entry. No hardware/WAV-time claim.
             let captured_us = clock.now_us();
-            let Some(block) = host.stage_captured_audio_for(target_handle, &chunk, options.feed, captured_us) else {
+            // A refused direct offer must never have installed its block.
+            let mut pending = None;
+            let staged = if options.direct {
+                if let Some(version) = host.kernel().config_version(target_handle) {
+                    let block =
+                        chunk.prepared_block(options.feed, host.scene().generation, captured_us);
+                    pending = Some((version, block));
+                }
+                pending.as_ref().map(|(_, block)| block)
+            } else {
+                host.stage_captured_audio_for(target_handle, &chunk, options.feed, captured_us)
+            };
+            let Some(block) = staged else {
                 if host.live_handles().is_empty() {
                     return Err(Failure::new("stage_refused", "no live Trigger scopes; no request synthesized".to_owned()));
                 }
@@ -438,22 +455,52 @@ pub fn run(args: &[String]) -> i32 {
 
             let before_seq = bus.stats().latest_seq;
             let before_requests = script.requests().len();
-            let delivered_at_us = clock.now_us().max(captured_us);
-            let started = host.deliver(
-                Event::ExternalChannel {
-                    channel: options.channel.clone(),
-                },
-                delivered_at_us,
-            );
-            if started != 1 {
+            if before_requests as u64 != chunk_index {
                 return Err(Failure::new(
-                    "delivery_refused",
+                    "unexpected_requests",
                     format!(
-                        "Host::deliver started {started} turns (expected exactly target {target_label}); reasons={}",
-                        refusal_reasons(&bus, before_seq)
+                        "transport already received {before_requests} requests before chunk {chunk_index}"
                     ),
                 ));
             }
+            let delivered_at_us = clock.now_us().max(captured_us);
+            let receipt = if let Some((version, block)) = pending {
+                let receipt = host
+                    .try_deliver_prepared_model_text(
+                        target_handle,
+                        version,
+                        &options.channel,
+                        block,
+                        delivered_at_us,
+                    )
+                    .ok_or_else(|| {
+                        Failure::new(
+                            "delivery_refused",
+                            format!(
+                                "direct delivery to {target_label} refused, reasons={}",
+                                refusal_reasons(&bus, before_seq)
+                            ),
+                        )
+                    })?;
+                Some(receipt)
+            } else {
+                let started = host.deliver(
+                    Event::ExternalChannel {
+                        channel: options.channel.clone(),
+                    },
+                    delivered_at_us,
+                );
+                if started != 1 {
+                    return Err(Failure::new(
+                        "delivery_refused",
+                        format!(
+                            "Host::deliver started {started} turns (expected exactly target {target_label}); reasons={}",
+                            refusal_reasons(&bus, before_seq)
+                        ),
+                    ));
+                }
+                None
+            };
             let deadline = Instant::now() + Duration::from_secs(5);
             let delivered_request = loop {
                 host.step(clock.now_us());
@@ -531,7 +578,7 @@ pub fn run(args: &[String]) -> i32 {
             let pcm = chunk.pcm_s16le();
             total_canonical_bytes = total_canonical_bytes.saturating_add(canonical_wav.len());
             total_pcm_bytes = total_pcm_bytes.saturating_add(pcm.len());
-            let record = json!({
+            let mut record = json!({
                 "schema": SCHEMA, "event": "formal_request", "mode": "offline_operator_one_shot", "offline_scripted": true, "diagnostic_only": false,
                 "target_trigger": target_label, "channel": options.channel, "feed": options.feed,
                 "chunk_index": stream.chunks_emitted().saturating_sub(1), "first_frame": stream.frames_emitted().saturating_sub(chunk.frames() as u64), "frames": chunk.frames(), "sample_rate": chunk.sample_rate(), "channels": chunk.channels(),
@@ -540,12 +587,30 @@ pub fn run(args: &[String]) -> i32 {
                 "audio_input_count": audio_urls.len(), "request_audio_url_bytes": expected_url.len(), "request_audio_url_sha256": hex_bytes(&sha256(expected_url.as_bytes())),
                 "canonical_wav_bytes": canonical_wav.len(), "canonical_wav_sha256": hex_bytes(&sha256(&canonical_wav)), "pcm_s16le_bytes": pcm.len(), "pcm_s16le_sha256": hex_bytes(&sha256(&pcm)),
             });
+            if let Some(receipt) = receipt {
+                // Completed-only transport produces no text. Any published
+                // result confirms commit, whereas disconnection never does.
+                if receipt.source != target_handle
+                    || receipt.source.slot() != target.slot
+                    || receipt.result.try_recv().is_err()
+                {
+                    return Err(Failure::new(
+                        "unconfirmed_round",
+                        format!(
+                            "no confirmed direct commit for {target_label} on chunk {chunk_index}"
+                        ),
+                    ));
+                }
+                record["delivery"] = json!("direct");
+                record["round"] = json!(receipt.round.get());
+            }
             emit(&mut out, &record).map_err(|error| {
                 Failure::new(
                     "output_io",
                     format!("cannot write formal request record: {error}"),
                 )
             })?;
+            confirmed_chunks += 1;
         }
         if let Some(extra) = stream.next_chunk().map_err(|error| audio_failure(&error))? {
             return Err(Failure::new(
@@ -557,11 +622,15 @@ pub fn run(args: &[String]) -> i32 {
             ));
         }
         let (rounds, requests) = host.model_counters();
-        debug_assert_eq!(
-            requests, planned_chunks,
-            "every successful formal record came from a real transport request"
-        );
-        Ok(json!({
+        if requests != planned_chunks || (options.direct && rounds != planned_chunks) {
+            return Err(Failure::new(
+                "unexpected_requests",
+                format!(
+                    "Host counted {rounds} model rounds and {requests} requests for {planned_chunks} chunks"
+                ),
+            ));
+        }
+        let mut summary = json!({
             "schema": SCHEMA, "event": "summary", "mode": "offline_operator_one_shot", "offline_scripted": true, "diagnostic_only": false, "status": "ok", "end": "eof",
             "target_trigger": target_label, "channel": options.channel, "feed": options.feed, "chunks": stream.chunks_emitted(), "requests": script.requests().len(), "host_model_requests": requests, "host_model_rounds": rounds,
             "frames": stream.frames_emitted(), "total_frames": stream.total_frames(), "sample_rate": stream.sample_rate(), "channels": stream.channels(),
@@ -569,7 +638,11 @@ pub fn run(args: &[String]) -> i32 {
             "canonical_wav_bytes_total": total_canonical_bytes, "pcm_s16le_bytes_total": total_pcm_bytes,
             "clock": "std::time::Instant-backed MonotonicClock", "captured_us_semantics": "elapsed microseconds at local-file staging; not microphone/hardware capture, WAV timestamp, playback or pacing",
             "transport": "in-process ScriptedTransport Completed only (no HTTP/network/key/tool calls)", "audio_history_or_transcript": false,
-        }))
+        });
+        if options.direct {
+            summary["delivery"] = json!("direct");
+        }
+        Ok(summary)
     })();
     host.shutdown();
     match result {
@@ -581,9 +654,14 @@ pub fn run(args: &[String]) -> i32 {
             0
         }
         Err(failure) => {
-            // Only chunks whose real transport request was observed count as formally emitted; a raw read without a request is not success.
-            let requests = script.requests().len();
-            emit_failure(&mut out, &failure, requests, requests)
+            // A startup timer or a rejected request can reach the transport
+            // without producing a verified audio record.
+            emit_failure(
+                &mut out,
+                &failure,
+                confirmed_chunks,
+                script.requests().len(),
+            )
         }
     }
 }
@@ -692,6 +770,11 @@ fn validate_target(
                 options.feed, target.id
             ),
         ));
+    }
+    // The direct Host entry names one handle. Only the legacy channel
+    // broadcast needs proof that no other subscription matches.
+    if options.direct {
+        return Ok(());
     }
     let matches = |trigger: &hyperreactor_kernel::host::config::PlannedTrigger| {
         trigger.config.source.kind == SourceKind::External
