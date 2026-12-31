@@ -26,7 +26,6 @@ use hyperreactor_kernel::{
     programs::{Limits as ProgramLimits, Policy as ProgramPolicy},
     obs::{EventBus, EventKind, ObsEvent, report::LatencyReport},
     prompt::Offer,
-    security::{Mode, Policy, Rule},
     stream_drain::Source,
     tools::{Action, Status as CallStatus},
     transport::{
@@ -44,6 +43,11 @@ use std::{
     },
     time::{Duration, Instant},
 };
+
+#[path = "test_helpers/policy.rs"]
+mod test_policy;
+
+use test_policy::open_policy;
 
 const NOW: u64 = 1_000_000;
 
@@ -66,21 +70,6 @@ const ACTIONS: &[&str] = &[
     "announce",
     "capture",
 ];
-
-/// A policy for a device that reports no element metadata: the element rules
-/// are off, everything else keeps its default.
-fn open_policy() -> Policy {
-    let mut policy = Policy::default();
-    for rule in [
-        Rule::TargetIdentity,
-        Rule::HitTestMissing,
-        Rule::HitTestFailed,
-        Rule::UnidentifiedTarget,
-    ] {
-        policy.set(rule, Mode::Off);
-    }
-    policy
-}
 
 struct Fixture {
     host: Host,
