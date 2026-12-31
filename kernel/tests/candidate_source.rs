@@ -2360,3 +2360,120 @@ fn a_view_pool_bounds_change_drops_old_active_trackers_and_rebinds_cleanly() {
     assert_eq!(active.identity().map(|i| (i.object, i.generation)), Some((1, 1)));
     assert_eq!(world.host.tools().view_pool().unwrap().lock().unwrap().latest().unwrap().bounds(), Roi::new(0, 0, 200, 150).unwrap());
 }
+
+// ---------------------------------------------------------------------------
+// Documented HOST.md section 7 limits: selector.ids at most 256 entries and one
+// candidate listing at most 128 items.
+// ---------------------------------------------------------------------------
+#[test]
+fn selector_and_candidate_listing_limits_match_the_documented_boundaries() {
+    use hyperreactor_kernel::host::program::tools::{
+        CandidateObservation, CandidateOrigin, CandidateReject, Selector,
+    };
+
+    let ids_256: Vec<u64> = (1..=256).collect();
+    let by_ids =
+        Selector::parse(Some(&json!({"ids": &ids_256}))).expect("256 selector ids are accepted");
+    let by_ids_kind = Selector::parse(Some(&json!({"ids": &ids_256, "kind": "button"})))
+        .expect("256 ids with kind are accepted");
+    assert_ne!(
+        by_ids, by_ids_kind,
+        "kind still participates in the selector"
+    );
+    assert_eq!(
+        by_ids,
+        Selector::parse(Some(&json!({"ids": &ids_256}))).unwrap()
+    );
+
+    let ids_257: Vec<u64> = (1..=257).collect();
+    let over = Selector::parse(Some(&json!({"ids": &ids_257}))).unwrap_err();
+    assert!(
+        over.contains("selector.ids holds at most 256 entries"),
+        "{over}"
+    );
+    let mut repeated_tail: Vec<u64> = (1..=255).collect();
+    repeated_tail.push(1);
+    let repeated = Selector::parse(Some(&json!({"ids": &repeated_tail}))).unwrap_err();
+    assert!(repeated.contains("repeats object 1"), "{repeated}");
+    let mut zero_tail: Vec<u64> = (1..=255).collect();
+    zero_tail.push(0);
+    let zero = Selector::parse(Some(&json!({"ids": &zero_tail}))).unwrap_err();
+    assert!(zero.contains("positive integers"), "{zero}");
+
+    let observation = |items: Vec<Candidate>, request: u64| CandidateObservation {
+        items,
+        namespace: 1,
+        epoch: 1,
+        revision: 1,
+        captured_us: NOW,
+        dpr: 1.0,
+        viewport: Viewport {
+            w: 800,
+            h: 600,
+            dpr: 1.0,
+        },
+        roi: None,
+        request,
+        generation: 1,
+        issuer: None,
+        required: Rights::VIEW | Rights::HID,
+        origin: CandidateOrigin::AdapterDom,
+    };
+    let listing = |count: u64| -> Vec<Candidate> {
+        (1..=count)
+            .map(|id| item(id, &format!("item-{id}"), 100, 100, 40, 20, 1))
+            .collect()
+    };
+    let mut tools = ToolState::default();
+    let version = tools
+        .publish_candidates(&observation(listing(128), 1))
+        .expect("128 candidates are accepted");
+    assert_eq!(version, 1);
+    let published = tools
+        .candidates()
+        .expect("the 128-item listing is published");
+    assert_eq!(
+        (
+            published.version,
+            published.items.len(),
+            published.members.len()
+        ),
+        (1, 128, 128)
+    );
+    assert_eq!(published.items.first().map(|c| c.object_id), Some(1));
+    assert_eq!(published.items.last().map(|c| c.object_id), Some(128));
+
+    let rejected = tools
+        .publish_candidates(&observation(listing(129), 2))
+        .expect_err("129 candidates exceed the listing limit");
+    assert!(
+        matches!(&rejected, CandidateReject::Malformed(message) if message.contains("129 candidates exceed the listing limit of 128")),
+        "{rejected:?}"
+    );
+    let unchanged = tools
+        .candidates()
+        .expect("the rejected listing leaves the snapshot in place");
+    assert_eq!(
+        (
+            unchanged.version,
+            unchanged.items.len(),
+            unchanged.members.len()
+        ),
+        (1, 128, 128)
+    );
+
+    // The rejected request sequence was not consumed: a valid request 2 is
+    // still new and publishes version 2.
+    assert_eq!(
+        tools
+            .publish_candidates(&observation(listing(1), 2))
+            .unwrap(),
+        2
+    );
+    let next = tools.candidates().unwrap();
+    assert_eq!(
+        (next.version, next.items.len(), next.members.len()),
+        (2, 1, 1)
+    );
+    assert_eq!(next.items[0].object_id, 1);
+}
