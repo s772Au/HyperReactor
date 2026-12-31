@@ -3195,10 +3195,22 @@ impl StepHost for MacroStepHost<'_> {
         let action = action_of(&request.op, request.target.as_ref(), &request.args).map_err(|detail| {
             StepError::Rejected { detail }
         })?;
+        let has_set_task = request
+            .target
+            .as_ref()
+            .is_some_and(|target| target.value.get("$set_task").is_some());
         let any_spec = any_set_spec(request.target.as_ref());
-        if matches!(action, Action::DragObject { .. }) && any_spec.is_some() {
+        if has_set_task && any_spec.is_none() {
             return Err(StepError::Rejected {
-                detail: "dynamic `$set.task`/`$set.scope` is unsupported for drag; omit task and scope or use click".to_owned(),
+                detail: "malformed dynamic `$set.task`/`$set.scope` metadata".to_owned(),
+            });
+        }
+        if any_spec.is_some() && !matches!(action, Action::ClickObject { .. }) {
+            return Err(StepError::Rejected {
+                detail: format!(
+                    "dynamic `$set.task`/`$set.scope` is unsupported for {}; omit task and scope or use click",
+                    request.op
+                ),
             });
         }
         let stream = if matches!(action, Action::ClickObject { .. })
