@@ -14,8 +14,6 @@ import json
 import math
 import os
 import platform
-import statistics
-import struct
 import sys
 import time
 from array import array
