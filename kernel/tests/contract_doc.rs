@@ -1,7 +1,11 @@
 //! `docs/CONTRACT.md` is generated from the field registry.
 
-use hyperreactor_kernel::contract::docgen::render;
-use hyperreactor_kernel::contract::field::FIELDS;
+use hyperreactor_kernel::contract::{
+    ConfigEventKind, Status,
+    docgen::render,
+    field::FIELDS,
+    state::{STATE_FIELDS, TriggerState},
+};
 
 const DOC_PATH: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../docs/CONTRACT.md");
 
@@ -34,6 +38,16 @@ fn field_rows(doc: &str) -> Vec<&str> {
     doc.lines()
         .skip_while(|line| !line.starts_with("| 路径 |"))
         .skip(2)
+        .take_while(|line| line.starts_with("| `"))
+        .collect()
+}
+
+/// The `| `...` |` table rows that follow one section heading.
+fn section_rows<'a>(doc: &'a str, heading: &str) -> Vec<&'a str> {
+    let mut lines = doc.lines().skip_while(|line| *line != heading);
+    assert_eq!(lines.next(), Some(heading), "missing section {heading}");
+    lines
+        .skip_while(|line| !line.starts_with("| `"))
         .take_while(|line| line.starts_with("| `"))
         .collect()
 }
@@ -114,4 +128,94 @@ fn the_document_lists_every_change_class_and_alias() {
     assert!(doc.contains("| `tg` | `target` | write |"));
     assert!(doc.contains("| `ctx` | `context` | write |"));
     assert!(doc.contains("| `fresh` | `validity` | write |"));
+}
+
+#[test]
+fn the_document_lists_every_runtime_state_field_and_status_variant() {
+    let doc = render();
+    let rows = section_rows(&doc, "## 5. 运行状态");
+    assert_eq!(
+        rows.len(),
+        STATE_FIELDS.len(),
+        "state table row count must match STATE_FIELDS: {rows:?}"
+    );
+
+    let serialized =
+        serde_json::to_value(TriggerState::default()).expect("TriggerState serializes");
+    let mut serialized_fields: Vec<&str> = serialized
+        .as_object()
+        .expect("TriggerState is a JSON object")
+        .keys()
+        .map(String::as_str)
+        .collect();
+    serialized_fields.sort_unstable();
+
+    let mut documented = Vec::with_capacity(rows.len());
+    for (row, spec) in rows.iter().zip(STATE_FIELDS) {
+        let (name, ty, meaning) = *spec;
+        let columns = cells(row);
+        assert_eq!(columns.len(), 3, "{row}");
+        assert_eq!(columns[0], format!("`{name}`"), "{row}");
+        assert_eq!(columns[1], ty, "{row}");
+        assert_eq!(columns[2], meaning, "{row}");
+        documented.push(name);
+    }
+    documented.sort_unstable();
+    assert_eq!(
+        documented, serialized_fields,
+        "STATE_FIELDS must cover every serialized TriggerState field exactly once"
+    );
+
+    // The status enum cell must list every Status variant exactly once.
+    let status_row = rows
+        .iter()
+        .find(|row| row.starts_with("| `status` |"))
+        .expect("status row");
+    let status_columns = cells(status_row);
+    assert_eq!(status_columns.len(), 3, "{status_row}");
+    let status_cell = status_columns[1].as_str();
+    let variants = status_cell
+        .strip_prefix("enum(")
+        .and_then(|inner| inner.strip_suffix(')'))
+        .unwrap_or_else(|| panic!("status type lists variants: {status_cell}"));
+    let mut documented_variants: Vec<&str> = variants.split('|').collect();
+    documented_variants.sort_unstable();
+    let mut expected_variants: Vec<&str> =
+        Status::ALL.iter().map(|status| status.as_str()).collect();
+    expected_variants.sort_unstable();
+    assert_eq!(
+        documented_variants, expected_variants,
+        "status enum must list every Status variant exactly once"
+    );
+}
+
+#[test]
+fn the_document_lists_every_change_event_kind_and_meaning() {
+    let doc = render();
+    let rows = section_rows(&doc, "## 6. 变更事件");
+    assert_eq!(
+        rows.len(),
+        ConfigEventKind::ALL.len(),
+        "event table row count must match ConfigEventKind::ALL: {rows:?}"
+    );
+
+    let mut listed = Vec::with_capacity(rows.len());
+    for row in &rows {
+        let columns = cells(row);
+        assert_eq!(columns.len(), 2, "{row}");
+        let name = columns[0].trim_matches('`');
+        assert!(!name.is_empty(), "empty event name in {row}");
+        assert!(!columns[1].is_empty(), "empty meaning in {row}");
+        listed.push(name.to_owned());
+    }
+    listed.sort();
+    let mut expected: Vec<String> = ConfigEventKind::ALL
+        .iter()
+        .map(|kind| kind.as_str().to_owned())
+        .collect();
+    expected.sort();
+    assert_eq!(
+        listed, expected,
+        "event table must list every ConfigEventKind exactly once"
+    );
 }
