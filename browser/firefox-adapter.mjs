@@ -2005,24 +2005,20 @@ async function main() {
     // Never confirm anything on the page's behalf.
     dialog.dismiss().catch(() => {});
   });
-  // A redirect hop is not routed in Firefox. The new request is reported the
-  // moment the browser starts it; stop there instead of waiting for the commit.
+  // Firefox does not route every navigation or subframe request. Validate each
+  // request event as it starts so redirects and frames cannot evade the allowlist.
   page.on("request", (request) => {
     if (closing) return;
-    let prior = null;
-    try {
-      prior = request.redirectedFrom();
-    } catch (error) {
-      return;
-    }
-    if (!prior) return;
+    // Firefox does not consistently expose redirectedFrom() for navigation or
+    // subframe requests. Validate every request here so a disallowed redirect
+    // or frame cannot evade the source policy when the route hook is skipped.
     let verdict;
     try {
       verdict = requestVerdict(request);
     } catch (error) {
-      return;
+      verdict = { ok: false, reason: String(error?.message ?? error) };
     }
-    if (!verdict.ok) violation(`redirected request outside the allowed sources: ${request.url()} (${verdict.reason})`);
+    if (!verdict.ok) violation(`blocked request outside the allowed sources: ${request.url()} (${verdict.reason})`);
   });
   page.on("framenavigated", (frame) => {
     if (closing) return;
@@ -2098,3 +2094,4 @@ main().catch((error) => {
   writeEstopOnce(reason);
   shutdown(1);
 });
+
