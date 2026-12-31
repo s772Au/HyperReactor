@@ -1010,7 +1010,9 @@ fn helper_alive(marker: &std::path::Path) -> bool {
 }
 
 /// Other Unix (macOS): `pgrep -f` matches the full command line of every
-/// process; a zero exit status means one still carries the marker path.
+/// process. Exit 0 means one still carries the marker path; exit 1 (no
+/// match) means it is released. Any other status, or a missing `pgrep`, is
+/// a failed observation and must not read as released.
 #[cfg(all(unix, not(target_os = "linux")))]
 fn helper_alive(marker: &std::path::Path) -> bool {
     let path = marker.to_string_lossy();
@@ -1031,7 +1033,11 @@ fn helper_alive(marker: &std::path::Path) -> bool {
         .stderr(std::process::Stdio::null())
         .status()
         .expect("pgrep is available on this Unix");
-    status.success()
+    match status.code() {
+        Some(0) => true,
+        Some(1) => false,
+        _ => panic!("pgrep could not check the helper process: {status:?}"),
+    }
 }
 
 #[cfg(unix)]
