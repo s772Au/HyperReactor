@@ -1837,6 +1837,131 @@ fn panel_refusal_trickle_cannot_hold_the_accept_loop_or_delay_estop() {
 }
 
 #[test]
+fn panel_silent_connections_cannot_delay_estop_on_full_ordinary_pool() {
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let sink = calls.clone();
+    let estop: EstopHandler = Arc::new(move |request| {
+        sink.lock().expect("estop log").push(request);
+    });
+    let server = PanelServer::bind_with(
+        EventBus::new(64),
+        PanelServerConfig {
+            addr: SocketAddr::from((Ipv4Addr::LOCALHOST, 0)),
+            max_connections: 1,
+            max_control_connections: 1,
+            connection_deadline: Duration::from_secs(5),
+            drain_timeout: Duration::from_millis(1_000),
+            ..PanelServerConfig::default()
+        },
+        estop,
+    )
+    .expect("bind panel");
+    let addr = server.local_addr();
+    // Hold the only ordinary slot with a request whose body never arrives.
+    let mut idle = TcpStream::connect(addr).expect("open idle ordinary connection");
+    idle.write_all(
+        format!(
+            "GET /summary HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nContent-Length: 100\r\n\r\n",
+            addr.port()
+        )
+        .as_bytes(),
+    )
+    .expect("write idle headers");
+    std::thread::sleep(Duration::from_millis(50));
+
+    // Silent connections must not park the accept loop while it guesses
+    // whether each one might be an emergency stop.
+    let mut silent = Vec::new();
+    for _ in 0..4 {
+        silent.push(TcpStream::connect(addr).expect("open silent connection"));
+    }
+    std::thread::sleep(Duration::from_millis(20));
+
+    let started = Instant::now();
+    let stop = request(addr, "POST", "/estop", &[("X-HRt-Estop", "1")], Some("{}"))
+        .expect("a silent backlog must not delay the emergency stop");
+    let elapsed = started.elapsed();
+    assert_eq!(stop.status, 200);
+    assert!(
+        elapsed < Duration::from_millis(300),
+        "silent connections held the accept loop for {elapsed:?}"
+    );
+    assert_eq!(
+        calls.lock().expect("estop log").len(),
+        1,
+        "the genuine stop ran"
+    );
+    drop(silent);
+    drop(idle);
+}
+
+#[test]
+fn panel_slow_lane_full_answers_unclassified_connections_with_immediate_503() {
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let sink = calls.clone();
+    let estop: EstopHandler = Arc::new(move |request| {
+        sink.lock().expect("estop log").push(request);
+    });
+    let server = PanelServer::bind_with(
+        EventBus::new(64),
+        PanelServerConfig {
+            addr: SocketAddr::from((Ipv4Addr::LOCALHOST, 0)),
+            max_connections: 1,
+            max_control_connections: 1,
+            connection_deadline: Duration::from_secs(5),
+            drain_timeout: Duration::from_millis(1_000),
+            ..PanelServerConfig::default()
+        },
+        estop,
+    )
+    .expect("bind panel");
+    let addr = server.local_addr();
+    let mut idle = TcpStream::connect(addr).expect("open idle ordinary connection");
+    idle.write_all(
+        format!(
+            "GET /summary HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nContent-Length: 100\r\n\r\n",
+            addr.port()
+        )
+        .as_bytes(),
+    )
+    .expect("write idle headers");
+    std::thread::sleep(Duration::from_millis(50));
+
+    // Eight silent connections occupy every bounded slow-lane slot.
+    let mut silent = Vec::new();
+    for _ in 0..8 {
+        silent.push(TcpStream::connect(addr).expect("open silent connection"));
+    }
+    std::thread::sleep(Duration::from_millis(50));
+
+    let started = Instant::now();
+    let mut overflow = TcpStream::connect(addr).expect("open overflow connection");
+    overflow
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .expect("read timeout");
+    let mut raw = String::new();
+    overflow
+        .read_to_string(&mut raw)
+        .expect("overflow gets a quick answer");
+    let elapsed = started.elapsed();
+    assert!(
+        raw.starts_with("HTTP/1.1 503"),
+        "expected a quick 503, got {raw}"
+    );
+    assert!(
+        elapsed < Duration::from_millis(400),
+        "slow-lane saturation must answer unclassified connections immediately: {elapsed:?}"
+    );
+    assert!(
+        calls.lock().expect("estop log").is_empty(),
+        "a refusal never invokes estop"
+    );
+    drop(overflow);
+    drop(silent);
+    drop(idle);
+}
+
+#[test]
 fn panel_keeps_emergency_stop_slots_separate_and_bounds_a_connection() {
     let bus = EventBus::new(64);
     let calls = Arc::new(Mutex::new(Vec::new()));
