@@ -1,7 +1,7 @@
 # 合并队列
 
-更新时间：2027-01-01 23:08 UTC
-核验基线：`origin/main` `144931c011c35f2d4d412c6b38289393997a41b6`
+更新时间：2027-01-01 23:23 UTC
+核验基线：`origin/main` `9c6fde6d3c47e2d1438814f53ac90271180919eb`
 
 ## 候选条件
 
@@ -15,11 +15,11 @@
 
 ## 当前候选
 
-当前候选（2027-01-01 23:08 UTC）：
+当前候选（2027-01-01 23:23 UTC）：
 
-- 当前开放 PR 共 2 个：**#1130**（本修复，preroll 旧结果不得清除同键新任务的 tracking；代码 commit `5c1183e6`，base `144931c011c35f2d4d412c6b38289393997a41b6`，随后 docs/coordination claim 提交在本分支；独占 `kernel/src/host/preroll.rs`，共享 docs/coordination）与 **#1131**（`ci: pin Clippy toolchain and block drift`，head `codex/toolchain-policy-20270101`，base `2131e842`，非本 QA 认领）。开放 Issue 10 个；活动代码认领为 `qa-preroll-finish-ownership`。
-- 最近合并：**#1128 治理账本已合入 `144931c011c35f2d4d412c6b38289393997a41b6`**（三项 CI 全成功，记录 #1122/#1124 合入并释放其 claims）；#1132 research 已合入 `2131e842`；#1124 SSE 已合入 `2356a2db`；#1122 budget 已合入 `4c1353a6`；#1120 `87f118f1`、#1105 `d5dcc248`、#1103 `aaecf904`、#1102 `83f77c54`、#1088 `85ed7244` 保持。
-- 已关闭未合入并保留审查历史：**#1125** 为 stale 快照被维护方关闭（未合入，要求基于当前 main 重新生成）；**#1119** 为 #1120 重复账本，#1093 为 #1088 重复候选，#1106 状态词汇研究由 #1105 当前主线覆盖。研究 PR 继续按独立证据和当前 main 重放处理，不自动合并。
+- 当前开放 PR 共 1 个：**#1131**（`ci: pin Clippy toolchain and block drift`，head `6a81c4f4`，base `9c6fde6d3c47e2d1438814f53ac90271180919eb`；core/trigger-regression/unix-adapter 运行中；非本 QA 认领）。开放 Issue 10 个；无活动代码认领（仅 docs/coordination）。
+- 最近合并：**#1130 已合入 `9c6fde6d3c47e2d1438814f53ac90271180919eb`**（preroll 旧编码结果不得清除同键新任务 tracking；2 文件/两个 commit，三项 CI 全成功；已释放 `qa-preroll-finish-ownership`、`kernel/src/host/preroll.rs` 与 docs/coordination 认领）；#1128 治理账本已合入 `144931c0`（已释放 #1122/#1124 claims）；#1132 research 已合入 `2131e842`；#1124 SSE `2356a2db`、#1122 budget `4c1353a6`、#1120 `87f118f1`、#1105 `d5dcc248`、#1103 `aaecf904`、#1102 `83f77c54`、#1088 `85ed7244` 保持。
+- 已关闭未合入并保留审查历史：**#1125** 为 stale 快照被维护方关闭（未合入）；**#1119** 为 #1120 重复账本，#1093 为 #1088 重复候选，#1106 状态词汇研究由 #1105 当前主线覆盖。研究 PR 继续按独立证据和当前 main 重放处理，不自动合并。
 
 ## 待重查
 
