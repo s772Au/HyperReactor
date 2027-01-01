@@ -35,3 +35,6 @@
 | model-specialists-local-wave | P2 | 记录模型训练结果与晋级边界 | 本地接续目录，不写入公共仓库权重 | 公开结果摘要、数据许可、失败对照和无副作用契约齐全 | review |
 | harness-a1-promotion | P1 | 让 Harness 的模型提案可被独立验收 | H 工作组未提交工作树、`docs/tasks/`、`tools/` | A1 提案带基线哈希、限定路径、动作上限，独立回放通过后才可升级 | review |
 | resource-runtime-identities | P1 | 为资源租约绑定隔离 runtime identity | `research/ops/`, `docs/` | focused scheduler tests、拒绝路径和独立复核 | done（#856） |
+
+| resident-transport-length | P1 | 复现同一 Host 多轮 `transport:length` 并保持不重放 | `kernel/src/transport/`, Resident Host tests | public/stub fixture、失败分类和不重放回归 | available（Issue #854） |
+| responses-function-call-fixture | P1 | 补 Responses function_call 无密钥解析回归 | `kernel/src/transport/`, model/host tests | function_call、普通文本、缺失与多项输出分层测试 | available（Issue #855） |
