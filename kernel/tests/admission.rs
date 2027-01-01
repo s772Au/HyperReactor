@@ -1,6 +1,7 @@
 use hyperreactor_kernel::{
     Decision, Kernel, Rights,
     admission::{Limits, Refusal},
+    harness::Harness,
     triggers::*,
 };
 
@@ -175,6 +176,41 @@ fn ten_hz_has_no_spare_even_with_a_skipped_tick() {
         let t = k.trigger(p, Event::Timer, n * 100_000, || true).unwrap();
         k.finish(t, Decision::Renew);
     }
+}
+#[test]
+fn equal_period_legacy_triggers_share_a_slot_without_starvation() {
+    let mut k = Kernel::with_limits(
+        2,
+        Limits {
+            base_rpm: 2,
+            hard_rpm: 2,
+            voice_rpm: 0,
+            concurrency: 1,
+            voice_slots: 0,
+        },
+    )
+    .expect("two-minute-rate triggers fit the shared RPM");
+    let a = k.register_trigger(0, Rights::ALL, periodic(0, 120 * S)).unwrap();
+    let b = k.register_trigger(1, Rights::ALL, periodic(0, 120 * S)).unwrap();
+    let mut h = Harness::new(k);
+    for cycle in 0..3u64 {
+        let at = cycle * 120 * S;
+        let mut fired_here = 0;
+        loop {
+            let mut turns = h.ready(at, |_| true).expect("monotonic clock");
+            if turns.is_empty() {
+                break;
+            }
+            for turn in turns.drain(..) {
+                fired_here += 1;
+                h.kernel_mut().finish(turn, Decision::Renew);
+            }
+        }
+        assert_eq!(fired_here, 2, "both equal-period triggers must fire in cycle {cycle}");
+    }
+    let kernel = h.kernel();
+    assert_eq!(kernel.state(a).unwrap().fires(), 3);
+    assert_eq!(kernel.state(b).unwrap().fires(), 3);
 }
 #[test]
 fn model_slot_returns_on_stream_end_only_once() {
