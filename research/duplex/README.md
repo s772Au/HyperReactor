@@ -206,3 +206,20 @@ evidence that can be reviewed against those existing paths.
 stop and recovery metadata. The causal policy and motion baselines are included
 there. A geometry or optical-flow baseline for real target trajectories is still
 missing and remains a promotion requirement.
+
+## MINDs14 source and reproduction
+
+The paired replay uses the public [PolyAI/MINDs14 dataset card](https://huggingface.co/datasets/PolyAI/minds14). The card identifies the dataset as CC-BY-4.0. Follow the upstream attribution and license terms when obtaining data. This repository stores only the pinned split/data hashes and aggregate metrics, never the audio parquet or model weights.
+
+To reproduce the replay, obtain the permitted zh-CN parquet locally, prepare the frozen audio, text and fusion checkpoints described above, then run:
+
+```sh
+python research/duplex/hyperreactor/minds14_real_paired_replay.py \\
+  --data /path/to/minds14-zh-CN.parquet \\
+  --audio-checkpoint /path/to/audio-head.pt \\
+  --text-checkpoint /path/to/text-head.pt \\
+  --fusion-checkpoint /path/to/fusion-head.pt \\
+  --seed 45 --device cuda:0
+```
+
+The command is an offline research replay. It does not authorize Trigger effects or promote the source labels to HyperReactor policy labels.
