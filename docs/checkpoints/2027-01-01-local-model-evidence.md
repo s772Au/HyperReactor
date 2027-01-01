@@ -228,3 +228,22 @@ Two additional independent seeds expanded the complete-template holdout to four 
 Partial defer, stale, overlap, cancelled and low-confidence abstention were all 1.0 in every run. Receipt order was strict, and no event authorized execution or invoked an effect. This remains authored synthetic evidence.
 
 The additional checkpoint hashes are seed 303 `1580c2ad6a64f417dba6e799c38233cf59d5ec111c28c024ff86a5f57c6dc366` and seed 304 `e3a78fb07536d649bc07c9db2454b58540fb455d48ec459a2e5109ed6aa4ac56`.
+
+## MINDs14 real paired audio and text replay
+
+A private, licensed PolyAI/minds14 zh-CN subset was replayed on both GPUHub RTX 4090D servers using frozen Whisper-small audio features, multilingual DistilBERT transcription features and a trainable fusion head. The 101-row holdout retained the original 14 generic banking intent labels.
+
+| server | audio accuracy | text accuracy | fusion accuracy | audio/text agreement | fusion/text agreement | encode p95 (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| GPUHub-A | 0.732673 | 0.900990 | 0.910891 | 0.732673 | 0.960396 | 608.934 |
+| GPUHub-B | 0.732673 | 0.900990 | 0.910891 | 0.732673 | 0.960396 | 474.264 |
+
+Audio and text disagreed on 27 of 101 rows. The fusion head matched the text head on 97 of 101 rows. The paired Trigger wrapper returned `defer` for partial input, `suggestion` for current final candidates and `abstain` for stale revision, overlap, echo and low-confidence cases. Every envelope kept `execution_authorized=false`.
+
+This is real paired audio/transcription evidence for a generic banking task. It does not provide HyperReactor `stop`, `redirect`, `query` or `abstain` labels, and it does not validate microphone capture, streaming ASR, AEC, network transport or device effects. Raw data and checkpoints remain private.
+
+## MINDs14 confidence calibration
+
+The same holdout was recalibrated on both servers. Accuracy was 0.910891 and ten-bin ECE was 0.066458. At confidence threshold 0.70, coverage was 0.841584 with selective accuracy 0.988235. At 0.90, coverage was 0.722772 with selective accuracy 0.986301. At 0.95, coverage was 0.574257 with zero errors in this holdout. Audio/text agreement covered 0.732673 of rows at 0.972973 accuracy, while the disagreement slice covered 0.267327 at 0.740741 accuracy.
+
+These are holdout diagnostics, not a production threshold recommendation. The disagreement signal is retained as an abstention candidate until larger, policy-labelled data is available.
