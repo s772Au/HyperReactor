@@ -1,6 +1,6 @@
 # HyperReactor checkpoint bundle - 2027-01-01
 
-This directory contains 94 small, non-empty Torch checkpoints from the two GPUHub training runs, totaling 59,527,278 bytes. Every entry is listed in manifest.json with its source artifact, byte count, SHA-256 and review status.
+This directory contains 96 small, non-empty Torch checkpoints from the two GPUHub training runs, totaling 60,739,584 bytes. Every entry is listed in manifest.json with its source artifact, byte count, SHA-256 and review status.
 
 ## Intended use
 
@@ -43,3 +43,7 @@ The Speech Commands Whisper-small keyword wave is documented in `../evidence/SPE
 ## AMI class-weight wave
 
 The bundle now includes inverse-frequency and mild 1.5x query-weight AMI Whisper-small fusion-head runs. The inverse-frequency pair is retained as a negative control because its mean accuracy and macro-F1 regressed. The mild 1.5x pair is an advisory candidate with mean accuracy 0.794872, macro-F1 0.778510, non-overlap accuracy 0.773333 and head p95 0.134404 ms. Overlap rows remain forced to abstain and all outputs remain effect-free.
+
+## AMI hidden-96 label-smoothed diagnostic
+
+The hidden-96 label-smoothed AMI fusion pair is documented in `../evidence/AMI-REAL-DUPLEX-HIDDEN96-LS08-WAVE-20270101.md` and implemented by `../ami_duplex_real_head_hidden96_ls08.py`. The frozen Whisper-small plus DistilBERT head uses a 96-unit projection, dropout 0.15 and label smoothing 0.08. Mean accuracy is 0.766667 versus 0.784615 for the existing 192-unit AMI baseline, while mean head p95 is 0.117936 ms and each checkpoint is 606,153 bytes. Both files are marked `diagnostic` in `manifest.json`. They are retained for footprint/latency regression analysis and are not active or advisory candidates.
