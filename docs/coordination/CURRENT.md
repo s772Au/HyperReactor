@@ -1,7 +1,7 @@
 # 当前主线
 
-更新时间：2027-01-01 17:20 UTC
-核验基线：`origin/main` `3062b13321a09b7e8fdad649fb972910dbae0f09`
+更新时间：2027-01-01 17:26 UTC
+核验基线：`origin/main` `cb4478cfae1dbf29cb8d9053e31538a1e1cc76c2`
 
 ## 已核验完成
 
@@ -172,3 +172,9 @@
 - CatchUp 终态债 P2：本地提交 `48404bc1` 经根代理全门控验证与独立复核有条件 PASS；must-fix 为移除 `discard_pending_offer(reason=="revoked")` 字符串钩子，改为 `Kernel::revoke` 终态判定后显式结算，并已把 `kernel/src/lib.rs` 纳入 `qa-catchup-terminal-debt` 认领（本账本刷新）。旧快照中已终态槽的死债不静默迁移，将在 CONFIG/HOST 记录为待槽复用/删除才释放；`max(owed,len)` 措辞修正为内存态防御，不冒充真实旧快照兼容。实现者正在 amend，尚未建 PR。
 - 账本清理：移除已合入任务的 stale active 认领文字（`qa-budget-trim` 已随 #1043 `b16b3d6b` 释放、`qa-resident-tick-events` 已随 #1055 `3062b133` 释放），保留历史合并记录。
 - Dragonrange 证据（`e7b906a0`，2027-01-01 17:02:47–17:07:31 UTC）：`test:host` hot runs 2/2 完成、无超时；每轮候选进程 17；最大约 248/257 MiB 与 170/185 MiB working/private，229–231 handles，26–27 threads；原始日志保留在 Dragonrange。
+
+## 2027-01-01 QA 缺陷治理循环（17:26 UTC）
+
+- 当前核验基线已推进至 `origin/main` `cb4478cfae1dbf29cb8d9053e31538a1e1cc76c2`。该提交仅新增 MOT17 motion negative-control 研究证据，未改变本轮治理结论；#1055 仍以合并提交 `3062b133` 计，#1056 仍以 `8dcd5fa6` 计。
+- 当前开放 PR 仅 **#1053**，为三份台账的 docs-only 刷新；#1052、#1059 均已关闭且 superseded。`obs` 复现事实保持 `obs 56`、`obs_report 22`、`lib 487/1 ignored`，早先的 obs 54 计数是误报。
+- 当前认领仅保留 `docs/coordination/` 与 `qa-catchup-terminal-debt`，Resident TickEvent 和饱和预算认领均已随 #1055/#1056 合入释放。
