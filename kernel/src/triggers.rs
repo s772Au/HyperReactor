@@ -3090,7 +3090,7 @@ impl Kernel {
         now: u64,
     ) {
         let kernel = self.id;
-        let (generation, retired, outcome, merged_into) = {
+        let (generation, receipts, outcome, merged_into) = {
             let s = &mut self.slots[slot];
             let Some(active) = s.config.as_ref() else {
                 return;
@@ -3100,25 +3100,53 @@ impl Kernel {
             }
             let recorded = u64::from(s.runtime.owed).max(s.runtime.owed_due.len() as u64);
             let retired: Vec<u64> = s.runtime.owed_due.drain(..).collect();
-            let (outcome, merged_into) = match next.schedule.missed {
+            let (outcome, merged_into, receipts) = match next.schedule.missed {
                 Missed::Skip => {
                     s.runtime.ticks_skipped = s.runtime.ticks_skipped.saturating_add(recorded);
-                    ("skipped", None)
+                    ("skipped", None, retired)
                 }
                 Missed::Coalesce => {
-                    s.runtime.ticks_coalesced = s.runtime.ticks_coalesced.saturating_add(recorded);
-                    if let Some(last) = retired.last().copied() {
-                        s.runtime.trailing_due = Some(s.runtime.trailing_due.map_or(last, |old| old.max(last)));
-                    }
-                    ("coalesced", s.runtime.trailing_due)
+                    // Coalesce keeps at most one pending trailing opportunity.
+                    // When that opportunity is newly set from this debt, the
+                    // newest retired due stays pending and only the remaining
+                    // `recorded - 1` are coalesced. If it merges into an older
+                    // pending trailing due, that trailing is superseded and
+                    // every retired due is coalesced. If it merges into an
+                    // existing newer trailing due, all of them are coalesced
+                    // into the retained value. Only coalesced opportunities
+                    // receive a receipt; the retained trailing fires later or
+                    // is absorbed into a fresh tick with its own receipt.
+                    let existing = s.runtime.trailing_due;
+                    let newest = retired.last().copied();
+                    let mut receipts: Vec<u64> = Vec::new();
+                    let (retained, coalesced) = match (existing, newest) {
+                        (Some(old), Some(last)) if last > old => {
+                            receipts.push(old);
+                            receipts.extend(retired[..retired.len() - 1].iter().copied());
+                            (Some(last), recorded)
+                        }
+                        (Some(old), Some(_)) => {
+                            receipts.extend(retired.iter().copied());
+                            (Some(old), recorded)
+                        }
+                        (Some(old), None) => (Some(old), recorded),
+                        (None, Some(_)) => {
+                            receipts.extend(retired[..retired.len() - 1].iter().copied());
+                            (newest, recorded.saturating_sub(1))
+                        }
+                        (None, None) => (None, recorded),
+                    };
+                    s.runtime.ticks_coalesced = s.runtime.ticks_coalesced.saturating_add(coalesced);
+                    s.runtime.trailing_due = retained;
+                    ("coalesced", retained, receipts)
                 }
                 Missed::CatchUp => unreachable!("the caller checked the new policy"),
             };
             s.runtime.owed = 0;
-            (s.generation, retired, outcome, merged_into)
+            (s.generation, receipts, outcome, merged_into)
         };
         let trigger = Handle { kernel, slot, generation };
-        for due in retired.into_iter().take(128) {
+        for due in receipts.into_iter().take(128) {
             self.tick_events.push_back(TickEvent {
                 trigger,
                 at_us: now,
@@ -3569,6 +3597,23 @@ impl Kernel {
                 if periodic_fresh {
                     if let Some(due) = s.runtime.pending_due.take() {
                         opportunity_us = due;
+                    }
+                    if config.schedule.missed == Missed::Coalesce
+                        && let Some(previous) = s.runtime.trailing_due.take()
+                    {
+                        // A fresh Coalesce tick supersedes any older trailing
+                        // opportunity still waiting for its ceiling or
+                        // dependency. Account and report it once here instead
+                        // of letting a later pass start it as a second round.
+                        s.runtime.ticks_coalesced = s.runtime.ticks_coalesced.saturating_add(1);
+                        self.tick_events.push_back(TickEvent {
+                            trigger: h,
+                            at_us: now,
+                            opportunity_us: previous,
+                            outcome: "coalesced",
+                            reason: Some("host_lag"),
+                            merged_into: Some(opportunity_us),
+                        });
                     }
                     let index = h.slot;
                     let generation = s.generation;

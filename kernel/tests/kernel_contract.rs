@@ -445,13 +445,237 @@ fn catch_up_to_coalesce_hot_edit_collapses_owed_debt_into_one_trailing_tick() {
     next.schedule.max_catch_up = None;
     k.replace_config(h, Arc::new(next), version(2), 350 * MS).unwrap();
     let ledger = k.tick_ledger(h).unwrap();
-    assert_eq!((ledger.owed_pending, ledger.ticks_coalesced), (0, 1));
+    assert_eq!(
+        (
+            ledger.owed_pending,
+            ledger.ticks_coalesced,
+            ledger.trailing_pending
+        ),
+        (0, 0, true),
+        "the retired owed tick is the trailing pending opportunity, not coalesced"
+    );
     assert_eq!(k.next_due_us(h), Some(200 * MS), "the newest owed opportunity becomes the one trailing tick");
     let mut turns = k.ready(350 * MS, |_| true);
     assert_eq!(turns.len(), 1);
     assert_eq!(turns[0].opportunity_us(), 200 * MS);
     k.finish(turns.pop().unwrap(), Decision::Renew);
     assert_eq!(k.next_due_us(h), Some(400 * MS));
+}
+
+#[test]
+fn catch_up_to_coalesce_hot_edit_keeps_ledger_and_single_latest_round() {
+    let mut k = Kernel::new(1);
+    let mut config = missed_config(Missed::CatchUp, Some(2), 2);
+    config.limits.max_fires = Some(10);
+    let h = reg(&mut k, 0, config);
+    let t = k.trigger(h, Event::Timer, 0, model).unwrap();
+    assert_eq!(k.finish(t, Decision::Renew), Outcome::Continued);
+
+    // At 350 ms the fresh 100 ms tick starts and the two later ticks, 200 and
+    // 300, become owed in addition to the one that just fired.
+    let mut turns = k.ready(350 * MS, |_| true);
+    assert_eq!(turns.len(), 1);
+    k.fail(turns.pop().unwrap());
+    let ledger = k.tick_ledger(h).unwrap();
+    assert_eq!(
+        (
+            ledger.opportunities,
+            ledger.fires,
+            ledger.ticks_skipped,
+            ledger.owed_pending
+        ),
+        (4, 2, 0, 2),
+        "baseline setup before the hot edit: {ledger:?}"
+    );
+    let owed_events = k.take_tick_events();
+    assert_eq!(
+        owed_events.len(),
+        2,
+        "both owed ticks were reported when recorded: {owed_events:?}"
+    );
+    assert!(owed_events.iter().all(|event| event.outcome == "owed"));
+
+    // Switching to Coalesce retires both owed opportunities. The newest (300)
+    // stays pending as the single trailing tick; only 200 is coalesced into it.
+    let mut next = (*current(&k, h)).clone();
+    next.schedule.missed = Missed::Coalesce;
+    next.schedule.max_catch_up = None;
+    k.replace_config(h, Arc::new(next), version(2), 350 * MS)
+        .unwrap();
+    let ledger = k.tick_ledger(h).unwrap();
+    let accounted = ledger.fires
+        + ledger.ticks_skipped
+        + ledger.ticks_coalesced
+        + u64::from(ledger.owed_pending)
+        + u64::from(ledger.trailing_pending)
+        + u64::from(ledger.current_pending);
+    assert_eq!(
+        ledger.opportunities, accounted,
+        "each opportunity belongs to exactly one bucket after the hot edit: {ledger:?}"
+    );
+    assert_eq!(
+        (
+            ledger.opportunities,
+            ledger.fires,
+            ledger.ticks_coalesced,
+            ledger.owed_pending,
+            ledger.trailing_pending
+        ),
+        (4, 2, 1, 0, true),
+        "the latest owed tick remains the one trailing opportunity: {ledger:?}"
+    );
+    let switched = k.take_tick_events();
+    assert_eq!(
+        switched.len(),
+        1,
+        "the retired older tick is reported once as coalesced: {switched:?}"
+    );
+    assert_eq!(
+        (
+            switched[0].opportunity_us,
+            switched[0].outcome,
+            switched[0].merged_into
+        ),
+        (200 * MS, "coalesced", Some(300 * MS)),
+        "the retained trailing tick is the merge target: {switched:?}"
+    );
+
+    // At 450 ms the nominal base (400) is due while the older trailing tick
+    // (300) is still pending. Coalesce must start only the latest round at this
+    // instant and account the superseded trailing tick as coalesced.
+    let mut turns = k.ready(450 * MS, |_| true);
+    assert_eq!(
+        turns.len(),
+        1,
+        "at most one round per trigger at one instant"
+    );
+    assert_eq!(
+        turns[0].opportunity_us(),
+        400 * MS,
+        "the latest opportunity supersedes the older trailing tick"
+    );
+    let started = k.take_tick_events();
+    assert_eq!(
+        started.len(),
+        1,
+        "the superseded trailing tick gets one coalesced receipt: {started:?}"
+    );
+    assert_eq!(
+        (
+            started[0].opportunity_us,
+            started[0].outcome,
+            started[0].merged_into
+        ),
+        (300 * MS, "coalesced", Some(400 * MS)),
+        "the fresh 400 ms tick absorbs the older trailing tick: {started:?}"
+    );
+    assert_eq!(
+        k.finish(turns.pop().unwrap(), Decision::Renew),
+        Outcome::Continued
+    );
+    assert!(
+        k.ready(450 * MS, |_| true).is_empty(),
+        "the superseded trailing tick cannot start a second round at the same instant"
+    );
+    let ledger = k.tick_ledger(h).unwrap();
+    assert_eq!(
+        (
+            ledger.opportunities,
+            ledger.fires,
+            ledger.ticks_coalesced,
+            ledger.trailing_pending
+        ),
+        (5, 3, 2, false),
+        "the fresh 400 ms tick fires and the 300 ms trailing tick is coalesced: {ledger:?}"
+    );
+    assert_eq!(
+        ledger.opportunities,
+        ledger.fires
+            + ledger.ticks_skipped
+            + ledger.ticks_coalesced
+            + u64::from(ledger.owed_pending)
+            + u64::from(ledger.trailing_pending)
+            + u64::from(ledger.current_pending),
+        "the ledger stays conserved after the latest round starts: {ledger:?}"
+    );
+}
+
+#[test]
+fn coalesce_fresh_due_absorbs_existing_trailing() {
+    let mut k = Kernel::new(1);
+    let mut config = missed_config(Missed::Coalesce, None, 1);
+    config.limits.max_fires = Some(10);
+    let h = reg(&mut k, 0, config);
+    let tick0 = k.trigger(h, Event::Timer, 0, model).unwrap();
+
+    // The 100 ms tick is blocked by the single in-flight leader and leaves a
+    // trailing opportunity. Tick 0 remains in flight until after this pass.
+    assert!(k.ready(100 * MS, |_| true).is_empty());
+    let ledger = k.tick_ledger(h).unwrap();
+    assert_eq!(
+        (
+            ledger.opportunities,
+            ledger.fires,
+            ledger.ticks_coalesced,
+            ledger.trailing_pending
+        ),
+        (2, 1, 0, true),
+        "the blocked 100 ms tick is the single trailing opportunity: {ledger:?}"
+    );
+    assert_eq!(k.next_due_us(h), Some(100 * MS));
+
+    k.finish(tick0, Decision::Renew);
+    let mut turns = k.ready(250 * MS, |_| true);
+    assert_eq!(turns.len(), 1, "the fresh 200 ms tick starts once");
+    assert_eq!(
+        turns[0].opportunity_us(),
+        200 * MS,
+        "the latest fresh due supersedes the older trailing tick"
+    );
+    assert_eq!(
+        k.finish(turns.pop().unwrap(), Decision::Renew),
+        Outcome::Continued
+    );
+    assert!(
+        k.ready(250 * MS, |_| true).is_empty(),
+        "the absorbed 100 ms trailing tick cannot start a second round at the same instant"
+    );
+    let ledger = k.tick_ledger(h).unwrap();
+    assert_eq!(
+        (
+            ledger.opportunities,
+            ledger.fires,
+            ledger.ticks_coalesced,
+            ledger.trailing_pending
+        ),
+        (3, 2, 1, false),
+        "the fresh 200 ms tick fires and the 100 ms trailing tick is coalesced: {ledger:?}"
+    );
+    assert_eq!(
+        ledger.opportunities,
+        ledger.fires
+            + ledger.ticks_skipped
+            + ledger.ticks_coalesced
+            + u64::from(ledger.owed_pending)
+            + u64::from(ledger.trailing_pending)
+            + u64::from(ledger.current_pending),
+        "the ledger stays conserved across the fresh absorption: {ledger:?}"
+    );
+    let absorbed = k.take_tick_events();
+    assert_eq!(
+        absorbed.len(),
+        1,
+        "the superseded trailing tick gets one coalesced receipt: {absorbed:?}"
+    );
+    assert_eq!(
+        (
+            absorbed[0].opportunity_us,
+            absorbed[0].outcome,
+            absorbed[0].merged_into
+        ),
+        (100 * MS, "coalesced", Some(200 * MS)),
+        "the fresh 200 ms tick absorbs the older 100 ms trailing tick: {absorbed:?}"
+    );
 }
 
 #[test]
