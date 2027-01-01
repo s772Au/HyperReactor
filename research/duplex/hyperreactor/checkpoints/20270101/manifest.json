@@ -4,7 +4,7 @@
   "count": 90,
   "total_bytes": 57713554,
   "scope": "Non-empty Torch checkpoints below 5 MB from the two GPUHub training runs",
-  "loading": "Use the public source adapters and torch.load(path, map_location=\"cpu\", weights_only=False) for inspection. Checkpoints are advisory artifacts and do not authorize effects.",
+  "loading": "Use the public source adapters and torch.load(path, map_location=\"cpu\", weights_only=True) for inspection. Checkpoints are advisory artifacts and do not authorize effects.",
   "exclusions": [
     "Whisper and DistilBERT base-model snapshots",
     "raw audio, video frames, parquet files and derived private datasets",
