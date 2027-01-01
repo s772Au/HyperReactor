@@ -38,6 +38,10 @@ model adapters that can be reviewed with the rest of the duplex research. Select
   rule, ASR-to-text, direct-audio and fusion adapters. It exercises revisions,
   interruption candidates, overlap, echo and stale input while preserving
   receipt order and effect-free execution.
+- `hvb_partial_revision_hidden48_weighted.py` and its runner record a dual-GPUHub
+  hidden48 lower-bound experiment. It keeps final-revision weighting and the
+  partial-defer/overlap-abstain contract. The published result is diagnostic only
+  because heldout quality regresses against the hidden64 candidate.
 
 `training_plan.json` describes the resource slots and seeds. `coverage.json`
 contains the collected metrics and checkpoint hashes. The `evidence/` directory

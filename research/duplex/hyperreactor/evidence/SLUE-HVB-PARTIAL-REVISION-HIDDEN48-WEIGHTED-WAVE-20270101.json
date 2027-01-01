@@ -1,0 +1,12 @@
+{
+  "schema": "hyperreactor.slue-hvb.partial-revision-hidden48-weighted-wave/1",
+  "generated_at": "2027-01-01",
+  "model": {"head": "48-unit weighted-final partial-revision fusion MLP", "execution_authorized": false, "classification": "diagnostic_lower_bound"},
+  "runs": [
+    {"resource":"gpuhub-a","seed":201,"checkpoint_bytes":311113,"checkpoint_sha256":"7235ba7e4f2d4e2c1dc51b95c0a3be6d2f680a43a783bb3970dd97ae6aea2bd8","metrics":{"final_all_accuracy":0.9041666666666667,"final_macro_f1":0.9041250542770299,"non_overlap_rows":194,"final_non_overlap_accuracy":0.9278350515463918,"overlap_rows":46,"overlap_forced_abstain_rate":1.0,"threshold":0.7,"selective_rows":184,"selective_coverage_over_non_overlap":0.9484536082474226,"selective_accuracy":0.9456521739130435,"partial_rows":480,"partial_policy_defer_rate":1.0,"p95_ms_head_only":0.166247}},
+    {"resource":"gpuhub-b","seed":202,"checkpoint_bytes":311113,"checkpoint_sha256":"5faba873acf35f9c1c0d7e27c560551f89a8bbaf5aa0c674e88f2cac312e9748","metrics":{"final_all_accuracy":0.8916666666666667,"final_macro_f1":0.8915461624026697,"non_overlap_rows":194,"final_non_overlap_accuracy":0.9123711340206185,"overlap_rows":46,"overlap_forced_abstain_rate":1.0,"threshold":0.7,"selective_rows":185,"selective_coverage_over_non_overlap":0.9536082474226805,"selective_accuracy":0.9243243243243243,"partial_rows":480,"partial_policy_defer_rate":1.0,"p95_ms_head_only":0.145846}}
+  ],
+  "comparison": {"prior_hidden64_weighted_mean_accuracy":0.91875,"new_mean_accuracy":0.8979166666666667,"prior_hidden64_weighted_mean_p95_ms":0.153554,"new_mean_p95_ms":0.1560465,"prior_hidden64_weighted_checkpoint_bytes":409737,"new_checkpoint_bytes":311113,"quality_delta_accuracy":-0.0208333333333333,"p95_delta_ms":0.0024925,"weight_delta_fraction":-0.2407185371743699},
+  "decision": "diagnostic_only",
+  "limitations": ["35/70/100 percent prefix augmentation is offline","partial inputs defer and overlap abstains","final revision loss weighted 1.5x","query/none only and effect-free","hidden48 materially loses heldout accuracy versus hidden64 and is not an advisory deployment candidate"]
+}
