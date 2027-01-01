@@ -1107,11 +1107,20 @@ fn projection_bounds_trigger_generations() {
         json!({"status": "finished", "reason": "done"}),
     );
     let summary = projection.summary();
-    let limit = 256usize;
+    // One slot keeps its newest generation in addition to the bounded
+    // history of superseded generations (the open-round generation counts
+    // inside that history and is never evicted).
+    let history_limit = 256usize;
+    let limit = history_limit + 1;
     assert!(
         summary.triggers.len() <= limit,
         "trigger generations must stay bounded, kept {}",
         summary.triggers.len()
+    );
+    assert_eq!(
+        summary.triggers.len(),
+        limit,
+        "a single slot keeps its newest generation plus the full history bound"
     );
     assert_eq!(
         summary.counts.triggers,
@@ -1158,7 +1167,11 @@ fn projection_bounds_trigger_generations() {
         );
     }
     let summary = projection.summary();
-    assert!(summary.triggers.len() <= limit);
+    assert_eq!(
+        summary.triggers.len(),
+        limit,
+        "late old-generation events stay within the newest-plus-history bound"
+    );
     assert_eq!(summary.counts.triggers, summary.triggers.len() as u64);
     assert!(
         summary
@@ -1173,6 +1186,244 @@ fn projection_bounds_trigger_generations() {
         .find(|view| view.generation == 1)
         .expect("the open-round generation survives old-generation churn");
     assert_eq!(protected.inflight, 1);
+}
+
+#[test]
+fn projection_keeps_newest_generation_for_every_legal_slot() {
+    let mut projection = Projection::new();
+    let mut seq = 0u64;
+    let mut apply = |projection: &mut Projection, slot: u64, kind: &str, data: Value| {
+        seq += 1;
+        let event: ObsEvent = serde_json::from_value(json!({
+            "seq": seq,
+            "at_us": seq * 10,
+            "kind": kind,
+            "trigger": {"kernel": 1, "slot": slot, "generation": 1},
+            "round": null,
+            "data": data,
+        }))
+        .expect("trigger event");
+        projection.apply(&event);
+    };
+    let slots = 300u64;
+    for slot in 0..slots {
+        apply(
+            &mut projection,
+            slot,
+            "trigger.created",
+            json!({"config_version": 1}),
+        );
+    }
+    let summary = projection.summary();
+    assert_eq!(
+        summary.triggers.len() as u64,
+        slots,
+        "every created slot keeps a view"
+    );
+    assert_eq!(summary.counts.triggers, slots);
+    for slot in 0..slots {
+        assert!(
+            summary.triggers.iter().any(|view| view.kernel == 1
+                && view.slot == slot
+                && view.generation == 1
+                && view.status.as_deref() == Some("running")),
+            "slot {slot} must keep its newest-generation view"
+        );
+    }
+    // Events for a slot beyond the old 256-view cap still update its view.
+    apply(
+        &mut projection,
+        299,
+        "trigger.fired",
+        json!({"next_due_us": 100}),
+    );
+    apply(
+        &mut projection,
+        299,
+        "trigger.state_changed",
+        json!({"to": "paused", "error": "review"}),
+    );
+    apply(
+        &mut projection,
+        299,
+        "trigger.finished",
+        json!({"reason": "done"}),
+    );
+    let summary = projection.summary();
+    let last = summary
+        .triggers
+        .iter()
+        .find(|view| view.slot == 299)
+        .expect("the newest generation of slot 299 is retained");
+    assert_eq!(last.fires, 1);
+    assert_eq!(last.last_error.as_deref(), Some("review"));
+    assert_eq!(last.status.as_deref(), Some("finished"));
+    assert_eq!(last.finish_reason.as_deref(), Some("done"));
+    assert_eq!(summary.counts.triggers, summary.triggers.len() as u64);
+}
+
+#[test]
+fn projection_keeps_newest_generation_for_each_kernel_slot() {
+    let mut projection = Projection::new();
+    let mut seq = 0u64;
+    let mut apply =
+        |projection: &mut Projection, kernel: u64, slot: u64, generation: u64, kind: &str| {
+            seq += 1;
+            let event: ObsEvent = serde_json::from_value(json!({
+                "seq": seq,
+                "at_us": seq * 10,
+                "kind": kind,
+                "trigger": {"kernel": kernel, "slot": slot, "generation": generation},
+                "round": null,
+                "data": {"config_version": 1},
+            }))
+            .expect("trigger event");
+            projection.apply(&event);
+        };
+    for kernel in [1u64, 2] {
+        for slot in 0..300u64 {
+            apply(&mut projection, kernel, slot, 1, "trigger.created");
+        }
+    }
+    let summary = projection.summary();
+    assert_eq!(summary.triggers.len(), 600);
+    for kernel in [1u64, 2] {
+        for slot in 0..300u64 {
+            assert!(
+                summary
+                    .triggers
+                    .iter()
+                    .any(|view| view.kernel == kernel && view.slot == slot && view.generation == 1),
+                "kernel {kernel} slot {slot} must keep its newest-generation view"
+            );
+        }
+    }
+    let generations = 300u64;
+    for generation in 2..=generations {
+        apply(&mut projection, 2, 0, generation, "trigger.created");
+    }
+    let summary = projection.summary();
+    assert_eq!(summary.triggers.len(), 600 + 256);
+    assert_eq!(summary.counts.triggers, summary.triggers.len() as u64);
+    assert!(
+        summary
+            .triggers
+            .iter()
+            .any(|view| view.kernel == 2 && view.slot == 0 && view.generation == generations),
+        "the churned slot keeps its newest generation"
+    );
+    assert!(
+        !summary
+            .triggers
+            .iter()
+            .any(|view| view.kernel == 2 && view.slot == 0 && view.generation == 1),
+        "old generations are evicted across kernels by the shared history bound"
+    );
+}
+
+#[test]
+fn projection_bounds_old_generations_without_evicting_any_slot_newest() {
+    let mut projection = Projection::new();
+    let mut seq = 0u64;
+    let mut apply = |projection: &mut Projection,
+                     slot: u64,
+                     generation: u64,
+                     kind: &str,
+                     round: Option<u64>,
+                     data: Value| {
+        seq += 1;
+        let event: ObsEvent = serde_json::from_value(json!({
+            "seq": seq,
+            "at_us": seq * 10,
+            "kind": kind,
+            "trigger": {"kernel": 1, "slot": slot, "generation": generation},
+            "round": round,
+            "data": data,
+        }))
+        .expect("trigger event");
+        projection.apply(&event);
+    };
+    // Slot 0 generation 1 is kept alive by an open round while all 1024 legal
+    // slots exist and slot 0 churns through many newer generations.
+    apply(
+        &mut projection,
+        0,
+        1,
+        "trigger.created",
+        None,
+        json!({"config_version": 1}),
+    );
+    apply(
+        &mut projection,
+        0,
+        1,
+        "round.started",
+        Some(1),
+        json!({"target": "llm"}),
+    );
+    for slot in 0..1024u64 {
+        if slot != 0 {
+            apply(
+                &mut projection,
+                slot,
+                1,
+                "trigger.created",
+                None,
+                json!({"config_version": 1}),
+            );
+        }
+    }
+    let generations = 1_000u64;
+    for generation in 2..=generations {
+        apply(
+            &mut projection,
+            0,
+            generation,
+            "trigger.created",
+            None,
+            json!({"config_version": 1}),
+        );
+    }
+    let summary = projection.summary();
+    let newest_views = 1024usize;
+    let history_views = 256usize;
+    assert_eq!(summary.counts.triggers, summary.triggers.len() as u64);
+    assert_eq!(
+        summary.triggers.len(),
+        newest_views + history_views,
+        "all 1024 newest views plus the bounded old-generation history are retained"
+    );
+    for slot in 0..1024u64 {
+        let expected_generation = if slot == 0 { generations } else { 1 };
+        assert!(
+            summary.triggers.iter().any(|view| view.kernel == 1
+                && view.slot == slot
+                && view.generation == expected_generation),
+            "slot {slot} must keep its newest generation {expected_generation}"
+        );
+    }
+    let protected = summary
+        .triggers
+        .iter()
+        .find(|view| view.slot == 0 && view.generation == 1)
+        .expect("the open-round generation survives the history bound");
+    assert_eq!(protected.inflight, 1);
+    assert_eq!(
+        summary
+            .triggers
+            .iter()
+            .filter(|view| view.slot == 0)
+            .count(),
+        history_views + 1,
+        "slot 0 keeps its newest generation plus the old-generation history"
+    );
+    assert!(
+        !summary
+            .triggers
+            .iter()
+            .any(|view| view.slot == 0 && view.generation == 2),
+        "old slot-0 generations are still evicted by the history bound"
+    );
 }
 
 #[test]
