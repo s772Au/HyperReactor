@@ -1,0 +1,104 @@
+"""Safe loading for the public HyperReactor checkpoint bundle.
+
+The loader treats the manifest as an allow-list. It verifies exact bytes and
+SHA-256 before using torch.load with weights_only=True and refuses negative
+controls unless the caller explicitly opts in.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+import hashlib
+import json
+from pathlib import Path
+from typing import Any, Mapping
+
+_ALLOWED_STATUSES = frozenset({"advisory-candidate", "diagnostic", "negative-control"})
+_SCHEMA = "hyperreactor.checkpoint-bundle/v1"
+
+
+@dataclass(frozen=True)
+class CheckpointRecord:
+    public_path: str
+    status: str
+    sha256: str
+    bytes: int
+    model_revision: str
+    state_dict: Mapping[str, Any]
+
+
+def _safe_relative(path: str) -> Path:
+    candidate = Path(path)
+    if candidate.is_absolute() or ".." in candidate.parts:
+        raise ValueError(f"checkpoint path must be relative: {path!r}")
+    return candidate
+
+
+def read_manifest(manifest_path: str | Path) -> dict[str, Any]:
+    payload = json.loads(Path(manifest_path).read_text(encoding="utf-8"))
+    if payload.get("schema") != _SCHEMA:
+        raise ValueError("unsupported checkpoint manifest schema")
+    files = payload.get("files")
+    if not isinstance(files, list) or payload.get("count") != len(files):
+        raise ValueError("checkpoint manifest count mismatch")
+    if len({entry.get("public_path") for entry in files}) != len(files):
+        raise ValueError("checkpoint manifest contains duplicate paths")
+    total = 0
+    for entry in files:
+        path = entry.get("public_path")
+        status = entry.get("status")
+        if not isinstance(path, str):
+            raise ValueError("invalid checkpoint path")
+        _safe_relative(path)
+        if status not in _ALLOWED_STATUSES:
+            raise ValueError(f"unsupported checkpoint status: {status!r}")
+        if not isinstance(entry.get("bytes"), int) or entry["bytes"] <= 0:
+            raise ValueError(f"invalid checkpoint byte count: {path}")
+        if not isinstance(entry.get("sha256"), str) or len(entry["sha256"]) != 64:
+            raise ValueError(f"invalid checkpoint SHA-256: {path}")
+        total += entry["bytes"]
+    if payload.get("total_bytes") != total:
+        raise ValueError("checkpoint manifest total mismatch")
+    return payload
+
+
+def load_checkpoint(
+    manifest_path: str | Path,
+    checkpoint_root: str | Path,
+    public_path: str,
+    *,
+    allow_statuses: set[str] | frozenset[str] = frozenset({"advisory-candidate"}),
+) -> CheckpointRecord:
+    manifest = read_manifest(manifest_path)
+    entries = {entry["public_path"]: entry for entry in manifest["files"]}
+    entry = entries.get(public_path)
+    if entry is None:
+        raise KeyError(public_path)
+    if entry["status"] not in allow_statuses:
+        raise PermissionError(f"checkpoint status is not allowed: {entry['status']}")
+    rel = _safe_relative(public_path)
+    root = Path(checkpoint_root).resolve()
+    path = (root / rel).resolve()
+    if root not in path.parents:
+        raise ValueError("checkpoint path escapes checkpoint root")
+    data = path.read_bytes()
+    digest = hashlib.sha256(data).hexdigest()
+    if len(data) != entry["bytes"] or digest != entry["sha256"]:
+        raise ValueError(f"checkpoint bytes or SHA-256 mismatch: {public_path}")
+    try:
+        import torch
+    except ImportError as exc:
+        raise RuntimeError("PyTorch is required to load a checkpoint") from exc
+    payload = torch.load(path, map_location="cpu", weights_only=True)
+    if not isinstance(payload, dict) or not isinstance(payload.get("state_dict"), dict):
+        raise ValueError("checkpoint must contain a state_dict mapping")
+    schema = payload.get("schema")
+    if not isinstance(schema, str) or not schema.startswith("hyperreactor."):
+        raise ValueError("checkpoint schema is missing or unsupported")
+    return CheckpointRecord(
+        public_path=public_path,
+        status=entry["status"],
+        sha256=digest,
+        bytes=len(data),
+        model_revision=f"checkpoint@{digest[:16]}",
+        state_dict=payload["state_dict"],
+    )

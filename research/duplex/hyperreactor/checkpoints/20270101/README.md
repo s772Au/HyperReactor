@@ -6,7 +6,7 @@ This directory contains 86 small, non-empty Torch checkpoints from the two GPUHu
 
 Load these files only through the public HyperReactor source adapters. They are advisory artifacts for Harness replay, comparison and further training. A checkpoint never authorizes an effect, emits a device coordinate or bypasses Host freshness, rights, cancellation and receipt checks.
 
-Inspect with PyTorch on CPU using torch.load(path, map_location="cpu", weights_only=False). The public source code remains the contract. Use the Trigger, specialist-observation, optical-flow, speech/text, target and motion adapters together with their lifecycle tests.
+Inspect with the public checkpoint_loader.py, which verifies manifest bytes and SHA-256 and calls torch.load(path, map_location="cpu", weights_only=True). The public source code remains the contract. Use the Trigger, specialist-observation, optical-flow, speech/text, target and motion adapters together with their lifecycle tests.
 
 ## Review status
 
