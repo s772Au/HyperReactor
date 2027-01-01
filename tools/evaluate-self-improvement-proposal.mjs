@@ -29,7 +29,7 @@ if (proposal.baseline?.path !== task.baseline.path || proposal.baseline?.sha256 
   reject("proposal baseline does not match the task baseline");
 }
 const baselineText = await readFile(join(root, task.baseline.path), "utf8");
-const canonicalBaselineText = baselineText.replace(/\r\n/g, "\n");
+const canonicalBaselineText = baselineText.replace(/\r\n/g, "\n").trimEnd();
 const actualHash = createHash("sha256").update(canonicalBaselineText).digest("hex");
 if (actualHash !== task.baseline.sha256) reject("checked-in A3 baseline hash changed");
 const candidate = proposal.candidate_file;
@@ -80,4 +80,5 @@ console.log(JSON.stringify({
   mode: candidate.mode,
   fixed_checks: task.scope.fixed_checks,
 }));
+
 
