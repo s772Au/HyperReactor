@@ -32,7 +32,7 @@
     },
     {
       "server": "gpuhub-b",
-      "artifact_sha256": "0f9b18718771b22c0f18d3071c929c7c47067ef67786ff5008b9ab3c4eb9716b28e",
+      "artifact_sha256": "0f9b18771b22c0f18d3071c929c7c47067ef67786ff5008b9ab3c4eb9716b28e",
       "accuracy": {
         "audio": 0.7326732277870178,
         "text": 0.9009900689125061,
