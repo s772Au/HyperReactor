@@ -1341,6 +1341,21 @@ fn recovered_host(dir: &Path) -> (Host, Handle, Handle) {
 
 #[cfg(feature = "sqlite")]
 #[test]
+fn resume_all_recovered_rebinds_the_restored_voice_lane() {
+    let dir = temp_dir("recovery-voice-lane");
+    let (mut host, voice, _burst) = recovered_host(&dir);
+    assert_eq!(
+        host.kernel().voice_binding(),
+        Some(voice),
+        "explicit resume must rebind the restored voice owner even before any edit"
+    );
+    host.shutdown();
+    drop(host);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[cfg(feature = "sqlite")]
+#[test]
 fn recovery_first_explicit_ttl_edit_grants_immediately_and_a_later_unrelated_edit_does_not_extend() {
     let dir = temp_dir("recovery-explicit");
     let (mut host, voice, burst) = recovered_host(&dir);

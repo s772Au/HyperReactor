@@ -1050,7 +1050,10 @@ impl Host {
         let mut count = 0;
         for hc in paused {
             let h = Handle { kernel: hc.kernel, slot: hc.slot, generation: hc.generation };
-            if crate::checkpoint::resume_restored_trigger(self.harness.kernel_mut(), h) { count += 1; }
+            if crate::checkpoint::resume_restored_trigger(self.harness.kernel_mut(), h) {
+                self.rebind_restored_voice(h);
+                count += 1;
+            }
         }
         count
     }
@@ -1072,7 +1075,21 @@ impl Host {
         if !crate::checkpoint::resume_restored_trigger(self.harness.kernel_mut(), handle) {
             return Err("Trigger is not resumable: no eligible recovery pause for this generation".to_owned());
         }
+        self.rebind_restored_voice(handle);
         Ok(())
+    }
+
+    /// Admission is not checkpointed. A voice-class Trigger explicitly resumed
+    /// after recovery must reclaim its reserved lane before any later config
+    /// edit happens, just as a live edit would refresh it.
+    fn rebind_restored_voice(&mut self, handle: Handle) {
+        let Some(config) = self.harness.kernel().config(handle).cloned() else {
+            return;
+        };
+        if self.refresh_voice_budget(handle, &config) {
+            let now = self.now;
+            self.refuse_budget(handle, now);
+        }
     }
 }
 
