@@ -1,7 +1,7 @@
 # 当前主线
 
-更新时间：2027-01-01 09:54 UTC
-核验基线：`origin/main` `74532991c91947c5e31b50bf685146bda91b7125`
+更新时间：2027-01-01 10:05 UTC
+核验基线：`origin/main` `e0d3768f7cfcddf5a8491defcfb4037b1dd15f43`
 
 ## 已核验完成
 
@@ -109,10 +109,10 @@
 - 该记录使用 reference transcript，源 taxonomy 没有 stop/redirect 标签，不能解释为 ASR、真人对话、实时延迟或生产 Trigger 准确率。
 - 当前主线已核验到 `1d31ff36a71a87e252cfc19581f6be4624908329`，没有待合入的代码 PR；本次治理刷新 #926 已合入。
 
-## 2027-01-01 QA 缺陷治理循环（09:54 UTC）
+## 2027-01-01 QA 缺陷治理循环（10:05 UTC）
 
-- 当前核验基线为 `origin/main` `74532991c91947c5e31b50bf685146bda91b7125`（#985 文档）；快照时 main CI 状态以 GitHub 实时为准，不宣称全绿。近期主线上：`#962` scheduler model buckets 合入 `69c90da6`；`#966` 回归补救合入 `b6ee47fd`，4 个 triggers 回归已出现在 main；`#972` 在 `dbb61f4c` 合入；#970 已重放到 `74532991`；`#974/#976/#984/#985` 文档先后合入；`#958` 已关闭未合入；`#956` A4 聚合曾合入 `9db455d4` 后 revert `226965c7`；`#939/#940` 已合入；`#949` 调度分区合入 `a870f1e2` 后 revert `e48f6f02`，其后续由 #962 重做。
-- 开放 PR 审计快照 11 个：#975（QA admission 批次，3 原子提交，base 2e90b92d，本地 lib 452/定向/all-targets 全通过；GitHub trigger/unix 通过，core 运行中）、#968（本账本刷新）、#977（CI fmt/Clippy/complexity ratchet 接线）、#978（audit journal 从 EventBus 解耦）、#979（Chromium URL allowlist）、#980（Windows mitigation 常量与 fail-closed）、#981（EncodedBodyCache 有界容量）、#982（新 Clippy warning 清理）、#973（mixed-load 租约测试）、#970（Harness Slice 2，已重放到 base 74532991，等待 CI/复核）、#963（research harness evaluator）。均保持 open；无零歧义机械关闭项。#972 已合入 `dbb61f4c`，但其 Windows 特权回归此前被阻断且仅部分覆盖 #738，因此不自动关闭 #738。
+- 当前核验基线为 `origin/main` `e0d3768f7cfcddf5a8491defcfb4037b1dd15f43`（#970 Slice 2 合入，10:04 UTC 快照）；main CI 状态以 GitHub 实时为准，不宣称全绿。近期合入：`#962` scheduler model buckets → `69c90da6`；`#966` 回归补救 → `b6ee47fd`；`#972` ACL drop → `dbb61f4c`（不自动关闭 #738）；`#970` Harness Slice 2 → `e0d3768f`；`#973` mixed-load 租约 → `e06ea95e`；`#979` Chromium allowlist → `071e7f37`；`#982` Clippy cleanup → `714099f7`；`#974/#976/#984/#985/#988` 等文档先后合入。`#958` 已关闭未合入；`#956` A4 聚合曾合入 `9db455d4` 后 revert `226965c7`；`#939/#940` 已合入；`#949` 调度分区合入 `a870f1e2` 后 revert `e48f6f02`。
+- 开放 PR 审计快照 9 个：#989（QA preroll 批次，3 原子提交：诊断队列上限、视图 purge/gc/clear 票据回收、旧版本桶回收；base e0d3768f，本地 lib 455/1 ignored、host_preroll 60、all-targets 全通过，等待 GitHub CI）、#975（QA admission 批次，3 原子提交，base 74532991，本地 lib 452/定向/all-targets 全通过；复核后已重建 CI）、#968（本账本刷新）、#987（trigger 文档：调度分区与负载限制）、#981（EncodedBodyCache 有界容量）、#980（Windows mitigation 常量与 fail-closed）、#978（audit journal 从 EventBus 解耦）、#977（CI fmt/Clippy/complexity ratchet 接线）、#963（research-only harness evaluator）。均保持 open；无零歧义机械关闭项。
 - 开放 Issue 仍为 16 个，本轮自动关闭 0 条；#967（Rust 1.99/1.101 Clippy baseline drift）已审计，需 pin 工具链与独立复核；#842、#738 继续保留 `needs-decision` 与客观意见；#916、#915、#894、#854、#946、#791、#727、#717、#514、#513、#493、#481、#10 保持 open，不自动关闭需产品/安全/架构决策或外部协作项。
-- 清理记录：#957 与 #958 代码差异完全一致（15 files，+666/-101；仅少 3 个 main 已合入研究文档），由 QA 以重复项关闭并引用 #958 与重开条件；随后 #958 被 Governance 关闭未合入，原分支/提交保留。#938、#956、#958、#960 均由 Governance 关闭（#960 为基线过旧的账本切片，现由本 PR 基于最新 main 重做）。#972 的合入不替代 #738 的生命周期契约与 Windows 实机验收。
+- 清理记录：#957 与 #958 代码差异完全一致（15 files，+666/-101；仅少 3 个 main 已合入研究文档），由 QA 以重复项关闭并引用 #958 与重开条件；随后 #958 被 Governance 关闭未合入，原分支/提交保留。#938、#956、#958、#960 均由 Governance 关闭（#960 为基线过旧的账本切片，现由本 PR 基于最新 main 重做）。#979/#982 已合入；#972 的合入不替代 #738 的生命周期契约与 Windows 实机验收。
 - #959 门禁记录：外部协作者将分支强推为单提交 `812ba114` 并由维护者合入 `842b0a7d`，丢弃了 `kernel/tests/kernel_contract.rs` 的 4 个回归；QA 已留 post-merge 审计评论并由测试补救 PR #966（三个原子测试提交）在 `b6ee47fd` 合入恢复。已合入历史不改写；后续同模块批次保持单缺陷单提交与先红后绿门禁。
