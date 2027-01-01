@@ -17,7 +17,7 @@
 
 当前候选（2027-01-01 12:36 UTC 快照）：
 
-- 当前开放 PR 共 2 个：**#1024** QA obs 批次（head `d322f8d6`，base `e710aed6`，4 个原子提交 `3e4a942b`/`ec98b63f`/`8eafc8a6`/`d322f8d6`，5 文件；独立复核最终 PASS；本地 lib 480/1 ignored、obs 53、obs_report 22、fmt 与 Clippy ratchet PASS、all-targets 通过；GitHub 三项 CI 运行中）和 **#1018** browser busy-stream 修复（head `6ad0b5e2`，base `2bea2083`；trigger/unix 通过，core 运行中）。
+- 当前开放 PR 共 3 个：**#1026** 协作账本刷新（本 PR，docs-only）、**#1024** QA obs 批次（head `5589acdb`，base `efe3122e`，4 个原子提交 `9606accd`/`731bbb30`/`2ef3ba4a`/`5589acdb`，5 文件；独立复核最终 PASS；本地 lib 480/1 ignored、obs 53、obs_report 22、fmt 与 Clippy ratchet PASS、all-targets 通过；已重放最新 main，GitHub 三项 CI 运行中）和 **#1018** browser busy-stream 修复（head `6ad0b5e2`，base `2bea2083`；trigger/unix 通过，core 运行中）。
 - 已合入并在候选外：**#968** 账本合入 `d441c8b3`；**#1008** archive 批次合入 `41f2fcb1`；**#1010** 合入 `106e1f17`；**#997** 合入 `ab2e3962`；**#1001/#1002** 已合入；**#1000/#1005** 由 Governance 关闭为 superseded 并保留分支/提交证据。
 
 此前 06:22 UTC 及更早的合并记录保留在下方历史段落；新候选以当前基线和当前候选清单为准。
