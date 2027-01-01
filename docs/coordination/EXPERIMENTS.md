@@ -1,6 +1,6 @@
 # 公开实验记录
 
-更新时间：2027-01-01 01:57 UTC
+更新时间：2027-01-01 02:10 UTC
 这里只登记可公开复现的元数据。私有权重、密钥、原始音频和设备登录信息不进入仓库。
 
 ## GPUHub text-audio fast path
@@ -111,3 +111,9 @@
 - 当前 main 的 `host_llm` 回归覆盖 9 个 direct function receipt 场景，另有普通文本非动作和 parser 身份/重复完成边界。
 - 使用可写 TEMP/TMP 的离线运行均通过，未调用实时供应商、密钥或设备动作。
 - Issue #855 已关闭。`transport failed:length` 属于独立的 Issue #854，仍待公开 stub 复现。
+
+
+## Nested public package README redaction · #884
+
+- #884 removes the remaining internal training workspace name from `research/duplex/hyperreactor/README.md`.
+- Checkpoints remain outside the repository. No credentials, private paths or raw research artifacts are committed.
