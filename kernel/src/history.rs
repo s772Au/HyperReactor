@@ -3542,6 +3542,12 @@ impl Writer {
     pub fn key(&self) -> [u8; 16] {
         self.key
     }
+    /// Capacity of the bounded handoff channel, also used by [`Writer::has_room`].
+    /// The writer thread may hold one [`WRITER_BATCH`] in flight beyond it.
+    #[cfg(test)]
+    pub(crate) fn capacity(&self) -> usize {
+        self.capacity
+    }
     pub(crate) fn queue(&self) -> &WriterQueue {
         &self.queue
     }
@@ -3560,6 +3566,29 @@ impl Writer {
             g.queued += 1;
         }
         sent
+    }
+    /// Recovery-only waiting handoff. Unlike [`Writer::enqueue`], this waits
+    /// for bounded-channel room instead of refusing, so a replacement writer
+    /// with the fixed channel capacity can accept every point that survived a
+    /// failed batch. Only the host's recovery path, which owns the writer
+    /// exclusively, calls this; the writer thread frees room as it commits.
+    pub(crate) fn enqueue_wait(
+        &self,
+        point: Arc<CachePoint>,
+    ) -> std::result::Result<(), Arc<CachePoint>> {
+        let Some(sender) = self.sender.as_ref() else {
+            return Err(point);
+        };
+        // Count before blocking so `queued` never trails `done` if the writer
+        // commits immediately; roll back when the closed channel refuses it.
+        self.lock().queued += 1;
+        match sender.send(point) {
+            Ok(()) => Ok(()),
+            Err(error) => {
+                self.lock().queued -= 1;
+                Err(error.0)
+            }
+        }
     }
     /// Highest node id committed so far. Any other connection sees every
     /// node up to it.
