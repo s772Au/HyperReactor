@@ -77,6 +77,10 @@ Mean GPU peak allocation was 697.769531 MiB and mean process RSS peak was 1,350.
 
 This satisfies the roadmap observation-count protocol for one synthetic configuration. It is not a natural speech, camera, network, device-effect or production performance claim.
 
+## MOT17 fine-tuned detector epoch-5 comparison
+
+A second independent two-server wave extended the same detector fine-tune from two to five epochs. Mean precision/recall/F1 at score threshold 0.5 were 0.508863/0.248540/0.333855, below the two-epoch F1 0.341056 and threshold-sweep best F1 0.369711. The longer run is retained as a negative training-duration comparison. The two-epoch checkpoint with threshold 0.2 remains the stronger diagnostic result and is still rejected for promotion.
+
 ## MOT17 fine-tuned full-frame detector
 
 A COCO-pretrained torchvision Faster R-CNN MobileNetV3 320 FPN was fine-tuned for two epochs on frames 1--400 with ground-truth person boxes, then evaluated on frames 401--600 on both GPUHub RTX 4090D servers.
@@ -200,6 +204,7 @@ The public metrics above were produced by the following bounded runs. Raw audio,
 | Dragonrange base models | `openai/whisper-tiny` plus `distilbert-base-multilingual-cased`, Python 3.14.4, PyTorch 2.14.0.dev20260613+cu126, Transformers 5.12.1, RTX 4060 Laptop GPU | `dragonrange-base-models-smoke-retry1-20270101` | `dragonrange_base_models_smoke.py` |
 | Mixed duplex and specialist load | Whisper-tiny, multilingual DistilBERT and synthetic target/motion heads on GPUHub-A/B RTX 4090D | `duplex-mixed-sustained-retry2-gpuhub-a/b-20270101` | `duplex_mixed_sustained_load.py --iterations 64` |
 | Mixed duplex long load | Whisper-tiny, multilingual DistilBERT and synthetic target/motion heads on GPUHub-A/B RTX 4090D | `duplex-mixed-sustained-long-gpuhub-a/b-20270101` | `run_duplex_mixed_sustained_long.py` (core `duplex_mixed_sustained_load.py --iterations 2048`) |
+| MOT17 fine-tuned detector epoch-5 comparison | same private MOT17 split and Faster R-CNN base, GPUHub-A/B RTX 4090D | `mot17-finetune-detector-retry2-gpuhub-a/b-20270101` seeds 351/352 | `run_mot17_finetune_detector_retry2_wave.py`, five epochs |
 | MOT17 fine-tuned full-frame detector | private MOT17 frames 1-400 for training and 401-600 for evaluation, COCO-pretrained Faster R-CNN MobileNetV3 320 FPN, GPUHub-A/B RTX 4090D | `mot17-finetune-detector-gpuhub-a/b-20270101` seeds 351/352; threshold retry1 | `run_mot17_finetune_detector_wave.py`, `run_mot17_finetune_threshold_retry1_wave.py` |
 | MOT17 full-frame target heatmap negative control | private MOT17 frames with 1-400 train / 401-600 dev temporal split, GPUHub-A/B RTX 4090D | `mot17-fullframe-target-retry1-gpuhub-a/b-20270101` seeds 331/332 | `run_mot17_fullframe_target_retry1_wave.py`, 2D center heatmap |
 | MOT17 target-presence CNN | private real MOT17 crops with track-ID split, GPUHub-A/B RTX 4090D | `mot17-target-presence-gpuhub-a/b-20270101` seeds 321/322 | `run_mot17_target_presence_wave.py`, crop-level CNN with lifecycle probes |
