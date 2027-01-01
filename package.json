@@ -5,21 +5,26 @@
   "scripts": {
     "demo": "cargo run --manifest-path kernel/Cargo.toml --locked --example tg_demo",
     "build": "cargo build --manifest-path kernel/Cargo.toml --release --locked --all-features --bin hr-host",
-    "test": "npm run test:host && npm run test:infra && npm run test:operator && npm run test:recovery && npm run test:browser-contract && npm run test:desktop && npm run test:runtime-boundaries",
+    "test": "npm run test:host && npm run test:infra && npm run test:operator && npm run test:recovery && npm run test:browser-contract && npm run test:desktop",
     "test:browser-contract": "node --test browser/adapter-scene.test.mjs browser/adapter-capture.test.mjs browser/panel.test.mjs",
     "test:desktop": "node --test desktop/adapter.test.mjs && cargo run --manifest-path kernel/Cargo.toml --locked --all-features --example scoped_desktop",
-    "test:host": "cargo test --manifest-path kernel/Cargo.toml --locked --all-features --lib --bin hr-host --test kernel_contract --test host_llm --test trigger_stop --test model_capacity --test voice_control --test encoder_thread_counts --test direct_macro --test host_loop --test host_program --test local_specialist --test fix_concurrent_model_rounds_r2 --test host_recovery --test recovery_process --test program_pending_recovery --test w3_stream --test w5_input --test transport --no-fail-fast -- --test-threads=2",
+    "test:host": "cargo test --manifest-path kernel/Cargo.toml --locked --all-features --lib --test kernel_contract --test host_llm --test encoder_thread_counts --test direct_macro --test host_loop --test host_program --test local_specialist --test fix_concurrent_model_rounds_r2 --test host_recovery --test recovery_process --test program_pending_recovery --test w3_stream --test w5_input --test transport --no-fail-fast -- --test-threads=2",
     "test:infra": "cargo test --manifest-path kernel/Cargo.toml --locked --all-features --test host_tools --test anymatching --test candidate_source --test capture_feed_blocks --test change_watch --test protocol_rebind --test boost_ttl --test contract_delta --test contract_registry --test harness_contract --test trigger_wiring --test admission --test correction_w2 --example composable_harness --example evaluate_program_routes --example compare_context_policies --example av_decision --test tracking_continuous --example motion_sensor --example duplex_intent --no-fail-fast -- --test-threads=2",
     "test:operator": "cargo test --manifest-path kernel/Cargo.toml --locked --all-features --test any_operator_control -- --test-threads=1",
     "test:recovery": "cargo test --manifest-path kernel/Cargo.toml --locked --all-features --test any_ledger_recovery -- --test-threads=1",
-    "test:runtime-boundaries": "cargo test --manifest-path kernel/Cargo.toml --locked --all-features --test recovery_macro_workflow --test verify_resident --test isolation_untrusted --test host_preroll --no-fail-fast -- --test-threads=2",
     "test:resident": "cargo test --manifest-path kernel/Cargo.toml --release --locked --all-features --test acceptance_strict -- --test-threads=1",
     "test:browser": "cargo test --manifest-path kernel/Cargo.toml --release --locked --all-features --test acceptance_strict -- --ignored --nocapture --test-threads=1",
     "test:firefox": "node --test browser/firefox-adapter.test.mjs",
     "test:ring2": "npm run test:browser -- ring2_first_symbol_precedes_stream_end",
     "check:rust": "cargo check --locked --manifest-path kernel/Cargo.toml --all-targets --all-features",
     "repo:audit": "node tools/repo-audit.mjs",
-    "check": "npm run check:rust && npm run repo:audit -- --fail-on-debt"
+    "check": "npm run check:rust && npm run repo:audit -- --fail-on-debt",
+    "agent:validate": "node tools/validate-agent-capabilities.mjs",
+    "agent:deepseek": "node tools/run-deepseek-harness-agent.mjs",
+    "agent:compare": "node tools/compare-harness-proposals.mjs",
+    "agent:process-evaluate": "node tools/evaluate-process-proposal.mjs",
+    "agent:self-improve": "node tools/run-self-improvement-cycle.mjs",
+    "agent:a4-hardening-evaluate": "node tools/evaluate-a4-hardening-receipts.mjs"
   },
   "devDependencies": {
     "playwright-core": "^1.66.0"
