@@ -30,9 +30,9 @@
 
 ## 2027-01-01 合并记录
 
-- #909、#910、#911、#912、#913、#914、#918 和 #921 已依次合入当前 main。
+- #909、#910、#911、#912、#913、#914、#918 和 #922 已依次合入当前 main。#921 已关闭为重复候选。
 - #918 修复浏览器失败流的收尾清理，并补上 32 位架构可运行的极值回归。
-- #921 把 specialist observation 校验放进 Rust Host 的 effect-free advice 入口，保持权限和设备动作不变。
+- #922 把 specialist observation 校验放进 Rust Host 的 effect-free advice 入口，保持权限和设备动作不变。
 - #914 仅为 research-only advisory 文档。其合成指标没有完整 provenance，不能作为准确率、延迟、生产安全或发布门槛证据。
-- 当前没有待合入候选，也没有开放 PR。后续 PR 必须以 `69c9d6bdf1e4f1a8affecfeaee54005ebbb10d4a` 为基线，先核对调用方、文件边界、定向测试和独立复核。
+- 当前没有待合入的代码候选，本次文档刷新由 #924 负责。后续 PR 必须以 `69c9d6bdf1e4f1a8affecfeaee54005ebbb10d4a` 为基线，先核对调用方、文件边界、定向测试和独立复核。
 
