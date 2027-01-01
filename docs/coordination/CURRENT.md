@@ -1,7 +1,7 @@
 # 当前主线
 
-更新时间：2027-01-01 05:05 UTC
-核验基线：`origin/main` `a9e01a96fc01d388e05e857a79cd0a04c5b81875`
+更新时间：2027-01-01 05:40 UTC
+核验基线：`origin/main` `7829c88e79d530136ae3ff3163e86abdab1554ec`
 
 ## 已核验完成
 
@@ -97,4 +97,12 @@
 - #912 清理浏览器 JSON context 与 turn release 的生命周期，保持释放和回执边界。
 - #913 统一 SSE terminal event kind 的失败诊断格式，并同步相关文档。
 - #914 是第三波 specialist robustness 研究记录。内容只使用 synthetic、read-only、advisory 观察，缺少 seed、GPUHub job、命令和公开 artifact/hash 的完整 provenance，不能进入运行时或发布门槛。
-- 当前主线已核验到 `a9e01a96fc01d388e05e857a79cd0a04c5b81875`。GitHub 中没有开放 PR。
+- 当前主线已核验到 `7829c88e79d530136ae3ff3163e86abdab1554ec`。GitHub 中没有开放 PR。
+
+
+## 2027-01-01 运行时接续（#918、#922）
+
+- #918 浏览器失败流清理已进入当前 main。collect_stream_or_abort 在浏览器 end 移除 flight 后执行 abort/collect，并补 busy stream 回归。该变更保持失败结果、无自动重试和 turn 释放边界。
+- #922 Host specialist observation validator 已进入当前 main。模块只做 schema、provenance、freshness、revocation、cancellation 和 confidence 校验，输出 effect-free suggestion/defer/abstain，execution_authorized=false 恒定不变。
+- #919 和 #921 是旧基线或重复候选，已关闭并保留审查记录。#914 继续保持 research-only advisory，不能作为发布门槛。
+- 当前主线已核验到 `7829c88e79d530136ae3ff3163e86abdab1554ec`，GitHub 中没有开放 PR。

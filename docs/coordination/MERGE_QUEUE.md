@@ -1,7 +1,7 @@
 # 合并队列
 
-更新时间：2027-01-01 05:05 UTC
-当前基线：`origin/main` `a9e01a96fc01d388e05e857a79cd0a04c5b81875`
+更新时间：2027-01-01 05:40 UTC
+当前基线：`origin/main` `7829c88e79d530136ae3ff3163e86abdab1554ec`
 
 ## 候选条件
 
@@ -32,4 +32,11 @@
 
 - #909、#910、#911、#912、#913 和 #914 已依次合入当前 main。
 - #914 仅为 research-only advisory 文档。其合成指标没有完整 provenance，不能作为准确率、延迟、生产安全或发布门槛证据。
-- 当前没有待合入候选，也没有开放 PR。后续 PR 必须以 `a9e01a96fc01d388e05e857a79cd0a04c5b81875` 为基线，先核对调用方、文件边界、定向测试和独立复核。
+- 当前没有待合入候选，也没有开放 PR。后续 PR 必须以 `7829c88e79d530136ae3ff3163e86abdab1554ec` 为基线，先核对调用方、文件边界、定向测试和独立复核。
+
+
+## 2027-01-01 运行时合并记录补充
+
+- #918 与 #922 已进入当前 main，分别覆盖 browser failure collection 和 Host specialist observation validation。
+- #919/#921 是旧基线或重复候选，已关闭。#914 仍是 research-only advisory，不能进入 release gate。
+- 当前没有待合入候选，也没有开放 PR。后续候选必须以 `7829c88e79d530136ae3ff3163e86abdab1554ec` 为基线并重新跑独立 CI。

@@ -1,6 +1,6 @@
 # 公开实验记录
 
-更新时间：2027-01-01 05:05 UTC
+更新时间：2027-01-01 05:40 UTC
 这里只登记可公开复现的元数据。私有权重、密钥、原始音频和设备登录信息不进入仓库。
 
 ## GPUHub text-audio fast path
@@ -162,3 +162,15 @@
 - 覆盖 target seeds 81/84/86 与 motion seeds 83/85/87，运行于 GPUHub-A/B。
 - target 观察保持 read-only，motion 预测保持 advisory，场景与轨迹均为 synthetic。
 - 当前记录未提供 seed 对应的 GPUHub job、执行命令、环境版本和公开 artifact/hash 链接。该项只作研究索引，不进入 release gate、运行时准确率结论或设备动作决策。
+
+
+## Browser failure collection · #918
+
+- Browser end 在 flight 已移除后统一处理失败收集，执行 abort/collect 并覆盖 busy stream turn release。
+- 新增回归只证明失败路径收敛，不改变权限、动作、自动重试或真实供应商结论。
+
+## Host specialist observation validator · #922
+
+- Host 侧校验 specialist envelope 的 schema、provenance、freshness、revocation、cancellation、confidence 和 serde 边界。
+- 结果保持 effect-free，execution_authorized=false，不创建设备动作或 receipt。该模块未接入 Trigger 执行路径，不代表真实视觉准确率或生产延迟。
+- #919/#921 的旧基线或重复候选已关闭。
