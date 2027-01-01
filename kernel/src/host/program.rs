@@ -1183,7 +1183,8 @@ impl Host {
             .filter(|id| self.programs.contains(*id))
             .ok_or_else(|| format!("no program named {name} is installed"))?;
         let kernel = self.kernel();
-        let mut matches = kernel.slots.iter().enumerate().filter_map(|(slot, info)| {
+        let mut matches = kernel.scheduler_slots().iter().filter_map(|&slot| {
+            let info = kernel.slots.get(slot)?;
             if !info.bound_to(id) || !info.accepts_signal(None) {
                 return None;
             }

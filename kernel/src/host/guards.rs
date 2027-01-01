@@ -94,7 +94,10 @@ impl Host {
     /// step's config events and policy changes have been applied.
     pub(crate) fn sync_guards(&mut self, now: u64) {
         let kernel = self.harness.kernel();
-        let has_guards = kernel.slots.iter().enumerate().any(|(slot_idx, slot)| {
+        let has_guards = kernel.scheduler_slots().iter().any(|&slot_idx| {
+            let Some(slot) = kernel.slots.get(slot_idx) else {
+                return false;
+            };
             if slot.state == crate::State::Vacant || slot.config.is_none() {
                 return false;
             }
