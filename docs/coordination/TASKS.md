@@ -60,5 +60,5 @@
 | sse-terminal-event-kind | 统一 SSE terminal event kind 失败诊断 | transport 回归与文档同步 | done（#913） |
 | specialist-third-wave-evidence | 记录第三波 specialist robustness 观察 | synthetic/read-only/advisory，补 provenance 前不得晋级 | review（#914） |
 
-| specialist-host-observation | P1 | 在 Host 入口验证 specialist observation 的 provenance 与生命周期，保持 effect-free | kernel/src/host/specialist_observation.rs, kernel/src/host/mod.rs | 单元测试、拒绝优先级、serde 回归和 CI | done（#921） |
+| specialist-host-observation | P1 | 在 Host 入口验证 specialist observation 的 provenance 与生命周期，保持 effect-free | kernel/src/host/specialist_observation.rs, kernel/src/host/mod.rs | 单元测试、拒绝优先级、serde 回归和 CI | done（#922） |
 
