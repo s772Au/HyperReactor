@@ -114,7 +114,7 @@
 - 当前核验基线为 `origin/main` `41f2fcb16c22fc7600a3b97c48a3f0726bd3a013`（#1008 archive 批次合入）。#1008 QA archive 批次 3 个原子提交（AR1 `38c37b97`/AR3 `7133b39d`/AR2 `caa756cc`）已在三项 GitHub CI 全绿后合入，独立复核 PASS；#1010 perf(trigger) 已在三项 GitHub CI 全绿后合入 `106e1f17`；#997 DR 长跑 harness 已在三项 GitHub CI 全绿后合入 `ab2e3962`；#1001/#1002 已合入并清理近期 Clippy 基线漂移；MOT17/Whisper/duplex 文档证据批次已推进。main CI 状态以 GitHub 实时为准，不宣称全绿。
 - 开放 PR 审计快照 1 个：#968（本账本刷新，docs-only，branch head `ffd7595e`；需在合并前沿最新 main 重放）。#1008、#1010、#997、#1000、#1005 已关闭/合入，不再列为候选。当前无其他开放 PR。
 - 已合入 archive 批次（`41f2fcb1`）残余边界：OS 锁完全串行化新版本；旧版 create_new/PID 协议仍有极小 unlink 窗口；恢复 writer 的等待入队可能阻塞维护线程直到健康 writer 排空有界通道；非 Unix/Windows 平台 fail-closed。独立复核要求的两项 AR1 竞态已修复并复测。
-- DR Win11 长跑已在镜像提交 `a02508b4860887b73fa2e4251da5699d3e279ada` 执行 `test:infra` 5 轮，5/5 通过，0 失败、0 超时。该镜像早于当前 main，结果只作为部署/资源基线，不替代当前提交的 CI。
-- 资源观察：DR 记录显示 Node 峰值约 63.5 MiB private、210 handles；rustc 编译峰值约 2.1 GiB private，不能归因于 Host 泄漏。原始日志留在 DR，不上传仓库。
+- DR Win11 长跑已在镜像提交 `a02508b4860887b73fa2e4251da5699d3e279ada` 执行 `test:infra` 5 轮，5/5 通过，且在 `fd891b06a2ed0dd665df9a38d7e0f71751d50dfb` 又执行 3 轮，3/3 通过、0 超时。两次结果均只作为部署/资源基线，不替代当前提交的 CI。
+- 资源观察：旧 DR 记录显示 Node 峰值约 63.5 MiB private、210 handles；当前 main 复测 Node 峰值约 63.07 MiB private、210 handles、17 threads。rustc/linker 峰值约 1.79/0.23 GiB 属构建开销，不能归因于 Host 泄漏。原始日志留在 DR，不上传仓库。
 - 开放 Issue 16 个，本轮自动关闭 0 条，按 GitHub 实时状态处理。审计结论必须逐项复现，不能把历史快照直接当成当前缺陷。
 - 协作规则：docs-only 账本不修改运行时代码；分支强推前先核对协作者提交，后续优先 fast-forward 或明确恢复祖先关系。
