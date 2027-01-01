@@ -206,7 +206,7 @@ A second classical comparison is summarized in [evidence/MOT17-DIS-OPTICAL-FLOW-
 
 ## Public checkpoint bundle for Harness
 
-The selected small outputs from both GPUHub servers are now available in checkpoints/20270101/ with a machine-readable manifest and loading boundary. The bundle includes 62 non-empty Torch checkpoints under 5 MB each, including speech/text heads, target-presence and motion heads, optical-flow comparisons and their negative controls. The files remain advisory. Harness must keep the existing Trigger lifecycle, provenance and effect-free execution contract. Base-model snapshots, raw audio/video/frames, private derived datasets and the four large Faster R-CNN checkpoints are intentionally excluded.
+The selected small outputs from both GPUHub servers are now available in checkpoints/20270101/ with a machine-readable manifest and loading boundary. The bundle includes 106 non-empty Torch checkpoints under 5 MB each, including speech/text heads, target-presence and motion heads, optical-flow comparisons and their negative controls. The files remain advisory. Harness must keep the existing Trigger lifecycle, provenance and effect-free execution contract. Base-model snapshots, raw audio/video/frames, private derived datasets and the four large Faster R-CNN checkpoints are intentionally excluded.
 
 
 
@@ -296,4 +296,15 @@ The formal two-GPUHub replay is summarized in [evidence/MOT17-VELOCITY-SMOOTHING
 ## AMI hidden128 temperature-calibration held-out diagnostic (2027-01-01)
 
 The repaired hidden128 temperature-calibration held-out wave is summarized in [evidence/AMI-REAL-DUPLEX-HIDDEN128-TEMPCAL-HELDOUT-WAVE-20270101.md](evidence/AMI-REAL-DUPLEX-HIDDEN128-TEMPCAL-HELDOUT-WAVE-20270101.md) and [evidence/AMI-REAL-DUPLEX-HIDDEN128-TEMPCAL-HELDOUT-WAVE-20270101.json](evidence/AMI-REAL-DUPLEX-HIDDEN128-TEMPCAL-HELDOUT-WAVE-20270101.json). Its held-out mean accuracy and F1 are below the 192-unit baseline, while selective accuracy rises only at much lower coverage. It is a high-precision/low-coverage diagnostic and is not an active or Trigger candidate. Outputs remain query/none-only, overlap-abstaining and execution-free.
+
+
+
+## MOT17 alpha=.95 threshold=6px velocity-smoothing Pareto candidate (2027-01-01)
+
+The formal two-GPUHub replay is summarized in [evidence/MOT17-VELOCITY-SMOOTHING-ALPHA95T6-20270101.md](evidence/MOT17-VELOCITY-SMOOTHING-ALPHA95T6-20270101.md) and [evidence/mot17-velocity-smoothing-alpha95t6-20270101.json](evidence/mot17-velocity-smoothing-alpha95t6-20270101.json). Both servers improve ADE, FDE and p95 FDE against constant velocity with corrected pixel vector-norm units. It remains an advisory comparison candidate pending independent-sequence and detector-proposal validation.
+
+
+
+The formal two-GPUHub replay is summarized in [evidence/MOT17-VELOCITY-SMOOTHING-ALPHA95T6-20270101.md](evidence/MOT17-VELOCITY-SMOOTHING-ALPHA95T6-20270101.md) and [evidence/mot17-velocity-smoothing-alpha95t6-20270101.json](evidence/mot17-velocity-smoothing-alpha95t6-20270101.json). Both servers improve ADE, FDE and p95 FDE against constant velocity with corrected pixel vector-norm units. It remains an advisory comparison candidate pending independent-sequence and detector-proposal validation.
+
 
