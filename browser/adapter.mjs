@@ -9,11 +9,15 @@
 //
 // Usage: node adapter.mjs --url <url> [--headless] [--user-data-dir <dir>]
 //                         [--viewport <WxH|native>] [--device-scale-factor <n>]
-//                         [--channel <name>]
+//                         [--channel <name>] [--allow-root <dir>]...
+//                         [--allow-origin <http(s) origin>]...
 import { chromium } from "playwright-core";
 import { spawn } from "node:child_process";
+import { realpathSync, statSync } from "node:fs";
+import { basename, dirname, isAbsolute, relative, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { parseArgs } from "node:util";
+import { fileURLToPath } from "node:url";
 
 const PROTOCOL = "hyperreactor-adapter/1";
 const VERSION = "1.0.0";
@@ -72,6 +76,11 @@ const BROWSER_CLOSE_MS = 1000;
 const SCENE_READ_MS = 2500;
 const CLEAR_WATCH_MS = 100;
 const MAX_PENDING_INPUTS = 64;
+// Use the launched script path instead of import.meta so the synthetic VM
+// contract tests can evaluate this module after stripping imports.
+const ADAPTER_DIR = typeof dirname === "function" && typeof resolve === "function" && process.argv?.[1]
+  ? dirname(resolve(process.argv[1]))
+  : ".";
 
 // Runs in the page before its own scripts, in every document of the main
 // frame. It only reports what it sees; all decisions are taken here.
@@ -167,7 +176,8 @@ const INIT_SCRIPT = `(() => {
 function usage(message) {
   process.stderr.write(
     `adapter: ${message}\nusage: node adapter.mjs --url <url> [--headless] [--user-data-dir <dir>]\n` +
-      "       [--viewport <WxH|native>] [--device-scale-factor <n>] [--channel <name>]\n",
+      "       [--viewport <WxH|native>] [--device-scale-factor <n>] [--channel <name>]\n" +
+      "       [--allow-root <dir>]... [--allow-origin <http(s) origin>]...\n",
   );
   process.exit(2);
 }
@@ -175,6 +185,7 @@ function usage(message) {
 let options;
 try {
   options = parseArgs({
+    args: process.argv?.slice?.(2) ?? [],
     options: {
       url: { type: "string" },
       headless: { type: "boolean" },
@@ -182,8 +193,11 @@ try {
       viewport: { type: "string" },
       "device-scale-factor": { type: "string" },
       channel: { type: "string" },
+      "allow-root": { type: "string", multiple: true },
+      "allow-origin": { type: "string", multiple: true },
     },
     strict: true,
+    allowPositionals: false,
   }).values;
 } catch (error) {
   usage(String(error.message ?? error));
@@ -213,6 +227,101 @@ else if (options.viewport !== undefined) {
   }
   viewport = { width: Number(match[1]), height: Number(match[2]) };
 }
+
+// ---------------------------------------------------------- source policy
+// Fail-closed allowlist for controlled sources. Local files must be below an
+// explicit --allow-root. HTTP(S) sources must name an exact --allow-origin.
+// about:blank and about:srcdoc remain available as inert startup documents for
+// the adapter's protocol tests, but they cannot load another scheme.
+const foldPath = (value) => (process.platform === "win32" ? value.toLowerCase() : value);
+const fileRoots = [];
+const allowedOrigins = new Set();
+for (const raw of options["allow-root"] ?? []) {
+  if (/^\p{White_Space}*$/u.test(raw)) usage("--allow-root must not be blank");
+  let real;
+  try {
+    real = realpathSync.native(resolve(raw));
+    if (!statSync(real).isDirectory()) usage(`--allow-root is not a directory: ${raw}`);
+  } catch (error) {
+    usage(`--allow-root cannot be used: ${raw}`);
+  }
+  fileRoots.push(foldPath(real));
+}
+if (fileRoots.length === 0 && typeof realpathSync === "function") {
+  fileRoots.push(foldPath(realpathSync.native(ADAPTER_DIR)));
+}
+for (const raw of options["allow-origin"] ?? []) {
+  if (/^\p{White_Space}*$/u.test(raw)) usage("--allow-origin must not be blank");
+  let url;
+  try {
+    url = new URL(raw);
+  } catch (error) {
+    usage(`--allow-origin is not a URL: ${raw}`);
+  }
+  if (!["http:", "https:"].includes(url.protocol) || !url.hostname || url.username || url.password ||
+      url.pathname !== "/" || url.search || url.hash) {
+    usage(`--allow-origin must be an http(s) origin such as http://127.0.0.1:8080: ${raw}`);
+  }
+  allowedOrigins.add(url.origin);
+}
+
+function canonicalPath(input) {
+  let target = resolve(input);
+  const tail = [];
+  for (;;) {
+    try {
+      const real = realpathSync.native(target);
+      return tail.length ? resolve(real, ...tail.reverse()) : real;
+    } catch (error) {
+      if (error?.code !== "ENOENT" && error?.code !== "ENOTDIR") return null;
+      const parent = dirname(target);
+      if (parent === target) return null;
+      tail.push(basename(target));
+      target = parent;
+    }
+  }
+}
+function insideRoot(root, target) {
+  const rel = relative(root, target);
+  return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel));
+}
+function checkUrl(raw) {
+  if (typeof raw === "string" && (raw === "about:blank" || raw.startsWith("about:blank#") ||
+      raw === "about:srcdoc" || raw.startsWith("about:srcdoc#"))) {
+    return { ok: true, kind: "inert", inert: true };
+  }
+  let url;
+  try {
+    url = new URL(String(raw));
+  } catch (error) {
+    return { ok: false, reason: "not a valid URL" };
+  }
+  if (url.protocol === "file:") {
+    if (url.host !== "" && url.host !== "localhost") return { ok: false, reason: "remote file hosts are not allowed" };
+    let rawPath;
+    try {
+      rawPath = fileURLToPath(url);
+    } catch (error) {
+      return { ok: false, reason: "file URL cannot be converted to a local path" };
+    }
+    const resolved = canonicalPath(rawPath);
+    if (resolved === null) return { ok: false, reason: "file path could not be resolved safely (realpath failed)" };
+    const target = foldPath(resolved);
+    for (const root of fileRoots) if (insideRoot(root, target)) return { ok: true, kind: "file" };
+    return { ok: false, reason: "file is outside every --allow-root" };
+  }
+  if (url.protocol === "http:" || url.protocol === "https:") {
+    if (url.username || url.password) return { ok: false, reason: "credentials in URLs are not allowed" };
+    if (allowedOrigins.has(url.origin)) return { ok: true, kind: "http" };
+    return { ok: false, reason: `origin ${url.origin} is not in --allow-origin` };
+  }
+  if (url.protocol === "about:" && (url.href === "about:blank" || url.href === "about:srcdoc")) {
+    return { ok: true, kind: "inert", inert: true };
+  }
+  return { ok: false, reason: `scheme ${url.protocol} is not allowed` };
+}
+const startupVerdict = checkUrl(options.url);
+if (!startupVerdict.ok) usage(`--url is not an allowed source: ${startupVerdict.reason}`);
 
 // ---------------------------------------------------------------- protocol
 
@@ -1919,6 +2028,62 @@ function emergency(reason) {
   shutdown(1);
 }
 
+function violation(reason) {
+  if (closing) return;
+  const detail = `source policy: ${reason}`;
+  log("error", detail);
+  write({ type: "estop", reason: detail });
+  shutdown(1);
+}
+
+function requestVerdict(request) {
+  const verdict = checkUrl(request.url());
+  if (!verdict.ok) return verdict;
+  let prior = request.redirectedFrom();
+  while (prior) {
+    const earlier = checkUrl(prior.url());
+    if (!earlier.ok) return { ok: false, reason: `redirect chain started outside the allowlist (${earlier.reason})` };
+    prior = prior.redirectedFrom();
+  }
+  return verdict;
+}
+
+async function handleRoute(route) {
+  const request = route.request();
+  let verdict;
+  try {
+    verdict = requestVerdict(request);
+  } catch (error) {
+    verdict = { ok: false, reason: String(error?.message ?? error) };
+  }
+  if (verdict.ok) {
+    await route.continue().catch(() => {});
+    return;
+  }
+  const reason = `blocked request outside the allowed sources: ${request.url()} (${verdict.reason})`;
+  if (request.isNavigationRequest()) {
+    violation(reason);
+  } else {
+    log("warn", `${reason} [request aborted]`);
+  }
+  await route.abort("blockedbyclient").catch(() => {});
+}
+
+function guardFrame(frame) {
+  let url = "";
+  try {
+    url = frame.url();
+  } catch (error) {
+    return false;
+  }
+  const verdict = checkUrl(url);
+  if (!verdict.ok) {
+    violation(`${frame === page?.mainFrame() ? "main-frame navigation" : "subframe navigation"} outside the allowed sources: ${url} (${verdict.reason})`);
+    return false;
+  }
+  return true;
+}
+
 function onSignal(kind, payload, url, layout) {
   if (closing) return;
   switch (kind) {
@@ -2045,10 +2210,21 @@ async function main() {
     context = await browser.newContext({ viewport, deviceScaleFactor });
     page = await context.newPage();
   }
+  // Install the source policy before navigating the controlled page so an
+  // unapproved redirect or subframe is aborted before it can commit.
+  if (typeof context.route === "function") await context.route("**/*", handleRoute);
   engine = await describeEngine(browser, channel);
 
   const cdp = await context.newCDPSession(page);
   await setupIsolatedWorld(cdp);
+
+  if (typeof context.on === "function") context.on("page", (other) => {
+    if (other === page || closing) return;
+    let url = "unknown";
+    try { url = other.url(); } catch (error) { /* closing */ }
+    violation(`the page opened another window (${url}); only one controlled page is supported`);
+    other.close().catch(() => {});
+  });
 
   page.on("console", (message) => {
     emitEvent({ kind: "console", level: message.type(), text: message.text().slice(0, MAX_TEXT) });
@@ -2065,6 +2241,7 @@ async function main() {
     dialog.dismiss().catch(() => {});
   });
   page.on("framenavigated", (frame) => {
+    if (closing || !guardFrame(frame)) return;
     if (frame !== page.mainFrame()) return;
     // Report the navigation only after the forced scene refresh has assigned
     // the new document epoch/revision. This covers same-URL reloads and
@@ -2075,12 +2252,34 @@ async function main() {
     // valid. A real new document resets them in its "document" init signal.
     documentChanged();
   });
+  page.on("request", (request) => {
+    if (closing) return;
+    let verdict;
+    try {
+      verdict = requestVerdict(request);
+    } catch (error) {
+      verdict = { ok: false, reason: String(error?.message ?? error) };
+    }
+    if (!verdict.ok) violation(`blocked request outside the allowed sources: ${request.url()} (${verdict.reason})`);
+  });
+  page.on("websocket", (ws) => {
+    if (!closing) violation(`WebSocket connections are not allowed: ${ws.url()}`);
+  });
+  page.on("download", (download) => {
+    log("warn", `download blocked: ${download.suggestedFilename()}`);
+    download.cancel().catch(() => {});
+  });
   page.on("crash", () => emergency("the page crashed"));
   page.on("close", () => emergency("the page was closed"));
   browser?.on("disconnected", () => emergency("the browser disconnected"));
 
   await findBrowserPid();
   await page.goto(options.url, { waitUntil: "load" });
+  const finalVerdict = checkUrl(page.url());
+  if (!finalVerdict.ok) {
+    violation(`the page ended at a source outside the allowlist: ${page.url()} (${finalVerdict.reason})`);
+    return;
+  }
   await syncScene();
   // Safety net for anything the in-page signals do not report.
   pollTimer = setInterval(scheduleRefresh, 1000);
