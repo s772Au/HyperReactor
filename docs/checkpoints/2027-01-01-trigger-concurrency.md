@@ -14,10 +14,14 @@ while removing two avoidable sources of cross-branch serialization.
    capacity is no longer visited on every pass. Generation and live-state
    checks remain in the existing paths, so slot reuse does not change behavior.
 
-The index is deliberately simple and reversible. It does not introduce a
-second scheduler, a background polling loop or a cross-device queue. A future
-profile may split the index by source kind or deadline if measurements show
-that live candidate counts, rather than unused capacity, are the next limit.
+The index remains simple and reversible. It now keeps static partitions for
+timer candidates, provider/model routes and configured expiry instants. Host
+wake selection uses the expiry tree instead of rescanning every slot. Contract
+ready collection walks the model-route buckets, while legacy schedule-only
+slots remain with Harness. Device identity stays at the Host and
+resource-coordinator boundary because one Host owns one device adapter.
+The cross-device runner maps local, Dragonrange and GPUHub resources to model
+pools without changing the Trigger contract.
 
 ## Evidence
 
@@ -30,11 +34,18 @@ that live candidate counts, rather than unused capacity, are the next limit.
   deterministic step bound for pass/fail.
 - The Trigger regression workflow already runs `model_capacity` with the stop,
   wiring, host LLM and voice checks.
+- `research/ops/mixed_load_bench.py` runs a redacted mixed device/model load
+  against the resource plan. Its default path is synthetic and deterministic.
+  An explicit `--real-provider` opt-in can exercise a configured endpoint while
+  keeping keys and payloads outside the repository.
 
 ## Limits and rollback
 
-The benchmark is synthetic and does not claim provider, GPU, network or device
-latency. The scheduler remains single-threaded within one Host, and the
-append-only index still visits every registered candidate. If a workload shows
-that candidate count is the dominant cost, retain the regression and split the
-index by timer and event source after collecting a comparable baseline.
+The checked-in benchmark does not claim provider, GPU, network or device
+latency. A live run needs an authenticated provider adapter and a host-side
+resource plan. The scheduler remains single-threaded within one Host, while
+model and device parallelism is supplied by separate Hosts and the coordinator.
+The event-opportunity pass still visits the registered candidates. If that pass
+dominates a measured workload, the next safe step is a state-change index for
+pending offers and Grace rounds rather than a second scheduler authority.
+
