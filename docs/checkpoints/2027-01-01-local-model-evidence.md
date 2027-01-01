@@ -301,3 +301,8 @@ Both GPUHub servers completed the corrected AMI Whisper-small run on the fixed m
 ## AMI Whisper-small partial/revision wave
 
 The corrected two-server prefix/revision wave improved mean non-overlap accuracy to 0.737500 from 0.675000 for the selected Whisper-tiny retry2 comparison. Decoder-plus-head p95 increased to 131.428586/153.438528 ms on GPUHub-A/B from a 67.9233655 ms mean tiny baseline. Partial defer, stale abstention, overlap abstention, strict receipt order and effect-free execution all held. The new heads remain advisory quality/latency Pareto candidates.
+
+
+## MINDs14 Whisper-small paired fusion wave
+
+Both GPUHub servers completed the Whisper-small plus multilingual text fusion head on the 502-row MINDs14 zh-CN paired split. GPUHub-A/B accuracy was 0.910891/0.920792, macro-F1 0.909557/0.923772 and head p95 0.171778/0.095676 ms. Mean accuracy 0.915842 exceeded the Whisper-tiny comparison mean 0.905941. Trigger replay remained effect-free and generic banking labels were not mapped to HyperReactor policy labels.

@@ -1,6 +1,6 @@
 # HyperReactor checkpoint bundle - 2027-01-01
 
-This directory contains 68 small, non-empty Torch checkpoints from the two GPUHub training runs, totaling 38,321,724 bytes. Every entry is listed in manifest.json with its source artifact, byte count, SHA-256 and review status.
+This directory contains 70 small, non-empty Torch checkpoints from the two GPUHub training runs, totaling 41,528,526 bytes. Every entry is listed in manifest.json with its source artifact, byte count, SHA-256 and review status.
 
 ## Intended use
 
@@ -33,3 +33,6 @@ The AMI Whisper-small real-head comparison is documented in `../evidence/AMI-REA
 
 
 The AMI Whisper-small partial/revision wave is documented in `../evidence/AMI-PARTIAL-REVISION-WHISPER-SMALL-WAVE-20270101.md` and is an advisory quality/latency Pareto candidate.
+
+
+The MINDs14 Whisper-small paired fusion wave is documented in `../evidence/MINDS14-WHISPER-SMALL-FUSION-WAVE-20270101.md` and includes two advisory-candidate checkpoints.

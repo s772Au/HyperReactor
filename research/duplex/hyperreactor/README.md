@@ -253,3 +253,8 @@ The two-server AMI Whisper-small comparison is summarized in [evidence/AMI-REAL-
 ## AMI Whisper-small partial and revision wave
 
 The two-server Whisper-small prefix/revision comparison is summarized in [evidence/AMI-PARTIAL-REVISION-WHISPER-SMALL-WAVE-20270101.md](evidence/AMI-PARTIAL-REVISION-WHISPER-SMALL-WAVE-20270101.md) and [evidence/ami-partial-revision-whisper-small-wave-20270101.json](evidence/ami-partial-revision-whisper-small-wave-20270101.json). It improves the bounded Whisper-tiny quality comparison with a substantial decoder-latency cost, so the checkpoints are advisory Pareto candidates rather than a universal default.
+
+
+## MINDs14 Whisper-small paired fusion wave
+
+The two-server Whisper-small plus text fusion comparison is summarized in [evidence/MINDS14-WHISPER-SMALL-FUSION-WAVE-20270101.md](evidence/MINDS14-WHISPER-SMALL-FUSION-WAVE-20270101.md) and [evidence/minds14-whisper-small-fusion-wave-20270101.json](evidence/minds14-whisper-small-fusion-wave-20270101.json). It improves the bounded Whisper-tiny comparison, while generic banking labels remain unmapped to HyperReactor policy labels.
