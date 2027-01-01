@@ -1,7 +1,7 @@
 # 当前主线
 
-更新时间：2027-01-01 22:01 UTC
-核验基线：`origin/main` `d5dcc248cc92d471024129e39d649aadfe3e95b5`
+更新时间：2027-01-01 22:18 UTC
+核验基线：`origin/main` `aae6027a4a06d9f646a8d7147b1e4f5556af06fb`
 
 ## 已核验完成
 
@@ -286,3 +286,10 @@
 - #1105 `d5dcc248` 合入 bounded manifest/entry/bundle reads 与 current review-status grammar，默认 `allow_statuses` 仍只接受 `advisory-candidate`，命名 advisory 状态必须显式 opt-in。最新 head `d16e5406` 的 CI run `53204521416` 三项全绿，本地 safety 14 passed，完整 research suite 26 passed、1 skipped、5 subtests。
 - A4 Slice 2 生产运行时已由 #970 进入主线，包含 `--capture-model-text`、UTF-8 安全截断、Harness run/apply/rollback、agent 入口与集成测试。#963 仍是 research-only 静态 evaluator，不能替代 #970 的生产实现。
 - 当前无活动代码认领。DeepSeek A2/A3 仍保留语义债务记录，不把 A1 evaluator 机械泛化到 candidate-nested 或成对比较 schema。
+
+## 2027-01-01 QA 缺陷治理循环（22:18 UTC）
+
+- 当前核验基线为 `origin/main` `aae6027a4a06d9f646a8d7147b1e4f5556af06fb`（#1123 Speech Commands compact96 research 合入；此前 `87f118f14b017b98ae1bc9360c9f2d837f19c739` #1120 治理账本、`e1d5c0f3` #1121 SLUE-HVB threshold 0.85 candidate、`d5dcc248` #1105 checkpoint loader）。当前开放 PR 1 个：**#1122**（本修复，`fix(budget): reject zero image scale coefficients`）；开放 Issue 10 个（#514 由维护方关闭，QA 机械关闭 0）。
+- #1119 重复 wave10 账本已关闭为 #1120 superseded，分支与证据保留；#1120 与 #1121 合入事实记录。本轮无 Open Issue 自动关闭。
+- 新发现/修复候选：d5dcc248 六模块只读复审中仅 budget 发现 P2 —— `ImageRule::is_valid` 未校验 `low_edge > 0`/`cap > 0`，`HostConfig::check` 可接受零系数并令图片 token 为 0；#1122 收紧校验，非法规则 `tokens` 返回 `u64::MAX`，`estimate` 回落默认规则，补 budget 与 host-config 回归及 docs/BUDGET.md。独立只读复审 PASS（无 must-fix）。
+- 其余模块 triggers/admission/preroll/obs/archive 本轮无新高价值候选；已合入 #1068/#1062/#1055/#1056/#1088/#1076/#1105 保持。
