@@ -1,0 +1,119 @@
+{
+  "schema": "hyperreactor.ami-real-duplex-rank32-tempcal-heldout-wave/1",
+  "dataset": "AMI manual annotations v1.6.2 plus Mix-Headset WAV",
+  "audio_model": "openai/whisper-small (locally pinned, frozen)",
+  "text_model": "distilbert multilingual (locally pinned, frozen)",
+  "split": {
+    "train_meetings": [
+      "ES2008a"
+    ],
+    "calibration_meeting": [
+      "IS1000a"
+    ],
+    "eval_meeting": [
+      "ES2008b"
+    ],
+    "train_rows": 148,
+    "calibration_rows": 163,
+    "eval_rows": 195,
+    "eval_overlap_rows": 45,
+    "eval_non_overlap_rows": 150
+  },
+  "training": {
+    "head": "LayerNorm -> Linear(1536,32) -> GELU -> Dropout(.10) -> Linear(32,2)",
+    "class_weights": [
+      1.0,
+      1.0
+    ],
+    "label_smoothing": 0.02,
+    "calibration": "scalar temperature fit on IS1000a logits; threshold grid selected on IS1000a non-overlap rows",
+    "seeds": {
+      "gpuhub_a": 231,
+      "gpuhub_b": 232
+    }
+  },
+  "runs": [
+    {
+      "resource": "gpuhub-a",
+      "seed": 231,
+      "train_rows": 148,
+      "calibration_rows": 163,
+      "eval_rows": 195,
+      "all_accuracy": 0.7897435897435897,
+      "all_macro_f1": 0.7606359091045178,
+      "non_overlap_accuracy": 0.7666666666666667,
+      "selective_accuracy": 0.8775510204081632,
+      "selective_coverage": 0.32666666666666666,
+      "threshold": 0.94,
+      "temperature": 1.546189785003662,
+      "head_p95_ms": 0.119087,
+      "checkpoint_bytes": 212169,
+      "checkpoint_sha256": "2c84900bc97f884567f25e0fa0d94fd145c4e4015a1645c00c1fbdbde1865a21"
+    },
+    {
+      "resource": "gpuhub-b",
+      "seed": 232,
+      "train_rows": 148,
+      "calibration_rows": 163,
+      "eval_rows": 195,
+      "all_accuracy": 0.8051282051282052,
+      "all_macro_f1": 0.7790434160305342,
+      "non_overlap_accuracy": 0.78,
+      "selective_accuracy": 0.8863636363636364,
+      "selective_coverage": 0.29333333333333333,
+      "threshold": 0.95,
+      "temperature": 1.596124291419983,
+      "head_p95_ms": 0.129015,
+      "checkpoint_bytes": 212169,
+      "checkpoint_sha256": "0c145260addaf3d08a82550d2f211e42db4e957e42670cff3f538fcb7c83dac5"
+    }
+  ],
+  "aggregate": {
+    "mean_all_accuracy": 0.7974358974358975,
+    "mean_all_macro_f1": 0.769839662567526,
+    "mean_non_overlap_accuracy": 0.7733333333333334,
+    "mean_selective_accuracy": 0.8819573283858998,
+    "mean_selective_coverage": 0.31,
+    "mean_head_p95_ms": 0.124051,
+    "mean_checkpoint_bytes": 212169.0
+  },
+  "comparison": {
+    "baseline": {
+      "name": "AMI Whisper-small 192-unit head (same ES2008b eval, trained ES2008a+IS1000a)",
+      "mean_all_accuracy": 0.8025641025641026,
+      "mean_macro_f1": 0.7875683344454345,
+      "mean_non_overlap_accuracy": 0.78,
+      "mean_selective_accuracy": 0.8064748201438849,
+      "mean_selective_coverage": 0.8966666666666667,
+      "mean_head_p95_ms": 0.14591099999999999,
+      "checkpoint_bytes": 899145
+    },
+    "hidden128_tempcal": {
+      "name": "AMI hidden128 scalar-temperature calibrated head (same held-out split)",
+      "mean_all_accuracy": 0.7923076923076924,
+      "mean_macro_f1": 0.7716376596387455,
+      "mean_non_overlap_accuracy": 0.76,
+      "mean_selective_accuracy": 0.8622895622895623,
+      "mean_selective_coverage": 0.3633333333333333,
+      "mean_head_p95_ms": 0.136984,
+      "checkpoint_bytes": 803209
+    },
+    "result": "Rank32 reduces head footprint to 212169 B and p95 to 0.124051 ms, while mean all accuracy 0.797436 and non-overlap accuracy 0.773333 remain below the 192-unit baseline (0.802564/0.780000). Strict calibration yields selective accuracy 0.881957 at only 0.310000 non-overlap coverage. Keep as a diagnostic latency/footprint trade-off, not an active candidate."
+  },
+  "contract": {
+    "query_or_none_only": true,
+    "overlap_status": "abstain",
+    "execution_authorized": false,
+    "effect_invoked": false,
+    "receipt_order_strict": null,
+    "trigger_replay": "not run in this head-only wave"
+  },
+  "limitations": [
+    "Training, calibration and evaluation use disjoint AMI meetings (ES2008a, IS1000a, ES2008b), so this is a held-out head comparison.",
+    "AMI acts are conservatively mapped to query/none and do not represent HyperReactor stop or redirect labels.",
+    "Whisper decoding and feature extraction are offline and batched.",
+    "Temperature and threshold were calibrated on IS1000a only and were not tuned on ES2008b.",
+    "This head-only wave does not run a separate Trigger replay or measure receipt ordering.",
+    "The two terminal AMI task IDs were safely reused with events and audit retained."
+  ]
+}
