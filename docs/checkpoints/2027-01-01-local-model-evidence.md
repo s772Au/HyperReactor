@@ -64,3 +64,10 @@ Partial defer, stale, overlap, cancelled and low-confidence abstention probes al
 The complete-template-holdout control checkpoint loaded on the Dragonrange RTX 4060 Laptop GPU with CUDA enabled and produced output shape `[1, 4]` for `stop`, `redirect`, `query` and `none`. Peak allocation was 8.898926 MiB. The smoke used a random embedding, invoked no effect, preserved strict receipt order and kept `execution_authorized=false`.
 
 This validates checkpoint compatibility and tensor shape on Dragonrange. It does not validate natural utterances, ASR, microphone capture, AEC, task accuracy or device behavior.
+
+
+## Control-head long GPU stability probe
+
+Each trained control-head checkpoint completed 100,000 head-only CUDA inferences on its RTX 4090D. Mean p50/p95/p99 latency was 0.070845/0.073701/0.081252 ms, with mean maximum sample latency 2.702516 ms and mean peak allocated memory of 9.898926 MiB. Both runs completed without effects and kept `execution_authorized=false`.
+
+This is still head-only timing. It does not establish end-to-end ASR, microphone capture, AEC, transport or device timing.
