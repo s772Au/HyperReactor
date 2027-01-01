@@ -32,7 +32,7 @@ use std::{
 use windows_sys::Win32::{
     Foundation::*,
     Security::{Authorization::*, Isolation::*, *},
-    System::{JobObjects::*, Threading::*},
+    System::{JobObjects::*, SystemInformation::*, Threading::*},
 };
 
 mod launch_facts;
@@ -52,17 +52,94 @@ fn wide_str(s: &str) -> Vec<u16> {
     wide(OsStr::new(s))
 }
 
-// Mitigation policy word for PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY. The word
-// packs one four-bit field per policy; the field holds one option. The
-// positions below were established by experiment on this host (Windows 11
-// build 26300, ARM64): every other encoding tried was rejected by
-// `CreateProcessW` with ERROR_INVALID_PARAMETER, and the kernel-reported
-// policies are checked by the tests.
-const MITIGATION_STRICT_HANDLE_CHECK: u64 = 1 << 24;
-const MITIGATION_EXTENSION_POINT_DISABLE: u64 = 1 << 32;
-const MITIGATION_DYNAMIC_CODE_ALWAYS_OFF: u64 = 1 << 36;
-const MITIGATION_FONT_DISABLE: u64 = 1 << 48;
-const MITIGATION_IMAGE_LOAD_NO_REMOTE: u64 = 1 << 52;
+// These are the documented PROCESS_CREATION_MITIGATION_POLICY_* values from
+// UpdateProcThreadAttribute. The four-bit fields are part of the Windows ABI,
+// so they must remain named and reviewed rather than being inferred from one
+// machine's observed CreateProcessW behaviour.
+const PROCESS_CREATION_MITIGATION_POLICY_STRICT_HANDLE_CHECKS_ALWAYS_ON: u64 =
+    0x0000_0001_u64 << 24;
+const PROCESS_CREATION_MITIGATION_POLICY_EXTENSION_POINT_DISABLE_ALWAYS_ON: u64 =
+    0x0000_0001_u64 << 32;
+const PROCESS_CREATION_MITIGATION_POLICY_PROHIBIT_DYNAMIC_CODE_ALWAYS_ON: u64 =
+    0x0000_0001_u64 << 36;
+const PROCESS_CREATION_MITIGATION_POLICY_FONT_DISABLE_ALWAYS_ON: u64 = 0x0000_0001_u64 << 48;
+const PROCESS_CREATION_MITIGATION_POLICY_IMAGE_LOAD_NO_REMOTE_ALWAYS_ON: u64 =
+    0x0000_0001_u64 << 52;
+
+const MIN_WINDOWS_MAJOR: u32 = 10;
+const MIN_WINDOWS_BUILD: u32 = 15063; // Windows 10 1703, documented mitigation-policy support.
+
+#[link(name = "ntdll")]
+unsafe extern "system" {
+    fn RtlGetVersion(version: *mut OSVERSIONINFOEXW) -> i32;
+}
+
+fn mitigation_architecture_supported(architecture: u16) -> bool {
+    matches!(
+        architecture,
+        PROCESSOR_ARCHITECTURE_INTEL | PROCESSOR_ARCHITECTURE_AMD64 | PROCESSOR_ARCHITECTURE_ARM64
+    )
+}
+
+fn validate_mitigation_platform() -> io::Result<()> {
+    let mut system = SYSTEM_INFO::default();
+    // SAFETY: Windows initializes the caller-owned SYSTEM_INFO structure.
+    unsafe { GetNativeSystemInfo(&mut system) };
+    // SAFETY: SYSTEM_INFO.Anonymous is the documented processor-architecture union.
+    let architecture = unsafe { system.Anonymous.Anonymous.wProcessorArchitecture };
+    if !mitigation_architecture_supported(architecture) {
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            format!(
+                "process mitigation policy requires Windows x86, x64 or ARM64, architecture {architecture}"
+            ),
+        ));
+    }
+
+    let mut version = OSVERSIONINFOEXW {
+        dwOSVersionInfoSize: size_of::<OSVERSIONINFOEXW>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: RtlGetVersion writes exactly the initialized OSVERSIONINFOEXW buffer.
+    let status = unsafe { RtlGetVersion(&mut version) };
+    if status != STATUS_SUCCESS {
+        return Err(io::Error::other(format!(
+            "RtlGetVersion failed with NTSTATUS {status:#x}"
+        )));
+    }
+    if version.dwMajorVersion < MIN_WINDOWS_MAJOR
+        || (version.dwMajorVersion == MIN_WINDOWS_MAJOR
+            && version.dwBuildNumber < MIN_WINDOWS_BUILD)
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            format!(
+                "process mitigation policy requires Windows 10 build {MIN_WINDOWS_BUILD} or newer, found {}.{}.{}",
+                version.dwMajorVersion, version.dwMinorVersion, version.dwBuildNumber
+            ),
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod platform_tests {
+    use super::*;
+
+    #[test]
+    fn mitigation_platform_accepts_supported_windows_architectures() {
+        assert!(mitigation_architecture_supported(
+            PROCESSOR_ARCHITECTURE_INTEL
+        ));
+        assert!(mitigation_architecture_supported(
+            PROCESSOR_ARCHITECTURE_AMD64
+        ));
+        assert!(mitigation_architecture_supported(
+            PROCESSOR_ARCHITECTURE_ARM64
+        ));
+        assert!(!mitigation_architecture_supported(0xffff));
+    }
+}
 
 /// `SE_GROUP_INTEGRITY`, the attribute of a mandatory label SID.
 const SE_GROUP_INTEGRITY: u32 = 0x20;
@@ -123,19 +200,19 @@ impl Mitigations {
     pub const fn bits(self) -> u64 {
         let mut bits = 0;
         if self.strict_handle_checks {
-            bits |= MITIGATION_STRICT_HANDLE_CHECK;
+            bits |= PROCESS_CREATION_MITIGATION_POLICY_STRICT_HANDLE_CHECKS_ALWAYS_ON;
         }
         if self.no_extension_points {
-            bits |= MITIGATION_EXTENSION_POINT_DISABLE;
+            bits |= PROCESS_CREATION_MITIGATION_POLICY_EXTENSION_POINT_DISABLE_ALWAYS_ON;
         }
         if self.no_non_system_fonts {
-            bits |= MITIGATION_FONT_DISABLE;
+            bits |= PROCESS_CREATION_MITIGATION_POLICY_FONT_DISABLE_ALWAYS_ON;
         }
         if self.no_remote_images {
-            bits |= MITIGATION_IMAGE_LOAD_NO_REMOTE;
+            bits |= PROCESS_CREATION_MITIGATION_POLICY_IMAGE_LOAD_NO_REMOTE_ALWAYS_ON;
         }
         if self.no_dynamic_code {
-            bits |= MITIGATION_DYNAMIC_CODE_ALWAYS_OFF;
+            bits |= PROCESS_CREATION_MITIGATION_POLICY_PROHIBIT_DYNAMIC_CODE_ALWAYS_ON;
         }
         bits
     }
@@ -971,6 +1048,10 @@ impl IsolatedWorker {
         setup: Option<&ContainerSetup<'_>>,
         options: &LaunchOptions,
     ) -> Result<Self, LaunchError> {
+        if options.mitigations.bits() != 0 {
+            validate_mitigation_platform()
+                .map_err(|e| fail_with("validate-mitigation-platform", e))?;
+        }
         let path = wide(binary.as_os_str());
         let cwd = wide(
             binary
@@ -1353,3 +1434,4 @@ impl crate::Kernel {
         (code != 0).then_some(code)
     }
 }
+
