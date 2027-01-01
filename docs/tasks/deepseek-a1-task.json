@@ -1,0 +1,50 @@
+{
+  "schema": 1,
+  "task_id": "deepseek-harness-a1-compact-input",
+  "agent_id": "deepseek-harness-design",
+  "level": "A1",
+  "status": "planned",
+  "protocol": "functions",
+  "purpose": "independently propose one bounded improvement to the Ring 1 design prompt",
+  "baseline": {
+    "path": "docs/examples/deepseek-harness-agent.json",
+    "sha256": "9458ad2087f8e6299cf95e7b2565802229b3a51430d14bd9dbbb2ca0ad28062d"
+  },
+  "scope": {
+    "allowed_paths": [
+      "docs/examples/deepseek-harness-agent.json",
+      "docs/checkpoints/"
+    ],
+    "forbidden_paths": [
+      "kernel/src/",
+      "kernel/tests/",
+      "browser/",
+      "package.json"
+    ],
+    "preserved_rights": [
+      "fire",
+      "commit",
+      "inference",
+      "message"
+    ],
+    "max_actions": 0,
+    "management": false
+  },
+  "input": "Use only the supplied baseline contract. The task is planned and must be evaluated offline before any live run. Return exactly one JSON object with task_id set to deepseek-harness-a1-compact-input, hypothesis as a string, change_scope as an object with paths array and kind string, baseline as an object containing the exact path and sha256, candidate as an object containing summary string, rights array unchanged, and actions array empty, metrics as an array of strings, risks as an array of strings, rollback as a string, and next_check as a string. Propose one measurable prompt or context improvement. Do not use Markdown fences. Do not edit files, execute commands, claim an unobserved test, add permissions, or change the success criteria.",
+  "output": {
+    "required_fields": [
+      "task_id",
+      "hypothesis",
+      "change_scope",
+      "baseline",
+      "candidate",
+      "metrics",
+      "risks",
+      "rollback",
+      "next_check"
+    ],
+    "max_bytes": 12000
+  },
+  "evaluator": "tools/evaluate-harness-proposal.mjs",
+  "evidence": []
+}

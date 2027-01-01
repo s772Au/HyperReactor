@@ -1,0 +1,26 @@
+{
+  "schema": 1,
+  "agent": {
+    "id": "deepseek-harness-design",
+    "provider": "deepseek-official",
+    "model": "deepseek-chat",
+    "resource_coordinator": {
+      "kind": "hyperreactor-resource-queue",
+      "mode": "read_only_observation",
+      "auto_renew": false,
+      "paid_actions": false
+    }
+  },
+  "current_level": "A0",
+  "maturity": "mvp",
+  "levels": [
+    {"id":"A0","name":"assist","status":"verified"},
+    {"id":"A1","name":"bounded_owner","status":"planned"},
+    {"id":"A2","name":"independent_evaluator","status":"planned"},
+    {"id":"A3","name":"recursive_process_improver","status":"planned"},
+    {"id":"A4","name":"bounded_self_improver","status":"planned"}
+  ],
+  "records": [
+    {"id":"slice2-offline-config","level":"A0","status":"verified","evidence":["kernel/tests/harness_deepseek.rs","docs/examples/deepseek-harness-agent.json"]}
+  ]
+}

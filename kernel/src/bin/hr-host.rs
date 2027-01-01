@@ -117,7 +117,7 @@ const DEVICE_HELLO_SECONDS: u64 = 60;
 /// 30 seconds for that; killing it earlier would leave the browser behind.
 const DEVICE_SHUTDOWN_SECONDS: u64 = 45;
 
-const USAGE: &str = "usage: hr-host --config <path> [--headless|--headed] [--panel-port N] [--run-id ID] [--self-test]\n       hr-host --config <path> --operator-port N --operator-token-file PATH --operator-actor NAME (explicit opt-in local operator endpoint)\n       hr-host --config <path> --operator-port N --operator-token-file PATH --operator-actor NAME --operator-harness --self-test (diagnostic recorded-device harness)\n       hr-host --config <path> --recovery-check [--recovery-resume | --recovery-receipts]\n       hr-host --audit-journal-check <existing-path> [--audit-journal-max-bytes N]\n       hr-host --audit-journal-read <existing-path> [--audit-journal-after-seq N] [--audit-journal-limit M<=1000] [--audit-journal-max-bytes N]\n              [--audit-journal-kind KIND] [--audit-journal-round N] [--audit-journal-failures-only] [--audit-journal-trigger LABEL]\n              [--audit-journal-trigger-kernel N] [--audit-journal-trigger-slot N] [--audit-journal-trigger-generation N]\n       hr-host audio-file <path> [--max-chunk-bytes N]\n       hr-host audio-request --config <host.json> --wav <local.wav> --trigger <T#> --channel <channel> [--feed N] [--max-chunk-bytes N]\n       hr-host goals <apply|verify|status> --db <path> --operator <name> ... (see hr-host goals --help)\n       hr-host privacy label-node <existing-archive.sqlite> <node> [--add security,privacy,health] [--remove ...]\n       hr-host privacy label-item <existing-archive.sqlite> <node> <zero-based-pos> [--add ...] [--remove ...]\n       hr-host privacy project-visible <existing-archive.sqlite> <source-node> --allowed none|security,privacy,health --marker <explicit-redaction-marker>\n       hr-host privacy show-projection <existing-archive.sqlite> <projection-node> --allowed none|security,privacy,health";
+const USAGE: &str = "usage: hr-host --config <path> [--headless|--headed] [--panel-port N] [--run-id ID] [--self-test] [--capture-model-text PATH]\n       hr-host --config <path> --operator-port N --operator-token-file PATH --operator-actor NAME (explicit opt-in local operator endpoint)\n       hr-host --config <path> --operator-port N --operator-token-file PATH --operator-actor NAME --operator-harness --self-test (diagnostic recorded-device harness)\n       hr-host --config <path> --recovery-check [--recovery-resume | --recovery-receipts]\n       hr-host --audit-journal-check <existing-path> [--audit-journal-max-bytes N]\n       hr-host --audit-journal-read <existing-path> [--audit-journal-after-seq N] [--audit-journal-limit M<=1000] [--audit-journal-max-bytes N]\n              [--audit-journal-kind KIND] [--audit-journal-round N] [--audit-journal-failures-only] [--audit-journal-trigger LABEL]\n              [--audit-journal-trigger-kernel N] [--audit-journal-trigger-slot N] [--audit-journal-trigger-generation N]\n       hr-host audio-file <path> [--max-chunk-bytes N]\n       hr-host audio-request --config <host.json> --wav <local.wav> --trigger <T#> --channel <channel> [--feed N] [--max-chunk-bytes N]\n       hr-host goals <apply|verify|status> --db <path> --operator <name> ... (see hr-host goals --help)\n       hr-host privacy label-node <existing-archive.sqlite> <node> [--add security,privacy,health] [--remove ...]\n       hr-host privacy label-item <existing-archive.sqlite> <node> <zero-based-pos> [--add ...] [--remove ...]\n       hr-host privacy project-visible <existing-archive.sqlite> <source-node> --allowed none|security,privacy,health --marker <explicit-redaction-marker>\n       hr-host privacy show-projection <existing-archive.sqlite> <projection-node> --allowed none|security,privacy,health";
 
 /// The command line.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -138,6 +138,8 @@ struct Args {
     /// Reproduce a recorded run: kept in the manifest and both host events.
     run_id: Option<String>,
     self_test: bool,
+    /// Write the latest bounded free-text model proposal to this explicit local path.
+    capture_model_text: Option<PathBuf>,
     /// One-shot recovery probe: use a deterministic in-process recording device,
     /// print the restored report/status JSON and exit instead of running the loop.
     recovery_check: bool,
@@ -281,6 +283,11 @@ fn parse_args(argv: impl Iterator<Item = String>) -> Result<Option<Args>, String
             }
             "--operator-harness" => args.operator_harness = true,
             "--self-test" => args.self_test = true,
+            "--capture-model-text" => {
+                args.capture_model_text = Some(PathBuf::from(
+                    argv.next().ok_or("--capture-model-text needs a path")?,
+                ));
+            }
             "--recovery-check" => args.recovery_check = true,
             "--recovery-resume" => args.recovery_resume = true,
             "--recovery-receipts" => args.recovery_receipts = true,
@@ -3803,6 +3810,20 @@ fn run(args: Args) -> i32 {
     if let Some(endpoint) = &operator_endpoint {
         summary["operator"] = json!(endpoint);
     }
+    if let Some(path) = args.capture_model_text.as_ref() {
+        let capture = json!({
+            "schema": 1,
+            "present": host.last_model_text().is_some(),
+            "text": host.last_model_text().unwrap_or_default(),
+            "text_bytes": host.last_model_text().map_or(0, str::len),
+            "output_types": host.last_model_output_types(),
+            "event_types": host.last_model_event_types(),
+            "failure_kind": host.last_model_failure_kind(),
+        });
+        if let Err(error) = std::fs::write(path, format!("{capture}\n")) {
+            eprintln!("hr-host: cannot write captured model text `{}`: {error}", path.display());
+        }
+    }
     let mut out = std::io::stdout().lock();
     let _ = writeln!(out, "{summary}");
     let _ = out.flush();
@@ -4038,5 +4059,3 @@ fn main() -> ExitCode {
     }
     ExitCode::from(run(args) as u8)
 }
-
-
