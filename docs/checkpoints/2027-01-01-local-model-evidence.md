@@ -291,3 +291,8 @@ A two-server AMI prefix/revision run compared a lower-dropout, lower-learning-ra
 ## Whisper-small ASR robust-head corrected wave
 
 Both GPUHub servers reran the frozen Whisper-small plus multilingual DistilBERT head with explicit `models/whisper-small` staging. GPUHub-A/B all-row accuracy was 0.937500/0.945833, non-overlap accuracy 0.958763/0.969072, selective accuracy 0.978610/0.973545 at 0.963918/0.974227 coverage and head p95 0.241962/0.111753 ms. Mean all-row accuracy 0.941667 exceeded the Whisper-tiny robust-head mean of 0.912500. The two checkpoints are advisory candidates only. Overlap forced abstention, empty-transcript rejection, strict receipt order, `execution_authorized=false` and `effect_invoked=false` held.
+
+
+## AMI Whisper-small real-head comparison
+
+Both GPUHub servers completed the corrected AMI Whisper-small run on the fixed meeting-level split. GPUHub-A/B all-row accuracy was 0.769231/0.800000, non-overlap accuracy 0.746667/0.773333 and selective accuracy 0.787879/0.807692. The mean all-row accuracy 0.784615 was below the Whisper-tiny mean 0.802564, so both adapter checkpoints are retained as negative controls only. Overlap abstention, strict receipt order and effect-free execution held.

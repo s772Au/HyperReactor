@@ -243,3 +243,8 @@ The independent low-dropout, lower-learning-rate AMI head is summarized in [evid
 ## Whisper-small ASR robust-head wave
 
 The corrected two-server Whisper-small decoder-transcript fusion wave is summarized in [evidence/HVB-ASR-ROBUST-SMALL-WAVE-20270101.md](evidence/HVB-ASR-ROBUST-SMALL-WAVE-20270101.md) and [evidence/hvb-asr-robust-small-wave-20270101.json](evidence/hvb-asr-robust-small-wave-20270101.json). It improves the bounded Whisper-tiny robust-head comparison, while remaining an advisory query/none specialist pending an independent holdout and full policy-label mapping.
+
+
+## AMI Whisper-small real-head comparison
+
+The two-server AMI Whisper-small comparison is summarized in [evidence/AMI-REAL-HEAD-WHISPER-SMALL-WAVE-20270101.md](evidence/AMI-REAL-HEAD-WHISPER-SMALL-WAVE-20270101.md) and [evidence/ami-real-head-whisper-small-wave-20270101.json](evidence/ami-real-head-whisper-small-wave-20270101.json). It is published as a negative-control comparison because the fixed meeting-level split favored the existing Whisper-tiny real-head mean accuracy.
