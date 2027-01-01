@@ -1,0 +1,99 @@
+{
+  "schema": "hyperreactor.minds14.whisper-small-fusion-hidden128-wave.aggregate/1",
+  "generated_utc": "2027-01-01",
+  "dataset": "PolyAI/minds14 zh-CN paired audio and transcription local parquet",
+  "license": "CC BY 4.0",
+  "audio_model": "openai/whisper-small",
+  "text_model": "distilbert-base-multilingual-cased",
+  "encoders": "frozen",
+  "trainable": "128-unit paired fusion head",
+  "rows": 502,
+  "train_rows": 401,
+  "dev_rows": 101,
+  "classes": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13
+  ],
+  "results": [
+    {
+      "server": "GPUHub-A",
+      "task_id": "minds14-small-fusion-gpuhub-a-20270101",
+      "seed": 301,
+      "accuracy": 0.9405940594059405,
+      "macro_f1": 0.9405400761703282,
+      "head_p95_ms": 0.171879,
+      "checkpoint_bytes": 809289,
+      "checkpoint_sha256": "415ed188d322ba612474ea9d7fcf65f787be9b0890ba0ce1cd47d3e610f6117b"
+    },
+    {
+      "server": "GPUHub-B",
+      "task_id": "minds14-small-fusion-gpuhub-b-20270101",
+      "seed": 302,
+      "accuracy": 0.9108910891089109,
+      "macro_f1": 0.9058268311138338,
+      "head_p95_ms": 0.100321,
+      "checkpoint_bytes": 809289,
+      "checkpoint_sha256": "1232474dac70151d345440351eca538b35a34cd73af57ca7f72624a47bfaff4e"
+    }
+  ],
+  "comparison": {
+    "mean_accuracy_hidden128_retry": 0.9257425742574257,
+    "mean_macro_f1_hidden128_retry": 0.923183453642081,
+    "mean_head_p95_ms_hidden128_retry": 0.1361,
+    "baseline_mean_accuracy_hidden256": 0.915842,
+    "baseline_mean_macro_f1_hidden256": 0.916665,
+    "baseline_mean_head_p95_ms_hidden256": 0.133727,
+    "baseline_checkpoint_bytes": 1603401,
+    "checkpoint_reduction_percent": 49.526724755691184
+  },
+  "trigger_replay": {
+    "statuses": [
+      "defer",
+      "suggestion",
+      "abstain",
+      "abstain",
+      "abstain",
+      "abstain",
+      "abstain"
+    ],
+    "receipt_order_strict": true,
+    "execution_authorized": false,
+    "effect_invoked": false
+  },
+  "selection": "advisory-candidate",
+  "checkpoints": [
+    {
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/minds14-small-fusion-hidden128-retry-gpuhub-a-20270101.pt",
+      "source_artifact": "MINDS14-WHISPER-SMALL-HIDDEN128-RETRY-WAVE-20270101/minds14-small-fusion-gpuhub-a-20270101/result.pt",
+      "bytes": 809289,
+      "sha256": "415ed188d322ba612474ea9d7fcf65f787be9b0890ba0ce1cd47d3e610f6117b",
+      "status": "advisory-candidate"
+    },
+    {
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/minds14-small-fusion-hidden128-retry-gpuhub-b-20270101.pt",
+      "source_artifact": "MINDS14-WHISPER-SMALL-HIDDEN128-RETRY-WAVE-20270101/minds14-small-fusion-gpuhub-b-20270101/result.pt",
+      "bytes": 809289,
+      "sha256": "1232474dac70151d345440351eca538b35a34cd73af57ca7f72624a47bfaff4e",
+      "status": "advisory-candidate"
+    }
+  ],
+  "limitations": [
+    "Generic 14-class banking labels remain unchanged and are not HyperReactor policy labels.",
+    "The comparison excludes microphone capture, streaming ASR, AEC, queue contention, device I/O and Host acknowledgement.",
+    "Raw audio and private checkpoints remain outside the repository.",
+    "Two seeds show material server/seed variance.",
+    "This retry is published separately from the earlier hidden-128 two-seed wave to preserve provenance."
+  ]
+}

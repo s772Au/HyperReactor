@@ -395,3 +395,9 @@ The new speaker-disjoint Speech Commands compact96 wave is documented in [eviden
 
 The public evidence [SLUE-HVB-PARTIAL-REVISION-HIDDEN64-WEIGHTED-WAVE-20270101](evidence/SLUE-HVB-PARTIAL-REVISION-HIDDEN64-WEIGHTED-WAVE-20270101.md) adds a 64-unit weighted-final head. Mean final accuracy is 0.918750, mean head p95 is 0.153554 ms and each checkpoint is 409,737 bytes. It remains advisory because this is an offline prefix approximation with query/none labels and no device replay.
 
+
+
+
+## MINDs14 Whisper-small hidden-128 retry wave
+
+The independent seeds-301/302 retry is documented in [evidence/MINDS14-WHISPER-SMALL-HIDDEN128-RETRY-WAVE-20270101.md](evidence/MINDS14-WHISPER-SMALL-HIDDEN128-RETRY-WAVE-20270101.md) and [evidence/minds14-whisper-small-hidden128-retry-wave-20270101.json](evidence/minds14-whisper-small-hidden128-retry-wave-20270101.json). It remains an advisory candidate because the benchmark uses generic labels and mean head latency is slightly above the 256-unit comparison.
