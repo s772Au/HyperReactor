@@ -663,6 +663,7 @@ impl Kernel {
             .map_or(&[], Vec::as_slice)
     }
 
+    #[cfg(test)]
     pub(crate) fn scheduler_expiry_deadline(&self, now: u64) -> Option<u64> {
         self.scheduler_expiry_slots
             .range((now.saturating_add(1))..)
