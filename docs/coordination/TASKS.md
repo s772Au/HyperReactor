@@ -28,7 +28,7 @@
 | gpu-fastpath-baseline | P2 | 维护文字/音频规则 fast path 的公开基线和停止条件 | Issue #727、公开实验产物 | 提交、版本、种子、夹具、指标、停止条件齐全 | done（规则基线） |
 | public-coordination-refresh | P2 | 合并后刷新主线、任务和 PR 基线 | `docs/coordination/` | 同一变更同步 CURRENT、TASKS、CLAIMS、MERGE_QUEUE | done（本次刷新） |
 | resident-transport-length | P1 | 用公开 stub 复现同一 Resident Host 多轮 transport failed:length | `kernel/src/transport/`, resident tests, docs | #888 已覆盖同连接短 Content-Length，继续补真实多轮对应和 no-replay 证据 | review（#888，Issue #854） |
-| resident-function-call-stub | P1 | 为 Responses function_call 解析补无密钥 stub 回归 | `kernel/src/host/`, resident tests | valid/malformed/multiple calls, ordinary text non-action, receipt and freshness checks | available（Issue #855） |
+| resident-function-call-stub | P1 | 为 Responses function_call 解析补无密钥 stub 回归 | `kernel/src/host/`, resident tests | 当前 main 已覆盖 function_call、普通文本、身份冲突、缺失和重复完成 | done（#855） |
 | journal-lock-lease-race | P1 | 维护 revocation journal lease 的并发安全和回收边界 | `kernel/src/history.rs`, history lock tests | #875 已合入，shared lease 不误删，CI 全绿 | done（#875） |
 | minds14-real-paired-replay | P2 | 复核双 GPUHub MINDs14 paired replay 与安全边界 | `research/duplex/` | #872 已合入，固定 data/split hash、来源许可、execution_authorized=false | done（#872） |
 | specialist-synthetic-evidence | P2 | 审查 target/motion specialist synthetic evidence | `research/specialists/`, docs | 只保留 read-only/advisory，补复现和环境边界后再转 Ready | claimed（#876 draft） |
