@@ -1,6 +1,6 @@
 # 合并队列
 
-更新时间：2027-01-01 11:32 UTC
+更新时间：2027-01-01 11:37 UTC
 当前基线：`origin/main` `4007e88fc8a1b37e416cf3ffbed2a3a96ad7e9f7`
 
 ## 候选条件
@@ -15,10 +15,10 @@
 
 ## 当前候选
 
-当前候选（2027-01-01 11:32 UTC 快照）：
+当前候选（2027-01-01 11:37 UTC 快照）：
 
-- 当前开放 PR 共 2 个：**#997** DR 长跑 harness（head `ee7cf092`，core 运行中）和 **#968** 协作账本刷新（docs-only）。
-- #1001/#1002 已合入并从候选移除；#1005 已关闭为其 superseded baseline，不再恢复。
+- 当前开放 PR 共 3 个：**#1008** QA archive 批次（head `6b6667f4`，base `4007e88f`，3 个原子提交：OS 锁/路径身份、权威有界读、恢复 writer 固定容量；独立复核 PASS，本地 lib 478/1 ignored、fmt 与 Clippy ratchet PASS，三项 GitHub CI 运行中）、**#997** DR 长跑 harness（head `ee7cf092`，core 运行中）和 **#968** 协作账本刷新（docs-only）。
+- #1001/#1002 已合入并从候选移除；#1000/#1005 由 Governance 关闭为 superseded 并保留分支/提交证据，不再恢复。
 
 此前 06:22 UTC 及更早的合并记录保留在下方历史段落；新候选以当前基线和当前候选清单为准。
 ## 待重查

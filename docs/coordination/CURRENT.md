@@ -1,6 +1,6 @@
 # 当前主线
 
-更新时间：2027-01-01 11:32 UTC
+更新时间：2027-01-01 11:37 UTC
 核验基线：`origin/main` `4007e88fc8a1b37e416cf3ffbed2a3a96ad7e9f7`
 
 ## 已核验完成
@@ -109,11 +109,12 @@
 - 该记录使用 reference transcript，源 taxonomy 没有 stop/redirect 标签，不能解释为 ASR、真人对话、实时延迟或生产 Trigger 准确率。
 - 当前主线已核验到 `1d31ff36a71a87e252cfc19581f6be4624908329`，没有待合入的代码 PR；本次治理刷新 #926 已合入。
 
-## 2027-01-01 QA 缺陷治理循环（11:32 UTC）
+## 2027-01-01 QA 缺陷治理循环（11:37 UTC）
 
 - 当前核验基线为 `origin/main` `4007e88fc8a1b37e416cf3ffbed2a3a96ad7e9f7`。#1001/#1002 已合入并清理近期 Clippy 基线漂移；MOT17 文档证据批次也已合入。main CI 状态以 GitHub 实时为准，不宣称全绿。
-- 开放 PR 审计快照 2 个：#997（DR 长跑测试纳入 sensor/effector 套件，head `ee7cf092`，unix-adapter 与 trigger-regression 通过，core 运行中）和 #968（本账本刷新，docs-only，需基于此基线复核）。已关闭/取代的 #1005 不再列为候选。
+- 开放 PR 审计快照 3 个：#1008（QA archive 批次，head `6b6667f4`，base `4007e88f`，3 个原子提交 AR1 `912c7e92`/AR3 `efa3ebf7`/AR2 `6b6667f4`，6 文件含 kernel/Cargo.toml feature；独立复核 PASS，本地 lib 478 passed/1 ignored、fmt 与 Clippy ratchet PASS，GitHub CI 运行中）、#997（DR 长跑测试纳入 sensor/effector 套件，head `ee7cf092`，unix-adapter 与 trigger-regression 通过，core 运行中）和 #968（本账本刷新，head `5bfa0d4b`，docs-only）。#1000/#1005 已由 Governance 关闭为 superseded 并保留分支证据，不再列为候选。
+- archive 批次残余边界：#1008 的 OS 锁只完全串行化新版本；旧版 create_new/PID 协议仍保留极小 unlink 窗口；恢复 writer 的等待入队可能在健康 writer 排空有界通道时阻塞维护线程，已在 PR 明确记录；非 Unix/Windows 平台文件身份不可用而 fail-closed。
 - DR Win11 长跑已在镜像提交 `a02508b4860887b73fa2e4251da5699d3e279ada` 执行 `test:infra` 5 轮，5/5 通过，0 失败、0 超时。该镜像早于当前 main，结果只作为部署/资源基线，不替代当前提交的 CI。
 - 资源观察：DR 记录显示 Node 峰值约 63.5 MiB private、210 handles；rustc 编译峰值约 2.1 GiB private，不能归因于 Host 泄漏。原始日志留在 DR，不上传仓库。
-- 开放 Issue 仍按 GitHub 实时状态处理，本轮不自动关闭。审计结论必须逐项复现，不能把历史快照直接当成当前缺陷。
+- 开放 Issue 16 个，本轮自动关闭 0 条，按 GitHub 实时状态处理。审计结论必须逐项复现，不能把历史快照直接当成当前缺陷。
 - 协作规则：docs-only 账本不修改运行时代码；分支强推前先核对协作者提交，后续优先 fast-forward 或明确恢复祖先关系。
