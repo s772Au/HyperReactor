@@ -140,3 +140,9 @@
 
 - #900 records a two-server EasyOCR CUDA smoke with six repeated requests and a disclosed 4/5 synthetic-line result because the CJK font was unavailable.
 - This remains a non-production, read-only replay without weights, screenshots or raw frames.
+
+
+## Specialist observations and Host runtime replay · #906
+
+- #906 records dual-GPUHub specialist envelope replay with current suggestions and lifecycle abstentions.
+- Host/ProgramCtx runtime checks keep rights, receipts, cancellation and emergency stop authoritative. Specialist observations remain advisory and effect-free.
