@@ -43,3 +43,10 @@ These results support adapter and lifecycle integration. They do not promote a p
 A frozen multilingual DistilBERT head was trained on explicitly authored synthetic utterances for `stop`, `redirect`, `query` and `none` on both GPUHub servers. Each run used 240 training rows and 80 validation rows. Mean accuracy and macro-F1 were 1.000000 on this authored set, with mean head p95 of 0.180837 ms.
 
 Lifecycle probes covered final, partial, stale, overlap, cancelled and low-confidence inputs. Partial defer, each abstention path and strict receipt ordering held on both runs, and no event authorized execution. This is a label and lifecycle integration artifact only. It does not measure natural speech, ASR, microphone capture, AEC, streaming timing, device effects or production policy quality.
+
+
+## Control-head GPU stability probe
+
+Each trained control-head checkpoint completed 5,000 head-only CUDA inferences on its RTX 4090D. Across the two runs, mean p50/p95/p99 latency was 0.070998/0.074769/0.082012 ms, with mean peak allocated memory of 9.898926 MiB. Both probes used no effect and kept `execution_authorized=false`.
+
+This is a short head-only stability probe. It does not establish end-to-end ASR, microphone capture, AEC, network timing or device behavior.
