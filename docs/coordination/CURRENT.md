@@ -1,7 +1,7 @@
 # 当前主线
 
-更新时间：2027-01-01 17:26 UTC
-核验基线：`origin/main` `cb4478cfae1dbf29cb8d9053e31538a1e1cc76c2`
+更新时间：2027-01-01 17:32 UTC
+核验基线：`origin/main` `d79498093331ff7c5e8a229f2a5d2b8e8accc1e6`
 
 ## 已核验完成
 
@@ -173,8 +173,8 @@
 - 账本清理：移除已合入任务的 stale active 认领文字（`qa-budget-trim` 已随 #1043 `b16b3d6b` 释放、`qa-resident-tick-events` 已随 #1055 `3062b133` 释放），保留历史合并记录。
 - Dragonrange 证据（`e7b906a0`，2027-01-01 17:02:47–17:07:31 UTC）：`test:host` hot runs 2/2 完成、无超时；每轮候选进程 17；最大约 248/257 MiB 与 170/185 MiB working/private，229–231 handles，26–27 threads；原始日志保留在 Dragonrange。
 
-## 2027-01-01 QA 缺陷治理循环（17:26 UTC）
+## 2027-01-01 QA 缺陷治理循环（17:32 UTC）
 
-- 当前核验基线已推进至 `origin/main` `cb4478cfae1dbf29cb8d9053e31538a1e1cc76c2`。该提交仅新增 MOT17 motion negative-control 研究证据，未改变本轮治理结论；#1055 仍以合并提交 `3062b133` 计，#1056 仍以 `8dcd5fa6` 计。
+- 当前核验基线已推进至 `origin/main` `d79498093331ff7c5e8a229f2a5d2b8e8accc1e6`。该提交及前一提交仅新增 MOT17 研究证据，未改变本轮治理结论；#1055 仍以合并提交 `3062b133` 计，#1056 仍以 `8dcd5fa6` 计。
 - 当前开放 PR 仅 **#1053**，为三份台账的 docs-only 刷新；#1052、#1059 均已关闭且 superseded。`obs` 复现事实保持 `obs 56`、`obs_report 22`、`lib 487/1 ignored`，早先的 obs 54 计数是误报。
 - 当前认领仅保留 `docs/coordination/` 与 `qa-catchup-terminal-debt`，Resident TickEvent 和饱和预算认领均已随 #1055/#1056 合入释放。
