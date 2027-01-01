@@ -1,8 +1,8 @@
 {
   "schema": "hyperreactor.checkpoint-bundle/v1",
   "generated_utc": "2027-01-01",
-  "count": 94,
-  "total_bytes": 59527278,
+  "count": 96,
+  "total_bytes": 59530044,
   "scope": "Non-empty Torch checkpoints below 5 MB from the two GPUHub training runs",
   "loading": "Use the public source adapters and torch.load(path, map_location=\"cpu\", weights_only=True) for inspection. Checkpoints are advisory artifacts and do not authorize effects.",
   "exclusions": [
@@ -670,6 +670,20 @@
       "bytes": 220489,
       "sha256": "d7c1b205e08031c498e7b44b476f52c85acda34a71d18743999fb44435b59cde",
       "status": "advisory-candidate"
+    },
+    {
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/mot17-velocity-smoothing-fixed-gpuhub-a-20270101.pt",
+      "source_artifact": "mot17-velocity-smoothing-fixed-gpuhub-a-20270101/result.pt",
+      "bytes": 1383,
+      "sha256": "e2230791b47dbce264dd638eba1c7c8340ccf1ce056ec967ce09288941dba520",
+      "status": "negative-control"
+    },
+    {
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/mot17-velocity-smoothing-fixed-gpuhub-b-20270101.pt",
+      "source_artifact": "mot17-velocity-smoothing-fixed-gpuhub-b-20270101/result.pt",
+      "bytes": 1383,
+      "sha256": "cf5429f3f97b497a8268b2efed7a7c7f0d65fbf589744f52fdad670b998454b3",
+      "status": "negative-control"
     }
   ]
 }

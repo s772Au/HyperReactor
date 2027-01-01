@@ -1,0 +1,60 @@
+{
+  "schema": "hyperreactor.mot17.velocity-smoothing-fixed-wave/1",
+  "generated_utc": "2027-01-01",
+  "source": "Lekim89/MOT17 annotation mirror, MOT17-02-FRCNN gt.txt",
+  "license_metadata": "other; follow original MOTChallenge terms and citation requirements",
+  "sequence": "MOT17-02-FRCNN",
+  "parameters": {
+    "alpha": 0.7,
+    "acceleration_threshold_px": 0.4
+  },
+  "execution_authorized": false,
+  "gpuhub_a": {
+    "checkpoint_sha256": "e2230791b47dbce264dd638eba1c7c8340ccf1ce056ec967ce09288941dba520",
+    "constant_velocity": {
+      "ade_px": 1.424314832804964,
+      "fde_px": 2.388442309977243,
+      "p95_fde_px": 9.219538846320088,
+      "ema_fraction": 0.0
+    },
+    "selected_gate": {
+      "ade_px": 1.424314428373322,
+      "fde_px": 2.388442073795547,
+      "p95_fde_px": 9.219538846320088,
+      "ema_fraction": 0.4246609124537608
+    },
+    "delta_vs_constant_velocity": {
+      "fde_px": -2.36181695978388E-07,
+      "p95_fde_px": 0.0,
+      "ade_px": -4.044316419538063E-07
+    }
+  },
+  "gpuhub_b": {
+    "checkpoint_sha256": "cf5429f3f97b497a8268b2efed7a7c7f0d65fbf589744f52fdad670b998454b3",
+    "constant_velocity": {
+      "ade_px": 1.202917436054222,
+      "fde_px": 2.0440055293990125,
+      "p95_fde_px": 8.014824605997196,
+      "ema_fraction": 0.0
+    },
+    "selected_gate": {
+      "ade_px": 1.2029170448314066,
+      "fde_px": 2.0440051641140156,
+      "p95_fde_px": 8.014824605997196,
+      "ema_fraction": 0.5333138515488018
+    },
+    "delta_vs_constant_velocity": {
+      "fde_px": -3.652849969171257E-07,
+      "p95_fde_px": 0.0,
+      "ade_px": -3.9122281547676607E-07
+    }
+  },
+  "status": "negative-control",
+  "limitations": [
+    "Single MOT17 sequence and track-ID split with oracle track centers.",
+    "The fixed gate does not materially improve constant velocity.",
+    "An earlier offline analysis used an incorrect acceleration-unit scale and is excluded from metrics.",
+    "No detector association, camera calibration or physical capture is measured.",
+    "The adapter is advisory-only and effect-free."
+  ]
+}
