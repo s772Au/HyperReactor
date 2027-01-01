@@ -6603,7 +6603,7 @@ impl Host {
                 wake = Some(wake.map_or(at, |due| due.min(at)));
             }
         };
-        for &index in kernel.scheduler_timer_slots() {
+        for &index in kernel.scheduler_slots() {
             let slot = &kernel.slots[index];
             if slot.state == crate::State::Vacant {
                 continue;
@@ -6611,9 +6611,9 @@ impl Host {
             if let Some(at) = slot.scheduled_us(index) {
                 offer(at);
             }
-        }
-        if let Some(expiry) = kernel.scheduler_expiry_deadline(now) {
-            offer(expiry);
+            if let Some(expiry) = slot.expiry_us() {
+                offer(expiry);
+            }
         }
         wake
     }
@@ -7779,4 +7779,3 @@ fn tool_trigger_config(program: u64, function: &str) -> TriggerConfig {
     config.limits.expires_at_us = Some(u64::MAX);
     config
 }
-
