@@ -1,6 +1,6 @@
 # 当前主线
 
-更新时间：2027-01-01 14:22 UTC
+更新时间：2027-01-01 14:31 UTC
 核验基线：`origin/main` `c4a6c206cbe8475e4147dcba2389d402a0abfa17`
 
 ## 已核验完成
@@ -135,8 +135,8 @@
 - 开放 Issue 11 个；本轮 QA 自动关闭 0 条，按 GitHub 实时状态处理。
 - 新 P1 候选（audit-archive 复核，未实现）：合法 `max_catch_up` 无上界，CatchUp 一次调度可生成超过恢复格式上限的 owed_due/TickEvent（例 70000），导出成功但 restore 拒绝，极大值有 OOM 风险；将作为独立契约边界 PR 先红后绿修复，当前 #1030 账本不宣称已修复。
 
-## 2027-01-01 QA 缺陷治理循环（14:22 UTC）
+## 2027-01-01 QA 缺陷治理循环（14:31 UTC）
 
 - 当前核验基线为 `origin/main` `c4a6c206cbe8475e4147dcba2389d402a0abfa17`（#1031 CatchUp 上限修复合入）。#1031 已在 `c4a6c206` 合入（原 PR head `dc0805a5`，契约上界 65536 与 checkpoint 单槽常量共享）；#1030 治理账本已在 `715514fd` 合入；#1029 triggers Wave2 已在 `17692d25` 合入。
-- 开放 PR 审计快照 0 个；当前无开放 PR，无零歧义机械关闭项。开放 Issue 11 个，本轮 QA 自动关闭 0 条。
-- P1 仍未完整闭环（本地预修，未创建 PR）：#1031 仅限制 `max_catch_up` 契约上界，多槽合计 16×65536 仍可超过全快照恢复上限 1,000,000，且单次 CatchUp 结算仍可输出 >128 条 TickEvent。独立复核要求同时修复 fresh Coalesce 吸收旧 trailing 后可能出现 129 条事件，并更新 `kernel/src/contract/field.rs`、`docs/CONTRACT.md`、`docs/CONFIG.md`、`docs/HOST.md` 的公开契约说明。`qa-catchup-debt-p1` 认领已扩展至这些文档，后续将先红后绿并以独立 P1 契约边界 PR 交付。
+- 开放 PR 审计快照 3 个：#1033（本账本刷新，docs-only）、#1034（docs(coordination): record Dragonrange infra long-run，head `0d036f14`，base `c4a6c206`；GitHub 三项 CI 运行中）和 #1035（P1 后续契约边界修复，head `0dd96cbe`，base `c4a6c206`，7 文件；独立复核 PASS；本地 kernel_contract 61、contract_delta 41、contract_doc 6、host_recovery 29、lib 481 passed/1 ignored、fmt/Clippy ratchet/all-targets 通过；GitHub 三项 CI 运行中）。无零歧义机械关闭项。开放 Issue 11 个，本轮 QA 自动关闭 0 条。
+- P1 后续已提交 PR #1035（`0dd96cbe`）：在 #1031 基础上增加跨槽债务总预算 1,000,000 与单槽运行时钳制、每次结算 TickEvent 最多 128 条（fresh Coalesce 吸收的 1 条计入同一预算），并同步 `kernel/src/contract/field.rs`、`docs/CONTRACT.md`、`docs/CONFIG.md`、`docs/HOST.md` 的公开契约/观测前缀/旧快照 fail-closed 说明；独立复核 PASS。
