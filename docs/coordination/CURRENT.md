@@ -1,7 +1,7 @@
 # 当前主线
 
-更新时间：2027-01-01 00:00 UTC
-核验基线：`origin/main` `e4d98e0f07d17c6d9abc4feefd5f78d8188fb2c3`
+更新时间：2027-01-01 00:45 UTC
+核验基线：`origin/main` `00943c0346faca3e3c1d1660a59abbba1f87fea5`
 
 ## 已核验完成
 
@@ -61,3 +61,14 @@
 - #839 和 #840 只补充公开 duplex 研究证据，未改变运行时权限或设备行为。
 - #856 已将独立 run/profile/observation identity 写入公共租约格式，旧计划保持兼容，路径仍由本地适配器私有映射。
 - Dragonrange 无外部模型长测已验证 5 次失败路径可停止、3 个独立 profile 可并发且停止后无 Host 残留，15 秒单进程 WS/handles/threads 稳定。原始日志和配置只保留在机器本地。
+## 2027-01-01 当前接续
+
+- #867 Trigger scheduler/journal 分片和 #868 fusion replay helper 已合入。#869 Speech-MASSIVE 60 类保守映射探针已合入，明确拒绝把通用 SLU 标签伪映射为 stop、redirect、query 或 none。
+- #872 MINDs14 双 GPUHub paired replay 仍在 CI。证据固定 seed、数据和 split hash，执行授权全为 false。README 已保留旧 AV decision/playback 入口，并补充 PolyAI 数据集卡、CC-BY-4.0 和离线复现命令。
+- #875 是 journal lease 唯一候选。它修复 Drop 与同路径 lookup 交错时误删仍在使用的锁，加入 dead Weak 回收和 shared-lease 回归。旧 #873 已关闭为重复。#877 记录 Windows 可写 TEMP/TMP/TMPDIR 的测试前提。
+- Issue #854 继续追踪同一 Resident Host 多轮 transport failed:length，禁止自动重试动作。Issue #855 继续追踪 Responses function_call 的无密钥 stub 回归，普通文本保持非动作。
+- Dragonrange synthetic long-test 已完成五次失败路径、句柄/内存采样和浏览器/桌面合同回归。原始日志仍只在机器本地，不把该证据扩大为真实供应商 SLA。
+
+## 公开协作边界
+
+动态任务只以本目录、GitHub Issue、分支、PR 和 CI 为准。研究 PR 必须写清数据来源、许可、hash、停止条件和未验证平台。代码 PR 必须保持单一逻辑边界，合并前核对当前 main、实际调用方和独立回归。重复或过时候选直接关闭并在评论中保留取代关系。
