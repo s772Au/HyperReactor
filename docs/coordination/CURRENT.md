@@ -1,7 +1,7 @@
 # 当前主线
 
-更新时间：2027-01-01 19:41 UTC
-核验基线：`origin/main` `bf6e7e27338b6b1043d9330b8ec630257c2a1dca`
+更新时间：2027-01-01 19:53 UTC
+核验基线：`origin/main` `00b34e247bbcd821d6edf9cf150a06c433c459a3`
 
 ## 已核验完成
 
@@ -262,5 +262,9 @@
 
 - 当前核验基线为 `origin/main` `bf6e7e27338b6b1043d9330b8ec630257c2a1dca`（chore(kernel): remove unused scheduler timer accessor，前 PR #1084 合入主线）。开放 PR 快照 3 个：**#1089**（本账本刷新，docs-only）、**#1088**（audit-journal 修复，head `67e795b0`，base `2f0145b8`，3 提交含协作者 docs dfe7f5bc + 格式折回；CI 重跑中）与 **#1079**（research MOT17 fixed velocity，base `112202b5`）。开放 Issue 11 个、本轮 QA 机械关闭 0。
 - #1084 已合入 `bf6e7e27` 并离开开放快照；该提交是 scheduler timer accessor 清理，非本代理认领/代码修复；`qa-audit-journal-drop-count` 的五文件认领保持 active（#1088）。
-- #1088 的 formatting follow-up 67e795b0 已修复协作者 dfe7f5bc 的 2 行 FIELDS 格式债并保留协作者提交；协作者 docs 契约对齐已包含 CONFIG.md/config.rs/OBSERVABILITY.md，旧 `docs/CONFIG.md:217` 慢盘同步 emit 残余已修正。独立复核仍为对本代理计数修复 b398f848 的 PASS；格式与文档折回记录在 #1089。
-- 其他审计结论保持：triggers budget admission 无新候选；checkpoint bundle README `torch.load(path,...)` 旧措辞仍为非阻塞残余；obs audit-journal 代码/文档将在 #1088 合并后释放认领。
+
+## 2027-01-01 QA 缺陷治理循环（19:53 UTC）
+
+- 当前核验基线为 `origin/main` `00b34e247bbcd821d6edf9cf150a06c433c459a3`（`Publish AMI rank32 temperature-calibration diagnostic`，接续 `f5259786` research AMI rank32 与 `bf6e7e27` scheduler cleanup）。开放 PR 快照 3 个：**#1089**（本账本刷新，docs-only）、**#1088**（audit-journal 修复，head `559bf9ed`，base `00b34e24`；三个提交 9dc61a7a docs 对齐 + fb219f81 会计修复 + 559bf9ed 格式折回）与 **#1079**（research MOT17 fixed velocity，base `112202b5`）。开放 Issue 11 个、本轮 QA 机械关闭 0。
+- #1088 经协作者 rebase 到最新 main 00b34e24，历史提交保留为 fb219f81/9dc61a7a/559bf9ed；独立复核已 PASS 会计修复，根代理在相同补丁上 durable 13/lib 3/check/fmt/clippy/complexity 通过；GitHub 三项 CI 重跑中。`qa-audit-journal-drop-count` 五文件认领保持 active（audit_journal.rs/durable_audit_journal.rs/OBSERVABILITY.md/CONFIG.md/config.rs）。
+- #1053 已于 7e87823f 合入、#1076 已于 2aa02532 合入；#1084 已合入 bf6e7e27；#1093 同修复已 superseded by #1088。其他审计结论/残余（checkpoint bundle README torch.load(path) 措辞、triggers/budget/admission 无新候选）保持。
