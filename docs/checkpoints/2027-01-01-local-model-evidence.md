@@ -77,6 +77,21 @@ Mean GPU peak allocation was 697.769531 MiB and mean process RSS peak was 1,350.
 
 This satisfies the roadmap observation-count protocol for one synthetic configuration. It is not a natural speech, camera, network, device-effect or production performance claim.
 
+## MOT17 real-frame detector adapter replay
+
+The public MOT17-02-FRCNN detector track was matched to private ground-truth annotations on both GPUHub RTX 4090D servers with a CUDA IoU matcher at threshold 0.5. The 600-frame sequence contained 18,581 eligible ground-truth person boxes and 8,186 detector boxes.
+
+| slice | precision | recall | F1 |
+| --- | ---: | ---: | ---: |
+| all eligible boxes | 0.802101 | 0.353372 | 0.490604 |
+| visibility >= 0.8 | 0.599927 | 0.952298 | 0.736116 |
+| visibility 0.2--0.8 | 0.198754 | 0.344412 | 0.252053 |
+| visibility < 0.2 | 0.124115 | 0.116782 | 0.120336 |
+
+Mean matched IoU was 0.878178. Adapter matching p50/p95 latency was 0.696910/0.928735 ms on GPUHub-A and 0.541380/0.785771 ms on GPUHub-B. Complete, partial, stale, cancelled and low-confidence lifecycle probes retained strict receipt order, `execution_authorized=false` and no effects.
+
+This is a real-frame detector-output adapter diagnostic. The detector file is not a newly trained checkpoint. One sequence, public detector-track assumptions, missing calibration and no physical camera capture limit the result. Raw frames and local derived data remain private.
+
 ## MOT17 real-frame visual motion waves
 
 A private download of [Lekim89/MOT17](https://huggingface.co/datasets/Lekim89/MOT17) supplied 600 frames from `MOT17-02-FRCNN`. Under an oracle ground-truth-box condition, track-conditioned grayscale 64x64 crops used 8 observation frames and 4 forecast frames. Track IDs were split into 436 train samples and 596 dev samples across 33 train tracks and 29 dev tracks. Raw frames and derived crops remain private. The dataset metadata is marked `other`, so the original MOTChallenge terms and citation requirements apply.
@@ -149,6 +164,7 @@ The public metrics above were produced by the following bounded runs. Raw audio,
 | Dragonrange base models | `openai/whisper-tiny` plus `distilbert-base-multilingual-cased`, Python 3.14.4, PyTorch 2.14.0.dev20260613+cu126, Transformers 5.12.1, RTX 4060 Laptop GPU | `dragonrange-base-models-smoke-retry1-20270101` | `dragonrange_base_models_smoke.py` |
 | Mixed duplex and specialist load | Whisper-tiny, multilingual DistilBERT and synthetic target/motion heads on GPUHub-A/B RTX 4090D | `duplex-mixed-sustained-retry2-gpuhub-a/b-20270101` | `duplex_mixed_sustained_load.py --iterations 64` |
 | Mixed duplex long load | Whisper-tiny, multilingual DistilBERT and synthetic target/motion heads on GPUHub-A/B RTX 4090D | `duplex-mixed-sustained-long-gpuhub-a/b-20270101` | `run_duplex_mixed_sustained_long.py` (core `duplex_mixed_sustained_load.py --iterations 2048`) |
+| MOT17 detector adapter | private `Lekim89/MOT17` `MOT17-02-FRCNN` ground truth plus public detector track, GPUHub-A/B RTX 4090D | `mot17-detector-adapter-gpuhub-a/b-20270101` seeds 291/292 | `run_mot17_detector_adapter_wave.py`, CUDA IoU matching at 0.5 |
 | MOT17 real-frame visual motion | private `Lekim89/MOT17` `MOT17-02-FRCNN`, oracle gt-box crops, GPUHub-A/B RTX 4090D | `mot17-visual-motion-gpuhub-a/b-20270101` seeds 271/272; `mot17-visual-motion-residual-gpuhub-a/b-20270101` seeds 281/282 | `run_mot17_visual_motion_wave.py`, `run_mot17_visual_motion_residual_wave.py`; 8-frame history and 4-frame forecast |
 | Roadmap performance gate | Whisper-tiny, multilingual DistilBERT and synthetic target/motion heads on GPUHub-A/B RTX 4090D | `duplex-mixed-performance-gpuhub-a/b-20270101` | `run_duplex_mixed_performance_benchmark.py` (10,000 observations × five runs) |
 
