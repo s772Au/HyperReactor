@@ -27,12 +27,18 @@ class OpticalFlowMotionTests(unittest.TestCase):
         self.assertAlmostEqual(result["forecast"][3]["y_px"], 16.0)
 
     def test_partial_flow_defers(self):
-        result = forecast_from_flow(**self.kwargs(), complete=False, observation_id=2)
+        values = self.kwargs()
+        values.update(complete=False, observation_id=2)
+        result = forecast_from_flow(**values)
         self.assertEqual(result["advice"]["status"], "defer")
 
     def test_stale_and_cancelled_abstain(self):
-        stale = forecast_from_flow(**self.kwargs(), input_revision="r0", observation_id=2)
-        cancelled = forecast_from_flow(**self.kwargs(), cancelled=True, observation_id=3)
+        stale_values = self.kwargs()
+        stale_values.update(input_revision="r0", observation_id=2)
+        cancelled_values = self.kwargs()
+        cancelled_values.update(cancelled=True, observation_id=3)
+        stale = forecast_from_flow(**stale_values)
+        cancelled = forecast_from_flow(**cancelled_values)
         self.assertEqual(stale["advice"]["status"], "abstain")
         self.assertEqual(cancelled["advice"]["status"], "abstain")
 
