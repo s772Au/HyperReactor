@@ -1,0 +1,55 @@
+{
+  "schema": "hyperreactor.speech-commands.compact96-wave.aggregate/1",
+  "dataset": "Google Speech Commands v0.02 speaker-disjoint ten-label split",
+  "model_variant": "Whisper-small frozen encoder plus 96-unit MLP head",
+  "runs": [
+    {
+      "resource": "gpuhub-a",
+      "seed": null,
+      "accuracy": 0.9609120521172638,
+      "macro_f1": 0.9622068971435656,
+      "p95_ms_head_only": 0.160412,
+      "checkpoint_bytes": 308361,
+      "checkpoint_sha256": "e1f2767de671233ca155adddbbe93bfcb4901a3d3c7bce69453c9c3858bebc8f",
+      "speaker_overlap_count": 0
+    },
+    {
+      "resource": "gpuhub-b",
+      "seed": null,
+      "accuracy": 0.9771986970684039,
+      "macro_f1": 0.977346831334074,
+      "p95_ms_head_only": 0.115813,
+      "checkpoint_bytes": 308361,
+      "checkpoint_sha256": "6d7173c23e1ad4d2df4a7082ecbb6df68e08dec42cf47b5ffeaf0cc4b23f5908",
+      "speaker_overlap_count": 0
+    }
+  ],
+  "mean": {
+    "accuracy": 0.9690553745928339,
+    "macro_f1": 0.9697768642388198,
+    "p95_ms_head_only": 0.1381125
+  },
+  "baseline_reference": {
+    "whisper_small_full_head_mean_accuracy": 0.974756,
+    "whisper_small_full_head_mean_macro_f1": 0.975024,
+    "whisper_small_full_head_mean_p95_ms": 0.154144
+  },
+  "trigger_replay": {
+    "execution_authorized": false,
+    "effect_invoked": false,
+    "cases": [
+      "suggestion",
+      "defer",
+      "stale_abstain",
+      "expired_abstain",
+      "revoked_abstain",
+      "cancelled_abstain",
+      "low_confidence_abstain"
+    ]
+  },
+  "limitations": [
+    "Source keyword labels remain separate from HyperReactor policy labels.",
+    "Frozen encoder only, no streaming capture latency.",
+    "Raw audio/private parquet excluded."
+  ]
+}
