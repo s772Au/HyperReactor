@@ -133,4 +133,10 @@
 - 开放 PR 审计快照 1 个：#1030（本账本刷新，docs-only）。#1029 已合入 `17692d25`，从候选移除；无零歧义机械关闭项。
 - triggers Wave2 残余边界：反向 Coalesce→CatchUp 热切遗留 trailing 另开跟进；fresh 吸收事件使用既有 `host_lag` 原因标签，outcome/opportunity/merged_into/账本正确但标签因果近似；测试缺口（旧 trailing 组合、>128 回执截断、legacy owed>len、热切后 checkpoint 恢复）已记录为非阻塞。
 - 开放 Issue 11 个；本轮 QA 自动关闭 0 条，按 GitHub 实时状态处理。
-- 新 P1 候选（audit-archive 复核，未实现）：合法 `max_catch_up` 无上界，CatchUp 一次调度可生成超过恢复格式上限的 owed_due/TickEvent（例 70000），导出成功但 restore 拒绝，极大值有 OOM 风险；将作为独立契约边界 PR 先红后绿修复，当前 #1030 账本不宣称已修复。
+- 新 P1 候选已由 #1031 修复并合入当前 main `c4a6c206`：`max_catch_up` 现在与 checkpoint per-slot ceiling 共享 65,536 上限，配置校验在运行时分配前拒绝更大值，补有边界 round-trip 回归。历史候选的 70,000 复现保留在 PR 证据中，不再作为未修复主线事实。
+
+## 2027-01-01 Dragonrange 长测接续
+
+- 在 main `c4a6c206` 上，Dragonrange `test:infra` 连续 3 轮均通过且无超时。每轮候选进程数 13，进程树最大约为工作集 51.4–51.5 MiB、PrivateBytes 62.3–62.9 MiB、句柄 226、线程 24。
+- 该结果是部署与资源基线，不能解释为内存无泄漏、供应商 SLA 或生产准确率证明。原始日志和采样仅保留在 Dragonrange。
+- GitHub 实时核对时开放 PR 为 0。后续协作仍以 Issue、分支、PR 和 CI 的当前状态为准，不以本页历史时间点的候选列表作为在途任务。

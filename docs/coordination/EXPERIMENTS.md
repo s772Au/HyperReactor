@@ -176,3 +176,11 @@
 - #918 closes failed browser stream collection by aborting and collecting the stream before releasing the turn. Its architecture-neutral planned-positions regression uses usize conversion with saturation.
 - #922 validates specialist observation schema, provenance, freshness, confidence, revocation and cancellation in an effect-free Host advice entry. It always returns execution_authorized=false and never creates a device action or receipt.
 - Dragonrange resident long-run evidence covers 10/10 release rounds at 13 passed / 0 failed / 15 ignored with no observed host/toolchain residue. Writable TEMP/TMP/TMPDIR is required. Existing evidence does not yet provide per-round RSS, PrivateBytes, HandleCount or thread deltas for resident/desktop, so it is not a memory-leak proof.
+
+
+## Dragonrange infrastructure long-run · 2027-01-01
+
+- Against main `c4a6c206`, the Dragonrange mirror ran `test:infra` for three consecutive rounds. All three exited 0 before the 1200-second round timeout.
+- Each round recorded 13 candidate processes. Across the process tree, the observed maxima were approximately 51.4–51.5 MiB working set, 62.3–62.9 MiB private bytes, 226 handles and 24 threads. These are per-run maxima, not a leak-rate estimate.
+- The suite exercises the tracking, motion-sensor, duplex-intent, admission and harness examples without granting a live device effect. No external model credentials, raw logs, screenshots or private paths enter the repository.
+- The raw run directory and JSONL samples remain on Dragonrange. This is a deployment and resource baseline only, and does not establish provider SLA, long-term leak freedom or production accuracy.
