@@ -228,3 +228,13 @@ Two additional independent seeds expanded the complete-template holdout to four 
 Partial defer, stale, overlap, cancelled and low-confidence abstention were all 1.0 in every run. Receipt order was strict, and no event authorized execution or invoked an effect. This remains authored synthetic evidence.
 
 The additional checkpoint hashes are seed 303 `1580c2ad6a64f417dba6e799c38233cf59d5ec111c28c024ff86a5f57c6dc366` and seed 304 `e3a78fb07536d649bc07c9db2454b58540fb455d48ec459a2e5109ed6aa4ac56`.
+
+## Speech Commands Whisper-tiny lightweight comparison
+
+Two GPUHub RTX 4090D runs trained a small MLP on frozen Whisper-tiny features from a speaker-disjoint Google Speech Commands v0.02 ten-keyword split. GPUHub-A seed 81 reached accuracy 0.954397 and macro-F1 0.954097 with head-only p95 0.098235 ms. GPUHub-B seed 82 reached accuracy 0.951140 and macro-F1 0.952088 with head-only p95 0.074853 ms. Both runs used 3,089 training rows and 614 validation rows with zero speaker overlap.
+
+The mean accuracy was 0.952769, about 2.1 percentage points below the existing Whisper-small ten-label mean. The smaller encoder is retained as a lightweight deployment comparison and is not promoted over Whisper-small.
+
+The Trigger replay covered current suggestion, incomplete defer, stale revision, expired observation, revoked grant, cancellation and low-confidence abstention. Receipt order was strict, with `execution_authorized=false` and `effect_invoked=false` throughout.
+
+Source keyword labels remain separate from HyperReactor policy labels. The wave does not establish streaming ASR, microphone capture, AEC, natural interruption quality, network transport or device effects. Raw audio and checkpoints remain private.
