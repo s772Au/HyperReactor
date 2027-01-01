@@ -116,6 +116,62 @@ fn round120_hardening_valid_hash_cannot_authorize_unknown_or_nonprojection_data(
 }
 
 #[test]
+fn high_volume_emits_account_every_record_as_appended_or_dropped() {
+    // Per-record fsync plus a small byte cap makes the writer slower than the
+    // producer, so the bounded queue can fill while byte-cap drops continue.
+    // Every emitted event must be either durable (`appended`) or counted once
+    // as a capacity drop (`dropped_capacity`: queue-full + byte-cap); the
+    // flushed counters must be idempotent and match the validated readback.
+    let dir = unique("volume-accounting");
+    let journal = dir.join("audit.journal.jsonl");
+    let max_bytes = 327_680u64;
+    let input_events = 20_000u64;
+    let host = boot(&dir, &journal, max_bytes, true, false);
+    for i in 0..input_events {
+        emit(&host, 10_000 + i, i + 1, "volume-accounting-event");
+    }
+    let stats = host.audit_journal_stats().unwrap();
+    assert_eq!(stats.write_errors, 0, "no disk failures: {stats:?}");
+    assert_eq!(
+        stats.appended + stats.dropped_capacity,
+        input_events,
+        "every input event is appended or dropped exactly once: {stats:?}"
+    );
+    assert!(
+        stats.appended >= 1,
+        "small cap still admits one record: {stats:?}"
+    );
+    assert!(
+        stats.dropped_capacity > 0,
+        "volume exceeds the byte cap: {stats:?}"
+    );
+    assert_eq!(
+        stats.lines_on_disk, stats.appended,
+        "one on-disk line per appended record: {stats:?}"
+    );
+    assert!(stats.bytes_on_disk <= max_bytes, "hard byte cap: {stats:?}");
+    let repeated = host.audit_journal_stats().unwrap();
+    assert_eq!(
+        repeated, stats,
+        "stats() is a flush fence and repeated reads never re-count: {repeated:?}"
+    );
+    drop(host);
+    let bytes = fs::read(&journal).unwrap();
+    assert!(bytes.len() as u64 <= max_bytes);
+    assert_eq!(bytes.len() as u64, stats.bytes_on_disk);
+    assert!(bytes.ends_with(b"\n"));
+    let readback = read_audit_journal_bounded(&journal, max_bytes)
+        .expect("capped journal readback is fully valid");
+    assert_eq!(
+        readback.entries.len() as u64,
+        stats.appended,
+        "readback lines equal appended count"
+    );
+    assert_eq!(readback.bytes, stats.bytes_on_disk);
+    cleanup(&dir);
+}
+
+#[test]
 fn round120_hardening_rehashed_bad_types_normalization_and_derived_flags_are_rejected() {
     let (dir,base,_raw)=valid_first_line("strict-grammar-bad");
     let cases:Vec<(&str,Box<dyn Fn(&mut AuditRecord)> ,&str)>=vec![
