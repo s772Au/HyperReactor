@@ -1152,6 +1152,97 @@ fn jsonl_keeps_every_line_when_a_backup_file_is_locked() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[cfg(windows)]
+#[test]
+fn jsonl_sink_recovers_after_transient_open_failure() {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    let dir = temp_dir("transient-open");
+    let path = dir.join("events.jsonl");
+    let backup = dir.join("events.jsonl.1");
+    std::fs::write(&backup, b"previous run\n").expect("seed the backup");
+    let hold = std::fs::OpenOptions::new()
+        .write(true)
+        .share_mode(0)
+        .open(&backup)
+        .expect("lock the backup");
+    let sink = JsonlSink::open(
+        &path,
+        JsonlSinkConfig {
+            max_file_bytes: 300,
+            max_backups: 1,
+            queue_capacity: 16,
+            flush_every: 1,
+        },
+    )
+    .expect("open sink");
+    let event = |seq: u64| ObsEvent {
+        seq,
+        at_us: seq * 10,
+        kind: EventKind::FrameCaptured,
+        trigger: None,
+        round: None,
+        data: json!({"feed": "screen"}),
+    };
+    let large = |seq: u64| ObsEvent {
+        data: json!({"feed": "screen", "pad": "x".repeat(400)}),
+        ..event(seq)
+    };
+
+    sink.write(&event(1));
+    sink.flush();
+    let original = std::fs::read_to_string(&path).expect("read original lines");
+    assert_eq!(original.lines().count(), 1);
+
+    // The locked backup makes the rotation's rename fail; the read-only
+    // current file then makes reopening it for append fail as well.
+    let original_permissions = std::fs::metadata(&path).expect("metadata").permissions();
+    let mut permissions = original_permissions.clone();
+    permissions.set_readonly(true);
+    std::fs::set_permissions(&path, permissions).expect("mark current file read-only");
+    sink.write(&large(2));
+    sink.write(&large(3));
+    sink.flush();
+    let blocked = sink.stats();
+    assert!(
+        blocked.errors >= 2,
+        "each failed attempt to reopen the current file is counted: {blocked:?}"
+    );
+
+    std::fs::set_permissions(&path, original_permissions)
+        .expect("restore the original permissions");
+    drop(hold);
+    let before = sink.stats();
+    assert!(sink.write(&event(4)), "the recovered event is accepted");
+    sink.flush();
+    let after = sink.stats();
+    assert_eq!(
+        after.written,
+        before.written + 1,
+        "the recovered write lands"
+    );
+    assert_eq!(
+        after.dropped, before.dropped,
+        "the recovered event is not dropped"
+    );
+    let raw = std::fs::read_to_string(&path).expect("read recovered file");
+    let seqs: Vec<u64> = raw
+        .lines()
+        .map(|line| {
+            serde_json::from_str::<Value>(line).expect("json")["seq"]
+                .as_u64()
+                .expect("seq")
+        })
+        .collect();
+    assert_eq!(
+        seqs,
+        vec![1, 4],
+        "earlier lines survive and the recovered line appends"
+    );
+    sink.close();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn sink_pump_writes_everything_emitted_before_stop() {
     let dir = temp_dir("pump-stop");

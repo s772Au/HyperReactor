@@ -89,7 +89,10 @@ enum Msg {
 struct Writer {
     path: PathBuf,
     config: JsonlSinkConfig,
+    /// `None` is a retryable reopen state unless `closed` is set by the
+    /// explicit `Close` message; only close is terminal.
     out: Option<BufWriter<File>>,
+    closed: bool,
     size: u64,
     pending: usize,
     counters: Arc<Counters>,
@@ -102,6 +105,7 @@ impl Writer {
             path,
             config,
             out: None,
+            closed: false,
             size: 0,
             pending: 0,
             counters,
@@ -127,13 +131,30 @@ impl Writer {
                 self.flush();
                 let _ = reply.send(());
             }
-            Msg::Close => return false,
+            Msg::Close => {
+                self.closed = true;
+                return false;
+            }
         }
         true
     }
 
+    /// Reopen the append destination after a transient failure. An explicit
+    /// close is terminal; every other `out == None` state is retried here on
+    /// the next event, without truncating or losing existing lines.
+    fn ensure_open(&mut self) -> bool {
+        if self.out.is_some() {
+            return true;
+        }
+        if self.closed {
+            return false;
+        }
+        self.reopen_current();
+        self.out.is_some()
+    }
+
     fn event(&mut self, event: &ObsEvent) {
-        if self.out.is_none() {
+        if !self.ensure_open() {
             self.counters.dropped.fetch_add(1, Ordering::Relaxed);
             return;
         }
@@ -148,6 +169,8 @@ impl Writer {
             self.rotate();
         }
         let Some(out) = self.out.as_mut() else {
+            // The rotation could not reopen the current file; this event is
+            // lost, but `out == None` stays retryable on the next event.
             self.counters.dropped.fetch_add(1, Ordering::Relaxed);
             return;
         };
