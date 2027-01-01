@@ -2911,3 +2911,217 @@ fn fresh_coalesce_absorption_with_many_missed_keeps_tick_events_within_128() {
         (events[1].opportunity_us, events[127].opportunity_us)
     );
 }
+
+/// CatchUp debt on terminal instances can never be repaid. Expiry must
+/// settle that debt as skipped (bounded receipts, conserved ledger) and
+/// release the aggregate budget so a new live CatchUp instance can still owe
+/// ticks. Before the fix sixteen expired slots kept 1,000,000 entries counted
+/// forever and the new instance fell back to skipped/catch_up_limit with
+/// owed_pending 0.
+#[test]
+fn terminal_catch_up_slots_settle_debt_and_release_the_budget() {
+    use hyperreactor_kernel::checkpoint::{export_kernel, restore_kernel};
+
+    const SLOTS: usize = 16;
+    const LIMIT: u32 = 65_536;
+    const TOTAL_LIMIT: u64 = 1_000_000;
+    const EXPIRES: u64 = 66_000 * MS;
+    let mut k = Kernel::new(SLOTS + 1);
+    let mut handles = Vec::new();
+    for slot in 0..SLOTS {
+        let mut config = periodic(0, 1);
+        config.schedule.missed = Missed::CatchUp;
+        config.schedule.max_catch_up = Some(LIMIT);
+        config.limits.expires_at_us = Some(EXPIRES);
+        handles.push(reg(&mut k, slot, config));
+    }
+
+    // Late host at 65.536 s: each instance starts its current tick and books
+    // as much debt as the shared 1,000,000 budget still allows.
+    let late = u64::from(LIMIT) * MS;
+    let mut rounds = k.ready(late, |_| true);
+    assert_eq!(rounds.len(), SLOTS, "each slot starts one current round");
+    let total_owed: u64 = handles
+        .iter()
+        .map(|h| u64::from(k.tick_ledger(*h).expect("live tick ledger").owed_pending))
+        .sum();
+    assert_eq!(total_owed, TOTAL_LIMIT, "the aggregate budget is full");
+    assert!(
+        k.take_tick_events().len() <= SLOTS * 128,
+        "the late tick itself stays bounded per slot"
+    );
+
+    // Expiry takes all sixteen instances terminal while their one round is
+    // still in flight, so the ledgers remain observable during the settle.
+    k.expire(EXPIRES);
+    let events = k.take_tick_events();
+    for (slot, h) in handles.iter().enumerate() {
+        let ledger = k.tick_ledger(*h).expect("draining terminal ledger");
+        assert_eq!(
+            (ledger.opportunities, ledger.fires, ledger.owed_pending),
+            (u64::from(LIMIT) + 1, 1, 0),
+            "slot {slot} settles terminal debt and stays conserved: {ledger:?}"
+        );
+        assert_eq!(
+            ledger.ticks_skipped,
+            u64::from(LIMIT),
+            "slot {slot} accounts every missed opportunity as skipped: {ledger:?}"
+        );
+        assert_eq!(
+            ledger.opportunities,
+            ledger.fires
+                + ledger.ticks_skipped
+                + ledger.ticks_coalesced
+                + u64::from(ledger.owed_pending)
+                + u64::from(ledger.trailing_pending)
+                + u64::from(ledger.current_pending),
+            "slot {slot} conserves every opportunity: {ledger:?}"
+        );
+        let receipts: Vec<_> = events.iter().filter(|event| event.trigger == *h).collect();
+        assert_eq!(receipts.len(), 128, "slot {slot} emits the bounded prefix");
+        assert!(
+            receipts.iter().all(|event| event.outcome == "skipped"
+                && event.reason == Some("expired")
+                && event.merged_into.is_none()
+                && event.at_us == EXPIRES),
+            "slot {slot} reports terminal skipped receipts: {:?}",
+            receipts.first()
+        );
+        assert_eq!(
+            (receipts[0].opportunity_us, receipts[127].opportunity_us),
+            (MS, 128 * MS),
+            "slot {slot} keeps the original due order: {:?}",
+            (receipts[0], receipts[127])
+        );
+    }
+
+    // The released aggregate budget lets a fresh CatchUp instance owe a tick
+    // instead of skipping it with catch_up_limit.
+    let mut fresh = periodic(67_000, 100);
+    fresh.schedule.missed = Missed::CatchUp;
+    fresh.schedule.max_catch_up = Some(1);
+    fresh.schedule.max_inflight = Some(1);
+    let new_h = k
+        .register_config(SLOTS, Ring::Reactor, Rights::ALL, Arc::new(fresh), EXPIRES)
+        .expect("a fresh CatchUp instance after terminal slots");
+    let new_late = 67_200 * MS;
+    let mut fresh_rounds = k.ready(new_late, |_| true);
+    assert_eq!(fresh_rounds.len(), 1);
+    let ledger = k.tick_ledger(new_h).expect("fresh tick ledger");
+    assert_eq!(
+        (
+            ledger.opportunities,
+            ledger.fires,
+            ledger.ticks_skipped,
+            ledger.owed_pending
+        ),
+        (3, 1, 1, 1),
+        "the live slot may owe again after terminal debt is released: {ledger:?}"
+    );
+    let fresh_events: Vec<_> = k
+        .take_tick_events()
+        .into_iter()
+        .filter(|event| event.trigger == new_h)
+        .collect();
+    assert_eq!(
+        fresh_events
+            .iter()
+            .map(|event| (event.outcome, event.reason))
+            .collect::<Vec<_>>(),
+        vec![("owed", None), ("skipped", Some("catch_up_limit"))],
+        "the fresh tick owes one and skips one: {fresh_events:?}"
+    );
+    k.fail(fresh_rounds.pop().unwrap());
+
+    // Drain the old rounds so the terminal status is stable, then verify the
+    // terminal snapshot no longer carries dead debt and still restores.
+    for round in rounds.drain(..) {
+        k.fail(round);
+    }
+    for h in &handles {
+        assert_eq!(k.state(*h).unwrap().status(), Status::Expired);
+    }
+    let saved = export_kernel(&k).expect("terminal snapshot exports");
+    for slot in saved.slots.iter().filter(|slot| slot.slot < SLOTS) {
+        assert_eq!(slot.runtime.owed, 0, "slot {} has no dead owed", slot.slot);
+        assert!(
+            slot.runtime.owed_due.is_empty(),
+            "slot {} has no dead owed_due",
+            slot.slot
+        );
+    }
+    let mut restored = Kernel::new(SLOTS + 1);
+    restore_kernel(&mut restored, &saved).expect("terminal slots do not exhaust the debt budget");
+    for h in &handles {
+        assert_eq!(restored.state(*h).unwrap().status(), Status::Expired);
+    }
+    assert_eq!(
+        restored
+            .tick_ledger(new_h)
+            .expect("restored fresh ledger")
+            .owed_pending,
+        1,
+        "the fresh owed tick round-trips"
+    );
+}
+
+/// A checkpoint written before terminal settlement could already contain a
+/// terminal slot that still carries `owed`/`owed_due`. Restore keeps that
+/// historical debt as-is (no silent rewrite); it still occupies the aggregate
+/// budget until the slot is reused or deleted. The new terminal settlement
+/// only prevents new dead debt.
+#[test]
+fn restored_pre_settlement_terminal_debt_still_occupies_the_budget() {
+    use hyperreactor_kernel::checkpoint::{export_kernel, restore_kernel};
+
+    const SLOTS: usize = 16;
+    const LIMIT: u32 = 65_536;
+    let mut k = Kernel::new(SLOTS + 1);
+    let mut handles = Vec::new();
+    for slot in 0..SLOTS {
+        let mut config = periodic(0, 1);
+        config.schedule.missed = Missed::CatchUp;
+        config.schedule.max_catch_up = Some(LIMIT);
+        handles.push(reg(&mut k, slot, config));
+    }
+    let late = u64::from(LIMIT) * MS;
+    for h in &handles {
+        let turn = k
+            .trigger(*h, Event::Timer, late, model)
+            .expect("each late tick fires");
+        k.fail(turn);
+    }
+    let mut saved = export_kernel(&k).expect("fill the aggregate debt and export");
+    for slot in saved.slots.iter_mut().filter(|slot| slot.slot < SLOTS) {
+        slot.terminal = Some("expired".to_owned());
+    }
+    let mut restored = Kernel::new(SLOTS + 1);
+    restore_kernel(&mut restored, &saved)
+        .expect("a pre-settlement terminal snapshot still restores");
+    let mut fresh = periodic(67_000, 100);
+    fresh.schedule.missed = Missed::CatchUp;
+    fresh.schedule.max_catch_up = Some(1);
+    fresh.schedule.max_inflight = Some(1);
+    let new_h = restored
+        .register_config(
+            SLOTS,
+            Ring::Reactor,
+            Rights::ALL,
+            Arc::new(fresh),
+            66_000 * MS,
+        )
+        .expect("a fresh CatchUp instance beside restored terminal slots");
+    let fresh_rounds = restored.ready(67_200 * MS, |_| true);
+    assert_eq!(fresh_rounds.len(), 1);
+    let ledger = restored.tick_ledger(new_h).expect("fresh tick ledger");
+    assert_eq!(
+        (
+            ledger.opportunities,
+            ledger.fires,
+            ledger.ticks_skipped,
+            ledger.owed_pending
+        ),
+        (3, 1, 2, 0),
+        "restored terminal debt still occupies the budget: {ledger:?}"
+    );
+}
