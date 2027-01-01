@@ -1,8 +1,8 @@
 {
   "schema": "hyperreactor.checkpoint-bundle/v1",
   "generated_utc": "2027-01-01",
-  "count": 120,
-  "total_bytes": 63698196,
+  "count": 122,
+  "total_bytes": 64122662,
   "scope": "Non-empty Torch checkpoints below 5 MB from the two GPUHub training runs",
   "loading": "Use the public source adapters and torch.load(path, map_location=\"cpu\", weights_only=True) for inspection. Checkpoints are advisory artifacts and do not authorize effects.",
   "exclusions": [
@@ -852,6 +852,20 @@
       "bytes": 1639,
       "sha256": "b997e2f559722716b3e789e501dfb10ac0df57e3bc66548ac318aa7b033fb78d",
       "status": "detector-proposal-advisory-comparison"
+    },
+    {
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/ami-real-head-rank32-coverage50-tempcal-heldout-gpuhub-a-20270101.pt",
+      "source_artifact": "ami-rank32-coverage50-tempcal-heldout-reuse-gpuhub-a/result.pt",
+      "bytes": 212233,
+      "sha256": "082fd8666bbd5926e5577510e06d5bb5d710ec2f10f27b64ef369e3d439b2893",
+      "status": "diagnostic"
+    },
+    {
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/ami-real-head-rank32-coverage50-tempcal-heldout-gpuhub-b-20270101.pt",
+      "source_artifact": "ami-rank32-coverage50-tempcal-heldout-reuse-gpuhub-b/result.pt",
+      "bytes": 212233,
+      "sha256": "5375bd6ce8976d667db1edb5dfc9daedaf48a5ff7d38576fd5b0168614a16863",
+      "status": "diagnostic"
     }
   ]
 }

@@ -1,0 +1,102 @@
+{
+  "schema": "hyperreactor.ami-real-duplex-rank32-coverage50-tempcal-heldout-wave/1",
+  "dataset": "AMI manual annotations v1.6.2 plus Mix-Headset WAV",
+  "audio_model": "openai/whisper-small (locally pinned, frozen)",
+  "text_model": "distilbert multilingual (locally pinned, frozen)",
+  "split": {
+    "train_meetings": [
+      "ES2008a"
+    ],
+    "calibration_meeting": [
+      "IS1000a"
+    ],
+    "eval_meeting": [
+      "ES2008b"
+    ],
+    "train_rows": 148,
+    "calibration_rows": 163,
+    "eval_rows": 195,
+    "eval_overlap_rows": 45,
+    "eval_non_overlap_rows": 150
+  },
+  "training": {
+    "head": "LayerNorm -> Linear(1536,32) -> GELU -> Dropout(.10) -> Linear(32,2)",
+    "calibration": "scalar temperature on IS1000a plus threshold constrained to at least target non-overlap coverage 0.50; maximize calibration selective accuracy then choose closest coverage",
+    "target_coverage": 0.5,
+    "seeds": {
+      "gpuhub_a": 231,
+      "gpuhub_b": 232
+    }
+  },
+  "runs": [
+    {
+      "resource": "gpuhub-a",
+      "seed": 231,
+      "all_accuracy": 0.7897435897435897,
+      "all_macro_f1": 0.7606359091045178,
+      "non_overlap_accuracy": 0.7666666666666667,
+      "selective_accuracy": 0.9058823529411765,
+      "selective_coverage": 0.5666666666666667,
+      "threshold": 0.87,
+      "temperature": 1.546189785003662,
+      "head_p95_ms": 0.088535,
+      "checkpoint_bytes": 212233,
+      "checkpoint_sha256": "082fd8666bbd5926e5577510e06d5bb5d710ec2f10f27b64ef369e3d439b2893",
+      "calibration_selective_accuracy": 0.9404761904761905,
+      "calibration_selective_coverage": 0.7636363636363637
+    },
+    {
+      "resource": "gpuhub-b",
+      "seed": 232,
+      "all_accuracy": 0.8051282051282052,
+      "all_macro_f1": 0.7790434160305342,
+      "non_overlap_accuracy": 0.78,
+      "selective_accuracy": 0.825,
+      "selective_coverage": 0.8,
+      "threshold": 0.71,
+      "temperature": 1.596124291419983,
+      "head_p95_ms": 0.110033,
+      "checkpoint_bytes": 212233,
+      "checkpoint_sha256": "5375bd6ce8976d667db1edb5dfc9daedaf48a5ff7d38576fd5b0168614a16863",
+      "calibration_selective_accuracy": 0.9381443298969072,
+      "calibration_selective_coverage": 0.8818181818181818
+    }
+  ],
+  "aggregate": {
+    "all_accuracy": 0.7974358974358975,
+    "all_macro_f1": 0.769839662567526,
+    "non_overlap_accuracy": 0.7733333333333334,
+    "selective_accuracy": 0.8654411764705883,
+    "selective_coverage": 0.6833333333333333,
+    "head_p95_ms": 0.09928400000000001,
+    "checkpoint_bytes": 212233.0
+  },
+  "comparison": {
+    "rank32_float_default_threshold": {
+      "mean_all_accuracy": 0.7974358974358975,
+      "mean_macro_f1": 0.769839662567526,
+      "mean_non_overlap_accuracy": 0.7733333333333334,
+      "mean_selective_accuracy": 0.8819573283858998,
+      "mean_selective_coverage": 0.31,
+      "mean_head_p95_ms": 0.124051,
+      "checkpoint_bytes": 212169
+    },
+    "result": "Coverage-constrained threshold calibration raises held-out non-overlap coverage from 0.31 to 0.683333 (+120.4%) while preserving all-row quality. Selective accuracy falls from 0.881957 to 0.865441 (-1.9%). Seed thresholds diverge to 0.87 and 0.71, producing coverage 0.566667 and 0.800000. Keep as a coverage-oriented diagnostic, not the default active candidate."
+  },
+  "contract": {
+    "query_or_none_only": true,
+    "overlap_status": "abstain",
+    "execution_authorized": false,
+    "effect_invoked": false,
+    "receipt_order_strict": null,
+    "trigger_replay": "not run in this head-only wave"
+  },
+  "limitations": [
+    "Training, temperature and coverage-constrained threshold calibration and evaluation use disjoint AMI meetings.",
+    "AMI acts map conservatively to query/none and do not represent HyperReactor stop or redirect labels.",
+    "Target coverage is a calibration constraint, not a held-out guarantee.",
+    "The two seeds choose materially different thresholds and held-out coverages.",
+    "This head-only wave does not run a separate Trigger replay or measure receipt ordering.",
+    "The two terminal AMI task IDs were reused with events and audit retained."
+  ]
+}
