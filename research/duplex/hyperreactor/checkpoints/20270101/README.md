@@ -1,6 +1,6 @@
 # HyperReactor checkpoint bundle - 2027-01-01
 
-This directory contains 118 small, non-empty Torch checkpoints from the two GPUHub training runs, totaling 63,694,918 bytes. Every entry is listed in manifest.json with its source artifact, byte count, SHA-256 and review status.
+This directory contains 124 small, non-empty Torch checkpoints from the two GPUHub training runs, totaling 64,126,452 bytes. Every entry is listed in manifest.json with its source artifact, byte count, SHA-256 and review status.
 
 ## Intended use
 
@@ -60,3 +60,9 @@ The compact rank-32 AMI fusion pair is documented in [../evidence/AMI-REAL-DUPLE
 ## AMI rank-32 static BF16 held-out diagnostic
 
 The static BF16 AMI fusion pair is documented in [../evidence/AMI-REAL-DUPLEX-RANK32-BF16-STATIC-TEMPCAL-HELDOUT-WAVE-20270102.md](../evidence/AMI-REAL-DUPLEX-RANK32-BF16-STATIC-TEMPCAL-HELDOUT-WAVE-20270102.md) and implemented by [../ami_duplex_real_head_rank32_bf16_static_tempcal_heldout.py](../ami_duplex_real_head_rank32_bf16_static_tempcal_heldout.py). Mean held-out accuracy is 0.797436, macro-F1 is 0.769840 and non-overlap accuracy is 0.773333, matching floating rank32 in this two-seed wave. Mean head p95 is 0.180420 ms, 45.4% above floating rank32, while each checkpoint is 113,545 bytes, 46.5% below floating rank32. Both files are marked diagnostic as a memory-oriented comparison and are not active latency candidates. Outputs remain query/none-only, overlap-abstaining and execution-free.
+
+
+## AMI rank-32 coverage-constrained calibration diagnostic
+
+The rank-32 coverage-constrained AMI fusion pair is documented in [../evidence/AMI-REAL-DUPLEX-RANK32-COVERAGE50-TEMPCAL-HELDOUT-WAVE-20270102.md](../evidence/AMI-REAL-DUPLEX-RANK32-COVERAGE50-TEMPCAL-HELDOUT-WAVE-20270102.md) and implemented by [../ami_duplex_real_head_rank32_coverage50_tempcal_heldout.py](../ami_duplex_real_head_rank32_coverage50_tempcal_heldout.py). The target non-overlap coverage is 0.50 during IS1000a calibration. Held-out coverage rises to 0.683333 from the default 0.31, while selective accuracy is 0.865441 versus 0.881957. Seed thresholds diverge to 0.87 and 0.71, so both files are marked diagnostic and are not the default active candidate. Outputs remain query/none-only, overlap-abstaining and execution-free.
+
