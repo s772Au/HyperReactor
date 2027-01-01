@@ -149,3 +149,4 @@
 - 开放 PR 审计快照 1 个：#1044（本账本刷新，docs-only）。#1043 已合入 `b16b3d6b`、#1040 已合入 `b63ea13b`，均从候选移除；无零歧义机械关闭项。开放 Issue 11 个，本轮 QA 自动关闭 0 条。
 - budget 结论：#1040 已合入 `b63ea13b`、#1043 已合入 `b16b3d6b`，饱和 fits/compaction 与 trim_images 复杂度回归均已进入主线；`qa-budget-wave2` 与 `qa-budget-trim` 认领均释放；当前开放 PR 仅 #1044。
 - 已合入/关闭：#1043 trim 修复 `b16b3d6b`、#1040 饱和预算 `b63ea13b`、#1041 `aca40f58`、#1037 `5e81e2bd`、#1035 P1 后续 `d8a2fa67`、#1033 账本 `9f1f4f09`、#1031 `c4a6c206`；#1034 已关闭未合入（作者避让文档重叠，证据保留）。
+- obs 后续候选（audit-obs 在 `b63ea13b` 复核，待红测）：#1024 的 `MAX_TRIGGERS=256` 在合法多槽（kernel.slots 1..1024）>256 时，所有最新代际均为受保护集，`trigger_view` 返回 None，存活 Trigger 的 created/state/fired/round/finished 从投影中静默丢弃；已认领 `qa-obs-wave2`（`kernel/src/obs/projection.rs`、`kernel/tests/obs.rs`、`docs/OBSERVABILITY.md`），先红后绿并同步文档/既有测试。
