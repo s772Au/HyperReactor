@@ -1,7 +1,7 @@
 # 文件认领
 
-更新时间：2027-01-01 20:17 UTC
-核验基线：`origin/main` `85ed72446aaf02235ec1a65aa83fd58435032cc2`
+更新时间：2027-01-01 20:25 UTC
+核验基线：`origin/main` `081128da540666b9af24814db9128d3ee976fd79`
 
 当前仅有 `docs/coordination/` 认领。#1088 已在三项 GitHub CI 全绿后 squash 合入 `85ed7244`，释放 `qa-audit-journal-drop-count` 的五个代码与文档文件认领；重复候选 #1093 已关闭。其余历史代码 claims 均已释放，研究 PR 仍按独立证据审查。
 

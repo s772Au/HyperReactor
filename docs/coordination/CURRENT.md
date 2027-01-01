@@ -1,7 +1,7 @@
 # 当前主线
 
-更新时间：2027-01-01 20:17 UTC
-核验基线：`origin/main` `85ed72446aaf02235ec1a65aa83fd58435032cc2`
+更新时间：2027-01-01 20:25 UTC
+核验基线：`origin/main` `081128da540666b9af24814db9128d3ee976fd79`
 
 ## 已核验完成
 
@@ -271,7 +271,9 @@
 
 ## 2027-01-01 QA 缺陷治理循环（20:17 UTC）
 
-- 当前核验基线为 `origin/main` `85ed72446aaf02235ec1a65aa83fd58435032cc2`（**#1088 合入 `fix(audit-journal): sum queue-full and byte-cap drops accurately`**；此前主线依次为 `d9473cd0` AMI rank32 int8、`0493eb92` AMI rank16、`00b34e24` AMI rank32 等研究证据，不属本轮代码修复）。开放 PR 快照 2 个：**#1089**（本账本刷新，docs-only）与 **#1079**（research MOT17 fixed velocity，base `112202b5`）。开放 Issue 11 个、本轮 QA 机械关闭 0。
-- **#1088 已合入 `85ed7244`**（原 head `955d9fe1`，base `0493eb92`，三项 GitHub CI 全绿后合并）：包含本代理会计修复 `3b61d70a`（queue-full/byte-cap 丢弃在共享 stats 累加、write_errors 两来源累加、移除 state 镜像/max 覆盖）、协作者 `e0da480d` 的 `docs/CONFIG.md`/`docs/OBSERVABILITY.md`/`kernel/src/host/config.rs` 异步契约对齐、以及 `955d9fe1` 两行 FIELDS 格式折回；独立复核 PASS、根代理 durable 13/lib 3/check/fmt/clippy/complexity 通过。`qa-audit-journal-drop-count` 的 `kernel/src/host/audit_journal.rs`、`kernel/tests/durable_audit_journal.rs`、`docs/OBSERVABILITY.md`、`docs/CONFIG.md`、`kernel/src/host/config.rs` 认领全部释放。
-- 当前无活动代码认领，仅 docs/coordination；此前 #1053/7e87823f、#1076/2aa02532、#1084/bf6e7e27、#1068/d92b688a、#1062/4ca385d7、#1055/3062b133、#1056/8dcd5fa6 等合入与释放保持；#1093 已 superseded by #1088。
-- 残余/复审：checkpoint bundle README 路径措辞仍为非阻塞文档残余；triggers/budget/admission 在最新基线无新候选；obs audit-journal 修复随 #1088 落地后，`docs/CONFIG.md:217` 的旧慢盘同步 emit 说明已由协作者 docs 提交对齐。
+
+## 2027-01-01 QA 缺陷治理循环（20:25 UTC）
+
+- 当前核验基线为 `origin/main` `081128da540666b9af24814db9128d3ee976fd79`（`Publish AMI rank32 int8 eager-dequant diagnostic (#1100)`，接续 `982fe903` research AMI int8 eager-dequant；此前 `85ed7244` 为 #1088 audit-journal 修复合入）。开放 PR 快照 2 个：**#1089**（本账本刷新，docs-only）与 **#1079**（research MOT17 fixed velocity，base `112202b5`）。开放 Issue 11 个、本轮 QA 机械关闭 0。
+- #1088 已于 85ed7244 合入并释放 qa-audit-journal-drop-count 五文件 claim；当前无活动代码认领，仅 docs/coordination。此前 #1053/1076/1084/#1068/#1062/#1055/#1056 等历史合并事实保持；#1093 superseded by #1088。
+- 残余文档与复审：checkpoint bundle README `torch.load(path,...)` 措辞仍为非阻塞残余；obs audit-journal 异步丢弃契约与 docs/CONFIG.md 已随 #1088 对齐；triggers/budget/admission 最新基线无新候选。
