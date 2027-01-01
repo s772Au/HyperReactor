@@ -1134,10 +1134,7 @@ fn settle_periodic_blocked_catch_up(
         .min(left)
         .min(u64::from(MAX_CATCH_UP_DEBT))
         .saturating_sub(slot.runtime.owed_due.len() as u64)
-        .min(
-            crate::checkpoint::MAX_RESTORED_OWED_DUE_TOTAL
-                .saturating_sub(outstanding_catch_up),
-        );
+        .min(crate::checkpoint::MAX_RESTORED_OWED_DUE_TOTAL.saturating_sub(outstanding_catch_up));
     let cap = missed.min(room);
     let rt = &mut slot.runtime;
     for k in 0..cap {
