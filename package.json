@@ -19,12 +19,15 @@
     "test:ring2": "npm run test:browser -- ring2_first_symbol_precedes_stream_end",
     "check:rust": "cargo check --locked --manifest-path kernel/Cargo.toml --all-targets --all-features",
     "repo:audit": "node tools/repo-audit.mjs",
-    "check": "npm run check:rust && npm run repo:audit -- --fail-on-debt"
+    "check": "npm run check:rust && npm run repo:audit -- --fail-on-debt",
+    "agent:validate": "node tools/validate-agent-capabilities.mjs",
+    "agent:deepseek": "node tools/run-deepseek-harness-agent.mjs",
+    "agent:compare": "node tools/compare-harness-proposals.mjs",
+    "agent:process-evaluate": "node tools/evaluate-process-proposal.mjs",
+    "agent:self-improve": "node tools/run-self-improvement-cycle.mjs"
   },
   "devDependencies": {
     "playwright-core": "^1.66.0"
   },
   "license": "Apache-2.0"
 }
-
-

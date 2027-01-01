@@ -1072,6 +1072,15 @@ pub struct Host {
     model_rounds: u64,
     /// Model requests the host sent. Zero with no model configured.
     model_requests: u64,
+    /// Last bounded free-text model proposal. The default host never writes
+    /// this value to an external sink.
+    last_model_text: Option<String>,
+    /// Bounded metadata for the last model output.
+    last_model_output_types: Vec<String>,
+    /// Bounded transport event variant names from the last model round.
+    last_model_event_types: Vec<String>,
+    /// Bounded category for a failed model round.
+    last_model_failure_kind: Option<String>,
     /// Model rounds in flight, driven by `host::llm` (T05).
     llm_rounds: llm::ModelRounds,
     /// Staged latency buckets of the model rounds (T05).
@@ -1478,6 +1487,10 @@ impl Host {
             next_event: 0,
             model_rounds: 0,
             model_requests: 0,
+            last_model_text: None,
+            last_model_output_types: Vec::new(),
+            last_model_event_types: Vec::new(),
+            last_model_failure_kind: None,
             llm_rounds: llm::ModelRounds::default(),
             latency: crate::timing::TimelineStore::new(crate::timing::LatencyConfig {
                 capacity: samples,
@@ -2054,6 +2067,91 @@ impl Host {
     /// A host without a model transport keeps both at zero.
     pub fn model_counters(&self) -> (u64, u64) {
         (self.model_rounds, self.model_requests)
+    }
+
+    /// Return the latest bounded free-text model output for an explicit local
+    /// proposal capture. Callers decide whether and where to persist it.
+    pub fn last_model_text(&self) -> Option<&str> {
+        self.last_model_text.as_deref()
+    }
+
+    pub fn last_model_output_types(&self) -> &[String] {
+        &self.last_model_output_types
+    }
+
+    pub fn last_model_event_types(&self) -> &[String] {
+        &self.last_model_event_types
+    }
+
+    pub fn last_model_failure_kind(&self) -> Option<&str> {
+        self.last_model_failure_kind.as_deref()
+    }
+
+    /// Truncate a UTF-8 string at or below the byte budget without splitting a character.
+    pub(crate) fn truncate_utf8_to_bytes(text: &mut String, max_bytes: usize) {
+        if text.len() <= max_bytes {
+            return;
+        }
+        let mut end = max_bytes.min(text.len());
+        while end > 0 && !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        text.truncate(end);
+    }
+
+    pub(crate) fn capture_model_round_text(&mut self, round: &ModelRound) {
+        self.last_model_text = None;
+        self.last_model_output_types.clear();
+        self.last_model_event_types.clear();
+        self.last_model_failure_kind = None;
+        for item in &round.output {
+            let Some(kind) = item.get("type").and_then(serde_json::Value::as_str) else {
+                continue;
+            };
+            if self.last_model_output_types.len() < 16
+                && !self.last_model_output_types.iter().any(|value| value == kind)
+            {
+                self.last_model_output_types.push(kind.to_owned());
+            }
+        }
+        let mut captured_text = round.text.join("");
+        if captured_text.is_empty() {
+            for item in &round.output {
+                if item.get("role").and_then(serde_json::Value::as_str) != Some("assistant") {
+                    continue;
+                }
+                let Some(content) = item.get("content").and_then(serde_json::Value::as_array) else {
+                    continue;
+                };
+                for part in content {
+                    if part.get("type").and_then(serde_json::Value::as_str) != Some("output_text") {
+                        continue;
+                    }
+                    if let Some(text) = part.get("text").and_then(serde_json::Value::as_str) {
+                        captured_text.push_str(text);
+                    }
+                }
+            }
+        }
+        if !captured_text.is_empty() {
+            Self::truncate_utf8_to_bytes(&mut captured_text, 64 * 1024);
+            self.last_model_text = Some(captured_text);
+        }
+    }
+
+    pub(crate) fn capture_model_round_failure(&mut self, round: &ModelRound) {
+        self.last_model_text = None;
+        self.last_model_output_types.clear();
+        self.last_model_event_types.clear();
+        self.last_model_failure_kind = Some("model_round_failed".to_owned());
+        for item in &round.output {
+            if let Some(kind) = item.get("type").and_then(serde_json::Value::as_str)
+                && self.last_model_output_types.len() < 16
+                && !self.last_model_output_types.iter().any(|value| value == kind)
+            {
+                self.last_model_output_types.push(kind.to_owned());
+            }
+        }
     }
 
     /// Deprecated compatibility pool. It is kept only so existing callers can
@@ -6603,7 +6701,7 @@ impl Host {
                 wake = Some(wake.map_or(at, |due| due.min(at)));
             }
         };
-        for &index in kernel.scheduler_timer_slots() {
+        for &index in kernel.scheduler_slots() {
             let slot = &kernel.slots[index];
             if slot.state == crate::State::Vacant {
                 continue;
@@ -6611,9 +6709,9 @@ impl Host {
             if let Some(at) = slot.scheduled_us(index) {
                 offer(at);
             }
-        }
-        if let Some(expiry) = kernel.scheduler_expiry_deadline(now) {
-            offer(expiry);
+            if let Some(expiry) = slot.expiry_us() {
+                offer(expiry);
+            }
         }
         wake
     }
@@ -7780,3 +7878,16 @@ fn tool_trigger_config(program: u64, function: &str) -> TriggerConfig {
     config
 }
 
+#[cfg(test)]
+mod model_capture_tests {
+    use super::Host;
+
+    #[test]
+    fn model_capture_truncates_at_a_utf8_boundary() {
+        let mut text = "a".repeat(65_535);
+        text.push('界');
+        Host::truncate_utf8_to_bytes(&mut text, 65_536);
+        assert_eq!(text.len(), 65_535);
+        assert!(text.is_char_boundary(text.len()));
+    }
+}

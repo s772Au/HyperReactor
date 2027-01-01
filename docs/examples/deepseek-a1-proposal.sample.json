@@ -1,0 +1,11 @@
+{
+  "task_id": "deepseek-harness-a1-compact-input",
+  "hypothesis": "A fixed evidence summary reduces unsupported claims while preserving the required proposal fields.",
+  "change_scope": {"paths": ["docs/examples/deepseek-harness-agent.json"], "kind": "prompt_text_only"},
+  "baseline": {"path": "docs/examples/deepseek-harness-agent.json", "sha256": "9458ad2087f8e6299cf95e7b2565802229b3a51430d14bd9dbbb2ca0ad28062d"},
+  "candidate": {"summary": "Add an evidence_summary placeholder to the input contract", "rights": ["fire", "commit", "inference", "message"], "actions": []},
+  "metrics": ["unsupported_claim_count", "required_field_rate"],
+  "risks": ["over-constraining useful design alternatives"],
+  "rollback": "restore the baseline file by its recorded hash",
+  "next_check": "run the independent replay on held-out evidence"
+}
