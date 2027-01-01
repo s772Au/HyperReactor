@@ -213,8 +213,8 @@ hr-host voice-query --config <host.json> (--transcript <text> | --transcript-fil
 | `audit.query_enabled` | bool | `false` | 显式启用只读溯源工具 `trace` 和有界内存审计索引；默认关闭且不保留审计记录 |
 | `audit.capacity` | uint | `4096` | `trace` 审计索引保留的事件数上限（1–65536）；满时淘汰最旧记录并计入 `audit.dropped` |
 | `audit.journal.path` | null\|string | `null` | （可选）本地 append-only 已脱敏审计 journal 路径；null/省略关闭且零文件；不轮转不改写，启动 fail-closed 校验整条哈希链 |
-| `audit.journal.max_bytes` | uint | `8388608` | journal 文件硬上限（1024–67108864 字节）；下一条越界即丢弃并计 `dropped_capacity`，已有字节不变 |
-| `audit.journal.fsync_each_record` | bool | `false` | true=每条完整记录后 sync_data；false=仅 OS 缓存。均不保证 exactly-once/硬件断电持久，慢盘会阻塞同步 emit |
+| `audit.journal.max_bytes` | uint | `8388608` | journal 文件硬上限（1024–67108864 字节）；1024 容量的有界异步队列满或下一条越界时丢弃并计 `dropped_capacity`，`stats()` 的 flush fence 等待调用前已入队记录由 writer 处理，已有字节不变 |
+| `audit.journal.fsync_each_record` | bool | `false` | true=每条完整记录后 sync_data；false=仅 OS 缓存。均不保证 exactly-once/硬件断电持久；慢盘不阻塞同步 emit，写入错误使 journal fail-stop，崩溃可能丢失队列尾 |
 | `checkpoint.mode` | string | `"off"` | 动态状态持久 checkpoint：`off`（默认，零 I/O）或 `durable`（原子临时文件+fsync+rename）；仅宿主配置，模型不可编辑 |
 | `checkpoint.path` | string|null | `null` | `durable` 时必填；checkpoint JSON 路径，必须不同于 `archive.path`，且需要 durable archive（同一持久运行上下文） |
 | `checkpoint.fsync` | string | `"FULL"` | 首版仅接受 `FULL`：临时文件 `sync_all` 后原子替换；失败保留上一好版本并 fail-stop |
