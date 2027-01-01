@@ -318,12 +318,12 @@
       ],
       "maturity": "mvp",
       "promotion_blocked_by": "2027-01-01-a4-mvp-hardening-gate",
-      "decision": "retain A4 as an MVP only after two unattended append-only cycles. Do not call the capability complete. Promotion is held until the multi-candidate hardening gate passes with retained failures, repeated rollback/reapply, and independent receipt evaluation",
+      "decision": "retain A4 as an MVP. The multi-candidate hardening gate now passes independently, but Governance review is still required before any promotion.",
       "cycles": 2,
       "evaluator": "tools/evaluate-self-improvement-proposal.mjs",
       "applier": "tools/apply-self-improvement-proposal.mjs",
       "applied_path": "docs/tasks/deepseek-a4/heldout-sample-1.json",
-      "hardening_status": "in_progress"
+      "hardening_status": "gate_passed_pending_governance"
     },
     {
       "id": "2027-01-01-a4-mvp-hardening-gate",
@@ -335,13 +335,28 @@
         "tools/evaluate-a4-hardening-receipts.mjs",
         ".orchestrator/evidence/deepseek-a4-hardening-status-20270101.json",
         ".orchestrator/evidence/deepseek-a4-hardening-cycle-1798759907192-success.json",
-        ".orchestrator/evidence/deepseek-a4-hardening-cycle-1798760506745.json",
-        ".orchestrator/evidence/deepseek-a4-hardening-cycle-1798760419415.json"
+        ".orchestrator/evidence/deepseek-a4-hardening-cycle-1798761414976.json",
+        ".orchestrator/evidence/deepseek-a4-hardening-cycle-1798762728968.json",
+        ".orchestrator/evidence/deepseek-a4-hardening-cycle-1798762910161.json",
+        ".orchestrator/evidence/deepseek-a4-hardening-cycle-1798763047032.json",
+        ".orchestrator/evidence/deepseek-a4-hardening-cycle-1798763117404.json",
+        ".orchestrator/evidence/deepseek-a4-hardening-cycle-1798763269289.json",
+        ".orchestrator/evidence/deepseek-a4-hardening-cycle-1798763339015.json",
+        ".orchestrator/evidence/deepseek-a4-hardening-cycle-1798763481187.json",
+        ".orchestrator/evidence/deepseek-a4-hardening-cycle-1798763560532.json"
       ],
-      "decision": "A4 remains MVP while the hardening gate is being collected. Do not promote until both candidates complete five cycles, a retained failure is present, rollback/reapply is independently checked, and receipt paths are sanitized",
+      "decision": "The independent hardening gate passed with five successful cycles for each of two distinct held-out candidates, retained failure receipts, rollback/reapply evidence, and sanitized receipt paths. Keep A4 at MVP and submit the promotion decision to Governance.",
       "required_cycles_total": 10,
       "required_cycles_per_candidate": 5,
-      "candidate_count": 2
+      "candidate_count": 2,
+      "successful_cycles_total": 10,
+      "successful_cycles_per_candidate": {
+        "docs/tasks/deepseek-a4/heldout-sample-2.json": 5,
+        "docs/tasks/deepseek-a4/heldout-sample-3.json": 5
+      },
+      "retained_failure_receipts": 42,
+      "evaluator": "tools/evaluate-a4-hardening-receipts.mjs",
+      "promotion_blocked_by": "Governance review of A4 MVP hardening evidence"
     }
   ]
 }
