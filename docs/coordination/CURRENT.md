@@ -1,7 +1,7 @@
 # 当前主线
 
-更新时间：2027-01-01 19:38 UTC
-核验基线：`origin/main` `2f0145b8d95c9891d106b3df0ab44f7c75a707b1`
+更新时间：2027-01-01 19:41 UTC
+核验基线：`origin/main` `bf6e7e27338b6b1043d9330b8ec630257c2a1dca`
 
 ## 已核验完成
 
@@ -257,3 +257,10 @@
 - #1088 现包含 3 个提交：`b398f848`（本代理 P2 实现 6e9b9683 的 rebase）、协作者 `dfe7f5bc`（docs：对齐 `docs/CONFIG.md`、`kernel/src/host/config.rs` 字段文档与 OBSERVABILITY 的异步队列/慢盘/丢弃契约）、以及本代理 `67e795b0`（仅把协作者新增的两条 FIELDS 长行按 rustfmt 折行，恢复 fmt gate；协作者提交保留未改写）。`qa-audit-journal-drop-count` 认领扩展至 `kernel/src/host/audit_journal.rs`、`kernel/tests/durable_audit_journal.rs`、`docs/OBSERVABILITY.md`、`docs/CONFIG.md`、`kernel/src/host/config.rs`；公开结构/v1 格式不变。
 - #1088 在 `67e795b0` 上需重跑 GitHub 三项 CI；根代理 fmt gate 已 PASS（319 changed lines，无 in-scope debt）、diff-check clean；此前独立复核 PASS 针对 b398f848 逻辑，docs/format 提交为契约措辞与格式折回，已在 #1089 claim/说明记录。协作者 #1093（同修复重复）已关闭为 superseded by #1088，其 CONFIG/docs 改进并入 #1088；#1094 checkpoint README 计数对齐已合入主线研究 docs 流。
 - 其他复审与未决项：audit-triggers 对 #1068/#1062 无新候选；budget/admission 在 19fc338b 无新候选；obs audit-journal 现已修复入 PR #1088；`docs/CONFIG.md:217` 预先提及的慢盘同步 emit 由 `dfe7f5bc` 对齐；checkpoint bundle README `torch.load(path,...)` 措辞仍是 #1076 后非阻塞残余。
+
+## 2027-01-01 QA 缺陷治理循环（19:41 UTC）
+
+- 当前核验基线为 `origin/main` `bf6e7e27338b6b1043d9330b8ec630257c2a1dca`（chore(kernel): remove unused scheduler timer accessor，前 PR #1084 合入主线）。开放 PR 快照 3 个：**#1089**（本账本刷新，docs-only）、**#1088**（audit-journal 修复，head `67e795b0`，base `2f0145b8`，3 提交含协作者 docs dfe7f5bc + 格式折回；CI 重跑中）与 **#1079**（research MOT17 fixed velocity，base `112202b5`）。开放 Issue 11 个、本轮 QA 机械关闭 0。
+- #1084 已合入 `bf6e7e27` 并离开开放快照；该提交是 scheduler timer accessor 清理，非本代理认领/代码修复；`qa-audit-journal-drop-count` 的五文件认领保持 active（#1088）。
+- #1088 的 formatting follow-up 67e795b0 已修复协作者 dfe7f5bc 的 2 行 FIELDS 格式债并保留协作者提交；协作者 docs 契约对齐已包含 CONFIG.md/config.rs/OBSERVABILITY.md，旧 `docs/CONFIG.md:217` 慢盘同步 emit 残余已修正。独立复核仍为对本代理计数修复 b398f848 的 PASS；格式与文档折回记录在 #1089。
+- 其他审计结论保持：triggers budget admission 无新候选；checkpoint bundle README `torch.load(path,...)` 旧措辞仍为非阻塞残余；obs audit-journal 代码/文档将在 #1088 合并后释放认领。

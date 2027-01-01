@@ -1,7 +1,7 @@
 # 合并队列
 
-更新时间：2027-01-01 19:38 UTC
-核验基线：`origin/main` `2f0145b8d95c9891d106b3df0ab44f7c75a707b1`
+更新时间：2027-01-01 19:41 UTC
+核验基线：`origin/main` `bf6e7e27338b6b1043d9330b8ec630257c2a1dca`
 
 ## 候选条件
 
@@ -15,9 +15,9 @@
 
 ## 当前候选
 
-当前候选（2027-01-01 19:38 UTC 快照）：
+当前候选（2027-01-01 19:41 UTC 快照）：
 
-- 当前开放 PR 共 4 个：**#1089**（本账本刷新，docs-only）、**#1088** audit-journal 修复（head `67e795b0`，base `2f0145b8`；b398f848 P2 实现 + dfe7f5bc 协作者 CONFIG/config docs 对齐 + 67e795b0 格式折回；独立复核 PASS、根代理 fmt PASS/diffcheck clean，GitHub CI 重跑中）、**#1084** chore(kernel): remove unused scheduler timer accessor（base `f890d06b`）与 **#1079** research MOT17 fixed velocity（base `112202b5`）。#1093 同修复已 superseded by #1088。
+- 当前开放 PR 共 3 个：**#1089**（本账本刷新，docs-only）、**#1088** audit-journal 丢弃计数/文档契约修复（head `67e795b0`，base `2f0145b8`；b398f848 P2 + dfe7f5bc 协作者源码/文档对齐 + 67e795b0 格式折回，独立复核 PASS、根代理 fmt PASS/diffcheck clean，GitHub CI 重跑中）、**#1079** research MOT17 fixed velocity（base `112202b5`）。**#1084** chore(kernel): remove unused scheduler timer accessor 已合入 `bf6e7e27`；#1093 同修复已 superseded by #1088。
 - 最新合并：**#1053** 治理账本合入 `7e87823f`（原 head `2d499fd4`，base `dce3e083`；已记录 #1076 合入 2aa02532、qa-audit-journal-drop-count 认领）；**#1076** checkpoint safety 合入 `2aa02532` 并释放 qa-public-checkpoint-loader；#1068/#1062/#1055/#1056/#1049/#1044/#1040/#1043 等历史合并保持；认领仅 docs/coordination 与 qa-audit-journal-drop-count。主线的 `7e87823f`/`dce3e083`/`abab9dc4` 等研究/账本提交见 CURRENT。
 - 已关闭未合入并保留分支/提交：**#1066**（窄周期→周期替代，被 #1068 superseded）；**#1065**（本代理 source-rearm 原候选，因 Periodic→Signal fires 问题暂缓并被 #1068 superseded）；**#1048**（被 #1049 superseded）；**#1034**（作者避让文档重叠）。已合入并在候选外：**#1068** `d92b688a`（source-rearm 账本修复）；**#1062** `4ca385d7`（CatchUp 终态债修复）；**#1055** `3062b133`（Resident TickEvent 排空）；**#1056** `8dcd5fa6`（饱和总量压缩修复）；**#1044** `7e7386f7`；**#1049** `e7b906a0`；**#1040** `b63ea13b`；**#1043** `b16b3d6b`；**#1033** `9f1f4f09`；**#1041** `aca40f58`；**#1035** `d8a2fa67`；**#1037** `5e81e2bd`；以及历史记录中的既有合并。
 ## 待重查
