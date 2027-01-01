@@ -143,6 +143,11 @@ The Linux GPUHub image lacked the CJK font at the fixture path, so the Chinese l
 
 The unit tests cover the envelope rules. The private GPUHub replay wrapped the actual detector, EasyOCR and motion artifacts, producing three current suggestions and three abstentions for stale, revoked and cancelled cases. This is a provenance and lifecycle boundary. It does not grant a device effect or replace Host receipts, rights checks or emergency stop handling.
 
+
+## Speech Commands Whisper-tiny comparison
+
+The two-server frozen Whisper-tiny comparison is summarized in [evidence/SPEECH-COMMANDS-WHISPER-TINY-WAVE-20270101.md](evidence/SPEECH-COMMANDS-WHISPER-TINY-WAVE-20270101.md) and [evidence/speech-commands-whisper-tiny-wave-20270101.json](evidence/speech-commands-whisper-tiny-wave-20270101.json). It remains a ten-keyword advisory specialist and does not map source labels to HyperReactor policy labels.
+
 ## MINDs14 real paired replay
 
 The private GPUHub paired replay is summarized in
