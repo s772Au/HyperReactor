@@ -147,7 +147,7 @@ HTTP 和路由发送前还会检查工具策略。若 `send_tools=false`，请�
 
 | 情况 | 终止事件 |
 |---|---|
-| `response.failed` / `response.incomplete` / `error` | `Failed { error: 消息 }`（依次取 `response.error.message`、顶层 `message`、`code`、`incomplete_details.reason`、`status`，截到 300 字符） |
+| `response.failed` / `response.incomplete` / `error` | `Failed { error: "<事件名>: <消息>" }`（依次取 `response.error.message`、顶层 `message`、`code`、`incomplete_details.reason`、`status`，并保留事件类型前缀以区分截断/失败与传输层故障，截到 300 字符；无附加字段时仅保留事件名） |
 | `response.completed` 的 `response.status` 不是 `completed` | `Failed` |
 | `function_call` 项的 `output_item.done` 字段不全 | 先 `ItemDone`，再 `Failed { error: "invalid event: …" }` |
 | 终止事件前连接关闭（事件之间） | `Failed { error: "incomplete stream: connection closed before completion" }` |
