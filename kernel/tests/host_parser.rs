@@ -811,6 +811,102 @@ fn nothing_is_emitted_until_the_arguments_are_complete() {
 }
 
 #[test]
+fn responses_function_call_items_cover_actions_and_rejections() {
+    let mut parser = FunctionsParser::new();
+
+    let first = parser.feed(
+        0,
+        &item_done(json!({
+            "type": "response.output_item.done",
+            "item": {
+                "type": "function_call",
+                "id": "fc_1",
+                "call_id": "call_1",
+                "name": "click",
+                "arguments": r#"{"x":1,"y":2}"#,
+            }
+        })),
+    );
+    assert!(first.is_ok(), "{:?}", first.error());
+    assert_effect(
+        &first.intents()[0],
+        1,
+        Op::Click,
+        Target::Point { x: 1, y: 2 },
+        None,
+        None,
+        &[],
+        &[Resource::Hid],
+    );
+
+    let second = parser.feed(
+        1,
+        &item_done(json!({
+            "type": "response.output_item.done",
+            "item": {
+                "type": "function_call",
+                "id": "fc_2",
+                "call_id": "call_2",
+                "name": "click",
+                "arguments": r#"{"x":3,"y":4}"#,
+            }
+        })),
+    );
+    assert!(second.is_ok(), "{:?}", second.error());
+    assert_effect(
+        &second.intents()[0],
+        2,
+        Op::Click,
+        Target::Point { x: 3, y: 4 },
+        None,
+        None,
+        &[],
+        &[Resource::Hid],
+    );
+
+    let text = parser.feed(
+        2,
+        &item_done(json!({
+            "type": "response.output_text.done",
+            "item": {"type": "message", "content": [{"type": "output_text", "text": "done"}]}
+        })),
+    );
+    assert!(text.is_ok(), "{:?}", text.error());
+    assert!(text.intents().is_empty());
+
+    let mut missing_identity = FunctionsParser::new();
+    let missing = missing_identity.feed(
+        0,
+        &item_done(json!({
+            "type": "response.output_item.done",
+            "item": {
+                "type": "function_call",
+                "name": "click",
+                "arguments": r#"{"x":1,"y":2}"#,
+            }
+        })),
+    );
+    assert_eq!(missing.error(), Some(&ParseError::Malformed));
+    assert!(missing.intents().is_empty());
+
+    let mut wrong_arguments = FunctionsParser::new();
+    let wrong = wrong_arguments.feed(
+        0,
+        &item_done(json!({
+            "type": "response.output_item.done",
+            "item": {
+                "type": "function_call",
+                "call_id": "call_3",
+                "name": "click",
+                "arguments": {"x": 1, "y": 2},
+            }
+        })),
+    );
+    assert_eq!(wrong.error(), Some(&ParseError::Malformed));
+    assert!(wrong.intents().is_empty());
+}
+
+#[test]
 fn a_sealed_item_needs_a_nonempty_identity_for_its_receipt() {
     for id in ["", "   "] {
         let mut parser = FunctionsParser::new();
