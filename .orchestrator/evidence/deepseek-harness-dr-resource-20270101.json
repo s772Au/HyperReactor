@@ -1,0 +1,24 @@
+{
+  "schema": 1,
+  "task_id": "deepseek-harness-dr-resource-20270101",
+  "host": "dragonrange",
+  "observed_at": "2027-01-01 07:23:52 UTC",
+  "coordinator": "TransferKit-local/resource-queue",
+  "probe_mode": "read_only",
+  "provider_probe": {
+    "deepseek-go-1": { "state": "ready", "subscription_concurrency": 10 },
+    "deepseek-go-2": { "state": "ready", "subscription_concurrency": 10 },
+    "deepseek-pro": { "state": "ready", "subscription_concurrency": 30 },
+    "gpuhub-a": { "state": "unknown" },
+    "gpuhub-b": { "state": "unknown" },
+    "dragonrange": { "state": "unknown" }
+  },
+  "queue_tests": {
+    "test_queue_store": "pass: 7",
+    "test_resource_adapters": "pass: 5",
+    "test_provider_scheduling": "pass",
+    "audit_status": { "count": 516, "invalid_lines": 0, "mirror_count": 516, "missing_count": 0 }
+  },
+  "decision": "DR DeepSeek subscription resources are available for bounded Harness runs. Unknown GPUHub and Dragonrange provider probes remain unavailable and are not treated as ready."
+}
+
