@@ -1,7 +1,7 @@
 # 当前主线
 
-更新时间：2027-01-01 22:18 UTC
-核验基线：`origin/main` `aae6027a4a06d9f646a8d7147b1e4f5556af06fb`
+更新时间：2027-01-01 22:47 UTC
+核验基线：`origin/main` `2356a2dbb26352192c7a3f084f07e530f1979501`
 
 ## 已核验完成
 
@@ -293,3 +293,11 @@
 - #1119 重复 wave10 账本已关闭为 #1120 superseded，分支与证据保留；#1120 与 #1121 合入事实记录。本轮无 Open Issue 自动关闭。
 - 新发现/修复候选：d5dcc248 六模块只读复审中仅 budget 发现 P2 —— `ImageRule::is_valid` 未校验 `low_edge > 0`/`cap > 0`，`HostConfig::check` 可接受零系数并令图片 token 为 0；#1122 收紧校验，非法规则 `tokens` 返回 `u64::MAX`，`estimate` 回落默认规则，补 budget 与 host-config 回归及 docs/BUDGET.md。独立只读复审 PASS（无 must-fix）。
 - 其余模块 triggers/admission/preroll/obs/archive 本轮无新高价值候选；已合入 #1068/#1062/#1055/#1056/#1088/#1076/#1105 保持。
+
+## 2027-01-01 QA 缺陷治理循环（22:47 UTC）
+
+- 当前核验基线为 `origin/main` `2356a2dbb26352192c7a3f084f07e530f1979501`，最近合并为 #1124 SSE 数据累计上限修复。当前开放 PR 为 0 个，当前无活动代码认领。
+- #1122 `4c1353a6` 收紧 `ImageRule` 的 `low_edge`/`cap` 正值校验，非法规则 fail-closed，补 budget、HostConfig 和文档回归；独立语义 PASS，CI run `53208244295` 的 core、trigger-regression、unix-adapter 全成功。
+- #1124 `2356a2db` 在 SSE data 行追加前检查解码字节预算，超限时不改变 pending frame 状态；独立语义 PASS，CI run `53209902821` 三项全成功，1 文件窄改动无 API/wire 变化。
+- #1120 治理账本已合入 `87f118f1`，当前账本刷新包含 A1 evaluator、dead-code、checkpoint bounded-read、budget 和 SSE 的完整合并事实。DeepSeek A2/A3 evaluator schema 债务仍保留，未机械泛化 A1 evaluator。
+- A4 Slice 2 生产运行时由 #970 保持在主线，#963 继续作为 research-only 静态 evaluator 记录。
