@@ -49,6 +49,11 @@
 1. `git fetch origin --prune` 后核对当前 main、开放 PR、工作树和真实调用方。
 2. 新代码任务先认领文件边界，再跑定向测试、`git diff --check`、敏感信息扫描和独立复核。
 3. 合并后在同一变更中刷新本目录和本地断点，避免历史 SHA 继续作为当前事实。
+## 当前待验证问题
+
+- Issue #854 `transport failed:length`：同一 Resident Host 多轮请求的响应长度/连接复用兼容性待用公开 stub 复现，禁止自动重试动作。
+- Issue #855 `function_call`：Responses function-call 解析需要无密钥 stub 回归，普通文本必须保持非动作结果。
+
 ## 本次接续（2026-12-31）
 
 - #829 cold-start exclusion 索引、#832 stdio replay 与 #833 macros/obs replay 已在当前 main 合入，core、trigger-regression、unix-adapter 均全绿。
