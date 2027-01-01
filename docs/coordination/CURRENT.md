@@ -1,7 +1,7 @@
 # 当前主线
 
-更新时间：2027-01-01 06:22 UTC
-核验基线：`origin/main` `1d31ff36a71a87e252cfc19581f6be4624908329`
+更新时间：2027-01-01 08:35 UTC
+核验基线：`origin/main` `df5ca0f577de19111a2957d491a3948558c67cf4`
 
 ## 已核验完成
 
@@ -108,3 +108,11 @@
 - #925 记录 SLUE-HVB real frozen-head calibration baseline，数据来源、CC BY 4.0、split hash、query/none 映射、overlap abstention 和 execution_authorized=false 边界均已公开。
 - 该记录使用 reference transcript，源 taxonomy 没有 stop/redirect 标签，不能解释为 ASR、真人对话、实时延迟或生产 Trigger 准确率。
 - 当前主线已核验到 `1d31ff36a71a87e252cfc19581f6be4624908329`，没有待合入的代码 PR；本次治理刷新 #926 已合入。
+
+## 2027-01-01 QA 缺陷治理循环（08:35 UTC）
+
+- 本轮核验基线为 `origin/main` `df5ca0f577de19111a2957d491a3948558c67cf4`，core、trigger-regression、unix-adapter 三项 CI 全绿。此前 #949 调度分区曾合入 `a870f1e2`，随后因未完成完整 CI 门禁被 revert `e48f6f02`，当前主线不包含该分区改动。
+- 开放 PR 审计（快照）：#959 为本轮 QA triggers 批次（3 个原子修复与回归，等待 GitHub CI 与独立复核）；#940（parser 封口后拒绝子串重放）与 #939（desktop nonUniform 布尔反转）是当前主线 `df5ca0f5` 上的单文件候选，均已补 `bug`/`area/host` 标签，待独立复核。
+- 本轮自动关闭 1 个零歧义重复 PR：#957 与 #958 的代码差异完全一致（15 files，+666/-101），#957 仅缺少 main 已合入的 3 个研究文档；评论已引用 #958 与保留分支/提交的条件。#958 随后于 08:32:40 UTC 被 Governance 以聚合/CI 阻断关闭；#938、#956 同为聚合项也由 Governance 关闭，均未合入。#957 保持关闭，不重新打开该陈旧聚合，后续拆为聚焦 PR。#842 仍待治理裁决。
+- 开放 Issue 审计（15 个）：未发现零歧义机械无效项，自动关闭 0 条。#842、#738 留有客观审计意见并补齐 `needs-decision` 等标签；#854、#791 及 #939/#940/#938 补齐审计标签；不自动关闭任何涉及产品/安全/架构决策或外部协作的事项。
+- 本轮 QA triggers PR #959：`35c1de5a` 抖动下一时隙在真实到期前不计 missed；`b4b85a34` 新 CatchUp 债务计入既有 owed；`39dd375d` 热编辑离开 CatchUp 时结算债务并保持检查点可恢复。本地 `kernel_contract` 52 项、lib 446 项（1 ignored）、触发达标回归 286 项与 all-targets 检查均通过；尚未合入，等待 CI 与独立复核。
