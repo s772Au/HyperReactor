@@ -1,8 +1,8 @@
 {
   "schema": "hyperreactor.checkpoint-bundle/v1",
   "generated_utc": "2027-01-01",
-  "count": 144,
-  "total_bytes": 75814296,
+  "count": 146,
+  "total_bytes": 77035818,
   "scope": "Non-empty Torch checkpoints below 5 MB from the two GPUHub training runs",
   "loading": "Use the public source adapters and torch.load(path, map_location=\"cpu\", weights_only=True) for inspection. Checkpoints are advisory artifacts and do not authorize effects.",
   "exclusions": [
@@ -614,6 +614,20 @@
       "bytes": 809289,
       "sha256": "1232474dac70151d345440351eca538b35a34cd73af57ca7f72624a47bfaff4e",
       "status": "advisory-candidate"
+    },
+    {
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/minds14-small-fusion-hidden96-gpuhub-a-20270101.pt",
+      "source_artifact": "model-training-20270101/artifacts/hidden96-minds14-tiny-fusion-gpuhub-a-20270101/result.pt",
+      "bytes": 610761,
+      "sha256": "6d6923caeefdcfddc0c9f1fb3c15d2685b910b36897e17fe284f1d328440de33",
+      "status": "diagnostic"
+    },
+    {
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/minds14-small-fusion-hidden96-gpuhub-b-20270101.pt",
+      "source_artifact": "model-training-20270101/artifacts/hidden96-minds14-tiny-fusion-gpuhub-b-20270101/result.pt",
+      "bytes": 610761,
+      "sha256": "25f4cb6c0be7517d5432071d7f13bfcd21b953cf7dd48ed8c8f0424d345bf121",
+      "status": "diagnostic"
     },
     {
       "public_path": "research/duplex/hyperreactor/checkpoints/20270101/minds14-tiny-fusion-gpuhub-a-20270101.pt",
