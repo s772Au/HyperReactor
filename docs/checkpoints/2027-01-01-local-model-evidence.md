@@ -1,0 +1,31 @@
+# 2027-01-01 · Local speech and specialist Trigger evidence
+
+This checkpoint records two effect-free GPUHub experiments. The public record contains metrics and limitations only. Raw audio, checkpoints, credentials and local paths remain private.
+
+## AMI partial, revision and overlap replay
+
+A frozen Whisper-tiny encoder and multilingual DistilBERT encoder fed a small `query`/ `none` head. The source was three AMI Mix-Headset recordings with manual annotations under [CC BY 4.0](https://groups.inf.ed.ac.uk/ami/corpus/license.shtml). The bounded deterministic subset had 160 training rows and 60 validation rows per server. Each validation utterance was decoded at 35%, 70% and 100% WAV prefixes, followed by a stale-revision event.
+
+| server | non-overlap accuracy | macro-F1 | selective coverage | prefix + head p50 / p95 (ms) | head p95 (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| GPUHub-A | 0.700000 | 0.693095 | 0.950000 | 37.837164 / 72.668129 | 0.083865 |
+| GPUHub-B | 0.650000 | 0.646465 | 0.875000 | 31.356653 / 59.338635 | 0.062262 |
+| mean | 0.675000 | 0.669780 | 0.912500 | 34.596909 / 66.003382 | 0.073064 |
+
+Each server emitted 240 ordered events. Partial defer, stale-revision abstain and annotated-overlap abstain were all 1.0. Receipt order was strict and no event authorized execution. AMI has no native HyperReactor stop or redirect labels, so those policy classes remain unmapped.
+
+The first attempt failed because Whisper requires a fixed 3000-mel-frame encoder input and the initial batch padding used the in-batch maximum. The retry used fixed-length `WhisperFeatureExtractor` padding. The failed attempt is excluded from the metrics. Decoder warnings about forced language IDs and attention masks were observed. This is file-backed audio evidence, not microphone, AEC, network, full ASR or device-effect validation.
+
+## Target and motion specialist replay
+
+GPUHub-A trained a target recognizer on synthetic bright-square scenes with distractors, blur, noise, partial occlusion and absent targets. GPUHub-B trained a short-horizon motion predictor on synthetic tracks with irregular intervals, missing runs and outlier fixes.
+
+The target recognizer reported center MAE 0.024676 on clean scenes and 0.029777 under partial occlusion. Presence precision was 1.0 on clean and partial-occlusion slices, with occluded presence recall 0.953111. The absent-target slice reported presence precision 0.916520 and recall 0.991616.
+
+The motion predictor reported model MAE 0.972672 px versus constant velocity 2.129161 px on clean tracks, 2.549927 versus 4.802047 on missing/outlier/irregular tracks and 3.766446 versus 6.810722 on heavy occlusion. The learned model beat constant velocity on 0.719238, 0.678223 and 0.717041 of samples on those slices.
+
+The follow-up adapter replay produced 14 Trigger events with 2 suggestions, 2 defers and 10 abstentions. It covered stale, expired, revoked, cancelled and low-confidence cases with strict receipt order, and every event kept `execution_authorized=false`. These are synthetic observations only. There are no camera frames, calibration measurements, real trajectories or physical actuator effects. Coordinates and forecasts are never emitted as device commands.
+
+## Promotion boundary
+
+These results support adapter and lifecycle integration. They do not promote a policy model. Independent multilingual speech, real overlap and echo, live capture timing, real target trajectories and Host receipt tests remain required before any production decision.
