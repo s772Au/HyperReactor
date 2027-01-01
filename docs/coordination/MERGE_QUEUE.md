@@ -1,7 +1,7 @@
 # 合并队列
 
-更新时间：2027-01-01 10:05 UTC
-当前基线：`origin/main` `e0d3768f7cfcddf5a8491defcfb4037b1dd15f43`
+更新时间：2027-01-01 10:10 UTC
+当前基线：`origin/main` `0efa8bba30928a013ab029b06b3ecfea23b2188f`
 
 ## 候选条件
 
@@ -15,12 +15,11 @@
 
 ## 当前候选
 
-当前候选（2027-01-01 10:05 UTC 快照）：
+当前候选（2027-01-01 10:10 UTC 快照）：
 
 - **#989** QA preroll 批次（`qa/preroll-wave1`，3 原子提交，base e0d3768f）：诊断队列 bounded+clear、视图 purge/gc/clear 遗忘 capture tickets、旧版本 geometry buckets 回收；本地 lib 455/1 ignored、host_preroll 60、all-targets 检查通过；等待 GitHub CI 与独立复核。
-- **#975** QA admission 批次（`qa/admission-wave1`，3 原子提交，base 74532991）：voice recovery、legacy periodic 准入保留机会、Resident 拒绝通知排空；本地 lib 452/定向/all-targets 全通过；复核请求的 rebase 已完成，等待当前头 CI/复核。
-- **#977** CI ratchets、**#978** audit journal 解耦、**#980** Windows mitigations、**#981** EncodedBodyCache 边界保持开放（#958 的其余拆分项）；**#987** trigger 文档、**#963** research-only evaluator、**#968** 本账本刷新也保持开放。
-- 已合入/关闭，不再列为候选：**#970** 合入 `e0d3768f`、**#973** 合入 `e06ea95e`、**#979** 合入 `071e7f37`、**#982** 合入 `714099f7`、**#972** 合入 `dbb61f4c`（不关闭 #738）、**#966** 合入 `b6ee47fd`、**#962** 合入 `69c90da6`、**#939/#940** 已合入；**#956** 合入后 revert `226965c7`；**#958/#938/#960** 已关闭未合入；**#949** 合入后 revert `e48f6f02`。
+- **#990** Harness Slice 2 heartbeat 租约释放跟进（2 文件 +6/-1，base e0d3768f）、**#977** CI ratchets、**#978** audit journal 解耦、**#980** Windows mitigations、**#981** EncodedBodyCache 边界保持开放（#958 的其余拆分项）；**#987** trigger 文档、**#963** research-only evaluator、**#968** 本账本刷新也保持开放。
+- 已合入/关闭，不再列为候选：**#975** 合入 `0efa8bba`、**#970** 合入 `e0d3768f`、**#973** 合入 `e06ea95e`、**#979** 合入 `071e7f37`、**#982** 合入 `714099f7`、**#972** 合入 `dbb61f4c`（不关闭 #738）、**#966** 合入 `b6ee47fd`、**#962** 合入 `69c90da6`、**#939/#940** 已合入；**#956** 合入后 revert `226965c7`；**#958/#938/#960** 已关闭未合入；**#949** 合入后 revert `e48f6f02`。
 
 此前 06:22 UTC 及更早的合并记录保留在下方历史段落；新候选以当前基线和当前候选清单为准。
 
@@ -47,8 +46,8 @@
 - #925 已合入当前 main，保持 research-only advisory。其 reference transcript、标签映射和 overlap abstention 边界不能进入发布门槛。
 - 当前没有待合入代码候选；本次治理刷新 #926 已合入。后续候选必须以 `1d31ff36a71a87e252cfc19581f6be4624908329` 为基线并重新跑独立 CI。
 
-## 2027-01-01 QA 治理续记（10:05 UTC）
+## 2027-01-01 QA 治理续记（10:10 UTC）
 
 - #966 已合入 `b6ee47fd`，恢复 #959 丢失的 4 个 kernel_contract 回归；#962 已合入 `69c90da6`；#958 已由 Governance 关闭未合入，其内容拆为 #977–#982 六个聚焦 PR。
 - 自动关闭记录仅为 #957（与 #958 重复且代码等价），未自动关闭任何开放 Issue；#972 与 #738 保持 open，等待生命周期契约、独立复核与 Windows 特权实机证据。
-- 基线更新后，当前候选以本页顶部 10:05 UTC 清单为准；`docs/coordination/CURRENT.md` 同步记录开放 PR/Issue 与清理证据；#972 合入不关闭仍需 Windows 证据的 #738。
+- 基线更新后，当前候选以本页顶部 10:10 UTC 清单为准；`docs/coordination/CURRENT.md` 同步记录开放 PR/Issue 与清理证据；#972 合入不关闭仍需 Windows 证据的 #738；#975 已合入。
