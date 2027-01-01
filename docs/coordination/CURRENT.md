@@ -1,7 +1,7 @@
 # 当前主线
 
-更新时间：2027-01-01 19:53 UTC
-核验基线：`origin/main` `00b34e247bbcd821d6edf9cf150a06c433c459a3`
+更新时间：2027-01-01 20:04 UTC
+核验基线：`origin/main` `0493eb922e96d717ca6da8e7698de74997b2bc6d`
 
 ## 已核验完成
 
@@ -265,6 +265,9 @@
 
 ## 2027-01-01 QA 缺陷治理循环（19:53 UTC）
 
-- 当前核验基线为 `origin/main` `00b34e247bbcd821d6edf9cf150a06c433c459a3`（`Publish AMI rank32 temperature-calibration diagnostic`，接续 `f5259786` research AMI rank32 与 `bf6e7e27` scheduler cleanup）。开放 PR 快照 3 个：**#1089**（本账本刷新，docs-only）、**#1088**（audit-journal 修复，head `559bf9ed`，base `00b34e24`；三个提交 9dc61a7a docs 对齐 + fb219f81 会计修复 + 559bf9ed 格式折回）与 **#1079**（research MOT17 fixed velocity，base `112202b5`）。开放 Issue 11 个、本轮 QA 机械关闭 0。
-- #1088 经协作者 rebase 到最新 main 00b34e24，历史提交保留为 fb219f81/9dc61a7a/559bf9ed；独立复核已 PASS 会计修复，根代理在相同补丁上 durable 13/lib 3/check/fmt/clippy/complexity 通过；GitHub 三项 CI 重跑中。`qa-audit-journal-drop-count` 五文件认领保持 active（audit_journal.rs/durable_audit_journal.rs/OBSERVABILITY.md/CONFIG.md/config.rs）。
-- #1053 已于 7e87823f 合入、#1076 已于 2aa02532 合入；#1084 已合入 bf6e7e27；#1093 同修复已 superseded by #1088。其他审计结论/残余（checkpoint bundle README torch.load(path) 措辞、triggers/budget/admission 无新候选）保持。
+
+## 2027-01-01 QA 缺陷治理循环（20:04 UTC）
+
+- 当前核验基线为 `origin/main` `0493eb922e96d717ca6da8e7698de74997b2bc6d`（`Publish AMI rank16 held-out lower-bound diagnostic (#1098)`，接续 `9172b353`/`00b34e24` rank16/rank32 研究）。开放 PR 快照 3 个：**#1089**（本账本刷新，docs-only）、**#1088**（audit-journal 修复，head `955d9fe1`，base `0493eb92`；三个提交 3b61d70a 会计修复 + e0da480d 协作者 docs 对齐 + 955d9fe1 格式折回，独立复核 PASS、根代理门控通过，CI 重跑中）与 **#1079**（research MOT17 fixed velocity，base `112202b5`）。开放 Issue 11 个、本轮 QA 机械关闭 0。
+- #1088 已按复核要求在三项 CI 全绿后从 559bf9ed 重放到当前 main 0493eb92；新 head 955d9fe1 保持三提交与五文件范围；qa-audit-journal-drop-count 认领保持 active。独立复核 PASS 针对会计修复 3b61d70a/先前 b398f848，协作者 docs/格式折回保留并纳入 claim。
+- #1089 亦按复核要求从 00b34e24 重放到 0493eb92；先前 #1053/#1076/#1084/#1093 合并/取代事实与 checkpoint README 残余、obs 契约对齐记录保持。
