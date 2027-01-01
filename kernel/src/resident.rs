@@ -369,6 +369,10 @@ impl Resident {
             // Drain them after each scheduling pass so a long-running process
             // cannot grow this observer queue without bound.
             drop(r.kernel_mut().take_admission_notices());
+            // Resident has no event bus for periodic ledger observations.
+            // Drain them after each scheduling pass for the same boundedness
+            // guarantee as admission refusal notices.
+            drop(r.kernel_mut().take_tick_events());
             for t in turns {
                 let source = t.source();
                 let req = r
@@ -797,6 +801,49 @@ mod tests {
         assert!(
             harness.kernel_mut().take_admission_refusals().is_empty(),
             "Resident must drain notices it has no consumer for instead of retaining them forever"
+        );
+    }
+
+    #[test]
+    fn run_drains_tick_events_without_host_consumer() {
+        use crate::contract::config::{
+            BlockKind, BlockSpec, Protocol, RpmClass, SourceKind, TriggerConfig,
+        };
+        use std::sync::Arc;
+
+        let mut k = Kernel::new(2);
+        for slot in 0..2 {
+            let mut config = TriggerConfig::default();
+            config.source.kind = SourceKind::Periodic;
+            config.source.first_ms = Some(0);
+            config.source.period_ms = Some(1);
+            config.limits.max_fires = Some(100);
+            config.limits.expires_at_us = Some(1_000_000);
+            config.limits.budget.rpm_class = RpmClass::Reserved;
+            config.inference.protocol = Protocol::Functions;
+            config.input.blocks = vec![BlockSpec {
+                kind: BlockKind::Text,
+                text: "ask".into(),
+                ..Default::default()
+            }];
+            k.register_config(slot, Ring::Reactor, Rights::ALL, Arc::new(config), 0)
+                .expect("periodic trigger registers");
+        }
+
+        let (runner, stop) = Resident::start(Harness::new(k), 1, |_, _, _| {
+            std::thread::sleep(Duration::from_millis(100));
+            Err("offline test provider".to_owned())
+        });
+        let stopper = stop.clone();
+        let thread = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(20));
+            stopper.stop();
+        });
+        let mut harness = runner.run_inner(|_| {});
+        thread.join().unwrap();
+        assert!(
+            harness.kernel_mut().take_tick_events().is_empty(),
+            "Resident must drain observations it has no consumer for"
         );
     }
 }
