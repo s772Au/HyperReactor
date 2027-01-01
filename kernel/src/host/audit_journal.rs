@@ -69,8 +69,6 @@ struct JournalState {
     last_hash: String,
     lines: u64,
     appended: u64,
-    dropped_capacity: u64,
-    write_errors: u64,
     io_failed: bool,
 }
 
@@ -221,7 +219,7 @@ impl DurableAuditJournal {
         };
         let summary = validate_bytes(&existing, max_bytes, path)?;
         let file = OpenOptions::new().read(true).append(true).create(true).open(path).map_err(|e| format!("cannot open audit journal {}: {e}", path.display()))?;
-        let state = JournalState { file, size: summary.bytes, next_seq: summary.entries.last().map_or(1, |l| l.journal_seq + 1), last_hash: summary.last_hash, lines: summary.entries.len() as u64, appended: 0, dropped_capacity: 0, write_errors: 0, io_failed: false };
+        let state = JournalState { file, size: summary.bytes, next_seq: summary.entries.last().map_or(1, |l| l.journal_seq + 1), last_hash: summary.last_hash, lines: summary.entries.len() as u64, appended: 0, io_failed: false };
         let stats = Arc::new(Mutex::new(AuditJournalStats {
             lines_on_disk: summary.entries.len() as u64,
             bytes_on_disk: summary.bytes,
@@ -312,12 +310,9 @@ impl DurableAuditJournal {
         let mut bytes = match serde_json::to_vec(&unsigned) {
             Ok(bytes) if bytes.last() == Some(&b'}') => bytes,
             Ok(_) | Err(_) => {
-                state.write_errors = state.write_errors.saturating_add(1);
                 state.io_failed = true;
-                stats
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .write_errors = state.write_errors;
+                let mut current = stats.lock().unwrap_or_else(PoisonError::into_inner);
+                current.write_errors = current.write_errors.saturating_add(1);
                 return;
             }
         };
@@ -326,11 +321,8 @@ impl DurableAuditJournal {
             .saturating_add((bytes.len() as u64).saturating_add(HASH_SUFFIX_NET_BYTES))
             > max_bytes
         {
-            state.dropped_capacity = state.dropped_capacity.saturating_add(1);
-            stats
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .dropped_capacity = state.dropped_capacity;
+            let mut current = stats.lock().unwrap_or_else(PoisonError::into_inner);
+            current.dropped_capacity = current.dropped_capacity.saturating_add(1);
             return;
         }
         let hash = crate::checkpoint::hex_bytes(&crate::native::sha256(&bytes));
@@ -359,18 +351,11 @@ impl DurableAuditJournal {
                 current.appended = state.appended;
                 current.lines_on_disk = state.lines;
                 current.bytes_on_disk = state.size;
-                // Queue saturation is recorded by the producer. Preserve it
-                // while merging the writer's on-disk counters.
-                current.dropped_capacity = current.dropped_capacity.max(state.dropped_capacity);
-                current.write_errors = current.write_errors.max(state.write_errors);
             }
             Err(_) => {
-                state.write_errors = state.write_errors.saturating_add(1);
                 state.io_failed = true;
-                stats
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .write_errors = state.write_errors;
+                let mut current = stats.lock().unwrap_or_else(PoisonError::into_inner);
+                current.write_errors = current.write_errors.saturating_add(1);
             }
         }
     }
@@ -425,6 +410,63 @@ mod tests {
         assert_eq!(fs::read(&path).unwrap().len() as u64, exact_cap);
         assert_eq!(read_audit_journal(&path).unwrap().entries.len(), 2);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn drop_counter_adds_producer_queue_and_writer_byte_capacity_drops() {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let path = std::env::current_dir()
+            .unwrap()
+            .join(format!(".audit_journal_drop_counter_{}_{}.jsonl", std::process::id(), nonce));
+        let event = ObsEvent {
+            seq: 1,
+            at_us: 100,
+            kind: EventKind::RoundStarted,
+            trigger: None,
+            round: Some(1),
+            data: json!({"id": "drop-counter"}),
+        };
+        let record = redact_event(&event);
+        let (sender, receiver) = mpsc::sync_channel(JOURNAL_QUEUE_CAPACITY);
+        for _ in 0..JOURNAL_QUEUE_CAPACITY {
+            sender.try_send(JournalMessage::Record(record.clone())).unwrap();
+        }
+        let stats = Arc::new(Mutex::new(AuditJournalStats::default()));
+        let journal = DurableAuditJournal {
+            path: path.clone(),
+            max_bytes: HARD_MAX_BYTES,
+            fsync_each_record: false,
+            inner: Arc::new(JournalInner {
+                sender,
+                stats: Arc::clone(&stats),
+                worker: Mutex::new(None),
+            }),
+        };
+        // Exercise the real producer-side Full path with a deliberately full
+        // channel, without relying on scheduler or disk timing.
+        journal.append(&event);
+        assert_eq!(stats.lock().unwrap().dropped_capacity, 1);
+
+        let file = OpenOptions::new().create(true).append(true).open(&path).unwrap();
+        let mut state = JournalState {
+            file,
+            size: 0,
+            next_seq: 1,
+            last_hash: GENESIS_HASH.to_owned(),
+            lines: 0,
+            appended: 0,
+            io_failed: false,
+        };
+        DurableAuditJournal::append_one(&mut state, &record, 0, false, &stats);
+        assert_eq!(stats.lock().unwrap().dropped_capacity, 2);
+
+        // Empty the synthetic queue before JournalInner::drop sends Shutdown.
+        while receiver.try_recv().is_ok() {}
+        drop(journal);
+        let _ = fs::remove_file(&path);
     }
 }
 
