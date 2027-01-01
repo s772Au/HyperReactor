@@ -214,14 +214,14 @@ The paired replay uses the public [PolyAI/MINDs14 dataset card](https://huggingf
 To reproduce the replay, obtain the permitted zh-CN parquet locally, prepare the frozen audio, text and fusion checkpoints described above, then run:
 
 ```sh
-python research/duplex/hyperreactor/minds14_real_paired_replay.py \\
-  --audio-model /path/to/whisper-small \\
-  --text-model /path/to/distilbert \\
-  --parquet /path/to/minds14-zh-CN.parquet \\
-  --audio-checkpoint /path/to/audio-head.pt \\
-  --text-checkpoint /path/to/text-head.pt \\
-  --fusion-checkpoint /path/to/fusion-head.pt \\
-  --out /tmp/minds14-replay.json \\
+python research/duplex/hyperreactor/minds14_real_paired_replay.py \
+  --audio-model /path/to/whisper-small \
+  --text-model /path/to/distilbert \
+  --parquet /path/to/minds14-zh-CN.parquet \
+  --audio-checkpoint /path/to/audio-head.pt \
+  --text-checkpoint /path/to/text-head.pt \
+  --fusion-checkpoint /path/to/fusion-head.pt \
+  --out /tmp/minds14-replay.json \
   --seed 45 --device cuda:0
 ```
 
