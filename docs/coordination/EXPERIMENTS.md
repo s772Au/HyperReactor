@@ -117,3 +117,10 @@
 
 - #884 removes the remaining internal training workspace name from `research/duplex/hyperreactor/README.md`.
 - Checkpoints remain outside the repository. No credentials, private paths or raw research artifacts are committed.
+
+
+## Transport length fixture · #888
+
+- #888 在同一 TCP 连接上先发送 Content-Length=2 的完整响应，再发送 Content-Length=8 但只有 2 字节的响应。
+- 可写 TEMP/TMP 下离线 `ureq_backend` 单测通过，读取阶段得到 `UnexpectedEof`，没有自动重试、权限变化或设备动作。
+- 该夹具证明 framing failure 的可复现形状，但不能单独证明 Dragonrange 真实供应商多轮根因。Issue #854 继续开放。

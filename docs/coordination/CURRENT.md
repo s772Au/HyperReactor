@@ -70,8 +70,9 @@
 - #881 已合入，Host guard、live handle 和 program endpoint 复用 scheduler slot index，保留 generation/state 校验，core、trigger-regression、unix-adapter 全绿。
 - #882 的公开 README 路径脱敏已由 #883 基于当前主线重做并合入，旧基线候选关闭。
 - #883 已合入，协作索引、任务表、认领表、合并队列和实验索引均以当前 main 记录，三组 CI 全绿。
+- #888 已合入，新增同一 TCP 连接短 Content-Length 的 loopback 回归，保持 no-retry 语义。
 - #884 已移除嵌套研究包 README 中剩余的内部训练工作区名，保留外部本地输出边界。
-- Issue #854 继续追踪同一 Resident Host 多轮 transport failed:length，禁止自动重试动作。公开 stub 尚未复现，保持开放。
+- Issue #854 继续追踪同一 Resident Host 多轮 transport failed:length，禁止自动重试动作。#888 已加入同连接短 Content-Length loopback 证据，真实多轮根因仍待对应，保持开放。
 - Issue #855 已完成无密钥 Responses function_call 回归核验，普通文本保持非动作，已关闭。
 - Dragonrange synthetic long-test 已完成五次失败路径、句柄/内存采样和浏览器/桌面合同回归。原始日志仍只在机器本地，不把该证据扩大为真实供应商 SLA。
 
