@@ -236,13 +236,24 @@ impl SseParser {
                 self.event.push_str(text);
             }
             b"data" => {
-                self.data.push_str(decode(value)?);
-                self.data.push('\n');
-                if self.data.len() > self.limits.max_data_bytes {
+                let text = decode(value)?;
+                let Some(needed) = text.len().checked_add(1) else {
+                    return Err(SseError::DataTooLarge {
+                        limit: self.limits.max_data_bytes,
+                    });
+                };
+                if self
+                    .data
+                    .len()
+                    .checked_add(needed)
+                    .is_none_or(|total| total > self.limits.max_data_bytes)
+                {
                     return Err(SseError::DataTooLarge {
                         limit: self.limits.max_data_bytes,
                     });
                 }
+                self.data.push_str(text);
+                self.data.push('\n');
             }
             b"id" => {
                 if !value.contains(&0) {
@@ -352,6 +363,19 @@ mod tests {
             parser.feed(b"0123456789\n"),
             Err(SseError::LineTooLong { limit: 8 })
         ));
+    }
+
+    #[test]
+    fn data_limit_fails_before_appending_the_oversized_line() {
+        let mut parser = SseParser::with_limits(SseLimits {
+            max_line_bytes: 64,
+            max_data_bytes: 3,
+        });
+        assert!(matches!(
+            parser.feed(b"data:123\n"),
+            Err(SseError::DataTooLarge { limit: 3 })
+        ));
+        assert!(!parser.has_pending());
     }
 
     #[test]
