@@ -279,3 +279,9 @@ The AMI aggressive 2.0x query-weight pair is an accuracy-oriented advisory candi
 
 The formal two-GPUHub fixed-threshold replay is documented in [evidence/MOT17-VELOCITY-SMOOTHING-FIXED-WAVE-20270101.md](evidence/MOT17-VELOCITY-SMOOTHING-FIXED-WAVE-20270101.md) and [evidence/mot17-velocity-smoothing-fixed-wave-20270101.json](evidence/mot17-velocity-smoothing-fixed-wave-20270101.json). Its source is [mot17_velocity_smoothing_fixed.py](mot17_velocity_smoothing_fixed.py). With alpha=0.7 and a 0.4-pixel acceleration threshold, both servers matched constant velocity within numerical tolerance and did not improve p95. The checkpoints are published only as negative controls for Harness regression and are not Trigger candidates. Earlier offline gains came from an acceleration-unit error that scaled components by the mean image dimension instead of using the vector norm. The formal run uses corrected vector-norm units.
 
+
+
+## MOT17 target-presence cross-seed confirmation (2027-01-01)
+
+The two-server cross-seed confirmation is summarized in [evidence/MOT17-TARGET-PRESENCE-CROSSSEED-20270101.md](evidence/MOT17-TARGET-PRESENCE-CROSSSEED-20270101.md) and [evidence/mot17-target-presence-crossseed-20270101.json](evidence/mot17-target-presence-crossseed-20270101.json). The reusable runner is [run_mot17_target_presence_crossseed_wave.py](run_mot17_target_presence_crossseed_wave.py). Seeds 341 and 342 both selected the low-learning-rate head on the fixed crop split, improving mean F1 and AUROC over the baseline. It remains an advisory Harness comparison candidate, not an independent sequence holdout or a Trigger authorization. Ground-truth crops and oracle boxes remain explicit limitations.
+
