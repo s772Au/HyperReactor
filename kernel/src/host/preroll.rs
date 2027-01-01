@@ -77,6 +77,8 @@ const UNREPRESENTABLE_ROI: &str = "capture ROI cannot be represented in CSS pixe
 /// reply that has not arrived by then settles the instant as missing, so one
 /// lost reply cannot starve the whole window.
 const CAPTURE_REPLY_GRACE_US: u64 = 1_000_000;
+/// Most rejected-frame diagnostics retained for the host inspector.
+const DROPPED_DIAGNOSTICS: usize = 64;
 /// Most interaction events kept in the host log. Older ones are dropped; they
 /// are the ones farthest outside any glyph window.
 const MAX_INTERACTION_RECORDS: usize = 4096;
@@ -1055,6 +1057,7 @@ impl PreRoll {
         self.live_region.clear();
         self.view_seen.clear();
         self.interactions.clear();
+        self.dropped.clear();
         self.last_pointer = None;
         self.last_ingest_us = None;
     }
@@ -2586,6 +2589,9 @@ impl PreRoll {
                 }
             }
             timeline::PushOutcome::Dropped(reason) => {
+                if self.dropped.len() >= DROPPED_DIAGNOSTICS {
+                    self.dropped.pop_front();
+                }
                 self.dropped.push_back((slot.feed, format!("{reason:?}")));
                 bus.emit(
                     now,
@@ -4079,6 +4085,55 @@ mod tests {
         let mut instants: Vec<u64> = preroll_clamp.slots.iter().map(|s| s.instant_us).collect();
         instants.sort_unstable();
         assert_eq!(instants, vec![0, 100_000, 200_000]);
+    }
+
+    #[test]
+    fn rejected_frame_diagnostics_are_bounded_and_cleared_by_clear() {
+        use crate::host::config::HostConfig;
+
+        let mut config = HostConfig::default();
+        config.preroll.capacity_bytes = 1;
+        let mut preroll = PreRoll::new(config, Arc::new(FrameStore::new()), None);
+        let now = 1_000_000;
+        let trigger = Handle { kernel: 1, slot: 0, generation: 1 };
+        let scene = SceneState::default();
+        let bus = EventBus::new(8);
+        preroll.slots.push(Slot {
+            trigger,
+            version: 1,
+            deadline_us: now,
+            feed: 1,
+            instant_us: now,
+            geometry: None,
+            scale: AdapterScale::Device,
+            lead_us: 0,
+            ticket: None,
+            generation: scene.generation,
+            settled: false,
+            late: false,
+            remedial: false,
+            rearm: false,
+            expected: None,
+            report: None,
+            unknown: None,
+            failure: None,
+            live: false,
+        });
+        for n in 0..300u64 {
+            let ticket = adapter::Ticket::new(n + 1);
+            preroll.slots[0].ticket = Some(ticket);
+            let reply = CaptureReply {
+                frame: adapter::Frame { w: 1, h: 1, format: "raw".into(), bytes: vec![7; 4] },
+                geometry: None,
+                started_us: now,
+                finished_us: now,
+            };
+            preroll.ingest(ticket, &reply, &scene, now, &bus);
+        }
+        assert!(preroll.dropped().len() <= 64, "diagnostic queue must stay bounded: {}", preroll.dropped().len());
+        assert_eq!(preroll.dropped().len(), 64, "the newest 64 rejected frames are retained");
+        preroll.clear();
+        assert!(preroll.dropped().is_empty(), "clear/estop must discard old frame-drop diagnostics");
     }
 }
 
