@@ -61,6 +61,22 @@ The same two GPUHub RTX 4090D servers completed 2,048 mixed iterations each. Mea
 
 This is a synthetic compatibility and stability check with random tensors and authored text. It does not measure natural multimodal quality, microphone capture, AEC, camera input, network transport or device effects.
 
+## Roadmap performance gate: 10,000 observations × five runs
+
+Both GPUHub RTX 4090D servers completed five independent runs of 10,000 observations for the `mixed_audio_text_target_motion_v1` configuration. Each server completed 50,000 observations, 100,000 total, with zero failures and zero rejected observations.
+
+| metric | mean across 10 runs | maximum across 10 runs |
+| --- | ---: | ---: |
+| p50 (ms) | 4.543020 | 4.559788 |
+| p95 (ms) | 4.681744 | 5.111985 |
+| p99 (ms) | 4.773013 | 5.152401 |
+| p99.9 (ms) | 6.183415 | 7.335278 |
+| maximum sample (ms) | 9.434097 | 11.598132 |
+
+Mean GPU peak allocation was 697.769531 MiB and mean process RSS peak was 1,350.726562 MiB. Lifecycle probes counted 99,600 final advisories, 100 partial defers, 100 stale abstentions, 100 conflict abstentions and 100 low-confidence abstentions. No cancellation traffic was injected, queue wait was not measured inside the remote process, input frame age was zero by construction, and every run retained strict receipt order with `execution_authorized=false` and `effect_invoked=false`.
+
+This satisfies the roadmap observation-count protocol for one synthetic configuration. It is not a natural speech, camera, network, device-effect or production performance claim.
+
 ## Promotion boundary
 
 These results support adapter and lifecycle integration. They do not promote a policy model. Independent multilingual speech, real overlap and echo, live capture timing, real target trajectories and Host receipt tests remain required before any production decision.
@@ -121,6 +137,7 @@ The public metrics above were produced by the following bounded runs. Raw audio,
 | Dragonrange base models | `openai/whisper-tiny` plus `distilbert-base-multilingual-cased`, Python 3.14.4, PyTorch 2.14.0.dev20260613+cu126, Transformers 5.12.1, RTX 4060 Laptop GPU | `dragonrange-base-models-smoke-retry1-20270101` | `dragonrange_base_models_smoke.py` |
 | Mixed duplex and specialist load | Whisper-tiny, multilingual DistilBERT and synthetic target/motion heads on GPUHub-A/B RTX 4090D | `duplex-mixed-sustained-retry2-gpuhub-a/b-20270101` | `duplex_mixed_sustained_load.py --iterations 64` |
 | Mixed duplex long load | Whisper-tiny, multilingual DistilBERT and synthetic target/motion heads on GPUHub-A/B RTX 4090D | `duplex-mixed-sustained-long-gpuhub-a/b-20270101` | `run_duplex_mixed_sustained_long.py` (core `duplex_mixed_sustained_load.py --iterations 2048`) |
+| Roadmap performance gate | Whisper-tiny, multilingual DistilBERT and synthetic target/motion heads on GPUHub-A/B RTX 4090D | `duplex-mixed-performance-gpuhub-a/b-20270101` | `run_duplex_mixed_performance_benchmark.py` (10,000 observations × five runs) |
 
 The pinned local model snapshot tree hashes are `openai/whisper-tiny = b25f88706d8be199912b8a18baae0efe9fbd0f87c5ead68b3a7bfa759eb0bb4c` and `distilbert-base-multilingual-cased = ed9b1d00896155293e1a8c202fb52989c7f2dbde95b60fce5b9b0f11a0b8e503`. The AMI metadata hash is `4a542004067f4b105c6c76a3a558bb4ae48a3ae7037132c65d1b6cd861fcc79d`.
 
