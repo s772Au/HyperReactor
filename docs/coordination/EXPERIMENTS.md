@@ -1,6 +1,6 @@
 # 公开实验记录
 
-更新时间：2027-01-01 01:26 UTC
+更新时间：2027-01-01 01:42 UTC
 这里只登记可公开复现的元数据。私有权重、密钥、原始音频和设备登录信息不进入仓库。
 
 ## GPUHub text-audio fast path
@@ -98,3 +98,9 @@
 
 - #881 复用 scheduler slot index，保持 Host guard、live handles 和 program endpoint 的 generation/state 检查。core、trigger-regression、unix-adapter 全绿。
 - #882 只移除公开 README 中的内部工作区名，未引入代码、凭据、私有路径或实验工件。
+
+
+## Current-main coordination refresh · #883
+
+- #883 在当前 main 上同步协作索引，并把公开 README 的内部工作区名改为外部本地训练工作区描述。
+- 三组 CI 均成功。没有生产代码、密钥、私有路径、权重或原始实验工件进入仓库。
