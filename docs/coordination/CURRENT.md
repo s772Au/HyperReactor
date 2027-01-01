@@ -1,6 +1,6 @@
 # 当前主线
 
-更新时间：2027-01-01 20:58 UTC
+更新时间：2027-01-01 21:04 UTC
 核验基线：`origin/main` `14b38ba2a86b9ec727a93179833b682d0062af03`
 
 ## 已核验完成
@@ -279,7 +279,9 @@
 
 ## 2027-01-01 QA 缺陷治理循环（20:58 UTC）
 
-- 当前核验基线为 `origin/main` `14b38ba2a86b9ec727a93179833b682d0062af03`（`Merge PR #1104: Publish AMI rank32 packed int8 held-out diagnostic`，研究合入）。开放 PR 快照 2 个：**#1101**（本账本刷新，docs-only）与 **#1106**（checkpoint bounded-read + manifest advisory status vocabulary，head `12f42c78`，base `14b38ba2`，5 文件、2 个原子 commit）。开放 Issue 11 个、本轮 QA 机械关闭 0。
-- #1106 已创建：`fc275267` P2（manifest 1MiB/entry 32MiB/total 256MiB 私有 caps，有界读 manifest 与 declared+1 checkpoint，拒绝前不分配超声明内存；保留 SHA/路径/BytesIO weights_only=True 与 TOCTOU 语义）；`12f42c78` P1（当前 public manifest 含 116 项与 mixed-pareto-advisory/pareto-advisory-candidate 新状态，旧 loader 拒整包；纳入识别词表但默认 allow_statuses 仍仅 advisory-candidate，两新状态显式 opt-in；evidence/双 README 状态/计数/BytesIO 措辞对齐，manifest 未改）。
-- #1106 验证：新增 bounded-read + 真实 public bundle 状态/加载回归 24 passed（旧 torch 测试 1 skipped，无 torch）；父提交对 bounded 8 failed、状态测试旧 loader 9 failed；compileall、diff-check 通过；独立复核首轮有条件 PASS 指出状态 P1 must-fix，修订后复审 PASS 无 must-fix（24 passed 实测）。claim `qa-checkpoint-loader-bounded-read` 扩展至 `checkpoint_loader.py`、`test_checkpoint_loading_safety.py`、`evidence/mot17-velocity-smoothing-alpha95-20270101.json`、`checkpoints/20270101/README.md`、`research/duplex/hyperreactor/README.md`，PR #1106 合并/关闭后释放。
-- 其他：triggers/obs 最新 sweep 无新 P1/P2；#1088/#1089 已合入 85ed7244/fca53791，旧 claims 已释放；#1104 为研究合入，不属 QA 代码修复。
+
+## 2027-01-01 QA 缺陷治理循环（21:04 UTC）
+
+- 当前核验基线为 `origin/main` `14b38ba2a86b9ec727a93179833b682d0062af03`（#1104 研究合入）。开放 PR 快照 5 个：**#1101**（本账本刷新，docs-only）、**#1106**（本代理 checkpoint bounded-read + manifest advisory status vocabulary，head `12f42c78`，base `14b38ba2`，5 文件/2 原子 commit，独立复审 PASS、root 24 passed/1 skipped、CI 运行中）、**#1105**（协作者并行 checkpoint-loader bounded-read 候选，head `01f11b9c`，base `14b38ba2`，仅 checkpoint_loader.py/test 两文件、8 条 bounded 测试，3 CI 中 core 运行中；与本代理 #1106 有同组件并行候选，最终只合并一个，需按复核/覆盖决定 superseded）、**#1103**（fix(harness): restore checked-in A1 proposal evaluator，base `fca53791`，非 QA 修复/claim）与 **#1102**（chore(kernel): gate test-only scheduler expiry helper，base `fca53791`，非 QA 修复/claim）。
+- 开放 Issue 现为 10 个（较上次 11 减少 1：Issue #514 已不在开放列表，非本代理自动关闭；本代理 QA 机械关闭 0）。当前 `qa-checkpoint-loader-bounded-read` 五文件 claim 保持 active（#1106）；#1105 为协作者同组件 bounded-read 并行候选，未修改本 claim 文件之外的任何源码。
+- #1106 的两提交与复核闭环见上节；本账本刷新记录并行候选与 issue 变化，等待复核/合并决定。

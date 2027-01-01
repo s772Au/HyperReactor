@@ -1,6 +1,6 @@
 # 合并队列
 
-更新时间：2027-01-01 20:58 UTC
+更新时间：2027-01-01 21:04 UTC
 核验基线：`origin/main` `14b38ba2a86b9ec727a93179833b682d0062af03`
 
 ## 候选条件
@@ -15,9 +15,9 @@
 
 ## 当前候选
 
-当前候选（2027-01-01 20:58 UTC 快照）：
+当前候选（2027-01-01 21:04 UTC 快照）：
 
-- 当前开放 PR 共 2 个：**#1101**（本账本刷新，docs-only）与 **#1106** public checkpoint bounded-read + manifest advisory status vocabulary（head `12f42c78`，base `14b38ba2`，5 文件/2 原子 commit；独立复审 PASS、root 24 passed/1 skipped、compileall/diff-check clean，GitHub CI 运行中）。`qa-checkpoint-loader-bounded-read` 五文件 claim active；#1079 已从开放集合移除（由研究合入/关闭），#1104 研究合入 14b38ba2。
+- 当前开放 PR 共 5 个：**#1101**（本账本刷新，docs-only）、**#1106** checkpoint bounded-read + advisory status vocabulary（head `12f42c78`，base `14b38ba2`，5 文件/2 原子 commit；独立复审 PASS、root 24 passed/1 skipped、compileall/diff-check clean，CI 运行中）、**#1105** 协作者并行 bounded-read 候选（head `01f11b9c`，base `14b38ba2`，仅 checkpoint_loader.py/test 两文件；与 #1106 同组件并行，最终只合并一个，其余 superseded 并保留证据）、**#1103** fix(harness): restore checked-in A1 proposal evaluator（base `fca53791`）与 **#1102** chore(kernel): gate test-only scheduler expiry helper（base `fca53791`）。开放 Issue 10 个（Issue #514 已由维护方移出开放列表，非本代理自动关闭；QA 机械关闭 0）。
 - 最新合并：**#1053** 治理账本合入 `7e87823f`（原 head `2d499fd4`，base `dce3e083`；已记录 #1076 合入 2aa02532、qa-audit-journal-drop-count 认领）；**#1076** checkpoint safety 合入 `2aa02532` 并释放 qa-public-checkpoint-loader；#1068/#1062/#1055/#1056/#1049/#1044/#1040/#1043 等历史合并保持；认领仅 docs/coordination 与 qa-audit-journal-drop-count。主线的 `7e87823f`/`dce3e083`/`abab9dc4` 等研究/账本提交见 CURRENT。
 - 已关闭未合入并保留分支/提交：**#1066**（窄周期→周期替代，被 #1068 superseded）；**#1065**（本代理 source-rearm 原候选，因 Periodic→Signal fires 问题暂缓并被 #1068 superseded）；**#1048**（被 #1049 superseded）；**#1034**（作者避让文档重叠）。已合入并在候选外：**#1068** `d92b688a`（source-rearm 账本修复）；**#1062** `4ca385d7`（CatchUp 终态债修复）；**#1055** `3062b133`（Resident TickEvent 排空）；**#1056** `8dcd5fa6`（饱和总量压缩修复）；**#1044** `7e7386f7`；**#1049** `e7b906a0`；**#1040** `b63ea13b`；**#1043** `b16b3d6b`；**#1033** `9f1f4f09`；**#1041** `aca40f58`；**#1035** `d8a2fa67`；**#1037** `5e81e2bd`；以及历史记录中的既有合并。
 ## 待重查
