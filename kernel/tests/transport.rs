@@ -346,12 +346,12 @@ fn failed_event_is_terminal() {
     assert_eq!(
         events[1],
         TransportEvent::Failed {
-            error: "upstream model crashed".into()
+            error: "response.failed: upstream model crashed".into()
         }
     );
     assert_eq!(
         report.end,
-        StreamEnd::Failed("upstream model crashed".into())
+        StreamEnd::Failed("response.failed: upstream model crashed".into())
     );
     assert_eq!(report.counts["response.failed"], 1);
 }
@@ -362,10 +362,13 @@ fn error_event_is_terminal() {
     assert_eq!(
         events,
         [TransportEvent::Failed {
-            error: "too many requests".into()
+            error: "error: too many requests".into()
         }]
     );
-    assert_eq!(report.end, StreamEnd::Failed("too many requests".into()));
+    assert_eq!(
+        report.end,
+        StreamEnd::Failed("error: too many requests".into())
+    );
 }
 
 #[test]
@@ -375,10 +378,13 @@ fn incomplete_event_is_terminal() {
     assert_eq!(
         events[1],
         TransportEvent::Failed {
-            error: "max_output_tokens".into()
+            error: "response.incomplete: max_output_tokens".into()
         }
     );
-    assert_eq!(report.end, StreamEnd::Failed("max_output_tokens".into()));
+    assert_eq!(
+        report.end,
+        StreamEnd::Failed("response.incomplete: max_output_tokens".into())
+    );
 }
 
 #[test]
@@ -698,7 +704,7 @@ fn a_cancellation_is_not_an_upstream_failure() {
     assert_eq!(
         mapped.events,
         [TransportEvent::Failed {
-            error: "cancelled".into()
+            error: "error: cancelled".into()
         }]
     );
     assert!(!mapped.events[0].is_cancelled());

@@ -460,9 +460,14 @@ fn failure_message(data: &Value, fallback: &str) -> String {
     let text = candidates
         .into_iter()
         .flatten()
-        .find_map(Value::as_str)
-        .unwrap_or(fallback);
-    sanitize(text, MAX_MESSAGE_CHARS)
+        .find_map(Value::as_str);
+    match text {
+        Some(detail) if !fallback.is_empty() && detail != fallback => {
+            sanitize(&format!("{fallback}: {detail}"), MAX_MESSAGE_CHARS)
+        }
+        Some(detail) => sanitize(detail, MAX_MESSAGE_CHARS),
+        None => sanitize(fallback, MAX_MESSAGE_CHARS),
+    }
 }
 
 #[cfg(test)]
@@ -502,5 +507,47 @@ mod tests {
                 arguments: "{}".to_owned(),
             }
         );
+    }
+
+    #[test]
+    fn failure_message_preserves_sse_terminal_event_kind() {
+        let mut mapper = ResponseMapper::new();
+        let mut out = Vec::new();
+        for (event, data, expected) in [
+            (
+                "response.incomplete",
+                r#"{"type":"response.incomplete","response":{"status":"incomplete","incomplete_details":{"reason":"length"}}}"#,
+                "response.incomplete: length",
+            ),
+            (
+                "response.failed",
+                r#"{"type":"response.failed","response":{"error":{"code":"server_error","message":"overloaded"}}}"#,
+                "response.failed: overloaded",
+            ),
+            (
+                "error",
+                r#"{"type":"error","code":"rate_limit","message":"slow down"}"#,
+                "error: slow down",
+            ),
+            (
+                "response.incomplete",
+                r#"{"type":"response.incomplete","response":{}}"#,
+                "response.incomplete",
+            ),
+        ] {
+            out.clear();
+            let frame = SseFrame {
+                event: event.to_owned(),
+                data: data.to_owned(),
+                id: None,
+            };
+            assert_eq!(mapper.map(&frame, &mut out), MapStatus::Terminal);
+            assert_eq!(
+                out,
+                vec![TransportEvent::Failed {
+                    error: expected.to_owned(),
+                }]
+            );
+        }
     }
 }
