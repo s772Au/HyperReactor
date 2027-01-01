@@ -1,6 +1,6 @@
 # 文件认领
 
-更新时间：2027-01-01 12:36 UTC
+更新时间：2027-01-01 12:42 UTC
 
 当前仅有 obs 批次认领与 `docs/coordination/` 认领；PR #1008 archive 批次已在 `41f2fcb1` 合入并释放其六个文件（含 `kernel/Cargo.toml`）认领；#968 治理账本已在 `d441c8b3` 合入；qa-obs-wave1 短期认领 `kernel/src/obs/sink.rs`、`kernel/src/obs/projection.rs`、`kernel/src/obs/panel.rs`、`kernel/tests/obs.rs` 与 `docs/OBSERVABILITY.md`；PR #995 已在 `134aa71c` 合入并释放 budget 文件认领；已合入任务 #995、#977、#978、#980、#981、#975、#989、#990、#987、#993、#970、#973、#972、#966、#962 等已释放原认领，历史 #779–#922 认领保持释放。完成本 PR 后释放 docs 认领。
 
@@ -18,4 +18,4 @@
 
 #925 研究文档已释放其认领边界，保持 advisory。治理刷新已合入，docs/coordination/认领已释放。
 
-QA 更新（12:36 UTC）：#968 治理账本已在 `d441c8b3` 合入；#1008 archive 批次已在 `41f2fcb1` 合入并释放其六个文件认领；#1010 已在 `106e1f17` 合入、#997 已在 `ab2e3962` 合入并释放 DR harness 文件认领；#1001/#1002 已在 `53aaba42`/`0d21e83b` 合入并释放 Clippy 基线认领；PR #1024（obs 批次，4 原子提交）与 #1018（browser）当前开放；obs 波次短期认领 `kernel/src/obs/sink.rs`、`projection.rs`、`panel.rs`、`kernel/tests/obs.rs` 与 `docs/OBSERVABILITY.md`；本账本刷新仅占用 `docs/coordination/`。
+QA 更新（12:42 UTC）：#1018 browser 修复合入 `8f22f622`（三项 CI 全绿）并释放关联认领；#968 治理账本已在 `d441c8b3` 合入；#1008 archive 批次已在 `41f2fcb1` 合入并释放其六个文件认领；#1010 已在 `106e1f17` 合入、#997 已在 `ab2e3962` 合入并释放 DR harness 文件认领；#1001/#1002 已在 `53aaba42`/`0d21e83b` 合入并释放 Clippy 基线认领；PR #1024（obs 批次，4 原子提交）当前开放，开放 Issue 14 个；obs 波次短期认领 `kernel/src/obs/sink.rs`、`projection.rs`、`panel.rs`、`kernel/tests/obs.rs` 与 `docs/OBSERVABILITY.md`；本账本刷新仅占用 `docs/coordination/`。
