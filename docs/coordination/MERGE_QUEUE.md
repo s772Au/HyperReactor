@@ -1,7 +1,7 @@
 # 合并队列
 
 更新时间：2027-01-01 23:36 UTC
-核验基线：`origin/main` `5cdda7ed77b8f74a63f478a9b4d60141426e6c61`
+核验基线：`origin/main` `65d87c4247917edb676befa18a3f29df648dc657`
 
 ## 候选条件
 

@@ -1,7 +1,7 @@
 # 当前主线
 
 更新时间：2027-01-01 23:36 UTC
-核验基线：`origin/main` `5cdda7ed77b8f74a63f478a9b4d60141426e6c61`
+核验基线：`origin/main` `65d87c4247917edb676befa18a3f29df648dc657`
 
 ## 已核验完成
 
@@ -316,6 +316,6 @@
 
 ## 2027-01-01 QA 缺陷治理循环（23:36 UTC）
 
-- 当前核验基线为 `origin/main` `5cdda7ed77b8f74a63f478a9b4d60141426e6c61`。#1131 `ci: pin Clippy toolchain and block drift` 已在 rebase 到 #1130 后通过完整 hosted CI（core、trigger-regression、unix-adapter）并合入，Rust/Cargo 1.99.0 固定与版本漂移阻断进入主线。
+- 当前核验基线为 `origin/main` `65d87c4247917edb676befa18a3f29df648dc657`。#1131 `ci: pin Clippy toolchain and block drift` 已在 rebase 到 #1130 后通过完整 hosted CI（core、trigger-regression、unix-adapter）并合入，Rust/Cargo 1.99.0 固定与版本漂移阻断进入主线。
 - #1130 `fix(preroll): keep tracking owned by the latest encode attempt` 已合入 `9c6fde6d`，独立复审 PASS，旧 `EncodeResult` 不再清理同键新任务 tracking。
 - #1133 是本次 docs-only 台账刷新。合并后开放 PR 为 0 个，开放 Issue 10 个，无活动代码认领，仅 `docs/coordination/` 共享文档边界。A2/A3 evaluator 语义债务仍保留在历史记录中，未作机械泛化。
