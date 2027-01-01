@@ -1,7 +1,7 @@
 # 合并队列
 
-更新时间：2027-01-01 20:25 UTC
-核验基线：`origin/main` `081128da540666b9af24814db9128d3ee976fd79`
+更新时间：2027-01-01 22:01 UTC
+核验基线：`origin/main` `d5dcc248cc92d471024129e39d649aadfe3e95b5`
 
 ## 候选条件
 
@@ -15,11 +15,12 @@
 
 ## 当前候选
 
-当前候选（2027-01-01 20:25 UTC 快照）：
+当前候选（2027-01-01 22:01 UTC）：
 
-- 当前开放 PR 共 2 个：**#1089**（本账本刷新，docs-only）与 **#1079**（research MOT17 fixed velocity，base `112202b5`）。**#1088** audit-journal 修复已合入 `85ed7244` 并释放 qa-audit-journal-drop-count 五文件 claim；主线此后到 `081128da` 为 AMI rank16/rank32/int8 eager-dequant 研究提交，均非 QA 代码 claim。
-- 最新合并：**#1053** 治理账本合入 `7e87823f`（原 head `2d499fd4`，base `dce3e083`；已记录 #1076 合入 2aa02532、qa-audit-journal-drop-count 认领）；**#1076** checkpoint safety 合入 `2aa02532` 并释放 qa-public-checkpoint-loader；#1068/#1062/#1055/#1056/#1049/#1044/#1040/#1043 等历史合并保持；认领仅 docs/coordination 与 qa-audit-journal-drop-count。主线的 `7e87823f`/`dce3e083`/`abab9dc4` 等研究/账本提交见 CURRENT。
-- 已关闭未合入并保留分支/提交：**#1066**（窄周期→周期替代，被 #1068 superseded）；**#1065**（本代理 source-rearm 原候选，因 Periodic→Signal fires 问题暂缓并被 #1068 superseded）；**#1048**（被 #1049 superseded）；**#1034**（作者避让文档重叠）。已合入并在候选外：**#1068** `d92b688a`（source-rearm 账本修复）；**#1062** `4ca385d7`（CatchUp 终态债修复）；**#1055** `3062b133`（Resident TickEvent 排空）；**#1056** `8dcd5fa6`（饱和总量压缩修复）；**#1044** `7e7386f7`；**#1049** `e7b906a0`；**#1040** `b63ea13b`；**#1043** `b16b3d6b`；**#1033** `9f1f4f09`；**#1041** `aca40f58`；**#1035** `d8a2fa67`；**#1037** `5e81e2bd`；以及历史记录中的既有合并。
+- 当前开放 PR 共 0 个。#1105 已合入 `d5dcc248`，#1103 已合入 `aaecf904`，#1102 已合入 `83f77c54`；#1088 已合入 `85ed7244`。当前无活动代码认领，仅 docs/coordination。
+- 最近合并门禁证据：#1105 run `53204521416`、#1103 run `53199326694`、#1102 run `53200950155` 均为 core、trigger-regression、unix-adapter 全成功。
+- 已关闭未合入并保留审查历史：#1093 为 #1088 重复候选，#1106 的状态词汇研究已由 #1105 当前主线重放覆盖。研究 PR 继续按独立证据和当前 main 重放处理，不自动合并。
+
 ## 待重查
 
 开放的历史 `dsh/`、`feat/` 和旧 `codex-infra/` PR 包括本地媒体/模型、旧性能实验和 x64 CI 等方向。它们必须逐项确认 owner、真实调用方、当前 main 冲突和独立测试，才能选择重放、替代或关闭。开放状态不能推断可合入，也不能为占用 GPU 而强行推进。

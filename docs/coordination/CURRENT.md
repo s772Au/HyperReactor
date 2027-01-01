@@ -1,7 +1,7 @@
 # 当前主线
 
-更新时间：2027-01-01 20:25 UTC
-核验基线：`origin/main` `081128da540666b9af24814db9128d3ee976fd79`
+更新时间：2027-01-01 22:01 UTC
+核验基线：`origin/main` `d5dcc248cc92d471024129e39d649aadfe3e95b5`
 
 ## 已核验完成
 
@@ -277,3 +277,12 @@
 - 当前核验基线为 `origin/main` `081128da540666b9af24814db9128d3ee976fd79`（`Publish AMI rank32 int8 eager-dequant diagnostic (#1100)`，接续 `982fe903` research AMI int8 eager-dequant；此前 `85ed7244` 为 #1088 audit-journal 修复合入）。开放 PR 快照 2 个：**#1089**（本账本刷新，docs-only）与 **#1079**（research MOT17 fixed velocity，base `112202b5`）。开放 Issue 11 个、本轮 QA 机械关闭 0。
 - #1088 已于 85ed7244 合入并释放 qa-audit-journal-drop-count 五文件 claim；当前无活动代码认领，仅 docs/coordination。此前 #1053/1076/1084/#1068/#1062/#1055/#1056 等历史合并事实保持；#1093 superseded by #1088。
 - 残余文档与复审：checkpoint bundle README `torch.load(path,...)` 措辞仍为非阻塞残余；obs audit-journal 异步丢弃契约与 docs/CONFIG.md 已随 #1088 对齐；triggers/budget/admission 最新基线无新候选。
+
+## 2027-01-01 QA 缺陷治理循环（22:01 UTC）
+
+- 当前核验基线为 `origin/main` `d5dcc248cc92d471024129e39d649aadfe3e95b5`，最近合并为 #1105 checkpoint loader bounded-read/status contract 修复。当前开放 PR 为 0 个，开放 Issue 仍按 GitHub 实时状态核对。
+- #1103 `aaecf904` 补齐 checked-in A1 evaluator，新增路径归一化、越界/遍历拒绝、权限保持回归，并仅新增 `agent:evaluate`；CI run `53199326694` 的 core、trigger-regression、unix-adapter 全部成功。A2/A3 evaluator 字段保持未改，后续仍需独立 schema 决策。
+- #1102 `83f77c54` 给仅测试调用的 `scheduler_expiry_deadline` 加 `#[cfg(test)]`，focused scheduler 5/5、dead_code/unused clippy 通过；CI run `53200950155` 三项全绿。
+- #1105 `d5dcc248` 合入 bounded manifest/entry/bundle reads 与 current review-status grammar，默认 `allow_statuses` 仍只接受 `advisory-candidate`，命名 advisory 状态必须显式 opt-in。最新 head `d16e5406` 的 CI run `53204521416` 三项全绿，本地 safety 14 passed，完整 research suite 26 passed、1 skipped、5 subtests。
+- A4 Slice 2 生产运行时已由 #970 进入主线，包含 `--capture-model-text`、UTF-8 安全截断、Harness run/apply/rollback、agent 入口与集成测试。#963 仍是 research-only 静态 evaluator，不能替代 #970 的生产实现。
+- 当前无活动代码认领。DeepSeek A2/A3 仍保留语义债务记录，不把 A1 evaluator 机械泛化到 candidate-nested 或成对比较 schema。
