@@ -309,7 +309,13 @@ impl Resident {
     }
 
     /// Clock origin is entry into run. Handler must not block the kernel.
-    pub fn run(mut self, mut report: impl FnMut(Report)) {
+    pub fn run(self, report: impl FnMut(Report)) {
+        let _ = self.run_inner(report);
+    }
+
+    /// Same loop as `run`, returning the harness after stop so in-module
+    /// regressions can inspect scheduler state that Resident does not report.
+    fn run_inner(mut self, mut report: impl FnMut(Report)) -> Harness {
         let start = Instant::now();
         let clock = || start.elapsed().as_micros() as u64;
         let mut stats = Window::new(64);
@@ -359,6 +365,10 @@ impl Resident {
                     turns.push(t);
                 }
             }
+            // Resident has no Host consumer for admission refusal notices.
+            // Drain them after each scheduling pass so a long-running process
+            // cannot grow this observer queue without bound.
+            drop(r.kernel_mut().take_admission_notices());
             for t in turns {
                 let source = t.source();
                 let req = r
@@ -526,6 +536,7 @@ impl Resident {
                 r.kernel_mut().fail(t)
             }
         }
+        self.harness
     }
 }
 
@@ -733,5 +744,59 @@ mod tests {
             c2.stop();
         });
         assert_eq!(errs, vec!["duplicate output"]);
+    }
+
+    #[test]
+    fn run_drains_admission_refusals_each_pass() {
+        use crate::admission::Limits;
+        use std::time::Duration;
+
+        let mut k = Kernel::with_limits(
+            2,
+            Limits {
+                base_rpm: 1,
+                hard_rpm: 1,
+                voice_rpm: 0,
+                concurrency: 1,
+                voice_slots: 0,
+            },
+        )
+        .expect("valid admission limits");
+        let h = k
+            .register_in_ring(
+                Ring::Reactor,
+                0,
+                Rights::ALL,
+                Trigger {
+                    target: Target::Llm,
+                    source: Source::External,
+                    policy: None,
+                    max_fires: 10_000.try_into().unwrap(),
+                    expires_us: 30_000_000,
+                },
+            )
+            .unwrap();
+        let root = CachePoint::committed(vec![], vec![schema()], Protocol::Functions).unwrap();
+        assert!(k.bind_prompt(h, root, vec![Block::Text("ask".into())]));
+        let mut r = Harness::new(k);
+        r.allow(h, h, "new").unwrap();
+        let (runner, c) = Resident::start(r, 1, |_, _, _| Err("offline test provider".to_owned()));
+        let sender = c.clone();
+        let driver = std::thread::spawn(move || {
+            for _ in 0..100 {
+                sender.trigger(h);
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            std::thread::sleep(Duration::from_millis(100));
+            sender.stop();
+        });
+        let mut harness = runner.run_inner(|_| {});
+        driver.join().unwrap();
+        let (_, refused) = harness.kernel().admission_charges();
+        assert!(refused >= 10, "the wake burst must exercise admission refusals: {refused}");
+        assert!(
+            harness.kernel_mut().take_admission_refusals().is_empty(),
+            "Resident must drain notices it has no consumer for instead of retaining them forever"
+        );
     }
 }
