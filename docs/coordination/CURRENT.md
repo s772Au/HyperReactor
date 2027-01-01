@@ -1,7 +1,7 @@
 # 当前主线
 
-更新时间：2027-01-01 00:56 UTC
-核验基线：`origin/main` `9774c7aebf9b883e4b9c2688bc3c48616f29d075`
+更新时间：2027-01-01 01:26 UTC
+核验基线：`origin/main` `f07b80bbf68ee39203f8ba434bf7e3cc10534a57`
 
 ## 已核验完成
 
@@ -67,6 +67,8 @@
 - #872 证据固定 seed、数据和 split hash，执行授权全为 false，未提交音频或权重。README 保留原 AV decision/playback/训练入口，并补充 PolyAI/MINDs14 数据集卡、CC-BY-4.0 和准确离线复现命令。
 - #875 在 core、trigger-regression、unix-adapter 全绿后合入。它在注册表锁内二次确认强引用数，回收 dead Weak，并覆盖 shared lease，避免 Drop 与 lookup 交错时误删仍在使用的 mutex。
 - #876 target/motion specialist evidence 保持 Draft，当前只声称 synthetic、read-only、advisory。转 Ready 前需补复现命令、PyTorch/CUDA 版本和本地 checkpoint/hash 边界。
+- #881 已合入，Host guard、live handle 和 program endpoint 复用 scheduler slot index，保留 generation/state 校验，core、trigger-regression、unix-adapter 全绿。
+- #882 的公开 README 路径脱敏已在当前主线重做，旧基线候选关闭，新的文档 PR 将同步本目录。
 - Issue #854 继续追踪同一 Resident Host 多轮 transport failed:length，禁止自动重试动作。Issue #855 继续追踪 Responses function_call 的无密钥 stub 回归，普通文本保持非动作。
 - Dragonrange synthetic long-test 已完成五次失败路径、句柄/内存采样和浏览器/桌面合同回归。原始日志仍只在机器本地，不把该证据扩大为真实供应商 SLA。
 
