@@ -359,6 +359,40 @@
       "promotion_blocked_by": "Governance review of A4 MVP hardening evidence",
       "continuous_cycle_attempts": 4,
       "next_iteration": "Stable multi-cycle receipt with index>1 rollback/reapply remains an open hardening target. Intermittent checks-boundary failures are retained and do not reduce the passing 10-cycle gate."
+    },
+    {
+      "id": "2027-01-01-dr-continuous-cycle",
+      "level": "A4",
+      "status": "mvp",
+      "task": "run a current-mainline bounded A4 proposal through a three-cycle DR replay",
+      "evidence": [
+        ".orchestrator/evidence/deepseek-a4-hardening-dr-status-20270101.json",
+        ".orchestrator/evidence/deepseek-a4-hardening-cycle-1798790890352.json",
+        "docs/checkpoints/2027-01-01-dr-continuous-cycle.md"
+      ],
+      "resource_id": "deepseek-go-1",
+      "environment": "dragonrange",
+      "network_requests": 3,
+      "model_requests": 3,
+      "successful_cycles": 3,
+      "rollback_reapply_cycles": [
+        2,
+        3
+      ],
+      "decision": "record independent DR continuous replay as A4 MVP evidence; retain Governance hold and bounded append-only scope",
+      "can": [
+        "select a ready subscription resource",
+        "capture a bounded proposal",
+        "evaluate and append-only apply a candidate",
+        "rollback and reapply across consecutive cycles",
+        "retain malformed and environment failures"
+      ],
+      "cannot_claim": [
+        "unrestricted self-modification",
+        "evaluator or permission changes",
+        "product-quality or device-action guarantees",
+        "promotion beyond MVP without Governance"
+      ]
     }
   ]
 }
