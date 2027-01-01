@@ -280,14 +280,14 @@
       "status": "negative-control"
     },
     {
-      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/mot17-optical-flow-gpuhub-a-20270101.pt",
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/mot17-optical-flow-farneback-gpuhub-a-20270101.pt",
       "source_artifact": "mot17-optical-flow-gpuhub-a-20270101/result.pt",
       "bytes": 1383,
       "sha256": "099fd02aa2da77881037bccb3ed29ac8c482ecb50fedee94d7f210e55d77665a",
       "status": "negative-control"
     },
     {
-      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/mot17-optical-flow-gpuhub-b-20270101.pt",
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/mot17-optical-flow-farneback-gpuhub-b-20270101.pt",
       "source_artifact": "mot17-optical-flow-gpuhub-b-20270101/result.pt",
       "bytes": 1383,
       "sha256": "099fd02aa2da77881037bccb3ed29ac8c482ecb50fedee94d7f210e55d77665a",
