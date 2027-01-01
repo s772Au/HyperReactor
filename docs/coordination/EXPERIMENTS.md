@@ -1,6 +1,6 @@
 # 公开实验记录
 
-更新时间：2026-12-31 23:04 UTC
+更新时间：2027-01-01 01:05 UTC
 这里只登记可公开复现的元数据。私有权重、密钥、原始音频和设备登录信息不进入仓库。
 
 ## GPUHub text-audio fast path
@@ -72,3 +72,23 @@
 - Public task context optionally carries opaque `run_id`, `profile_id`, and `observation_id` values.
 - Admission materializes unique identifiers when absent and rejects path-like or duplicate IDs.
 - Local adapters map these identifiers to private browser profiles and observation directories. No private paths or credentials enter the ledger.
+
+
+## Current-main replay index · #844, #846, #847, #848 and #853
+
+- #844 records model-wave provenance with public hashes and no private training artifacts.
+- #846 and #853 cover indexed broadcast and host fanout preallocation after current-main replay.
+- #847 records paired full-duplex adapter metadata. #848 records a bounded Speech-MASSIVE loader smoke.
+- 这些条目保持现有权限、拒绝语义和无密钥边界。
+
+## Current-main follow-ups · #864, #866, #867, #868 and #869
+
+- #864 makes stop cancellation idempotent. #866 records the Issue #854/#855 coordination follow-up.
+- #867 sharded journal locks and bounds scheduler scans. #868 exercises the fusion adapter on clean paired replay cases.
+- #869 records a conservative 60-label Speech-MASSIVE rejection mapping. These entries do not claim live vendor or ASR acceptance.
+
+## Current-main replay and test setup · #872, #875 and #877
+
+- #872 records a paired MINDs14 replay with fixed data/split hashes, public licensing and execution authorization disabled.
+- #875 records journal lease concurrency protection with dead-Weak reclamation and shared-lease coverage.
+- #877 documents writable Windows TEMP/TMP/TMPDIR prerequisites without changing production paths.
