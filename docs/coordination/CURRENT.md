@@ -296,6 +296,6 @@
 
 ## 2027-01-01 QA 缺陷治理循环（22:32 UTC）
 
-- 当前核验基线为 `origin/main` `4c1353a65264d87b1967ac1496ed154546a85c2a`（**#1122 合入** `fix(budget): reject zero image scale coefficients`；此前 `aae6027a` #1123 Speech Commands compact96 research、`87f118f1` #1120 治理账本、`e1d5c0f3` #1121 SLUE-HVB threshold 0.85 candidate）。当前开放 PR 1 个：**#1124**（`fix(transport): bound SSE data before appending`，head `b9c3085a`，base `aae6027a`，trigger-regression/unix-adapter 已通过、core 运行中；非本 QA 认领）；开放 Issue 10 个（QA 机械关闭 0）。
+- 当前核验基线为 `origin/main` `4c1353a65264d87b1967ac1496ed154546a85c2a`（**#1122 合入** `fix(budget): reject zero image scale coefficients`；此前 `aae6027a` #1123 Speech Commands compact96 research、`87f118f1` #1120 治理账本、`e1d5c0f3` #1121 SLUE-HVB threshold 0.85 candidate）。当前开放 PR 2 个：**#1124**（`fix(transport): bound SSE data before appending`，head `fda3cb5e`，base `4c1353a6`，三项 CI 运行中；非本 QA 认领）与 **#1125**（本账本刷新，docs-only）；开放 Issue 10 个（QA 机械关闭 0）。
 - **#1122 已合入 `4c1353a65264d87b1967ac1496ed154546a85c2a`**：三项 GitHub CI（core/trigger-regression/unix-adapter）全成功；修复 `ImageRule::is_valid` 未校验 `low_edge>0`/`cap>0` 的 P2，非法规则 `tokens` 返回 `u64::MAX`，`estimate` 回落默认，补 budget/host-config 回归和 docs/BUDGET.md（7 文件）；独立只读复审 PASS（无 must-fix）。已释放 `qa-image-rule-validation` 及三个 kernel 文件、docs/BUDGET.md 与 docs/coordination 的认领。
 - 当前无活动代码认领，仅 `docs/coordination/`。#1119 已关闭为 #1120 重复账本；#1111/#1112/#1113/#1114/#1115/#1116/#1117/#1118/#1121/#1123 研究与文档合入均非 QA 代码认领；#1068/#1062/#1055/#1056/#1088/#1076/#1105 保持。

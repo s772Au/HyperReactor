@@ -17,7 +17,7 @@
 
 当前候选（2027-01-01 22:32 UTC）：
 
-- 当前开放 PR 共 1 个：**#1124**（`fix(transport): bound SSE data before appending`；head `b9c3085a`，base `aae6027a`；非本 QA 认领，trigger-regression/unix-adapter 已通过、core 运行中；尚未基于当前 main `4c1353a65264d87b1967ac1496ed154546a85c2a` 重放）。开放 Issue 10 个；QA 无活动代码认领（仅 docs/coordination）。
+- 当前开放 PR 共 2 个：**#1124**（`fix(transport): bound SSE data before appending`；head `fda3cb5e`，base `4c1353a6`；非本 QA 认领，三项 CI 运行中）与 **#1125**（本账本刷新，docs-only）。开放 Issue 10 个；QA 无活动代码认领（仅 docs/coordination）。
 - 最近合并：**#1122 已合入 `4c1353a65264d87b1967ac1496ed154546a85c2a`**（ImageRule 正系数校验修复，7 文件，core/trigger-regression/unix-adapter 三项 CI 全成功；已释放 `qa-image-rule-validation` 及 kernel/BUDGET/coordination 认领）；此前 #1123 research 已合入 `aae6027a`、#1120 治理账本已合入 `87f118f1`、#1121 research 已合入 `e1d5c0f3`、#1105 `d5dcc248`、#1103 `aaecf904`、#1102 `83f77c54`、#1088 `85ed7244` 均已合入。
 - 已关闭未合入并保留审查历史：#1119 为 #1120 的重复账本，#1093 为 #1088 重复候选，#1106 的状态词汇研究已由 #1105 覆盖。研究 PR 继续按独立证据和当前 main 重放处理，不自动合并。
 
