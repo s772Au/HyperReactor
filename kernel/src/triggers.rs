@@ -1909,7 +1909,9 @@ impl Kernel {
         self.settle_pending_events(now);
         self.expire(now);
         let mut due: Vec<(u8, u64, usize)> = Vec::new();
-        let scheduler_slots = self.scheduler_slots.clone();
+        // Contract candidates are partitioned by provider/model route.
+        // Legacy schedule-only slots are handled by Harness::ready.
+        let scheduler_slots = self.scheduler_config_slots();
         for slot in scheduler_slots {
             let s = &self.slots[slot];
             let Some(plan) = s.dispatch else { continue };
@@ -3857,3 +3859,4 @@ impl Kernel {
         self.event_notices.drain(..).collect()
     }
 }
+

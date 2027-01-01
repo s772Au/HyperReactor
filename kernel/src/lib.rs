@@ -44,7 +44,7 @@ pub mod wait;
 pub mod archive_host;
 use std::sync::atomic::{AtomicU64, Ordering};
 use contract::{Actor, ConfigEvent, ConfigVersion, Status, TriggerConfig};
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::sync::Arc;
 use triggers::{ConfigRuntime, ScheduleState, Target};
 
@@ -473,6 +473,21 @@ struct QueuedConfigEvent {
     parked: bool,
 }
 
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+pub(crate) struct SchedulerModelKey {
+    provider: Option<String>,
+    model: Option<String>,
+}
+
+impl SchedulerModelKey {
+    fn new(provider: Option<&str>, model: Option<&str>) -> Self {
+        Self {
+            provider: provider.map(str::to_owned),
+            model: model.map(str::to_owned),
+        }
+    }
+}
+
 pub struct Kernel {
     // Immutable pixels may be shared by independently authorized deployers
     // of this kernel. No worker handles or permissions live in this cache.
@@ -486,6 +501,12 @@ pub struct Kernel {
     /// scheduler passes avoid walking unused capacity while slot reuse keeps
     /// its existing generation checks.
     scheduler_slots: Vec<usize>,
+    /// Static partitions rebuilt when a scheduler slot or effective
+    /// configuration changes. Steady-state passes select timer, model and
+    /// expiry candidates without rebuilding these collections.
+    scheduler_timer_slots: Vec<usize>,
+    scheduler_model_slots: HashMap<SchedulerModelKey, Vec<usize>>,
+    scheduler_expiry_slots: BTreeMap<u64, Vec<usize>>,
     subscriptions: triggers::subscriptions::Subscriptions,
     tools: tools::Tools,
     programs: std::collections::HashMap<u64, programs::Program>,
@@ -528,6 +549,9 @@ impl Kernel {
             tools: tools::Tools::default(),
             programs: Default::default(),
             scheduler_slots: Vec::new(),
+            scheduler_timer_slots: Vec::new(),
+            scheduler_model_slots: HashMap::new(),
+            scheduler_expiry_slots: BTreeMap::new(),
             program_queue_epoch: 0,
             slots: vec![Slot::default(); capacity],
             subscriptions: Default::default(),
@@ -611,10 +635,12 @@ impl Kernel {
         if !self.scheduler_slots.contains(&index) {
             self.scheduler_slots.push(index);
         }
+        let generation = s.generation;
+        self.rebuild_scheduler_partitions();
         Some(Handle {
             kernel: self.id,
             slot: index,
-            generation: s.generation,
+            generation,
         })
     }
 
@@ -626,9 +652,88 @@ impl Kernel {
         &self.scheduler_slots
     }
 
+    pub(crate) fn scheduler_timer_slots(&self) -> &[usize] {
+        &self.scheduler_timer_slots
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn scheduler_model_slots(
+        &self,
+        provider: Option<&str>,
+        model: Option<&str>,
+    ) -> &[usize] {
+        self.scheduler_model_slots
+            .get(&SchedulerModelKey::new(provider, model))
+            .map_or(&[], Vec::as_slice)
+    }
+
+    pub(crate) fn scheduler_config_slots(&self) -> Vec<usize> {
+        self.scheduler_model_slots
+            .values()
+            .flat_map(|slots| slots.iter().copied())
+            .collect()
+    }
+
+    pub(crate) fn scheduler_expiry_deadline(&self, now: u64) -> Option<u64> {
+        self.scheduler_expiry_slots
+            .range((now.saturating_add(1))..)
+            .next()
+            .map(|(&at, _)| at)
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn scheduler_partition_counts(&self) -> (usize, usize, usize) {
+        (
+            self.scheduler_model_slots.len(),
+            self.scheduler_expiry_slots.len(),
+            self.scheduler_timer_slots.len(),
+        )
+    }
+
     pub(crate) fn index_scheduler_slot(&mut self, index: usize) {
         if !self.scheduler_slots.contains(&index) {
             self.scheduler_slots.push(index);
+        }
+        self.rebuild_scheduler_partitions();
+    }
+
+    pub(crate) fn rebuild_scheduler_partitions(&mut self) {
+        self.scheduler_timer_slots.clear();
+        self.scheduler_model_slots.clear();
+        self.scheduler_expiry_slots.clear();
+        for &index in &self.scheduler_slots {
+            let Some(slot) = self.slots.get(index) else { continue };
+            let is_timer = slot
+                .dispatch
+                .as_ref()
+                .is_some_and(|plan| {
+                    matches!(
+                        plan.source,
+                        contract::config::SourceKind::Once | contract::config::SourceKind::Periodic
+                    )
+                })
+                || slot.schedule.is_some();
+            if is_timer {
+                self.scheduler_timer_slots.push(index);
+            }
+            if let Some(config) = slot.config.as_deref() {
+                let key = SchedulerModelKey::new(
+                    config.inference.provider.as_deref(),
+                    config.inference.model.as_deref(),
+                );
+                self.scheduler_model_slots.entry(key).or_default().push(index);
+                if let Some(expiry) = config.limits.expires_at_us {
+                    self.scheduler_expiry_slots
+                        .entry(expiry)
+                        .or_default()
+                        .push(index);
+                }
+            } else if let Some(schedule) = &slot.schedule {
+                self.scheduler_expiry_slots
+                    .entry(schedule.config.expires_us)
+                    .or_default()
+                    .push(index);
+            }
         }
     }
 
@@ -975,3 +1080,68 @@ pub mod resident;
 pub mod targets;
 pub mod tracking;
 pub mod vision;
+
+#[cfg(test)]
+mod scheduler_index_tests {
+    use super::{Kernel, Rights, Ring};
+    use crate::triggers::{Source, Target, Trigger};
+    use std::num::NonZeroU32;
+
+    #[test]
+    fn legacy_timer_registration_populates_static_partitions() {
+        let mut kernel = Kernel::new(1);
+        let trigger = Trigger {
+            target: Target::Llm,
+            source: Source::Once { at_us: 10 },
+            expires_us: 100,
+            max_fires: NonZeroU32::new(1).unwrap(),
+            policy: None,
+        };
+        kernel
+            .register_in_ring(Ring::Reactor, 0, Rights::FIRE, trigger)
+            .expect("legacy timer registration");
+        assert_eq!(kernel.scheduler_partition_counts(), (0, 1, 1));
+        assert_eq!(kernel.scheduler_expiry_deadline(10), Some(100));
+    }
+
+    #[test]
+    fn model_partition_keeps_provider_and_model_routes_separate() {
+        let mut kernel = Kernel::new(2);
+        let mut first = crate::contract::TriggerConfig::default();
+        first.source.kind = crate::contract::config::SourceKind::Once;
+        first.source.at_ms = Some(1);
+        first.limits.expires_at_us = Some(100_000);
+        first.inference.provider = Some("deepseek".to_owned());
+        first.inference.model = Some("deepseek-chat".to_owned());
+        let mut second = first.clone();
+        second.inference.model = Some("deepseek-reasoner".to_owned());
+        kernel
+            .register_config(
+                0,
+                Ring::Reactor,
+                Rights::FIRE,
+                std::sync::Arc::new(first),
+                0,
+            )
+            .expect("first route");
+        kernel
+            .register_config(
+                1,
+                Ring::Reactor,
+                Rights::FIRE,
+                std::sync::Arc::new(second),
+                0,
+            )
+            .expect("second route");
+        assert_eq!(kernel.scheduler_partition_counts(), (2, 1, 2));
+        assert_eq!(
+            kernel.scheduler_model_slots(Some("deepseek"), Some("deepseek-chat")),
+            &[0]
+        );
+        assert_eq!(
+            kernel.scheduler_model_slots(Some("deepseek"), Some("deepseek-reasoner")),
+            &[1]
+        );
+    }
+}
+
