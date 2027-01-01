@@ -1,6 +1,6 @@
 # 当前主线
 
-更新时间：2027-01-01 01:42 UTC
+更新时间：2027-01-01 01:57 UTC
 核验基线：`origin/main` `9a5358cb90e71bed7af7d18eb9e727c1d5213699`
 
 ## 已核验完成
@@ -70,7 +70,8 @@
 - #881 已合入，Host guard、live handle 和 program endpoint 复用 scheduler slot index，保留 generation/state 校验，core、trigger-regression、unix-adapter 全绿。
 - #882 的公开 README 路径脱敏已由 #883 基于当前主线重做并合入，旧基线候选关闭。
 - #883 已合入，协作索引、任务表、认领表、合并队列和实验索引均以当前 main 记录，三组 CI 全绿。
-- Issue #854 继续追踪同一 Resident Host 多轮 transport failed:length，禁止自动重试动作。Issue #855 继续追踪 Responses function_call 的无密钥 stub 回归，普通文本保持非动作。
+- Issue #854 继续追踪同一 Resident Host 多轮 transport failed:length，禁止自动重试动作。公开 stub 尚未复现，保持开放。
+- Issue #855 已完成无密钥 Responses function_call 回归核验，普通文本保持非动作，已关闭。
 - Dragonrange synthetic long-test 已完成五次失败路径、句柄/内存采样和浏览器/桌面合同回归。原始日志仍只在机器本地，不把该证据扩大为真实供应商 SLA。
 
 ## 公开协作边界
