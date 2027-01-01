@@ -58,20 +58,6 @@ cargo test --locked --all-features --manifest-path kernel/Cargo.toml `
   -- --nocapture --test-threads=1
 ```
 
-The resource-coordinated mixed-load runner exercises device and model
-partitions with the lease and deadline guards used by the local resource queue.
-Its default mode is deterministic and credential-free.
-
-```powershell
-python research/ops/mixed_load_bench.py --branches 64 --workers 16
-python -m unittest research/ops/test_resource_scheduler.py research/ops/test_mixed_load_bench.py
-```
-
-`--real-provider` is an explicit live run. Supply `--provider-url` and a key
-environment variable with `--key-env`. The runner emits aggregate counts and
-latency percentiles only. It does not persist request or response bodies.
-Keep provider and remote-device credentials on the host or resource adapter.
-
 Install the browser you want to test. Chrome is the default. Both Chrome and Microsoft Edge exercise the Chromium adapter. The checks use an isolated test page. Some cases send keyboard or pointer input to the browser fixture. Keep the default headless mode during other work. Do not pass private paths or real API keys.
 
 Set `HRT_TEST_CHANNEL=msedge` to run the same page and cases against the installed Microsoft Edge instead of the default Chrome channel (in PowerShell, set `$env:HRT_TEST_CHANNEL='msedge'` first):
@@ -496,5 +482,4 @@ Compare 1 and 32 Triggers with empty and full history on the same local volume.
 Alternate build order across repetitions, keeping storage outliers. Report
 medians and tails separately. This measures synchronous checkpoint overhead.
 Model latency, action dispatch and real power loss require separate tests.
-
 
