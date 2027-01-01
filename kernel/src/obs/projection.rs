@@ -14,6 +14,11 @@ use serde::Serialize;
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap, VecDeque};
 
+/// Retained trigger-generation views. Unlike the other view bounds this is a
+/// crate-internal fixed limit (not a public config field); protected
+/// generations are never evicted to satisfy it.
+const MAX_TRIGGERS: usize = 256;
+
 /// Retention bounds of a projection. Counters are never bounded; the
 /// per-item views keep the most recent entries.
 #[derive(Clone, Debug)]
@@ -408,6 +413,7 @@ pub struct Projection {
     gaps: u64,
     counts: Counts,
     triggers: HashMap<TriggerRef, TriggerView>,
+    trigger_order: VecDeque<TriggerRef>,
     rounds: HashMap<u64, RoundView>,
     round_order: VecDeque<u64>,
     open_rounds: HashMap<u64, Option<TriggerRef>>,
@@ -526,17 +532,81 @@ impl Projection {
         }
     }
 
-    fn trigger_view(&mut self, reference: TriggerRef, at_us: u64) -> &mut TriggerView {
-        self.triggers
-            .entry(reference)
-            .or_insert_with(|| TriggerView::new(reference, at_us))
+    /// Whether `reference` must stay in the retained trigger views: either an
+    /// open round still points at it (so `inflight` stays truthful), or it is
+    /// the newest generation of its kernel/slot. `incoming` is the reference
+    /// this event will insert, if any; a newer generation supersedes the old.
+    fn trigger_protected(&self, reference: TriggerRef, incoming: Option<TriggerRef>) -> bool {
+        if self
+            .open_rounds
+            .values()
+            .flatten()
+            .any(|open| *open == reference)
+        {
+            return true;
+        }
+        if let Some(incoming) = incoming
+            && incoming.kernel == reference.kernel
+            && incoming.slot == reference.slot
+            && incoming.generation > reference.generation
+        {
+            return false;
+        }
+        !self.triggers.keys().any(|other| {
+            other.kernel == reference.kernel
+                && other.slot == reference.slot
+                && other.generation > reference.generation
+        })
+    }
+
+    /// Evict one unprotected view to make room for `incoming`: rotate through
+    /// the FIFO order, preferring finished/terminal generations first and
+    /// falling back to the oldest unprotected generation.
+    fn evict_one_trigger(&mut self, incoming: TriggerRef) -> bool {
+        let candidate = [true, false].into_iter().find_map(|terminal_only| {
+            self.trigger_order.iter().copied().find(|reference| {
+                self.triggers.get(reference).is_some_and(|view| {
+                    (!terminal_only || trigger_is_terminal(view))
+                        && !self.trigger_protected(*reference, Some(incoming))
+                })
+            })
+        });
+        let Some(candidate) = candidate else {
+            return false;
+        };
+        self.triggers.remove(&candidate);
+        if let Some(position) = self
+            .trigger_order
+            .iter()
+            .position(|item| *item == candidate)
+        {
+            self.trigger_order.remove(position);
+        }
+        true
+    }
+
+    fn trigger_view(&mut self, reference: TriggerRef, at_us: u64) -> Option<&mut TriggerView> {
+        if !self.triggers.contains_key(&reference) {
+            while self.triggers.len() >= MAX_TRIGGERS && self.evict_one_trigger(reference) {}
+            if self.triggers.len() >= MAX_TRIGGERS {
+                // Every retained view is protected; skip the new view rather
+                // than evicting open-round/inflight or newest-generation state.
+                return None;
+            }
+            self.triggers
+                .insert(reference, TriggerView::new(reference, at_us));
+            self.trigger_order.push_back(reference);
+        }
+        self.triggers.get_mut(&reference)
     }
 
     fn trigger_created(&mut self, event: &ObsEvent) {
         let Some(reference) = event.trigger_ref() else {
             return;
         };
-        let view = self.trigger_view(reference, event.at_us);
+        let Some(view) = self.trigger_view(reference, event.at_us) else {
+            return;
+        };
         view.updated_at_us = event.at_us;
         view.group = text(&event.data, "group");
         view.labels = trigger_labels(&event.data["labels"]);
@@ -556,8 +626,9 @@ impl Projection {
         self.counts.config_changes += 1;
         let reference = event.trigger_ref();
         let version = first_number(&event.data, &["version", "config_version"]);
-        if let Some(reference) = reference {
-            let view = self.trigger_view(reference, event.at_us);
+        if let Some(reference) = reference
+            && let Some(view) = self.trigger_view(reference, event.at_us)
+        {
             view.updated_at_us = event.at_us;
             if let Some(items) = event.data["changes"].as_array() {
                 for item in items {
@@ -610,7 +681,9 @@ impl Projection {
         let Some(reference) = event.trigger_ref() else {
             return;
         };
-        let view = self.trigger_view(reference, event.at_us);
+        let Some(view) = self.trigger_view(reference, event.at_us) else {
+            return;
+        };
         view.updated_at_us = event.at_us;
         if event.data["scope"] != "capabilities"
             && let Some(status) = text(&event.data, "to")
@@ -629,7 +702,9 @@ impl Projection {
         let Some(reference) = event.trigger_ref() else {
             return;
         };
-        let view = self.trigger_view(reference, event.at_us);
+        let Some(view) = self.trigger_view(reference, event.at_us) else {
+            return;
+        };
         view.fires += 1;
         view.updated_at_us = event.at_us;
         if let Some(due) = number(&event.data, "next_due_us") {
@@ -641,7 +716,9 @@ impl Projection {
         let Some(reference) = event.trigger_ref() else {
             return;
         };
-        let view = self.trigger_view(reference, event.at_us);
+        let Some(view) = self.trigger_view(reference, event.at_us) else {
+            return;
+        };
         view.pre_rolls += 1;
         view.updated_at_us = event.at_us;
     }
@@ -650,7 +727,9 @@ impl Projection {
         let Some(reference) = event.trigger_ref() else {
             return;
         };
-        let view = self.trigger_view(reference, event.at_us);
+        let Some(view) = self.trigger_view(reference, event.at_us) else {
+            return;
+        };
         view.updated_at_us = event.at_us;
         view.status = Some(text(&event.data, "status").unwrap_or_else(|| "finished".to_string()));
         view.finish_reason = text(&event.data, "reason");
@@ -699,8 +778,9 @@ impl Projection {
             self.open_order.push_back(id);
             self.open_rounds.insert(id, reference);
         }
-        if let Some(reference) = reference {
-            let view = self.trigger_view(reference, event.at_us);
+        if let Some(reference) = reference
+            && let Some(view) = self.trigger_view(reference, event.at_us)
+        {
             view.rounds += 1;
             view.updated_at_us = event.at_us;
         }
@@ -1363,6 +1443,15 @@ enum FrameCount {
 /// Effects that count as a successful operation in the action rate.
 fn is_action_op(op: &str) -> bool {
     matches!(op, "click" | "dblclick" | "fill")
+}
+
+/// Finished generations are evicted before still-active ones.
+fn trigger_is_terminal(view: &TriggerView) -> bool {
+    view.finish_reason.is_some()
+        || matches!(
+            view.status.as_deref(),
+            Some("finished" | "failed" | "stopped" | "cancelled" | "revoked")
+        )
 }
 
 fn trigger_labels(value: &Value) -> Vec<String> {

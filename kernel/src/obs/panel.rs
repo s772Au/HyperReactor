@@ -45,16 +45,20 @@ const CONNECTION_DEADLINE: Duration = Duration::from_secs(10);
 /// How long the server keeps reading after answering, so the client sees the
 /// response instead of a connection reset.
 const DRAIN_TIMEOUT: Duration = Duration::from_secs(1);
-/// Pool refusals are answered on the accept loop (no worker yet); keep their
-/// drain short so a client that will not close cannot delay accepting a later
-/// emergency-stop request. Worker-served early rejections use the full
-/// `drain_timeout` instead.
+/// Pool refusals are answered off the accept loop in the bounded slow lane;
+/// keep their drain short so a client that will not close cannot delay
+/// accepting a later emergency-stop request. Worker-served early rejections
+/// use the full `drain_timeout` instead.
 const REFUSAL_DRAIN_TIMEOUT: Duration = Duration::from_millis(200);
 /// How long a connection that sent nothing yet may take to show whether it is
-/// an emergency stop, before the ordinary pool is asked to refuse it.
+/// an emergency stop, before the ordinary pool is asked to refuse it. This
+/// wait runs off the accept loop.
 const CLASSIFY_TIMEOUT: Duration = Duration::from_millis(250);
 /// How long an emergency stop waits for a control slot before it is refused.
 const CONTROL_WAIT: Duration = Duration::from_millis(250);
+/// Bounded off-accept-loop classification/refusal/control-wait workers. Silent
+/// or trickling clients can occupy at most this many, never the accept loop.
+const MAX_SLOW_HANDLERS: usize = 8;
 
 /// Page served for `GET /`; kept in sync with `browser/panel.html` by
 /// construction, because it is the very same file.
@@ -190,6 +194,8 @@ struct Context {
     active: Arc<AtomicUsize>,
     /// Emergency stops in flight, counted apart from the ordinary ones.
     control_active: Arc<AtomicUsize>,
+    /// Pool-full work running off the accept loop (bounded small lane).
+    slow_active: Arc<AtomicUsize>,
     stop: Arc<AtomicBool>,
 }
 
@@ -274,6 +280,7 @@ impl PanelServer {
             drain_timeout: config.drain_timeout,
             active: Arc::new(AtomicUsize::new(0)),
             control_active: Arc::new(AtomicUsize::new(0)),
+            slow_active: Arc::new(AtomicUsize::new(0)),
             stop: stop.clone(),
         });
         let accept = std::thread::Builder::new()
@@ -343,6 +350,18 @@ impl std::fmt::Debug for PanelServer {
 enum Class {
     Control,
     Ordinary,
+}
+
+/// Work handed to the bounded slow lane instead of blocking the accept loop.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SlowTask {
+    /// Nothing arrived yet while the ordinary pool is full; classify first so
+    /// a genuine emergency stop can still reach its own pool.
+    Classify,
+    /// The ordinary pool is full; answer 503 and drain off the accept loop.
+    Refuse,
+    /// A control connection briefly waits for a slot to be released.
+    WaitControl,
 }
 
 const CONTROL_PREFIX: &[u8] = b"POST /estop";
@@ -431,10 +450,10 @@ fn refuse(stream: &mut TcpStream, drain_timeout: Duration) {
         b"panel busy",
         &[],
     );
-    // A refused connection is handled synchronously on the accept loop. Use
-    // one absolute wall-clock deadline, not a resettable per-read timeout: a
-    // client trickling one small chunk per interval must not hold the accept
-    // loop (and a following emergency stop) hostage.
+    // A refused connection is handled in the bounded slow lane, never on the
+    // accept loop. Use one absolute wall-clock deadline, not a resettable
+    // per-read timeout: a client trickling one small chunk per interval must
+    // not hold the lane (and a following emergency stop) hostage.
     let deadline = Instant::now()
         .checked_add(drain_timeout.min(REFUSAL_DRAIN_TIMEOUT))
         .unwrap_or_else(Instant::now);
@@ -446,56 +465,115 @@ fn accept_loop(listener: TcpListener, context: Arc<Context>) {
         if context.stop.load(Ordering::SeqCst) {
             break;
         }
-        let Ok(mut stream) = stream else {
+        let Ok(stream) = stream else {
             continue;
         };
         // Ordinary connections and emergency stops are counted separately, so
         // the total is `max_connections + max_control_connections` and ordinary
-        // traffic can never spend the control slots.
+        // traffic can never spend the control slots. Nothing here may wait on a
+        // client: classification, refusal drains and control-slot waits run in
+        // the bounded slow lane instead.
         let class = match peek_class(&stream) {
             Some(class) => class,
             None if context.active.load(Ordering::Relaxed) >= context.max_connections => {
-                // The ordinary pool is full and nothing has been sent yet: this
-                // may still be an emergency stop, so read its request line
-                // before refusing it.
-                match peek_class_blocking(&stream, CLASSIFY_TIMEOUT) {
-                    Some(class) => class,
-                    None => {
-                        refuse(&mut stream, context.drain_timeout);
-                        continue;
-                    }
-                }
+                // The ordinary pool is full and nothing has been sent yet;
+                // this may still be an emergency stop, so classify it off the
+                // accept loop rather than blocking here.
+                schedule_slow(stream, &context, SlowTask::Classify);
+                continue;
             }
             None => Class::Ordinary,
         };
-        let (counter, limit, control) = match class {
-            Class::Control => (
-                &context.control_active,
-                context.max_control_connections,
-                true,
-            ),
-            Class::Ordinary => (&context.active, context.max_connections, false),
-        };
-        let acquired = if control {
-            acquire_control(counter, limit)
-        } else {
-            try_acquire(counter, limit)
-        };
-        if !acquired {
-            refuse(&mut stream, context.drain_timeout);
-            continue;
-        }
-        let connection = context.clone();
-        let charged = counter.clone();
-        let spawned = std::thread::Builder::new()
-            .name("obs-panel-conn".to_string())
-            .spawn(move || {
-                let _ = handle(&mut stream, &connection, charged);
-            });
-        if spawned.is_err() {
-            counter.fetch_sub(1, Ordering::Relaxed);
+        match class {
+            Class::Control => {
+                if try_acquire(&context.control_active, context.max_control_connections) {
+                    spawn_connection(stream, &context, context.control_active.clone());
+                } else {
+                    schedule_slow(stream, &context, SlowTask::WaitControl);
+                }
+            }
+            Class::Ordinary => {
+                if try_acquire(&context.active, context.max_connections) {
+                    spawn_connection(stream, &context, context.active.clone());
+                } else {
+                    schedule_slow(stream, &context, SlowTask::Refuse);
+                }
+            }
         }
     }
+}
+
+fn spawn_connection(mut stream: TcpStream, context: &Arc<Context>, counter: Arc<AtomicUsize>) {
+    let connection = context.clone();
+    let charged = counter.clone();
+    let spawned = std::thread::Builder::new()
+        .name("obs-panel-conn".to_string())
+        .spawn(move || {
+            let _ = handle(&mut stream, &connection, charged);
+        });
+    if spawned.is_err() {
+        counter.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+/// Run one slow task off the accept loop, or answer 503 immediately without
+/// blocking when the bounded slow lane is already full.
+fn schedule_slow(mut stream: TcpStream, context: &Arc<Context>, task: SlowTask) {
+    if !try_acquire(&context.slow_active, MAX_SLOW_HANDLERS) {
+        quick_refuse(&mut stream);
+        return;
+    }
+    let connection = context.clone();
+    let slow = context.slow_active.clone();
+    let spawned = std::thread::Builder::new()
+        .name("obs-panel-slow".to_string())
+        .spawn(move || {
+            let _slot = ChargedSlot(slow);
+            let mut stream = stream;
+            match task {
+                SlowTask::Classify => classify_and_dispatch(stream, &connection),
+                SlowTask::Refuse => refuse(&mut stream, connection.drain_timeout),
+                SlowTask::WaitControl => wait_control_and_dispatch(stream, &connection),
+            }
+        });
+    if spawned.is_err() {
+        context.slow_active.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+fn classify_and_dispatch(mut stream: TcpStream, context: &Arc<Context>) {
+    match peek_class_blocking(&stream, CLASSIFY_TIMEOUT) {
+        Some(Class::Control) => {
+            if try_acquire(&context.control_active, context.max_control_connections) {
+                spawn_connection(stream, context, context.control_active.clone());
+            } else {
+                wait_control_and_dispatch(stream, context);
+            }
+        }
+        Some(Class::Ordinary) => {
+            if try_acquire(&context.active, context.max_connections) {
+                spawn_connection(stream, context, context.active.clone());
+            } else {
+                refuse(&mut stream, context.drain_timeout);
+            }
+        }
+        None => refuse(&mut stream, context.drain_timeout),
+    }
+}
+
+fn wait_control_and_dispatch(mut stream: TcpStream, context: &Arc<Context>) {
+    if acquire_control(&context.control_active, context.max_control_connections) {
+        spawn_connection(stream, context, context.control_active.clone());
+    } else {
+        refuse(&mut stream, context.drain_timeout);
+    }
+}
+
+/// Last-resort refusal when the bounded slow lane is full: never let a slow
+/// reader block the accept loop.
+fn quick_refuse(stream: &mut TcpStream) {
+    let _ = stream.set_nonblocking(true);
+    let _ = respond(stream, 503, "text/plain; charset=utf-8", b"panel busy", &[]);
 }
 
 /// Serve one connection. `charged` is the pool the accept loop charged; the

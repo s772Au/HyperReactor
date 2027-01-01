@@ -1046,6 +1046,136 @@ fn projection_bounds_keep_the_newest_entries() {
 }
 
 #[test]
+fn projection_bounds_trigger_generations() {
+    let mut projection = Projection::new();
+    let mut seq = 0u64;
+    let mut apply = |projection: &mut Projection,
+                     kind: &str,
+                     generation: u64,
+                     round: Option<u64>,
+                     data: Value| {
+        seq += 1;
+        let event: ObsEvent = serde_json::from_value(json!({
+            "seq": seq,
+            "at_us": seq * 10,
+            "kind": kind,
+            "trigger": {"kernel": 1, "slot": 0, "generation": generation},
+            "round": round,
+            "data": data,
+        }))
+        .expect("trigger event");
+        projection.apply(&event);
+    };
+    // Generation 1 stays referenced by an open round, so it must survive
+    // even after far more generations than the retained view bound arrive.
+    apply(
+        &mut projection,
+        "trigger.created",
+        1,
+        None,
+        json!({"config_version": 1}),
+    );
+    apply(
+        &mut projection,
+        "round.started",
+        1,
+        Some(1),
+        json!({"target": "llm"}),
+    );
+    let generations = 1_000u64;
+    for generation in 2..=generations {
+        apply(
+            &mut projection,
+            "trigger.created",
+            generation,
+            None,
+            json!({"config_version": 1}),
+        );
+        apply(
+            &mut projection,
+            "trigger.finished",
+            generation,
+            None,
+            json!({"status": "finished", "reason": "done"}),
+        );
+    }
+    apply(
+        &mut projection,
+        "trigger.finished",
+        1,
+        None,
+        json!({"status": "finished", "reason": "done"}),
+    );
+    let summary = projection.summary();
+    let limit = 256usize;
+    assert!(
+        summary.triggers.len() <= limit,
+        "trigger generations must stay bounded, kept {}",
+        summary.triggers.len()
+    );
+    assert_eq!(
+        summary.counts.triggers,
+        summary.triggers.len() as u64,
+        "counts.triggers reports retained trigger views"
+    );
+    let protected = summary
+        .triggers
+        .iter()
+        .find(|view| view.generation == 1)
+        .expect("the generation referenced by the open round is retained");
+    assert_eq!(
+        protected.inflight, 1,
+        "the open round keeps its generation counted"
+    );
+    assert_eq!(
+        protected.status.as_deref(),
+        Some("finished"),
+        "events for a protected older generation still update its view"
+    );
+    let newest = summary
+        .triggers
+        .iter()
+        .find(|view| view.generation == generations)
+        .expect("the newest generation is always retained");
+    assert_eq!(newest.slot, 0);
+    assert!(
+        summary
+            .triggers
+            .iter()
+            .all(|view| view.generation == 1 || view.generation >= 100),
+        "old finished generations were evicted"
+    );
+    // Late `trigger.finished` events for already-evicted generations reinsert
+    // those old views; they must not push out the newest generation or the
+    // generation still referenced by the open round.
+    for generation in 2..=300 {
+        apply(
+            &mut projection,
+            "trigger.finished",
+            generation,
+            None,
+            json!({"status": "finished", "reason": "late"}),
+        );
+    }
+    let summary = projection.summary();
+    assert!(summary.triggers.len() <= limit);
+    assert_eq!(summary.counts.triggers, summary.triggers.len() as u64);
+    assert!(
+        summary
+            .triggers
+            .iter()
+            .any(|view| view.generation == generations),
+        "late old-generation events keep the newest generation retained"
+    );
+    let protected = summary
+        .triggers
+        .iter()
+        .find(|view| view.generation == 1)
+        .expect("the open-round generation survives old-generation churn");
+    assert_eq!(protected.inflight, 1);
+}
+
+#[test]
 fn jsonl_never_truncates_when_a_rotation_cannot_rename() {
     let dir = temp_dir("rename-blocked");
     let path = dir.join("events.jsonl");
@@ -1152,6 +1282,97 @@ fn jsonl_keeps_every_line_when_a_backup_file_is_locked() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[cfg(windows)]
+#[test]
+fn jsonl_sink_recovers_after_transient_open_failure() {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    let dir = temp_dir("transient-open");
+    let path = dir.join("events.jsonl");
+    let backup = dir.join("events.jsonl.1");
+    std::fs::write(&backup, b"previous run\n").expect("seed the backup");
+    let hold = std::fs::OpenOptions::new()
+        .write(true)
+        .share_mode(0)
+        .open(&backup)
+        .expect("lock the backup");
+    let sink = JsonlSink::open(
+        &path,
+        JsonlSinkConfig {
+            max_file_bytes: 300,
+            max_backups: 1,
+            queue_capacity: 16,
+            flush_every: 1,
+        },
+    )
+    .expect("open sink");
+    let event = |seq: u64| ObsEvent {
+        seq,
+        at_us: seq * 10,
+        kind: EventKind::FrameCaptured,
+        trigger: None,
+        round: None,
+        data: json!({"feed": "screen"}),
+    };
+    let large = |seq: u64| ObsEvent {
+        data: json!({"feed": "screen", "pad": "x".repeat(400)}),
+        ..event(seq)
+    };
+
+    sink.write(&event(1));
+    sink.flush();
+    let original = std::fs::read_to_string(&path).expect("read original lines");
+    assert_eq!(original.lines().count(), 1);
+
+    // The locked backup makes the rotation's rename fail; the read-only
+    // current file then makes reopening it for append fail as well.
+    let original_permissions = std::fs::metadata(&path).expect("metadata").permissions();
+    let mut permissions = original_permissions.clone();
+    permissions.set_readonly(true);
+    std::fs::set_permissions(&path, permissions).expect("mark current file read-only");
+    sink.write(&large(2));
+    sink.write(&large(3));
+    sink.flush();
+    let blocked = sink.stats();
+    assert!(
+        blocked.errors >= 2,
+        "each failed attempt to reopen the current file is counted: {blocked:?}"
+    );
+
+    std::fs::set_permissions(&path, original_permissions)
+        .expect("restore the original permissions");
+    drop(hold);
+    let before = sink.stats();
+    assert!(sink.write(&event(4)), "the recovered event is accepted");
+    sink.flush();
+    let after = sink.stats();
+    assert_eq!(
+        after.written,
+        before.written + 1,
+        "the recovered write lands"
+    );
+    assert_eq!(
+        after.dropped, before.dropped,
+        "the recovered event is not dropped"
+    );
+    let raw = std::fs::read_to_string(&path).expect("read recovered file");
+    let seqs: Vec<u64> = raw
+        .lines()
+        .map(|line| {
+            serde_json::from_str::<Value>(line).expect("json")["seq"]
+                .as_u64()
+                .expect("seq")
+        })
+        .collect();
+    assert_eq!(
+        seqs,
+        vec![1, 4],
+        "earlier lines survive and the recovered line appends"
+    );
+    sink.close();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn sink_pump_writes_everything_emitted_before_stop() {
     let dir = temp_dir("pump-stop");
@@ -1231,6 +1452,84 @@ fn sink_pump_writes_a_burst_that_arrives_while_it_waits() {
         .map(|line| serde_json::from_str::<Value>(line).expect("json")["seq"].as_u64().expect("seq"))
         .collect();
     assert_eq!(seqs, vec![1, 2, 3, 4, 5]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn sink_pump_stop_drains_retained_events_even_when_queue_full() {
+    let dir = temp_dir("pump-stop-full");
+    let path = dir.join("events.jsonl");
+    let bus = EventBus::new(512);
+    let queue_capacity = 16usize;
+    // A long backup chain makes the first rotation slow enough to hold the
+    // writer while the queue fills and `stop` runs.
+    let sink = Arc::new(
+        JsonlSink::open(
+            &path,
+            JsonlSinkConfig {
+                max_file_bytes: 6000,
+                max_backups: 100_000,
+                queue_capacity,
+                flush_every: 1,
+            },
+        )
+        .expect("open sink"),
+    );
+    let fixed = |seq: u64| ObsEvent {
+        seq,
+        at_us: seq,
+        kind: EventKind::FrameCaptured,
+        trigger: None,
+        round: None,
+        data: json!({"feed": "screen"}),
+    };
+    let big = ObsEvent {
+        data: json!({"feed": "screen", "pad": "x".repeat(10_000)}),
+        ..fixed(900_001)
+    };
+    sink.write(&big);
+    sink.flush();
+    let mut pump = SinkPump::start(&bus, sink.clone());
+    pump.stop();
+    // The next event crosses `max_file_bytes` and starts the slow rotation.
+    assert!(sink.write(&fixed(900_002)));
+    for index in 0..queue_capacity - 1 {
+        assert!(sink.write(&fixed(900_100 + index as u64)));
+    }
+    let total = 24u64;
+    for at_us in 1..=total {
+        bus.emit(
+            at_us,
+            EventKind::FrameCaptured,
+            None,
+            None,
+            json!({"feed": "screen"}),
+        );
+    }
+    // This stop has no pump thread left; it only drains the retained cursor
+    // while the sink queue is full behind the blocked writer.
+    pump.stop();
+    sink.close();
+    let stats = sink.stats();
+    assert_eq!(
+        stats.dropped, 0,
+        "the stopping drain must wait for queue space instead of dropping"
+    );
+    assert_eq!(stats.written, 1 + 1 + (queue_capacity as u64 - 1) + total);
+    let raw = std::fs::read_to_string(&path).expect("read jsonl");
+    let seqs: Vec<u64> = raw
+        .lines()
+        .map(|line| {
+            serde_json::from_str::<Value>(line).expect("json")["seq"]
+                .as_u64()
+                .expect("seq")
+        })
+        .collect();
+    assert_eq!(
+        seqs[seqs.len() - total as usize..],
+        (1..=total).collect::<Vec<u64>>(),
+        "every event retained before stop must land"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -1535,6 +1834,131 @@ fn panel_refusal_trickle_cannot_hold_the_accept_loop_or_delay_estop() {
     );
     trickle.join().expect("join trickle client");
     assert_eq!(calls.lock().expect("estop log").len(), 1, "the genuine stop ran");
+}
+
+#[test]
+fn panel_silent_connections_cannot_delay_estop_on_full_ordinary_pool() {
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let sink = calls.clone();
+    let estop: EstopHandler = Arc::new(move |request| {
+        sink.lock().expect("estop log").push(request);
+    });
+    let server = PanelServer::bind_with(
+        EventBus::new(64),
+        PanelServerConfig {
+            addr: SocketAddr::from((Ipv4Addr::LOCALHOST, 0)),
+            max_connections: 1,
+            max_control_connections: 1,
+            connection_deadline: Duration::from_secs(5),
+            drain_timeout: Duration::from_millis(1_000),
+            ..PanelServerConfig::default()
+        },
+        estop,
+    )
+    .expect("bind panel");
+    let addr = server.local_addr();
+    // Hold the only ordinary slot with a request whose body never arrives.
+    let mut idle = TcpStream::connect(addr).expect("open idle ordinary connection");
+    idle.write_all(
+        format!(
+            "GET /summary HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nContent-Length: 100\r\n\r\n",
+            addr.port()
+        )
+        .as_bytes(),
+    )
+    .expect("write idle headers");
+    std::thread::sleep(Duration::from_millis(50));
+
+    // Silent connections must not park the accept loop while it guesses
+    // whether each one might be an emergency stop.
+    let mut silent = Vec::new();
+    for _ in 0..4 {
+        silent.push(TcpStream::connect(addr).expect("open silent connection"));
+    }
+    std::thread::sleep(Duration::from_millis(20));
+
+    let started = Instant::now();
+    let stop = request(addr, "POST", "/estop", &[("X-HRt-Estop", "1")], Some("{}"))
+        .expect("a silent backlog must not delay the emergency stop");
+    let elapsed = started.elapsed();
+    assert_eq!(stop.status, 200);
+    assert!(
+        elapsed < Duration::from_millis(300),
+        "silent connections held the accept loop for {elapsed:?}"
+    );
+    assert_eq!(
+        calls.lock().expect("estop log").len(),
+        1,
+        "the genuine stop ran"
+    );
+    drop(silent);
+    drop(idle);
+}
+
+#[test]
+fn panel_slow_lane_full_answers_unclassified_connections_with_immediate_503() {
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let sink = calls.clone();
+    let estop: EstopHandler = Arc::new(move |request| {
+        sink.lock().expect("estop log").push(request);
+    });
+    let server = PanelServer::bind_with(
+        EventBus::new(64),
+        PanelServerConfig {
+            addr: SocketAddr::from((Ipv4Addr::LOCALHOST, 0)),
+            max_connections: 1,
+            max_control_connections: 1,
+            connection_deadline: Duration::from_secs(5),
+            drain_timeout: Duration::from_millis(1_000),
+            ..PanelServerConfig::default()
+        },
+        estop,
+    )
+    .expect("bind panel");
+    let addr = server.local_addr();
+    let mut idle = TcpStream::connect(addr).expect("open idle ordinary connection");
+    idle.write_all(
+        format!(
+            "GET /summary HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nContent-Length: 100\r\n\r\n",
+            addr.port()
+        )
+        .as_bytes(),
+    )
+    .expect("write idle headers");
+    std::thread::sleep(Duration::from_millis(50));
+
+    // Eight silent connections occupy every bounded slow-lane slot.
+    let mut silent = Vec::new();
+    for _ in 0..8 {
+        silent.push(TcpStream::connect(addr).expect("open silent connection"));
+    }
+    std::thread::sleep(Duration::from_millis(50));
+
+    let started = Instant::now();
+    let mut overflow = TcpStream::connect(addr).expect("open overflow connection");
+    overflow
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .expect("read timeout");
+    let mut raw = String::new();
+    overflow
+        .read_to_string(&mut raw)
+        .expect("overflow gets a quick answer");
+    let elapsed = started.elapsed();
+    assert!(
+        raw.starts_with("HTTP/1.1 503"),
+        "expected a quick 503, got {raw}"
+    );
+    assert!(
+        elapsed < Duration::from_millis(400),
+        "slow-lane saturation must answer unclassified connections immediately: {elapsed:?}"
+    );
+    assert!(
+        calls.lock().expect("estop log").is_empty(),
+        "a refusal never invokes estop"
+    );
+    drop(overflow);
+    drop(silent);
+    drop(idle);
 }
 
 #[test]

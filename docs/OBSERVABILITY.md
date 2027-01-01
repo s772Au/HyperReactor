@@ -167,7 +167,7 @@ pub struct ObsEvent {
 
 | 视图 | 含义 |
 |---|---|
-| `triggers` | 每个 Trigger 的当前视图：标签、状态、配置版本、来源、发射数、预卷数、轮次、在途数、下次到期、最近错误、结束原因、创建与更新时刻 |
+| `triggers` | 每个 Trigger 的当前视图（最多保留 256 个代际视图，见下）：标签、状态、配置版本、来源、发射数、预卷数、轮次、在途数、下次到期、最近错误、结束原因、创建与更新时刻 |
 | `rounds` | 每轮时间线：开始、组装完成、首 token、首动作、提交、结束或中止、结果、取消原因、分支、直属/派生效果数与合计、root/parent/origin/invocation/step/via |
 | `effects` | 效果记录：键、轮次（宏派生素材为 null）、Trigger、动作、状态、排队/派发/提交时刻、原因，以及 origin、derived、root_round、parent_round、invocation、step、step_ticket、stream、ticket；面板按直属轮次或直接父轮显示分支 |
 | `grants` | 授权变更：持有者、动词、路径、级别、动作、来源、是否级联 |
@@ -177,13 +177,14 @@ pub struct ObsEvent {
 | `programs` | 程序队列：在队条目（排队深度、运行数）与最近结束条目 |
 | `cancellations` | 取消原因：轮次中止与程序取消，按时间排序 |
 | `estop` | 紧急停止次数与最近一次的时刻、来源、原因 |
-| `counts` | 事件与各类计数，不受保留窗口影响 |
+| `counts` | 事件与各类计数；除 `counts.triggers` 为当前保留的 Trigger 视图数（等于 `summary.triggers.len()`，受触发器保留上限影响，不是累计代际数）外，其余计数不受保留窗口影响 |
 
 定义要点：
 
 - 在途数 = 已 `round.started` 且尚未 `round.finished`/`round.aborted` 的轮次数。
 - `next_due_us` 取自最近一次带该字段的 `trigger.*` 事件；`trigger.finished` 会清空它。
-- 轮次、效果、授权、配置变更、准入记录、取消记录、程序条目与时延样本都有保留上限（`ProjectionConfig`，默认 256 / 512 / 256 / 128 / 128 / 128 / 256 / 4096，feed 上限 64，超出的 feed 归入 `other`）。计数与指标的分母不受影响。
+- Trigger 代际视图有固定保留上限 **256**（`projection.rs` 内部常量，不属于 `ProjectionConfig`）：新代际插入前按 FIFO 淘汰未受保护的旧视图（优先已结束/终态代际，其次最旧未终态代际）；**绝不淘汰仍被开放轮次引用（`open_rounds`，即计入 `inflight`）的代际，也绝不淘汰每个 `(kernel, slot)` 的最新代际**。若满额且全部受保护，则跳过新视图插入以维持上限；`summary.triggers.len() == counts.triggers <= 256`。
+- 轮次、效果、授权、配置变更、准入记录、取消记录、程序条目与时延样本都有保留上限（`ProjectionConfig`，默认 256 / 512 / 256 / 128 / 128 / 128 / 256 / 4096，feed 上限 64，超出的 feed 归入 `other`）。计数与指标的分母不受影响（`counts.triggers` 为保留视图数，见上）。
 - `gaps` 记录环形缓冲淘汰、投影没读到的事件数（`note_gap`）。`dropped` 由传输层填入总线计数。
 - `summary` 的键集合固定，见 `browser/panel.test.mjs` 的 `SUMMARY_KEYS` 与 `kernel/tests/obs.rs`。
 
@@ -215,7 +216,8 @@ pub struct ObsEvent {
 - 队列排空或累计到 `flush_every` 条时 flush；`flush()` 阻塞直到落盘；`close()`（以及 `Drop`）flush 并等待线程退出。
 - 当前文件加上下一行会超过 `max_file_bytes` 时轮转：`path` → `path.1`，`path.1` → `path.2`，依此类推，最多保留 `max_backups` 份，更旧的删除；`max_backups = 0` 时直接丢弃旧文件。
 - **轮转失败绝不丢数据**：备份槽被占用（例如 Windows 上备份文件被其它进程独占打开）或任何一次 rename 失败时，轮转被放弃，当前文件**不截断、继续追加**，失败计入 `rotation_failures`（同时计入 `errors`），下一条事件再次尝试。`stats()` 返回 `written`、`dropped`、`rotations`、`rotation_failures`、`bytes`、`errors`。
-- `SinkPump::start(bus, sink)` 用一个线程把总线事件写入 sink；`stop()` 先停线程，再由调用方排空一次游标，因此 **停止前发出的事件全部写入**（只要环形缓冲仍保留它们）。sink 自己的 `close` 负责落盘。
+- **瞬时打开/重开失败可恢复**：轮转失败后重开当前文件失败，或轮转成功但创建新当前文件失败时，`out=None` 不是终态；之后每条事件先按 append 重开（不截断，按文件现有 metadata 校准 `size`），成功即继续写入。重开仍失败时该事件计入 `dropped` 并计入 `errors`，下一条事件再次重试；只有显式 `close()` 是终态。恢复后的写入不增加 `dropped`，已有行保持原样。
+- `SinkPump::start(bus, sink)` 用一个线程把总线事件写入 sink；`stop()` 在**入口**先发布该次停机的唯一绝对截止点（`now + 5 s`），再置停机标记并 join 泵线程，最后由调用方排空一次游标，因此 **停止前发出的事件全部写入**（只要环形缓冲仍保留它们）。队列满时不再用 `try_send` 丢弃，而是等待空位：泵线程停机期消费到的事件与 join 后的最终排空**共用入口设定的同一截止点**，join 不会新建第二个等待窗口，所以一次 `stop()` 的整体等待预算约 5 s（等待以 1 ms 粒度轮询，实际返回最多超出截止点约一个轮询周期；空转泵线程停在 50 ms `next_timeout` 中时的 join 等待也包含在同一预算内）。sink 已 `close`（包括显式关闭）或 writer 线程已退出/断开时立即失败并计入 `dropped`，不会挂死。普通运行期 `write`/`write_owned` 仍保持非阻塞，队列满时丢弃并计入 `dropped`。sink 自己的 `close` 负责落盘。
 
 **跨运行追加、序号重置与 manifest 范围：** 默认 `obs/events.jsonl` 是**跨宿主运行追加**的文件；同一配置多次启动会在同一个文件里留下多个 `host.started`（各自带 `--run-id` 或自动生成的 `run_id`），每个新宿主进程的 JSONL `seq` 从 1 重新计数。轮转只在当前文件将超过 `max_file_bytes` 时按 §6 规则备份到 `events.jsonl.1` 等；不会因为新进程自动清空或按 run 拆分。审计一次运行必须按 `host.started.run_id` 分组（每个 run 内再按 `seq` 排序），不能把整个文件的行数/最后序号当作一次运行。与默认 JSONL 配套的 `obs/events.jsonl.manifest.json` 由宿主的观察 sink 生成，**只描述最近一次宿主运行**（单份清单覆盖更新，不累积历史 run 列表）；宿主摘要打印的 manifest 路径也只指最近一次运行。历史运行数据仍在追加的 `events.jsonl` 及轮转备份中。manifest 只记录**最新一次运行的元数据**：`run_id`、`pid`、`host_version`、`features`、`target_os`、`target_arch`、`started_unix_ms`、`clock`、`config_path`、`config_fnv1a64`、`jsonl`、`panel`、`argv`；它不包含事件计数、历史 run 列表或全文件范围，不能替代对 `events.jsonl` 按 `run_id` 分组的计数/范围核对。面板的 `/summary` 与 `/events` 读取的是当前宿主进程内存总线的投影，不读取历史追加文件；新进程的投影/序号也从启动初值开始。面板端口开始监听时立即请求 `/summary` 可能得到空投影（`seq=0`、`events=[]`），需等到设备/adapter 观测到场景并发生首轮后才有数据（通常数秒内；可按 `/events?since=0` 轮询到出现事件，或直接看 JSONL 的 `host.started` 与后续事件）。
 
@@ -239,8 +241,8 @@ pub struct ObsEvent {
 - 目录穿越：服务端不读取任何文件；请求路径（含百分号解码后）出现 `..` 段即 `404`。
 - 防 DNS 重绑定：`Host` 必须是 `127.0.0.1:<端口>` 或 `localhost:<端口>`，否则 `403`；缺 `Host` 返回 `400`。
 - 响应头固定带 `Connection: close`、`Cache-Control: no-store`、`X-Content-Type-Options: nosniff` 与严格 CSP（`default-src 'none'`），不返回任何 CORS 头。
-- 请求行上限 8 KiB，超出返回 `414`；头部累计 16 KiB、最多 64 条，超出返回 `400`；请求体上限 64 KiB，超出返回 `413`。请求体在应答之前读完，`Expect: 100-continue` 会得到 `100 Continue`；**早拒路径在应答后还会继续读完客户端已发的数据再关闭**（排空总墙钟预算为 1 s 与该连接剩余期限的较小者，从进入排空时一次性算定绝对截止点；每次读取只等待剩余时间、读后复查截止点，逐小块发送不能重置预算；最多丢弃 256 KiB，客户端关闭即提前结束），避免连接重置；连接槽位在排空开始前已经释放，不占用请求/急停槽。连接池已满的拒绝应答发生在 accept 循环内，其尾随排空同样使用一次性绝对截止点（进入时取 200 ms 与配置的较小者，逐块发送不会延长），避免客户端通过 trickle 拖延 accept 循环与后续急停接入。
-- 每个连接一个线程并有总时限（默认 10 秒，`connection_deadline`），超时返回 `408`。普通连接与紧急停止**分开计数**，总上限 = 普通 16 + 控制 4（`max_connections` 与 `max_control_connections`）：accept 时先不阻塞地偷看请求行来判断类别；普通池已满而连接还没发数据时，服务会等它最多 250 ms 亮明身份再决定是否拒绝，因此紧急停止不会被普通连接占满。
+- 请求行上限 8 KiB，超出返回 `414`；头部累计 16 KiB、最多 64 条，超出返回 `400`；请求体上限 64 KiB，超出返回 `413`。请求体在应答之前读完，`Expect: 100-continue` 会得到 `100 Continue`；**早拒路径在应答后还会继续读完客户端已发的数据再关闭**（排空总墙钟预算为 1 s 与该连接剩余期限的较小者，从进入排空时一次性算定绝对截止点；每次读取只等待剩余时间、读后复查截止点，逐小块发送不能重置预算；最多丢弃 256 KiB，客户端关闭即提前结束），避免连接重置；连接槽位在排空开始前已经释放，不占用请求/急停槽。连接池已满的拒绝应答与尾随排空移到 accept 循环外的有界慢速车道异步执行，其尾随排空同样使用一次性绝对截止点（进入时取 200 ms 与配置的较小者，逐块发送不会延长），因此客户端无法通过 trickle 拖延 accept 循环与后续急停接入；慢速车道满额时未分类连接得到非阻塞写入的快速 `503`（best-effort、不再排空；即使 control 槽空闲，也包括尚未在首次 peek 中出现完整 `POST /estop` 前缀的急停连接）。
+- 每个连接一个线程并有总时限（默认 10 秒，`connection_deadline`），超时返回 `408`。普通连接与紧急停止**分开计数**，总上限 = 普通 16 + 控制 4（`max_connections` 与 `max_control_connections`）：accept 时先不阻塞地偷看请求行来判断类别（已完整到达的 `POST /estop` 前缀立即进入独立控制槽）；普通池已满而连接还没发数据时，该连接被交给有界慢速车道（最多 8 个并发任务）异步等待其最多 250 ms 亮明身份再决定是否拒绝；控制槽短暂占满时的 250 ms 等待同样在慢速车道中完成。accept 循环自身永不等待客户端或睡眠，因此静默连接、拒绝排空与槽等待都不能放大后续急停的接入延迟。慢速车道满额时新任务以非阻塞写回 `503`（best-effort，不保证排水）：此时未分类连接一律快速 `503`，**包括尚未出现完整 `POST /estop` 前缀的急停连接，且即使 control 槽空闲**；已完整到达的 `POST /estop` 前缀在首次 peek 即直接进入独立控制槽，不占慢速车道名额，不受其饱和影响。
 - 面板只绑定回环，但**原始事件 `data` 可能含模型输出与页面文本**：默认响应只发送投影读取的结构化字段（`EVENT_DATA_FIELDS` 白名单，含 `actor`/`from` 等操作者字段，配置变更只留 `path`），`/summary` 默认去掉配置变更的 `before`/`after`；只有请求带 `raw=1` 才发送完整 `data` 与前后值。生产者契约要求 `data` 不放密钥。
 - **默认视图不显示配置变更的前后值**：审计 D15 要求的“配置变更前后”通过面板的「显示原始数据」开关（即 `raw=1`）查看；默认视图仍显示谁改的（操作者）与授权来源。
 
@@ -250,7 +252,7 @@ pub struct ObsEvent {
 
 - `POST /estop` 必须带 `X-HRt-Estop` 头。**理由**：面板只绑回环，但回环 HTTP 端点可被任意网页用简单请求 POST；自定义头使请求不再是简单请求，浏览器必须先发预检，而本服务不回答预检（`OPTIONS` 返回 `405` 且没有 CORS 头），跨源页面因此无法触发；`Host` 校验再挡住 DNS 重绑定。
 - **每个被接受的请求恰好触发一次宿主回调** `EstopHandler`，参数为 `EstopRequest { reason, source: "panel", remote }`。`reason` 取请求体 JSON 的 `reason` 字段（截断到 256 字符），无法解析时为 `panel`。缺 `X-HRt-Estop` 头的请求返回 `403` 且**不触发**回调；其它方法返回 `405`。
-- 紧停路径不持有投影锁，不排在 `/summary` 的折叠之后；它有独立的连接名额，不会被普通请求挤掉。
+- 紧停路径不持有投影锁，不排在 `/summary` 的折叠之后；它有独立的连接名额，不会被普通请求占用。**边界例外**：若 accept 后的首次非阻塞 peek 尚未看到完整 `POST /estop` 前缀，而此时普通池已满且有界慢速车道（最多 8 个并发任务）也已满，该未分类连接会在进入分类前立即收到非阻塞 `503`（best-effort、不排空），即使 control 槽空闲；只有首次 peek 已完整看到的 `POST /estop` 前缀才直接进入独立 control 槽并避开慢速车道饱和。
 - 面板只请求宿主停止；已发生的物理动作不可回滚，状态不确定的动作不自动重放（ARCHITECTURE I7）。宿主收到回调后如何停、停到什么范围，由宿主决定。
 - **设备适配器物理释放归属：** `browser/adapter.mjs` 把显式 `release`、动作自身的 key/button up、被中断动作清理、`estop` 与 shutdown 的所有物理释放串行在同一条只排序释放的队列中（绝不排在运行中的 act/长按睡眠之后）；`estop` 到达时仍立即 latch 并中止当前动作。每个仍按下的键/按钮只能由一个释放调用实际上抬并报告：先到的释放（例如轮次清理的显式 `release`）完成后，稍后的 `estop` 若发现已无按下项，必须诚实报告 `released nothing` / 空 `released` 清单，不得把已被前一路径抬起的键再算作 estop 释放；同一键/按钮不会因竞态重复发出 keyup/mouseup（真实页面只出现一次 keyup）。浏览器 up 调用失败时仍保留 held 项以便后续释放重试；释放队列绝不延长或绕过 estop 的停止 latch。
 

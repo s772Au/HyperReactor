@@ -13,7 +13,16 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+/// How long a stopping drain waits for space in the sink queue before it
+/// gives up on the remaining events, and the poll interval while it waits.
+/// One `stop()` call fixes one absolute deadline `now + STOP_DRAIN_TIMEOUT`;
+/// the pump worker and the final drain share that same deadline.
+const STOP_DRAIN_TIMEOUT: Duration = Duration::from_secs(5);
+const STOP_DRAIN_POLL: Duration = Duration::from_millis(1);
+/// How long the pump stream waits for a bus event before rechecking `stop`.
+const PUMP_IDLE_POLL: Duration = Duration::from_millis(50);
 
 /// Sizing of a JSONL sink.
 #[derive(Clone, Debug)]
@@ -89,7 +98,10 @@ enum Msg {
 struct Writer {
     path: PathBuf,
     config: JsonlSinkConfig,
+    /// `None` is a retryable reopen state unless `closed` is set by the
+    /// explicit `Close` message; only close is terminal.
     out: Option<BufWriter<File>>,
+    closed: bool,
     size: u64,
     pending: usize,
     counters: Arc<Counters>,
@@ -102,6 +114,7 @@ impl Writer {
             path,
             config,
             out: None,
+            closed: false,
             size: 0,
             pending: 0,
             counters,
@@ -127,13 +140,30 @@ impl Writer {
                 self.flush();
                 let _ = reply.send(());
             }
-            Msg::Close => return false,
+            Msg::Close => {
+                self.closed = true;
+                return false;
+            }
         }
         true
     }
 
+    /// Reopen the append destination after a transient failure. An explicit
+    /// close is terminal; every other `out == None` state is retried here on
+    /// the next event, without truncating or losing existing lines.
+    fn ensure_open(&mut self) -> bool {
+        if self.out.is_some() {
+            return true;
+        }
+        if self.closed {
+            return false;
+        }
+        self.reopen_current();
+        self.out.is_some()
+    }
+
     fn event(&mut self, event: &ObsEvent) {
-        if self.out.is_none() {
+        if !self.ensure_open() {
             self.counters.dropped.fetch_add(1, Ordering::Relaxed);
             return;
         }
@@ -148,6 +178,8 @@ impl Writer {
             self.rotate();
         }
         let Some(out) = self.out.as_mut() else {
+            // The rotation could not reopen the current file; this event is
+            // lost, but `out == None` stays retryable on the next event.
             self.counters.dropped.fetch_add(1, Ordering::Relaxed);
             return;
         };
@@ -309,12 +341,38 @@ fn worker(path: PathBuf, config: JsonlSinkConfig, rx: Receiver<Msg>, counters: A
     }
 }
 
+/// Deliver one pumped event. Ordinary running stays non-blocking; once stop
+/// has been requested, events already retained by the bus wait for queue space
+/// so the stopping drain cannot silently drop them. The deadline was fixed at
+/// `stop()` entry and is shared with the final drain, so stop has one budget.
+fn deliver_pumped(
+    writer: &JsonlSink,
+    event: ObsEvent,
+    stopping: &AtomicBool,
+    deadline: &Mutex<Option<Instant>>,
+) {
+    if stopping.load(Ordering::Acquire) {
+        // `stop()` publishes the deadline before releasing the stop flag. If
+        // it is ever absent, use an already-expired deadline (never a fresh
+        // window) so a race cannot extend the stop budget.
+        let deadline = deadline
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .unwrap_or_else(Instant::now);
+        writer.write_owned_wait(event, deadline);
+    } else {
+        writer.write_owned(event);
+    }
+}
+
 /// Append-only JSONL writer with a background thread.
 pub struct JsonlSink {
     path: PathBuf,
     tx: SyncSender<Msg>,
     worker: Mutex<Option<JoinHandle<()>>>,
     counters: Arc<Counters>,
+    /// Set by `close`; queued writes and stopping drains fail fast afterwards.
+    closed: AtomicBool,
 }
 
 impl JsonlSink {
@@ -335,6 +393,7 @@ impl JsonlSink {
             tx,
             worker: Mutex::new(Some(worker)),
             counters,
+            closed: AtomicBool::new(false),
         })
     }
 
@@ -351,11 +410,43 @@ impl JsonlSink {
     }
 
     fn send_event(&self, event: ObsEvent) -> bool {
+        if self.closed.load(Ordering::Acquire) {
+            self.counters.dropped.fetch_add(1, Ordering::Relaxed);
+            return false;
+        }
         match self.tx.try_send(Msg::Event(event)) {
             Ok(()) => true,
             Err(TrySendError::Full(_)) | Err(TrySendError::Disconnected(_)) => {
                 self.counters.dropped.fetch_add(1, Ordering::Relaxed);
                 false
+            }
+        }
+    }
+
+    /// Queue one owned event for a stopping drain, waiting in bounded steps for
+    /// queue space. A closed sink or a dead worker fails fast instead of
+    /// stalling the caller.
+    pub(crate) fn write_owned_wait(&self, event: ObsEvent, deadline: Instant) -> bool {
+        let mut message = Msg::Event(event);
+        loop {
+            if self.closed.load(Ordering::Acquire) {
+                self.counters.dropped.fetch_add(1, Ordering::Relaxed);
+                return false;
+            }
+            match self.tx.try_send(message) {
+                Ok(()) => return true,
+                Err(TrySendError::Disconnected(_)) => {
+                    self.counters.dropped.fetch_add(1, Ordering::Relaxed);
+                    return false;
+                }
+                Err(TrySendError::Full(returned)) => {
+                    message = returned;
+                    if Instant::now() >= deadline {
+                        self.counters.dropped.fetch_add(1, Ordering::Relaxed);
+                        return false;
+                    }
+                    std::thread::sleep(STOP_DRAIN_POLL);
+                }
             }
         }
     }
@@ -370,6 +461,7 @@ impl JsonlSink {
 
     /// Flush, stop the writer thread and wait for it.
     pub fn close(&self) {
+        self.closed.store(true, Ordering::SeqCst);
         let _ = self.tx.send(Msg::Close);
         let handle = self
             .worker
@@ -408,6 +500,10 @@ impl std::fmt::Debug for JsonlSink {
 /// Thread that copies a bus into a sink until stopped.
 pub struct SinkPump {
     stop: Arc<AtomicBool>,
+    /// Absolute deadline of the current stop drain. `stop()` sets it once at
+    /// entry before releasing the stop flag; the pump worker and the final
+    /// drain both use it, so a single stop has a single bounded budget.
+    stop_deadline: Arc<Mutex<Option<Instant>>>,
     subscription: Arc<Mutex<Subscription>>,
     sink: Arc<JsonlSink>,
     worker: Option<JoinHandle<()>>,
@@ -416,8 +512,14 @@ pub struct SinkPump {
 impl SinkPump {
     /// Start pumping every event retained by `bus` (from the oldest one).
     pub fn start(bus: &EventBus, sink: Arc<JsonlSink>) -> Self {
+        Self::start_with_poll(bus, sink, PUMP_IDLE_POLL)
+    }
+
+    fn start_with_poll(bus: &EventBus, sink: Arc<JsonlSink>, idle_poll: Duration) -> Self {
         let stop = Arc::new(AtomicBool::new(false));
         let flag = stop.clone();
+        let stop_deadline = Arc::new(Mutex::new(None));
+        let shared_deadline = stop_deadline.clone();
         let subscription = Arc::new(Mutex::new(bus.subscribe()));
         let cursor = subscription.clone();
         let writer = sink.clone();
@@ -425,24 +527,25 @@ impl SinkPump {
             .name("obs-jsonl-pump".to_string())
             .spawn(move || {
                 let mut subscription = cursor.lock().unwrap_or_else(PoisonError::into_inner);
-                while !flag.load(Ordering::Relaxed) {
+                while !flag.load(Ordering::Acquire) {
                     let batch = subscription.poll();
                     if batch.is_empty() {
                         // `next_timeout` advances the cursor, so the event it
                         // returns must be written, never dropped.
-                        if let Some(event) = subscription.next_timeout(Duration::from_millis(50)) {
-                            writer.write_owned(event);
+                        if let Some(event) = subscription.next_timeout(idle_poll) {
+                            deliver_pumped(&writer, event, &flag, &shared_deadline);
                         }
                         continue;
                     }
                     for event in batch {
-                        writer.write_owned(event);
+                        deliver_pumped(&writer, event, &flag, &shared_deadline);
                     }
                 }
             })
             .expect("spawn observability pump");
         Self {
             stop,
+            stop_deadline,
             subscription,
             sink,
             worker: Some(worker),
@@ -455,16 +558,30 @@ impl SinkPump {
     /// emitted before this call is written, as long as the bus ring still
     /// retains it. The sink's own `close` flushes what was queued.
     pub fn stop(&mut self) {
-        self.stop.store(true, Ordering::Relaxed);
+        self.stop_with_budget(STOP_DRAIN_TIMEOUT);
+    }
+
+    /// Stop with one absolute deadline shared by the pump worker and the final
+    /// drain. Joining the worker does not start a second budget.
+    fn stop_with_budget(&mut self, budget: Duration) {
+        let deadline = Instant::now() + budget;
+        *self
+            .stop_deadline
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(deadline);
+        self.stop.store(true, Ordering::Release);
         if let Some(worker) = self.worker.take() {
             let _ = worker.join();
         }
-        let mut subscription = self
-            .subscription
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        for event in subscription.poll() {
-            self.sink.write_owned(event);
+        let events = {
+            let mut subscription = self
+                .subscription
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            subscription.poll()
+        };
+        for event in events {
+            self.sink.write_owned_wait(event, deadline);
         }
     }
 }
@@ -472,5 +589,99 @@ impl SinkPump {
 impl Drop for SinkPump {
     fn drop(&mut self) {
         self.stop();
+    }
+}
+
+#[cfg(test)]
+mod stop_budget_tests {
+    use super::*;
+    use crate::obs::{EventBus, EventKind, ObsEvent};
+    use serde_json::json;
+
+    fn event(seq: u64) -> ObsEvent {
+        ObsEvent {
+            seq,
+            at_us: seq,
+            kind: EventKind::FrameCaptured,
+            trigger: None,
+            round: None,
+            data: json!({"feed": "screen"}),
+        }
+    }
+
+    #[test]
+    fn sink_pump_stop_shares_one_deadline_with_the_pump_worker() {
+        let dir = std::env::temp_dir().join(format!("hr-obs-stop-budget-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let path = dir.join("events.jsonl");
+        let queue_capacity = 16usize;
+        let sink = Arc::new(
+            JsonlSink::open(
+                &path,
+                JsonlSinkConfig {
+                    max_file_bytes: 6000,
+                    max_backups: 120_000,
+                    queue_capacity,
+                    flush_every: 1,
+                },
+            )
+            .expect("open sink"),
+        );
+        let big = ObsEvent {
+            data: json!({"feed": "screen", "pad": "x".repeat(10_000)}),
+            ..event(900_001)
+        };
+        sink.write(&big);
+        sink.flush();
+        // The next event starts a long rotation and keeps the writer busy while
+        // the queue fills, so both drains have to wait for queue space.
+        assert!(sink.write(&event(900_002)));
+        for index in 0..queue_capacity - 1 {
+            assert!(sink.write(&event(900_100 + index as u64)));
+        }
+        let bus = EventBus::new(512);
+        // A long idle poll guarantees the pump is parked in `next_timeout` and
+        // therefore consumes the events below only after stop sets the flag and
+        // its shared deadline.
+        let mut pump = SinkPump::start_with_poll(&bus, sink.clone(), Duration::from_secs(5));
+        std::thread::sleep(Duration::from_millis(15));
+        let stop_flag = pump.stop.clone();
+        let stop_deadline = pump.stop_deadline.clone();
+        let budget = Duration::from_millis(200);
+        let before = Instant::now();
+        let stopper = std::thread::spawn(move || {
+            pump.stop_with_budget(budget);
+        });
+        while !stop_flag.load(Ordering::Acquire) {
+            std::thread::yield_now();
+        }
+        let shared_deadline = stop_deadline
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .expect("stop entry publishes the shared deadline");
+        assert!(shared_deadline >= before + budget);
+        let total = 24u64;
+        for at_us in 1..=total {
+            bus.emit(
+                at_us,
+                EventKind::FrameCaptured,
+                None,
+                None,
+                json!({"feed": "screen"}),
+            );
+        }
+        stopper.join().expect("join stop");
+        let overshoot = Instant::now().saturating_duration_since(shared_deadline);
+        assert!(
+            overshoot < Duration::from_millis(80),
+            "final drain started a new stop budget; overshot the shared deadline by {overshoot:?}"
+        );
+        assert!(
+            sink.stats().dropped > 0,
+            "the full queue should have outlasted the shared deadline"
+        );
+        sink.close();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
