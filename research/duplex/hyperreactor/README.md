@@ -291,3 +291,9 @@ The two-server cross-seed confirmation is summarized in [evidence/MOT17-TARGET-P
 
 The formal two-GPUHub replay is summarized in [evidence/MOT17-VELOCITY-SMOOTHING-ALPHA95-20270101.md](evidence/MOT17-VELOCITY-SMOOTHING-ALPHA95-20270101.md) and [evidence/mot17-velocity-smoothing-alpha95-20270101.json](evidence/mot17-velocity-smoothing-alpha95-20270101.json). It improves ADE/FDE on both servers. GPUHub-A also improves p95, while GPUHub-B p95 regresses by 0.047823 px, so the mean trade-off is retained only as a mixed-Pareto advisory comparison. It uses corrected pixel vector-norm units and is not a default Trigger policy.
 
+
+
+## AMI hidden128 temperature-calibration held-out diagnostic (2027-01-01)
+
+The repaired hidden128 temperature-calibration held-out wave is summarized in [evidence/AMI-REAL-DUPLEX-HIDDEN128-TEMPCAL-HELDOUT-WAVE-20270101.md](evidence/AMI-REAL-DUPLEX-HIDDEN128-TEMPCAL-HELDOUT-WAVE-20270101.md) and [evidence/AMI-REAL-DUPLEX-HIDDEN128-TEMPCAL-HELDOUT-WAVE-20270101.json](evidence/AMI-REAL-DUPLEX-HIDDEN128-TEMPCAL-HELDOUT-WAVE-20270101.json). Its held-out mean accuracy and F1 are below the 192-unit baseline, while selective accuracy rises only at much lower coverage. It is a high-precision/low-coverage diagnostic and is not an active or Trigger candidate. Outputs remain query/none-only, overlap-abstaining and execution-free.
+
