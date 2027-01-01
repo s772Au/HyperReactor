@@ -1,7 +1,7 @@
 # 当前主线
 
-更新时间：2027-01-01 19:25 UTC
-核验基线：`origin/main` `abab9dc48e1b215933a6d494fcd776cdaf0c6966`
+更新时间：2027-01-01 19:38 UTC
+核验基线：`origin/main` `2f0145b8d95c9891d106b3df0ab44f7c75a707b1`
 
 ## 已核验完成
 
@@ -250,3 +250,10 @@
 - 本轮新 claim：`qa-audit-journal-drop-count`（`kernel/src/host/audit_journal.rs`、`kernel/tests/durable_audit_journal.rs`、`docs/OBSERVABILITY.md`；PR #1088）。现状修复已实现：producer queue-full 与 writer byte-cap 丢弃在共享 stats 饱和累加、write_errors 两来源累加、移除 state 镜像与 max 覆盖；docs 同步异步有界队列 1024/总丢弃/崩溃语义；公开结构/v1 格式/非阻塞有界队列未变。白盒父提交红 1 vs 3、修复后 3；集成父提交 `appended+dropped=1647 != 20000`、修复后精确守恒。
 - 复审发现的非阻塞残余：`docs/CONFIG.md:217` 仍写慢盘阻塞同步 emit（与异步实现不符），待后续单独文档修正；bundle README:9 `torch.load(path,...)` 措辞仍为 #1076 后残余。
 - 其他复审：audit-triggers 对 #1068/#1062 无新候选；audit-budget/admission 在 19fc338b 无新候选。前波 #1076 已合入 2aa02532 并释放 qa-public-checkpoint-loader；#1049/#1055/#1056/#1062/#1068 等合入/释放保持。新认领之外仅 docs/coordination 为活动共享认领。
+
+## 2027-01-01 QA 缺陷治理循环（19:38 UTC）
+
+- 当前核验基线为 `origin/main` `2f0145b8d95c9891d106b3df0ab44f7c75a707b1`（`Align checkpoint README count with manifest`，接续 `1858657f`/`ab2979c3`/`f890d06b`/`eec365a6`/`989b0064` 的 checkpoint/研究 docs 与 AMI hidden128/MOT17 alpha95t6 研究提交）。开放 PR 快照 4 个：**#1089**（本账本刷新，docs-only）、**#1088**（audit-journal 修复，head `67e795b0`，base `2f0145b8`）、**#1084**（chore(kernel): remove unused scheduler timer accessor，base `f890d06b`）与 **#1079**（research MOT17 fixed velocity，base `112202b5`）。开放 Issue 11 个、本轮 QA 机械关闭 0。
+- #1088 现包含 3 个提交：`b398f848`（本代理 P2 实现 6e9b9683 的 rebase）、协作者 `dfe7f5bc`（docs：对齐 `docs/CONFIG.md`、`kernel/src/host/config.rs` 字段文档与 OBSERVABILITY 的异步队列/慢盘/丢弃契约）、以及本代理 `67e795b0`（仅把协作者新增的两条 FIELDS 长行按 rustfmt 折行，恢复 fmt gate；协作者提交保留未改写）。`qa-audit-journal-drop-count` 认领扩展至 `kernel/src/host/audit_journal.rs`、`kernel/tests/durable_audit_journal.rs`、`docs/OBSERVABILITY.md`、`docs/CONFIG.md`、`kernel/src/host/config.rs`；公开结构/v1 格式不变。
+- #1088 在 `67e795b0` 上需重跑 GitHub 三项 CI；根代理 fmt gate 已 PASS（319 changed lines，无 in-scope debt）、diff-check clean；此前独立复核 PASS 针对 b398f848 逻辑，docs/format 提交为契约措辞与格式折回，已在 #1089 claim/说明记录。协作者 #1093（同修复重复）已关闭为 superseded by #1088，其 CONFIG/docs 改进并入 #1088；#1094 checkpoint README 计数对齐已合入主线研究 docs 流。
+- 其他复审与未决项：audit-triggers 对 #1068/#1062 无新候选；budget/admission 在 19fc338b 无新候选；obs audit-journal 现已修复入 PR #1088；`docs/CONFIG.md:217` 预先提及的慢盘同步 emit 由 `dfe7f5bc` 对齐；checkpoint bundle README `torch.load(path,...)` 措辞仍是 #1076 后非阻塞残余。
