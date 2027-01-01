@@ -12,10 +12,15 @@ votes become `defer` or `abstain`. A suggestion always has
 
 The Host remains responsible for subscription, rights, freshness, cancellation,
 receipt ownership and emergency stop. A Ring2 adapter must not call a device,
-mutate a grant, write a file or send a provider request. The integration point
-is a Program Trigger that validates the record and emits a receipt or a typed
-refusal. It can forward a valid suggestion to a Ring1/Ring0 decision path, but
-it cannot turn the suggestion into an effect on its own.
+mutate a grant, write a file or send a provider request. A future integration point could be a Program Trigger that validates the record and emits a receipt or a typed refusal. It could forward a valid suggestion to a Ring1/Ring0 decision path, but it could not turn the suggestion into an effect on its own.
+
+## Current caller boundary
+
+At baseline `e995dc8161ba4b45ec143f3dcc5e65fc0cff379f`, this schema is research-only. The implemented callers are `specialist_observation_adapter.py` (`observe` and `run_observation_contract_tests`) and `test_specialist_observation_adapter.py`. No production Host or `ProgramCtx` code parses `hyperreactor.trigger.specialist-observation/1`.
+
+The existing Rust `kernel/tests/local_specialist.rs` regression is a separate Host/ProgramCtx path. It reads an authorized ROI and emits the older `local.ocr.result` signal to a downstream model Trigger. Its rights, freshness, cancellation, receipt and device assertions do not make it a caller of this schema.
+
+Until a separate bridge is implemented, an envelope is data-only advisory input. `execution_authorized` is fixed to `false` and must not be accepted as an effect grant, coordinate grant or downstream permission. Any future bridge must prove that the downstream Host still owns rights, receipts, cancellation and emergency-stop checks.
 
 `trigger_adapter_contract.py` contains six offline checks for final, partial,
 stale, conflicting, low-confidence and effect-free cases. The model results
