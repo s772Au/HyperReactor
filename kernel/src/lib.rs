@@ -652,9 +652,6 @@ impl Kernel {
         &self.scheduler_slots
     }
 
-    pub(crate) fn scheduler_timer_slots(&self) -> &[usize] {
-        &self.scheduler_timer_slots
-    }
 
     pub(crate) fn scheduler_model_slots(
         &self,
