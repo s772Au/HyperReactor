@@ -77,6 +77,14 @@ Mean GPU peak allocation was 697.769531 MiB and mean process RSS peak was 1,350.
 
 This satisfies the roadmap observation-count protocol for one synthetic configuration. It is not a natural speech, camera, network, device-effect or production performance claim.
 
+## MOT17 real-frame target-presence CNN
+
+A crop-level target-presence CNN was trained on real MOT17 image crops with track-ID separation. The private dataset contained 29,097 train rows and 26,646 dev rows, including 9,699 and 8,882 positive crops. The source is [Lekim89/MOT17](https://huggingface.co/datasets/Lekim89/MOT17), whose metadata is marked `other`; the private workflow follows the original MOTChallenge terms and citation requirements.
+
+Across GPUHub-A/B seeds 321/322, mean accuracy was 0.938058, precision 0.881826, recall 0.948604, F1 0.911338 and AUROC 0.991438. Mean positive recall was 0.964837 for visible, 0.937919 for partial and 0.942922 for low-visibility crops. Mean head-only p95 was 0.265175 ms.
+
+Complete, partial, stale, cancelled, low-visibility and low-confidence lifecycle probes retained strict receipt order, `execution_authorized=false` and no effects. This is a crop-level recognition head, not a full-frame detector or box regressor. Ground-truth positive crops condition the examples, so detector proposals, box regression, association, calibration and device geometry remain open.
+
 ## MOT17 real-frame Trigger detector-motion replay
 
 A 600-frame replay joined the public MOT17-02-FRCNN detector track with private ground-truth track-conditioned constant-velocity motion on both GPUHub RTX 4090D servers. Each run produced 18,055 ordered advisory envelopes from 62 tracks, with 116 partial-history defers, 9,538 complete suggestions and 8,401 abstentions. The abstention total includes explicit stale-scene, cancelled and low-confidence lifecycle probes.
@@ -178,6 +186,7 @@ The public metrics above were produced by the following bounded runs. Raw audio,
 | Dragonrange base models | `openai/whisper-tiny` plus `distilbert-base-multilingual-cased`, Python 3.14.4, PyTorch 2.14.0.dev20260613+cu126, Transformers 5.12.1, RTX 4060 Laptop GPU | `dragonrange-base-models-smoke-retry1-20270101` | `dragonrange_base_models_smoke.py` |
 | Mixed duplex and specialist load | Whisper-tiny, multilingual DistilBERT and synthetic target/motion heads on GPUHub-A/B RTX 4090D | `duplex-mixed-sustained-retry2-gpuhub-a/b-20270101` | `duplex_mixed_sustained_load.py --iterations 64` |
 | Mixed duplex long load | Whisper-tiny, multilingual DistilBERT and synthetic target/motion heads on GPUHub-A/B RTX 4090D | `duplex-mixed-sustained-long-gpuhub-a/b-20270101` | `run_duplex_mixed_sustained_long.py` (core `duplex_mixed_sustained_load.py --iterations 2048`) |
+| MOT17 target-presence CNN | private real MOT17 crops with track-ID split, GPUHub-A/B RTX 4090D | `mot17-target-presence-gpuhub-a/b-20270101` seeds 321/322 | `run_mot17_target_presence_wave.py`, crop-level CNN with lifecycle probes |
 | MOT17 Trigger detector-motion replay | private MOT17 ground-truth track condition plus public detector track, GPUHub-A/B RTX 4090D | `mot17-trigger-replay-gpuhub-a/b-20270101` seeds 311/312 | `run_mot17_trigger_replay_wave.py`, ordered advisory replay |
 | MOT17 geometry-only negative control | private MOT17 oracle-box geometry history, GPUHub-A/B RTX 4090D | `mot17-geometry-motion-gpuhub-a/b-20270101` seeds 301/302 | `run_mot17_geometry_motion_wave.py`, eight-history-state MLP |
 | MOT17 detector adapter | private `Lekim89/MOT17` `MOT17-02-FRCNN` ground truth plus public detector track, GPUHub-A/B RTX 4090D | `mot17-detector-adapter-gpuhub-a/b-20270101` seeds 291/292 | `run_mot17_detector_adapter_wave.py`, CUDA IoU matching at 0.5 |
