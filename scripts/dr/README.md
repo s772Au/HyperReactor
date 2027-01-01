@@ -22,6 +22,19 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/dr/run-longrun.ps1 `
   -Rounds 10 -SampleSeconds 5 -NpmScript test:resident -RoundTimeoutSeconds 900
 ```
 
+For the sensor and effect-router paths, use the infrastructure suite. It
+includes the tracking, motion-sensor, duplex-intent, admission and harness
+examples without granting any live device effect:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/dr/run-longrun.ps1 `
+  -Rounds 10 -SampleSeconds 2 -NpmScript test:infra -RoundTimeoutSeconds 1200
+```
+
+`test:host` and `test:runtime-boundaries` are also accepted for repeated host
+and lifecycle checks. Keep each scenario in its own output directory so the
+process samples and round results remain attributable.
+
 The output directory contains `run.json`, `round-results.jsonl`,
 `process-samples.jsonl`, `candidate-processes.jsonl`, one stdout/stderr pair per
 round, and `summary.json`. Publish only the summary and a redacted metric
