@@ -97,7 +97,10 @@
 - #912 清理浏览器 JSON context 与 turn release 的生命周期，保持释放和回执边界。
 - #913 统一 SSE terminal event kind 的失败诊断格式，并同步相关文档。
 - #914 是第三波 specialist robustness 研究记录。内容只使用 synthetic、read-only、advisory 观察，缺少 seed、GPUHub job、命令和公开 artifact/hash 的完整 provenance，不能进入运行时或发布门槛。
-- 当前主线已核验到 `6e67e7735f0fea7552e0e87625cbc17cdf8d57d1`。GitHub 中没有开放 PR。
+- #918 修复浏览器流收集失败时的 turn/stream 清理，并将 planned positions 极值测试改为架构中立的 usize.try_from 断言。
+- #922 将 specialist observation 的 provenance、freshness、confidence、撤销和取消校验放入 Rust Host 的 effect-free 入口，始终 execution_authorized=false，不创建设备动作或回执。
+- #921 是与 #922 内容相同的重复候选，已关闭。#923 是过时文档候选，已关闭。
+- 当前主线已核验到 `6e67e7735f0fea7552e0e87625cbc17cdf8d57d1`。没有待合入的代码 PR；本次治理刷新由 #926 负责。
 
 
 ## 2027-01-01 研究接续（#925）
