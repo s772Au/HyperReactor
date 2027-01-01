@@ -38,4 +38,4 @@
 ## 2027-01-01 研究记录
 
 - #925 已合入当前 main，保持 research-only advisory。其 reference transcript、标签映射和 overlap abstention 边界不能进入发布门槛。
-- 当前没有待合入代码候选，也没有开放 PR。后续候选必须以 `6e67e7735f0fea7552e0e87625cbc17cdf8d57d1` 为基线并重新跑独立 CI。
+- 当前没有待合入代码候选；本次治理刷新由 #926 负责。后续候选必须以 `6e67e7735f0fea7552e0e87625cbc17cdf8d57d1` 为基线并重新跑独立 CI。
