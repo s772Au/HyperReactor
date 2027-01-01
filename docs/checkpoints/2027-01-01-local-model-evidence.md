@@ -452,3 +452,9 @@ The formal fixed-threshold replay ran on both GPUHub servers with alpha=0.7 and 
 
 Seeds 341 and 342 both selected the low-learning-rate target-presence head on the fixed MOT17-02-FRCNN crop split. Mean F1 improved from 0.887287 to 0.931727 and mean AUROC from 0.981486 to 0.990187, with 0.230451 ms mean head-only p95. This is an advisory Harness comparison candidate with xecution_authorized=false. It is a cross-seed confirmation rather than an independent sequence holdout. Oracle crops, detector proposals, association and calibration remain unmeasured.
 
+
+
+## MOT17 alpha=.95 velocity-smoothing mixed Pareto comparison (2027-01-01)
+
+The corrected alpha=.95 replay improves ADE/FDE on both GPUHub servers. GPUHub-A improves p95, and GPUHub-B regresses p95 by 0.047823 px. Mean deltas are ADE -0.029438 px, FDE -0.051243 px and p95 +0.021903 px. This remains an advisory comparison with xecution_authorized=false, not a default Trigger policy. The acceleration unit is the pixel-space vector norm.
+
