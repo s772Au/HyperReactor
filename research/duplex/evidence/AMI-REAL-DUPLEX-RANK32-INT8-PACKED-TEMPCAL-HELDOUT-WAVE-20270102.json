@@ -1,0 +1,129 @@
+{
+  "schema": "hyperreactor.ami-real-duplex-rank32-int8-packed-tempcal-heldout-wave/1",
+  "dataset": "AMI manual annotations v1.6.2 plus Mix-Headset WAV",
+  "audio_model": "openai/whisper-small (locally pinned, frozen)",
+  "text_model": "distilbert multilingual (locally pinned, frozen)",
+  "split": {
+    "train_meetings": [
+      "ES2008a"
+    ],
+    "calibration_meeting": [
+      "IS1000a"
+    ],
+    "eval_meeting": [
+      "ES2008b"
+    ],
+    "train_rows": 148,
+    "calibration_rows": 163,
+    "eval_rows": 195,
+    "eval_overlap_rows": 45,
+    "eval_non_overlap_rows": 150
+  },
+  "training": {
+    "head": "LayerNorm -> PackedLinear(1536,32) -> GELU -> Dropout(.10) -> PackedLinear(32,2)",
+    "quantization": "per-output-channel symmetric int8 weight-only; dynamic per-row activation quantization; torch._int_mm with output padding to >16 rows",
+    "calibration": "scalar temperature fit on IS1000a logits; threshold grid selected on IS1000a non-overlap rows",
+    "seeds": {
+      "gpuhub_a": 231,
+      "gpuhub_b": 232
+    }
+  },
+  "runs": [
+    {
+      "resource": "gpuhub-a",
+      "seed": 231,
+      "train_rows": 148,
+      "calibration_rows": 163,
+      "eval_rows": 195,
+      "all_accuracy": 0.7846153846153846,
+      "all_macro_f1": 0.7576923076923077,
+      "non_overlap_accuracy": 0.76,
+      "selective_accuracy": 0.9,
+      "selective_coverage": 0.26666666666666666,
+      "threshold": 0.95,
+      "temperature": 1.5573042631149292,
+      "head_p95_ms": 0.636758,
+      "checkpoint_bytes": 65151,
+      "checkpoint_sha256": "5227185206b51cd2a69bc4bf86d4eacabc4e285168dc7c7f78da3ba90936d891",
+      "packed_backend": "torch._int_mm"
+    },
+    {
+      "resource": "gpuhub-b",
+      "seed": 232,
+      "train_rows": 148,
+      "calibration_rows": 163,
+      "eval_rows": 195,
+      "all_accuracy": 0.7897435897435897,
+      "all_macro_f1": 0.7677559912854031,
+      "non_overlap_accuracy": 0.7666666666666667,
+      "selective_accuracy": 0.8717948717948718,
+      "selective_coverage": 0.26,
+      "threshold": 0.95,
+      "temperature": 1.6321558952331543,
+      "head_p95_ms": 0.41773,
+      "checkpoint_bytes": 65151,
+      "checkpoint_sha256": "25a7cd85a84b502815757e1836028e17ff558eb280df20f2feab6fb04dadb063",
+      "packed_backend": "torch._int_mm"
+    }
+  ],
+  "aggregate": {
+    "all_accuracy": 0.7871794871794872,
+    "all_macro_f1": 0.7627241494888554,
+    "non_overlap_accuracy": 0.7633333333333334,
+    "selective_accuracy": 0.8858974358974359,
+    "selective_coverage": 0.2633333333333333,
+    "head_p95_ms": 0.527244,
+    "checkpoint_bytes": 65151.0
+  },
+  "comparison": {
+    "rank32_float": {
+      "name": "AMI rank32 floating-point scalar-temperature held-out head",
+      "mean_all_accuracy": 0.7974358974358975,
+      "mean_macro_f1": 0.769839662567526,
+      "mean_non_overlap_accuracy": 0.7733333333333334,
+      "mean_selective_accuracy": 0.8819573283858998,
+      "mean_selective_coverage": 0.31,
+      "mean_head_p95_ms": 0.124051,
+      "checkpoint_bytes": 212169
+    },
+    "rank32_int8_dequant_each_forward": {
+      "name": "AMI rank32 int8 weight-only dequant-on-forward diagnostic",
+      "mean_all_accuracy": 0.7974358974358975,
+      "mean_macro_f1": 0.769839662567526,
+      "mean_non_overlap_accuracy": 0.7733333333333334,
+      "mean_selective_accuracy": 0.8819573283858998,
+      "mean_selective_coverage": 0.31,
+      "mean_head_p95_ms": 0.171599,
+      "checkpoint_bytes": 65151
+    },
+    "baseline": {
+      "name": "AMI Whisper-small 192-unit head",
+      "mean_all_accuracy": 0.8025641025641026,
+      "mean_macro_f1": 0.7875683344454345,
+      "mean_non_overlap_accuracy": 0.78,
+      "mean_selective_accuracy": 0.8064748201438849,
+      "mean_selective_coverage": 0.8966666666666667,
+      "mean_head_p95_ms": 0.145911,
+      "checkpoint_bytes": 899145
+    },
+    "result": "Packed torch._int_mm confirms true int8 GEMM. Mean quality drops versus float rank32 and p95 rises to 0.527244 ms, 325% above float rank32, while checkpoint storage remains 69.3% smaller. Keep as a backend diagnostic, not an active candidate."
+  },
+  "contract": {
+    "query_or_none_only": true,
+    "overlap_status": "abstain",
+    "execution_authorized": false,
+    "effect_invoked": false,
+    "receipt_order_strict": null,
+    "trigger_replay": "not run in this head-only wave"
+  },
+  "limitations": [
+    "Training, calibration and evaluation use disjoint AMI meetings (ES2008a, IS1000a, ES2008b).",
+    "AMI acts map conservatively to query/none and do not represent HyperReactor stop or redirect labels.",
+    "Whisper decoding and feature extraction are offline and batched.",
+    "Dynamic activation quantization and output padding are included in timing.",
+    "torch._int_mm requires M>16 on GPUHub and singleton inputs are padded to 17 rows.",
+    "This head-only wave does not run a separate Trigger replay or measure receipt ordering.",
+    "The two terminal AMI task IDs were reused with events and audit retained.",
+    "Packed v1-v3 failed before metrics due torch._int_mm shape constraints; private failure evidence is retained."
+  ]
+}
