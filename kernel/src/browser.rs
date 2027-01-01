@@ -19,7 +19,7 @@ use crate::{
     roi::Roi,
     targets::{Candidate, TargetSet},
     timing::Window,
-    tools::{Action, Status, Submission},
+    tools::{Action, Status, Stream, Submission},
     tracking::Identity,
     triggers::*,
 };
@@ -943,9 +943,9 @@ impl Runtime {
             let _ = k.collect_stream(stream, &mut Window::new(1));
             return Some(json!({"outcome":"Failed"}));
         }
-        let mut t = match k.collect_stream(stream, &mut Window::new(1)) {
-            Ok(Some(turn)) => turn,
-            _ => return Some(json!({"outcome":"Failed"})),
+        let mut t = match collect_stream_or_abort(k, stream, now, &mut Window::new(1)) {
+            Some(turn) => turn,
+            None => return Some(json!({"outcome":"Failed"})),
         };
         let (first, action, elapsed) = timing;
         lane.stats.record_action(0, first, action, elapsed);
@@ -1010,6 +1010,28 @@ impl Runtime {
         )
     }
 }
+
+/// Collect a browser stream and make every failed collection terminal.
+/// `collect_stream` intentionally leaves an unfinished or busy round in the
+/// kernel so the caller can repair it. Browser `end` has already removed its
+/// flight by this point, therefore it must abort and collect that round before
+/// returning a failed outcome.
+fn collect_stream_or_abort(
+    kernel: &mut Kernel,
+    stream: Stream,
+    now: u64,
+    stats: &mut Window,
+) -> Option<Turn> {
+    match kernel.collect_stream(stream, stats) {
+        Ok(turn) => turn,
+        Err(_) => {
+            let _ = kernel.abort_stream(stream, now);
+            let _ = kernel.collect_stream(stream, stats);
+            None
+        }
+    }
+}
+
 fn send(value: Value) {
     println!("{value}");
     io::stdout().flush().unwrap();
@@ -1298,3 +1320,4 @@ pub fn serve() {
         eprintln!("History persistence failed")
     }
 }
+
