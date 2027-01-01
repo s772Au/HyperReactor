@@ -1,0 +1,53 @@
+{
+  "schema": "hyperreactor.minds14.whisper-tiny-fusion-wave/1",
+  "dataset": "PolyAI/minds14 zh-CN paired audio and transcription local parquet",
+  "data_sha256": "cea0246e1a54afe5a3ab9d9542baa53c7cb45fc8f4e28e7872ebafefb25ba99d",
+  "split": "same 101-row holdout as Whisper-small paired replay",
+  "model_variant": "openai/whisper-tiny plus multilingual DistilBERT frozen encoders with trainable fusion head",
+  "runs": [
+    {
+      "server": "gpuhub-a",
+      "seed": 91,
+      "accuracy": 0.8910891089108911,
+      "macro_f1": 0.8880696507371891,
+      "p95_ms_head_only_after_frozen_encoders": 0.126956,
+      "checkpoint_sha256": "f8e501e32189a72d793baaac91e10fd829f124adc09db3fb149e2cec6c6d26f0"
+    },
+    {
+      "server": "gpuhub-b",
+      "seed": 92,
+      "accuracy": 0.9207920792079208,
+      "macro_f1": 0.9113379103168153,
+      "p95_ms_head_only_after_frozen_encoders": 0.17006,
+      "checkpoint_sha256": "2eadf6458f3e7355d3da4d6a04f995254b225ea07c13b314ff80127329182d7d"
+    }
+  ],
+  "means": {
+    "accuracy": 0.905940594059406,
+    "macro_f1": 0.8997037805270023,
+    "p95_ms_head_only_after_frozen_encoders": 0.148508
+  },
+  "baseline": {
+    "model": "Whisper-small paired fusion",
+    "accuracy": 0.910891
+  },
+  "trigger_replay": {
+    "statuses": [
+      "defer",
+      "suggestion",
+      "abstain",
+      "abstain",
+      "abstain",
+      "abstain",
+      "abstain"
+    ],
+    "receipt_order_strict": true,
+    "execution_authorized": false,
+    "effect_invoked": false
+  },
+  "limitations": [
+    "Generic banking labels are not HyperReactor policy labels.",
+    "No microphone capture, streaming ASR, AEC, queue contention, device I/O or Host acknowledgement.",
+    "Raw audio and private checkpoints are not published."
+  ]
+}
