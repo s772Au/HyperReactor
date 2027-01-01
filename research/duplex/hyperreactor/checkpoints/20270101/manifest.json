@@ -1,8 +1,8 @@
 {
   "schema": "hyperreactor.checkpoint-bundle/v1",
   "generated_utc": "2027-01-01",
-  "count": 58,
-  "total_bytes": 28989690,
+  "count": 60,
+  "total_bytes": 29341044,
   "scope": "Non-empty Torch checkpoints below 5 MB from the two GPUHub training runs",
   "loading": "Use the public source adapters and torch.load(path, map_location=\"cpu\", weights_only=False) for inspection. Checkpoints are advisory artifacts and do not authorize effects.",
   "exclusions": [
@@ -333,6 +333,20 @@
       "source_artifact": "mot17-real-motion-residual-gpuhub-b-20270101/result.pt",
       "bytes": 82175,
       "sha256": "59dec1168dfdbadca1d16bc9564544ccce28539ba8b65471f721d9cc352a0cf0",
+      "status": "negative-control"
+    },
+    {
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/mot17-target-motion-confidence-gate-retry2-gpuhub-a-20270101.pt",
+      "source_artifact": "mot17-target-motion-confidence-gate-retry2-gpuhub-a-20270101/result.pt",
+      "bytes": 175677,
+      "sha256": "0962df8bc94513ba04f73e7d007d13a83624dbae7aa8f7c1f1976e556df58671",
+      "status": "negative-control"
+    },
+    {
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/mot17-target-motion-confidence-gate-retry2-gpuhub-b-20270101.pt",
+      "source_artifact": "mot17-target-motion-confidence-gate-retry2-gpuhub-b-20270101/result.pt",
+      "bytes": 175677,
+      "sha256": "b50b1897923f87116348f329419085bea87278f98468a9559d4b4e44cf88435f",
       "status": "negative-control"
     },
     {

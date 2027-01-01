@@ -1,0 +1,15 @@
+{
+  "schema": "hyperreactor.mot17.target-motion-confidence-gate-wave/1",
+  "generated_utc": "2027-01-01",
+  "sequence": "MOT17-02-FRCNN",
+  "source": "Lekim89/MOT17 MOT17-02-FRCNN prepared crops and oracle tracks",
+  "source_url": "https://huggingface.co/datasets/Lekim89/MOT17",
+  "oracle_box_condition": true,
+  "execution_authorized": false,
+  "status": "negative-control",
+  "results": [
+    {"server":"GPUHub-A","seed":401,"checkpoint_sha256":"0962df8bc94513ba04f73e7d007d13a83624dbae7aa8f7c1f1976e556df58671","constant_velocity":{"ade_px":1.498015,"fde_px":2.506389,"p95_fde_px":9.302923},"visual_residual":{"ade_px":1.775047,"fde_px":2.935815,"p95_fde_px":10.263049},"gate_threshold_0_30":{"model_fraction":0.832215,"ade_px":1.708790,"fde_px":2.826289},"gate_threshold_0_50":{"model_fraction":0.0,"ade_px":1.498015,"fde_px":2.506389}},
+    {"server":"GPUHub-B","seed":402,"checkpoint_sha256":"b50b1897923f87116348f329419085bea87278f98468a9559d4b4e44cf88435f","constant_velocity":{"ade_px":1.498015,"fde_px":2.506389,"p95_fde_px":9.302923},"visual_residual":{"ade_px":1.739989,"fde_px":2.935977,"p95_fde_px":9.252678},"gate_threshold_0_50":{"model_fraction":0.058725,"ade_px":1.510509,"fde_px":2.528294},"gate_threshold_0_90":{"model_fraction":0.041946,"ade_px":1.505420,"fde_px":2.518784}}
+  ],
+  "limitations": ["Ground-truth crops and track-conditioned boxes are used, so detector proposal and association errors remain unmeasured.","The gate is fit on train sequences and evaluated on one sequence.","The learned residual remains slightly worse than constant velocity and is not promoted.","Raw frames and derived crops remain private."]
+}
