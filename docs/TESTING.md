@@ -34,6 +34,18 @@ mount, rewind and archive handoff behavior under regression coverage. Keep the
 single-threaded setting because these tests use deterministic local fixtures and
 share temporary archive state.
 
+The multi-host fanout case also prints a smoke benchmark with branch count,
+model/device count, Host-step count and elapsed microseconds. Run it with
+`--nocapture` when comparing the same machine and toolchain. The step bound is
+the regression gate, while elapsed time is diagnostic and does not establish a
+cross-machine performance target.
+
+```powershell
+cargo test --locked --all-features --manifest-path kernel/Cargo.toml `
+  --test model_capacity two_hosts_keep_128_model_branches_progressing_on_independent_devices `
+  -- --nocapture --test-threads=1
+```
+
 Install the browser you want to test. Chrome is the default. Both Chrome and Microsoft Edge exercise the Chromium adapter. The checks use an isolated test page. Some cases send keyboard or pointer input to the browser fixture. Keep the default headless mode during other work. Do not pass private paths or real API keys.
 
 Set `HRT_TEST_CHANNEL=msedge` to run the same page and cases against the installed Microsoft Edge instead of the default Chrome channel (in PowerShell, set `$env:HRT_TEST_CHANNEL='msedge'` first):

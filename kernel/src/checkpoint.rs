@@ -1004,6 +1004,7 @@ pub(crate) fn restore_kernel_checked<T>(
     kernel.sequence = cp.sequence;
     kernel.clock = cp.clock;
     kernel.slots = fresh;
+    kernel.scheduler_slots.clear();
     kernel.subscriptions = Default::default();
     kernel.events.clear();
     kernel.event_notices.clear();
@@ -1013,6 +1014,7 @@ pub(crate) fn restore_kernel_checked<T>(
         // No permit crosses a restart. A last fire interrupted before its
         // completion must release the generation just as a returned turn does.
         kernel.settle_fire_limit(sc.slot, cp.clock);
+        kernel.index_scheduler_slot(sc.slot);
         kernel.index_subscription(sc.slot);
         kernel.rebind(sc.slot);
         handles.push(HandleCheckpoint { kernel: cp.kernel_id, slot: sc.slot, generation: sc.generation });

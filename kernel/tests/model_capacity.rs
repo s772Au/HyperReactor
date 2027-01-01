@@ -294,6 +294,28 @@ mod devices {
                 thread::yield_now();
             }
         }
+        /// Deterministic progress counter for fanout regressions. The bound is
+        /// on Host steps, rather than wall-clock time, so a busy CI worker
+        /// cannot turn a healthy scheduling path into a flaky failure.
+        fn advance_until_count(&mut self, done: impl Fn(&Self) -> bool) -> usize {
+            let deadline = Instant::now() + Duration::from_secs(20);
+            let mut steps = 0;
+            while !done(self) {
+                assert!(
+                    Instant::now() < deadline,
+                    "unsettled sessions: {} rounds, {} held actions",
+                    self.host.rounds().len(),
+                    self.device.held()
+                );
+                assert!(steps < 4096, "fanout did not make progress within 4096 Host steps");
+                self.now += 10;
+                self.clock.set(self.now);
+                self.host.step(self.now);
+                steps += 1;
+                thread::yield_now();
+            }
+            steps
+        }
         fn deliver(&mut self, name: &str) -> usize {
             self.host.deliver(event(name), self.now)
         }
@@ -410,5 +432,49 @@ mod devices {
             s.host.shutdown();
         }
         assert_eq!((gpu.active(), cpu.active(), gpu.refused()), (0, 0, 1));
+    }
+
+    #[test]
+    fn two_hosts_keep_128_model_branches_progressing_on_independent_devices() {
+        let gpu = cap(BRANCHES);
+        let cpu = cap(BRANCHES);
+        let held = Arc::new(Held::default());
+        let fast = Arc::new(Held::default());
+        let router = Arc::new(ModelRouter::with_capacities(vec![
+            (route("gpu-a", held.clone()), vec![gpu.clone()]),
+            (route("cpu", fast.clone()), vec![cpu.clone()]),
+        ]));
+        let mut a = Session::new(router.clone(), "gpu-a");
+        let mut b = Session::new(router, "cpu");
+
+        let benchmark_started = Instant::now();
+        assert_eq!(a.deliver("jobs"), BRANCHES);
+        assert_eq!(b.deliver("jobs"), BRANCHES);
+        assert_eq!((gpu.active(), cpu.active()), (BRANCHES, BRANCHES));
+
+        complete(&fast, BRANCHES);
+        let steps = b.advance_until_count(|s| {
+            s.host.rounds().is_empty() && s.host.kernel().admission_inflight() == 0
+        });
+        assert!(steps <= 256, "CPU device fanout needed {steps} Host steps");
+        assert_eq!(b.host.bridge().outstanding(), 0);
+        eprintln!(
+            "trigger-fanout benchmark branches={} models=2 devices=2 host_steps={} elapsed_us={}",
+            BRANCHES * 2,
+            steps,
+            benchmark_started.elapsed().as_micros()
+        );
+
+        a.host.estop("fanout regression cleanup");
+        let pending = std::mem::take(&mut *held.0.lock().unwrap());
+        assert_eq!(pending.len(), BRANCHES);
+        for (token, sink) in pending {
+            assert!(token.is_cancelled());
+            token.acknowledge();
+            drop(sink);
+        }
+        assert_eq!((gpu.active(), cpu.active()), (0, 0));
+        a.host.shutdown();
+        b.host.shutdown();
     }
 }

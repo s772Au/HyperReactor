@@ -1250,6 +1250,7 @@ impl Kernel {
             remaining: config.max_fires.get(),
             last: 0,
         });
+        self.index_scheduler_slot(index);
         Some(h)
     }
 
@@ -1887,7 +1888,9 @@ impl Kernel {
         self.settle_pending_events(now);
         self.expire(now);
         let mut due: Vec<(u8, u64, usize)> = Vec::new();
-        for (slot, s) in self.slots.iter().enumerate() {
+        let scheduler_slots = self.scheduler_slots.clone();
+        for slot in scheduler_slots {
+            let s = &self.slots[slot];
             let Some(plan) = s.dispatch else { continue };
             if s.state == State::Vacant {
                 continue;
@@ -2213,7 +2216,8 @@ impl Kernel {
         if let Some(a) = &mut self.admission {
             let _ = a.advance(now);
         }
-        for slot in 0..self.slots.len() {
+        let scheduler_slots = self.scheduler_slots.clone();
+        for slot in scheduler_slots {
             let s = &self.slots[slot];
             if s.state == State::Vacant {
                 continue;

@@ -63,6 +63,7 @@ impl Kernel {
         self.subscriptions
             .replace(h, s.config.as_deref(), Some(&next));
         s.activate_config(next, version);
+        self.index_scheduler_slot(slot);
     }
 
     pub(crate) fn index_subscription(&mut self, slot: usize) {
