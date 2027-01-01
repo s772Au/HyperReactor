@@ -492,7 +492,8 @@ impl Tools {
 }
 
 impl Kernel {
-    /// End a stream whose turn the host cannot give back.
+    /// End a stream whose turn the host cannot give back, or whose aborted
+    /// round could not be collected after a terminal failure.
     ///
     /// A failed hand-back (`Mismatch`) leaves the round taken for ever: the
     /// host cannot close a stream whose turn is out, and the instance would
@@ -504,7 +505,7 @@ impl Kernel {
         let Some(index) = self.tools.rounds.iter().position(|r| r.stream == s) else {
             return false;
         };
-        if self.tools.rounds[index].taken.is_none() {
+        if self.tools.rounds[index].taken.is_none() && !self.tools.rounds[index].aborted {
             return false;
         }
         let turn = self.tools.rounds[index].turn.twin();
