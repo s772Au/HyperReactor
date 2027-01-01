@@ -1,7 +1,7 @@
 # 当前主线
 
-更新时间：2027-01-01 13:00 UTC
-核验基线：`origin/main` `6dccea938c2fc178c0fcc5f9b7e05ab7763751e5`
+更新时间：2027-01-01 13:44 UTC
+核验基线：`origin/main` `17692d25d3bab322e37bcdb3ad5193afd588717b`
 
 ## 已核验完成
 
@@ -126,3 +126,11 @@
 - 已合入 obs 批次（`6dccea93`）残余边界：停机排空共享单一约 5s 截止点（含 1ms 轮询粒度），超预算事件计 dropped 后返回；瞬态重开失败窗口内的事件不重放；Projection trigger 保留上限 256 且满额受保护时跳过新视图；panel 慢车道 8 任务饱和时未分类连接（含未出现完整 POST /estop 前缀的急停）立即 best-effort 503，完整前缀直接进入 control 槽。
 - 开放 Issue 14 个（较上一快照 16 个减少 2，均非 QA 机械关闭；#1018 合入关闭其关联项）；本轮自动关闭 0 条，按 GitHub 实时状态处理。审计结论必须逐项复现。
 - triggers 跟进（待复现）：audit-triggers 在 `8f22f622` 复核报告 CatchUp→Coalesce 热切可能把最后 owed 同时计为 coalesced 与 trailing，并可能同刻启动 trailing 与 fresh；已认领 `qa-triggers-wave2`，先写确定性红测，再按单缺陷契约边界修复（不改 skip/checkpoint 校验）。
+
+## 2027-01-01 QA 缺陷治理循环（13:44 UTC）
+
+- 当前核验基线为 `origin/main` `17692d25d3bab322e37bcdb3ad5193afd588717b`（#1029 triggers Wave2 合入）。#1029 triggers Wave2 单原子提交 `1951d00a` 已在三项 GitHub CI 全绿后合入，独立复核 PASS，含两条红绿回归（热切双重计数/同刻双发、通用 Coalesce fresh 吸收既有 trailing）；#1028 test(chrome) 已合入 `f1d282da`（三项 CI 全绿）；#1026 治理账本已在 `da9f1158` 合入（PR head `635fb8a3`，保留 13:00 快照与 triggers-wave2 认领）；#1024 obs 批次在 `6dccea93` 合入、#1018 browser 修复在 `8f22f622` 合入；#1008 archive 批次 `41f2fcb1`、#1010 `106e1f17`、#997 `ab2e3962`、#1001/#1002 已合入；#1000/#1005 由 Governance 关闭为 superseded。main CI 以 GitHub 实时为准，不宣称全绿。
+- 开放 PR 审计快照 1 个：#1030（本账本刷新，docs-only）。#1029 已合入 `17692d25`，从候选移除；无零歧义机械关闭项。
+- triggers Wave2 残余边界：反向 Coalesce→CatchUp 热切遗留 trailing 另开跟进；fresh 吸收事件使用既有 `host_lag` 原因标签，outcome/opportunity/merged_into/账本正确但标签因果近似；测试缺口（旧 trailing 组合、>128 回执截断、legacy owed>len、热切后 checkpoint 恢复）已记录为非阻塞。
+- 开放 Issue 11 个；本轮 QA 自动关闭 0 条，按 GitHub 实时状态处理。
+- 新 P1 候选（audit-archive 复核，未实现）：合法 `max_catch_up` 无上界，CatchUp 一次调度可生成超过恢复格式上限的 owed_due/TickEvent（例 70000），导出成功但 restore 拒绝，极大值有 OOM 风险；将作为独立契约边界 PR 先红后绿修复，当前 #1030 账本不宣称已修复。
