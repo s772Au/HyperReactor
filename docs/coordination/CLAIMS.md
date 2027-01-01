@@ -1,12 +1,11 @@
 # 文件认领
 
-更新时间：2027-01-01 10:10 UTC
+更新时间：2027-01-01 10:20 UTC
 
-当前仅保留下表的 QA 波次认领与短期治理文档认领；已合入任务 #975、#970、#973、#972、#966、#962 等已释放原认领，历史 #779–#922 认领保持释放。文档刷新任务只占用 `docs/coordination/`，完成本 PR 后释放。
+当前仅有本账本刷新的短期 `docs/coordination/` 认领，无核心代码文件长期认领；已合入任务 #975、#989、#970、#973、#972、#966、#962 等已释放原认领，历史 #779–#922 认领保持释放。完成本 PR 后释放 docs 认领。
 
 | 任务 | 分支 | 基线 | 独占文件 | 共享文件 | 释放条件 |
 |---|---|---|---|---|---|
-| qa-preroll-wave1 | `qa/preroll-wave1` | `e0d3768f` | `kernel/src/host/preroll.rs`、`kernel/src/host/mod.rs` | `docs/coordination/` | PR #989 独立复核并合并/关闭后释放 |
 | firefox-host-job | 未认领 | 需重查 | `browser/firefox-adapter.mjs` 和 Host 启动边界 | 先查 #717 | owner 交付并验证 |
 | appcontainer-acl-contract | 未认领 | 需重查 | `kernel/src/isolation.rs` | Windows 测试边界 | 设计取舍明确并交付 |
 | recovery-attribution | 未认领 | 需重查 | `kernel/src/checkpoint.rs` 和 recovery tests/docs | `docs/coordination/` | 认领前先写调用方与反例 |
@@ -18,4 +17,4 @@
 
 #925 研究文档已释放其认领边界，保持 advisory。治理刷新已合入，docs/coordination/认领已释放。
 
-QA 更新（10:10 UTC）：PR #975 已在 `0efa8bba` 合入并释放其 admission 认领；PR #989 认领 preroll 批次文件；PR #966 已在 `b6ee47fd` 合入并释放测试认领；本账本刷新仅占用 `docs/coordination/`。
+QA 更新（10:20 UTC）：PR #989 已在 `7e1af9ba` 合入并释放 preroll 认领；PR #975 已在 `0efa8bba` 合入并释放 admission 认领；PR #966 已在 `b6ee47fd` 合入并释放测试认领；#963 已在 `78ea97a7` 合入；本账本刷新仅占用 `docs/coordination/`。
