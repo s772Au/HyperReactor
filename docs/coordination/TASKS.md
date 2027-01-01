@@ -36,6 +36,7 @@
 | trigger-slot-index-replay | P2 | 复用已注册 scheduler slot index，减少 Host 查找扫描 | `kernel/src/host/guards.rs`, `kernel/src/host/mod.rs`, `kernel/src/host/program.rs` | core、trigger-regression、unix-adapter 全绿且保持 generation/state 校验 | done（#881） |
 | public-readme-path-redaction | P2 | 从公开研究 README 移除内部工作区名 | `research/duplex/README.md` | #883 当前 main 三组 CI 全绿，无私有路径或工件 | done（#883） |
 | nested-readme-path-redaction | P2 | 清理嵌套研究 README 的内部训练工作区名 | `research/duplex/hyperreactor/README.md` | 外部本地输出边界、无私有路径或工件 | done（#884） |
+| gpu-co-residency-replay | P2 | 记录 ASR 与 detector 共驻回放边界 | `research/duplex/hyperreactor/README.md` | 公开样本、无执行授权、共驻指标和 promotion limits | done（#897） |
 | coordination-index-refresh | P2 | 合并后同步公开协作索引和主线 SHA | `docs/coordination/` | CURRENT、TASKS、CLAIMS、MERGE_QUEUE、EXPERIMENTS 同一 PR 同步 | done（#883） |
 历史性能 PR 已合入的行为不要重复认领。Firefox、AppContainer、真实供应商和真实 ASR 需要特定环境或产品决策时保持 `blocked`，不要用合成结果替代证据。
 

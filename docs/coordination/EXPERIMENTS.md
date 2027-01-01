@@ -1,6 +1,6 @@
 # 公开实验记录
 
-更新时间：2027-01-01 02:40 UTC
+更新时间：2027-01-01 03:40 UTC
 这里只登记可公开复现的元数据。私有权重、密钥、原始音频和设备登录信息不进入仓库。
 
 ## GPUHub text-audio fast path
@@ -124,3 +124,15 @@
 - #888 在同一 TCP 连接上先发送 Content-Length=2 的完整响应，再发送 Content-Length=8 但只有 2 字节的响应。
 - 可写 TEMP/TMP 下离线 `ureq_backend` 单测通过，读取阶段得到 `UnexpectedEof`，没有自动重试、权限变化或设备动作。
 - 该夹具证明 framing failure 的可复现形状，但不能单独证明 Dragonrange 真实供应商多轮根因。Issue #854 继续开放。
+
+
+## GPUHub local detector smoke · #895
+
+- #895 records procedural target observations, refusal probes and bounded memory on two GPUHub servers.
+- The evidence is read-only and does not establish real UI or camera accuracy. No weights or frames are committed.
+
+
+## GPUHub ASR and detector co-residency replay · #897
+
+- #897 records serial and overlapping detector measurements with local faster-whisper on public in-memory audio.
+- It preserves `execution_authorized=false`, and concurrent p95 is treated as a scheduler signal rather than a production latency guarantee.

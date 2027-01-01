@@ -1,6 +1,6 @@
 # 当前主线
 
-更新时间：2027-01-01 03:17 UTC
+更新时间：2027-01-01 03:40 UTC
 核验基线：`origin/main` `007a7bf81905e3f61759d85025d84548de1ab1cc`
 
 ## 已核验完成
@@ -82,7 +82,8 @@
 - 关闭 #286、#273、#270、#449、#578、#417、#248 的评论已说明取舍和重新开启条件。关闭不删除提交、证据或研究结论。
 - #854 不因合成 loopback 夹具而宣称根因已定位。当前 transport 对不完整响应保守失败，禁止自动重试模型动作。
 - #892 GPUHub 本地音频回放边界已合入，明确为公开样本、闭合 admission、无执行授权的 advisory 观察。#893 已合入，当前协调基线更新到本提交。
-- #895 GPUHub local detector smoke 已合入，只覆盖 procedural fixture、拒绝探针和有界内存，不代表真实 UI 或相机准确率。Issue #894 记录 P07 启动 anchor 与静态像素夹具时序的区分。
+- #895 GPUHub local detector smoke 已合入，只覆盖 procedural fixture、拒绝探针和有界内存，不代表真实 UI 或相机准确率。
+- #897 GPUHub ASR 与 detector 共驻回放已合入，保持公开样本、read-only、execution_authorized=false 和明确的共驻延迟边界。Issue #894 记录 P07 启动 anchor 与静态像素夹具时序的区分。
 
 ## 公开协作边界
 
