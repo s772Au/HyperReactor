@@ -815,6 +815,8 @@ pub(crate) fn first_slot(config: &TriggerConfig, now: u64) -> u64 {
 }
 
 /// Start the scheduling state of a configuration. The monotonic guard survives.
+/// Initial creation resets the cumulative ledgers (a fresh instance has no
+/// history); a hot source replacement uses `rearm_source` so history survives.
 fn arm(config: &TriggerConfig, now: u64, runtime: &mut ConfigRuntime) {
     let last = runtime.last;
     *runtime = ConfigRuntime {
@@ -822,6 +824,51 @@ fn arm(config: &TriggerConfig, now: u64, runtime: &mut ConfigRuntime) {
         last,
         ..Default::default()
     };
+}
+
+/// Cumulative ledger counters that outlive a source hot edit. The phase state
+/// (base, tick, matched, cooldown, spent) belongs to the replaced source and is
+/// reset by the new arm, while these counters and the monotonic `last` guard
+/// keep their history.
+#[derive(Clone, Copy, Default)]
+struct ReArmHistory {
+    opportunities: u64,
+    ticks_skipped: u64,
+    ticks_coalesced: u64,
+    ticks_admission_refused: u64,
+    event_offered: u64,
+    event_admitted: u64,
+    event_merged: u64,
+    event_dropped: u64,
+}
+
+impl ReArmHistory {
+    fn capture(runtime: &ConfigRuntime) -> Self {
+        Self {
+            opportunities: runtime.opportunities,
+            ticks_skipped: runtime.ticks_skipped,
+            ticks_coalesced: runtime.ticks_coalesced,
+            ticks_admission_refused: runtime.ticks_admission_refused,
+            event_offered: runtime.event_offered,
+            event_admitted: runtime.event_admitted,
+            event_merged: runtime.event_merged,
+            event_dropped: runtime.event_dropped,
+        }
+    }
+
+    /// Restore the cumulative counters after `arm` reset the runtime. The
+    /// retired pending opportunities are already part of `opportunities`; the
+    /// new terminal outcomes only add to skipped/coalesced.
+    fn restore(self, runtime: &mut ConfigRuntime, skipped: u64, coalesced: u64) {
+        runtime.opportunities = self.opportunities;
+        runtime.ticks_skipped = self.ticks_skipped.saturating_add(skipped);
+        runtime.ticks_coalesced = self.ticks_coalesced.saturating_add(coalesced);
+        runtime.ticks_admission_refused = self.ticks_admission_refused;
+        runtime.event_offered = self.event_offered;
+        runtime.event_admitted = self.event_admitted;
+        runtime.event_merged = self.event_merged;
+        runtime.event_dropped = self.event_dropped;
+    }
 }
 
 /// Next timer deadline including jitter.
@@ -3216,19 +3263,28 @@ impl Kernel {
                 ConfigEventKind::Paused
             };
         }
-        if before.schedule.missed == Missed::CatchUp && next.schedule.missed != Missed::CatchUp {
+        let source_changed = before.source != next.source;
+        if !source_changed
+            && before.schedule.missed == Missed::CatchUp
+            && next.schedule.missed != Missed::CatchUp
+        {
             self.settle_catch_up_debt_for_policy(slot, &next, now);
         }
-        let s = &mut self.slots[slot];
-        if before.source != next.source {
+        if source_changed {
             // An earlier completion may already have queued a confirmation.
             // Retire it only when the watcher becomes effective. A parked edit
             // can still be withdrawn while another round owns a permit.
+            let s = &mut self.slots[slot];
             if next.source.kind == SourceKind::FrameChange && s.state == State::PendingGrace {
                 s.state = State::Running;
             }
-            arm(&next, now, &mut s.runtime);
         }
+        if source_changed {
+            // Settle the old runtime's pending opportunities before the new
+            // source replaces its schedule, so rearm never loses ledger debt.
+            self.rearm_source(slot, &next, now);
+        }
+        let s = &mut self.slots[slot];
         let mut missing_run = false;
         if before.target.kind != next.target.kind {
             // A local target owns a cancellation token, a model target does not.
@@ -3267,10 +3323,88 @@ impl Kernel {
         self.rebuild_scheduler_partitions();
     }
 
-    /// A hot edit away from CatchUp must not leave CatchUp debt in a runtime
-    /// that its own checkpoint validation refuses to restore. Settle the
-    /// retired opportunities under the new policy with exact ledger counts;
-    /// the observation queue uses the same 128-event bound as a late tick.
+    /// Settle the pending opportunities of the old runtime and re-arm the
+    /// schedule for a replacement source. `arm` replaces the whole runtime, so
+    /// without this every previously recorded opportunity still in `owed`,
+    /// `pending_due` or `trailing_due` would silently vanish while `fires`
+    /// stayed on the slot, breaking the tick-ledger conservation.
+    ///
+    /// A source replacement resets `base`/`tick`; dues from the old window are
+    /// not moved into the new period. Skip and CatchUp (and any non-periodic
+    /// replacement, which has no periodic window left) settle every retired
+    /// opportunity as `skipped`; Coalesce settles them as `coalesced` into the
+    /// new source's first due. Receipts carry `config_changed` and the same
+    /// 128-event settlement bound as the missed-policy settlement. Cumulative
+    /// tick and event counters plus the monotonic `last` guard survive; the
+    /// new source supplies base/tick/matched/cooldown/spent.
+    fn rearm_source(&mut self, slot: usize, next: &TriggerConfig, now: u64) {
+        let kernel = self.id;
+        let (generation, receipts, outcome, merged_into) = {
+            let s = &mut self.slots[slot];
+            let generation = s.generation;
+            let rt = &mut s.runtime;
+            let history = ReArmHistory::capture(rt);
+            let recorded_owed = u64::from(rt.owed).max(rt.owed_due.len() as u64);
+            let mut retired: Vec<u64> = rt.owed_due.drain(..).collect();
+            // A legacy checkpoint may carry `owed` without entries; materialize
+            // the same base fallback the restore path uses so every counted
+            // opportunity still receives an outcome.
+            while (retired.len() as u64) < recorded_owed {
+                retired.push(rt.base);
+            }
+            if let Some(due) = rt.pending_due.take() {
+                retired.push(due);
+            }
+            if let Some(due) = rt.trailing_due.take() {
+                retired.push(due);
+            }
+            retired.sort_unstable();
+            rt.owed = 0;
+            let new_first_due = tick_due(
+                slot,
+                generation,
+                jitter_span(&next.source),
+                first_slot(next, now),
+                0,
+            );
+            let coalesce = next.source.kind == SourceKind::Periodic
+                && next.schedule.missed == Missed::Coalesce;
+            let count = retired.len() as u64;
+            let (outcome, merged_into, skipped, coalesced) = if coalesce {
+                ("coalesced", Some(new_first_due), 0, count)
+            } else {
+                ("skipped", None, count, 0)
+            };
+            arm(next, now, rt);
+            history.restore(rt, skipped, coalesced);
+            (generation, retired, outcome, merged_into)
+        };
+        let trigger = Handle {
+            kernel,
+            slot,
+            generation,
+        };
+        for due in receipts
+            .into_iter()
+            .take(MAX_TICK_EVENTS_PER_SETTLEMENT as usize)
+        {
+            self.tick_events.push_back(TickEvent {
+                trigger,
+                at_us: now,
+                opportunity_us: due,
+                outcome,
+                reason: Some("config_changed"),
+                merged_into,
+            });
+        }
+    }
+
+    /// A hot edit away from CatchUp, with the source unchanged, must not leave
+    /// CatchUp debt in a runtime that its own checkpoint validation refuses to
+    /// restore. Settle the retired opportunities under the new policy with
+    /// exact ledger counts; the observation queue uses the same 128-event
+    /// bound as a late tick. A source replacement instead settles every
+    /// pending bucket in `rearm_source` while keeping cumulative counters.
     fn settle_catch_up_debt_for_policy(
         &mut self,
         slot: usize,

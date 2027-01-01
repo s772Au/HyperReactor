@@ -601,6 +601,483 @@ fn catch_up_to_coalesce_hot_edit_keeps_ledger_and_single_latest_round() {
 }
 
 #[test]
+fn source_hot_edit_preserves_tick_ledger_and_settles_debt() {
+    use hyperreactor_kernel::checkpoint::{export_kernel, restore_kernel};
+
+    let mut k = Kernel::new(1);
+    let mut config = missed_config(Missed::CatchUp, Some(2), 2);
+    config.limits.max_fires = Some(10);
+    let h = reg(&mut k, 0, config);
+    let t = k
+        .trigger(h, Event::Timer, 350 * MS, model)
+        .expect("the late tick starts");
+    assert_eq!(k.finish(t, Decision::Renew), Outcome::Continued);
+    let baseline = k.tick_ledger(h).unwrap();
+    assert_eq!(
+        (
+            baseline.opportunities,
+            baseline.fires,
+            baseline.ticks_skipped,
+            baseline.owed_pending
+        ),
+        (4, 1, 1, 2),
+        "baseline: tick 0 fires, 100 and 200 are owed, 300 exceeds max_catch_up: {baseline:?}"
+    );
+    let observed = k.take_tick_events();
+    assert_eq!(
+        observed.len(),
+        3,
+        "two owed and one catch_up_limit receipt: {observed:?}"
+    );
+
+    // Clone the live config and change only the source period. The old owed
+    // due instants belong to the old window; they must be skipped with
+    // receipts while the cumulative ledger survives the rearm.
+    let mut next = (*current(&k, h)).clone();
+    next.source.period_ms = Some(200);
+    k.replace_config(h, Arc::new(next), version(2), 400 * MS)
+        .expect("a source period hot edit installs");
+    let ledger = k.tick_ledger(h).unwrap();
+    assert_eq!(
+        (
+            ledger.opportunities,
+            ledger.fires,
+            ledger.ticks_skipped,
+            ledger.owed_pending,
+            ledger.trailing_pending,
+            ledger.current_pending,
+        ),
+        (4, 1, 3, 0, false, false),
+        "the cumulative ledger survives the rearm and old owed debt is skipped: {ledger:?}"
+    );
+    assert_eq!(
+        ledger.opportunities,
+        ledger.fires
+            + ledger.ticks_skipped
+            + ledger.ticks_coalesced
+            + u64::from(ledger.owed_pending)
+            + u64::from(ledger.trailing_pending)
+            + u64::from(ledger.current_pending),
+        "conservation holds across the source hot edit: {ledger:?}"
+    );
+    let receipts = k.take_tick_events();
+    assert_eq!(
+        receipts.len(),
+        2,
+        "each retired owed tick gets one receipt: {receipts:?}"
+    );
+    assert!(receipts.iter().all(|event| {
+        event.outcome == "skipped"
+            && event.reason == Some("config_changed")
+            && event.at_us == 400 * MS
+            && event.merged_into.is_none()
+    }));
+    assert_eq!(
+        receipts
+            .iter()
+            .map(|event| event.opportunity_us)
+            .collect::<Vec<_>>(),
+        vec![100 * MS, 200 * MS],
+        "receipts keep the original old-window due order"
+    );
+    // The new source re-arms its own phase: first_ms=0 anchors tick 0 at 0,
+    // not the old window's 400 ms base.
+    assert_eq!(k.next_due_us(h), Some(0));
+
+    // The preserved ledger restores exactly; the old debt no longer exists.
+    let saved = export_kernel(&k).expect("export after the source hot edit");
+    let mut restored = Kernel::new(1);
+    restore_kernel(&mut restored, &saved).expect("the preserved ledger must restore");
+    assert_eq!(
+        restored.tick_ledger(h).unwrap(),
+        ledger,
+        "cumulative counters and settled debt round-trip through checkpoint"
+    );
+}
+
+#[test]
+fn source_hot_edit_under_skip_preserves_ledger_and_empty_debt() {
+    let mut k = Kernel::new(1);
+    let mut config = missed_config(Missed::Skip, None, 1);
+    config.limits.max_fires = Some(10);
+    let h = reg(&mut k, 0, config);
+    let t = k
+        .trigger(h, Event::Timer, 350 * MS, model)
+        .expect("the late tick starts");
+    assert_eq!(k.finish(t, Decision::Renew), Outcome::Continued);
+    let before = k.tick_ledger(h).unwrap();
+    assert_eq!(
+        (before.opportunities, before.fires, before.ticks_skipped),
+        (4, 1, 3),
+        "baseline skip ledger: {before:?}"
+    );
+    k.take_tick_events();
+
+    let mut next = (*current(&k, h)).clone();
+    next.source.first_ms = None;
+    next.source.period_ms = Some(250);
+    k.replace_config(h, Arc::new(next), version(2), 400 * MS)
+        .expect("a source period hot edit installs under Skip");
+    let ledger = k.tick_ledger(h).unwrap();
+    assert_eq!(
+        (
+            ledger.opportunities,
+            ledger.fires,
+            ledger.ticks_skipped,
+            ledger.owed_pending
+        ),
+        (4, 1, 3, 0),
+        "Skip keeps its cumulative counts and has no pending debt to settle: {ledger:?}"
+    );
+    assert_eq!(
+        ledger.opportunities,
+        ledger.fires
+            + ledger.ticks_skipped
+            + ledger.ticks_coalesced
+            + u64::from(ledger.owed_pending)
+            + u64::from(ledger.trailing_pending)
+            + u64::from(ledger.current_pending),
+        "the Skip ledger stays conserved across the rearm: {ledger:?}"
+    );
+    assert!(
+        k.take_tick_events().is_empty(),
+        "an empty pending set emits no settlement receipts"
+    );
+    assert_eq!(
+        k.next_due_us(h),
+        Some(650 * MS),
+        "the new source re-arms one 250 ms period after the edit at 400 ms"
+    );
+
+    // The new source continues the same cumulative ledger.
+    let t = k
+        .trigger(h, Event::Timer, 650 * MS, model)
+        .expect("the new 250 ms tick fires");
+    assert_eq!(k.finish(t, Decision::Renew), Outcome::Continued);
+    let ledger = k.tick_ledger(h).unwrap();
+    assert_eq!(
+        (ledger.opportunities, ledger.fires, ledger.ticks_skipped),
+        (5, 2, 3),
+        "after the rearm the next fresh tick counts once: {ledger:?}"
+    );
+}
+
+#[test]
+fn source_hot_edit_under_coalesce_settles_trailing_with_receipt() {
+    let mut k = Kernel::new(1);
+    let mut config = missed_config(Missed::Coalesce, None, 1);
+    config.limits.max_fires = Some(10);
+    let h = reg(&mut k, 0, config);
+    let tick0 = k.trigger(h, Event::Timer, 0, model).expect("tick 0 starts");
+    // The 100 ms tick is blocked by the single in-flight leader and becomes
+    // the one trailing opportunity.
+    assert!(k.ready(100 * MS, |_| true).is_empty());
+    let before = k.tick_ledger(h).unwrap();
+    assert_eq!(
+        (
+            before.opportunities,
+            before.fires,
+            before.ticks_coalesced,
+            before.trailing_pending
+        ),
+        (2, 1, 0, true),
+        "baseline Coalesce ledger: {before:?}"
+    );
+    assert!(k.take_tick_events().is_empty());
+
+    // A source rearm resets base/tick, so the old trailing opportunity cannot
+    // silently vanish with arm: Coalesce settles it into the new first due.
+    let mut next = (*current(&k, h)).clone();
+    next.source.first_ms = None;
+    next.source.period_ms = Some(250);
+    k.replace_config(h, Arc::new(next), version(2), 100 * MS)
+        .expect("a source period hot edit installs under Coalesce");
+    let ledger = k.tick_ledger(h).unwrap();
+    assert_eq!(
+        (
+            ledger.opportunities,
+            ledger.fires,
+            ledger.ticks_coalesced,
+            ledger.trailing_pending,
+            ledger.current_pending
+        ),
+        (2, 1, 1, false, false),
+        "the old trailing tick is coalesced once and cumulative counts survive: {ledger:?}"
+    );
+    assert_eq!(
+        ledger.opportunities,
+        ledger.fires
+            + ledger.ticks_skipped
+            + ledger.ticks_coalesced
+            + u64::from(ledger.owed_pending)
+            + u64::from(ledger.trailing_pending)
+            + u64::from(ledger.current_pending),
+        "the Coalesce ledger stays conserved: {ledger:?}"
+    );
+    let receipts = k.take_tick_events();
+    assert_eq!(
+        receipts.len(),
+        1,
+        "the retired trailing tick gets one coalesced receipt: {receipts:?}"
+    );
+    assert_eq!(
+        (
+            receipts[0].opportunity_us,
+            receipts[0].outcome,
+            receipts[0].reason,
+            receipts[0].merged_into,
+            receipts[0].at_us
+        ),
+        (
+            100 * MS,
+            "coalesced",
+            Some("config_changed"),
+            Some(350 * MS),
+            100 * MS
+        ),
+        "the retired trailing merges into the new source's first due: {receipts:?}"
+    );
+    assert_eq!(
+        k.next_due_us(h),
+        Some(350 * MS),
+        "the new source re-arms one 250 ms period after the edit at 100 ms"
+    );
+    k.fail(tick0);
+    let mut turns = k.ready(350 * MS, |_| true);
+    assert_eq!(turns.len(), 1);
+    assert_eq!(turns[0].opportunity_us(), 350 * MS);
+    k.finish(turns.pop().unwrap(), Decision::Renew);
+    let ledger = k.tick_ledger(h).unwrap();
+    assert_eq!(
+        (ledger.opportunities, ledger.fires, ledger.ticks_coalesced),
+        (3, 2, 1),
+        "the new schedule continues the cumulative ledger: {ledger:?}"
+    );
+}
+
+#[test]
+fn source_hot_edit_after_admission_refusal_settles_pending_tick() {
+    let mut k = one_slot_kernel();
+    let mut config = periodic(1_010, 120_000);
+    config.limits.max_fires = Some(10);
+    let a = reg(&mut k, 0, config.clone());
+    let b = reg(&mut k, 1, config);
+    let turns = k.ready(1_010 * MS, |_| true);
+    assert_eq!(turns.len(), 1);
+    assert_eq!(turns[0].source(), a);
+    let ledger = k.tick_ledger(b).expect("tick ledger");
+    assert_eq!(
+        (
+            ledger.opportunities,
+            ledger.fires,
+            ledger.ticks_admission_refused,
+            ledger.current_pending,
+            ledger.ticks_skipped
+        ),
+        (1, 0, 1, true, 0),
+        "the refused round keeps its due tick pending: {ledger:?}"
+    );
+    k.take_tick_events();
+
+    let mut next = (*current(&k, b)).clone();
+    next.source.first_ms = None;
+    next.source.period_ms = Some(60_000);
+    k.replace_config(b, Arc::new(next), version(2), 1_010 * MS)
+        .expect("a source hot edit installs while the slot is blocked by another Trigger");
+    let ledger = k.tick_ledger(b).unwrap();
+    assert_eq!(
+        (
+            ledger.opportunities,
+            ledger.fires,
+            ledger.ticks_admission_refused,
+            ledger.ticks_skipped,
+            ledger.current_pending
+        ),
+        (1, 0, 1, 1, false),
+        "the pending due tick is skipped once and admission_refused survives: {ledger:?}"
+    );
+    assert_eq!(
+        ledger.opportunities,
+        ledger.fires
+            + ledger.ticks_skipped
+            + ledger.ticks_coalesced
+            + u64::from(ledger.owed_pending)
+            + u64::from(ledger.trailing_pending)
+            + u64::from(ledger.current_pending),
+        "the ledger is conserved after settling the pending current tick: {ledger:?}"
+    );
+    let receipts = k.take_tick_events();
+    assert_eq!(
+        receipts.len(),
+        1,
+        "the retired current tick gets one receipt: {receipts:?}"
+    );
+    assert_eq!(
+        (
+            receipts[0].opportunity_us,
+            receipts[0].outcome,
+            receipts[0].reason
+        ),
+        (1_010 * MS, "skipped", Some("config_changed"))
+    );
+    assert_eq!(k.next_due_us(b), Some(61_010 * MS));
+    k.finish(turns.into_iter().next().unwrap(), Decision::Renew);
+}
+
+#[test]
+fn source_hot_edit_settles_large_catch_up_debt_within_the_receipt_bound() {
+    use hyperreactor_kernel::checkpoint::{export_kernel, restore_kernel};
+
+    const LIMIT: u32 = 65_536;
+    let mut k = Kernel::new(1);
+    let mut config = periodic(0, 1);
+    config.schedule.missed = Missed::CatchUp;
+    config.schedule.max_catch_up = Some(LIMIT);
+    let h = reg(&mut k, 0, config);
+    let late = u64::from(LIMIT) * MS;
+    let t = k
+        .trigger(h, Event::Timer, late, model)
+        .expect("the late tick fires");
+    k.fail(t);
+    let ledger = k.tick_ledger(h).unwrap();
+    assert_eq!(
+        (
+            ledger.opportunities,
+            ledger.fires,
+            ledger.owed_pending,
+            ledger.ticks_skipped
+        ),
+        (65_537, 1, LIMIT, 0),
+        "baseline maximum catch-up debt: {ledger:?}"
+    );
+    k.take_tick_events();
+
+    let mut next = (*current(&k, h)).clone();
+    next.source.period_ms = Some(2);
+    next.source.first_ms = None;
+    k.replace_config(h, Arc::new(next), version(2), late)
+        .expect("the source hot edit installs");
+    let ledger = k.tick_ledger(h).unwrap();
+    assert_eq!(
+        (
+            ledger.opportunities,
+            ledger.fires,
+            ledger.owed_pending,
+            ledger.ticks_skipped,
+            ledger.trailing_pending
+        ),
+        (65_537, 1, 0, u64::from(LIMIT), false),
+        "all retired debt moves to skipped without losing the cumulative counts: {ledger:?}"
+    );
+    assert_eq!(
+        ledger.opportunities,
+        ledger.fires
+            + ledger.ticks_skipped
+            + ledger.ticks_coalesced
+            + u64::from(ledger.owed_pending)
+            + u64::from(ledger.trailing_pending)
+            + u64::from(ledger.current_pending),
+        "the maximum-debt ledger stays conserved within format limits: {ledger:?}"
+    );
+    let receipts = k.take_tick_events();
+    assert_eq!(
+        receipts.len(),
+        128,
+        "one settlement emits at most 128 receipts: {}",
+        receipts.len()
+    );
+    assert!(receipts.iter().all(|event| {
+        event.outcome == "skipped" && event.reason == Some("config_changed") && event.at_us == late
+    }));
+    assert_eq!(
+        (receipts[0].opportunity_us, receipts[127].opportunity_us),
+        (MS, 128 * MS),
+        "the bounded observation is the deterministic prefix in original due order"
+    );
+    assert_eq!(k.next_due_us(h), Some(late + 2 * MS));
+    let saved = export_kernel(&k).expect("export after settling maximum debt");
+    let mut restored = Kernel::new(1);
+    restore_kernel(&mut restored, &saved).expect("the settled ledger must restore");
+    assert_eq!(restored.tick_ledger(h).unwrap(), ledger);
+}
+
+#[test]
+fn source_hot_edit_preserves_event_ledger_and_drops_pending_offer() {
+    let mut k = Kernel::new(1);
+    let mut config = signal("tick");
+    config.schedule.max_inflight = Some(1);
+    config.limits.max_fires = Some(10);
+    let h = reg(&mut k, 0, config);
+    let tick = Event::Signal {
+        name: "tick".to_string(),
+    };
+    let first = k
+        .deliver_with(tick.clone(), None, 10 * MS, |_| true)
+        .expect("broadcast delivery");
+    assert_eq!(first.len(), 1, "the first signal starts a round");
+    let first = first.into_iter().next().unwrap();
+    assert!(
+        k.deliver_with(tick, None, 20 * MS, |_| panic!(
+            "a capped signal must not admit"
+        ))
+        .unwrap()
+        .is_empty()
+    );
+    let before = k.event_ledger(h).unwrap();
+    assert_eq!(
+        (
+            before.offered,
+            before.admitted,
+            before.merged,
+            before.dropped,
+            before.pending
+        ),
+        (2, 1, 0, 0, 1),
+        "baseline event ledger: {before:?}"
+    );
+    k.take_event_notices();
+
+    let mut next = (*current(&k, h)).clone();
+    next.source.signal = Some(SignalSpec {
+        name: "other".to_string(),
+    });
+    k.replace_config(h, Arc::new(next), version(2), 30 * MS)
+        .expect("a signal name hot edit installs");
+    let ledger = k.event_ledger(h).unwrap();
+    assert_eq!(
+        (
+            ledger.offered,
+            ledger.admitted,
+            ledger.merged,
+            ledger.dropped,
+            ledger.pending
+        ),
+        (2, 1, 0, 1, 0),
+        "the dropped pending offer is the only new outcome and cumulative event history survives the rearm: {ledger:?}"
+    );
+    assert_eq!(
+        ledger.offered,
+        ledger.admitted + ledger.merged + ledger.dropped + u64::from(ledger.pending),
+        "event ledger conservation after the source hot edit: {ledger:?}"
+    );
+    let notices = k.take_event_notices();
+    assert_eq!(
+        notices.len(),
+        1,
+        "the config edit drops the pending offer visibly: {notices:?}"
+    );
+    assert_eq!(
+        (
+            notices[0].outcome,
+            notices[0].reason,
+            notices[0].opportunity_us
+        ),
+        ("dropped", Some("config_changed"), 20 * MS)
+    );
+    k.fail(first);
+}
+
+#[test]
 fn coalesce_fresh_due_absorbs_existing_trailing() {
     let mut k = Kernel::new(1);
     let mut config = missed_config(Missed::Coalesce, None, 1);
