@@ -345,7 +345,7 @@
         ".orchestrator/evidence/deepseek-a4-hardening-cycle-1798763481187.json",
         ".orchestrator/evidence/deepseek-a4-hardening-cycle-1798763560532.json"
       ],
-      "decision": "The independent hardening gate passed with five successful cycles for each of two distinct held-out candidates, retained failure receipts, rollback/reapply evidence, and sanitized receipt paths. Keep A4 at MVP and submit the promotion decision to Governance.",
+      "decision": "The independent hardening gate passed with five successful cycles for each of two distinct held-out candidates, retained failure receipts including failed continuous-cycle attempts, rollback/reapply evidence, and sanitized receipt paths. Keep A4 at MVP and submit the promotion decision to Governance.",
       "required_cycles_total": 10,
       "required_cycles_per_candidate": 5,
       "candidate_count": 2,
@@ -354,7 +354,7 @@
         "docs/tasks/deepseek-a4/heldout-sample-2.json": 5,
         "docs/tasks/deepseek-a4/heldout-sample-3.json": 5
       },
-      "retained_failure_receipts": 42,
+      "retained_failure_receipts": 46,
       "evaluator": "tools/evaluate-a4-hardening-receipts.mjs",
       "promotion_blocked_by": "Governance review of A4 MVP hardening evidence"
     }
