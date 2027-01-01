@@ -2913,9 +2913,6 @@ fn apply_image_budget(
         SuffixPart::Image { url, origin, .. } => origin.as_ref().map_or(url.as_str(), AsRef::as_ref).len() as u64,
         SuffixPart::Text { .. } | SuffixPart::Notice { .. } | SuffixPart::Audio { .. } => 0,
     };
-    let count = |parts: &[SuffixPart]| parts.iter().filter(|p| p.is_image()).count() as u64;
-    let total_tokens = |parts: &[SuffixPart]| parts.iter().map(image_tokens).sum::<u64>();
-    let total_bytes = |parts: &[SuffixPart]| parts.iter().map(image_bytes).sum::<u64>();
     let before = parts.len();
     let mut unmet = |label: &str, limit: u64| {
         degradations.push(Degradation::ImageBudget {
@@ -2927,17 +2924,17 @@ fn apply_image_budget(
         });
     };
     if let Some(limit) = max_images
-        && !trim_images(parts, limit, count)
+        && !trim_images(parts, limit, |_| 1)
     {
         unmet("images", limit);
     }
     if let Some(limit) = max_bytes
-        && !trim_images(parts, limit, total_bytes)
+        && !trim_images(parts, limit, image_bytes)
     {
         unmet("bytes", limit);
     }
     if let Some(limit) = max_tokens
-        && !trim_images(parts, limit, total_tokens)
+        && !trim_images(parts, limit, image_tokens)
     {
         unmet("visual tokens", limit);
     }
@@ -2951,23 +2948,55 @@ fn apply_image_budget(
     }
 }
 
-/// Drop the oldest unpinned images until `measure` is within `limit`. Returns
+/// Drop the oldest unpinned images until the capture budget holds. Pinned
+/// images are never dropped, so their cost is charged first; then one
+/// right-to-left pass keeps the newest unpinned images that still fit and
+/// marks every older unpinned image for a single filtering pass. Returns
 /// whether the budget holds afterwards.
 fn trim_images(
     parts: &mut Vec<SuffixPart>,
     limit: u64,
-    measure: impl Fn(&[SuffixPart]) -> u64,
+    measure: impl Fn(&SuffixPart) -> u64,
 ) -> bool {
-    while measure(parts) > limit {
-        let Some(index) = parts
-            .iter()
-            .position(|part| part.is_image() && !part.pinned())
-        else {
-            break;
-        };
-        parts.remove(index);
+    let mut total = 0u64;
+    let mut pinned_overflow = false;
+    for part in parts.iter().filter(|part| part.is_image() && part.pinned()) {
+        match total.checked_add(measure(part)) {
+            Some(next) => total = next,
+            None => {
+                pinned_overflow = true;
+                total = u64::MAX;
+            }
+        }
     }
-    measure(parts) <= limit
+    let mut cutoff = if pinned_overflow || total > limit {
+        Some(usize::MAX)
+    } else {
+        None
+    };
+    if cutoff.is_none() {
+        for (index, part) in parts.iter().enumerate().rev() {
+            if !part.is_image() || part.pinned() {
+                continue;
+            }
+            match total.checked_add(measure(part)) {
+                Some(next) if next <= limit => total = next,
+                _ => {
+                    cutoff = Some(index);
+                    break;
+                }
+            }
+        }
+    }
+    if let Some(cutoff) = cutoff {
+        let mut index = 0usize;
+        parts.retain(|part| {
+            let keep = !(part.is_image() && !part.pinned() && index <= cutoff);
+            index += 1;
+            keep
+        });
+    }
+    !pinned_overflow && total <= limit
 }
 
 /// Cut the suffix until the request fits: unpinned images first, then the
@@ -3744,6 +3773,211 @@ mod tests {
             Degradation::ImageBudget { dropped: 0, reason, .. } => reason.contains("every remaining image is pinned"),
             _ => false,
         }), "only a truly all-pinned set carries the pinned reason: {degradations:?}");
+    }
+
+    #[test]
+    fn trim_images_uses_bounded_measure_passes() {
+        let image = |index: usize, pinned: bool| SuffixPart::Image {
+            url: format!("data:image/png;base64,{index}"),
+            origin: None,
+            width: 1,
+            height: 1,
+            pinned,
+            captured_us: index as u64,
+            annotations: Vec::new(),
+            ephemeral: false,
+        };
+        let mut parts: Vec<SuffixPart> = (0..5000).map(|index| image(index, false)).collect();
+        let calls = std::cell::Cell::new(0usize);
+        let measure = |part: &SuffixPart| {
+            calls.set(calls.get() + 1);
+            u64::from(part.is_image())
+        };
+        assert!(trim_images(&mut parts, 1, measure));
+        assert_eq!(parts.len(), 1);
+        assert!(
+            matches!(&parts[0], SuffixPart::Image { url, .. } if url == "data:image/png;base64,4999")
+        );
+        assert!(
+            calls.get() <= 2,
+            "measure passes must be bounded, not one per removed image: {} calls for 5000 images",
+            calls.get()
+        );
+
+        // The oldest pinned image stays while the newest unpinned image fills
+        // the remaining budget; no pinned image is blamed for the trim.
+        let mut mixed = vec![image(0, true)];
+        mixed.extend((1..=5000).map(|index| image(index, false)));
+        let mixed_calls = std::cell::Cell::new(0usize);
+        let measure_mixed = |part: &SuffixPart| {
+            mixed_calls.set(mixed_calls.get() + 1);
+            u64::from(part.is_image())
+        };
+        assert!(trim_images(&mut mixed, 2, measure_mixed));
+        assert_eq!(mixed.len(), 2);
+        assert!(
+            matches!(&mixed[0], SuffixPart::Image { url, pinned: true, .. } if url == "data:image/png;base64,0"),
+            "the oldest pinned image survives"
+        );
+        assert!(
+            matches!(&mixed[1], SuffixPart::Image { url, pinned: false, .. } if url == "data:image/png;base64,5000"),
+            "the newest unpinned image survives"
+        );
+        assert!(
+            mixed_calls.get() <= 3,
+            "one pinned measure plus newest unpinned images until the budget fills: {} calls",
+            mixed_calls.get()
+        );
+
+        // All pinned images stay, and the budget is reported unmet.
+        let mut pinned = vec![image(1, true), image(2, true)];
+        let pinned_calls = std::cell::Cell::new(0usize);
+        let measure_pinned = |part: &SuffixPart| {
+            pinned_calls.set(pinned_calls.get() + 1);
+            u64::from(part.is_image())
+        };
+        assert!(!trim_images(&mut pinned, 1, measure_pinned));
+        assert_eq!(
+            pinned_calls.get(),
+            2,
+            "only each pinned image is measured once"
+        );
+        assert_eq!(pinned.len(), 2, "pinned images are never dropped");
+    }
+
+    #[test]
+    fn trim_images_handles_pinned_limits_middle_pins_and_empty_lists() {
+        let image = |index: usize, pinned: bool| SuffixPart::Image {
+            url: format!("data:image/png;base64,{index}"),
+            origin: None,
+            width: 1,
+            height: 1,
+            pinned,
+            captured_us: index as u64,
+            annotations: Vec::new(),
+            ephemeral: false,
+        };
+        let mut no_images = vec![
+            SuffixPart::Text {
+                text: "keep".into(),
+                pinned: false,
+            },
+            SuffixPart::Notice {
+                text: "[HR_CLOCK] now_ms=10".into(),
+            },
+            SuffixPart::Audio {
+                url: "sound".into(),
+                time: None,
+            },
+        ];
+        let before = no_images.clone();
+        let no_image_calls = std::cell::Cell::new(0usize);
+        let measure_no_images = |part: &SuffixPart| {
+            no_image_calls.set(no_image_calls.get() + 1);
+            u64::from(part.is_image())
+        };
+        assert!(trim_images(&mut no_images, 0, measure_no_images));
+        assert_eq!(no_images, before);
+        assert_eq!(
+            no_image_calls.get(),
+            0,
+            "non-image suffix parts need no image measure"
+        );
+        let mut empty: Vec<SuffixPart> = Vec::new();
+        let empty_calls = std::cell::Cell::new(0usize);
+        let measure_empty = |part: &SuffixPart| {
+            empty_calls.set(empty_calls.get() + 1);
+            u64::from(part.is_image())
+        };
+        assert!(trim_images(&mut empty, 0, measure_empty));
+        assert!(empty.is_empty());
+        assert_eq!(empty_calls.get(), 0);
+
+        // All pinned images stay when they exactly meet or stay under the limit.
+        let mut at_limit = vec![image(1, true), image(2, true)];
+        let at_limit_calls = std::cell::Cell::new(0usize);
+        let measure_at_limit = |part: &SuffixPart| {
+            at_limit_calls.set(at_limit_calls.get() + 1);
+            u64::from(part.is_image())
+        };
+        assert!(trim_images(&mut at_limit, 2, measure_at_limit));
+        assert_eq!(at_limit.len(), 2, "pinned images exactly at the limit stay");
+        assert_eq!(at_limit_calls.get(), 2);
+        let mut under = vec![image(1, true)];
+        assert!(trim_images(&mut under, 2, |_| 1));
+        assert_eq!(under.len(), 1, "pinned images under the limit stay");
+
+        // Pinned in the middle: keep the pinned image and the newest unpinned image.
+        let mut middle = vec![image(1, false), image(2, true), image(3, false)];
+        let middle_calls = std::cell::Cell::new(0usize);
+        let measure_middle = |part: &SuffixPart| {
+            middle_calls.set(middle_calls.get() + 1);
+            u64::from(part.is_image())
+        };
+        assert!(trim_images(&mut middle, 2, measure_middle));
+        assert_eq!(middle.len(), 2);
+        assert!(
+            matches!(&middle[0], SuffixPart::Image { url, pinned: true, .. } if url == "data:image/png;base64,2")
+        );
+        assert!(
+            matches!(&middle[1], SuffixPart::Image { url, pinned: false, .. } if url == "data:image/png;base64,3")
+        );
+        assert_eq!(
+            middle_calls.get(),
+            3,
+            "one pinned plus both unpinned images scanned"
+        );
+
+        // A pinned middle image alone over budget keeps every pinned image and fails closed.
+        let mut pinned_only = vec![image(1, false), image(2, true), image(3, false)];
+        assert!(!trim_images(&mut pinned_only, 0, |_| 1));
+        assert_eq!(pinned_only.len(), 1);
+        assert!(
+            matches!(&pinned_only[0], SuffixPart::Image { url, pinned: true, .. } if url == "data:image/png;base64,2")
+        );
+    }
+
+    #[test]
+    fn trim_images_uses_checked_measure_sums() {
+        let image = |url: &str, pinned: bool| SuffixPart::Image {
+            url: url.to_owned(),
+            origin: None,
+            width: 1,
+            height: 1,
+            pinned,
+            captured_us: 0,
+            annotations: Vec::new(),
+            ephemeral: false,
+        };
+        let cost = |part: &SuffixPart| match part {
+            SuffixPart::Image { url, .. } if url == "max" => u64::MAX,
+            SuffixPart::Image { .. } => 1,
+            SuffixPart::Text { .. } | SuffixPart::Notice { .. } | SuffixPart::Audio { .. } => 0,
+        };
+
+        // Adding the oldest unpinned u64::MAX image overflows; it is dropped, newest survives.
+        let mut overflow = vec![image("max", false), image("newest", false)];
+        assert!(trim_images(&mut overflow, u64::MAX, cost));
+        assert_eq!(overflow.len(), 1);
+        assert!(matches!(&overflow[0], SuffixPart::Image { url, .. } if url == "newest"));
+
+        // A single unpinned image exactly at u64::MAX still fits without overflowing.
+        let mut exact = vec![image("max", false)];
+        assert!(trim_images(&mut exact, u64::MAX, cost));
+        assert_eq!(exact.len(), 1);
+
+        // Two pinned u64::MAX images overflow the pinned sum: keep them and fail closed.
+        let mut pinned_overflow = vec![image("max", true), image("max", true)];
+        assert!(!trim_images(&mut pinned_overflow, u64::MAX, cost));
+        assert_eq!(pinned_overflow.len(), 2);
+
+        // Pinned at u64::MAX plus an unpinned image overflows; only the unpinned image goes.
+        let mut pinned_plus = vec![image("max", true), image("newest", false)];
+        assert!(trim_images(&mut pinned_plus, u64::MAX, cost));
+        assert_eq!(pinned_plus.len(), 1);
+        assert!(
+            matches!(&pinned_plus[0], SuffixPart::Image { url, pinned: true, .. } if url == "max")
+        );
     }
 
     fn extras_budget_fixture() -> (Host, Recipe) {

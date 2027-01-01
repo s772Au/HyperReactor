@@ -1428,26 +1428,15 @@ fn plan_suffix<'a>(
     let mut degradations = Vec::new();
     let before = kept.len();
 
-    let count = |blocks: &[&SuffixBlock<'_>]| blocks.iter().filter(|b| b.is_image()).count() as u64;
-    let bytes = |blocks: &[&SuffixBlock<'_>]| {
-        blocks
-            .iter()
-            .map(|block| match block {
-                SuffixBlock::Image { url, .. } => url.len() as u64,
-                SuffixBlock::Text { .. } => 0,
-            })
-            .sum::<u64>()
+    let bytes = |block: &SuffixBlock<'_>| match block {
+        SuffixBlock::Image { url, .. } => url.len() as u64,
+        SuffixBlock::Text { .. } => 0,
     };
-    let tokens = |blocks: &[&SuffixBlock<'_>]| {
-        blocks
-            .iter()
-            .map(|block| match block {
-                SuffixBlock::Image { width, height, .. } => {
-                    limits.image_tokens(&ImageShape::new(*width, *height, Detail::High))
-                }
-                SuffixBlock::Text { .. } => 0,
-            })
-            .sum::<u64>()
+    let tokens = |block: &SuffixBlock<'_>| match block {
+        SuffixBlock::Image { width, height, .. } => {
+            limits.image_tokens(&ImageShape::new(*width, *height, Detail::High))
+        }
+        SuffixBlock::Text { .. } => 0,
     };
     let mut unmet = |label: &str, limit: u64| {
         degradations.push(Degradation::ImageBudget {
@@ -1458,7 +1447,7 @@ fn plan_suffix<'a>(
         });
     };
     if let Some(limit) = rules.max_images
-        && !trim_images(&mut kept, limit, count)
+        && !trim_images(&mut kept, limit, |_| 1)
     {
         unmet("images", limit);
     }
@@ -1513,23 +1502,58 @@ fn plan_suffix<'a>(
     (kept, degradations)
 }
 
-/// Drop the oldest unpinned images until `measure` is within `limit`. Returns
+/// Drop the oldest unpinned images until the capture budget holds. Pinned
+/// images are never dropped, so their cost is charged first; then one
+/// right-to-left pass keeps the newest unpinned images that still fit and
+/// marks every older unpinned image for a single filtering pass. Returns
 /// whether the budget holds afterwards.
 fn trim_images(
     blocks: &mut Vec<&SuffixBlock<'_>>,
     limit: u64,
-    measure: impl Fn(&[&SuffixBlock<'_>]) -> u64,
+    measure: impl Fn(&SuffixBlock<'_>) -> u64,
 ) -> bool {
-    while measure(blocks.as_slice()) > limit {
-        let Some(index) = blocks
-            .iter()
-            .position(|block| block.is_image() && !block.pinned())
-        else {
-            break;
-        };
-        blocks.remove(index);
+    let mut total = 0u64;
+    let mut pinned_overflow = false;
+    for &block in blocks
+        .iter()
+        .filter(|block| block.is_image() && block.pinned())
+    {
+        match total.checked_add(measure(block)) {
+            Some(next) => total = next,
+            None => {
+                pinned_overflow = true;
+                total = u64::MAX;
+            }
+        }
     }
-    measure(blocks.as_slice()) <= limit
+    let mut cutoff = if pinned_overflow || total > limit {
+        Some(usize::MAX)
+    } else {
+        None
+    };
+    if cutoff.is_none() {
+        for (index, &block) in blocks.iter().enumerate().rev() {
+            if !block.is_image() || block.pinned() {
+                continue;
+            }
+            match total.checked_add(measure(block)) {
+                Some(next) if next <= limit => total = next,
+                _ => {
+                    cutoff = Some(index);
+                    break;
+                }
+            }
+        }
+    }
+    if let Some(cutoff) = cutoff {
+        let mut index = 0usize;
+        blocks.retain(|&block| {
+            let keep = !(block.is_image() && !block.pinned() && index <= cutoff);
+            index += 1;
+            keep
+        });
+    }
+    !pinned_overflow && total <= limit
 }
 
 /// The header of the request body.
@@ -2916,7 +2940,7 @@ fn trim_images_meets_the_budget_beyond_4096_unpinned_images() {
         .map(|url| SuffixBlock::Image { url: url.as_str(), width: 1, height: 1, pinned: false })
         .collect();
     let mut blocks: Vec<&SuffixBlock<'_>> = owned.iter().collect();
-    assert!(trim_images(&mut blocks, 1, |blocks| blocks.len() as u64));
+    assert!(trim_images(&mut blocks, 1, |_| 1));
     assert_eq!(blocks.len(), 1, "the one-image budget is met, not stopped at 4096 removals");
     assert!(matches!(blocks[0], SuffixBlock::Image { url, .. } if *url == urls[4999]));
 
@@ -2925,6 +2949,292 @@ fn trim_images_meets_the_budget_beyond_4096_unpinned_images() {
         .map(|url| SuffixBlock::Image { url: url.as_str(), width: 1, height: 1, pinned: true })
         .collect();
     let mut pinned: Vec<&SuffixBlock<'_>> = pinned_owned.iter().collect();
-    assert!(!trim_images(&mut pinned, 1, |blocks| blocks.len() as u64));
+    assert!(!trim_images(&mut pinned, 1, |_| 1));
     assert_eq!(pinned.len(), 2, "pinned images are never dropped");
+}
+
+#[test]
+fn trim_images_uses_bounded_measure_passes() {
+    let urls: Vec<String> = (0..5000)
+        .map(|index| format!("data:image/png;base64,{index}"))
+        .collect();
+    let owned: Vec<SuffixBlock<'_>> = urls
+        .iter()
+        .map(|url| SuffixBlock::Image {
+            url: url.as_str(),
+            width: 1,
+            height: 1,
+            pinned: false,
+        })
+        .collect();
+    let mut blocks: Vec<&SuffixBlock<'_>> = owned.iter().collect();
+    let calls = std::cell::Cell::new(0usize);
+    let measure = |block: &SuffixBlock<'_>| {
+        calls.set(calls.get() + 1);
+        u64::from(block.is_image())
+    };
+    assert!(trim_images(&mut blocks, 1, measure));
+    assert_eq!(blocks.len(), 1);
+    assert!(matches!(blocks[0], SuffixBlock::Image { url, .. } if *url == urls[4999]));
+    assert!(
+        calls.get() <= 2,
+        "measure passes must be bounded, not one per removed image: {} calls for 5000 images",
+        calls.get()
+    );
+
+    // The oldest pinned image stays while the newest unpinned image fills the
+    // remaining budget; no pinned image is blamed for the trim.
+    let mixed_owned: Vec<SuffixBlock<'_>> = std::iter::once(SuffixBlock::Image {
+        url: urls[0].as_str(),
+        width: 1,
+        height: 1,
+        pinned: true,
+    })
+    .chain(urls[1..].iter().map(|url| SuffixBlock::Image {
+        url: url.as_str(),
+        width: 1,
+        height: 1,
+        pinned: false,
+    }))
+    .collect();
+    let mut mixed: Vec<&SuffixBlock<'_>> = mixed_owned.iter().collect();
+    let mixed_calls = std::cell::Cell::new(0usize);
+    let measure_mixed = |block: &SuffixBlock<'_>| {
+        mixed_calls.set(mixed_calls.get() + 1);
+        u64::from(block.is_image())
+    };
+    assert!(trim_images(&mut mixed, 2, measure_mixed));
+    assert_eq!(mixed.len(), 2);
+    assert!(
+        matches!(mixed[0], SuffixBlock::Image { url, pinned: true, .. } if *url == urls[0]),
+        "the oldest pinned image survives"
+    );
+    assert!(
+        matches!(mixed[1], SuffixBlock::Image { url, pinned: false, .. } if *url == urls[4999]),
+        "the newest unpinned image survives"
+    );
+    assert!(
+        mixed_calls.get() <= 3,
+        "one pinned measure plus newest unpinned images until the budget fills: {} calls",
+        mixed_calls.get()
+    );
+
+    let pinned_owned: Vec<SuffixBlock<'_>> = urls[..2]
+        .iter()
+        .map(|url| SuffixBlock::Image {
+            url: url.as_str(),
+            width: 1,
+            height: 1,
+            pinned: true,
+        })
+        .collect();
+    let mut pinned: Vec<&SuffixBlock<'_>> = pinned_owned.iter().collect();
+    let pinned_calls = std::cell::Cell::new(0usize);
+    let measure_pinned = |block: &SuffixBlock<'_>| {
+        pinned_calls.set(pinned_calls.get() + 1);
+        u64::from(block.is_image())
+    };
+    assert!(!trim_images(&mut pinned, 1, measure_pinned));
+    assert_eq!(
+        pinned_calls.get(),
+        2,
+        "only each pinned image is measured once"
+    );
+    assert_eq!(pinned.len(), 2, "pinned images are never dropped");
+}
+
+#[test]
+fn trim_images_handles_pinned_limits_middle_pins_and_empty_lists() {
+    let no_images_owned = [SuffixBlock::Text {
+        text: "keep",
+        pinned: false,
+    }];
+    let mut no_images: Vec<&SuffixBlock<'_>> = no_images_owned.iter().collect();
+    let no_image_calls = std::cell::Cell::new(0usize);
+    let measure_no_images = |block: &SuffixBlock<'_>| {
+        no_image_calls.set(no_image_calls.get() + 1);
+        u64::from(block.is_image())
+    };
+    assert!(trim_images(&mut no_images, 0, measure_no_images));
+    assert_eq!(no_images.len(), 1);
+    assert_eq!(
+        no_image_calls.get(),
+        0,
+        "non-image suffix blocks need no image measure"
+    );
+    let mut empty: Vec<&SuffixBlock<'_>> = Vec::new();
+    let empty_calls = std::cell::Cell::new(0usize);
+    let measure_empty = |block: &SuffixBlock<'_>| {
+        empty_calls.set(empty_calls.get() + 1);
+        u64::from(block.is_image())
+    };
+    assert!(trim_images(&mut empty, 0, measure_empty));
+    assert!(empty.is_empty());
+    assert_eq!(empty_calls.get(), 0);
+
+    // All pinned images stay when they exactly meet or stay under the limit.
+    let limit_urls = ["pin-a", "pin-b"];
+    let limit_owned = [
+        SuffixBlock::Image {
+            url: limit_urls[0],
+            width: 1,
+            height: 1,
+            pinned: true,
+        },
+        SuffixBlock::Image {
+            url: limit_urls[1],
+            width: 1,
+            height: 1,
+            pinned: true,
+        },
+    ];
+    let mut at_limit: Vec<&SuffixBlock<'_>> = limit_owned.iter().collect();
+    let at_limit_calls = std::cell::Cell::new(0usize);
+    let measure_at_limit = |block: &SuffixBlock<'_>| {
+        at_limit_calls.set(at_limit_calls.get() + 1);
+        u64::from(block.is_image())
+    };
+    assert!(trim_images(&mut at_limit, 2, measure_at_limit));
+    assert_eq!(at_limit.len(), 2, "pinned images exactly at the limit stay");
+    assert_eq!(at_limit_calls.get(), 2);
+    let under_owned = [SuffixBlock::Image {
+        url: "pin",
+        width: 1,
+        height: 1,
+        pinned: true,
+    }];
+    let mut under: Vec<&SuffixBlock<'_>> = under_owned.iter().collect();
+    assert!(trim_images(&mut under, 2, |_| 1));
+    assert_eq!(under.len(), 1, "pinned images under the limit stay");
+
+    // Pinned in the middle: keep the pinned image and the newest unpinned image.
+    let middle_urls = ["a", "b", "c"];
+    let middle_owned = [
+        SuffixBlock::Image {
+            url: middle_urls[0],
+            width: 1,
+            height: 1,
+            pinned: false,
+        },
+        SuffixBlock::Image {
+            url: middle_urls[1],
+            width: 1,
+            height: 1,
+            pinned: true,
+        },
+        SuffixBlock::Image {
+            url: middle_urls[2],
+            width: 1,
+            height: 1,
+            pinned: false,
+        },
+    ];
+    let mut middle: Vec<&SuffixBlock<'_>> = middle_owned.iter().collect();
+    let middle_calls = std::cell::Cell::new(0usize);
+    let measure_middle = |block: &SuffixBlock<'_>| {
+        middle_calls.set(middle_calls.get() + 1);
+        u64::from(block.is_image())
+    };
+    assert!(trim_images(&mut middle, 2, measure_middle));
+    assert_eq!(middle.len(), 2);
+    assert!(
+        matches!(middle[0], SuffixBlock::Image { url, pinned: true, .. } if *url == middle_urls[1])
+    );
+    assert!(
+        matches!(middle[1], SuffixBlock::Image { url, pinned: false, .. } if *url == middle_urls[2])
+    );
+    assert_eq!(
+        middle_calls.get(),
+        3,
+        "one pinned plus both unpinned images scanned"
+    );
+
+    // A pinned middle image alone over budget keeps every pinned image and fails closed.
+    let mut pinned_only: Vec<&SuffixBlock<'_>> = middle_owned.iter().collect();
+    assert!(!trim_images(&mut pinned_only, 0, |_| 1));
+    assert_eq!(pinned_only.len(), 1);
+    assert!(
+        matches!(pinned_only[0], SuffixBlock::Image { url, pinned: true, .. } if *url == middle_urls[1])
+    );
+}
+
+#[test]
+fn trim_images_uses_checked_measure_sums() {
+    let cost = |block: &SuffixBlock<'_>| match block {
+        SuffixBlock::Image { url, .. } if *url == "max" => u64::MAX,
+        SuffixBlock::Image { .. } => 1,
+        SuffixBlock::Text { .. } => 0,
+    };
+
+    // Adding the oldest unpinned u64::MAX image overflows; it is dropped, newest survives.
+    let overflow_owned = [
+        SuffixBlock::Image {
+            url: "max",
+            width: 1,
+            height: 1,
+            pinned: false,
+        },
+        SuffixBlock::Image {
+            url: "newest",
+            width: 1,
+            height: 1,
+            pinned: false,
+        },
+    ];
+    let mut overflow: Vec<&SuffixBlock<'_>> = overflow_owned.iter().collect();
+    assert!(trim_images(&mut overflow, u64::MAX, cost));
+    assert_eq!(overflow.len(), 1);
+    assert!(matches!(overflow[0], SuffixBlock::Image { url, .. } if *url == "newest"));
+
+    // A single unpinned image exactly at u64::MAX still fits without overflowing.
+    let exact_owned = [SuffixBlock::Image {
+        url: "max",
+        width: 1,
+        height: 1,
+        pinned: false,
+    }];
+    let mut exact: Vec<&SuffixBlock<'_>> = exact_owned.iter().collect();
+    assert!(trim_images(&mut exact, u64::MAX, cost));
+    assert_eq!(exact.len(), 1);
+
+    // Two pinned u64::MAX images overflow the pinned sum: keep them and fail closed.
+    let pinned_overflow_owned = [
+        SuffixBlock::Image {
+            url: "max",
+            width: 1,
+            height: 1,
+            pinned: true,
+        },
+        SuffixBlock::Image {
+            url: "max",
+            width: 1,
+            height: 1,
+            pinned: true,
+        },
+    ];
+    let mut pinned_overflow: Vec<&SuffixBlock<'_>> = pinned_overflow_owned.iter().collect();
+    assert!(!trim_images(&mut pinned_overflow, u64::MAX, cost));
+    assert_eq!(pinned_overflow.len(), 2);
+
+    // Pinned at u64::MAX plus an unpinned image overflows; only the unpinned image goes.
+    let pinned_plus_owned = [
+        SuffixBlock::Image {
+            url: "max",
+            width: 1,
+            height: 1,
+            pinned: true,
+        },
+        SuffixBlock::Image {
+            url: "newest",
+            width: 1,
+            height: 1,
+            pinned: false,
+        },
+    ];
+    let mut pinned_plus: Vec<&SuffixBlock<'_>> = pinned_plus_owned.iter().collect();
+    assert!(trim_images(&mut pinned_plus, u64::MAX, cost));
+    assert_eq!(pinned_plus.len(), 1);
+    assert!(
+        matches!(pinned_plus[0], SuffixBlock::Image { url, pinned: true, .. } if *url == "max")
+    );
 }
