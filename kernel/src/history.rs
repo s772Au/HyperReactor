@@ -500,7 +500,7 @@ pub struct Archive {
     /// paths, so concurrent writers for one archive still serialize their
     /// read/merge/replace sequence while unrelated archives proceed in
     /// parallel.
-    journal_lock: Option<Arc<Mutex<()>>>,
+    journal_lock: Option<JournalLockLease>,
     /// Optional owner guard for a host-private temporary database. Every
     /// connection (reader, writer thread, Harness) holds the same guard; the
     /// files are removed only after the last connection and the host drop.
@@ -555,9 +555,42 @@ pub(crate) const REVOCATION_JOURNAL_SUFFIX: &str = ".revocations";
 const REVOCATION_JOURNAL_VERSION: u32 = 1;
 const REVOCATION_JOURNAL_MAX_ENTRIES: usize = 4096;
 const REVOCATION_JOURNAL_MAX_BYTES: usize = 4 * 1024 * 1024;
-static REVOCATION_JOURNAL_LOCKS: OnceLock<Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>>
+static REVOCATION_JOURNAL_LOCKS: OnceLock<Mutex<HashMap<PathBuf, Weak<Mutex<()>>>>>
     = OnceLock::new();
 static REVOCATION_JOURNAL_TMP: AtomicU64 = AtomicU64::new(0);
+
+struct JournalLockLease {
+    key: PathBuf,
+    lock: Arc<Mutex<()>>,
+}
+
+impl JournalLockLease {
+    fn mutex(&self) -> &Mutex<()> {
+        &self.lock
+    }
+}
+
+impl Drop for JournalLockLease {
+    fn drop(&mut self) {
+        // The registry stores only a Weak reference. Remove the key when this
+        // is the last live archive using it, so short-lived archive paths do
+        // not accumulate metadata for the lifetime of the process.
+        if Arc::strong_count(&self.lock) != 1 {
+            return;
+        }
+        let Some(registry) = REVOCATION_JOURNAL_LOCKS.get() else {
+            return;
+        };
+        let mut registry = registry.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(existing) = registry.get(&self.key).and_then(Weak::upgrade) else {
+            registry.remove(&self.key);
+            return;
+        };
+        if Arc::ptr_eq(&existing, &self.lock) {
+            registry.remove(&self.key);
+        }
+    }
+}
 
 /// Opt-in counters for revocation journal mutexes.
 ///
@@ -588,27 +621,38 @@ pub fn revocation_journal_lock_stats() -> RevocationJournalLockStats {
 }
 
 #[cfg(feature = "lock-diagnostics")]
-fn record_revocation_journal_wait(waited_ns: u64) {
+fn record_revocation_journal_acquisition() {
     REVOCATION_JOURNAL_ACQUISITIONS.fetch_add(1, Ordering::Relaxed);
-    if waited_ns > 0 {
-        REVOCATION_JOURNAL_CONTENDED.fetch_add(1, Ordering::Relaxed);
-        REVOCATION_JOURNAL_WAITED_NS.fetch_add(waited_ns, Ordering::Relaxed);
-    }
 }
 
 #[inline]
 fn lock_revocation_journal<'a>(lock: &'a Mutex<()>) -> std::sync::MutexGuard<'a, ()> {
     #[cfg(feature = "lock-diagnostics")]
-    let started = std::time::Instant::now();
-    let guard = lock
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
-    #[cfg(feature = "lock-diagnostics")]
-    record_revocation_journal_wait(started.elapsed().as_nanos().min(u128::from(u64::MAX)) as u64);
-    guard
+    {
+        use std::sync::TryLockError;
+        record_revocation_journal_acquisition();
+        match lock.try_lock() {
+            Ok(guard) => guard,
+            Err(TryLockError::Poisoned(error)) => error.into_inner(),
+            Err(TryLockError::WouldBlock) => {
+                let started = std::time::Instant::now();
+                let guard = lock.lock().unwrap_or_else(PoisonError::into_inner);
+                REVOCATION_JOURNAL_CONTENDED.fetch_add(1, Ordering::Relaxed);
+                REVOCATION_JOURNAL_WAITED_NS.fetch_add(
+                    started.elapsed().as_nanos().min(u128::from(u64::MAX)) as u64,
+                    Ordering::Relaxed,
+                );
+                guard
+            }
+        }
+    }
+    #[cfg(not(feature = "lock-diagnostics"))]
+    {
+        lock.lock().unwrap_or_else(PoisonError::into_inner)
+    }
 }
 
-fn journal_lock_for(path: Option<&Path>) -> Option<Arc<Mutex<()>>> {
+fn journal_lock_for(path: Option<&Path>) -> Option<JournalLockLease> {
     let path = path?;
     // Canonicalizing the parent makes relative and absolute opens share the
     // same lock even before the sidecar itself exists. The database has
@@ -625,12 +669,15 @@ fn journal_lock_for(path: Option<&Path>) -> Option<Arc<Mutex<()>>> {
         .unwrap_or_else(|| parent.join(path));
     let locks = REVOCATION_JOURNAL_LOCKS.get_or_init(|| Mutex::new(HashMap::new()));
     let mut locks = locks.lock().unwrap_or_else(PoisonError::into_inner);
-    Some(
-        locks
-            .entry(key)
-            .or_insert_with(|| Arc::new(Mutex::new(())))
-            .clone(),
-    )
+    let lock = locks
+        .get(&key)
+        .and_then(Weak::upgrade)
+        .unwrap_or_else(|| {
+            let lock = Arc::new(Mutex::new(()));
+            locks.insert(key.clone(), Arc::downgrade(&lock));
+            lock
+        });
+    Some(JournalLockLease { key, lock })
 }
 
 /// The sidecar journal path for an archive database path, or None when the
@@ -1131,7 +1178,7 @@ impl Archive {
         if self.journal.is_none() || fresh.is_empty() {
             return Ok(());
         }
-        let Some(lock) = self.journal_lock.as_deref() else {
+        let Some(lock) = self.journal_lock.as_ref().map(JournalLockLease::mutex) else {
             return Ok(());
         };
         let _guard = lock_revocation_journal(lock);
@@ -1153,7 +1200,7 @@ impl Archive {
         if self.journal.is_none() || ids.is_empty() {
             return Ok(());
         }
-        let Some(lock) = self.journal_lock.as_deref() else {
+        let Some(lock) = self.journal_lock.as_ref().map(JournalLockLease::mutex) else {
             return Ok(());
         };
         let _guard = lock_revocation_journal(lock);
@@ -1248,7 +1295,7 @@ impl Archive {
             }
         }
         if kept.len() != before {
-            if let Some(lock) = self.journal_lock.as_deref() {
+            if let Some(lock) = self.journal_lock.as_ref().map(JournalLockLease::mutex) {
                 let _guard = lock_revocation_journal(lock);
                 // Best effort: even if pruning cannot be written,
                 // revoked_grant_ids checks each journal entry against the live
@@ -4840,7 +4887,10 @@ impl SqlRegistry {
 
 #[cfg(all(test, feature = "lock-diagnostics"))]
 mod revocation_journal_lock_tests {
-    use super::{lock_revocation_journal, revocation_journal_lock_stats};
+    use super::{
+        REVOCATION_JOURNAL_LOCKS, journal_lock_for, lock_revocation_journal,
+        revocation_journal_lock_stats,
+    };
     use std::{sync::{Arc, Mutex, mpsc}, thread, time::Duration};
 
     #[test]
@@ -4886,6 +4936,30 @@ mod revocation_journal_lock_tests {
             .expect("a different archive journal is not blocked by the first lock");
         drop(first_guard);
         worker.join().unwrap();
+    }
+
+    #[test]
+    fn journal_lock_registry_reclaims_a_dropped_path() {
+        let path = std::env::temp_dir().join(format!(
+            "hyperreactor-lock-registry-{}-{}",
+            std::process::id(),
+            super::REVOCATION_JOURNAL_TMP.load(std::sync::atomic::Ordering::Relaxed)
+        ));
+        let lease = journal_lock_for(Some(&path)).expect("filesystem path gets a lease");
+        let key = lease.key.clone();
+        assert!(
+            REVOCATION_JOURNAL_LOCKS
+                .get()
+                .and_then(|registry| registry.lock().ok())
+                .is_some_and(|registry| registry.contains_key(&key))
+        );
+        drop(lease);
+        assert!(
+            REVOCATION_JOURNAL_LOCKS
+                .get()
+                .and_then(|registry| registry.lock().ok())
+                .is_some_and(|registry| !registry.contains_key(&key))
+        );
     }
 }
 
