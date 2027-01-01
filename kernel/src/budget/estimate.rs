@@ -131,9 +131,13 @@ pub struct BudgetReport {
     pub total_tokens: u64,
     /// Context window the total is compared with.
     pub limit: u64,
-    /// `total_tokens - limit`, zero when the request fits.
+    /// `total_tokens - limit`, zero when the request fits. A saturated
+    /// `u64::MAX` total is treated as an upper-bound sentinel, so the
+    /// fail-closed report may use one token here when the limit is also
+    /// `u64::MAX`.
     pub over_tokens: u64,
-    /// `total_tokens <= limit`.
+    /// `total_tokens <= limit`, except that a saturated `u64::MAX` total never
+    /// fits a `u64::MAX` context because the exact cost may be larger.
     pub fits: bool,
     /// Substitutions and clamps the estimator had to make.
     pub notes: Vec<String>,
@@ -415,6 +419,21 @@ pub(crate) fn assemble_report(
     let reserved_output = model.reserved_output(max_output);
     let total_tokens = input_tokens.saturating_add(reserved_output);
     let limit = model.context;
+    // Saturating arithmetic deliberately keeps reports representable, but a
+    // maxed total is only an upper bound. Treat the ambiguous max-context
+    // equality as over budget instead of admitting a request whose true cost
+    // may exceed u64::MAX. `over_tokens = 1` is the conservative lower bound
+    // for that sentinel case and keeps the report internally explicit.
+    let saturated_total = total_tokens == u64::MAX;
+    let fits = total_tokens <= limit && !(saturated_total && limit == u64::MAX);
+    let over_tokens = if fits {
+        0
+    } else {
+        total_tokens.saturating_sub(limit).max(1)
+    };
+    if saturated_total {
+        notes.push("estimated token total saturated at u64::MAX; request fails closed".to_owned());
+    }
 
     BudgetReport {
         branch: BranchCost {
@@ -466,8 +485,8 @@ pub(crate) fn assemble_report(
         reserved_output,
         total_tokens,
         limit,
-        over_tokens: total_tokens.saturating_sub(limit),
-        fits: total_tokens <= limit,
+        over_tokens,
+        fits,
         notes,
         model,
     }

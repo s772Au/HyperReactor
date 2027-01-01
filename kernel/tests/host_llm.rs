@@ -5,7 +5,7 @@
 use hyperreactor_kernel::{
     Handle, Rights, Ring,
     adapter::{ActOp, DeviceRequest},
-    budget::ModelLimits,
+    budget::{ModelLimits, TextRule},
     contract::{
         ConfigVersion, TriggerConfig,
         config::{
@@ -2581,6 +2581,42 @@ fn protocol_instructions_raise_the_budget_and_reject_compact_and_symbols_in_a_fu
             assert!(aborted.is_empty(), "Functions still fits its own window: {aborted:?}");
         }
     }
+}
+
+#[test]
+fn saturated_context_budget_fails_closed_before_provider_dispatch() {
+    let mut limits = ModelLimits::deepseek();
+    limits.context = u64::MAX;
+    limits.max_output = 1;
+    limits.default_output = 1;
+    limits.text = TextRule {
+        ascii_bytes_per_token: f64::MIN_POSITIVE,
+        ..limits.text
+    };
+    let mut host_config = HostConfig::default();
+    host_config.budget.model = Some(limits);
+    let mut fixture = Fixture::repeating_with_config(vec![completed()], host_config);
+    let mut config = model(Protocol::Functions);
+    single_round(&mut config);
+    let handle = fixture.register(0, Ring::Reactor, config);
+    assert_eq!(fire(&mut fixture.host, fixture.now), 1);
+    fixture.settle();
+    assert!(
+        fixture.transport.requests().is_empty(),
+        "a saturated context estimate must not reach the provider"
+    );
+    let aborted = fixture.events(&EventKind::RoundAborted);
+    assert_eq!(aborted.len(), 1, "the round fails closed once: {aborted:?}");
+    let reason = aborted[0].data["reason"].as_str().unwrap_or_default();
+    assert!(
+        reason.contains("OverBudget") || reason.contains("CompactionRequired"),
+        "the saturated estimate is rejected by budget: {reason}"
+    );
+    assert_eq!(
+        fixture.receipts(handle).len(),
+        0,
+        "no provider request receipt is emitted"
+    );
 }
 
 #[test]

@@ -27,7 +27,7 @@ text_tokens(s) = ceil( ascii_bytes(s) / ascii_bytes_per_token
 - `wide_chars(s)`：其余 Unicode 标量的个数，不看字节数。一个汉字和一个 emoji 各算 1。
 - 实现先减去 `1e-9` 再取上整，避免精确整除的结果因浮点误差多算 1。
 
-空串为 0。系数非法（非有限或不大于 0）时 `TextRule::tokens` 返回 `u64::MAX`；`estimate` 会先换成默认系数并在 `notes` 里说明。
+空串为 0。系数非法（非有限或不大于 0）时 `TextRule::tokens` 返回 `u64::MAX`；`estimate` 会先换成默认系数并在 `notes` 里说明。估算总量使用饱和算术，`total_tokens == u64::MAX` 是上界哨兵，`estimate` 会 fail-closed，即使 `context == u64::MAX` 也判定为不适配，并在 `over_tokens` 中至少报告 1。
 
 结构开销另加：
 
