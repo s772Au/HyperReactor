@@ -1,7 +1,7 @@
 # 当前主线
 
-更新时间：2027-01-01 06:08 UTC
-核验基线：`origin/main` `6e67e7735f0fea7552e0e87625cbc17cdf8d57d1`
+更新时间：2027-01-01 06:22 UTC
+核验基线：`origin/main` `1d31ff36a71a87e252cfc19581f6be4624908329`
 
 ## 已核验完成
 
@@ -100,11 +100,11 @@
 - #918 修复浏览器流收集失败时的 turn/stream 清理，并将 planned positions 极值测试改为架构中立的 usize.try_from 断言。
 - #922 将 specialist observation 的 provenance、freshness、confidence、撤销和取消校验放入 Rust Host 的 effect-free 入口，始终 execution_authorized=false，不创建设备动作或回执。
 - #921 是与 #922 内容相同的重复候选，已关闭。#923 是过时文档候选，已关闭。
-- 当前主线已核验到 `6e67e7735f0fea7552e0e87625cbc17cdf8d57d1`。没有待合入的代码 PR；本次治理刷新由 #926 负责。
+- 当前主线已核验到 `1d31ff36a71a87e252cfc19581f6be4624908329`。没有待合入的代码 PR；本次治理刷新 #926 已合入。
 
 
 ## 2027-01-01 研究接续（#925）
 
 - #925 记录 SLUE-HVB real frozen-head calibration baseline，数据来源、CC BY 4.0、split hash、query/none 映射、overlap abstention 和 execution_authorized=false 边界均已公开。
 - 该记录使用 reference transcript，源 taxonomy 没有 stop/redirect 标签，不能解释为 ASR、真人对话、实时延迟或生产 Trigger 准确率。
-- 当前主线已核验到 `6e67e7735f0fea7552e0e87625cbc17cdf8d57d1`，没有待合入的代码 PR；本次治理刷新由 #926 负责。
+- 当前主线已核验到 `1d31ff36a71a87e252cfc19581f6be4624908329`，没有待合入的代码 PR；本次治理刷新 #926 已合入。
