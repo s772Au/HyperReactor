@@ -849,6 +849,25 @@ fn due_after(index: usize, generation: u64, config: &TriggerConfig, base: u64, t
     )
 }
 
+/// Number of periodic slots elapsed by `now`, including the slot that is
+/// currently firing. A jittered next slot can fall after its nominal boundary,
+/// so the nominal quotient alone would account a slot before its actual due.
+fn elapsed_periodic_ticks(
+    index: usize,
+    generation: u64,
+    config: &TriggerConfig,
+    base: u64,
+    tick: u64,
+    now: u64,
+) -> u64 {
+    let period = ms(config.source.period_ms.unwrap_or(1));
+    let mut missed = (now.saturating_sub(base)) / period + 1;
+    while missed > 1 && due_after(index, generation, config, base, tick, missed - 1) > now {
+        missed -= 1;
+    }
+    missed
+}
+
 /// Advance a Periodic schedule after its current tick was admitted and fired.
 /// Extra ticks that elapsed while the host was late are settled according to
 /// `schedule.missed`: skipped (visible), coalesced (dropped by the legacy
@@ -866,7 +885,7 @@ fn advance_periodic_after_fire(
     let period = ms(config.source.period_ms.unwrap_or(1));
     let base = slot.runtime.base;
     let tick = slot.runtime.tick;
-    let missed = (now.saturating_sub(base)) / period + 1;
+    let missed = elapsed_periodic_ticks(index, generation, config, base, tick, now);
     let extra = missed.saturating_sub(1);
     let left = config
         .limits
@@ -957,7 +976,7 @@ fn advance_periodic_blocked(
     let period = ms(config.source.period_ms.unwrap_or(1));
     let base = slot.runtime.base;
     let tick = slot.runtime.tick;
-    let missed = (now.saturating_sub(base)) / period + 1;
+    let missed = elapsed_periodic_ticks(index, generation, config, base, tick, now);
     let left = config
         .limits
         .max_fires
