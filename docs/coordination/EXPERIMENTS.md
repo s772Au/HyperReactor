@@ -164,7 +164,7 @@
 - 当前记录未提供 seed 对应的 GPUHub job、执行命令、环境版本和公开 artifact/hash 链接。该项只作研究索引，不进入 release gate、运行时准确率结论或设备动作决策。
 
 
-## Host specialist observation validation · #921
+## Host specialist observation validation · #922
 
 - 基线：69c9d6bdf1e4f1a8affecfeaee54005ebbb10d4a
 - host::specialist_observation::advise 只做 schema、provenance、freshness、confidence、revocation 和 cancellation 校验。
