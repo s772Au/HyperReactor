@@ -1,0 +1,14 @@
+{
+  "schema": "hyperreactor.slue-hvb.asr-lowrank-small-wave/1",
+  "dataset": "ASAPP SLUE-HVB / Gridspace-Stanford Harper Valley",
+  "audio_model": "openai/whisper-small (locally pinned, frozen)",
+  "text_model": "distilbert multilingual (locally pinned, frozen)",
+  "training": {"head": "LayerNorm -> rank32 linear bottleneck -> GELU -> hidden64 linear -> GELU -> classifier", "seeds": {"gpuhub_a": 211, "gpuhub_b": 212}},
+  "runs": [
+    {"resource": "gpuhub-a", "all_accuracy": 0.945833333333333, "all_macro_f1": 0.945824868469032, "non_overlap_accuracy": 0.963917525773196, "threshold": 0.7, "selective_accuracy": 0.973544973544973, "selective_coverage": 0.974226804123711, "head_p95_ms": 0.253272, "checkpoint_bytes": 220489, "checkpoint_sha256": "27f30ee0f97daea0bbfd404eb17e4759d6a4c7c5d24dd70a3732c14f7815b40c"},
+    {"resource": "gpuhub-b", "all_accuracy": 0.945833333333333, "all_macro_f1": 0.945787214818161, "non_overlap_accuracy": 0.969072164948454, "threshold": 0.7, "selective_accuracy": 0.973821989528796, "selective_coverage": 0.984536082474227, "head_p95_ms": 0.118984, "checkpoint_bytes": 220489, "checkpoint_sha256": "d7c1b205e08031c498e7b44b476f52c85acda34a71d18743999fb44435b59cde"}
+  ],
+  "comparison": {"baseline": "Whisper-small calibrated concat head", "baseline_checkpoint_bytes": 1197129, "result": "The rank-32 head reduces checkpoint size by about 81.6 percent and keeps mean head p95 below 0.19 ms. Accuracy and selective coverage are below the calibrated 192-unit head, so this is a footprint/latency Pareto candidate, not a universal replacement."},
+  "contract": {"query_or_none_only": true, "overlap_status": "abstain", "execution_authorized": false, "effect_invoked": false, "receipt_order_strict": null, "trigger_replay": "not run in this head-only training wave", "empty_transcripts": 0},
+  "limitations": ["Bounded research dialog-act slice, not a production intent taxonomy.", "Whisper decoding is offline and batched rather than streaming microphone input.", "No source label maps to HyperReactor stop or redirect.", "Threshold is fixed at 0.70 and the low-rank head requires held-out confirmation before promotion."]
+}
