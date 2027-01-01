@@ -40,6 +40,33 @@ fn limits_with(context: u64) -> ModelLimits {
         .expect("a context override")
 }
 
+#[test]
+fn cached_summary_rejects_saturated_input_without_output_reserve() {
+    let mut pathological = limits();
+    pathological.context = u64::MAX;
+    pathological.max_output = 0;
+    pathological.default_output = 0;
+    pathological.text.ascii_bytes_per_token = f64::MIN_POSITIVE;
+
+    let item = text_item("user", "x");
+    let mut cache = AssemblyCache::new();
+    let segment = cache.segment(
+        SegmentKind::History,
+        1,
+        Readable::of(READER),
+        std::slice::from_ref(&item),
+        &pathological,
+    );
+    let items = vec![segment];
+    let parts = Parts::new("deepseek-flash", &pathological, READER).with_items(&items);
+    match assemble(&parts, &[]) {
+        Err(AssemblyError::OverBudget { over_by, .. }) => {
+            assert_eq!(over_by, 1, "the saturation sentinel reports a lower bound")
+        }
+        other => panic!("saturated input must fail closed: {other:?}"),
+    }
+}
+
 fn text_item(role: &str, text: &str) -> Value {
     json!({ "role": role, "content": [{ "type": "input_text", "text": text }] })
 }

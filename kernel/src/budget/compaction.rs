@@ -952,6 +952,27 @@ pub fn plan_compaction(
 
     let limit = report.limit;
     let mut total = report.total_tokens;
+    // A maxed total against a max-sized context is an upper-bound sentinel,
+    // so the estimator deliberately reports `fits = false` even though the
+    // representable values compare equal. Do not turn that sentinel back into
+    // an admitted compaction plan or emit edits based on an unknown total.
+    if !report.fits && total == u64::MAX && limit == u64::MAX {
+        return CompactionPlan {
+            before_tokens: total,
+            after_tokens: total,
+            limit,
+            steps: Vec::new(),
+            outcome: Outcome::Failed(Failure::OverBudget {
+                over_by: report.over_tokens.max(1),
+                fixed_tokens: report.fixed_tokens(),
+                blockers: blockers(&units, policy),
+            }),
+            notes: vec![
+                "saturated token total is an upper-bound sentinel; compaction cannot prove a fit"
+                    .to_owned(),
+            ],
+        };
+    }
     let mut steps = Vec::new();
     let mut notes = Vec::new();
     if total > limit {

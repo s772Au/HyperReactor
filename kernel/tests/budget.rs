@@ -122,6 +122,30 @@ fn saturated_total_does_not_fit_a_max_context_window() {
 }
 
 #[test]
+fn compaction_does_not_admit_a_saturated_max_context_total() {
+    let mut model = ModelLimits::deepseek();
+    model.context = u64::MAX;
+    model.max_output = 0;
+    model.default_output = 0;
+    model.text.ascii_bytes_per_token = f64::MIN_POSITIVE;
+    let request = one_segment(vec![Item::text(Role::User, "x")]);
+    let report = estimate(&request, &model);
+    let plan = plan_compaction(&report, &request.history(), &CompactionPolicy::default());
+    assert!(!plan.fits(), "the compaction outcome follows report.fits");
+    assert!(
+        plan.steps.is_empty(),
+        "an unknown saturated total is not edited"
+    );
+    assert_eq!(plan.before_tokens, u64::MAX);
+    assert_eq!(plan.after_tokens, u64::MAX);
+    assert!(matches!(
+        plan.failure(),
+        Some(Failure::OverBudget { over_by: 1, .. })
+    ));
+    assert!(plan.notes.iter().any(|note| note.contains("sentinel")));
+}
+
+#[test]
 fn image_tokens_follow_the_provider_window() {
     let model = ModelLimits::deepseek();
     let tokens = |w, h, d| model.image_tokens(&ImageShape::new(w, h, d));

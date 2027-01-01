@@ -143,6 +143,22 @@ pub struct BudgetReport {
     pub notes: Vec<String>,
 }
 
+/// Resolve the admission status for a saturating token total.
+///
+/// `u64::MAX` is the estimator's upper-bound sentinel. It cannot be admitted
+/// against a max-sized context because the exact total may be larger, even
+/// when the representable values compare equal.
+pub(crate) fn fit_status(total: u64, limit: u64) -> (u64, bool) {
+    let saturated = total == u64::MAX;
+    let fits = total <= limit && !(saturated && limit == u64::MAX);
+    let over_tokens = if fits {
+        0
+    } else {
+        total.saturating_sub(limit).max(1)
+    };
+    (over_tokens, fits)
+}
+
 impl BudgetReport {
     /// Tokens of one section, zero when the report has no such section.
     pub fn section(&self, kind: SectionKind) -> u64 {
@@ -420,18 +436,10 @@ pub(crate) fn assemble_report(
     let total_tokens = input_tokens.saturating_add(reserved_output);
     let limit = model.context;
     // Saturating arithmetic deliberately keeps reports representable, but a
-    // maxed total is only an upper bound. Treat the ambiguous max-context
-    // equality as over budget instead of admitting a request whose true cost
-    // may exceed u64::MAX. `over_tokens = 1` is the conservative lower bound
-    // for that sentinel case and keeps the report internally explicit.
-    let saturated_total = total_tokens == u64::MAX;
-    let fits = total_tokens <= limit && !(saturated_total && limit == u64::MAX);
-    let over_tokens = if fits {
-        0
-    } else {
-        total_tokens.saturating_sub(limit).max(1)
-    };
-    if saturated_total {
+    // maxed total is only an upper bound. The shared status helper treats the
+    // ambiguous max-context equality as over budget.
+    let (over_tokens, fits) = fit_status(total_tokens, limit);
+    if total_tokens == u64::MAX {
         notes.push("estimated token total saturated at u64::MAX; request fails closed".to_owned());
     }
 
