@@ -555,7 +555,7 @@ pub(crate) const REVOCATION_JOURNAL_SUFFIX: &str = ".revocations";
 const REVOCATION_JOURNAL_VERSION: u32 = 1;
 const REVOCATION_JOURNAL_MAX_ENTRIES: usize = 4096;
 const REVOCATION_JOURNAL_MAX_BYTES: usize = 4 * 1024 * 1024;
-static REVOCATION_JOURNAL_LOCKS: OnceLock<Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>>
+static REVOCATION_JOURNAL_LOCKS: OnceLock<Mutex<HashMap<PathBuf, Weak<Mutex<()>>>>>
     = OnceLock::new();
 static REVOCATION_JOURNAL_TMP: AtomicU64 = AtomicU64::new(0);
 
@@ -588,9 +588,9 @@ pub fn revocation_journal_lock_stats() -> RevocationJournalLockStats {
 }
 
 #[cfg(feature = "lock-diagnostics")]
-fn record_revocation_journal_wait(waited_ns: u64) {
+fn record_revocation_journal_acquisition(contended: bool, waited_ns: u64) {
     REVOCATION_JOURNAL_ACQUISITIONS.fetch_add(1, Ordering::Relaxed);
-    if waited_ns > 0 {
+    if contended {
         REVOCATION_JOURNAL_CONTENDED.fetch_add(1, Ordering::Relaxed);
         REVOCATION_JOURNAL_WAITED_NS.fetch_add(waited_ns, Ordering::Relaxed);
     }
@@ -599,13 +599,29 @@ fn record_revocation_journal_wait(waited_ns: u64) {
 #[inline]
 fn lock_revocation_journal<'a>(lock: &'a Mutex<()>) -> std::sync::MutexGuard<'a, ()> {
     #[cfg(feature = "lock-diagnostics")]
-    let started = std::time::Instant::now();
-    let guard = lock
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
-    #[cfg(feature = "lock-diagnostics")]
-    record_revocation_journal_wait(started.elapsed().as_nanos().min(u128::from(u64::MAX)) as u64);
-    guard
+    {
+        match lock.try_lock() {
+            Ok(guard) => {
+                record_revocation_journal_acquisition(false, 0);
+                return guard;
+            }
+            Err(std::sync::TryLockError::Poisoned(error)) => {
+                record_revocation_journal_acquisition(false, 0);
+                return error.into_inner();
+            }
+            Err(std::sync::TryLockError::WouldBlock) => {
+                let started = std::time::Instant::now();
+                let guard = lock.lock().unwrap_or_else(PoisonError::into_inner);
+                let waited_ns = started.elapsed().as_nanos().min(u128::from(u64::MAX)) as u64;
+                record_revocation_journal_acquisition(true, waited_ns);
+                return guard;
+            }
+        }
+    }
+    #[cfg(not(feature = "lock-diagnostics"))]
+    {
+        lock.lock().unwrap_or_else(PoisonError::into_inner)
+    }
 }
 
 fn journal_lock_for(path: Option<&Path>) -> Option<Arc<Mutex<()>>> {
@@ -625,12 +641,16 @@ fn journal_lock_for(path: Option<&Path>) -> Option<Arc<Mutex<()>>> {
         .unwrap_or_else(|| parent.join(path));
     let locks = REVOCATION_JOURNAL_LOCKS.get_or_init(|| Mutex::new(HashMap::new()));
     let mut locks = locks.lock().unwrap_or_else(PoisonError::into_inner);
-    Some(
-        locks
-            .entry(key)
-            .or_insert_with(|| Arc::new(Mutex::new(())))
-            .clone(),
-    )
+    // Keep only weak references so a short-lived archive does not pin its
+    // journal lock forever. Reaping dead keys on each lookup bounds the
+    // registry by currently live archive paths.
+    locks.retain(|_, lock| lock.strong_count() > 0);
+    if let Some(lock) = locks.get(&key).and_then(Weak::upgrade) {
+        return Some(lock);
+    }
+    let lock = Arc::new(Mutex::new(()));
+    locks.insert(key, Arc::downgrade(&lock));
+    Some(lock)
 }
 
 /// The sidecar journal path for an archive database path, or None when the
