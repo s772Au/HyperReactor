@@ -1,7 +1,7 @@
 # 合并队列
 
-更新时间：2027-01-01 09:19 UTC
-当前基线：`origin/main` `cc1f614ccbdb9cfce490d478c20c5310d086ee58`
+更新时间：2027-01-01 09:34 UTC
+当前基线：`origin/main` `4fe285199faf98307b276c761c2594079c367042`
 
 ## 候选条件
 
@@ -18,7 +18,7 @@
 当前候选（2027-01-01 09:19 UTC 快照）：
 
 - **#966** `test(trigger): restore regressions for periodic catch-up fixes`：3 个原子测试提交，仅改 `kernel/tests/kernel_contract.rs`，用于补齐 #959 合入时丢失的 4 个回归；本地 `kernel_contract` 52 项通过，等待 GitHub CI 与独立复核。
-- **#962** `perf(trigger): use scheduler model buckets directly`：触及 `kernel/src/triggers.rs`，尚未纳入本 QA 线的审计结论，不作为可合入候选；在它处理前 admission 批次（含 legacy periodic 修复）暂不推送以免文件重叠。
+- **#962** `perf(trigger): use scheduler model buckets directly`：触及 `kernel/src/triggers.rs`，有未解决的退休槽 expiry 无效唤醒审查意见，不作为可合入候选；在它处理前 admission 批次（含 legacy periodic 修复）暂不推送以免文件重叠。
 - **#958** `fix: harden audited runtime paths and enforce CI ratchets` 与 **#963** research/harness evaluator：保持开放，等待各自文件边界、CI 与独立复核。
 - **#959** 已合入 `842b0a7d`，但外部单提交丢失回归且破坏原子提交门禁；只能由 #966 补测试，不能改写已合入历史。**#960** 文档刷新已被 Governance 关闭并由当前刷新取代。
 
@@ -51,3 +51,4 @@
 
 - #957 以与 #958 代码等价、仅缺 main 已合入研究文档的证据自动关闭为重复项；评论保留 #958 引用与重开条件。#958/#956/#938 随后由 Governance 关闭，#956 曾合入后退回。
 - #966 是当前唯一由本 QA 线提交的代码候选（测试补救）；#962 占用 `kernel/src/triggers.rs` 期间，本地 admission 批次不推送。
+- #967 记录 Rust 1.99/1.101 Clippy baseline drift（#958 CI ratchet 线相关）；在 pin 工具链、独立复核差异与刷新基线前不视为可关闭，也不作为代码候选。
