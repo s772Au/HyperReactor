@@ -1,0 +1,15 @@
+{
+  "resource": "deepseek-go-1",
+  "model": "deepseek-v4.1-flash-eco-1214",
+  "provider_mode": "resource-queue/deepseek-subscription",
+  "task_id": "deepseek-harness-a2-heldout",
+  "queue_state": "ready",
+  "capacity": 10,
+  "leases": 0,
+  "exit_code": 0,
+  "outcome": "stopped",
+  "model_requests": 1,
+  "stdout": "hr-host: panel http://127.0.0.1:53421/\nhr-host: run run-1a2cde6ccd1-7950-1\n{\"drained\":true,\"effects\":{\"applied\":0,\"denied\":0,\"dispatched\":0,\"rejected\":0,\"uncertain\":0},\"events\":{\"dropped\":0,\"emitted\":18,\"written\":null},\"exit_code\":0,\"jsonl\":null,\"manifest\":null,\"model\":{\"admission_charges\":1,\"admission_inflight\":0,\"requests\":1,\"rounds\":1},\"model_requests\":1,\"model_rounds\":1,\"outcome\":\"stopped\",\"panel\":\"http://127.0.0.1:53421/\",\"rounds\":1,\"run_id\":\"run-1a2cde6ccd1-7950-1\",\"triggers\":1}\n",
+  "stderr": "",
+  "proposal": "D:\\DSHD\\workspace\\HyperReact\\HyperReactor\\.orchestrator\\evidence\\deepseek-proposal-1798750798546.json"
+}

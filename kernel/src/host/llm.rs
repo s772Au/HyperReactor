@@ -17,9 +17,6 @@
 //! syntax and the kernel decodes it again under the recipe's offers.
 //!
 //! Owned by task T05. See `docs/ARCHITECTURE.md` section 6 and `docs/HOST-LLM.md`.
-mod schedule;
-pub(super) use schedule::ModelRounds;
-
 use super::{
     Host,
     assembly::{self, Assembled, AssemblyError},
@@ -205,6 +202,9 @@ pub struct ModelRound {
     pub output: Vec<Value>,
     /// Prefix accounting for the host's synthesized assistant messages.
     pub stream_text: StreamText,
+    /// Bounded transport event variant names for diagnostics. This does not
+    /// retain provider payloads or model text.
+    pub event_types: Vec<String>,
     /// Calls enqueued in the current kernel stream.
     pub calls: Vec<CallRecord>,
     /// Last stable effect id handed out in this round. It never resets when
@@ -698,12 +698,10 @@ fn start_at(host: &mut Host, id: RoundId, now: u64, compaction_depth: u8) {
         host.fail_round(id, "input assembly failed: history prefix is not authorized for this principal", now);
         return;
     }
-    // Stop is consumed at the start of model work and again before the
+    // Voice Stop is consumed at the start of model work and again before the
     // request can be sent: a long symbol refresh/assembly must not leak a new
     // model request after the local Stop latch was set.
-    if host.stop_checkpoint(now) || host.is_estopped() {
-        return;
-    }
+    if host.voice_stop_checkpoint(now) { return; }
     // A queued SQL-change signal carries derived rows; re-validate its
     // read-authorization epoch before any of it is rendered into the request.
     #[cfg(feature = "sqlite")]
@@ -843,9 +841,7 @@ fn start_at(host: &mut Host, id: RoundId, now: u64, compaction_depth: u8) {
             "content": [{"type": "input_text", "text": text}]
         }));
     }
-    if host.stop_checkpoint(now) || host.is_estopped() {
-        return;
-    }
+    if host.voice_stop_checkpoint(now) { return; }
     // The volatile tail is computed while the round still holds its Turn (so
     // an actual Grace round is visible), then appended only to the final
     // outgoing request below. Nothing is written to `round.suffix`,
@@ -873,26 +869,17 @@ fn start_at(host: &mut Host, id: RoundId, now: u64, compaction_depth: u8) {
     // A Stop that arrived during notice/parser preparation is checked again
     // before the Turn enters the kernel stream. Restore it into the round so
     // the existing estop path aborts it; no request is sent after this point.
-    if host.stop_requested() {
+    if host.voice_stop_pending() {
         if let Some(state) = host.round_mut(id) {
             state.turn = Some(turn);
         }
-        let _ = host.stop_checkpoint(now);
+        let _ = host.voice_stop_checkpoint(now);
         return;
     }
     // Assembly already refused a host without a model transport.
     let Some(transport) = host.model.clone() else {
         unreachable!("assembly refuses a round without a model transport");
     };
-    // Never log an unsent request as pending when a shared model or
-    // accelerator is full. Any later failure drops this local reservation.
-    if let Err(reason) = transport.reserve_dispatch(&mut dispatch) {
-        if let Some(state) = host.round_mut(id) {
-            state.turn = Some(turn);
-        }
-        host.fail_round(id, &reason, now);
-        return;
-    }
     let cancel = CancelToken::new();
     // The transport sends through this sink: it counts an event before it
     // sends it, wakes the host after it, and marks the stream closed when the
@@ -931,11 +918,11 @@ fn start_at(host: &mut Host, id: RoundId, now: u64, compaction_depth: u8) {
         return;
     }
     // Stop can arrive while the write-ahead file is being synced.
-    if host.stop_requested() {
+    if host.voice_stop_pending() {
         if let Some(state) = host.round_mut(id) {
             state.turn = Some(turn);
         }
-        host.stop_checkpoint(now);
+        host.voice_stop_checkpoint(now);
         return;
     }
     turn.set_evidence(evidence_us, evidence_deadline_us);
@@ -954,16 +941,6 @@ fn start_at(host: &mut Host, id: RoundId, now: u64, compaction_depth: u8) {
             return;
         }
     };
-    // No model round owns the stream until after this handoff. A stop
-    // during open_stream must release it here without invoking transport.
-    if host.stop_requested() {
-        let kernel = host.harness.kernel_mut();
-        let _ = kernel.abort_stream(stream, now);
-        let _ = kernel.collect_stream(stream, &mut host.window);
-        host.abort_round_without_turn(id, "stopped before model dispatch", now);
-        host.stop_checkpoint(now);
-        return;
-    }
     transport.stream_dispatch(dispatch, cancel.clone(), sink);
     // The drain wakes the host's own loop when it first sees the source
     // closed, and reads the host's clock for its time bound: under `run()` that
@@ -1082,6 +1059,7 @@ fn start_at(host: &mut Host, id: RoundId, now: u64, compaction_depth: u8) {
         suffix: commit_suffix,
         output: Vec::new(),
         stream_text: StreamText::default(),
+        event_types: Vec::new(),
         calls: Vec::new(),
         next_effect_id: 0,
         dispatched_effects: BTreeSet::new(),
@@ -1132,9 +1110,12 @@ fn dispatch_during_model_pump(host: &mut Host, now: u64) {
     }
 }
 
-/// Advance ready model rounds without blocking on the transport.
+/// Advance every model round the host owns. Never blocks.
 pub fn pump(host: &mut Host, now: u64) {
-    schedule::pump_ready(host, now);
+    let ids: Vec<RoundId> = host.llm_rounds.iter().map(|round| round.id).collect();
+    for id in ids {
+        pump_round(host, id, now);
+    }
 }
 
 /// Whether **all** in-flight model rounds can advance by internal state
@@ -1187,9 +1168,10 @@ pub(super) fn all_rounds_immediately_ready(host: &Host) -> bool {
 /// Cancel one model round: the transport is asked to stop, the kernel stream
 /// is aborted and the device withdraws what has not started.
 pub fn cancel_round(host: &mut Host, id: RoundId, reason: &str, now: u64) {
-    let Some(mut round) = host.llm_rounds.take(id) else {
+    let Some(index) = host.llm_rounds.iter().position(|round| round.id == id) else {
         return;
     };
+    let mut round = host.llm_rounds.swap_remove(index);
     abort(host, &mut round, reason, now);
     if !end_aborted(host, &mut round, now) {
         // Effects are still in flight; the next step settles them.
@@ -1199,7 +1181,7 @@ pub fn cancel_round(host: &mut Host, id: RoundId, reason: &str, now: u64) {
 
 /// Ask every model round to stop. The estop path calls it.
 pub fn cancel_all(host: &mut Host, reason: &str, now: u64) {
-    let rounds = host.llm_rounds.take_all();
+    let rounds = std::mem::take(&mut host.llm_rounds);
     for mut round in rounds {
         abort(host, &mut round, reason, now);
         if !end_aborted(host, &mut round, now) {
@@ -1220,10 +1202,11 @@ fn cancel_detached(host: &mut Host, mut round: ModelRound, now: u64) {
 }
 
 fn pump_round(host: &mut Host, id: RoundId, now: u64) {
-    let Some(mut round) = host.llm_rounds.take(id) else {
+    let Some(index) = host.llm_rounds.iter().position(|round| round.id == id) else {
         return;
     };
-    sync_timeline(&host.bus, &host.rounds, &mut round);
+    let mut round = host.llm_rounds.swap_remove(index);
+    sync_timeline(host, &mut round, now);
     let cancelled = host.is_estopped()
         || host
             .round(id)
@@ -1261,6 +1244,7 @@ fn pump_round(host: &mut Host, id: RoundId, now: u64) {
                     text,
                     output,
                     stream_text,
+                    event_types,
                     first_token,
                     stream,
                     protocol,
@@ -1275,6 +1259,7 @@ fn pump_round(host: &mut Host, id: RoundId, now: u64) {
                     text,
                     output,
                     stream_text,
+                    event_types,
                     first_token,
                     stream: *stream,
                     protocol: *protocol,
@@ -1302,17 +1287,7 @@ fn pump_round(host: &mut Host, id: RoundId, now: u64) {
             }
             // What the batch sealed runs now, in sealing order, on the whole
             // round; what the batch reported ends the stream.
-            let mut sealed = std::mem::take(&mut outcome.queued).into_iter();
-            while let Some(queued) = sealed.next() {
-                if host.stop_checkpoint(now) || host.is_estopped() {
-                    // The parser can seal several commands in a single
-                    // event. Account for the entire unexecuted suffix.
-                    for item in std::iter::once(queued).chain(sealed) {
-                        round.refuse(&item, "estopped before intent dispatch");
-                    }
-                    cancel_detached(host, round, now);
-                    return;
-                }
+            for queued in std::mem::take(&mut outcome.queued) {
                 intents::apply_stream(host, &mut round, queued, now);
             }
             if let Some(reason) = outcome.failure {
@@ -1347,7 +1322,7 @@ fn pump_round(host: &mut Host, id: RoundId, now: u64) {
             poll_calls(host, &mut round, now);
             intents::resume_effects(host, &mut round, now);
             dispatch_during_model_pump(host, now);
-            sync_timeline(&host.bus, &host.rounds, &mut round);
+            sync_timeline(host, &mut round, now);
             report_undispatched_rejections(host, &mut round, now);
             if host.is_estopped() {
                 cancel_detached(host, round, now);
@@ -1365,7 +1340,7 @@ fn pump_round(host: &mut Host, id: RoundId, now: u64) {
             poll_calls(host, &mut round, now);
             intents::resume_effects(host, &mut round, now);
             dispatch_during_model_pump(host, now);
-            sync_timeline(&host.bus, &host.rounds, &mut round);
+            sync_timeline(host, &mut round, now);
             report_undispatched_rejections(host, &mut round, now);
             if host.is_estopped() {
                 cancel_detached(host, round, now);
@@ -1446,16 +1421,12 @@ fn pump_round(host: &mut Host, id: RoundId, now: u64) {
                 && round.held.is_empty()
             {
                 report_undispatched_rejections(host, &mut round, now);
-                if host.stop_checkpoint(now) || host.is_estopped() {
-                    cancel_detached(host, round, now);
-                    return;
-                }
                 commit(host, &mut round, now);
             }
         }
         ModelState::Done => {}
     }
-    sync_timeline(&host.bus, &host.rounds, &mut round);
+    sync_timeline(host, &mut round, now);
     report_undispatched_rejections(host, &mut round, now);
     emit_refusals(host, &mut round, now);
     if round.state != ModelState::Done {
@@ -1481,7 +1452,7 @@ fn report_undispatched_rejections(host: &mut Host, round: &mut ModelRound, now: 
     // the bridge's emitted events before deciding whether a helper rejection
     // is still missing: a dispatched effect whose bridge terminal already
     // happened must be left to that single terminal.
-    sync_timeline(&host.bus, &host.rounds, round);
+    sync_timeline(host, round, now);
     for call in &round.calls {
         let effect_id = call.effect_id;
         if round.settled_effects.contains(&effect_id) || round.dispatched_effects.contains(&effect_id) {
@@ -1548,6 +1519,7 @@ struct EventFields<'a> {
     text: &'a mut Vec<String>,
     output: &'a mut Vec<Value>,
     stream_text: &'a mut StreamText,
+    event_types: &'a mut Vec<String>,
     first_token: &'a mut bool,
     stream: Stream,
     protocol: Protocol,
@@ -1580,6 +1552,12 @@ fn handle_event(
     event: TransportEvent,
     now: u64,
 ) -> Signal {
+    if fields.event_types.len() < 32 {
+        let kind = event.kind();
+        if !fields.event_types.iter().any(|value| value == kind) {
+            fields.event_types.push(kind.to_owned());
+        }
+    }
     if fields.timeline.first_byte_us.is_none() {
         fields.timeline.first_byte_us = Some(now);
     }
@@ -2214,6 +2192,7 @@ fn finish_commit(
     }
     let _ = recorded;
     round.state = ModelState::Done;
+    host.capture_model_round_text(round);
     host.finish_round(round.id, decision, now);
 }
 
@@ -2456,6 +2435,7 @@ fn end_aborted(host: &mut Host, round: &mut ModelRound, now: u64) -> bool {
         .clone()
         .unwrap_or_else(|| "the round was cancelled".to_owned());
     emit_refusals(host, round, now);
+    host.capture_model_round_failure(round);
     // Device work that already started still has to settle.
     if round.calls.iter().any(|call| {
         matches!(
@@ -2583,24 +2563,29 @@ fn release_barriers(host: &mut Host, round: &mut ModelRound, now: u64) {
 }
 
 /// Record the stages this executor observes from the bridge and the ledger.
-fn sync_timeline(bus: &crate::obs::EventBus, rounds: &super::RoundTable, round: &mut ModelRound) {
-    let Some((cursor, events)) = bus.round_effects_since(round.id.get(), round.bus_cursor) else {
+fn sync_timeline(host: &Host, round: &mut ModelRound, _now: u64) {
+    let events = host.bus().snapshot(round.bus_cursor);
+    if events.is_empty() {
         return;
-    };
-    round.bus_cursor = cursor;
+    }
     // Another round can evict a dispatch or local output before the next
     // pump. Prefer the bridge's original timestamp over a later receipt.
     let mut first_action = round.timeline.first_action_us;
     if round.next_effect_id != 0
         && round.timeline.receipt_us.is_none()
-        && let Some(state) = rounds.get(round.id)
+        && let Some(state) = host.round(round.id)
     {
         first_action = first_action.or(state.timeline.first_action_us);
         round.timeline.commit_start_us = state.timeline.commit_start_us;
         round.timeline.commit_end_us = state.timeline.commit_end_us;
         round.timeline.receipt_us = state.timeline.receipt_us;
     }
+    let id = round.id.get();
     for event in events {
+        round.bus_cursor = round.bus_cursor.max(event.seq);
+        if event.round != Some(id) {
+            continue;
+        }
         // Remember which effects have a bridge dispatch and which already
         // carry a terminal event, so a rejection reported below is never a
         // second terminal for one of them.
@@ -2628,7 +2613,7 @@ fn sync_timeline(bus: &crate::obs::EventBus, rounds: &super::RoundTable, round: 
         && let Some(at) = first_action
     {
         round.timeline.first_action_us = Some(at);
-        bus.emit(
+        host.bus.emit(
             at,
             EventKind::RoundFirstAction,
             Some(round.source),
@@ -2642,8 +2627,15 @@ fn profile_of(host: &Host, id: RoundId) -> (crate::inference::Effort, Protocol) 
     host.round(id)
         .and_then(|state| state.config.as_ref())
         .map(|config| {
-            let profile = crate::triggers::plan::profile(&config.inference);
-            (profile.effort, profile.protocol)
+            let effort = match config.inference.effort {
+                crate::contract::config::Effort::None => crate::inference::Effort::None,
+                crate::contract::config::Effort::Low => crate::inference::Effort::Low,
+                crate::contract::config::Effort::Medium => crate::inference::Effort::Medium,
+                crate::contract::config::Effort::High => crate::inference::Effort::High,
+                crate::contract::config::Effort::Xhigh => crate::inference::Effort::Xhigh,
+                crate::contract::config::Effort::Max => crate::inference::Effort::Max,
+            };
+            (effort, assembly::protocol_of(config))
         })
         .unwrap_or((crate::inference::Effort::None, Protocol::Functions))
 }

@@ -228,7 +228,6 @@ impl Clock for ManualClock {
 #[derive(Clone, Default)]
 pub struct StopHandle {
     inner: DeadlineWait,
-    reason: Arc<OnceLock<String>>,
 }
 
 impl StopHandle {
@@ -247,15 +246,8 @@ impl StopHandle {
         self.inner.wake();
     }
 
-    /// Ask the Host to stop at its next checkpoint and wake its loop.
+    /// Stop the loop. It finishes the pass it is in and returns.
     pub fn stop(&self) {
-        self.stop_with_reason("stop handle");
-    }
-
-    /// Preserve the first cause, even if the Host observes the request in
-    /// the middle of a step, before its outer control loop runs again.
-    pub fn stop_with_reason(&self, reason: &str) {
-        self.reason.get_or_init(|| reason.to_owned());
         self.inner.stop();
     }
 
@@ -1060,7 +1052,7 @@ pub struct Host {
     /// admission refusal, whose penalty is the instant admission can admit
     /// again, or a refusal the host cannot explain, which gets the same
     /// bounded backoff.
-    deferred: HashMap<Handle, Deferred>,
+    deferred: Vec<Deferred>,
     /// Rounds whose configuration asked for an exclusive program instance.
     exclusive_pending: Vec<RoundId>,
     next_event: u64,
@@ -1068,8 +1060,19 @@ pub struct Host {
     model_rounds: u64,
     /// Model requests the host sent. Zero with no model configured.
     model_requests: u64,
+    /// Last bounded free-text model proposal. The default host never writes
+    /// this value to an external sink.
+    last_model_text: Option<String>,
+    /// Bounded metadata for the last model output. Item types are safe to
+    /// retain for diagnostics without persisting hidden model content.
+    last_model_output_types: Vec<String>,
+    /// Bounded transport event variant names from the last model round.
+    last_model_event_types: Vec<String>,
+    /// Bounded category for a failed model round. This deliberately omits the
+    /// provider's error text and any request payload.
+    last_model_failure_kind: Option<String>,
     /// Model rounds in flight, driven by `host::llm` (T05).
-    llm_rounds: llm::ModelRounds,
+    llm_rounds: Vec<ModelRound>,
     /// Staged latency buckets of the model rounds (T05).
     latency: crate::timing::TimelineStore,
     /// Per-round latency window `collect_stream` writes (T05).
@@ -1469,12 +1472,16 @@ impl Host {
             preroll_reply_readiness_budget: crate::host::preroll::REPLY_READINESS_WALL_BUDGET,
             queued: Vec::new(),
             retry: Vec::new(),
-            deferred: HashMap::new(),
+            deferred: Vec::new(),
             exclusive_pending: Vec::new(),
             next_event: 0,
             model_rounds: 0,
             model_requests: 0,
-            llm_rounds: llm::ModelRounds::default(),
+            last_model_text: None,
+            last_model_output_types: Vec::new(),
+            last_model_event_types: Vec::new(),
+            last_model_failure_kind: None,
+            llm_rounds: Vec::new(),
             latency: crate::timing::TimelineStore::new(crate::timing::LatencyConfig {
                 capacity: samples,
                 ..crate::timing::LatencyConfig::default()
@@ -1802,6 +1809,137 @@ impl Host {
 
     pub fn config(&self) -> &HostConfig {
         &self.config
+    }
+
+    /// Return the latest bounded free-text model output for an explicit local
+    /// proposal capture. Callers decide whether and where to persist it.
+    pub fn last_model_text(&self) -> Option<&str> {
+        self.last_model_text.as_deref()
+    }
+
+    /// Return bounded output item type metadata from the last model round.
+    pub fn last_model_output_types(&self) -> &[String] {
+        &self.last_model_output_types
+    }
+
+    /// Return bounded transport event variant names from the last model round.
+    pub fn last_model_event_types(&self) -> &[String] {
+        &self.last_model_event_types
+    }
+
+    /// Return a bounded category for the latest failed model round without
+    /// retaining provider error details.
+    pub fn last_model_failure_kind(&self) -> Option<&str> {
+        self.last_model_failure_kind.as_deref()
+    }
+
+    /// Retain a bounded assistant response while the model round still owns
+    /// its output buffer. Compact/Symbols protocols keep text in `output`.
+    pub(crate) fn capture_model_round_text(&mut self, round: &ModelRound) {
+        self.last_model_text = None;
+        self.last_model_output_types.clear();
+        self.last_model_event_types = round.event_types.clone();
+        self.last_model_failure_kind = None;
+        for item in &round.output {
+            let Some(kind) = item.get("type").and_then(serde_json::Value::as_str) else {
+                continue;
+            };
+            if self.last_model_output_types.len() < 16
+                && !self.last_model_output_types.iter().any(|value| value == kind)
+            {
+                self.last_model_output_types.push(kind.to_owned());
+            }
+        }
+        let mut captured_text = round.text.join("");
+        if captured_text.is_empty() {
+            for item in &round.output {
+                if item.get("role").and_then(serde_json::Value::as_str) != Some("assistant") {
+                    continue;
+                }
+                let Some(content) = item.get("content").and_then(serde_json::Value::as_array)
+                else {
+                    continue;
+                };
+                for part in content {
+                    if part.get("type").and_then(serde_json::Value::as_str)
+                        != Some("output_text")
+                    {
+                        continue;
+                    }
+                    if let Some(text) = part.get("text").and_then(serde_json::Value::as_str) {
+                        captured_text.push_str(text);
+                    }
+                }
+            }
+        }
+        if !captured_text.is_empty() {
+            captured_text.truncate(64 * 1024);
+            self.last_model_text = Some(captured_text);
+        }
+    }
+
+    /// Retain only bounded diagnostics for a failed model round. Provider
+    /// error text is intentionally reduced to a stable local category.
+    pub(crate) fn capture_model_round_failure(&mut self, round: &ModelRound) {
+        self.last_model_text = None;
+        self.last_model_output_types.clear();
+        self.last_model_event_types = round.event_types.clone();
+        let reason = round.aborted.as_deref().unwrap_or("unknown").to_ascii_lowercase();
+        let status_class = reason
+            .split(|character: char| !character.is_ascii_digit())
+            .find_map(|token| (token.len() == 3).then(|| token.parse::<u16>().ok()).flatten())
+            .map(|status| match status {
+                400..=499 => "http_4xx",
+                500..=599 => "http_5xx",
+                _ => "http_other",
+            });
+        let category = if let Some(status) = status_class {
+            status
+        } else if reason.contains("timeout") || reason.contains("timed out") {
+            "timeout"
+        } else if reason.contains("401")
+            || reason.contains("403")
+            || reason.contains("unauthor")
+            || reason.contains("credential")
+        {
+            "auth"
+        } else if reason.contains("parse") || reason.contains("json") {
+            "parse"
+        } else if reason.contains("unsupported request") {
+            "unsupported"
+        } else if reason.contains("model ") && reason.contains("not allowed") {
+            "model_not_allowed"
+        } else if reason.contains("effort ") && reason.contains("not allowed") {
+            "effort_not_allowed"
+        } else if reason.contains("max_output_tokens") {
+            "output_limit"
+        } else if reason.contains("busy") {
+            "busy"
+        } else if reason.contains("invalid event") {
+            "invalid_event"
+        } else if reason.contains("incomplete stream") {
+            "incomplete"
+        } else if reason.contains("stream too large") {
+            "stream_too_large"
+        } else if reason.contains("connection")
+            || reason.contains("network")
+            || reason.contains("io error")
+        {
+            "io"
+        } else if reason.contains("transport") {
+            "transport"
+        } else if reason.contains("protocol") {
+            "protocol"
+        } else if reason.contains("archive") || reason.contains("assembly") {
+            "assembly"
+        } else if reason.contains("cancel") || reason.contains("stop") {
+            "cancelled"
+        } else if reason.contains("closed") || reason.contains("incomplete") {
+            "closed"
+        } else {
+            "other"
+        };
+        self.last_model_failure_kind = Some(category.to_owned());
     }
 
     pub fn kernel(&self) -> &Kernel {
@@ -2136,14 +2274,6 @@ impl Host {
         &self.latency
     }
 
-    /// Optionally share each model pump among at most this many ordinary
-    /// streams waiting only on transport. Voice, cancellation, dependencies
-    /// and settlement bypass the limit. None (default) serves every ready
-    /// stream. Each stream still has its own event, time and byte bounds.
-    pub fn set_model_batch_limit(&mut self, limit: Option<std::num::NonZeroUsize>) {
-        self.llm_rounds.limit = limit;
-    }
-
     /// Model rounds the host is driving.
     pub fn llm_rounds(&self) -> &[ModelRound] {
         &self.llm_rounds
@@ -2212,11 +2342,7 @@ impl Host {
         // Voice and temporary-raise budgets are binding effects of the host.
         // Refuse a value the configured admission cannot honour before any
         // slot is taken, instead of accepting a field that can never apply.
-        if let Some(reason) =
-            self.harness
-                .kernel()
-                .budget_refusal(config.budget_request(), None, now)
-        {
+        if let Some(reason) = self.harness.kernel().budget_refusal(&config, None, now) {
             return Err(RegisterError::Budget(reason));
         }
         let protocol = assembly::protocol_of(&config);
@@ -3066,11 +3192,12 @@ impl Host {
 
     /// Reconcile by grant identity, including silent cascades. Removing an
     /// entry cannot orphan its database row: either another recorded source
-    /// owns that exact row, or the host revokes it.
+    /// owns that exact row, or the host revokes it. The unchanged path does
+    /// no allocations, handle scans or database reads.
     #[cfg(feature = "sqlite")]
     fn reconcile_archive_reads(&mut self, withdraw_self: Option<Handle>) {
-        // Read the live SQL rows (including revocation filtering) only
-        // for this pass. The same row must satisfy both legacy
+        // Read the live SQL rows (including revocation filtering) once
+        // per holder for this pass. The same row must satisfy both legacy
         // adoption and fingerprint matching. Never reuse this snapshot for
         // a later pass, access decision or destructive revoke.
         let mut by_holder = HashMap::<String, Vec<usize>>::new();
@@ -3078,19 +3205,8 @@ impl Host {
             by_holder.entry(entry.holder.clone()).or_default().push(index);
         }
         let mut rows = vec![false; self.archive_acl.len()];
-        // A small ledger is cheaper to query directly. An invalidated
-        // snapshot retries all holders, never just the last SQL chunk.
-        let mut batch = if by_holder.len() >= 4 {
-            self.archive
-                .reconciliation_rows(by_holder.keys().map(String::as_str).collect())
-        } else {
-            None
-        };
         for (holder, indices) in by_holder {
-            let grants = match &mut batch {
-                Some(all) => all.remove(&holder).unwrap_or_default(),
-                None => self.archive.live_holder_rows(&holder),
-            };
+            let grants = self.archive.live_holder_rows(&holder);
             for index in indices {
                 let entry = &mut self.archive_acl[index];
                 // The grant id is a primary key. A replacement with the
@@ -4250,7 +4366,8 @@ impl Host {
     /// Commit and dispatch every kernel job that is ready. The device bridge
     /// re-checks permission, freshness and final validation at this point.
     pub fn dispatch_effects(&mut self, now: u64) -> usize {
-        if self.stop_checkpoint(now) {
+        if self.voice_stop_pending() {
+            self.voice_stop_checkpoint(now);
             return 0;
         }
         // Recompute the declaration installation immediately before the only
@@ -4268,16 +4385,11 @@ impl Host {
         };
         // Observe Stop again after write-ahead and inside each final check.
         // Only the Host consumes the latch, after bridge borrows are released.
-        let voice = self
-            .config
-            .voice
-            .enabled
-            .then_some(&self.voice_inbox.shared.stop_latched);
-        let stop = || self.stop.is_stopped() || voice.is_some_and(|v| v.load(Ordering::SeqCst));
-        let sent =
-            self.bridge
-                .dispatch_interruptible(self.harness.kernel_mut(), now, &mut ctx, &stop);
-        self.stop_checkpoint(now);
+        let stop = self.config.voice.enabled.then_some(&self.voice_inbox.shared.stop_latched);
+        let sent = self.bridge.dispatch_interruptible(self.harness.kernel_mut(), now, &mut ctx, stop);
+        if self.voice_stop_pending() {
+            self.voice_stop_checkpoint(now);
+        }
         sent
     }
 
@@ -4316,7 +4428,7 @@ impl Host {
         let events = self
             .bridge
             .poll_messages(self.harness.kernel_mut(), now, &mut ctx, messages);
-        let mut follow_up = Vec::with_capacity(events.len());
+        let mut follow_up = Vec::new();
         for event in &events {
             match event {
                 BridgeEvent::Scene(info) => {
@@ -4495,9 +4607,6 @@ impl Host {
         payload: Option<serde_json::Value>,
     ) -> Result<usize, crate::tools::Error> {
         self.now = now;
-        if self.stop_checkpoint(now) || self.is_estopped() {
-            return Ok(0);
-        }
         // A direct Harness::tg grant/revoke since the last step is mirrored
         // before the first turn is dispatched (deliver/dispatch are public
         // entry points that can start a model round before the next step).
@@ -4536,56 +4645,24 @@ impl Host {
             .deliver_with(event, payload, now, |_handle| model)?;
         let refusals = self.harness.kernel_mut().take_admission_notices();
         self.drain_event_notices();
+        let started = turns.len();
         let started_handles: Vec<Handle> = turns.iter().map(Turn::source).collect();
         // An event refusal is already a real deferred wait on the delivery
         // instant; do not cause an extra real refusal on the next step.
         self.note_admission(now, refused_before, &started_handles, &refusals, releases);
         self.report_admission(now, refusals);
-        let started = self.dispatch_batch(turns, now, |host, turn| {
+        for turn in turns {
             if let Some(out) = replies.as_mut() && turn.target() == Target::Llm {
                 let source = turn.source();
                 let (sender, result) = std::sync::mpsc::sync_channel(1);
-                let round = host.dispatch_with_text(turn, None, now, Some(sender));
+                let round = self.dispatch_with_text(turn, None, now, Some(sender));
                 out.push(ModelTextReceipt { source, round, result });
             } else {
-                host.dispatch_turn(turn, None, now);
+                self.dispatch_turn(turn, None, now);
             }
-        });
+        }
         self.drive(now);
         Ok(started)
-    }
-
-    /// Admission has already charged every Turn. The iterator owns the
-    /// undispatched suffix, which estop cannot find in the round table.
-    /// Return its permits via normal lifecycle settlement. No synthetic
-    /// round, model receipt or successful execution for those turns.
-    fn dispatch_batch(
-        &mut self,
-        turns: Vec<Turn>,
-        now: u64,
-        mut dispatch: impl FnMut(&mut Self, Turn),
-    ) -> usize {
-        let mut remaining = turns.into_iter();
-        let mut started = 0;
-        while let Some(turn) = remaining.next() {
-            if self.stop_checkpoint(now) || self.is_estopped() {
-                for unstarted in std::iter::once(turn).chain(remaining) {
-                    let source = unstarted.source();
-                    self.harness.kernel_mut().fail(unstarted);
-                    self.bus.emit(
-                        now,
-                        EventKind::Other("trigger.dispatch_cancelled".into()),
-                        Some(source),
-                        None,
-                        json!({"reason": "estopped"}),
-                    );
-                }
-                break;
-            }
-            dispatch(self, turn);
-            started += 1;
-        }
-        started
     }
 
     /// Whether this event is delivered to a live Trigger on the voice lane:
@@ -4729,7 +4806,7 @@ impl Host {
     /// Drains the cross-thread mailbox and atomically latched Stop. Returns true
     /// when a Stop was consumed, so callers can skip all new work in this pass.
     fn voice_consume_control(&mut self, now: u64) -> bool {
-        if self.stop_checkpoint(now) {
+        if self.voice_latch_stop(now) {
             return true;
         }
         let indications: Vec<_> = {
@@ -4738,12 +4815,8 @@ impl Host {
             pending.drain(..).collect()
         };
         for VoiceMail { indication, reply } in indications {
-            if self.stop_checkpoint(now) {
-                return true;
-            }
-            if self.estopped.is_some() {
-                break;
-            }
+            if self.voice_latch_stop(now) { return true; }
+            if self.estopped.is_some() { break; }
             let ack = self.voice_indication(indication, now);
             if let Some(reply) = reply {
                 let _ = reply.try_send(ack);
@@ -4972,7 +5045,7 @@ impl Host {
         self.voice_retry = None;
         // Only the admitted Query arms a capture. A queued partial or a
         // duplicate cannot fan out, and no voice payload enters the watcher.
-        if self.config.capture.change.voice_query_anchor && !self.stop_requested() {
+        if self.config.capture.change.voice_query_anchor && !self.voice_stop_pending() {
             self.note_change_anchor(now);
         }
         self.bus.emit(now, EventKind::Other("voice.query".to_owned()), Some(owner), Some(round), json!({
@@ -5138,8 +5211,8 @@ impl Host {
         if supersedes.is_empty() {
             return self.voice_reject_ack(ind, now, "empty_supersedes");
         }
-        let mut unique = Vec::with_capacity(supersedes.len());
-        let mut seen = HashSet::with_capacity(supersedes.len());
+        let mut unique = Vec::new();
+        let mut seen = HashSet::new();
         for id in supersedes {
             if seen.insert(*id) { unique.push(*id); }
         }
@@ -5150,8 +5223,8 @@ impl Host {
         // voice round, replayed redirect) is ignored without side effects.
         self.voice_prune_rounds();
         let mut superseded = removed.clone();
-        let mut ignored = Vec::with_capacity(unique.len());
-        let mut cancelled_rounds = Vec::with_capacity(unique.len());
+        let mut ignored = Vec::new();
+        let mut cancelled_rounds = Vec::new();
         for id in &unique {
             if removed.contains(id) { continue; }
             let Some(active) = self.voice_rounds.get_mut(id).filter(|v| !v.redirected) else {
@@ -5164,7 +5237,7 @@ impl Host {
             // Cancellation may still have effects to settle. Consume Redirect
             // once, but keep this id reserved until voice_prune_rounds sees an end.
             active.redirected = true;
-            let in_llm = self.llm_rounds.by_id(rid).is_some();
+            let in_llm = self.llm_rounds.iter().any(|r| r.id == rid);
             if in_llm {
                 llm::cancel_round(self, rid, "voice_redirect", now);
             } else {
@@ -5273,34 +5346,18 @@ impl Host {
         self.voice_service_pending(now);
     }
 
-    /// Peek the voice stop latch without consuming it.
+    /// Early commit-point check used inside long host phases (model assembly
+    /// before any request send, preroll, effect dispatch). Consumes the same
+    /// atomic Stop latch and turns it into Host::estop("voice_stop").
+    pub(crate) fn voice_stop_checkpoint(&mut self, now: u64) -> bool {
+        self.voice_latch_stop(now)
+    }
+
+    /// Peek the latch without consuming it. Used by a model start that must
+    /// first put a locally-held Turn back into its round so estop can abort it
+    /// before the checkpoint consumes the Stop.
     pub(crate) fn voice_stop_pending(&self) -> bool {
-        self.config.voice.enabled
-            && self.voice_inbox.shared.stop_latched.load(Ordering::SeqCst)
-    }
-
-    /// True only on the transition. Later passes must still poll runners
-    /// and settle effects. New work must also test the terminal state.
-    fn stop_checkpoint(&mut self, now: u64) -> bool {
-        if self.voice_latch_stop(now) {
-            return true;
-        }
-        if self.estopped.is_none() && self.stop.is_stopped() {
-            self.now = now;
-            let stop = self.stop.clone();
-            self.estop(stop.reason.get().map_or("stop handle", String::as_str));
-            return true;
-        }
-        false
-    }
-
-    /// A holder of a detached Turn must restore ownership before consuming
-    /// the latch. A terminal Host remains closed even after consumption.
-    fn stop_requested(&self) -> bool {
-        self.estopped.is_some()
-            || self.stop.is_stopped()
-            || (self.config.voice.enabled
-                && self.voice_inbox.shared.stop_latched.load(Ordering::SeqCst))
+        self.config.voice.enabled && self.voice_inbox.shared.stop_latched.load(Ordering::SeqCst)
     }
 
     fn voice_prune_rounds(&mut self) {
@@ -5313,17 +5370,10 @@ impl Host {
     /// one pass instead of assembling a new turn against a stale base while
     /// the previous voice answer is Draining/Committing.
     fn voice_commit_in_flight(&self) -> bool {
-        self.voice_rounds
-            .values()
-            .filter(|active| !active.redirected)
-            .any(|active| {
-                self.llm_rounds.by_id(active.id).is_some_and(|round| {
-                    matches!(
-                        round.state,
-                        llm::ModelState::Draining | llm::ModelState::Committing
-                    )
-                })
-            })
+        self.voice_rounds.values().filter(|active| !active.redirected).any(|active| {
+            self.llm_rounds.iter().any(|round| round.id == active.id
+                && matches!(round.state, llm::ModelState::Draining | llm::ModelState::Committing))
+        })
     }
 
     pub fn estop(&mut self, reason: &str) {
@@ -5423,10 +5473,11 @@ impl Host {
     /// instant that has passed.
     pub fn step(&mut self, now: u64) -> usize {
         // A Stop already waiting at entry must not wait for a disk flush.
-        self.stop_checkpoint(now);
+        if self.voice_stop_pending() {
+            self.voice_stop_checkpoint(now);
+        }
         self.checkpoint_before_step(now);
         let started = self.step_inner(now);
-        self.stop_checkpoint(now);
         self.checkpoint_after_step(now);
         started
     }
@@ -5457,14 +5508,14 @@ impl Host {
             let tiny_pending = wait_tiny && self.preroll.pending_tiny_wait() > 0;
             let reply_pending = wait_due_reply && self.preroll.due_reply_inflight(now, due) > 0;
             if !tiny_pending && !reply_pending { break; }
-            let stop_requested = self.stop_requested();
+            let stop_requested = self.stop.is_stopped() || self.estopped.is_some() || self.voice_stop_pending();
             let elapsed = started.elapsed();
             if stop_requested || elapsed >= budget {
                 let why = if stop_requested { "interrupted by stop" } else { "bounded wall deadline expired" };
                 let mut preroll = std::mem::take(&mut self.preroll);
                 let _abandoned = preroll.abandon_readiness_wait(self, now, tiny_pending, reply_pending, due, budget, why);
                 self.preroll = preroll;
-                self.stop_checkpoint(now);
+                if self.stop.is_stopped() && self.estopped.is_none() { self.estop("stop handle"); }
                 return self.estopped.is_some();
             }
             // Real blocking wait on the host's notification object (Windows
@@ -5510,7 +5561,9 @@ impl Host {
             // recipe menu aligned with live grants and approvals.
             macro_host::refresh_all(self, now);
         }
-        self.stop_checkpoint(now);
+        if self.stop.is_stopped() && self.estopped.is_none() {
+            self.estop("stop handle");
+        }
         self.poll_device(now);
         if self.estopped.is_some() {
             // An emergency stop settles rounds, invocations and device
@@ -5620,29 +5673,30 @@ impl Host {
             // instant at which it may be tried: the scheduler would only
             // refuse it once more, and a due instant it keeps offering is a
             // due instant it keeps refusing.
-            let deferred = &self.deferred;
             let mut sources = Vec::new();
+            let deferred = &self.deferred;
             if let Ok(turns) = self.harness.ready_skipping(
                 now,
                 |handle| {
                     deferred
-                        .get(&handle)
-                        .is_some_and(|wait| wait.at.is_none_or(|at| at > now))
+                        .iter()
+                        .any(|wait| wait.handle == handle && wait.at.is_none_or(|at| at > now))
                         || cold_handles.contains(&handle)
                 },
                 |_handle| model,
             ) {
                 self.drain_tick_events();
                 self.drain_event_notices();
-                sources.reserve(turns.len());
-                pass = self.dispatch_batch(turns, now, |host, turn| {
+                for turn in turns {
+                    if self.voice_stop_checkpoint(now) || self.estopped.is_some() {
+                        self.deferred.clear();
+                        self.drive(now);
+                        return started + pass;
+                    }
                     sources.push(turn.source());
-                    let deadline = host.due.get(&turn.source()).copied();
-                    host.dispatch_turn(turn, deadline, now);
-                });
-                if self.is_estopped() {
-                    self.drive(now);
-                    return started + pass;
+                    let deadline = self.due.get(&turn.source()).copied();
+                    self.dispatch_turn(turn, deadline, now);
+                    pass += 1;
                 }
             }
             let refusals = self.harness.kernel_mut().take_admission_notices();
@@ -5702,7 +5756,7 @@ impl Host {
         // the handle again in this pass, and a refusal records it anew. An
         // entry that is still waiting keeps its instant.
         self.deferred
-            .retain(|_, wait| wait.at.is_none_or(|at| at > now));
+            .retain(|wait| wait.at.is_none_or(|at| at > now));
         if self.config.concurrency.admission.is_none() || !self.model_configured() {
             return;
         }
@@ -5713,13 +5767,6 @@ impl Host {
         }
         let kernel = self.harness.kernel();
         let mut waits = Vec::new();
-        let started: HashSet<_> = started.iter().copied().collect();
-        // Last scheduler refusal wins. Direct sends never become retries.
-        let reasons: HashMap<_, _> = refusals
-            .iter()
-            .filter(|notice| notice.attempt != Attempt::Direct)
-            .map(|notice| (notice.record.handle, notice.record.reason))
-            .collect();
         for (index, slot) in kernel.slots.iter().enumerate() {
             let handle = Handle {
                 kernel: kernel.id,
@@ -5728,12 +5775,16 @@ impl Host {
             };
             if !started.contains(&handle)
                 && self.startable_now(slot, handle, now)
-                && !self.deferred.contains_key(&handle)
+                && !self.deferred.iter().any(|known| known.handle == handle)
             {
                 // What kind of refusal parked it decides whether a release
                 // alone can admit it again. The refusals of this pass are
                 // drained by the caller once, before the report is emitted.
-                let refusal = reasons.get(&handle).copied();
+                let refusal = refusals
+                    .iter()
+                    .rev()
+                    .find(|notice| notice.attempt != Attempt::Direct && notice.record.handle == handle)
+                    .map(|notice| notice.record.reason);
                 let at = self.admission_retry_at(now, handle, refusal);
                 let version = kernel
                     .state(handle)
@@ -5747,8 +5798,7 @@ impl Host {
                 });
             }
         }
-        self.deferred
-            .extend(waits.into_iter().map(|wait| (wait.handle, wait)));
+        self.deferred.extend(waits);
     }
 
     /// Whether a parked wait still describes a live item: the same
@@ -5758,10 +5808,23 @@ impl Host {
     /// anything; the scheduler itself decides what the new state allows.
     fn wait_live(&self, wait: &Deferred, now: u64) -> bool {
         let kernel = self.harness.kernel();
-        let Some(slot) = kernel.lookup(wait.handle) else {
+        let Some(slot) = kernel.slots.get(wait.handle.slot()) else {
             return false;
         };
-        if slot.expiry_us().is_some_and(|expiry| now >= expiry) {
+        let current = Handle {
+            kernel: kernel.id,
+            slot: wait.handle.slot(),
+            generation: slot.generation,
+        };
+        if current != wait.handle {
+            return false;
+        }
+        let expired = match (&slot.config, &slot.schedule) {
+            (Some(config), _) => config.limits.expires_at_us.is_some_and(|e| now >= e),
+            (None, Some(plan)) => now >= plan.config.expires_us,
+            (None, None) => true,
+        };
+        if expired {
             return false;
         }
         let version = kernel
@@ -5821,7 +5884,7 @@ impl Host {
         };
         let mut waits = std::mem::take(&mut self.deferred);
         let mut stale: Vec<Handle> = Vec::new();
-        waits.retain(|_, wait| {
+        waits.retain(|wait| {
             if !self.wait_live(wait, now) {
                 stale.push(wait.handle);
                 return false;
@@ -5892,10 +5955,9 @@ impl Host {
         // A handle that is no longer waiting forgets when it started. A capped
         // event pending has no global refusal/deferred row yet, so keep its
         // wait start while its pending offer exists.
+        let waiting: Vec<Handle> = self.deferred.iter().map(|wait| wait.handle).collect();
         let kernel = self.harness.kernel();
-        self.waiting_since.retain(|handle, _| {
-            self.deferred.contains_key(handle) || kernel.has_pending_event(*handle)
-        });
+        self.waiting_since.retain(|handle, _| waiting.contains(handle) || kernel.has_pending_event(*handle));
     }
 
     /// Defer every item that is due and can start: the scheduler refused it
@@ -5919,7 +5981,7 @@ impl Host {
         // clock: the 10 ms unexplained fallback must not turn them into a
         // poll or rewrite their cause. Only a wait whose retry instant came,
         // a stale handle, a released lane or a recovered clock leaves here.
-        waits.retain(|_, wait| {
+        waits.retain(|wait| {
             if !self.wait_live(wait, now) {
                 stale.push(wait.handle);
                 return false;
@@ -5943,19 +6005,18 @@ impl Host {
                 slot: index,
                 generation: slot.generation,
             };
-            if self.startable_now(slot, handle, now) && !waits.contains_key(&handle) {
-                waits.insert(
+            if self.startable_now(slot, handle, now)
+                && !waits.iter().any(|known| known.handle == handle)
+            {
+                waits.push(Deferred {
                     handle,
-                    Deferred {
-                        handle,
-                        at: Some(at),
-                        refusal: None,
-                        releases,
-                        version: kernel
-                            .state(handle)
-                            .map_or(0, |state| state.version().get()),
-                    },
-                );
+                    at: Some(at),
+                    refusal: None,
+                    releases,
+                    version: kernel
+                        .state(handle)
+                        .map_or(0, |state| state.version().get()),
+                });
             }
         }
         self.deferred = waits;
@@ -6045,23 +6106,30 @@ impl Host {
                 if halted(slot) || exhausted(slot) || single_round(slot) {
                     return false;
                 }
-                let Some(plan) = slot.dispatch else {
+                if slot.active as u32 >= config.effective_max_inflight() {
                     return false;
-                };
-                if plan.capped(slot.active) || plan.waits_for_prefix(slot.active) {
+                }
+                // follow=true is a dependency contract: a periodic Trigger
+                // waits for its leader (skip/coalesce/catch-up accounts for
+                // the tick) instead of starting a same-base sibling.
+                if config.target.kind == TargetKind::Llm
+                    && config.context.follow
+                    && config.source.kind == crate::contract::config::SourceKind::Periodic
+                    && slot.active > 0
+                {
                     return false;
                 }
                 if kernel.target_of(config).is_none() {
                     return false;
                 }
-                if plan.model && !self.model_configured() {
+                if config.target.kind == TargetKind::Llm && !self.model_configured() {
                     return false;
                 }
                 match slot.state {
                     crate::State::PendingGrace => true,
                     crate::State::Running => {
                         slot.runtime.owed > 0
-                            || slot.scheduled_us(handle.slot()).is_some_and(|at| at <= now)
+                            || kernel.next_due_us(handle).is_some_and(|at| at <= now)
                             || kernel.pending_event_startable(handle, now)
                     }
                     _ => false,
@@ -6078,28 +6146,12 @@ impl Host {
                 }
                 match slot.state {
                     crate::State::PendingGrace => true,
-                    crate::State::Running => {
-                        slot.scheduled_us(handle.slot()).is_some_and(|at| at <= now)
-                    }
+                    crate::State::Running => kernel.next_due_us(handle).is_some_and(|at| at <= now),
                     _ => false,
                 }
             }
             (None, None) => false,
         }
-    }
-
-    /// Check the bounded cold-start exclusion list without scanning every
-    /// excluded handle for every slot. `cold_start_periodic_handles` emits
-    /// one current-generation handle per slot in ascending slot order. Keep a
-    /// short-list linear path for the common case and use the sorted slot
-    /// index once the list reaches the D5-sized fan-out.
-    fn is_skipped_handle(skipped: &[Handle], handle: Handle) -> bool {
-        if skipped.len() <= 8 {
-            return skipped.iter().any(|candidate| *candidate == handle);
-        }
-        skipped
-            .binary_search_by_key(&handle.slot(), |candidate| candidate.slot())
-            .is_ok_and(|index| skipped[index] == handle)
     }
 
     /// Whether an item is due and can start at `now`, other than the ones the
@@ -6119,12 +6171,9 @@ impl Host {
         let release_epoch = kernel.admission_release_epoch();
         for (index, slot) in kernel.slots.iter().enumerate() {
             let handle = Handle { kernel: kernel.id, slot: index, generation: slot.generation };
-            if Self::is_skipped_handle(skipped, handle) { continue; }
+            if skipped.contains(&handle) { continue; }
             if self.startable_now(slot, handle, now)
-                && !self
-                    .deferred
-                    .get(&handle)
-                    .is_some_and(|wait| self.wait_holds(wait, now, release_epoch))
+                && !self.deferred.iter().any(|wait| wait.handle == handle && self.wait_holds(wait, now, release_epoch))
             {
                 due.push(handle);
             }
@@ -6147,14 +6196,14 @@ impl Host {
                 slot: index,
                 generation: slot.generation,
             };
-            if Self::is_skipped_handle(skipped, handle) {
+            if skipped.contains(&handle) {
                 continue;
             }
             if self.startable_now(slot, handle, now)
                 && !self
                     .deferred
-                    .get(&handle)
-                    .is_some_and(|wait| self.wait_holds(wait, now, release_epoch))
+                    .iter()
+                    .any(|wait| wait.handle == handle && self.wait_holds(wait, now, release_epoch))
             {
                 return true;
             }
@@ -6171,12 +6220,6 @@ impl Host {
         self.prepare_admission(now);
         let mut settle_only = self.estopped.is_some();
         let mut stopped_now = false;
-        // An inner dispatch can itself consume a request. A transition
-        // during this pass also closes its remaining work. Passes that
-        // *began* stopped must still settle runners and device receipts.
-        let interrupted = |host: &mut Host, settling: bool| {
-            host.stop_checkpoint(now) || (!settling && host.is_estopped())
-        };
         // The production candidate feed runs on the host thread: it only
         // schedules/bounds one asynchronous request and swaps validated
         // snapshots; it never waits for the device. Both pumps check estop
@@ -6207,19 +6250,19 @@ impl Host {
         }
         let mut preroll = std::mem::take(&mut self.preroll);
         if !settle_only {
-            if interrupted(self, settle_only) {
+            if self.voice_stop_checkpoint(now) {
                 settle_only = true;
                 stopped_now = true;
                 preroll.clear();
             } else {
                 preroll.plan(self, now);
-                if interrupted(self, settle_only) {
+                if self.voice_stop_checkpoint(now) {
                     settle_only = true;
                     stopped_now = true;
                     preroll.clear();
                 } else {
                     preroll.poll(self, now);
-                    if interrupted(self, settle_only) {
+                    if self.voice_stop_checkpoint(now) {
                         settle_only = true;
                         stopped_now = true;
                         preroll.clear();
@@ -6242,7 +6285,7 @@ impl Host {
         // never advertised in a new round.
         if !stopped_now {
             macro_host::refresh_all(self, now);
-            if interrupted(self, settle_only) {
+            if self.voice_stop_checkpoint(now) {
                 settle_only = true;
                 stopped_now = true;
                 self.preroll.clear();
@@ -6256,7 +6299,7 @@ impl Host {
             // can read old authorization.
             #[cfg(feature = "sqlite")]
             self.sync_archive_acl();
-            if interrupted(self, settle_only) {
+            if self.voice_stop_checkpoint(now) {
                 settle_only = true;
                 stopped_now = true;
                 self.preroll.clear();
@@ -6268,32 +6311,27 @@ impl Host {
         if !stopped_now {
             macro_host::pump(self, now);
             let was_estopped = self.estopped.is_some();
-            let running = !was_estopped;
-            let mut runners = std::mem::take(&mut self.runners);
-            if interrupted(self, settle_only) {
+            if self.voice_stop_checkpoint(now) {
                 settle_only = true;
                 stopped_now = true;
                 self.preroll.clear();
             } else {
+                let mut runners = std::mem::take(&mut self.runners);
                 for runner in &mut runners {
-                    if interrupted(self, settle_only) {
+                    if self.voice_stop_checkpoint(now) {
                         settle_only = true;
                         stopped_now = true;
                         self.preroll.clear();
                         break;
                     }
-                    if !stopped_now {
-                        runner.poll(self, now);
-                        if !was_estopped && self.estopped.is_some() {
-                            settle_only = true;
-                            stopped_now = true;
-                            self.preroll.clear();
-                            break;
-                        }
+                    runner.poll(self, now);
+                    if !was_estopped && self.estopped.is_some() {
+                        settle_only = true;
+                        stopped_now = true;
+                        self.preroll.clear();
+                        break;
                     }
                 }
-                // A runner can raise Stop while the detached vector is being
-                // polled. Cancel every remaining worker before restoring it.
                 if !was_estopped {
                     if let Some(reason) = self.estopped.clone() {
                         for runner in &mut runners {
@@ -6301,20 +6339,11 @@ impl Host {
                         }
                     }
                 }
-                if running && self.is_estopped() {
-                    let reason = self.estop_reason().unwrap_or("estop").to_owned();
-                    for runner in &mut runners {
-                        runner.cancel_all(self, &reason);
-                    }
-                    stopped_now = true;
-                    settle_only = true;
-                }
+                self.runners = runners;
             }
-            self.runners = runners;
-
             if !stopped_now {
                 macro_host::pump(self, now);
-                if interrupted(self, settle_only) {
+                if self.voice_stop_checkpoint(now) {
                     settle_only = true;
                     stopped_now = true;
                     self.preroll.clear();
@@ -6325,7 +6354,7 @@ impl Host {
         // parser work, a runner or a pre-roll preparation must prevent any
         // not-yet-dispatched effect from reaching the device in this pass.
         if !stopped_now {
-            if interrupted(self, settle_only) {
+            if self.voice_stop_checkpoint(now) {
                 settle_only = true;
                 stopped_now = true;
                 self.preroll.clear();
@@ -6333,7 +6362,7 @@ impl Host {
         }
         if !stopped_now {
             self.dispatch_effects(now);
-            if interrupted(self, settle_only) {
+            if self.voice_stop_checkpoint(now) {
                 settle_only = true;
                 stopped_now = true;
                 self.preroll.clear();
@@ -6499,7 +6528,7 @@ impl Host {
             }
         }
         let release_epoch = self.harness.kernel().admission_release_epoch();
-        for wait in self.deferred.values() {
+        for wait in &self.deferred {
             if self.wait_holds(wait, now, release_epoch) {
                 if let Some(at) = wait.at {
                     offer(at);
@@ -6515,7 +6544,7 @@ impl Host {
         // its stream, a commit that can run — gets the next instant. It became
         // advanceable inside the step that ended, and nothing outside the host
         // will wake the loop for it.
-        for round in self.llm_rounds.iter() {
+        for round in &self.llm_rounds {
             #[cfg(feature = "sqlite")]
             if let Some(llm::PendingPublication { point, deadline, .. }) = &round.pending_publication {
                 // Normally the writer wakes us. Check the stamp as well in
@@ -6598,11 +6627,22 @@ impl Host {
             if slot.state == crate::State::Vacant {
                 continue;
             }
-            if let Some(at) = slot.scheduled_us(index) {
+            let handle = Handle {
+                kernel: kernel.id,
+                slot: index,
+                generation: slot.generation,
+            };
+            if let Some(at) = kernel.next_due_us(handle) {
                 offer(at);
             }
-            if let Some(expiry) = slot.expiry_us() {
-                offer(expiry);
+            match (&slot.config, &slot.schedule) {
+                (Some(config), _) => {
+                    if let Some(expiry) = config.limits.expires_at_us {
+                        offer(expiry);
+                    }
+                }
+                (None, Some(plan)) => offer(plan.config.expires_us),
+                (None, None) => {}
             }
         }
         wake
@@ -8109,13 +8149,6 @@ impl Host {
         text_reply: Option<model_text::Sender>,
     ) -> RoundId {
         turn.wake_on_reply(&self.stop.inner);
-        if self.stop_checkpoint(now) || self.is_estopped() {
-            // The public dispatch API and nested calls require an id for
-            // this already-issued turn, even when no executor can start.
-            let id = self.begin_round(turn, now);
-            self.fail_round(id, "estopped before dispatch", now);
-            return id;
-        }
         macro_host::refresh_all(self, now);
         let source = turn.source();
         let target = turn.target();
@@ -8166,11 +8199,6 @@ impl Host {
         if let Some(state) = self.rounds.get_mut(id) {
             state.deadline_us = deadline;
             state.text_reply = text_reply.map(model_text::Pending::new);
-        }
-        // TriggerFired/RoundStarted observers may request stop. The turn
-        // and receipt now belong to the round, so estop will settle both.
-        if self.stop_checkpoint(now) || self.is_estopped() {
-            return id;
         }
         if matches!(target, Target::Llm) {
             #[cfg(feature = "sqlite")]
@@ -8844,33 +8872,6 @@ fn tool_trigger_config(program: u64, function: &str) -> TriggerConfig {
     // A tool Trigger serves for the life of the host.
     config.limits.expires_at_us = Some(u64::MAX);
     config
-}
-
-
-#[cfg(test)]
-mod skipped_handle_tests {
-    use super::*;
-
-    fn handle(slot: usize) -> Handle {
-        Handle { kernel: 7, slot, generation: 3 }
-    }
-
-    #[test]
-    fn large_sorted_exclusion_lists_use_slot_lookup_without_cross_generation_matches() {
-        let skipped: Vec<_> = (0..256).map(handle).collect();
-        assert!(Host::is_skipped_handle(&skipped, handle(128)));
-        assert!(Host::is_skipped_handle(&skipped, handle(255)));
-        assert!(!Host::is_skipped_handle(&skipped, handle(256)));
-        assert!(!Host::is_skipped_handle(&skipped, Handle { generation: 4, ..handle(128) }));
-    }
-
-    #[test]
-    fn short_exclusion_lists_keep_exact_handle_semantics() {
-        let skipped = [handle(2), handle(5), handle(9)];
-        assert!(Host::is_skipped_handle(&skipped, handle(5)));
-        assert!(!Host::is_skipped_handle(&skipped, Handle { generation: 4, ..handle(5) }));
-        assert!(!Host::is_skipped_handle(&skipped, handle(6)));
-    }
 }
 
 

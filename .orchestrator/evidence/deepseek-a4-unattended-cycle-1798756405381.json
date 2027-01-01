@@ -1,0 +1,19 @@
+{
+  "schema": 1,
+  "task_id": "deepseek-harness-a4-bounded-self-improvement",
+  "steps": [
+    {
+      "action": "rollback_existing",
+      "result": "ok"
+    },
+    {
+      "action": "deepseek",
+      "result": "captured",
+      "evidence": "D:\\DSHD\\workspace\\HyperReact\\HyperReactor\\.orchestrator\\evidence\\deepseek-harness-1798756405259.json",
+      "proposal": "D:\\DSHD\\workspace\\HyperReact\\HyperReactor\\.orchestrator\\evidence\\deepseek-proposal-1798756405264.json",
+      "max_output_tokens": 4096
+    }
+  ],
+  "ok": false,
+  "error": "file:///D:/DSHD/workspace/HyperReact/HyperReactor/tools/evaluate-self-improvement-proposal.mjs:15\r\nfunction reject(message) { throw new Error(message); }\r\n                                 ^\r\n\r\nError: candidate rollback is missing\r\n    at reject (file:///D:/DSHD/workspace/HyperReact/HyperReactor/tools/evaluate-self-improvement-proposal.mjs:15:34)\r\n    at file:///D:/DSHD/workspace/HyperReact/HyperReactor/tools/evaluate-self-improvement-proposal.mjs:60:112\r\n\r\nNode.js v24.20.0"
+}

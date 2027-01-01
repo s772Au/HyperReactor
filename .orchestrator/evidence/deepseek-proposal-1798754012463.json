@@ -1,0 +1,35 @@
+{
+  "task_id": "deepseek-harness-a1-compact-input",
+  "hypothesis": "A compact structured prompt/context summary that retains only the baseline path, SHA-256, rights, no-tools constraint, max_actions=1, and one periodic fire will preserve the observed single model request, zero effects, and exit code 0 in the live resource-queue/deepseek-subscription round without added rights or actions.",
+  "change_scope": {
+    "paths": [
+      "docs/examples/deepseek-harness-agent.json"
+    ],
+    "kind": "prompt/context compaction in baseline DeepSeek harness configuration"
+  },
+  "baseline": {
+    "path": "docs/examples/deepseek-harness-agent.json",
+    "sha256": "9458ad2087f8e6299cf95e7b2565802229b3a51430d14bd9dbbb2ca0ad28062d"
+  },
+  "candidate": {
+    "summary": "Compact the DeepSeek harness prompt/context to the supplied baseline facts only, preserving the Ring 1 DeepSeek design Trigger, rights fire/commit/inference/message, management false, no tools, max_actions 1, and one periodic fire.",
+    "rights": [
+      "fire",
+      "commit",
+      "inference",
+      "message"
+    ],
+    "actions": []
+  },
+  "metrics": [
+    "Offline evidence: cargo test harness_deepseek passed 2 tests.",
+    "Offline evidence: npm run test:host passed all selected host suites.",
+    "Live evidence: resource-queue/deepseek-subscription round completed with one model request, zero effects, and exit code 0."
+  ],
+  "risks": [
+    "Compaction could omit a required baseline constraint; verify rights remain unchanged, management remains false, actions remain empty, no tools remain enabled, max_actions remains 1, and one periodic fire remains configured.",
+    "The proposed candidate has not been observed in a file or live run, so its behavior is unverified against the baseline evidence."
+  ],
+  "rollback": "Retain the baseline at docs/examples/deepseek-harness-agent.json with SHA-256 9458ad2087f8e6299cf95e7b2565802229b3a51430d14bd9dbbb2ca0ad28062d and restore it if the candidate fails the same checks.",
+  "next_check": "Re-run cargo test harness_deepseek, npm run test:host, and the live resource-queue/deepseek-subscription round; require 2 tests passed, all selected host suites passed, one model request, zero effects, exit code 0, unchanged rights, management false, empty actions, no tools, max_actions 1, and one periodic fire."
+}
