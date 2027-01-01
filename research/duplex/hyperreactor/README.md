@@ -117,6 +117,18 @@ The independent `dsh/local-detector-prototype` worker was replayed on GPUHub-A a
 
 Each server also passed eight typed refusal probes for hidden CUDA, insufficient VRAM, tiny allocator budgets, missing weights and checksum tampering. The fixture basketball was classified as `clock`, so this evidence covers CUDA loading, bounded protocol behavior and read-only target observations. It does not establish real UI or camera accuracy, calibration, DPI mapping or device effects. Every result kept `execution_authorized=false`. No weights or rendered frames are committed.
 
+
+## GPUHub ASR and detector co-residency replay
+
+Both GPUHub servers loaded the local `faster-whisper-tiny` CUDA model and the CUDA-only SSDLite320 detector on the same RTX 4090 D. Three detector requests ran serially, followed by three detector requests while an ASR transcription overlapped in a separate thread. The replay used a public-domain 16 kHz WAV decoded into in-memory PCM and a procedural detector fixture. It remained read-only with `execution_authorized=false`.
+
+| server | ASR load (ms) | ASR transcription (ms) | detector serial p95 (ms) | detector concurrent p95 (ms) | free VRAM before / after ASR / after replay (MiB) |
+| --- | ---: | ---: | ---: | ---: | --- |
+| GPUHub-A | 197.707 | 73.911 | 72.513 | 132.074 | 23725.69 / 23629.69 / 23579.69 |
+| GPUHub-B | 146.765 | 81.179 | 57.998 | 115.713 | 23725.75 / 23629.75 / 23579.75 |
+
+Both servers completed the combined replay and produced the exact fixture sentence. Concurrent detector p95 increased relative to serial, which is a scheduler signal rather than a production latency guarantee. The test does not cover real microphone acoustics, camera accuracy, AEC, Host integration, network transport or device effects. No weights, raw audio or rendered frames are committed.
+
 ## Promotion boundary
 
 The results are advisory. The fixture fusion scores do not establish speech
