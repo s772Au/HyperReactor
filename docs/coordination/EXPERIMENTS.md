@@ -1,6 +1,6 @@
 # 公开实验记录
 
-更新时间：2027-01-01 05:05 UTC
+更新时间：2027-01-01 06:08 UTC
 这里只登记可公开复现的元数据。私有权重、密钥、原始音频和设备登录信息不进入仓库。
 
 ## GPUHub text-audio fast path
@@ -162,3 +162,17 @@
 - 覆盖 target seeds 81/84/86 与 motion seeds 83/85/87，运行于 GPUHub-A/B。
 - target 观察保持 read-only，motion 预测保持 advisory，场景与轨迹均为 synthetic。
 - 当前记录未提供 seed 对应的 GPUHub job、执行命令、环境版本和公开 artifact/hash 链接。该项只作研究索引，不进入 release gate、运行时准确率结论或设备动作决策。
+
+
+## SLUE-HVB real frozen-head replay · #925
+
+- 使用 ASAPP SLUE Phase 2 HVB 子集，公开记录 CC BY 4.0、数据 hash、500/240 bounded split、Whisper-tiny 与 multilingual DistilBERT frozen heads。
+- query/none 是研究映射，stop/redirect 在源 taxonomy 中缺失。46 条 overlap validation rows 强制 abstain，两个 GPUHub server 的 overlap abstain rate 都是 1.0。
+- 文本分支使用 reference transcript，结果不测 ASR word error、streaming partial transcript 或 capture-to-decision latency。execution_authorized=false，未调用设备动作。
+
+
+## Runtime follow-ups · #918 and #922
+
+- #918 closes failed browser stream collection by aborting and collecting the stream before releasing the turn. Its architecture-neutral planned-positions regression uses usize conversion with saturation.
+- #922 validates specialist observation schema, provenance, freshness, confidence, revocation and cancellation in an effect-free Host advice entry. It always returns execution_authorized=false and never creates a device action or receipt.
+- Dragonrange resident long-run evidence covers 10/10 release rounds at 13 passed / 0 failed / 15 ignored with no observed host/toolchain residue. Writable TEMP/TMP/TMPDIR is required. Existing evidence does not yet provide per-round RSS, PrivateBytes, HandleCount or thread deltas for resident/desktop, so it is not a memory-leak proof.
