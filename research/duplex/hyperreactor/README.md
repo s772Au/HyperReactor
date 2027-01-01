@@ -206,7 +206,7 @@ A second classical comparison is summarized in [evidence/MOT17-DIS-OPTICAL-FLOW-
 
 ## Public checkpoint bundle for Harness
 
-The selected small outputs from both GPUHub servers are now available in checkpoints/20270101/ with a machine-readable manifest and loading boundary. The bundle includes 136 non-empty Torch checkpoints under 5 MB each, totaling 71,934,544 bytes, including speech/text heads, target-presence and motion heads, optical-flow comparisons and their negative controls. The files remain advisory. Harness must keep the existing Trigger lifecycle, provenance and effect-free execution contract. Base-model snapshots, raw audio/video/frames, private derived datasets and the four large Faster R-CNN checkpoints are intentionally excluded.
+The selected small outputs from both GPUHub servers are now available in checkpoints/20270101/ with a machine-readable manifest and loading boundary. The bundle includes 138 non-empty Torch checkpoints under 5 MB each, totaling 72,754,018 bytes, including speech/text heads, target-presence and motion heads, optical-flow comparisons and their negative controls. The files remain advisory. Harness must keep the existing Trigger lifecycle, provenance and effect-free execution contract. Base-model snapshots, raw audio/video/frames, private derived datasets and the four large Faster R-CNN checkpoints are intentionally excluded.
 
 
 
@@ -384,4 +384,10 @@ The seed-191/192 threshold-0.85 transcript-consistency wave is summarized in [ev
 ## Speech Commands compact96 head
 
 The new speaker-disjoint Speech Commands compact96 wave is documented in [evidence/SPEECH-COMMANDS-COMPACT96-WAVE-20270101.md](evidence/SPEECH-COMMANDS-COMPACT96-WAVE-20270101.md). It trades 0.57 percentage points of mean accuracy for a 61.8% checkpoint reduction and a 10.4% lower head p95 than the 256-unit Whisper-small head. It remains advisory with source-label and frozen-encoder limitations.
+
+
+
+## Hidden64 weighted partial-revision head
+
+The public evidence [SLUE-HVB-PARTIAL-REVISION-HIDDEN64-WEIGHTED-WAVE-20270101](evidence/SLUE-HVB-PARTIAL-REVISION-HIDDEN64-WEIGHTED-WAVE-20270101.md) adds a 64-unit weighted-final head. Mean final accuracy is 0.918750, mean head p95 is 0.153554 ms and each checkpoint is 409,737 bytes. It remains advisory because this is an offline prefix approximation with query/none labels and no device replay.
 
