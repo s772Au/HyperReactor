@@ -1,9 +1,9 @@
 # 文件认领
 
-更新时间：2027-01-01 23:23 UTC
-核验基线：`origin/main` `9c6fde6d3c47e2d1438814f53ac90271180919eb`
+更新时间：2027-01-01 23:36 UTC
+核验基线：`origin/main` `5cdda7ed77b8f74a63f478a9b4d60141426e6c61`
 
-当前仅有 `docs/coordination/` 认领。#1130（`qa-preroll-finish-ownership`）已在三项 GitHub CI 全绿后合入 `9c6fde6d3c47e2d1438814f53ac90271180919eb`，释放 `kernel/src/host/preroll.rs` 与 docs/coordination 认领；#1122/#1124 已通过 #1128 释放；#1088/#1103/#1102/#1105 均已合入并释放。其余历史代码 claims 均已释放，研究 PR 仍按独立证据审查。
+当前仅有 `docs/coordination/` 认领。#1130（`qa-preroll-finish-ownership`）已在三项 GitHub CI 全绿后合入 `9c6fde6d3c47e2d1438814f53ac90271180919eb`，释放 `kernel/src/host/preroll.rs` 与 docs/coordination 认领；#1122/#1124 已通过 #1128 释放；#1088/#1103/#1102/#1105 均已合入并释放。其余历史代码 claims 均已释放，研究 PR 仍按独立证据审查。#1131 已在完整 hosted CI 通过后合入 `5cdda7ed77b8f74a63f478a9b4d60141426e6c61`，工具链漂移门禁已进入主线。
 
 当前无活动代码认领；#1130 已合入并释放，#1128 已合入 `144931c0`，#1125 已关闭为 stale superseded（未合入）；#1122、#1124、#1105、#1102、#1103 与 #1088 均已合入并释放对应 claims。
 

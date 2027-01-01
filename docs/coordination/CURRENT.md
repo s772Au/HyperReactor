@@ -1,7 +1,7 @@
 # 当前主线
 
-更新时间：2027-01-01 23:23 UTC
-核验基线：`origin/main` `9c6fde6d3c47e2d1438814f53ac90271180919eb`
+更新时间：2027-01-01 23:36 UTC
+核验基线：`origin/main` `5cdda7ed77b8f74a63f478a9b4d60141426e6c61`
 
 ## 已核验完成
 
@@ -313,3 +313,9 @@
 - 当前核验基线为 `origin/main` `9c6fde6d3c47e2d1438814f53ac90271180919eb`（**#1130 已合入** `fix(preroll): keep tracking owned by the latest encode attempt`；此前 `144931c0` #1128 治理账本、`2131e842` #1132 HVB threshold calibration research、`2356a2db` #1124 SSE 数据上限修复）。当前开放 PR 2 个：**#1131**（`ci: pin Clippy toolchain and block drift`，head `6a81c4f4`，base `9c6fde6d3c47e2d1438814f53ac90271180919eb`，三项 CI 运行中；非本 QA 认领）与 **#1133**（本账本刷新，docs-only）；开放 Issue 10 个（QA 机械关闭 0）；无活动代码认领，仅 `docs/coordination/`。
 - **#1130 已合入 `9c6fde6d3c47e2d1438814f53ac90271180919eb`**（head `32ada8e8`，base `144931c0`；代码 commit `5c1183e6` + 治理快照 `32ada8e8`，仅 `kernel/src/host/preroll.rs` 与 docs/coordination，三项 GitHub CI 全成功）：旧 `EncodeResult` 不再按同一 `BlockKey` 清空新 view 编码任务的 `tiny_inflight/reply_inflight/readiness_abandoned/inflight`；`inflight_owners: HashMap<BlockKey, Arc<FeedSnapshot>>` 记录 owner，`finish` 仅 owner 匹配时清理，`clear` 清空。独立复审 PASS（无 must-fix）；回归先红后绿；lib 496 passed/1 ignored、host_preroll 60、active_vision preroll 3。`qa-preroll-finish-ownership` claim 已释放。
 - #1128 已合入 `144931c0` 并释放 #1122/#1124 claims；#1125 已关闭 stale superseded；#1119 仍为 #1120 重复账本关闭记录。第二轮只读审计 triggers/admission/budget/obs/archive 无新候选；#1124 SSE 已合入 `2356a2db`，#1126/#1132 研究已合入。
+
+## 2027-01-01 QA 缺陷治理循环（23:36 UTC）
+
+- 当前核验基线为 `origin/main` `5cdda7ed77b8f74a63f478a9b4d60141426e6c61`。#1131 `ci: pin Clippy toolchain and block drift` 已在 rebase 到 #1130 后通过完整 hosted CI（core、trigger-regression、unix-adapter）并合入，Rust/Cargo 1.99.0 固定与版本漂移阻断进入主线。
+- #1130 `fix(preroll): keep tracking owned by the latest encode attempt` 已合入 `9c6fde6d`，独立复审 PASS，旧 `EncodeResult` 不再清理同键新任务 tracking。
+- #1133 是本次 docs-only 台账刷新。合并后开放 PR 为 0 个，开放 Issue 10 个，无活动代码认领，仅 `docs/coordination/` 共享文档边界。A2/A3 evaluator 语义债务仍保留在历史记录中，未作机械泛化。
