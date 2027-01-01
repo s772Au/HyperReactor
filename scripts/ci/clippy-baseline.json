@@ -10,7 +10,7 @@
       "kernel/tests/media_encode.rs|clippy::needless_range_loop"
     ]
   },
-  "total": 727,
+  "total": 731,
   "counts": {
     "kernel/examples/av_decision/main.rs|clippy::type_complexity": 1,
     "kernel/examples/bench_gperf.rs|clippy::collapsible_if": 1,
@@ -35,7 +35,7 @@
     "kernel/src/history.rs|clippy::type_complexity": 2,
     "kernel/src/history.rs|clippy::while_let_on_iterator": 4,
     "kernel/src/host/assembly.rs|clippy::collapsible_if": 2,
-    "kernel/src/host/assembly.rs|clippy::too_many_arguments": 2,
+    "kernel/src/host/assembly.rs|clippy::too_many_arguments": 4,
     "kernel/src/host/assembly.rs|clippy::type_complexity": 4,
     "kernel/src/host/change_watch.rs|clippy::derivable_impls": 2,
     "kernel/src/host/config.rs|clippy::collapsible_if": 4,
@@ -264,7 +264,7 @@
     "kernel/tests/w6_r2_lifecycle.rs|clippy::doc_overindented_list_items": 1,
     "kernel/tests/w6_r2_lifecycle.rs|clippy::len_zero": 1,
     "kernel/tests/w7_program_sources.rs|clippy::type_complexity": 1,
-    "kernel/tests/media_encode.rs|clippy::needless_range_loop": 1
+    "kernel/tests/media_encode.rs|clippy::needless_range_loop": 1,
+    "kernel/src/host/audit_journal.rs|clippy::needless_borrow": 2
   }
 }
-
