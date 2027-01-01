@@ -12,12 +12,13 @@ use super::event::{EventKind, ObsEvent, TriggerRef};
 use super::{number, percentile, text};
 use serde::Serialize;
 use serde_json::Value;
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
-/// Retained trigger-generation views. Unlike the other view bounds this is a
-/// crate-internal fixed limit (not a public config field); protected
-/// generations are never evicted to satisfy it.
-const MAX_TRIGGERS: usize = 256;
+/// Superseded trigger-generation views retained per projection. Unlike the
+/// other view bounds this is a crate-internal fixed limit (not a public config
+/// field). The newest generation of every `(kernel, slot)` is retained in
+/// addition to this history and is never evicted or skipped.
+const MAX_TRIGGER_HISTORY: usize = 256;
 
 /// Retention bounds of a projection. Counters are never bounded; the
 /// per-item views keep the most recent entries.
@@ -532,42 +533,53 @@ impl Projection {
         }
     }
 
-    /// Whether `reference` must stay in the retained trigger views: either an
-    /// open round still points at it (so `inflight` stays truthful), or it is
-    /// the newest generation of its kernel/slot. `incoming` is the reference
-    /// this event will insert, if any; a newer generation supersedes the old.
-    fn trigger_protected(&self, reference: TriggerRef, incoming: Option<TriggerRef>) -> bool {
-        if self
-            .open_rounds
-            .values()
-            .flatten()
-            .any(|open| *open == reference)
-        {
-            return true;
+    /// Newest retained generation of every `(kernel, slot)`. This active set is
+    /// bounded by the legal slot count of each kernel seen by the projection,
+    /// not by the history bound.
+    fn trigger_latest(&self) -> HashSet<TriggerRef> {
+        let mut newest: HashMap<(u64, u64), TriggerRef> = HashMap::new();
+        for reference in self.triggers.keys() {
+            newest
+                .entry((reference.kernel, reference.slot))
+                .and_modify(|current| {
+                    if reference.generation > current.generation {
+                        *current = *reference;
+                    }
+                })
+                .or_insert(*reference);
         }
-        if let Some(incoming) = incoming
-            && incoming.kernel == reference.kernel
-            && incoming.slot == reference.slot
-            && incoming.generation > reference.generation
-        {
-            return false;
-        }
-        !self.triggers.keys().any(|other| {
-            other.kernel == reference.kernel
-                && other.slot == reference.slot
-                && other.generation > reference.generation
-        })
+        newest.into_values().collect()
     }
 
-    /// Evict one unprotected view to make room for `incoming`: rotate through
-    /// the FIFO order, preferring finished/terminal generations first and
-    /// falling back to the oldest unprotected generation.
-    fn evict_one_trigger(&mut self, incoming: TriggerRef) -> bool {
+    /// Retained views that are not the newest generation of their slot.
+    fn trigger_history_len(&self, latest: &HashSet<TriggerRef>) -> usize {
+        self.triggers
+            .keys()
+            .filter(|reference| !latest.contains(reference))
+            .count()
+    }
+
+    /// Whether `reference` must stay in the retained trigger views: either an
+    /// open round still points at it (so `inflight` stays truthful), or it is
+    /// the newest generation of its kernel/slot.
+    fn trigger_protected(&self, reference: TriggerRef, latest: &HashSet<TriggerRef>) -> bool {
+        latest.contains(&reference)
+            || self
+                .open_rounds
+                .values()
+                .flatten()
+                .any(|open| *open == reference)
+    }
+
+    /// Evict one unprotected historical view: rotate through the FIFO order,
+    /// preferring finished/terminal generations first and falling back to the
+    /// oldest unprotected generation. Latest generations are never candidates.
+    fn evict_one_trigger(&mut self, latest: &HashSet<TriggerRef>) -> bool {
         let candidate = [true, false].into_iter().find_map(|terminal_only| {
             self.trigger_order.iter().copied().find(|reference| {
                 self.triggers.get(reference).is_some_and(|view| {
                     (!terminal_only || trigger_is_terminal(view))
-                        && !self.trigger_protected(*reference, Some(incoming))
+                        && !self.trigger_protected(*reference, latest)
                 })
             })
         });
@@ -587,15 +599,35 @@ impl Projection {
 
     fn trigger_view(&mut self, reference: TriggerRef, at_us: u64) -> Option<&mut TriggerView> {
         if !self.triggers.contains_key(&reference) {
-            while self.triggers.len() >= MAX_TRIGGERS && self.evict_one_trigger(reference) {}
-            if self.triggers.len() >= MAX_TRIGGERS {
-                // Every retained view is protected; skip the new view rather
-                // than evicting open-round/inflight or newest-generation state.
-                return None;
+            let superseded = self.triggers.keys().any(|other| {
+                other.kernel == reference.kernel
+                    && other.slot == reference.slot
+                    && other.generation > reference.generation
+            });
+            if superseded {
+                // Only superseded generations compete for the bounded history.
+                let latest = self.trigger_latest();
+                while self.trigger_history_len(&latest) >= MAX_TRIGGER_HISTORY
+                    && self.evict_one_trigger(&latest)
+                {}
+                if self.trigger_history_len(&latest) >= MAX_TRIGGER_HISTORY {
+                    // Every historical view is protected; skip this old view
+                    // rather than evicting in-flight state. Newest generations
+                    // are never skipped.
+                    return None;
+                }
             }
             self.triggers
                 .insert(reference, TriggerView::new(reference, at_us));
             self.trigger_order.push_back(reference);
+            if !superseded {
+                // A superseded generation (if any) moved from the latest set
+                // into history; trim the history back to its bound.
+                let latest = self.trigger_latest();
+                while self.trigger_history_len(&latest) > MAX_TRIGGER_HISTORY
+                    && self.evict_one_trigger(&latest)
+                {}
+            }
         }
         self.triggers.get_mut(&reference)
     }
