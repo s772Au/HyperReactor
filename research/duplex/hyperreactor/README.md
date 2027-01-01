@@ -206,7 +206,7 @@ A second classical comparison is summarized in [evidence/MOT17-DIS-OPTICAL-FLOW-
 
 ## Public checkpoint bundle for Harness
 
-The selected small outputs from both GPUHub servers are now available in checkpoints/20270101/ with a machine-readable manifest and loading boundary. The bundle includes 126 non-empty Torch checkpoints under 5 MB each, totaling 64,130,242 bytes, including speech/text heads, target-presence and motion heads, optical-flow comparisons and their negative controls. The files remain advisory. Harness must keep the existing Trigger lifecycle, provenance and effect-free execution contract. Base-model snapshots, raw audio/video/frames, private derived datasets and the four large Faster R-CNN checkpoints are intentionally excluded.
+The selected small outputs from both GPUHub servers are now available in checkpoints/20270101/ with a machine-readable manifest and loading boundary. The bundle includes 128 non-empty Torch checkpoints under 5 MB each, totaling 64,134,032 bytes, including speech/text heads, target-presence and motion heads, optical-flow comparisons and their negative controls. The files remain advisory. Harness must keep the existing Trigger lifecycle, provenance and effect-free execution contract. Base-model snapshots, raw audio/video/frames, private derived datasets and the four large Faster R-CNN checkpoints are intentionally excluded.
 
 
 
@@ -358,3 +358,8 @@ The coverage-constrained AMI head is summarized in [../evidence/AMI-REAL-DUPLEX-
 ## MOT17 detector-only association gate comparison
 
 The tuned detector-only association gate is summarized in [evidence/MOT17-DETECTOR-ONLY-ASSOCIATION-GATE-20270101.md](evidence/MOT17-DETECTOR-ONLY-ASSOCIATION-GATE-20270101.md) and [evidence/mot17-detector-only-association-gate-20270101.json](evidence/mot17-detector-only-association-gate-20270101.json). Proposal-only history with a 60 px link distance and two missed frames raises mean identity consistency to 87.61% on 1,650 windows. Alpha95t6 improves mean ADE/FDE but leaves p95 unchanged. Track sets differ from the previous configuration, so this is an advisory comparison and is not a default Trigger policy.
+
+
+## MOT17 detector-only association EMA candidate
+
+The proposal-only association EMA candidate is summarized in [evidence/MOT17-DETECTOR-ONLY-ASSOCIATION-EMA-20270101.md](evidence/MOT17-DETECTOR-ONLY-ASSOCIATION-EMA-20270101.md) and [evidence/mot17-detector-only-association-ema-20270101.json](evidence/mot17-detector-only-association-ema-20270101.json). With the tuned 60 px association gate and always-on velocity EMA alpha=.5, 1,650 holdout windows improve ADE/FDE/p95 by 12.695597/17.102975/84.159883 px against constant velocity. The result is advisory-only, one-sequence and one temporal holdout, and it is not a default Trigger policy.

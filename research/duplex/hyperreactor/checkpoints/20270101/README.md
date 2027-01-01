@@ -1,6 +1,6 @@
 # HyperReactor checkpoint bundle - 2027-01-01
 
-This directory contains 126 small, non-empty Torch checkpoints from the two GPUHub training runs, totaling 64,130,242 bytes. Every entry is listed in manifest.json with its source artifact, byte count, SHA-256 and review status.
+This directory contains 128 small, non-empty Torch checkpoints from the two GPUHub training runs, totaling 64,134,032 bytes. Every entry is listed in manifest.json with its source artifact, byte count, SHA-256 and review status.
 
 ## Intended use
 
@@ -79,3 +79,8 @@ This pair calibrates a threshold on IS1000a with target non-overlap coverage 0.5
 ## MOT17 detector-only association gate comparison
 
 The tuned proposal-only tracker uses confidence >= 0.2, a 60 px link distance and up to two missed frames. It produces 1,650 valid windows from 75 tracks with 87.61% mean identity consistency. Alpha95t6 leaves p95 unchanged, so both checkpoints are marked detector-association-gate-advisory-comparison in manifest.json.
+
+
+## MOT17 detector-only association EMA candidate
+
+The EMA alpha=.5 pair uses the tuned proposal-only association gate and produces 1,650 valid windows with 87.61% mean identity consistency. ADE/FDE/p95 improve to 10.650071/12.138110/47.616660 px. Both checkpoints are marked detector-association-ema-advisory-candidate in manifest.json. Outputs remain advisory-only and execution-free.
