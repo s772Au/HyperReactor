@@ -1,7 +1,7 @@
 # 当前主线
 
-更新时间：2027-01-01 11:50 UTC
-核验基线：`origin/main` `fd891b06a2ed0dd665df9a38d7e0f71751d50dfb`
+更新时间：2027-01-01 11:58 UTC
+核验基线：`origin/main` `106e1f17862dcd2f63889a3e9a5597b2c4bb4039`
 
 ## 已核验完成
 
@@ -109,10 +109,10 @@
 - 该记录使用 reference transcript，源 taxonomy 没有 stop/redirect 标签，不能解释为 ASR、真人对话、实时延迟或生产 Trigger 准确率。
 - 当前主线已核验到 `1d31ff36a71a87e252cfc19581f6be4624908329`，没有待合入的代码 PR；本次治理刷新 #926 已合入。
 
-## 2027-01-01 QA 缺陷治理循环（11:50 UTC）
+## 2027-01-01 QA 缺陷治理循环（11:58 UTC）
 
-- 当前核验基线为 `origin/main` `fd891b06a2ed0dd665df9a38d7e0f71751d50dfb`。#997 DR 长跑 harness 已在三项 GitHub CI 全绿后合入 `ab2e3962`；#1001/#1002 已合入并清理近期 Clippy 基线漂移；MOT17 文档证据批次已推进到 `fd891b06`。main CI 状态以 GitHub 实时为准，不宣称全绿。
-- 开放 PR 审计快照 3 个：#1008（QA archive 批次，head `caa756cc`，base `fd891b06`，3 个原子提交 AR1 `38c37b97`/AR3 `7133b39d`/AR2 `caa756cc`，6 文件含 `kernel/Cargo.toml` feature；独立复核 PASS，本地 lib 478 passed/1 ignored、fmt 与 Clippy ratchet PASS；已重放最新 main，GitHub 三项 CI 重跑中）、#1010（perf(trigger): ignore retired expiry buckets，head `bbf16dfa`，base `ab2e3962`，unix-adapter/trigger-regression 通过，core 运行中）和 #968（本账本刷新，head `6c9421ea`，docs-only）。#1000/#1005 已由 Governance 关闭为 superseded，不再列为候选。
+- 当前核验基线为 `origin/main` `106e1f17862dcd2f63889a3e9a5597b2c4bb4039`。#1010 perf(trigger) 已在三项 GitHub CI 全绿后合入 `106e1f17`；#997 DR 长跑 harness 已在三项 GitHub CI 全绿后合入 `ab2e3962`；#1001/#1002 已合入并清理近期 Clippy 基线漂移；MOT17 文档证据批次已推进到 `fd891b06`。main CI 状态以 GitHub 实时为准，不宣称全绿。
+- 开放 PR 审计快照 2 个：#1008（QA archive 批次，head `caa756cc`，base `fd891b06`，3 个原子提交 AR1 `38c37b97`/AR3 `7133b39d`/AR2 `caa756cc`，6 文件含 `kernel/Cargo.toml` feature；独立复核 PASS，本地 lib 478 passed/1 ignored、fmt 与 Clippy ratchet PASS；GitHub unix-adapter/trigger-regression 通过，core 运行中）和 #968（本账本刷新，docs-only，已同步到该基线）。#1010/#1000/#1005 已关闭，不再列为候选。
 - archive 批次残余边界：#1008 的 OS 锁完全串行化新版本；旧版 create_new/PID 协议仍有极小 unlink 窗口；恢复 writer 的等待入队可能阻塞维护线程直到健康 writer 排空有界通道；非 Unix/Windows 平台 fail-closed。独立复核要求的两项 AR1 竞态已修复并复测。
 - DR Win11 长跑已在镜像提交 `a02508b4860887b73fa2e4251da5699d3e279ada` 执行 `test:infra` 5 轮，5/5 通过，0 失败、0 超时。该镜像早于当前 main，结果只作为部署/资源基线，不替代当前提交的 CI。
 - 资源观察：DR 记录显示 Node 峰值约 63.5 MiB private、210 handles；rustc 编译峰值约 2.1 GiB private，不能归因于 Host 泄漏。原始日志留在 DR，不上传仓库。

@@ -1,7 +1,7 @@
 # 合并队列
 
-更新时间：2027-01-01 11:50 UTC
-当前基线：`origin/main` `fd891b06a2ed0dd665df9a38d7e0f71751d50dfb`
+更新时间：2027-01-01 11:58 UTC
+当前基线：`origin/main` `106e1f17862dcd2f63889a3e9a5597b2c4bb4039`
 
 ## 候选条件
 
@@ -15,10 +15,10 @@
 
 ## 当前候选
 
-当前候选（2027-01-01 11:50 UTC 快照）：
+当前候选（2027-01-01 11:58 UTC 快照）：
 
-- 当前开放 PR 共 3 个：**#1008** QA archive 批次（head `caa756cc`，base `fd891b06`，3 个原子提交；独立复核 PASS，本地 lib 478/1 ignored、fmt 与 Clippy ratchet PASS；已重放最新 main，三项 CI 重跑中）、**#1010** perf(trigger)（head `bbf16dfa`，base `ab2e3962`，unix-adapter/trigger-regression 通过，core 运行中）和 **#968** 协作账本刷新（docs-only）。
-- **#997** 已在 `ab2e3962` 合入，三个 CI 检查均通过；MOT17 文档推进到 `fd891b06`。#1001/#1002 已合入并从候选移除；#1000/#1005 由 Governance 关闭为 superseded 并保留分支/提交证据。
+- 当前开放 PR 共 2 个：**#1008** QA archive 批次（head `caa756cc`，base `fd891b06`，3 个原子提交；独立复核 PASS，本地 lib 478/1 ignored、fmt 与 Clippy ratchet PASS；unix-adapter/trigger-regression 通过，core 运行中）和 **#968** 协作账本刷新（docs-only）。
+- **#1010** 已在 `106e1f17` 合入，三项 CI 全绿；**#997** 已在 `ab2e3962` 合入，三个 CI 检查均通过；MOT17 文档推进到 `fd891b06`。#1001/#1002 已合入并从候选移除；#1000/#1005 由 Governance 关闭为 superseded 并保留分支/提交证据。
 
 此前 06:22 UTC 及更早的合并记录保留在下方历史段落；新候选以当前基线和当前候选清单为准。
 ## 待重查
