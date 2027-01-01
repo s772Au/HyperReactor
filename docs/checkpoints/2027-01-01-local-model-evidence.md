@@ -50,3 +50,10 @@ Lifecycle probes covered final, partial, stale, overlap, cancelled and low-confi
 Each trained control-head checkpoint completed 5,000 head-only CUDA inferences on its RTX 4090D. Across the two runs, mean p50/p95/p99 latency was 0.070998/0.074769/0.082012 ms, with mean peak allocated memory of 9.898926 MiB. Both probes used no effect and kept `execution_authorized=false`.
 
 This is a short head-only stability probe. It does not establish end-to-end ASR, microphone capture, AEC, network timing or device behavior.
+
+
+## Complete-template control-head holdout
+
+A harder two-server check held out complete base templates, so suffix variants from a phrase could not leak between training and validation. The frozen multilingual DistilBERT head used 240 training and 80 validation rows per run for `stop`, `redirect`, `query` and `none`. Mean accuracy was 0.812500, macro-F1 0.817023, selective coverage 0.693750, selective accuracy 0.890319 and head p95 0.208037 ms.
+
+Partial defer, stale, overlap, cancelled and low-confidence abstention probes all held at 1.0 with strict receipt ordering and no execution authorization. This is an authored synthetic generalization check and does not measure natural speech or production policy quality.
