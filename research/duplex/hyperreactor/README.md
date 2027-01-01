@@ -206,7 +206,7 @@ A second classical comparison is summarized in [evidence/MOT17-DIS-OPTICAL-FLOW-
 
 ## Public checkpoint bundle for Harness
 
-The selected small outputs from both GPUHub servers are now available in checkpoints/20270101/ with a machine-readable manifest and loading boundary. The bundle includes 122 non-empty Torch checkpoints under 5 MB each, totaling 63,701,986 bytes, including speech/text heads, target-presence and motion heads, optical-flow comparisons and their negative controls. The files remain advisory. Harness must keep the existing Trigger lifecycle, provenance and effect-free execution contract. Base-model snapshots, raw audio/video/frames, private derived datasets and the four large Faster R-CNN checkpoints are intentionally excluded.
+The selected small outputs from both GPUHub servers are now available in checkpoints/20270101/ with a machine-readable manifest and loading boundary. The bundle includes 124 non-empty Torch checkpoints under 5 MB each, totaling 64,126,452 bytes, including speech/text heads, target-presence and motion heads, optical-flow comparisons and their negative controls. The files remain advisory. Harness must keep the existing Trigger lifecycle, provenance and effect-free execution contract. Base-model snapshots, raw audio/video/frames, private derived datasets and the four large Faster R-CNN checkpoints are intentionally excluded.
 
 
 
@@ -348,3 +348,8 @@ The detector-proposal validation is summarized in [evidence/MOT17-DETECTOR-PROPO
 ## MOT17 detector-only association negative control
 
 The detector-only association result is summarized in [evidence/MOT17-DETECTOR-ONLY-ASSOCIATION-20270101.md](evidence/MOT17-DETECTOR-ONLY-ASSOCIATION-20270101.md) and [evidence/mot17-detector-only-association-20270101.json](evidence/mot17-detector-only-association-20270101.json). A greedy proposal-only tracker yields 1,376 windows with 75.65% mean identity consistency. Alpha95t6 leaves p95 FDE unchanged and only slightly improves ADE/FDE, so this is retained as a negative control and is not a Trigger candidate. Outputs remain advisory-only with execution_authorized=false.
+
+
+## AMI rank-32 coverage-constrained held-out diagnostic
+
+The coverage-constrained AMI head is summarized in [../evidence/AMI-REAL-DUPLEX-RANK32-COVERAGE50-TEMPCAL-HELDOUT-WAVE-20270102.md](../evidence/AMI-REAL-DUPLEX-RANK32-COVERAGE50-TEMPCAL-HELDOUT-WAVE-20270102.md) and [../evidence/AMI-REAL-DUPLEX-RANK32-COVERAGE50-TEMPCAL-HELDOUT-WAVE-20270102.json](../evidence/AMI-REAL-DUPLEX-RANK32-COVERAGE50-TEMPCAL-HELDOUT-WAVE-20270102.json). Disjoint-meeting calibration raises mean non-overlap coverage from 0.31 to 0.683333 while preserving all-row accuracy 0.797436 and macro-F1 0.769840. Mean selective accuracy falls to 0.865441 and seed thresholds diverge to 0.87 and 0.71, so the pair remains diagnostic and is not the default active candidate. Outputs remain query/none-only, overlap-abstaining and execution-free.
