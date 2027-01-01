@@ -899,7 +899,10 @@ fn rearm_periodic_preserving_ledger(
 
 /// Whether a source edit changes the timer cursor. Subscription details and
 /// condition/frame policies are hot without rearming the periodic cursor.
-fn source_rearms(before: &crate::contract::config::SourceConfig, after: &crate::contract::config::SourceConfig) -> bool {
+fn source_rearms(
+    before: &crate::contract::config::SourceConfig,
+    after: &crate::contract::config::SourceConfig,
+) -> bool {
     if before.kind != after.kind {
         return true;
     }
@@ -3317,7 +3320,9 @@ impl Kernel {
             if next.source.kind == SourceKind::FrameChange && s.state == State::PendingGrace {
                 s.state = State::Running;
             }
-            if before.source.kind == SourceKind::Periodic && next.source.kind == SourceKind::Periodic {
+            if before.source.kind == SourceKind::Periodic
+                && next.source.kind == SourceKind::Periodic
+            {
                 rearm_periodic_preserving_ledger(slot, s.generation, &next, now, &mut s.runtime);
             } else {
                 arm(&next, now, &mut s.runtime);
