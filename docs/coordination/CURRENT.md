@@ -1,7 +1,7 @@
 # 当前主线
 
-更新时间：2027-01-01 18:17 UTC
-核验基线：`origin/main` `9c61dbf1d6455a0229b1cb72a34bfa2c6f9f9e96`
+更新时间：2027-01-01 18:27 UTC
+核验基线：`origin/main` `d3dcca2690ec667fb218184645973552afc2ea13`
 
 ## 已核验完成
 
@@ -204,3 +204,10 @@
 - 开放 PR 审计快照 1 个：**#1053**（本账本刷新，docs-only）。主线在 #1068 合入后继续到 `9c61dbf1`（Document safe checkpoint loading in manifest；具体以 origin/main 为准），`76701cdd`/`a51e4931` 仍为 checkpoint 相关主线直接提交，不属于本轮 QA claim。开放 Issue 11 个、本轮 QA 机械关闭 0。
 - obs audit_journal 候选仍为已记录待决策项：异步有界队列允许 queue-full 丢弃与 docs/OBSERVABILITY.md:145 的同步/仅 byte-cap 丢弃承诺不一致，stats 用 max 合并少计；审计建议仅改文档 + 内部计数相加（不改公开结构/不阻塞 emit），契约违背按 P2、修正后 P3。本波未认领。
 - 复审补充：audit-budget 在 `19fc338b` 无新候选；audit-admission 在 `19fc338b` 无新候选；audit-triggers 后续未发现除已修复 source-rearm/fires 外的新高价值项。
+
+## 2027-01-01 QA 缺陷治理循环（18:27 UTC）
+
+- 当前基线为 `origin/main` `d3dcca2690ec667fb218184645973552afc2ea13`（#1072 research gated fusion diagnostic wave 合入；前一条为 `9c61dbf1` 安全检查点 manifest 文档）。开放 PR 快照仅 **#1053**（本账本刷新，docs-only）；#1072 已合入并从开放集合移除。开放 Issue 11 个、本轮 QA 机械关闭 0。
+- 新确认候选（audit-archive 在 9c61dbf1）：(1) P1 公共 checkpoint 回放脚本 `research/duplex/hyperreactor/minds14_real_paired_replay.py:44` 的 `make_head` 以 `torch.load(..., weights_only=False)` 加载 `--audio/text/fusion-checkpoint`，与 bundle README 要求仅用安全加载器/weights_only=True 冲突，恶意 checkpoint 可在加载阶段执行任意 Python 序列化代码；最小修复改为 `weights_only=True`/安全加载并校验 schema/classes/state_dict，补不执行哨兵的回归。(2) P2 `research/duplex/hyperreactor/checkpoint_loader.py:83-91` 读字节算 SHA-256 后仍按 path 调 `torch.load(path,...)`，校验与使用非同一文件（TOCTOU）；最小修复单次读数据后用 `io.BytesIO(data)` 加载且不再按路径重开。
+- 已认领 `qa-public-checkpoint-loader`（`research/duplex/hyperreactor/minds14_real_paired_replay.py`、`research/duplex/hyperreactor/checkpoint_loader.py`、`research/duplex/hyperreactor/test_checkpoint_loading_safety.py`），准备以两个原子 commit（P1/P2 各自）修复并先红后绿；不改公开模型/检查点格式，不改只读 advisory 边界。测试用标准库 fake torch 模块即可在未安装 torch 的环境确定性验证 weights_only 参数与校验字节加载路径。
+- 其他复审：audit-triggers 在 9c61dbf1 复核 #1068/#1062 无新候选；audit-budget/admission 在 19fc338b 无新候选；obs audit-journal 候选维持待决策记录，不在本波认领。
