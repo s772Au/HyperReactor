@@ -214,3 +214,9 @@ The selected small outputs from both GPUHub servers are now available in checkpo
 
 The latest two-server search compared baseline, low-dropout and class-balanced fusion heads over frozen Whisper-tiny decoder transcripts. Results and limitations are in [evidence/HVB-ASR-PARETO-HEAD-WAVE-20270101.md](evidence/HVB-ASR-PARETO-HEAD-WAVE-20270101.md) and [evidence/hvb-asr-pareto-head-wave-20270101.json](evidence/hvb-asr-pareto-head-wave-20270101.json). The reusable head source is [hvb_asr_pareto_head.py](hvb_asr_pareto_head.py). It remains advisory and uses an exploratory dev-set Pareto search, so the selected weights are comparison candidates rather than a production default.
 
+
+
+## Transcript-consistency negative comparison
+
+The bounded transcript-consistency head applies deletion, neutral-token substitution, prefix truncation and repetition perturbations while keeping the Whisper-tiny and DistilBERT encoders frozen. Its source is [hvb_asr_consistency_head.py](hvb_asr_consistency_head.py), and the negative comparison is summarized in [evidence/HVB-ASR-CONSISTENCY-HEAD-20270101.md](evidence/HVB-ASR-CONSISTENCY-HEAD-20270101.md). It is included for Harness regression and remains below the existing robust head, so it is not a production default.
+

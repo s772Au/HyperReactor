@@ -266,3 +266,9 @@ A two-server exploratory sweep compared baseline, low-dropout and class-balanced
 
 The source and machine-readable evidence are [hvb_asr_pareto_head.py](../research/duplex/hyperreactor/hvb_asr_pareto_head.py), [HVB-ASR-PARETO-HEAD-WAVE-20270101.md](../research/duplex/hyperreactor/evidence/HVB-ASR-PARETO-HEAD-WAVE-20270101.md) and [hvb-asr-pareto-head-wave-20270101.json](../research/duplex/hyperreactor/evidence/hvb-asr-pareto-head-wave-20270101.json). Both runs retained query/none-only semantics, overlap abstention, strict receipt order and execution_authorized=false.
 
+
+## Transcript-consistency negative comparison
+
+A frozen Whisper-tiny and multilingual DistilBERT head was trained with bounded transcript deletion, neutral-token substitution, prefix truncation and repetition plus a clean-to-corrupted KL consistency term. GPUHub-A clean/corrupted accuracy was 0.900000/0.912500 with corrupted selective accuracy 0.939560 at 0.938144 coverage and head p95 0.249382 ms. GPUHub-B was 0.908333/0.891667 with selective accuracy 0.923497 at 0.943299 coverage and p95 0.162449 ms. Mean corrupted selective accuracy was 0.931529, below the existing robust head. The wave is a negative comparison for Harness regression, with overlap abstention and execution_authorized=false.
+
+Source and report are hvb_asr_consistency_head.py and evidence/HVB-ASR-CONSISTENCY-HEAD-20270101.md.
