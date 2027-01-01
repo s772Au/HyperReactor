@@ -350,6 +350,29 @@ fn catch_up_debt_survives_a_full_inflight_ceiling() {
 }
 
 #[test]
+fn jittered_next_tick_is_not_missed_before_its_due() {
+    // Slot 3, generation 1, period 1000 ms, jitter span 400 ms. The
+    // deterministic jitter places tick 0 at 1_067_536 us and tick 1 at
+    // 2_024_937 us. Firing tick 0 late at 2_010_000 us is before tick 1 is
+    // actually due, so no missed-tick policy may consume or promise tick 1.
+    for (missed, max_catch_up) in [(Missed::Skip, None), (Missed::CatchUp, Some(1))] {
+        let mut config = periodic(1000, 1000);
+        config.source.jitter_ms = Some(400);
+        config.schedule.missed = missed;
+        config.schedule.max_catch_up = max_catch_up;
+        let mut k = Kernel::new(4);
+        let h = reg(&mut k, 3, config);
+        let turn = k.trigger(h, Event::Timer, 2_010_000, model).expect("tick 0 is due");
+        assert_eq!(k.finish(turn, Decision::Renew), Outcome::Continued);
+        assert_eq!(k.next_due_us(h), Some(2_024_937), "tick 1 keeps its jittered due ({missed:?})");
+        let ledger = k.tick_ledger(h).expect("tick ledger");
+        assert_eq!(ledger.ticks_skipped, 0, "tick 1 is not skipped before its due ({missed:?})");
+        assert_eq!(ledger.owed_pending, 0, "tick 1 is not owed before its due ({missed:?})");
+        assert!(k.ready(2_010_000, |_| true).is_empty(), "no early catch-up round ({missed:?})");
+    }
+}
+
+#[test]
 fn inflight_ceiling_stops_emission_without_queueing() {
     // 10 Hz with rounds that take 300 ms: three rounds are in flight when the
     // next slot arrives, four right after it starts.
