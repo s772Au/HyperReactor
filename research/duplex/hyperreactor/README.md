@@ -258,3 +258,8 @@ The two-server Whisper-small prefix/revision comparison is summarized in [eviden
 ## MINDs14 Whisper-small paired fusion wave
 
 The two-server Whisper-small plus text fusion comparison is summarized in [evidence/MINDS14-WHISPER-SMALL-FUSION-WAVE-20270101.md](evidence/MINDS14-WHISPER-SMALL-FUSION-WAVE-20270101.md) and [evidence/minds14-whisper-small-fusion-wave-20270101.json](evidence/minds14-whisper-small-fusion-wave-20270101.json). It improves the bounded Whisper-tiny comparison, while generic banking labels remain unmapped to HyperReactor policy labels.
+
+
+## Speech Commands Whisper-small keyword wave
+
+The two-server Whisper-small ten-keyword specialist is summarized in [evidence/SPEECH-COMMANDS-WHISPER-SMALL-WAVE-20270101.md](evidence/SPEECH-COMMANDS-WHISPER-SMALL-WAVE-20270101.md) and [evidence/speech-commands-whisper-small-wave-20270101.json](evidence/speech-commands-whisper-small-wave-20270101.json). It improves the bounded Whisper-tiny comparison and remains advisory because source keyword labels are not HyperReactor policy labels.
