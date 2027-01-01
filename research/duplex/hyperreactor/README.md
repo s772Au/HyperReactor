@@ -111,6 +111,12 @@ The clean replay used closed admission and no barge-in. Each server completed fi
 
 This is a bounded GPU streaming and VoiceGate mirror observation. The tiny model split the long sample into five finals and produced errors such as `S` and `Knock!`, so the run does not establish ASR accuracy. It does not cover microphone capture, AEC, production Host integration, network transport, raw audio retention or model promotion. No weights or audio binaries are committed.
 
+## GPUHub local detector smoke
+
+The independent `dsh/local-detector-prototype` worker was replayed on GPUHub-A and GPUHub-B with the pinned torchvision SSDLite320 COCO checkpoint, a 512 MiB per-process budget and a procedural Pillow icon scene. Both servers completed 6/6 protocol runs with two objects per run. The procedural phone icon was detected in all six runs with IoU 0.9099. Warm worker p95 latency was 25.362 ms on GPUHub-A and 60.723 ms on GPUHub-B. Peak allocated memory was 32.09 MiB with 80 MiB reserved.
+
+Each server also passed eight typed refusal probes for hidden CUDA, insufficient VRAM, tiny allocator budgets, missing weights and checksum tampering. The fixture basketball was classified as `clock`, so this evidence covers CUDA loading, bounded protocol behavior and read-only target observations. It does not establish real UI or camera accuracy, calibration, DPI mapping or device effects. Every result kept `execution_authorized=false`. No weights or rendered frames are committed.
+
 ## Promotion boundary
 
 The results are advisory. The fixture fusion scores do not establish speech
