@@ -143,10 +143,10 @@
 - Dragonrange infra 长测摘要（基线 `c4a6c206`，由 #1034 转交）：3 轮 `test:infra` 3/3 通过且无超时；每轮候选进程数 13，进程树最大约工作集 51.4–51.5 MiB、PrivateBytes 62.3–62.9 MiB、句柄 226、线程 24；原始日志/JSONL 仅保存在 Dragonrange，不作为泄漏证明或 SLA。
 - budget 后续候选（audit-budget 在 `c4a6c206` 复核）：(1) BudgetReport 以饱和 total_tokens 判 fits，`context=u64::MAX` 且 input/reserved_output 溢出时误报 `fits=true, over_tokens=0`；(2) `trim_images` 去 4096 上限后每删一图重测并 `Vec::remove(0)`，大量未 pin 图为 O(n²) 同步阻塞。`qa-budget-wave2` 本地预修提交 `10eef039`（饱和 fits）与 `8d95abc3`（trim 单遍）已提交；独立复核指出 `reserved_output=0` 且 input 已饱和时仍 fail-open、compaction 规划器与 fits 不一致、`docs/BUDGET.md` 过时，实现者正在补修；尚未创建开放 PR。
 
-## 2027-01-01 QA 缺陷治理循环（16:27 UTC）
+## 2027-01-01 QA 缺陷治理循环（17:18 UTC）
 
 - 当前核验基线为 `origin/main` `e7b906a0f5fa4f05bce4ba9790d91a86d7cdd74c`（#1049 合并提交；前置研究提交为 `6c2c49b8` Speech Commands Whisper-small wave、`c2059d7d` MINDs14 Whisper-small wave、`88f9e6e3` AMI partial revision）。#1049 obs Wave2 修复以 `c2761d9f` 基于 `88f9e6e3` 完成，三项 GitHub CI 全绿后合并为 `e7b906a0`；合并前主线已推进到研究提交，合并提交未另起独立 push CI，按此证据边界理解。#1043 trim 修复已合入 `b16b3d6b`，#1040 饱和预算修复已合入 `b63ea13b`，#1035 P1 后续 `d8a2fa67`、#1033 `9f1f4f09`、#1041 `aca40f58`、#1037 `5e81e2bd` 均保持已合入。
 - 开放 PR 审计快照 1 个：#1044（本账本刷新，docs-only）。#1049 已合入 `e7b906a0`，#1048 已关闭未合入并保留分支与审查证据，作为 #1049 的 superseded 候选。开放 Issue 11 个，本轮 QA 自动关闭 0 条。
 - obs 结论：#1049 将 `MAX_TRIGGER_HISTORY=256` 限定为非最新旧代际历史，每个合法 `(kernel,slot)` 的最新代际始终保留，默认单 kernel 上界为 1024+256=1280，`max_rounds>256` 与多 kernel 约束已写入 OBSERVABILITY。独立复核 PASS，PR CI 三 job 全绿；精确本地输出为 obs 54、obs_report 22、lib 487/1 ignored，PR 文案曾写 obs 56，属于已识别的机械计数偏差。
 - budget 结论：#1040/#1043 已进入主线，`qa-budget-wave2`、`qa-budget-trim` 与 `qa-obs-wave2` 认领均释放，当前仅保留 `docs/coordination/` 认领。
-- Dragonrange 追加证据（主 `b16b3d6b`，2027-01-01 15:51:57–15:59:01 UTC）：5 轮 `test:infra` 5/5 通过、无超时；每轮候选进程 17；第 2–5 轮稳定在约 51.2–51.8 MiB 最大工作集、62.4–63.2 MiB private、229 handles、最多 30 threads；第 1 轮含冷编译，`rustc`/linker 约 2.1 GiB 属构建峰值而非运行时泄漏信号；原始日志仅在 Dragonrange。
+- Dragonrange 追加证据（主 `b16b3d6b`，2027-01-01 15:51:57–15:59:01 UTC）：5 轮 `test:infra` 5/5 通过、无超时；每轮候选进程 17；第 2–5 轮稳定在约 51.2–51.8 MiB 最大工作集、62.4–63.2 MiB private、229 handles、最多 30 threads；第 1 轮含冷编译，`rustc`/linker 约 2.1 GiB 属构建峰值而非运行时泄漏信号；原始日志仅在 Dragonrange。`test:host` 追加热运行 2/2（e7b906a0，17:02:47–17:07:31 UTC），每轮候选进程 17，最大约 248/257 MiB 与 170/185 MiB working/private，229–231 handles、26–27 threads；无超时。
