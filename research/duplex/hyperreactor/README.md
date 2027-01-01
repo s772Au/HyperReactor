@@ -189,3 +189,8 @@ evidence that can be reviewed against those existing paths.
 stop and recovery metadata. The causal policy and motion baselines are included
 there. A geometry or optical-flow baseline for real target trajectories is still
 missing and remains a promotion requirement.
+
+
+## MOT17 real-frame optical-flow motion wave
+
+The two-server Farneback optical-flow and detector-region comparison is summarized in [evidence/MOT17-OPTICAL-FLOW-RETRY1-WAVE-20270101.md](evidence/MOT17-OPTICAL-FLOW-RETRY1-WAVE-20270101.md) and [evidence/mot17-optical-flow-retry1-wave-20270101.json](evidence/mot17-optical-flow-retry1-wave-20270101.json). The sequence metadata reports 299 frames, so the authoritative split is frames 8--200 for training and 201--299 for evaluation. Oracle flow and its calibration head remain weaker than constant velocity. The detector-region path is retained as an advisory adapter diagnostic with explicit missing-history and lifecycle limits.
