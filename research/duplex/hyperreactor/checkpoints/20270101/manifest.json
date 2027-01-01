@@ -1,8 +1,8 @@
 {
   "schema": "hyperreactor.checkpoint-bundle/v1",
   "generated_utc": "2027-01-01",
-  "count": 86,
-  "total_bytes": 52925038,
+  "count": 90,
+  "total_bytes": 57713554,
   "scope": "Non-empty Torch checkpoints below 5 MB from the two GPUHub training runs",
   "loading": "Use the public source adapters and torch.load(path, map_location=\"cpu\", weights_only=False) for inspection. Checkpoints are advisory artifacts and do not authorize effects.",
   "exclusions": [
@@ -614,6 +614,35 @@
       "bytes": 1197129,
       "sha256": "57f2df6fd3f18da09f579662c863edfaa0c2e401c67bf9de4e06b409d8ff8777",
       "status": "advisory-candidate"
+    },
+    {
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/ami-real-head-small-aggressive-gpuhub-a-20270101.pt",
+      "source_artifact": "ami-real-head-small-aggressive-gpuhub-a-20270101/result.pt",
+      "bytes": 1197129,
+      "sha256": "abcd484e50b342d00e46258f3c1f8e908b0ecb8a2390489f6cb9dd5e3e93c949",
+      "status": "advisory-candidate"
+    },
+    {
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/ami-real-head-small-aggressive-gpuhub-b-20270101.pt",
+      "source_artifact": "ami-real-head-small-aggressive-gpuhub-b-20270101/result.pt",
+      "bytes": 1197129,
+      "sha256": "76f82bfc23723d45196fdfb28cbe9631d0c58805da16d1d21e5efc0ff53d9f98",
+      "status": "advisory-candidate"
+    },
+    {
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/hvb-asr-calibrated-small-gpuhub-a-20270101.pt",
+      "source_artifact": "hvb-asr-calibrated-small-gpuhub-a-20270101/result.pt",
+      "bytes": 1197129,
+      "sha256": "ae4be4a87723ed40ee728c43e470b4033fc344c2dc9af83927abcab5e94070a9",
+      "status": "advisory-candidate"
+    },
+    {
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/hvb-asr-calibrated-small-gpuhub-b-20270101.pt",
+      "source_artifact": "hvb-asr-calibrated-small-gpuhub-b-20270101/result.pt",
+      "bytes": 1197129,
+      "sha256": "07a35a4536d9d753ee948f23fa85fa30abae5f5553fe2e4228aef5732c3adcc6",
+      "status": "advisory-candidate"
     }
   ]
 }
+
