@@ -1,14 +1,15 @@
 # 文件认领
 
-更新时间：2027-01-01 20:25 UTC
-核验基线：`origin/main` `081128da540666b9af24814db9128d3ee976fd79`
+更新时间：2027-01-01 20:42 UTC
+核验基线：`origin/main` `fca53791e7f56ca1348a1e572f5b323837414147`
 
-当前仅有 `docs/coordination/` 认领。#1088 已在三项 GitHub CI 全绿后 squash 合入 `85ed7244`，释放 `qa-audit-journal-drop-count` 的五个代码与文档文件认领；重复候选 #1093 已关闭。其余历史代码 claims 均已释放，研究 PR 仍按独立证据审查。
+当前仅有 `docs/coordination/` 认领与 qa-checkpoint-loader-bounded-read 一个短期认领；qa-checkpoint-loader-bounded-read 认领 `research/duplex/hyperreactor/checkpoint_loader.py`、`research/duplex/hyperreactor/test_checkpoint_loading_safety.py`（调用方：公共 checkpoint bundle 安全加载入口；反例：`read_text`/`read_bytes` 在校验前无界读取 manifest/checkpoint，超大或替换文件在拒绝前耗尽内存；先红后绿）；#1088 已在三项 GitHub CI 全绿后 squash 合入 `85ed7244`，释放 `qa-audit-journal-drop-count` 的五个代码与文档文件认领；重复候选 #1093 已关闭。其余历史代码 claims 均已释放，研究 PR 仍按独立证据审查。
 
-当前无活动代码认领；#1088（qa-audit-journal-drop-count）已合入 85ed7244 并释放；其他历史 claims 保持释放。
+当前活动代码认领仅 qa-checkpoint-loader-bounded-read（checkpoint_loader.py/test_checkpoint_loading_safety.py，未建 PR）；#1088（qa-audit-journal-drop-count）已合入 85ed7244 并释放，其余历史 claims 保持释放。
 
 | 任务 | 分支 | 基线 | 独占文件 | 共享文件 | 释放条件 |
 |---|---|---|---|---|---|
+| qa-checkpoint-loader-bounded-read | `qa/checkpoint-loader-bounded-read` | `fca53791` | `research/duplex/hyperreactor/checkpoint_loader.py`、`research/duplex/hyperreactor/test_checkpoint_loading_safety.py` | `docs/coordination/` | PR 独立复核并合并/关闭后释放 |
 | firefox-host-job | 未认领 | 需重查 | `browser/firefox-adapter.mjs` 和 Host 启动边界 | 先查 #717 | owner 交付并验证 |
 | appcontainer-acl-contract | 未认领 | 需重查 | `kernel/src/isolation.rs` | Windows 测试边界 | 设计取舍明确并交付 |
 | recovery-attribution | 未认领 | 需重查 | `kernel/src/checkpoint.rs` 和 recovery tests/docs | `docs/coordination/` | 认领前先写调用方与反例 |
