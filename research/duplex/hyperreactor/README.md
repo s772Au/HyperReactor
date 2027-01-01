@@ -200,3 +200,8 @@ The two-server Farneback optical-flow and detector-region comparison is summariz
 ## Optical-flow Trigger adapter
 
 [optical_flow_motion.py](optical_flow_motion.py) aggregates bounded per-region flow samples into a short-horizon advisory forecast and forwards provenance, freshness, revision, cancellation and confidence checks to the existing specialist observation envelope. It never emits a device coordinate or authorizes an effect. [test_optical_flow_motion.py](test_optical_flow_motion.py) covers suggestion, defer, stale and cancellation paths.
+
+
+## MOT17 DIS optical-flow comparison
+
+A second classical comparison is summarized in [evidence/MOT17-DIS-OPTICAL-FLOW-WAVE-20270101.md](evidence/MOT17-DIS-OPTICAL-FLOW-WAVE-20270101.md) and [evidence/mot17-dis-optical-flow-wave-20270101.json](evidence/mot17-dis-optical-flow-wave-20270101.json). OpenCV DIS is slightly better than Farneback on this sequence but remains weaker than constant velocity on oracle tracks. It is retained as a negative method comparison.
