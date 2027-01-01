@@ -1,7 +1,7 @@
 # 当前主线
 
-更新时间：2027-01-01 04:45 UTC
-核验基线：`origin/main` `13785443bad562251b01a00598d1627f70842361`
+更新时间：2027-01-01 05:05 UTC
+核验基线：`origin/main` `a9e01a96fc01d388e05e857a79cd0a04c5b81875`
 
 ## 已核验完成
 
@@ -87,3 +87,14 @@
 ## 公开协作边界
 
 动态任务只以本目录、GitHub Issue、分支、PR 和 CI 为准。研究 PR 必须写清数据来源、许可、hash、停止条件和未验证平台。代码 PR 必须保持单一逻辑边界，合并前核对当前 main、实际调用方和独立回归。重复或过时候选直接关闭并在评论中保留取代关系。
+
+
+## 2027-01-01 合并接续（#909–#914）
+
+- #909 归档恢复 writer queue 修复已合入，恢复路径保持 bounded、可取消并复用现有 writer 状态。
+- #910 在紧急停止、取消和撤销后收敛 deferred intents，保持拒绝优先、无重放和无权限扩大。
+- #911 将 planned positions 的容量计算扩大到 i128，消除边界溢出风险，未改变协议语义。
+- #912 清理浏览器 JSON context 与 turn release 的生命周期，保持释放和回执边界。
+- #913 统一 SSE terminal event kind 的失败诊断格式，并同步相关文档。
+- #914 是第三波 specialist robustness 研究记录。内容只使用 synthetic、read-only、advisory 观察，缺少 seed、GPUHub job、命令和公开 artifact/hash 的完整 provenance，不能进入运行时或发布门槛。
+- 当前主线已核验到 `a9e01a96fc01d388e05e857a79cd0a04c5b81875`。GitHub 中没有开放 PR。

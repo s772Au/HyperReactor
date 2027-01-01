@@ -1,6 +1,6 @@
 # 公开实验记录
 
-更新时间：2027-01-01 03:58 UTC
+更新时间：2027-01-01 05:05 UTC
 这里只登记可公开复现的元数据。私有权重、密钥、原始音频和设备登录信息不进入仓库。
 
 ## GPUHub text-audio fast path
@@ -146,3 +146,19 @@
 
 - #906 records dual-GPUHub specialist envelope replay with current suggestions and lifecycle abstentions.
 - Host/ProgramCtx runtime checks keep rights, receipts, cancellation and emergency stop authoritative. Specialist observations remain advisory and effect-free.
+
+
+## Runtime hardening wave · #909–#913
+
+- #909 归档恢复 writer queue，保持有界 writer 状态和取消语义。
+- #910 在 estop、cancel 和 revocation 后处理 deferred intents，保持拒绝优先与 no-replay 边界。
+- #911 用 i128 保护 planned positions 容量计算，覆盖边界值而不扩大权限。
+- #912 收窄 browser JSON context 与 turn release 的资源生命周期，保持回执和清理顺序。
+- #913 为 SSE terminal event kind 统一失败诊断，并同步公开文档。
+- 以上代码项均已合入当前 main，不能把合成 fixture 扩大解释为真实供应商或设备验收。
+
+## Specialist robustness third wave · #914
+
+- 覆盖 target seeds 81/84/86 与 motion seeds 83/85/87，运行于 GPUHub-A/B。
+- target 观察保持 read-only，motion 预测保持 advisory，场景与轨迹均为 synthetic。
+- 当前记录未提供 seed 对应的 GPUHub job、执行命令、环境版本和公开 artifact/hash 链接。该项只作研究索引，不进入 release gate、运行时准确率结论或设备动作决策。
