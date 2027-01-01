@@ -17,7 +17,7 @@
 
 当前候选（2027-01-01 13:14 UTC 快照）：
 
-- 当前开放 PR 共 2 个：**#1029** triggers Wave2 契约边界修复（head `b4445156`，base `da9f1158`，单原子提交，2 文件；红测确认 CatchUp→Coalesce 热切双重计数与同刻双发，修复后独立复核 PASS；根代理 lib 481/1 ignored、kernel_contract 53、host_llm 165、fmt/Clippy ratchet/all-targets 通过；GitHub 三项 CI 运行中）和 **#1028** test(chrome)（head `37f679f5`，base `da9f1158`，GitHub 三项 CI 运行中）。
+- 当前开放 PR 共 2 个：**#1029** triggers Wave2 契约边界修复（head `267f2718`，base `da9f1158`，单原子提交，2 文件；红测确认 CatchUp→Coalesce 热切双重计数/同刻双发，以及通用 Coalesce fresh 未吸收既有 trailing 的同刻双发，两个回归折回同一提交；独立复核 PASS；根代理此前 lib 481/1 ignored、kernel_contract 53→新增后 54、host_llm 165、fmt/Clippy ratchet/all-targets 通过；GitHub 三项 CI 重跑中）和 **#1028** test(chrome)（head `37f679f5`，base `da9f1158`，GitHub 三项 CI 运行中）。
 - 已合入并在候选外：**#1026** 治理账本合入 `da9f1158`（PR head `635fb8a3`）；**#1024** QA obs 批次（4 个原子提交 `40c870e1`/`7596d5e1`/`aa1cf166`/`b81e2f60`，独立复核最终 PASS）已在三项 CI 全绿后合入 `6dccea93`；**#1018** browser 修复合入 `8f22f622`（三项 CI 全绿）；DIS optical-flow 文档 `71b1624e` 已推进；**#968** 账本合入 `d441c8b3`；**#1008** archive 批次合入 `41f2fcb1`；**#1010** 合入 `106e1f17`；**#997** 合入 `ab2e3962`；**#1001/#1002** 已合入；**#1000/#1005** 由 Governance 关闭为 superseded 并保留分支/提交证据。
 
 此前 06:22 UTC 及更早的合并记录保留在下方历史段落；新候选以当前基线和当前候选清单为准。
