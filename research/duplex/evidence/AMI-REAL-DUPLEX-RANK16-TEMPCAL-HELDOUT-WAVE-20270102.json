@@ -1,0 +1,119 @@
+{
+  "schema": "hyperreactor.ami-real-duplex-rank16-tempcal-heldout-wave/1",
+  "dataset": "AMI manual annotations v1.6.2 plus Mix-Headset WAV",
+  "audio_model": "openai/whisper-small (locally pinned, frozen)",
+  "text_model": "distilbert multilingual (locally pinned, frozen)",
+  "split": {
+    "train_meetings": [
+      "ES2008a"
+    ],
+    "calibration_meeting": [
+      "IS1000a"
+    ],
+    "eval_meeting": [
+      "ES2008b"
+    ],
+    "train_rows": 148,
+    "calibration_rows": 163,
+    "eval_rows": 195,
+    "eval_overlap_rows": 45,
+    "eval_non_overlap_rows": 150
+  },
+  "training": {
+    "head": "LayerNorm -> Linear(1536,16) -> GELU -> Dropout(.10) -> Linear(16,2)",
+    "class_weights": [
+      1.0,
+      1.0
+    ],
+    "label_smoothing": 0.02,
+    "calibration": "scalar temperature fit on IS1000a logits; threshold grid selected on IS1000a non-overlap rows",
+    "seeds": {
+      "gpuhub_a": 231,
+      "gpuhub_b": 232
+    }
+  },
+  "runs": [
+    {
+      "resource": "gpuhub-a",
+      "seed": 231,
+      "train_rows": 148,
+      "calibration_rows": 163,
+      "eval_rows": 195,
+      "all_accuracy": 0.7589743589743589,
+      "all_macro_f1": 0.7355817777906004,
+      "non_overlap_accuracy": 0.7266666666666667,
+      "selective_accuracy": 0.8888888888888888,
+      "selective_coverage": 0.42,
+      "threshold": 0.91,
+      "temperature": 1.4233331680297852,
+      "head_p95_ms": 0.092063,
+      "checkpoint_bytes": 113673,
+      "checkpoint_sha256": "6ba959d2f1ca5b913c6d6ab24fa393ece6509f71610873c818d21a04263b5c96"
+    },
+    {
+      "resource": "gpuhub-b",
+      "seed": 232,
+      "train_rows": 148,
+      "calibration_rows": 163,
+      "eval_rows": 195,
+      "all_accuracy": 0.7897435897435897,
+      "all_macro_f1": 0.7565543071161047,
+      "non_overlap_accuracy": 0.76,
+      "selective_accuracy": 0.875,
+      "selective_coverage": 0.21333333333333335,
+      "threshold": 0.95,
+      "temperature": 2.001244306564331,
+      "head_p95_ms": 0.123389,
+      "checkpoint_bytes": 113673,
+      "checkpoint_sha256": "c22429e722c3ef8f9d608661f5069b899d1d54942bdaf4e9ca31f6689721f791"
+    }
+  ],
+  "aggregate": {
+    "all_accuracy": 0.7743589743589743,
+    "all_macro_f1": 0.7460680424533526,
+    "non_overlap_accuracy": 0.7433333333333334,
+    "selective_accuracy": 0.8819444444444444,
+    "selective_coverage": 0.31666666666666665,
+    "head_p95_ms": 0.107726,
+    "checkpoint_bytes": 113673.0
+  },
+  "comparison": {
+    "baseline": {
+      "name": "AMI Whisper-small 192-unit head (same ES2008b eval, trained ES2008a+IS1000a)",
+      "mean_all_accuracy": 0.8025641025641026,
+      "mean_macro_f1": 0.7875683344454345,
+      "mean_non_overlap_accuracy": 0.78,
+      "mean_selective_accuracy": 0.8064748201438849,
+      "mean_selective_coverage": 0.8966666666666667,
+      "mean_head_p95_ms": 0.145911,
+      "checkpoint_bytes": 899145
+    },
+    "rank32_tempcal": {
+      "name": "AMI rank32 scalar-temperature held-out head (same split)",
+      "mean_all_accuracy": 0.7974358974358975,
+      "mean_macro_f1": 0.769839662567526,
+      "mean_non_overlap_accuracy": 0.7733333333333334,
+      "mean_selective_accuracy": 0.8819573283858998,
+      "mean_selective_coverage": 0.31,
+      "mean_head_p95_ms": 0.124051,
+      "checkpoint_bytes": 212169
+    },
+    "result": "Rank16 reduces checkpoint size to 113673 B and p95 to 0.107726 ms, but mean all accuracy 0.774359, macro-F1 0.746068 and non-overlap accuracy 0.743333 regress versus rank32 (0.797436/0.769840/0.773333) and the 192-unit baseline. Keep as a diagnostic lower-bound latency/footprint point, not an active candidate."
+  },
+  "contract": {
+    "query_or_none_only": true,
+    "overlap_status": "abstain",
+    "execution_authorized": false,
+    "effect_invoked": false,
+    "receipt_order_strict": null,
+    "trigger_replay": "not run in this head-only wave"
+  },
+  "limitations": [
+    "Training, calibration and evaluation use disjoint AMI meetings (ES2008a, IS1000a, ES2008b).",
+    "AMI acts map conservatively to query/none and do not represent HyperReactor stop or redirect labels.",
+    "Whisper decoding and feature extraction are offline and batched.",
+    "Temperature and threshold were calibrated on IS1000a only and were not tuned on ES2008b.",
+    "This head-only wave does not run a separate Trigger replay or measure receipt ordering.",
+    "The two terminal AMI task IDs were reused with events and audit retained."
+  ]
+}
