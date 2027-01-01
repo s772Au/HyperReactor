@@ -4,6 +4,8 @@ This note records a second real-data baseline for the HyperReactor voice and tex
 
 The model keeps Whisper-tiny and multilingual DistilBERT frozen. A small head consumes audio and transcript embeddings. The bounded slice contains 500 balanced training rows and 240 balanced validation rows. Question acts `question_general`, `question_check` and `question_repeat` are mapped to the research label `query`. Selected non-question acts are mapped to `none`. The data hash is `23ecadbd6a028709eb12aed61d68cdb7bfa089d71bd807df990448dcf677b917`.
 
+The text branch receives the reference transcript for this wave. The score therefore does not measure ASR word errors, streaming partial transcripts or capture-to-decision latency.
+
 | server | seed | all accuracy | macro-F1 | non-overlap accuracy | selective coverage | selective accuracy | head p95 |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | GPUHub-A | 91 | 0.929167 | 0.929018 | 0.932990 | 0.969072 | 0.936170 | 0.110018 ms |
@@ -20,7 +22,7 @@ The model keeps Whisper-tiny and multilingual DistilBERT frozen. A small head co
 
 ## Interpretation
 
-This bounded HVB slice gives a higher real-data calibration score than the AMI meeting wave. The conversations are simulated customer-service calls and the labels are research dialog acts. The slice size and label mapping prevent production policy promotion. The result supports threshold calibration and overlap abstention tests.
+This bounded HVB slice gives a higher real-data calibration score than the AMI meeting wave. The conversations are simulated customer-service calls and the labels are research dialog acts. The slice size, reference-transcript input and label mapping prevent production policy promotion. The result supports threshold calibration and overlap abstention tests.
 
 ## Reproduction boundary
 
