@@ -4,6 +4,12 @@ The loader treats the manifest as an allow-list. It verifies exact bytes and
 SHA-256, then loads only those same in-memory bytes with torch.load and
 weights_only=True. It refuses negative controls unless the caller explicitly
 opts in.
+
+Every read is bounded before validation: the manifest is read at most 1 MiB,
+each checkpoint at most its declared byte count (capped at 32 MiB), and a
+bundle may declare at most 256 MiB in total. Those fixed limits leave headroom
+over the current public bundle (~42 KiB manifest, ~1.6 MiB largest entry,
+~63 MiB total) while rejecting oversized inputs before they can exhaust memory.
 """
 from __future__ import annotations
 
@@ -16,6 +22,9 @@ from typing import Any, Mapping
 
 _ALLOWED_STATUSES = frozenset({"advisory-candidate", "diagnostic", "negative-control"})
 _SCHEMA = "hyperreactor.checkpoint-bundle/v1"
+_MAX_MANIFEST_BYTES = 1 << 20
+_MAX_CHECKPOINT_BYTES = 32 << 20
+_MAX_BUNDLE_BYTES = 256 << 20
 
 
 @dataclass(frozen=True)
@@ -36,7 +45,13 @@ def _safe_relative(path: str) -> Path:
 
 
 def read_manifest(manifest_path: str | Path) -> dict[str, Any]:
-    payload = json.loads(Path(manifest_path).read_text(encoding="utf-8"))
+    with open(manifest_path, "rb") as handle:
+        raw = handle.read(_MAX_MANIFEST_BYTES + 1)
+    if len(raw) > _MAX_MANIFEST_BYTES:
+        raise ValueError(
+            f"checkpoint manifest exceeds {_MAX_MANIFEST_BYTES}-byte limit"
+        )
+    payload = json.loads(raw.decode("utf-8"))
     if payload.get("schema") != _SCHEMA:
         raise ValueError("unsupported checkpoint manifest schema")
     files = payload.get("files")
@@ -55,9 +70,17 @@ def read_manifest(manifest_path: str | Path) -> dict[str, Any]:
             raise ValueError(f"unsupported checkpoint status: {status!r}")
         if not isinstance(entry.get("bytes"), int) or entry["bytes"] <= 0:
             raise ValueError(f"invalid checkpoint byte count: {path}")
+        if entry["bytes"] > _MAX_CHECKPOINT_BYTES:
+            raise ValueError(
+                f"checkpoint entry bytes exceed {_MAX_CHECKPOINT_BYTES}-byte limit: {path}"
+            )
         if not isinstance(entry.get("sha256"), str) or len(entry["sha256"]) != 64:
             raise ValueError(f"invalid checkpoint SHA-256: {path}")
         total += entry["bytes"]
+        if total > _MAX_BUNDLE_BYTES:
+            raise ValueError(
+                f"checkpoint bundle total bytes exceed {_MAX_BUNDLE_BYTES}-byte limit"
+            )
     if payload.get("total_bytes") != total:
         raise ValueError("checkpoint manifest total mismatch")
     return payload
@@ -82,7 +105,12 @@ def load_checkpoint(
     path = (root / rel).resolve()
     if root not in path.parents:
         raise ValueError("checkpoint path escapes checkpoint root")
-    data = path.read_bytes()
+    if entry["bytes"] > _MAX_CHECKPOINT_BYTES:
+        raise ValueError(
+            f"checkpoint entry bytes exceed {_MAX_CHECKPOINT_BYTES}-byte limit: {public_path}"
+        )
+    with path.open("rb") as handle:
+        data = handle.read(entry["bytes"] + 1)
     digest = hashlib.sha256(data).hexdigest()
     if len(data) != entry["bytes"] or digest != entry["sha256"]:
         raise ValueError(f"checkpoint bytes or SHA-256 mismatch: {public_path}")
