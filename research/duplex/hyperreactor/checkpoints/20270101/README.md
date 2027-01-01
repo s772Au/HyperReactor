@@ -1,6 +1,6 @@
 # HyperReactor checkpoint bundle - 2027-01-01
 
-This directory contains 140 small, non-empty Torch checkpoints from the two GPUHub training runs, totaling 73,376,244 bytes. Every entry is listed in manifest.json with its source artifact, byte count, SHA-256 and review status.
+This directory contains 142 small, non-empty Torch checkpoints from the two GPUHub training runs, totaling 74,195,718 bytes. Every entry is listed in manifest.json with its source artifact, byte count, SHA-256 and review status.
 
 ## Intended use
 

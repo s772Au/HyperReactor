@@ -1,0 +1,96 @@
+{
+  "schema": "hyperreactor.slue-hvb.partial-revision-hidden64-threshold085-wave-evidence/1",
+  "generated_at": "2027-01-01",
+  "dataset": {
+    "name": "ASAPP SLUE-HVB / Harper Valley",
+    "license": "CC BY 4.0",
+    "train_rows": 500,
+    "dev_rows": 240,
+    "classes": [
+      "none",
+      "query"
+    ],
+    "split": "fixed train/validation from local manifest; no overlap between splits"
+  },
+  "model": {
+    "audio_backbone": "openai/whisper-small",
+    "text_backbone": "distilbert-base-multilingual-cased",
+    "head": "frozen encoder fusion MLP with 64-unit hidden layer, 1.5x final-prefix weighting, 35/70/100 percent prefix augmentation",
+    "threshold": 0.85,
+    "execution_authorized": false
+  },
+  "runs": [
+    {
+      "task_id": "hvb-partial-revision-threshold085-gpuhub-a-20270101",
+      "resource": "gpuhub-a",
+      "checkpoint_sha256": "55443c89116bf1d7629f040a8d59d490f6b94139be8448fa506cf0efc5ef25b3",
+      "checkpoint_bytes": 409737,
+      "metrics": {
+        "final_all_accuracy": 0.9166666666666666,
+        "final_macro_f1": 0.9166608792277242,
+        "non_overlap_rows": 194,
+        "final_non_overlap_accuracy": 0.9381443298969072,
+        "overlap_rows": 46,
+        "overlap_forced_abstain_rate": 1.0,
+        "threshold": 0.85,
+        "selective_rows": 176,
+        "selective_coverage_over_non_overlap": 0.9072164948453608,
+        "selective_accuracy": 0.9659090909090909,
+        "partial_rows": 480,
+        "partial_policy_defer_rate": 1.0,
+        "p95_ms_head_only": 0.257223
+      },
+      "seed": 211,
+      "train_rows": 500,
+      "dev_rows": 240,
+      "lifecycle": {
+        "partial_status": "defer",
+        "overlap_status": "abstain",
+        "execution_authorized": false
+      }
+    },
+    {
+      "task_id": "hvb-partial-revision-threshold085-gpuhub-b-20270101",
+      "resource": "gpuhub-b",
+      "checkpoint_sha256": "fbc4e91bb3fb4247ce4591b43c4a2b0799e13d3c5d01ee7dba24149d53c31a63",
+      "checkpoint_bytes": 409737,
+      "metrics": {
+        "final_all_accuracy": 0.9083333333333333,
+        "final_macro_f1": 0.9083333333333333,
+        "non_overlap_rows": 194,
+        "final_non_overlap_accuracy": 0.9329896907216495,
+        "overlap_rows": 46,
+        "overlap_forced_abstain_rate": 1.0,
+        "threshold": 0.85,
+        "selective_rows": 167,
+        "selective_coverage_over_non_overlap": 0.8608247422680413,
+        "selective_accuracy": 0.9580838323353293,
+        "partial_rows": 480,
+        "partial_policy_defer_rate": 1.0,
+        "p95_ms_head_only": 0.151875
+      },
+      "seed": 212,
+      "train_rows": 500,
+      "dev_rows": 240,
+      "lifecycle": {
+        "partial_status": "defer",
+        "overlap_status": "abstain",
+        "execution_authorized": false
+      }
+    }
+  ],
+  "aggregate_means": {
+    "final_all_accuracy": 0.9125,
+    "final_macro_f1": 0.9124971062805287,
+    "final_non_overlap_accuracy": 0.9355670103092784,
+    "selective_accuracy": 0.9619964616222101,
+    "selective_coverage_over_non_overlap": 0.884020618556701,
+    "p95_ms_head_only": 0.20454899999999998
+  },
+  "decision": {
+    "classification": "diagnostic-only",
+    "reason": "threshold 0.85 reduced selective coverage and overall quality relative to hidden64 weighted threshold 0.70 baseline",
+    "baseline": "hidden64 weighted seeds181/182 mean final accuracy 0.918750, non-overlap accuracy 0.951031, selective coverage 0.951031, selective accuracy 0.970167, p95 0.153554 ms",
+    "trigger_policy": "partial inputs defer, overlap and low-confidence outputs abstain, all advice effect-free"
+  }
+}
