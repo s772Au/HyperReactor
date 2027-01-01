@@ -173,9 +173,15 @@ def _make_loader_fake_torch(tampered: bytes = b"tampered-checkpoint-bytes"):
         data = checkpoint.read()
         if not isinstance(data, (bytes, bytearray)):
             raise AssertionError(f"checkpoint stream returned {type(data).__name__}")
+        raw = bytes(data)
+        try:
+            weight = raw.decode("utf-8")
+        except UnicodeDecodeError:
+            # Real bundle checkpoints are Torch ZIP archives, not UTF-8 text.
+            weight = hashlib.sha256(raw).hexdigest()
         return {
             "schema": "hyperreactor.test/1",
-            "state_dict": {"weight": bytes(data).decode("utf-8")},
+            "state_dict": {"weight": weight},
         }
 
     torch_module.load = load
@@ -476,8 +482,7 @@ def test_private_read_limits_are_fixed_and_cover_public_bundle(monkeypatch):
     loader = _load_module(
         monkeypatch, "_safety_checkpoint_loader_limits", "checkpoint_loader.py"
     )
-    # The public 2027-01-01 bundle measured manifest 42,936 bytes, largest
-    # entry 1,603,401 bytes and 63,337,526 total bytes.
+    # The public 2027-01-01 bundle fits comfortably within these fixed limits.
     assert loader._MAX_MANIFEST_BYTES == 1 << 20
     assert loader._MAX_CHECKPOINT_BYTES == 32 << 20
     assert loader._MAX_BUNDLE_BYTES == 256 << 20
@@ -581,3 +586,206 @@ def test_valid_checkpoint_read_uses_bounded_open_and_loads_verified_bytes(
         f"checkpoint read was not bounded to declared+1 bytes: {reads!r}"
     )
     assert stats["returned"] == len(original)
+
+
+# --- Real public manifest status vocabulary and evidence consistency ---
+
+PUBLIC_MANIFEST_PATH = HERE / "checkpoints" / "20270101" / "manifest.json"
+REPO_ROOT = HERE.parents[2]
+
+
+def _public_manifest_entries() -> list[dict[str, object]]:
+    manifest = json.loads(PUBLIC_MANIFEST_PATH.read_text(encoding="utf-8"))
+    return manifest["files"]
+
+
+def _public_entry_with_status(status: str) -> dict[str, object]:
+    return next(
+        entry for entry in _public_manifest_entries() if entry["status"] == status
+    )
+
+
+def _public_entry(public_path: str) -> dict[str, object]:
+    return next(
+        entry
+        for entry in _public_manifest_entries()
+        if entry["public_path"] == public_path
+    )
+
+
+def test_real_public_manifest_loads_with_manifest_status_vocabulary(monkeypatch):
+    loader = _load_module(
+        monkeypatch, "_safety_checkpoint_loader_public_manifest", "checkpoint_loader.py"
+    )
+
+    manifest = loader.read_manifest(PUBLIC_MANIFEST_PATH)
+
+    files = manifest["files"]
+    assert files, "public checkpoint manifest unexpectedly empty"
+    assert manifest["count"] == len(files)
+    assert manifest["total_bytes"] == sum(entry["bytes"] for entry in files)
+    statuses = {entry["status"] for entry in files}
+    assert {
+        "mixed-pareto-advisory",
+        "pareto-advisory-candidate",
+        "detector-proposal-advisory-comparison",
+    } <= statuses
+    assert statuses <= loader._ALLOWED_STATUSES
+
+
+@pytest.mark.parametrize(
+    "status",
+    [
+        "mixed-pareto-advisory",
+        "pareto-advisory-candidate",
+        "detector-proposal-advisory-comparison",
+        "negative-control",
+        "diagnostic",
+    ],
+)
+def test_default_load_rejects_real_public_entries_outside_default_status(
+    monkeypatch, status
+):
+    loader = _load_module(
+        monkeypatch,
+        f"_safety_checkpoint_loader_real_default_deny_{status.replace('-', '_')}",
+        "checkpoint_loader.py",
+    )
+    entry = _public_entry_with_status(status)
+
+    with pytest.raises(PermissionError):
+        loader.load_checkpoint(PUBLIC_MANIFEST_PATH, REPO_ROOT, entry["public_path"])
+
+
+def test_default_load_accepts_real_public_advisory_candidate_entry(monkeypatch):
+    loader = _load_module(
+        monkeypatch, "_safety_checkpoint_loader_real_advisory_default", "checkpoint_loader.py"
+    )
+    entry = min(
+        (
+            item
+            for item in _public_manifest_entries()
+            if item["status"] == "advisory-candidate"
+        ),
+        key=lambda item: item["bytes"],
+    )
+    fake_torch, load_calls = _make_loader_fake_torch()
+    monkeypatch.setitem(sys.modules, "torch", fake_torch)
+
+    record = loader.load_checkpoint(PUBLIC_MANIFEST_PATH, REPO_ROOT, entry["public_path"])
+
+    assert record.status == "advisory-candidate"
+    assert record.public_path == entry["public_path"]
+    assert record.bytes == entry["bytes"]
+    assert record.sha256 == entry["sha256"]
+    assert record.model_revision == f"checkpoint@{entry['sha256'][:16]}"
+    assert record.state_dict == {"weight": entry["sha256"]}
+    assert len(load_calls) == 1
+    assert load_calls[0]["weights_only"] is True
+    assert load_calls[0]["map_location"] == "cpu"
+    assert load_calls[0]["path_like"] is False
+
+
+@pytest.mark.parametrize(
+    ("public_path", "status", "expected_bytes"),
+    [
+        (
+            "research/duplex/hyperreactor/checkpoints/20270101/"
+            "mot17-velocity-smoothing-alpha95t6-gpuhub-a-20270101.pt",
+            "pareto-advisory-candidate",
+            1383,
+        ),
+        (
+            "research/duplex/hyperreactor/checkpoints/20270101/"
+            "mot17-velocity-smoothing-alpha95-gpuhub-a-20270101.pt",
+            "mixed-pareto-advisory",
+            1383,
+        ),
+        (
+            "research/duplex/hyperreactor/checkpoints/20270101/"
+            "mot17-detector-proposal-motion-short-gpuhub-a-20270101.pt",
+            "detector-proposal-advisory-comparison",
+            1639,
+        ),
+    ],
+)
+def test_explicit_opt_in_loads_real_new_status_checkpoints(
+    monkeypatch, public_path, status, expected_bytes
+):
+    loader = _load_module(
+        monkeypatch,
+        f"_safety_checkpoint_loader_real_opt_in_{status.replace('-', '_')}",
+        "checkpoint_loader.py",
+    )
+    entry = _public_entry(public_path)
+    assert entry["status"] == status
+    assert entry["bytes"] == expected_bytes
+    fake_torch, load_calls = _make_loader_fake_torch()
+    monkeypatch.setitem(sys.modules, "torch", fake_torch)
+
+    record = loader.load_checkpoint(
+        PUBLIC_MANIFEST_PATH,
+        REPO_ROOT,
+        public_path,
+        allow_statuses={status},
+    )
+
+    assert record.status == status
+    assert record.public_path == public_path
+    assert record.bytes == expected_bytes
+    assert record.sha256 == entry["sha256"]
+    assert record.model_revision == f"checkpoint@{entry['sha256'][:16]}"
+    assert record.state_dict == {"weight": entry["sha256"]}
+    assert len(load_calls) == 1
+    assert load_calls[0]["weights_only"] is True
+    assert load_calls[0]["map_location"] == "cpu"
+    assert load_calls[0]["path_like"] is False
+
+
+@pytest.mark.parametrize(
+    ("evidence_name", "expected_status"),
+    [
+        (
+            "mot17-velocity-smoothing-alpha95-20270101.json",
+            "mixed-pareto-advisory",
+        ),
+        (
+            "mot17-velocity-smoothing-alpha95t6-20270101.json",
+            "pareto-advisory-candidate",
+        ),
+    ],
+)
+def test_velocity_smoothing_evidence_status_matches_manifest_and_stays_advisory(
+    evidence_name, expected_status
+):
+    manifest = json.loads(PUBLIC_MANIFEST_PATH.read_text(encoding="utf-8"))
+    evidence_path = HERE / "evidence" / evidence_name
+    evidence = json.loads(evidence_path.read_text(encoding="utf-8"))
+    evidence_shas = {run["checkpoint_sha256"] for run in evidence["runs"]}
+    matched = [entry for entry in manifest["files"] if entry["sha256"] in evidence_shas]
+
+    assert len(evidence["runs"]) == 2
+    assert len(evidence_shas) == 2
+    assert len(matched) == 2
+    assert {entry["status"] for entry in matched} == {evidence["status"]}
+    assert evidence["status"] == expected_status
+    assert evidence["contract"]["advisory_only"] is True
+    assert evidence["contract"]["execution_authorized"] is False
+
+
+def test_detector_proposal_evidence_status_matches_manifest_and_stays_advisory():
+    manifest = json.loads(PUBLIC_MANIFEST_PATH.read_text(encoding="utf-8"))
+    evidence_path = (
+        HERE / "evidence" / "mot17-detector-proposal-motion-20270101.json"
+    )
+    evidence = json.loads(evidence_path.read_text(encoding="utf-8"))
+    evidence_shas = {run["checkpoint_sha256"] for run in evidence["runs"]}
+    matched = [entry for entry in manifest["files"] if entry["sha256"] in evidence_shas]
+
+    assert evidence["status"] == "detector-proposal-advisory-comparison"
+    assert len(evidence["runs"]) == 2
+    assert len(evidence_shas) == 1  # both servers published the same checkpoint bytes
+    assert len(matched) == 2
+    assert {entry["status"] for entry in matched} == {evidence["status"]}
+    assert evidence["contract"]["advisory_only"] is True
+    assert evidence["contract"]["execution_authorized"] is False

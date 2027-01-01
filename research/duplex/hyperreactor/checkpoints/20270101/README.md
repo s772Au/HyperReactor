@@ -6,11 +6,11 @@ This directory contains 124 small, non-empty Torch checkpoints from the two GPUH
 
 Load these files only through the public HyperReactor source adapters. They are advisory artifacts for Harness replay, comparison and further training. A checkpoint never authorizes an effect, emits a device coordinate or bypasses Host freshness, rights, cancellation and receipt checks.
 
-Inspect with the public checkpoint_loader.py, which verifies manifest bytes and SHA-256 and calls torch.load(path, map_location="cpu", weights_only=True). The public source code remains the contract. Use the Trigger, specialist-observation, optical-flow, speech/text, target and motion adapters together with their lifecycle tests.
+Inspect with the public checkpoint_loader.py, which bounds manifest and checkpoint reads, verifies manifest bytes and SHA-256, and then calls torch.load(BytesIO(data), map_location="cpu", weights_only=True) only on those same verified in-memory bytes rather than reopening the path. The public source code remains the contract. Use the Trigger, specialist-observation, optical-flow, speech/text, target and motion adapters together with their lifecycle tests.
 
 ## Review status
 
-advisory-candidate marks a small head useful for Harness comparison. negative-control records a method that did not beat the selected baseline. diagnostic records a retry, subset or holdout artifact useful for regression analysis. None of these labels promotes a production policy model.
+advisory-candidate marks a small head useful for Harness comparison. negative-control records a method that did not beat the selected baseline. diagnostic records a retry, subset or holdout artifact useful for regression analysis. mixed-pareto-advisory records a two-server comparison whose mean trade-off improves some metrics while another regresses; it remains advisory-only and is not a default Trigger policy. pareto-advisory-candidate records an advisory comparison candidate pending independent-sequence and detector-proposal validation. detector-proposal-advisory-comparison records an advisory-only MOT17 detector-proposal-conditioned motion comparison; it is not cross-sequence validation, a production default or a Trigger candidate. The loader does not honor mixed-pareto-advisory, pareto-advisory-candidate or detector-proposal-advisory-comparison unless the caller explicitly opts in through allow_statuses; its default remains advisory-candidate only. None of these labels promotes a production policy model, authorizes an effect or emits a device coordinate.
 
 ## Publication boundary
 

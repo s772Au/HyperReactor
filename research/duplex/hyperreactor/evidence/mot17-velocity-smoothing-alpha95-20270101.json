@@ -70,7 +70,7 @@
       "p95_fde_px": 0.02190252938950099
     }
   },
-  "status": "mixed-pareto-advisory-comparison",
+  "status": "mixed-pareto-advisory",
   "contract": {
     "execution_authorized": false,
     "advisory_only": true,
