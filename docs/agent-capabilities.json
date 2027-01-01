@@ -356,7 +356,9 @@
       },
       "retained_failure_receipts": 46,
       "evaluator": "tools/evaluate-a4-hardening-receipts.mjs",
-      "promotion_blocked_by": "Governance review of A4 MVP hardening evidence"
+      "promotion_blocked_by": "Governance review of A4 MVP hardening evidence",
+      "continuous_cycle_attempts": 4,
+      "next_iteration": "Stable multi-cycle receipt with index>1 rollback/reapply remains an open hardening target. Intermittent checks-boundary failures are retained and do not reduce the passing 10-cycle gate."
     }
   ]
 }
