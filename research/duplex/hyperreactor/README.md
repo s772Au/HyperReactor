@@ -136,6 +136,13 @@ The independent CUDA-only EasyOCR 1.7.2 worker from branch `dsh/local-vision-ope
 
 The Linux GPUHub image lacked the CJK font at the fixture path, so the Chinese line rendered as a placeholder. Four of five fixture lines matched on every run. This is a CUDA loading and repeated-inference smoke, not multilingual or real screenshot accuracy. The first stale detector URL was rejected as a typed `model_missing` response before the rerun used the public EasyOCR detector release. No weights, screenshots or raw frames are committed, and every result kept `execution_authorized=false`.
 
+
+## Specialist observation Trigger envelope
+
+`specialist_observation_adapter.py` carries local OCR, detector and motion observations through `hyperreactor.trigger.specialist-observation/1`. The record includes source, kind, model revision, input revision, observation timestamp, payload SHA-256 and an explicit status. Incomplete results defer. Stale revisions, expired observations, revoked grants, cancellations and low confidence abstain. Every record keeps `execution_authorized=false`.
+
+The unit tests cover the envelope rules. The private GPUHub replay wrapped the actual detector, EasyOCR and motion artifacts, producing three current suggestions and three abstentions for stale, revoked and cancelled cases. This is a provenance and lifecycle boundary. It does not grant a device effect or replace Host receipts, rights checks or emergency stop handling.
+
 ## Promotion boundary
 
 The results are advisory. The fixture fusion scores do not establish speech
