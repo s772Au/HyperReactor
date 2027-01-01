@@ -1,0 +1,89 @@
+{
+  "schema": "hyperreactor.mot17.velocity-smoothing-alpha95t6-wave/1",
+  "generated_utc": "2027-01-01",
+  "sequence": "MOT17-02-FRCNN",
+  "source": "Lekim89/MOT17 annotation mirror, MOT17-02-FRCNN gt.txt",
+  "source_url": "https://huggingface.co/datasets/Lekim89/MOT17",
+  "selection_policy": "fixed alpha=0.95 and acceleration threshold=6.0 px, selected before formal dev evaluation",
+  "runs": [
+    {
+      "server": "gpuhub-a",
+      "seed": 231,
+      "alpha": 0.95,
+      "acceleration_threshold_px": 6.0,
+      "constant_velocity": {
+        "ade_px": 1.424314832804964,
+        "fde_px": 2.388442309977243,
+        "p95_fde_px": 9.219538846320088
+      },
+      "selected_gate": {
+        "ade_px": 1.3912155194679316,
+        "fde_px": 2.331293090998094,
+        "p95_fde_px": 9.215521156078399,
+        "ema_fraction": 0.9955610357583231
+      },
+      "delta": {
+        "ade_px": -0.03309931333703231,
+        "fde_px": -0.05714921897914893,
+        "p95_fde_px": -0.004017690241688854
+      },
+      "checkpoint_sha256": "cd8694c3c823a154409a2164117e72347bfdac73e2593aacd24309f2c0fdcfa6"
+    },
+    {
+      "server": "gpuhub-b",
+      "seed": 232,
+      "alpha": 0.95,
+      "acceleration_threshold_px": 6.0,
+      "constant_velocity": {
+        "ade_px": 1.202917436054222,
+        "fde_px": 2.0440055293990125,
+        "p95_fde_px": 8.014824605997196
+      },
+      "selected_gate": {
+        "ade_px": 1.1789638118783121,
+        "fde_px": 2.0019514965786467,
+        "p95_fde_px": 8.000493024486516,
+        "ema_fraction": 0.994155464640561
+      },
+      "delta": {
+        "ade_px": -0.02395362417590996,
+        "fde_px": -0.042054032820365794,
+        "p95_fde_px": -0.014331581510679925
+      },
+      "checkpoint_sha256": "6ead3d2da1705d7c9887eb97ed3e47aa4ede5b1a55dd44f84bdad7e9706eefb7"
+    }
+  ],
+  "mean": {
+    "constant_velocity": {
+      "ade_px": 1.313616134429593,
+      "fde_px": 2.2162239196881277,
+      "p95_fde_px": 8.617181726158641
+    },
+    "selected_gate": {
+      "ade_px": 1.2850896656731219,
+      "fde_px": 2.1666222937883703,
+      "p95_fde_px": 8.608007090282458
+    },
+    "delta": {
+      "ade_px": -0.028526468756471135,
+      "fde_px": -0.04960162589975736,
+      "p95_fde_px": -0.00917463587618439
+    }
+  },
+  "status": "pareto-advisory-candidate",
+  "contract": {
+    "execution_authorized": false,
+    "advisory_only": true,
+    "partial_status": "defer",
+    "stale_cancelled_low_confidence": "abstain",
+    "trigger_status": "candidate comparison only",
+    "receipt_order_strict": true
+  },
+  "limitations": [
+    "Both GPUHub servers improve ADE, FDE and p95 against constant velocity on the fixed MOT17-02-FRCNN track-ID dev split.",
+    "This is an advisory comparison candidate, not a production default or Trigger authorization.",
+    "The formal run uses corrected pixel-space vector-norm acceleration units. The earlier offline unit error is not present.",
+    "Only MOT17-02-FRCNN annotation centers and a track-ID split were used. Detector association, calibration, camera variation and physical effects remain unmeasured.",
+    "Raw frames and private datasets remain excluded."
+  ]
+}
