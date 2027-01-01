@@ -1212,7 +1212,6 @@ impl ArchiveHost {
         let Some(location) = self.location.clone() else {
             return false;
         };
-        self.recoveries += 1;
         let opened = match &self.temp_files {
             Some(files) => Archive::open_temporary(&location).map(|archive| archive.with_cleanup(files.clone())),
             None => Archive::open(&location),
@@ -1228,14 +1227,17 @@ impl ArchiveHost {
             .filter(|point| self.stored_id(point).is_none())
             .cloned()
             .collect();
-        let fresh = Writer::start(connection, WRITE_QUEUE);
-        // The recovered writer must wake the host exactly like the original.
-        fresh.set_notifier(self.wake.clone());
+        let capacity = WRITE_QUEUE.max(pending.len());
+        let fresh = Writer::start(connection, capacity);
         for point in pending {
             if self.sql.enqueue(&fresh, point).is_err() {
                 return false;
             }
         }
+        // Only record the restart and wire wakeups once every unstamped point
+        // is safely queued on the replacement writer.
+        fresh.set_notifier(self.wake.clone());
+        self.recoveries += 1;
         self.writer = Some(Arc::new(fresh));
         true
     }
@@ -2267,5 +2269,56 @@ mod lineage_tests {
             host.close().unwrap();
         }
         for path in [fresh_name.clone(), format!("{fresh_name}-wal"), format!("{fresh_name}-shm")] { let _ = std::fs::remove_file(path); }
+    }
+
+    #[test]
+    fn recover_writer_accepts_full_queue_plus_batch_of_unstamped_points() {
+        let mut host = ArchiveHost::ephemeral_limited(1).unwrap();
+        let total = WRITE_QUEUE + crate::history::WRITER_BATCH;
+        let mut points = Vec::with_capacity(total);
+        for i in 0..total {
+            let point = CachePoint::committed(
+                vec![serde_json::json!({"role": "assistant", "content": format!("p-{i}")})],
+                vec![],
+                Protocol::Functions,
+            )
+            .unwrap();
+            // Force a failed writer while leaving `WRITE_QUEUE + WRITER_BATCH`
+            // unstamped points in `self.pending` (the exact state allowed by
+            // `commit()` after the writer dequeues one batch and before `save_batch` fails).
+            if i == 0 {
+                let _ = host.commit(None, point.clone());
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+                while !host.writer_failed() && std::time::Instant::now() < deadline {
+                    std::thread::sleep(std::time::Duration::from_millis(2));
+                    let filler = CachePoint::committed(
+                        vec![serde_json::json!({"role": "assistant", "content": "x".repeat(4096)})],
+                        vec![],
+                        Protocol::Functions,
+                    )
+                    .unwrap();
+                    let _ = host.commit(None, filler);
+                }
+                assert!(host.writer_failed(), "page-capped archive writer should fail");
+                host.pending.lock().unwrap_or_else(PoisonError::into_inner).clear();
+            }
+            host.pending.lock().unwrap_or_else(PoisonError::into_inner).push(point.clone());
+            points.push(point);
+        }
+        assert_eq!(host.pending_points(), total);
+        // Uncap the database on the same file so the recovered writer can commit all 288 points.
+        let loc = host.location().unwrap().to_owned();
+        {
+            let db = Archive::open(&loc).unwrap();
+            let _ = db.limit_pages(u32::MAX);
+        }
+        assert!(host.recover_writer(), "recover_writer must handle WRITE_QUEUE + WRITER_BATCH pending points");
+        assert_eq!(host.writer_restarts(), 1);
+        assert!(!host.writer_failed());
+        assert!(host.await_writes(std::time::Duration::from_secs(10)));
+        assert_eq!(host.pending_points(), 0);
+        for point in &points {
+            assert!(host.stored_id(point).is_some(), "every recovered point must be persisted");
+        }
     }
 }
