@@ -610,11 +610,19 @@ fn lock_revocation_journal<'a>(lock: &'a Mutex<()>) -> std::sync::MutexGuard<'a,
 
 fn journal_lock_for(path: Option<&Path>) -> Option<Arc<Mutex<()>>> {
     let path = path?;
-    // Canonicalizing the database path makes relative and absolute opens share
-    // the same lock. The database has already been opened by the caller, so
-    // canonicalization normally succeeds. The fallback still gives a stable
-    // key for unusual virtual filesystems.
-    let key = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    // Canonicalizing the parent makes relative and absolute opens share the
+    // same lock even before the sidecar itself exists. The database has
+    // already been opened by the caller, so its parent normally exists. The
+    // fallback still gives a stable key for unusual virtual filesystems.
+    let parent = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let parent = std::fs::canonicalize(parent).unwrap_or_else(|_| parent.to_path_buf());
+    let key = path
+        .file_name()
+        .map(|name| parent.join(name))
+        .unwrap_or_else(|| parent.join(path));
     let locks = REVOCATION_JOURNAL_LOCKS.get_or_init(|| Mutex::new(HashMap::new()));
     let mut locks = locks.lock().unwrap_or_else(PoisonError::into_inner);
     Some(
