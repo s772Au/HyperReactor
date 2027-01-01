@@ -389,6 +389,11 @@ fn schedule(schedule: &Schedule, out: &mut Vec<Violation>) {
             "schedule.max_catch_up.only_catch_up",
             "max_catch_up is only meaningful for missed=catch_up",
         )),
+        Some(n) if n > crate::triggers::MAX_CATCH_UP_DEBT => out.push(violation(
+            "schedule.max_catch_up",
+            "schedule.max_catch_up.ceiling",
+            format!("must be at most {}", crate::triggers::MAX_CATCH_UP_DEBT),
+        )),
         _ => {}
     }
 }
