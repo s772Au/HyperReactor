@@ -322,6 +322,10 @@ Preparing → Executing → Draining → Committing → Finished
 
 **停止时的在途工作。** 紧停事件 `estop` 的 `data.media_inflight` 报告停止瞬间仍在途的媒体工作数：尚未收到回执的 capture 请求 + 已交给编码池但还没收回结果的块（`PreRoll::inflight()`）；已准备好的块与在途工作分开计，随后 `PreRoll::clear()` 清空计划与存储。
 
+**等待资格按编码尝试归属。** view token 更换会 purge 该 view 的旧计划；同一 `BlockKey` 被新提交复用时，新尝试清除旧的 `tiny_inflight`/`reply_inflight`/`readiness_abandoned` 标记并重新获得有界等待资格。旧 `EncodeResult` 只清理自己 snapshot 拥有的 tracking，不能清除或改写新尝试的等待标记，也不计入新尝试的 `inflight`。
+
+**编码池拒绝提交。** 若池的 worker 接收端已关闭（例如线程创建失败导致该 lane 没有 worker），提交不会被保留为幽灵 inflight：`submitted`/`inflight`/owner 与等待标记回滚，该块标为 skipped 并且不再重复提交，同时发出一次 `FrameDropped`（`reason="encoder pool unavailable"`）。`skipped` 随保留窗口 gc 和 view purge 清理。
+
 **清理。** 期限已过保留窗口的采集时刻、已提交的块、已准备的块都会在每步回收；Trigger 停止发射（`next_due_us` 为空）后不再为它采集；紧停时 `PreRoll::clear()` 清空全部计划。
 
 `input.blocks[i].preroll_ms` 只决定准备开始的时刻（内核的 `next_pre_roll_us` 已取最大值），采集网格由 Feed 自己的窗口决定。

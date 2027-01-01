@@ -2150,6 +2150,11 @@ impl PreRoll {
             snapshot: snapshot.clone(),
         };
         self.submitted.insert(key, report.map(|r| r.viewport));
+        // A new submission for the same key is a fresh attempt: drop the
+        // previous attempt's per-wait markers before classifying this one.
+        self.tiny_inflight.remove(&key);
+        self.reply_inflight.remove(&key);
+        self.readiness_abandoned.remove(&key);
         self.inflight.insert(key);
         self.inflight_owners.insert(key, snapshot.clone());
         // The pool is created by the first block that needs it, and kept for
@@ -2161,8 +2166,32 @@ impl PreRoll {
         let queued = self.pool.as_mut().is_some_and(|pool| {
             if tiny { pool.submit_tiny(job) } else { pool.submit(job) }
         });
-        if queued && tiny { self.tiny_inflight.insert(key); }
-        if queued && !tiny && reply_driven { self.reply_inflight.insert(key); }
+        if !queued {
+            // No encoder result can ever arrive for a refused submission. Roll
+            // back every tracking entry, handle the key once as skipped, and
+            // make the failure visible instead of leaving a permanent ghost.
+            self.submitted.remove(&key);
+            self.inflight.remove(&key);
+            self.inflight_owners.remove(&key);
+            self.tiny_inflight.remove(&key);
+            self.reply_inflight.remove(&key);
+            self.readiness_abandoned.remove(&key);
+            self.skipped.insert(key);
+            host.bus().emit(
+                now,
+                EventKind::FrameDropped,
+                Some(key.trigger),
+                None,
+                json!({"feed": feed_id, "reason": "encoder pool unavailable"}),
+            );
+            return;
+        }
+        if tiny {
+            self.tiny_inflight.insert(key);
+        }
+        if !tiny && reply_driven {
+            self.reply_inflight.insert(key);
+        }
     }
 
     fn finish(&mut self, host: &Host, result: EncodeResult, now: u64) {
@@ -4412,6 +4441,232 @@ mod tests {
         assert!(!preroll.reply_inflight.contains(&key));
         assert!(!preroll.readiness_abandoned.contains(&key));
         assert!(!preroll.inflight_owners.contains_key(&key));
+    }
+
+    #[test]
+    fn submit_clears_stale_readiness_abandoned_for_a_new_attempt() {
+        use crate::{
+            Ring,
+            contract::{
+                TriggerConfig,
+                config::{RenewMode, RpmClass, SourceKind, TargetKind},
+            },
+            host::{
+                HostDeps,
+                config::HostConfig,
+                testing::{RecordingDevice, scene},
+            },
+        };
+
+        let mut host = Host::new(
+            HostConfig::default(),
+            HostDeps::new(Arc::new(RecordingDevice::new(scene(
+                "https://example.com",
+                1,
+                1,
+            )))),
+        );
+        let mut config = TriggerConfig::default();
+        config.source.kind = SourceKind::Periodic;
+        config.source.first_ms = Some(1);
+        config.source.period_ms = Some(1_000);
+        config.target.kind = TargetKind::Llm;
+        config.lifecycle.renew_mode = RenewMode::Auto;
+        config.limits.expires_at_us = Some(1_000_000_000);
+        config.limits.budget.rpm_class = RpmClass::Reserved;
+        let trigger = host
+            .register(0, Ring::Reactor, Rights::ALL, Arc::new(config), 0)
+            .expect("a periodic trigger");
+        let version = host
+            .kernel()
+            .state(trigger)
+            .expect("live state")
+            .version()
+            .get();
+        let viewport = Roi::new(0, 0, 64, 48).expect("viewport");
+        let mut view_feed = feed(&["raw"]);
+        view_feed.id = crate::prompt::VIEW_FEED_ID;
+        let snapshot = Arc::new(snapshot_of(&view_feed, version, viewport).expect("snapshot"));
+        let key = BlockKey {
+            trigger,
+            version,
+            deadline_us: 2_000,
+            feed: crate::prompt::VIEW_FEED_ID,
+        };
+        let mut preroll = PreRoll::new(HostConfig::default(), Arc::new(FrameStore::new()), None);
+        preroll.generation = host.scene().generation;
+        preroll.slots.push(Slot {
+            trigger,
+            version,
+            deadline_us: key.deadline_us,
+            feed: key.feed,
+            instant_us: key.deadline_us,
+            geometry: None,
+            scale: AdapterScale::Device,
+            lead_us: 0,
+            ticket: None,
+            generation: preroll.generation,
+            settled: true,
+            late: false,
+            remedial: false,
+            rearm: false,
+            expected: None,
+            report: None,
+            unknown: None,
+            failure: None,
+            live: false,
+        });
+        preroll.specs.insert(key, snapshot.clone());
+        preroll.tiny_inflight.insert(key);
+        preroll.reply_inflight.insert(key);
+        preroll.readiness_abandoned.insert(key);
+
+        preroll.submit(&host, key, 1_000);
+
+        assert!(
+            !preroll.readiness_abandoned.contains(&key),
+            "a new attempt must clear the previous attempt's abandon marker"
+        );
+        assert!(
+            preroll
+                .inflight_owners
+                .get(&key)
+                .is_some_and(|owner| Arc::ptr_eq(owner, &snapshot)),
+            "the submitted attempt is the current owner"
+        );
+        assert!(
+            preroll.tiny_inflight.contains(&key),
+            "the empty-frame raw job is classified tiny and queued"
+        );
+        assert!(
+            !preroll.reply_inflight.contains(&key),
+            "the new attempt must not inherit the older attempt's reply-wait class"
+        );
+        assert_eq!(
+            preroll.pending_tiny_wait(),
+            1,
+            "the new attempt must be eligible for the bounded readiness wait"
+        );
+    }
+
+    #[test]
+    fn refused_pool_submission_rolls_back_tracking_and_reports_dropped_block() {
+        use crate::{
+            Ring,
+            contract::{
+                TriggerConfig,
+                config::{RenewMode, RpmClass, SourceKind, TargetKind},
+            },
+            host::{
+                HostDeps,
+                config::HostConfig,
+                testing::{RecordingDevice, scene},
+            },
+        };
+
+        let mut host = Host::new(
+            HostConfig::default(),
+            HostDeps::new(Arc::new(RecordingDevice::new(scene(
+                "https://example.com",
+                1,
+                1,
+            )))),
+        );
+        let mut config = TriggerConfig::default();
+        config.source.kind = SourceKind::Periodic;
+        config.source.first_ms = Some(1);
+        config.source.period_ms = Some(1_000);
+        config.target.kind = TargetKind::Llm;
+        config.lifecycle.renew_mode = RenewMode::Auto;
+        config.limits.expires_at_us = Some(1_000_000_000);
+        config.limits.budget.rpm_class = RpmClass::Reserved;
+        let trigger = host
+            .register(0, Ring::Reactor, Rights::ALL, Arc::new(config), 0)
+            .expect("a periodic trigger");
+        let version = host
+            .kernel()
+            .state(trigger)
+            .expect("live state")
+            .version()
+            .get();
+        let viewport = Roi::new(0, 0, 64, 48).expect("viewport");
+        let mut view_feed = feed(&["raw"]);
+        view_feed.id = crate::prompt::VIEW_FEED_ID;
+        let snapshot = Arc::new(snapshot_of(&view_feed, version, viewport).expect("snapshot"));
+        let key = BlockKey {
+            trigger,
+            version,
+            deadline_us: 2_000,
+            feed: crate::prompt::VIEW_FEED_ID,
+        };
+
+        let (jobs, jobs_rx) = std::sync::mpsc::channel::<EncodeTask>();
+        drop(jobs_rx);
+        let (tiny_jobs, tiny_jobs_rx) = std::sync::mpsc::channel::<EncodeTask>();
+        drop(tiny_jobs_rx);
+        let (results_tx, results) = std::sync::mpsc::channel::<EncodeResult>();
+        let mut preroll = PreRoll::new(HostConfig::default(), Arc::new(FrameStore::new()), None);
+        preroll.generation = host.scene().generation;
+        preroll.pool = Some(EncodePool {
+            jobs,
+            tiny_jobs,
+            results,
+            results_tx,
+            wake: None,
+            threads: Vec::new(),
+            tiny_thread: None,
+            joined: Arc::new(AtomicUsize::new(0)),
+        });
+        preroll.slots.push(Slot {
+            trigger,
+            version,
+            deadline_us: key.deadline_us,
+            feed: key.feed,
+            instant_us: key.deadline_us,
+            geometry: None,
+            scale: AdapterScale::Device,
+            lead_us: 0,
+            ticket: None,
+            generation: preroll.generation,
+            settled: true,
+            late: false,
+            remedial: false,
+            rearm: false,
+            expected: None,
+            report: None,
+            unknown: None,
+            failure: None,
+            live: false,
+        });
+        preroll.specs.insert(key, snapshot);
+
+        preroll.submit(&host, key, 1_000);
+
+        assert!(
+            !preroll.submitted.contains_key(&key),
+            "refused submission must not stay submitted"
+        );
+        assert!(
+            !preroll.inflight.contains(&key),
+            "refused submission must not stay inflight"
+        );
+        assert!(
+            !preroll.inflight_owners.contains_key(&key),
+            "refused submission must not keep an owner"
+        );
+        assert!(
+            preroll.skipped.contains(&key),
+            "refused submission is handled once as skipped"
+        );
+        let events = host.bus().snapshot(0);
+        assert!(
+            events.iter().any(|event| {
+                event.kind == EventKind::FrameDropped
+                    && event.trigger == Some(trigger)
+                    && event.data["reason"] == "encoder pool unavailable"
+            }),
+            "a refused submission must emit an explicit FrameDropped event"
+        );
     }
 
     #[test]
