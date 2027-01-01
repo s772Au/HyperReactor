@@ -2362,9 +2362,21 @@ impl Kernel {
     pub fn tick_ledger(&self, h: Handle) -> Option<TickLedger> {
         let s = self.lookup(h)?;
         let rt = &s.runtime;
+        // `Slot::fires` is the aggregate fire count for every source kind.
+        // A source hot edit can preserve the periodic ledger while changing
+        // to Signal or another event source, so derive the periodic fires
+        // from its conservation buckets instead of exposing those event
+        // fires as timer ticks.
+        let periodic_fires = rt
+            .opportunities
+            .saturating_sub(rt.ticks_skipped)
+            .saturating_sub(rt.ticks_coalesced)
+            .saturating_sub(rt.owed_due.len() as u64)
+            .saturating_sub(u64::from(rt.trailing_due.is_some()))
+            .saturating_sub(u64::from(rt.pending_due.is_some()));
         Some(TickLedger {
             opportunities: rt.opportunities,
-            fires: s.fires,
+            fires: periodic_fires,
             ticks_skipped: rt.ticks_skipped,
             ticks_coalesced: rt.ticks_coalesced,
             ticks_admission_refused: rt.ticks_admission_refused,

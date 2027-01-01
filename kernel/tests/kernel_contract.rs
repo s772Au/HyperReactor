@@ -1078,6 +1078,52 @@ fn source_hot_edit_preserves_event_ledger_and_drops_pending_offer() {
 }
 
 #[test]
+fn source_kind_hot_edit_keeps_periodic_tick_ledger_separate_from_signal_fires() {
+    let mut k = Kernel::new(1);
+    let h = reg(&mut k, 0, periodic(0, 100));
+    let timer = k
+        .trigger(h, Event::Timer, 0, model)
+        .expect("the periodic source fires once");
+    k.finish(timer, Decision::Renew);
+
+    let before = k.tick_ledger(h).expect("periodic ledger");
+    assert_eq!((before.opportunities, before.fires), (1, 1));
+
+    let mut next = (*current(&k, h)).clone();
+    next.source.kind = SourceKind::Signal;
+    next.source.at_ms = None;
+    next.source.first_ms = None;
+    next.source.period_ms = None;
+    next.source.jitter_ms = None;
+    next.source.signal = Some(SignalSpec {
+        name: "tick".to_string(),
+    });
+    next.limits.budget.rpm_class = RpmClass::Shared;
+    k.replace_config(h, Arc::new(next), version(2), 10 * MS)
+        .expect("periodic to signal source edit installs");
+
+    let signal = k
+        .trigger(
+            h,
+            Event::Signal {
+                name: "tick".to_string(),
+            },
+            20 * MS,
+            model,
+        )
+        .expect("the signal source fires once");
+    k.finish(signal, Decision::Renew);
+
+    let after = k.tick_ledger(h).expect("ledger after source edit");
+    assert_eq!(after.opportunities, 1);
+    assert_eq!(
+        after.fires, 1,
+        "signal fires do not inflate the periodic tick ledger: {after:?}"
+    );
+    assert_eq!(after.opportunities, after.fires);
+}
+
+#[test]
 fn coalesce_fresh_due_absorbs_existing_trailing() {
     let mut k = Kernel::new(1);
     let mut config = missed_config(Missed::Coalesce, None, 1);
