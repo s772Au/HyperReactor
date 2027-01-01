@@ -473,14 +473,19 @@ fn budget_model_validation_matches_the_documented_contract() {
             "text {text}"
         );
     }
-    for image in [r#"{"max_area":0}"#, r#"{"min_area":10,"max_area":9}"#] {
+    for image in [
+        r#"{"low_edge":0}"#,
+        r#"{"cap":0}"#,
+        r#"{"max_area":0}"#,
+        r#"{"min_area":10,"max_area":9}"#,
+    ] {
         assert_eq!(
             rejected(&format!(
                 r#"{{"device":{{"url":"about:blank"}},"budget":{{"model":{{"image":{image}}}}}}}"#
             )),
             vec![ConfigError::new(
                 "budget.model",
-                "image rule needs max_area > 0 and min_area <= max_area"
+                "image rule needs low_edge > 0, cap > 0, max_area > 0 and min_area <= max_area"
             )],
             "image {image}"
         );

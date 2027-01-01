@@ -110,6 +110,9 @@ impl TextRule {
 /// * tokens are proportional to the effective area and never exceed `cap`.
 ///
 /// `tokens = min(cap, ceil(effective_area * cap / max_area))`
+///
+/// A rule with `low_edge == 0` or `cap == 0` is invalid and returns
+/// `u64::MAX` from `tokens`, so a caller cannot mistake it for a free image.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ImageRule {
@@ -138,7 +141,7 @@ impl Default for ImageRule {
 
 impl ImageRule {
     pub fn is_valid(&self) -> bool {
-        self.max_area > 0 && self.min_area <= self.max_area
+        self.low_edge > 0 && self.cap > 0 && self.max_area > 0 && self.min_area <= self.max_area
     }
 
     /// Pixel area the provider effectively sees. A zero dimension counts as
@@ -154,8 +157,8 @@ impl ImageRule {
     }
 
     pub fn tokens(&self, width: u32, height: u32, detail: Detail) -> u64 {
-        if self.max_area == 0 {
-            return 0;
+        if !self.is_valid() {
+            return u64::MAX;
         }
         let area = self.effective_area(width, height, detail);
         let scaled = u128::from(area)
@@ -244,7 +247,10 @@ impl ModelLimits {
             return Err("text coefficients must be finite and greater than zero".into());
         }
         if !self.image.is_valid() {
-            return Err("image rule needs max_area > 0 and min_area <= max_area".into());
+            return Err(
+                "image rule needs low_edge > 0, cap > 0, max_area > 0 and min_area <= max_area"
+                    .into(),
+            );
         }
         Ok(())
     }

@@ -120,7 +120,7 @@ reserved_output = min(request.max_output.unwrap_or(default_output), max_output)
 
 - `ModelLimits::with_overrides(&json)`：在预设之上合并一个 JSON 对象，对象逐字段合并，其余类型整体替换；未知字段报错。
 - 所有类型都实现 `Serialize` / `Deserialize`，缺省字段取默认值（DeepSeek 预设）。直接反序列化 `{"context":123}` 得到的是“默认预设 + context 123”。
-- `validate()` 检查系数和上限；`estimate` 遇到非法系数会换成默认值并在 `notes` 里写出原因。
+- `validate()` 检查系数和上限：`low_edge > 0`、`cap > 0`、`max_area > 0` 且 `min_area <= max_area`（`min_area = 0` 仍表示没有放大下限）。零 `cap` 或零 `low_edge` 不会被当作免费图片：`HostConfig::check` 拒绝该 `budget.model`，直接对非法 `ImageRule` 调用 `tokens` 返回 `u64::MAX`，`estimate` 则换成默认图片规则并在 `notes` 里写出原因。
 
 ## 4. 供应端假设
 

@@ -1066,6 +1066,44 @@ fn presets_serialize_and_accept_overrides() {
     assert_eq!(report.items[0].image_tokens, 636);
 }
 
+#[test]
+fn image_rules_reject_zero_low_edge_and_cap() {
+    let model = ModelLimits::deepseek();
+    for (overrides, detail, expected_image_tokens) in [
+        (json!({"image": {"low_edge": 0}}), Detail::Low, 159),
+        (json!({"image": {"cap": 0}}), Detail::High, 636),
+    ] {
+        let mut request_context = overrides.clone();
+        request_context["context"] = json!(100);
+        let broken = model.with_overrides(&request_context).unwrap();
+        assert!(!broken.image.is_valid(), "{overrides}");
+        assert!(broken.validate().is_err(), "{overrides}");
+        assert_eq!(
+            broken.image.tokens(1024, 1024, detail),
+            u64::MAX,
+            "{overrides}: invalid image tokens must fail closed"
+        );
+
+        let mut shape = one_segment(vec![Item::image(Role::User, 1024, 1024, detail)]);
+        shape.max_output = Some(0);
+        let report = estimate(&shape, &broken);
+        assert_eq!(report.notes.len(), 1, "{overrides}");
+        assert!(
+            report.notes[0].contains("image rule invalid"),
+            "{overrides}"
+        );
+        assert_eq!(report.model.image, ImageRule::default(), "{overrides}");
+        assert_eq!(
+            report.items[0].image_tokens, expected_image_tokens,
+            "{overrides}"
+        );
+        assert!(
+            !report.fits,
+            "{overrides}: corrected image cost must not fit 100 tokens"
+        );
+    }
+}
+
 fn node(id: u64, parent: Option<u64>, created_us: u64, bytes: u64, pinned: bool) -> NodeMeta {
     NodeMeta {
         id,
