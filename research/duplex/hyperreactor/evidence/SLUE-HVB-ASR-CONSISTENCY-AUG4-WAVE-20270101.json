@@ -1,0 +1,97 @@
+{
+  "schema": "hyperreactor.slue-hvb.asr-consistency-aug4-wave/1",
+  "source": "ASAPP SLUE-HVB / Gridspace-Stanford Harper Valley",
+  "license": "CC BY 4.0",
+  "augmentation": "bounded transcript deletion/substitution/prefix truncation/repetition, 3 variants per training row",
+  "seeds": [
+    171,
+    172
+  ],
+  "runs": [
+    {
+      "resource": "gpuhub-a",
+      "seed": 171,
+      "metrics": {
+        "clean_accuracy": 0.9458333333333333,
+        "clean_macro_f1": 0.9458323929234882,
+        "corrupt_accuracy": 0.9208333333333333,
+        "corrupt_macro_f1": 0.9208319588881752,
+        "non_overlap_rows": 194,
+        "clean_non_overlap_accuracy": 0.9639175257731959,
+        "corrupt_non_overlap_accuracy": 0.9381443298969072,
+        "overlap_forced_abstain_rate": 1.0,
+        "threshold": 0.7,
+        "clean_selective_rows": 184,
+        "clean_selective_coverage": 0.9484536082474226,
+        "clean_selective_accuracy": 0.9782608695652174,
+        "corrupt_selective_rows": 182,
+        "corrupt_selective_coverage": 0.9381443298969072,
+        "corrupt_selective_accuracy": 0.9615384615384616,
+        "asr_empty_rows": 0,
+        "p95_ms_head_only": 0.252467
+      },
+      "checkpoint_path": "hvb-asr-consistency-aug4-gpuhub-a-20270101\\result.pt",
+      "checkpoint_bytes": 1197569,
+      "checkpoint_sha256": "af7b65af3778477dc010d17df0091cf4746ff53202e7fea6e4528f12691c3f81"
+    },
+    {
+      "resource": "gpuhub-b",
+      "seed": 172,
+      "metrics": {
+        "clean_accuracy": 0.9416666666666667,
+        "clean_macro_f1": 0.9416626154594068,
+        "corrupt_accuracy": 0.9291666666666667,
+        "corrupt_macro_f1": 0.9291654368999462,
+        "non_overlap_rows": 194,
+        "clean_non_overlap_accuracy": 0.9587628865979382,
+        "corrupt_non_overlap_accuracy": 0.9484536082474226,
+        "overlap_forced_abstain_rate": 1.0,
+        "threshold": 0.7,
+        "clean_selective_rows": 187,
+        "clean_selective_coverage": 0.9639175257731959,
+        "clean_selective_accuracy": 0.9679144385026738,
+        "corrupt_selective_rows": 183,
+        "corrupt_selective_coverage": 0.9432989690721649,
+        "corrupt_selective_accuracy": 0.9672131147540983,
+        "asr_empty_rows": 0,
+        "p95_ms_head_only": 0.124167
+      },
+      "checkpoint_path": "hvb-asr-consistency-aug4-gpuhub-b-20270101\\result.pt",
+      "checkpoint_bytes": 1197705,
+      "checkpoint_sha256": "0a41901cc056b24ca432912d47a7b68f02c0ecd62154115eefc323c1fced9a6c"
+    }
+  ],
+  "mean_metrics": {
+    "clean_accuracy": 0.94375,
+    "clean_macro_f1": 0.9437475041914475,
+    "corrupt_accuracy": 0.925,
+    "corrupt_macro_f1": 0.9249986978940608,
+    "clean_non_overlap_accuracy": 0.961340206185567,
+    "corrupt_non_overlap_accuracy": 0.9432989690721649,
+    "clean_selective_coverage": 0.9561855670103092,
+    "clean_selective_accuracy": 0.9730876540339456,
+    "corrupt_selective_coverage": 0.9407216494845361,
+    "corrupt_selective_accuracy": 0.96437578814628,
+    "p95_ms_head_only": 0.188317
+  },
+  "baseline_reference": {
+    "prior_consistency_head_seeds": "141/142",
+    "prior_clean_accuracy": null,
+    "note": "This wave is a fresh seed pair and evaluates clean plus corrupted decoder transcripts. Prior public consistency artifact remains the implementation reference."
+  },
+  "contract": {
+    "query_or_none_only": true,
+    "overlap_status": "abstain",
+    "execution_authorized": false,
+    "stop_mapping": "none",
+    "redirect_mapping": "none",
+    "effect_free": true
+  },
+  "limitations": [
+    "Bounded SLUE-HVB research slice.",
+    "Synthetic transcript corruptions are not microphone-noise measurements.",
+    "Frozen Whisper-small and DistilBERT encoders.",
+    "No independent streaming microphone holdout.",
+    "Candidate status is advisory and requires Trigger replay before promotion."
+  ]
+}

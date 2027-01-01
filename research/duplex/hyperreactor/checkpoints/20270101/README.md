@@ -1,6 +1,6 @@
 # HyperReactor checkpoint bundle - 2027-01-01
 
-This directory contains 128 small, non-empty Torch checkpoints from the two GPUHub training runs, totaling 64,134,032 bytes. Every entry is listed in manifest.json with its source artifact, byte count, SHA-256 and review status.
+This directory contains 130 small, non-empty Torch checkpoints from the two GPUHub training runs, totaling 66,529,306 bytes. Every entry is listed in manifest.json with its source artifact, byte count, SHA-256 and review status.
 
 ## Intended use
 
@@ -84,3 +84,8 @@ The tuned proposal-only tracker uses confidence >= 0.2, a 60 px link distance an
 ## MOT17 detector-only association EMA candidate
 
 The EMA alpha=.5 pair uses the tuned proposal-only association gate and produces 1,650 valid windows with 87.61% mean identity consistency. ADE/FDE/p95 improve to 10.650071/12.138110/47.616660 px. Both checkpoints are marked detector-association-ema-advisory-candidate in manifest.json. Outputs remain advisory-only and execution-free.
+
+
+## ASR transcript-consistency augmentation advisory candidate
+
+The fresh two-seed SLUE-HVB transcript-consistency wave is documented in [../evidence/SLUE-HVB-ASR-CONSISTENCY-AUG4-WAVE-20270101.md](../evidence/SLUE-HVB-ASR-CONSISTENCY-AUG4-WAVE-20270101.md) and implemented by [../hvb_asr_consistency_head.py](../hvb_asr_consistency_head.py). It trains three bounded decoder-transcript corruptions per row while keeping the frozen Whisper-small and DistilBERT encoders unchanged. Mean clean accuracy is 0.943750, corrupted accuracy is 0.925000, clean selective accuracy is 0.973088 at 0.956186 coverage and mean head p95 is 0.188317 ms. The two 1,197,xxx-byte files are marked advisory-candidate for Harness comparison. Overlap rows remain abstentions and execution is disabled.
