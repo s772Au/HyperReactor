@@ -1,7 +1,7 @@
 # 当前主线
 
-更新时间：2027-01-01 13:14 UTC
-核验基线：`origin/main` `da9f1158661cba1e65d493dbc2d62471fbe48005`
+更新时间：2027-01-01 13:26 UTC
+核验基线：`origin/main` `f1d282da851569e5dd5cdcf16583fbf94cd15661`
 
 ## 已核验完成
 
@@ -127,9 +127,9 @@
 - 开放 Issue 14 个（较上一快照 16 个减少 2，均非 QA 机械关闭；#1018 合入关闭其关联项）；本轮自动关闭 0 条，按 GitHub 实时状态处理。审计结论必须逐项复现。
 - triggers 跟进（待复现）：audit-triggers 在 `8f22f622` 复核报告 CatchUp→Coalesce 热切可能把最后 owed 同时计为 coalesced 与 trailing，并可能同刻启动 trailing 与 fresh；已认领 `qa-triggers-wave2`，先写确定性红测，再按单缺陷契约边界修复（不改 skip/checkpoint 校验）。
 
-## 2027-01-01 QA 缺陷治理循环（13:14 UTC）
+## 2027-01-01 QA 缺陷治理循环（13:26 UTC）
 
-- 当前核验基线为 `origin/main` `da9f1158661cba1e65d493dbc2d62471fbe48005`（#1026 账本合入）。#1026 治理账本已在 `da9f1158` 合入（PR head `635fb8a3`，保留 13:00 快照与 triggers-wave2 认领）；#1024 obs 批次在 `6dccea93` 合入、#1018 browser 修复在 `8f22f622` 合入；#1008 archive 批次 `41f2fcb1`、#1010 `106e1f17`、#997 `ab2e3962`、#1001/#1002 已合入；#1000/#1005 由 Governance 关闭为 superseded。main CI 以 GitHub 实时为准，不宣称全绿。
-- 开放 PR 审计快照 2 个：#1029（triggers Wave2 契约边界修复，head `267f2718`，base `da9f1158`，单原子提交 `267f2718`，2 文件；红测确认 CatchUp→Coalesce 热切双重计数/同刻双发，以及通用 Coalesce fresh 未吸收既有 trailing 的同刻双发，两个回归折回同一提交；独立复核 PASS；根代理此前验证 lib 481 passed/1 ignored、kernel_contract 53→新增后 54、host_llm 165、fmt/Clippy ratchet/all-targets 通过；GitHub 三项 CI 重跑中）和 #1028（test(chrome): consume startup anchor before P07 pixel baseline，head `37f679f5`，base `da9f1158`；GitHub 三项 CI 运行中）。无零歧义机械关闭项。
+- 当前核验基线为 `origin/main` `f1d282da851569e5dd5cdcf16583fbf94cd15661`（#1028 chrome 测试合入）。#1028 test(chrome) 已合入 `f1d282da`（三项 CI 全绿）；#1026 治理账本已在 `da9f1158` 合入（PR head `635fb8a3`，保留 13:00 快照与 triggers-wave2 认领）；#1024 obs 批次在 `6dccea93` 合入、#1018 browser 修复在 `8f22f622` 合入；#1008 archive 批次 `41f2fcb1`、#1010 `106e1f17`、#997 `ab2e3962`、#1001/#1002 已合入；#1000/#1005 由 Governance 关闭为 superseded。main CI 以 GitHub 实时为准，不宣称全绿。
+- 开放 PR 审计快照 2 个：#1029（triggers Wave2 契约边界修复，head `1951d00a`，base `f1d282da`，单原子提交 `1951d00a`，2 文件；红测确认 CatchUp→Coalesce 热切双重计数/同刻双发，以及通用 Coalesce fresh 未吸收既有 trailing 的同刻双发，两个回归折回同一提交；独立复核 PASS；根代理此前验证 lib 481 passed/1 ignored、kernel_contract 53→新增后 54、host_llm 165、fmt/Clippy ratchet/all-targets 通过，新增回归在最终提交 1 passed；GitHub 三项 CI 重跑中）和 #1030（本账本刷新，docs-only）。#1028 已合入 `f1d282da` 并从候选移除；无零歧义机械关闭项。
 - triggers Wave2 残余边界：反向 Coalesce→CatchUp 热切遗留 trailing 另开跟进；fresh 吸收事件使用既有 `host_lag` 原因标签，outcome/opportunity/merged_into/账本正确但标签因果近似；测试缺口（旧 trailing 组合、>128 回执截断、legacy owed>len、热切后 checkpoint 恢复）已记录为非阻塞。
-- 开放 Issue 14 个；本轮 QA 自动关闭 0 条，按 GitHub 实时状态处理。
+- 开放 Issue 13 个（较上一快照减少 1，非 QA 机械关闭；#1028 合入关闭其关联项）；本轮 QA 自动关闭 0 条，按 GitHub 实时状态处理。
