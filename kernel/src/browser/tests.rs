@@ -187,3 +187,26 @@ fn end_reports_failed_and_releases_turn_when_recipe_is_missing() {
     assert_eq!(end["outcome"], "Failed");
     assert_eq!(r.hr.kernel_mut().lookup(source).unwrap().active, 0, "turn slot must be released");
 }
+
+#[test]
+fn collect_failure_aborts_busy_stream_and_releases_turn() {
+    let mut kernel = Kernel::new(1);
+    let source = kernel.register(0, Rights::ALL).unwrap();
+    let turn = kernel.dispatch(source).unwrap();
+    let stream = kernel.open_stream(turn, 0).unwrap();
+    kernel
+        .tool_chunk(
+            stream,
+            1,
+            br#"{"action":{"click":{"x":1,"y":2}}}"#,
+            true,
+            1,
+        )
+        .unwrap();
+    kernel.close_stream(stream, 2).unwrap();
+    let mut stats = Window::new(1);
+    assert!(collect_stream_or_abort(&mut kernel, stream, 2, &mut stats).is_none());
+    assert!(kernel.collect_stream(stream, &mut stats).is_err());
+    assert_eq!(kernel.lookup(source).unwrap().active, 0, "failed collection must release the turn");
+}
+
