@@ -129,6 +129,13 @@ Both GPUHub servers loaded the local `faster-whisper-tiny` CUDA model and the CU
 
 Both servers completed the combined replay and produced the exact fixture sentence. Concurrent detector p95 increased relative to serial, which is a scheduler signal rather than a production latency guarantee. The test does not cover real microphone acoustics, camera accuracy, AEC, Host integration, network transport or device effects. No weights, raw audio or rendered frames are committed.
 
+
+## GPUHub local OCR smoke
+
+The independent CUDA-only EasyOCR 1.7.2 worker from branch `dsh/local-vision-operator` was replayed on GPUHub-A and GPUHub-B with craft detection, English and simplified-Chinese recognizers, a 1024 MiB process budget and a deterministic Pillow UI fixture. Each server completed six repeated requests. Model load was 2634.52 ms on GPUHub-A and 2179.67 ms on GPUHub-B. Warm wall p95 was 211.64 ms and 234.11 ms, with peak torch allocation 500.94 MiB on both servers.
+
+The Linux GPUHub image lacked the CJK font at the fixture path, so the Chinese line rendered as a placeholder. Four of five fixture lines matched on every run. This is a CUDA loading and repeated-inference smoke, not multilingual or real screenshot accuracy. The first stale detector URL was rejected as a typed `model_missing` response before the rerun used the public EasyOCR detector release. No weights, screenshots or raw frames are committed, and every result kept `execution_authorized=false`.
+
 ## Promotion boundary
 
 The results are advisory. The fixture fusion scores do not establish speech
