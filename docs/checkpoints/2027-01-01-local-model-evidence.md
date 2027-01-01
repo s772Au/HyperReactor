@@ -57,3 +57,10 @@ This is a short head-only stability probe. It does not establish end-to-end ASR,
 A harder two-server check held out complete base templates, so suffix variants from a phrase could not leak between training and validation. The frozen multilingual DistilBERT head used 240 training and 80 validation rows per run for `stop`, `redirect`, `query` and `none`. Mean accuracy was 0.812500, macro-F1 0.817023, selective coverage 0.693750, selective accuracy 0.890319 and head p95 0.208037 ms.
 
 Partial defer, stale, overlap, cancelled and low-confidence abstention probes all held at 1.0 with strict receipt ordering and no execution authorization. This is an authored synthetic generalization check and does not measure natural speech or production policy quality.
+
+
+## Dragonrange authored control-head deployment smoke
+
+The complete-template-holdout control checkpoint loaded on the Dragonrange RTX 4060 Laptop GPU with CUDA enabled and produced output shape `[1, 4]` for `stop`, `redirect`, `query` and `none`. Peak allocation was 8.898926 MiB. The smoke used a random embedding, invoked no effect, preserved strict receipt order and kept `execution_authorized=false`.
+
+This validates checkpoint compatibility and tensor shape on Dragonrange. It does not validate natural utterances, ASR, microphone capture, AEC, task accuracy or device behavior.
