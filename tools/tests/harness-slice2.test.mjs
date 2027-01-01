@@ -23,6 +23,7 @@ test("runner fences a real queue task around execution", async () => {
   assert.match(source, /\"claim\"/);
   assert.match(source, /\"heartbeat\"/);
   assert.match(source, /\"release\"/);
+  assert.match(source, /result\.exit_code === 0 && !executionError/);
 });
 
 test("rollback verifies candidate content before deletion", async () => {
