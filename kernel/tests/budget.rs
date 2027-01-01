@@ -146,6 +146,45 @@ fn compaction_does_not_admit_a_saturated_max_context_total() {
 }
 
 #[test]
+fn saturated_total_never_emits_a_fitting_compaction_plan_at_smaller_context() {
+    let model = ModelLimits {
+        context: 100,
+        max_output: 24,
+        default_output: 24,
+        text: TextRule {
+            per_request: 0,
+            per_item: u64::MAX,
+            per_block: 0,
+            per_tool: 0,
+            ..TextRule::default()
+        },
+        ..ModelLimits::default()
+    };
+    let request = one_segment(vec![Item::text(Role::User, ""), Item::text(Role::User, "")]);
+    let report = estimate(&request, &model);
+    assert_eq!(report.total_tokens, u64::MAX);
+    assert_eq!(report.limit, 100);
+    assert!(
+        !report.fits,
+        "a saturated total must fail closed even against a smaller context"
+    );
+    let plan = plan_compaction(&report, &request.history(), &CompactionPolicy::default());
+    assert!(
+        !plan.fits(),
+        "an unknown saturated total must never be reported as fitting"
+    );
+    assert!(
+        plan.steps.is_empty(),
+        "no delete, edit or truncate may be planned from a saturated total"
+    );
+    assert_eq!(plan.before_tokens, u64::MAX);
+    assert_eq!(plan.after_tokens, u64::MAX);
+    assert_eq!(plan.limit, 100);
+    assert!(matches!(plan.failure(), Some(Failure::OverBudget { .. })));
+    assert!(plan.notes.iter().any(|note| note.contains("sentinel")));
+}
+
+#[test]
 fn image_tokens_follow_the_provider_window() {
     let model = ModelLimits::deepseek();
     let tokens = |w, h, d| model.image_tokens(&ImageShape::new(w, h, d));

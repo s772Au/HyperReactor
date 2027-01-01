@@ -128,7 +128,7 @@ reserved_output = min(request.max_output.unwrap_or(default_output), max_output)
 
 ## 5. 压缩规划
 
-`plan_compaction` 在预算足够时返回空规划。超出时按固定顺序尝试四种移动，每种移动一旦投影总量回到上限内就停，释放不了 token 的移动不出现在规划里。总量为 `u64::MAX` 且窗口同为 `u64::MAX` 时仍按上界哨兵处理，规划返回 `OverBudget`，不会把相等的表示值误报成 `Fits`。
+`plan_compaction` 在预算足够时返回空规划。超出时按固定顺序尝试四种移动，每种移动一旦投影总量回到上限内就停，释放不了 token 的移动不出现在规划里。`total_tokens == u64::MAX` 且 `fits == false` 时按上界哨兵处理：饱和算术可能掩盖了比 `u64::MAX` 更大的真实成本，所以无论 `limit` 是否为 `u64::MAX`（包括 `limit < u64::MAX` 的小窗口）都在任何移动之前停止，返回空步骤、`OverBudget` 和 `after_tokens = total_tokens`，并保留 `notes` 里的哨兵说明；不会按已知项成本从哨兵里扣减后误报 `Fits`，也不会发出删除、编辑或截断。
 
 | 顺序 | 步骤 | 做什么 | 授权 |
 |---|---|---|---|
@@ -209,10 +209,11 @@ reserved_output = min(request.max_output.unwrap_or(default_output), max_output)
 
 ## 9. 测试
 
-`kernel/tests/budget.rs` 共 29 项：
+`kernel/tests/budget.rs` 共 33 项：
 
 - 文本、图片、工具、预留输出、分支成本的手算期望值。
 - 恰好等于上限与超出 1 的边界。
+- 饱和总量（`total_tokens == u64::MAX` 且 `fits == false`）在 `limit == u64::MAX` 与较小窗口（`limit < u64::MAX`）下均 fail-closed：报告 `fits = false`，压缩规划为空步骤、`after_tokens == u64::MAX`、`OverBudget`，不发出删除。
 - 压缩四步的固定顺序、每步的操作、释放量、投影总量和授权标记。
 - 固定、受保护、工具配对、`keep_recent_items`、关闭策略、形状不一致、失败原因。
 - 过期规划的年龄、体积两个维度，固定节点及其祖先，后代规则，环和重复 id。
