@@ -829,11 +829,7 @@ fn arm(config: &TriggerConfig, now: u64, runtime: &mut ConfigRuntime) {
 /// debt and counters are ledger state, while `base`/`tick` are only the next
 /// schedule cursor. A source-kind change still uses `arm` because it changes
 /// the source semantics rather than merely its periodic timing.
-fn rearm_periodic_preserving_ledger(
-    config: &TriggerConfig,
-    now: u64,
-    runtime: &mut ConfigRuntime,
-) {
+fn rearm_periodic_preserving_ledger(config: &TriggerConfig, now: u64, runtime: &mut ConfigRuntime) {
     let owed = runtime.owed;
     let owed_due = std::mem::take(&mut runtime.owed_due);
     let pending_due = runtime.pending_due.take();
