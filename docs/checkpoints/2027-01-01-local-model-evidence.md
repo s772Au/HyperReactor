@@ -428,3 +428,10 @@ Against the previous target-presence Pareto head, mean accuracy moved from **0.9
 This remains oracle-box crop evidence. It does not establish detector proposals, association, camera calibration or physical effects.
 
 
+
+
+## AMI Whisper-small class weighting
+
+The follow-up AMI wave compared inverse-frequency weighting with a fixed 1.5x query weight on the same ES2008a plus IS1000a train and ES2008b dev split. Inverse-frequency weighting is retained as a negative control because its two-server mean accuracy was 0.782051 and macro-F1 0.766679. The mild 1.5x query weight produced mean accuracy 0.794872, macro-F1 0.778510, non-overlap accuracy 0.773333 and head p95 0.134404 ms, so it is an advisory candidate for Harness comparison. Overlap remains forced to abstain, and no effect is authorized or invoked.
+
+Artifacts and source adapters are listed in the public checkpoint manifest and under `research/duplex/hyperreactor/evidence/`.

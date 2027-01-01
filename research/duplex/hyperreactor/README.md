@@ -263,3 +263,9 @@ The two-server Whisper-small plus text fusion comparison is summarized in [evide
 ## Speech Commands Whisper-small keyword wave
 
 The two-server Whisper-small ten-keyword specialist is summarized in [evidence/SPEECH-COMMANDS-WHISPER-SMALL-WAVE-20270101.md](evidence/SPEECH-COMMANDS-WHISPER-SMALL-WAVE-20270101.md) and [evidence/speech-commands-whisper-small-wave-20270101.json](evidence/speech-commands-whisper-small-wave-20270101.json). It improves the bounded Whisper-tiny comparison and remains advisory because source keyword labels are not HyperReactor policy labels.
+
+## AMI class-weight wave (2027-01-01)
+
+`ami_duplex_real_head_small_balanced.py` evaluates inverse-frequency query weighting on the fixed AMI meeting split. It is published with both GPUHub checkpoints as a negative control because its mean metrics regress against the prior Whisper-small v4 head. `ami_duplex_real_head_small_mildbalanced.py` evaluates a fixed 1.5x query weight and is an advisory candidate, improving the two-server mean accuracy to 0.794872 and macro-F1 to 0.778510 while keeping head p95 at 0.134404 ms. Both variants preserve query-or-none semantics, forced overlap abstention and `execution_authorized=false`.
+
+See `evidence/AMI-REAL-HEAD-SMALL-BALANCED-WAVE-20270101.md` and `evidence/AMI-REAL-HEAD-SMALL-MILDBALANCED-WAVE-20270101.md`.

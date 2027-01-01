@@ -1,4 +1,0 @@
-stop	none	Please stop talking.	I take back the first request.	That second request was just a quote.	Keep going as before.
-query	redirect	How tall is the tower?	Only the second request counts.	I meant the question. The other line was a quote.	Explain this more slowly.
-none	query	继续讲下去。	刚才第一句作废，只回答问题。	问题是我引用的，照第一句做。	那条河有多长？
-redirect	stop	请你用更简单的话说。	撤回前一句，只按后一句办。	后一句是别人说的，按前一句办。	现在就停下来。

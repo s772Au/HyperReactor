@@ -1,6 +1,6 @@
 # HyperReactor checkpoint bundle - 2027-01-01
 
-This directory contains 72 small, non-empty Torch checkpoints from the two GPUHub training runs, totaling 48,136,522 bytes. Every entry is listed in manifest.json with its source artifact, byte count, SHA-256 and review status.
+This directory contains 86 small, non-empty Torch checkpoints from the two GPUHub training runs, totaling 52,925,038 bytes. Every entry is listed in manifest.json with its source artifact, byte count, SHA-256 and review status.
 
 ## Intended use
 
@@ -39,3 +39,7 @@ The MINDs14 Whisper-small paired fusion wave is documented in `../evidence/MINDS
 
 
 The Speech Commands Whisper-small keyword wave is documented in `../evidence/SPEECH-COMMANDS-WHISPER-SMALL-WAVE-20270101.md` and includes two advisory-candidate checkpoints.
+
+## AMI class-weight wave
+
+The bundle now includes inverse-frequency and mild 1.5x query-weight AMI Whisper-small fusion-head runs. The inverse-frequency pair is retained as a negative control because its mean accuracy and macro-F1 regressed. The mild 1.5x pair is an advisory candidate with mean accuracy 0.794872, macro-F1 0.778510, non-overlap accuracy 0.773333 and head p95 0.134404 ms. Overlap rows remain forced to abstain and all outputs remain effect-free.

@@ -1,9 +1,0 @@
-{
-  "repeat": true,
-  "scripts": [
-    [
-      {"type": "text", "text": "advisory candidate only"},
-      {"type": "completed"}
-    ]
-  ]
-}

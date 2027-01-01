@@ -1,9 +1,0 @@
-//! PHASE52 G1 operator-only offline Goals core. Default OFF: this module is not
-//! wired into Host, Trigger, Program, Macro, model tools, iterations or effects.
-pub mod canonical;
-pub mod schema;
-#[cfg(feature = "sqlite")]
-pub mod ledger;
-#[cfg(feature = "sqlite")]
-pub use ledger::{GoalLedger,GoalAuditEvent};
-pub use schema::*;
