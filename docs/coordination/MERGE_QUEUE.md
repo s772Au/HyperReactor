@@ -1,7 +1,7 @@
 # 合并队列
 
-更新时间：2027-01-01 18:40 UTC
-核验基线：`origin/main` `8c66c4e6e43ec553f5de7035a9323218fe7645c7`
+更新时间：2027-01-01 18:49 UTC
+核验基线：`origin/main` `53d6da0d815e63568e10ffa4044102fc2a0e799f`
 
 ## 候选条件
 
@@ -15,7 +15,7 @@
 
 ## 当前候选
 
-当前候选（2027-01-01 18:40 UTC 快照）：
+当前候选（2027-01-01 18:49 UTC 快照）：
 
 - 当前开放 PR 共 2 个：**#1053**（本账本刷新，docs-only）与 **#1076**（public checkpoint safety 修复，head `9ddf42fa`，base `8c66c4e6`，4 文件/3 原子 commit：replay weights_only=True、loader 验证字节 BytesIO 消除 TOCTOU、hvb 第三 unsafe 入口 weights_only=True；独立复核最终 PASS，根代理 5 passed/1 skipped、compileall/diffcheck 通过，GitHub CI 运行中）。
 - 18:30 UTC 基线刷新：origin/main 已推进至 `4712b9eb667c33977512a14726dc53b2c9ba1f18`（Repair AMI aggressive evidence JSON），仅为主线研究修复，未改变当前开放快照或已释放认领。
