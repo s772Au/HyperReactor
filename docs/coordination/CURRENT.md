@@ -1,7 +1,7 @@
 # 当前主线
 
-更新时间：2027-01-01 16:27 UTC
-核验基线：`origin/main` `e7b906a0f5fa4f05bce4ba9790d91a86d7cdd74d`
+更新时间：2027-01-01 16:42 UTC
+核验基线：`origin/main` `7e7386f778e35b356017c1f49290f61dcb775ee3`
 
 ## 已核验完成
 
@@ -150,3 +150,9 @@
 - obs 结论：#1049 将 `MAX_TRIGGER_HISTORY=256` 限定为非最新旧代际历史，每个合法 `(kernel,slot)` 的最新代际始终保留，默认单 kernel 上界为 1024+256=1280，`max_rounds>256` 与多 kernel 约束已写入 OBSERVABILITY。独立复核 PASS，PR CI 三 job 全绿；精确本地输出为 obs 54、obs_report 22、lib 487/1 ignored，PR 文案曾写 obs 56，属于已识别的机械计数偏差。
 - budget 结论：#1040/#1043 已进入主线，`qa-budget-wave2`、`qa-budget-trim` 与 `qa-obs-wave2` 认领均释放，当前仅保留 `docs/coordination/` 认领。
 - Dragonrange 追加证据（主 `b16b3d6b`，2027-01-01 15:51:57–15:59:01 UTC）：5 轮 `test:infra` 5/5 通过、无超时；每轮候选进程 17；第 2–5 轮稳定在约 51.2–51.8 MiB 最大工作集、62.4–63.2 MiB private、229 handles、最多 30 threads；第 1 轮含冷编译，`rustc`/linker 约 2.1 GiB 属构建峰值而非运行时泄漏信号；原始日志仅在 Dragonrange。
+## 2027-01-01 QA 缺陷治理循环（16:42 UTC）
+
+- 当前核验基线为 `origin/main` `7e7386f778e35b356017c1f49290f61dcb775ee3`（#1044 治理账本合并提交）。#1044 协作者刷新 head `b9915ae0` 后合入 `7e7386f7`；#1049 obs Wave2 已在 `e7b906a0` 合入，三项 PR CI 全绿、独立复核 PASS（精确本地 obs 54、obs_report 22、lib 487/1 ignored）；#1048 已以 superseded 关闭未合入并保留分支/证据；#1043/#1040 已合入；开放 PR 1 个（#1052 本账本刷新/认领，docs-only），开放 Issue 11 个、本轮 QA 机械关闭 0。
+- 新 P2 候选（audit-admission 在 `c2059d7d` 复核源码确认）：Resident 每轮只 `take_admission_notices()`，从不 `take_tick_events()`；而 Contract periodic 的 admission 拒绝（`admission_wait`）与正常 Coalesce/hot edit 结算都会向 `tick_events` push，唯一消费者 `Host::dispatch::drain_tick_events` 不在 Resident 路径，长驻进程队列随时间无界增长。已在 CLAIMS 认领 `qa-resident-tick-events`（`kernel/src/resident.rs`、`kernel/tests/verify_resident.rs`），先红后绿修复；不改变公开 Trait/接口签名。
+- 本轮只读复审补充：audit-admission 上轮三项已修复项不重复且除 Resident TickEvent 外无新高价值候选；audit-preroll 无新候选；audit-archive 曾报告旧快照 `max_catch_up>65536` 恢复拒绝，但 docs/CONFIG.md:319 与 docs/HOST.md:92 已明确这是 #1035 评审接受的 fail-closed 升级不兼容限制，审计方撤回、不另立 P1；无代码改动。
+- 认领状态：`qa-budget-wave2`、`qa-budget-trim`、`qa-obs-wave2` 均已释放；当前仅 `docs/coordination/` 与 `qa-resident-tick-events`（resident.rs/verify_resident.rs）短期认领。
