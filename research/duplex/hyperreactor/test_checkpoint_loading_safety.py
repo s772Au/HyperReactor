@@ -357,3 +357,227 @@ def test_hvb_streaming_entrypoint_loads_checkpoint_with_weights_only(monkeypatch
     assert payload["schema"] == "hyperreactor.slue-hvb.streaming-prefix-latency/1"
     assert payload["event_stream"] == []
     assert payload["metrics"]["execution_authorized_any"] is False
+
+
+# --- Bounded-read regressions for oversized manifests and checkpoints ---
+
+
+def _manifest_entry(public_path: str, size: int) -> dict[str, object]:
+    return {
+        "public_path": public_path,
+        "bytes": size,
+        "sha256": "a" * 64,
+        "status": "advisory-candidate",
+    }
+
+
+def _write_manifest_entries(
+    manifest_path: Path,
+    files: list[dict[str, object]],
+    *,
+    total_bytes: int,
+) -> None:
+    manifest_path.write_text(
+        json.dumps({
+            "schema": "hyperreactor.checkpoint-bundle/v1",
+            "count": len(files),
+            "total_bytes": total_bytes,
+            "files": files,
+        }),
+        encoding="utf-8",
+    )
+
+
+def test_read_manifest_rejects_entry_bytes_over_checkpoint_limit(monkeypatch, tmp_path):
+    loader = _load_module(
+        monkeypatch, "_safety_checkpoint_loader_entry_cap", "checkpoint_loader.py"
+    )
+    oversized = 64 * 1024 * 1024  # Exceeds the fixed 32 MiB per-checkpoint cap.
+    manifest_path = tmp_path / "manifest.json"
+    _write_manifest_entries(
+        manifest_path,
+        [_manifest_entry("checkpoints/oversized.pt", oversized)],
+        total_bytes=oversized,
+    )
+
+    with pytest.raises(ValueError, match=r"entry.*bytes.*limit"):
+        loader.read_manifest(manifest_path)
+
+
+def test_read_manifest_rejects_total_bytes_over_bundle_limit(monkeypatch, tmp_path):
+    loader = _load_module(
+        monkeypatch, "_safety_checkpoint_loader_total_cap", "checkpoint_loader.py"
+    )
+    per_entry = 30 * 1024 * 1024  # Under the fixed 32 MiB per-entry cap.
+    files = [
+        _manifest_entry(f"checkpoints/part-{index}.pt", per_entry)
+        for index in range(9)
+    ]
+    manifest_path = tmp_path / "manifest.json"
+    # 9 * 30 MiB = 270 MiB, above the fixed 256 MiB bundle cap.
+    _write_manifest_entries(manifest_path, files, total_bytes=per_entry * len(files))
+
+    with pytest.raises(ValueError, match=r"total.*bytes.*limit"):
+        loader.read_manifest(manifest_path)
+
+
+def test_read_manifest_rejects_oversized_manifest_before_json_parse(monkeypatch, tmp_path):
+    loader = _load_module(
+        monkeypatch, "_safety_checkpoint_loader_manifest_cap", "checkpoint_loader.py"
+    )
+    manifest_path = tmp_path / "manifest.json"
+    # Invalid JSON larger than the fixed 1 MiB manifest cap: the loader must
+    # reject on size instead of reading and parsing the whole payload.
+    manifest_path.write_bytes(b" " * ((1 << 20) + 1))
+
+    with pytest.raises(ValueError, match=r"manifest.*exceed.*limit"):
+        loader.read_manifest(manifest_path)
+
+
+def test_read_manifest_accepts_small_manifest_within_all_limits(monkeypatch, tmp_path):
+    loader = _load_module(
+        monkeypatch, "_safety_checkpoint_loader_valid_manifest", "checkpoint_loader.py"
+    )
+    manifest_path = tmp_path / "manifest.json"
+    _write_manifest_entries(
+        manifest_path,
+        [_manifest_entry("checkpoints/small.pt", 1234)],
+        total_bytes=1234,
+    )
+
+    payload = loader.read_manifest(manifest_path)
+
+    assert payload["count"] == 1
+    assert payload["total_bytes"] == 1234
+    assert payload["files"][0]["public_path"] == "checkpoints/small.pt"
+
+
+def test_read_manifest_accepts_declarations_exactly_at_the_caps(monkeypatch, tmp_path):
+    loader = _load_module(
+        monkeypatch, "_safety_checkpoint_loader_boundary", "checkpoint_loader.py"
+    )
+    per_entry = loader._MAX_CHECKPOINT_BYTES
+    file_count = loader._MAX_BUNDLE_BYTES // per_entry
+    assert file_count * per_entry == loader._MAX_BUNDLE_BYTES
+    files = [
+        _manifest_entry(f"checkpoints/limit-{index}.pt", per_entry)
+        for index in range(file_count)
+    ]
+    manifest_path = tmp_path / "manifest.json"
+    _write_manifest_entries(manifest_path, files, total_bytes=loader._MAX_BUNDLE_BYTES)
+
+    payload = loader.read_manifest(manifest_path)
+
+    assert payload["count"] == file_count
+    assert sum(entry["bytes"] for entry in payload["files"]) == loader._MAX_BUNDLE_BYTES
+
+
+def test_private_read_limits_are_fixed_and_cover_public_bundle(monkeypatch):
+    loader = _load_module(
+        monkeypatch, "_safety_checkpoint_loader_limits", "checkpoint_loader.py"
+    )
+    # The public 2027-01-01 bundle measured manifest 42,936 bytes, largest
+    # entry 1,603,401 bytes and 63,337,526 total bytes.
+    assert loader._MAX_MANIFEST_BYTES == 1 << 20
+    assert loader._MAX_CHECKPOINT_BYTES == 32 << 20
+    assert loader._MAX_BUNDLE_BYTES == 256 << 20
+
+
+def _instrument_path_open(monkeypatch, target: Path):
+    original_open = Path.open
+    target = target.resolve()
+    read_sizes: list[int] = []
+    stats = {"returned": 0}
+
+    class _CountingFile:
+        def __init__(self, handle):
+            self._handle = handle
+
+        def __enter__(self):
+            self._handle.__enter__()
+            return self
+
+        def __exit__(self, *exc_info):
+            return self._handle.__exit__(*exc_info)
+
+        def read(self, size=-1):
+            chunk = self._handle.read(size)
+            read_sizes.append(size)
+            stats["returned"] += len(chunk)
+            return chunk
+
+    def counting_open(self, mode="r", *args, **kwargs):
+        handle = original_open(self, mode, *args, **kwargs)
+        if self.resolve() == target:
+            return _CountingFile(handle)
+        return handle
+
+    monkeypatch.setattr(Path, "open", counting_open)
+    return read_sizes, stats
+
+
+def test_oversized_actual_checkpoint_is_rejected_without_unbounded_read_bytes(
+    monkeypatch, tmp_path
+):
+    root, manifest_path, public_path, path = _write_bundle(tmp_path)
+    declared = len(path.read_bytes())
+    path.write_bytes(b"x" * (declared + (1 << 20)))
+    loader = _load_module(
+        monkeypatch, "_safety_checkpoint_loader_bounded_mismatch", "checkpoint_loader.py"
+    )
+
+    def fail_read_bytes(self):
+        raise AssertionError(
+            "checkpoint_loader must not call unbounded Path.read_bytes()"
+        )
+
+    monkeypatch.setattr(Path, "read_bytes", fail_read_bytes)
+
+    # Rejection happens before torch is imported, so no fake torch is needed.
+    with pytest.raises(ValueError, match="mismatch"):
+        loader.load_checkpoint(manifest_path, root, public_path)
+
+
+def test_checkpoint_read_is_bounded_to_declared_bytes_plus_one(monkeypatch, tmp_path):
+    root, manifest_path, public_path, path = _write_bundle(tmp_path)
+    declared = len(path.read_bytes())
+    path.write_bytes(b"x" * (declared + 4096))
+    reads, stats = _instrument_path_open(monkeypatch, path)
+    loader = _load_module(
+        monkeypatch, "_safety_checkpoint_loader_read_bound", "checkpoint_loader.py"
+    )
+
+    with pytest.raises(ValueError, match="mismatch"):
+        loader.load_checkpoint(manifest_path, root, public_path)
+
+    assert reads, "load_checkpoint did not read the checkpoint through Path.open"
+    assert all(0 < size <= declared + 1 for size in reads), (
+        f"checkpoint read was not bounded to declared+1 bytes: {reads!r}"
+    )
+    assert stats["returned"] <= declared + 1, (
+        f"checkpoint loader consumed {stats['returned']} bytes for a {declared}-byte entry"
+    )
+
+
+def test_valid_checkpoint_read_uses_bounded_open_and_loads_verified_bytes(
+    monkeypatch, tmp_path
+):
+    root, manifest_path, public_path, path = _write_bundle(tmp_path)
+    original = path.read_bytes()
+    reads, stats = _instrument_path_open(monkeypatch, path)
+    fake_torch, load_calls = _make_loader_fake_torch()
+    monkeypatch.setitem(sys.modules, "torch", fake_torch)
+    loader = _load_module(
+        monkeypatch, "_safety_checkpoint_loader_read_bound_ok", "checkpoint_loader.py"
+    )
+
+    record = loader.load_checkpoint(manifest_path, root, public_path)
+
+    assert record.state_dict == {"weight": original.decode("utf-8")}
+    assert len(load_calls) == 1
+    assert load_calls[0]["weights_only"] is True
+    assert reads, "load_checkpoint did not read the checkpoint through Path.open"
+    assert all(0 < size <= len(original) + 1 for size in reads), (
+        f"checkpoint read was not bounded to declared+1 bytes: {reads!r}"
+    )
+    assert stats["returned"] == len(original)
