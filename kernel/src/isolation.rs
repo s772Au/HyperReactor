@@ -310,10 +310,17 @@ struct Container {
     // Stored as an integer so the worker stays `Send`; the SID is owned by
     // this value and is never shared.
     sid: usize,
+    // A registered profile always has a fresh SID. Keep the paths we granted
+    // so the matching ACEs can be removed before the profile and SID go away.
+    // Derived identities may have caller-owned ACEs, so they deliberately do
+    // not opt into this cleanup.
+    cleanup_acl: bool,
+    grants: Vec<Vec<u16>>,
 }
 
 impl Container {
     fn create(identity: ContainerIdentity<'_>) -> Result<Self, LaunchError> {
+        let cleanup_acl = matches!(identity, ContainerIdentity::Register(_));
         let mut sid: PSID = null_mut();
         let name = match identity {
             ContainerIdentity::Register(name) => {
@@ -349,6 +356,8 @@ impl Container {
         Ok(Self {
             name,
             sid: sid as usize,
+            cleanup_acl,
+            grants: Vec::new(),
         })
     }
 
@@ -357,8 +366,12 @@ impl Container {
     }
 
     /// Add one access entry for the container SID to `path`.
-    fn grant(&self, path: &[u16], mask: u32, inherit: bool) -> Result<(), LaunchError> {
-        grant_sid(self.sid(), path, mask, inherit)
+    fn grant(&mut self, path: &[u16], mask: u32, inherit: bool) -> Result<(), LaunchError> {
+        grant_sid(self.sid(), path, mask, inherit)?;
+        if self.cleanup_acl {
+            self.grants.push(path.to_vec());
+        }
+        Ok(())
     }
 }
 
@@ -416,6 +429,56 @@ pub(crate) fn grant_sid(
         );
         LocalFree(acl.cast());
         check_code("SetNamedSecurityInfoW", code)
+    }
+}
+
+/// Remove all ACEs for `sid` from `path`.
+///
+/// This is used only for a freshly registered AppContainer SID. A derived
+/// identity may already own caller-managed ACEs, so `Container::Drop` does not
+/// call this helper for that variant.
+fn revoke_sid(sid: PSID, path: &[u16]) -> Result<(), LaunchError> {
+    // SAFETY: path is NUL-terminated. The original DACL lives inside sd.
+    unsafe {
+        let mut sd = null_mut();
+        let mut old = null_mut();
+        check_code(
+            "GetNamedSecurityInfoW",
+            GetNamedSecurityInfoW(
+                path.as_ptr(),
+                SE_FILE_OBJECT,
+                DACL_SECURITY_INFORMATION,
+                null_mut(),
+                null_mut(),
+                &mut old,
+                null_mut(),
+                &mut sd,
+            ),
+        )?;
+        let entry = EXPLICIT_ACCESS_W {
+            grfAccessMode: REVOKE_ACCESS,
+            Trustee: TRUSTEE_W {
+                TrusteeForm: TRUSTEE_IS_SID,
+                ptstrName: sid as *mut u16,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut acl = null_mut();
+        let code = SetEntriesInAclW(1, &entry, old, &mut acl);
+        LocalFree(sd);
+        check_code("SetEntriesInAclW(revoke)", code)?;
+        let code = SetNamedSecurityInfoW(
+            path.as_ptr(),
+            SE_FILE_OBJECT,
+            DACL_SECURITY_INFORMATION,
+            null_mut(),
+            null_mut(),
+            acl,
+            null(),
+        );
+        LocalFree(acl.cast());
+        check_code("SetNamedSecurityInfoW(revoke)", code)
     }
 }
 
@@ -477,6 +540,15 @@ impl Drop for Container {
     fn drop(&mut self) {
         // SAFETY: the SID and the name are owned by this object.
         unsafe {
+            if self.cleanup_acl {
+                let sid = self.sid();
+                for path in self.grants.drain(..) {
+                    // Drop cannot report an ACL cleanup error. The artifact
+                    // cleanup path remains responsible for removing the
+                    // directory, and cleanup must not mask the original error.
+                    let _ = revoke_sid(sid, &path);
+                }
+            }
             if let Some(name) = &self.name {
                 DeleteAppContainerProfile(name.as_ptr());
             }
@@ -912,7 +984,7 @@ impl IsolatedWorker {
         );
         let mut container = match setup {
             Some(setup) => {
-                let c = Container::create(setup.identity)?;
+                let mut c = Container::create(setup.identity)?;
                 // The binary is read and executed; the dedicated working
                 // directory is also writable so the worker can keep its own
                 // state there and nowhere else.
