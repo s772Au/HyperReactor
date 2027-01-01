@@ -1,7 +1,7 @@
 # 合并队列
 
-更新时间：2027-01-01 14:42 UTC
-当前基线：`origin/main` `96603fc1a7affe72cdf0fb0bdba1f33a992f51a8`
+更新时间：2027-01-01 14:55 UTC
+当前基线：`origin/main` `5e81e2bd1bb101d6954ccd863ddd77b747d07773`
 
 ## 候选条件
 
@@ -15,10 +15,10 @@
 
 ## 当前候选
 
-当前候选（2027-01-01 14:42 UTC 快照）：
+当前候选（2027-01-01 14:55 UTC 快照）：
 
-- 当前开放 PR 共 2 个：**#1033** 协作账本刷新（本 PR，docs-only）和 **#1035** P1 后续 CatchUp 债务运行时/事件上限/文档同步（head `3e75f634`，base `c4a6c206`，7 文件；独立复核 PASS；本地 kernel_contract 61、contract_delta 41、contract_doc 6、host_recovery 29、lib 481/1 ignored、complexity/fmt/Clippy ratchet/all-targets 通过；CI 重跑中）。#1034 已由作者关闭以避免与 #1033 的 docs/coordination 重叠，分支/提交保留，其 Dragonrange 摘要已纳入 CURRENT。
-- 已关闭未合入并保留分支/提交：**#1034**（作者为避让 #1033 文档重叠关闭，证据转入 CURRENT）。已合入并在候选外：**#1031** CatchUp 契约上限修复合入 `c4a6c206`（PR head `dc0805a5`，独立复核指出多槽总预算/TickEvent 上限/文档仍需跟进）；**#1030** 治理账本合入 `715514fd`；**#1029** triggers Wave2 契约边界修复（单原子提交 `1951d00a`，2 文件，两条红绿回归，独立复核 PASS）已在三项 CI 全绿后合入 `17692d25`；**#1028** chrome 测试合入 `f1d282da`（三项 CI 全绿）；**#1026** 治理账本合入 `da9f1158`（PR head `635fb8a3`）；**#1024** QA obs 批次（4 个原子提交 `40c870e1`/`7596d5e1`/`aa1cf166`/`b81e2f60`，独立复核最终 PASS）已在三项 CI 全绿后合入 `6dccea93`；**#1018** browser 修复合入 `8f22f622`（三项 CI 全绿）；DIS optical-flow 文档 `71b1624e` 已推进；**#968** 账本合入 `d441c8b3`；**#1008** archive 批次合入 `41f2fcb1`；**#1010** 合入 `106e1f17`；**#997** 合入 `ab2e3962`；**#1001/#1002** 已合入；**#1000/#1005** 由 Governance 关闭为 superseded 并保留分支/提交证据。
+- 当前开放 PR 共 1 个：**#1033** 协作账本刷新（本 PR，docs-only）。#1035 P1 后续已在 `d8a2fa67` 合入（7 文件，独立复核 PASS；本地 kernel_contract 61、contract_delta 41、contract_doc 6、host_recovery 29、lib 481/1 ignored、complexity/fmt/Clippy/all-targets 通过）；#1037 ASR head Pareto 已在 `5e81e2bd` 合入。#1034 已由作者关闭以避免与 #1033 的 docs/coordination 重叠，分支/提交保留，其 Dragonrange 摘要已纳入 CURRENT。
+- 已关闭未合入并保留分支/提交：**#1034**（作者为避让 #1033 文档重叠关闭，证据转入 CURRENT）。已合入并在候选外：**#1035** P1 后续合入 `d8a2fa67`（原 head `3e75f634`）；**#1037** ASR head Pareto 合入 `5e81e2bd`；**#1031** CatchUp 契约上限修复合入 `c4a6c206`（PR head `dc0805a5`，独立复核指出多槽总预算/TickEvent 上限/文档仍需跟进）；**#1030** 治理账本合入 `715514fd`；**#1029** triggers Wave2 契约边界修复（单原子提交 `1951d00a`，2 文件，两条红绿回归，独立复核 PASS）已在三项 CI 全绿后合入 `17692d25`；**#1028** chrome 测试合入 `f1d282da`（三项 CI 全绿）；**#1026** 治理账本合入 `da9f1158`（PR head `635fb8a3`）；**#1024** QA obs 批次（4 个原子提交 `40c870e1`/`7596d5e1`/`aa1cf166`/`b81e2f60`，独立复核最终 PASS）已在三项 CI 全绿后合入 `6dccea93`；**#1018** browser 修复合入 `8f22f622`（三项 CI 全绿）；DIS optical-flow 文档 `71b1624e` 已推进；**#968** 账本合入 `d441c8b3`；**#1008** archive 批次合入 `41f2fcb1`；**#1010** 合入 `106e1f17`；**#997** 合入 `ab2e3962`；**#1001/#1002** 已合入；**#1000/#1005** 由 Governance 关闭为 superseded 并保留分支/提交证据。
 
 此前 06:22 UTC 及更早的合并记录保留在下方历史段落；新候选以当前基线和当前候选清单为准。
 ## 待重查
