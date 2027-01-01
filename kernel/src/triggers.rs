@@ -844,7 +844,6 @@ fn rearm_periodic_preserving_ledger(config: &TriggerConfig, now: u64, runtime: &
     let event_dropped = runtime.event_dropped;
     let last = runtime.last;
     let first = first_slot(config, now);
-    let period = ms(config.source.period_ms.unwrap_or(1));
     // Match the established re-arm contract: a timing edit starts from the
     // configuration's planned first slot, even when that slot is already due.
     // The preserved CatchUp ledger prevents the observed opportunities from
