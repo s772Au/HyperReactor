@@ -2561,7 +2561,9 @@ fn catch_up_at_checkpoint_ceiling_round_trips() {
     config.limits.expires_at_us = Some(10_000_000_000);
     let h = reg(&mut k, 0, config);
 
-    let first = k.trigger(h, Event::Timer, 0, model).expect("first round at zero");
+    let first = k
+        .trigger(h, Event::Timer, 0, model)
+        .expect("first round at zero");
     assert_eq!(k.finish(first, Decision::Renew), Outcome::Continued);
 
     let mut turns = k.ready(6_553_700_000, |_| true);
