@@ -22,7 +22,7 @@ zune-jpeg = { version = "0.5", default-features = false, features = ["std"], opt
 base64 = "0.22.1"
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = {version="0.61.2", features=["Win32_Foundation","Win32_System_Threading","Win32_Security","Win32_Security_Isolation","Win32_Security_Authorization","Win32_System_Diagnostics_ToolHelp","Win32_System_JobObjects","Win32_System_Pipes","Win32_System_Memory"]}
+windows-sys = {version="0.61.2", features=["Win32_Foundation","Win32_System_Threading","Win32_Security","Win32_Security_Isolation","Win32_Security_Authorization","Win32_System_Diagnostics_ToolHelp","Win32_System_JobObjects","Win32_System_Pipes","Win32_System_Memory","Win32_System_SystemInformation"]}
 
 [features]
 # The host needs the SQLite archive, and the CLI uses the full adapter stack.
@@ -120,3 +120,4 @@ debug = false
 # Pre-roll workers encode full-size JPEGs inside the same deadline in debug builds.
 [profile.dev.package.jpeg-encoder]
 opt-level = 2
+
