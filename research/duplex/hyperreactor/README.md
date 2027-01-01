@@ -187,8 +187,9 @@ evidence that can be reviewed against those existing paths.
 
 `environment.json` records Python, PyTorch, CUDA, driver, GPU, command, queue,
 stop and recovery metadata. The causal policy and motion baselines are included
-there. A geometry or optical-flow baseline for real target trajectories is still
-missing and remains a promotion requirement.
+there. A real-frame Farneback optical-flow baseline is now recorded in the evidence below.
+It remains a diagnostic comparison, and promotion still requires stronger detector
+association, calibration, more sequences and device validation.
 
 
 ## MOT17 real-frame optical-flow motion wave
