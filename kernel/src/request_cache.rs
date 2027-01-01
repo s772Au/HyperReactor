@@ -1520,9 +1520,7 @@ fn trim_images(
     limit: u64,
     measure: impl Fn(&[&SuffixBlock<'_>]) -> u64,
 ) -> bool {
-    let mut guard = 0;
-    while measure(blocks.as_slice()) > limit && guard < 4096 {
-        guard += 1;
+    while measure(blocks.as_slice()) > limit {
         let Some(index) = blocks
             .iter()
             .position(|block| block.is_image() && !block.pinned())
@@ -2904,4 +2902,25 @@ fn replay_cost_and_parts_agree_on_capture_detail() {
         assert_eq!(item_cost(&message, &limits).1, limits.image_tokens(&shape));
         assert_eq!(item_parts(&message), vec![BudgetPart::Image(shape)]);
     }
+}
+
+#[test]
+fn trim_images_meets_the_budget_beyond_4096_unpinned_images() {
+    let urls: Vec<String> = (0..5000).map(|index| format!("data:image/png;base64,{index}")).collect();
+    let owned: Vec<SuffixBlock<'_>> = urls
+        .iter()
+        .map(|url| SuffixBlock::Image { url: url.as_str(), width: 1, height: 1, pinned: false })
+        .collect();
+    let mut blocks: Vec<&SuffixBlock<'_>> = owned.iter().collect();
+    assert!(trim_images(&mut blocks, 1, |blocks| blocks.len() as u64));
+    assert_eq!(blocks.len(), 1, "the one-image budget is met, not stopped at 4096 removals");
+    assert!(matches!(blocks[0], SuffixBlock::Image { url, .. } if *url == urls[4999]));
+
+    let pinned_owned: Vec<SuffixBlock<'_>> = urls[..2]
+        .iter()
+        .map(|url| SuffixBlock::Image { url: url.as_str(), width: 1, height: 1, pinned: true })
+        .collect();
+    let mut pinned: Vec<&SuffixBlock<'_>> = pinned_owned.iter().collect();
+    assert!(!trim_images(&mut pinned, 1, |blocks| blocks.len() as u64));
+    assert_eq!(pinned.len(), 2, "pinned images are never dropped");
 }

@@ -2935,9 +2935,7 @@ fn trim_images(
     limit: u64,
     measure: impl Fn(&[SuffixPart]) -> u64,
 ) -> bool {
-    let mut guard = 0;
-    while measure(parts) > limit && guard < 4096 {
-        guard += 1;
+    while measure(parts) > limit {
         let Some(index) = parts
             .iter()
             .position(|part| part.is_image() && !part.pinned())
@@ -3687,5 +3685,39 @@ mod tests {
         let dropped = degrade_suffix(&host, &alt_recipe, &mut degradable, &tools_a, None, &tight, &mut report);
         assert_eq!(dropped, 1, "unpinned text part is dropped to try to fit tight context");
         assert_eq!(report, estimate(&alt_path, &degradable, &tools_a, None, &tight));
+    }
+
+    #[test]
+    fn capture_image_budget_trims_past_4096_unpinned_images_without_blaming_pinned() {
+        let limits = ModelLimits::deepseek();
+        let mut config = TriggerConfig::default();
+        config.capture.budget.max_images = Some(1);
+        let image = |index: usize, pinned: bool| SuffixPart::Image {
+            url: format!("data:image/png;base64,{index}"),
+            origin: None,
+            width: 1,
+            height: 1,
+            pinned,
+            captured_us: index as u64,
+            annotations: Vec::new(),
+            ephemeral: false,
+        };
+        let mut parts: Vec<SuffixPart> = (0..5000).map(|index| image(index, false)).collect();
+        let mut degradations = Vec::new();
+        apply_image_budget(&mut parts, &config, &Default::default(), &limits, &mut degradations);
+        assert_eq!(parts.len(), 1, "a one-image budget must trim all 4999 oldest unpinned images");
+        assert!(matches!(&parts[0], SuffixPart::Image { url, .. } if url == "data:image/png;base64,4999"), "the newest image survives");
+        assert!(degradations.iter().any(|degradation| matches!(degradation, Degradation::ImageBudget { dropped: 4999, reason, .. } if !reason.contains("every remaining image is pinned"))), "degradation reports the actual drop count, not pinned: {degradations:?}");
+        assert!(!degradations.iter().any(|degradation| degradation.reason().contains("cannot be met")), "the budget is met: {degradations:?}");
+
+        // Genuinely pinned images cannot be dropped; that report stays accurate.
+        let mut pinned = vec![image(1, true), image(2, true)];
+        let mut degradations = Vec::new();
+        apply_image_budget(&mut pinned, &config, &Default::default(), &limits, &mut degradations);
+        assert_eq!(pinned.len(), 2, "pinned images are never removed");
+        assert!(degradations.iter().any(|degradation| match degradation {
+            Degradation::ImageBudget { dropped: 0, reason, .. } => reason.contains("every remaining image is pinned"),
+            _ => false,
+        }), "only a truly all-pinned set carries the pinned reason: {degradations:?}");
     }
 }
