@@ -1,7 +1,7 @@
 # 当前主线
 
-更新时间：2027-01-01 14:55 UTC
-核验基线：`origin/main` `5e81e2bd1bb101d6954ccd863ddd77b747d07773`
+更新时间：2027-01-01 15:08 UTC
+核验基线：`origin/main` `a3b210cfce22dbefead783f72ce3e55d5843e77e`
 
 ## 已核验完成
 
@@ -135,10 +135,10 @@
 - 开放 Issue 11 个；本轮 QA 自动关闭 0 条，按 GitHub 实时状态处理。
 - 新 P1 候选（audit-archive 复核，未实现）：合法 `max_catch_up` 无上界，CatchUp 一次调度可生成超过恢复格式上限的 owed_due/TickEvent（例 70000），导出成功但 restore 拒绝，极大值有 OOM 风险；将作为独立契约边界 PR 先红后绿修复，当前 #1030 账本不宣称已修复。
 
-## 2027-01-01 QA 缺陷治理循环（14:55 UTC）
+## 2027-01-01 QA 缺陷治理循环（15:08 UTC）
 
-- 当前核验基线为 `origin/main` `5e81e2bd1bb101d6954ccd863ddd77b747d07773`（#1037 ASR head Pareto 合入）。#1035 P1 后续契约边界修复已在三项 GitHub CI 全绿后合入 `d8a2fa67`（原 head `3e75f634`，跨槽 1,000,000 预算、TickEvent 128、129 边界与 field/CONTRACT/CONFIG/HOST 文档同步）；#1037 已在 `5e81e2bd` 合入；#1031 已在 `c4a6c206` 合入（原 PR head `dc0805a5`，契约上界 65536 与 checkpoint 单槽常量共享）；#1030 治理账本已在 `715514fd` 合入；#1029 triggers Wave2 已在 `17692d25` 合入。
+- 当前核验基线为 `origin/main` `a3b210cfce22dbefead783f72ce3e55d5843e77e`（MOT17 target-presence Pareto wave 合入）。#1037 ASR head Pareto 已在 `5e81e2bd` 合入；#1035 P1 后续契约边界修复已在三项 GitHub CI 全绿后合入 `d8a2fa67`（原 head `3e75f634`，跨槽 1,000,000 预算、TickEvent 128、129 边界与 field/CONTRACT/CONFIG/HOST 文档同步）；#1037 已在 `5e81e2bd` 合入；#1031 已在 `c4a6c206` 合入（原 PR head `dc0805a5`，契约上界 65536 与 checkpoint 单槽常量共享）；#1030 治理账本已在 `715514fd` 合入；#1029 triggers Wave2 已在 `17692d25` 合入。
 - 开放 PR 审计快照 1 个：#1033（本账本刷新，docs-only）。#1035 已合入 `d8a2fa67`、#1037 已合入 `5e81e2bd`，均从候选移除；#1034 已由作者关闭以免与 #1033 同改 docs/coordination，分支/提交保留，其 Dragonrange 证据已在本账本保留。无零歧义机械关闭项。开放 Issue 11 个，本轮 QA 自动关闭 0 条。
 - P1 后续 PR #1035 已在 `d8a2fa67` 合入（独立复核 PASS，7 文件；本地 kernel_contract 61、contract_delta 41、contract_doc 6、host_recovery 29、lib 481/1 ignored、complexity/fmt/Clippy/all-targets 通过），`qa-catchup-debt-p1` 认领释放。#1035 在 #1031 基础上增加跨槽债务总预算 1,000,000 与单槽运行时钳制、每次结算 TickEvent 最多 128 条（fresh Coalesce 吸收的 1 条计入同一预算），并同步 `kernel/src/contract/field.rs`、`docs/CONTRACT.md`、`docs/CONFIG.md`、`docs/HOST.md`。
 - Dragonrange infra 长测摘要（基线 `c4a6c206`，由 #1034 转交）：3 轮 `test:infra` 3/3 通过且无超时；每轮候选进程数 13，进程树最大约工作集 51.4–51.5 MiB、PrivateBytes 62.3–62.9 MiB、句柄 226、线程 24；原始日志/JSONL 仅保存在 Dragonrange，不作为泄漏证明或 SLA。
-- budget 后续候选（audit-budget 在 `c4a6c206` 复核）：(1) BudgetReport 以饱和 total_tokens 判 fits，`context=u64::MAX` 且 input/reserved_output 溢出时误报 `fits=true, over_tokens=0`；(2) `trim_images` 去 4096 上限后每删一图重测并 `Vec::remove(0)`，大量未 pin 图为 O(n²) 同步阻塞。`qa-budget-wave2` 认领中，本地预修首提交 `97546c2a`（饱和 fits 修复）已提交，第二项 trim 复杂度修复及 PR 仍待完成，尚未列入开放 PR。
+- budget 后续候选（audit-budget 在 `c4a6c206` 复核）：(1) BudgetReport 以饱和 total_tokens 判 fits，`context=u64::MAX` 且 input/reserved_output 溢出时误报 `fits=true, over_tokens=0`；(2) `trim_images` 去 4096 上限后每删一图重测并 `Vec::remove(0)`，大量未 pin 图为 O(n²) 同步阻塞。`qa-budget-wave2` 本地预修提交 `10eef039`（饱和 fits）与 `8d95abc3`（trim 单遍）已提交；独立复核指出 `reserved_output=0` 且 input 已饱和时仍 fail-open、compaction 规划器与 fits 不一致、`docs/BUDGET.md` 过时，实现者正在补修；尚未创建开放 PR。
