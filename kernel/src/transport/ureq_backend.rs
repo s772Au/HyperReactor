@@ -296,6 +296,45 @@ mod tests {
     }
 
     #[test]
+    fn short_content_length_on_a_reused_connection_is_reported_as_unexpected_eof() {
+        use std::{io::{BufRead, BufReader, Read, Write}, net::TcpListener, time::Duration};
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            let mut reader = BufReader::new(stream);
+            for (length, body) in [(2, b"{}".as_slice()), (8, b"{}".as_slice())] {
+                loop {
+                    let mut line = String::new();
+                    assert!(reader.read_line(&mut line).unwrap() > 0);
+                    if line == "\r\n" { break; }
+                }
+                let mut request_body = [0u8; 2];
+                reader.read_exact(&mut request_body).unwrap();
+                assert_eq!(&request_body, b"{}");
+                reader.get_mut().write_all(
+                    format!("HTTP/1.1 200 OK\r\nContent-Length: {length}\r\n\r\n").as_bytes(),
+                ).unwrap();
+                reader.get_mut().write_all(body).unwrap();
+                reader.get_mut().flush().unwrap();
+                if length != 2 { break; }
+            }
+        });
+        let timeout = Duration::from_secs(5);
+        let config = ureq::config::Config::builder().proxy(None).timeout_global(Some(timeout)).build();
+        let backend = UreqBackend::from_config(config);
+        let request = HttpRequest { url, authorization: "local".into(), accept: None, body: "{}".into() };
+        let mut first = String::new();
+        backend.open(&request).unwrap().read_to_string(&mut first).unwrap();
+        assert_eq!(first, "{}");
+        let mut second = String::new();
+        let error = backend.open(&request).unwrap().read_to_string(&mut second).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::UnexpectedEof, "{error:?}");
+        server.join().unwrap();
+    }
+
+    #[test]
     fn agent_builds_without_network_and_hides_nothing() {
         let backend = UreqBackend::new(&ProviderConfig::deepseek_official());
         assert_eq!(format!("{backend:?}"), "UreqBackend");
