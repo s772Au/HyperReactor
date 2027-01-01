@@ -1,7 +1,7 @@
 # 当前主线
 
-更新时间：2027-01-01 09:34 UTC
-核验基线：`origin/main` `4fe285199faf98307b276c761c2594079c367042`
+更新时间：2027-01-01 09:43 UTC
+核验基线：`origin/main` `2e90b92df73bfc6171ba8e89d95e94e82ec6c027`
 
 ## 已核验完成
 
@@ -116,3 +116,10 @@
 - #959 已合入 `842b0a7d`，但外部协作者强推的单提交 `812ba114` 丢失了 `kernel/tests/kernel_contract.rs` 的 4 个回归，且未保留原子提交历史；该合入不满足 QA 工程门禁。测试补救 PR #966（3 个原子测试提交：抖动到期、CatchUp 债务上限、热编辑 Skip/Coalesce）已基于当前 main 创建，`kernel_contract` 52 项通过，等待 CI/复核。
 - 开放 Issue 复核：#916、#915、#894、#854、#946、#842、#791、#738、#727、#717、#514、#513、#493、#481、#10 与新增 #967（Rust 1.99/1.101 Clippy baseline drift，待 pin 工具链与独立复核）均保持 open；#842、#738 已补 `needs-decision` 标签与客观审计意见，#854、#791 及 #939/#940/#938 补齐审计标签；不自动关闭需产品/安全/架构决策或外部协作的条目。
 - QA 文档刷新 PR #960 已被 Governance 以基线过旧为由关闭并说明由当前治理刷新取代；该分支与原文保留，未删除历史。
+
+## 2027-01-01 QA 续记（09:43 UTC）
+
+- 基线推进到 `2e90b92d`：`#962` scheduler model buckets 已合入 `69c90da6`，#974 文档已合入；最新 main 的 trigger-regression/unix-adapter 通过，core 在快照时运行中。`#958` 已关闭未合入。
+- 开放 PR 快照 7 个：#975（本 QA admission 批次）、#966（#959 缺失回归补测）、#968（本账本刷新）、#963、#970（Harness Slice 2，当前 dirty）、#972（isolation 注册 SID ACL drop 回收，Windows 特权回归仍 blocked）、#973（mixed-load 租约测试）。均未自动关闭；#970/#972/#973 等待各自 CI/独立复核。
+- 本轮 QA PR **#975** 已基于最新 main 2e90b92d 提交 admission 批次，3 个原子提交：`5b498738` 恢复后显式 resume 重新绑定 voice lane；`2256aaf0` legacy periodic 被准入拒绝时不提前推进 due（修复同周期饥饿）；`b6df32bb` Resident 每轮排空拒绝通知并保持公共 `run` 签名不变。本地 lib 452（1 ignored）、admission 10、admission_edges 13、boost_ttl 21、host_recovery 29、kernel_contract 48、trigger_wiring 56 及 all-targets check 全通过；等待 GitHub CI/独立复核。
+- Issue 仍为 16 个；#972 仅处理 #738 的一部分（注册 SID ACE），不自动关闭仍待生命周期契约与 Windows 证据的 #738；其余决策/外部协作项继续保留，无新增机械关闭。
