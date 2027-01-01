@@ -1,0 +1,6 @@
+[toolchain]
+# Keep the warning baseline comparable across Windows and Linux CI. Changing
+# this channel requires a separate reviewed baseline-evidence change.
+channel = "1.99.0"
+profile = "minimal"
+components = ["rustfmt", "clippy"]

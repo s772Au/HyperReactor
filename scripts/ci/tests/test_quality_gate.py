@@ -1066,30 +1066,45 @@ class ClippyGateSubprocessTests(unittest.TestCase):
         self.assertEqual(self.baseline.read_bytes(), baseline_bytes)
         self.assertNotIn("WARNING: rustc differs", qg.render_clippy_report(r2))
 
-        # 3) A different rustc is warned about loudly, but comparison still uses
-        #    the recorded diagnostics; no silent refresh happens.
+        # 3) A different rustc blocks the gate. The recorded diagnostics remain
+        #    untouched until an explicit, reviewed refresh.
         self.write_state(raw1, rustc_version=RUSTC_V2, cargo_version=CARGO_V1)
         r3 = self.run_gate(update_baseline=False)
-        self.assertEqual(r3["exit_code"], 0)
-        self.assertTrue(r3["ok"])
+        self.assertEqual(r3["exit_code"], qg.EXIT_TOOL_ERROR)
+        self.assertFalse(r3["ok"])
         self.assertFalse(r3["rustc_matches"])
         self.assertTrue(r3["cargo_matches"])
+        self.assertTrue(r3["toolchain_mismatch"])
         self.assertEqual(r3["recorded_with"]["rustc"], RUSTC_V2)
         self.assertEqual(r3["baseline_recorded_with"]["rustc"], RUSTC_V1)
         self.assertEqual(self.baseline.read_bytes(), baseline_bytes)
         render3 = qg.render_clippy_report(r3)
-        self.assertIn("WARNING: rustc differs", render3)
+        self.assertIn("BLOCKED: rustc differs", render3)
         self.assertIn(RUSTC_V1, render3)
         self.assertIn(RUSTC_V2, render3)
         self.assertIn("--update-baseline", render3)
-        self.assertIn("clippy gate: PASS", render3)
+        self.assertIn("clippy gate: BLOCKED", render3)
 
-        # 4) A new warning under the mismatched toolchain fails the gate and
+        # Build metadata may differ between MSVC and MSYS2 for the same
+        # release. Those strings remain visible in diagnostics, but the
+        # release identity is comparable and must not block the gate.
+        self.write_state(
+            raw1,
+            rustc_version="rustc 1.99.0 (b940084d7 2026-09-28)",
+            cargo_version="cargo 1.99.0 (5f94df478 2026-08-27)",
+        )
+        r3_hosted = self.run_gate(update_baseline=False)
+        self.assertEqual(r3_hosted["exit_code"], qg.EXIT_OK)
+        self.assertTrue(r3_hosted["rustc_matches"])
+        self.assertTrue(r3_hosted["cargo_matches"])
+        self.assertFalse(r3_hosted["toolchain_mismatch"])
+
+        # 4) A new warning under the mismatched toolchain remains blocked and
         #    leaves the baseline untouched until an explicit refresh.
         raw2 = raw1 + self.warning_json(*needless)  # same key: 2 -> 3
         self.write_state(raw2, rustc_version=RUSTC_V2, cargo_version=CARGO_V1)
         r4 = self.run_gate(update_baseline=False)
-        self.assertEqual(r4["exit_code"], 1)
+        self.assertEqual(r4["exit_code"], qg.EXIT_TOOL_ERROR)
         self.assertFalse(r4["ok"])
         self.assertFalse(r4["rustc_matches"])
         self.assertEqual(r4["total"], 4)
@@ -1103,8 +1118,8 @@ class ClippyGateSubprocessTests(unittest.TestCase):
         self.assertEqual(r4["decreases"], [])
         self.assertEqual(self.baseline.read_bytes(), baseline_bytes)
         render4 = qg.render_clippy_report(r4)
-        self.assertIn("WARNING: rustc differs", render4)
-        self.assertIn("clippy gate: FAIL", render4)
+        self.assertIn("BLOCKED: rustc differs", render4)
+        self.assertIn("clippy gate: BLOCKED", render4)
         self.assertIn(f"{key_needless}: 2 -> 3 (+1)", render4)
         self.assertIn("Counts above the baseline", render4)
 
