@@ -1,0 +1,111 @@
+{
+  "schema": "hyperreactor-ci-execution-map-v1",
+  "baseline_sha": "20ea239768e1eff88c197be86002113e3091f53e",
+  "generated_from": [
+    ".github/workflows/ci.yml",
+    "scripts/ci/gates.json",
+    "scripts/ci/workflows/ci.yml",
+    "scripts/ci/workflows/extended.yml",
+    "scripts/ci/workflows/release.yml",
+    "docs/ci/GATES.md"
+  ],
+  "repository_controls": {
+    "branch_protection": "not_configured_in_baseline",
+    "required_checks": [],
+    "merge_group": "not_configured_in_live_workflow",
+    "merge_queue": "not_configured",
+    "note": "Enabling these requires maintainer confirmation and GitHub permissions; this file does not enable them."
+  },
+  "live_jobs": [
+    {
+      "id": "core",
+      "workflow": ".github/workflows/ci.yml",
+      "status": "active",
+      "platform": "windows-latest",
+      "events": ["push:main", "pull_request", "workflow_dispatch"],
+      "coverage": ["example:tg_demo", "cargo_check:all-features/all-targets", "contract_subset", "npm_test", "tracked_diff"],
+      "explicit_quality_gates": {
+        "rustfmt": false,
+        "clippy": false
+      }
+    },
+    {
+      "id": "unix-adapter",
+      "workflow": ".github/workflows/ci.yml",
+      "status": "active",
+      "platform": "ubuntu-latest",
+      "events": ["push:main", "pull_request", "workflow_dispatch"],
+      "coverage": ["cargo_test:adapter"],
+      "does_not_claim": ["linux_x64_full_host", "linux_integration", "linux_browser", "linux_clippy"]
+    },
+    {
+      "id": "trigger-regression",
+      "workflow": ".github/workflows/ci.yml",
+      "status": "active",
+      "platform": "windows-latest",
+      "events": ["push:main", "pull_request", "workflow_dispatch"],
+      "coverage": ["trigger_stop", "model_capacity", "trigger_wiring", "host_llm", "voice_control"],
+      "overlap_note": "These targets are also reached through npm test host/infra suites; keep only if a separate, measured purpose is documented."
+    }
+  ],
+  "draft_layers": [
+    {
+      "id": "fast-windows",
+      "workflow": "scripts/ci/workflows/ci.yml",
+      "status": "draft",
+      "platform": "windows-x64",
+      "activation": "maintainer review and workflow installation"
+    },
+    {
+      "id": "fast-linux",
+      "workflow": "scripts/ci/workflows/ci.yml",
+      "status": "draft",
+      "platform": "linux-x64",
+      "activation": "maintainer review, PR #248 prerequisite, and workflow installation"
+    },
+    {
+      "id": "integration-windows",
+      "workflow": "scripts/ci/workflows/ci.yml",
+      "status": "draft",
+      "platform": "windows-x64",
+      "activation": "maintainer review and workflow installation"
+    },
+    {
+      "id": "integration-linux",
+      "workflow": "scripts/ci/workflows/ci.yml",
+      "status": "draft",
+      "platform": "linux-x64",
+      "activation": "maintainer review, PR #248 prerequisite, and workflow installation"
+    },
+    {
+      "id": "extended-windows",
+      "workflow": "scripts/ci/workflows/extended.yml",
+      "status": "draft",
+      "platform": "windows-x64",
+      "activation": "manual or scheduled workflow installation"
+    },
+    {
+      "id": "extended-linux",
+      "workflow": "scripts/ci/workflows/extended.yml",
+      "status": "draft",
+      "platform": "linux-x64",
+      "activation": "self-hosted Chromium runner and workflow installation"
+    },
+    {
+      "id": "release",
+      "workflow": "scripts/ci/workflows/release.yml",
+      "status": "draft",
+      "platform": "windows-x64/linux-x64",
+      "activation": "maintainer review and workflow installation"
+    }
+  ],
+  "known_gaps": [
+    "live rustfmt gate",
+    "live clippy gate",
+    "live linux full host/integration gate",
+    "machine-enforced required checks",
+    "merge_group or merge queue",
+    "automatic validation that live jobs match this map"
+  ],
+  "verification_status": "documentation-only; no workflow was enabled or executed by this commit"
+}
