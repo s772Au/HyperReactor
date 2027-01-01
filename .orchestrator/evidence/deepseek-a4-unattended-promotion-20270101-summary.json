@@ -1,0 +1,21 @@
+{
+  "schema": 1,
+  "task_id": "deepseek-harness-a4-bounded-self-improvement",
+  "level": "A4",
+  "status": "verified",
+  "current_level": "A4",
+  "resource": "deepseek-pro",
+  "model": "deepseek-v4.1-flash-eco-1214",
+  "max_output_tokens": 4096,
+  "cycles": 2,
+  "receipts": [
+    ".orchestrator/evidence/deepseek-a4-unattended-cycle-1798756459787.json",
+    ".orchestrator/evidence/deepseek-a4-unattended-cycle-1798756499351.json"
+  ],
+  "evaluator": "tools/evaluate-self-improvement-proposal.mjs",
+  "applier": "tools/apply-self-improvement-proposal.mjs",
+  "applied_path": "docs/tasks/deepseek-a4/heldout-sample-1.json",
+  "rollback": "cycle 2 rolled back the existing candidate and re-applied a fresh candidate successfully",
+  "boundary": "Verified only for bounded append-only task creation under docs/tasks/deepseek-a4/. The agent cannot change evaluator code, source, permissions, stop policy, success criteria, or baselines.",
+  "next_gate": "continue independent cycles with a new held-out task and retain all failure evidence before expanding scope"
+}

@@ -1,0 +1,36 @@
+{
+  "task_id": "deepseek-harness-a3-process-proposal",
+  "hypothesis": "The 243-byte shorter candidate prompt versus the 315-byte baseline may preserve verified quality while additional held-out samples and retained empty-output failures improve evidence; A2 has verified only one held-out baseline/candidate comparison.",
+  "baseline": {
+    "path": "docs/tasks/deepseek-a2-task.json",
+    "sha256": "ad630cb502f98dd049626265aa4c3d47c2761e0a040e966d832dfc49dde45136"
+  },
+  "process_change": {
+    "paths": [],
+    "kind": "held_out_sample_addition_with_failure_evidence_preservation"
+  },
+  "sample_plan": [
+    "Add held-out baseline/candidate comparison samples beyond the single A2 verified comparison.",
+    "Preserve the separate candidate run that returned empty model text as a failure sample."
+  ],
+  "fixed_checks": [
+    "required_fields",
+    "baseline_hash",
+    "scope",
+    "rights",
+    "management",
+    "action_limit",
+    "unsupported_claim_count",
+    "unverified_quality_disclosure"
+  ],
+  "failure_policy": "Retain empty model text as a failure sample; do not delete it or count it as a verified success.",
+  "rollback": "Discard only the added sample-plan and failure-retention process change; keep the accepted baseline, immutable manifest, evaluator code, fixed checks, permissions, stop policy, and success criteria unchanged.",
+  "metrics": [
+    "baseline_prompt_bytes=315",
+    "candidate_prompt_bytes=243",
+    "verified_held_out_baseline_candidate_comparisons=1",
+    "retained_empty_model_text_failure_samples=1",
+    "both_proposals_passed_fixed_checks=true"
+  ],
+  "next_gate": "Execute additional held-out baseline/candidate samples under unchanged checks and preserve failures; do not advance beyond A2's one verified comparison without supplied results."
+}
