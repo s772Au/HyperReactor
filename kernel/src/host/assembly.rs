@@ -1877,7 +1877,11 @@ fn assemble_with<R>(
         // estimate; `host/llm.rs` appends the same text to the final request
         // after assembly, and the placeholder never enters committed history.
         parts.push(SuffixPart::Notice { text: super::notices::round_notice(host, round, now) });
-        let mut report = estimate_cached(host, recipe, &parts, tool_defs, max_output, &limits);
+        let instructions = body["instructions"].as_str().map(str::to_owned);
+        let extras = budget::RequestExtras {
+            instructions: instructions.as_deref(),
+        };
+        let mut report = estimate_cached_with(host, recipe, &parts, tool_defs, max_output, &limits, extras);
         let mut lazy_path: Option<HistoryShape> = None;
         if !report.fits {
             let path = lazy_path.get_or_insert_with(|| history_shape(recipe));
@@ -1896,7 +1900,7 @@ fn assemble_with<R>(
                 });
             }
             let dropped =
-                degrade_suffix(host, recipe, &mut parts, tool_defs, max_output, &limits, &mut report);
+                degrade_suffix(host, recipe, &mut parts, tool_defs, max_output, &limits, extras, &mut report);
             if view_active && dropped > 0 {
                 return Err(AssemblyError::ViewUnavailable {
                     reason: format!(
@@ -2809,6 +2813,7 @@ fn cache_point_chain(recipe: &Recipe) -> Vec<&Arc<CachePoint>> {
     chain
 }
 
+#[cfg(test)]
 fn estimate_cached(
     host: &Host,
     recipe: &Recipe,
@@ -2816,6 +2821,18 @@ fn estimate_cached(
     tools: &[Value],
     max_output: Option<u32>,
     limits: &ModelLimits,
+) -> BudgetReport {
+    estimate_cached_with(host, recipe, parts, tools, max_output, limits, budget::RequestExtras::default())
+}
+
+fn estimate_cached_with(
+    host: &Host,
+    recipe: &Recipe,
+    parts: &[SuffixPart],
+    tools: &[Value],
+    max_output: Option<u32>,
+    limits: &ModelLimits,
+    extras: budget::RequestExtras<'_>,
 ) -> BudgetReport {
     let (sanitized, notes) = limits.sanitized();
     let chain = cache_point_chain(recipe);
@@ -2838,6 +2855,7 @@ fn estimate_cached(
         tool_costs.as_ref().clone(),
         tool_tokens,
         max_output.map(u64::from),
+        extras,
     )
 }
 
@@ -2958,6 +2976,7 @@ fn degrade_suffix(
     tools: &[Value],
     max_output: Option<u32>,
     limits: &ModelLimits,
+    extras: budget::RequestExtras<'_>,
     report: &mut BudgetReport,
 ) -> usize {
     let before = parts.len();
@@ -2985,7 +3004,7 @@ fn degrade_suffix(
         // silently removing a pinned block.
         let Some(index) = candidate else { break };
         parts.remove(index);
-        *report = estimate_cached(host, recipe, parts, tools, max_output, limits);
+        *report = estimate_cached_with(host, recipe, parts, tools, max_output, limits, extras);
     }
     before - parts.len()
 }
@@ -3682,7 +3701,7 @@ mod tests {
         let tight = ModelLimits { context: 200, ..ModelLimits::deepseek() };
         let mut degradable = parts.clone();
         let mut report = estimate_cached(&host, &alt_recipe, &degradable, &tools_a, None, &tight);
-        let dropped = degrade_suffix(&host, &alt_recipe, &mut degradable, &tools_a, None, &tight, &mut report);
+        let dropped = degrade_suffix(&host, &alt_recipe, &mut degradable, &tools_a, None, &tight, budget::RequestExtras::default(), &mut report);
         assert_eq!(dropped, 1, "unpinned text part is dropped to try to fit tight context");
         assert_eq!(report, estimate(&alt_path, &degradable, &tools_a, None, &tight));
     }
@@ -3719,5 +3738,131 @@ mod tests {
             Degradation::ImageBudget { dropped: 0, reason, .. } => reason.contains("every remaining image is pinned"),
             _ => false,
         }), "only a truly all-pinned set carries the pinned reason: {degradations:?}");
+    }
+
+    fn extras_budget_fixture() -> (Host, Recipe) {
+        let host = Host::new(
+            super::super::config::HostConfig::default(),
+            super::super::HostDeps::new(Arc::new(super::super::testing::RecordingDevice::new(
+                super::super::testing::scene("https://example.com", 1, 1),
+            ))),
+        );
+        let root = CachePoint::committed(
+            vec![json!({"role": "system", "content": [{"type": "input_text", "text": "sys prompt"}]})],
+            Vec::new(),
+            Protocol::Functions,
+        )
+        .unwrap();
+        let child = CachePoint::for_test_branch(
+            &root,
+            vec![Arc::new(json!({"role": "user", "content": "history content"}))],
+        );
+        (host, Recipe::for_test(child))
+    }
+
+    #[test]
+    fn protocol_instructions_are_charged_on_identical_inputs_with_hint_text_deltas() {
+        let (host, recipe) = extras_budget_fixture();
+        let parts = vec![SuffixPart::Text { text: "look at the screen".into(), pinned: false }];
+        let tools = vec![
+            json!({"type": "function", "name": "click", "description": "Click", "parameters": {"type": "object"}}),
+            json!({"type": "function", "name": "move", "description": "Move", "parameters": {"type": "object"}}),
+        ];
+        let limits = ModelLimits {
+            context: 1_000_000,
+            max_output: 24,
+            default_output: 24,
+            ..ModelLimits::deepseek()
+        };
+        let instructions = |protocol: Protocol, hint: bool| {
+            Profile { protocol, ..Profile::default() }
+                .request_with_renewal(json!([]), Vec::new(), hint)["instructions"]
+                .as_str()
+                .map(str::to_owned)
+        };
+        let report = |protocol: Protocol, hint: bool, limits: &ModelLimits| {
+            let text = instructions(protocol, hint);
+            estimate_cached_with(
+                &host,
+                &recipe,
+                &parts,
+                &tools,
+                Some(24),
+                limits,
+                budget::RequestExtras { instructions: text.as_deref(), ..Default::default() },
+            )
+        };
+        let functions = report(Protocol::Functions, false, &limits);
+        assert_eq!(
+            functions,
+            estimate(&history_shape(&recipe), &parts, &tools, Some(24), &limits),
+            "Functions carries no instructions and keeps its exact previous budget"
+        );
+        assert_eq!(
+            functions.section(crate::budget::SectionKind::Framing),
+            limits.text.per_request
+        );
+        for protocol in [Protocol::Compact, Protocol::Symbols] {
+            let false_text = instructions(protocol, false).expect("protocol instructions");
+            let true_text = instructions(protocol, true).expect("protocol instructions");
+            match protocol {
+                Protocol::Compact => {
+                    assert!(true_text.ends_with(" R;"), "Compact hint adds renew grammar: {true_text}");
+                    assert!(!false_text.contains(" R;"), "Compact without hint omits renew grammar: {false_text}");
+                }
+                Protocol::Symbols => {
+                    assert!(true_text.contains("Append + to renew."), "Symbols hint adds renew text: {true_text}");
+                    assert!(!false_text.contains("Append + to renew."), "Symbols without hint omits renew text: {false_text}");
+                }
+                Protocol::Functions => unreachable!(),
+            }
+            let false_report = report(protocol, false, &limits);
+            let true_report = report(protocol, true, &limits);
+            for (hint, text, rep) in [(false, &false_text, &false_report), (true, &true_text, &true_report)] {
+                let text_tokens = limits.text.text_tokens(text);
+                assert!(text_tokens > 0, "{protocol:?} hint={hint} instructions are non-empty");
+                assert_eq!(
+                    rep.total_tokens,
+                    functions.total_tokens + text_tokens,
+                    "{protocol:?} hint={hint} charges exactly the instructions text with identical tools/suffix"
+                );
+                assert_eq!(
+                    rep.section(crate::budget::SectionKind::Framing),
+                    limits.text.per_request + text_tokens,
+                    "{protocol:?} hint={hint} instructions live in fixed framing"
+                );
+                assert_eq!(rep.text_tokens, functions.text_tokens, "instructions do not inflate suffix text");
+                assert_eq!(rep.suffix, functions.suffix, "suffix blocks are identical across protocols");
+                assert_eq!(rep.tools, functions.tools, "tool catalog is identical across protocols");
+                assert_eq!(
+                    rep.sections.iter().map(|section| section.tokens).sum::<u64>(),
+                    rep.total_tokens,
+                    "{protocol:?} hint={hint} section sum stays exact"
+                );
+            }
+            let hint_delta = true_report.total_tokens - false_report.total_tokens;
+            let text_delta = limits.text.text_tokens(&true_text) - limits.text.text_tokens(&false_text);
+            assert!(hint_delta > 0, "{protocol:?} hint=true text costs more than hint=false");
+            assert_eq!(
+                hint_delta, text_delta,
+                "{protocol:?} hint=true/false budget difference equals the exact text token difference"
+            );
+            assert_eq!(
+                true_report.section(crate::budget::SectionKind::Framing)
+                    - false_report.section(crate::budget::SectionKind::Framing),
+                text_delta
+            );
+
+            // The context that exactly fits Functions rejects both hint states.
+            let tight = ModelLimits { context: functions.total_tokens, ..limits.clone() };
+            let functions_tight = report(Protocol::Functions, false, &tight);
+            assert!(functions_tight.fits, "Functions fits the tight window");
+            assert_eq!(functions_tight.total_tokens, tight.context);
+            for (hint, text) in [(false, &false_text), (true, &true_text)] {
+                let rep = report(protocol, hint, &tight);
+                assert!(!rep.fits, "{protocol:?} hint={hint} is rejected in the Functions-only window");
+                assert_eq!(rep.over_tokens, limits.text.text_tokens(text));
+            }
+        }
     }
 }

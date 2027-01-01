@@ -5,6 +5,7 @@
 use hyperreactor_kernel::{
     Handle, Rights, Ring,
     adapter::{ActOp, DeviceRequest},
+    budget::ModelLimits,
     contract::{
         ConfigVersion, TriggerConfig,
         config::{
@@ -2498,6 +2499,88 @@ fn the_capture_budget_drops_the_oldest_unpinned_image_and_says_so() {
             .is_some_and(|reason| reason.contains("capture budget")),
         "the degradation is reported"
     );
+}
+
+#[test]
+fn protocol_instructions_raise_the_budget_and_reject_compact_and_symbols_in_a_functions_only_window() {
+    let limits = ModelLimits {
+        name: "protocol-instructions-budget".to_owned(),
+        context: 1_000_000,
+        max_output: 24,
+        default_output: 24,
+        ..ModelLimits::deepseek()
+    };
+    let mut config = HostConfig::default();
+    config.budget.model = Some(limits.clone());
+    let protocol_config = |protocol: Protocol| {
+        let mut trigger = model(protocol);
+        trigger.input.tools.core = false;
+        trigger.input.tools.tail.clear();
+        if protocol == Protocol::Symbols {
+            // A Symbols Trigger needs an explicit non-empty allowlist when it
+            // carries no symbol offers; this keeps the tool catalog and suffix
+            // identical to Functions and Compact so only instructions differ.
+            trigger.output.macros = vec!["instructions_budget_probe".to_owned()];
+        }
+        single_round(&mut trigger);
+        trigger
+    };
+    let measure = |protocol: Protocol| -> (u64, String, Vec<serde_json::Value>) {
+        let mut fixture = Fixture::repeating_with_config(vec![completed()], config.clone());
+        fixture.register(0, Ring::Reactor, protocol_config(protocol));
+        assert_eq!(fire(&mut fixture.host, fixture.now), 1);
+        fixture.settle();
+        let assembled = fixture.events(&EventKind::RoundAssembled);
+        assert_eq!(assembled.len(), 1, "{protocol:?} assembled once");
+        let requests = fixture.transport.requests();
+        assert_eq!(requests.len(), 1, "{protocol:?} sent its measured request");
+        assert!(requests[0].tools.as_ref().is_none_or(Vec::is_empty), "{protocol:?} carries no tools");
+        assert_eq!(requests[0].instructions.is_some(), protocol != Protocol::Functions, "{protocol:?} carries protocol instructions only when expected");
+        let mut input = requests[0].input.clone();
+        for item in &mut input {
+            if let Some(parts) = item["content"].as_array_mut() {
+                for part in parts {
+                    if part["text"].as_str().is_some_and(|text| text.starts_with("[HR_CLOCK]")) {
+                        part["text"] = serde_json::Value::String("[HR_CLOCK] normalized".to_owned());
+                    }
+                }
+            }
+        }
+        (
+            assembled[0].data["total_tokens"].as_u64().expect("total_tokens"),
+            serde_json::to_string(&input).expect("input serializes"),
+            requests[0].tools.clone().unwrap_or_default(),
+        )
+    };
+    let (functions, functions_input, functions_tools) = measure(Protocol::Functions);
+    let (compact, compact_input, compact_tools) = measure(Protocol::Compact);
+    let (symbols, symbols_input, symbols_tools) = measure(Protocol::Symbols);
+    assert_eq!(functions_input, compact_input, "Functions and Compact share identical input/suffix");
+    assert_eq!(functions_input, symbols_input, "Functions and Symbols share identical input/suffix");
+    assert_eq!(functions_tools, compact_tools, "Functions and Compact share identical tools");
+    assert_eq!(functions_tools, symbols_tools, "Functions and Symbols share identical tools");
+    assert!(compact > functions, "Compact instructions must raise the budget: compact={compact} functions={functions}");
+    assert!(symbols > functions, "Symbols instructions must raise the budget: symbols={symbols} functions={functions}");
+
+    // The exact context that fits a Functions round must reject Compact and Symbols before dispatch.
+    let mut tight = config.clone();
+    tight.budget.model.as_mut().expect("model limits").context = functions;
+    for (protocol, sent) in [(Protocol::Functions, 1usize), (Protocol::Compact, 0), (Protocol::Symbols, 0)] {
+        let mut fixture = Fixture::repeating_with_config(vec![completed()], tight.clone());
+        fixture.register(0, Ring::Reactor, protocol_config(protocol));
+        assert_eq!(fire(&mut fixture.host, fixture.now), 1);
+        fixture.settle();
+        let requests = fixture.transport.requests();
+        assert_eq!(requests.len(), sent, "{protocol:?} under context={functions}: transport must carry {sent} request(s)");
+        let aborted: Vec<_> = fixture.events(&EventKind::RoundAborted);
+        if sent == 0 {
+            assert_eq!(aborted.len(), 1, "{protocol:?} fails closed once");
+            let reason = aborted[0].data["reason"].as_str().unwrap_or_default();
+            assert!(reason.contains("OverBudget") || reason.contains("CompactionRequired"), "{protocol:?} rejected by budget: {reason}");
+        } else {
+            assert!(aborted.is_empty(), "Functions still fits its own window: {aborted:?}");
+        }
+    }
 }
 
 #[test]

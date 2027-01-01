@@ -273,6 +273,13 @@ fn score_tool_shapes(tools: &[ToolShape], rule: &TextRule) -> (Vec<ToolCost>, u6
     (out, tool_tokens)
 }
 
+/// Fixed request parts outside [`RequestShape`] that the host always serializes:
+/// top-level protocol instructions.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct RequestExtras<'a> {
+    pub instructions: Option<&'a str>,
+}
+
 /// Assemble a [`BudgetReport`] from pre-scored path segments, suffix parts and tools.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn assemble_report(
@@ -284,6 +291,7 @@ pub(crate) fn assemble_report(
     tools: Vec<ToolCost>,
     tool_tokens: u64,
     max_output: Option<u64>,
+    extras: RequestExtras<'_>,
 ) -> BudgetReport {
     let rule = model.text;
     let total_items: usize = path_segments.iter().map(|(_, s)| s.items.len()).sum();
@@ -291,7 +299,8 @@ pub(crate) fn assemble_report(
     let mut segments = Vec::with_capacity(path_segments.len());
     let mut text_tokens = 0u64;
     let mut image_tokens = 0u64;
-    let mut overhead_tokens = rule.per_request;
+    let instructions_tokens = extras.instructions.map_or(0, |text| rule.text_tokens(text));
+    let mut overhead_tokens = rule.per_request.saturating_add(instructions_tokens);
 
     for (index, &(segment_id, seg)) in path_segments.iter().enumerate() {
         let first_item = items.len();
@@ -394,7 +403,7 @@ pub(crate) fn assemble_report(
         sections: vec![
             Section {
                 kind: SectionKind::Framing,
-                tokens: rule.per_request,
+                tokens: rule.per_request.saturating_add(instructions_tokens),
                 units: 1,
             },
             Section {
@@ -466,5 +475,6 @@ pub fn estimate(request: &RequestShape, model: &ModelLimits) -> BudgetReport {
         tools,
         tool_tokens,
         request.max_output,
+        RequestExtras::default(),
     )
 }
