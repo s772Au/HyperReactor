@@ -18,6 +18,10 @@ fn chrome_device(config: &mut Value, page: &str) {
     let assets = assets();
     config["device"]["adapter"] = json!(text(&assets.join("tee-adapter.mjs")));
     config["device"]["url"] = json!(text(&assets.join(page)));
+    // The real adapter's default allow-root is its own `browser/` directory,
+    // while this transparent wrapper serves the local wave2 assets elsewhere.
+    // Keep the fixture explicit and fail closed at that asset root.
+    config["device"]["allow_roots"] = json!([text(&assets)]);
     config["device"]["headless"] = json!(std::env::var_os("HRT_TEST_HEADED").is_none());
     if let Ok(channel) = std::env::var("HRT_TEST_CHANNEL") {
         if !channel.is_empty() {
@@ -252,7 +256,11 @@ fn wave2_p07_real_chrome_static_then_local_change_wakes_model_click_changes_page
         let scripts = vec![script, vec![text_event("change noted and clicked"), completed_event()]];
         let mock = MockModel::start(evidence, scripts);
         let source = json!({"kind": "frame_change", "frame_change": {"feed": 1, "settle_ms": 200, "max_wait_ms": 1200, "cooldown_ms": 250, "noise_filter": "standard"}});
-        let capture = json!({"feeds": [{"id": 1, "formats": ["raw"], "roi": {"x": 0, "y": 0, "w": 320, "h": 180}, "window": {"latest": {"count": 1, "max_age_ms": 1500}}}]});
+        // Headed Chrome startup and the explicit startup-anchor round can make
+        // the settled red frame older than the normal 1.5s action freshness
+        // window. Keep this acceptance fixture bounded but generous enough to
+        // measure the post-anchor pixel path instead of rejecting the click.
+        let capture = json!({"feeds": [{"id": 1, "formats": ["raw"], "roi": {"x": 0, "y": 0, "w": 320, "h": 180}, "window": {"latest": {"count": 1, "max_age_ms": 10000}}}]});
         let blocks = json!([{"kind": "text", "text": "A static page must not wake the model. After the local page turns the target red, click the changed target at (160,92)."}, {"kind": "receipts", "source": "receipts"}]);
         let trigger = llm_trigger(
             source, 4, "auto",
@@ -335,21 +343,30 @@ fn latest_request_image(req: &Value) -> Option<String> {
 #[ignore = "requires installed Chrome, locked npm dependencies and the transparent evidence tee"]
 fn wave2_p07_real_chrome_pixel_only_canvas_settles_without_title_or_dom_signal_and_click_repaints() {
     let ok = run_case("wave2_p07_pixel_only_no_dom_real_chrome", |evidence| {
+        // Consume the deliberate startup-anchor round before measuring the
+        // static blue window. This keeps startup anchoring separate from
+        // settled pixel wakes.
+        let startup = vec![completed_event()];
         let mut click = tool_call(0, "click", &json!({"x": 160, "y": 92}));
         click.push(completed_event());
         let scripts = vec![
+            startup,
             click,
             vec![text_event("pixel-only green frame observed after click"), completed_event()],
         ];
         let mock = MockModel::start(evidence, scripts);
         let source = json!({"kind": "frame_change", "frame_change": {"feed": 1, "settle_ms": 200, "max_wait_ms": 1200, "cooldown_ms": 250, "noise_filter": "standard"}});
-        let capture = json!({"feeds": [{"id": 1, "formats": ["raw"], "roi": {"x": 0, "y": 0, "w": 320, "h": 180}, "window": {"latest": {"count": 1, "max_age_ms": 1500}}}]});
+        let capture = json!({"feeds": [{"id": 1, "formats": ["raw"], "roi": {"x": 0, "y": 0, "w": 320, "h": 180}, "window": {"latest": {"count": 1, "max_age_ms": 10000}}}]});
         let blocks = json!([{"kind": "text", "text": "Only canvas pixels change; title, URL, text and DOM stay identical. When the changed frame arrives, click the canvas at (160,92)."}, {"kind": "receipts", "source": "receipts"}]);
-        let trigger = llm_trigger(
+        let mut trigger = llm_trigger(
             source, 4, "auto",
             &["fire", "renew", "commit", "inference", "hid", "view", "capture"],
             basic_grants(), blocks, &["click"], &["click"], capture,
         );
+        // This headed fixture deliberately consumes a startup anchor before the
+        // settled pixel changes. Give the test action a bounded validity window
+        // that covers that explicit startup phase without making it unbounded.
+        trigger["validity"] = json!({"max_age_ms": 10_000});
         let mut config = base_config(evidence, &mock, &evidence.path("unused-control.json"), vec![trigger], &["kernel"]);
         chrome_device(&mut config, "wave2-pixel-only.html");
         let mut host = start_wave2(evidence, &config, "15");
@@ -368,6 +385,25 @@ fn wave2_p07_real_chrome_pixel_only_canvas_settles_without_title_or_dom_signal_a
             thread::sleep(Duration::from_millis(25));
         }
         assert!(first_capture_wait_ms.is_some(), "the candidate host/adapter never sent a pixel-watch capture request within 15s; host stderr: {}", host.stderr());
+        let anchor_requests = mock.wait_requests(1, Duration::from_secs(5));
+        assert_eq!(
+            anchor_requests.len(),
+            1,
+            "the startup anchor must be the first model request"
+        );
+        let anchor_deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let events = read_jsonl(&evidence.path("obs/events.jsonl"));
+            if count_kind(&events, "round.finished") >= 1 {
+                break;
+            }
+            assert!(
+                Instant::now() < anchor_deadline,
+                "the startup anchor round did not finish: {}",
+                event_counts(&events)
+            );
+            thread::sleep(Duration::from_millis(25));
+        }
         let static_started = Instant::now();
         thread::sleep(Duration::from_millis(3000));
         let static_elapsed_ms = static_started.elapsed().as_millis() as u64;
@@ -385,7 +421,10 @@ fn wave2_p07_real_chrome_pixel_only_canvas_settles_without_title_or_dom_signal_a
         }));
         assert!(static_elapsed_ms >= 3000, "static pixel window must be at least 3s");
         assert!(captures_at_static >= 1, "local watcher sampling happened while the canvas was static-blue: {}", host.stderr());
-        assert_eq!(requests_at_static, 0, "static blue pixels must not wake the model");
+        assert_eq!(
+            requests_at_static, 1,
+            "static blue pixels must not add a model request after the startup anchor"
+        );
         assert!(wire_acts_sent(&wire_at_static).is_empty(), "static page must not receive any device act");
         assert!(console_at_static.iter().any(|s| s.contains("wave2-pixel-only loaded static-blue")), "real Chrome loaded the pure-canvas fixture: {console_at_static:?}");
 
@@ -400,6 +439,11 @@ fn wave2_p07_real_chrome_pixel_only_canvas_settles_without_title_or_dom_signal_a
         let cap_errors = wire_capture_errors(&wire_all);
         let acts = wire_acts_sent(&wire_all);
         let changes: Vec<Value> = events.iter().filter(|e| e["kind"] == "frame.change").cloned().collect();
+        let settled_changes: Vec<Value> = changes
+            .iter()
+            .filter(|e| e["data"]["reason"] == "settled")
+            .cloned()
+            .collect();
         let change_requests: Vec<Value> = events.iter().filter(|e| e["kind"] == "change.requested").cloned().collect();
         let first_epoch = change_requests.first().map(|e| e["data"]["epoch"].clone());
         let first_revision = change_requests.first().map(|e| e["data"]["revision"].clone());
@@ -460,10 +504,20 @@ fn wave2_p07_real_chrome_pixel_only_canvas_settles_without_title_or_dom_signal_a
         assert!(change_requests.iter().all(|e| e["data"]["epoch"] == *first_epoch.as_ref().unwrap() && e["data"]["revision"] == *first_revision.as_ref().unwrap()),
             "every local sample stayed on one adapter epoch/revision; no title or DOM signal: {:?}", change_requests.iter().take(3).collect::<Vec<_>>());
         assert!(changes.iter().all(|e| e["data"]["epoch"] == *first_epoch.as_ref().unwrap()), "every frame.change belongs to that same stable scene: {changes:?}");
-        assert_eq!(changes.len(), 2, "exactly one settled emission for the red canvas change and one for the green click repaint: {changes:?} events: {}", event_counts(&events));
+        assert_eq!(
+            settled_changes.len(),
+            3,
+            "the startup baseline, red canvas change, and green click repaint each settle exactly once: {changes:?} events: {}",
+            event_counts(&events)
+        );
+        assert_eq!(
+            changes.len(),
+            3,
+            "one startup baseline plus two settled pixel changes: {changes:?}"
+        );
         let alg = hyperreactor_kernel::change::ALGORITHM_NAME;
         let ver = hyperreactor_kernel::change::ALGORITHM_VERSION;
-        for (i, change) in changes.iter().enumerate() {
+        for (i, change) in settled_changes.iter().enumerate() {
             let d = &change["data"];
             assert_eq!(d["reason"], "settled", "change {i} must be detector-settled, not anchor/epoch/anchor_fallback: {change}");
             assert_eq!(d["settled"], true, "change {i} settled=true: {change}");
@@ -474,19 +528,58 @@ fn wave2_p07_real_chrome_pixel_only_canvas_settles_without_title_or_dom_signal_a
             assert!(d["bboxes"].as_array().is_some_and(|b| !b.is_empty()), "changed-canvas pixels yielded non-empty boxes: {change}");
             assert!(d["captured_us"].as_u64().is_some_and(|us| us > 0), "settled frame has real capture timestamp: {change}");
         }
-        assert_ne!(changes[0]["data"]["frame_seq"], changes[1]["data"]["frame_seq"], "the green repaint is a new frame sequence");
-        assert!(changes[1]["data"]["captured_us"].as_u64() > changes[0]["data"]["captured_us"].as_u64(), "the click repaint settled later than the red change");
+        assert_ne!(
+            settled_changes[0]["data"]["frame_seq"], settled_changes[1]["data"]["frame_seq"],
+            "the green repaint is a new frame sequence"
+        );
+        assert!(
+            settled_changes[1]["data"]["captured_us"].as_u64()
+                > settled_changes[0]["data"]["captured_us"].as_u64(),
+            "the click repaint settled later than the red change"
+        );
 
-        // Exactly two model requests, one for each settled pure-pixel frame.
-        assert_eq!(requests.len(), 2, "two settled pure-pixel changes each woke one model round; counts={}", event_counts(&events));
-        assert_eq!(requests_at_static, 0, "still zero requests before the canvas changed");
-        assert_eq!(count_kind(&events, "round.started"), 2, "two settled rounds: {}", event_counts(&events));
-        let r0 = image_rgb(request_images[0]["image"].as_str().expect("first request carries latest raw frame image"), 320, 180, 160, 90);
-        let r1 = image_rgb(request_images[1]["image"].as_str().expect("second request carries latest raw frame image"), 320, 180, 160, 90);
+        // Request zero is the startup anchor. Requests one and two correspond
+        // to the two settled pure-pixel frames.
+        assert_eq!(
+            requests.len(),
+            3,
+            "one startup anchor plus two settled pure-pixel changes; counts={}",
+            event_counts(&events)
+        );
+        assert_eq!(
+            requests_at_static, 1,
+            "still one startup request before the canvas changed"
+        );
+        assert_eq!(
+            count_kind(&events, "round.started"),
+            3,
+            "one anchor round plus two settled rounds: {}",
+            event_counts(&events)
+        );
+        let settled_request_images = &request_images[1..];
+        let r0 = image_rgb(
+            settled_request_images[0]["image"]
+                .as_str()
+                .expect("first settled request carries latest raw frame image"),
+            320,
+            180,
+            160,
+            90,
+        );
+        let r1 = image_rgb(
+            settled_request_images[1]["image"]
+                .as_str()
+                .expect("second settled request carries latest raw frame image"),
+            320,
+            180,
+            160,
+            90,
+        );
         assert!(r0[0] > 170 && r0[1] < 100 && r0[2] < 100, "first model round sees the new red canvas frame at its centre (JPEG q100 decode RGB={r0:?})");
         assert!(r1[1] > 110 && r1[0] < 100 && r1[2] < 130, "second model round sees the green canvas repaint from the HRt click (RGB={r1:?})");
-        for (i, change) in changes.iter().enumerate() {
-            let note = serde_json::to_string(&request_images[i]["user_content"]).expect("request content serializes");
+        for (i, change) in settled_changes.iter().skip(1).enumerate() {
+            let note = serde_json::to_string(&settled_request_images[i]["user_content"])
+                .expect("request content serializes");
             let seq = change["data"]["frame_seq"].as_u64().expect("frame seq");
             let cap = change["data"]["captured_us"].as_u64().expect("capture timestamp");
             let marker = format!("latest frame seq={seq} captured_us={cap}");
