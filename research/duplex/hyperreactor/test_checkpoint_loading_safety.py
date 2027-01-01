@@ -234,6 +234,123 @@ def test_negative_control_still_requires_explicit_opt_in(monkeypatch, tmp_path):
     assert len(load_calls) == 1
     assert load_calls[0]["weights_only"] is True
 
+
+def test_oversized_manifest_is_rejected_before_json_parse(monkeypatch, tmp_path):
+    loader = _load_module(
+        monkeypatch, "_safety_checkpoint_loader_manifest_cap", "checkpoint_loader.py"
+    )
+    manifest_path = tmp_path / "manifest.json"
+    manifest_path.write_bytes(b"{" + b" " * loader.MAX_MANIFEST_BYTES)
+
+    with pytest.raises(ValueError, match="manifest exceeds"):
+        loader.read_manifest(manifest_path)
+
+
+def test_manifest_rejects_oversized_declared_checkpoint(monkeypatch, tmp_path):
+    loader = _load_module(
+        monkeypatch, "_safety_checkpoint_loader_declared_cap", "checkpoint_loader.py"
+    )
+    manifest_path = tmp_path / "manifest.json"
+    manifest_path.write_text(
+        json.dumps(
+            {
+                "schema": "hyperreactor.checkpoint-bundle/v1",
+                "count": 1,
+                "total_bytes": loader.MAX_CHECKPOINT_BYTES + 1,
+                "files": [
+                    {
+                        "public_path": "sample.pt",
+                        "bytes": loader.MAX_CHECKPOINT_BYTES + 1,
+                        "sha256": "0" * 64,
+                        "status": "advisory-candidate",
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    with pytest.raises(ValueError, match="invalid checkpoint byte count"):
+        loader.read_manifest(manifest_path)
+
+
+def test_oversized_checkpoint_is_rejected_before_torch_load(monkeypatch, tmp_path):
+    root, manifest_path, public_path, path = _write_bundle(tmp_path)
+    loader = _load_module(
+        monkeypatch, "_safety_checkpoint_loader_file_cap", "checkpoint_loader.py"
+    )
+    path.write_bytes(b"x" * (loader.MAX_CHECKPOINT_BYTES + 1))
+    fake_torch, load_calls = _make_loader_fake_torch()
+    monkeypatch.setitem(sys.modules, "torch", fake_torch)
+
+    with pytest.raises(ValueError, match="bytes or SHA-256 mismatch"):
+        loader.load_checkpoint(manifest_path, root, public_path)
+    assert load_calls == []
+
+
+def test_current_public_manifest_statuses_are_recognized(monkeypatch):
+    loader = _load_module(
+        monkeypatch, "_safety_checkpoint_loader_public_statuses", "checkpoint_loader.py"
+    )
+    manifest_path = HERE / "checkpoints" / "20270101" / "manifest.json"
+
+    manifest = loader.read_manifest(manifest_path)
+
+    assert manifest["count"] == len(manifest["files"])
+    assert manifest["total_bytes"] == sum(entry["bytes"] for entry in manifest["files"])
+    assert all(loader._supported_status(entry["status"]) for entry in manifest["files"])
+
+
+def test_named_advisory_status_requires_explicit_opt_in(monkeypatch, tmp_path):
+    status = "detector-proposal-advisory-comparison"
+    root, manifest_path, public_path, path = _write_bundle(tmp_path, status=status)
+    original = path.read_bytes()
+    fake_torch, load_calls = _make_loader_fake_torch()
+    monkeypatch.setitem(sys.modules, "torch", fake_torch)
+    loader = _load_module(
+        monkeypatch, "_safety_checkpoint_loader_named_advisory", "checkpoint_loader.py"
+    )
+
+    with pytest.raises(PermissionError):
+        loader.load_checkpoint(manifest_path, root, public_path)
+    assert load_calls == []
+
+    record = loader.load_checkpoint(
+        manifest_path, root, public_path, allow_statuses={status}
+    )
+    assert record.status == status
+    assert record.state_dict == {"weight": original.decode("utf-8")}
+    assert len(load_calls) == 1
+
+
+@pytest.mark.parametrize("status", ["not-approved", "advisory", "坏-status", "a" * 65])
+def test_unrecognized_status_is_rejected(monkeypatch, tmp_path, status):
+    loader = _load_module(
+        monkeypatch,
+        f"_safety_checkpoint_loader_bad_status_{len(status)}",
+        "checkpoint_loader.py",
+    )
+    manifest_path = tmp_path / "manifest.json"
+    manifest_path.write_text(
+        json.dumps(
+            {
+                "schema": "hyperreactor.checkpoint-bundle/v1",
+                "count": 1,
+                "total_bytes": 1,
+                "files": [{
+                    "public_path": "sample.pt",
+                    "bytes": 1,
+                    "sha256": "0" * 64,
+                    "status": status,
+                }],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    with pytest.raises(ValueError, match="unsupported checkpoint status"):
+        loader.read_manifest(manifest_path)
+
 class _FakeHvbSequential(_FakeModule):
     def load_state_dict(self, state, strict=None):
         self.loaded_state = state
