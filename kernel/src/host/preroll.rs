@@ -77,6 +77,8 @@ const UNREPRESENTABLE_ROI: &str = "capture ROI cannot be represented in CSS pixe
 /// reply that has not arrived by then settles the instant as missing, so one
 /// lost reply cannot starve the whole window.
 const CAPTURE_REPLY_GRACE_US: u64 = 1_000_000;
+/// Most rejected-frame diagnostics retained for the host inspector.
+const DROPPED_DIAGNOSTICS: usize = 64;
 /// Most interaction events kept in the host log. Older ones are dropped; they
 /// are the ones farthest outside any glyph window.
 const MAX_INTERACTION_RECORDS: usize = 4096;
@@ -917,6 +919,9 @@ pub struct PreRoll {
     generation: u64,
     /// Frames the host received but could not store, oldest first.
     dropped: VecDeque<(u32, String)>,
+    /// Capture tickets for slots this PreRoll discarded before the host could
+    /// observe their timeout. The Host drains and forgets them in the bridge.
+    forgotten_captures: Vec<adapter::Ticket>,
     /// The specification every planned block is sampled with.
     specs: HashMap<BlockKey, Arc<FeedSnapshot>>,
     /// Planned blocks whose feed names an encoding the media module does not
@@ -1004,6 +1009,7 @@ impl PreRoll {
             published: None,
             generation: 0,
             dropped: VecDeque::new(),
+            forgotten_captures: Vec::new(),
             specs: HashMap::new(),
             unusable: HashSet::new(),
             reported: HashMap::new(),
@@ -1026,6 +1032,8 @@ impl PreRoll {
     /// no capture behind. The encoder pool stays: its threads are idle, and
     /// the host reclaims them when it is dropped.
     pub fn clear(&mut self) {
+        let forgotten: Vec<adapter::Ticket> = self.slots.iter().filter_map(|slot| slot.ticket).collect();
+        self.forgotten_captures.extend(forgotten);
         if self.prewarmed_unused && self.submitted.is_empty() {
             // Drop and join the unused warm pool; nothing was ever encoded.
             self.pool = None;
@@ -1055,6 +1063,7 @@ impl PreRoll {
         self.live_region.clear();
         self.view_seen.clear();
         self.interactions.clear();
+        self.dropped.clear();
         self.last_pointer = None;
         self.last_ingest_us = None;
     }
@@ -1087,7 +1096,10 @@ impl PreRoll {
                 // A capture already on the wire is awaited even when its
                 // Trigger retires meanwhile; its reply or the reply timeout
                 // settles it and reports the result.
-                let keep = kept && ((live && firing) || slot.ticket.is_some());
+                // An unanswered capture must stay visible to the poll timeout
+                // loop even when its short retention window has elapsed;
+                // otherwise the slot disappears without forgetting its ticket.
+                let keep = slot.ticket.is_some() || (kept && live && firing);
                 if !keep && slot.rearm {
                     // The instant was waiting for a second capture that will
                     // not come: say so instead of dropping it silently.
@@ -1121,8 +1133,20 @@ impl PreRoll {
             .retain(|key, _| key.deadline_us.saturating_add(retention) >= now);
         self.unusable
             .retain(|key| key.deadline_us.saturating_add(retention) >= now);
-        self.buckets
-            .retain(|key, _| host.kernel().config(key.trigger).is_some());
+        // Keep the unknown-geometry bucket of the effective configuration and
+        // of any old-version slot that may still receive a reply. Other
+        // versions are unreachable and would otherwise accumulate forever
+        // across configuration edits.
+        let slot_versions: HashSet<(Handle, u64)> =
+            self.slots.iter().map(|slot| (slot.trigger, slot.version)).collect();
+        self.buckets.retain(|key, _| {
+            slot_versions.contains(&(key.trigger, key.version))
+                || (host.kernel().config(key.trigger).is_some()
+                    && host
+                        .kernel()
+                        .state(key.trigger)
+                        .is_some_and(|state| state.version().get() == key.version))
+        });
         let expired = self.timeline.expire(now);
         let _ = expired;
         // Frames the timeline dropped are no longer shared either.
@@ -1296,6 +1320,13 @@ impl PreRoll {
     fn purge_view(&mut self, trigger: Handle) {
         let feed = crate::prompt::VIEW_FEED_ID;
         let feed_id = feed.to_string();
+        let forgotten: Vec<adapter::Ticket> = self
+            .slots
+            .iter()
+            .filter(|slot| slot.trigger == trigger && slot.feed == feed)
+            .filter_map(|slot| slot.ticket)
+            .collect();
+        self.forgotten_captures.extend(forgotten);
         self.slots.retain(|slot| !(slot.trigger == trigger && slot.feed == feed));
         self.submitted
             .retain(|key, _| !(key.trigger == trigger && key.feed == feed));
@@ -2586,6 +2617,9 @@ impl PreRoll {
                 }
             }
             timeline::PushOutcome::Dropped(reason) => {
+                if self.dropped.len() >= DROPPED_DIAGNOSTICS {
+                    self.dropped.pop_front();
+                }
                 self.dropped.push_back((slot.feed, format!("{reason:?}")));
                 bus.emit(
                     now,
@@ -3440,6 +3474,12 @@ impl PreRoll {
         &self.dropped
     }
 
+    /// Take capture tickets that were abandoned inside PreRoll and must be
+    /// forgotten by the Host bridge so they stop keeping the pump active.
+    pub(crate) fn take_forgotten_captures(&mut self) -> Vec<adapter::Ticket> {
+        std::mem::take(&mut self.forgotten_captures)
+    }
+
     /// Interaction observations currently in the bounded host log. A
     /// diagnostic for tests and audits; image content is what is delivered.
     pub fn recorded_interactions(&self) -> usize {
@@ -4079,6 +4119,162 @@ mod tests {
         let mut instants: Vec<u64> = preroll_clamp.slots.iter().map(|s| s.instant_us).collect();
         instants.sort_unstable();
         assert_eq!(instants, vec![0, 100_000, 200_000]);
+    }
+
+    #[test]
+    fn rejected_frame_diagnostics_are_bounded_and_cleared_by_clear() {
+        use crate::host::config::HostConfig;
+
+        let mut config = HostConfig::default();
+        config.preroll.capacity_bytes = 1;
+        let mut preroll = PreRoll::new(config, Arc::new(FrameStore::new()), None);
+        let now = 1_000_000;
+        let trigger = Handle { kernel: 1, slot: 0, generation: 1 };
+        let scene = SceneState::default();
+        let bus = EventBus::new(8);
+        preroll.slots.push(Slot {
+            trigger,
+            version: 1,
+            deadline_us: now,
+            feed: 1,
+            instant_us: now,
+            geometry: None,
+            scale: AdapterScale::Device,
+            lead_us: 0,
+            ticket: None,
+            generation: scene.generation,
+            settled: false,
+            late: false,
+            remedial: false,
+            rearm: false,
+            expected: None,
+            report: None,
+            unknown: None,
+            failure: None,
+            live: false,
+        });
+        for n in 0..300u64 {
+            let ticket = adapter::Ticket::new(n + 1);
+            preroll.slots[0].ticket = Some(ticket);
+            let reply = CaptureReply {
+                frame: adapter::Frame { w: 1, h: 1, format: "raw".into(), bytes: vec![7; 4] },
+                geometry: None,
+                started_us: now,
+                finished_us: now,
+            };
+            preroll.ingest(ticket, &reply, &scene, now, &bus);
+        }
+        assert!(preroll.dropped().len() <= 64, "diagnostic queue must stay bounded: {}", preroll.dropped().len());
+        assert_eq!(preroll.dropped().len(), 64, "the newest 64 rejected frames are retained");
+        preroll.clear();
+        assert!(preroll.dropped().is_empty(), "clear/estop must discard old frame-drop diagnostics");
+    }
+
+    #[test]
+    fn capture_ticket_cleanup_survives_view_purge_timeout_and_clear() {
+        use crate::host::{
+            HostDeps,
+            config::HostConfig,
+            testing::{RecordingDevice, scene},
+        };
+
+        let trigger = Handle { kernel: 9, slot: 0, generation: 1 };
+        let slot = |ticket: Option<adapter::Ticket>, feed: u32| Slot {
+            trigger,
+            version: 1,
+            deadline_us: 1_000,
+            feed,
+            instant_us: 1_000,
+            geometry: None,
+            scale: AdapterScale::Device,
+            lead_us: 0,
+            ticket,
+            generation: 0,
+            settled: false,
+            late: false,
+            remedial: false,
+            rearm: false,
+            expected: None,
+            report: None,
+            unknown: None,
+            failure: None,
+            live: false,
+        };
+
+        let mut preroll = PreRoll::default();
+        preroll.slots.push(slot(Some(adapter::Ticket::new(10)), crate::prompt::VIEW_FEED_ID));
+        preroll.slots.push(slot(Some(adapter::Ticket::new(11)), 1));
+        preroll.purge_view(trigger);
+        assert_eq!(preroll.slots.len(), 1, "only the view feed slot is purged");
+        assert_eq!(
+            preroll.take_forgotten_captures(),
+            vec![adapter::Ticket::new(10)],
+            "purging a view capture hands its ticket to the host for bridge cleanup"
+        );
+
+        // A ticketed slot whose retention expired before the reply grace must
+        // remain visible to the poll timeout loop; otherwise it is deleted
+        // without ever reaching forget_capture_request.
+        let mut config = HostConfig::default();
+        config.preroll.retention_us = 0;
+        let mut preroll = PreRoll::new(config, Arc::new(FrameStore::new()), None);
+        preroll.slots.push(slot(Some(adapter::Ticket::new(20)), 1));
+        let host = Host::new(
+            HostConfig::default(),
+            HostDeps::new(Arc::new(RecordingDevice::new(scene("https://example.com", 1, 1)))),
+        );
+        preroll.gc(&host, 2_000);
+        assert_eq!(preroll.slots.len(), 1, "gc keeps an unanswered capture until the poll timeout");
+
+        preroll.clear();
+        assert_eq!(
+            preroll.take_forgotten_captures(),
+            vec![adapter::Ticket::new(20)],
+            "clear/estop hands its pending capture tickets to the host"
+        );
+    }
+
+    #[test]
+    fn old_version_unknown_geometry_buckets_are_reclaimed() {
+        use crate::{
+            Ring,
+            contract::{
+                TriggerConfig,
+                config::{RpmClass, SourceKind, TargetKind, RenewMode},
+            },
+            host::{
+                HostDeps,
+                config::HostConfig,
+                testing::{RecordingDevice, scene},
+            },
+        };
+
+        let mut host = Host::new(
+            HostConfig::default(),
+            HostDeps::new(Arc::new(RecordingDevice::new(scene("https://example.com", 1, 1)))),
+        );
+        let mut cfg = TriggerConfig::default();
+        cfg.source.kind = SourceKind::Periodic;
+        cfg.source.first_ms = Some(1);
+        cfg.source.period_ms = Some(1_000);
+        cfg.target.kind = TargetKind::Llm;
+        cfg.lifecycle.renew_mode = RenewMode::Auto;
+        cfg.limits.expires_at_us = Some(1_000_000_000);
+        cfg.limits.budget.rpm_class = RpmClass::Reserved;
+        let handle = host
+            .register(0, Ring::Reactor, Rights::ALL, Arc::new(cfg), 0)
+            .expect("a periodic trigger");
+        let version = host.kernel().state(handle).expect("live state").version().get();
+
+        let mut preroll = PreRoll::new(HostConfig::default(), Arc::new(FrameStore::new()), None);
+        let current = BucketKey { trigger: handle, version, feed: 1 };
+        let stale = BucketKey { trigger: handle, version: version + 1, feed: 1 };
+        preroll.buckets.insert(current, 1);
+        preroll.buckets.insert(stale, 2);
+        preroll.gc(&host, 10);
+        assert_eq!(preroll.buckets.len(), 1, "old-version buckets must not accumulate while a Trigger is upgraded");
+        assert!(preroll.buckets.contains_key(&current), "the effective configuration version keeps its bucket");
+        assert!(!preroll.buckets.contains_key(&stale), "a version with no slot and no live config is reclaimed");
     }
 }
 

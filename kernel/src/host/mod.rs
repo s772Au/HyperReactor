@@ -5431,6 +5431,23 @@ impl Host {
             })
     }
 
+    /// Forget capture tickets PreRoll abandoned while planning or clearing.
+    fn forget_preroll_captures(&mut self, preroll: &mut PreRoll) {
+        let tickets = preroll.take_forgotten_captures();
+        for ticket in tickets {
+            self.bridge.forget_capture_request(ticket);
+        }
+    }
+
+    /// Clear pre-roll state and release any capture tickets it abandoned.
+    fn clear_preroll(&mut self) {
+        self.preroll.clear();
+        let tickets = self.preroll.take_forgotten_captures();
+        for ticket in tickets {
+            self.bridge.forget_capture_request(ticket);
+        }
+    }
+
     pub fn estop(&mut self, reason: &str) {
         self.estop_with_source(reason, "host");
     }
@@ -5512,7 +5529,7 @@ impl Host {
             }
             self.fail_round(round, reason, now);
         }
-        self.preroll.clear();
+        self.clear_preroll();
         self.clear_change_watch(now);
         self.stop.wake();
     }
@@ -6321,18 +6338,22 @@ impl Host {
                 settle_only = true;
                 stopped_now = true;
                 preroll.clear();
+                self.forget_preroll_captures(&mut preroll);
             } else {
                 preroll.plan(self, now);
+                self.forget_preroll_captures(&mut preroll);
                 if interrupted(self, settle_only) {
                     settle_only = true;
                     stopped_now = true;
                     preroll.clear();
+                    self.forget_preroll_captures(&mut preroll);
                 } else {
                     preroll.poll(self, now);
                     if interrupted(self, settle_only) {
                         settle_only = true;
                         stopped_now = true;
                         preroll.clear();
+                        self.forget_preroll_captures(&mut preroll);
                     }
                 }
             }
@@ -6355,7 +6376,7 @@ impl Host {
             if interrupted(self, settle_only) {
                 settle_only = true;
                 stopped_now = true;
-                self.preroll.clear();
+                self.clear_preroll();
             }
         }
         if !stopped_now {
@@ -6369,7 +6390,7 @@ impl Host {
             if interrupted(self, settle_only) {
                 settle_only = true;
                 stopped_now = true;
-                self.preroll.clear();
+                self.clear_preroll();
             }
         }
         // Runners dequeue before serving worker calls and releasing permits.
@@ -6382,13 +6403,13 @@ impl Host {
             if interrupted(self, settle_only) {
                 settle_only = true;
                 stopped_now = true;
-                self.preroll.clear();
+                self.clear_preroll();
             } else {
                 for runner in &mut runners {
                     if interrupted(self, settle_only) {
                         settle_only = true;
                         stopped_now = true;
-                        self.preroll.clear();
+                        self.clear_preroll();
                         break;
                     }
                     if !stopped_now {
@@ -6396,7 +6417,7 @@ impl Host {
                         if !was_estopped && self.estopped.is_some() {
                             settle_only = true;
                             stopped_now = true;
-                            self.preroll.clear();
+                            self.clear_preroll();
                             break;
                         }
                     }
@@ -6413,7 +6434,7 @@ impl Host {
                         }
                         stopped_now = true;
                         settle_only = true;
-                        self.preroll.clear();
+                        self.clear_preroll();
                     }
                 }
             }
@@ -6424,7 +6445,7 @@ impl Host {
                 if interrupted(self, settle_only) {
                     settle_only = true;
                     stopped_now = true;
-                    self.preroll.clear();
+                    self.clear_preroll();
                 }
             }
         }
@@ -6435,7 +6456,7 @@ impl Host {
             if interrupted(self, settle_only) {
                 settle_only = true;
                 stopped_now = true;
-                self.preroll.clear();
+                self.clear_preroll();
             }
         }
         if !stopped_now {
@@ -6443,7 +6464,7 @@ impl Host {
             if interrupted(self, settle_only) {
                 settle_only = true;
                 stopped_now = true;
-                self.preroll.clear();
+                self.clear_preroll();
             }
         }
         if !settle_only && !stopped_now {
