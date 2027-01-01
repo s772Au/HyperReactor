@@ -1,0 +1,14 @@
+{
+  "schema": 1,
+  "task_id": "deepseek-harness-a4-hardening",
+  "candidate_path": "docs/tasks/deepseek-a4/heldout-sample-2.json",
+  "requested_cycles": 1,
+  "cycles": [],
+  "retained_failure_evidence": [
+    "preserved in .orchestrator/evidence"
+  ],
+  "ok": false,
+  "error": "DeepSeek cycle did not capture a proposal",
+  "failed_after_cycles": 0
+}
+
