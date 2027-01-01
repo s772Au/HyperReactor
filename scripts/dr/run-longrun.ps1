@@ -3,7 +3,7 @@ param(
     [string]$Repo = '',
     [ValidateRange(1, 10000)] [int]$Rounds = 10,
     [ValidateRange(1, 3600)] [int]$SampleSeconds = 2,
-    [ValidateSet('test:desktop', 'test:resident', 'test:browser', 'test:firefox')]
+    [ValidateSet('test:desktop', 'test:resident', 'test:browser', 'test:firefox', 'test:infra', 'test:host', 'test:runtime-boundaries')]
     [string]$NpmScript = 'test:desktop',
     [string]$OutputDirectory = '',
     [ValidateRange(1, 86400)] [int]$RoundTimeoutSeconds = 900
