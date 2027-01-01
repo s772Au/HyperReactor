@@ -37,7 +37,7 @@
 | `schedule.priority` | uint | `1` | hot | none | read, write | 同级按到期时间；数值大者先发射 | 0–255 | 早期提议 P780 |
 | `schedule.missed` | enum(skip\|coalesce\|catch_up) | `"skip"` | hot | re_admit | read, write | 周期错过时隙时的处理 | 取值 skip \| coalesce \| catch_up | 助手提议 DESIGN.md:124 |
 | `schedule.max_inflight` | uint | `null`（null 表示默认：周期模型 Trigger 为 4，其余为 1（ARCHITECTURE.md §5）） | hot | none | read, write | 同一 Trigger 的在途轮次上限 | 给出时 ≥ 1 | 实现需要：ARCHITECTURE.md §5 给出默认值（周期模型 4，其余 1）；原始材料未规定 |
-| `schedule.max_catch_up` | uint | `null` | hot | re_admit | read, write | catch_up 最多补的轮数 | missed=catch_up 时必填且 ≥ 1；其他取值必须为 null | 实现需要：ARCHITECTURE.md §5 的 catch_up 上限；原始材料未规定 |
+| `schedule.max_catch_up` | uint | `null` | hot | re_admit | read, write | catch_up 最多补的轮数 | missed=catch_up 时必填且 1..=65536；其他取值必须为 null | 实现需要：ARCHITECTURE.md §5 的 catch_up 上限；原始材料未规定 |
 | `limits.max_fires` | uint | `null`（可省略；须与 expires_at_us 至少给一个） | hot | re_admit | read, write | 最大轮数，耗尽即结束；续订不增加 | 给出时 ≥ 1；kind=once 时只能为 null 或 1；与 expires_at_us 至少给一个 | 助手提议 A119 L4102 |
 | `limits.expires_at_us` | uint | `null`（可省略；须与 max_fires 至少给一个） | hot | none | read, write | 绝对到期时刻；暂停期间继续计时 | 给出时 ≥ 1（绝对单调微秒）；与 max_fires 至少给一个 | 助手提议 DESIGN.md:54 |
 | `limits.budget.rpm_class` | enum(shared\|reserved\|voice) | `"shared"` | drain | re_admit | read, write | 模型额度池：周期预留、共享剩余、语音独立预留 | 模型 + 周期必须 reserved；模型 + 其他来源必须 shared；程序与宏目标必须 shared；voice 要求模型 + external | 用户原话 U050 L3441 |
