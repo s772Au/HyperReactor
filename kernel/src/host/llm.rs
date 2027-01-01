@@ -1,6 +1,3 @@
-Warning: truncated output (original token count: 34440)
-Total output lines: 3123
-
 //! Model round executor: input assembly, the transport stream, protocol
 //! parsing, intent handling, the branch commit and the lifecycle decision.
 //!
@@ -1412,7 +1409,424 @@ fn pump_round(host: &mut Host, id: RoundId, now: u64) {
                         // The previous commit is still in the writer: keep this
                         // round's deferred Edit pending without blocking other
                         // rounds. `Host::drive` wakes us and restarts a failed
-                        // writer; once the point i…4440 tokens truncated…mpleted searches before publication. Never copy provider-supplied
+                        // writer; once the point is stamped we run the Edit.
+                        host.llm_rounds.push(round);
+                        return;
+                    }
+                }
+            }
+            if !round.deferred.is_empty() {
+                let queued = std::mem::take(&mut round.deferred);
+                let Some(mut turn) = round.turn.take() else {
+                    abort(host, &mut round, "the collected turn is gone", now);
+                    if !end_aborted(host, &mut round, now) {
+                        host.llm_rounds.push(round);
+                    }
+                    return;
+                };
+                for item in queued {
+                    intents::apply_turn(host, &mut round, &mut turn, &item, now);
+                }
+                round.turn = Some(turn);
+            }
+            // Resume pre-barrier work before letting the held tail run on
+            // the same turn. A later Wait may need another collection.
+            if (!round.after_deferred.is_empty() || round.barrier.is_some())
+                && round.pending_calls.is_empty()
+            {
+                if reopen_stream(host, &mut round, now) {
+                    round.state = ModelState::Draining;
+                } else if round.barrier.is_some() {
+                    abort(host, &mut round, "the kernel would not reopen the stream for a barrier", now);
+                } else {
+                    let queued = std::mem::take(&mut round.after_deferred);
+                    for item in queued {
+                        round.refuse(&item, "the kernel would not open a stream for this effect");
+                    }
+                }
+            }
+            poll_calls(host, &mut round, now);
+            if round.state == ModelState::Committing
+                && round.pending_calls.is_empty()
+                && round.pending_macros.is_empty()
+                && round.after_deferred.is_empty()
+                && round.deferred.is_empty()
+                && round.barrier.is_none()
+                && round.held.is_empty()
+            {
+                report_undispatched_rejections(host, &mut round, now);
+                if host.stop_checkpoint(now) || host.is_estopped() {
+                    cancel_detached(host, round, now);
+                    return;
+                }
+                commit(host, &mut round, now);
+            }
+        }
+        ModelState::Done => {}
+    }
+    sync_timeline(&host.bus, &host.rounds, &mut round);
+    report_undispatched_rejections(host, &mut round, now);
+    emit_refusals(host, &mut round, now);
+    if round.state != ModelState::Done {
+        host.llm_rounds.push(round);
+    }
+}
+
+/// Report the effects the kernel ended before the device bridge ever saw them.
+///
+/// The kernel queue may deny, skip, stale or cancel a waiting call without
+/// returning a job to the bridge, so no bridge settlement exists for it. The
+/// effect was queued (an `effect.queued` carries its id and op), and the round
+/// may still commit, so the stream gets exactly one terminal
+/// `effect.rejected` with the same `(round, effect_id)` and the reason. An
+/// effect the bridge did dispatch is left to the bridge: it emits applied,
+/// rejected or uncertain once, and this never invents an applied event.
+fn report_undispatched_rejections(host: &mut Host, round: &mut ModelRound, now: u64) {
+    // `dispatched_effects` and `settled_effects` are pump observations, not
+    // the authority. A drive-tail dispatch happens after the last pump body
+    // sync, and an embedder may drain bridge receipts with public
+    // `Host::poll_device(now)` without a `host.step`, so neither set may yet
+    // reflect them when cancellation enters here directly. Refresh both from
+    // the bridge's emitted events before deciding whether a helper rejection
+    // is still missing: a dispatched effect whose bridge terminal already
+    // happened must be left to that single terminal.
+    sync_timeline(&host.bus, &host.rounds, round);
+    for call in &round.calls {
+        let effect_id = call.effect_id;
+        if round.settled_effects.contains(&effect_id) || round.dispatched_effects.contains(&effect_id) {
+            continue;
+        }
+        // A short event ring may have evicted both the dispatch and its
+        // terminal. A reported job never needs a synthetic rejection.
+        let Some(status) = host.kernel().unreported_status(round.stream, call.id) else {
+            continue;
+        };
+        let stale = status == crate::tools::Status::Stale;
+        let reason: String = match status {
+            crate::tools::Status::Denied => "denied before dispatch: permission was withdrawn or the call was fenced".to_owned(),
+            crate::tools::Status::Skipped => "skipped before dispatch: a dependency did not succeed".to_owned(),
+            crate::tools::Status::Stale => "stale before dispatch: the effect missed its freshness window".to_owned(),
+            crate::tools::Status::Cancelled => "cancelled before dispatch: the round was aborted".to_owned(),
+            crate::tools::Status::ConditionFailed => match host.kernel().guard_refusal(round.stream, call.id) {
+                Some(detail) => format!("refused before dispatch: final guard did not hold: {detail}"),
+                None => "refused before dispatch: a final guard did not hold".to_owned(),
+            },
+            _ => continue,
+        };
+        host.bus.emit(
+            now,
+            EventKind::EffectRejected,
+            Some(round.source),
+            Some(round.id.get()),
+            json!({"effect_id": effect_id, "op": call.op, "reason": reason}),
+        );
+        // This helper is the round's only settlement authority for a call the
+        // bridge never received. Count the rejection in the same place that
+        // emits its terminal, so a later round.finished/round.aborted snapshot
+        // agrees with the event. The settled/dispatched guards above keep this
+        // exactly once across repeated pump passes and bridge-settled effects.
+        if let Some(state) = host.round_mut(round.id) {
+            state.ledger.rejected += 1;
+        }
+        round.settled_effects.insert(effect_id);
+        if stale {
+            round.stale_actions = round.stale_actions.saturating_add(1);
+        }
+    }
+}
+
+/// Observe every intent the host refused since the last pass.
+pub(crate) fn emit_refusals(host: &Host, round: &mut ModelRound, now: u64) {
+    for (seq, op, reason) in std::mem::take(&mut round.refusals) {
+        host.bus.emit(
+            now,
+            EventKind::Other("intent.refused".to_owned()),
+            Some(round.source),
+            Some(round.id.get()),
+            json!({"seq": seq, "op": op, "reason": reason}),
+        );
+    }
+}
+
+/// The fields of a round one transport event touches. The drain borrows the
+/// round's queue and its own state mutably while it calls the sink, so the
+/// sink works on these instead of on the whole round.
+struct EventFields<'a> {
+    parser: &'a mut Parser,
+    timeline: &'a mut crate::timing::RoundTimeline,
+    text: &'a mut Vec<String>,
+    output: &'a mut Vec<Value>,
+    stream_text: &'a mut StreamText,
+    first_token: &'a mut bool,
+    stream: Stream,
+    protocol: Protocol,
+    id: RoundId,
+    trigger: Handle,
+    config: Option<Arc<TriggerConfig>>,
+}
+
+/// What a drained batch sealed and reported. The intents run on the whole
+/// round once the drain returned.
+#[derive(Default)]
+struct EventOutcome {
+    /// Intents the batch sealed, in sealing order.
+    queued: Vec<Queued>,
+    /// Why the stream has to be aborted, once it has to.
+    failure: Option<String>,
+    /// The transport reported the end of the stream.
+    completed: bool,
+    /// The provider's usage object from the terminal receipt, when present.
+    usage: Option<Value>,
+}
+
+/// One transport event: first token, parse, the intents it seals, terminal
+/// handling. `seq` is the ordinal the drain gave the event in this stream.
+fn handle_event(
+    host: &mut Host,
+    fields: &mut EventFields<'_>,
+    outcome: &mut EventOutcome,
+    seq: u64,
+    event: TransportEvent,
+    now: u64,
+) -> Signal {
+    if fields.timeline.first_byte_us.is_none() {
+        fields.timeline.first_byte_us = Some(now);
+    }
+    if let TransportEvent::Completed { usage } = &event {
+        outcome.usage = usage.clone();
+    }
+    match event {
+        TransportEvent::Cancelled => {
+            outcome.failure = Some("the request was cancelled".to_owned());
+            Signal::Aborted
+        }
+        TransportEvent::Failed { error } => {
+            outcome.failure = Some(format!("transport failed: {error}"));
+            Signal::Failed
+        }
+        other => {
+            let free_text = fields.config.as_ref().is_none_or(|c| c.output.free_text);
+            let mapped = map_event(&other);
+            let output = !matches!(
+                other,
+                TransportEvent::ReasoningDelta(_)
+                    | TransportEvent::Other { .. }
+                    | TransportEvent::Completed { .. }
+                    | TransportEvent::Failed { .. }
+                    | TransportEvent::Cancelled
+            );
+            if output && !*fields.first_token {
+                *fields.first_token = true;
+                let _ = host.kernel_mut().first_token(fields.stream, now);
+                fields.timeline.first_token_us = Some(now);
+                host.bus.emit(
+                    now,
+                    EventKind::RoundFirstToken,
+                    Some(fields.trigger),
+                    Some(fields.id.get()),
+                    json!({}),
+                );
+            }
+            if let TransportEvent::ItemAdded(item) = &other
+                && let Some(reply) = host.round_mut(fields.id).and_then(|s| s.text_reply.as_mut())
+            {
+                reply.added(item, !fields.output.is_empty());
+            }
+            if let TransportEvent::TextDelta(text) = &other {
+                match fields.protocol {
+                    Protocol::Functions => {
+                        if free_text {
+                            fields.stream_text.push_free(fields.output, fields.text, text);
+                        }
+                    }
+                    _ => {
+                        fields.stream_text.push(fields.output, text);
+                    }
+                }
+            }
+            let step = fields.parser.feed(seq, &mapped);
+            let intents = step.intents();
+            let call_id = remember_output_item(
+                fields.output,
+                fields.parser,
+                mapped,
+                !intents.is_empty(),
+                free_text,
+            );
+            let first = intents.first().map(|intent| intent.seq);
+            for intent in intents {
+                if fields.timeline.first_intent_us.is_none() {
+                    fields.timeline.first_intent_us = Some(now);
+                }
+                outcome.queued.push(Queued {
+                    intent: intent.clone(),
+                    call_id: call_id.clone(),
+                });
+            }
+            if let Some(error) = step.error() {
+                // What was sealed before the error still runs.
+                outcome.failure = Some(format!("protocol error: {error}"));
+                return Signal::Failed;
+            }
+            if matches!(other, TransportEvent::Completed { .. }) {
+                outcome.completed = true;
+                return Signal::Terminal;
+            }
+            if let Some(first) = first {
+                let mut sealed = DrainSealed::new(seq, first).with_intents(intents.len());
+                if let Some(call_id) = call_id {
+                    sealed = sealed.with_call_id(call_id);
+                }
+                return Signal::Sealed(sealed);
+            }
+            Signal::Continue
+        }
+    }
+}
+
+fn push_function_result(output: &mut Vec<Value>, call_id: &str, value: Value) {
+    output.push(json!({
+        "type": "function_call_output",
+        "call_id": call_id,
+        "output": value.to_string(),
+    }));
+}
+
+/// Collect once per stream while kernel statuses are still available. Device
+/// receipts take precedence over the coarser dependency status. The event bus
+/// can roll over and a round-wide ledger cannot identify the uncertain call.
+fn collect_function_results(host: &mut Host, round: &mut ModelRound) {
+    use crate::{checkpoint::DeviceOutcome, tools::Status};
+    let Some(state) = host.round_mut(round.id) else {
+        return;
+    };
+    if state.function_effects.is_empty() {
+        return;
+    }
+    let functions = std::mem::take(&mut state.function_effects);
+    for call in &round.calls {
+        let Some(function) = functions.get(&call.effect_id) else {
+            continue;
+        };
+        let (status, succeeded) = match function.device {
+            Some(DeviceOutcome::Applied) => ("applied", true),
+            Some(DeviceOutcome::Rejected) => ("rejected", false),
+            Some(DeviceOutcome::Uncertain | DeviceOutcome::Pending | DeviceOutcome::Possible) => {
+                ("uncertain", false)
+            }
+            None => match host.kernel().status(round.stream, call.id) {
+                Some(Status::Success) => ("applied", true),
+                Some(Status::ConditionFailed) => ("condition_failed", false),
+                Some(Status::Stale) => ("stale", false),
+                Some(Status::Denied) => ("denied", false),
+                Some(Status::Skipped) => ("skipped", false),
+                Some(Status::Cancelled) => ("cancelled", false),
+                Some(Status::Failed) => ("rejected", false),
+                Some(Status::Waiting | Status::Running) | None => ("uncertain", false),
+            },
+        };
+        // A deferred dependency can reopen this round on a fresh stream,
+        // where the previous kernel call ids no longer exist.
+        round.outcomes.insert(call.seq, succeeded);
+        push_function_result(&mut round.output, &function.call_id, json!({"status": status}));
+    }
+}
+
+/// Hand the kernel stream back and take the turn.
+fn collect(host: &mut Host, round: &mut ModelRound, now: u64) {
+    if let Err(error) = host.kernel_mut().close_stream(round.stream, now) {
+        abort(host, round, &format!("the stream could not be closed: {error:?}"), now);
+        return;
+    }
+    collect_function_results(host, round);
+    let mut window = std::mem::replace(&mut host.window, crate::timing::Window::new(1));
+    let collected = host.kernel_mut().collect_stream(round.stream, &mut window);
+    host.window = window;
+    match collected {
+        Ok(Some(turn)) => {
+            host.capture_model_round_text(round);
+            round.turn = Some(turn);
+            round.state = ModelState::Committing;
+            if let Some(state) = host.round_mut(round.id) {
+                state.phase = Phase::Committing;
+            }
+        }
+        Ok(None) => {
+            host.capture_model_round_failure();
+            round.state = ModelState::Done;
+            let reason = round
+                .aborted
+                .clone()
+                .unwrap_or_else(|| "the stream was aborted".to_owned());
+            host.fail_round(round.id, &reason, now);
+        }
+        Err(error) => {
+            abort(host, round, &format!("the stream could not be collected: {error:?}"), now);
+        }
+    }
+}
+
+/// Poll the calls this round waits for. A call that was cancelled or timed out
+/// becomes an error receipt; the round never waits forever. The reply is
+/// polled against the caller's turn: the round holds it at the committing
+/// phase, and takes it out of the open stream otherwise.
+fn poll_calls(host: &mut Host, round: &mut ModelRound, now: u64) {
+    if round.pending_calls.is_empty() {
+        return;
+    }
+    let taken = if round.turn.is_none() {
+        match host.kernel_mut().take_stream_turn(round.stream) {
+            Ok(turn) => Some(turn),
+            // The stream is gone or already taken: the calls end with the
+            // round, which reports them.
+            Err(_) => return,
+        }
+    } else {
+        None
+    };
+    let mut pending = std::mem::take(&mut round.pending_calls);
+    pending.retain(|call| {
+        let Some(turn) = round.turn.as_ref().or(taken.as_ref()) else {
+            return true;
+        };
+        match call.reply.poll_with_failure(host.kernel(), turn) {
+            Ok(Poll::Returned(value)) => {
+                round.tool_result(&call.queued, value);
+            }
+            Err(failure)
+                if matches!(&call.queued.intent.kind, IntentKind::Effect(effect)
+                    if matches!(effect.op, Op::Any | Op::Track)) =>
+            {
+                let (status, reason) = match failure {
+                    DeviceFailure::Rejected => ("rejected", "the device rejected the action"),
+                    DeviceFailure::Uncertain => (
+                        "uncertain",
+                        "the device outcome is uncertain, do not replay the action",
+                    ),
+                };
+                round.refuse_receipt(
+                    &call.queued,
+                    reason,
+                    json!({"status": status, "error": reason}),
+                );
+            }
+            Ok(Poll::Cancelled) | Err(_) => {
+                round.refuse(&call.queued, "the call was cancelled before it answered");
+            }
+            Ok(Poll::Pending) if call.deadline.is_some_and(|at| now >= at) => {
+                round.refuse(&call.queued, "the call did not answer in time");
+            }
+            Ok(Poll::Pending) => return true,
+        }
+        false
+    });
+    round.pending_calls = pending;
+    if let Some(turn) = taken {
+        intents::give_back(host, round, turn, now);
+    }
+}
+
+/// Pair completed searches before publication. Never copy provider-supplied
 /// definitions into a trusted loading record or start another inference.
 fn pair_searches(kernel: &crate::Kernel, turn: &Turn, items: &mut Vec<Value>) -> Result<(), &'static str> {
     match items.iter().filter(|item| item["type"] == "tool_search_call").count() {
@@ -2706,4 +3120,3 @@ mod errb_handoff_fault_tests {
         }
     }
 }
-
