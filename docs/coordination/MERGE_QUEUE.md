@@ -1,7 +1,7 @@
 # 合并队列
 
-更新时间：2027-01-01 15:48 UTC
-当前基线：`origin/main` `b16b3d6b948cd5026b41f68d949c08b442d0029c`
+更新时间：2027-01-01 16:08 UTC
+当前基线：`origin/main` `88f9e6e3a69dfe19fa6c8bc3495d835f2f3a7317`
 
 ## 候选条件
 
@@ -15,9 +15,9 @@
 
 ## 当前候选
 
-当前候选（2027-01-01 15:48 UTC 快照）：
+当前候选（2027-01-01 16:08 UTC 快照）：
 
-- 当前开放 PR 共 1 个：**#1044** 协作账本刷新（本 PR，docs-only）。#1043 已合入 `b16b3d6b`（三项 CI 全绿，独立复核 PASS；trim 7、request_cache 28、budget、fmt/Clippy/complexity/all-targets 通过）并从候选移除；#1040 已合入 `b63ea13b`（三项 CI 全绿）并从候选移除。#1034 已由作者关闭以避免与 #1033 的 docs/coordination 重叠，分支/提交保留，其 Dragonrange 摘要已纳入 CURRENT。
+- 当前开放 PR 共 2 个：**#1044** 协作账本刷新（本 PR，docs-only）和 **#1049** obs Wave2 投影多槽修复（head `c2761d9f`，base `88f9e6e3`，仅 `kernel/src/obs/projection.rs`、`kernel/tests/obs.rs`、`docs/OBSERVABILITY.md`；红测基线 256 vs 300/1280；修复后 obs 56、obs_report 22、lib 487/1 ignored、fmt/Clippy ratchet/complexity/all-targets 通过；独立复核 PASS；GitHub CI 运行中）。#1043 已合入 `b16b3d6b`（三项 CI 全绿，独立复核 PASS；trim 7、request_cache 28、budget、fmt/Clippy/complexity/all-targets 通过）并从候选移除；#1040 已合入 `b63ea13b`（三项 CI 全绿）并从候选移除。#1034 已由作者关闭以避免与 #1033 的 docs/coordination 重叠，分支/提交保留，其 Dragonrange 摘要已纳入 CURRENT。
 - 已关闭未合入并保留分支/提交：**#1034**（作者为避让 #1033 文档重叠关闭，证据转入 CURRENT）。已合入并在候选外：**#1040** 饱和预算修复合入 `b63ea13b`；**#1033** 账本合入 `9f1f4f09`；**#1041** MOT17 motion gate 文档合入 `aca40f58`；**#1035** P1 后续合入 `d8a2fa67`（原 head `3e75f634`）；**#1037** ASR head Pareto 合入 `5e81e2bd`；**#1031** CatchUp 契约上限修复合入 `c4a6c206`（PR head `dc0805a5`，独立复核指出多槽总预算/TickEvent 上限/文档仍需跟进）；**#1030** 治理账本合入 `715514fd`；**#1029** triggers Wave2 契约边界修复（单原子提交 `1951d00a`，2 文件，两条红绿回归，独立复核 PASS）已在三项 CI 全绿后合入 `17692d25`；**#1028** chrome 测试合入 `f1d282da`（三项 CI 全绿）；**#1026** 治理账本合入 `da9f1158`（PR head `635fb8a3`）；**#1024** QA obs 批次（4 个原子提交 `40c870e1`/`7596d5e1`/`aa1cf166`/`b81e2f60`，独立复核最终 PASS）已在三项 CI 全绿后合入 `6dccea93`；**#1018** browser 修复合入 `8f22f622`（三项 CI 全绿）；DIS optical-flow 文档 `71b1624e` 已推进；**#968** 账本合入 `d441c8b3`；**#1008** archive 批次合入 `41f2fcb1`；**#1010** 合入 `106e1f17`；**#997** 合入 `ab2e3962`；**#1001/#1002** 已合入；**#1000/#1005** 由 Governance 关闭为 superseded 并保留分支/提交证据。
 
 此前 06:22 UTC 及更早的合并记录保留在下方历史段落；新候选以当前基线和当前候选清单为准。
