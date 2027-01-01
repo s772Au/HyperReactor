@@ -19,6 +19,9 @@ metrics, so a checkout never silently downloads or executes a model.
 - `speech_massive_audio_head.py` runs a bounded Speech-MASSIVE loader smoke with
   explicit 48 kHz to 16 kHz resampling. It preserves source intents and keeps
   the CC-BY-NC-SA dataset research-only.
+- `speech_massive_trigger_mapping_probe.py` checks whether source intent names
+  support a conservative policy mapping. The current evidence rejects all 60
+  mappings and keeps the dataset out of policy-head promotion.
 - `speech_commands_split.py` creates a deterministic speaker-disjoint split
   when a bounded source shard needs a documented holdout.
 - `hyperreactor_fixture_fusion.py` trains the four HyperReactor labels
