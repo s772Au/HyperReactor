@@ -1,7 +1,7 @@
 # 当前主线
 
-更新时间：2027-01-01 18:30 UTC
-核验基线：`origin/main` `4712b9eb667c33977512a14726dc53b2c9ba1f18`
+更新时间：2027-01-01 18:40 UTC
+核验基线：`origin/main` `8c66c4e6e43ec553f5de7035a9323218fe7645c7`
 
 ## 已核验完成
 
@@ -217,3 +217,10 @@
 - 当前核验基线为 `origin/main` `4712b9eb667c33977512a14726dc53b2c9ba1f18`（`Repair AMI aggressive evidence JSON`，主线直接研究修复）。该提交接续 #1072 的 `d3dcca26` 合入，不改变 #1068 的合入事实或 source-rearm 释放结论。
 - 当前开放 PR 快照仍仅 **#1053**（本账本刷新，docs-only）。#1072 已合入 `d3dcca26`，`qa-public-checkpoint-loader` 仍是当前未建 PR 的独立认领，其他代码认领保持释放。
 - obs 复现保持 `obs 56`、`obs_report 22`、`lib 487/1 ignored`，早先 obs 54 是误报。本次刷新仅更新台账基线，未改运行时代码。
+
+## 2027-01-01 QA 缺陷治理循环（18:40 UTC）
+
+- 当前核验基线为 `origin/main` `8c66c4e6e43ec553f5de7035a9323218fe7645c7`（`Publish low-rank HVB Pareto candidate`，research 合入；此前 `448d4097`/`4712b9eb` 为研究证据 JSON 修复，均不属 QA 代码 claim）。开放 PR 快照 2 个：**#1053**（本账本刷新，docs-only）与 **#1076**（public checkpoint safety 修复，head `9ddf42fa`，PR base `8c66c4e6`，4 个 Python 文件、3 个原子 commit）。开放 Issue 11 个、本轮 QA 机械关闭 0。
+- #1076 已创建：`186ab422` P1 MINDs14 replay `make_head` 改 `weights_only=True`；`89d78134` P2 loader 只加载已验证的 `io.BytesIO(data)`（消除校验后按 path 重开的 TOCTOU）；`9ddf42fa` 独立复核发现的第三个 unsafe 入口 `hvb_streaming_prefix_latency_dynamic.py:49` 显式 `weights_only=True`。三个路径均有标准库 fake torch/transformers 回归，父提交真红、当前 `5 passed`（既有 torch 测试 `1 skipped`，因本机无 torch）；`compileall`、`git diff --check` 通过；根代理复跑与独立复审均 PASS（复审最后确认无 other unsafe torch.load）。
+- `qa-public-checkpoint-loader` 认领范围已含 `minds14_real_paired_replay.py`、`hvb_streaming_prefix_latency_dynamic.py`、`checkpoint_loader.py`、`test_checkpoint_loading_safety.py`（本 #1053 head 已记录）；PR #1076 合并/关闭后释放。其余代码 claims 均已释放，仅 docs/coordination + 该认领 active。
+- 其他复审：audit-triggers 对 `9c61dbf1`/#1068/#1062 无新候选；audit-budget/admission 在 `19fc338b` 无新候选；obs audit-journal 契约/计数候选仍为已记录待决策项，本波未认领。残余文档：bundle README:9 仍写 `torch.load(path, ...)`（loader 已用 BytesIO；weights_only=True 安全语义不变，README 声明源码为契约），复审列为非阻塞文档残余。
