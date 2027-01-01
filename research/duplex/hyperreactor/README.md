@@ -316,3 +316,9 @@ The compact rank-32 AMI fusion wave is summarized in [evidence/AMI-REAL-DUPLEX-R
 
 The compact rank-16 AMI fusion wave is summarized in [evidence/AMI-REAL-DUPLEX-RANK16-TEMPCAL-HELDOUT-WAVE-20270102.md](evidence/AMI-REAL-DUPLEX-RANK16-TEMPCAL-HELDOUT-WAVE-20270102.md) and [evidence/AMI-REAL-DUPLEX-RANK16-TEMPCAL-HELDOUT-WAVE-20270102.json](evidence/AMI-REAL-DUPLEX-RANK16-TEMPCAL-HELDOUT-WAVE-20270102.json). The source is [ami_duplex_real_head_rank16_tempcal_heldout.py](ami_duplex_real_head_rank16_tempcal_heldout.py). Training uses ES2008a, calibration uses IS1000a and evaluation uses disjoint ES2008b. Mean held-out accuracy is 0.774359, non-overlap accuracy is 0.743333 and selective accuracy is 0.881944 at 0.316667 coverage. Mean head p95 is 0.107726 ms and each checkpoint is 113,673 bytes. This lower-bound footprint/latency point is diagnostic only because quality regresses materially versus rank32 and the 192-unit baseline. Outputs remain query/none-only, overlap-abstaining and execution-free.
 
+
+
+## AMI rank-32 int8 weight-only held-out diagnostic (2027-01-02)
+
+The per-channel int8 weight-only AMI fusion wave is summarized in [evidence/AMI-REAL-DUPLEX-RANK32-INT8-TEMPCAL-HELDOUT-WAVE-20270102.md](evidence/AMI-REAL-DUPLEX-RANK32-INT8-TEMPCAL-HELDOUT-WAVE-20270102.md) and [evidence/AMI-REAL-DUPLEX-RANK32-INT8-TEMPCAL-HELDOUT-WAVE-20270102.json](evidence/AMI-REAL-DUPLEX-RANK32-INT8-TEMPCAL-HELDOUT-WAVE-20270102.json). The source is [ami_duplex_real_head_rank32_int8_tempcal_heldout.py](ami_duplex_real_head_rank32_int8_tempcal_heldout.py). Held-out quality matches floating rank32 (mean accuracy 0.797436, macro-F1 0.769840 and non-overlap accuracy 0.773333). Checkpoint size falls 69.3% to 65,151 bytes, while the reference dequantizing QuantLinear path raises mean head p95 to 0.171599 ms from 0.124051 ms. This is a memory-only diagnostic and is not a latency candidate. Outputs remain query/none-only, overlap-abstaining and execution-free.
+

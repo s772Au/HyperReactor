@@ -1,0 +1,125 @@
+{
+  "schema": "hyperreactor.ami-real-duplex-rank32-int8-tempcal-heldout-wave/1",
+  "dataset": "AMI manual annotations v1.6.2 plus Mix-Headset WAV",
+  "audio_model": "openai/whisper-small (locally pinned, frozen)",
+  "text_model": "distilbert multilingual (locally pinned, frozen)",
+  "split": {
+    "train_meetings": [
+      "ES2008a"
+    ],
+    "calibration_meeting": [
+      "IS1000a"
+    ],
+    "eval_meeting": [
+      "ES2008b"
+    ],
+    "train_rows": 148,
+    "calibration_rows": 163,
+    "eval_rows": 195,
+    "eval_overlap_rows": 45,
+    "eval_non_overlap_rows": 150
+  },
+  "training": {
+    "head": "LayerNorm -> int8 QuantLinear(1536,32) -> GELU -> Dropout(.10) -> int8 QuantLinear(32,2)",
+    "quantization": "per-output-channel symmetric int8 weight-only; LayerNorm, scales and biases remain fp32; dequantize on forward",
+    "calibration": "scalar temperature fit on IS1000a logits; threshold grid selected on IS1000a non-overlap rows",
+    "seeds": {
+      "gpuhub_a": 231,
+      "gpuhub_b": 232
+    }
+  },
+  "runs": [
+    {
+      "resource": "gpuhub-a",
+      "seed": 231,
+      "train_rows": 148,
+      "calibration_rows": 163,
+      "eval_rows": 195,
+      "all_accuracy": 0.7897435897435897,
+      "all_macro_f1": 0.7606359091045178,
+      "non_overlap_accuracy": 0.7666666666666667,
+      "selective_accuracy": 0.8775510204081632,
+      "selective_coverage": 0.32666666666666666,
+      "threshold": 0.94,
+      "temperature": 1.5488654375076294,
+      "head_p95_ms": 0.14683,
+      "checkpoint_bytes": 65151,
+      "checkpoint_sha256": "3f27a2ab4d09741c6d245c3fe976eec3c002d1ff5718eb3b4a72dc88aa8013f3"
+    },
+    {
+      "resource": "gpuhub-b",
+      "seed": 232,
+      "train_rows": 148,
+      "calibration_rows": 163,
+      "eval_rows": 195,
+      "all_accuracy": 0.8051282051282052,
+      "all_macro_f1": 0.7790434160305342,
+      "non_overlap_accuracy": 0.78,
+      "selective_accuracy": 0.8863636363636364,
+      "selective_coverage": 0.29333333333333333,
+      "threshold": 0.95,
+      "temperature": 1.5959945917129517,
+      "head_p95_ms": 0.196368,
+      "checkpoint_bytes": 65151,
+      "checkpoint_sha256": "bfe80058bc321a47f1fdce0811d5974e2dde8a490802672489b256df516a3529"
+    }
+  ],
+  "aggregate": {
+    "all_accuracy": 0.7974358974358975,
+    "all_macro_f1": 0.769839662567526,
+    "non_overlap_accuracy": 0.7733333333333334,
+    "selective_accuracy": 0.8819573283858998,
+    "selective_coverage": 0.31,
+    "head_p95_ms": 0.171599,
+    "checkpoint_bytes": 65151.0
+  },
+  "comparison": {
+    "rank32_float": {
+      "name": "AMI rank32 floating-point scalar-temperature held-out head (same split)",
+      "mean_all_accuracy": 0.7974358974358975,
+      "mean_macro_f1": 0.769839662567526,
+      "mean_non_overlap_accuracy": 0.7733333333333334,
+      "mean_selective_accuracy": 0.8819573283858998,
+      "mean_selective_coverage": 0.31,
+      "mean_head_p95_ms": 0.124051,
+      "checkpoint_bytes": 212169
+    },
+    "hidden128_tempcal": {
+      "name": "AMI hidden128 scalar-temperature held-out head (same split)",
+      "mean_all_accuracy": 0.7923076923076924,
+      "mean_macro_f1": 0.7716376596387455,
+      "mean_non_overlap_accuracy": 0.76,
+      "mean_selective_accuracy": 0.8622895622895623,
+      "mean_selective_coverage": 0.3633333333333333,
+      "mean_head_p95_ms": 0.136984,
+      "checkpoint_bytes": 803209
+    },
+    "baseline": {
+      "name": "AMI Whisper-small 192-unit head",
+      "mean_all_accuracy": 0.8025641025641026,
+      "mean_macro_f1": 0.7875683344454345,
+      "mean_non_overlap_accuracy": 0.78,
+      "mean_selective_accuracy": 0.8064748201438849,
+      "mean_selective_coverage": 0.8966666666666667,
+      "mean_head_p95_ms": 0.145911,
+      "checkpoint_bytes": 899145
+    },
+    "result": "Int8 weight-only quantization preserves rank32 held-out predictions and metrics at mean all accuracy 0.797436, but checkpoint size drops to 65151 B. The dequantizing QuantLinear path increases head p95 to 0.171599 ms versus floating rank32 0.124051 ms, so this is a memory-only diagnostic and not a latency candidate."
+  },
+  "contract": {
+    "query_or_none_only": true,
+    "overlap_status": "abstain",
+    "execution_authorized": false,
+    "effect_invoked": false,
+    "receipt_order_strict": null,
+    "trigger_replay": "not run in this head-only wave"
+  },
+  "limitations": [
+    "Training, calibration and evaluation use disjoint AMI meetings (ES2008a, IS1000a, ES2008b).",
+    "AMI acts map conservatively to query/none and do not represent HyperReactor stop or redirect labels.",
+    "Whisper decoding and feature extraction are offline and batched.",
+    "QuantLinear dequantizes weights on each forward, so this implementation measures memory reduction but not optimized int8 kernel latency.",
+    "This head-only wave does not run a separate Trigger replay or measure receipt ordering.",
+    "The two terminal AMI task IDs were reused with events and audit retained."
+  ]
+}
