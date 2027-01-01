@@ -1,6 +1,6 @@
 # 公开实验记录
 
-更新时间：2027-01-01 01:05 UTC
+更新时间：2027-01-01 01:26 UTC
 这里只登记可公开复现的元数据。私有权重、密钥、原始音频和设备登录信息不进入仓库。
 
 ## GPUHub text-audio fast path
@@ -92,3 +92,9 @@
 - #872 records a paired MINDs14 replay with fixed data/split hashes, public licensing and execution authorization disabled.
 - #875 records journal lease concurrency protection with dead-Weak reclamation and shared-lease coverage.
 - #877 documents writable Windows TEMP/TMP/TMPDIR prerequisites without changing production paths.
+
+
+## Current-main follow-ups · #881 and #882
+
+- #881 复用 scheduler slot index，保持 Host guard、live handles 和 program endpoint 的 generation/state 检查。core、trigger-regression、unix-adapter 全绿。
+- #882 只移除公开 README 中的内部工作区名，未引入代码、凭据、私有路径或实验工件。
