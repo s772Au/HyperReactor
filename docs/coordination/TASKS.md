@@ -1,6 +1,6 @@
 # 可认领任务
 
-更新时间：2026-12-31 23:04 UTC
+更新时间：2027-01-01 00:45 UTC
 状态值使用 `available`、`claimed`、`blocked`、`review`、`done`。认领前必须先更新 `CLAIMS.md`。
 
 | ID | 优先级 | 目标 | 独占文件或目录 | 验收 | 状态 |
@@ -27,7 +27,11 @@
 | debian-baseline | P2 | 记录当前 main 的 Debian x86-64 构建和测试基线 | Issue #481、公开证据文件 | 环境、SHA、命令、时间、失败原因齐全 | blocked |
 | gpu-fastpath-baseline | P2 | 维护文字/音频规则 fast path 的公开基线和停止条件 | Issue #727、公开实验产物 | 提交、版本、种子、夹具、指标、停止条件齐全 | done（规则基线） |
 | public-coordination-refresh | P2 | 合并后刷新主线、任务和 PR 基线 | `docs/coordination/` | 同一变更同步 CURRENT、TASKS、CLAIMS、MERGE_QUEUE | done（本次刷新） |
-
+| resident-transport-length | P1 | 用公开 stub 复现同一 Resident Host 多轮 transport failed:length | `kernel/src/transport/`, resident tests, docs | failure classification, no-replay regression, no live credentials | review（Issue #854） |
+| resident-function-call-stub | P1 | 为 Responses function_call 解析补无密钥 stub 回归 | `kernel/src/host/`, resident tests | valid/malformed/multiple calls, ordinary text non-action, receipt and freshness checks | available（Issue #855） |
+| journal-lock-lease-race | P1 | 修复 revocation journal Weak lease 的 Drop/lookup 并发竞态 | `kernel/src/history.rs`, history lock tests | core、trigger-regression、unix-adapter 全绿，shared lease 不误删 | review（#875） |
+| minds14-real-paired-replay | P2 | 复核双 GPUHub MINDs14 paired replay 与安全边界 | `research/duplex/` | 固定 data/split hash、来源许可、execution_authorized=false，保留旧 README 入口 | review（#872） |
+| windows-temp-repro | P2 | 记录 Windows 测试环境可写 TEMP/TMP/TMPDIR 前提 | `docs/TESTING.md` | 公开可复现命令，不改生产路径 | review（#877） |
 历史性能 PR 已合入的行为不要重复认领。Firefox、AppContainer、真实供应商和真实 ASR 需要特定环境或产品决策时保持 `blocked`，不要用合成结果替代证据。
 
 
