@@ -1,0 +1,15 @@
+{
+  "schema": "hyperreactor.slue-hvb.asr-gated-fusion-small-wave/1",
+  "dataset": "ASAPP SLUE-HVB / Gridspace-Stanford Harper Valley",
+  "audio_model": "openai/whisper-small (locally pinned, frozen)",
+  "text_model": "distilbert multilingual (locally pinned, frozen)",
+  "training": {"head": "separate 96-unit audio/text projections, sigmoid modality gate, fused/product/absolute-difference features", "seeds": {"gpuhub_a": 201, "gpuhub_b": 202}},
+  "runs": [
+    {"resource": "gpuhub-a", "all_accuracy": 0.9375, "all_macro_f1": 0.93747286148502, "non_overlap_accuracy": 0.958762886597938, "threshold": 0.7, "selective_accuracy": 0.963541666666667, "selective_coverage": 0.989690721649485, "head_p95_ms": 0.637822, "checkpoint_bytes": 686373, "checkpoint_sha256": "2cada8ead7f826110552f1a289da7e3d635a2d5da5a3a5f4d282276b58bdcd0f"},
+    {"resource": "gpuhub-b", "all_accuracy": 0.945833333333333, "all_macro_f1": 0.945824868469032, "non_overlap_accuracy": 0.963917525773196, "threshold": 0.7, "selective_accuracy": 0.973821989528796, "selective_coverage": 0.984536082474227, "head_p95_ms": 0.684605, "checkpoint_bytes": 686373, "checkpoint_sha256": "7ad0aa4cbf142bb9af6e4602c63151adafc914e6753a97958ea0f2818b8f2b67"}
+  ],
+  "comparison": {"baseline": "Whisper-small robust and calibrated concatenation heads", "result": "The gated structure does not improve the mean accuracy and adds substantial head latency. GPUHub-B has a small selective-coverage benefit at threshold 0.70, but the latency cost is large. Retain as a negative-control/diagnostic checkpoint, not the active candidate."},
+  "contract": {"query_or_none_only": true, "overlap_status": "abstain", "execution_authorized": false, "effect_invoked": false, "receipt_order_strict": null, "trigger_replay": "not run in this head-only training wave", "empty_transcripts": 0},
+  "limitations": ["Bounded research dialog-act slice, not a production intent taxonomy.", "Whisper decoding is offline and batched rather than streaming microphone input.", "No source label maps to HyperReactor stop or redirect.", "Gated-fusion weights are advisory and retained for Harness comparison only."]
+}
+
