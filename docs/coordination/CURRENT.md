@@ -1,7 +1,7 @@
 # 当前主线
 
-更新时间：2027-01-01 03:17 UTC
-核验基线：`origin/main` `007a7bf81905e3f61759d85025d84548de1ab1cc`
+更新时间：2027-01-01 03:41 UTC
+核验基线：`origin/main` `a213ade52e97f699d64882103def1e1b87c402be`
 
 ## 已核验完成
 
@@ -73,7 +73,7 @@
 - #888 已合入，新增同一 TCP 连接短 Content-Length 的 loopback 回归，保持 no-retry 语义。
 - #884 已移除嵌套研究包 README 中剩余的内部训练工作区名，保留外部本地输出边界。
 - Issue #854 继续追踪同一 Resident Host 多轮 transport failed:length，禁止自动重试动作。#888 已加入同连接短 Content-Length loopback 证据，真实多轮根因仍待对应，保持开放。
-- 历史大体量或过时 PR #286、#273、#270、#449、#578、#417、#248 已关闭并保留历史提交。#256 仍保留为实验候选，要求重放到当前 main、明确非默认路径并补当前 CI。
+- 历史大体量或过时 PR #286、#273、#270、#449、#578、#417、#248 已关闭并保留历史提交。#256 已关闭并保留分支与审查记录，后续若重做需基于当前 main 另开窄 PR。
 - Issue #855 已完成无密钥 Responses function_call 回归核验，普通文本保持非动作，已关闭。
 - Dragonrange synthetic long-test 已完成五次失败路径、句柄/内存采样和浏览器/桌面合同回归。原始日志仍只在机器本地，不把该证据扩大为真实供应商 SLA。
 
@@ -81,8 +81,8 @@
 
 - 关闭 #286、#273、#270、#449、#578、#417、#248 的评论已说明取舍和重新开启条件。关闭不删除提交、证据或研究结论。
 - #854 不因合成 loopback 夹具而宣称根因已定位。当前 transport 对不完整响应保守失败，禁止自动重试模型动作。
-- #892 GPUHub 本地音频回放边界已合入，明确为公开样本、闭合 admission、无执行授权的 advisory 观察。#893 已合入，当前协调基线更新到本提交。
-- #895 GPUHub local detector smoke 已合入，只覆盖 procedural fixture、拒绝探针和有界内存，不代表真实 UI 或相机准确率。Issue #894 记录 P07 启动 anchor 与静态像素夹具时序的区分。
+- #892 GPUHub 本地音频回放边界、#893 协调基线和 #896 文档基线刷新均已合入。#897 GPUHub ASR/检测共驻回放文档也已合入，明确为公开样本、闭合 admission、无执行授权的 advisory 观察。
+- #895 GPUHub local detector smoke 已合入，只覆盖 procedural fixture、拒绝探针和有界内存，不代表真实 UI 或相机准确率。Issue #894 记录 P07 启动 anchor 与静态像素夹具时序的区分。#256 已关闭，避免过时的 CUDA-only OCR 原型继续作为可合入工作。
 
 ## 公开协作边界
 
