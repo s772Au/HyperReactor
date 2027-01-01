@@ -106,7 +106,9 @@ impl fmt::Debug for HttpBody {
     }
 }
 
-const ENCODED_BODY_CACHE_CAPACITY: usize = 1;
+// Keep a small recent set so alternating model/image requests can reuse their
+// immutable encoded bodies without retaining an unbounded amount of memory.
+const ENCODED_BODY_CACHE_CAPACITY: usize = 8;
 
 /// Exact cache key: the complete ModelRequest plus every shared slot's
 /// position and weak immutable-origin identity. Equality is never a hash and
@@ -125,9 +127,9 @@ impl BodyCacheKey {
 }
 
 /// Bounded FIFO of encoded bodies, private to one HttpTransport (shared by its
-/// clones/workers). Only an immutable body is retained; the key's slot origins
-/// are Weak so an entry never prolongs prepared-image lifetime. At most one
-/// body is retained. The cache stores no credentials/headers.
+/// clones/workers). Only immutable bodies are retained; the key's slot origins
+/// are Weak so an entry never prolongs prepared-image lifetime. The cache
+/// stores no credentials/headers.
 struct EncodedBodyCache {
     entries: Mutex<Vec<(BodyCacheKey, HttpBody)>>,
     hits: AtomicU64,
@@ -166,8 +168,8 @@ impl EncodedBodyCache {
 
     fn insert(&self, request: ModelRequest, slots: super::dispatch::ImageSlotsKey, body: HttpBody) {
         let mut entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
-        // A fresh miss always replaces its slot rather than retaining two
-        // equal bodies; capacity is one bounded recent encoded body.
+        // A fresh miss replaces an equal key rather than retaining duplicate
+        // bodies, then evicts the oldest entries at the fixed bound.
         let mut removed = 0u64;
         entries.retain(|(key, _)| {
             let keep = !key.matches(&request, &slots);
@@ -2033,17 +2035,46 @@ mod body_cache_tests {
         let s = http.stats();
         assert_eq!(
             (s.cache_hits, s.cache_misses, s.cache_inserts, s.cache_evictions),
-            (1, 2, 2, 1),
-            "a new immutable origin misses, inserts, and evicts the old bound"
+            (1, 2, 2, 0),
+            "a second immutable origin misses and remains in the recent cache"
+        );
+
+        // More than one model/image origin can alternate without immediately
+        // evicting every prior body. The ninth unique origin crosses the
+        // bounded recent-set limit and evicts exactly the oldest entry.
+        let mut sources = Vec::new();
+        for index in 0..8 {
+            let source = Arc::new(TestSource {
+                url: format!("{url}-{index}"),
+            });
+            let (dispatch, _) = prepared_dispatch(url, source.clone(), Some("high"));
+            sources.push(source);
+            let _ = send(&http, &capture, dispatch, index + 4);
+        }
+        let s = http.stats();
+        assert_eq!(
+            (
+                s.cache_hits,
+                s.cache_misses,
+                s.cache_inserts,
+                s.cache_evictions
+            ),
+            (1, 10, 10, 2),
+            "the bounded recent cache evicts only after its configured limit"
         );
 
         let (plain, _) = plain_dispatch(url);
-        let _ = send(&http, &capture, plain, 4);
+        let _ = send(&http, &capture, plain, 12);
         assert!(http.wait_quiescent(WAIT));
         let s = http.stats();
         assert_eq!(
-            (s.cache_hits, s.cache_misses, s.cache_inserts, s.cache_evictions),
-            (1, 2, 2, 1),
+            (
+                s.cache_hits,
+                s.cache_misses,
+                s.cache_inserts,
+                s.cache_evictions
+            ),
+            (1, 10, 10, 2),
             "uncertified plain requests never enter the encoded-body cache"
         );
     }

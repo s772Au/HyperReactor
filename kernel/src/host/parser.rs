@@ -433,10 +433,11 @@ impl FunctionsParser {
         }
         let key = self.aliases.get(call_id).map(String::as_str).unwrap_or(call_id);
         if let Some(sealed) = self.sealed.get(key) {
-            // Once the call is sealed only fragments of the sealed arguments
-            // may still arrive.
-            let consistent =
-                delta.is_empty() || sealed.arguments.windows(delta.len()).any(|w| w == delta);
+            // Once the call is sealed, only an exact replay of the complete
+            // argument payload is safe to accept. An arbitrary substring such
+            // as `,` or `{}` can occur in both a valid and a conflicting call,
+            // so accepting it would mask a provider disagreement.
+            let consistent = delta.is_empty() || delta == sealed.arguments.as_slice();
             return if consistent {
                 Ok(())
             } else {
@@ -912,5 +913,40 @@ mod tests {
         assert!(step.is_ok());
         assert_eq!(step.intents().len(), 2);
         assert_eq!(parser.delta(2, b"c").error(), Some(&ParseError::Symbol));
+    }
+
+    #[test]
+    fn sealed_function_rejects_short_substring_replays() {
+        let args = r#"{"x":1,"y":2}"#;
+        let sealed = || {
+            let mut parser = FunctionsParser::new();
+            assert!(parser.args_delta(1, "call-1", args.as_bytes()).is_ok());
+            assert!(
+                parser
+                    .feed(
+                        2,
+                        &Event::FunctionArgsDone {
+                            call_id: "call-1".to_owned(),
+                            name: "click".to_owned(),
+                            arguments: args.to_owned(),
+                        }
+                    )
+                    .is_ok()
+            );
+            parser
+        };
+        let mut comma = sealed();
+        assert_eq!(
+            comma.args_delta(3, "call-1", b",").error(),
+            Some(&ParseError::Conflict)
+        );
+        let mut object = sealed();
+        assert_eq!(
+            object.args_delta(3, "call-1", b"{}").error(),
+            Some(&ParseError::Conflict)
+        );
+        let mut parser = sealed();
+        assert!(parser.args_delta(5, "call-1", args.as_bytes()).is_ok());
+        assert!(parser.args_delta(6, "call-1", b"").is_ok());
     }
 }
