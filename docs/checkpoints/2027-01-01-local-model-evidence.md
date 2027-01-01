@@ -245,3 +245,8 @@ Source keyword labels remain separate from HyperReactor policy labels. The wave 
 A two-server Farneback optical-flow wave used the MOT17-02-FRCNN sequence's actual 299 frames, with frames 8--200 for training and 201--299 for evaluation. Oracle flow ADE/FDE/p95 FDE was 3.704676/5.867870/22.378424 px, versus constant velocity 1.288644/2.128255/7.566373 px. Detector-region flow used 838 train and 186 evaluation samples, with a 0.536479 missing-history rate on evaluation. It reached ADE/FDE 9.735310/9.961694 px versus constant velocity 10.728086/11.831056 px, while its learned calibration head was worse.
 
 The replay exercised suggestions, partial defer, stale, revoked, cancelled and low-confidence abstentions with strict receipt order. Every record retained execution_authorized=false and effect_invoked=false. This is a classical geometry and adapter diagnostic, not a promoted motion model. Camera calibration, 3D motion, multi-camera transfer and physical capture remain open. The earlier 401--600 pairing attempt is excluded because the authoritative ground-truth file ends at frame 299.
+
+
+## MOT17 DIS optical-flow comparison
+
+A second two-server OpenCV DIS medium comparison used the authoritative 299-frame MOT17-02-FRCNN split. Oracle DIS ADE/FDE/p95 FDE was 3.561255/5.634242/22.372927 px, versus constant velocity 1.288644/2.128255/7.566373 px. Detector-region DIS ADE/FDE was 9.665991/9.838188 px versus constant velocity 10.728086/11.831056 px, with 0.536479 missing-history rate. Calibration degraded on both servers. This is a negative classical-method comparison with strict, effect-free Trigger replay.

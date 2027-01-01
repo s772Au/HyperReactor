@@ -1,0 +1,112 @@
+{
+  "schema": "hyperreactor.mot17.optical-flow-dis-wave/1",
+  "dataset": "Lekim89/MOT17 MOT17-02-FRCNN",
+  "sequence_length": 299,
+  "temporal_split": {
+    "train_frames": [
+      8,
+      200
+    ],
+    "dev_frames": [
+      201,
+      299
+    ]
+  },
+  "algorithm": "OpenCV DIS medium preset",
+  "runs": [
+    {
+      "server": "gpuhub-a",
+      "seed": 301,
+      "oracle": {
+        "flow": {
+          "ade_px": 3.561255,
+          "fde_px": 5.634242,
+          "p95_fde_px": 22.372927
+        },
+        "calibrated": {
+          "ade_px": 3.495063,
+          "fde_px": 4.810493,
+          "p95_fde_px": 18.890797
+        },
+        "constant_velocity": {
+          "ade_px": 1.288644,
+          "fde_px": 2.128255,
+          "p95_fde_px": 7.566373
+        },
+        "head_p95_ms": 0.160437
+      },
+      "detector_region": {
+        "missing_history_rate": 0.536479,
+        "flow": {
+          "ade_px": 9.665991,
+          "fde_px": 9.838188,
+          "p95_fde_px": 27.09161
+        },
+        "calibrated": {
+          "ade_px": 12.355388,
+          "fde_px": 12.868545,
+          "p95_fde_px": 25.712714
+        },
+        "constant_velocity": {
+          "ade_px": 10.728086,
+          "fde_px": 11.831056,
+          "p95_fde_px": 27.126339
+        },
+        "head_p95_ms": 0.21239
+      }
+    },
+    {
+      "server": "gpuhub-b",
+      "seed": 302,
+      "oracle": {
+        "flow": {
+          "ade_px": 3.561255,
+          "fde_px": 5.634242,
+          "p95_fde_px": 22.372927
+        },
+        "calibrated": {
+          "ade_px": 3.238051,
+          "fde_px": 4.593223,
+          "p95_fde_px": 18.055845
+        },
+        "constant_velocity": {
+          "ade_px": 1.288644,
+          "fde_px": 2.128255,
+          "p95_fde_px": 7.566373
+        },
+        "head_p95_ms": 0.198768
+      },
+      "detector_region": {
+        "missing_history_rate": 0.536479,
+        "flow": {
+          "ade_px": 9.665991,
+          "fde_px": 9.838188,
+          "p95_fde_px": 27.09161
+        },
+        "calibrated": {
+          "ade_px": 14.706585,
+          "fde_px": 15.242289,
+          "p95_fde_px": 26.746054
+        },
+        "constant_velocity": {
+          "ade_px": 10.728086,
+          "fde_px": 11.831056,
+          "p95_fde_px": 27.126339
+        },
+        "head_p95_ms": 0.283566
+      }
+    }
+  ],
+  "trigger_replay": {
+    "oracle_events": 2647,
+    "detector_region_events": 191,
+    "receipt_order_strict": true,
+    "execution_authorized": false,
+    "effect_invoked": false
+  },
+  "limitations": [
+    "Classical negative comparison on one sequence and one camera.",
+    "Detector-region path uses public detector rows and IoU association.",
+    "Raw frames, detector rows and checkpoints remain private."
+  ]
+}
