@@ -1,7 +1,7 @@
 # 当前主线
 
-更新时间：2027-01-01 00:00 UTC
-核验基线：`origin/main` `e4d98e0f07d17c6d9abc4feefd5f78d8188fb2c3`
+更新时间：2027-01-01 00:56 UTC
+核验基线：`origin/main` `9774c7aebf9b883e4b9c2688bc3c48616f29d075`
 
 ## 已核验完成
 
@@ -61,3 +61,15 @@
 - #839 和 #840 只补充公开 duplex 研究证据，未改变运行时权限或设备行为。
 - #856 已将独立 run/profile/observation identity 写入公共租约格式，旧计划保持兼容，路径仍由本地适配器私有映射。
 - Dragonrange 无外部模型长测已验证 5 次失败路径可停止、3 个独立 profile 可并发且停止后无 Host 残留，15 秒单进程 WS/handles/threads 稳定。原始日志和配置只保留在机器本地。
+## 2027-01-01 当前接续
+
+- #867 Trigger scheduler/journal 分片、#868 fusion replay helper、#869 Speech-MASSIVE 60 类保守映射探针、#872 MINDs14 双 GPUHub paired replay、#875 journal lease 并发修复和 #877 Windows 可写 TEMP/TMP/TMPDIR 测试前提均已合入当前 main。
+- #872 证据固定 seed、数据和 split hash，执行授权全为 false，未提交音频或权重。README 保留原 AV decision/playback/训练入口，并补充 PolyAI/MINDs14 数据集卡、CC-BY-4.0 和准确离线复现命令。
+- #875 在 core、trigger-regression、unix-adapter 全绿后合入。它在注册表锁内二次确认强引用数，回收 dead Weak，并覆盖 shared lease，避免 Drop 与 lookup 交错时误删仍在使用的 mutex。
+- #876 target/motion specialist evidence 保持 Draft，当前只声称 synthetic、read-only、advisory。转 Ready 前需补复现命令、PyTorch/CUDA 版本和本地 checkpoint/hash 边界。
+- Issue #854 继续追踪同一 Resident Host 多轮 transport failed:length，禁止自动重试动作。Issue #855 继续追踪 Responses function_call 的无密钥 stub 回归，普通文本保持非动作。
+- Dragonrange synthetic long-test 已完成五次失败路径、句柄/内存采样和浏览器/桌面合同回归。原始日志仍只在机器本地，不把该证据扩大为真实供应商 SLA。
+
+## 公开协作边界
+
+动态任务只以本目录、GitHub Issue、分支、PR 和 CI 为准。研究 PR 必须写清数据来源、许可、hash、停止条件和未验证平台。代码 PR 必须保持单一逻辑边界，合并前核对当前 main、实际调用方和独立回归。重复或过时候选直接关闭并在评论中保留取代关系。
