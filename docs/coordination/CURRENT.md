@@ -1,7 +1,7 @@
 # 当前主线
 
-更新时间：2027-01-01 18:59 UTC
-核验基线：`origin/main` `2aa0253270747c8a601b81dbe90235c5a28a4791`
+更新时间：2027-01-01 19:04 UTC
+核验基线：`origin/main` `dce3e0834814648e18e5d332d23c7728a8bf2bba`
 
 ## 已核验完成
 
@@ -235,3 +235,10 @@
 - 当前核验基线为 `origin/main` `2aa0253270747c8a601b81dbe90235c5a28a4791`（#1076 squash 合入 `fix(checkpoint): enforce safe loading for public checkpoints`；此前 `ffc31adb`/`112202b5` 为 AMI hidden96 研究证据）。**#1076 已合入**：三个原子提交（replay/hvb `weights_only=True`、loader 仅加载验证 bytes 的 BytesIO）随 squash 提交 `2aa02532` 进入 main；独立复审 PASS、根代理 5 passed/1 skipped/compileall/diffcheck、GitHub 三项 CI 全绿后合并。#1076 认领 `qa-public-checkpoint-loader` 释放。
 - 开放 PR 快照 2 个：**#1053**（本账本刷新，docs-only）与 **#1079**（research(mot17): publish fixed velocity negative control，base `112202b5`，非 QA 代码修复/认领）。开放 Issue 11 个、本轮 QA 机械关闭 0。
 - 当前无活动代码认领；仅 `docs/coordination/` 认领。此前 #1068/#1062/#1055/#1056 等合入与认领释放保持；obs audit-journal 待决策记录不变。
+
+## 2027-01-01 QA 缺陷治理循环（19:04 UTC）
+
+- 当前核验基线为 `origin/main` `dce3e0834814648e18e5d332d23c7728a8bf2bba`（`research(mot17): publish fixed velocity negative control`，research 合入；此前 `ffc31adb`/`112202b5` 为 AMI hidden96 研究证据，均不属 QA 代码改动）。开放 PR 快照 2 个：**#1053**（本账本刷新，docs-only）与 **#1079**（research(mot17): publish fixed velocity negative control，base `112202b5`；#1080 为关闭/superseded 状态）。开放 Issue 11 个、本轮 QA 机械关闭 0。
+- 新认领 `qa-audit-journal-drop-count`：修复 obs durable audit journal 的契约/计数 P2（修正后降 P3）。现状：`kernel/src/host/audit_journal.rs` 的 `append` 使用 1024 sync_channel + `try_send`，队列满时丢弃已接受记录并计 `dropped_capacity`；写线程 byte-cap 丢弃也写同一字段；`append_one`/`stats_snapshot` 用 `max` 合并 producer 与 writer 计数会少算，`write_errors` 同样可能被覆盖；`docs/OBSERVABILITY.md:145` 仍承诺“观察者同步追加、仅 max_bytes 丢弃”，与 34916aab 后明确的不阻塞异步丢弃实现冲突。
+- 计划最小修复（不改公开 `AuditJournalStats` 字段/序列化，不回退为阻塞 emit）：文档明确异步有界队列 1024、queue-full 可丢并准确累计于 `dropped_capacity`（byte-cap + queue-full）、stats flush fence 与崩溃丢队列内已接受未落盘记录；代码将 producer/worker 的 dropped/write_errors 改为累加而非 max 覆盖，避免重复计数；补 Rust 回归（大量突发 + 小 max_bytes 下 appended+dropped_capacity 等于输入；queue-full 与 cap-drop 同时发生时总数不丢；既有 hash-chain/readback fail-closed 保持）。认领文件：`kernel/src/host/audit_journal.rs`、`kernel/tests/durable_audit_journal.rs`、`docs/OBSERVABILITY.md`、`docs/coordination/`。
+- 其他：audit-triggers 复核 #1068/#1062 无新候选；audit-budget/admission 在 19fc338b 无新候选。上波 checkpoint safety #1076 已合入 2aa02532 并释放 qa-public-checkpoint-loader；当前无其他活动代码认领。

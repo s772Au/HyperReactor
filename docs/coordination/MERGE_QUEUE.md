@@ -1,7 +1,7 @@
 # 合并队列
 
-更新时间：2027-01-01 18:59 UTC
-核验基线：`origin/main` `2aa0253270747c8a601b81dbe90235c5a28a4791`
+更新时间：2027-01-01 19:04 UTC
+核验基线：`origin/main` `dce3e0834814648e18e5d332d23c7728a8bf2bba`
 
 ## 候选条件
 
@@ -15,9 +15,9 @@
 
 ## 当前候选
 
-当前候选（2027-01-01 18:59 UTC 快照）：
+当前候选（2027-01-01 19:04 UTC 快照）：
 
-- 当前开放 PR 共 2 个：**#1053**（本账本刷新，docs-only）与 **#1079**（research(mot17): publish fixed velocity negative control，base `112202b5`，非 QA 代码修复/认领）。**#1076** public checkpoint safety（head `9ddf42fa`，base `8c66c4e6`，3 原子提交、4 Python 文件）已在独立复审 PASS 与三项 CI 全绿后 squash 合入 `2aa02532`，qa-public-checkpoint-loader 认领释放。
+- 当前开放 PR 共 2 个：**#1053**（本账本刷新，docs-only）与 **#1079**（research(mot17): publish fixed velocity negative control，base `112202b5`，非 QA 代码修复/认领）。#1076 public checkpoint safety 已合入 `2aa02532`；#1080 已关闭/superseded。上波 QA 合入 #1068 `d92b688a`、#1062 `4ca385d7`、#1055 `3062b133`、#1056 `8dcd5fa6`、#1049 `e7b906a0` 保持；认领仅 docs/coordination 与 qa-audit-journal-drop-count。
 - 18:30 UTC 基线刷新：origin/main 已推进至 `4712b9eb667c33977512a14726dc53b2c9ba1f18`（Repair AMI aggressive evidence JSON），仅为主线研究修复，未改变当前开放快照或已释放认领。
 - 已关闭未合入并保留分支/提交：**#1066**（窄周期→周期替代，被 #1068 superseded）；**#1065**（本代理 source-rearm 原候选，因 Periodic→Signal fires 问题暂缓并被 #1068 superseded）；**#1048**（被 #1049 superseded）；**#1034**（作者避让文档重叠）。已合入并在候选外：**#1068** `d92b688a`（source-rearm 账本修复）；**#1062** `4ca385d7`（CatchUp 终态债修复）；**#1055** `3062b133`（Resident TickEvent 排空）；**#1056** `8dcd5fa6`（饱和总量压缩修复）；**#1044** `7e7386f7`；**#1049** `e7b906a0`；**#1040** `b63ea13b`；**#1043** `b16b3d6b`；**#1033** `9f1f4f09`；**#1041** `aca40f58`；**#1035** `d8a2fa67`；**#1037** `5e81e2bd`；以及历史记录中的既有合并。
 ## 待重查
