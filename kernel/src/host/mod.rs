@@ -8770,9 +8770,9 @@ fn planned_positions(feed: &crate::contract::config::FeedSpec) -> usize {
         return 1;
     }
     let span_us = if let Some(range) = window.range_ms {
-        i128::from(range[1] - range[0]) * 1000
+        (i128::from(range[1]) - i128::from(range[0])) * 1000
     } else if let Some(preroll) = window.preroll_ms {
-        i128::from(preroll.wrapping_mul(1000))
+        i128::from(preroll) * 1000
     } else {
         return 0;
     };
@@ -8783,7 +8783,7 @@ fn planned_positions(feed: &crate::contract::config::FeedSpec) -> usize {
         return 0;
     }
     let step = (1_000_000.0 / fps).round().max(1.0) as i128;
-    (span_us / step + 1) as usize
+    usize::try_from(span_us / step + 1).unwrap_or(usize::MAX)
 }
 
 /// The URL one encoded image carries in a request. The pixels are encoded as
@@ -9166,6 +9166,58 @@ mod evidence_precompute_tests {
         assert!(Arc::ptr_eq(&keys_a2, &keys_b2));
         assert!(!Arc::ptr_eq(&keys_a, &keys_a2), "re-staging installs a new immutable sidecar");
         assert_eq!(keys_a2.as_ref(), &[image_evidence_key(url)][..]);
+    }
+
+    #[test]
+    fn planned_positions_handles_extreme_ranges_and_preroll_without_overflow() {
+        use crate::contract::config::{FeedSpec, FeedWindow};
+        let feed = |window: FeedWindow| FeedSpec {
+            id: 1,
+            window,
+            formats: vec!["raw".to_owned()],
+            ..FeedSpec::default()
+        };
+        let wide = feed(FeedWindow {
+            range_ms: Some([i64::MIN, 0]),
+            fps: Some(10.0),
+            ..FeedWindow::default()
+        });
+        assert_eq!(planned_positions(&wide), 92_233_720_368_547_759);
+
+        let full_i64 = feed(FeedWindow {
+            range_ms: Some([i64::MIN, i64::MAX]),
+            fps: Some(120.0),
+            ..FeedWindow::default()
+        });
+        assert!(planned_positions(&full_i64) > 0);
+
+        let huge_preroll = feed(FeedWindow {
+            preroll_ms: Some(u64::MAX),
+            fps: Some(120.0),
+            ..FeedWindow::default()
+        });
+        assert_eq!(planned_positions(&huge_preroll), 2_213_697_836_758_616_539);
+
+        let saturating_preroll = feed(FeedWindow {
+            preroll_ms: Some(u64::MAX),
+            fps: Some(1_000_000.0),
+            ..FeedWindow::default()
+        });
+        assert_eq!(planned_positions(&saturating_preroll), usize::MAX);
+
+        let normal = feed(FeedWindow {
+            preroll_ms: Some(500),
+            fps: Some(10.0),
+            ..FeedWindow::default()
+        });
+        assert_eq!(planned_positions(&normal), 6);
+
+        let inverted = feed(FeedWindow {
+            range_ms: Some([500, 100]),
+            fps: Some(10.0),
+            ..FeedWindow::default()
+        });
+        assert_eq!(planned_positions(&inverted), 0);
     }
 }
 
