@@ -1,0 +1,75 @@
+{
+  "schema": "hyperreactor.mot17.target-presence-crossseed-wave/1",
+  "generated_utc": "2027-01-01",
+  "sequence": "MOT17-02-FRCNN",
+  "source": "Lekim89/MOT17 crop fixtures derived from private frames and annotations",
+  "source_url": "https://huggingface.co/datasets/Lekim89/MOT17",
+  "selected_variant": "low_lr",
+  "selection_policy": "max F1 on the fixed dev split among baseline, low_lr and focal variants",
+  "runs": [
+    {
+      "task_id": "mot17-target-presence-crossseed-gpuhub-a-20270101",
+      "server": "a",
+      "seed": 341,
+      "selected_variant": "low_lr",
+      "selected_threshold": 0.3,
+      "selected_accuracy": 0.9495233806199805,
+      "selected_precision": 0.9297525373474741,
+      "selected_recall": 0.9179238910155371,
+      "selected_f1": 0.9238003512548864,
+      "selected_auroc": 0.9884615999883585,
+      "selected_p95_ms": 0.207115,
+      "baseline_f1": 0.9167009582035154,
+      "baseline_auroc": 0.9874790220358179,
+      "baseline_accuracy": 0.9468212864970352,
+      "f1_delta": 0.007099393051370972,
+      "auroc_delta": 0.000982577952540531,
+      "accuracy_delta": 0.002702094122945309
+    },
+    {
+      "task_id": "mot17-target-presence-crossseed-gpuhub-b-20270101",
+      "server": "b",
+      "seed": 342,
+      "selected_variant": "low_lr",
+      "selected_threshold": 0.3,
+      "selected_accuracy": 0.9601065826015162,
+      "selected_precision": 0.9476697583877247,
+      "selected_recall": 0.9317721233956316,
+      "selected_f1": 0.9396537042293499,
+      "selected_auroc": 0.9919119899266223,
+      "selected_p95_ms": 0.253787,
+      "baseline_f1": 0.85787296179119,
+      "baseline_auroc": 0.9754921046697929,
+      "baseline_accuracy": 0.9123320573444419,
+      "f1_delta": 0.08178074243815991,
+      "auroc_delta": 0.01641988525682947,
+      "accuracy_delta": 0.04777452525707426
+    }
+  ],
+  "mean": {
+    "selected_f1_mean": 0.9317270277421181,
+    "baseline_f1_mean": 0.8872869599973527,
+    "f1_delta_mean": 0.044440067744765444,
+    "selected_auroc_mean": 0.9901867949574904,
+    "baseline_auroc_mean": 0.9814855633528055,
+    "auroc_delta_mean": 0.008701231604685,
+    "selected_accuracy_mean": 0.9548149816107483,
+    "baseline_accuracy_mean": 0.9295766719207386,
+    "accuracy_delta_mean": 0.025238309690009786,
+    "selected_p95_ms_mean": 0.230451
+  },
+  "contract": {
+    "execution_authorized": false,
+    "advisory_only": true,
+    "trigger_status": "suggestion only",
+    "partial_status": "defer",
+    "stale_cancelled_low_confidence": "abstain",
+    "raw_frames_published": false
+  },
+  "limitations": [
+    "This is a cross-seed confirmation on the same fixed crop-level dev split, not an independent sequence holdout.",
+    "Ground-truth track crops and oracle boxes condition the examples. Full-frame detector proposals, association, calibration and camera variation remain unmeasured.",
+    "The low_lr head is a Harness comparison candidate and does not authorize Trigger effects.",
+    "Raw frames, crops, private datasets and base-model snapshots are excluded."
+  ]
+}
