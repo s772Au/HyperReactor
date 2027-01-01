@@ -1,7 +1,7 @@
 # 合并队列
 
-更新时间：2027-01-01 09:43 UTC
-当前基线：`origin/main` `2e90b92df73bfc6171ba8e89d95e94e82ec6c027`
+更新时间：2027-01-01 09:50 UTC
+当前基线：`origin/main` `487a684b2ac7465f4b5152d36bed84049538d574`
 
 ## 候选条件
 
@@ -15,14 +15,14 @@
 
 ## 当前候选
 
-当前候选（2027-01-01 09:19 UTC 快照）：
+当前候选（2027-01-01 09:50 UTC 快照）：
 
-- **#966** `test(trigger): restore regressions for periodic catch-up fixes`：3 个原子测试提交，仅改 `kernel/tests/kernel_contract.rs`，用于补齐 #959 合入时丢失的 4 个回归；本地 `kernel_contract` 52 项通过，等待 GitHub CI 与独立复核。
-- **#962** `perf(trigger): use scheduler model buckets directly`：触及 `kernel/src/triggers.rs`，有未解决的退休槽 expiry 无效唤醒审查意见，不作为可合入候选；在它处理前 admission 批次（含 legacy periodic 修复）暂不推送以免文件重叠。
-- **#958** `fix: harden audited runtime paths and enforce CI ratchets` 与 **#963** research/harness evaluator：保持开放，等待各自文件边界、CI 与独立复核。
-- **#959** 已合入 `842b0a7d`，但外部单提交丢失回归且破坏原子提交门禁；只能由 #966 补测试，不能改写已合入历史。**#960** 文档刷新已被 Governance 关闭并由当前刷新取代。
+- **#975** QA admission 批次（`qa/admission-wave1`，3 个原子提交，base 2e90b92d，5 文件）：本轮新提交；本地 452 lib/定向/all-targets 检查全通过，GitHub trigger/unix 已通过、core 运行中；等待独立复核，不自动合并。
+- **#977–#982** 为 #958 拆分出的 6 个单一职责候选：CI ratchets、audit journal 解耦、Chromium allowlist、Windows mitigations、EncodedBodyCache 边界、Clippy cleanup；均基于 b6ee47fd，等待各自当前头 CI 与独立复核。
+- **#973** mixed-load 租约测试、**#963** research-only evaluator、**#970** Harness Slice 2（base 69c90da6、当前 dirty，需 rebase）、**#972** ACL drop 回收（Windows 特权回归未验证且仅部分覆盖 #738）保持开放；**#968** 为本账本刷新。
+- 已合入/关闭，不再列为候选：**#962** 合入 `69c90da6`、**#966** 合入 `b6ee47fd`、**#939/#940** 已合入；**#956** 合入后 revert `226965c7`；**#958/#938/#960** 已关闭未合入；**#949** 合入后 revert `e48f6f02`。
 
-此前 #779–#922 合并记录保留在历史段落；后续审核以当前基线为准。
+此前 06:22 UTC 及更早的合并记录保留在下方历史段落；新候选以当前基线和当前候选清单为准。
 
 ## 待重查
 
@@ -47,13 +47,8 @@
 - #925 已合入当前 main，保持 research-only advisory。其 reference transcript、标签映射和 overlap abstention 边界不能进入发布门槛。
 - 当前没有待合入代码候选；本次治理刷新 #926 已合入。后续候选必须以 `1d31ff36a71a87e252cfc19581f6be4624908329` 为基线并重新跑独立 CI。
 
-## 2027-01-01 QA 治理续记（09:19 UTC）
+## 2027-01-01 QA 治理续记（09:50 UTC）
 
-- #957 以与 #958 代码等价、仅缺 main 已合入研究文档的证据自动关闭为重复项；评论保留 #958 引用与重开条件。#958/#956/#938 随后由 Governance 关闭，#956 曾合入后退回。
-- #966 是当前唯一由本 QA 线提交的代码候选（测试补救）；#962 占用 `kernel/src/triggers.rs` 期间，本地 admission 批次不推送。
-- #967 记录 Rust 1.99/1.101 Clippy baseline drift（#958 CI ratchet 线相关）；在 pin 工具链、独立复核差异与刷新基线前不视为可关闭，也不作为代码候选。
-
-## 2027-01-01 QA 续记（09:43 UTC）
-
-- `#962` 已合入 `69c90da6`，释放 `kernel/src/triggers.rs`；`#958` 已关闭未合入。当前候选快照：**#975** admission 批次（3 原子提交，base 2e90b92d，本地 452 lib/定向测试/all-targets 通过，等待 CI/复核）、**#966** 回归补测（3 个测试提交，三项 CI 已全绿）、**#968** 账本刷新、**#970** Slice 2、**#973** mixed-load 租约测试、**#972** ACL drop 回收（Windows 特权回归未验证，且不完整覆盖 #738）、**#963** research。
-- 不自动关闭仍涉及设计/安全边界或证据不足的项；#972 与 #738 保持 open，等待独立复核与 Windows 实机证据。
+- #966 已合入 `b6ee47fd`，恢复 #959 丢失的 4 个 kernel_contract 回归；#962 已合入 `69c90da6`；#958 已由 Governance 关闭未合入，其内容拆为 #977–#982 六个聚焦 PR。
+- 自动关闭记录仅为 #957（与 #958 重复且代码等价），未自动关闭任何开放 Issue；#972 与 #738 保持 open，等待生命周期契约、独立复核与 Windows 特权实机证据。
+- 基线更新后，当前候选以本页顶部 09:50 UTC 清单为准；`docs/coordination/CURRENT.md` 同步记录开放 PR/Issue 与清理证据。
