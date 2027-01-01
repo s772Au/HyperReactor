@@ -1,7 +1,7 @@
 # 当前主线
 
-更新时间：2027-01-01 19:04 UTC
-核验基线：`origin/main` `dce3e0834814648e18e5d332d23c7728a8bf2bba`
+更新时间：2027-01-01 20:25 UTC
+核验基线：`origin/main` `081128da540666b9af24814db9128d3ee976fd79`
 
 ## 已核验完成
 
@@ -242,3 +242,38 @@
 - 新认领 `qa-audit-journal-drop-count`：修复 obs durable audit journal 的契约/计数 P2（修正后降 P3）。现状：`kernel/src/host/audit_journal.rs` 的 `append` 使用 1024 sync_channel + `try_send`，队列满时丢弃已接受记录并计 `dropped_capacity`；写线程 byte-cap 丢弃也写同一字段；`append_one`/`stats_snapshot` 用 `max` 合并 producer 与 writer 计数会少算，`write_errors` 同样可能被覆盖；`docs/OBSERVABILITY.md:145` 仍承诺“观察者同步追加、仅 max_bytes 丢弃”，与 34916aab 后明确的不阻塞异步丢弃实现冲突。
 - 计划最小修复（不改公开 `AuditJournalStats` 字段/序列化，不回退为阻塞 emit）：文档明确异步有界队列 1024、queue-full 可丢并准确累计于 `dropped_capacity`（byte-cap + queue-full）、stats flush fence 与崩溃丢队列内已接受未落盘记录；代码将 producer/worker 的 dropped/write_errors 改为累加而非 max 覆盖，避免重复计数；补 Rust 回归（大量突发 + 小 max_bytes 下 appended+dropped_capacity 等于输入；queue-full 与 cap-drop 同时发生时总数不丢；既有 hash-chain/readback fail-closed 保持）。认领文件：`kernel/src/host/audit_journal.rs`、`kernel/tests/durable_audit_journal.rs`、`docs/OBSERVABILITY.md`、`docs/coordination/`。
 - 其他：audit-triggers 复核 #1068/#1062 无新候选；audit-budget/admission 在 19fc338b 无新候选。上波 checkpoint safety #1076 已合入 2aa02532 并释放 qa-public-checkpoint-loader；当前无其他活动代码认领。
+
+## 2027-01-01 QA 缺陷治理循环（19:25 UTC）
+
+- 当前核验基线为 `origin/main` `abab9dc48e1b215933a6d494fcd776cdaf0c6966`（`docs(mot17): document alpha95 mixed Pareto comparison`）。此前主线依次含 `7e87823f`（#1053 账本合入）、`dce3e083` research fixed velocity、`8fd4b39b/96ae3903/9c8a0d67/3205e678` target-presence cross-seed 研究/证据修正、`71ed2383` alpha95 research；这些是研究/账本合并，不是本代理代码修复 claim。
+- 开放 PR 快照 5 个：**#1089**（本账本刷新，docs-only）、**#1088**（audit-journal 丢弃计数/文档修复，head `6e9b9683`，base `abab9dc4`，3 个认领文件、单原子 commit，独立复核 PASS、根代理 durable 13/lib 3/check/fmt/clippy/complexity 全通过，GitHub 三项 CI 运行中）、**#1084**（chore(kernel): remove unused scheduler timer accessor，base `9c8a0d67`，非本代理认领/在审）、**#1087**（research: Publish AMI hidden128 temperature-calibration diagnostic，base `abab9dc4`）与 **#1079**（research(mot17): publish fixed velocity negative control，base `112202b5`）。开放 Issue 11 个、本轮 QA 机械关闭 0。
+- 本轮新 claim：`qa-audit-journal-drop-count`（`kernel/src/host/audit_journal.rs`、`kernel/tests/durable_audit_journal.rs`、`docs/OBSERVABILITY.md`；PR #1088）。现状修复已实现：producer queue-full 与 writer byte-cap 丢弃在共享 stats 饱和累加、write_errors 两来源累加、移除 state 镜像与 max 覆盖；docs 同步异步有界队列 1024/总丢弃/崩溃语义；公开结构/v1 格式/非阻塞有界队列未变。白盒父提交红 1 vs 3、修复后 3；集成父提交 `appended+dropped=1647 != 20000`、修复后精确守恒。
+- 复审发现的非阻塞残余：`docs/CONFIG.md:217` 仍写慢盘阻塞同步 emit（与异步实现不符），待后续单独文档修正；bundle README:9 `torch.load(path,...)` 措辞仍为 #1076 后残余。
+- 其他复审：audit-triggers 对 #1068/#1062 无新候选；audit-budget/admission 在 19fc338b 无新候选。前波 #1076 已合入 2aa02532 并释放 qa-public-checkpoint-loader；#1049/#1055/#1056/#1062/#1068 等合入/释放保持。新认领之外仅 docs/coordination 为活动共享认领。
+
+## 2027-01-01 QA 缺陷治理循环（19:38 UTC）
+
+- 当前核验基线为 `origin/main` `2f0145b8d95c9891d106b3df0ab44f7c75a707b1`（`Align checkpoint README count with manifest`，接续 `1858657f`/`ab2979c3`/`f890d06b`/`eec365a6`/`989b0064` 的 checkpoint/研究 docs 与 AMI hidden128/MOT17 alpha95t6 研究提交）。开放 PR 快照 4 个：**#1089**（本账本刷新，docs-only）、**#1088**（audit-journal 修复，head `67e795b0`，base `2f0145b8`）、**#1084**（chore(kernel): remove unused scheduler timer accessor，base `f890d06b`）与 **#1079**（research MOT17 fixed velocity，base `112202b5`）。开放 Issue 11 个、本轮 QA 机械关闭 0。
+- #1088 现包含 3 个提交：`b398f848`（本代理 P2 实现 6e9b9683 的 rebase）、协作者 `dfe7f5bc`（docs：对齐 `docs/CONFIG.md`、`kernel/src/host/config.rs` 字段文档与 OBSERVABILITY 的异步队列/慢盘/丢弃契约）、以及本代理 `67e795b0`（仅把协作者新增的两条 FIELDS 长行按 rustfmt 折行，恢复 fmt gate；协作者提交保留未改写）。`qa-audit-journal-drop-count` 认领扩展至 `kernel/src/host/audit_journal.rs`、`kernel/tests/durable_audit_journal.rs`、`docs/OBSERVABILITY.md`、`docs/CONFIG.md`、`kernel/src/host/config.rs`；公开结构/v1 格式不变。
+- #1088 在 `67e795b0` 上需重跑 GitHub 三项 CI；根代理 fmt gate 已 PASS（319 changed lines，无 in-scope debt）、diff-check clean；此前独立复核 PASS 针对 b398f848 逻辑，docs/format 提交为契约措辞与格式折回，已在 #1089 claim/说明记录。协作者 #1093（同修复重复）已关闭为 superseded by #1088，其 CONFIG/docs 改进并入 #1088；#1094 checkpoint README 计数对齐已合入主线研究 docs 流。
+- 其他复审与未决项：audit-triggers 对 #1068/#1062 无新候选；budget/admission 在 19fc338b 无新候选；obs audit-journal 现已修复入 PR #1088；`docs/CONFIG.md:217` 预先提及的慢盘同步 emit 由 `dfe7f5bc` 对齐；checkpoint bundle README `torch.load(path,...)` 措辞仍是 #1076 后非阻塞残余。
+
+## 2027-01-01 QA 缺陷治理循环（19:41 UTC）
+
+- 当前核验基线为 `origin/main` `bf6e7e27338b6b1043d9330b8ec630257c2a1dca`（chore(kernel): remove unused scheduler timer accessor，前 PR #1084 合入主线）。开放 PR 快照 3 个：**#1089**（本账本刷新，docs-only）、**#1088**（audit-journal 修复，head `67e795b0`，base `2f0145b8`，3 提交含协作者 docs dfe7f5bc + 格式折回；CI 重跑中）与 **#1079**（research MOT17 fixed velocity，base `112202b5`）。开放 Issue 11 个、本轮 QA 机械关闭 0。
+- #1084 已合入 `bf6e7e27` 并离开开放快照；该提交是 scheduler timer accessor 清理，非本代理认领/代码修复；`qa-audit-journal-drop-count` 的五文件认领保持 active（#1088）。
+
+## 2027-01-01 QA 缺陷治理循环（19:53 UTC）
+
+
+## 2027-01-01 QA 缺陷治理循环（20:04 UTC）
+
+
+## 2027-01-01 QA 缺陷治理循环（20:17 UTC）
+
+
+## 2027-01-01 QA 缺陷治理循环（20:25 UTC）
+
+- 当前核验基线为 `origin/main` `081128da540666b9af24814db9128d3ee976fd79`（`Publish AMI rank32 int8 eager-dequant diagnostic (#1100)`，接续 `982fe903` research AMI int8 eager-dequant；此前 `85ed7244` 为 #1088 audit-journal 修复合入）。开放 PR 快照 2 个：**#1089**（本账本刷新，docs-only）与 **#1079**（research MOT17 fixed velocity，base `112202b5`）。开放 Issue 11 个、本轮 QA 机械关闭 0。
+- #1088 已于 85ed7244 合入并释放 qa-audit-journal-drop-count 五文件 claim；当前无活动代码认领，仅 docs/coordination。此前 #1053/1076/1084/#1068/#1062/#1055/#1056 等历史合并事实保持；#1093 superseded by #1088。
+- 残余文档与复审：checkpoint bundle README `torch.load(path,...)` 措辞仍为非阻塞残余；obs audit-journal 异步丢弃契约与 docs/CONFIG.md 已随 #1088 对齐；triggers/budget/admission 最新基线无新候选。
