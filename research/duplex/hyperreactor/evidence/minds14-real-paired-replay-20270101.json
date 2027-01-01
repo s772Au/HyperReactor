@@ -1,0 +1,73 @@
+{
+  "schema": "hyperreactor.minds14.real-paired-replay.aggregate/1",
+  "dataset": "PolyAI/minds14 zh-CN paired audio and transcription local parquet",
+  "seed": 45,
+  "servers": [
+    "gpuhub-a",
+    "gpuhub-b"
+  ],
+  "rows_total": 101,
+  "data_sha256": "cea0246e1a54afe5a3ab9d9542baa53c7cb45fc8f4e28e7872ebafefb25ba99d",
+  "split_digest": "0c08a0f653ed42e9a4cff2b564833605a3532aeeeb9ab027f98e148e2497e3c4",
+  "runs": [
+    {
+      "server": "gpuhub-a",
+      "artifact_sha256": "5dd09e199415031b08a7dc1d0e8602657450512159e8285d3d214fb2ab77c94e",
+      "accuracy": {
+        "audio": 0.7326732277870178,
+        "text": 0.9009900689125061,
+        "fusion": 0.910891056060791
+      },
+      "agreement": {
+        "audio_text": 0.7326732673267327,
+        "fusion_text": 0.9603960396039604,
+        "audio_text_conflicts": 27
+      },
+      "latency_ms": {
+        "batch_audio_text_fusion_encode_p95": 608.934312,
+        "audio_head_only_p95": 0.105964,
+        "text_head_only_p95": 0.10461,
+        "fusion_head_only_p95": 0.105241
+      }
+    },
+    {
+      "server": "gpuhub-b",
+      "artifact_sha256": "0f9b18718771b22c0f18d3071c929c7c47067ef67786ff5008b9ab3c4eb9716b28e",
+      "accuracy": {
+        "audio": 0.7326732277870178,
+        "text": 0.9009900689125061,
+        "fusion": 0.910891056060791
+      },
+      "agreement": {
+        "audio_text": 0.7326732673267327,
+        "fusion_text": 0.9603960396039604,
+        "audio_text_conflicts": 27
+      },
+      "latency_ms": {
+        "batch_audio_text_fusion_encode_p95": 474.263658,
+        "audio_head_only_p95": 0.078789,
+        "text_head_only_p95": 0.085297,
+        "fusion_head_only_p95": 0.076861
+      }
+    }
+  ],
+  "contract": {
+    "statuses": [
+      "defer",
+      "suggestion",
+      "abstain",
+      "suggestion",
+      "abstain",
+      "abstain",
+      "abstain"
+    ],
+    "execution_authorized": false,
+    "effect_invoked": false
+  },
+  "limitations": [
+    "Generic 14-class banking benchmark with original labels preserved",
+    "Contract uses intent=none as an effect-free placeholder and does not claim policy accuracy",
+    "Encode timing excludes capture, streaming ASR, queue contention, device I/O and Host acknowledgement",
+    "No audio, weights or private paths are published"
+  ]
+}
