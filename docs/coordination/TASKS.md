@@ -16,7 +16,7 @@
 | trigger-contract-hotpath-replay | P2 | 重放 Trigger 解析与权限扫描低分配优化 | `kernel/src/contract/tg.rs`, `kernel/src/contract/perm.rs` | contract_perm 18、contract_tg 11、all-targets、CI | done（#823） |
 | macros-obs-hotpath-replay | P2 | 重放宏步骤轮询与观测 sink 所有权优化 | `kernel/src/macros/step_host.rs`, `kernel/src/obs/sink.rs` | macro_steps 34、obs 48、direct_macro 48、all-targets、CI | done（#824） |
 | release-verification-matrix | P2 | 明确默认 PR 门禁与扩展发布验证边界 | `docs/RELEASE-MATRIX.md`, `docs/TESTING.md` | 脚本、Rust 测试目标和 CI 引用审计 | done（#825） |
-| trigger-cold-start-index | P2 | 收窄 cold-start exclusion 的重复扫描 | `kernel/src/trigger/candidate_source.rs` | skipped-handle 与 candidate-source 定向测试、当前 main CI | done（#829） |
+| trigger-cold-start-index | P2 | 收窄 cold-start exclusion 的重复扫描 | `kernel/src/triggers.rs`, `kernel/tests/candidate_source.rs` | skipped-handle 与 candidate-source 定向测试、当前 main CI | done（#829） |
 | stdio-cancellation-replay | P2 | 重放 stdio 取消和 framing 热路径 | `kernel/src/adapter/stdio.rs` | adapter lifecycle、trigger regression、当前 main CI | done（#832） |
 | macros-obs-current-main-replay | P2 | 在最新主线重放宏步骤和 observability 优化 | `kernel/src/macros/step_host.rs`, `kernel/src/obs/sink.rs` | core、trigger-regression、unix-adapter CI | done（#833） |
 | duplex-gpuhub-evidence | P2 | 记录 GPUHub 规则与模型 fastpath 的公开对照 | `research/duplex/hyperreactor/` | 证据文件、覆盖率摘要、无私密工件 | done（#839） |
@@ -31,7 +31,7 @@
 | resident-function-call-stub | P1 | 为 Responses function_call 解析补无密钥 stub 回归 | `kernel/src/host/`, resident tests | 当前 main 已覆盖 function_call、普通文本、身份冲突、缺失和重复完成 | done（#855） |
 | journal-lock-lease-race | P1 | 维护 revocation journal lease 的并发安全和回收边界 | `kernel/src/history.rs`, history lock tests | #875 已合入，shared lease 不误删，CI 全绿 | done（#875） |
 | minds14-real-paired-replay | P2 | 复核双 GPUHub MINDs14 paired replay 与安全边界 | `research/duplex/` | #872 已合入，固定 data/split hash、来源许可、execution_authorized=false | done（#872） |
-| specialist-synthetic-evidence | P2 | 审查 target/motion specialist synthetic evidence | `research/specialists/`, docs | 只保留 read-only/advisory，补复现和环境边界后再转 Ready | claimed（#876 draft） |
+| specialist-synthetic-evidence | P2 | 审查 target/motion specialist synthetic evidence | `research/duplex/hyperreactor/`, docs | 只保留 read-only/advisory，补复现和环境边界后再转 Ready | claimed（#876 draft） |
 | windows-temp-repro | P2 | 记录 Windows 测试环境可写 TEMP/TMP/TMPDIR 前提 | `docs/TESTING.md` | #877 已合入公开可复现命令，不改生产路径 | done（#877） |
 | trigger-slot-index-replay | P2 | 复用已注册 scheduler slot index，减少 Host 查找扫描 | `kernel/src/host/guards.rs`, `kernel/src/host/mod.rs`, `kernel/src/host/program.rs` | core、trigger-regression、unix-adapter 全绿且保持 generation/state 校验 | done（#881） |
 | public-readme-path-redaction | P2 | 从公开研究 README 移除内部工作区名 | `research/duplex/README.md` | #883 当前 main 三组 CI 全绿，无私有路径或工件 | done（#883） |
@@ -42,7 +42,7 @@
 
 | governance-legacy-cleanup | P2 | 隔离旧 TypeScript 原型并收窄默认入口 | G 工作组未提交工作树 | 独立分支、迁移回归、默认/legacy 测试和审计均通过 | claimed |
 | model-specialists-local-wave | P2 | 记录模型训练结果与晋级边界 | 本地接续目录，不写入公共仓库权重 | 公开结果摘要、数据许可、失败对照和无副作用契约齐全 | review |
-| harness-a1-promotion | P1 | 让 Harness 的模型提案可被独立验收 | H 工作组未提交工作树、`docs/tasks/`、`tools/` | A1 提案带基线哈希、限定路径、动作上限，独立回放通过后才可升级 | review |
+| harness-a1-promotion | P1 | 让 Harness 的模型提案可被独立验收 | H 工作组未提交工作树、`docs/coordination/`、`tools/` | A1 提案带基线哈希、限定路径、动作上限，独立回放通过后才可升级 | review |
 | resource-runtime-identities | P1 | 为资源租约绑定隔离 runtime identity | `research/ops/`, `docs/` | focused scheduler tests、拒绝路径和独立复核 | done（#856） |
 
 | resident-transport-length | P1 | 复现同一 Host 多轮 `transport:length` 并保持不重放 | `kernel/src/transport/`, Resident Host tests | #888 loopback fixture 已合入，仍需真实多轮对应和 no-replay 回归 | review（Issue #854） |
