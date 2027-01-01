@@ -97,3 +97,12 @@ The pinned local model snapshot tree hashes are `openai/whisper-tiny = b25f88706
 Checkpoint hashes for the four AMI runs are 201 `9196c59d76a21e4b98db75dae270058d78d9b5c76fd02669c068d5179382460d`, 202 `4dc5d73565795a0a2a47eea1e2d3184ebb27e8420dc542083009369e15ecb318`, 203 `bc30b79ea442e9a063decfaa131082348271ec6091370f1a6e4e3fab86801ba5` and 204 `b298abcd1e0622fbbdcfcb2d1a9e87129ea8b558852a408014f2008479ce95c5`. Target seed 88 is `ba6108b2e6431f7be64717d1aa399caf1fbbe4d7f9c3dfa9ec1ed0fc9bb53c57`, motion seed 89 is `bdb96e9275de5f49d85690692ddfa033ec5621261756b881bb00f8c1ec22fad7`, and the two complete-template control checkpoints are `378ae627225ac42807fdd1f811399c48c911210eb324185826675b3d6e8e417e` and `cf2d745bf05149f86628a1d497640dcdb9168d660fc36d131834856024dee714`.
 
 The aggregates remain operator-retrieved private evidence. Reproduction requires access to the licensed AMI files and the pinned local snapshots. No public claim here includes microphone quality, natural stop/redirect prevalence, physical camera trajectories or actuator behavior.
+
+
+## Four-seed complete-template control-head holdout
+
+Two additional independent seeds expanded the complete-template holdout to four GPUHub runs. Each run used 240 training and 80 validation rows for `stop`, `redirect`, `query` and `none`. Mean accuracy was 0.828125 with sample standard deviation 0.018750. Macro-F1 was 0.831225 with sample standard deviation 0.016975. Selective coverage was 0.715625 with sample standard deviation 0.048278, selective accuracy was 0.902738 with sample standard deviation 0.025013 and head p95 was 0.176722 ms with sample standard deviation 0.038366.
+
+Partial defer, stale, overlap, cancelled and low-confidence abstention were all 1.0 in every run. Receipt order was strict, and no event authorized execution or invoked an effect. This remains authored synthetic evidence.
+
+The additional checkpoint hashes are seed 303 `1580c2ad6a64f417dba6e799c38233cf59d5ec111c28c024ff86a5f57c6dc366` and seed 304 `e3a78fb07536d649bc07c9db2454b58540fb455d48ec459a2e5109ed6aa4ac56`.
