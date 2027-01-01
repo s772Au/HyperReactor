@@ -1,7 +1,7 @@
 # 当前主线
 
-更新时间：2027-01-01 12:04 UTC
-核验基线：`origin/main` `41f2fcb16c22fc7600a3b97c48a3f0726bd3a013`
+更新时间：2027-01-01 12:36 UTC
+核验基线：`origin/main` `efe3122ec2d826e969d2c71262b2ae13dce9df7d`
 
 ## 已核验完成
 
@@ -118,3 +118,10 @@
 - 资源观察：旧 DR 记录显示 Node 峰值约 63.5 MiB private、210 handles；当前 main 复测 Node 峰值约 63.07 MiB private、210 handles、17 threads。rustc/linker 峰值约 1.79/0.23 GiB 属构建开销，不能归因于 Host 泄漏。原始日志留在 DR，不上传仓库。
 - 开放 Issue 16 个，本轮自动关闭 0 条，按 GitHub 实时状态处理。审计结论必须逐项复现，不能把历史快照直接当成当前缺陷。
 - 协作规则：docs-only 账本不修改运行时代码；分支强推前先核对协作者提交，后续优先 fast-forward 或明确恢复祖先关系。
+
+## 2027-01-01 QA 缺陷治理循环（12:36 UTC）
+
+- 当前核验基线为 `origin/main` `efe3122ec2d826e969d2c71262b2ae13dce9df7d`。#968 治理账本已在 `d441c8b3` 合入（其三个账本次级提交链 `589d73a6`/`79bc6b90`/`eea5186f` 等均已保留）；#1008 archive 批次 `41f2fcb1`、#1010 `106e1f17`、#997 `ab2e3962`、#1001/#1002 已合入；#1000/#1005 由 Governance 关闭为 superseded；optical-flow 提交 `5de8586a`/`e710aed6`/`efe3122e` 已推进。main CI 以 GitHub 实时为准，不宣称全绿。
+- 开放 PR 审计快照 2 个：#1024（QA obs 批次，head `d322f8d6`，base `e710aed6`，4 个原子提交 `3e4a942b`/`ec98b63f`/`8eafc8a6`/`d322f8d6`，5 文件；独立复核最终 PASS；本地 lib 480 passed/1 ignored、obs 53、obs_report 22、fmt 与 Clippy ratchet PASS、all-targets 通过；GitHub 三项 CI 运行中）和 #1018（browser busy stream 修复，head `6ad0b5e2`，base `2bea2083`；trigger-regression/unix-adapter 通过，core 运行中）。无零歧义机械关闭项。
+- obs 批次残余边界：#1024 的停机排空共享单一约 5s 截止点（含 1ms 轮询粒度），超预算事件计 dropped 后返回；瞬态重开失败窗口内的事件不重放；Projection trigger 保留上限 256 且满额受保护时跳过新视图；panel 慢车道 8 任务饱和时未分类连接（含未出现完整 POST /estop 前缀的急停）立即 best-effort 503，完整前缀直接进入 control 槽。
+- 开放 Issue 15 个（较上一快照 16 个减少 1，非 QA 机械关闭）；本轮自动关闭 0 条，按 GitHub 实时状态处理。审计结论必须逐项复现。

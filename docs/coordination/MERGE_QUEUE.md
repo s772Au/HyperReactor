@@ -1,7 +1,7 @@
 # 合并队列
 
-更新时间：2027-01-01 12:04 UTC
-当前基线：`origin/main` `41f2fcb16c22fc7600a3b97c48a3f0726bd3a013`
+更新时间：2027-01-01 12:36 UTC
+当前基线：`origin/main` `efe3122ec2d826e969d2c71262b2ae13dce9df7d`
 
 ## 候选条件
 
@@ -15,10 +15,10 @@
 
 ## 当前候选
 
-当前候选（2027-01-01 12:04 UTC 快照）：
+当前候选（2027-01-01 12:36 UTC 快照）：
 
-- 当前开放 PR 共 1 个：**#968** 协作账本刷新（docs-only）。
-- **#1008** QA archive 批次（3 个原子提交 `38c37b97`/`7133b39d`/`caa756cc`，独立复核 PASS，本地 lib 478/1 ignored、fmt 与 Clippy ratchet PASS）已三项 CI 全绿后合入 `41f2fcb1`；**#1010** 已在 `106e1f17` 合入，三项 CI 全绿；**#997** 已在 `ab2e3962` 合入，三个 CI 检查均通过；MOT17/Whisper/duplex 文档证据批次已推进。#1001/#1002 已合入并从候选移除；#1000/#1005 由 Governance 关闭为 superseded 并保留分支/提交证据。
+- 当前开放 PR 共 2 个：**#1024** QA obs 批次（head `d322f8d6`，base `e710aed6`，4 个原子提交 `3e4a942b`/`ec98b63f`/`8eafc8a6`/`d322f8d6`，5 文件；独立复核最终 PASS；本地 lib 480/1 ignored、obs 53、obs_report 22、fmt 与 Clippy ratchet PASS、all-targets 通过；GitHub 三项 CI 运行中）和 **#1018** browser busy-stream 修复（head `6ad0b5e2`，base `2bea2083`；trigger/unix 通过，core 运行中）。
+- 已合入并在候选外：**#968** 账本合入 `d441c8b3`；**#1008** archive 批次合入 `41f2fcb1`；**#1010** 合入 `106e1f17`；**#997** 合入 `ab2e3962`；**#1001/#1002** 已合入；**#1000/#1005** 由 Governance 关闭为 superseded 并保留分支/提交证据。
 
 此前 06:22 UTC 及更早的合并记录保留在下方历史段落；新候选以当前基线和当前候选清单为准。
 ## 待重查
