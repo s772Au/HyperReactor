@@ -3018,6 +3018,9 @@ impl Kernel {
                 ConfigEventKind::Paused
             };
         }
+        if before.schedule.missed == Missed::CatchUp && next.schedule.missed != Missed::CatchUp {
+            self.settle_catch_up_debt_for_policy(slot, &next, now);
+        }
         let s = &mut self.slots[slot];
         if before.source != next.source {
             // An earlier completion may already have queued a confirmation.
@@ -3060,6 +3063,57 @@ impl Kernel {
             s.stop();
         }
         self.rebind(slot);
+    }
+
+    /// A hot edit away from CatchUp must not leave CatchUp debt in a runtime
+    /// that its own checkpoint validation refuses to restore. Settle the
+    /// retired opportunities under the new policy with exact ledger counts;
+    /// the observation queue uses the same 128-event bound as a late tick.
+    fn settle_catch_up_debt_for_policy(
+        &mut self,
+        slot: usize,
+        next: &TriggerConfig,
+        now: u64,
+    ) {
+        let kernel = self.id;
+        let (generation, retired, outcome, merged_into) = {
+            let s = &mut self.slots[slot];
+            let Some(active) = s.config.as_ref() else {
+                return;
+            };
+            if active.schedule.missed != Missed::CatchUp || next.schedule.missed == Missed::CatchUp {
+                return;
+            }
+            let recorded = u64::from(s.runtime.owed).max(s.runtime.owed_due.len() as u64);
+            let retired: Vec<u64> = s.runtime.owed_due.drain(..).collect();
+            let (outcome, merged_into) = match next.schedule.missed {
+                Missed::Skip => {
+                    s.runtime.ticks_skipped = s.runtime.ticks_skipped.saturating_add(recorded);
+                    ("skipped", None)
+                }
+                Missed::Coalesce => {
+                    s.runtime.ticks_coalesced = s.runtime.ticks_coalesced.saturating_add(recorded);
+                    if let Some(last) = retired.last().copied() {
+                        s.runtime.trailing_due = Some(s.runtime.trailing_due.map_or(last, |old| old.max(last)));
+                    }
+                    ("coalesced", s.runtime.trailing_due)
+                }
+                Missed::CatchUp => unreachable!("the caller checked the new policy"),
+            };
+            s.runtime.owed = 0;
+            (s.generation, retired, outcome, merged_into)
+        };
+        let trigger = Handle { kernel, slot, generation };
+        for due in retired.into_iter().take(128) {
+            self.tick_events.push_back(TickEvent {
+                trigger,
+                at_us: now,
+                opportunity_us: due,
+                outcome,
+                reason: Some("config_changed"),
+                merged_into,
+            });
+        }
     }
 
     /// Apply the current limit after an edit or completion. Keep the last
