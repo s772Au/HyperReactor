@@ -1,8 +1,8 @@
 {
   "schema": "hyperreactor.checkpoint-bundle/v1",
   "generated_utc": "2027-01-01",
-  "count": 56,
-  "total_bytes": 28918368,
+  "count": 58,
+  "total_bytes": 28989690,
   "scope": "Non-empty Torch checkpoints below 5 MB from the two GPUHub training runs",
   "loading": "Use the public source adapters and torch.load(path, map_location=\"cpu\", weights_only=False) for inspection. Checkpoints are advisory artifacts and do not authorize effects.",
   "exclusions": [
@@ -347,6 +347,20 @@
       "source_artifact": "mot17-target-presence-gpuhub-b-20270101/result.pt",
       "bytes": 36237,
       "sha256": "70264524689fa89d2068aadccdec298e2c23d196f2381671d20895b5edf788fa",
+      "status": "advisory-candidate"
+    },
+    {
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/mot17-target-presence-pareto-gpuhub-a-20270101.pt",
+      "source_artifact": "mot17-target-presence-pareto-gpuhub-a-20270101/result.pt",
+      "bytes": 35661,
+      "sha256": "6f0c67a46edfa45995a1182aaae2f94d3c42bfe8df1c58c1efc11011f7f22085",
+      "status": "advisory-candidate"
+    },
+    {
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/mot17-target-presence-pareto-gpuhub-b-20270101.pt",
+      "source_artifact": "mot17-target-presence-pareto-gpuhub-b-20270101/result.pt",
+      "bytes": 35661,
+      "sha256": "0398336d8e4974472331695b8243ada892aa7b96b3ffa9a495e338afbabf5f50",
       "status": "advisory-candidate"
     },
     {
