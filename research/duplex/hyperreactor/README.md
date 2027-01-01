@@ -285,3 +285,9 @@ The formal two-GPUHub fixed-threshold replay is documented in [evidence/MOT17-VE
 
 The two-server cross-seed confirmation is summarized in [evidence/MOT17-TARGET-PRESENCE-CROSSSEED-20270101.md](evidence/MOT17-TARGET-PRESENCE-CROSSSEED-20270101.md) and [evidence/mot17-target-presence-crossseed-20270101.json](evidence/mot17-target-presence-crossseed-20270101.json). The reusable runner is [run_mot17_target_presence_crossseed_wave.py](run_mot17_target_presence_crossseed_wave.py). Seeds 341 and 342 both selected the low-learning-rate head on the fixed crop split, improving mean F1 and AUROC over the baseline. It remains an advisory Harness comparison candidate, not an independent sequence holdout or a Trigger authorization. Ground-truth crops and oracle boxes remain explicit limitations.
 
+
+
+## MOT17 alpha=.95 velocity-smoothing mixed Pareto comparison (2027-01-01)
+
+The formal two-GPUHub replay is summarized in [evidence/MOT17-VELOCITY-SMOOTHING-ALPHA95-20270101.md](evidence/MOT17-VELOCITY-SMOOTHING-ALPHA95-20270101.md) and [evidence/mot17-velocity-smoothing-alpha95-20270101.json](evidence/mot17-velocity-smoothing-alpha95-20270101.json). It improves ADE/FDE on both servers. GPUHub-A also improves p95, while GPUHub-B p95 regresses by 0.047823 px, so the mean trade-off is retained only as a mixed-Pareto advisory comparison. It uses corrected pixel vector-norm units and is not a default Trigger policy.
+
