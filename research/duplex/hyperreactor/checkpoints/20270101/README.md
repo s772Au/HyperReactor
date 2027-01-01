@@ -47,3 +47,7 @@ The bundle now includes inverse-frequency and mild 1.5x query-weight AMI Whisper
 ## AMI hidden-96 label-smoothed diagnostic
 
 The hidden-96 label-smoothed AMI fusion pair is documented in `../evidence/AMI-REAL-DUPLEX-HIDDEN96-LS08-WAVE-20270101.md` and implemented by `../ami_duplex_real_head_hidden96_ls08.py`. The frozen Whisper-small plus DistilBERT head uses a 96-unit projection, dropout 0.15 and label smoothing 0.08. Mean accuracy is 0.766667 versus 0.784615 for the existing 192-unit AMI baseline, while mean head p95 is 0.117936 ms and each checkpoint is 606,153 bytes. Both files are marked `diagnostic` in `manifest.json`. They are retained for footprint/latency regression analysis and are not active or advisory candidates.
+
+## AMI hidden-128 temperature-calibrated held-out diagnostic
+
+The meeting-held-out hidden-128 AMI fusion pair is documented in `../evidence/AMI-REAL-DUPLEX-HIDDEN128-TEMPCAL-HELDOUT-WAVE-20270101.md` and implemented by `../ami_duplex_real_head_hidden128_tempcal_heldout.py`. Training uses ES2008a, scalar temperature and threshold calibration use IS1000a, and evaluation uses the disjoint ES2008b meeting. Mean held-out accuracy is 0.792308 and selective accuracy is 0.862290 at 0.363333 non-overlap coverage. Mean head p95 is 0.136984 ms and each checkpoint is 803,209 bytes. The pair is marked `diagnostic` in `manifest.json` because coverage is low, the mean all-row accuracy remains below the 192-unit comparison, and this head-only wave has no Trigger replay.
