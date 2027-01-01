@@ -1,6 +1,6 @@
 # HyperReactor checkpoint bundle - 2027-01-01
 
-This directory contains 118 small, non-empty Torch checkpoints from the two GPUHub training runs, totaling 63,694,918 bytes. Every entry is listed in manifest.json with its source artifact, byte count, SHA-256 and review status.
+This directory contains 124 small, non-empty Torch checkpoints from the two GPUHub training runs, totaling 64,126,452 bytes. Every entry is listed in manifest.json with its source artifact, byte count, SHA-256 and review status.
 
 ## Intended use
 
@@ -65,3 +65,4 @@ The static BF16 AMI fusion pair is documented in [../evidence/AMI-REAL-DUPLEX-RA
 ## AMI rank-32 coverage-constrained calibration diagnostic
 
 The rank-32 coverage-constrained AMI fusion pair is documented in [../evidence/AMI-REAL-DUPLEX-RANK32-COVERAGE50-TEMPCAL-HELDOUT-WAVE-20270102.md](../evidence/AMI-REAL-DUPLEX-RANK32-COVERAGE50-TEMPCAL-HELDOUT-WAVE-20270102.md) and implemented by [../ami_duplex_real_head_rank32_coverage50_tempcal_heldout.py](../ami_duplex_real_head_rank32_coverage50_tempcal_heldout.py). The target non-overlap coverage is 0.50 during IS1000a calibration. Held-out coverage rises to 0.683333 from the default 0.31, while selective accuracy is 0.865441 versus 0.881957. Seed thresholds diverge to 0.87 and 0.71, so both files are marked diagnostic and are not the default active candidate. Outputs remain query/none-only, overlap-abstaining and execution-free.
+
