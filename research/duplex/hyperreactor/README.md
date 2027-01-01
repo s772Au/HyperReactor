@@ -206,7 +206,7 @@ A second classical comparison is summarized in [evidence/MOT17-DIS-OPTICAL-FLOW-
 
 ## Public checkpoint bundle for Harness
 
-The selected small outputs from both GPUHub servers are now available in checkpoints/20270101/ with a machine-readable manifest and loading boundary. The bundle includes 134 non-empty Torch checkpoints under 5 MB each, totaling 71,317,822 bytes, including speech/text heads, target-presence and motion heads, optical-flow comparisons and their negative controls. The files remain advisory. Harness must keep the existing Trigger lifecycle, provenance and effect-free execution contract. Base-model snapshots, raw audio/video/frames, private derived datasets and the four large Faster R-CNN checkpoints are intentionally excluded.
+The selected small outputs from both GPUHub servers are now available in checkpoints/20270101/ with a machine-readable manifest and loading boundary. The bundle includes 136 non-empty Torch checkpoints under 5 MB each, totaling 71,934,544 bytes, including speech/text heads, target-presence and motion heads, optical-flow comparisons and their negative controls. The files remain advisory. Harness must keep the existing Trigger lifecycle, provenance and effect-free execution contract. Base-model snapshots, raw audio/video/frames, private derived datasets and the four large Faster R-CNN checkpoints are intentionally excluded.
 
 
 
@@ -378,4 +378,10 @@ The [variants=4 consistency wave](evidence/SLUE-HVB-ASR-CONSISTENCY-V4-WAVE-2027
 ## SLUE-HVB threshold-0.85 consistency candidate
 
 The seed-191/192 threshold-0.85 transcript-consistency wave is summarized in [evidence/SLUE-HVB-ASR-CONSISTENCY-T085-WAVE-20270101.md](evidence/SLUE-HVB-ASR-CONSISTENCY-T085-WAVE-20270101.md). It reaches mean clean accuracy 0.950000 and head p95 0.179074 ms. Corrupted accuracy is 0.922917 and clean selective coverage is 0.899485, so it remains an advisory candidate with explicit robustness and coverage caveats. Outputs stay query/none-only, overlap-abstaining and execution-free.
+
+
+
+## Speech Commands compact96 head
+
+The new speaker-disjoint Speech Commands compact96 wave is documented in [evidence/SPEECH-COMMANDS-COMPACT96-WAVE-20270101.md](evidence/SPEECH-COMMANDS-COMPACT96-WAVE-20270101.md). It trades 0.57 percentage points of mean accuracy for a 61.8% checkpoint reduction and a 10.4% lower head p95 than the 256-unit Whisper-small head. It remains advisory with source-label and frozen-encoder limitations.
 

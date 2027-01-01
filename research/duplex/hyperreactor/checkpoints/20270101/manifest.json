@@ -1,8 +1,8 @@
 {
   "schema": "hyperreactor.checkpoint-bundle/v1",
   "generated_utc": "2027-01-01",
-  "count": 134,
-  "total_bytes": 71317822,
+  "count": 136,
+  "total_bytes": 71934544,
   "scope": "Non-empty Torch checkpoints below 5 MB from the two GPUHub training runs",
   "loading": "Use the public source adapters and torch.load(path, map_location=\"cpu\", weights_only=True) for inspection. Checkpoints are advisory artifacts and do not authorize effects.",
   "exclusions": [
@@ -348,6 +348,34 @@
       "bytes": 899145,
       "sha256": "c780c33876ae37049b071f076fd945dc8cb22fb712ec126afeae1c0a439a29ef",
       "status": "negative-control"
+    },
+    {
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/hvb-asr-consistency-t085-gpuhub-a-20270101.pt",
+      "source_artifact": "hvb-asr-consistency-t085-gpuhub-a-20270101/result.pt",
+      "bytes": 1197129,
+      "sha256": "1dc488304adc139b56cf0ad7c278239c7788e1d5f766a92f90343f5534966174",
+      "status": "advisory-candidate"
+    },
+    {
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/hvb-asr-consistency-t085-gpuhub-b-20270101.pt",
+      "source_artifact": "hvb-asr-consistency-t085-gpuhub-b-20270101/result.pt",
+      "bytes": 1197129,
+      "sha256": "72418c3a450f294cbec0a38b1c578ac5fee63319f0531a8e1d702b67f355e502",
+      "status": "advisory-candidate"
+    },
+    {
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/hvb-asr-consistency-v4-gpuhub-a-20270101.pt",
+      "source_artifact": "hvb-asr-consistency-v4-gpuhub-a-20270101/result.pt",
+      "bytes": 1197129,
+      "sha256": "978d805c79c0cb82728e2c336dc3e0a3d1d419eb14a560173ff13e29355c7eff",
+      "status": "diagnostic"
+    },
+    {
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/hvb-asr-consistency-v4-gpuhub-b-20270101.pt",
+      "source_artifact": "hvb-asr-consistency-v4-gpuhub-b-20270101/result.pt",
+      "bytes": 1197129,
+      "sha256": "6128bfcf3923cc60bb2694a6a60d9a0a533b3a7d5060fd3c8b2c4f84d6fa1b39",
+      "status": "diagnostic"
     },
     {
       "public_path": "research/duplex/hyperreactor/checkpoints/20270101/hvb-asr-gated-fusion-small-gpuhub-a-20270101.pt",
@@ -889,6 +917,20 @@
       "status": "advisory-candidate"
     },
     {
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/speech-commands-compact96-gpuhub-a-20270101.pt",
+      "source_artifact": "speech-commands-compact96-gpuhub-a-20270101/result.pt",
+      "bytes": 308361,
+      "sha256": "e1f2767de671233ca155adddbbe93bfcb4901a3d3c7bce69453c9c3858bebc8f",
+      "status": "advisory-candidate"
+    },
+    {
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/speech-commands-compact96-gpuhub-b-20270101.pt",
+      "source_artifact": "speech-commands-compact96-gpuhub-b-20270101/result.pt",
+      "bytes": 308361,
+      "sha256": "6d7173c23e1ad4d2df4a7082ecbb6df68e08dec42cf47b5ffeaf0cc4b23f5908",
+      "status": "advisory-candidate"
+    },
+    {
       "public_path": "research/duplex/hyperreactor/checkpoints/20270101/speech-commands-small-gpuhub-a-20270101.pt",
       "source_artifact": "speech-commands-small-gpuhub-a-20270101/result.pt",
       "bytes": 806921,
@@ -921,34 +963,6 @@
       "source_artifact": "target-motion-trigger-gpuhub-a-20270101/target-robust-seed88.pt",
       "bytes": 1280597,
       "sha256": "ba6108b2e6431f7be64717d1aa399caf1fbbe4d7f9c3dfa9ec1ed0fc9bb53c57",
-      "status": "advisory-candidate"
-    },
-    {
-      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/hvb-asr-consistency-v4-gpuhub-a-20270101.pt",
-      "source_artifact": "hvb-asr-consistency-v4-gpuhub-a-20270101/result.pt",
-      "bytes": 1197129,
-      "sha256": "978d805c79c0cb82728e2c336dc3e0a3d1d419eb14a560173ff13e29355c7eff",
-      "status": "diagnostic"
-    },
-    {
-      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/hvb-asr-consistency-v4-gpuhub-b-20270101.pt",
-      "source_artifact": "hvb-asr-consistency-v4-gpuhub-b-20270101/result.pt",
-      "bytes": 1197129,
-      "sha256": "6128bfcf3923cc60bb2694a6a60d9a0a533b3a7d5060fd3c8b2c4f84d6fa1b39",
-      "status": "diagnostic"
-    },
-    {
-      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/hvb-asr-consistency-t085-gpuhub-a-20270101.pt",
-      "source_artifact": "hvb-asr-consistency-t085-gpuhub-a-20270101/result.pt",
-      "bytes": 1197129,
-      "sha256": "1dc488304adc139b56cf0ad7c278239c7788e1d5f766a92f90343f5534966174",
-      "status": "advisory-candidate"
-    },
-    {
-      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/hvb-asr-consistency-t085-gpuhub-b-20270101.pt",
-      "source_artifact": "hvb-asr-consistency-t085-gpuhub-b-20270101/result.pt",
-      "bytes": 1197129,
-      "sha256": "72418c3a450f294cbec0a38b1c578ac5fee63319f0531a8e1d702b67f355e502",
       "status": "advisory-candidate"
     }
   ]

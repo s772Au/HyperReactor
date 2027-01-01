@@ -1,6 +1,6 @@
 # HyperReactor checkpoint bundle - 2027-01-01
 
-This directory contains 134 small, non-empty Torch checkpoints from the two GPUHub training runs, totaling 71,317,822 bytes. Every entry is listed in manifest.json with its source artifact, byte count, SHA-256 and review status.
+This directory contains 136 small, non-empty Torch checkpoints from the two GPUHub training runs, totaling 71,934,544 bytes. Every entry is listed in manifest.json with its source artifact, byte count, SHA-256 and review status.
 
 ## Intended use
 
@@ -99,4 +99,10 @@ The four-variant SLUE-HVB consistency pair is documented in [../evidence/SLUE-HV
 ## ASR consistency threshold-0.85 advisory candidate
 
 The seed-191/192 threshold-0.85 wave is documented in `../evidence/SLUE-HVB-ASR-CONSISTENCY-T085-WAVE-20270101.md`. Mean clean accuracy/F1 are 0.950000/0.949991, corrupted accuracy/F1 are 0.922917/0.922889, clean selective coverage/accuracy are 0.899485/0.977077 and head p95 is 0.179074 ms. The pair is marked advisory-candidate for clean-quality and latency comparison, with explicit robustness and coverage caveats.
+
+
+
+## Speech Commands Whisper-small compact96 advisory candidate
+
+The speaker-disjoint ten-label Speech Commands wave reduces the frozen Whisper-small MLP head from 256 to 96 hidden units. Mean accuracy is 0.969055 and macro-F1 is 0.969777, compared with 0.974756 and 0.975024 for the 256-unit head. Mean head p95 is 0.138113 ms versus 0.154144 ms, and each checkpoint is 308,361 bytes versus 806,921 bytes. This is an advisory latency/footprint candidate. Source labels remain outside the HyperReactor four-way policy mapping and Trigger replay is effect-free.
 
