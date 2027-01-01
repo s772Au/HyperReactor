@@ -1,7 +1,7 @@
 # 当前主线
 
-更新时间：2027-01-01 16:50 UTC
-核验基线：`origin/main` `7e7386f778e35b356017c1f49290f61dcb775ee3`
+更新时间：2027-01-01 17:17 UTC
+核验基线：`origin/main` `f0f51a18e86282331d6f36922daee0dfae34c1f6`
 
 ## 已核验完成
 
@@ -159,3 +159,10 @@
 - 新增 P2 候选（audit-budget 在 7e7386f7 复核）：`plan_compaction` 的饱和总量保护仅在 `limit==u64::MAX` 生效；当 `limit < u64::MAX` 且 total_tokens 为 u64::MAX 溢出哨兵时，planner 用 `saturating_sub(freed)` 从哨兵扣成本，可得到 after_tokens=0/Fits 并发出破坏性 Delete，而真实剩余仍超限。已认领 `qa-budget-saturated-plan`（compaction/estimate/budget tests/BUDGET），先红后绿。
 - obs 只读复审：projection #1049 及 sink/panel/report 无新回归；audit-obs 另报 durable audit journal 队列满时静默丢弃与计数混算，涉及“未超 max_bytes 是否承诺不丢”与 emit 延迟的契约取舍，本轮记录为待决策候选，不认领、不擅自改变异步丢弃契约。
 - 认领状态：`qa-budget-wave2`、`qa-budget-trim`、`qa-obs-wave2` 均已释放；当前 `docs/coordination/` 与 `qa-resident-tick-events`（resident.rs/verify_resident.rs）、`qa-catchup-terminal-debt`、`qa-budget-saturated-plan` 三个短期认领。
+
+## 2027-01-01 QA 缺陷治理循环（17:17 UTC）
+
+- 当前核验基线为 `origin/main` `f0f51a18e86282331d6f36922daee0dfae34c1f6`（#1056 budget 修复合入 `8dcd5fa6` 后的 research 提交）。#1056 fix(budget): fail closed on saturated totals at smaller contexts 在 Governance review PASS 与三项 CI 全绿后 squash 合入 `8dcd5fa6`；预算饱和总量在任何 limit 下均不再发出破坏性移动，`qa-budget-saturated-plan` 认领已释放。
+- 开放 PR 审计快照 2 个：**#1053**（本账本刷新，docs-only）与 **#1055**（Resident TickEvent 排空，head `438bf329`，base `6cd272cc`，仅 `kernel/src/resident.rs`，Governance review PASS，GitHub CI 运行中）；#1052 已作为 superseded 关闭未合入（#1055 交付同一 Resident 修复，分支/证据保留）；#1056 已合入。开放 Issue 11 个，本轮 QA 机械关闭 0。
+- CatchUp 终态债 P2 进展（本地提交 `48404bc1`，尚未建 PR）：实现终态结算 owed→skipped、≤128 收据并清空 owed/owed_due；根代理验证 kernel_contract 62、targeted 1、check/lib 测试、fmt/Clippy/complexity 全通过；独立复核结论为有条件 PASS，要求移除 `discard_pending_offer(reason == "revoked")` 字符串钩子，改为在 `Kernel::revoke` 终态判定后显式结算。已把 `kernel/src/lib.rs` 加入 `qa-catchup-terminal-debt` 认领；旧快照中已终态槽的死债在升级后需待槽复用/删除才释放，将在 CONFIG/HOST 明确为残余，不静默改写恢复历史。
+- obs 只读复审补充：projection #1049 及 sink/panel/report 无新回归；audit-obs 报告 durable audit journal 队列满时静默丢弃且计数与上限丢弃混算，但修复需要在“阻塞背压”与“允许异步丢弃并拆独立计数”之间做契约取舍，继续列为待决策候选，不认领。
