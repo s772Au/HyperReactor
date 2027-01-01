@@ -2714,6 +2714,7 @@ impl Kernel {
             return None;
         }
         let grace = event == Some(Event::Grace);
+        let mut next_due: Option<u64> = None;
         let opportunity_us = if !grace && matches!(p.config.source, Source::Periodic { .. } | Source::Once { .. }) {
             p.due
         } else {
@@ -2734,7 +2735,7 @@ impl Kernel {
                 (Source::Once { .. }, Some(Event::Timer)) if now >= p.due => {}
                 (Source::Periodic { period_us, .. }, Some(Event::Timer)) if now >= p.due => {
                     let period = period_us.get();
-                    p.due = now.saturating_add(period - (now - p.due) % period);
+                    next_due = Some(now.saturating_add(period - (now - p.due) % period));
                 }
                 (Source::Condition { .. }, Some(Event::Condition(value))) => {
                     let rising = value && !p.matched;
@@ -2763,6 +2764,9 @@ impl Kernel {
             }
         }
         let p = self.slots[h.slot].schedule.as_mut()?;
+        if let Some(due) = next_due {
+            p.due = due;
+        }
         if !grace {
             if let Source::Condition { cooldown_us } = p.config.source {
                 p.due = now.saturating_add(cooldown_us);
