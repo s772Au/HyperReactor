@@ -1,0 +1,17 @@
+{
+  "resource": "deepseek-go-1",
+  "model": "deepseek-v4.1-flash-eco-1214",
+  "provider_mode": "resource-queue/deepseek-subscription",
+  "task_id": "deepseek-harness-a4-hardening",
+  "queue_state": "ready",
+  "capacity": 10,
+  "leases": 0,
+  "exit_code": 1,
+  "outcome": "unknown",
+  "model_requests": 0,
+  "max_output_tokens": 4096,
+  "capture_status": "missing",
+  "stdout": "hr-host: panel http://127.0.0.1:65315/\n",
+  "stderr": "hr-host: the device adapter did not start: the device closed during hello: the device exited with code 1; stderr:     at ModuleLoader.getOrCreateModuleJob (node:internal/modules/esm/loader:599:35) |     at ModuleJob.syncLink (node:internal/modules/esm/module_job:162:33) { |   code: 'ERR_MODULE_NOT_FOUND' | } | Node.js v24.15.0\n"
+}
+
