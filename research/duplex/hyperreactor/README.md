@@ -206,7 +206,7 @@ A second classical comparison is summarized in [evidence/MOT17-DIS-OPTICAL-FLOW-
 
 ## Public checkpoint bundle for Harness
 
-The selected small outputs from both GPUHub servers are now available in checkpoints/20270101/ with a machine-readable manifest and loading boundary. The bundle includes 132 non-empty Torch checkpoints under 5 MB each, totaling 68,923,564 bytes, including speech/text heads, target-presence and motion heads, optical-flow comparisons and their negative controls. The files remain advisory. Harness must keep the existing Trigger lifecycle, provenance and effect-free execution contract. Base-model snapshots, raw audio/video/frames, private derived datasets and the four large Faster R-CNN checkpoints are intentionally excluded.
+The selected small outputs from both GPUHub servers are now available in checkpoints/20270101/ with a machine-readable manifest and loading boundary. The bundle includes 134 non-empty Torch checkpoints under 5 MB each, totaling 71,317,822 bytes, including speech/text heads, target-presence and motion heads, optical-flow comparisons and their negative controls. The files remain advisory. Harness must keep the existing Trigger lifecycle, provenance and effect-free execution contract. Base-model snapshots, raw audio/video/frames, private derived datasets and the four large Faster R-CNN checkpoints are intentionally excluded.
 
 
 
@@ -373,3 +373,9 @@ The fresh two-server SLUE-HVB transcript-consistency augmentation wave is summar
 ### SLUE-HVB consistency variants=4 diagnostic
 
 The [variants=4 consistency wave](evidence/SLUE-HVB-ASR-CONSISTENCY-V4-WAVE-20270101.md) tests four bounded transcript corruptions per row at a 0.75 threshold. Mean clean accuracy is 0.943750, corrupted accuracy is 0.914583 and head p95 is 0.254188 ms. It is retained as a diagnostic negative control because the three-variant seed wave has better corrupted robustness and latency.
+
+
+## SLUE-HVB threshold-0.85 consistency candidate
+
+The seed-191/192 threshold-0.85 transcript-consistency wave is summarized in [evidence/SLUE-HVB-ASR-CONSISTENCY-T085-WAVE-20270101.md](evidence/SLUE-HVB-ASR-CONSISTENCY-T085-WAVE-20270101.md). It reaches mean clean accuracy 0.950000 and head p95 0.179074 ms. Corrupted accuracy is 0.922917 and clean selective coverage is 0.899485, so it remains an advisory candidate with explicit robustness and coverage caveats. Outputs stay query/none-only, overlap-abstaining and execution-free.
+
