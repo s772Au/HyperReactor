@@ -30,13 +30,14 @@ def advise(*, source: str, intent: str, confidence: float, model_revision: str,
   raise ValueError("revisions are required")
  if type(utterance_id) is not int or utterance_id <= 0 or type(observed_at_us) is not int or observed_at_us < 0:
   raise ValueError("invalid utterance identity or timestamp")
+ if not isinstance(confidence, (int, float)) or isinstance(confidence, bool) or not 0.0 <= confidence <= 1.0:
+  raise ValueError("confidence outside [0,1]")
  age=max(0, now_us-observed_at_us)
  status="suggestion"; reason="candidate"
  if not final: status,reason="defer","partial transcript is not a final input"
  elif input_revision != current_revision: status,reason="abstain","input revision is stale"
  elif age > max_age_us: status,reason="abstain","input age exceeded freshness bound"
  elif conflict: status,reason="abstain","text and audio candidates conflict"
- elif not 0.0 <= confidence <= 1.0: raise ValueError("confidence outside [0,1]")
  elif confidence < threshold: status,reason="abstain","confidence below advisory threshold"
  return asdict(Advice(SCHEMA,status,source,intent,float(confidence),model_revision,input_revision,utterance_id,observed_at_us,False,reason))
 
