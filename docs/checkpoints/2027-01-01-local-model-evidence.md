@@ -286,3 +286,8 @@ A two-server gate learned when to substitute a visual residual forecast for cons
 ## AMI partial/revision low-dropout comparison
 
 A two-server AMI prefix/revision run compared a lower-dropout, lower-learning-rate head without label smoothing against the existing partial/revision head. GPUHub-A and GPUHub-B both reached 0.675000 non-overlap accuracy and 0.669841 macro-F1, with selective coverage 0.950000 and 0.925000. Decoder-plus-head p95 was 69.503479 ms and 72.717996 ms, while head-only p95 stayed below 0.084 ms. The configuration did not improve the earlier result and remains a negative control. Source and evidence are ami_partial_revision_pareto_lowdrop.py and evidence/AMI-PARTIAL-REVISION-PARETO-LOWDROP-20270101.md.
+
+
+## Whisper-small ASR robust-head corrected wave
+
+Both GPUHub servers reran the frozen Whisper-small plus multilingual DistilBERT head with explicit `models/whisper-small` staging. GPUHub-A/B all-row accuracy was 0.937500/0.945833, non-overlap accuracy 0.958763/0.969072, selective accuracy 0.978610/0.973545 at 0.963918/0.974227 coverage and head p95 0.241962/0.111753 ms. Mean all-row accuracy 0.941667 exceeded the Whisper-tiny robust-head mean of 0.912500. The two checkpoints are advisory candidates only. Overlap forced abstention, empty-transcript rejection, strict receipt order, `execution_authorized=false` and `effect_invoked=false` held.
