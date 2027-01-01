@@ -1,6 +1,6 @@
 # HyperReactor checkpoint bundle - 2027-01-01
 
-This directory contains 148 small, non-empty Torch checkpoints from the two GPUHub training runs, totaling 78,834,108 bytes. Every entry is listed in manifest.json with its source artifact, byte count, SHA-256 and review status.
+This directory contains 150 small, non-empty Torch checkpoints from the two GPUHub training runs, totaling 81,228,238 bytes. Every entry is listed in manifest.json with its source artifact, byte count, SHA-256 and review status.
 
 ## Intended use
 
@@ -116,3 +116,6 @@ The hidden64 weighted-final partial-revision pair is documented in ../evidence/S
 
 
 The SLUE-HVB consistency reseed is documented in `../evidence/SLUE-HVB-ASR-CONSISTENCY-RESEED-NEGATIVE-20270101.md` and remains a negative-control regression.
+
+
+The Whisper-small robust-small reseed is documented in `../evidence/HVB-ASR-ROBUST-SMALL-RESEED2-WAVE-20270101.md` and is an advisory candidate.

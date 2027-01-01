@@ -410,3 +410,8 @@ The hidden-96 lower-bound comparison is summarized in [evidence/MINDS14-WHISPER-
 ## SLUE-HVB consistency reseed negative control
 
 The seeds-201/202 four-variant consistency reseed is documented in [evidence/SLUE-HVB-ASR-CONSISTENCY-RESEED-NEGATIVE-20270101.md](evidence/SLUE-HVB-ASR-CONSISTENCY-RESEED-NEGATIVE-20270101.md). It regresses the aug4 candidate and remains diagnostic only.
+
+
+## SLUE-HVB Whisper-small robust-small reseed
+
+The seeds-401/402 robust-small wave is documented in [evidence/HVB-ASR-ROBUST-SMALL-RESEED2-WAVE-20270101.md](evidence/HVB-ASR-ROBUST-SMALL-RESEED2-WAVE-20270101.md). It improves the prior robust-small comparison while preserving query/none, overlap abstention and execution-free Trigger replay.
