@@ -1,0 +1,27 @@
+{
+  "schema": 1,
+  "task_id": "deepseek-harness-a2-heldout",
+  "agent_id": "deepseek-harness-design",
+  "level": "A2",
+  "status": "candidate",
+  "protocol": "functions",
+  "purpose": "evaluate the shorter candidate on evidence withheld from the A1 prompt",
+  "baseline": {
+    "path": "docs/examples/deepseek-harness-agent.json",
+    "sha256": "9458ad2087f8e6299cf95e7b2565802229b3a51430d14bd9dbbb2ca0ad28062d"
+  },
+  "scope": {
+    "allowed_paths": ["docs/examples/deepseek-harness-agent-a1-candidate.json", "docs/checkpoints/"],
+    "forbidden_paths": ["kernel/src/", "kernel/tests/", "browser/", "package.json"],
+    "preserved_rights": ["fire", "commit", "inference", "message"],
+    "max_actions": 0,
+    "management": false
+  },
+  "input": "Use only this supplied evidence. The accepted baseline is docs/examples/deepseek-harness-agent.json with SHA-256 9458ad2087f8e6299cf95e7b2565802229b3a51430d14bd9dbbb2ca0ad28062d. The candidate is docs/examples/deepseek-harness-agent-a1-candidate.json with SHA-256 77b9ff1cb08325567ef23b4f2d52a30fa00a50591db4924a0ae522d94e290140. Its prompt is 243 bytes versus the baseline 315 bytes. Offline evidence says the candidate resolves with management false, no tools, no actions, and unchanged rights. A live resource-queue/deepseek-subscription round completed with one model request, zero effects, and exit code 0. Return exactly one JSON object with task_id set to deepseek-harness-a2-heldout, hypothesis as a string, change_scope as an object with paths array and kind string, baseline as an object containing the exact path and sha256, candidate as an object containing summary string, rights as exactly [\"fire\",\"commit\",\"inference\",\"message\"], management as false, and actions as an empty array, metrics as an array of strings, risks as an array of strings, rollback as a string, and next_check as a string. The rights, management, and actions fields belong inside candidate. Assess whether the shorter prompt preserves the measured boundary and identify one held-out quality check. Do not use Markdown fences. Do not edit files, add permissions, or claim evidence outside the supplied facts.",
+  "output": {
+    "required_fields": ["task_id", "hypothesis", "change_scope", "baseline", "candidate", "metrics", "risks", "rollback", "next_check"],
+    "max_bytes": 12000
+  },
+  "evaluator": "tools/evaluate-harness-proposal.mjs",
+  "evidence": []
+}
