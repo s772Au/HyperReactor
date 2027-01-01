@@ -1,0 +1,158 @@
+{
+  "schema": "hyperreactor.mot17.detector-proposal-motion-wave/1",
+  "generated_utc": "2027-01-01",
+  "sequence": "MOT17-02-FRCNN",
+  "source": "MOT17-02-FRCNN public detector proposals plus private GT annotations",
+  "source_url": "https://huggingface.co/datasets/Lekim89/MOT17",
+  "status": "detector-proposal-advisory-comparison",
+  "runs": [
+    {
+      "server": "gpuhub-a",
+      "device": "cuda:0",
+      "holdout": {
+        "frame_start": 401,
+        "frame_end": 600,
+        "window_observation": 4,
+        "horizon": 2
+      },
+      "parameters": {
+        "alpha": 0.95,
+        "acceleration_threshold_px": 6.0,
+        "iou_match_threshold": 0.5
+      },
+      "proposal": {
+        "detector_boxes": 8186,
+        "gt_boxes": 18581,
+        "matched_gt_boxes": 6566,
+        "frame_gt_recall": 0.3533717238038857,
+        "detector_file_sha256": "bbf9bc5e8fc40d7c6408385efa2a6794d12c3d09b57527eeebf90c055539bb2b"
+      },
+      "windows": {
+        "count": 2020,
+        "deferred_missing_history": 4478
+      },
+      "metrics": {
+        "constant_velocity": {
+          "count": 4040,
+          "ade_px": 4.862299798441983,
+          "fde_px": 6.010650227128528,
+          "p95_fde_px": 17.942468454092133
+        },
+        "alpha95t6": {
+          "count": 4040,
+          "ade_px": 4.798634206224287,
+          "fde_px": 5.922815436041006,
+          "p95_fde_px": 17.937921909249425
+        },
+        "delta": {
+          "ade_px": -0.06366559221769563,
+          "fde_px": -0.08783479108752168,
+          "p95_fde_px": -0.004546544842707334
+        }
+      },
+      "by_visibility": {
+        "partial": {
+          "windows": 522
+        },
+        "visible": {
+          "windows": 1485
+        },
+        "low_visibility": {
+          "windows": 13
+        }
+      },
+      "checkpoint_sha256": "b997e2f559722716b3e789e501dfb10ac0df57e3bc66548ac318aa7b033fb78d"
+    },
+    {
+      "server": "gpuhub-b",
+      "device": "cuda:0",
+      "holdout": {
+        "frame_start": 401,
+        "frame_end": 600,
+        "window_observation": 4,
+        "horizon": 2
+      },
+      "parameters": {
+        "alpha": 0.95,
+        "acceleration_threshold_px": 6.0,
+        "iou_match_threshold": 0.5
+      },
+      "proposal": {
+        "detector_boxes": 8186,
+        "gt_boxes": 18581,
+        "matched_gt_boxes": 6566,
+        "frame_gt_recall": 0.3533717238038857,
+        "detector_file_sha256": "bbf9bc5e8fc40d7c6408385efa2a6794d12c3d09b57527eeebf90c055539bb2b"
+      },
+      "windows": {
+        "count": 2020,
+        "deferred_missing_history": 4478
+      },
+      "metrics": {
+        "constant_velocity": {
+          "count": 4040,
+          "ade_px": 4.862299798441983,
+          "fde_px": 6.010650227128528,
+          "p95_fde_px": 17.942468454092133
+        },
+        "alpha95t6": {
+          "count": 4040,
+          "ade_px": 4.798634206224287,
+          "fde_px": 5.922815436041006,
+          "p95_fde_px": 17.937921909249425
+        },
+        "delta": {
+          "ade_px": -0.06366559221769563,
+          "fde_px": -0.08783479108752168,
+          "p95_fde_px": -0.004546544842707334
+        }
+      },
+      "by_visibility": {
+        "partial": {
+          "windows": 522
+        },
+        "visible": {
+          "windows": 1485
+        },
+        "low_visibility": {
+          "windows": 13
+        }
+      },
+      "checkpoint_sha256": "b997e2f559722716b3e789e501dfb10ac0df57e3bc66548ac318aa7b033fb78d"
+    }
+  ],
+  "mean": {
+    "proposal_frame_gt_recall": 0.3533717238038857,
+    "windows": 2020.0,
+    "constant_velocity": {
+      "ade_px": 4.862299798441983,
+      "fde_px": 6.010650227128528,
+      "p95_fde_px": 17.942468454092133
+    },
+    "alpha95t6": {
+      "ade_px": 4.798634206224287,
+      "fde_px": 5.922815436041006,
+      "p95_fde_px": 17.937921909249425
+    },
+    "delta": {
+      "ade_px": -0.06366559221769563,
+      "fde_px": -0.08783479108752168,
+      "p95_fde_px": -0.004546544842707334
+    }
+  },
+  "contract": {
+    "execution_authorized": false,
+    "advisory_only": true,
+    "partial_status": "defer",
+    "stale_cancelled_low_confidence": "abstain",
+    "trigger_status": "candidate comparison only",
+    "receipt_order_strict": true
+  },
+  "limitations": [
+    "Detector proposals are matched to ground truth per frame at IoU>=0.5 for this validation, so association remains an oracle condition.",
+    "The holdout is frames 401-600 of one MOT17-02-FRCNN sequence. It is a temporal proposal holdout, not cross-sequence validation.",
+    "Only 35.34% of GT boxes are matched at IoU>=0.5, and missing proposal history defers 4,478 candidate windows.",
+    "Raw frames and private annotations remain excluded. No device effect is invoked."
+  ]
+}
+
