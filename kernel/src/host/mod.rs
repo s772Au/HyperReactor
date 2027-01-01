@@ -1976,14 +1976,15 @@ impl Host {
     pub fn live_handles(&self) -> Vec<Handle> {
         let kernel = self.harness.kernel();
         kernel
-            .slots
+            .scheduler_slots()
             .iter()
-            .enumerate()
-            .filter(|(_, slot)| slot.state != crate::State::Vacant && slot.config.is_some())
-            .map(|(index, slot)| Handle {
-                kernel: kernel.id,
-                slot: index,
-                generation: slot.generation,
+            .filter_map(|&index| {
+                let slot = kernel.slots.get(index)?;
+                (slot.state != crate::State::Vacant && slot.config.is_some()).then_some(Handle {
+                    kernel: kernel.id,
+                    slot: index,
+                    generation: slot.generation,
+                })
             })
             .collect()
     }
