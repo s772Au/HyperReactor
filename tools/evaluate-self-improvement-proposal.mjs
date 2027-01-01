@@ -80,5 +80,3 @@ console.log(JSON.stringify({
   mode: candidate.mode,
   fixed_checks: task.scope.fixed_checks,
 }));
-
-
