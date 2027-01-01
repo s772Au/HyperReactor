@@ -1,7 +1,7 @@
 # 合并队列
 
-更新时间：2027-01-01 09:50 UTC
-当前基线：`origin/main` `487a684b2ac7465f4b5152d36bed84049538d574`
+更新时间：2027-01-01 09:54 UTC
+当前基线：`origin/main` `74532991c91947c5e31b50bf685146bda91b7125`
 
 ## 候选条件
 
@@ -15,12 +15,12 @@
 
 ## 当前候选
 
-当前候选（2027-01-01 09:50 UTC 快照）：
+当前候选（2027-01-01 09:54 UTC 快照）：
 
 - **#975** QA admission 批次（`qa/admission-wave1`，3 个原子提交，base 2e90b92d，5 文件）：本轮新提交；本地 452 lib/定向/all-targets 检查全通过，GitHub trigger/unix 已通过、core 运行中；等待独立复核，不自动合并。
 - **#977–#982** 为 #958 拆分出的 6 个单一职责候选：CI ratchets、audit journal 解耦、Chromium allowlist、Windows mitigations、EncodedBodyCache 边界、Clippy cleanup；均基于 b6ee47fd，等待各自当前头 CI 与独立复核。
-- **#973** mixed-load 租约测试、**#963** research-only evaluator、**#970** Harness Slice 2（base 69c90da6、当前 dirty，需 rebase）、**#972** ACL drop 回收（Windows 特权回归未验证且仅部分覆盖 #738）保持开放；**#968** 为本账本刷新。
-- 已合入/关闭，不再列为候选：**#962** 合入 `69c90da6`、**#966** 合入 `b6ee47fd`、**#939/#940** 已合入；**#956** 合入后 revert `226965c7`；**#958/#938/#960** 已关闭未合入；**#949** 合入后 revert `e48f6f02`。
+- **#973** mixed-load 租约测试、**#963** research-only evaluator、**#970** Harness Slice 2（已重放到 base 74532991）保持开放；**#968** 为本账本刷新。
+- 已合入/关闭，不再列为候选：**#962** 合入 `69c90da6`、**#966** 合入 `b6ee47fd`、**#972** 合入 `dbb61f4c`（不关闭 #738）、**#939/#940** 已合入；**#956** 合入后 revert `226965c7`；**#958/#938/#960** 已关闭未合入；**#949** 合入后 revert `e48f6f02`。
 
 此前 06:22 UTC 及更早的合并记录保留在下方历史段落；新候选以当前基线和当前候选清单为准。
 
@@ -47,8 +47,8 @@
 - #925 已合入当前 main，保持 research-only advisory。其 reference transcript、标签映射和 overlap abstention 边界不能进入发布门槛。
 - 当前没有待合入代码候选；本次治理刷新 #926 已合入。后续候选必须以 `1d31ff36a71a87e252cfc19581f6be4624908329` 为基线并重新跑独立 CI。
 
-## 2027-01-01 QA 治理续记（09:50 UTC）
+## 2027-01-01 QA 治理续记（09:54 UTC）
 
 - #966 已合入 `b6ee47fd`，恢复 #959 丢失的 4 个 kernel_contract 回归；#962 已合入 `69c90da6`；#958 已由 Governance 关闭未合入，其内容拆为 #977–#982 六个聚焦 PR。
 - 自动关闭记录仅为 #957（与 #958 重复且代码等价），未自动关闭任何开放 Issue；#972 与 #738 保持 open，等待生命周期契约、独立复核与 Windows 特权实机证据。
-- 基线更新后，当前候选以本页顶部 09:50 UTC 清单为准；`docs/coordination/CURRENT.md` 同步记录开放 PR/Issue 与清理证据。
+- 基线更新后，当前候选以本页顶部 09:54 UTC 清单为准；`docs/coordination/CURRENT.md` 同步记录开放 PR/Issue 与清理证据。
