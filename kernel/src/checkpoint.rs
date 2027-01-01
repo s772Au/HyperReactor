@@ -644,6 +644,37 @@ pub fn decode_envelope(bytes: &[u8]) -> Result<CheckpointEnvelope, CheckpointErr
     }
 }
 
+/// Read at most `max + 1` bytes from `reader` into a buffer whose initial
+/// allocation is capped at `max`. A metadata length is only a hint because the
+/// file can grow after it is checked; callers reject a returned length above
+/// `max` instead of letting `read_to_end` allocate without a bound.
+pub(crate) fn read_bounded<R: Read>(
+    reader: R,
+    max: u64,
+    initial_capacity: usize,
+) -> std::io::Result<Vec<u8>> {
+    let max = max.min(usize::MAX as u64);
+    let mut bytes = Vec::with_capacity(initial_capacity.min(max as usize));
+    let mut limited = reader.take(max.saturating_add(1));
+    limited.read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
+fn read_checkpoint_stream<R: Read>(
+    reader: R,
+    max: u64,
+    initial_capacity: usize,
+) -> Result<Vec<u8>, CheckpointError> {
+    let bytes = read_bounded(reader, max, initial_capacity)
+        .map_err(|e| CheckpointError::Io(e.to_string()))?;
+    if bytes.len() as u64 > max {
+        return Err(CheckpointError::Corrupt(
+            "checkpoint exceeds size bound".to_owned(),
+        ));
+    }
+    Ok(bytes)
+}
+
 /// Durable checkpoint file owner. Holds an exclusive owner marker for the whole
 /// lifetime of one Host; a stale marker whose process is gone is reclaimed.
 pub struct CheckpointStore {
@@ -773,8 +804,9 @@ impl CheckpointStore {
             Err(e) => return Err(CheckpointError::Io(format!("{}: {e}", self.path.display()))),
         };
         if meta.len() > MAX_CHECKPOINT_BYTES { return Err(CheckpointError::Corrupt("checkpoint exceeds size bound".to_owned())); }
-        let mut bytes = Vec::with_capacity(meta.len() as usize);
-        File::open(&self.path).map_err(|e| CheckpointError::Io(format!("{}: {e}", self.path.display())))?.read_to_end(&mut bytes).map_err(|e| CheckpointError::Io(e.to_string()))?;
+        let file = File::open(&self.path)
+            .map_err(|e| CheckpointError::Io(format!("{}: {e}", self.path.display())))?;
+        let bytes = read_checkpoint_stream(&file, MAX_CHECKPOINT_BYTES, meta.len() as usize)?;
         decode_envelope(&bytes).map(Some)
     }
     /// Atomically replace the primary with a sealed payload of `revision`.
@@ -1541,5 +1573,41 @@ mod lock_tests {
         drop(next);
         assert!(!lock_path.exists());
         let _ = fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod bounded_read_tests {
+    use super::*;
+    use std::io::Cursor;
+
+    #[test]
+    fn bounded_read_stops_after_limit_plus_one() {
+        let mut source = Cursor::new(vec![b'x'; 100]);
+        let bytes = read_bounded(&mut source, 64, 8).unwrap();
+        assert_eq!(bytes.len(), 65, "a bounded read stops at max + 1 bytes");
+        assert_eq!(
+            source.position(),
+            65,
+            "the reader is not drained past the cap"
+        );
+    }
+
+    #[test]
+    fn checkpoint_stream_rejects_a_reader_past_the_limit() {
+        let source = Cursor::new(vec![b'x'; 100]);
+        match read_checkpoint_stream(source, 64, 8) {
+            Err(CheckpointError::Corrupt(message)) => {
+                assert_eq!(message, "checkpoint exceeds size bound")
+            }
+            other => panic!("expected a corrupt size-bound refusal, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn checkpoint_stream_accepts_the_exact_limit() {
+        let source = Cursor::new(vec![b'x'; 64]);
+        let bytes = read_checkpoint_stream(source, 64, 8).unwrap();
+        assert_eq!(bytes, vec![b'x'; 64]);
     }
 }

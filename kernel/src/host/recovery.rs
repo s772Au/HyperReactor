@@ -1142,7 +1142,7 @@ fn self_test_marker_refusal(checkpoint: &Path, bytes: &[u8], revision: u64) -> R
 /// checkpoint is a --self-test artifact. Reads files only; never rewrites them.
 pub fn self_test_artifact_refusal(config: &HostConfig) -> Option<String> {
     let path = config.checkpoint_startup_path().ok().flatten()?;
-    let bytes = std::fs::read(&path).ok()?;
+    let bytes = read_checkpoint_bytes(&path).ok()??;
     let envelope = crate::checkpoint::decode_envelope(&bytes).ok()?;
     match self_test_marker_refusal(&path, &bytes, envelope.payload.revision) {
         Ok(Some(reason)) => Some(reason), Ok(None) => None, Err(error) => Some(error),
@@ -1156,7 +1156,18 @@ fn read_checkpoint_bytes(path: &Path) -> Result<Option<Vec<u8>>, String> {
         Err(error) => return Err(format!("cannot stat checkpoint {}: {error}", path.display())),
     };
     if meta.len() > crate::checkpoint::MAX_CHECKPOINT_BYTES { return Err("checkpoint exceeds size bound".to_owned()); }
-    std::fs::read(path).map(Some).map_err(|e| format!("cannot read checkpoint {}: {e}", path.display()))
+    let file = std::fs::File::open(path)
+        .map_err(|e| format!("cannot read checkpoint {}: {e}", path.display()))?;
+    let bytes = crate::checkpoint::read_bounded(
+        &file,
+        crate::checkpoint::MAX_CHECKPOINT_BYTES,
+        meta.len() as usize,
+    )
+    .map_err(|e| format!("cannot read checkpoint {}: {e}", path.display()))?;
+    if bytes.len() as u64 > crate::checkpoint::MAX_CHECKPOINT_BYTES {
+        return Err("checkpoint exceeds size bound".to_owned());
+    }
+    Ok(Some(bytes))
 }
 
 #[cfg(feature = "sqlite")]
