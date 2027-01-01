@@ -1,7 +1,7 @@
 # 当前主线
 
-更新时间：2027-01-01 06:22 UTC
-核验基线：`origin/main` `1d31ff36a71a87e252cfc19581f6be4624908329`
+更新时间：2027-01-01 09:19 UTC
+核验基线：`origin/main` `cc1f614ccbdb9cfce490d478c20c5310d086ee58`
 
 ## 已核验完成
 
@@ -108,3 +108,11 @@
 - #925 记录 SLUE-HVB real frozen-head calibration baseline，数据来源、CC BY 4.0、split hash、query/none 映射、overlap abstention 和 execution_authorized=false 边界均已公开。
 - 该记录使用 reference transcript，源 taxonomy 没有 stop/redirect 标签，不能解释为 ASR、真人对话、实时延迟或生产 Trigger 准确率。
 - 当前主线已核验到 `1d31ff36a71a87e252cfc19581f6be4624908329`，没有待合入的代码 PR；本次治理刷新 #926 已合入。
+
+## 2027-01-01 QA 缺陷治理续记（09:19 UTC）
+
+- 本轮核验基线 `origin/main` `cc1f614ccbdb9cfce490d478c20c5310d086ee58`；trigger-regression 与 unix-adapter 通过，core 在快照时仍在运行。此前 #949 调度分区合入 `a870f1e2` 后因未完成完整 CI 门禁被 revert `e48f6f02`；#939（desktop nonUniform）、#940（parser 封口重放）已合入；#956 A4 聚合合入 `9db455d4` 后因未经评审被 revert `226965c7`。
+- 开放 PR 快照为 #966、#963、#962、#958；开放 Issue 15 个，均未在本轮自动关闭。自动关闭记录：#957 与 #958 代码差异完全一致（仅缺少 main 已合入研究文档），由 QA 以零歧义重复关闭并留取代与重开条件，#958 随后由 Governance 关闭且均保留分支/历史；#938 亦由 Governance 关闭。
+- #959 已合入 `842b0a7d`，但外部协作者强推的单提交 `812ba114` 丢失了 `kernel/tests/kernel_contract.rs` 的 4 个回归，且未保留原子提交历史；该合入不满足 QA 工程门禁。测试补救 PR #966（3 个原子测试提交：抖动到期、CatchUp 债务上限、热编辑 Skip/Coalesce）已基于当前 main 创建，`kernel_contract` 52 项通过，等待 CI/复核。
+- 开放 Issue 复核：#916、#915、#894、#854、#946、#842、#791、#738、#727、#717、#514、#513、#493、#481、#10 均保持 open；#842、#738 已补 `needs-decision` 标签与客观审计意见，#854、#791 及 #939/#940/#938 补齐审计标签；不自动关闭需产品/安全/架构决策或外部协作的条目。
+- QA 文档刷新 PR #960 已被 Governance 以基线过旧为由关闭并说明由当前治理刷新取代；该分支与原文保留，未删除历史。
