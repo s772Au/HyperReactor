@@ -15,7 +15,16 @@
 use super::audit_index::{redact_event, validate_redacted_record, AuditRecord};
 use crate::obs::ObsEvent;
 use serde::{Deserialize, Serialize};
-use std::{fs::{self, File, OpenOptions}, io::Write, path::{Path, PathBuf}, sync::{Arc, Mutex, MutexGuard, PoisonError}};
+use std::{
+    fs::{self, File, OpenOptions},
+    io::Write,
+    path::{Path, PathBuf},
+    sync::{
+        Arc, Mutex, PoisonError,
+        mpsc::{self, Receiver, SyncSender, TrySendError},
+    },
+    thread::{self, JoinHandle},
+};
 
 const JOURNAL_VERSION: u8 = 1;
 /// Hard upper bound for journal readback, equal to the maximum configurable
@@ -65,12 +74,66 @@ struct JournalState {
     io_failed: bool,
 }
 
+const JOURNAL_QUEUE_CAPACITY: usize = 1024;
+
+enum JournalMessage {
+    Event(ObsEvent),
+    Flush(mpsc::Sender<()>),
+    Shutdown,
+}
+
+struct JournalInner {
+    sender: SyncSender<JournalMessage>,
+    stats: Arc<Mutex<AuditJournalStats>>,
+    worker: Mutex<Option<JoinHandle<()>>>,
+}
+
+impl Drop for JournalInner {
+    fn drop(&mut self) {
+        let _ = self.sender.send(JournalMessage::Shutdown);
+        if let Some(worker) = self
+            .worker
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+        {
+            let _ = worker.join();
+        }
+    }
+}
+
+fn journal_worker(
+    mut state: JournalState,
+    receiver: Receiver<JournalMessage>,
+    max_bytes: u64,
+    fsync_each_record: bool,
+    stats: Arc<Mutex<AuditJournalStats>>,
+) {
+    while let Ok(message) = receiver.recv() {
+        match message {
+            JournalMessage::Event(event) => {
+                DurableAuditJournal::append_one(
+                    &mut state,
+                    &event,
+                    max_bytes,
+                    fsync_each_record,
+                    &stats,
+                );
+            }
+            JournalMessage::Flush(done) => {
+                let _ = done.send(());
+            }
+            JournalMessage::Shutdown => break,
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct DurableAuditJournal {
     path: PathBuf,
     max_bytes: u64,
     fsync_each_record: bool,
-    state: Arc<Mutex<JournalState>>,
+    inner: Arc<JournalInner>,
 }
 impl std::fmt::Debug for DurableAuditJournal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -159,27 +222,117 @@ impl DurableAuditJournal {
         let summary = validate_bytes(&existing, max_bytes, path)?;
         let file = OpenOptions::new().read(true).append(true).create(true).open(path).map_err(|e| format!("cannot open audit journal {}: {e}", path.display()))?;
         let state = JournalState { file, size: summary.bytes, next_seq: summary.entries.last().map_or(1, |l| l.journal_seq + 1), last_hash: summary.last_hash, lines: summary.entries.len() as u64, appended: 0, dropped_capacity: 0, write_errors: 0, io_failed: false };
-        Ok(Self { path: path.to_path_buf(), max_bytes, fsync_each_record, state: Arc::new(Mutex::new(state)) })
+        let stats = Arc::new(Mutex::new(AuditJournalStats {
+            lines_on_disk: summary.entries.len() as u64,
+            bytes_on_disk: summary.bytes,
+            ..AuditJournalStats::default()
+        }));
+        let (sender, receiver) = mpsc::sync_channel(JOURNAL_QUEUE_CAPACITY);
+        let worker_stats = Arc::clone(&stats);
+        let worker = thread::Builder::new()
+            .name("audit-journal-writer".to_owned())
+            .spawn(move || {
+                journal_worker(state, receiver, max_bytes, fsync_each_record, worker_stats)
+            })
+            .map_err(|e| format!("cannot start audit journal writer: {e}"))?;
+        Ok(Self {
+            path: path.to_path_buf(),
+            max_bytes,
+            fsync_each_record,
+            inner: Arc::new(JournalInner {
+                sender,
+                stats,
+                worker: Mutex::new(Some(worker)),
+            }),
+        })
     }
 
-    fn lock(&self) -> MutexGuard<'_, JournalState> { self.state.lock().unwrap_or_else(PoisonError::into_inner) }
-
-    /// Called synchronously by the bus observer. Performs the redaction first,
-    /// then at most one bounded append (and optional sync_data). If the cap is
-    /// reached the record is dropped and counted; if I/O fails the journal
-    /// becomes fail-stop (later records are not appended; readback detects any
-    /// partial tail). Raw event data is never written.
+    /// Queue one event for the dedicated writer. The bus observer never takes a
+    /// file lock or performs disk I/O. If the bounded queue is full, the event
+    /// is dropped and counted rather than delaying the real-time path.
     pub fn append(&self, event: &ObsEvent) {
+        match self
+            .inner
+            .sender
+            .try_send(JournalMessage::Event(event.clone()))
+        {
+            Ok(()) => {}
+            Err(TrySendError::Full(_)) => {
+                let mut stats = self
+                    .inner
+                    .stats
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
+                stats.dropped_capacity = stats.dropped_capacity.saturating_add(1);
+            }
+            Err(TrySendError::Disconnected(_)) => {
+                let mut stats = self
+                    .inner
+                    .stats
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
+                stats.write_errors = stats.write_errors.saturating_add(1);
+            }
+        }
+    }
+
+    /// Wait until all events queued before this call have been processed.
+    /// Operator stats and Host shutdown use this fence before reading bytes.
+    fn flush(&self) {
+        let (done, ready) = mpsc::channel();
+        if self.inner.sender.send(JournalMessage::Flush(done)).is_ok() {
+            let _ = ready.recv();
+        }
+    }
+
+    fn stats_snapshot(&self) -> AuditJournalStats {
+        self.flush();
+        *self
+            .inner
+            .stats
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn append_one(
+        state: &mut JournalState,
+        event: &ObsEvent,
+        max_bytes: u64,
+        fsync_each_record: bool,
+        stats: &Arc<Mutex<AuditJournalStats>>,
+    ) {
         let record = redact_event(event);
-        let mut state = self.lock();
-        if state.io_failed { return; }
-        let unsigned = JournalUnsigned { v: JOURNAL_VERSION, journal_seq: state.next_seq, prev: &state.last_hash, record: &record };
+        if state.io_failed {
+            return;
+        }
+        let unsigned = JournalUnsigned {
+            v: JOURNAL_VERSION,
+            journal_seq: state.next_seq,
+            prev: &state.last_hash,
+            record: &record,
+        };
         let mut bytes = match serde_json::to_vec(&unsigned) {
             Ok(bytes) if bytes.last() == Some(&b'}') => bytes,
-            Ok(_) | Err(_) => { state.write_errors = state.write_errors.saturating_add(1); state.io_failed = true; return; }
+            Ok(_) | Err(_) => {
+                state.write_errors = state.write_errors.saturating_add(1);
+                state.io_failed = true;
+                stats
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .write_errors = state.write_errors;
+                return;
+            }
         };
-        if state.size.saturating_add((bytes.len() as u64).saturating_add(HASH_SUFFIX_NET_BYTES)) > self.max_bytes {
+        if state
+            .size
+            .saturating_add((bytes.len() as u64).saturating_add(HASH_SUFFIX_NET_BYTES))
+            > max_bytes
+        {
             state.dropped_capacity = state.dropped_capacity.saturating_add(1);
+            stats
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .dropped_capacity = state.dropped_capacity;
             return;
         }
         let hash = crate::checkpoint::hex_bytes(&crate::native::sha256(&bytes));
@@ -190,7 +343,13 @@ impl DurableAuditJournal {
         bytes.extend_from_slice(br#","hash":""#);
         bytes.extend_from_slice(hash.as_bytes());
         bytes.extend_from_slice(b"\"}\n");
-        let written = state.file.write_all(&bytes).and_then(|()| if self.fsync_each_record { state.file.sync_data() } else { Ok(()) });
+        let written = state.file.write_all(&bytes).and_then(|()| {
+            if fsync_each_record {
+                state.file.sync_data()
+            } else {
+                Ok(())
+            }
+        });
         match written {
             Ok(()) => {
                 state.size += bytes.len() as u64;
@@ -198,10 +357,22 @@ impl DurableAuditJournal {
                 state.next_seq += 1;
                 state.last_hash = hash;
                 state.appended += 1;
+                let mut current = stats.lock().unwrap_or_else(PoisonError::into_inner);
+                current.appended = state.appended;
+                current.lines_on_disk = state.lines;
+                current.bytes_on_disk = state.size;
+                // Queue saturation is recorded by the producer. Preserve it
+                // while merging the writer's on-disk counters.
+                current.dropped_capacity = current.dropped_capacity.max(state.dropped_capacity);
+                current.write_errors = current.write_errors.max(state.write_errors);
             }
             Err(_) => {
                 state.write_errors = state.write_errors.saturating_add(1);
                 state.io_failed = true;
+                stats
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .write_errors = state.write_errors;
             }
         }
     }
@@ -210,8 +381,7 @@ impl DurableAuditJournal {
     pub fn max_bytes(&self) -> u64 { self.max_bytes }
     pub fn fsync_each_record(&self) -> bool { self.fsync_each_record }
     pub fn stats(&self) -> AuditJournalStats {
-        let state = self.lock();
-        AuditJournalStats { appended: state.appended, dropped_capacity: state.dropped_capacity, write_errors: state.write_errors, lines_on_disk: state.lines, bytes_on_disk: state.size }
+        self.stats_snapshot()
     }
 }
 
@@ -238,6 +408,7 @@ mod tests {
         let ev2 = ObsEvent { seq: 2, at_us: 200, kind: EventKind::RoundFinished, trigger: None, round: Some(1), data: json!({"count": 2}) };
         journal.append(&ev1);
         journal.append(&ev2);
+        let _ = journal.stats();
 
         let raw = fs::read_to_string(&path).unwrap();
         let lines: Vec<&str> = raw.lines().collect();
