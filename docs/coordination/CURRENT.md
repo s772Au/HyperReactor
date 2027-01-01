@@ -1,7 +1,7 @@
 # 当前主线
 
-更新时间：2027-01-01 20:04 UTC
-核验基线：`origin/main` `0493eb922e96d717ca6da8e7698de74997b2bc6d`
+更新时间：2027-01-01 20:17 UTC
+核验基线：`origin/main` `85ed72446aaf02235ec1a65aa83fd58435032cc2`
 
 ## 已核验完成
 
@@ -268,6 +268,10 @@
 
 ## 2027-01-01 QA 缺陷治理循环（20:04 UTC）
 
-- 当前核验基线为 `origin/main` `0493eb922e96d717ca6da8e7698de74997b2bc6d`（`Publish AMI rank16 held-out lower-bound diagnostic (#1098)`，接续 `9172b353`/`00b34e24` rank16/rank32 研究）。开放 PR 快照 3 个：**#1089**（本账本刷新，docs-only）、**#1088**（audit-journal 修复，head `955d9fe1`，base `0493eb92`；三个提交 3b61d70a 会计修复 + e0da480d 协作者 docs 对齐 + 955d9fe1 格式折回，独立复核 PASS、根代理门控通过，CI 重跑中）与 **#1079**（research MOT17 fixed velocity，base `112202b5`）。开放 Issue 11 个、本轮 QA 机械关闭 0。
-- #1088 已按复核要求在三项 CI 全绿后从 559bf9ed 重放到当前 main 0493eb92；新 head 955d9fe1 保持三提交与五文件范围；qa-audit-journal-drop-count 认领保持 active。独立复核 PASS 针对会计修复 3b61d70a/先前 b398f848，协作者 docs/格式折回保留并纳入 claim。
-- #1089 亦按复核要求从 00b34e24 重放到 0493eb92；先前 #1053/#1076/#1084/#1093 合并/取代事实与 checkpoint README 残余、obs 契约对齐记录保持。
+
+## 2027-01-01 QA 缺陷治理循环（20:17 UTC）
+
+- 当前核验基线为 `origin/main` `85ed72446aaf02235ec1a65aa83fd58435032cc2`（**#1088 合入 `fix(audit-journal): sum queue-full and byte-cap drops accurately`**；此前主线依次为 `d9473cd0` AMI rank32 int8、`0493eb92` AMI rank16、`00b34e24` AMI rank32 等研究证据，不属本轮代码修复）。开放 PR 快照 2 个：**#1089**（本账本刷新，docs-only）与 **#1079**（research MOT17 fixed velocity，base `112202b5`）。开放 Issue 11 个、本轮 QA 机械关闭 0。
+- **#1088 已合入 `85ed7244`**（原 head `955d9fe1`，base `0493eb92`，三项 GitHub CI 全绿后合并）：包含本代理会计修复 `3b61d70a`（queue-full/byte-cap 丢弃在共享 stats 累加、write_errors 两来源累加、移除 state 镜像/max 覆盖）、协作者 `e0da480d` 的 `docs/CONFIG.md`/`docs/OBSERVABILITY.md`/`kernel/src/host/config.rs` 异步契约对齐、以及 `955d9fe1` 两行 FIELDS 格式折回；独立复核 PASS、根代理 durable 13/lib 3/check/fmt/clippy/complexity 通过。`qa-audit-journal-drop-count` 的 `kernel/src/host/audit_journal.rs`、`kernel/tests/durable_audit_journal.rs`、`docs/OBSERVABILITY.md`、`docs/CONFIG.md`、`kernel/src/host/config.rs` 认领全部释放。
+- 当前无活动代码认领，仅 docs/coordination；此前 #1053/7e87823f、#1076/2aa02532、#1084/bf6e7e27、#1068/d92b688a、#1062/4ca385d7、#1055/3062b133、#1056/8dcd5fa6 等合入与释放保持；#1093 已 superseded by #1088。
+- 残余/复审：checkpoint bundle README 路径措辞仍为非阻塞文档残余；triggers/budget/admission 在最新基线无新候选；obs audit-journal 修复随 #1088 落地后，`docs/CONFIG.md:217` 的旧慢盘同步 emit 说明已由协作者 docs 提交对齐。
