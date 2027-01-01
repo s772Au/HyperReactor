@@ -1,0 +1,122 @@
+{
+  "schema": "hyperreactor.slue-hvb.asr-consistency-reseed-wave/1",
+  "generated_utc": "2027-01-01",
+  "source": "ASAPP SLUE-HVB / Gridspace-Stanford Harper Valley",
+  "license": "CC BY 4.0",
+  "audio_model": "openai/whisper-tiny",
+  "text_model": "distilbert-base-multilingual-cased",
+  "encoders": "frozen",
+  "trainable": "192-unit query/none fusion head with four bounded transcript variants per training row",
+  "results": [
+    {
+      "server": "GPUHub-A",
+      "task_id": "hvb-asr-consistency-head-gpuhub-a-20270101",
+      "seed": 201,
+      "metrics": {
+        "clean_accuracy": 0.9,
+        "clean_macro_f1": 0.9,
+        "corrupt_accuracy": 0.8791666666666667,
+        "corrupt_macro_f1": 0.8791645688293199,
+        "non_overlap_rows": 194,
+        "clean_non_overlap_accuracy": 0.9072164948453608,
+        "corrupt_non_overlap_accuracy": 0.8865979381443299,
+        "overlap_forced_abstain_rate": 1.0,
+        "threshold": 0.7,
+        "clean_selective_rows": 185,
+        "clean_selective_coverage": 0.9536082474226805,
+        "clean_selective_accuracy": 0.9243243243243243,
+        "corrupt_selective_rows": 181,
+        "corrupt_selective_coverage": 0.9329896907216495,
+        "corrupt_selective_accuracy": 0.9171270718232044,
+        "asr_empty_rows": 0,
+        "p95_ms_head_only": 0.243607
+      },
+      "checkpoint_bytes": 899145,
+      "checkpoint_sha256": "d489cb20d7534ad751957ede1d27f16e122393f241ec9de5bbb1d7d90c967012"
+    },
+    {
+      "server": "GPUHub-B",
+      "task_id": "hvb-asr-consistency-head-gpuhub-b-20270101",
+      "seed": 202,
+      "metrics": {
+        "clean_accuracy": 0.9125,
+        "clean_macro_f1": 0.9124863259884357,
+        "corrupt_accuracy": 0.925,
+        "corrupt_macro_f1": 0.9249791608780217,
+        "non_overlap_rows": 194,
+        "clean_non_overlap_accuracy": 0.9175257731958762,
+        "corrupt_non_overlap_accuracy": 0.9329896907216495,
+        "overlap_forced_abstain_rate": 1.0,
+        "threshold": 0.7,
+        "clean_selective_rows": 182,
+        "clean_selective_coverage": 0.9381443298969072,
+        "clean_selective_accuracy": 0.945054945054945,
+        "corrupt_selective_rows": 186,
+        "corrupt_selective_coverage": 0.9587628865979382,
+        "corrupt_selective_accuracy": 0.9354838709677419,
+        "asr_empty_rows": 0,
+        "p95_ms_head_only": 0.249433
+      },
+      "checkpoint_bytes": 899145,
+      "checkpoint_sha256": "887bcc6e5db7b495b44b9922e366e4a34334948a1a3d6a73d81747ec5ee85178"
+    }
+  ],
+  "mean_metrics": {
+    "clean_accuracy": 0.90625,
+    "clean_macro_f1": 0.9062431629942178,
+    "corrupt_accuracy": 0.9020833333333333,
+    "corrupt_macro_f1": 0.9020718648536707,
+    "clean_selective_coverage": 0.9458762886597938,
+    "clean_selective_accuracy": 0.9346896346896347,
+    "corrupt_selective_coverage": 0.9458762886597938,
+    "corrupt_selective_accuracy": 0.9263054713954731,
+    "p95_ms_head_only": 0.24652
+  },
+  "comparison_to_aug4": {
+    "aug4_mean_clean_accuracy": 0.94375,
+    "aug4_mean_corrupt_accuracy": 0.925,
+    "aug4_mean_p95_ms_head_only": 0.188317,
+    "clean_accuracy_delta": -0.03749999999999998,
+    "corrupt_accuracy_delta": -0.022916666666666696,
+    "p95_delta_ms": 0.05820299999999998
+  },
+  "trigger_replay": {
+    "statuses": [
+      "defer",
+      "suggestion",
+      "abstain",
+      "abstain",
+      "abstain",
+      "abstain",
+      "abstain"
+    ],
+    "receipt_order_strict": true,
+    "execution_authorized": false,
+    "effect_invoked": false
+  },
+  "selection": "negative-control",
+  "checkpoints": [
+    {
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/hvb-asr-consistency-reseed-gpuhub-a-20270101.pt",
+      "source_artifact": "SLUE-HVB-ASR-CONSISTENCY-RESEED-WAVE-20270101/hvb-asr-consistency-head-gpuhub-a-20270101/result.pt",
+      "bytes": 899145,
+      "sha256": "d489cb20d7534ad751957ede1d27f16e122393f241ec9de5bbb1d7d90c967012",
+      "status": "negative-control"
+    },
+    {
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/hvb-asr-consistency-reseed-gpuhub-b-20270101.pt",
+      "source_artifact": "SLUE-HVB-ASR-CONSISTENCY-RESEED-WAVE-20270101/hvb-asr-consistency-head-gpuhub-b-20270101/result.pt",
+      "bytes": 899145,
+      "sha256": "887bcc6e5db7b495b44b9922e366e4a34334948a1a3d6a73d81747ec5ee85178",
+      "status": "negative-control"
+    }
+  ],
+  "limitations": [
+    "Bounded SLUE-HVB slice with research dialog-act labels.",
+    "Decoder transcripts are generated offline in batches, not streaming microphone input.",
+    "Corruptions are bounded synthetic transcript perturbations, not measured microphone noise.",
+    "No source act maps to HyperReactor stop or redirect.",
+    "Cross-channel overlap is forced to abstain and outputs remain advisory.",
+    "The reseed regresses the published aug4 consistency candidate and must not be a default."
+  ]
+}
