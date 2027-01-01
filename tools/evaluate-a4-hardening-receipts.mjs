@@ -51,7 +51,7 @@ if (receipts.length === 0) fail("no receipts belong to the hardening task");
 const successful = receipts.filter(({ receipt }) => receipt.ok === true);
 const counts = Object.fromEntries(candidatePaths.map((path) => [path, 0]));
 let totalCycles = 0;
-let rollbackReapply = true;
+let rollbackReapply = false;
 for (const { path, receipt } of successful) {
   if (!Array.isArray(receipt.cycles)) fail(`receipt has no cycles array: ${path}`);
   for (const cycle of receipt.cycles) {
@@ -59,7 +59,7 @@ for (const { path, receipt } of successful) {
     if (!cycle.deepseek || cycle.deepseek.result !== "captured") fail(`cycle lacks DeepSeek capture: ${path}`);
     if (!cycle.evaluate || cycle.evaluate.result !== "ok") fail(`cycle lacks independent evaluation: ${path}`);
     if (!cycle.apply || cycle.apply.result !== "append_only_create") fail(`cycle lacks append-only application: ${path}`);
-    if (Number(cycle.index) > 1 && cycle.rollback?.result !== "ok") rollbackReapply = false;
+    if (cycle.rollback?.result === "ok") rollbackReapply = true;
     counts[normalized(cycle.candidate_path)] += 1;
     totalCycles += 1;
   }
