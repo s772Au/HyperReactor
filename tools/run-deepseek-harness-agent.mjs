@@ -205,6 +205,7 @@ async function main() {
   const capturePath = join(tempDir, "proposal.json");
   await writeFile(configPath, `${JSON.stringify(base, null, 2)}\n`, "utf8");
   let queueClaim = null;
+  let executionError = false;
   try {
     const claimResult = runPython(["queue_cli.py", "--root", args.queueRoot, "claim", "--group", args.queueGroup,
       "--owner", args.queueOwner, "--task", args.queueTask, "--lease-us", args.queueLeaseUs], args.queueRoot);
@@ -296,7 +297,7 @@ async function main() {
   } finally {
     await rm(tempDir, { recursive: true, force: true });
     if (queueClaim) {
-      const outcome = result.exit_code === 0 ? "done" : "failed";
+      const outcome = result.exit_code === 0 && !executionError ? "done" : "failed";
       const release = runPython(["queue_cli.py", "--root", args.queueRoot, "release", "--task", queueClaim.task_id,
         "--owner", queueClaim.owner, "--token", queueClaim.fence_token, "--outcome", outcome,
         "--detail", `DeepSeek harness ${result.outcome ?? "failed"}`], args.queueRoot);
