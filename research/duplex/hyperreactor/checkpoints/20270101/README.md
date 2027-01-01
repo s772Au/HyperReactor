@@ -1,0 +1,18 @@
+# HyperReactor checkpoint bundle - 2027-01-01
+
+This directory contains 54 small, non-empty Torch checkpoints from the two GPUHub training runs, totaling 27,120,462 bytes. Every entry is listed in manifest.json with its source artifact, byte count, SHA-256 and review status.
+
+## Intended use
+
+Load these files only through the public HyperReactor source adapters. They are advisory artifacts for Harness replay, comparison and further training. A checkpoint never authorizes an effect, emits a device coordinate or bypasses Host freshness, rights, cancellation and receipt checks.
+
+Inspect with PyTorch on CPU using torch.load(path, map_location="cpu", weights_only=False). The public source code remains the contract. Use the Trigger, specialist-observation, optical-flow, speech/text, target and motion adapters together with their lifecycle tests.
+
+## Review status
+
+advisory-candidate marks a small head useful for Harness comparison. negative-control records a method that did not beat the selected baseline. diagnostic records a retry, subset or holdout artifact useful for regression analysis. None of these labels promotes a production policy model.
+
+## Publication boundary
+
+The bundle excludes Whisper and DistilBERT base-model snapshots, raw audio, video frames, parquet files, derived private datasets, the four approximately 77 MB Faster R-CNN detector checkpoints, zero-byte placeholders, credentials, tokens and local absolute paths. The base snapshots and heavy detector models remain only in the private GPUHub workspace.
+

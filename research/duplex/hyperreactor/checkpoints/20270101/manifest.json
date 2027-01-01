@@ -1,0 +1,396 @@
+{
+  "schema": "hyperreactor.checkpoint-bundle/v1",
+  "generated_utc": "2027-01-01",
+  "count": 54,
+  "total_bytes": 27120462,
+  "scope": "Non-empty Torch checkpoints below 5 MB from the two GPUHub training runs",
+  "loading": "Use the public source adapters and torch.load(path, map_location=\"cpu\", weights_only=False) for inspection. Checkpoints are advisory artifacts and do not authorize effects.",
+  "exclusions": [
+    "Whisper and DistilBERT base-model snapshots",
+    "raw audio, video frames, parquet files and derived private datasets",
+    "four approximately 77 MB Faster R-CNN detector checkpoints",
+    "zero-byte placeholder outputs",
+    "credentials, tokens and local absolute paths"
+  ],
+  "files": [
+    {
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/ami-partial-revision-retry1-gpuhub-a-20270101.pt",
+      "source_artifact": "ami-partial-revision-retry1-gpuhub-a-20270101/result.pt",
+      "bytes": 899081,
+      "sha256": "9196c59d76a21e4b98db75dae270058d78d9b5c76fd02669c068d5179382460d",
+      "status": "advisory-candidate"
+    },
+    {
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/ami-partial-revision-retry1-gpuhub-b-20270101.pt",
+      "source_artifact": "ami-partial-revision-retry1-gpuhub-b-20270101/result.pt",
+      "bytes": 899081,
+      "sha256": "4dc5d73565795a0a2a47eea1e2d3184ebb27e8420dc542083009369e15ecb318",
+      "status": "advisory-candidate"
+    },
+    {
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/ami-partial-revision-retry2-gpuhub-a-20270101.pt",
+      "source_artifact": "ami-partial-revision-retry2-gpuhub-a-20270101/result.pt",
+      "bytes": 899081,
+      "sha256": "bc30b79ea442e9a063decfaa131082348271ec6091370f1a6e4e3fab86801ba5",
+      "status": "advisory-candidate"
+    },
+    {
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/ami-partial-revision-retry2-gpuhub-b-20270101.pt",
+      "source_artifact": "ami-partial-revision-retry2-gpuhub-b-20270101/result.pt",
+      "bytes": 899081,
+      "sha256": "b298abcd1e0622fbbdcfcb2d1a9e87129ea8b558852a408014f2008479ce95c5",
+      "status": "advisory-candidate"
+    },
+    {
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/ami-real-head-gpuhub-a-20270101.pt",
+      "source_artifact": "ami-real-head-gpuhub-a-20270101/result.pt",
+      "bytes": 899145,
+      "sha256": "a116d9030d5bcbd776ead95f3a402fc857d93dafcd7b99a18b925a7b136d4cb4",
+      "status": "advisory-candidate"
+    },
+    {
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/ami-real-head-gpuhub-b-20270101.pt",
+      "source_artifact": "ami-real-head-gpuhub-b-20270101/result.pt",
+      "bytes": 899145,
+      "sha256": "01c62cf8bcc8f5930b3daa487c26abc154a7e5e6e10763d3bff7be0bdad0031a",
+      "status": "advisory-candidate"
+    },
+    {
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/authored-control-head-holdout-retry1-gpuhub-a-20270101.pt",
+      "source_artifact": "authored-control-head-holdout-retry1-gpuhub-a-20270101/result.pt",
+      "bytes": 404809,
+      "sha256": "378ae627225ac42807fdd1f811399c48c911210eb324185826675b3d6e8e417e",
+      "status": "negative-control"
+    },
+    {
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/authored-control-head-holdout-retry1-gpuhub-b-20270101.pt",
+      "source_artifact": "authored-control-head-holdout-retry1-gpuhub-b-20270101/result.pt",
+      "bytes": 404809,
+      "sha256": "cf2d745bf05149f86628a1d497640dcdb9168d660fc36d131834856024dee714",
+      "status": "negative-control"
+    },
+    {
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/authored-control-head-holdout-retry2-gpuhub-a-20270101.pt",
+      "source_artifact": "authored-control-head-holdout-retry2-gpuhub-a-20270101/result.pt",
+      "bytes": 404809,
+      "sha256": "1580c2ad6a64f417dba6e799c38233cf59d5ec111c28c024ff86a5f57c6dc366",
+      "status": "diagnostic"
+    },
+    {
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/authored-control-head-holdout-retry2-gpuhub-b-20270101.pt",
+      "source_artifact": "authored-control-head-holdout-retry2-gpuhub-b-20270101/result.pt",
+      "bytes": 404809,
+      "sha256": "e3a78fb07536d649bc07c9db2454b58540fb455d48ec459a2e5109ed6aa4ac56",
+      "status": "diagnostic"
+    },
+    {
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/authored-control-head-retry2-gpuhub-a-20270101.pt",
+      "source_artifact": "authored-control-head-retry2-gpuhub-a-20270101/result.pt",
+      "bytes": 404809,
+      "sha256": "88d10ce20ce12f5fa7dbc1b714dd7c9d516519b6b99b27f2537f1faa0941761c",
+      "status": "diagnostic"
+    },
+    {
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/authored-control-head-retry2-gpuhub-b-20270101.pt",
+      "source_artifact": "authored-control-head-retry2-gpuhub-b-20270101/result.pt",
+      "bytes": 404809,
+      "sha256": "9c0c345b79088461951bc821512f375fd399abe9354aa7ee75b966cedf477ebb",
+      "status": "diagnostic"
+    },
+    {
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/hvb-asr-consistency-head-gpuhub-a-20270101.pt",
+      "source_artifact": "hvb-asr-consistency-head-gpuhub-a-20270101/result.pt",
+      "bytes": 899145,
+      "sha256": "230c6af64a9af0f11dc42093d4f0349685d68b19e98b8c9e1fd4671285b53b88",
+      "status": "negative-control"
+    },
+    {
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/hvb-asr-consistency-head-gpuhub-b-20270101.pt",
+      "source_artifact": "hvb-asr-consistency-head-gpuhub-b-20270101/result.pt",
+      "bytes": 899145,
+      "sha256": "c780c33876ae37049b071f076fd945dc8cb22fb712ec126afeae1c0a439a29ef",
+      "status": "negative-control"
+    },
+    {
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/hvb-asr-robust-head-gpuhub-a-20270101.pt",
+      "source_artifact": "hvb-asr-robust-head-gpuhub-a-20270101/result.pt",
+      "bytes": 899081,
+      "sha256": "d310e449f9d5c0368524b858c15a1abf578a8d8601875f14fb80aabe7a4ec93c",
+      "status": "advisory-candidate"
+    },
+    {
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/hvb-asr-robust-head-gpuhub-b-20270101.pt",
+      "source_artifact": "hvb-asr-robust-head-gpuhub-b-20270101/result.pt",
+      "bytes": 899081,
+      "sha256": "3c2819e6529af2a9a0b10d2088a6326c5beb76dde66b04a6e614bc9ccf5fb2d7",
+      "status": "advisory-candidate"
+    },
+    {
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/hvb-partial-revision-full-corrected-gpuhub-a-20270101.pt",
+      "source_artifact": "hvb-partial-revision-full-corrected-gpuhub-a-20270101/result.pt",
+      "bytes": 900809,
+      "sha256": "03ccdf9204bd3188b15473916151d2bb27dc916cc881e9b6202bacd3f9dec284",
+      "status": "diagnostic"
+    },
+    {
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/hvb-partial-revision-full-corrected-gpuhub-b-20270101.pt",
+      "source_artifact": "hvb-partial-revision-full-corrected-gpuhub-b-20270101/result.pt",
+      "bytes": 900809,
+      "sha256": "52343c7ec953b8b2509977b68b67a2b75c27d3e35d4358767d64ece5e83c38ec",
+      "status": "diagnostic"
+    },
+    {
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/hvb-partial-revision-full-corrected-v2-gpuhub-a-20270101.pt",
+      "source_artifact": "hvb-partial-revision-full-corrected-v2-gpuhub-a-20270101/result.pt",
+      "bytes": 900809,
+      "sha256": "4032609f5c7181053909c110b6a77f41c738a2c21e8b87383b39eac093a74035",
+      "status": "advisory-candidate"
+    },
+    {
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/hvb-partial-revision-full-corrected-v2-gpuhub-b-20270101.pt",
+      "source_artifact": "hvb-partial-revision-full-corrected-v2-gpuhub-b-20270101/result.pt",
+      "bytes": 900809,
+      "sha256": "3ce29a6a1ffe570267a4b1b42fabb19c1a81c45e6e899eb5e9e3705c9b3c1d2b",
+      "status": "advisory-candidate"
+    },
+    {
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/hvb-partial-revision-head-gpuhub-a-20270101.pt",
+      "source_artifact": "hvb-partial-revision-head-gpuhub-a-20270101/result.pt",
+      "bytes": 900809,
+      "sha256": "e71152e0652198cd7c6872b30489cc4db105ff57625151a61bf774bf8139aa51",
+      "status": "diagnostic"
+    },
+    {
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/hvb-partial-revision-head-gpuhub-b-20270101.pt",
+      "source_artifact": "hvb-partial-revision-head-gpuhub-b-20270101/result.pt",
+      "bytes": 900809,
+      "sha256": "ad3481cc53baea0c9b300498687a836fbd3c9831247c526b6e150d99d0e13984",
+      "status": "diagnostic"
+    },
+    {
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/hvb-partial-revision-subset-gpuhub-a-20270101.pt",
+      "source_artifact": "hvb-partial-revision-subset-gpuhub-a-20270101/result.pt",
+      "bytes": 900809,
+      "sha256": "c2d81386753bc60007f9a2fc0cc7f2821fd20eb73a895141f64728b63343fe89",
+      "status": "diagnostic"
+    },
+    {
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/hvb-partial-revision-subset-gpuhub-b-20270101.pt",
+      "source_artifact": "hvb-partial-revision-subset-gpuhub-b-20270101/result.pt",
+      "bytes": 900809,
+      "sha256": "65c3e96da46b1738712f89110d22b996e0c561909da470b0225dacc9a3be6462",
+      "status": "diagnostic"
+    },
+    {
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/hvb-real-head-rerun-gpuhub-a-20270101.pt",
+      "source_artifact": "hvb-real-head-rerun-gpuhub-a-20270101/result.pt",
+      "bytes": 899145,
+      "sha256": "b4db7e180263407c3d1fdd75293b02d027f7eab59433cfab59c723ac8c61aefb",
+      "status": "advisory-candidate"
+    },
+    {
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/hvb-real-head-rerun-gpuhub-b-20270101.pt",
+      "source_artifact": "hvb-real-head-rerun-gpuhub-b-20270101/result.pt",
+      "bytes": 899145,
+      "sha256": "c8a06fd3986a8c553a155845054bedf5919b87ed3a30bbc9927b157b35040c89",
+      "status": "advisory-candidate"
+    },
+    {
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/minds14-tiny-fusion-gpuhub-a-20270101.pt",
+      "source_artifact": "minds14-tiny-fusion-gpuhub-a-20270101/result.pt",
+      "bytes": 1207113,
+      "sha256": "f8e501e32189a72d793baaac91e10fd829f124adc09db3fb149e2cec6c6d26f0",
+      "status": "advisory-candidate"
+    },
+    {
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/minds14-tiny-fusion-gpuhub-b-20270101.pt",
+      "source_artifact": "minds14-tiny-fusion-gpuhub-b-20270101/result.pt",
+      "bytes": 1207113,
+      "sha256": "2eadf6458f3e7355d3da4d6a04f995254b225ea07c13b314ff80127329182d7d",
+      "status": "advisory-candidate"
+    },
+    {
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/mot17-fullframe-target-retry1-gpuhub-a-20270101.pt",
+      "source_artifact": "mot17-fullframe-target-retry1-gpuhub-a-20270101/result.pt",
+      "bytes": 96533,
+      "sha256": "7d78e97f053398bbc0aea5883a37eb6369bb3a059e5c7aade81fbf5af31dc075",
+      "status": "negative-control"
+    },
+    {
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/mot17-fullframe-target-retry1-gpuhub-b-20270101.pt",
+      "source_artifact": "mot17-fullframe-target-retry1-gpuhub-b-20270101/result.pt",
+      "bytes": 96533,
+      "sha256": "f502f6e97a969af95c68fe3dfef510a25f0f31dd2f5ed77d0cde81a4c8136931",
+      "status": "negative-control"
+    },
+    {
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/mot17-geometry-motion-gpuhub-a-20270101.pt",
+      "source_artifact": "mot17-geometry-motion-gpuhub-a-20270101/result.pt",
+      "bytes": 55551,
+      "sha256": "f0fe91d1833ec4a02974a1babd805447ebefb2feec37aabf45e043dcfb23eed7",
+      "status": "negative-control"
+    },
+    {
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/mot17-geometry-motion-gpuhub-b-20270101.pt",
+      "source_artifact": "mot17-geometry-motion-gpuhub-b-20270101/result.pt",
+      "bytes": 55551,
+      "sha256": "3e63f78e305918f667f4b5aed0ca0a244dd4e457078d55546f8dd2abd6295ea0",
+      "status": "negative-control"
+    },
+    {
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/mot17-optical-flow-dis-gpuhub-a-20270101.pt",
+      "source_artifact": "mot17-optical-flow-dis-gpuhub-a-20270101/result.pt",
+      "bytes": 183079,
+      "sha256": "3f812cbd30e8aeac7b68afa6555eee79df35ac0ceed53b195f83ed23f88dc179",
+      "status": "negative-control"
+    },
+    {
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/mot17-optical-flow-dis-gpuhub-b-20270101.pt",
+      "source_artifact": "mot17-optical-flow-dis-gpuhub-b-20270101/result.pt",
+      "bytes": 183079,
+      "sha256": "4387b8bc590cfeb2c017ff747d0fe1d6cd211800dd62d66899f0eb9ce0450883",
+      "status": "negative-control"
+    },
+    {
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/mot17-optical-flow-farneback-gpuhub-a-20270101.pt",
+      "source_artifact": "mot17-optical-flow-gpuhub-a-20270101/result.pt",
+      "bytes": 1383,
+      "sha256": "099fd02aa2da77881037bccb3ed29ac8c482ecb50fedee94d7f210e55d77665a",
+      "status": "negative-control"
+    },
+    {
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/mot17-optical-flow-farneback-gpuhub-b-20270101.pt",
+      "source_artifact": "mot17-optical-flow-gpuhub-b-20270101/result.pt",
+      "bytes": 1383,
+      "sha256": "099fd02aa2da77881037bccb3ed29ac8c482ecb50fedee94d7f210e55d77665a",
+      "status": "negative-control"
+    },
+    {
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/mot17-optical-flow-retry1-gpuhub-a-20270101.pt",
+      "source_artifact": "mot17-optical-flow-retry1-gpuhub-a-20270101/result.pt",
+      "bytes": 183079,
+      "sha256": "e62cbac1f8afa0d7025338d60445fdf6b941f6652639fbb16e549c4c49ce4599",
+      "status": "negative-control"
+    },
+    {
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/mot17-optical-flow-retry1-gpuhub-b-20270101.pt",
+      "source_artifact": "mot17-optical-flow-retry1-gpuhub-b-20270101/result.pt",
+      "bytes": 183079,
+      "sha256": "c3c5d42d55aa785fb3f408169a7dc704e40653fdfde6b290cdca90a27c5bde9d",
+      "status": "negative-control"
+    },
+    {
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/mot17-real-motion-cv-residual-gpuhub-a-20270101.pt",
+      "source_artifact": "mot17-real-motion-cv-residual-gpuhub-a-20270101/result.pt",
+      "bytes": 49279,
+      "sha256": "336b127be1cb22a87d0c842df2a2f43f10df53a196b1b86127d54ae67355aa8b",
+      "status": "negative-control"
+    },
+    {
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/mot17-real-motion-cv-residual-gpuhub-b-20270101.pt",
+      "source_artifact": "mot17-real-motion-cv-residual-gpuhub-b-20270101/result.pt",
+      "bytes": 49279,
+      "sha256": "c8017af4252bc9db2d1fce55c4dfaf9f2fb28ee4bca0f7347701a623f2f4a722",
+      "status": "negative-control"
+    },
+    {
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/mot17-real-motion-gpuhub-a-20270101.pt",
+      "source_artifact": "mot17-real-motion-gpuhub-a-20270101/result.pt",
+      "bytes": 82175,
+      "sha256": "fc24973499fa747ba0c08868a32a809f8b046f5552d4e6d1a39393fbe4c5fee5",
+      "status": "negative-control"
+    },
+    {
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/mot17-real-motion-gpuhub-b-20270101.pt",
+      "source_artifact": "mot17-real-motion-gpuhub-b-20270101/result.pt",
+      "bytes": 82175,
+      "sha256": "28c287bac19ce77e01a95c2b24dee452eb39fec0d7b266754e5e46ef08fef17d",
+      "status": "negative-control"
+    },
+    {
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/mot17-real-motion-residual-gpuhub-a-20270101.pt",
+      "source_artifact": "mot17-real-motion-residual-gpuhub-a-20270101/result.pt",
+      "bytes": 82175,
+      "sha256": "2292545e9cc47f9bc0bcea2e54b1265fc56039062ba52a7022ee9a9a58791999",
+      "status": "negative-control"
+    },
+    {
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/mot17-real-motion-residual-gpuhub-b-20270101.pt",
+      "source_artifact": "mot17-real-motion-residual-gpuhub-b-20270101/result.pt",
+      "bytes": 82175,
+      "sha256": "59dec1168dfdbadca1d16bc9564544ccce28539ba8b65471f721d9cc352a0cf0",
+      "status": "negative-control"
+    },
+    {
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/mot17-target-presence-gpuhub-a-20270101.pt",
+      "source_artifact": "mot17-target-presence-gpuhub-a-20270101/result.pt",
+      "bytes": 36237,
+      "sha256": "001835444cafe98f04b98c9b6c9e00e7e51aefe3386be6c0a897d7145c5c3c9c",
+      "status": "advisory-candidate"
+    },
+    {
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/mot17-target-presence-gpuhub-b-20270101.pt",
+      "source_artifact": "mot17-target-presence-gpuhub-b-20270101/result.pt",
+      "bytes": 36237,
+      "sha256": "70264524689fa89d2068aadccdec298e2c23d196f2381671d20895b5edf788fa",
+      "status": "advisory-candidate"
+    },
+    {
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/mot17-visual-motion-gpuhub-a-20270101.pt",
+      "source_artifact": "mot17-visual-motion-gpuhub-a-20270101/result.pt",
+      "bytes": 138405,
+      "sha256": "d2c36429c87232db275e855993421c013fb0ab75af8be2b32eed894b2f325b56",
+      "status": "negative-control"
+    },
+    {
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/mot17-visual-motion-gpuhub-b-20270101.pt",
+      "source_artifact": "mot17-visual-motion-gpuhub-b-20270101/result.pt",
+      "bytes": 138405,
+      "sha256": "e7bf682b65c5169da526bcdfde6ca8e727329696d1d37a89b821017761655b8a",
+      "status": "negative-control"
+    },
+    {
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/mot17-visual-motion-residual-gpuhub-a-20270101.pt",
+      "source_artifact": "mot17-visual-motion-residual-gpuhub-a-20270101/result.pt",
+      "bytes": 138405,
+      "sha256": "105305a22606fd5b70cd697735b4fa68397e4a2b587ee3f537134bc1d5054b65",
+      "status": "negative-control"
+    },
+    {
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/mot17-visual-motion-residual-gpuhub-b-20270101.pt",
+      "source_artifact": "mot17-visual-motion-residual-gpuhub-b-20270101/result.pt",
+      "bytes": 138405,
+      "sha256": "89b1921d1fdfe2bd69c63c9963be37fb49bb270cd99892aa9120d19c98fcda3c",
+      "status": "negative-control"
+    },
+    {
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/speech-commands-tiny-gpuhub-a-20270101.pt",
+      "source_artifact": "speech-commands-tiny-gpuhub-a-20270101/result.pt",
+      "bytes": 410633,
+      "sha256": "962ea6b02df6f530b941f7cbb2f580ad04aa756e194201bdb1fa794938ba0d56",
+      "status": "advisory-candidate"
+    },
+    {
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/speech-commands-tiny-gpuhub-b-20270101.pt",
+      "source_artifact": "speech-commands-tiny-gpuhub-b-20270101/result.pt",
+      "bytes": 410633,
+      "sha256": "f6f62fa21f66b820ef6c8e859cc1ddd77139f692da257fd9c60905317ae9a886",
+      "status": "advisory-candidate"
+    },
+    {
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/target-robust-seed88.pt",
+      "source_artifact": "target-motion-trigger-gpuhub-a-20270101/target-robust-seed88.pt",
+      "bytes": 1280597,
+      "sha256": "ba6108b2e6431f7be64717d1aa399caf1fbbe4d7f9c3dfa9ec1ed0fc9bb53c57",
+      "status": "advisory-candidate"
+    },
+    {
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/motion-robust-seed89.pt",
+      "source_artifact": "target-motion-trigger-gpuhub-b-20270101/motion-robust-seed89.pt",
+      "bytes": 87089,
+      "sha256": "bdb96e9275de5f49d85690692ddfa033ec5621261756b881bb00f8c1ec22fad7",
+      "status": "advisory-candidate"
+    }
+  ]
+}
+
