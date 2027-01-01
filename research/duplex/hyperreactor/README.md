@@ -31,6 +31,9 @@ metrics, so a checkout never silently downloads or executes a model.
   a device coordinate or an effect.
 - `motion_predictor.py` returns an advisory forecast. The Host still owns
   freshness, rights, cancellation and receipts.
+- `target_recognition_robust.py` and `motion_predictor_robust.py` exercise
+  synthetic distractors, blur, noise, partial occlusion, missing runs and
+  irregular intervals. Their outputs stay read-only or advisory.
 - `trigger_adapter_contract.py` and `trigger_model_adapter.py` expose the
   effect-free `hyperreactor.trigger.model-advice/1` envelope. A suggestion is
   never an authorization.
@@ -68,6 +71,18 @@ python research/duplex/hyperreactor/target_recognition.py \
   --device cuda:0 --seed 31 --steps 1000 --out /tmp/hr-target.json
 python research/duplex/hyperreactor/motion_predictor.py \
   --device cuda:0 --seed 37 --steps 1400 --out /tmp/hr-motion.json
+python research/duplex/hyperreactor/target_recognition_robust.py \
+  --device cuda:0 --seed 81 --steps 1400 \
+  --out /tmp/hr-target-robust/seed81.json
+python research/duplex/hyperreactor/target_recognition_robust.py \
+  --device cuda:0 --seed 84 --steps 1400 \
+  --out /tmp/hr-target-robust/seed84.json
+python research/duplex/hyperreactor/motion_predictor_robust.py \
+  --device cuda:0 --seed 83 --steps 1800 \
+  --out /tmp/hr-motion-robust/seed83.json
+python research/duplex/hyperreactor/motion_predictor_robust.py \
+  --device cuda:0 --seed 85 --steps 1800 \
+  --out /tmp/hr-motion-robust/seed85.json
 
 python research/duplex/hyperreactor/speech_commands_split.py \
   --source /path/to/speech-validation.parquet \
@@ -81,6 +96,12 @@ python research/duplex/hyperreactor/speech_commands_head.py \
   --device cuda:0 --seed 61 --epochs 25 --batch 16 --max-per-class 500 \
   --labels 0,1,2,3,4,5,6,7,8,9 --out /tmp/hr-speech-trigger/result.json
 ```
+
+## Environment and checkpoint handling
+
+The captured GPUHUB environment records Python 3.12.3, PyTorch 2.7.1+cu126 and CUDA runtime 12.6 on both servers. GPUHUB-A reports driver 595.84 and GPUHUB-B reports driver 595.91.07. The complete hardware and command snapshot is in `environment.json`.
+
+Each robust command writes a JSON result and a sibling `.pt` checkpoint below the `--out` path. Keep those outputs outside the checkout. This public tree commits source, SHA-256 checkpoint hashes and summarized metrics only. It contains no model weights or private training artifacts.
 
 ## Promotion boundary
 
