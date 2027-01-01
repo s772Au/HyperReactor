@@ -1,6 +1,6 @@
 # 公开实验记录
 
-更新时间：2027-01-01 05:05 UTC
+更新时间：2027-01-01 05:45 UTC
 这里只登记可公开复现的元数据。私有权重、密钥、原始音频和设备登录信息不进入仓库。
 
 ## GPUHub text-audio fast path
@@ -162,3 +162,18 @@
 - 覆盖 target seeds 81/84/86 与 motion seeds 83/85/87，运行于 GPUHub-A/B。
 - target 观察保持 read-only，motion 预测保持 advisory，场景与轨迹均为 synthetic。
 - 当前记录未提供 seed 对应的 GPUHub job、执行命令、环境版本和公开 artifact/hash 链接。该项只作研究索引，不进入 release gate、运行时准确率结论或设备动作决策。
+
+
+## Host specialist observation validation · #921
+
+- 基线：69c9d6bdf1e4f1a8affecfeaee54005ebbb10d4a
+- host::specialist_observation::advise 只做 schema、provenance、freshness、confidence、revocation 和 cancellation 校验。
+- 生命周期优先级为 revoked/cancelled、incomplete、stale、late、low-confidence。通过校验的结果仍是 effect-free suggestion，并固定 execution_authorized=false。
+- 单元测试覆盖建议、defer、stale、revoked、cancelled、late、错误 provenance/confidence 和 serde round trip。没有设备动作、权限变化、回执或真实模型准确率结论。
+
+## Dragonrange resident long-run · 2027-01-01
+
+- 当前 main 连续两次 npm run test:resident，每次 13 passed / 0 failed / 15 ignored，单次约 86 秒。
+- 测试使用可写的 TEMP/TMP/TMPDIR。默认临时目录仍会触发已知 WinError 5，记录为环境前提，不改成放宽权限。
+- 结束后没有新增 hr-host、cargo、rustc 或 npm 残留。原始日志只保留本地，不上传私有路径、凭据或整工作树。
+

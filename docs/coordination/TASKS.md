@@ -1,6 +1,6 @@
 # 可认领任务
 
-更新时间：2027-01-01 05:05 UTC
+更新时间：2027-01-01 05:45 UTC
 状态值使用 `available`、`claimed`、`blocked`、`review`、`done`。认领前必须先更新 `CLAIMS.md`。
 
 | ID | 优先级 | 目标 | 独占文件或目录 | 验收 | 状态 |
@@ -59,3 +59,6 @@
 | browser-json-context-release | 收窄 browser JSON context 与 turn release 生命周期 | 浏览器回归与资源释放检查 | done（#912） |
 | sse-terminal-event-kind | 统一 SSE terminal event kind 失败诊断 | transport 回归与文档同步 | done（#913） |
 | specialist-third-wave-evidence | 记录第三波 specialist robustness 观察 | synthetic/read-only/advisory，补 provenance 前不得晋级 | review（#914） |
+
+| specialist-host-observation | P1 | 在 Host 入口验证 specialist observation 的 provenance 与生命周期，保持 effect-free | kernel/src/host/specialist_observation.rs, kernel/src/host/mod.rs | 单元测试、拒绝优先级、serde 回归和 CI | done（#921） |
+

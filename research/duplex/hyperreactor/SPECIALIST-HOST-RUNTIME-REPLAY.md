@@ -12,7 +12,7 @@ The replay is advisory. It does not authorize coordinates, a device action or a 
 
 ## Host and ProgramCtx runtime checks
 
-The current `main` runtime was verified from commit `13785443bad562251b01a00598d1627f70842361`.
+The current `main` runtime was verified from commit `69c9d6bdf1e4f1a8affecfeaee54005ebbb10d4a`.
 
 The existing Host/ProgramCtx tests passed for the following boundary cases.
 
@@ -26,3 +26,4 @@ The replay uses synthetic specialist fixtures and does not claim production scre
 ## Rust Host-side validation
 
 The kernel now exposes `host::specialist_observation::advise`. It validates the same schema, provenance, freshness, confidence, revocation and cancellation rules before returning an effect-free `suggestion`, `defer` or `abstain` record. The function sets `execution_authorized=false` and never creates a device action or receipt. Its unit tests cover lifecycle precedence, late observations, malformed provenance and serde round trips.
+
