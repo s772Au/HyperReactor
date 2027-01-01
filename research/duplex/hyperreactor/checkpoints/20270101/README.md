@@ -1,6 +1,6 @@
 # HyperReactor checkpoint bundle - 2027-01-01
 
-This directory contains 64 small, non-empty Torch checkpoints from the two GPUHub training runs, totaling 33,533,336 bytes. Every entry is listed in manifest.json with its source artifact, byte count, SHA-256 and review status.
+This directory contains 66 small, non-empty Torch checkpoints from the two GPUHub training runs, totaling 35,927,594 bytes. Every entry is listed in manifest.json with its source artifact, byte count, SHA-256 and review status.
 
 ## Intended use
 
@@ -27,3 +27,6 @@ The AMI partial/revision low-dropout comparison is included with status negative
 
 
 The corrected Whisper-small ASR robust-head wave is documented in `../evidence/HVB-ASR-ROBUST-SMALL-WAVE-20270101.md` and includes two advisory-candidate checkpoints.
+
+
+The AMI Whisper-small real-head comparison is documented in `../evidence/AMI-REAL-HEAD-WHISPER-SMALL-WAVE-20270101.md` and is labeled `negative-control` because it did not improve the Whisper-tiny baseline.
