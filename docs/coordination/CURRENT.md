@@ -1,7 +1,7 @@
 # 当前主线
 
-更新时间：2027-01-01 05:05 UTC
-核验基线：`origin/main` `a9e01a96fc01d388e05e857a79cd0a04c5b81875`
+更新时间：2027-01-01 06:08 UTC
+核验基线：`origin/main` `6e67e7735f0fea7552e0e87625cbc17cdf8d57d1`
 
 ## 已核验完成
 
@@ -97,4 +97,11 @@
 - #912 清理浏览器 JSON context 与 turn release 的生命周期，保持释放和回执边界。
 - #913 统一 SSE terminal event kind 的失败诊断格式，并同步相关文档。
 - #914 是第三波 specialist robustness 研究记录。内容只使用 synthetic、read-only、advisory 观察，缺少 seed、GPUHub job、命令和公开 artifact/hash 的完整 provenance，不能进入运行时或发布门槛。
-- 当前主线已核验到 `a9e01a96fc01d388e05e857a79cd0a04c5b81875`。GitHub 中没有开放 PR。
+- 当前主线已核验到 `6e67e7735f0fea7552e0e87625cbc17cdf8d57d1`。GitHub 中没有开放 PR。
+
+
+## 2027-01-01 研究接续（#925）
+
+- #925 记录 SLUE-HVB real frozen-head calibration baseline，数据来源、CC BY 4.0、split hash、query/none 映射、overlap abstention 和 execution_authorized=false 边界均已公开。
+- 该记录使用 reference transcript，源 taxonomy 没有 stop/redirect 标签，不能解释为 ASR、真人对话、实时延迟或生产 Trigger 准确率。
+- 当前主线已核验到 `6e67e7735f0fea7552e0e87625cbc17cdf8d57d1`，GitHub 中没有开放 PR。
