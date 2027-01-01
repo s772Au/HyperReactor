@@ -1644,6 +1644,108 @@ mod body_cache_tests {
         assert_eq!(server.join().unwrap(), 2);
     }
 
+    #[cfg(feature = "ureq")]
+    #[test]
+    fn terminal_frame_before_length_error_discards_lane_before_next_request() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let endpoint = format!("http://{}/responses", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            let mut connections = 0usize;
+            let plans = vec![
+                vec![(SSE.len(), true), (SSE.len() + 4, false)],
+                vec![(SSE.len(), true)],
+            ];
+            let mut requests = 0usize;
+            for plan in plans {
+                let (stream, _) = listener.accept().unwrap();
+                connections += 1;
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(5)))
+                    .unwrap();
+                let mut reader = BufReader::new(stream);
+                for (length, keep_alive) in plan {
+                    let mut content_length = None;
+                    loop {
+                        let mut line = String::new();
+                        assert!(reader.read_line(&mut line).unwrap() > 0);
+                        if line == "\r\n" {
+                            break;
+                        }
+                        if let Some((name, value)) = line.split_once(':')
+                            && name.eq_ignore_ascii_case("content-length")
+                        {
+                            content_length = value.trim().parse::<usize>().ok();
+                        }
+                    }
+                    let mut request_body = vec![0u8; content_length.expect("content length")];
+                    reader.read_exact(&mut request_body).unwrap();
+                    assert!(request_body.starts_with(br#"{"#));
+                    let connection = if keep_alive { "keep-alive" } else { "close" };
+                    write!(
+                        reader.get_mut(),
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {length}\r\nConnection: {connection}\r\n\r\n"
+                    )
+                    .unwrap();
+                    reader.get_mut().write_all(SSE).unwrap();
+                    reader.get_mut().flush().unwrap();
+                    requests += 1;
+                }
+            }
+            (connections, requests)
+        });
+
+        let provider = ProviderConfig {
+            name: "record".into(),
+            endpoint,
+            ..ProviderConfig::deepseek_official()
+        };
+        let http = HttpTransport::ureq(provider, "local-key");
+        let dispatch = || DispatchRequest::from(ModelRequest::text("model", "record", "ping"));
+
+        let (sink1, events1, _, _) = EventSink::new(|| {});
+        let cancel1 = CancelToken::new();
+        <HttpTransport as ModelTransport>::stream_dispatch(&http, dispatch(), cancel1.clone(), sink1);
+        assert!(cancel1.wait_acknowledged(WAIT));
+        assert!(matches!(
+            events1.recv_timeout(WAIT).unwrap(),
+            TransportEvent::Completed { .. }
+        ));
+        assert!(http.wait_quiescent(WAIT));
+        let first = http.stats();
+        assert_eq!((first.requests, first.completed, first.failed), (1, 1, 0));
+        assert_eq!((first.lanes_created, first.lanes_reused, first.lanes_discarded), (1, 0, 0));
+
+        let (sink2, events2, _, _) = EventSink::new(|| {});
+        let cancel2 = CancelToken::new();
+        <HttpTransport as ModelTransport>::stream_dispatch(&http, dispatch(), cancel2.clone(), sink2);
+        assert!(cancel2.wait_acknowledged(WAIT));
+        assert!(matches!(
+            events2.recv_timeout(WAIT).unwrap(),
+            TransportEvent::Completed { .. }
+        ));
+        assert!(http.wait_quiescent(WAIT));
+        let second = http.stats();
+        assert_eq!((second.requests, second.completed, second.failed), (2, 2, 0));
+        assert_eq!((second.lanes_created, second.lanes_reused, second.lanes_discarded), (1, 1, 1));
+
+        let (sink3, events3, _, _) = EventSink::new(|| {});
+        let cancel3 = CancelToken::new();
+        <HttpTransport as ModelTransport>::stream_dispatch(&http, dispatch(), cancel3.clone(), sink3);
+        assert!(cancel3.wait_acknowledged(WAIT));
+        assert!(matches!(
+            events3.recv_timeout(WAIT).unwrap(),
+            TransportEvent::Completed { .. }
+        ));
+        assert!(http.wait_quiescent(WAIT));
+        let third = http.stats();
+        assert_eq!((third.requests, third.completed, third.failed), (3, 3, 0));
+        assert_eq!((third.lanes_created, third.lanes_reused, third.lanes_discarded), (2, 1, 1));
+        assert_eq!(server.join().unwrap(), (2, 3));
+    }
+
     #[test]
     fn exact_equal_certified_dispatch_reuses_one_immutable_body_and_matches_fresh_wire() {
         let (http, capture) = capture_transport("offline", "key-A");
