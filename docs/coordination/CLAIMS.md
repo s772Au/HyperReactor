@@ -1,11 +1,11 @@
 # 文件认领
 
-更新时间：2027-01-01 20:25 UTC
-核验基线：`origin/main` `081128da540666b9af24814db9128d3ee976fd79`
+更新时间：2027-01-01 22:01 UTC
+核验基线：`origin/main` `d5dcc248cc92d471024129e39d649aadfe3e95b5`
 
-当前仅有 `docs/coordination/` 认领。#1088 已在三项 GitHub CI 全绿后 squash 合入 `85ed7244`，释放 `qa-audit-journal-drop-count` 的五个代码与文档文件认领；重复候选 #1093 已关闭。其余历史代码 claims 均已释放，研究 PR 仍按独立证据审查。
+当前仅有 `docs/coordination/` 认领。#1088、#1103、#1102、#1105 均已在三项 GitHub CI 全绿后合入，相关代码认领已释放。其余历史代码 claims 均已释放，研究 PR 仍按独立证据审查。
 
-当前无活动代码认领；#1088（qa-audit-journal-drop-count）已合入 85ed7244 并释放；其他历史 claims 保持释放。
+当前无活动代码认领，仅 `docs/coordination/` 认领；#1105、#1102、#1103 与 #1088 均已合入并释放对应 claims。
 
 | 任务 | 分支 | 基线 | 独占文件 | 共享文件 | 释放条件 |
 |---|---|---|---|---|---|
