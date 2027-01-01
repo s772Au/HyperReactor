@@ -866,6 +866,12 @@ def _tool_version(prefix: Sequence[str], label: str, cwd: Path) -> str:
     return version.splitlines()[0].strip()
 
 
+def _tool_release(version: str, label: str) -> str | None:
+    """Return the stable release identity, excluding host build metadata."""
+    match = re.match(rf"^{re.escape(label)}\s+(\d+\.\d+\.\d+)\b", version)
+    return f"{label} {match.group(1)}" if match else None
+
+
 def run_clippy_gate(
     repo_root: Path,
     baseline_path: Path,
@@ -933,14 +939,36 @@ def run_clippy_gate(
     baseline = load_clippy_baseline(baseline_path)
     recorded = baseline["recorded_with"]
     increases, decreases = compare_clippy_counts(baseline["counts"], counts)
-    exit_code = EXIT_NEW_DEBT if increases else EXIT_OK
+    recorded_rustc_release = _tool_release(str(recorded.get("rustc", "")), "rustc")
+    current_rustc_release = _tool_release(rustc_version, "rustc")
+    recorded_cargo_release = _tool_release(str(recorded.get("cargo", "")), "cargo")
+    current_cargo_release = _tool_release(cargo_version, "cargo")
+    rustc_matches = (
+        recorded_rustc_release is not None
+        and recorded_rustc_release == current_rustc_release
+    )
+    cargo_matches = (
+        recorded_cargo_release is not None
+        and recorded_cargo_release == current_cargo_release
+    )
+    # A warning baseline is only meaningful under the exact compiler and
+    # Cargo pair that produced it. Treat drift as a blocked tool error rather
+    # than comparing incomparable diagnostics and reporting a false PASS.
+    exit_code = (
+        EXIT_TOOL_ERROR
+        if not rustc_matches or not cargo_matches
+        else EXIT_NEW_DEBT
+        if increases
+        else EXIT_OK
+    )
     report.update({
         "ok": exit_code == EXIT_OK,
         "exit_code": exit_code,
         "baseline_updated": False,
         "baseline_recorded_with": recorded,
-        "rustc_matches": recorded.get("rustc") == rustc_version,
-        "cargo_matches": recorded.get("cargo") == cargo_version,
+        "rustc_matches": rustc_matches,
+        "cargo_matches": cargo_matches,
+        "toolchain_mismatch": not rustc_matches or not cargo_matches,
         "increases": increases,
         "decreases": decreases,
         "baseline_total": baseline["total"],
@@ -1020,19 +1048,23 @@ def render_clippy_report(report: dict[str, Any]) -> str:
 
     old = report["baseline_recorded_with"]
     if not report["rustc_matches"]:
-        lines.append("WARNING: rustc differs from the version recorded in the clippy baseline.")
+        lines.append("BLOCKED: rustc differs from the version recorded in the clippy baseline.")
         lines.append(f"  recorded: {old.get('rustc')}")
         lines.append(f"  current:  {recorded['rustc']}")
         lines.append(
-            "  Diagnostics are still compared per file+lint; new warnings fail the gate. "
-            "Refresh the baseline explicitly with --update-baseline if the new toolchain is accepted."
+            "  Diagnostics are not comparable under a different compiler. "
+            "Use the repository toolchain or refresh explicitly with --update-baseline after review."
         )
     elif not report["cargo_matches"]:
-        lines.append("NOTE: cargo differs from the version recorded in the clippy baseline; diagnostics are still compared.")
+        lines.append("BLOCKED: cargo differs from the version recorded in the clippy baseline.")
         lines.append(f"  recorded: {old.get('cargo')}")
         lines.append(f"  current:  {recorded['cargo']}")
+        lines.append(
+            "  Diagnostics are not comparable under a different Cargo version. "
+            "Use the repository toolchain or refresh explicitly with --update-baseline after review."
+        )
 
-    verdict = "PASS" if report["ok"] else "FAIL"
+    verdict = "PASS" if report["ok"] else "BLOCKED" if report.get("toolchain_mismatch") else "FAIL"
     lines.append(
         f"clippy gate: {verdict} (baseline {report['baseline_path']}; "
         f"{report['total']} warning(s) across {len(report['counts'])} file+lint key(s))"

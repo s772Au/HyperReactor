@@ -1,5 +1,20 @@
 # Measured CI baseline and improvements
 
+## Toolchain contract
+
+The repository pins Rust and Cargo through `rust-toolchain.toml` at **1.99.0**
+with the `rustfmt` and `clippy` components. The Clippy warning baseline is only
+comparable under that exact release pair. `scripts/ci/quality_gate.py clippy` returns a
+blocked tool error when either version differs, and prints both recorded and
+current versions. A baseline refresh must use `--update-baseline` in a separate
+reviewed change after same-SHA Windows and Linux evidence is recorded. CI emits
+the selected toolchain before running the quality gate so a missing or ignored
+override is visible.
+
+The policy deliberately keeps the existing 1.99.0 baseline unchanged. A later
+toolchain upgrade needs a policy decision, controlled reruns, warning
+classification and an independently reviewed baseline update.
+
 All numbers are observations on a named commit/environment, not estimates. Raw logs and structured summaries live outside the repository in `.orchestrator/ci-governance/evidence/`; they are not committed because they contain host paths and large compiler output. This page records the reusable facts and limits.
 
 ## 1. Fixed baseline
