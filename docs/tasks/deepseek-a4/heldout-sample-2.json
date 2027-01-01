@@ -57,5 +57,3 @@
     "stop_policy": "retain failures and stop on boundary drift"
   }
 }
-
-
