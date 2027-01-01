@@ -183,3 +183,20 @@ The previous committed baseline (blob `78ed2afc54bb08dcb5940b133a51131dd91d4dbe`
 - Decision: the baseline was refreshed explicitly because every increase is pre-existing code newly flagged by the Rust 1.99 toolchain and every decrease is toolchain behavior or reviewed test cleanup. It was not refreshed merely to make the gate green. The 78 `chunks_exact_to_as_chunks`, 2 `needless_late_init` and 2 `question_mark` warnings remain recorded baseline debt for deliberate follow-up cleanup; an explicit future refresh can lower them. A different rustc still prints a warning and requires explicit review/refresh.
 
 Residual limits: Rust 1.96.0 was not available locally (no rustup), so the old 685/267 snapshot was not re-measured on 1.96; the toolchain attribution rests on the pre-existing blamed lines and on these lint keys being absent from the 1.96 baseline. Only local Windows x64 was measured; GitHub-hosted workflows, Linux Clippy and the full `run_gate.py fast-windows` were not run. Counts follow the existing gate semantics (one count per compiler warning message, so repeated target compilation is counted as before). Raw captures and reports live in ignored `artifacts/ci/` and are not committed.
+
+## 6. Post-merge source delta — 1e0a0c33 / Actions Rust 1.100.1 (2027-01-01)
+
+After the CI ratchet merged, the audited main snapshot `1e0a0c33` included the
+budget and audit-journal changes from #995 and #978. The hosted Windows Clippy
+run with `rustc 1.100.1 (20ddd0171 2026-11-25)` reported **731 warnings**.
+Compared with the committed 727-warning baseline, the only new file/lint keys
+were the two deliberate parameter-count diagnostics in `kernel/src/host/assembly.rs`
+(2 to 4) and the two target instances of `clippy::needless_borrow` in
+`kernel/src/host/audit_journal.rs` (0 to 2). The already observed
+`kernel/tests/media_encode.rs|clippy::needless_range_loop` key remains at 1.
+
+This refresh records the exact hosted toolchain observation instead of changing
+the source solely to satisfy the gate. Rollback is the previous baseline blob
+at the parent commit. A future cleanup may remove the audit borrow and reduce
+the assembly helper's argument count, after which the baseline can be lowered
+with a new captured run and review.
