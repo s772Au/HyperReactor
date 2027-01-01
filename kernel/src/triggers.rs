@@ -849,6 +849,25 @@ fn due_after(index: usize, generation: u64, config: &TriggerConfig, base: u64, t
     )
 }
 
+/// Number of periodic slots elapsed by `now`, including the slot that is
+/// currently firing. A jittered next slot can fall after its nominal boundary,
+/// so the nominal quotient alone would account a slot before its actual due.
+fn elapsed_periodic_ticks(
+    index: usize,
+    generation: u64,
+    config: &TriggerConfig,
+    base: u64,
+    tick: u64,
+    now: u64,
+) -> u64 {
+    let period = ms(config.source.period_ms.unwrap_or(1));
+    let mut missed = (now.saturating_sub(base)) / period + 1;
+    while missed > 1 && due_after(index, generation, config, base, tick, missed - 1) > now {
+        missed -= 1;
+    }
+    missed
+}
+
 /// Advance a Periodic schedule after its current tick was admitted and fired.
 /// Extra ticks that elapsed while the host was late are settled according to
 /// `schedule.missed`: skipped (visible), coalesced (dropped by the legacy
@@ -866,7 +885,7 @@ fn advance_periodic_after_fire(
     let period = ms(config.source.period_ms.unwrap_or(1));
     let base = slot.runtime.base;
     let tick = slot.runtime.tick;
-    let missed = (now.saturating_sub(base)) / period + 1;
+    let missed = elapsed_periodic_ticks(index, generation, config, base, tick, now);
     let extra = missed.saturating_sub(1);
     let left = config
         .limits
@@ -903,9 +922,11 @@ fn advance_periodic_after_fire(
             }
         }
         Missed::CatchUp => {
+            let room = u64::from(config.schedule.max_catch_up.unwrap_or(1))
+                .min(left)
+                .saturating_sub(rt.owed_due.len() as u64);
             let cap = extra
-                .min(u64::from(config.schedule.max_catch_up.unwrap_or(1)))
-                .min(left) as u32;
+                .min(room) as u32;
             for k in 1..=u64::from(cap) {
                 let due = due_after(index, generation, config, base, tick, k);
                 rt.owed_due.push_back(due);
@@ -957,7 +978,7 @@ fn advance_periodic_blocked(
     let period = ms(config.source.period_ms.unwrap_or(1));
     let base = slot.runtime.base;
     let tick = slot.runtime.tick;
-    let missed = (now.saturating_sub(base)) / period + 1;
+    let missed = elapsed_periodic_ticks(index, generation, config, base, tick, now);
     let left = config
         .limits
         .max_fires
@@ -2997,6 +3018,9 @@ impl Kernel {
                 ConfigEventKind::Paused
             };
         }
+        if before.schedule.missed == Missed::CatchUp && next.schedule.missed != Missed::CatchUp {
+            self.settle_catch_up_debt_for_policy(slot, &next, now);
+        }
         let s = &mut self.slots[slot];
         if before.source != next.source {
             // An earlier completion may already have queued a confirmation.
@@ -3039,6 +3063,57 @@ impl Kernel {
             s.stop();
         }
         self.rebind(slot);
+    }
+
+    /// A hot edit away from CatchUp must not leave CatchUp debt in a runtime
+    /// that its own checkpoint validation refuses to restore. Settle the
+    /// retired opportunities under the new policy with exact ledger counts;
+    /// the observation queue uses the same 128-event bound as a late tick.
+    fn settle_catch_up_debt_for_policy(
+        &mut self,
+        slot: usize,
+        next: &TriggerConfig,
+        now: u64,
+    ) {
+        let kernel = self.id;
+        let (generation, retired, outcome, merged_into) = {
+            let s = &mut self.slots[slot];
+            let Some(active) = s.config.as_ref() else {
+                return;
+            };
+            if active.schedule.missed != Missed::CatchUp || next.schedule.missed == Missed::CatchUp {
+                return;
+            }
+            let recorded = u64::from(s.runtime.owed).max(s.runtime.owed_due.len() as u64);
+            let retired: Vec<u64> = s.runtime.owed_due.drain(..).collect();
+            let (outcome, merged_into) = match next.schedule.missed {
+                Missed::Skip => {
+                    s.runtime.ticks_skipped = s.runtime.ticks_skipped.saturating_add(recorded);
+                    ("skipped", None)
+                }
+                Missed::Coalesce => {
+                    s.runtime.ticks_coalesced = s.runtime.ticks_coalesced.saturating_add(recorded);
+                    if let Some(last) = retired.last().copied() {
+                        s.runtime.trailing_due = Some(s.runtime.trailing_due.map_or(last, |old| old.max(last)));
+                    }
+                    ("coalesced", s.runtime.trailing_due)
+                }
+                Missed::CatchUp => unreachable!("the caller checked the new policy"),
+            };
+            s.runtime.owed = 0;
+            (s.generation, retired, outcome, merged_into)
+        };
+        let trigger = Handle { kernel, slot, generation };
+        for due in retired.into_iter().take(128) {
+            self.tick_events.push_back(TickEvent {
+                trigger,
+                at_us: now,
+                opportunity_us: due,
+                outcome,
+                reason: Some("config_changed"),
+                merged_into,
+            });
+        }
     }
 
     /// Apply the current limit after an edit or completion. Keep the last
