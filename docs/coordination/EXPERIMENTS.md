@@ -1,6 +1,6 @@
 # 公开实验记录
 
-更新时间：2027-01-01 03:58 UTC
+更新时间：2027-01-01 04:18 UTC
 这里只登记可公开复现的元数据。私有权重、密钥、原始音频和设备登录信息不进入仓库。
 
 ## GPUHub text-audio fast path
@@ -140,3 +140,9 @@
 
 - #900 records a two-server EasyOCR CUDA smoke with six repeated requests and a disclosed 4/5 synthetic-line result because the CJK font was unavailable.
 - This remains a non-production, read-only replay without weights, screenshots or raw frames.
+
+
+## Specialist observation Trigger envelope · #903
+
+- #903 carries OCR, detector and motion observations through an effect-free schema with provenance, freshness, revocation and cancellation fields.
+- Incomplete, stale, revoked, cancelled or low-confidence observations defer or abstain. The envelope never grants a device effect and keeps `execution_authorized=false`.
