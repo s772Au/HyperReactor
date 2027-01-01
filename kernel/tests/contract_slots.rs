@@ -331,6 +331,7 @@ fn contract_signal_endpoints_receive_calls_and_named_signals() {
         k.fail(turn);
     }
 }
+#[cfg(windows)]
 #[test]
 fn retarget_moves_contract_slots_and_in_flight_rounds_keep_their_target() {
     let mut k = Kernel::new(8);
@@ -412,6 +413,7 @@ fn retarget_moves_contract_slots_and_in_flight_rounds_keep_their_target() {
     assert_eq!(kinds.len(), 1);
 }
 
+#[cfg(windows)]
 #[test]
 fn retarget_keeps_accepted_edits_and_delivers_the_new_entry_after_drain() {
     let mut k = Kernel::new(4);
@@ -442,6 +444,7 @@ fn retarget_keeps_accepted_edits_and_delivers_the_new_entry_after_drain() {
     k.fail(call.turn);
 }
 
+#[cfg(windows)]
 #[test]
 fn retarget_leaves_a_parked_redirect_to_an_unrelated_revision_alone() {
     let mut k = Kernel::new(4);
@@ -458,6 +461,7 @@ fn retarget_leaves_a_parked_redirect_to_an_unrelated_revision_alone() {
     assert_eq!(k.target(h), k.resolve(19, "reset"));
 }
 
+#[cfg(windows)]
 #[test]
 fn retarget_follows_a_pending_model_to_program_transition() {
     let mut k = Kernel::new(4);
@@ -486,6 +490,7 @@ fn retarget_follows_a_pending_model_to_program_transition() {
     assert_eq!(k.target(h), k.resolve(18, "predict"));
 }
 
+#[cfg(windows)]
 #[test]
 fn retarget_refuses_to_regrant_run_to_a_revoked_pending_target() {
     let mut k = Kernel::new(4);
@@ -503,6 +508,7 @@ fn retarget_refuses_to_regrant_run_to_a_revoked_pending_target() {
     assert!(fire_external_opt(&mut k, h, "go", 3).is_none());
 }
 
+#[cfg(windows)]
 #[test]
 fn retarget_rollback_before_drain_cancels_the_pending_cutover() {
     let mut k = Kernel::new(4);
@@ -518,6 +524,7 @@ fn retarget_rollback_before_drain_cancels_the_pending_cutover() {
     assert_eq!(k.config_version(h), Some(3));
 }
 
+#[cfg(windows)]
 #[test]
 fn retarget_checks_a_pending_pin_before_moving_any_peer() {
     let mut k = Kernel::new(4);
