@@ -296,3 +296,8 @@ Both GPUHub servers reran the frozen Whisper-small plus multilingual DistilBERT 
 ## AMI Whisper-small real-head comparison
 
 Both GPUHub servers completed the corrected AMI Whisper-small run on the fixed meeting-level split. GPUHub-A/B all-row accuracy was 0.769231/0.800000, non-overlap accuracy 0.746667/0.773333 and selective accuracy 0.787879/0.807692. The mean all-row accuracy 0.784615 was below the Whisper-tiny mean 0.802564, so both adapter checkpoints are retained as negative controls only. Overlap abstention, strict receipt order and effect-free execution held.
+
+
+## AMI Whisper-small partial/revision wave
+
+The corrected two-server prefix/revision wave improved mean non-overlap accuracy to 0.737500 from 0.675000 for the selected Whisper-tiny retry2 comparison. Decoder-plus-head p95 increased to 131.428586/153.438528 ms on GPUHub-A/B from a 67.9233655 ms mean tiny baseline. Partial defer, stale abstention, overlap abstention, strict receipt order and effect-free execution all held. The new heads remain advisory quality/latency Pareto candidates.

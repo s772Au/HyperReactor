@@ -248,3 +248,8 @@ The corrected two-server Whisper-small decoder-transcript fusion wave is summari
 ## AMI Whisper-small real-head comparison
 
 The two-server AMI Whisper-small comparison is summarized in [evidence/AMI-REAL-HEAD-WHISPER-SMALL-WAVE-20270101.md](evidence/AMI-REAL-HEAD-WHISPER-SMALL-WAVE-20270101.md) and [evidence/ami-real-head-whisper-small-wave-20270101.json](evidence/ami-real-head-whisper-small-wave-20270101.json). It is published as a negative-control comparison because the fixed meeting-level split favored the existing Whisper-tiny real-head mean accuracy.
+
+
+## AMI Whisper-small partial and revision wave
+
+The two-server Whisper-small prefix/revision comparison is summarized in [evidence/AMI-PARTIAL-REVISION-WHISPER-SMALL-WAVE-20270101.md](evidence/AMI-PARTIAL-REVISION-WHISPER-SMALL-WAVE-20270101.md) and [evidence/ami-partial-revision-whisper-small-wave-20270101.json](evidence/ami-partial-revision-whisper-small-wave-20270101.json). It improves the bounded Whisper-tiny quality comparison with a substantial decoder-latency cost, so the checkpoints are advisory Pareto candidates rather than a universal default.
