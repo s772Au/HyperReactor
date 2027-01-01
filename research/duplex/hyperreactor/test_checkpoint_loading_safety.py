@@ -233,3 +233,127 @@ def test_negative_control_still_requires_explicit_opt_in(monkeypatch, tmp_path):
     assert record.state_dict == {"weight": original.decode("utf-8")}
     assert len(load_calls) == 1
     assert load_calls[0]["weights_only"] is True
+
+class _FakeHvbSequential(_FakeModule):
+    def load_state_dict(self, state, strict=None):
+        self.loaded_state = state
+        self.load_strict = strict
+        return self
+
+
+class _FakeDevice:
+    def __init__(self, name: str):
+        self.name = name
+        self.type = name.split(":", 1)[0]
+
+
+class _FakePretrained:
+    def __init__(self):
+        self.to_calls: list[object] = []
+        self.eval_called = False
+
+    def to(self, device):
+        self.to_calls.append(device)
+        return self
+
+    def eval(self):
+        self.eval_called = True
+        return self
+
+    def parameters(self):
+        return []
+
+
+def _make_hvb_fake_transformers():
+    transformers = types.ModuleType("transformers")
+    for name in (
+        "AutoTokenizer",
+        "DistilBertModel",
+        "WhisperFeatureExtractor",
+        "WhisperForConditionalGeneration",
+        "WhisperProcessor",
+    ):
+        def from_pretrained(cls, *args, **kwargs):
+            return _FakePretrained()
+
+        setattr(transformers, name, type(name, (), {"from_pretrained": classmethod(from_pretrained)}))
+    return transformers
+
+
+def _make_hvb_fake_torch():
+    torch_module = types.ModuleType("torch")
+    load_calls: list[dict[str, object]] = []
+    devices: list[_FakeDevice] = []
+
+    def load(checkpoint, map_location=None, weights_only=False, **kwargs):
+        load_calls.append({
+            "checkpoint": checkpoint,
+            "map_location": map_location,
+            "weights_only": weights_only,
+        })
+        if weights_only is not True:
+            raise AssertionError(
+                "unsafe unpickle: torch.load called without weights_only=True "
+                f"(weights_only={weights_only!r})"
+            )
+        return {"state_dict": {"0.weight": _FakeShape((4,))}}
+
+    def device(name):
+        created = _FakeDevice(name)
+        devices.append(created)
+        return created
+
+    def manual_seed(seed):
+        return None
+
+    nn = types.ModuleType("torch.nn")
+    nn.Sequential = _FakeHvbSequential
+    nn.LayerNorm = _FakeModule
+    nn.Linear = _FakeModule
+    nn.GELU = _FakeModule
+    nn.Dropout = _FakeModule
+    torch_module.load = load
+    torch_module.device = device
+    torch_module.manual_seed = manual_seed
+    torch_module.nn = nn
+    return torch_module, load_calls, devices
+
+
+def test_hvb_streaming_entrypoint_loads_checkpoint_with_weights_only(monkeypatch, tmp_path):
+    fake_torch, load_calls, devices = _make_hvb_fake_torch()
+    monkeypatch.setitem(sys.modules, "torch", fake_torch)
+    monkeypatch.setitem(sys.modules, "transformers", _make_hvb_fake_transformers())
+    hvb = _load_module(
+        monkeypatch,
+        "_safety_hvb_streaming_prefix_latency_dynamic",
+        "hvb_streaming_prefix_latency_dynamic.py",
+    )
+
+    jsonl = tmp_path / "rows.jsonl"
+    jsonl.write_bytes(b"")
+    checkpoint = tmp_path / "head.pt"
+    checkpoint.write_bytes(b"fake-checkpoint-bytes")
+    out = tmp_path / "out" / "report.json"
+    monkeypatch.setattr(sys, "argv", [
+        "hvb_streaming_prefix_latency_dynamic.py",
+        "--audio-model", "fake-audio-model",
+        "--text-model", "fake-text-model",
+        "--audio-root", str(tmp_path / "audio"),
+        "--jsonl", str(jsonl),
+        "--checkpoint", str(checkpoint),
+        "--out", str(out),
+        "--device", "cpu",
+    ])
+
+    hvb.main()
+
+    assert len(load_calls) == 1
+    call = load_calls[0]
+    assert call["checkpoint"] == str(checkpoint)
+    assert call["weights_only"] is True
+    assert devices and call["map_location"] is devices[0]
+    assert devices[0].name == "cpu"
+    payload = json.loads(out.read_text(encoding="utf-8"))
+    assert payload["schema"] == "hyperreactor.slue-hvb.streaming-prefix-latency/1"
+    assert payload["event_stream"] == []
+    assert payload["metrics"]["execution_authorized_any"] is False
