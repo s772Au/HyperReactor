@@ -143,6 +143,20 @@ The Linux GPUHub image lacked the CJK font at the fixture path, so the Chinese l
 
 The unit tests cover the envelope rules. The private GPUHub replay wrapped the actual detector, EasyOCR and motion artifacts, producing three current suggestions and three abstentions for stale, revoked and cancelled cases. This is a provenance and lifecycle boundary. It does not grant a device effect or replace Host receipts, rights checks or emergency stop handling.
 
+## MINDs14 real paired replay
+
+The private GPUHub paired replay is summarized in
+[evidence/MINDS14-REAL-PAIRED-REPLAY-20270101.md](evidence/MINDS14-REAL-PAIRED-REPLAY-20270101.md)
+and the machine-readable
+[evidence/minds14-real-paired-replay-20270101.json](evidence/minds14-real-paired-replay-20270101.json).
+Both servers used the same 101-row holdout. Fusion accuracy was 0.910891 on
+the generic 14-class banking labels, with 0.960396 agreement against the text
+head. The Trigger wrapper returned `defer` for partial input, `suggestion` for
+current final candidates, and `abstain` for stale, overlap, echo and
+low-confidence cases. These policy cases use `intent=none` only as an
+effect-free placeholder. They do not establish HyperReactor policy accuracy or
+production voice latency.
+
 ## Promotion boundary
 
 The results are advisory. The fixture fusion scores do not establish speech
