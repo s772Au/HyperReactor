@@ -350,6 +350,111 @@ fn catch_up_debt_survives_a_full_inflight_ceiling() {
 }
 
 #[test]
+fn jittered_next_tick_is_not_missed_before_its_due() {
+    // Slot 3, generation 1, period 1000 ms, jitter span 400 ms. The
+    // deterministic jitter places tick 0 at 1_067_536 us and tick 1 at
+    // 2_024_937 us. Firing tick 0 late at 2_010_000 us is before tick 1 is
+    // actually due, so no missed-tick policy may consume or promise tick 1.
+    for (missed, max_catch_up) in [(Missed::Skip, None), (Missed::CatchUp, Some(1))] {
+        let mut config = periodic(1000, 1000);
+        config.source.jitter_ms = Some(400);
+        config.schedule.missed = missed;
+        config.schedule.max_catch_up = max_catch_up;
+        let mut k = Kernel::new(4);
+        let h = reg(&mut k, 3, config);
+        let turn = k.trigger(h, Event::Timer, 2_010_000, model).expect("tick 0 is due");
+        assert_eq!(k.finish(turn, Decision::Renew), Outcome::Continued);
+        assert_eq!(k.next_due_us(h), Some(2_024_937), "tick 1 keeps its jittered due ({missed:?})");
+        let ledger = k.tick_ledger(h).expect("tick ledger");
+        assert_eq!(ledger.ticks_skipped, 0, "tick 1 is not skipped before its due ({missed:?})");
+        assert_eq!(ledger.owed_pending, 0, "tick 1 is not owed before its due ({missed:?})");
+        assert!(k.ready(2_010_000, |_| true).is_empty(), "no early catch-up round ({missed:?})");
+    }
+}
+
+#[test]
+fn catch_up_debt_respects_existing_owed_when_a_fresh_tick_fires() {
+    let mut k = Kernel::new(1);
+    let h = reg(&mut k, 0, missed_config(Missed::CatchUp, Some(1), 2));
+    let t = k.trigger(h, Event::Timer, 0, model).unwrap();
+    k.finish(t, Decision::Renew);
+
+    // At 350 ms the fresh 100 ms tick fires and leaves one owed opportunity.
+    let mut turns = k.ready(350 * MS, |_| true);
+    assert_eq!(turns.len(), 1);
+    k.finish(turns.pop().unwrap(), Decision::Renew);
+    assert_eq!(k.tick_ledger(h).unwrap().owed_pending, 1);
+
+    // At 650 ms the fresh 400 ms tick can fire before the older debt. It must
+    // not add another owed slot over max_catch_up=1 or remaining debt can grow
+    // without bound across repeated late fresh ticks.
+    let mut turns = k.ready(650 * MS, |_| true);
+    assert_eq!(turns.len(), 1);
+    let ledger = k.tick_ledger(h).unwrap();
+    assert_eq!(ledger.owed_pending, 1, "existing owed debt still consumes max_catch_up: {ledger:?}");
+    k.finish(turns.pop().unwrap(), Decision::Renew);
+}
+
+#[test]
+fn catch_up_to_skip_hot_edit_settles_owed_debt_and_keeps_checkpoint_restorable() {
+    use hyperreactor_kernel::checkpoint::{export_kernel, restore_kernel, resume_restored_trigger};
+
+    let mut k = Kernel::new(1);
+    let h = reg(&mut k, 0, missed_config(Missed::CatchUp, Some(1), 2));
+    let t = k.trigger(h, Event::Timer, 0, model).unwrap();
+    k.finish(t, Decision::Renew);
+    let mut turns = k.ready(350 * MS, |_| true);
+    assert_eq!(turns.len(), 1);
+    k.finish(turns.pop().unwrap(), Decision::Renew);
+    assert_eq!(k.tick_ledger(h).unwrap().owed_pending, 1);
+
+    // schedule.missed is a hot edit. Switching to Skip must settle the old
+    // CatchUp debt instead of leaving a runtime state that its own checkpoint
+    // validation refuses to restore.
+    let mut next = (*current(&k, h)).clone();
+    next.schedule.missed = Missed::Skip;
+    next.schedule.max_catch_up = None;
+    k.replace_config(h, Arc::new(next), version(2), 350 * MS).unwrap();
+    let ledger = k.tick_ledger(h).unwrap();
+    assert_eq!(ledger.owed_pending, 0, "hot switch to skip settles CatchUp debt");
+    assert_eq!(ledger.ticks_skipped, 2, "the retired owed tick and the original skipped tick are accounted");
+    assert_eq!(k.next_due_us(h), Some(400 * MS));
+
+    let saved = export_kernel(&k).unwrap();
+    let mut restored = Kernel::new(1);
+    restore_kernel(&mut restored, &saved).expect("a legal hot edit must remain checkpoint-restorable");
+    assert!(resume_restored_trigger(&mut restored, h));
+    let ledger = restored.tick_ledger(h).unwrap();
+    assert_eq!((ledger.owed_pending, ledger.ticks_skipped), (0, 2));
+    assert_eq!(restored.next_due_us(h), Some(400 * MS));
+}
+
+#[test]
+fn catch_up_to_coalesce_hot_edit_collapses_owed_debt_into_one_trailing_tick() {
+    let mut k = Kernel::new(1);
+    let h = reg(&mut k, 0, missed_config(Missed::CatchUp, Some(1), 2));
+    let t = k.trigger(h, Event::Timer, 0, model).unwrap();
+    k.finish(t, Decision::Renew);
+    let mut turns = k.ready(350 * MS, |_| true);
+    assert_eq!(turns.len(), 1);
+    k.finish(turns.pop().unwrap(), Decision::Renew);
+    assert_eq!(k.tick_ledger(h).unwrap().owed_pending, 1);
+
+    let mut next = (*current(&k, h)).clone();
+    next.schedule.missed = Missed::Coalesce;
+    next.schedule.max_catch_up = None;
+    k.replace_config(h, Arc::new(next), version(2), 350 * MS).unwrap();
+    let ledger = k.tick_ledger(h).unwrap();
+    assert_eq!((ledger.owed_pending, ledger.ticks_coalesced), (0, 1));
+    assert_eq!(k.next_due_us(h), Some(200 * MS), "the newest owed opportunity becomes the one trailing tick");
+    let mut turns = k.ready(350 * MS, |_| true);
+    assert_eq!(turns.len(), 1);
+    assert_eq!(turns[0].opportunity_us(), 200 * MS);
+    k.finish(turns.pop().unwrap(), Decision::Renew);
+    assert_eq!(k.next_due_us(h), Some(400 * MS));
+}
+
+#[test]
 fn inflight_ceiling_stops_emission_without_queueing() {
     // 10 Hz with rounds that take 300 ms: three rounds are in flight when the
     // next slot arrives, four right after it starts.
