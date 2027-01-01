@@ -1,7 +1,7 @@
 # 当前主线
 
-更新时间：2027-01-01 18:12 UTC
-核验基线：`origin/main` `a51e49313a7b86f3991702ca5a3961cb2612f435`
+更新时间：2027-01-01 18:17 UTC
+核验基线：`origin/main` `9c61dbf1d6455a0229b1cb72a34bfa2c6f9f9e96`
 
 ## 已核验完成
 
@@ -197,3 +197,10 @@
 - source-rearm 实际 P2 仍成立：source 热改时 `install_config` 调 `arm` 静默清空 owed/pending/trailing 与累计 tick/event 计数（公开反例 opportunities=4/fires=1/skipped=1/owed=2 变全 0）。`qa-catchup-source-rearm` 认领保持 active（triggers.rs/lib.rs/kernel_contract.rs/CONFIG/HOST），无新增 claim；候选合并后释放。
 - obs audit_journal 候选评估（audit-obs）：代码注释与实现已固定为“异步有界队列（1024），队列满允许丢弃并计 dropped_capacity，不阻塞事件总线”；docs/OBSERVABILITY.md:145 仍承诺同步追加/仅 max_bytes 丢弃，且 stats 合并用 max 会少计 queue-full + byte-cap 丢弃。建议修文档 + 内部计数相加（不新增公开字段、不改阻塞背压）；契约违背先按 P2、修正后降为 P3。本轮先记录，不认领。
 - 其他复审：audit-budget 在 `19fc338b` 无新候选；audit-admission 在 `19fc338b` 无新候选。开放 Issue 11 个，本轮 QA 机械关闭 0。
+
+## 2027-01-01 QA 缺陷治理循环（18:17 UTC）
+
+- source-rearm P2 已由协作者 PR **#1068** 在 `d92b688a` 合入（`fix(trigger): preserve source-rearm tick accounting`；原 head `2071f41c`，base `76701cdd`，三项 CI 全绿）。该修复包含：#1065 的 ReArmHistory/rearm_source 修复（保留累计 tick/event 计数、按旧窗口结算 owed/pending/trailing、旧 owed 不转新周期、128 收据上限）以及 `TickLedger.fires` 按周期机会守恒推导的补充修复（Periodic→Signal 等源切换不再混入非周期 Slot fires）。#1065 与本代理 #1066（窄周期→周期替代）均已关闭为 superseded（#1066 未被合并），分支与证据保留；`qa-catchup-source-rearm` 认领释放，当前仅 `docs/coordination/` 认领。
+- 开放 PR 审计快照 1 个：**#1053**（本账本刷新，docs-only）。主线在 #1068 合入后继续到 `9c61dbf1`（Document safe checkpoint loading in manifest；具体以 origin/main 为准），`76701cdd`/`a51e4931` 仍为 checkpoint 相关主线直接提交，不属于本轮 QA claim。开放 Issue 11 个、本轮 QA 机械关闭 0。
+- obs audit_journal 候选仍为已记录待决策项：异步有界队列允许 queue-full 丢弃与 docs/OBSERVABILITY.md:145 的同步/仅 byte-cap 丢弃承诺不一致，stats 用 max 合并少计；审计建议仅改文档 + 内部计数相加（不改公开结构/不阻塞 emit），契约违背按 P2、修正后 P3。本波未认领。
+- 复审补充：audit-budget 在 `19fc338b` 无新候选；audit-admission 在 `19fc338b` 无新候选；audit-triggers 后续未发现除已修复 source-rearm/fires 外的新高价值项。

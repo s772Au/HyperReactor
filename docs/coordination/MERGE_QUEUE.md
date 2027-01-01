@@ -1,7 +1,7 @@
 # 合并队列
 
-更新时间：2027-01-01 18:12 UTC
-当前基线：`origin/main` `a51e49313a7b86f3991702ca5a3961cb2612f435`
+更新时间：2027-01-01 18:17 UTC
+当前基线：`origin/main` `9c61dbf1d6455a0229b1cb72a34bfa2c6f9f9e96`
 
 ## 候选条件
 
@@ -15,10 +15,10 @@
 
 ## 当前候选
 
-当前候选（2027-01-01 18:12 UTC 快照）：
+当前候选（2027-01-01 18:17 UTC 快照）：
 
-- 当前开放 PR 共 4 个：**#1053**（本账本刷新，docs-only）；**#1065**（source 热改账本修复，head `3a0c4134`，base `19fc338b`，独立复核曾 PASS，但协作者语义复核发现 Periodic→Signal 时 `tick_ledger.fires` 混入 Slot 总 fires，候选未 PASS，暂缓等待替代）；**#1066**（协作者窄替代，仅周期→周期 source 定时编辑保留 CatchUp 账本/债务，head 以 PR 为准）；**#1068**（协作者从 #1065 修复分支重开，包含同样的 source-rearm 修复并追加 `TickLedger.fires` 按周期机会守恒推导的修复与回归，head `2071f41c`，base `76701cdd`）。最终只合并一个 source-rearm 修复，其余按 superseded 处理并保留证据。
-- 已关闭未合入并保留分支/提交：**#1048**（被 #1049 superseded，保留 live-set 方案及审查记录）；**#1034**（作者避让文档重叠，证据转入 CURRENT）。已合入并在候选外：**#1062** `4ca385d7`（CatchUp 终态债修复）；**#1055** `3062b133`（Resident TickEvent 排空）；**#1056** `8dcd5fa6`（饱和总量压缩修复）；**#1044** `7e7386f7`；**#1049** `e7b906a0`；**#1040** `b63ea13b`；**#1043** `b16b3d6b`；**#1033** `9f1f4f09`；**#1041** `aca40f58`；**#1035** `d8a2fa67`；**#1037** `5e81e2bd`；以及历史记录中的既有合并。17:59 后 main 由 `76701cdd`（public checkpoint bundle integrity repair）与 `a51e4931`（safe public checkpoint loader）直接推进，未在本轮 QA claim 内。
+- 当前开放 PR 共 1 个：**#1053**（本账本刷新，docs-only）。source-rearm P2 已由 **#1068** 合入 `d92b688a`（包含 source-rearm 账本修复 + TickLedger.fires 周期机会守恒推导修复与 Periodic→Signal 回归），#1065 与 #1066 均在 #1068 之后关闭为 superseded（未合并，分支/证据保留），qa-catchup-source-rearm 认领释放。
+- 已关闭未合入并保留分支/提交：**#1066**（窄周期→周期替代，被 #1068 superseded）；**#1065**（本代理 source-rearm 原候选，因 Periodic→Signal fires 问题暂缓并被 #1068 superseded）；**#1048**（被 #1049 superseded）；**#1034**（作者避让文档重叠）。已合入并在候选外：**#1068** `d92b688a`（source-rearm 账本修复）；**#1062** `4ca385d7`（CatchUp 终态债修复）；**#1055** `3062b133`（Resident TickEvent 排空）；**#1056** `8dcd5fa6`（饱和总量压缩修复）；**#1044** `7e7386f7`；**#1049** `e7b906a0`；**#1040** `b63ea13b`；**#1043** `b16b3d6b`；**#1033** `9f1f4f09`；**#1041** `aca40f58`；**#1035** `d8a2fa67`；**#1037** `5e81e2bd`；以及历史记录中的既有合并。
 ## 待重查
 
 开放的历史 `dsh/`、`feat/` 和旧 `codex-infra/` PR 包括本地媒体/模型、旧性能实验和 x64 CI 等方向。它们必须逐项确认 owner、真实调用方、当前 main 冲突和独立测试，才能选择重放、替代或关闭。开放状态不能推断可合入，也不能为占用 GPU 而强行推进。
