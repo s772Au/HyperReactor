@@ -1,7 +1,7 @@
 # 当前主线
 
-更新时间：2027-01-01 00:00 UTC
-核验基线：`origin/main` `e4d98e0f07d17c6d9abc4feefd5f78d8188fb2c3`
+更新时间：2027-01-01 00:25 UTC
+核验基线：`origin/main` `07d5e1c96e6d83f3d9b1589f37be4f765abb4480`
 
 ## 已核验完成
 
@@ -54,10 +54,13 @@
 - Issue #854 `transport failed:length`：同一 Resident Host 多轮请求的响应长度/连接复用兼容性待用公开 stub 复现，禁止自动重试动作。
 - Issue #855 `function_call`：Responses function-call 解析需要无密钥 stub 回归，普通文本必须保持非动作结果。
 
-## 本次接续（2026-12-31）
+## 本次接续（2027-01-01）
 
 - #829 cold-start exclusion 索引、#832 stdio replay 与 #833 macros/obs replay 已在当前 main 合入，core、trigger-regression、unix-adapter 均全绿。
 - #843 从 #838 重放的单文件 Trigger 广播预分配已在 CI 全绿后合入当前 main。
 - #839 和 #840 只补充公开 duplex 研究证据，未改变运行时权限或设备行为。
 - #856 已将独立 run/profile/observation identity 写入公共租约格式，旧计划保持兼容，路径仍由本地适配器私有映射。
+- #844、#846、#847、#848、#853 已合入当前主线，分别记录模型波次来源、Trigger broadcast/fanout 热路径和有界 Speech-MASSIVE loader 证据。
+- #864 已修复 stop cancellation 幂等性，并通过当前主线 CI。
+- #866 已补齐 Issue #854/#855 的协调跟进记录。
 - Dragonrange 无外部模型长测已验证 5 次失败路径可停止、3 个独立 profile 可并发且停止后无 Host 残留，15 秒单进程 WS/handles/threads 稳定。原始日志和配置只保留在机器本地。

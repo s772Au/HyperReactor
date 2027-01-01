@@ -35,6 +35,11 @@
 | model-specialists-local-wave | P2 | 记录模型训练结果与晋级边界 | 本地接续目录，不写入公共仓库权重 | 公开结果摘要、数据许可、失败对照和无副作用契约齐全 | review |
 | harness-a1-promotion | P1 | 让 Harness 的模型提案可被独立验收 | H 工作组未提交工作树、`docs/tasks/`、`tools/` | A1 提案带基线哈希、限定路径、动作上限，独立回放通过后才可升级 | review |
 | resource-runtime-identities | P1 | 为资源租约绑定隔离 runtime identity | `research/ops/`, `docs/` | focused scheduler tests、拒绝路径和独立复核 | done（#856） |
+| model-wave-provenance | P2 | 记录模型波次来源与数据许可元数据 | `research/duplex/hyperreactor/` | provenance 文档、公开哈希、无私密工件 | done（#844） |
+| trigger-broadcast-current-replay | P2 | 在当前主线重放 indexed broadcast 预分配 | `kernel/src/trigger/mod.rs` | Trigger regression、core、当前 main CI | done（#846） |
+| paired-duplex-adapter-replay | P2 | 记录 paired full-duplex adapter 回放元数据 | `research/duplex/hyperreactor/` | 公开证据、无模型权限或设备动作扩展 | done（#847） |
+| speech-massive-loader-smoke | P2 | 记录有界 Speech-MASSIVE loader smoke | `research/duplex/hyperreactor/` | bounded loader、公开哈希、无原始音频入库 | done（#848） |
+| trigger-host-fanout-replay | P2 | 收窄 host fanout 结果缓冲增长 | `kernel/src/trigger/mod.rs` | Trigger regression、core、Unix adapter CI | done（#853） |
 
 | resident-transport-length | P1 | 复现同一 Host 多轮 `transport:length` 并保持不重放 | `kernel/src/transport/`, Resident Host tests | public/stub fixture、失败分类和不重放回归 | available（Issue #854） |
 | responses-function-call-fixture | P1 | 补 Responses function_call 无密钥解析回归 | `kernel/src/transport/`, model/host tests | function_call、普通文本、缺失与多项输出分层测试 | available（Issue #855） |

@@ -72,3 +72,11 @@
 - Public task context optionally carries opaque `run_id`, `profile_id`, and `observation_id` values.
 - Admission materializes unique identifiers when absent and rejects path-like or duplicate IDs.
 - Local adapters map these identifiers to private browser profiles and observation directories. No private paths or credentials enter the ledger.
+
+
+## Current-main replay index · #844, #846, #847, #848 and #853
+
+- #844 records model-wave provenance with public hashes and no private training artifacts.
+- #846 and #853 cover indexed broadcast and host fanout preallocation after current-main replay.
+- #847 records paired full-duplex adapter metadata. #848 records a bounded Speech-MASSIVE loader smoke.
+- 这些条目保持现有权限、拒绝语义和无密钥边界。
