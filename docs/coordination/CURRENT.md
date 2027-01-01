@@ -1,6 +1,6 @@
 # 当前主线
 
-更新时间：2027-01-01 12:42 UTC
+更新时间：2027-01-01 12:46 UTC
 核验基线：`origin/main` `8f22f622aaa00ebbc6e57b9983701654d64ec928`
 
 ## 已核验完成
@@ -119,9 +119,9 @@
 - 开放 Issue 16 个，本轮自动关闭 0 条，按 GitHub 实时状态处理。审计结论必须逐项复现，不能把历史快照直接当成当前缺陷。
 - 协作规则：docs-only 账本不修改运行时代码；分支强推前先核对协作者提交，后续优先 fast-forward 或明确恢复祖先关系。
 
-## 2027-01-01 QA 缺陷治理循环（12:42 UTC）
+## 2027-01-01 QA 缺陷治理循环（12:46 UTC）
 
 - 当前核验基线为 `origin/main` `8f22f622aaa00ebbc6e57b9983701654d64ec928`。#1018 browser busy-stream 修复已合入 `8f22f622`（三项 CI 全绿）；#968 治理账本已在 `d441c8b3` 合入（其账本次级提交链 `589d73a6`/`79bc6b90`/`eea5186f` 等均已保留）；#1008 archive 批次 `41f2fcb1`、#1010 `106e1f17`、#997 `ab2e3962`、#1001/#1002 已合入；#1000/#1005 由 Governance 关闭为 superseded；optical-flow 提交 `5de8586a`/`e710aed6`/`efe3122e` 已推进。main CI 以 GitHub 实时为准，不宣称全绿。
-- 开放 PR 审计快照 2 个：#1026（本账本刷新，docs-only，base `efe3122e`）和 #1024（QA obs 批次，head `5589acdb`，base `efe3122e`，4 个原子提交 `9606accd`/`731bbb30`/`2ef3ba4a`/`5589acdb`，5 文件；独立复核最终 PASS；本地 lib 480 passed/1 ignored、obs 53、obs_report 22、fmt 与 Clippy ratchet PASS、all-targets 通过；GitHub unix-adapter/trigger-regression 通过，core 运行中）。#1018 已合入 `8f22f622` 并从候选移除；无零歧义机械关闭项。
+- 开放 PR 审计快照 2 个：#1026（本账本刷新，docs-only，base `8f22f622`）和 #1024（QA obs 批次，head `b81e2f60`，base `8f22f622`，4 个原子提交 `40c870e1`/`7596d5e1`/`aa1cf166`/`b81e2f60`，5 文件；独立复核最终 PASS；本地 lib 480 passed/1 ignored、obs 53、obs_report 22、fmt 与 Clippy ratchet PASS、all-targets 通过；GitHub 三项 CI 重跑中）。#1018 已合入 `8f22f622` 并从候选移除；无零歧义机械关闭项。
 - obs 批次残余边界：#1024 的停机排空共享单一约 5s 截止点（含 1ms 轮询粒度），超预算事件计 dropped 后返回；瞬态重开失败窗口内的事件不重放；Projection trigger 保留上限 256 且满额受保护时跳过新视图；panel 慢车道 8 任务饱和时未分类连接（含未出现完整 POST /estop 前缀的急停）立即 best-effort 503，完整前缀直接进入 control 槽。
 - 开放 Issue 14 个（较上一快照 16 个减少 2，均非 QA 机械关闭；#1018 合入关闭其关联项）；本轮自动关闭 0 条，按 GitHub 实时状态处理。审计结论必须逐项复现。

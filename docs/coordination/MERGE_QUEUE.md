@@ -1,6 +1,6 @@
 # 合并队列
 
-更新时间：2027-01-01 12:42 UTC
+更新时间：2027-01-01 12:46 UTC
 当前基线：`origin/main` `8f22f622aaa00ebbc6e57b9983701654d64ec928`
 
 ## 候选条件
@@ -15,9 +15,9 @@
 
 ## 当前候选
 
-当前候选（2027-01-01 12:42 UTC 快照）：
+当前候选（2027-01-01 12:46 UTC 快照）：
 
-- 当前开放 PR 共 2 个：**#1026** 协作账本刷新（本 PR，docs-only）和 **#1024** QA obs 批次（head `5589acdb`，base `efe3122e`，4 个原子提交 `9606accd`/`731bbb30`/`2ef3ba4a`/`5589acdb`，5 文件；独立复核最终 PASS；本地 lib 480/1 ignored、obs 53、obs_report 22、fmt 与 Clippy ratchet PASS、all-targets 通过；GitHub unix-adapter/trigger-regression 通过，core 运行中）。
+- 当前开放 PR 共 2 个：**#1026** 协作账本刷新（本 PR，docs-only）和 **#1024** QA obs 批次（head `b81e2f60`，base `8f22f622`，4 个原子提交 `40c870e1`/`7596d5e1`/`aa1cf166`/`b81e2f60`，5 文件；独立复核最终 PASS；本地 lib 480/1 ignored、obs 53、obs_report 22、fmt 与 Clippy ratchet PASS、all-targets 通过；GitHub 三项 CI 重跑中）。
 - 已合入并在候选外：**#1018** browser 修复合入 `8f22f622`（三项 CI 全绿）；**#968** 账本合入 `d441c8b3`；**#1008** archive 批次合入 `41f2fcb1`；**#1010** 合入 `106e1f17`；**#997** 合入 `ab2e3962`；**#1001/#1002** 已合入；**#1000/#1005** 由 Governance 关闭为 superseded 并保留分支/提交证据。
 
 此前 06:22 UTC 及更早的合并记录保留在下方历史段落；新候选以当前基线和当前候选清单为准。
