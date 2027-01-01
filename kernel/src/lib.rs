@@ -669,8 +669,17 @@ impl Kernel {
     pub(crate) fn scheduler_expiry_deadline(&self, now: u64) -> Option<u64> {
         self.scheduler_expiry_slots
             .range((now.saturating_add(1))..)
-            .next()
-            .map(|(&at, _)| at)
+            .find_map(|(&at, slots)| {
+                slots
+                    .iter()
+                    .copied()
+                    .any(|index| {
+                        self.slots.get(index).is_some_and(|slot| {
+                            slot.state != State::Vacant && slot.expiry_us() == Some(at)
+                        })
+                    })
+                    .then_some(at)
+            })
     }
 
     #[allow(dead_code)]
@@ -1216,6 +1225,27 @@ mod scheduler_index_tests {
         );
         assert_eq!(kernel.scheduler_expiry_deadline(100_000), Some(300_000));
         assert!(kernel.slots[0].terminal.is_none());
+    }
+
+    #[test]
+    fn retired_slot_does_not_keep_an_expiry_wake() {
+        let mut kernel = Kernel::new(1);
+        let mut config = crate::contract::TriggerConfig::default();
+        config.source.kind = crate::contract::config::SourceKind::Once;
+        config.source.at_ms = Some(1);
+        config.limits.expires_at_us = Some(100_000);
+        kernel
+            .register_config(
+                0,
+                Ring::Reactor,
+                Rights::FIRE,
+                std::sync::Arc::new(config),
+                0,
+            )
+            .expect("expiring route");
+        assert_eq!(kernel.scheduler_expiry_deadline(0), Some(100_000));
+        kernel.slots[0].retire_now();
+        assert_eq!(kernel.scheduler_expiry_deadline(0), None);
     }
 }
 
