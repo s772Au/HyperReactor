@@ -77,6 +77,18 @@ Mean GPU peak allocation was 697.769531 MiB and mean process RSS peak was 1,350.
 
 This satisfies the roadmap observation-count protocol for one synthetic configuration. It is not a natural speech, camera, network, device-effect or production performance claim.
 
+## MOT17 real-frame visual motion waves
+
+A private download of [Lekim89/MOT17](https://huggingface.co/datasets/Lekim89/MOT17) supplied 600 frames from `MOT17-02-FRCNN`. Under an oracle ground-truth-box condition, track-conditioned grayscale 64x64 crops used 8 observation frames and 4 forecast frames. Track IDs were split into 436 train samples and 596 dev samples across 33 train tracks and 29 dev tracks. Raw frames and derived crops remain private. The dataset metadata is marked `other`, so the original MOTChallenge terms and citation requirements apply.
+
+The direct visual head ran on GPUHub-A/B with seeds 271/272. Mean ADE/FDE/p95 FDE were 15.755105/16.475042/44.300733 px, versus constant-velocity 1.498015/2.506389/9.302923 px. The learned head was worse and is not promoted.
+
+A residual head seeded 281/282 reduced the gap but still did not beat constant velocity. Mean ADE/FDE/p95 FDE were 2.029485/3.323044/10.633678 px, versus the same constant-velocity baseline. This is retained as a negative real-frame experiment and is not a Trigger policy candidate.
+
+Both waves covered complete suggestion, partial defer, stale/cancelled/low-visibility abstention, strict receipt order and effect-free execution. Every event retained `execution_authorized=false`.
+
+This is an oracle-box, single-camera, 2D, one-sequence diagnostic. It does not measure detector errors, association, calibration, 3D motion, multi-camera transfer or physical device effects.
+
 ## Promotion boundary
 
 These results support adapter and lifecycle integration. They do not promote a policy model. Independent multilingual speech, real overlap and echo, live capture timing, real target trajectories and Host receipt tests remain required before any production decision.
@@ -137,6 +149,7 @@ The public metrics above were produced by the following bounded runs. Raw audio,
 | Dragonrange base models | `openai/whisper-tiny` plus `distilbert-base-multilingual-cased`, Python 3.14.4, PyTorch 2.14.0.dev20260613+cu126, Transformers 5.12.1, RTX 4060 Laptop GPU | `dragonrange-base-models-smoke-retry1-20270101` | `dragonrange_base_models_smoke.py` |
 | Mixed duplex and specialist load | Whisper-tiny, multilingual DistilBERT and synthetic target/motion heads on GPUHub-A/B RTX 4090D | `duplex-mixed-sustained-retry2-gpuhub-a/b-20270101` | `duplex_mixed_sustained_load.py --iterations 64` |
 | Mixed duplex long load | Whisper-tiny, multilingual DistilBERT and synthetic target/motion heads on GPUHub-A/B RTX 4090D | `duplex-mixed-sustained-long-gpuhub-a/b-20270101` | `run_duplex_mixed_sustained_long.py` (core `duplex_mixed_sustained_load.py --iterations 2048`) |
+| MOT17 real-frame visual motion | private `Lekim89/MOT17` `MOT17-02-FRCNN`, oracle gt-box crops, GPUHub-A/B RTX 4090D | `mot17-visual-motion-gpuhub-a/b-20270101` seeds 271/272; `mot17-visual-motion-residual-gpuhub-a/b-20270101` seeds 281/282 | `run_mot17_visual_motion_wave.py`, `run_mot17_visual_motion_residual_wave.py`; 8-frame history and 4-frame forecast |
 | Roadmap performance gate | Whisper-tiny, multilingual DistilBERT and synthetic target/motion heads on GPUHub-A/B RTX 4090D | `duplex-mixed-performance-gpuhub-a/b-20270101` | `run_duplex_mixed_performance_benchmark.py` (10,000 observations × five runs) |
 
 The pinned local model snapshot tree hashes are `openai/whisper-tiny = b25f88706d8be199912b8a18baae0efe9fbd0f87c5ead68b3a7bfa759eb0bb4c` and `distilbert-base-multilingual-cased = ed9b1d00896155293e1a8c202fb52989c7f2dbde95b60fce5b9b0f11a0b8e503`. The AMI metadata hash is `4a542004067f4b105c6c76a3a558bb4ae48a3ae7037132c65d1b6cd861fcc79d`.
