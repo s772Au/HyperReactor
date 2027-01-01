@@ -861,7 +861,10 @@ impl Runtime {
                 return None;
             }
             let (t, message) = self.pending.get_mut(&h)?.pop_front()?;
-            let mut ctx: Value = serde_json::from_str(&context).unwrap_or(json!({}));
+            let mut ctx: Value = match serde_json::from_str(&context) {
+                Ok(v @ Value::Object(_)) => v,
+                _ => json!({}),
+            };
             ctx["message"] = json!(message);
             (t, ctx.to_string())
         } else {
@@ -885,11 +888,14 @@ impl Runtime {
             k.fail(t);
             return None;
         };
+        let input = body["input"].take();
+        let Some(suffix) = input.as_array().and_then(|items| items.last()).cloned() else {
+            k.fail(t);
+            return None;
+        };
         if let Some((_, q)) = self.queries.iter_mut().find(|(i, _)| *i == lane) {
             q.acknowledge();
         }
-        let input = body["input"].take();
-        let suffix = input.as_array()?.last()?.clone();
         self.active.insert(
             id,
             Flight {
@@ -925,21 +931,45 @@ impl Runtime {
             k.fail(flight.turn);
             return Some(json!({"outcome":"Failed"}));
         }
-        let stream = k.open_stream(flight.turn, flight.sent).ok()?;
-        k.close_stream(stream, now).ok()?;
-        let mut t = k.collect_stream(stream, &mut Window::new(1)).ok()??;
+        let stream = match k.open_stream(flight.turn, flight.sent) {
+            Ok(stream) => stream,
+            Err(turn) => {
+                k.fail(turn);
+                return Some(json!({"outcome":"Failed"}));
+            }
+        };
+        if k.close_stream(stream, now).is_err() {
+            let _ = k.abort_stream(stream, now);
+            let _ = k.collect_stream(stream, &mut Window::new(1));
+            return Some(json!({"outcome":"Failed"}));
+        }
+        let mut t = match k.collect_stream(stream, &mut Window::new(1)) {
+            Ok(Some(turn)) => turn,
+            _ => return Some(json!({"outcome":"Failed"})),
+        };
         let (first, action, elapsed) = timing;
         lane.stats.record_action(0, first, action, elapsed);
         if let Some(point) = flight.edit {
-            std::sync::Arc::make_mut(t.recipe.as_mut()?).point = point;
+            let Some(recipe) = t.recipe.as_mut() else {
+                k.fail(t);
+                return Some(json!({"outcome":"Failed"}));
+            };
+            std::sync::Arc::make_mut(recipe).point = point;
         }
         if lane.anchor.is_none() {
-            lane.anchor = Some(t.recipe.as_ref()?.point.clone())
+            let Some(recipe) = t.recipe.as_ref() else {
+                k.fail(t);
+                return Some(json!({"outcome":"Failed"}));
+            };
+            lane.anchor = Some(recipe.point.clone());
         }
-        let cp = k.commit_branch(
+        let Some(cp) = k.commit_branch(
             &mut t,
             vec![flight.suffix, json!({"role":"assistant","content":output})],
-        )?;
+        ) else {
+            k.fail(t);
+            return Some(json!({"outcome":"Failed"}));
+        };
         let mut changed = vec![];
         let mut failed_queries = vec![];
         for (i, q) in &mut self.queries {
@@ -957,7 +987,11 @@ impl Runtime {
         // Out-of-order replies may branch but never rewind the tip.
         let rewind = lane.spec.rewind_after.is_some_and(|n| lane.depth + 1 >= n);
         let advanced = if lane.spec.follow && id > lane.head {
-            let next = if rewind { lane.anchor.clone()? } else { cp };
+            let next = if rewind {
+                lane.anchor.clone().unwrap_or_else(|| cp.clone())
+            } else {
+                cp
+            };
             k.retarget_prompt(h, next)
         } else {
             false

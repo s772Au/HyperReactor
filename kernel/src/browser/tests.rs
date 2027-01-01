@@ -153,3 +153,37 @@ fn track_pair_with_far_scroll_offset_does_not_overflow_region_math() {
     let owner = runtime.lanes[0].source;
     assert!(pair.select(owner, 10_000, None).is_some());
 }
+
+#[test]
+fn signal_begin_coerces_non_object_json_context_without_panicking() {
+    for (idx, bad_ctx) in ["null", "[]", "123", "true", "\"text\"", "{bad"].into_iter().enumerate() {
+        let mut r = make(vec![json!({"kind": "signal", "ring": 2, "source": 0})]);
+        start(&mut r, 1, 0, 1);
+        assert_eq!(r.emit(1, "T2", "hello".into(), 2), Some(json!(1)));
+        let req = r
+            .begin(
+                10 + idx as u64,
+                1,
+                false,
+                bad_ctx.to_owned(),
+                vec![format!("frame:{}", 10 + idx)],
+                3,
+            )
+            .expect("non-object JSON context must coerce to object instead of panicking");
+        assert!(req.to_string().contains("hello"), "context={bad_ctx}");
+        let end = finish(&mut r, 10 + idx as u64, 4);
+        assert_eq!(end["outcome"], "Continued", "context={bad_ctx}");
+    }
+}
+
+#[test]
+fn end_reports_failed_and_releases_turn_when_recipe_is_missing() {
+    let mut r = make(vec![]);
+    start(&mut r, 1, 0, 1);
+    let flight = r.active.get_mut(&1).unwrap();
+    flight.turn.recipe = None;
+    let source = flight.turn.source();
+    let end = finish(&mut r, 1, 2);
+    assert_eq!(end["outcome"], "Failed");
+    assert_eq!(r.hr.kernel_mut().lookup(source).unwrap().active, 0, "turn slot must be released");
+}
