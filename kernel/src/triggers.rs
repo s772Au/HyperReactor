@@ -922,9 +922,11 @@ fn advance_periodic_after_fire(
             }
         }
         Missed::CatchUp => {
+            let room = u64::from(config.schedule.max_catch_up.unwrap_or(1))
+                .min(left)
+                .saturating_sub(rt.owed_due.len() as u64);
             let cap = extra
-                .min(u64::from(config.schedule.max_catch_up.unwrap_or(1)))
-                .min(left) as u32;
+                .min(room) as u32;
             for k in 1..=u64::from(cap) {
                 let due = due_after(index, generation, config, base, tick, k);
                 rt.owed_due.push_back(due);

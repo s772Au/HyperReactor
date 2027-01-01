@@ -373,6 +373,29 @@ fn jittered_next_tick_is_not_missed_before_its_due() {
 }
 
 #[test]
+fn catch_up_debt_respects_existing_owed_when_a_fresh_tick_fires() {
+    let mut k = Kernel::new(1);
+    let h = reg(&mut k, 0, missed_config(Missed::CatchUp, Some(1), 2));
+    let t = k.trigger(h, Event::Timer, 0, model).unwrap();
+    k.finish(t, Decision::Renew);
+
+    // At 350 ms the fresh 100 ms tick fires and leaves one owed opportunity.
+    let mut turns = k.ready(350 * MS, |_| true);
+    assert_eq!(turns.len(), 1);
+    k.finish(turns.pop().unwrap(), Decision::Renew);
+    assert_eq!(k.tick_ledger(h).unwrap().owed_pending, 1);
+
+    // At 650 ms the fresh 400 ms tick can fire before the older debt. It must
+    // not add another owed slot over max_catch_up=1 or remaining debt can grow
+    // without bound across repeated late fresh ticks.
+    let mut turns = k.ready(650 * MS, |_| true);
+    assert_eq!(turns.len(), 1);
+    let ledger = k.tick_ledger(h).unwrap();
+    assert_eq!(ledger.owed_pending, 1, "existing owed debt still consumes max_catch_up: {ledger:?}");
+    k.finish(turns.pop().unwrap(), Decision::Renew);
+}
+
+#[test]
 fn inflight_ceiling_stops_emission_without_queueing() {
     // 10 Hz with rounds that take 300 ms: three rounds are in flight when the
     // next slot arrives, four right after it starts.
