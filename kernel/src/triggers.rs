@@ -830,8 +830,6 @@ fn arm(config: &TriggerConfig, now: u64, runtime: &mut ConfigRuntime) {
 /// schedule cursor. A source-kind change still uses `arm` because it changes
 /// the source semantics rather than merely its periodic timing.
 fn rearm_periodic_preserving_ledger(
-    index: usize,
-    generation: u64,
     config: &TriggerConfig,
     now: u64,
     runtime: &mut ConfigRuntime,
@@ -851,21 +849,10 @@ fn rearm_periodic_preserving_ledger(
     let last = runtime.last;
     let first = first_slot(config, now);
     let period = ms(config.source.period_ms.unwrap_or(1));
-    let mut elapsed = if first > now {
-        0
-    } else {
-        now.saturating_sub(first) / period
-    };
-    while tick_due(
-        index,
-        generation,
-        jitter_span(&config.source),
-        first.saturating_add(period.saturating_mul(elapsed)),
-        elapsed,
-    ) <= now
-    {
-        elapsed = elapsed.saturating_add(1);
-    }
+    // Match the established re-arm contract: a timing edit starts from the
+    // configuration's planned first slot, even when that slot is already due.
+    // The preserved CatchUp ledger prevents the observed opportunities from
+    // being lost while the scheduler reoffers the re-armed cursor.
     let mut owed_due = owed_due;
     // A current periodic opportunity that was already recorded must remain
     // serviceable after a source edit. CatchUp keeps it in the same debt queue
@@ -880,8 +867,8 @@ fn rearm_periodic_preserving_ledger(
     }
     let owed = owed_due.len().try_into().unwrap_or(u32::MAX).max(owed);
     *runtime = ConfigRuntime {
-        base: first.saturating_add(period.saturating_mul(elapsed)),
-        tick: elapsed,
+        base: first,
+        tick: 0,
         last,
         owed,
         owed_due,
@@ -3323,7 +3310,7 @@ impl Kernel {
             if before.source.kind == SourceKind::Periodic
                 && next.source.kind == SourceKind::Periodic
             {
-                rearm_periodic_preserving_ledger(slot, s.generation, &next, now, &mut s.runtime);
+                rearm_periodic_preserving_ledger(&next, now, &mut s.runtime);
             } else {
                 arm(&next, now, &mut s.runtime);
             }
