@@ -6,7 +6,7 @@
   "status": "candidate",
   "baseline": {
     "path": "docs/tasks/deepseek-a4-bounded-self-improvement-task.json",
-    "sha256": "9c4c848f6c118a3aa5112405d6bf786a5364a1363eb6232510d3fd802098e735"
+    "sha256": "63b1862fc848621235e4840a276072ad7dfe0db4f8f4117f803f77f545b75786"
   },
   "purpose": "Prepare a bounded held-out candidate record for evaluation under the documented A4 constraints without claiming evidence, quality, or completion.",
   "input": "Existing A4 task definition at the exact baseline path and hash, subject to the declared scope and stop policy.",
@@ -60,4 +60,5 @@
     "stop_policy": "retain failures and stop on boundary drift"
   }
 }
+
 
