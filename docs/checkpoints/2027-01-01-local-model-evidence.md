@@ -34,6 +34,12 @@ The GPUHub target and motion checkpoints loaded on a Dragonrange RTX 4060 Laptop
 
 This validates checkpoint compatibility and tensor shapes on Dragonrange. It does not validate real camera input, OCR, trajectories, task accuracy or actuator behavior.
 
+## Dragonrange Whisper and multilingual text base-model smoke
+
+A Dragonrange RTX 4060 Laptop GPU with CUDA enabled loaded the pinned `openai/whisper-tiny` and `distilbert-base-multilingual-cased` snapshots. Random-input output shapes were `[1, 1500, 384]` for Whisper and `[1, 10, 768]` for DistilBERT. Elapsed time was 1.334314 s and peak allocation was 694.957520 MiB.
+
+The smoke preserved strict receipt order, `execution_authorized=false` and `effect_invoked=false`. It validates base-checkpoint loading and tensor-shape compatibility on Dragonrange. Random tensors were used, so this does not measure microphone capture, AEC, natural speech, ASR quality, text quality, or device effects. The first setup attempt failed before model load and is excluded from metrics.
+
 ## Promotion boundary
 
 These results support adapter and lifecycle integration. They do not promote a policy model. Independent multilingual speech, real overlap and echo, live capture timing, real target trajectories and Host receipt tests remain required before any production decision.
@@ -91,6 +97,7 @@ The public metrics above were produced by the following bounded runs. Raw audio,
 | authored control holdout | `distilbert-base-multilingual-cased`, GPUHub-A/B same environment | `authored-control-head-holdout-retry1-gpuhub-a/b-20270101` seeds 301/302 | `hyperreactor_authored_control_head.py`, complete-template holdout, 240 train and 80 validation rows |
 | control stability | same control checkpoints, GPUHub-A/B same environment | `authored-control-stability-long-gpuhub-a/b-20270101` | `authored_control_stability.py --iterations 100000` |
 | Dragonrange deployment | control checkpoint, Python 3.14.4, PyTorch 2.14.0.dev20260613+cu126, Transformers 5.12.1, RTX 4060 Laptop GPU | `dragonrange-authored-control-smoke-20270101` | `dragonrange_authored_control_head_smoke.py` |
+| Dragonrange base models | `openai/whisper-tiny` plus `distilbert-base-multilingual-cased`, Python 3.14.4, PyTorch 2.14.0.dev20260613+cu126, Transformers 5.12.1, RTX 4060 Laptop GPU | `dragonrange-base-models-smoke-retry1-20270101` | `dragonrange_base_models_smoke.py` |
 
 The pinned local model snapshot tree hashes are `openai/whisper-tiny = b25f88706d8be199912b8a18baae0efe9fbd0f87c5ead68b3a7bfa759eb0bb4c` and `distilbert-base-multilingual-cased = ed9b1d00896155293e1a8c202fb52989c7f2dbde95b60fce5b9b0f11a0b8e503`. The AMI metadata hash is `4a542004067f4b105c6c76a3a558bb4ae48a3ae7037132c65d1b6cd861fcc79d`.
 
