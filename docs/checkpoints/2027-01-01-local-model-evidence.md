@@ -77,6 +77,12 @@ Mean GPU peak allocation was 697.769531 MiB and mean process RSS peak was 1,350.
 
 This satisfies the roadmap observation-count protocol for one synthetic configuration. It is not a natural speech, camera, network, device-effect or production performance claim.
 
+## MOT17 full-frame target heatmap negative control
+
+A full-frame 2D center-heatmap CNN used 400 frames for training and 200 later frames for validation on both GPUHub RTX 4090D servers. At a fixed 0.5 peak threshold, retry1 mean precision/recall/F1 were 0.320383/0.397249/0.353948. Visible recall was 0.571949, partial recall 0.359211 and low-visibility recall 0.327410. The head is rejected as a detector candidate despite sub-0.25 ms head-only p95 latency.
+
+The first submission failed during peak extraction because batch/channel dimensions were not removed. No model result was accepted from that submission. Corrected retry1 is authoritative. This is a negative control with strict receipt order and `execution_authorized=false`, not a promoted Trigger model.
+
 ## MOT17 real-frame target-presence CNN
 
 A crop-level target-presence CNN was trained on real MOT17 image crops with track-ID separation. The private dataset contained 29,097 train rows and 26,646 dev rows, including 9,699 and 8,882 positive crops. The source is [Lekim89/MOT17](https://huggingface.co/datasets/Lekim89/MOT17), whose metadata is marked `other`; the private workflow follows the original MOTChallenge terms and citation requirements.
@@ -186,6 +192,7 @@ The public metrics above were produced by the following bounded runs. Raw audio,
 | Dragonrange base models | `openai/whisper-tiny` plus `distilbert-base-multilingual-cased`, Python 3.14.4, PyTorch 2.14.0.dev20260613+cu126, Transformers 5.12.1, RTX 4060 Laptop GPU | `dragonrange-base-models-smoke-retry1-20270101` | `dragonrange_base_models_smoke.py` |
 | Mixed duplex and specialist load | Whisper-tiny, multilingual DistilBERT and synthetic target/motion heads on GPUHub-A/B RTX 4090D | `duplex-mixed-sustained-retry2-gpuhub-a/b-20270101` | `duplex_mixed_sustained_load.py --iterations 64` |
 | Mixed duplex long load | Whisper-tiny, multilingual DistilBERT and synthetic target/motion heads on GPUHub-A/B RTX 4090D | `duplex-mixed-sustained-long-gpuhub-a/b-20270101` | `run_duplex_mixed_sustained_long.py` (core `duplex_mixed_sustained_load.py --iterations 2048`) |
+| MOT17 full-frame target heatmap negative control | private MOT17 frames with 1-400 train / 401-600 dev temporal split, GPUHub-A/B RTX 4090D | `mot17-fullframe-target-retry1-gpuhub-a/b-20270101` seeds 331/332 | `run_mot17_fullframe_target_retry1_wave.py`, 2D center heatmap |
 | MOT17 target-presence CNN | private real MOT17 crops with track-ID split, GPUHub-A/B RTX 4090D | `mot17-target-presence-gpuhub-a/b-20270101` seeds 321/322 | `run_mot17_target_presence_wave.py`, crop-level CNN with lifecycle probes |
 | MOT17 Trigger detector-motion replay | private MOT17 ground-truth track condition plus public detector track, GPUHub-A/B RTX 4090D | `mot17-trigger-replay-gpuhub-a/b-20270101` seeds 311/312 | `run_mot17_trigger_replay_wave.py`, ordered advisory replay |
 | MOT17 geometry-only negative control | private MOT17 oracle-box geometry history, GPUHub-A/B RTX 4090D | `mot17-geometry-motion-gpuhub-a/b-20270101` seeds 301/302 | `run_mot17_geometry_motion_wave.py`, eight-history-state MLP |
