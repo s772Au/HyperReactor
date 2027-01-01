@@ -111,9 +111,10 @@ impl State {
     }
 }
 
-/// A synchronous tap on the event stream. It runs under the bus lock for one
-/// O(1) call; it must not emit or block. Host installs one only when the
-/// bounded, pre-redacted provenance index is explicitly enabled.
+/// A synchronous, ordered tap on the event stream. It runs after the event has
+/// been committed to the ring and outside the ring lock. The callback must not
+/// emit recursively or block. Host installs one only when the bounded,
+/// pre-redacted provenance index or durable journal is explicitly enabled.
 #[derive(Clone)]
 pub struct EventObserver(Arc<dyn Fn(&ObsEvent) + Send + Sync>);
 
@@ -137,6 +138,10 @@ struct Inner {
     /// every accepted event synchronously and in assigned sequence order, and
     /// adding one is a host construction-time opt-in.
     observers: Mutex<Vec<EventObserver>>,
+    /// Serializes observer delivery without extending the ring lock across a
+    /// callback. This preserves sequence order while keeping observer work out
+    /// of the event ring's critical section.
+    observer_dispatch: Mutex<()>,
 }
 
 impl Inner {
@@ -166,14 +171,15 @@ impl EventBus {
                 }),
                 wake: Condvar::new(),
                 observers: Mutex::new(Vec::new()),
+                observer_dispatch: Mutex::new(()),
             }),
         }
     }
 
     /// Append an event and return its sequence number.
     ///
-    /// The only lock taken is the ring mutex, held for an O(1) push; no
-    /// subscriber or sink is waited on.
+    /// The ring lock covers only sequence assignment and the bounded push.
+    /// Ordered observers run after that lock is released.
     pub fn emit(
         &self,
         at_us: u64,
@@ -201,6 +207,14 @@ impl EventBus {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
+        // Keep callbacks in assigned sequence order, but never hold the ring
+        // mutex while an observer performs its own work (for example queueing a
+        // durable audit record).
+        let _dispatch = self
+            .inner
+            .observer_dispatch
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         let mut state = self.inner.lock();
         let seq = state.latest.checked_add(1).expect("observability seq overflow");
         state.latest = seq;
@@ -208,14 +222,16 @@ impl EventBus {
         event.seq = seq;
         let observed = (!observers.is_empty()).then(|| event.clone());
         state.push(event);
-        // Synchronous, ordered taps. They run while the bus lock is held so a
-        // second emitter cannot deliver records out of sequence order; the
-        // documented contract is short and non-blocking, and the host only
-        // installs the bounded audit index here.
+        // Synchronous, ordered taps. The dispatch mutex above prevents a
+        // second emitter from delivering records out of sequence order, while
+        // the ring mutex is released before callbacks run.
         if let Some(observed) = &observed {
+            drop(state);
             for observer in &observers {
                 (observer.0)(observed);
             }
+            self.inner.wake.notify_all();
+            return seq;
         }
         drop(state);
         self.inner.wake.notify_all();
@@ -385,6 +401,10 @@ impl Subscription {
 #[cfg(test)]
 mod snapshot_tests {
     use super::*;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
 
     #[test]
     fn round_effects_match_snapshot_filtering_including_lag_eviction_and_future_cursors() {
@@ -450,6 +470,27 @@ mod snapshot_tests {
         assert!(empty.is_empty());
         assert_eq!(unchanged, after);
     }
+
+    #[test]
+    fn observer_can_read_the_bus_without_reentering_the_ring_lock() {
+        let bus = EventBus::new(4);
+        let callback_bus = bus.clone();
+        let called = Arc::new(AtomicBool::new(false));
+        let callback_called = Arc::clone(&called);
+        bus.add_observer(EventObserver::new(move |event| {
+            assert_eq!(
+                callback_bus.snapshot(0).last().map(|item| item.seq),
+                Some(event.seq)
+            );
+            callback_called.store(true, Ordering::Release);
+        }));
+        assert_eq!(
+            bus.emit(1, EventKind::RoundStarted, None, None, Value::Null),
+            1
+        );
+        assert!(called.load(Ordering::Acquire));
+    }
+
     fn publish(bus: &EventBus, last: u64) {
         for n in 1..=last {
             assert_eq!(bus.emit(n, EventKind::RoundStarted, None, Some(n), Value::Null), n);
@@ -588,3 +629,4 @@ mod snapshot_tests {
     }
 
 }
+
