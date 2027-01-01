@@ -1,7 +1,7 @@
 # 当前主线
 
-更新时间：2027-01-01 17:44 UTC
-核验基线：`origin/main` `4ca385d7b7e29ab03dca413589776cd558dc625a`
+更新时间：2027-01-01 17:59 UTC
+核验基线：`origin/main` `19fc338b8c7b5e8e3638e184ce8329d7204a853b`
 
 ## 已核验完成
 
@@ -184,3 +184,8 @@
 - 新 P2 候选（audit-triggers 在 d7949809 确认）：`install_config` 在 source 热改时调用 `arm`，若 missed 仍为 CatchUp 则不会触发 CatchUp→非CatchUp 的债务结算；`arm` 整体替换 ConfigRuntime，仅保留 last，静默清空 owed/owed_due、opportunities、ticks_skipped/coalesced/admission_refused 及 pending/trailing，且无 `config_changed` 收据。公开反例：periodic period=100ms/max_catch_up=2，在 350ms 触发后账本 opportunities=4/fires=1/skipped=1/owed=2；仅改 source.period_ms=200 后在 400ms replace_config，当前计数全 0、owed 消失，违反 tick_ledger 守恒并丢失已承诺补发轮次。已在同一认领范围转入 `qa-catchup-source-rearm`，实现者从当前 main 独立先红后绿，不触碰已合入 #1062 历史。
 - 认领状态：`qa-budget-wave2`、`qa-budget-trim`、`qa-obs-wave2`、`qa-resident-tick-events`、`qa-budget-saturated-plan`、`qa-catchup-terminal-debt` 均已释放；当前 `docs/coordination/` 与 `qa-catchup-source-rearm`（triggers.rs/lib.rs/kernel_contract.rs/CONFIG/HOST）一个短期认领。
 - `qa-catchup-source-rearm` 尚未 PASS。独立语义复核复现 source.kind 从 Periodic 切换为 Signal 时 `tick_ledger.fires` 混入非 Periodic fires（opportunities=1、fires=2），同样违反守恒，需修复后再审，当前认领保持 active。
+
+## 2027-01-01 QA 缺陷治理循环（17:59 UTC）
+
+- 当前核验基线为 `origin/main` `19fc338b8c7b5e8e3638e184ce8329d7204a853b`。该提交 `Publish AMI Whisper-small class-weight wave` 仅新增研究证据，不改变 #1062 合入事实或 source-rearm 未 PASS 的审查边界；#1062 仍以 `4ca385d7` 计。
+- 当前开放 PR 仅 **#1053**，三份台账保持 docs-only；#1052、#1059 均已关闭且 superseded。`obs` 复现仍为 `obs 56`、`obs_report 22`、`lib 487/1 ignored`，早先 obs 54 是误报。
