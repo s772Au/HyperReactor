@@ -440,3 +440,4 @@ Artifacts and source adapters are listed in the public checkpoint manifest and u
 ## Continued dual-GPUHub Pareto waves
 
 The 2.0x AMI query-weight wave trades a small head-latency increase for higher mean accuracy and macro-F1. The calibrated HVB Whisper-small wave selects thresholds on the fixed validation split and is retained as an advisory candidate pending held-out confirmation. Neither wave maps a source label to stop or redirect, and no effect is authorized or invoked.
+\n\n## Gated fusion diagnostic\n\nThe gated audio-text fusion variant completed on both GPUHub servers but did not enter the default Pareto set. Its mean quality matched the robust baseline while head latency increased to 0.661214 ms. The artifacts remain available for Harness ablation and architecture comparison.\n
