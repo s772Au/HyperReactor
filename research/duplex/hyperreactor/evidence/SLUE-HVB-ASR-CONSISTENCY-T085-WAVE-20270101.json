@@ -1,0 +1,93 @@
+{
+  "schema": "hyperreactor.slue-hvb.asr-consistency-t085-wave/1",
+  "source": "ASAPP SLUE-HVB / Gridspace-Stanford Harper Valley",
+  "license": "CC BY 4.0",
+  "augmentation": "bounded transcript deletion/substitution/prefix truncation/repetition, 3 variants per training row",
+  "seeds": [
+    191,
+    192
+  ],
+  "threshold": 0.85,
+  "runs": [
+    {
+      "resource": "gpuhub-a",
+      "seed": 191,
+      "metrics": {
+        "clean_accuracy": 0.95,
+        "clean_macro_f1": 0.9499965275366347,
+        "corrupt_accuracy": 0.9125,
+        "corrupt_macro_f1": 0.9124863259884357,
+        "non_overlap_rows": 194,
+        "clean_non_overlap_accuracy": 0.9587628865979382,
+        "corrupt_non_overlap_accuracy": 0.9175257731958762,
+        "overlap_forced_abstain_rate": 1.0,
+        "threshold": 0.85,
+        "clean_selective_rows": 174,
+        "clean_selective_coverage": 0.8969072164948454,
+        "clean_selective_accuracy": 0.9770114942528736,
+        "corrupt_selective_rows": 170,
+        "corrupt_selective_coverage": 0.8762886597938144,
+        "corrupt_selective_accuracy": 0.9588235294117647,
+        "asr_empty_rows": 0,
+        "p95_ms_head_only": 0.247672
+      },
+      "variants_per_row": 3,
+      "checkpoint_path": "hvb-asr-consistency-t085-gpuhub-a-20270101/result.pt",
+      "checkpoint_bytes": 1197129,
+      "checkpoint_sha256": "1dc488304adc139b56cf0ad7c278239c7788e1d5f766a92f90343f5534966174"
+    },
+    {
+      "resource": "gpuhub-b",
+      "seed": 192,
+      "metrics": {
+        "clean_accuracy": 0.95,
+        "clean_macro_f1": 0.9499861072520146,
+        "corrupt_accuracy": 0.9333333333333333,
+        "corrupt_macro_f1": 0.9332916406087137,
+        "non_overlap_rows": 194,
+        "clean_non_overlap_accuracy": 0.9742268041237113,
+        "corrupt_non_overlap_accuracy": 0.9484536082474226,
+        "overlap_forced_abstain_rate": 1.0,
+        "threshold": 0.85,
+        "clean_selective_rows": 175,
+        "clean_selective_coverage": 0.9020618556701031,
+        "clean_selective_accuracy": 0.9771428571428571,
+        "corrupt_selective_rows": 170,
+        "corrupt_selective_coverage": 0.8762886597938144,
+        "corrupt_selective_accuracy": 0.9705882352941176,
+        "asr_empty_rows": 0,
+        "p95_ms_head_only": 0.110476
+      },
+      "variants_per_row": 3,
+      "checkpoint_path": "hvb-asr-consistency-t085-gpuhub-b-20270101/result.pt",
+      "checkpoint_bytes": 1197129,
+      "checkpoint_sha256": "72418c3a450f294cbec0a38b1c578ac5fee63319f0531a8e1d702b67f355e502"
+    }
+  ],
+  "mean_metrics": {
+    "clean_accuracy": 0.95,
+    "clean_macro_f1": 0.9499913173943246,
+    "corrupt_accuracy": 0.9229166666666666,
+    "corrupt_macro_f1": 0.9228889832985747,
+    "clean_non_overlap_accuracy": 0.9664948453608248,
+    "corrupt_non_overlap_accuracy": 0.9329896907216495,
+    "clean_selective_coverage": 0.8994845360824743,
+    "clean_selective_accuracy": 0.9770771756978653,
+    "corrupt_selective_coverage": 0.8762886597938144,
+    "corrupt_selective_accuracy": 0.9647058823529412,
+    "p95_ms_head_only": 0.179074
+  },
+  "baseline_reference": {
+    "prior_consistency_aug4_mean_clean_accuracy": 0.94375,
+    "prior_consistency_aug4_mean_corrupt_accuracy": 0.925,
+    "prior_consistency_aug4_mean_p95_ms_head_only": 0.188317,
+    "note": "Higher threshold improves clean accuracy and head p95 while reducing selective coverage and slightly reducing corrupted accuracy."
+  },
+  "contract": {
+    "query_or_none_only": true,
+    "overlap_status": "abstain",
+    "execution_authorized": false,
+    "consistency_augmentation": true
+  },
+  "status": "advisory-candidate"
+}

@@ -1,6 +1,6 @@
 # HyperReactor checkpoint bundle - 2027-01-01
 
-This directory contains 132 small, non-empty Torch checkpoints from the two GPUHub training runs, totaling 68,923,564 bytes. Every entry is listed in manifest.json with its source artifact, byte count, SHA-256 and review status.
+This directory contains 134 small, non-empty Torch checkpoints from the two GPUHub training runs, totaling 71,317,822 bytes. Every entry is listed in manifest.json with its source artifact, byte count, SHA-256 and review status.
 
 ## Intended use
 
@@ -94,3 +94,9 @@ The fresh two-seed SLUE-HVB transcript-consistency wave is documented in [../evi
 ## AMI/SLUE-HVB transcript-consistency variants=4 diagnostic
 
 The four-variant SLUE-HVB consistency pair is documented in [../evidence/SLUE-HVB-ASR-CONSISTENCY-V4-WAVE-20270101.md](../evidence/SLUE-HVB-ASR-CONSISTENCY-V4-WAVE-20270101.md). It uses threshold 0.75 and remains diagnostic because corrupted accuracy is 0.914583, clean selective coverage is 0.935567 and head p95 is 0.254188 ms, all worse than the published three-variant seed wave. Both files are marked diagnostic in `manifest.json`.
+
+
+## ASR consistency threshold-0.85 advisory candidate
+
+The seed-191/192 threshold-0.85 wave is documented in `../evidence/SLUE-HVB-ASR-CONSISTENCY-T085-WAVE-20270101.md`. Mean clean accuracy/F1 are 0.950000/0.949991, corrupted accuracy/F1 are 0.922917/0.922889, clean selective coverage/accuracy are 0.899485/0.977077 and head p95 is 0.179074 ms. The pair is marked advisory-candidate for clean-quality and latency comparison, with explicit robustness and coverage caveats.
+
