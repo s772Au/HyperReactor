@@ -206,7 +206,7 @@ A second classical comparison is summarized in [evidence/MOT17-DIS-OPTICAL-FLOW-
 
 ## Public checkpoint bundle for Harness
 
-The selected small outputs from both GPUHub servers are now available in checkpoints/20270101/ with a machine-readable manifest and loading boundary. The bundle includes 128 non-empty Torch checkpoints under 5 MB each, totaling 64,134,032 bytes, including speech/text heads, target-presence and motion heads, optical-flow comparisons and their negative controls. The files remain advisory. Harness must keep the existing Trigger lifecycle, provenance and effect-free execution contract. Base-model snapshots, raw audio/video/frames, private derived datasets and the four large Faster R-CNN checkpoints are intentionally excluded.
+The selected small outputs from both GPUHub servers are now available in checkpoints/20270101/ with a machine-readable manifest and loading boundary. The bundle includes 130 non-empty Torch checkpoints under 5 MB each, totaling 66,529,306 bytes, including speech/text heads, target-presence and motion heads, optical-flow comparisons and their negative controls. The files remain advisory. Harness must keep the existing Trigger lifecycle, provenance and effect-free execution contract. Base-model snapshots, raw audio/video/frames, private derived datasets and the four large Faster R-CNN checkpoints are intentionally excluded.
 
 
 
@@ -363,3 +363,8 @@ The tuned detector-only association gate is summarized in [evidence/MOT17-DETECT
 ## MOT17 detector-only association EMA candidate
 
 The proposal-only association EMA candidate is summarized in [evidence/MOT17-DETECTOR-ONLY-ASSOCIATION-EMA-20270101.md](evidence/MOT17-DETECTOR-ONLY-ASSOCIATION-EMA-20270101.md) and [evidence/mot17-detector-only-association-ema-20270101.json](evidence/mot17-detector-only-association-ema-20270101.json). With the tuned 60 px association gate and always-on velocity EMA alpha=.5, 1,650 holdout windows improve ADE/FDE/p95 by 12.695597/17.102975/84.159883 px against constant velocity. The result is advisory-only, one-sequence and one temporal holdout, and it is not a default Trigger policy.
+
+
+## Transcript-consistency augmentation advisory candidate
+
+The fresh two-server SLUE-HVB transcript-consistency augmentation wave is summarized in [evidence/SLUE-HVB-ASR-CONSISTENCY-AUG4-WAVE-20270101.md](evidence/SLUE-HVB-ASR-CONSISTENCY-AUG4-WAVE-20270101.md) and [evidence/SLUE-HVB-ASR-CONSISTENCY-AUG4-WAVE-20270101.json](evidence/SLUE-HVB-ASR-CONSISTENCY-AUG4-WAVE-20270101.json). Its source is [hvb_asr_consistency_head.py](hvb_asr_consistency_head.py). Three bounded deletion, substitution, truncation and repetition variants are trained per row. The fresh seeds 171 and 172 reach mean clean accuracy 0.943750 and corrupted accuracy 0.925000, with clean selective accuracy 0.973088 at mean coverage 0.956186 and mean head p95 0.188317 ms. Both checkpoints are advisory-candidate artifacts only. They preserve query-or-none semantics, forced overlap abstention and execution_authorized=false.
