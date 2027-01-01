@@ -1036,10 +1036,13 @@ fn advance_periodic_blocked(
         .limits
         .max_fires
         .map_or(u64::from(u32::MAX), |n| u64::from(n).saturating_sub(slot.fires));
-    let rt = &mut slot.runtime;
-    rt.opportunities = rt.opportunities.saturating_add(missed.saturating_sub(1));
+    slot.runtime.opportunities = slot
+        .runtime
+        .opportunities
+        .saturating_add(missed.saturating_sub(1));
     match config.schedule.missed {
         Missed::Skip => {
+            let rt = &mut slot.runtime;
             rt.ticks_skipped = rt.ticks_skipped.saturating_add(missed);
             for k in 0..missed.min(event_limit) {
                 events.push_back(TickEvent {
@@ -1055,6 +1058,7 @@ fn advance_periodic_blocked(
             rt.trailing_due = None;
         }
         Missed::Coalesce => {
+            let rt = &mut slot.runtime;
             let latest = due_after(index, generation, config, base, tick, missed - 1);
             let overwritten = missed.saturating_sub(1) + u64::from(rt.trailing_due.is_some());
             rt.ticks_coalesced = rt.ticks_coalesced.saturating_add(overwritten);
@@ -1086,52 +1090,86 @@ fn advance_periodic_blocked(
             rt.trailing_due = Some(latest);
         }
         Missed::CatchUp => {
-            let room = u64::from(config.schedule.max_catch_up.unwrap_or(1))
-                .min(left)
-                .min(u64::from(MAX_CATCH_UP_DEBT))
-                .saturating_sub(rt.owed_due.len() as u64)
-                .min(
-                    crate::checkpoint::MAX_RESTORED_OWED_DUE_TOTAL
-                        .saturating_sub(outstanding_catch_up),
-                );
-            let cap = missed.min(room);
-            for k in 0..cap {
-                let due = due_after(index, generation, config, base, tick, k);
-                rt.owed_due.push_back(due);
-                if k < event_limit {
-                    events.push_back(TickEvent {
-                        trigger: h,
-                        at_us: now,
-                        opportunity_us: due,
-                        outcome: "owed",
-                        reason: None,
-                        merged_into: None,
-                    });
-                }
-            }
-            rt.owed = rt.owed_due.len() as u32;
-            let dropped = missed.saturating_sub(cap);
-            rt.ticks_skipped = rt.ticks_skipped.saturating_add(dropped);
-            for k in cap..missed.min(cap.saturating_add(event_limit)) {
-                if k < event_limit {
-                    events.push_back(TickEvent {
-                        trigger: h,
-                        at_us: now,
-                        opportunity_us: due_after(index, generation, config, base, tick, k),
-                        outcome: "skipped",
-                        reason: Some("catch_up_limit"),
-                        merged_into: None,
-                    });
-                }
-            }
-            rt.pending_due = None;
+            settle_periodic_blocked_catch_up(
+                index,
+                generation,
+                h,
+                slot,
+                config,
+                now,
+                base,
+                tick,
+                missed,
+                left,
+                outstanding_catch_up,
+                event_limit,
+                events,
+            );
         }
     }
+    let rt = &mut slot.runtime;
     rt.base = base.saturating_add(missed.saturating_mul(period));
     rt.tick = tick.saturating_add(missed);
     if config.schedule.missed == Missed::Coalesce {
         rt.base = now.saturating_add(period);
     }
+}
+
+fn settle_periodic_blocked_catch_up(
+    index: usize,
+    generation: u64,
+    h: Handle,
+    slot: &mut Slot,
+    config: &TriggerConfig,
+    now: u64,
+    base: u64,
+    tick: u64,
+    missed: u64,
+    left: u64,
+    outstanding_catch_up: u64,
+    event_limit: u64,
+    events: &mut VecDeque<TickEvent>,
+) {
+    let room = u64::from(config.schedule.max_catch_up.unwrap_or(1))
+        .min(left)
+        .min(u64::from(MAX_CATCH_UP_DEBT))
+        .saturating_sub(slot.runtime.owed_due.len() as u64)
+        .min(
+            crate::checkpoint::MAX_RESTORED_OWED_DUE_TOTAL
+                .saturating_sub(outstanding_catch_up),
+        );
+    let cap = missed.min(room);
+    let rt = &mut slot.runtime;
+    for k in 0..cap {
+        let due = due_after(index, generation, config, base, tick, k);
+        rt.owed_due.push_back(due);
+        if k < event_limit {
+            events.push_back(TickEvent {
+                trigger: h,
+                at_us: now,
+                opportunity_us: due,
+                outcome: "owed",
+                reason: None,
+                merged_into: None,
+            });
+        }
+    }
+    rt.owed = rt.owed_due.len() as u32;
+    let dropped = missed.saturating_sub(cap);
+    rt.ticks_skipped = rt.ticks_skipped.saturating_add(dropped);
+    for k in cap..missed.min(cap.saturating_add(event_limit)) {
+        if k < event_limit {
+            events.push_back(TickEvent {
+                trigger: h,
+                at_us: now,
+                opportunity_us: due_after(index, generation, config, base, tick, k),
+                outcome: "skipped",
+                reason: Some("catch_up_limit"),
+                merged_into: None,
+            });
+        }
+    }
+    rt.pending_due = None;
 }
 
 /// No new round starts while this holds: paused, staged, or draining towards a
