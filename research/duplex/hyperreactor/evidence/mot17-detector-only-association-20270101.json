@@ -1,0 +1,52 @@
+{
+  "schema": "hyperreactor.mot17.detector-only-association-motion-wave/1",
+  "generated_utc": "2027-01-01",
+  "sequence": "MOT17-02-FRCNN",
+  "source": "MOT17-02-FRCNN public detector proposals with detector-only greedy association; private GT evaluation only",
+  "source_url": "https://huggingface.co/datasets/Lekim89/MOT17",
+  "status": "detector-only-negative-control",
+  "runs": [
+    {
+      "server": "gpuhub-a",
+      "device": "cuda:0",
+      "holdout": {"frame_start": 401, "frame_end": 600, "window_observation": 4, "horizon": 2},
+      "parameters": {"alpha": 0.95, "acceleration_threshold_px": 6.0, "conf_threshold": 0.2, "max_dist_px": 120.0, "max_missed": 1, "iou_eval_match_threshold": 0.5},
+      "association": {"detector_boxes": 7852, "track_count": 53, "matched_links": 7799, "new_tracks": 53, "valid_windows": 1376, "unmatched_last_observation": 164, "no_future_gt": 3, "mean_identity_consistency": 0.7565406976744186},
+      "metrics": {
+        "constant_velocity": {"count": 2752, "ade_px": 51.494150447834116, "fde_px": 66.72298955142806, "p95_fde_px": 207.70966523212238},
+        "alpha95t6": {"count": 2752, "ade_px": 51.46887422014234, "fde_px": 66.68486717423603, "p95_fde_px": 207.70966523212238},
+        "delta": {"ade_px": -0.0252762276917764, "fde_px": -0.038122377192024715, "p95_fde_px": 0.0}
+      },
+      "checkpoint_sha256": "6eb457fa50c099d2adda779010890ae6e5684382eb8c5223d570db52f7735fa4"
+    },
+    {
+      "server": "gpuhub-b",
+      "device": "cuda:0",
+      "holdout": {"frame_start": 401, "frame_end": 600, "window_observation": 4, "horizon": 2},
+      "parameters": {"alpha": 0.95, "acceleration_threshold_px": 6.0, "conf_threshold": 0.2, "max_dist_px": 120.0, "max_missed": 1, "iou_eval_match_threshold": 0.5},
+      "association": {"detector_boxes": 7852, "track_count": 53, "matched_links": 7799, "new_tracks": 53, "valid_windows": 1376, "unmatched_last_observation": 164, "no_future_gt": 3, "mean_identity_consistency": 0.7565406976744186},
+      "metrics": {
+        "constant_velocity": {"count": 2752, "ade_px": 51.494150447834116, "fde_px": 66.72298955142806, "p95_fde_px": 207.70966523212238},
+        "alpha95t6": {"count": 2752, "ade_px": 51.46887422014234, "fde_px": 66.68486717423603, "p95_fde_px": 207.70966523212238},
+        "delta": {"ade_px": -0.0252762276917764, "fde_px": -0.038122377192024715, "p95_fde_px": 0.0}
+      },
+      "checkpoint_sha256": "6eb457fa50c099d2adda779010890ae6e5684382eb8c5223d570db52f7735fa4"
+    }
+  ],
+  "mean": {
+    "valid_windows": 1376.0,
+    "mean_identity_consistency": 0.7565406976744186,
+    "constant_velocity": {"ade_px": 51.494150447834116, "fde_px": 66.72298955142806, "p95_fde_px": 207.70966523212238},
+    "alpha95t6": {"ade_px": 51.46887422014234, "fde_px": 66.68486717423603, "p95_fde_px": 207.70966523212238},
+    "delta": {"ade_px": -0.0252762276917764, "fde_px": -0.038122377192024715, "p95_fde_px": 0.0}
+  },
+  "contract": {"execution_authorized": false, "advisory_only": true, "partial_status": "defer", "stale_cancelled_low_confidence": "abstain", "trigger_status": "negative control only", "receipt_order_strict": true},
+  "limitations": [
+    "Detector-only greedy association uses proposal boxes and confidence only for history. Ground truth is used only to assign the final observed box to an evaluation identity and to score future positions.",
+    "Mean identity consistency is 75.65%, so the association error dominates this comparison.",
+    "Alpha95t6 leaves p95 FDE unchanged and only slightly improves mean ADE/FDE. This wave is retained as a negative control and is not a production candidate.",
+    "The holdout is frames 401-600 of one MOT17-02-FRCNN sequence and does not establish cross-sequence generalization.",
+    "Raw frames and private annotations remain excluded. No device effect is invoked."
+  ]
+}
+
