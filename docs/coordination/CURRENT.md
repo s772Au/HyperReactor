@@ -277,7 +277,3 @@
 
 ## 2027-01-01 QA 缺陷治理循环（20:42 UTC）
 
-- 当前核验基线为 `origin/main` `fca53791e7f56ca1348a1e572f5b323837414147`（#1089 wave8 账本合入）。开放 PR 快照 1 个：**#1079**（research MOT17 fixed velocity，base `112202b5`，非 QA 代码修复/认领）。开放 Issue 11 个、本轮 QA 机械关闭 0。
-- 新一轮只读复审（audit-archive/obs/triggers 在最新可得 main 081128da/fca53791）：triggers 与 obs 无新高价值候选（#1084 仅删除未被调用 accessor；#1088 会计与 docs/readback 复核通过；仅 P3 fail-stop 后未写盘队列计数已知限制）；archive/checkpoint 在确认 #1076 三处修复完整后，新发现 P2：`research/duplex/hyperreactor/checkpoint_loader.py` 先 `Path.read_text` 整体读取 manifest、再 `path.read_bytes()` 读取整个 checkpoint 后才比较 `entry['bytes']`；manifest 无大小上限、checkpoint 无按声明字节有界读取，超大/稀疏/被替换文件可在拒绝前造成与声明大小无关的内存分配（确定性内存 DoS）。
-- 新认领 `qa-checkpoint-loader-bounded-read`：最小修复为 manifest 读取固定上限（与 public bundle 规模匹配，超限 fail-closed），checkpoint 以 `open('rb')` 至多读取 `entry['bytes']+1`（先核对长度/上限，超限拒绝），只对已验证的该段字节算 SHA-256 并以 `io.BytesIO` 交给 `weights_only=True`；保留 manifest 允许状态/路径 containment/返回 CheckpointRecord，不改变 checkpoint/模型格式。claim 文件：`research/duplex/hyperreactor/checkpoint_loader.py`、`research/duplex/hyperreactor/test_checkpoint_loading_safety.py`。
-- 残余文档：checkpoint bundle README `torch.load(path,...)` 与计数措辞仍为非阻塞项（本轮不纳入该代码修复 scope）；#1088 五文件 claim 已随 85ed7244 释放；历史 #1076/#1068/#1062/#1055/#1056 等合并记录保持。
