@@ -202,28 +202,19 @@ impl Kernel {
         if resource.deadline_us.is_some_and(|deadline| now >= deadline) {
             return false;
         }
-        if let Some(generation) = scene_generation {
-            if resource
+        let scene_generation_is_valid = scene_generation.is_none_or(|generation| {
+            !resource
                 .generation
                 .is_some_and(|issued| issued != generation)
-                || turn
+                && !turn
                     .evidence_generation()
                     .is_some_and(|held| held != generation)
-            {
-                return false;
-            }
-            if matches!(resource.frame, FrameBody::Program(_))
-                && turn.evidence_generation() != Some(generation)
-            {
-                return false;
-            }
-        }
-        if matches!(resource.frame, FrameBody::Program(_))
-            && (resource.generation.is_none() || turn.evidence_generation() != resource.generation)
-        {
-            return false;
-        }
-        true
+                && (!matches!(resource.frame, FrameBody::Program(_))
+                    || turn.evidence_generation() == Some(generation))
+        });
+        let program_generation_is_valid = !matches!(resource.frame, FrameBody::Program(_))
+            || (resource.generation.is_some() && turn.evidence_generation() == resource.generation);
+        scene_generation_is_valid && program_generation_is_valid
     }
 
     pub(crate) fn program_frame(

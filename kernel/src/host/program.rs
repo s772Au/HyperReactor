@@ -2551,8 +2551,7 @@ impl InProcRunner {
                 // The body can still be running. Remove incomplete text now
                 // and keep any later successful Finish from restoring it.
                 running.publish_result(host, Some("details withheld"), now);
-                for index in 0..running.effects.len() {
-                    let stream = running.effects[index].1;
+                for &(_, stream) in &running.effects {
                     if host.kernel().status(stream, 1) == Some(Status::Waiting) {
                         let _ = host.kernel_mut().abort_stream(stream, now);
                     }
