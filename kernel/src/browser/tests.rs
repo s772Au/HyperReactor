@@ -210,3 +210,37 @@ fn collect_failure_aborts_busy_stream_and_releases_turn() {
     assert_eq!(kernel.lookup(source).unwrap().active, 0, "failed collection must release the turn");
 }
 
+#[test]
+fn collect_failure_abandons_running_stream_and_ignores_late_ack() {
+    let mut kernel = Kernel::new(1);
+    let source = kernel.register(0, Rights::ALL).unwrap();
+    let turn = kernel.dispatch(source).unwrap();
+    let stream = kernel.open_stream(turn, 0).unwrap();
+    kernel
+        .tool_chunk(stream, 1, br#"{"action":{"click":{"x":1,"y":2}}}"#, true, 1)
+        .unwrap();
+    kernel.close_stream(stream, 2).unwrap();
+    let job = kernel.next_job(2).unwrap().expect("call is running");
+    let mut stats = Window::new(1);
+
+    assert!(collect_stream_or_abort(&mut kernel, stream, 2, &mut stats).is_none());
+    assert!(matches!(
+        kernel.collect_stream(stream, &mut stats),
+        Err(crate::tools::Error::Unknown)
+    ));
+    assert_eq!(
+        kernel.lookup(source).unwrap().active,
+        0,
+        "abandoned stream must release the turn"
+    );
+    assert_eq!(
+        kernel.job_done(job.ticket, true, 3),
+        Err(crate::tools::Error::Unknown)
+    );
+
+    let next_turn = kernel
+        .dispatch(source)
+        .expect("slot is reusable after abandonment");
+    assert!(kernel.open_stream(next_turn, 3).is_ok());
+}
+

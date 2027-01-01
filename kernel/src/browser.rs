@@ -1026,7 +1026,14 @@ fn collect_stream_or_abort(
         Ok(turn) => turn,
         Err(_) => {
             let _ = kernel.abort_stream(stream, now);
-            let _ = kernel.collect_stream(stream, stats);
+            if kernel.collect_stream(stream, stats).is_err() {
+                // A running call cannot be made terminal by abort_stream until
+                // its worker reports back. Browser::end has already discarded
+                // the flight, so leave no round or permit pinned if the
+                // second collection still sees that in-flight call.
+                let _ = kernel.abandon_stream(stream);
+                let _ = kernel.collect_stream(stream, stats);
+            }
             None
         }
     }
