@@ -9182,7 +9182,10 @@ mod evidence_precompute_tests {
             fps: Some(10.0),
             ..FeedWindow::default()
         });
-        assert_eq!(planned_positions(&wide), 92_233_720_368_547_759);
+        assert_eq!(
+            planned_positions(&wide),
+            usize::try_from(92_233_720_368_547_759_i128).unwrap_or(usize::MAX)
+        );
 
         let full_i64 = feed(FeedWindow {
             range_ms: Some([i64::MIN, i64::MAX]),
@@ -9196,7 +9199,10 @@ mod evidence_precompute_tests {
             fps: Some(120.0),
             ..FeedWindow::default()
         });
-        assert_eq!(planned_positions(&huge_preroll), 2_213_697_836_758_616_539);
+        assert_eq!(
+            planned_positions(&huge_preroll),
+            usize::try_from(2_213_697_836_758_616_539_i128).unwrap_or(usize::MAX)
+        );
 
         let saturating_preroll = feed(FeedWindow {
             preroll_ms: Some(u64::MAX),
