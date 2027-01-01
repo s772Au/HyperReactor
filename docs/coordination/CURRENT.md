@@ -1,7 +1,7 @@
 # 当前主线
 
-更新时间：2027-01-01 18:27 UTC
-核验基线：`origin/main` `d3dcca2690ec667fb218184645973552afc2ea13`
+更新时间：2027-01-01 18:30 UTC
+核验基线：`origin/main` `4712b9eb667c33977512a14726dc53b2c9ba1f18`
 
 ## 已核验完成
 
@@ -207,7 +207,13 @@
 
 ## 2027-01-01 QA 缺陷治理循环（18:27 UTC）
 
-- 当前基线为 `origin/main` `d3dcca2690ec667fb218184645973552afc2ea13`（#1072 research gated fusion diagnostic wave 合入；前一条为 `9c61dbf1` 安全检查点 manifest 文档）。开放 PR 快照仅 **#1053**（本账本刷新，docs-only）；#1072 已合入并从开放集合移除。开放 Issue 11 个、本轮 QA 机械关闭 0。
+- 当前基线为 `origin/main` `4712b9eb667c33977512a14726dc53b2c9ba1f18`（#1072 research gated fusion diagnostic wave 合入；前一条为 `9c61dbf1` 安全检查点 manifest 文档）。开放 PR 快照仅 **#1053**（本账本刷新，docs-only）；#1072 已合入并从开放集合移除。开放 Issue 11 个、本轮 QA 机械关闭 0。
 - 新确认候选（audit-archive 在 9c61dbf1）：(1) P1 公共 checkpoint 回放脚本 `research/duplex/hyperreactor/minds14_real_paired_replay.py:44` 的 `make_head` 以 `torch.load(..., weights_only=False)` 加载 `--audio/text/fusion-checkpoint`，与 bundle README 要求仅用安全加载器/weights_only=True 冲突，恶意 checkpoint 可在加载阶段执行任意 Python 序列化代码；最小修复改为 `weights_only=True`/安全加载并校验 schema/classes/state_dict，补不执行哨兵的回归。(2) P2 `research/duplex/hyperreactor/checkpoint_loader.py:83-91` 读字节算 SHA-256 后仍按 path 调 `torch.load(path,...)`，校验与使用非同一文件（TOCTOU）；最小修复单次读数据后用 `io.BytesIO(data)` 加载且不再按路径重开。
 - 已认领 `qa-public-checkpoint-loader`（`research/duplex/hyperreactor/minds14_real_paired_replay.py`、`research/duplex/hyperreactor/checkpoint_loader.py`、`research/duplex/hyperreactor/test_checkpoint_loading_safety.py`），准备以两个原子 commit（P1/P2 各自）修复并先红后绿；不改公开模型/检查点格式，不改只读 advisory 边界。测试用标准库 fake torch 模块即可在未安装 torch 的环境确定性验证 weights_only 参数与校验字节加载路径。
 - 其他复审：audit-triggers 在 9c61dbf1 复核 #1068/#1062 无新候选；audit-budget/admission 在 19fc338b 无新候选；obs audit-journal 候选维持待决策记录，不在本波认领。
+
+## 2027-01-01 QA 缺陷治理循环（18:30 UTC）
+
+- 当前核验基线为 `origin/main` `4712b9eb667c33977512a14726dc53b2c9ba1f18`（`Repair AMI aggressive evidence JSON`，主线直接研究修复）。该提交接续 #1072 的 `d3dcca26` 合入，不改变 #1068 的合入事实或 source-rearm 释放结论。
+- 当前开放 PR 快照仍仅 **#1053**（本账本刷新，docs-only）。#1072 已合入 `d3dcca26`，`qa-public-checkpoint-loader` 仍是当前未建 PR 的独立认领，其他代码认领保持释放。
+- obs 复现保持 `obs 56`、`obs_report 22`、`lib 487/1 ignored`，早先 obs 54 是误报。本次刷新仅更新台账基线，未改运行时代码。
