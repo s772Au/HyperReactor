@@ -272,3 +272,9 @@ The source and machine-readable evidence are [hvb_asr_pareto_head.py](../researc
 A frozen Whisper-tiny and multilingual DistilBERT head was trained with bounded transcript deletion, neutral-token substitution, prefix truncation and repetition plus a clean-to-corrupted KL consistency term. GPUHub-A clean/corrupted accuracy was 0.900000/0.912500 with corrupted selective accuracy 0.939560 at 0.938144 coverage and head p95 0.249382 ms. GPUHub-B was 0.908333/0.891667 with selective accuracy 0.923497 at 0.943299 coverage and p95 0.162449 ms. Mean corrupted selective accuracy was 0.931529, below the existing robust head. The wave is a negative comparison for Harness regression, with overlap abstention and execution_authorized=false.
 
 Source and report are hvb_asr_consistency_head.py and evidence/HVB-ASR-CONSISTENCY-HEAD-20270101.md.
+
+## MOT17 target-presence Pareto search wave
+
+A two-server crop-level search compared baseline, lower-learning-rate and focal-loss target-presence heads on the same track-ID-separated MOT17-02-FRCNN split. GPUHub-A selected focal loss at threshold 0.30 with accuracy 0.942055, precision 0.924751, recall 0.899347, F1 0.911872, AUROC 0.985490 and head p95 0.227163 ms. GPUHub-B selected the lower-learning-rate variant at threshold 0.60 with accuracy 0.960820, precision 0.937877, recall 0.945057, F1 0.941454, AUROC 0.992010 and head p95 0.258096 ms. The mean selected F1 is 0.926663 versus 0.911338 in the earlier target-presence wave.
+
+This remains an oracle-box, ground-truth-crop recognition comparison. It does not establish full-frame detector proposals, association, calibration or physical camera performance. Source and machine-readable evidence are mot17_target_presence_pareto_head.py and evidence/MOT17-TARGET-PRESENCE-PARETO-WAVE-20270101.md.

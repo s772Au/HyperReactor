@@ -206,7 +206,7 @@ A second classical comparison is summarized in [evidence/MOT17-DIS-OPTICAL-FLOW-
 
 ## Public checkpoint bundle for Harness
 
-The selected small outputs from both GPUHub servers are now available in checkpoints/20270101/ with a machine-readable manifest and loading boundary. The bundle includes 56 non-empty Torch checkpoints under 5 MB each, including speech/text heads, target-presence and motion heads, optical-flow comparisons and their negative controls. The files remain advisory. Harness must keep the existing Trigger lifecycle, provenance and effect-free execution contract. Base-model snapshots, raw audio/video/frames, private derived datasets and the four large Faster R-CNN checkpoints are intentionally excluded.
+The selected small outputs from both GPUHub servers are now available in checkpoints/20270101/ with a machine-readable manifest and loading boundary. The bundle includes 58 non-empty Torch checkpoints under 5 MB each, including speech/text heads, target-presence and motion heads, optical-flow comparisons and their negative controls. The files remain advisory. Harness must keep the existing Trigger lifecycle, provenance and effect-free execution contract. Base-model snapshots, raw audio/video/frames, private derived datasets and the four large Faster R-CNN checkpoints are intentionally excluded.
 
 
 
@@ -219,4 +219,10 @@ The latest two-server search compared baseline, low-dropout and class-balanced f
 ## Transcript-consistency negative comparison
 
 The bounded transcript-consistency head applies deletion, neutral-token substitution, prefix truncation and repetition perturbations while keeping the Whisper-tiny and DistilBERT encoders frozen. Its source is [hvb_asr_consistency_head.py](hvb_asr_consistency_head.py), and the negative comparison is summarized in [evidence/HVB-ASR-CONSISTENCY-HEAD-20270101.md](evidence/HVB-ASR-CONSISTENCY-HEAD-20270101.md). It is included for Harness regression and remains below the existing robust head, so it is not a production default.
+
+
+
+## MOT17 target-presence Pareto search wave
+
+The latest two-server crop-level search compared baseline, lower-learning-rate and focal-loss target-presence heads. Results and limitations are in [evidence/MOT17-TARGET-PRESENCE-PARETO-WAVE-20270101.md](evidence/MOT17-TARGET-PRESENCE-PARETO-WAVE-20270101.md) and [evidence/mot17-target-presence-pareto-wave-20270101.json](evidence/mot17-target-presence-pareto-wave-20270101.json). The reusable source is [mot17_target_presence_pareto_head.py](mot17_target_presence_pareto_head.py). The selected weights improve the bounded crop-level F1 comparison, while oracle boxes and ground-truth crops remain explicit limitations.
 

@@ -18,3 +18,5 @@ The bundle excludes Whisper and DistilBERT base-model snapshots, raw audio, vide
 
 
 The latest ASR head Pareto wave is documented in the public evidence files and source adapter under research/duplex/hyperreactor/.
+
+The MOT17 target-presence Pareto wave is documented in the public evidence files and source adapter under research/duplex/hyperreactor/.
