@@ -24,7 +24,11 @@ pub const MAX_CHECKPOINT_BYTES: u64 = 32 * 1024 * 1024;
 /// expanding to a multi-gigabyte allocation during restore, and the total cap
 /// bounds many-slot files.
 const MAX_RESTORED_OWED_DUE: u64 = crate::triggers::MAX_CATCH_UP_DEBT as u64;
-const MAX_RESTORED_OWED_DUE_TOTAL: u64 = 1_000_000;
+pub(crate) const MAX_RESTORED_OWED_DUE_TOTAL: u64 = 1_000_000;
+// Catch-up scheduling budgets a slot with the same constant the restore format
+// enforces here, so the runtime per-slot ceiling and the format ceiling cannot
+// drift apart.
+const _: () = assert!(MAX_RESTORED_OWED_DUE == crate::triggers::MAX_CATCH_UP_DEBT as u64);
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default)]
 #[serde(deny_unknown_fields)]

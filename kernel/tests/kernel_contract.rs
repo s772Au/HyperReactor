@@ -2581,3 +2581,333 @@ fn catch_up_at_checkpoint_ceiling_round_trips() {
     assert_eq!(handles.len(), 1);
     assert_eq!(restored.tick_ledger(h).unwrap().owed_pending, 65_536);
 }
+
+/// The restore format caps catch-up debt at 65,536 entries per slot and
+/// 1,000,000 entries across the whole snapshot. The contract must not accept a
+/// `max_catch_up` that lets a late tick build more debt than that.
+#[test]
+fn max_catch_up_is_bounded_by_the_checkpoint_debt_ceiling() {
+    use hyperreactor_kernel::contract::validate;
+
+    const FORMAT_LIMIT: u32 = 65_536;
+    let mut over = periodic(0, 1);
+    over.schedule.missed = Missed::CatchUp;
+    over.schedule.max_catch_up = Some(FORMAT_LIMIT + 1);
+    let violations =
+        validate(&over).expect_err("65,537 catch-up rounds exceed the per-slot format ceiling");
+    assert!(
+        violations
+            .iter()
+            .any(|v| v.path == "schedule.max_catch_up" && v.rule == "schedule.max_catch_up.ceiling"),
+        "the upper-bound violation names schedule.max_catch_up: {violations:?}"
+    );
+
+    // No runtime allocation for an extreme value: registration refuses it
+    // before a scheduler pass can materialize a single owed tick.
+    for too_many in [FORMAT_LIMIT + 1, 70_000, u32::MAX] {
+        let mut config = periodic(0, 1);
+        config.schedule.missed = Missed::CatchUp;
+        config.schedule.max_catch_up = Some(too_many);
+        let mut k = Kernel::new(1);
+        let refused = k.register_config(0, Ring::Reactor, Rights::ALL, Arc::new(config), 0);
+        assert!(
+            matches!(refused, Err(RegisterError::Invalid(ref violations)) if violations.iter().any(|v| v.path == "schedule.max_catch_up")),
+            "max_catch_up={too_many} must be refused by the contract before scheduling: {refused:?}"
+        );
+        assert_eq!(
+            k.live_instances(),
+            0,
+            "a refused registration takes no slot"
+        );
+    }
+
+    // The boundary itself is still a legal contract value.
+    let mut boundary = periodic(0, 1);
+    boundary.schedule.missed = Missed::CatchUp;
+    boundary.schedule.max_catch_up = Some(FORMAT_LIMIT);
+    assert_eq!(validate(&boundary), Ok(()));
+}
+
+/// `schedule.max_catch_up` is a hot field; the same ceiling must hold on that
+/// path, not only on creation.
+#[test]
+fn hot_max_catch_up_edit_cannot_cross_the_checkpoint_debt_ceiling() {
+    let mut k = Kernel::new(1);
+    let h = reg(&mut k, 0, missed_config(Missed::CatchUp, Some(2), 1));
+    let t = k.trigger(h, Event::Timer, 0, model).unwrap();
+    k.finish(t, Decision::Renew);
+
+    let mut over = (*current(&k, h)).clone();
+    over.schedule.max_catch_up = Some(70_000);
+    let refused = k.replace_config(h, Arc::new(over), version(2), 0);
+    assert!(
+        matches!(refused, Err(ReplaceError::Invalid(ref violations)) if violations.iter().any(|v| v.path == "schedule.max_catch_up")),
+        "a hot edit to 70,000 catch-up rounds must be refused: {refused:?}"
+    );
+    assert_eq!(current(&k, h).schedule.max_catch_up, Some(2));
+    assert_eq!(k.state(h).unwrap().version(), version(1));
+}
+
+/// A legal maximum-ceiling configuration can still materialize all 65,536
+/// owed rounds, but one late tick reports at most 128 TickEvents and keeps
+/// the debt restorable. Before the fix every owed round pushed its own
+/// TickEvent (65,536 events here).
+#[test]
+fn legal_max_catch_up_debt_must_be_restorable_and_bounded() {
+    use hyperreactor_kernel::checkpoint::{MAX_CHECKPOINT_BYTES, export_kernel, restore_kernel};
+
+    const LIMIT: u32 = 65_536;
+    let mut k = Kernel::new(1);
+    let mut config = periodic(0, 1);
+    config.schedule.missed = Missed::CatchUp;
+    config.schedule.max_catch_up = Some(LIMIT);
+    let h = reg(&mut k, 0, config);
+    // Ticks 0..=65,536 elapsed by this instant: tick 0 fires at the late host
+    // and ticks 1..=65,536 become owed with their original due times.
+    let late = u64::from(LIMIT) * MS;
+    let t = k
+        .trigger(h, Event::Timer, late, model)
+        .expect("the late tick fires");
+    k.fail(t);
+
+    let ledger = k.tick_ledger(h).expect("tick ledger");
+    assert_eq!(
+        (ledger.opportunities, ledger.fires, ledger.owed_pending),
+        (65_537, 1, LIMIT),
+        "{ledger:?}"
+    );
+    assert_eq!(ledger.ticks_skipped, 0, "{ledger:?}");
+    let accounted = ledger.fires
+        + ledger.ticks_skipped
+        + ledger.ticks_coalesced
+        + u64::from(ledger.owed_pending)
+        + u64::from(ledger.trailing_pending)
+        + u64::from(ledger.current_pending);
+    assert_eq!(
+        ledger.opportunities, accounted,
+        "the tick ledger still conserves every opportunity: {ledger:?}"
+    );
+
+    let events = k.take_tick_events();
+    assert_eq!(
+        events.len(),
+        128,
+        "one late tick must emit at most the 128-event observation bound, got {}",
+        events.len()
+    );
+    assert!(
+        events.iter().all(|event| event.outcome == "owed"),
+        "the first 128 owed opportunities are reported: {:?}",
+        events[0]
+    );
+
+    let saved = export_kernel(&k).expect("export a legal maximum-ceiling debt");
+    let bytes = serde_json::to_vec(&saved).expect("serialize kernel checkpoint");
+    assert!(
+        bytes.len() as u64 <= MAX_CHECKPOINT_BYTES,
+        "catch-up debt must fit the checkpoint size bound: {} bytes",
+        bytes.len()
+    );
+    let mut restored = Kernel::new(1);
+    restore_kernel(&mut restored, &serde_json::from_slice(&bytes).unwrap())
+        .expect("maximum legal catch-up debt must restore");
+    let restored_ledger = restored.tick_ledger(h).expect("restored tick ledger");
+    assert_eq!(restored_ledger.owed_pending, LIMIT, "{restored_ledger:?}");
+}
+
+/// The original counterexample: `max_catch_up=70,000` was accepted and produced
+/// 70,000 owed entries that exported fine but restore rejected with the
+/// 65,536 per-slot format limit, making durable recovery fail permanently.
+/// The contract must now refuse the configuration; if a runtime ever accepts
+/// it anyway, the state must still be bounded and restorable.
+#[test]
+fn catch_up_debt_above_the_per_slot_ceiling_never_becomes_unrestorable() {
+    use hyperreactor_kernel::checkpoint::{export_kernel, restore_kernel};
+
+    let mut k = Kernel::new(1);
+    let mut config = periodic(0, 1);
+    config.schedule.missed = Missed::CatchUp;
+    config.schedule.max_catch_up = Some(70_000);
+    let late = 70_000 * MS;
+    match k.register_config(0, Ring::Reactor, Rights::ALL, Arc::new(config), 0) {
+        Err(RegisterError::Invalid(violations)) => {
+            assert!(
+                violations.iter().any(|v| v.path == "schedule.max_catch_up"),
+                "the refusal names schedule.max_catch_up: {violations:?}"
+            );
+        }
+        Ok(h) => {
+            // Baseline path: reproduce the export-succeeds/restore-fails hole
+            // and require a bound even if an unvalidated config slips through.
+            let t = k
+                .trigger(h, Event::Timer, late, model)
+                .expect("the late tick fires");
+            k.fail(t);
+            let saved = export_kernel(&k).expect("export succeeds for 70,000 owed rounds");
+            let mut restored = Kernel::new(1);
+            restore_kernel(&mut restored, &saved)
+                .expect("accepted catch-up debt must be restorable");
+            let events = k.take_tick_events();
+            assert!(
+                events.len() <= 128,
+                "one late tick must not emit {} TickEvents",
+                events.len()
+            );
+        }
+        Err(other) => panic!("unexpected registration refusal: {other}"),
+    }
+}
+
+/// The per-slot ceiling alone is not enough: sixteen slots at 65,536 owed
+/// rounds total 1,048,576 entries, above the format total of 1,000,000. The
+/// runtime must budget aggregate catch-up debt across slots so any accepted
+/// state restores.
+#[test]
+fn catch_up_debt_across_slots_stays_within_the_total_checkpoint_ceiling() {
+    use hyperreactor_kernel::checkpoint::{MAX_CHECKPOINT_BYTES, export_kernel, restore_kernel};
+
+    const SLOTS: usize = 16;
+    const LIMIT: u32 = 65_536;
+    const TOTAL_LIMIT: u64 = 1_000_000;
+    let mut k = Kernel::new(SLOTS);
+    let mut handles = Vec::new();
+    for slot in 0..SLOTS {
+        let mut config = periodic(0, 1);
+        config.schedule.missed = Missed::CatchUp;
+        config.schedule.max_catch_up = Some(LIMIT);
+        handles.push(reg(&mut k, slot, config));
+    }
+    let late = u64::from(LIMIT) * MS;
+    for h in &handles {
+        let t = k
+            .trigger(*h, Event::Timer, late, model)
+            .expect("each late tick fires");
+        k.fail(t);
+    }
+    let total: u64 = handles
+        .iter()
+        .map(|h| u64::from(k.tick_ledger(*h).expect("tick ledger").owed_pending))
+        .sum();
+    let saved = export_kernel(&k).expect("export sixteen catch-up slots");
+    let bytes = serde_json::to_vec(&saved).expect("serialize kernel checkpoint");
+    assert!(
+        bytes.len() as u64 <= MAX_CHECKPOINT_BYTES,
+        "the snapshot must stay under 32 MiB: {} bytes",
+        bytes.len()
+    );
+    let mut restored = Kernel::new(SLOTS);
+    restore_kernel(&mut restored, &saved).expect("aggregate catch-up debt must stay restorable");
+    assert_eq!(
+        total, TOTAL_LIMIT,
+        "accepted debt fills the total budget without exceeding it"
+    );
+    for (slot, h) in handles.iter().enumerate() {
+        let ledger = k.tick_ledger(*h).expect("tick ledger");
+        let accounted = ledger.fires
+            + ledger.ticks_skipped
+            + ledger.ticks_coalesced
+            + u64::from(ledger.owed_pending)
+            + u64::from(ledger.trailing_pending)
+            + u64::from(ledger.current_pending);
+        assert_eq!(
+            ledger.opportunities, accounted,
+            "slot {slot} conserves every opportunity: {ledger:?}"
+        );
+    }
+}
+
+/// A fresh Coalesce tick can both absorb an older trailing opportunity (one
+/// coalesced receipt pushed before the settlement) and record a large number
+/// of newly missed slots. The whole settlement must still report at most 128
+/// TickEvents while the ledger accounts every missed tick exactly.
+#[test]
+fn fresh_coalesce_absorption_with_many_missed_keeps_tick_events_within_128() {
+    let mut k = Kernel::new(1);
+    let mut config = missed_config(Missed::Coalesce, None, 1);
+    config.limits.max_fires = Some(10);
+    let h = reg(&mut k, 0, config);
+    let tick0 = k.trigger(h, Event::Timer, 0, model).expect("tick 0 starts");
+
+    // The 100 ms tick is blocked by the single in-flight leader and becomes
+    // the one trailing opportunity while tick 0 stays in flight.
+    assert!(k.ready(100 * MS, |_| true).is_empty());
+    let ledger = k.tick_ledger(h).unwrap();
+    assert_eq!(
+        (
+            ledger.opportunities,
+            ledger.fires,
+            ledger.ticks_coalesced,
+            ledger.trailing_pending,
+        ),
+        (2, 1, 0, true),
+        "setup: the blocked 100 ms tick is the trailing opportunity: {ledger:?}"
+    );
+    k.finish(tick0, Decision::Renew);
+
+    // 200 periods (20 s) elapsed after the armed 200 ms base: the fresh 200 ms
+    // tick fires, absorbs the trailing 100 ms tick, and 200 further ticks are
+    // missed. The fresh tick rephases the coalesced target to `late + period`.
+    let late = 20_200 * MS;
+    let mut turns = k.ready(late, |_| true);
+    assert_eq!(turns.len(), 1, "the fresh 200 ms tick starts once");
+    assert_eq!(turns[0].opportunity_us(), 200 * MS);
+    assert_eq!(
+        k.finish(turns.pop().unwrap(), Decision::Renew),
+        Outcome::Continued
+    );
+    assert!(k.ready(late, |_| true).is_empty());
+
+    let ledger = k.tick_ledger(h).unwrap();
+    assert_eq!(
+        (
+            ledger.opportunities,
+            ledger.fires,
+            ledger.ticks_skipped,
+            ledger.ticks_coalesced,
+            ledger.trailing_pending,
+        ),
+        (203, 2, 0, 201, false),
+        "the absorbed trailing tick and all 200 missed ticks stay accounted: {ledger:?}"
+    );
+    assert_eq!(
+        ledger.opportunities,
+        ledger.fires
+            + ledger.ticks_skipped
+            + ledger.ticks_coalesced
+            + u64::from(ledger.owed_pending)
+            + u64::from(ledger.trailing_pending)
+            + u64::from(ledger.current_pending),
+        "the tick ledger stays conserved: {ledger:?}"
+    );
+
+    let events = k.take_tick_events();
+    assert_eq!(
+        events.len(),
+        128,
+        "one settlement emits at most 128 TickEvents even when a fresh tick absorbs a trailing tick and misses many slots: {}",
+        events.len()
+    );
+    assert_eq!(
+        (
+            events[0].opportunity_us,
+            events[0].outcome,
+            events[0].merged_into,
+        ),
+        (100 * MS, "coalesced", Some(200 * MS)),
+        "the absorbed trailing tick keeps its own merged_into: {events:?}"
+    );
+    let merged_into = Some(late + 100 * MS);
+    assert!(
+        events[1..]
+            .iter()
+            .all(|event| { event.outcome == "coalesced" && event.merged_into == merged_into }),
+        "the fresh tick coalesces the missed slots into the next due: {:?}",
+        events[1]
+    );
+    assert_eq!(
+        (events[1].opportunity_us, events[127].opportunity_us),
+        (300 * MS, 12_900 * MS),
+        "the 127-event prefix keeps original due order: {:?}",
+        (events[1].opportunity_us, events[127].opportunity_us)
+    );
+}

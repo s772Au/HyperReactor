@@ -272,6 +272,13 @@ impl TickEvent {
 /// still applies from its original arrival. Not configurable in phase 1.
 pub const EVENT_PENDING_MAX_US: u64 = 60_000_000;
 
+/// One scheduler settlement reports at most this many `trigger.tick`
+/// observations. Ledger counters and the queued catch-up debt stay exact; the
+/// event stream is a deterministic prefix, matching the existing skipped and
+/// coalesced stall bound so an extreme late tick cannot emit one event per
+/// missed slot.
+const MAX_TICK_EVENTS_PER_SETTLEMENT: u64 = 128;
+
 /// A bounded, coalesced, latest-wins opportunity for a Condition/Signal/
 /// External Trigger. It never carries a sender or an authorization token, and
 /// it is deliberately absent from the checkpoint (a restart drops it).
@@ -871,6 +878,31 @@ fn elapsed_periodic_ticks(
     missed
 }
 
+/// Catch-up debt entries currently materialized across every slot. Restore
+/// bounds the aggregate at the checkpoint format ceiling; scheduling budgets
+/// new debt against the same number so a late tick cannot build a state that
+/// durable recovery refuses, regardless of how many slots the kernel has.
+fn outstanding_catch_up_debt(slots: &[Slot]) -> u64 {
+    slots
+        .iter()
+        .filter(|slot| slot.config.is_some())
+        .fold(0u64, |total, slot| {
+            let debt = u64::from(slot.runtime.owed).max(slot.runtime.owed_due.len() as u64);
+            total.saturating_add(debt)
+        })
+}
+
+/// Clock, aggregate debt budget, remaining TickEvent budget and observation
+/// sink of one missed-slot settlement. The caller starts the budget at the
+/// 128-event settlement bound and deducts receipts it pushes before this
+/// settlement, so the whole trigger pass stays within the bound.
+struct TickSettlement<'a> {
+    now: u64,
+    outstanding_catch_up: u64,
+    event_budget: usize,
+    events: &'a mut VecDeque<TickEvent>,
+}
+
 /// Advance a Periodic schedule after its current tick was admitted and fired.
 /// Extra ticks that elapsed while the host was late are settled according to
 /// `schedule.missed`: skipped (visible), coalesced (dropped by the legacy
@@ -882,9 +914,15 @@ fn advance_periodic_after_fire(
     h: Handle,
     slot: &mut Slot,
     config: &TriggerConfig,
-    now: u64,
-    events: &mut VecDeque<TickEvent>,
+    settlement: TickSettlement<'_>,
 ) {
+    let TickSettlement {
+        now,
+        outstanding_catch_up,
+        event_budget,
+        events,
+    } = settlement;
+    let event_limit = event_budget as u64;
     let period = ms(config.source.period_ms.unwrap_or(1));
     let base = slot.runtime.base;
     let tick = slot.runtime.tick;
@@ -899,7 +937,7 @@ fn advance_periodic_after_fire(
     match config.schedule.missed {
         Missed::Skip => {
             rt.ticks_skipped = rt.ticks_skipped.saturating_add(extra);
-            for k in 1..missed.min(129) {
+            for k in 1..missed.min(event_limit + 1) {
                 events.push_back(TickEvent {
                     trigger: h,
                     at_us: now,
@@ -913,7 +951,7 @@ fn advance_periodic_after_fire(
         Missed::Coalesce => {
             rt.ticks_coalesced = rt.ticks_coalesced.saturating_add(extra);
             let merged_into = now.saturating_add(period);
-            for k in 1..missed.min(129) {
+            for k in 1..missed.min(event_limit + 1) {
                 events.push_back(TickEvent {
                     trigger: h,
                     at_us: now,
@@ -927,25 +965,31 @@ fn advance_periodic_after_fire(
         Missed::CatchUp => {
             let room = u64::from(config.schedule.max_catch_up.unwrap_or(1))
                 .min(left)
-                .saturating_sub(rt.owed_due.len() as u64);
-            let cap = extra
-                .min(room) as u32;
+                .min(u64::from(MAX_CATCH_UP_DEBT))
+                .saturating_sub(rt.owed_due.len() as u64)
+                .min(
+                    crate::checkpoint::MAX_RESTORED_OWED_DUE_TOTAL
+                        .saturating_sub(outstanding_catch_up),
+                );
+            let cap = extra.min(room) as u32;
             for k in 1..=u64::from(cap) {
                 let due = due_after(index, generation, config, base, tick, k);
                 rt.owed_due.push_back(due);
-                events.push_back(TickEvent {
-                    trigger: h,
-                    at_us: now,
-                    opportunity_us: due,
-                    outcome: "owed",
-                    reason: None,
-                    merged_into: None,
-                });
+                if k <= event_limit {
+                    events.push_back(TickEvent {
+                        trigger: h,
+                        at_us: now,
+                        opportunity_us: due,
+                        outcome: "owed",
+                        reason: None,
+                        merged_into: None,
+                    });
+                }
             }
             rt.owed = rt.owed_due.len() as u32;
             let dropped = extra.saturating_sub(u64::from(cap));
             rt.ticks_skipped = rt.ticks_skipped.saturating_add(dropped);
-            for k in (1 + u64::from(cap))..missed.min(129) {
+            for k in (1 + u64::from(cap))..missed.min(event_limit + 1) {
                 events.push_back(TickEvent {
                     trigger: h,
                     at_us: now,
@@ -974,10 +1018,16 @@ fn advance_periodic_blocked(
     h: Handle,
     slot: &mut Slot,
     config: &TriggerConfig,
-    now: u64,
     reason: &'static str,
-    events: &mut VecDeque<TickEvent>,
+    settlement: TickSettlement<'_>,
 ) {
+    let TickSettlement {
+        now,
+        outstanding_catch_up,
+        event_budget,
+        events,
+    } = settlement;
+    let event_limit = event_budget as u64;
     let period = ms(config.source.period_ms.unwrap_or(1));
     let base = slot.runtime.base;
     let tick = slot.runtime.tick;
@@ -986,12 +1036,15 @@ fn advance_periodic_blocked(
         .limits
         .max_fires
         .map_or(u64::from(u32::MAX), |n| u64::from(n).saturating_sub(slot.fires));
-    let rt = &mut slot.runtime;
-    rt.opportunities = rt.opportunities.saturating_add(missed.saturating_sub(1));
+    slot.runtime.opportunities = slot
+        .runtime
+        .opportunities
+        .saturating_add(missed.saturating_sub(1));
     match config.schedule.missed {
         Missed::Skip => {
+            let rt = &mut slot.runtime;
             rt.ticks_skipped = rt.ticks_skipped.saturating_add(missed);
-            for k in 0..missed.min(128) {
+            for k in 0..missed.min(event_limit) {
                 events.push_back(TickEvent {
                     trigger: h,
                     at_us: now,
@@ -1005,10 +1058,14 @@ fn advance_periodic_blocked(
             rt.trailing_due = None;
         }
         Missed::Coalesce => {
+            let rt = &mut slot.runtime;
             let latest = due_after(index, generation, config, base, tick, missed - 1);
             let overwritten = missed.saturating_sub(1) + u64::from(rt.trailing_due.is_some());
             rt.ticks_coalesced = rt.ticks_coalesced.saturating_add(overwritten);
-            if let Some(previous) = rt.trailing_due {
+            let mut remaining = event_budget;
+            if let Some(previous) = rt.trailing_due
+                && remaining > 0
+            {
                 events.push_back(TickEvent {
                     trigger: h,
                     at_us: now,
@@ -1017,8 +1074,9 @@ fn advance_periodic_blocked(
                     reason: Some(reason),
                     merged_into: Some(latest),
                 });
+                remaining -= 1;
             }
-            for k in 0..(missed - 1).min(128) {
+            for k in 0..(missed - 1).min(remaining as u64) {
                 events.push_back(TickEvent {
                     trigger: h,
                     at_us: now,
@@ -1032,43 +1090,83 @@ fn advance_periodic_blocked(
             rt.trailing_due = Some(latest);
         }
         Missed::CatchUp => {
-            let room = u64::from(config.schedule.max_catch_up.unwrap_or(1))
-                .min(left)
-                .saturating_sub(rt.owed_due.len() as u64);
-            let cap = missed.min(room);
-            for k in 0..cap {
-                let due = due_after(index, generation, config, base, tick, k);
-                rt.owed_due.push_back(due);
-                events.push_back(TickEvent {
-                    trigger: h,
-                    at_us: now,
-                    opportunity_us: due,
-                    outcome: "owed",
-                    reason: None,
-                    merged_into: None,
-                });
-            }
-            rt.owed = rt.owed_due.len() as u32;
-            let dropped = missed.saturating_sub(cap);
-            rt.ticks_skipped = rt.ticks_skipped.saturating_add(dropped);
-            for k in cap..missed.min(cap.saturating_add(128)) {
-                events.push_back(TickEvent {
-                    trigger: h,
-                    at_us: now,
-                    opportunity_us: due_after(index, generation, config, base, tick, k),
-                    outcome: "skipped",
-                    reason: Some("catch_up_limit"),
-                    merged_into: None,
-                });
-            }
-            rt.pending_due = None;
+            settle_periodic_blocked_catch_up(
+                index,
+                generation,
+                h,
+                slot,
+                config,
+                now,
+                base,
+                tick,
+                missed,
+                left,
+                outstanding_catch_up,
+                event_limit,
+                events,
+            );
         }
     }
+    let rt = &mut slot.runtime;
     rt.base = base.saturating_add(missed.saturating_mul(period));
     rt.tick = tick.saturating_add(missed);
     if config.schedule.missed == Missed::Coalesce {
         rt.base = now.saturating_add(period);
     }
+}
+
+fn settle_periodic_blocked_catch_up(
+    index: usize,
+    generation: u64,
+    h: Handle,
+    slot: &mut Slot,
+    config: &TriggerConfig,
+    now: u64,
+    base: u64,
+    tick: u64,
+    missed: u64,
+    left: u64,
+    outstanding_catch_up: u64,
+    event_limit: u64,
+    events: &mut VecDeque<TickEvent>,
+) {
+    let room = u64::from(config.schedule.max_catch_up.unwrap_or(1))
+        .min(left)
+        .min(u64::from(MAX_CATCH_UP_DEBT))
+        .saturating_sub(slot.runtime.owed_due.len() as u64)
+        .min(crate::checkpoint::MAX_RESTORED_OWED_DUE_TOTAL.saturating_sub(outstanding_catch_up));
+    let cap = missed.min(room);
+    let rt = &mut slot.runtime;
+    for k in 0..cap {
+        let due = due_after(index, generation, config, base, tick, k);
+        rt.owed_due.push_back(due);
+        if k < event_limit {
+            events.push_back(TickEvent {
+                trigger: h,
+                at_us: now,
+                opportunity_us: due,
+                outcome: "owed",
+                reason: None,
+                merged_into: None,
+            });
+        }
+    }
+    rt.owed = rt.owed_due.len() as u32;
+    let dropped = missed.saturating_sub(cap);
+    rt.ticks_skipped = rt.ticks_skipped.saturating_add(dropped);
+    for k in cap..missed.min(cap.saturating_add(event_limit)) {
+        if k < event_limit {
+            events.push_back(TickEvent {
+                trigger: h,
+                at_us: now,
+                opportunity_us: due_after(index, generation, config, base, tick, k),
+                outcome: "skipped",
+                reason: Some("catch_up_limit"),
+                merged_into: None,
+            });
+        }
+    }
+    rt.pending_due = None;
 }
 
 /// No new round starts while this holds: paused, staged, or draining towards a
@@ -3149,7 +3247,10 @@ impl Kernel {
             (s.generation, receipts, outcome, merged_into)
         };
         let trigger = Handle { kernel, slot, generation };
-        for due in receipts.into_iter().take(128) {
+        for due in receipts
+            .into_iter()
+            .take(MAX_TICK_EVENTS_PER_SETTLEMENT as usize)
+        {
             self.tick_events.push_back(TickEvent {
                 trigger,
                 at_us: now,
@@ -3301,6 +3402,8 @@ impl Kernel {
             self.slots[h.slot].last_error = Some(reason);
             return None;
         }
+        let outstanding_catch_up = outstanding_catch_up_debt(&self.slots);
+        let mut tick_event_budget = MAX_TICK_EVENTS_PER_SETTLEMENT as usize;
         let s = &mut self.slots[h.slot];
         if now < s.runtime.last {
             if fresh_broadcast {
@@ -3368,7 +3471,20 @@ impl Kernel {
                             let reason = if follow_blocked { "follow_dependency" } else { "inflight_cap" };
                             let index = h.slot;
                             let generation = s.generation;
-                            advance_periodic_blocked(index, generation, h, s, &config, now, reason, &mut self.tick_events);
+                            advance_periodic_blocked(
+                                index,
+                                generation,
+                                h,
+                                s,
+                                &config,
+                                reason,
+                                TickSettlement {
+                                    now,
+                                    outstanding_catch_up,
+                                    event_budget: tick_event_budget,
+                                    events: &mut self.tick_events,
+                                },
+                            );
                             return None;
                         }
                         opportunity_us = s.runtime.pending_due.unwrap_or(nominal_due);
@@ -3578,9 +3694,13 @@ impl Kernel {
                         h,
                         &mut self.slots[h.slot],
                         &config,
-                        now,
                         "host_unavailable",
-                        &mut self.tick_events,
+                        TickSettlement {
+                            now,
+                            outstanding_catch_up,
+                            event_budget: tick_event_budget,
+                            events: &mut self.tick_events,
+                        },
                     );
                 }
                 return None;
@@ -3617,10 +3737,23 @@ impl Kernel {
                             reason: Some("host_lag"),
                             merged_into: Some(opportunity_us),
                         });
+                        tick_event_budget = tick_event_budget.saturating_sub(1);
                     }
                     let index = h.slot;
                     let generation = s.generation;
-                    advance_periodic_after_fire(index, generation, h, s, &config, now, &mut self.tick_events);
+                    advance_periodic_after_fire(
+                        index,
+                        generation,
+                        h,
+                        s,
+                        &config,
+                        TickSettlement {
+                            now,
+                            outstanding_catch_up,
+                            event_budget: tick_event_budget,
+                            events: &mut self.tick_events,
+                        },
+                    );
                 } else if periodic_owed {
                     if let Some(due) = s.runtime.owed_due.pop_front() {
                         opportunity_us = due;
@@ -3919,4 +4052,3 @@ impl Kernel {
         self.event_notices.drain(..).collect()
     }
 }
-
