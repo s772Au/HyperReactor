@@ -2973,6 +2973,11 @@ fn trim_images(
 /// oldest unpinned blocks by cumulative cost. Pinned blocks are never dropped
 /// by the budget: when no unpinned real block is left, degradation stops and
 /// the caller rejects the round. Returns how many blocks were dropped.
+// This helper keeps the full budget context explicit because each value is
+// independently needed while trying progressively smaller suffixes. Grouping
+// these inputs would obscure the retry order and make the fail-closed budget
+// path harder to audit.
+#[allow(clippy::too_many_arguments)]
 fn degrade_suffix(
     host: &Host,
     recipe: &Recipe,
