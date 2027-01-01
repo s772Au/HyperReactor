@@ -1,7 +1,7 @@
 # 合并队列
 
-更新时间：2027-01-01 16:27 UTC
-当前基线：`origin/main` `e7b906a0f5fa4f05bce4ba9790d91a86d7cdd74c`
+更新时间：2027-01-01 19:04 UTC
+核验基线：`origin/main` `dce3e0834814648e18e5d332d23c7728a8bf2bba`
 
 ## 候选条件
 
@@ -15,10 +15,11 @@
 
 ## 当前候选
 
-当前候选（2027-01-01 16:27 UTC 快照）：
+当前候选（2027-01-01 19:04 UTC 快照）：
 
-- 当前开放 PR 共 1 个：**#1044** 协作账本刷新（本 PR，docs-only）。#1049 obs Wave2 投影多槽修复已在 `e7b906a0` 合入，PR head `c2761d9f` 基于 `88f9e6e3`，三项 GitHub CI 全绿，独立复核 PASS；精确本地输出为 obs 54、obs_report 22、lib 487/1 ignored。合并前主线已推进到研究提交，合并提交未另起独立 push CI，记录为证据边界。#1048 并行弱设计已关闭未合入，分支与证据保留为 superseded。#1043 已合入 `b16b3d6b`，#1040 已合入 `b63ea13b`，均从候选移除。
-- 已关闭未合入并保留分支/提交：**#1048**（被 #1049 superseded，保留 live-set 方案及审查记录）；**#1034**（作者避让文档重叠，证据转入 CURRENT）。已合入并在候选外：**#1049** `e7b906a0`；**#1040** `b63ea13b`；**#1043** `b16b3d6b`；**#1033** `9f1f4f09`；**#1041** `aca40f58`；**#1035** `d8a2fa67`；**#1037** `5e81e2bd`；以及历史记录中的既有合并。
+- 当前开放 PR 共 2 个：**#1053**（本账本刷新，docs-only）与 **#1079**（research(mot17): publish fixed velocity negative control，base `112202b5`，非 QA 代码修复/认领）。#1076 public checkpoint safety 已合入 `2aa02532`；#1080 已关闭/superseded。上波 QA 合入 #1068 `d92b688a`、#1062 `4ca385d7`、#1055 `3062b133`、#1056 `8dcd5fa6`、#1049 `e7b906a0` 保持；认领仅 docs/coordination 与 qa-audit-journal-drop-count。
+- 18:30 UTC 基线刷新：origin/main 已推进至 `4712b9eb667c33977512a14726dc53b2c9ba1f18`（Repair AMI aggressive evidence JSON），仅为主线研究修复，未改变当前开放快照或已释放认领。
+- 已关闭未合入并保留分支/提交：**#1066**（窄周期→周期替代，被 #1068 superseded）；**#1065**（本代理 source-rearm 原候选，因 Periodic→Signal fires 问题暂缓并被 #1068 superseded）；**#1048**（被 #1049 superseded）；**#1034**（作者避让文档重叠）。已合入并在候选外：**#1068** `d92b688a`（source-rearm 账本修复）；**#1062** `4ca385d7`（CatchUp 终态债修复）；**#1055** `3062b133`（Resident TickEvent 排空）；**#1056** `8dcd5fa6`（饱和总量压缩修复）；**#1044** `7e7386f7`；**#1049** `e7b906a0`；**#1040** `b63ea13b`；**#1043** `b16b3d6b`；**#1033** `9f1f4f09`；**#1041** `aca40f58`；**#1035** `d8a2fa67`；**#1037** `5e81e2bd`；以及历史记录中的既有合并。
 ## 待重查
 
 开放的历史 `dsh/`、`feat/` 和旧 `codex-infra/` PR 包括本地媒体/模型、旧性能实验和 x64 CI 等方向。它们必须逐项确认 owner、真实调用方、当前 main 冲突和独立测试，才能选择重放、替代或关闭。开放状态不能推断可合入，也不能为占用 GPU 而强行推进。

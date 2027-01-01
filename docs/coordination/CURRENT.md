@@ -1,7 +1,7 @@
 # 当前主线
 
-更新时间：2027-01-01 16:27 UTC
-核验基线：`origin/main` `e7b906a0f5fa4f05bce4ba9790d91a86d7cdd74d`
+更新时间：2027-01-01 19:04 UTC
+核验基线：`origin/main` `dce3e0834814648e18e5d332d23c7728a8bf2bba`
 
 ## 已核验完成
 
@@ -147,6 +147,98 @@
 
 - 当前核验基线为 `origin/main` `e7b906a0f5fa4f05bce4ba9790d91a86d7cdd74c`（#1049 合并提交；前置研究提交为 `6c2c49b8` Speech Commands Whisper-small wave、`c2059d7d` MINDs14 Whisper-small wave、`88f9e6e3` AMI partial revision）。#1049 obs Wave2 修复以 `c2761d9f` 基于 `88f9e6e3` 完成，三项 GitHub CI 全绿后合并为 `e7b906a0`；合并前主线已推进到研究提交，合并提交未另起独立 push CI，按此证据边界理解。#1043 trim 修复已合入 `b16b3d6b`，#1040 饱和预算修复已合入 `b63ea13b`，#1035 P1 后续 `d8a2fa67`、#1033 `9f1f4f09`、#1041 `aca40f58`、#1037 `5e81e2bd` 均保持已合入。
 - 开放 PR 审计快照 1 个：#1044（本账本刷新，docs-only）。#1049 已合入 `e7b906a0`，#1048 已关闭未合入并保留分支与审查证据，作为 #1049 的 superseded 候选。开放 Issue 11 个，本轮 QA 自动关闭 0 条。
-- obs 结论：#1049 将 `MAX_TRIGGER_HISTORY=256` 限定为非最新旧代际历史，每个合法 `(kernel,slot)` 的最新代际始终保留，默认单 kernel 上界为 1024+256=1280，`max_rounds>256` 与多 kernel 约束已写入 OBSERVABILITY。独立复核 PASS，PR CI 三 job 全绿；精确本地输出为 obs 54、obs_report 22、lib 487/1 ignored，PR 文案曾写 obs 56，属于已识别的机械计数偏差。
+- obs 结论：#1049 将 `MAX_TRIGGER_HISTORY=256` 限定为非最新旧代际历史，每个合法 `(kernel,slot)` 的最新代际始终保留，默认单 kernel 上界为 1024+256=1280，`max_rounds>256` 与多 kernel 约束已写入 OBSERVABILITY。独立复核 PASS，PR CI 三 job 全绿；精确本地输出为 obs 56、obs_report 22、lib 487/1 ignored。早先台账中的 obs 54 是旧计数误报，已由 c2761d9f 的复现结果纠正。
 - budget 结论：#1040/#1043 已进入主线，`qa-budget-wave2`、`qa-budget-trim` 与 `qa-obs-wave2` 认领均释放，当前仅保留 `docs/coordination/` 认领。
 - Dragonrange 追加证据（主 `b16b3d6b`，2027-01-01 15:51:57–15:59:01 UTC）：5 轮 `test:infra` 5/5 通过、无超时；每轮候选进程 17；第 2–5 轮稳定在约 51.2–51.8 MiB 最大工作集、62.4–63.2 MiB private、229 handles、最多 30 threads；第 1 轮含冷编译，`rustc`/linker 约 2.1 GiB 属构建峰值而非运行时泄漏信号；原始日志仅在 Dragonrange。
+## 2027-01-01 QA 缺陷治理循环（16:50 UTC）
+
+- 当前核验基线为 `origin/main` `7e7386f778e35b356017c1f49290f61dcb775ee3`（#1044 治理账本合并提交）。#1044 协作者刷新 head `b9915ae0` 后合入 `7e7386f7`；#1049 obs Wave2 已在 `e7b906a0` 合入，三项 PR CI 全绿、独立复核 PASS（精确本地 obs 56、obs_report 22、lib 487/1 ignored）；#1048 已以 superseded 关闭未合入并保留分支/证据；#1043/#1040 已合入；开放 PR 1 个（#1052 本账本刷新/认领，docs-only），开放 Issue 11 个、本轮 QA 机械关闭 0。
+- 新 P2 候选（audit-admission 在 `c2059d7d` 复核源码确认）：Resident 每轮只 `take_admission_notices()`，从不 `take_tick_events()`；而 Contract periodic 的 admission 拒绝（`admission_wait`）与正常 Coalesce/hot edit 结算都会向 `tick_events` push，唯一消费者 `Host::dispatch::drain_tick_events` 不在 Resident 路径，长驻进程队列随时间无界增长。已在 CLAIMS 认领 `qa-resident-tick-events`（`kernel/src/resident.rs`、`kernel/tests/verify_resident.rs`），先红后绿修复；不改变公开 Trait/接口签名。
+- 本轮只读复审补充：audit-admission 上轮三项已修复项不重复且除 Resident TickEvent 外无新高价值候选；audit-preroll 无新候选；audit-archive 曾报告旧快照 `max_catch_up>65536` 恢复拒绝，但 docs/CONFIG.md:319 与 docs/HOST.md:92 已明确这是 #1035 评审接受的 fail-closed 升级不兼容限制，审计方撤回、不另立 P1；无代码改动。
+- 新增 P2 候选（audit-triggers 在 7e7386f7 复核）：CatchUp 终态槽仍保留 `runtime.owed/owed_due`，`outstanding_catch_up_debt` 计入已不可能偿还的死债；d8a2fa67 的跨槽 1,000,000 预算被终态槽永久占用，最终使后续存活 CatchUp Trigger 的 room 恒为 0（只记 skipped/catch_up_limit）。已认领 `qa-catchup-terminal-debt`（triggers.rs/kernel_contract.rs/CONFIG/HOST），先红后绿；不修改已接受的总量上界与旧快照 fail-closed 校验。
+- 新增 P2 候选（audit-budget 在 7e7386f7 复核）：`plan_compaction` 的饱和总量保护仅在 `limit==u64::MAX` 生效；当 `limit < u64::MAX` 且 total_tokens 为 u64::MAX 溢出哨兵时，planner 用 `saturating_sub(freed)` 从哨兵扣成本，可得到 after_tokens=0/Fits 并发出破坏性 Delete，而真实剩余仍超限。已认领 `qa-budget-saturated-plan`（compaction/estimate/budget tests/BUDGET），先红后绿。
+- obs 只读复审：projection #1049 及 sink/panel/report 无新回归；audit-obs 另报 durable audit journal 队列满时静默丢弃与计数混算，涉及“未超 max_bytes 是否承诺不丢”与 emit 延迟的契约取舍，本轮记录为待决策候选，不认领、不擅自改变异步丢弃契约。
+- 认领状态：`qa-budget-wave2`、`qa-budget-trim`、`qa-obs-wave2` 均已释放；当前 `docs/coordination/` 与 `qa-resident-tick-events`（resident.rs/verify_resident.rs）、`qa-catchup-terminal-debt`、`qa-budget-saturated-plan` 三个短期认领。
+
+## 2027-01-01 QA 缺陷治理循环（17:17 UTC）
+
+- 当前核验基线为 `origin/main` `f0f51a18e86282331d6f36922daee0dfae34c1f6`（#1056 budget 修复合入 `8dcd5fa6` 后的 research 提交）。#1056 fix(budget): fail closed on saturated totals at smaller contexts 在 Governance review PASS 与三项 CI 全绿后 squash 合入 `8dcd5fa6`；预算饱和总量在任何 limit 下均不再发出破坏性移动，`qa-budget-saturated-plan` 认领已释放。
+- 开放 PR 审计快照 2 个：**#1053**（本账本刷新，docs-only）与 **#1055**（Resident TickEvent 排空，head `438bf329`，base `6cd272cc`，仅 `kernel/src/resident.rs`，Governance review PASS，GitHub CI 运行中）；#1052 已作为 superseded 关闭未合入（#1055 交付同一 Resident 修复，分支/证据保留）；#1056 已合入。开放 Issue 11 个，本轮 QA 机械关闭 0。
+- CatchUp 终态债 P2 进展（本地提交 `48404bc1`，尚未建 PR）：实现终态结算 owed→skipped、≤128 收据并清空 owed/owed_due；根代理验证 kernel_contract 62、targeted 1、check/lib 测试、fmt/Clippy/complexity 全通过；独立复核结论为有条件 PASS，要求移除 `discard_pending_offer(reason == "revoked")` 字符串钩子，改为在 `Kernel::revoke` 终态判定后显式结算。已把 `kernel/src/lib.rs` 加入 `qa-catchup-terminal-debt` 认领；旧快照中已终态槽的死债在升级后需待槽复用/删除才释放，将在 CONFIG/HOST 明确为残余，不静默改写恢复历史。
+- obs 只读复审补充：projection #1049 及 sink/panel/report 无新回归；audit-obs 报告 durable audit journal 队列满时静默丢弃且计数与上限丢弃混算，但修复需要在“阻塞背压”与“允许异步丢弃并拆独立计数”之间做契约取舍，继续列为待决策候选，不认领。
+## 2027-01-01 QA 缺陷治理循环（17:20 UTC）
+
+- 当前核验基线为 `origin/main` `3062b13321a09b7e8fdad649fb972910dbae0f09`（#1055 Resident 排空合并提交；前置 `f0f51a18` research 与 `8dcd5fa6` budget 饱和修复）。#1055 fix(resident): drain periodic tick observations（原 head `438bf329`，base `6cd272cc`，仅 `kernel/src/resident.rs`，Governance review PASS）三项 CI 全绿后合入 `3062b133`；`qa-resident-tick-events` 认领释放。#1056 fix(budget): fail closed on saturated totals at smaller contexts 已合入 `8dcd5fa6` 并释放 `qa-budget-saturated-plan` 认领。开放 PR 1 个（#1053 本账本刷新，docs-only），开放 Issue 11 个、本轮 QA 机械关闭 0。
+- CatchUp 终态债 P2：本地提交 `48404bc1` 经根代理全门控验证与独立复核有条件 PASS；must-fix 为移除 `discard_pending_offer(reason=="revoked")` 字符串钩子，改为 `Kernel::revoke` 终态判定后显式结算，并已把 `kernel/src/lib.rs` 纳入 `qa-catchup-terminal-debt` 认领（本账本刷新）。旧快照中已终态槽的死债不静默迁移，将在 CONFIG/HOST 记录为待槽复用/删除才释放；`max(owed,len)` 措辞修正为内存态防御，不冒充真实旧快照兼容。实现者正在 amend，尚未建 PR。
+- 账本清理：移除已合入任务的 stale active 认领文字（`qa-budget-trim` 已随 #1043 `b16b3d6b` 释放、`qa-resident-tick-events` 已随 #1055 `3062b133` 释放），保留历史合并记录。
+- Dragonrange 证据（`e7b906a0`，2027-01-01 17:02:47–17:07:31 UTC）：`test:host` hot runs 2/2 完成、无超时；每轮候选进程 17；最大约 248/257 MiB 与 170/185 MiB working/private，229–231 handles，26–27 threads；原始日志保留在 Dragonrange。
+
+## 2027-01-01 QA 缺陷治理循环（17:32 UTC）
+
+- 当前核验基线已推进至 `origin/main` `d79498093331ff7c5e8a229f2a5d2b8e8accc1e6`。该提交及前一提交仅新增 MOT17 研究证据，未改变本轮治理结论；#1055 仍以合并提交 `3062b133` 计，#1056 仍以 `8dcd5fa6` 计。
+- 当前开放 PR 仅 **#1053**，为三份台账的 docs-only 刷新；#1052、#1059 均已关闭且 superseded。`obs` 复现事实保持 `obs 56`、`obs_report 22`、`lib 487/1 ignored`，早先的 obs 54 计数是误报。
+- 当前认领仅保留 `docs/coordination/` 与 `qa-catchup-terminal-debt`，Resident TickEvent 和饱和预算认领均已随 #1055/#1056 合入释放。
+## 2027-01-01 QA 缺陷治理循环（17:44 UTC）
+
+- 当前核验基线为 `origin/main` `4ca385d7b7e29ab03dca413589776cd558dc625a`（#1062 CatchUp 终态债修复合入）。#1062 fix(trigger): settle CatchUp debt on terminal instances（原 head `96484b85`，base `d7949809`，5 文件，无公开 API/格式变更）在独立复审 PASS（无 must-fix）与三项 GitHub CI 全绿后合入 `4ca385d7`；显式终态结算已覆盖 end/revoke(FIRE 或 RUN+cancellation)/stop_firing/自然结束/单轮结束/missing_run/reincarnation，旧快照已保存终态死债按文档不静默迁移；`qa-catchup-terminal-debt` 认领释放。开放 PR 仅 #1053，开放 Issue 11 个、本轮 QA 机械关闭 0。
+- 新 P2 候选（audit-triggers 在 d7949809 确认）：`install_config` 在 source 热改时调用 `arm`，若 missed 仍为 CatchUp 则不会触发 CatchUp→非CatchUp 的债务结算；`arm` 整体替换 ConfigRuntime，仅保留 last，静默清空 owed/owed_due、opportunities、ticks_skipped/coalesced/admission_refused 及 pending/trailing，且无 `config_changed` 收据。公开反例：periodic period=100ms/max_catch_up=2，在 350ms 触发后账本 opportunities=4/fires=1/skipped=1/owed=2；仅改 source.period_ms=200 后在 400ms replace_config，当前计数全 0、owed 消失，违反 tick_ledger 守恒并丢失已承诺补发轮次。已在同一认领范围转入 `qa-catchup-source-rearm`，实现者从当前 main 独立先红后绿，不触碰已合入 #1062 历史。
+- 认领状态：`qa-budget-wave2`、`qa-budget-trim`、`qa-obs-wave2`、`qa-resident-tick-events`、`qa-budget-saturated-plan`、`qa-catchup-terminal-debt` 均已释放；当前 `docs/coordination/` 与 `qa-catchup-source-rearm`（triggers.rs/lib.rs/kernel_contract.rs/CONFIG/HOST）一个短期认领。
+- `qa-catchup-source-rearm` 尚未 PASS。独立语义复核复现 source.kind 从 Periodic 切换为 Signal 时 `tick_ledger.fires` 混入非 Periodic fires（opportunities=1、fires=2），同样违反守恒，需修复后再审，当前认领保持 active。
+
+## 2027-01-01 QA 缺陷治理循环（17:59 UTC）
+
+- 当前核验基线为 `origin/main` `19fc338b8c7b5e8e3638e184ce8329d7204a853b`。该提交 `Publish AMI Whisper-small class-weight wave` 仅新增研究证据，不改变 #1062 合入事实或 source-rearm 未 PASS 的审查边界；#1062 仍以 `4ca385d7` 计。
+- 当前开放 PR 仅 **#1053**，三份台账保持 docs-only；#1052、#1059 均已关闭且 superseded。`obs` 复现仍为 `obs 56`、`obs_report 22`、`lib 487/1 ignored`，早先 obs 54 是误报。
+
+## 2027-01-01 QA 缺陷治理循环（18:12 UTC）
+
+- 当前核验基线为 `origin/main` `a51e49313a7b86f3991702ca5a3961cb2612f435`。17:59 后的主线直接提交 `76701cdd`（Repair public checkpoint bundle integrity）与 `a51e4931`（Add safe public checkpoint loader）不属于本轮 QA claim；QA 已合入 #1062 `4ca385d7`、#1055 `3062b133`、#1056 `8dcd5fa6` 保持不变。
+- 开放 PR 审计快照 4 个：**#1053**（本账本刷新，docs-only）、**#1065**（source 热改账本修复，head `3a0c4134`，base `19fc338b`）、**#1066**（协作者周期→周期窄替代，head 以 PR 为准）、**#1068**（协作者从 #1065 修复分支重开，head `2071f41c`，base `76701cdd`，包含 source-rearm 修复 + TickLedger.fires 按周期机会守恒推导的补丁与 Periodic→Signal 回归）。独立语义复核在 #1065 上复现了 Periodic→Signal 后 `tick_ledger.fires` 混入 Slot 总 fires（opportunities=1、fires=2）；#1068 是包含该修复的更强候选；最终只合并一个 source-rearm 修复，其余按 superseded 处理并保留证据。
+- source-rearm 实际 P2 仍成立：source 热改时 `install_config` 调 `arm` 静默清空 owed/pending/trailing 与累计 tick/event 计数（公开反例 opportunities=4/fires=1/skipped=1/owed=2 变全 0）。`qa-catchup-source-rearm` 认领保持 active（triggers.rs/lib.rs/kernel_contract.rs/CONFIG/HOST），无新增 claim；候选合并后释放。
+- obs audit_journal 候选评估（audit-obs）：代码注释与实现已固定为“异步有界队列（1024），队列满允许丢弃并计 dropped_capacity，不阻塞事件总线”；docs/OBSERVABILITY.md:145 仍承诺同步追加/仅 max_bytes 丢弃，且 stats 合并用 max 会少计 queue-full + byte-cap 丢弃。建议修文档 + 内部计数相加（不新增公开字段、不改阻塞背压）；契约违背先按 P2、修正后降为 P3。本轮先记录，不认领。
+- 其他复审：audit-budget 在 `19fc338b` 无新候选；audit-admission 在 `19fc338b` 无新候选。开放 Issue 11 个，本轮 QA 机械关闭 0。
+
+## 2027-01-01 QA 缺陷治理循环（18:17 UTC）
+
+- source-rearm P2 已由协作者 PR **#1068** 在 `d92b688a` 合入（`fix(trigger): preserve source-rearm tick accounting`；原 head `2071f41c`，base `76701cdd`，三项 CI 全绿）。该修复包含：#1065 的 ReArmHistory/rearm_source 修复（保留累计 tick/event 计数、按旧窗口结算 owed/pending/trailing、旧 owed 不转新周期、128 收据上限）以及 `TickLedger.fires` 按周期机会守恒推导的补充修复（Periodic→Signal 等源切换不再混入非周期 Slot fires）。#1065 与本代理 #1066（窄周期→周期替代）均已关闭为 superseded（#1066 未被合并），分支与证据保留；`qa-catchup-source-rearm` 认领释放，当前仅 `docs/coordination/` 认领。
+- 开放 PR 审计快照 1 个：**#1053**（本账本刷新，docs-only）。主线在 #1068 合入后继续到 `9c61dbf1`（Document safe checkpoint loading in manifest；具体以 origin/main 为准），`76701cdd`/`a51e4931` 仍为 checkpoint 相关主线直接提交，不属于本轮 QA claim。开放 Issue 11 个、本轮 QA 机械关闭 0。
+- obs audit_journal 候选仍为已记录待决策项：异步有界队列允许 queue-full 丢弃与 docs/OBSERVABILITY.md:145 的同步/仅 byte-cap 丢弃承诺不一致，stats 用 max 合并少计；审计建议仅改文档 + 内部计数相加（不改公开结构/不阻塞 emit），契约违背按 P2、修正后 P3。本波未认领。
+- 复审补充：audit-budget 在 `19fc338b` 无新候选；audit-admission 在 `19fc338b` 无新候选；audit-triggers 后续未发现除已修复 source-rearm/fires 外的新高价值项。
+
+## 2027-01-01 QA 缺陷治理循环（18:27 UTC）
+
+- 当前基线为 `origin/main` `4712b9eb667c33977512a14726dc53b2c9ba1f18`（#1072 research gated fusion diagnostic wave 合入；前一条为 `9c61dbf1` 安全检查点 manifest 文档）。开放 PR 快照仅 **#1053**（本账本刷新，docs-only）；#1072 已合入并从开放集合移除。开放 Issue 11 个、本轮 QA 机械关闭 0。
+- 新确认候选（audit-archive 在 9c61dbf1）：(1) P1 公共 checkpoint 回放脚本 `research/duplex/hyperreactor/minds14_real_paired_replay.py:44` 的 `make_head` 以 `torch.load(..., weights_only=False)` 加载 `--audio/text/fusion-checkpoint`，与 bundle README 要求仅用安全加载器/weights_only=True 冲突，恶意 checkpoint 可在加载阶段执行任意 Python 序列化代码；最小修复改为 `weights_only=True`/安全加载并校验 schema/classes/state_dict，补不执行哨兵的回归。(2) P2 `research/duplex/hyperreactor/checkpoint_loader.py:83-91` 读字节算 SHA-256 后仍按 path 调 `torch.load(path,...)`，校验与使用非同一文件（TOCTOU）；最小修复单次读数据后用 `io.BytesIO(data)` 加载且不再按路径重开。
+- 已认领 `qa-public-checkpoint-loader`（`research/duplex/hyperreactor/minds14_real_paired_replay.py`、`research/duplex/hyperreactor/checkpoint_loader.py`、`research/duplex/hyperreactor/test_checkpoint_loading_safety.py`），准备以两个原子 commit（P1/P2 各自）修复并先红后绿；不改公开模型/检查点格式，不改只读 advisory 边界。测试用标准库 fake torch 模块即可在未安装 torch 的环境确定性验证 weights_only 参数与校验字节加载路径。
+- 其他复审：audit-triggers 在 9c61dbf1 复核 #1068/#1062 无新候选；audit-budget/admission 在 19fc338b 无新候选；obs audit-journal 候选维持待决策记录，不在本波认领。
+
+## 2027-01-01 QA 缺陷治理循环（18:30 UTC）
+
+- 当前核验基线为 `origin/main` `4712b9eb667c33977512a14726dc53b2c9ba1f18`（`Repair AMI aggressive evidence JSON`，主线直接研究修复）。该提交接续 #1072 的 `d3dcca26` 合入，不改变 #1068 的合入事实或 source-rearm 释放结论。
+- 当前开放 PR 快照仍仅 **#1053**（本账本刷新，docs-only）。#1072 已合入 `d3dcca26`，`qa-public-checkpoint-loader` 仍是当前未建 PR 的独立认领，其他代码认领保持释放。
+- obs 复现保持 `obs 56`、`obs_report 22`、`lib 487/1 ignored`，早先 obs 54 是误报。本次刷新仅更新台账基线，未改运行时代码。
+
+## 2027-01-01 QA 缺陷治理循环（18:40 UTC）
+
+- 当前核验基线为 `origin/main` `8c66c4e6e43ec553f5de7035a9323218fe7645c7`（`Publish low-rank HVB Pareto candidate`，research 合入；此前 `448d4097`/`4712b9eb` 为研究证据 JSON 修复，均不属 QA 代码 claim）。开放 PR 快照 2 个：**#1053**（本账本刷新，docs-only）与 **#1076**（public checkpoint safety 修复，head `9ddf42fa`，PR base `8c66c4e6`，4 个 Python 文件、3 个原子 commit）。开放 Issue 11 个、本轮 QA 机械关闭 0。
+- #1076 已创建：`186ab422` P1 MINDs14 replay `make_head` 改 `weights_only=True`；`89d78134` P2 loader 只加载已验证的 `io.BytesIO(data)`（消除校验后按 path 重开的 TOCTOU）；`9ddf42fa` 独立复核发现的第三个 unsafe 入口 `hvb_streaming_prefix_latency_dynamic.py:49` 显式 `weights_only=True`。三个路径均有标准库 fake torch/transformers 回归，父提交真红、当前 `5 passed`（既有 torch 测试 `1 skipped`，因本机无 torch）；`compileall`、`git diff --check` 通过；根代理复跑与独立复审均 PASS（复审最后确认无 other unsafe torch.load）。
+- `qa-public-checkpoint-loader` 认领范围已含 `minds14_real_paired_replay.py`、`hvb_streaming_prefix_latency_dynamic.py`、`checkpoint_loader.py`、`test_checkpoint_loading_safety.py`（本 #1053 head 已记录）；PR #1076 合并/关闭后释放。其余代码 claims 均已释放，仅 docs/coordination + 该认领 active。
+- 其他复审：audit-triggers 对 `9c61dbf1`/#1068/#1062 无新候选；audit-budget/admission 在 `19fc338b` 无新候选；obs audit-journal 契约/计数候选仍为已记录待决策项，本波未认领。残余文档：bundle README:9 仍写 `torch.load(path, ...)`（loader 已用 BytesIO；weights_only=True 安全语义不变，README 声明源码为契约），复审列为非阻塞文档残余。
+
+## 2027-01-01 QA 缺陷治理循环（18:49 UTC）
+
+- 当前核验基线为 `origin/main` `53d6da0d815e63568e10ffa4044102fc2a0e799f`（`docs(checkpoints): refresh bundle count`，仅刷新 checkpoint README 的 94 个/bundle 字节计数，不改本轮安全/账本结论）。开放 PR 快照 2 个：**#1053**（本账本刷新，docs-only）与 **#1076**（public checkpoint safety，head `9ddf42fa`，base 仍为 `8c66c4e6`，等待 GitHub 三项 CI/合并；独立复核 PASS、根代理 5 passed/1 skipped/compileall/diffcheck）。#1076 的三个原子提交与 expanded claim（含 hvb）见上节，开放 Issue 11 个、本轮 QA 机械关闭 0。
+- 旧 `8c66c4e6` 与更早 448d4097/4712b9eb/d3dcca26 研究证据提交保持历史记录；#1053 本 head 将快照更新到 53d6da0d 后再交复核。
+
+## 2027-01-01 QA 缺陷治理循环（18:59 UTC）
+
+- 当前核验基线为 `origin/main` `2aa0253270747c8a601b81dbe90235c5a28a4791`（#1076 squash 合入 `fix(checkpoint): enforce safe loading for public checkpoints`；此前 `ffc31adb`/`112202b5` 为 AMI hidden96 研究证据）。**#1076 已合入**：三个原子提交（replay/hvb `weights_only=True`、loader 仅加载验证 bytes 的 BytesIO）随 squash 提交 `2aa02532` 进入 main；独立复审 PASS、根代理 5 passed/1 skipped/compileall/diffcheck、GitHub 三项 CI 全绿后合并。#1076 认领 `qa-public-checkpoint-loader` 释放。
+- 开放 PR 快照 2 个：**#1053**（本账本刷新，docs-only）与 **#1079**（research(mot17): publish fixed velocity negative control，base `112202b5`，非 QA 代码修复/认领）。开放 Issue 11 个、本轮 QA 机械关闭 0。
+- 当前无活动代码认领；仅 `docs/coordination/` 认领。此前 #1068/#1062/#1055/#1056 等合入与认领释放保持；obs audit-journal 待决策记录不变。
+
+## 2027-01-01 QA 缺陷治理循环（19:04 UTC）
+
+- 当前核验基线为 `origin/main` `dce3e0834814648e18e5d332d23c7728a8bf2bba`（`research(mot17): publish fixed velocity negative control`，research 合入；此前 `ffc31adb`/`112202b5` 为 AMI hidden96 研究证据，均不属 QA 代码改动）。开放 PR 快照 2 个：**#1053**（本账本刷新，docs-only）与 **#1079**（research(mot17): publish fixed velocity negative control，base `112202b5`；#1080 为关闭/superseded 状态）。开放 Issue 11 个、本轮 QA 机械关闭 0。
+- 新认领 `qa-audit-journal-drop-count`：修复 obs durable audit journal 的契约/计数 P2（修正后降 P3）。现状：`kernel/src/host/audit_journal.rs` 的 `append` 使用 1024 sync_channel + `try_send`，队列满时丢弃已接受记录并计 `dropped_capacity`；写线程 byte-cap 丢弃也写同一字段；`append_one`/`stats_snapshot` 用 `max` 合并 producer 与 writer 计数会少算，`write_errors` 同样可能被覆盖；`docs/OBSERVABILITY.md:145` 仍承诺“观察者同步追加、仅 max_bytes 丢弃”，与 34916aab 后明确的不阻塞异步丢弃实现冲突。
+- 计划最小修复（不改公开 `AuditJournalStats` 字段/序列化，不回退为阻塞 emit）：文档明确异步有界队列 1024、queue-full 可丢并准确累计于 `dropped_capacity`（byte-cap + queue-full）、stats flush fence 与崩溃丢队列内已接受未落盘记录；代码将 producer/worker 的 dropped/write_errors 改为累加而非 max 覆盖，避免重复计数；补 Rust 回归（大量突发 + 小 max_bytes 下 appended+dropped_capacity 等于输入；queue-full 与 cap-drop 同时发生时总数不丢；既有 hash-chain/readback fail-closed 保持）。认领文件：`kernel/src/host/audit_journal.rs`、`kernel/tests/durable_audit_journal.rs`、`docs/OBSERVABILITY.md`、`docs/coordination/`。
+- 其他：audit-triggers 复核 #1068/#1062 无新候选；audit-budget/admission 在 19fc338b 无新候选。上波 checkpoint safety #1076 已合入 2aa02532 并释放 qa-public-checkpoint-loader；当前无其他活动代码认领。
