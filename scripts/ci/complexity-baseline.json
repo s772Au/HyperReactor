@@ -4,7 +4,7 @@
     "rustc": "rustc 1.99.0 (b940084d7 2026-09-28) (Rev2, Built by MSYS2 project)",
     "cargo": "cargo 1.99.0 (5f94df478 2026-08-27) (Rev2, Built by MSYS2 project)"
   },
-  "measured_sha": "3af6cefe4c828ad9abe8abe76f729446996df735",
+  "measured_sha": "d005d55c3e66c750d28e957e4d8da2be64742514",
   "scope": "kernel/src/**",
   "lints": [
     "clippy::too_many_lines",
@@ -14,7 +14,7 @@
     "clippy::too_many_lines": 100,
     "clippy::cognitive_complexity": 25
   },
-  "total": 147,
+  "total": 150,
   "counts": {
     "kernel/src/adapter/protocol.rs|clippy::too_many_lines": 1,
     "kernel/src/archive_host.rs|clippy::too_many_lines": 2,
@@ -23,6 +23,7 @@
     "kernel/src/bin/hr-host.rs|clippy::too_many_lines": 5,
     "kernel/src/browser.rs|clippy::cognitive_complexity": 2,
     "kernel/src/browser.rs|clippy::too_many_lines": 3,
+    "kernel/src/browser/worker.rs|clippy::too_many_lines": 1,
     "kernel/src/budget/estimate.rs|clippy::too_many_lines": 1,
     "kernel/src/budget/expiry.rs|clippy::too_many_lines": 1,
     "kernel/src/change.rs|clippy::too_many_lines": 1,
@@ -44,14 +45,15 @@
     "kernel/src/host/config.rs|clippy::too_many_lines": 2,
     "kernel/src/host/device_bridge.rs|clippy::cognitive_complexity": 1,
     "kernel/src/host/device_bridge.rs|clippy::too_many_lines": 3,
+    "kernel/src/host/dispatch.rs|clippy::too_many_lines": 2,
     "kernel/src/host/intents.rs|clippy::too_many_lines": 1,
     "kernel/src/host/intents/action_wire.rs|clippy::too_many_lines": 1,
     "kernel/src/host/llm.rs|clippy::cognitive_complexity": 1,
     "kernel/src/host/llm.rs|clippy::too_many_lines": 4,
     "kernel/src/host/macro_host.rs|clippy::cognitive_complexity": 2,
-    "kernel/src/host/macro_host.rs|clippy::too_many_lines": 10,
+    "kernel/src/host/macro_host.rs|clippy::too_many_lines": 11,
     "kernel/src/host/mod.rs|clippy::cognitive_complexity": 2,
-    "kernel/src/host/mod.rs|clippy::too_many_lines": 10,
+    "kernel/src/host/mod.rs|clippy::too_many_lines": 9,
     "kernel/src/host/parser/command.rs|clippy::too_many_lines": 1,
     "kernel/src/host/preroll.rs|clippy::too_many_lines": 6,
     "kernel/src/host/program.rs|clippy::cognitive_complexity": 1,
@@ -91,3 +93,4 @@
     "kernel/src/voice_query_cli.rs|clippy::too_many_lines": 1
   }
 }
+

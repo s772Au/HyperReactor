@@ -20,6 +20,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
@@ -28,6 +29,12 @@ jobs:
         run: npm ci --ignore-scripts --no-audit --no-fund
       - name: Report Rust toolchain
         run: rustc -vV
+      - name: Enforce diff-aware rustfmt ratchet
+        run: python scripts/ci/quality_gate.py fmt --base origin/main
+      - name: Enforce Clippy warning ratchet
+        run: python scripts/ci/quality_gate.py clippy
+      - name: Enforce complexity ratchet
+        run: python scripts/ci/complexity_gate.py
       - name: Run the five-branch example
         run: cargo run --locked --manifest-path kernel/Cargo.toml --example tg_demo
       - name: Compile all targets
@@ -62,3 +69,4 @@ jobs:
           cargo test --locked --all-features --manifest-path kernel/Cargo.toml
           --test trigger_stop --test model_capacity --test trigger_wiring
           --test host_llm --test voice_control -- --test-threads=1
+
