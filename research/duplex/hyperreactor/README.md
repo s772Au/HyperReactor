@@ -206,7 +206,7 @@ A second classical comparison is summarized in [evidence/MOT17-DIS-OPTICAL-FLOW-
 
 ## Public checkpoint bundle for Harness
 
-The selected small outputs from both GPUHub servers are now available in checkpoints/20270101/ with a machine-readable manifest and loading boundary. The bundle includes 60 non-empty Torch checkpoints under 5 MB each, including speech/text heads, target-presence and motion heads, optical-flow comparisons and their negative controls. The files remain advisory. Harness must keep the existing Trigger lifecycle, provenance and effect-free execution contract. Base-model snapshots, raw audio/video/frames, private derived datasets and the four large Faster R-CNN checkpoints are intentionally excluded.
+The selected small outputs from both GPUHub servers are now available in checkpoints/20270101/ with a machine-readable manifest and loading boundary. The bundle includes 62 non-empty Torch checkpoints under 5 MB each, including speech/text heads, target-presence and motion heads, optical-flow comparisons and their negative controls. The files remain advisory. Harness must keep the existing Trigger lifecycle, provenance and effect-free execution contract. Base-model snapshots, raw audio/video/frames, private derived datasets and the four large Faster R-CNN checkpoints are intentionally excluded.
 
 
 
@@ -231,4 +231,10 @@ The latest two-server crop-level search compared baseline, lower-learning-rate a
 ## MOT17 target-motion confidence gate negative control
 
 The two-server gate comparison is summarized in [evidence/MOT17-TARGET-MOTION-CONFIDENCE-GATE-20270101.md](evidence/MOT17-TARGET-MOTION-CONFIDENCE-GATE-20270101.md) and [evidence/mot17-target-motion-confidence-gate-20270101.json](evidence/mot17-target-motion-confidence-gate-20270101.json). Its source is [mot17_target_motion_confidence_gate.py](mot17_target_motion_confidence_gate.py). The learned visual residual remained slightly worse than constant velocity, so these checkpoints are published only as negative controls for Harness regression and are not Trigger candidates.
+
+
+
+## AMI partial/revision low-dropout comparison
+
+The independent low-dropout, lower-learning-rate AMI head is summarized in [evidence/AMI-PARTIAL-REVISION-PARETO-LOWDROP-20270101.md](evidence/AMI-PARTIAL-REVISION-PARETO-LOWDROP-20270101.md) and [evidence/ami-partial-revision-pareto-lowdrop-20270101.json](evidence/ami-partial-revision-pareto-lowdrop-20270101.json). Its source is [ami_partial_revision_pareto_lowdrop.py](ami_partial_revision_pareto_lowdrop.py). It matched the earlier bounded partial/revision accuracy and is retained as a negative control rather than a new default.
 

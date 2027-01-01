@@ -282,3 +282,7 @@ This remains an oracle-box, ground-truth-crop recognition comparison. It does no
 ## MOT17 target-motion confidence gate negative control
 
 A two-server gate learned when to substitute a visual residual forecast for constant velocity using oracle track-conditioned crops. GPUHub-A visual residual ADE/FDE/p95 FDE was 1.7750/2.9358/10.2630 px versus constant velocity 1.4980/2.5064/9.3029 px. GPUHub-B was 1.7400/2.9360/9.2527 px versus the same constant-velocity baseline. The gate returned to constant velocity for most thresholds, and the learned residual remained slightly worse. These checkpoints are published only as negative controls. Source and evidence are mot17_target_motion_confidence_gate.py and evidence/MOT17-TARGET-MOTION-CONFIDENCE-GATE-20270101.md.
+
+## AMI partial/revision low-dropout comparison
+
+A two-server AMI prefix/revision run compared a lower-dropout, lower-learning-rate head without label smoothing against the existing partial/revision head. GPUHub-A and GPUHub-B both reached 0.675000 non-overlap accuracy and 0.669841 macro-F1, with selective coverage 0.950000 and 0.925000. Decoder-plus-head p95 was 69.503479 ms and 72.717996 ms, while head-only p95 stayed below 0.084 ms. The configuration did not improve the earlier result and remains a negative control. Source and evidence are ami_partial_revision_pareto_lowdrop.py and evidence/AMI-PARTIAL-REVISION-PARETO-LOWDROP-20270101.md.

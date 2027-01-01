@@ -1,0 +1,47 @@
+{
+  "schema": "hyperreactor.ami.partial-revision-pareto-lowdrop/1",
+  "generated_utc": "2027-01-01",
+  "source": "AMI Meeting Corpus manual annotations v1.6.2 plus private Mix-Headset WAV",
+  "license": "CC-BY-4.0",
+  "rows_total": 60,
+  "execution_authorized": false,
+  "results": {
+    "gpuhub_b": {
+      "partial_defer_rate": 1.0,
+      "stale_abstain_rate": 1.0,
+      "overlap_final_abstain_rate": 1.0,
+      "receipt_order_strict": true,
+      "decoder_plus_head_p50_ms": 38.5531,
+      "decoder_plus_head_p95_ms": 72.717996,
+      "head_only_p95_ms": 0.083607,
+      "non_overlap_final_accuracy": 0.675,
+      "non_overlap_final_macro_f1": 0.6698412698412699,
+      "non_overlap_selective_coverage": 0.925,
+      "execution_authorized_any": false
+    },
+    "gpuhub_a": {
+      "partial_defer_rate": 1.0,
+      "stale_abstain_rate": 1.0,
+      "overlap_final_abstain_rate": 1.0,
+      "receipt_order_strict": true,
+      "decoder_plus_head_p50_ms": 31.781892,
+      "decoder_plus_head_p95_ms": 69.503479,
+      "head_only_p95_ms": 0.062449,
+      "non_overlap_final_accuracy": 0.675,
+      "non_overlap_final_macro_f1": 0.6698412698412699,
+      "non_overlap_selective_coverage": 0.95,
+      "execution_authorized_any": false
+    }
+  },
+  "checkpoint_sha256": {
+    "gpuhub_b": "bb7bc5d486ce3fd61b175b5d2d6c88b2256ab829a2d95b60e06d0941239b2ac9",
+    "gpuhub_a": "2cd9c514a4aaa1871ccaf5b4515402d4ca01e6b41caf78dbd72ae30e6d456472"
+  },
+  "status": "negative-control",
+  "limitations": [
+    "The low-dropout and lower-learning-rate configuration did not improve the earlier AMI partial/revision accuracy.",
+    "Partial prefixes emulate receipt timing and do not measure microphone, AEC or network transport.",
+    "Overlap labels force abstention and are never mapped to stop or redirect.",
+    "Raw audio remains private."
+  ]
+}

@@ -22,3 +22,5 @@ The latest ASR head Pareto wave is documented in the public evidence files and s
 The MOT17 target-presence Pareto wave is documented in the public evidence files and source adapter under research/duplex/hyperreactor/.
 
 The MOT17 confidence-gate negative control is included with status negative-control for Harness regression.
+
+The AMI partial/revision low-dropout comparison is included with status negative-control for Harness regression.
