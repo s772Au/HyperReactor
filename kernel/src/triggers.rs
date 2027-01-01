@@ -1591,6 +1591,12 @@ impl Kernel {
         point: Option<Arc<crate::prompt::CachePoint>>,
         now: u64,
     ) -> Handle {
+        // The old generation is being replaced. Settle its CatchUp debt at
+        // this explicit terminal transition with the caller's `now`; the
+        // `revoke` below calls the same entry again for its own terminal
+        // branch, where the debt is already zero, so nothing double-counts
+        // and the receipt time is not pulled back to a stale `self.clock`.
+        self.settle_catch_up_debt_at_terminal(old.slot, now, "revoked");
         self.revoke(None, old, Rights::ALL, |_, _, _| true);
         self.slots[old.slot].terminal_reported = true;
         self.slots[old.slot].retire_now();
@@ -1708,6 +1714,9 @@ impl Kernel {
             return false;
         }
         self.discard_pending_offer(h.slot, self.clock, "stopped");
+        // A fire-only stop keeps the record but this generation never emits
+        // again: its CatchUp debt is dead and settles as skipped.
+        self.settle_catch_up_debt_at_terminal(h.slot, self.clock, "stopped");
         let s = &mut self.slots[h.slot];
         s.stopped = true;
         s.rights.0 &= !Rights::FIRE.0;
@@ -3060,13 +3069,22 @@ impl Kernel {
 
     /// Take an instance out of service and record why.
     pub(crate) fn end(&mut self, slot: usize, status: Status, at: u64, cancel: bool) {
-        let reason = match status {
-            Status::Expired => "expired",
-            Status::Exhausted => "exhausted",
-            Status::Revoked => "revoked",
-            _ => "stopped",
-        };
+        let reason = Self::terminal_reason(status);
         self.discard_pending_offer(slot, at, reason);
+        // A terminal instance can never repay CatchUp debt: settle it on
+        // the first terminal transition so the aggregate budget and the
+        // checkpoint snapshot stop carrying dead owed/owed_due entries. A
+        // repeated pass over a Draining or already-terminal slot finds its own
+        // recorded status and zero debt, so it neither accounts nor reports
+        // twice.
+        let (settle_at, settle_reason) = match self.slots.get(slot) {
+            Some(s) if s.terminal.is_some() => (
+                if s.terminal_at > 0 { s.terminal_at } else { at },
+                Self::terminal_reason(s.terminal.unwrap_or(status)),
+            ),
+            _ => (at, reason),
+        };
+        self.settle_catch_up_debt_at_terminal(slot, settle_at, settle_reason);
         let s = &mut self.slots[slot];
         // The first reason and its time stand; a later pass over a draining
         // instance does not move them.
@@ -3082,6 +3100,72 @@ impl Kernel {
             s.cancel();
         } else {
             s.retire();
+        }
+    }
+
+    /// Reason reported for a terminal status: the same mapping `end` used for
+    /// its pending-offer receipt before terminal CatchUp debt settlement.
+    fn terminal_reason(status: Status) -> &'static str {
+        match status {
+            Status::Expired => "expired",
+            Status::Exhausted => "exhausted",
+            Status::Revoked => "revoked",
+            _ => "stopped",
+        }
+    }
+
+    /// Settle CatchUp opportunities an instance can no longer repay. Every
+    /// owed entry becomes skipped in the ledger (exact count, including the
+    /// `recorded = max(owed, owed_due.len())` in-memory count mismatch) and up to
+    /// `MAX_TICK_EVENTS_PER_SETTLEMENT` skipped receipts keep their original
+    /// due order. Clearing `owed`/`owed_due` releases the aggregate budget and
+    /// keeps terminal checkpoint snapshots restorable. Repeated calls are
+    /// idempotent because the debt is already gone. `restore_kernel_checked`
+    /// rejects non-empty `owed_due` whose length differs from `owed` and
+    /// expands an empty legacy list by `owed`; `max` is only a defensive
+    /// fallback for an in-memory state that did not pass through restore.
+    /// `Kernel::revoke` in lib.rs calls this explicitly when FIRE or an
+    /// executable RUN right takes the generation out of service.
+    pub(crate) fn settle_catch_up_debt_at_terminal(
+        &mut self,
+        slot: usize,
+        at: u64,
+        reason: &'static str,
+    ) {
+        let kernel = self.id;
+        let (generation, receipts) = {
+            let Some(s) = self.slots.get_mut(slot) else {
+                return;
+            };
+            if s.config.is_none() {
+                return;
+            }
+            let recorded = u64::from(s.runtime.owed).max(s.runtime.owed_due.len() as u64);
+            if recorded == 0 {
+                return;
+            }
+            let retired: Vec<u64> = s.runtime.owed_due.drain(..).collect();
+            s.runtime.ticks_skipped = s.runtime.ticks_skipped.saturating_add(recorded);
+            s.runtime.owed = 0;
+            (s.generation, retired)
+        };
+        let trigger = Handle {
+            kernel,
+            slot,
+            generation,
+        };
+        for due in receipts
+            .into_iter()
+            .take(MAX_TICK_EVENTS_PER_SETTLEMENT as usize)
+        {
+            self.tick_events.push_back(TickEvent {
+                trigger,
+                at_us: at,
+                opportunity_us: due,
+                outcome: "skipped",
+                reason: Some(reason),
+                merged_into: None,
+            });
         }
     }
 
@@ -3172,9 +3256,12 @@ impl Kernel {
             // execute it after RUN was revoked during the drain. End the
             // generation instead of letting the old target restart or handing
             // the revoked right back to the new one.
-            let s = &mut self.slots[slot];
-            s.mark(Status::Revoked);
-            s.stop();
+            {
+                let s = &mut self.slots[slot];
+                s.mark(Status::Revoked);
+                s.stop();
+            }
+            self.settle_catch_up_debt_at_terminal(slot, now, "revoked");
         }
         self.rebind(slot);
         self.rebuild_scheduler_partitions();
@@ -3280,6 +3367,7 @@ impl Kernel {
             self.end(slot, Status::Exhausted, now, false);
         } else {
             self.slots[slot].stop();
+            self.settle_catch_up_debt_at_terminal(slot, now, "stopped");
         }
         Some(crate::Outcome::Stopped)
     }
@@ -3343,6 +3431,7 @@ impl Kernel {
             }
             _ => {
                 s.stop();
+                self.settle_catch_up_debt_at_terminal(slot, self.clock, "stopped");
                 Outcome::Stopped
             }
         }
@@ -3967,6 +4056,8 @@ impl Kernel {
     }
 
     /// Drop the pending offer of one slot with a visible terminal receipt.
+    /// This only accounts the event offer; CatchUp debt is settled explicitly
+    /// by the terminal transitions (`end`, reincarnation and `Kernel::revoke`).
     pub(crate) fn discard_pending_offer(&mut self, slot: usize, now: u64, reason: &'static str) -> bool {
         let Some(s) = self.slots.get(slot) else {
             return false;
@@ -4050,5 +4141,302 @@ impl Kernel {
     /// Drain additive broadcast-event receipts. Host maps them to trigger.event.
     pub fn take_event_notices(&mut self) -> Vec<EventNotice> {
         self.event_notices.drain(..).collect()
+    }
+}
+
+#[cfg(test)]
+mod terminal_catch_up_debt_tests {
+    use super::*;
+    use crate::Decision;
+    use crate::contract::TriggerConfig;
+    use crate::contract::config::{
+        Missed, ProgramRef, RenewMode, RpmClass, SourceKind, TargetKind,
+    };
+    use crate::entries::{Access, Entry};
+    use crate::programs;
+
+    fn catch_up_config(max_catch_up: u32, max_inflight: u32) -> TriggerConfig {
+        let mut c = TriggerConfig::default();
+        c.limits.expires_at_us = Some(3_600_000_000);
+        c.source.kind = SourceKind::Periodic;
+        c.source.first_ms = Some(0);
+        c.source.period_ms = Some(1);
+        c.schedule.missed = Missed::CatchUp;
+        c.schedule.max_catch_up = Some(max_catch_up);
+        c.schedule.max_inflight = Some(max_inflight);
+        c.limits.budget.rpm_class = RpmClass::Reserved;
+        c
+    }
+
+    fn register(k: &mut Kernel, slot: usize, config: TriggerConfig) -> Handle {
+        k.register_config(slot, crate::Ring::Reactor, Rights::ALL, Arc::new(config), 0)
+            .expect("registration")
+    }
+
+    fn program_catch_up_config() -> TriggerConfig {
+        let mut c = catch_up_config(2, 1);
+        c.target.kind = TargetKind::Program;
+        c.target.program = Some(ProgramRef {
+            id: 17,
+            version: None,
+            function: "predict".to_owned(),
+        });
+        c.limits.budget.rpm_class = RpmClass::Shared;
+        c
+    }
+
+    fn install_program(k: &mut Kernel) {
+        assert!(k.install_program(
+            17,
+            programs::Limits {
+                concurrency: 4.try_into().unwrap(),
+                pending_per_trigger: 8.try_into().unwrap(),
+                default: programs::Policy::Ordered,
+                rights: Rights::ALL,
+            },
+        ));
+        assert!(
+            k.export(
+                17,
+                "predict",
+                Entry {
+                    access: Access::Concurrent(2.try_into().unwrap()),
+                    default: programs::Policy::Ordered,
+                    rights: Rights::ALL,
+                },
+            )
+            .is_some()
+        );
+    }
+
+    #[test]
+    fn end_settles_in_memory_mismatch_once_and_ignores_repeat() {
+        let mut k = Kernel::new(1);
+        let h = register(&mut k, 0, catch_up_config(2, 1));
+        let turn = k
+            .trigger(h, Event::Timer, 3_000, || true)
+            .expect("late tick");
+        assert_eq!(k.slots[0].runtime.owed, 2);
+        assert_eq!(k.slots[0].runtime.ticks_skipped, 1);
+        assert_eq!(k.slots[0].runtime.owed_due.len(), 2);
+        k.tick_events.clear();
+        // An in-memory count mismatch (restore rejects a non-empty owed_due
+        // whose length differs from owed) is settled by max(owed, owed_due.len())
+        // defensively and reports only the materialized due entries.
+        k.slots[0].runtime.owed = 5;
+        k.end(0, Status::Expired, 5_000, true);
+        assert_eq!(k.slots[0].runtime.owed, 0);
+        assert!(k.slots[0].runtime.owed_due.is_empty());
+        assert_eq!(k.slots[0].runtime.ticks_skipped, 1 + 5);
+        let events = k.take_tick_events();
+        assert_eq!(events.len(), 2);
+        assert!(events.iter().all(|e| e.outcome == "skipped"
+            && e.reason == Some("expired")
+            && e.at_us == 5_000
+            && e.merged_into.is_none()));
+        assert_eq!(
+            events.iter().map(|e| e.opportunity_us).collect::<Vec<_>>(),
+            vec![1_000, 2_000]
+        );
+        // A repeated end over the same Draining slot, even naming another
+        // status, neither re-accounts nor emits a second receipt.
+        k.end(0, Status::Expired, 6_000, true);
+        k.end(0, Status::Revoked, 7_000, true);
+        assert_eq!(k.slots[0].runtime.ticks_skipped, 6);
+        assert_eq!(k.slots[0].runtime.owed, 0);
+        assert!(k.take_tick_events().is_empty());
+        assert_eq!(k.slots[0].terminal, Some(Status::Expired));
+        k.fail(turn);
+        assert_eq!(k.state(h).unwrap().status(), Status::Expired);
+    }
+
+    #[test]
+    fn terminal_end_without_debt_or_non_catch_up_does_not_account() {
+        let mut k = Kernel::new(2);
+        register(&mut k, 0, catch_up_config(2, 1));
+        k.end(0, Status::Expired, 100, true);
+        assert_eq!(
+            (
+                k.slots[0].runtime.owed,
+                k.slots[0].runtime.ticks_skipped,
+                k.slots[0].runtime.owed_due.len()
+            ),
+            (0, 0, 0)
+        );
+        assert!(k.take_tick_events().is_empty());
+
+        let mut skip = catch_up_config(2, 1);
+        skip.schedule.missed = Missed::Skip;
+        skip.schedule.max_catch_up = None;
+        let skipped = register(&mut k, 1, skip);
+        let turn = k
+            .trigger(skipped, Event::Timer, 3_000, || true)
+            .expect("late tick");
+        let before = k.slots[1].runtime.ticks_skipped;
+        assert!(before > 0);
+        k.tick_events.clear();
+        k.end(1, Status::Expired, 4_000, true);
+        assert_eq!(k.slots[1].runtime.ticks_skipped, before);
+        assert!(k.take_tick_events().is_empty());
+        k.fail(turn);
+    }
+
+    #[test]
+    fn terminal_paths_settle_debt_once_with_their_reason() {
+        // Kernel::revoke(FIRE) enters its explicit terminal branch.
+        let mut k = Kernel::new(3);
+        let h = register(&mut k, 0, catch_up_config(2, 1));
+        let turn = k
+            .trigger(h, Event::Timer, 3_000, || true)
+            .expect("late tick");
+        k.tick_events.clear();
+        assert!(k.revoke(None, h, Rights::FIRE, |_, _, _| true));
+        assert_eq!(k.slots[0].runtime.owed, 0);
+        assert!(k.slots[0].runtime.owed_due.is_empty());
+        assert_eq!(k.slots[0].runtime.ticks_skipped, 1 + 2);
+        let revoked = k.take_tick_events();
+        assert_eq!(revoked.len(), 2);
+        assert!(
+            revoked
+                .iter()
+                .all(|e| e.outcome == "skipped" && e.reason == Some("revoked") && e.at_us == 3_000)
+        );
+        k.fail(turn);
+        assert_eq!(k.state(h).unwrap().status(), Status::Revoked);
+
+        // A fire-only stop keeps the record but can never repay its debt.
+        let s = register(&mut k, 1, catch_up_config(2, 1));
+        let held = k
+            .trigger(s, Event::Timer, 3_000, || true)
+            .expect("late tick");
+        k.tick_events.clear();
+        assert!(k.stop_firing(s));
+        assert_eq!(k.slots[1].runtime.owed, 0);
+        assert_eq!(k.slots[1].runtime.ticks_skipped, 1 + 2);
+        let stopped = k.take_tick_events();
+        assert_eq!(stopped.len(), 2);
+        assert!(
+            stopped
+                .iter()
+                .all(|e| e.outcome == "skipped" && e.reason == Some("stopped"))
+        );
+        k.fail(held);
+
+        // A single-round lifecycle ends naturally when its round returns.
+        let mut once = catch_up_config(2, 1);
+        once.lifecycle.renew_mode = RenewMode::Once;
+        let r = register(&mut k, 2, once);
+        let only = k
+            .trigger(r, Event::Timer, 3_000, || true)
+            .expect("late tick");
+        k.tick_events.clear();
+        assert_eq!(k.finish(only, Decision::Renew), crate::Outcome::Stopped);
+        assert_eq!(k.slots[2].runtime.owed, 0);
+        assert_eq!(k.slots[2].runtime.ticks_skipped, 1 + 2);
+        let natural = k.take_tick_events();
+        assert_eq!(natural.len(), 2);
+        assert!(
+            natural
+                .iter()
+                .all(|e| e.outcome == "skipped" && e.reason == Some("stopped"))
+        );
+    }
+
+    #[test]
+    fn revoke_terminal_settles_explicitly_and_non_terminal_keeps_debt() {
+        let mut k = Kernel::new(2);
+        install_program(&mut k);
+        // VIEW and model-RUN-only revocations keep the generation live and
+        // must leave its CatchUp debt untouched and emit no receipts.
+        let h = register(&mut k, 0, catch_up_config(2, 1));
+        let turn = k
+            .trigger(h, Event::Timer, 3_000, || true)
+            .expect("late tick");
+        k.tick_events.clear();
+        assert!(k.revoke(None, h, Rights::VIEW, |_, _, _| true));
+        assert!(k.revoke(None, h, Rights::RUN, |_, _, _| true));
+        assert_eq!(k.slots[0].runtime.owed, 2);
+        assert_eq!(k.slots[0].runtime.owed_due.len(), 2);
+        assert_eq!(k.slots[0].runtime.ticks_skipped, 1);
+        assert!(k.slots[0].terminal.is_none());
+        assert!(k.take_tick_events().is_empty());
+        // FIRE is terminal: settle exactly once at the revocation clock.
+        assert!(k.revoke(None, h, Rights::FIRE, |_, _, _| true));
+        assert_eq!(k.slots[0].runtime.owed, 0);
+        assert!(k.slots[0].runtime.owed_due.is_empty());
+        assert_eq!(k.slots[0].runtime.ticks_skipped, 1 + 2);
+        let revoked = k.take_tick_events();
+        assert_eq!(revoked.len(), 2);
+        assert!(
+            revoked
+                .iter()
+                .all(|e| e.outcome == "skipped" && e.reason == Some("revoked") && e.at_us == 3_000)
+        );
+        k.fail(turn);
+        assert_eq!(k.state(h).unwrap().status(), Status::Revoked);
+        assert!(k.take_tick_events().is_empty());
+
+        // RUN revocation on a program target cancels the generation: that is
+        // terminal too and uses the same explicit settlement.
+        let p = register(&mut k, 1, program_catch_up_config());
+        let held = k
+            .trigger(p, Event::Timer, 3_000, || true)
+            .expect("late tick");
+        assert_eq!(k.slots[1].runtime.owed, 2);
+        k.tick_events.clear();
+        assert!(k.revoke(None, p, Rights::RUN, |_, _, _| true));
+        assert_eq!(k.slots[1].runtime.owed, 0);
+        assert!(k.slots[1].runtime.owed_due.is_empty());
+        assert_eq!(k.slots[1].runtime.ticks_skipped, 1 + 2);
+        let cancelled = k.take_tick_events();
+        assert_eq!(cancelled.len(), 2);
+        assert!(
+            cancelled
+                .iter()
+                .all(|e| e.outcome == "skipped" && e.reason == Some("revoked") && e.at_us == 3_000)
+        );
+        k.fail(held);
+        assert_eq!(k.state(p).unwrap().status(), Status::Revoked);
+    }
+
+    #[test]
+    fn install_config_missing_run_settles_terminal_debt() {
+        let mut k = Kernel::new(1);
+        install_program(&mut k);
+        let h = register(&mut k, 0, catch_up_config(2, 1));
+        let turn = k
+            .trigger(h, Event::Timer, 3_000, || true)
+            .expect("late tick");
+        k.tick_events.clear();
+        // Park a program replacement while the model generation still holds RUN.
+        k.replace_config(
+            h,
+            Arc::new(program_catch_up_config()),
+            crate::contract::ConfigVersion::new(2).unwrap(),
+            3_100,
+        )
+        .expect("program replacement parks");
+        // RUN revoked during drain is not terminal for a model generation, so
+        // debt survives until the parked replacement actually installs.
+        assert!(k.revoke(None, h, Rights::RUN, |_, _, _| true));
+        assert_eq!(k.slots[0].runtime.owed, 2);
+        assert_eq!(k.slots[0].runtime.owed_due.len(), 2);
+        assert_eq!(k.slots[0].runtime.ticks_skipped, 1);
+        assert!(k.take_tick_events().is_empty());
+        // Draining installs the parked program without RUN: missing_run ends
+        // the generation and settles the debt once.
+        k.finish(turn, Decision::Renew);
+        assert_eq!(k.slots[0].runtime.owed, 0);
+        assert!(k.slots[0].runtime.owed_due.is_empty());
+        assert_eq!(k.slots[0].runtime.ticks_skipped, 1 + 2);
+        assert_eq!(k.slots[0].terminal, Some(Status::Revoked));
+        let settled = k.take_tick_events();
+        assert_eq!(settled.len(), 2);
+        assert!(
+            settled
+                .iter()
+                .all(|e| e.outcome == "skipped" && e.reason == Some("revoked"))
+        );
+        assert_eq!(k.state(h).unwrap().status(), Status::Revoked);
     }
 }

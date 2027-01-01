@@ -875,14 +875,19 @@ impl Kernel {
         if !self.can_revoke(caller, target, bits, allowed) {
             return false;
         }
-        if bits.contains(Rights::FIRE)
+        let terminal = bits.contains(Rights::FIRE)
             || (bits.contains(Rights::RUN)
                 && self
                     .slots
                     .get(target.slot)
-                    .is_some_and(|s| s.cancellation.is_some()))
-        {
+                    .is_some_and(|s| s.cancellation.is_some()));
+        if terminal {
             self.discard_pending_offer(target.slot, self.clock, "revoked");
+            // FIRE (or executable RUN on a cancellable generation) takes the
+            // instance out of service; settle CatchUp debt explicitly at this
+            // terminal entry. Other revocations keep the generation and must
+            // leave its debt untouched.
+            self.settle_catch_up_debt_at_terminal(target.slot, self.clock, "revoked");
         }
         let s = &mut self.slots[target.slot];
         s.fully_revoked |= bits == Rights::ALL;
@@ -893,7 +898,7 @@ impl Kernel {
             s.updated_at_us = self.clock;
             // Only a revocation that takes the instance out of service is the
             // actor of its end; the first end is never re-timed or re-attributed.
-            if bits.contains(Rights::FIRE) || (bits.contains(Rights::RUN) && s.cancellation.is_some()) {
+            if terminal {
                 s.terminal_at = self.clock;
                 s.terminal_by = Some(match caller {
                     Some(t) => Actor::Trigger(crate::harness::id(t.source)),
