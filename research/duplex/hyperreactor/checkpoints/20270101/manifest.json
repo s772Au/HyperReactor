@@ -1,8 +1,8 @@
 {
   "schema": "hyperreactor.checkpoint-bundle/v1",
   "generated_utc": "2027-01-01",
-  "count": 74,
-  "total_bytes": 45539954,
+  "count": 76,
+  "total_bytes": 46753924,
   "scope": "Non-empty Torch checkpoints below 5 MB from the two GPUHub training runs",
   "loading": "Use the public source adapters and torch.load(path, map_location=\"cpu\", weights_only=False) for inspection. Checkpoints are advisory artifacts and do not authorize effects.",
   "exclusions": [
@@ -529,6 +529,20 @@
       "source_artifact": "hvb-partial-revision-small-gpuhub-b-20270101/result.pt",
       "bytes": 1198793,
       "sha256": "be1f1088ddfacc1dd39119b1edd94a2ba9a8faf74fab335de5109f21c32b8693",
+      "status": "advisory-candidate"
+    },
+    {
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/hvb-partial-revision-small-compact-gpuhub-a-20270101.pt",
+      "source_artifact": "hvb-partial-revision-small-compact-gpuhub-a-20270101/result.pt",
+      "bytes": 606985,
+      "sha256": "fedcbfabbd538e2241893d2e6050b303bc9794ae56646c5f615cb9173b425b78",
+      "status": "advisory-candidate"
+    },
+    {
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/hvb-partial-revision-small-compact-gpuhub-b-20270101.pt",
+      "source_artifact": "hvb-partial-revision-small-compact-gpuhub-b-20270101/result.pt",
+      "bytes": 606985,
+      "sha256": "813397aab8bcfbb6c2b722d84aba8164939935244b66e1ea1fa71512ec396ce8",
       "status": "advisory-candidate"
     }
   ]
