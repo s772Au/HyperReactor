@@ -1,7 +1,7 @@
 # 当前主线
 
-更新时间：2027-01-01 17:17 UTC
-核验基线：`origin/main` `f0f51a18e86282331d6f36922daee0dfae34c1f6`
+更新时间：2027-01-01 17:20 UTC
+核验基线：`origin/main` `3062b13321a09b7e8fdad649fb972910dbae0f09`
 
 ## 已核验完成
 
@@ -166,3 +166,9 @@
 - 开放 PR 审计快照 2 个：**#1053**（本账本刷新，docs-only）与 **#1055**（Resident TickEvent 排空，head `438bf329`，base `6cd272cc`，仅 `kernel/src/resident.rs`，Governance review PASS，GitHub CI 运行中）；#1052 已作为 superseded 关闭未合入（#1055 交付同一 Resident 修复，分支/证据保留）；#1056 已合入。开放 Issue 11 个，本轮 QA 机械关闭 0。
 - CatchUp 终态债 P2 进展（本地提交 `48404bc1`，尚未建 PR）：实现终态结算 owed→skipped、≤128 收据并清空 owed/owed_due；根代理验证 kernel_contract 62、targeted 1、check/lib 测试、fmt/Clippy/complexity 全通过；独立复核结论为有条件 PASS，要求移除 `discard_pending_offer(reason == "revoked")` 字符串钩子，改为在 `Kernel::revoke` 终态判定后显式结算。已把 `kernel/src/lib.rs` 加入 `qa-catchup-terminal-debt` 认领；旧快照中已终态槽的死债在升级后需待槽复用/删除才释放，将在 CONFIG/HOST 明确为残余，不静默改写恢复历史。
 - obs 只读复审补充：projection #1049 及 sink/panel/report 无新回归；audit-obs 报告 durable audit journal 队列满时静默丢弃且计数与上限丢弃混算，但修复需要在“阻塞背压”与“允许异步丢弃并拆独立计数”之间做契约取舍，继续列为待决策候选，不认领。
+## 2027-01-01 QA 缺陷治理循环（17:20 UTC）
+
+- 当前核验基线为 `origin/main` `3062b13321a09b7e8fdad649fb972910dbae0f09`（#1055 Resident 排空合并提交；前置 `f0f51a18` research 与 `8dcd5fa6` budget 饱和修复）。#1055 fix(resident): drain periodic tick observations（原 head `438bf329`，base `6cd272cc`，仅 `kernel/src/resident.rs`，Governance review PASS）三项 CI 全绿后合入 `3062b133`；`qa-resident-tick-events` 认领释放。#1056 fix(budget): fail closed on saturated totals at smaller contexts 已合入 `8dcd5fa6` 并释放 `qa-budget-saturated-plan` 认领。开放 PR 1 个（#1053 本账本刷新，docs-only），开放 Issue 11 个、本轮 QA 机械关闭 0。
+- CatchUp 终态债 P2：本地提交 `48404bc1` 经根代理全门控验证与独立复核有条件 PASS；must-fix 为移除 `discard_pending_offer(reason=="revoked")` 字符串钩子，改为 `Kernel::revoke` 终态判定后显式结算，并已把 `kernel/src/lib.rs` 纳入 `qa-catchup-terminal-debt` 认领（本账本刷新）。旧快照中已终态槽的死债不静默迁移，将在 CONFIG/HOST 记录为待槽复用/删除才释放；`max(owed,len)` 措辞修正为内存态防御，不冒充真实旧快照兼容。实现者正在 amend，尚未建 PR。
+- 账本清理：移除已合入任务的 stale active 认领文字（`qa-budget-trim` 已随 #1043 `b16b3d6b` 释放、`qa-resident-tick-events` 已随 #1055 `3062b133` 释放），保留历史合并记录。
+- Dragonrange 证据（`e7b906a0`，2027-01-01 17:02:47–17:07:31 UTC）：`test:host` hot runs 2/2 完成、无超时；每轮候选进程 17；最大约 248/257 MiB 与 170/185 MiB working/private，229–231 handles，26–27 threads；原始日志保留在 Dragonrange。

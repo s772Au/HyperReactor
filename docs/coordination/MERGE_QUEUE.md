@@ -1,7 +1,7 @@
 # 合并队列
 
-更新时间：2027-01-01 17:17 UTC
-当前基线：`origin/main` `f0f51a18e86282331d6f36922daee0dfae34c1f6`
+更新时间：2027-01-01 17:20 UTC
+当前基线：`origin/main` `3062b13321a09b7e8fdad649fb972910dbae0f09`
 
 ## 候选条件
 
@@ -15,10 +15,10 @@
 
 ## 当前候选
 
-当前候选（2027-01-01 17:17 UTC 快照）：
+当前候选（2027-01-01 17:20 UTC 快照）：
 
-- 当前开放 PR 共 2 个：**#1053**（本账本刷新，docs-only）与 **#1055**（Resident TickEvent 排空，head `438bf329`，base `6cd272cc`，仅 kernel/src/resident.rs，Governance review PASS，CI 运行中）。#1056 budget 饱和压缩修复已合入 `8dcd5fa6`（Governance review PASS + 三项 CI 全绿；budget 33/lib budget 16/check/fmt/clippy/complexity 通过）并释放 qa-budget-saturated-plan 认领；#1052 已作为 superseded 关闭未合入（#1055 交付同一 Resident 修复）；#1044 协作账本刷新已合入 `7e7386f7`（协作者刷新 head `b9915ae0` 后合并）；#1049 obs Wave2 已在 `e7b906a0` 合入（原 head `c2761d9f`，三项 GitHub CI 全绿、独立复核 PASS，精确本地 obs 56、obs_report 22、lib 487/1 ignored；早先台账中的 obs 54 是旧计数误报，已由 c2761d9f 的复现结果纠正）；#1048 已关闭未合入并保留 superseded 证据；#1043/#1040 均已合入并从候选移除。
-- 已关闭未合入并保留分支/提交：**#1048**（被 #1049 superseded，保留 live-set 方案及审查记录）；**#1034**（作者避让文档重叠，证据转入 CURRENT）。已合入并在候选外：**#1056** `8dcd5fa6`；**#1044** `7e7386f7`；**#1049** `e7b906a0`；**#1040** `b63ea13b`；**#1043** `b16b3d6b`；**#1033** `9f1f4f09`；**#1041** `aca40f58`；**#1035** `d8a2fa67`；**#1037** `5e81e2bd`；以及历史记录中的既有合并。
+- 当前开放 PR 共 1 个：**#1053**（本账本刷新，docs-only）。**#1055** Resident TickEvent 排空（原 head `438bf329`，base `6cd272cc`，仅 kernel/src/resident.rs）已在三项 CI 全绿后合入 `3062b133` 并释放 qa-resident-tick-events 认领；#1056 budget 饱和压缩修复已合入 `8dcd5fa6`（Governance review PASS + 三项 CI 全绿；budget 33/lib budget 16/check/fmt/clippy/complexity 通过）并释放 qa-budget-saturated-plan 认领；#1052 已作为 superseded 关闭未合入（#1055 交付同一 Resident 修复）；#1044 协作账本刷新已合入 `7e7386f7`（协作者刷新 head `b9915ae0` 后合并）；#1049 obs Wave2 已在 `e7b906a0` 合入（原 head `c2761d9f`，三项 GitHub CI 全绿、独立复核 PASS，精确本地 obs 56、obs_report 22、lib 487/1 ignored；早先台账中的 obs 54 是旧计数误报，已由 c2761d9f 的复现结果纠正）；#1048 已关闭未合入并保留 superseded 证据；#1043/#1040 均已合入并从候选移除。
+- 已关闭未合入并保留分支/提交：**#1048**（被 #1049 superseded，保留 live-set 方案及审查记录）；**#1034**（作者避让文档重叠，证据转入 CURRENT）。已合入并在候选外：**#1055** `3062b133`；**#1056** `8dcd5fa6`；**#1044** `7e7386f7`；**#1049** `e7b906a0`；**#1040** `b63ea13b`；**#1043** `b16b3d6b`；**#1033** `9f1f4f09`；**#1041** `aca40f58`；**#1035** `d8a2fa67`；**#1037** `5e81e2bd`；以及历史记录中的既有合并。
 ## 待重查
 
 开放的历史 `dsh/`、`feat/` 和旧 `codex-infra/` PR 包括本地媒体/模型、旧性能实验和 x64 CI 等方向。它们必须逐项确认 owner、真实调用方、当前 main 冲突和独立测试，才能选择重放、替代或关闭。开放状态不能推断可合入，也不能为占用 GPU 而强行推进。
