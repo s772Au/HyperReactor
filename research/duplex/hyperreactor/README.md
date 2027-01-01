@@ -238,3 +238,8 @@ The two-server gate comparison is summarized in [evidence/MOT17-TARGET-MOTION-CO
 
 The independent low-dropout, lower-learning-rate AMI head is summarized in [evidence/AMI-PARTIAL-REVISION-PARETO-LOWDROP-20270101.md](evidence/AMI-PARTIAL-REVISION-PARETO-LOWDROP-20270101.md) and [evidence/ami-partial-revision-pareto-lowdrop-20270101.json](evidence/ami-partial-revision-pareto-lowdrop-20270101.json). Its source is [ami_partial_revision_pareto_lowdrop.py](ami_partial_revision_pareto_lowdrop.py). It matched the earlier bounded partial/revision accuracy and is retained as a negative control rather than a new default.
 
+
+
+## Whisper-small ASR robust-head wave
+
+The corrected two-server Whisper-small decoder-transcript fusion wave is summarized in [evidence/HVB-ASR-ROBUST-SMALL-WAVE-20270101.md](evidence/HVB-ASR-ROBUST-SMALL-WAVE-20270101.md) and [evidence/hvb-asr-robust-small-wave-20270101.json](evidence/hvb-asr-robust-small-wave-20270101.json). It improves the bounded Whisper-tiny robust-head comparison, while remaining an advisory query/none specialist pending an independent holdout and full policy-label mapping.

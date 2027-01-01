@@ -1,6 +1,6 @@
 # HyperReactor checkpoint bundle - 2027-01-01
 
-This directory contains 54 small, non-empty Torch checkpoints from the two GPUHub training runs, totaling 27,120,462 bytes. Every entry is listed in manifest.json with its source artifact, byte count, SHA-256 and review status.
+This directory contains 64 small, non-empty Torch checkpoints from the two GPUHub training runs, totaling 33,533,336 bytes. Every entry is listed in manifest.json with its source artifact, byte count, SHA-256 and review status.
 
 ## Intended use
 
@@ -24,3 +24,6 @@ The MOT17 target-presence Pareto wave is documented in the public evidence files
 The MOT17 confidence-gate negative control is included with status negative-control for Harness regression.
 
 The AMI partial/revision low-dropout comparison is included with status negative-control for Harness regression.
+
+
+The corrected Whisper-small ASR robust-head wave is documented in `../evidence/HVB-ASR-ROBUST-SMALL-WAVE-20270101.md` and includes two advisory-candidate checkpoints.
