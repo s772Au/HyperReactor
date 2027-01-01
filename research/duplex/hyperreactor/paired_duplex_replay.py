@@ -7,7 +7,7 @@ contract experiment, not microphone or ASR quality evidence.
 """
 from __future__ import annotations
 
-import hashlib, json, statistics, time
+import hashlib, json, time
 from collections import Counter
 from pathlib import Path
 try:
@@ -88,8 +88,16 @@ def predict(path: str, event: dict) -> dict:
         # passing the result into the same effect-free contract.
         chosen = ai if ac >= tc else ti
         conf = min(ac, tc) if ai != ti else max(ac, tc)
-        return call_contract(source="fusion", intent=chosen, conf=conf, event=event,
-                             conflict=(ai != ti or event["overlap"] or event["echo"]))
+        if event["overlap"] or event["echo"]:
+            return call_contract(source="fusion", intent=chosen, conf=conf, event=event, conflict=True)
+        return fusion_advice(
+            audio_intent=ai, audio_confidence=ac,
+            text_intent=ti, text_confidence=tc,
+            model_revision=MODEL_REV, input_revision=event["revision"],
+            current_revision=event["current"], utterance_id=event["uid"],
+            observed_at_us=event["capture_ms"] * 1000,
+            now_us=event["capture_ms"] * 1000 + 10_000, final=event["final"],
+        )
     raise ValueError(path)
 
 

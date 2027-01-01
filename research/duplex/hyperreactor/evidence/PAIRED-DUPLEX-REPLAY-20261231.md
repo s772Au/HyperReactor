@@ -4,10 +4,10 @@ One deterministic event stream was sent through the rule, ASR-to-text, direct-au
 
 | path | statuses | suggestion accuracy | missed stops | false interruptions | missed redirects | wrong redirects | wall p95 us |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| rule_fastpath | `{'defer': 3, 'suggestion': 4, 'abstain': 4}` | 1.0 | 1 | 0 | 2 | 0 | 18.600 |
+| rule_fastpath | `{'defer': 3, 'suggestion': 4, 'abstain': 4}` | 1.0 | 1 | 0 | 2 | 0 | 18.500 |
 | asr_text | `{'defer': 3, 'suggestion': 3, 'abstain': 5}` | 1.0 | 2 | 0 | 2 | 0 | 6.900 |
-| direct_audio | `{'defer': 3, 'suggestion': 5, 'abstain': 3}` | 1.0 | 1 | 0 | 2 | 0 | 5.100 |
-| fusion | `{'defer': 3, 'suggestion': 4, 'abstain': 4}` | 1.0 | 2 | 0 | 2 | 0 | 7.000 |
+| direct_audio | `{'defer': 3, 'suggestion': 5, 'abstain': 3}` | 1.0 | 1 | 0 | 2 | 0 | 5.000 |
+| fusion | `{'defer': 3, 'suggestion': 3, 'abstain': 5}` | 1.0 | 2 | 0 | 2 | 0 | 7.800 |
 
 Receipt order is `queued, finalized, rejected` for the stop revision, `queued, finalized` for the redirect revision, and `finalized` for each standalone event. The replay matched this order for every path.
 
