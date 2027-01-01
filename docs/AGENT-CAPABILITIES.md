@@ -57,3 +57,7 @@
 
 两个 held-out 候选各完成五个成功周期，总计十个周期，独立验收器返回 ok:true，并保留 46 份失败收据和回滚/重新应用证据。结果已提交治理 Issue 复核，台账在裁决前继续标记为 MVP。
 
+| 2027-01-01-dr-continuous-cycle | 在当前主线构建的 Host 上通过 dragonrange 资源槽完成 3 个连续周期，第 2、3 周期先回滚再重新应用，模型遗漏字段的失败仍保留；A4 继续是 MVP | .orchestrator/evidence/deepseek-a4-hardening-dr-status-20270101.json、.orchestrator/evidence/deepseek-a4-hardening-cycle-1798790890352.json |
+
+DR 复核补强了独立负责能力记录。智能体可以在受限目录内选择资源、捕获提案、运行 evaluator、append-only 应用、回滚和重新应用。它不能修改源码、evaluator、权限或停止通道，治理裁决前不提升 A4。
+
