@@ -332,6 +332,67 @@ fn catch_up_makes_up_at_most_max_catch_up_rounds() {
 }
 
 #[test]
+fn catch_up_period_edit_rearms_without_erasing_ledger_or_config_receipt() {
+    let mut k = Kernel::new(1);
+    let h = reg(&mut k, 0, missed_config(Missed::CatchUp, Some(2), 1));
+    assert_eq!(kinds(&k.drain_events()), vec![ConfigEventKind::Created]);
+
+    // Four periodic opportunities are observed at 0, 100, 200 and 300 ms.
+    // The late pass starts one round, skips the 0 ms admission slot, and keeps
+    // the 100/200 ms opportunities as CatchUp debt.
+    let turn = k
+        .trigger(h, Event::Timer, 300 * MS, model)
+        .expect("late periodic tick starts one round");
+    assert_eq!(k.finish(turn, Decision::Renew), Outcome::Continued);
+    let before = k.tick_ledger(h).expect("ledger before edit");
+    assert_eq!(
+        (
+            before.opportunities,
+            before.fires,
+            before.ticks_skipped,
+            before.owed_pending
+        ),
+        (4, 1, 1, 2),
+        "deterministic CatchUp baseline: {before:?}"
+    );
+    let owed = k.take_tick_events();
+    assert_eq!(owed.len(), 3, "the skipped opportunity and each owed opportunity have receipts");
+    assert_eq!(
+        owed.iter().filter(|event| event.outcome == "owed").count(),
+        2,
+        "each owed opportunity has a receipt"
+    );
+
+    let mut next = (*current(&k, h)).clone();
+    next.source.period_ms = Some(200);
+    k.replace_config(h, Arc::new(next), version(2), 301 * MS)
+        .expect("period hot edit installs");
+
+    let after = k.tick_ledger(h).expect("ledger after edit");
+    assert_eq!(
+        (
+            after.opportunities,
+            after.fires,
+            after.ticks_skipped,
+            after.owed_pending
+        ),
+        (4, 1, 1, 2),
+        "rearming a source preserves CatchUp accounting: {after:?}"
+    );
+    assert_eq!(
+        k.next_due_us(h),
+        Some(100 * MS),
+        "owed opportunities retain their original due order"
+    );
+
+    let events = k.drain_events();
+    assert_eq!(kinds(&events), vec![ConfigEventKind::Edited]);
+    assert_eq!(events[0].version, version(2));
+    assert_eq!(events[0].changes.len(), 1);
+    assert_eq!(events[0].changes[0].path.to_string(), "source.period_ms");
+}
+
+#[test]
 fn catch_up_debt_survives_a_full_inflight_ceiling() {
     let mut k = Kernel::new(1);
     let h = reg(&mut k, 0, missed_config(Missed::CatchUp, Some(3), 1));
