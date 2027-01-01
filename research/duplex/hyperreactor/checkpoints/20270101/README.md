@@ -1,6 +1,6 @@
 # HyperReactor checkpoint bundle - 2027-01-01
 
-This directory contains 144 small, non-empty Torch checkpoints from the two GPUHub training runs, totaling 75,814,296 bytes. Every entry is listed in manifest.json with its source artifact, byte count, SHA-256 and review status.
+This directory contains 148 small, non-empty Torch checkpoints from the two GPUHub training runs, totaling 78,834,108 bytes. Every entry is listed in manifest.json with its source artifact, byte count, SHA-256 and review status.
 
 ## Intended use
 
@@ -113,3 +113,6 @@ The speaker-disjoint ten-label Speech Commands wave reduces the frozen Whisper-s
 The hidden64 weighted-final partial-revision pair is documented in ../evidence/SLUE-HVB-PARTIAL-REVISION-HIDDEN64-WEIGHTED-WAVE-20270101.md. It improves mean final accuracy from 0.914583 to 0.918750 versus the public compact96 head, reduces head p95 from 0.160483 to 0.153554 ms and shrinks each checkpoint from 606,985 to 409,737 bytes. Both files are marked advisory-candidate. Partial inputs defer, overlap rows abstain and execution remains effect-free.
 
 
+
+
+The SLUE-HVB consistency reseed is documented in `../evidence/SLUE-HVB-ASR-CONSISTENCY-RESEED-NEGATIVE-20270101.md` and remains a negative-control regression.

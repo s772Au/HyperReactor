@@ -405,3 +405,8 @@ The independent seeds-301/302 retry is documented in [evidence/MINDS14-WHISPER-S
 ## MINDs14 Whisper-small hidden-96 diagnostic wave
 
 The hidden-96 lower-bound comparison is summarized in [evidence/MINDS14-WHISPER-SMALL-HIDDEN96-WAVE-20270101.md](evidence/MINDS14-WHISPER-SMALL-HIDDEN96-WAVE-20270101.md) and [evidence/minds14-whisper-small-hidden96-wave-20270101.json](evidence/minds14-whisper-small-hidden96-wave-20270101.json). It reduces the fusion head to 96 units and a 610,761-byte checkpoint, but quality and head p95 regress against hidden-128. The checkpoints are retained as diagnostic Harness footprint controls and are not a production default.
+
+
+## SLUE-HVB consistency reseed negative control
+
+The seeds-201/202 four-variant consistency reseed is documented in [evidence/SLUE-HVB-ASR-CONSISTENCY-RESEED-NEGATIVE-20270101.md](evidence/SLUE-HVB-ASR-CONSISTENCY-RESEED-NEGATIVE-20270101.md). It regresses the aug4 candidate and remains diagnostic only.
