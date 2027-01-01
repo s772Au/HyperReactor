@@ -107,4 +107,4 @@
 
 - #925 记录 SLUE-HVB real frozen-head calibration baseline，数据来源、CC BY 4.0、split hash、query/none 映射、overlap abstention 和 execution_authorized=false 边界均已公开。
 - 该记录使用 reference transcript，源 taxonomy 没有 stop/redirect 标签，不能解释为 ASR、真人对话、实时延迟或生产 Trigger 准确率。
-- 当前主线已核验到 `6e67e7735f0fea7552e0e87625cbc17cdf8d57d1`，GitHub 中没有开放 PR。
+- 当前主线已核验到 `6e67e7735f0fea7552e0e87625cbc17cdf8d57d1`，没有待合入的代码 PR；本次治理刷新由 #926 负责。
