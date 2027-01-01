@@ -4,6 +4,18 @@
 
 Run these commands from the repository root. Use a recent Rust toolchain, a C/C++ compiler for bundled SQLite, a writable temporary directory and Node.js 24. Use `npm ci` for the locked adapter dependency. The first build needs network access to the package registries. No model key is required.
 
+On Windows, some managed environments deny the default `%TEMP%` directory. Before running the Rust or Node suites, point all temporary-directory variables at a writable workspace directory so SQLite fixtures and recovery archives can be created:
+
+```powershell
+$testTemp = Join-Path (Get-Location) '.test-temp'
+New-Item -ItemType Directory -Force $testTemp | Out-Null
+$env:TEMP = $testTemp
+$env:TMP = $testTemp
+$env:TMPDIR = $testTemp
+```
+
+This changes only test scratch locations. Remove the directory after the run if it is not needed.
+
 | Command | Scope | Expected signal |
 | --- | --- | --- |
 | `cargo run --locked --manifest-path kernel/Cargo.toml --example tg_demo` | Timer, request assembly, scripted decisions, commit and renewal | Five independent branches |
