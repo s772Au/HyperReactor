@@ -1562,6 +1562,88 @@ mod body_cache_tests {
         capture.seen.lock().unwrap()[count - 1].clone()
     }
 
+    #[cfg(feature = "ureq")]
+    #[test]
+    fn reused_connection_short_content_length_is_failed_without_replay() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let endpoint = format!("http://{}/responses", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let mut reader = BufReader::new(stream);
+            let mut requests = 0usize;
+            let truncated = &SSE[..SSE.len() - 1];
+            for (length, body, keep_alive) in [
+                (SSE.len(), SSE, true),
+                (SSE.len() + 4, truncated, false),
+            ] {
+                let mut content_length = None;
+                loop {
+                    let mut line = String::new();
+                    assert!(reader.read_line(&mut line).unwrap() > 0);
+                    if line == "\r\n" {
+                        break;
+                    }
+                    if let Some((name, value)) = line.split_once(':')
+                        && name.eq_ignore_ascii_case("content-length")
+                    {
+                        content_length = value.trim().parse::<usize>().ok();
+                    }
+                }
+                let mut request_body = vec![0u8; content_length.expect("content length")];
+                reader.read_exact(&mut request_body).unwrap();
+                assert!(request_body.starts_with(br#"{"#));
+                let connection = if keep_alive { "keep-alive" } else { "close" };
+                write!(
+                    reader.get_mut(),
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {length}\r\nConnection: {connection}\r\n\r\n"
+                )
+                .unwrap();
+                reader.get_mut().write_all(body).unwrap();
+                reader.get_mut().flush().unwrap();
+                requests += 1;
+                if !keep_alive {
+                    break;
+                }
+            }
+            requests
+        });
+
+        let provider = ProviderConfig {
+            name: "record".into(),
+            endpoint,
+            ..ProviderConfig::deepseek_official()
+        };
+        let http = HttpTransport::ureq(provider, "local-key");
+        let dispatch = || DispatchRequest::from(ModelRequest::text("model", "record", "ping"));
+
+        let (sink1, events1, _, _) = EventSink::new(|| {});
+        let cancel1 = CancelToken::new();
+        <HttpTransport as ModelTransport>::stream_dispatch(&http, dispatch(), cancel1.clone(), sink1);
+        assert!(cancel1.wait_acknowledged(WAIT));
+        let first = events1.recv_timeout(WAIT).unwrap();
+        assert!(matches!(first, TransportEvent::Completed { .. }), "first response: {first:?}");
+        assert!(http.wait_quiescent(WAIT));
+
+        let (sink2, events2, _, _) = EventSink::new(|| {});
+        let cancel2 = CancelToken::new();
+        <HttpTransport as ModelTransport>::stream_dispatch(&http, dispatch(), cancel2.clone(), sink2);
+        assert!(cancel2.wait_acknowledged(WAIT));
+        let second = events2.recv_timeout(WAIT).unwrap();
+        assert!(matches!(second, TransportEvent::Failed { .. }), "truncated response: {second:?}");
+        assert!(http.wait_quiescent(WAIT));
+        let stats = http.stats();
+        assert_eq!(stats.requests, 2);
+        assert_eq!(stats.completed, 1);
+        assert_eq!(stats.failed, 1);
+        assert_eq!(server.join().unwrap(), 2);
+    }
+
     #[test]
     fn exact_equal_certified_dispatch_reuses_one_immutable_body_and_matches_fresh_wire() {
         let (http, capture) = capture_transport("offline", "key-A");
