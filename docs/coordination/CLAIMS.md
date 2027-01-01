@@ -1,15 +1,14 @@
 # 文件认领
 
-更新时间：2027-01-01 22:18 UTC
-核验基线：`origin/main` `aae6027a4a06d9f646a8d7147b1e4f5556af06fb`
+更新时间：2027-01-01 22:47 UTC
+核验基线：`origin/main` `2356a2dbb26352192c7a3f084f07e530f1979501`
 
-当前活动代码认领：`qa-image-rule-validation`（PR #1122，独占 kernel/src/budget/limits.rs、kernel/tests/budget.rs、kernel/tests/host_config_validation.rs；共享 docs/BUDGET.md 与 docs/coordination/）。#1088、#1103、#1102、#1105 均已在三项 GitHub CI 全绿后合入，相关代码认领已释放。其余历史代码 claims 均已释放，研究 PR 仍按独立证据审查。
+当前仅有 `docs/coordination/` 认领。#1122 与 #1124 已在三项 GitHub CI 全绿后合入，相关代码认领已释放。其余历史代码 claims 均已释放，研究 PR 仍按独立证据审查。
 
-当前仅上述 #1122 修复认领与 `docs/coordination/`；#1119 已关闭为 #1120 的重复账本，#1120 已合入；#1105、#1102、#1103 与 #1088 均已合入并释放对应 claims。
+当前无活动代码认领，仅 `docs/coordination/` 认领；#1122、#1124、#1105、#1102、#1103 与 #1088 均已合入并释放对应 claims。
 
 | 任务 | 分支 | 基线 | 独占文件 | 共享文件 | 释放条件 |
 |---|---|---|---|---|---|
-| qa-image-rule-validation | qa/image-rule-validation | `aae6027a4a06d9f646a8d7147b1e4f5556af06fb` | `kernel/src/budget/limits.rs`、`kernel/tests/budget.rs`、`kernel/tests/host_config_validation.rs` | `docs/BUDGET.md`、`docs/coordination/` | PR #1122 合入或关闭后释放 |
 | firefox-host-job | 未认领 | 需重查 | `browser/firefox-adapter.mjs` 和 Host 启动边界 | 先查 #717 | owner 交付并验证 |
 | appcontainer-acl-contract | 未认领 | 需重查 | `kernel/src/isolation.rs` | Windows 测试边界 | 设计取舍明确并交付 |
 | recovery-attribution | 未认领 | 需重查 | `kernel/src/checkpoint.rs` 和 recovery tests/docs | `docs/coordination/` | 认领前先写调用方与反例 |
