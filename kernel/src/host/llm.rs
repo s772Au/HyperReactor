@@ -258,6 +258,10 @@ pub struct ModelRound {
     pub turn: Option<Turn>,
     /// Why the round was aborted, once it was.
     pub aborted: Option<String>,
+    /// True when the round was stopped by explicit cancellation, estop, or
+    /// owner revocation; deferred state-mutating intents must not run while
+    /// draining such a round.
+    cancel_deferred: bool,
     /// Typed accepted-payload ledger refusal behind this round's abort, when
     /// the Host ledger refused the stream's next event. Carried additively on
     /// `round.aborted` as `payload_budget`; the `reason` text is unchanged.
@@ -1106,6 +1110,7 @@ fn start_at(host: &mut Host, id: RoundId, now: u64, compaction_depth: u8) {
         state: ModelState::Streaming,
         turn: None,
         aborted: None,
+        cancel_deferred: false,
         payload_budget_refusal: None,
         first_token: false,
         refused: BTreeSet::new(),
@@ -1190,6 +1195,7 @@ pub fn cancel_round(host: &mut Host, id: RoundId, reason: &str, now: u64) {
     let Some(mut round) = host.llm_rounds.take(id) else {
         return;
     };
+    round.cancel_deferred = true;
     abort(host, &mut round, reason, now);
     if !end_aborted(host, &mut round, now) {
         // Effects are still in flight; the next step settles them.
@@ -1201,6 +1207,7 @@ pub fn cancel_round(host: &mut Host, id: RoundId, reason: &str, now: u64) {
 pub fn cancel_all(host: &mut Host, reason: &str, now: u64) {
     let rounds = host.llm_rounds.take_all();
     for mut round in rounds {
+        round.cancel_deferred = true;
         abort(host, &mut round, reason, now);
         if !end_aborted(host, &mut round, now) {
             // Kept for the next step: its effects are still settling.
@@ -1213,6 +1220,7 @@ pub fn cancel_all(host: &mut Host, reason: &str, now: u64) {
 // consumed inside the device bridge cannot reach it through cancel_all.
 fn cancel_detached(host: &mut Host, mut round: ModelRound, now: u64) {
     let reason = host.estop_reason().unwrap_or("cancelled").to_owned();
+    round.cancel_deferred = true;
     abort(host, &mut round, &reason, now);
     if !end_aborted(host, &mut round, now) {
         host.llm_rounds.push(round);
@@ -1234,6 +1242,7 @@ fn pump_round(host: &mut Host, id: RoundId, now: u64) {
         return;
     }
     if round.owner_revoked(host.kernel()) {
+        round.cancel_deferred = true;
         abort(host, &mut round, "trigger revoked", now);
         if !end_aborted(host, &mut round, now) {
             host.llm_rounds.push(round);
@@ -2500,13 +2509,21 @@ fn end_aborted(host: &mut Host, round: &mut ModelRound, now: u64) -> bool {
         let _ = collected;
         drop_intents(host, round, now, "the kernel stream was aborted before the sealed commands ran");
     } else if let Some(mut turn) = turn.take() {
-        let queued = std::mem::take(&mut round.deferred);
-        for item in queued {
-            intents::apply_turn(host, round, &mut turn, &item, now);
-        }
-        let waiting_effects = std::mem::take(&mut round.after_deferred);
-        for item in waiting_effects {
-            round.refuse(&item, "the round was aborted before this effect could run");
+        let owner_revoked = host
+            .kernel()
+            .lookup(round.source)
+            .is_some_and(|slot| slot.fully_revoked);
+        if round.cancel_deferred || host.stop_requested() || owner_revoked {
+            drop_intents(host, round, now, &reason);
+        } else {
+            let queued = std::mem::take(&mut round.deferred);
+            for item in queued {
+                intents::apply_turn(host, round, &mut turn, &item, now);
+            }
+            let waiting_effects = std::mem::take(&mut round.after_deferred);
+            for item in waiting_effects {
+                round.refuse(&item, "the round was aborted before this effect could run");
+            }
         }
         if let Some(state) = host.round_mut(round.id) {
             state.turn = Some(turn);
@@ -3044,5 +3061,59 @@ mod errb_handoff_fault_tests {
         assert_ne!(head_after, head_before, "only the accepted later point advances the head");
         assert!(checkpoint_count(&rig.host) > checkpoints_before, "only the accepted later delivery adds a checkpoint");
         assert!(rig.transport.requests().len() >= 2, "the successful retry happened with no child-owned round required");
+    }
+
+    #[test]
+    fn end_aborted_refuses_deferred_intents_on_estop_cancel_and_revoke_but_keeps_transport_break() {
+        for mode in ["estop", "cancel_round", "revoke", "transport_break"] {
+            let mut rig = Rig::new(vec![vec![]]);
+            let parent = rig.parent();
+            assert_eq!(rig.deliver(), 1, "{mode}: first delivery starts round");
+            let id = rig.host.llm_rounds.iter().next().expect("active round").id;
+            let mut round = rig.host.llm_rounds.take(id).expect("take active round");
+            round.deferred.push(Queued {
+                intent: crate::host::intent::Intent {
+                    seq: 1,
+                    kind: IntentKind::Manage {
+                        tg: NEW_SELF.to_owned(),
+                    },
+                },
+                call_id: Some("c1".to_owned()),
+            });
+            rig.host.llm_rounds.push(round);
+
+            match mode {
+                "estop" => rig.host.estop("stop"),
+                "cancel_round" => cancel_round(&mut rig.host, id, "explicit cancel", NOW),
+                "revoke" => {
+                    assert!(rig.host.kernel_mut().revoke(None, parent, Rights::ALL, |_, _, _| true));
+                    pump(&mut rig.host, NOW);
+                }
+                "transport_break" => {
+                    let mut round = rig.host.llm_rounds.take(id).expect("take round");
+                    abort(&mut rig.host, &mut round, "transport failed: broken pipe", NOW);
+                    assert!(end_aborted(&mut rig.host, &mut round, NOW));
+                }
+                _ => unreachable!(),
+            }
+            rig.settle(NOW);
+
+            let children = rig
+                .host
+                .kernel()
+                .slots
+                .iter()
+                .enumerate()
+                .filter(|(slot, s)| *slot != parent.slot && s.recipe.is_some())
+                .count();
+            assert_eq!(rig.events(&EventKind::RoundCommitted).len(), 0, "{mode}: must not commit");
+            assert_eq!(rig.events(&EventKind::RoundAborted).len(), 1, "{mode}: must emit RoundAborted");
+            if mode == "transport_break" {
+                assert_eq!(children, 1, "{mode}: transport break preserves sealed intent execution");
+            } else {
+                assert_eq!(children, 0, "{mode}: cancelled/estopped/revoked round must NOT run deferred intents");
+            }
+            assert_eq!(rig.host.kernel().slots[parent.slot].active, 0, "{mode}: parent slot released");
+        }
     }
 }

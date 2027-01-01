@@ -67,6 +67,10 @@ pub fn apply_turn(
     queued: &Queued,
     now: u64,
 ) {
+    if host.stop_requested() {
+        round.refuse(queued, "estopped before intent dispatch");
+        return;
+    }
     match &queued.intent.kind {
         IntentKind::Manage { tg } => manage(host, round, turn, queued, tg, now),
         IntentKind::Reply { value } => {
