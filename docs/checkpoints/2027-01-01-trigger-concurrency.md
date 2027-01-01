@@ -38,11 +38,17 @@ pools without changing the Trigger contract.
   against the resource plan. Its default path is synthetic and deterministic.
   An explicit `--real-provider` opt-in can exercise a configured endpoint while
   keeping keys and payloads outside the repository.
-- A controlled Dragonrange run with 24 concurrent Deepseek branches completed
-  24/24 requests with aggregate p50 1437.7 ms and p95 2157.7 ms. GPUHub probes
-  for the two named device resources returned `ok`. The provider requests
-  originated on Dragonrange, so this validates coordinator/provider orchestration
-  and does not claim GPU kernel saturation.
+- The pre-fix provider-only Dragonrange probe completed 24/24 requests with
+  aggregate p50 1437.7 ms and p95 2157.7 ms. It is retained as a
+  provider-only baseline. After the lease-lifetime fix, a controlled
+  live-provider run with six mixed-load branches admitted five and refused one
+  while five device/provider lease pairs remained held through their provider
+  futures. The five admitted requests completed successfully, with peak
+  in-flight 5, p50 1501.7 ms and p95 1507.9 ms. GPUHub probes for the two
+  named device resources returned `ok`. The provider requests originated on
+  Dragonrange, so this validates coordinator/provider orchestration and lease
+  contention. It does not claim GPU kernel saturation or simultaneous physical
+  execution on every named device.
 
 ## Limits and rollback
 
