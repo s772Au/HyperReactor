@@ -307,7 +307,7 @@ impl DurableAuditJournal {
             v: JOURNAL_VERSION,
             journal_seq: state.next_seq,
             prev: &state.last_hash,
-            record: &record,
+            record,
         };
         let mut bytes = match serde_json::to_vec(&unsigned) {
             Ok(bytes) if bytes.last() == Some(&b'}') => bytes,

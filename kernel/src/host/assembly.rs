@@ -2104,6 +2104,7 @@ fn assemble_with<R>(
 /// Media are read from the final suffix parts, so negotiation and trimming
 /// cannot leave an omitted clip's age on the request. Positional evidence is checked
 /// with the same bounds assembly applied above; stale evidence is never included.
+#[allow(clippy::too_many_arguments)]
 fn evidence_bounds(
     host: &Host,
     config: Option<&TriggerConfig>,
@@ -2973,6 +2974,7 @@ fn trim_images(
 /// oldest unpinned blocks by cumulative cost. Pinned blocks are never dropped
 /// by the budget: when no unpinned real block is left, degradation stops and
 /// the caller rejects the round. Returns how many blocks were dropped.
+#[allow(clippy::too_many_arguments)]
 fn degrade_suffix(
     host: &Host,
     recipe: &Recipe,
