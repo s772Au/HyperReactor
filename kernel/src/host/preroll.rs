@@ -1133,8 +1133,20 @@ impl PreRoll {
             .retain(|key, _| key.deadline_us.saturating_add(retention) >= now);
         self.unusable
             .retain(|key| key.deadline_us.saturating_add(retention) >= now);
-        self.buckets
-            .retain(|key, _| host.kernel().config(key.trigger).is_some());
+        // Keep the unknown-geometry bucket of the effective configuration and
+        // of any old-version slot that may still receive a reply. Other
+        // versions are unreachable and would otherwise accumulate forever
+        // across configuration edits.
+        let slot_versions: HashSet<(Handle, u64)> =
+            self.slots.iter().map(|slot| (slot.trigger, slot.version)).collect();
+        self.buckets.retain(|key, _| {
+            slot_versions.contains(&(key.trigger, key.version))
+                || (host.kernel().config(key.trigger).is_some()
+                    && host
+                        .kernel()
+                        .state(key.trigger)
+                        .is_some_and(|state| state.version().get() == key.version))
+        });
         let expired = self.timeline.expire(now);
         let _ = expired;
         // Frames the timeline dropped are no longer shared either.
@@ -4220,6 +4232,49 @@ mod tests {
             vec![adapter::Ticket::new(20)],
             "clear/estop hands its pending capture tickets to the host"
         );
+    }
+
+    #[test]
+    fn old_version_unknown_geometry_buckets_are_reclaimed() {
+        use crate::{
+            Ring,
+            contract::{
+                TriggerConfig,
+                config::{RpmClass, SourceKind, TargetKind, RenewMode},
+            },
+            host::{
+                HostDeps,
+                config::HostConfig,
+                testing::{RecordingDevice, scene},
+            },
+        };
+
+        let mut host = Host::new(
+            HostConfig::default(),
+            HostDeps::new(Arc::new(RecordingDevice::new(scene("https://example.com", 1, 1)))),
+        );
+        let mut cfg = TriggerConfig::default();
+        cfg.source.kind = SourceKind::Periodic;
+        cfg.source.first_ms = Some(1);
+        cfg.source.period_ms = Some(1_000);
+        cfg.target.kind = TargetKind::Llm;
+        cfg.lifecycle.renew_mode = RenewMode::Auto;
+        cfg.limits.expires_at_us = Some(1_000_000_000);
+        cfg.limits.budget.rpm_class = RpmClass::Reserved;
+        let handle = host
+            .register(0, Ring::Reactor, Rights::ALL, Arc::new(cfg), 0)
+            .expect("a periodic trigger");
+        let version = host.kernel().state(handle).expect("live state").version().get();
+
+        let mut preroll = PreRoll::new(HostConfig::default(), Arc::new(FrameStore::new()), None);
+        let current = BucketKey { trigger: handle, version, feed: 1 };
+        let stale = BucketKey { trigger: handle, version: version + 1, feed: 1 };
+        preroll.buckets.insert(current, 1);
+        preroll.buckets.insert(stale, 2);
+        preroll.gc(&host, 10);
+        assert_eq!(preroll.buckets.len(), 1, "old-version buckets must not accumulate while a Trigger is upgraded");
+        assert!(preroll.buckets.contains_key(&current), "the effective configuration version keeps its bucket");
+        assert!(!preroll.buckets.contains_key(&stale), "a version with no slot and no live config is reclaimed");
     }
 }
 
