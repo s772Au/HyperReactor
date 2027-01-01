@@ -11,6 +11,18 @@
 //! revalidation; failed readback/open never rewrites bytes. fsync_each_record=true
 //! calls sync_data after each complete record; this is not an exactly-once or
 //! hardware power-loss guarantee.
+//!
+//! The bus observer is non-blocking: it redacts the event and `try_send`s the
+//! `AuditRecord` into a bounded queue (1024 slots) drained by a dedicated
+//! writer thread. It never waits for the writer or performs disk I/O. A full
+//! queue drops the already-redacted record and counts one `dropped_capacity`;
+//! the writer counts a record dropped because the next line would exceed
+//! `max_bytes` in the same cumulative counter. Writer serialization/I/O
+//! failures and a producer observing a disconnected queue both accumulate in
+//! `write_errors`; a writer failure is sticky fail-stop. `stats()` first
+//! flushes every record accepted before the call, and repeated snapshots never
+//! re-count. A crash may leave a truncated tail line and records accepted into
+//! the queue but not yet on disk; readback stays fail-closed.
 
 use super::audit_index::{redact_event, validate_redacted_record, AuditRecord};
 use crate::obs::ObsEvent;
@@ -55,8 +67,11 @@ pub struct AuditJournalReadback { pub entries: Vec<AuditJournalLine>, pub last_h
 /// Live counters for the optional durable journal.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct AuditJournalStats {
+    /// Records written to disk since this journal handle opened.
     pub appended: u64,
+    /// Capacity drops: producer queue-full rejections + writer byte-cap drops.
     pub dropped_capacity: u64,
+    /// Write errors: producer disconnected sends + writer serialize/I/O failures.
     pub write_errors: u64,
     pub lines_on_disk: u64,
     pub bytes_on_disk: u64,
@@ -69,9 +84,23 @@ struct JournalState {
     last_hash: String,
     lines: u64,
     appended: u64,
-    dropped_capacity: u64,
-    write_errors: u64,
     io_failed: bool,
+}
+
+/// Count one capacity drop on the shared cumulative counter. Producer queue-full
+/// rejections and writer byte-cap drops both increment this counter under the
+/// stats mutex, so concurrent drops accumulate and never overwrite each other.
+fn count_dropped(stats: &Mutex<AuditJournalStats>) {
+    let mut current = stats.lock().unwrap_or_else(PoisonError::into_inner);
+    current.dropped_capacity = current.dropped_capacity.saturating_add(1);
+}
+
+/// Count one write error on the shared cumulative counter. Producer
+/// `Disconnected` sends and writer serialize/I/O failures both increment this
+/// counter under the stats mutex; neither source overwrites the other.
+fn count_write_error(stats: &Mutex<AuditJournalStats>) {
+    let mut current = stats.lock().unwrap_or_else(PoisonError::into_inner);
+    current.write_errors = current.write_errors.saturating_add(1);
 }
 
 const JOURNAL_QUEUE_CAPACITY: usize = 1024;
@@ -221,7 +250,15 @@ impl DurableAuditJournal {
         };
         let summary = validate_bytes(&existing, max_bytes, path)?;
         let file = OpenOptions::new().read(true).append(true).create(true).open(path).map_err(|e| format!("cannot open audit journal {}: {e}", path.display()))?;
-        let state = JournalState { file, size: summary.bytes, next_seq: summary.entries.last().map_or(1, |l| l.journal_seq + 1), last_hash: summary.last_hash, lines: summary.entries.len() as u64, appended: 0, dropped_capacity: 0, write_errors: 0, io_failed: false };
+        let state = JournalState {
+            file,
+            size: summary.bytes,
+            next_seq: summary.entries.last().map_or(1, |l| l.journal_seq + 1),
+            last_hash: summary.last_hash,
+            lines: summary.entries.len() as u64,
+            appended: 0,
+            io_failed: false,
+        };
         let stats = Arc::new(Mutex::new(AuditJournalStats {
             lines_on_disk: summary.entries.len() as u64,
             bytes_on_disk: summary.bytes,
@@ -250,27 +287,14 @@ impl DurableAuditJournal {
     /// Redact and queue one record for the dedicated writer. The bus observer
     /// never retains a raw `ObsEvent` in the bounded queue, takes a file lock,
     /// or performs disk I/O. If the queue is full, the redacted record is
-    /// dropped and counted rather than delaying the real-time path.
+    /// dropped and counted in `dropped_capacity` rather than delaying the
+    /// real-time path; a disconnected queue counts in `write_errors`.
     pub fn append(&self, event: &ObsEvent) {
         let record = redact_event(event);
         match self.inner.sender.try_send(JournalMessage::Record(record)) {
             Ok(()) => {}
-            Err(TrySendError::Full(_)) => {
-                let mut stats = self
-                    .inner
-                    .stats
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner);
-                stats.dropped_capacity = stats.dropped_capacity.saturating_add(1);
-            }
-            Err(TrySendError::Disconnected(_)) => {
-                let mut stats = self
-                    .inner
-                    .stats
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner);
-                stats.write_errors = stats.write_errors.saturating_add(1);
-            }
+            Err(TrySendError::Full(_)) => count_dropped(&self.inner.stats),
+            Err(TrySendError::Disconnected(_)) => count_write_error(&self.inner.stats),
         }
     }
 
@@ -301,6 +325,8 @@ impl DurableAuditJournal {
         stats: &Arc<Mutex<AuditJournalStats>>,
     ) {
         if state.io_failed {
+            // Sticky fail-stop: the failure was already counted once; later
+            // accepted records are not written and are not capacity drops.
             return;
         }
         let unsigned = JournalUnsigned {
@@ -312,12 +338,8 @@ impl DurableAuditJournal {
         let mut bytes = match serde_json::to_vec(&unsigned) {
             Ok(bytes) if bytes.last() == Some(&b'}') => bytes,
             Ok(_) | Err(_) => {
-                state.write_errors = state.write_errors.saturating_add(1);
                 state.io_failed = true;
-                stats
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .write_errors = state.write_errors;
+                count_write_error(stats);
                 return;
             }
         };
@@ -326,11 +348,7 @@ impl DurableAuditJournal {
             .saturating_add((bytes.len() as u64).saturating_add(HASH_SUFFIX_NET_BYTES))
             > max_bytes
         {
-            state.dropped_capacity = state.dropped_capacity.saturating_add(1);
-            stats
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .dropped_capacity = state.dropped_capacity;
+            count_dropped(stats);
             return;
         }
         let hash = crate::checkpoint::hex_bytes(&crate::native::sha256(&bytes));
@@ -355,22 +373,18 @@ impl DurableAuditJournal {
                 state.next_seq += 1;
                 state.last_hash = hash;
                 state.appended += 1;
+                // Only writer-owned gauges are assigned here. Cumulative drop
+                // and error counters are incremented in place by producer and
+                // writer; mirroring them from `state` (or a max merge) would
+                // lose counts from the other side.
                 let mut current = stats.lock().unwrap_or_else(PoisonError::into_inner);
                 current.appended = state.appended;
                 current.lines_on_disk = state.lines;
                 current.bytes_on_disk = state.size;
-                // Queue saturation is recorded by the producer. Preserve it
-                // while merging the writer's on-disk counters.
-                current.dropped_capacity = current.dropped_capacity.max(state.dropped_capacity);
-                current.write_errors = current.write_errors.max(state.write_errors);
             }
             Err(_) => {
-                state.write_errors = state.write_errors.saturating_add(1);
                 state.io_failed = true;
-                stats
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .write_errors = state.write_errors;
+                count_write_error(stats);
             }
         }
     }
@@ -426,5 +440,202 @@ mod tests {
         assert_eq!(read_audit_journal(&path).unwrap().entries.len(), 2);
         let _ = fs::remove_dir_all(&dir);
     }
-}
 
+    fn unit_event(seq: u64, at_us: u64, data: serde_json::Value) -> ObsEvent {
+        ObsEvent {
+            seq,
+            at_us,
+            kind: EventKind::RoundStarted,
+            trigger: None,
+            round: Some(1),
+            data,
+        }
+    }
+
+    fn unsigned_line_len(seq: u64, prev: &str, record: &AuditRecord) -> u64 {
+        serde_json::to_vec(&JournalUnsigned {
+            v: JOURNAL_VERSION,
+            journal_seq: seq,
+            prev,
+            record,
+        })
+        .unwrap()
+        .len() as u64
+            + HASH_SUFFIX_NET_BYTES
+    }
+
+    #[test]
+    fn queue_full_and_byte_cap_drops_accumulate_without_max_overwrite() {
+        let dir =
+            std::env::temp_dir().join(format!("hr_audit_journal_counting_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let path = dir.join("journal.jsonl");
+        let ev1 = unit_event(1, 100, json!({"ok": true}));
+        let ev2 = unit_event(2, 200, json!({"count": 2}));
+        let opened = DurableAuditJournal::open(&path, HARD_MAX_BYTES, false).unwrap();
+        opened.append(&ev1);
+        opened.append(&ev2);
+        assert_eq!(opened.stats().appended, 2);
+        drop(opened);
+        let baseline = read_audit_journal(&path).unwrap();
+        assert_eq!(baseline.entries.len(), 2);
+        let exact_cap = baseline.bytes;
+
+        let big = unit_event(3, 300, json!({"id": "x".repeat(90)}));
+        let small = unit_event(3, 301, json!({"ok": true}));
+        let big_len = unsigned_line_len(3, &baseline.last_hash, &redact_event(&big));
+        let small_len = unsigned_line_len(3, &baseline.last_hash, &redact_event(&small));
+        assert!(
+            small_len + 1 < big_len,
+            "fixture must make only the big record exceed the remaining room"
+        );
+        // Remaining room fits exactly the small record, never the big one.
+        let max_bytes = exact_cap + big_len - 1;
+        assert!(exact_cap + small_len <= max_bytes);
+        assert!(exact_cap + big_len > max_bytes);
+
+        let capped = DurableAuditJournal::open(&path, max_bytes, false).unwrap();
+        // Deterministically fill a real 1024-slot producer queue with no
+        // consumer, then trigger the actual `TrySendError::Full` branch twice.
+        // This producer handle shares `capped`'s counters, as Host observers do.
+        let (sender, receiver) = mpsc::sync_channel(JOURNAL_QUEUE_CAPACITY);
+        let blocked = DurableAuditJournal {
+            path: PathBuf::from("queue-full-producer-test"),
+            max_bytes,
+            fsync_each_record: false,
+            inner: Arc::new(JournalInner {
+                sender,
+                stats: Arc::clone(&capped.inner.stats),
+                worker: Mutex::new(None),
+            }),
+        };
+        for _ in 0..JOURNAL_QUEUE_CAPACITY {
+            blocked.append(&small);
+        }
+        assert_eq!(
+            capped.inner.stats.lock().unwrap().dropped_capacity,
+            0,
+            "queue exactly full still accepted the 1024th record"
+        );
+        blocked.append(&small);
+        blocked.append(&small);
+        assert_eq!(
+            capped.inner.stats.lock().unwrap().dropped_capacity,
+            2,
+            "two real TrySendError::Full rejections are two producer drops"
+        );
+        // Disconnect this producer-only handle first so its shutdown send
+        // cannot block on the still-full queue.
+        drop(receiver);
+        drop(blocked);
+
+        // The byte-cap drop runs through the real writer thread and flush fence.
+        capped.append(&big);
+        let after_cap = capped.stats();
+        assert_eq!(
+            after_cap.dropped_capacity, 3,
+            "queue-full 2 + byte-cap 1 must sum: {after_cap:?}"
+        );
+        assert_eq!(after_cap.appended, 0);
+        assert_eq!(after_cap.write_errors, 0);
+        assert_eq!(
+            fs::read(&path).unwrap().len() as u64,
+            exact_cap,
+            "byte-cap drop writes nothing"
+        );
+
+        // Repeated snapshots after the flush fence never re-count the same drop.
+        assert_eq!(capped.stats().dropped_capacity, 3);
+        assert_eq!(capped.stats().dropped_capacity, 3);
+
+        // A later successful write must not overwrite either drop source.
+        capped.append(&small);
+        let after_success = capped.stats();
+        assert_eq!(
+            after_success.dropped_capacity, 3,
+            "success must preserve queue-full + byte-cap total: {after_success:?}"
+        );
+        assert_eq!(after_success.write_errors, 0);
+        assert_eq!(after_success.appended, 1);
+        assert_eq!(after_success.lines_on_disk, 3);
+        assert_eq!(after_success.bytes_on_disk, exact_cap + small_len);
+        drop(capped);
+
+        let readback =
+            read_audit_journal(&path).expect("mixed byte-cap drop and append keeps a valid chain");
+        assert_eq!(readback.entries.len(), 3);
+        assert_eq!(readback.bytes, exact_cap + small_len);
+        assert_eq!(readback.entries[2].journal_seq, 3);
+        assert_eq!(readback.entries[2].record, redact_event(&small));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    fn disconnected_journal(stats: Arc<Mutex<AuditJournalStats>>) -> DurableAuditJournal {
+        let (sender, receiver) = mpsc::sync_channel(1);
+        drop(receiver);
+        DurableAuditJournal {
+            path: PathBuf::from("disconnected-test"),
+            max_bytes: HARD_MAX_BYTES,
+            fsync_each_record: false,
+            inner: Arc::new(JournalInner {
+                sender,
+                stats,
+                worker: Mutex::new(None),
+            }),
+        }
+    }
+
+    #[test]
+    fn producer_disconnect_and_writer_failure_write_errors_accumulate_without_overwrite() {
+        let dir =
+            std::env::temp_dir().join(format!("hr_audit_journal_errors_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("readonly.jsonl");
+        fs::write(&path, b"").unwrap();
+        let stats = Arc::new(Mutex::new(AuditJournalStats::default()));
+        let producer = disconnected_journal(Arc::clone(&stats));
+        let ev = unit_event(7, 700, json!({"ok": true}));
+        producer.append(&ev);
+        producer.append(&ev);
+        assert_eq!(
+            stats.lock().unwrap().write_errors,
+            2,
+            "two Disconnected sends are two write errors"
+        );
+        // Real writer failure: the writer's handle is read-only, so write_all
+        // fails deterministically after serialization and the byte-cap check.
+        let record = redact_event(&ev);
+        let mut state = JournalState {
+            file: OpenOptions::new().read(true).open(&path).unwrap(),
+            size: 0,
+            next_seq: 1,
+            last_hash: GENESIS_HASH.to_owned(),
+            lines: 0,
+            appended: 0,
+            io_failed: false,
+        };
+        DurableAuditJournal::append_one(&mut state, &record, HARD_MAX_BYTES, false, &stats);
+        assert!(state.io_failed, "write failure is sticky fail-stop");
+        let after = *stats.lock().unwrap();
+        assert_eq!(
+            after.write_errors, 3,
+            "producer disconnected 2 + writer failure 1 must sum: {after:?}"
+        );
+        assert_eq!(
+            after.dropped_capacity, 0,
+            "write failures are not capacity drops"
+        );
+        assert_eq!(after.appended, 0);
+        assert_eq!(
+            fs::metadata(&path).unwrap().len(),
+            0,
+            "failed write leaves no bytes"
+        );
+        // Sticky fail-stop neither re-counts the same failure nor advances stats.
+        DurableAuditJournal::append_one(&mut state, &record, HARD_MAX_BYTES, false, &stats);
+        assert_eq!(stats.lock().unwrap().write_errors, 3);
+        drop(state);
+        let _ = fs::remove_dir_all(&dir);
+    }
+}
