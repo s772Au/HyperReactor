@@ -1,7 +1,7 @@
 # 当前主线
 
-更新时间：2027-01-01 22:47 UTC
-核验基线：`origin/main` `2356a2dbb26352192c7a3f084f07e530f1979501`
+更新时间：2027-01-01 23:08 UTC
+核验基线：`origin/main` `144931c011c35f2d4d412c6b38289393997a41b6`
 
 ## 已核验完成
 
@@ -301,3 +301,9 @@
 - #1124 `2356a2db` 在 SSE data 行追加前检查解码字节预算，超限时不改变 pending frame 状态；独立语义 PASS，CI run `53209902821` 三项全成功，1 文件窄改动无 API/wire 变化。
 - #1120 治理账本已合入 `87f118f1`，当前账本刷新包含 A1 evaluator、dead-code、checkpoint bounded-read、budget 和 SSE 的完整合并事实。DeepSeek A2/A3 evaluator schema 债务仍保留，未机械泛化 A1 evaluator。
 - A4 Slice 2 生产运行时由 #970 保持在主线，#963 继续作为 research-only 静态 evaluator 记录。
+
+## 2027-01-01 QA 缺陷治理循环（23:08 UTC）
+
+- 当前核验基线为 `origin/main` `144931c011c35f2d4d412c6b38289393997a41b6`（#1128 治理账本合入并释放 #1122/#1124 认领；此前 `2131e842` #1132 HVB threshold calibration research、`b34ce831` checkpoint README 计数修复、`2356a2db` #1124 SSE 数据上限修复）。当前开放 PR 2 个：**#1130**（本修复，`fix(preroll): keep tracking owned by the latest encode attempt`）与 **#1131**（`ci: pin Clippy toolchain and block drift`，head `codex/toolchain-policy-20270101`，base `2131e842`，非本 QA 认领）；开放 Issue 10 个（QA 机械关闭 0）。
+- 新发现/修复候选：第二轮 preroll 审计发现 P2 —— 旧 `EncodeResult` 按相同 `BlockKey` 清掉新 view 提交的 `tiny_inflight/reply_inflight/readiness_abandoned/inflight`；#1130 以 `inflight_owners: HashMap<BlockKey, Arc<FeedSnapshot>>` 记录当前 owner，`finish` 仅 owner 匹配时清理，`clear` 清空。独立只读复审 PASS（无 must-fix）；新增单测先红后绿（496 lib passed/1 ignored、host_preroll 60、active_vision preroll 3）。
+- #1125 因快照仍把已合入的 #1124 列为开放 PR，被维护方关闭为 stale superseded（未合入）；#1128 已合入 `144931c011c35f2d4d412c6b38289393997a41b6` 取代其账本内容并释放 #1122/#1124 claim。当前活动代码认领为 `qa-preroll-finish-ownership`（PR #1130，`kernel/src/host/preroll.rs`）；#1119 仍为 #1120 重复账本关闭记录。

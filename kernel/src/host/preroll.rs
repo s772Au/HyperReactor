@@ -869,6 +869,10 @@ pub struct PreRoll {
     submitted: HashMap<BlockKey, Option<(u32, u32)>>,
     /// Blocks handed to the encoder whose result has not been collected yet.
     inflight: HashSet<BlockKey>,
+    /// Snapshot identity of the job that owns each `inflight` key. A newer
+    /// submission for the same key replaces it, so a stale result cannot clear
+    /// the newer job's tracking.
+    inflight_owners: HashMap<BlockKey, Arc<FeedSnapshot>>,
     /// Submitted tiny jobs whose result has not been collected yet. The
     /// deterministic same-instant finish waits only on this set, not on slow
     /// jobs or pending capture tickets.
@@ -993,6 +997,7 @@ impl PreRoll {
             slots: Vec::new(),
             submitted: HashMap::new(),
             inflight: HashSet::new(),
+            inflight_owners: HashMap::new(),
             tiny_inflight: HashSet::new(),
             reply_inflight: HashSet::new(),
             readiness_abandoned: HashSet::new(),
@@ -1043,6 +1048,7 @@ impl PreRoll {
         self.slots.clear();
         self.submitted.clear();
         self.inflight.clear();
+        self.inflight_owners.clear();
         self.tiny_inflight.clear();
         self.reply_inflight.clear();
         self.readiness_abandoned.clear();
@@ -2145,6 +2151,7 @@ impl PreRoll {
         };
         self.submitted.insert(key, report.map(|r| r.viewport));
         self.inflight.insert(key);
+        self.inflight_owners.insert(key, snapshot.clone());
         // The pool is created by the first block that needs it, and kept for
         // the host's life (no thread exists while only planning/capturing).
         let tiny = encode_work_is_tiny(&job.frames, job.formats.len());
@@ -2159,10 +2166,20 @@ impl PreRoll {
     }
 
     fn finish(&mut self, host: &Host, result: EncodeResult, now: u64) {
-        self.tiny_inflight.remove(&result.key);
-        self.reply_inflight.remove(&result.key);
-        self.readiness_abandoned.remove(&result.key);
-        self.inflight.remove(&result.key);
+        // A changed view token can purge and re-plan the same BlockKey while
+        // the older encode is still in the pool. Only the result whose
+        // snapshot still owns the key may clear the newer job's tracking.
+        let owns_key = self
+            .inflight_owners
+            .get(&result.key)
+            .is_some_and(|owner| Arc::ptr_eq(owner, &result.snapshot));
+        if owns_key {
+            self.inflight_owners.remove(&result.key);
+            self.tiny_inflight.remove(&result.key);
+            self.reply_inflight.remove(&result.key);
+            self.readiness_abandoned.remove(&result.key);
+            self.inflight.remove(&result.key);
+        }
         let EncodeResult {
             key,
             images,
@@ -4232,6 +4249,169 @@ mod tests {
             vec![adapter::Ticket::new(20)],
             "clear/estop hands its pending capture tickets to the host"
         );
+    }
+
+    #[test]
+    fn stale_encode_result_does_not_clear_newer_job_tracking_for_the_same_key() {
+        use crate::{
+            Ring,
+            contract::{
+                TriggerConfig,
+                config::{RenewMode, RpmClass, SourceKind, TargetKind},
+            },
+            host::{
+                HostDeps,
+                config::HostConfig,
+                testing::{RecordingDevice, scene},
+            },
+        };
+
+        let mut host = Host::new(
+            HostConfig::default(),
+            HostDeps::new(Arc::new(RecordingDevice::new(scene(
+                "https://example.com",
+                1,
+                1,
+            )))),
+        );
+        let mut config = TriggerConfig::default();
+        config.source.kind = SourceKind::Periodic;
+        config.source.first_ms = Some(1);
+        config.source.period_ms = Some(1_000);
+        config.target.kind = TargetKind::Llm;
+        config.lifecycle.renew_mode = RenewMode::Auto;
+        config.limits.expires_at_us = Some(1_000_000_000);
+        config.limits.budget.rpm_class = RpmClass::Reserved;
+        let trigger = host
+            .register(0, Ring::Reactor, Rights::ALL, Arc::new(config), 0)
+            .expect("a periodic trigger");
+        let version = host
+            .kernel()
+            .state(trigger)
+            .expect("live state")
+            .version()
+            .get();
+
+        let viewport = Roi::new(0, 0, 64, 48).expect("viewport");
+        let mut view_feed = feed(&["raw"]);
+        view_feed.id = crate::prompt::VIEW_FEED_ID;
+        let old_snapshot =
+            Arc::new(snapshot_of(&view_feed, version, viewport).expect("old snapshot"));
+        let new_snapshot =
+            Arc::new(snapshot_of(&view_feed, version, viewport).expect("new snapshot"));
+        assert!(!Arc::ptr_eq(&old_snapshot, &new_snapshot));
+        let key = BlockKey {
+            trigger,
+            version,
+            deadline_us: 2_000,
+            feed: crate::prompt::VIEW_FEED_ID,
+        };
+        let make_result = |snapshot: &Arc<FeedSnapshot>, scene_generation: u64| EncodeResult {
+            key,
+            images: Vec::new(),
+            ready: Vec::new(),
+            encoded_on: "test".to_owned(),
+            error: None,
+            feed_id: key.feed.to_string(),
+            scene_generation,
+            geometry: None,
+            dpr: None,
+            scale: None,
+            frames: Vec::new(),
+            missing: Vec::new(),
+            truncated: false,
+            planned: 0,
+            filled: 0,
+            complete: false,
+            duplicates: 0,
+            frame_times_us: Vec::new(),
+            skipped_formats: Vec::new(),
+            image_formats: Vec::new(),
+            prepared_us: 0,
+            formats: snapshot.encodings.clone(),
+            snapshot: snapshot.clone(),
+            interaction: 0,
+        };
+
+        let mut preroll = PreRoll::new(HostConfig::default(), Arc::new(FrameStore::new()), None);
+        preroll.generation = host.scene().generation;
+        // A changed view token purged the old snapshot and re-planned the same
+        // BlockKey with a new snapshot; a newer encode is now in flight.
+        preroll.specs.insert(key, new_snapshot.clone());
+        preroll.inflight_owners.insert(key, new_snapshot.clone());
+        preroll.inflight.insert(key);
+        preroll.tiny_inflight.insert(key);
+        preroll.reply_inflight.insert(key);
+        preroll.readiness_abandoned.insert(key);
+
+        preroll.finish(&host, make_result(&old_snapshot, preroll.generation), 1_000);
+
+        assert!(
+            preroll.inflight.contains(&key),
+            "old result must not clear the newer job's inflight key"
+        );
+        assert!(
+            preroll.tiny_inflight.contains(&key),
+            "old result must not clear the newer tiny tracking"
+        );
+        assert!(
+            preroll.reply_inflight.contains(&key),
+            "old result must not clear the newer reply tracking"
+        );
+        assert!(
+            preroll.readiness_abandoned.contains(&key),
+            "old result must not clear the newer job's abandon marker"
+        );
+        assert!(
+            preroll
+                .inflight_owners
+                .get(&key)
+                .is_some_and(|owner| Arc::ptr_eq(owner, &new_snapshot)),
+            "old result must not clear the newer job's ownership record"
+        );
+
+        // The current owner's own result still releases the tracking after a
+        // purge left no replacement specification, so readiness keys do not
+        // leak. A later stale result does not change that empty state.
+        preroll.specs.remove(&key);
+        preroll.finish(
+            &host,
+            make_result(&new_snapshot, preroll.generation + 1),
+            1_000,
+        );
+        assert!(
+            !preroll.inflight.contains(&key),
+            "the owning result must clear inflight"
+        );
+        assert!(
+            !preroll.tiny_inflight.contains(&key),
+            "the owning result must clear tiny tracking"
+        );
+        assert!(
+            !preroll.reply_inflight.contains(&key),
+            "the owning result must clear reply tracking"
+        );
+        assert!(
+            !preroll.readiness_abandoned.contains(&key),
+            "the owning result must clear its abandon marker"
+        );
+        assert!(
+            !preroll.inflight_owners.contains_key(&key),
+            "the owning result must release ownership"
+        );
+        preroll.finish(
+            &host,
+            make_result(&old_snapshot, preroll.generation + 1),
+            1_000,
+        );
+        assert!(
+            !preroll.inflight.contains(&key),
+            "a later stale result must not restore tracking"
+        );
+        assert!(!preroll.tiny_inflight.contains(&key));
+        assert!(!preroll.reply_inflight.contains(&key));
+        assert!(!preroll.readiness_abandoned.contains(&key));
+        assert!(!preroll.inflight_owners.contains_key(&key));
     }
 
     #[test]
