@@ -1744,7 +1744,6 @@ fn collect(host: &mut Host, round: &mut ModelRound, now: u64) {
     host.window = window;
     match collected {
         Ok(Some(turn)) => {
-            host.capture_model_round_text(round);
             round.turn = Some(turn);
             round.state = ModelState::Committing;
             if let Some(state) = host.round_mut(round.id) {
@@ -1752,7 +1751,6 @@ fn collect(host: &mut Host, round: &mut ModelRound, now: u64) {
             }
         }
         Ok(None) => {
-            host.capture_model_round_failure();
             round.state = ModelState::Done;
             let reason = round
                 .aborted
@@ -2538,7 +2536,6 @@ fn end_aborted(host: &mut Host, round: &mut ModelRound, now: u64) -> bool {
     }
     emit_refusals(host, round, now);
     round.state = ModelState::Done;
-    host.capture_model_round_failure();
     match round.payload_budget_refusal {
         Some(refusal) => host.fail_round_with_accepted_payload_refusal(round.id, &reason, refusal, now),
         None => host.fail_round(round.id, &reason, now),
