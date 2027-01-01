@@ -46,7 +46,7 @@ def main():
     extractor=WhisperFeatureExtractor.from_pretrained(args.audio_model,local_files_only=True); processor=WhisperProcessor.from_pretrained(args.audio_model,local_files_only=True); asr=WhisperForConditionalGeneration.from_pretrained(args.audio_model,local_files_only=True).to(device).eval(); tokenizer=AutoTokenizer.from_pretrained(args.text_model,local_files_only=True); textenc=DistilBertModel.from_pretrained(args.text_model,local_files_only=True).to(device).eval()
     for enc in (asr,textenc):
         for p in enc.parameters(): p.requires_grad_(False)
-    ck=torch.load(args.checkpoint,map_location=device); in_dim=int(ck['state_dict']['0.weight'].shape[0]); head=nn.Sequential(nn.LayerNorm(in_dim),nn.Linear(in_dim,192),nn.GELU(),nn.Dropout(.10),nn.Linear(192,2)).to(device).eval(); head.load_state_dict(ck['state_dict'],strict=True)
+    ck=torch.load(args.checkpoint,map_location=device,weights_only=True); in_dim=int(ck['state_dict']['0.weight'].shape[0]); head=nn.Sequential(nn.LayerNorm(in_dim),nn.Linear(in_dim,192),nn.GELU(),nn.Dropout(.10),nn.Linear(192,2)).to(device).eval(); head.load_state_dict(ck['state_dict'],strict=True)
     events=[]; receipt=0; decoder_ms=[]; head_ms=[]
     for uid,row in enumerate(dev,1):
         wav=read_wav(Path(args.audio_root)/row['audio_path']); duration_us=int(row.get('duration_ms',len(wav)/16)*1000)

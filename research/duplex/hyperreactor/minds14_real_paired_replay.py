@@ -41,7 +41,7 @@ def decode_wave(raw: bytes) -> torch.Tensor:
 
 
 def make_head(checkpoint: Path, device: torch.device) -> tuple[nn.Module, list[int], str]:
-    payload=torch.load(checkpoint,map_location='cpu',weights_only=False)
+    payload=torch.load(checkpoint,map_location='cpu',weights_only=True)
     classes=[int(x) for x in payload['classes']]
     state=payload['state_dict']
     input_dim=int(state['0.weight'].shape[0])
