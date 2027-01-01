@@ -737,9 +737,18 @@ pub static FIELDS: &[FieldSpec] = &[
     field("schedule.max_inflight", UINT, "null", "null 表示默认：周期模型 Trigger 为 4，其余为 1（ARCHITECTURE.md §5）", HOT, FREE, RW,
         "给出时 ≥ 1", "同一 Trigger 的在途轮次上限",
         need("ARCHITECTURE.md §5 给出默认值（周期模型 4，其余 1）；原始材料未规定")),
-    field("schedule.max_catch_up", UINT, "null", "", HOT, RE_ADMIT, RW,
-        "missed=catch_up 时必填且 ≥ 1；其他取值必须为 null", "catch_up 最多补的轮数",
-        need("ARCHITECTURE.md §5 的 catch_up 上限；原始材料未规定")),
+    field(
+        "schedule.max_catch_up",
+        UINT,
+        "null",
+        "",
+        HOT,
+        RE_ADMIT,
+        RW,
+        "missed=catch_up 时必填且 1..=65536；其他取值必须为 null",
+        "catch_up 最多补的轮数",
+        need("ARCHITECTURE.md §5 的 catch_up 上限；原始材料未规定"),
+    ),
 
     // limits
     field("limits.max_fires", UINT, "null", "可省略；须与 expires_at_us 至少给一个", HOT, RE_ADMIT, RW,

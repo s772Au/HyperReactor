@@ -23,7 +23,7 @@ pub const MAX_CHECKPOINT_BYTES: u64 = 32 * 1024 * 1024;
 /// snapshot (owed = u32::MAX with an empty legacy owed_due list) from
 /// expanding to a multi-gigabyte allocation during restore, and the total cap
 /// bounds many-slot files.
-const MAX_RESTORED_OWED_DUE: u64 = 65_536;
+const MAX_RESTORED_OWED_DUE: u64 = crate::contract::config::MAX_CATCH_UP as u64;
 const MAX_RESTORED_OWED_DUE_TOTAL: u64 = 1_000_000;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default)]

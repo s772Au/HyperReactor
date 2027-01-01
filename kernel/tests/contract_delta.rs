@@ -1,10 +1,10 @@
 //! Atomic deltas and whole-tree validation.
 
 use hyperreactor_kernel::contract::config::{
-    BlockKind, BlockSpec, ConditionSpec, EditOp, ExternalSpec, FeedSpec, FeedWindow, GuardKind,
-    GuardSpec, LatestWindow, MacroRef, Missed, Policy, ProgramRef, Protocol, Roi, RpmClass,
-    SampleAt, SignalSpec, SourceKind, TargetKind, ToolSearch, TriggerConfig, ENCODINGS,
-    KERNEL_PROGRAM_ID, LIFECYCLE_VERBS,
+    BlockKind, BlockSpec, ConditionSpec, ENCODINGS, EditOp, ExternalSpec, FeedSpec, FeedWindow,
+    GuardKind, GuardSpec, KERNEL_PROGRAM_ID, LIFECYCLE_VERBS, LatestWindow, MAX_CATCH_UP, MacroRef,
+    Missed, Policy, ProgramRef, Protocol, Roi, RpmClass, SampleAt, SignalSpec, SourceKind,
+    TargetKind, ToolSearch, TriggerConfig,
 };
 use hyperreactor_kernel::contract::delta::{
     MAX_APPEND_AHEAD, MAX_CHANGED_LEAVES, MAX_PATCH_BYTES, PatchMode, Reject, apply_delta,
@@ -1316,10 +1316,18 @@ fn schedule_and_limits_rules() {
         "schedule.max_catch_up.positive",
         "schedule.max_catch_up",
     );
+    expect_rule(
+        &with(periodic(), |c| {
+            c.schedule.missed = Missed::CatchUp;
+            c.schedule.max_catch_up = Some(MAX_CATCH_UP + 1);
+        }),
+        "schedule.max_catch_up.limit",
+        "schedule.max_catch_up",
+    );
     assert_eq!(
         validate(&with(periodic(), |c| {
             c.schedule.missed = Missed::CatchUp;
-            c.schedule.max_catch_up = Some(3);
+            c.schedule.max_catch_up = Some(MAX_CATCH_UP);
         })),
         Ok(())
     );

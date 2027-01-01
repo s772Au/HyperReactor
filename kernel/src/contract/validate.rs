@@ -389,6 +389,11 @@ fn schedule(schedule: &Schedule, out: &mut Vec<Violation>) {
             "schedule.max_catch_up.only_catch_up",
             "max_catch_up is only meaningful for missed=catch_up",
         )),
+        Some(value) if value > super::config::MAX_CATCH_UP => out.push(violation(
+            "schedule.max_catch_up",
+            "schedule.max_catch_up.limit",
+            "must be at most 65536 to keep runtime debt checkpoint-restorable",
+        )),
         _ => {}
     }
 }

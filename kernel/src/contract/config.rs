@@ -12,6 +12,14 @@ use super::field::{FieldPath, Segment};
 /// Program id of the in-process Kernel Program (same value as `entries::KERNEL_ID`).
 pub const KERNEL_PROGRAM_ID: u64 = crate::entries::KERNEL_ID;
 
+/// Maximum number of periodic opportunities retained as CatchUp debt.
+///
+/// Checkpoints use the same ceiling when validating and rebuilding the
+/// durable `owed_due` list. Keeping the limit in the public contract prevents
+/// a configuration from creating a runtime state that its own checkpoint
+/// format cannot restore.
+pub const MAX_CATCH_UP: u32 = 65_536;
+
 /// Encoding names accepted by `capture.feeds[*].formats` (`docs/ARCHITECTURE.md` section 10).
 pub const ENCODINGS: &[&str] = &[
     "raw", "flow", "rgb", "rank", "slit", "boxes", "glyph", "trail", "grid",
