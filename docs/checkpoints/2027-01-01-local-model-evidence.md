@@ -55,6 +55,12 @@ Output shapes were Whisper `[1,1500,384]`, text `[4,10,768]`, control `[4,4]`, t
 
 This is a compatibility and latency run with random tensors and authored text. It does not measure natural multimodal quality, microphone capture, AEC, camera input, network transport or device effects. Two earlier submissions were excluded after an empty remote result and a GPUHub Torch monitoring-API incompatibility. Retry2 used the compatible no-argument memory API and completed on both servers.
 
+## Mixed duplex and specialist long sustained load
+
+The same two GPUHub RTX 4090D servers completed 2,048 mixed iterations each. Mean audio p50/p95 was 2.598086/2.649454 ms, text plus control was 2.233647/2.402930 ms, target plus motion heads were 0.145493/0.159017 ms and total mixed p50/p95 was 4.984962/5.167169 ms. Mean peak allocation stayed 697.652344 MiB. Output shapes and effect-free receipt invariants matched the shorter run.
+
+This is a synthetic compatibility and stability check with random tensors and authored text. It does not measure natural multimodal quality, microphone capture, AEC, camera input, network transport or device effects.
+
 ## Promotion boundary
 
 These results support adapter and lifecycle integration. They do not promote a policy model. Independent multilingual speech, real overlap and echo, live capture timing, real target trajectories and Host receipt tests remain required before any production decision.
@@ -114,6 +120,7 @@ The public metrics above were produced by the following bounded runs. Raw audio,
 | Dragonrange deployment | control checkpoint, Python 3.14.4, PyTorch 2.14.0.dev20260613+cu126, Transformers 5.12.1, RTX 4060 Laptop GPU | `dragonrange-authored-control-smoke-20270101` | `dragonrange_authored_control_head_smoke.py` |
 | Dragonrange base models | `openai/whisper-tiny` plus `distilbert-base-multilingual-cased`, Python 3.14.4, PyTorch 2.14.0.dev20260613+cu126, Transformers 5.12.1, RTX 4060 Laptop GPU | `dragonrange-base-models-smoke-retry1-20270101` | `dragonrange_base_models_smoke.py` |
 | Mixed duplex and specialist load | Whisper-tiny, multilingual DistilBERT and synthetic target/motion heads on GPUHub-A/B RTX 4090D | `duplex-mixed-sustained-retry2-gpuhub-a/b-20270101` | `duplex_mixed_sustained_load.py --iterations 64` |
+| Mixed duplex long load | Whisper-tiny, multilingual DistilBERT and synthetic target/motion heads on GPUHub-A/B RTX 4090D | `duplex-mixed-sustained-long-gpuhub-a/b-20270101` | `duplex_mixed_sustained_long.py --iterations 2048` |
 
 The pinned local model snapshot tree hashes are `openai/whisper-tiny = b25f88706d8be199912b8a18baae0efe9fbd0f87c5ead68b3a7bfa759eb0bb4c` and `distilbert-base-multilingual-cased = ed9b1d00896155293e1a8c202fb52989c7f2dbde95b60fce5b9b0f11a0b8e503`. The AMI metadata hash is `4a542004067f4b105c6c76a3a558bb4ae48a3ae7037132c65d1b6cd861fcc79d`.
 
