@@ -6268,7 +6268,6 @@ impl Host {
         if !stopped_now {
             macro_host::pump(self, now);
             let was_estopped = self.estopped.is_some();
-            let running = !was_estopped;
             let mut runners = std::mem::take(&mut self.runners);
             if interrupted(self, settle_only) {
                 settle_only = true;
@@ -6296,18 +6295,16 @@ impl Host {
                 // polled. Cancel every remaining worker before restoring it.
                 if !was_estopped {
                     if let Some(reason) = self.estopped.clone() {
+                        // `estop_with_source` cannot see the detached runner
+                        // vector. Cancel it exactly once here, then keep this
+                        // pass in settle-only mode.
                         for runner in &mut runners {
                             runner.cancel_all(self, &reason);
                         }
+                        stopped_now = true;
+                        settle_only = true;
+                        self.preroll.clear();
                     }
-                }
-                if running && self.is_estopped() {
-                    let reason = self.estop_reason().unwrap_or("estop").to_owned();
-                    for runner in &mut runners {
-                        runner.cancel_all(self, &reason);
-                    }
-                    stopped_now = true;
-                    settle_only = true;
                 }
             }
             self.runners = runners;
@@ -9162,5 +9159,6 @@ mod evidence_precompute_tests {
         assert_eq!(keys_a2.as_ref(), &[image_evidence_key(url)][..]);
     }
 }
+
 
 
