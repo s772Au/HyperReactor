@@ -1,6 +1,6 @@
 # 可认领任务
 
-更新时间：2027-01-01 03:58 UTC
+更新时间：2027-01-01 05:05 UTC
 状态值使用 `available`、`claimed`、`blocked`、`review`、`done`。认领前必须先更新 `CLAIMS.md`。
 
 | ID | 优先级 | 目标 | 独占文件或目录 | 验收 | 状态 |
@@ -47,3 +47,15 @@
 
 | resident-transport-length | P1 | 复现同一 Host 多轮 `transport:length` 并保持不重放 | `kernel/src/transport/`, Resident Host tests | #888 loopback fixture 已合入，仍需真实多轮对应和 no-replay 回归 | review（Issue #854） |
 | responses-function-call-fixture | P1 | 补 Responses function_call 无密钥解析回归 | `kernel/src/transport/`, model/host tests | 当前 main 已覆盖 function_call、普通文本、身份冲突、缺失和重复完成 | done（#855） |
+
+
+## 2027-01-01 合并结果
+
+| ID | 目标 | 验收边界 | 状态 |
+|---|---|---|---|
+| archive-recovered-writer-queue | 归档恢复 writer queue | 定向恢复回归与 CI | done（#909） |
+| deferred-intents-cancel-revocation | 停止、取消和撤销后的 deferred intents | 拒绝优先、无重放回归 | done（#910） |
+| planned-positions-overflow | 扩大 planned positions 容量计算 | 边界回归与 CI | done（#911） |
+| browser-json-context-release | 收窄 browser JSON context 与 turn release 生命周期 | 浏览器回归与资源释放检查 | done（#912） |
+| sse-terminal-event-kind | 统一 SSE terminal event kind 失败诊断 | transport 回归与文档同步 | done（#913） |
+| specialist-third-wave-evidence | 记录第三波 specialist robustness 观察 | synthetic/read-only/advisory，补 provenance 前不得晋级 | review（#914） |
