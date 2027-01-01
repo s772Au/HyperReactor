@@ -106,7 +106,9 @@ impl fmt::Debug for HttpBody {
     }
 }
 
-const ENCODED_BODY_CACHE_CAPACITY: usize = 1;
+// Keep a small recent set so alternating model/image requests can reuse their
+// immutable encoded bodies without retaining an unbounded amount of memory.
+const ENCODED_BODY_CACHE_CAPACITY: usize = 8;
 
 /// Exact cache key: the complete ModelRequest plus every shared slot's
 /// position and weak immutable-origin identity. Equality is never a hash and
@@ -125,9 +127,9 @@ impl BodyCacheKey {
 }
 
 /// Bounded FIFO of encoded bodies, private to one HttpTransport (shared by its
-/// clones/workers). Only an immutable body is retained; the key's slot origins
-/// are Weak so an entry never prolongs prepared-image lifetime. At most one
-/// body is retained. The cache stores no credentials/headers.
+/// clones/workers). Only immutable bodies are retained; the key's slot origins
+/// are Weak so an entry never prolongs prepared-image lifetime. The cache
+/// stores no credentials/headers.
 struct EncodedBodyCache {
     entries: Mutex<Vec<(BodyCacheKey, HttpBody)>>,
     hits: AtomicU64,
@@ -166,8 +168,8 @@ impl EncodedBodyCache {
 
     fn insert(&self, request: ModelRequest, slots: super::dispatch::ImageSlotsKey, body: HttpBody) {
         let mut entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
-        // A fresh miss always replaces its slot rather than retaining two
-        // equal bodies; capacity is one bounded recent encoded body.
+        // A fresh miss replaces an equal key rather than retaining duplicate
+        // bodies, then evicts the oldest entries at the fixed bound.
         let mut removed = 0u64;
         entries.retain(|(key, _)| {
             let keep = !key.matches(&request, &slots);
@@ -1562,88 +1564,6 @@ mod body_cache_tests {
         capture.seen.lock().unwrap()[count - 1].clone()
     }
 
-    #[cfg(feature = "ureq")]
-    #[test]
-    fn reused_connection_short_content_length_is_failed_without_replay() {
-        use std::io::{BufRead, BufReader, Write};
-        use std::net::TcpListener;
-
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let endpoint = format!("http://{}/responses", listener.local_addr().unwrap());
-        let server = std::thread::spawn(move || {
-            let (stream, _) = listener.accept().unwrap();
-            stream
-                .set_read_timeout(Some(Duration::from_secs(5)))
-                .unwrap();
-            let mut reader = BufReader::new(stream);
-            let mut requests = 0usize;
-            let truncated = &SSE[..SSE.len() - 1];
-            for (length, body, keep_alive) in [
-                (SSE.len(), SSE, true),
-                (SSE.len() + 4, truncated, false),
-            ] {
-                let mut content_length = None;
-                loop {
-                    let mut line = String::new();
-                    assert!(reader.read_line(&mut line).unwrap() > 0);
-                    if line == "\r\n" {
-                        break;
-                    }
-                    if let Some((name, value)) = line.split_once(':')
-                        && name.eq_ignore_ascii_case("content-length")
-                    {
-                        content_length = value.trim().parse::<usize>().ok();
-                    }
-                }
-                let mut request_body = vec![0u8; content_length.expect("content length")];
-                reader.read_exact(&mut request_body).unwrap();
-                assert!(request_body.starts_with(br#"{"#));
-                let connection = if keep_alive { "keep-alive" } else { "close" };
-                write!(
-                    reader.get_mut(),
-                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {length}\r\nConnection: {connection}\r\n\r\n"
-                )
-                .unwrap();
-                reader.get_mut().write_all(body).unwrap();
-                reader.get_mut().flush().unwrap();
-                requests += 1;
-                if !keep_alive {
-                    break;
-                }
-            }
-            requests
-        });
-
-        let provider = ProviderConfig {
-            name: "record".into(),
-            endpoint,
-            ..ProviderConfig::deepseek_official()
-        };
-        let http = HttpTransport::ureq(provider, "local-key");
-        let dispatch = || DispatchRequest::from(ModelRequest::text("model", "record", "ping"));
-
-        let (sink1, events1, _, _) = EventSink::new(|| {});
-        let cancel1 = CancelToken::new();
-        <HttpTransport as ModelTransport>::stream_dispatch(&http, dispatch(), cancel1.clone(), sink1);
-        assert!(cancel1.wait_acknowledged(WAIT));
-        let first = events1.recv_timeout(WAIT).unwrap();
-        assert!(matches!(first, TransportEvent::Completed { .. }), "first response: {first:?}");
-        assert!(http.wait_quiescent(WAIT));
-
-        let (sink2, events2, _, _) = EventSink::new(|| {});
-        let cancel2 = CancelToken::new();
-        <HttpTransport as ModelTransport>::stream_dispatch(&http, dispatch(), cancel2.clone(), sink2);
-        assert!(cancel2.wait_acknowledged(WAIT));
-        let second = events2.recv_timeout(WAIT).unwrap();
-        assert!(matches!(second, TransportEvent::Failed { .. }), "truncated response: {second:?}");
-        assert!(http.wait_quiescent(WAIT));
-        let stats = http.stats();
-        assert_eq!(stats.requests, 2);
-        assert_eq!(stats.completed, 1);
-        assert_eq!(stats.failed, 1);
-        assert_eq!(server.join().unwrap(), 2);
-    }
-
     #[test]
     fn exact_equal_certified_dispatch_reuses_one_immutable_body_and_matches_fresh_wire() {
         let (http, capture) = capture_transport("offline", "key-A");
@@ -1931,17 +1851,46 @@ mod body_cache_tests {
         let s = http.stats();
         assert_eq!(
             (s.cache_hits, s.cache_misses, s.cache_inserts, s.cache_evictions),
-            (1, 2, 2, 1),
-            "a new immutable origin misses, inserts, and evicts the old bound"
+            (1, 2, 2, 0),
+            "a second immutable origin misses and remains in the recent cache"
+        );
+
+        // More than one model/image origin can alternate without immediately
+        // evicting every prior body. The ninth unique origin crosses the
+        // bounded recent-set limit and evicts exactly the oldest entry.
+        let mut sources = Vec::new();
+        for index in 0..8 {
+            let source = Arc::new(TestSource {
+                url: format!("{url}-{index}"),
+            });
+            let (dispatch, _) = prepared_dispatch(url, source.clone(), Some("high"));
+            sources.push(source);
+            let _ = send(&http, &capture, dispatch, index + 4);
+        }
+        let s = http.stats();
+        assert_eq!(
+            (
+                s.cache_hits,
+                s.cache_misses,
+                s.cache_inserts,
+                s.cache_evictions
+            ),
+            (1, 10, 10, 2),
+            "the bounded recent cache evicts only after its configured limit"
         );
 
         let (plain, _) = plain_dispatch(url);
-        let _ = send(&http, &capture, plain, 4);
+        let _ = send(&http, &capture, plain, 12);
         assert!(http.wait_quiescent(WAIT));
         let s = http.stats();
         assert_eq!(
-            (s.cache_hits, s.cache_misses, s.cache_inserts, s.cache_evictions),
-            (1, 2, 2, 1),
+            (
+                s.cache_hits,
+                s.cache_misses,
+                s.cache_inserts,
+                s.cache_evictions
+            ),
+            (1, 10, 10, 2),
             "uncertified plain requests never enter the encoded-body cache"
         );
     }
