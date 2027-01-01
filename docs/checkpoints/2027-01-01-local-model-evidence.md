@@ -77,6 +77,12 @@ Mean GPU peak allocation was 697.769531 MiB and mean process RSS peak was 1,350.
 
 This satisfies the roadmap observation-count protocol for one synthetic configuration. It is not a natural speech, camera, network, device-effect or production performance claim.
 
+## MOT17 geometry-only motion head negative control
+
+An eight-state geometry-only MLP was trained independently on GPUHub-A/B with seeds 301/302 using the oracle ground-truth box history, without image crops. Mean ADE/FDE/p95 FDE were 39.994102/41.869776/135.282860 px, versus constant-velocity 1.498015/2.506389/9.302923 px. The learned control failed badly and is rejected.
+
+This negative control keeps the constant-velocity fallback explicit. It is a reproducible one-sequence diagnostic, not a Trigger candidate. Lifecycle probes remained effect-free with strict receipt order and `execution_authorized=false`.
+
 ## MOT17 real-frame detector adapter replay
 
 The public MOT17-02-FRCNN detector track was matched to private ground-truth annotations on both GPUHub RTX 4090D servers with a CUDA IoU matcher at threshold 0.5. The 600-frame sequence contained 18,581 eligible ground-truth person boxes and 8,186 detector boxes.
@@ -164,6 +170,7 @@ The public metrics above were produced by the following bounded runs. Raw audio,
 | Dragonrange base models | `openai/whisper-tiny` plus `distilbert-base-multilingual-cased`, Python 3.14.4, PyTorch 2.14.0.dev20260613+cu126, Transformers 5.12.1, RTX 4060 Laptop GPU | `dragonrange-base-models-smoke-retry1-20270101` | `dragonrange_base_models_smoke.py` |
 | Mixed duplex and specialist load | Whisper-tiny, multilingual DistilBERT and synthetic target/motion heads on GPUHub-A/B RTX 4090D | `duplex-mixed-sustained-retry2-gpuhub-a/b-20270101` | `duplex_mixed_sustained_load.py --iterations 64` |
 | Mixed duplex long load | Whisper-tiny, multilingual DistilBERT and synthetic target/motion heads on GPUHub-A/B RTX 4090D | `duplex-mixed-sustained-long-gpuhub-a/b-20270101` | `run_duplex_mixed_sustained_long.py` (core `duplex_mixed_sustained_load.py --iterations 2048`) |
+| MOT17 geometry-only negative control | private MOT17 oracle-box geometry history, GPUHub-A/B RTX 4090D | `mot17-geometry-motion-gpuhub-a/b-20270101` seeds 301/302 | `run_mot17_geometry_motion_wave.py`, eight-history-state MLP |
 | MOT17 detector adapter | private `Lekim89/MOT17` `MOT17-02-FRCNN` ground truth plus public detector track, GPUHub-A/B RTX 4090D | `mot17-detector-adapter-gpuhub-a/b-20270101` seeds 291/292 | `run_mot17_detector_adapter_wave.py`, CUDA IoU matching at 0.5 |
 | MOT17 real-frame visual motion | private `Lekim89/MOT17` `MOT17-02-FRCNN`, oracle gt-box crops, GPUHub-A/B RTX 4090D | `mot17-visual-motion-gpuhub-a/b-20270101` seeds 271/272; `mot17-visual-motion-residual-gpuhub-a/b-20270101` seeds 281/282 | `run_mot17_visual_motion_wave.py`, `run_mot17_visual_motion_residual_wave.py`; 8-frame history and 4-frame forecast |
 | Roadmap performance gate | Whisper-tiny, multilingual DistilBERT and synthetic target/motion heads on GPUHub-A/B RTX 4090D | `duplex-mixed-performance-gpuhub-a/b-20270101` | `run_duplex_mixed_performance_benchmark.py` (10,000 observations × five runs) |
