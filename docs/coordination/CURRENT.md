@@ -1,7 +1,7 @@
 # 当前主线
 
-更新时间：2027-01-01 06:22 UTC
-核验基线：`origin/main` `1d31ff36a71a87e252cfc19581f6be4624908329`
+更新时间：2027-01-01 11:21 UTC
+核验基线：`origin/main` `53aaba426cac7b11f36b4facf701043c50faec67`
 
 ## 已核验完成
 
@@ -108,3 +108,9 @@
 - #925 记录 SLUE-HVB real frozen-head calibration baseline，数据来源、CC BY 4.0、split hash、query/none 映射、overlap abstention 和 execution_authorized=false 边界均已公开。
 - 该记录使用 reference transcript，源 taxonomy 没有 stop/redirect 标签，不能解释为 ASR、真人对话、实时延迟或生产 Trigger 准确率。
 - 当前主线已核验到 `1d31ff36a71a87e252cfc19581f6be4624908329`，没有待合入的代码 PR；本次治理刷新 #926 已合入。
+
+## 2027-01-01 QA 缺陷治理终点（11:21 UTC）
+
+- 当前核验基线为 `origin/main` `53aaba426cac7b11f36b4facf701043c50faec67`。#1001 已将 Clippy baseline 从 727 刷新到 731 并在三项 CI 全绿后合入，修复了 #995/#978 合入后的显式 ratchet 漂移。
+- 当前开放 PR 仅为 #968 本账本刷新。其余本轮窄 PR 已完成独立复核、三项 CI 门禁和合入，未自动关闭 Issue。#958 已关闭未合入，#956 与 #949 的错误聚合合并已保留精确 revert 记录。
+- #977 的长期基线维护需在 Rust 工具链升级时重新审计；#980 的仓库验证没有 Windows runner，真实 Windows 编译与启动仍保留为本地验证边界。A0 Harness 能力仍保持 A0，A1–A4 任务只记录为 planned。
