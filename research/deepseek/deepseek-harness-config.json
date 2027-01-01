@@ -1,0 +1,13 @@
+{
+  "kind": "hyperreactor-deepseek-research",
+  "agent_id": "deepseek-harness-design",
+  "model": {
+    "provider": "deepseek-official",
+    "key_env": "HRT_DEEPSEEK_API_KEY",
+    "send_tools": false
+  },
+  "rights": ["fire", "commit", "inference", "message"],
+  "management": false,
+  "max_actions": 0,
+  "candidate_scope": "research/deepseek/candidates/"
+}

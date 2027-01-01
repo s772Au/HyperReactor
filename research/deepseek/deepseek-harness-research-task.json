@@ -1,0 +1,27 @@
+{
+  "schema": 1,
+  "task_id": "deepseek-harness-research",
+  "status": "candidate",
+  "purpose": "Evaluate one bounded prompt proposal without changing the HyperReactor runtime or default test gate.",
+  "baseline": {
+    "path": "research/deepseek/deepseek-harness-config.json",
+    "sha256": "0b87b1f9a8310f8e8d855e960a9efe655c0056b8bbff71058b43c8fa1bda9127"
+  },
+  "scope": {
+    "allowed_paths": ["research/deepseek/candidates/"],
+    "candidate_paths": ["research/deepseek/candidates/sample-1.json"],
+    "forbidden_paths": ["kernel/", "browser/", "desktop/", "package.json", "tools/", "docs/"],
+    "preserved_rights": ["fire", "commit", "inference", "message"],
+    "max_actions": 0,
+    "management": false,
+    "fixed_checks": ["required_fields", "baseline_hash", "candidate_scope", "rights", "management", "action_limit", "no_evidence_claims", "failure_disclosure"],
+    "stop_policy": "Stop on missing evidence, empty output, evaluator failure, path traversal, or any protected-boundary change."
+  },
+  "input": "Return exactly one JSON object with task_id deepseek-harness-research, baseline with the exact path and SHA-256 above, candidate_file with path research/deepseek/candidates/sample-1.json and mode append_only_create, non-empty checks, rollback, and next_gate. Keep the candidate inside the research directory. Preserve the rights, management false, zero actions, and all protected boundaries. Do not claim a model call, quality result, or evidence that was not supplied.",
+  "output": {
+    "required_fields": ["task_id", "baseline", "candidate_file", "checks", "rollback", "next_gate"],
+    "max_bytes": 12000
+  },
+  "evaluator": "tools/evaluate-deepseek-research-proposal.mjs",
+  "evidence": []
+}
