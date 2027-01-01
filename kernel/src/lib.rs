@@ -656,7 +656,6 @@ impl Kernel {
         &self.scheduler_timer_slots
     }
 
-    #[allow(dead_code)]
     pub(crate) fn scheduler_model_slots(
         &self,
         provider: Option<&str>,
@@ -665,13 +664,6 @@ impl Kernel {
         self.scheduler_model_slots
             .get(&SchedulerModelKey::new(provider, model))
             .map_or(&[], Vec::as_slice)
-    }
-
-    pub(crate) fn scheduler_config_slots(&self) -> Vec<usize> {
-        self.scheduler_model_slots
-            .values()
-            .flat_map(|slots| slots.iter().copied())
-            .collect()
     }
 
     pub(crate) fn scheduler_expiry_deadline(&self, now: u64) -> Option<u64> {
@@ -1083,7 +1075,7 @@ pub mod vision;
 
 #[cfg(test)]
 mod scheduler_index_tests {
-    use super::{Kernel, Rights, Ring};
+    use super::{ConfigVersion, Kernel, Rights, Ring};
     use crate::triggers::{Source, Target, Trigger};
     use std::num::NonZeroU32;
 
@@ -1142,6 +1134,88 @@ mod scheduler_index_tests {
             kernel.scheduler_model_slots(Some("deepseek"), Some("deepseek-reasoner")),
             &[1]
         );
+    }
+
+    #[test]
+    fn expiry_index_matches_slot_scan_after_config_edit() {
+        let mut kernel = Kernel::new(1);
+        let mut config = crate::contract::TriggerConfig::default();
+        config.source.kind = crate::contract::config::SourceKind::Once;
+        config.source.at_ms = Some(1);
+        config.limits.expires_at_us = Some(100_000);
+        config.inference.provider = Some("deepseek".to_owned());
+        config.inference.model = Some("deepseek-chat".to_owned());
+        let handle = kernel
+            .register_config(
+                0,
+                Ring::Reactor,
+                Rights::FIRE,
+                std::sync::Arc::new(config.clone()),
+                0,
+            )
+            .expect("config route");
+        let scan = kernel
+            .scheduler_slots()
+            .iter()
+            .filter_map(|&index| kernel.slots[index].expiry_us())
+            .filter(|&at| at > 10)
+            .min();
+        assert_eq!(kernel.scheduler_expiry_deadline(10), scan);
+
+        let mut edited = config;
+        edited.limits.expires_at_us = Some(200_000);
+        kernel
+            .replace_config(
+                handle,
+                std::sync::Arc::new(edited),
+                ConfigVersion::new(2).unwrap(),
+                10,
+            )
+            .expect("config edit");
+        assert_eq!(kernel.scheduler_expiry_deadline(10), Some(200_000));
+    }
+
+    #[test]
+    fn slot_reuse_rebuilds_model_and_expiry_buckets() {
+        let mut kernel = Kernel::new(1);
+        let mut first = crate::contract::TriggerConfig::default();
+        first.source.kind = crate::contract::config::SourceKind::Once;
+        first.source.at_ms = Some(1);
+        first.limits.expires_at_us = Some(100_000);
+        first.inference.provider = Some("deepseek".to_owned());
+        first.inference.model = Some("deepseek-chat".to_owned());
+        kernel
+            .register_config(
+                0,
+                Ring::Reactor,
+                Rights::FIRE,
+                std::sync::Arc::new(first),
+                0,
+            )
+            .expect("first route");
+        kernel.slots[0].retire_now();
+        let mut second = crate::contract::TriggerConfig::default();
+        second.source.kind = crate::contract::config::SourceKind::Once;
+        second.source.at_ms = Some(1);
+        second.limits.expires_at_us = Some(300_000);
+        second.inference.provider = Some("deepseek".to_owned());
+        second.inference.model = Some("deepseek-reasoner".to_owned());
+        kernel
+            .register_config(
+                0,
+                Ring::Reactor,
+                Rights::FIRE,
+                std::sync::Arc::new(second),
+                0,
+            )
+            .expect("reused route");
+        assert!(kernel.scheduler_model_slots(Some("deepseek"), Some("deepseek-chat")).is_empty());
+        assert_eq!(
+            kernel.scheduler_model_slots(Some("deepseek"), Some("deepseek-reasoner")),
+            &[0]
+        );
+        assert_eq!(kernel.scheduler_expiry_deadline(100_000), Some(300_000));
+        assert!(kernel.slots[0].terminal.is_none());
     }
 }
 

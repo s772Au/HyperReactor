@@ -8,7 +8,7 @@ pub(crate) mod plan;
 pub(crate) mod subscriptions;
 
 use crate::{
-    Handle, Kernel, Rights, Slot, State, Turn,
+    Handle, Kernel, Rights, SchedulerModelKey, Slot, State, Turn,
     admission::Attempt,
     contract::{
         Actor, ChangeClass, ConfigEvent, ConfigEventKind, ConfigVersion, FieldChange, FieldPath,
@@ -1909,41 +1909,48 @@ impl Kernel {
         self.settle_pending_events(now);
         self.expire(now);
         let mut due: Vec<(u8, u64, usize)> = Vec::new();
-        // Contract candidates are partitioned by provider/model route.
-        // Legacy schedule-only slots are handled by Harness::ready.
-        let scheduler_slots = self.scheduler_config_slots();
-        for slot in scheduler_slots {
-            let s = &self.slots[slot];
-            let Some(plan) = s.dispatch else { continue };
-            if s.state == State::Vacant {
-                continue;
-            }
-            let h = Handle {
-                kernel: self.id,
-                slot,
-                generation: s.generation,
-            };
-            if skip(h) {
-                continue;
-            }
-            let priority = plan.priority;
-            if s.stopped {
-                continue;
-            }
-            if s.runtime.pending_offer.is_some() {
-                // A pending broadcast offer waits for its own in-flight ceiling
-                // to clear; do not spin on it every pass while capped.
-                if !plan.capped(s.active)
-                    && let Some(at) = s.runtime.pending_offer.as_ref().map(|p| p.opportunity_us)
+        // Contract candidates are partitioned by provider/model route. Walk
+        // each bucket directly so a pass never flattens the whole index into a
+        // fresh Vec. Legacy schedule-only slots are handled by Harness::ready.
+        let routes: Vec<SchedulerModelKey> = self.scheduler_model_slots.keys().cloned().collect();
+        for route in routes {
+            let slots = self.scheduler_model_slots(
+                route.provider.as_deref(),
+                route.model.as_deref(),
+            );
+            for &slot in slots {
+                let s = &self.slots[slot];
+                let Some(plan) = s.dispatch else { continue };
+                if s.state == State::Vacant {
+                    continue;
+                }
+                let h = Handle {
+                    kernel: self.id,
+                    slot,
+                    generation: s.generation,
+                };
+                if skip(h) {
+                    continue;
+                }
+                let priority = plan.priority;
+                if s.stopped {
+                    continue;
+                }
+                if s.runtime.pending_offer.is_some() {
+                    // A pending broadcast offer waits for its own in-flight ceiling
+                    // to clear; do not spin on it every pass while capped.
+                    if !plan.capped(s.active)
+                        && let Some(at) = s.runtime.pending_offer.as_ref().map(|p| p.opportunity_us)
+                    {
+                        due.push((priority, at, slot));
+                    }
+                } else if s.state == State::PendingGrace || s.runtime.owed > 0 {
+                    due.push((priority, now, slot));
+                } else if let Some(at) = s.scheduled_us(slot)
+                    && at <= now
                 {
                     due.push((priority, at, slot));
                 }
-            } else if s.state == State::PendingGrace || s.runtime.owed > 0 {
-                due.push((priority, now, slot));
-            } else if let Some(at) = s.scheduled_us(slot)
-                && at <= now
-            {
-                due.push((priority, at, slot));
             }
         }
         due.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)).then(a.2.cmp(&b.2)));
@@ -3065,6 +3072,7 @@ impl Kernel {
             s.stop();
         }
         self.rebind(slot);
+        self.rebuild_scheduler_partitions();
     }
 
     /// A hot edit away from CatchUp must not leave CatchUp debt in a runtime
