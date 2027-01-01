@@ -33,6 +33,7 @@ pub mod recovery;
 pub mod registration;
 pub mod round;
 pub mod scene;
+pub mod specialist_observation;
 pub mod testing;
 pub mod trace;
 pub mod tracking;
