@@ -183,7 +183,7 @@ pub struct ObsEvent {
 
 - 在途数 = 已 `round.started` 且尚未 `round.finished`/`round.aborted` 的轮次数。
 - `next_due_us` 取自最近一次带该字段的 `trigger.*` 事件；`trigger.finished` 会清空它。
-- Trigger 代际视图有固定保留上限 **256**（`projection.rs` 内部常量，不属于 `ProjectionConfig`）：新代际插入前按 FIFO 淘汰未受保护的旧视图（优先已结束/终态代际，其次最旧未终态代际）；**绝不淘汰仍被开放轮次引用（`open_rounds`，即计入 `inflight`）的代际，也绝不淘汰每个 `(kernel, slot)` 的最新代际**。若满额且全部受保护，则跳过新视图插入以维持上限；`summary.triggers.len() == counts.triggers <= 256`。
+- Trigger 历史代际视图有固定保留上限 **256**（`projection.rs` 内部常量，不属于 `ProjectionConfig`）。新代际插入前按 FIFO 淘汰未受保护的旧视图（优先已结束/终态代际，其次最旧未终态代际）；**绝不淘汰仍处于 live 状态或被开放轮次引用（`open_rounds`，即计入 `inflight`）的代际**。所有 live slot 都保留，即使暂时使 `summary.triggers.len()` 超过 256；live 触发器终态且关联轮次关闭后，超出的历史视图再按 FIFO 回收。`counts.triggers` 始终等于当前 `summary.triggers.len()`，不再承诺不超过 256。
 - 轮次、效果、授权、配置变更、准入记录、取消记录、程序条目与时延样本都有保留上限（`ProjectionConfig`，默认 256 / 512 / 256 / 128 / 128 / 128 / 256 / 4096，feed 上限 64，超出的 feed 归入 `other`）。计数与指标的分母不受影响（`counts.triggers` 为保留视图数，见上）。
 - `gaps` 记录环形缓冲淘汰、投影没读到的事件数（`note_gap`）。`dropped` 由传输层填入总线计数。
 - `summary` 的键集合固定，见 `browser/panel.test.mjs` 的 `SUMMARY_KEYS` 与 `kernel/tests/obs.rs`。

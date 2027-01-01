@@ -1176,6 +1176,82 @@ fn projection_bounds_trigger_generations() {
 }
 
 #[test]
+fn projection_keeps_all_live_trigger_slots_beyond_history_bound() {
+    let mut projection = Projection::new();
+    let mut seq = 0u64;
+    let mut apply =
+        |projection: &mut Projection, kind: &str, slot: u64, round: Option<u64>, data: Value| {
+            seq += 1;
+            let event: ObsEvent = serde_json::from_value(json!({
+                "seq": seq,
+                "at_us": seq * 10,
+                "kind": kind,
+                "trigger": {"kernel": 1, "slot": slot, "generation": 1},
+                "round": round,
+                "data": data,
+            }))
+            .expect("trigger event");
+            projection.apply(&event);
+        };
+
+    for slot in 0..=256u64 {
+        apply(
+            &mut projection,
+            "trigger.created",
+            slot,
+            None,
+            json!({"status": "running"}),
+        );
+        apply(
+            &mut projection,
+            "round.started",
+            slot,
+            Some(slot + 1),
+            json!({"target": "llm"}),
+        );
+    }
+
+    let summary = projection.summary();
+    assert_eq!(summary.triggers.len(), 257, "all live slots stay visible");
+    assert_eq!(summary.counts.triggers, 257);
+    assert!((0..=256).all(|slot| {
+        summary
+            .triggers
+            .iter()
+            .any(|view| view.kernel == 1 && view.slot == slot)
+    }));
+    assert_eq!(
+        summary
+            .triggers
+            .iter()
+            .find(|view| view.slot == 256)
+            .map(|view| view.inflight),
+        Some(1)
+    );
+
+    // Once one live slot reaches a terminal state and its round closes, the
+    // historical view can be reclaimed back to the 256-entry bound.
+    apply(
+        &mut projection,
+        "trigger.finished",
+        0,
+        None,
+        json!({"status": "finished", "reason": "done"}),
+    );
+    apply(
+        &mut projection,
+        "round.finished",
+        0,
+        Some(1),
+        json!({"outcome": "continued"}),
+    );
+    let after = projection.summary();
+    assert_eq!(after.triggers.len(), 256, "terminal history is reclaimed");
+    assert!(!after.triggers.iter().any(|view| view.slot == 0));
+    assert!(after.triggers.iter().any(|view| view.slot == 256));
+}
+
+#[test]
 fn jsonl_never_truncates_when_a_rotation_cannot_rename() {
     let dir = temp_dir("rename-blocked");
     let path = dir.join("events.jsonl");
