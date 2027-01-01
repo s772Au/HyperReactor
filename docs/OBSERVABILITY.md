@@ -167,7 +167,7 @@ pub struct ObsEvent {
 
 | 视图 | 含义 |
 |---|---|
-| `triggers` | 每个 Trigger 的当前视图：标签、状态、配置版本、来源、发射数、预卷数、轮次、在途数、下次到期、最近错误、结束原因、创建与更新时刻 |
+| `triggers` | 每个 Trigger 的当前视图（最多保留 256 个代际视图，见下）：标签、状态、配置版本、来源、发射数、预卷数、轮次、在途数、下次到期、最近错误、结束原因、创建与更新时刻 |
 | `rounds` | 每轮时间线：开始、组装完成、首 token、首动作、提交、结束或中止、结果、取消原因、分支、直属/派生效果数与合计、root/parent/origin/invocation/step/via |
 | `effects` | 效果记录：键、轮次（宏派生素材为 null）、Trigger、动作、状态、排队/派发/提交时刻、原因，以及 origin、derived、root_round、parent_round、invocation、step、step_ticket、stream、ticket；面板按直属轮次或直接父轮显示分支 |
 | `grants` | 授权变更：持有者、动词、路径、级别、动作、来源、是否级联 |
@@ -177,13 +177,14 @@ pub struct ObsEvent {
 | `programs` | 程序队列：在队条目（排队深度、运行数）与最近结束条目 |
 | `cancellations` | 取消原因：轮次中止与程序取消，按时间排序 |
 | `estop` | 紧急停止次数与最近一次的时刻、来源、原因 |
-| `counts` | 事件与各类计数，不受保留窗口影响 |
+| `counts` | 事件与各类计数；除 `counts.triggers` 为当前保留的 Trigger 视图数（等于 `summary.triggers.len()`，受触发器保留上限影响，不是累计代际数）外，其余计数不受保留窗口影响 |
 
 定义要点：
 
 - 在途数 = 已 `round.started` 且尚未 `round.finished`/`round.aborted` 的轮次数。
 - `next_due_us` 取自最近一次带该字段的 `trigger.*` 事件；`trigger.finished` 会清空它。
-- 轮次、效果、授权、配置变更、准入记录、取消记录、程序条目与时延样本都有保留上限（`ProjectionConfig`，默认 256 / 512 / 256 / 128 / 128 / 128 / 256 / 4096，feed 上限 64，超出的 feed 归入 `other`）。计数与指标的分母不受影响。
+- Trigger 代际视图有固定保留上限 **256**（`projection.rs` 内部常量，不属于 `ProjectionConfig`）：新代际插入前按 FIFO 淘汰未受保护的旧视图（优先已结束/终态代际，其次最旧未终态代际）；**绝不淘汰仍被开放轮次引用（`open_rounds`，即计入 `inflight`）的代际，也绝不淘汰每个 `(kernel, slot)` 的最新代际**。若满额且全部受保护，则跳过新视图插入以维持上限；`summary.triggers.len() == counts.triggers <= 256`。
+- 轮次、效果、授权、配置变更、准入记录、取消记录、程序条目与时延样本都有保留上限（`ProjectionConfig`，默认 256 / 512 / 256 / 128 / 128 / 128 / 256 / 4096，feed 上限 64，超出的 feed 归入 `other`）。计数与指标的分母不受影响（`counts.triggers` 为保留视图数，见上）。
 - `gaps` 记录环形缓冲淘汰、投影没读到的事件数（`note_gap`）。`dropped` 由传输层填入总线计数。
 - `summary` 的键集合固定，见 `browser/panel.test.mjs` 的 `SUMMARY_KEYS` 与 `kernel/tests/obs.rs`。
 

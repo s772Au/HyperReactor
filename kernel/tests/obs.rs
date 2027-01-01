@@ -1046,6 +1046,136 @@ fn projection_bounds_keep_the_newest_entries() {
 }
 
 #[test]
+fn projection_bounds_trigger_generations() {
+    let mut projection = Projection::new();
+    let mut seq = 0u64;
+    let mut apply = |projection: &mut Projection,
+                     kind: &str,
+                     generation: u64,
+                     round: Option<u64>,
+                     data: Value| {
+        seq += 1;
+        let event: ObsEvent = serde_json::from_value(json!({
+            "seq": seq,
+            "at_us": seq * 10,
+            "kind": kind,
+            "trigger": {"kernel": 1, "slot": 0, "generation": generation},
+            "round": round,
+            "data": data,
+        }))
+        .expect("trigger event");
+        projection.apply(&event);
+    };
+    // Generation 1 stays referenced by an open round, so it must survive
+    // even after far more generations than the retained view bound arrive.
+    apply(
+        &mut projection,
+        "trigger.created",
+        1,
+        None,
+        json!({"config_version": 1}),
+    );
+    apply(
+        &mut projection,
+        "round.started",
+        1,
+        Some(1),
+        json!({"target": "llm"}),
+    );
+    let generations = 1_000u64;
+    for generation in 2..=generations {
+        apply(
+            &mut projection,
+            "trigger.created",
+            generation,
+            None,
+            json!({"config_version": 1}),
+        );
+        apply(
+            &mut projection,
+            "trigger.finished",
+            generation,
+            None,
+            json!({"status": "finished", "reason": "done"}),
+        );
+    }
+    apply(
+        &mut projection,
+        "trigger.finished",
+        1,
+        None,
+        json!({"status": "finished", "reason": "done"}),
+    );
+    let summary = projection.summary();
+    let limit = 256usize;
+    assert!(
+        summary.triggers.len() <= limit,
+        "trigger generations must stay bounded, kept {}",
+        summary.triggers.len()
+    );
+    assert_eq!(
+        summary.counts.triggers,
+        summary.triggers.len() as u64,
+        "counts.triggers reports retained trigger views"
+    );
+    let protected = summary
+        .triggers
+        .iter()
+        .find(|view| view.generation == 1)
+        .expect("the generation referenced by the open round is retained");
+    assert_eq!(
+        protected.inflight, 1,
+        "the open round keeps its generation counted"
+    );
+    assert_eq!(
+        protected.status.as_deref(),
+        Some("finished"),
+        "events for a protected older generation still update its view"
+    );
+    let newest = summary
+        .triggers
+        .iter()
+        .find(|view| view.generation == generations)
+        .expect("the newest generation is always retained");
+    assert_eq!(newest.slot, 0);
+    assert!(
+        summary
+            .triggers
+            .iter()
+            .all(|view| view.generation == 1 || view.generation >= 100),
+        "old finished generations were evicted"
+    );
+    // Late `trigger.finished` events for already-evicted generations reinsert
+    // those old views; they must not push out the newest generation or the
+    // generation still referenced by the open round.
+    for generation in 2..=300 {
+        apply(
+            &mut projection,
+            "trigger.finished",
+            generation,
+            None,
+            json!({"status": "finished", "reason": "late"}),
+        );
+    }
+    let summary = projection.summary();
+    assert!(summary.triggers.len() <= limit);
+    assert_eq!(summary.counts.triggers, summary.triggers.len() as u64);
+    assert!(
+        summary
+            .triggers
+            .iter()
+            .any(|view| view.generation == generations),
+        "late old-generation events keep the newest generation retained"
+    );
+    let protected = summary
+        .triggers
+        .iter()
+        .find(|view| view.generation == 1)
+        .expect("the open-round generation survives old-generation churn");
+    assert_eq!(protected.inflight, 1);
+}
+
+#[test]
 fn jsonl_never_truncates_when_a_rotation_cannot_rename() {
     let dir = temp_dir("rename-blocked");
     let path = dir.join("events.jsonl");
