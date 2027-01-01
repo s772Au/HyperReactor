@@ -1,8 +1,8 @@
 {
   "schema": "hyperreactor.checkpoint-bundle/v1",
   "generated_utc": "2027-01-01",
-  "count": 118,
-  "total_bytes": 63694918,
+  "count": 120,
+  "total_bytes": 63698196,
   "scope": "Non-empty Torch checkpoints below 5 MB from the two GPUHub training runs",
   "loading": "Use the public source adapters and torch.load(path, map_location=\"cpu\", weights_only=True) for inspection. Checkpoints are advisory artifacts and do not authorize effects.",
   "exclusions": [
@@ -838,6 +838,20 @@
       "bytes": 113545,
       "sha256": "ccee769defa2d79f3bb1b36776f08f42ebf87409bd6e8f96ef6beccd5bb40ce1",
       "status": "diagnostic"
+    },
+    {
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/mot17-detector-proposal-motion-short-gpuhub-a-20270101.pt",
+      "source_artifact": "mot17-detector-proposal-motion-short-gpuhub-a-20270101/result.pt",
+      "bytes": 1639,
+      "sha256": "b997e2f559722716b3e789e501dfb10ac0df57e3bc66548ac318aa7b033fb78d",
+      "status": "detector-proposal-advisory-comparison"
+    },
+    {
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/mot17-detector-proposal-motion-short-gpuhub-b-20270101.pt",
+      "source_artifact": "mot17-detector-proposal-motion-short-gpuhub-b-20270101/result.pt",
+      "bytes": 1639,
+      "sha256": "b997e2f559722716b3e789e501dfb10ac0df57e3bc66548ac318aa7b033fb78d",
+      "status": "detector-proposal-advisory-comparison"
     }
   ]
 }
