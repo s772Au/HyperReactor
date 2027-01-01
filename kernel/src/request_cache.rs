@@ -1940,7 +1940,7 @@ fn check_limits(segment: &Arc<Segment>, limits: &ModelLimits) -> Result<(), Asse
 
 fn summary(
     limits: &ModelLimits,
-    notes: Vec<String>,
+    mut notes: Vec<String>,
     path: &PathCost,
     tool_tokens: u64,
     tools: usize,
@@ -1959,6 +1959,10 @@ fn summary(
         .saturating_add(image)
         .saturating_add(tool_tokens);
     let total = input.saturating_add(reserved);
+    let (over_tokens, fits) = budget::fit_status(total, limits.context);
+    if total == u64::MAX {
+        notes.push("estimated token total saturated at u64::MAX; request fails closed".to_owned());
+    }
     BudgetSummary {
         limits: limits.clone(),
         framing_tokens: limits.text.per_request,
@@ -1974,8 +1978,8 @@ fn summary(
         reserved_output: reserved,
         total_tokens: total,
         limit: limits.context,
-        over_tokens: total.saturating_sub(limits.context),
-        fits: total <= limits.context,
+        over_tokens,
+        fits,
         prefix_items: path.prefix_units,
         branch_items: path.units.saturating_sub(path.prefix_units),
         path_items: path.units,

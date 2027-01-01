@@ -27,7 +27,7 @@ text_tokens(s) = ceil( ascii_bytes(s) / ascii_bytes_per_token
 - `wide_chars(s)`：其余 Unicode 标量的个数，不看字节数。一个汉字和一个 emoji 各算 1。
 - 实现先减去 `1e-9` 再取上整，避免精确整除的结果因浮点误差多算 1。
 
-空串为 0。系数非法（非有限或不大于 0）时 `TextRule::tokens` 返回 `u64::MAX`；`estimate` 会先换成默认系数并在 `notes` 里说明。
+空串为 0。系数非法（非有限或不大于 0）时 `TextRule::tokens` 返回 `u64::MAX`；`estimate` 会先换成默认系数并在 `notes` 里说明。估算总量使用饱和算术，`total_tokens == u64::MAX` 是上界哨兵，`estimate` 会 fail-closed，即使 `context == u64::MAX` 也判定为不适配，并在 `over_tokens` 中至少报告 1。
 
 结构开销另加：
 
@@ -96,7 +96,7 @@ reserved_output = min(request.max_output.unwrap_or(default_output), max_output)
 - `segments`：每个增量的 token 和项数。
 - `suffix`、`tools`：注入块和工具目录的逐项明细。
 - `sections`：Framing、Prefix、Branch、Suffix、Tools、OutputReserve 六段，各段之和等于 `total_tokens`。
-- `input_tokens = total_tokens − reserved_output`，`over_tokens = max(0, total_tokens − limit)`，`fits = total_tokens ≤ limit`。
+- `input_tokens = total_tokens − reserved_output`。估算使用饱和算术时，`total_tokens == u64::MAX` 是上界哨兵，因此在 `limit == u64::MAX` 时仍判定 `fits = false`，并让 `over_tokens` 至少为 1；其他情况为 `max(0, total_tokens − limit)`。
 - `fixed_tokens()`：Framing + Suffix + Tools + OutputReserve。压缩只编辑路径，注入块和这些部分一样动不了。
 
 ## 3. 模型上限与系数
@@ -128,7 +128,7 @@ reserved_output = min(request.max_output.unwrap_or(default_output), max_output)
 
 ## 5. 压缩规划
 
-`plan_compaction` 在预算足够时返回空规划。超出时按固定顺序尝试四种移动，每种移动一旦投影总量回到上限内就停，释放不了 token 的移动不出现在规划里。
+`plan_compaction` 在预算足够时返回空规划。超出时按固定顺序尝试四种移动，每种移动一旦投影总量回到上限内就停，释放不了 token 的移动不出现在规划里。总量为 `u64::MAX` 且窗口同为 `u64::MAX` 时仍按上界哨兵处理，规划返回 `OverBudget`，不会把相等的表示值误报成 `Fits`。
 
 | 顺序 | 步骤 | 做什么 | 授权 |
 |---|---|---|---|

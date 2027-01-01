@@ -73,7 +73,9 @@ impl TextRule {
     }
 
     /// Tokens for a count of ASCII bytes and non-ASCII scalars.
-    /// An invalid rule returns `u64::MAX` so a caller cannot mistake it for a fit.
+    /// An invalid rule returns `u64::MAX` so a caller cannot mistake it for a
+    /// fit. Estimation also treats a total of `u64::MAX` as a saturation
+    /// sentinel and rejects it against a max-sized context.
     pub fn tokens(&self, ascii_bytes: u64, wide_chars: u64) -> u64 {
         if !self.is_valid() {
             return u64::MAX;

@@ -131,12 +131,32 @@ pub struct BudgetReport {
     pub total_tokens: u64,
     /// Context window the total is compared with.
     pub limit: u64,
-    /// `total_tokens - limit`, zero when the request fits.
+    /// `total_tokens - limit`, zero when the request fits. A saturated
+    /// `u64::MAX` total is treated as an upper-bound sentinel, so the
+    /// fail-closed report may use one token here when the limit is also
+    /// `u64::MAX`.
     pub over_tokens: u64,
-    /// `total_tokens <= limit`.
+    /// `total_tokens <= limit`, except that a saturated `u64::MAX` total never
+    /// fits a `u64::MAX` context because the exact cost may be larger.
     pub fits: bool,
     /// Substitutions and clamps the estimator had to make.
     pub notes: Vec<String>,
+}
+
+/// Resolve the admission status for a saturating token total.
+///
+/// `u64::MAX` is the estimator's upper-bound sentinel. It cannot be admitted
+/// against a max-sized context because the exact total may be larger, even
+/// when the representable values compare equal.
+pub(crate) fn fit_status(total: u64, limit: u64) -> (u64, bool) {
+    let saturated = total == u64::MAX;
+    let fits = total <= limit && !(saturated && limit == u64::MAX);
+    let over_tokens = if fits {
+        0
+    } else {
+        total.saturating_sub(limit).max(1)
+    };
+    (over_tokens, fits)
 }
 
 impl BudgetReport {
@@ -415,6 +435,13 @@ pub(crate) fn assemble_report(
     let reserved_output = model.reserved_output(max_output);
     let total_tokens = input_tokens.saturating_add(reserved_output);
     let limit = model.context;
+    // Saturating arithmetic deliberately keeps reports representable, but a
+    // maxed total is only an upper bound. The shared status helper treats the
+    // ambiguous max-context equality as over budget.
+    let (over_tokens, fits) = fit_status(total_tokens, limit);
+    if total_tokens == u64::MAX {
+        notes.push("estimated token total saturated at u64::MAX; request fails closed".to_owned());
+    }
 
     BudgetReport {
         branch: BranchCost {
@@ -466,8 +493,8 @@ pub(crate) fn assemble_report(
         reserved_output,
         total_tokens,
         limit,
-        over_tokens: total_tokens.saturating_sub(limit),
-        fits: total_tokens <= limit,
+        over_tokens,
+        fits,
         notes,
         model,
     }
