@@ -21,6 +21,8 @@ const cycles = Number(argument("--cycles", "1"));
 const seconds = argument("--self-test-seconds", String(taskObject.max_output_tokens ? 30 : 20));
 const host = argument("--host", null);
 const resource = argument("--resource", null);
+const queueRoot = argument("--queue-root", null);
+const providerConfig = argument("--provider-config", null);
 if (!/^\d+$/.test(String(cycles)) || cycles < 1 || cycles > 50) throw new Error("--cycles must be an integer from 1 to 50");
 if (!/^\d+$/.test(String(seconds)) || seconds < 1) throw new Error("--self-test-seconds must be a positive integer");
 
@@ -86,6 +88,8 @@ try {
     ];
     if (host) runnerArgs.push("--host", resolve(host));
     if (resource) runnerArgs.push("--resource", resource);
+    if (queueRoot) runnerArgs.push("--queue-root", resolve(queueRoot));
+    if (providerConfig) runnerArgs.push("--provider-config", resolve(providerConfig));
     const runner = run("run-deepseek-harness-agent.mjs", runnerArgs);
     if (runner.status !== 0) throw new Error(outputError(runner));
     const result = parseLastJson(runner.stdout);
