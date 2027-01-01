@@ -148,8 +148,18 @@ for ($round = 1; $round -le $Rounds; $round++) {
             }
             $proc.Refresh()
         }
-        if (-not $proc.HasExited) { $proc.WaitForExit(10000) | Out-Null }
-        $exitCode = if ($proc.HasExited) { $proc.ExitCode } else { $null }
+        # Wait even when HasExited was observed in the polling loop. A
+        # Process object can report the terminal state before its cached exit
+        # code has been populated, which otherwise records a successful npm
+        # run as exit_code=null. The bounded wait still preserves the timeout
+        # path for a process tree that did not actually terminate.
+        if ($proc.HasExited) {
+            $proc.WaitForExit()
+        } else {
+            $proc.WaitForExit(10000) | Out-Null
+        }
+        $proc.Refresh()
+        $exitCode = if ($proc.HasExited) { [int]$proc.ExitCode } else { $null }
         foreach ($sample in @(Get-TreeSnapshot -RootId $proc.Id -Round $round -Phase 'finished')) { $sample | ConvertTo-Json -Compress | Add-Content -LiteralPath $samplesPath -Encoding utf8 }
     } catch {
         $_ | Out-String | Set-Content -LiteralPath ($roundLog + '.runner-error') -Encoding utf8
