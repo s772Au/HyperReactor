@@ -11,4 +11,5 @@ The calibrated runs improved all-row and selected selective accuracy over the Wh
 
 Checkpoints are 1,197,129 bytes each. SHA-256 values are `ae4be4a87723ed40ee728c43e470b4033fc344c2dc9af83927abcab5e94070a9` and `07a35a4536d9d753ee948f23fa85fa30abae5f5553fe2e4228aef5732c3adcc6`.
 
-The wave keeps `query_or_none_only`, overlap abstention, strict receipt order and `execution_authorized=false`/`effect_invoked=false`. It does not establish streaming microphone behavior, a production intent taxonomy or any stop/redirect authority.
+The head keeps `query_or_none_only`, overlap abstention and `execution_authorized=false`/`effect_invoked=false`. This head-only wave did not run a separate Trigger replay, so receipt-order behavior is unmeasured here. It does not establish streaming microphone behavior, a production intent taxonomy or any stop/redirect authority.
+
