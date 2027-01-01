@@ -104,8 +104,8 @@ The GPUHUB training wave and the effect-free Trigger bridge live in [`hyperreact
 
 This directory records the 2026-12-31 GPUHUB training wave and keeps the small
 model adapters that can be reviewed with the rest of the duplex research. The
-trained checkpoints remain in the local `TransferKit-local/model-training-20261231`
-workspace. This public tree contains source, fixtures, hashes and summarized
+trained checkpoints remain in an external local training workspace
+outside this repository. This public tree contains source, fixtures, hashes and summarized
 metrics, so a checkout never silently downloads or executes a model.
 
 ## What is included
