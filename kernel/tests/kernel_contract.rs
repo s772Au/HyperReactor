@@ -356,7 +356,11 @@ fn catch_up_period_edit_rearms_without_erasing_ledger_or_config_receipt() {
         "deterministic CatchUp baseline: {before:?}"
     );
     let owed = k.take_tick_events();
-    assert_eq!(owed.len(), 3, "the skipped opportunity and each owed opportunity have receipts");
+    assert_eq!(
+        owed.len(),
+        3,
+        "the skipped opportunity and each owed opportunity have receipts"
+    );
     assert_eq!(
         owed.iter().filter(|event| event.outcome == "owed").count(),
         2,
