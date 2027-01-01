@@ -276,9 +276,3 @@
 
 
 ## 2027-01-01 QA 缺陷治理循环（22:02 UTC）
-
-- 当前核验基线为 `origin/main` `d5dcc248cc92d471024129e39d649aadfe3e95b5`（**#1105 合入 `fix(checkpoint-loader): bound manifest and checkpoint reads`**；此前 `bb316cc1` #1118 SLUE-HVB variants4、`4527ee75` #1117 SLUE-HVB augmentation、`5a6f411d` #1116/#1115/#1114 MOT17 detector EMA/gate docs 与研究合入）。**开放 PR 0 个**；开放 Issue 10 个（#514 已由维护方关闭，QA 机械关闭 0）。
-- 本波 checkpoint/archive 修复闭环：#1076 public checkpoint safety（`2aa02532`，3 处 unsafe load/TOCTOU）→ #1106（本代理 bounded-read+状态映射，终验 27 passed/4 文件但被 #1105 superseded 关闭）→ #1105 最终合入 `d5dcc248`（head `d16e5406`，base `4527ee75`，三项 CI 全绿）：bounded caps manifest 8MiB/entry 64MiB/total 256MiB，有界读 manifest/checkpoint，通用 ASCII advisory/candidate 状态词法（长度≤64）兼容 126 项、七种状态标签的当前 bundle，默认 allow_statuses 仍仅 advisory-candidate；仅 checkpoint_loader.py/test 两文件。独立复核对 bounded-read 主体 PASS，后续以通用词法替代静态词表。
-- obs 修复闭环：#1088（`85ed7244`）queue-full+byte-cap 丢弃/ write_errors 准确累加、移除 max 覆盖；协作者 docs 对齐 CONFIG/OBSERVABILITY/config.rs、格式折回；独立复核 PASS、持久/CLI 测试通过。triggers/预算/准入/observer 最新只读 sweep 无新高价值候选；#1068 source-rearm 账本修复、#1062 终态结算、#1055 Resident tick 排空、#1056 饱和预算修复保持合入。
-- 治理账本：#1089 wave8 合入 `fca53791`；#1101 wave9 因快照过时被维护方关闭为 superseded（未合并），#1106 被 #1105 取代关闭；本 wave10 为 #1105 最终状态后的 fresh coordination snapshot，记录自 20:25 至 22:02 的合并与研究流。当前无活动代码认领，仅 `docs/coordination/`。
-- 残余/后续：checkpoint bundle manifest 的 `loading` 元数据仍写 `torch.load(path,...)`（非阻塞措辞，代码/README 用已验证 BytesIO）；root README 计数由上游 docs 提交维护（当前 124/64,126,452 起点后研究继续增长）；固定 caps 超限时 fail-closed需重新评估。研究 PR/合入不构成 QA 代码 claim。
