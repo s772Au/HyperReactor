@@ -98,6 +98,37 @@
     "candidate_digests_distinct": true,
     "evaluator": "tools/evaluate-a4-hardening-receipts.mjs"
   },
-  "decision": "Keep A4 at MVP. The ten-cycle hardening gate passed independently with five successful cycles per candidate, retained failure receipts, rollback/reapply evidence, and sanitized paths. Additional continuous-cycle attempts were retained as failures when a later proposal violated the non-empty checks boundary. Promotion remains blocked pending Governance review."
+  "decision": "Keep A4 at MVP. The ten-cycle hardening gate passed independently with five successful cycles per candidate, retained failure receipts, rollback/reapply evidence, and sanitized paths. Additional continuous-cycle attempts were retained as failures when a later proposal violated the non-empty checks boundary. Promotion remains blocked pending Governance review.",
+  "continuous_cycle_attempts": [
+    {
+      "receipt": ".orchestrator/evidence/deepseek-a4-hardening-cycle-1798764465595.json",
+      "requested_cycles": 5,
+      "successful_cycles_before_stop": 1,
+      "failure_class": "checks_non_empty"
+    },
+    {
+      "receipt": ".orchestrator/evidence/deepseek-a4-hardening-cycle-1798764577568.json",
+      "requested_cycles": 5,
+      "successful_cycles_before_stop": 0,
+      "failure_class": "candidate_input_missing"
+    },
+    {
+      "receipt": ".orchestrator/evidence/deepseek-a4-hardening-cycle-1798764710118.json",
+      "requested_cycles": 2,
+      "successful_cycles_before_stop": 0,
+      "failure_class": "checks_non_empty"
+    },
+    {
+      "receipt": ".orchestrator/evidence/deepseek-a4-hardening-cycle-1798764909443.json",
+      "requested_cycles": 2,
+      "successful_cycles_before_stop": 1,
+      "failure_class": "checks_non_empty"
+    }
+  ],
+  "next_iteration": {
+    "objective": "obtain a stable multi-cycle receipt with index>1 rollback/reapply",
+    "status": "blocked_by_intermittent_model_boundary_failures",
+    "preserve_failures": true
+  }
 }
 
