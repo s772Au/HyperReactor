@@ -1,7 +1,7 @@
 # 当前主线
 
-更新时间：2027-01-01 17:59 UTC
-核验基线：`origin/main` `19fc338b8c7b5e8e3638e184ce8329d7204a853b`
+更新时间：2027-01-01 18:12 UTC
+核验基线：`origin/main` `a51e49313a7b86f3991702ca5a3961cb2612f435`
 
 ## 已核验完成
 
@@ -189,3 +189,11 @@
 
 - 当前核验基线为 `origin/main` `19fc338b8c7b5e8e3638e184ce8329d7204a853b`。该提交 `Publish AMI Whisper-small class-weight wave` 仅新增研究证据，不改变 #1062 合入事实或 source-rearm 未 PASS 的审查边界；#1062 仍以 `4ca385d7` 计。
 - 当前开放 PR 仅 **#1053**，三份台账保持 docs-only；#1052、#1059 均已关闭且 superseded。`obs` 复现仍为 `obs 56`、`obs_report 22`、`lib 487/1 ignored`，早先 obs 54 是误报。
+
+## 2027-01-01 QA 缺陷治理循环（18:12 UTC）
+
+- 当前核验基线为 `origin/main` `a51e49313a7b86f3991702ca5a3961cb2612f435`。17:59 后的主线直接提交 `76701cdd`（Repair public checkpoint bundle integrity）与 `a51e4931`（Add safe public checkpoint loader）不属于本轮 QA claim；QA 已合入 #1062 `4ca385d7`、#1055 `3062b133`、#1056 `8dcd5fa6` 保持不变。
+- 开放 PR 审计快照 4 个：**#1053**（本账本刷新，docs-only）、**#1065**（source 热改账本修复，head `3a0c4134`，base `19fc338b`）、**#1066**（协作者周期→周期窄替代，head 以 PR 为准）、**#1068**（协作者从 #1065 修复分支重开，head `2071f41c`，base `76701cdd`，包含 source-rearm 修复 + TickLedger.fires 按周期机会守恒推导的补丁与 Periodic→Signal 回归）。独立语义复核在 #1065 上复现了 Periodic→Signal 后 `tick_ledger.fires` 混入 Slot 总 fires（opportunities=1、fires=2）；#1068 是包含该修复的更强候选；最终只合并一个 source-rearm 修复，其余按 superseded 处理并保留证据。
+- source-rearm 实际 P2 仍成立：source 热改时 `install_config` 调 `arm` 静默清空 owed/pending/trailing 与累计 tick/event 计数（公开反例 opportunities=4/fires=1/skipped=1/owed=2 变全 0）。`qa-catchup-source-rearm` 认领保持 active（triggers.rs/lib.rs/kernel_contract.rs/CONFIG/HOST），无新增 claim；候选合并后释放。
+- obs audit_journal 候选评估（audit-obs）：代码注释与实现已固定为“异步有界队列（1024），队列满允许丢弃并计 dropped_capacity，不阻塞事件总线”；docs/OBSERVABILITY.md:145 仍承诺同步追加/仅 max_bytes 丢弃，且 stats 合并用 max 会少计 queue-full + byte-cap 丢弃。建议修文档 + 内部计数相加（不新增公开字段、不改阻塞背压）；契约违背先按 P2、修正后降为 P3。本轮先记录，不认领。
+- 其他复审：audit-budget 在 `19fc338b` 无新候选；audit-admission 在 `19fc338b` 无新候选。开放 Issue 11 个，本轮 QA 机械关闭 0。
