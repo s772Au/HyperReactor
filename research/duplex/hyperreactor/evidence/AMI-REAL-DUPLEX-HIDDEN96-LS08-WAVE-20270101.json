@@ -1,0 +1,15 @@
+{
+  "schema": "hyperreactor.ami-real-duplex-hidden96-ls08-wave/1",
+  "dataset": "AMI manual annotations v1.6.2 plus Mix-Headset WAV",
+  "audio_model": "openai/whisper-small (locally pinned, frozen)",
+  "text_model": "distilbert multilingual (locally pinned, frozen)",
+  "split": {"train_rows": 311, "dev_rows": 195, "train_meetings": ["ES2008a", "IS1000a"], "dev_meeting": "ES2008b", "overlap_dev_rows": 45, "non_overlap_dev_rows": 150},
+  "training": {"head": "LayerNorm -> Linear(1536,96) -> GELU -> Dropout(.15) -> Linear(96,2)", "class_weights": [1.0, 1.0], "label_smoothing": 0.08, "seeds": {"gpuhub_a": 221, "gpuhub_b": 222}},
+  "runs": [
+    {"resource": "gpuhub-a", "all_accuracy": 0.774358974358974, "all_macro_f1": 0.75327812284334, "non_overlap_accuracy": 0.753333333333333, "threshold": 0.7, "selective_accuracy": 0.798449612403101, "selective_coverage": 0.86, "head_p95_ms": 0.091535, "checkpoint_bytes": 606153, "checkpoint_sha256": "fcaf4869450a2fc93350695342228c371e3a24d961024e0a9fc5664b88a2d5b2"},
+    {"resource": "gpuhub-b", "all_accuracy": 0.758974358974359, "all_macro_f1": 0.737309753790593, "non_overlap_accuracy": 0.74, "threshold": 0.7, "selective_accuracy": 0.792307692307692, "selective_coverage": 0.866666666666667, "head_p95_ms": 0.144336, "checkpoint_bytes": 606153, "checkpoint_sha256": "ea9494792e5ff4136264115fe3bbbc67a8ed4d3f93fc5cf628a31296712ac19b"}
+  ],
+  "comparison": {"baseline": "AMI Whisper-small 192-unit heads", "baseline_mean_all_accuracy": 0.784615, "baseline_mean_head_p95_ms": 0.141606, "result": "The hidden96/label-smoothed head cuts checkpoint size by about 49.4 percent and mean head p95 to 0.117936 ms, but mean accuracy falls to 0.766667. Retain as a diagnostic footprint/latency comparison, not an active candidate."},
+  "contract": {"query_or_none_only": true, "overlap_status": "abstain", "execution_authorized": false, "effect_invoked": false, "receipt_order_strict": null, "trigger_replay": "not run in this head-only training wave"},
+  "limitations": ["Real AMI mixed-headset speech with a single meeting held out for evaluation.", "AMI acts are conservatively mapped to query/none and do not represent HyperReactor stop or redirect labels.", "Whisper decoding and feature extraction are offline and batched.", "The smaller hidden head is a diagnostic comparison and requires held-out confirmation before any promotion."]
+}
