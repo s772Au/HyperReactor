@@ -343,3 +343,8 @@ Against the previous target-presence Pareto head, mean accuracy moved from **0.9
 This remains oracle-box crop evidence. It does not establish detector proposals, association, camera calibration or physical effects.
 
 
+
+
+## MOT17 alpha=.95 threshold=6px velocity-smoothing advisory candidate (2027-01-01)
+
+Evidence index entry: [MOT17-VELOCITY-SMOOTHING-ALPHA95T6-20270101.md](hyperreactor/evidence/MOT17-VELOCITY-SMOOTHING-ALPHA95T6-20270101.md) and [machine-readable JSON](hyperreactor/evidence/mot17-velocity-smoothing-alpha95t6-20270101.json). The corrected two-GPUHub replay improves ADE, FDE and p95 FDE on both servers, with mean deltas -0.028526, -0.049602 and -0.009175 px. It remains an advisory comparison candidate on the fixed MOT17-02-FRCNN track-ID split.

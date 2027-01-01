@@ -297,3 +297,8 @@ The formal two-GPUHub replay is summarized in [evidence/MOT17-VELOCITY-SMOOTHING
 
 The repaired hidden128 temperature-calibration held-out wave is summarized in [evidence/AMI-REAL-DUPLEX-HIDDEN128-TEMPCAL-HELDOUT-WAVE-20270101.md](evidence/AMI-REAL-DUPLEX-HIDDEN128-TEMPCAL-HELDOUT-WAVE-20270101.md) and [evidence/AMI-REAL-DUPLEX-HIDDEN128-TEMPCAL-HELDOUT-WAVE-20270101.json](evidence/AMI-REAL-DUPLEX-HIDDEN128-TEMPCAL-HELDOUT-WAVE-20270101.json). Its held-out mean accuracy and F1 are below the 192-unit baseline, while selective accuracy rises only at much lower coverage. It is a high-precision/low-coverage diagnostic and is not an active or Trigger candidate. Outputs remain query/none-only, overlap-abstaining and execution-free.
 
+
+
+## MOT17 alpha=.95 velocity-smoothing threshold=6px advisory candidate (2027-01-01)
+
+The formal two-GPUHub replay is summarized in [evidence/MOT17-VELOCITY-SMOOTHING-ALPHA95T6-20270101.md](evidence/MOT17-VELOCITY-SMOOTHING-ALPHA95T6-20270101.md) and [evidence/mot17-velocity-smoothing-alpha95t6-20270101.json](evidence/mot17-velocity-smoothing-alpha95t6-20270101.json). The reusable source is [mot17_velocity_smoothing_fixed.py](mot17_velocity_smoothing_fixed.py). With alpha=0.95 and a 6-pixel acceleration threshold, both servers improve ADE, FDE and p95 FDE against constant velocity on the fixed MOT17-02-FRCNN track-ID split. Mean ADE/FDE/p95 deltas are -0.028526/-0.049602/-0.009175 px. This is an advisory Pareto comparison candidate for Harness evaluation, not a production default or Trigger authorization. Detector association, calibration, camera variation and physical effects remain unmeasured.
