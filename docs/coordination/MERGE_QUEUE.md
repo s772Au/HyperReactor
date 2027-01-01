@@ -1,7 +1,7 @@
 # 合并队列
 
-更新时间：2027-01-01 20:25 UTC
-核验基线：`origin/main` `081128da540666b9af24814db9128d3ee976fd79`
+更新时间：2027-01-01 22:02 UTC
+核验基线：`origin/main` `d5dcc248cc92d471024129e39d649aadfe3e95b5`
 
 ## 候选条件
 
@@ -15,10 +15,10 @@
 
 ## 当前候选
 
-当前候选（2027-01-01 20:25 UTC 快照）：
+当前候选（2027-01-01 22:02 UTC 快照）：
 
-- 当前开放 PR 共 2 个：**#1089**（本账本刷新，docs-only）与 **#1079**（research MOT17 fixed velocity，base `112202b5`）。**#1088** audit-journal 修复已合入 `85ed7244` 并释放 qa-audit-journal-drop-count 五文件 claim；主线此后到 `081128da` 为 AMI rank16/rank32/int8 eager-dequant 研究提交，均非 QA 代码 claim。
-- 最新合并：**#1053** 治理账本合入 `7e87823f`（原 head `2d499fd4`，base `dce3e083`；已记录 #1076 合入 2aa02532、qa-audit-journal-drop-count 认领）；**#1076** checkpoint safety 合入 `2aa02532` 并释放 qa-public-checkpoint-loader；#1068/#1062/#1055/#1056/#1049/#1044/#1040/#1043 等历史合并保持；认领仅 docs/coordination 与 qa-audit-journal-drop-count。主线的 `7e87823f`/`dce3e083`/`abab9dc4` 等研究/账本提交见 CURRENT。
+- 当前开放 PR 共 0 个。最新合并：**#1105** checkpoint bounded-read 修复合入 `d5dcc248`（head `d16e5406`，base `4527ee75`，2 文件，三项 CI 全绿；通用 advisory/candidate 状态词法、bounded caps 8/64/256MiB）；此前 #1118/#1117/#1116/#1115/#1114 研究/docs、#1113/#1112/#1111/#1110 研究/docs、#1109/#1108/#1107/#1104 研究、#1103 harness `aaecf904`、#1102 kernel gate `83f77c54` 已合入。历史 QA 合并 #1088 `85ed7244`、#1089 `fca53791`、#1084 `bf6e7e27`、#1076 `2aa02532`、#1053 `7e87823f`、#1068 `d92b688a`、#1062 `4ca385d7`、#1055 `3062b133`、#1056 `8dcd5fa6` 等保持。
+- 已关闭未合入并保留分支/证据：**#1106**（本代理 checkpoint bounded-read+status，27 passed/4 文件，被 #1105 取代关闭）、**#1101**（wave9 账本，维护方判定 stale/superseded）、**#1093**（被 #1088 superseded）、**#1066/#1065**（被 #1068 superseded）、**#1048**、**#1034**。当前活跃代码认领：无，仅 docs/coordination。开放 Issue 10 个（#514 由维护方关闭，QA 机械关闭 0）。
 - 已关闭未合入并保留分支/提交：**#1066**（窄周期→周期替代，被 #1068 superseded）；**#1065**（本代理 source-rearm 原候选，因 Periodic→Signal fires 问题暂缓并被 #1068 superseded）；**#1048**（被 #1049 superseded）；**#1034**（作者避让文档重叠）。已合入并在候选外：**#1068** `d92b688a`（source-rearm 账本修复）；**#1062** `4ca385d7`（CatchUp 终态债修复）；**#1055** `3062b133`（Resident TickEvent 排空）；**#1056** `8dcd5fa6`（饱和总量压缩修复）；**#1044** `7e7386f7`；**#1049** `e7b906a0`；**#1040** `b63ea13b`；**#1043** `b16b3d6b`；**#1033** `9f1f4f09`；**#1041** `aca40f58`；**#1035** `d8a2fa67`；**#1037** `5e81e2bd`；以及历史记录中的既有合并。
 ## 待重查
 

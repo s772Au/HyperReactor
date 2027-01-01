@@ -1,11 +1,11 @@
 # 文件认领
 
-更新时间：2027-01-01 20:25 UTC
-核验基线：`origin/main` `081128da540666b9af24814db9128d3ee976fd79`
+更新时间：2027-01-01 22:02 UTC
+核验基线：`origin/main` `d5dcc248cc92d471024129e39d649aadfe3e95b5`
 
-当前仅有 `docs/coordination/` 认领。#1088 已在三项 GitHub CI 全绿后 squash 合入 `85ed7244`，释放 `qa-audit-journal-drop-count` 的五个代码与文档文件认领；重复候选 #1093 已关闭。其余历史代码 claims 均已释放，研究 PR 仍按独立证据审查。
+当前仅有 `docs/coordination/` 认领；#1105 已在三项 CI 全绿后合入 `d5dcc248`，checkpoint bounded-read/通用 advisory-candidate 状态词法工作完成；#1106（qa-checkpoint-loader-bounded-read 原候选）与 #1101 wave9 均关闭为 superseded，分支/证据保留；#1088（qa-audit-journal-drop-count）已在 `85ed7244` 合入并释放，其余历史代码 claims 保持释放。
 
-当前无活动代码认领；#1088（qa-audit-journal-drop-count）已合入 85ed7244 并释放；其他历史 claims 保持释放。
+当前无活动代码认领；仅 docs/coordination。#1105（checkpoint bounded-read）已合入 d5dcc248；#1106/#1101 及更早 #1088 等均已释放/关闭。
 
 | 任务 | 分支 | 基线 | 独占文件 | 共享文件 | 释放条件 |
 |---|---|---|---|---|---|
