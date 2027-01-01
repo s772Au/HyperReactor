@@ -824,6 +824,96 @@ fn arm(config: &TriggerConfig, now: u64, runtime: &mut ConfigRuntime) {
     };
 }
 
+/// Recompute the periodic schedule after a hot timing edit without discarding
+/// accounting for opportunities that the old schedule already observed. The
+/// debt and counters are ledger state, while `base`/`tick` are only the next
+/// schedule cursor. A source-kind change still uses `arm` because it changes
+/// the source semantics rather than merely its periodic timing.
+fn rearm_periodic_preserving_ledger(
+    index: usize,
+    generation: u64,
+    config: &TriggerConfig,
+    now: u64,
+    runtime: &mut ConfigRuntime,
+) {
+    let owed = runtime.owed;
+    let owed_due = std::mem::take(&mut runtime.owed_due);
+    let pending_due = runtime.pending_due.take();
+    let trailing_due = runtime.trailing_due.take();
+    let opportunities = runtime.opportunities;
+    let ticks_skipped = runtime.ticks_skipped;
+    let ticks_coalesced = runtime.ticks_coalesced;
+    let ticks_admission_refused = runtime.ticks_admission_refused;
+    let event_offered = runtime.event_offered;
+    let event_admitted = runtime.event_admitted;
+    let event_merged = runtime.event_merged;
+    let event_dropped = runtime.event_dropped;
+    let last = runtime.last;
+    let first = first_slot(config, now);
+    let period = ms(config.source.period_ms.unwrap_or(1));
+    let mut elapsed = if first > now {
+        0
+    } else {
+        now.saturating_sub(first) / period
+    };
+    while tick_due(
+        index,
+        generation,
+        jitter_span(&config.source),
+        first.saturating_add(period.saturating_mul(elapsed)),
+        elapsed,
+    ) <= now
+    {
+        elapsed = elapsed.saturating_add(1);
+    }
+    let mut owed_due = owed_due;
+    // A current periodic opportunity that was already recorded must remain
+    // serviceable after a source edit. CatchUp keeps it in the same debt queue
+    // as older owed slots, in original due order.
+    if config.schedule.missed == Missed::CatchUp {
+        if let Some(due) = pending_due {
+            owed_due.push_front(due);
+        }
+        if let Some(due) = trailing_due {
+            owed_due.push_back(due);
+        }
+    }
+    let owed = owed_due.len().try_into().unwrap_or(u32::MAX).max(owed);
+    *runtime = ConfigRuntime {
+        base: first.saturating_add(period.saturating_mul(elapsed)),
+        tick: elapsed,
+        last,
+        owed,
+        owed_due,
+        opportunities,
+        ticks_skipped,
+        ticks_coalesced,
+        ticks_admission_refused,
+        event_offered,
+        event_admitted,
+        event_merged,
+        event_dropped,
+        ..Default::default()
+    };
+}
+
+/// Whether a source edit changes the timer cursor. Subscription details and
+/// condition/frame policies are hot without rearming the periodic cursor.
+fn source_rearms(before: &crate::contract::config::SourceConfig, after: &crate::contract::config::SourceConfig) -> bool {
+    if before.kind != after.kind {
+        return true;
+    }
+    match after.kind {
+        SourceKind::Once => before.at_ms != after.at_ms,
+        SourceKind::Periodic => {
+            before.first_ms != after.first_ms
+                || before.period_ms != after.period_ms
+                || before.jitter_ms != after.jitter_ms
+        }
+        _ => false,
+    }
+}
+
 /// Next timer deadline including jitter.
 pub(crate) fn due_of(index: usize, slot: &Slot, config: &TriggerConfig) -> u64 {
     tick_due(
@@ -3220,14 +3310,18 @@ impl Kernel {
             self.settle_catch_up_debt_for_policy(slot, &next, now);
         }
         let s = &mut self.slots[slot];
-        if before.source != next.source {
+        if source_rearms(&before.source, &next.source) {
             // An earlier completion may already have queued a confirmation.
             // Retire it only when the watcher becomes effective. A parked edit
             // can still be withdrawn while another round owns a permit.
             if next.source.kind == SourceKind::FrameChange && s.state == State::PendingGrace {
                 s.state = State::Running;
             }
-            arm(&next, now, &mut s.runtime);
+            if before.source.kind == SourceKind::Periodic && next.source.kind == SourceKind::Periodic {
+                rearm_periodic_preserving_ledger(slot, s.generation, &next, now, &mut s.runtime);
+            } else {
+                arm(&next, now, &mut s.runtime);
+            }
         }
         let mut missing_run = false;
         if before.target.kind != next.target.kind {
