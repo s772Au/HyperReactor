@@ -18,4 +18,4 @@
 
 #925 研究文档已释放其认领边界，保持 advisory。治理刷新已合入，docs/coordination/认领已释放。
 
-QA 更新（11:37 UTC）：#1001/#1002 已在主线 `53aaba42`/`0d21e83b` 合入并释放 Clippy 基线认领；#1008（archive 批次，3 原子提交）已创建并保持 open，认领上述六个文件；#997（DR 长跑 harness）与 #968（本账本刷新）仍开放；本账本刷新仅占用 `docs/coordination/`。
+QA 更新（11:41 UTC）：#997 已在主线 `ab2e3962` 合入并释放 DR harness 文件认领；#1008（archive 批次）与 #968（本账本刷新）仍开放；本账本刷新仅占用 `docs/coordination/`。
