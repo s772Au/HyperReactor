@@ -78,3 +78,22 @@ This is still head-only timing. It does not establish end-to-end ASR, microphone
 An effect-free replay joined authored speech-control advice with detector, OCR and motion observations on a shared input revision. Eight ordered cases produced two suggestions, one partial defer and five abstentions. Stale revision, revoked observation, low confidence, expired evidence and cancellation all abstained before downstream action. Every envelope kept `execution_authorized=false` and `effect_invoked=false`.
 
 This is an authored/synthetic architecture contract check. It is not a natural multimodal accuracy result.
+
+
+## Reproducibility and provenance
+
+The public metrics above were produced by the following bounded runs. Raw audio, private fixtures and checkpoint files remain local, while hashes and commands are recorded here.
+
+| workload | base models and environment | run IDs and seeds | command family |
+| --- | --- | --- | --- |
+| AMI partial/revision | `openai/whisper-tiny` plus `distilbert-base-multilingual-cased`, GPUHub-A/B Python 3.12.3, PyTorch 2.7.1+cu126, Transformers 4.48.3 | `ami-partial-revision-retry1-gpuhub-a/b-20270101` seeds 201/202, `retry2-gpuhub-a/b-20270101` seeds 203/204 | `ami_partial_revision_wave.py` with fixed 35/70/100% prefixes, `--epochs 25 --batch 8` |
+| target and motion | synthetic specialist scripts, GPUHub-A/B same environment | `target-motion-trigger-gpuhub-a-20270101` seed 88, `...-b-20270101` seed 89 | `target_recognition_robust.py --steps 1600`, `motion_predictor_robust.py --steps 2000` |
+| authored control holdout | `distilbert-base-multilingual-cased`, GPUHub-A/B same environment | `authored-control-head-holdout-retry1-gpuhub-a/b-20270101` seeds 301/302 | `hyperreactor_authored_control_head.py`, complete-template holdout, 240 train and 80 validation rows |
+| control stability | same control checkpoints, GPUHub-A/B same environment | `authored-control-stability-long-gpuhub-a/b-20270101` | `authored_control_stability.py --iterations 100000` |
+| Dragonrange deployment | control checkpoint, Python 3.14.4, PyTorch 2.14.0.dev20260613+cu126, Transformers 5.12.1, RTX 4060 Laptop GPU | `dragonrange-authored-control-smoke-20270101` | `dragonrange_authored_control_head_smoke.py` |
+
+The pinned local model snapshot tree hashes are `openai/whisper-tiny = b25f88706d8be199912b8a18baae0efe9fbd0f87c5ead68b3a7bfa759eb0bb4c` and `distilbert-base-multilingual-cased = ed9b1d00896155293e1a8c202fb52989c7f2dbde95b60fce5b9b0f11a0b8e503`. The AMI metadata hash is `4a542004067f4b105c6c76a3a558bb4ae48a3ae7037132c65d1b6cd861fcc79d`.
+
+Checkpoint hashes for the four AMI runs are 201 `9196c59d76a21e4b98db75dae270058d78d9b5c76fd02669c068d5179382460d`, 202 `4dc5d73565795a0a2a47eea1e2d3184ebb27e8420dc542083009369e15ecb318`, 203 `bc30b79ea442e9a063decfaa131082348271ec6091370f1a6e4e3fab86801ba5` and 204 `b298abcd1e0622fbbdcfcb2d1a9e87129ea8b558852a408014f2008479ce95c5`. Target seed 88 is `ba6108b2e6431f7be64717d1aa399caf1fbbe4d7f9c3dfa9ec1ed0fc9bb53c57`, motion seed 89 is `bdb96e9275de5f49d85690692ddfa033ec5621261756b881bb00f8c1ec22fad7`, and the two complete-template control checkpoints are `378ae627225ac42807fdd1f811399c48c911210eb324185826675b3d6e8e417e` and `cf2d745bf05149f86628a1d497640dcdb9168d660fc36d131834856024dee714`.
+
+The aggregates remain operator-retrieved private evidence. Reproduction requires access to the licensed AMI files and the pinned local snapshots. No public claim here includes microphone quality, natural stop/redirect prevalence, physical camera trajectories or actuator behavior.
