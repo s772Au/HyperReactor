@@ -446,3 +446,9 @@ The 2.0x AMI query-weight wave trades a small head-latency increase for higher m
 
 The formal fixed-threshold replay ran on both GPUHub servers with alpha=0.7 and a 0.4-pixel acceleration threshold. The corrected vector-norm implementation matched constant velocity within numerical tolerance and left p95 unchanged, so this wave is a negative control for Harness regression rather than a Trigger candidate. The earlier offline analysis showed apparent ADE/FDE gains because acceleration components were incorrectly scaled by the mean image dimension. The formal evidence and source are published under esearch/duplex/hyperreactor/evidence/ and mot17_velocity_smoothing_fixed.py, with both tiny checkpoints listed in the manifest.
 
+
+
+## MOT17 target-presence cross-seed confirmation (2027-01-01)
+
+Seeds 341 and 342 both selected the low-learning-rate target-presence head on the fixed MOT17-02-FRCNN crop split. Mean F1 improved from 0.887287 to 0.931727 and mean AUROC from 0.981486 to 0.990187, with 0.230451 ms mean head-only p95. This is an advisory Harness comparison candidate with xecution_authorized=false. It is a cross-seed confirmation rather than an independent sequence holdout. Oracle crops, detector proposals, association and calibration remain unmeasured.
+
