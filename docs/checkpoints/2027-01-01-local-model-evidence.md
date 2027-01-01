@@ -14,6 +14,8 @@ A frozen Whisper-tiny encoder and multilingual DistilBERT encoder fed a small `q
 
 Each server emitted 240 ordered events. Partial defer, stale-revision abstain and annotated-overlap abstain were all 1.0. Receipt order was strict and no event authorized execution. AMI has no native HyperReactor stop or redirect labels, so those policy classes remain unmapped.
 
+Two additional independent seeds were run on the same bounded subset. Across four runs, mean non-overlap accuracy was 0.675000 with sample standard deviation 0.028868. Macro-F1 was 0.669780 with sample standard deviation 0.026922. Selective coverage was 0.931250 with sample standard deviation 0.042696. Prefix-plus-head p50/p95 was 34.849411/66.963374 ms, with sample standard deviations 3.629560/6.833207 ms. Head-only p95 was 0.074051 ms with sample standard deviation 0.009884 ms. Contract invariants held for all four runs.
+
 The first attempt failed because Whisper requires a fixed 3000-mel-frame encoder input and the initial batch padding used the in-batch maximum. The retry used fixed-length `WhisperFeatureExtractor` padding. The failed attempt is excluded from the metrics. Decoder warnings about forced language IDs and attention masks were observed. This is file-backed audio evidence, not microphone, AEC, network, full ASR or device-effect validation.
 
 ## Target and motion specialist replay
@@ -22,7 +24,7 @@ GPUHub-A trained a target recognizer on synthetic bright-square scenes with dist
 
 The target recognizer reported center MAE 0.024676 on clean scenes and 0.029777 under partial occlusion. Presence precision was 1.0 on clean and partial-occlusion slices, with occluded presence recall 0.953111. The absent-target slice reported presence precision 0.916520 and recall 0.991616.
 
-The motion predictor reported model MAE 0.972672 px versus constant velocity 2.129161 px on clean tracks, 2.549927 versus 4.802047 on missing/outlier/irregular tracks and 3.766446 versus 6.810722 on heavy occlusion. The learned model beat constant velocity on 0.719238, 0.678223 and 0.717041 of samples on those slices.
+The motion predictor reported model MAE 0.972672 px versus constant velocity 2.129161 px on clean tracks, 2.549927 versus 4.802047 on missing/outlier/irregular tracks and 3.766446 versus 6.810722 on heavy occlusion. The learned model beat constant velocity on 0.719238, 0.678223 and 0.717041 of samples.
 
 The follow-up adapter replay produced 14 Trigger events with 2 suggestions, 2 defers and 10 abstentions. It covered stale, expired, revoked, cancelled and low-confidence cases with strict receipt order, and every event kept `execution_authorized=false`. These are synthetic observations only. There are no camera frames, calibration measurements, real trajectories or physical actuator effects. Coordinates and forecasts are never emitted as device commands.
 
