@@ -274,10 +274,15 @@ fn score_tool_shapes(tools: &[ToolShape], rule: &TextRule) -> (Vec<ToolCost>, u6
 }
 
 /// Fixed request parts outside [`RequestShape`] that the host always serializes:
-/// top-level protocol instructions.
+/// top-level protocol instructions and a voice payload appended as its own
+/// trailing user message after the ordinary suffix.
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct RequestExtras<'a> {
     pub instructions: Option<&'a str>,
+    pub appended_user_text: Option<&'a str>,
+    /// Whether `suffix_parts` already serializes as a trailing user message,
+    /// so the appended message needs another per-item envelope.
+    pub suffix_message_present: bool,
 }
 
 /// Assemble a [`BudgetReport`] from pre-scored path segments, suffix parts and tools.
@@ -360,6 +365,23 @@ pub(crate) fn assemble_report(
             tokens,
             image: cost,
         });
+    }
+
+    // A voice query is appended after assembly as its own user message; the
+    // ordinary suffix message already charges one per-item envelope. When the
+    // suffix had no real block, the volatile-notice placeholder already
+    // charged that envelope and the voice text joins the same message.
+    if let Some(text) = extras.appended_user_text {
+        let appended_text_tokens = rule.text_tokens(text);
+        let envelope = rule.per_block.saturating_add(if extras.suffix_message_present {
+            rule.per_item
+        } else {
+            0
+        });
+        let appended_tokens = appended_text_tokens.saturating_add(envelope);
+        text_tokens = text_tokens.saturating_add(appended_text_tokens);
+        overhead_tokens = overhead_tokens.saturating_add(envelope);
+        suffix_tokens = suffix_tokens.saturating_add(appended_tokens);
     }
 
     let anchor = match anchor {
