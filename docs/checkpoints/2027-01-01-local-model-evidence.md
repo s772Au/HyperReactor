@@ -71,3 +71,10 @@ This validates checkpoint compatibility and tensor shape on Dragonrange. It does
 Each trained control-head checkpoint completed 100,000 head-only CUDA inferences on its RTX 4090D. Mean p50/p95/p99 latency was 0.070845/0.073701/0.081252 ms, with mean maximum sample latency 2.702516 ms and mean peak allocated memory of 9.898926 MiB. Both runs completed without effects and kept `execution_authorized=false`.
 
 This is still head-only timing. It does not establish end-to-end ASR, microphone capture, AEC, transport or device timing.
+
+
+## Duplex control and specialist fusion replay
+
+An effect-free replay joined authored speech-control advice with detector, OCR and motion observations on a shared input revision. Eight ordered cases produced two suggestions, one partial defer and five abstentions. Stale revision, revoked observation, low confidence, expired evidence and cancellation all abstained before downstream action. Every envelope kept `execution_authorized=false` and `effect_invoked=false`.
+
+This is an authored/synthetic architecture contract check. It is not a natural multimodal accuracy result.
