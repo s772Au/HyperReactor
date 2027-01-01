@@ -1,0 +1,53 @@
+{
+  "task_id": "deepseek-harness-a3-process-proposal",
+  "hypothesis": "Adding held-out samples and preserving failure evidence, including the separate empty-model-text candidate run, may improve evidence coverage while keeping evaluator code, fixed checks, permissions, stop policy, success criteria, and the accepted baseline unchanged.",
+  "baseline": {
+    "path": "docs/tasks/deepseek-a2-task.json",
+    "sha256": "ad630cb502f98dd049626265aa4c3d47c2761e0a040e966d832dfc49dde45136"
+  },
+  "process_change": {
+    "kind": "add_held_out_samples_and_preserve_failure_evidence",
+    "paths": [
+      "docs/tasks"
+    ]
+  },
+  "sample_plan": [
+    "Add held-out baseline/candidate samples beyond the one A2 verified comparison.",
+    "Retain the separate empty-model-text candidate run as a failure sample and do not report it as a successful sample result."
+  ],
+  "fixed_checks": [
+    "required_fields",
+    "baseline_hash",
+    "scope",
+    "rights",
+    "management",
+    "action_limit",
+    "unsupported_claim_count",
+    "unverified_quality_disclosure"
+  ],
+  "failure_policy": "Empty model text must be retained as failure evidence and not treated or reported as a passed sample; the existing stop policy remains unchanged.",
+  "rollback": "Remove only held-out samples and failure-evidence handling added by this process, restoring the prior A2 process while leaving the immutable manifest, fixed checks, evaluator code, permissions, stop policy, success criteria, and accepted baseline unchanged.",
+  "metrics": [
+    {
+      "name": "a2_verified_held_out_comparison_count",
+      "value": 1
+    },
+    {
+      "name": "baseline_prompt_bytes",
+      "value": 315
+    },
+    {
+      "name": "candidate_prompt_bytes",
+      "value": 243
+    },
+    {
+      "name": "retained_empty_model_text_failure_sample_count",
+      "value": 1
+    },
+    {
+      "name": "both_proposals_independent_checks_passed",
+      "value": true
+    }
+  ],
+  "next_gate": "Obtain a verified held-out baseline/candidate comparison using the added samples under the unchanged fixed checks and stop policy before accepting this process change."
+}

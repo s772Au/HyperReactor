@@ -1,0 +1,31 @@
+{
+  "resource": "deepseek-pro",
+  "model": "deepseek-v4.1-flash-eco-1214",
+  "provider_mode": "resource-queue/deepseek-subscription",
+  "task_id": "deepseek-harness-a3-process-proposal",
+  "queue_state": "ready",
+  "capacity": 30,
+  "leases": 0,
+  "exit_code": 0,
+  "outcome": "stopped",
+  "model_requests": 1,
+  "max_output_tokens": 4096,
+  "capture_status": "captured",
+  "stdout": "hr-host: panel http://127.0.0.1:63955/\nhr-host: run run-1a2ce2f2656-a4ec-1\n{\"drained\":true,\"effects\":{\"applied\":0,\"denied\":0,\"dispatched\":0,\"rejected\":0,\"uncertain\":0},\"events\":{\"dropped\":0,\"emitted\":18,\"written\":null},\"exit_code\":0,\"jsonl\":null,\"manifest\":null,\"model\":{\"admission_charges\":1,\"admission_inflight\":0,\"requests\":1,\"rounds\":1},\"model_requests\":1,\"model_rounds\":1,\"outcome\":\"stopped\",\"panel\":\"http://127.0.0.1:63955/\",\"rounds\":1,\"run_id\":\"run-1a2ce2f2656-a4ec-1\",\"triggers\":1}\n",
+  "stderr": "",
+  "proposal": "D:\\DSHD\\workspace\\HyperReact\\HyperReactor\\.orchestrator\\evidence\\deepseek-proposal-1798755557916.json",
+  "capture": {
+    "present": true,
+    "text_bytes": 1814,
+    "output_types": [],
+    "event_types": [
+      "Other",
+      "ItemAdded",
+      "ReasoningDelta",
+      "ItemDone",
+      "TextDelta",
+      "Completed"
+    ],
+    "failure_kind": null
+  }
+}
