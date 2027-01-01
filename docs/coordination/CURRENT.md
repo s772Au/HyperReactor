@@ -1,7 +1,7 @@
 # 当前主线
 
-更新时间：2027-01-01 14:31 UTC
-核验基线：`origin/main` `c4a6c206cbe8475e4147dcba2389d402a0abfa17`
+更新时间：2027-01-01 14:42 UTC
+核验基线：`origin/main` `96603fc1a7affe72cdf0fb0bdba1f33a992f51a8`
 
 ## 已核验完成
 
@@ -135,8 +135,9 @@
 - 开放 Issue 11 个；本轮 QA 自动关闭 0 条，按 GitHub 实时状态处理。
 - 新 P1 候选（audit-archive 复核，未实现）：合法 `max_catch_up` 无上界，CatchUp 一次调度可生成超过恢复格式上限的 owed_due/TickEvent（例 70000），导出成功但 restore 拒绝，极大值有 OOM 风险；将作为独立契约边界 PR 先红后绿修复，当前 #1030 账本不宣称已修复。
 
-## 2027-01-01 QA 缺陷治理循环（14:31 UTC）
+## 2027-01-01 QA 缺陷治理循环（14:42 UTC）
 
-- 当前核验基线为 `origin/main` `c4a6c206cbe8475e4147dcba2389d402a0abfa17`（#1031 CatchUp 上限修复合入）。#1031 已在 `c4a6c206` 合入（原 PR head `dc0805a5`，契约上界 65536 与 checkpoint 单槽常量共享）；#1030 治理账本已在 `715514fd` 合入；#1029 triggers Wave2 已在 `17692d25` 合入。
-- 开放 PR 审计快照 3 个：#1033（本账本刷新，docs-only）、#1034（docs(coordination): record Dragonrange infra long-run，head `0d036f14`，base `c4a6c206`；GitHub 三项 CI 运行中）和 #1035（P1 后续契约边界修复，head `0dd96cbe`，base `c4a6c206`，7 文件；独立复核 PASS；本地 kernel_contract 61、contract_delta 41、contract_doc 6、host_recovery 29、lib 481 passed/1 ignored、fmt/Clippy ratchet/all-targets 通过；GitHub 三项 CI 运行中）。无零歧义机械关闭项。开放 Issue 11 个，本轮 QA 自动关闭 0 条。
-- P1 后续已提交 PR #1035（`0dd96cbe`）：在 #1031 基础上增加跨槽债务总预算 1,000,000 与单槽运行时钳制、每次结算 TickEvent 最多 128 条（fresh Coalesce 吸收的 1 条计入同一预算），并同步 `kernel/src/contract/field.rs`、`docs/CONTRACT.md`、`docs/CONFIG.md`、`docs/HOST.md` 的公开契约/观测前缀/旧快照 fail-closed 说明；独立复核 PASS。
+- 当前核验基线为 `origin/main` `96603fc1a7affe72cdf0fb0bdba1f33a992f51a8`（feat(checkpoints): publish GPUHub heads for Harness replay）。#1031 已在 `c4a6c206` 合入（原 PR head `dc0805a5`，契约上界 65536 与 checkpoint 单槽常量共享）；#1030 治理账本已在 `715514fd` 合入；#1029 triggers Wave2 已在 `17692d25` 合入。
+- 开放 PR 审计快照 2 个：#1033（本账本刷新，docs-only）和 #1035（P1 后续契约边界修复，head `3e75f634`，base `c4a6c206`，7 文件；独立复核 PASS；本地 kernel_contract 61、contract_delta 41、contract_doc 6、host_recovery 29、lib 481 passed/1 ignored、complexity/fmt/Clippy ratchet/all-targets 通过；`advance_periodic_blocked` 已由协作者拆分 helper 通过复杂度门禁；GitHub 三项 CI 重跑中）。#1034 已由作者关闭以免与 #1033 同改 docs/coordination，分支/提交保留，其 Dragonrange 证据已在本账本保留。无零歧义机械关闭项。开放 Issue 11 个，本轮 QA 自动关闭 0 条。
+- P1 后续已提交 PR #1035（head `3e75f634`，含协作者 `fb7c03ce`/`3e75f634` 复杂度拆分）：在 #1031 基础上增加跨槽债务总预算 1,000,000 与单槽运行时钳制、每次结算 TickEvent 最多 128 条（fresh Coalesce 吸收的 1 条计入同一预算），并同步 `kernel/src/contract/field.rs`、`docs/CONTRACT.md`、`docs/CONFIG.md`、`docs/HOST.md` 的公开契约/观测前缀/旧快照 fail-closed 说明；独立复核 PASS。
+- Dragonrange infra 长测摘要（基线 `c4a6c206`，由 #1034 转交）：3 轮 `test:infra` 3/3 通过且无超时；每轮候选进程数 13，进程树最大约工作集 51.4–51.5 MiB、PrivateBytes 62.3–62.9 MiB、句柄 226、线程 24；原始日志/JSONL 仅保存在 Dragonrange，不作为泄漏证明或 SLA。
