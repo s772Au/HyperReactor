@@ -813,56 +813,36 @@ fn nothing_is_emitted_until_the_arguments_are_complete() {
 #[test]
 fn responses_function_call_items_cover_actions_and_rejections() {
     let mut parser = FunctionsParser::new();
-
-    let first = parser.feed(
-        0,
-        &item_done(json!({
-            "type": "response.output_item.done",
-            "item": {
-                "type": "function_call",
-                "id": "fc_1",
-                "call_id": "call_1",
-                "name": "click",
-                "arguments": r#"{"x":1,"y":2}"#,
-            }
-        })),
-    );
-    assert!(first.is_ok(), "{:?}", first.error());
-    assert_effect(
-        &first.intents()[0],
-        1,
-        Op::Click,
-        Target::Point { x: 1, y: 2 },
-        None,
-        None,
-        &[],
-        &[Resource::Hid],
-    );
-
-    let second = parser.feed(
-        1,
-        &item_done(json!({
-            "type": "response.output_item.done",
-            "item": {
-                "type": "function_call",
-                "id": "fc_2",
-                "call_id": "call_2",
-                "name": "click",
-                "arguments": r#"{"x":3,"y":4}"#,
-            }
-        })),
-    );
-    assert!(second.is_ok(), "{:?}", second.error());
-    assert_effect(
-        &second.intents()[0],
-        2,
-        Op::Click,
-        Target::Point { x: 3, y: 4 },
-        None,
-        None,
-        &[],
-        &[Resource::Hid],
-    );
+    for (seq, (id, call_id, x, y)) in [
+        (0, ("fc_1", "call_1", 1, 2)),
+        (1, ("fc_2", "call_2", 3, 4)),
+    ] {
+        let step = parser.feed(
+            seq,
+            &item_done(json!({
+                "type": "response.output_item.done",
+                "item": {
+                    "type": "function_call",
+                    "id": id,
+                    "call_id": call_id,
+                    "name": "click",
+                    "arguments": format!(r#"{{"x":{x},"y":{y}}}"#),
+                }
+            })),
+        );
+        assert!(step.is_ok(), "{:?}", step.error());
+        assert_eq!(step.intents().len(), 1);
+        assert_effect(
+            &step.intents()[0],
+            seq + 1,
+            Op::Click,
+            Target::Point { x, y },
+            None,
+            None,
+            &[],
+            &[Resource::Hid],
+        );
+    }
 
     let text = parser.feed(
         2,
@@ -874,25 +854,17 @@ fn responses_function_call_items_cover_actions_and_rejections() {
     assert!(text.is_ok(), "{:?}", text.error());
     assert!(text.intents().is_empty());
 
-    let mut missing_identity = FunctionsParser::new();
-    let missing = missing_identity.feed(
-        0,
-        &item_done(json!({
-            "type": "response.output_item.done",
-            "item": {
-                "type": "function_call",
-                "name": "click",
-                "arguments": r#"{"x":1,"y":2}"#,
-            }
-        })),
-    );
-    assert_eq!(missing.error(), Some(&ParseError::Malformed));
-    assert!(missing.intents().is_empty());
+    let end = parser.feed(3, &Event::Completed { usage: None });
+    assert_eq!(end.intents().len(), 1);
+    assert_eq!(end.intents()[0].kind, IntentKind::End);
+    assert_eq!(parser.finish(), Ok(()));
 
-    let mut wrong_arguments = FunctionsParser::new();
-    let wrong = wrong_arguments.feed(
-        0,
-        &item_done(json!({
+    for item in [
+        json!({
+            "type": "response.output_item.done",
+            "item": {"type": "function_call", "name": "click", "arguments": r#"{"x":1,"y":2}"#}
+        }),
+        json!({
             "type": "response.output_item.done",
             "item": {
                 "type": "function_call",
@@ -900,10 +872,13 @@ fn responses_function_call_items_cover_actions_and_rejections() {
                 "name": "click",
                 "arguments": {"x": 1, "y": 2},
             }
-        })),
-    );
-    assert_eq!(wrong.error(), Some(&ParseError::Malformed));
-    assert!(wrong.intents().is_empty());
+        }),
+    ] {
+        let mut parser = FunctionsParser::new();
+        let step = parser.feed(0, &item_done(item));
+        assert_eq!(step.error(), Some(&ParseError::Malformed));
+        assert!(step.intents().is_empty());
+    }
 }
 
 #[test]
