@@ -1,6 +1,6 @@
 # 2027-01-01 · Local speech and specialist Trigger evidence
 
-This checkpoint records two effect-free GPUHub experiments. The public record contains metrics and limitations only. Raw audio, checkpoints, credentials and local paths remain private.
+This checkpoint records two effect-free GPUHub experiments and one bounded deployment smoke. The public record contains metrics and limitations only. Raw audio, checkpoints, credentials and local paths remain private.
 
 ## AMI partial, revision and overlap replay
 
@@ -27,6 +27,12 @@ The target recognizer reported center MAE 0.024676 on clean scenes and 0.029777 
 The motion predictor reported model MAE 0.972672 px versus constant velocity 2.129161 px on clean tracks, 2.549927 versus 4.802047 on missing/outlier/irregular tracks and 3.766446 versus 6.810722 on heavy occlusion. The learned model beat constant velocity on 0.719238, 0.678223 and 0.717041 of samples.
 
 The follow-up adapter replay produced 14 Trigger events with 2 suggestions, 2 defers and 10 abstentions. It covered stale, expired, revoked, cancelled and low-confidence cases with strict receipt order, and every event kept `execution_authorized=false`. These are synthetic observations only. There are no camera frames, calibration measurements, real trajectories or physical actuator effects. Coordinates and forecasts are never emitted as device commands.
+
+## Dragonrange checkpoint deployment smoke
+
+The GPUHub target and motion checkpoints loaded on a Dragonrange RTX 4060 Laptop GPU with CUDA enabled. The target output shape was `[1, 3]` and the motion output shape was `[1, 2]`. The smoke used random tensors, invoked no effect and kept `execution_authorized=false`.
+
+This validates checkpoint compatibility and tensor shapes on Dragonrange. It does not validate real camera input, OCR, trajectories, task accuracy or actuator behavior.
 
 ## Promotion boundary
 
