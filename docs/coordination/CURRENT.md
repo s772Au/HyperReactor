@@ -1,7 +1,7 @@
 # 当前主线
 
-更新时间：2027-01-01 23:08 UTC
-核验基线：`origin/main` `144931c011c35f2d4d412c6b38289393997a41b6`
+更新时间：2027-01-01 23:23 UTC
+核验基线：`origin/main` `9c6fde6d3c47e2d1438814f53ac90271180919eb`
 
 ## 已核验完成
 
@@ -307,3 +307,9 @@
 - 当前核验基线为 `origin/main` `144931c011c35f2d4d412c6b38289393997a41b6`（#1128 治理账本合入并释放 #1122/#1124 认领；此前 `2131e842` #1132 HVB threshold calibration research、`b34ce831` checkpoint README 计数修复、`2356a2db` #1124 SSE 数据上限修复）。当前开放 PR 2 个：**#1130**（本修复，`fix(preroll): keep tracking owned by the latest encode attempt`）与 **#1131**（`ci: pin Clippy toolchain and block drift`，head `codex/toolchain-policy-20270101`，base `2131e842`，非本 QA 认领）；开放 Issue 10 个（QA 机械关闭 0）。
 - 新发现/修复候选：第二轮 preroll 审计发现 P2 —— 旧 `EncodeResult` 按相同 `BlockKey` 清掉新 view 提交的 `tiny_inflight/reply_inflight/readiness_abandoned/inflight`；#1130 以 `inflight_owners: HashMap<BlockKey, Arc<FeedSnapshot>>` 记录当前 owner，`finish` 仅 owner 匹配时清理，`clear` 清空。独立只读复审 PASS（无 must-fix）；新增单测先红后绿（496 lib passed/1 ignored、host_preroll 60、active_vision preroll 3）。
 - #1125 因快照仍把已合入的 #1124 列为开放 PR，被维护方关闭为 stale superseded（未合入）；#1128 已合入 `144931c011c35f2d4d412c6b38289393997a41b6` 取代其账本内容并释放 #1122/#1124 claim。当前活动代码认领为 `qa-preroll-finish-ownership`（PR #1130，`kernel/src/host/preroll.rs`）；#1119 仍为 #1120 重复账本关闭记录。
+
+## 2027-01-01 QA 缺陷治理循环（23:23 UTC）
+
+- 当前核验基线为 `origin/main` `9c6fde6d3c47e2d1438814f53ac90271180919eb`（**#1130 已合入** `fix(preroll): keep tracking owned by the latest encode attempt`；此前 `144931c0` #1128 治理账本、`2131e842` #1132 HVB threshold calibration research、`2356a2db` #1124 SSE 数据上限修复）。当前开放 PR 1 个：**#1131**（`ci: pin Clippy toolchain and block drift`，head `6a81c4f4`，base `9c6fde6d3c47e2d1438814f53ac90271180919eb`，三项 CI 运行中；非本 QA 认领）；开放 Issue 10 个（QA 机械关闭 0）；无活动代码认领，仅 `docs/coordination/`。
+- **#1130 已合入 `9c6fde6d3c47e2d1438814f53ac90271180919eb`**（head `32ada8e8`，base `144931c0`；代码 commit `5c1183e6` + 治理快照 `32ada8e8`，仅 `kernel/src/host/preroll.rs` 与 docs/coordination，三项 GitHub CI 全成功）：旧 `EncodeResult` 不再按同一 `BlockKey` 清空新 view 编码任务的 `tiny_inflight/reply_inflight/readiness_abandoned/inflight`；`inflight_owners: HashMap<BlockKey, Arc<FeedSnapshot>>` 记录 owner，`finish` 仅 owner 匹配时清理，`clear` 清空。独立复审 PASS（无 must-fix）；回归先红后绿；lib 496 passed/1 ignored、host_preroll 60、active_vision preroll 3。`qa-preroll-finish-ownership` claim 已释放。
+- #1128 已合入 `144931c0` 并释放 #1122/#1124 claims；#1125 已关闭 stale superseded；#1119 仍为 #1120 重复账本关闭记录。第二轮只读审计 triggers/admission/budget/obs/archive 无新候选；#1124 SSE 已合入 `2356a2db`，#1126/#1132 研究已合入。
