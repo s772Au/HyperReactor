@@ -22,3 +22,7 @@ The existing Host/ProgramCtx tests passed for the following boundary cases.
 These runtime checks keep Host rights, receipts and emergency stop authoritative. A specialist result may suggest or abstain, while it cannot bypass the Host lifecycle.
 
 The replay uses synthetic specialist fixtures and does not claim production screenshot, camera, microphone or actuator accuracy.
+
+## Rust Host-side validation
+
+The kernel now exposes `host::specialist_observation::advise`. It validates the same schema, provenance, freshness, confidence, revocation and cancellation rules before returning an effect-free `suggestion`, `defer` or `abstain` record. The function sets `execution_authorized=false` and never creates a device action or receipt. Its unit tests cover lifecycle precedence, late observations, malformed provenance and serde round trips.
