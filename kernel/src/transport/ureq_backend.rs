@@ -308,13 +308,13 @@ mod tests {
                 loop {
                     let mut line = String::new();
                     assert!(reader.read_line(&mut line).unwrap() > 0);
-                    if line == "\\r\\n" { break; }
+                    if line == "\r\n" { break; }
                 }
                 let mut request_body = [0u8; 2];
                 reader.read_exact(&mut request_body).unwrap();
                 assert_eq!(&request_body, b"{}");
                 reader.get_mut().write_all(
-                    format!("HTTP/1.1 200 OK\\r\\nContent-Length: {length}\\r\\n\\r\\n").as_bytes(),
+                    format!("HTTP/1.1 200 OK\r\nContent-Length: {length}\r\n\r\n").as_bytes(),
                 ).unwrap();
                 reader.get_mut().write_all(body).unwrap();
                 reader.get_mut().flush().unwrap();
