@@ -1,0 +1,132 @@
+{
+  "schema": "hyperreactor.slue-hvb.partial-revision-small-wave-evidence/1",
+  "generated_at": "2027-01-01",
+  "dataset": {
+    "name": "ASAPP SLUE-HVB / Harper Valley",
+    "license": "CC BY 4.0",
+    "train_rows": 500,
+    "dev_rows": 240,
+    "classes": [
+      "none",
+      "query"
+    ],
+    "split": "fixed train/validation from local manifest; no overlap between splits"
+  },
+  "model": {
+    "audio_backbone": "openai/whisper-small",
+    "text_backbone": "distilbert-base-multilingual-cased",
+    "head": "frozen encoder fusion MLP with 35/70/100 percent transcript-prefix augmentation",
+    "execution_authorized": false
+  },
+  "runs": [
+    {
+      "task_id": "hvb-partial-revision-small-gpuhub-a-20270101",
+      "resource": "gpuhub-a",
+      "checkpoint_sha256": "84c94bccd16c27875b3ecc0056140698ebd8e2d7d014e9e07b4984767ab3ed80",
+      "checkpoint_bytes": 1198793,
+      "metrics": {
+        "final_all_accuracy": 0.9041666666666667,
+        "final_macro_f1": 0.9041250542770299,
+        "non_overlap_rows": 194,
+        "final_non_overlap_accuracy": 0.9278350515463918,
+        "overlap_rows": 46,
+        "overlap_forced_abstain_rate": 1.0,
+        "threshold": 0.7,
+        "selective_rows": 189,
+        "selective_coverage_over_non_overlap": 0.9742268041237113,
+        "selective_accuracy": 0.9417989417989417,
+        "partial_rows": 480,
+        "partial_policy_defer_rate": 1.0,
+        "p95_ms_head_only": 0.227241
+      },
+      "lifecycle": {
+        "revision_receipt_order": [
+          "queued",
+          "finalized",
+          "stale-rejected"
+        ],
+        "partial_status": "defer",
+        "final_status": "suggestion_or_abstain",
+        "overlap_status": "abstain",
+        "cancelled_and_late_status": "abstain",
+        "event_count": 960,
+        "partial_defer_rate": 1.0,
+        "stale_abstain_rate": 1.0,
+        "overlap_final_abstain_rate": 1.0
+      },
+      "train_rows": 500,
+      "dev_rows": 240,
+      "seed": 171
+    },
+    {
+      "task_id": "hvb-partial-revision-small-gpuhub-b-20270101",
+      "resource": "gpuhub-b",
+      "checkpoint_sha256": "be1f1088ddfacc1dd39119b1edd94a2ba9a8faf74fab335de5109f21c32b8693",
+      "checkpoint_bytes": 1198793,
+      "metrics": {
+        "final_all_accuracy": 0.9333333333333333,
+        "final_macro_f1": 0.9333333333333333,
+        "non_overlap_rows": 194,
+        "final_non_overlap_accuracy": 0.9587628865979382,
+        "overlap_rows": 46,
+        "overlap_forced_abstain_rate": 1.0,
+        "threshold": 0.7,
+        "selective_rows": 186,
+        "selective_coverage_over_non_overlap": 0.9587628865979382,
+        "selective_accuracy": 0.967741935483871,
+        "partial_rows": 480,
+        "partial_policy_defer_rate": 1.0,
+        "p95_ms_head_only": 0.191296
+      },
+      "lifecycle": {
+        "revision_receipt_order": [
+          "queued",
+          "finalized",
+          "stale-rejected"
+        ],
+        "partial_status": "defer",
+        "final_status": "suggestion_or_abstain",
+        "overlap_status": "abstain",
+        "cancelled_and_late_status": "abstain",
+        "event_count": 960,
+        "partial_defer_rate": 1.0,
+        "stale_abstain_rate": 1.0,
+        "overlap_final_abstain_rate": 1.0
+      },
+      "train_rows": 500,
+      "dev_rows": 240,
+      "seed": 172
+    }
+  ],
+  "baseline": {
+    "name": "Whisper-tiny full-corrected-v2",
+    "mean_final_all_accuracy": 0.8916666666666666,
+    "mean_final_macro_f1": 0.8915948411080696,
+    "mean_final_non_overlap_accuracy": 0.9020618556701031,
+    "mean_selective_accuracy": 0.9260193358554014,
+    "mean_selective_coverage": 0.9407216494845361,
+    "mean_head_p95_ms": 0.17492
+  },
+  "pareto": {
+    "mean_final_all_accuracy": 0.91875,
+    "mean_final_macro_f1": 0.9187291938051816,
+    "mean_final_non_overlap_accuracy": 0.9432989690721649,
+    "mean_selective_accuracy": 0.9547704386414064,
+    "mean_selective_coverage": 0.9664948453608248,
+    "mean_head_p95_ms": 0.2092685,
+    "delta_final_all_accuracy": 0.027083333333333348,
+    "delta_final_macro_f1": 0.027134352697111952,
+    "delta_head_p95_ms": 0.034348500000000004
+  },
+  "contract": {
+    "partial_policy_defer_rate": 1.0,
+    "overlap_forced_abstain_rate": 1.0,
+    "execution_authorized_any": false
+  },
+  "limitations": [
+    "Whisper-small raises head latency relative to Whisper-tiny.",
+    "SLUE-HVB exposes query/none labels only.",
+    "Offline prefix augmentation approximates revision lifecycle and is not microphone/AEC/network evidence."
+  ]
+}
+
