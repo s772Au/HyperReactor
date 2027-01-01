@@ -195,3 +195,8 @@ association, calibration, more sequences and device validation.
 ## MOT17 real-frame optical-flow motion wave
 
 The two-server Farneback optical-flow and detector-region comparison is summarized in [evidence/MOT17-OPTICAL-FLOW-RETRY1-WAVE-20270101.md](evidence/MOT17-OPTICAL-FLOW-RETRY1-WAVE-20270101.md) and [evidence/mot17-optical-flow-retry1-wave-20270101.json](evidence/mot17-optical-flow-retry1-wave-20270101.json). The sequence metadata reports 299 frames, so the authoritative split is frames 8--200 for training and 201--299 for evaluation. Oracle flow and its calibration head remain weaker than constant velocity. The detector-region path is retained as an advisory adapter diagnostic with explicit missing-history and lifecycle limits.
+
+
+## Optical-flow Trigger adapter
+
+[optical_flow_motion.py](optical_flow_motion.py) aggregates bounded per-region flow samples into a short-horizon advisory forecast and forwards provenance, freshness, revision, cancellation and confidence checks to the existing specialist observation envelope. It never emits a device coordinate or authorizes an effect. [test_optical_flow_motion.py](test_optical_flow_motion.py) covers suggestion, defer, stale and cancellation paths.
