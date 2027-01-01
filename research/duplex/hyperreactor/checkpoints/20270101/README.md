@@ -1,6 +1,6 @@
 # HyperReactor checkpoint bundle - 2027-01-01
 
-This directory contains 136 small, non-empty Torch checkpoints from the two GPUHub training runs, totaling 71,934,544 bytes. Every entry is listed in manifest.json with its source artifact, byte count, SHA-256 and review status.
+This directory contains 138 small, non-empty Torch checkpoints from the two GPUHub training runs, totaling 72,754,018 bytes. Every entry is listed in manifest.json with its source artifact, byte count, SHA-256 and review status.
 
 ## Intended use
 
@@ -105,4 +105,10 @@ The seed-191/192 threshold-0.85 wave is documented in `../evidence/SLUE-HVB-ASR-
 ## Speech Commands Whisper-small compact96 advisory candidate
 
 The speaker-disjoint ten-label Speech Commands wave reduces the frozen Whisper-small MLP head from 256 to 96 hidden units. Mean accuracy is 0.969055 and macro-F1 is 0.969777, compared with 0.974756 and 0.975024 for the 256-unit head. Mean head p95 is 0.138113 ms versus 0.154144 ms, and each checkpoint is 308,361 bytes versus 806,921 bytes. This is an advisory latency/footprint candidate. Source labels remain outside the HyperReactor four-way policy mapping and Trigger replay is effect-free.
+
+
+
+## SLUE-HVB hidden64 weighted partial-revision candidate
+
+The hidden64 weighted-final partial-revision pair is documented in ../evidence/SLUE-HVB-PARTIAL-REVISION-HIDDEN64-WEIGHTED-WAVE-20270101.md. It improves mean final accuracy from 0.914583 to 0.918750 versus the public compact96 head, reduces head p95 from 0.160483 to 0.153554 ms and shrinks each checkpoint from 606,985 to 409,737 bytes. Both files are marked advisory-candidate. Partial inputs defer, overlap rows abstain and execution remains effect-free.
 

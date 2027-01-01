@@ -1,0 +1,96 @@
+{
+  "schema": "hyperreactor.slue-hvb.partial-revision-hidden64-weighted-wave/1",
+  "generated_at": "2027-01-01",
+  "model": {
+    "head": "64-unit weighted-final partial-revision fusion MLP",
+    "execution_authorized": false
+  },
+  "runs": [
+    {
+      "resource": "gpuhub-a",
+      "seed": 181,
+      "checkpoint_bytes": 409737,
+      "checkpoint_sha256": "5ab33f22ccf45a0f6aaf4438023400b7ee2b04d321bbf7d3dea2a80518e2ac48",
+      "metrics": {
+        "final_all_accuracy": 0.9291666666666667,
+        "final_macro_f1": 0.9291654368999462,
+        "non_overlap_rows": 194,
+        "final_non_overlap_accuracy": 0.9587628865979382,
+        "overlap_rows": 46,
+        "overlap_forced_abstain_rate": 1.0,
+        "threshold": 0.7,
+        "selective_rows": 185,
+        "selective_coverage_over_non_overlap": 0.9536082474226805,
+        "selective_accuracy": 0.9783783783783784,
+        "partial_rows": 480,
+        "partial_policy_defer_rate": 1.0,
+        "p95_ms_head_only": 0.164536
+      },
+      "lifecycle": {
+        "revision_receipt_order": [
+          "queued",
+          "finalized",
+          "stale-rejected"
+        ],
+        "partial_status": "defer",
+        "final_status": "suggestion_or_abstain",
+        "overlap_status": "abstain",
+        "cancelled_and_late_status": "abstain",
+        "event_count": 960,
+        "partial_defer_rate": 1.0,
+        "stale_abstain_rate": 1.0,
+        "overlap_final_abstain_rate": 1.0
+      }
+    },
+    {
+      "resource": "gpuhub-b",
+      "seed": 182,
+      "checkpoint_bytes": 409737,
+      "checkpoint_sha256": "5c315cf4e39bac912d8f053dbe1d7c482dfa7203c340bb85f11d00f269ce87fa",
+      "metrics": {
+        "final_all_accuracy": 0.9083333333333333,
+        "final_macro_f1": 0.9083269671504965,
+        "non_overlap_rows": 194,
+        "final_non_overlap_accuracy": 0.9432989690721649,
+        "overlap_rows": 46,
+        "overlap_forced_abstain_rate": 1.0,
+        "threshold": 0.7,
+        "selective_rows": 184,
+        "selective_coverage_over_non_overlap": 0.9484536082474226,
+        "selective_accuracy": 0.9619565217391305,
+        "partial_rows": 480,
+        "partial_policy_defer_rate": 1.0,
+        "p95_ms_head_only": 0.142572
+      },
+      "lifecycle": {
+        "revision_receipt_order": [
+          "queued",
+          "finalized",
+          "stale-rejected"
+        ],
+        "partial_status": "defer",
+        "final_status": "suggestion_or_abstain",
+        "overlap_status": "abstain",
+        "cancelled_and_late_status": "abstain",
+        "event_count": 960,
+        "partial_defer_rate": 1.0,
+        "stale_abstain_rate": 1.0,
+        "overlap_final_abstain_rate": 1.0
+      }
+    }
+  ],
+  "comparison": {
+    "prior_compact96_mean_accuracy": 0.9145833333333333,
+    "new_mean_accuracy": 0.91875,
+    "prior_compact96_mean_p95_ms": 0.160483,
+    "new_mean_p95_ms": 0.153554,
+    "prior_compact96_checkpoint_bytes": 606985,
+    "new_checkpoint_bytes": 409737
+  },
+  "limitations": [
+    "35/70/100 percent prefix augmentation is offline",
+    "partial inputs defer and overlap abstains",
+    "final revision loss weighted 1.5x",
+    "query/none only and effect-free"
+  ]
+}
