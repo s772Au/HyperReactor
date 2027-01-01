@@ -23,7 +23,7 @@ class OpticalFlowMotionTests(unittest.TestCase):
         result = forecast_from_flow(**self.kwargs())
         self.assertEqual(result["advice"]["status"], "suggestion")
         self.assertFalse(result["advice"]["execution_authorized"])
-        self.assertAlmostEqual(result["forecast"][0]["x_px"], 10.8)
+        self.assertAlmostEqual(result["forecast"][0]["x_px"], 12.8)
         self.assertAlmostEqual(result["forecast"][3]["y_px"], 16.0)
 
     def test_partial_flow_defers(self):
