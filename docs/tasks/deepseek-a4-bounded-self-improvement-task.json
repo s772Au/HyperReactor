@@ -93,5 +93,3 @@
   },
   "decision": "retain A4 as an MVP for bounded append-only task creation and keep all failure evidence. Promotion remains blocked pending the independent hardening gate."
 }
-
-
