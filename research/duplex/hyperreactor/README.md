@@ -206,7 +206,7 @@ A second classical comparison is summarized in [evidence/MOT17-DIS-OPTICAL-FLOW-
 
 ## Public checkpoint bundle for Harness
 
-The selected small outputs from both GPUHub servers are now available in checkpoints/20270101/ with a machine-readable manifest and loading boundary. The bundle includes 130 non-empty Torch checkpoints under 5 MB each, totaling 66,529,306 bytes, including speech/text heads, target-presence and motion heads, optical-flow comparisons and their negative controls. The files remain advisory. Harness must keep the existing Trigger lifecycle, provenance and effect-free execution contract. Base-model snapshots, raw audio/video/frames, private derived datasets and the four large Faster R-CNN checkpoints are intentionally excluded.
+The selected small outputs from both GPUHub servers are now available in checkpoints/20270101/ with a machine-readable manifest and loading boundary. The bundle includes 132 non-empty Torch checkpoints under 5 MB each, totaling 68,923,564 bytes, including speech/text heads, target-presence and motion heads, optical-flow comparisons and their negative controls. The files remain advisory. Harness must keep the existing Trigger lifecycle, provenance and effect-free execution contract. Base-model snapshots, raw audio/video/frames, private derived datasets and the four large Faster R-CNN checkpoints are intentionally excluded.
 
 
 
@@ -368,3 +368,8 @@ The proposal-only association EMA candidate is summarized in [evidence/MOT17-DET
 ## Transcript-consistency augmentation advisory candidate
 
 The fresh two-server SLUE-HVB transcript-consistency augmentation wave is summarized in [evidence/SLUE-HVB-ASR-CONSISTENCY-AUG4-WAVE-20270101.md](evidence/SLUE-HVB-ASR-CONSISTENCY-AUG4-WAVE-20270101.md) and [evidence/SLUE-HVB-ASR-CONSISTENCY-AUG4-WAVE-20270101.json](evidence/SLUE-HVB-ASR-CONSISTENCY-AUG4-WAVE-20270101.json). Its source is [hvb_asr_consistency_head.py](hvb_asr_consistency_head.py). Three bounded deletion, substitution, truncation and repetition variants are trained per row. The fresh seeds 171 and 172 reach mean clean accuracy 0.943750 and corrupted accuracy 0.925000, with clean selective accuracy 0.973088 at mean coverage 0.956186 and mean head p95 0.188317 ms. Both checkpoints are advisory-candidate artifacts only. They preserve query-or-none semantics, forced overlap abstention and execution_authorized=false.
+
+
+### SLUE-HVB consistency variants=4 diagnostic
+
+The [variants=4 consistency wave](evidence/SLUE-HVB-ASR-CONSISTENCY-V4-WAVE-20270101.md) tests four bounded transcript corruptions per row at a 0.75 threshold. Mean clean accuracy is 0.943750, corrupted accuracy is 0.914583 and head p95 is 0.254188 ms. It is retained as a diagnostic negative control because the three-variant seed wave has better corrupted robustness and latency.

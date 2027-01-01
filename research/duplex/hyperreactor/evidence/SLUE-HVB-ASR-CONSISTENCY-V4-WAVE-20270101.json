@@ -1,0 +1,94 @@
+{
+  "schema": "hyperreactor.slue-hvb.asr-consistency-v4-wave/1",
+  "source": "ASAPP SLUE-HVB / Gridspace-Stanford Harper Valley",
+  "license": "CC BY 4.0",
+  "augmentation": "bounded transcript deletion/substitution/prefix truncation/repetition, 4 variants per training row",
+  "seeds": [
+    181,
+    182
+  ],
+  "threshold": 0.75,
+  "status": "diagnostic-negative-control",
+  "runs": [
+    {
+      "resource": "gpuhub-a",
+      "seed": 181,
+      "metrics": {
+        "clean_accuracy": 0.9458333333333333,
+        "clean_macro_f1": 0.9458323929234882,
+        "corrupt_accuracy": 0.9125,
+        "corrupt_macro_f1": 0.9124620060790274,
+        "non_overlap_rows": 194,
+        "clean_non_overlap_accuracy": 0.9587628865979382,
+        "corrupt_non_overlap_accuracy": 0.9226804123711341,
+        "overlap_forced_abstain_rate": 1.0,
+        "threshold": 0.75,
+        "clean_selective_rows": 183,
+        "clean_selective_coverage": 0.9432989690721649,
+        "clean_selective_accuracy": 0.9672131147540983,
+        "corrupt_selective_rows": 179,
+        "corrupt_selective_coverage": 0.9226804123711341,
+        "corrupt_selective_accuracy": 0.9608938547486033,
+        "asr_empty_rows": 0,
+        "p95_ms_head_only": 0.263799
+      },
+      "variants_per_row": 4,
+      "checkpoint_path": "hvb-asr-consistency-v4-gpuhub-a-20270101/result.pt",
+      "checkpoint_bytes": 1197129,
+      "checkpoint_sha256": "978d805c79c0cb82728e2c336dc3e0a3d1d419eb14a560173ff13e29355c7eff"
+    },
+    {
+      "resource": "gpuhub-b",
+      "seed": 182,
+      "metrics": {
+        "clean_accuracy": 0.9416666666666667,
+        "clean_macro_f1": 0.9416666666666667,
+        "corrupt_accuracy": 0.9166666666666666,
+        "corrupt_macro_f1": 0.9166435120866907,
+        "non_overlap_rows": 194,
+        "clean_non_overlap_accuracy": 0.9587628865979382,
+        "corrupt_non_overlap_accuracy": 0.9226804123711341,
+        "overlap_forced_abstain_rate": 1.0,
+        "threshold": 0.75,
+        "clean_selective_rows": 180,
+        "clean_selective_coverage": 0.9278350515463918,
+        "clean_selective_accuracy": 0.9777777777777777,
+        "corrupt_selective_rows": 178,
+        "corrupt_selective_coverage": 0.9175257731958762,
+        "corrupt_selective_accuracy": 0.9550561797752809,
+        "asr_empty_rows": 0,
+        "p95_ms_head_only": 0.244577
+      },
+      "variants_per_row": 4,
+      "checkpoint_path": "hvb-asr-consistency-v4-gpuhub-b-20270101/result.pt",
+      "checkpoint_bytes": 1197129,
+      "checkpoint_sha256": "6128bfcf3923cc60bb2694a6a60d9a0a533b3a7d5060fd3c8b2c4f84d6fa1b39"
+    }
+  ],
+  "mean_metrics": {
+    "clean_accuracy": 0.94375,
+    "clean_macro_f1": 0.9437495297950774,
+    "corrupt_accuracy": 0.9145833333333333,
+    "corrupt_macro_f1": 0.914552759082859,
+    "clean_non_overlap_accuracy": 0.9587628865979382,
+    "corrupt_non_overlap_accuracy": 0.9226804123711341,
+    "clean_selective_coverage": 0.9355670103092784,
+    "clean_selective_accuracy": 0.9724954462659381,
+    "corrupt_selective_coverage": 0.9201030927835052,
+    "corrupt_selective_accuracy": 0.9579750172619421,
+    "p95_ms_head_only": 0.25418799999999997
+  },
+  "comparison_to_aug4": {
+    "clean_accuracy": 0.94375,
+    "corrupt_accuracy": 0.925,
+    "clean_selective_accuracy": 0.9730876540339456,
+    "clean_selective_coverage": 0.9561855670103092,
+    "p95_ms_head_only": 0.188317,
+    "note": "Four variants preserve clean accuracy but reduce corrupted accuracy and selective coverage while increasing p95, so this wave is diagnostic and not a candidate."
+  },
+  "contract": {
+    "query_or_none_only": true,
+    "overlap_status": "abstain",
+    "execution_authorized": false
+  }
+}
