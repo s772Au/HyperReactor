@@ -13,7 +13,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use crate::Rights;
 use std::fs::{self, File, OpenOptions};
-use std::io::{Read, Write};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
 pub const SCHEMA_VERSION: u32 = 1;
@@ -663,22 +663,93 @@ impl CheckpointStore {
         name.push_str(".lock");
         path.with_file_name(name)
     }
+    fn lock_path_is_owned(lock_path: &Path, locked: &File) -> bool {
+        let Some(identity) = file_identity(locked) else {
+            return false;
+        };
+        let Ok(along_path) = File::open(lock_path) else {
+            return false;
+        };
+        file_identity(&along_path) == Some(identity)
+    }
+
+    fn marker_reclaimable(file: &mut File) -> bool {
+        const MAX_MARKER_BYTES: u64 = 256;
+        if file.seek(SeekFrom::Start(0)).is_err() {
+            return false;
+        }
+        let mut bytes = Vec::new();
+        {
+            let mut limited = (&mut *file).take(MAX_MARKER_BYTES + 1);
+            if limited.read_to_end(&mut bytes).is_err() {
+                return false;
+            }
+        }
+        if bytes.len() as u64 > MAX_MARKER_BYTES {
+            return false;
+        }
+        let Ok(text) = std::str::from_utf8(&bytes) else {
+            return false;
+        };
+        let text = text.trim();
+        if text.is_empty() {
+            return true;
+        }
+        let Ok(pid) = text.parse::<u32>() else {
+            return false;
+        };
+        pid == std::process::id() || process_alive(pid) == Some(false)
+    }
     fn acquire_lock(path: &Path) -> Result<(PathBuf, File), CheckpointError> {
         let lock_path = Self::lock_path_for(path);
-        for attempt in 0..2 {
-            match OpenOptions::new().write(true).create_new(true).open(&lock_path) {
-                Ok(mut file) => {
-                    let _ = writeln!(file, "{}", std::process::id());
-                    let _ = file.sync_all();
-                    return Ok((lock_path, file));
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && attempt == 0 => {
-                    let stale = fs::read_to_string(&lock_path).ok().and_then(|s| s.trim().parse::<u32>().ok()).and_then(process_alive) == Some(false);
-                    if stale { let _ = fs::remove_file(&lock_path); continue; }
+        // The OS lock is the exclusive ownership proof across new processes;
+        // the kernel releases it when its owner dies. Opening and locking are
+        // separate steps, so an owner's Drop can unlink the path after this
+        // handle opened the old inode. Verify the path still names the locked
+        // inode, and retry a bounded number of times when it does not.
+        for _ in 0..8 {
+            let mut file = OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .open(&lock_path)
+                .map_err(|e| CheckpointError::Io(format!("{}: {e}", lock_path.display())))?;
+            match file.try_lock() {
+                Ok(()) => {}
+                Err(std::fs::TryLockError::WouldBlock) => {
                     return Err(CheckpointError::Locked(lock_path.display().to_string()));
                 }
-                Err(e) => return Err(CheckpointError::Io(format!("{}: {e}", lock_path.display()))),
+                Err(std::fs::TryLockError::Error(e)) => {
+                    return Err(CheckpointError::Io(format!("{}: {e}", lock_path.display())));
+                }
             }
+            if !Self::lock_path_is_owned(&lock_path, &file) {
+                // This handle names an unlinked/replaced inode; releasing it
+                // without touching the path lets the next attempt claim the
+                // marker that actually exists now.
+                drop(file);
+                continue;
+            }
+            // The marker may still belong to a live process using the older
+            // create_new/PID protocol (which does not take the OS lock). Do not
+            // rewrite or truncate it: release our brief OS lock and refuse.
+            // Only an empty, dead-PID or self-PID marker may be reclaimed.
+            if !Self::marker_reclaimable(&mut file) {
+                drop(file);
+                return Err(CheckpointError::Locked(lock_path.display().to_string()));
+            }
+            if !Self::lock_path_is_owned(&lock_path, &file) {
+                drop(file);
+                continue;
+            }
+            if let Err(e) = file.seek(SeekFrom::Start(0)) {
+                return Err(CheckpointError::Io(format!("{}: {e}", lock_path.display())));
+            }
+            let _ = file.set_len(0);
+            let _ = writeln!(file, "{}", std::process::id());
+            let _ = file.sync_all();
+            return Ok((lock_path, file));
         }
         Err(CheckpointError::Locked(lock_path.display().to_string()))
     }
@@ -740,6 +811,8 @@ impl CheckpointStore {
 }
 impl Drop for CheckpointStore {
     fn drop(&mut self) {
+        // Unlink before releasing the OS lock so a replacement owner that
+        // creates a fresh marker cannot have this owner delete it.
         let _ = fs::remove_file(&self.lock_path);
         let _ = self.lock.sync_all();
     }
@@ -1127,4 +1200,346 @@ pub(crate) fn process_alive(pid: u32) -> Option<bool> {
         return None;
     }
     Some(proc.join(pid.to_string()).exists())
+}
+
+#[cfg(unix)]
+fn file_identity(file: &File) -> Option<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    let metadata = file.metadata().ok()?;
+    Some((metadata.dev(), metadata.ino()))
+}
+
+#[cfg(windows)]
+fn file_identity(file: &File) -> Option<(u32, u64)> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle,
+    };
+    // SAFETY: the handle stays valid for the call and `info` is a writable,
+    // zero-initialized BY_HANDLE_FILE_INFORMATION filled by the OS.
+    let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+    let ok = unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) };
+    if ok == 0 {
+        return None;
+    }
+    let index = ((info.nFileIndexHigh as u64) << 32) | info.nFileIndexLow as u64;
+    Some((info.dwVolumeSerialNumber, index))
+}
+
+#[cfg(not(any(unix, windows)))]
+fn file_identity(file: &File) -> Option<()> {
+    let _ = file;
+    None
+}
+
+#[cfg(test)]
+mod lock_tests {
+    use super::*;
+    use std::io::{Seek, SeekFrom};
+    use std::process::{Child, Command, Stdio};
+    use std::sync::Barrier;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+
+    fn scratch(tag: &str) -> (PathBuf, PathBuf) {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let seq = NEXT.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "hr-checkpoint-lock-{tag}-{}-{stamp}-{seq}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("state.json");
+        (dir, path)
+    }
+
+    // A shared OS lock keeps the marker text readable while still conflicting
+    // with the exclusive lock a second owner must acquire. That is the exact
+    // state in which the old PID-only protocol reads a dead PID and deletes
+    // the live marker; the OS-lock protocol must refuse it instead.
+    fn held_readable_os_lock(lock_path: &Path, pid: u32) -> File {
+        let mut file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(lock_path)
+            .unwrap();
+        writeln!(file, "{pid}").unwrap();
+        file.sync_all().unwrap();
+        file.try_lock_shared().expect("fixture holds the OS lock");
+        file
+    }
+
+    // An exclusive OS lock blocks other handles from reading the marker on
+    // Windows; read it through the owning store's handle instead.
+    fn marker_text(store: &mut CheckpointStore) -> String {
+        store.lock.seek(SeekFrom::Start(0)).unwrap();
+        let mut text = String::new();
+        store.lock.read_to_string(&mut text).unwrap();
+        text.trim().to_owned()
+    }
+
+    #[test]
+    fn a_dead_pid_marker_with_a_live_os_lock_refuses_a_second_owner() {
+        let (dir, path) = scratch("dead-pid-live-lock");
+        let lock_path = CheckpointStore::lock_path_for(&path);
+        let holder = held_readable_os_lock(&lock_path, u32::MAX);
+        match CheckpointStore::open(&path) {
+            Err(CheckpointError::Locked(at)) => assert!(at.contains("state.json.lock")),
+            Ok(_) => panic!(
+                "a lock held by an OS file lock must not be reclaimed from its stale PID text"
+            ),
+            Err(other) => panic!("expected Locked, got {other:?}"),
+        }
+        assert!(
+            lock_path.exists(),
+            "a refused acquisition must leave the owner's lock marker in place"
+        );
+        assert_eq!(
+            fs::read_to_string(&lock_path).unwrap().trim(),
+            u32::MAX.to_string()
+        );
+        drop(holder);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_dead_process_marker_without_an_os_owner_is_reclaimed() {
+        let (dir, path) = scratch("dead-pid-reclaim");
+        let lock_path = CheckpointStore::lock_path_for(&path);
+        fs::write(&lock_path, format!("{}\n", u32::MAX)).unwrap();
+        let mut store =
+            CheckpointStore::open(&path).expect("dead process leftover can be reopened");
+        assert_eq!(marker_text(&mut store), std::process::id().to_string());
+        drop(store);
+        assert!(
+            !lock_path.exists(),
+            "clean Drop removes its own lock marker"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_live_owner_refuses_a_second_store_until_drop() {
+        let (dir, path) = scratch("live-owner");
+        let lock_path = CheckpointStore::lock_path_for(&path);
+        let mut first = CheckpointStore::open(&path).unwrap();
+        assert_eq!(marker_text(&mut first), std::process::id().to_string());
+        assert!(matches!(
+            CheckpointStore::open(&path),
+            Err(CheckpointError::Locked(_))
+        ));
+        drop(first);
+        assert!(!lock_path.exists());
+        let second = CheckpointStore::open(&path).expect("dropped owner releases the lock");
+        drop(second);
+        assert!(!lock_path.exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    struct ChildGuard(Option<Child>);
+
+    impl ChildGuard {
+        fn stop(&mut self) {
+            if let Some(mut child) = self.0.take() {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+        }
+    }
+
+    impl Drop for ChildGuard {
+        fn drop(&mut self) {
+            self.stop();
+        }
+    }
+
+    // Spawned as a real second live process by the regression below; a direct
+    // run without the guard variable returns immediately.
+    #[test]
+    fn live_pid_marker_helper() {
+        if std::env::var_os("HR_CHECKPOINT_LOCK_LIVE_HELPER").is_none() {
+            return;
+        }
+        loop {
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+    }
+
+    #[test]
+    fn a_live_other_pid_marker_without_an_os_owner_refuses_and_is_preserved() {
+        let (dir, path) = scratch("live-pid-marker");
+        let lock_path = CheckpointStore::lock_path_for(&path);
+        let mut helper = ChildGuard(Some(
+            Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "checkpoint::lock_tests::live_pid_marker_helper",
+                    "--nocapture",
+                ])
+                .env("HR_CHECKPOINT_LOCK_LIVE_HELPER", "1")
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .expect("spawn live marker helper"),
+        ));
+        let pid = helper.0.as_ref().unwrap().id();
+        assert_eq!(
+            process_alive(pid),
+            Some(true),
+            "helper must be a live process"
+        );
+        let original = format!("{pid}\n");
+        fs::write(&lock_path, &original).unwrap();
+        match CheckpointStore::open(&path) {
+            Err(CheckpointError::Locked(_)) => {}
+            Ok(_) => panic!("a marker naming another live process must not be reclaimed"),
+            Err(other) => panic!("expected Locked, got {other:?}"),
+        }
+        assert_eq!(
+            fs::read_to_string(&lock_path).unwrap(),
+            original,
+            "a live legacy owner's marker must stay byte-identical"
+        );
+        helper.stop();
+        let mut store = CheckpointStore::open(&path)
+            .expect("the same marker becomes reclaimable once its PID is dead");
+        assert_eq!(marker_text(&mut store), std::process::id().to_string());
+        drop(store);
+        assert!(
+            !lock_path.exists(),
+            "clean Drop removes its own lock marker"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_self_pid_marker_without_an_os_owner_is_reclaimed() {
+        let (dir, path) = scratch("self-pid-reclaim");
+        let lock_path = CheckpointStore::lock_path_for(&path);
+        fs::write(&lock_path, format!("{}\n", std::process::id())).unwrap();
+        let mut store = CheckpointStore::open(&path)
+            .expect("this process's residual PID marker is reclaimable");
+        assert_eq!(marker_text(&mut store), std::process::id().to_string());
+        drop(store);
+        assert!(!lock_path.exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_empty_marker_without_an_os_owner_is_reclaimed() {
+        let (dir, path) = scratch("empty-marker");
+        let lock_path = CheckpointStore::lock_path_for(&path);
+        fs::write(&lock_path, "").unwrap();
+        let mut store =
+            CheckpointStore::open(&path).expect("an empty residual marker is reclaimable");
+        assert_eq!(marker_text(&mut store), std::process::id().to_string());
+        drop(store);
+        assert!(!lock_path.exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_unparsable_marker_without_an_os_owner_is_refused_and_preserved() {
+        let (dir, path) = scratch("unparsable-marker");
+        let lock_path = CheckpointStore::lock_path_for(&path);
+        let original = "unknown-owner\n";
+        fs::write(&lock_path, original).unwrap();
+        match CheckpointStore::open(&path) {
+            Err(CheckpointError::Locked(_)) => {}
+            Ok(_) => panic!("a non-empty marker that is not a PID must not be reclaimed"),
+            Err(other) => panic!("expected Locked, got {other:?}"),
+        }
+        assert_eq!(fs::read_to_string(&lock_path).unwrap(), original);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_unlinked_or_replaced_marker_is_not_claimed_through_a_stale_handle() {
+        let (dir, path) = scratch("stale-inode");
+        let lock_path = CheckpointStore::lock_path_for(&path);
+        let mut old = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&lock_path)
+            .unwrap();
+        old.try_lock().unwrap();
+        writeln!(old, "{}", std::process::id()).unwrap();
+        // The old owner unlinks the path while this handle still names the old inode.
+        fs::remove_file(&lock_path).unwrap();
+        assert!(
+            !CheckpointStore::lock_path_is_owned(&lock_path, &old),
+            "an unlinked inode must not own the missing path"
+        );
+        let mut replacement = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&lock_path)
+            .unwrap();
+        writeln!(replacement, "{}", std::process::id()).unwrap();
+        replacement.try_lock().unwrap();
+        assert!(
+            !CheckpointStore::lock_path_is_owned(&lock_path, &old),
+            "a stale handle must not own the replacement marker"
+        );
+        assert!(
+            CheckpointStore::lock_path_is_owned(&lock_path, &replacement),
+            "the path's current locked inode matches"
+        );
+        drop(replacement);
+        drop(old);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn concurrent_first_open_has_one_owner_and_drop_releases_the_marker() {
+        let (dir, path) = scratch("concurrent-first-open");
+        const THREADS: usize = 8;
+        let start = Barrier::new(THREADS);
+        let finish = Barrier::new(THREADS);
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::scope(|scope| {
+            for _ in 0..THREADS {
+                let path = &path;
+                let start = &start;
+                let finish = &finish;
+                let tx = tx.clone();
+                scope.spawn(move || {
+                    start.wait();
+                    let opened = CheckpointStore::open(path);
+                    tx.send(opened.is_ok()).unwrap();
+                    finish.wait();
+                    drop(opened);
+                });
+            }
+        });
+        drop(tx);
+        let results: Vec<bool> = rx.into_iter().collect();
+        assert_eq!(results.len(), THREADS);
+        assert_eq!(
+            results.iter().filter(|won| **won).count(),
+            1,
+            "exactly one concurrent opener may own the marker"
+        );
+        let lock_path = CheckpointStore::lock_path_for(&path);
+        assert!(
+            !lock_path.exists(),
+            "the winning Drop removed the marker after releasing its lock"
+        );
+        let mut next = CheckpointStore::open(&path).expect("a later opener owns a fresh marker");
+        assert_eq!(marker_text(&mut next), std::process::id().to_string());
+        drop(next);
+        assert!(!lock_path.exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
 }
