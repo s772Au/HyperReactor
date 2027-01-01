@@ -1,10 +1,7 @@
 # HyperReactor local model adaptation
 
 This directory records the 2026-12-31 GPUHUB training wave and keeps the small
-model adapters that can be reviewed with the rest of the duplex research. The
-trained checkpoints remain in an external local training workspace
-outside this repository. This public tree contains source, fixtures, hashes and summarized
-metrics, so a checkout never silently downloads or executes a model.
+model adapters that can be reviewed with the rest of the duplex research. Selected small trained checkpoints are published under checkpoints/20270101/ for Harness replay and comparison. Base-model snapshots, raw data and heavy detector weights remain outside this repository. The public tree contains source, fixtures, hashes, metrics and this explicitly listed checkpoint bundle, so a checkout never silently downloads or executes a model.
 
 ## What is included
 
@@ -101,7 +98,7 @@ python research/duplex/hyperreactor/speech_commands_head.py \
 
 The captured GPUHUB environment records Python 3.12.3, PyTorch 2.7.1+cu126 and CUDA runtime 12.6 on both servers. GPUHUB-A reports driver 595.84 and GPUHUB-B reports driver 595.91.07. The complete hardware and command snapshot is in `environment.json`.
 
-Each robust command writes a JSON result and a sibling `.pt` checkpoint below the `--out` path. Keep those outputs outside the checkout. This public tree commits source, SHA-256 checkpoint hashes and summarized metrics only. It contains no model weights or private training artifacts.
+Each robust command writes a JSON result and a sibling .pt checkpoint below the --out path. The selected small outputs are mirrored in checkpoints/20270101/ with SHA-256 entries in its manifest. Private base snapshots, raw training artifacts and heavy detector checkpoints remain outside the checkout.
 
 ## GPUHub local audio replay
 
@@ -205,3 +202,9 @@ The two-server Farneback optical-flow and detector-region comparison is summariz
 ## MOT17 DIS optical-flow comparison
 
 A second classical comparison is summarized in [evidence/MOT17-DIS-OPTICAL-FLOW-WAVE-20270101.md](evidence/MOT17-DIS-OPTICAL-FLOW-WAVE-20270101.md) and [evidence/mot17-dis-optical-flow-wave-20270101.json](evidence/mot17-dis-optical-flow-wave-20270101.json). OpenCV DIS is slightly better than Farneback on this sequence but remains weaker than constant velocity on oracle tracks. It is retained as a negative method comparison.
+
+
+## Public checkpoint bundle for Harness
+
+The selected small outputs from both GPUHub servers are now available in checkpoints/20270101/ with a machine-readable manifest and loading boundary. The bundle includes 54 non-empty Torch checkpoints under 5 MB each, including speech/text heads, target-presence and motion heads, optical-flow comparisons and their negative controls. The files remain advisory. Harness must keep the existing Trigger lifecycle, provenance and effect-free execution contract. Base-model snapshots, raw audio/video/frames, private derived datasets and the four large Faster R-CNN checkpoints are intentionally excluded.
+

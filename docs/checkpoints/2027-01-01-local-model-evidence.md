@@ -1,6 +1,6 @@
 # 2027-01-01 · Local speech and specialist Trigger evidence
 
-This checkpoint records two effect-free GPUHub experiments and one bounded deployment smoke. The public record contains metrics and limitations only. Raw audio, checkpoints, credentials and local paths remain private.
+This checkpoint records two effect-free GPUHub experiments and one bounded deployment smoke. The public record contains metrics and limitations plus a selected small checkpoint bundle for Harness. Raw audio, base-model snapshots, heavy detector weights, credentials and local paths remain private.
 
 ## AMI partial, revision and overlap replay
 
@@ -250,3 +250,11 @@ The replay exercised suggestions, partial defer, stale, revoked, cancelled and l
 ## MOT17 DIS optical-flow comparison
 
 A second two-server OpenCV DIS medium comparison used the authoritative 299-frame MOT17-02-FRCNN split. Oracle DIS ADE/FDE/p95 FDE was 3.561255/5.634242/22.372927 px, versus constant velocity 1.288644/2.128255/7.566373 px. Detector-region DIS ADE/FDE was 9.665991/9.838188 px versus constant velocity 10.728086/11.831056 px, with 0.536479 missing-history rate. Calibration degraded on both servers. This is a negative classical-method comparison with strict, effect-free Trigger replay.
+
+
+## Selected checkpoint weights for Harness
+
+The two GPUHub runs produced 54 non-empty small Torch checkpoints totaling 27,120,462 bytes. They are published with SHA-256 provenance in research/duplex/hyperreactor/checkpoints/20270101/manifest.json and a loading boundary in the bundle README at research/duplex/hyperreactor/checkpoints/20270101/README.md. Advisory candidates, diagnostics and negative controls are labeled separately. These weights support Harness replay and Pareto comparisons only. They do not grant Trigger authority.
+
+The publication intentionally excludes Whisper and DistilBERT base snapshots, raw audio/video/frames, private parquet-derived data, zero-byte outputs and the four approximately 77 MB Faster R-CNN checkpoints. Those artifacts remain in the private GPUHub workspace.
+
