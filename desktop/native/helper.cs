@@ -1085,12 +1085,12 @@ public static class Helper {
       if (devW <= 0 || devH <= 0) return ReplyErr(seq, "capture_failed", "empty device region");
       byte[] bytes;
       int outW, outH, outOriginX, outOriginY;
-      bool uniform;
+      bool nonUniform;
       using (Bitmap source = new Bitmap(devW, devH, PixelFormat.Format24bppRgb)) {
         using (Graphics graphics = Graphics.FromImage(source)) {
           graphics.CopyFromScreen(snapshot.originX + devX, snapshot.originY + devY, 0, 0, new Size(devW, devH), CopyPixelOperation.SourceCopy);
         }
-        uniform = NonUniform(source);
+        nonUniform = NonUniform(source);
         if (scale == "css") {
           using (Bitmap resized = new Bitmap(roiW, roiH, PixelFormat.Format24bppRgb)) {
             using (Graphics graphics = Graphics.FromImage(resized)) {
@@ -1110,7 +1110,7 @@ public static class Helper {
         + ",\"format\":\"" + format + "\",\"scale\":\"" + scale + "\",\"width\":" + outW.ToString(CultureInfo.InvariantCulture)
         + ",\"height\":" + outH.ToString(CultureInfo.InvariantCulture) + ",\"originDevX\":" + outOriginX.ToString(CultureInfo.InvariantCulture)
         + ",\"originDevY\":" + outOriginY.ToString(CultureInfo.InvariantCulture) + ",\"bytes\":" + bytes.Length.ToString(CultureInfo.InvariantCulture)
-        + ",\"nonUniform\":" + B(!uniform) + ",\"clientWidth\":" + clientW.ToString(CultureInfo.InvariantCulture)
+        + ",\"nonUniform\":" + B(nonUniform) + ",\"clientWidth\":" + clientW.ToString(CultureInfo.InvariantCulture)
         + ",\"clientHeight\":" + clientH.ToString(CultureInfo.InvariantCulture) + "}");
       string fields = "\"width\":" + outW.ToString(CultureInfo.InvariantCulture)
         + ",\"height\":" + outH.ToString(CultureInfo.InvariantCulture)
