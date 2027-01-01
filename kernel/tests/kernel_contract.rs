@@ -2565,7 +2565,11 @@ fn catch_up_at_checkpoint_ceiling_round_trips() {
     assert_eq!(k.finish(first, Decision::Renew), Outcome::Continued);
 
     let mut turns = k.ready(6_553_700_000, |_| true);
-    assert_eq!(turns.len(), 1, "one current round starts while debt is retained");
+    assert_eq!(
+        turns.len(),
+        1,
+        "one current round starts while debt is retained"
+    );
     assert_eq!(k.tick_ledger(h).unwrap().owed_pending, 65_536);
     k.fail(turns.pop().unwrap());
 
