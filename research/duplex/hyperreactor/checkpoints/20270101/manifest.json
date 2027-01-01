@@ -1,8 +1,8 @@
 {
   "schema": "hyperreactor.checkpoint-bundle/v1",
   "generated_utc": "2027-01-01",
-  "count": 82,
-  "total_bytes": 48136522,
+  "count": 86,
+  "total_bytes": 52925038,
   "scope": "Non-empty Torch checkpoints below 5 MB from the two GPUHub training runs",
   "loading": "Use the public source adapters and torch.load(path, map_location=\"cpu\", weights_only=False) for inspection. Checkpoints are advisory artifacts and do not authorize effects.",
   "exclusions": [
@@ -585,6 +585,34 @@
       "source_artifact": "mot17-target-presence-narrow-gpuhub-b-20270101/result.pt",
       "bytes": 14029,
       "sha256": "ee4d175d7c1826f002661cff150e71a810acc1738278de8444833d1f9530f3ae",
+      "status": "advisory-candidate"
+    },
+    {
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/ami-real-head-small-balanced-gpuhub-a-20270101.pt",
+      "source_artifact": "ami-real-head-small-balanced-gpuhub-a-20270101/result.pt",
+      "bytes": 1197129,
+      "sha256": "3faccde03523d2651e1e1b676942c981fb6b2ab531ff3a666d42cb24a4813694",
+      "status": "negative-control"
+    },
+    {
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/ami-real-head-small-balanced-gpuhub-b-20270101.pt",
+      "source_artifact": "ami-real-head-small-balanced-gpuhub-b-20270101/result.pt",
+      "bytes": 1197129,
+      "sha256": "84081a499a0be4727c2e1b748a886d56122a57a997cab85e430dde2bc7f456e2",
+      "status": "negative-control"
+    },
+    {
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/ami-real-head-small-mildbalanced-gpuhub-a-20270101.pt",
+      "source_artifact": "ami-real-head-small-mildbalanced-gpuhub-a-20270101/result.pt",
+      "bytes": 1197129,
+      "sha256": "69daeffa2aa6f9c9e98fee7bbb6efcc651bb068c3fda7fcc76af98340638062b",
+      "status": "advisory-candidate"
+    },
+    {
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/ami-real-head-small-mildbalanced-gpuhub-b-20270101.pt",
+      "source_artifact": "ami-real-head-small-mildbalanced-gpuhub-b-20270101/result.pt",
+      "bytes": 1197129,
+      "sha256": "57f2df6fd3f18da09f579662c863edfaa0c2e401c67bf9de4e06b409d8ff8777",
       "status": "advisory-candidate"
     }
   ]
