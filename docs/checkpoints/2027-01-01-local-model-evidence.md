@@ -40,6 +40,21 @@ A Dragonrange RTX 4060 Laptop GPU with CUDA enabled loaded the pinned `openai/wh
 
 The smoke preserved strict receipt order, `execution_authorized=false` and `effect_invoked=false`. It validates base-checkpoint loading and tensor-shape compatibility on Dragonrange. Random tensors were used, so this does not measure microphone capture, AEC, natural speech, ASR quality, text quality, or device effects. The first setup attempt failed before model load and is excluded from metrics.
 
+## Mixed duplex and specialist sustained load
+
+Both GPUHub RTX 4090D servers loaded Whisper-tiny, multilingual DistilBERT, a four-class control head and target/motion heads, then completed 64 serialized mixed iterations per server through the same effect-free adapter contract.
+
+| metric | GPUHub-A | GPUHub-B | mean |
+| --- | ---: | ---: | ---: |
+| audio p50 / p95 (ms) | 2.821280 / 2.841937 | 2.727131 / 2.755178 | 2.774205 / 2.798557 |
+| text + control p50 / p95 (ms) | 2.438338 / 2.469498 | 2.011034 / 2.125290 | 2.224686 / 2.297394 |
+| target + motion heads p50 / p95 (ms) | 0.160848 / 0.171120 | 0.129974 / 0.141645 | 0.145411 / 0.156382 |
+| mixed total p50 / p95 (ms) | 5.417204 / 5.460120 | 4.864847 / 4.992902 | 5.141025 / 5.226511 |
+
+Output shapes were Whisper `[1,1500,384]`, text `[4,10,768]`, control `[4,4]`, target `[32,3]` and motion `[32,2]`. Mean peak allocation was 697.652344 MiB. Both runs kept strict receipt order, `execution_authorized=false` and `effect_invoked=false`.
+
+This is a compatibility and latency run with random tensors and authored text. It does not measure natural multimodal quality, microphone capture, AEC, camera input, network transport or device effects. Two earlier submissions were excluded after an empty remote result and a GPUHub Torch monitoring-API incompatibility. Retry2 used the compatible no-argument memory API and completed on both servers.
+
 ## Promotion boundary
 
 These results support adapter and lifecycle integration. They do not promote a policy model. Independent multilingual speech, real overlap and echo, live capture timing, real target trajectories and Host receipt tests remain required before any production decision.
@@ -98,6 +113,7 @@ The public metrics above were produced by the following bounded runs. Raw audio,
 | control stability | same control checkpoints, GPUHub-A/B same environment | `authored-control-stability-long-gpuhub-a/b-20270101` | `authored_control_stability.py --iterations 100000` |
 | Dragonrange deployment | control checkpoint, Python 3.14.4, PyTorch 2.14.0.dev20260613+cu126, Transformers 5.12.1, RTX 4060 Laptop GPU | `dragonrange-authored-control-smoke-20270101` | `dragonrange_authored_control_head_smoke.py` |
 | Dragonrange base models | `openai/whisper-tiny` plus `distilbert-base-multilingual-cased`, Python 3.14.4, PyTorch 2.14.0.dev20260613+cu126, Transformers 5.12.1, RTX 4060 Laptop GPU | `dragonrange-base-models-smoke-retry1-20270101` | `dragonrange_base_models_smoke.py` |
+| Mixed duplex and specialist load | Whisper-tiny, multilingual DistilBERT and synthetic target/motion heads on GPUHub-A/B RTX 4090D | `duplex-mixed-sustained-retry2-gpuhub-a/b-20270101` | `duplex_mixed_sustained_load.py --iterations 64` |
 
 The pinned local model snapshot tree hashes are `openai/whisper-tiny = b25f88706d8be199912b8a18baae0efe9fbd0f87c5ead68b3a7bfa759eb0bb4c` and `distilbert-base-multilingual-cased = ed9b1d00896155293e1a8c202fb52989c7f2dbde95b60fce5b9b0f11a0b8e503`. The AMI metadata hash is `4a542004067f4b105c6c76a3a558bb4ae48a3ae7037132c65d1b6cd861fcc79d`.
 
