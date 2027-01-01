@@ -1,7 +1,7 @@
 # 当前主线
 
-更新时间：2027-01-01 21:04 UTC
-核验基线：`origin/main` `14b38ba2a86b9ec727a93179833b682d0062af03`
+更新时间：2027-01-01 21:11 UTC
+核验基线：`origin/main` `f54c81d6648099e948816edb1a8132d29d3d09cd`
 
 ## 已核验完成
 
@@ -280,8 +280,8 @@
 ## 2027-01-01 QA 缺陷治理循环（20:58 UTC）
 
 
-## 2027-01-01 QA 缺陷治理循环（21:04 UTC）
 
-- 当前核验基线为 `origin/main` `14b38ba2a86b9ec727a93179833b682d0062af03`（#1104 研究合入）。开放 PR 快照 5 个：**#1101**（本账本刷新，docs-only）、**#1106**（本代理 checkpoint bounded-read + manifest advisory status vocabulary，head `12f42c78`，base `14b38ba2`，5 文件/2 原子 commit，独立复审 PASS、root 24 passed/1 skipped、CI 运行中）、**#1105**（协作者并行 checkpoint-loader bounded-read 候选，head `01f11b9c`，base `14b38ba2`，仅 checkpoint_loader.py/test 两文件、8 条 bounded 测试，3 CI 中 core 运行中；与本代理 #1106 有同组件并行候选，最终只合并一个，需按复核/覆盖决定 superseded）、**#1103**（fix(harness): restore checked-in A1 proposal evaluator，base `fca53791`，非 QA 修复/claim）与 **#1102**（chore(kernel): gate test-only scheduler expiry helper，base `fca53791`，非 QA 修复/claim）。
-- 开放 Issue 现为 10 个（较上次 11 减少 1：Issue #514 已不在开放列表，非本代理自动关闭；本代理 QA 机械关闭 0）。当前 `qa-checkpoint-loader-bounded-read` 五文件 claim 保持 active（#1106）；#1105 为协作者同组件 bounded-read 并行候选，未修改本 claim 文件之外的任何源码。
-- #1106 的两提交与复核闭环见上节；本账本刷新记录并行候选与 issue 变化，等待复核/合并决定。
+## 2027-01-01 QA 缺陷治理循环（21:11 UTC）
+
+- 当前核验基线为 `origin/main` `f54c81d6648099e948816edb1a8132d29d3d09cd`（`Merge PR #1108: Publish MOT17 detector-proposal alpha95t6 advisory validation`，研究合入；此前 #1107 static BF16、#1104 packed int8 研究依次合入）。开放 PR 快照仍 5 个：**#1101**（本账本刷新，docs-only）、**#1106**（本代理 bounded-read + manifest advisory status vocabulary，head `12f42c78`，base `14b38ba2`，5 文件/2 提交，三项 CI 中 core 运行中；等待 rebase/复核决定）、**#1105**（协作者并行 bounded-read 候选，head `d171c638`，base `f54c81d6`，仅两 loader/test 文件，CI 重跑中；缺新状态支持仍会拒当前 manifest）、**#1103**（fix(harness): restore checked-in A1 proposal evaluator，base `14b38ba2`）与 **#1102**（chore(kernel): gate test-only scheduler expiry helper，base `14b38ba2`）。开放 Issue 10 个（#514 由维护方关闭，QA 机械关闭 0）。
+- 并行候选 #1105 已由协作者 rebase 至当前 main 并重跑 CI；本代理 #1106 保持更强五文件方案（bounded-read + 当前 manifest 新状态可读 + 文档/计数），其 CI 结束后按安静窗口 rebase；最终只保留一个 bounded-read PR，另一按 superseded 关闭并保留证据。claim `qa-checkpoint-loader-bounded-read` 保持 active（五文件）。

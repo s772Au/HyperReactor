@@ -1,7 +1,7 @@
 # 文件认领
 
-更新时间：2027-01-01 21:04 UTC
-核验基线：`origin/main` `14b38ba2a86b9ec727a93179833b682d0062af03`
+更新时间：2027-01-01 21:11 UTC
+核验基线：`origin/main` `f54c81d6648099e948816edb1a8132d29d3d09cd`
 
 当前仅有 `docs/coordination/` 认领与 qa-checkpoint-loader-bounded-read 一个短期认领；qa-checkpoint-loader-bounded-read 认领 `research/duplex/hyperreactor/checkpoint_loader.py`、`research/duplex/hyperreactor/test_checkpoint_loading_safety.py`、`research/duplex/hyperreactor/evidence/mot17-velocity-smoothing-alpha95-20270101.json`、`research/duplex/hyperreactor/checkpoints/20270101/README.md`、`research/duplex/hyperreactor/README.md`（调用方：公共 checkpoint bundle 安全加载入口；反例：`read_text`/`read_bytes` 在校验前无界读取 manifest/checkpoint，超大或替换文件在拒绝前耗尽内存；先红后绿）；#1088 已在三项 GitHub CI 全绿后 squash 合入 `85ed7244`，释放 `qa-audit-journal-drop-count` 的五个代码与文档文件认领；重复候选 #1093 已关闭。其余历史代码 claims 均已释放，研究 PR 仍按独立证据审查。
 
