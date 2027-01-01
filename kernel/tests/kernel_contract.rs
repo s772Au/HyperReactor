@@ -2551,3 +2551,33 @@ fn hot_limit_edits_lower_max_fires_and_reject_past_expiry_without_bypass() {
     assert_eq!(events[1].version, version(3));
     assert_eq!(events[2].at_us, 700 * MS);
 }
+
+#[test]
+fn catch_up_at_checkpoint_ceiling_round_trips() {
+    use hyperreactor_kernel::checkpoint::{export_kernel, restore_kernel};
+
+    let mut k = Kernel::new(1);
+    let mut config = missed_config(Missed::CatchUp, Some(65_536), 1);
+    config.limits.expires_at_us = Some(10_000_000_000);
+    let h = reg(&mut k, 0, config);
+
+    let first = k
+        .trigger(h, Event::Timer, 0, model)
+        .expect("first round at zero");
+    assert_eq!(k.finish(first, Decision::Renew), Outcome::Continued);
+
+    let mut turns = k.ready(6_553_700_000, |_| true);
+    assert_eq!(
+        turns.len(),
+        1,
+        "one current round starts while debt is retained"
+    );
+    assert_eq!(k.tick_ledger(h).unwrap().owed_pending, 65_536);
+    k.fail(turns.pop().unwrap());
+
+    let checkpoint = export_kernel(&k).expect("legal ceiling debt exports");
+    let mut restored = Kernel::new(1);
+    let handles = restore_kernel(&mut restored, &checkpoint).expect("ceiling debt restores");
+    assert_eq!(handles.len(), 1);
+    assert_eq!(restored.tick_ledger(h).unwrap().owed_pending, 65_536);
+}

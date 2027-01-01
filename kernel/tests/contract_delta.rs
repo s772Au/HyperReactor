@@ -3172,3 +3172,22 @@ fn feed_max_bytes_rule() {
         Ok(())
     );
 }
+
+#[test]
+fn schedule_max_catch_up_matches_checkpoint_ceiling() {
+    let over = with(periodic(), |c| {
+        c.schedule.missed = Missed::CatchUp;
+        c.schedule.max_catch_up = Some(65_537);
+    });
+    expect_rule(
+        &over,
+        "schedule.max_catch_up.ceiling",
+        "schedule.max_catch_up",
+    );
+
+    let at_ceiling = with(periodic(), |c| {
+        c.schedule.missed = Missed::CatchUp;
+        c.schedule.max_catch_up = Some(65_536);
+    });
+    assert_eq!(validate(&at_ceiling), Ok(()));
+}

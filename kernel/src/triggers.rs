@@ -26,6 +26,9 @@ use std::fmt;
 use std::num::{NonZeroU32, NonZeroU64};
 use std::sync::Arc;
 
+/// Maximum CatchUp debt retained per trigger and accepted by checkpoint restore.
+pub(crate) const MAX_CATCH_UP_DEBT: u32 = 65_536;
+
 /// The host maps each ID to a specific compiled revision, never to model-supplied paths.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Target {
