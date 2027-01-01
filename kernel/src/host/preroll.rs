@@ -919,6 +919,9 @@ pub struct PreRoll {
     generation: u64,
     /// Frames the host received but could not store, oldest first.
     dropped: VecDeque<(u32, String)>,
+    /// Capture tickets for slots this PreRoll discarded before the host could
+    /// observe their timeout. The Host drains and forgets them in the bridge.
+    forgotten_captures: Vec<adapter::Ticket>,
     /// The specification every planned block is sampled with.
     specs: HashMap<BlockKey, Arc<FeedSnapshot>>,
     /// Planned blocks whose feed names an encoding the media module does not
@@ -1006,6 +1009,7 @@ impl PreRoll {
             published: None,
             generation: 0,
             dropped: VecDeque::new(),
+            forgotten_captures: Vec::new(),
             specs: HashMap::new(),
             unusable: HashSet::new(),
             reported: HashMap::new(),
@@ -1028,6 +1032,8 @@ impl PreRoll {
     /// no capture behind. The encoder pool stays: its threads are idle, and
     /// the host reclaims them when it is dropped.
     pub fn clear(&mut self) {
+        let forgotten: Vec<adapter::Ticket> = self.slots.iter().filter_map(|slot| slot.ticket).collect();
+        self.forgotten_captures.extend(forgotten);
         if self.prewarmed_unused && self.submitted.is_empty() {
             // Drop and join the unused warm pool; nothing was ever encoded.
             self.pool = None;
@@ -1090,7 +1096,10 @@ impl PreRoll {
                 // A capture already on the wire is awaited even when its
                 // Trigger retires meanwhile; its reply or the reply timeout
                 // settles it and reports the result.
-                let keep = kept && ((live && firing) || slot.ticket.is_some());
+                // An unanswered capture must stay visible to the poll timeout
+                // loop even when its short retention window has elapsed;
+                // otherwise the slot disappears without forgetting its ticket.
+                let keep = slot.ticket.is_some() || (kept && live && firing);
                 if !keep && slot.rearm {
                     // The instant was waiting for a second capture that will
                     // not come: say so instead of dropping it silently.
@@ -1299,6 +1308,13 @@ impl PreRoll {
     fn purge_view(&mut self, trigger: Handle) {
         let feed = crate::prompt::VIEW_FEED_ID;
         let feed_id = feed.to_string();
+        let forgotten: Vec<adapter::Ticket> = self
+            .slots
+            .iter()
+            .filter(|slot| slot.trigger == trigger && slot.feed == feed)
+            .filter_map(|slot| slot.ticket)
+            .collect();
+        self.forgotten_captures.extend(forgotten);
         self.slots.retain(|slot| !(slot.trigger == trigger && slot.feed == feed));
         self.submitted
             .retain(|key, _| !(key.trigger == trigger && key.feed == feed));
@@ -3446,6 +3462,12 @@ impl PreRoll {
         &self.dropped
     }
 
+    /// Take capture tickets that were abandoned inside PreRoll and must be
+    /// forgotten by the Host bridge so they stop keeping the pump active.
+    pub(crate) fn take_forgotten_captures(&mut self) -> Vec<adapter::Ticket> {
+        std::mem::take(&mut self.forgotten_captures)
+    }
+
     /// Interaction observations currently in the bounded host log. A
     /// diagnostic for tests and audits; image content is what is delivered.
     pub fn recorded_interactions(&self) -> usize {
@@ -4134,6 +4156,70 @@ mod tests {
         assert_eq!(preroll.dropped().len(), 64, "the newest 64 rejected frames are retained");
         preroll.clear();
         assert!(preroll.dropped().is_empty(), "clear/estop must discard old frame-drop diagnostics");
+    }
+
+    #[test]
+    fn capture_ticket_cleanup_survives_view_purge_timeout_and_clear() {
+        use crate::host::{
+            HostDeps,
+            config::HostConfig,
+            testing::{RecordingDevice, scene},
+        };
+
+        let trigger = Handle { kernel: 9, slot: 0, generation: 1 };
+        let slot = |ticket: Option<adapter::Ticket>, feed: u32| Slot {
+            trigger,
+            version: 1,
+            deadline_us: 1_000,
+            feed,
+            instant_us: 1_000,
+            geometry: None,
+            scale: AdapterScale::Device,
+            lead_us: 0,
+            ticket,
+            generation: 0,
+            settled: false,
+            late: false,
+            remedial: false,
+            rearm: false,
+            expected: None,
+            report: None,
+            unknown: None,
+            failure: None,
+            live: false,
+        };
+
+        let mut preroll = PreRoll::default();
+        preroll.slots.push(slot(Some(adapter::Ticket::new(10)), crate::prompt::VIEW_FEED_ID));
+        preroll.slots.push(slot(Some(adapter::Ticket::new(11)), 1));
+        preroll.purge_view(trigger);
+        assert_eq!(preroll.slots.len(), 1, "only the view feed slot is purged");
+        assert_eq!(
+            preroll.take_forgotten_captures(),
+            vec![adapter::Ticket::new(10)],
+            "purging a view capture hands its ticket to the host for bridge cleanup"
+        );
+
+        // A ticketed slot whose retention expired before the reply grace must
+        // remain visible to the poll timeout loop; otherwise it is deleted
+        // without ever reaching forget_capture_request.
+        let mut config = HostConfig::default();
+        config.preroll.retention_us = 0;
+        let mut preroll = PreRoll::new(config, Arc::new(FrameStore::new()), None);
+        preroll.slots.push(slot(Some(adapter::Ticket::new(20)), 1));
+        let host = Host::new(
+            HostConfig::default(),
+            HostDeps::new(Arc::new(RecordingDevice::new(scene("https://example.com", 1, 1)))),
+        );
+        preroll.gc(&host, 2_000);
+        assert_eq!(preroll.slots.len(), 1, "gc keeps an unanswered capture until the poll timeout");
+
+        preroll.clear();
+        assert_eq!(
+            preroll.take_forgotten_captures(),
+            vec![adapter::Ticket::new(20)],
+            "clear/estop hands its pending capture tickets to the host"
+        );
     }
 }
 
