@@ -1,6 +1,6 @@
 # 可认领任务
 
-更新时间：2027-01-01 01:42 UTC
+更新时间：2027-01-01 01:57 UTC
 状态值使用 `available`、`claimed`、`blocked`、`review`、`done`。认领前必须先更新 `CLAIMS.md`。
 
 | ID | 优先级 | 目标 | 独占文件或目录 | 验收 | 状态 |
@@ -45,4 +45,4 @@
 | resource-runtime-identities | P1 | 为资源租约绑定隔离 runtime identity | `research/ops/`, `docs/` | focused scheduler tests、拒绝路径和独立复核 | done（#856） |
 
 | resident-transport-length | P1 | 复现同一 Host 多轮 `transport:length` 并保持不重放 | `kernel/src/transport/`, Resident Host tests | public/stub fixture、失败分类和不重放回归 | available（Issue #854） |
-| responses-function-call-fixture | P1 | 补 Responses function_call 无密钥解析回归 | `kernel/src/transport/`, model/host tests | function_call、普通文本、缺失与多项输出分层测试 | available（Issue #855） |
+| responses-function-call-fixture | P1 | 补 Responses function_call 无密钥解析回归 | `kernel/src/transport/`, model/host tests | 当前 main 已覆盖 function_call、普通文本、身份冲突、缺失和重复完成 | done（#855） |
