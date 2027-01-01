@@ -952,11 +952,14 @@ pub fn plan_compaction(
 
     let limit = report.limit;
     let mut total = report.total_tokens;
-    // A maxed total against a max-sized context is an upper-bound sentinel,
-    // so the estimator deliberately reports `fits = false` even though the
-    // representable values compare equal. Do not turn that sentinel back into
-    // an admitted compaction plan or emit edits based on an unknown total.
-    if !report.fits && total == u64::MAX && limit == u64::MAX {
+    // A maxed total is an upper-bound sentinel regardless of the context
+    // window: saturating arithmetic may hide an exact cost larger than
+    // `u64::MAX`. The estimator deliberately reports `fits = false` (even
+    // when the representable values compare equal against a max-sized
+    // context). Never emit edits based on an unknown total: subtracting
+    // known item costs from the sentinel could otherwise turn it into a
+    // bogus `Fits` plan.
+    if !report.fits && total == u64::MAX {
         return CompactionPlan {
             before_tokens: total,
             after_tokens: total,
