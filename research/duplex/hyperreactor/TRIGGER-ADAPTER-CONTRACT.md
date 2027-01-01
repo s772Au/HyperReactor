@@ -31,3 +31,9 @@ conflicting and stale cases to the same `defer` or `abstain` rules.
 configuration for the voice lane. Its headless self-test keeps the Trigger
 effect-free and records zero model requests until a trusted local indication is
 delivered.
+
+## Specialist observations
+
+Local OCR, object detection and motion forecasts use `specialist_observation_adapter.py` and the `hyperreactor.trigger.specialist-observation/1` schema. The envelope carries the specialist source and kind, model and input revisions, observation time, payload digest and lifecycle status. Incomplete results defer. Stale revisions, freshness failures, revocation, cancellation and low confidence abstain. These observations remain advisory and always set `execution_authorized=false`.
+
+The adapter does not map a target box, OCR region or forecast directly to a device action. A trusted Host or downstream Trigger must perform rights, receipt, cancellation and emergency-stop checks before any separate policy decision.
