@@ -37,3 +37,9 @@ This validates checkpoint compatibility and tensor shapes on Dragonrange. It doe
 ## Promotion boundary
 
 These results support adapter and lifecycle integration. They do not promote a policy model. Independent multilingual speech, real overlap and echo, live capture timing, real target trajectories and Host receipt tests remain required before any production decision.
+
+## Authored four-class control head
+
+A frozen multilingual DistilBERT head was trained on explicitly authored synthetic utterances for `stop`, `redirect`, `query` and `none` on both GPUHub servers. Each run used 240 training rows and 80 validation rows. Mean accuracy and macro-F1 were 1.000000 on this authored set, with mean head p95 of 0.180837 ms.
+
+Lifecycle probes covered final, partial, stale, overlap, cancelled and low-confidence inputs. Partial defer, each abstention path and strict receipt ordering held on both runs, and no event authorized execution. This is a label and lifecycle integration artifact only. It does not measure natural speech, ASR, microphone capture, AEC, streaming timing, device effects or production policy quality.
