@@ -1,6 +1,6 @@
 # 文件认领
 
-更新时间：2027-01-01 11:11 UTC
+更新时间：2027-01-01 11:32 UTC
 
 当前仅有 archive 批次认领与 `docs/coordination/` 认领；qa-archive-wave1 认领 checkpoint 与 archive_host 相关文件；PR #995 已在 `134aa71c` 合入并释放 budget 文件认领；已合入任务 #995、#977、#978、#980、#981、#975、#989、#990、#987、#993、#970、#973、#972、#966、#962 等已释放原认领，历史 #779–#922 认领保持释放。完成本 PR 后释放 docs 认领。
 
@@ -18,4 +18,4 @@
 
 #925 研究文档已释放其认领边界，保持 advisory。治理刷新已合入，docs/coordination/认领已释放。
 
-QA 更新（11:11 UTC）：#977 已在 `1e0a0c33`、#978 已在 `8bbf0ae7`、#980 已在 `3533f024`、#981 已在 `3767a6dc`、PR #995 已在 `134aa71c` 合入；#1000/#1001/#997/#968 当前开放；PR #989/#975/#966、#990、#987、#993 均已合入并释放认领；archive 波次开始认领 `kernel/src/checkpoint.rs` 与 `kernel/src/archive_host.rs`；本账本刷新仅占用 `docs/coordination/`。
+QA 更新（11:32 UTC）：#1001/#1002 已在主线 `53aaba42`/`0d21e83b` 合入并释放 Clippy 基线认领；#997（DR 长跑 harness）与 #968（本账本刷新）仍开放；本账本刷新仅占用 `docs/coordination/`。

@@ -1,7 +1,7 @@
 # 当前主线
 
-更新时间：2027-01-01 11:11 UTC
-核验基线：`origin/main` `53d91f2f9bf70885e6fb7a2479c633cf91e82b1f`
+更新时间：2027-01-01 11:32 UTC
+核验基线：`origin/main` `4007e88fc8a1b37e416cf3ffbed2a3a96ad7e9f7`
 
 ## 已核验完成
 
@@ -109,11 +109,11 @@
 - 该记录使用 reference transcript，源 taxonomy 没有 stop/redirect 标签，不能解释为 ASR、真人对话、实时延迟或生产 Trigger 准确率。
 - 当前主线已核验到 `1d31ff36a71a87e252cfc19581f6be4624908329`，没有待合入的代码 PR；本次治理刷新 #926 已合入。
 
-## 2027-01-01 QA 缺陷治理循环（11:11 UTC）
+## 2027-01-01 QA 缺陷治理循环（11:32 UTC）
 
-- 当前核验基线为 `origin/main` `53d91f2f9bf70885e6fb7a2479c633cf91e82b1f`（MOT17 文档推进，11:11 UTC 快照）；main CI 状态以 GitHub 实时为准，不宣称全绿。近期合入：`#977` CI ratchets → `1e0a0c33`（三项 CI 全绿）；`53d91f2f` MOT17 detector adapter evidence 与 `fb513b63` real-frame motion comparison 两份文档合入；`#980` Windows isolation → `3533f024`（三项 CI 全绿）；`#978` audit journal → `8bbf0ae7`（三项 CI 全绿）；`#981` EncodedBodyCache → `3767a6dc`；`#996` 文档 → `68db480b`；`#995` budget 3 提交批次 → `134aa71c`；`#987` trigger 文档 → `d005d55c`；`#993` → `01aedf4b`；`#990` Harness heartbeat lease → `7a4c1651`；`#989` preroll 3 提交批次 → `7e1af9ba`；`#975` admission 批次 → `0efa8bba`；`#963` research evaluator → `78ea97a7`；`#970` Harness Slice 2 → `e0d3768f`；`#973` mixed-load → `e06ea95e`；`#972` ACL drop → `dbb61f4c`（不自动关闭 #738）；`#962` → `69c90da6`；`#966` → `b6ee47fd`；`#979` → `071e7f37`；`#982` → `714099f7`；`#992` 等文档先后合入。`#958` 已关闭未合入；`#956` 曾合入 `9db455d4` 后 revert `226965c7`；`#949` 合入 `a870f1e2` 后 revert `e48f6f02`。
-- 开放 PR 审计快照 4 个：#968（本账本刷新，docs-only）、#1000（合入后 Clippy 回归修复，base `53d91f2f`，unix-adapter 通过、core/trigger-regression 运行中）、#1001（合入后 Clippy ratchet baseline 刷新，base `53d91f2f`，unix-adapter 通过、core/trigger-regression 运行中）、#997（dr 长跑测试纳入 sensor/effector 套件，base `1e0a0c33`，core CI 失败，需作者修复）。#977、#978、#980 已依次合入并从候选移除；无零歧义机械关闭项。主 CI 仅记录快照时观察，不宣称全绿。
-- 开放 Issue 仍为 16 个，本轮自动关闭 0 条；#967（Rust 1.99/1.101 Clippy baseline drift）已审计，需 pin 工具链与独立复核；#842、#738 继续保留 `needs-decision` 与客观意见；#916、#915、#894、#854、#946、#791、#727、#717、#514、#513、#493、#481、#10 保持 open，不自动关闭需产品/安全/架构决策或外部协作项。
-- 清理记录：#957 与 #958 代码差异完全一致（15 files，+666/-101；仅少 3 个 main 已合入研究文档），由 QA 以重复项关闭并引用 #958 与重开条件；随后 #958 被 Governance 关闭未合入，原分支/提交保留。#938、#956、#958、#960 均由 Governance 关闭（#960 为基线过旧的账本切片，现由本 PR 基于最新 main 重做）。#979/#982/#981/#980/#978/#977/#989/#963/#990/#987/#993/#995 已合入；#972 的合入不替代 #738 的生命周期契约与 Windows 实机验收。#977 的 core 失败需先修复再进入候选。
-- 协作历史：本轮一次强推误覆盖协作者 Naqug 的 3 个账本提交（`2a9f67f7`、`83e428fd`、`5202b182`）；已通过 merge commit `e40ee4f8` 恢复其祖先关系，最终文档以本快照事实为准。之后账本刷新采用 fast-forward，禁止覆盖协作者提交。
-- #959 门禁记录：外部协作者将分支强推为单提交 `812ba114` 并由维护者合入 `842b0a7d`，丢弃了 `kernel/tests/kernel_contract.rs` 的 4 个回归；QA 已留 post-merge 审计评论并由测试补救 PR #966（三个原子测试提交）在 `b6ee47fd` 合入恢复。已合入历史不改写；后续同模块批次保持单缺陷单提交与先红后绿门禁。#975 的三个原子提交（voice resume、legacy periodic due、Resident drain）已合入 `0efa8bba`；#989 的三个原子提交（诊断队列、capture ticket 回收、旧版本几何桶回收）已合入 `7e1af9ba`；#995 budget 的三个原子提交（8d035dcf trim_images、0a5834c9 protocol instructions、a4b9a31b voice query）已合入 `134aa71c`；#981 EncodedBodyCache 已在 `3767a6dc` 合入；#977 CI ratchets 已在 `1e0a0c33` 合入，三项 CI 全绿；#978 audit journal 已在 `8bbf0ae7`、#980 Windows isolation 已在 `3533f024` 合入，两项三项 CI 全绿。
+- 当前核验基线为 `origin/main` `4007e88fc8a1b37e416cf3ffbed2a3a96ad7e9f7`。#1001/#1002 已合入并清理近期 Clippy 基线漂移；MOT17 文档证据批次也已合入。main CI 状态以 GitHub 实时为准，不宣称全绿。
+- 开放 PR 审计快照 2 个：#997（DR 长跑测试纳入 sensor/effector 套件，head `ee7cf092`，unix-adapter 与 trigger-regression 通过，core 运行中）和 #968（本账本刷新，docs-only，需基于此基线复核）。已关闭/取代的 #1005 不再列为候选。
+- DR Win11 长跑已在镜像提交 `a02508b4860887b73fa2e4251da5699d3e279ada` 执行 `test:infra` 5 轮，5/5 通过，0 失败、0 超时。该镜像早于当前 main，结果只作为部署/资源基线，不替代当前提交的 CI。
+- 资源观察：DR 记录显示 Node 峰值约 63.5 MiB private、210 handles；rustc 编译峰值约 2.1 GiB private，不能归因于 Host 泄漏。原始日志留在 DR，不上传仓库。
+- 开放 Issue 仍按 GitHub 实时状态处理，本轮不自动关闭。审计结论必须逐项复现，不能把历史快照直接当成当前缺陷。
+- 协作规则：docs-only 账本不修改运行时代码；分支强推前先核对协作者提交，后续优先 fast-forward 或明确恢复祖先关系。
