@@ -5,6 +5,12 @@ SHA-256, then loads only those same in-memory bytes with torch.load and
 weights_only=True. It refuses negative controls unless the caller explicitly
 opts in.
 
+The manifest status vocabulary includes mixed-pareto-advisory,
+pareto-advisory-candidate and detector-proposal-advisory-comparison for
+advisory-only comparisons. They all require explicit opt-in through
+allow_statuses; the default remains {"advisory-candidate"} only and never
+authorizes an effect.
+
 Every read is bounded before validation: the manifest is read at most 1 MiB,
 each checkpoint at most its declared byte count (capped at 32 MiB), and a
 bundle may declare at most 256 MiB in total. Those fixed limits leave headroom
@@ -20,7 +26,16 @@ import json
 from pathlib import Path
 from typing import Any, Mapping
 
-_ALLOWED_STATUSES = frozenset({"advisory-candidate", "diagnostic", "negative-control"})
+_ALLOWED_STATUSES = frozenset(
+    {
+        "advisory-candidate",
+        "diagnostic",
+        "negative-control",
+        "mixed-pareto-advisory",
+        "pareto-advisory-candidate",
+        "detector-proposal-advisory-comparison",
+    }
+)
 _SCHEMA = "hyperreactor.checkpoint-bundle/v1"
 _MAX_MANIFEST_BYTES = 1 << 20
 _MAX_CHECKPOINT_BYTES = 32 << 20
