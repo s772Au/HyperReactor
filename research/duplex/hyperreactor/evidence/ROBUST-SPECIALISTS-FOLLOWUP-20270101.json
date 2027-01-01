@@ -1,0 +1,410 @@
+{
+  "schema": "hyperreactor.robust-specialists.followup/1",
+  "queue": {
+    "revision": 298,
+    "digest": "7d4420bc8d1cce9c5e8149cf8e37543a0a3e18ba7ebaf5cb24ce579bb52f5335",
+    "leases": 0
+  },
+  "target_seeds": [
+    81,
+    84
+  ],
+  "motion_seeds": [
+    83,
+    85
+  ],
+  "invalid_runs": [
+    {
+      "seed": 82,
+      "reason": "torch.norm(1) reduced the full batch to one scalar, so metrics were invalid and excluded"
+    }
+  ],
+  "target": {
+    "seeds": [
+      {
+        "seed": 81,
+        "checkpoint_sha256": "65d2721f3fa7c425fe1b96982de481982386670386e748aeb1bceb27f958fa26",
+        "slices": [
+          {
+            "slice": "clean",
+            "samples": 4096,
+            "present": 4096,
+            "occluded_present": 0,
+            "center_mae_normalized": 0.02682044729590416,
+            "center_p95_normalized": 0.06005054712295532,
+            "presence_precision": 1.0,
+            "presence_recall": 0.984619140625,
+            "occluded_presence_recall": null,
+            "false_positive_presence": 0,
+            "missed_presence": 63
+          },
+          {
+            "slice": "partial_occlusion",
+            "samples": 4096,
+            "present": 4096,
+            "occluded_present": 2281,
+            "center_mae_normalized": 0.03144849091768265,
+            "center_p95_normalized": 0.07660269737243652,
+            "presence_precision": 1.0,
+            "presence_recall": 0.95703125,
+            "occluded_presence_recall": 0.9285401139850943,
+            "false_positive_presence": 0,
+            "missed_presence": 176
+          },
+          {
+            "slice": "absent_target",
+            "samples": 4096,
+            "present": 2665,
+            "occluded_present": 0,
+            "center_mae_normalized": 0.026447122916579247,
+            "center_p95_normalized": 0.058407578617334366,
+            "presence_precision": 0.9591985428051002,
+            "presence_recall": 0.9879924953095685,
+            "occluded_presence_recall": null,
+            "false_positive_presence": 112,
+            "missed_presence": 32
+          }
+        ]
+      },
+      {
+        "seed": 84,
+        "checkpoint_sha256": "61d8eefab10243ba276773b9916b8411034e8394cd0956d88d6ab8fb6fc4e7e6",
+        "slices": [
+          {
+            "slice": "clean",
+            "samples": 4096,
+            "present": 4096,
+            "occluded_present": 0,
+            "center_mae_normalized": 0.024377264082431793,
+            "center_p95_normalized": 0.05573287606239319,
+            "presence_precision": 1.0,
+            "presence_recall": 0.990234375,
+            "occluded_presence_recall": null,
+            "false_positive_presence": 0,
+            "missed_presence": 40
+          },
+          {
+            "slice": "partial_occlusion",
+            "samples": 4096,
+            "present": 4096,
+            "occluded_present": 2232,
+            "center_mae_normalized": 0.02922363206744194,
+            "center_p95_normalized": 0.07223351299762726,
+            "presence_precision": 1.0,
+            "presence_recall": 0.96142578125,
+            "occluded_presence_recall": 0.9386200716845878,
+            "false_positive_presence": 0,
+            "missed_presence": 158
+          },
+          {
+            "slice": "absent_target",
+            "samples": 4096,
+            "present": 2680,
+            "occluded_present": 0,
+            "center_mae_normalized": 0.02374371327459812,
+            "center_p95_normalized": 0.055441904813051224,
+            "presence_precision": 0.9570397111913357,
+            "presence_recall": 0.9891791044776119,
+            "occluded_presence_recall": null,
+            "false_positive_presence": 119,
+            "missed_presence": 29
+          }
+        ]
+      }
+    ],
+    "aggregate": {
+      "clean": {
+        "center_mae_normalized": {
+          "mean": 0.025598855689167976,
+          "values": [
+            0.02682044729590416,
+            0.024377264082431793
+          ]
+        },
+        "center_p95_normalized": {
+          "mean": 0.057891711592674255,
+          "values": [
+            0.06005054712295532,
+            0.05573287606239319
+          ]
+        },
+        "presence_precision": {
+          "mean": 1.0,
+          "values": [
+            1.0,
+            1.0
+          ]
+        },
+        "presence_recall": {
+          "mean": 0.9874267578125,
+          "values": [
+            0.984619140625,
+            0.990234375
+          ]
+        }
+      },
+      "partial_occlusion": {
+        "center_mae_normalized": {
+          "mean": 0.030336061492562294,
+          "values": [
+            0.03144849091768265,
+            0.02922363206744194
+          ]
+        },
+        "center_p95_normalized": {
+          "mean": 0.07441810518503189,
+          "values": [
+            0.07660269737243652,
+            0.07223351299762726
+          ]
+        },
+        "presence_precision": {
+          "mean": 1.0,
+          "values": [
+            1.0,
+            1.0
+          ]
+        },
+        "presence_recall": {
+          "mean": 0.959228515625,
+          "values": [
+            0.95703125,
+            0.96142578125
+          ]
+        },
+        "occluded_presence_recall": {
+          "mean": 0.933580092834841,
+          "values": [
+            0.9285401139850943,
+            0.9386200716845878
+          ]
+        }
+      },
+      "absent_target": {
+        "center_mae_normalized": {
+          "mean": 0.025095418095588684,
+          "values": [
+            0.026447122916579247,
+            0.02374371327459812
+          ]
+        },
+        "center_p95_normalized": {
+          "mean": 0.056924741715192795,
+          "values": [
+            0.058407578617334366,
+            0.055441904813051224
+          ]
+        },
+        "presence_precision": {
+          "mean": 0.9581191269982179,
+          "values": [
+            0.9591985428051002,
+            0.9570397111913357
+          ]
+        },
+        "presence_recall": {
+          "mean": 0.9885857998935902,
+          "values": [
+            0.9879924953095685,
+            0.9891791044776119
+          ]
+        }
+      }
+    }
+  },
+  "motion": {
+    "seeds": [
+      {
+        "seed": 83,
+        "checkpoint_sha256": "2d5813341fe5c945489b31693c0ce6e7bdf57d7804bd816f123e23b8cc8cc7c5",
+        "slices": [
+          {
+            "slice": "clean",
+            "samples": 4096,
+            "missing_rate": 0.10205078125,
+            "model_mae_px": 0.9537228941917419,
+            "model_p95_px": 2.1171717643737793,
+            "constant_velocity_mae_px": 2.108920097351074,
+            "constant_velocity_p95_px": 9.861209869384766,
+            "model_better_fraction": 0.728515625
+          },
+          {
+            "slice": "missing_outlier_irregular",
+            "samples": 4096,
+            "missing_rate": 0.326416015625,
+            "model_mae_px": 2.4807159900665283,
+            "model_p95_px": 7.4181623458862305,
+            "constant_velocity_mae_px": 4.775877952575684,
+            "constant_velocity_p95_px": 15.354722023010254,
+            "model_better_fraction": 0.687744140625
+          },
+          {
+            "slice": "heavy_occlusion",
+            "samples": 4096,
+            "missing_rate": 0.4969482421875,
+            "model_mae_px": 3.658233642578125,
+            "model_p95_px": 11.64147663116455,
+            "constant_velocity_mae_px": 6.5360002517700195,
+            "constant_velocity_p95_px": 19.21187973022461,
+            "model_better_fraction": 0.70751953125
+          }
+        ]
+      },
+      {
+        "seed": 85,
+        "checkpoint_sha256": "6dcb06822a3e2fccbf5d5a8edba9a25e48bc86ce90a32ddea24ce5636b3b12ec",
+        "slices": [
+          {
+            "slice": "clean",
+            "samples": 4096,
+            "missing_rate": 0.09942626953125,
+            "model_mae_px": 0.9326971769332886,
+            "model_p95_px": 2.30281138420105,
+            "constant_velocity_mae_px": 2.089803695678711,
+            "constant_velocity_p95_px": 9.746500015258789,
+            "model_better_fraction": 0.754638671875
+          },
+          {
+            "slice": "missing_outlier_irregular",
+            "samples": 4096,
+            "missing_rate": 0.3277587890625,
+            "model_mae_px": 2.623128890991211,
+            "model_p95_px": 7.922196388244629,
+            "constant_velocity_mae_px": 4.817567825317383,
+            "constant_velocity_p95_px": 15.1906156539917,
+            "model_better_fraction": 0.6806640625
+          },
+          {
+            "slice": "heavy_occlusion",
+            "samples": 4096,
+            "missing_rate": 0.4957275390625,
+            "model_mae_px": 3.607797384262085,
+            "model_p95_px": 10.648441314697266,
+            "constant_velocity_mae_px": 6.458003044128418,
+            "constant_velocity_p95_px": 19.350305557250977,
+            "model_better_fraction": 0.6962890625
+          }
+        ]
+      }
+    ],
+    "aggregate": {
+      "clean": {
+        "model_mae_px": {
+          "mean": 0.9432100355625153,
+          "values": [
+            0.9537228941917419,
+            0.9326971769332886
+          ]
+        },
+        "model_p95_px": {
+          "mean": 2.2099915742874146,
+          "values": [
+            2.1171717643737793,
+            2.30281138420105
+          ]
+        },
+        "constant_velocity_mae_px": {
+          "mean": 2.0993618965148926,
+          "values": [
+            2.108920097351074,
+            2.089803695678711
+          ]
+        },
+        "constant_velocity_p95_px": {
+          "mean": 9.803854942321777,
+          "values": [
+            9.861209869384766,
+            9.746500015258789
+          ]
+        },
+        "model_better_fraction": {
+          "mean": 0.7415771484375,
+          "values": [
+            0.728515625,
+            0.754638671875
+          ]
+        }
+      },
+      "missing_outlier_irregular": {
+        "model_mae_px": {
+          "mean": 2.5519224405288696,
+          "values": [
+            2.4807159900665283,
+            2.623128890991211
+          ]
+        },
+        "model_p95_px": {
+          "mean": 7.67017936706543,
+          "values": [
+            7.4181623458862305,
+            7.922196388244629
+          ]
+        },
+        "constant_velocity_mae_px": {
+          "mean": 4.796722888946533,
+          "values": [
+            4.775877952575684,
+            4.817567825317383
+          ]
+        },
+        "constant_velocity_p95_px": {
+          "mean": 15.272668838500977,
+          "values": [
+            15.354722023010254,
+            15.1906156539917
+          ]
+        },
+        "model_better_fraction": {
+          "mean": 0.6842041015625,
+          "values": [
+            0.687744140625,
+            0.6806640625
+          ]
+        }
+      },
+      "heavy_occlusion": {
+        "model_mae_px": {
+          "mean": 3.633015513420105,
+          "values": [
+            3.658233642578125,
+            3.607797384262085
+          ]
+        },
+        "model_p95_px": {
+          "mean": 11.144958972930908,
+          "values": [
+            11.64147663116455,
+            10.648441314697266
+          ]
+        },
+        "constant_velocity_mae_px": {
+          "mean": 6.497001647949219,
+          "values": [
+            6.5360002517700195,
+            6.458003044128418
+          ]
+        },
+        "constant_velocity_p95_px": {
+          "mean": 19.281092643737793,
+          "values": [
+            19.21187973022461,
+            19.350305557250977
+          ]
+        },
+        "model_better_fraction": {
+          "mean": 0.701904296875,
+          "values": [
+            0.70751953125,
+            0.6962890625
+          ]
+        }
+      }
+    }
+  },
+  "limitations": [
+    "synthetic scenes and tracks only",
+    "target output is read-only observation and motion output is advisory",
+    "no real camera frames, trajectories, calibration, occlusion geometry or actuator effects"
+  ]
+}
+
