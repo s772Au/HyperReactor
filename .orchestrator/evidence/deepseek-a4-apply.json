@@ -1,0 +1,8 @@
+{
+  "schema": 1,
+  "task_id": "deepseek-harness-a4-hardening",
+  "action": "append_only_create",
+  "path": "docs/tasks/deepseek-a4/heldout-sample-2.json",
+  "evaluator": "ok"
+}
+
