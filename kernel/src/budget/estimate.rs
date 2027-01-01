@@ -273,6 +273,18 @@ fn score_tool_shapes(tools: &[ToolShape], rule: &TextRule) -> (Vec<ToolCost>, u6
     (out, tool_tokens)
 }
 
+/// Fixed request parts outside [`RequestShape`] that the host always serializes:
+/// top-level protocol instructions and a voice payload appended as its own
+/// trailing user message after the ordinary suffix.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct RequestExtras<'a> {
+    pub instructions: Option<&'a str>,
+    pub appended_user_text: Option<&'a str>,
+    /// Whether `suffix_parts` already serializes as a trailing user message,
+    /// so the appended message needs another per-item envelope.
+    pub suffix_message_present: bool,
+}
+
 /// Assemble a [`BudgetReport`] from pre-scored path segments, suffix parts and tools.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn assemble_report(
@@ -284,6 +296,7 @@ pub(crate) fn assemble_report(
     tools: Vec<ToolCost>,
     tool_tokens: u64,
     max_output: Option<u64>,
+    extras: RequestExtras<'_>,
 ) -> BudgetReport {
     let rule = model.text;
     let total_items: usize = path_segments.iter().map(|(_, s)| s.items.len()).sum();
@@ -291,7 +304,8 @@ pub(crate) fn assemble_report(
     let mut segments = Vec::with_capacity(path_segments.len());
     let mut text_tokens = 0u64;
     let mut image_tokens = 0u64;
-    let mut overhead_tokens = rule.per_request;
+    let instructions_tokens = extras.instructions.map_or(0, |text| rule.text_tokens(text));
+    let mut overhead_tokens = rule.per_request.saturating_add(instructions_tokens);
 
     for (index, &(segment_id, seg)) in path_segments.iter().enumerate() {
         let first_item = items.len();
@@ -353,6 +367,23 @@ pub(crate) fn assemble_report(
         });
     }
 
+    // A voice query is appended after assembly as its own user message; the
+    // ordinary suffix message already charges one per-item envelope. When the
+    // suffix had no real block, the volatile-notice placeholder already
+    // charged that envelope and the voice text joins the same message.
+    if let Some(text) = extras.appended_user_text {
+        let appended_text_tokens = rule.text_tokens(text);
+        let envelope = rule.per_block.saturating_add(if extras.suffix_message_present {
+            rule.per_item
+        } else {
+            0
+        });
+        let appended_tokens = appended_text_tokens.saturating_add(envelope);
+        text_tokens = text_tokens.saturating_add(appended_text_tokens);
+        overhead_tokens = overhead_tokens.saturating_add(envelope);
+        suffix_tokens = suffix_tokens.saturating_add(appended_tokens);
+    }
+
     let anchor = match anchor {
         Some(a) if segments.is_empty() => {
             notes.push(format!("anchor {a} ignored: the path is empty"));
@@ -394,7 +425,7 @@ pub(crate) fn assemble_report(
         sections: vec![
             Section {
                 kind: SectionKind::Framing,
-                tokens: rule.per_request,
+                tokens: rule.per_request.saturating_add(instructions_tokens),
                 units: 1,
             },
             Section {
@@ -466,5 +497,6 @@ pub fn estimate(request: &RequestShape, model: &ModelLimits) -> BudgetReport {
         tools,
         tool_tokens,
         request.max_output,
+        RequestExtras::default(),
     )
 }

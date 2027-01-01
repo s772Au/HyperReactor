@@ -26,7 +26,7 @@ pub use compaction::{
     Step, StepKind, plan_compaction,
 };
 pub(crate) use estimate::{
-    CachedSegmentCost, assemble_report, score_segment_items, score_tool_values,
+    CachedSegmentCost, RequestExtras, assemble_report, score_segment_items, score_tool_values,
 };
 pub use estimate::{
     BlockCost, BranchCost, BudgetReport, ImageCost, ItemCost, Section, SectionKind, SegmentCost,

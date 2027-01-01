@@ -1876,8 +1876,16 @@ fn assemble_with<R>(
         // Reserve the Host-generated volatile tail's tokens for this round's
         // estimate; `host/llm.rs` appends the same text to the final request
         // after assembly, and the placeholder never enters committed history.
+        let suffix_message_present = !parts.is_empty();
         parts.push(SuffixPart::Notice { text: super::notices::round_notice(host, round, now) });
-        let mut report = estimate_cached(host, recipe, &parts, tool_defs, max_output, &limits);
+        let instructions = body["instructions"].as_str().map(str::to_owned);
+        let voice_text = round.voice_payload.as_ref().map(|voice| voice.input_text());
+        let extras = budget::RequestExtras {
+            instructions: instructions.as_deref(),
+            appended_user_text: voice_text.as_deref(),
+            suffix_message_present,
+        };
+        let mut report = estimate_cached_with(host, recipe, &parts, tool_defs, max_output, &limits, extras);
         let mut lazy_path: Option<HistoryShape> = None;
         if !report.fits {
             let path = lazy_path.get_or_insert_with(|| history_shape(recipe));
@@ -1896,7 +1904,7 @@ fn assemble_with<R>(
                 });
             }
             let dropped =
-                degrade_suffix(host, recipe, &mut parts, tool_defs, max_output, &limits, &mut report);
+                degrade_suffix(host, recipe, &mut parts, tool_defs, max_output, &limits, extras, &mut report);
             if view_active && dropped > 0 {
                 return Err(AssemblyError::ViewUnavailable {
                     reason: format!(
@@ -2809,6 +2817,7 @@ fn cache_point_chain(recipe: &Recipe) -> Vec<&Arc<CachePoint>> {
     chain
 }
 
+#[cfg(test)]
 fn estimate_cached(
     host: &Host,
     recipe: &Recipe,
@@ -2816,6 +2825,18 @@ fn estimate_cached(
     tools: &[Value],
     max_output: Option<u32>,
     limits: &ModelLimits,
+) -> BudgetReport {
+    estimate_cached_with(host, recipe, parts, tools, max_output, limits, budget::RequestExtras::default())
+}
+
+fn estimate_cached_with(
+    host: &Host,
+    recipe: &Recipe,
+    parts: &[SuffixPart],
+    tools: &[Value],
+    max_output: Option<u32>,
+    limits: &ModelLimits,
+    extras: budget::RequestExtras<'_>,
 ) -> BudgetReport {
     let (sanitized, notes) = limits.sanitized();
     let chain = cache_point_chain(recipe);
@@ -2838,6 +2859,7 @@ fn estimate_cached(
         tool_costs.as_ref().clone(),
         tool_tokens,
         max_output.map(u64::from),
+        extras,
     )
 }
 
@@ -2935,9 +2957,7 @@ fn trim_images(
     limit: u64,
     measure: impl Fn(&[SuffixPart]) -> u64,
 ) -> bool {
-    let mut guard = 0;
-    while measure(parts) > limit && guard < 4096 {
-        guard += 1;
+    while measure(parts) > limit {
         let Some(index) = parts
             .iter()
             .position(|part| part.is_image() && !part.pinned())
@@ -2960,6 +2980,7 @@ fn degrade_suffix(
     tools: &[Value],
     max_output: Option<u32>,
     limits: &ModelLimits,
+    extras: budget::RequestExtras<'_>,
     report: &mut BudgetReport,
 ) -> usize {
     let before = parts.len();
@@ -2987,7 +3008,7 @@ fn degrade_suffix(
         // silently removing a pinned block.
         let Some(index) = candidate else { break };
         parts.remove(index);
-        *report = estimate_cached(host, recipe, parts, tools, max_output, limits);
+        *report = estimate_cached_with(host, recipe, parts, tools, max_output, limits, extras);
     }
     before - parts.len()
 }
@@ -3684,8 +3705,332 @@ mod tests {
         let tight = ModelLimits { context: 200, ..ModelLimits::deepseek() };
         let mut degradable = parts.clone();
         let mut report = estimate_cached(&host, &alt_recipe, &degradable, &tools_a, None, &tight);
-        let dropped = degrade_suffix(&host, &alt_recipe, &mut degradable, &tools_a, None, &tight, &mut report);
+        let dropped = degrade_suffix(&host, &alt_recipe, &mut degradable, &tools_a, None, &tight, budget::RequestExtras::default(), &mut report);
         assert_eq!(dropped, 1, "unpinned text part is dropped to try to fit tight context");
         assert_eq!(report, estimate(&alt_path, &degradable, &tools_a, None, &tight));
+    }
+
+    #[test]
+    fn capture_image_budget_trims_past_4096_unpinned_images_without_blaming_pinned() {
+        let limits = ModelLimits::deepseek();
+        let mut config = TriggerConfig::default();
+        config.capture.budget.max_images = Some(1);
+        let image = |index: usize, pinned: bool| SuffixPart::Image {
+            url: format!("data:image/png;base64,{index}"),
+            origin: None,
+            width: 1,
+            height: 1,
+            pinned,
+            captured_us: index as u64,
+            annotations: Vec::new(),
+            ephemeral: false,
+        };
+        let mut parts: Vec<SuffixPart> = (0..5000).map(|index| image(index, false)).collect();
+        let mut degradations = Vec::new();
+        apply_image_budget(&mut parts, &config, &Default::default(), &limits, &mut degradations);
+        assert_eq!(parts.len(), 1, "a one-image budget must trim all 4999 oldest unpinned images");
+        assert!(matches!(&parts[0], SuffixPart::Image { url, .. } if url == "data:image/png;base64,4999"), "the newest image survives");
+        assert!(degradations.iter().any(|degradation| matches!(degradation, Degradation::ImageBudget { dropped: 4999, reason, .. } if !reason.contains("every remaining image is pinned"))), "degradation reports the actual drop count, not pinned: {degradations:?}");
+        assert!(!degradations.iter().any(|degradation| degradation.reason().contains("cannot be met")), "the budget is met: {degradations:?}");
+
+        // Genuinely pinned images cannot be dropped; that report stays accurate.
+        let mut pinned = vec![image(1, true), image(2, true)];
+        let mut degradations = Vec::new();
+        apply_image_budget(&mut pinned, &config, &Default::default(), &limits, &mut degradations);
+        assert_eq!(pinned.len(), 2, "pinned images are never removed");
+        assert!(degradations.iter().any(|degradation| match degradation {
+            Degradation::ImageBudget { dropped: 0, reason, .. } => reason.contains("every remaining image is pinned"),
+            _ => false,
+        }), "only a truly all-pinned set carries the pinned reason: {degradations:?}");
+    }
+
+    fn extras_budget_fixture() -> (Host, Recipe) {
+        let host = Host::new(
+            super::super::config::HostConfig::default(),
+            super::super::HostDeps::new(Arc::new(super::super::testing::RecordingDevice::new(
+                super::super::testing::scene("https://example.com", 1, 1),
+            ))),
+        );
+        let root = CachePoint::committed(
+            vec![json!({"role": "system", "content": [{"type": "input_text", "text": "sys prompt"}]})],
+            Vec::new(),
+            Protocol::Functions,
+        )
+        .unwrap();
+        let child = CachePoint::for_test_branch(
+            &root,
+            vec![Arc::new(json!({"role": "user", "content": "history content"}))],
+        );
+        (host, Recipe::for_test(child))
+    }
+
+    #[test]
+    fn protocol_instructions_are_charged_on_identical_inputs_with_hint_text_deltas() {
+        let (host, recipe) = extras_budget_fixture();
+        let parts = vec![SuffixPart::Text { text: "look at the screen".into(), pinned: false }];
+        let tools = vec![
+            json!({"type": "function", "name": "click", "description": "Click", "parameters": {"type": "object"}}),
+            json!({"type": "function", "name": "move", "description": "Move", "parameters": {"type": "object"}}),
+        ];
+        let limits = ModelLimits {
+            context: 1_000_000,
+            max_output: 24,
+            default_output: 24,
+            ..ModelLimits::deepseek()
+        };
+        let instructions = |protocol: Protocol, hint: bool| {
+            Profile { protocol, ..Profile::default() }
+                .request_with_renewal(json!([]), Vec::new(), hint)["instructions"]
+                .as_str()
+                .map(str::to_owned)
+        };
+        let report = |protocol: Protocol, hint: bool, limits: &ModelLimits| {
+            let text = instructions(protocol, hint);
+            estimate_cached_with(
+                &host,
+                &recipe,
+                &parts,
+                &tools,
+                Some(24),
+                limits,
+                budget::RequestExtras { instructions: text.as_deref(), ..Default::default() },
+            )
+        };
+        let functions = report(Protocol::Functions, false, &limits);
+        assert_eq!(
+            functions,
+            estimate(&history_shape(&recipe), &parts, &tools, Some(24), &limits),
+            "Functions carries no instructions and keeps its exact previous budget"
+        );
+        assert_eq!(
+            functions.section(crate::budget::SectionKind::Framing),
+            limits.text.per_request
+        );
+        for protocol in [Protocol::Compact, Protocol::Symbols] {
+            let false_text = instructions(protocol, false).expect("protocol instructions");
+            let true_text = instructions(protocol, true).expect("protocol instructions");
+            match protocol {
+                Protocol::Compact => {
+                    assert!(true_text.ends_with(" R;"), "Compact hint adds renew grammar: {true_text}");
+                    assert!(!false_text.contains(" R;"), "Compact without hint omits renew grammar: {false_text}");
+                }
+                Protocol::Symbols => {
+                    assert!(true_text.contains("Append + to renew."), "Symbols hint adds renew text: {true_text}");
+                    assert!(!false_text.contains("Append + to renew."), "Symbols without hint omits renew text: {false_text}");
+                }
+                Protocol::Functions => unreachable!(),
+            }
+            let false_report = report(protocol, false, &limits);
+            let true_report = report(protocol, true, &limits);
+            for (hint, text, rep) in [(false, &false_text, &false_report), (true, &true_text, &true_report)] {
+                let text_tokens = limits.text.text_tokens(text);
+                assert!(text_tokens > 0, "{protocol:?} hint={hint} instructions are non-empty");
+                assert_eq!(
+                    rep.total_tokens,
+                    functions.total_tokens + text_tokens,
+                    "{protocol:?} hint={hint} charges exactly the instructions text with identical tools/suffix"
+                );
+                assert_eq!(
+                    rep.section(crate::budget::SectionKind::Framing),
+                    limits.text.per_request + text_tokens,
+                    "{protocol:?} hint={hint} instructions live in fixed framing"
+                );
+                assert_eq!(rep.text_tokens, functions.text_tokens, "instructions do not inflate suffix text");
+                assert_eq!(rep.suffix, functions.suffix, "suffix blocks are identical across protocols");
+                assert_eq!(rep.tools, functions.tools, "tool catalog is identical across protocols");
+                assert_eq!(
+                    rep.sections.iter().map(|section| section.tokens).sum::<u64>(),
+                    rep.total_tokens,
+                    "{protocol:?} hint={hint} section sum stays exact"
+                );
+            }
+            let hint_delta = true_report.total_tokens - false_report.total_tokens;
+            let text_delta = limits.text.text_tokens(&true_text) - limits.text.text_tokens(&false_text);
+            assert!(hint_delta > 0, "{protocol:?} hint=true text costs more than hint=false");
+            assert_eq!(
+                hint_delta, text_delta,
+                "{protocol:?} hint=true/false budget difference equals the exact text token difference"
+            );
+            assert_eq!(
+                true_report.section(crate::budget::SectionKind::Framing)
+                    - false_report.section(crate::budget::SectionKind::Framing),
+                text_delta
+            );
+
+            // The context that exactly fits Functions rejects both hint states.
+            let tight = ModelLimits { context: functions.total_tokens, ..limits.clone() };
+            let functions_tight = report(Protocol::Functions, false, &tight);
+            assert!(functions_tight.fits, "Functions fits the tight window");
+            assert_eq!(functions_tight.total_tokens, tight.context);
+            for (hint, text) in [(false, &false_text), (true, &true_text)] {
+                let rep = report(protocol, hint, &tight);
+                assert!(!rep.fits, "{protocol:?} hint={hint} is rejected in the Functions-only window");
+                assert_eq!(rep.over_tokens, limits.text.text_tokens(text));
+            }
+        }
+    }
+
+    #[test]
+    fn voice_without_real_suffix_shares_notice_envelope_and_empty_payload_charges_only_envelope() {
+        let (host, recipe) = extras_budget_fixture();
+        let parts = vec![SuffixPart::Notice { text: "[HR_CLOCK] now_ms=10".into() }];
+        let tools: Vec<Value> = Vec::new();
+        let limits = ModelLimits {
+            context: 1_000_000,
+            max_output: 24,
+            default_output: 24,
+            ..ModelLimits::deepseek()
+        };
+        let rule = limits.text;
+        let voice = "{\"voice_query\":{\"text\":\"open settings\"}}";
+        let estimate_extras = |appended_user_text, suffix_message_present, limits: &ModelLimits| {
+            estimate_cached_with(
+                &host,
+                &recipe,
+                &parts,
+                &tools,
+                Some(24),
+                limits,
+                budget::RequestExtras {
+                    instructions: None,
+                    appended_user_text,
+                    suffix_message_present,
+                },
+            )
+        };
+        let base = estimate_extras(None, false, &limits);
+        assert_eq!(base, estimate_cached(&host, &recipe, &parts, &tools, Some(24), &limits));
+        let voice_no_suffix = estimate_extras(Some(voice), false, &limits);
+        let expected_no_suffix = rule.per_block + rule.text_tokens(voice);
+        assert_eq!(
+            voice_no_suffix.total_tokens - base.total_tokens,
+            expected_no_suffix,
+            "suffix_message_present=false joins the notice message and adds no per-item envelope"
+        );
+        assert_eq!(voice_no_suffix.branch.suffix_tokens - base.branch.suffix_tokens, expected_no_suffix);
+        assert_eq!(voice_no_suffix.text_tokens - base.text_tokens, rule.text_tokens(voice));
+        assert_eq!(voice_no_suffix.overhead_tokens - base.overhead_tokens, rule.per_block);
+        assert_eq!(
+            voice_no_suffix.sections.iter().map(|section| section.tokens).sum::<u64>(),
+            voice_no_suffix.total_tokens
+        );
+        assert_ne!(
+            voice_no_suffix.total_tokens - base.total_tokens,
+            rule.per_item + rule.per_block + rule.text_tokens(voice),
+            "no-suffix voice must not double-charge the shared per-item envelope"
+        );
+        let voice_with_suffix = estimate_extras(Some(voice), true, &limits);
+        assert_eq!(
+            voice_with_suffix.total_tokens - voice_no_suffix.total_tokens,
+            rule.per_item,
+            "a real suffix message adds the extra per-item envelope for the voice message"
+        );
+
+        let empty_with_suffix = estimate_extras(Some(""), true, &limits);
+        assert_eq!(
+            empty_with_suffix.total_tokens - base.total_tokens,
+            rule.per_item + rule.per_block,
+            "an empty payload still appends a user message and block envelope"
+        );
+        assert_eq!(empty_with_suffix.text_tokens, base.text_tokens, "empty payload adds zero text tokens");
+        let empty_no_suffix = estimate_extras(Some(""), false, &limits);
+        assert_eq!(
+            empty_no_suffix.total_tokens - base.total_tokens,
+            rule.per_block,
+            "empty payload without a real suffix reuses the notice item envelope"
+        );
+    }
+
+    #[test]
+    fn instructions_and_voice_are_both_charged_and_huge_or_saturating_inputs_never_fit() {
+        let (host, recipe) = extras_budget_fixture();
+        let parts = vec![SuffixPart::Text { text: "look".into(), pinned: false }];
+        let tools = vec![json!({"type": "function", "name": "click", "description": "Click", "parameters": {"type": "object"}})];
+        let limits = ModelLimits {
+            context: 1_000_000,
+            max_output: 24,
+            default_output: 24,
+            ..ModelLimits::deepseek()
+        };
+        let rule = limits.text;
+        let instructions = "Actions first. Commands only. No labels or commentary. Each command ends with ;. Raw grammar: C x y; S text; A id;";
+        let voice = "{\"voice_query\":{\"text\":\"open settings\"}}";
+        let report = |instructions: Option<&str>, appended_user_text: Option<&str>, limits: &ModelLimits| {
+            estimate_cached_with(
+                &host,
+                &recipe,
+                &parts,
+                &tools,
+                Some(24),
+                limits,
+                budget::RequestExtras {
+                    instructions,
+                    appended_user_text,
+                    suffix_message_present: true,
+                },
+            )
+        };
+        let base = report(None, None, &limits);
+        let instructions_only = report(Some(instructions), None, &limits);
+        let voice_only = report(None, Some(voice), &limits);
+        let combined = report(Some(instructions), Some(voice), &limits);
+        let instruction_tokens = rule.text_tokens(instructions);
+        let voice_tokens = rule.per_item + rule.per_block + rule.text_tokens(voice);
+        assert_eq!(instructions_only.total_tokens - base.total_tokens, instruction_tokens);
+        assert_eq!(voice_only.total_tokens - base.total_tokens, voice_tokens);
+        assert_eq!(
+            combined.total_tokens - base.total_tokens,
+            instruction_tokens + voice_tokens,
+            "instructions and voice are both charged exactly once"
+        );
+        assert_eq!(
+            combined.total_tokens,
+            instructions_only.total_tokens + voice_only.total_tokens - base.total_tokens,
+            "the two fixed extras add linearly"
+        );
+        assert_eq!(
+            combined.section(crate::budget::SectionKind::Framing),
+            rule.per_request + instruction_tokens
+        );
+        assert_eq!(combined.branch.suffix_tokens, voice_only.branch.suffix_tokens);
+        assert_eq!(
+            combined.fixed_tokens(),
+            base.fixed_tokens() + instruction_tokens + voice_tokens,
+            "compaction cannot free either fixed extra"
+        );
+        assert_eq!(
+            combined.sections.iter().map(|section| section.tokens).sum::<u64>(),
+            combined.total_tokens
+        );
+
+        let tight = ModelLimits { context: base.total_tokens, ..limits.clone() };
+        let combined_tight = report(Some(instructions), Some(voice), &tight);
+        assert!(!combined_tight.fits, "the original window rejects instructions+voice");
+        assert_eq!(combined_tight.over_tokens, instruction_tokens + voice_tokens);
+        let huge = "x".repeat(100_000);
+        let huge_window = ModelLimits { context: base.total_tokens + 10, ..limits.clone() };
+        let huge_report = report(Some(instructions), Some(&huge), &huge_window);
+        let huge_cost = instruction_tokens + rule.per_item + rule.per_block + rule.text_tokens(&huge);
+        assert_eq!(huge_report.total_tokens, base.total_tokens + huge_cost);
+        assert!(!huge_report.fits, "a huge payload exceeds the window that fit the base request");
+        assert_eq!(huge_report.over_tokens, huge_report.total_tokens - huge_report.limit);
+
+        let saturated_limits = ModelLimits {
+            context: 100,
+            max_output: 24,
+            default_output: 24,
+            text: crate::budget::TextRule {
+                per_request: u64::MAX,
+                per_item: u64::MAX,
+                per_block: u64::MAX,
+                ..rule
+            },
+            ..limits.clone()
+        };
+        let saturated = report(Some(instructions), Some(voice), &saturated_limits);
+        assert!(!saturated.fits, "saturating arithmetic never wraps into a fit");
+        assert_eq!(saturated.total_tokens, u64::MAX);
+        assert_eq!(saturated.input_tokens, u64::MAX);
+        assert_eq!(saturated.over_tokens, u64::MAX - 100);
     }
 }

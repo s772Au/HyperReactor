@@ -1496,6 +1496,62 @@ fn voice_query_round_commits_through_scripted_transport_and_recording_device() {
     host.shutdown();
 }
 
+#[test]
+fn voice_query_payload_is_charged_to_the_context_budget_and_rejected_in_the_original_window() {
+    let voice_budget_doc = |context: u64| {
+        let mut trigger = voice_trigger(json!({"rpm_class": "voice"}), ALL_RIGHTS, "reactor");
+        trigger["input"] = json!({
+            "blocks": [{"kind": "text", "text": "constant prompt"}],
+            "tools": {"core": false, "tail": []}
+        });
+        let mut document = doc(Some(voice_on()), admission(2, 6, 1, 2), vec![trigger]);
+        document["budget"] = json!({
+            "model": {
+                "name": "voice-budget-test",
+                "context": context,
+                "max_output": 24,
+                "default_output": 24
+            }
+        });
+        document
+    };
+
+    // Measure the exact same trigger with an ordinary external event and no
+    // voice payload. This is the original budget the context must satisfy.
+    let mut control = boot_doc(voice_budget_doc(1_000_000));
+    assert_eq!(control.host.deliver(Event::ExternalChannel { channel: "voice".to_owned() }, NOW), 1);
+    assert_eq!(control.transport.len(), 1, "the non-voice control round sent its request");
+    let assembled: Vec<_> = events(&control.host)
+        .into_iter()
+        .filter(|event| event.kind == EventKind::RoundAssembled)
+        .collect();
+    assert_eq!(assembled.len(), 1, "control round assembled once");
+    let baseline = assembled[0].data["total_tokens"].as_u64().expect("total_tokens");
+    assert!(!serde_json::to_string(&control.transport.requests()[0].input).unwrap().contains("voice_query"));
+    control.transport.complete(0);
+    let mut now = NOW + 1_000;
+    pump_until(&mut control.host, &mut now, |host| host.rounds().is_empty() && host.llm_rounds().is_empty());
+    control.host.shutdown();
+
+    // A context that fits the control budget exactly must reject the voice
+    // round: the payload is sent only if its own message fits the window.
+    let mut tight = boot_doc(voice_budget_doc(baseline));
+    let gate = VoiceGate::local();
+    let ack = tight.host.voice_indication(gate.query(1, 10, "open settings", None, NOW).unwrap(), NOW);
+    assert_eq!(tight.transport.requests().len(), 0, "the voice payload must not be appended after a budget that only fits the original request (ack={ack:?})");
+    let mut now = NOW + 1_000;
+    pump_until(&mut tight.host, &mut now, |host| host.rounds().is_empty() && host.llm_rounds().is_empty());
+    let aborted: Vec<_> = events(&tight.host)
+        .into_iter()
+        .filter(|event| event.kind == EventKind::RoundAborted)
+        .collect();
+    assert_eq!(aborted.len(), 1, "the voice round fails closed once: {ack:?}");
+    let reason = aborted[0].data["reason"].as_str().unwrap_or_default();
+    assert!(reason.contains("OverBudget") || reason.contains("CompactionRequired"), "voice round rejected by the context budget: {reason}");
+    assert_eq!(count_kind(&tight.host, &EventKind::RoundCommitted), 0, "nothing commits");
+    tight.host.shutdown();
+}
+
 #[cfg(feature = "sqlite")]
 fn blocked_checkpoint(tag: &str) -> (Booted, std::path::PathBuf) {
     let dir = std::env::temp_dir().join(format!(
