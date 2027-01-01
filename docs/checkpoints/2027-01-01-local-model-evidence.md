@@ -254,7 +254,7 @@ A second two-server OpenCV DIS medium comparison used the authoritative 299-fram
 
 ## Selected checkpoint weights for Harness
 
-The two GPUHub runs produced 56 non-empty small Torch checkpoints totaling 28,918,368 bytes. They are published with SHA-256 provenance in research/duplex/hyperreactor/checkpoints/20270101/manifest.json and a loading boundary in the bundle README at research/duplex/hyperreactor/checkpoints/20270101/README.md. Advisory candidates, diagnostics and negative controls are labeled separately. These weights support Harness replay and Pareto comparisons only. They do not grant Trigger authority.
+The two GPUHub runs produced 106 non-empty small Torch checkpoints totaling 62,425,622 bytes. They are published with SHA-256 provenance in research/duplex/hyperreactor/checkpoints/20270101/manifest.json and a loading boundary in the bundle README at research/duplex/hyperreactor/checkpoints/20270101/README.md. Advisory candidates, diagnostics and negative controls are labeled separately. These weights support Harness replay and Pareto comparisons only. They do not grant Trigger authority.
 
 The publication intentionally excludes Whisper and DistilBERT base snapshots, raw audio/video/frames, private parquet-derived data, zero-byte outputs and the four approximately 77 MB Faster R-CNN checkpoints. Those artifacts remain in the private GPUHub workspace.
 
@@ -457,4 +457,15 @@ Seeds 341 and 342 both selected the low-learning-rate target-presence head on th
 ## MOT17 alpha=.95 velocity-smoothing mixed Pareto comparison (2027-01-01)
 
 The corrected alpha=.95 replay improves ADE/FDE on both GPUHub servers. GPUHub-A improves p95, and GPUHub-B regresses p95 by 0.047823 px. Mean deltas are ADE -0.029438 px, FDE -0.051243 px and p95 +0.021903 px. This remains an advisory comparison with xecution_authorized=false, not a default Trigger policy. The acceleration unit is the pixel-space vector norm.
+
+
+
+## MOT17 alpha=.95 threshold=6px velocity-smoothing Pareto candidate (2027-01-01)
+
+The corrected alpha=.95, 6-pixel threshold replay improves ADE, FDE and p95 FDE on both GPUHub servers. Mean deltas are ADE -0.028526 px, FDE -0.049602 px and p95 -0.009175 px. This is an advisory comparison candidate with xecution_authorized=false, not a default Trigger policy. Independent sequence and detector-proposal validation remain required.
+
+
+
+The corrected alpha=.95, 6-pixel threshold replay improves ADE, FDE and p95 FDE on both GPUHub servers. Mean deltas are ADE -0.028526 px, FDE -0.049602 px and p95 -0.009175 px. This is an advisory comparison candidate with xecution_authorized=false, not a default Trigger policy. Independent sequence and detector-proposal validation remain required.
+
 
