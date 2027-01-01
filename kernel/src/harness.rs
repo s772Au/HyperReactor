@@ -1468,7 +1468,8 @@ impl Harness {
     ) -> Result<Vec<Turn>> {
         self.advance(now)?;
         let mut out = vec![];
-        for slot in 0..self.kernel.slots.len() {
+        let scheduler_slots = self.kernel.scheduler_slots().to_vec();
+        for slot in scheduler_slots {
             let s = &self.kernel.slots[slot];
             if s.schedule.is_none() {
                 continue;
@@ -3081,6 +3082,7 @@ impl Harness {
         }
         if let Some(plan) = change.period {
             self.kernel.slots[h.slot].schedule = Some(plan);
+            self.kernel.index_scheduler_slot(h.slot);
         }
         if let Some(effort) = change.effort {
             self.kernel.slots[h.slot].inference.effort = effort;

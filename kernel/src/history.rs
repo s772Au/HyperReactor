@@ -496,6 +496,11 @@ pub struct Archive {
     /// main database cannot prevent the revocation intent from being durable.
     /// `None` only for a pure `:memory:` database with no durable path.
     journal: Option<PathBuf>,
+    /// Lock for this archive's sidecar journal. Locks are shared by equivalent
+    /// paths, so concurrent writers for one archive still serialize their
+    /// read/merge/replace sequence while unrelated archives proceed in
+    /// parallel.
+    journal_lock: Option<Arc<Mutex<()>>>,
     /// Optional owner guard for a host-private temporary database. Every
     /// connection (reader, writer thread, Harness) holds the same guard; the
     /// files are removed only after the last connection and the host drop.
@@ -550,8 +555,83 @@ pub(crate) const REVOCATION_JOURNAL_SUFFIX: &str = ".revocations";
 const REVOCATION_JOURNAL_VERSION: u32 = 1;
 const REVOCATION_JOURNAL_MAX_ENTRIES: usize = 4096;
 const REVOCATION_JOURNAL_MAX_BYTES: usize = 4 * 1024 * 1024;
-static REVOCATION_JOURNAL_LOCK: Mutex<()> = Mutex::new(());
+static REVOCATION_JOURNAL_LOCKS: OnceLock<Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>>
+    = OnceLock::new();
 static REVOCATION_JOURNAL_TMP: AtomicU64 = AtomicU64::new(0);
+
+/// Opt-in counters for revocation journal mutexes.
+///
+/// Enable the `lock-diagnostics` feature to collect these values. The default
+/// build keeps the same lock path without taking a timestamp on each access.
+#[cfg(feature = "lock-diagnostics")]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RevocationJournalLockStats {
+    pub acquisitions: u64,
+    pub contended: u64,
+    pub waited_ns: u64,
+}
+
+#[cfg(feature = "lock-diagnostics")]
+static REVOCATION_JOURNAL_ACQUISITIONS: AtomicU64 = AtomicU64::new(0);
+#[cfg(feature = "lock-diagnostics")]
+static REVOCATION_JOURNAL_CONTENDED: AtomicU64 = AtomicU64::new(0);
+#[cfg(feature = "lock-diagnostics")]
+static REVOCATION_JOURNAL_WAITED_NS: AtomicU64 = AtomicU64::new(0);
+
+#[cfg(feature = "lock-diagnostics")]
+pub fn revocation_journal_lock_stats() -> RevocationJournalLockStats {
+    RevocationJournalLockStats {
+        acquisitions: REVOCATION_JOURNAL_ACQUISITIONS.load(Ordering::Relaxed),
+        contended: REVOCATION_JOURNAL_CONTENDED.load(Ordering::Relaxed),
+        waited_ns: REVOCATION_JOURNAL_WAITED_NS.load(Ordering::Relaxed),
+    }
+}
+
+#[cfg(feature = "lock-diagnostics")]
+fn record_revocation_journal_wait(waited_ns: u64) {
+    REVOCATION_JOURNAL_ACQUISITIONS.fetch_add(1, Ordering::Relaxed);
+    if waited_ns > 0 {
+        REVOCATION_JOURNAL_CONTENDED.fetch_add(1, Ordering::Relaxed);
+        REVOCATION_JOURNAL_WAITED_NS.fetch_add(waited_ns, Ordering::Relaxed);
+    }
+}
+
+#[inline]
+fn lock_revocation_journal<'a>(lock: &'a Mutex<()>) -> std::sync::MutexGuard<'a, ()> {
+    #[cfg(feature = "lock-diagnostics")]
+    let started = std::time::Instant::now();
+    let guard = lock
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    #[cfg(feature = "lock-diagnostics")]
+    record_revocation_journal_wait(started.elapsed().as_nanos().min(u128::from(u64::MAX)) as u64);
+    guard
+}
+
+fn journal_lock_for(path: Option<&Path>) -> Option<Arc<Mutex<()>>> {
+    let path = path?;
+    // Canonicalizing the parent makes relative and absolute opens share the
+    // same lock even before the sidecar itself exists. The database has
+    // already been opened by the caller, so its parent normally exists. The
+    // fallback still gives a stable key for unusual virtual filesystems.
+    let parent = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let parent = std::fs::canonicalize(parent).unwrap_or_else(|_| parent.to_path_buf());
+    let key = path
+        .file_name()
+        .map(|name| parent.join(name))
+        .unwrap_or_else(|| parent.join(path));
+    let locks = REVOCATION_JOURNAL_LOCKS.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut locks = locks.lock().unwrap_or_else(PoisonError::into_inner);
+    Some(
+        locks
+            .entry(key)
+            .or_insert_with(|| Arc::new(Mutex::new(())))
+            .clone(),
+    )
+}
 
 /// The sidecar journal path for an archive database path, or None when the
 /// path is not a filesystem database (for example :memory:).
@@ -848,6 +928,7 @@ impl Archive {
             [],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
+        let journal_lock = journal_lock_for(journal.as_deref());
         Ok(Self {
             db,
             pending_reads: Arc::default(),
@@ -855,6 +936,7 @@ impl Archive {
             session,
             clock: Arc::new(wall_clock),
             journal,
+            journal_lock,
             _cleanup: None,
             encode_memo: EncodeMemo::default(),
         })
@@ -1004,7 +1086,7 @@ impl Archive {
 
     /// Atomic snapshot replacement: write a complete temp file, fsync it,
     /// rename it over the journal, then best-effort fsync the directory. The
-    /// caller holds REVOCATION_JOURNAL_LOCK.
+    /// caller holds this archive's journal lock.
     fn write_journal_file(&self, entries: &[RevocationJournalEntry]) -> Result<()> {
         let Some(path) = self.journal.as_ref() else {
             return Ok(());
@@ -1049,7 +1131,10 @@ impl Archive {
         if self.journal.is_none() || fresh.is_empty() {
             return Ok(());
         }
-        let _guard = REVOCATION_JOURNAL_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(lock) = self.journal_lock.as_deref() else {
+            return Ok(());
+        };
+        let _guard = lock_revocation_journal(lock);
         let existing = match self.read_journal() {
             Ok(Some(entries)) => entries,
             Ok(None) => Vec::new(),
@@ -1068,7 +1153,10 @@ impl Archive {
         if self.journal.is_none() || ids.is_empty() {
             return Ok(());
         }
-        let _guard = REVOCATION_JOURNAL_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(lock) = self.journal_lock.as_deref() else {
+            return Ok(());
+        };
+        let _guard = lock_revocation_journal(lock);
         let existing = match self.read_journal() {
             Ok(Some(entries)) => entries,
             Ok(None) => return Ok(()),
@@ -1160,10 +1248,13 @@ impl Archive {
             }
         }
         if kept.len() != before {
-            let _guard = REVOCATION_JOURNAL_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
-            // Best effort: even if pruning cannot be written, revoked_grant_ids
-            // checks each journal entry against the live row fingerprint.
-            let _ = self.write_journal_file(&kept);
+            if let Some(lock) = self.journal_lock.as_deref() {
+                let _guard = lock_revocation_journal(lock);
+                // Best effort: even if pruning cannot be written,
+                // revoked_grant_ids checks each journal entry against the live
+                // row fingerprint.
+                let _ = self.write_journal_file(&kept);
+            }
         }
         Ok(())
     }
@@ -4744,6 +4835,57 @@ impl SqlRegistry {
             last_run_us: p.last_run_us,
             consumers: p.consumers.len(),
         })
+    }
+}
+
+#[cfg(all(test, feature = "lock-diagnostics"))]
+mod revocation_journal_lock_tests {
+    use super::{lock_revocation_journal, revocation_journal_lock_stats};
+    use std::{sync::{Arc, Mutex, mpsc}, thread, time::Duration};
+
+    #[test]
+    fn lock_stats_capture_a_waiting_acquisition() {
+        let before = revocation_journal_lock_stats();
+        let lock = Arc::new(Mutex::new(()));
+        let guard = lock_revocation_journal(&lock);
+        let worker_lock = Arc::clone(&lock);
+        let (requested, received) = mpsc::channel();
+        let worker = thread::spawn(move || {
+            requested.send(()).unwrap();
+            let guard = lock_revocation_journal(&worker_lock);
+            drop(guard);
+        });
+        received.recv().unwrap();
+        thread::sleep(Duration::from_millis(10));
+        drop(guard);
+        worker.join().unwrap();
+
+        let after = revocation_journal_lock_stats();
+        assert!(after.acquisitions - before.acquisitions >= 2);
+        assert!(after.contended - before.contended >= 1);
+        assert!(after.waited_ns > before.waited_ns);
+    }
+
+    #[test]
+    fn distinct_journal_locks_do_not_serialize_each_other() {
+        let first = Arc::new(Mutex::new(()));
+        let second = Arc::new(Mutex::new(()));
+        let first_guard = lock_revocation_journal(&first);
+        let worker_lock = Arc::clone(&second);
+        let (ready_tx, ready_rx) = mpsc::channel();
+        let (done_tx, done_rx) = mpsc::channel();
+        let worker = thread::spawn(move || {
+            ready_tx.send(()).unwrap();
+            let guard = lock_revocation_journal(&worker_lock);
+            done_tx.send(()).unwrap();
+            drop(guard);
+        });
+        ready_rx.recv().unwrap();
+        done_rx
+            .recv_timeout(Duration::from_millis(100))
+            .expect("a different archive journal is not blocked by the first lock");
+        drop(first_guard);
+        worker.join().unwrap();
     }
 }
 

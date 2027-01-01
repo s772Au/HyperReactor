@@ -3797,7 +3797,8 @@ impl Host {
     #[cfg(feature = "sqlite")]
     fn new_dynamic_prefixes(&self) -> Vec<(Handle, i64)> {
         let kernel = self.harness.kernel();
-        kernel.slots.iter().enumerate().filter_map(|(index, slot)| {
+        kernel.scheduler_slots().iter().copied().filter_map(|index| {
+            let slot = &kernel.slots[index];
             let recipe = slot.recipe.as_ref()?;
             let handle = Handle { kernel: kernel.id, slot: index, generation: slot.generation };
             if self.static_archive_owner(handle) {
@@ -3834,7 +3835,8 @@ impl Host {
     fn sql_subscriptions(&self) -> Vec<crate::sql_source::Subscription> {
         let kernel = self.harness.kernel();
         let mut subscriptions = Vec::new();
-        for (index, slot) in kernel.slots.iter().enumerate() {
+        for &index in kernel.scheduler_slots() {
+            let slot = &kernel.slots[index];
             let Some(config) = slot.config.clone() else { continue };
             if !config.lifecycle.enabled {
                 continue;
@@ -5598,7 +5600,8 @@ impl Host {
             self.due.clear();
             {
                 let kernel = self.harness.kernel();
-                for (index, slot) in kernel.slots.iter().enumerate() {
+                for &index in kernel.scheduler_slots() {
+                    let slot = &kernel.slots[index];
                     if slot.state != crate::State::Vacant && slot.config.is_some() {
                         let handle = Handle {
                             kernel: kernel.id,
@@ -5720,7 +5723,8 @@ impl Host {
             .filter(|notice| notice.attempt != Attempt::Direct)
             .map(|notice| (notice.record.handle, notice.record.reason))
             .collect();
-        for (index, slot) in kernel.slots.iter().enumerate() {
+        for &index in kernel.scheduler_slots() {
+            let slot = &kernel.slots[index];
             let handle = Handle {
                 kernel: kernel.id,
                 slot: index,
@@ -5937,7 +5941,8 @@ impl Host {
                 None => true,
             }
         });
-        for (index, slot) in kernel.slots.iter().enumerate() {
+        for &index in kernel.scheduler_slots() {
+            let slot = &kernel.slots[index];
             let handle = Handle {
                 kernel: kernel.id,
                 slot: index,
@@ -6117,7 +6122,8 @@ impl Host {
         let kernel = self.harness.kernel();
         if now < kernel.clock { return due; }
         let release_epoch = kernel.admission_release_epoch();
-        for (index, slot) in kernel.slots.iter().enumerate() {
+        for &index in kernel.scheduler_slots() {
+            let slot = &kernel.slots[index];
             let handle = Handle { kernel: kernel.id, slot: index, generation: slot.generation };
             if Self::is_skipped_handle(skipped, handle) { continue; }
             if self.startable_now(slot, handle, now)
@@ -6141,7 +6147,8 @@ impl Host {
             return false;
         }
         let release_epoch = kernel.admission_release_epoch();
-        for (index, slot) in kernel.slots.iter().enumerate() {
+        for &index in kernel.scheduler_slots() {
+            let slot = &kernel.slots[index];
             let handle = Handle {
                 kernel: kernel.id,
                 slot: index,
@@ -6591,7 +6598,8 @@ impl Host {
                 wake = Some(wake.map_or(at, |due| due.min(at)));
             }
         };
-        for (index, slot) in kernel.slots.iter().enumerate() {
+        for &index in kernel.scheduler_slots() {
+            let slot = &kernel.slots[index];
             if slot.state == crate::State::Vacant {
                 continue;
             }

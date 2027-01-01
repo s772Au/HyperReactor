@@ -481,6 +481,11 @@ pub struct Kernel {
     admission: Option<admission::Admission>,
     id: u64,
     slots: Vec<Slot>,
+    /// Slots that have carried a legacy schedule or an activated contract.
+    /// The vector is append-only for the kernel lifetime, so steady-state
+    /// scheduler passes avoid walking unused capacity while slot reuse keeps
+    /// its existing generation checks.
+    scheduler_slots: Vec<usize>,
     subscriptions: triggers::subscriptions::Subscriptions,
     tools: tools::Tools,
     programs: std::collections::HashMap<u64, programs::Program>,
@@ -522,6 +527,7 @@ impl Kernel {
             id,
             tools: tools::Tools::default(),
             programs: Default::default(),
+            scheduler_slots: Vec::new(),
             program_queue_epoch: 0,
             slots: vec![Slot::default(); capacity],
             subscriptions: Default::default(),
@@ -602,11 +608,28 @@ impl Kernel {
         {
             s.stop = None;
         }
+        if !self.scheduler_slots.contains(&index) {
+            self.scheduler_slots.push(index);
+        }
         Some(Handle {
             kernel: self.id,
             slot: index,
             generation: s.generation,
         })
+    }
+
+    /// Candidate slots for scheduler and expiry passes. The index is updated
+    /// when a legacy schedule or contract configuration is installed and is
+    /// intentionally append-only, so a retired slot can be reused without
+    /// invalidating any borrowed candidate list.
+    pub(crate) fn scheduler_slots(&self) -> &[usize] {
+        &self.scheduler_slots
+    }
+
+    pub(crate) fn index_scheduler_slot(&mut self, index: usize) {
+        if !self.scheduler_slots.contains(&index) {
+            self.scheduler_slots.push(index);
+        }
     }
 
     fn lookup(&self, h: Handle) -> Option<&Slot> {

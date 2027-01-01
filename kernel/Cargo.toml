@@ -30,6 +30,8 @@ default = ["browser-host", "ureq"]
 ureq = ["dep:ureq"]
 sqlite = ["dep:rusqlite"]
 browser-host = ["sqlite","dep:zune-jpeg","dep:base64","dep:jpeg-encoder","dep:png"]
+# Opt-in instrumentation for revocation journal mutex contention.
+lock-diagnostics = []
 
 [[bin]]
 name = "hr-host"
