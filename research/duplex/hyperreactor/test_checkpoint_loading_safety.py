@@ -5,10 +5,15 @@ so they run deterministically without third-party ML dependencies installed.
 """
 from __future__ import annotations
 
+import hashlib
 import importlib.util
+import json
+import os
 import sys
 import types
 from pathlib import Path
+
+import pytest
 
 HERE = Path(__file__).resolve().parent
 
@@ -118,3 +123,113 @@ def test_replay_head_never_uses_unsafe_unpickle(monkeypatch):
     assert head.eval_called is True
     assert head.loaded_state is not None
     assert set(head.loaded_state) == {"0.weight", "1.weight"}
+
+
+def _write_bundle(tmp_path: Path, *, status: str = "advisory-candidate"):
+    root = tmp_path / "bundle"
+    public_path = "research/duplex/hyperreactor/checkpoints/20270101/sample.pt"
+    path = root / public_path
+    path.parent.mkdir(parents=True)
+    data = b"authenticated-checkpoint-bytes"
+    path.write_bytes(data)
+    manifest = {
+        "schema": "hyperreactor.checkpoint-bundle/v1",
+        "count": 1,
+        "total_bytes": len(data),
+        "files": [{
+            "public_path": public_path,
+            "bytes": len(data),
+            "sha256": hashlib.sha256(data).hexdigest(),
+            "status": status,
+        }],
+    }
+    manifest_path = path.parent / "manifest.json"
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    return root, manifest_path, public_path, path
+
+
+def _make_loader_fake_torch(tampered: bytes = b"tampered-checkpoint-bytes"):
+    torch_module = types.ModuleType("torch")
+    load_calls: list[dict[str, object]] = []
+
+    def load(checkpoint, map_location=None, weights_only=False, **kwargs):
+        load_calls.append({
+            "map_location": map_location,
+            "weights_only": weights_only,
+            "path_like": isinstance(checkpoint, (str, os.PathLike)),
+            "arg_type": type(checkpoint).__name__,
+        })
+        if weights_only is not True:
+            raise AssertionError(
+                "unsafe unpickle: torch.load called without weights_only=True "
+                f"(weights_only={weights_only!r})"
+            )
+        if isinstance(checkpoint, (str, os.PathLike)):
+            # Simulate a replacement between hashing and a path-based reload.
+            Path(checkpoint).write_bytes(tampered)
+            return {"schema": "hyperreactor.test/1", "state_dict": {"weight": "tampered"}}
+        if not hasattr(checkpoint, "read"):
+            raise AssertionError(f"unexpected checkpoint argument: {type(checkpoint).__name__}")
+        data = checkpoint.read()
+        if not isinstance(data, (bytes, bytearray)):
+            raise AssertionError(f"checkpoint stream returned {type(data).__name__}")
+        return {
+            "schema": "hyperreactor.test/1",
+            "state_dict": {"weight": bytes(data).decode("utf-8")},
+        }
+
+    torch_module.load = load
+    return torch_module, load_calls
+
+
+def test_verified_bytes_are_the_bytes_loaded(monkeypatch, tmp_path):
+    root, manifest_path, public_path, path = _write_bundle(tmp_path)
+    original = path.read_bytes()
+    fake_torch, load_calls = _make_loader_fake_torch()
+    monkeypatch.setitem(sys.modules, "torch", fake_torch)
+    loader = _load_module(monkeypatch, "_safety_checkpoint_loader", "checkpoint_loader.py")
+
+    record = loader.load_checkpoint(manifest_path, root, public_path)
+
+    assert record.state_dict == {"weight": original.decode("utf-8")}, (
+        "loaded state did not come from the SHA-256-verified bytes"
+    )
+    assert record.sha256 == hashlib.sha256(original).hexdigest()
+    assert record.bytes == len(original)
+    assert record.public_path == public_path
+    assert record.status == "advisory-candidate"
+    assert record.model_revision == f"checkpoint@{record.sha256[:16]}"
+    assert len(load_calls) == 1
+    assert load_calls[0]["weights_only"] is True
+    assert load_calls[0]["map_location"] == "cpu"
+    assert load_calls[0]["path_like"] is False
+
+
+def test_hash_mismatch_is_rejected_before_torch_load(monkeypatch, tmp_path):
+    root, manifest_path, public_path, path = _write_bundle(tmp_path)
+    path.write_bytes(path.read_bytes() + b"tamper")
+    fake_torch, load_calls = _make_loader_fake_torch()
+    monkeypatch.setitem(sys.modules, "torch", fake_torch)
+    loader = _load_module(monkeypatch, "_safety_checkpoint_loader_mismatch", "checkpoint_loader.py")
+
+    with pytest.raises(ValueError, match="mismatch"):
+        loader.load_checkpoint(manifest_path, root, public_path)
+    assert load_calls == []
+
+
+def test_negative_control_still_requires_explicit_opt_in(monkeypatch, tmp_path):
+    root, manifest_path, public_path, path = _write_bundle(tmp_path, status="negative-control")
+    original = path.read_bytes()
+    fake_torch, load_calls = _make_loader_fake_torch()
+    monkeypatch.setitem(sys.modules, "torch", fake_torch)
+    loader = _load_module(monkeypatch, "_safety_checkpoint_loader_negative", "checkpoint_loader.py")
+
+    with pytest.raises(PermissionError):
+        loader.load_checkpoint(manifest_path, root, public_path)
+    assert load_calls == []
+
+    record = loader.load_checkpoint(manifest_path, root, public_path, allow_statuses={"negative-control"})
+    assert record.status == "negative-control"
+    assert record.state_dict == {"weight": original.decode("utf-8")}
+    assert len(load_calls) == 1
+    assert load_calls[0]["weights_only"] is True

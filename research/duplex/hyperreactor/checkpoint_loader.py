@@ -1,13 +1,15 @@
 """Safe loading for the public HyperReactor checkpoint bundle.
 
 The loader treats the manifest as an allow-list. It verifies exact bytes and
-SHA-256 before using torch.load with weights_only=True and refuses negative
-controls unless the caller explicitly opts in.
+SHA-256, then loads only those same in-memory bytes with torch.load and
+weights_only=True. It refuses negative controls unless the caller explicitly
+opts in.
 """
 from __future__ import annotations
 
 from dataclasses import dataclass
 import hashlib
+import io
 import json
 from pathlib import Path
 from typing import Any, Mapping
@@ -88,7 +90,9 @@ def load_checkpoint(
         import torch
     except ImportError as exc:
         raise RuntimeError("PyTorch is required to load a checkpoint") from exc
-    payload = torch.load(path, map_location="cpu", weights_only=True)
+    # Load only the exact bytes just verified against the manifest. Reopening
+    # the path here would let a swap after hashing substitute unverified bytes.
+    payload = torch.load(io.BytesIO(data), map_location="cpu", weights_only=True)
     if not isinstance(payload, dict) or not isinstance(payload.get("state_dict"), dict):
         raise ValueError("checkpoint must contain a state_dict mapping")
     schema = payload.get("schema")
