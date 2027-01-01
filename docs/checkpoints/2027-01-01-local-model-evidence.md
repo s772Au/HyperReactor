@@ -254,7 +254,15 @@ A second two-server OpenCV DIS medium comparison used the authoritative 299-fram
 
 ## Selected checkpoint weights for Harness
 
-The two GPUHub runs produced 54 non-empty small Torch checkpoints totaling 27,120,462 bytes. They are published with SHA-256 provenance in research/duplex/hyperreactor/checkpoints/20270101/manifest.json and a loading boundary in the bundle README at research/duplex/hyperreactor/checkpoints/20270101/README.md. Advisory candidates, diagnostics and negative controls are labeled separately. These weights support Harness replay and Pareto comparisons only. They do not grant Trigger authority.
+The two GPUHub runs produced 56 non-empty small Torch checkpoints totaling 28,918,368 bytes. They are published with SHA-256 provenance in research/duplex/hyperreactor/checkpoints/20270101/manifest.json and a loading boundary in the bundle README at research/duplex/hyperreactor/checkpoints/20270101/README.md. Advisory candidates, diagnostics and negative controls are labeled separately. These weights support Harness replay and Pareto comparisons only. They do not grant Trigger authority.
 
 The publication intentionally excludes Whisper and DistilBERT base snapshots, raw audio/video/frames, private parquet-derived data, zero-byte outputs and the four approximately 77 MB Faster R-CNN checkpoints. Those artifacts remain in the private GPUHub workspace.
+
+
+
+## ASR head Pareto search wave
+
+A two-server exploratory sweep compared baseline, low-dropout and class-balanced heads over frozen Whisper-tiny decoder transcripts. GPUHub-A selected the baseline variant with all accuracy 0.912500, non-overlap accuracy 0.922680, selective accuracy 0.940541 at 0.953608 coverage and head p95 0.202195 ms. GPUHub-B selected the balanced variant with all accuracy 0.925000, non-overlap accuracy 0.938144, selective accuracy 0.942408 at 0.984536 coverage and head p95 0.132612 ms. Threshold sweeps reached 0.954802 selective accuracy at 0.912371 coverage on GPUHub-A and 0.955801 at 0.932990 coverage for the GPUHub-B baseline. These are dev-set comparisons and do not promote a production model.
+
+The source and machine-readable evidence are [hvb_asr_pareto_head.py](../research/duplex/hyperreactor/hvb_asr_pareto_head.py), [HVB-ASR-PARETO-HEAD-WAVE-20270101.md](../research/duplex/hyperreactor/evidence/HVB-ASR-PARETO-HEAD-WAVE-20270101.md) and [hvb-asr-pareto-head-wave-20270101.json](../research/duplex/hyperreactor/evidence/hvb-asr-pareto-head-wave-20270101.json). Both runs retained query/none-only semantics, overlap abstention, strict receipt order and execution_authorized=false.
 

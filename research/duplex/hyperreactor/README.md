@@ -206,5 +206,11 @@ A second classical comparison is summarized in [evidence/MOT17-DIS-OPTICAL-FLOW-
 
 ## Public checkpoint bundle for Harness
 
-The selected small outputs from both GPUHub servers are now available in checkpoints/20270101/ with a machine-readable manifest and loading boundary. The bundle includes 54 non-empty Torch checkpoints under 5 MB each, including speech/text heads, target-presence and motion heads, optical-flow comparisons and their negative controls. The files remain advisory. Harness must keep the existing Trigger lifecycle, provenance and effect-free execution contract. Base-model snapshots, raw audio/video/frames, private derived datasets and the four large Faster R-CNN checkpoints are intentionally excluded.
+The selected small outputs from both GPUHub servers are now available in checkpoints/20270101/ with a machine-readable manifest and loading boundary. The bundle includes 56 non-empty Torch checkpoints under 5 MB each, including speech/text heads, target-presence and motion heads, optical-flow comparisons and their negative controls. The files remain advisory. Harness must keep the existing Trigger lifecycle, provenance and effect-free execution contract. Base-model snapshots, raw audio/video/frames, private derived datasets and the four large Faster R-CNN checkpoints are intentionally excluded.
+
+
+
+## ASR head Pareto search wave
+
+The latest two-server search compared baseline, low-dropout and class-balanced fusion heads over frozen Whisper-tiny decoder transcripts. Results and limitations are in [evidence/HVB-ASR-PARETO-HEAD-WAVE-20270101.md](evidence/HVB-ASR-PARETO-HEAD-WAVE-20270101.md) and [evidence/hvb-asr-pareto-head-wave-20270101.json](evidence/hvb-asr-pareto-head-wave-20270101.json). The reusable head source is [hvb_asr_pareto_head.py](hvb_asr_pareto_head.py). It remains advisory and uses an exploratory dev-set Pareto search, so the selected weights are comparison candidates rather than a production default.
 

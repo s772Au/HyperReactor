@@ -16,3 +16,5 @@ advisory-candidate marks a small head useful for Harness comparison. negative-co
 
 The bundle excludes Whisper and DistilBERT base-model snapshots, raw audio, video frames, parquet files, derived private datasets, the four approximately 77 MB Faster R-CNN detector checkpoints, zero-byte placeholders, credentials, tokens and local absolute paths. The base snapshots and heavy detector models remain only in the private GPUHub workspace.
 
+
+The latest ASR head Pareto wave is documented in the public evidence files and source adapter under research/duplex/hyperreactor/.

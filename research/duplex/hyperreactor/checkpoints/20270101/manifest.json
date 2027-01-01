@@ -1,8 +1,8 @@
 {
   "schema": "hyperreactor.checkpoint-bundle/v1",
   "generated_utc": "2027-01-01",
-  "count": 54,
-  "total_bytes": 27120462,
+  "count": 56,
+  "total_bytes": 28918368,
   "scope": "Non-empty Torch checkpoints below 5 MB from the two GPUHub training runs",
   "loading": "Use the public source adapters and torch.load(path, map_location=\"cpu\", weights_only=False) for inspection. Checkpoints are advisory artifacts and do not authorize effects.",
   "exclusions": [
@@ -110,6 +110,20 @@
       "bytes": 899145,
       "sha256": "c780c33876ae37049b071f076fd945dc8cb22fb712ec126afeae1c0a439a29ef",
       "status": "negative-control"
+    },
+    {
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/hvb-asr-pareto-head-gpuhub-a-20270101.pt",
+      "source_artifact": "hvb-asr-pareto-head-gpuhub-a-20270101/result.pt",
+      "bytes": 898953,
+      "sha256": "23f31c5dde0473cea6d5b24d7b60cae08367654a779dd26e725e35f2f70412e0",
+      "status": "advisory-candidate"
+    },
+    {
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/hvb-asr-pareto-head-gpuhub-b-20270101.pt",
+      "source_artifact": "hvb-asr-pareto-head-gpuhub-b-20270101/result.pt",
+      "bytes": 898953,
+      "sha256": "48733495e400ba441bb85d874b67f33125c2f349a27d35f032391ede2bc24d19",
+      "status": "advisory-candidate"
     },
     {
       "public_path": "research/duplex/hyperreactor/checkpoints/20270101/hvb-asr-robust-head-gpuhub-a-20270101.pt",
@@ -252,14 +266,14 @@
       "status": "negative-control"
     },
     {
-      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/mot17-optical-flow-farneback-gpuhub-a-20270101.pt",
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/mot17-optical-flow-gpuhub-a-20270101.pt",
       "source_artifact": "mot17-optical-flow-gpuhub-a-20270101/result.pt",
       "bytes": 1383,
       "sha256": "099fd02aa2da77881037bccb3ed29ac8c482ecb50fedee94d7f210e55d77665a",
       "status": "negative-control"
     },
     {
-      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/mot17-optical-flow-farneback-gpuhub-b-20270101.pt",
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/mot17-optical-flow-gpuhub-b-20270101.pt",
       "source_artifact": "mot17-optical-flow-gpuhub-b-20270101/result.pt",
       "bytes": 1383,
       "sha256": "099fd02aa2da77881037bccb3ed29ac8c482ecb50fedee94d7f210e55d77665a",
@@ -393,4 +407,3 @@
     }
   ]
 }
-
