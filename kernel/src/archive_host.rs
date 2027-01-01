@@ -1227,10 +1227,15 @@ impl ArchiveHost {
             .filter(|point| self.stored_id(point).is_none())
             .cloned()
             .collect();
-        let capacity = WRITE_QUEUE.max(pending.len());
-        let fresh = Writer::start(connection, capacity);
+        // Keep the recovered channel at the fixed WRITE_QUEUE capacity. The
+        // writer thread may hold one WRITER_BATCH in flight, so
+        // WRITE_QUEUE + WRITER_BATCH bounds accepted-but-unstamped points;
+        // picking the capacity from pending.len() would raise that ceiling
+        // with every successive failure. A waiting enqueue hands the full
+        // legitimate recovery set back through this bounded channel.
+        let fresh = Writer::start(connection, WRITE_QUEUE);
         for point in pending {
-            if self.sql.enqueue(&fresh, point).is_err() {
+            if self.sql.enqueue_wait(&fresh, point).is_err() {
                 return false;
             }
         }
@@ -2320,5 +2325,103 @@ mod lineage_tests {
         for point in &points {
             assert!(host.stored_id(point).is_some(), "every recovered point must be persisted");
         }
+    }
+}
+
+#[cfg(test)]
+mod recover_writer_capacity_tests {
+    use super::*;
+    use crate::inference::Protocol;
+
+    fn failed_host_with_unstamped_pending(total: usize) -> (ArchiveHost, Vec<Arc<CachePoint>>) {
+        let host = ArchiveHost::ephemeral_limited(1).unwrap();
+        let first = CachePoint::committed(
+            vec![serde_json::json!({"role": "assistant", "content": "grow"})],
+            vec![],
+            Protocol::Functions,
+        )
+        .unwrap();
+        let _ = host.commit(None, first);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !host.writer_failed() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(2));
+            let filler = CachePoint::committed(
+                vec![serde_json::json!({"role": "assistant", "content": "x".repeat(4096)})],
+                vec![],
+                Protocol::Functions,
+            )
+            .unwrap();
+            let _ = host.commit(None, filler);
+        }
+        assert!(
+            host.writer_failed(),
+            "page-capped archive writer should fail"
+        );
+        host.pending
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
+        let mut points = Vec::with_capacity(total);
+        for i in 0..total {
+            let point = CachePoint::committed(
+                vec![serde_json::json!({"role": "assistant", "content": format!("recover-{i}")})],
+                vec![],
+                Protocol::Functions,
+            )
+            .unwrap();
+            host.pending
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(point.clone());
+            points.push(point);
+        }
+        let location = host.location().unwrap().to_owned();
+        {
+            let db = Archive::open(&location).unwrap();
+            let _ = db.limit_pages(u32::MAX);
+        }
+        (host, points)
+    }
+
+    #[test]
+    fn recovered_writer_keeps_the_bounded_channel_capacity() {
+        let mut capacities = Vec::new();
+        // The first value is the state at a failure; after a recovered writer
+        // dequeues one batch, the same commit path can legitimately leave two
+        // batches' worth above WRITE_QUEUE unstamped. Old code picked the
+        // channel capacity from that growing pending length.
+        for total in [
+            WRITE_QUEUE + crate::history::WRITER_BATCH,
+            WRITE_QUEUE + 2 * crate::history::WRITER_BATCH,
+        ] {
+            let (mut host, points) = failed_host_with_unstamped_pending(total);
+            assert!(
+                host.recover_writer(),
+                "recover_writer must hand back {total} unstamped points"
+            );
+            let capacity = host.writer.as_ref().unwrap().capacity();
+            assert_eq!(
+                capacity, WRITE_QUEUE,
+                "recovery must keep the bounded WRITE_QUEUE channel for {total} pending points; \
+                 channel plus one WRITER_BATCH is the documented unstamped bound"
+            );
+            capacities.push(capacity);
+            assert_eq!(host.writer_restarts(), 1);
+            assert!(
+                host.await_writes(Duration::from_secs(10)),
+                "recovered writer must commit {total} points"
+            );
+            assert_eq!(host.pending_points(), 0);
+            for point in &points {
+                assert!(
+                    host.stored_id(point).is_some(),
+                    "every recovered point must be persisted"
+                );
+            }
+        }
+        assert_eq!(
+            capacities[0], capacities[1],
+            "capacity must not grow across failures"
+        );
     }
 }

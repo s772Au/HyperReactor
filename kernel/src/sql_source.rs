@@ -362,6 +362,23 @@ impl SqlSource {
         point: Arc<CachePoint>,
     ) -> Result<(), TrySendError<Arc<CachePoint>>> {
         writer.enqueue(point)?;
+        self.note_enqueued(writer);
+        Ok(())
+    }
+
+    /// Recovery-only waiting variant of [`SqlSource::enqueue`] for a
+    /// replacement writer whose channel must keep its fixed bound.
+    pub(crate) fn enqueue_wait(
+        &self,
+        writer: &Writer,
+        point: Arc<CachePoint>,
+    ) -> Result<(), Arc<CachePoint>> {
+        writer.enqueue_wait(point)?;
+        self.note_enqueued(writer);
+        Ok(())
+    }
+
+    fn note_enqueued(&self, writer: &Writer) {
         let mut progress = self.progress.lock().unwrap_or_else(PoisonError::into_inner);
         let queue = writer.queue();
         if let Some(entry) = progress.get_mut(queue) {
@@ -378,7 +395,6 @@ impl SqlSource {
                 },
             );
         }
-        Ok(())
     }
 
     /// This source's bookkeeping against `writer`: `(pending, covered)` — the
