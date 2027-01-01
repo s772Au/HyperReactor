@@ -269,3 +269,7 @@ The two-server Whisper-small ten-keyword specialist is summarized in [evidence/S
 `ami_duplex_real_head_small_balanced.py` evaluates inverse-frequency query weighting on the fixed AMI meeting split. It is published with both GPUHub checkpoints as a negative control because its mean metrics regress against the prior Whisper-small v4 head. `ami_duplex_real_head_small_mildbalanced.py` evaluates a fixed 1.5x query weight and is an advisory candidate, improving the two-server mean accuracy to 0.794872 and macro-F1 to 0.778510 while keeping head p95 at 0.134404 ms. Both variants preserve query-or-none semantics, forced overlap abstention and `execution_authorized=false`.
 
 See `evidence/AMI-REAL-HEAD-SMALL-BALANCED-WAVE-20270101.md` and `evidence/AMI-REAL-HEAD-SMALL-MILDBALANCED-WAVE-20270101.md`.
+
+## 2027-01-01 continued Pareto waves
+
+The AMI aggressive 2.0x query-weight pair is an accuracy-oriented advisory candidate with two-server mean accuracy 0.797436, macro-F1 0.779861 and head p95 0.137870 ms. The HVB calibrated Whisper-small pair uses dev-set thresholds 0.75 and 0.80, improving mean all-row accuracy to 0.950000 and mean selected accuracy to 0.983696 at 0.948454 coverage. Both waves keep query-or-none semantics, forced overlap abstention and execution_authorized=false.

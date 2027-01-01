@@ -1,0 +1,15 @@
+{
+  "schema": "hyperreactor.slue-hvb.asr-calibrated-small-wave/1",
+  "dataset": "ASAPP SLUE-HVB / Gridspace-Stanford Harper Valley",
+  "audio_model": "openai/whisper-small (locally pinned, frozen)",
+  "text_model": "distilbert multilingual (locally pinned, frozen)",
+  "rows": {"train": 500, "validation": 240, "overlap_validation": 46, "non_overlap_validation": 194},
+  "training": {"head": "LayerNorm -> Linear(192) -> GELU -> Dropout(.10) -> Linear(2)", "query_weight": 1.25, "label_smoothing": 0.01, "seeds": {"gpuhub_a": 191, "gpuhub_b": 192}},
+  "runs": [
+    {"resource": "gpuhub-a", "seed": 191, "all_accuracy": 0.945833333333333, "all_macro_f1": 0.945832392923488, "non_overlap_accuracy": 0.958762886597938, "selected_threshold": 0.75, "selective_accuracy": 0.983695652173913, "selective_coverage": 0.948453608247423, "head_p95_ms": 0.223566, "checkpoint_bytes": 1197129, "checkpoint_sha256": "ae4be4a87723ed40ee728c43e470b4033fc344c2dc9af83927abcab5e94070a9},
+    {"resource": "gpuhub-b", "seed": 192, "all_accuracy": 0.954166666666667, "all_macro_f1": 0.954146765089014, "non_overlap_accuracy": 0.974226804123711, "selected_threshold": 0.80, "selective_accuracy": 0.983695652173913, "selective_coverage": 0.948453608247423, "head_p95_ms": 0.113793, "checkpoint_bytes": 1197129, "checkpoint_sha256": "07a35a4536d9d753ee948f23fa85fa30abae5f5553fe2e4228aef5732c3adcc6}
+  ],
+  "comparison": {"baseline": "Whisper-small robust head", "baseline_all_accuracy": {"gpuhub_a": 0.9375, "gpuhub_b": 0.945833333333333}, "baseline_selective_accuracy": {"gpuhub_a": 0.9786096256684492, "gpuhub_b": 0.9735449735449735}, "result": "Both calibrated runs improve all-row and selected selective accuracy. GPUHub-B non-overlap accuracy also improves. The threshold selection is dev-set exploratory and is not a production promotion."},
+  "contract": {"query_or_none_only": true, "overlap_status": "abstain", "execution_authorized": false, "effect_invoked": false, "receipt_order_strict": true, "empty_transcripts": 0},
+  "limitations": ["Bounded research dialog-act slice, not a production conversational intent taxonomy.", "Whisper decoding is offline and batched rather than streaming microphone input.", "Thresholds were selected on the fixed validation split and require held-out confirmation.", "No source label maps to HyperReactor stop or redirect, and weights remain advisory artifacts."]
+}

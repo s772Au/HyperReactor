@@ -1,0 +1,153 @@
+{
+  "schema": "hyperreactor.ami.real-head-small-aggressive-wave-evidence/1",
+  "generated_at": "2027-01-01",
+  "dataset": {
+    "name": "AMI manual annotations v1.6.2 plus Mix-Headset WAV",
+    "license": "CC BY 4.0",
+    "rows_total": 506,
+    "train_rows": 311,
+    "dev_rows": 195,
+    "meeting_split": {
+      "train": [
+        "ES2008a",
+        "IS1000a"
+      ],
+      "dev": [
+        "ES2008b"
+      ]
+    },
+    "classes": [
+      "none",
+      "query"
+    ]
+  },
+  "model": {
+    "audio_backbone": "openai/whisper-small",
+    "text_backbone": "distilbert-base-multilingual-cased",
+    "head": "192-unit fusion MLP",
+    "weighting": "fixed 2.0x query class weight",
+    "execution_authorized": false
+  },
+  "runs": [
+    {
+      "task_id": "ami-real-head-small-aggressive-gpuhub-a-20270101",
+      "resource": "gpuhub-a",
+      "seed": 93,
+      "checkpoint_sha256": "abcd484e50b342d00e46258f3c1f8e908b0ecb8a2390489f6cb9dd5e3e93c949",
+      "checkpoint_bytes": 1197129,
+      "metrics": {
+        "all_accuracy": 0.7948717948717948,
+        "all_macro_f1": 0.7726212686567164,
+        "non_overlap_rows": 150,
+        "non_overlap_accuracy": 0.7733333333333333,
+        "overlap_rows": 45,
+        "overlap_forced_abstain_rate": 1.0,
+        "threshold": 0.7,
+        "selective_rows": 131,
+        "selective_coverage_over_non_overlap": 0.8733333333333333,
+        "selective_accuracy": 0.7938931297709924,
+        "confusion": [
+          [
+            108,
+            12
+          ],
+          [
+            28,
+            47
+          ]
+        ],
+        "p95_ms_head_only": 0.164162
+      },
+      "contract": {
+        "query_or_none_only": true,
+        "overlap_status": "abstain",
+        "stop_mapping": "none",
+        "redirect_mapping": "none",
+        "execution_authorized": false
+      },
+      "meeting_split": {
+        "train": [
+          "ES2008a",
+          "IS1000a"
+        ],
+        "dev": [
+          "ES2008b"
+        ]
+      },
+      "data_sha256": "cd2d7a767688a9439304a7b52e9a9d38263d8624efd099c9a53b28128e20f5b4"
+    },
+    {
+      "task_id": "ami-real-head-small-aggressive-gpuhub-b-20270101",
+      "resource": "gpuhub-b",
+      "seed": 94,
+      "checkpoint_sha256": "76f82bfc23723d45196fdfb28cbe9631d0c58805da16d1d21e5efc0ff53d9f98",
+      "checkpoint_bytes": 1197129,
+      "metrics": {
+        "all_accuracy": 0.8,
+        "all_macro_f1": 0.7871000251952633,
+        "non_overlap_rows": 150,
+        "non_overlap_accuracy": 0.7733333333333333,
+        "overlap_rows": 45,
+        "overlap_forced_abstain_rate": 1.0,
+        "threshold": 0.7,
+        "selective_rows": 131,
+        "selective_coverage_over_non_overlap": 0.8733333333333333,
+        "selective_accuracy": 0.7938931297709924,
+        "confusion": [
+          [
+            102,
+            18
+          ],
+          [
+            21,
+            54
+          ]
+        ],
+        "p95_ms_head_only": 0.111577
+      },
+      "contract": {
+        "query_or_none_only": true,
+        "overlap_status": "abstain",
+        "stop_mapping": "none",
+        "redirect_mapping": "none",
+        "execution_authorized": false
+      },
+      "meeting_split": {
+        "train": [
+          "ES2008a",
+          "IS1000a"
+        ],
+        "dev": [
+          "ES2008b"
+        ]
+      },
+      "data_sha256": "cd2d7a767688a9439304a7b52e9a9d38263d8624efd099c9a53b28128e20f5b4"
+    }
+  ],
+  "baseline": {
+    "name": "previous Whisper-small mild 1.5x query-weight candidate",
+    "mean_all_accuracy": 0.7948717948717949,
+    "mean_macro_f1": 0.7785097682871422,
+    "mean_non_overlap_accuracy": 0.7733333333333333,
+    "mean_selective_accuracy": 0.80234375,
+    "mean_p95_ms": 0.134404
+  },
+  "aggregate": {
+    "mean_all_accuracy": 0.7974358974358975,
+    "mean_macro_f1": 0.7798606469259899,
+    "mean_non_overlap_accuracy": 0.7733333333333333,
+    "mean_selective_accuracy": 0.7938931297709924,
+    "mean_selective_coverage": 0.8733333333333333,
+    "mean_p95_ms": 0.1378695
+  },
+  "contract": {
+    "overlap_forced_abstain_rate": 1.0,
+    "execution_authorized_any": false,
+    "effect_invoked_any": false
+  },
+  "limitations": [
+    "AMI provides query/none only and does not map stop or redirect.",
+    "Meeting-level split is fixed to ES2008a+IS1000a train and ES2008b dev.",
+    "Overlap rows are forced to abstain and the head remains advisory."
+  ]
+}\n

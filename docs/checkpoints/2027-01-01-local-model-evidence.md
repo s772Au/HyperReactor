@@ -435,3 +435,8 @@ This remains oracle-box crop evidence. It does not establish detector proposals,
 The follow-up AMI wave compared inverse-frequency weighting with a fixed 1.5x query weight on the same ES2008a plus IS1000a train and ES2008b dev split. Inverse-frequency weighting is retained as a negative control because its two-server mean accuracy was 0.782051 and macro-F1 0.766679. The mild 1.5x query weight produced mean accuracy 0.794872, macro-F1 0.778510, non-overlap accuracy 0.773333 and head p95 0.134404 ms, so it is an advisory candidate for Harness comparison. Overlap remains forced to abstain, and no effect is authorized or invoked.
 
 Artifacts and source adapters are listed in the public checkpoint manifest and under `research/duplex/hyperreactor/evidence/`.
+
+
+## Continued dual-GPUHub Pareto waves
+
+The 2.0x AMI query-weight wave trades a small head-latency increase for higher mean accuracy and macro-F1. The calibrated HVB Whisper-small wave selects thresholds on the fixed validation split and is retained as an advisory candidate pending held-out confirmation. Neither wave maps a source label to stop or redirect, and no effect is authorized or invoked.
