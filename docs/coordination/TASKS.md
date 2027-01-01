@@ -1,6 +1,6 @@
 # 可认领任务
 
-更新时间：2027-01-01 00:56 UTC
+更新时间：2027-01-01 01:26 UTC
 状态值使用 `available`、`claimed`、`blocked`、`review`、`done`。认领前必须先更新 `CLAIMS.md`。
 
 | ID | 优先级 | 目标 | 独占文件或目录 | 验收 | 状态 |
@@ -33,6 +33,8 @@
 | minds14-real-paired-replay | P2 | 复核双 GPUHub MINDs14 paired replay 与安全边界 | `research/duplex/` | #872 已合入，固定 data/split hash、来源许可、execution_authorized=false | done（#872） |
 | specialist-synthetic-evidence | P2 | 审查 target/motion specialist synthetic evidence | `research/specialists/`, docs | 只保留 read-only/advisory，补复现和环境边界后再转 Ready | claimed（#876 draft） |
 | windows-temp-repro | P2 | 记录 Windows 测试环境可写 TEMP/TMP/TMPDIR 前提 | `docs/TESTING.md` | #877 已合入公开可复现命令，不改生产路径 | done（#877） |
+| trigger-slot-index-replay | P2 | 复用已注册 scheduler slot index，减少 Host 查找扫描 | `kernel/src/host/guards.rs`, `kernel/src/host/mod.rs`, `kernel/src/host/program.rs` | core、trigger-regression、unix-adapter 全绿且保持 generation/state 校验 | done（#881） |
+| public-readme-path-redaction | P2 | 从公开研究 README 移除内部工作区名 | `research/duplex/hyperreactor/README.md` | 当前 main 文档检查、无私有路径或工件 | done（#882） |
 历史性能 PR 已合入的行为不要重复认领。Firefox、AppContainer、真实供应商和真实 ASR 需要特定环境或产品决策时保持 `blocked`，不要用合成结果替代证据。
 
 
