@@ -1,0 +1,32 @@
+{
+  "schema": 1,
+  "task_id": "deepseek-harness-a4-hardening",
+  "candidate_path": "docs/tasks/deepseek-a4/heldout-sample-3.json",
+  "requested_cycles": 1,
+  "cycles": [
+    {
+      "index": 1,
+      "candidate_path": "docs/tasks/deepseek-a4/heldout-sample-3.json",
+      "rollback": {
+        "result": "not_needed"
+      },
+      "deepseek": {
+        "result": "captured",
+        "evidence": ".orchestrator/evidence/deepseek-harness-1798761414642.json",
+        "proposal": ".orchestrator/evidence/deepseek-proposal-1798761414646.json",
+        "max_output_tokens": 4096
+      },
+      "evaluate": {
+        "result": "ok"
+      },
+      "apply": {
+        "result": "append_only_create",
+        "path": "docs/tasks/deepseek-a4/heldout-sample-3.json"
+      },
+      "ok": true
+    }
+  ],
+  "retained_failure_evidence": [],
+  "ok": true
+}
+
