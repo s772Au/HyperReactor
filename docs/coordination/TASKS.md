@@ -1,6 +1,6 @@
 # 可认领任务
 
-更新时间：2027-01-01 06:08 UTC
+更新时间：2027-01-01 06:22 UTC
 状态值使用 `available`、`claimed`、`blocked`、`review`、`done`。认领前必须先更新 `CLAIMS.md`。
 
 | ID | 优先级 | 目标 | 独占文件或目录 | 验收 | 状态 |
@@ -68,4 +68,4 @@
 | ID | 目标 | 验收边界 | 状态 |
 |---|---|---|---|
 | slue-hvb-real-frozen-head | 记录 SLUE-HVB 真实数据冻结头校准基线 | license、hash、overlap abstention、无 stop/redirect 晋级 | done（#925，research-only） |
-| governance-final-refresh | 同步五份治理索引到当前 main | CURRENT、TASKS、CLAIMS、MERGE_QUEUE、EXPERIMENTS | review |
+| governance-final-refresh | 同步五份治理索引到当前 main | CURRENT、TASKS、CLAIMS、MERGE_QUEUE、EXPERIMENTS | done（#926） |
