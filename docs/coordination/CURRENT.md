@@ -1,7 +1,7 @@
 # 当前主线
 
-更新时间：2027-01-01 18:49 UTC
-核验基线：`origin/main` `53d6da0d815e63568e10ffa4044102fc2a0e799f`
+更新时间：2027-01-01 18:59 UTC
+核验基线：`origin/main` `2aa0253270747c8a601b81dbe90235c5a28a4791`
 
 ## 已核验完成
 
@@ -229,3 +229,9 @@
 
 - 当前核验基线为 `origin/main` `53d6da0d815e63568e10ffa4044102fc2a0e799f`（`docs(checkpoints): refresh bundle count`，仅刷新 checkpoint README 的 94 个/bundle 字节计数，不改本轮安全/账本结论）。开放 PR 快照 2 个：**#1053**（本账本刷新，docs-only）与 **#1076**（public checkpoint safety，head `9ddf42fa`，base 仍为 `8c66c4e6`，等待 GitHub 三项 CI/合并；独立复核 PASS、根代理 5 passed/1 skipped/compileall/diffcheck）。#1076 的三个原子提交与 expanded claim（含 hvb）见上节，开放 Issue 11 个、本轮 QA 机械关闭 0。
 - 旧 `8c66c4e6` 与更早 448d4097/4712b9eb/d3dcca26 研究证据提交保持历史记录；#1053 本 head 将快照更新到 53d6da0d 后再交复核。
+
+## 2027-01-01 QA 缺陷治理循环（18:59 UTC）
+
+- 当前核验基线为 `origin/main` `2aa0253270747c8a601b81dbe90235c5a28a4791`（#1076 squash 合入 `fix(checkpoint): enforce safe loading for public checkpoints`；此前 `ffc31adb`/`112202b5` 为 AMI hidden96 研究证据）。**#1076 已合入**：三个原子提交（replay/hvb `weights_only=True`、loader 仅加载验证 bytes 的 BytesIO）随 squash 提交 `2aa02532` 进入 main；独立复审 PASS、根代理 5 passed/1 skipped/compileall/diffcheck、GitHub 三项 CI 全绿后合并。#1076 认领 `qa-public-checkpoint-loader` 释放。
+- 开放 PR 快照 2 个：**#1053**（本账本刷新，docs-only）与 **#1079**（research(mot17): publish fixed velocity negative control，base `112202b5`，非 QA 代码修复/认领）。开放 Issue 11 个、本轮 QA 机械关闭 0。
+- 当前无活动代码认领；仅 `docs/coordination/` 认领。此前 #1068/#1062/#1055/#1056 等合入与认领释放保持；obs audit-journal 待决策记录不变。
