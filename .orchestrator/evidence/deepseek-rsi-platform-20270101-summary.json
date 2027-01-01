@@ -1,0 +1,58 @@
+{
+  "schema": 1,
+  "source": "origin/main:kernel/examples/evaluate_rsi_rounds.rs",
+  "worktree": "D:/DSHD/workspace/HyperReact/tmp-final-verify",
+  "commit": "15731c038d8acb0458f3f8b39c2f949fa35b14a0",
+  "tests": "20 passed, 0 failed",
+  "run_exit": 0,
+  "claims": "synthetic_fixture_only",
+  "rounds_run": 4,
+  "accepted": 1,
+  "rejected": 3,
+  "active": {
+    "spec": {
+      "program": 113,
+      "version": 213,
+      "weight": 1,
+      "threshold": 4
+    },
+    "config_version": 14,
+    "confirmed": true
+  },
+  "holdout_quota": {
+    "capacity": 5,
+    "consumed_slices": [
+      {
+        "round": 1,
+        "slice": 0,
+        "case_ids": [
+          10,
+          11,
+          12,
+          13
+        ]
+      },
+      {
+        "round": 2,
+        "slice": 1,
+        "case_ids": [
+          20,
+          21,
+          22,
+          23
+        ]
+      }
+    ],
+    "unused": 3
+  },
+  "budget": {
+    "limit": 88,
+    "spent": 68,
+    "reserved_for_audit": 16
+  },
+  "final_audit": {
+    "ran": true,
+    "improved": true,
+    "skip_reason": null
+  }
+}

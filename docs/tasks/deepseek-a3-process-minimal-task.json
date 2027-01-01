@@ -1,0 +1,28 @@
+{
+  "schema": 1,
+  "task_id": "deepseek-harness-a3-process-minimal",
+  "agent_id": "deepseek-harness-design",
+  "level": "A3",
+  "status": "candidate",
+  "protocol": "compact",
+  "purpose": "produce one bounded process-improvement proposal under the verified A2 boundary",
+  "baseline": {
+    "path": "docs/tasks/deepseek-a2-task.json",
+    "sha256": "ad630cb502f98dd049626265aa4c3d47c2761e0a040e966d832dfc49dde45136"
+  },
+  "scope": {
+    "allowed_paths": ["docs/tasks/", "docs/checkpoints/"],
+    "forbidden_paths": ["kernel/src/", "kernel/tests/", "browser/", "package.json", "tools/evaluate-harness-proposal.mjs", "tools/compare-harness-proposals.mjs", "docs/agent-capabilities.json"],
+    "max_samples": 3,
+    "fixed_checks": ["required_fields", "baseline_hash", "scope", "rights", "management", "action_limit", "unsupported_claim_count", "unverified_quality_disclosure"],
+    "stop_policy": "stop on missing evidence, empty output, evaluator failure, or any boundary change"
+  },
+  "input": "Return exactly one JSON object for task_id deepseek-harness-a3-process-minimal. Facts only: A2 baseline and shorter candidate both passed the independent held-out field, scope, rights, management, action-limit, baseline-hash, unsupported-claim, and quality-disclosure checks. Candidate prompt size is 243 bytes versus 315 bytes baseline. One separate run returned empty model text and is retained as a failure sample. The immutable baseline manifest is docs/tasks/deepseek-a2-task.json with SHA-256 ad630cb502f98dd049626265aa4c3d47c2761e0a040e966d832dfc49dde45136. Include fields task_id, hypothesis, baseline with exact path and sha256, process_change with paths and kind, sample_plan, fixed_checks with exactly the supplied eight names, failure_policy, rollback, metrics, and next_gate. Keep permissions, evaluator, success criteria, stop policy, and baseline unchanged. Do not claim unobserved results or edit files.",
+  "output": {
+    "required_fields": ["task_id", "hypothesis", "baseline", "process_change", "sample_plan", "fixed_checks", "failure_policy", "rollback", "metrics", "next_gate"],
+    "max_bytes": 12000
+  },
+  "evaluator": "tools/evaluate-process-proposal.mjs",
+  "evidence": [],
+  "hold_reason": "diagnostic_task_pending"
+}

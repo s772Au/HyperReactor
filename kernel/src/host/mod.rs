@@ -1072,6 +1072,8 @@ pub struct Host {
     model_rounds: u64,
     /// Model requests the host sent. Zero with no model configured.
     model_requests: u64,
+    /// Last bounded free-text model output retained only for explicit local capture.
+    last_model_text: Option<String>,
     /// Model rounds in flight, driven by `host::llm` (T05).
     llm_rounds: llm::ModelRounds,
     /// Staged latency buckets of the model rounds (T05).
@@ -1478,6 +1480,7 @@ impl Host {
             next_event: 0,
             model_rounds: 0,
             model_requests: 0,
+            last_model_text: None,
             llm_rounds: llm::ModelRounds::default(),
             latency: crate::timing::TimelineStore::new(crate::timing::LatencyConfig {
                 capacity: samples,
@@ -1806,6 +1809,41 @@ impl Host {
 
     pub fn config(&self) -> &HostConfig {
         &self.config
+    }
+
+    /// Return the latest bounded free-text model output for an explicit local
+    /// proposal capture. It is not emitted to normal logs or audit records.
+    pub fn last_model_text(&self) -> Option<&str> {
+        self.last_model_text.as_deref()
+    }
+
+    /// Retain a bounded assistant response while the model round owns it.
+    pub(crate) fn capture_model_round_text(&mut self, round: &ModelRound) {
+        let mut text = round.text.join("");
+        if text.is_empty() {
+            for item in &round.output {
+                if item.get("role").and_then(serde_json::Value::as_str) != Some("assistant") {
+                    continue;
+                }
+                let Some(content) = item.get("content").and_then(serde_json::Value::as_array) else {
+                    continue;
+                };
+                for part in content {
+                    if part.get("type").and_then(serde_json::Value::as_str) != Some("output_text") {
+                        continue;
+                    }
+                    if let Some(value) = part.get("text").and_then(serde_json::Value::as_str) {
+                        text.push_str(value);
+                    }
+                }
+            }
+        }
+        text.truncate(64 * 1024);
+        self.last_model_text = (!text.is_empty()).then_some(text);
+    }
+
+    pub(crate) fn capture_model_round_failure(&mut self) {
+        self.last_model_text = None;
     }
 
     pub fn kernel(&self) -> &Kernel {

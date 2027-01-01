@@ -1,0 +1,13 @@
+{
+  "resource": "deepseek-pro",
+  "model": "deepseek-v4.1-flash-eco-1214",
+  "queue_state": "ready",
+  "capacity": 30,
+  "leases": 0,
+  "exit_code": 1,
+  "outcome": "unknown",
+  "model_requests": 0,
+  "stdout": "hr-host: panel http://127.0.0.1:57869/\n",
+  "stderr": "hr-host: the device adapter did not start: the device closed during hello: the device exited with code 1; the device reported an estop: startup failed: browserType.launch: EPERM: operation not permitted, mkdtemp '<local-temp>\\playwright-artifacts-XXXXXX'; stderr: adapter: browserType.launch: EPERM: operation not permitted, mkdtemp '<local-temp>\\playwright-artifacts-XXXXXX' |     at main (browser\\adapter.mjs:1623:30) |     at browser\\adapter.mjs:1693:1\n",
+  "provider_mode": "resource-queue/deepseek-subscription"
+}
