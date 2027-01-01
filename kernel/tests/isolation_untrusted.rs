@@ -339,6 +339,102 @@ fn low_integrity_may_write(path: &Path) -> bool {
     }
 }
 
+fn app_container_sid(name: &str) -> Vec<u8> {
+    // SAFETY: the API allocates a SID that is copied before it is released.
+    unsafe {
+        let mut sid: PSID = null_mut();
+        let hr = DeriveAppContainerSidFromAppContainerName(wide(name).as_ptr(), &mut sid);
+        assert_eq!(hr, 0, "DeriveAppContainerSidFromAppContainerName");
+        let len = GetLengthSid(sid) as usize;
+        let bytes = std::slice::from_raw_parts(sid.cast::<u8>(), len).to_vec();
+        FreeSid(sid);
+        bytes
+    }
+}
+
+fn dacl_entries_for_sid(path: &Path, sid: &[u8]) -> u32 {
+    let p = wide_path(path);
+    // SAFETY: the descriptor is released before returning and each ACE is
+    // visited only while the descriptor remains alive.
+    unsafe {
+        let mut sd = null_mut();
+        let mut dacl: *mut ACL = null_mut();
+        let code = GetNamedSecurityInfoW(
+            p.as_ptr(),
+            SE_FILE_OBJECT,
+            DACL_SECURITY_INFORMATION,
+            null_mut(),
+            null_mut(),
+            &mut dacl,
+            null_mut(),
+            &mut sd,
+        );
+        assert_eq!(code, 0, "GetNamedSecurityInfoW");
+        let mut count = 0;
+        if !dacl.is_null() {
+            for index in 0..(*dacl).AceCount {
+                let mut ace: *mut c_void = null_mut();
+                if GetAce(dacl, index as u32, &mut ace) == 0 || ace.is_null() {
+                    continue;
+                }
+                let header = &*(ace as *const ACE_HEADER);
+                let ace_sid = match header.AceType {
+                    0 => {
+                        (&raw const (*(ace as *const ACCESS_ALLOWED_ACE)).SidStart) as PSID
+                    }
+                    1 => {
+                        (&raw const (*(ace as *const ACCESS_DENIED_ACE)).SidStart) as PSID
+                    }
+                    2 => {
+                        (&raw const (*(ace as *const SYSTEM_AUDIT_ACE)).SidStart) as PSID
+                    }
+                    _ => null_mut(),
+                };
+                if !ace_sid.is_null() && EqualSid(ace_sid, sid.as_ptr() as PSID) != 0 {
+                    count += 1;
+                }
+            }
+        }
+        LocalFree(sd);
+        count
+    }
+}
+
+#[test]
+#[ignore = "compiles and launches a worker inside an AppContainer"]
+fn registered_container_aces_are_removed_when_worker_drops() {
+    let root = kernel_dir().join("target").join(format!("acl-{}", unique()));
+    let work = root.join("work");
+    std::fs::create_dir_all(&work).expect("create work directory");
+    let source = kernel_dir().join("examples/workers/threshold.rs");
+    let artifact = compile_constrained(
+        Language::Rust,
+        &source,
+        &work,
+        &CompileLimits::default(),
+        &AtomicBool::new(false),
+    )
+    .expect("compile threshold worker");
+    let name = format!("HyperReactor.acl-clean.{}", unique());
+    let local_appdata = work.to_string_lossy().into_owned();
+    let environment = [("SystemRoot", r"C:\Windows"), ("LOCALAPPDATA", local_appdata.as_str())];
+    let setup = ContainerSetup {
+        identity: ContainerIdentity::Register(&name),
+        environment: &environment,
+    };
+    let worker = IsolatedWorker::launch_container(
+        &artifact.path,
+        &setup,
+        &LaunchOptions::app_container(),
+    )
+    .expect("launch");
+    let sid = app_container_sid(&name);
+    assert_eq!(dacl_entries_for_sid(&artifact.path, &sid), 1);
+    drop(worker);
+    assert_eq!(dacl_entries_for_sid(&artifact.path, &sid), 0);
+    let _ = std::fs::remove_dir_all(root);
+}
+
 #[test]
 #[ignore = "compiles and launches a worker inside an AppContainer"]
 fn app_container_denies_every_escape() {
