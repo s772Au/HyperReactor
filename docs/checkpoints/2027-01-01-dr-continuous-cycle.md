@@ -15,4 +15,3 @@ DeepSeek Harness 智能体已经从受控协助推进到可以独立完成一个
 ## 主线收敛说明
 
 PR #938 以当前 `main` 为基线，`behind_by=0` 且 `mergeable=true`。为消除跨平台分叉，补回 evaluator 引用的 A3 基线、规范化 CRLF/LF 基线哈希，并在当前 host 主线加入显式有界 `--capture-model-text` 诊断接口。该接口只在明确传入路径时写 capture 文件，正常日志与审计仍不保存模型正文。
-
