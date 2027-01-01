@@ -1326,6 +1326,84 @@ fn sink_pump_writes_a_burst_that_arrives_while_it_waits() {
 }
 
 #[test]
+fn sink_pump_stop_drains_retained_events_even_when_queue_full() {
+    let dir = temp_dir("pump-stop-full");
+    let path = dir.join("events.jsonl");
+    let bus = EventBus::new(512);
+    let queue_capacity = 16usize;
+    // A long backup chain makes the first rotation slow enough to hold the
+    // writer while the queue fills and `stop` runs.
+    let sink = Arc::new(
+        JsonlSink::open(
+            &path,
+            JsonlSinkConfig {
+                max_file_bytes: 6000,
+                max_backups: 100_000,
+                queue_capacity,
+                flush_every: 1,
+            },
+        )
+        .expect("open sink"),
+    );
+    let fixed = |seq: u64| ObsEvent {
+        seq,
+        at_us: seq,
+        kind: EventKind::FrameCaptured,
+        trigger: None,
+        round: None,
+        data: json!({"feed": "screen"}),
+    };
+    let big = ObsEvent {
+        data: json!({"feed": "screen", "pad": "x".repeat(10_000)}),
+        ..fixed(900_001)
+    };
+    sink.write(&big);
+    sink.flush();
+    let mut pump = SinkPump::start(&bus, sink.clone());
+    pump.stop();
+    // The next event crosses `max_file_bytes` and starts the slow rotation.
+    assert!(sink.write(&fixed(900_002)));
+    for index in 0..queue_capacity - 1 {
+        assert!(sink.write(&fixed(900_100 + index as u64)));
+    }
+    let total = 24u64;
+    for at_us in 1..=total {
+        bus.emit(
+            at_us,
+            EventKind::FrameCaptured,
+            None,
+            None,
+            json!({"feed": "screen"}),
+        );
+    }
+    // This stop has no pump thread left; it only drains the retained cursor
+    // while the sink queue is full behind the blocked writer.
+    pump.stop();
+    sink.close();
+    let stats = sink.stats();
+    assert_eq!(
+        stats.dropped, 0,
+        "the stopping drain must wait for queue space instead of dropping"
+    );
+    assert_eq!(stats.written, 1 + 1 + (queue_capacity as u64 - 1) + total);
+    let raw = std::fs::read_to_string(&path).expect("read jsonl");
+    let seqs: Vec<u64> = raw
+        .lines()
+        .map(|line| {
+            serde_json::from_str::<Value>(line).expect("json")["seq"]
+                .as_u64()
+                .expect("seq")
+        })
+        .collect();
+    assert_eq!(
+        seqs[seqs.len() - total as usize..],
+        (1..=total).collect::<Vec<u64>>(),
+        "every event retained before stop must land"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn concurrent_program_entries_of_one_function_stay_separate() {
     let (t1, _) = handles();
     let bus = EventBus::new(64);
