@@ -1,0 +1,125 @@
+{
+  "schema": "hyperreactor.ami-real-duplex-rank32-int8-eager-tempcal-heldout-wave/1",
+  "dataset": "AMI manual annotations v1.6.2 plus Mix-Headset WAV",
+  "audio_model": "openai/whisper-small (locally pinned, frozen)",
+  "text_model": "distilbert multilingual (locally pinned, frozen)",
+  "split": {
+    "train_meetings": [
+      "ES2008a"
+    ],
+    "calibration_meeting": [
+      "IS1000a"
+    ],
+    "eval_meeting": [
+      "ES2008b"
+    ],
+    "train_rows": 148,
+    "calibration_rows": 163,
+    "eval_rows": 195,
+    "eval_overlap_rows": 45,
+    "eval_non_overlap_rows": 150
+  },
+  "training": {
+    "head": "compressed per-channel int8 rank32 weights, eager dequant to Linear(1536,32) and Linear(32,2) at load",
+    "quantization": "per-output-channel symmetric int8 weight-only; LayerNorm, scales and biases fp32; dequant once before inference",
+    "calibration": "scalar temperature fit on IS1000a logits; threshold grid selected on IS1000a non-overlap rows",
+    "seeds": {
+      "gpuhub_a": 231,
+      "gpuhub_b": 232
+    }
+  },
+  "runs": [
+    {
+      "resource": "gpuhub-a",
+      "seed": 231,
+      "train_rows": 148,
+      "calibration_rows": 163,
+      "eval_rows": 195,
+      "all_accuracy": 0.7897435897435897,
+      "all_macro_f1": 0.7606359091045178,
+      "non_overlap_accuracy": 0.7666666666666667,
+      "selective_accuracy": 0.8775510204081632,
+      "selective_coverage": 0.32666666666666666,
+      "threshold": 0.94,
+      "temperature": 1.5488654375076294,
+      "head_p95_ms": 0.134381,
+      "checkpoint_bytes": 64959,
+      "checkpoint_sha256": "efbe02ee05a9de72a29d251b5c8abb03990d0129e4d80cb6df5a72b1e9327941"
+    },
+    {
+      "resource": "gpuhub-b",
+      "seed": 232,
+      "train_rows": 148,
+      "calibration_rows": 163,
+      "eval_rows": 195,
+      "all_accuracy": 0.8051282051282052,
+      "all_macro_f1": 0.7790434160305342,
+      "non_overlap_accuracy": 0.78,
+      "selective_accuracy": 0.8863636363636364,
+      "selective_coverage": 0.29333333333333333,
+      "threshold": 0.95,
+      "temperature": 1.5959945917129517,
+      "head_p95_ms": 0.131406,
+      "checkpoint_bytes": 64959,
+      "checkpoint_sha256": "98d165e99317584349158da8e35da7f95aa998405585ccadbb28f75575f18ad2"
+    }
+  ],
+  "aggregate": {
+    "all_accuracy": 0.7974358974358975,
+    "all_macro_f1": 0.769839662567526,
+    "non_overlap_accuracy": 0.7733333333333334,
+    "selective_accuracy": 0.8819573283858998,
+    "selective_coverage": 0.31,
+    "head_p95_ms": 0.1328935,
+    "checkpoint_bytes": 64959.0
+  },
+  "comparison": {
+    "rank32_float": {
+      "name": "AMI rank32 floating-point scalar-temperature held-out head",
+      "mean_all_accuracy": 0.7974358974358975,
+      "mean_macro_f1": 0.769839662567526,
+      "mean_non_overlap_accuracy": 0.7733333333333334,
+      "mean_selective_accuracy": 0.8819573283858998,
+      "mean_selective_coverage": 0.31,
+      "mean_head_p95_ms": 0.124051,
+      "checkpoint_bytes": 212169
+    },
+    "rank32_int8_dequant_each_forward": {
+      "name": "AMI rank32 int8 weight-only dequant-on-forward diagnostic",
+      "mean_all_accuracy": 0.7974358974358975,
+      "mean_macro_f1": 0.769839662567526,
+      "mean_non_overlap_accuracy": 0.7733333333333334,
+      "mean_selective_accuracy": 0.8819573283858998,
+      "mean_selective_coverage": 0.31,
+      "mean_head_p95_ms": 0.171599,
+      "checkpoint_bytes": 65151
+    },
+    "baseline": {
+      "name": "AMI Whisper-small 192-unit head",
+      "mean_all_accuracy": 0.8025641025641026,
+      "mean_macro_f1": 0.7875683344454345,
+      "mean_non_overlap_accuracy": 0.78,
+      "mean_selective_accuracy": 0.8064748201438849,
+      "mean_selective_coverage": 0.8966666666666667,
+      "mean_head_p95_ms": 0.145911,
+      "checkpoint_bytes": 899145
+    },
+    "result": "Eager dequantization preserves rank32 int8 held-out quality while reducing p95 to 0.132893 ms, only 7.1% above floating rank32. Checkpoint storage is 64959 B, 69.4% below floating rank32. Runtime expands weights to fp32 once, so the artifact is compressed on disk but runtime memory is not int8. Keep as a storage/latency diagnostic, not a quality candidate."
+  },
+  "contract": {
+    "query_or_none_only": true,
+    "overlap_status": "abstain",
+    "execution_authorized": false,
+    "effect_invoked": false,
+    "receipt_order_strict": null,
+    "trigger_replay": "not run in this head-only wave"
+  },
+  "limitations": [
+    "Training, calibration and evaluation use disjoint AMI meetings (ES2008a, IS1000a, ES2008b).",
+    "AMI acts map conservatively to query/none and do not represent HyperReactor stop or redirect labels.",
+    "Whisper decoding and feature extraction are offline and batched.",
+    "Eager dequantization restores fp32 runtime weights after load, so only disk/checkpoint size is compressed.",
+    "This head-only wave does not run a separate Trigger replay or measure receipt ordering.",
+    "The two terminal AMI task IDs were reused with events and audit retained."
+  ]
+}
