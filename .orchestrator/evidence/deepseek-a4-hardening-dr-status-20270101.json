@@ -43,4 +43,3 @@
   },
   "decision": "A4 remains MVP. DR replay now demonstrates a stable 3-cycle rollback/reapply chain for one held-out candidate, while earlier malformed proposals remain retained as negative evidence. Keep Governance review open."
 }
-
