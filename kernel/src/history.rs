@@ -572,12 +572,9 @@ impl JournalLockLease {
 
 impl Drop for JournalLockLease {
     fn drop(&mut self) {
-        // The registry stores only a Weak reference. Remove the key when this
-        // is the last live archive using it, so short-lived archive paths do
-        // not accumulate metadata for the lifetime of the process.
-        if Arc::strong_count(&self.lock) != 1 {
-            return;
-        }
+        // Take the registry lock before deciding whether this is the last
+        // lease. A lookup can upgrade the Weak reference concurrently, so an
+        // unlocked strong-count check could remove a lock still in use.
         let Some(registry) = REVOCATION_JOURNAL_LOCKS.get() else {
             return;
         };
@@ -586,7 +583,10 @@ impl Drop for JournalLockLease {
             registry.remove(&self.key);
             return;
         };
-        if Arc::ptr_eq(&existing, &self.lock) {
+        // existing is a temporary strong reference and self.lock is the
+        // lease being dropped. A count of two proves that no other lease was
+        // created before the registry lock was acquired.
+        if Arc::ptr_eq(&existing, &self.lock) && Arc::strong_count(&existing) == 2 {
             registry.remove(&self.key);
         }
     }
@@ -669,6 +669,9 @@ fn journal_lock_for(path: Option<&Path>) -> Option<JournalLockLease> {
         .unwrap_or_else(|| parent.join(path));
     let locks = REVOCATION_JOURNAL_LOCKS.get_or_init(|| Mutex::new(HashMap::new()));
     let mut locks = locks.lock().unwrap_or_else(PoisonError::into_inner);
+    // Drop should remove dead entries, but reap them here as a fallback for
+    // concurrent destruction and for any legacy registry state.
+    locks.retain(|_, lock| lock.strong_count() > 0);
     let lock = locks
         .get(&key)
         .and_then(Weak::upgrade)
@@ -4953,7 +4956,15 @@ mod revocation_journal_lock_tests {
                 .and_then(|registry| registry.lock().ok())
                 .is_some_and(|registry| registry.contains_key(&key))
         );
+        let second = journal_lock_for(Some(&path)).expect("same path gets a shared lease");
         drop(lease);
+        assert!(
+            REVOCATION_JOURNAL_LOCKS
+                .get()
+                .and_then(|registry| registry.lock().ok())
+                .is_some_and(|registry| registry.contains_key(&key))
+        );
+        drop(second);
         assert!(
             REVOCATION_JOURNAL_LOCKS
                 .get()
