@@ -533,8 +533,12 @@ fn rank_linear_weights_bright_leading_edge_dark_trailing_edge() {
     for y in (0..HEIGHT).step_by(5) {
         for x in (0..WIDTH).step_by(5) {
             let got = px(&image, x, y);
-            for channel in 0..3 {
-                assert_eq!(got[channel], rank_value(&scene, 0, &alphas, x, y, channel), "{x},{y} ch {channel}");
+            for (channel, &value) in got.iter().take(3).enumerate() {
+                assert_eq!(
+                    value,
+                    rank_value(&scene, 0, &alphas, x, y, channel),
+                    "{x},{y} ch {channel}"
+                );
             }
             assert_eq!(got[3], 255);
         }
