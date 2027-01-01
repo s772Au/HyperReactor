@@ -103,6 +103,14 @@ The captured GPUHUB environment records Python 3.12.3, PyTorch 2.7.1+cu126 and C
 
 Each robust command writes a JSON result and a sibling `.pt` checkpoint below the `--out` path. Keep those outputs outside the checkout. This public tree commits source, SHA-256 checkpoint hashes and summarized metrics only. It contains no model weights or private training artifacts.
 
+## GPUHub local audio replay
+
+The independent local-audio prototype from branch `dsh/local-audio-stream` was replayed on GPUHub-A and GPUHub-B with `faster-whisper` 1.2.1, CTranslate2 4.9.5, the `Systran/faster-whisper-tiny` snapshot at revision `d90ca5fe260221311c53c58e660288d3deb8d356`, CUDA float16 and the public-domain `jfk.wav` sample from whisper.cpp. The source hash was `59dfb9a4acb36fe2a2affc14bacbee2920ff435cb13cc314a08c13f66ba7860e`.
+
+The clean replay used closed admission and no barge-in. Each server completed five utterance rounds and submitted 26 partial or final events with zero Host rejections. GPUHub-A recorded partial/final p95 latencies of 18.906/28.708 ms. GPUHub-B recorded 31.184/31.848 ms. Peak whole-GPU allocation delta was 500 MiB on each server. A separate stop-mode replay emitted one `voice_stop` and rejected later events after estop. Every replay kept `execution_authorized=false`.
+
+This is a bounded GPU streaming and VoiceGate mirror observation. The tiny model split the long sample into five finals and produced errors such as `S` and `Knock!`, so the run does not establish ASR accuracy. It does not cover microphone capture, AEC, production Host integration, network transport, raw audio retention or model promotion. No weights or audio binaries are committed.
+
 ## Promotion boundary
 
 The results are advisory. The fixture fusion scores do not establish speech
