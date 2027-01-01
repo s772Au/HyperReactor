@@ -154,7 +154,7 @@
       ],
       "stop_condition": "advisory only, preserve source labels, no execution authority",
       "experiment_launch_commit": "40425f77748d30195478c9d69e456e3aeac40745",
-      "review_head_commit": "b27576d09e858b6d91c7557a68ad605e3b3da521"
+      "review_head_commit": "a6f20deb5a48a5c3e967ba0ddc86fc9d7d7b5666"
     },
     {
       "id": "hr-fastpath-model-vs-rule-20261231",
@@ -165,7 +165,7 @@
       "source": "GPUHub-A deterministic Ring2 fixture, 36 train rows and 12 held-out rows",
       "stop_condition": "negative control only, preserve rule fast path, no model promotion or execution authority",
       "experiment_launch_commit": "40425f77748d30195478c9d69e456e3aeac40745",
-      "review_head_commit": "b27576d09e858b6d91c7557a68ad605e3b3da521"
+      "review_head_commit": "a6f20deb5a48a5c3e967ba0ddc86fc9d7d7b5666"
     }
   ],
   "safety": {
@@ -181,7 +181,7 @@
   },
   "provenance": {
     "experiment_launch_commit": "40425f77748d30195478c9d69e456e3aeac40745",
-    "review_head_commit": "b27576d09e858b6d91c7557a68ad605e3b3da521",
-    "note": "Training metrics keep their original launch provenance. Review head records the current main without changing result values."
+    "review_head_commit": "a6f20deb5a48a5c3e967ba0ddc86fc9d7d7b5666",
+    "note": "Training metrics keep their original launch provenance. Review head records current main a6f20deb5a48a5c3e967ba0ddc86fc9d7d7b5666 without changing result values."
   }
 }
