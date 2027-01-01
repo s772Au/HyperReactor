@@ -1,8 +1,8 @@
 {
   "schema": "hyperreactor.checkpoint-bundle/v1",
   "generated_utc": "2027-01-01",
-  "count": 60,
-  "total_bytes": 29341044,
+  "count": 62,
+  "total_bytes": 31139206,
   "scope": "Non-empty Torch checkpoints below 5 MB from the two GPUHub training runs",
   "loading": "Use the public source adapters and torch.load(path, map_location=\"cpu\", weights_only=False) for inspection. Checkpoints are advisory artifacts and do not authorize effects.",
   "exclusions": [
@@ -13,6 +13,20 @@
     "credentials, tokens and local absolute paths"
   ],
   "files": [
+    {
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/ami-partial-revision-pareto-lowdrop-gpuhub-a-20270101.pt",
+      "source_artifact": "ami-partial-revision-pareto-lowdrop-gpuhub-a-20270101/result.pt",
+      "bytes": 899081,
+      "sha256": "2cd9c514a4aaa1871ccaf5b4515402d4ca01e6b41caf78dbd72ae30e6d456472",
+      "status": "negative-control"
+    },
+    {
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/ami-partial-revision-pareto-lowdrop-gpuhub-b-20270101.pt",
+      "source_artifact": "ami-partial-revision-pareto-lowdrop-gpuhub-b-20270101/result.pt",
+      "bytes": 899081,
+      "sha256": "bb7bc5d486ce3fd61b175b5d2d6c88b2256ab829a2d95b60e06d0941239b2ac9",
+      "status": "negative-control"
+    },
     {
       "public_path": "research/duplex/hyperreactor/checkpoints/20270101/ami-partial-revision-retry1-gpuhub-a-20270101.pt",
       "source_artifact": "ami-partial-revision-retry1-gpuhub-a-20270101/result.pt",
