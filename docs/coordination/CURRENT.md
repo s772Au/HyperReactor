@@ -1,7 +1,7 @@
 # 当前主线
 
-更新时间：2027-01-01 16:16 UTC
-核验基线：`origin/main` `c2059d7dda6c2cc1981df24dc1d988a22ee4c482`
+更新时间：2027-01-01 16:27 UTC
+核验基线：`origin/main` `e7b906a0f5fa4f05bce4ba9790d91a86d7cdd74d`
 
 ## 已核验完成
 
@@ -143,11 +143,10 @@
 - Dragonrange infra 长测摘要（基线 `c4a6c206`，由 #1034 转交）：3 轮 `test:infra` 3/3 通过且无超时；每轮候选进程数 13，进程树最大约工作集 51.4–51.5 MiB、PrivateBytes 62.3–62.9 MiB、句柄 226、线程 24；原始日志/JSONL 仅保存在 Dragonrange，不作为泄漏证明或 SLA。
 - budget 后续候选（audit-budget 在 `c4a6c206` 复核）：(1) BudgetReport 以饱和 total_tokens 判 fits，`context=u64::MAX` 且 input/reserved_output 溢出时误报 `fits=true, over_tokens=0`；(2) `trim_images` 去 4096 上限后每删一图重测并 `Vec::remove(0)`，大量未 pin 图为 O(n²) 同步阻塞。`qa-budget-wave2` 本地预修提交 `10eef039`（饱和 fits）与 `8d95abc3`（trim 单遍）已提交；独立复核指出 `reserved_output=0` 且 input 已饱和时仍 fail-open、compaction 规划器与 fits 不一致、`docs/BUDGET.md` 过时，实现者正在补修；尚未创建开放 PR。
 
-## 2027-01-01 QA 缺陷治理循环（16:16 UTC）
+## 2027-01-01 QA 缺陷治理循环（16:27 UTC）
 
-- 当前核验基线为 `origin/main` `c2059d7dda6c2cc1981df24dc1d988a22ee4c482`（research MINDs14 Whisper-small fusion wave 合入；此前 `88f9e6e3` 为 AMI partial revision）。#1049 obs Wave2 修复已创建（见下）；#1043 fix(assembly): trim capture images in bounded single-pass passes 已在三项 CI 全绿后合入 `b16b3d6b`（原 head `c2ae5fcf`，仅 `kernel/src/host/assembly.rs` 与 `kernel/src/request_cache.rs`，独立复核 PASS）；#1040 fix(budget): fail closed on saturated context totals 已在三项 CI 全绿后合入 `b63ea13b`（estimate `fit_status`/limits/request_cache summary/compaction/BUDGET 文档与预算测试）；#1033 账本已合入 `9f1f4f09`；#1035 P1 后续在 `d8a2fa67` 合入（#1031 第一段 `c4a6c206`）；#1041 MOT17 motion gate 文档合入 `aca40f58`；#1037 ASR head Pareto 合入 `5e81e2bd`。
-- 开放 PR 审计快照 3 个：#1044（本账本刷新，docs-only）、#1049（obs Wave2 投影多槽修复，head `c2761d9f`，base `88f9e6e3`，仅 `kernel/src/obs/projection.rs`、`kernel/tests/obs.rs`、`docs/OBSERVABILITY.md`；红测在基线 256 vs 300/1280 失败；修复后 obs 56、obs_report 22、lib 487/1 ignored、fmt/Clippy ratchet/complexity/all-targets 通过；独立复核 PASS；GitHub unix/trigger 已通过、core 运行中）和 #1048（同期并行 obs 候选，head `df4136ad`，base `88f9e6e3`，同样改 projection/tests/OBSERVABILITY，采用“存活视图允许临时超 256 上限”的较弱设计；Governance 评论决定暂缓并将在 #1049 通过并合入后以 superseded 关闭并保留分支证据；本代理不关闭、不重复修复）。#1043 已合入 `b16b3d6b`、#1040 已合入 `b63ea13b`，均从候选移除；无零歧义机械关闭项。开放 Issue 11 个，本轮 QA 自动关闭 0 条。
-- budget 结论：#1040 已合入 `b63ea13b`、#1043 已合入 `b16b3d6b`，饱和 fits/compaction 与 trim_images 复杂度回归均已进入主线；`qa-budget-wave2` 与 `qa-budget-trim` 认领均释放；当前开放 PR 为 #1044/#1049/#1048。
-- 已合入/关闭：#1043 trim 修复 `b16b3d6b`、#1040 饱和预算 `b63ea13b`、#1041 `aca40f58`、#1037 `5e81e2bd`、#1035 P1 后续 `d8a2fa67`、#1033 账本 `9f1f4f09`、#1031 `c4a6c206`；#1034 已关闭未合入（作者避让文档重叠，证据保留）。
-- obs 后续已创建 PR #1049（`qa-obs-wave2`，head `c2761d9f`，base `88f9e6e3`）：修复 #1024 `MAX_TRIGGER_HISTORY=256` 只计非最新旧代际、所有合法 `(kernel,slot)` 最新代际始终保留；同步 OBSERVABILITY（默认 1024+256=1280、max_rounds>256 与多 kernel 共享旧历史、伪造 slot/kernel 边界）；独立复核 PASS，文档措辞建议已折回。当前认领 `qa-obs-wave2`（projection.rs/tests/obs.rs/OBSERVABILITY.md），等待 CI。同期 #1048 的弱设计已被 Governance 暂缓并计划在 #1049 合入后关闭为 superseded；两 PR 不并行合并。
+- 当前核验基线为 `origin/main` `e7b906a0f5fa4f05bce4ba9790d91a86d7cdd74c`（#1049 合并提交；前置研究提交为 `6c2c49b8` Speech Commands Whisper-small wave、`c2059d7d` MINDs14 Whisper-small wave、`88f9e6e3` AMI partial revision）。#1049 obs Wave2 修复以 `c2761d9f` 基于 `88f9e6e3` 完成，三项 GitHub CI 全绿后合并为 `e7b906a0`；合并前主线已推进到研究提交，合并提交未另起独立 push CI，按此证据边界理解。#1043 trim 修复已合入 `b16b3d6b`，#1040 饱和预算修复已合入 `b63ea13b`，#1035 P1 后续 `d8a2fa67`、#1033 `9f1f4f09`、#1041 `aca40f58`、#1037 `5e81e2bd` 均保持已合入。
+- 开放 PR 审计快照 1 个：#1044（本账本刷新，docs-only）。#1049 已合入 `e7b906a0`，#1048 已关闭未合入并保留分支与审查证据，作为 #1049 的 superseded 候选。开放 Issue 11 个，本轮 QA 自动关闭 0 条。
+- obs 结论：#1049 将 `MAX_TRIGGER_HISTORY=256` 限定为非最新旧代际历史，每个合法 `(kernel,slot)` 的最新代际始终保留，默认单 kernel 上界为 1024+256=1280，`max_rounds>256` 与多 kernel 约束已写入 OBSERVABILITY。独立复核 PASS，PR CI 三 job 全绿；精确本地输出为 obs 54、obs_report 22、lib 487/1 ignored，PR 文案曾写 obs 56，属于已识别的机械计数偏差。
+- budget 结论：#1040/#1043 已进入主线，`qa-budget-wave2`、`qa-budget-trim` 与 `qa-obs-wave2` 认领均释放，当前仅保留 `docs/coordination/` 认领。
 - Dragonrange 追加证据（主 `b16b3d6b`，2027-01-01 15:51:57–15:59:01 UTC）：5 轮 `test:infra` 5/5 通过、无超时；每轮候选进程 17；第 2–5 轮稳定在约 51.2–51.8 MiB 最大工作集、62.4–63.2 MiB private、229 handles、最多 30 threads；第 1 轮含冷编译，`rustc`/linker 约 2.1 GiB 属构建峰值而非运行时泄漏信号；原始日志仅在 Dragonrange。
