@@ -556,15 +556,16 @@ impl Projection {
         {
             return false;
         }
-        if self
-            .triggers
-            .get(&reference)
-            .is_some_and(trigger_is_terminal)
+        if self.triggers.len() > MAX_TRIGGERS
+            && self
+                .triggers
+                .get(&reference)
+                .is_some_and(trigger_is_terminal)
         {
-            // Keep terminal latest generations while the normal historical
-            // window is at or below its bound. Once live views have caused a
-            // temporary overflow, terminal history becomes reclaimable.
-            return self.triggers.len() <= MAX_TRIGGERS;
+            // Once live views have caused a temporary overflow, terminal
+            // history becomes reclaimable. At the normal bound, keep the
+            // existing newest-generation protection rules below.
+            return false;
         }
         !self.triggers.keys().any(|other| {
             other.kernel == reference.kernel
