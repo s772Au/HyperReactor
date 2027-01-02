@@ -1,0 +1,297 @@
+{
+  "schema": "hyperreactor.mot17.proposal-calibration-wave/1",
+  "generated_utc": "2027-01-02",
+  "captured_at_us": 1798871262142060,
+  "valid_until_us": 1801463262142060,
+  "sequence": "MOT17-02-FRCNN",
+  "source": "MOT17-02-FRCNN detector proposals (det.txt) and ground-truth annotations (gt.txt)",
+  "license": "other; follow original MOTChallenge terms and citation requirements",
+  "status": "advisory-candidate",
+  "effect_invoked": false,
+  "execution_authorized": false,
+  "receipt_order_strict": true,
+  "oracle_box_condition": false,
+  "proposal_level": true,
+  "splits": {
+    "train": {
+      "frames": [
+        1,
+        300
+      ],
+      "frame_count": 300,
+      "row_count": 4163,
+      "gt_boxes": 8668,
+      "det_boxes": 4163,
+      "matched_gt": 3278,
+      "matched_proposals": 3278,
+      "unmatched_proposals": 885,
+      "frame_gt_recall": 0.37817258883248733
+    },
+    "calib": {
+      "frames": [
+        301,
+        400
+      ],
+      "frame_count": 100,
+      "row_count": 1365,
+      "gt_boxes": 3407,
+      "det_boxes": 1365,
+      "matched_gt": 1043,
+      "matched_proposals": 1043,
+      "unmatched_proposals": 322,
+      "frame_gt_recall": 0.3061344291165248
+    },
+    "holdout": {
+      "frames": [
+        401,
+        600
+      ],
+      "frame_count": 200,
+      "row_count": 2658,
+      "gt_boxes": 6506,
+      "det_boxes": 2658,
+      "matched_gt": 2245,
+      "matched_proposals": 2245,
+      "unmatched_proposals": 413,
+      "frame_gt_recall": 0.3450660928373809
+    }
+  },
+  "proposal_matching": {
+    "iou_threshold": 0.5,
+    "gt_filter": "class==1 and mark==1",
+    "assignment": "per-frame confidence-greedy; each GT matched at most once; duplicate/unmatched detections labeled 0 (FP)",
+    "normalization": {
+      "width": 1920.0,
+      "height": 1080.0
+    }
+  },
+  "training": {
+    "loss": "weighted_bce",
+    "positive_weight": 0.2699816961561928,
+    "feature_names": [
+      "confidence",
+      "x_norm",
+      "y_norm",
+      "w_norm",
+      "h_norm",
+      "area_norm",
+      "aspect"
+    ],
+    "epochs": 80,
+    "batch_size": 512,
+    "optimizer": "AdamW(lr=0.01, weight_decay=0.0001)",
+    "train_positive_proposals": 3278,
+    "train_negative_proposals": 885,
+    "temperature_selection_split": "calib",
+    "threshold_selection_split": "calib"
+  },
+  "calibration_selection": {
+    "note": "Temperature and both decision thresholds were selected only on the calib split; holdout frames were never used for selection.",
+    "holdout_used_for_selection": false,
+    "temperature_grid": {
+      "min": 0.5,
+      "max": 3.0,
+      "points": 101
+    },
+    "threshold_grid": {
+      "min": 0.05,
+      "max": 1.0,
+      "step": 0.01,
+      "points": 96
+    },
+    "head_criterion": "maximum F1 on grid; ties -> higher precision, then higher recall, then lower threshold",
+    "raw_detector_criterion": "maximum F1 on grid; ties -> higher precision, then higher recall, then lower threshold"
+  },
+  "summary": {
+    "precision": 0.9446697826810015,
+    "recall": 0.9848552338530068,
+    "f1": 0.9643439460711298,
+    "accuracy": 0.9384875846501128,
+    "auroc": 0.933947378354913,
+    "p50_ms_head_only": 0.110617,
+    "p95_ms_head_only": 0.1307309,
+    "p99_ms_head_only": 0.13921666999999996,
+    "threshold": 0.275
+  },
+  "raw_detector_baseline_summary": {
+    "precision": 0.8617439120188531,
+    "recall": 0.97728285077951,
+    "f1": 0.9158839490711752,
+    "accuracy": 0.8483822422874342,
+    "auroc": 0.6050534682938141,
+    "threshold": 0.19
+  },
+  "delta_vs_raw_detector_confidence": {
+    "precision": 0.0829258706621484,
+    "recall": 0.007572383073496725,
+    "f1": 0.048459996999954624,
+    "accuracy": 0.09010534236267864,
+    "auroc": 0.3288939100610989,
+    "threshold": 0.08500000000000002
+  },
+  "detector_coverage": {
+    "holdout_frames": 200,
+    "holdout_gt_boxes": 6506,
+    "holdout_detector_proposals": 2658,
+    "holdout_matched_gt": 2245,
+    "frame_gt_recall": 0.3450660928373809,
+    "note": "Detector proposal coverage is a ceiling independent of ranking; the calibrator cannot recover GT boxes absent from det.txt."
+  },
+  "contract": {
+    "execution_authorized": false,
+    "effect_invoked": false,
+    "effect_free": true,
+    "receipt_order_strict": true,
+    "statuses": [
+      "suggestion",
+      "defer",
+      "abstain"
+    ],
+    "advisory_only": true
+  },
+  "counters": {
+    "holdout_frames": 200,
+    "holdout_proposals": 2658,
+    "holdout_gt_boxes": 6506,
+    "holdout_matched_gt": 2245,
+    "holdout_matched_proposals": 2245,
+    "holdout_unmatched_proposals": 413,
+    "holdout_true_positives_mean": 2211.0
+  },
+  "queue_ack": {
+    "queue_latency_ms": null,
+    "host_ack_latency_ms": null,
+    "latency_status": "unmeasured"
+  },
+  "queue": {
+    "digest": "747d9478969ffbe912b56a6e01105694fcb5a8d9485be19f6148fe61e61d73f5",
+    "revision": 1431,
+    "leases": 0
+  },
+  "results": [
+    {
+      "task_id": "mot17-target-presence-wide-gpuhub-a-20270101",
+      "resource": "gpuhub-a",
+      "seed": 421,
+      "temperature": 1.575,
+      "threshold": 0.26,
+      "raw_detector_threshold": 0.19,
+      "metrics": {
+        "precision": 0.9449188727583262,
+        "recall": 0.9857461024498887,
+        "f1": 0.9649008066274254,
+        "accuracy": 0.9394281414597442,
+        "auroc": 0.9351984771108247,
+        "tp": 2213,
+        "fp": 129,
+        "fn": 32,
+        "threshold": 0.26,
+        "proposal_count": 2658,
+        "gt_count": 6506,
+        "matched_gt": 2245,
+        "frame_gt_recall": 0.3450660928373809,
+        "p50_ms_head_only": 0.11488799999999999,
+        "p95_ms_head_only": 0.1491319,
+        "p99_ms_head_only": 0.15822248999999994
+      },
+      "raw_detector_baseline": {
+        "precision": 0.8617439120188531,
+        "recall": 0.97728285077951,
+        "f1": 0.9158839490711752,
+        "accuracy": 0.8483822422874342,
+        "auroc": 0.6050534682938141,
+        "tp": 2194,
+        "fp": 352,
+        "fn": 51,
+        "threshold": 0.19,
+        "proposal_count": 2658,
+        "gt_count": 6506,
+        "matched_gt": 2245,
+        "frame_gt_recall": 0.3450660928373809
+      },
+      "checkpoint_bytes": 3977,
+      "checkpoint_sha256": "c411f20397b2ca96ef847bd76c8a797a6e354074690070e2312c5fb0a0f072e3",
+      "public_checkpoint": "research/duplex/hyperreactor/checkpoints/20270101/mot17-proposal-calibration-gpuhub-a-20270102.pt",
+      "result_json_sha256": "2001bb1c226ceee62defda50c3cd2d5f73911417c1e246351710644e8fa68c10",
+      "contract": {
+        "execution_authorized": false,
+        "effect_invoked": false,
+        "effect_free": true,
+        "receipt_order_strict": true,
+        "statuses": [
+          "suggestion",
+          "defer",
+          "abstain"
+        ],
+        "advisory_only": true
+      }
+    },
+    {
+      "task_id": "mot17-target-presence-wide-gpuhub-b-20270101",
+      "resource": "gpuhub-b",
+      "seed": 422,
+      "temperature": 1.825,
+      "threshold": 0.29,
+      "raw_detector_threshold": 0.19,
+      "metrics": {
+        "precision": 0.9444206926036768,
+        "recall": 0.9839643652561247,
+        "f1": 0.9637870855148343,
+        "accuracy": 0.9375470278404816,
+        "auroc": 0.9326962795990013,
+        "tp": 2209,
+        "fp": 130,
+        "fn": 36,
+        "threshold": 0.29,
+        "proposal_count": 2658,
+        "gt_count": 6506,
+        "matched_gt": 2245,
+        "frame_gt_recall": 0.3450660928373809,
+        "p50_ms_head_only": 0.106346,
+        "p95_ms_head_only": 0.1123299,
+        "p99_ms_head_only": 0.12021085
+      },
+      "raw_detector_baseline": {
+        "precision": 0.8617439120188531,
+        "recall": 0.97728285077951,
+        "f1": 0.9158839490711752,
+        "accuracy": 0.8483822422874342,
+        "auroc": 0.6050534682938141,
+        "tp": 2194,
+        "fp": 352,
+        "fn": 51,
+        "threshold": 0.19,
+        "proposal_count": 2658,
+        "gt_count": 6506,
+        "matched_gt": 2245,
+        "frame_gt_recall": 0.3450660928373809
+      },
+      "checkpoint_bytes": 3977,
+      "checkpoint_sha256": "5580d1f1b400ffa32fecda32b155735c34d6f4ae8b8e8d04417bf89176331f23",
+      "public_checkpoint": "research/duplex/hyperreactor/checkpoints/20270101/mot17-proposal-calibration-gpuhub-b-20270102.pt",
+      "result_json_sha256": "a5bf117b2b936c800fc2eed0ad6193a999b16c446e51d668ea3ebf39383c4f24",
+      "contract": {
+        "execution_authorized": false,
+        "effect_invoked": false,
+        "effect_free": true,
+        "receipt_order_strict": true,
+        "statuses": [
+          "suggestion",
+          "defer",
+          "abstain"
+        ],
+        "advisory_only": true
+      }
+    }
+  ],
+  "source_adapter": "research/duplex/hyperreactor/mot17_proposal_calibration_head.py",
+  "runner": "research/duplex/hyperreactor/run_mot17_proposal_calibration.py",
+  "artifact": "MOT17-PROPOSAL-CALIBRATION-WAVE-20270102",
+  "limitations": [
+    "Same-sequence temporal holdout only (MOT17-02-FRCNN frames 401-600 are unseen during training/calibration); no cross-sequence generalization is established.",
+    "Features are normalized with the fixed 1920x1080 image size; other resolutions or aspect ratios are not covered.",
+    "The calibration head is advisory-only and effect-free and cannot grant Trigger or execution permission.",
+    "Raw frames, ground-truth annotations and detector proposal files remain private and are not uploaded to any repository.",
+    "Proposal matching uses per-frame IoU>=0.5 with confidence-greedy one-to-one GT assignment; it does not measure tracking or association."
+  ]
+}
