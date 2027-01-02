@@ -323,6 +323,29 @@ def test_named_advisory_status_requires_explicit_opt_in(monkeypatch, tmp_path):
     assert len(load_calls) == 1
 
 
+def test_named_negative_control_status_requires_explicit_opt_in(monkeypatch, tmp_path):
+    status = "diagnostic-negative-control"
+    root, manifest_path, public_path, path = _write_bundle(tmp_path, status=status)
+    original = path.read_bytes()
+    fake_torch, load_calls = _make_loader_fake_torch()
+    monkeypatch.setitem(sys.modules, "torch", fake_torch)
+    loader = _load_module(
+        monkeypatch, "_safety_checkpoint_loader_named_negative", "checkpoint_loader.py"
+    )
+
+    assert loader._supported_status(status) is True
+    with pytest.raises(PermissionError):
+        loader.load_checkpoint(manifest_path, root, public_path)
+    assert load_calls == []
+
+    record = loader.load_checkpoint(
+        manifest_path, root, public_path, allow_statuses={status}
+    )
+    assert record.status == status
+    assert record.state_dict == {"weight": original.decode("utf-8")}
+    assert len(load_calls) == 1
+
+
 @pytest.mark.parametrize("status", ["not-approved", "advisory", "坏-status", "a" * 65])
 def test_unrecognized_status_is_rejected(monkeypatch, tmp_path, status):
     loader = _load_module(

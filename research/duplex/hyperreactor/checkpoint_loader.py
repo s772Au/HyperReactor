@@ -19,12 +19,18 @@ _ALLOWED_STATUSES = frozenset({"advisory-candidate", "diagnostic", "negative-con
 _ADVISORY_STATUS = re.compile(
     r"^[a-z0-9]+(?:-[a-z0-9]+)*-(?:advisory|candidate)(?:-[a-z0-9]+)*$"
 )
+_NEGATIVE_CONTROL_STATUS = re.compile(
+    r"^[a-z0-9]+(?:-[a-z0-9]+)*-negative-control$"
+)
 _SCHEMA = "hyperreactor.checkpoint-bundle/v1"
 
 # Statuses containing a bounded ``-advisory`` or ``-candidate`` label segment
 # are review labels rather than execution permissions.  Recognizing that ASCII
 # vocabulary lets the public research bundle add a named comparison without
 # changing the default load authorization, which remains advisory-candidate only.
+# The same bounded-prefix rule applies to named negative controls such as
+# ``diagnostic-negative-control``: they are recognized as regression artifacts
+# but still require an explicit ``allow_statuses`` opt-in and never load by default.
 
 # These are deliberately fixed process-wide limits.  The public bundle is
 # currently much smaller, but an untrusted manifest or checkpoint must not be
@@ -65,7 +71,11 @@ def _supported_status(status: object) -> bool:
         return False
     if len(status) > 64:
         return False
-    return status in _ALLOWED_STATUSES or bool(_ADVISORY_STATUS.fullmatch(status))
+    return (
+        status in _ALLOWED_STATUSES
+        or bool(_ADVISORY_STATUS.fullmatch(status))
+        or bool(_NEGATIVE_CONTROL_STATUS.fullmatch(status))
+    )
 
 
 def read_manifest(manifest_path: str | Path) -> dict[str, Any]:
