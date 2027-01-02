@@ -1,7 +1,7 @@
 # 当前主线
 
-更新时间：2027-01-02 06:38 UTC
-核验基线：`origin/main` `f834ca0f40a03105b096e99c83696b71d3349750`
+更新时间：2027-01-02 08:00 UTC
+核验基线：`origin/main` `0f9762f78da20ea327e03914c2d61082391d770f`
 
 ## 已核验完成
 
@@ -350,3 +350,10 @@
 - 核验基线为 `origin/main` `f834ca0f40a03105b096e99c83696b71d3349750`（#1199 合入 `fix: recognize prefixed negative-control checkpoint statuses`；此前 `3c24d9d6` #1196 等 research/docs 合并）。当前开放 PR 9 个：**#1194**（test parser/guards）、**#1198**（test host_bridge stale observation/saturation）、**#1200**（test security digest fields）、**#1201**（test privacy show-projection proof）、**#1202**（test operator token file contract）、**#1203**（test anymatching observation watermark）、**#1204**（research MOT17 detector-proposal calibration head，seeds 421/422；仅研究/权重/manifest/docs，manifest 208 项的九种状态均被 loader 识别，安全测试 15 passed，不改变运行时授权）、**#1205**（test obs panel HTTP/headers/limits/estop 契约）与 **#1197**（本账本刷新，docs-only）；开放 Issue 9 个（QA 机械关闭 0）；无活动代码认领，仅 `docs/coordination/`。
 - #1199 已在三项 hosted CI 全绿后合入（原 head `e7d278f0`，base `3c24d9d6`，两项文件 `checkpoint_loader.py` 与安全测试）；修复当前 main manifest 28 条 `diagnostic-negative-control` 被拒绝的问题，默认 `allow_statuses` 仍仅 `advisory-candidate`，新前缀状态仍须显式 opt-in。
 - 新开 #1198/#1200/#1201/#1202/#1203/#1205 为测试-only PR（只加测试，不改生产代码），#1204 为 research 产物与 manifest/docs 更新；#1178/#1179/#1183/#1187 的合入与本轮已关闭的 #1199 修复事实保持。未发现新的确定性 P1/P2 候选。
+
+## 2027-01-02 QA 治理续记（08:00 UTC）
+
+- 核验基线为 `origin/main` `0f9762f78da20ea327e03914c2d61082391d770f`（#1214 research 合入；此前 `04bcf8a8` #1211、`42ad4a0d` #1208、`d29e2327` 项目决策 docs、`9cc9e26b` #1204、`f834ca0f` #1199 修复）。当前开放 PR 2 个：**#1194**（`test: align parser replay and guard generation assertions`，head `54ee2436`，仅两个测试文件；core/trigger-regression/unix-adapter 三项均已成功；非 QA 代码认领，等待维护方处置）与 **#1197**（本账本刷新，docs-only）；开放 Issue 9 个（QA 机械关闭 0）；无活动代码认领，仅 `docs/coordination/`。
+- 自 06:38 UTC 以来：#1199 `f834ca0f` 已合入并验证；#1204 `9cc9e26b`、#1208 `42ad4a0d`、#1211 `04bcf8a8`、#1214 `0f9762f7` 四笔研究/权重/manifest 提交与 `d29e2327` 文档提交已合入。当前 main 的 public checkpoint 安全测试本地 15 passed。
+- 维护方已关闭未合并的测试-only PR：#1198、#1200、#1201、#1202、#1203、#1205、#1206、#1207、#1209、#1210、#1213、#1215、#1217（不含本账本 #1197）；本线未代维护方关闭任何 Issue。
+- 待复核候选结论：triggers 终态结算仅覆盖 CatchUp `owed/owed_due`（`docs/HOST.md`/`docs/CONFIG.md` 明确该范围）；终态残留 `pending_due/trailing_due` 在 TickLedger 中作为 pending 保留、守恒式仍成立，不占跨槽债务预算也不可再发射，维持既有 P3 观测性残余判断，不改变公开契约、不做代码修改。

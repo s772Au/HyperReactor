@@ -1,7 +1,7 @@
 # 文件认领
 
-更新时间：2027-01-02 06:38 UTC
-核验基线：`origin/main` `f834ca0f40a03105b096e99c83696b71d3349750`
+更新时间：2027-01-02 08:00 UTC
+核验基线：`origin/main` `0f9762f78da20ea327e03914c2d61082391d770f`
 
 当前仅有 `docs/coordination/` 认领。#1138 已在三项 GitHub CI 全绿后合入 `77126ad137bfe321d1c30e97b42d56ed77673662`，释放 `qa-preroll-finish-ownership`、`kernel/src/host/preroll.rs` 与 `docs/HOST.md` 的认领；#1131 工具链策略已合入 `5cdda7ed`（非 QA 代码认领）；#1122/#1124 已通过 #1128 释放；#1088/#1103/#1102/#1105 均已合入并释放。其余历史代码 claims 均已释放，研究 PR 仍按独立证据审查。
 
@@ -43,3 +43,9 @@ QA 更新（15:48 UTC）：#1018 browser 修复合入 `8f22f622`（三项 CI 全
 - 核验基线为 `origin/main` `f834ca0f40a03105b096e99c83696b71d3349750`。当前仅 `docs/coordination/` 认领；#1199（`research/duplex/hyperreactor/checkpoint_loader.py`、对应安全测试）已在三项 GitHub CI 全绿后合入并释放对应边界。
 - 当前开放 PR 9 个：**#1194**、**#1198**、**#1200**、**#1201**、**#1202**、**#1203**、**#1205**（均测试-only，非本 QA 代码认领）与 **#1204**（research 权重/manifest/docs，非 QA 代码认领）及 **#1197**（本账本刷新，docs-only）。开放 Issue 9 个，QA 机械关闭 0。
 - 本轮没有新的本代理代码认领；#1178/#1179/#1183 及其文件认领已按合入事实释放。后续代码改动仍需先更新本表并基于最新 `origin/main` 重放。
+
+## 2027-01-02 QA 治理续记（08:00 UTC）
+
+- 核验基线为 `origin/main` `0f9762f78da20ea327e03914c2d61082391d770f`。当前仅 `docs/coordination/` 认领；#1199（`research/duplex/hyperreactor/checkpoint_loader.py` 与安全测试）已在三项 CI 全绿后合入并释放。
+- 当前开放 PR 2 个：**#1194**（仅测试文件 `kernel/tests/declared_guards.rs`、`kernel/tests/host_parser.rs`；非本 QA 认领，三项 hosted CI 已成功）与 **#1197**（本账本刷新，docs-only）。开放 Issue 9 个，QA 机械关闭 0。
+- 维护方关闭未合并的测试-only PR #1198/#1200/#1201/#1202/#1203/#1205/#1206/#1207/#1209/#1210/#1213/#1215/#1217；本线没有新增代码认领。
