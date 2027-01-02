@@ -441,3 +441,7 @@ The packed int8 export is summarized in [evidence/MINDS14-WHISPER-SMALL-LOWRANK-
 ## MOT17 visual-motion residual wide-v3 diagnostic
 
 The independent seeds-301/302 visual residual wave is documented in [evidence/MOT17-VISUAL-MOTION-RESIDUAL-WIDE-V3-20270102.md](evidence/MOT17-VISUAL-MOTION-RESIDUAL-WIDE-V3-20270102.md) and [evidence/mot17-visual-motion-residual-wide-v3-20270102.json](evidence/mot17-visual-motion-residual-wide-v3-20270102.json). Mean ADE/FDE/p95 FDE are 1.952824/3.163167/10.899055 px versus constant velocity 1.498015/2.506389/9.302923 px. Both checkpoints are `negative-control` diagnostic artifacts, since the residual model remains worse than constant velocity.
+
+## MOT17 optical-flow reseed2 diagnostic
+
+The independent seeds-321/322 optical-flow wave is documented in [evidence/MOT17-OPTICAL-FLOW-RESEED2-20270102.md](evidence/MOT17-OPTICAL-FLOW-RESEED2-20270102.md) and [evidence/mot17-optical-flow-reseed2-20270102.json](evidence/mot17-optical-flow-reseed2-20270102.json). Mean calibrated-flow ADE/FDE/p95 FDE are 3.405669/5.317777/18.061096 px versus constant velocity 1.288644/2.128255/7.566373 px. Both checkpoints are `negative-control` diagnostic artifacts with strict effect-free replay.
