@@ -1323,7 +1323,7 @@ impl PreRoll {
     /// and which specification the block they belong to is sampled with.
     /// Drop everything planned, prepared or ready for the reserved view feed of
     /// one Trigger. No other feed or Trigger is touched.
-    fn purge_view(&mut self, trigger: Handle) {
+    pub(super) fn purge_view(&mut self, trigger: Handle) {
         let feed = crate::prompt::VIEW_FEED_ID;
         let feed_id = feed.to_string();
         let forgotten: Vec<adapter::Ticket> = self

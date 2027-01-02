@@ -1244,6 +1244,104 @@ fn a_range_window_at_ten_fps_serves_three_instants_and_ttl_turns_two_serves_exac
     let index = content.iter().position(|part| part["image_url"].is_string()).unwrap();
     assert!(note_after(&content, index).contains("raw copy of the latest frame"), "the configured feed's raw frame is back");
 }
+
+#[cfg(feature = "browser-host")]
+#[test]
+fn a_new_view_token_never_consumes_an_old_tokens_prepared_block() {
+    const PERIOD_MS: u64 = 100;
+    const PERIOD_US: u64 = PERIOD_MS * 1_000;
+    let mut fixture = Fixture::new(vec![
+        vec![
+            call(
+                "a1",
+                "view",
+                r#"{"mode":"wide","window":{"kind":"preroll","preroll_ms":100,"fps":10},"ttl_turns":2}"#,
+            ),
+            completed(),
+        ],
+        vec![
+            Step::Wait(Duration::from_secs(2)),
+            call(
+                "b1",
+                "view",
+                r#"{"mode":"wide","window":{"kind":"preroll","preroll_ms":200,"fps":10}}"#,
+            ),
+            completed(),
+        ],
+        vec![
+            text("a stale block must not start a third request"),
+            completed(),
+        ],
+    ]);
+    let due = first_due_ms(&fixture);
+    let mut trigger = periodic_config(due, PERIOD_MS, true);
+    trigger.context.follow = false;
+    trigger.schedule.max_inflight = Some(4);
+    fixture.register(Ring::Reactor, trigger);
+    fixture.rounds(1);
+
+    let deadline3_us = due * 1_000 + 2 * PERIOD_US;
+    let target = deadline3_us - 4_000;
+    let mut guard = 0;
+    while fixture.transport.requests().len() < 2 && guard < 10_000 {
+        fixture.step();
+        guard += 1;
+    }
+    assert_eq!(
+        fixture.transport.requests().len(),
+        2,
+        "the second model round requested"
+    );
+    let wait_started = std::time::Instant::now();
+    while fixture.now < target && guard < 20_000 {
+        fixture.step();
+        guard += 1;
+    }
+    assert_eq!(
+        fixture.now, target,
+        "the fixture reached the step before the due round"
+    );
+    assert_eq!(
+        fixture.named("view.armed").len(),
+        1,
+        "B must still be pending its delayed stream step"
+    );
+    let view_feed = VIEW_FEED_ID.to_string();
+    assert!(
+        fixture
+            .events(EventKind::FrameSelected)
+            .iter()
+            .any(|event| event.data["feed"] == view_feed.as_str()
+                && event.data["deadline_us"] == json!(deadline3_us)),
+        "A's block for the next deadline was selected before B arrived"
+    );
+
+    let remaining =
+        Duration::from_secs(2).saturating_sub(wait_started.elapsed()) + Duration::from_millis(40);
+    std::thread::sleep(remaining);
+    // At D-2ms the drive's plan still runs with A pending; llm::pump then
+    // accepts B and replaces A's pending reservation.
+    fixture.step();
+    assert_eq!(fixture.now, deadline3_us - 2_000);
+    assert_eq!(
+        fixture.named("view.armed").len(),
+        2,
+        "B armed in the step immediately before the due round"
+    );
+
+    // The due round dispatches before the next plan can purge A's prepared
+    // block. B's token has no prepared block yet and must fail closed instead
+    // of taking A's block.
+    fixture.step();
+    assert_eq!(fixture.now, deadline3_us);
+    std::thread::sleep(Duration::from_millis(80));
+    assert_eq!(
+        fixture.transport.requests().len(),
+        2,
+        "round 3 must not receive A's prepared block under B's token"
+    );
+}
+
 #[test]
 fn an_accepted_preroll_view_without_device_reported_geometry_fails_closed() {
     let mut fixture = Fixture::new(vec![

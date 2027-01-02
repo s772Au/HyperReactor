@@ -685,6 +685,10 @@ impl Host {
         };
         let mut receipt = armed.event_json(armed.remaining_turns);
         receipt["armed"] = json!(true);
+        // A new reservation makes every older view plan for this Trigger
+        // obsolete now, including blocks planned since the last plan pass.
+        // Purge them before the next dispatch can take an old token's block.
+        self.preroll.purge_view(round.source);
         self.views.pending.insert(round.source, armed.clone());
         round.view_accepted = round.view_accepted.saturating_add(1);
         let mut event = armed.event_json(armed.remaining_turns);
