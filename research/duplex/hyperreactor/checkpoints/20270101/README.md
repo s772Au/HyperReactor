@@ -1,6 +1,6 @@
 # HyperReactor checkpoint bundle - 2027-01-01
 
-This directory contains 202 small, non-empty Torch checkpoints from the two GPUHub training runs, totaling 107,493,378 bytes. Every entry is listed in manifest.json with its source artifact, byte count, SHA-256 and review status.
+This directory contains 204 small, non-empty Torch checkpoints from the two GPUHub training runs, totaling 107,565,852 bytes. Every entry is listed in manifest.json with its source artifact, byte count, SHA-256 and review status.
 
 ## Intended use
 
@@ -225,4 +225,10 @@ The seeds223/224 hidden64 partial-revision wave is documented in [../evidence/SL
 
 The seeds225/226 stability wave is documented in [../evidence/SLUE-HVB-ASR-CALIBRATED-SMALL-STABILITY-SEEDS225-20270102.md](../evidence/SLUE-HVB-ASR-CALIBRATED-SMALL-STABILITY-SEEDS225-20270102.md). Mean accuracy/F1 are 0.941667/0.941666, selective accuracy/coverage are 0.983468/0.935567 and p95 is 0.195861 ms. Per-seed thresholds diverge .80/.85, so both 1,197,129-byte checkpoints are diagnostic-negative-control, query/none-only and effect-free.
 
+
+
+
+## MOT17 target-presence focal calibration diagnostic
+
+The class-balanced focal-loss wave is documented in [../evidence/MOT17-TARGET-PRESENCE-FOCAL-CALIBRATED-20270102.md](../evidence/MOT17-TARGET-PRESENCE-FOCAL-CALIBRATED-20270102.md). Mean accuracy/F1 are 0.925205/0.876635 and crop-level proxy precision/recall are 0.933285/0.840576. Prepared crops lack detector proposal boxes, so these values are not true proposal recall and AUROC was not measured. Both 36,237-byte checkpoints are diagnostic-negative-control, oracle-box and effect-free.
 
