@@ -1,6 +1,6 @@
 # HyperReactor checkpoint bundle - 2027-01-01
 
-This directory contains 234 small, non-empty Torch checkpoints from the two GPUHub training runs, totaling 126,846,386 bytes. Every entry is listed in manifest.json with its source artifact, byte count, SHA-256 and review status.
+This directory contains 238 small, non-empty Torch checkpoints from the two GPUHub training runs, totaling 126,910,294 bytes. Every entry is listed in manifest.json with its source artifact, byte count, SHA-256 and review status.
 
 ## Intended use
 
@@ -296,3 +296,8 @@ The adaptation wave is documented in [../evidence/MOT17-PROPOSAL-CALIBRATION-ADA
 ## SLUE-HVB distilled-student seed-ensemble evaluation (no new checkpoint, diagnostic)
 
 The evaluation-only wave is documented in [../evidence/SLUE-HVB-ASR-STUDENT-SEED-ENSEMBLE-EVAL-20270102.md](../evidence/SLUE-HVB-ASR-STUDENT-SEED-ENSEMBLE-EVAL-20270102.md). Six existing 192-hidden distilled students (seeds233-238, 1,196,937 B each) and six teacher heads are evaluated on shared features with corrupt seeds 701/702. The primary 4-student mean-probability ensemble (seeds233-236, 4,787,748 B) reaches clean .958333 but corrupt .916667 on both runs, below the quoted four-student mean .91875 and same-run teacher .925/.933333; the hypothesis that averaging the four students closes at least half of the corrupt gap is rejected (diagnostic). The 6-student ensemble (7,181,622 B) gives corrupt .920833/.916667, still below teacher. All 17 reproduction checks per run are exact; no new checkpoint and no manifest change; evaluation-only and effect-free.
+
+
+## MOT17 proposal-calibration adapt350 with seen-replay weighting seeds 439/440 (diagnostic)
+
+The replay wave is documented in [../evidence/MOT17-PROPOSAL-CALIBRATION-ADAPT-REPLAY-20270102.md](../evidence/MOT17-PROPOSAL-CALIBRATION-ADAPT-REPLAY-20270102.md). Under the adapt350 protocol, upweighting seen-sequence samples (2.0/4.0 vs target 1.0 per-example BCE) does not mitigate forgetting: replay2 gives 05 F1/AUROC .975408/.884406 and seen10 .879660<raw .883756 (threshold range .03); replay4 gives .972234/.858522, seen10 .867936 and range .10. Both diagnostic_only (gate b,c; replay4 also e) and forgetting-mitigation hypothesis not supported. Four 15,977-byte checkpoints diagnostic; raw baseline identical to adapt (.62); 05 no longer unseen; old all-837 not comparable; advisory/effect-free only.

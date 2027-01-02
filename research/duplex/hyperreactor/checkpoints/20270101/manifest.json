@@ -1,8 +1,8 @@
 {
   "schema": "hyperreactor.checkpoint-bundle/v1",
   "generated_utc": "2027-01-02",
-  "count": 234,
-  "total_bytes": 126846386,
+  "count": 238,
+  "total_bytes": 126910294,
   "scope": "Non-empty Torch checkpoints below 5 MB from the two GPUHub training runs",
   "loading": "Use the public source adapters and torch.load(path, map_location=\"cpu\", weights_only=True) for inspection. Checkpoints are advisory artifacts and do not authorize effects.",
   "exclusions": [
@@ -1649,6 +1649,34 @@
       "source_artifact": "model-training-20270101/artifacts/MOT17-PROPOSAL-CALIBRATION-ADAPT-WAVE-20270102/mot17-target-presence-wide-gpuhub-b-20270101/result_adapt350.pt",
       "bytes": 14773,
       "sha256": "759b4e2510ae23b2623f351948c5061209485174cbdb6c0cac79e89d43a5df4e",
+      "status": "diagnostic"
+    },
+    {
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/mot17-proposal-adapt-replay-seed439-replay2-20270102.pt",
+      "source_artifact": "model-training-20270101/artifacts/MOT17-PROPOSAL-CALIBRATION-ADAPT-REPLAY-WAVE-20270102/mot17-target-presence-wide-gpuhub-a-20270101/result_replay2.pt",
+      "bytes": 15977,
+      "sha256": "0c6cbe34ed1ec509bd3dbaa8bd22e4629ca2d30ca33ff7578350a1d5fdf74479",
+      "status": "diagnostic"
+    },
+    {
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/mot17-proposal-adapt-replay-seed439-replay4-20270102.pt",
+      "source_artifact": "model-training-20270101/artifacts/MOT17-PROPOSAL-CALIBRATION-ADAPT-REPLAY-WAVE-20270102/mot17-target-presence-wide-gpuhub-a-20270101/result_replay4.pt",
+      "bytes": 15977,
+      "sha256": "429d9ec70fe875757db89294f116437acaeb3d5f1cb07bc568a516e4c28d97c1",
+      "status": "diagnostic"
+    },
+    {
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/mot17-proposal-adapt-replay-seed440-replay2-20270102.pt",
+      "source_artifact": "model-training-20270101/artifacts/MOT17-PROPOSAL-CALIBRATION-ADAPT-REPLAY-WAVE-20270102/mot17-target-presence-wide-gpuhub-b-20270101/result_replay2.pt",
+      "bytes": 15977,
+      "sha256": "447450a54b0d1a554519bc7766abd003a86a0a3e7b9e60f6470c249e5fda348e",
+      "status": "diagnostic"
+    },
+    {
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/mot17-proposal-adapt-replay-seed440-replay4-20270102.pt",
+      "source_artifact": "model-training-20270101/artifacts/MOT17-PROPOSAL-CALIBRATION-ADAPT-REPLAY-WAVE-20270102/mot17-target-presence-wide-gpuhub-b-20270101/result_replay4.pt",
+      "bytes": 15977,
+      "sha256": "3499dcb47c1834e02091aa928bfa28712d20bd02c30323336140fad0bbdb3d1e",
       "status": "diagnostic"
     }
   ]
