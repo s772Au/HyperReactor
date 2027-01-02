@@ -1633,7 +1633,13 @@ mod bounded_read_tests {
 
         let mut kernel = crate::Kernel::new(2);
         let _h = kernel
-            .register_config(0, crate::Ring::Reactor, crate::Rights::ALL, std::sync::Arc::new(cfg), 1_000)
+            .register_config(
+                0,
+                crate::Ring::Reactor,
+                crate::Rights::ALL,
+                std::sync::Arc::new(cfg),
+                1_000,
+            )
             .unwrap();
         let base_cp = export_kernel(&kernel).unwrap();
 
@@ -1643,7 +1649,10 @@ mod bounded_read_tests {
         over_catch_up.slots[0].runtime.owed_due = vec![101_000, 201_000, 301_000];
         let mut target = crate::Kernel::new(2);
         let err = restore_kernel_checked(&mut target, &over_catch_up, |_| Ok(())).unwrap_err();
-        assert!(matches!(err, CheckpointError::Corrupt(ref msg) if msg.contains("max_catch_up")), "got {err:?}");
+        assert!(
+            matches!(err, CheckpointError::Corrupt(ref msg) if msg.contains("max_catch_up")),
+            "got {err:?}"
+        );
 
         // Case 2: owed_due.len() == 2 fits max_catch_up == 2, but exceeds remaining_fires == 1 (fires == 2 of 3).
         let mut over_fires = base_cp.clone();
@@ -1652,7 +1661,10 @@ mod bounded_read_tests {
         over_fires.slots[0].runtime.owed_due = vec![101_000, 201_000];
         let mut target2 = crate::Kernel::new(2);
         let err = restore_kernel_checked(&mut target2, &over_fires, |_| Ok(())).unwrap_err();
-        assert!(matches!(err, CheckpointError::Corrupt(ref msg) if msg.contains("remaining fires")), "got {err:?}");
+        assert!(
+            matches!(err, CheckpointError::Corrupt(ref msg) if msg.contains("remaining fires")),
+            "got {err:?}"
+        );
 
         // Case 3: owed_due.len() == 2 fits both max_catch_up == 2 and remaining_fires == 2 (fires == 1 of 3).
         let mut valid = base_cp;
