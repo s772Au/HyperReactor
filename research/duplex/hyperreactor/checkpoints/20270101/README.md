@@ -202,3 +202,7 @@ The query-weight 1.0 wave is documented in [evidence/SLUE-HVB-ASR-CALIBRATED-QUE
 The query-weight 1.5 wave is documented in [evidence/SLUE-HVB-ASR-CALIBRATED-QUERYWEIGHT15-SEEDS219-20270102.md](evidence/SLUE-HVB-ASR-CALIBRATED-QUERYWEIGHT15-SEEDS219-20270102.md) and [evidence/slue-hvb-asr-calibrated-queryweight15-seeds219-20270102.json](evidence/slue-hvb-asr-calibrated-queryweight15-seeds219-20270102.json). Mean accuracy/F1 are 0.943750/0.943744 with selective accuracy 0.986336 at 0.940722 coverage and p95 0.183521 ms. Aggregate quality regresses versus retry3 query-weight 1.25, so both checkpoints are diagnostic-negative-control artifacts.
 
 
+
+## SLUE-HVB consistency partial seeds 221/222 diagnostic
+
+The partial-consistency wave is documented in [../evidence/SLUE-HVB-ASR-CONSISTENCY-PARTIAL-SEEDS221-20270102.md](../evidence/SLUE-HVB-ASR-CONSISTENCY-PARTIAL-SEEDS221-20270102.md) and [../evidence/slue-hvb-asr-consistency-partial-seeds221-20270102.json](../evidence/slue-hvb-asr-consistency-partial-seeds221-20270102.json). Mean clean/corrupt accuracy is 0.906250/0.902083, clean/corrupt selective accuracy is 0.936796/0.928046, and mean head-only p95 is 0.250638 ms. Both 899,145-byte checkpoints are diagnostic-negative-control artifacts with query/none, partial defer, overlap abstention and effect-free contracts.
