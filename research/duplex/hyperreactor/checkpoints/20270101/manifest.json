@@ -1,8 +1,8 @@
 {
   "schema": "hyperreactor.checkpoint-bundle/v1",
   "generated_utc": "2027-01-02",
-  "count": 224,
-  "total_bytes": 118816168,
+  "count": 228,
+  "total_bytes": 126757548,
   "scope": "Non-empty Torch checkpoints below 5 MB from the two GPUHub training runs",
   "loading": "Use the public source adapters and torch.load(path, map_location=\"cpu\", weights_only=True) for inspection. Checkpoints are advisory artifacts and do not authorize effects.",
   "exclusions": [
@@ -1579,6 +1579,34 @@
       "source_artifact": "model-training-20270101/artifacts/SLUE-HVB-ASR-CALIBRATED-ENSEMBLE-DISTILL-V5-SEEDS237-WAVE-20270102/hvb-asr-calibrated-small-gpuhub-b-20270101/result.pt",
       "bytes": 1196937,
       "sha256": "dd95ecf45e77b464fdf009cdb8201a7b5c6895e2f23b19e1f89c0bfb0546dc43",
+      "status": "diagnostic"
+    },
+    {
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/hvb-asr-calibrated-ensemble-distill-wide-seed239-hidden256-gpuhub-a-20270102.pt",
+      "source_artifact": "model-training-20270101/artifacts/SLUE-HVB-ASR-CALIBRATED-ENSEMBLE-DISTILL-WIDE-SEEDS239-WAVE-20270102/hvb-asr-calibrated-small-gpuhub-a-20270101/result_hidden256.pt",
+      "bytes": 1591361,
+      "sha256": "424366f5e5657ac8c42ba53eee2f5fc9865b64e4fd7c90c9eca2b51a8db03d94",
+      "status": "diagnostic"
+    },
+    {
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/hvb-asr-calibrated-ensemble-distill-wide-seed239-hidden384-gpuhub-a-20270102.pt",
+      "source_artifact": "model-training-20270101/artifacts/SLUE-HVB-ASR-CALIBRATED-ENSEMBLE-DISTILL-WIDE-SEEDS239-WAVE-20270102/hvb-asr-calibrated-small-gpuhub-a-20270101/result_hidden384.pt",
+      "bytes": 2379329,
+      "sha256": "c3a1a34dd4cf9fa2bf43ee9a46566e120ebf6186a2129d2698826f800507aa0f",
+      "status": "diagnostic"
+    },
+    {
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/hvb-asr-calibrated-ensemble-distill-wide-seed240-hidden256-gpuhub-b-20270102.pt",
+      "source_artifact": "model-training-20270101/artifacts/SLUE-HVB-ASR-CALIBRATED-ENSEMBLE-DISTILL-WIDE-SEEDS239-WAVE-20270102/hvb-asr-calibrated-small-gpuhub-b-20270101/result_hidden256.pt",
+      "bytes": 1591361,
+      "sha256": "d8a9e2e3e70b55b4935c4cf28884b8bd5cfb465ae73a380f36a259d0c07c0773",
+      "status": "diagnostic"
+    },
+    {
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/hvb-asr-calibrated-ensemble-distill-wide-seed240-hidden384-gpuhub-b-20270102.pt",
+      "source_artifact": "model-training-20270101/artifacts/SLUE-HVB-ASR-CALIBRATED-ENSEMBLE-DISTILL-WIDE-SEEDS239-WAVE-20270102/hvb-asr-calibrated-small-gpuhub-b-20270101/result_hidden384.pt",
+      "bytes": 2379329,
+      "sha256": "5d3b9829c15add78ba8e9d83c0fd1aff23fff65695e66d62100b20dea1716d62",
       "status": "diagnostic"
     }
   ]

@@ -1,6 +1,6 @@
 # HyperReactor checkpoint bundle - 2027-01-01
 
-This directory contains 224 small, non-empty Torch checkpoints from the two GPUHub training runs, totaling 118,816,168 bytes. Every entry is listed in manifest.json with its source artifact, byte count, SHA-256 and review status.
+This directory contains 228 small, non-empty Torch checkpoints from the two GPUHub training runs, totaling 126,757,548 bytes. Every entry is listed in manifest.json with its source artifact, byte count, SHA-256 and review status.
 
 ## Intended use
 
@@ -276,3 +276,8 @@ The capacity wave is documented in [../evidence/MOT17-PROPOSAL-CALIBRATION-MULTI
 ## SLUE-HVB top6-ensemble distillation variants=5 seeds 237/238 diagnostic
 
 The variants=5 hypothesis wave is documented in [../evidence/SLUE-HVB-ASR-ENSEMBLE-DISTILL-V5-SEEDS237-20270102.md](../evidence/SLUE-HVB-ASR-ENSEMBLE-DISTILL-V5-SEEDS237-20270102.md). With 5 corruptions per training row (seeds237/238) the student matches teacher top6 clean accuracy (.958333/.958322 vs .958333/.958330) but corrupt mean .916667/.916588 remains below teacher .929167 (gap .0125 vs earlier 4-seed .010417); hypothesis rejected for corrupt robustness, classification mixed_diagnostic. Both 1,196,937-byte checkpoints are diagnostic, eval-mode, query/none-only, overlap-abstaining and effect-free.
+
+
+## SLUE-HVB top6-ensemble distillation with wider single heads hidden 256/384 seeds 239/240 diagnostic
+
+The wide-head capacity wave is documented in [../evidence/SLUE-HVB-ASR-ENSEMBLE-DISTILL-WIDE-SEEDS239-20270102.md](../evidence/SLUE-HVB-ASR-ENSEMBLE-DISTILL-WIDE-SEEDS239-20270102.md). hidden256 (1,591,361B) mean clean/corrupt .954167/.918750; hidden384 (2,379,329B) .952083/.916667; teacher top6 .958333/.929167; corrupt gap does not shrink and both widths are mixed_diagnostic. All four 1.59MB/2.38MB checkpoints are diagnostic, eval-mode, query/none-only, overlap-abstaining and effect-free.
