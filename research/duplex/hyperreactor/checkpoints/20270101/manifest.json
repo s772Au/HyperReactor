@@ -1,8 +1,8 @@
 {
   "schema": "hyperreactor.checkpoint-bundle/v1",
   "generated_utc": "2027-01-02",
-  "count": 206,
-  "total_bytes": 109960110,
+  "count": 208,
+  "total_bytes": 109968064,
   "scope": "Non-empty Torch checkpoints below 5 MB from the two GPUHub training runs",
   "loading": "Use the public source adapters and torch.load(path, map_location=\"cpu\", weights_only=True) for inspection. Checkpoints are advisory artifacts and do not authorize effects.",
   "exclusions": [
@@ -1454,6 +1454,20 @@
       "bytes": 36237,
       "sha256": "3663baee25551db2aada204e80ba78dde7685dc5f4b88d81e88feefceb5b2306",
       "status": "diagnostic-negative-control"
+    },
+    {
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/mot17-proposal-calibration-gpuhub-a-20270102.pt",
+      "source_artifact": "model-training-20270101/artifacts/MOT17-PROPOSAL-CALIBRATION-WAVE-20270102/mot17-target-presence-wide-gpuhub-a-20270101/result.pt",
+      "bytes": 3977,
+      "sha256": "c411f20397b2ca96ef847bd76c8a797a6e354074690070e2312c5fb0a0f072e3",
+      "status": "advisory-candidate"
+    },
+    {
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/mot17-proposal-calibration-gpuhub-b-20270102.pt",
+      "source_artifact": "model-training-20270101/artifacts/MOT17-PROPOSAL-CALIBRATION-WAVE-20270102/mot17-target-presence-wide-gpuhub-b-20270101/result.pt",
+      "bytes": 3977,
+      "sha256": "5580d1f1b400ffa32fecda32b155735c34d6f4ae8b8e8d04417bf89176331f23",
+      "status": "advisory-candidate"
     }
   ]
 }

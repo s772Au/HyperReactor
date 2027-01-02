@@ -1,6 +1,6 @@
 # HyperReactor checkpoint bundle - 2027-01-01
 
-This directory contains 206 small, non-empty Torch checkpoints from the two GPUHub training runs, totaling 109,960,110 bytes. Every entry is listed in manifest.json with its source artifact, byte count, SHA-256 and review status.
+This directory contains 208 small, non-empty Torch checkpoints from the two GPUHub training runs, totaling 109,968,064 bytes. Every entry is listed in manifest.json with its source artifact, byte count, SHA-256 and review status.
 
 ## Intended use
 
@@ -233,3 +233,8 @@ The seeds225/226 stability wave is documented in [../evidence/SLUE-HVB-ASR-CALIB
 The class-balanced focal-loss wave is documented in [../evidence/MOT17-TARGET-PRESENCE-FOCAL-CALIBRATED-20270102.md](../evidence/MOT17-TARGET-PRESENCE-FOCAL-CALIBRATED-20270102.md). Mean accuracy/F1 are 0.925205/0.876635 and crop-level proxy precision/recall are 0.933285/0.840576. Prepared crops lack detector proposal boxes, so these values are not true proposal recall and AUROC was not measured. Both 36,237-byte checkpoints are diagnostic-negative-control, oracle-box and effect-free.
 
 
+
+
+## MOT17 detector-proposal calibration head
+
+The detector-proposal calibration wave is documented in [../evidence/MOT17-PROPOSAL-CALIBRATION-20270102.md](../evidence/MOT17-PROPOSAL-CALIBRATION-20270102.md). Mean holdout precision/recall/F1/AUROC are 0.944670/0.984855/0.964344/0.933947 versus raw detector confidence 0.861744/0.977283/0.915884/0.605053; detector proposals cover 2245/6506 GT boxes (frame_gt_recall 0.345066). Both 3,977-byte checkpoints are advisory-candidate, same-sequence holdout and effect-free.
