@@ -1,6 +1,6 @@
 # HyperReactor checkpoint bundle - 2027-01-01
 
-This directory contains 192 small, non-empty Torch checkpoints from the two GPUHub training runs, totaling 100,014,624 bytes. Every entry is listed in manifest.json with its source artifact, byte count, SHA-256 and review status.
+This directory contains 194 small, non-empty Torch checkpoints from the two GPUHub training runs, totaling 101,812,914 bytes. Every entry is listed in manifest.json with its source artifact, byte count, SHA-256 and review status.
 
 ## Intended use
 
@@ -206,3 +206,4 @@ The query-weight 1.5 wave is documented in [evidence/SLUE-HVB-ASR-CALIBRATED-QUE
 ## SLUE-HVB consistency partial seeds 221/222 diagnostic
 
 The partial-consistency wave is documented in [../evidence/SLUE-HVB-ASR-CONSISTENCY-PARTIAL-SEEDS221-20270102.md](../evidence/SLUE-HVB-ASR-CONSISTENCY-PARTIAL-SEEDS221-20270102.md) and [../evidence/slue-hvb-asr-consistency-partial-seeds221-20270102.json](../evidence/slue-hvb-asr-consistency-partial-seeds221-20270102.json). Mean clean/corrupt accuracy is 0.906250/0.902083, clean/corrupt selective accuracy is 0.936796/0.928046, and mean head-only p95 is 0.250638 ms. Both 899,145-byte checkpoints are diagnostic-negative-control artifacts with query/none, partial defer, overlap abstention and effect-free contracts.
+
