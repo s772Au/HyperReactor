@@ -1,6 +1,6 @@
 # HyperReactor checkpoint bundle - 2027-01-01
 
-This directory contains 198 small, non-empty Torch checkpoints from the two GPUHub training runs, totaling 102,704,862 bytes. Every entry is listed in manifest.json with its source artifact, byte count, SHA-256 and review status.
+This directory contains 200 small, non-empty Torch checkpoints from the two GPUHub training runs, totaling 105,099,120 bytes. Every entry is listed in manifest.json with its source artifact, byte count, SHA-256 and review status.
 
 ## Intended use
 
@@ -218,4 +218,10 @@ The mild proposal-aware crop-jitter wave is documented in [../evidence/MOT17-TAR
 ## SLUE-HVB hidden64 partial-revision stable-seed diagnostic
 
 The seeds223/224 hidden64 partial-revision wave is documented in [../evidence/SLUE-HVB-PARTIAL-REVISION-HIDDEN64-STABLE-SEEDS223-20270102.md](../evidence/SLUE-HVB-PARTIAL-REVISION-HIDDEN64-STABLE-SEEDS223-20270102.md). Mean final accuracy/F1 are 0.906250/0.906154, selective accuracy/coverage are 0.951426/0.953608 and p95 is 0.118563 ms. Partial rows defer at rate 1.0 and overlap rows abstain. Both 409,737-byte checkpoints are diagnostic-negative-control and effect-free.
+
+
+
+## SLUE-HVB calibrated-small stability diagnostic
+
+The seeds225/226 stability wave is documented in [../evidence/SLUE-HVB-ASR-CALIBRATED-SMALL-STABILITY-SEEDS225-20270102.md](../evidence/SLUE-HVB-ASR-CALIBRATED-SMALL-STABILITY-SEEDS225-20270102.md). Mean accuracy/F1 are 0.941667/0.941666, selective accuracy/coverage are 0.983468/0.935567 and p95 is 0.195861 ms. Per-seed thresholds diverge .80/.85, so both 1,197,129-byte checkpoints are diagnostic-negative-control, query/none-only and effect-free.
 
