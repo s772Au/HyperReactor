@@ -1,8 +1,8 @@
 {
   "schema": "hyperreactor.checkpoint-bundle/v1",
   "generated_utc": "2027-01-02",
-  "count": 176,
-  "total_bytes": 88401084,
+  "count": 178,
+  "total_bytes": 88647726,
   "scope": "Non-empty Torch checkpoints below 5 MB from the two GPUHub training runs",
   "loading": "Use the public source adapters and torch.load(path, map_location=\"cpu\", weights_only=True) for inspection. Checkpoints are advisory artifacts and do not authorize effects.",
   "exclusions": [
@@ -1244,6 +1244,20 @@
       "bytes": 123321,
       "sha256": "091c4cc7943c14189c0365117a0fb7fd9db4e5b2ec5c3c15f11eabcd0e53b948",
       "status": "advisory-candidate"
+    },
+    {
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/mot17-target-presence-wide-reseed4-gpuhub-a-20270102.pt",
+      "source_artifact": "MOT17-TARGET-PRESENCE-WIDE-RESEED4-WAVE-20270102/mot17-target-presence-wide-gpuhub-a-20270101/result.pt",
+      "bytes": 123321,
+      "sha256": "836c491594f1e7b40e13a22c09a209bce66dbc1cc8e069aec770e3b2427b0450",
+      "status": "diagnostic-negative-control"
+    },
+    {
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/mot17-target-presence-wide-reseed4-gpuhub-b-20270102.pt",
+      "source_artifact": "MOT17-TARGET-PRESENCE-WIDE-RESEED4-WAVE-20270102/mot17-target-presence-wide-gpuhub-b-20270101/result.pt",
+      "bytes": 123321,
+      "sha256": "ccbec258119630c320ebb88e3f9b54f2daa0e1faadbbbb798d82ab0d33437041",
+      "status": "diagnostic-negative-control"
     }
   ]
 }
