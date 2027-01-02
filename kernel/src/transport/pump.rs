@@ -68,6 +68,19 @@ pub struct PumpReport {
 /// Streams `reader` into `emit`.
 ///
 /// `emit` returns `false` when the receiver is gone; the pump then stops.
+fn format_read_error(e: &std::io::Error) -> String {
+    if matches!(e.kind(), ErrorKind::TimedOut | ErrorKind::WouldBlock) {
+        return "read timeout".to_owned();
+    }
+    if e.kind() == ErrorKind::Other {
+        let detail = super::sanitize(&e.to_string(), 200);
+        if !detail.is_empty() {
+            return format!("connection interrupted (Other: {detail})");
+        }
+    }
+    format!("connection interrupted ({:?})", e.kind())
+}
+
 pub fn pump<R: Read>(
     reader: &mut R,
     cancel: &CancelToken,
@@ -104,19 +117,7 @@ pub fn pump<R: Read>(
                 break match &terminal {
                     Some(end) => end.clone(),
                     None => {
-                        let error =
-                            if matches!(e.kind(), ErrorKind::TimedOut | ErrorKind::WouldBlock) {
-                                "read timeout".to_owned()
-                            } else if e.kind() == ErrorKind::Other {
-                                let detail = super::sanitize(&e.to_string(), 200);
-                                if detail.is_empty() {
-                                    "connection interrupted (Other)".to_owned()
-                                } else {
-                                    format!("connection interrupted (Other: {detail})")
-                                }
-                            } else {
-                                format!("connection interrupted ({:?})", e.kind())
-                            };
+                        let error = format_read_error(&e);
                         emit(TransportEvent::Failed {
                             error: error.clone(),
                         });
