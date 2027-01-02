@@ -1,8 +1,8 @@
 {
   "schema": "hyperreactor.checkpoint-bundle/v1",
   "generated_utc": "2027-01-02",
-  "count": 182,
-  "total_bytes": 90365118,
+  "count": 184,
+  "total_bytes": 90437592,
   "scope": "Non-empty Torch checkpoints below 5 MB from the two GPUHub training runs",
   "loading": "Use the public source adapters and torch.load(path, map_location=\"cpu\", weights_only=True) for inspection. Checkpoints are advisory artifacts and do not authorize effects.",
   "exclusions": [
@@ -1286,6 +1286,20 @@
       "bytes": 803145,
       "sha256": "7911915363930419782adce121e975882dd7aab96b77d50e80e8846508f38f6c",
       "status": "negative-control"
+    },
+    {
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/mot17-target-presence-jitter-calibrated-gpuhub-a-20270102.pt",
+      "source_artifact": "model-training-20270101/artifacts/MOT17-TARGET-PRESENCE-JITTER-CALIBRATED-WAVE-20270102/mot17-target-presence-wide-gpuhub-a-20270101/result.pt",
+      "bytes": 36237,
+      "sha256": "19d11a66386fe4ceac3770f0217f16637939f149dcf1c9d122d3e2bfa1bf2648",
+      "status": "diagnostic-negative-control"
+    },
+    {
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/mot17-target-presence-jitter-calibrated-gpuhub-b-20270102.pt",
+      "source_artifact": "model-training-20270101/artifacts/MOT17-TARGET-PRESENCE-JITTER-CALIBRATED-WAVE-20270102/mot17-target-presence-wide-gpuhub-b-20270101/result.pt",
+      "bytes": 36237,
+      "sha256": "547b36cd3d579d5766d4b0c8edb463ecadafd19b7aadb73efbfc9df3c87aa7a9",
+      "status": "diagnostic-negative-control"
     }
   ]
 }

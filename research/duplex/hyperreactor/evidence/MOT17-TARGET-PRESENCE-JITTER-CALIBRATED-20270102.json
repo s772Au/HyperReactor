@@ -1,0 +1,15 @@
+{
+  "schema": "hyperreactor.mot17.target-presence-jitter-calibrated-evidence/1",
+  "wave": "MOT17-TARGET-PRESENCE-JITTER-CALIBRATED-WAVE-20270102",
+  "sequence": "MOT17-02-FRCNN",
+  "oracle_box_condition": true,
+  "runs": [
+    {"resource":"gpuhub-a","seed":391,"temperature":0.8,"checkpoint_bytes":36237,"checkpoint_sha256":"19d11a66386fe4ceac3770f0217f16637939f149dcf1c9d122d3e2bfa1bf2648","original_accuracy":0.9559033251,"original_f1":0.9361239467,"jittered_accuracy":0.9542270259,"jittered_f1":0.9337664862,"p95_ms_head_only":0.211172},
+    {"resource":"gpuhub-b","seed":392,"temperature":0.9,"checkpoint_bytes":36237,"checkpoint_sha256":"547b36cd3d579d5766d4b0c8edb463ecadafd19b7aadb73efbfc9df3c87aa7a9","original_accuracy":0.9474968100,"original_f1":0.9218828522,"jittered_accuracy":0.9450073807,"jittered_f1":0.9204116030,"p95_ms_head_only":0.257004}
+  ],
+  "mean": {"original_accuracy":0.9517000676,"original_f1":0.9290033995,"jittered_accuracy":0.9496172033,"jittered_f1":0.9270890446,"p95_ms_head_only":0.234088},
+  "baseline": {"wave":"MOT17-TARGET-PRESENCE-WIDE-RESEED3-WAVE-20270102","accuracy":0.963090,"f1":0.944871,"p95_ms_head_only":0.266479},
+  "selection":"diagnostic-negative-control",
+  "contract":{"execution_authorized":false,"effect_invoked":false,"receipt_order_strict":true,"statuses":["suggestion","defer","abstain"]},
+  "limitations":["Proposal-aware crop jitter tests local crop tolerance only and does not measure detector proposal recall or association.","Oracle-box crop condition remains.","Raw frames and crops remain private."]
+}
