@@ -377,8 +377,7 @@ CSS viewport 440 × 260.
   (exclusive idle desktop, after the tri-state, R2 and R3 robustness fixes):
   4/4 passed, all mapping attempts=1 and no retry needed; test 2 exercises the
   outside-target `move restore:true` path using act-time helper records and
-  test 1 verifies lock fail-fast leaves no temp directory. Key output is kept in
-  [`docs/checkpoints/2026-12-30-native-desktop.md`](../../docs/checkpoints/2026-12-30-native-desktop.md).
+  test 1 verifies lock fail-fast leaves no temp directory.
 * Independent review found a severe tri-state race (estop/bye while a helper
   input command was in flight reported `rejected` although the helper had
   pressed the key/button). It is fixed here, the reviewer's two repro

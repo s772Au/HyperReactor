@@ -153,7 +153,7 @@ Firefox 截图由 Playwright Firefox 的裁剪实现决定。本机实测（Fire
 - 命令：`node --test browser/firefox-adapter.test.mjs`（2026-12-30 复核修订后连续两次整跑均全绿）：**tests 30 / pass 30 / fail 0 / cancelled 0 / skipped 0 / todo 0，退出码 0，最近一次 duration_ms = 77358.9018（另一次 107744.0232）**（复核前 29 项整跑 87701.6906 / 80056.347 ms）。测试文件另起一个 Playwright Firefox 独立核验 `caps.engine.version` 与 `Firefox/<version>`（不依赖适配器自报常量）。
 - 覆盖要点：hello/caps（实际 Firefox 版本、ops/formats/scales/events 精确声明）；scene/eval/candidates（含 ROI 整框过滤、稳定 id、selected）；14 项 act 的可观察性（点击/双击/hover/virtual_click/focus/键盘按下保持释放/fill/scroll/move+restore/drag 步数与起终点）；rejected 不触碰设备（指针计数与页面输出未变）；epoch 失效（标题变化、同 URL reload、同文档 hash、新 URL 文档，旧 act `epoch_mismatch` 且页面未动）；revision 失效（DOM 文本变化不改 epoch、旧 revision `revision_mismatch` 且未动，新 revision 可执行）；capture ROI/DPR/像素色块/JPEG/参数校验/scene_changed；DPR 1.5 与 DPR 2+自定义视口几何与宿主换算点中；release 不等 hold；cancel 只撤排队；ttl 过期；estop 锁存/中断/真实释放；drag 被导航与 estop 中断的三态回执与按钮释放；启动拒绝（缺 URL、越界 file/http、非法 allow-root/origin/viewport/headless+headed、默认根只允许同仓库 fixture；allow-root 内指向根外目录的 junction/符号链接被拒；含 NUL 使 realpath 报 `ERR_INVALID_ARG_VALUE` 的路径 fail-closed）；`bye` 退出 0；运行期 file 越界导航 estop+exit 1；HTTP allow-origin 允许页可驱动、越界导航被 route 中止且服务器 0 命中、同源重定向可跟随、跨源重定向跳转被立即捕获并 estop+exit 1、子帧越界被中止启动失败、同源子帧可加载；未知请求/坏行；浏览器进程与临时 profile 清理钩子（`after` 在 Windows 上真正断言无新增 `firefox.exe` PID、无新增 `playwright_firefoxdev_profile-*` 目录；非 Windows 只能断言 profile；绿跑通过）。
 - 探针证据：`route` 不拦 `file://`；导航重定向跳转无 route 回调（日志序列 `request(/redir) → route(/redir) → response 302 → request(/secret) → response 200 → nav(/secret)`，目标服务器被命中 1 次）；WebSocket 探针（Firefox 162.0，本地 upgrade 服务器）`{wsEvents:1, reqEvents:0, upgrades:1}`——`websocket` 事件会触发，但 upgrade 握手已到达服务器，可能早于 estop；headless `window.blur()` 后 `document.hasFocus()` 仍为 true、`window.resizeTo()` 不改变 `innerWidth`；Firefox 清空输入框时产生 `keydown Delete` 而无 keyup；奇数 DPR 裁剪样本见第 6 节。
-- 检查点文档记录设计取舍、失败-修复过程与残留风险：[checkpoints/2026-12-30-firefox-adapter.md](checkpoints/2026-12-30-firefox-adapter.md)。
+- 历史检查点文档已归档（不在公开树），其中记录了设计取舍、失败-修复过程与残留风险。
 
 ## 10 未测项与限制
 
@@ -174,7 +174,6 @@ Firefox 截图由 Playwright Firefox 的裁剪实现决定。本机实测（Fire
 
 - 受益方：需要在受信任 fixture/allowlist 页面上使用第二浏览器引擎（Firefox）做适配器协议验证的操作者与测试。
 - 必须保持不变的行为：协议线格式与错误码、epoch/revision 语义、act 三态与不重放、estop 锁存与释放、release/cancel 语义、现有 Chromium 适配器与 Host 构建。Firefox 适配器仍是独立协议子进程；直接适配器的协议行为保持不变，Windows Host 对未验收的 Firefox 路径在派发前明确拒绝。
-- 回滚：删除新增的 5 个文件（`browser/firefox-adapter.mjs`、`browser/firefox-adapter.test.mjs`、`browser/firefox-fixture.html`、`docs/FIREFOX-ADAPTER.md`、`docs/checkpoints/2026-12-30-firefox-adapter.md`）即完全回退；无 lockfile/Cargo 改动。
+- 回滚：删除新增的 4 个代码/文档文件（`browser/firefox-adapter.mjs`、`browser/firefox-adapter.test.mjs`、`browser/firefox-fixture.html`、`docs/FIREFOX-ADAPTER.md`）即回退本次新增实现；对应历史 checkpoint 已归档；无 lockfile/Cargo 改动。
 - 取舍与剩余风险：用“白名单 + 越界即 estop/关闭 + 文档化残留”替代 Chromium 的隔离世界完整性；在主世界读取与输入语义下，任意不可信页面都可能绕过读数校验——这是明确不支持的使用场景，而不是待修 bug。
-
 

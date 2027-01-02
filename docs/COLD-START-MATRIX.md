@@ -1,10 +1,10 @@
 # Cold-start and missed-deadline matrix
 
-This page documents a reproducible runner for the [ROADMAP characterization item](../ROADMAP.md#portability-and-performance) and the [starter task](../CONTRIBUTING.md#starter-tasks). The older [testing matrix](TESTING.md#cold-start-matrix) pins individual existing unit tests; this runner is an additional executable matrix that produces raw per-sample JSONL rows and a per-case summary from the real Host. It does not replace or weaken those tests.
+This page documents a reproducible runner for cold-start characterization and the [starter task](../CONTRIBUTING.md#starter-tasks). The older [testing matrix](TESTING.md#cold-start-matrix) pins individual existing unit tests; this runner is an additional executable matrix that produces raw per-sample JSONL rows and a per-case summary from the real Host. It does not replace or weaken those tests.
 
 - Runner: [`kernel/examples/cold_start_matrix.rs`](../kernel/examples/cold_start_matrix.rs)
 - Independent regression: [`kernel/tests/cold_start_matrix.rs`](../kernel/tests/cold_start_matrix.rs)
-- Checkpoint with counterexamples and evidence: [2026-12-30 cold-start matrix](checkpoints/2026-12-30-cold-start-matrix.md)
+- Historical checkpoint with counterexamples and evidence: archived 2026-12-30 cold-start matrix (not in the public tree).
 
 ## Commands
 

@@ -84,10 +84,7 @@ const report = {
   trackedGenerated,
   canonicalPaths: [
     "AGENTS.md",
-    "docs/PHILOSOPHY.md",
-    "docs/DESIGN-COMPASS.md",
     "docs/TESTING.md",
-    "docs/GOVERNANCE.md",
     "kernel/src",
     "kernel/src/bin/hr-host.rs",
     "browser/adapter.mjs",

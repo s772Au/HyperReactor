@@ -1,9 +1,5 @@
 # Where to start · 从哪里读起
 
-**[从一段视频到一个能改写自身工作方式的 Agent](DESIGN-COMPASS.md)** · **[What should an agent do while it waits for itself?](PHILOSOPHY.md)** · [项目治理](GOVERNANCE.md)
-
-[开发方向与离线验收](checkpoints/2026-12-29-trigger-directions.md) · [Roadmap and shared scenario](../ROADMAP.md)
-
 先看同一个方块的三种画面，再想想一个每秒观察十次、每次要等 300 毫秒才有答案的智能体应该怎么办。读完可以沿下面四个实验进入源码。它们分别验证设计中的一个条件，使用本地合成输入或脚本化模型。
 
 Start with the moving square. Then try the four experiments below from the repository root. They use synthetic inputs or a scripted model. No provider key is needed. Most module references are in Chinese.
@@ -34,7 +30,7 @@ For the full first run, see the [five-branch example](../README.md#run-your-firs
 
 | Question | Read | Inspect |
 | --- | --- | --- |
-| Why separate fast execution from slow planning? | [Philosophy](PHILOSOPHY.md) · [设计原则](DESIGN-COMPASS.md) · [Rings](RINGS.md) | [Ring autonomy tests](../kernel/tests/ring_autonomy.rs) |
+| How are fast execution and slow planning divided? | [Rings](RINGS.md) | [Ring autonomy tests](../kernel/tests/ring_autonomy.rs) |
 | How does a trigger run? | [架构](ARCHITECTURE.md) · [内核](KERNEL.md) · [宿主](HOST.md) · [事件到回执](REQUEST-FLOW.md) | [Example](../kernel/examples/tg_demo.rs) |
 | How do I configure it? | [配置](CONFIG.md) · [字段表](CONTRACT.md) · [运行指南](RUNBOOK.md) · [宏](MACROS.md) | [Registry](../kernel/src/contract/) |
 | What goes to the model? | [模型轮](HOST-LLM.md) · [组装](REQUEST-ASSEMBLY.md) · [预算](BUDGET.md) | [Input tests](../kernel/tests/w5_input.rs) |
@@ -43,6 +39,6 @@ For the full first run, see the [five-branch example](../README.md#run-your-firs
 | How does a device connect? | [设备协议](ADAPTER-PROTOCOL.md) · [坐标](COORDINATES.md) | [Chrome adapter](../browser/adapter.mjs) |
 | What persists? | [归档](ARCHIVE-HOST.md) · [恢复指南](RECOVERY.md) · [访问控制](CONTEXT-ACL.md) · [来源](PROVENANCE.md) | [Recovery tests](../kernel/tests/host_recovery.rs) |
 | What can I safely run? | [Operator safety](../SECURITY.md) · [策略](SECURITY.md) · [托管程序](MANAGED.md) | [Security tests](../kernel/tests/security.rs) |
-| What has been verified? | [Baseline](BASELINE.md) · [Testing](TESTING.md) · [CI governance](ci/README.md) · [Test inventory](ci/TEST-INVENTORY.md) · [Roadmap](../ROADMAP.md) | [Contribution guide](../CONTRIBUTING.md) |
+| What has been verified? | [Baseline](BASELINE.md) · [Testing](TESTING.md) · [CI governance](ci/README.md) · [Test inventory](ci/TEST-INVENTORY.md) | [Contribution guide](../CONTRIBUTING.md) |
 
 Older module notes include historical experiments, prior defaults and design comparisons. Use the checked-in tests and the generated field table for the selected revision. A historical benchmark cannot certify a new build.
