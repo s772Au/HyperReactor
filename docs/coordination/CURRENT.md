@@ -1,7 +1,7 @@
 # 当前主线
 
-更新时间：2027-01-02 00:31 UTC
-核验基线：`origin/main` `88cac20a2276ee3192dc08b800f0c13dcfdf8771`
+更新时间：2027-01-02 01:16 UTC
+核验基线：`origin/main` `fb9d0d0296e70ff9eb59bef18d00e55d04416045`
 
 ## 已核验完成
 
@@ -319,3 +319,9 @@
 - 当前核验基线为 `origin/main` `88cac20a2276ee3192dc08b800f0c13dcfdf8771`。#1148 `test: gate Windows managed lifecycle cases on Unix` 已在重放到 #1142 合并后的主线后通过完整 hosted CI（core、trigger-regression、unix-adapter）并合入。它只给 Windows-only managed-program 测试增加 `cfg(windows)`，没有生产 API 或序列化变化。
 - #1138 `fix(preroll): reset reused-key waits and roll back refused jobs` 已合入 `77126ad1`，独立复审 PASS；#1142 账本刷新已合入 `194b8d1a`。
 - 当前开放 PR 为 0 个，开放 Issue 9 个，无活动代码认领，仅 `docs/coordination/` 共享文档边界。A2/A3 evaluator 语义债务继续保留历史记录，未作机械泛化。
+
+## 2027-01-02 QA 缺陷治理循环（01:16 UTC）
+
+- 当前核验基线为 `origin/main` `fb9d0d0296e70ff9eb59bef18d00e55d04416045`。#1161 `fix(budget): truncate cross-segment tool pairs as one contiguous cut` 已在重放到当前主线后通过完整 hosted CI（core、trigger-regression、unix-adapter）并合入。独立语义复审 PASS，确认跨段 tool call/result 的连续分组不会拆对，也不跨越 pinned、protected、keep_recent 或图片保护边界。
+- #1157 `fix(view): purge stale prepared blocks when a reservation is replaced` 已合入 `0620b247`，独立复审 PASS；#1153 账本刷新之前已合入 `4ea92525`。
+- 当前开放 PR 为 1 个：**#1170**（本账本刷新，docs-only）；开放 Issue 9 个，无活动代码认领，仅 `docs/coordination/` 共享文档边界。A2/A3 evaluator 语义债务继续保留历史记录，未作机械泛化。

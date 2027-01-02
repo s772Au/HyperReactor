@@ -1,7 +1,7 @@
 # 合并队列
 
-更新时间：2027-01-02 00:31 UTC
-核验基线：`origin/main` `88cac20a2276ee3192dc08b800f0c13dcfdf8771`
+更新时间：2027-01-02 01:16 UTC
+核验基线：`origin/main` `fb9d0d0296e70ff9eb59bef18d00e55d04416045`
 
 ## 候选条件
 
@@ -15,8 +15,8 @@
 
 ## 当前候选
 
-当前候选（2027-01-02 00:31 UTC）：本账本以当前主线为基线，当前开放 PR 为 0 个，开放 Issue 9 个，无活动代码认领，仅 `docs/coordination/`。
-- 最近合并：#1148 `88cac20a`（仅测试门控：Unix 跳过 Windows managed-program 路由/生命周期测试，三项 hosted CI 全成功）；#1138 `77126ad1`（preroll 后续 P2 修复，三项 hosted CI 全成功）；#1142 `194b8d1a`（治理账本）。
+当前候选（2027-01-02 01:16 UTC）：本账本以当前主线为基线，当前开放 PR 1 个：**#1170**（本账本刷新，docs-only），开放 Issue 9 个，无活动代码认领，仅 `docs/coordination/`。
+- 最近合并：#1161 `fb9d0d02`（预算截断跨段 tool pair 连续分组，三项 hosted CI 全成功）；#1157 `0620b247`（view token 替换时清理旧 prepared block，三项 hosted CI 全成功）；#1148 `88cac20a`（Windows-only 测试门控）。
 - 已关闭未合入并保留审查历史：#1136/#1133/#1125 stale；#1119 为 #1120 重复账本；#1093 为 #1088 重复候选；#1106 状态词汇研究由 #1105 当前主线覆盖。
 
 ## 待重查
