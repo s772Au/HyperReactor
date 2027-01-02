@@ -1,6 +1,6 @@
 # HyperReactor checkpoint bundle - 2027-01-01
 
-This directory contains 190 small, non-empty Torch checkpoints from the two GPUHub training runs, totaling 97,620,366 bytes. Every entry is listed in manifest.json with its source artifact, byte count, SHA-256 and review status.
+This directory contains 192 small, non-empty Torch checkpoints from the two GPUHub training runs, totaling 100,014,624 bytes. Every entry is listed in manifest.json with its source artifact, byte count, SHA-256 and review status.
 
 ## Intended use
 
@@ -200,4 +200,5 @@ The query-weight 1.0 wave is documented in [evidence/SLUE-HVB-ASR-CALIBRATED-QUE
 ## SLUE-HVB calibrated query-weight 1.5 seeds 219/220 diagnostic
 
 The query-weight 1.5 wave is documented in [evidence/SLUE-HVB-ASR-CALIBRATED-QUERYWEIGHT15-SEEDS219-20270102.md](evidence/SLUE-HVB-ASR-CALIBRATED-QUERYWEIGHT15-SEEDS219-20270102.md) and [evidence/slue-hvb-asr-calibrated-queryweight15-seeds219-20270102.json](evidence/slue-hvb-asr-calibrated-queryweight15-seeds219-20270102.json). Mean accuracy/F1 are 0.943750/0.943744 with selective accuracy 0.986336 at 0.940722 coverage and p95 0.183521 ms. Aggregate quality regresses versus retry3 query-weight 1.25, so both checkpoints are diagnostic-negative-control artifacts.
+
 
