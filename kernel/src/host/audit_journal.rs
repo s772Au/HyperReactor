@@ -79,6 +79,9 @@ pub struct AuditJournalStats {
 
 struct JournalState {
     file: File,
+    /// Held for the journal handle's lifetime; the sidecar lock file carries no
+    /// audit data. Dropping the writer releases the OS lock.
+    _lock: File,
     size: u64,
     next_seq: u64,
     last_hash: String,
@@ -233,12 +236,41 @@ pub fn read_audit_journal_bounded(path: &Path, max_bytes: u64) -> Result<AuditJo
 }
 
 impl DurableAuditJournal {
-    /// Open/create and fully validate the journal. Existing tail/mid/chain
-    /// corruption or a file above the configured cap refuses startup; this
-    /// never truncates or repairs existing bytes.
+    /// Open/create and fully validate the journal. A sidecar `<path>.lock` is
+    /// held exclusively for this handle's lifetime, so a second live writer
+    /// refuses startup instead of interleaving a second hash chain. Existing
+    /// tail/mid/chain corruption or a file above the configured cap refuses
+    /// startup; this never truncates or repairs existing bytes.
     pub fn open(path: &Path, max_bytes: u64, fsync_each_record: bool) -> Result<Self, String> {
         if let Some(parent) = path.parent() && !parent.as_os_str().is_empty() {
             fs::create_dir_all(parent).map_err(|e| format!("cannot create audit journal directory {}: {e}", parent.display()))?;
+        }
+        let mut lock_path = path.as_os_str().to_os_string();
+        lock_path.push(".lock");
+        let lock_path = PathBuf::from(lock_path);
+        let lock = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&lock_path)
+            .map_err(|e| {
+                format!(
+                    "cannot open audit journal lock {}: {e}",
+                    lock_path.display()
+                )
+            })?;
+        match lock.try_lock() {
+            Ok(()) => {}
+            Err(std::fs::TryLockError::WouldBlock) => {
+                return Err(format!(
+                    "audit journal {} is already owned by another writer",
+                    path.display()
+                ));
+            }
+            Err(std::fs::TryLockError::Error(e)) => {
+                return Err(format!("cannot lock audit journal {}: {e}", path.display()));
+            }
         }
         let existing = match fs::metadata(path) {
             Ok(meta) => {
@@ -252,6 +284,7 @@ impl DurableAuditJournal {
         let file = OpenOptions::new().read(true).append(true).create(true).open(path).map_err(|e| format!("cannot open audit journal {}: {e}", path.display()))?;
         let state = JournalState {
             file,
+            _lock: lock,
             size: summary.bytes,
             next_seq: summary.entries.last().map_or(1, |l| l.journal_seq + 1),
             last_hash: summary.last_hash,
@@ -432,12 +465,15 @@ mod tests {
         }
 
         // Exact-capacity drop happens before hashing/writing and leaves prior chain intact.
+        // A second writer needs the single-writer lock from the first handle.
+        drop(journal);
         let exact_cap = readback.bytes;
         let capped = DurableAuditJournal::open(&path, exact_cap, false).unwrap();
         capped.append(&ev2);
         assert_eq!(capped.stats().dropped_capacity, 1);
         assert_eq!(fs::read(&path).unwrap().len() as u64, exact_cap);
         assert_eq!(read_audit_journal(&path).unwrap().entries.len(), 2);
+        drop(capped);
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -606,8 +642,10 @@ mod tests {
         // Real writer failure: the writer's handle is read-only, so write_all
         // fails deterministically after serialization and the byte-cap check.
         let record = redact_event(&ev);
+        let lock_file = OpenOptions::new().read(true).open(&path).unwrap();
         let mut state = JournalState {
             file: OpenOptions::new().read(true).open(&path).unwrap(),
+            _lock: lock_file,
             size: 0,
             next_seq: 1,
             last_hash: GENESIS_HASH.to_owned(),

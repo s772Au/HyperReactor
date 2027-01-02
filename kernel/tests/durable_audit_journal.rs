@@ -56,6 +56,26 @@ fn default_is_disabled_unchanged_and_invalid_journal_config_is_rejected_before_i
  let mut blank:Value=serde_json::from_str(&text).unwrap();blank["audit"]["journal"]=json!({"path":"  ","max_bytes":65536,"fsync_each_record":false});assert!(HostConfig::check(&blank.to_string(),NOW).is_err(),"blank explicit path rejected");let mut tiny:Value=serde_json::from_str(&text).unwrap();tiny["audit"]["journal"]=json!({"path":"x","max_bytes":10,"fsync_each_record":false});assert!(HostConfig::check(&tiny.to_string(),NOW).is_err(),"tiny max_bytes rejected");cleanup(&dir);
 }
 
+#[test]
+fn a_second_writer_is_refused_and_the_lock_releases_on_drop() {
+    let dir = unique("lock");
+    let journal = dir.join("audit.journal.jsonl");
+    let first = DurableAuditJournal::open(&journal, 65536, true).expect("first writer opens");
+    let error = match DurableAuditJournal::open(&journal, 65536, true) {
+        Ok(_) => panic!("a second writer must be refused"),
+        Err(error) => error,
+    };
+    assert!(
+        error.contains("already owned"),
+        "second-writer diagnostic must name the ownership conflict: {error}"
+    );
+    drop(first);
+    let second = DurableAuditJournal::open(&journal, 65536, true)
+        .expect("dropping the first handle releases the writer lock");
+    drop(second);
+    cleanup(&dir);
+}
+
 // ---------- Round120 PHASE52: readback cannot trust a valid checksum to excuse non-projection data ----------
 #[derive(Serialize)]
 struct CanonicalUnsigned<'a> { v: u8, journal_seq: u64, prev: &'a str, record: &'a AuditRecord }
