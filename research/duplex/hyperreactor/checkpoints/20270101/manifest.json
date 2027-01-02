@@ -1,8 +1,8 @@
 {
   "schema": "hyperreactor.checkpoint-bundle/v1",
   "generated_utc": "2027-01-01",
-  "count": 152,
-  "total_bytes": 82126550,
+  "count": 154,
+  "total_bytes": 83732840,
   "scope": "Non-empty Torch checkpoints below 5 MB from the two GPUHub training runs",
   "loading": "Use the public source adapters and torch.load(path, map_location=\"cpu\", weights_only=True) for inspection. Checkpoints are advisory artifacts and do not authorize effects.",
   "exclusions": [
@@ -445,6 +445,20 @@
       "source_artifact": "hvb-asr-robust-head-gpuhub-b-20270101/result.pt",
       "bytes": 899081,
       "sha256": "3c2819e6529af2a9a0b10d2088a6326c5beb76dde66b04a6e614bc9ccf5fb2d7",
+      "status": "advisory-candidate"
+    },
+    {
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/hvb-asr-robust-small-hidden128-gpuhub-a-20270101.pt",
+      "source_artifact": "SLUE-HVB-ASR-ROBUST-SMALL-HIDDEN128-WAVE-20270101/hvb-asr-robust-small-v2-gpuhub-a-20270101/result.pt",
+      "bytes": 803145,
+      "sha256": "f8cbf0e0ef0d1be06172c9a8c705e03cc4d54c460b246ee2cc4ddc73346cda4f",
+      "status": "advisory-candidate"
+    },
+    {
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/hvb-asr-robust-small-hidden128-gpuhub-b-20270101.pt",
+      "source_artifact": "SLUE-HVB-ASR-ROBUST-SMALL-HIDDEN128-WAVE-20270101/hvb-asr-robust-small-v2-gpuhub-b-20270101/result.pt",
+      "bytes": 803145,
+      "sha256": "a1d58a9beb1fc6c2794e45021c05a8768fe5313f048a59eb4234906dcc4eb228",
       "status": "advisory-candidate"
     },
     {

@@ -419,3 +419,8 @@ The seeds-201/202 four-variant consistency reseed is documented in [evidence/SLU
 ## SLUE-HVB Whisper-small robust-small reseed
 
 The seeds-401/402 robust-small wave is documented in [evidence/HVB-ASR-ROBUST-SMALL-RESEED2-WAVE-20270101.md](evidence/HVB-ASR-ROBUST-SMALL-RESEED2-WAVE-20270101.md). It improves the prior robust-small comparison while preserving query/none, overlap abstention and execution-free Trigger replay.
+
+
+## SLUE-HVB Whisper-small robust-small hidden-128 wave
+
+The independent seeds-501/502 hidden-128 robust-small wave is documented in [evidence/HVB-ASR-ROBUST-SMALL-HIDDEN128-WAVE-20270101.md](evidence/HVB-ASR-ROBUST-SMALL-HIDDEN128-WAVE-20270101.md) and [evidence/hvb-asr-robust-small-hidden128-wave-20270101.json](evidence/hvb-asr-robust-small-hidden128-wave-20270101.json). Relative to the 192-unit reseed2 head, it keeps mean all-row and non-overlap accuracy at 0.950000 and 0.969072, lowers mean head p95 from 0.168180 to 0.153156 ms and shrinks each checkpoint from 1,197,065 to 803,145 bytes. Selective accuracy changes from 0.978780 to 0.978610. Both checkpoints remain advisory-candidate artifacts with query/none outputs, overlap abstention and `execution_authorized=false` / `effect_invoked=false`.
