@@ -210,7 +210,7 @@ A second classical comparison is summarized in [evidence/MOT17-DIS-OPTICAL-FLOW-
 
 ## Public checkpoint bundle for Harness
 
-The selected small outputs from both GPUHub servers are now available in checkpoints/20270101/ with a machine-readable manifest and loading boundary. The bundle includes 152 non-empty Torch checkpoints under 5 MB each, totaling 82,126,550 bytes, including speech/text heads, target-presence and motion heads, optical-flow comparisons and their negative controls. The files remain advisory. Harness must keep the existing Trigger lifecycle, provenance and effect-free execution contract. Base-model snapshots, raw audio/video/frames, private derived datasets and the four large Faster R-CNN checkpoints are intentionally excluded.
+The selected small outputs from both GPUHub servers are now available in checkpoints/20270101/ with a machine-readable manifest and loading boundary. The bundle includes 156 non-empty Torch checkpoints under 5 MB each, totaling 84,205,168 bytes, including speech/text heads, target-presence and motion heads, optical-flow comparisons and their negative controls. The files remain advisory. Harness must keep the existing Trigger lifecycle, provenance and effect-free execution contract. Base-model snapshots, raw audio/video/frames, private derived datasets and the four large Faster R-CNN checkpoints are intentionally excluded.
 
 
 
@@ -409,6 +409,10 @@ The hidden-96 lower-bound comparison is summarized in [evidence/MINDS14-WHISPER-
 ## MINDs14 Whisper-small low-rank rank-64 fusion wave
 
 The rank-64 factorized hidden-128 head is summarized in [evidence/MINDS14-WHISPER-SMALL-LOWRANK-R64-WAVE-20270101.md](evidence/MINDS14-WHISPER-SMALL-LOWRANK-R64-WAVE-20270101.md) and [evidence/minds14-whisper-small-lowrank-r64-wave-20270101.json](evidence/minds14-whisper-small-lowrank-r64-wave-20270101.json). It reduces the trainable head by 44.695% and stores 449,156-byte checkpoints while keeping mean accuracy at 0.925743 and macro-F1 at 0.924742. Head p95 rises to 0.227020 ms, so this is an advisory Pareto candidate for footprint studies with an explicit latency caveat.
+
+## MINDs14 Whisper-small low-rank rank-32 negative control
+
+The rank-32 factorized hidden-128 lower-bound comparison is summarized in [evidence/MINDS14-WHISPER-SMALL-LOWRANK-R32-WAVE-20270101.md](evidence/MINDS14-WHISPER-SMALL-LOWRANK-R32-WAVE-20270101.md) and [evidence/minds14-whisper-small-lowrank-r32-wave-20270101.json](evidence/minds14-whisper-small-lowrank-r32-wave-20270101.json). It reduces the trainable head by 71.106% and stores 236,164-byte checkpoints, but mean accuracy falls to 0.905941 and macro-F1 to 0.873059. These files are retained as a negative-control diagnostic and are not a production default.
 
 
 ## SLUE-HVB consistency reseed negative control
