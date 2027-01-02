@@ -996,7 +996,14 @@ fn tg_copy_installs_the_inherited_declared_guard_on_the_child() {
         .host
         .live_handles()
         .into_iter()
-        .find(|h| *h != source)
+        .find(|h| {
+            *h != source
+                && rig
+                    .host
+                    .kernel()
+                    .config(*h)
+                    .is_some_and(|config| config.target.kind == TargetKind::Llm)
+        })
         .expect("copy produced the child generation");
     assert_ne!(child, source);
     assert_eq!(rig.host.kernel().guard_bindings(child).len(), 1);
@@ -1047,7 +1054,14 @@ fn tg_reincarnate_installs_the_inherited_guard_on_the_new_generation() {
     let new = live
         .iter()
         .copied()
-        .find(|h| *h != old)
+        .find(|h| {
+            *h != old
+                && rig
+                    .host
+                    .kernel()
+                    .config(*h)
+                    .is_some_and(|config| config.target.kind == TargetKind::Llm)
+        })
         .unwrap_or_else(|| panic!("reincarnate produced a new generation: live={live:?}"));
     assert_ne!(new, old);
     assert_eq!(rig.host.kernel().guard_bindings(new).len(), 1);

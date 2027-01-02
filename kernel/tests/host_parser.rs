@@ -879,13 +879,18 @@ fn a_sealed_call_is_never_emitted_twice() {
     let step = seal(&mut r, 1, "c1", "", r#"{"action":{"speak":{"text":"ab"}}}"#);
     assert_eq!(step.error(), Some(&ParseError::Conflict));
 
-    // Deltas after the call was sealed: a fragment of the sealed arguments
-    // is ignored, different content is a conflict.
+    // Deltas after the call was sealed: only an exact replay of the complete
+    // arguments is accepted. A substring is ambiguous and must be rejected.
     let mut s = FunctionsParser::new();
     assert_eq!(seal(&mut s, 0, "c1", "", arguments).intents().len(), 1);
-    assert!(s.args_delta(1, "c1", br#""hello""#).is_ok());
-    assert!(s.args_delta(2, "c1", arguments.as_bytes()).is_ok());
-    let step = s.args_delta(3, "c1", br#"{"action":{"speak":{"text":"b"}}}"#);
+    assert!(s.args_delta(1, "c1", arguments.as_bytes()).is_ok());
+    assert_eq!(
+        s.args_delta(2, "c1", br#""hello""#).error(),
+        Some(&ParseError::Conflict)
+    );
+    let mut t = FunctionsParser::new();
+    assert_eq!(seal(&mut t, 0, "c1", "", arguments).intents().len(), 1);
+    let step = t.args_delta(1, "c1", br#"{"action":{"speak":{"text":"b"}}}"#);
     assert!(step.intents().is_empty());
     assert_eq!(step.error(), Some(&ParseError::Conflict));
 }
