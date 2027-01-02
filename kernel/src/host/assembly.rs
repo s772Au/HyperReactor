@@ -25,7 +25,7 @@ use crate::{
     },
     contract::{
         TriggerConfig,
-        config::{BlockKind, TargetKind},
+        config::{BlockKind, Effort, TargetKind},
     },
     inference::Protocol,
     prompt::{self, Block, CachePoint, Feed, Kind, Recipe, Sample},
@@ -1488,7 +1488,7 @@ fn assemble_with<R>(
         let tier = key.image_tier.index();
         let scope = format!(
             "{provider}/{model}/effort={}/{}/image_tier={tier}",
-            effort_name(effort),
+            Effort::from(effort).as_str(),
             protocol_name(protocol)
         );
         let stage = host.latency.snapshot(&key);
@@ -1889,7 +1889,7 @@ fn assemble_with<R>(
                 let send_tools = tool_policy.unwrap_or(false);
                 shadow_candidate = super::assembly_cache::prepare_shadow(host, super::assembly_cache::ShadowAttempt {
                     model: &model,
-                    effort: Some(effort_name(effort)),
+                    effort: Some(Effort::from(effort).as_str()),
                     max_output,
                     tool_choice: body["tool_choice"].as_str(),
                     send_tools,
@@ -2172,17 +2172,6 @@ fn frame_evidence_max_age_us(config: &TriggerConfig, feed_id: u32) -> Option<u64
         }
     }
     bound
-}
-
-fn effort_name(effort: crate::inference::Effort) -> &'static str {
-    match effort {
-        crate::inference::Effort::None => "none",
-        crate::inference::Effort::Low => "low",
-        crate::inference::Effort::Medium => "medium",
-        crate::inference::Effort::High => "high",
-        crate::inference::Effort::Xhigh => "xhigh",
-        crate::inference::Effort::Max => "max",
-    }
 }
 
 fn protocol_name(protocol: Protocol) -> &'static str {
