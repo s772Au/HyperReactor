@@ -1,0 +1,109 @@
+{
+  "schema": "hyperreactor.mot17.optical-flow-reseed2-wave/1",
+  "generated_utc": "2027-01-02",
+  "source": "MOT17-02-FRCNN private downsampled grayscale frames and public detector regions",
+  "sequence": "MOT17-02-FRCNN",
+  "results": [
+    {
+      "server": "GPUHub-A",
+      "task_id": "mot17-optical-flow-retry1-gpuhub-a-20270101",
+      "seed": 321,
+      "metrics": {
+        "optical_flow": {
+          "ade_px": 3.7046759128570557,
+          "fde_px": 5.867869853973389,
+          "p95_fde_px": 22.3784236907959
+        },
+        "calibrated_flow": {
+          "ade_px": 3.2943992614746094,
+          "fde_px": 5.14385986328125,
+          "p95_fde_px": 17.915924072265625
+        },
+        "constant_velocity": {
+          "ade_px": 1.288643717765808,
+          "fde_px": 2.1282548904418945,
+          "p95_fde_px": 7.566372871398926
+        },
+        "head_p50_ms": 0.156912,
+        "head_p95_ms": 0.181319
+      },
+      "checkpoint_bytes": 183079,
+      "checkpoint_sha256": "8d6d50263ee622281a256c7d9ff37c84a92f61ab88a2b81857ab680528d747ca"
+    },
+    {
+      "server": "GPUHub-B",
+      "task_id": "mot17-optical-flow-retry1-gpuhub-b-20270101",
+      "seed": 322,
+      "metrics": {
+        "optical_flow": {
+          "ade_px": 3.7046759128570557,
+          "fde_px": 5.867869853973389,
+          "p95_fde_px": 22.3784236907959
+        },
+        "calibrated_flow": {
+          "ade_px": 3.516939401626587,
+          "fde_px": 5.491693496704102,
+          "p95_fde_px": 18.206268310546875
+        },
+        "constant_velocity": {
+          "ade_px": 1.288643717765808,
+          "fde_px": 2.1282548904418945,
+          "p95_fde_px": 7.566372871398926
+        },
+        "head_p50_ms": 0.153395,
+        "head_p95_ms": 0.176751
+      },
+      "checkpoint_bytes": 183079,
+      "checkpoint_sha256": "148842044386478efb189d90ea777c3521b9f6d94519ec1ac18fe2695d50e346"
+    }
+  ],
+  "mean_metrics": {
+    "optical_flow_ade_px": 3.7046759128570557,
+    "optical_flow_fde_px": 5.867869853973389,
+    "optical_flow_p95_fde_px": 22.3784236907959,
+    "calibrated_flow_ade_px": 3.405669331550598,
+    "calibrated_flow_fde_px": 5.317776679611206,
+    "calibrated_flow_p95_fde_px": 18.06109619140625,
+    "constant_velocity_ade_px": 1.288643717765808,
+    "constant_velocity_fde_px": 2.1282548904418945,
+    "constant_velocity_p95_fde_px": 7.566372871398926,
+    "calibrated_ade_delta_px": 2.1170256147388,
+    "calibrated_fde_delta_px": 3.1895227891316384,
+    "calibrated_p95_fde_delta_px": 10.494723320007324,
+    "head_p95_ms": 0.179035
+  },
+  "trigger_replay": {
+    "status_counts": {
+      "suggestion": 2619,
+      "abstain": 27,
+      "defer": 1
+    },
+    "events": 2647,
+    "receipt_order_strict": true,
+    "execution_authorized": false,
+    "effect_invoked": false
+  },
+  "selection": "negative-control",
+  "checkpoints": [
+    {
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/mot17-optical-flow-reseed2-gpuhub-a-20270102.pt",
+      "source_artifact": "MOT17-OPTICAL-FLOW-RESEED2-WAVE-20270102/mot17-optical-flow-retry1-gpuhub-a-20270101/result.pt",
+      "bytes": 183079,
+      "sha256": "8d6d50263ee622281a256c7d9ff37c84a92f61ab88a2b81857ab680528d747ca",
+      "status": "negative-control"
+    },
+    {
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/mot17-optical-flow-reseed2-gpuhub-b-20270102.pt",
+      "source_artifact": "MOT17-OPTICAL-FLOW-RESEED2-WAVE-20270102/mot17-optical-flow-retry1-gpuhub-b-20270101/result.pt",
+      "bytes": 183079,
+      "sha256": "148842044386478efb189d90ea777c3521b9f6d94519ec1ac18fe2695d50e346",
+      "status": "negative-control"
+    }
+  ],
+  "limitations": [
+    "Farneback is a classical geometry/optical-flow baseline, not a production detector.",
+    "Detector-region samples use the public MOT17 detector track and IoU matching.",
+    "One sequence and downsampled frames do not establish calibration or physical camera capture.",
+    "Calibrated flow shows local improvement over raw flow but remains worse than constant velocity on the oracle aggregate."
+  ]
+}
