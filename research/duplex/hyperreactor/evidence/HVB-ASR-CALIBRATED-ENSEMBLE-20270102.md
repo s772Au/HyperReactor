@@ -1,0 +1,30 @@
+# SLUE-HVB calibrated-head ensemble evaluation (2027-01-02)
+
+Status: **diagnostic** (evaluation-only; no new checkpoint and no manifest change). Fourteen already-published 192-unit query/none fusion heads (seven seed pairs: retry3 213/214, reseed4 215/216, query-weight 1.0 217/218, query-weight 1.5 219/220, stability 225/226, consistency 227/228, corruption-weight 2.0 229/230) were evaluated on the 240-row SLUE-HVB validation slice (194 non-overlap rows; 46 overlap rows forced to abstain) using frozen Whisper-small and multilingual DistilBERT features. Two GPUHub runs used corrupt seeds 701 (gpuhub-a) and 702 (gpuhub-b). Each run recorded 170 entries: 22 predeclared definitions x 2 aggregations = 44 entries plus 63 validation-selected top6 subsets x 2 aggregations = 126 diagnostic entries.
+
+Pipeline validation: the historical training scripts evaluated and saved published single-head metrics without calling `head.eval()`, so Dropout(0.10) was active and stochastic; their native text batch sizes also differed. This evaluator uses eval mode and reports observed single-head metrics alongside published values. Observed clean accuracy differs from published by at most 2/240 rows (max absolute difference 0.008333; max macro-F1 difference 0.008333); 14/14 members are within the recorded row/numeric tolerance and 1/14 is bitwise 1e-9 exact per run. The first strict 1e-9 attempt is preserved as local artifacts; the tolerance-based rerun returned exit code 0 on both servers with overall_success true.
+
+Predeclared comparison (acc/F1; selective at threshold 0.70 is non-overlap coverage→accuracy, corrupt selective averaged over seeds 701/702; latency is mean head-only p95 over both runs):
+
+| ensemble (aggregation) | clean Acc/F1 | corrupt 701 Acc/F1 | corrupt 702 Acc/F1 | clean sel .70 | corrupt sel .70 | mean p95 ms | bytes |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| best robust single consistency_227 | 0.945833/0.945832 | 0.920833/0.920832 | 0.933333/0.933329 | 0.9691→0.9734 | 0.9613→0.9464 | 0.1109 | 1197129 |
+| single consistency_228 | 0.954167/0.954160 | 0.916667/0.916644 | 0.912500/0.912462 | 0.9742→0.9735 | 0.9433→0.9508 | 0.1134 | 1197129 |
+| best clean single retry3_213 | 0.954167/0.954166 | 0.833333/0.831354 | 0.837500/0.835994 | 0.9691→0.9787 | 0.9278→0.8722 | 0.1107 | 1197129 |
+| retry3 pair mean | 0.954167/0.954160 | 0.825000/0.822222 | 0.829167/0.826977 | 0.9691→0.9787 | 0.9304→0.8643 | 0.1754 | 2394258 |
+| consistency pair mean | 0.954167/0.954166 | 0.916667/0.916661 | 0.920833/0.920821 | 0.9639→0.9733 | 0.9433→0.9563 | 0.1756 | 2394258 |
+| weight2 pair mean | 0.950000/0.949997 | 0.925000/0.924995 | 0.908333/0.908276 | 0.9433→0.9672 | 0.9330→0.9420 | 0.1751 | 2394258 |
+| cross retry3+consistency | 0.958333/0.958322 | 0.904167/0.903885 | 0.912500/0.912316 | 0.9794→0.9789 | 0.9330→0.9420 | 0.3088 | 4788516 |
+| cross retry3+weight2 | 0.958333/0.958322 | 0.912500/0.912426 | 0.920833/0.920799 | 0.9691→0.9787 | 0.9433→0.9454 | 0.3099 | 4788516 |
+| cross consistency+weight2 | 0.950000/0.950000 | 0.912500/0.912498 | 0.920833/0.920832 | 0.9639→0.9733 | 0.9433→0.9508 | 0.3160 | 4788516 |
+| top6 three-family mean (logits) | 0.958333/0.958322 | 0.920833/0.920799 | 0.925000/0.924979 | 0.9639→0.9786 | 0.9459→0.9510 | 0.4492 | 7182774 |
+| top6 three-family mean (prob) | 0.958333/0.958330 | 0.925000/0.924979 | 0.933333/0.933315 | 0.9485→0.9783 | 0.8814→0.9561 | 0.4447 | 7182774 |
+| all14 mean | 0.954167/0.954160 | 0.895833/0.895425 | 0.900000/0.899749 | 0.9691→0.9787 | 0.9175→0.9297 | 0.9816 | 16759806 |
+
+The predeclared accuracy-leading ensemble is `top6_three_family_mean` (retry3 + consistency + weight2, six heads). With average probabilities it reaches clean accuracy/F1 0.958333/0.958330, corrupt accuracy/F1 0.925000/0.924979 (seed 701) and 0.933333/0.933315 (seed 702), mean head-only p50/p95/p99 0.4358/0.4447/0.4636 ms, and 7,182,774 checkpoint bytes (6 x 1,197,129). With average logits it reaches clean 0.958333/0.958322, corrupt 0.920833/0.920799 and 0.925000/0.924979, mean head-only p50/p95/p99 0.4380/0.4492/0.4680 ms. The best single clean heads are retry3_213/214 and consistency_228 at 0.954167, while the best robust single head is consistency_227 (clean 0.945833/0.945832, corrupt 0.920833/0.920832 and 0.933333/0.933329, mean p95 0.110897 ms). Relative to the best single heads, the top6 ensemble adds 1/240 clean row and 1-2/240 worst-seed corrupt rows at 6x checkpoint bytes and about 4x mean head-only p50 latency.
+
+The 63 top6 subset definitions were selected on validation and are diagnostic only; they must not be promoted without fresh validation. The strongest diagnostic subset is retry3_213 + consistency_227 + weight2_229 (average logits, three heads): clean accuracy 0.966667, corrupt accuracy 0.929167 on both corrupt seeds, mean head-only p50 about 0.237 ms. Because this subset was chosen after seeing validation results, its in-sample gain is not a deployment claim. The aggregate judgment is that this wave alone does not justify new calibration training: gains are within small-sample uncertainty and the 240-row validation set is reused. Fresh held-out data or measured streaming/microphone corruptions should come first.
+
+Contract remains query/none only, partial defer, stale/cancelled/low-confidence/overlap abstention, stop/redirect mapping none, `execution_authorized=false`, `effect_free=true`, `effect_invoked=false` and `receipt_order_strict=true`; all outputs are advisory. No new checkpoint or manifest entry is added by this evaluation-only wave; the public bundle stays 208 checkpoints / 109,968,064 bytes.
+
+Full 44 predeclared entries, 126 diagnostic subset entries, threshold grids, per-member published-vs-observed validation, latency/bytes and the Pareto frontier are recorded in [evidence/hvb-asr-calibrated-ensemble-20270102.json](hvb-asr-calibrated-ensemble-20270102.json). Reproduction scripts are `hvb_asr_calibrated_ensemble_eval.py` and `run_hvb_asr_calibrated_ensemble_eval.py`.
