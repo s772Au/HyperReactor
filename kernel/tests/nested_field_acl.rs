@@ -158,3 +158,178 @@ fn legacy_large_v1_arrays_keep_old_acceptance_while_large_v2_object_is_guarded_f
     let g=db.grants_of("large"); assert!(matches!(g,Err(Error::Invalid))); let s=db.select_as(&h,"SELECT body FROM items",&[]); assert!(matches!(s,Err(Error::Invalid))); assert!(!format!("{g:?} {s:?}").contains("HIDDEN_LEGACY_LARGE_"));
     drop(db); cleanup(&path);
 }
+#[test]
+fn nested_path_limits_count_utf8_bytes_raw_input_and_reject_noncanonical_text() {
+    let (mut db, path, base) = nested_world("bounds2");
+    let host = Principal::host();
+
+    // An empty path list is invalid and writes no grant row.
+    let empty: &[&str] = &[];
+    assert!(matches!(
+        db.grant_paths(&host, "empty", Verb::Read, Scope::Branch, base, empty),
+        Err(Error::Invalid)
+    ));
+    assert!(db.grants_of("empty").unwrap().is_empty());
+
+    // Nested path grants are read-only: Edit and Write are refused before any
+    // row is created.
+    for verb in [Verb::Edit, Verb::Write] {
+        assert!(matches!(
+            db.grant_paths(
+                &host,
+                "nonread",
+                verb,
+                Scope::Branch,
+                base,
+                &["profile.name"]
+            ),
+            Err(Error::Invalid)
+        ));
+    }
+    assert!(db.grants_of("nonread").unwrap().is_empty());
+
+    // Decoded segment bytes are UTF-8 bytes: 170 three-byte characters plus two
+    // ASCII bytes hit the exact 512-byte bound; one more byte is refused.
+    let exact_utf8 = format!("{}ab", "字".repeat(170));
+    assert_eq!(exact_utf8.len(), 512);
+    let id_utf8 = db
+        .grant_paths(
+            &host,
+            "utf8",
+            Verb::Read,
+            Scope::Branch,
+            base,
+            &[exact_utf8.as_str()],
+        )
+        .unwrap();
+    assert!(id_utf8 > 0);
+    let too_long_utf8 = format!("{exact_utf8}c");
+    assert_eq!(too_long_utf8.len(), 513);
+    assert!(matches!(
+        db.grant_paths(
+            &host,
+            "utf8",
+            Verb::Read,
+            Scope::Branch,
+            base,
+            &[too_long_utf8.as_str()]
+        ),
+        Err(Error::Invalid)
+    ));
+
+    // Canonical v2 order is UTF-8 byte order and exact Unicode is preserved.
+    let id_order = db
+        .grant_paths(
+            &host,
+            "order",
+            Verb::Read,
+            Scope::Branch,
+            base,
+            &["é", "z", "中", "a"],
+        )
+        .unwrap();
+    assert!(id_order > 0);
+    assert_eq!(
+        raw_fields(&path, "order"),
+        format!(
+            r#"{{"format":"{}","paths":[["a"],["z"],["é"],["中"]]}}"#,
+            FIELD_PATHS_FORMAT
+        )
+    );
+
+    // The 1024-byte raw dotted cap is checked before escapes are decoded: 512
+    // decoded backslash bytes need 1024 raw bytes and are accepted, while two
+    // 256-backslash-decoding segments need 1025 raw bytes with only 512 decoded
+    // bytes and are refused.
+    let slash = char::from(92u8).to_string();
+    let extreme = slash.repeat(1024);
+    assert_eq!(extreme.len(), 1024);
+    let id_extreme = db
+        .grant_paths(
+            &host,
+            "raw_bound",
+            Verb::Read,
+            Scope::Branch,
+            base,
+            &[extreme.as_str()],
+        )
+        .unwrap();
+    assert!(id_extreme > 0);
+    let half = slash.repeat(512);
+    let over_raw = format!("{half}.{half}");
+    assert_eq!(over_raw.len(), 1025);
+    assert!(matches!(
+        db.grant_paths(
+            &host,
+            "raw_bound",
+            Verb::Read,
+            Scope::Branch,
+            base,
+            &[over_raw.as_str()]
+        ),
+        Err(Error::Invalid)
+    ));
+
+    // Stored v2 text is strict canonical JSON: swapped object key order or
+    // leading/trailing whitespace fails closed instead of widening or falling
+    // back to legacy/full access.
+    let victim = who("canon_text", Ring::Reactor, 2);
+    let id = db
+        .grant_paths(
+            &host,
+            "canon_text",
+            Verb::Read,
+            Scope::Branch,
+            base,
+            &["profile.name"],
+        )
+        .unwrap();
+    let valid = raw_fields(&path, "canon_text");
+    let swapped = format!(
+        r#"{{"paths":[["profile","name"]],"format":"{}"}}"#,
+        FIELD_PATHS_FORMAT
+    );
+    let padded_leading = format!(" {valid}");
+    let padded_trailing = format!("{valid}\n");
+    for (tag, malformed) in [
+        ("swapped", swapped),
+        ("leading", padded_leading),
+        ("trailing", padded_trailing),
+    ] {
+        {
+            let conn = rusqlite::Connection::open(&path).unwrap();
+            conn.execute(
+                "UPDATE grants SET fields=?1 WHERE id=?2",
+                rusqlite::params![malformed, id],
+            )
+            .unwrap();
+        }
+        let g = db.grants_of("canon_text");
+        assert!(
+            matches!(g, Err(Error::Invalid)),
+            "noncanonical v2 {tag} must fail grants_of closed"
+        );
+        let s = db.select_as(&victim, "SELECT body FROM items", &[]);
+        assert!(
+            matches!(s, Err(Error::Invalid)),
+            "noncanonical v2 {tag} must fail select_as closed"
+        );
+        let text = format!("{g:?} {s:?}");
+        assert!(!text.contains("ada@secret") && !text.contains("bob@secret"));
+    }
+    {
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        conn.execute(
+            "UPDATE grants SET fields=?1 WHERE id=?2",
+            rusqlite::params![valid, id],
+        )
+        .unwrap();
+    }
+    let rows = db
+        .select_as(&victim, "SELECT body FROM items ORDER BY cp,pos", &[])
+        .unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(item(&rows[0][0]), json!({"profile": {"name": "Ada"}}));
+    drop(db);
+    cleanup(&path);
+}
