@@ -1,0 +1,219 @@
+{
+  "schema": "hyperreactor.checkpoint-curated-archive/1",
+  "generated_utc": "2027-01-02T00:11:53.819308+00:00",
+  "base_manifest_count": 158,
+  "base_manifest_total_bytes": 84451810,
+  "added_count": 6,
+  "added_total_bytes": 1624622,
+  "entries": [
+    {
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/minds14-small-fusion-hidden128-baseline-gpuhub-a-20270101.pt",
+      "source_artifact": "model-training-20270101/artifacts/minds14-small-fusion-gpuhub-a-20270101/result.pt",
+      "bytes": 809289,
+      "sha256": "6ff18031ac264c760d592bcec4c7e1ef581f6dd553035006e5935939e638bcee",
+      "review_status": "diagnostic",
+      "schema": "hyperreactor.minds14-crossmodal-intent.frozen-fusion-head/2",
+      "seed": null,
+      "metrics": {},
+      "top_level_metrics": {
+        "accuracy": 0.900990099009901,
+        "macro_f1": 0.9032870724047195,
+        "p95_ms_head_only_after_frozen_encoders": 0.136595,
+        "hidden_dim": 128
+      },
+      "contract": {},
+      "limitations": []
+    },
+    {
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/minds14-small-fusion-hidden128-baseline-gpuhub-b-20270101.pt",
+      "source_artifact": "model-training-20270101/artifacts/minds14-small-fusion-gpuhub-b-20270101/result.pt",
+      "bytes": 809289,
+      "sha256": "b05dcb1370ee1d536a94aef5591b221babc612c1fd65a5e7138a4f61c367a596",
+      "review_status": "diagnostic",
+      "schema": "hyperreactor.minds14-crossmodal-intent.frozen-fusion-head/2",
+      "seed": null,
+      "metrics": {},
+      "top_level_metrics": {
+        "accuracy": 0.9702970297029703,
+        "macro_f1": 0.9607333842627961,
+        "p95_ms_head_only_after_frozen_encoders": 0.097488,
+        "hidden_dim": 128
+      },
+      "contract": {},
+      "limitations": []
+    },
+    {
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/mot17-detector-proposal-motion-gpuhub-a-20270101.pt",
+      "source_artifact": "model-training-20270101/artifacts/mot17-detector-proposal-motion-gpuhub-a-20270101/result.pt",
+      "bytes": 1639,
+      "sha256": "8998286ff5daa1d7ad2e4ca98c216465ff158bf82d9ce20976b5ae0e2e66f078",
+      "review_status": "diagnostic",
+      "schema": "hyperreactor.mot17.detector-proposal-motion-validation/1",
+      "seed": null,
+      "metrics": {
+        "constant_velocity": {
+          "count": 0
+        },
+        "alpha95t6": {
+          "count": 0
+        },
+        "delta": {
+          "ade_px": 0,
+          "fde_px": 0,
+          "p95_fde_px": 0
+        }
+      },
+      "top_level_metrics": {},
+      "contract": {
+        "execution_authorized": false,
+        "advisory_only": true,
+        "partial_status": "defer",
+        "stale_cancelled_low_confidence": "abstain",
+        "receipt_order_strict": true
+      },
+      "limitations": [
+        "Detector proposals are matched to ground truth per frame at IoU>=0.5 for this validation, so association remains an oracle condition.",
+        "The holdout is frames 401-600 of one MOT17-02-FRCNN sequence and does not establish cross-sequence generalization.",
+        "Raw frames and private annotations remain excluded. No device effect is invoked."
+      ]
+    },
+    {
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/mot17-detector-proposal-motion-gpuhub-b-20270101.pt",
+      "source_artifact": "model-training-20270101/artifacts/mot17-detector-proposal-motion-gpuhub-b-20270101/result.pt",
+      "bytes": 1639,
+      "sha256": "8998286ff5daa1d7ad2e4ca98c216465ff158bf82d9ce20976b5ae0e2e66f078",
+      "review_status": "diagnostic",
+      "schema": "hyperreactor.mot17.detector-proposal-motion-validation/1",
+      "seed": null,
+      "metrics": {
+        "constant_velocity": {
+          "count": 0
+        },
+        "alpha95t6": {
+          "count": 0
+        },
+        "delta": {
+          "ade_px": 0,
+          "fde_px": 0,
+          "p95_fde_px": 0
+        }
+      },
+      "top_level_metrics": {},
+      "contract": {
+        "execution_authorized": false,
+        "advisory_only": true,
+        "partial_status": "defer",
+        "stale_cancelled_low_confidence": "abstain",
+        "receipt_order_strict": true
+      },
+      "limitations": [
+        "Detector proposals are matched to ground truth per frame at IoU>=0.5 for this validation, so association remains an oracle condition.",
+        "The holdout is frames 401-600 of one MOT17-02-FRCNN sequence and does not establish cross-sequence generalization.",
+        "Raw frames and private annotations remain excluded. No device effect is invoked."
+      ]
+    },
+    {
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/mot17-velocity-smoothing-gate-gpuhub-a-20270101.pt",
+      "source_artifact": "model-training-20270101/artifacts/mot17-velocity-smoothing-gate-gpuhub-a-20270101/result.pt",
+      "bytes": 1383,
+      "sha256": "fd5bbe09d28e85a5d70a41401126c26a21b1b3bba93167446c96bdd2686466d0",
+      "review_status": "advisory-candidate",
+      "schema": "hyperreactor.mot17.velocity-smoothing-gate/1",
+      "seed": 231,
+      "metrics": {
+        "constant_velocity": {
+          "ade_px": 1.424314832804964,
+          "fde_px": 2.388442309977243,
+          "p95_fde_px": 9.219538846320088,
+          "ema_fraction": 0.0
+        },
+        "selected_gate": {
+          "ade_px": 1.243485732649144,
+          "fde_px": 2.0954634120299853,
+          "p95_fde_px": 9.411454322865156,
+          "ema_fraction": 0.974845869297164
+        },
+        "ema_all": {
+          "ade_px": 1.2925021300277275,
+          "fde_px": 2.158243871799369,
+          "p95_fde_px": 9.417440713588315,
+          "ema_fraction": 0.9997533908754624
+        },
+        "ade_delta_vs_constant_velocity_px": -0.18082910015582,
+        "fde_delta_vs_constant_velocity_px": -0.2929788979472576,
+        "p95_fde_delta_vs_constant_velocity_px": 0.19191547654506813
+      },
+      "top_level_metrics": {},
+      "contract": {
+        "input": "annotation-only pedestrian centers",
+        "execution_authorized": false,
+        "advisory_only": true,
+        "partial_status": "defer",
+        "stale_cancelled_low_confidence": "abstain",
+        "receipt_order_strict": true
+      },
+      "limitations": [
+        "Single MOT17 sequence and track-ID split.",
+        "The selected gate is a lightweight velocity smoother over constant velocity, not a production policy model.",
+        "It uses oracle track centers and does not measure detector association, calibration or physical capture.",
+        "Raw frames remain private."
+      ]
+    },
+    {
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/mot17-velocity-smoothing-gate-gpuhub-b-20270101.pt",
+      "source_artifact": "model-training-20270101/artifacts/mot17-velocity-smoothing-gate-gpuhub-b-20270101/result.pt",
+      "bytes": 1383,
+      "sha256": "4a84c7851e8ab68c9a6a6ec816674d607e6e3dafa5a9b5bd8d6c7b3ddd523676",
+      "review_status": "advisory-candidate",
+      "schema": "hyperreactor.mot17.velocity-smoothing-gate/1",
+      "seed": 232,
+      "metrics": {
+        "constant_velocity": {
+          "ade_px": 1.202917436054222,
+          "fde_px": 2.0440055293990125,
+          "p95_fde_px": 8.014824605997196,
+          "ema_fraction": 0.0
+        },
+        "selected_gate": {
+          "ade_px": 1.0749025322771317,
+          "fde_px": 1.838989336006482,
+          "p95_fde_px": 8.136441201588376,
+          "ema_fraction": 0.9862653419053186
+        },
+        "ema_all": {
+          "ade_px": 1.1150833257836026,
+          "fde_px": 1.888077146506033,
+          "p95_fde_px": 8.358851229720019,
+          "ema_fraction": 0.9982466393921683
+        },
+        "ade_delta_vs_constant_velocity_px": -0.12801490377709035,
+        "fde_delta_vs_constant_velocity_px": -0.20501619339253052,
+        "p95_fde_delta_vs_constant_velocity_px": 0.12161659559117943
+      },
+      "top_level_metrics": {},
+      "contract": {
+        "input": "annotation-only pedestrian centers",
+        "execution_authorized": false,
+        "advisory_only": true,
+        "partial_status": "defer",
+        "stale_cancelled_low_confidence": "abstain",
+        "receipt_order_strict": true
+      },
+      "limitations": [
+        "Single MOT17 sequence and track-ID split.",
+        "The selected gate is a lightweight velocity smoother over constant velocity, not a production policy model.",
+        "It uses oracle track centers and does not measure detector association, calibration or physical capture.",
+        "Raw frames remain private."
+      ]
+    }
+  ],
+  "excluded_large_detector_checkpoints": {
+    "paths": [
+      "mot17-finetune-detector-gpuhub-a-20270101/result.pt",
+      "mot17-finetune-detector-gpuhub-b-20270101/result.pt",
+      "mot17-finetune-detector-retry2-gpuhub-a-20270101/result.pt",
+      "mot17-finetune-detector-retry2-gpuhub-b-20270101/result.pt"
+    ],
+    "reason": "77,840,677-byte Faster-RCNN snapshots are heavy external detector weights. They remain private in GPUHub until a separately reviewed large-model bundle is requested."
+  }
+}

@@ -1,6 +1,6 @@
 # HyperReactor checkpoint bundle - 2027-01-01
 
-This directory contains 158 small, non-empty Torch checkpoints from the two GPUHub training runs, totaling 84,451,810 bytes. Every entry is listed in manifest.json with its source artifact, byte count, SHA-256 and review status.
+This directory contains 164 small, non-empty Torch checkpoints from the two GPUHub training runs, totaling 86,076,432 bytes. Every entry is listed in manifest.json with its source artifact, byte count, SHA-256 and review status.
 
 ## Intended use
 
@@ -127,3 +127,8 @@ The Whisper-small hidden-128 robust-small wave is documented in `../evidence/HVB
 
 
 The MOT17 target-presence wide reseed (seeds351/352) is documented in `../evidence/MOT17-TARGET-PRESENCE-WIDE-RESEED2-20270102.md`. It is an accuracy-oriented advisory candidate with mean accuracy 0.960876, F1 0.940722 and AUROC 0.992110, with mean head p95 0.279043 ms. It remains oracle-box crop evidence and effect-free.
+
+
+## Curated archive wave - 2027-01-02
+
+The curated archive adds two MINDs14 hidden-128 baseline checkpoints marked `diagnostic`, two MOT17 detector-proposal motion checkpoints marked `diagnostic` because the selected holdout produced zero valid windows, and two MOT17 velocity-smoothing gate checkpoints marked `advisory-candidate`. The gate improves ADE/FDE against constant velocity on the oracle-track comparison, with a p95 latency caveat. All six remain effect-free and advisory. See `../evidence/CURATED-CHECKPOINT-ARCHIVE-20270102.md` and `.json` for per-file SHA-256, metrics and provenance.
