@@ -2083,8 +2083,12 @@ impl Drop for ArchiveHost {
     }
 }
 
-fn ring_wire(ring: Ring) -> &'static str { ContractRing::from(ring).as_str() }
-fn ring_from_wire(name: &str) -> Option<Ring> { ContractRing::parse(name).map(Into::into) }
+fn ring_wire(ring: Ring) -> &'static str {
+    ContractRing::from(ring).as_str()
+}
+fn ring_from_wire(name: &str) -> Option<Ring> {
+    ContractRing::parse(name).map(Into::into)
+}
 
 /// Branch root of an existing node; `UnknownNode` when the node is absent.
 fn branch_of(archive: &Archive, node: i64) -> Result<i64, Error> {

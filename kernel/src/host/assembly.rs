@@ -1887,24 +1887,27 @@ fn assemble_with<R>(
                 // HostConfig); an undeclared policy is ineligible inside prepare.
                 let tool_policy = transport.sends_tools(&provider, &model);
                 let send_tools = tool_policy.unwrap_or(false);
-                shadow_candidate = super::assembly_cache::prepare_shadow(host, super::assembly_cache::ShadowAttempt {
-                    model: &model,
-                    effort: Some(Effort::from(effort).as_str()),
-                    max_output,
-                    tool_choice: body["tool_choice"].as_str(),
-                    send_tools,
-                    tool_policy_known: tool_policy.is_some(),
-                    instructions: body["instructions"].as_str(),
-                    tools: tool_defs,
-                    tools_present: tools.is_some(),
-                    reader: source.slot() as u32,
-                    shared_images,
-                    recipe: recipe.as_ref(),
-                    suffix: suffix_for_shadow,
-                    suffix_ineligible,
-                    plain_report: &plain_report,
-                    limits: &limits,
-                });
+                shadow_candidate = super::assembly_cache::prepare_shadow(
+                    host,
+                    super::assembly_cache::ShadowAttempt {
+                        model: &model,
+                        effort: Some(Effort::from(effort).as_str()),
+                        max_output,
+                        tool_choice: body["tool_choice"].as_str(),
+                        send_tools,
+                        tool_policy_known: tool_policy.is_some(),
+                        instructions: body["instructions"].as_str(),
+                        tools: tool_defs,
+                        tools_present: tools.is_some(),
+                        reader: source.slot() as u32,
+                        shared_images,
+                        recipe: recipe.as_ref(),
+                        suffix: suffix_for_shadow,
+                        suffix_ineligible,
+                        plain_report: &plain_report,
+                        limits: &limits,
+                    },
+                );
             }
             let mut slots = ImageSlots::new(suffix_index.unwrap_or_default());
             let suffix_value = suffix_item(parts, &mut slots, shared_images);
@@ -1995,8 +1998,14 @@ fn evidence_bounds(
         if let SuffixPart::Audio { time: Some(time), .. } = part {
             observe_at(time.captured_us, time.deadline_us);
         }
-        if let SuffixPart::Image { captured_us, origin: Some(origin), .. } = part {
-            let bound = config.and_then(|config| frame_evidence_max_age_us(config, origin.source.feed));
+        if let SuffixPart::Image {
+            captured_us,
+            origin: Some(origin),
+            ..
+        } = part
+        {
+            let bound =
+                config.and_then(|config| frame_evidence_max_age_us(config, origin.source.feed));
             let deadline_us = bound.map(|age| captured_us.saturating_add(age));
             observe_at(*captured_us, deadline_us);
             // The key was precomputed once at PreparedInputs install from the
@@ -2381,11 +2390,17 @@ fn require_media(config: &TriggerConfig, parts: &[SuffixPart]) -> Result<(), Ass
             // A repeated reference can render the same frame several times.
             // Distinct slots count even when a stationary scene has identical pixels.
             let mut seen = HashSet::new();
-            let count = parts.iter().filter(|part| matches!(part,
-                SuffixPart::Image { origin: Some(origin), .. }
-                    if origin.source.feed == key && !origin.as_ref().trim().is_empty()
-                        && (required == 1 || seen.insert(origin.image_index))
-            )).take(required as usize).count();
+            let count = parts
+                .iter()
+                .filter(|part| {
+                    matches!(part,
+                        SuffixPart::Image { origin: Some(origin), .. }
+                            if origin.source.feed == key && !origin.as_ref().trim().is_empty()
+                                && (required == 1 || seen.insert(origin.image_index))
+                    )
+                })
+                .take(required as usize)
+                .count();
             (feed, count)
         };
         if available < required as usize {
@@ -3050,7 +3065,10 @@ mod tests {
             apply_image_budget(&mut one, &config, &Default::default(), &limits, &mut Vec::new());
             assert_eq!(!one.is_empty(), keep);
         }
-        let history = CommitSuffix::from_parts(parts.iter()).unwrap().materialize().unwrap();
+        let history = CommitSuffix::from_parts(parts.iter())
+            .unwrap()
+            .materialize()
+            .unwrap();
         assert_eq!(history["content"][2]["detail"], "low");
         assert!(matches!(&item_of(&history).parts[2], Part::Image(shape) if shape.detail == Detail::Low));
         let content = &suffix_item(parts, &mut ImageSlots::default(), false).unwrap()["content"];
@@ -3123,8 +3141,17 @@ mod tests {
             let evidence_key = image_evidence_key(&images[index].url);
             parts.push(SuffixPart::Image {
                 url: format!("token-{index}"),
-                origin: Some(ImageOrigin { source: Arc::clone(source), image_index: index, detail, evidence_key }),
-                width: 1, height: 1, pinned: false, captured_us: 1, annotations: Vec::new(),
+                origin: Some(ImageOrigin {
+                    source: Arc::clone(source),
+                    image_index: index,
+                    detail,
+                    evidence_key,
+                }),
+                width: 1,
+                height: 1,
+                pinned: false,
+                captured_us: 1,
+                annotations: Vec::new(),
             });
         }
         CommitSuffix::from_parts(parts.iter()).unwrap()
@@ -3168,7 +3195,10 @@ mod tests {
                 time: Some(AudioTime { position, captured_us: at, deadline_us: None }),
             };
             let parts = [clip(1), clip(3)];
-            CommitSuffix::from_parts(parts.iter()).unwrap().materialize_shared(cache).unwrap()
+            CommitSuffix::from_parts(parts.iter())
+                .unwrap()
+                .materialize_shared(cache)
+                .unwrap()
         };
         let first = record(&mut cache, 42);
         let other = record(&mut cache, 52);
@@ -3311,9 +3341,20 @@ mod tests {
         assert_eq!(flags,vec![true,false,false],"only explicit true pins; false/absent old history stay unpinned");
         assert!(!item.pinned,"image pin is carried on ImageShape, not fabricated as whole-item pin");
         // The live request suffix stays provider-clean even though its budget part is pinned.
-        let parts=vec![SuffixPart::Image{url:"data:live".to_owned(),origin:None,width:1,height:1,pinned:true,captured_us:1,annotations:Vec::new(),}];
-        let wire=suffix_item(parts,&mut ImageSlots::default(),false).unwrap();
-        assert!(wire["content"][0].get("pinned").is_none(),"live suffix/wire image part has no host-only marker");
+        let parts = vec![SuffixPart::Image {
+            url: "data:live".to_owned(),
+            origin: None,
+            width: 1,
+            height: 1,
+            pinned: true,
+            captured_us: 1,
+            annotations: Vec::new(),
+        }];
+        let wire = suffix_item(parts, &mut ImageSlots::default(), false).unwrap();
+        assert!(
+            wire["content"][0].get("pinned").is_none(),
+            "live suffix/wire image part has no host-only marker"
+        );
         // Provider-copy sanitizer removes archive marker without mutating its source.
         let stored=Value::Array(vec![history.clone()]);
         let body=crate::inference::Profile::default().request(stored.clone(),Vec::new());
@@ -3532,7 +3573,6 @@ mod tests {
                 pinned: true,
                 captured_us: 10,
                 annotations: Vec::new(),
-
             },
         ];
         let tools_a = vec![
@@ -3585,7 +3625,6 @@ mod tests {
             pinned,
             captured_us: index as u64,
             annotations: Vec::new(),
-
         };
         let mut parts: Vec<SuffixPart> = (0..5000).map(|index| image(index, false)).collect();
         let mut degradations = Vec::new();
@@ -3616,7 +3655,6 @@ mod tests {
             pinned,
             captured_us: index as u64,
             annotations: Vec::new(),
-
         };
         let mut parts: Vec<SuffixPart> = (0..5000).map(|index| image(index, false)).collect();
         let calls = std::cell::Cell::new(0usize);
@@ -3686,7 +3724,6 @@ mod tests {
             pinned,
             captured_us: index as u64,
             annotations: Vec::new(),
-
         };
         let mut no_images = vec![
             SuffixPart::Text {
@@ -3778,7 +3815,6 @@ mod tests {
             pinned,
             captured_us: 0,
             annotations: Vec::new(),
-
         };
         let cost = |part: &SuffixPart| match part {
             SuffixPart::Image { url, .. } if url == "max" => u64::MAX,

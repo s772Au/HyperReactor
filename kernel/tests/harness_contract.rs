@@ -2756,9 +2756,14 @@ fn every_hot_field_is_editable_through_tg_and_reaches_the_registered_instance() 
             "inference.target_ttfa_ms" => json!(75),
             "inference.tool_search" => json!("on"),
             "context.anchor" => json!("T3"),
-            "context.follow" | "input.blocks[*].enabled" | "output.free_text" | "lifecycle.enabled" => json!(false),
-            "context.rewind_after" | "context.rewind_gate.tokens" | "context.rewind_gate.bytes"
-                | "context.rewind_gate.turns" => json!(4),
+            "context.follow"
+            | "input.blocks[*].enabled"
+            | "output.free_text"
+            | "lifecycle.enabled" => json!(false),
+            "context.rewind_after"
+            | "context.rewind_gate.tokens"
+            | "context.rewind_gate.bytes"
+            | "context.rewind_gate.turns" => json!(4),
             "output.actions" => json!(["click"]),
             "output.lifecycle" => json!(["renew"]),
             "output.max_actions" => json!(10),

@@ -14,8 +14,8 @@ use super::{
     intents::Queued,
     llm::ModelRound,
 };
-use crate::{Handle, Ring, contract::config::Ring as ContractRing};
 use crate::signals::json_within_limit;
+use crate::{Handle, Ring, contract::config::Ring as ContractRing};
 use serde_json::{Map, Value, json};
 use std::collections::HashMap;
 use std::sync::PoisonError;

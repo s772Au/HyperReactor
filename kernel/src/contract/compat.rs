@@ -228,8 +228,8 @@ pub mod route {
     use std::fmt;
 
     use crate::contract::config::{
-        BlockKind, BlockSpec, BlockSpec as Block, FeedSpec, FeedWindow, LatestWindow,
-        Ring, RpmClass, Scale, SourceKind, TriggerConfig,
+        BlockKind, BlockSpec, BlockSpec as Block, FeedSpec, FeedWindow, LatestWindow, Ring,
+        RpmClass, Scale, SourceKind, TriggerConfig,
     };
 
     /// Same field names, types and defaults as the browser host's route.

@@ -1647,8 +1647,14 @@ fn ring2_macro_selector_explicitly_refuses_forged_tools_despite_grants_and_archi
         let reason = event.data["reason"].as_str().unwrap_or_default();
         assert!(reason.contains("not offered in this macro selector round"), "reason names the selector whitelist: {reason}");
     }
-    for op in ["click", "dblclick", "move", "fill", "speak", "display", "announce", "capture", "signal", "call", "reply", "edit", "sql", "tg", "trace", "define", "text", "wait", "renew", "end"] {
-        assert!(refused.iter().any(|event| event.data["op"] == op), "missing explicit refusal for {op}: {refused:?}");
+    for op in [
+        "click", "dblclick", "move", "fill", "speak", "display", "announce", "capture", "signal",
+        "call", "reply", "edit", "sql", "tg", "trace", "define", "text", "wait", "renew", "end",
+    ] {
+        assert!(
+            refused.iter().any(|event| event.data["op"] == op),
+            "missing explicit refusal for {op}: {refused:?}"
+        );
     }
     assert_eq!(rig.acts().len(), 1, "no forged direct action reached the device");
     assert_eq!(rig.events("macro.invoked").len(), 1, "no forged define/macro invoked anything");

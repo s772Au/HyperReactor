@@ -355,7 +355,11 @@ fn generic_exposure_profiles_are_agent_neutral() {
     assert_eq!(narrowed.grammar(), "+");
     let error = parse("list", narrowed).unwrap_err();
     assert_eq!(error.code(), ErrorCode::Ring);
-    assert!(error.message().contains("renewal-only"), "{}", error.message());
+    assert!(
+        error.message().contains("renewal-only"),
+        "{}",
+        error.message()
+    );
 
     let full = Exposure::full();
     assert!(full.is_complete());

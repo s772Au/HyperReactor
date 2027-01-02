@@ -10,7 +10,7 @@
       "kernel/tests/media_encode.rs|clippy::needless_range_loop"
     ]
   },
-  "total": 731,
+  "total": 729,
   "counts": {
     "kernel/examples/av_decision/main.rs|clippy::type_complexity": 1,
     "kernel/examples/bench_gperf.rs|clippy::collapsible_if": 1,

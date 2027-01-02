@@ -2330,8 +2330,14 @@ mod staged_commit_tests {
     fn unchanged_menu_and_core_allowed_updates_do_not_clone_shared_recipes() {
         let mut k = Kernel::new(2);
         let h = k.register(0, Rights::ALL).expect("slot");
-        let point = CachePoint::committed(vec![json!({"role":"user","content":"seed"})], vec![], Protocol::Functions).unwrap();
-        let initial_allowed: Arc<BTreeSet<String>> = Arc::new(["renew".to_owned()].into_iter().collect());
+        let point = CachePoint::committed(
+            vec![json!({"role":"user","content":"seed"})],
+            vec![],
+            Protocol::Functions,
+        )
+        .unwrap();
+        let initial_allowed: Arc<BTreeSet<String>> =
+            Arc::new(["renew".to_owned()].into_iter().collect());
         let recipe = Arc::new(Recipe {
             routes: vec![("macro_a@1".to_owned(), h)],
             advanced_tg: false,
@@ -2419,7 +2425,11 @@ mod staged_commit_tests {
         assert!(!Arc::ptr_eq(k.slots[sym_h.slot].recipe.as_ref().unwrap(), &sym_recipe));
 
         // An actual change COW-forks only the slot recipe, keeping the in-flight snapshot isolated.
-        let changed_allowed = Arc::new(["renew".to_owned(), "trace".to_owned()].into_iter().collect());
+        let changed_allowed = Arc::new(
+            ["renew".to_owned(), "trace".to_owned()]
+                .into_iter()
+                .collect(),
+        );
         assert!(k.set_core_allowed(h, changed_allowed));
         let updated_recipe = k.slots[h.slot].recipe.as_ref().unwrap();
         assert!(!Arc::ptr_eq(updated_recipe, &recipe));

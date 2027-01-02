@@ -857,9 +857,18 @@ pub static FIELDS: &[FieldSpec] = &[
         "至多 64 个；每个名称非空、不含空白、至多 128 字节；不重复", "本 Trigger 注入的尾部工具", user(38, 2666)),
 
     // capture
-    field("capture.feeds[*].id", UINT, "0", "", DRAIN, FREE, RW,
-        "同一 Trigger 内不重复；feeds 至多 8 个", "Feed 标识",
-        need("沿用 prompt::Feed.id（kernel/src/prompt.rs:126）；原始材料未规定")),
+    field(
+        "capture.feeds[*].id",
+        UINT,
+        "0",
+        "",
+        DRAIN,
+        FREE,
+        RW,
+        "同一 Trigger 内不重复；feeds 至多 8 个",
+        "Feed 标识",
+        need("沿用 prompt::Feed.id（kernel/src/prompt.rs:126）；原始材料未规定"),
+    ),
     field("capture.feeds[*].roi.x", INT, "0", "roi 为 null 时不适用", DRAIN, FREE, RW,
         "x + (w − 1) ≤ 2147483647", "ROI 左上角 X（物理像素，可为负）", user(18, 692)),
     field("capture.feeds[*].roi.y", INT, "0", "roi 为 null 时不适用", DRAIN, FREE, RW,

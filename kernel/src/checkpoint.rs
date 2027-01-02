@@ -7,14 +7,14 @@
 //! so a restart can report them once as interrupted/abandoned/uncertain; they are
 //! never restarted or replayed.
 
+use crate::{Rights, contract::config::Ring as ContractRing};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
-use std::sync::Arc;
-use crate::{Rights, contract::config::Ring as ContractRing};
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 pub const SCHEMA_VERSION: u32 = 1;
 pub const MAX_CHECKPOINT_BYTES: u64 = 32 * 1024 * 1024;

@@ -135,7 +135,9 @@ impl Exposure {
     pub fn complete(ring: config::Ring) -> Self {
         match ring {
             config::Ring::System => Self::with_profile(ExposureProfile::Full, true, "system"),
-            config::Ring::Supervisor => Self::with_profile(ExposureProfile::Full, true, "supervisor"),
+            config::Ring::Supervisor => {
+                Self::with_profile(ExposureProfile::Full, true, "supervisor")
+            }
             config::Ring::Reactor => {
                 Self::with_profile(ExposureProfile::RenewalOnly, false, "reactor")
             }
