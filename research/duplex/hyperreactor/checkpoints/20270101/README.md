@@ -145,3 +145,8 @@ The MOT17 optical-flow reseed2 is documented in `../evidence/MOT17-OPTICAL-FLOW-
 
 The MOT17 velocity-smoothing alpha95t6 reseed is documented in `../evidence/MOT17-VELOCITY-SMOOTHING-ALPHA95T6-RESEED2-20270102.md`. Both files are marked `pareto-advisory-candidate` with small oracle-track improvements and an annotation-only limitation.
 
+
+
+## MOT17 target-motion confidence gate reseed3 diagnostic
+
+The independent seeds-261/262 confidence-gate wave is documented in [evidence/MOT17-TARGET-MOTION-CONFIDENCE-GATE-RESEED3-20270102.md](evidence/MOT17-TARGET-MOTION-CONFIDENCE-GATE-RESEED3-20270102.md) and [evidence/mot17-target-motion-confidence-gate-reseed3-20270102.json](evidence/mot17-target-motion-confidence-gate-reseed3-20270102.json). The learned residual remains worse than constant velocity. At threshold >=0.50 the gate has zero model fraction and defers entirely to constant velocity, while thresholds 0.30 and 0.40 remain worse on aggregate. Both 175,677-byte checkpoints are `diagnostic-negative-control` artifacts. `target_presence_probe` is advisory-only and replay remains effect-free.

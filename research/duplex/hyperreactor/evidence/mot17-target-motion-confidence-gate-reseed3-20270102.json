@@ -1,0 +1,231 @@
+{
+  "schema": "hyperreactor.mot17.target-motion-confidence-gate-wave/2",
+  "generated_utc": "2027-01-02",
+  "sequence": "MOT17-02-FRCNN",
+  "source": "Lekim89/MOT17 MOT17-02-FRCNN prepared crops and oracle tracks",
+  "source_url": "https://huggingface.co/datasets/Lekim89/MOT17",
+  "oracle_box_condition": true,
+  "execution_authorized": false,
+  "effect_invoked": false,
+  "receipt_order_strict": true,
+  "partial_status": "defer",
+  "stale_cancelled_low_confidence": "abstain",
+  "status": "diagnostic-negative-control",
+  "checkpoint_results": [
+    {
+      "server": "GPUHub-A",
+      "seed": 261,
+      "checkpoint": "mot17-target-motion-confidence-gate-reseed3-gpuhub-a-20270102.pt",
+      "bytes": 175677,
+      "checkpoint_sha256": "5ec96812d5329dfcdb640c2e2dcb286f3629a18779e6a9e8eb4d0bc65922c701"
+    },
+    {
+      "server": "GPUHub-B",
+      "seed": 262,
+      "checkpoint": "mot17-target-motion-confidence-gate-reseed3-gpuhub-b-20270102.pt",
+      "bytes": 175677,
+      "checkpoint_sha256": "ec99c7be067063bef67bfedfff93e30b4e9345883415ef4cfb4b46cb6c8fdc69"
+    }
+  ],
+  "training_results": [
+    {
+      "schema": "hyperreactor.mot17.target-motion-confidence-gate/1",
+      "source": "Lekim89/MOT17 MOT17-02-FRCNN prepared crops and oracle tracks",
+      "sequence": "MOT17-02-FRCNN",
+      "seed": 261,
+      "train_samples": 436,
+      "dev_samples": 596,
+      "metrics": {
+        "visual_residual_model": {
+          "ade_px": 1.6729425191879272,
+          "fde_px": 2.7495169639587402,
+          "p95_fde_px": 9.215025901794434
+        },
+        "constant_velocity": {
+          "ade_px": 1.4980151653289795,
+          "fde_px": 2.5063891410827637,
+          "p95_fde_px": 9.302923202514648
+        },
+        "gated_grid": [
+          {
+            "threshold": 0.3,
+            "ade_px": 1.6415730714797974,
+            "fde_px": 2.7089192867279053,
+            "p95_fde_px": 9.215025901794434,
+            "model_fraction": 0.755033552646637
+          },
+          {
+            "threshold": 0.4,
+            "ade_px": 1.4980151653289795,
+            "fde_px": 2.5063891410827637,
+            "p95_fde_px": 9.302923202514648,
+            "model_fraction": 0.0
+          },
+          {
+            "threshold": 0.5,
+            "ade_px": 1.4980151653289795,
+            "fde_px": 2.5063891410827637,
+            "p95_fde_px": 9.302923202514648,
+            "model_fraction": 0.0
+          },
+          {
+            "threshold": 0.6,
+            "ade_px": 1.4980151653289795,
+            "fde_px": 2.5063891410827637,
+            "p95_fde_px": 9.302923202514648,
+            "model_fraction": 0.0
+          },
+          {
+            "threshold": 0.7,
+            "ade_px": 1.4980151653289795,
+            "fde_px": 2.5063891410827637,
+            "p95_fde_px": 9.302923202514648,
+            "model_fraction": 0.0
+          },
+          {
+            "threshold": 0.8,
+            "ade_px": 1.4980151653289795,
+            "fde_px": 2.5063891410827637,
+            "p95_fde_px": 9.302923202514648,
+            "model_fraction": 0.0
+          },
+          {
+            "threshold": 0.9,
+            "ade_px": 1.4980151653289795,
+            "fde_px": 2.5063891410827637,
+            "p95_fde_px": 9.302923202514648,
+            "model_fraction": 0.0
+          }
+        ],
+        "target_presence_probe_mean": 0.9431473016738892,
+        "gate_positive_rate_at_0.50": 0.0
+      },
+      "contract": {
+        "oracle_box_condition": true,
+        "execution_authorized": false,
+        "effect_invoked": false,
+        "receipt_order_strict": true,
+        "partial_status": "defer",
+        "stale_cancelled_low_confidence": "abstain"
+      },
+      "provenance": {
+        "target_manifest_sha256": "1f2f473a0baa16a2d3ec7c951a40753d5e2cc4bec2f056f62d546221ebdf4eec",
+        "visual_manifest_sha256": "b01b8e3f1a39737ae44082c3d228061566be5927c63c756a0bdf1aa843175e8e"
+      },
+      "timing": {
+        "wall_seconds_total": 18.519297887105495
+      },
+      "device": "cuda:0",
+      "limitations": [
+        "Ground-truth crops and track-conditioned boxes are used, so detector proposal and association errors remain unmeasured.",
+        "The gate is fit on train sequences and evaluated on a single-sequence dev split.",
+        "This is an advisory confidence selector and does not authorize an effect.",
+        "Raw frames and derived crops remain private."
+      ],
+      "checkpoint_sha256": "5ec96812d5329dfcdb640c2e2dcb286f3629a18779e6a9e8eb4d0bc65922c701"
+    },
+    {
+      "schema": "hyperreactor.mot17.target-motion-confidence-gate/1",
+      "source": "Lekim89/MOT17 MOT17-02-FRCNN prepared crops and oracle tracks",
+      "sequence": "MOT17-02-FRCNN",
+      "seed": 262,
+      "train_samples": 436,
+      "dev_samples": 596,
+      "metrics": {
+        "visual_residual_model": {
+          "ade_px": 1.6442605257034302,
+          "fde_px": 2.719456434249878,
+          "p95_fde_px": 9.542662620544434
+        },
+        "constant_velocity": {
+          "ade_px": 1.4980151653289795,
+          "fde_px": 2.5063891410827637,
+          "p95_fde_px": 9.302923202514648
+        },
+        "gated_grid": [
+          {
+            "threshold": 0.3,
+            "ade_px": 1.6065653562545776,
+            "fde_px": 2.6650936603546143,
+            "p95_fde_px": 9.542662620544434,
+            "model_fraction": 0.6224832534790039
+          },
+          {
+            "threshold": 0.4,
+            "ade_px": 1.5094056129455566,
+            "fde_px": 2.526024341583252,
+            "p95_fde_px": 9.455138206481934,
+            "model_fraction": 0.020134229212999344
+          },
+          {
+            "threshold": 0.5,
+            "ade_px": 1.4980151653289795,
+            "fde_px": 2.5063891410827637,
+            "p95_fde_px": 9.302923202514648,
+            "model_fraction": 0.0
+          },
+          {
+            "threshold": 0.6,
+            "ade_px": 1.4980151653289795,
+            "fde_px": 2.5063891410827637,
+            "p95_fde_px": 9.302923202514648,
+            "model_fraction": 0.0
+          },
+          {
+            "threshold": 0.7,
+            "ade_px": 1.4980151653289795,
+            "fde_px": 2.5063891410827637,
+            "p95_fde_px": 9.302923202514648,
+            "model_fraction": 0.0
+          },
+          {
+            "threshold": 0.8,
+            "ade_px": 1.4980151653289795,
+            "fde_px": 2.5063891410827637,
+            "p95_fde_px": 9.302923202514648,
+            "model_fraction": 0.0
+          },
+          {
+            "threshold": 0.9,
+            "ade_px": 1.4980151653289795,
+            "fde_px": 2.5063891410827637,
+            "p95_fde_px": 9.302923202514648,
+            "model_fraction": 0.0
+          }
+        ],
+        "target_presence_probe_mean": 0.9734761118888855,
+        "gate_positive_rate_at_0.50": 0.0
+      },
+      "contract": {
+        "oracle_box_condition": true,
+        "execution_authorized": false,
+        "effect_invoked": false,
+        "receipt_order_strict": true,
+        "partial_status": "defer",
+        "stale_cancelled_low_confidence": "abstain"
+      },
+      "provenance": {
+        "target_manifest_sha256": "1f2f473a0baa16a2d3ec7c951a40753d5e2cc4bec2f056f62d546221ebdf4eec",
+        "visual_manifest_sha256": "b01b8e3f1a39737ae44082c3d228061566be5927c63c756a0bdf1aa843175e8e"
+      },
+      "timing": {
+        "wall_seconds_total": 13.158006897196174
+      },
+      "device": "cuda:0",
+      "limitations": [
+        "Ground-truth crops and track-conditioned boxes are used, so detector proposal and association errors remain unmeasured.",
+        "The gate is fit on train sequences and evaluated on a single-sequence dev split.",
+        "This is an advisory confidence selector and does not authorize an effect.",
+        "Raw frames and derived crops remain private."
+      ],
+      "checkpoint_sha256": "ec99c7be067063bef67bfedfff93e30b4e9345883415ef4cfb4b46cb6c8fdc69"
+    }
+  ],
+  "limitations": [
+    "Ground-truth crops and track-conditioned boxes leave detector proposal and association errors unmeasured.",
+    "The gate is fit on train sequences and evaluated on one sequence.",
+    "At threshold >=0.50 model_fraction is zero, so it defers entirely to constant velocity. Thresholds 0.30 and 0.40 remain worse on aggregate.",
+    "target_presence_probe is advisory-only and does not authorize execution or external effects.",
+    "Raw frames and derived crops remain private."
+  ]
+}
