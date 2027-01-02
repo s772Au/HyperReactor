@@ -16,7 +16,7 @@ Fork the repository, create a branch and keep the first change focused. For a fa
 
 ## Starter tasks
 
-Read the [shared scenario](ROADMAP.md#one-scenario-for-contributors) and check open pull requests before choosing an interface. A small contribution can demonstrate one boundary, such as a stale frame after a browser switch or an unsupported image on a text-only route. Include the caller and the observable result.
+Check open pull requests before choosing an interface. A small contribution can demonstrate one boundary, such as a stale frame after a browser switch or an unsupported image on a text-only route. Include the caller and the observable result.
 
 | Task | Where to start | Evidence that would help |
 | --- | --- | --- |
@@ -28,7 +28,7 @@ Read the [shared scenario](ROADMAP.md#one-scenario-for-contributors) and check o
 
 ## Before opening a pull request
 
-1. Describe what changes for a user and which behavior must stay unchanged. Link the relevant [design principle](docs/PHILOSOPHY.md) if the tradeoff spans modules.
+1. Describe what changes for a user and which behavior must stay unchanged. Explain the tradeoff if it spans modules.
 2. Run focused tests and `npm test`. Use [the testing guide](docs/TESTING.md) to choose process and browser checks; use the [layered CI gates](docs/ci/README.md) (`python scripts/ci/run_gate.py --layer fast-windows`, then `integration-windows`) to see per-step counts, durations and failures without `&&` short-circuiting. State which were run, which were skipped and why.
 3. Show a counterexample or regression test. For timing work include clock source, workload, sample count, percentiles, failures and completed work per class. Separate cold and warm results.
 4. Check `git diff --check` and inspect the staged file list. Avoid repository-wide formatting in a focused patch: the fmt ratchet only blocks new formatting debt on changed lines. Do not add new Clippy warnings; `scripts/ci/clippy-baseline.json` is explicit legacy debt and must not be refreshed just to pass. Regenerate the Trigger contract if you change the registry.
@@ -44,7 +44,7 @@ HyperReactor is converging from fast iteration toward smaller, clearly owned sur
 
 - **Test families instead of per-case files.** When a mechanism is already covered by a family runner/table, extend the table and its fixtures; do not copy a helper or create a new top-level test file for each combination. Extract shared stateless fixtures only when call sites and invariants stay identical. Never drop assertions, lower coverage, widen `#[ignore]` or weaken a security/refusal contract to make a refactor pass. Record the before/after test selection and confirm the same meaningful scenarios still run.
 
-- **Check ownership before editing.** Run `gh pr list --repo s772Au/HyperReactor --state open --limit 200 --json number,files` and inspect active branches for every shared hot file (for example `host/config.rs`, `host/testing.rs`, `history.rs`, `host/mod.rs`, `host/preroll.rs`, `kernel/tests/recovery_process*`, `ROADMAP.md`, `docs/TESTING.md`, `docs/RECOVERY.md`). Put the shared-file declaration, baseline SHA and stacked base PR in the PR body. Do not silently modify a file owned by an active PR; coordinate first.
+- **Check ownership before editing.** Run `gh pr list --repo s772Au/HyperReactor --state open --limit 200 --json number,files` and inspect active branches for every shared hot file (for example `host/config.rs`, `host/testing.rs`, `history.rs`, `host/mod.rs`, `host/preroll.rs`, `kernel/tests/recovery_process*`, `docs/TESTING.md`, `docs/RECOVERY.md`). Put the shared-file declaration, baseline SHA and stacked base PR in the PR body. Do not silently modify a file owned by an active PR; coordinate first.
 
 - **PR metadata and evidence.** Apply labels from the repository's current label set where they fit (`type/governance`, `area/repo`, `area/tests`, `area/host`, `phase2`, `auto/matrix`, `needs-decision`; new labels can be proposed). Add `Refs #…`/`Closes #…`, owner, baseline SHA, commands and results (including skips/initial failures), affected callers, compatibility, unverified items and rollback. The pull-request template lists the minimum. Backfilling labels/milestone for the existing open PR backlog is tracked in #514. A security, authorization, persistence or externally visible protocol change requires independent review.
 

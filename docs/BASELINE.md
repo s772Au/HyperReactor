@@ -13,4 +13,4 @@ The Rust test target for emission-time regressions is named `regress_emission_ti
 - Historical design identifiers and selected past measurements in the Chinese module references describe their original experiments. They do not certify the public tree.
 - Raw development conversations, task assignments, private assessment archives, internal branch history, experimental scheduler patches and generated binaries are excluded.
 
-See [how to run the checks](TESTING.md), [current limitations](../ROADMAP.md) and [operator safety](../SECURITY.md).
+See [how to run the checks](TESTING.md) and [operator safety](../SECURITY.md).
