@@ -11313,10 +11313,10 @@
     "All four new variants failed the predeclared latency condition (ratios 1.2374x-1.5919x versus the this-wave compact96 reference, threshold 1.05x); compact16 also failed accuracy and macro-F1. All eight new checkpoints are diagnostic; this prospective follow-up does not override or reverse the prior seeds349/350 failed A+B replication result, nor restore any prior diagnostic checkpoint.",
     "The five-round mean reduces single-round variance but is not a statistical-significance claim; only two new seeds per variant and five retained rounds per checkpoint. Round1 single-round p95 is descriptive only and never used for decisions; no seeds, rounds or nodes were excluded.",
     "Future work should prospectively predeclare an interleaved/order-balanced or stabilized-clock repeated-measurement protocol with balanced reference and candidate ordering before any further multiround latency-based status claim.",
-    "Run-attempt history (publication follow-up operational record; aggregate not modified): first attempt (lease epoch 6) was interrupted during input/model upload before training; both leases were released/fenced as failed and partial remote scratch cleaned/absent, then background rerun (lease epoch 7, requeued=true) produced the published artifacts. Queue metadata records the earlier slots as failed and the successful run as done; private attempt1 log SHA-256 d4e1dd65...913ba6e (158 bytes, only epoch-6 claimed lines) and stderr 0 bytes are recorded in attempt_history."
+    "Run-attempt history (publication follow-up operational record; aggregate not modified): first attempt (lease epoch 6) was interrupted during input/model upload before training; both leases were released/fenced as failed and partial remote scratch cleaned/absent, then background rerun (lease epoch 7, requeued=true) produced the published artifacts. Queue metadata records the earlier slots as failed and the successful run as done; lease_epoch=7 is present in seed351/seed352 runner_result.json but not in the aggregate artifact; private attempt1 log SHA-256 d4e1dd65...913ba6e (158 bytes, only epoch-6 claimed lines) and stderr 0 bytes are recorded in attempt_history."
   ],
   "attempt_history": {
-    "note": "Publication follow-up operational record; the aggregate artifact itself was not modified and contains no attempt-notes field. Its retry markers are runner_results[*].requeued=true and lease_epoch=7, with queue_before_claim recording both slots failed before the successful epoch-7 claim.",
+    "note": "Publication follow-up operational record; the aggregate artifact itself was not modified and contains no attempt-notes field. Aggregate retry markers are runner_results[*].requeued=true and queue_before_claim recording both slots failed before the successful epoch-7 claim; lease_epoch=7 is recorded in seed351/seed352 runner_result.json and is not present in the aggregate artifact.",
     "first_attempt": {
       "lease_epoch": 6,
       "phase": "interrupted during input/model upload after both leases were claimed and before training began; no training results from this attempt are published or used",
@@ -11336,7 +11336,8 @@
       "exit_code": 0,
       "log_relative_path": "model-training-20270101/artifacts/SPEECH-COMMANDS-COMPACT-MULTIROUND-WAVE-20270103/speech_commands_compact_multiround_wave_20270103.log",
       "log_sha256": "f3cbce851f3336e37f8df905b57fef439ec579617493f86e04c0e661bd767266",
-      "stderr_bytes": 0
+      "stderr_bytes": 0,
+      "lease_epoch_source": "seed351/seed352 runner_result.json; aggregate runner_results contains requeued=true only and no lease_epoch field"
     }
   }
 }
