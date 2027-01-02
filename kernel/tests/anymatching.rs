@@ -1692,3 +1692,65 @@ fn grant_filters_are_rechecked_against_the_freshest_observation_before_submit() 
     assert_eq!(collect(&mut k, stream), Status::ConditionFailed);
     assert_eq!(set.snapshot().unwrap().version, 2);
 }
+
+#[test]
+fn observation_watermarks_reject_rewinds_and_changed_repeated_versions() {
+    let page = Page::default();
+    let set = dynamic_set(&page, limits());
+    page.show(2, 10, vec![member(1, 20)]);
+    assert!(set.refresh(10));
+    let baseline = set.snapshot().unwrap();
+    assert_eq!((baseline.version, baseline.captured_us), (2, 10));
+
+    // An identical repeated version is idempotent.
+    assert!(set.refresh(10));
+    assert_eq!(set.snapshot().unwrap(), baseline);
+
+    // A repeated version with a changed capture time, member or scene is refused.
+    page.show(2, 11, vec![member(1, 20)]);
+    assert!(!set.refresh(10));
+    assert_eq!(set.snapshot().unwrap(), baseline);
+    page.show(2, 10, vec![member(1, 21)]);
+    assert!(!set.refresh(10));
+    assert_eq!(set.snapshot().unwrap(), baseline);
+    let other = Member {
+        id: Identity {
+            namespace: 2,
+            ..id(1)
+        },
+        ..member(1, 20)
+    };
+    page.show_in(2, 1, 2, 10, vec![other]);
+    assert!(!set.refresh(10));
+    assert_eq!(set.snapshot().unwrap(), baseline);
+
+    // Capture time and version never rewind, including across a scene switch.
+    page.show(3, 9, vec![member(1, 20)]);
+    assert!(!set.refresh(10));
+    assert_eq!(set.snapshot().unwrap(), baseline);
+    page.show_in(2, 1, 1, 10, vec![other]);
+    assert!(!set.refresh(10));
+    assert_eq!(set.snapshot().unwrap(), baseline);
+
+    // A newer version in a new scene is accepted; its watermarks stay monotonic.
+    page.show_in(2, 1, 3, 10, vec![other]);
+    assert!(set.refresh(10));
+    let switched = set.snapshot().unwrap();
+    assert_eq!(
+        (switched.scene, switched.version, switched.captured_us),
+        (
+            Scene {
+                namespace: 2,
+                epoch: 1
+            },
+            3,
+            10
+        )
+    );
+    page.show_in(2, 1, 4, 9, vec![other]);
+    assert!(!set.refresh(10));
+    assert_eq!(set.snapshot().unwrap(), switched);
+    page.show_in(2, 1, 0, 11, vec![other]);
+    assert!(!set.refresh(11));
+    assert_eq!(set.snapshot().unwrap(), switched);
+}
