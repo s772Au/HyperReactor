@@ -1,8 +1,8 @@
 {
   "schema": "hyperreactor.checkpoint-bundle/v1",
-  "generated_utc": "2027-01-01",
-  "count": 164,
-  "total_bytes": 86076432,
+  "generated_utc": "2027-01-02",
+  "count": 168,
+  "total_bytes": 87434164,
   "scope": "Non-empty Torch checkpoints below 5 MB from the two GPUHub training runs",
   "loading": "Use the public source adapters and torch.load(path, map_location=\"cpu\", weights_only=True) for inspection. Checkpoints are advisory artifacts and do not authorize effects.",
   "exclusions": [
@@ -714,6 +714,20 @@
       "status": "advisory-candidate"
     },
     {
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/minds14-small-fusion-lowrank-r64-int8-gpuhub-a-20270101.pt",
+      "source_artifact": "model-training-20270101/artifacts/int8-minds14-tiny-fusion-gpuhub-a-20270101/result.pt",
+      "bytes": 124917,
+      "sha256": "7004c8145de933a400b8cd6a7f5641f5d1935be68dc81d0f9ef64a9e8d876c54",
+      "status": "advisory-candidate"
+    },
+    {
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/minds14-small-fusion-lowrank-r64-int8-gpuhub-b-20270101.pt",
+      "source_artifact": "model-training-20270101/artifacts/int8-minds14-tiny-fusion-gpuhub-b-20270101/result.pt",
+      "bytes": 124917,
+      "sha256": "0c12be7b76176c9fa62632f66ab7fee179da1d1a79fc0ddf9c1d5566488f7f58",
+      "status": "advisory-candidate"
+    },
+    {
       "public_path": "research/duplex/hyperreactor/checkpoints/20270101/minds14-tiny-fusion-gpuhub-a-20270101.pt",
       "source_artifact": "minds14-tiny-fusion-gpuhub-a-20270101/result.pt",
       "bytes": 1207113,
@@ -1103,6 +1117,20 @@
       "source_artifact": "mot17-visual-motion-residual-wide-v2-gpuhub-b-20270101/result.pt",
       "bytes": 553949,
       "sha256": "a86af4013cf798fb0dfe91d138c10ae2dc300274d780f4ae8c631348d79ce298",
+      "status": "negative-control"
+    },
+    {
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/mot17-visual-motion-residual-wide-v3-gpuhub-a-20270102.pt",
+      "source_artifact": "MOT17-VISUAL-MOTION-RESIDUAL-WIDE-V3-WAVE-20270102/mot17-visual-motion-residual-wide-v2-gpuhub-a-20270101/result.pt",
+      "bytes": 553949,
+      "sha256": "0dd22d99368e93d5facf910cb983e334112882176d0d94efb98c7560e96439d0",
+      "status": "negative-control"
+    },
+    {
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/mot17-visual-motion-residual-wide-v3-gpuhub-b-20270102.pt",
+      "source_artifact": "MOT17-VISUAL-MOTION-RESIDUAL-WIDE-V3-WAVE-20270102/mot17-visual-motion-residual-wide-v2-gpuhub-b-20270101/result.pt",
+      "bytes": 553949,
+      "sha256": "5b7ab8e93c373aac5de1d8cdf37d3da61c08c12b6d02ae0aafd94aea293afe01",
       "status": "negative-control"
     },
     {

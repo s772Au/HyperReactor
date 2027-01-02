@@ -1,0 +1,116 @@
+{
+  "schema": "hyperreactor.mot17.visual-motion-residual-wide-v3-wave/1",
+  "generated_utc": "2027-01-02",
+  "source": "MOT17-02-FRCNN private visual crop preparation from Lekim89/MOT17",
+  "sequence": "MOT17-02-FRCNN",
+  "oracle_box_condition": true,
+  "train_rows": 0,
+  "dev_rows": 0,
+  "results": [
+    {
+      "server": "GPUHub-A",
+      "task_id": "mot17-visual-motion-residual-wide-v2-gpuhub-a-20270101",
+      "seed": 301,
+      "metrics": {
+        "visual_residual_model": {
+          "ade_px": 2.0521318912506104,
+          "fde_px": 3.2958381175994873,
+          "p95_fde_px": 10.710399627685547
+        },
+        "constant_velocity": {
+          "ade_px": 1.4980151653289795,
+          "fde_px": 2.5063891410827637,
+          "p95_fde_px": 9.302923202514648
+        },
+        "ade_delta_vs_constant_velocity_px": 0.5541167259216309,
+        "fde_delta_vs_constant_velocity_px": 0.7894489765167236,
+        "p95_fde_delta_vs_constant_velocity_px": 1.4074764251708984,
+        "p95_ms_head_only": 0.336589,
+        "p99_ms_head_only": 0.361067
+      },
+      "checkpoint_bytes": 553949,
+      "checkpoint_sha256": "0dd22d99368e93d5facf910cb983e334112882176d0d94efb98c7560e96439d0"
+    },
+    {
+      "server": "GPUHub-B",
+      "task_id": "mot17-visual-motion-residual-wide-v2-gpuhub-b-20270101",
+      "seed": 302,
+      "metrics": {
+        "visual_residual_model": {
+          "ade_px": 1.8535168170928955,
+          "fde_px": 3.0304958820343018,
+          "p95_fde_px": 11.0877103805542
+        },
+        "constant_velocity": {
+          "ade_px": 1.4980151653289795,
+          "fde_px": 2.5063891410827637,
+          "p95_fde_px": 9.302923202514648
+        },
+        "ade_delta_vs_constant_velocity_px": 0.355501651763916,
+        "fde_delta_vs_constant_velocity_px": 0.5241067409515381,
+        "p95_fde_delta_vs_constant_velocity_px": 1.7847871780395508,
+        "p95_ms_head_only": 0.419841,
+        "p99_ms_head_only": 0.468127
+      },
+      "checkpoint_bytes": 553949,
+      "checkpoint_sha256": "5b7ab8e93c373aac5de1d8cdf37d3da61c08c12b6d02ae0aafd94aea293afe01"
+    }
+  ],
+  "mean_metrics": {
+    "visual_residual_ade_px": 1.952824354171753,
+    "visual_residual_fde_px": 3.1631669998168945,
+    "visual_residual_p95_fde_px": 10.899055004119873,
+    "constant_velocity_ade_px": 1.4980151653289795,
+    "constant_velocity_fde_px": 2.5063891410827637,
+    "constant_velocity_p95_fde_px": 9.302923202514648,
+    "ade_delta_vs_constant_velocity_px": 0.45480918884277344,
+    "fde_delta_vs_constant_velocity_px": 0.6567778587341309,
+    "p95_fde_delta_vs_constant_velocity_px": 1.5961318016052246,
+    "p95_ms_head_only": 0.378215,
+    "p99_ms_head_only": 0.414597
+  },
+  "comparison_to_wide_v2_seeds281_282": {
+    "ade_delta_baseline": 0.5382101140022278,
+    "fde_delta_baseline": 0.7885315418243408,
+    "p95_fde_delta_baseline": 1.7817153927688598,
+    "p95_ms_head_only_baseline": 0.379118,
+    "ade_delta_vs_baseline": -0.08340092515945435,
+    "fde_delta_vs_baseline": -0.13175368309020996,
+    "p95_fde_delta_vs_baseline": -0.1855835911636353,
+    "p95_ms_head_only_delta": -0.000903
+  },
+  "trigger_replay": {
+    "statuses": [
+      "suggestion",
+      "defer",
+      "abstain",
+      "abstain"
+    ],
+    "receipt_order_strict": true,
+    "execution_authorized": false,
+    "effect_invoked": false
+  },
+  "selection": "negative-control",
+  "checkpoints": [
+    {
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/mot17-visual-motion-residual-wide-v3-gpuhub-a-20270102.pt",
+      "source_artifact": "MOT17-VISUAL-MOTION-RESIDUAL-WIDE-V3-WAVE-20270102/mot17-visual-motion-residual-wide-v2-gpuhub-a-20270101/result.pt",
+      "bytes": 553949,
+      "sha256": "0dd22d99368e93d5facf910cb983e334112882176d0d94efb98c7560e96439d0",
+      "status": "negative-control"
+    },
+    {
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/mot17-visual-motion-residual-wide-v3-gpuhub-b-20270102.pt",
+      "source_artifact": "MOT17-VISUAL-MOTION-RESIDUAL-WIDE-V3-WAVE-20270102/mot17-visual-motion-residual-wide-v2-gpuhub-b-20270101/result.pt",
+      "bytes": 553949,
+      "sha256": "5b7ab8e93c373aac5de1d8cdf37d3da61c08c12b6d02ae0aafd94aea293afe01",
+      "status": "negative-control"
+    }
+  ],
+  "limitations": [
+    "Track-conditioned ground-truth boxes are used, so detector errors and association are not measured.",
+    "Raw frames and derived crops remain private.",
+    "Single camera and one sequence do not establish general calibration or 3D motion.",
+    "The residual model is worse than constant velocity on ADE, FDE and p95 FDE for both seeds."
+  ]
+}
