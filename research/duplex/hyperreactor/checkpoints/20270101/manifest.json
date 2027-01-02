@@ -1,8 +1,8 @@
 {
   "schema": "hyperreactor.checkpoint-bundle/v1",
   "generated_utc": "2027-01-02",
-  "count": 204,
-  "total_bytes": 109887636,
+  "count": 206,
+  "total_bytes": 109960110,
   "scope": "Non-empty Torch checkpoints below 5 MB from the two GPUHub training runs",
   "loading": "Use the public source adapters and torch.load(path, map_location=\"cpu\", weights_only=True) for inspection. Checkpoints are advisory artifacts and do not authorize effects.",
   "exclusions": [
@@ -1439,6 +1439,20 @@
       "source_artifact": "SLUE-HVB-ASR-CALIBRATED-CONSISTENCY-WEIGHT2-SEEDS229-WAVE-20270102/hvb-asr-calibrated-small-gpuhub-b-20270101/result.pt",
       "bytes": 1197129,
       "sha256": "e62b25211c10414914b82e90c9a6eccc6660d99d42e9e356fe4a90cf34d6ecc0",
+      "status": "diagnostic-negative-control"
+    },
+    {
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/mot17-target-presence-focal-calibrated-gpuhub-a-20270102.pt",
+      "source_artifact": "model-training-20270101/artifacts/MOT17-TARGET-PRESENCE-FOCAL-CALIBRATED-WAVE-20270102/mot17-target-presence-wide-gpuhub-a-20270101/result.pt",
+      "bytes": 36237,
+      "sha256": "9ea319aa5e0975c23137fc9b032f9aaf504bc891e9da22740eaced55e4f4ad20",
+      "status": "diagnostic-negative-control"
+    },
+    {
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/mot17-target-presence-focal-calibrated-gpuhub-b-20270102.pt",
+      "source_artifact": "model-training-20270101/artifacts/MOT17-TARGET-PRESENCE-FOCAL-CALIBRATED-WAVE-20270102/mot17-target-presence-wide-gpuhub-b-20270101/result.pt",
+      "bytes": 36237,
+      "sha256": "3663baee25551db2aada204e80ba78dde7685dc5f4b88d81e88feefceb5b2306",
       "status": "diagnostic-negative-control"
     }
   ]
