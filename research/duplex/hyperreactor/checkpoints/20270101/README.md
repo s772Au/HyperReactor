@@ -188,3 +188,9 @@ The calibrated Whisper-small plus multilingual DistilBERT wave is documented in 
 The reseed4 wave is documented in [evidence/SLUE-HVB-ASR-CALIBRATED-SMALL-RESEED4-SEEDS215-20270102.md](evidence/SLUE-HVB-ASR-CALIBRATED-SMALL-RESEED4-SEEDS215-20270102.md) and [evidence/slue-hvb-asr-calibrated-small-reseed4-seeds215-20270102.json](evidence/slue-hvb-asr-calibrated-small-reseed4-seeds215-20270102.json). Mean accuracy/F1 regress to 0.943750/0.943744 versus retry3 0.954167/0.954160, with p95 0.203151 ms. Both 1,197,129-byte checkpoints are diagnostic-negative-control artifacts with the same effect-free refusal contract.
 
 
+
+
+## SLUE-HVB calibrated query-weight 1.0 seeds 217/218 diagnostic
+
+The query-weight 1.0 wave is documented in [evidence/SLUE-HVB-ASR-CALIBRATED-QUERYWEIGHT1-SEEDS217-20270102.md](evidence/SLUE-HVB-ASR-CALIBRATED-QUERYWEIGHT1-SEEDS217-20270102.md) and [evidence/slue-hvb-asr-calibrated-queryweight1-seeds217-20270102.json](evidence/slue-hvb-asr-calibrated-queryweight1-seeds217-20270102.json). Mean accuracy/F1 are 0.937500/0.937495 with selective accuracy 0.981266 at 0.961340 coverage and p95 0.173696 ms. The pair is diagnostic-negative-control because quality regresses versus query-weight 1.25 retry3.
+
