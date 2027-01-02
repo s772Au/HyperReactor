@@ -1,6 +1,6 @@
 # Ring profiles and their limits
 
-[Design principles](PHILOSOPHY.md) · [中文](DESIGN-COMPASS.md) · [Configuration reference](CONFIG.md)
+[Configuration reference](CONFIG.md)
 
 A Ring describes responsibility. The grant graph, allowed outputs, available handlers and current state determine whether a particular operation may succeed.
 

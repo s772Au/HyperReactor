@@ -1,6 +1,6 @@
 # HyperReactor
 
-[简体中文](README.zh-CN.md) · [Why this design](docs/PHILOSOPHY.md) · [Documentation](docs/README.md) · [Project governance](docs/GOVERNANCE.md) · [Roadmap](ROADMAP.md) · [Contribute](CONTRIBUTING.md)
+[简体中文](README.zh-CN.md) · [Documentation](docs/README.md) · [Contribute](CONTRIBUTING.md)
 
 **A Rust runtime for agents that keep observing and acting while a model is still thinking.** HyperReactor runs as a standalone agent harness. Coordination with external agents is a research direction, not yet integrated. Early alpha · Windows-first · Apache-2.0
 
@@ -14,13 +14,13 @@ A sequential agent loop gives the explanation, the click and the interruption a 
 
 In HyperReactor, a **Trigger** can start work on a timer, a scene change or a signal from a program. It specifies which slice of time to observe, which history to start from, which function or model to run, what it's allowed to do and when it should stop.
 
-Sample the screen every 100 ms. The model takes 300 ms to propose an action. Cancel every old decision when a new sample arrives and the agent will never click. Execute every late answer and an old decision can undo the work of a newer one. [Run four small experiments](docs/README.md) or [see how the runtime decides which actions still matter](docs/PHILOSOPHY.md).
+Sample the screen every 100 ms. The model takes 300 ms to propose an action. Cancel every old decision when a new sample arrives and the agent will never click. Execute every late answer and an old decision can undo the work of a newer one. [Run four small experiments](docs/README.md).
 
 ## Who improves the next reaction?
 
 After the first miss, a model might ask for the frames just before the target appeared. For the next attempt, a local function could track motion and ask for help only when it loses the target. Another agent could spend minutes comparing both approaches and change how future turns are triggered.
 
-Our aim is to let an agent **change how it works while the task is still running**, from a single function call to a long collaboration. That's why we see this runtime as infrastructure for recursive self-improvement at the harness layer. You can experiment with concurrent turns, configurable observation, streaming actions, permissions and branching context today. Sustained improvement over repeated use is an [open research question](ROADMAP.md).
+Our aim is to let an agent **change how it works while the task is still running**, from a single function call to a long collaboration. That's why we see this runtime as infrastructure for recursive self-improvement at the harness layer. You can experiment with concurrent turns, configurable observation, streaming actions, permissions and branching context today. Sustained improvement over repeated use is an open research question.
 
 ## Run your first Trigger
 
