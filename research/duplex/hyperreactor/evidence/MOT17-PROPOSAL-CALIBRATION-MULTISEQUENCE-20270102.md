@@ -1,0 +1,17 @@
+# MOT17 proposal-calibration multi-sequence training and normalization comparison (2027-01-02)
+
+Status: mixed. **advisory-candidate**: seed431-fixed1920. **diagnostic**: seed431-native, seed432-fixed1920, seed432-native. Multi-sequence training uses train/calib splits from MOT17-02 (train 1-300, calib 301-400), 04 (1-700 / 701-900), 09 (1-350 / 351-450) and 10 (1-400 / 401-500); MOT17-05 (640x480, 1-837) is completely unseen in train/calib. Two MLP 7->16->8->1 variants are trained per seed (431/432): `native` per-sequence imWidth/imHeight normalization and `fixed1920` original fixed 1920x1080 constants. Temperature and thresholds are selected on the combined calib rows only (seed431 T=1.725/thr=0.18; seed432 T=1.75/thr=0.27; raw threshold 0.23); holdout frames are never used for selection. Proposal matching is per-frame IoU>=0.5, class==1 & mark==1, confidence-greedy one-to-one; advisory/effect-free only.
+
+| sequence (holdout frames) | raw F1 / AUROC | native F1 / AUROC | fixed1920 F1 / AUROC | prior 02-only transfer quoted |
+| --- | ---: | ---: | ---: | ---: |
+| MOT17-02-FRCNN ([401, 600]) | 0.9146 / 0.6051 | 0.9678 / 0.9665 | 0.9678 / 0.9665 | .9643 / .9339 (same-seq) |
+| MOT17-04-FRCNN ([901, 1050]) | 0.9597 / 0.4764 | 0.9867 / 0.9939 | 0.9867 / 0.9939 | .9711 / .8957 |
+| MOT17-05-FRCNN ([1, 837]) | 0.9710 / 0.9437 | 0.9711 / 0.8286 | 0.9731 / 0.8590 | .8859 / .5243 |
+| MOT17-09-FRCNN ([451, 525]) | 0.9882 / 0.9830 | 0.9958 / 0.9904 | 0.9958 / 0.9904 | .9960 / .5345 |
+| MOT17-10-FRCNN ([501, 654]) | 0.8770 / 0.6504 | 0.7859 / 0.8022 | 0.7859 / 0.8022 | .8737 / .7769 |
+
+Aggregates (seed mean; pooled F1/AUROC and macro F1/AUROC): seen-sequence holdouts 02/04/09/10 raw pooled 0.9307/0.6131, macro 0.9349/0.6787; native=fixed1920 (identical on 1920x1080) pooled 0.9442/0.9537, macro 0.9341/0.9383. Unseen 05: raw 0.9710/0.9437; native 0.9711/0.8286; fixed1920 0.9731/0.8590. All five sequences: raw pooled 0.9423/0.6338, macro 0.9421/0.7317; native pooled 0.9525/0.9427, macro 0.9415/0.9163; fixed1920 pooled 0.9531/0.9468, macro 0.9419/0.9224.
+
+Comparison with the quoted 02-only transfer evaluation (PR #1214): multi-sequence training + combined calib improves head F1 on 02 (+.0035), 04 (+.0156 on holdout tail), 05 (+.0852 native / +.0872 fixed1920), roughly ties 09 (-.0003) and regresses 10 (-.0878); AUROC improves on all four previously evaluated sequences (02 +.0325, 04 +.0982, 05 +.4559 native / +.3347 fixed, 09 +.0253; 10 +.0253 on its holdout tail). Caveat: prior 04/09/10 transfer used full sequences while this wave evaluates tail holdouts [901,1050]/[451,525]/[501,654]; 02 and 05 ranges coincide. The main gain is ranking/AUROC and removal of the catastrophic 05/09 collapse; thresholded F1 on 10 remains below raw (.7859 vs .8770) and seed431/seed432 diverge (.8480 vs .7239). Consequently only seed431-fixed1920 is advisory-candidate; seed431-native and both seed432 variants are diagnostic. Native normalization shows no benefit over fixed1920: features are identical on 1920x1080 sequences and fixed1920 is slightly better on 05.
+
+Reproduction scripts: `mot17_proposal_calibration_multisequence.py` and `run_mot17_proposal_calibration_multisequence.py`. Full splits, normalizations, calibration selections, per-sequence/aggregation metrics, quoted comparisons, provenance hashes, contract and limitations are in [evidence/mot17-proposal-calibration-multisequence-20270102.json](mot17-proposal-calibration-multisequence-20270102.json).
