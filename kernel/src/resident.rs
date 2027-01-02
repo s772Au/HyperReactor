@@ -308,7 +308,8 @@ impl Resident {
         )
     }
 
-    /// Clock origin is entry into run. Handler must not block the kernel.
+    /// Clock origin is entry into run, continuing the Harness clock floor.
+    /// Handler must not block the kernel.
     pub fn run(self, report: impl FnMut(Report)) {
         let _ = self.run_inner(report);
     }
@@ -317,7 +318,8 @@ impl Resident {
     /// regressions can inspect scheduler state that Resident does not report.
     fn run_inner(mut self, mut report: impl FnMut(Report)) -> Harness {
         let start = Instant::now();
-        let clock = || start.elapsed().as_micros() as u64;
+        let base = self.harness.clock_us();
+        let clock = || base.saturating_add(start.elapsed().as_micros() as u64);
         let mut stats = Window::new(64);
         let mut pending = HashMap::<u64, Flight>::new();
         let mut wake = None;
@@ -678,6 +680,32 @@ mod tests {
             c.stop();
         });
         assert_eq!(reports, 1);
+    }
+    #[test]
+    fn resident_continues_an_already_advanced_harness_clock() {
+        let (mut r, h) = fixture();
+        assert!(
+            r.ready(1_000_000, |_| true)
+                .expect("advance the harness")
+                .is_empty()
+        );
+        let (tx, rx) = mpsc::channel();
+        let (runner, c) = Resident::start(r, 1, move |_, _, _| {
+            let _ = tx.send(());
+            Ok(Vec::new())
+        });
+        assert!(c.trigger(h));
+        let returned = runner.run_inner(|_| {
+            c.stop();
+        });
+        assert!(
+            rx.try_recv().is_ok(),
+            "the resident loop must reach its worker after continuing the Harness clock"
+        );
+        assert!(
+            returned.clock_us() >= 1_000_000,
+            "the Resident must continue the Harness floor, not reset the clock to zero"
+        );
     }
     #[test]
     fn failed_stream_aborts_staged_child() {

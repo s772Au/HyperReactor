@@ -1457,6 +1457,11 @@ impl Harness {
     pub fn ready(&mut self, now: u64, admit: impl FnMut(Handle) -> bool) -> Result<Vec<Turn>> {
         self.ready_skipping(now, |_| false, admit)
     }
+    /// Latest instant observed by this harness; Resident continues this floor
+    /// so a Harness handed over after earlier scheduling does not panic.
+    pub(crate) fn clock_us(&self) -> u64 {
+        self.clock
+    }
     /// `ready` without the instances `skip` names: they are not offered at
     /// all, so nothing is spent and no admission decision is made for them,
     /// until `skip` stops naming them.
