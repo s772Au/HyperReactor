@@ -16,7 +16,7 @@ use serde_json::{Map, Value, json};
 use std::borrow::Cow;
 use std::fmt::Write as _;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream};
+use std::net::{IpAddr, Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
@@ -186,6 +186,7 @@ struct Context {
     page: Arc<str>,
     estop: EstopHandler,
     port: u16,
+    listen_ip: IpAddr,
     max_connections: usize,
     max_control_connections: usize,
     connection_deadline: Duration,
@@ -274,6 +275,7 @@ impl PanelServer {
             page: config.page,
             estop,
             port: addr.port(),
+            listen_ip: addr.ip(),
             max_connections: config.max_connections.max(1),
             max_control_connections: config.max_control_connections.max(1),
             connection_deadline: config.connection_deadline,
@@ -300,9 +302,9 @@ impl PanelServer {
         self.addr
     }
 
-    /// URL the panel page is served from.
+    /// URL the panel page is served from, using the actual bound address.
     pub fn url(&self) -> String {
-        format!("http://127.0.0.1:{}/", self.addr.port())
+        format!("http://{}/", self.addr)
     }
 
     /// Projection backing `GET /summary`.
@@ -774,7 +776,7 @@ fn route(
     let Some(host) = host.as_deref() else {
         return respond(stream, 400, "text/plain; charset=utf-8", b"missing host", &[]);
     };
-    if !host_allowed(host, context.port) {
+    if !host_allowed(host, context.port, context.listen_ip) {
         return respond(stream, 403, "text/plain; charset=utf-8", b"forbidden host", &[]);
     }
 
@@ -1094,14 +1096,29 @@ fn has_traversal(path: &str) -> bool {
     path.split(['/', '\\']).any(|segment| segment == "..")
 }
 
-fn host_allowed(host: &str, port: u16) -> bool {
+fn host_allowed(host: &str, port: u16, listen_ip: IpAddr) -> bool {
     let host = host.trim();
-    let (name, port_part) = match host.rsplit_once(':') {
-        Some((name, port_part)) => (name, Some(port_part)),
-        None => (host, None),
+    let (name, port_part) = if let Some(rest) = host.strip_prefix('[') {
+        let Some((name, after)) = rest.split_once(']') else {
+            return false;
+        };
+        let port_part = if after.is_empty() {
+            None
+        } else if let Some(port) = after.strip_prefix(':') {
+            Some(port)
+        } else {
+            return false;
+        };
+        (name, port_part)
+    } else {
+        match host.rsplit_once(':') {
+            Some((name, port_part)) => (name, Some(port_part)),
+            None => (host, None),
+        }
     };
-    let name = name.trim_matches(['[', ']']);
-    if name != "127.0.0.1" && !name.eq_ignore_ascii_case("localhost") {
+    let name_is_bound_ip = name.parse::<IpAddr>().is_ok_and(|ip| ip == listen_ip);
+    let name_is_localhost = listen_ip.is_loopback() && name.eq_ignore_ascii_case("localhost");
+    if !name_is_bound_ip && !name_is_localhost {
         return false;
     }
     match port_part {
@@ -1220,5 +1237,68 @@ mod tests {
         assert_eq!(counter.load(Ordering::Relaxed), 1);
         drop(slot);
         assert_eq!(counter.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn host_guard_matches_the_bound_loopback_address() {
+        let v4 = IpAddr::V4(Ipv4Addr::new(127, 0, 0, 2));
+        assert!(host_allowed("127.0.0.2:8080", 8080, v4));
+        assert!(host_allowed("localhost:8080", 8080, v4));
+        assert!(!host_allowed("127.0.0.1:8080", 8080, v4));
+        assert!(!host_allowed("127.0.0.2:8081", 8080, v4));
+        let v6: IpAddr = "::1".parse().unwrap();
+        assert!(host_allowed("[::1]:8080", 8080, v6));
+        assert!(host_allowed("[::1]", 80, v6));
+        assert!(!host_allowed("[::2]:8080", 8080, v6));
+        assert!(!host_allowed("[::1]:8081", 8080, v6));
+    }
+
+    fn get_summary(addr: SocketAddr, host: &str) -> String {
+        let mut stream =
+            TcpStream::connect_timeout(&addr, Duration::from_secs(2)).expect("panel is listening");
+        stream
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .expect("read timeout");
+        write!(
+            stream,
+            "GET /summary HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n"
+        )
+        .expect("request written");
+        let mut response = Vec::new();
+        loop {
+            let mut buf = [0u8; 512];
+            let read = stream.read(&mut buf).expect("response read");
+            if read == 0 {
+                break;
+            }
+            response.extend_from_slice(&buf[..read]);
+            if response.windows(4).any(|w| w == b"\r\n\r\n") {
+                break;
+            }
+        }
+        String::from_utf8_lossy(&response).into_owned()
+    }
+
+    #[test]
+    fn panel_url_and_host_guard_follow_the_bound_loopback_address() {
+        let mut server = PanelServer::bind_addr(
+            EventBus::default(),
+            SocketAddr::from(([127, 0, 0, 2], 0)),
+            Arc::new(|_| {}),
+        )
+        .expect("a loopback address is accepted");
+        let addr = server.local_addr();
+        assert_eq!(server.url(), format!("http://{addr}/"));
+        let served = get_summary(addr, &addr.to_string());
+        assert!(
+            served.starts_with("HTTP/1.1 200"),
+            "the bound loopback Host is served: {served}"
+        );
+        let refused = get_summary(addr, &format!("127.0.0.1:{}", addr.port()));
+        assert!(
+            refused.starts_with("HTTP/1.1 403"),
+            "a different loopback Host is refused: {refused}"
+        );
+        server.shutdown();
     }
 }
