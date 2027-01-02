@@ -1059,7 +1059,7 @@ def build_comparison(seed_mean, refs, payloads, prev):
         'quoted': True,
         'note': 'Previous multi-sequence fixed1920 values (seeds 431/432, pooled-F1 thresholds) and existing 02-only baselines are quoted from prior local artifacts (verified by SHA in reference_sha_checks) and were not recomputed in this wave. Deltas are new minus baseline or head minus raw where labelled.',
         'baseline_sources': {
-            'previous_multiseq_fixed1920': {'source_artifact': prev.get('wave'), 'aggregate': str(PREV_MULTISEQ_AGG), 'sha256': PREV_MULTISEQ_AGG_SHA},
+            'previous_multiseq_fixed1920': {'source_artifact': prev.get('wave'), 'aggregate': 'artifacts/MOT17-PROPOSAL-CALIBRATION-MULTISEQ-WAVE-20270102/aggregate.json', 'sha256': PREV_MULTISEQ_AGG_SHA},
             'existing_02_only_transfer': refs.get('existing_02_only_transfer', {}).get('source_artifact'),
             'existing_02_only_same_sequence_holdout': refs.get('existing_02_only_same_sequence_holdout', {}).get('source_artifact'),
         },
@@ -1079,7 +1079,7 @@ def build_comparison(seed_mean, refs, payloads, prev):
         'groups': table_groups,
         'thresholds_per_seed': per_seed_thresholds,
         'columns_f1_auroc': ['raw_f1', 'raw_auroc', 'small_macro_seed_mean_f1', 'small_macro_seed_mean_auroc', 'large_macro_seed_mean_f1', 'large_macro_seed_mean_auroc', 'previous_multiseq_fixed1920_quoted_f1', 'previous_multiseq_fixed1920_quoted_auroc', 'existing_02_only_baseline_f1', 'existing_02_only_baseline_auroc'],
-        'quoted_previous_multiseq': {'path': str(PREV_MULTISEQ_AGG), 'sha256': PREV_MULTISEQ_AGG_SHA, 'threshold_rule': 'pooled_f1', 'seeds': ['431', '432']},
+        'quoted_previous_multiseq': {'path': 'artifacts/MOT17-PROPOSAL-CALIBRATION-MULTISEQ-WAVE-20270102/aggregate.json', 'sha256': PREV_MULTISEQ_AGG_SHA, 'threshold_rule': 'pooled_f1', 'seeds': ['431', '432']},
     }
     return table, comparison
 
@@ -1158,7 +1158,7 @@ def main():
             if not path.exists():
                 raise FileNotFoundError(f'{seq}/{name} not found: {path}')
     reference_sha_checks = {
-        'previous_multiseq_aggregate': {'path': str(PREV_MULTISEQ_AGG), 'sha256': sha256_file(PREV_MULTISEQ_AGG), 'expected_sha256': PREV_MULTISEQ_AGG_SHA, 'match': sha256_file(PREV_MULTISEQ_AGG) == PREV_MULTISEQ_AGG_SHA},
+        'previous_multiseq_aggregate': {'path': 'artifacts/MOT17-PROPOSAL-CALIBRATION-MULTISEQ-WAVE-20270102/aggregate.json', 'sha256': sha256_file(PREV_MULTISEQ_AGG), 'expected_sha256': PREV_MULTISEQ_AGG_SHA, 'match': sha256_file(PREV_MULTISEQ_AGG) == PREV_MULTISEQ_AGG_SHA},
         'transfer_aggregate': {'path': str(TRANSFER_AGG), 'sha256': sha256_file(TRANSFER_AGG), 'expected_sha256': TRANSFER_AGG_SHA, 'match': sha256_file(TRANSFER_AGG) == TRANSFER_AGG_SHA},
         'calibration_aggregate': {'path': str(CALIB_AGG), 'sha256': sha256_file(CALIB_AGG), 'expected_sha256': CALIB_AGG_SHA, 'match': sha256_file(CALIB_AGG) == CALIB_AGG_SHA},
     }
