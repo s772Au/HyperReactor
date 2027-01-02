@@ -1576,19 +1576,25 @@ impl DeviceBridge {
     ) -> Vec<(Stream, Status)> {
         let mut settled = Vec::new();
         let mut dropped = Vec::new();
-        self.local.retain(|LocalEffect { stream, device, .. }| match kernel.collect_local(*stream) {
-            Ok(status) => {
-                settled.push((*stream, status));
-                self.settled.push((*stream, status, *device));
-                false
-            }
-            Err(tools::Error::Busy) => true,
-            Err(_) => {
-                dropped.push(*stream);
-                false
+        self.local.retain(|LocalEffect { stream, device, .. }| {
+            match kernel.collect_local(*stream) {
+                Ok(status) => {
+                    settled.push((*stream, status));
+                    self.settled.push((*stream, status, *device));
+                    false
+                }
+                Err(tools::Error::Busy) => true,
+                Err(_) => {
+                    dropped.push(*stream);
+                    false
+                }
             }
         });
-        for stream in settled.iter().map(|(stream, _)| stream).chain(dropped.iter()) {
+        for stream in settled
+            .iter()
+            .map(|(stream, _)| stream)
+            .chain(dropped.iter())
+        {
             self.unknown_local.retain(|known| known != stream);
             self.watched_local.retain(|known| known != stream);
         }
@@ -1767,7 +1773,7 @@ fn submit(k: &Kernel, job: &Job, at: u64, mut state: SubmitState<'_>) -> Submiss
             // scene at its first effect is its baseline; a later effect on the
             // same stream after the scene moved is stale.
             let stream = job.ticket.stream();
-            record_stream_baseline(&mut state.stream_plan, stream, &current)
+            record_stream_baseline(state.stream_plan, stream, &current)
         }
     };
     // Pure releases (explicit key_up/button_up) must be able to finish on
@@ -2664,9 +2670,18 @@ mod tests {
         let settled = bridge.settle_local(&mut kernel, &mut ctx, 2_001);
         assert!(settled.is_empty());
         assert!(bridge.local.is_empty());
-        assert!(bridge.unknown_local.is_empty(), "unknown_local orphan cleaned");
-        assert!(bridge.watched_local.is_empty(), "watched_local orphan cleaned");
-        assert!(bridge.local_events.is_empty(), "local_events orphan cleaned");
+        assert!(
+            bridge.unknown_local.is_empty(),
+            "unknown_local orphan cleaned"
+        );
+        assert!(
+            bridge.watched_local.is_empty(),
+            "watched_local orphan cleaned"
+        );
+        assert!(
+            bridge.local_events.is_empty(),
+            "local_events orphan cleaned"
+        );
     }
 
     #[test]
@@ -2717,7 +2732,10 @@ mod tests {
         assert_eq!(returned.epoch, 9_999);
         assert_eq!(plan.len(), 1024);
         assert!(plan.iter().all(|(s, _)| *s != first), "oldest evicted");
-        assert!(plan.iter().any(|(s, _)| *s == last), "recent active baseline preserved");
+        assert!(
+            plan.iter().any(|(s, _)| *s == last),
+            "recent active baseline preserved"
+        );
         assert!(plan.iter().any(|(s, _)| *s == extra), "new stream inserted");
         // Existing active stream keeps its original baseline even when full.
         let newer_last = ScenePoint {
@@ -2726,6 +2744,9 @@ mod tests {
             url: Some("https://moved.example".to_owned()),
         };
         let preserved = record_stream_baseline(&mut plan, last, &newer_last);
-        assert_eq!(preserved.epoch, 1023, "active baseline must not be overwritten or wiped");
+        assert_eq!(
+            preserved.epoch, 1023,
+            "active baseline must not be overwritten or wiped"
+        );
     }
 }
