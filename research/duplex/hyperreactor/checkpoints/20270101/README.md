@@ -1,6 +1,6 @@
 # HyperReactor checkpoint bundle - 2027-01-01
 
-This directory contains 170 small, non-empty Torch checkpoints from the two GPUHub training runs, totaling 87,800,322 bytes. Every entry is listed in manifest.json with its source artifact, byte count, SHA-256 and review status.
+This directory contains 172 small, non-empty Torch checkpoints from the two GPUHub training runs, totaling 87,803,088 bytes. Every entry is listed in manifest.json with its source artifact, byte count, SHA-256 and review status.
 
 ## Intended use
 
@@ -140,4 +140,8 @@ The MOT17 visual-motion residual wide-v3 wave is documented in `../evidence/MOT1
 
 
 The MOT17 optical-flow reseed2 is documented in `../evidence/MOT17-OPTICAL-FLOW-RESEED2-20270102.md`. Both files are marked `negative-control` because calibrated flow remains worse than constant velocity on the oracle aggregate.
+
+
+
+The MOT17 velocity-smoothing alpha95t6 reseed is documented in `../evidence/MOT17-VELOCITY-SMOOTHING-ALPHA95T6-RESEED2-20270102.md`. Both files are marked `pareto-advisory-candidate` with small oracle-track improvements and an annotation-only limitation.
 
