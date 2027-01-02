@@ -1,7 +1,7 @@
 # 当前主线
 
-更新时间：2027-01-02 01:16 UTC
-核验基线：`origin/main` `fb9d0d0296e70ff9eb59bef18d00e55d04416045`
+更新时间：2027-01-02 02:21 UTC
+核验基线：`origin/main` `5363ca1f9178d36ffabe51d8b256867860ba3e2e`
 
 ## 已核验完成
 
@@ -325,3 +325,13 @@
 - 当前核验基线为 `origin/main` `fb9d0d0296e70ff9eb59bef18d00e55d04416045`。#1161 `fix(budget): truncate cross-segment tool pairs as one contiguous cut` 已在重放到当前主线后通过完整 hosted CI（core、trigger-regression、unix-adapter）并合入。独立语义复审 PASS，确认跨段 tool call/result 的连续分组不会拆对，也不跨越 pinned、protected、keep_recent 或图片保护边界。
 - #1157 `fix(view): purge stale prepared blocks when a reservation is replaced` 已合入 `0620b247`，独立复审 PASS；#1153 账本刷新之前已合入 `4ea92525`。
 - 当前开放 PR 为 1 个：**#1170**（本账本刷新，docs-only）；开放 Issue 9 个，无活动代码认领，仅 `docs/coordination/` 共享文档边界。A2/A3 evaluator 语义债务继续保留历史记录，未作机械泛化。
+
+## 2027-01-02 QA 治理续记（02:21 UTC）
+
+- 核验基线为 `origin/main` `5363ca1f9178d36ffabe51d8b256867860ba3e2e`。当前开放 PR 为 0 个，开放 Issue 为 9 个，无活动代码认领，仅保留 `docs/coordination/` 共享边界。
+- 自上一份台账后合入的代码与验证事实如下。#1178 `2f262758` 继续 Harness 时钟 floor，独立语义审查 PASS，三项 hosted CI 全绿。#1179 `d9e0b599` 为 durable audit journal 增加独占 writer lock，独立语义审查 PASS，三项 hosted CI 全绿。它的 advisory lock、路径别名和非合作 writer 限制已在 PR 中披露。
+- #1183 `6c03674f` 让 panel URL 与 Host guard 使用实际绑定的 loopback 地址，独立语义审查 PASS，三项 hosted CI 全绿。审查发现的过时信任边界句子已拆成 #1187 `5363ca1f`，该文档 PR 只有一行修订，三项 hosted CI 全绿。
+- 研究或账本提交 #1184 `95837d8d`、#1185 `6d362fb7`、#1186 `07bdc726` 和 #1188 `b0047bba` 均已合入。它们没有改变运行时授权边界，研究指标不能作为生产验收证据。
+- #1179 与 #1183 均先重放到当时最新主线再核验。#1179 的本地 durable journal 测试在把 TEMP/TMP 指向可写目录后 14/14 通过，默认沙箱临时目录权限问题不属于产品失败。
+- DeepSeek A2/A3 evaluator 语义债务仍由 Issue #842 追踪，A1 evaluator 没有被机械泛化。Issue #854 的多轮响应长度问题、#717 的 Firefox Host→Windows Job、#481 的 Debian 基线、#493 的 Phase 2 决策、#10 的审计归因与组合恢复继续保持未闭合。
+- 当前没有待合入候选。后续 PR 仍需以最新 `origin/main` 重放，完成定向测试、默认门禁、`git diff --check` 与独立语义复核，再刷新本目录。
