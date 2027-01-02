@@ -238,3 +238,8 @@ The class-balanced focal-loss wave is documented in [../evidence/MOT17-TARGET-PR
 ## MOT17 detector-proposal calibration head
 
 The detector-proposal calibration wave is documented in [../evidence/MOT17-PROPOSAL-CALIBRATION-20270102.md](../evidence/MOT17-PROPOSAL-CALIBRATION-20270102.md). Mean holdout precision/recall/F1/AUROC are 0.944670/0.984855/0.964344/0.933947 versus raw detector confidence 0.861744/0.977283/0.915884/0.605053; detector proposals cover 2245/6506 GT boxes (frame_gt_recall 0.345066). Both 3,977-byte checkpoints are advisory-candidate, same-sequence holdout and effect-free.
+
+
+## SLUE-HVB calibrated-head ensemble evaluation (no new checkpoint)
+
+The evaluation-only ensemble wave is documented in [../evidence/HVB-ASR-CALIBRATED-ENSEMBLE-20270102.md](../evidence/HVB-ASR-CALIBRATED-ENSEMBLE-20270102.md). Fourteen existing 192-unit heads (two advisory-candidate, twelve diagnostic-negative-control) were compared as singles and predeclared ensembles under eval mode with corrupt seeds 701/702; the predeclared top6 three-family mean with average probabilities reaches clean accuracy/F1 0.958333/0.958330 and corrupt accuracy 0.925000/0.933333 at 7,182,774 bytes (~0.445 ms mean head-only p95) versus best single clean 0.954167. Historical published single-head metrics omitted head.eval(), so observed values differ by at most 2/240 rows (tolerance recorded). No new checkpoint or manifest entry is added; the bundle stays 208 checkpoints / 109,968,064 bytes and all outputs remain advisory and effect-free.
