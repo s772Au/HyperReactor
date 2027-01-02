@@ -5,7 +5,8 @@
   "scripts": {
     "demo": "cargo run --manifest-path kernel/Cargo.toml --locked --example tg_demo",
     "build": "cargo build --manifest-path kernel/Cargo.toml --release --locked --all-features --bin hr-host",
-    "test": "npm run test:host && npm run test:infra && npm run test:operator && npm run test:recovery && npm run test:browser-contract && npm run test:desktop && npm run test:runtime-boundaries",
+    "test": "npm run test:host && npm run test:infra && npm run test:operator && npm run test:recovery && npm run test:browser-contract && npm run test:desktop && npm run test:runtime-boundaries && npm run test:guards",
+    "test:guards": "cargo test --locked --all-features --manifest-path kernel/Cargo.toml --test declared_guards -- --test-threads=1",
     "test:browser-contract": "node --test browser/adapter-scene.test.mjs browser/adapter-capture.test.mjs browser/panel.test.mjs",
     "test:desktop": "node --test desktop/adapter.test.mjs && cargo run --manifest-path kernel/Cargo.toml --locked --all-features --example scoped_desktop",
     "test:host": "cargo test --manifest-path kernel/Cargo.toml --locked --all-features --lib --bin hr-host --test kernel_contract --test host_llm --test trigger_stop --test model_capacity --test voice_control --test encoder_thread_counts --test direct_macro --test host_loop --test host_program --test local_specialist --test fix_concurrent_model_rounds_r2 --test host_recovery --test recovery_process --test program_pending_recovery --test w3_stream --test w5_input --test transport --no-fail-fast -- --test-threads=2",
