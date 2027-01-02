@@ -1426,6 +1426,71 @@ fn digest_without_an_origin_is_unchanged() {
     );
 }
 
+#[test]
+fn approval_digest_covers_every_documented_effect_field() {
+    // The confirmation digest covers the operation, destination, origin,
+    // object, button, hold, count, text, destination URL, and the target and
+    // drop target category and label.
+    let mut base = request(EffectOp::Drag);
+    base.at = Some(Point { x: 300, y: 400 });
+    base.from = Some((10, 20));
+    base.object_id = Some(8);
+    base.button = Some(Button::Left);
+    base.hold_ms = Some(250);
+    base.count = Some(1);
+    base.text = Some("hello".to_owned());
+    base.destination = Some("https://example.com/next".to_owned());
+    base.target = Some(element(8, ElementKind::Button, "Pay now"));
+    base.drop_target = Some(element(9, ElementKind::TextInput, "Notes"));
+    let scene = scene();
+    let confirmation = base.confirmation_for(Rule::IrreversibleAction);
+    assert!(confirmation.covers(&base, &scene, Rule::IrreversibleAction));
+    assert!(
+        !confirmation.covers(&base, &scene, Rule::SensitivePayload),
+        "an approval answers only the rule it was granted for"
+    );
+
+    type Mutation = (&'static str, fn(&mut EffectRequest));
+    let mutations: [Mutation; 13] = [
+        ("op", |r| r.op = EffectOp::Click),
+        ("at", |r| r.at = Some(Point { x: 301, y: 400 })),
+        ("from", |r| r.from = Some((11, 20))),
+        ("object_id", |r| r.object_id = Some(9)),
+        ("button", |r| r.button = Some(Button::Right)),
+        ("hold_ms", |r| r.hold_ms = Some(251)),
+        ("count", |r| r.count = Some(2)),
+        ("text", |r| r.text = Some("changed".to_owned())),
+        ("destination", |r| {
+            r.destination = Some("https://example.com/other".to_owned())
+        }),
+        ("target.kind", |r| {
+            r.target.as_mut().unwrap().kind = ElementKind::Link
+        }),
+        ("target.label", |r| {
+            r.target.as_mut().unwrap().label = Some("Changed".to_owned())
+        }),
+        ("drop_target.kind", |r| {
+            r.drop_target.as_mut().unwrap().kind = ElementKind::Button
+        }),
+        ("drop_target.label", |r| {
+            r.drop_target.as_mut().unwrap().label = Some("Other".to_owned())
+        }),
+    ];
+    for (field, mutate) in mutations {
+        let mut changed = base.clone();
+        mutate(&mut changed);
+        assert_ne!(
+            changed.digest(),
+            base.digest(),
+            "{field} must change the digest"
+        );
+        assert!(
+            !confirmation.covers(&changed, &scene, Rule::IrreversibleAction),
+            "an approval for the original effect must not cover a changed {field}"
+        );
+    }
+}
+
 // ------------------------------------------------------------- lookalikes
 
 #[test]
