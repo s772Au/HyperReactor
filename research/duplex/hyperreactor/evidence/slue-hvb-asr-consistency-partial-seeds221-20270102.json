@@ -1,0 +1,139 @@
+{
+  "schema": "hyperreactor.slue-hvb.asr-consistency-partial-seeds221-wave/1",
+  "generated_utc": "2027-01-02",
+  "captured_at_us": 1798855208437298,
+  "valid_until_us": 1801447208437298,
+  "source": "ASAPP SLUE-HVB / Gridspace-Stanford Harper Valley",
+  "license": "CC BY 4.0",
+  "audio_model": "openai/whisper-tiny",
+  "text_model": "distilbert-base-multilingual-cased",
+  "encoders": "frozen",
+  "trainable": "192-unit query/none fusion head with four bounded transcript variants per training row",
+  "status": "diagnostic-negative-control",
+  "execution_authorized": false,
+  "effect_invoked": false,
+  "receipt_order_strict": true,
+  "contract": {
+    "query_or_none_only": true,
+    "partial_status": "defer",
+    "stale_status": "abstain",
+    "cancelled_status": "abstain",
+    "low_confidence_status": "abstain",
+    "overlap_status": "abstain",
+    "stop_mapping": "none",
+    "redirect_mapping": "none",
+    "execution_authorized": false,
+    "effect_free": true
+  },
+  "counters": {
+    "partial_defer_count": 0,
+    "overlap_abstain_count": 388,
+    "stale_abstain_count": 0,
+    "refusal_count": 0
+  },
+  "queue_ack": {
+    "queue_latency_ms": null,
+    "host_ack_latency_ms": null,
+    "latency_status": "unmeasured"
+  },
+  "summary": {
+    "clean_accuracy": 0.90625,
+    "clean_macro_f1": 0.9062302834174143,
+    "corrupt_accuracy": 0.9020833333333333,
+    "corrupt_macro_f1": 0.9019925430876263,
+    "clean_non_overlap_accuracy": 0.9097938144329897,
+    "corrupt_non_overlap_accuracy": 0.9097938144329898,
+    "clean_selective_accuracy": 0.9367961839205385,
+    "clean_selective_coverage": 0.9381443298969072,
+    "corrupt_selective_accuracy": 0.9280459138504747,
+    "corrupt_selective_coverage": 0.9329896907216495,
+    "overlap_forced_abstain_rate": 1.0,
+    "p95_ms_head_only": 0.2506385
+  },
+  "results": [
+    {
+      "task_id": "hvb-asr-consistency-head-gpuhub-a-20270101",
+      "seed": 221,
+      "metrics": {
+        "clean_accuracy": 0.9166666666666666,
+        "clean_macro_f1": 0.9166435120866907,
+        "corrupt_accuracy": 0.9166666666666666,
+        "corrupt_macro_f1": 0.9166435120866907,
+        "non_overlap_rows": 194,
+        "clean_non_overlap_accuracy": 0.9175257731958762,
+        "corrupt_non_overlap_accuracy": 0.9226804123711341,
+        "overlap_forced_abstain_rate": 1.0,
+        "threshold": 0.7,
+        "clean_selective_rows": 183,
+        "clean_selective_coverage": 0.9432989690721649,
+        "clean_selective_accuracy": 0.9398907103825137,
+        "corrupt_selective_rows": 183,
+        "corrupt_selective_coverage": 0.9432989690721649,
+        "corrupt_selective_accuracy": 0.9398907103825137,
+        "asr_empty_rows": 0,
+        "p95_ms_head_only": 0.246145
+      },
+      "checkpoint_bytes": 899145,
+      "checkpoint_sha256": "9ec618164afa9b9b587b580345a7d563ee4c8f5439e7a8bf47cc2c50362b733d",
+      "result_json_sha256": "10b34dcc9fc770370df1b169c3aa4d49fe2fcefb52aec8361d7eda93473b0a97",
+      "contract": {
+        "query_or_none_only": true,
+        "partial_status": "defer",
+        "stale_status": "abstain",
+        "cancelled_status": "abstain",
+        "low_confidence_status": "abstain",
+        "overlap_status": "abstain",
+        "stop_mapping": "none",
+        "redirect_mapping": "none",
+        "execution_authorized": false,
+        "effect_free": true,
+        "consistency_augmentation": true
+      }
+    },
+    {
+      "task_id": "hvb-asr-consistency-head-gpuhub-b-20270101",
+      "seed": 222,
+      "metrics": {
+        "clean_accuracy": 0.8958333333333334,
+        "clean_macro_f1": 0.8958170547481378,
+        "corrupt_accuracy": 0.8875,
+        "corrupt_macro_f1": 0.887341574088562,
+        "non_overlap_rows": 194,
+        "clean_non_overlap_accuracy": 0.9020618556701031,
+        "corrupt_non_overlap_accuracy": 0.8969072164948454,
+        "overlap_forced_abstain_rate": 1.0,
+        "threshold": 0.7,
+        "clean_selective_rows": 181,
+        "clean_selective_coverage": 0.9329896907216495,
+        "clean_selective_accuracy": 0.9337016574585635,
+        "corrupt_selective_rows": 179,
+        "corrupt_selective_coverage": 0.9226804123711341,
+        "corrupt_selective_accuracy": 0.9162011173184358,
+        "asr_empty_rows": 0,
+        "p95_ms_head_only": 0.255132
+      },
+      "checkpoint_bytes": 899145,
+      "checkpoint_sha256": "f651ed5bb1cc165a2c814977f9681a440b7eeabb7e19fb4120156d92f9248769",
+      "result_json_sha256": "d2e68ea81b0e4dd6bb842b216efaa5469e30edebb926b00571027ec92c6ce8f7",
+      "contract": {
+        "query_or_none_only": true,
+        "partial_status": "defer",
+        "stale_status": "abstain",
+        "cancelled_status": "abstain",
+        "low_confidence_status": "abstain",
+        "overlap_status": "abstain",
+        "stop_mapping": "none",
+        "redirect_mapping": "none",
+        "execution_authorized": false,
+        "effect_free": true,
+        "consistency_augmentation": true
+      }
+    }
+  ],
+  "limitations": [
+    "Whisper-tiny transcripts and corruption variants are generated offline, not streaming microphone input.",
+    "Synthetic corruption is not a microphone-noise robustness guarantee.",
+    "Quality is below the calibrated-small query-weight candidates and varies by seed.",
+    "Head outputs remain advisory and effect-free."
+  ]
+}
