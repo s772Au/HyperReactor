@@ -1,3 +1,5 @@
+#![cfg(windows)]
+
 //! T-MP1: controlled deployment lifecycle of managed programs.
 //!
 //! On Windows all tests in this file run by default. Tests that compile or

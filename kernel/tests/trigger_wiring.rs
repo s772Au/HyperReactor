@@ -1557,6 +1557,10 @@ fn a_pinned_program_version_must_match_before_registration_and_before_every_roun
     k.fail(t);
 }
 
+// This route switch uses the Windows managed-program API. The surrounding
+// trigger wiring remains cross-platform and continues to compile and run on
+// Unix.
+#[cfg(windows)]
 #[test]
 fn a_program_version_switch_keeps_in_flight_rounds_on_the_old_revision_and_refuses_pinned_triggers()
 {
