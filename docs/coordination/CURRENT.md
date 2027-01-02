@@ -1,7 +1,7 @@
 # 当前主线
 
-更新时间：2027-01-02 02:21 UTC
-核验基线：`origin/main` `5363ca1f9178d36ffabe51d8b256867860ba3e2e`
+更新时间：2027-01-02 02:36 UTC
+核验基线：`origin/main` `cf77e18402492d9fe28ff7835536dfbcc99cb332`
 
 ## 已核验完成
 
@@ -335,3 +335,7 @@
 - #1179 与 #1183 均先重放到当时最新主线再核验。#1179 的本地 durable journal 测试在把 TEMP/TMP 指向可写目录后 14/14 通过，默认沙箱临时目录权限问题不属于产品失败。
 - DeepSeek A2/A3 evaluator 语义债务仍由 Issue #842 追踪，A1 evaluator 没有被机械泛化。Issue #854 的多轮响应长度问题、#717 的 Firefox Host→Windows Job、#481 的 Debian 基线、#493 的 Phase 2 决策、#10 的审计归因与组合恢复继续保持未闭合。
 - 当前没有待合入候选。后续 PR 仍需以最新 `origin/main` 重放，完成定向测试、默认门禁、`git diff --check` 与独立语义复核，再刷新本目录。
+## 2027-01-02 QA 治理续记（02:36 UTC）
+
+- 主线在上一份台账合入前又纳入研究提交 #1190 `eb26ed59`。该提交保持 research-only，不改变运行时授权边界或生产验收结论。
+- 当前核验基线更新为 `origin/main` `cf77e18402492d9fe28ff7835536dfbcc99cb332`。开放 PR 仍为 0 个，开放 Issue 仍为 9 个，无活动代码认领。
