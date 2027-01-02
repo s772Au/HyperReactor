@@ -2123,3 +2123,87 @@ fn write_into_an_edit_node_is_checked_against_its_canonical_branch() {
     }
     cleanup(&path);
 }
+
+/// The documented scope ceiling applies to the readable node set, not to the
+/// number of rows stored in the archive. `select` takes an explicit allowed
+/// scope of the same shape, so both entries accept exactly 4096 nodes and
+/// refuse 4097 with `Error::Limit`.
+#[test]
+fn scoped_queries_accept_4096_nodes_and_reject_4097_with_limit() {
+    let path = temp("select-as-4096-scope");
+    let writer = Writer::start(Archive::open(&path).unwrap(), 4096);
+    for i in 0..4096u32 {
+        let point = CachePoint::committed(
+            vec![json!({
+                "role": "user",
+                "content": [{"type": "input_text", "text": format!("node {i}")}]
+            })],
+            Vec::new(),
+            Protocol::Functions,
+        )
+        .unwrap();
+        assert!(
+            writer.enqueue(point).is_ok(),
+            "node {i} fits the writer queue"
+        );
+    }
+    assert_eq!(writer.finish().unwrap(), 4096);
+
+    let mut db = Archive::open(&path).unwrap();
+    let host = Principal::host();
+    let query = "SELECT count(*) FROM checkpoints";
+    assert_eq!(
+        db.select_as(&host, query, &[]).unwrap(),
+        vec![vec![json!(4096)]],
+        "4096 readable nodes are within the documented scope ceiling"
+    );
+    let raw = rusqlite::Connection::open(&path).unwrap();
+    let mut stmt = raw
+        .prepare("SELECT id FROM checkpoints ORDER BY id")
+        .unwrap();
+    let ids: Vec<i64> = stmt
+        .query_map([], |row| row.get::<_, i64>(0))
+        .unwrap()
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .unwrap();
+    drop(stmt);
+    drop(raw);
+    assert_eq!(ids.len(), 4096);
+    assert_eq!(
+        db.select(&ids, query, &[]).unwrap(),
+        vec![vec![json!(4096)]],
+        "an explicit 4096-node allowed scope is accepted"
+    );
+
+    // One more node pushes only the host's readable scope over the ceiling;
+    // a principal with no grants still reads an empty scope.
+    let extra = CachePoint::committed(
+        vec![json!({
+            "role": "user",
+            "content": [{"type": "input_text", "text": "node 4096"}]
+        })],
+        Vec::new(),
+        Protocol::Functions,
+    )
+    .unwrap();
+    let extra_id = db.save(&extra).unwrap();
+    assert_eq!(extra_id, 4097);
+    assert!(
+        matches!(db.select_as(&host, query, &[]), Err(Error::Limit)),
+        "4097 readable nodes exceed the documented scope ceiling"
+    );
+    let mut over = ids;
+    over.push(extra_id);
+    assert!(
+        matches!(db.select(&over, query, &[]), Err(Error::Limit)),
+        "4097 explicitly allowed nodes exceed the scope ceiling"
+    );
+    let nobody = who("nobody", Ring::Reactor, 0);
+    assert_eq!(
+        db.select_as(&nobody, query, &[]).unwrap(),
+        vec![vec![json!(0)]],
+        "nodes outside the caller's readable scope do not count toward the ceiling"
+    );
+    drop(db);
+    cleanup(&path);
+}
