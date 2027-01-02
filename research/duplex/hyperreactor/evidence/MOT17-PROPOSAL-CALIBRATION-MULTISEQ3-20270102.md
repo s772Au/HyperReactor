@@ -23,6 +23,6 @@ Checkpoints
 - `mot17-proposal-multiseq3-seed435-large_macro-20270102.pt` (14873 bytes, SHA-256 `58c41db6017695c97c824bb53107dfb4100dba7bcb195cbefda1ddc96b71dab2`, diagnostic)
 - `mot17-proposal-multiseq3-seed436-large_macro-20270102.pt` (14873 bytes, SHA-256 `332c08224cd1f46a666f666330b7146a3edbc6ff7fdf526c20b5357e399021da`, diagnostic)
 - `mot17-proposal-multiseq2-seed433-large_macro-20270102.pt` (14873 bytes, SHA-256 `3efe8ef1245bb782e6b8b0823adf48390d088332eee41b98b33b0988984f1b78`, diagnostic; downgraded from advisory-candidate)
-- `mot17-proposal-multiseq2-seed434-large_macro-20270102.pt` (14873 bytes, SHA-256 `8fac74f7f8d059066a925b3d389c25e70fc68b71a3cfe1242a87648c5b9392fd`, diagnostic; downgraded from advisory-candidate)
+- `mot17-proposal-multiseq2-seed434-large_macro-20270102.pt` (14873 bytes, SHA-256 `8fac74f7f8d059066a925b3d94c774d7c2a99c594563fe2ee0140e4ad9c24fd8`, diagnostic; downgraded from advisory-candidate)
 
 Full per-sequence raw/quoted/new/four-seed metrics, per-seed AUROC/thresholds/temperatures, gate evidence, threshold-rule description, splits, queue and limitations are in [evidence/mot17-proposal-calibration-multiseq3-20270102.json](mot17-proposal-calibration-multiseq3-20270102.json). Reproduction scripts: `mot17_proposal_calibration_multiseq_large_seeds435.py` and `run_mot17_proposal_calibration_multiseq_large_seeds435.py`.
