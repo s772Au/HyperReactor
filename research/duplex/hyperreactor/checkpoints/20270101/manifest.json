@@ -1,8 +1,8 @@
 {
   "schema": "hyperreactor.checkpoint-bundle/v1",
   "generated_utc": "2027-01-02",
-  "count": 180,
-  "total_bytes": 88758828,
+  "count": 182,
+  "total_bytes": 90365118,
   "scope": "Non-empty Torch checkpoints below 5 MB from the two GPUHub training runs",
   "loading": "Use the public source adapters and torch.load(path, map_location=\"cpu\", weights_only=True) for inspection. Checkpoints are advisory artifacts and do not authorize effects.",
   "exclusions": [
@@ -1272,6 +1272,20 @@
       "bytes": 55551,
       "sha256": "be952e05abf688fe5177d04aacfb08157fcff584043f62f956c960ccb26228d5",
       "status": "diagnostic-negative-control"
+    },
+    {
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/hvb-asr-robust-small-hidden128-tempcal-retry2-gpuhub-a-20270102.pt",
+      "source_artifact": "model-training-20270101/artifacts/SLUE-HVB-ASR-ROBUST-SMALL-HIDDEN128-TEMPCAL-RETRY2-WAVE-20270102/hvb-asr-robust-small-v2-gpuhub-a-20270101/result.pt",
+      "bytes": 803145,
+      "sha256": "caf5d87e179b2f1e39e9f104609dd626f575259f87134da676b73b4db0379eb5",
+      "status": "negative-control"
+    },
+    {
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/hvb-asr-robust-small-hidden128-tempcal-retry2-gpuhub-b-20270102.pt",
+      "source_artifact": "model-training-20270101/artifacts/SLUE-HVB-ASR-ROBUST-SMALL-HIDDEN128-TEMPCAL-RETRY2-WAVE-20270102/hvb-asr-robust-small-v2-gpuhub-b-20270101/result.pt",
+      "bytes": 803145,
+      "sha256": "7911915363930419782adce121e975882dd7aab96b77d50e80e8846508f38f6c",
+      "status": "negative-control"
     }
   ]
 }
