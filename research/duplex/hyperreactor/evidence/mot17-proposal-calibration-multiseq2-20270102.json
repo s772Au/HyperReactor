@@ -12,7 +12,7 @@
     "MOT17-05-FRCNN"
   ],
   "status": "mixed",
-  "status_note": "MOT17 multi-sequence capacity & macro-F1 threshold wave: large_macro (7->64->32->1, fixed1920, seeds433/434) passes all candidate admission checks and is marked advisory-candidate (2 checkpoints); small_macro (7->16->8->1, seeds433/434) fails threshold/seed-stability checks and is diagnostic (2 checkpoints). MOT17-10 holdout F1 rises from previous .7859 to .9014 (both seeds .8931/.9096 above raw .8838), cross-seed F1 range falls from .1241 to .0165, and head threshold range is .02. Head vs raw thresholds selected on combined calib by macro-F1 per-sequence mean: large head .20/.22, raw .62 (previous pooled raw rule was .23), small head .23/.28; macro-F1 rule itself changes head thresholds by at most .01 and improves calib macro-F1 by <=.0007, so most gain comes from larger capacity. All-sequence pooled F1 .9718 vs raw .9389 and previous .9531; unchanged 05 AUROC .8445 remains below raw .9437. Advisory/effect-free only; single fixed split, 2 seeds.",
+  "status_note": "MOT17 multi-sequence capacity & macro-F1 threshold wave: large_macro (7->64->32->1, fixed1920, seeds433/434) passes all candidate admission checks and is marked advisory-candidate (2 checkpoints); small_macro (7->16->8->1, seeds433/434) fails admission checks (MOT17-10 seed434 below raw; seen F1/AUROC regress) and is diagnostic (2 checkpoints); its head threshold range .05 is within the .05 bound. MOT17-10 holdout F1 rises from previous .7859 to .9014 (both seeds .8931/.9096 above raw .8838), cross-seed F1 range falls from .1241 to .0165, and head threshold range is .02. Head vs raw thresholds selected on combined calib by macro-F1 per-sequence mean: large head .20/.22, raw .62 (previous pooled raw rule was .23), small head .23/.28; macro-F1 rule itself changes head thresholds by at most .01 and improves calib macro-F1 by <=.0007, so most gain comes from larger capacity. All-sequence pooled F1 .9718 vs raw .9389 and previous .9531; unchanged 05 AUROC .8445 remains below raw .9437. Advisory/effect-free only; single fixed split, 2 seeds.",
   "effect_free": true,
   "effect_invoked": false,
   "execution_authorized": false,
@@ -3620,7 +3620,7 @@
       "existing_02_only_baseline_auroc"
     ],
     "quoted_previous_multiseq": {
-      "path": "D:\\DSHD\\workspace\\HyperReact\\TransferKit-local\\model-training-20270101\\artifacts\\MOT17-PROPOSAL-CALIBRATION-MULTISEQ-WAVE-20270102\\aggregate.json",
+      "path": "artifacts/MOT17-PROPOSAL-CALIBRATION-MULTISEQ-WAVE-20270102/aggregate.json",
       "sha256": "e049d1eeef5eb4cf0d9c3b970bd94c55d7d930f4461898e9755ab703d8d7c41c",
       "threshold_rule": "pooled_f1",
       "seeds": [
@@ -4640,7 +4640,7 @@
     "baseline_sources": {
       "previous_multiseq_fixed1920": {
         "source_artifact": "MOT17-PROPOSAL-CALIBRATION-MULTISEQ-WAVE-20270102",
-        "aggregate": "D:\\DSHD\\workspace\\HyperReact\\TransferKit-local\\model-training-20270101\\artifacts\\MOT17-PROPOSAL-CALIBRATION-MULTISEQ-WAVE-20270102\\aggregate.json",
+        "aggregate": "artifacts/MOT17-PROPOSAL-CALIBRATION-MULTISEQ-WAVE-20270102/aggregate.json",
         "sha256": "e049d1eeef5eb4cf0d9c3b970bd94c55d7d930f4461898e9755ab703d8d7c41c"
       },
       "existing_02_only_transfer": {
