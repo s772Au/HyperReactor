@@ -1,6 +1,6 @@
 # HyperReactor checkpoint bundle - 2027-01-01
 
-This directory contains 222 small, non-empty Torch checkpoints from the two GPUHub training runs, totaling 116,422,294 bytes. Every entry is listed in manifest.json with its source artifact, byte count, SHA-256 and review status.
+This directory contains 224 small, non-empty Torch checkpoints from the two GPUHub training runs, totaling 118,816,168 bytes. Every entry is listed in manifest.json with its source artifact, byte count, SHA-256 and review status.
 
 ## Intended use
 
@@ -271,3 +271,8 @@ The multi-sequence wave is documented in [../evidence/MOT17-PROPOSAL-CALIBRATION
 ## MOT17 proposal-calibration multi-sequence capacity and macro-F1 threshold comparison
 
 The capacity wave is documented in [../evidence/MOT17-PROPOSAL-CALIBRATION-MULTISEQ2-20270102.md](../evidence/MOT17-PROPOSAL-CALIBRATION-MULTISEQ2-20270102.md). Large MLP (7->64->32->1) seeds 433/434 under macro-F1 calib thresholds reach MOT17-10 holdout F1 .9014 (both seeds > raw .8838; previous .7859) and all-sequence pooled F1 .9718 vs raw .9389, with 10 F1 seed range .0165; small MLP seeds 433/434 stay diagnostic (10 seed434 .7894 < raw). 05 AUROC remains below raw. Only 14,873-byte large_macro checkpoints are advisory-candidate; 5,401-byte small_macro checkpoints are diagnostic; advisory/effect-free.
+
+
+## SLUE-HVB top6-ensemble distillation variants=5 seeds 237/238 diagnostic
+
+The variants=5 hypothesis wave is documented in [../evidence/SLUE-HVB-ASR-ENSEMBLE-DISTILL-V5-SEEDS237-20270102.md](../evidence/SLUE-HVB-ASR-ENSEMBLE-DISTILL-V5-SEEDS237-20270102.md). With 5 corruptions per training row (seeds237/238) the student matches teacher top6 clean accuracy (.958333/.958322 vs .958333/.958330) but corrupt mean .916667/.916588 remains below teacher .929167 (gap .0125 vs earlier 4-seed .010417); hypothesis rejected for corrupt robustness, classification mixed_diagnostic. Both 1,196,937-byte checkpoints are diagnostic, eval-mode, query/none-only, overlap-abstaining and effect-free.
