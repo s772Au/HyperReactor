@@ -552,9 +552,9 @@ impl Recipe {
                             "additionalProperties": false,
                         },
                     }),
-                    TgGrammar::RingDefault => crate::harness::schema_for(Exposure::for_ring(
-                        crate::contract::config::Ring::Supervisor,
-                    )),
+                    TgGrammar::RingDefault => {
+                        crate::harness::schema_for(Exposure::managed_subset())
+                    }
                 });
             } else {
                 tools.push(tool.clone());

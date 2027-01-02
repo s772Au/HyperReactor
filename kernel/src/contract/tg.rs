@@ -1,8 +1,8 @@
-//! The `tg` language: lexing, grammar, Ring exposure and stable error codes.
+//! The `tg` language: lexing, grammar, command exposure and stable error codes.
 //!
 //! Parsing is pure: it turns one command line into a [`TgCommand`] or a
 //! [`TgError`] and touches nothing else. The reducer in `manage.rs` applies
-//! the command; both check the Ring exposure, so a command that was parsed
+//! the command; both check the command exposure, so a command that was parsed
 //! under a wider exposure is still refused when it is applied.
 
 use std::fmt;
@@ -10,7 +10,6 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::config::Ring;
 use super::field::{FieldPath, NodeKind, classify};
 use super::perm::{Level, Right, RightError, Verb};
 
@@ -31,8 +30,9 @@ pub enum ErrorCode {
     Syntax,
     /// The first word is not a `tg` command.
     UnknownCommand,
-    /// The Ring of the issuing Trigger does not expose this command, or the
-    /// Ring direction forbids the operation.
+    /// The issuing Trigger's exposure does not allow this command. The stable
+    /// wire spelling `ring` is retained for compatibility while Ring policy is
+    /// migrated to the Harness layer.
     Ring,
     /// No live grant authorizes the operation.
     Permission,
@@ -373,58 +373,99 @@ pub fn capability(text: &str) -> Option<Verb> {
     CAPABILITIES.iter().copied().find(|verb| verb.as_str() == text)
 }
 
-/// Which commands a Trigger of a given Ring may issue.
+/// Which management commands a Trigger is exposed to.
 ///
-/// Ring 2 only renews. Ring 1 renews, lists, reads, edits, pauses, resumes
-/// and stops unless the host opened the complete grammar for that Trigger.
-/// Ring 0 always has the complete grammar. Exposure never grants a
-/// permission; every command is still checked against the grants.
+/// This is an agent-neutral policy value. The core parser only knows the
+/// three profiles; the Harness/control plane decides which profile a target
+/// receives and supplies the `label` used in diagnostics. Moving that
+/// decision out of the parser is the first step of taking Ring out of the
+/// HyperReactor core. Exposure never grants a permission; every command is
+/// still checked against the grants.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Exposure {
-    ring: Ring,
+    profile: ExposureProfile,
     complete: bool,
+    label: &'static str,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ExposureProfile {
+    RenewalOnly,
+    ManagedSubset,
+    Full,
 }
 
 impl Exposure {
-    /// The default exposure of a Ring.
-    pub fn for_ring(ring: Ring) -> Self {
-        Self { ring, complete: false }
+    /// A renewal-only profile: `+` and `Tn+` are the only commands.
+    pub const fn renewal_only() -> Self {
+        Self {
+            profile: ExposureProfile::RenewalOnly,
+            complete: false,
+            label: "renewal-only",
+        }
     }
 
-    /// The exposure of a Trigger for which the host opened the complete
-    /// grammar. It has no effect on Ring 2, which never gets more than `+`.
-    pub fn complete(ring: Ring) -> Self {
-        Self { ring, complete: true }
+    /// A managed-subset profile: renew, list, get, set, pause, resume, stop.
+    pub const fn managed_subset() -> Self {
+        Self {
+            profile: ExposureProfile::ManagedSubset,
+            complete: false,
+            label: "managed",
+        }
     }
 
-    pub fn ring(self) -> Ring {
-        self.ring
+    /// The complete management grammar.
+    pub const fn full() -> Self {
+        Self {
+            profile: ExposureProfile::Full,
+            complete: true,
+            label: "full",
+        }
+    }
+
+    /// Construct a profile with a control-plane supplied diagnostic label.
+    pub(crate) const fn with_profile(
+        profile: ExposureProfile,
+        complete: bool,
+        label: &'static str,
+    ) -> Self {
+        Self {
+            profile,
+            complete: complete && !matches!(profile, ExposureProfile::RenewalOnly),
+            label,
+        }
+    }
+
+    /// The label the control plane supplied for diagnostics.
+    pub fn label(self) -> &'static str {
+        self.label
     }
 
     pub fn is_complete(self) -> bool {
-        self.complete && self.ring != Ring::Reactor
+        self.complete
+    }
+
+    pub fn is_renewal_only(self) -> bool {
+        matches!(self.profile, ExposureProfile::RenewalOnly)
     }
 
     pub fn allows(self, op: Op) -> bool {
-        match self.ring {
-            Ring::System => true,
-            Ring::Reactor => op == Op::Renew,
-            Ring::Supervisor => {
-                self.complete
-                    || matches!(
-                        op,
-                        Op::Renew | Op::List | Op::Get | Op::Set | Op::Pause | Op::Resume | Op::Stop
-                    )
-            }
+        match self.profile {
+            ExposureProfile::Full => true,
+            ExposureProfile::RenewalOnly => op == Op::Renew,
+            ExposureProfile::ManagedSubset => matches!(
+                op,
+                Op::Renew | Op::List | Op::Get | Op::Set | Op::Pause | Op::Resume | Op::Stop
+            ),
         }
     }
 
     /// The grammar shown to the model, in the order of the command table.
     pub fn grammar(self) -> &'static str {
-        match (self.ring, self.complete) {
-            (Ring::Reactor, _) => "+",
-            (Ring::Supervisor, false) => "+ Tn+ list get set pause resume renew stop",
-            _ => {
+        match self.profile {
+            ExposureProfile::RenewalOnly => "+",
+            ExposureProfile::ManagedSubset => "+ Tn+ list get set pause resume renew stop",
+            ExposureProfile::Full => {
                 "+ Tn+ list get new copy set pause resume delete stop sleep renew extend reincarnate grant revoke perms"
             }
         }
@@ -750,10 +791,11 @@ fn is_renewal(line: &str) -> bool {
 
 /// Parse one complete command line issued by a Trigger with this exposure.
 ///
-/// Ring 2 is decided on the raw line before anything else is looked at: only
-/// `+` and `Tn+` get further, and every other line, however malformed, is a
-/// [`ErrorCode::Ring`] error. For the other Rings the command word is
-/// recognized and checked against the exposure before the line is
+/// A renewal-only exposure is decided on the raw line before anything else
+/// is looked at: only `+` and `Tn+` get further, and every other line, however
+/// malformed, is an [`ErrorCode::Ring`] error (the stable error-code spelling
+/// is retained while Ring leaves the core). For wider exposures the command
+/// word is recognized and checked against the exposure before the line is
 /// tokenized, so a command the exposure forbids is also refused with
 /// [`ErrorCode::Ring`] however malformed the rest of the line is.
 pub fn parse(line: &str, exposure: Exposure) -> Result<TgCommand, TgError> {
@@ -770,10 +812,10 @@ pub fn parse(line: &str, exposure: Exposure) -> Result<TgCommand, TgError> {
             }
         }
     }
-    if exposure.ring() == Ring::Reactor && (line.len() > MAX_LINE_LEN || !is_renewal(line)) {
+    if exposure.is_renewal_only() && (line.len() > MAX_LINE_LEN || !is_renewal(line)) {
         return Err(TgError::new(
             ErrorCode::Ring,
-            format!("{} may only renew", exposure.ring()),
+            format!("{} may only renew", exposure.label()),
         ));
     }
     if line.len() > MAX_LINE_LEN {
@@ -790,13 +832,13 @@ pub fn parse(line: &str, exposure: Exposure) -> Result<TgCommand, TgError> {
             Some(op) if !exposure.allows(op) => {
                 return Err(TgError::new(
                     ErrorCode::Ring,
-                    format!("{} may not use `{op}`", exposure.ring()),
+                    format!("{} may not use `{op}`", exposure.label()),
                 ));
             }
-            _ if exposure.ring() == Ring::Reactor => {
+            _ if exposure.is_renewal_only() => {
                 return Err(TgError::new(
                     ErrorCode::Ring,
-                    format!("{} may only renew", exposure.ring()),
+                    format!("{} may only renew", exposure.label()),
                 ));
             }
             _ => {}
@@ -1028,7 +1070,7 @@ pub fn parse(line: &str, exposure: Exposure) -> Result<TgCommand, TgError> {
 /// [`parse`] keeps refusing `node:<id>` as the anchor of a `new` command; a
 /// host that resolves history nodes accepts it through this entry. The line
 /// is parsed by [`parse`] itself with the anchor word replaced by `base`, so
-/// the Ring exposure, the length limit, the lexing and the patch rules are
+/// the exposure, the length limit, the lexing and the patch rules are
 /// the same; only the anchor of the result is the node. Every other line is
 /// returned as [`parse`] returns it.
 pub fn parse_node_new(line: &str, exposure: Exposure) -> Result<TgCommand, TgError> {
@@ -1045,7 +1087,7 @@ pub fn parse_node_new(line: &str, exposure: Exposure) -> Result<TgCommand, TgErr
     let Some((id, tail)) = node else {
         return parse(line, exposure);
     };
-    // The length limit and the Ring gate are judged on the line as it arrived.
+    // The length limit and the exposure gate are judged on the line as it arrived.
     if line.len() > MAX_LINE_LEN || !exposure.allows(Op::New) {
         return parse(line, exposure);
     }

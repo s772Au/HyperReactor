@@ -18,7 +18,7 @@ use crate::{
         config::{self, BlockKind, BlockSpec, FeedSpec, FeedWindow, LatestWindow, SourceKind, TargetKind},
         manage::{self, BASE_SELF_RIGHTS, Bits, Effect, GrantChange, Host, World},
         perm::{Level, PermStore, Principal, Right, Rings, Seed, Verb, may_manage},
-        tg::{self, Anchor, ErrorCode, Exposure, StopScope, TgCommand, TgError},
+        tg::{self, Anchor, ErrorCode, Exposure, ExposureProfile, StopScope, TgCommand, TgError},
     },
     inference::{Effort, Protocol},
     prompt::{Block, CachePoint, Kind},
@@ -112,6 +112,35 @@ pub fn schema_for(exposure: Exposure) -> Value {
 /// Optional native tool schema for a Functions prefix, generated from the tg grammar.
 pub fn schema() -> Value {
     schema_for(Exposure::complete(config::Ring::System))
+}
+
+impl Exposure {
+    /// Map a Harness Ring to the agent-neutral exposure profiles understood
+    /// by the core parser. Ring policy belongs here in the control plane, not
+    /// in `contract::tg`; the labels keep the existing diagnostics stable.
+    pub fn for_ring(ring: config::Ring) -> Self {
+        match ring {
+            config::Ring::System => Self::with_profile(ExposureProfile::Full, false, "system"),
+            config::Ring::Supervisor => {
+                Self::with_profile(ExposureProfile::ManagedSubset, false, "supervisor")
+            }
+            config::Ring::Reactor => {
+                Self::with_profile(ExposureProfile::RenewalOnly, false, "reactor")
+            }
+        }
+    }
+
+    /// The complete grammar when the host opened it. A Reactor stays
+    /// renewal-only; no Ring profile can widen it.
+    pub fn complete(ring: config::Ring) -> Self {
+        match ring {
+            config::Ring::System => Self::with_profile(ExposureProfile::Full, true, "system"),
+            config::Ring::Supervisor => Self::with_profile(ExposureProfile::Full, true, "supervisor"),
+            config::Ring::Reactor => {
+                Self::with_profile(ExposureProfile::RenewalOnly, false, "reactor")
+            }
+        }
+    }
 }
 
 pub(crate) fn id(h: Handle) -> String {
@@ -1835,7 +1864,7 @@ impl Harness {
     /// The error for an input longer than the grammar takes: a Trigger that
     /// may only renew gets the ring error, every other one a length error.
     fn over_long(&self, t: &Turn) -> Error {
-        if self.exposure(t).ring() == config::Ring::Reactor {
+        if self.exposure(t).is_renewal_only() {
             Denied
         } else {
             TooLong
