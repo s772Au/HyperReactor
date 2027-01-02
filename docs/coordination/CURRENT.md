@@ -324,4 +324,4 @@
 
 - 当前核验基线为 `origin/main` `fb9d0d0296e70ff9eb59bef18d00e55d04416045`。#1161 `fix(budget): truncate cross-segment tool pairs as one contiguous cut` 已在重放到当前主线后通过完整 hosted CI（core、trigger-regression、unix-adapter）并合入。独立语义复审 PASS，确认跨段 tool call/result 的连续分组不会拆对，也不跨越 pinned、protected、keep_recent 或图片保护边界。
 - #1157 `fix(view): purge stale prepared blocks when a reservation is replaced` 已合入 `0620b247`，独立复审 PASS；#1153 账本刷新之前已合入 `4ea92525`。
-- 当前开放 PR 为 0 个，开放 Issue 9 个，无活动代码认领，仅 `docs/coordination/` 共享文档边界。A2/A3 evaluator 语义债务继续保留历史记录，未作机械泛化。
+- 当前开放 PR 为 1 个：**#1170**（本账本刷新，docs-only）；开放 Issue 9 个，无活动代码认领，仅 `docs/coordination/` 共享文档边界。A2/A3 evaluator 语义债务继续保留历史记录，未作机械泛化。
