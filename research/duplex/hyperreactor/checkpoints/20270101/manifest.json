@@ -1,8 +1,8 @@
 {
   "schema": "hyperreactor.checkpoint-bundle/v1",
   "generated_utc": "2027-01-02",
-  "count": 228,
-  "total_bytes": 126757548,
+  "count": 230,
+  "total_bytes": 126787294,
   "scope": "Non-empty Torch checkpoints below 5 MB from the two GPUHub training runs",
   "loading": "Use the public source adapters and torch.load(path, map_location=\"cpu\", weights_only=True) for inspection. Checkpoints are advisory artifacts and do not authorize effects.",
   "exclusions": [
@@ -1544,14 +1544,14 @@
       "source_artifact": "model-training-20270101/artifacts/MOT17-PROPOSAL-CALIBRATION-MULTISEQ2-WAVE-20270102/mot17-target-presence-wide-gpuhub-a-20270101/mot17-proposal-multiseq2-seed433-large_macro.pt",
       "bytes": 14873,
       "sha256": "3efe8ef1245bb782e6b8b0823adf48390d088332eee41b98b33b0988984f1b78",
-      "status": "advisory-candidate"
+      "status": "diagnostic"
     },
     {
       "public_path": "research/duplex/hyperreactor/checkpoints/20270101/mot17-proposal-multiseq2-seed434-large_macro-20270102.pt",
       "source_artifact": "model-training-20270101/artifacts/MOT17-PROPOSAL-CALIBRATION-MULTISEQ2-WAVE-20270102/mot17-target-presence-wide-gpuhub-b-20270101/mot17-proposal-multiseq2-seed434-large_macro.pt",
       "bytes": 14873,
       "sha256": "8fac74f7f8d059066a925b3d94c774d7c2a99c594563fe2ee0140e4ad9c24fd8",
-      "status": "advisory-candidate"
+      "status": "diagnostic"
     },
     {
       "public_path": "research/duplex/hyperreactor/checkpoints/20270101/mot17-proposal-multiseq2-seed433-small_macro-20270102.pt",
@@ -1607,6 +1607,20 @@
       "source_artifact": "model-training-20270101/artifacts/SLUE-HVB-ASR-CALIBRATED-ENSEMBLE-DISTILL-WIDE-SEEDS239-WAVE-20270102/hvb-asr-calibrated-small-gpuhub-b-20270101/result_hidden384.pt",
       "bytes": 2379329,
       "sha256": "5d3b9829c15add78ba8e9d83c0fd1aff23fff65695e66d62100b20dea1716d62",
+      "status": "diagnostic"
+    },
+    {
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/mot17-proposal-multiseq3-seed435-large_macro-20270102.pt",
+      "source_artifact": "model-training-20270101/artifacts/MOT17-PROPOSAL-CALIBRATION-MULTISEQ3-WAVE-20270102/mot17-target-presence-wide-gpuhub-a-20270101/result_large_macro.pt",
+      "bytes": 14873,
+      "sha256": "58c41db6017695c97c824bb53107dfb4100dba7bcb195cbefda1ddc96b71dab2",
+      "status": "diagnostic"
+    },
+    {
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/mot17-proposal-multiseq3-seed436-large_macro-20270102.pt",
+      "source_artifact": "model-training-20270101/artifacts/MOT17-PROPOSAL-CALIBRATION-MULTISEQ3-WAVE-20270102/mot17-target-presence-wide-gpuhub-b-20270101/result_large_macro.pt",
+      "bytes": 14873,
+      "sha256": "332c08224cd1f46a666f666330b7146a3edbc6ff7fdf526c20b5357e399021da",
       "status": "diagnostic"
     }
   ]
