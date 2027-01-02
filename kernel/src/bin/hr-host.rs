@@ -1643,7 +1643,7 @@ mod managed_host {
 
         fn end(&mut self, host: &mut Host, now: u64, round: OpenRound, finished: bool, reason: &str) {
             self.state.open.fetch_sub(1, Ordering::SeqCst);
-            let (kind, data) = if finished {
+            let (kind, mut data) = if finished {
                 let outcome = match host.kernel().state(round.source).map(|state| state.status()) {
                     Some(TriggerStatus::Running | TriggerStatus::Paused) | None => "Continued",
                     Some(TriggerStatus::PendingGrace | TriggerStatus::InGrace) => "ScheduleGrace",
@@ -1653,6 +1653,7 @@ mod managed_host {
             } else {
                 (EventKind::RoundAborted, json!({"reason": reason}))
             };
+            round.state.attach_attribution(&mut data);
             host.bus().emit(now, kind, Some(round.source), Some(round.id.get()), data);
         }
 

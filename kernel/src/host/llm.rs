@@ -2165,6 +2165,9 @@ fn finish_commit(
         "cache_receipt": cached_tokens.is_some(),
     });
     effect_ledger.attach_to(&mut committed_data);
+    if let Some(state) = host.round(round.id) {
+        state.attach_attribution(&mut committed_data);
+    }
     let text = &round.stream_text;
     if branch.is_some() && text.original_bytes() > 0 {
         committed_data["stream_text"] = json!({
