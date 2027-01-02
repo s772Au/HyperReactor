@@ -473,3 +473,8 @@ The independent seeds-381/382 geometry-motion wave is documented in [evidence/MO
 ## SLUE-HVB Whisper-small robust-small hidden-128 temperature-calibration negative control
 
 The independent seeds-601/602 temperature-calibrated retry is documented in [evidence/SLUE-HVB-ASR-ROBUST-SMALL-HIDDEN128-TEMPCAL-RETRY2-EVIDENCE-20270102.md](evidence/SLUE-HVB-ASR-ROBUST-SMALL-HIDDEN128-TEMPCAL-RETRY2-EVIDENCE-20270102.md) and [evidence/SLUE-HVB-ASR-ROBUST-SMALL-HIDDEN128-TEMPCAL-RETRY2-EVIDENCE-20270102.json](evidence/SLUE-HVB-ASR-ROBUST-SMALL-HIDDEN128-TEMPCAL-RETRY2-EVIDENCE-20270102.json). A train-only scalar temperature of 0.5 lowers mean all-row accuracy from 0.950000 to 0.937500 and macro-F1 from 0.949986 to 0.937469 versus the hidden-128 candidate, while increasing selective coverage from 0.963918 to 0.979381 and lowering head p95 from 0.153156 to 0.093165 ms. Both 803,145-byte checkpoints are retained as `negative-control` diagnostics. Query/none outputs, overlap abstention, partial defer and effect-free execution remain explicit.
+
+
+## SLUE-HVB calibrated-small retry3 seeds 213/214
+
+The calibrated Whisper-small plus multilingual DistilBERT wave is documented in [evidence/SLUE-HVB-ASR-CALIBRATED-SMALL-RETRY3-SEEDS213-20270102.md](evidence/SLUE-HVB-ASR-CALIBRATED-SMALL-RETRY3-SEEDS213-20270102.md) and [evidence/slue-hvb-asr-calibrated-small-retry3-seeds213-20270102.json](evidence/slue-hvb-asr-calibrated-small-retry3-seeds213-20270102.json). Mean accuracy/F1 are 0.954167/0.954160, selective accuracy 0.983691 at 0.948454 coverage and head-only p95 0.165804 ms. It is an advisory quality/latency/footprint candidate with per-seed threshold divergence, overlap abstention and effect-free Trigger contract.
