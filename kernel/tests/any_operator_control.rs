@@ -512,6 +512,74 @@ fn operator_explicit_start_validates_token_file_and_actor() {
 }
 
 #[test]
+fn token_file_contract_pins_charset_length_line_endings_regular_file_and_1024_byte_cap() {
+    let dir = std::env::temp_dir().join(format!(
+        "hrt-operator-token-contract-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let write = |name: &str, bytes: &[u8]| {
+        let path = dir.join(name);
+        std::fs::write(&path, bytes).unwrap();
+        path
+    };
+    let invalid = |name: &str, bytes: &[u8]| {
+        let path = write(name, bytes);
+        assert!(
+            matches!(
+                read_operator_token_file(&path),
+                Err(OperatorStartError::InvalidToken)
+            ),
+            "{name} must be rejected as an invalid token, not as an unavailable file"
+        );
+    };
+
+    // Every allowed character class is accepted, with exact 32-byte and
+    // 512-byte token boundaries.
+    let min_token = b"AZaz09-_.~+/=AZaz09-_.~+/=AZaz09";
+    assert_eq!(min_token.len(), 32);
+    let min = write("min.token", min_token);
+    assert_eq!(read_operator_token_file(&min).unwrap(), min_token);
+    let max_token = [b'a'; 512];
+    let max = write("max.token", &max_token);
+    assert_eq!(read_operator_token_file(&max).unwrap().len(), 512);
+    invalid("short31.token", &[b'a'; 31]);
+    invalid("long513.token", &[b'a'; 513]);
+
+    // Only trailing CR/LF bytes are stripped; CRLF and repeated line endings
+    // are accepted, while inner whitespace or non-ASCII bytes are rejected.
+    let crlf = write("crlf.token", format!("{TOKEN}\r\n").as_bytes());
+    assert_eq!(read_operator_token_file(&crlf).unwrap(), TOKEN.as_bytes());
+    let with_line_endings = format!("{}{}", "b".repeat(512), "\r\n".repeat(256));
+    assert_eq!(with_line_endings.len(), 1024);
+    let exact_file_cap = write("cap1024.token", with_line_endings.as_bytes());
+    assert_eq!(
+        read_operator_token_file(&exact_file_cap).unwrap().len(),
+        512,
+        "a 1024-byte regular file whose token is valid after trailing CR/LF stripping is accepted"
+    );
+    invalid("empty-after-strip.token", b"\r\n\n");
+    let inner_newline = format!("{}\n{}", "a".repeat(16), "b".repeat(16));
+    invalid("inner-newline.token", inner_newline.as_bytes());
+    invalid("space.token", format!("{} ", "a".repeat(31)).as_bytes());
+    invalid("colon.token", format!("{}:", "a".repeat(31)).as_bytes());
+    invalid("non-ascii.token", "é".repeat(16).as_bytes());
+
+    // The path must be a readable regular file; a directory is refused as a
+    // file-level error without exposing content.
+    assert!(matches!(
+        read_operator_token_file(&dir),
+        Err(OperatorStartError::InvalidTokenFile(_))
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn synthetic_host_without_explicit_operator_start_has_no_operator_audit_or_control_effect() {
     // Default live hr-host constructions do not call OperatorRuntime::start.
     // This Host shows the same normal AnyMatching quarantine remains intact
