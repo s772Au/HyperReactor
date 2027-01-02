@@ -1,9 +1,9 @@
 {
   "schema": "hyperreactor.checkpoint-bundle/v1",
   "generated_utc": "2027-01-02",
-  "count": 244,
-  "total_bytes": 131730276,
-  "scope": "Non-empty Torch checkpoints below 5 MB from the two GPUHub training runs",
+  "count": 248,
+  "total_bytes": 132465416,
+  "scope": "Non-empty Torch checkpoints below 5 MB from the GPUHub and local resource training runs",
   "loading": "Use the public source adapters and torch.load(path, map_location=\"cpu\", weights_only=True) for inspection. Checkpoints are advisory artifacts and do not authorize effects.",
   "exclusions": [
     "Whisper and DistilBERT base-model snapshots",
@@ -1720,6 +1720,34 @@
       "bytes": 14773,
       "sha256": "10fae9a01eb72e27b84726163a48fbe887765ab8146fd2fb7e333f3d645ba3d9",
       "status": "diagnostic"
+    },
+    {
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/speech-commands-compact64-seed345-dragonrange-20270102.pt",
+      "source_artifact": "model-training-20270101/artifacts/SPEECH-COMMANDS-COMPACT64-48-WAVE-20270102/seed345/compact64/result.pt",
+      "bytes": 208713,
+      "sha256": "fcdcb918e44ec61b28f341a2c0e8a1f6c072ebf7a1c3492e7265235264cb88ad",
+      "status": "advisory-candidate"
+    },
+    {
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/speech-commands-compact64-seed346-dragonrange-20270102.pt",
+      "source_artifact": "model-training-20270101/artifacts/SPEECH-COMMANDS-COMPACT64-48-WAVE-20270102/seed346/compact64/result.pt",
+      "bytes": 208713,
+      "sha256": "7cda87550dd7cb179e018bcf7c296d565ba9ca3c951c5e8fa1355df26dfc8d75",
+      "status": "advisory-candidate"
+    },
+    {
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/speech-commands-compact48-seed345-dragonrange-20270102.pt",
+      "source_artifact": "model-training-20270101/artifacts/SPEECH-COMMANDS-COMPACT64-48-WAVE-20270102/seed345/compact48/result.pt",
+      "bytes": 158857,
+      "sha256": "4d77b6f4b57eb9653a212c3953e45690c7e8ecd0cae4cb2041723d6bc68533ed",
+      "status": "advisory-candidate"
+    },
+    {
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/speech-commands-compact48-seed346-dragonrange-20270102.pt",
+      "source_artifact": "model-training-20270101/artifacts/SPEECH-COMMANDS-COMPACT64-48-WAVE-20270102/seed346/compact48/result.pt",
+      "bytes": 158857,
+      "sha256": "93ab3b98a282f61927fc87045b17bb443e525e9f9955c6e58c122e0977c9042a",
+      "status": "advisory-candidate"
     }
   ]
 }

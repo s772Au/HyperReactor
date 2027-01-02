@@ -1,7 +1,6 @@
 # HyperReactor checkpoint bundle - 2027-01-01
 
-This directory contains 244 small, non-empty Torch checkpoints from the two GPUHub training runs, totaling 131,730,276 bytes. Every entry is listed in manifest.json with its source artifact, byte count, SHA-256 and review status.
-
+This directory contains 248 small, non-empty Torch checkpoints from the GPUHub and local resource training runs, totaling 132,465,416 bytes. Every entry is listed in manifest.json with its source artifact, byte count, SHA-256 and review status.
 ## Intended use
 
 Load these files only through the public HyperReactor source adapters. They are advisory artifacts for Harness replay, comparison and further training. A checkpoint never authorizes an effect, emits a device coordinate or bypasses Host freshness, rights, cancellation and receipt checks.
@@ -321,3 +320,8 @@ The evaluation-only wave is documented in [../evidence/MOT17-PROPOSAL-CALIBRATIO
 ## MOT17 proposal-calibration low-resolution raw+head probability fusion evaluation (no new checkpoint, diagnostic)
 
 The evaluation-only wave is documented in [../evidence/MOT17-PROPOSAL-CALIBRATION-LOWRES-FUSION-EVAL-20270102.md](../evidence/MOT17-PROPOSAL-CALIBRATION-LOWRES-FUSION-EVAL-20270102.md). Four existing adapt checkpoints are combined into ensemble4 probability p_H; 1920x1080 seen sequences use p_H@.28 while MOT17-05 uses primary w=0.5 fusion with raw confidence and a 05-calib threshold .23. On 05 holdout w=0.5 reaches F1 .975671/AUROC .928850 (raw .957956/.939973); w=.25/.75 also remain below raw AUROC. Gate passes a,c,d,e and only b fails -> diagnostic_only; lowres_raw_head_fusion_bridge fails only b -> hypothesis_not_supported. No training/new checkpoint/manifest change; wide evidence reproduction, dual-host parity, queue rev1637 clean; advisory/effect-free only.
+
+
+## Speech Commands Whisper-small compact64/48 footprint wave (advisory-candidate)
+
+The compact64/48 footprint wave is documented in [../evidence/SPEECH-COMMANDS-COMPACT64-48-20270102.md](../evidence/SPEECH-COMMANDS-COMPACT64-48-20270102.md). Same speaker-disjoint ten-label data and frozen Whisper-small encoder recipe as compact96. compact64 (208,713 B) and compact48 (158,857 B) seeds345/346 reach mean accuracy/macro-F1 .9763844/.9764846 and .9755700/.9758659, above compact96 (.9690554/.9697769). Training ran on dragonrange fallback during GPUHub outage and its cross-hardware p95 (.19085/.19075 ms) failed the compact96 published GPUHub threshold .145018 ms; a predeclared hardware-matched GPUHub a/b latency remeasurement (same-run compact96 baseline .0953846 ms) gives compact64 .09043275 ms (.9481x) and compact48 .0798112 ms (.8367x), both passing <=1.05x. Two predeclared stages are disclosed: the original training-wave dragonrange cross-hardware rule remained diagnostic; final manifest status is based on the stage-2 hardware-matched rule predeclared before remeasurement plus training-wave accuracy/macro-F1/bytes (no retroactive rule change). Both variants are compact_footprint_advisory_candidate; four checkpoints are advisory-candidate; bundle 248/132,465,416 B. Accuracy/macro-F1 gate values are from training artifacts and not exactly reproduced by GPUHub remeasurement; compact64 seed345 alone is 1.0979x same-run compact96 while the predeclared 2-seed mean .9481x passes. Head-only latency, frozen encoder, source labels separated from policy labels, dragonrange cross-hardware failure disclosed; advisory/effect-free only.
