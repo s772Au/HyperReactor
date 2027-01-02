@@ -13,6 +13,7 @@ use crate::checkpoint::{
     MacroBindingCheckpoint, DeviceRecord, PendingCheckpoint, PendingItem, SCHEMA_VERSION,
 };
 use crate::Handle;
+use crate::contract::config::Ring as ContractRing;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::BTreeMap;
@@ -1284,7 +1285,7 @@ fn validate_planned_static(checkpoint: &CheckpointPayload, planned: &[super::con
         let mut planned_value = trigger.config.to_value();
         recovered_value.as_object_mut().and_then(|m| m.remove("identity"));
         planned_value.as_object_mut().and_then(|m| m.remove("identity"));
-        let ring = match trigger.ring { crate::Ring::System => "system", crate::Ring::Supervisor => "supervisor", crate::Ring::Reactor => "reactor" };
+        let ring = ContractRing::from(trigger.ring).as_str();
         if recovered_value != planned_value || saved.ring != ring || saved.rights != trigger.rights.bits() {
             return Err(format!("triggers[{}]: the configured static Trigger differs from the recovered definition/Ring/Rights; refusing to silently replace recovered state", trigger.index));
         }
