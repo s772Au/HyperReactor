@@ -40,9 +40,21 @@ fn ledger(queued: u64, dispatched: u64, applied: u64) -> serde_json::Value { jso
     assert_eq!(committed.round, Some(2)); assert_eq!(aborted.round, Some(1));
     assert_eq!(committed.data["effects"], 1, "existing effects remains this round's dispatched count");
     assert_eq!(committed.data["effect_ledger"], ledger(1, 1, 1), "winner ledger: {}", committed.data);
-    assert_eq!(committed.data["origin"], "direct", "committed round carries attribution origin: {}", committed.data);
-    assert_eq!(committed.data["root_round"], 2, "committed round carries root_round: {}", committed.data);
-    assert!(committed.data["parent_round"].is_null(), "direct committed round has null parent_round: {}", committed.data);
+    assert_eq!(
+        committed.data["origin"], "direct",
+        "committed round carries attribution origin: {}",
+        committed.data
+    );
+    assert_eq!(
+        committed.data["root_round"], 2,
+        "committed round carries root_round: {}",
+        committed.data
+    );
+    assert!(
+        committed.data["parent_round"].is_null(),
+        "direct committed round has null parent_round: {}",
+        committed.data
+    );
     assert!(aborted.data.get("effects").is_none(), "existing aborted payload shape only gains additive effect_ledger");
     assert_eq!(aborted.data["effect_ledger"], ledger(1, 1, 1), "late round own applied click is reported, not zero: {}", aborted.data);
     let applied_total = committed.data["effect_ledger"]["applied"].as_u64().unwrap() + aborted.data["effect_ledger"]["applied"].as_u64().unwrap();
