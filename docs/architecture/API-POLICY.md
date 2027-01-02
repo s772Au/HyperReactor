@@ -68,7 +68,7 @@
 - 新增/修改公开项必须声明所需 feature（stable/default、`sqlite`、`ureq`、`browser-host`、`cfg(windows)` 等）与平台前提；未声明即按当前默认 feature 口径审查。
 - 不得静默改变默认 features；feature 组合的受支持矩阵以 D-02 决策与 `docs/TESTING.md`/`docs/CONFIG.md` 统一后的结论为准。已知 `--no-default-features --all-targets` 等既有失败不得伪装成新通过。
 - 配置字段：若属于 `FIELDS`/`docs/CONFIG.md`/`contract_doc` 的公开形状，需同步文档/表并跑 `contract_doc` 等对应检查；不得只改代码不改文档。
-- 外部行为/协议：`docs/HOST-LLM.md`、`docs/TRANSPORT.md`、`docs/CONFIG.md`、`docs/VOICE.md`、`docs/MACROS.md`、`docs/ACTIVE-VISION.md` 等对应文档需同步更新；新增能力需注明真实环境/供应商验证另需授权（不调用付费接口）。
+- 外部行为/协议：`docs/HOST-LLM.md`、`docs/TRANSPORT.md`、`docs/CONFIG.md`、`docs/VOICE.md`、`docs/MACROS.md`、`docs/READY-BLOCKS.md` 等对应文档需同步更新；新增能力需注明真实环境/供应商验证另需授权（不调用付费接口）。
 - Windows-only/Linux/Windows x64 差异必须显式记录，不得由单一平台结果推断其他平台（见 Issue #481 与 BASELINE §5）。
 
 ## 6. 贡献者入口与 PR 检查清单

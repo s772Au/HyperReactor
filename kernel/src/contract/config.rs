@@ -245,9 +245,6 @@ pub struct TriggerConfig {
     pub context: Context,
     pub input: Input,
     pub capture: Capture,
-    /// Active-view control policy: whether this Trigger's model may switch its
-    /// own next observation with the `view` core tool, and the bounds.
-    pub view: View,
     pub output: Output,
     pub validity: Validity,
     pub lifecycle: Lifecycle,
@@ -676,43 +673,6 @@ pub struct CaptureBudget {
     pub max_images: Option<u32>,
     pub max_bytes: Option<u64>,
     pub max_tokens: Option<u32>,
-}
-
-/// Model active-view policy (G-17). Disabled by default; enabling it offers
-/// the `view` core tool to this Trigger only. Observations armed through the
-/// tool are ephemeral: they never enter the committed branch.
-pub const VIEW_MODES: &[&str] = &["wide", "roi", "flow", "burst_rgb", "burst_grid"];
-pub const VIEW_MAX_FPS_LIMIT: f64 = 120.0;
-pub const VIEW_MAX_WINDOW_MS_LIMIT: u64 = 10_000;
-pub const VIEW_MAX_TTL_MS_LIMIT: u64 = 60_000;
-pub const VIEW_MAX_TTL_TURNS_LIMIT: u32 = 8;
-pub const VIEW_MAX_PURE_ROUNDS_LIMIT: u32 = 8;
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct View {
-    pub enabled: bool,
-    /// Allowed presets; empty means every built-in preset.
-    pub modes: Vec<String>,
-    pub max_fps: f64,
-    pub max_window_ms: u64,
-    pub max_ttl_ms: u64,
-    pub max_ttl_turns: u32,
-    pub max_pure_rounds: u32,
-}
-
-impl Default for View {
-    fn default() -> Self {
-        Self {
-            enabled: false,
-            modes: Vec::new(),
-            max_fps: 30.0,
-            max_window_ms: 2_000,
-            max_ttl_ms: 5_000,
-            max_ttl_turns: 2,
-            max_pure_rounds: 2,
-        }
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

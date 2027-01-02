@@ -198,7 +198,7 @@ fn ready_block(
 }
 ```
 
-- `quality` 是实际传给 `encode_jpeg` 的值：计划快照的声明 `capture.feeds[i].quality`（view 合成 feed 的 snapshot 例外地取 host 的 `device.capture_quality`，见 ACTIVE-VISION）；`PreparedBlock.quality` 携带同一个值，`key_of(block, …, block.quality)` 和回退的 `image_url(image, block.quality)` 都读它，不再从 device 全局值推。
+- `quality` 是实际传给 `encode_jpeg` 的值：计划快照的声明 `capture.feeds[i].quality`；`PreparedBlock.quality` 携带同一个值，`key_of(block, …, block.quality)` 和回退的 `image_url(image, block.quality)` 都读它，不再从 device 全局值推。
 - 现在的 `EncodeJob` 只带 `geometry`、`dpr`、`scale`，没有 `origin_dev` 与 `size`；接入时要把 `Slot.report`（`FrameGeometry`）一并传进编码任务。`geometry: None`（设备没有报告几何）的块不进存储，留在宿主自己的保留区域。
 - 传输层若直接收字节，用 `Payload::Jpeg(Arc<[u8]>)`，其余不变。编码器版本号由宿主维护，编码算法或参数变化时加一。
 

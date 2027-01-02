@@ -25,7 +25,7 @@ This changes only test scratch locations. Remove the directory after the run if 
 | `npm run test:infra` | Part of `npm test`. Runs the `composable_harness`, `evaluate_program_routes`, `compare_context_policies`, [`av_decision`](../research/duplex/README.md), [`motion_sensor`](TRACKING.md) and [`duplex_intent`](../research/duplex/intent/README.md) example tests with the infrastructure suites | Check reaction remounts, program rollback, model inputs after context edits, expired or interrupted audiovisual decisions, motion forecasts after VIEW revocation and final transcript replacement during a busy draft |
 | `npm run test:resident` | Release host processes with local model and device fixtures | 11 process scenarios plus offline checks. Cases that launch a browser are marked ignored |
 | `npm run test:ring2` | One streaming action on the local page in the selected browser | Check the `BROWSER` line for channel, product and version, then `panel_applied_before_completion=true` |
-| `npm run test:browser` | Ignored Chromium browser cases in the selected channel | Check pixel-only canvas changes, physical edge mapping and active vision |
+| `npm run test:browser` | Ignored Chromium browser cases in the selected channel | Check pixel-only canvas changes and physical edge mapping |
 | `npm run test:firefox` | Controlled Playwright Firefox adapter E2E | Check Firefox actions, source allowlist, redirects, frames, captures, estop and profile cleanup |
 
 ## Trigger regression lane
@@ -93,7 +93,7 @@ Set `HRT_TEST_VIEWPORT=1024x768` and `HRT_TEST_DEVICE_SCALE_FACTOR=1.5` to reque
 
 For `HRT_TEST_VIEWPORT=native`, leave `HRT_TEST_DEVICE_SCALE_FACTOR` unset. The browser reports its own viewport and scale. Run `node --test browser/adapter-viewport.test.mjs` to exercise both profile modes on an isolated blank page and check that an explicit scale conflicts with native mode.
 
-Run `npm run test:browser -- wave2_active_vision` to check the 1,500 ms evidence window. A fresh, ephemeral ROI permits one click and the next view shows the new page. A committed image from the previous 2,500 ms tick or a click delayed by 2,700 ms produces one stale rejection and no adapter action. Set `HRT_TEST_SLOW_VISION_CLICK=1` to hold the successful click round open for 2,700 ms after navigation and verify that the next dependent round waits for completion.
+The former `wave2_active_vision` browser cases were retired together with the independent `view` tool. Observation changes are configured through Trigger `input.blocks` and `capture.feeds`; the generic edit path is covered by `dynamic_capture_edit.rs`.
 
 ## Cold start matrix
 
@@ -146,7 +146,6 @@ To run single cases instead:
 ```sh
 HRT_TEST_CHROME_CLOCK_START_US=10000000 npm run test:browser -- receipt_and_next_frame_agree
 HRT_WAVE2_CLOCK_START_US=10000000 npm run test:browser -- wave2_expired_trigger
-HRT_TEST_SLOW_VISION_CLICK=1 npm run test:browser -- wave2_active_vision
 ```
 
 On 2026-12-30 the full browser suite passed 15 cases on this branch with both

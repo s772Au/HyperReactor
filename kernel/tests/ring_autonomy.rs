@@ -1587,7 +1587,6 @@ fn ring2_macro_selector_explicitly_refuses_forged_tools_despite_grants_and_archi
         ("edit", r#"{"ops":[{"Keep":1}]}"#.to_owned()),
         ("sql", r#"{"query":"SELECT 1"}"#.to_owned()),
         ("tg", r#"{"cmd":"+"}"#.to_owned()),
-        ("view", r#"{"mode":"wide","window":{"kind":"latest","count":1}}"#.to_owned()),
         ("trace", r#"{"op":"node","node":1}"#.to_owned()),
         ("define", forged_define.clone()),
         ("macro", r#"{"id":"fast@1"}"#.to_owned()),
@@ -1648,7 +1647,7 @@ fn ring2_macro_selector_explicitly_refuses_forged_tools_despite_grants_and_archi
         let reason = event.data["reason"].as_str().unwrap_or_default();
         assert!(reason.contains("not offered in this macro selector round"), "reason names the selector whitelist: {reason}");
     }
-    for op in ["click", "dblclick", "move", "fill", "speak", "display", "announce", "capture", "signal", "call", "reply", "edit", "sql", "tg", "view", "trace", "define", "text", "wait", "renew", "end"] {
+    for op in ["click", "dblclick", "move", "fill", "speak", "display", "announce", "capture", "signal", "call", "reply", "edit", "sql", "tg", "trace", "define", "text", "wait", "renew", "end"] {
         assert!(refused.iter().any(|event| event.data["op"] == op), "missing explicit refusal for {op}: {refused:?}");
     }
     assert_eq!(rig.acts().len(), 1, "no forged direct action reached the device");

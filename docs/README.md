@@ -11,7 +11,7 @@ Start with the moving square. Then try the four experiments below from the repos
 ## Four experiments · 四个实验
 
 ```sh
-cargo test --locked --manifest-path kernel/Cargo.toml --test active_vision a_flow_view_with_a_preroll_window
+cargo test --locked --manifest-path kernel/Cargo.toml --test dynamic_capture_edit combined_capture_edit_changes_the_next_request_and_invalidates_ready_blocks
 cargo test --locked --manifest-path kernel/Cargo.toml --test freshness ten_hz_with_three_hundred_ms_latency
 cargo test --locked --manifest-path kernel/Cargo.toml --test w3_stream w35_independent_resources
 cargo test --locked --manifest-path kernel/Cargo.toml --test trigger_wiring rewind_after_returns
@@ -23,7 +23,7 @@ The first run downloads and builds the locked crates. After that, each command s
 
 | Question · 问题 | What to look for · 读断言时看什么 |
 | --- | --- |
-| [Can a model choose how it sees the next turn?](../kernel/tests/active_vision.rs) | Four timed samples become one image. 看下一次请求实际携带的光流图和四个采样时刻。 |
+| [Can an authorized manager change the next capture configuration?](../kernel/tests/dynamic_capture_edit.rs) | Capture window, format and budget edits reach the next request while in-flight rounds keep the old snapshot. 看下一次请求实际携带的新采集配置与在途轮次保留的旧快照。 |
 | [Can an older turn still act?](../kernel/tests/freshness.rs) | Seven first-action samples over ten simulated ticks. 十次触发，前三个周期用于等待首批判断。 |
 | [Can the agent speak while it clicks?](../kernel/tests/w3_stream.rs) | Speech completes while the click receipt is pending. 再看 `w35_explicit_after`，只改依赖为何会改变执行顺序？ |
 | [What does a worker remember after a rewind?](../kernel/tests/trigger_wiring.rs) | Request lengths follow `1, 2, 1, 2, 1`. 观察五次请求的条目数，区别于供应商报告的缓存用量。 |
@@ -39,7 +39,7 @@ For the full first run, see the [five-branch example](../README.md#run-your-firs
 | How do I configure it? | [配置](CONFIG.md) · [字段表](CONTRACT.md) · [运行指南](RUNBOOK.md) · [宏](MACROS.md) | [Registry](../kernel/src/contract/) |
 | What goes to the model? | [模型轮](HOST-LLM.md) · [组装](REQUEST-ASSEMBLY.md) · [预算](BUDGET.md) | [Input tests](../kernel/tests/w5_input.rs) |
 | When can the host act? | [流式处理](STREAM-DRAIN.md) · [协议](PROTOCOLS.md) · [传输](TRANSPORT.md) | [Stream tests](../kernel/tests/w3_stream.rs) |
-| Which frame is current? | [主动视觉](ACTIVE-VISION.md) · [时间线](TIMELINE.md) · [图像编码](ENCODINGS.md) · [变化检测](CHANGE.md) · [追踪](TRACKING.md) | [Video tests](../kernel/tests/verify_video.rs) |
+| Which frame is current? | [时间线](TIMELINE.md) · [图像编码](ENCODINGS.md) · [变化检测](CHANGE.md) · [追踪](TRACKING.md) | [Video tests](../kernel/tests/verify_video.rs) |
 | How does a device connect? | [设备协议](ADAPTER-PROTOCOL.md) · [坐标](COORDINATES.md) | [Chrome adapter](../browser/adapter.mjs) |
 | What persists? | [归档](ARCHIVE-HOST.md) · [恢复指南](RECOVERY.md) · [访问控制](CONTEXT-ACL.md) · [来源](PROVENANCE.md) | [Recovery tests](../kernel/tests/host_recovery.rs) |
 | What can I safely run? | [Operator safety](../SECURITY.md) · [策略](SECURITY.md) · [托管程序](MANAGED.md) | [Security tests](../kernel/tests/security.rs) |

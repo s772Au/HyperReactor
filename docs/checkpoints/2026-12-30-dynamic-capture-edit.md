@@ -1,5 +1,7 @@
 # 运行中采集配置热编辑验证（2026-12-30）
 
+> 历史注记（2027-01-02）：独立的 `view` 核心工具已被移除；本文验证的 `tg set` 采集配置编辑与下一轮生效语义仍适用。下文保留当时的测试记录。
+
 ## 结论
 
 本检查点通过真实 Host 管理入口的 `tg set` 验证 `capture.feeds[*].roi.*`、`window.preroll_ms`/`window.fps`、`formats` 和 `capture.budget.max_images`/`max_bytes` 的 drain 热编辑。没有确认实现缺陷，未修改任何产品源码；仅新增 `kernel/tests/dynamic_capture_edit.rs` 与本检查点文档。
