@@ -1,7 +1,7 @@
 # 当前主线
 
-更新时间：2027-01-02 08:16 UTC
-核验基线：`origin/main` `0f9762f78da20ea327e03914c2d61082391d770f`
+更新时间：2027-01-02 08:26 UTC
+核验基线：`origin/main` `9d7cb69496ee5014a4bced0b6c4d11d101a962cf`
 
 ## 已核验完成
 
@@ -357,3 +357,9 @@
 - 自 06:38 UTC 以来：#1199 `f834ca0f` 已合入并验证；#1204 `9cc9e26b`、#1208 `42ad4a0d`、#1211 `04bcf8a8`、#1214 `0f9762f7` 四笔研究/权重/manifest 提交与 `d29e2327` 文档提交已合入。当前 main 的 public checkpoint 安全测试本地 15 passed。
 - 维护方已关闭未合并的测试-only PR：#1198、#1200、#1201、#1202、#1203、#1205、#1206、#1207、#1209、#1210、#1213、#1215、#1217（不含本账本 #1197）；本线未代维护方关闭任何 Issue。
 - 待复核候选结论：triggers 终态结算仅覆盖 CatchUp `owed/owed_due`（`docs/HOST.md`/`docs/CONFIG.md` 明确该范围）；终态残留 `pending_due/trailing_due` 在 TickLedger 中作为 pending 保留、守恒式仍成立，不占跨槽债务预算也不可再发射，维持既有 P3 观测性残余判断，不改变公开契约、不做代码修改。
+
+## 2027-01-02 QA 治理续记（08:26 UTC）
+
+- 核验基线为 `origin/main` `9d7cb69496ee5014a4bced0b6c4d11d101a962cf`（#1218 research 合入；此前 `0f9762f7` #1214）。当前开放 PR 2 个：**#1194**（test-only，core/trigger-regression/unix-adapter 三项 CI 已成功，非 QA 认领）与 **#1197**（本账本刷新，docs-only）；开放 Issue 9 个（QA 机械关闭 0）；无活动代码认领，仅 `docs/coordination/`。
+- **#1218 已合入 `9d7cb694`**（`research: add top6-ensemble distillation diagnostic (seeds 233/234)`，原 head `2df237d4`，base `0f9762f7`）：仅 research 权重/manifest/docs 与脚本，manifest 212 项、九种状态，原 head 的 public loader 安全测试 15 passed；不改变运行时授权或生产代码。
+- 此前 08:16 UTC 快照将 #1218 列为开放 PR，现由本条目取代；其余合并/关闭事实保持。

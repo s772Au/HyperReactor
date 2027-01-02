@@ -1,7 +1,7 @@
 # 合并队列
 
-更新时间：2027-01-02 08:16 UTC
-核验基线：`origin/main` `0f9762f78da20ea327e03914c2d61082391d770f`
+更新时间：2027-01-02 08:26 UTC
+核验基线：`origin/main` `9d7cb69496ee5014a4bced0b6c4d11d101a962cf`
 
 ## 候选条件
 
@@ -80,3 +80,8 @@
 - 核验基线为 `origin/main` `0f9762f78da20ea327e03914c2d61082391d770f`。当前开放 PR 3 个：**#1194**（test-only，head `54ee2436`，三项 CI 成功，非 QA 认领）、**#1218**（research: top6-ensemble distillation seeds 233/234，head `2df237d4`；manifest 212 项、loader 安全测试 15 passed；非 QA 认领）与 **#1197**（本账本刷新，docs-only）；开放 Issue 9 个，无活动代码认领，仅 `docs/coordination/`。
 - 最近合入：#1214 `0f9762f7`（research）、#1211 `04bcf8a8`、#1208 `42ad4a0d`、#1204 `9cc9e26b`（research/manifest）、`d29e2327`（docs project decisions）、#1199 `f834ca0f`（public checkpoint loader 前缀 negative-control 状态），以及此前 #1178/#1179/#1183/#1187；当前 main 的 public checkpoint 安全测试 15 passed。
 - #1198/#1200/#1201/#1202/#1203/#1205/#1206/#1207/#1209/#1210/#1213/#1215/#1217 已由维护方关闭未合并；本线不自动关闭 Issue，当前无待合入 QA 候选。
+
+## 2027-01-02 QA 治理续记（08:26 UTC）
+
+- 核验基线为 `origin/main` `9d7cb69496ee5014a4bced0b6c4d11d101a962cf`。当前开放 PR 2 个：**#1194**（test-only，非 QA 认领）与 **#1197**（本账本刷新，docs-only）；开放 Issue 9 个，无活动代码认领。
+- 最近合入：**#1218 `9d7cb694`**（research: top6-ensemble distillation seeds 233/234；manifest 212 项、原 head loader 安全测试 15 passed；仅 research 文件）；此前 #1214 `0f9762f7`、#1211 `04bcf8a8`、#1208 `42ad4a0d`、#1204 `9cc9e26b`、`d29e2327`、#1199 `f834ca0f` 保持。
