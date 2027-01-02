@@ -1998,3 +1998,68 @@ fn a_program_round_and_a_model_round_end_without_outside_input() {
          request is sent"
     );
 }
+
+// ---- device.act_ttl_ms: the adapter ceiling and the round validity cap ------
+
+#[test]
+fn device_act_ttl_ceiling_is_parsed_or_null_from_config() {
+    // docs/CONFIG.md: device.act_ttl_ms is a nullable uint that defaults to
+    // null ("the device decides"). The field was documented and registered
+    // but no test pinned either the default or the JSON forms.
+    assert_eq!(HostConfig::default().device.act_ttl_ms, None);
+    let configured =
+        HostConfig::from_json_str(r#"{"device":{"url":"page.html","act_ttl_ms":250}}"#)
+            .expect("a device act_ttl_ms ceiling parses");
+    assert_eq!(configured.device.act_ttl_ms, Some(250));
+    let cleared = HostConfig::from_json_str(r#"{"device":{"url":"page.html","act_ttl_ms":null}}"#)
+        .expect("an explicit null act_ttl_ms parses");
+    assert_eq!(cleared.device.act_ttl_ms, None);
+}
+
+#[test]
+fn act_ttl_carries_the_device_ceiling_capped_by_round_validity() {
+    let _serial = serial();
+    // The bridge hands the adapter the earlier of the round's remaining
+    // validity deadline and the host-wide device.act_ttl_ms ceiling, or None
+    // when neither applies (docs/CONFIG.md device.act_ttl_ms).
+    let cases: [(Option<u64>, Option<u64>, Option<u64>); 4] = [
+        (None, None, None),
+        (None, Some(40), Some(40)),
+        (Some(250), None, Some(250)),
+        (Some(250), Some(40), Some(40)),
+    ];
+    for (ceiling_ms, max_age_ms, expected) in cases {
+        let label = format!("ceiling={ceiling_ms:?} max_age={max_age_ms:?}");
+        let inner = Arc::new(RecordingDevice::new(scene("https://example.com/app", 1, 1)));
+        let program: ProgramFn = Arc::new(|ctx: &mut ProgramCtx| {
+            let _ = ctx.act(Action::Click { x: 10, y: 20 });
+            Ok(())
+        });
+        let clock = Arc::new(ManualClock::new(NOW));
+        let mut host = loop_host_with(
+            inner.clone(),
+            registry_with("predict", concurrent(), program),
+            clock,
+            None,
+            |config| config.device.act_ttl_ms = ceiling_ms,
+        );
+        settle_scene(&mut host);
+        let mut trigger = once_program();
+        trigger.validity.max_age_ms = max_age_ms;
+        host.register(0, Ring::Reactor, Rights::ALL, Arc::new(trigger), NOW)
+            .unwrap();
+
+        let (found, at) = run_until(&mut host, WATCHDOG, |events| {
+            count(events, EventKind::EffectApplied) >= 1
+                && count(events, EventKind::RoundFinished) >= 1
+        });
+        assert!(found, "{label}: the click was never applied");
+        assert!(at < BOUND, "{label}: within the bound ({at:?})");
+        let acts = inner.acts();
+        assert_eq!(acts.len(), 1, "{label}: one act reached the adapter");
+        assert_eq!(
+            acts[0].ttl_ms, expected,
+            "{label}: the adapter sees the capped act ttl_ms"
+        );
+    }
+}
