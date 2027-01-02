@@ -1,6 +1,6 @@
 # HyperReactor checkpoint bundle - 2027-01-01
 
-This directory contains 200 small, non-empty Torch checkpoints from the two GPUHub training runs, totaling 105,099,120 bytes. Every entry is listed in manifest.json with its source artifact, byte count, SHA-256 and review status.
+This directory contains 202 small, non-empty Torch checkpoints from the two GPUHub training runs, totaling 107,493,378 bytes. Every entry is listed in manifest.json with its source artifact, byte count, SHA-256 and review status.
 
 ## Intended use
 
@@ -224,4 +224,5 @@ The seeds223/224 hidden64 partial-revision wave is documented in [../evidence/SL
 ## SLUE-HVB calibrated-small stability diagnostic
 
 The seeds225/226 stability wave is documented in [../evidence/SLUE-HVB-ASR-CALIBRATED-SMALL-STABILITY-SEEDS225-20270102.md](../evidence/SLUE-HVB-ASR-CALIBRATED-SMALL-STABILITY-SEEDS225-20270102.md). Mean accuracy/F1 are 0.941667/0.941666, selective accuracy/coverage are 0.983468/0.935567 and p95 is 0.195861 ms. Per-seed thresholds diverge .80/.85, so both 1,197,129-byte checkpoints are diagnostic-negative-control, query/none-only and effect-free.
+
 
