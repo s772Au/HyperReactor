@@ -1,0 +1,207 @@
+{
+  "schema": "hyperreactor.mot17.geometry-motion-wave/2",
+  "generated_utc": "2027-01-02",
+  "sequence": "MOT17-02-FRCNN",
+  "source": "Lekim89/MOT17 ground-truth track-conditioned geometry, MOT17-02-FRCNN",
+  "source_url": "https://huggingface.co/datasets/Lekim89/MOT17",
+  "oracle_box_condition": true,
+  "execution_authorized": false,
+  "effect_invoked": false,
+  "receipt_order_strict": true,
+  "status": "diagnostic-negative-control",
+  "constant_velocity": {
+    "ade_px": 1.4980151653289795,
+    "fde_px": 2.5063891410827637,
+    "p95_fde_px": 9.302923202514648
+  },
+  "geometry_model_mean": {
+    "ade_px": 38.07816696166992,
+    "fde_px": 39.08974647521973,
+    "p95_fde_px": 116.44281768798828,
+    "p95_ms_head_only": 0.1187504269182682,
+    "p99_ms_head_only": 0.12857599183917046
+  },
+  "deltas_vs_constant_velocity": {
+    "ade_px": 36.58015179634094,
+    "fde_px": 36.58335733413696,
+    "p95_fde_px": 107.13989448547363
+  },
+  "checkpoints": [
+    {
+      "server": "GPUHub-A",
+      "seed": 381,
+      "checkpoint": "mot17-geometry-motion-reseed3-gpuhub-a-20270102.pt",
+      "bytes": 55551,
+      "checkpoint_sha256": "1c64a2fd285d35bed03a50a4e5a3540005f6b4bb79baf883b1653dae39f345cc"
+    },
+    {
+      "server": "GPUHub-B",
+      "seed": 382,
+      "checkpoint": "mot17-geometry-motion-reseed3-gpuhub-b-20270102.pt",
+      "bytes": 55551,
+      "checkpoint_sha256": "be952e05abf688fe5177d04aacfb08157fcff584043f62f956c960ccb26228d5"
+    }
+  ],
+  "training_results": [
+    {
+      "schema": "hyperreactor.mot17.geometry-motion-head/1",
+      "source": "Lekim89/MOT17 ground-truth track-conditioned geometry, MOT17-02-FRCNN",
+      "source_url": "https://huggingface.co/datasets/Lekim89/MOT17",
+      "sequence": "MOT17-02-FRCNN",
+      "oracle_box_condition": true,
+      "seed": 381,
+      "train_samples": 436,
+      "dev_samples": 596,
+      "metrics": {
+        "geometry_model": {
+          "ade_px": 39.724430084228516,
+          "fde_px": 41.47541046142578,
+          "p95_fde_px": 132.95761108398438
+        },
+        "constant_velocity": {
+          "ade_px": 1.4980151653289795,
+          "fde_px": 2.5063891410827637,
+          "p95_fde_px": 9.302923202514648
+        },
+        "ade_delta_vs_constant_velocity_px": 38.226414918899536,
+        "fde_delta_vs_constant_velocity_px": 38.96902132034302,
+        "p95_fde_delta_vs_constant_velocity_px": 123.65468788146973,
+        "p95_ms_head_only": 0.1247406005859375,
+        "p99_ms_head_only": 0.13847777247428894
+      },
+      "contract": {
+        "events": [
+          {
+            "case": "complete_final",
+            "status": "suggestion",
+            "execution_authorized": false
+          },
+          {
+            "case": "partial_history",
+            "status": "defer",
+            "execution_authorized": false
+          },
+          {
+            "case": "stale_scene",
+            "status": "abstain",
+            "execution_authorized": false
+          },
+          {
+            "case": "cancelled",
+            "status": "abstain",
+            "execution_authorized": false
+          },
+          {
+            "case": "low_visibility",
+            "status": "abstain",
+            "execution_authorized": false
+          }
+        ],
+        "all_effect_free": true,
+        "receipt_order_strict": true
+      },
+      "provenance": {
+        "annotation_sha256": "c013c83274ae1193b111b636fcbd0b4408096edb6927ecb91ea78b8beaa5deee",
+        "det_sha256": "bbf9bc5e8fc40d7c6408385efa2a6794d12c3d09b57527eeebf90c055539bb2b",
+        "frame_count": 600,
+        "train_track_count": 33,
+        "dev_track_count": 29,
+        "observation_frames": 8,
+        "forecast_frames": 4
+      },
+      "timing": {
+        "wall_seconds_total": 9.247379163047299
+      },
+      "device": "cuda:0",
+      "limitations": [
+        "Track-conditioned ground-truth boxes are used, so detector errors and association are not measured.",
+        "This is a single-camera, one-sequence geometry-only research head and has no calibration or 3D state.",
+        "Raw frames and crops remain private and the head is advisory-only."
+      ],
+      "checkpoint_sha256": "1c64a2fd285d35bed03a50a4e5a3540005f6b4bb79baf883b1653dae39f345cc"
+    },
+    {
+      "schema": "hyperreactor.mot17.geometry-motion-head/1",
+      "source": "Lekim89/MOT17 ground-truth track-conditioned geometry, MOT17-02-FRCNN",
+      "source_url": "https://huggingface.co/datasets/Lekim89/MOT17",
+      "sequence": "MOT17-02-FRCNN",
+      "oracle_box_condition": true,
+      "seed": 382,
+      "train_samples": 436,
+      "dev_samples": 596,
+      "metrics": {
+        "geometry_model": {
+          "ade_px": 36.43190383911133,
+          "fde_px": 36.70408248901367,
+          "p95_fde_px": 99.92802429199219
+        },
+        "constant_velocity": {
+          "ade_px": 1.4980151653289795,
+          "fde_px": 2.5063891410827637,
+          "p95_fde_px": 9.302923202514648
+        },
+        "ade_delta_vs_constant_velocity_px": 34.93388867378235,
+        "fde_delta_vs_constant_velocity_px": 34.19769334793091,
+        "p95_fde_delta_vs_constant_velocity_px": 90.62510108947754,
+        "p95_ms_head_only": 0.11276025325059891,
+        "p99_ms_head_only": 0.11867421120405197
+      },
+      "contract": {
+        "events": [
+          {
+            "case": "complete_final",
+            "status": "suggestion",
+            "execution_authorized": false
+          },
+          {
+            "case": "partial_history",
+            "status": "defer",
+            "execution_authorized": false
+          },
+          {
+            "case": "stale_scene",
+            "status": "abstain",
+            "execution_authorized": false
+          },
+          {
+            "case": "cancelled",
+            "status": "abstain",
+            "execution_authorized": false
+          },
+          {
+            "case": "low_visibility",
+            "status": "abstain",
+            "execution_authorized": false
+          }
+        ],
+        "all_effect_free": true,
+        "receipt_order_strict": true
+      },
+      "provenance": {
+        "annotation_sha256": "c013c83274ae1193b111b636fcbd0b4408096edb6927ecb91ea78b8beaa5deee",
+        "det_sha256": "bbf9bc5e8fc40d7c6408385efa2a6794d12c3d09b57527eeebf90c055539bb2b",
+        "frame_count": 600,
+        "train_track_count": 33,
+        "dev_track_count": 29,
+        "observation_frames": 8,
+        "forecast_frames": 4
+      },
+      "timing": {
+        "wall_seconds_total": 7.281527411192656
+      },
+      "device": "cuda:0",
+      "limitations": [
+        "Track-conditioned ground-truth boxes are used, so detector errors and association are not measured.",
+        "This is a single-camera, one-sequence geometry-only research head and has no calibration or 3D state.",
+        "Raw frames and crops remain private and the head is advisory-only."
+      ],
+      "checkpoint_sha256": "be952e05abf688fe5177d04aacfb08157fcff584043f62f956c960ccb26228d5"
+    }
+  ],
+  "limitations": [
+    "Track-conditioned ground-truth boxes leave detector proposal and association errors unmeasured.",
+    "Single-camera, one-sequence geometry-only head with no calibration or 3D state.",
+    "The geometry residual is dramatically worse than constant velocity and is retained only as a negative-control diagnostic.",
+    "All Trigger replay is effect-free and raw frames/crops remain private."
+  ]
+}

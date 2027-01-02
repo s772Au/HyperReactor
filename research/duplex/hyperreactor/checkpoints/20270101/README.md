@@ -163,3 +163,8 @@ The independent seeds-361/362 target-presence wide wave is documented in [eviden
 
 The independent seeds-371/372 wave is documented in [evidence/MOT17-TARGET-PRESENCE-WIDE-RESEED4-20270102.md](evidence/MOT17-TARGET-PRESENCE-WIDE-RESEED4-20270102.md) and [evidence/mot17-target-presence-wide-reseed4-20270102.json](evidence/mot17-target-presence-wide-reseed4-20270102.json). Mean focal accuracy is 0.952732, F1 0.927093 and AUROC 0.989228, with head-only p95 0.272687 ms. Seed variance is large and both means regress reseed3, so both 123,321-byte checkpoints are `diagnostic-negative-control` artifacts.
 
+
+
+## MOT17 geometry-motion reseed3 diagnostic
+
+The independent seeds-381/382 geometry-motion wave is documented in [evidence/MOT17-GEOMETRY-MOTION-RESEED3-20270102.md](evidence/MOT17-GEOMETRY-MOTION-RESEED3-20270102.md) and [evidence/mot17-geometry-motion-reseed3-20270102.json](evidence/mot17-geometry-motion-reseed3-20270102.json). Mean ADE/FDE/p95 FDE are 38.078167/39.089746/116.442818 px versus constant velocity 1.498015/2.506389/9.302923 px. Both 55,551-byte checkpoints are `diagnostic-negative-control` artifacts because quality regresses sharply despite sub-millisecond head latency. Oracle-box and effect-free limitations remain explicit.

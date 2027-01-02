@@ -1,8 +1,8 @@
 {
   "schema": "hyperreactor.checkpoint-bundle/v1",
   "generated_utc": "2027-01-02",
-  "count": 178,
-  "total_bytes": 88647726,
+  "count": 180,
+  "total_bytes": 88758828,
   "scope": "Non-empty Torch checkpoints below 5 MB from the two GPUHub training runs",
   "loading": "Use the public source adapters and torch.load(path, map_location=\"cpu\", weights_only=True) for inspection. Checkpoints are advisory artifacts and do not authorize effects.",
   "exclusions": [
@@ -1257,6 +1257,20 @@
       "source_artifact": "MOT17-TARGET-PRESENCE-WIDE-RESEED4-WAVE-20270102/mot17-target-presence-wide-gpuhub-b-20270101/result.pt",
       "bytes": 123321,
       "sha256": "ccbec258119630c320ebb88e3f9b54f2daa0e1faadbbbb798d82ab0d33437041",
+      "status": "diagnostic-negative-control"
+    },
+    {
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/mot17-geometry-motion-reseed3-gpuhub-a-20270102.pt",
+      "source_artifact": "MOT17-GEOMETRY-MOTION-RESEED3-WAVE-20270102/mot17-geometry-motion-gpuhub-a-20270101/result.pt",
+      "bytes": 55551,
+      "sha256": "1c64a2fd285d35bed03a50a4e5a3540005f6b4bb79baf883b1653dae39f345cc",
+      "status": "diagnostic-negative-control"
+    },
+    {
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/mot17-geometry-motion-reseed3-gpuhub-b-20270102.pt",
+      "source_artifact": "MOT17-GEOMETRY-MOTION-RESEED3-WAVE-20270102/mot17-geometry-motion-gpuhub-b-20270101/result.pt",
+      "bytes": 55551,
+      "sha256": "be952e05abf688fe5177d04aacfb08157fcff584043f62f956c960ccb26228d5",
       "status": "diagnostic-negative-control"
     }
   ]
