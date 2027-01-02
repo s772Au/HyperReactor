@@ -1,6 +1,6 @@
 # HyperReactor checkpoint bundle - 2027-01-01
 
-This directory contains 238 small, non-empty Torch checkpoints from the two GPUHub training runs, totaling 126,910,294 bytes. Every entry is listed in manifest.json with its source artifact, byte count, SHA-256 and review status.
+This directory contains 242 small, non-empty Torch checkpoints from the two GPUHub training runs, totaling 131,700,730 bytes. Every entry is listed in manifest.json with its source artifact, byte count, SHA-256 and review status.
 
 ## Intended use
 
@@ -301,3 +301,8 @@ The evaluation-only wave is documented in [../evidence/SLUE-HVB-ASR-STUDENT-SEED
 ## MOT17 proposal-calibration adapt350 with seen-replay weighting seeds 439/440 (diagnostic)
 
 The replay wave is documented in [../evidence/MOT17-PROPOSAL-CALIBRATION-ADAPT-REPLAY-20270102.md](../evidence/MOT17-PROPOSAL-CALIBRATION-ADAPT-REPLAY-20270102.md). Under the adapt350 protocol, upweighting seen-sequence samples (2.0/4.0 vs target 1.0 per-example BCE) does not mitigate forgetting: replay2 gives 05 F1/AUROC .975408/.884406 and seen10 .879660<raw .883756 (threshold range .03); replay4 gives .972234/.858522, seen10 .867936 and range .10. Both diagnostic_only (gate b,c; replay4 also e) and forgetting-mitigation hypothesis not supported. Four 15,977-byte checkpoints diagnostic; raw baseline identical to adapt (.62); 05 no longer unseen; old all-837 not comparable; advisory/effect-free only.
+
+
+## SLUE-HVB top6-ensemble distillation with training-time feature augmentation seeds 241/242 (diagnostic)
+
+The feature-augmentation wave is documented in [../evidence/SLUE-HVB-ASR-ENSEMBLE-DISTILL-FEATURE-AUG-SEEDS241-20270102.md](../evidence/SLUE-HVB-ASR-ENSEMBLE-DISTILL-FEATURE-AUG-SEEDS241-20270102.md). On the fixed 192-hidden top6-distilled single-head protocol, training-only fused-feature augmentation (Gaussian noise std .05 or inverted dropout p .10) does not shrink the corrupt gap: feat_noise_005 mean clean/corrupt .950000/.910417 and feat_dropout_010 .943750/.914583 vs teacher same-run .958333/.929167 and quoted four-seed .955208/.918750; corrupt gaps .018750/.014583 vs quoted .010417. Both mixed_diagnostic (candidate_variants=[]); four 1,197,565-byte (noise) / 1,197,653-byte (dropout) checkpoints are diagnostic. Initial path failure fixed and rerun; final tasks done/leases empty/remote cleaned; advisory/effect-free only.
