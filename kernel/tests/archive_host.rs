@@ -1789,3 +1789,82 @@ fn model_sql_query_enforces_the_documented_query_and_binding_limits() {
     }
     w.close();
 }
+
+/// ARCHIVE-HOST §13.2: every `sql_query` appends a `QueryWatermark`, the log
+/// keeps at most the latest 256 records, and `clear_query_watermarks` empties
+/// it. Successful records satisfy the watermark invariant.
+#[test]
+fn sql_query_watermarks_keep_only_the_latest_256_records_and_clear() {
+    let host = ArchiveHost::ephemeral().unwrap();
+    let committed = point(vec![system("stable")]);
+    host.commit(None, committed.clone()).unwrap();
+    assert!(host.await_writes(Duration::from_secs(5)));
+    let round = RoundRef::host(host.node_of(&committed).unwrap());
+
+    // 44 refused reads followed by 256 successful reads: after 300 records the
+    // log must contain exactly the newest 256 successes, never the oldest 44.
+    for _ in 0..44 {
+        assert!(matches!(
+            host.sql_query(&round, "", &[]),
+            Err(HostError::Rejected(_))
+        ));
+    }
+    for _ in 0..256 {
+        assert_eq!(
+            host.sql_query(&round, LATEST, &[]).unwrap(),
+            rendered_rows(&["stable"])
+        );
+    }
+    let kept = host.query_watermarks();
+    assert_eq!(kept.len(), 256, "the watermark log keeps 256 records");
+    assert!(
+        kept.iter().all(|record| {
+            record.kind == "tool"
+                && record.state == "Rows"
+                && record.succeeded()
+                && record.reached()
+        }),
+        "only the latest 256 successful records remain"
+    );
+
+    // One more refused read evicts the oldest retained success and stays
+    // bounded; clearing empties the log without touching the archive.
+    assert!(matches!(
+        host.sql_query(&round, "", &[]),
+        Err(HostError::Rejected(_))
+    ));
+    let kept = host.query_watermarks();
+    assert_eq!(kept.len(), 256);
+    assert_eq!(kept.first().unwrap().state, "Rows");
+    assert_eq!(kept.last().unwrap().state, "Rejected");
+    assert!(!kept.last().unwrap().succeeded());
+    assert_eq!(
+        kept.iter().filter(|record| record.state == "Rows").count(),
+        255
+    );
+    host.clear_query_watermarks();
+    assert!(host.query_watermarks().is_empty());
+    assert_eq!(
+        host.sql_query(&round, LATEST, &[]).unwrap(),
+        rendered_rows(&["stable"])
+    );
+    let after_clear = host.query_watermarks();
+    assert_eq!(after_clear.len(), 1);
+    assert_eq!(after_clear[0].state, "Rows");
+    assert!(after_clear[0].succeeded() && after_clear[0].reached());
+
+    // An unwired host records its NoArchive refusal as a tool watermark too.
+    let unwired = ArchiveHost::unwired();
+    assert_eq!(
+        unwired.sql_query(&round, LATEST, &[]).unwrap_err(),
+        HostError::NoArchive
+    );
+    let records = unwired.query_watermarks();
+    assert_eq!(records.len(), 1);
+    assert_eq!(
+        (records[0].kind, records[0].state.as_str()),
+        ("tool", "NoArchive")
+    );
+    assert!(!records[0].succeeded());
+    host.close().unwrap();
+}
