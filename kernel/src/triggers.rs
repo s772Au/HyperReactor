@@ -1301,14 +1301,9 @@ pub(crate) fn diff(before: &TriggerConfig, after: &TriggerConfig) -> Vec<FieldCh
 
 /// The runtime assigns the instance id and the management ceiling.
 fn normalized(config: &TriggerConfig, id: String, ring: crate::Ring) -> Arc<TriggerConfig> {
-    let ring = match ring {
-        crate::Ring::System => crate::contract::config::Ring::System,
-        crate::Ring::Supervisor => crate::contract::config::Ring::Supervisor,
-        crate::Ring::Reactor => crate::contract::config::Ring::Reactor,
-    };
     let mut config = config.clone();
     config.identity.id = id;
-    config.identity.ring = ring;
+    config.identity.ring = ring.into();
     Arc::new(config)
 }
 

@@ -26,15 +26,13 @@ cargo run --locked --manifest-path kernel/Cargo.toml --example encode_dump -- gr
 cargo run --locked --manifest-path kernel/Cargo.toml --example encode_dump -- flow target/flow motion
 ```
 
-Reading a number calls for sharp text. Estimating a trajectory calls for evidence across time. An agent's question can change mid-task. If it can ask to use a tool, why shouldn't it be able to ask for a different view?
-
-In a [separate active vision test](../kernel/tests/active_vision.rs), an authorized model asks for this view on its next turn.
+Reading a number calls for sharp text. Estimating a trajectory calls for evidence across time. An agent's question can change mid-task. A Trigger's pre-input configuration decides which time window and encoding shall shape its next request; when authorized, a model can adjust that configuration through the generic Trigger config editing path.
 
 ```json
-{"mode":"flow","window":{"kind":"preroll","preroll_ms":300,"fps":10}}
+{"window":{"preroll_ms":300,"fps":10},"formats":["flow"]}
 ```
 
-For a turn due at time `T`, the host aims to sample near `T−300 ms`, `T−200 ms`, `T−100 ms` and `T`. Starting the recorder at `T` would add a whole window of delay and show a different interval. The test inspects the next request for one encoded image and the timestamps of the four contributing samples. The temporary view can inform this turn without becoming a permanent cost for every branch that follows it.
+For a turn due at time `T`, the host prepares samples near `T−300 ms`, `T−200 ms`, `T−100 ms` and `T`. Starting the recorder at `T` would add a whole window of delay and show a different interval. Assembly checks the encoded images, actual sample times and completeness markers. The configured observation informs the next request without pretending that every branch sees the same provisional adjustment.
 
 ## When does a decision become obsolete?
 

@@ -41,10 +41,6 @@ impl Intent {
 pub enum IntentKind {
     /// A device effect.
     Effect(Effect),
-    /// Active-view control (G-17): raw, unvalidated `view` tool arguments.
-    /// The host validates them against the Trigger's `view` policy and bounds;
-    /// the parser does not decide permissions or ranges.
-    View(serde_json::Value),
     /// Read-only provenance query (P06/G-16): raw Functions trace arguments.
     /// The host validates the bounded JSON ops, permissions and limits before
     /// reading anything; the parser never grants or mutates state.

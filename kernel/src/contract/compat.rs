@@ -228,8 +228,8 @@ pub mod route {
     use std::fmt;
 
     use crate::contract::config::{
-        BlockKind, BlockSpec, BlockSpec as Block, Effort, FeedSpec, FeedWindow, LatestWindow,
-        Ring, RpmClass, Scale, SourceKind, TriggerConfig,
+        BlockKind, BlockSpec, BlockSpec as Block, FeedSpec, FeedWindow, LatestWindow, Ring,
+        RpmClass, Scale, SourceKind, TriggerConfig,
     };
 
     /// Same field names, types and defaults as the browser host's route.
@@ -485,14 +485,7 @@ pub mod route {
             "validity.max_age_ms",
             "Route.ttl_ms 在浏览器宿主里只做范围校验和展示（browser.rs:239、670），没有接入调度；按审计 A04 的解释映射到动作年龄上限",
         ));
-        config.inference.effort = match route.effort {
-            LegacyEffort::None => Effort::None,
-            LegacyEffort::Low => Effort::Low,
-            LegacyEffort::Medium => Effort::Medium,
-            LegacyEffort::High => Effort::High,
-            LegacyEffort::Xhigh => Effort::Xhigh,
-            LegacyEffort::Max => Effort::Max,
-        };
+        config.inference.effort = route.effort.into();
         lost.push(unmapped(
             "limits",
             "旧浏览器宿主用试验级 budget 作每路 max_fires（browser.rs:283），Route 本身不带；须补上 limits.max_fires 或 limits.expires_at_us",

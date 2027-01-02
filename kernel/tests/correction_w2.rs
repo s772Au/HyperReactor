@@ -445,7 +445,10 @@ fn alternate(spec: &field::FieldSpec, base_value: &Value) -> Option<Value> {
 #[test]
 fn w2_1_field_matrix_governs_every_leaf() {
     let total = FIELDS.len();
-    assert_eq!(total, 103, "CONTRACT.md lists 103 leaves");
+    assert_eq!(
+        total, 96,
+        "CONTRACT.md lists 96 leaves after the view removal"
+    );
     let mut rows = Vec::new();
     let mut failures: Vec<String> = Vec::new();
     for spec in FIELDS {
@@ -585,7 +588,6 @@ fn w2_1_field_matrix_governs_every_leaf() {
         "input.blocks[*].kind",
         "validity.guards[*].kind",
         "target.kind",
-        "view.modes",
     ];
     expected_coupled.sort();
     assert_eq!(

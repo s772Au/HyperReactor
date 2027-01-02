@@ -178,7 +178,6 @@ p50/p95 TTFT=a/bms TTFA=c/dms response=e/fms scope=[provider/model/effort=…/fu
 | `Wait` | 暂存后续意图，等此前的动作、子调用、宏和需取回本轮后处理的操作全部终结，再按原序放行。若还要求前置动作成功，需显式指定 `after` |
 | `End` | 解析器停止接受新命令，本轮进入排空 |
 | `Renew` | 请求续订来源 Trigger，结束本轮时由内核按权限、续订模式和剩余次数裁定 |
-| `View` | 仅 Functions 的 `view` 核心工具：原始参数交给 `host::view::Host::view_intent`，按当前配置快照、`VIEW` 权限、路由图像能力、参数边界与纯观察上限校验。接受后为本 Trigger 的下一次实际模型轮预约临时观察；下一轮 recipe 用保留的 view feed 替换配置 capture feeds，缺帧/预算/能力不支持时显式失败，不静默回退；提交时剥离临时图与注解并保留短省略说明。详见 `docs/ACTIVE-VISION.md` |
 
 **边界（硬）**：`output.actions`（动作白名单，接受适配器名与内核入口名）、`output.macros`、`output.lifecycle`（tg 行映射到 `fire/renew/pause/resume/stop/delete/copy/new`，非生命周期动词在白名单非空时被拒）、`output.max_actions`。越界意图不执行，返回简短错误回执，并发射 `intent.refused` 事件。
 
@@ -273,7 +272,6 @@ Functions 的 `key_down` 与 `hold_key` 共用内核入口，输出白名单仍�
 - `host/mod.rs` 的改动（逐处）：`Host` 增加私有字段 `llm_rounds`、`latency`、`window`、`prepared`、`due`；新增 `prepared_mut`、`latency`、`llm_rounds`；`register` 在模型实例上绑定前缀；`dispatch_turn` 的 `Target::Llm` 分支改为 `llm::start`，并带上该轮的期限；新增私有 `adopt_turn`（转调 `dispatch_turn`）与 `deliver_prepared`；`drive` 在运行器与设备桥之前调用 `llm::pump`；`next_wake_us` 为能自己推进的模型轮给出下一个瞬间；`estop` 调用 `llm::cancel_all`。
 - `host/device_bridge.rs` 的改动（Lead 授权，为修复“中止撤回其它轮次”）：`DeviceBridge` 增加 `held`（按轮次记录按住的键与按钮）；新增 `cancel_pending_for(stream)` 与 `release_for(round, now)`；`submit` 记录 `HoldKey` / `HoldButton` 并在 `KeyUp` / `ButtonUp` 时销账；`estop` 清空账本。`cancel_pending()` 与全量 `Release` 仍只由紧停使用。
 - 当前公开仓库未单独维护 `INTEGRATION.md` 集成对照页；模型轮行为以本页与 `kernel/tests/` 中的回归为准。
-- **主动观察控制面（G-17/G-20）**：`view` 仅作为 Functions 核心工具提供，`view.enabled=false` 或无 `VIEW` 权限时菜单不展示且处理层拒绝；Compact/Symbols 不发函数工具目录，所以本基线不能直接调用 `view`（Ring 2 可用 Functions 专用入口；未增加宏步骤动词）。它接受后只写本 Trigger 的宿主内存预约并服务既有调度器产生的下一次实际模型轮，不新建调度器、不修改来源配置；`range`/`latest` 走共享时间轴持续采样，`preroll` 走原预卷计划且要求当前有 `next_due_us`。G-20 默认一次即弃、有界 TTL/轮数、连续纯观察熔断与临时尾缀剥离见 `docs/ACTIVE-VISION.md`。
 
 ## 9. 模型可见时钟与 Grace/临期提示（P01/P02）
 

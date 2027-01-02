@@ -25,7 +25,7 @@ use crate::{
     },
     contract::{
         TriggerConfig,
-        config::{BlockKind, TargetKind},
+        config::{BlockKind, Effort, TargetKind},
     },
     inference::Protocol,
     prompt::{self, Block, CachePoint, Feed, Kind, Recipe, Sample},
@@ -485,10 +485,6 @@ pub enum AssemblyError {
     /// model, effort or output cap before a stream was opened. Nothing was
     /// sent and no other route was tried.
     RouteRejected(String),
-    /// An accepted ephemeral view could not be delivered exactly as requested
-    /// (missing frames, a short window, or a budget that would alter it). The
-    /// round fails without a request and never falls back to the old recipe.
-    ViewUnavailable { reason: String },
 }
 
 /// What one round sends.
@@ -500,9 +496,8 @@ pub struct Assembled<R = ModelRequest> {
     /// owned copy of a multi-megabyte image suffix here forced a deep clone of
     /// every image URL on each round.
     pub suffix_blocks: usize,
-    /// What the branch commits: the trailing user message for an ordinary
-    /// round; for a round that carried an ephemeral view, the same suffix
-    /// without the view images (and their notes) plus a short omission note.
+    /// What the branch commits: the trailing user message of the assembled
+    /// round.
     pub commit_suffix: Option<CommitSuffix>,
     /// Raw image load of the suffix, for the latency bucket.
     pub image_load: ImageLoad,
@@ -524,8 +519,7 @@ pub struct Assembled<R = ModelRequest> {
 /// the final suffix parts, but image data URLs are not deep-cloned during
 /// assembly: each entry keeps a cheap Arc snapshot of the immutable prepared
 /// block it came from and materializes an independent owned `Value` only at
-/// history commit time. Ephemeral view images are never in the plan, matching
-/// the previous shorter-commit behavior. Materialization always clones URL
+/// history commit time. Materialization always clones URL
 /// strings into fresh Values, so outgoing requests, history/CachePoints and
 /// prepared stores never alias mutable data.
 #[derive(Debug, Clone)]
@@ -542,7 +536,7 @@ enum CommitEntry {
 }
 
 impl CommitSuffix {
-    fn from_parts<'a>(parts: impl IntoIterator<Item = &'a SuffixPart>, omission_note: Option<&str>) -> Option<Self> {
+    fn from_parts<'a>(parts: impl IntoIterator<Item = &'a SuffixPart>) -> Option<Self> {
         let mut entries = Vec::new();
         for part in parts {
             match part {
@@ -560,9 +554,6 @@ impl CommitSuffix {
                     }
                 }
             }
-        }
-        if let Some(note) = omission_note {
-            entries.push(CommitEntry::Text { text: note.to_owned() });
         }
         if entries.is_empty() { None } else { Some(Self { entries }) }
     }
@@ -946,37 +937,6 @@ pub fn core_tools() -> Vec<Value> {
         tool("display", "Show text on the HUD.", text_only.clone()),
         tool("announce", "Speak and show text.", text_only.clone()),
         tool("capture", "Capture the current view.", object(json!({}), &[])),
-        tool("view", "Choose the observation for this Trigger's NEXT model round(s). Presets fix the encoding: wide=raw full view; roi=raw physical-pixel crop (roi required); flow=flow; burst_rgb=rgb time-multiplex; burst_grid=2x2 trail grid. flow/burst_rgb/burst_grid need a sampled window (kind=range or preroll with fps) yielding at least 2/3/4 frames. window: {kind:'latest',count,max_age_ms} | {kind:'at',at_ms<=0} | {kind:'range',range_ms:[a,b<=0],fps} | {kind:'preroll',preroll_ms,fps}. Optional ttl_ms (default view.max_ttl_ms) and ttl_turns (default 1). Only this Trigger is affected; observations are ephemeral, never enter committed history, and fall back to the configured recipe after TTL/turns. Requires view.enabled and the view right; invalid or unavailable requests are refused, never replaced by old images.", object(json!({
-            "mode": {"type": "string", "enum": ["wide", "roi", "flow", "burst_rgb", "burst_grid"]},
-            "roi": {
-                "type": "object",
-                "description": "Physical-pixel rectangle; required for mode=roi, forbidden otherwise.",
-                "properties": {
-                    "x": {"type": "integer", "minimum": 0},
-                    "y": {"type": "integer", "minimum": 0},
-                    "w": {"type": "integer", "minimum": 1},
-                    "h": {"type": "integer", "minimum": 1},
-                },
-                "required": ["x", "y", "w", "h"],
-                "additionalProperties": false,
-            },
-            "window": {
-                "type": "object",
-                "properties": {
-                    "kind": {"type": "string", "enum": ["latest", "at", "range", "preroll"]},
-                    "count": {"type": "integer", "minimum": 1, "maximum": 8},
-                    "max_age_ms": {"type": "integer", "minimum": 1},
-                    "at_ms": {"type": "integer"},
-                    "range_ms": {"type": "array", "items": {"type": "integer"}, "minItems": 2, "maxItems": 2},
-                    "preroll_ms": {"type": "integer", "minimum": 1},
-                    "fps": {"type": "number"},
-                },
-                "required": ["kind"],
-                "additionalProperties": false,
-            },
-            "ttl_ms": {"type": "integer", "minimum": 1, "description": "Lifetime of the reservation; defaults to view.max_ttl_ms."},
-            "ttl_turns": {"type": "integer", "minimum": 1, "description": "How many actual next rounds may consume it; default 1."},
-        }), &["mode", "window"])),
         tool("any", "Click exactly one visible candidate from the given object ids. `count` must be 1; multi-select is not supported.", object(json!({
             "ids": {
                 "type": "array",
@@ -1117,7 +1077,6 @@ pub const BASE_CORE_TOOLS: &[&str] = &[
     "display",
     "announce",
     "capture",
-    "view",
     "signal",
     "call",
     "reply",
@@ -1168,13 +1127,6 @@ pub fn allowed_core_names(
     let mut names = core_tool_names_for(host, ring, protocol);
     if names.contains("macro") && !trigger_has_usable_macro(host, handle) {
         names.remove("macro");
-    }
-    if names.contains("view") {
-        let enabled = host.kernel().permits(handle, crate::Rights::VIEW)
-            && host.kernel().config(handle).is_some_and(|config| config.view.enabled);
-        if !enabled {
-            names.remove("view");
-        }
     }
     names
 }
@@ -1415,36 +1367,11 @@ fn assemble_with<R>(
     }
 
     let source = turn.source();
-    let view_feed_id = crate::prompt::VIEW_FEED_ID | crate::prompt::CAPTURE_FEED_ID_OFFSET;
-    let view_active = round.view.is_some();
-    let view_omission_note = round.view.as_ref().map(|view| {
-        format!(
-            "[host] ephemeral view observation omitted from committed history: mode={}; format={}; window={}; source={}; round={}",
-            view.spec.mode.name(),
-            view.spec.format(),
-            view.spec.window_label(),
-            host.trigger_label(source),
-            round.id.get(),
-        )
-    });
     let prepared = RoundInputs::new(
         &round.prepared,
         host.staged_for_round(source, round.version.get()),
         host.scene().generation,
     );
-    let view_urls: std::collections::HashSet<&str> = if view_active {
-        prepared
-            .get(view_feed_id)
-            .and_then(|block| match &block.sample {
-                PreparedSample::Images(images) => Some(images.iter().map(|image| image.url.as_str()).collect()),
-                _ => None,
-            })
-            .unwrap_or_default()
-    } else {
-        std::collections::HashSet::new()
-    };
-    let expected_view_images = view_urls.len();
-
     // Capability negotiation for every media feed of the recipe. Unsupported
     // blocks are either omitted with a note and a degradation report, or
     // refused when the block's configuration asks for rejection.
@@ -1561,7 +1488,7 @@ fn assemble_with<R>(
         let tier = key.image_tier.index();
         let scope = format!(
             "{provider}/{model}/effort={}/{}/image_tier={tier}",
-            effort_name(effort),
+            Effort::from(effort).as_str(),
             protocol_name(protocol)
         );
         let stage = host.latency.snapshot(&key);
@@ -1576,7 +1503,6 @@ fn assemble_with<R>(
         };
         missing.clear();
         let mut observation = static_observation;
-        let mut view_missing: Option<String> = None;
 
         // Every feed is resolved through one shared builder in the kernel. A
         // missing frame or an unsupported block yields a note at its position;
@@ -1595,7 +1521,6 @@ fn assemble_with<R>(
                 }
                 match feed.kind {
                     Kind::Frames => {
-                        let is_view_feed = feed.id == view_feed_id;
                         let shared_entry = prepared.get_shared(feed.id);
                         match shared_entry.map(|entry| &entry.block.sample) {
                             Some(PreparedSample::Images(images)) if !images.is_empty() => {
@@ -1633,9 +1558,6 @@ fn assemble_with<R>(
                                 let stale_age = block_max_age_us.is_some_and(too_old);
                                 let stale_staged = prepared.staged_only(feed.id) && !capture_staged_valid;
                                 if stale_age || stale_staged {
-                                    if is_view_feed {
-                                        view_missing = Some("the accepted view has no freshly prepared block".to_owned());
-                                    }
                                     missing.push(config_feed_id(feed.id));
                                     Some(Sample::Missing(format!(
                                         "[host] feed {}: no frame in the requested window",
@@ -1681,12 +1603,6 @@ fn assemble_with<R>(
                                 }
                             }
                             _ => {
-                                if is_view_feed {
-                                    view_missing = Some(format!(
-                                        "no prepared block (feed {}) for the accepted view; the round is not sent with a substitute image",
-                                        crate::prompt::VIEW_FEED_ID
-                                    ));
-                                }
                                 missing.push(config_feed_id(feed.id));
                                 Some(Sample::Missing(format!(
                                     "[host] feed {}: no frame in the requested window",
@@ -1774,9 +1690,6 @@ fn assemble_with<R>(
                 &mut resolve,
             )
         };
-        if let Some(reason) = view_missing.take() {
-            return Err(AssemblyError::ViewUnavailable { reason });
-        }
         let mut body = match built {
             Ok(body) => body,
             Err(crate::prompt::BuildError::MissingInput) => {
@@ -1839,19 +1752,11 @@ fn assemble_with<R>(
         if !resolved_origins.is_empty() || !audio_times.is_empty() {
             return Err(AssemblyError::WrongKind);
         }
-        if view_active {
-            for part in parts.iter_mut() {
-                if let SuffixPart::Image { url, origin, ephemeral, .. } = part {
-                    *ephemeral = view_urls.contains(origin.as_ref().map_or(url.as_str(), AsRef::as_ref));
-                }
-            }
-        }
         let mut degradations = base_degradations.clone();
 
         // Capture budget: the host's own knobs and the Trigger's, over the
         // images this round injects. The oldest unpinned image goes first.
         if let Some(config) = config.as_deref() {
-            let budget_before = degradations.len();
             apply_image_budget(
                 &mut parts,
                 config,
@@ -1859,16 +1764,6 @@ fn assemble_with<R>(
                 &limits,
                 &mut degradations,
             );
-            if view_active && degradations.len() > budget_before {
-                let reasons = degradations[budget_before..]
-                    .iter()
-                    .map(|degradation| degradation.reason())
-                    .collect::<Vec<_>>()
-                    .join("; ");
-                return Err(AssemblyError::ViewUnavailable {
-                    reason: format!("the capture budget would alter the accepted view: {reasons}"),
-                });
-            }
         }
 
         // Context window. Compaction that edits committed history needs an
@@ -1905,13 +1800,6 @@ fn assemble_with<R>(
             }
             let dropped =
                 degrade_suffix(host, recipe, &mut parts, tool_defs, max_output, &limits, extras, &mut report);
-            if view_active && dropped > 0 {
-                return Err(AssemblyError::ViewUnavailable {
-                    reason: format!(
-                        "the context window would truncate the accepted view (it lost {dropped} block(s)); the round is not sent"
-                    ),
-                });
-            }
             if dropped > 0 {
                 degradations.push(Degradation::SuffixTruncated {
                     dropped_parts: dropped,
@@ -1942,20 +1830,6 @@ fn assemble_with<R>(
                     .collect(),
             });
         }
-        if view_active {
-            let present = parts
-                .iter()
-                .filter(|part| matches!(part, SuffixPart::Image { ephemeral: true, .. }))
-                .count();
-            if present != expected_view_images || expected_view_images == 0 {
-                return Err(AssemblyError::ViewUnavailable {
-                    reason: format!(
-                        "the accepted view expected {expected_view_images} image(s) but the suffix would carry {present}; the round is not sent"
-                    ),
-                });
-            }
-        }
-
         // The volatile tail was only a token reservation; it must not reach
         // `Assembled.suffix`/`commit_suffix` (CachePoint/history) at all.
         parts.retain(|part| !matches!(part, SuffixPart::Notice { .. }));
@@ -1982,22 +1856,12 @@ fn assemble_with<R>(
             // Lazy history snapshot: capture only small text/metadata and cheap
             // Arc prepared-block origins. Materialization at commit clones own
             // strings into a fresh Value; no multi-megabyte deep copy sits here.
-            let commit_suffix = if view_active {
-                // G-20: the view images and their notes stay ephemeral; the
-                // branch commits the rest of the suffix plus one omission note.
-                CommitSuffix::from_parts(
-                    parts.iter().filter(|part| !part.ephemeral()),
-                    view_omission_note.as_deref(),
-                )
-            } else {
-                CommitSuffix::from_parts(parts.iter(), None)
-            };
+            let commit_suffix = CommitSuffix::from_parts(parts.iter());
             // Record final positions after trimming and annotation insertion, and
             // capture the evidence actually used before the suffix parts move.
             let (evidence_us, evidence_deadline_us, used_images) = evidence_bounds(
                 host,
                 config.as_deref(),
-                round,
                 turn,
                 source,
                 now,
@@ -2023,24 +1887,27 @@ fn assemble_with<R>(
                 // HostConfig); an undeclared policy is ineligible inside prepare.
                 let tool_policy = transport.sends_tools(&provider, &model);
                 let send_tools = tool_policy.unwrap_or(false);
-                shadow_candidate = super::assembly_cache::prepare_shadow(host, super::assembly_cache::ShadowAttempt {
-                    model: &model,
-                    effort: Some(effort_name(effort)),
-                    max_output,
-                    tool_choice: body["tool_choice"].as_str(),
-                    send_tools,
-                    tool_policy_known: tool_policy.is_some(),
-                    instructions: body["instructions"].as_str(),
-                    tools: tool_defs,
-                    tools_present: tools.is_some(),
-                    reader: source.slot() as u32,
-                    shared_images,
-                    recipe: recipe.as_ref(),
-                    suffix: suffix_for_shadow,
-                    suffix_ineligible,
-                    plain_report: &plain_report,
-                    limits: &limits,
-                });
+                shadow_candidate = super::assembly_cache::prepare_shadow(
+                    host,
+                    super::assembly_cache::ShadowAttempt {
+                        model: &model,
+                        effort: Some(Effort::from(effort).as_str()),
+                        max_output,
+                        tool_choice: body["tool_choice"].as_str(),
+                        send_tools,
+                        tool_policy_known: tool_policy.is_some(),
+                        instructions: body["instructions"].as_str(),
+                        tools: tool_defs,
+                        tools_present: tools.is_some(),
+                        reader: source.slot() as u32,
+                        shared_images,
+                        recipe: recipe.as_ref(),
+                        suffix: suffix_for_shadow,
+                        suffix_ineligible,
+                        plain_report: &plain_report,
+                        limits: &limits,
+                    },
+                );
             }
             let mut slots = ImageSlots::new(suffix_index.unwrap_or_default());
             let suffix_value = suffix_item(parts, &mut slots, shared_images);
@@ -2108,7 +1975,6 @@ fn assemble_with<R>(
 fn evidence_bounds(
     host: &Host,
     config: Option<&TriggerConfig>,
-    round: &RoundState,
     turn: &crate::Turn,
     source: crate::Handle,
     now: u64,
@@ -2132,8 +1998,14 @@ fn evidence_bounds(
         if let SuffixPart::Audio { time: Some(time), .. } = part {
             observe_at(time.captured_us, time.deadline_us);
         }
-        if let SuffixPart::Image { captured_us, origin: Some(origin), .. } = part {
-            let bound = config.and_then(|config| frame_evidence_max_age_us(config, round, origin.source.feed));
+        if let SuffixPart::Image {
+            captured_us,
+            origin: Some(origin),
+            ..
+        } = part
+        {
+            let bound =
+                config.and_then(|config| frame_evidence_max_age_us(config, origin.source.feed));
             let deadline_us = bound.map(|age| captured_us.saturating_add(age));
             observe_at(*captured_us, deadline_us);
             // The key was precomputed once at PreparedInputs install from the
@@ -2154,7 +2026,7 @@ fn evidence_bounds(
     // index restores the original capture/deadline. A legacy/unknown history
     // frame under a declared validity or frame-age policy cannot prove its age
     // and fails closed immediately.
-    let history_bound = config.and_then(|config| history_frame_max_age_us(config, round));
+    let history_bound = config.and_then(history_frame_max_age_us);
     let validity = config.is_some_and(|config| config.validity.max_age_ms.is_some());
     let history_policy = history_bound.is_some() || validity;
     let mut unknown_audio_policy = None;
@@ -2271,7 +2143,7 @@ fn evidence_bounds(
 
 /// Conservation bound for a history image whose feeding block is not known
 /// from the URL alone: the strictest frame-age policy currently declared.
-fn history_frame_max_age_us(config: &TriggerConfig, round: &RoundState) -> Option<u64> {
+fn history_frame_max_age_us(config: &TriggerConfig) -> Option<u64> {
     let mut bound: Option<u64> = None;
     let mut tighten = |age: u64| {
         bound = Some(bound.map_or(age, |current| current.min(age)));
@@ -2289,18 +2161,13 @@ fn history_frame_max_age_us(config: &TriggerConfig, round: &RoundState) -> Optio
             tighten(latest.max_age_ms.saturating_mul(1_000));
         }
     }
-    if let Some(view) = &round.view
-        && let Some(latest) = &view.spec.feed.window.latest
-    {
-        tighten(latest.max_age_ms.saturating_mul(1_000));
-    }
     bound
 }
 
 /// Strictest frame age for one recipe feed: its enabled image/video input
 /// blocks and a capture feed's latest-window bound. The earliest deadline is
 /// enforced again at final dispatch by the kernel.
-fn frame_evidence_max_age_us(config: &TriggerConfig, round: &RoundState, feed_id: u32) -> Option<u64> {
+fn frame_evidence_max_age_us(config: &TriggerConfig, feed_id: u32) -> Option<u64> {
     let mut bound = block_frame_max_age_us(config, feed_id);
     let mut tighten = |age_us: u64| {
         bound = Some(bound.map_or(age_us, |current| current.min(age_us)));
@@ -2313,24 +2180,7 @@ fn frame_evidence_max_age_us(config: &TriggerConfig, round: &RoundState, feed_id
             tighten(latest.max_age_ms.saturating_mul(1_000));
         }
     }
-    if feed_id == (crate::prompt::VIEW_FEED_ID | crate::prompt::CAPTURE_FEED_ID_OFFSET)
-        && let Some(view) = &round.view
-        && let Some(latest) = &view.spec.feed.window.latest
-    {
-        tighten(latest.max_age_ms.saturating_mul(1_000));
-    }
     bound
-}
-
-fn effort_name(effort: crate::inference::Effort) -> &'static str {
-    match effort {
-        crate::inference::Effort::None => "none",
-        crate::inference::Effort::Low => "low",
-        crate::inference::Effort::Medium => "medium",
-        crate::inference::Effort::High => "high",
-        crate::inference::Effort::Xhigh => "xhigh",
-        crate::inference::Effort::Max => "max",
-    }
 }
 
 fn protocol_name(protocol: Protocol) -> &'static str {
@@ -2348,11 +2198,6 @@ fn feed_modality(config: Option<&TriggerConfig>, feed: Feed) -> (InputModality, 
             .and_then(Value::as_str)
             == Some("reject")
     };
-    if feed.id == crate::prompt::VIEW_FEED_ID | crate::prompt::CAPTURE_FEED_ID_OFFSET {
-        // An accepted view is never omitted with a note: an unsupported route
-        // must fail the round explicitly rather than send less than asked.
-        return (InputModality::Image, crate::prompt::VIEW_FEED_ID, true);
-    }
     if feed.kind == Kind::Audio {
         let block_id = config_feed_id(feed.id);
         let spec = config.and_then(|c| c.input.blocks.get(block_id as usize));
@@ -2434,8 +2279,6 @@ enum SuffixPart {
         pinned: bool,
         captured_us: u64,
         annotations: Vec<Annotation>,
-        /// A view observation image: never committed to persistent history.
-        ephemeral: bool,
     },
     Audio {
         url: String,
@@ -2523,13 +2366,10 @@ impl SuffixPart {
         matches!(self, Self::Image { .. })
     }
 
-    fn ephemeral(&self) -> bool {
-        matches!(self, Self::Image { ephemeral: true, .. })
-    }
 }
 
 /// Check the actual suffix after the final budget pass. Neither committed
-/// history nor an ephemeral view can replace input from a required source.
+/// history nor a missing observation can replace input from a required source.
 fn require_media(config: &TriggerConfig, parts: &[SuffixPart]) -> Result<(), AssemblyError> {
     for (block, spec) in config.input.blocks.iter().enumerate() {
         if !spec.enabled {
@@ -2550,11 +2390,17 @@ fn require_media(config: &TriggerConfig, parts: &[SuffixPart]) -> Result<(), Ass
             // A repeated reference can render the same frame several times.
             // Distinct slots count even when a stationary scene has identical pixels.
             let mut seen = HashSet::new();
-            let count = parts.iter().filter(|part| matches!(part,
-                SuffixPart::Image { origin: Some(origin), ephemeral: false, .. }
-                    if origin.source.feed == key && !origin.as_ref().trim().is_empty()
-                        && (required == 1 || seen.insert(origin.image_index))
-            )).take(required as usize).count();
+            let count = parts
+                .iter()
+                .filter(|part| {
+                    matches!(part,
+                        SuffixPart::Image { origin: Some(origin), .. }
+                            if origin.source.feed == key && !origin.as_ref().trim().is_empty()
+                                && (required == 1 || seen.insert(origin.image_index))
+                    )
+                })
+                .take(required as usize)
+                .count();
             (feed, count)
         };
         if available < required as usize {
@@ -2644,7 +2490,7 @@ fn suffix_parts(
                 };
                 Some(SuffixPart::Image {
                     origin, width, height, pinned, captured_us, annotations,
-                    ephemeral: false, url,
+                    url,
                 })
             }
             _ => None,
@@ -3219,7 +3065,10 @@ mod tests {
             apply_image_budget(&mut one, &config, &Default::default(), &limits, &mut Vec::new());
             assert_eq!(!one.is_empty(), keep);
         }
-        let history = CommitSuffix::from_parts(parts.iter(), None).unwrap().materialize().unwrap();
+        let history = CommitSuffix::from_parts(parts.iter())
+            .unwrap()
+            .materialize()
+            .unwrap();
         assert_eq!(history["content"][2]["detail"], "low");
         assert!(matches!(&item_of(&history).parts[2], Part::Image(shape) if shape.detail == Detail::Low));
         let content = &suffix_item(parts, &mut ImageSlots::default(), false).unwrap()["content"];
@@ -3292,11 +3141,20 @@ mod tests {
             let evidence_key = image_evidence_key(&images[index].url);
             parts.push(SuffixPart::Image {
                 url: format!("token-{index}"),
-                origin: Some(ImageOrigin { source: Arc::clone(source), image_index: index, detail, evidence_key }),
-                width: 1, height: 1, pinned: false, captured_us: 1, annotations: Vec::new(), ephemeral: false,
+                origin: Some(ImageOrigin {
+                    source: Arc::clone(source),
+                    image_index: index,
+                    detail,
+                    evidence_key,
+                }),
+                width: 1,
+                height: 1,
+                pinned: false,
+                captured_us: 1,
+                annotations: Vec::new(),
             });
         }
-        CommitSuffix::from_parts(parts.iter(), None).unwrap()
+        CommitSuffix::from_parts(parts.iter()).unwrap()
     }
     #[test]
     fn phase12_shared_materialize_immutable_exact_and_invalidates_dead_source() {
@@ -3337,7 +3195,10 @@ mod tests {
                 time: Some(AudioTime { position, captured_us: at, deadline_us: None }),
             };
             let parts = [clip(1), clip(3)];
-            CommitSuffix::from_parts(parts.iter(), None).unwrap().materialize_shared(cache).unwrap()
+            CommitSuffix::from_parts(parts.iter())
+                .unwrap()
+                .materialize_shared(cache)
+                .unwrap()
         };
         let first = record(&mut cache, 42);
         let other = record(&mut cache, 52);
@@ -3405,7 +3266,7 @@ mod tests {
     #[test]
     fn phase12_unshared_audio_fallback_is_fresh_but_equal() {
         let parts = [SuffixPart::Audio { url: "sound".into(), time: None }];
-        let suffix = CommitSuffix::from_parts(parts.iter(), None).unwrap();
+        let suffix = CommitSuffix::from_parts(parts.iter()).unwrap();
         let mut cache = CommitSuffixCache::default();
         let a = suffix.materialize_shared(&mut cache).unwrap();
         let b = suffix.materialize_shared(&mut cache).unwrap();
@@ -3480,9 +3341,20 @@ mod tests {
         assert_eq!(flags,vec![true,false,false],"only explicit true pins; false/absent old history stay unpinned");
         assert!(!item.pinned,"image pin is carried on ImageShape, not fabricated as whole-item pin");
         // The live request suffix stays provider-clean even though its budget part is pinned.
-        let parts=vec![SuffixPart::Image{url:"data:live".to_owned(),origin:None,width:1,height:1,pinned:true,captured_us:1,annotations:Vec::new(),ephemeral:false}];
-        let wire=suffix_item(parts,&mut ImageSlots::default(),false).unwrap();
-        assert!(wire["content"][0].get("pinned").is_none(),"live suffix/wire image part has no host-only marker");
+        let parts = vec![SuffixPart::Image {
+            url: "data:live".to_owned(),
+            origin: None,
+            width: 1,
+            height: 1,
+            pinned: true,
+            captured_us: 1,
+            annotations: Vec::new(),
+        }];
+        let wire = suffix_item(parts, &mut ImageSlots::default(), false).unwrap();
+        assert!(
+            wire["content"][0].get("pinned").is_none(),
+            "live suffix/wire image part has no host-only marker"
+        );
         // Provider-copy sanitizer removes archive marker without mutating its source.
         let stored=Value::Array(vec![history.clone()]);
         let body=crate::inference::Profile::default().request(stored.clone(),Vec::new());
@@ -3701,7 +3573,6 @@ mod tests {
                 pinned: true,
                 captured_us: 10,
                 annotations: Vec::new(),
-                ephemeral: false,
             },
         ];
         let tools_a = vec![
@@ -3754,7 +3625,6 @@ mod tests {
             pinned,
             captured_us: index as u64,
             annotations: Vec::new(),
-            ephemeral: false,
         };
         let mut parts: Vec<SuffixPart> = (0..5000).map(|index| image(index, false)).collect();
         let mut degradations = Vec::new();
@@ -3785,7 +3655,6 @@ mod tests {
             pinned,
             captured_us: index as u64,
             annotations: Vec::new(),
-            ephemeral: false,
         };
         let mut parts: Vec<SuffixPart> = (0..5000).map(|index| image(index, false)).collect();
         let calls = std::cell::Cell::new(0usize);
@@ -3855,7 +3724,6 @@ mod tests {
             pinned,
             captured_us: index as u64,
             annotations: Vec::new(),
-            ephemeral: false,
         };
         let mut no_images = vec![
             SuffixPart::Text {
@@ -3947,7 +3815,6 @@ mod tests {
             pinned,
             captured_us: 0,
             annotations: Vec::new(),
-            ephemeral: false,
         };
         let cost = |part: &SuffixPart| match part {
             SuffixPart::Image { url, .. } if url == "max" => u64::MAX,

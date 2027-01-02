@@ -49,6 +49,6 @@ macro_rules! components {
     };
 }
 components!(
-    identity, source, schedule, limits, target, inference, context, input, capture, view, output,
+    identity, source, schedule, limits, target, inference, context, input, capture, output,
     validity, lifecycle
 );

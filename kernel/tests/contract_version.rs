@@ -60,12 +60,9 @@ fn creation_validates_and_records_the_whole_tree() {
     assert!(event.before.is_none());
     assert_eq!(event.after.as_deref(), Some(&periodic()));
     // A creation records every leaf that exists in this configuration tree.
-    // With the G-17 `view` section the registry has 98 leaves: 60 exist in the
-    // default periodic tree below, and the other 38 live in absent optional
-    // objects (condition, signal, external, program, macro) and in empty
-    // lists (blocks 8, feeds 17, guards 3). Derive both sides from the registry
-    // and the serialized tree instead of hardcoding the count, so adding a
-    // future leaf cannot make this assertion stale again.
+    // Derive both sides from the registry and the serialized tree instead of
+    // hardcoding a count, so adding or removing a field cannot make this
+    // assertion stale again.
     let leaves = leaves_of(&periodic().to_value());
     let recorded: HashSet<FieldPath> = event.changes.iter().map(|c| c.path.clone()).collect();
     let existing: HashSet<FieldPath> = leaves.iter().map(|(path, _)| path.clone()).collect();

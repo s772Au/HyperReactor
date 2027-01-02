@@ -1748,14 +1748,6 @@ fn check_contract(value: &Value, path: FieldPath, base: &str, errors: &mut Vec<C
     }
 }
 
-fn kernel_ring(ring: ContractRing) -> Ring {
-    match ring {
-        ContractRing::System => Ring::System,
-        ContractRing::Supervisor => Ring::Supervisor,
-        ContractRing::Reactor => Ring::Reactor,
-    }
-}
-
 fn instance_id(slot: usize) -> String {
     format!("T{}", slot + 1)
 }
@@ -3487,7 +3479,7 @@ impl HostConfig {
                 index: draft.index,
                 slot,
                 id,
-                ring: kernel_ring(config.identity.ring),
+                ring: config.identity.ring.into(),
                 rights: draft.rights,
                 config: Arc::new(config),
                 grants,

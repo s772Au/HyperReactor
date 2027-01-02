@@ -14,8 +14,8 @@ use super::{
     intents::Queued,
     llm::ModelRound,
 };
-use crate::{Handle, Ring};
 use crate::signals::json_within_limit;
+use crate::{Handle, Ring, contract::config::Ring as ContractRing};
 use serde_json::{Map, Value, json};
 use std::collections::HashMap;
 use std::sync::PoisonError;
@@ -360,11 +360,7 @@ fn safe_meta(text: &str, max: usize) -> Option<String> {
 
 #[cfg(feature = "sqlite")]
 fn ring_name(ring: Ring) -> &'static str {
-    match ring {
-        Ring::System => "system",
-        Ring::Supervisor => "supervisor",
-        Ring::Reactor => "reactor",
-    }
+    ContractRing::from(ring).as_str()
 }
 
 fn trigger_allowed(host: &Host, viewer: &Viewer, target: Handle) -> bool {

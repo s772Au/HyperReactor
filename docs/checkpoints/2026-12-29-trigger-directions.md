@@ -1,5 +1,7 @@
 # 2026-12-29 · 从浏览器实验走向可组合的 Trigger
 
+> 历史注记（2027-01-02）：本文中的独立 `view` 核心工具/主动观察入口后来已被移除；观察统一由 Trigger 预输入配置（`input.blocks`、`capture.feeds`）承担。下文保留当时记录，链接的 [ACTIVE-VISION](../ACTIVE-VISION.md) 为退役存根。
+
 [English roadmap](../../ROADMAP.md) · [设计原则](../DESIGN-COMPASS.md) · [测试入口](../TESTING.md)
 
 **同一项任务可以换浏览器、换采样方法、换本地程序或云端模型。谁有权执行、何时必须停止、结果属于哪一轮，始终要说得清。**

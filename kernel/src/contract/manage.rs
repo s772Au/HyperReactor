@@ -349,7 +349,7 @@ pub fn apply(
     if !exposure.allows(command.op()) {
         return Err(err(
             ErrorCode::Ring,
-            format!("{} may not use `{}`", exposure.ring(), command.op()),
+            format!("{} may not use `{}`", exposure.label(), command.op()),
         ));
     }
     exists(world, operator)?;

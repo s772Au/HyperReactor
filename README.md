@@ -20,7 +20,7 @@ Sample the screen every 100 ms. The model takes 300 ms to propose an action. Can
 
 After the first miss, a model might ask for the frames just before the target appeared. For the next attempt, a local function could track motion and ask for help only when it loses the target. Another agent could spend minutes comparing both approaches and change how future turns are triggered.
 
-Our aim is to let an agent **change how it works while the task is still running**, from a single function call to a long collaboration. That's why we see this runtime as infrastructure for recursive self-improvement at the harness layer. You can experiment with concurrent turns, active vision, streaming actions, permissions and branching context today. Sustained improvement over repeated use is an [open research question](ROADMAP.md).
+Our aim is to let an agent **change how it works while the task is still running**, from a single function call to a long collaboration. That's why we see this runtime as infrastructure for recursive self-improvement at the harness layer. You can experiment with concurrent turns, configurable observation, streaming actions, permissions and branching context today. Sustained improvement over repeated use is an [open research question](ROADMAP.md).
 
 ## Run your first Trigger
 

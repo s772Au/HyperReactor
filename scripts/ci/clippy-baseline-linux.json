@@ -4,7 +4,7 @@
     "rustc": "rustc 1.99.0 (b940084d7 2026-09-28)",
     "cargo": "cargo 1.99.0 (5f94df478 2026-08-27)"
   },
-  "total": 725,
+  "total": 723,
   "counts": {
     "kernel/examples/av_decision/main.rs|clippy::type_complexity": 1,
     "kernel/examples/bench_gperf.rs|clippy::collapsible_if": 1,
@@ -127,8 +127,6 @@
     "kernel/tests/acceptance_wave2.rs|clippy::collapsible_if": 1,
     "kernel/tests/acceptance_wave2.rs|clippy::len_zero": 1,
     "kernel/tests/acceptance_wave2.rs|clippy::too_many_arguments": 2,
-    "kernel/tests/active_vision.rs|clippy::collapsible_if": 1,
-    "kernel/tests/active_vision.rs|clippy::while_let_on_iterator": 1,
     "kernel/tests/admission_edges.rs|clippy::unnecessary_map_or": 1,
     "kernel/tests/admission_edges.rs|clippy::useless_conversion": 1,
     "kernel/tests/audio_file_cli.rs|clippy::too_many_arguments": 1,

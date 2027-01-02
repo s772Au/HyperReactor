@@ -11,16 +11,16 @@
 //! adopted as it stands, and the next model edit continues from the kernel's
 //! version.
 use crate::{
-    Decision, Handle, Kernel, Outcome, Rights, Ring, State, Turn,
+    Decision, Handle, Kernel, Outcome, Rights, State, Turn,
     contract::{
         Actor, ConfigEvent, ConfigEventKind, ConfigStore, ConfigVersion, PatchMode, StateParts,
         TriggerConfig, apply_patch,
         config::{self, BlockKind, BlockSpec, FeedSpec, FeedWindow, LatestWindow, SourceKind, TargetKind},
         manage::{self, BASE_SELF_RIGHTS, Bits, Effect, GrantChange, Host, World},
         perm::{Level, PermStore, Principal, Right, Rings, Seed, Verb, may_manage},
-        tg::{self, Anchor, ErrorCode, Exposure, StopScope, TgCommand, TgError},
+        tg::{self, Anchor, ErrorCode, Exposure, ExposureProfile, StopScope, TgCommand, TgError},
     },
-    inference::{Effort, Protocol},
+    inference::Effort,
     prompt::{Block, CachePoint, Kind},
     triggers::{Event, Source},
 };
@@ -112,6 +112,37 @@ pub fn schema_for(exposure: Exposure) -> Value {
 /// Optional native tool schema for a Functions prefix, generated from the tg grammar.
 pub fn schema() -> Value {
     schema_for(Exposure::complete(config::Ring::System))
+}
+
+impl Exposure {
+    /// Map a Harness Ring to the agent-neutral exposure profiles understood
+    /// by the core parser. Ring policy belongs here in the control plane, not
+    /// in `contract::tg`; the labels keep the existing diagnostics stable.
+    pub fn for_ring(ring: config::Ring) -> Self {
+        match ring {
+            config::Ring::System => Self::with_profile(ExposureProfile::Full, false, "system"),
+            config::Ring::Supervisor => {
+                Self::with_profile(ExposureProfile::ManagedSubset, false, "supervisor")
+            }
+            config::Ring::Reactor => {
+                Self::with_profile(ExposureProfile::RenewalOnly, false, "reactor")
+            }
+        }
+    }
+
+    /// The complete grammar when the host opened it. A Reactor stays
+    /// renewal-only; no Ring profile can widen it.
+    pub fn complete(ring: config::Ring) -> Self {
+        match ring {
+            config::Ring::System => Self::with_profile(ExposureProfile::Full, true, "system"),
+            config::Ring::Supervisor => {
+                Self::with_profile(ExposureProfile::Full, true, "supervisor")
+            }
+            config::Ring::Reactor => {
+                Self::with_profile(ExposureProfile::RenewalOnly, false, "reactor")
+            }
+        }
+    }
 }
 
 pub(crate) fn id(h: Handle) -> String {
@@ -239,41 +270,6 @@ fn handle_of(text: &str, kernel: u64) -> Option<Handle> {
         generation: g.parse().ok()?,
     })
 }
-fn ring_of(ring: Ring) -> config::Ring {
-    match ring {
-        Ring::System => config::Ring::System,
-        Ring::Supervisor => config::Ring::Supervisor,
-        Ring::Reactor => config::Ring::Reactor,
-    }
-}
-fn kernel_ring(ring: config::Ring) -> Ring {
-    match ring {
-        config::Ring::System => Ring::System,
-        config::Ring::Supervisor => Ring::Supervisor,
-        config::Ring::Reactor => Ring::Reactor,
-    }
-}
-fn effort_of(effort: Effort) -> config::Effort {
-    match effort {
-        Effort::None => config::Effort::None,
-        Effort::Low => config::Effort::Low,
-        Effort::Medium => config::Effort::Medium,
-        Effort::High => config::Effort::High,
-        Effort::Xhigh => config::Effort::Xhigh,
-        Effort::Max => config::Effort::Max,
-    }
-}
-fn effort_back(effort: config::Effort) -> Effort {
-    match effort {
-        config::Effort::None => Effort::None,
-        config::Effort::Low => Effort::Low,
-        config::Effort::Medium => Effort::Medium,
-        config::Effort::High => Effort::High,
-        config::Effort::Xhigh => Effort::Xhigh,
-        config::Effort::Max => Effort::Max,
-    }
-}
-
 /// What the reducer needs from the kernel: the Ring directory, admission and
 /// the ids a new instance may take.
 struct Bridge<'a> {
@@ -296,7 +292,7 @@ impl Rings for Bridge<'_> {
         if id(h) != trigger {
             return None;
         }
-        Some(ring_of(self.kernel.ring(h)?))
+        Some(self.kernel.ring(h)?.into())
     }
 }
 impl Host for Bridge<'_> {
@@ -621,7 +617,7 @@ impl History {
                 // committed in. A node the host saved has no Ring.
                 if let Some(node_ring) = info.ring {
                     let ring = kernel.ring(h).ok_or(AnchorRefusal::Denied)?;
-                    if !may_manage(ring_of(ring), ring_of(node_ring)) {
+                    if !may_manage(ring.into(), node_ring.into()) {
                         return Err(AnchorRefusal::Ring);
                     }
                 }
@@ -1560,12 +1556,8 @@ impl Harness {
                 (Some(c), _) => Some((**c).clone()),
                 (None, Some(plan)) => {
                     let (mut c, _) = self.kernel.config_of(&plan.config);
-                    c.inference.effort = effort_of(s.inference.effort);
-                    c.inference.protocol = match s.inference.protocol {
-                        Protocol::Functions => config::Protocol::Functions,
-                        Protocol::Compact => config::Protocol::Compact,
-                        Protocol::Symbols => config::Protocol::Symbols,
-                    };
+                    c.inference.effort = s.inference.effort.into();
+                    c.inference.protocol = s.inference.protocol.into();
                     c.inference.target_ttfa_ms = s.inference.target_ms.map(|n| n.get());
                     c.input.blocks = legacy_blocks(s.recipe.as_deref(), &mut c.capture.feeds);
                     Some(c)
@@ -1633,7 +1625,7 @@ impl Harness {
     /// What a Trigger of this turn may say. A legacy Supervisor without
     /// `enable_management` keeps its old gate: `+` and nothing else.
     fn exposure(&self, t: &Turn) -> Exposure {
-        let ring = ring_of(t.ring());
+        let ring = t.ring().into();
         if t.recipe.as_ref().is_some_and(|r| r.advanced_tg) {
             Exposure::complete(ring)
         } else if ring == config::Ring::Supervisor && self.legacy(t.source) {
@@ -1765,7 +1757,7 @@ impl Harness {
                     {
                         out.insert(
                             "inference".into(),
-                            json!({"effort": effort_of(effort_back(anchor.inference.effort))}),
+                            json!({"effort": anchor.inference.effort}),
                         );
                     }
                 }
@@ -1777,7 +1769,7 @@ impl Harness {
     // Check before preparing edits, allocating a generation, resolving
     // anchors, or forwarding legacy grants outside the contract reducer.
     fn check_scope(&self, who: Handle, target: Handle) -> Result<()> {
-        let ring = ring_of(self.kernel.ring(who).ok_or(Denied)?);
+        let ring = self.kernel.ring(who).ok_or(Denied)?.into();
         if let Some(config) = self.kernel.config(target)
             && !manage::scope_allows(config, &id(who), ring)
         {
@@ -1835,7 +1827,7 @@ impl Harness {
     /// The error for an input longer than the grammar takes: a Trigger that
     /// may only renew gets the ring error, every other one a length error.
     fn over_long(&self, t: &Turn) -> Error {
-        if self.exposure(t).ring() == config::Ring::Reactor {
+        if self.exposure(t).is_renewal_only() {
             Denied
         } else {
             TooLong
@@ -2289,8 +2281,8 @@ impl Harness {
     }
     /// The Ring of the caller has to be able to manage the Ring of the target.
     fn check_direction(&self, who: Handle, target: Handle) -> Result<()> {
-        let issuer = ring_of(self.kernel.ring(who).ok_or(Denied)?);
-        let target = ring_of(self.kernel.ring(target).ok_or(Denied)?);
+        let issuer = self.kernel.ring(who).ok_or(Denied)?.into();
+        let target = self.kernel.ring(target).ok_or(Denied)?.into();
         if self.fault == Some(HarnessFault::Ring) || !may_manage(issuer, target) {
             return Err(Denied);
         }
@@ -2480,8 +2472,8 @@ impl Harness {
                         // effect. That is `stop all`, and it needs what `stop`
                         // needs, judged on the kernel's own state.
                         self.authorized(&id(who), target, Right::whole(Verb::Stop))?;
-                        let issuer = ring_of(self.kernel.ring(who).ok_or(Denied)?);
-                        let subject = ring_of(self.kernel.ring(h).ok_or(Denied)?);
+                        let issuer = self.kernel.ring(who).ok_or(Denied)?.into();
+                        let subject = self.kernel.ring(h).ok_or(Denied)?.into();
                         if !may_manage(issuer, subject) {
                             return Err(Denied);
                         }
@@ -2659,7 +2651,7 @@ impl Harness {
                 Step::Register { h, config, rights, deferred } => {
                     let child = self.kernel.install_instance(
                         h.slot,
-                        kernel_ring(config.identity.ring),
+                        config.identity.ring.into(),
                         rights,
                         config.clone(),
                         now,
@@ -2702,7 +2694,7 @@ impl Harness {
                 Step::Reincarnate { h, config, rights, ring } => {
                     let next = self.kernel.commit_reincarnate(
                         h,
-                        kernel_ring(ring),
+                        ring.into(),
                         rights,
                         config.clone(),
                         prepared.point.clone(),
@@ -3248,7 +3240,7 @@ impl Rings for Directory<'_> {
         if id(h) != trigger {
             return None;
         }
-        Some(ring_of(self.kernel.ring(h)?))
+        Some(self.kernel.ring(h)?.into())
     }
 }
 

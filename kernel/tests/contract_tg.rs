@@ -343,6 +343,31 @@ fn the_json_token_is_the_last_token_and_respects_strings() {
 }
 
 #[test]
+fn generic_exposure_profiles_are_agent_neutral() {
+    let managed = Exposure::managed_subset();
+    assert_eq!(managed.label(), "managed");
+    assert!(!managed.is_complete());
+    assert!(managed.allows(Op::Set) && !managed.allows(Op::New));
+    assert_eq!(parse("list", managed).unwrap(), TgCommand::List);
+
+    let narrowed = Exposure::renewal_only();
+    assert!(narrowed.is_renewal_only());
+    assert_eq!(narrowed.grammar(), "+");
+    let error = parse("list", narrowed).unwrap_err();
+    assert_eq!(error.code(), ErrorCode::Ring);
+    assert!(
+        error.message().contains("renewal-only"),
+        "{}",
+        error.message()
+    );
+
+    let full = Exposure::full();
+    assert!(full.is_complete());
+    assert_eq!(full.label(), "full");
+    assert!(parse("list", full).is_ok());
+}
+
+#[test]
 fn ring_two_only_renews() {
     let reactor = Exposure::for_ring(Ring::Reactor);
     assert_eq!(reactor.grammar(), "+");

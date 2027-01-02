@@ -157,6 +157,55 @@ contract_enum! {
     } default None
 }
 
+// Keep the wire-facing contract enums as the single conversion source for
+// host/runtime policy values. Callers should use `into()` instead of carrying
+// parallel match tables for the same stable variants.
+impl From<crate::Ring> for Ring {
+    fn from(ring: crate::Ring) -> Self {
+        match ring {
+            crate::Ring::System => Self::System,
+            crate::Ring::Supervisor => Self::Supervisor,
+            crate::Ring::Reactor => Self::Reactor,
+        }
+    }
+}
+
+impl From<Ring> for crate::Ring {
+    fn from(ring: Ring) -> Self {
+        match ring {
+            Ring::System => Self::System,
+            Ring::Supervisor => Self::Supervisor,
+            Ring::Reactor => Self::Reactor,
+        }
+    }
+}
+
+impl From<crate::inference::Effort> for Effort {
+    fn from(effort: crate::inference::Effort) -> Self {
+        match effort {
+            crate::inference::Effort::None => Self::None,
+            crate::inference::Effort::Low => Self::Low,
+            crate::inference::Effort::Medium => Self::Medium,
+            crate::inference::Effort::High => Self::High,
+            crate::inference::Effort::Xhigh => Self::Xhigh,
+            crate::inference::Effort::Max => Self::Max,
+        }
+    }
+}
+
+impl From<Effort> for crate::inference::Effort {
+    fn from(effort: Effort) -> Self {
+        match effort {
+            Effort::None => Self::None,
+            Effort::Low => Self::Low,
+            Effort::Medium => Self::Medium,
+            Effort::High => Self::High,
+            Effort::Xhigh => Self::Xhigh,
+            Effort::Max => Self::Max,
+        }
+    }
+}
+
 contract_enum! {
     /// Output protocol of a model round.
     Protocol {
@@ -164,6 +213,26 @@ contract_enum! {
         Compact => "compact",
         Symbols => "symbols",
     } default Functions
+}
+
+impl From<crate::inference::Protocol> for Protocol {
+    fn from(protocol: crate::inference::Protocol) -> Self {
+        match protocol {
+            crate::inference::Protocol::Functions => Self::Functions,
+            crate::inference::Protocol::Compact => Self::Compact,
+            crate::inference::Protocol::Symbols => Self::Symbols,
+        }
+    }
+}
+
+impl From<Protocol> for crate::inference::Protocol {
+    fn from(protocol: Protocol) -> Self {
+        match protocol {
+            Protocol::Functions => Self::Functions,
+            Protocol::Compact => Self::Compact,
+            Protocol::Symbols => Self::Symbols,
+        }
+    }
 }
 
 contract_enum! {
@@ -245,9 +314,6 @@ pub struct TriggerConfig {
     pub context: Context,
     pub input: Input,
     pub capture: Capture,
-    /// Active-view control policy: whether this Trigger's model may switch its
-    /// own next observation with the `view` core tool, and the bounds.
-    pub view: View,
     pub output: Output,
     pub validity: Validity,
     pub lifecycle: Lifecycle,
@@ -676,43 +742,6 @@ pub struct CaptureBudget {
     pub max_images: Option<u32>,
     pub max_bytes: Option<u64>,
     pub max_tokens: Option<u32>,
-}
-
-/// Model active-view policy (G-17). Disabled by default; enabling it offers
-/// the `view` core tool to this Trigger only. Observations armed through the
-/// tool are ephemeral: they never enter the committed branch.
-pub const VIEW_MODES: &[&str] = &["wide", "roi", "flow", "burst_rgb", "burst_grid"];
-pub const VIEW_MAX_FPS_LIMIT: f64 = 120.0;
-pub const VIEW_MAX_WINDOW_MS_LIMIT: u64 = 10_000;
-pub const VIEW_MAX_TTL_MS_LIMIT: u64 = 60_000;
-pub const VIEW_MAX_TTL_TURNS_LIMIT: u32 = 8;
-pub const VIEW_MAX_PURE_ROUNDS_LIMIT: u32 = 8;
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct View {
-    pub enabled: bool,
-    /// Allowed presets; empty means every built-in preset.
-    pub modes: Vec<String>,
-    pub max_fps: f64,
-    pub max_window_ms: u64,
-    pub max_ttl_ms: u64,
-    pub max_ttl_turns: u32,
-    pub max_pure_rounds: u32,
-}
-
-impl Default for View {
-    fn default() -> Self {
-        Self {
-            enabled: false,
-            modes: Vec::new(),
-            max_fps: 30.0,
-            max_window_ms: 2_000,
-            max_ttl_ms: 5_000,
-            max_ttl_turns: 2,
-            max_pure_rounds: 2,
-        }
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
