@@ -237,7 +237,7 @@ The class-balanced focal-loss wave is documented in [../evidence/MOT17-TARGET-PR
 
 ## MOT17 detector-proposal calibration head
 
-The detector-proposal calibration wave is documented in [../evidence/MOT17-PROPOSAL-CALIBRATION-20270102.md](../evidence/MOT17-PROPOSAL-CALIBRATION-20270102.md). Mean holdout precision/recall/F1/AUROC are 0.944670/0.984855/0.964344/0.933947 versus raw detector confidence 0.861744/0.977283/0.915884/0.605053; detector proposals cover 2245/6506 GT boxes (frame_gt_recall 0.345066). Both 3,977-byte checkpoints are advisory-candidate, same-sequence holdout and effect-free.
+The detector-proposal calibration wave is documented in [../evidence/MOT17-PROPOSAL-CALIBRATION-20270102.md](../evidence/MOT17-PROPOSAL-CALIBRATION-20270102.md). Mean holdout precision/recall/F1/AUROC are 0.944670/0.984855/0.964344/0.933947 versus raw detector confidence 0.861744/0.977283/0.915884/0.605053; detector proposals cover 2245/6506 GT boxes (frame_gt_recall 0.345066). Both 3,977-byte checkpoints are advisory-candidate, same-sequence holdout and effect-free. Cross-sequence transfer on MOT17-04/05/09/10-FRCNN is mixed (see [../evidence/MOT17-PROPOSAL-CALIBRATION-TRANSFER-20270102.md](../evidence/MOT17-PROPOSAL-CALIBRATION-TRANSFER-20270102.md)); advisory-candidate status remains limited to same-sequence reuse.
 
 
 ## SLUE-HVB calibrated-head ensemble evaluation (no new checkpoint)
@@ -248,3 +248,6 @@ The evaluation-only ensemble wave is documented in [../evidence/HVB-ASR-CALIBRAT
 
 The seeds231/232 compact consistency wave is documented in [../evidence/SLUE-HVB-ASR-CALIBRATED-CONSISTENCY-COMPACT-SEEDS231-20270102.md](../evidence/SLUE-HVB-ASR-CALIBRATED-CONSISTENCY-COMPACT-SEEDS231-20270102.md). Mean clean accuracy/F1 are 0.941667/0.941653 and corrupt accuracy/F1 0.910417/0.910365; mean head p95 0.181170 ms. Both 803,145-byte checkpoints are diagnostic-negative-control artifacts because clean/corrupt quality and selective accuracy regress versus the 192-unit consistency wave and the prior hidden-128 robust wave, despite the 32.9% byte reduction; eval-mode, query/none-only, overlap-abstaining and effect-free.
 
+## MOT17 proposal-calibration cross-sequence transfer evaluation (no new checkpoint)
+
+The evaluation-only transfer wave is documented in [../evidence/MOT17-PROPOSAL-CALIBRATION-TRANSFER-20270102.md](../evidence/MOT17-PROPOSAL-CALIBRATION-TRANSFER-20270102.md). Existing seeds 421/422 heads evaluated unchanged on MOT17-04/05/09/10-FRCNN give head-vs-raw F1/AUROC 0.9711/0.8957 vs 0.9610/0.4688 (04), 0.8859/0.5243 vs 0.9723/0.9437 (05, 640x480 domain shift), 0.9960/0.5345 vs 0.9900/0.9668 (09, near-random head AUROC with 24 negatives), 0.8737/0.7769 vs 0.8968/0.7895 (10); same-resolution pooled F1 0.9522 vs 0.9492 but macro F1 0.9469 vs 0.9493. Transfer is partial and sequence-dependent; no new checkpoint or manifest entry is added.
