@@ -1,0 +1,603 @@
+{
+  "schema": "hyperreactor.mot17.target-presence-wide-wave/2",
+  "generated_utc": "2027-01-02",
+  "sequence": "MOT17-02-FRCNN",
+  "source": "Lekim89/MOT17 image frames and ground-truth annotations",
+  "source_url": "https://huggingface.co/datasets/Lekim89/MOT17",
+  "oracle_box_condition": true,
+  "execution_authorized": false,
+  "effect_invoked": false,
+  "receipt_order_strict": true,
+  "selected_variant": "focal",
+  "status": "advisory-candidate",
+  "summary": {
+    "auroc": 0.9937960835150507,
+    "accuracy": 0.9630901448622682,
+    "precision": 0.9407297188468408,
+    "recall": 0.9490542670569692,
+    "f1": 0.9448710978085724,
+    "visible_recall": 0.9538593481989708,
+    "partial_recall": 0.9386651752423565,
+    "low_visibility_recall": 0.9532724505327246,
+    "p95_ms_head_only": 0.2664785,
+    "p99_ms_head_only": 0.2770165
+  },
+  "checkpoints": [
+    {
+      "server": "GPUHub-A",
+      "seed": 361,
+      "checkpoint": "mot17-target-presence-wide-reseed3-gpuhub-a-20270102.pt",
+      "bytes": 123321,
+      "checkpoint_sha256": "bd59c5df09c98125c5dcc9ff9a2b90eeaa0f68fdbfaa0110f8ddc4e408d44407"
+    },
+    {
+      "server": "GPUHub-B",
+      "seed": 362,
+      "checkpoint": "mot17-target-presence-wide-reseed3-gpuhub-b-20270102.pt",
+      "bytes": 123321,
+      "checkpoint_sha256": "091c4cc7943c14189c0365117a0fb7fd9db4e5b2ec5c3c15f11eabcd0e53b948"
+    }
+  ],
+  "training_results": [
+    {
+      "schema": "hyperreactor.mot17.target-presence-pareto-head/1",
+      "source": "Lekim89/MOT17 image frames and ground-truth annotations, MOT17-02-FRCNN",
+      "source_url": "https://huggingface.co/datasets/Lekim89/MOT17",
+      "license_metadata": "other; follow original MOTChallenge terms and citation requirements",
+      "sequence": "MOT17-02-FRCNN",
+      "oracle_box_condition": true,
+      "seed": 361,
+      "train_rows": 29097,
+      "dev_rows": 26646,
+      "selected_variant": "focal",
+      "variants": {
+        "baseline": {
+          "auroc": 0.9821311654451588,
+          "threshold_grid": [
+            {
+              "threshold": 0.3,
+              "accuracy": 0.9288448547624409,
+              "precision": 0.936515871032242,
+              "recall": 0.8437288898896644,
+              "f1": 0.8877043354655294,
+              "visible_recall": 0.879245283018868,
+              "partial_recall": 0.7531692766592095,
+              "low_visibility_recall": 0.8861491628614916
+            },
+            {
+              "threshold": 0.4,
+              "accuracy": 0.9273061622757637,
+              "precision": 0.9462793985348927,
+              "recall": 0.8289799594685882,
+              "f1": 0.8837544259737142,
+              "visible_recall": 0.8665523156089194,
+              "partial_recall": 0.7356450410141685,
+              "low_visibility_recall": 0.871841704718417
+            },
+            {
+              "threshold": 0.5,
+              "accuracy": 0.9249793590032275,
+              "precision": 0.9556467628756785,
+              "recall": 0.8126548074757938,
+              "f1": 0.8783693337389716,
+              "visible_recall": 0.851114922813036,
+              "partial_recall": 0.7192393736017897,
+              "low_visibility_recall": 0.8547945205479452
+            },
+            {
+              "threshold": 0.6,
+              "accuracy": 0.9214140959243413,
+              "precision": 0.9613920609026645,
+              "recall": 0.7962170682278766,
+              "f1": 0.8710432319251139,
+              "visible_recall": 0.8384219554030875,
+              "partial_recall": 0.7043251304996272,
+              "low_visibility_recall": 0.8337899543378996
+            },
+            {
+              "threshold": 0.7,
+              "accuracy": 0.9168355475493507,
+              "precision": 0.968644544431946,
+              "recall": 0.7756136005404188,
+              "f1": 0.8614480430161311,
+              "visible_recall": 0.8205831903945111,
+              "partial_recall": 0.6793437733035048,
+              "low_visibility_recall": 0.8143074581430746
+            }
+          ],
+          "selected_threshold": 0.3,
+          "accuracy": 0.9288448547624409,
+          "precision": 0.936515871032242,
+          "recall": 0.8437288898896644,
+          "f1": 0.8877043354655294,
+          "visible_recall": 0.879245283018868,
+          "partial_recall": 0.7531692766592095,
+          "low_visibility_recall": 0.8861491628614916,
+          "p50_ms_head_only": 0.236237,
+          "p95_ms_head_only": 0.251872,
+          "p99_ms_head_only": 0.265931
+        },
+        "low_lr": {
+          "auroc": 0.9816742439756946,
+          "threshold_grid": [
+            {
+              "threshold": 0.3,
+              "accuracy": 0.9333858740523906,
+              "precision": 0.8680476437079233,
+              "recall": 0.9435937851835172,
+              "f1": 0.9042455629281978,
+              "visible_recall": 0.9711835334476844,
+              "partial_recall": 0.9746457867263236,
+              "low_visibility_recall": 0.8937595129375951
+            },
+            {
+              "threshold": 0.4,
+              "accuracy": 0.936425729940704,
+              "precision": 0.8815286624203822,
+              "recall": 0.9349245665390677,
+              "f1": 0.9074418096382909,
+              "visible_recall": 0.9636363636363636,
+              "partial_recall": 0.9712900820283371,
+              "low_visibility_recall": 0.8797564687975646
+            },
+            {
+              "threshold": 0.5,
+              "accuracy": 0.939277940403813,
+              "precision": 0.8947826086956522,
+              "recall": 0.9268182841702319,
+              "f1": 0.9105187479261144,
+              "visible_recall": 0.9571183533447685,
+              "partial_recall": 0.9623415361670395,
+              "low_visibility_recall": 0.8709284627092846
+            },
+            {
+              "threshold": 0.6,
+              "accuracy": 0.9402161675298356,
+              "precision": 0.9038227146814405,
+              "recall": 0.918374240036028,
+              "f1": 0.9110403752722399,
+              "visible_recall": 0.9509433962264151,
+              "partial_recall": 0.9560029828486204,
+              "low_visibility_recall": 0.858751902587519
+            },
+            {
+              "threshold": 0.7,
+              "accuracy": 0.9410793364857765,
+              "precision": 0.9158325750682439,
+              "recall": 0.9065525782481423,
+              "f1": 0.9111689487382596,
+              "visible_recall": 0.9389365351629503,
+              "partial_recall": 0.9466815809097688,
+              "low_visibility_recall": 0.8450532724505327
+            }
+          ],
+          "selected_threshold": 0.7,
+          "accuracy": 0.9410793364857765,
+          "precision": 0.9158325750682439,
+          "recall": 0.9065525782481423,
+          "f1": 0.9111689487382596,
+          "visible_recall": 0.9389365351629503,
+          "partial_recall": 0.9466815809097688,
+          "low_visibility_recall": 0.8450532724505327,
+          "p50_ms_head_only": 0.235461,
+          "p95_ms_head_only": 0.248741,
+          "p99_ms_head_only": 0.271366
+        },
+        "focal": {
+          "auroc": 0.9946733628492277,
+          "threshold_grid": [
+            {
+              "threshold": 0.3,
+              "accuracy": 0.9418299181865946,
+              "precision": 0.8575887631681623,
+              "recall": 0.9898671470389552,
+              "f1": 0.9189923696038466,
+              "visible_recall": 0.988336192109777,
+              "partial_recall": 0.9880686055182699,
+              "low_visibility_recall": 0.9926940639269406
+            },
+            {
+              "threshold": 0.4,
+              "accuracy": 0.9547023943556256,
+              "precision": 0.8924225380918295,
+              "recall": 0.9825489754559784,
+              "f1": 0.9353196506082205,
+              "visible_recall": 0.9825042881646655,
+              "partial_recall": 0.9813571961222968,
+              "low_visibility_recall": 0.9835616438356164
+            },
+            {
+              "threshold": 0.5,
+              "accuracy": 0.9626210312992569,
+              "precision": 0.9211706900234993,
+              "recall": 0.9709524881783382,
+              "f1": 0.9454067090550319,
+              "visible_recall": 0.9691252144082333,
+              "partial_recall": 0.9716629381058911,
+              "low_visibility_recall": 0.9719939117199391
+            },
+            {
+              "threshold": 0.6,
+              "accuracy": 0.9661487652931021,
+              "precision": 0.9438264738598443,
+              "recall": 0.9553028597162802,
+              "f1": 0.9495299910474486,
+              "visible_recall": 0.9588336192109777,
+              "partial_recall": 0.9560029828486204,
+              "low_visibility_recall": 0.9515981735159817
+            },
+            {
+              "threshold": 0.7,
+              "accuracy": 0.9646476018914659,
+              "precision": 0.9603432282003711,
+              "recall": 0.932447646926368,
+              "f1": 0.9461898777561979,
+              "visible_recall": 0.9385934819897084,
+              "partial_recall": 0.9377330350484713,
+              "low_visibility_recall": 0.9226788432267884
+            }
+          ],
+          "selected_threshold": 0.6,
+          "accuracy": 0.9661487652931021,
+          "precision": 0.9438264738598443,
+          "recall": 0.9553028597162802,
+          "f1": 0.9495299910474486,
+          "visible_recall": 0.9588336192109777,
+          "partial_recall": 0.9560029828486204,
+          "low_visibility_recall": 0.9515981735159817,
+          "p50_ms_head_only": 0.234328,
+          "p95_ms_head_only": 0.24054,
+          "p99_ms_head_only": 0.252692
+        }
+      },
+      "contract": {
+        "events": [
+          {
+            "case": "complete_final",
+            "status": "suggestion",
+            "execution_authorized": false
+          },
+          {
+            "case": "partial_frame_window",
+            "status": "defer",
+            "execution_authorized": false
+          },
+          {
+            "case": "stale_scene",
+            "status": "abstain",
+            "execution_authorized": false
+          },
+          {
+            "case": "cancelled",
+            "status": "abstain",
+            "execution_authorized": false
+          },
+          {
+            "case": "low_visibility",
+            "status": "abstain",
+            "execution_authorized": false
+          },
+          {
+            "case": "low_confidence",
+            "status": "abstain",
+            "execution_authorized": false
+          }
+        ],
+        "all_effect_free": true,
+        "receipt_order_strict": true
+      },
+      "provenance": {
+        "annotation_sha256": "c013c83274ae1193b111b636fcbd0b4408096edb6927ecb91ea78b8beaa5deee",
+        "det_sha256": "bbf9bc5e8fc40d7c6408385efa2a6794d12c3d09b57527eeebf90c055539bb2b",
+        "frame_count": 600,
+        "train_track_count": 33,
+        "dev_track_count": 29,
+        "train_positive": 9699,
+        "dev_positive": 8882,
+        "negative_iou_threshold": 0.05,
+        "crop_shape": [
+          64,
+          64
+        ]
+      },
+      "timing": {
+        "wall_seconds_total": 41.5404658629559
+      },
+      "device": "cuda:0",
+      "limitations": [
+        "This is an exploratory crop-level target-presence Pareto sweep, not a full-frame detector or box regressor.",
+        "Track-ID split and ground-truth crops condition the examples, so detector proposal and association errors are not measured.",
+        "Raw frames and crops remain private. The selected head is advisory-only and invokes no device effect."
+      ],
+      "checkpoint_sha256": "bd59c5df09c98125c5dcc9ff9a2b90eeaa0f68fdbfaa0110f8ddc4e408d44407"
+    },
+    {
+      "schema": "hyperreactor.mot17.target-presence-pareto-head/1",
+      "source": "Lekim89/MOT17 image frames and ground-truth annotations, MOT17-02-FRCNN",
+      "source_url": "https://huggingface.co/datasets/Lekim89/MOT17",
+      "license_metadata": "other; follow original MOTChallenge terms and citation requirements",
+      "sequence": "MOT17-02-FRCNN",
+      "oracle_box_condition": true,
+      "seed": 362,
+      "train_rows": 29097,
+      "dev_rows": 26646,
+      "selected_variant": "focal",
+      "variants": {
+        "baseline": {
+          "auroc": 0.9888613785456303,
+          "threshold_grid": [
+            {
+              "threshold": 0.3,
+              "accuracy": 0.9434436688433536,
+              "precision": 0.8975741239892183,
+              "recall": 0.9372888988966449,
+              "f1": 0.9170017073305061,
+              "visible_recall": 0.9204116638078902,
+              "partial_recall": 0.9198359433258763,
+              "low_visibility_recall": 0.9665144596651446
+            },
+            {
+              "threshold": 0.4,
+              "accuracy": 0.9461457629662989,
+              "precision": 0.9123933990475136,
+              "recall": 0.9274938077009682,
+              "f1": 0.9198816369828596,
+              "visible_recall": 0.9104631217838765,
+              "partial_recall": 0.9064131245339299,
+              "low_visibility_recall": 0.9598173515981735
+            },
+            {
+              "threshold": 0.5,
+              "accuracy": 0.9482098626435488,
+              "precision": 0.9271236620359827,
+              "recall": 0.9166854312091871,
+              "f1": 0.921875,
+              "visible_recall": 0.9005145797598628,
+              "partial_recall": 0.8956002982848621,
+              "low_visibility_recall": 0.9482496194824962
+            },
+            {
+              "threshold": 0.6,
+              "accuracy": 0.9483599789837124,
+              "precision": 0.9390500701918577,
+              "recall": 0.9037378968700743,
+              "f1": 0.9210556511761331,
+              "visible_recall": 0.886106346483705,
+              "partial_recall": 0.883668903803132,
+              "low_visibility_recall": 0.9357686453576864
+            },
+            {
+              "threshold": 0.7,
+              "accuracy": 0.9475343391128125,
+              "precision": 0.9501924927815207,
+              "recall": 0.8892141409592434,
+              "f1": 0.9186925671745958,
+              "visible_recall": 0.8675814751286449,
+              "partial_recall": 0.8687546607009694,
+              "low_visibility_recall": 0.9251141552511416
+            }
+          ],
+          "selected_threshold": 0.5,
+          "accuracy": 0.9482098626435488,
+          "precision": 0.9271236620359827,
+          "recall": 0.9166854312091871,
+          "f1": 0.921875,
+          "visible_recall": 0.9005145797598628,
+          "partial_recall": 0.8956002982848621,
+          "low_visibility_recall": 0.9482496194824962,
+          "p50_ms_head_only": 0.226414,
+          "p95_ms_head_only": 0.232656,
+          "p99_ms_head_only": 0.239986
+        },
+        "low_lr": {
+          "auroc": 0.9887917942473871,
+          "threshold_grid": [
+            {
+              "threshold": 0.3,
+              "accuracy": 0.9239285446220821,
+              "precision": 0.8262732032365541,
+              "recall": 0.9772573744652105,
+              "f1": 0.895445401557745,
+              "visible_recall": 0.976672384219554,
+              "partial_recall": 0.9862043251304996,
+              "low_visibility_recall": 0.9704718417047185
+            },
+            {
+              "threshold": 0.4,
+              "accuracy": 0.9293702619530135,
+              "precision": 0.8432045499117474,
+              "recall": 0.9681378068002702,
+              "f1": 0.9013626834381552,
+              "visible_recall": 0.9643224699828473,
+              "partial_recall": 0.9802386278896346,
+              "low_visibility_recall": 0.9616438356164384
+            },
+            {
+              "threshold": 0.5,
+              "accuracy": 0.9339863394130451,
+              "precision": 0.8586967469030113,
+              "recall": 0.9599189371763116,
+              "f1": 0.9064908829939929,
+              "visible_recall": 0.9567753001715266,
+              "partial_recall": 0.9720357941834452,
+              "low_visibility_recall": 0.9528158295281582
+            },
+            {
+              "threshold": 0.6,
+              "accuracy": 0.9371012534714404,
+              "precision": 0.8728269867549668,
+              "recall": 0.9496734969601441,
+              "f1": 0.9096301089183653,
+              "visible_recall": 0.9447684391080617,
+              "partial_recall": 0.9638329604772558,
+              "low_visibility_recall": 0.9424657534246575
+            },
+            {
+              "threshold": 0.7,
+              "accuracy": 0.9407415747204083,
+              "precision": 0.8914138707256941,
+              "recall": 0.9362756136005405,
+              "f1": 0.913294162868596,
+              "visible_recall": 0.9269296740994855,
+              "partial_recall": 0.9507829977628636,
+              "low_visibility_recall": 0.932724505327245
+            }
+          ],
+          "selected_threshold": 0.7,
+          "accuracy": 0.9407415747204083,
+          "precision": 0.8914138707256941,
+          "recall": 0.9362756136005405,
+          "f1": 0.913294162868596,
+          "visible_recall": 0.9269296740994855,
+          "partial_recall": 0.9507829977628636,
+          "low_visibility_recall": 0.932724505327245,
+          "p50_ms_head_only": 0.28218,
+          "p95_ms_head_only": 0.288758,
+          "p99_ms_head_only": 0.296774
+        },
+        "focal": {
+          "auroc": 0.9929188041808736,
+          "threshold_grid": [
+            {
+              "threshold": 0.3,
+              "accuracy": 0.9487727989191623,
+              "precision": 0.884737434742553,
+              "recall": 0.9730916460256699,
+              "f1": 0.9268135756795881,
+              "visible_recall": 0.97221269296741,
+              "partial_recall": 0.959358687546607,
+              "low_visibility_recall": 0.9850837138508372
+            },
+            {
+              "threshold": 0.4,
+              "accuracy": 0.9571042557982437,
+              "precision": 0.9145152651312266,
+              "recall": 0.9611573969826616,
+              "f1": 0.9372564088488775,
+              "visible_recall": 0.9632933104631218,
+              "partial_recall": 0.9422073079791201,
+              "low_visibility_recall": 0.9747336377473363
+            },
+            {
+              "threshold": 0.5,
+              "accuracy": 0.9600315244314344,
+              "precision": 0.9376329638338372,
+              "recall": 0.9428056743976582,
+              "f1": 0.9402122045696962,
+              "visible_recall": 0.948885077186964,
+              "partial_recall": 0.9213273676360925,
+              "low_visibility_recall": 0.9549467275494673
+            },
+            {
+              "threshold": 0.6,
+              "accuracy": 0.959768820836148,
+              "precision": 0.9559785147127511,
+              "recall": 0.9217518576897096,
+              "f1": 0.93855325002866,
+              "visible_recall": 0.9317324185248713,
+              "partial_recall": 0.9004474272930649,
+              "low_visibility_recall": 0.930289193302892
+            },
+            {
+              "threshold": 0.7,
+              "accuracy": 0.9555655633115665,
+              "precision": 0.969619326500732,
+              "recall": 0.8947309164602567,
+              "f1": 0.9306710387633214,
+              "visible_recall": 0.9104631217838765,
+              "partial_recall": 0.8773303504847129,
+              "low_visibility_recall": 0.8949771689497716
+            }
+          ],
+          "selected_threshold": 0.5,
+          "accuracy": 0.9600315244314344,
+          "precision": 0.9376329638338372,
+          "recall": 0.9428056743976582,
+          "f1": 0.9402122045696962,
+          "visible_recall": 0.948885077186964,
+          "partial_recall": 0.9213273676360925,
+          "low_visibility_recall": 0.9549467275494673,
+          "p50_ms_head_only": 0.284752,
+          "p95_ms_head_only": 0.292417,
+          "p99_ms_head_only": 0.301341
+        }
+      },
+      "contract": {
+        "events": [
+          {
+            "case": "complete_final",
+            "status": "suggestion",
+            "execution_authorized": false
+          },
+          {
+            "case": "partial_frame_window",
+            "status": "defer",
+            "execution_authorized": false
+          },
+          {
+            "case": "stale_scene",
+            "status": "abstain",
+            "execution_authorized": false
+          },
+          {
+            "case": "cancelled",
+            "status": "abstain",
+            "execution_authorized": false
+          },
+          {
+            "case": "low_visibility",
+            "status": "abstain",
+            "execution_authorized": false
+          },
+          {
+            "case": "low_confidence",
+            "status": "abstain",
+            "execution_authorized": false
+          }
+        ],
+        "all_effect_free": true,
+        "receipt_order_strict": true
+      },
+      "provenance": {
+        "annotation_sha256": "c013c83274ae1193b111b636fcbd0b4408096edb6927ecb91ea78b8beaa5deee",
+        "det_sha256": "bbf9bc5e8fc40d7c6408385efa2a6794d12c3d09b57527eeebf90c055539bb2b",
+        "frame_count": 600,
+        "train_track_count": 33,
+        "dev_track_count": 29,
+        "train_positive": 9699,
+        "dev_positive": 8882,
+        "negative_iou_threshold": 0.05,
+        "crop_shape": [
+          64,
+          64
+        ]
+      },
+      "timing": {
+        "wall_seconds_total": 41.582450767979026
+      },
+      "device": "cuda:0",
+      "limitations": [
+        "This is an exploratory crop-level target-presence Pareto sweep, not a full-frame detector or box regressor.",
+        "Track-ID split and ground-truth crops condition the examples, so detector proposal and association errors are not measured.",
+        "Raw frames and crops remain private. The selected head is advisory-only and invokes no device effect."
+      ],
+      "checkpoint_sha256": "091c4cc7943c14189c0365117a0fb7fd9db4e5b2ec5c3c15f11eabcd0e53b948"
+    }
+  ],
+  "comparison_to_reseed2": {
+    "prior_mean_accuracy": 0.960876,
+    "prior_mean_f1": 0.940722,
+    "prior_mean_auroc": 0.99211,
+    "prior_mean_p95_ms": 0.279043,
+    "delta_accuracy": 0.0022141448622682303,
+    "delta_f1": 0.004149097808572422,
+    "delta_auroc": 0.0016860835150506182,
+    "delta_p95_ms": -0.012564499999999978
+  },
+  "limitations": [
+    "Ground-truth crops and track-conditioned boxes condition positives, so detector proposal and association errors are not measured.",
+    "Single-camera, one-sequence oracle-box holdout.",
+    "target presence is advisory and all Trigger replay remains effect-free.",
+    "Raw frames and derived crops remain private."
+  ]
+}

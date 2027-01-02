@@ -454,3 +454,8 @@ The independent seeds-241/242 alpha95t6 wave is documented in [evidence/MOT17-VE
 ## MOT17 target-motion confidence gate reseed3 diagnostic
 
 The independent seeds-261/262 confidence-gate wave is documented in [evidence/MOT17-TARGET-MOTION-CONFIDENCE-GATE-RESEED3-20270102.md](evidence/MOT17-TARGET-MOTION-CONFIDENCE-GATE-RESEED3-20270102.md) and [evidence/mot17-target-motion-confidence-gate-reseed3-20270102.json](evidence/mot17-target-motion-confidence-gate-reseed3-20270102.json). The learned residual remains worse than constant velocity. At threshold >=0.50 the gate has zero model fraction and defers entirely to constant velocity, while thresholds 0.30 and 0.40 remain worse on aggregate. Both 175,677-byte checkpoints are `diagnostic-negative-control` artifacts. `target_presence_probe` is advisory-only and replay remains effect-free.
+
+
+## MOT17 target-presence wide reseed3 advisory candidate
+
+The independent seeds-361/362 target-presence wide wave is documented in [evidence/MOT17-TARGET-PRESENCE-WIDE-RESEED3-20270102.md](evidence/MOT17-TARGET-PRESENCE-WIDE-RESEED3-20270102.md) and [evidence/mot17-target-presence-wide-reseed3-20270102.json](evidence/mot17-target-presence-wide-reseed3-20270102.json). Mean focal accuracy is 0.963090, F1 0.944871 and AUROC 0.993796, with head-only p95 0.266479 ms. Relative to reseed2 seeds351/352, quality rises slightly and latency falls. The pair remains an oracle-box, effect-free advisory candidate.
