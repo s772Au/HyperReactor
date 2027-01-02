@@ -2312,6 +2312,256 @@ fn required_audio_must_survive_the_budget_in_its_own_block() {
 }
 
 #[test]
+fn required_frame_minimum_counts_distinct_slots_not_repeated_references() {
+    use hyperreactor_kernel::{
+        contract::config::{FeedSpec, FeedWindow, LatestWindow},
+        host::assembly::{PreparedBlock, PreparedImage, PreparedSample, capture_feed_key},
+        triggers::Event,
+    };
+    let mut rig = Rig::new();
+    let mut config = route_config(Protocol::Functions);
+    config.source.external = Some(ExternalSpec {
+        channel: "frames".to_owned(),
+    });
+    let mut second = BlockSpec {
+        kind: BlockKind::Image,
+        source: Some("feed:11".to_owned()),
+        ..Default::default()
+    };
+    second
+        .params
+        .insert("min_media_items".into(), serde_json::json!(2));
+    config.input.blocks = vec![
+        BlockSpec {
+            kind: BlockKind::Text,
+            text: "describe frames".to_owned(),
+            ..Default::default()
+        },
+        BlockSpec {
+            kind: BlockKind::Image,
+            source: Some("feed:11".to_owned()),
+            ..Default::default()
+        },
+        second,
+    ];
+    config.capture.feeds = vec![FeedSpec {
+        id: 11,
+        window: FeedWindow {
+            latest: Some(LatestWindow {
+                count: 2,
+                max_age_ms: 10_000,
+            }),
+            ..Default::default()
+        },
+        ..Default::default()
+    }];
+    let handle = rig
+        .host
+        .register(0, Ring::Reactor, Rights::ALL, Arc::new(config), rig.now)
+        .expect("frame trigger registers");
+    let stage = |rig: &mut Rig, images: Vec<PreparedImage>| {
+        rig.host.stage_for_live(PreparedBlock {
+            feed: capture_feed_key(11),
+            sample: PreparedSample::Images(images),
+            prepared_us: rig.now,
+            generation: 1,
+        });
+    };
+    // One frame slot referenced by both image blocks still counts once.
+    let captured = rig.now;
+    stage(
+        &mut rig,
+        vec![prepared_image("data:image/jpeg;base64,ONE", captured)],
+    );
+    let sent = rig.now + 1_000_000;
+    assert_eq!(
+        rig.host.deliver(
+            Event::ExternalChannel {
+                channel: "frames".to_owned(),
+            },
+            sent,
+        ),
+        1
+    );
+    assert!(
+        rig.transport.requests().is_empty(),
+        "one frame slot cannot satisfy a required count of two"
+    );
+    assert!(rig.host.rounds().is_empty());
+    let events = rig.host.bus().snapshot(0);
+    assert!(
+        events.iter().any(|event| {
+            event.kind == EventKind::FrameMissing
+                && event.trigger == Some(handle)
+                && event.data["block"] == 2
+                && event.data["feed"] == 11
+                && event.data["required"] == 2
+                && event.data["available"] == 1
+                && event.data["count"] == 1
+                && event.data["reason"] == "insufficient media in final input"
+        }),
+        "a repeated reference reports one available frame slot"
+    );
+    assert!(
+        events
+            .iter()
+            .any(|event| event.kind == EventKind::RoundAborted && event.trigger == Some(handle)),
+        "the shortfall aborts the round"
+    );
+    // Two independent samples of a stationary scene are two frame slots even
+    // when their encoded bytes are identical.
+    let same = "data:image/jpeg;base64,STATIONARY";
+    let captured = rig.now;
+    stage(
+        &mut rig,
+        vec![
+            prepared_image(same, captured),
+            prepared_image(same, captured),
+        ],
+    );
+    let sent = rig.now + 2_000_000;
+    assert_eq!(
+        rig.host.deliver(
+            Event::ExternalChannel {
+                channel: "frames".to_owned(),
+            },
+            sent,
+        ),
+        1
+    );
+    let sink = rig.transport.sink(0);
+    let content = content_of(&serde_json::to_value(&rig.transport.requests()[0].input).unwrap());
+    let images = content
+        .iter()
+        .filter(|part| part["type"] == "input_image")
+        .count();
+    assert_eq!(
+        images, 4,
+        "each of the two blocks renders both distinct frame slots"
+    );
+    assert!(sink.send(TransportEvent::Completed { usage: None }));
+    rig.settle_at(sent + 400_000);
+    rig.host.shutdown();
+}
+
+#[test]
+fn required_frame_minimum_is_not_filled_by_committed_history() {
+    use hyperreactor_kernel::{
+        contract::config::{FeedSpec, FeedWindow, LatestWindow},
+        host::assembly::{PreparedBlock, PreparedSample, capture_feed_key},
+        triggers::Event,
+    };
+    let mut rig = Rig::new();
+    let mut config = route_config(Protocol::Functions);
+    config.source.external = Some(ExternalSpec {
+        channel: "follow".to_owned(),
+    });
+    config.context.follow = true;
+    let mut required = BlockSpec {
+        kind: BlockKind::Image,
+        source: Some("feed:11".to_owned()),
+        ..Default::default()
+    };
+    required
+        .params
+        .insert("min_media_items".into(), serde_json::json!(1));
+    config.input.blocks = vec![
+        BlockSpec {
+            kind: BlockKind::Text,
+            text: "keep looking".to_owned(),
+            ..Default::default()
+        },
+        required,
+    ];
+    config.capture.feeds = vec![FeedSpec {
+        id: 11,
+        window: FeedWindow {
+            latest: Some(LatestWindow {
+                count: 1,
+                max_age_ms: 1_000,
+            }),
+            ..Default::default()
+        },
+        ..Default::default()
+    }];
+    let handle = rig
+        .host
+        .register(0, Ring::Reactor, Rights::ALL, Arc::new(config), rig.now)
+        .expect("follow trigger registers");
+    rig.host.stage_for_live(PreparedBlock {
+        feed: capture_feed_key(11),
+        sample: PreparedSample::Images(vec![prepared_image(
+            "data:image/jpeg;base64,FIRST",
+            rig.now,
+        )]),
+        prepared_us: rig.now,
+        generation: 1,
+    });
+    let sent = rig.now + 1_000_000;
+    assert_eq!(
+        rig.host.deliver(
+            Event::ExternalChannel {
+                channel: "follow".to_owned(),
+            },
+            sent,
+        ),
+        1
+    );
+    let sink = rig.transport.sink(0);
+    assert!(sink.send(TransportEvent::TextDelta("seen".to_owned())));
+    assert!(sink.send(TransportEvent::Completed { usage: None }));
+    rig.settle_at(sent + 400_000);
+    assert!(
+        rig.host
+            .bus()
+            .snapshot(0)
+            .iter()
+            .any(|event| event.kind == EventKind::RoundCommitted),
+        "the first round commits its frame into history"
+    );
+    assert_eq!(rig.transport.requests().len(), 1);
+    // Drop the current frame; the committed history still carries its image.
+    rig.host.staged_for_mut(handle).unwrap().clear();
+    let sent = rig.now + 1_000_000;
+    assert_eq!(
+        rig.host.deliver(
+            Event::ExternalChannel {
+                channel: "follow".to_owned(),
+            },
+            sent,
+        ),
+        1
+    );
+    assert_eq!(
+        rig.transport.requests().len(),
+        1,
+        "committed history cannot satisfy the current required frame"
+    );
+    assert!(rig.host.rounds().is_empty());
+    let events = rig.host.bus().snapshot(0);
+    assert!(
+        events.iter().any(|event| {
+            event.kind == EventKind::FrameMissing
+                && event.trigger == Some(handle)
+                && event.data["block"] == 1
+                && event.data["feed"] == 11
+                && event.data["required"] == 1
+                && event.data["available"] == 0
+                && event.data["count"] == 1
+                && event.data["reason"] == "insufficient media in final input"
+        }),
+        "history is not counted as a current frame"
+    );
+    assert!(
+        events
+            .iter()
+            .any(|event| event.kind == EventKind::RoundAborted && event.trigger == Some(handle)),
+        "the shortfall aborts the second round"
+    );
+    rig.host.shutdown();
+}
+
+#[test]
 fn audio_deadline_tracks_the_surviving_clip_after_budget_trimming() {
     use hyperreactor_kernel::triggers::Event;
     let (mut host, transport, owner, now, small_url) = trimmed_audio_round(None);
