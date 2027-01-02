@@ -4227,9 +4227,20 @@
       "removed explicit workspace/user-root literals from privacy-redaction pattern lists (generic /tmp,/home/,/root/ retained; str(ROOT) and Path.home() patterns retained)",
       "shortened queue store label to local resource-queue QueueStore"
     ],
-    "note": "Original executed runner was overwritten by the sanitized copy in the working directory; it was reconstructed exactly by reversing the three recorded replacements, its SHA matched recorded 345d43ea... and the private reconstructed file is retained outside the repository (model-training-20270101/run_speech_commands_latency_remeasure_eval.executed.py). The embedded latency aggregate retains the executed SHA; top-level scripts_sha256 records published SHA. No evaluation logic changed.",
+    "note": "Original executed runner was overwritten by the sanitized copy in the working directory; it was reconstructed exactly by reversing the three recorded replacements and writing UTF-8 LF bytes. The private reconstructed file retains the original executed SHA 345d43ea... (109,960 B); the published runner SHA is 1e938e50... (111,858 B); the two files differ at exactly three privacy-label lines. The embedded latency aggregate retains the executed SHA; top-level scripts_sha256 records published SHA. No evaluation logic changed.",
     "reconstructed_executed_runner_sha256_matches_recorded": true,
-    "byte_diff_verified": true
+    "byte_diff_verified": true,
+    "reconstructed_file_bytes": 109960,
+    "reconstructed_file_encoding": "utf-8 with LF line endings (no CRLF translation)",
+    "diff_lines": [
+      "L204 privacy replacement list (3 explicit workspace/root literals removed)",
+      "L1469 queue.store label shortened",
+      "L1801 forbidden_patterns list (3 explicit workspace/root literals removed)"
+    ],
+    "correction_note": "An initial private reconstruction was written with Windows text newline translation (CRLF, 111,966 B, SHA b36967c8...) and did not match the recorded executed SHA; it was corrected by writing the reconstructed original as UTF-8 LF bytes (109,960 B, SHA 345d43ea... verified). The current private copy matches the recorded executed SHA exactly and differs from the published runner only at the three documented sanitization lines.",
+    "diff_replacement_line_pairs": 3,
+    "diff_added_lines": 3,
+    "diff_removed_lines": 3
   },
   "latency_remeasure_aggregate_disk_sha256": "feefd7a9a032e66f74c7a7f91c56220409b5f9e0d77cc41dc84653e2080e4473",
   "latency_remeasure_aggregate_sha256_meaning": "disk artifact original (unmodified)",
@@ -4276,5 +4287,6 @@
     "compact64_seed345_cross_node_mean_p95_ms": 0.1047187,
     "compact64_seed345_ratio_to_same_run_compact96_mean": 1.0978575157834702,
     "note": "compact64_seed345 alone exceeds 1.05x same-run compact96 mean on both nodes; the predeclared rule uses 2-seed mean (.09043275, .9481x), all seeds/nodes/rounds retained, no seed excluded."
-  }
+  },
+  "raw_runner_output_schema_note": "The published latency runner still emits legacy all_predeclared_conditions_passed=true and legacy dragonrange scope text if run directly. The public evidence copy of the latency aggregate was post-processed at assembly time to replace ambiguous wording with original_training_wave_predeclared_rule_passed=false, stage2_predeclared_hardware_matched_criterion_passed=true and final_manifest_status=advisory-candidate; metrics/hashes are unchanged. Anyone re-running the raw runner should apply the same annotation before comparing to this evidence."
 }
