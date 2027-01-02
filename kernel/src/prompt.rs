@@ -991,7 +991,6 @@ impl Kernel {
         config: &crate::contract::TriggerConfig,
         point: &Arc<CachePoint>,
     ) -> Result<(), BindError> {
-        use crate::contract::config::Protocol as ConfigProtocol;
         if let Some(feed) = config
             .capture
             .feeds
@@ -1000,11 +999,7 @@ impl Kernel {
         {
             return Err(BindError::FeedId(feed.id));
         }
-        let protocol = match config.inference.protocol {
-            ConfigProtocol::Functions => Protocol::Functions,
-            ConfigProtocol::Compact => Protocol::Compact,
-            ConfigProtocol::Symbols => Protocol::Symbols,
-        };
+        let protocol: Protocol = config.inference.protocol.into();
         if protocol != point.protocol {
             return Err(BindError::Protocol);
         }

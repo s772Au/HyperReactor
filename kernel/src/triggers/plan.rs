@@ -227,17 +227,9 @@ impl EffectPolicy<'_> {
 }
 
 pub(crate) fn profile(inference: &crate::contract::config::Inference) -> crate::inference::Profile {
-    use crate::{
-        contract::config::Protocol as ConfigProtocol,
-        inference::Protocol,
-    };
     crate::inference::Profile {
         effort: inference.effort.into(),
-        protocol: match inference.protocol {
-            ConfigProtocol::Functions => Protocol::Functions,
-            ConfigProtocol::Compact => Protocol::Compact,
-            ConfigProtocol::Symbols => Protocol::Symbols,
-        },
+        protocol: inference.protocol.into(),
         target_ms: inference.target_ttfa_ms.and_then(std::num::NonZeroU32::new),
     }
 }

@@ -20,7 +20,7 @@ use crate::{
         perm::{Level, PermStore, Principal, Right, Rings, Seed, Verb, may_manage},
         tg::{self, Anchor, ErrorCode, Exposure, ExposureProfile, StopScope, TgCommand, TgError},
     },
-    inference::{Effort, Protocol},
+    inference::Effort,
     prompt::{Block, CachePoint, Kind},
     triggers::{Event, Source},
 };
@@ -1555,11 +1555,7 @@ impl Harness {
                 (None, Some(plan)) => {
                     let (mut c, _) = self.kernel.config_of(&plan.config);
                     c.inference.effort = s.inference.effort.into();
-                    c.inference.protocol = match s.inference.protocol {
-                        Protocol::Functions => config::Protocol::Functions,
-                        Protocol::Compact => config::Protocol::Compact,
-                        Protocol::Symbols => config::Protocol::Symbols,
-                    };
+                    c.inference.protocol = s.inference.protocol.into();
                     c.inference.target_ttfa_ms = s.inference.target_ms.map(|n| n.get());
                     c.input.blocks = legacy_blocks(s.recipe.as_deref(), &mut c.capture.feeds);
                     Some(c)

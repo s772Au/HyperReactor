@@ -215,6 +215,26 @@ contract_enum! {
     } default Functions
 }
 
+impl From<crate::inference::Protocol> for Protocol {
+    fn from(protocol: crate::inference::Protocol) -> Self {
+        match protocol {
+            crate::inference::Protocol::Functions => Self::Functions,
+            crate::inference::Protocol::Compact => Self::Compact,
+            crate::inference::Protocol::Symbols => Self::Symbols,
+        }
+    }
+}
+
+impl From<Protocol> for crate::inference::Protocol {
+    fn from(protocol: Protocol) -> Self {
+        match protocol {
+            Protocol::Functions => Self::Functions,
+            Protocol::Compact => Self::Compact,
+            Protocol::Symbols => Self::Symbols,
+        }
+    }
+}
+
 contract_enum! {
     /// Whether the provider's tool search may be used.
     ToolSearch {
