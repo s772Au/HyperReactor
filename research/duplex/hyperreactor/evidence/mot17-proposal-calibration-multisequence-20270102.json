@@ -2094,7 +2094,7 @@
         }
       }
     },
-    "protocol_caveat": "Existing 02-only transfer evaluated MOT17-04/05/09/10 over all frames of each sequence; this wave evaluates 04 frames 901-1050, 05 frames 1-837, 09 frames 451-525, 10 frames 501-654 (task holdout splits), and 02 frames 401-600. Frame ranges coincide for 02 and 05 only; 04/09/10 comparisons are on the wave holdout tail subset, which is included in but smaller than the prior full-sequence evaluation. New raw baseline metrics on 04/09/10 therefore differ from prior quoted transfer raw metrics because the evaluated frame ranges differ; 02 and 05 raw baselines match the prior quoted values.",
+    "protocol_caveat": "Existing 02-only transfer evaluated MOT17-04/05/09/10 over all frames of each sequence; this wave evaluates 04 frames 901-1050, 05 frames 1-837, 09 frames 451-525, 10 frames 501-654 (task holdout splits), and 02 frames 401-600. Frame ranges coincide for 02 and 05 only; 04/09/10 comparisons are on the wave holdout tail subset, which is included in but smaller than the prior full-sequence evaluation. New raw baseline metrics on 04/09/10 therefore differ from prior quoted transfer raw metrics because the evaluated frame ranges differ; For 02 and 05 raw AUROC matches the prior quoted values, but raw F1 differs because the raw threshold was reselected at 0.23 instead of the prior 0.19 (02 0.915884 -> 0.914644; 05 0.972320 -> 0.970993).",
     "per_sequence": {
       "MOT17-02-FRCNN": {
         "imWidth": 1920,
@@ -3652,5 +3652,7 @@
   },
   "source_adapter": "research/duplex/hyperreactor/mot17_proposal_calibration_multisequence.py",
   "runner": "research/duplex/hyperreactor/run_mot17_proposal_calibration_multisequence.py",
-  "artifact": "MOT17-PROPOSAL-CALIBRATION-MULTISEQ-WAVE-20270102"
+  "artifact": "MOT17-PROPOSAL-CALIBRATION-MULTISEQ-WAVE-20270102",
+  "primary_seed": 431,
+  "primary_seed_note": "Top-level training/calibration_selection/temperature/threshold record seed431; seed432 values (temperature 1.75, threshold 0.27) are listed in checkpoints[]."
 }
