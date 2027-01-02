@@ -974,6 +974,13 @@ fn grant_to_self(rig: &mut Rig, handle: Handle, right: &str) {
         .unwrap_or_else(|error| panic!("the root grants `{right}` to its Trigger: {error:?}"));
 }
 
+fn llm_targeted(rig: &Rig, handle: Handle) -> bool {
+    rig.host
+        .kernel()
+        .config(handle)
+        .is_some_and(|config| config.target.kind == TargetKind::Llm)
+}
+
 #[test]
 fn tg_copy_installs_the_inherited_declared_guard_on_the_child() {
     let state = GuardPrograms::new();
@@ -986,18 +993,30 @@ fn tg_copy_installs_the_inherited_declared_guard_on_the_child() {
     for right in ["read", "new", "copy"] {
         grant_to_self(&mut rig, source, right);
     }
+    let before: Vec<Handle> = rig
+        .host
+        .live_handles()
+        .into_iter()
+        .filter(|handle| llm_targeted(&rig, *handle))
+        .collect();
     rig.fire_and_settle();
     assert!(
         refused_intents(&rig).is_empty(),
         "{:?}",
         refused_intents(&rig)
     );
-    let child = rig
-        .host
-        .live_handles()
-        .into_iter()
-        .find(|h| *h != source)
-        .expect("copy produced the child generation");
+    let live = rig.host.live_handles();
+    let created: Vec<Handle> = live
+        .iter()
+        .copied()
+        .filter(|handle| !before.contains(handle) && llm_targeted(&rig, *handle))
+        .collect();
+    assert_eq!(
+        created.len(),
+        1,
+        "copy T1 produced exactly one newly live LLM generation: before={before:?}, live={live:?}, created={created:?}"
+    );
+    let child = created[0];
     assert_ne!(child, source);
     assert_eq!(rig.host.kernel().guard_bindings(child).len(), 1);
     assert!(
@@ -1044,11 +1063,20 @@ fn tg_reincarnate_installs_the_inherited_guard_on_the_new_generation() {
         refused_intents(&rig)
     );
     let live = rig.host.live_handles();
-    let new = live
+    let successors: Vec<Handle> = live
         .iter()
         .copied()
-        .find(|h| *h != old)
-        .unwrap_or_else(|| panic!("reincarnate produced a new generation: live={live:?}"));
+        .filter(|handle| {
+            handle.slot() == old.slot() && *handle != old && llm_targeted(&rig, *handle)
+        })
+        .collect();
+    assert_eq!(
+        successors.len(),
+        1,
+        "reincarnate produced exactly one live LLM generation in slot {}: old={old:?}, live={live:?}, successors={successors:?}",
+        old.slot()
+    );
+    let new = successors[0];
     assert_ne!(new, old);
     assert_eq!(rig.host.kernel().guard_bindings(new).len(), 1);
     assert!(
