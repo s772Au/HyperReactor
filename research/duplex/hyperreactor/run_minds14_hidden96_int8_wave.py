@@ -1060,7 +1060,7 @@ def main():
     all_pass = all(conditions[k]['pass'] for k in ('a', 'b', 'c', 'd'))
     status = 'int8_footprint_advisory_candidate' if all_pass else 'int8_footprint_diagnostic'
     suggested = 'advisory-candidate' if all_pass else 'diagnostic'
-    row_this = {'variant': 'this wave: hidden-96 weight-only int8 (seeds 803/804)', 'checkpoint_bytes': int(round(mean['packed_checkpoint_bytes'])), 'mean_accuracy': mean['packed_accuracy'], 'mean_macro_f1': mean['packed_macro_f1'], 'status': status + ' (suggested checkpoint status: ' + suggested + ')'} 
+    row_this = {'variant': 'this wave: hidden-96 weight-only int8 (seeds 803/804)', 'checkpoint_bytes': int(round(mean['packed_checkpoint_bytes'])), 'mean_accuracy': mean['packed_accuracy'], 'mean_macro_f1': mean['packed_macro_f1'], 'status': status + ' (suggested checkpoint status: ' + suggested + ')'}
     frontier_rows = [
         {'variant': 'hidden-96 float (seeds 401/402, diagnostic baseline)', 'checkpoint_bytes': 610761, 'mean_accuracy': 0.9207920792079208, 'mean_macro_f1': 0.9152263579950444, 'status': 'diagnostic; thresholds a/b source'},
         {'variant': 'rank-64 weight-only int8 (seeds 701/702)', 'checkpoint_bytes': 124917, 'mean_accuracy': 0.900990099009901, 'mean_macro_f1': 0.8992690092151181, 'status': 'advisory-candidate with diagnostic caveat'},

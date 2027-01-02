@@ -39,7 +39,7 @@
   ],
   "status": "advisory-candidate",
   "classification": "int8_footprint_advisory_candidate (all four predeclared conditions passed; two new packed checkpoints advisory-candidate)",
-  "status_note": "MINDs14 zh-CN paired audio/transcription (PolyAI/minds14; 502 rows, 401 train/101 dev, 14 unchanged generic banking intents, data SHA cea0246e...) with frozen Whisper-small audio and multilingual DistilBERT text encoders and trainable hidden-96 dense head LayerNorm(1536)->Linear(1536,96)->GELU->Dropout(0.10)->Linear(96,14). Weight-only per-tensor symmetric int8 quantization for ndim>=2 weights with explicit float32 scales; 1-D parameters kept float32. Requested seeds801/802 were already used by prior MINDs14 compare/per-channel scripts, so the predeclared rule uses audited unused adjacent seeds803 (gpuhub-a)/804 (gpuhub-b); all thresholds/recipes/quantization unchanged. Predeclared four-condition rule: 2-seed mean dequantized packed accuracy >= .920792 and macro-F1 >= .915226 (same-width hidden96 float baseline), each packed checkpoint strictly <236,164 bytes (rank32 float negative-control size), and both checkpoints strict reload/dequantize/evaluate non-empty. Results: seed803 packed acc/F1 .9207921/.9055265 (float .9108911/.8983466), packed p95 .093870 ms, 164,991 B; seed804 packed .9306931/.9350292 (float .9207921/.9213585), packed p95 .114293 ms, 164,991 B. 2-seed mean packed .9257426/.9202778 (float .9158416/.9098526), packed bytes 164,991, mean packed p95 .1040815 ms. All four conditions pass -> int8_footprint_advisory_candidate; both new packed checkpoints advisory-candidate. Packed-higher-than-float is an observation on this 101-row split only, not a general quantization-improvement claim. Frontier: hidden96 float baseline 610,761 B/.920792/.915226 -> +0.0049505 acc/+0.0050515 F1, -72.986% bytes; R64 int8 124,917 B/.900990/.899269 is 40,074 B smaller with lower quality; R64 float 449,156 B and hidden128 retry 809,289 B tie mean accuracy about .925743 with higher F1 .924742/.923183, whereas this candidate uses 63.3%/79.6% fewer bytes than those. Latency is single-round head-only p95 after frozen encoders (warmup20/timed200, train mode Dropout active, CUDA sync), noisy and not a gate; excludes capture/feature extraction/encoder/streaming/device I/O. Only two new checkpoints added; no prior checkpoint/status modified. Manifest 268->270, 134,944,572->135,274,554 B (advisory-candidate 79->81, diagnostic 97 unchanged). Queue final rev1790 leases empty/both slots done, remote scratch ABSENT/residual processes0/stderr0. Attempt1 was invalidated before publication (missing top-level seed metadata, sensitivity-scan self-match); attempt2 regenerated published outputs with unchanged rule/seeds/recipe/quantization/data, attempt1 raw outputs archived privately outside the artifact directory. Advisory/effect-free only.",
+  "status_note": "MINDs14 zh-CN paired audio/transcription (PolyAI/minds14; 502 rows, 401 train/101 dev, 14 unchanged generic banking intents, data SHA cea0246e...) with frozen Whisper-small audio and multilingual DistilBERT text encoders and trainable hidden-96 dense head LayerNorm(1536)->Linear(1536,96)->GELU->Dropout(0.10)->Linear(96,14). Weight-only per-tensor symmetric int8 quantization for ndim>=2 weights with explicit float32 scales; 1-D parameters kept float32. Requested seeds801/802 were already used by prior MINDs14 compare/per-channel scripts, so the predeclared rule uses audited unused adjacent seeds803 (gpuhub-a)/804 (gpuhub-b); all thresholds/recipes/quantization unchanged. Predeclared four-condition rule: 2-seed mean dequantized packed accuracy >= .920792 and macro-F1 >= .915226 (same-width hidden96 float baseline), each packed checkpoint strictly <236,164 bytes (rank32 float negative-control size), and both checkpoints strict reload/dequantize/evaluate non-empty. Results: seed803 packed acc/F1 .9207921/.9055265 (float .9108911/.8983466), packed p95 .093870 ms, 164,991 B; seed804 packed .9306931/.9350292 (float .9207921/.9213585), packed p95 .114293 ms, 164,991 B. 2-seed mean packed .9257426/.9202778 (float .9158416/.9098526), packed bytes 164,991, mean packed p95 .1040815 ms. All four conditions pass -> int8_footprint_advisory_candidate; both new packed checkpoints advisory-candidate. Packed-higher-than-float is an observation on this 101-row split only, not a general quantization-improvement claim. Frontier: hidden96 float baseline 610,761 B/.920792/.915226 -> +0.0049505 acc/+0.0050515 F1, -72.986% bytes; R64 int8 124,917 B/.900990/.899269 is 40,074 B smaller with lower quality; R64 float 449,156 B and hidden128 retry 809,289 B tie mean accuracy about .925743 with higher F1 .924742/.923183, whereas this candidate uses 63.3%/79.6% fewer bytes than those. Latency is single-round head-only p95 after frozen encoders (warmup20/timed200, train mode Dropout active, CUDA sync), noisy and not a gate; excludes capture/feature extraction/encoder/streaming/device I/O. Only two new checkpoints added; no prior checkpoint/status modified. Manifest 268->270, 134,944,572->135,274,554 B (advisory-candidate 79->81, diagnostic 97 unchanged). Queue final rev1790 leases empty/both slots done, remote scratch ABSENT/residual processes0/stderr0. Attempt1 was invalidated before publication (missing top-level seed metadata, sensitivity-scan self-match); attempt2 regenerated published outputs with unchanged rule/seeds/recipe/quantization/data, attempt1 raw outputs archived privately outside the artifact directory; attempt2 rewrote the published artifacts, whose packed checkpoint bytes are identical to attempt1 (same SHA-256) due deterministic training, while attempt1 result.json/runner_result/logs are not published. The public runner copy differs from the executed private runner only by one trailing space removed at line 1063; executed SHA 51d968... (90,510 B), published SHA f921aa0f67c5b3a75a8b18ef42a74069c0685499d1095f8d01ee3bc743da1dfc (90509 B). Advisory/effect-free only.",
   "effect_free": true,
   "advisory_only": true,
   "execution_authorized": false,
@@ -3355,9 +3355,8 @@
   "training_wave_aggregate_disk_bytes": 104888,
   "training_wave_aggregate_public_copy_sha256": "a78f04ffcc41be2a350408851a46eb28b2f894fa6caf1f4f6200dec262c8f469",
   "training_wave_aggregate_public_copy_changes": [
-    " prefixes removed (public paths start at research/duplex/hyperreactor/)",
-    "model-training-20270101/ prefixes normalized to model-training-20270101/",
-    "remote scratch constant [remote scratch path omitted] replaced with [remote scratch path omitted]",
+    "private local workspace path prefixes removed; public paths start at research/duplex/hyperreactor/ or model-training-20270101/",
+    "remote scratch path constant replaced with [remote scratch path omitted]",
     "no metrics/hashes/statuses changed"
   ],
   "training_wave_aggregate_markdown_sha256": "e26b87cd1b38e0a84fd1b0762f4a8dbc4196c6a82efb43d77000da5240c0b6f2",
@@ -5844,7 +5843,25 @@
         "status": "invalidated_before_publication",
         "reason": "Head result payload omitted top-level seed metadata so runner validation marked the leases failed and the aggregate sensitivity scan self-matched one scan label. Attempt-1 raw outputs were archived outside the final artifact directory. No thresholds, decision rule, seeds, training recipe, quantization or data changed. Attempt 2 regenerated outputs with seed metadata present and a non-self-matching sensitivity label."
       }
-    ]
+    ],
+    "publication_verification": {
+      "attempt2_rewrote_final_artifacts": true,
+      "attempt1_checkpoint_bytes_identical_to_published": true,
+      "attempt1_and_published_checkpoint_sha256": {
+        "seed803": "b9ea1ac8c49195c9a78dbc46669cb790ccdc46d69f2631874fcac14e0eb10614",
+        "seed804": "3a09a28ffea17538f8e2d2753aa01e8eaa649284c0d44f5cac0ef5cb82544836"
+      },
+      "attempt1_result_json_missing_top_level_seed": true,
+      "attempt2_result_json_has_top_level_seed": true,
+      "attempt1_result_json_runner_logs_published": false,
+      "note": "Attempt1 and attempt2 packed result.pt files are byte-identical (same SHA-256) because training is deterministic; attempt2 rewrote the final files and produced different result.json/runner_result/logs. Attempt1 raw artifacts are archived privately outside the published artifact directory; attempt1 result.json, runner_result and logs are not part of this evidence or the PR."
+    },
+    "self_matching_scan_label": {
+      "operational_report_label": "ssh_identity_field",
+      "attempt2_renamed_label": "ssh_key_path_field",
+      "archived_attempt1_stderr_only": "final aggregate sensitivity scan failed",
+      "note": "The execution agent operational report identifies the old label ssh_identity_field as self-matching and renamed to ssh_key_path_field in attempt2; archived attempt1 stderr does not preserve the label name, so the label provenance is the agent report plus the attempt2 runner pattern list, not archived stderr."
+    }
   },
   "replay": {
     "schema": "hyperreactor.minds14.trigger-effect-free-replay/1",
@@ -6397,7 +6414,7 @@
   },
   "scripts_sha256": {
     "minds14_fusion_head_hidden96_int8.py": "81bed0909733965b72445228ecba5b2c2bdbff7135834275740de1ece1a8b035",
-    "run_minds14_hidden96_int8_wave.py": "51d968723568c0b6e74f823f6de4afa309a9b30086ee1fffb46ef647376b2a65"
+    "run_minds14_hidden96_int8_wave.py": "f921aa0f67c5b3a75a8b18ef42a74069c0685499d1095f8d01ee3bc743da1dfc"
   },
   "source_adapter": "research/duplex/hyperreactor/minds14_fusion_head_hidden96_int8.py",
   "runner": "research/duplex/hyperreactor/run_minds14_hidden96_int8_wave.py",
@@ -6416,9 +6433,14 @@
     "Trigger replay is an effect-free deterministic contract replay (execution_authorized=false, effect_invoked=false, no real actions); it does not claim live microphone, streaming ASR, AEC, overlap separation or Host latency.",
     "Only the two new checkpoints of this wave are suggested; existing checkpoints and statuses are untouched. Publication and manifest updates are left to lead review.",
     "Pareto scope: this candidate does not dominate every prior MINDs14 checkpoint. Its mean packed accuracy (.925743) ties R64-float and hidden128-retry observations, while macro-F1 (.920278) is lower than those (.924742/.923183); this candidate uses 63.3%/79.6% fewer bytes than those. R64-int8 is 40,074 B smaller (124,917 B) but lower quality (.900990/.899269). It is an advisory footprint/quality candidate, not a universal quality or latency default.",
-    "Seed substitution and retry: requested seeds801/802 already appeared in existing compare/per-channel scripts, so predeclared unused adjacent seeds803/804 were used after a scan. Attempt1 outputs were invalidated before publication (missing top-level seed metadata and a sensitivity-scan label self-match) and archived privately outside the artifact directory; attempt2 cleanly regenerated all published outputs with unchanged thresholds, rule, seeds, data, training recipe and quantization.",
+    "Seed substitution and retry: requested seeds801/802 already appeared in existing compare/per-channel scripts, so predeclared unused adjacent seeds803/804 were used after a scan. Attempt1 outputs were invalidated before publication (missing top-level seed metadata and a sensitivity-scan label self-match) and archived privately outside the artifact directory; attempt2 rewrote the final artifact files with unchanged thresholds, rule, seeds, data, training recipe and quantization. Deterministic training produced packed checkpoint bytes identical to attempt1 (same SHA-256), while attempt1 result.json/runner_result/logs are not published. The archived attempt1 stderr records only the generic scan-failure message; the execution agent reports the self-matching label as ssh_identity_field, renamed to ssh_key_path_field in attempt2.",
     "Packed checkpoints were evaluated by strict reload and dequantization on the 101-row dev split; packed-minus-float quality deltas (.0099010 accuracy, .0104253 macro-F1 on the 2-seed mean) are split observations only and must not be interpreted as general int8 superiority.",
     "Only two seeds/two nodes and a 101-row dev split; latency is single-round head-only p95 (train mode with Dropout active), noisy and not a decision gate; no statistical-significance claim.",
     "Trigger replay is an effect-free deterministic contract check with execution_authorized=false and effect_invoked=false; generic banking labels remain separate from HyperReactor stop/redirect/query/none policy labels; raw audio/transcription parquet and frozen encoder weights are not published; advisory/effect-free only."
-  ]
+  ],
+  "scripts_executed_private_sha256": {
+    "minds14_fusion_head_hidden96_int8.py": "81bed0909733965b72445228ecba5b2c2bdbff7135834275740de1ece1a8b035",
+    "run_minds14_hidden96_int8_wave.py": "51d968723568c0b6e74f823f6de4afa309a9b30086ee1fffb46ef647376b2a65"
+  },
+  "script_publication_diff_note": "Published runner copy differs from the executed private runner by removal of one trailing space at line 1063 after the closing brace of the frontier comparison row, to satisfy git diff --check; no semantic change. Private aggregate/embedded public copy retains executed runner SHA 51d968723568c0b6e74f823f6de4afa309a9b30086ee1fffb46ef647376b2a65 (90,510 B); top-level scripts_sha256 records the published runner SHA f921aa0f67c5b3a75a8b18ef42a74069c0685499d1095f8d01ee3bc743da1dfc (90509 B)."
 }
