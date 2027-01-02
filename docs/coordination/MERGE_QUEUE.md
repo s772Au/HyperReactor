@@ -1,7 +1,7 @@
 # 合并队列
 
-更新时间：2027-01-02 05:57 UTC
-核验基线：`origin/main` `3c24d9d6edd3aa6594d34a2dd21c6eec032c12e0`
+更新时间：2027-01-02 06:38 UTC
+核验基线：`origin/main` `f834ca0f40a03105b096e99c83696b71d3349750`
 
 ## 候选条件
 
@@ -68,3 +68,9 @@
 - 核验基线为 `origin/main` `3c24d9d6edd3aa6594d34a2dd21c6eec032c12e0`。当前开放 PR 5 个：**#1194**（`test: align parser replay and guard generation assertions`，head `54ee2436`；仅 2 个测试文件；三项 hosted CI 已全成功；非 QA 认领）、**#1198**（`test(host-bridge): pin stale observation and saturation refusals`；仅 `kernel/tests/host_bridge.rs`）、**#1199**（`fix: recognize prefixed negative-control checkpoint statuses`，head `e7d278f0`；修复 main 上 public checkpoint loader 不识别带前缀 negative-control 状态导致的安全测试失败；PR head 15 passed；仍要求显式 `allow_statuses`）、**#1200**（`test(security): pin every documented approval digest field`；仅 `kernel/tests/security.rs`）与 **#1197**（本账本刷新，docs-only）；开放 Issue 9 个，无活动代码认领，仅 `docs/coordination/`。
 - 最近合入：#1178 `2f262758`（Resident 时钟续接）、#1179 `d9e0b599`（audit journal 独占 writer 锁）、#1183 `6c03674f`（panel URL/Host 实绑定）三项修复均带先红后绿回归与独立复审 PASS，三项 hosted CI 全绿；#1187 `5363ca1f`（OBSERVABILITY 信任边界文档）及 #1188/#1190/#1192/#1193/#1195/#1196 研究/docs 合并保持。
 - 当前没有待合入 QA 候选；后续若出现代码 PR，需以最新 `origin/main` 重放，并补充定向测试、默认门禁、`git diff --check` 与独立语义复核证据。
+
+## 2027-01-02 QA 治理续记（06:38 UTC）
+
+- 核验基线为 `origin/main` `f834ca0f40a03105b096e99c83696b71d3349750`。当前开放 PR 9 个：**#1194**、**#1198**、**#1200**、**#1201**、**#1202**、**#1203**、**#1205**（测试-only）、**#1204**（research MOT17 detector-proposal calibration head）与 **#1197**（本账本刷新，docs-only）；开放 Issue 9 个，无活动代码认领，仅 `docs/coordination/`。
+- 最近合入：**#1199** `f834ca0f`（public checkpoint loader 识别带前缀 negative-control 状态；原 head `e7d278f0`，base `3c24d9d6`；修复 main 上安全测试 1 failed/13 passed，PR head 15 passed；三项 hosted CI 全绿；默认 `allow_statuses` 仍仅 `advisory-candidate`）；#1178 `2f262758`、#1179 `d9e0b599`、#1183 `6c03674f`、#1187 `5363ca1f` 与研究/docs 合并保持。
+- 当前无待合入 QA 代码候选；测试-only 与研究 PR 由维护方按自身门禁独立审查，本线不自动合并。

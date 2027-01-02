@@ -1,7 +1,7 @@
 # 当前主线
 
-更新时间：2027-01-02 05:57 UTC
-核验基线：`origin/main` `3c24d9d6edd3aa6594d34a2dd21c6eec032c12e0`
+更新时间：2027-01-02 06:38 UTC
+核验基线：`origin/main` `f834ca0f40a03105b096e99c83696b71d3349750`
 
 ## 已核验完成
 
@@ -344,3 +344,9 @@
 - 新研究提交不改变运行时授权边界，研究指标不能作为生产验收证据。Issue #842 A2/A3 evaluator 语义债务、#854 多轮响应长度、#717 Firefox Host→Windows Job、#481 Debian 基线、#493 Phase 2 决策、#10 审计归因与组合恢复保持未闭合。
 - 当前没有待合入 QA 候选。#1194 为独立测试修正，仍需以最新 `origin/main` 重放并保留完整 CI 证据后由维护方决定合入。
 - 开放 PR 复核（3c24d9d6）：#1199 的新状态词法为 `^[a-z0-9]+(?:-[a-z0-9]+)*-negative-control$`，仅接受 ASCII、长度≤64、并且仍要求调用方显式 `allow_statuses`；默认 `allow_statuses` 仍只有 `advisory-candidate`。实测 main 上安全测试为 1 failed / 13 passed（`unsupported checkpoint status: 'diagnostic-negative-control'`），PR head 为 15 passed。#1198/#1200 仅增加测试且未改生产代码。
+
+## 2027-01-02 QA 治理续记（06:38 UTC）
+
+- 核验基线为 `origin/main` `f834ca0f40a03105b096e99c83696b71d3349750`（#1199 合入 `fix: recognize prefixed negative-control checkpoint statuses`；此前 `3c24d9d6` #1196 等 research/docs 合并）。当前开放 PR 9 个：**#1194**（test parser/guards）、**#1198**（test host_bridge stale observation/saturation）、**#1200**（test security digest fields）、**#1201**（test privacy show-projection proof）、**#1202**（test operator token file contract）、**#1203**（test anymatching observation watermark）、**#1204**（research MOT17 detector-proposal calibration head，seeds 421/422；仅研究/权重/manifest/docs，manifest 208 项的九种状态均被 loader 识别，安全测试 15 passed，不改变运行时授权）、**#1205**（test obs panel HTTP/headers/limits/estop 契约）与 **#1197**（本账本刷新，docs-only）；开放 Issue 9 个（QA 机械关闭 0）；无活动代码认领，仅 `docs/coordination/`。
+- #1199 已在三项 hosted CI 全绿后合入（原 head `e7d278f0`，base `3c24d9d6`，两项文件 `checkpoint_loader.py` 与安全测试）；修复当前 main manifest 28 条 `diagnostic-negative-control` 被拒绝的问题，默认 `allow_statuses` 仍仅 `advisory-candidate`，新前缀状态仍须显式 opt-in。
+- 新开 #1198/#1200/#1201/#1202/#1203/#1205 为测试-only PR（只加测试，不改生产代码），#1204 为 research 产物与 manifest/docs 更新；#1178/#1179/#1183/#1187 的合入与本轮已关闭的 #1199 修复事实保持。未发现新的确定性 P1/P2 候选。

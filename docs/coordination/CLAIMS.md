@@ -1,7 +1,7 @@
 # 文件认领
 
-更新时间：2027-01-02 05:57 UTC
-核验基线：`origin/main` `3c24d9d6edd3aa6594d34a2dd21c6eec032c12e0`
+更新时间：2027-01-02 06:38 UTC
+核验基线：`origin/main` `f834ca0f40a03105b096e99c83696b71d3349750`
 
 当前仅有 `docs/coordination/` 认领。#1138 已在三项 GitHub CI 全绿后合入 `77126ad137bfe321d1c30e97b42d56ed77673662`，释放 `qa-preroll-finish-ownership`、`kernel/src/host/preroll.rs` 与 `docs/HOST.md` 的认领；#1131 工具链策略已合入 `5cdda7ed`（非 QA 代码认领）；#1122/#1124 已通过 #1128 释放；#1088/#1103/#1102/#1105 均已合入并释放。其余历史代码 claims 均已释放，研究 PR 仍按独立证据审查。
 
@@ -37,3 +37,9 @@ QA 更新（15:48 UTC）：#1018 browser 修复合入 `8f22f622`（三项 CI 全
 - 核验基线为 `origin/main` `3c24d9d6edd3aa6594d34a2dd21c6eec032c12e0`。当前仅 `docs/coordination/` 认领；#1178（`kernel/src/harness.rs`、`kernel/src/resident.rs`）、#1179（`kernel/src/host/audit_journal.rs`、`kernel/tests/durable_audit_journal.rs`、`docs/OBSERVABILITY.md`、`docs/CONFIG.md`）与 #1183（`kernel/src/obs/panel.rs`、`docs/OBSERVABILITY.md`）均已在三项 GitHub CI 全绿后合入，对应认领已释放。
 - 当前开放 PR 5 个：**#1194**（仅 `kernel/tests/declared_guards.rs`、`kernel/tests/host_parser.rs`；非本 QA 代码认领，三项 hosted CI 已全成功，等待维护方处置）、**#1198**（仅 `kernel/tests/host_bridge.rs`，host_bridge 的 stale observation 与 saturation 拒绝测试）、**#1199**（仅 `research/duplex/hyperreactor/checkpoint_loader.py` 与对应安全测试，识别带前缀 negative-control 状态；修复当前 main 的 public-loader 测试失败）、**#1200**（仅 `kernel/tests/security.rs`，批准摘要覆盖字段测试）与 **#1197**（本账本刷新，docs-only）；开放 Issue 9 个，QA 机械关闭 0。
 - #1170、#1187 与协作者台账 `cf77e184` 等 docs-only 提交已合入；已关闭的 stale 账本 #1136/#1133/#1125 与重复 #1119 保留在历史记录中。后续代码改动仍需先更新本表并基于最新 `origin/main` 重放。
+
+## 2027-01-02 QA 治理续记（06:38 UTC）
+
+- 核验基线为 `origin/main` `f834ca0f40a03105b096e99c83696b71d3349750`。当前仅 `docs/coordination/` 认领；#1199（`research/duplex/hyperreactor/checkpoint_loader.py`、对应安全测试）已在三项 GitHub CI 全绿后合入并释放对应边界。
+- 当前开放 PR 9 个：**#1194**、**#1198**、**#1200**、**#1201**、**#1202**、**#1203**、**#1205**（均测试-only，非本 QA 代码认领）与 **#1204**（research 权重/manifest/docs，非 QA 代码认领）及 **#1197**（本账本刷新，docs-only）。开放 Issue 9 个，QA 机械关闭 0。
+- 本轮没有新的本代理代码认领；#1178/#1179/#1183 及其文件认领已按合入事实释放。后续代码改动仍需先更新本表并基于最新 `origin/main` 重放。
