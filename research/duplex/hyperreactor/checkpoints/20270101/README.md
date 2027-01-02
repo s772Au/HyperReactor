@@ -157,3 +157,8 @@ The independent seeds-261/262 confidence-gate wave is documented in [evidence/MO
 
 The independent seeds-361/362 target-presence wide wave is documented in [evidence/MOT17-TARGET-PRESENCE-WIDE-RESEED3-20270102.md](evidence/MOT17-TARGET-PRESENCE-WIDE-RESEED3-20270102.md) and [evidence/mot17-target-presence-wide-reseed3-20270102.json](evidence/mot17-target-presence-wide-reseed3-20270102.json). Mean focal accuracy is 0.963090, F1 0.944871 and AUROC 0.993796, with head-only p95 0.266479 ms. Relative to reseed2 seeds351/352, quality rises slightly and latency falls. The pair remains an oracle-box, effect-free advisory candidate.
 
+
+
+## MOT17 target-presence wide reseed4 diagnostic
+
+The independent seeds-371/372 wave is documented in [evidence/MOT17-TARGET-PRESENCE-WIDE-RESEED4-20270102.md](evidence/MOT17-TARGET-PRESENCE-WIDE-RESEED4-20270102.md) and [evidence/mot17-target-presence-wide-reseed4-20270102.json](evidence/mot17-target-presence-wide-reseed4-20270102.json). Mean focal accuracy is 0.952732, F1 0.927093 and AUROC 0.989228, with head-only p95 0.272687 ms. Seed variance is large and both means regress reseed3, so both 123,321-byte checkpoints are `diagnostic-negative-control` artifacts.
