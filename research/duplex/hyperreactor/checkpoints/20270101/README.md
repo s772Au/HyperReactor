@@ -1,6 +1,6 @@
 # HyperReactor checkpoint bundle - 2027-01-01
 
-This directory contains 218 small, non-empty Torch checkpoints from the two GPUHub training runs, totaling 116,381,746 bytes. Every entry is listed in manifest.json with its source artifact, byte count, SHA-256 and review status.
+This directory contains 222 small, non-empty Torch checkpoints from the two GPUHub training runs, totaling 116,422,294 bytes. Every entry is listed in manifest.json with its source artifact, byte count, SHA-256 and review status.
 
 ## Intended use
 
@@ -266,3 +266,8 @@ The seeds235/236 continuation is documented in [../evidence/SLUE-HVB-ASR-ENSEMBL
 ## MOT17 proposal-calibration multi-sequence training and normalization comparison
 
 The multi-sequence wave is documented in [../evidence/MOT17-PROPOSAL-CALIBRATION-MULTISEQUENCE-20270102.md](../evidence/MOT17-PROPOSAL-CALIBRATION-MULTISEQUENCE-20270102.md). Train on MOT17-02/04/09/10 with MOT17-05 (640x480) unseen; compare native per-sequence normalization vs fixed 1920x1080 (seeds 431/432). Multi-sequence training restores 05 F1 .9711/.9731 (raw .9710) and improves AUROC on all previously evaluated sequences, but seed432 F1 on 10 is .7239 vs seed431 .8480 and seed mean .7859 vs raw .8770; native normalization has no benefit over fixed1920. Only the 4,801-byte seed431-fixed1920 checkpoint is advisory-candidate; seed431-native (5,021B), seed432-fixed1920 (4,801B) and seed432-native (5,021B) are diagnostic. Advisory/effect-free and no tracking claim.
+
+
+## MOT17 proposal-calibration multi-sequence capacity and macro-F1 threshold comparison
+
+The capacity wave is documented in [../evidence/MOT17-PROPOSAL-CALIBRATION-MULTISEQ2-20270102.md](../evidence/MOT17-PROPOSAL-CALIBRATION-MULTISEQ2-20270102.md). Large MLP (7->64->32->1) seeds 433/434 under macro-F1 calib thresholds reach MOT17-10 holdout F1 .9014 (both seeds > raw .8838; previous .7859) and all-sequence pooled F1 .9718 vs raw .9389, with 10 F1 seed range .0165; small MLP seeds 433/434 stay diagnostic (10 seed434 .7894 < raw). 05 AUROC remains below raw. Only 14,873-byte large_macro checkpoints are advisory-candidate; 5,401-byte small_macro checkpoints are diagnostic; advisory/effect-free.
