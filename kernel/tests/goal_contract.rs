@@ -1,5 +1,8 @@
 //! PHASE52 G1 operator-only offline Goals frozen CJ1/adversarial contract tests.
 use hyperreactor_kernel::host::goals::{canonical::{canonicalize_json,hash_json,hash_value}, *};
+use hyperreactor_kernel::host::goals::ledger::{
+    inspect_goal_ledger_read_only, read_goal_states_read_only,
+};
 use serde_json::{json,Value};
 use std::path::PathBuf;
 const NOW:u64=1_000_000;
@@ -637,4 +640,532 @@ fn abandon_enforces_cas_terminal_state_and_supersession_boundaries() {
     assert_eq!(ledger2.audit_events().unwrap().len(), audit_before);
     drop(ledger2);
     let _ = std::fs::remove_dir_all(&root2);
+}
+
+#[test]
+fn atomic_batch_size_bounds_are_enforced_before_any_write() {
+    const GOAL_ID: &str = "goal:phase52-demo";
+    let root = temp("atomic-bounds");
+    let path = root.join("goals.sqlite");
+    let mut ledger = GoalLedger::open(&path, "operator").unwrap();
+
+    let empty = ledger.apply_atomic_batch(&[], NOW).unwrap_err();
+    assert_eq!(empty.failed_index, 0);
+    assert!(empty.message.contains("1..=64"), "{}", empty.message);
+    assert!(ledger.audit_events().unwrap().is_empty());
+    assert!(ledger.state(GOAL_ID, 1).unwrap().is_none());
+
+    let oversized: Vec<_> = (0..65)
+        .map(|index| {
+            cmd(
+                &format!("c-over-{index}"),
+                "operator",
+                0,
+                Some(0),
+                "Bind",
+                json!({"goal_id": GOAL_ID, "version": 1}),
+            )
+        })
+        .collect();
+    let over = ledger.apply_atomic_batch(&oversized, NOW).unwrap_err();
+    assert_eq!(over.failed_index, 0);
+    assert!(over.message.contains("1..=64"), "{}", over.message);
+    assert!(ledger.audit_events().unwrap().is_empty());
+    assert!(ledger.state(GOAL_ID, 1).unwrap().is_none());
+
+    let mut within = Vec::with_capacity(64);
+    within.push(cmd(
+        "c-create",
+        "operator",
+        0,
+        Some(0),
+        "CreateProposal",
+        serde_json::to_value(def("operator", 1, None)).unwrap(),
+    ));
+    within.push(cmd(
+        "c-act",
+        "operator",
+        1,
+        Some(0),
+        "Activate",
+        json!({"goal_id": GOAL_ID, "version": 1}),
+    ));
+    for index in 0..62 {
+        let evidence_id = format!("ev-border-{index:02}");
+        within.push(cmd(
+            &format!("c-ev-{index:02}"),
+            "operator",
+            2,
+            Some(1),
+            "RecordOperatorEvidence",
+            evidence_payload(GOAL_ID, 1, &evidence_id, 'b'),
+        ));
+    }
+    let results = ledger.apply_atomic_batch(&within, NOW).unwrap();
+    assert_eq!(results.len(), 64);
+    assert_eq!(results[0]["result"]["status"], "proposed");
+    assert_eq!(results[1]["result"]["goal_id"], GOAL_ID);
+    assert_eq!(results[63]["result"]["evidence_id"], "ev-border-61");
+    let state = ledger.state(GOAL_ID, 1).unwrap().unwrap();
+    assert_eq!(
+        (state.status, state.revision, state.epoch),
+        (GoalStatus::Active, 2, 1)
+    );
+    let audit = ledger.audit_events().unwrap();
+    assert_eq!(audit.len(), 64);
+    assert_eq!(audit.last().unwrap().action, "RecordOperatorEvidence");
+    drop(ledger);
+    let (inspection, states) = read_goal_states_read_only(&path, "operator").unwrap();
+    assert_eq!(states.len(), 1);
+    assert_eq!(states[0], state);
+    assert_eq!(inspection.commands, 64);
+    assert_eq!(inspection.audit_events, 64);
+    assert_eq!(inspection.evidence_records, 62);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn atomic_batch_commits_full_lifecycle_and_replays_stored_results_across_reopen() {
+    const GOAL_ID: &str = "goal:phase52-demo";
+    let root = temp("atomic-lifecycle");
+    let path = root.join("goals.sqlite");
+    let mut ledger = GoalLedger::open(&path, "operator").unwrap();
+    let batch = [
+        cmd(
+            "a-create",
+            "operator",
+            0,
+            Some(0),
+            "CreateProposal",
+            serde_json::to_value(def("operator", 1, None)).unwrap(),
+        ),
+        cmd(
+            "a-activate",
+            "operator",
+            1,
+            Some(0),
+            "Activate",
+            json!({"goal_id": GOAL_ID, "version": 1}),
+        ),
+        cmd(
+            "a-ev-exact",
+            "operator",
+            2,
+            Some(1),
+            "RecordOperatorEvidence",
+            evidence_payload(GOAL_ID, 1, "ev-exact_ok", 'a'),
+        ),
+        cmd(
+            "a-ev-p95",
+            "operator",
+            2,
+            Some(1),
+            "RecordOperatorEvidence",
+            evidence_payload(GOAL_ID, 1, "ev-p95", 'b'),
+        ),
+        cmd(
+            "a-accept",
+            "operator",
+            2,
+            Some(1),
+            "Accept",
+            json!({
+                "goal_id": GOAL_ID,
+                "version": 1,
+                "report_id": "report-atomic-1",
+                "evidence_ids": ["ev-exact_ok", "ev-p95"],
+                "results": base_results_public(),
+            }),
+        ),
+    ];
+    let results = ledger.apply_atomic_batch(&batch, NOW).unwrap();
+    assert_eq!(results.len(), 5);
+    assert_eq!(results[0]["result"]["status"], "proposed");
+    assert_eq!(results[1]["result"]["goal_id"], GOAL_ID);
+    assert_eq!(results[2]["result"]["evidence_id"], "ev-exact_ok");
+    assert_eq!(results[3]["result"]["evidence_id"], "ev-p95");
+    assert_eq!(results[4]["result"]["status"], "achieved");
+    assert_eq!(results[4]["result"]["standing"], json!(true));
+    let achieved = ledger.state(GOAL_ID, 1).unwrap().unwrap();
+    assert_eq!(
+        (
+            achieved.status,
+            achieved.revision,
+            achieved.epoch,
+            achieved.standing
+        ),
+        (GoalStatus::Achieved, 3, 2, true)
+    );
+    assert!(ledger.standing(GOAL_ID, 1).unwrap());
+    let history = ledger.state_history(GOAL_ID, 1).unwrap();
+    assert_eq!(history.len(), 3);
+    let audit = serde_json::to_value(ledger.audit_events().unwrap()).unwrap();
+    assert_eq!(audit.as_array().unwrap().len(), 5);
+    drop(ledger);
+
+    // Achieved state has no active row, so reopen adds no restart pause and replay adds no rows.
+    let mut ledger = GoalLedger::open(&path, "operator").unwrap();
+    assert_eq!(ledger.state(GOAL_ID, 1).unwrap().unwrap(), achieved);
+    let replay = ledger.apply_atomic_batch(&batch, NOW + 7).unwrap();
+    assert_eq!(replay, results);
+    assert_eq!(ledger.state_history(GOAL_ID, 1).unwrap(), history);
+    assert_eq!(
+        serde_json::to_value(ledger.audit_events().unwrap()).unwrap(),
+        audit
+    );
+
+    let mixed = [
+        batch[0].clone(),
+        cmd(
+            "a-invalidate",
+            "operator",
+            3,
+            Some(2),
+            "InvalidateAcceptance",
+            json!({"goal_id": GOAL_ID, "version": 1, "reason": "operator_reconsideration"}),
+        ),
+        cmd(
+            "a-resume",
+            "operator",
+            4,
+            Some(3),
+            "Resume",
+            json!({"goal_id": GOAL_ID, "version": 1}),
+        ),
+    ];
+    let mixed_results = ledger.apply_atomic_batch(&mixed, NOW + 8).unwrap();
+    assert_eq!(mixed_results.len(), 3);
+    assert_eq!(mixed_results[0], results[0]);
+    assert_eq!(mixed_results[1]["result"]["status"], "paused");
+    assert_eq!(
+        mixed_results[1]["result"]["reason"],
+        "operator_reconsideration"
+    );
+    assert_eq!(mixed_results[2]["result"]["goal_id"], GOAL_ID);
+    let resumed = ledger.state(GOAL_ID, 1).unwrap().unwrap();
+    assert_eq!(
+        (
+            resumed.status,
+            resumed.revision,
+            resumed.epoch,
+            resumed.standing
+        ),
+        (GoalStatus::Active, 5, 4, false)
+    );
+    let audit = ledger.audit_events().unwrap();
+    assert_eq!(audit.len(), 7);
+    assert_eq!(
+        audit
+            .iter()
+            .filter(|event| event.action == "CreateProposal")
+            .count(),
+        1
+    );
+    drop(ledger);
+    let inspection = inspect_goal_ledger_read_only(&path, "operator").unwrap();
+    assert_eq!(inspection.commands, 7);
+    assert_eq!(inspection.audit_events, 7);
+    assert_eq!(inspection.state_records, 5);
+    assert_eq!(inspection.evidence_records, 2);
+    assert_eq!(inspection.reports, 1);
+    assert_eq!(inspection.acceptances, 1);
+    assert_eq!(inspection.invalidations, 1);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn atomic_batch_failures_roll_back_new_rows_replayed_conflicts_and_stale_cas() {
+    const GOAL_ID: &str = "goal:phase52-demo";
+    let (root, mut ledger, acc_id) = accepted_ledger("atomic-rollback");
+    let path = root.join("goals.sqlite");
+    let transition = [
+        cmd(
+            "a-invalidate",
+            "operator",
+            3,
+            Some(2),
+            "InvalidateAcceptance",
+            json!({"goal_id": GOAL_ID, "version": 1, "reason": "operator_reconsideration"}),
+        ),
+        cmd(
+            "a-resume",
+            "operator",
+            4,
+            Some(3),
+            "Resume",
+            json!({"goal_id": GOAL_ID, "version": 1}),
+        ),
+    ];
+    let transitioned = ledger.apply_atomic_batch(&transition, NOW).unwrap();
+    assert_eq!(transitioned.len(), 2);
+    assert_eq!(transitioned[0]["result"]["status"], "paused");
+    assert_eq!(transitioned[1]["result"]["goal_id"], GOAL_ID);
+    assert!(!ledger.acceptance_is_valid(GOAL_ID, 1, &acc_id).unwrap());
+    assert_eq!(ledger.invalidations(&acc_id).unwrap().len(), 1);
+    let active = ledger.state(GOAL_ID, 1).unwrap().unwrap();
+    assert_eq!(
+        (
+            active.status,
+            active.revision,
+            active.epoch,
+            active.standing
+        ),
+        (GoalStatus::Active, 5, 4, false)
+    );
+    let history = ledger.state_history(GOAL_ID, 1).unwrap();
+    let audit = serde_json::to_value(ledger.audit_events().unwrap()).unwrap();
+    assert_eq!(history.len(), 5);
+    assert_eq!(audit.as_array().unwrap().len(), 7);
+
+    let mut wrong_results = base_results_public();
+    wrong_results[1]["observed_int"] = json!(120);
+    let core_failure = [
+        cmd(
+            "a-rollback-ev-a",
+            "operator",
+            5,
+            Some(4),
+            "RecordOperatorEvidence",
+            evidence_payload(GOAL_ID, 1, "ev-atomic-a", 'c'),
+        ),
+        cmd(
+            "a-rollback-ev-b",
+            "operator",
+            5,
+            Some(4),
+            "RecordOperatorEvidence",
+            evidence_payload(GOAL_ID, 1, "ev-atomic-b", 'd'),
+        ),
+        cmd(
+            "a-rollback-accept",
+            "operator",
+            5,
+            Some(4),
+            "Accept",
+            json!({
+                "goal_id": GOAL_ID,
+                "version": 1,
+                "report_id": "report-atomic-rollback",
+                "evidence_ids": ["ev-exact_ok", "ev-p95"],
+                "results": wrong_results,
+            }),
+        ),
+    ];
+    let err = ledger.apply_atomic_batch(&core_failure, NOW).unwrap_err();
+    assert_eq!(err.failed_index, 2);
+    assert!(
+        err.message.contains("threshold not satisfied"),
+        "{}",
+        err.message
+    );
+    assert!(ledger.evidence_record("ev-atomic-a").unwrap().is_none());
+    assert!(ledger.evidence_record("ev-atomic-b").unwrap().is_none());
+    assert!(ledger.report("report-atomic-rollback").unwrap().is_none());
+    assert_eq!(ledger.state(GOAL_ID, 1).unwrap().unwrap(), active);
+    assert_eq!(ledger.state_history(GOAL_ID, 1).unwrap(), history);
+    assert_eq!(
+        serde_json::to_value(ledger.audit_events().unwrap()).unwrap(),
+        audit
+    );
+
+    let conflict = [
+        cmd(
+            "a-rollback-ev-c",
+            "operator",
+            5,
+            Some(4),
+            "RecordOperatorEvidence",
+            evidence_payload(GOAL_ID, 1, "ev-atomic-c", 'e'),
+        ),
+        cmd(
+            "c-create",
+            "operator",
+            0,
+            Some(0),
+            "Activate",
+            json!({"goal_id": GOAL_ID, "version": 1}),
+        ),
+    ];
+    let err = ledger.apply_atomic_batch(&conflict, NOW).unwrap_err();
+    assert_eq!(err.failed_index, 1);
+    assert!(err.message.contains("conflict"), "{}", err.message);
+    assert!(ledger.evidence_record("ev-atomic-c").unwrap().is_none());
+    assert_eq!(ledger.state(GOAL_ID, 1).unwrap().unwrap(), active);
+    assert_eq!(ledger.state_history(GOAL_ID, 1).unwrap(), history);
+    assert_eq!(
+        serde_json::to_value(ledger.audit_events().unwrap()).unwrap(),
+        audit
+    );
+
+    let stale_cas = [
+        cmd(
+            "a-rollback-pause",
+            "operator",
+            5,
+            Some(4),
+            "Pause",
+            json!({"goal_id": GOAL_ID, "version": 1}),
+        ),
+        cmd(
+            "a-rollback-resume-stale",
+            "operator",
+            5,
+            Some(4),
+            "Resume",
+            json!({"goal_id": GOAL_ID, "version": 1}),
+        ),
+    ];
+    let err = ledger.apply_atomic_batch(&stale_cas, NOW).unwrap_err();
+    assert_eq!(err.failed_index, 1);
+    assert!(err.message.contains("CAS conflict"), "{}", err.message);
+    assert_eq!(ledger.state(GOAL_ID, 1).unwrap().unwrap(), active);
+    assert_eq!(ledger.state_history(GOAL_ID, 1).unwrap(), history);
+    assert_eq!(
+        serde_json::to_value(ledger.audit_events().unwrap()).unwrap(),
+        audit
+    );
+    drop(ledger);
+    let (inspection, states) = read_goal_states_read_only(&path, "operator").unwrap();
+    assert_eq!(states.len(), 1);
+    assert_eq!(states[0], active);
+    assert_eq!(inspection.goals, 1);
+    assert_eq!(inspection.versions, 1);
+    assert_eq!(inspection.evidence_records, 2);
+    assert_eq!(inspection.manifests, 1);
+    assert_eq!(inspection.reports, 1);
+    assert_eq!(inspection.acceptances, 1);
+    assert_eq!(inspection.invalidations, 1);
+    assert_eq!(inspection.state_records, 5);
+    assert_eq!(inspection.commands, 7);
+    assert_eq!(inspection.audit_events, 7);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn atomic_batch_restart_recovery_is_separate_from_failed_batch_rollback() {
+    const GOAL_ID: &str = "goal:phase52-demo";
+    let root = temp("atomic-restart");
+    let path = root.join("goals.sqlite");
+    let mut ledger = GoalLedger::open(&path, "operator").unwrap();
+    let setup = [
+        cmd(
+            "r-create",
+            "operator",
+            0,
+            Some(0),
+            "CreateProposal",
+            serde_json::to_value(def("operator", 1, None)).unwrap(),
+        ),
+        cmd(
+            "r-activate",
+            "operator",
+            1,
+            Some(0),
+            "Activate",
+            json!({"goal_id": GOAL_ID, "version": 1}),
+        ),
+    ];
+    assert_eq!(ledger.apply_atomic_batch(&setup, NOW).unwrap().len(), 2);
+    drop(ledger);
+
+    let mut ledger = GoalLedger::open(&path, "operator").unwrap();
+    let paused = ledger.state(GOAL_ID, 1).unwrap().unwrap();
+    assert_eq!(
+        (paused.status, paused.revision, paused.epoch),
+        (GoalStatus::Paused, 3, 2)
+    );
+    assert_eq!(paused.status_reason.as_deref(), Some("restart_recovery"));
+    let history = ledger.state_history(GOAL_ID, 1).unwrap();
+    let audit = serde_json::to_value(ledger.audit_events().unwrap()).unwrap();
+    assert_eq!(history.len(), 3);
+    assert_eq!(audit.as_array().unwrap().len(), 3);
+
+    let failing = [
+        cmd(
+            "r-rollback-ev",
+            "operator",
+            3,
+            Some(2),
+            "RecordOperatorEvidence",
+            evidence_payload(GOAL_ID, 1, "ev-restart-rollback", 'c'),
+        ),
+        cmd(
+            "r-resume-stale-epoch",
+            "operator",
+            3,
+            Some(1),
+            "Resume",
+            json!({"goal_id": GOAL_ID, "version": 1}),
+        ),
+    ];
+    let err = ledger.apply_atomic_batch(&failing, NOW).unwrap_err();
+    assert_eq!(err.failed_index, 1);
+    assert!(
+        err.message.contains("CAS epoch conflict"),
+        "{}",
+        err.message
+    );
+    assert!(
+        ledger
+            .evidence_record("ev-restart-rollback")
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(ledger.state(GOAL_ID, 1).unwrap().unwrap(), paused);
+    assert_eq!(ledger.state_history(GOAL_ID, 1).unwrap(), history);
+    assert_eq!(
+        serde_json::to_value(ledger.audit_events().unwrap()).unwrap(),
+        audit
+    );
+    let events = ledger.audit_events().unwrap();
+    assert_eq!(events.last().unwrap().action, "RestartPause");
+    drop(ledger);
+
+    let (inspection, states) = read_goal_states_read_only(&path, "operator").unwrap();
+    assert_eq!(states.len(), 1);
+    assert_eq!(states[0], paused);
+    assert_eq!(inspection.evidence_records, 0);
+    assert_eq!(inspection.commands, 2);
+    assert_eq!(inspection.audit_events, 3);
+    assert_eq!(inspection.state_records, 3);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn atomic_batch_failed_first_command_on_fresh_path_keeps_verified_empty_schema() {
+    const GOAL_ID: &str = "goal:phase52-demo";
+    let root = temp("atomic-fresh");
+    let path = root.join("goals.sqlite");
+    assert!(!path.exists());
+    let mut ledger = GoalLedger::open(&path, "operator").unwrap();
+    assert!(path.exists());
+    let failing = [cmd(
+        "f-bind",
+        "operator",
+        0,
+        Some(0),
+        "Bind",
+        json!({"goal_id": GOAL_ID, "version": 1}),
+    )];
+    let err = ledger.apply_atomic_batch(&failing, NOW).unwrap_err();
+    assert_eq!(err.failed_index, 0);
+    assert!(err.message.contains("G1 RECUSE"), "{}", err.message);
+    assert!(ledger.audit_events().unwrap().is_empty());
+    assert!(ledger.state(GOAL_ID, 1).unwrap().is_none());
+    drop(ledger);
+    assert!(path.exists());
+    let (inspection, states) = read_goal_states_read_only(&path, "operator").unwrap();
+    assert!(states.is_empty());
+    assert_eq!(inspection.schema_version, 2);
+    assert_eq!(inspection.goals, 0);
+    assert_eq!(inspection.versions, 0);
+    assert_eq!(inspection.evidence_records, 0);
+    assert_eq!(inspection.manifests, 0);
+    assert_eq!(inspection.reports, 0);
+    assert_eq!(inspection.acceptances, 0);
+    assert_eq!(inspection.invalidations, 0);
+    assert_eq!(inspection.state_records, 0);
+    assert_eq!(inspection.commands, 0);
+    assert_eq!(inspection.audit_events, 0);
+    let _ = std::fs::remove_dir_all(&root);
 }
