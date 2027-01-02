@@ -1,6 +1,6 @@
 # HyperReactor checkpoint bundle - 2027-01-01
 
-This directory contains 184 small, non-empty Torch checkpoints from the two GPUHub training runs, totaling 90,437,592 bytes. Every entry is listed in manifest.json with its source artifact, byte count, SHA-256 and review status.
+This directory contains 186 small, non-empty Torch checkpoints from the two GPUHub training runs, totaling 92,831,850 bytes. Every entry is listed in manifest.json with its source artifact, byte count, SHA-256 and review status.
 
 ## Intended use
 
@@ -180,3 +180,4 @@ The proposal-aware crop-jitter and temperature-calibration wave is documented in
 ## SLUE-HVB calibrated-small retry3 seeds 213/214
 
 The calibrated Whisper-small plus multilingual DistilBERT wave is documented in [evidence/SLUE-HVB-ASR-CALIBRATED-SMALL-RETRY3-SEEDS213-20270102.md](evidence/SLUE-HVB-ASR-CALIBRATED-SMALL-RETRY3-SEEDS213-20270102.md) and [evidence/slue-hvb-asr-calibrated-small-retry3-seeds213-20270102.json](evidence/slue-hvb-asr-calibrated-small-retry3-seeds213-20270102.json). Mean accuracy/F1 are 0.954167/0.954160, selective accuracy 0.983691 at 0.948454 coverage and head-only p95 0.165804 ms. It is an advisory quality/latency/footprint candidate with per-seed threshold divergence, overlap abstention and effect-free Trigger contract.
+
