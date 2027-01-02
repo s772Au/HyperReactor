@@ -27,6 +27,7 @@
 
 use crate::{
     Handle, Ring, Turn,
+    contract::config::Ring as ContractRing,
     history::{self, Archive, ContentClass, Principal, Verb, Writer},
     prompt::CachePoint,
     sql_source::{Program, Reject, SqlBlock, SqlSource, SqlText, TextLimits},
@@ -2082,8 +2083,8 @@ impl Drop for ArchiveHost {
     }
 }
 
-fn ring_wire(ring: Ring) -> &'static str { match ring { Ring::System => "system", Ring::Supervisor => "supervisor", Ring::Reactor => "reactor" } }
-fn ring_from_wire(name: &str) -> Option<Ring> { match name { "system" => Some(Ring::System), "supervisor" => Some(Ring::Supervisor), "reactor" => Some(Ring::Reactor), _ => None } }
+fn ring_wire(ring: Ring) -> &'static str { ContractRing::from(ring).as_str() }
+fn ring_from_wire(name: &str) -> Option<Ring> { ContractRing::parse(name).map(Into::into) }
 
 /// Branch root of an existing node; `UnknownNode` when the node is absent.
 fn branch_of(archive: &Archive, node: i64) -> Result<i64, Error> {

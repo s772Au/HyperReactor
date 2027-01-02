@@ -147,8 +147,6 @@ fn archive_edit(
                 outcome.prefix.clone(),
                 Some(outcome.node),
             );
-            // An accepted branch edit is a real control action.
-            round.pure_view = false;
             round.tool_result(
                 queued,
                 json!({
@@ -286,10 +284,6 @@ fn dispatch(host: &mut Host, round: &mut ModelRound, queued: Queued, now: u64) {
         return;
     }
     match &queued.intent.kind {
-        IntentKind::View(raw) => {
-            round.sealed.insert(queued.intent.seq, Sealed::Other);
-            host.view_intent(round, &queued, raw, now);
-        }
         IntentKind::Trace(_) => {
             round.sealed.insert(queued.intent.seq, Sealed::Turn);
             with_turn(host, round, &queued, now);
@@ -683,9 +677,6 @@ fn effect_intent(
                 }
             }
             round.actions += 1;
-            // An effect accepted by the kernel is a real action; a refused
-            // action or an invalid/rejected call never reaches this point.
-            round.pure_view = false;
             // The model call that sealed this effect, when there was one, is
             // the join from a transport `call_id` to the round-local effect id.
             let mut data = json!({
@@ -855,15 +846,6 @@ fn manage(
     }
     match host.harness_mut().tg(turn, line, now) {
         Ok(value) => {
-            // A successful management command is a real control action, except
-            // renewal-only (`+`, `Tn+`, `renew`) and read-only queries
-            // (`list`, `get`, `perms`): those must not reset the pure-view fuse.
-            let first = line.trim().split_whitespace().next().unwrap_or("");
-            let renewal_or_query = line.trim().ends_with('+')
-                || matches!(first, "renew" | "list" | "get" | "perms");
-            if !renewal_or_query {
-                round.pure_view = false;
-            }
             round.tool_result(queued, value);
         }
         Err(error) => round.refuse(
@@ -922,7 +904,6 @@ fn signal(
             for child in report.turns {
                 host.adopt_turn(child, now);
             }
-            round.pure_view = false;
             // Existing success field (`signalled`) stays compatible; counts and
             // per-attempt reasons make partial/refused outcomes explicit.
             round.tool_result(queued, receipt);
@@ -969,7 +950,6 @@ fn signal(
     for child in report.turns {
         host.adopt_turn(child, now);
     }
-    round.pure_view = false;
     // All-admitted and partial both keep delivered:true for compatibility;
     // admitted/refused/pending/unknown/partial and attempt reasons are explicit.
     round.tool_result(queued, receipt);
@@ -1088,9 +1068,6 @@ fn start_call(
                 round.actions += 1;
             }
             host.adopt_turn(child, now);
-            // A call / selector / program invocation that the kernel accepted
-            // is a real control action. A refused call stays pure.
-            round.pure_view = false;
             let timeout_ms = host.config().programs.call_timeout_ms;
             round.pending_calls.push(PendingCall {
                 seq: queued.intent.seq,

@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::sync::Arc;
-use crate::Rights;
+use crate::{Rights, contract::config::Ring as ContractRing};
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -855,10 +855,10 @@ impl Drop for CheckpointStore {
 }
 
 fn ring_checkpoint(r: crate::Ring) -> String {
-    match r { crate::Ring::System => "system".to_owned(), crate::Ring::Supervisor => "supervisor".to_owned(), crate::Ring::Reactor => "reactor".to_owned() }
+    ContractRing::from(r).as_str().to_owned()
 }
 fn parse_ring(s: &str) -> Option<crate::Ring> {
-    match s { "system" => Some(crate::Ring::System), "supervisor" => Some(crate::Ring::Supervisor), "reactor" => Some(crate::Ring::Reactor), _ => None }
+    ContractRing::parse(s).map(Into::into)
 }
 pub(crate) fn actor_checkpoint(a: &crate::contract::Actor) -> String {
     match a { crate::contract::Actor::Host => "host".to_owned(), crate::contract::Actor::System => "system".to_owned(), crate::contract::Actor::Trigger(id) => format!("T:{id}") }

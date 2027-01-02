@@ -62,7 +62,6 @@ capture     feeds[]{id roi{x,y,w,h}|null scale(css|device)
                      window{latest{count max_age_ms} | at_ms | range_ms[a,b] fps | preroll_ms fps}
                      formats[] quality detail(low|high) max_frames max_bytes}
             budget{max_images max_bytes max_tokens}
-view        enabled modes[] max_fps max_window_ms max_ttl_ms max_ttl_turns max_pure_rounds
 output      actions[] macros[] lifecycle[] free_text max_actions
 validity    max_age_ms skip_after_newer_success guards[]{kind(builtin|program) entry params}
 lifecycle   enabled renew_mode(explicit|auto|once) grace
@@ -94,7 +93,7 @@ lifecycle   enabled renew_mode(explicit|auto|once) grace
 
 常用别名（简明易懂）：`text` = `write:input.blocks[*].text`，`ms` = `write:source.period_ms`，`effort` = `write:inference.effort`，`capture` = `write:capture`，`tools` = `write:input.tools`，`tg` = `write:target`，`ctx` = `write:context`，`fresh` = `write:validity`。
 
-`view` 是模型主动观察控制面（G-17/G-20，详见 `docs/ACTIVE-VISION.md`）：显式启用后，持有 `VIEW` 运行能力的 Functions 模型轮可调用核心工具 `view`，为本 Trigger 的下一次实际模型轮预约一份临时观察（预设 `wide`/`roi`/`flow`/`burst_rgb`/`burst_grid`、ROI、FPS、时间窗/预卷与有界 TTL/轮数）。观察由既有预卷/时间轴/编码管线生产，只在本轮组装时替换 capture feeds；图与注解是临时尾缀，提交时剥离，旧前缀字节不变。
+观察方式由 Trigger 预输入配置中的 `input.blocks` 与 `capture.feeds` 决定；`VIEW` 权限控制读取画面。内核不提供独立的模型观察工具；独立的 `view` 工具与 `view.*` 配置已移除（见 `docs/ACTIVE-VISION.md`）。
 
 ## 4. tg 语言（模型侧操作语言）
 

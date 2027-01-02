@@ -11,8 +11,7 @@ use super::config::{
     BlockKind, BlockSpec, BUILTIN_GUARDS, Capture, Context, ENCODINGS, GuardKind, Identity,
     Inference, Input, KERNEL_PROGRAM_ID, LIFECYCLE_VERBS, Limits, Output, Policy, Protocol,
     RpmClass, SampleAt, Schedule, SourceConfig, SourceKind, TargetConfig, TargetKind, ToolSearch,
-    TriggerConfig, VIEW_MAX_FPS_LIMIT, VIEW_MAX_PURE_ROUNDS_LIMIT, VIEW_MAX_TTL_MS_LIMIT,
-    VIEW_MAX_TTL_TURNS_LIMIT, VIEW_MAX_WINDOW_MS_LIMIT, VIEW_MODES, Validity, View,
+    TriggerConfig, Validity,
 };
 use super::field::{FieldPath, FieldType, NodeKind, classify, lookup};
 
@@ -1132,68 +1131,6 @@ fn output(output: &Output, out: &mut Vec<Violation>) {
     }
 }
 
-fn view(view: &View, out: &mut Vec<Violation>) {
-    let mut seen = BTreeSet::new();
-    for (i, mode) in view.modes.iter().enumerate() {
-        if !VIEW_MODES.contains(&mode.as_str()) {
-            out.push(violation(
-                format!("view.modes[{i}]"),
-                "view.modes.known",
-                format!("unknown view mode `{mode}`"),
-            ));
-        }
-        if !seen.insert(mode.as_str()) {
-            out.push(violation(
-                format!("view.modes[{i}]"),
-                "view.modes.unique",
-                format!("duplicate view mode `{mode}`"),
-            ));
-        }
-    }
-    if view.modes.len() > VIEW_MODES.len() {
-        out.push(violation(
-            "view.modes",
-            "view.modes.too_many",
-            format!("at most {} view modes", VIEW_MODES.len()),
-        ));
-    }
-    if !view.max_fps.is_finite() || !(0.1..=VIEW_MAX_FPS_LIMIT).contains(&view.max_fps) {
-        out.push(violation(
-            "view.max_fps",
-            "view.max_fps.range",
-            "between 0.1 and 120",
-        ));
-    }
-    if !(1..=VIEW_MAX_WINDOW_MS_LIMIT).contains(&view.max_window_ms) {
-        out.push(violation(
-            "view.max_window_ms",
-            "view.max_window_ms.range",
-            "between 1 and 10000",
-        ));
-    }
-    if !(1..=VIEW_MAX_TTL_MS_LIMIT).contains(&view.max_ttl_ms) {
-        out.push(violation(
-            "view.max_ttl_ms",
-            "view.max_ttl_ms.range",
-            "between 1 and 60000",
-        ));
-    }
-    if !(1..=VIEW_MAX_TTL_TURNS_LIMIT).contains(&view.max_ttl_turns) {
-        out.push(violation(
-            "view.max_ttl_turns",
-            "view.max_ttl_turns.range",
-            "between 1 and 8",
-        ));
-    }
-    if !(1..=VIEW_MAX_PURE_ROUNDS_LIMIT).contains(&view.max_pure_rounds) {
-        out.push(violation(
-            "view.max_pure_rounds",
-            "view.max_pure_rounds.range",
-            "between 1 and 8",
-        ));
-    }
-}
-
 fn guard_params_ok(kind: super::config::GuardKind, params: &serde_json::Map<String, Value>) -> bool {
     if params.is_empty() {
         return false;
@@ -1419,31 +1356,6 @@ pub fn validate(config: &TriggerConfig) -> Result<(), Vec<Violation>> {
     context(&config.context, &mut out);
     input(&config.input, &config.capture, config.source.kind, &mut out);
     capture(&config.capture, &mut out);
-    view(&config.view, &mut out);
-    let reserved_view_feed_internal = crate::prompt::VIEW_FEED_ID | crate::prompt::CAPTURE_FEED_ID_OFFSET;
-    for (i, feed) in config.capture.feeds.iter().enumerate() {
-        // Binding maps a capture feed id to `id | CAPTURE_FEED_ID_OFFSET`. Any
-        // id that lands on the reserved internal view feed id is rejected in
-        // every configuration (enabled or not); 0xFFFFFFFE is the only such
-        // alias of the old id space, because the high bit is already reserved
-        // for capture feeds by the runtime binding check.
-        if (feed.id | crate::prompt::CAPTURE_FEED_ID_OFFSET) == reserved_view_feed_internal
-            && feed.id != crate::prompt::VIEW_FEED_ID
-        {
-            out.push(violation(
-                format!("capture.feeds[{i}].id"),
-                "capture.feeds.id.alias",
-                "this id maps to the reserved ephemeral view feed id after CAPTURE_FEED_ID_OFFSET is applied; it is rejected regardless of view.enabled",
-            ));
-        }
-        if config.view.enabled && feed.id == crate::prompt::VIEW_FEED_ID {
-            out.push(violation(
-                format!("capture.feeds[{i}].id"),
-                "capture.feeds.id.reserved",
-                "this id is reserved for the ephemeral view feed while view.enabled is true",
-            ));
-        }
-    }
     output(&config.output, &mut out);
     validity(&config.validity, &mut out);
     bounds(config, &mut out);

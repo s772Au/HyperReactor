@@ -139,8 +139,6 @@
     "kernel/tests/acceptance_wave2.rs|clippy::collapsible_if": 1,
     "kernel/tests/acceptance_wave2.rs|clippy::len_zero": 1,
     "kernel/tests/acceptance_wave2.rs|clippy::too_many_arguments": 2,
-    "kernel/tests/active_vision.rs|clippy::collapsible_if": 1,
-    "kernel/tests/active_vision.rs|clippy::while_let_on_iterator": 1,
     "kernel/tests/admission_edges.rs|clippy::unnecessary_map_or": 1,
     "kernel/tests/admission_edges.rs|clippy::useless_conversion": 1,
     "kernel/tests/audio_file_cli.rs|clippy::too_many_arguments": 1,

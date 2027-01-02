@@ -227,24 +227,9 @@ impl EffectPolicy<'_> {
 }
 
 pub(crate) fn profile(inference: &crate::contract::config::Inference) -> crate::inference::Profile {
-    use crate::{
-        contract::config::{Effort, Protocol as ConfigProtocol},
-        inference::Protocol,
-    };
     crate::inference::Profile {
-        effort: match inference.effort {
-            Effort::None => crate::inference::Effort::None,
-            Effort::Low => crate::inference::Effort::Low,
-            Effort::Medium => crate::inference::Effort::Medium,
-            Effort::High => crate::inference::Effort::High,
-            Effort::Xhigh => crate::inference::Effort::Xhigh,
-            Effort::Max => crate::inference::Effort::Max,
-        },
-        protocol: match inference.protocol {
-            ConfigProtocol::Functions => Protocol::Functions,
-            ConfigProtocol::Compact => Protocol::Compact,
-            ConfigProtocol::Symbols => Protocol::Symbols,
-        },
+        effort: inference.effort.into(),
+        protocol: inference.protocol.into(),
         target_ms: inference.target_ttfa_ms.and_then(std::num::NonZeroU32::new),
     }
 }

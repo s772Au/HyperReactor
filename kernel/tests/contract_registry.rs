@@ -102,12 +102,9 @@ fn every_registry_entry_is_a_tree_leaf() {
 #[test]
 fn registry_and_tree_have_the_same_leaves() {
     assert_eq!(tree_paths(), registry_paths());
-    // 98 leaves: the 91 previously registered (87 listed in
-    // `docs/ARCHITECTURE.md` section 3 plus `input.blocks[*].text`,
-    // `limits.budget.burst_ttl_ms`, `validity.guards[*].entry` and
-    // `source.call_only`), plus the seven `view.*` policy fields of G-17.
-    // 103 leaves: the 98 before P07 plus five source.frame_change.* leaves.
-    assert_eq!(FIELDS.len(), 103);
+    // 96 leaves: the 103 before V-01 minus the seven `view.*` G-17 policy
+    // fields, which belonged to the removed independent view tool.
+    assert_eq!(FIELDS.len(), 96);
 }
 
 #[test]
@@ -243,7 +240,6 @@ fn top_level_sections_match_the_architecture() {
             "context",
             "input",
             "capture",
-            "view",
             "output",
             "validity",
             "lifecycle"

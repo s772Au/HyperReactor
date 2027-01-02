@@ -38,7 +38,6 @@ pub mod testing;
 pub mod trace;
 pub mod tracking;
 mod unique_json;
-pub mod view;
 pub mod vision_feed;
 mod dispatch;
 #[cfg(test)]
@@ -1157,8 +1156,6 @@ pub struct Host {
     /// branch returns to after the configured number of commits, and how far
     /// it has followed since. A prefix rebased outside a commit restarts it.
     rewind: HashMap<Handle, RewindCursor>,
-    /// Active-view reservations and pure-observation streaks (G-17/G-20).
-    views: view::ViewStore,
     /// Bounded local voice Query queue, partial merge and utterance dedupe.
     voice_state: crate::voice::VoiceState,
     /// All pending transcripts belong to one generation of the voice owner.
@@ -1517,7 +1514,6 @@ impl Host {
             enabled_core_tools: BTreeSet::new(),
             pending_round_origin: None,
             rewind: HashMap::new(),
-            views: view::ViewStore::default(),
             voice_state: crate::voice::VoiceState::new(voice_max_pending, voice_max_utterance_bytes),
             voice_queue_owner: None,
             voice_inbox: VoiceInbox::new(voice_wake),
@@ -5463,7 +5459,6 @@ impl Host {
             .discard_all_pending_events(now, "estopped");
         self.drain_event_notices();
         self.voice_clear_state();
-        self.clear_views(now, "host estopped");
         #[cfg(feature = "sqlite")]
         self.archive_waiting.clear();
         // Nothing waits for admission any more.
@@ -5606,7 +5601,6 @@ impl Host {
         // observe each accepted candidate change and expire leases/idle tasks
         // even when no new tool call or device receipt arrives.
         self.advance_any_lifecycle(now);
-        self.expire_views(now);
         // A tg grant/revoke the Harness recorded since the last pass (for
         // example a direct Harness::tg call between steps) takes effect in the
         // archive ACL before any scheduler work reads it.
@@ -6328,7 +6322,6 @@ impl Host {
         // out, and an invalidation that landed on the placeholder would be
         // overwritten when the object comes back.
         self.drain_config_events();
-        self.expire_views(now);
         if !settle_only {
             self.pump_change_watch(now);
         }
@@ -6898,7 +6891,6 @@ impl Host {
             self.frames.clear();
         }
         self.preroll.invalidate(self.scene.generation, now, &self.bus);
-        self.expire_views(now);
         // A different scene identity makes any published candidate snapshot
         // unusable at once: an in-flight lease is refused at final validation
         // and a new call finds no observation. A fresh listing is requested on

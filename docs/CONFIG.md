@@ -279,15 +279,11 @@ Trigger 在 `inference` 中指定 `provider` 和 `model`，缺失的分量取自
 
 ## 3. Trigger 条目
 
-`triggers[]` 的每一项是一棵契约 `TriggerConfig`（`identity`、`source`、`schedule`、`limits`、`target`、`inference`、`context`、`input`、`capture`、`view`、`output`、`validity`、`lifecycle`）加上宿主字段。契约字段的规则由 `contract::validate_at` 校验，全部违规逐条列出。
+`triggers[]` 的每一项是一棵契约 `TriggerConfig`（`identity`、`source`、`schedule`、`limits`、`target`、`inference`、`context`、`input`、`capture`、`output`、`validity`、`lifecycle`）加上宿主字段。契约字段的规则由 `contract::validate_at` 校验，全部违规逐条列出。
 
 **热编辑与到期。** `limits` 的 hot 编辑只改寿命/轮数边界，不决定定时槽位。通过 `tg set` 把 `limits.expires_at_us` 单独缩短到仍晚于当前 `now`、但早于已排定的下一次 `due` 是合法的 hot 编辑：版本递增后立即生效，实例在到期时刻转为 `expired`，该 `due` 不发射；无需也不重排定时相位。若同一增量改动 `source` / `schedule` 使新的或已排定的定时槽位落在新的到期时刻或之后，仍拒绝 `NeverFires`；到期时刻不晚于 `now` 仍由 `validate_at` 拒绝。`limits.max_fires` 等其它 `limits` 叶子的 hot 编辑也不重排定时；`re_admit` 字段仍按字段表重新准入。写入仍需要对应 `write` 权限，预算影响与重新准入规则、版本并发条件均照旧执行。详见 `docs/CONTRACT.md` 第 4 节。
 
-`view` 节默认 `enabled:false`；只有显式写 `"view": {"enabled": true, ...}` 且该 Trigger 的 `rights` 含 `view`、`input.tools.core` 为 true、协议为 `functions` 时，模型才在核心工具菜单看到 `view`。完整字段、预设、校验边界与 G-20 安全阀见 `docs/ACTIVE-VISION.md`；字段表由 `docs/CONTRACT.md` 的 7 个 `view.*` 叶子给出。例如：
-
-```json
-"view": {"enabled": true, "modes": ["wide", "roi", "flow", "burst_grid"], "max_fps": 15, "max_window_ms": 1000, "max_ttl_ms": 3000, "max_ttl_turns": 2, "max_pure_rounds": 2}
-```
+独立的 `view` 核心工具与 `view.*` 配置已移除；模型观察方式由 `input.blocks` 与 `capture.feeds` 配置，并在获得授权时通过通用 Trigger 配置编辑更新。历史说明见 `docs/ACTIVE-VISION.md`。
 
 | 宿主字段 | 作用 |
 |---|---|

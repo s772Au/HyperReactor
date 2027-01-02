@@ -18,28 +18,8 @@ impl Host {
     /// deadline, or the firing instant for an event round) from the shared
     /// timeline. A block of another Trigger, another version or another
     /// deadline never reaches the round.
-    /// Rewrite this round's own recipe copy: configured capture feeds are
-    /// replaced by the ephemeral view feed. The slot's bound recipe and every
-    /// other round keep theirs.
-    pub(super) fn install_view_recipe(&mut self, id: RoundId) {
-        let Some(view) = self.rounds.get(id).and_then(|state| state.view.clone()) else {
-            return;
-        };
-        let pre_roll_us = view
-            .spec
-            .feed
-            .window
-            .preroll_ms
-            .unwrap_or(0)
-            .saturating_mul(1_000);
-        if let Some(turn) = self.rounds.get_mut(id).and_then(|state| state.turn.as_mut())
-            && let Some(recipe) = turn.recipe.as_mut()
-        {
-            Arc::make_mut(recipe).replace_capture_feeds_with_view(pre_roll_us);
-        }
-    }
-
-    pub(super) fn deliver_prepared(&mut self, id: RoundId, now: u64) {        let Some(state) = self.rounds.get(id) else {
+    pub(super) fn deliver_prepared(&mut self, id: RoundId, now: u64) {
+        let Some(state) = self.rounds.get(id) else {
             return;
         };
         let deadline = state.deadline_us;
@@ -52,20 +32,7 @@ impl Host {
             return;
         };
         let (source, version) = (state.source, state.version);
-        // A view armed by an earlier round belongs to exactly this Trigger and
-        // this configuration version. Taking it is the only way a round gets a
-        // view; while one is attached the configured capture feeds are not
-        // prepared or delivered at all, so there is no silent old-recipe image.
-        let view = self.take_view_for_round(source, version.get(), id, now);
-        if let Some(state) = self.rounds.get_mut(id) {
-            state.view = view.clone();
-        }
-        let feeds: Vec<crate::contract::config::FeedSpec> = match &view {
-            Some(view) => vec![view.spec.feed.clone()],
-            None => config.capture.feeds.clone(),
-        };
-        let view_active = view.is_some();
-        let source_label = self.trigger_label(source);
+        let feeds: Vec<crate::contract::config::FeedSpec> = config.capture.feeds.clone();
         let viewport = self.scene.viewport_roi();
         let mut preroll = std::mem::take(&mut self.preroll);
         let mut delivered = assembly::PreparedInputs::new();
@@ -243,29 +210,6 @@ impl Host {
                 .iter()
                 .map(|at| *at as i64 - anchor as i64)
                 .collect();
-            // The provenance note travels directly behind each view image in
-            // the next actual request: mode, encoding, window, source Trigger,
-            // round, anchor and the captured frame times. It also states that
-            // the observation is ephemeral.
-            let view_note = view.as_ref().map(|view| {
-                format!(
-                    "view observation; ephemeral=true; mode={}; format={}; window={}; source={}; round={}; version={}; anchor_us={}; captured_us={}; frame_times_us={:?}; frame_offsets_us={:?}; planned={}; filled={}; complete={}; feed={}",
-                    view.spec.mode.name(),
-                    view.spec.format(),
-                    view.spec.window_label(),
-                    source_label,
-                    id.get(),
-                    view.version,
-                    anchor,
-                    captured,
-                    block.frame_times_us,
-                    frame_offsets_us,
-                    block.planned,
-                    block.filled,
-                    block.complete,
-                    crate::prompt::VIEW_FEED_ID,
-                )
-            });
             let images: Vec<assembly::PreparedImage> = block
                 .images
                 .iter()
@@ -295,24 +239,13 @@ impl Host {
                             image_url(image, block.quality)
                         }
                     };
-                    url.map(|url| {
-                        let mut annotations = image.annotations.clone();
-                        if let Some(label) = &view_note {
-                            annotations.push(crate::media::frame::Annotation {
-                                kind: "view".to_owned(),
-                                bbox: None,
-                                clickable: false,
-                                label: label.clone(),
-                            });
-                        }
-                        assembly::PreparedImage {
+                    url.map(|url| assembly::PreparedImage {
                         url,
                         width: image.width,
                         height: image.height,
-                        pinned: view_active,
+                        pinned: false,
                         captured_us: captured,
-                        annotations,
-                    }
+                        annotations: image.annotations.clone(),
                     })
                 })
                 .collect();

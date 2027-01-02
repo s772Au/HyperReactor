@@ -114,11 +114,7 @@ impl std::error::Error for Reject {}
 
 /// The kernel Ring as the contract spells it.
 pub(crate) fn to_contract(ring: crate::Ring) -> Ring {
-    match ring {
-        crate::Ring::System => Ring::System,
-        crate::Ring::Supervisor => Ring::Supervisor,
-        crate::Ring::Reactor => Ring::Reactor,
-    }
+    ring.into()
 }
 
 /// Who acts, and the Ring the kernel knows it by. The host counts as Ring 0.

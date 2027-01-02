@@ -240,18 +240,6 @@ pub struct ModelRound {
     /// Retained free-text fragments, when the configuration allows them.
     pub text: Vec<String>,
     pub renew: bool,
-    /// `view` tool attempts of this round (accepted or refused after the
-    /// policy gate) and accepted ones. A committed round with attempts and no
-    /// other action extends the pure-observation streak.
-    pub view_attempts: u32,
-    pub view_accepted: u32,
-    /// True until a non-view action/control intent is genuinely accepted by
-    /// its executing layer (effect queued, call/signal accepted, non-renewal
-    /// management succeeded, edit applied, macro published/invoked). Text,
-    /// Wait, End, Renew, Reply, SQL reads, refused intents, invalid `view`
-    /// calls and view attempts leave it true: they neither count as acting nor
-    /// reset the pure-observation fuse.
-    pub pure_view: bool,
     pub ended: bool,
     pub state: ModelState,
     /// The turn, once the kernel gave it back.
@@ -716,12 +704,6 @@ fn start_at(host: &mut Host, id: RoundId, now: u64, compaction_depth: u8) {
     // before assembly renders the Actions menu. An already started round is
     // not affected because this runs once per round.
     host.refresh_round_symbols(id, now);
-    // The per-round recipe swaps configured capture feeds for the view feed
-    // when this round was dispatched with a view reservation. The slot's
-    // bound recipe is unchanged; Arc::make_mut clones the round's copy.
-    if host.round(id).is_some_and(|state| state.view.is_some()) {
-        host.install_view_recipe(id);
-    }
     let Some(state) = host.round(id) else {
         return;
     };
@@ -1003,10 +985,6 @@ fn start_at(host: &mut Host, id: RoundId, now: u64, compaction_depth: u8) {
         .round(id)
         .map(|state| state.media.iter().map(|report| report.to_json()).collect())
         .unwrap_or_default();
-    let view: Option<Value> = host
-        .round(id)
-        .and_then(|state| state.view.as_ref())
-        .map(|view| view.event_json());
     host.bus.emit(
         now,
         EventKind::RoundAssembled,
@@ -1022,7 +1000,6 @@ fn start_at(host: &mut Host, id: RoundId, now: u64, compaction_depth: u8) {
             "degraded": degradations.iter().map(|d| d.reason()).collect::<Vec<_>>(),
             "missing_feeds": missing,
             "media": media,
-            "view": view,
         }),
     );
     for feed in &missing {
@@ -1102,11 +1079,8 @@ fn start_at(host: &mut Host, id: RoundId, now: u64, compaction_depth: u8) {
         wait_call_id: None,
         pending_calls: Vec::new(),
         text: Vec::new(),
-            renew: false,
-            view_attempts: 0,
-            view_accepted: 0,
-            pure_view: true,
-            ended: false,
+        renew: false,
+        ended: false,
         state: ModelState::Streaming,
         turn: None,
         aborted: None,
@@ -1997,8 +1971,8 @@ fn commit(host: &mut Host, round: &mut ModelRound, now: u64) {
     if let Some(suffix) = round.suffix.take() {
         // History owns immutable materialized messages. An identical image-only
         // suffix may reuse the exact frozen Arc from the host's bounded cache;
-        // mixed suffixes and ephemeral-view omissions keep the original fresh
-        // materialization path. Neither history nor the outgoing request is
+        // non-cacheable suffixes keep the original fresh materialization path.
+        // Neither history nor the outgoing request is
         // ever mutated, and archive serialization reads the same owned JSON.
         if let Some(value) = suffix.materialize_shared(&mut host.suffix_cache) {
             delta.push(value);
@@ -2209,7 +2183,6 @@ fn finish_commit(
         estimate
     });
     let recorded = host.latency.record_with_network(&round.bucket, &round.timeline, network_us);
-    host.note_view_outcome(round.source, round.view_attempts, round.pure_view);
     emit_refusals(host, round, now);
     host.bus.emit(
         now,
@@ -2676,8 +2649,7 @@ fn capture_window(host: &Host, id: RoundId, recipe: Option<&Recipe>) -> (Option<
     let (Some(state), Some(recipe)) = (host.round(id), recipe) else {
         return (None, None);
     };
-    // Use the same feed keys as assembly. An active view replaces the
-    // configured capture feeds for this turn only, even if they remain staged.
+    // Use the same feed keys as assembly.
     let staged = host.staged_for_round(state.source, state.version.get());
     let prepared = assembly::RoundInputs::new(&state.prepared, staged, host.scene().generation);
     let mut times = recipe.blocks.iter().filter_map(|block| match block {
@@ -2873,7 +2845,6 @@ pub fn tools_error(error: &ToolsError) -> String {
 pub fn intent_name(intent: &Intent) -> &'static str {
     match &intent.kind {
         IntentKind::Effect(effect) => effect.op.name(),
-        IntentKind::View(_) => "view",
         IntentKind::Trace(_) => "trace",
         IntentKind::Manage { .. } => "tg",
         IntentKind::Macro { .. } => "macro",
