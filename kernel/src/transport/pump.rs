@@ -107,6 +107,13 @@ pub fn pump<R: Read>(
                         let error =
                             if matches!(e.kind(), ErrorKind::TimedOut | ErrorKind::WouldBlock) {
                                 "read timeout".to_owned()
+                            } else if e.kind() == ErrorKind::Other {
+                                let detail = super::sanitize(&e.to_string(), 200);
+                                if detail.is_empty() {
+                                    "connection interrupted (Other)".to_owned()
+                                } else {
+                                    format!("connection interrupted (Other: {detail})")
+                                }
                             } else {
                                 format!("connection interrupted ({:?})", e.kind())
                             };
