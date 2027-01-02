@@ -4092,6 +4092,87 @@ fn builtin_terminal_ledgers_distinguish_refusal_from_unknown_and_success() {
     assert_eq!(world.device.acts().len(), 3);
 }
 
+#[test]
+fn scene_max_age_refuses_observations_past_the_documented_age_boundary() {
+    let body: ProgramBody = Arc::new(|ctx: &mut ProgramCtx| {
+        let _ = ctx.act(Action::Move {
+            x: 12,
+            y: 7,
+            restore: false,
+        });
+        Ok(())
+    });
+    for (max_age_us, overrun_us, applied) in [
+        (0, 10_000_000, true),
+        (1_000_000, 0, true),
+        (1_000_000, 1, false),
+    ] {
+        let mut world = World::build(
+            vec![ProgramSpec::new(19, limits()).entry(EntrySpec {
+                name: "click".to_owned(),
+                access: Access::Exclusive,
+                default: Policy::Ordered,
+                rights: Rights::ALL,
+                body: Body::Thread(body.clone()),
+            })],
+            |config| config.device.scene_max_age_us = max_age_us,
+        );
+        world
+            .register(0, to_function(external("go"), 19, "click"))
+            .unwrap();
+        let observed_us = world.host.scene().observed_us;
+        let at = observed_us + max_age_us + overrun_us;
+        world.clock.set(at);
+        assert_eq!(
+            world.host.deliver(
+                Event::ExternalChannel {
+                    channel: "go".to_owned(),
+                },
+                at,
+            ),
+            1
+        );
+        let deadline = Instant::now() + WAIT_LIMIT;
+        while world.events(EventKind::EffectApplied).is_empty()
+            && world.events(EventKind::EffectRejected).is_empty()
+        {
+            assert!(
+                Instant::now() < deadline,
+                "the effect did not settle within {}s at age {}us with scene_max_age_us={}",
+                WAIT_LIMIT.as_secs(),
+                at - observed_us,
+                max_age_us
+            );
+            world.host.step(at);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let applied_events = world.events(EventKind::EffectApplied);
+        let rejected_events = world.events(EventKind::EffectRejected);
+        assert_eq!(
+            (applied_events.len(), rejected_events.len()),
+            if applied { (1, 0) } else { (0, 1) },
+            "max_age_us={max_age_us} overrun_us={overrun_us}"
+        );
+        if applied {
+            assert_eq!(
+                world.device.acts().len(),
+                1,
+                "the fresh effect reached the device"
+            );
+        } else {
+            assert_eq!(
+                rejected_events[0].data["reason"],
+                json!("the scene observation is too old")
+            );
+            assert_eq!(rejected_events[0].data["op"], json!("move"));
+            assert!(
+                world.device.acts().is_empty(),
+                "a stale observation is refused before the device"
+            );
+        }
+    }
+}
+
 #[cfg(windows)]
 #[test]
 fn managed_roi_from_program_ctx() {
