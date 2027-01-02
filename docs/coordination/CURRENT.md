@@ -1,7 +1,7 @@
 # 当前主线
 
-更新时间：2027-01-01 23:58 UTC
-核验基线：`origin/main` `77126ad137bfe321d1c30e97b42d56ed77673662`
+更新时间：2027-01-02 00:31 UTC
+核验基线：`origin/main` `88cac20a2276ee3192dc08b800f0c13dcfdf8771`
 
 ## 已核验完成
 
@@ -313,3 +313,9 @@
 - 当前核验基线为 `origin/main` `77126ad137bfe321d1c30e97b42d56ed77673662`（**#1138 已合入** `fix(preroll): reset reused-key waits and roll back refused jobs`；此前 `c3b2c76a` checkpoint README 计数修复、`a02669d1` #1137 SLUE-HVB consistency reseed negative control、`65d87c42` MINDs14 hidden96 diagnostic、`5cdda7ed` #1131 Clippy 工具链固定、`9c6fde6d` #1130 preroll ownership 修复）。当前开放 PR 1 个：**#1142**（本账本刷新，docs-only）；开放 Issue 9 个（#727 于 23:36 由维护方关闭，QA 机械关闭 0）；无活动代码认领，仅 `docs/coordination/`。
 - **#1138 已合入 `77126ad137bfe321d1c30e97b42d56ed77673662`**（head `87b6772e`，base `a02669d1`；三个原子提交 `2ca3b3dd` 清复用键的旧 tiny/reply/abandoned 标记、`2b663b0e` pool 拒绝时回滚 tracking/skipped/FrameDropped、`8696cc64` HOST 文档；仅 `kernel/src/host/preroll.rs` 与 `docs/HOST.md`，三项 GitHub CI 全成功）：两个后续 P2 独立复审 PASS（无 must-fix）；两回归先红后绿；lib 499 passed/1 ignored、host_preroll 60、active_vision preroll 3、fmt/clippy/complexity 通过。`qa-preroll-finish-ownership` claim 已释放。
 - #1131 `5cdda7ed` 已合入（Rust/Cargo 1.99 固定与 Clippy 漂移阻断，非 QA 代码认领）；#1130 `9c6fde6d`、#1132 `2131e842`、#1134/#1135/#1137 等研究/工具链合并保持；#1133、#1136、#1125 均因 stale 被维护方关闭未合入（#1136 要求在代码 PR 落地后生成 fresh ledger）；#1119 为 #1120 重复账本关闭记录。
+
+## 2027-01-02 QA 缺陷治理循环（00:31 UTC）
+
+- 当前核验基线为 `origin/main` `88cac20a2276ee3192dc08b800f0c13dcfdf8771`。#1148 `test: gate Windows managed lifecycle cases on Unix` 已在重放到 #1142 合并后的主线后通过完整 hosted CI（core、trigger-regression、unix-adapter）并合入。它只给 Windows-only managed-program 测试增加 `cfg(windows)`，没有生产 API 或序列化变化。
+- #1138 `fix(preroll): reset reused-key waits and roll back refused jobs` 已合入 `77126ad1`，独立复审 PASS；#1142 账本刷新已合入 `194b8d1a`。
+- 当前开放 PR 为 0 个，开放 Issue 9 个，无活动代码认领，仅 `docs/coordination/` 共享文档边界。A2/A3 evaluator 语义债务继续保留历史记录，未作机械泛化。
