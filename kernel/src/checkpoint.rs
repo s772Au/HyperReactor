@@ -1043,22 +1043,21 @@ pub(crate) fn restore_kernel_checked<T>(
                     sc.slot
                 )));
             }
-            if sc.runtime.owed_due.is_empty() {
-                if owed > 0 {
-                    let max_catch_up = u64::from(config.schedule.max_catch_up.unwrap_or(1));
-                    let remaining_fires = config
-                        .limits
-                        .max_fires
-                        .map(|n| u64::from(n).saturating_sub(sc.fires))
-                        .unwrap_or(u64::MAX);
-                    if owed > max_catch_up || owed > remaining_fires {
-                        return Err(CheckpointError::Corrupt(format!(
-                            "trigger slot {} legacy catch-up debt {owed} exceeds max_catch_up {max_catch_up} or remaining fires {remaining_fires}",
-                            sc.slot
-                        )));
-                    }
+            if owed > 0 {
+                let max_catch_up = u64::from(config.schedule.max_catch_up.unwrap_or(1));
+                let remaining_fires = config
+                    .limits
+                    .max_fires
+                    .map(|n| u64::from(n).saturating_sub(sc.fires))
+                    .unwrap_or(u64::MAX);
+                if owed > max_catch_up || owed > remaining_fires {
+                    return Err(CheckpointError::Corrupt(format!(
+                        "trigger slot {} catch-up debt {owed} exceeds max_catch_up {max_catch_up} or remaining fires {remaining_fires}",
+                        sc.slot
+                    )));
                 }
-            } else if owed_due_len != owed {
+            }
+            if !sc.runtime.owed_due.is_empty() && owed_due_len != owed {
                 return Err(CheckpointError::Corrupt(format!(
                     "trigger slot {} catch-up debt {owed} does not match {} owed_due entries",
                     sc.slot,
@@ -1613,5 +1612,66 @@ mod bounded_read_tests {
         let source = Cursor::new(vec![b'x'; 64]);
         let bytes = read_checkpoint_stream(source, 64, 8).unwrap();
         assert_eq!(bytes, vec![b'x'; 64]);
+    }
+
+    #[test]
+    fn restore_kernel_rejects_non_empty_owed_due_exceeding_catch_up_or_fire_budget() {
+        use crate::contract::{
+            TriggerConfig,
+            config::{Missed, RenewMode, RpmClass, SourceKind, TargetKind},
+        };
+        let mut cfg = TriggerConfig::default();
+        cfg.source.kind = SourceKind::Periodic;
+        cfg.source.period_ms = Some(100);
+        cfg.target.kind = TargetKind::Llm;
+        cfg.lifecycle.renew_mode = RenewMode::Auto;
+        cfg.limits.budget.rpm_class = RpmClass::Reserved;
+        cfg.limits.max_fires = Some(3);
+        cfg.limits.expires_at_us = Some(u64::MAX / 2);
+        cfg.schedule.missed = Missed::CatchUp;
+        cfg.schedule.max_catch_up = Some(2);
+
+        let mut kernel = crate::Kernel::new(2);
+        let _h = kernel
+            .register_config(
+                0,
+                crate::Ring::Reactor,
+                crate::Rights::ALL,
+                std::sync::Arc::new(cfg),
+                1_000,
+            )
+            .unwrap();
+        let base_cp = export_kernel(&kernel).unwrap();
+
+        // Case 1: owed_due.len() == 3 exceeds max_catch_up == 2 (within remaining_fires == 3).
+        let mut over_catch_up = base_cp.clone();
+        over_catch_up.slots[0].runtime.owed = 3;
+        over_catch_up.slots[0].runtime.owed_due = vec![101_000, 201_000, 301_000];
+        let mut target = crate::Kernel::new(2);
+        let err = restore_kernel_checked(&mut target, &over_catch_up, |_| Ok(())).unwrap_err();
+        assert!(
+            matches!(err, CheckpointError::Corrupt(ref msg) if msg.contains("max_catch_up")),
+            "got {err:?}"
+        );
+
+        // Case 2: owed_due.len() == 2 fits max_catch_up == 2, but exceeds remaining_fires == 1 (fires == 2 of 3).
+        let mut over_fires = base_cp.clone();
+        over_fires.slots[0].fires = 2;
+        over_fires.slots[0].runtime.owed = 2;
+        over_fires.slots[0].runtime.owed_due = vec![101_000, 201_000];
+        let mut target2 = crate::Kernel::new(2);
+        let err = restore_kernel_checked(&mut target2, &over_fires, |_| Ok(())).unwrap_err();
+        assert!(
+            matches!(err, CheckpointError::Corrupt(ref msg) if msg.contains("remaining fires")),
+            "got {err:?}"
+        );
+
+        // Case 3: owed_due.len() == 2 fits both max_catch_up == 2 and remaining_fires == 2 (fires == 1 of 3).
+        let mut valid = base_cp;
+        valid.slots[0].fires = 1;
+        valid.slots[0].runtime.owed = 2;
+        valid.slots[0].runtime.owed_due = vec![101_000, 201_000];
+        let mut target3 = crate::Kernel::new(2);
+        restore_kernel_checked(&mut target3, &valid, |_| Ok(())).expect("valid owed_due restores");
     }
 }
