@@ -1575,6 +1575,7 @@ impl DeviceBridge {
         now: u64,
     ) -> Vec<(Stream, Status)> {
         let mut settled = Vec::new();
+        let mut dropped = Vec::new();
         self.local.retain(|LocalEffect { stream, device, .. }| match kernel.collect_local(*stream) {
             Ok(status) => {
                 settled.push((*stream, status));
@@ -1582,11 +1583,17 @@ impl DeviceBridge {
                 false
             }
             Err(tools::Error::Busy) => true,
-            Err(_) => false,
+            Err(_) => {
+                dropped.push(*stream);
+                false
+            }
         });
-        for (stream, _) in &settled {
+        for stream in settled.iter().map(|(stream, _)| stream).chain(dropped.iter()) {
             self.unknown_local.retain(|known| known != stream);
             self.watched_local.retain(|known| known != stream);
+        }
+        for stream in &dropped {
+            self.local_events.retain(|(known, _)| known != stream);
         }
         for (stream, status) in &settled {
             let terminal = self.local_events.iter()
@@ -1759,16 +1766,8 @@ fn submit(k: &Kernel, job: &Job, at: u64, mut state: SubmitState<'_>) -> Submiss
             // A round-less kernel stream (tests, direct tool streams): the
             // scene at its first effect is its baseline; a later effect on the
             // same stream after the scene moved is stale.
-            if state.stream_plan.len() > 1024 {
-                state.stream_plan.clear();
-            }
             let stream = job.ticket.stream();
-            if let Some((_, point)) = state.stream_plan.iter().find(|(known, _)| *known == stream) {
-                point.clone()
-            } else {
-                state.stream_plan.push((stream, current.clone()));
-                current.clone()
-            }
+            record_stream_baseline(&mut state.stream_plan, stream, &current)
         }
     };
     // Pure releases (explicit key_up/button_up) must be able to finish on
@@ -2571,10 +2570,162 @@ fn mouse_button(button: Button) -> Option<MouseButton> {
     }
 }
 
+fn record_stream_baseline(
+    plan: &mut Vec<(Stream, ScenePoint)>,
+    stream: Stream,
+    current: &ScenePoint,
+) -> ScenePoint {
+    if let Some((_, point)) = plan.iter().find(|(known, _)| *known == stream) {
+        return point.clone();
+    }
+    // Evict only the oldest baseline instead of wiping all active
+    // round-less streams when the bounded map fills.
+    if plan.len() >= 1024 {
+        plan.remove(0);
+    }
+    plan.push((stream, current.clone()));
+    current.clone()
+}
+
 fn security_button(button: MouseButton) -> security::Button {
     match button {
         MouseButton::Left => security::Button::Left,
         MouseButton::Right => security::Button::Right,
         MouseButton::Middle => security::Button::Middle,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        Ring,
+        contract::{
+            TriggerConfig,
+            config::{ExternalSpec, RenewMode, SourceKind, TargetKind},
+        },
+        triggers::Event,
+    };
+
+    fn make_stream(kernel: &mut Kernel, now: u64) -> Stream {
+        let turns = kernel.deliver(
+            Event::ExternalChannel {
+                channel: "db".to_owned(),
+            },
+            now,
+            |_| true,
+        );
+        let turn = turns.into_iter().next().expect("turn available");
+        kernel.open_stream(turn, now).expect("stream opens")
+    }
+
+    #[test]
+    fn settle_local_cleans_orphan_tracking_on_non_busy_collect_error() {
+        let mut cfg = TriggerConfig::default();
+        cfg.source.kind = SourceKind::External;
+        cfg.source.external = Some(ExternalSpec {
+            channel: "db".to_owned(),
+        });
+        cfg.target.kind = TargetKind::Llm;
+        cfg.lifecycle.renew_mode = RenewMode::Auto;
+        cfg.limits.expires_at_us = Some(u64::MAX / 2);
+        cfg.limits.max_fires = Some(10);
+        cfg.schedule.max_inflight = Some(4);
+
+        let mut kernel = Kernel::new(1);
+        kernel
+            .register_config(0, Ring::Reactor, Rights::ALL, Arc::new(cfg), 1_000)
+            .unwrap();
+        let stream = make_stream(&mut kernel, 2_000);
+        // Not a local effect, so collect_local returns a non-Busy error.
+        let mut bridge = DeviceBridge::new(
+            Arc::new(crate::host::testing::RecordingDevice::default()),
+            DeviceConfig::default(),
+            security::Policy::default(),
+            Arc::new(crate::host::testing::RecordingOutput::new()),
+        );
+        bridge.local.push(LocalEffect {
+            stream,
+            input_owner: None,
+            device: None,
+        });
+        bridge.unknown_local.push(stream);
+        bridge.watched_local.push(stream);
+        bridge.local_events.push((stream, EventKind::EffectApplied));
+
+        let mut rounds = crate::host::round::RoundTable::new();
+        let bus = EventBus::new(16);
+        let scene = SceneState::default();
+        let mut ctx = BridgeContext {
+            rounds: &mut rounds,
+            bus: &bus,
+            scene: &scene,
+        };
+        let settled = bridge.settle_local(&mut kernel, &mut ctx, 2_001);
+        assert!(settled.is_empty());
+        assert!(bridge.local.is_empty());
+        assert!(bridge.unknown_local.is_empty(), "unknown_local orphan cleaned");
+        assert!(bridge.watched_local.is_empty(), "watched_local orphan cleaned");
+        assert!(bridge.local_events.is_empty(), "local_events orphan cleaned");
+    }
+
+    #[test]
+    fn stream_plan_evicts_oldest_without_wiping_recent_baselines() {
+        let mut cfg = TriggerConfig::default();
+        cfg.source.kind = SourceKind::External;
+        cfg.source.external = Some(ExternalSpec {
+            channel: "db".to_owned(),
+        });
+        cfg.target.kind = TargetKind::Llm;
+        cfg.lifecycle.renew_mode = RenewMode::Auto;
+        cfg.limits.expires_at_us = Some(u64::MAX / 2);
+        cfg.limits.max_fires = Some(2000);
+        cfg.schedule.max_inflight = Some(2000);
+
+        let mut kernel = Kernel::new(1);
+        kernel
+            .register_config(0, Ring::Reactor, Rights::ALL, Arc::new(cfg), 1_000)
+            .unwrap();
+        let mut plan: Vec<(Stream, ScenePoint)> = Vec::new();
+        let first = make_stream(&mut kernel, 2_000);
+        let mut last = first;
+        for i in 0..1024usize {
+            let s = if i == 0 {
+                first
+            } else {
+                make_stream(&mut kernel, 2_000 + i as u64)
+            };
+            plan.push((
+                s,
+                ScenePoint {
+                    epoch: i as u64,
+                    revision: 1,
+                    url: Some("https://example.com".to_owned()),
+                },
+            ));
+            last = s;
+        }
+        assert_eq!(plan.len(), 1024);
+        // Exercise the exact production helper used by resolve_baseline.
+        let extra = make_stream(&mut kernel, 4_000);
+        let extra_point = ScenePoint {
+            epoch: 9_999,
+            revision: 1,
+            url: Some("https://example.com".to_owned()),
+        };
+        let returned = record_stream_baseline(&mut plan, extra, &extra_point);
+        assert_eq!(returned.epoch, 9_999);
+        assert_eq!(plan.len(), 1024);
+        assert!(plan.iter().all(|(s, _)| *s != first), "oldest evicted");
+        assert!(plan.iter().any(|(s, _)| *s == last), "recent active baseline preserved");
+        assert!(plan.iter().any(|(s, _)| *s == extra), "new stream inserted");
+        // Existing active stream keeps its original baseline even when full.
+        let newer_last = ScenePoint {
+            epoch: 123_456,
+            revision: 2,
+            url: Some("https://moved.example".to_owned()),
+        };
+        let preserved = record_stream_baseline(&mut plan, last, &newer_last);
+        assert_eq!(preserved.epoch, 1023, "active baseline must not be overwritten or wiped");
     }
 }
