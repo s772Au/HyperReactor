@@ -1,6 +1,6 @@
 # HyperReactor checkpoint bundle - 2027-01-01
 
-This directory contains 214 small, non-empty Torch checkpoints from the two GPUHub training runs, totaling 116,362,102 bytes. Every entry is listed in manifest.json with its source artifact, byte count, SHA-256 and review status.
+This directory contains 218 small, non-empty Torch checkpoints from the two GPUHub training runs, totaling 116,381,746 bytes. Every entry is listed in manifest.json with its source artifact, byte count, SHA-256 and review status.
 
 ## Intended use
 
@@ -261,3 +261,8 @@ The distillation wave is documented in [../evidence/SLUE-HVB-ASR-ENSEMBLE-DISTIL
 ## SLUE-HVB top6-ensemble distillation seeds 235/236 and controlled latency re-measurement (diagnostic)
 
 The seeds235/236 continuation is documented in [../evidence/SLUE-HVB-ASR-ENSEMBLE-DISTILL-SEEDS235-20270102.md](../evidence/SLUE-HVB-ASR-ENSEMBLE-DISTILL-SEEDS235-20270102.md). Seed235 matches teacher top6 clean (.958333) and is 1/240 row below teacher corrupt (.920833 vs .925000); seed236 is clean .954167 and corrupt .920833 (3/240 rows below teacher .933333). Four-seed mean clean .955208 vs teacher .958333, corrupt .918750 vs .929167; post-hoc stability => mixed_diagnostic. Controlled interleaved latency shows students and same-architecture single teachers approx equal within round noise (median-round p95 .0630-.0789 ms vs .0681-.0797 ms), resolving the earlier single-shot p95 artifact; top6 teacher is ~5.3-6x slower. Both 1,196,937-byte checkpoints are diagnostic, eval-mode, query/none-only, overlap-abstaining and effect-free.
+
+
+## MOT17 proposal-calibration multi-sequence training and normalization comparison
+
+The multi-sequence wave is documented in [../evidence/MOT17-PROPOSAL-CALIBRATION-MULTISEQUENCE-20270102.md](../evidence/MOT17-PROPOSAL-CALIBRATION-MULTISEQUENCE-20270102.md). Train on MOT17-02/04/09/10 with MOT17-05 (640x480) unseen; compare native per-sequence normalization vs fixed 1920x1080 (seeds 431/432). Multi-sequence training restores 05 F1 .9711/.9731 (raw .9710) and improves AUROC on all previously evaluated sequences, but seed432 F1 on 10 is .7239 vs seed431 .8480 and seed mean .7859 vs raw .8770; native normalization has no benefit over fixed1920. Only the 4,801-byte seed431-fixed1920 checkpoint is advisory-candidate; seed431-native (5,021B), seed432-fixed1920 (4,801B) and seed432-native (5,021B) are diagnostic. Advisory/effect-free and no tracking claim.

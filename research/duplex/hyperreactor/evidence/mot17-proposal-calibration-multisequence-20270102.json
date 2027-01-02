@@ -1,0 +1,3658 @@
+{
+  "schema": "hyperreactor.mot17.proposal-calibration-multisequence-evidence/1",
+  "generated_utc": "2027-01-02",
+  "captured_at_us": 1798881026988697,
+  "valid_until_us": 1801473026988697,
+  "source": "MOT17 FRCNN detector proposals (det.txt) and GT annotations (gt.txt) for 5 sequences; multi-sequence joint training with resolution-normalization controlled comparison",
+  "sequence_list": [
+    "MOT17-02-FRCNN",
+    "MOT17-04-FRCNN",
+    "MOT17-09-FRCNN",
+    "MOT17-10-FRCNN",
+    "MOT17-05-FRCNN"
+  ],
+  "status": "diagnostic",
+  "status_note": "Multi-sequence training uses train/calib splits from MOT17-02/04/09/10 and holds MOT17-05 completely unseen (640x480 domain shift); native-resolution and fixed-1920 normalization variants are trained per seed 431/432. Only seed431-fixed1920 is marked advisory-candidate (best: 05 F1/AUROC .9753/.8809, 10 F1 .8480); seed431-native and both seed432 variants are diagnostic. Multi-sequence training largely repairs cross-sequence ranking (AUROC improves 4/4 vs 02-only transfer; 05 F1 .8859 -> .9711/.9731), but thresholded F1 remains sequence-dependent (10 holdout F1 .7859 vs raw .8770; seed432 .7239) and native normalization gives no extra benefit over fixed1920 (05 native F1/AUROC .9711/.8286 vs fixed .9731/.8590). Not a fully solved generalization claim.",
+  "effect_free": true,
+  "effect_invoked": false,
+  "execution_authorized": false,
+  "receipt_order_strict": true,
+  "splits": {
+    "protocol": "Per-sequence temporal frame splits; configurable via --split-config JSON. MOT17-05-FRCNN is completely held out (no train or calib frames).",
+    "train_sequences": [
+      "MOT17-02-FRCNN",
+      "MOT17-04-FRCNN",
+      "MOT17-09-FRCNN",
+      "MOT17-10-FRCNN"
+    ],
+    "calib_sequences": [
+      "MOT17-02-FRCNN",
+      "MOT17-04-FRCNN",
+      "MOT17-09-FRCNN",
+      "MOT17-10-FRCNN"
+    ],
+    "test_sequences": [
+      "MOT17-02-FRCNN",
+      "MOT17-04-FRCNN",
+      "MOT17-09-FRCNN",
+      "MOT17-10-FRCNN",
+      "MOT17-05-FRCNN"
+    ],
+    "seen_sequence_holdout_group": [
+      "MOT17-02-FRCNN",
+      "MOT17-04-FRCNN",
+      "MOT17-09-FRCNN",
+      "MOT17-10-FRCNN"
+    ],
+    "unseen_sequence_group": [
+      "MOT17-05-FRCNN"
+    ],
+    "excluded_from_train_calib": [
+      "MOT17-05-FRCNN"
+    ],
+    "per_sequence": {
+      "MOT17-02-FRCNN": {
+        "train": [
+          1,
+          300
+        ],
+        "calib": [
+          301,
+          400
+        ],
+        "holdout": [
+          401,
+          600
+        ],
+        "imWidth": 1920,
+        "imHeight": 1080,
+        "seqLength": 600,
+        "frameRate": 30,
+        "excluded_from_train_calib": false,
+        "split_config_source": "default"
+      },
+      "MOT17-04-FRCNN": {
+        "train": [
+          1,
+          700
+        ],
+        "calib": [
+          701,
+          900
+        ],
+        "holdout": [
+          901,
+          1050
+        ],
+        "imWidth": 1920,
+        "imHeight": 1080,
+        "seqLength": 1050,
+        "frameRate": 30,
+        "excluded_from_train_calib": false,
+        "split_config_source": "default"
+      },
+      "MOT17-09-FRCNN": {
+        "train": [
+          1,
+          350
+        ],
+        "calib": [
+          351,
+          450
+        ],
+        "holdout": [
+          451,
+          525
+        ],
+        "imWidth": 1920,
+        "imHeight": 1080,
+        "seqLength": 525,
+        "frameRate": 30,
+        "excluded_from_train_calib": false,
+        "split_config_source": "default"
+      },
+      "MOT17-10-FRCNN": {
+        "train": [
+          1,
+          400
+        ],
+        "calib": [
+          401,
+          500
+        ],
+        "holdout": [
+          501,
+          654
+        ],
+        "imWidth": 1920,
+        "imHeight": 1080,
+        "seqLength": 654,
+        "frameRate": 30,
+        "excluded_from_train_calib": false,
+        "split_config_source": "default"
+      },
+      "MOT17-05-FRCNN": {
+        "train": null,
+        "calib": null,
+        "holdout": [
+          1,
+          837
+        ],
+        "imWidth": 640,
+        "imHeight": 480,
+        "seqLength": 837,
+        "frameRate": 14,
+        "excluded_from_train_calib": true,
+        "split_config_source": "default"
+      }
+    },
+    "train": {
+      "merged": {
+        "rows": 31669,
+        "positive_proposals": 28452,
+        "negative_proposals": 3217
+      },
+      "per_sequence": {
+        "MOT17-02-FRCNN": {
+          "frames": [
+            1,
+            300
+          ],
+          "frame_count": 300,
+          "proposal_count": 4163,
+          "gt_count": 8668,
+          "matched_gt": 3278,
+          "matched_proposals": 3278,
+          "unmatched_proposals": 885,
+          "frame_gt_recall": 0.37817258883248733,
+          "positive_proposals": 3278,
+          "negative_proposals": 885
+        },
+        "MOT17-04-FRCNN": {
+          "frames": [
+            1,
+            700
+          ],
+          "frame_count": 700,
+          "proposal_count": 19500,
+          "gt_count": 31295,
+          "matched_gt": 18320,
+          "matched_proposals": 18320,
+          "unmatched_proposals": 1180,
+          "frame_gt_recall": 0.5853970282792779,
+          "positive_proposals": 18320,
+          "negative_proposals": 1180
+        },
+        "MOT17-09-FRCNN": {
+          "frames": [
+            1,
+            350
+          ],
+          "frame_count": 350,
+          "proposal_count": 2014,
+          "gt_count": 3504,
+          "matched_gt": 1996,
+          "matched_proposals": 1996,
+          "unmatched_proposals": 18,
+          "frame_gt_recall": 0.569634703196347,
+          "positive_proposals": 1996,
+          "negative_proposals": 18
+        },
+        "MOT17-10-FRCNN": {
+          "frames": [
+            1,
+            400
+          ],
+          "frame_count": 400,
+          "proposal_count": 5992,
+          "gt_count": 8394,
+          "matched_gt": 4858,
+          "matched_proposals": 4858,
+          "unmatched_proposals": 1134,
+          "frame_gt_recall": 0.5787467238503693,
+          "positive_proposals": 4858,
+          "negative_proposals": 1134
+        }
+      }
+    },
+    "calib": {
+      "merged": {
+        "rows": 7917,
+        "positive_proposals": 6900,
+        "negative_proposals": 1017
+      },
+      "per_sequence": {
+        "MOT17-02-FRCNN": {
+          "frames": [
+            301,
+            400
+          ],
+          "frame_count": 100,
+          "proposal_count": 1365,
+          "gt_count": 3407,
+          "matched_gt": 1043,
+          "matched_proposals": 1043,
+          "unmatched_proposals": 322,
+          "frame_gt_recall": 0.3061344291165248,
+          "positive_proposals": 1043,
+          "negative_proposals": 322
+        },
+        "MOT17-04-FRCNN": {
+          "frames": [
+            701,
+            900
+          ],
+          "frame_count": 200,
+          "proposal_count": 4609,
+          "gt_count": 8800,
+          "matched_gt": 4202,
+          "matched_proposals": 4202,
+          "unmatched_proposals": 407,
+          "frame_gt_recall": 0.4775,
+          "positive_proposals": 4202,
+          "negative_proposals": 407
+        },
+        "MOT17-09-FRCNN": {
+          "frames": [
+            351,
+            450
+          ],
+          "frame_count": 100,
+          "proposal_count": 561,
+          "gt_count": 1040,
+          "matched_gt": 559,
+          "matched_proposals": 559,
+          "unmatched_proposals": 2,
+          "frame_gt_recall": 0.5375,
+          "positive_proposals": 559,
+          "negative_proposals": 2
+        },
+        "MOT17-10-FRCNN": {
+          "frames": [
+            401,
+            500
+          ],
+          "frame_count": 100,
+          "proposal_count": 1382,
+          "gt_count": 1727,
+          "matched_gt": 1096,
+          "matched_proposals": 1096,
+          "unmatched_proposals": 286,
+          "frame_gt_recall": 0.6346265199768385,
+          "positive_proposals": 1096,
+          "negative_proposals": 286
+        }
+      }
+    },
+    "holdout_test": {
+      "sequences": [
+        "MOT17-02-FRCNN",
+        "MOT17-04-FRCNN",
+        "MOT17-09-FRCNN",
+        "MOT17-10-FRCNN",
+        "MOT17-05-FRCNN"
+      ],
+      "frames_total": 1416,
+      "proposals_total": 13604,
+      "gt_total": 24384,
+      "matched_gt_total": 12192
+    },
+    "holdout_used_for_training": false,
+    "holdout_used_for_selection": false
+  },
+  "normalization_variants": {
+    "native": {
+      "variant": "native",
+      "policy": "per-sequence native resolution from its own seqinfo.ini imWidth/imHeight",
+      "formula": {
+        "x_norm": "x/imWidth",
+        "y_norm": "y/imHeight",
+        "w_norm": "w/imWidth",
+        "h_norm": "h/imHeight",
+        "area_norm": "(w/imWidth)*(h/imHeight)",
+        "aspect": "w/h"
+      },
+      "fixed_width": null,
+      "fixed_height": null,
+      "per_sequence_width_height": {
+        "MOT17-02-FRCNN": {
+          "imWidth": 1920,
+          "imHeight": 1080
+        },
+        "MOT17-04-FRCNN": {
+          "imWidth": 1920,
+          "imHeight": 1080
+        },
+        "MOT17-09-FRCNN": {
+          "imWidth": 1920,
+          "imHeight": 1080
+        },
+        "MOT17-10-FRCNN": {
+          "imWidth": 1920,
+          "imHeight": 1080
+        },
+        "MOT17-05-FRCNN": {
+          "imWidth": 640,
+          "imHeight": 480
+        }
+      },
+      "note": "MOT17-02/04/09/10 are 1920x1080; MOT17-05 (held out) is 640x480 and is normalized with its native 640x480 dimensions."
+    },
+    "fixed1920": {
+      "variant": "fixed1920",
+      "policy": "fixed 1920x1080 constants for every sequence",
+      "formula": {
+        "x_norm": "x/1920",
+        "y_norm": "y/1080",
+        "w_norm": "w/1920",
+        "h_norm": "h/1080",
+        "area_norm": "(w*h)/(1920*1080)",
+        "aspect": "w/h"
+      },
+      "fixed_width": 1920.0,
+      "fixed_height": 1080.0,
+      "per_sequence_width_height": null,
+      "note": "Matches the published 02-only training normalization; MOT17-05 geometry features are resolution-shifted."
+    }
+  },
+  "normalization_variant_note": "native and fixed1920 share identical splits, proposal matching, labels, architecture, seed, optimization and calibration protocol; only geometric feature normalization differs. Aspect ratio w/h is identical in both.",
+  "proposal_matching": {
+    "iou_threshold": 0.5,
+    "gt_filter": "class==1 and mark==1",
+    "assignment": "per-frame confidence-greedy; each GT matched at most once; duplicate/unmatched detections labeled 0 (FP)",
+    "matching_level": "single-frame; no tracking or association"
+  },
+  "training": {
+    "model": "ProposalCalibrator MLP 7->16->8->1",
+    "architecture": [
+      "Linear(7,16)",
+      "GELU",
+      "Linear(16,8)",
+      "GELU",
+      "Linear(8,1)"
+    ],
+    "feature_names": [
+      "confidence",
+      "x_norm",
+      "y_norm",
+      "w_norm",
+      "h_norm",
+      "area_norm",
+      "aspect"
+    ],
+    "loss": "weighted_bce",
+    "weighting": "torch.nn.functional.binary_cross_entropy_with_logits with pos_weight=train_neg/train_pos computed separately for each normalization variant from its own train features (labels identical across variants)",
+    "optimizer": "AdamW(lr=0.01, weight_decay=0.0001)",
+    "lr": 0.01,
+    "weight_decay": 0.0001,
+    "epochs": 80,
+    "batch_size": 512,
+    "seed": 431,
+    "seeding": "random.seed + numpy.random.seed + torch.manual_seed (+ torch.cuda.manual_seed_all) reset to the seed before each normalization variant; paired seeding gives both variants the same initialization and shuffle streams as a controlled comparison",
+    "per_variant": {
+      "native": {
+        "loss": "weighted_bce",
+        "positive_weight": 0.11306762266273021,
+        "train_positive_proposals": 28452,
+        "train_negative_proposals": 3217,
+        "train_loss_first_epoch": 0.10534311332289249,
+        "train_loss_final_epoch": 0.03610750891628765,
+        "temperature": 1.725,
+        "threshold": 0.18,
+        "raw_threshold": 0.23,
+        "epochs": 80,
+        "batch_size": 512,
+        "seed": 431,
+        "optimizer": "AdamW(lr=0.01, weight_decay=0.0001)",
+        "feature_names": [
+          "confidence",
+          "x_norm",
+          "y_norm",
+          "w_norm",
+          "h_norm",
+          "area_norm",
+          "aspect"
+        ],
+        "train_sequences": [
+          "MOT17-02-FRCNN",
+          "MOT17-04-FRCNN",
+          "MOT17-09-FRCNN",
+          "MOT17-10-FRCNN"
+        ],
+        "calib_sequences": [
+          "MOT17-02-FRCNN",
+          "MOT17-04-FRCNN",
+          "MOT17-09-FRCNN",
+          "MOT17-10-FRCNN"
+        ],
+        "temperature_selection_split": "merged calib",
+        "threshold_selection_split": "merged calib",
+        "raw_threshold_selection_split": "merged calib"
+      },
+      "fixed1920": {
+        "loss": "weighted_bce",
+        "positive_weight": 0.11306762266273021,
+        "train_positive_proposals": 28452,
+        "train_negative_proposals": 3217,
+        "train_loss_first_epoch": 0.10534311332289249,
+        "train_loss_final_epoch": 0.03610750891628765,
+        "temperature": 1.725,
+        "threshold": 0.18,
+        "raw_threshold": 0.23,
+        "epochs": 80,
+        "batch_size": 512,
+        "seed": 431,
+        "optimizer": "AdamW(lr=0.01, weight_decay=0.0001)",
+        "feature_names": [
+          "confidence",
+          "x_norm",
+          "y_norm",
+          "w_norm",
+          "h_norm",
+          "area_norm",
+          "aspect"
+        ],
+        "train_sequences": [
+          "MOT17-02-FRCNN",
+          "MOT17-04-FRCNN",
+          "MOT17-09-FRCNN",
+          "MOT17-10-FRCNN"
+        ],
+        "calib_sequences": [
+          "MOT17-02-FRCNN",
+          "MOT17-04-FRCNN",
+          "MOT17-09-FRCNN",
+          "MOT17-10-FRCNN"
+        ],
+        "temperature_selection_split": "merged calib",
+        "threshold_selection_split": "merged calib",
+        "raw_threshold_selection_split": "merged calib"
+      }
+    },
+    "train_positive_proposals": {
+      "native": 28452,
+      "fixed1920": 28452
+    },
+    "train_negative_proposals": {
+      "native": 3217,
+      "fixed1920": 3217
+    },
+    "positive_weight": {
+      "native": 0.11306762266273021,
+      "fixed1920": 0.11306762266273021
+    },
+    "temperature": {
+      "native": 1.725,
+      "fixed1920": 1.725
+    },
+    "threshold": {
+      "native": 0.18,
+      "fixed1920": 0.18
+    },
+    "raw_threshold": {
+      "native": 0.23,
+      "fixed1920": 0.23
+    },
+    "temperature_selection_split": "merged calib",
+    "threshold_selection_split": "merged calib",
+    "raw_threshold_selection_split": "merged calib",
+    "holdout_used_for_selection": false
+  },
+  "calibration_selection": {
+    "native": {
+      "note": "Temperature, head threshold and raw detector threshold were each selected only on the merged calib split (MOT17-02 301-400, MOT17-04 701-900, MOT17-09 351-450, MOT17-10 401-500). Holdout/test frames (including all of MOT17-05) were never used for selection.",
+      "calib_sequences": [
+        "MOT17-02-FRCNN",
+        "MOT17-04-FRCNN",
+        "MOT17-09-FRCNN",
+        "MOT17-10-FRCNN"
+      ],
+      "calib_split": {
+        "MOT17-02-FRCNN": [
+          301,
+          400
+        ],
+        "MOT17-04-FRCNN": [
+          701,
+          900
+        ],
+        "MOT17-09-FRCNN": [
+          351,
+          450
+        ],
+        "MOT17-10-FRCNN": [
+          401,
+          500
+        ]
+      },
+      "calib_rows": 7917,
+      "calib_positive_proposals": 6900,
+      "calib_negative_proposals": 1017,
+      "temperature": {
+        "split": "calib",
+        "criterion": "minimum NLL of sigmoid(logits / temperature) on merged calib; ties -> closer to 1.0",
+        "grid": {
+          "min": 0.5,
+          "max": 3.0,
+          "points": 101,
+          "spacing": "uniform linspace"
+        },
+        "selected": 1.725,
+        "calib_nll": 0.21410164218877942
+      },
+      "head_threshold": {
+        "split": "calib",
+        "criterion": "maximum F1 on grid; ties -> higher precision, then higher recall, then lower threshold",
+        "grid": {
+          "min": 0.05,
+          "max": 1.0,
+          "step": 0.01,
+          "points": 96
+        },
+        "selected": 0.18,
+        "calib": {
+          "precision": 0.9632154523505184,
+          "recall": 0.9828985507246377,
+          "f1": 0.9729574635965856,
+          "accuracy": 0.9523809523809523,
+          "tp": 6782,
+          "fp": 259,
+          "fn": 118,
+          "tn": 758
+        }
+      },
+      "raw_detector_threshold": {
+        "split": "calib",
+        "criterion": "maximum F1 on grid using raw detector confidence; ties -> higher precision, then higher recall, then lower threshold",
+        "grid": {
+          "min": 0.05,
+          "max": 1.0,
+          "step": 0.01,
+          "points": 96
+        },
+        "selected": 0.23,
+        "calib": {
+          "precision": 0.8815178110480124,
+          "recall": 0.9898550724637681,
+          "f1": 0.9325505188421627,
+          "accuracy": 0.8752052545155994,
+          "tp": 6830,
+          "fp": 918,
+          "fn": 70,
+          "tn": 99
+        }
+      },
+      "holdout_used_for_selection": false
+    },
+    "fixed1920": {
+      "note": "Temperature, head threshold and raw detector threshold were each selected only on the merged calib split (MOT17-02 301-400, MOT17-04 701-900, MOT17-09 351-450, MOT17-10 401-500). Holdout/test frames (including all of MOT17-05) were never used for selection.",
+      "calib_sequences": [
+        "MOT17-02-FRCNN",
+        "MOT17-04-FRCNN",
+        "MOT17-09-FRCNN",
+        "MOT17-10-FRCNN"
+      ],
+      "calib_split": {
+        "MOT17-02-FRCNN": [
+          301,
+          400
+        ],
+        "MOT17-04-FRCNN": [
+          701,
+          900
+        ],
+        "MOT17-09-FRCNN": [
+          351,
+          450
+        ],
+        "MOT17-10-FRCNN": [
+          401,
+          500
+        ]
+      },
+      "calib_rows": 7917,
+      "calib_positive_proposals": 6900,
+      "calib_negative_proposals": 1017,
+      "temperature": {
+        "split": "calib",
+        "criterion": "minimum NLL of sigmoid(logits / temperature) on merged calib; ties -> closer to 1.0",
+        "grid": {
+          "min": 0.5,
+          "max": 3.0,
+          "points": 101,
+          "spacing": "uniform linspace"
+        },
+        "selected": 1.725,
+        "calib_nll": 0.21410164218877942
+      },
+      "head_threshold": {
+        "split": "calib",
+        "criterion": "maximum F1 on grid; ties -> higher precision, then higher recall, then lower threshold",
+        "grid": {
+          "min": 0.05,
+          "max": 1.0,
+          "step": 0.01,
+          "points": 96
+        },
+        "selected": 0.18,
+        "calib": {
+          "precision": 0.9632154523505184,
+          "recall": 0.9828985507246377,
+          "f1": 0.9729574635965856,
+          "accuracy": 0.9523809523809523,
+          "tp": 6782,
+          "fp": 259,
+          "fn": 118,
+          "tn": 758
+        }
+      },
+      "raw_detector_threshold": {
+        "split": "calib",
+        "criterion": "maximum F1 on grid using raw detector confidence; ties -> higher precision, then higher recall, then lower threshold",
+        "grid": {
+          "min": 0.05,
+          "max": 1.0,
+          "step": 0.01,
+          "points": 96
+        },
+        "selected": 0.23,
+        "calib": {
+          "precision": 0.8815178110480124,
+          "recall": 0.9898550724637681,
+          "f1": 0.9325505188421627,
+          "accuracy": 0.8752052545155994,
+          "tp": 6830,
+          "fp": 918,
+          "fn": 70,
+          "tn": 99
+        }
+      },
+      "holdout_used_for_selection": false
+    }
+  },
+  "temperature": {
+    "native": 1.725,
+    "fixed1920": 1.725
+  },
+  "threshold": {
+    "native": 0.18,
+    "fixed1920": 0.18
+  },
+  "raw_threshold": {
+    "native": 0.23,
+    "fixed1920": 0.23
+  },
+  "checkpoints": [
+    {
+      "seed": 431,
+      "variant": "fixed1920",
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/mot17-proposal-multiseq-seed431-fixed1920-20270102.pt",
+      "source_artifact": "model-training-20270101/artifacts/MOT17-PROPOSAL-CALIBRATION-MULTISEQ-WAVE-20270102/mot17-target-presence-wide-gpuhub-a-20270101/mot17-proposal-multiseq-seed431-fixed1920.pt",
+      "bytes": 4801,
+      "sha256": "f134215bb78210bad7deb3ab23d73047a10946053198eaef6f1dae6ef6b9ac29",
+      "status": "advisory-candidate",
+      "temperature": 1.725,
+      "threshold": 0.18,
+      "raw_threshold": 0.23,
+      "normalization": {
+        "variant": "fixed1920",
+        "policy": "fixed 1920x1080 constants for every sequence",
+        "formula": {
+          "x_norm": "x/1920",
+          "y_norm": "y/1080",
+          "w_norm": "w/1920",
+          "h_norm": "h/1080",
+          "area_norm": "(w*h)/(1920*1080)",
+          "aspect": "w/h"
+        },
+        "fixed_width": 1920.0,
+        "fixed_height": 1080.0,
+        "per_sequence_width_height": null,
+        "note": "Matches the published 02-only training normalization; MOT17-05 geometry features are resolution-shifted."
+      }
+    },
+    {
+      "seed": 431,
+      "variant": "native",
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/mot17-proposal-multiseq-seed431-native-20270102.pt",
+      "source_artifact": "model-training-20270101/artifacts/MOT17-PROPOSAL-CALIBRATION-MULTISEQ-WAVE-20270102/mot17-target-presence-wide-gpuhub-a-20270101/mot17-proposal-multiseq-seed431-native.pt",
+      "bytes": 5021,
+      "sha256": "4a736db316caa70e9d8bf9d30953ba5599b7fdc2856df466b0ab0a8043931af9",
+      "status": "diagnostic",
+      "temperature": 1.725,
+      "threshold": 0.18,
+      "raw_threshold": 0.23,
+      "normalization": {
+        "variant": "native",
+        "policy": "per-sequence native resolution from its own seqinfo.ini imWidth/imHeight",
+        "formula": {
+          "x_norm": "x/imWidth",
+          "y_norm": "y/imHeight",
+          "w_norm": "w/imWidth",
+          "h_norm": "h/imHeight",
+          "area_norm": "(w/imWidth)*(h/imHeight)",
+          "aspect": "w/h"
+        },
+        "fixed_width": null,
+        "fixed_height": null,
+        "per_sequence_width_height": {
+          "MOT17-02-FRCNN": {
+            "imWidth": 1920,
+            "imHeight": 1080
+          },
+          "MOT17-04-FRCNN": {
+            "imWidth": 1920,
+            "imHeight": 1080
+          },
+          "MOT17-09-FRCNN": {
+            "imWidth": 1920,
+            "imHeight": 1080
+          },
+          "MOT17-10-FRCNN": {
+            "imWidth": 1920,
+            "imHeight": 1080
+          },
+          "MOT17-05-FRCNN": {
+            "imWidth": 640,
+            "imHeight": 480
+          }
+        },
+        "note": "MOT17-02/04/09/10 are 1920x1080; MOT17-05 (held out) is 640x480 and is normalized with its native 640x480 dimensions."
+      }
+    },
+    {
+      "seed": 432,
+      "variant": "fixed1920",
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/mot17-proposal-multiseq-seed432-fixed1920-20270102.pt",
+      "source_artifact": "model-training-20270101/artifacts/MOT17-PROPOSAL-CALIBRATION-MULTISEQ-WAVE-20270102/mot17-target-presence-wide-gpuhub-b-20270101/mot17-proposal-multiseq-seed432-fixed1920.pt",
+      "bytes": 4801,
+      "sha256": "37158f186269b40c906056efc69e5e6319d99ab4002d40fd815096be810a4cda",
+      "status": "diagnostic",
+      "temperature": 1.75,
+      "threshold": 0.27,
+      "raw_threshold": 0.23,
+      "normalization": {
+        "variant": "fixed1920",
+        "policy": "fixed 1920x1080 constants for every sequence",
+        "formula": {
+          "x_norm": "x/1920",
+          "y_norm": "y/1080",
+          "w_norm": "w/1920",
+          "h_norm": "h/1080",
+          "area_norm": "(w*h)/(1920*1080)",
+          "aspect": "w/h"
+        },
+        "fixed_width": 1920.0,
+        "fixed_height": 1080.0,
+        "per_sequence_width_height": null,
+        "note": "Matches the published 02-only training normalization; MOT17-05 geometry features are resolution-shifted."
+      }
+    },
+    {
+      "seed": 432,
+      "variant": "native",
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/mot17-proposal-multiseq-seed432-native-20270102.pt",
+      "source_artifact": "model-training-20270101/artifacts/MOT17-PROPOSAL-CALIBRATION-MULTISEQ-WAVE-20270102/mot17-target-presence-wide-gpuhub-b-20270101/mot17-proposal-multiseq-seed432-native.pt",
+      "bytes": 5021,
+      "sha256": "a52fcad3c174e24a0794f0d68a22afadcb34f974fc7b03d9b04fd86332704160",
+      "status": "diagnostic",
+      "temperature": 1.75,
+      "threshold": 0.27,
+      "raw_threshold": 0.23,
+      "normalization": {
+        "variant": "native",
+        "policy": "per-sequence native resolution from its own seqinfo.ini imWidth/imHeight",
+        "formula": {
+          "x_norm": "x/imWidth",
+          "y_norm": "y/imHeight",
+          "w_norm": "w/imWidth",
+          "h_norm": "h/imHeight",
+          "area_norm": "(w/imWidth)*(h/imHeight)",
+          "aspect": "w/h"
+        },
+        "fixed_width": null,
+        "fixed_height": null,
+        "per_sequence_width_height": {
+          "MOT17-02-FRCNN": {
+            "imWidth": 1920,
+            "imHeight": 1080
+          },
+          "MOT17-04-FRCNN": {
+            "imWidth": 1920,
+            "imHeight": 1080
+          },
+          "MOT17-09-FRCNN": {
+            "imWidth": 1920,
+            "imHeight": 1080
+          },
+          "MOT17-10-FRCNN": {
+            "imWidth": 1920,
+            "imHeight": 1080
+          },
+          "MOT17-05-FRCNN": {
+            "imWidth": 640,
+            "imHeight": 480
+          }
+        },
+        "note": "MOT17-02/04/09/10 are 1920x1080; MOT17-05 (held out) is 640x480 and is normalized with its native 640x480 dimensions."
+      }
+    }
+  ],
+  "per_sequence": {
+    "MOT17-02-FRCNN": {
+      "imWidth": 1920,
+      "imHeight": 1080,
+      "seqLength": 600,
+      "holdout_frames": [
+        401,
+        600
+      ],
+      "resolution_differs_from_fixed1920": false,
+      "raw": {
+        "precision": 0.86232741617357,
+        "recall": 0.9737193763919821,
+        "f1": 0.9146443514644351,
+        "accuracy": 0.8465011286681715,
+        "auroc": 0.6050534682938141
+      },
+      "native_seed_mean": {
+        "precision": 0.9584957707841195,
+        "recall": 0.978173719376392,
+        "f1": 0.9678363083042605,
+        "accuracy": 0.9450714823175319,
+        "auroc": 0.9664867313427201
+      },
+      "fixed1920_seed_mean": {
+        "precision": 0.9584957707841195,
+        "recall": 0.978173719376392,
+        "f1": 0.9678363083042605,
+        "accuracy": 0.9450714823175319,
+        "auroc": 0.9664867313427201
+      },
+      "existing_02_only_baseline": {
+        "scope": "existing_02_only_same_sequence_holdout",
+        "quoted": true,
+        "source": {
+          "path": "artifacts/MOT17-PROPOSAL-CALIBRATION-WAVE-20270102/aggregate.json",
+          "sha256": "443bfd9f0072354fa1d69d2d8862a6b558d88b8fedfff7e59845bca671fce60b",
+          "keys": [
+            "mean_metrics",
+            "mean_raw_detector_baseline"
+          ]
+        },
+        "head": {
+          "precision": 0.9446697826810015,
+          "recall": 0.9848552338530068,
+          "f1": 0.9643439460711298,
+          "accuracy": 0.9384875846501128,
+          "auroc": 0.933947378354913
+        },
+        "raw_detector_baseline": {
+          "precision": 0.8617439120188531,
+          "recall": 0.97728285077951,
+          "f1": 0.9158839490711752,
+          "accuracy": 0.8483822422874342,
+          "auroc": 0.6050534682938141
+        }
+      },
+      "delta_native_minus_raw": {
+        "precision": 0.09616835461054951,
+        "recall": 0.0044543429844098315,
+        "f1": 0.05319195683982536,
+        "accuracy": 0.0985703536493604,
+        "auroc": 0.361433263048906
+      },
+      "delta_fixed1920_minus_raw": {
+        "precision": 0.09616835461054951,
+        "recall": 0.0044543429844098315,
+        "f1": 0.05319195683982536,
+        "accuracy": 0.0985703536493604,
+        "auroc": 0.361433263048906
+      },
+      "delta_native_minus_fixed1920": {
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "accuracy": 0.0,
+        "auroc": 0.0
+      },
+      "delta_native_minus_baseline_head": {
+        "precision": 0.01382598810311797,
+        "recall": -0.006681514476614803,
+        "f1": 0.0034923622331306525,
+        "accuracy": 0.00658389766741907,
+        "auroc": 0.03253935298780708
+      },
+      "delta_fixed1920_minus_baseline_head": {
+        "precision": 0.01382598810311797,
+        "recall": -0.006681514476614803,
+        "f1": 0.0034923622331306525,
+        "accuracy": 0.00658389766741907,
+        "auroc": 0.03253935298780708
+      },
+      "delta_raw_minus_baseline_raw": {
+        "precision": 0.0005835041547168629,
+        "recall": -0.0035634743875279096,
+        "f1": -0.0012395976067400838,
+        "accuracy": -0.0018811136192626865,
+        "auroc": 0.0
+      }
+    },
+    "MOT17-04-FRCNN": {
+      "imWidth": 1920,
+      "imHeight": 1080,
+      "seqLength": 1050,
+      "holdout_frames": [
+        901,
+        1050
+      ],
+      "resolution_differs_from_fixed1920": false,
+      "raw": {
+        "precision": 0.9289232934553132,
+        "recall": 0.9924812030075187,
+        "f1": 0.9596510359869137,
+        "accuracy": 0.9225040726087969,
+        "auroc": 0.4763810993281249
+      },
+      "native_seed_mean": {
+        "precision": 0.9802013416044009,
+        "recall": 0.9932330827067669,
+        "f1": 0.9866712264845455,
+        "accuracy": 0.9750989062136375,
+        "auroc": 0.9939241426040673
+      },
+      "fixed1920_seed_mean": {
+        "precision": 0.9802013416044009,
+        "recall": 0.9932330827067669,
+        "f1": 0.9866712264845455,
+        "accuracy": 0.9750989062136375,
+        "auroc": 0.9939241426040673
+      },
+      "existing_02_only_baseline": {
+        "scope": "existing_02_only_transfer",
+        "quoted": true,
+        "source": {
+          "path": "artifacts/MOT17-PROPOSAL-CALIBRATION-TRANSFER-WAVE-20270102/aggregate.json",
+          "sha256": "70069c56a280a7d35ed02c77e0dd5af66d6d4265e41152a69dd92198ffe1bb4a",
+          "keys": [
+            "config.baseline_transfer",
+            "key_metrics.sequences",
+            "key_metrics.all_sequences",
+            "key_metrics.same_resolution_1920x1080"
+          ]
+        },
+        "head": {
+          "precision": 0.9682758274723966,
+          "recall": 0.9739551901025951,
+          "f1": 0.9710994727341875,
+          "accuracy": 0.9459093149334648,
+          "auroc": 0.8956780006455605
+        },
+        "raw_detector_baseline": {
+          "precision": 0.9343760019950835,
+          "recall": 0.9892501508750754,
+          "f1": 0.9610303951924664,
+          "accuracy": 0.9251214532141097,
+          "auroc": 0.46881922409744203
+        }
+      },
+      "delta_native_minus_raw": {
+        "precision": 0.05127804814908765,
+        "recall": 0.0007518796992481702,
+        "f1": 0.027020190497631824,
+        "accuracy": 0.05259483360484063,
+        "auroc": 0.5175430432759424
+      },
+      "delta_fixed1920_minus_raw": {
+        "precision": 0.05127804814908765,
+        "recall": 0.0007518796992481702,
+        "f1": 0.027020190497631824,
+        "accuracy": 0.05259483360484063,
+        "auroc": 0.5175430432759424
+      },
+      "delta_native_minus_fixed1920": {
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "accuracy": 0.0,
+        "auroc": 0.0
+      },
+      "delta_native_minus_baseline_head": {
+        "precision": 0.011925514132004267,
+        "recall": 0.019277892604171787,
+        "f1": 0.01557175375035802,
+        "accuracy": 0.029189591280172733,
+        "auroc": 0.09824614195850678
+      },
+      "delta_fixed1920_minus_baseline_head": {
+        "precision": 0.011925514132004267,
+        "recall": 0.019277892604171787,
+        "f1": 0.01557175375035802,
+        "accuracy": 0.029189591280172733,
+        "auroc": 0.09824614195850678
+      },
+      "delta_raw_minus_baseline_raw": {
+        "precision": -0.005452708539770312,
+        "recall": 0.003231052132443346,
+        "f1": -0.001379359205552655,
+        "accuracy": -0.0026173806053128024,
+        "auroc": 0.007561875230682857
+      }
+    },
+    "MOT17-05-FRCNN": {
+      "imWidth": 640,
+      "imHeight": 480,
+      "seqLength": 837,
+      "holdout_frames": [
+        1,
+        837
+      ],
+      "resolution_differs_from_fixed1920": true,
+      "raw": {
+        "precision": 0.9769799945190463,
+        "recall": 0.9650785056848944,
+        "f1": 0.9709927822415906,
+        "accuracy": 0.9446465696465697,
+        "auroc": 0.9437337838122895
+      },
+      "native_seed_mean": {
+        "precision": 0.9621369103453379,
+        "recall": 0.9802382241472658,
+        "f1": 0.9711031155656009,
+        "accuracy": 0.9439968814968815,
+        "auroc": 0.8285944564369037
+      },
+      "fixed1920_seed_mean": {
+        "precision": 0.968381712533128,
+        "recall": 0.9779371954520845,
+        "f1": 0.9731207842629294,
+        "accuracy": 0.9481548856548857,
+        "auroc": 0.8590176066489006
+      },
+      "existing_02_only_baseline": {
+        "scope": "existing_02_only_transfer",
+        "quoted": true,
+        "source": {
+          "path": "artifacts/MOT17-PROPOSAL-CALIBRATION-TRANSFER-WAVE-20270102/aggregate.json",
+          "sha256": "70069c56a280a7d35ed02c77e0dd5af66d6d4265e41152a69dd92198ffe1bb4a",
+          "keys": [
+            "config.baseline_transfer",
+            "key_metrics.sequences",
+            "key_metrics.all_sequences",
+            "key_metrics.same_resolution_1920x1080"
+          ]
+        },
+        "head": {
+          "precision": 0.9644785262051153,
+          "recall": 0.8198429886302112,
+          "f1": 0.885949797175634,
+          "accuracy": 0.7980769230769231,
+          "auroc": 0.524282093109922
+        },
+        "raw_detector_baseline": {
+          "precision": 0.9747007616974973,
+          "recall": 0.9699512723335139,
+          "f1": 0.9723202170963365,
+          "accuracy": 0.946985446985447,
+          "auroc": 0.9437337838122895
+        }
+      },
+      "delta_native_minus_raw": {
+        "precision": -0.014843084173708387,
+        "recall": 0.015159718462371408,
+        "f1": 0.00011033332401033658,
+        "accuracy": -0.0006496881496881324,
+        "auroc": -0.11513932737538579
+      },
+      "delta_fixed1920_minus_raw": {
+        "precision": -0.008598281985918277,
+        "recall": 0.012858689767190068,
+        "f1": 0.002128002021338782,
+        "accuracy": 0.003508316008316026,
+        "auroc": -0.08471617716338886
+      },
+      "delta_native_minus_fixed1920": {
+        "precision": -0.0062448021877901105,
+        "recall": 0.0023010286951813397,
+        "f1": -0.0020176686973284452,
+        "accuracy": -0.004158004158004158,
+        "auroc": -0.03042315021199693
+      },
+      "delta_native_minus_baseline_head": {
+        "precision": -0.002341615859777435,
+        "recall": 0.1603952355170546,
+        "f1": 0.08515331838996687,
+        "accuracy": 0.14591995841995842,
+        "auroc": 0.30431236332698164
+      },
+      "delta_fixed1920_minus_baseline_head": {
+        "precision": 0.0039031863280126755,
+        "recall": 0.15809420682187325,
+        "f1": 0.08717098708729532,
+        "accuracy": 0.15007796257796258,
+        "auroc": 0.33473551353897857
+      },
+      "delta_raw_minus_baseline_raw": {
+        "precision": 0.00227923282154896,
+        "recall": -0.004872766648619464,
+        "f1": -0.001327434854745957,
+        "accuracy": -0.0023388773388772766,
+        "auroc": 0.0
+      }
+    },
+    "MOT17-09-FRCNN": {
+      "imWidth": 1920,
+      "imHeight": 1080,
+      "seqLength": 525,
+      "holdout_frames": [
+        451,
+        525
+      ],
+      "resolution_differs_from_fixed1920": false,
+      "raw": {
+        "precision": 0.9978308026030369,
+        "recall": 0.9787234042553191,
+        "f1": 0.9881847475832438,
+        "accuracy": 0.9767932489451476,
+        "auroc": 0.9829787234042553
+      },
+      "native_seed_mean": {
+        "precision": 0.9915611814345991,
+        "recall": 1.0,
+        "f1": 0.9957627118644067,
+        "accuracy": 0.9915611814345991,
+        "auroc": 0.9904255319148936
+      },
+      "fixed1920_seed_mean": {
+        "precision": 0.9915611814345991,
+        "recall": 1.0,
+        "f1": 0.9957627118644067,
+        "accuracy": 0.9915611814345991,
+        "auroc": 0.9904255319148936
+      },
+      "existing_02_only_baseline": {
+        "scope": "existing_02_only_transfer",
+        "quoted": true,
+        "source": {
+          "path": "artifacts/MOT17-PROPOSAL-CALIBRATION-TRANSFER-WAVE-20270102/aggregate.json",
+          "sha256": "70069c56a280a7d35ed02c77e0dd5af66d6d4265e41152a69dd92198ffe1bb4a",
+          "keys": [
+            "config.baseline_transfer",
+            "key_metrics.sequences",
+            "key_metrics.all_sequences",
+            "key_metrics.same_resolution_1920x1080"
+          ]
+        },
+        "head": {
+          "precision": 0.9921285667431945,
+          "recall": 1.0,
+          "f1": 0.9960487323016134,
+          "accuracy": 0.9921285667431945,
+          "auroc": 0.5344903581267217
+        },
+        "raw_detector_baseline": {
+          "precision": 0.9946613279946613,
+          "recall": 0.9854545454545455,
+          "f1": 0.9900365327133843,
+          "accuracy": 0.9803214168579862,
+          "auroc": 0.9667768595041323
+        }
+      },
+      "delta_native_minus_raw": {
+        "precision": -0.006269621168437767,
+        "recall": 0.021276595744680882,
+        "f1": 0.007577964281162863,
+        "accuracy": 0.014767932489451518,
+        "auroc": 0.007446808510638281
+      },
+      "delta_fixed1920_minus_raw": {
+        "precision": -0.006269621168437767,
+        "recall": 0.021276595744680882,
+        "f1": 0.007577964281162863,
+        "accuracy": 0.014767932489451518,
+        "auroc": 0.007446808510638281
+      },
+      "delta_native_minus_fixed1920": {
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "accuracy": 0.0,
+        "auroc": 0.0
+      },
+      "delta_native_minus_baseline_head": {
+        "precision": -0.0005673853085953473,
+        "recall": 0.0,
+        "f1": -0.0002860204372067132,
+        "accuracy": -0.0005673853085953473,
+        "auroc": 0.45593517378817183
+      },
+      "delta_fixed1920_minus_baseline_head": {
+        "precision": -0.0005673853085953473,
+        "recall": 0.0,
+        "f1": -0.0002860204372067132,
+        "accuracy": -0.0005673853085953473,
+        "auroc": 0.45593517378817183
+      },
+      "delta_raw_minus_baseline_raw": {
+        "precision": 0.0031694746083755776,
+        "recall": -0.006731141199226354,
+        "f1": -0.0018517851301405042,
+        "accuracy": -0.003528167912838609,
+        "auroc": 0.016201863900123015
+      }
+    },
+    "MOT17-10-FRCNN": {
+      "imWidth": 1920,
+      "imHeight": 1080,
+      "seqLength": 654,
+      "holdout_frames": [
+        501,
+        654
+      ],
+      "resolution_differs_from_fixed1920": false,
+      "raw": {
+        "precision": 0.7893797411869701,
+        "recall": 0.9866146123814835,
+        "f1": 0.8770451165096679,
+        "accuracy": 0.786850021486893,
+        "auroc": 0.6504075357559882
+      },
+      "native_seed_mean": {
+        "precision": 0.8974929971988796,
+        "recall": 0.7105409927495817,
+        "f1": 0.7859311373279608,
+        "accuracy": 0.7110012892135797,
+        "auroc": 0.8021723055327522
+      },
+      "fixed1920_seed_mean": {
+        "precision": 0.8974929971988796,
+        "recall": 0.7105409927495817,
+        "f1": 0.7859311373279608,
+        "accuracy": 0.7110012892135797,
+        "auroc": 0.8021723055327522
+      },
+      "existing_02_only_baseline": {
+        "scope": "existing_02_only_transfer",
+        "quoted": true,
+        "source": {
+          "path": "artifacts/MOT17-PROPOSAL-CALIBRATION-TRANSFER-WAVE-20270102/aggregate.json",
+          "sha256": "70069c56a280a7d35ed02c77e0dd5af66d6d4265e41152a69dd92198ffe1bb4a",
+          "keys": [
+            "config.baseline_transfer",
+            "key_metrics.sequences",
+            "key_metrics.all_sequences",
+            "key_metrics.same_resolution_1920x1080"
+          ]
+        },
+        "head": {
+          "precision": 0.8375031793534351,
+          "recall": 0.9131276623208984,
+          "f1": 0.8736812576655746,
+          "accuracy": 0.7891454489227915,
+          "auroc": 0.7768998703760785
+        },
+        "raw_detector_baseline": {
+          "precision": 0.822528537583459,
+          "recall": 0.9859300374338453,
+          "f1": 0.8968472964245876,
+          "accuracy": 0.8188846510669003,
+          "auroc": 0.7894979388462058
+        }
+      },
+      "delta_native_minus_raw": {
+        "precision": 0.10811325601190958,
+        "recall": -0.2760736196319018,
+        "f1": -0.09111397918170705,
+        "accuracy": -0.07584873227331324,
+        "auroc": 0.151764769776764
+      },
+      "delta_fixed1920_minus_raw": {
+        "precision": 0.10811325601190958,
+        "recall": -0.2760736196319018,
+        "f1": -0.09111397918170705,
+        "accuracy": -0.07584873227331324,
+        "auroc": 0.151764769776764
+      },
+      "delta_native_minus_fixed1920": {
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "accuracy": 0.0,
+        "auroc": 0.0
+      },
+      "delta_native_minus_baseline_head": {
+        "precision": 0.05998981784544455,
+        "recall": -0.20258666957131666,
+        "f1": -0.08775012033761376,
+        "accuracy": -0.07814415970921174,
+        "auroc": 0.025272435156673656
+      },
+      "delta_fixed1920_minus_baseline_head": {
+        "precision": 0.05998981784544455,
+        "recall": -0.20258666957131666,
+        "f1": -0.08775012033761376,
+        "accuracy": -0.07814415970921174,
+        "auroc": 0.025272435156673656
+      },
+      "delta_raw_minus_baseline_raw": {
+        "precision": -0.03314879639648893,
+        "recall": 0.0006845749476381835,
+        "f1": -0.019802179914919726,
+        "accuracy": -0.03203462958000736,
+        "auroc": -0.13909040309021758
+      }
+    }
+  },
+  "groups": {
+    "seen_seq_holdouts": {
+      "sequences": [
+        "MOT17-02-FRCNN",
+        "MOT17-04-FRCNN",
+        "MOT17-09-FRCNN",
+        "MOT17-10-FRCNN"
+      ],
+      "sequence_count": 4,
+      "pooled": {
+        "raw": {
+          "precision": 0.881578947368421,
+          "recall": 0.9855260061190868,
+          "f1": 0.9306589621069007,
+          "accuracy": 0.8720787207872078,
+          "auroc": 0.6131306122342075
+        },
+        "native_seed_mean": {
+          "precision": 0.9598755167186104,
+          "recall": 0.9299835255354201,
+          "f1": 0.9441915303000783,
+          "accuracy": 0.9047252972529725,
+          "auroc": 0.953704387939779
+        },
+        "fixed1920_seed_mean": {
+          "precision": 0.9598755167186104,
+          "recall": 0.9299835255354201,
+          "f1": 0.9441915303000783,
+          "accuracy": 0.9047252972529725,
+          "auroc": 0.953704387939779
+        },
+        "delta_native_minus_raw": {
+          "precision": 0.07829656935018936,
+          "recall": -0.05554248058366673,
+          "f1": 0.013532568193177608,
+          "accuracy": 0.03264657646576463,
+          "auroc": 0.34057377570557146
+        },
+        "delta_fixed1920_minus_raw": {
+          "precision": 0.07829656935018936,
+          "recall": -0.05554248058366673,
+          "f1": 0.013532568193177608,
+          "accuracy": 0.03264657646576463,
+          "auroc": 0.34057377570557146
+        },
+        "delta_native_minus_fixed1920": {
+          "precision": 0.0,
+          "recall": 0.0,
+          "f1": 0.0,
+          "accuracy": 0.0,
+          "auroc": 0.0
+        },
+        "existing_02_only_baseline": null,
+        "baseline_note": "No directly comparable prior aggregate for this group: existing 02-only transfer covers only 04/05/09/10 (prior_transfer_scope_04_05_09_10) and 04/09/10 (prior_same_resolution_04_09_10); 02 baseline is same-sequence holdout only."
+      },
+      "macro": {
+        "raw": {
+          "precision": 0.8946153133547226,
+          "recall": 0.9828846490090759,
+          "f1": 0.9348813128860651,
+          "accuracy": 0.8831621179272522,
+          "auroc": 0.6787052066955457
+        },
+        "native_seed_mean": {
+          "precision": 0.9569378227554998,
+          "recall": 0.9204869487081851,
+          "f1": 0.9340503459952934,
+          "accuracy": 0.905683214794837,
+          "auroc": 0.9382521778486083
+        },
+        "fixed1920_seed_mean": {
+          "precision": 0.9569378227554998,
+          "recall": 0.9204869487081851,
+          "f1": 0.9340503459952934,
+          "accuracy": 0.905683214794837,
+          "auroc": 0.9382521778486083
+        },
+        "delta_native_minus_raw": {
+          "precision": 0.062322509400777215,
+          "recall": -0.06239770030089076,
+          "f1": -0.0008309668907717782,
+          "accuracy": 0.022521096867584856,
+          "auroc": 0.2595469711530626
+        },
+        "delta_fixed1920_minus_raw": {
+          "precision": 0.062322509400777215,
+          "recall": -0.06239770030089076,
+          "f1": -0.0008309668907717782,
+          "accuracy": 0.022521096867584856,
+          "auroc": 0.2595469711530626
+        },
+        "delta_native_minus_fixed1920": {
+          "precision": 0.0,
+          "recall": 0.0,
+          "f1": 0.0,
+          "accuracy": 0.0,
+          "auroc": 0.0
+        },
+        "existing_02_only_baseline": null,
+        "baseline_note": "No directly comparable prior aggregate for this group: existing 02-only transfer covers only 04/05/09/10 (prior_transfer_scope_04_05_09_10) and 04/09/10 (prior_same_resolution_04_09_10); 02 baseline is same-sequence holdout only."
+      }
+    },
+    "unseen_05": {
+      "sequences": [
+        "MOT17-05-FRCNN"
+      ],
+      "sequence_count": 1,
+      "pooled": {
+        "raw": {
+          "precision": 0.9769799945190463,
+          "recall": 0.9650785056848944,
+          "f1": 0.9709927822415906,
+          "accuracy": 0.9446465696465697,
+          "auroc": 0.9437337838122895
+        },
+        "native_seed_mean": {
+          "precision": 0.9621369103453379,
+          "recall": 0.9802382241472658,
+          "f1": 0.9711031155656009,
+          "accuracy": 0.9439968814968815,
+          "auroc": 0.8285944564369037
+        },
+        "fixed1920_seed_mean": {
+          "precision": 0.968381712533128,
+          "recall": 0.9779371954520845,
+          "f1": 0.9731207842629294,
+          "accuracy": 0.9481548856548857,
+          "auroc": 0.8590176066489006
+        },
+        "delta_native_minus_raw": {
+          "precision": -0.014843084173708387,
+          "recall": 0.015159718462371408,
+          "f1": 0.00011033332401033658,
+          "accuracy": -0.0006496881496881324,
+          "auroc": -0.11513932737538579
+        },
+        "delta_fixed1920_minus_raw": {
+          "precision": -0.008598281985918277,
+          "recall": 0.012858689767190068,
+          "f1": 0.002128002021338782,
+          "accuracy": 0.003508316008316026,
+          "auroc": -0.08471617716338886
+        },
+        "delta_native_minus_fixed1920": {
+          "precision": -0.0062448021877901105,
+          "recall": 0.0023010286951813397,
+          "f1": -0.0020176686973284452,
+          "accuracy": -0.004158004158004158,
+          "auroc": -0.03042315021199693
+        },
+        "existing_02_only_baseline": {
+          "scope": "existing_02_only_transfer.MOT17-05-FRCNN",
+          "head": {
+            "precision": 0.9644785262051153,
+            "recall": 0.8198429886302112,
+            "f1": 0.885949797175634,
+            "accuracy": 0.7980769230769231,
+            "auroc": 0.524282093109922
+          },
+          "raw_detector_baseline": {
+            "precision": 0.9747007616974973,
+            "recall": 0.9699512723335139,
+            "f1": 0.9723202170963365,
+            "accuracy": 0.946985446985447,
+            "auroc": 0.9437337838122895
+          }
+        },
+        "delta_native_minus_baseline_head": {
+          "precision": -0.002341615859777435,
+          "recall": 0.1603952355170546,
+          "f1": 0.08515331838996687,
+          "accuracy": 0.14591995841995842,
+          "auroc": 0.30431236332698164
+        },
+        "delta_fixed1920_minus_baseline_head": {
+          "precision": 0.0039031863280126755,
+          "recall": 0.15809420682187325,
+          "f1": 0.08717098708729532,
+          "accuracy": 0.15007796257796258,
+          "auroc": 0.33473551353897857
+        },
+        "delta_raw_minus_baseline_raw": {
+          "precision": 0.00227923282154896,
+          "recall": -0.004872766648619464,
+          "f1": -0.001327434854745957,
+          "accuracy": -0.0023388773388772766,
+          "auroc": 0.0
+        }
+      },
+      "macro": {
+        "raw": {
+          "precision": 0.9769799945190463,
+          "recall": 0.9650785056848944,
+          "f1": 0.9709927822415906,
+          "accuracy": 0.9446465696465697,
+          "auroc": 0.9437337838122895
+        },
+        "native_seed_mean": {
+          "precision": 0.9621369103453379,
+          "recall": 0.9802382241472658,
+          "f1": 0.9711031155656009,
+          "accuracy": 0.9439968814968815,
+          "auroc": 0.8285944564369037
+        },
+        "fixed1920_seed_mean": {
+          "precision": 0.968381712533128,
+          "recall": 0.9779371954520845,
+          "f1": 0.9731207842629294,
+          "accuracy": 0.9481548856548857,
+          "auroc": 0.8590176066489006
+        },
+        "delta_native_minus_raw": {
+          "precision": -0.014843084173708387,
+          "recall": 0.015159718462371408,
+          "f1": 0.00011033332401033658,
+          "accuracy": -0.0006496881496881324,
+          "auroc": -0.11513932737538579
+        },
+        "delta_fixed1920_minus_raw": {
+          "precision": -0.008598281985918277,
+          "recall": 0.012858689767190068,
+          "f1": 0.002128002021338782,
+          "accuracy": 0.003508316008316026,
+          "auroc": -0.08471617716338886
+        },
+        "delta_native_minus_fixed1920": {
+          "precision": -0.0062448021877901105,
+          "recall": 0.0023010286951813397,
+          "f1": -0.0020176686973284452,
+          "accuracy": -0.004158004158004158,
+          "auroc": -0.03042315021199693
+        },
+        "existing_02_only_baseline": {
+          "scope": "existing_02_only_transfer.MOT17-05-FRCNN",
+          "head": {
+            "precision": 0.9644785262051153,
+            "recall": 0.8198429886302112,
+            "f1": 0.885949797175634,
+            "accuracy": 0.7980769230769231,
+            "auroc": 0.524282093109922
+          },
+          "raw_detector_baseline": {
+            "precision": 0.9747007616974973,
+            "recall": 0.9699512723335139,
+            "f1": 0.9723202170963365,
+            "accuracy": 0.946985446985447,
+            "auroc": 0.9437337838122895
+          }
+        },
+        "delta_native_minus_baseline_head": {
+          "precision": -0.002341615859777435,
+          "recall": 0.1603952355170546,
+          "f1": 0.08515331838996687,
+          "accuracy": 0.14591995841995842,
+          "auroc": 0.30431236332698164
+        },
+        "delta_fixed1920_minus_baseline_head": {
+          "precision": 0.0039031863280126755,
+          "recall": 0.15809420682187325,
+          "f1": 0.08717098708729532,
+          "accuracy": 0.15007796257796258,
+          "auroc": 0.33473551353897857
+        },
+        "delta_raw_minus_baseline_raw": {
+          "precision": 0.00227923282154896,
+          "recall": -0.004872766648619464,
+          "f1": -0.001327434854745957,
+          "accuracy": -0.0023388773388772766,
+          "auroc": 0.0
+        }
+      }
+    },
+    "all": {
+      "sequences": [
+        "MOT17-02-FRCNN",
+        "MOT17-04-FRCNN",
+        "MOT17-09-FRCNN",
+        "MOT17-10-FRCNN",
+        "MOT17-05-FRCNN"
+      ],
+      "sequence_count": 5,
+      "pooled": {
+        "raw": {
+          "precision": 0.9080538443988136,
+          "recall": 0.9793307086614174,
+          "f1": 0.9423463951698828,
+          "accuracy": 0.8926051161423111,
+          "auroc": 0.6337993078636063
+        },
+        "native_seed_mean": {
+          "precision": 0.9604917780489934,
+          "recall": 0.9452099737532809,
+          "f1": 0.9525481734272861,
+          "accuracy": 0.9158335783593061,
+          "auroc": 0.9427404272434253
+        },
+        "fixed1920_seed_mean": {
+          "precision": 0.9624568160946817,
+          "recall": 0.9445127952755905,
+          "f1": 0.9531218994377642,
+          "accuracy": 0.917009703028521,
+          "auroc": 0.9467930893708223
+        },
+        "delta_native_minus_raw": {
+          "precision": 0.05243793365017979,
+          "recall": -0.034120734908136496,
+          "f1": 0.010201778257403316,
+          "accuracy": 0.02322846221699504,
+          "auroc": 0.30894111937981905
+        },
+        "delta_fixed1920_minus_raw": {
+          "precision": 0.05440297169586805,
+          "recall": -0.03481791338582685,
+          "f1": 0.01077550426788132,
+          "accuracy": 0.024404586886209945,
+          "auroc": 0.312993781507216
+        },
+        "delta_native_minus_fixed1920": {
+          "precision": -0.001965038045688261,
+          "recall": 0.0006971784776903522,
+          "f1": -0.000573726010478004,
+          "accuracy": -0.0011761246692149063,
+          "auroc": -0.0040526621273969665
+        },
+        "existing_02_only_baseline": null,
+        "baseline_note": "No directly comparable prior aggregate for this group: existing 02-only transfer covers only 04/05/09/10 (prior_transfer_scope_04_05_09_10) and 04/09/10 (prior_same_resolution_04_09_10); 02 baseline is same-sequence holdout only."
+      },
+      "macro": {
+        "raw": {
+          "precision": 0.9110882495875874,
+          "recall": 0.9793234203442396,
+          "f1": 0.9421036067571702,
+          "accuracy": 0.8954590082711157,
+          "auroc": 0.7317109221188944
+        },
+        "native_seed_mean": {
+          "precision": 0.9579776402734674,
+          "recall": 0.9324372037960014,
+          "f1": 0.941460899909355,
+          "accuracy": 0.9133459481352459,
+          "auroc": 0.9163206335662673
+        },
+        "fixed1920_seed_mean": {
+          "precision": 0.9592266007110255,
+          "recall": 0.931976998056965,
+          "f1": 0.9418644336488207,
+          "accuracy": 0.9141775489668468,
+          "auroc": 0.9224052636086668
+        },
+        "delta_native_minus_raw": {
+          "precision": 0.04688939068588005,
+          "recall": -0.04688621654823821,
+          "f1": -0.0006427068478151998,
+          "accuracy": 0.017886939864130258,
+          "auroc": 0.18460971144737282
+        },
+        "delta_fixed1920_minus_raw": {
+          "precision": 0.04813835112343812,
+          "recall": -0.04734642228727459,
+          "f1": -0.00023917310834953298,
+          "accuracy": 0.01871854069573109,
+          "auroc": 0.19069434148977238
+        },
+        "delta_native_minus_fixed1920": {
+          "precision": -0.0012489604375580665,
+          "recall": 0.00046020573903637896,
+          "f1": -0.00040353373946566684,
+          "accuracy": -0.0008316008316008316,
+          "auroc": -0.006084630042399564
+        },
+        "existing_02_only_baseline": null,
+        "baseline_note": "No directly comparable prior aggregate for this group: existing 02-only transfer covers only 04/05/09/10 (prior_transfer_scope_04_05_09_10) and 04/09/10 (prior_same_resolution_04_09_10); 02 baseline is same-sequence holdout only."
+      }
+    },
+    "prior_transfer_scope_04_05_09_10": {
+      "sequences": [
+        "MOT17-04-FRCNN",
+        "MOT17-05-FRCNN",
+        "MOT17-09-FRCNN",
+        "MOT17-10-FRCNN"
+      ],
+      "sequence_count": 4,
+      "pooled": {
+        "raw": {
+          "precision": 0.9189749387601281,
+          "recall": 0.9805971649743641,
+          "f1": 0.9487865376197656,
+          "accuracy": 0.9038004750593824,
+          "auroc": 0.6390697020535163
+        },
+        "native_seed_mean": {
+          "precision": 0.960994179982416,
+          "recall": 0.9377701819644113,
+          "f1": 0.9490298074720753,
+          "accuracy": 0.9087337840306962,
+          "auroc": 0.933095707550317
+        },
+        "fixed1920_seed_mean": {
+          "precision": 0.9634176528723057,
+          "recall": 0.9369156529606917,
+          "f1": 0.949728448047021,
+          "accuracy": 0.9101955052073817,
+          "auroc": 0.9387738497520342
+        },
+        "delta_native_minus_raw": {
+          "precision": 0.04201924122228784,
+          "recall": -0.0428269830099528,
+          "f1": 0.0002432698523097132,
+          "accuracy": 0.004933308971313721,
+          "auroc": 0.2940260054968007
+        },
+        "delta_fixed1920_minus_raw": {
+          "precision": 0.044442714112177595,
+          "recall": -0.04368151201367243,
+          "f1": 0.0009419104272553325,
+          "accuracy": 0.006395030147999248,
+          "auroc": 0.29970414769851783
+        },
+        "delta_native_minus_fixed1920": {
+          "precision": -0.002423472889889755,
+          "recall": 0.0008545290037196285,
+          "f1": -0.0006986405749456193,
+          "accuracy": -0.0014617211766855265,
+          "auroc": -0.00567814220171714
+        },
+        "existing_02_only_baseline": {
+          "scope": "existing_02_only_transfer.all_sequences",
+          "head": {
+            "precision": 0.9430027084957808,
+            "recall": 0.9504856264336962,
+            "f1": 0.9467176329311218,
+            "accuracy": 0.902608657008266,
+            "auroc": 0.8494164804775597
+          },
+          "raw_detector_baseline": {
+            "precision": 0.9182565640047242,
+            "recall": 0.9866025672311972,
+            "f1": 0.9512034444627439,
+            "accuracy": 0.9078304150742156,
+            "auroc": 0.6512623714802973
+          }
+        },
+        "delta_native_minus_baseline_head": {
+          "precision": 0.017991471486635158,
+          "recall": -0.012715444469284853,
+          "f1": 0.00231217454095356,
+          "accuracy": 0.006125127022430177,
+          "auroc": 0.08367922707275732
+        },
+        "delta_fixed1920_minus_baseline_head": {
+          "precision": 0.020414944376524913,
+          "recall": -0.013569973473004482,
+          "f1": 0.003010815115899179,
+          "accuracy": 0.007586848199115703,
+          "auroc": 0.08935736927447446
+        },
+        "delta_raw_minus_baseline_raw": {
+          "precision": 0.0007183747554039277,
+          "recall": -0.006005402256833103,
+          "f1": -0.002416906842978239,
+          "accuracy": -0.004029940014833144,
+          "auroc": -0.012192669426780989
+        }
+      },
+      "macro": {
+        "raw": {
+          "precision": 0.9232784579410916,
+          "recall": 0.9807244313323039,
+          "f1": 0.948968420580354,
+          "accuracy": 0.9076984781718518,
+          "auroc": 0.7633752855751644
+        },
+        "native_seed_mean": {
+          "precision": 0.9578481076458043,
+          "recall": 0.9210030749009036,
+          "f1": 0.9348670478106285,
+          "accuracy": 0.9054145645896745,
+          "auroc": 0.9037791091221541
+        },
+        "fixed1920_seed_mean": {
+          "precision": 0.9594093081927519,
+          "recall": 0.9204278177271084,
+          "f1": 0.9353714649849606,
+          "accuracy": 0.9064540656291755,
+          "auroc": 0.9113848966751534
+        },
+        "delta_native_minus_raw": {
+          "precision": 0.03456964970471266,
+          "recall": -0.05972135643140031,
+          "f1": -0.014101372769725562,
+          "accuracy": -0.002283913582177277,
+          "auroc": 0.14040382354698966
+        },
+        "delta_fixed1920_minus_raw": {
+          "precision": 0.036130850251660296,
+          "recall": -0.06029661360519556,
+          "f1": -0.013596955595393423,
+          "accuracy": -0.0012444125426762653,
+          "auroc": 0.148009611099989
+        },
+        "delta_native_minus_fixed1920": {
+          "precision": -0.0015612005469476387,
+          "recall": 0.0005752571737952517,
+          "f1": -0.0005044171743321391,
+          "accuracy": -0.0010395010395010118,
+          "auroc": -0.0076057875529993435
+        },
+        "existing_02_only_baseline": {
+          "scope": "existing_02_only_transfer.all_sequences",
+          "head": {
+            "precision": 0.9405965249435353,
+            "recall": 0.9267314602634262,
+            "f1": 0.9316948149692524,
+            "accuracy": 0.8813150634190935,
+            "auroc": 0.6828375805645707
+          },
+          "raw_detector_baseline": {
+            "precision": 0.9315666573176753,
+            "recall": 0.982646501524245,
+            "f1": 0.9550586103566937,
+            "accuracy": 0.9178282420311108,
+            "auroc": 0.7922069515650174
+          }
+        },
+        "delta_native_minus_baseline_head": {
+          "precision": 0.017251582702269008,
+          "recall": -0.0057283853625226255,
+          "f1": 0.0031722328413760215,
+          "accuracy": 0.024099501170581017,
+          "auroc": 0.22094152855758342
+        },
+        "delta_fixed1920_minus_baseline_head": {
+          "precision": 0.018812783249216647,
+          "recall": -0.006303642536317877,
+          "f1": 0.0036766500157081605,
+          "accuracy": 0.02513900221008203,
+          "auroc": 0.22854731611058277
+        },
+        "delta_raw_minus_baseline_raw": {
+          "precision": -0.00828819937658365,
+          "recall": -0.0019220701919411276,
+          "f1": -0.006090189776339683,
+          "accuracy": -0.010129763859259011,
+          "auroc": -0.028831665989852984
+        }
+      }
+    },
+    "prior_same_resolution_04_09_10": {
+      "sequences": [
+        "MOT17-04-FRCNN",
+        "MOT17-09-FRCNN",
+        "MOT17-10-FRCNN"
+      ],
+      "sequence_count": 3,
+      "pooled": {
+        "raw": {
+          "precision": 0.8885857860732232,
+          "recall": 0.9897649128418359,
+          "f1": 0.9364502950522015,
+          "accuracy": 0.8816568047337278,
+          "auroc": 0.6122301531951054
+        },
+        "native_seed_mean": {
+          "precision": 0.9603807238905531,
+          "recall": 0.9126819126819127,
+          "f1": 0.9353803646940269,
+          "accuracy": 0.8896167934629473,
+          "auroc": 0.9434191588037741
+        },
+        "fixed1920_seed_mean": {
+          "precision": 0.9603807238905531,
+          "recall": 0.9126819126819127,
+          "f1": 0.9353803646940269,
+          "accuracy": 0.8896167934629473,
+          "auroc": 0.9434191588037741
+        },
+        "delta_native_minus_raw": {
+          "precision": 0.07179493781732982,
+          "recall": -0.0770830001599232,
+          "f1": -0.0010699303581745978,
+          "accuracy": 0.007959988729219547,
+          "auroc": 0.3311890056086687
+        },
+        "delta_fixed1920_minus_raw": {
+          "precision": 0.07179493781732982,
+          "recall": -0.0770830001599232,
+          "f1": -0.0010699303581745978,
+          "accuracy": 0.007959988729219547,
+          "auroc": 0.3311890056086687
+        },
+        "delta_native_minus_fixed1920": {
+          "precision": 0.0,
+          "recall": 0.0,
+          "f1": 0.0,
+          "accuracy": 0.0,
+          "auroc": 0.0
+        },
+        "existing_02_only_baseline": {
+          "scope": "existing_02_only_transfer.same_resolution_1920x1080",
+          "head": {
+            "precision": 0.9412367016898138,
+            "recall": 0.9634293530737046,
+            "f1": 0.952199232583268,
+            "accuracy": 0.9123821557002625,
+            "auroc": 0.8697252874213874
+          },
+          "raw_detector_baseline": {
+            "precision": 0.913114591593973,
+            "recall": 0.9882523334406179,
+            "f1": 0.9491988252872378,
+            "accuracy": 0.904169501409272,
+            "auroc": 0.6459880814316912
+          }
+        },
+        "delta_native_minus_baseline_head": {
+          "precision": 0.019144022200739297,
+          "recall": -0.05074744039179191,
+          "f1": -0.01681886788924114,
+          "accuracy": -0.02276536223731518,
+          "auroc": 0.0736938713823867
+        },
+        "delta_fixed1920_minus_baseline_head": {
+          "precision": 0.019144022200739297,
+          "recall": -0.05074744039179191,
+          "f1": -0.01681886788924114,
+          "accuracy": -0.02276536223731518,
+          "auroc": 0.0736938713823867
+        },
+        "delta_raw_minus_baseline_raw": {
+          "precision": -0.024528805520749764,
+          "recall": 0.0015125794012179616,
+          "f1": -0.012748530235036304,
+          "accuracy": -0.02251269667554423,
+          "auroc": -0.033757928236585744
+        }
+      },
+      "macro": {
+        "raw": {
+          "precision": 0.9053779457484401,
+          "recall": 0.9859397398814403,
+          "f1": 0.9416269666932751,
+          "accuracy": 0.8953824476802792,
+          "auroc": 0.7032557861627895
+        },
+        "native_seed_mean": {
+          "precision": 0.9564185067459599,
+          "recall": 0.9012580251521162,
+          "f1": 0.9227883585589711,
+          "accuracy": 0.8925537922872722,
+          "auroc": 0.9288406600172376
+        },
+        "fixed1920_seed_mean": {
+          "precision": 0.9564185067459599,
+          "recall": 0.9012580251521162,
+          "f1": 0.9227883585589711,
+          "accuracy": 0.8925537922872722,
+          "auroc": 0.9288406600172376
+        },
+        "delta_native_minus_raw": {
+          "precision": 0.051040560997519746,
+          "recall": -0.08468171472932418,
+          "f1": -0.018838608134303936,
+          "accuracy": -0.002828655393007029,
+          "auroc": 0.22558487385444814
+        },
+        "delta_fixed1920_minus_raw": {
+          "precision": 0.051040560997519746,
+          "recall": -0.08468171472932418,
+          "f1": -0.018838608134303936,
+          "accuracy": -0.002828655393007029,
+          "auroc": 0.22558487385444814
+        },
+        "delta_native_minus_fixed1920": {
+          "precision": 0.0,
+          "recall": 0.0,
+          "f1": 0.0,
+          "accuracy": 0.0,
+          "auroc": 0.0
+        },
+        "existing_02_only_baseline": {
+          "scope": "existing_02_only_transfer.same_resolution_1920x1080",
+          "head": {
+            "precision": 0.9326358578563421,
+            "recall": 0.9623609508078312,
+            "f1": 0.9469431542337918,
+            "accuracy": 0.909061110199817,
+            "auroc": 0.7356894097161202
+          },
+          "raw_detector_baseline": {
+            "precision": 0.9171886225244013,
+            "recall": 0.986878244587822,
+            "f1": 0.9493047414434793,
+            "accuracy": 0.9081091737129987,
+            "auroc": 0.7416980074825933
+          }
+        },
+        "delta_native_minus_baseline_head": {
+          "precision": 0.023782648889617786,
+          "recall": -0.06110292565571507,
+          "f1": -0.024154795674820706,
+          "accuracy": -0.016507317912544783,
+          "auroc": 0.19315125030111746
+        },
+        "delta_fixed1920_minus_baseline_head": {
+          "precision": 0.023782648889617786,
+          "recall": -0.06110292565571507,
+          "f1": -0.024154795674820706,
+          "accuracy": -0.016507317912544783,
+          "auroc": 0.19315125030111746
+        },
+        "delta_raw_minus_baseline_raw": {
+          "precision": -0.011810676775961149,
+          "recall": -0.000938504706381682,
+          "f1": -0.007677774750204258,
+          "accuracy": -0.012726726032719515,
+          "auroc": -0.03844222131980379
+        }
+      }
+    }
+  },
+  "comparison_existing_02_only": {
+    "quoted": true,
+    "note": "All existing 02-only baseline numbers are quoted from prior local artifacts (SHA-verified in config.reference_sha_checks) and were not recomputed in this wave. Deltas are new minus baseline (head/raw) or head minus raw where labelled. MOT17-02 baseline is the prior same-sequence holdout; 04/05/09/10 baselines are the prior 02-only transfer evaluation (PR #1214).",
+    "baseline_sources": {
+      "existing_02_only_transfer": {
+        "source_artifact": {
+          "path": "artifacts/MOT17-PROPOSAL-CALIBRATION-TRANSFER-WAVE-20270102/aggregate.json",
+          "sha256": "70069c56a280a7d35ed02c77e0dd5af66d6d4265e41152a69dd92198ffe1bb4a",
+          "keys": [
+            "config.baseline_transfer",
+            "key_metrics.sequences",
+            "key_metrics.all_sequences",
+            "key_metrics.same_resolution_1920x1080"
+          ]
+        },
+        "public_evidence": {
+          "path": "research/duplex/hyperreactor/evidence/mot17-proposal-calibration-transfer-20270102.json",
+          "sha256": "0a4d3d660ad2bf3c9df493dbebc9d12b62614d5e37930f1bb9593d39a63a0034"
+        }
+      },
+      "existing_02_only_same_sequence_holdout": {
+        "source_artifact": {
+          "path": "artifacts/MOT17-PROPOSAL-CALIBRATION-WAVE-20270102/aggregate.json",
+          "sha256": "443bfd9f0072354fa1d69d2d8862a6b558d88b8fedfff7e59845bca671fce60b",
+          "keys": [
+            "mean_metrics",
+            "mean_raw_detector_baseline"
+          ]
+        }
+      }
+    },
+    "protocol_caveat": "Existing 02-only transfer evaluated MOT17-04/05/09/10 over all frames of each sequence; this wave evaluates 04 frames 901-1050, 05 frames 1-837, 09 frames 451-525, 10 frames 501-654 (task holdout splits), and 02 frames 401-600. Frame ranges coincide for 02 and 05 only; 04/09/10 comparisons are on the wave holdout tail subset, which is included in but smaller than the prior full-sequence evaluation. New raw baseline metrics on 04/09/10 therefore differ from prior quoted transfer raw metrics because the evaluated frame ranges differ; For 02 and 05 raw AUROC matches the prior quoted values, but raw F1 differs because the raw threshold was reselected at 0.23 instead of the prior 0.19 (02 0.915884 -> 0.914644; 05 0.972320 -> 0.970993).",
+    "per_sequence": {
+      "MOT17-02-FRCNN": {
+        "imWidth": 1920,
+        "imHeight": 1080,
+        "seqLength": 600,
+        "holdout_frames": [
+          401,
+          600
+        ],
+        "resolution_differs_from_fixed1920": false,
+        "raw": {
+          "precision": 0.86232741617357,
+          "recall": 0.9737193763919821,
+          "f1": 0.9146443514644351,
+          "accuracy": 0.8465011286681715,
+          "auroc": 0.6050534682938141
+        },
+        "native_seed_mean": {
+          "precision": 0.9584957707841195,
+          "recall": 0.978173719376392,
+          "f1": 0.9678363083042605,
+          "accuracy": 0.9450714823175319,
+          "auroc": 0.9664867313427201
+        },
+        "fixed1920_seed_mean": {
+          "precision": 0.9584957707841195,
+          "recall": 0.978173719376392,
+          "f1": 0.9678363083042605,
+          "accuracy": 0.9450714823175319,
+          "auroc": 0.9664867313427201
+        },
+        "existing_02_only_baseline": {
+          "scope": "existing_02_only_same_sequence_holdout",
+          "quoted": true,
+          "source": {
+            "path": "artifacts/MOT17-PROPOSAL-CALIBRATION-WAVE-20270102/aggregate.json",
+            "sha256": "443bfd9f0072354fa1d69d2d8862a6b558d88b8fedfff7e59845bca671fce60b",
+            "keys": [
+              "mean_metrics",
+              "mean_raw_detector_baseline"
+            ]
+          },
+          "head": {
+            "precision": 0.9446697826810015,
+            "recall": 0.9848552338530068,
+            "f1": 0.9643439460711298,
+            "accuracy": 0.9384875846501128,
+            "auroc": 0.933947378354913
+          },
+          "raw_detector_baseline": {
+            "precision": 0.8617439120188531,
+            "recall": 0.97728285077951,
+            "f1": 0.9158839490711752,
+            "accuracy": 0.8483822422874342,
+            "auroc": 0.6050534682938141
+          }
+        },
+        "delta_native_minus_raw": {
+          "precision": 0.09616835461054951,
+          "recall": 0.0044543429844098315,
+          "f1": 0.05319195683982536,
+          "accuracy": 0.0985703536493604,
+          "auroc": 0.361433263048906
+        },
+        "delta_fixed1920_minus_raw": {
+          "precision": 0.09616835461054951,
+          "recall": 0.0044543429844098315,
+          "f1": 0.05319195683982536,
+          "accuracy": 0.0985703536493604,
+          "auroc": 0.361433263048906
+        },
+        "delta_native_minus_fixed1920": {
+          "precision": 0.0,
+          "recall": 0.0,
+          "f1": 0.0,
+          "accuracy": 0.0,
+          "auroc": 0.0
+        },
+        "delta_native_minus_baseline_head": {
+          "precision": 0.01382598810311797,
+          "recall": -0.006681514476614803,
+          "f1": 0.0034923622331306525,
+          "accuracy": 0.00658389766741907,
+          "auroc": 0.03253935298780708
+        },
+        "delta_fixed1920_minus_baseline_head": {
+          "precision": 0.01382598810311797,
+          "recall": -0.006681514476614803,
+          "f1": 0.0034923622331306525,
+          "accuracy": 0.00658389766741907,
+          "auroc": 0.03253935298780708
+        },
+        "delta_raw_minus_baseline_raw": {
+          "precision": 0.0005835041547168629,
+          "recall": -0.0035634743875279096,
+          "f1": -0.0012395976067400838,
+          "accuracy": -0.0018811136192626865,
+          "auroc": 0.0
+        }
+      },
+      "MOT17-04-FRCNN": {
+        "imWidth": 1920,
+        "imHeight": 1080,
+        "seqLength": 1050,
+        "holdout_frames": [
+          901,
+          1050
+        ],
+        "resolution_differs_from_fixed1920": false,
+        "raw": {
+          "precision": 0.9289232934553132,
+          "recall": 0.9924812030075187,
+          "f1": 0.9596510359869137,
+          "accuracy": 0.9225040726087969,
+          "auroc": 0.4763810993281249
+        },
+        "native_seed_mean": {
+          "precision": 0.9802013416044009,
+          "recall": 0.9932330827067669,
+          "f1": 0.9866712264845455,
+          "accuracy": 0.9750989062136375,
+          "auroc": 0.9939241426040673
+        },
+        "fixed1920_seed_mean": {
+          "precision": 0.9802013416044009,
+          "recall": 0.9932330827067669,
+          "f1": 0.9866712264845455,
+          "accuracy": 0.9750989062136375,
+          "auroc": 0.9939241426040673
+        },
+        "existing_02_only_baseline": {
+          "scope": "existing_02_only_transfer",
+          "quoted": true,
+          "source": {
+            "path": "artifacts/MOT17-PROPOSAL-CALIBRATION-TRANSFER-WAVE-20270102/aggregate.json",
+            "sha256": "70069c56a280a7d35ed02c77e0dd5af66d6d4265e41152a69dd92198ffe1bb4a",
+            "keys": [
+              "config.baseline_transfer",
+              "key_metrics.sequences",
+              "key_metrics.all_sequences",
+              "key_metrics.same_resolution_1920x1080"
+            ]
+          },
+          "head": {
+            "precision": 0.9682758274723966,
+            "recall": 0.9739551901025951,
+            "f1": 0.9710994727341875,
+            "accuracy": 0.9459093149334648,
+            "auroc": 0.8956780006455605
+          },
+          "raw_detector_baseline": {
+            "precision": 0.9343760019950835,
+            "recall": 0.9892501508750754,
+            "f1": 0.9610303951924664,
+            "accuracy": 0.9251214532141097,
+            "auroc": 0.46881922409744203
+          }
+        },
+        "delta_native_minus_raw": {
+          "precision": 0.05127804814908765,
+          "recall": 0.0007518796992481702,
+          "f1": 0.027020190497631824,
+          "accuracy": 0.05259483360484063,
+          "auroc": 0.5175430432759424
+        },
+        "delta_fixed1920_minus_raw": {
+          "precision": 0.05127804814908765,
+          "recall": 0.0007518796992481702,
+          "f1": 0.027020190497631824,
+          "accuracy": 0.05259483360484063,
+          "auroc": 0.5175430432759424
+        },
+        "delta_native_minus_fixed1920": {
+          "precision": 0.0,
+          "recall": 0.0,
+          "f1": 0.0,
+          "accuracy": 0.0,
+          "auroc": 0.0
+        },
+        "delta_native_minus_baseline_head": {
+          "precision": 0.011925514132004267,
+          "recall": 0.019277892604171787,
+          "f1": 0.01557175375035802,
+          "accuracy": 0.029189591280172733,
+          "auroc": 0.09824614195850678
+        },
+        "delta_fixed1920_minus_baseline_head": {
+          "precision": 0.011925514132004267,
+          "recall": 0.019277892604171787,
+          "f1": 0.01557175375035802,
+          "accuracy": 0.029189591280172733,
+          "auroc": 0.09824614195850678
+        },
+        "delta_raw_minus_baseline_raw": {
+          "precision": -0.005452708539770312,
+          "recall": 0.003231052132443346,
+          "f1": -0.001379359205552655,
+          "accuracy": -0.0026173806053128024,
+          "auroc": 0.007561875230682857
+        }
+      },
+      "MOT17-05-FRCNN": {
+        "imWidth": 640,
+        "imHeight": 480,
+        "seqLength": 837,
+        "holdout_frames": [
+          1,
+          837
+        ],
+        "resolution_differs_from_fixed1920": true,
+        "raw": {
+          "precision": 0.9769799945190463,
+          "recall": 0.9650785056848944,
+          "f1": 0.9709927822415906,
+          "accuracy": 0.9446465696465697,
+          "auroc": 0.9437337838122895
+        },
+        "native_seed_mean": {
+          "precision": 0.9621369103453379,
+          "recall": 0.9802382241472658,
+          "f1": 0.9711031155656009,
+          "accuracy": 0.9439968814968815,
+          "auroc": 0.8285944564369037
+        },
+        "fixed1920_seed_mean": {
+          "precision": 0.968381712533128,
+          "recall": 0.9779371954520845,
+          "f1": 0.9731207842629294,
+          "accuracy": 0.9481548856548857,
+          "auroc": 0.8590176066489006
+        },
+        "existing_02_only_baseline": {
+          "scope": "existing_02_only_transfer",
+          "quoted": true,
+          "source": {
+            "path": "artifacts/MOT17-PROPOSAL-CALIBRATION-TRANSFER-WAVE-20270102/aggregate.json",
+            "sha256": "70069c56a280a7d35ed02c77e0dd5af66d6d4265e41152a69dd92198ffe1bb4a",
+            "keys": [
+              "config.baseline_transfer",
+              "key_metrics.sequences",
+              "key_metrics.all_sequences",
+              "key_metrics.same_resolution_1920x1080"
+            ]
+          },
+          "head": {
+            "precision": 0.9644785262051153,
+            "recall": 0.8198429886302112,
+            "f1": 0.885949797175634,
+            "accuracy": 0.7980769230769231,
+            "auroc": 0.524282093109922
+          },
+          "raw_detector_baseline": {
+            "precision": 0.9747007616974973,
+            "recall": 0.9699512723335139,
+            "f1": 0.9723202170963365,
+            "accuracy": 0.946985446985447,
+            "auroc": 0.9437337838122895
+          }
+        },
+        "delta_native_minus_raw": {
+          "precision": -0.014843084173708387,
+          "recall": 0.015159718462371408,
+          "f1": 0.00011033332401033658,
+          "accuracy": -0.0006496881496881324,
+          "auroc": -0.11513932737538579
+        },
+        "delta_fixed1920_minus_raw": {
+          "precision": -0.008598281985918277,
+          "recall": 0.012858689767190068,
+          "f1": 0.002128002021338782,
+          "accuracy": 0.003508316008316026,
+          "auroc": -0.08471617716338886
+        },
+        "delta_native_minus_fixed1920": {
+          "precision": -0.0062448021877901105,
+          "recall": 0.0023010286951813397,
+          "f1": -0.0020176686973284452,
+          "accuracy": -0.004158004158004158,
+          "auroc": -0.03042315021199693
+        },
+        "delta_native_minus_baseline_head": {
+          "precision": -0.002341615859777435,
+          "recall": 0.1603952355170546,
+          "f1": 0.08515331838996687,
+          "accuracy": 0.14591995841995842,
+          "auroc": 0.30431236332698164
+        },
+        "delta_fixed1920_minus_baseline_head": {
+          "precision": 0.0039031863280126755,
+          "recall": 0.15809420682187325,
+          "f1": 0.08717098708729532,
+          "accuracy": 0.15007796257796258,
+          "auroc": 0.33473551353897857
+        },
+        "delta_raw_minus_baseline_raw": {
+          "precision": 0.00227923282154896,
+          "recall": -0.004872766648619464,
+          "f1": -0.001327434854745957,
+          "accuracy": -0.0023388773388772766,
+          "auroc": 0.0
+        }
+      },
+      "MOT17-09-FRCNN": {
+        "imWidth": 1920,
+        "imHeight": 1080,
+        "seqLength": 525,
+        "holdout_frames": [
+          451,
+          525
+        ],
+        "resolution_differs_from_fixed1920": false,
+        "raw": {
+          "precision": 0.9978308026030369,
+          "recall": 0.9787234042553191,
+          "f1": 0.9881847475832438,
+          "accuracy": 0.9767932489451476,
+          "auroc": 0.9829787234042553
+        },
+        "native_seed_mean": {
+          "precision": 0.9915611814345991,
+          "recall": 1.0,
+          "f1": 0.9957627118644067,
+          "accuracy": 0.9915611814345991,
+          "auroc": 0.9904255319148936
+        },
+        "fixed1920_seed_mean": {
+          "precision": 0.9915611814345991,
+          "recall": 1.0,
+          "f1": 0.9957627118644067,
+          "accuracy": 0.9915611814345991,
+          "auroc": 0.9904255319148936
+        },
+        "existing_02_only_baseline": {
+          "scope": "existing_02_only_transfer",
+          "quoted": true,
+          "source": {
+            "path": "artifacts/MOT17-PROPOSAL-CALIBRATION-TRANSFER-WAVE-20270102/aggregate.json",
+            "sha256": "70069c56a280a7d35ed02c77e0dd5af66d6d4265e41152a69dd92198ffe1bb4a",
+            "keys": [
+              "config.baseline_transfer",
+              "key_metrics.sequences",
+              "key_metrics.all_sequences",
+              "key_metrics.same_resolution_1920x1080"
+            ]
+          },
+          "head": {
+            "precision": 0.9921285667431945,
+            "recall": 1.0,
+            "f1": 0.9960487323016134,
+            "accuracy": 0.9921285667431945,
+            "auroc": 0.5344903581267217
+          },
+          "raw_detector_baseline": {
+            "precision": 0.9946613279946613,
+            "recall": 0.9854545454545455,
+            "f1": 0.9900365327133843,
+            "accuracy": 0.9803214168579862,
+            "auroc": 0.9667768595041323
+          }
+        },
+        "delta_native_minus_raw": {
+          "precision": -0.006269621168437767,
+          "recall": 0.021276595744680882,
+          "f1": 0.007577964281162863,
+          "accuracy": 0.014767932489451518,
+          "auroc": 0.007446808510638281
+        },
+        "delta_fixed1920_minus_raw": {
+          "precision": -0.006269621168437767,
+          "recall": 0.021276595744680882,
+          "f1": 0.007577964281162863,
+          "accuracy": 0.014767932489451518,
+          "auroc": 0.007446808510638281
+        },
+        "delta_native_minus_fixed1920": {
+          "precision": 0.0,
+          "recall": 0.0,
+          "f1": 0.0,
+          "accuracy": 0.0,
+          "auroc": 0.0
+        },
+        "delta_native_minus_baseline_head": {
+          "precision": -0.0005673853085953473,
+          "recall": 0.0,
+          "f1": -0.0002860204372067132,
+          "accuracy": -0.0005673853085953473,
+          "auroc": 0.45593517378817183
+        },
+        "delta_fixed1920_minus_baseline_head": {
+          "precision": -0.0005673853085953473,
+          "recall": 0.0,
+          "f1": -0.0002860204372067132,
+          "accuracy": -0.0005673853085953473,
+          "auroc": 0.45593517378817183
+        },
+        "delta_raw_minus_baseline_raw": {
+          "precision": 0.0031694746083755776,
+          "recall": -0.006731141199226354,
+          "f1": -0.0018517851301405042,
+          "accuracy": -0.003528167912838609,
+          "auroc": 0.016201863900123015
+        }
+      },
+      "MOT17-10-FRCNN": {
+        "imWidth": 1920,
+        "imHeight": 1080,
+        "seqLength": 654,
+        "holdout_frames": [
+          501,
+          654
+        ],
+        "resolution_differs_from_fixed1920": false,
+        "raw": {
+          "precision": 0.7893797411869701,
+          "recall": 0.9866146123814835,
+          "f1": 0.8770451165096679,
+          "accuracy": 0.786850021486893,
+          "auroc": 0.6504075357559882
+        },
+        "native_seed_mean": {
+          "precision": 0.8974929971988796,
+          "recall": 0.7105409927495817,
+          "f1": 0.7859311373279608,
+          "accuracy": 0.7110012892135797,
+          "auroc": 0.8021723055327522
+        },
+        "fixed1920_seed_mean": {
+          "precision": 0.8974929971988796,
+          "recall": 0.7105409927495817,
+          "f1": 0.7859311373279608,
+          "accuracy": 0.7110012892135797,
+          "auroc": 0.8021723055327522
+        },
+        "existing_02_only_baseline": {
+          "scope": "existing_02_only_transfer",
+          "quoted": true,
+          "source": {
+            "path": "artifacts/MOT17-PROPOSAL-CALIBRATION-TRANSFER-WAVE-20270102/aggregate.json",
+            "sha256": "70069c56a280a7d35ed02c77e0dd5af66d6d4265e41152a69dd92198ffe1bb4a",
+            "keys": [
+              "config.baseline_transfer",
+              "key_metrics.sequences",
+              "key_metrics.all_sequences",
+              "key_metrics.same_resolution_1920x1080"
+            ]
+          },
+          "head": {
+            "precision": 0.8375031793534351,
+            "recall": 0.9131276623208984,
+            "f1": 0.8736812576655746,
+            "accuracy": 0.7891454489227915,
+            "auroc": 0.7768998703760785
+          },
+          "raw_detector_baseline": {
+            "precision": 0.822528537583459,
+            "recall": 0.9859300374338453,
+            "f1": 0.8968472964245876,
+            "accuracy": 0.8188846510669003,
+            "auroc": 0.7894979388462058
+          }
+        },
+        "delta_native_minus_raw": {
+          "precision": 0.10811325601190958,
+          "recall": -0.2760736196319018,
+          "f1": -0.09111397918170705,
+          "accuracy": -0.07584873227331324,
+          "auroc": 0.151764769776764
+        },
+        "delta_fixed1920_minus_raw": {
+          "precision": 0.10811325601190958,
+          "recall": -0.2760736196319018,
+          "f1": -0.09111397918170705,
+          "accuracy": -0.07584873227331324,
+          "auroc": 0.151764769776764
+        },
+        "delta_native_minus_fixed1920": {
+          "precision": 0.0,
+          "recall": 0.0,
+          "f1": 0.0,
+          "accuracy": 0.0,
+          "auroc": 0.0
+        },
+        "delta_native_minus_baseline_head": {
+          "precision": 0.05998981784544455,
+          "recall": -0.20258666957131666,
+          "f1": -0.08775012033761376,
+          "accuracy": -0.07814415970921174,
+          "auroc": 0.025272435156673656
+        },
+        "delta_fixed1920_minus_baseline_head": {
+          "precision": 0.05998981784544455,
+          "recall": -0.20258666957131666,
+          "f1": -0.08775012033761376,
+          "accuracy": -0.07814415970921174,
+          "auroc": 0.025272435156673656
+        },
+        "delta_raw_minus_baseline_raw": {
+          "precision": -0.03314879639648893,
+          "recall": 0.0006845749476381835,
+          "f1": -0.019802179914919726,
+          "accuracy": -0.03203462958000736,
+          "auroc": -0.13909040309021758
+        }
+      }
+    },
+    "group_apples_to_apples": {
+      "prior_transfer_scope_04_05_09_10": {
+        "sequences": [
+          "MOT17-04-FRCNN",
+          "MOT17-05-FRCNN",
+          "MOT17-09-FRCNN",
+          "MOT17-10-FRCNN"
+        ],
+        "sequence_count": 4,
+        "pooled": {
+          "raw": {
+            "precision": 0.9189749387601281,
+            "recall": 0.9805971649743641,
+            "f1": 0.9487865376197656,
+            "accuracy": 0.9038004750593824,
+            "auroc": 0.6390697020535163
+          },
+          "native_seed_mean": {
+            "precision": 0.960994179982416,
+            "recall": 0.9377701819644113,
+            "f1": 0.9490298074720753,
+            "accuracy": 0.9087337840306962,
+            "auroc": 0.933095707550317
+          },
+          "fixed1920_seed_mean": {
+            "precision": 0.9634176528723057,
+            "recall": 0.9369156529606917,
+            "f1": 0.949728448047021,
+            "accuracy": 0.9101955052073817,
+            "auroc": 0.9387738497520342
+          },
+          "delta_native_minus_raw": {
+            "precision": 0.04201924122228784,
+            "recall": -0.0428269830099528,
+            "f1": 0.0002432698523097132,
+            "accuracy": 0.004933308971313721,
+            "auroc": 0.2940260054968007
+          },
+          "delta_fixed1920_minus_raw": {
+            "precision": 0.044442714112177595,
+            "recall": -0.04368151201367243,
+            "f1": 0.0009419104272553325,
+            "accuracy": 0.006395030147999248,
+            "auroc": 0.29970414769851783
+          },
+          "delta_native_minus_fixed1920": {
+            "precision": -0.002423472889889755,
+            "recall": 0.0008545290037196285,
+            "f1": -0.0006986405749456193,
+            "accuracy": -0.0014617211766855265,
+            "auroc": -0.00567814220171714
+          },
+          "existing_02_only_baseline": {
+            "scope": "existing_02_only_transfer.all_sequences",
+            "head": {
+              "precision": 0.9430027084957808,
+              "recall": 0.9504856264336962,
+              "f1": 0.9467176329311218,
+              "accuracy": 0.902608657008266,
+              "auroc": 0.8494164804775597
+            },
+            "raw_detector_baseline": {
+              "precision": 0.9182565640047242,
+              "recall": 0.9866025672311972,
+              "f1": 0.9512034444627439,
+              "accuracy": 0.9078304150742156,
+              "auroc": 0.6512623714802973
+            }
+          },
+          "delta_native_minus_baseline_head": {
+            "precision": 0.017991471486635158,
+            "recall": -0.012715444469284853,
+            "f1": 0.00231217454095356,
+            "accuracy": 0.006125127022430177,
+            "auroc": 0.08367922707275732
+          },
+          "delta_fixed1920_minus_baseline_head": {
+            "precision": 0.020414944376524913,
+            "recall": -0.013569973473004482,
+            "f1": 0.003010815115899179,
+            "accuracy": 0.007586848199115703,
+            "auroc": 0.08935736927447446
+          },
+          "delta_raw_minus_baseline_raw": {
+            "precision": 0.0007183747554039277,
+            "recall": -0.006005402256833103,
+            "f1": -0.002416906842978239,
+            "accuracy": -0.004029940014833144,
+            "auroc": -0.012192669426780989
+          }
+        },
+        "macro": {
+          "raw": {
+            "precision": 0.9232784579410916,
+            "recall": 0.9807244313323039,
+            "f1": 0.948968420580354,
+            "accuracy": 0.9076984781718518,
+            "auroc": 0.7633752855751644
+          },
+          "native_seed_mean": {
+            "precision": 0.9578481076458043,
+            "recall": 0.9210030749009036,
+            "f1": 0.9348670478106285,
+            "accuracy": 0.9054145645896745,
+            "auroc": 0.9037791091221541
+          },
+          "fixed1920_seed_mean": {
+            "precision": 0.9594093081927519,
+            "recall": 0.9204278177271084,
+            "f1": 0.9353714649849606,
+            "accuracy": 0.9064540656291755,
+            "auroc": 0.9113848966751534
+          },
+          "delta_native_minus_raw": {
+            "precision": 0.03456964970471266,
+            "recall": -0.05972135643140031,
+            "f1": -0.014101372769725562,
+            "accuracy": -0.002283913582177277,
+            "auroc": 0.14040382354698966
+          },
+          "delta_fixed1920_minus_raw": {
+            "precision": 0.036130850251660296,
+            "recall": -0.06029661360519556,
+            "f1": -0.013596955595393423,
+            "accuracy": -0.0012444125426762653,
+            "auroc": 0.148009611099989
+          },
+          "delta_native_minus_fixed1920": {
+            "precision": -0.0015612005469476387,
+            "recall": 0.0005752571737952517,
+            "f1": -0.0005044171743321391,
+            "accuracy": -0.0010395010395010118,
+            "auroc": -0.0076057875529993435
+          },
+          "existing_02_only_baseline": {
+            "scope": "existing_02_only_transfer.all_sequences",
+            "head": {
+              "precision": 0.9405965249435353,
+              "recall": 0.9267314602634262,
+              "f1": 0.9316948149692524,
+              "accuracy": 0.8813150634190935,
+              "auroc": 0.6828375805645707
+            },
+            "raw_detector_baseline": {
+              "precision": 0.9315666573176753,
+              "recall": 0.982646501524245,
+              "f1": 0.9550586103566937,
+              "accuracy": 0.9178282420311108,
+              "auroc": 0.7922069515650174
+            }
+          },
+          "delta_native_minus_baseline_head": {
+            "precision": 0.017251582702269008,
+            "recall": -0.0057283853625226255,
+            "f1": 0.0031722328413760215,
+            "accuracy": 0.024099501170581017,
+            "auroc": 0.22094152855758342
+          },
+          "delta_fixed1920_minus_baseline_head": {
+            "precision": 0.018812783249216647,
+            "recall": -0.006303642536317877,
+            "f1": 0.0036766500157081605,
+            "accuracy": 0.02513900221008203,
+            "auroc": 0.22854731611058277
+          },
+          "delta_raw_minus_baseline_raw": {
+            "precision": -0.00828819937658365,
+            "recall": -0.0019220701919411276,
+            "f1": -0.006090189776339683,
+            "accuracy": -0.010129763859259011,
+            "auroc": -0.028831665989852984
+          }
+        }
+      },
+      "prior_same_resolution_04_09_10": {
+        "sequences": [
+          "MOT17-04-FRCNN",
+          "MOT17-09-FRCNN",
+          "MOT17-10-FRCNN"
+        ],
+        "sequence_count": 3,
+        "pooled": {
+          "raw": {
+            "precision": 0.8885857860732232,
+            "recall": 0.9897649128418359,
+            "f1": 0.9364502950522015,
+            "accuracy": 0.8816568047337278,
+            "auroc": 0.6122301531951054
+          },
+          "native_seed_mean": {
+            "precision": 0.9603807238905531,
+            "recall": 0.9126819126819127,
+            "f1": 0.9353803646940269,
+            "accuracy": 0.8896167934629473,
+            "auroc": 0.9434191588037741
+          },
+          "fixed1920_seed_mean": {
+            "precision": 0.9603807238905531,
+            "recall": 0.9126819126819127,
+            "f1": 0.9353803646940269,
+            "accuracy": 0.8896167934629473,
+            "auroc": 0.9434191588037741
+          },
+          "delta_native_minus_raw": {
+            "precision": 0.07179493781732982,
+            "recall": -0.0770830001599232,
+            "f1": -0.0010699303581745978,
+            "accuracy": 0.007959988729219547,
+            "auroc": 0.3311890056086687
+          },
+          "delta_fixed1920_minus_raw": {
+            "precision": 0.07179493781732982,
+            "recall": -0.0770830001599232,
+            "f1": -0.0010699303581745978,
+            "accuracy": 0.007959988729219547,
+            "auroc": 0.3311890056086687
+          },
+          "delta_native_minus_fixed1920": {
+            "precision": 0.0,
+            "recall": 0.0,
+            "f1": 0.0,
+            "accuracy": 0.0,
+            "auroc": 0.0
+          },
+          "existing_02_only_baseline": {
+            "scope": "existing_02_only_transfer.same_resolution_1920x1080",
+            "head": {
+              "precision": 0.9412367016898138,
+              "recall": 0.9634293530737046,
+              "f1": 0.952199232583268,
+              "accuracy": 0.9123821557002625,
+              "auroc": 0.8697252874213874
+            },
+            "raw_detector_baseline": {
+              "precision": 0.913114591593973,
+              "recall": 0.9882523334406179,
+              "f1": 0.9491988252872378,
+              "accuracy": 0.904169501409272,
+              "auroc": 0.6459880814316912
+            }
+          },
+          "delta_native_minus_baseline_head": {
+            "precision": 0.019144022200739297,
+            "recall": -0.05074744039179191,
+            "f1": -0.01681886788924114,
+            "accuracy": -0.02276536223731518,
+            "auroc": 0.0736938713823867
+          },
+          "delta_fixed1920_minus_baseline_head": {
+            "precision": 0.019144022200739297,
+            "recall": -0.05074744039179191,
+            "f1": -0.01681886788924114,
+            "accuracy": -0.02276536223731518,
+            "auroc": 0.0736938713823867
+          },
+          "delta_raw_minus_baseline_raw": {
+            "precision": -0.024528805520749764,
+            "recall": 0.0015125794012179616,
+            "f1": -0.012748530235036304,
+            "accuracy": -0.02251269667554423,
+            "auroc": -0.033757928236585744
+          }
+        },
+        "macro": {
+          "raw": {
+            "precision": 0.9053779457484401,
+            "recall": 0.9859397398814403,
+            "f1": 0.9416269666932751,
+            "accuracy": 0.8953824476802792,
+            "auroc": 0.7032557861627895
+          },
+          "native_seed_mean": {
+            "precision": 0.9564185067459599,
+            "recall": 0.9012580251521162,
+            "f1": 0.9227883585589711,
+            "accuracy": 0.8925537922872722,
+            "auroc": 0.9288406600172376
+          },
+          "fixed1920_seed_mean": {
+            "precision": 0.9564185067459599,
+            "recall": 0.9012580251521162,
+            "f1": 0.9227883585589711,
+            "accuracy": 0.8925537922872722,
+            "auroc": 0.9288406600172376
+          },
+          "delta_native_minus_raw": {
+            "precision": 0.051040560997519746,
+            "recall": -0.08468171472932418,
+            "f1": -0.018838608134303936,
+            "accuracy": -0.002828655393007029,
+            "auroc": 0.22558487385444814
+          },
+          "delta_fixed1920_minus_raw": {
+            "precision": 0.051040560997519746,
+            "recall": -0.08468171472932418,
+            "f1": -0.018838608134303936,
+            "accuracy": -0.002828655393007029,
+            "auroc": 0.22558487385444814
+          },
+          "delta_native_minus_fixed1920": {
+            "precision": 0.0,
+            "recall": 0.0,
+            "f1": 0.0,
+            "accuracy": 0.0,
+            "auroc": 0.0
+          },
+          "existing_02_only_baseline": {
+            "scope": "existing_02_only_transfer.same_resolution_1920x1080",
+            "head": {
+              "precision": 0.9326358578563421,
+              "recall": 0.9623609508078312,
+              "f1": 0.9469431542337918,
+              "accuracy": 0.909061110199817,
+              "auroc": 0.7356894097161202
+            },
+            "raw_detector_baseline": {
+              "precision": 0.9171886225244013,
+              "recall": 0.986878244587822,
+              "f1": 0.9493047414434793,
+              "accuracy": 0.9081091737129987,
+              "auroc": 0.7416980074825933
+            }
+          },
+          "delta_native_minus_baseline_head": {
+            "precision": 0.023782648889617786,
+            "recall": -0.06110292565571507,
+            "f1": -0.024154795674820706,
+            "accuracy": -0.016507317912544783,
+            "auroc": 0.19315125030111746
+          },
+          "delta_fixed1920_minus_baseline_head": {
+            "precision": 0.023782648889617786,
+            "recall": -0.06110292565571507,
+            "f1": -0.024154795674820706,
+            "accuracy": -0.016507317912544783,
+            "auroc": 0.19315125030111746
+          },
+          "delta_raw_minus_baseline_raw": {
+            "precision": -0.011810676775961149,
+            "recall": -0.000938504706381682,
+            "f1": -0.007677774750204258,
+            "accuracy": -0.012726726032719515,
+            "auroc": -0.03844222131980379
+          }
+        }
+      },
+      "unseen_05": {
+        "sequences": [
+          "MOT17-05-FRCNN"
+        ],
+        "sequence_count": 1,
+        "pooled": {
+          "raw": {
+            "precision": 0.9769799945190463,
+            "recall": 0.9650785056848944,
+            "f1": 0.9709927822415906,
+            "accuracy": 0.9446465696465697,
+            "auroc": 0.9437337838122895
+          },
+          "native_seed_mean": {
+            "precision": 0.9621369103453379,
+            "recall": 0.9802382241472658,
+            "f1": 0.9711031155656009,
+            "accuracy": 0.9439968814968815,
+            "auroc": 0.8285944564369037
+          },
+          "fixed1920_seed_mean": {
+            "precision": 0.968381712533128,
+            "recall": 0.9779371954520845,
+            "f1": 0.9731207842629294,
+            "accuracy": 0.9481548856548857,
+            "auroc": 0.8590176066489006
+          },
+          "delta_native_minus_raw": {
+            "precision": -0.014843084173708387,
+            "recall": 0.015159718462371408,
+            "f1": 0.00011033332401033658,
+            "accuracy": -0.0006496881496881324,
+            "auroc": -0.11513932737538579
+          },
+          "delta_fixed1920_minus_raw": {
+            "precision": -0.008598281985918277,
+            "recall": 0.012858689767190068,
+            "f1": 0.002128002021338782,
+            "accuracy": 0.003508316008316026,
+            "auroc": -0.08471617716338886
+          },
+          "delta_native_minus_fixed1920": {
+            "precision": -0.0062448021877901105,
+            "recall": 0.0023010286951813397,
+            "f1": -0.0020176686973284452,
+            "accuracy": -0.004158004158004158,
+            "auroc": -0.03042315021199693
+          },
+          "existing_02_only_baseline": {
+            "scope": "existing_02_only_transfer.MOT17-05-FRCNN",
+            "head": {
+              "precision": 0.9644785262051153,
+              "recall": 0.8198429886302112,
+              "f1": 0.885949797175634,
+              "accuracy": 0.7980769230769231,
+              "auroc": 0.524282093109922
+            },
+            "raw_detector_baseline": {
+              "precision": 0.9747007616974973,
+              "recall": 0.9699512723335139,
+              "f1": 0.9723202170963365,
+              "accuracy": 0.946985446985447,
+              "auroc": 0.9437337838122895
+            }
+          },
+          "delta_native_minus_baseline_head": {
+            "precision": -0.002341615859777435,
+            "recall": 0.1603952355170546,
+            "f1": 0.08515331838996687,
+            "accuracy": 0.14591995841995842,
+            "auroc": 0.30431236332698164
+          },
+          "delta_fixed1920_minus_baseline_head": {
+            "precision": 0.0039031863280126755,
+            "recall": 0.15809420682187325,
+            "f1": 0.08717098708729532,
+            "accuracy": 0.15007796257796258,
+            "auroc": 0.33473551353897857
+          },
+          "delta_raw_minus_baseline_raw": {
+            "precision": 0.00227923282154896,
+            "recall": -0.004872766648619464,
+            "f1": -0.001327434854745957,
+            "accuracy": -0.0023388773388772766,
+            "auroc": 0.0
+          }
+        },
+        "macro": {
+          "raw": {
+            "precision": 0.9769799945190463,
+            "recall": 0.9650785056848944,
+            "f1": 0.9709927822415906,
+            "accuracy": 0.9446465696465697,
+            "auroc": 0.9437337838122895
+          },
+          "native_seed_mean": {
+            "precision": 0.9621369103453379,
+            "recall": 0.9802382241472658,
+            "f1": 0.9711031155656009,
+            "accuracy": 0.9439968814968815,
+            "auroc": 0.8285944564369037
+          },
+          "fixed1920_seed_mean": {
+            "precision": 0.968381712533128,
+            "recall": 0.9779371954520845,
+            "f1": 0.9731207842629294,
+            "accuracy": 0.9481548856548857,
+            "auroc": 0.8590176066489006
+          },
+          "delta_native_minus_raw": {
+            "precision": -0.014843084173708387,
+            "recall": 0.015159718462371408,
+            "f1": 0.00011033332401033658,
+            "accuracy": -0.0006496881496881324,
+            "auroc": -0.11513932737538579
+          },
+          "delta_fixed1920_minus_raw": {
+            "precision": -0.008598281985918277,
+            "recall": 0.012858689767190068,
+            "f1": 0.002128002021338782,
+            "accuracy": 0.003508316008316026,
+            "auroc": -0.08471617716338886
+          },
+          "delta_native_minus_fixed1920": {
+            "precision": -0.0062448021877901105,
+            "recall": 0.0023010286951813397,
+            "f1": -0.0020176686973284452,
+            "accuracy": -0.004158004158004158,
+            "auroc": -0.03042315021199693
+          },
+          "existing_02_only_baseline": {
+            "scope": "existing_02_only_transfer.MOT17-05-FRCNN",
+            "head": {
+              "precision": 0.9644785262051153,
+              "recall": 0.8198429886302112,
+              "f1": 0.885949797175634,
+              "accuracy": 0.7980769230769231,
+              "auroc": 0.524282093109922
+            },
+            "raw_detector_baseline": {
+              "precision": 0.9747007616974973,
+              "recall": 0.9699512723335139,
+              "f1": 0.9723202170963365,
+              "accuracy": 0.946985446985447,
+              "auroc": 0.9437337838122895
+            }
+          },
+          "delta_native_minus_baseline_head": {
+            "precision": -0.002341615859777435,
+            "recall": 0.1603952355170546,
+            "f1": 0.08515331838996687,
+            "accuracy": 0.14591995841995842,
+            "auroc": 0.30431236332698164
+          },
+          "delta_fixed1920_minus_baseline_head": {
+            "precision": 0.0039031863280126755,
+            "recall": 0.15809420682187325,
+            "f1": 0.08717098708729532,
+            "accuracy": 0.15007796257796258,
+            "auroc": 0.33473551353897857
+          },
+          "delta_raw_minus_baseline_raw": {
+            "precision": 0.00227923282154896,
+            "recall": -0.004872766648619464,
+            "f1": -0.001327434854745957,
+            "accuracy": -0.0023388773388772766,
+            "auroc": 0.0
+          }
+        }
+      }
+    },
+    "summary_counts": {
+      "seen_seq_holdouts_02_04_09_10": {
+        "vs_baseline_head": {
+          "native": {
+            "f1_vs_baseline_head": {
+              "MOT17-02-FRCNN": {
+                "delta": 0.0034923622331306525,
+                "verdict": "improved"
+              },
+              "MOT17-04-FRCNN": {
+                "delta": 0.01557175375035802,
+                "verdict": "improved"
+              },
+              "MOT17-09-FRCNN": {
+                "delta": -0.0002860204372067132,
+                "verdict": "degraded"
+              },
+              "MOT17-10-FRCNN": {
+                "delta": -0.08775012033761376,
+                "verdict": "degraded"
+              }
+            },
+            "auroc_vs_baseline_head": {
+              "MOT17-02-FRCNN": {
+                "delta": 0.03253935298780708,
+                "verdict": "improved"
+              },
+              "MOT17-04-FRCNN": {
+                "delta": 0.09824614195850678,
+                "verdict": "improved"
+              },
+              "MOT17-09-FRCNN": {
+                "delta": 0.45593517378817183,
+                "verdict": "improved"
+              },
+              "MOT17-10-FRCNN": {
+                "delta": 0.025272435156673656,
+                "verdict": "improved"
+              }
+            },
+            "f1_improved_count": 2,
+            "f1_degraded_count": 2,
+            "auroc_improved_count": 4,
+            "auroc_degraded_count": 0
+          },
+          "fixed1920": {
+            "f1_vs_baseline_head": {
+              "MOT17-02-FRCNN": {
+                "delta": 0.0034923622331306525,
+                "verdict": "improved"
+              },
+              "MOT17-04-FRCNN": {
+                "delta": 0.01557175375035802,
+                "verdict": "improved"
+              },
+              "MOT17-09-FRCNN": {
+                "delta": -0.0002860204372067132,
+                "verdict": "degraded"
+              },
+              "MOT17-10-FRCNN": {
+                "delta": -0.08775012033761376,
+                "verdict": "degraded"
+              }
+            },
+            "auroc_vs_baseline_head": {
+              "MOT17-02-FRCNN": {
+                "delta": 0.03253935298780708,
+                "verdict": "improved"
+              },
+              "MOT17-04-FRCNN": {
+                "delta": 0.09824614195850678,
+                "verdict": "improved"
+              },
+              "MOT17-09-FRCNN": {
+                "delta": 0.45593517378817183,
+                "verdict": "improved"
+              },
+              "MOT17-10-FRCNN": {
+                "delta": 0.025272435156673656,
+                "verdict": "improved"
+              }
+            },
+            "f1_improved_count": 2,
+            "f1_degraded_count": 2,
+            "auroc_improved_count": 4,
+            "auroc_degraded_count": 0
+          }
+        },
+        "vs_new_raw": {
+          "native": {
+            "f1_better_than_raw_count": 3,
+            "f1_worse_than_raw_count": 1,
+            "auroc_better_than_raw_count": 4,
+            "auroc_worse_than_raw_count": 0
+          },
+          "fixed1920": {
+            "f1_better_than_raw_count": 3,
+            "f1_worse_than_raw_count": 1,
+            "auroc_better_than_raw_count": 4,
+            "auroc_worse_than_raw_count": 0
+          }
+        }
+      },
+      "transfer_sequences_04_05_09_10": {
+        "vs_baseline_head": {
+          "native": {
+            "f1_vs_baseline_head": {
+              "MOT17-04-FRCNN": {
+                "delta": 0.01557175375035802,
+                "verdict": "improved"
+              },
+              "MOT17-05-FRCNN": {
+                "delta": 0.08515331838996687,
+                "verdict": "improved"
+              },
+              "MOT17-09-FRCNN": {
+                "delta": -0.0002860204372067132,
+                "verdict": "degraded"
+              },
+              "MOT17-10-FRCNN": {
+                "delta": -0.08775012033761376,
+                "verdict": "degraded"
+              }
+            },
+            "auroc_vs_baseline_head": {
+              "MOT17-04-FRCNN": {
+                "delta": 0.09824614195850678,
+                "verdict": "improved"
+              },
+              "MOT17-05-FRCNN": {
+                "delta": 0.30431236332698164,
+                "verdict": "improved"
+              },
+              "MOT17-09-FRCNN": {
+                "delta": 0.45593517378817183,
+                "verdict": "improved"
+              },
+              "MOT17-10-FRCNN": {
+                "delta": 0.025272435156673656,
+                "verdict": "improved"
+              }
+            },
+            "f1_improved_count": 2,
+            "f1_degraded_count": 2,
+            "auroc_improved_count": 4,
+            "auroc_degraded_count": 0
+          },
+          "fixed1920": {
+            "f1_vs_baseline_head": {
+              "MOT17-04-FRCNN": {
+                "delta": 0.01557175375035802,
+                "verdict": "improved"
+              },
+              "MOT17-05-FRCNN": {
+                "delta": 0.08717098708729532,
+                "verdict": "improved"
+              },
+              "MOT17-09-FRCNN": {
+                "delta": -0.0002860204372067132,
+                "verdict": "degraded"
+              },
+              "MOT17-10-FRCNN": {
+                "delta": -0.08775012033761376,
+                "verdict": "degraded"
+              }
+            },
+            "auroc_vs_baseline_head": {
+              "MOT17-04-FRCNN": {
+                "delta": 0.09824614195850678,
+                "verdict": "improved"
+              },
+              "MOT17-05-FRCNN": {
+                "delta": 0.33473551353897857,
+                "verdict": "improved"
+              },
+              "MOT17-09-FRCNN": {
+                "delta": 0.45593517378817183,
+                "verdict": "improved"
+              },
+              "MOT17-10-FRCNN": {
+                "delta": 0.025272435156673656,
+                "verdict": "improved"
+              }
+            },
+            "f1_improved_count": 2,
+            "f1_degraded_count": 2,
+            "auroc_improved_count": 4,
+            "auroc_degraded_count": 0
+          }
+        },
+        "vs_new_raw": {
+          "native": {
+            "f1_better_than_raw_count": 3,
+            "f1_worse_than_raw_count": 1,
+            "auroc_better_than_raw_count": 3,
+            "auroc_worse_than_raw_count": 1
+          },
+          "fixed1920": {
+            "f1_better_than_raw_count": 3,
+            "f1_worse_than_raw_count": 1,
+            "auroc_better_than_raw_count": 3,
+            "auroc_worse_than_raw_count": 1
+          }
+        }
+      },
+      "unseen_05": {
+        "vs_baseline_head": {
+          "native": {
+            "f1_vs_baseline_head": {
+              "MOT17-05-FRCNN": {
+                "delta": 0.08515331838996687,
+                "verdict": "improved"
+              }
+            },
+            "auroc_vs_baseline_head": {
+              "MOT17-05-FRCNN": {
+                "delta": 0.30431236332698164,
+                "verdict": "improved"
+              }
+            },
+            "f1_improved_count": 1,
+            "f1_degraded_count": 0,
+            "auroc_improved_count": 1,
+            "auroc_degraded_count": 0
+          },
+          "fixed1920": {
+            "f1_vs_baseline_head": {
+              "MOT17-05-FRCNN": {
+                "delta": 0.08717098708729532,
+                "verdict": "improved"
+              }
+            },
+            "auroc_vs_baseline_head": {
+              "MOT17-05-FRCNN": {
+                "delta": 0.33473551353897857,
+                "verdict": "improved"
+              }
+            },
+            "f1_improved_count": 1,
+            "f1_degraded_count": 0,
+            "auroc_improved_count": 1,
+            "auroc_degraded_count": 0
+          }
+        },
+        "vs_new_raw": {
+          "native": {
+            "f1_better_than_raw_count": 1,
+            "f1_worse_than_raw_count": 0,
+            "auroc_better_than_raw_count": 0,
+            "auroc_worse_than_raw_count": 1
+          },
+          "fixed1920": {
+            "f1_better_than_raw_count": 1,
+            "f1_worse_than_raw_count": 0,
+            "auroc_better_than_raw_count": 0,
+            "auroc_worse_than_raw_count": 1
+          }
+        }
+      }
+    },
+    "domain_shift_05": {
+      "sequence": "MOT17-05-FRCNN",
+      "native_resolution": "640x480 (837 frames, fully unseen)",
+      "raw": {
+        "precision": 0.9769799945190463,
+        "recall": 0.9650785056848944,
+        "f1": 0.9709927822415906,
+        "accuracy": 0.9446465696465697,
+        "auroc": 0.9437337838122895
+      },
+      "native_seed_mean": {
+        "precision": 0.9621369103453379,
+        "recall": 0.9802382241472658,
+        "f1": 0.9711031155656009,
+        "accuracy": 0.9439968814968815,
+        "auroc": 0.8285944564369037
+      },
+      "fixed1920_seed_mean": {
+        "precision": 0.968381712533128,
+        "recall": 0.9779371954520845,
+        "f1": 0.9731207842629294,
+        "accuracy": 0.9481548856548857,
+        "auroc": 0.8590176066489006
+      },
+      "existing_02_only_transfer_head": {
+        "precision": 0.9644785262051153,
+        "recall": 0.8198429886302112,
+        "f1": 0.885949797175634,
+        "accuracy": 0.7980769230769231,
+        "auroc": 0.524282093109922
+      },
+      "delta_native_minus_raw": {
+        "precision": -0.014843084173708387,
+        "recall": 0.015159718462371408,
+        "f1": 0.00011033332401033658,
+        "accuracy": -0.0006496881496881324,
+        "auroc": -0.11513932737538579
+      },
+      "delta_fixed1920_minus_raw": {
+        "precision": -0.008598281985918277,
+        "recall": 0.012858689767190068,
+        "f1": 0.002128002021338782,
+        "accuracy": 0.003508316008316026,
+        "auroc": -0.08471617716338886
+      },
+      "delta_native_minus_fixed1920": {
+        "precision": -0.0062448021877901105,
+        "recall": 0.0023010286951813397,
+        "f1": -0.0020176686973284452,
+        "accuracy": -0.004158004158004158,
+        "auroc": -0.03042315021199693
+      },
+      "delta_native_minus_existing_02only_head": {
+        "precision": -0.002341615859777435,
+        "recall": 0.1603952355170546,
+        "f1": 0.08515331838996687,
+        "accuracy": 0.14591995841995842,
+        "auroc": 0.30431236332698164
+      },
+      "delta_fixed1920_minus_existing_02only_head": {
+        "precision": 0.0039031863280126755,
+        "recall": 0.15809420682187325,
+        "f1": 0.08717098708729532,
+        "accuracy": 0.15007796257796258,
+        "auroc": 0.33473551353897857
+      },
+      "native_auroc_ge_raw_auroc": false,
+      "fixed1920_auroc_ge_raw_auroc": false
+    }
+  },
+  "contract": {
+    "execution_authorized": false,
+    "effect_invoked": false,
+    "effect_free": true,
+    "receipt_order_strict": true,
+    "advisory_only": true,
+    "statuses": [
+      "suggestion",
+      "defer",
+      "abstain"
+    ]
+  },
+  "limitations": [
+    "All temporal splits derive from public MOT17 annotations; raw frames, GT annotations and detector proposal files remain private and were uploaded only to temporary remote GPUHub directories, then deleted.",
+    "MOT17-05-FRCNN (640x480, 837 frames) is completely unseen: no train or calib rows and no threshold/temperature selection rows; it is the resolution-domain-shift test.",
+    "Single fixed temporal split per sequence; seeds 431/432 vary initialization/shuffling only; no cross-seed positional replacement or repeated-split uncertainty estimates.",
+    "Proposal matching is single-frame IoU>=0.5 confidence-greedy one-to-one; duplicate/unmatched detections are FP; results do not establish tracking or association performance.",
+    "Calibration head and raw detector threshold are advisory-only and effect-free; no execution path is invoked.",
+    "Existing 02-only comparison numbers are quoted from prior local artifacts (SHA-verified) and were not recomputed in this wave; the prior transfer evaluation used seeds 421/422 with fixed1920 normalization and transferred 02-calibrated thresholds.",
+    "MOT17-09-FRCNN contains very few negative proposals (24 in the prior transfer evidence), so AUROC estimates are high variance.",
+    "Only seed431-fixed1920 is retained as advisory-candidate; seed431-native, seed432-fixed1920 and seed432-native are diagnostic. Cross-seed variance is visible on MOT17-10 holdout F1 (seed431 .8480 vs seed432 .7239; seed mean .7859 vs raw .8770), so thresholded F1 generalization is not stable.",
+    "Multi-sequence training improves ranking everywhere (AUROC 02/04/05/09/10: .9665/.9939/.8590/.9904/.8022 fixed1920 vs 02-only transfer .9339/.8957/.5243/.5345/.7769 quoted), and restores 05 F1 to raw level, but 10 F1 remains below raw; native resolution normalization is dominated by fixed1920 on 05 and identical on 1920x1080 sequences (features identical).",
+    "MOT17-05 is unseen in train/calib; holdout frame ranges for 04/09/10 are tail subsets [901,1050]/[451,525]/[501,654] of the prior full-sequence transfer evaluation, so quoted comparisons differ in frame scope; 02 and 05 ranges coincide with prior.",
+    "Calibration temperature and thresholds are selected on combined calib only (seed431 T=1.725/thr=0.18; seed432 T=1.75/thr=0.27; raw threshold 0.23); holdout frames are never used for selection. Single fixed temporal split per sequence and two seeds only; proposal matching is single-frame IoU>=0.5 confidence-greedy one-to-one; no tracking/association claim; raw frames/GT/det remain private; advisory/effect-free only."
+  ],
+  "provenance": {
+    "sequences": {
+      "MOT17-02-FRCNN": {
+        "files": {
+          "gt.txt": "MOT17-02-FRCNN/gt.txt",
+          "det.txt": "MOT17-02-FRCNN/det.txt",
+          "seqinfo.ini": "MOT17-02-FRCNN/seqinfo.ini"
+        },
+        "gt_sha256": "c013c83274ae1193b111b636fcbd0b4408096edb6927ecb91ea78b8beaa5deee",
+        "det_sha256": "bbf9bc5e8fc40d7c6408385efa2a6794d12c3d09b57527eeebf90c055539bb2b",
+        "seqinfo_sha256": "f1a49690513a8e7c2f1c237f5aa121e3fedb95d71065fac2348ef532dfa432d7"
+      },
+      "MOT17-04-FRCNN": {
+        "files": {
+          "gt.txt": "MOT17-04-FRCNN/gt.txt",
+          "det.txt": "MOT17-04-FRCNN/det.txt",
+          "seqinfo.ini": "MOT17-04-FRCNN/seqinfo.ini"
+        },
+        "gt_sha256": "9831bce704796e8c9e062daa5e814473a7504556c6caa4f054d6f8ca8401ab3d",
+        "det_sha256": "4ca23f43aa5a5b55b55345d472e15883666dde2e404946686d8d5371cc036121",
+        "seqinfo_sha256": "31d317ebdfcfd0c394cf87b52896441597af4fa44f2c8916c1a8c1eff16eee11"
+      },
+      "MOT17-09-FRCNN": {
+        "files": {
+          "gt.txt": "MOT17-09-FRCNN/gt.txt",
+          "det.txt": "MOT17-09-FRCNN/det.txt",
+          "seqinfo.ini": "MOT17-09-FRCNN/seqinfo.ini"
+        },
+        "gt_sha256": "fe5dffe25c2c590f7dadcbacc45f7b1f2f2bcb7159ef3ac08b33d6428fc008ce",
+        "det_sha256": "8873ecccbbff2efc07e60c29dce1febd3ecf399c8ff93140dc7c9beb54ef218b",
+        "seqinfo_sha256": "3805b12e710a7e733d15c3e80435f5aaf635cfd480bebd24ab9aa4ba3fd90b6c"
+      },
+      "MOT17-10-FRCNN": {
+        "files": {
+          "gt.txt": "MOT17-10-FRCNN/gt.txt",
+          "det.txt": "MOT17-10-FRCNN/det.txt",
+          "seqinfo.ini": "MOT17-10-FRCNN/seqinfo.ini"
+        },
+        "gt_sha256": "d90dc9a438a602bedf4cd59735c45c86d9865ef59d3cbf924b32baadd726b7bd",
+        "det_sha256": "15db487fdfe8fe8e0bd69d0a9290d3ba146a7070970a863d8ed6d92d16a33f5e",
+        "seqinfo_sha256": "ce6f5c115fbdeedabb67ca8ffafa60516ddb8f40501e896d9990d0d21ae2419b"
+      },
+      "MOT17-05-FRCNN": {
+        "files": {
+          "gt.txt": "MOT17-05-FRCNN/gt.txt",
+          "det.txt": "MOT17-05-FRCNN/det.txt",
+          "seqinfo.ini": "MOT17-05-FRCNN/seqinfo.ini"
+        },
+        "gt_sha256": "6da4933977d50fdba00811e33501a491d12c192ee577e800059e29779744b462",
+        "det_sha256": "3c763138f8471c141df0fbb00ddac2f2016de3c9a86ce92a1366a875bd14b6f6",
+        "seqinfo_sha256": "fa8e5e46435cb9cdae76a915471cda214a90b4b2d182d57803fd3eea088a0e84"
+      }
+    },
+    "raw_files_published": false,
+    "private_data_policy": "gt.txt/det.txt/seqinfo.ini were uploaded only to temporary remote GPUHub directories and cleaned afterward; only hashes, counts and metrics are recorded in this artifact.",
+    "checkpoints": {
+      "native": {
+        "file": "result_native.pt",
+        "bytes": 5021,
+        "sha256": "4a736db316caa70e9d8bf9d30953ba5599b7fdc2856df466b0ab0a8043931af9",
+        "schema": "hyperreactor.mot17.proposal-calibration-multisequence/1",
+        "seed": 431,
+        "temperature": 1.725,
+        "threshold": 0.18,
+        "raw_threshold": 0.23,
+        "feature_names": [
+          "confidence",
+          "x_norm",
+          "y_norm",
+          "w_norm",
+          "h_norm",
+          "area_norm",
+          "aspect"
+        ],
+        "normalization": {
+          "variant": "native",
+          "policy": "per-sequence native resolution from its own seqinfo.ini imWidth/imHeight",
+          "formula": {
+            "x_norm": "x/imWidth",
+            "y_norm": "y/imHeight",
+            "w_norm": "w/imWidth",
+            "h_norm": "h/imHeight",
+            "area_norm": "(w/imWidth)*(h/imHeight)",
+            "aspect": "w/h"
+          },
+          "fixed_width": null,
+          "fixed_height": null,
+          "per_sequence_width_height": {
+            "MOT17-02-FRCNN": {
+              "imWidth": 1920,
+              "imHeight": 1080
+            },
+            "MOT17-04-FRCNN": {
+              "imWidth": 1920,
+              "imHeight": 1080
+            },
+            "MOT17-09-FRCNN": {
+              "imWidth": 1920,
+              "imHeight": 1080
+            },
+            "MOT17-10-FRCNN": {
+              "imWidth": 1920,
+              "imHeight": 1080
+            },
+            "MOT17-05-FRCNN": {
+              "imWidth": 640,
+              "imHeight": 480
+            }
+          },
+          "note": "MOT17-02/04/09/10 are 1920x1080; MOT17-05 (held out) is 640x480 and is normalized with its native 640x480 dimensions."
+        }
+      },
+      "fixed1920": {
+        "file": "result_fixed1920.pt",
+        "bytes": 4801,
+        "sha256": "f134215bb78210bad7deb3ab23d73047a10946053198eaef6f1dae6ef6b9ac29",
+        "schema": "hyperreactor.mot17.proposal-calibration-multisequence/1",
+        "seed": 431,
+        "temperature": 1.725,
+        "threshold": 0.18,
+        "raw_threshold": 0.23,
+        "feature_names": [
+          "confidence",
+          "x_norm",
+          "y_norm",
+          "w_norm",
+          "h_norm",
+          "area_norm",
+          "aspect"
+        ],
+        "normalization": {
+          "variant": "fixed1920",
+          "policy": "fixed 1920x1080 constants for every sequence",
+          "formula": {
+            "x_norm": "x/1920",
+            "y_norm": "y/1080",
+            "w_norm": "w/1920",
+            "h_norm": "h/1080",
+            "area_norm": "(w*h)/(1920*1080)",
+            "aspect": "w/h"
+          },
+          "fixed_width": 1920.0,
+          "fixed_height": 1080.0,
+          "per_sequence_width_height": null,
+          "note": "Matches the published 02-only training normalization; MOT17-05 geometry features are resolution-shifted."
+        }
+      }
+    },
+    "reference_artifact_sha256": {
+      "transfer_aggregate": "70069c56a280a7d35ed02c77e0dd5af66d6d4265e41152a69dd92198ffe1bb4a",
+      "transfer_public_evidence": "0a4d3d660ad2bf3c9df493dbebc9d12b62614d5e37930f1bb9593d39a63a0034",
+      "calibration_aggregate": "443bfd9f0072354fa1d69d2d8862a6b558d88b8fedfff7e59845bca671fce60b"
+    }
+  },
+  "queue": {
+    "digest": "4125e9ac12f0814d58e255caa612d353f1ea38fe249d3d29dc75d0d7e243b2e3",
+    "revision": 1503,
+    "leases": [],
+    "lease_count": 0,
+    "our_leases": [],
+    "our_tasks": [
+      {
+        "id": "mot17-target-presence-wide-gpuhub-b-20270101",
+        "state": "done",
+        "owner": null,
+        "assignee": null
+      },
+      {
+        "id": "mot17-target-presence-wide-gpuhub-a-20270101",
+        "state": "done",
+        "owner": null,
+        "assignee": null
+      }
+    ],
+    "owner": "codex-mot17-multiseq-20270102",
+    "leases_clear_of_owner": true,
+    "audit_tail": []
+  },
+  "source_adapter": "research/duplex/hyperreactor/mot17_proposal_calibration_multisequence.py",
+  "runner": "research/duplex/hyperreactor/run_mot17_proposal_calibration_multisequence.py",
+  "artifact": "MOT17-PROPOSAL-CALIBRATION-MULTISEQ-WAVE-20270102",
+  "primary_seed": 431,
+  "primary_seed_note": "Top-level training/calibration_selection/temperature/threshold record seed431; seed432 values (temperature 1.75, threshold 0.27) are listed in checkpoints[]."
+}
