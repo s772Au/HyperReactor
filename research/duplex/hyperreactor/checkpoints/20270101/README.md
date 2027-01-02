@@ -1,6 +1,6 @@
 # HyperReactor checkpoint bundle - 2027-01-01
 
-This directory contains 228 small, non-empty Torch checkpoints from the two GPUHub training runs, totaling 126,757,548 bytes. Every entry is listed in manifest.json with its source artifact, byte count, SHA-256 and review status.
+This directory contains 230 small, non-empty Torch checkpoints from the two GPUHub training runs, totaling 126,787,294 bytes. Every entry is listed in manifest.json with its source artifact, byte count, SHA-256 and review status.
 
 ## Intended use
 
@@ -281,3 +281,8 @@ The variants=5 hypothesis wave is documented in [../evidence/SLUE-HVB-ASR-ENSEMB
 ## SLUE-HVB top6-ensemble distillation with wider single heads hidden 256/384 seeds 239/240 diagnostic
 
 The wide-head capacity wave is documented in [../evidence/SLUE-HVB-ASR-ENSEMBLE-DISTILL-WIDE-SEEDS239-20270102.md](../evidence/SLUE-HVB-ASR-ENSEMBLE-DISTILL-WIDE-SEEDS239-20270102.md). hidden256 (1,591,361B) mean clean/corrupt .954167/.918750; hidden384 (2,379,329B) .952083/.916667; teacher top6 .958333/.929167; corrupt gap does not shrink and both widths are mixed_diagnostic. All four 1.59MB/2.38MB checkpoints are diagnostic, eval-mode, query/none-only, overlap-abstaining and effect-free.
+
+
+## MOT17 proposal-calibration large_macro seed replication seeds 435/436 (diagnostic) and status revision
+
+The replication wave is documented in [../evidence/MOT17-PROPOSAL-CALIBRATION-MULTISEQ3-20270102.md](../evidence/MOT17-PROPOSAL-CALIBRATION-MULTISEQ3-20270102.md). Seeds 435/436 (14,873 bytes each) fail the large_macro admission gate (MOT17-10 seed435 F1 .8720 < raw .8838; threshold range .07 > .05); the combined four-seed 433-436 gate is also diagnostic_only. Manifest status: all four large_macro checkpoints (seeds433/434/435/436) are now diagnostic. The earlier seeds433/434 large_macro checkpoints were admitted as advisory-candidate in the two-seed wave and are downgraded here after failed four-seed replication; their bytes/SHA are unchanged and the earlier evidence files are retained as the historical two-seed record. Negative seed-replication result; advisory/effect-free only.
