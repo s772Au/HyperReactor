@@ -1,8 +1,8 @@
 {
   "schema": "hyperreactor.checkpoint-bundle/v1",
   "generated_utc": "2027-01-02",
-  "count": 202,
-  "total_bytes": 107493378,
+  "count": 204,
+  "total_bytes": 109887636,
   "scope": "Non-empty Torch checkpoints below 5 MB from the two GPUHub training runs",
   "loading": "Use the public source adapters and torch.load(path, map_location=\"cpu\", weights_only=True) for inspection. Checkpoints are advisory artifacts and do not authorize effects.",
   "exclusions": [
@@ -1425,6 +1425,20 @@
       "source_artifact": "SLUE-HVB-ASR-CALIBRATED-CONSISTENCY-SEEDS227-WAVE-20270102/hvb-asr-calibrated-small-gpuhub-b-20270101/result.pt",
       "bytes": 1197129,
       "sha256": "219c0a49db0a06048ebf2393e4f71024b4304422124504b178e380057a69b0a7",
+      "status": "diagnostic-negative-control"
+    },
+    {
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/hvb-asr-calibrated-consistency-weight2-seed229-gpuhub-a-20270102.pt",
+      "source_artifact": "SLUE-HVB-ASR-CALIBRATED-CONSISTENCY-WEIGHT2-SEEDS229-WAVE-20270102/hvb-asr-calibrated-small-gpuhub-a-20270101/result.pt",
+      "bytes": 1197129,
+      "sha256": "02195f97b88c6a960ecb3fec539f61e88b1cceeeb79888ef96cc598bbc558fd6",
+      "status": "diagnostic-negative-control"
+    },
+    {
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/hvb-asr-calibrated-consistency-weight2-seed230-gpuhub-b-20270102.pt",
+      "source_artifact": "SLUE-HVB-ASR-CALIBRATED-CONSISTENCY-WEIGHT2-SEEDS229-WAVE-20270102/hvb-asr-calibrated-small-gpuhub-b-20270101/result.pt",
+      "bytes": 1197129,
+      "sha256": "e62b25211c10414914b82e90c9a6eccc6660d99d42e9e356fe4a90cf34d6ecc0",
       "status": "diagnostic-negative-control"
     }
   ]
