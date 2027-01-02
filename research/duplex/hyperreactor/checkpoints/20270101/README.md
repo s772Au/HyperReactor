@@ -1,6 +1,6 @@
 # HyperReactor checkpoint bundle - 2027-01-01
 
-This directory contains 252 small, non-empty Torch checkpoints from the GPUHub and local resource training runs, totaling 132,801,708 bytes. Every entry is listed in manifest.json with its source artifact, byte count, SHA-256 and review status.
+This directory contains 260 small, non-empty Torch checkpoints from the GPUHub and local resource training runs, totaling 133,873,140 bytes. Every entry is listed in manifest.json with its source artifact, byte count, SHA-256 and review status.
 ## Intended use
 
 Load these files only through the public HyperReactor source adapters. They are advisory artifacts for Harness replay, comparison and further training. A checkpoint never authorizes an effect, emits a device coordinate or bypasses Host freshness, rights, cancellation and receipt checks.
@@ -330,3 +330,8 @@ The compact64/48 footprint wave is documented in [../evidence/SPEECH-COMMANDS-CO
 ## Speech Commands compact32/16 footprint extension wave (compact32 advisory-candidate, compact16 diagnostic)
 
 The extension wave is documented in [../evidence/SPEECH-COMMANDS-COMPACT32-16-20270102.md](../evidence/SPEECH-COMMANDS-COMPACT32-16-20270102.md). Same speaker-disjoint ten-label data and frozen Whisper-small recipe as compact96, trained on restored GPUHub a/b seeds347/348. compact32 (109,001 B) reaches 2-seed mean accuracy/macro-F1 .9649837/.9652179 and head-only p95 .1178865 ms, passing all four predeclared conditions (margins +.000928/+.000441/+.027132 ms/-199,360 B) -> compact_footprint_advisory_candidate; two checkpoints advisory-candidate. compact16 (59,145 B) reaches .9495114/.9494825/.1256465 ms; accuracy/F1 fail by -.014544/-.015294 -> diagnostic lower-bound only; two checkpoints diagnostic. Bundle 252/132,801,708 B; head-only latency, frozen encoder, source-label separation, small margins and no production default apply; advisory/effect-free only.
+
+
+## Speech Commands compact16/32/48/64 new-seed replication (diagnostic; prior compact32/48/64 candidacy downgraded)
+
+The replication wave is documented in [../evidence/SPEECH-COMMANDS-COMPACT-SEEDREP-20270103.md](../evidence/SPEECH-COMMANDS-COMPACT-SEEDREP-20270103.md). New seeds349/350 on GPUHub a/b failed Layer A (new 2-seed primary single-round p95 means: compact32 .1605285, compact48 .1579880, compact64 .1690605, compact16 .1523865 ms, all > .145018125 ms; compact16 also accuracy/F1 failed); compact32/48/64 passed combined four-seed Layer B but compact16 failed accuracy/F1. Per predeclared A+B rule all four are seed_replication_failed. Prior advisory-candidate checkpoints for compact32 seeds347/348 and compact48/64 seeds345/346 are downgraded to diagnostic alongside eight new diagnostic checkpoints; compact96 seeds181/182 reference remains advisory-candidate. Manifest 252->260, 132,801,708->133,873,140 B. Accuracy/F1 enter the predeclared checks (new-seed compact32/48/64 pass and are slightly above the compact96 reference; relative to legacy seeds only compact32 is higher, compact48/64 slightly lower); the five-round sensitivity means are descriptive only. No rule/seed/round change. Head-only latency, frozen encoder, source labels separated; raw parquet/audio and base weights not published; advisory/effect-free only.
