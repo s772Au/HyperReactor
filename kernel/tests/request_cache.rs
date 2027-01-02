@@ -1339,6 +1339,81 @@ fn a_queue_with_every_job_on_the_executor_keeps_the_host_thread_free() {
     assert_eq!(queue.inflight_bytes(), 0);
 }
 
+#[test]
+fn queue_config_defaults_match_the_documented_budgets() {
+    let defaults = QueueConfig::default();
+    assert_eq!(defaults.max_inflight_bytes, 8 * 1024 * 1024);
+    assert_eq!(defaults.reserved_small_bytes, 1024 * 1024);
+    assert_eq!(defaults.small_bytes, 64 * 1024);
+    assert_eq!(defaults.max_large_inflight, 1);
+    assert_eq!(defaults.max_small_inflight, 64);
+    assert!(defaults.inline_small);
+    let queue = AssemblyQueue::new(defaults, thread_executor());
+    assert_eq!(queue.config(), defaults, "valid defaults are not altered");
+    assert_eq!(queue.inflight_bytes(), 0);
+    assert_eq!(queue.inflight_jobs(), 0);
+}
+
+#[test]
+fn small_lane_job_cap_refuses_lane_busy_and_releases_on_take_or_drop() {
+    let (fixture, items, tools) = small_fixture();
+    let config = test_config();
+    let queue = AssemblyQueue::new(config, thread_executor());
+    let mut tickets = Vec::new();
+    for _ in 0..config.max_small_inflight {
+        tickets.push(
+            queue
+                .submit(job(&fixture, &items, &tools, "small", 20))
+                .expect("a small job under the byte budget and job cap is admitted"),
+        );
+    }
+    assert_eq!(queue.inflight_jobs(), 8);
+    assert_eq!(queue.inflight_bytes(), 160);
+    assert_eq!(queue.stats().small_inflight, 8);
+    assert_eq!(queue.stats().large_inflight, 0);
+    assert_eq!(queue.stats().submitted, 8);
+
+    let refused = queue.submit(job(&fixture, &items, &tools, "ninth", 20));
+    assert_eq!(
+        refused.unwrap_err(),
+        QueueError::LaneBusy {
+            lane: Lane::Small,
+            inflight: 8,
+            limit: 8
+        }
+    );
+    assert_eq!(queue.inflight_jobs(), 8);
+    assert_eq!(queue.inflight_bytes(), 160);
+    assert_eq!(queue.stats().rejected, 1);
+    assert_eq!(queue.stats().submitted, 8);
+
+    // Taking one ready result frees precisely one small-lane slot and its bytes.
+    let taken = tickets
+        .pop()
+        .expect("a small ticket")
+        .try_take()
+        .expect("ready")
+        .expect("assembled");
+    assert!(taken.body_str().contains("small"));
+    assert_eq!(queue.inflight_jobs(), 7);
+    assert_eq!(queue.inflight_bytes(), 140);
+    let replacement = queue
+        .submit(job(&fixture, &items, &tools, "replacement", 20))
+        .expect("a freed slot admits the next small job");
+    assert!(replacement.is_ready());
+    assert_eq!(queue.inflight_jobs(), 8);
+    assert_eq!(queue.inflight_bytes(), 160);
+
+    // Dropping a small ticket also releases its slot and bytes.
+    drop(replacement);
+    assert_eq!(queue.inflight_jobs(), 7);
+    assert_eq!(queue.inflight_bytes(), 140);
+    assert_eq!(queue.stats().abandoned, 1);
+    drop(tickets);
+    assert_eq!(queue.inflight_jobs(), 0);
+    assert_eq!(queue.inflight_bytes(), 0);
+}
+
 /// The body `transport::build_body` writes for an equivalent request.
 fn transport_body(request: &ModelRequest, provider: &ProviderConfig) -> Vec<u8> {
     let body = build_body(provider, request).expect("the transport accepts the request");
