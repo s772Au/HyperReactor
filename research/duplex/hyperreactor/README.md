@@ -449,3 +449,8 @@ The independent seeds-321/322 optical-flow wave is documented in [evidence/MOT17
 ## MOT17 velocity-smoothing alpha95t6 reseed
 
 The independent seeds-241/242 alpha95t6 wave is documented in [evidence/MOT17-VELOCITY-SMOOTHING-ALPHA95T6-RESEED2-20270102.md](evidence/MOT17-VELOCITY-SMOOTHING-ALPHA95T6-RESEED2-20270102.md) and [evidence/mot17-velocity-smoothing-alpha95t6-reseed2-20270102.json](evidence/mot17-velocity-smoothing-alpha95t6-reseed2-20270102.json). Mean selected-gate ADE/FDE/p95 FDE are 1.285090/2.166622/8.608007 px versus constant velocity 1.313616/2.216224/8.617182 px. Both 1,383-byte checkpoints are `pareto-advisory-candidate` artifacts with annotation-only, oracle-track and effect-free limitations.
+
+
+## MOT17 target-motion confidence gate reseed3 diagnostic
+
+The independent seeds-261/262 confidence-gate wave is documented in [evidence/MOT17-TARGET-MOTION-CONFIDENCE-GATE-RESEED3-20270102.md](evidence/MOT17-TARGET-MOTION-CONFIDENCE-GATE-RESEED3-20270102.md) and [evidence/mot17-target-motion-confidence-gate-reseed3-20270102.json](evidence/mot17-target-motion-confidence-gate-reseed3-20270102.json). The learned residual remains worse than constant velocity. At threshold >=0.50 the gate has zero model fraction and defers entirely to constant velocity, while thresholds 0.30 and 0.40 remain worse on aggregate. Both 175,677-byte checkpoints are `diagnostic-negative-control` artifacts. `target_presence_probe` is advisory-only and replay remains effect-free.
