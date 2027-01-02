@@ -15,6 +15,15 @@ The policy deliberately keeps the existing 1.99.0 baseline unchanged. A later
 toolchain upgrade needs a policy decision, controlled reruns, warning
 classification and an independently reviewed baseline update.
 
+The repository keeps one reviewed warning snapshot per CI platform. Windows
+uses `scripts/ci/clippy-baseline.json` and Linux uses
+`scripts/ci/clippy-baseline-linux.json`. Both files use the same ratchet and
+the same pinned Rust/Cargo pair. They are separate because conditional Windows
+managed paths disappear on Linux while Unix-only helpers and test targets can
+introduce different diagnostics. A platform baseline is never a way to ignore
+the other platform. It is valid only when the same commit has been checked on
+both platforms and every new file+lint key has been reviewed.
+
 All numbers are observations on a named commit/environment, not estimates. Raw logs and structured summaries live outside the repository in `.orchestrator/ci-governance/evidence/`; they are not committed because they contain host paths and large compiler output. This page records the reusable facts and limits.
 
 ## 1. Fixed baseline
@@ -176,6 +185,23 @@ An independent WSL2 Ubuntu 22.04.5 run used verification tree `857c9d82` = PR #2
 ## 5. Clippy baseline refresh — 4215710 / Rust 1.99.0 (2026-12-31)
 
 Measured on 2026-12-31 (+08:00) in a clean temporary worktree on branch `convergence/clippy-baseline-refresh-r2` (tracking `origin/main`) at commit `421571060c91616b935e0c82bb0b42ff0ea915fb`. This main includes #567 (`aeeed7f`, removed `never_loop` and 3 example warnings) and #571 (`4215710`, restored macro-call-site attribution). No production or test code and no `.github/workflows` file was changed; the only functional tree change is `scripts/ci/clippy-baseline.json`.
+
+## 6. Linux platform snapshot — 8b12fac8 / Rust 1.99.0 (2027-01-02)
+
+The Linux snapshot was generated on GPUHub 22279 from the same source as
+`origin/main` `8b12fac8`, with the Windows-only managed test gate from #1148
+included. `cargo clippy --locked --all-features --all-targets` exited 0 and
+produced **725 warnings across 247 file+lint keys**. The reviewed Linux file
+is `scripts/ci/clippy-baseline-linux.json`. The existing Windows baseline is
+not modified.
+
+The Linux-only differences are intentional and bounded. Eighteen keys absent
+from the Windows snapshot are caused by conditional managed paths, Unix test
+fixtures, or compiler path attribution under test/example expansion. The
+largest are `src/bin/hr-host.rs|dead_code` (9), `src/native.rs|dead_code` (8),
+and `tests/host_process.rs|dead_code` (8). No compiler error or untracked
+source change was accepted. The Linux workflow now runs the same ratchet with
+the Linux file before the Unix adapter lifecycle suite.
 
 Environment: Windows 11 Pro 10.0.26300 x64; rustc 1.99.0 (b940084d7 2026-09-28) (Rev2, Built by MSYS2 project); cargo 1.99.0 (5f94df478 2026-08-27) (Rev2, Built by MSYS2 project); Python 3.13.15; a shared CARGO_TARGET_DIR outside the worktree. Wall times below are local observations under shared-target contention, not clean-runner or hosted benchmarks.
 
