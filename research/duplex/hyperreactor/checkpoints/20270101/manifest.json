@@ -1,8 +1,8 @@
 {
   "schema": "hyperreactor.checkpoint-bundle/v1",
   "generated_utc": "2027-01-02",
-  "count": 194,
-  "total_bytes": 101812914,
+  "count": 196,
+  "total_bytes": 101885388,
   "scope": "Non-empty Torch checkpoints below 5 MB from the two GPUHub training runs",
   "loading": "Use the public source adapters and torch.load(path, map_location=\"cpu\", weights_only=True) for inspection. Checkpoints are advisory artifacts and do not authorize effects.",
   "exclusions": [
@@ -1369,6 +1369,20 @@
       "source_artifact": "SLUE-HVB-ASR-CONSISTENCY-PARTIAL-SEEDS221-WAVE-20270102/hvb-asr-consistency-head-gpuhub-b-20270101/result.pt",
       "bytes": 899145,
       "sha256": "f651ed5bb1cc165a2c814977f9681a440b7eeabb7e19fb4120156d92f9248769",
+      "status": "diagnostic-negative-control"
+    },
+    {
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/mot17-target-presence-jitter-mild-gpuhub-a-20270102.pt",
+      "source_artifact": "model-training-20270101/artifacts/MOT17-TARGET-PRESENCE-JITTER-MILD-WAVE-20270102/mot17-target-presence-wide-gpuhub-a-20270101/result.pt",
+      "bytes": 36237,
+      "sha256": "df51aae217fbe79e1f509c9f516ee36d2d82afbbbc659e51232e59b5360c7ee4",
+      "status": "diagnostic-negative-control"
+    },
+    {
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/mot17-target-presence-jitter-mild-gpuhub-b-20270102.pt",
+      "source_artifact": "model-training-20270101/artifacts/MOT17-TARGET-PRESENCE-JITTER-MILD-WAVE-20270102/mot17-target-presence-wide-gpuhub-b-20270101/result.pt",
+      "bytes": 36237,
+      "sha256": "cadf1c9ba406682edad6b6e1ef40075b2a193f10eda113f1828fce8777c92225",
       "status": "diagnostic-negative-control"
     }
   ]
