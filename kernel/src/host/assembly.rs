@@ -2026,7 +2026,7 @@ fn evidence_bounds(
     // index restores the original capture/deadline. A legacy/unknown history
     // frame under a declared validity or frame-age policy cannot prove its age
     // and fails closed immediately.
-    let history_bound = config.and_then(|config| history_frame_max_age_us(config));
+    let history_bound = config.and_then(history_frame_max_age_us);
     let validity = config.is_some_and(|config| config.validity.max_age_ms.is_some());
     let history_policy = history_bound.is_some() || validity;
     let mut unknown_audio_policy = None;
