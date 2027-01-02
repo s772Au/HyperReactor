@@ -490,3 +490,9 @@ The reseed4 wave is documented in [evidence/SLUE-HVB-ASR-CALIBRATED-SMALL-RESEED
 
 The query-weight 1.0 wave is documented in [evidence/SLUE-HVB-ASR-CALIBRATED-QUERYWEIGHT1-SEEDS217-20270102.md](evidence/SLUE-HVB-ASR-CALIBRATED-QUERYWEIGHT1-SEEDS217-20270102.md) and [evidence/slue-hvb-asr-calibrated-queryweight1-seeds217-20270102.json](evidence/slue-hvb-asr-calibrated-queryweight1-seeds217-20270102.json). Mean accuracy/F1 are 0.937500/0.937495 with selective accuracy 0.981266 at 0.961340 coverage and p95 0.173696 ms. The pair is diagnostic-negative-control because quality regresses versus query-weight 1.25 retry3.
 
+
+
+## SLUE-HVB calibrated query-weight 1.5 seeds 219/220 diagnostic
+
+The query-weight 1.5 wave is documented in [evidence/SLUE-HVB-ASR-CALIBRATED-QUERYWEIGHT15-SEEDS219-20270102.md](evidence/SLUE-HVB-ASR-CALIBRATED-QUERYWEIGHT15-SEEDS219-20270102.md) and [evidence/slue-hvb-asr-calibrated-queryweight15-seeds219-20270102.json](evidence/slue-hvb-asr-calibrated-queryweight15-seeds219-20270102.json). Mean accuracy/F1 are 0.943750/0.943744 with selective accuracy 0.986336 at 0.940722 coverage and p95 0.183521 ms. Aggregate quality regresses versus retry3 query-weight 1.25, so both checkpoints are diagnostic-negative-control artifacts.
+
