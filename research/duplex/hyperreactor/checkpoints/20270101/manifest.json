@@ -3,7 +3,7 @@
   "generated_utc": "2027-01-02",
   "count": 248,
   "total_bytes": 132465416,
-  "scope": "Non-empty Torch checkpoints below 5 MB from the two GPUHub training runs",
+  "scope": "Non-empty Torch checkpoints below 5 MB from the GPUHub and local resource training runs",
   "loading": "Use the public source adapters and torch.load(path, map_location=\"cpu\", weights_only=True) for inspection. Checkpoints are advisory artifacts and do not authorize effects.",
   "exclusions": [
     "Whisper and DistilBERT base-model snapshots",

@@ -10,7 +10,7 @@
   ],
   "status": "advisory-candidate",
   "classification": "compact_footprint_advisory_candidate (compact64 and compact48; hardware-matched latency criterion passed)",
-  "status_note": "Speech Commands compact64/48 footprint wave: same speaker-disjoint 10-label derived data (3089 train/614 validation, hashes 9393ac11.../cf05afd5..., combined fe3315a7..., speaker overlap 0) and same frozen Whisper-small encoder/head recipe as compact96. Training ran on dragonrange fallback (RTX4060 Laptop 8GB) during a GPUHub SSH outage: compact64 reaches 2-seed mean accuracy/macro-F1 .9763844/.9764846 at 208,713 B with dragonrange per-head p95 mean .19085 ms; compact48 reaches .9755700/.9758659 at 158,857 B with dragonrange p95 .19075 ms. Both exceed compact96 accuracy/macro-F1 (.969055/.969777) and are smaller than its 308,361 B (32.3%/48.5% reduction), so the accuracy/macro-F1/bytes conditions pass. Dragonrange p95 exceeds the compact96 published GPUHub reference .1381125 ms *1.05 = .145018 ms, so the training wave classified the cross-hardware measurement as diagnostic. A predeclared hardware-matched latency remeasurement on restored GPUHub a/b (RTX4090D, same-run compact96 primary baseline, post-training train mode, five interleaved rounds) measured compact96 mean p95 .0953846 ms (threshold .10015383 ms), compact64 .09043275 ms (ratio .9481, per-node .9428/.9533; also .6548x published compact96), and compact48 .0798112 ms (ratio .8367, per-node .8265/.8468; .5779x published). Both variants pass the hardware-matched <=1.05x latency criterion; combined with training-wave accuracy/macro-F1/bytes conditions, final classification for both compact64 and compact48 is compact_footprint_advisory_candidate and manifest status advisory-candidate. The four checkpoints are 208,713 B (compact64) and 158,857 B (compact48); manifest 244->248, total 131,730,276->132,465,416 B. Head-only latency is post-training Dropout-active primary mode, excludes encoder/streaming/end-to-end; source Speech Commands labels remain separate from HyperReactor policy labels; dragonrange cross-hardware p95 failure and hardware state are retained as limitations; advisory/effect-free only.",
+  "status_note": "Speech Commands compact64/48 footprint wave: same speaker-disjoint 10-label derived data (3089 train/614 validation, hashes 9393ac11.../cf05afd5..., combined fe3315a7..., speaker overlap 0) and same frozen Whisper-small encoder/head recipe as compact96. Training ran on dragonrange fallback (RTX4060 Laptop 8GB) during a GPUHub SSH outage: compact64 reaches 2-seed mean accuracy/macro-F1 .9763844/.9764846 at 208,713 B with dragonrange per-head p95 mean .19085 ms; compact48 reaches .9755700/.9758659 at 158,857 B with dragonrange p95 .19075 ms. Both exceed compact96 accuracy/macro-F1 (.969055/.969777) and are smaller than its 308,361 B (32.3%/48.5% reduction), so the accuracy/macro-F1/bytes conditions pass. Dragonrange p95 exceeds the compact96 published GPUHub reference .1381125 ms *1.05 = .145018 ms, so the training wave classified the cross-hardware measurement as diagnostic. A predeclared hardware-matched latency remeasurement on restored GPUHub a/b (RTX4090D, same-run compact96 primary baseline, post-training train mode, five interleaved rounds) measured compact96 mean p95 .0953846 ms (threshold .10015383 ms), compact64 .09043275 ms (ratio .9481, per-node .9428/.9533; also .6548x published compact96), and compact48 .0798112 ms (ratio .8367, per-node .8265/.8468; .5779x published). Both variants pass the hardware-matched <=1.05x latency criterion; combined with training-wave accuracy/macro-F1/bytes conditions, final classification for both compact64 and compact48 is compact_footprint_advisory_candidate and manifest status advisory-candidate. The four checkpoints are 208,713 B (compact64) and 158,857 B (compact48); manifest 244->248, total 131,730,276->132,465,416 B. Head-only latency is post-training Dropout-active primary mode, excludes encoder/streaming/end-to-end; source Speech Commands labels remain separate from HyperReactor policy labels; dragonrange cross-hardware p95 failure and hardware state are retained as limitations; advisory/effect-free only. Two distinct predeclared stages are disclosed: the original training-wave dragonrange cross-hardware p95 rule remained diagnostic; final manifest status advisory-candidate is based on the stage-2 hardware-matched GPUHub rule predeclared before remeasurement combined with training-wave accuracy/macro-F1/bytes (no retroactive rule change). Accuracy/macro-F1 gate values are from training artifacts and are not exactly reproduced by GPUHub remeasurement; compact64 seed345 alone is 1.0979x same-run compact96 while the predeclared 2-seed mean .9481x passes (all seeds retained).",
   "effect_free": true,
   "advisory_only": true,
   "execution_authorized": false,
@@ -2318,10 +2318,14 @@
         "decision": {
           "status": "compact_footprint_advisory_candidate",
           "same_hardware_latency_condition": "hardware_matched_latency_criterion_passed",
-          "all_predeclared_conditions_passed": true,
           "training_wave_accuracy_bytes_conditions_passed": true,
           "dragonrange_training_wave_status_reference": "diagnostic (training wave dragonrange p95 exceeded published-baseline 1.05x threshold; superseded only for same-hardware latency evidence, training-wave data retained)",
-          "scope": "advisory suggestion only; evaluation-only; no checkpoint/manifest/GitHub changes; not a production default"
+          "scope": "advisory suggestion only; final status uses stage-2 predeclared hardware-matched latency rule plus training-wave accuracy/macro-F1/bytes; original cross-hardware rule remained diagnostic; not a production default",
+          "original_training_wave_predeclared_rule_passed": false,
+          "original_training_wave_status": "diagnostic (dragonrange fallback p95 exceeded compact96 published-GPUHub 1.05x threshold)",
+          "stage2_predeclared_hardware_matched_criterion_passed": true,
+          "stage2_combined_predeclared_conditions_passed": true,
+          "final_manifest_status": "advisory-candidate"
         },
         "delta_vs_same_run_compact96": {
           "p95_ms": -0.004951849999999994,
@@ -2416,10 +2420,14 @@
         "decision": {
           "status": "compact_footprint_advisory_candidate",
           "same_hardware_latency_condition": "hardware_matched_latency_criterion_passed",
-          "all_predeclared_conditions_passed": true,
           "training_wave_accuracy_bytes_conditions_passed": true,
           "dragonrange_training_wave_status_reference": "diagnostic (training wave dragonrange p95 exceeded published-baseline 1.05x threshold; superseded only for same-hardware latency evidence, training-wave data retained)",
-          "scope": "advisory suggestion only; evaluation-only; no checkpoint/manifest/GitHub changes; not a production default"
+          "scope": "advisory suggestion only; final status uses stage-2 predeclared hardware-matched latency rule plus training-wave accuracy/macro-F1/bytes; original cross-hardware rule remained diagnostic; not a production default",
+          "original_training_wave_predeclared_rule_passed": false,
+          "original_training_wave_status": "diagnostic (dragonrange fallback p95 exceeded compact96 published-GPUHub 1.05x threshold)",
+          "stage2_predeclared_hardware_matched_criterion_passed": true,
+          "stage2_combined_predeclared_conditions_passed": true,
+          "final_manifest_status": "advisory-candidate"
         },
         "delta_vs_same_run_compact96": {
           "p95_ms": -0.015573400000000001,
@@ -3621,10 +3629,14 @@
       "decision": {
         "status": "compact_footprint_advisory_candidate",
         "same_hardware_latency_condition": "hardware_matched_latency_criterion_passed",
-        "all_predeclared_conditions_passed": true,
         "training_wave_accuracy_bytes_conditions_passed": true,
         "dragonrange_training_wave_status_reference": "diagnostic (training wave dragonrange p95 exceeded published-baseline 1.05x threshold; superseded only for same-hardware latency evidence, training-wave data retained)",
-        "scope": "advisory suggestion only; evaluation-only; no checkpoint/manifest/GitHub changes; not a production default"
+        "scope": "advisory suggestion only; final status uses stage-2 predeclared hardware-matched latency rule plus training-wave accuracy/macro-F1/bytes; original cross-hardware rule remained diagnostic; not a production default",
+        "original_training_wave_predeclared_rule_passed": false,
+        "original_training_wave_status": "diagnostic (dragonrange fallback p95 exceeded compact96 published-GPUHub 1.05x threshold)",
+        "stage2_predeclared_hardware_matched_criterion_passed": true,
+        "stage2_combined_predeclared_conditions_passed": true,
+        "final_manifest_status": "advisory-candidate"
       },
       "manifest_status": "advisory-candidate"
     },
@@ -3706,10 +3718,14 @@
       "decision": {
         "status": "compact_footprint_advisory_candidate",
         "same_hardware_latency_condition": "hardware_matched_latency_criterion_passed",
-        "all_predeclared_conditions_passed": true,
         "training_wave_accuracy_bytes_conditions_passed": true,
         "dragonrange_training_wave_status_reference": "diagnostic (training wave dragonrange p95 exceeded published-baseline 1.05x threshold; superseded only for same-hardware latency evidence, training-wave data retained)",
-        "scope": "advisory suggestion only; evaluation-only; no checkpoint/manifest/GitHub changes; not a production default"
+        "scope": "advisory suggestion only; final status uses stage-2 predeclared hardware-matched latency rule plus training-wave accuracy/macro-F1/bytes; original cross-hardware rule remained diagnostic; not a production default",
+        "original_training_wave_predeclared_rule_passed": false,
+        "original_training_wave_status": "diagnostic (dragonrange fallback p95 exceeded compact96 published-GPUHub 1.05x threshold)",
+        "stage2_predeclared_hardware_matched_criterion_passed": true,
+        "stage2_combined_predeclared_conditions_passed": true,
+        "final_manifest_status": "advisory-candidate"
       },
       "manifest_status": "advisory-candidate"
     }
@@ -4189,7 +4205,7 @@
   ],
   "provenance": {
     "raw_audio_parquet_published": false,
-    "private_data_policy": "Raw Speech Commands parquet/WAV data and Whisper-small weights were uploaded only to temporary remote scratch and are not tracked in this repository; public evidence contains hashes, counts, relative paths and derived metrics only. Source keyword labels remain separate from HyperReactor policy labels.",
+    "private_data_policy": "Raw Speech Commands parquet/WAV data and Whisper-small base-model weights were uploaded only to temporary remote scratch and are not tracked in this repository; only the four small trained MLP head checkpoints are published. Public evidence contains hashes, counts, relative paths and derived metrics only. Source keyword labels remain separate from HyperReactor policy labels.",
     "compact96_reference_source": "artifacts/SPEECH-COMMANDS-COMPACT96-WAVE-20270101.json (SHA verified in latency aggregate)"
   },
   "limitations": [
@@ -4197,7 +4213,11 @@
     "Training ran on dragonrange RTX4060 fallback during GPUHub SSH outage; cross-hardware dragonrange p95 (.19085/.19075 ms) failed the compact96 published GPUHub reference threshold and remains disclosed; final footprint criterion uses hardware-matched GPUHub remeasurement.",
     "Head-only p95 after frozen Whisper-small encoder excludes audio capture/resampling, feature extraction, encoder inference, streaming and end-to-end latency; probe is batch=1 single feature row, Dropout-active post-training primary protocol (eval-mode diagnostic only).",
     "Only two seeds per architecture and two GPUHub nodes; bootstrap CIs descriptive; published compact96 p95 (.1381125 ms) differs from same-run remeasure (.0953846 ms) due GPU state/clock/noise; all seeds/nodes/rounds retained.",
-    "Frozen encoder features; no training of encoder; derived data from public validation shard with speaker-disjoint split; raw parquet not published; source labels unmapped to policy labels."
+    "Frozen encoder features; no training of encoder; derived data from public validation shard with speaker-disjoint split; raw parquet not published; source labels unmapped to policy labels.",
+    "Two predeclared stages: the original training-wave p95 rule compared dragonrange fallback measurements with the compact96 published GPUHub reference and remained diagnostic; final manifest status is based on the stage-2 hardware-matched GPUHub rule declared before remeasurement plus training-wave accuracy/macro-F1/bytes. No retroactive rule change; both results disclosed.",
+    "Accuracy/macro-F1 conditions use training-wave recorded values; GPUHub latency remeasurement re-extracted validation features with different hashes than the dragonrange training wave (primary_matches...false), and some heads recorded accuracy is outside the 5 train-mode repeats; accuracy is not independently reproduced by the latency eval and latency timing is unaffected.",
+    "compact64 seed345 alone has p95 ratio 1.0979x same-run compact96 mean on both nodes (>1.05x); the predeclared criterion uses the 2-seed mean (.9481x), all seeds/nodes/rounds retained, no seed excluded.",
+    "Only four small trained MLP head checkpoints are published; raw Speech Commands parquet/audio and Whisper-small base-model weights are not published; frozen encoder features."
   ],
   "published_runner_sanitization": {
     "applies_to": "run_speech_commands_latency_remeasure_eval.py",
@@ -4207,6 +4227,54 @@
       "removed explicit workspace/user-root literals from privacy-redaction pattern lists (generic /tmp,/home/,/root/ retained; str(ROOT) and Path.home() patterns retained)",
       "shortened queue store label to local resource-queue QueueStore"
     ],
-    "note": "No scientific/evaluation logic, queued operations or measured values changed. The embedded latency_remeasure_aggregate copy retains the executed runner SHA in source_authorities; topology/measurements and all evidence remain identical to the original artifact."
+    "note": "Original executed runner was overwritten by the sanitized copy in the working directory; it was reconstructed exactly by reversing the three recorded replacements, its SHA matched recorded 345d43ea... and the private reconstructed file is retained outside the repository (model-training-20270101/run_speech_commands_latency_remeasure_eval.executed.py). The embedded latency aggregate retains the executed SHA; top-level scripts_sha256 records published SHA. No evaluation logic changed.",
+    "reconstructed_executed_runner_sha256_matches_recorded": true,
+    "byte_diff_verified": true
+  },
+  "latency_remeasure_aggregate_disk_sha256": "feefd7a9a032e66f74c7a7f91c56220409b5f9e0d77cc41dc84653e2080e4473",
+  "latency_remeasure_aggregate_sha256_meaning": "disk artifact original (unmodified)",
+  "latency_remeasure_aggregate_public_copy_sha256": "cc484f2fefe5acfdfa2013aad744953c34eff5c4da1ef85ae92e2028fea9700f",
+  "latency_remeasure_aggregate_public_copy_sha256_meaning": "sha256 of json.dumps(public copy, indent=2, ensure_ascii=False) encoded utf-8",
+  "latency_remeasure_aggregate_public_copy_changes": [
+    "queue.store label shortened to local resource-queue QueueStore (no metrics/hashes changed)",
+    "variants[*].decision annotated: removed ambiguous all_predeclared_conditions_passed; added original_training_wave_predeclared_rule_passed=false, original_training_wave_status=diagnostic, stage2_predeclared_hardware_matched_criterion_passed=true, stage2_combined_predeclared_conditions_passed=true, final_manifest_status=advisory-candidate; metrics/hashes unchanged"
+  ],
+  "status_derivation": {
+    "original_training_wave_predeclared_rule": {
+      "rule": "variant 2-seed accuracy>=compact96-.005 AND macro-F1>=compact96-.005 AND p95<=compact96 published mean .1381125*1.05=.145018125ms AND bytes<308361",
+      "p95_measured_on": "dragonrange RTX4060 fallback",
+      "compact64_p95_ms": 0.19085,
+      "compact48_p95_ms": 0.19075,
+      "passed": false,
+      "resulting_status": "diagnostic"
+    },
+    "stage2_predeclared_hardware_matched_rule": {
+      "declared_before_remeasurement": true,
+      "rule": "variant 2-seed accuracy/macro-F1/bytes conditions (training wave) AND variant same-run GPUHub mean p95 <= 1.05 * same-run GPUHub compact96 mean p95",
+      "same_run_compact96_mean_p95_ms": 0.0953846,
+      "threshold_le_ms": 0.10015383,
+      "compact64_mean_p95_ms": 0.09043275,
+      "compact64_ratio": 0.9480854351750703,
+      "compact64_passed": true,
+      "compact48_mean_p95_ms": 0.0798112,
+      "compact48_ratio": 0.8367304575371706,
+      "compact48_passed": true,
+      "passed": true,
+      "resulting_final_status": "advisory-candidate"
+    },
+    "final_status_basis": "stage-2 predeclared hardware-matched latency rule plus training-wave accuracy/macro-F1/bytes; original training-wave cross-hardware p95 rule remained diagnostic; no retroactive rule change",
+    "note": "Two distinct predeclared stages are disclosed. The embedded latency aggregate is a derived public copy annotated only to avoid ambiguous all-predeclared wording; metrics/hashes unchanged."
+  },
+  "accuracy_reproduction_disclosure": {
+    "training_gate_metrics_source": "accuracy/macro-F1/bytes pass conditions use recorded values from the training-wave result.json artifacts (Dropout-active post-training realization), not recomputed GPUHub remeasurement metrics",
+    "latency_remeasurement_feature_hashes_differ": true,
+    "primary_matches_training_wave_reference_validation_feature_sha256": "false in all six protocol/node records (GPUHub b7545a.../8aa1c1... vs training-wave a104d197...)",
+    "accuracy_recompute_observation": "eval-mode recompute differs from recorded training values by -0.00326..+0.00651; for some heads (including compact96_gpuhub_a and compact64_seed346) recorded accuracy is not within the 5 post-training train-mode repeats; these are reported in node_result accuracy_recompute and do not affect latency timing on [1,768] probe",
+    "consequence": "GPUHub remeasurement was latency-focused and does not independently confirm recorded training accuracy; accuracy/F1 gate values are from training artifacts."
+  },
+  "seed_sensitivity_disclosure": {
+    "compact64_seed345_cross_node_mean_p95_ms": 0.1047187,
+    "compact64_seed345_ratio_to_same_run_compact96_mean": 1.0978575157834702,
+    "note": "compact64_seed345 alone exceeds 1.05x same-run compact96 mean on both nodes; the predeclared rule uses 2-seed mean (.09043275, .9481x), all seeds/nodes/rounds retained, no seed excluded."
   }
 }
