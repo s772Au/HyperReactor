@@ -478,3 +478,9 @@ The independent seeds-601/602 temperature-calibrated retry is documented in [evi
 ## SLUE-HVB calibrated-small retry3 seeds 213/214
 
 The calibrated Whisper-small plus multilingual DistilBERT wave is documented in [evidence/SLUE-HVB-ASR-CALIBRATED-SMALL-RETRY3-SEEDS213-20270102.md](evidence/SLUE-HVB-ASR-CALIBRATED-SMALL-RETRY3-SEEDS213-20270102.md) and [evidence/slue-hvb-asr-calibrated-small-retry3-seeds213-20270102.json](evidence/slue-hvb-asr-calibrated-small-retry3-seeds213-20270102.json). Mean accuracy/F1 are 0.954167/0.954160, selective accuracy 0.983691 at 0.948454 coverage and head-only p95 0.165804 ms. It is an advisory quality/latency/footprint candidate with per-seed threshold divergence, overlap abstention and effect-free Trigger contract.
+
+
+## SLUE-HVB calibrated-small reseed4 seeds 215/216 diagnostic
+
+The reseed4 wave is documented in [evidence/SLUE-HVB-ASR-CALIBRATED-SMALL-RESEED4-SEEDS215-20270102.md](evidence/SLUE-HVB-ASR-CALIBRATED-SMALL-RESEED4-SEEDS215-20270102.md) and [evidence/slue-hvb-asr-calibrated-small-reseed4-seeds215-20270102.json](evidence/slue-hvb-asr-calibrated-small-reseed4-seeds215-20270102.json). Mean accuracy/F1 regress to 0.943750/0.943744 versus retry3 0.954167/0.954160, with p95 0.203151 ms. Both 1,197,129-byte checkpoints are diagnostic-negative-control artifacts with the same effect-free refusal contract.
+
