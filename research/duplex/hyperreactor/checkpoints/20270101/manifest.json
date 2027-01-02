@@ -1,8 +1,8 @@
 {
   "schema": "hyperreactor.checkpoint-bundle/v1",
   "generated_utc": "2027-01-02",
-  "count": 252,
-  "total_bytes": 132801708,
+  "count": 260,
+  "total_bytes": 133873140,
   "scope": "Non-empty Torch checkpoints below 5 MB from the GPUHub and local resource training runs",
   "loading": "Use the public source adapters and torch.load(path, map_location=\"cpu\", weights_only=True) for inspection. Checkpoints are advisory artifacts and do not authorize effects.",
   "exclusions": [
@@ -1726,42 +1726,42 @@
       "source_artifact": "model-training-20270101/artifacts/SPEECH-COMMANDS-COMPACT64-48-WAVE-20270102/seed345/compact64/result.pt",
       "bytes": 208713,
       "sha256": "fcdcb918e44ec61b28f341a2c0e8a1f6c072ebf7a1c3492e7265235264cb88ad",
-      "status": "advisory-candidate"
+      "status": "diagnostic"
     },
     {
       "public_path": "research/duplex/hyperreactor/checkpoints/20270101/speech-commands-compact64-seed346-dragonrange-20270102.pt",
       "source_artifact": "model-training-20270101/artifacts/SPEECH-COMMANDS-COMPACT64-48-WAVE-20270102/seed346/compact64/result.pt",
       "bytes": 208713,
       "sha256": "7cda87550dd7cb179e018bcf7c296d565ba9ca3c951c5e8fa1355df26dfc8d75",
-      "status": "advisory-candidate"
+      "status": "diagnostic"
     },
     {
       "public_path": "research/duplex/hyperreactor/checkpoints/20270101/speech-commands-compact48-seed345-dragonrange-20270102.pt",
       "source_artifact": "model-training-20270101/artifacts/SPEECH-COMMANDS-COMPACT64-48-WAVE-20270102/seed345/compact48/result.pt",
       "bytes": 158857,
       "sha256": "4d77b6f4b57eb9653a212c3953e45690c7e8ecd0cae4cb2041723d6bc68533ed",
-      "status": "advisory-candidate"
+      "status": "diagnostic"
     },
     {
       "public_path": "research/duplex/hyperreactor/checkpoints/20270101/speech-commands-compact48-seed346-dragonrange-20270102.pt",
       "source_artifact": "model-training-20270101/artifacts/SPEECH-COMMANDS-COMPACT64-48-WAVE-20270102/seed346/compact48/result.pt",
       "bytes": 158857,
       "sha256": "93ab3b98a282f61927fc87045b17bb443e525e9f9955c6e58c122e0977c9042a",
-      "status": "advisory-candidate"
+      "status": "diagnostic"
     },
     {
       "public_path": "research/duplex/hyperreactor/checkpoints/20270101/speech-commands-compact32-seed347-gpuhub-a-20270102.pt",
       "source_artifact": "model-training-20270101/artifacts/SPEECH-COMMANDS-COMPACT32-16-WAVE-20270102/seed347/compact32/result.pt",
       "bytes": 109001,
       "sha256": "d2afad0d616a284caa2ce5a55de933a99eeb9a16a086ffbb1e53975ba94081d0",
-      "status": "advisory-candidate"
+      "status": "diagnostic"
     },
     {
       "public_path": "research/duplex/hyperreactor/checkpoints/20270101/speech-commands-compact32-seed348-gpuhub-b-20270102.pt",
       "source_artifact": "model-training-20270101/artifacts/SPEECH-COMMANDS-COMPACT32-16-WAVE-20270102/seed348/compact32/result.pt",
       "bytes": 109001,
       "sha256": "b9928672823a087a5707c592101672dce8169b0823259ab3ccc703414e436142",
-      "status": "advisory-candidate"
+      "status": "diagnostic"
     },
     {
       "public_path": "research/duplex/hyperreactor/checkpoints/20270101/speech-commands-compact16-seed347-gpuhub-a-20270102.pt",
@@ -1775,6 +1775,62 @@
       "source_artifact": "model-training-20270101/artifacts/SPEECH-COMMANDS-COMPACT32-16-WAVE-20270102/seed348/compact16/result.pt",
       "bytes": 59145,
       "sha256": "d691648bf21471a19beeb6c85cc23e1234c465add5f04352e30ee48cf2e0ef3c",
+      "status": "diagnostic"
+    },
+    {
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/speech-commands-compact16-seed349-gpuhub-a-20270103.pt",
+      "source_artifact": "model-training-20270101/artifacts/SPEECH-COMMANDS-COMPACT-SEEDREP-WAVE-20270103/seed349/compact16/result.pt",
+      "bytes": 59145,
+      "sha256": "b2a438d5c9476e00fee148ace399ccc62ed888b2c4d5663677fc08372f9cf5c4",
+      "status": "diagnostic"
+    },
+    {
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/speech-commands-compact16-seed350-gpuhub-b-20270103.pt",
+      "source_artifact": "model-training-20270101/artifacts/SPEECH-COMMANDS-COMPACT-SEEDREP-WAVE-20270103/seed350/compact16/result.pt",
+      "bytes": 59145,
+      "sha256": "12e8c0ee32d0b20c27fd106b53e80f5d3034d5dfbe9c420812a94fb9dea1d330",
+      "status": "diagnostic"
+    },
+    {
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/speech-commands-compact32-seed349-gpuhub-a-20270103.pt",
+      "source_artifact": "model-training-20270101/artifacts/SPEECH-COMMANDS-COMPACT-SEEDREP-WAVE-20270103/seed349/compact32/result.pt",
+      "bytes": 109001,
+      "sha256": "28edfbf3eaec3fa6cedadf1ae9e1c5f23d88c06dbb775e8bd481fc59246761de",
+      "status": "diagnostic"
+    },
+    {
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/speech-commands-compact32-seed350-gpuhub-b-20270103.pt",
+      "source_artifact": "model-training-20270101/artifacts/SPEECH-COMMANDS-COMPACT-SEEDREP-WAVE-20270103/seed350/compact32/result.pt",
+      "bytes": 109001,
+      "sha256": "d974c8b41193738468babb2242209cfeb7d3d1084d01ff1e3b8f964cdc03dfbc",
+      "status": "diagnostic"
+    },
+    {
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/speech-commands-compact48-seed349-gpuhub-a-20270103.pt",
+      "source_artifact": "model-training-20270101/artifacts/SPEECH-COMMANDS-COMPACT-SEEDREP-WAVE-20270103/seed349/compact48/result.pt",
+      "bytes": 158857,
+      "sha256": "968084759734cadbbf3fce6af4db1425b462ec496b15581652ae33b27201c1ca",
+      "status": "diagnostic"
+    },
+    {
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/speech-commands-compact48-seed350-gpuhub-b-20270103.pt",
+      "source_artifact": "model-training-20270101/artifacts/SPEECH-COMMANDS-COMPACT-SEEDREP-WAVE-20270103/seed350/compact48/result.pt",
+      "bytes": 158857,
+      "sha256": "d6fa867aa4d8a2199e10584bf04846d0b4caf651f50128b5dc25537a548d5607",
+      "status": "diagnostic"
+    },
+    {
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/speech-commands-compact64-seed349-gpuhub-a-20270103.pt",
+      "source_artifact": "model-training-20270101/artifacts/SPEECH-COMMANDS-COMPACT-SEEDREP-WAVE-20270103/seed349/compact64/result.pt",
+      "bytes": 208713,
+      "sha256": "a927abcc8db8fd87289c21be8518371ed007f656d8e99a9f85ac1c7b6c391aee",
+      "status": "diagnostic"
+    },
+    {
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/speech-commands-compact64-seed350-gpuhub-b-20270103.pt",
+      "source_artifact": "model-training-20270101/artifacts/SPEECH-COMMANDS-COMPACT-SEEDREP-WAVE-20270103/seed350/compact64/result.pt",
+      "bytes": 208713,
+      "sha256": "aa94ccd1208c535b49d8115947aea56bc5c57516c544d6cfab99f8cf7abce38e",
       "status": "diagnostic"
     }
   ]
