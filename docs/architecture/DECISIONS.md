@@ -38,9 +38,7 @@ Harness / RSI / Research / Model orchestration
 
 Harness、RSI 和研究模块只能依赖 Core，不能反向污染 `kernel` 或 Host。
 
-Ring（Ring 0/1/2）属于 Harness 的规范/上层策略，不属于 Core。Core 不得继续内嵌 Ring 等级、默认档、身份字段或 Ring 暴露策略；现有耦合按 [Ring 与 Core 的边界](RING-HARNESS-BOUNDARY.md) 分阶段剥离。Ring 不只对触发大模型生效：其他神经网络、本地部署小模型、程序与模型是同级执行目标，同受 Ring 规范约束（更偏规范，后续可量化）。默认方向由 Harness 拥有：Ring 2 使用宏、无 Trigger 工具；Ring 1 简易 Trigger 工具；Ring 0 完整 Trigger 定义；只有明确实验证明快层能承载更多非宏/Tg 能力时才逐步加回。
-
-### 1.2　适配器必须位于 Core 之外
+### 1.2 适配器必须位于 Core 之外
 
 浏览器、桌面设备、网络传输、模型 provider、SQLite、图像编解码和研究工具均应通过独立 adapter 或上层模块接入。
 
@@ -185,3 +183,4 @@ Main 只保留：
 8. 整理 recovery 测试族并保持 Core 边界；
 9. 为 ACL 策略提供上层可注入接口；
 10. 为架构文档增加实现一致性检查，防止局部 PR 违反 Core 分层。
+
