@@ -933,3 +933,63 @@ test("opt-in native: drag focus loss and estop return uncertain, report steps an
   assert.equal(exitLog.pid, initAgain.pid);
   assertExitCleanup(exitLog, "drag");
 });
+
+test("invalid bye without positive safe integer id does not skip eof cleanup", async () => {
+  const { createNativeAdapter, isValidByeMessage } = await import("./adapter.mjs");
+  const badByes = [
+    null,
+    [],
+    { type: "bye" },
+    { type: "bye", id: 0 },
+    { type: "bye", id: -1 },
+    { type: "bye", id: 1.5 },
+    { type: "bye", id: "1" },
+    { type: "bye", id: Number.MAX_SAFE_INTEGER + 1 },
+  ];
+  for (const msg of badByes) {
+    assert.equal(isValidByeMessage(msg), false, "must reject invalid bye: " + JSON.stringify(msg));
+  }
+  assert.equal(isValidByeMessage({ type: "bye", id: 1 }), true);
+
+  let eofCalled = false;
+  let exitCalled = false;
+  const warnings = [];
+  const backend = {
+    async call(cmd) {
+      if (cmd && cmd.cmd === "shutdown") {
+        exitCalled = true;
+        return { ok: true, released: [], pid: 1 };
+      }
+      return { ok: true };
+    },
+    onEvent() { return () => {}; },
+    kill() {},
+  };
+  const adapter = createNativeAdapter({
+    backend,
+    write(msg) {
+      if (msg && msg.type === "log" && msg.level === "warn") warnings.push(msg.msg);
+    },
+  });
+  let sawBye = false;
+  for (const msg of badByes) {
+    await adapter.receive(msg);
+    if (isValidByeMessage(msg)) {
+      sawBye = true;
+      break;
+    }
+  }
+  assert.equal(sawBye, false, "invalid bye must not trigger early loop break");
+  if (!sawBye) {
+    eofCalled = true;
+    await adapter.eof();
+  }
+  const code = await Promise.race([
+    adapter.closed,
+    new Promise((_, reject) => setTimeout(() => reject(new Error("adapter.closed hung")), 2000)),
+  ]);
+  assert.equal(eofCalled, true);
+  assert.equal(exitCalled, true);
+  assert.equal(code, 0);
+  assert.ok(warnings.length > 0, "invalid bye messages emit warn logs");
+});
