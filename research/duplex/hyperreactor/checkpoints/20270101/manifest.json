@@ -1,8 +1,8 @@
 {
   "schema": "hyperreactor.checkpoint-bundle/v1",
   "generated_utc": "2027-01-02",
-  "count": 230,
-  "total_bytes": 126787294,
+  "count": 234,
+  "total_bytes": 126846386,
   "scope": "Non-empty Torch checkpoints below 5 MB from the two GPUHub training runs",
   "loading": "Use the public source adapters and torch.load(path, map_location=\"cpu\", weights_only=True) for inspection. Checkpoints are advisory artifacts and do not authorize effects.",
   "exclusions": [
@@ -1621,6 +1621,34 @@
       "source_artifact": "model-training-20270101/artifacts/MOT17-PROPOSAL-CALIBRATION-MULTISEQ3-WAVE-20270102/mot17-target-presence-wide-gpuhub-b-20270101/result_large_macro.pt",
       "bytes": 14873,
       "sha256": "332c08224cd1f46a666f666330b7146a3edbc6ff7fdf526c20b5357e399021da",
+      "status": "diagnostic"
+    },
+    {
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/mot17-proposal-adapt-seed437-adapt150-20270102.pt",
+      "source_artifact": "model-training-20270101/artifacts/MOT17-PROPOSAL-CALIBRATION-ADAPT-WAVE-20270102/mot17-target-presence-wide-gpuhub-a-20270101/result_adapt150.pt",
+      "bytes": 14773,
+      "sha256": "fbef20bf3df0d88b8865f2c772e0ef7133ca5c5a8cdcce776cb5c6f6a80b2f6a",
+      "status": "diagnostic"
+    },
+    {
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/mot17-proposal-adapt-seed437-adapt350-20270102.pt",
+      "source_artifact": "model-training-20270101/artifacts/MOT17-PROPOSAL-CALIBRATION-ADAPT-WAVE-20270102/mot17-target-presence-wide-gpuhub-a-20270101/result_adapt350.pt",
+      "bytes": 14773,
+      "sha256": "95a20e2c745e26b9e070c32d92916ea10514642a9fdcbe1e939662d1ec786009",
+      "status": "diagnostic"
+    },
+    {
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/mot17-proposal-adapt-seed438-adapt150-20270102.pt",
+      "source_artifact": "model-training-20270101/artifacts/MOT17-PROPOSAL-CALIBRATION-ADAPT-WAVE-20270102/mot17-target-presence-wide-gpuhub-b-20270101/result_adapt150.pt",
+      "bytes": 14773,
+      "sha256": "986328664c6eae7bc61314ee06d62ea171e22e55edc6901a2094f8996c492f5a",
+      "status": "diagnostic"
+    },
+    {
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/mot17-proposal-adapt-seed438-adapt350-20270102.pt",
+      "source_artifact": "model-training-20270101/artifacts/MOT17-PROPOSAL-CALIBRATION-ADAPT-WAVE-20270102/mot17-target-presence-wide-gpuhub-b-20270101/result_adapt350.pt",
+      "bytes": 14773,
+      "sha256": "759b4e2510ae23b2623f351948c5061209485174cbdb6c0cac79e89d43a5df4e",
       "status": "diagnostic"
     }
   ]
