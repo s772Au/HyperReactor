@@ -1,6 +1,6 @@
 # HyperReactor checkpoint bundle - 2027-01-01
 
-This directory contains 230 small, non-empty Torch checkpoints from the two GPUHub training runs, totaling 126,787,294 bytes. Every entry is listed in manifest.json with its source artifact, byte count, SHA-256 and review status.
+This directory contains 234 small, non-empty Torch checkpoints from the two GPUHub training runs, totaling 126,846,386 bytes. Every entry is listed in manifest.json with its source artifact, byte count, SHA-256 and review status.
 
 ## Intended use
 
@@ -286,3 +286,8 @@ The wide-head capacity wave is documented in [../evidence/SLUE-HVB-ASR-ENSEMBLE-
 ## MOT17 proposal-calibration large_macro seed replication seeds 435/436 (diagnostic) and status revision
 
 The replication wave is documented in [../evidence/MOT17-PROPOSAL-CALIBRATION-MULTISEQ3-20270102.md](../evidence/MOT17-PROPOSAL-CALIBRATION-MULTISEQ3-20270102.md). Seeds 435/436 (14,873 bytes each) fail the large_macro admission gate (MOT17-10 seed435 F1 .8720 < raw .8838; threshold range .07 > .05); the combined four-seed 433-436 gate is also diagnostic_only. Manifest status: all four large_macro checkpoints (seeds433/434/435/436) are now diagnostic. The earlier seeds433/434 large_macro checkpoints were admitted as advisory-candidate in the two-seed wave and are downgraded here after failed four-seed replication; their bytes/SHA are unchanged and the earlier evidence files are retained as the historical two-seed record. Negative seed-replication result; advisory/effect-free only.
+
+
+## MOT17 proposal-calibration target-domain adaptation with partial MOT17-05 frames (diagnostic)
+
+The adaptation wave is documented in [../evidence/MOT17-PROPOSAL-CALIBRATION-ADAPT-20270102.md](../evidence/MOT17-PROPOSAL-CALIBRATION-ADAPT-20270102.md). MOT17-05 is no longer completely unseen: shared 05 calib [351,500] and holdout [501,837], with adapt150 05 train [1,150] and adapt350 [1,350], five-sequence macro-F1 selection. New raw baseline on 05 [501,837] F1 .9580/AUROC .9400; adapt150 mean 05 F1 .9776/AUROC .7893; adapt350 .9771/.8918. More target frames lifts 05 AUROC (+.1025) without reaching raw and degrades seen MOT17-10 mean F1 (.8939 -> .8806, below raw .8838) with threshold range .08. Both variants diagnostic; four 14,773-byte checkpoints diagnostic. Old all-837 held-out 05 numbers are not directly comparable; advisory/effect-free only.
