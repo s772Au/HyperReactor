@@ -14,7 +14,7 @@ use super::device_bridge::{MacroEffectOrigin, MacroEffectTerminal};
 use super::round::{MacroOrigin, RoundId, RoundOriginHint};
 use crate::{
     Handle, Kernel, Rights, Turn,
-    contract::perm::Level,
+    contract::{config::Ring as ContractRing, perm::Level},
     input::Button,
     macros::{
         Capability, CancelReason, DataScope, EffectRequest, InvocationId, MacroDef,
@@ -784,11 +784,7 @@ fn finish_publish(
     let required_rights = def.required_rights.rights();
     let caller = round.caller_twin.twin();
     let publisher = Principal::Trigger(caller.source());
-    let publisher_ring = match caller.ring() {
-        crate::Ring::System => crate::contract::config::Ring::System,
-        crate::Ring::Supervisor => crate::contract::config::Ring::Supervisor,
-        crate::Ring::Reactor => crate::contract::config::Ring::Reactor,
-    };
+    let publisher_ring = ContractRing::from(caller.ring());
     if publisher_ring == crate::contract::config::Ring::Reactor
         || !crate::contract::perm::may_create(publisher_ring, def.ring)
     {
