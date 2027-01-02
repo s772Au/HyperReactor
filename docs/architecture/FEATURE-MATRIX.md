@@ -80,11 +80,10 @@ cargo check --offline --locked --manifest-path kernel/Cargo.toml --no-default-fe
 
 ## 5. 反向 feature 测试实跑结果（此前无 CI 入口）
 
-`docs/ci/TEST-INVENTORY.md`（固定基线 `0a0057311aa61c9f1e85b07cab210d910038b96a`）指出 4 个 `#[cfg(not(feature = …))]` 测试在 `--all-features` 下不激活、当前脚本也无入口；`.github/workflows/ci.yml` 的 Rust 步骤为 `cargo run --locked --example tg_demo`、`cargo check --locked --all-features --all-targets` 和 4 个 contract/ring 目标测试，随后是 `npm test`，同样不会编译运行它们。在 `312bc69` 本机逐项执行：
+`docs/ci/TEST-INVENTORY.md`（固定基线 `0a0057311aa61c9f1e85b07cab210d910038b96a`）指出 4 个 `#[cfg(not(feature = …))]` 测试在 `--all-features` 下不激活、当前脚本也无入口（其中 `active_vision` 目标及其测试已随独立 `view` 工具于 2027-01-02 移除）；`.github/workflows/ci.yml` 的 Rust 步骤为 `cargo run --locked --example tg_demo`、`cargo check --locked --all-features --all-targets` 和 4 个 contract/ring 目标测试，随后是 `npm test`，同样不会编译运行它们。在 `312bc69` 本机逐项执行：
 
 | 目标与用例 | cfg 条件与命令 | 结果 |
 |---|---|---|
-| `active_vision`：`an_accepted_view_without_a_jpeg_encoder_aborts_instead_of_sending_a_substitute`（`kernel/tests/active_vision.rs:570`） | `#[cfg(not(feature = "browser-host"))]`；`--no-default-features --features sqlite --test active_vision -- <name> --exact` | exit 0；1 passed、0 failed、9 filtered；墙钟 2.5 s（测试 2.19 s） |
 | `candidate_source`：`embedded_vision_requests_raw_and_publishes_exact_bgra_pixels`（`kernel/tests/candidate_source.rs:563`） | `#[cfg(not(feature = "browser-host"))]`；`--no-default-features --features sqlite --test candidate_source -- <name> --exact` | exit 0；1 passed、0 failed、53 filtered；墙钟 0.6 s（测试 0.24 s） |
 | `boost_ttl`：`durable_budget_recovery_is_refused_without_archive_support`（`kernel/tests/boost_ttl.rs:1323`） | `#[cfg(not(feature = "sqlite"))]`；`--no-default-features --test boost_ttl -- <name> --exact` | exit 0；1 passed、0 failed、18 filtered；墙钟 0.3 s（测试 0.02 s） |
 | `host_process`：`standalone_operator_commands_refuse_storage_without_echoing_arguments`（`kernel/tests/host_process.rs:736`） | `#[cfg(not(feature = "sqlite"))]`；`--no-default-features --test host_process -- <name> --exact` | exit 0；1 passed、0 failed、42 filtered；墙钟 0.7 s（测试 0.18 s） |

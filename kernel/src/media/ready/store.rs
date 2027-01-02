@@ -170,8 +170,8 @@ pub enum Invalidation {
         formats: Vec<Format>,
         quality: u8,
     },
-    /// The feed `feed_id` of `trigger` is gone (for example an ephemeral view
-    /// was replaced or expired): its blocks are dropped, other feeds and
+    /// The feed `feed_id` of `trigger` is gone (for example its capture
+    /// configuration changed): its blocks are dropped, other feeds and
     /// Triggers keep theirs.
     Feed { trigger: Handle, feed_id: Arc<str> },
     /// `reader` may no longer view: every block that lists it is dropped.

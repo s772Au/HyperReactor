@@ -446,18 +446,6 @@ impl Recipe {
                 .iter()
             .any(|tool| tool["type"] == "function" && tool["name"] == "tg")
     }
-    /// Whether the current round's actual Functions core menu offers `view`.
-    /// It applies the same filters as `request_tools`: protocol Functions,
-    /// `input.tools.core=true`, the prefix catalog containing the tool and the
-    /// live core allow-list (view.enabled plus the kernel VIEW right). Tail
-    /// names cannot add a core tool: an unknown tail name is not an offer.
-    pub(crate) fn offers_view(&self) -> bool {
-        self.protocol() == Protocol::Functions
-            && self
-                .request_tools(false)
-                .iter()
-                .any(|tool| tool["type"] == "function" && tool["name"] == "view")
-    }
     /// Whether this actual round Functions core menu offers trace. Trace is
     /// opt-in at the host, only installed in the prefix catalog when the
     /// Trigger was rendered with the trace capability, and excluded for Ring 2
@@ -587,38 +575,6 @@ impl Recipe {
             .flatten()
     }
 
-    /// Replace this round's configured capture feeds with one ephemeral view
-    /// feed. The slot's bound recipe is never mutated: the caller owns a
-    /// per-round `Arc` and `Arc::make_mut` clones it first. The view takes the
-    /// place of the first capture feed in the suffix; when the configuration
-    /// declared no capture feed it is appended after the configured blocks.
-    pub(crate) fn replace_capture_feeds_with_view(&mut self, pre_roll_us: u64) {
-        let feed = Block::Feed(Feed {
-            id: VIEW_FEED_ID | CAPTURE_FEED_ID_OFFSET,
-            kind: Kind::Frames,
-            pre_roll_us,
-        });
-        let mut blocks = Vec::with_capacity(self.blocks.len() + 1);
-        let mut placed = false;
-        for block in self.blocks.drain(..) {
-            let id = match &block {
-                Block::Feed(feed) => Some(feed.id),
-                _ => None,
-            };
-            if id.is_some_and(|id| id & CAPTURE_FEED_ID_OFFSET != 0) {
-                if !placed {
-                    blocks.push(feed.clone());
-                    placed = true;
-                }
-                continue;
-            }
-            blocks.push(block);
-        }
-        if !placed {
-            blocks.push(feed);
-        }
-        self.blocks = blocks;
-    }
     pub(crate) fn allows_direct(&self, b: Builtin) -> bool {
         self.offers().any(|o| matches!(o,Offer::Direct(m) if *m==b))
     }
@@ -2104,12 +2060,6 @@ pub const CAPTURE_FEED_ID_OFFSET: u32 = 1 << 31;
 /// capture feeds. `input.blocks` holds at most 32 entries, so the three ranges
 /// never meet.
 pub const SIGNAL_FEED_ID_OFFSET: u32 = 1 << 30;
-/// Reserved configuration id of a round's ephemeral view observation. The
-/// recipe binds it with `CAPTURE_FEED_ID_OFFSET` set like any capture feed;
-/// configuration validation keeps `capture.feeds[*].id` below this value so
-/// the two can never meet.
-pub const VIEW_FEED_ID: u32 = 0x7FFF_FFFE;
-
 #[cfg(test)]
 mod catalog_tests;
 
@@ -2386,7 +2336,7 @@ mod staged_commit_tests {
         let mut k = Kernel::new(2);
         let h = k.register(0, Rights::ALL).expect("slot");
         let point = CachePoint::committed(vec![json!({"role":"user","content":"seed"})], vec![], Protocol::Functions).unwrap();
-        let initial_allowed: Arc<BTreeSet<String>> = Arc::new(["renew".to_owned(), "view".to_owned()].into_iter().collect());
+        let initial_allowed: Arc<BTreeSet<String>> = Arc::new(["renew".to_owned()].into_iter().collect());
         let recipe = Arc::new(Recipe {
             routes: vec![("macro_a@1".to_owned(), h)],
             advanced_tg: false,
@@ -2431,7 +2381,7 @@ mod staged_commit_tests {
         };
 
         // Equivalent sets/ops/tracks must preserve Arc::ptr_eq without COW cloning.
-        let same_allowed = Arc::new(["renew".to_owned(), "view".to_owned()].into_iter().collect());
+        let same_allowed = Arc::new(["renew".to_owned()].into_iter().collect());
         assert!(k.set_core_allowed(h, same_allowed));
         assert!(k.set_macro_selector_ops(h, &["macro_a@1".to_owned()]));
         assert!(!k.set_symbol_macro_offers(h, vec![]));
@@ -2474,7 +2424,7 @@ mod staged_commit_tests {
         assert!(!Arc::ptr_eq(k.slots[sym_h.slot].recipe.as_ref().unwrap(), &sym_recipe));
 
         // An actual change COW-forks only the slot recipe, keeping the in-flight snapshot isolated.
-        let changed_allowed = Arc::new(["renew".to_owned()].into_iter().collect());
+        let changed_allowed = Arc::new(["renew".to_owned(), "trace".to_owned()].into_iter().collect());
         assert!(k.set_core_allowed(h, changed_allowed));
         let updated_recipe = k.slots[h.slot].recipe.as_ref().unwrap();
         assert!(!Arc::ptr_eq(updated_recipe, &recipe));

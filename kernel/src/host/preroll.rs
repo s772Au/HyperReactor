@@ -158,8 +158,7 @@ pub struct PreparedBlock {
     pub interaction: u64,
     /// The JPEG quality actually used for this block's images and ready key:
     /// the declared `capture.feeds[*].quality` of the snapshot this block was
-    /// sampled with. A view feed carries the host device capture quality in
-    /// its snapshot; staged input blocks are not `PreparedBlock`s.
+    /// sampled with; staged input blocks are not `PreparedBlock`s.
     pub quality: u8,
 }
 
@@ -957,10 +956,6 @@ pub struct PreRoll {
     /// stream actually produced, just as prepared blocks sample the region
     /// their own frames report.
     live_region: HashMap<LiveKey, Roi>,
-    /// The view reservation token whose plans are currently held, per Trigger.
-    /// A token change drops every slot, snapshot, prepared block and ready block
-    /// of the reserved `VIEW_FEED_ID` for that Trigger before re-planning.
-    view_seen: HashMap<Handle, u64>,
     /// Trusted interaction observations (adapter user input, voice spans),
     /// oldest first. Read only when a `glyph` image is built for a reader
     /// that holds VIEW; coordinates are mapped to that image's geometry.
@@ -1026,7 +1021,6 @@ impl PreRoll {
             ready_readers: HashSet::new(),
             live_due: HashMap::new(),
             live_region: HashMap::new(),
-            view_seen: HashMap::new(),
             interactions: VecDeque::new(),
             last_pointer: None,
             last_ingest_us: None,
@@ -1067,7 +1061,6 @@ impl PreRoll {
         self.ready_readers.clear();
         self.live_due.clear();
         self.live_region.clear();
-        self.view_seen.clear();
         self.interactions.clear();
         self.dropped.clear();
         self.last_pointer = None;
@@ -1119,11 +1112,10 @@ impl PreRoll {
                 .kernel()
                 .state(key.trigger)
                 .is_some_and(|state| state.version().get() == key.version);
-            let feed_known = key.feed == crate::prompt::VIEW_FEED_ID
-                || host
-                    .kernel()
-                    .config(key.trigger)
-                    .is_some_and(|config| config.capture.feeds.iter().any(|feed| feed.id == key.feed));
+            let feed_known = host
+                .kernel()
+                .config(key.trigger)
+                .is_some_and(|config| config.capture.feeds.iter().any(|feed| feed.id == key.feed));
             version_matches && feed_known
         });
         self.submitted
@@ -1321,68 +1313,7 @@ impl PreRoll {
     /// Plan the captures of every trigger whose deadline is known. Planning
     /// does not touch the device; it only records which instants need a frame
     /// and which specification the block they belong to is sampled with.
-    /// Drop everything planned, prepared or ready for the reserved view feed of
-    /// one Trigger. No other feed or Trigger is touched.
-    pub(super) fn purge_view(&mut self, trigger: Handle) {
-        let feed = crate::prompt::VIEW_FEED_ID;
-        let feed_id = feed.to_string();
-        let forgotten: Vec<adapter::Ticket> = self
-            .slots
-            .iter()
-            .filter(|slot| slot.trigger == trigger && slot.feed == feed)
-            .filter_map(|slot| slot.ticket)
-            .collect();
-        self.forgotten_captures.extend(forgotten);
-        self.slots.retain(|slot| !(slot.trigger == trigger && slot.feed == feed));
-        self.submitted
-            .retain(|key, _| !(key.trigger == trigger && key.feed == feed));
-        self.skipped
-            .retain(|key| !(key.trigger == trigger && key.feed == feed));
-        self.unusable
-            .retain(|key| !(key.trigger == trigger && key.feed == feed));
-        self.prepared
-            .retain(|block| !(block.trigger == trigger && block.feed_id == feed_id));
-        self.specs
-            .retain(|key, _| !(key.trigger == trigger && key.feed == feed));
-        self.live_due
-            .retain(|key, _| !(key.trigger == trigger && key.feed == feed));
-        self.live_region
-            .retain(|key, _| !(key.trigger == trigger && key.feed == feed));
-        let id: Arc<str> = Arc::from(feed_id.as_str());
-        self.ready.invalidate(Invalidation::Feed { trigger, feed_id: id });
-    }
-
-    /// Keep the per-Trigger view plans aligned with the host's current armed
-    /// view token. A replaced, expired or revoked view drops only its own
-    /// view feed's slots, snapshots, prepared and ready blocks.
-    fn sync_view_tokens(&mut self, host: &Host) {
-        let handles: Vec<Handle> = self.view_seen.keys().copied().collect();
-        for handle in handles {
-            let desired = host.pending_view(handle).map(|view| view.token);
-            if self.view_seen.get(&handle).copied() != desired {
-                self.purge_view(handle);
-                match desired {
-                    Some(token) => {
-                        self.view_seen.insert(handle, token);
-                    }
-                    None => {
-                        self.view_seen.remove(&handle);
-                    }
-                }
-            }
-        }
-        for handle in host.live_handles() {
-            if let Some(view) = host.pending_view(handle)
-                && !self.view_seen.contains_key(&handle)
-            {
-                self.purge_view(handle);
-                self.view_seen.insert(handle, view.token);
-            }
-        }
-    }
-
     pub fn plan(&mut self, host: &Host, now: u64) {
-        self.sync_view_tokens(host);
         let scene = host.scene();
         let Some(viewport) = scene.viewport_roi() else {
             return;
@@ -1429,44 +1360,7 @@ impl PreRoll {
                 .state(handle)
                 .map(|state| state.version().get())
                 .unwrap_or(1);
-            // The accepted ephemeral view (if any) is planned through exactly
-            // the same window/preroll/live-sampling code as a configured feed,
-            // under the reserved feed id `VIEW_FEED_ID`.
-            let view_feed: Option<ContractFeed> = host
-                .pending_view(handle)
-                .cloned()
-                .filter(|view| {
-                    view.version == version
-                        && view.scene_generation == host.scene().generation
-                        && now < view.expires_at_us
-                        && config.view.enabled
-                        && (config.view.modes.is_empty()
-                            || config.view.modes.iter().any(|m| m == view.spec.mode.name()))
-                        && match (&view.spec.feed.window, deadline) {
-                            (
-                                ContractWindow {
-                                    preroll_ms: Some(_),
-                                    fps: Some(_),
-                                    ..
-                                },
-                                Some(due),
-                            ) => due < view.expires_at_us,
-                            (
-                                ContractWindow {
-                                    preroll_ms: Some(_),
-                                    fps: Some(_),
-                                    ..
-                                },
-                                None,
-                            ) => false,
-                            _ => deadline.is_some() || event_driven,
-                        }
-                })
-                .map(|view| view.spec.feed);
-            let mut feeds: Vec<ContractFeed> = config.capture.feeds.clone();
-            if let Some(feed) = &view_feed {
-                feeds.push(feed.clone());
-            }
+            let feeds: Vec<ContractFeed> = config.capture.feeds.clone();
             for feed in &feeds {
                 let ContractWindow {
                     preroll_ms: Some(preroll_ms),
@@ -4217,7 +4111,7 @@ mod tests {
     }
 
     #[test]
-    fn capture_ticket_cleanup_survives_view_purge_timeout_and_clear() {
+    fn capture_ticket_cleanup_survives_timeout_and_clear() {
         use crate::host::{
             HostDeps,
             config::HostConfig,
@@ -4246,17 +4140,6 @@ mod tests {
             failure: None,
             live: false,
         };
-
-        let mut preroll = PreRoll::default();
-        preroll.slots.push(slot(Some(adapter::Ticket::new(10)), crate::prompt::VIEW_FEED_ID));
-        preroll.slots.push(slot(Some(adapter::Ticket::new(11)), 1));
-        preroll.purge_view(trigger);
-        assert_eq!(preroll.slots.len(), 1, "only the view feed slot is purged");
-        assert_eq!(
-            preroll.take_forgotten_captures(),
-            vec![adapter::Ticket::new(10)],
-            "purging a view capture hands its ticket to the host for bridge cleanup"
-        );
 
         // A ticketed slot whose retention expired before the reply grace must
         // remain visible to the poll timeout loop; otherwise it is deleted
@@ -4322,18 +4205,17 @@ mod tests {
             .get();
 
         let viewport = Roi::new(0, 0, 64, 48).expect("viewport");
-        let mut view_feed = feed(&["raw"]);
-        view_feed.id = crate::prompt::VIEW_FEED_ID;
+        let test_feed = feed(&["raw"]);
         let old_snapshot =
-            Arc::new(snapshot_of(&view_feed, version, viewport).expect("old snapshot"));
+            Arc::new(snapshot_of(&test_feed, version, viewport).expect("old snapshot"));
         let new_snapshot =
-            Arc::new(snapshot_of(&view_feed, version, viewport).expect("new snapshot"));
+            Arc::new(snapshot_of(&test_feed, version, viewport).expect("new snapshot"));
         assert!(!Arc::ptr_eq(&old_snapshot, &new_snapshot));
         let key = BlockKey {
             trigger,
             version,
             deadline_us: 2_000,
-            feed: crate::prompt::VIEW_FEED_ID,
+            feed: test_feed.id,
         };
         let make_result = |snapshot: &Arc<FeedSnapshot>, scene_generation: u64| EncodeResult {
             key,
@@ -4484,14 +4366,13 @@ mod tests {
             .version()
             .get();
         let viewport = Roi::new(0, 0, 64, 48).expect("viewport");
-        let mut view_feed = feed(&["raw"]);
-        view_feed.id = crate::prompt::VIEW_FEED_ID;
-        let snapshot = Arc::new(snapshot_of(&view_feed, version, viewport).expect("snapshot"));
+        let test_feed = feed(&["raw"]);
+        let snapshot = Arc::new(snapshot_of(&test_feed, version, viewport).expect("snapshot"));
         let key = BlockKey {
             trigger,
             version,
             deadline_us: 2_000,
-            feed: crate::prompt::VIEW_FEED_ID,
+            feed: test_feed.id,
         };
         let mut preroll = PreRoll::new(HostConfig::default(), Arc::new(FrameStore::new()), None);
         preroll.generation = host.scene().generation;
@@ -4590,14 +4471,13 @@ mod tests {
             .version()
             .get();
         let viewport = Roi::new(0, 0, 64, 48).expect("viewport");
-        let mut view_feed = feed(&["raw"]);
-        view_feed.id = crate::prompt::VIEW_FEED_ID;
-        let snapshot = Arc::new(snapshot_of(&view_feed, version, viewport).expect("snapshot"));
+        let test_feed = feed(&["raw"]);
+        let snapshot = Arc::new(snapshot_of(&test_feed, version, viewport).expect("snapshot"));
         let key = BlockKey {
             trigger,
             version,
             deadline_us: 2_000,
-            feed: crate::prompt::VIEW_FEED_ID,
+            feed: test_feed.id,
         };
 
         let (jobs, jobs_rx) = std::sync::mpsc::channel::<EncodeTask>();

@@ -41,7 +41,6 @@ enum Mode {
 #[derive(Debug, Clone, PartialEq)]
 pub(super) enum Command {
     Effect(Effect),
-    View(Value),
     Trace(Value),
     Manage { tg: String },
     Macro { id: String, args: Vec<Value>, selector_run: bool },
@@ -71,7 +70,6 @@ impl Command {
     fn op(&self) -> &'static str {
         match self {
             Self::Effect(e) => e.op.name(),
-            Self::View(_) => "view",
             Self::Trace(_) => "trace",
             Self::Manage { .. } => "tg",
             Self::Macro { .. } => "macro",
@@ -93,7 +91,6 @@ impl Command {
     pub(super) fn into_kind(self) -> IntentKind {
         match self {
             Self::Effect(e) => IntentKind::Effect(e),
-            Self::View(raw) => IntentKind::View(raw),
             Self::Trace(raw) => IntentKind::Trace(raw),
             Self::Manage { tg } => IntentKind::Manage { tg },
             Self::Macro { id, args, .. } => IntentKind::Macro { id, args },
@@ -189,7 +186,6 @@ impl Command {
                 }
                 json!({ e.op.name(): Value::Object(params) })
             }
-            Self::View(raw) => json!({"view": raw}),
             Self::Trace(raw) => json!({"trace": raw}),
             Self::Manage { tg } => json!({"tg": {"cmd": tg}}),
             Self::Macro { id, args, .. } => json!({"macro": {"id": id, "args": args}}),
@@ -1317,12 +1313,6 @@ fn parse_command(value: &Value, mode: Mode) -> Result<Command, ParseError> {
 /// `text` is the parameter of several operations, so for a known tool name it
 /// never makes the arguments a command of its own.
 pub(super) fn command_for_tool(name: &str, value: Value) -> Result<Command, ParseError> {
-    // `view` is a host control intent, not a kernel action. Its arguments are
-    // kept raw so that policy violations become an explicit tool receipt
-    // instead of a protocol parse error that aborts the whole round.
-    if name == "view" {
-        return Ok(Command::View(value));
-    }
     // trace is a read-only host control intent. Arguments stay raw at parse
     // time so malformed/oversized requests and ACL denials become a normal
     // bounded tool receipt, and no kernel effect is ever produced. Only the

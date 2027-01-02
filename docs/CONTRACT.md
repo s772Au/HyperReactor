@@ -8,7 +8,7 @@
 
 ## 1. 字段表
 
-共 103 个叶子字段。路径里的 `[*]` 表示数组的任意下标。
+共 96 个叶子字段。路径里的 `[*]` 表示数组的任意下标。
 
 | 路径 | 类型 | 默认值 | 变更类别 | 预算影响 | 权限动词 | 说明 | 校验规则 | 来源 |
 |---|---|---|---|---|---|---|---|---|
@@ -75,7 +75,7 @@
 | `input.blocks[*].enabled` | bool | `true` | hot | none | read, write | 是否注入该块 | 布尔值 | 实现需要：ARCHITECTURE.md §3 列出；关闭某个注入块，原始材料未规定 |
 | `input.tools.core` | bool | `true` | drain | none | read, write；别名 tools | 是否携带开头公有的核心工具 | 布尔值 | 用户原话 U040 L2855 |
 | `input.tools.tail` | name[] | `[]` | drain | none | read, write；别名 tools | 本 Trigger 注入的尾部工具 | 至多 64 个；每个名称非空、不含空白、至多 128 字节；不重复 | 用户原话 U038 L2666 |
-| `capture.feeds[*].id` | uint | `0` | drain | none | read, write；别名 capture | Feed 标识 | 同一 Trigger 内不重复；feeds 至多 8 个；不得等于 4294967294（与 CAPTURE_FEED_ID_OFFSET 组合后映射到保留的 view Feed 内部 id，始终拒绝）；view.enabled=true 时也不得等于 2147483646（精确保留 id） | 实现需要：沿用 prompt::Feed.id（kernel/src/prompt.rs:126）；原始材料未规定 |
+| `capture.feeds[*].id` | uint | `0` | drain | none | read, write；别名 capture | Feed 标识 | 同一 Trigger 内不重复；feeds 至多 8 个 | 实现需要：沿用 prompt::Feed.id（kernel/src/prompt.rs:126）；原始材料未规定 |
 | `capture.feeds[*].roi.x` | int | `0`（roi 为 null 时不适用） | drain | none | read, write；别名 capture | ROI 左上角 X（物理像素，可为负） | x + (w − 1) ≤ 2147483647 | 用户原话 U018 L692 |
 | `capture.feeds[*].roi.y` | int | `0`（roi 为 null 时不适用） | drain | none | read, write；别名 capture | ROI 左上角 Y（物理像素，可为负） | y + (h − 1) ≤ 2147483647 | 用户原话 U018 L692 |
 | `capture.feeds[*].roi.w` | uint | `0`（roi 为 null 时不适用） | drain | none | read, write；别名 capture | ROI 宽（物理像素） | ≥ 1 | 用户原话 U018 L692 |
@@ -95,13 +95,6 @@
 | `capture.budget.max_images` | uint | `null`（默认不设上限） | drain | none | read, write；别名 capture | 单轮图像总数上限 | 给出时 ≥ 1 | 实现需要：ARCHITECTURE.md §3 列出；原始材料未规定，默认不设上限，由宿主裁决 |
 | `capture.budget.max_bytes` | uint | `null`（默认不设上限） | drain | none | read, write；别名 capture | 单轮图像总字节上限 | 给出时 ≥ 1 | 实现需要：ARCHITECTURE.md §3 列出；原始材料未规定，默认不设上限，由宿主裁决 |
 | `capture.budget.max_tokens` | uint | `null`（默认不设上限，由宿主按供应端规则裁决） | drain | none | read, write；别名 capture | 单轮视觉 Token 上限 | 给出时 ≥ 1 | 早期提议 P104 |
-| `view.enabled` | bool | `false`（默认关闭：未显式启用的 Trigger 不提供 view 工具） | hot | none | read, write | 是否向本 Trigger 的模型轮提供 `view` 主动观察工具（只作用于自身、下一次实际模型请求） | 布尔值；仅模型目标可用 | 实现需要：G-17 P0：模型主动观察必须由正式配置显式启用，默认不扩大能力面（W-P875、W-P917-925、U090） |
-| `view.modes` | name[] | `[]`（空表示全部内置预设） | hot | none | read, write | 允许的视角/帧结构预设 | 至多 5 个、不重复；取值 wide \| roi \| flow \| burst_rgb \| burst_grid | 实现需要：G-17：预设名称与数量由实现确定（W-P875）；preset 固定 format 与所需窗口 |
-| `view.max_fps` | float | `30.0` | hot | none | read, write | view 的 range/preroll 取样帧率上限 | 0.1–120 | 实现需要：G-17：帧率必须有界；沿用 capture.feeds.window.fps 的 0.1–120 范围 |
-| `view.max_window_ms` | uint | `2000` | hot | none | read, write | view 的单次时间窗、最大帧龄与预卷时长上限（毫秒） | 1–10000 | 实现需要：G-17：时间窗必须有界；默认 2 秒覆盖 1 Hz 模型轮所需感知窗 |
-| `view.max_ttl_ms` | uint | `5000`（ttl_ms 省略时也取该值） | hot | none | read, write | 预约视角的存活期上限（毫秒）；到期自动退回默认配方并审计 | 1–60000 | 实现需要：G-20：临时视角 TTL 自动衰减；默认 5 秒内至少覆盖一个 1 Hz 周期槽 |
-| `view.max_ttl_turns` | uint | `2` | hot | none | read, write | ttl_turns 可预约的最多实际模型轮数 | 1–8 | 实现需要：G-20：预约次数有界；默认单次预约可用 1 轮，最多声明到本上限 |
-| `view.max_pure_rounds` | uint | `2` | hot | none | read, write | 连续纯 view 观察轮上限；超限拒绝新的 view，直到本轮出现动作 | 1–8 | 实现需要：G-20 连续纯切镜熔断：沿用原始设计“连续纯 view 回合最多 2 次”（W-P623） |
 | `output.actions` | name[] | `[]`（空表示未声明（不限制）） | hot | none | read, write | 本轮允许输出的动作白名单 | 空表示未声明；至多 64 个；每个名称非空、不含空白、至多 128 字节；不重复 | 助手提议 A087 L2848 |
 | `output.macros` | name[] | `[]`（空表示未声明（不限制）） | hot | none | read, write | 本轮允许调用的宏白名单 | 空表示未声明；至多 64 个；每个名称非空、不含空白、至多 128 字节；不重复 | 用户原话 U060 L4517 |
 | `output.lifecycle` | name[] | `[]`（空表示未声明（不限制）） | hot | none | read, write | 本轮允许输出的生命周期动词 | 空表示未声明；至多 64 个；每个动词至多 128 字节；取值 fire \| renew \| pause \| resume \| stop \| delete \| copy \| new，不重复 | 助手提议 A087 L2848 |

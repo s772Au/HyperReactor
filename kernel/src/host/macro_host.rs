@@ -660,7 +660,6 @@ fn publish_legacy(
             Some(round.id.get()),
             json!({"id": id, "version": version, "target": target, "code": character.to_string()}),
         );
-        round.pure_view = false;
         round.tool_result(
             queued,
             json!({"withdrawn": true, "id": id, "version": version, "target": target, "code": character.to_string()}),
@@ -1061,9 +1060,6 @@ fn finish_publish(
         "grants": issued,
         "policy_upgraded": upgraded,
     });
-    // A successful macro publication is a real control action; refused ones
-    // return above without touching the pure-observation fuse.
-    round.pure_view = false;
     round.tool_result(queued, receipt);
 }
 
@@ -1195,7 +1191,6 @@ fn core_allowed_matches(
 ) -> bool {
     let base = crate::host::assembly::BASE_CORE_TOOLS;
     let enabled = host.enabled_core_tools();
-    let has_view = host.kernel().permits(handle, Rights::VIEW) && config.view.enabled;
     let has_macro = enabled.contains("macro") && trigger_has_usable_macro_local(host, handle, config);
     let has_any = host.tool_handle("any").is_some();
     let has_track = host.tool_handle("track").is_some();
@@ -1203,9 +1198,6 @@ fn core_allowed_matches(
     let is_reactor = ring == crate::Ring::Reactor;
 
     for &name in base {
-        if name == "view" && !has_view {
-            continue;
-        }
         if !existing.contains(name) {
             return false;
         }
@@ -1232,12 +1224,6 @@ fn core_allowed_matches(
         let s = name.as_str();
         if is_reactor && (s == "define" || s == "trace") {
             return false;
-        }
-        if s == "view" {
-            if !has_view {
-                return false;
-            }
-            continue;
         }
         if s == "macro" {
             if !has_macro {
@@ -1705,8 +1691,6 @@ fn invoke(
             ..StepTrace::default()
         })
         .collect();
-    // An accepted macro invocation is a real action; refusal returns above.
-    round.pure_view = false;
     host.macro_invocations.push(MacroInvocation {
         invocation,
         caller_round: round.id,

@@ -223,10 +223,6 @@ pub struct RoundState {
     /// positions, unique frames, completeness, ages, ready-store hits and
     /// encodes done after the trigger fired.
     pub media: Vec<MediaFeedReport>,
-    /// The ephemeral view this model round was dispatched with, if any. Set
-    /// once from the Trigger's reservation at dispatch; the round never reads
-    /// a view armed later while it is in flight.
-    pub view: Option<crate::host::view::RoundView>,
     /// The turn the kernel issued, while the host still owns it. A managed
     /// program owns its turn from the moment it is dispatched.
     pub turn: Option<Turn>,
@@ -522,7 +518,6 @@ impl RoundTable {
             deadline_us: None,
             prepared: crate::host::assembly::PreparedInputs::new(),
             media: Vec::new(),
-            view: None,
             turn: Some(turn),
             stream: None,
             effect_streams: Vec::new(),

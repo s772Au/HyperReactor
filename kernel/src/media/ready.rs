@@ -194,8 +194,7 @@ pub struct ReadyKey {
     pub format: Format,
     /// The quality the image was encoded with: the value actually passed to
     /// the encoder. The host takes it from the declared `capture.feeds[i].quality`
-    /// in the planned snapshot (a view feed's synthetic spec uses the host
-    /// device capture quality), never from the device's global request quality.
+    /// in the planned snapshot, never from the device's global request quality.
     pub quality: u8,
     /// Scene generation the frames belong to.
     pub scene: u64,
