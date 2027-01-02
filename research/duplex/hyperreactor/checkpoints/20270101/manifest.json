@@ -1,8 +1,8 @@
 {
   "schema": "hyperreactor.checkpoint-bundle/v1",
   "generated_utc": "2027-01-02",
-  "count": 248,
-  "total_bytes": 132465416,
+  "count": 252,
+  "total_bytes": 132801708,
   "scope": "Non-empty Torch checkpoints below 5 MB from the GPUHub and local resource training runs",
   "loading": "Use the public source adapters and torch.load(path, map_location=\"cpu\", weights_only=True) for inspection. Checkpoints are advisory artifacts and do not authorize effects.",
   "exclusions": [
@@ -1748,6 +1748,34 @@
       "bytes": 158857,
       "sha256": "93ab3b98a282f61927fc87045b17bb443e525e9f9955c6e58c122e0977c9042a",
       "status": "advisory-candidate"
+    },
+    {
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/speech-commands-compact32-seed347-gpuhub-a-20270102.pt",
+      "source_artifact": "model-training-20270101/artifacts/SPEECH-COMMANDS-COMPACT32-16-WAVE-20270102/seed347/compact32/result.pt",
+      "bytes": 109001,
+      "sha256": "d2afad0d616a284caa2ce5a55de933a99eeb9a16a086ffbb1e53975ba94081d0",
+      "status": "advisory-candidate"
+    },
+    {
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/speech-commands-compact32-seed348-gpuhub-b-20270102.pt",
+      "source_artifact": "model-training-20270101/artifacts/SPEECH-COMMANDS-COMPACT32-16-WAVE-20270102/seed348/compact32/result.pt",
+      "bytes": 109001,
+      "sha256": "b9928672823a087a5707c592101672dce8169b0823259ab3ccc703414e436142",
+      "status": "advisory-candidate"
+    },
+    {
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/speech-commands-compact16-seed347-gpuhub-a-20270102.pt",
+      "source_artifact": "model-training-20270101/artifacts/SPEECH-COMMANDS-COMPACT32-16-WAVE-20270102/seed347/compact16/result.pt",
+      "bytes": 59145,
+      "sha256": "e0777c10df8c6e24be58774ae3c42e14036af4d378b467e9657445217ffe8df4",
+      "status": "diagnostic"
+    },
+    {
+      "public_path": "research/duplex/hyperreactor/checkpoints/20270101/speech-commands-compact16-seed348-gpuhub-b-20270102.pt",
+      "source_artifact": "model-training-20270101/artifacts/SPEECH-COMMANDS-COMPACT32-16-WAVE-20270102/seed348/compact16/result.pt",
+      "bytes": 59145,
+      "sha256": "d691648bf21471a19beeb6c85cc23e1234c465add5f04352e30ee48cf2e0ef3c",
+      "status": "diagnostic"
     }
   ]
 }
