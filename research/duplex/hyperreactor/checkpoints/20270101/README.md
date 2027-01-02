@@ -1,6 +1,6 @@
 # HyperReactor checkpoint bundle - 2027-01-01
 
-This directory contains 176 small, non-empty Torch checkpoints from the two GPUHub training runs, totaling 88,401,084 bytes. Every entry is listed in manifest.json with its source artifact, byte count, SHA-256 and review status.
+This directory contains 178 small, non-empty Torch checkpoints from the two GPUHub training runs, totaling 88,647,726 bytes. Every entry is listed in manifest.json with its source artifact, byte count, SHA-256 and review status.
 
 ## Intended use
 
@@ -162,3 +162,4 @@ The independent seeds-361/362 target-presence wide wave is documented in [eviden
 ## MOT17 target-presence wide reseed4 diagnostic
 
 The independent seeds-371/372 wave is documented in [evidence/MOT17-TARGET-PRESENCE-WIDE-RESEED4-20270102.md](evidence/MOT17-TARGET-PRESENCE-WIDE-RESEED4-20270102.md) and [evidence/mot17-target-presence-wide-reseed4-20270102.json](evidence/mot17-target-presence-wide-reseed4-20270102.json). Mean focal accuracy is 0.952732, F1 0.927093 and AUROC 0.989228, with head-only p95 0.272687 ms. Seed variance is large and both means regress reseed3, so both 123,321-byte checkpoints are `diagnostic-negative-control` artifacts.
+
