@@ -58,6 +58,10 @@ impl Fixture {
     }
 
     fn with_device(policy: Policy, device: RecordingDevice) -> Self {
+        Self::with_device_config(policy, device, DeviceConfig::default())
+    }
+
+    fn with_device_config(policy: Policy, device: RecordingDevice, config: DeviceConfig) -> Self {
         let device = Arc::new(device);
         let mut kernel = Kernel::new(4);
         kernel.set_receipt_limit(64);
@@ -74,12 +78,7 @@ impl Fixture {
                 },
             )
             .expect("a legacy model trigger");
-        let bridge = DeviceBridge::new(
-            device.clone(),
-            DeviceConfig::default(),
-            policy,
-            Arc::new(NullOutput),
-        );
+        let bridge = DeviceBridge::new(device.clone(), config, policy, Arc::new(NullOutput));
         let mut scene = SceneState::new();
         scene.observe(&super_scene(), NOW);
         Self {
@@ -1514,4 +1513,125 @@ fn explicit_button_up_survives_a_dom_revision_change() {
     fixture.poll(NOW + 60);
     assert_eq!(fixture.kernel.status(stream, 2), Some(Status::Success));
     assert!(fixture.events(EventKind::EffectRejected).is_empty());
+}
+
+#[test]
+fn an_observation_past_scene_max_age_refuses_planned_effects() {
+    const MAX_AGE: u64 = 5_000;
+    let mut fixture = Fixture::with_device_config(
+        open_policy(),
+        RecordingDevice::new(super_scene()),
+        DeviceConfig {
+            scene_max_age_us: MAX_AGE,
+            ..DeviceConfig::default()
+        },
+    );
+    // The boundary itself is still fresh: now - observed <= max_age.
+    let (_, first) = fixture.begin_round(NOW + MAX_AGE, &[Action::Click { x: 10, y: 20 }]);
+    assert_eq!(
+        fixture.dispatch(NOW + MAX_AGE),
+        1,
+        "the observation is usable at its limit"
+    );
+    fixture.poll(NOW + MAX_AGE);
+    assert_eq!(fixture.kernel.status(first, 1), Some(Status::Success));
+
+    let (round, stale) = fixture.begin_round(NOW + MAX_AGE + 1, &[Action::Click { x: 10, y: 20 }]);
+    assert_eq!(
+        fixture.dispatch(NOW + MAX_AGE + 1),
+        0,
+        "one microsecond past the limit is refused"
+    );
+    assert_eq!(
+        fixture.device.acts().len(),
+        1,
+        "no stale effect reaches the device"
+    );
+    assert_eq!(fixture.kernel.status(stale, 1), Some(Status::Failed));
+    let ledger = &fixture.rounds.get(round).unwrap().ledger;
+    assert_eq!(ledger.rejected, 1);
+    assert!(ledger.drained());
+    let rejected = fixture.events(EventKind::EffectRejected);
+    assert_eq!(rejected.len(), 1);
+    assert_eq!(rejected[0].round, Some(round.get()));
+    assert_eq!(rejected[0].data["effect_id"], 1);
+    assert_eq!(rejected[0].data["op"], "click");
+    assert_eq!(
+        rejected[0].data["reason"],
+        "the scene observation is too old"
+    );
+    assert!(rejected[0].data.get("rule").is_none());
+    let stats = fixture.bridge.stats();
+    assert_eq!((stats.dispatched, stats.applied, stats.refused), (1, 1, 1));
+
+    // Zero disables the age gate: the last observation stays usable.
+    let mut unbounded = Fixture::new(open_policy());
+    let (_, later) = unbounded.begin_round(NOW, &[Action::Click { x: 10, y: 20 }]);
+    assert_eq!(
+        unbounded.dispatch(NOW + 10_000),
+        1,
+        "zero means no age limit"
+    );
+    unbounded.poll(NOW + 10_000);
+    assert_eq!(unbounded.kernel.status(later, 1), Some(Status::Success));
+}
+
+#[test]
+fn a_saturated_device_bridge_refuses_new_jobs_until_a_receipt_frees_a_slot() {
+    let device = RecordingDevice::new(super_scene());
+    device.hold_acts(true);
+    let mut fixture = Fixture::with_device_config(
+        open_policy(),
+        device,
+        DeviceConfig {
+            max_pending: 1,
+            ..DeviceConfig::default()
+        },
+    );
+    let (round, stream) = fixture.begin_round(
+        NOW,
+        &[Action::Click { x: 10, y: 20 }, Action::Press { code: 0x0D }],
+    );
+    assert_eq!(
+        fixture.dispatch(NOW),
+        1,
+        "the first job fills the single slot"
+    );
+    assert_eq!(fixture.bridge.pending(), 1);
+    assert_eq!(fixture.device.acts().len(), 1);
+    assert_eq!(fixture.kernel.status(stream, 2), Some(Status::Failed));
+    let ledger = &fixture.rounds.get(round).unwrap().ledger;
+    assert_eq!(ledger.rejected, 1);
+    assert!(
+        !ledger.drained(),
+        "the dispatched click is still awaiting its receipt"
+    );
+    let rejected = fixture.events(EventKind::EffectRejected);
+    assert_eq!(rejected.len(), 1);
+    assert_eq!(rejected[0].round, Some(round.get()));
+    assert_eq!(rejected[0].data["effect_id"], 2);
+    assert_eq!(rejected[0].data["op"], "press");
+    assert_eq!(rejected[0].data["reason"], "the device bridge is saturated");
+    assert!(rejected[0].data.get("rule").is_none());
+    let stats = fixture.bridge.stats();
+    assert_eq!((stats.dispatched, stats.refused), (1, 1));
+
+    fixture.device.start_acts();
+    fixture.poll(NOW + 10);
+    assert_eq!(fixture.kernel.status(stream, 1), Some(Status::Success));
+    assert_eq!(fixture.bridge.pending(), 0);
+    assert_eq!(fixture.bridge.stats().applied, 1);
+    assert!(fixture.rounds.get(round).unwrap().ledger.drained());
+    fixture.device.hold_acts(false);
+
+    let (_later, next) = fixture.begin_round(NOW + 20, &[Action::Press { code: 0x0D }]);
+    assert_eq!(
+        fixture.dispatch(NOW + 20),
+        1,
+        "a settled job frees the slot"
+    );
+    fixture.poll(NOW + 20);
+    assert_eq!(fixture.kernel.status(next, 1), Some(Status::Success));
+    assert_eq!(fixture.bridge.stats().dispatched, 2);
+    assert_eq!(fixture.bridge.stats().refused, 1);
 }
