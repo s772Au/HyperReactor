@@ -2316,6 +2316,148 @@ fn panel_events_hide_raw_payloads_unless_asked() {
 }
 
 #[test]
+fn panel_http_contract_pins_security_headers_header_bounds_and_expect_continue() {
+    let (server, _bus, calls) = panel();
+    let addr = server.local_addr();
+
+    let responses = [
+        ("GET", "/", &[][..], 200),
+        ("GET", "/summary", &[][..], 200),
+        ("GET", "/events?since=abc", &[][..], 400),
+        ("GET", "/summary", &[("Host", "evil.example")][..], 403),
+        ("GET", "/nope", &[][..], 404),
+        ("POST", "/", &[][..], 405),
+    ];
+    for (method, target, headers, status) in responses {
+        let response = request(addr, method, target, headers, None).expect("panel response");
+        let case = format!("{method} {target}");
+        assert_eq!(response.status, status, "{case}");
+        assert_eq!(response.header("connection"), Some("close"), "{case}");
+        assert_eq!(response.header("cache-control"), Some("no-store"), "{case}");
+        assert_eq!(
+            response.header("x-content-type-options"),
+            Some("nosniff"),
+            "{case}"
+        );
+        let csp = response
+            .header("content-security-policy")
+            .expect("strict CSP header");
+        assert!(csp.starts_with("default-src 'none'"), "{case}: {csp}");
+        assert!(
+            csp.contains("form-action 'none'") && csp.contains("frame-ancestors 'none'"),
+            "{case}: {csp}"
+        );
+        assert!(
+            !response
+                .headers
+                .iter()
+                .any(|(name, _)| name.starts_with("access-control-")),
+            "{case} must not return CORS headers"
+        );
+        if status == 405 {
+            assert_eq!(response.header("allow"), Some("GET"), "{case}");
+        }
+    }
+
+    fn raw_request(addr: SocketAddr, head: &str) -> String {
+        let mut stream = TcpStream::connect(addr).expect("connect raw client");
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .expect("read timeout");
+        stream
+            .set_write_timeout(Some(Duration::from_secs(5)))
+            .expect("write timeout");
+        stream
+            .write_all(head.as_bytes())
+            .expect("write raw request");
+        stream.flush().expect("flush raw request");
+        let mut raw = String::new();
+        stream.read_to_string(&mut raw).expect("read raw response");
+        raw
+    }
+
+    let mut at_limit = format!(
+        "GET /summary HTTP/1.1\r\nHost: 127.0.0.1:{}\r\n",
+        addr.port()
+    );
+    for index in 0..63 {
+        at_limit.push_str(&format!("X-Pad-{index}: 1\r\n"));
+    }
+    at_limit.push_str("\r\n");
+    let accepted = raw_request(addr, &at_limit);
+    assert!(
+        accepted.starts_with("HTTP/1.1 200"),
+        "64 headers accepted: {accepted}"
+    );
+
+    let mut too_many = format!(
+        "GET /summary HTTP/1.1\r\nHost: 127.0.0.1:{}\r\n",
+        addr.port()
+    );
+    for index in 0..64 {
+        too_many.push_str(&format!("X-Pad-{index}: 1\r\n"));
+    }
+    too_many.push_str("\r\n");
+    let rejected = raw_request(addr, &too_many);
+    assert!(rejected.starts_with("HTTP/1.1 400"), "{rejected}");
+    assert!(rejected.contains("too many headers"), "{rejected}");
+
+    let mut oversized = format!(
+        "GET /summary HTTP/1.1\r\nHost: 127.0.0.1:{}\r\n",
+        addr.port()
+    );
+    for index in 0..3 {
+        oversized.push_str(&format!("X-Pad-{index}: {}\r\n", "a".repeat(6000)));
+    }
+    oversized.push_str("\r\n");
+    let rejected = raw_request(addr, &oversized);
+    assert!(rejected.starts_with("HTTP/1.1 400"), "{rejected}");
+    assert!(rejected.contains("headers too large"), "{rejected}");
+
+    let mut stream = TcpStream::connect(addr).expect("connect expect client");
+    stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .expect("read timeout");
+    stream
+        .set_write_timeout(Some(Duration::from_secs(5)))
+        .expect("write timeout");
+    let head = format!(
+        "POST /estop HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nX-HRt-Estop: 1\r\nExpect: 100-continue\r\nContent-Length: 2\r\n\r\n",
+        addr.port()
+    );
+    stream
+        .write_all(head.as_bytes())
+        .expect("write expect head");
+    stream.flush().expect("flush expect head");
+    let mut interim = [0u8; 25];
+    stream
+        .read_exact(&mut interim)
+        .expect("interim 100 Continue");
+    assert_eq!(&interim, b"HTTP/1.1 100 Continue\r\n\r\n");
+    stream.write_all(b"{}").expect("write body after 100");
+    stream.flush().expect("flush body after 100");
+    let mut final_response = String::new();
+    stream
+        .read_to_string(&mut final_response)
+        .expect("read final response");
+    assert!(
+        final_response.starts_with("HTTP/1.1 200"),
+        "{final_response}"
+    );
+    let log = calls.lock().expect("estop log");
+    assert_eq!(
+        log.len(),
+        1,
+        "the body sent after 100 Continue reaches estop"
+    );
+    assert_eq!(
+        log[0].reason, "panel",
+        "an empty JSON object falls back to panel"
+    );
+    assert_eq!(log[0].source, "panel");
+}
+
+#[test]
 fn panel_events_preserve_macro_attribution_and_capability_scope_without_raw() {
     let (server, bus, _) = panel();
     let addr = server.local_addr();
