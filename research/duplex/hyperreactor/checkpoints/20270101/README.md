@@ -1,6 +1,6 @@
 # HyperReactor checkpoint bundle - 2027-01-01
 
-This directory contains 172 small, non-empty Torch checkpoints from the two GPUHub training runs, totaling 87,803,088 bytes. Every entry is listed in manifest.json with its source artifact, byte count, SHA-256 and review status.
+This directory contains 174 small, non-empty Torch checkpoints from the two GPUHub training runs, totaling 88,154,442 bytes. Every entry is listed in manifest.json with its source artifact, byte count, SHA-256 and review status.
 
 ## Intended use
 
@@ -150,3 +150,4 @@ The MOT17 velocity-smoothing alpha95t6 reseed is documented in `../evidence/MOT1
 ## MOT17 target-motion confidence gate reseed3 diagnostic
 
 The independent seeds-261/262 confidence-gate wave is documented in [evidence/MOT17-TARGET-MOTION-CONFIDENCE-GATE-RESEED3-20270102.md](evidence/MOT17-TARGET-MOTION-CONFIDENCE-GATE-RESEED3-20270102.md) and [evidence/mot17-target-motion-confidence-gate-reseed3-20270102.json](evidence/mot17-target-motion-confidence-gate-reseed3-20270102.json). The learned residual remains worse than constant velocity. At threshold >=0.50 the gate has zero model fraction and defers entirely to constant velocity, while thresholds 0.30 and 0.40 remain worse on aggregate. Both 175,677-byte checkpoints are `diagnostic-negative-control` artifacts. `target_presence_probe` is advisory-only and replay remains effect-free.
+
