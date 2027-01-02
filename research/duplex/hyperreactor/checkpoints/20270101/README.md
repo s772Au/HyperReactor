@@ -1,6 +1,6 @@
 # HyperReactor checkpoint bundle - 2027-01-01
 
-This directory contains 178 small, non-empty Torch checkpoints from the two GPUHub training runs, totaling 88,647,726 bytes. Every entry is listed in manifest.json with its source artifact, byte count, SHA-256 and review status.
+This directory contains 180 small, non-empty Torch checkpoints from the two GPUHub training runs, totaling 88,758,828 bytes. Every entry is listed in manifest.json with its source artifact, byte count, SHA-256 and review status.
 
 ## Intended use
 
@@ -168,3 +168,4 @@ The independent seeds-371/372 wave is documented in [evidence/MOT17-TARGET-PRESE
 ## MOT17 geometry-motion reseed3 diagnostic
 
 The independent seeds-381/382 geometry-motion wave is documented in [evidence/MOT17-GEOMETRY-MOTION-RESEED3-20270102.md](evidence/MOT17-GEOMETRY-MOTION-RESEED3-20270102.md) and [evidence/mot17-geometry-motion-reseed3-20270102.json](evidence/mot17-geometry-motion-reseed3-20270102.json). Mean ADE/FDE/p95 FDE are 38.078167/39.089746/116.442818 px versus constant velocity 1.498015/2.506389/9.302923 px. Both 55,551-byte checkpoints are `diagnostic-negative-control` artifacts because quality regresses sharply despite sub-millisecond head latency. Oracle-box and effect-free limitations remain explicit.
+
