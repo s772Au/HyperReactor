@@ -1,6 +1,6 @@
 # HyperReactor checkpoint bundle - 2027-01-01
 
-This directory contains 210 small, non-empty Torch checkpoints from the two GPUHub training runs, totaling 111,574,354 bytes. Every entry is listed in manifest.json with its source artifact, byte count, SHA-256 and review status.
+This directory contains 212 small, non-empty Torch checkpoints from the two GPUHub training runs, totaling 113,968,228 bytes. Every entry is listed in manifest.json with its source artifact, byte count, SHA-256 and review status.
 
 ## Intended use
 
@@ -251,3 +251,8 @@ The seeds231/232 compact consistency wave is documented in [../evidence/SLUE-HVB
 ## MOT17 proposal-calibration cross-sequence transfer evaluation (no new checkpoint)
 
 The evaluation-only transfer wave is documented in [../evidence/MOT17-PROPOSAL-CALIBRATION-TRANSFER-20270102.md](../evidence/MOT17-PROPOSAL-CALIBRATION-TRANSFER-20270102.md). Existing seeds 421/422 heads evaluated unchanged on MOT17-04/05/09/10-FRCNN give head-vs-raw F1/AUROC 0.9711/0.8957 vs 0.9610/0.4688 (04), 0.8859/0.5243 vs 0.9723/0.9437 (05, 640x480 domain shift), 0.9960/0.5345 vs 0.9900/0.9668 (09, near-random head AUROC with 24 negatives), 0.8737/0.7769 vs 0.8968/0.7895 (10); same-resolution pooled F1 0.9522 vs 0.9492 but macro F1 0.9469 vs 0.9493. Transfer is partial and sequence-dependent; no new checkpoint or manifest entry is added.
+
+
+## SLUE-HVB top6-ensemble distillation to a single head seeds 233/234 diagnostic
+
+The distillation wave is documented in [../evidence/SLUE-HVB-ASR-ENSEMBLE-DISTILL-SEEDS233-20270102.md](../evidence/SLUE-HVB-ASR-ENSEMBLE-DISTILL-SEEDS233-20270102.md). A single 192-unit student head reaches mean clean accuracy/F1 0.954167/0.954160 and corrupt 0.916667/0.916574, mean head-only p95 0.176589 ms, 1,196,937 bytes each. Seed 233 approaches the top6 teacher (clean 0.954167 vs 0.958333; corrupt 0.920833 vs 0.925000) and exceeds best-clean-tied single consistency_228 corrupt accuracy; seed 234 is a corrupt negative control (0.912500 vs teacher 0.933333). Student p95 measured above same-run single teacher p95; no latency improvement claimed. Both checkpoints are diagnostic, eval-mode, query/none-only, overlap-abstaining and effect-free; controlled remeasurement/more seeds required before promotion.

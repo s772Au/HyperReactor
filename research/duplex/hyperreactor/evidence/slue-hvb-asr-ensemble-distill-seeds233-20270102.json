@@ -1,0 +1,2761 @@
+{
+  "schema": "hyperreactor.slue-hvb.asr-calibrated-ensemble-distill-wave/1",
+  "generated_utc": "2027-01-02",
+  "captured_at_us": 1798877017113457,
+  "valid_until_us": 1801469017113457,
+  "source": "ASAPP SLUE-HVB / Gridspace-Stanford Harper Valley",
+  "license": "CC BY 4.0",
+  "audio_model": "openai/whisper-small",
+  "text_model": "distilbert-base-multilingual-cased",
+  "encoders": "frozen",
+  "trainable": "single 192-unit query/none student head distilled from the predeclared six-head top6 three-family ensemble (average probabilities)",
+  "rows_total": 740,
+  "train_rows": 500,
+  "dev_rows": 240,
+  "non_overlap_rows": 194,
+  "overlap_rows": 46,
+  "classes": [
+    "none",
+    "query"
+  ],
+  "seeds": [
+    233,
+    234
+  ],
+  "corrupt_seeds": [
+    701,
+    702
+  ],
+  "status": "diagnostic",
+  "status_note": "Mixed cross-seed distillation result: seed 233 narrowly trails teacher top6 by 1/240 row on both clean and corrupt accuracy and dominates best-clean single retry3 on corruption robustness; seed 234 is a corrupt negative control (5/240 rows below teacher, below consistency_227). Measured student head-only p95 is higher than same-run single teacher p95, so latency is not shown improved. Wave retained as diagnostic, not promoted to a stable candidate; needs controlled latency re-measurement and more seeds.",
+  "effect_free": true,
+  "effect_invoked": false,
+  "execution_authorized": false,
+  "receipt_order_strict": true,
+  "teacher_definition": {
+    "aggregation": "average_probabilities",
+    "aggregation_description": "mean over teacher softmax probability vectors (not logits)",
+    "teacher_count": 6,
+    "families": [
+      "retry3",
+      "consistency",
+      "weight2"
+    ],
+    "expected_hidden_units": 192,
+    "members": [
+      {
+        "name": "retry3_seed213",
+        "family": "retry3",
+        "seed": 213,
+        "checkpoint_path": "checkpoints/SLUE-HVB-ASR-CALIBRATED-SMALL-RETRY3-SEEDS213-WAVE-20270102/hvb-asr-calibrated-small-gpuhub-a-20270101/result.pt",
+        "checkpoint_sha256": "403aff777a7b8885dd2b1e54122bf7a5e7415fa492846136ab34c5e5c07b0262",
+        "checkpoint_bytes": 1197129,
+        "schema": "hyperreactor.slue-hvb.asr-calibrated-small/1",
+        "classes": [
+          "none",
+          "query"
+        ],
+        "parameter_count": 298562,
+        "hidden_units": 192,
+        "dropout": 0.1,
+        "load_weights_only": true,
+        "eval_mode": true,
+        "state_dict_shapes": {
+          "0.weight": [
+            1536
+          ],
+          "0.bias": [
+            1536
+          ],
+          "1.weight": [
+            192,
+            1536
+          ],
+          "1.bias": [
+            192
+          ],
+          "4.weight": [
+            2,
+            192
+          ],
+          "4.bias": [
+            2
+          ]
+        }
+      },
+      {
+        "name": "retry3_seed214",
+        "family": "retry3",
+        "seed": 214,
+        "checkpoint_path": "checkpoints/SLUE-HVB-ASR-CALIBRATED-SMALL-RETRY3-SEEDS213-WAVE-20270102/hvb-asr-calibrated-small-gpuhub-b-20270101/result.pt",
+        "checkpoint_sha256": "5b4921caad16564b557ea6f2832ab0386d21a2241f0d26dd2b2af594283b6819",
+        "checkpoint_bytes": 1197129,
+        "schema": "hyperreactor.slue-hvb.asr-calibrated-small/1",
+        "classes": [
+          "none",
+          "query"
+        ],
+        "parameter_count": 298562,
+        "hidden_units": 192,
+        "dropout": 0.1,
+        "load_weights_only": true,
+        "eval_mode": true,
+        "state_dict_shapes": {
+          "0.weight": [
+            1536
+          ],
+          "0.bias": [
+            1536
+          ],
+          "1.weight": [
+            192,
+            1536
+          ],
+          "1.bias": [
+            192
+          ],
+          "4.weight": [
+            2,
+            192
+          ],
+          "4.bias": [
+            2
+          ]
+        }
+      },
+      {
+        "name": "consistency_seed227",
+        "family": "consistency",
+        "seed": 227,
+        "checkpoint_path": "checkpoints/SLUE-HVB-ASR-CALIBRATED-CONSISTENCY-SEEDS227-WAVE-20270102/hvb-asr-calibrated-small-gpuhub-a-20270101/result.pt",
+        "checkpoint_sha256": "078b5ad9372124e18f953bde7b08cef527743f4c4c6df15f1014f795b93fbe41",
+        "checkpoint_bytes": 1197129,
+        "schema": "hyperreactor.slue-hvb.asr-calibrated-consistency/1",
+        "classes": [
+          "none",
+          "query"
+        ],
+        "parameter_count": 298562,
+        "hidden_units": 192,
+        "dropout": 0.1,
+        "load_weights_only": true,
+        "eval_mode": true,
+        "state_dict_shapes": {
+          "0.weight": [
+            1536
+          ],
+          "0.bias": [
+            1536
+          ],
+          "1.weight": [
+            192,
+            1536
+          ],
+          "1.bias": [
+            192
+          ],
+          "4.weight": [
+            2,
+            192
+          ],
+          "4.bias": [
+            2
+          ]
+        }
+      },
+      {
+        "name": "consistency_seed228",
+        "family": "consistency",
+        "seed": 228,
+        "checkpoint_path": "checkpoints/SLUE-HVB-ASR-CALIBRATED-CONSISTENCY-SEEDS227-WAVE-20270102/hvb-asr-calibrated-small-gpuhub-b-20270101/result.pt",
+        "checkpoint_sha256": "219c0a49db0a06048ebf2393e4f71024b4304422124504b178e380057a69b0a7",
+        "checkpoint_bytes": 1197129,
+        "schema": "hyperreactor.slue-hvb.asr-calibrated-consistency/1",
+        "classes": [
+          "none",
+          "query"
+        ],
+        "parameter_count": 298562,
+        "hidden_units": 192,
+        "dropout": 0.1,
+        "load_weights_only": true,
+        "eval_mode": true,
+        "state_dict_shapes": {
+          "0.weight": [
+            1536
+          ],
+          "0.bias": [
+            1536
+          ],
+          "1.weight": [
+            192,
+            1536
+          ],
+          "1.bias": [
+            192
+          ],
+          "4.weight": [
+            2,
+            192
+          ],
+          "4.bias": [
+            2
+          ]
+        }
+      },
+      {
+        "name": "weight2_seed229",
+        "family": "weight2",
+        "seed": 229,
+        "checkpoint_path": "checkpoints/SLUE-HVB-ASR-CALIBRATED-CONSISTENCY-WEIGHT2-SEEDS229-WAVE-20270102/hvb-asr-calibrated-small-gpuhub-a-20270101/result.pt",
+        "checkpoint_sha256": "02195f97b88c6a960ecb3fec539f61e88b1cceeeb79888ef96cc598bbc558fd6",
+        "checkpoint_bytes": 1197129,
+        "schema": "hyperreactor.slue-hvb.asr-calibrated-consistency-weight2/1",
+        "classes": [
+          "none",
+          "query"
+        ],
+        "parameter_count": 298562,
+        "hidden_units": 192,
+        "dropout": 0.1,
+        "load_weights_only": true,
+        "eval_mode": true,
+        "state_dict_shapes": {
+          "0.weight": [
+            1536
+          ],
+          "0.bias": [
+            1536
+          ],
+          "1.weight": [
+            192,
+            1536
+          ],
+          "1.bias": [
+            192
+          ],
+          "4.weight": [
+            2,
+            192
+          ],
+          "4.bias": [
+            2
+          ]
+        }
+      },
+      {
+        "name": "weight2_seed230",
+        "family": "weight2",
+        "seed": 230,
+        "checkpoint_path": "checkpoints/SLUE-HVB-ASR-CALIBRATED-CONSISTENCY-WEIGHT2-SEEDS229-WAVE-20270102/hvb-asr-calibrated-small-gpuhub-b-20270101/result.pt",
+        "checkpoint_sha256": "e62b25211c10414914b82e90c9a6eccc6660d99d42e9e356fe4a90cf34d6ecc0",
+        "checkpoint_bytes": 1197129,
+        "schema": "hyperreactor.slue-hvb.asr-calibrated-consistency-weight2/1",
+        "classes": [
+          "none",
+          "query"
+        ],
+        "parameter_count": 298562,
+        "hidden_units": 192,
+        "dropout": 0.1,
+        "load_weights_only": true,
+        "eval_mode": true,
+        "state_dict_shapes": {
+          "0.weight": [
+            1536
+          ],
+          "0.bias": [
+            1536
+          ],
+          "1.weight": [
+            192,
+            1536
+          ],
+          "1.bias": [
+            192
+          ],
+          "4.weight": [
+            2,
+            192
+          ],
+          "4.bias": [
+            2
+          ]
+        }
+      }
+    ],
+    "all_eval_mode": true,
+    "all_loaded_with_weights_only": true,
+    "manifest_schema": "hyperreactor.slue-hvb.asr-calibrated-ensemble-distill-teacher-manifest/1",
+    "manifest_sha256": "2d18e18112d956f353f5b8d9048bcd912ccd27c4dbfa5b1de52ebc06d7f20a5b"
+  },
+  "student_architecture": {
+    "architecture": "LayerNorm(1536) -> Linear(1536,192) -> GELU -> Dropout(0.10) -> Linear(192,2)",
+    "hidden_units": 192,
+    "dropout": 0.1,
+    "parameter_count": 298562,
+    "checkpoint_bytes": 1196937,
+    "checkpoint_sha256": "b6560440b2f2b55efaeb99c5ff1aa4c86fa7ab33b5ee19be86ad91e146a874df",
+    "checkpoint_keys": [
+      "schema",
+      "classes",
+      "state_dict",
+      "seed",
+      "hidden_units"
+    ],
+    "eval_mode_before_metrics": true,
+    "state_dict_shapes": {
+      "0.weight": [
+        1536
+      ],
+      "0.bias": [
+        1536
+      ],
+      "1.weight": [
+        192,
+        1536
+      ],
+      "1.bias": [
+        192
+      ],
+      "4.weight": [
+        2,
+        192
+      ],
+      "4.bias": [
+        2
+      ]
+    }
+  },
+  "training": {
+    "optimizer": "AdamW",
+    "lr": 0.002,
+    "weight_decay": 0.02,
+    "epochs": 35,
+    "epochs_completed": 35,
+    "optimizer_steps": 560,
+    "batch_size": 32,
+    "hidden_units": 192,
+    "dropout": 0.1,
+    "class_weight": [
+      1.0,
+      1.25
+    ],
+    "query_weight": 1.25,
+    "label_smoothing": 0.02,
+    "variants_per_train_row": 3,
+    "train_corruption": {
+      "rng": "random.Random(seed + 991)",
+      "base_seed": 233,
+      "kind_rule": "j % 4 for j in range(variants) -> [0 deletion, 1 uh substitution, 2 half prefix]",
+      "kinds": [
+        "0=bounded random word deletion",
+        "1=replace one word with uh",
+        "2=half prefix",
+        "3=local word repetition"
+      ],
+      "one_word_rule": "append noise when kind%2 else unchanged"
+    },
+    "eval_corruption": {
+      "rng": "random.Random(corrupt_seed + 991)",
+      "corrupt_seed": 701,
+      "kind_rule": "i % 4 by validation row order",
+      "kinds": [
+        "0=bounded random word deletion",
+        "1=replace one word with uh",
+        "2=half prefix",
+        "3=local word repetition"
+      ],
+      "one_word_rule": "append noise when kind%2 else unchanged"
+    },
+    "loss": {
+      "components": [
+        "clean_ground_truth_ce",
+        "corrupt_ground_truth_ce",
+        "teacher_ensemble_kl_clean",
+        "teacher_ensemble_kl_corrupt",
+        "student_clean_corrupt_consistency_kl"
+      ],
+      "clean_gt_ce_weight": 1.0,
+      "corrupt_gt_ce_weight": 0.65,
+      "kd_weight": 1.0,
+      "consistency_weight": 0.25,
+      "kd_direction": "KL(teacher top6 average probability || student predictive probability), teacher detached, reduction=batchmean",
+      "consistency_direction": "KL(student corrupt predictive probability || student clean.detach probability), reduction=batchmean",
+      "per_variant_total_weight": 1.9,
+      "loss_scale_normalizer": 7.699999999999999,
+      "formula": "(CE_clean + kd*KL_clean + sum_v[corrupt_ce*CE_v + kd*KL_teacher_v + consistency*KL_student_v]) / (1 + kd + variants*(corrupt_ce + kd + consistency))"
+    },
+    "early_stopping": false,
+    "validation_used_for_selection": false,
+    "selection": "fixed predeclared hyperparameters; no validation-based hyperparameter/threshold/early-stopping selection",
+    "teacher_head_count": 6,
+    "teacher_aggregation": "average_probabilities",
+    "teacher_soft_labels": "average of 6 teacher softmax probability vectors on the same train features and train corruption variants",
+    "teacher_eval_mode": true,
+    "teacher_load_weights_only": true,
+    "student_train_mode_during_training": true,
+    "student_eval_mode_before_metrics": true,
+    "student_eval_mode": true,
+    "encoders_frozen": true,
+    "random_seeding": {
+      "python_random_seed": 233,
+      "torch_seed": 233,
+      "torch_cuda_manual_seed_all": 233
+    },
+    "checkpoint": {
+      "filename": "result.pt",
+      "bytes": 1196937,
+      "sha256": "b6560440b2f2b55efaeb99c5ff1aa4c86fa7ab33b5ee19be86ad91e146a874df",
+      "keys": [
+        "schema",
+        "classes",
+        "state_dict",
+        "seed",
+        "hidden_units"
+      ]
+    },
+    "trainable_parameters": {
+      "student_head": 298562,
+      "audio_encoder": 0,
+      "text_encoder": 0,
+      "teacher_heads": 0
+    }
+  },
+  "summary": {
+    "clean_accuracy": 0.9541666666666667,
+    "clean_macro_f1": 0.9541595040891806,
+    "corrupt_accuracy": 0.9166666666666666,
+    "corrupt_macro_f1": 0.9165736746463993,
+    "clean_non_overlap_accuracy": 0.9742268041237113,
+    "corrupt_non_overlap_accuracy": 0.9355670103092784,
+    "clean_selective_accuracy": 0.9788353863381859,
+    "clean_selective_coverage": 0.9742268041237113,
+    "corrupt_selective_accuracy": 0.9475138121546962,
+    "corrupt_selective_coverage": 0.9329896907216495,
+    "p95_ms_head_only": 0.176589,
+    "overlap_forced_abstain_rate": 1.0
+  },
+  "teacher_top6_summary": {
+    "clean_accuracy": 0.9583333333333334,
+    "clean_macro_f1": 0.9583304396138621,
+    "corrupt_accuracy": 0.9291666666666667,
+    "corrupt_macro_f1": 0.9291469852736871,
+    "p95_ms_head_only": 0.434219,
+    "total_checkpoint_bytes": 7182774
+  },
+  "results": [
+    {
+      "task_id": "hvb-asr-calibrated-small-gpuhub-a-20270101",
+      "resource": "gpuhub-a",
+      "seed": 233,
+      "corrupt_seed": 701,
+      "checkpoint_bytes": 1196937,
+      "checkpoint_sha256": "b6560440b2f2b55efaeb99c5ff1aa4c86fa7ab33b5ee19be86ad91e146a874df",
+      "result_json_sha256": "2ea0f0c5b9655daf53d8e993228897645e5c5d668f4cb34a3562014f81849967",
+      "student": {
+        "architecture": "LayerNorm(1536) -> Linear(1536,192) -> GELU -> Dropout(0.10) -> Linear(192,2)",
+        "hidden_units": 192,
+        "dropout": 0.1,
+        "parameter_count": 298562,
+        "checkpoint_bytes": 1196937,
+        "checkpoint_sha256": "b6560440b2f2b55efaeb99c5ff1aa4c86fa7ab33b5ee19be86ad91e146a874df",
+        "checkpoint_keys": [
+          "schema",
+          "classes",
+          "state_dict",
+          "seed",
+          "hidden_units"
+        ],
+        "eval_mode_before_metrics": true,
+        "state_dict_shapes": {
+          "0.weight": [
+            1536
+          ],
+          "0.bias": [
+            1536
+          ],
+          "1.weight": [
+            192,
+            1536
+          ],
+          "1.bias": [
+            192
+          ],
+          "4.weight": [
+            2,
+            192
+          ],
+          "4.bias": [
+            2
+          ]
+        }
+      },
+      "metrics": {
+        "eval_mode": true,
+        "thresholds": [
+          0.7,
+          0.85
+        ],
+        "threshold_grid_values": [
+          0.55,
+          0.6,
+          0.65,
+          0.7,
+          0.75,
+          0.8,
+          0.85,
+          0.9
+        ],
+        "clean": {
+          "accuracy": 0.9541666666666667,
+          "macro_f1": 0.9541595040891806,
+          "non_overlap_accuracy": 0.9742268041237113,
+          "non_overlap_rows": 194,
+          "overlap_rows": 46,
+          "overlap_forced_abstain_rate": 1.0,
+          "selective": {
+            "0.70": {
+              "threshold": 0.7,
+              "coverage": 0.979381443298969,
+              "accuracy": 0.9789473684210527,
+              "rows": 190
+            },
+            "0.85": {
+              "threshold": 0.85,
+              "coverage": 0.8969072164948454,
+              "accuracy": 0.9827586206896551,
+              "rows": 174
+            }
+          },
+          "threshold_grid": [
+            {
+              "threshold": 0.55,
+              "coverage": 0.9948453608247423,
+              "accuracy": 0.9792746113989638,
+              "rows": 193
+            },
+            {
+              "threshold": 0.6,
+              "coverage": 0.9948453608247423,
+              "accuracy": 0.9792746113989638,
+              "rows": 193
+            },
+            {
+              "threshold": 0.65,
+              "coverage": 0.9845360824742269,
+              "accuracy": 0.9790575916230366,
+              "rows": 191
+            },
+            {
+              "threshold": 0.7,
+              "coverage": 0.979381443298969,
+              "accuracy": 0.9789473684210527,
+              "rows": 190
+            },
+            {
+              "threshold": 0.75,
+              "coverage": 0.9639175257731959,
+              "accuracy": 0.9786096256684492,
+              "rows": 187
+            },
+            {
+              "threshold": 0.8,
+              "coverage": 0.9484536082474226,
+              "accuracy": 0.9782608695652174,
+              "rows": 184
+            },
+            {
+              "threshold": 0.85,
+              "coverage": 0.8969072164948454,
+              "accuracy": 0.9827586206896551,
+              "rows": 174
+            },
+            {
+              "threshold": 0.9,
+              "coverage": 0.8608247422680413,
+              "accuracy": 0.9820359281437125,
+              "rows": 167
+            }
+          ]
+        },
+        "corrupt": {
+          "accuracy": 0.9208333333333333,
+          "macro_f1": 0.9207218484326918,
+          "non_overlap_accuracy": 0.9432989690721649,
+          "non_overlap_rows": 194,
+          "overlap_rows": 46,
+          "overlap_forced_abstain_rate": 1.0,
+          "selective": {
+            "0.70": {
+              "threshold": 0.7,
+              "coverage": 0.9329896907216495,
+              "accuracy": 0.9502762430939227,
+              "rows": 181
+            },
+            "0.85": {
+              "threshold": 0.85,
+              "coverage": 0.8402061855670103,
+              "accuracy": 0.9631901840490797,
+              "rows": 163
+            }
+          },
+          "threshold_grid": [
+            {
+              "threshold": 0.55,
+              "coverage": 0.9845360824742269,
+              "accuracy": 0.9476439790575916,
+              "rows": 191
+            },
+            {
+              "threshold": 0.6,
+              "coverage": 0.9742268041237113,
+              "accuracy": 0.9523809523809523,
+              "rows": 189
+            },
+            {
+              "threshold": 0.65,
+              "coverage": 0.9536082474226805,
+              "accuracy": 0.9513513513513514,
+              "rows": 185
+            },
+            {
+              "threshold": 0.7,
+              "coverage": 0.9329896907216495,
+              "accuracy": 0.9502762430939227,
+              "rows": 181
+            },
+            {
+              "threshold": 0.75,
+              "coverage": 0.9226804123711341,
+              "accuracy": 0.9497206703910615,
+              "rows": 179
+            },
+            {
+              "threshold": 0.8,
+              "coverage": 0.8969072164948454,
+              "accuracy": 0.9540229885057471,
+              "rows": 174
+            },
+            {
+              "threshold": 0.85,
+              "coverage": 0.8402061855670103,
+              "accuracy": 0.9631901840490797,
+              "rows": 163
+            },
+            {
+              "threshold": 0.9,
+              "coverage": 0.788659793814433,
+              "accuracy": 0.9673202614379085,
+              "rows": 153
+            }
+          ]
+        },
+        "clean_accuracy": 0.9541666666666667,
+        "clean_macro_f1": 0.9541595040891806,
+        "corrupt_accuracy": 0.9208333333333333,
+        "corrupt_macro_f1": 0.9207218484326918,
+        "non_overlap_rows": 194,
+        "overlap_rows": 46,
+        "overlap_forced_abstain_rate": 1.0,
+        "selective": {
+          "0.70": {
+            "clean": {
+              "threshold": 0.7,
+              "coverage": 0.979381443298969,
+              "accuracy": 0.9789473684210527,
+              "rows": 190
+            },
+            "corrupt": {
+              "threshold": 0.7,
+              "coverage": 0.9329896907216495,
+              "accuracy": 0.9502762430939227,
+              "rows": 181
+            }
+          },
+          "0.85": {
+            "clean": {
+              "threshold": 0.85,
+              "coverage": 0.8969072164948454,
+              "accuracy": 0.9827586206896551,
+              "rows": 174
+            },
+            "corrupt": {
+              "threshold": 0.85,
+              "coverage": 0.8402061855670103,
+              "accuracy": 0.9631901840490797,
+              "rows": 163
+            }
+          }
+        },
+        "threshold_grid": {
+          "clean": [
+            {
+              "threshold": 0.55,
+              "coverage": 0.9948453608247423,
+              "accuracy": 0.9792746113989638,
+              "rows": 193
+            },
+            {
+              "threshold": 0.6,
+              "coverage": 0.9948453608247423,
+              "accuracy": 0.9792746113989638,
+              "rows": 193
+            },
+            {
+              "threshold": 0.65,
+              "coverage": 0.9845360824742269,
+              "accuracy": 0.9790575916230366,
+              "rows": 191
+            },
+            {
+              "threshold": 0.7,
+              "coverage": 0.979381443298969,
+              "accuracy": 0.9789473684210527,
+              "rows": 190
+            },
+            {
+              "threshold": 0.75,
+              "coverage": 0.9639175257731959,
+              "accuracy": 0.9786096256684492,
+              "rows": 187
+            },
+            {
+              "threshold": 0.8,
+              "coverage": 0.9484536082474226,
+              "accuracy": 0.9782608695652174,
+              "rows": 184
+            },
+            {
+              "threshold": 0.85,
+              "coverage": 0.8969072164948454,
+              "accuracy": 0.9827586206896551,
+              "rows": 174
+            },
+            {
+              "threshold": 0.9,
+              "coverage": 0.8608247422680413,
+              "accuracy": 0.9820359281437125,
+              "rows": 167
+            }
+          ],
+          "corrupt": [
+            {
+              "threshold": 0.55,
+              "coverage": 0.9845360824742269,
+              "accuracy": 0.9476439790575916,
+              "rows": 191
+            },
+            {
+              "threshold": 0.6,
+              "coverage": 0.9742268041237113,
+              "accuracy": 0.9523809523809523,
+              "rows": 189
+            },
+            {
+              "threshold": 0.65,
+              "coverage": 0.9536082474226805,
+              "accuracy": 0.9513513513513514,
+              "rows": 185
+            },
+            {
+              "threshold": 0.7,
+              "coverage": 0.9329896907216495,
+              "accuracy": 0.9502762430939227,
+              "rows": 181
+            },
+            {
+              "threshold": 0.75,
+              "coverage": 0.9226804123711341,
+              "accuracy": 0.9497206703910615,
+              "rows": 179
+            },
+            {
+              "threshold": 0.8,
+              "coverage": 0.8969072164948454,
+              "accuracy": 0.9540229885057471,
+              "rows": 174
+            },
+            {
+              "threshold": 0.85,
+              "coverage": 0.8402061855670103,
+              "accuracy": 0.9631901840490797,
+              "rows": 163
+            },
+            {
+              "threshold": 0.9,
+              "coverage": 0.788659793814433,
+              "accuracy": 0.9673202614379085,
+              "rows": 153
+            }
+          ]
+        },
+        "latency": {
+          "p50_ms": 0.138787,
+          "p95_ms": 0.17215,
+          "p99_ms": 0.187887,
+          "samples": 200,
+          "warmup": 20,
+          "batch_size": 1,
+          "device": "cuda:0",
+          "head_only": true,
+          "includes_aggregation": false,
+          "operation": "student head.forward(batch=1)",
+          "measurement": "perf_counter_ns around one batch=1 operation with torch.cuda.synchronize; excludes ASR/text encoders and feature construction"
+        },
+        "p50_ms_head_only": 0.138787,
+        "p95_ms_head_only": 0.17215,
+        "p99_ms_head_only": 0.187887
+      },
+      "teacher_top6_metrics": {
+        "aggregation": "average_probabilities",
+        "head_count": 6,
+        "member_names": [
+          "retry3_seed213",
+          "retry3_seed214",
+          "consistency_seed227",
+          "consistency_seed228",
+          "weight2_seed229",
+          "weight2_seed230"
+        ],
+        "member_seeds": [
+          213,
+          214,
+          227,
+          228,
+          229,
+          230
+        ],
+        "member_checkpoint_sha256": [
+          "403aff777a7b8885dd2b1e54122bf7a5e7415fa492846136ab34c5e5c07b0262",
+          "5b4921caad16564b557ea6f2832ab0386d21a2241f0d26dd2b2af594283b6819",
+          "078b5ad9372124e18f953bde7b08cef527743f4c4c6df15f1014f795b93fbe41",
+          "219c0a49db0a06048ebf2393e4f71024b4304422124504b178e380057a69b0a7",
+          "02195f97b88c6a960ecb3fec539f61e88b1cceeeb79888ef96cc598bbc558fd6",
+          "e62b25211c10414914b82e90c9a6eccc6660d99d42e9e356fe4a90cf34d6ecc0"
+        ],
+        "total_checkpoint_bytes": 7182774,
+        "eval_mode": true,
+        "same_features_as_student": true,
+        "same_eval_corrupt_seed": 701,
+        "clean": {
+          "accuracy": 0.9583333333333334,
+          "macro_f1": 0.9583304396138621,
+          "non_overlap_accuracy": 0.9742268041237113,
+          "non_overlap_rows": 194,
+          "overlap_rows": 46,
+          "overlap_forced_abstain_rate": 1.0,
+          "selective": {
+            "0.70": {
+              "threshold": 0.7,
+              "coverage": 0.9484536082474226,
+              "accuracy": 0.9782608695652174,
+              "rows": 184
+            },
+            "0.85": {
+              "threshold": 0.85,
+              "coverage": 0.9020618556701031,
+              "accuracy": 0.9885714285714285,
+              "rows": 175
+            }
+          },
+          "threshold_grid": [
+            {
+              "threshold": 0.55,
+              "coverage": 0.9948453608247423,
+              "accuracy": 0.9792746113989638,
+              "rows": 193
+            },
+            {
+              "threshold": 0.6,
+              "coverage": 0.979381443298969,
+              "accuracy": 0.9789473684210527,
+              "rows": 190
+            },
+            {
+              "threshold": 0.65,
+              "coverage": 0.9690721649484536,
+              "accuracy": 0.9787234042553191,
+              "rows": 188
+            },
+            {
+              "threshold": 0.7,
+              "coverage": 0.9484536082474226,
+              "accuracy": 0.9782608695652174,
+              "rows": 184
+            },
+            {
+              "threshold": 0.75,
+              "coverage": 0.9381443298969072,
+              "accuracy": 0.978021978021978,
+              "rows": 182
+            },
+            {
+              "threshold": 0.8,
+              "coverage": 0.9329896907216495,
+              "accuracy": 0.9779005524861878,
+              "rows": 181
+            },
+            {
+              "threshold": 0.85,
+              "coverage": 0.9020618556701031,
+              "accuracy": 0.9885714285714285,
+              "rows": 175
+            },
+            {
+              "threshold": 0.9,
+              "coverage": 0.8556701030927835,
+              "accuracy": 0.9879518072289156,
+              "rows": 166
+            }
+          ]
+        },
+        "corrupt": {
+          "accuracy": 0.925,
+          "macro_f1": 0.9249791608780217,
+          "non_overlap_accuracy": 0.9381443298969072,
+          "non_overlap_rows": 194,
+          "overlap_rows": 46,
+          "overlap_forced_abstain_rate": 1.0,
+          "selective": {
+            "0.70": {
+              "threshold": 0.7,
+              "coverage": 0.8917525773195877,
+              "accuracy": 0.9595375722543352,
+              "rows": 173
+            },
+            "0.85": {
+              "threshold": 0.85,
+              "coverage": 0.7680412371134021,
+              "accuracy": 0.9731543624161074,
+              "rows": 149
+            }
+          },
+          "threshold_grid": [
+            {
+              "threshold": 0.55,
+              "coverage": 0.9690721649484536,
+              "accuracy": 0.9414893617021277,
+              "rows": 188
+            },
+            {
+              "threshold": 0.6,
+              "coverage": 0.9587628865979382,
+              "accuracy": 0.946236559139785,
+              "rows": 186
+            },
+            {
+              "threshold": 0.65,
+              "coverage": 0.9432989690721649,
+              "accuracy": 0.9562841530054644,
+              "rows": 183
+            },
+            {
+              "threshold": 0.7,
+              "coverage": 0.8917525773195877,
+              "accuracy": 0.9595375722543352,
+              "rows": 173
+            },
+            {
+              "threshold": 0.75,
+              "coverage": 0.8556701030927835,
+              "accuracy": 0.963855421686747,
+              "rows": 166
+            },
+            {
+              "threshold": 0.8,
+              "coverage": 0.8144329896907216,
+              "accuracy": 0.9620253164556962,
+              "rows": 158
+            },
+            {
+              "threshold": 0.85,
+              "coverage": 0.7680412371134021,
+              "accuracy": 0.9731543624161074,
+              "rows": 149
+            },
+            {
+              "threshold": 0.9,
+              "coverage": 0.7319587628865979,
+              "accuracy": 0.9788732394366197,
+              "rows": 142
+            }
+          ]
+        },
+        "clean_accuracy": 0.9583333333333334,
+        "clean_macro_f1": 0.9583304396138621,
+        "corrupt_accuracy": 0.925,
+        "corrupt_macro_f1": 0.9249791608780217,
+        "latency": {
+          "p50_ms": 0.37117,
+          "p95_ms": 0.387714,
+          "p99_ms": 0.421355,
+          "samples": 200,
+          "warmup": 20,
+          "batch_size": 1,
+          "device": "cuda:0",
+          "head_only": true,
+          "includes_aggregation": true,
+          "operation": "6x teacher head.forward(batch=1) -> stack -> softmax -> mean probabilities",
+          "measurement": "perf_counter_ns around one batch=1 operation with torch.cuda.synchronize; excludes ASR/text encoders and feature construction"
+        },
+        "p50_ms_head_only": 0.37117,
+        "p95_ms_head_only": 0.387714,
+        "p99_ms_head_only": 0.421355
+      },
+      "teacher_best_single_metrics": {
+        "name": "consistency_seed228",
+        "family": "consistency",
+        "seed": 228,
+        "checkpoint_sha256": "219c0a49db0a06048ebf2393e4f71024b4304422124504b178e380057a69b0a7",
+        "checkpoint_bytes": 1197129,
+        "parameter_count": 298562,
+        "head_count": 1,
+        "aggregation": "single_head_softmax",
+        "eval_mode": true,
+        "same_features_as_student": true,
+        "same_eval_corrupt_seed": 701,
+        "clean": {
+          "accuracy": 0.9541666666666667,
+          "macro_f1": 0.9541595040891806,
+          "non_overlap_accuracy": 0.9742268041237113,
+          "non_overlap_rows": 194,
+          "overlap_rows": 46,
+          "overlap_forced_abstain_rate": 1.0,
+          "selective": {
+            "0.70": {
+              "threshold": 0.7,
+              "coverage": 0.9742268041237113,
+              "accuracy": 0.9735449735449735,
+              "rows": 189
+            },
+            "0.85": {
+              "threshold": 0.85,
+              "coverage": 0.8917525773195877,
+              "accuracy": 0.976878612716763,
+              "rows": 173
+            }
+          },
+          "threshold_grid": [
+            {
+              "threshold": 0.55,
+              "coverage": 0.9948453608247423,
+              "accuracy": 0.9740932642487047,
+              "rows": 193
+            },
+            {
+              "threshold": 0.6,
+              "coverage": 0.9845360824742269,
+              "accuracy": 0.9738219895287958,
+              "rows": 191
+            },
+            {
+              "threshold": 0.65,
+              "coverage": 0.9845360824742269,
+              "accuracy": 0.9738219895287958,
+              "rows": 191
+            },
+            {
+              "threshold": 0.7,
+              "coverage": 0.9742268041237113,
+              "accuracy": 0.9735449735449735,
+              "rows": 189
+            },
+            {
+              "threshold": 0.75,
+              "coverage": 0.9484536082474226,
+              "accuracy": 0.9728260869565217,
+              "rows": 184
+            },
+            {
+              "threshold": 0.8,
+              "coverage": 0.9226804123711341,
+              "accuracy": 0.9720670391061452,
+              "rows": 179
+            },
+            {
+              "threshold": 0.85,
+              "coverage": 0.8917525773195877,
+              "accuracy": 0.976878612716763,
+              "rows": 173
+            },
+            {
+              "threshold": 0.9,
+              "coverage": 0.8608247422680413,
+              "accuracy": 0.9760479041916168,
+              "rows": 167
+            }
+          ]
+        },
+        "corrupt": {
+          "accuracy": 0.9166666666666666,
+          "macro_f1": 0.9166435120866907,
+          "non_overlap_accuracy": 0.9329896907216495,
+          "non_overlap_rows": 194,
+          "overlap_rows": 46,
+          "overlap_forced_abstain_rate": 1.0,
+          "selective": {
+            "0.70": {
+              "threshold": 0.7,
+              "coverage": 0.9484536082474226,
+              "accuracy": 0.9510869565217391,
+              "rows": 184
+            },
+            "0.85": {
+              "threshold": 0.85,
+              "coverage": 0.9020618556701031,
+              "accuracy": 0.9542857142857143,
+              "rows": 175
+            }
+          },
+          "threshold_grid": [
+            {
+              "threshold": 0.55,
+              "coverage": 0.979381443298969,
+              "accuracy": 0.9421052631578948,
+              "rows": 190
+            },
+            {
+              "threshold": 0.6,
+              "coverage": 0.9639175257731959,
+              "accuracy": 0.946524064171123,
+              "rows": 187
+            },
+            {
+              "threshold": 0.65,
+              "coverage": 0.9536082474226805,
+              "accuracy": 0.9513513513513514,
+              "rows": 185
+            },
+            {
+              "threshold": 0.7,
+              "coverage": 0.9484536082474226,
+              "accuracy": 0.9510869565217391,
+              "rows": 184
+            },
+            {
+              "threshold": 0.75,
+              "coverage": 0.9381443298969072,
+              "accuracy": 0.9505494505494505,
+              "rows": 182
+            },
+            {
+              "threshold": 0.8,
+              "coverage": 0.9123711340206185,
+              "accuracy": 0.9491525423728814,
+              "rows": 177
+            },
+            {
+              "threshold": 0.85,
+              "coverage": 0.9020618556701031,
+              "accuracy": 0.9542857142857143,
+              "rows": 175
+            },
+            {
+              "threshold": 0.9,
+              "coverage": 0.865979381443299,
+              "accuracy": 0.9702380952380952,
+              "rows": 168
+            }
+          ]
+        },
+        "clean_accuracy": 0.9541666666666667,
+        "clean_macro_f1": 0.9541595040891806,
+        "corrupt_accuracy": 0.9166666666666666,
+        "corrupt_macro_f1": 0.9166435120866907,
+        "latency": {
+          "p50_ms": 0.061536,
+          "p95_ms": 0.07525,
+          "p99_ms": 0.077296,
+          "samples": 200,
+          "warmup": 20,
+          "batch_size": 1,
+          "device": "cuda:0",
+          "head_only": true,
+          "includes_aggregation": false,
+          "operation": "teacher single head.forward(batch=1)",
+          "measurement": "perf_counter_ns around one batch=1 operation with torch.cuda.synchronize; excludes ASR/text encoders and feature construction"
+        },
+        "p50_ms_head_only": 0.061536,
+        "p95_ms_head_only": 0.07525,
+        "p99_ms_head_only": 0.077296,
+        "selection_rule": "post-hoc descriptive comparator among the 6 teacher single heads: maximize mean(clean accuracy, corrupt accuracy), tie-break clean accuracy, corrupt accuracy, lower seed; not used to tune the student or select a deployment model",
+        "selection_is_validation_post_hoc": true,
+        "selection_used_for_student_hyperparameters": false,
+        "all_single_heads_reported": true,
+        "all_single_head_names": [
+          "retry3_seed213",
+          "retry3_seed214",
+          "consistency_seed227",
+          "consistency_seed228",
+          "weight2_seed229",
+          "weight2_seed230"
+        ]
+      },
+      "comparison": {
+        "delta_definition": "student minus reference (positive = student higher/larger; checkpoint_bytes_delta positive = student larger)",
+        "student_vs_teacher_top6": {
+          "reference": "teacher_top6_average_probabilities",
+          "clean_accuracy_delta": -0.004166666666666652,
+          "clean_macro_f1_delta": -0.004170935524681507,
+          "clean_non_overlap_accuracy_delta": 0.0,
+          "corrupt_accuracy_delta": -0.004166666666666763,
+          "corrupt_macro_f1_delta": -0.004257312445329897,
+          "corrupt_non_overlap_accuracy_delta": 0.005154639175257714,
+          "clean_selective_delta": {
+            "0.70": {
+              "coverage_delta": 0.030927835051546393,
+              "accuracy_delta": 0.0006864988558352714,
+              "coverage": 0.979381443298969,
+              "accuracy": 0.9789473684210527,
+              "reference_coverage": 0.9484536082474226,
+              "reference_accuracy": 0.9782608695652174
+            },
+            "0.85": {
+              "coverage_delta": -0.005154639175257714,
+              "accuracy_delta": -0.0058128078817734075,
+              "coverage": 0.8969072164948454,
+              "accuracy": 0.9827586206896551,
+              "reference_coverage": 0.9020618556701031,
+              "reference_accuracy": 0.9885714285714285
+            }
+          },
+          "corrupt_selective_delta": {
+            "0.70": {
+              "coverage_delta": 0.04123711340206182,
+              "accuracy_delta": -0.009261329160412557,
+              "coverage": 0.9329896907216495,
+              "accuracy": 0.9502762430939227,
+              "reference_coverage": 0.8917525773195877,
+              "reference_accuracy": 0.9595375722543352
+            },
+            "0.85": {
+              "coverage_delta": 0.07216494845360821,
+              "accuracy_delta": -0.009964178367027676,
+              "coverage": 0.8402061855670103,
+              "accuracy": 0.9631901840490797,
+              "reference_coverage": 0.7680412371134021,
+              "reference_accuracy": 0.9731543624161074
+            }
+          },
+          "latency_delta_ms": {
+            "p50": -0.232383,
+            "p95": -0.215564,
+            "p99": -0.23346799999999998
+          },
+          "checkpoint_bytes_delta": -5985837,
+          "checkpoint_bytes_ratio": 0.16663993604699243,
+          "sizes": {
+            "left_checkpoint_bytes": 1196937,
+            "right_checkpoint_bytes": 7182774
+          },
+          "latencies_ms": {
+            "left_p50": 0.138787,
+            "left_p95": 0.17215,
+            "left_p99": 0.187887,
+            "right_p50": 0.37117,
+            "right_p95": 0.387714,
+            "right_p99": 0.421355
+          }
+        },
+        "student_vs_teacher_best_single": {
+          "reference_name": "consistency_seed228",
+          "reference_seed": 228,
+          "clean_accuracy_delta": 0.0,
+          "clean_macro_f1_delta": 0.0,
+          "clean_non_overlap_accuracy_delta": 0.0,
+          "corrupt_accuracy_delta": 0.004166666666666652,
+          "corrupt_macro_f1_delta": 0.004078336346001077,
+          "corrupt_non_overlap_accuracy_delta": 0.010309278350515427,
+          "clean_selective_delta": {
+            "0.70": {
+              "coverage_delta": 0.005154639175257714,
+              "accuracy_delta": 0.005402394876079186,
+              "coverage": 0.979381443298969,
+              "accuracy": 0.9789473684210527,
+              "reference_coverage": 0.9742268041237113,
+              "reference_accuracy": 0.9735449735449735
+            },
+            "0.85": {
+              "coverage_delta": 0.005154639175257714,
+              "accuracy_delta": 0.005880007972892121,
+              "coverage": 0.8969072164948454,
+              "accuracy": 0.9827586206896551,
+              "reference_coverage": 0.8917525773195877,
+              "reference_accuracy": 0.976878612716763
+            }
+          },
+          "corrupt_selective_delta": {
+            "0.70": {
+              "coverage_delta": -0.015463917525773141,
+              "accuracy_delta": -0.0008107134278164674,
+              "coverage": 0.9329896907216495,
+              "accuracy": 0.9502762430939227,
+              "reference_coverage": 0.9484536082474226,
+              "reference_accuracy": 0.9510869565217391
+            },
+            "0.85": {
+              "coverage_delta": -0.061855670103092786,
+              "accuracy_delta": 0.008904469763365452,
+              "coverage": 0.8402061855670103,
+              "accuracy": 0.9631901840490797,
+              "reference_coverage": 0.9020618556701031,
+              "reference_accuracy": 0.9542857142857143
+            }
+          },
+          "latency_delta_ms": {
+            "p50": 0.07725099999999999,
+            "p95": 0.0969,
+            "p99": 0.110591
+          },
+          "checkpoint_bytes_delta": -192,
+          "checkpoint_bytes_ratio": 0.9998396162819546,
+          "sizes": {
+            "left_checkpoint_bytes": 1196937,
+            "right_checkpoint_bytes": 1197129
+          },
+          "latencies_ms": {
+            "left_p50": 0.138787,
+            "left_p95": 0.17215,
+            "left_p99": 0.187887,
+            "right_p50": 0.061536,
+            "right_p95": 0.07525,
+            "right_p99": 0.077296
+          }
+        },
+        "student_vs_best_clean_single": {
+          "reference_name": "retry3_seed213",
+          "reference_seed": 213,
+          "clean_accuracy_delta": 0.0,
+          "clean_macro_f1_delta": -6.366846078798005e-06,
+          "clean_non_overlap_accuracy_delta": 0.005154639175257714,
+          "corrupt_accuracy_delta": 0.08749999999999991,
+          "corrupt_macro_f1_delta": 0.08936776228273735,
+          "corrupt_non_overlap_accuracy_delta": 0.09793814432989689,
+          "clean_selective_delta": {
+            "0.70": {
+              "coverage_delta": 0.010309278350515427,
+              "accuracy_delta": 0.00022396416573355893,
+              "coverage": 0.979381443298969,
+              "accuracy": 0.9789473684210527,
+              "reference_coverage": 0.9690721649484536,
+              "reference_accuracy": 0.9787234042553191
+            },
+            "0.85": {
+              "coverage_delta": -0.04123711340206182,
+              "accuracy_delta": -0.0007578628268283261,
+              "coverage": 0.8969072164948454,
+              "accuracy": 0.9827586206896551,
+              "reference_coverage": 0.9381443298969072,
+              "reference_accuracy": 0.9835164835164835
+            }
+          },
+          "corrupt_selective_delta": {
+            "0.70": {
+              "coverage_delta": 0.0,
+              "accuracy_delta": 0.07734806629834257,
+              "coverage": 0.9329896907216495,
+              "accuracy": 0.9502762430939227,
+              "reference_coverage": 0.9329896907216495,
+              "reference_accuracy": 0.8729281767955801
+            },
+            "0.85": {
+              "coverage_delta": -0.020618556701030966,
+              "accuracy_delta": 0.07097461518680426,
+              "coverage": 0.8402061855670103,
+              "accuracy": 0.9631901840490797,
+              "reference_coverage": 0.8608247422680413,
+              "reference_accuracy": 0.8922155688622755
+            }
+          },
+          "latency_delta_ms": {
+            "p50": 0.03626199999999999,
+            "p95": 0.053469,
+            "p99": 0.06270799999999999
+          },
+          "checkpoint_bytes_delta": -192,
+          "checkpoint_bytes_ratio": 0.9998396162819546,
+          "sizes": {
+            "left_checkpoint_bytes": 1196937,
+            "right_checkpoint_bytes": 1197129
+          },
+          "latencies_ms": {
+            "left_p50": 0.138787,
+            "left_p95": 0.17215,
+            "left_p99": 0.187887,
+            "right_p50": 0.102525,
+            "right_p95": 0.118681,
+            "right_p99": 0.125179
+          }
+        },
+        "student_vs_best_corrupt_single": {
+          "reference_name": "consistency_seed227",
+          "reference_seed": 227,
+          "clean_accuracy_delta": 0.008333333333333415,
+          "clean_macro_f1_delta": 0.008327111165692402,
+          "clean_non_overlap_accuracy_delta": 0.015463917525773141,
+          "corrupt_accuracy_delta": 0.0,
+          "corrupt_macro_f1_delta": -0.00011011045548336984,
+          "corrupt_non_overlap_accuracy_delta": 0.010309278350515427,
+          "clean_selective_delta": {
+            "0.70": {
+              "coverage_delta": 0.010309278350515427,
+              "accuracy_delta": 0.005543113101903696,
+              "coverage": 0.979381443298969,
+              "accuracy": 0.9789473684210527,
+              "reference_coverage": 0.9690721649484536,
+              "reference_accuracy": 0.973404255319149
+            },
+            "0.85": {
+              "coverage_delta": -0.010309278350515427,
+              "accuracy_delta": -0.00019592476489027622,
+              "coverage": 0.8969072164948454,
+              "accuracy": 0.9827586206896551,
+              "reference_coverage": 0.9072164948453608,
+              "reference_accuracy": 0.9829545454545454
+            }
+          },
+          "corrupt_selective_delta": {
+            "0.70": {
+              "coverage_delta": -0.03608247422680411,
+              "accuracy_delta": 0.008786881391794954,
+              "coverage": 0.9329896907216495,
+              "accuracy": 0.9502762430939227,
+              "reference_coverage": 0.9690721649484536,
+              "reference_accuracy": 0.9414893617021277
+            },
+            "0.85": {
+              "coverage_delta": -0.05670103092783507,
+              "accuracy_delta": -0.013821310203793846,
+              "coverage": 0.8402061855670103,
+              "accuracy": 0.9631901840490797,
+              "reference_coverage": 0.8969072164948454,
+              "reference_accuracy": 0.9770114942528736
+            }
+          },
+          "latency_delta_ms": {
+            "p50": 0.06298,
+            "p95": 0.092704,
+            "p99": 0.103862
+          },
+          "checkpoint_bytes_delta": -192,
+          "checkpoint_bytes_ratio": 0.9998396162819546,
+          "sizes": {
+            "left_checkpoint_bytes": 1196937,
+            "right_checkpoint_bytes": 1197129
+          },
+          "latencies_ms": {
+            "left_p50": 0.138787,
+            "left_p95": 0.17215,
+            "left_p99": 0.187887,
+            "right_p50": 0.075807,
+            "right_p95": 0.079446,
+            "right_p99": 0.084025
+          }
+        },
+        "teacher_top6_vs_best_single": {
+          "left": "teacher_top6_average_probabilities",
+          "right_name": "consistency_seed228",
+          "right_seed": 228,
+          "clean_accuracy_delta": 0.004166666666666652,
+          "clean_macro_f1_delta": 0.004170935524681507,
+          "clean_non_overlap_accuracy_delta": 0.0,
+          "corrupt_accuracy_delta": 0.008333333333333415,
+          "corrupt_macro_f1_delta": 0.008335648791330974,
+          "corrupt_non_overlap_accuracy_delta": 0.005154639175257714,
+          "clean_selective_delta": {
+            "0.70": {
+              "coverage_delta": -0.02577319587628868,
+              "accuracy_delta": 0.004715896020243915,
+              "coverage": 0.9484536082474226,
+              "accuracy": 0.9782608695652174,
+              "reference_coverage": 0.9742268041237113,
+              "reference_accuracy": 0.9735449735449735
+            },
+            "0.85": {
+              "coverage_delta": 0.010309278350515427,
+              "accuracy_delta": 0.011692815854665528,
+              "coverage": 0.9020618556701031,
+              "accuracy": 0.9885714285714285,
+              "reference_coverage": 0.8917525773195877,
+              "reference_accuracy": 0.976878612716763
+            }
+          },
+          "corrupt_selective_delta": {
+            "0.70": {
+              "coverage_delta": -0.05670103092783496,
+              "accuracy_delta": 0.00845061573259609,
+              "coverage": 0.8917525773195877,
+              "accuracy": 0.9595375722543352,
+              "reference_coverage": 0.9484536082474226,
+              "reference_accuracy": 0.9510869565217391
+            },
+            "0.85": {
+              "coverage_delta": -0.134020618556701,
+              "accuracy_delta": 0.01886864813039313,
+              "coverage": 0.7680412371134021,
+              "accuracy": 0.9731543624161074,
+              "reference_coverage": 0.9020618556701031,
+              "reference_accuracy": 0.9542857142857143
+            }
+          },
+          "latency_delta_ms": {
+            "p50": 0.309634,
+            "p95": 0.312464,
+            "p99": 0.344059
+          },
+          "checkpoint_bytes_delta": 5985645,
+          "checkpoint_bytes_ratio": 6.0,
+          "sizes": {
+            "left_checkpoint_bytes": 7182774,
+            "right_checkpoint_bytes": 1197129
+          },
+          "latencies_ms": {
+            "left_p50": 0.37117,
+            "left_p95": 0.387714,
+            "left_p99": 0.421355,
+            "right_p50": 0.061536,
+            "right_p95": 0.07525,
+            "right_p99": 0.077296
+          }
+        },
+        "reference_identities": {
+          "teacher_top6": {
+            "aggregation": "average_probabilities",
+            "head_count": 6,
+            "member_names": [
+              "retry3_seed213",
+              "retry3_seed214",
+              "consistency_seed227",
+              "consistency_seed228",
+              "weight2_seed229",
+              "weight2_seed230"
+            ],
+            "total_checkpoint_bytes": 7182774
+          },
+          "teacher_best_single": {
+            "name": "consistency_seed228",
+            "seed": 228,
+            "checkpoint_bytes": 1197129
+          },
+          "best_clean_single": {
+            "name": "retry3_seed213",
+            "seed": 213
+          },
+          "best_corrupt_single": {
+            "name": "consistency_seed227",
+            "seed": 227
+          }
+        }
+      },
+      "contract": {
+        "query_or_none_only": true,
+        "partial_status": "defer",
+        "stale_status": "abstain",
+        "cancelled_status": "abstain",
+        "low_confidence_status": "abstain",
+        "overlap_status": "abstain",
+        "stop_mapping": "none",
+        "redirect_mapping": "none",
+        "stop_status": "none",
+        "redirect_status": "none",
+        "execution_authorized": false,
+        "effect_free": true,
+        "effect_invoked": false,
+        "consistency_augmentation": true,
+        "low_confidence_thresholds": [
+          0.7,
+          0.85
+        ]
+      },
+      "limitations": [
+        "The same 240-row validation split is reused for evaluation and teacher/single-head comparison; no fresh held-out test set was collected; there is no new calibration-training conclusion.",
+        "Teacher heads were trained on the same 500-row training split used to distill the student; teacher soft labels and student share the same training rows, so teacher-student comparisons are not independent and carry same-source bias.",
+        "Corruptions are bounded synthetic transcript perturbations (word deletion, neutral uh substitution, half-prefix truncation, local word repetition), not real microphone or streaming ASR errors.",
+        "Decoder transcripts are generated offline in batches by Whisper generate, not from streaming decoding; latency measures only the student head on precomputed 1536-d features and excludes ASR/text encoders.",
+        "No cross-dataset or out-of-domain generalization was evaluated; results are limited to this SLUE-HVB slice (240 validation rows: 194 non-overlap, 46 overlap forced abstain).",
+        "Evaluation is deterministic eval-mode (head.eval(); Dropout(0.10) inactive; torch.inference_mode) on the same eval features and corrupt seed; training-time Dropout(0.10) is active only during optimization.",
+        "Historical published 192 consistency heads were evaluated without head.eval() (train mode, dropout active); compact hidden-128 heads use a different hidden size and 803145-byte checkpoint and seed-derived corruption; those published numbers are cited only with these caveats and are not bitwise comparators here.",
+        "No early stopping, validation-based hyperparameter search, threshold optimization, or other validation-based selection was used; epochs=35, batch=32, lr=0.002, weight_decay=0.02, class weights [1,1.25], label smoothing 0.02, query_weight 1.25, corrupt CE 0.65, KD 1.0, consistency 0.25 and thresholds 0.70/0.85 plus the grid were predeclared.",
+        "Teacher single-head metrics are recomputed on the student shared feature pass (text batch 128) rather than family-native text batch sizes; this can differ slightly from the PR #1208 ensemble-eval numbers.",
+        "The best-single teacher is a descriptive post-hoc comparator among 6 teacher heads chosen by mean clean/corrupt accuracy on the same validation rows; it is not used for student tuning or deployment selection.",
+        "Outputs are offline, advisory, effect-free evidence for a single-head cost/Pareto study only; no default model or contract was changed and execution is not authorized."
+      ]
+    },
+    {
+      "task_id": "hvb-asr-calibrated-small-gpuhub-b-20270101",
+      "resource": "gpuhub-b",
+      "seed": 234,
+      "corrupt_seed": 702,
+      "checkpoint_bytes": 1196937,
+      "checkpoint_sha256": "2098a76a2d1cc3a4b3f8a95bb8d179914653efb4502a1ef257727208e3b9214f",
+      "result_json_sha256": "e2ecf0569647f788b88b3d20ffceca5eeb70ba9f0fa32e29ec653dc22a8a377b",
+      "student": {
+        "architecture": "LayerNorm(1536) -> Linear(1536,192) -> GELU -> Dropout(0.10) -> Linear(192,2)",
+        "hidden_units": 192,
+        "dropout": 0.1,
+        "parameter_count": 298562,
+        "checkpoint_bytes": 1196937,
+        "checkpoint_sha256": "2098a76a2d1cc3a4b3f8a95bb8d179914653efb4502a1ef257727208e3b9214f",
+        "checkpoint_keys": [
+          "schema",
+          "classes",
+          "state_dict",
+          "seed",
+          "hidden_units"
+        ],
+        "eval_mode_before_metrics": true,
+        "state_dict_shapes": {
+          "0.weight": [
+            1536
+          ],
+          "0.bias": [
+            1536
+          ],
+          "1.weight": [
+            192,
+            1536
+          ],
+          "1.bias": [
+            192
+          ],
+          "4.weight": [
+            2,
+            192
+          ],
+          "4.bias": [
+            2
+          ]
+        }
+      },
+      "metrics": {
+        "eval_mode": true,
+        "thresholds": [
+          0.7,
+          0.85
+        ],
+        "threshold_grid_values": [
+          0.55,
+          0.6,
+          0.65,
+          0.7,
+          0.75,
+          0.8,
+          0.85,
+          0.9
+        ],
+        "clean": {
+          "accuracy": 0.9541666666666667,
+          "macro_f1": 0.9541595040891806,
+          "non_overlap_accuracy": 0.9742268041237113,
+          "non_overlap_rows": 194,
+          "overlap_rows": 46,
+          "overlap_forced_abstain_rate": 1.0,
+          "selective": {
+            "0.70": {
+              "threshold": 0.7,
+              "coverage": 0.9690721649484536,
+              "accuracy": 0.9787234042553191,
+              "rows": 188
+            },
+            "0.85": {
+              "threshold": 0.85,
+              "coverage": 0.9123711340206185,
+              "accuracy": 0.9774011299435028,
+              "rows": 177
+            }
+          },
+          "threshold_grid": [
+            {
+              "threshold": 0.55,
+              "coverage": 0.9896907216494846,
+              "accuracy": 0.9791666666666666,
+              "rows": 192
+            },
+            {
+              "threshold": 0.6,
+              "coverage": 0.9845360824742269,
+              "accuracy": 0.9790575916230366,
+              "rows": 191
+            },
+            {
+              "threshold": 0.65,
+              "coverage": 0.9742268041237113,
+              "accuracy": 0.9788359788359788,
+              "rows": 189
+            },
+            {
+              "threshold": 0.7,
+              "coverage": 0.9690721649484536,
+              "accuracy": 0.9787234042553191,
+              "rows": 188
+            },
+            {
+              "threshold": 0.75,
+              "coverage": 0.9536082474226805,
+              "accuracy": 0.9783783783783784,
+              "rows": 185
+            },
+            {
+              "threshold": 0.8,
+              "coverage": 0.9329896907216495,
+              "accuracy": 0.9779005524861878,
+              "rows": 181
+            },
+            {
+              "threshold": 0.85,
+              "coverage": 0.9123711340206185,
+              "accuracy": 0.9774011299435028,
+              "rows": 177
+            },
+            {
+              "threshold": 0.9,
+              "coverage": 0.8865979381443299,
+              "accuracy": 0.9767441860465116,
+              "rows": 172
+            }
+          ]
+        },
+        "corrupt": {
+          "accuracy": 0.9125,
+          "macro_f1": 0.9124255008601067,
+          "non_overlap_accuracy": 0.9278350515463918,
+          "non_overlap_rows": 194,
+          "overlap_rows": 46,
+          "overlap_forced_abstain_rate": 1.0,
+          "selective": {
+            "0.70": {
+              "threshold": 0.7,
+              "coverage": 0.9329896907216495,
+              "accuracy": 0.9447513812154696,
+              "rows": 181
+            },
+            "0.85": {
+              "threshold": 0.85,
+              "coverage": 0.8402061855670103,
+              "accuracy": 0.950920245398773,
+              "rows": 163
+            }
+          },
+          "threshold_grid": [
+            {
+              "threshold": 0.55,
+              "coverage": 0.9742268041237113,
+              "accuracy": 0.9417989417989417,
+              "rows": 189
+            },
+            {
+              "threshold": 0.6,
+              "coverage": 0.9690721649484536,
+              "accuracy": 0.9414893617021277,
+              "rows": 188
+            },
+            {
+              "threshold": 0.65,
+              "coverage": 0.9484536082474226,
+              "accuracy": 0.9456521739130435,
+              "rows": 184
+            },
+            {
+              "threshold": 0.7,
+              "coverage": 0.9329896907216495,
+              "accuracy": 0.9447513812154696,
+              "rows": 181
+            },
+            {
+              "threshold": 0.75,
+              "coverage": 0.8865979381443299,
+              "accuracy": 0.9418604651162791,
+              "rows": 172
+            },
+            {
+              "threshold": 0.8,
+              "coverage": 0.8556701030927835,
+              "accuracy": 0.9457831325301205,
+              "rows": 166
+            },
+            {
+              "threshold": 0.85,
+              "coverage": 0.8402061855670103,
+              "accuracy": 0.950920245398773,
+              "rows": 163
+            },
+            {
+              "threshold": 0.9,
+              "coverage": 0.788659793814433,
+              "accuracy": 0.9607843137254902,
+              "rows": 153
+            }
+          ]
+        },
+        "clean_accuracy": 0.9541666666666667,
+        "clean_macro_f1": 0.9541595040891806,
+        "corrupt_accuracy": 0.9125,
+        "corrupt_macro_f1": 0.9124255008601067,
+        "non_overlap_rows": 194,
+        "overlap_rows": 46,
+        "overlap_forced_abstain_rate": 1.0,
+        "selective": {
+          "0.70": {
+            "clean": {
+              "threshold": 0.7,
+              "coverage": 0.9690721649484536,
+              "accuracy": 0.9787234042553191,
+              "rows": 188
+            },
+            "corrupt": {
+              "threshold": 0.7,
+              "coverage": 0.9329896907216495,
+              "accuracy": 0.9447513812154696,
+              "rows": 181
+            }
+          },
+          "0.85": {
+            "clean": {
+              "threshold": 0.85,
+              "coverage": 0.9123711340206185,
+              "accuracy": 0.9774011299435028,
+              "rows": 177
+            },
+            "corrupt": {
+              "threshold": 0.85,
+              "coverage": 0.8402061855670103,
+              "accuracy": 0.950920245398773,
+              "rows": 163
+            }
+          }
+        },
+        "threshold_grid": {
+          "clean": [
+            {
+              "threshold": 0.55,
+              "coverage": 0.9896907216494846,
+              "accuracy": 0.9791666666666666,
+              "rows": 192
+            },
+            {
+              "threshold": 0.6,
+              "coverage": 0.9845360824742269,
+              "accuracy": 0.9790575916230366,
+              "rows": 191
+            },
+            {
+              "threshold": 0.65,
+              "coverage": 0.9742268041237113,
+              "accuracy": 0.9788359788359788,
+              "rows": 189
+            },
+            {
+              "threshold": 0.7,
+              "coverage": 0.9690721649484536,
+              "accuracy": 0.9787234042553191,
+              "rows": 188
+            },
+            {
+              "threshold": 0.75,
+              "coverage": 0.9536082474226805,
+              "accuracy": 0.9783783783783784,
+              "rows": 185
+            },
+            {
+              "threshold": 0.8,
+              "coverage": 0.9329896907216495,
+              "accuracy": 0.9779005524861878,
+              "rows": 181
+            },
+            {
+              "threshold": 0.85,
+              "coverage": 0.9123711340206185,
+              "accuracy": 0.9774011299435028,
+              "rows": 177
+            },
+            {
+              "threshold": 0.9,
+              "coverage": 0.8865979381443299,
+              "accuracy": 0.9767441860465116,
+              "rows": 172
+            }
+          ],
+          "corrupt": [
+            {
+              "threshold": 0.55,
+              "coverage": 0.9742268041237113,
+              "accuracy": 0.9417989417989417,
+              "rows": 189
+            },
+            {
+              "threshold": 0.6,
+              "coverage": 0.9690721649484536,
+              "accuracy": 0.9414893617021277,
+              "rows": 188
+            },
+            {
+              "threshold": 0.65,
+              "coverage": 0.9484536082474226,
+              "accuracy": 0.9456521739130435,
+              "rows": 184
+            },
+            {
+              "threshold": 0.7,
+              "coverage": 0.9329896907216495,
+              "accuracy": 0.9447513812154696,
+              "rows": 181
+            },
+            {
+              "threshold": 0.75,
+              "coverage": 0.8865979381443299,
+              "accuracy": 0.9418604651162791,
+              "rows": 172
+            },
+            {
+              "threshold": 0.8,
+              "coverage": 0.8556701030927835,
+              "accuracy": 0.9457831325301205,
+              "rows": 166
+            },
+            {
+              "threshold": 0.85,
+              "coverage": 0.8402061855670103,
+              "accuracy": 0.950920245398773,
+              "rows": 163
+            },
+            {
+              "threshold": 0.9,
+              "coverage": 0.788659793814433,
+              "accuracy": 0.9607843137254902,
+              "rows": 153
+            }
+          ]
+        },
+        "latency": {
+          "p50_ms": 0.145127,
+          "p95_ms": 0.181028,
+          "p99_ms": 0.189496,
+          "samples": 200,
+          "warmup": 20,
+          "batch_size": 1,
+          "device": "cuda:0",
+          "head_only": true,
+          "includes_aggregation": false,
+          "operation": "student head.forward(batch=1)",
+          "measurement": "perf_counter_ns around one batch=1 operation with torch.cuda.synchronize; excludes ASR/text encoders and feature construction"
+        },
+        "p50_ms_head_only": 0.145127,
+        "p95_ms_head_only": 0.181028,
+        "p99_ms_head_only": 0.189496
+      },
+      "teacher_top6_metrics": {
+        "aggregation": "average_probabilities",
+        "head_count": 6,
+        "member_names": [
+          "retry3_seed213",
+          "retry3_seed214",
+          "consistency_seed227",
+          "consistency_seed228",
+          "weight2_seed229",
+          "weight2_seed230"
+        ],
+        "member_seeds": [
+          213,
+          214,
+          227,
+          228,
+          229,
+          230
+        ],
+        "member_checkpoint_sha256": [
+          "403aff777a7b8885dd2b1e54122bf7a5e7415fa492846136ab34c5e5c07b0262",
+          "5b4921caad16564b557ea6f2832ab0386d21a2241f0d26dd2b2af594283b6819",
+          "078b5ad9372124e18f953bde7b08cef527743f4c4c6df15f1014f795b93fbe41",
+          "219c0a49db0a06048ebf2393e4f71024b4304422124504b178e380057a69b0a7",
+          "02195f97b88c6a960ecb3fec539f61e88b1cceeeb79888ef96cc598bbc558fd6",
+          "e62b25211c10414914b82e90c9a6eccc6660d99d42e9e356fe4a90cf34d6ecc0"
+        ],
+        "total_checkpoint_bytes": 7182774,
+        "eval_mode": true,
+        "same_features_as_student": true,
+        "same_eval_corrupt_seed": 702,
+        "clean": {
+          "accuracy": 0.9583333333333334,
+          "macro_f1": 0.9583304396138621,
+          "non_overlap_accuracy": 0.9742268041237113,
+          "non_overlap_rows": 194,
+          "overlap_rows": 46,
+          "overlap_forced_abstain_rate": 1.0,
+          "selective": {
+            "0.70": {
+              "threshold": 0.7,
+              "coverage": 0.9484536082474226,
+              "accuracy": 0.9782608695652174,
+              "rows": 184
+            },
+            "0.85": {
+              "threshold": 0.85,
+              "coverage": 0.9020618556701031,
+              "accuracy": 0.9885714285714285,
+              "rows": 175
+            }
+          },
+          "threshold_grid": [
+            {
+              "threshold": 0.55,
+              "coverage": 0.9948453608247423,
+              "accuracy": 0.9792746113989638,
+              "rows": 193
+            },
+            {
+              "threshold": 0.6,
+              "coverage": 0.979381443298969,
+              "accuracy": 0.9789473684210527,
+              "rows": 190
+            },
+            {
+              "threshold": 0.65,
+              "coverage": 0.9690721649484536,
+              "accuracy": 0.9787234042553191,
+              "rows": 188
+            },
+            {
+              "threshold": 0.7,
+              "coverage": 0.9484536082474226,
+              "accuracy": 0.9782608695652174,
+              "rows": 184
+            },
+            {
+              "threshold": 0.75,
+              "coverage": 0.9381443298969072,
+              "accuracy": 0.978021978021978,
+              "rows": 182
+            },
+            {
+              "threshold": 0.8,
+              "coverage": 0.9329896907216495,
+              "accuracy": 0.9779005524861878,
+              "rows": 181
+            },
+            {
+              "threshold": 0.85,
+              "coverage": 0.9020618556701031,
+              "accuracy": 0.9885714285714285,
+              "rows": 175
+            },
+            {
+              "threshold": 0.9,
+              "coverage": 0.8556701030927835,
+              "accuracy": 0.9879518072289156,
+              "rows": 166
+            }
+          ]
+        },
+        "corrupt": {
+          "accuracy": 0.9333333333333333,
+          "macro_f1": 0.9333148096693527,
+          "non_overlap_accuracy": 0.9381443298969072,
+          "non_overlap_rows": 194,
+          "overlap_rows": 46,
+          "overlap_forced_abstain_rate": 1.0,
+          "selective": {
+            "0.70": {
+              "threshold": 0.7,
+              "coverage": 0.8711340206185567,
+              "accuracy": 0.9526627218934911,
+              "rows": 169
+            },
+            "0.85": {
+              "threshold": 0.85,
+              "coverage": 0.7577319587628866,
+              "accuracy": 0.9659863945578231,
+              "rows": 147
+            }
+          },
+          "threshold_grid": [
+            {
+              "threshold": 0.55,
+              "coverage": 0.9690721649484536,
+              "accuracy": 0.9468085106382979,
+              "rows": 188
+            },
+            {
+              "threshold": 0.6,
+              "coverage": 0.9484536082474226,
+              "accuracy": 0.9510869565217391,
+              "rows": 184
+            },
+            {
+              "threshold": 0.65,
+              "coverage": 0.9381443298969072,
+              "accuracy": 0.9505494505494505,
+              "rows": 182
+            },
+            {
+              "threshold": 0.7,
+              "coverage": 0.8711340206185567,
+              "accuracy": 0.9526627218934911,
+              "rows": 169
+            },
+            {
+              "threshold": 0.75,
+              "coverage": 0.8350515463917526,
+              "accuracy": 0.9567901234567902,
+              "rows": 162
+            },
+            {
+              "threshold": 0.8,
+              "coverage": 0.7989690721649485,
+              "accuracy": 0.9548387096774194,
+              "rows": 155
+            },
+            {
+              "threshold": 0.85,
+              "coverage": 0.7577319587628866,
+              "accuracy": 0.9659863945578231,
+              "rows": 147
+            },
+            {
+              "threshold": 0.9,
+              "coverage": 0.7010309278350515,
+              "accuracy": 0.9779411764705882,
+              "rows": 136
+            }
+          ]
+        },
+        "clean_accuracy": 0.9583333333333334,
+        "clean_macro_f1": 0.9583304396138621,
+        "corrupt_accuracy": 0.9333333333333333,
+        "corrupt_macro_f1": 0.9333148096693527,
+        "latency": {
+          "p50_ms": 0.46361,
+          "p95_ms": 0.480724,
+          "p99_ms": 0.497165,
+          "samples": 200,
+          "warmup": 20,
+          "batch_size": 1,
+          "device": "cuda:0",
+          "head_only": true,
+          "includes_aggregation": true,
+          "operation": "6x teacher head.forward(batch=1) -> stack -> softmax -> mean probabilities",
+          "measurement": "perf_counter_ns around one batch=1 operation with torch.cuda.synchronize; excludes ASR/text encoders and feature construction"
+        },
+        "p50_ms_head_only": 0.46361,
+        "p95_ms_head_only": 0.480724,
+        "p99_ms_head_only": 0.497165
+      },
+      "teacher_best_single_metrics": {
+        "name": "consistency_seed227",
+        "family": "consistency",
+        "seed": 227,
+        "checkpoint_sha256": "078b5ad9372124e18f953bde7b08cef527743f4c4c6df15f1014f795b93fbe41",
+        "checkpoint_bytes": 1197129,
+        "parameter_count": 298562,
+        "head_count": 1,
+        "aggregation": "single_head_softmax",
+        "eval_mode": true,
+        "same_features_as_student": true,
+        "same_eval_corrupt_seed": 702,
+        "clean": {
+          "accuracy": 0.9458333333333333,
+          "macro_f1": 0.9458323929234882,
+          "non_overlap_accuracy": 0.9587628865979382,
+          "non_overlap_rows": 194,
+          "overlap_rows": 46,
+          "overlap_forced_abstain_rate": 1.0,
+          "selective": {
+            "0.70": {
+              "threshold": 0.7,
+              "coverage": 0.9690721649484536,
+              "accuracy": 0.973404255319149,
+              "rows": 188
+            },
+            "0.85": {
+              "threshold": 0.85,
+              "coverage": 0.9072164948453608,
+              "accuracy": 0.9829545454545454,
+              "rows": 176
+            }
+          },
+          "threshold_grid": [
+            {
+              "threshold": 0.55,
+              "coverage": 0.9896907216494846,
+              "accuracy": 0.9635416666666666,
+              "rows": 192
+            },
+            {
+              "threshold": 0.6,
+              "coverage": 0.9845360824742269,
+              "accuracy": 0.9685863874345549,
+              "rows": 191
+            },
+            {
+              "threshold": 0.65,
+              "coverage": 0.979381443298969,
+              "accuracy": 0.9736842105263158,
+              "rows": 190
+            },
+            {
+              "threshold": 0.7,
+              "coverage": 0.9690721649484536,
+              "accuracy": 0.973404255319149,
+              "rows": 188
+            },
+            {
+              "threshold": 0.75,
+              "coverage": 0.9639175257731959,
+              "accuracy": 0.9732620320855615,
+              "rows": 187
+            },
+            {
+              "threshold": 0.8,
+              "coverage": 0.9381443298969072,
+              "accuracy": 0.9835164835164835,
+              "rows": 182
+            },
+            {
+              "threshold": 0.85,
+              "coverage": 0.9072164948453608,
+              "accuracy": 0.9829545454545454,
+              "rows": 176
+            },
+            {
+              "threshold": 0.9,
+              "coverage": 0.865979381443299,
+              "accuracy": 0.9821428571428571,
+              "rows": 168
+            }
+          ]
+        },
+        "corrupt": {
+          "accuracy": 0.9333333333333333,
+          "macro_f1": 0.9333287033821793,
+          "non_overlap_accuracy": 0.9381443298969072,
+          "non_overlap_rows": 194,
+          "overlap_rows": 46,
+          "overlap_forced_abstain_rate": 1.0,
+          "selective": {
+            "0.70": {
+              "threshold": 0.7,
+              "coverage": 0.9536082474226805,
+              "accuracy": 0.9513513513513514,
+              "rows": 185
+            },
+            "0.85": {
+              "threshold": 0.85,
+              "coverage": 0.8608247422680413,
+              "accuracy": 0.9760479041916168,
+              "rows": 167
+            }
+          },
+          "threshold_grid": [
+            {
+              "threshold": 0.55,
+              "coverage": 0.9845360824742269,
+              "accuracy": 0.93717277486911,
+              "rows": 191
+            },
+            {
+              "threshold": 0.6,
+              "coverage": 0.9742268041237113,
+              "accuracy": 0.9417989417989417,
+              "rows": 189
+            },
+            {
+              "threshold": 0.65,
+              "coverage": 0.9639175257731959,
+              "accuracy": 0.946524064171123,
+              "rows": 187
+            },
+            {
+              "threshold": 0.7,
+              "coverage": 0.9536082474226805,
+              "accuracy": 0.9513513513513514,
+              "rows": 185
+            },
+            {
+              "threshold": 0.75,
+              "coverage": 0.9278350515463918,
+              "accuracy": 0.9555555555555556,
+              "rows": 180
+            },
+            {
+              "threshold": 0.8,
+              "coverage": 0.9020618556701031,
+              "accuracy": 0.9657142857142857,
+              "rows": 175
+            },
+            {
+              "threshold": 0.85,
+              "coverage": 0.8608247422680413,
+              "accuracy": 0.9760479041916168,
+              "rows": 167
+            },
+            {
+              "threshold": 0.9,
+              "coverage": 0.8247422680412371,
+              "accuracy": 0.975,
+              "rows": 160
+            }
+          ]
+        },
+        "clean_accuracy": 0.9458333333333333,
+        "clean_macro_f1": 0.9458323929234882,
+        "corrupt_accuracy": 0.9333333333333333,
+        "corrupt_macro_f1": 0.9333287033821793,
+        "latency": {
+          "p50_ms": 0.078948,
+          "p95_ms": 0.083356,
+          "p99_ms": 0.087515,
+          "samples": 200,
+          "warmup": 20,
+          "batch_size": 1,
+          "device": "cuda:0",
+          "head_only": true,
+          "includes_aggregation": false,
+          "operation": "teacher single head.forward(batch=1)",
+          "measurement": "perf_counter_ns around one batch=1 operation with torch.cuda.synchronize; excludes ASR/text encoders and feature construction"
+        },
+        "p50_ms_head_only": 0.078948,
+        "p95_ms_head_only": 0.083356,
+        "p99_ms_head_only": 0.087515,
+        "selection_rule": "post-hoc descriptive comparator among the 6 teacher single heads: maximize mean(clean accuracy, corrupt accuracy), tie-break clean accuracy, corrupt accuracy, lower seed; not used to tune the student or select a deployment model",
+        "selection_is_validation_post_hoc": true,
+        "selection_used_for_student_hyperparameters": false,
+        "all_single_heads_reported": true,
+        "all_single_head_names": [
+          "retry3_seed213",
+          "retry3_seed214",
+          "consistency_seed227",
+          "consistency_seed228",
+          "weight2_seed229",
+          "weight2_seed230"
+        ]
+      },
+      "comparison": {
+        "delta_definition": "student minus reference (positive = student higher/larger; checkpoint_bytes_delta positive = student larger)",
+        "student_vs_teacher_top6": {
+          "reference": "teacher_top6_average_probabilities",
+          "clean_accuracy_delta": -0.004166666666666652,
+          "clean_macro_f1_delta": -0.004170935524681507,
+          "clean_non_overlap_accuracy_delta": 0.0,
+          "corrupt_accuracy_delta": -0.02083333333333337,
+          "corrupt_macro_f1_delta": -0.020889308809246,
+          "corrupt_non_overlap_accuracy_delta": -0.010309278350515427,
+          "clean_selective_delta": {
+            "0.70": {
+              "coverage_delta": 0.020618556701030966,
+              "accuracy_delta": 0.00046253469010171244,
+              "coverage": 0.9690721649484536,
+              "accuracy": 0.9787234042553191,
+              "reference_coverage": 0.9484536082474226,
+              "reference_accuracy": 0.9782608695652174
+            },
+            "0.85": {
+              "coverage_delta": 0.010309278350515427,
+              "accuracy_delta": -0.011170298627925734,
+              "coverage": 0.9123711340206185,
+              "accuracy": 0.9774011299435028,
+              "reference_coverage": 0.9020618556701031,
+              "reference_accuracy": 0.9885714285714285
+            }
+          },
+          "corrupt_selective_delta": {
+            "0.70": {
+              "coverage_delta": 0.061855670103092786,
+              "accuracy_delta": -0.007911340678021461,
+              "coverage": 0.9329896907216495,
+              "accuracy": 0.9447513812154696,
+              "reference_coverage": 0.8711340206185567,
+              "reference_accuracy": 0.9526627218934911
+            },
+            "0.85": {
+              "coverage_delta": 0.08247422680412375,
+              "accuracy_delta": -0.015066149159050135,
+              "coverage": 0.8402061855670103,
+              "accuracy": 0.950920245398773,
+              "reference_coverage": 0.7577319587628866,
+              "reference_accuracy": 0.9659863945578231
+            }
+          },
+          "latency_delta_ms": {
+            "p50": -0.318483,
+            "p95": -0.29969599999999996,
+            "p99": -0.307669
+          },
+          "checkpoint_bytes_delta": -5985837,
+          "checkpoint_bytes_ratio": 0.16663993604699243,
+          "sizes": {
+            "left_checkpoint_bytes": 1196937,
+            "right_checkpoint_bytes": 7182774
+          },
+          "latencies_ms": {
+            "left_p50": 0.145127,
+            "left_p95": 0.181028,
+            "left_p99": 0.189496,
+            "right_p50": 0.46361,
+            "right_p95": 0.480724,
+            "right_p99": 0.497165
+          }
+        },
+        "student_vs_teacher_best_single": {
+          "reference_name": "consistency_seed227",
+          "reference_seed": 227,
+          "clean_accuracy_delta": 0.008333333333333415,
+          "clean_macro_f1_delta": 0.008327111165692402,
+          "clean_non_overlap_accuracy_delta": 0.015463917525773141,
+          "corrupt_accuracy_delta": -0.02083333333333337,
+          "corrupt_macro_f1_delta": -0.020903202522072672,
+          "corrupt_non_overlap_accuracy_delta": -0.010309278350515427,
+          "clean_selective_delta": {
+            "0.70": {
+              "coverage_delta": 0.0,
+              "accuracy_delta": 0.005319148936170137,
+              "coverage": 0.9690721649484536,
+              "accuracy": 0.9787234042553191,
+              "reference_coverage": 0.9690721649484536,
+              "reference_accuracy": 0.973404255319149
+            },
+            "0.85": {
+              "coverage_delta": 0.005154639175257714,
+              "accuracy_delta": -0.005553415511042603,
+              "coverage": 0.9123711340206185,
+              "accuracy": 0.9774011299435028,
+              "reference_coverage": 0.9072164948453608,
+              "reference_accuracy": 0.9829545454545454
+            }
+          },
+          "corrupt_selective_delta": {
+            "0.70": {
+              "coverage_delta": -0.020618556701030966,
+              "accuracy_delta": -0.006599970135881761,
+              "coverage": 0.9329896907216495,
+              "accuracy": 0.9447513812154696,
+              "reference_coverage": 0.9536082474226805,
+              "reference_accuracy": 0.9513513513513514
+            },
+            "0.85": {
+              "coverage_delta": -0.020618556701030966,
+              "accuracy_delta": -0.025127658792843843,
+              "coverage": 0.8402061855670103,
+              "accuracy": 0.950920245398773,
+              "reference_coverage": 0.8608247422680413,
+              "reference_accuracy": 0.9760479041916168
+            }
+          },
+          "latency_delta_ms": {
+            "p50": 0.066179,
+            "p95": 0.097672,
+            "p99": 0.101981
+          },
+          "checkpoint_bytes_delta": -192,
+          "checkpoint_bytes_ratio": 0.9998396162819546,
+          "sizes": {
+            "left_checkpoint_bytes": 1196937,
+            "right_checkpoint_bytes": 1197129
+          },
+          "latencies_ms": {
+            "left_p50": 0.145127,
+            "left_p95": 0.181028,
+            "left_p99": 0.189496,
+            "right_p50": 0.078948,
+            "right_p95": 0.083356,
+            "right_p99": 0.087515
+          }
+        },
+        "student_vs_best_clean_single": {
+          "reference_name": "retry3_seed213",
+          "reference_seed": 213,
+          "clean_accuracy_delta": 0.0,
+          "clean_macro_f1_delta": -6.366846078798005e-06,
+          "clean_non_overlap_accuracy_delta": 0.005154639175257714,
+          "corrupt_accuracy_delta": 0.07499999999999996,
+          "corrupt_macro_f1_delta": 0.0764317387041955,
+          "corrupt_non_overlap_accuracy_delta": 0.08762886597938147,
+          "clean_selective_delta": {
+            "0.70": {
+              "coverage_delta": 0.0,
+              "accuracy_delta": 0.0,
+              "coverage": 0.9690721649484536,
+              "accuracy": 0.9787234042553191,
+              "reference_coverage": 0.9690721649484536,
+              "reference_accuracy": 0.9787234042553191
+            },
+            "0.85": {
+              "coverage_delta": -0.02577319587628868,
+              "accuracy_delta": -0.006115353572980653,
+              "coverage": 0.9123711340206185,
+              "accuracy": 0.9774011299435028,
+              "reference_coverage": 0.9381443298969072,
+              "reference_accuracy": 0.9835164835164835
+            }
+          },
+          "corrupt_selective_delta": {
+            "0.70": {
+              "coverage_delta": 0.010309278350515427,
+              "accuracy_delta": 0.07324300132720152,
+              "coverage": 0.9329896907216495,
+              "accuracy": 0.9447513812154696,
+              "reference_coverage": 0.9226804123711341,
+              "reference_accuracy": 0.8715083798882681
+            },
+            "0.85": {
+              "coverage_delta": -0.015463917525773141,
+              "accuracy_delta": 0.06537807672407414,
+              "coverage": 0.8402061855670103,
+              "accuracy": 0.950920245398773,
+              "reference_coverage": 0.8556701030927835,
+              "reference_accuracy": 0.8855421686746988
+            }
+          },
+          "latency_delta_ms": {
+            "p50": 0.03787700000000001,
+            "p95": 0.06799999999999999,
+            "p99": 0.062414
+          },
+          "checkpoint_bytes_delta": -192,
+          "checkpoint_bytes_ratio": 0.9998396162819546,
+          "sizes": {
+            "left_checkpoint_bytes": 1196937,
+            "right_checkpoint_bytes": 1197129
+          },
+          "latencies_ms": {
+            "left_p50": 0.145127,
+            "left_p95": 0.181028,
+            "left_p99": 0.189496,
+            "right_p50": 0.10725,
+            "right_p95": 0.113028,
+            "right_p99": 0.127082
+          }
+        },
+        "student_vs_best_corrupt_single": {
+          "reference_name": "consistency_seed227",
+          "reference_seed": 227,
+          "clean_accuracy_delta": 0.008333333333333415,
+          "clean_macro_f1_delta": 0.008327111165692402,
+          "clean_non_overlap_accuracy_delta": 0.015463917525773141,
+          "corrupt_accuracy_delta": -0.02083333333333337,
+          "corrupt_macro_f1_delta": -0.020903202522072672,
+          "corrupt_non_overlap_accuracy_delta": -0.010309278350515427,
+          "clean_selective_delta": {
+            "0.70": {
+              "coverage_delta": 0.0,
+              "accuracy_delta": 0.005319148936170137,
+              "coverage": 0.9690721649484536,
+              "accuracy": 0.9787234042553191,
+              "reference_coverage": 0.9690721649484536,
+              "reference_accuracy": 0.973404255319149
+            },
+            "0.85": {
+              "coverage_delta": 0.005154639175257714,
+              "accuracy_delta": -0.005553415511042603,
+              "coverage": 0.9123711340206185,
+              "accuracy": 0.9774011299435028,
+              "reference_coverage": 0.9072164948453608,
+              "reference_accuracy": 0.9829545454545454
+            }
+          },
+          "corrupt_selective_delta": {
+            "0.70": {
+              "coverage_delta": -0.020618556701030966,
+              "accuracy_delta": -0.006599970135881761,
+              "coverage": 0.9329896907216495,
+              "accuracy": 0.9447513812154696,
+              "reference_coverage": 0.9536082474226805,
+              "reference_accuracy": 0.9513513513513514
+            },
+            "0.85": {
+              "coverage_delta": -0.020618556701030966,
+              "accuracy_delta": -0.025127658792843843,
+              "coverage": 0.8402061855670103,
+              "accuracy": 0.950920245398773,
+              "reference_coverage": 0.8608247422680413,
+              "reference_accuracy": 0.9760479041916168
+            }
+          },
+          "latency_delta_ms": {
+            "p50": 0.066179,
+            "p95": 0.097672,
+            "p99": 0.101981
+          },
+          "checkpoint_bytes_delta": -192,
+          "checkpoint_bytes_ratio": 0.9998396162819546,
+          "sizes": {
+            "left_checkpoint_bytes": 1196937,
+            "right_checkpoint_bytes": 1197129
+          },
+          "latencies_ms": {
+            "left_p50": 0.145127,
+            "left_p95": 0.181028,
+            "left_p99": 0.189496,
+            "right_p50": 0.078948,
+            "right_p95": 0.083356,
+            "right_p99": 0.087515
+          }
+        },
+        "teacher_top6_vs_best_single": {
+          "left": "teacher_top6_average_probabilities",
+          "right_name": "consistency_seed227",
+          "right_seed": 227,
+          "clean_accuracy_delta": 0.012500000000000067,
+          "clean_macro_f1_delta": 0.01249804669037391,
+          "clean_non_overlap_accuracy_delta": 0.015463917525773141,
+          "corrupt_accuracy_delta": 0.0,
+          "corrupt_macro_f1_delta": -1.3893712826673621e-05,
+          "corrupt_non_overlap_accuracy_delta": 0.0,
+          "clean_selective_delta": {
+            "0.70": {
+              "coverage_delta": -0.020618556701030966,
+              "accuracy_delta": 0.004856614246068425,
+              "coverage": 0.9484536082474226,
+              "accuracy": 0.9782608695652174,
+              "reference_coverage": 0.9690721649484536,
+              "reference_accuracy": 0.973404255319149
+            },
+            "0.85": {
+              "coverage_delta": -0.005154639175257714,
+              "accuracy_delta": 0.005616883116883131,
+              "coverage": 0.9020618556701031,
+              "accuracy": 0.9885714285714285,
+              "reference_coverage": 0.9072164948453608,
+              "reference_accuracy": 0.9829545454545454
+            }
+          },
+          "corrupt_selective_delta": {
+            "0.70": {
+              "coverage_delta": -0.08247422680412375,
+              "accuracy_delta": 0.0013113705421397004,
+              "coverage": 0.8711340206185567,
+              "accuracy": 0.9526627218934911,
+              "reference_coverage": 0.9536082474226805,
+              "reference_accuracy": 0.9513513513513514
+            },
+            "0.85": {
+              "coverage_delta": -0.10309278350515472,
+              "accuracy_delta": -0.010061509633793708,
+              "coverage": 0.7577319587628866,
+              "accuracy": 0.9659863945578231,
+              "reference_coverage": 0.8608247422680413,
+              "reference_accuracy": 0.9760479041916168
+            }
+          },
+          "latency_delta_ms": {
+            "p50": 0.384662,
+            "p95": 0.397368,
+            "p99": 0.40965
+          },
+          "checkpoint_bytes_delta": 5985645,
+          "checkpoint_bytes_ratio": 6.0,
+          "sizes": {
+            "left_checkpoint_bytes": 7182774,
+            "right_checkpoint_bytes": 1197129
+          },
+          "latencies_ms": {
+            "left_p50": 0.46361,
+            "left_p95": 0.480724,
+            "left_p99": 0.497165,
+            "right_p50": 0.078948,
+            "right_p95": 0.083356,
+            "right_p99": 0.087515
+          }
+        },
+        "reference_identities": {
+          "teacher_top6": {
+            "aggregation": "average_probabilities",
+            "head_count": 6,
+            "member_names": [
+              "retry3_seed213",
+              "retry3_seed214",
+              "consistency_seed227",
+              "consistency_seed228",
+              "weight2_seed229",
+              "weight2_seed230"
+            ],
+            "total_checkpoint_bytes": 7182774
+          },
+          "teacher_best_single": {
+            "name": "consistency_seed227",
+            "seed": 227,
+            "checkpoint_bytes": 1197129
+          },
+          "best_clean_single": {
+            "name": "retry3_seed213",
+            "seed": 213
+          },
+          "best_corrupt_single": {
+            "name": "consistency_seed227",
+            "seed": 227
+          }
+        }
+      },
+      "contract": {
+        "query_or_none_only": true,
+        "partial_status": "defer",
+        "stale_status": "abstain",
+        "cancelled_status": "abstain",
+        "low_confidence_status": "abstain",
+        "overlap_status": "abstain",
+        "stop_mapping": "none",
+        "redirect_mapping": "none",
+        "stop_status": "none",
+        "redirect_status": "none",
+        "execution_authorized": false,
+        "effect_free": true,
+        "effect_invoked": false,
+        "consistency_augmentation": true,
+        "low_confidence_thresholds": [
+          0.7,
+          0.85
+        ]
+      },
+      "limitations": [
+        "The same 240-row validation split is reused for evaluation and teacher/single-head comparison; no fresh held-out test set was collected; there is no new calibration-training conclusion.",
+        "Teacher heads were trained on the same 500-row training split used to distill the student; teacher soft labels and student share the same training rows, so teacher-student comparisons are not independent and carry same-source bias.",
+        "Corruptions are bounded synthetic transcript perturbations (word deletion, neutral uh substitution, half-prefix truncation, local word repetition), not real microphone or streaming ASR errors.",
+        "Decoder transcripts are generated offline in batches by Whisper generate, not from streaming decoding; latency measures only the student head on precomputed 1536-d features and excludes ASR/text encoders.",
+        "No cross-dataset or out-of-domain generalization was evaluated; results are limited to this SLUE-HVB slice (240 validation rows: 194 non-overlap, 46 overlap forced abstain).",
+        "Evaluation is deterministic eval-mode (head.eval(); Dropout(0.10) inactive; torch.inference_mode) on the same eval features and corrupt seed; training-time Dropout(0.10) is active only during optimization.",
+        "Historical published 192 consistency heads were evaluated without head.eval() (train mode, dropout active); compact hidden-128 heads use a different hidden size and 803145-byte checkpoint and seed-derived corruption; those published numbers are cited only with these caveats and are not bitwise comparators here.",
+        "No early stopping, validation-based hyperparameter search, threshold optimization, or other validation-based selection was used; epochs=35, batch=32, lr=0.002, weight_decay=0.02, class weights [1,1.25], label smoothing 0.02, query_weight 1.25, corrupt CE 0.65, KD 1.0, consistency 0.25 and thresholds 0.70/0.85 plus the grid were predeclared.",
+        "Teacher single-head metrics are recomputed on the student shared feature pass (text batch 128) rather than family-native text batch sizes; this can differ slightly from the PR #1208 ensemble-eval numbers.",
+        "The best-single teacher is a descriptive post-hoc comparator among 6 teacher heads chosen by mean clean/corrupt accuracy on the same validation rows; it is not used for student tuning or deployment selection.",
+        "Outputs are offline, advisory, effect-free evidence for a single-head cost/Pareto study only; no default model or contract was changed and execution is not authorized."
+      ]
+    }
+  ],
+  "contract": {
+    "query_or_none_only": true,
+    "partial_status": "defer",
+    "stale_status": "abstain",
+    "cancelled_status": "abstain",
+    "low_confidence_status": "abstain",
+    "overlap_status": "abstain",
+    "stop_mapping": "none",
+    "redirect_mapping": "none",
+    "stop_status": "none",
+    "redirect_status": "none",
+    "execution_authorized": false,
+    "effect_free": true,
+    "effect_invoked": false,
+    "consistency_augmentation": true,
+    "low_confidence_thresholds": [
+      0.7,
+      0.85
+    ]
+  },
+  "limitations": [
+    "Bounded SLUE-HVB slice with research dialog-act labels; only 240 validation rows, reused across all waves.",
+    "Teacher top6 ensemble and student were trained on the same 500 train rows; teacher is applied to train features and may reflect train-fit behaviour, so distillation is not a fresh-data evaluation.",
+    "Corruptions are bounded synthetic transcript perturbations (deletion, substitution, prefix truncation, duplication), not measured microphone noise; decoder transcripts are offline batches, not streaming audio.",
+    "Seed 233 student clean accuracy 0.954167 is 1/240 row below teacher top6 (0.958333) and corrupt accuracy 0.920833 is 1/240 row below teacher (0.925000); it matches best clean single accuracy and exceeds consistency_228 corrupt accuracy (0.916667 -> 0.920833), but consistency_227 remains higher on corrupt accuracy. Seed 234 is 5/240 rows below teacher on corrupt accuracy (0.912500 vs 0.933333) and below consistency_227. The two-seed mean clean/corrupt is 0.954167/0.916667 vs teacher 0.958333/0.929167.",
+    "Measured student head-only p95 is 0.172150 ms (seed 233) and 0.181028 ms (seed 234), higher than the same-run single teacher p95 (0.075250 ms for consistency_228 seed 233; 0.083356 ms for consistency_227 seed 234) and older historical single-head values; head-only latency varies strongly with run/GPU state and is not an end-to-end guarantee. The six-head teacher p95 is 0.387714/0.480724 ms (mean 0.434219 ms) and bytes drop from 7,182,774 to 1,196,937.",
+    "Evaluation is deterministic eval mode (head.eval(), Dropout inactive, torch.inference_mode); historical published single-head metrics lacked head.eval() and differ by up to 2/240 rows, so comparisons use same-run observed teacher/single metrics where available.",
+    "No source act maps to HyperReactor stop or redirect; cross-channel overlap is forced to abstain and outputs remain advisory.",
+    "No new calibration training is justified from this reused validation set alone; fresh held-out data, controlled latency remeasurement and more seeds remain required before promotion."
+  ],
+  "queue": {
+    "digest": "8028478075999adf7a6e93f1344c3abd7c80aebcaa225e3ebba2e309ba81e74f",
+    "revision": 1473,
+    "leases": []
+  },
+  "source_adapter": "research/duplex/hyperreactor/hvb_asr_calibrated_ensemble_distill_head.py",
+  "runner": "research/duplex/hyperreactor/run_hvb_asr_calibrated_ensemble_distill_seeds233.py",
+  "artifact": "SLUE-HVB-ASR-CALIBRATED-ENSEMBLE-DISTILL-WAVE-20270102"
+}

@@ -1,0 +1,20 @@
+# SLUE-HVB top6-ensemble distillation to a single 192-unit head (seeds 233/234, 2027-01-02)
+
+Status: **diagnostic**. A single 192-unit query/none student head (LayerNorm(1536)->Linear(1536,192)->GELU->Dropout(0.10)->Linear(192,2), 298,562 parameters, 1,196,937 bytes) is distilled from the predeclared top6 three-family teacher ensemble (retry3 213/214 + consistency 227/228 + weight2 229/230, average probabilities, 7,182,774 bytes) on the 500-row SLUE-HVB training slice. Training combines clean/corrupt ground-truth cross-entropy (three bounded transcript corruptions per row, query weight 1.25, label smoothing 0.02), KL distillation to the teacher ensemble probabilities (kd weight 1.0) and clean/corrupt consistency KL (weight 0.25). Evaluation uses deterministic eval mode (head.eval()) on the 240-row validation slice with corrupt seeds 701 (seed 233 / gpuhub-a) and 702 (seed 234 / gpuhub-b); no validation row was used for hyperparameter or threshold selection (fixed thresholds 0.70/0.85).
+
+| seed | clean Acc/F1 | corrupt Acc/F1 | clean sel .70 | corrupt sel .70 | p95 ms | bytes |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 233 | 0.954167/0.954160 | 0.920833/0.920722 | 0.9794→0.9789 | 0.9330→0.9503 | 0.172150 | 1196937 |
+| 234 | 0.954167/0.954160 | 0.912500/0.912426 | 0.9691→0.9787 | 0.9330→0.9448 | 0.181028 | 1196937 |
+| mean | 0.954167/0.954160 | 0.916667/0.916574 | 0.9742→0.9788 | 0.9330→0.9475 | 0.176589 | 1196937 |
+
+Same-run eval-mode references: top6 teacher (6 heads, average probabilities) reaches clean 0.958333/0.958330 and corrupt 0.925000 (seed 701) / 0.933333 (seed 702), mean head-only p95 0.434219 ms and 7,182,774 bytes. Seed 233 student is 1/240 row below teacher on both clean and corrupt accuracy and improves corruption accuracy over best-clean-tied single consistency_228 (0.920833 vs 0.916667), while seed 234 is a corrupt negative control (0.912500 vs 0.933333, 5/240 rows below; below consistency_227). The two-seed mean is clean 0.954167 / corrupt 0.916667 vs teacher 0.958333 / 0.929167. Student checkpoint bytes are 1,196,937 vs 7,182,774 (6x smaller), but measured student head-only p95 (0.172150 and 0.181028 ms) is higher than the same-run single teacher p95 (0.075250 and 0.083356 ms) and must be remeasured in a controlled order before any latency claim.
+
+Conclusion: the distillation is retained as a diagnostic rather than a stable candidate. Seed 233 is a quality-near-teacher checkpoint and a useful distillation reference; seed 234 regresses corruption robustness; the two-seed mean does not dominate the best robust single head consistency_227, and latency is not demonstrated to improve. Both checkpoints remain query/none-only, partial-defer, stale/cancelled/low-confidence/overlap-abstaining, execution_authorized=false, effect_free=true, effect_invoked=false and receipt_order_strict=true advisory artifacts; 46 overlap rows per run are forced to abstain. The 240-row validation set is reused and the teacher was trained on the same 500 rows, so no fresh-data generalization is claimed; real streaming corruptions, controlled latency re-measurement and more seeds are required before promotion.
+
+Checkpoints
+
+- `hvb-asr-calibrated-ensemble-distill-seed233-gpuhub-a-20270102.pt` (1196937 bytes, SHA-256 `b6560440b2f2b55efaeb99c5ff1aa4c86fa7ab33b5ee19be86ad91e146a874df`)
+- `hvb-asr-calibrated-ensemble-distill-seed234-gpuhub-b-20270102.pt` (1196937 bytes, SHA-256 `2098a76a2d1cc3a4b3f8a95bb8d179914653efb4502a1ef257727208e3b9214f`)
+
+Reproduction uses `hvb_asr_calibrated_ensemble_distill_head.py` (teachers manifest, published reference, `--kd-weight 1.0 --corrupt-loss-weight 0.65 --consistency-weight 0.25 --variants 3 --epochs 35 --hidden 192`) and `run_hvb_asr_calibrated_ensemble_distill_seeds233.py`. Full per-seed metrics, teacher and best-single comparisons, threshold grids, latency, contract and limitations are in [evidence/slue-hvb-asr-ensemble-distill-seeds233-20270102.json](slue-hvb-asr-ensemble-distill-seeds233-20270102.json).
