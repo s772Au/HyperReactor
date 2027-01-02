@@ -1,7 +1,7 @@
 # 文件认领
 
-更新时间：2027-01-02 02:21 UTC
-核验基线：`origin/main` `5363ca1f9178d36ffabe51d8b256867860ba3e2e`
+更新时间：2027-01-02 05:57 UTC
+核验基线：`origin/main` `3c24d9d6edd3aa6594d34a2dd21c6eec032c12e0`
 
 当前仅有 `docs/coordination/` 认领。#1138 已在三项 GitHub CI 全绿后合入 `77126ad137bfe321d1c30e97b42d56ed77673662`，释放 `qa-preroll-finish-ownership`、`kernel/src/host/preroll.rs` 与 `docs/HOST.md` 的认领；#1131 工具链策略已合入 `5cdda7ed`（非 QA 代码认领）；#1122/#1124 已通过 #1128 释放；#1088/#1103/#1102/#1105 均已合入并释放。其余历史代码 claims 均已释放，研究 PR 仍按独立证据审查。
 
@@ -31,3 +31,9 @@ QA 更新（15:48 UTC）：#1018 browser 修复合入 `8f22f622`（三项 CI 全
 - #1179 与 #1183 均先重放到当时最新主线再核验。#1179 的本地 durable journal 测试在把 TEMP/TMP 指向可写目录后 14/14 通过，默认沙箱临时目录权限问题不属于产品失败。
 - DeepSeek A2/A3 evaluator 语义债务仍由 Issue #842 追踪，A1 evaluator 没有被机械泛化。Issue #854 的多轮响应长度问题、#717 的 Firefox Host→Windows Job、#481 的 Debian 基线、#493 的 Phase 2 决策、#10 的审计归因与组合恢复继续保持未闭合。
 - 当前没有待合入候选。后续 PR 仍需以最新 `origin/main` 重放，完成定向测试、默认门禁、`git diff --check` 与独立语义复核，再刷新本目录。
+
+## 2027-01-02 QA 治理续记（05:57 UTC）
+
+- 核验基线为 `origin/main` `3c24d9d6edd3aa6594d34a2dd21c6eec032c12e0`。当前仅 `docs/coordination/` 认领；#1178（`kernel/src/harness.rs`、`kernel/src/resident.rs`）、#1179（`kernel/src/host/audit_journal.rs`、`kernel/tests/durable_audit_journal.rs`、`docs/OBSERVABILITY.md`、`docs/CONFIG.md`）与 #1183（`kernel/src/obs/panel.rs`、`docs/OBSERVABILITY.md`）均已在三项 GitHub CI 全绿后合入，对应认领已释放。
+- 当前开放 PR 1 个：**#1194**（仅测试文件 `kernel/tests/declared_guards.rs`、`kernel/tests/host_parser.rs`；非本 QA 代码认领，三项 hosted CI 已全成功，等待维护方处置）；开放 Issue 9 个，QA 机械关闭 0。
+- #1170、#1187 与协作者台账 `cf77e184` 等 docs-only 提交已合入；已关闭的 stale 账本 #1136/#1133/#1125 与重复 #1119 保留在历史记录中。后续代码改动仍需先更新本表并基于最新 `origin/main` 重放。
